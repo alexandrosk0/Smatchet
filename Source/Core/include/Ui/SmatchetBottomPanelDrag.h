@@ -7,7 +7,7 @@
 // stay and keep the panel visible) - and a slim grab strip along the far edge (the bottom
 // of the work area / the right edge of the column's parent split) reveals the remembered
 // tab set again by dragging back. The side columns are driven by Tick plus the
-// CollapseSideBar / ExpandSideBar entry points (View > Appearance and the view.sidebar.*
+// CollapseSideBar / ExpandSideBar entry points (the View menu and the view.sidebar.*
 // commands); Collapse and Expand are the programmatic entry points for the bottom panel,
 // behind the View > Panel menu toggle and the view.panel.bottom command, so every surface
 // shares one remember-the-open-tabs + remember-the-height mechanism.
@@ -38,7 +38,7 @@ void Collapse(UiDrawSession& d);
 // wins over both. Flips cfg.ShowPanel on.
 void Expand(UiDrawSession& d, float desiredHeightPx);
 
-// View > Appearance side bars. Primary is the whole right side (the Views column 0x08 AND
+// View menu side bars. Primary is the whole right side (the Views column 0x08 AND
 // the primary side bar 0x04, whatever tabs they hold); Secondary is the secondary side bar
 // 0x10. Visible = the live dock node shows content. Collapse hides every registered tab in
 // each visible column (remembering the set) and keeps cfg.ShowPrimarySideBar /

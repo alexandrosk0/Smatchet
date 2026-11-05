@@ -103,7 +103,7 @@ inline bool SideStripReachable(bool modalOpen, bool windowMoving, bool overDockC
     return !modalOpen && !windowMoving && overDockContent && !dragDropActive;
 }
 
-// View > Appearance side-bar "show": reopen what the hidden columns remembered; when nothing
+// View menu side-bar "show": reopen what the hidden columns remembered; when nothing
 // is remembered, fall back to the Views dashboard (Primary only) so the toggle always shows
 // something, else do nothing (Secondary has no fallback).
 enum class SideBarShowPlan { ExpandRemembered, FallbackToViews, Nothing };

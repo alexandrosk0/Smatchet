@@ -45,7 +45,7 @@
 
 // g_ui — the shared bag of UI-thread visibility flags (see the pilot file for
 // the rationale). We set showPreferences / requestPreferencesFocus directly,
-// exactly as the View menu / view.toggle command does.
+// exactly as the Windows menu / view.toggle command does.
 extern UiDrawSession g_ui;
 
 namespace {

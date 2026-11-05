@@ -13,7 +13,7 @@
 //
 // REUSABLE PATTERN (copy this for the remaining window-draw functions):
 //   1. boot-check     — SmatchetActiveUiTestAppController(); skip-with-log if null.
-//   2. open-window    — set the g_ui visibility flag the View menu / view.toggle
+//   2. open-window    — set the g_ui visibility flag the Windows menu / view.toggle
 //                       command would flip (e.g. g_ui.showLogWindow = true).
 //                       This is exactly what ViewToggleCommands.cpp does
 //                       internally, so it drives the production code path.
@@ -79,7 +79,7 @@ bool WindowIsLive(const char* title) {
 // Shared body: boot-check, open via flag, tick until visible, assert a robust
 // child widget exists, then close. `openFlag` points at the g_ui visibility
 // bool for the target window; `focusFlag` points at the matching focus-request
-// bool the View menu sets so the window's draw fn calls SetNextWindowFocus().
+// bool the Windows menu sets so the window's draw fn calls SetNextWindowFocus().
 //
 // Why focusFlag matters: these top-level windows dock into a default slot via
 // prepareTopLevelWindow(). When the slot already hosts another default window,
@@ -87,7 +87,7 @@ bool WindowIsLive(const char* title) {
 // submitted, and WindowInfo()/ItemExists() never resolve. Re-arming the
 // focus-request flag every frame until the window is live activates the tab
 // (the draw fn consumes the flag in one frame, so we re-arm in the predicate),
-// exactly mirroring how the View-menu open path brings a docked panel forward.
+// exactly mirroring how the Windows-menu open path brings a docked panel forward.
 void RunWindowRenderSmoke(ImGuiTestContext* ctx, bool UiDrawSession::* openFlag, bool UiDrawSession::* focusFlag,
                           const char* windowTitle, const char* childItemRef) {
     const AppController* app = SmatchetActiveUiTestAppController();
@@ -97,7 +97,7 @@ void RunWindowRenderSmoke(ImGuiTestContext* ctx, bool UiDrawSession::* openFlag,
         return;
     }
 
-    // Open + focus the window the same way the View menu / view.toggle command
+    // Open + focus the window the same way the Windows menu / view.toggle command
     // does (ViewToggleCommands.cpp flips the same flags).
     g_ui.*openFlag = true;
     g_ui.*focusFlag = true;

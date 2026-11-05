@@ -23,7 +23,7 @@ class SmatchetToolbarUi {
     /** Render the toolbar strip (when visible) plus any open editor/picker modals. */
     void Draw(AppController& app, TrackerConfig& cfg);
 
-    /** Open the Customize Toolbar editor on the next Draw() (View menu / pseudo-action). */
+    /** Open the Customize Toolbar editor on the next Draw() (Windows menu / pseudo-action). */
     void OpenEditor();
 
     /** Poll-and-clear the latched "Set shortcut…" request: returns the command id whose

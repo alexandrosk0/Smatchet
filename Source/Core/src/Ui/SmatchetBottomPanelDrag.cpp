@@ -686,7 +686,7 @@ void Expand(UiDrawSession& d, float desiredHeightPx) { ExpandEdgePanel(d, kBotto
 
 namespace {
 
-// The columns each View > Appearance side bar covers.
+// The columns each View menu side bar covers.
 const EdgePanelSpec* const kPrimaryBarSpecs[] = {&kViewsSpec, &kPrimarySideSpec};
 const EdgePanelSpec* const kSecondaryBarSpecs[] = {&kSecondarySideSpec};
 
