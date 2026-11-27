@@ -2768,11 +2768,25 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
-      - name: Set up JDK 17 (AGP 8.5 toolchain)
+      - name: Set up JDK 17 (AGP 8.5 toolchain) + Gradle dependency cache
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "17"
+          # Restores ~/.gradle/caches + ~/.gradle/wrapper (the AGP classpath, the test
+          # classpath, the wrapper distribution), so a run only reaches Maven Central /
+          # the Gradle plugin portal for what changed. Without it every run downloads
+          # all of it and fails outright when Central answers 429 Too Many Requests to
+          # the shared runner addresses. A develop push seeds the entry for PR runs.
+          # This job is the only one that runs testDebugUnitTest, so it keeps its own
+          # entry: the emulator job's cache-dependency-path adds a file of its own and
+          # therefore a different key, otherwise whichever job saved first would own
+          # an entry that lacks the other's classpath.
+          cache: gradle
+          cache-dependency-path: |
+            Source/Mobile/AndroidApp/**/*.gradle
+            Source/Mobile/AndroidApp/gradle/wrapper/gradle-wrapper.properties
+            Source/Mobile/AndroidApp/gradle.properties
 
       - name: Install OpenSSL build prereqs + ninja
         uses: ./.github/actions/apt-install
@@ -2862,6 +2876,16 @@ jobs:
           cd Source/Mobile/AndroidApp
           chmod +x ./gradlew
           ./gradlew --no-daemon assembleDebug -Pandroid.injected.build.abi=arm64-v8a
+
+      - name: Cache Robolectric android-all jar
+        # Robolectric fetches its android-all jar itself into ~/.m2/repository, not
+        # through Gradle, so the Gradle cache above does not hold it. It is the
+        # largest single download from Maven Central in this job. Keyed on the
+        # Robolectric version (app/build.gradle) and the pinned SDK level.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-android-all-${{ runner.os }}-${{ hashFiles('Source/Mobile/AndroidApp/app/build.gradle', 'Source/Mobile/AndroidApp/app/src/test/resources/robolectric.properties') }}
 
       - name: Gradle testDebugUnitTest (Robolectric JVM, WS5 item 17)
         shell: bash

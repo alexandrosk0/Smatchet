@@ -93,11 +93,25 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Set up JDK 17 (AGP 8.5 toolchain)
+      - name: Set up JDK 17 (AGP 8.5 toolchain) + Gradle dependency cache
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "17"
+          # Restores ~/.gradle/caches + ~/.gradle/wrapper, so a run only reaches Maven
+          # Central / the Gradle plugin portal for what changed. Without it every run
+          # downloads the whole AGP classpath and fails outright when Central answers
+          # 429 Too Many Requests to the shared runner addresses. A develop push seeds
+          # the entry for PR runs. This job only runs assembleDebug, so it must not
+          # share an entry with the APK job in build-and-test.yml (which also runs
+          # testDebugUnitTest): the emulator script is hashed in as well, giving this
+          # job a key of its own.
+          cache: gradle
+          cache-dependency-path: |
+            Source/Mobile/AndroidApp/**/*.gradle
+            Source/Mobile/AndroidApp/gradle/wrapper/gradle-wrapper.properties
+            Source/Mobile/AndroidApp/gradle.properties
+            .github/scripts/mobile-emulator-smoke.sh
 
       - name: Install OpenSSL build prereqs + ninja
         uses: ./.github/actions/apt-install
