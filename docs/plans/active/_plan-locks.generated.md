@@ -10,22 +10,15 @@
 
 ## In-flight locks (1 active)
 
-### `input-ux-w3-filter-s4`
+### `coverage-install-resilience`
 
 - **Owner**: `orchestrator`
-- **Branch**: `claude/w3-filter-without-jql-s4-eb8d04`
-- **Originating plan**: [`docs/plans/active/input-ux-w3-filter-without-jql.md`](../../../docs/plans/active/input-ux-w3-filter-without-jql.md)
-- **Started**: 2026-11-28T13:51:27Z
-- **Write set** (11 paths):
-  - `Source/Core/include/Ui/SmatchetInput.h`
-  - `Source/Core/src/Ui/SmatchetInput.cpp`
-  - `Source/Core/include/QuerySuggestTypes.h`
-  - `Source/Core/include/Ui/SmatchetAutocompleteUi.h`
-  - `Source/Core/src/Ui/SmatchetAutocompleteUi.cpp`
-  - `Source/Core/src/Ui/SmatchetAutocompleteUi_detail.h`
-  - `Source/Core/src/Ui/SmatchetAutocompleteUi_detail.cpp`
-  - `Source/Core/include/Ui/SmatchetUiSession.h`
-  - `Source/Core/src/Ui/SmatchetViewsDashboardUi_widgets.cpp`
-  - `Source/Core/src/Ui/SmatchetViewsDashboardUi.cpp`
-  - `tests/Core/AutocompleteListNav.test.cpp`
+- **Branch**: `claude/coverage-install-resilience`
+- **Started**: 2026-11-28T17:27:34Z
+- **Updated**: 2026-11-28T18:07:16Z
+- **Write set** (4 paths):
+  - `.github/workflows/coverage.yml`
+  - `scripts/dev/coverage.sh`
+  - `scripts/dev/install-opencppcoverage.sh`
+  - `tests/bats/coverage_gate.bats`
 
