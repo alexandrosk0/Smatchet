@@ -1056,6 +1056,10 @@ void AppController::RefreshOtherPanesAfterCacheWipe_() {
     }
 }
 
+void AppController::SetLocalDataRefreshCounterForTest(std::shared_ptr<std::atomic<std::uint32_t>> counter) {
+    localDataRefreshCounterForTest_ = std::move(counter);
+}
+
 bool AppController::OpenLocalCacheFileForTest(const std::string& dbPath) {
     try {
         std::atomic_store(&Cache, std::make_shared<LocalCacheManager>(dbPath));

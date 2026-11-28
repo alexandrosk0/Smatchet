@@ -167,4 +167,23 @@ LongTextSaveFidelity AssessLongTextSaveFidelity(bool rawMode, const std::vector<
     return out;
 }
 
+std::string LongTextDraftScope(const std::string& backendKey, const std::string& issueId, const std::string& fieldId) {
+    if (backendKey.empty()) {
+        return std::string();
+    }
+    return backendKey + "|" + issueId + "|" + fieldId;
+}
+
+std::string LegacyLongTextDraftScope(const std::string& issueId, const std::string& fieldId) {
+    return issueId + "|" + fieldId;
+}
+
+bool LegacyLongTextDraftAdoptable(const std::vector<std::string>& liveSiteKeys, const std::string& siteKey) {
+    if (siteKey.empty() || liveSiteKeys.empty()) {
+        return false;
+    }
+    return std::all_of(liveSiteKeys.begin(), liveSiteKeys.end(),
+                       [&siteKey](const std::string& key) { return key == siteKey; });
+}
+
 } // namespace TicketFieldEditorLongTextPure

@@ -10,8 +10,8 @@
 //     each call so perf.snapshot sees only the most recent value).
 //   - Tasks posted after BeginShutdown() are no-ops and don't grow the
 //     count.
-//   - The 4096-task bound silently drops the oldest pending task on
-//     overflow — Drain() still sees ≤ 4096.
+//   - The 4096-task bound drops the oldest pending task on overflow and
+//     counts it — draining runs exactly 4096.
 //
 // Pure header / no I/O / no UI thread — runs in the bucket-A doctest rig.
 
@@ -23,6 +23,21 @@
 #include <atomic>
 #include <cstddef>
 #include <vector>
+
+namespace {
+
+// One Drain() stops at its wall-clock budget, so a slow or preempted runner needs several. Drains
+// until nothing is deferred and checks that each pass reports exactly the tasks that pass ran.
+// Every queued task must add 1 to `ran`.
+void DrainAllCheckingCounts(MainThreadDispatcher& d, const std::atomic<int>& ran) {
+    do {
+        const int before = ran.load();
+        d.Drain();
+        CHECK(d.LastDrainTaskCount() == static_cast<std::size_t>(ran.load() - before));
+    } while (d.LastDrainDeferredCount() > 0);
+}
+
+} // namespace
 
 TEST_CASE("MainThreadDispatcher::LastDrainTaskCount starts at zero") {
     MainThreadDispatcher d;
@@ -37,9 +52,8 @@ TEST_CASE("MainThreadDispatcher::LastDrainTaskCount reflects most recent drain")
     d.PostToMainThread([&]() { ran.fetch_add(1); });
     d.PostToMainThread([&]() { ran.fetch_add(1); });
 
-    d.Drain();
+    DrainAllCheckingCounts(d, ran);
     CHECK(ran.load() == 3);
-    CHECK(d.LastDrainTaskCount() == static_cast<std::size_t>(3));
 
     // Second drain with zero posts should snapshot 0 — it's a per-drain
     // count, not a cumulative counter. perf.snapshot consumers depend on
@@ -49,7 +63,7 @@ TEST_CASE("MainThreadDispatcher::LastDrainTaskCount reflects most recent drain")
     CHECK(ran.load() == 3);
     CHECK(d.LastDrainTaskCount() == static_cast<std::size_t>(0));
 
-    // Third drain with one fresh post.
+    // Third drain with one fresh post. A lone task always runs in one pass, whatever the budget.
     d.PostToMainThread([&]() { ran.fetch_add(10); });
     d.Drain();
     CHECK(ran.load() == 13);
@@ -89,9 +103,10 @@ TEST_CASE("MainThreadDispatcher::PostToMainThread respects kMaxQueueSize bound")
     for (std::size_t i = 0; i < cap + 1; ++i) {
         d.PostToMainThread([&]() { ran.fetch_add(1); });
     }
-    d.Drain();
+    CHECK(d.QueueLen() == cap);
+    CHECK(d.DroppedTaskCount() == 1u);
+    DrainAllCheckingCounts(d, ran);
     CHECK(ran.load() == static_cast<int>(cap));
-    CHECK(d.LastDrainTaskCount() == cap);
 }
 
 // ---- Phase 4 drain-time budget: pure requeue step (memory-budget-and-lifetime-hardening.md) ----

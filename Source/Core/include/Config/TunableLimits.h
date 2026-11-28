@@ -77,6 +77,7 @@ namespace limits {
     X(LookupMaxStoredProjects, "lookup_max_stored_projects", 10000, 100, 1000000)                                      \
     X(LookupLiveMaxAgeSec, "lookup_live_max_age_sec", 1800, 0, 86400)                                                  \
     X(TransitionsLiveCacheMax, "transitions_live_cache_max", 512, 16, 100000)                                          \
+    X(LearnedWorkflowMaxAgeDays, "learned_workflow_max_age_days", 180, 0, 3650)                                        \
     X(FieldIconPathCacheMax, "field_icon_path_cache_max", 256, 16, 100000)                                             \
     X(FieldIconFetchNegativeMax, "field_icon_fetch_negative_max", 256, 16, 100000)                                     \
     X(PriorityResolveMemoMax, "priority_resolve_memo_max", 256, 16, 100000)                                            \
