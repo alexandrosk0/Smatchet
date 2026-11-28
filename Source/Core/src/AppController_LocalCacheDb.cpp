@@ -1157,11 +1157,14 @@ void AppController::RunCacheRetentionSweepOnWorker_(const std::weak_ptr<LocalCac
             }
         }
         if (purgedTickets > 0 && !interrupted) {
-            // The purge left free pages: give them back a few at a time (a no-op on a file made before this feature).
+            // The purge left free pages: free them a few at a time (a no-op on a file made before this feature).
             const std::size_t pages = cache->IncrementalVacuumStep(shouldStop);
             if (pages > 0) {
-                LOG_INFO("AppController: cache retention returned %zu free page(s) to the file", pages);
+                LOG_INFO("AppController: cache retention freed %zu page(s) of the file", pages);
             }
+            // A vacuum that a stop request cut short has not finished: do not record the sweep as done, so the next
+            // one resumes (the purge left nothing else to do, but the free pages are still there).
+            interrupted = shouldStop();
         }
         if (!interrupted) {
             cache->SetCacheMetaValue(kLastSweepKey, std::to_string(nowSec));
