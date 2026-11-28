@@ -412,8 +412,10 @@ void DrawGeneralLocalDatabaseSection(IAppSync& sync, UiDrawSession& d) {
               : borrowed  ? SmatchetLocalization::T("prefs.local_db.recreate_legacy",
                                                     "Unavailable while this session uses a cache file from an older "
                                                      "location. Restart Smatchet to move it first.")
-                          : "Permanently delete the local cache file and downloaded attachment copies and icons, "
-                            "and start with an empty database.");
+                          : SmatchetLocalization::T("prefs.local_data.recreate_tooltip",
+                                                    "Permanently delete the local cache file and downloaded "
+                                                     "attachment copies and icons, and start with an empty "
+                                                     "database."));
     if (recreating) {
         ImGui::SameLine();
         ImGui::TextDisabled("%s", SmatchetLocalization::T("prefs.local_db.recreating", "Recreating the database..."));
