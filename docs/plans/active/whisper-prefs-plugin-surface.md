@@ -12,7 +12,7 @@
 
 ## Context
 
-**DRAFT. Awaiting the owner's accept or reject. No implementation is authorised by this plan.**
+**Accepted by the owner on 2026-11-28** ("Start implementing the plans on child sessions"; confirmed in-session). Scope defaults for the open questions are recorded in § Deviations.
 
 Today `Source/Core/src/Ui/**` and `Source/Core/src/SmatchetWhisperSetupBanner.cpp` include headers that live in `Source/Plugins/Whisper/`. Core UI therefore knows the Whisper plugin's types. The Whisper preferences page (`SmatchetPreferencesUi_Whisper.cpp`, 943 lines) and the first-run banner (`SmatchetWhisperSetupBanner.cpp`, 366 lines) are plugin code that sits in core.
 
