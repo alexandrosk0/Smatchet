@@ -41,12 +41,16 @@ using SmatchetFieldIconRender::detail::SlugIsKnown;
 std::mutex g_jiraDomainForPriorityIconsMutex;
 std::string g_jiraDomainForPriorityIconsCache;
 std::chrono::steady_clock::time_point g_jiraDomainForPriorityIconsCacheAt{};
+std::string g_jiraDomainForPriorityIconsOverride; ///< Test seam; empty = use the saved configuration.
 
 /** Priority icon path resolution only needs domain; avoid ConfigManager::Load on every grid cell. */
 std::string GetCachedJiraDomainForPriorityIcons() {
     constexpr auto kTtl = std::chrono::seconds(60);
     const auto now = std::chrono::steady_clock::now();
     std::lock_guard<std::mutex> lock(g_jiraDomainForPriorityIconsMutex);
+    if (!g_jiraDomainForPriorityIconsOverride.empty()) {
+        return g_jiraDomainForPriorityIconsOverride;
+    }
     if (!g_jiraDomainForPriorityIconsCache.empty() && now - g_jiraDomainForPriorityIconsCacheAt < kTtl) {
         return g_jiraDomainForPriorityIconsCache;
     }
@@ -565,6 +569,11 @@ void DrawLoadedIconWithLazyTooltip(const SmatchetLoadedIconTexture& icon, float 
 } // namespace
 
 namespace SmatchetFieldIconRender {
+
+void SetPriorityIconDomainForTest(const std::string& domain) {
+    std::lock_guard<std::mutex> lock(g_jiraDomainForPriorityIconsMutex);
+    g_jiraDomainForPriorityIconsOverride = TrimCopyAsciiWhitespace(domain);
+}
 
 void SetIconFetchFnForTest(SmatchetFieldIconDiskCache::FetchFn fn) {
     std::lock_guard<std::mutex> lock(IconFetchFnMutex());

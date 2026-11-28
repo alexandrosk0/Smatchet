@@ -48,6 +48,13 @@ bool TryGetInlineFieldIconTexture(const AppController& app, const TrackerField& 
 void SetIconFetchFnForTest(SmatchetFieldIconDiskCache::FetchFn fn);
 
 /**
+ * Test seam: resolve relative priority `iconUrl`s and slug fallbacks against `domain` instead of the saved tracker
+ * domain, so a test needs no configured profile. Pass an empty string to restore the saved configuration.
+ * Thread-safe.
+ */
+void SetPriorityIconDomainForTest(const std::string& domain);
+
+/**
  * Deletes every downloaded field-icon file under `<user data>/cache/field_icons/` (best effort, other files
  * stay) and returns how many went. Does file I/O: worker only. Textures already resident stay until evicted;
  * a later request downloads again.
