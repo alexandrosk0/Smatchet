@@ -28,4 +28,15 @@
   - `Source/Core/src/Ui/SmatchetViewsDashboardUi_widgets.cpp`
   - `Source/Core/src/Ui/SmatchetViewsDashboardUi.cpp`
   - `tests/Core/AutocompleteListNav.test.cpp`
+### `coverage-install-resilience`
+
+- **Owner**: `orchestrator`
+- **Branch**: `claude/coverage-install-resilience`
+- **Started**: 2026-11-28T17:27:34Z
+- **Updated**: 2026-11-28T18:07:16Z
+- **Write set** (4 paths):
+  - `.github/workflows/coverage.yml`
+  - `scripts/dev/coverage.sh`
+  - `scripts/dev/install-opencppcoverage.sh`
+  - `tests/bats/coverage_gate.bats`
 

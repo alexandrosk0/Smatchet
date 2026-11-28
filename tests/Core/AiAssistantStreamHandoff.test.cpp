@@ -22,6 +22,7 @@
 
 #if defined(SMATCHET_WITH_AI)
 
+#include "../support/DrainDispatcher.h"
 #include "../support/FakeAiAssistantUiState.h"
 #include "../support/StubAiClient.h"
 
@@ -120,7 +121,7 @@ TEST_CASE("AiAssistantController: streaming worker→dispatcher→UI-state hand-
 
     // Drain AFTER teardown: the dtor's worker-join can post the turn's final lambdas, so draining
     // here (single-threaded, worker joined) flushes them deterministically — else QueueLen() flakes.
-    dispatcher.Drain();
+    smatchet_tests::DrainAll(dispatcher);
     AiClientFactory::SetTestOverride(nullptr);
 
     // Proves the worker→dispatcher→UI hand-off actually ran (not the no-client short-circuit): the
@@ -156,7 +157,7 @@ TEST_CASE("AiAssistantController: worker-side coalescing posts far fewer dispatc
         }
     }
 
-    dispatcher.Drain();
+    smatchet_tests::DrainAll(dispatcher);
     AiClientFactory::SetTestOverride(nullptr);
 
     // Coalescing must not reorder or drop content: exactly one committed message
@@ -201,7 +202,7 @@ TEST_CASE("AiAssistantController: Submit then Cancel racing the worker is race-f
     }
 
     // Drain AFTER teardown (see the hand-off test) so worker-join postings flush deterministically.
-    dispatcher.Drain();
+    smatchet_tests::DrainAll(dispatcher);
     AiClientFactory::SetTestOverride(nullptr);
     // Cancel timing is non-deterministic (it may land before or after deltas), so assert acceptance
     // + post-drain consistency rather than a specific stream result; TSan-cleanliness is the point.

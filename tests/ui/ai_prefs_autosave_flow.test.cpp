@@ -42,6 +42,7 @@
 
 #if defined(SMATCHET_BUILD_UI_TESTS) && defined(SMATCHET_WITH_AI)
 
+#include "../support/DrainDispatcher.h"
 #include "AiClientFactory.h"
 #include "AiPrefsTestConnection.h"
 #include "AppController.h"
@@ -283,7 +284,7 @@ void RegisterVerifyOnSaveTestConnectionVariant(ImGuiTestEngine* engine) {
             std::this_thread::yield();
         }
         IM_CHECK(app->mainThreadDispatcher.QueueLen() > 0); // worker posted back
-        app->mainThreadDispatcher.Drain();
+        smatchet_tests::DrainAll(app->mainThreadDispatcher);
 
         AiClientFactory::SetTestOverride(nullptr);
         g_ui.showPreferences = false;
@@ -330,8 +331,8 @@ void RegisterVerifyOnSaveCancelOnCloseVariant(ImGuiTestEngine* engine) {
         while (app->mainThreadDispatcher.QueueLen() == 0 && std::chrono::steady_clock::now() < deadline) {
             std::this_thread::yield();
         }
-        IM_CHECK(app->mainThreadDispatcher.QueueLen() > 0); // worker posted back (even when cancelled)
-        app->mainThreadDispatcher.Drain();                  // runs PublishProbeResult (cancel short-circuits)
+        IM_CHECK(app->mainThreadDispatcher.QueueLen() > 0);  // worker posted back (even when cancelled)
+        smatchet_tests::DrainAll(app->mainThreadDispatcher); // runs PublishProbeResult (cancel short-circuits)
 
         AiClientFactory::SetTestOverride(nullptr);
         g_ui.showPreferences = false;
