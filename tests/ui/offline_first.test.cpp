@@ -263,9 +263,9 @@ static void RegisterOfflineFirstStatusEditOfflineQueuesThenReplays(ImGuiTestEngi
         }
         const std::shared_ptr<ITrackerBackend> backend = app->BackendShared();
         auto* fake = dynamic_cast<smatchet_tests::FakeTrackerClient*>(backend.get());
-        // Copied at once: FindFieldById points into the catalog vector, which a field-catalog
-        // fetch completing on any later frame (the yields below) replaces.
-        const TrackerField* foundStatusField = app->FindFieldById("status");
+        // Copied at once, so the test owns the field it edits whatever a later field-catalog fetch (the yields
+        // below) does to the catalog.
+        const std::shared_ptr<const TrackerField> foundStatusField = app->FindFieldSnapshotById("status");
         const auto tickets = app->GetActiveTicketsSnapshot();
         IM_CHECK_NO_RET(fake != nullptr);
         IM_CHECK_NO_RET(foundStatusField != nullptr);
@@ -1229,7 +1229,7 @@ static void RegisterOfflineFirstPendingCueGridRowShowsPending(ImGuiTestEngine* e
             IM_CHECK_NO_RET(app != nullptr);
             return;
         }
-        const TrackerField* foundStatusField = app->FindFieldById("status");
+        const std::shared_ptr<const TrackerField> foundStatusField = app->FindFieldSnapshotById("status");
         const auto tickets = app->GetActiveTicketsSnapshot();
         IM_CHECK_NO_RET(foundStatusField != nullptr);
         IM_CHECK_NO_RET(tickets != nullptr);

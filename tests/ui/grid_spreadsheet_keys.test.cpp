@@ -16,7 +16,9 @@
 //   5. (S2, audit #26 / #29 edit half) F2, Enter and a typed character open the active cell's editor (caret at the end,
 //      value selected, value replaced); a dropdown cell opens its popup. Enter / Shift+Enter / Tab / Shift+Tab commit
 //      and move the active cell down / up / right / left over editable cells, opening no editor; Esc reverts and stays;
-//      an unchanged Enter writes nothing and still moves.
+//      an unchanged Enter writes nothing and still moves. On a clipped column, where the cell takes the request a
+//      frame later, a second key extends the pending request: typed text is kept whole, and F2 then a character
+//      appends to the value (#2514).
 //   6. (S3, audit #28 undo / #31 / #33 / #34) Ctrl+Z puts a saved cell back: through the "saved" toast's Undo while it
 //      is up, and through the grid's own history once it is gone. A bulk set undoes row by row (each row gets ITS
 //      OWN old value back, not one shared value). A cell whose save was rejected reopens on the rejected value with the
@@ -293,6 +295,109 @@ bool SelectSummaryRange(ImGuiTestContext* ctx, int row, int rows) {
 // The ref of a button of the keyboard bulk confirm dialog, which is the focused window while it is up.
 std::string ConfirmButtonRef(const char* key, const char* english, const char* stableId) {
     return std::string("//$FOCUSED/") + SmatchetLocalization::Label(key, english, stableId);
+}
+
+// Scrolls the grid fully right without moving the active cell, then says whether the summary column (column 1, the
+// first one after the frozen ID column) is clipped out of view.
+bool ScrollSummaryOutOfView(ImGuiTestContext* ctx) {
+    const ImGuiTable* table = GridTable();
+    if (table == nullptr) {
+        return false;
+    }
+    ImGui::SetScrollX(table->InnerWindow, table->InnerWindow->ScrollMax.x);
+    ctx->Yield(3);
+    table = GridTable();
+    return table != nullptr && table->ColumnsCount > 1 && !table->Columns[1].IsVisibleX;
+}
+
+// Narrows the Active Project window until its grid overflows by more than the summary column, for a layout where
+// scrolling alone cannot clip that column. A docked window is undocked first (a docked window cannot be resized).
+// Restore() docks the window back into its node, or gives a floating window its old size, yields, and says whether the
+// window is back where Apply found it; each test calls it at its end. The destructor only puts the layout back for a
+// test that returned early, without checking it.
+class NarrowGridWindow {
+  public:
+    explicit NarrowGridWindow(ImGuiTestContext* ctx) : ctx_(ctx) {}
+    ~NarrowGridWindow() {
+        if (applied_) {
+            PutLayoutBack();
+        }
+    }
+    NarrowGridWindow(const NarrowGridWindow&) = delete;
+    NarrowGridWindow& operator=(const NarrowGridWindow&) = delete;
+
+    bool Restore() {
+        if (!applied_) {
+            return true;
+        }
+        applied_ = false;
+        PutLayoutBack();
+        ctx_->Yield(3);
+        const ImGuiWindow* window = ImGui::FindWindowByName(kGridWindow);
+        if (window == nullptr) {
+            return false;
+        }
+        if (savedDockId_ != 0) {
+            return window->DockId == savedDockId_;
+        }
+        return window->Size.x == savedSize_.x && window->Size.y == savedSize_.y;
+    }
+
+    bool Apply() {
+        ImGuiWindow* window = ImGui::FindWindowByName(kGridWindow);
+        if (window == nullptr || applied_) { // a second narrowing would overwrite the layout Restore puts back
+            return false;
+        }
+        applied_ = true;
+        savedSize_ = window->Size;
+        savedDockId_ = window->DockIsActive ? window->DockId : 0;
+        if (window->DockIsActive) {
+            ImGui::DockContextQueueUndockWindow(GImGui, window);
+            ctx_->Yield(3);
+        }
+        const ImGuiTable* table = GridTable();
+        window = ImGui::FindWindowByName(kGridWindow);
+        if (table == nullptr || window == nullptr || window->DockIsActive) {
+            return false;
+        }
+        // The frozen ID column plus a strip of the scrolled columns: far narrower than the summary column.
+        const float width = (table->Columns[0].MaxX - window->Pos.x) + 80.0f;
+        ctx_->WindowResize((std::string("//") + kGridWindow).c_str(), ImVec2(width, 0.0f));
+        ctx_->Yield(3);
+        return true;
+    }
+
+  private:
+    void PutLayoutBack() {
+        ImGuiWindow* window = ImGui::FindWindowByName(kGridWindow);
+        if (window == nullptr) {
+            return;
+        }
+        if (savedDockId_ != 0 && ImGui::DockBuilderGetNode(savedDockId_) != nullptr) {
+            ImGui::DockBuilderDockWindow(kGridWindow, savedDockId_);
+        } else {
+            ImGui::SetWindowSize(window, savedSize_, ImGuiCond_Always);
+        }
+    }
+
+    ImGuiTestContext* ctx_;
+    bool applied_ = false;
+    ImVec2 savedSize_;
+    ImGuiID savedDockId_ = 0;
+};
+
+// Clips the summary column while the summary cell of `row` stays the active cell: by scrolling, or, when the layout
+// is too narrow for that, by narrowing the window first. False when the column cannot be clipped.
+bool ClipSummaryColumn(ImGuiTestContext* ctx, NarrowGridWindow& narrow, int row) {
+    if (ScrollSummaryOutOfView(ctx)) {
+        return ActiveAt(row, 1);
+    }
+    ctx->LogInfo("the summary column stays in view at full scroll: narrowing the grid window");
+    if (!narrow.Apply()) {
+        return false;
+    }
+    ctx->SetRef(kGridWindow);
+    return ScrollSummaryOutOfView(ctx) && ActiveAt(row, 1);
 }
 
 } // namespace
@@ -577,7 +682,9 @@ static void RegisterEditOpens(ImGuiTestEngine* engine) {
 
         // A typed character: the buffer starts as that text (type-to-edit replaces the value), the original stays the
         // dirty baseline so an edit that ends equal to it never writes.
-        ctx->KeyChars("qr"); // a fast second keystroke lands in the editor too, none is lost in the hand-over
+        // Both characters arrive in one frame, so this covers a multi-character seed, not the hand-over between frames:
+        // the clipped-column cases (Edit_*OnAClippedColumn*) cover a second key that arrives while the request waits.
+        ctx->KeyChars("qr");
         ctx->Yield(4);
         IM_CHECK_NO_RET(EditingSummaryAt(2));
         IM_CHECK_NO_RET(std::string(State().EditBuffer) == "qr");
@@ -638,6 +745,89 @@ static void RegisterEditOpensDropdown(ImGuiTestEngine* engine) {
         ctx->KeyPress(ImGuiKey_LeftArrow);
         ctx->Yield(3);
         IM_CHECK_NO_RET(ActiveAt(2, priorityCol - 1));
+    };
+}
+
+// GridSpreadsheet/Edit_TypedKeysOnAClippedColumnKeepEveryCharacter
+// A clipped column's cell takes a key's request a frame late (the first frame scrolls it into view), so a second key
+// arrives while the request waits; it must extend the request, not replace it (#2514).
+static void RegisterEditOnClippedColumn(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Edit_TypedKeysOnAClippedColumnKeepEveryCharacter");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = nullptr;
+        if (!PrepareGrid(ctx, &app)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        ctx->SetRef(kGridWindow);
+        SPREADSHEET_REQUIRE(ActivateSummaryCell(ctx, 2));
+        const std::string original = SummaryOf(*app, IdAtRow(2));
+        SPREADSHEET_REQUIRE(!original.empty());
+        NarrowGridWindow narrow(ctx);
+        SPREADSHEET_REQUIRE(ClipSummaryColumn(ctx, narrow, 2));
+
+        // In the fast run speed each KeyChars queues its characters and yields once: 'a' lands in one frame and 'b'
+        // in the next, while the first frame's request still waits for its cell.
+        ctx->KeyChars("a");
+        ctx->KeyChars("b");
+        ctx->Yield(6);
+        IM_CHECK_NO_RET(EditingSummaryAt(2));
+        IM_CHECK_NO_RET(std::string(State().EditBuffer) == "ab");
+        IM_CHECK_NO_RET(State().EditInitialValue == original);
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(State().EditingId.empty() && SummaryOf(*app, IdAtRow(2)) == original);
+        IM_CHECK_NO_RET(narrow.Restore());
+    };
+}
+
+// GridSpreadsheet/Edit_F2ThenTypedOnAClippedColumnAppends
+// F2 in one frame and a character in the next, on a clipped column: the character is appended to the value (F2's
+// caret at the end) instead of replacing it. A character then F2 keeps the character.
+static void RegisterEditF2ThenTypedOnClippedColumn(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Edit_F2ThenTypedOnAClippedColumnAppends");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = nullptr;
+        if (!PrepareGrid(ctx, &app)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        ctx->SetRef(kGridWindow);
+        SPREADSHEET_REQUIRE(ActivateSummaryCell(ctx, 2));
+        const std::string original = SummaryOf(*app, IdAtRow(2));
+        SPREADSHEET_REQUIRE(!original.empty());
+        NarrowGridWindow narrow(ctx);
+        SPREADSHEET_REQUIRE(ClipSummaryColumn(ctx, narrow, 2));
+
+        // KeySetEx queues the key-down with no yield, so F2 is pressed in the next frame and the character, queued
+        // after one Yield, in the frame after it. F2 and the character in the same frame would test something else:
+        // the key handler reads F2 first and spends the frame on it.
+        ctx->KeySetEx(ImGuiKey_F2, true, 0.0f);
+        ctx->Yield();
+        ctx->KeyChars("b");
+        ctx->KeySetEx(ImGuiKey_F2, false, 0.0f);
+        ctx->Yield(6);
+        IM_CHECK_NO_RET(EditingSummaryAt(2));
+        IM_CHECK_NO_RET(std::string(State().EditBuffer) == original + "b");
+        IM_CHECK_NO_RET(State().EditInitialValue == original);
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(State().EditingId.empty() && SummaryOf(*app, IdAtRow(2)) == original);
+
+        // The reverse order: a character, then F2 in the next frame. F2 is spent and the typed text stays.
+        SPREADSHEET_REQUIRE(ClipSummaryColumn(ctx, narrow, 2));
+        ctx->KeyChars("a");
+        ctx->KeySetEx(ImGuiKey_F2, true, 0.0f);
+        ctx->Yield();
+        ctx->KeySetEx(ImGuiKey_F2, false, 0.0f);
+        ctx->Yield(6);
+        IM_CHECK_NO_RET(EditingSummaryAt(2));
+        IM_CHECK_NO_RET(std::string(State().EditBuffer) == "a");
+        IM_CHECK_NO_RET(State().EditInitialValue == original);
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(State().EditingId.empty() && SummaryOf(*app, IdAtRow(2)) == original);
+        IM_CHECK_NO_RET(narrow.Restore());
     };
 }
 
@@ -781,7 +971,7 @@ static void RegisterUndoBulk(ImGuiTestEngine* engine) {
         }
         BucketE::UiTestWriteScope writeScope;
         ctx->SetRef(kGridWindow);
-        const TrackerField* priority = app->FindFieldById("priority");
+        const std::shared_ptr<const TrackerField> priority = app->FindFieldSnapshotById("priority");
         SPREADSHEET_REQUIRE(priority != nullptr);
         std::string trivialId;
         for (const TrackerFieldOption& option : priority->AllowedValueOptions) {
@@ -1071,6 +1261,8 @@ extern "C" void SmatchetRegisterGridSpreadsheetKeysTests(ImGuiTestEngine* engine
     RegisterSingleClickPreference(engine);
     RegisterEditOpens(engine);
     RegisterEditOpensDropdown(engine);
+    RegisterEditOnClippedColumn(engine);
+    RegisterEditF2ThenTypedOnClippedColumn(engine);
     RegisterEditFinishes(engine);
     RegisterUndoSingle(engine);
     RegisterUndoBulk(engine);

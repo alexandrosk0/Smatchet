@@ -1236,14 +1236,6 @@ std::shared_ptr<const TrackerField> AppController::FindFieldSnapshotById(const s
     return cat.FindFieldSnapshot(fieldId);
 }
 
-const TrackerField* AppController::FindFieldById(const std::string& fieldId) const {
-    // The pin keeps one catalog generation alive per thread until that thread's next lookup, so the raw
-    // pointer stays readable across a concurrent catalog swap for exactly that long.
-    thread_local std::shared_ptr<const TrackerField> pinned;
-    pinned = FindFieldSnapshotById(fieldId);
-    return pinned.get();
-}
-
 void AppController::ApplyCatalogCorrections(std::vector<TrackerField>& fields, const std::string& trackerType) {
     // Normalized like the focused apply's backend key: clients report their kind in their own case ("github").
     if (ConfigManager::NormalizeViewsBackendKey(trackerType) != "Plane") {
