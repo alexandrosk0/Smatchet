@@ -384,6 +384,12 @@ void LocalCacheManager::NoteCorruption_(const char* op, const char* what) noexce
     }
 }
 
+void LocalCacheManager::NoteIfCorruption_(const char* op, const SQLite::Exception& ex) noexcept {
+    if (smatchet::IsRebuildableCorruptCode(ex.getErrorCode())) {
+        NoteCorruption_(op, ex.what());
+    }
+}
+
 void LocalCacheManager::RebuildFreshAfterCorruption(const ConnGuard& guard, const std::string& reason,
                                                     const OpenOptions& options) {
     SQLite::Database& db = conn(guard);

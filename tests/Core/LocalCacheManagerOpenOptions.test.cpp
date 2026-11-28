@@ -203,3 +203,13 @@ TEST_CASE("LocalCacheManager repair open: QuarantinedTo names the moved copy on 
     CHECK(movedTo == repaired.RecoveryReport().QuarantinedPath);
     CHECK(ghc::filesystem::exists(movedTo));
 }
+
+TEST_CASE("LocalCacheManager corruption latch: a write path with its own catch raises it for a corruption code only") {
+    smatchet_tests::TempDbFile file("smatchet_corruption_latch_own_catch_");
+    LocalCacheManager mgr(file.Path());
+    LocalCacheManagerTestAccess::NoteIfCorruption(mgr, SQLITE_CONSTRAINT);
+    LocalCacheManagerTestAccess::NoteIfCorruption(mgr, SQLITE_FULL);
+    CHECK_FALSE(mgr.CorruptionSuspected());
+    LocalCacheManagerTestAccess::NoteIfCorruption(mgr, SQLITE_CORRUPT);
+    CHECK(mgr.CorruptionSuspected());
+}

@@ -32,6 +32,11 @@ struct LocalCacheManagerTestAccess {
             mgr.SalvageFromQuarantine_(guard, quarantinedMain, quarantinedWal, reason);
         });
     }
+    /// The classification a write path with its own catch uses: raises the latch for a corruption code only.
+    static void NoteIfCorruption(LocalCacheManager& mgr, int code) {
+        const SQLite::Exception ex("injected test error", code);
+        mgr.NoteIfCorruption_("TestNote", ex);
+    }
     /// Runs a write transaction whose body throws a SQLite error with `code`, as a failing statement would.
     static void ThrowFromTxn(LocalCacheManager& mgr, int code) {
         mgr.RunTxn_("TestThrow", [&](const LocalCacheManager::ConnGuard&, SQLite::Database&) -> int {

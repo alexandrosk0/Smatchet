@@ -153,9 +153,7 @@ auto LocalCacheManager::RunTxn_(const char* op, Body&& body) -> decltype(body(st
                 continue;
             }
             LOG_ERROR("LocalCacheManager::%s failed after %lld ms err=%s", op, elapsedMs, ex.what());
-            if (smatchet::IsRebuildableCorruptCode(ex.getErrorCode())) {
-                NoteCorruption_(op, ex.what());
-            }
+            NoteIfCorruption_(op, ex);
             throw;
         }
     }

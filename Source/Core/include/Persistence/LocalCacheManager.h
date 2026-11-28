@@ -402,6 +402,9 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     void RebuildFreshAfterCorruption(const ConnGuard& guard, const std::string& reason, const OpenOptions& options);
     /// Raises the corruption latch for a failed `op` (logged once per object, however many writes then fail).
     void NoteCorruption_(const char* op, const char* what) noexcept;
+    /// Raises the latch when `ex` carries a corruption code. For a write path that catches its own exceptions (the
+    /// retention vacuum) and so cannot rely on `RunTxn_` to do it.
+    void NoteIfCorruption_(const char* op, const SQLite::Exception& ex) noexcept;
     std::atomic<bool> corruptionSuspected_{false};
 
     /// Sets CloseSignal() when destroyed. Declared first so it is destroyed last: by then `db_` and every prepared

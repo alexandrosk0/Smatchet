@@ -1297,9 +1297,11 @@ void AppController::MaybeStartCacheRetentionSweep_() {
         return;
     }
     // Only a file this process owns: never a memory-only session cache, and never a file borrowed from an older
-    // location another Smatchet may use.
+    // location another Smatchet may use. A file that has reported damage is left alone too: a purge or a vacuum
+    // moves pages, and the pages at risk can be the queues a repair would carry over.
     const smatchet::persistence::LocalCacheStatus status = GetLocalCacheStatus();
-    if (status.State != smatchet::persistence::LocalCacheState::Ready || status.UsingLegacyPath) {
+    if (status.State != smatchet::persistence::LocalCacheState::Ready || status.UsingLegacyPath ||
+        status.RepairSuggested) {
         return;
     }
     const std::shared_ptr<LocalCacheManager> cache = std::atomic_load(&Cache);
@@ -1373,7 +1375,7 @@ void AppController::RunCacheRetentionSweepOnWorker_(const std::weak_ptr<LocalCac
         // and spare a key a pane has taken up since the scan.
         const std::function<bool()> shouldStop = [this, &cache]() {
             return shuttingDown_.load() || cacheRecreating_.load() || cacheRecreateAbort_.load() ||
-                   std::atomic_load(&Cache) != cache;
+                   std::atomic_load(&Cache) != cache || cache->CorruptionSuspected();
         };
         const std::function<bool(const std::string&)> isKeyLive = [this](const std::string& key) {
             const std::vector<std::string> liveNow = LiveCacheBackendKeys();
