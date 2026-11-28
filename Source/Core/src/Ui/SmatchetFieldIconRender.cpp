@@ -10,6 +10,7 @@
 #include "StringUtil.h"
 #include "TicketGridModel.h"
 #include "TrackerFieldValueUtils.h"
+#include "TrackerHttpUtils.h"
 
 #include "imgui.h"
 
@@ -33,20 +34,24 @@ namespace {
 // Pure resolution/parsing half — extracted to SmatchetFieldIconRender_detail.cpp (gap-map
 // Tier 5 `_detail` pattern) so the untrusted-input logic is doctest-covered without this
 // TU's cpr/ImGui/texture-cache closure.
-using SmatchetFieldIconRender::detail::JoinDomainAndPath;
 using SmatchetFieldIconRender::detail::ParsePriorityJson;
 using SmatchetFieldIconRender::detail::ResolveJiraIconUrlReference;
+using SmatchetFieldIconRender::detail::ResolveSlugFallbackIconUrl;
 using SmatchetFieldIconRender::detail::SlugIsKnown;
 
 std::mutex g_jiraDomainForPriorityIconsMutex;
 std::string g_jiraDomainForPriorityIconsCache;
 std::chrono::steady_clock::time_point g_jiraDomainForPriorityIconsCacheAt{};
+std::string g_jiraDomainForPriorityIconsOverride; ///< Test seam; empty = use the saved configuration.
 
 /** Priority icon path resolution only needs domain; avoid ConfigManager::Load on every grid cell. */
 std::string GetCachedJiraDomainForPriorityIcons() {
     constexpr auto kTtl = std::chrono::seconds(60);
     const auto now = std::chrono::steady_clock::now();
     std::lock_guard<std::mutex> lock(g_jiraDomainForPriorityIconsMutex);
+    if (!g_jiraDomainForPriorityIconsOverride.empty()) {
+        return g_jiraDomainForPriorityIconsOverride;
+    }
     if (!g_jiraDomainForPriorityIconsCache.empty() && now - g_jiraDomainForPriorityIconsCacheAt < kTtl) {
         return g_jiraDomainForPriorityIconsCache;
     }
@@ -73,8 +78,12 @@ std::string TryBundledPriorityPngPath(const std::string& slug) {
 SmatchetFieldIconDiskCache::FetchFn ProductionFetch() {
     return [](const std::string& url) -> Result<SmatchetFieldIconDiskCache::IconBytes> {
         using R = Result<SmatchetFieldIconDiskCache::IconBytes>;
+        // The tracker's own redirect and TLS policy. No redirects: the same-origin check ran on `url`, and a
+        // redirect would carry the fetch to a host the check never saw (#2560); a 3xx is an ordinary failure
+        // (fallback icon, backoff). The SSL options give it the same trust anchor as tracker traffic (Android CA).
         /* PILLAR2_WORKER_ONLY */ // est-latency: ~3000ms — runs only inside the worker launched by LaunchIconResolve.
-        cpr::Response r = cpr::Get(cpr::Url{url}, cpr::Timeout{3000});
+        cpr::Response r =
+            cpr::Get(cpr::Url{url}, cpr::Timeout{3000}, MakeTrackerRedirectPolicy(), MakeTrackerSslOptions());
         if (r.error.code != cpr::ErrorCode::OK) {
             return R::Err(r.error.message);
         }
@@ -93,8 +102,63 @@ std::mutex& IconFetchFnMutex() {
     static std::mutex m;
     return m;
 }
+// Whether the tracker is offline, as last seen by the UI thread. The production fetch reads it on the worker:
+// while it is set the fetch is skipped (the disk cache still answers), so an unreachable tracker costs no
+// timeouts. The UI thread refreshes it from the live connectivity state before it launches any icon work.
+std::atomic<bool>& TrackerOfflineHint() {
+    static std::atomic<bool> hint(false);
+    return hint;
+}
+bool NoteTrackerOffline(const AppController& app) {
+    const bool offline = app.IsTrackerOffline();
+    TrackerOfflineHint().store(offline, std::memory_order_relaxed);
+    return offline;
+}
+
+// Keys whose resolve found no cached copy and skipped the fetch because the tracker was offline. This is not
+// a failure (no backoff entry): while the tracker stays offline the key is not relaunched every frame, and the
+// mark is dropped the first time it is seen online so the icon is fetched normally.
+std::mutex& OfflineSkippedMutex() {
+    static std::mutex m;
+    return m;
+}
+std::unordered_set<std::string>& OfflineSkippedKeys() {
+    static std::unordered_set<std::string> keys;
+    return keys;
+}
+void MarkOfflineSkipped(const std::string& key) {
+    std::lock_guard<std::mutex> lock(OfflineSkippedMutex());
+    std::unordered_set<std::string>& keys = OfflineSkippedKeys();
+    if (keys.size() >= static_cast<size_t>(smatchet::limits::Get().FieldIconFetchNegativeMax)) {
+        keys.clear();
+    }
+    keys.insert(key);
+}
+/// True while `key` was skipped offline and the tracker is still offline. Online, the mark is erased.
+bool OfflineSkipHolds(const std::string& key, bool offlineNow) {
+    std::lock_guard<std::mutex> lock(OfflineSkippedMutex());
+    std::unordered_set<std::string>& keys = OfflineSkippedKeys();
+    if (keys.empty()) {
+        return false;
+    }
+    const std::unordered_set<std::string>::iterator it = keys.find(key);
+    if (it == keys.end()) {
+        return false;
+    }
+    if (offlineNow) {
+        return true;
+    }
+    keys.erase(it);
+    return false;
+}
+
+// What production uses: the capped GET behind the offline gate. A test that restores the default gets this too.
+SmatchetFieldIconDiskCache::FetchFn GatedProductionFetch() {
+    return SmatchetFieldIconDiskCache::MakeOfflineGatedFetch(
+        ProductionFetch(), []() { return TrackerOfflineHint().load(std::memory_order_relaxed); });
+}
 SmatchetFieldIconDiskCache::FetchFn& IconFetchFnSlot() {
-    static SmatchetFieldIconDiskCache::FetchFn fn = ProductionFetch();
+    static SmatchetFieldIconDiskCache::FetchFn fn = GatedProductionFetch();
     return fn;
 }
 SmatchetFieldIconDiskCache::FetchFn CurrentIconFetchFn() {
@@ -235,8 +299,8 @@ void RevalidateIconOnWorker(const std::string& url) {
         cacheDir, url, CurrentIconFetchFn(), &SmatchetImageTextureCache::DecodeIconBytesAnyThread);
     if (result == SmatchetFieldIconDiskCache::RevalidateResult::Failed) {
         RecordIconFailure(key);
-    } else {
-        ClearIconFailure(key);
+    } else if (result != SmatchetFieldIconDiskCache::RevalidateResult::Skipped) {
+        ClearIconFailure(key); // an offline skip is neither: ask again once the tracker is back
     }
 }
 
@@ -261,6 +325,15 @@ void LaunchIconResolve(AppController& app, const std::string& key,
             } catch (const std::exception& ex) {
                 outcome.Ok = false;
                 outcome.Error = ex.what();
+            }
+            if (!outcome.Ok && outcome.Skipped) {
+                // Not cached and the tracker is offline: no failure, no backoff. The mark keeps the UI thread
+                // from relaunching this key every frame until the tracker is back.
+                LOG_DEBUG("FieldIcon: '%s' not cached and the tracker is offline; fetch skipped",
+                          key.substr(0, key.find('?')).c_str());
+                MarkOfflineSkipped(key);
+                claim->Release();
+                return;
             }
             if (!outcome.Ok) {
                 // The key may carry a signed query string: log only the part before it. An optional bundled
@@ -327,6 +400,12 @@ bool LoadOrFetchUrlImage(AppController& app, const std::string& url, SmatchetLoa
     const std::string urlKey = std::string("url:") + url;
     if (SmatchetImageTextureCache::TryGetCached(urlKey, out)) {
         return true;
+    }
+    // Offline with nothing cached: the worker already looked at the disk and skipped the fetch, so this reports
+    // a failure to the caller (which falls back) without a backoff entry; it ends the moment the tracker is back.
+    if (OfflineSkipHolds(urlKey, NoteTrackerOffline(app))) {
+        outError = "Icon not downloaded yet: the tracker is offline.";
+        return false;
     }
     // DR28: a recent failure is reported as a genuine failure (not deferred), so the caller negative-memos
     // the cell. The backoff expires, so a transient outage recovers on a later frame.
@@ -423,17 +502,23 @@ bool LoadTextureForResolvedPath(const AppController& app, const std::string& res
  */
 size_t PriorityResolveMemoCap() { return static_cast<size_t>(smatchet::limits::Get().PriorityResolveMemoMax); }
 struct PriorityResolveMemo {
-    std::string CacheKey;       ///< Texture-cache key (empty iff Negative).
-    std::string Label;          ///< Parsed friendly name; preserves tooltip text on the fast path.
-    bool Negative = false;      ///< True when the load failed and we want to suppress future retries.
-    long long NegativeAtMs = 0; ///< Steady-clock ms the negative was recorded; it expires on the DR28 window.
+    std::string CacheKey;         ///< Texture-cache key (empty iff Negative).
+    std::string Label;            ///< Parsed friendly name; preserves tooltip text on the fast path.
+    bool Negative = false;        ///< True when the load failed and we want to suppress future retries.
+    long long NegativeAtMs = 0;   ///< Steady-clock ms the negative was recorded; it expires on the DR28 window.
+    bool RecordedOffline = false; ///< Recorded while the tracker was offline: it ends when the tracker is back.
 };
 
 /// True while a negative memo is still inside the DR28 backoff window. An expired negative falls through to
 /// the slow path so a transient failure (offline start, a server that was briefly down) can recover instead
 /// of hiding the icon for the whole session.
-bool NegativeMemoActive(const PriorityResolveMemo& memo) {
+bool NegativeMemoActive(const PriorityResolveMemo& memo, const AppController& app) {
     if (!memo.Negative) {
+        return false;
+    }
+    // A negative recorded offline (an icon that is not cached, its fetch skipped) says nothing about the
+    // tracker once it is reachable again: drop it then, so the icon is fetched without waiting out the window.
+    if (memo.RecordedOffline && !app.IsTrackerOffline()) {
         return false;
     }
     const long long backoffMs =
@@ -465,7 +550,7 @@ void RememberPriorityResolution(const std::string& rawValue, const std::string& 
 /// icon URL/file genuinely cannot be resolved (offline, missing bundle, malformed JSON). Without
 /// this, ParsePriorityJson + LoadPriorityIconWithFallbacks would run on every frame for every
 /// such cell — dominating the FPS budget at typical grid sizes.
-void RememberNegativePriorityResolution(const std::string& rawValue, const std::string& label) {
+void RememberNegativePriorityResolution(const std::string& rawValue, const std::string& label, bool offline) {
     if (rawValue.empty())
         return;
     auto& m = PriorityRawValueToCacheKey();
@@ -476,6 +561,7 @@ void RememberNegativePriorityResolution(const std::string& rawValue, const std::
     entry.Label = label;
     entry.Negative = true;
     entry.NegativeAtMs = SteadyMillis(std::chrono::steady_clock::now());
+    entry.RecordedOffline = offline;
     m[rawValue] = entry;
 }
 
@@ -505,9 +591,7 @@ bool LoadPriorityIconWithFallbacks(AppController& app, const std::string& iconUr
         candidates.push_back(s);
     };
     pushUnique(ResolveJiraIconUrlReference(iconUrl, domain));
-    if (!slug.empty() && !domain.empty()) {
-        pushUnique(JoinDomainAndPath(domain, std::string("/images/icons/priorities/") + slug + ".png"));
-    }
+    pushUnique(ResolveSlugFallbackIconUrl(slug, domain));
     pushUnique(TryBundledPriorityPngPath(slug));
     if (candidates.empty()) {
         outLastError = "No priority icon source.";
@@ -566,9 +650,14 @@ void DrawLoadedIconWithLazyTooltip(const SmatchetLoadedIconTexture& icon, float 
 
 namespace SmatchetFieldIconRender {
 
+void SetPriorityIconDomainForTest(const std::string& domain) {
+    std::lock_guard<std::mutex> lock(g_jiraDomainForPriorityIconsMutex);
+    g_jiraDomainForPriorityIconsOverride = TrimCopyAsciiWhitespace(domain);
+}
+
 void SetIconFetchFnForTest(SmatchetFieldIconDiskCache::FetchFn fn) {
     std::lock_guard<std::mutex> lock(IconFetchFnMutex());
-    IconFetchFnSlot() = fn ? std::move(fn) : ProductionFetch();
+    IconFetchFnSlot() = fn ? std::move(fn) : GatedProductionFetch();
 }
 
 std::size_t PurgeDiskCache() {
@@ -642,7 +731,7 @@ bool TryGetInlineFieldIconTexture(const AppController& app, const TrackerField& 
         if (it != memo.end()) {
             // Negative entry inside its backoff window: return false without re-attempting. An expired
             // one falls through to the slow path.
-            if (NegativeMemoActive(it->second)) {
+            if (NegativeMemoActive(it->second, app)) {
                 return false;
             }
             if (!it->second.Negative && SmatchetImageTextureCache::TryGetCached(it->second.CacheKey, outIcon)) {
@@ -656,7 +745,7 @@ bool TryGetInlineFieldIconTexture(const AppController& app, const TrackerField& 
     std::string slug;
     if (!ParsePriorityJson(rawValue, iconUrl, label, slug)) {
         // Malformed / empty priority JSON: negative-cache so we don't keep parsing every frame.
-        RememberNegativePriorityResolution(rawValue, label);
+        RememberNegativePriorityResolution(rawValue, label, app.IsTrackerOffline());
         return false;
     }
     std::string resolvedKey;
@@ -665,7 +754,7 @@ bool TryGetInlineFieldIconTexture(const AppController& app, const TrackerField& 
                                        anyDeferred)) {
         // Don't negative-memo when a candidate is mid-download — next frame will hit the cache.
         if (!anyDeferred) {
-            RememberNegativePriorityResolution(rawValue, label);
+            RememberNegativePriorityResolution(rawValue, label, app.IsTrackerOffline());
         }
         return false;
     }
@@ -712,7 +801,7 @@ bool TryDrawFieldValueIcon(const AppController& app, const std::string& fieldId,
         if (it != memo.end()) {
             // DR28: a known-negative cell short-circuits — no re-parse, no re-fetch this frame — until its
             // backoff window ends; then the slow path retries it.
-            if (NegativeMemoActive(it->second)) {
+            if (NegativeMemoActive(it->second, app)) {
                 return false;
             }
             if (!it->second.Negative && SmatchetImageTextureCache::TryGetCached(it->second.CacheKey, icon)) {
@@ -733,7 +822,7 @@ bool TryDrawFieldValueIcon(const AppController& app, const std::string& fieldId,
     std::string slug;
     if (!ParsePriorityJson(rawValue, iconUrl, label, slug)) {
         // DR28: malformed / unparseable priority JSON — negative-memo so we stop re-parsing it.
-        RememberNegativePriorityResolution(rawValue, label);
+        RememberNegativePriorityResolution(rawValue, label, app.IsTrackerOffline());
         return false;
     }
 
@@ -745,7 +834,7 @@ bool TryDrawFieldValueIcon(const AppController& app, const std::string& fieldId,
         // DR28: record a negative only when nothing is mid-download — a deferred candidate will hit
         // the cache on a later frame, so negative-memoing it would suppress a load that is coming.
         if (!anyDeferred) {
-            RememberNegativePriorityResolution(rawValue, label);
+            RememberNegativePriorityResolution(rawValue, label, app.IsTrackerOffline());
         }
         return false;
     }

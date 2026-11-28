@@ -207,6 +207,22 @@ void DrawCatalogCueRetry(AppController& app, const std::string& paneId, float cu
     }
 }
 
+// Binds each edit that names no pane yet to `paneId`, so it is sent to, queued for and applied in that pane even if
+// focus moves before the pump reaches it (#2260). An edit that already names its pane keeps it: the long-text editor
+// binds to the pane that opened it, which need not be the focused pane hosting the modal (#2504). Same "unbound" rule
+// as DiscardQueuedGridFieldEditsOnBackendSwitch. The pane target is latched once, and only when there is an edit.
+void BindUnboundEditsToPane(AppController& app, const std::string& paneId, std::vector<PendingFieldEdit>& edits) {
+    if (edits.empty()) {
+        return;
+    }
+    const PendingActionTarget paneTarget = app.LatchPendingActionTargetForPane(paneId);
+    for (PendingFieldEdit& edit : edits) {
+        if (edit.Target.PaneId.empty()) {
+            edit.Target = paneTarget;
+        }
+    }
+}
+
 } // namespace
 
 // A pane whose column set resolved no field in its catalog renders every cell as plain text, with
@@ -456,15 +472,8 @@ void SmatchetUI::drawActiveProjectWindow(AppController& app, UiDrawSession& d, G
     }
 
     // Enqueue only — the pane-window host runs the dispatch pump + chip decay ONCE per
-    // frame (review MEDIUM-1: a per-pane pump faded chips N× faster). Each edit keeps
-    // THIS pane, so it is sent to, queued for and applied in it even if focus moves
-    // before the pump reaches it (#2260).
-    if (!pendingEdits.empty()) {
-        const PendingActionTarget paneTarget = app.LatchPendingActionTargetForPane(pane.id);
-        for (PendingFieldEdit& edit : pendingEdits) {
-            edit.Target = paneTarget;
-        }
-    }
+    // frame (review MEDIUM-1: a per-pane pump faded chips N× faster).
+    BindUnboundEditsToPane(app, pane.id, pendingEdits);
     EnqueueGridFieldEdits(d, pendingEdits, readOnlyMode);
     DrawGridBulkDialogs(app, d, pane, readOnlyMode);
     if (pane.focused) {

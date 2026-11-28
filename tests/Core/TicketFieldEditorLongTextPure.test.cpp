@@ -300,3 +300,33 @@ TEST_CASE("AssessLongTextSaveFidelity: multiple signals join in precedence order
     CHECK(rt < raw);
     CHECK(f.ToastSummary.find("; ") != std::string::npos);
 }
+
+TEST_CASE("LongTextDraftScope names the tracker site, the issue and the field (#2504)") {
+    using TicketFieldEditorLongTextPure::LegacyLongTextDraftScope;
+    using TicketFieldEditorLongTextPure::LongTextDraftScope;
+    CHECK(LongTextDraftScope("site-a", "PROJ-12", "description") == "site-a|PROJ-12|description");
+    // The same issue key on two sites keeps two drafts.
+    CHECK(LongTextDraftScope("site-a", "PROJ-12", "description") !=
+          LongTextDraftScope("site-b", "PROJ-12", "description"));
+    CHECK(LongTextDraftScope("site-a", "PROJ-12", "description") !=
+          LongTextDraftScope("site-a", "PROJ-12", "environment"));
+    // No site to name: nothing is kept.
+    CHECK(LongTextDraftScope("", "PROJ-12", "description").empty());
+    CHECK(LegacyLongTextDraftScope("PROJ-12", "description") == "PROJ-12|description");
+    CHECK(LongTextDraftScope("site-a", "PROJ-12", "description") != LegacyLongTextDraftScope("PROJ-12", "description"));
+}
+
+TEST_CASE("LegacyLongTextDraftAdoptable: a site-less draft comes back only when one site is open (#2504)") {
+    using TicketFieldEditorLongTextPure::LegacyLongTextDraftAdoptable;
+    // Every live pane is on the editor's site: no other site could have kept it.
+    CHECK(LegacyLongTextDraftAdoptable({"site-a"}, "site-a"));
+    CHECK(LegacyLongTextDraftAdoptable({"site-a", "site-a"}, "site-a"));
+    // Two sites open: the draft could belong to either, so neither gets it.
+    CHECK_FALSE(LegacyLongTextDraftAdoptable({"site-a", "site-b"}, "site-a"));
+    CHECK_FALSE(LegacyLongTextDraftAdoptable({"site-a", "site-b"}, "site-b"));
+    // The one live site is not the editor's.
+    CHECK_FALSE(LegacyLongTextDraftAdoptable({"site-b"}, "site-a"));
+    // No site to name, or no live context.
+    CHECK_FALSE(LegacyLongTextDraftAdoptable({"site-a"}, ""));
+    CHECK_FALSE(LegacyLongTextDraftAdoptable({}, "site-a"));
+}

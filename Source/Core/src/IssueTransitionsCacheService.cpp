@@ -9,6 +9,8 @@
 #include "Logger.h"
 #include "OfflineFirstPure.h"
 #include "StringUtil.h"
+#include "Sync/LookupFreshnessPure.h"
+#include "TimeNowPure.h"
 #include "TrackerError.h"
 
 #include <exception>
@@ -177,18 +179,39 @@ void IssueTransitionsCacheService::OnConnectivityRecovered() {
     learnedLoad_.ClearBackoff();
 }
 
+IssueTransitionsCacheService::StoredLearned
+IssueTransitionsCacheService::DecodeStoredLearned(const std::string& backendKey,
+                                                  const std::vector<LookupCacheRow>& rows, std::size_t& aged) {
+    // A remembered edge not refreshed for learned_workflow_max_age_days is not offered after a restart (the stored
+    // row stays; relearning it online refreshes its stamp).
+    const std::int64_t nowSec = TimeNowPure::NowUnixSeconds();
+    const std::int64_t maxAgeSec =
+        static_cast<std::int64_t>(smatchet::limits::Get().LearnedWorkflowMaxAgeDays) * 24 * 60 * 60;
+    StoredLearned decoded;
+    decoded.reserve(rows.size());
+    for (const LookupCacheRow& row : rows) {
+        if (!smatchet::sync::IsLookupRowRetained(row.UpdatedAtEpochSec, nowSec, maxAgeSec)) {
+            ++aged;
+            continue;
+        }
+        std::vector<TrackerFieldOption> opts;
+        if (smatchet::workflow::ParseTransitionTargets(row.PayloadJson, opts) && !opts.empty()) {
+            decoded.emplace_back(LearnedMemoryKey(backendKey, row.CacheKey), std::move(opts));
+        }
+    }
+    return decoded;
+}
+
 void IssueTransitionsCacheService::EnsureLearnedLoaded(const std::string& backendKey) {
     // SQLite read on a worker; never hold learnedMutex_ across it or across the launch.
     smatchet::offline::LoadSavedRowsOnce(
         deps_, learnedLoad_, backendKey, smatchet::workflow::kLearnedTransitionsKind, "the saved workflow",
         [this](const std::string& key, const std::vector<LookupCacheRow>& rows) {
-            std::vector<std::pair<std::string, std::vector<TrackerFieldOption>>> parsed;
-            parsed.reserve(rows.size());
-            for (const LookupCacheRow& row : rows) {
-                std::vector<TrackerFieldOption> opts;
-                if (smatchet::workflow::ParseTransitionTargets(row.PayloadJson, opts) && !opts.empty()) {
-                    parsed.emplace_back(LearnedMemoryKey(key, row.CacheKey), std::move(opts));
-                }
+            std::size_t aged = 0;
+            StoredLearned parsed = DecodeStoredLearned(key, rows, aged);
+            if (aged != 0) {
+                LOG_DEBUG("IssueTransitionsCacheService: skipped %zu remembered workflow rows older than %d days", aged,
+                          smatchet::limits::Get().LearnedWorkflowMaxAgeDays);
             }
             std::lock_guard<std::mutex> lock(learnedMutex_);
             for (auto& kv : parsed) {
