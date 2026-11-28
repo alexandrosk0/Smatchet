@@ -73,6 +73,16 @@ void RegisterEvictedUserTexturesAreFreed(ImGuiTestEngine* engine) {
             }
             handed.push_back(tex);
         }
+        const bool allCreated = handed.size() == static_cast<std::size_t>(kTextures);
+        IM_CHECK_NO_RET(allCreated);
+        if (!allCreated) {
+            // Release what was created (they are still WantCreate) and stop: the rest of the test counts on all of
+            // them.
+            for (std::size_t i = 0; i < handed.size(); ++i) {
+                SmatchetImageTextureCache::QueueUserTextureDestroy(handed[i]);
+            }
+            return;
+        }
         IM_CHECK_NO_RET(RegisteredCount(handed) == static_cast<std::size_t>(kTextures));
 
         // Let the backend upload them (WantCreate -> OK) so the destroy takes the real GPU path.
