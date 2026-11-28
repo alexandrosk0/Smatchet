@@ -1,7 +1,8 @@
 // Bucket-A doctest for the grid's cell-cursor math (Ui/GridCursorPure.h): every move at the edges, Tab wrap, the
-// skip-read-only sweep of a commit-and-move, range extend, and where a pasted text lands (PlanPaste). Header-only,
-// no ImGui.
+// skip-read-only sweep of a commit-and-move, range extend, where a pasted text lands (PlanPaste), and how a pending
+// key-edit request merges a later key (SpreadsheetState::RequestKeyEdit, #2514). Header-only, no ImGui.
 
+#include "SpreadsheetState.h"
 #include "Ui/GridCursorPure.h"
 
 #include <doctest/doctest.h>
@@ -244,4 +245,86 @@ TEST_CASE("PlanPaste: a quoted cell is unquoted only when it holds a tab or a li
 
 TEST_CASE("PlanPaste: the formula guard a grid copy adds is removed") {
     CHECK(Cells(PlanPaste("'=SUM(A1)\t'-2w\t'tis", {0, 0}, nullptr, kRows, kCols)) == "0,0==SUM(A1);0,1=-2w;0,2='tis;");
+}
+
+TEST_CASE("RequestKeyEdit: a key on a free state starts the request") {
+    SpreadsheetState st;
+    st.RequestKeyEdit(GridEditStart::Typed, "I-1", "summary", "a");
+    CHECK(st.KeyEditKind == GridEditStart::Typed);
+    CHECK(st.KeyEditIssueId == "I-1");
+    CHECK(st.KeyEditFieldId == "summary");
+    CHECK(st.KeyEditSeed == "a");
+    CHECK(st.KeyEditFrames == 0);
+}
+
+TEST_CASE("RequestKeyEdit: a second typed key for the same pending cell appends (#2514)") {
+    SpreadsheetState st;
+    st.RequestKeyEdit(GridEditStart::Typed, "I-1", "summary", "a");
+    st.KeyEditFrames = 1;
+    st.RequestKeyEdit(GridEditStart::Typed, "I-1", "summary", "b");
+    CHECK(st.KeyEditSeed == "ab");
+    CHECK(st.KeyEditKind == GridEditStart::Typed);
+    CHECK(st.KeyEditFrames == 1); // an extension never restarts the wait
+
+    SpreadsheetState utf8;
+    utf8.RequestKeyEdit(GridEditStart::Typed, "I-1", "summary", "\xC3\xA9");
+    utf8.RequestKeyEdit(GridEditStart::Typed, "I-1", "summary", "x");
+    CHECK(utf8.KeyEditSeed == "\xC3\xA9x");
+}
+
+TEST_CASE("RequestKeyEdit: F2 or Enter after a pending typed key is spent and the typed text stays") {
+    SpreadsheetState st;
+    st.RequestKeyEdit(GridEditStart::Typed, "I-1", "summary", "a");
+    st.RequestKeyEdit(GridEditStart::CaretAtEnd, "I-1", "summary", "");
+    CHECK(st.KeyEditKind == GridEditStart::Typed);
+    CHECK(st.KeyEditSeed == "a");
+    st.RequestKeyEdit(GridEditStart::SelectAll, "I-1", "summary", "");
+    CHECK(st.KeyEditKind == GridEditStart::Typed);
+    CHECK(st.KeyEditSeed == "a");
+}
+
+TEST_CASE("RequestKeyEdit: Enter then a typed key becomes Typed; F2 then a typed key keeps F2 with the seed") {
+    SpreadsheetState enter;
+    enter.RequestKeyEdit(GridEditStart::SelectAll, "I-1", "summary", "");
+    enter.RequestKeyEdit(GridEditStart::Typed, "I-1", "summary", "b");
+    CHECK(enter.KeyEditKind == GridEditStart::Typed);
+    CHECK(enter.KeyEditSeed == "b");
+
+    SpreadsheetState f2;
+    f2.RequestKeyEdit(GridEditStart::CaretAtEnd, "I-1", "summary", "");
+    f2.RequestKeyEdit(GridEditStart::Typed, "I-1", "summary", "b");
+    CHECK(f2.KeyEditKind == GridEditStart::CaretAtEnd);
+    CHECK(f2.KeyEditSeed == "b");
+    // A later F2 / Enter on that request is spent as well.
+    f2.RequestKeyEdit(GridEditStart::SelectAll, "I-1", "summary", "");
+    CHECK(f2.KeyEditKind == GridEditStart::CaretAtEnd);
+    CHECK(f2.KeyEditSeed == "b");
+}
+
+TEST_CASE("RequestKeyEdit: a request for another cell replaces the pending one") {
+    SpreadsheetState st;
+    st.RequestKeyEdit(GridEditStart::Typed, "I-1", "summary", "a");
+    st.KeyEditFrames = 2;
+    st.RequestKeyEdit(GridEditStart::Typed, "I-2", "summary", "b");
+    CHECK(st.KeyEditIssueId == "I-2");
+    CHECK(st.KeyEditFieldId == "summary");
+    CHECK(st.KeyEditSeed == "b");
+    CHECK(st.KeyEditFrames == 0);
+
+    st.KeyEditFrames = 2;
+    st.RequestKeyEdit(GridEditStart::CaretAtEnd, "I-2", "description", "");
+    CHECK(st.KeyEditKind == GridEditStart::CaretAtEnd);
+    CHECK(st.KeyEditIssueId == "I-2");
+    CHECK(st.KeyEditFieldId == "description");
+    CHECK(st.KeyEditSeed.empty());
+    CHECK(st.KeyEditFrames == 0);
+}
+
+TEST_CASE("RequestKeyEdit: after ClearKeyEdit a key starts fresh") {
+    SpreadsheetState st;
+    st.RequestKeyEdit(GridEditStart::Typed, "I-1", "summary", "a");
+    st.ClearKeyEdit();
+    st.RequestKeyEdit(GridEditStart::Typed, "I-1", "summary", "b");
+    CHECK(st.KeyEditKind == GridEditStart::Typed);
+    CHECK(st.KeyEditSeed == "b");
 }

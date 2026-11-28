@@ -474,6 +474,9 @@ void AppController::RefreshLocalDataCheckedImpl_(GridLiveContext& ctx, const std
     if (cache) {
         // The ticket orders this refresh against the others in flight for the pane (taken before the read starts).
         const std::uint64_t refreshTicket = ctx.localRefreshGate_.Begin();
+        if (localDataRefreshCounterForTest_) {
+            localDataRefreshCounterForTest_->fetch_add(1, std::memory_order_relaxed);
+        }
         // Full-table read stays OUTSIDE activeTicketsMutex_ (SQLite I/O under the tickets
         // mutex would block the UI-thread readers, Pillar 2); the generation re-check below
         // is therefore the authoritative gate, taken immediately before the swap-in.
@@ -1269,14 +1272,6 @@ std::shared_ptr<const TrackerField> AppController::FindFieldSnapshotById(const s
     const GridContextFieldCatalog& cat =
         fieldCatalog(); // latch once — lock/object must resolve to the same context (Pillar 3)
     return cat.FindFieldSnapshot(fieldId);
-}
-
-const TrackerField* AppController::FindFieldById(const std::string& fieldId) const {
-    // The pin keeps one catalog generation alive per thread until that thread's next lookup, so the raw
-    // pointer stays readable across a concurrent catalog swap for exactly that long.
-    thread_local std::shared_ptr<const TrackerField> pinned;
-    pinned = FindFieldSnapshotById(fieldId);
-    return pinned.get();
 }
 
 void AppController::ApplyCatalogCorrections(std::vector<TrackerField>& fields, const std::string& trackerType) {

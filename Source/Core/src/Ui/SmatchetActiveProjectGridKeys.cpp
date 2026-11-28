@@ -166,7 +166,9 @@ std::string TypedSeed(const ImGuiIO& io, bool shift) {
 }
 
 // F2 / Enter / a typed character on an editable active cell: leave a request for that cell's draw (the editor kinds
-// each open through their own code). Returns true when a request was made (the key is spent).
+// each open through their own code). A key for a cell whose request is still pending extends that request
+// (SpreadsheetState::RequestKeyEdit). Returns true when the key was taken: a request made or extended, or an F2 / Enter
+// spent on a pending one.
 bool RequestEditFromKeys(ActiveProjectDrawCtx& ctx, const GridDrawnColumnFieldIds& columnIds, const ImGuiIO& io,
                          bool shift, bool ctrl, bool alt) {
     SpreadsheetState& gs = ctx.pane.gridState;
@@ -190,11 +192,7 @@ bool RequestEditFromKeys(ActiveProjectDrawCtx& ctx, const GridDrawnColumnFieldId
     if (kind == GridEditStart::None) {
         return false;
     }
-    gs.KeyEditKind = kind;
-    gs.KeyEditIssueId = gs.ActiveIssueId;
-    gs.KeyEditFieldId = columnIds(gs.ActiveCol);
-    gs.KeyEditSeed = seed;
-    gs.KeyEditFrames = 0;
+    gs.RequestKeyEdit(kind, gs.ActiveIssueId, columnIds(gs.ActiveCol), seed);
     gs.ScrollToRow = gs.ActiveRow; // an off-screen active cell is brought into view so its draw can take the request
     gs.ScrollToCol = gs.ActiveCol;
     return true;

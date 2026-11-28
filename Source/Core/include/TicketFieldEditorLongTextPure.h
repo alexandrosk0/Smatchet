@@ -123,6 +123,26 @@ struct LongTextSaveFidelity {
 LongTextSaveFidelity AssessLongTextSaveFidelity(bool rawMode, const std::vector<std::string>& droppedAdfNodeTypes,
                                                 bool roundTripLossy, bool seedTruncated, bool conversionFailed);
 
+/// Draft-store scope of the long-text editor's kept edit: `backendKey|issueId|fieldId`. Same shape as
+/// WorklogDraftScope / CommentsDraftScope (site|issue), plus the field (#2504): two tracker sites can have an
+/// issue with the same key, and an edit kept on one must never come back, or be saved, on the other.
+/// Empty when `backendKey` is empty: with no site to name, nothing is kept.
+/// The scope names the cache key as it is now, so a draft kept under an old CacheBackendKey (the bare
+/// tracker kind before its identity was configured, or an earlier account) is not found after the key is
+/// rekeyed. Worklog and comment drafts behave the same way.
+std::string LongTextDraftScope(const std::string& backendKey, const std::string& issueId, const std::string& fieldId);
+
+/// The scope drafts were kept under before they named their site (#2504): `issueId|fieldId`. Used only to
+/// find such a draft; nothing is written under it any more.
+std::string LegacyLongTextDraftScope(const std::string& issueId, const std::string& fieldId);
+
+/// True when a draft kept under LegacyLongTextDraftScope may be brought back by an editor acting for
+/// `siteKey`. Such a draft does not say which site it was typed for, so it is offered only where no other
+/// site is open: every live pane context has the cache key `siteKey` (`liveSiteKeys` is
+/// IAppPendingActions::LiveCacheBackendKeys). With two sites open it could belong to either, and is not
+/// offered on any of them. False when `siteKey` is empty or no context is live.
+bool LegacyLongTextDraftAdoptable(const std::vector<std::string>& liveSiteKeys, const std::string& siteKey);
+
 } // namespace TicketFieldEditorLongTextPure
 
 #endif

@@ -13,6 +13,32 @@
 
 <!-- Latest first. Append on archival. -->
 
+- 2026-11-26 · legacy-find-field-by-id-pinned-accessor · [debt] · P3 — `AppController::FindFieldById` survives as a per-thread pinned raw-pointer accessor for callers in four files
+
+Details:
+The fix for #2501 moved every caller that goes through `IAppFields`, `IAppTicketMutations` or `IEditMetaDeps` to
+`FindFieldSnapshotById`, which returns a handle that shares the lifetime of the catalog generation the field lives
+in. The raw-pointer `AppController::FindFieldById` could not be removed in the same change: two of its callers sit in
+files another branch held a plan-lock on (`Source/Core/src/Ui/SmatchetGridUiSupport.cpp`,
+`tests/ui/grid_spreadsheet_keys.test.cpp`). It stays as a non-virtual accessor backed by a `thread_local` pin
+(`Source/Core/src/AppController_CatalogAndFieldEdit.cpp`), so the pointer is valid until the calling thread's next
+call. That guarantee is a documented rule, not something the type enforces, and the pin keeps one superseded
+generation alive per calling thread. Two more test files were left on it to keep the change small:
+`tests/ui/bulk_field_edit.test.cpp` and `tests/ui/offline_first.test.cpp`. Every remaining caller reads or copies
+the field at once.
+
+Concrete next action:
+When the `input-ux-w3-grid-s4` lock lifts, move the callers in those four files to `FindFieldSnapshotById`, delete
+`AppController::FindFieldById` and its pin, and drop the legacy-pin case from
+`tests/Core/AppControllerFieldCatalog.posix.test.cpp`.
+
+Resolution: applied 2026-11-28 (batch28-grid-drafts PR, branch `claude/batch28-grid-drafts`). The callers in
+`SmatchetGridUiSupport.cpp`, `grid_spreadsheet_keys.test.cpp`, `bulk_field_edit.test.cpp` and `offline_first.test.cpp`
+moved to `FindFieldSnapshotById`; `AppController::FindFieldById`, its `thread_local` pin and the legacy-pin case in
+`AppControllerFieldCatalog.posix.test.cpp` are deleted.
+Status: applied (2026-11-28; was: open)
+Last-reviewed: 2026-11-28
+
 # `postmortem-owed.sh`'s batched GraphQL fetch times out at the default window, and the failure reads as "last 20 merges clean"
 
 - **Category**: tooling
@@ -252,6 +278,27 @@ The same mechanism can drop a settings change made just before quit, when anothe
 Status: applied (2026-11-27; was: open)
 Last-reviewed: 2026-11-27
 
+# Shutdown tail flush: "no grid re-read" and the roster bucket-E test are not asserted
+
+- **Category**: test
+- **Priority**: P3
+- **Date**: 2026-11-28
+- **Observed on**: the cache-hardening RP-3 / EM-4 follow-up PR (shutdown flush, user-roster latest-wins queue).
+- **Status**: applied
+
+## What happened
+
+`docs/plans/active/cache-hardening.md` § Verification asks for two checks the follow-up PR does not carry:
+
+1. `AppControllerShutdown.posix` should assert that the tail flush runs a stranded `UpdateTicket` save **without** a grid re-read. The `shuttingDown_` early return in `AppController::SaveTicketThenRefresh_` is exercised by the existing case `~AppController's tail flush saves an UpdateTicket posted after the shutdown flag` (the row reaches the file and nothing crashes), but nothing counts re-reads, so a regression that re-read at quit would not fail a test.
+2. EM-4's bucket-E case `UsersRoster_SavesInOrder` in `tests/ui/offline_first.test.cpp` is replaced by the bucket-A cases `~AppController leaves the newest user roster in the cache file and never an older one` and `AppController::FlushUsersRosterSaves waits for a queued roster save`, which pin the same order and flush contract without the ImGui rig.
+
+## Concrete next action
+
+- Give `RefreshLocalDataCheckedImpl_` (or the posix test seam) an observable re-read counter, then assert `0` re-reads across the tail flush in the posix case above.
+- Add `UsersRoster_SavesInOrder` to `tests/ui/offline_first.test.cpp` only if a roster-in-the-grid behaviour is found that the bucket-A cases cannot reach; otherwise close this half as covered.
+
+Resolution: applied 2026-11-28 (cache-hardening wave, follow-up PR to #2548). (1) `AppController::SetLocalDataRefreshCounterForTest` counts each grid re-read the cache refresh makes; `AppControllerShutdown.posix` now asserts `0` re-reads after the tail flush runs a stranded `UpdateTicket` save. Mutation-checked: with the `shuttingDown_` early return in `SaveTicketThenRefresh_` disabled the case fails (`1 == 0`). (2) Bucket-E case `OfflineFirst/UsersRoster_SavesInOrder` added to `tests/ui/offline_first.test.cpp` (twenty stale rosters then the fixture roster; the restored roster is the newest and no stale account appears). It does not build or run in the Linux container; CI's bucket-E lane is its proof.
 # The plan CI-proof gate reads the `_*.md` meta-files in `docs/plans/active/` as plans
 
 - **Category**: tooling

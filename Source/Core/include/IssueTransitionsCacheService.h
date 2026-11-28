@@ -18,6 +18,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "Config/ConfigManager.h"
@@ -28,6 +29,7 @@
 
 class IEditMetaDeps;
 class ILookupCache;
+struct LookupCacheRow;
 
 class IssueTransitionsCacheService {
   public:
@@ -81,6 +83,11 @@ class IssueTransitionsCacheService {
     static std::string LearnedMemoryKey(const std::string& backendKey, const std::string& learnedKey);
     bool BackendSupportsTransitions() const;
     void EnsureLearnedLoaded(const std::string& backendKey);
+    using StoredLearned = std::vector<std::pair<std::string, std::vector<TrackerFieldOption>>>;
+    /// The stored workflow rows for `backendKey` as (memory key, targets), leaving out unreadable and empty ones and
+    /// those not refreshed for `learned_workflow_max_age_days` (counted in `aged`; a row of unknown age is kept).
+    static StoredLearned DecodeStoredLearned(const std::string& backendKey, const std::vector<LookupCacheRow>& rows,
+                                             std::size_t& aged);
     LearnOutcome RememberLearned(const std::string& backendKey, const TransitionsQuery& q,
                                  const std::vector<TrackerFieldOption>& options,
                                  const std::shared_ptr<ILookupCache>& store);

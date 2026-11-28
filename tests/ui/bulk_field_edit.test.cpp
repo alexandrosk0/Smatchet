@@ -239,11 +239,11 @@ bool PrepareGrid(ImGuiTestContext* ctx, AppController* app) {
     if (!WaitForConnectivity(ctx, *app, TrackerConnectivityState::AuthenticatedReachable)) {
         return false;
     }
-    if (app->FindFieldById(kPriorityField) == nullptr) {
+    if (app->FindFieldSnapshotById(kPriorityField) == nullptr) {
         app->RefreshFieldCatalog(ConfigManager::Load());
     }
-    if (app->FindFieldById(kPriorityField) == nullptr ||
-        app->FindFieldById(kPriorityField)->AllowedValueOptions.empty()) {
+    const std::shared_ptr<const TrackerField> priority = app->FindFieldSnapshotById(kPriorityField);
+    if (priority == nullptr || priority->AllowedValueOptions.empty()) {
         return false;
     }
     ctx->SetRef(kGridWindow);
@@ -854,7 +854,7 @@ static void RegisterCommandPath(ImGuiTestEngine* engine) {
         }
         BucketE::UiTestWriteScope writeScope;
         ctx->SetRef(kGridWindow);
-        const TrackerField* priority = env.App->FindFieldById(kPriorityField);
+        const std::shared_ptr<const TrackerField> priority = env.App->FindFieldSnapshotById(kPriorityField);
         BULK_REQUIRE(priority != nullptr);
         std::string trivialId;
         for (const TrackerFieldOption& option : priority->AllowedValueOptions) {
