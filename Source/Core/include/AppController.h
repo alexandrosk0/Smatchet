@@ -399,6 +399,10 @@ class AppController : public IAppThreading,
     /// cache database path, so `StartRecreateLocalCacheDatabase` has a real file to withdraw, wipe and reopen without
     /// a full `Initialize`. No production caller.
     bool OpenLocalCacheFileForTest(const std::string& dbPath);
+    /// TEST SEAM (headless AppController tests): counts every grid re-read from the local cache (each time
+    /// `RefreshLocalDataCheckedImpl_` reaches its full-table read) into `counter`, which the test keeps past
+    /// `~AppController` to see what the shutdown flush did. Set once before any worker runs. No production caller.
+    void SetLocalDataRefreshCounterForTest(std::shared_ptr<std::atomic<std::uint32_t>> counter);
     /// TEST SEAM (UI tests): marks the queued field edit `id` as suspended on a conflict carrying `contextJson`,
     /// the state the replay's conflict gate writes, then asks for the queue view to be reread (on a worker, so
     /// the caller waits for `GetOfflineQueueSnapshot` to show it). Writes state only: no conflict logic runs.
@@ -2064,6 +2068,8 @@ class AppController : public IAppThreading,
     /// also flushes the queue before shutdown flags the pool, so a save still queued reaches the file.
     smatchet::SerialTaskQueue catalogSnapshotIo_{
         [this](std::function<void()> task) { LaunchBackgroundTask(std::move(task)); }};
+    /// SetLocalDataRefreshCounterForTest's counter (null outside tests). Set once, before any worker runs.
+    std::shared_ptr<std::atomic<std::uint32_t>> localDataRefreshCounterForTest_;
     /// The user roster's saves (`SaveAvailableUsersForOfflineAsync`), off the UI thread (Pillar 2). A save sets the
     /// backend's slot in `pendingRosterByBackend_` and posts a task that writes whatever the slot holds then, so
     /// the newest roster wins and the queue never writes an obsolete one. Declared after `ticketSaves_` and
