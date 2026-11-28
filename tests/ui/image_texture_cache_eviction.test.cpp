@@ -66,8 +66,11 @@ void RegisterEvictedUserTexturesAreFreed(ImGuiTestEngine* engine) {
         for (int i = 0; i < kTextures; ++i) {
             ImTextureData* tex = nullptr;
             std::string error;
-            IM_CHECK_NO_RET(SmatchetImageTextureCache::CreateUserTexture(pixels, 8, 8, tex, error));
-            IM_CHECK_NO_RET(tex != nullptr);
+            const bool created = SmatchetImageTextureCache::CreateUserTexture(pixels, 8, 8, tex, error);
+            IM_CHECK_NO_RET(created);
+            if (!created || tex == nullptr) {
+                break; // never dereference a texture that was not created; the remaining checks then fail cleanly
+            }
             handed.push_back(tex);
         }
         IM_CHECK_NO_RET(RegisteredCount(handed) == static_cast<std::size_t>(kTextures));

@@ -48,9 +48,9 @@ bool TryGetInlineFieldIconTexture(const AppController& app, const TrackerField& 
 void SetIconFetchFnForTest(SmatchetFieldIconDiskCache::FetchFn fn);
 
 /**
- * Test seam: resolve relative priority `iconUrl`s and slug fallbacks against `domain` instead of the saved tracker
- * domain, so a test needs no configured profile. Pass an empty string to restore the saved configuration.
- * Thread-safe.
+ * Test seam: use `domain` instead of the saved tracker domain for priority icons: relative `iconUrl`s and slug
+ * fallbacks resolve against it, and absolute ones are host-checked against it. Pass an empty string to restore the
+ * saved configuration. Thread-safe.
  */
 void SetPriorityIconDomainForTest(const std::string& domain);
 

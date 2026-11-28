@@ -19,8 +19,9 @@
 //
 // Global state: the icon path is unique per run, so a second run in the same process never meets this run's
 // backoff or memo entry. While the domain override is set (a few seconds) the live grid's own priority icons
-// resolve against the test domain too and back off for the usual five minutes; the test restores both seams on
-// every exit path.
+// resolve against the test domain too: absolute icon urls on the real host are rejected, and a cell may settle on
+// its bundled icon or back off for the usual five minutes. That result stays until the texture is evicted, which
+// only affects this test process. The test restores both seams on every exit path.
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
