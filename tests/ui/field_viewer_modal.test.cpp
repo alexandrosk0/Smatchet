@@ -12,22 +12,27 @@
 #include "DraftStore.h"
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "FakeNetworkSwitch.h"
-#include "FakeTrackerClient.h" // the posts the fixture tracker received
+#include "FakeTrackerClient.h"  // the posts the fixture tracker received
+#include "PendingActionTypes.h" // the pane the long-text editor acts for
 #include "SmatchetCommentsModalUi.h"
-#include "TicketFieldEditor_detail.h" // OpenLongTextEditor + its test snapshot
+#include "TicketFieldEditorLongTextPure.h" // LongTextDraftScope
+#include "TicketFieldEditor_detail.h"      // OpenLongTextEditor + its test snapshot
 #include "TrackerFieldSchema.h"
 #include "Types/ConnectivityTypes.h"
 #include "Ui/SmatchetFieldViewerModalUi.h"
 #include "Ui/SmatchetSubmitKeys.h"
-#include "UiTestWriteScope.h" // the fresh profile is read-only, which disables the inputs under test
+#include "Ui/SmatchetUiSession.h" // g_ui: the grid edit pipeline a long-text Save goes through
+#include "UiTestWriteScope.h"     // the fresh profile is read-only, which disables the inputs under test
 
 #include "imgui.h"
 #include "imgui_internal.h" // the popup stack: which modal is on top
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -36,6 +41,9 @@
 #include <iterator>
 #include <string>
 #include <utility>
+#include <vector>
+
+extern UiDrawSession g_ui;
 
 namespace {
 
@@ -131,12 +139,38 @@ void CloseCommentsViewer(ImGuiTestContext* ctx) {
     }
 }
 
-void OpenLongTextForTest(AppController& app, const char* seed) {
+// The tracker sites the long-text cases open the editor on. Neither is a live pane context of the fixture:
+// the editor only keeps and restores drafts under the site it was opened for, and a Save carries that site.
+constexpr const char* kLongTextSiteA = "uitest-longtext-site-a";
+constexpr const char* kLongTextSiteB = "uitest-longtext-site-b";
+// The pane the long-text cases open the editor from. Never the fixture's pane, so a Save that reaches the
+// pipeline bound to the pane hosting the modal instead of this one is told apart (#2504).
+constexpr const char* kLongTextOpenerPane = "uitest-longtext-opener-pane";
+
+std::vector<std::string> BothLongTextSites() { return {kLongTextSiteA, kLongTextSiteB}; }
+
+// Opens the long-text editor for OFF-1's description as a cell of `paneId` on `siteKey` would, with
+// `liveSiteKeys` as the live pane contexts' sites (two sites by default). The target has no backend: a Save
+// fails at the send ("No tracker backend initialized.") instead of reaching any tracker.
+void OpenLongTextForTest(AppController& app, const char* seed, const char* siteKey = kLongTextSiteA,
+                         const char* paneId = kLongTextOpenerPane,
+                         const std::vector<std::string>& liveSiteKeys = BothLongTextSites()) {
     TrackerField field;
     field.Id = "description";
     field.Name = "Description";
-    OpenLongTextEditor(app, "OFF-1", field, "Description", seed, std::string());
+    PendingActionTarget owner;
+    owner.BackendKey = siteKey;
+    owner.PaneId = paneId;
+    OpenLongTextEditor(app, owner, liveSiteKeys, "OFF-1", field, "Description", seed, std::string());
 }
+
+// The draft-store scope the editor keeps OFF-1's description under on `siteKey`.
+std::string LongTextScopeForTest(const char* siteKey) {
+    return TicketFieldEditorLongTextPure::LongTextDraftScope(siteKey, "OFF-1", "description");
+}
+
+// The scope such a draft was kept under before drafts named their site.
+constexpr const char* kLegacyLongTextScope = "OFF-1|description";
 
 // Types `text` into the long-text editor and waits until the editor reports it as an unsaved edit.
 // That only happens when the editor has the keyboard, so it also proves where the caret is.
@@ -917,13 +951,13 @@ static void RegisterLongTextDraftComesBack(ImGuiTestEngine* engine) {
         OpenLongTextForTest(*app, "seed text");
         IM_CHECK_NO_RET(TypeIntoLongText(ctx, "abc"));
         smatchet::drafts::DraftEntry stored;
-        IM_CHECK_NO_RET(smatchet::drafts::Get("longtext", "OFF-1|description", stored));
+        IM_CHECK_NO_RET(smatchet::drafts::Get("longtext", LongTextScopeForTest(kLongTextSiteA), stored));
         IM_CHECK_NO_RET(stored.Text.find("abc") != std::string::npos);
         IM_CHECK_STR_EQ_NO_RET(stored.Base.c_str(), "seed text");
 
         CloseLongTextEditor(); // not a discard: the draft stays
         ctx->Yield(3);
-        IM_CHECK_NO_RET(smatchet::drafts::Get("longtext", "OFF-1|description", stored));
+        IM_CHECK_NO_RET(smatchet::drafts::Get("longtext", LongTextScopeForTest(kLongTextSiteA), stored));
 
         OpenLongTextForTest(*app, "seed text");
         IM_CHECK_NO_RET(YieldUntil(ctx, 30, []() { return SmatchetTest_GetLongTextEditorSnapshot().Active; }));
@@ -936,13 +970,175 @@ static void RegisterLongTextDraftComesBack(ImGuiTestEngine* engine) {
         // Esc asks (the restored text is unsaved), and discarding erases the draft.
         CloseLongTextForTest(ctx);
         IM_CHECK_NO_RET(!SmatchetTest_GetLongTextEditorSnapshot().Active);
-        IM_CHECK_NO_RET(!smatchet::drafts::Get("longtext", "OFF-1|description", stored));
+        IM_CHECK_NO_RET(!smatchet::drafts::Get("longtext", LongTextScopeForTest(kLongTextSiteA), stored));
 
         OpenLongTextForTest(*app, "seed text");
         ctx->Yield(4);
         IM_CHECK_NO_RET(!SmatchetTest_GetLongTextEditorSnapshot().DraftRestored);
         IM_CHECK_NO_RET(!SmatchetTest_GetLongTextEditorSnapshot().Dirty);
         CloseLongTextForTest(ctx);
+    };
+}
+
+// Opens the editor and waits until it has drawn, so the snapshot describes this open.
+static bool OpenLongTextAndWait(ImGuiTestContext* ctx, AppController& app, const char* seed, const char* siteKey,
+                                const std::vector<std::string>& liveSiteKeys = BothLongTextSites()) {
+    OpenLongTextForTest(app, seed, siteKey, kLongTextOpenerPane, liveSiteKeys);
+    const bool active = YieldUntil(ctx, 30, []() { return SmatchetTest_GetLongTextEditorSnapshot().Active; });
+    ctx->Yield(3);
+    return active;
+}
+
+// OfflineFirst/LongText_DraftStaysOnItsTrackerSite (#2504): two tracker sites can have an issue with the
+// same key. An edit kept on one site does not come back when the same field opens on the other, and the
+// other site's open does not touch it; it comes back on its own site.
+static void RegisterLongTextDraftStaysOnItsTrackerSite(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "LongText_DraftStaysOnItsTrackerSite");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        IM_CHECK_NO_RET(OpenLongTextAndWait(ctx, *app, "seed text", kLongTextSiteA));
+        IM_CHECK_NO_RET(TypeIntoLongText(ctx, "abc"));
+        smatchet::drafts::DraftEntry stored;
+        IM_CHECK_NO_RET(smatchet::drafts::Get("longtext", LongTextScopeForTest(kLongTextSiteA), stored));
+        IM_CHECK_NO_RET(stored.Text.find("abc") != std::string::npos);
+        IM_CHECK_NO_RET(!smatchet::drafts::Get("longtext", kLegacyLongTextScope, stored));
+
+        CloseLongTextEditor(); // not a discard: the draft stays
+        ctx->Yield(3);
+
+        IM_CHECK_NO_RET(OpenLongTextAndWait(ctx, *app, "seed text", kLongTextSiteB));
+        const LongTextEditorTestSnapshot otherSite = SmatchetTest_GetLongTextEditorSnapshot();
+        IM_CHECK_NO_RET(!otherSite.DraftRestored);
+        IM_CHECK_NO_RET(!otherSite.Dirty);
+        IM_CHECK_STR_EQ_NO_RET(otherSite.Buffer.c_str(), "seed text");
+        IM_CHECK_STR_EQ_NO_RET(otherSite.DraftScope.c_str(), LongTextScopeForTest(kLongTextSiteB).c_str());
+        CloseLongTextForTest(ctx); // untouched: closes at once
+        IM_CHECK_NO_RET(smatchet::drafts::Get("longtext", LongTextScopeForTest(kLongTextSiteA), stored));
+
+        IM_CHECK_NO_RET(OpenLongTextAndWait(ctx, *app, "seed text", kLongTextSiteA));
+        const LongTextEditorTestSnapshot ownSite = SmatchetTest_GetLongTextEditorSnapshot();
+        IM_CHECK_NO_RET(ownSite.DraftRestored);
+        IM_CHECK_NO_RET(ownSite.Buffer.find("abc") != std::string::npos);
+        CloseLongTextForTest(ctx); // discards: the draft is erased
+        IM_CHECK_NO_RET(!smatchet::drafts::Get("longtext", LongTextScopeForTest(kLongTextSiteA), stored));
+    };
+}
+
+// OfflineFirst/LongText_LegacyDraftComesBackOnlyWhenOneSiteIsOpen (#2504): a draft kept before drafts named
+// their tracker site could belong to any site. With two sites open it is offered on neither and stays in the
+// store. With only one site open it comes back there (still saying the saved text changed when it did), and
+// moves under that site, so no other site gets it later.
+static void RegisterLongTextLegacyDraftOnlyWhenOneSiteIsOpen(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "LongText_LegacyDraftComesBackOnlyWhenOneSiteIsOpen");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        IM_CHECK_NO_RET(smatchet::drafts::Put("longtext", kLegacyLongTextScope, "old edit", "seed text"));
+        smatchet::drafts::DraftEntry stored;
+
+        // Two sites open: not offered, not lost.
+        IM_CHECK_NO_RET(OpenLongTextAndWait(ctx, *app, "seed text", kLongTextSiteB));
+        IM_CHECK_NO_RET(!SmatchetTest_GetLongTextEditorSnapshot().DraftRestored);
+        IM_CHECK_STR_EQ_NO_RET(SmatchetTest_GetLongTextEditorSnapshot().Buffer.c_str(), "seed text");
+        CloseLongTextForTest(ctx);
+        IM_CHECK_NO_RET(smatchet::drafts::Get("longtext", kLegacyLongTextScope, stored));
+
+        // Only site A open: it comes back, and the saved text changed since it was typed.
+        const std::vector<std::string> onlySiteA{kLongTextSiteA};
+        IM_CHECK_NO_RET(OpenLongTextAndWait(ctx, *app, "other text", kLongTextSiteA, onlySiteA));
+        const LongTextEditorTestSnapshot adopted = SmatchetTest_GetLongTextEditorSnapshot();
+        IM_CHECK_NO_RET(adopted.DraftRestored);
+        IM_CHECK_NO_RET(adopted.DraftBaseChanged);
+        IM_CHECK_STR_EQ_NO_RET(adopted.Buffer.c_str(), "old edit");
+        IM_CHECK_NO_RET(smatchet::drafts::Get("longtext", LongTextScopeForTest(kLongTextSiteA), stored));
+        IM_CHECK_STR_EQ_NO_RET(stored.Text.c_str(), "old edit");
+        IM_CHECK_STR_EQ_NO_RET(stored.Base.c_str(), "seed text");
+        IM_CHECK_NO_RET(!smatchet::drafts::Get("longtext", kLegacyLongTextScope, stored)); // moved
+        CloseLongTextEditor(); // not a discard: the draft stays under site A
+        ctx->Yield(3);
+
+        // Site B alone later: the draft belongs to site A now.
+        const std::vector<std::string> onlySiteB{kLongTextSiteB};
+        IM_CHECK_NO_RET(OpenLongTextAndWait(ctx, *app, "other text", kLongTextSiteB, onlySiteB));
+        IM_CHECK_NO_RET(!SmatchetTest_GetLongTextEditorSnapshot().DraftRestored);
+        CloseLongTextForTest(ctx);
+        IM_CHECK_NO_RET(smatchet::drafts::Get("longtext", LongTextScopeForTest(kLongTextSiteA), stored));
+        smatchet::drafts::Erase("longtext", LongTextScopeForTest(kLongTextSiteA));
+    };
+}
+
+// The long-text Save of OFF-1's description, while the grid pipeline still holds it: queued, or the edit
+// dispatched last. Null when neither is that Save.
+static const PendingFieldEdit* LongTextSaveInPipeline() {
+    for (const PendingFieldEdit& edit : g_ui.queuedFieldEdits) {
+        if (edit.IssueId == "OFF-1" && edit.Field.Id == "description") {
+            return &edit;
+        }
+    }
+    if (g_ui.inFlightEdit.IssueId == "OFF-1" && g_ui.inFlightEdit.Field.Id == "description") {
+        return &g_ui.inFlightEdit;
+    }
+    return nullptr;
+}
+
+// Leaves no trace of the case's failed Save for later cases: nothing queued or kept for the fake site, no
+// banner, no cell feedback. Returns how many offline rows the Save left for the fake site (expected none).
+static std::size_t ClearLongTextSaveTraces(AppController& app) {
+    g_ui.queuedFieldEdits.erase(
+        std::remove_if(g_ui.queuedFieldEdits.begin(), g_ui.queuedFieldEdits.end(),
+                       [](const PendingFieldEdit& edit) { return edit.Target.PaneId == kLongTextOpenerPane; }),
+        g_ui.queuedFieldEdits.end());
+    std::vector<std::int64_t> rows;
+    for (const PendingFieldEditRecord& row : app.GetPendingFieldEdits()) {
+        if (row.BackendKey == kLongTextSiteA) {
+            rows.push_back(row.Id);
+        }
+    }
+    if (!rows.empty()) {
+        app.DeletePendingFieldEdits(rows);
+    }
+    g_ui.gridEditError.clear();
+    g_ui.gridEditSuccess.clear();
+    g_ui.cellFeedbackByKey.erase("OFF-1|description");
+    return rows.size();
+}
+
+// OfflineFirst/LongText_SaveBindsToTheOpeningPane (#2504): the editor is hosted by the focused pane, but a
+// Save goes to the pane whose cell opened it, the same site its draft was kept for. The edit that reaches
+// the grid pipeline names the opener pane and its site, not the hosting pane. The target has no backend, so
+// the send fails ("No tracker backend initialized.") and nothing is queued.
+static void RegisterLongTextSaveBindsToTheOpeningPane(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "LongText_SaveBindsToTheOpeningPane");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        IM_CHECK_NO_RET(g_ui.focusedPane().id != kLongTextOpenerPane);
+        IM_CHECK_NO_RET(YieldUntil(ctx, 600, []() { return !g_ui.hasInFlightEdit; }));
+        g_ui.inFlightEdit = PendingFieldEdit(); // only this case's Save may match below
+
+        IM_CHECK_NO_RET(OpenLongTextAndWait(ctx, *app, "seed text", kLongTextSiteA));
+        IM_CHECK_NO_RET(TypeIntoLongText(ctx, "abc"));
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+        IM_CHECK_NO_RET(YieldUntil(ctx, 30, []() { return !SmatchetTest_GetLongTextEditorSnapshot().Active; }));
+        const LongTextEditorTestSnapshot saved = SmatchetTest_GetLongTextEditorSnapshot();
+        IM_CHECK_STR_EQ_NO_RET(saved.LastCommitTargetBackendKey.c_str(), kLongTextSiteA);
+        IM_CHECK_STR_EQ_NO_RET(saved.LastCommitTargetPaneId.c_str(), kLongTextOpenerPane);
+
+        // What reached the pipeline, past the grid loop that binds unbound edits to the hosting pane.
+        IM_CHECK_NO_RET(YieldUntil(ctx, 30, []() { return LongTextSaveInPipeline() != nullptr; }));
+        const PendingFieldEdit* reached = LongTextSaveInPipeline();
+        if (reached != nullptr) {
+            IM_CHECK_STR_EQ_NO_RET(reached->Target.PaneId.c_str(), kLongTextOpenerPane);
+            IM_CHECK_STR_EQ_NO_RET(reached->Target.BackendKey.c_str(), kLongTextSiteA);
+        }
+
+        // The send fails for want of a backend; wait for it to settle, then leave nothing behind.
+        IM_CHECK_NO_RET(YieldUntil(ctx, 600, []() {
+            return !g_ui.hasInFlightEdit &&
+                   std::none_of(g_ui.queuedFieldEdits.begin(), g_ui.queuedFieldEdits.end(),
+                                [](const PendingFieldEdit& edit) { return edit.Target.PaneId == kLongTextOpenerPane; });
+        }));
+        IM_CHECK_NO_RET(ClearLongTextSaveTraces(*app) == 0);
+        smatchet::drafts::DraftEntry stored;
+        IM_CHECK_NO_RET(!smatchet::drafts::Get("longtext", LongTextScopeForTest(kLongTextSiteA), stored));
     };
 }
 
@@ -1018,6 +1214,9 @@ extern "C" void SmatchetRegisterFieldViewerModalTests(ImGuiTestEngine* engine) {
     RegisterCommentsReopenWhilePostingClears(engine);
     RegisterCommentsDiscardErasesDraft(engine);
     RegisterLongTextDraftComesBack(engine);
+    RegisterLongTextDraftStaysOnItsTrackerSite(engine);
+    RegisterLongTextLegacyDraftOnlyWhenOneSiteIsOpen(engine);
+    RegisterLongTextSaveBindsToTheOpeningPane(engine);
     RegisterDraftStorePersistsAndReloads(engine);
 }
 

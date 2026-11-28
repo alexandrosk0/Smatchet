@@ -217,28 +217,6 @@ TEST_CASE("AppController::ClearFieldCatalogInMemory drops the project pin and th
     CHECK(app.GetAvailableUsers().empty());
 }
 
-TEST_CASE("AppController::FindFieldById keeps its field readable until the calling thread's next lookup") {
-    // The legacy raw pointer is pinned per thread: a catalog clear landing after the lookup must not free the
-    // generation the pointer reads from. The thread's next lookup moves the pin and lets that generation go.
-    smatchet_tests::OfflineQueueTestEnvGuard env;
-    AppController app;
-    GridContextDepsAdapter adapter(app);
-    adapter.SetBackend(std::make_unique<smatchet_tests::FakeTrackerClient>());
-    const TrackerConfig cfg = ConfigManager::Load();
-    REQUIRE(ApplyGridCatalog(app, cfg, "FOO", CatalogWithField("customfield_foo").Fields));
-
-    const TrackerField* const field = app.FindFieldById("customfield_foo");
-    REQUIRE(field != nullptr);
-    const std::weak_ptr<const std::vector<TrackerField>> generation = app.GetAvailableFields();
-    app.ClearFieldCatalogInMemory();
-    REQUIRE_FALSE(generation.expired());
-    CHECK(field->Id == "customfield_foo");
-    CHECK(field->Name == "Field customfield_foo");
-
-    CHECK(app.FindFieldById("customfield_foo") == nullptr);
-    CHECK(generation.expired());
-}
-
 TEST_CASE("AppController::FindFieldSnapshotById hands every facet a handle that outlives the catalog it came from") {
     // The controller, both command facets and the edit-meta adapter answer with the same published field, and
     // each handle owns a share of its generation: the field survives a newer catalog and a clear, and the

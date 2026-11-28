@@ -782,7 +782,9 @@ void RenderTextEditor(AppController& app, const CachedTicket& ticket, const Trac
             if (state.EditJustStarted) {
                 const std::string& label = !field.Name.empty() ? field.Name : field.Id;
                 const std::string richValue = ticket.GetFieldRichValue(field.Id);
-                OpenLongTextEditor(app, ticket.id, field, label, currentValue, richValue);
+                // Latched once per open: the editor's draft and its Save belong to this cell's pane (#2504).
+                OpenLongTextEditor(app, LatchLongTextOwnerTarget(app), app.LiveCacheBackendKeys(), ticket.id, field,
+                                   label, currentValue, richValue);
                 // Do NOT call ImGui::OpenPopup here — we are inside a table cell.
                 // ImGui requires OpenPopup and BeginPopupModal at the same window depth.
                 // RenderLongTextModal (called after EndTable) sees JustOpened=true and
@@ -1187,8 +1189,13 @@ struct CellIdScope {
 // cursor keys leave the request on `state` and the cell consumes it on its next draw). Each editor kind opens through
 // the code that already owns it, so a keyboard open and a click open reach the same state:
 // Text cells start the inline editor: F2 puts the caret at the end, Enter selects the value, and a typed character
-// replaces it. Dropdown cells (single / multi select, cascading, labels) arm the popup, which opens on its next draw,
-// and a typed character is queued again so the dropdown's filter takes it. Date cells open their picker.
+// replaces it; a typed seed on an F2 request (F2, then a character before the cell was drawn) is appended to the
+// value. Dropdown cells (single / multi select, cascading, labels) arm the popup, which opens on its next draw, and a
+// typed character is queued again so the dropdown's filter takes it. Date cells open their picker.
+// A typed seed counts as newer input than a value the tracker rejected: the editor opens on the live value plus the
+// seed, not on the rejected value (SeedFromRejectedValue reseeds only an untouched buffer). When the value plus the
+// seed does not fit the 511-byte edit buffer, the seed is dropped and F2 opens on the value alone; that limit is
+// accepted.
 // A request for another cell stays for it; the caller drops what no cell took.
 void StartEditFromKey(const CachedTicket& ticket, const TicketGridColumn& column, const TrackerField& field,
                       const std::string& currentValue, SpreadsheetState& state) {
@@ -1202,6 +1209,14 @@ void StartEditFromKey(const CachedTicket& ticket, const TicketGridColumn& column
     case TicketGridColumn::RenderPlan::TextEditor:
         if (kind == GridEditStart::Typed && !TrackerFieldPayload::FieldUsesAdfDocument(field)) {
             state.StartEditingFieldWithText(ticket.id, field.Id, currentValue, seed);
+        } else if (kind == GridEditStart::CaretAtEnd && !seed.empty() &&
+                   currentValue.size() + seed.size() < sizeof(state.EditBuffer) &&
+                   !TrackerFieldPayload::FieldUsesAdfDocument(field)) {
+            // F2 then a typed character: the text is appended and the caret stays at the end. Only when the whole
+            // result fits the buffer, so a cut never splits a UTF-8 sequence of the seed.
+            state.StartEditingFieldWithText(ticket.id, field.Id, currentValue, currentValue + seed);
+            state.PendingGridInputTextDeselect = true;
+            state.PendingGridInputTextSelectAll = false;
         } else {
             state.StartEditingField(ticket.id, field.Id, currentValue);
             // StartEditingField puts the caret at the end (F2); Enter keeps ImGui's select-all instead.
@@ -1218,7 +1233,7 @@ void StartEditFromKey(const CachedTicket& ticket, const TicketGridColumn& column
     case TicketGridColumn::RenderPlan::Labels:
         state.EditArmedKey = ticket.id + "::" + field.Id;
         state.EditArmedJustOpened = true;
-        if (kind == GridEditStart::Typed && !seed.empty()) {
+        if (!seed.empty()) { // a Typed seed, or one an F2 request picked up while it waited
             ImGui::GetIO().AddInputCharactersUTF8(seed.c_str());
         }
         break;

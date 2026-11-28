@@ -319,7 +319,9 @@ struct SpreadsheetState {
     int PageRows = 10;
     /// A key asked to open the editor of one cell (issue, field); the cell's own draw consumes it on the next frame, so
     /// every editor kind opens through the code that already owns it. Unconsumed requests (the cell is scrolled out
-    /// of view, read-only) are dropped by the key handler after that frame.
+    /// of view, read-only) are dropped by the key handler after a few frames (KeyEditFrames). A later key for the same
+    /// still-pending cell extends the request instead of replacing it (RequestKeyEdit); a CaretAtEnd request may carry
+    /// a seed, which is appended to the value.
     GridEditStart KeyEditKind = GridEditStart::None;
     std::string KeyEditIssueId;
     std::string KeyEditFieldId;
@@ -477,6 +479,30 @@ struct SpreadsheetState {
         KeyEditIssueId.clear();
         KeyEditFieldId.clear();
         KeyEditSeed.clear();
+        KeyEditFrames = 0;
+    }
+
+    /// A key asks to open the editor of (issueId, fieldId). While a request for that same cell is still pending (its
+    /// column was scrolled out of view, so the cell takes it a frame or two later), a later key extends the request
+    /// instead of replacing it, so no typed character is lost: typed text is appended to the seed (after Enter the
+    /// request becomes Typed, the same as Enter-then-type), and a later F2 / Enter is spent with the request unchanged.
+    /// An extension does not reset KeyEditFrames, so a stream of keys cannot keep a request alive past its wait.
+    /// A request for another cell replaces the pending one (#2514).
+    void RequestKeyEdit(GridEditStart kind, const std::string& issueId, const std::string& fieldId,
+                        const std::string& seed) {
+        if (KeyEditKind != GridEditStart::None && KeyEditIssueId == issueId && KeyEditFieldId == fieldId) {
+            if (kind == GridEditStart::Typed) {
+                if (KeyEditKind == GridEditStart::SelectAll) {
+                    KeyEditKind = GridEditStart::Typed;
+                }
+                KeyEditSeed += seed;
+            }
+            return;
+        }
+        KeyEditKind = kind;
+        KeyEditIssueId = issueId;
+        KeyEditFieldId = fieldId;
+        KeyEditSeed = seed;
         KeyEditFrames = 0;
     }
 
