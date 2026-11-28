@@ -665,12 +665,19 @@ void LocalCacheManager::DeleteTickets(const std::string& backendKey, const std::
     if (ids.empty()) {
         return;
     }
+    // One transaction per chunk of kDeleteChunkTickets, so the connection guard (shared with every UI-thread cache
+    // call) is released between chunks however large the stale set is. A chunk deletes whole tickets, so an error
+    // part-way leaves the earlier chunks deleted and the rest in place, as the per-row delete it replaces did.
+    constexpr std::size_t kDeleteChunkTickets = 500;
     try {
-        RunTxn_("DeleteTickets", [&](const ConnGuard& guard, SQLite::Database&) {
-            for (const std::string& id : ids) {
-                deleteTicketRows_(guard, backendKey, id);
-            }
-        });
+        for (std::size_t offset = 0; offset < ids.size(); offset += kDeleteChunkTickets) {
+            const std::size_t end = (std::min)(ids.size(), offset + kDeleteChunkTickets);
+            RunTxn_("DeleteTickets", [&](const ConnGuard& guard, SQLite::Database&) {
+                for (std::size_t i = offset; i < end; ++i) {
+                    deleteTicketRows_(guard, backendKey, ids[i]);
+                }
+            });
+        }
     } catch (const std::exception& ex) {
         LOG_ERROR("LocalCacheManager::DeleteTickets failed rows=%zu err=%s", ids.size(), ex.what());
         throw;

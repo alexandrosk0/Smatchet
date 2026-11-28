@@ -392,4 +392,26 @@ TEST_SUITE("LocalCacheGetTicketsByIds") {
             CHECK(row.fieldRichValues == single.fieldRichValues);
         }
     }
+
+    TEST_CASE("DeleteTickets removes a set larger than one transaction, with its meta, and only that set") {
+        SqliteMemFixture fx;
+        std::vector<CachedTicket> stored;
+        std::vector<TicketSyncMeta> metas;
+        std::vector<std::string> stale;
+        for (std::size_t i = 0; i < 1201; ++i) {
+            stored.push_back(RichRow(IdOf(i)));
+            metas.push_back(Meta("T", {"summary"}));
+            if (i % 2 == 0) {
+                stale.push_back(IdOf(i)); // 601 ids: two transactions
+            }
+        }
+        fx.Ref().SaveTicketsWithSyncMeta("K", stored, metas);
+        fx.Ref().SaveTickets("OTHER", {RichRow(IdOf(0))});
+        fx.Ref().DeleteTickets("K", stale);
+        const std::vector<std::string> left = fx.Ref().GetAllTicketIds("K");
+        CHECK(left.size() == 600u);
+        CHECK(fx.Ref().GetTicketSyncMeta("K").size() == 600u);
+        CHECK(fx.Ref().GetTicketsByIds("K", {IdOf(0), IdOf(2), IdOf(1)}).size() == 1u); // only the odd one is left
+        CHECK(fx.Ref().GetTicketsByIds("OTHER", {IdOf(0)}).size() == 1u);               // another backend is untouched
+    }
 }

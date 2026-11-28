@@ -79,8 +79,8 @@ class ISyncCache {
         }
         return rows;
     }
-    /// DeleteTicket for each of `ids` (rows, field values and meta), in one transaction where the
-    /// implementation can.
+    /// DeleteTicket for each of `ids` (rows, field values and meta), in bounded transactions where the
+    /// implementation can (LocalCacheManager: 500 tickets each, so a large set never holds its connection long).
     virtual void DeleteTickets(const std::string& backendKey, const std::vector<std::string>& ids) {
         for (const std::string& id : ids) {
             DeleteTicket(backendKey, id);

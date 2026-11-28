@@ -374,7 +374,8 @@ void TicketSyncService::ApplyIssueFetchPack(TrackerIssueFetchPack pack) {
                 keepIds.insert(t.id);
             }
         }
-        // Ids only: the sweep needs no row bodies, and one DeleteTickets call is one transaction.
+        // Ids only: the sweep needs no row bodies, and one DeleteTickets call removes the stale set in bounded
+        // transactions.
         const std::vector<std::string> existingIds = deps_.Cache()->GetAllTicketIds(backendKey);
         // Single source of truth for the wipe decision — the same helper the streaming path uses,
         // so the empty-full-sync data-loss guard can never drift between the two apply paths.
