@@ -338,10 +338,11 @@ void AppController::InitConfig(const std::string& dbPath, const std::string& bac
     // `Cache` at runtime and frees the old manager, which a held `*Cache` would dangle on.
     smatchet::ai::chat_persist::Start([this]() { return std::atomic_load(&Cache); }, mainThreadDispatcher,
                                       [](std::size_t idx, std::int64_t rowId) {
-                                          // Only an unfilled slot: a late reply for a message of a history that has
-                                          // since been replaced (a reopened cache) must not land on a loaded row.
+                                          // Only an unfilled slot (a real row id is always positive): a late reply
+                                          // for a message of a history that has since been replaced (a reopened
+                                          // cache) must not land on a loaded row.
                                           if (idx < g_ui.assistantHistoryRowIds.size() &&
-                                              g_ui.assistantHistoryRowIds[idx] == -1) {
+                                              g_ui.assistantHistoryRowIds[idx] <= 0) {
                                               g_ui.assistantHistoryRowIds[idx] = rowId;
                                           }
                                       });
