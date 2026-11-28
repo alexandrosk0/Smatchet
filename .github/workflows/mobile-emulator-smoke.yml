@@ -93,25 +93,30 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Set up JDK 17 (AGP 8.5 toolchain) + Gradle dependency cache
+      - name: Set up JDK 17 (AGP 8.5 toolchain)
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "17"
-          # Restores ~/.gradle/caches + ~/.gradle/wrapper, so a run only reaches Maven
-          # Central / the Gradle plugin portal for what changed. Without it every run
-          # downloads the whole AGP classpath and fails outright when Central answers
-          # 429 Too Many Requests to the shared runner addresses. A develop push seeds
-          # the entry for PR runs. This job only runs assembleDebug, so it must not
-          # share an entry with the APK job in build-and-test.yml (which also runs
-          # testDebugUnitTest): the emulator script is hashed in as well, giving this
-          # job a key of its own.
-          cache: gradle
-          cache-dependency-path: |
-            Source/Mobile/AndroidApp/**/*.gradle
-            Source/Mobile/AndroidApp/gradle/wrapper/gradle-wrapper.properties
-            Source/Mobile/AndroidApp/gradle.properties
-            .github/scripts/mobile-emulator-smoke.sh
+
+      - name: Cache Gradle dependencies
+        # ~/.gradle/caches + ~/.gradle/wrapper, so a run only reaches Maven Central / the
+        # Gradle plugin portal for what changed. Without it every run downloads the whole
+        # AGP classpath and fails outright when Central answers 429 Too Many Requests to
+        # the shared runner addresses. The key hashes the Gradle files; when they change,
+        # restore-keys falls back to the newest entry with this prefix, so only the delta
+        # is downloaded, and the new key is saved after a successful job. A develop push
+        # seeds entries for PR runs. The prefix is per job: this job only runs
+        # assembleDebug, so it must not share an entry with the APK job in
+        # build-and-test.yml (which also runs testDebugUnitTest).
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-emulator-${{ runner.os }}-${{ hashFiles('Source/Mobile/AndroidApp/**/*.gradle', 'Source/Mobile/AndroidApp/gradle/wrapper/gradle-wrapper.properties', 'Source/Mobile/AndroidApp/gradle.properties') }}
+          restore-keys: |
+            gradle-emulator-${{ runner.os }}-
 
       - name: Install OpenSSL build prereqs + ninja
         uses: ./.github/actions/apt-install
