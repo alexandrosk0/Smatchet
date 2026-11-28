@@ -128,7 +128,7 @@ std::vector<std::string> IdsOf(const std::vector<smatchet::plugins::PreferencesP
 
 void RegisterPreferencesPagesVariant(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "PluginSurface", "PreferencesPages_FilterOrderAndDisableOnThrow");
-    t->TestFunc = [](ImGuiTestContext* ctx) {
+    t->TestFunc = [](ImGuiTestContext*) {
         Counters counters;
         PluginHost host;
         // No plugins: a no-op, never a crash.
@@ -174,7 +174,7 @@ void RegisterPreferencesPagesVariant(ImGuiTestEngine* engine) {
 
 void RegisterBannersVariant(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "PluginSurface", "MainWindowBanners_SaveFlagAndDisableOnThrow");
-    t->TestFunc = [](ImGuiTestContext* ctx) {
+    t->TestFunc = [](ImGuiTestContext*) {
         Counters counters;
         PluginHost host;
         IM_CHECK(!host.DrawMainWindowBanners(g_host.threading, g_host.cfg)); // no plugins
@@ -204,7 +204,7 @@ void RegisterBannersVariant(ImGuiTestEngine* engine) {
 #if defined(SMATCHET_WITH_MCP)
 void RegisterMcpStatusVariant(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "PluginSurface", "McpStatus_ServedThroughCapability");
-    t->TestFunc = [](ImGuiTestContext* ctx) {
+    t->TestFunc = [](ImGuiTestContext*) {
         Counters counters;
         PluginHost host;
         IM_CHECK(!host.GetMcpServerStatus().PluginRegistered); // no plugin: default snapshot

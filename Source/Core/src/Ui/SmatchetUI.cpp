@@ -2,6 +2,7 @@
 #include "SmatchetUI.h"
 #include "DraftStore.h"
 #include "AppController.h"
+#include "PluginHost.h"
 #include <nlohmann/json.hpp> // fan-in Phase 2: AppController.h closed the transitive json door (json_fwd); this TU uses nlohmann::json directly.
 #include "SmatchetViewVisibility.h"
 #include "SmatchetBottomPanelDrag.h"
@@ -970,6 +971,15 @@ void SmatchetUI::drawChromeAndModeToggles(AppController& app, UiDrawSession& d) 
     if (!d.cfg.ZenMode) {
         SMATCHET_UI_PERF_SCOPE("SmatchetToolbarUi::Draw");
         toolbar_.Draw(app, d.cfg);
+    }
+    // Plugin-contributed banners under the toolbar (each plugin owns its visibility test). Zen mode
+    // suppresses them all.
+    if (!d.cfg.ZenMode) {
+        if (::PluginHost* ph = app.RuntimePluginHost()) {
+            if (ph->DrawMainWindowBanners(app, d.cfg)) {
+                MarkPrefsDirty(d); // debounced, written off the UI thread by the config-save worker
+            }
+        }
     }
 #if defined(SMATCHET_WITH_WHISPER)
     // Whisper first-run dictation setup banner — pinned under the menu bar,

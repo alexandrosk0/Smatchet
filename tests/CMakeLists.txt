@@ -1394,6 +1394,9 @@ add_executable(SmatchetTests
     # filter-before-tail, and the redacted-at-ingest property the command relies on —
     # are covered here so the required Windows lane carries them too.
     Core/LogTailSelect.test.cpp
+    # docs/plans/whisper-prefs-plugin-surface.md S1 — IPlugin capability query + page ordering.
+    # Header-only (PluginHost.cpp needs AppController and is not linked into this rig).
+    Core/PluginCapabilities.test.cpp
     # docs/plans/shipped/about-dialog-help-menu.md Slice 3 — Help > About pure data
     # layer. AboutInfo.cpp takes no AppController (version/repo arrive as strings),
     # so the rig links it without cpr/SQLite; it does pull HostMachineInfo.cpp (the
@@ -1401,9 +1404,6 @@ add_executable(SmatchetTests
     # already linked below. The generated SmatchetBuildInfo.h reaches it through
     # SmatchetCoreInterface's include dir — a broken CMake codegen fails the
     # "generated dep manifest is present" case here.
-    # docs/plans/whisper-prefs-plugin-surface.md S1 — IPlugin capability query + page ordering.
-    # Header-only (PluginHost.cpp needs AppController and is not linked into this rig).
-    Core/PluginCapabilities.test.cpp
     Core/AboutInfo.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Diagnostics/AboutInfo.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Diagnostics/HostMachineInfo.cpp"

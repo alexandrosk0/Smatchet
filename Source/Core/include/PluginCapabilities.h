@@ -43,8 +43,9 @@ class IPluginMainWindowBanner {
   public:
     static PluginCapabilityId CapabilityId() { return PluginCapabilityId::MainWindowBanner; }
     /// Draws the banner when the plugin wants it (the plugin owns the visibility test, e.g.
-    /// !cfg.WhisperSetupCompleted). Returns true when cfg changed and the caller must
-    /// ConfigManager::Save(cfg).
+    /// !cfg.WhisperSetupCompleted). Returns true when cfg changed and must be persisted; the host
+    /// does that through the debounced async save (MarkPrefsDirty), never a synchronous
+    /// ConfigManager::Save on the render path.
     virtual bool DrawMainWindowBanner(IAppThreading& app, TrackerConfig& cfg) = 0;
 
   protected:
