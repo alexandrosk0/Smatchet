@@ -227,6 +227,8 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         # lookup_cache (Pillar 6 offline lookups), in-memory cases — LocalCacheManager_Lookup.cpp
         # linked below.
         Core/LocalCacheManagerLookup.test.cpp
+        # ticket_sync_meta + the chunked GetTicketsByIds IN-list read (RP-1).
+        Core/LocalCacheTicketSyncMeta.test.cpp
         Core/LocalCacheIdentityRekey.test.cpp
         # ISyncCache dual-impl contract (real LocalCacheManager + FakeSyncCache), incl. the pending-action
         # queue — runs here too so the Linux lane covers the real SQLite half.

@@ -22,6 +22,8 @@
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <unordered_map>
+#include <unordered_set>
 #include <thread> // std::this_thread::sleep_for — bounded backoff between schema-init retries (G2)
 
 namespace {
@@ -660,24 +662,126 @@ void LocalCacheManager::DeleteTickets(const std::string& backendKey, const std::
     }
 }
 
+namespace {
+
+/// Ids read per statement: one IN-list of this many placeholders, bound once per chunk. Also the chunk the connection
+/// guard is released between (GetTicketsByIds), so a long read never blocks the UI thread's cache calls for long.
+constexpr std::size_t kIdsPerChunk = 150;
+
+/// "SELECT <head> ... IN (?,?,...,?)" with exactly kIdsPerChunk placeholders after the backend-key parameter; built
+/// once per statement text so the cached prepared statement keeps one SQL string for its whole life.
+std::string BuildChunkInListSql(const char* head, const char* tail) {
+    std::string sql(head);
+    sql += " IN (";
+    for (std::size_t i = 0; i < kIdsPerChunk; ++i) {
+        sql += (i == 0) ? "?" : ",?";
+    }
+    sql += ")";
+    sql += tail;
+    return sql;
+}
+
+/// Binds `ids[0..count)` to parameters 2.. and pads the rest by re-binding the last id, so one fixed-size statement
+/// serves a short final chunk (a repeated id in an IN-list matches the same rows once).
+void BindChunkIds(SQLite::Statement& q, const std::string& backendKey, const std::string* ids, std::size_t count) {
+    q.bind(1, backendKey);
+    for (std::size_t i = 0; i < kIdsPerChunk; ++i) {
+        q.bind(static_cast<int>(i) + 2, ids[i < count ? i : count - 1]);
+    }
+}
+
+} // namespace
+
+void LocalCacheManager::readTicketRowsChunk_(const ConnGuard& guard, const std::string& backendKey,
+                                             const std::string* ids, std::size_t count,
+                                             std::vector<CachedTicket>& out) {
+    if (count == 0 || count > kIdsPerChunk) {
+        throw std::logic_error("LocalCacheManager::readTicketRowsChunk_: chunk size out of range");
+    }
+    static const std::string kExistsSql =
+        BuildChunkInListSql("SELECT id FROM tickets_v2 WHERE backend_key = ? AND id", "");
+    static const std::string kFieldsSql = BuildChunkInListSql(
+        "SELECT ticket_id, field_key, field_value FROM ticket_field_values_v2 WHERE backend_key = ? AND ticket_id", "");
+    static const std::string kRichSql = BuildChunkInListSql(
+        "SELECT ticket_id, field_key, field_value FROM ticket_field_rich_values_v2 WHERE backend_key = ? AND "
+        "ticket_id",
+        "");
+
+    // The rows that exist, found by id; they are emitted below in the caller's order.
+    std::unordered_map<std::string, std::size_t> slotOfId;
+    slotOfId.reserve(count);
+    std::vector<CachedTicket> found;
+    found.reserve(count);
+
+    SQLite::Statement& exists = stmt(guard, stmt_get_exists_in_, kExistsSql.c_str());
+    BindChunkIds(exists, backendKey, ids, count);
+    while (exists.executeStep()) {
+        const std::string id = exists.getColumn(0).getText();
+        if (slotOfId.emplace(id, found.size()).second) {
+            found.emplace_back();
+            found.back().id = id;
+        }
+    }
+    exists.reset(); // never leave a read cursor open across the caller's writes
+    if (found.empty()) {
+        return;
+    }
+
+    // NULL values read as "", as in readTicketRows_.
+    const auto readValues = [&](std::unique_ptr<SQLite::Statement>& slot, const std::string& sql, bool rich) {
+        SQLite::Statement& q = stmt(guard, slot, sql.c_str());
+        BindChunkIds(q, backendKey, ids, count);
+        while (q.executeStep()) {
+            const auto it = slotOfId.find(q.getColumn(0).getText());
+            if (it == slotOfId.end()) {
+                continue; // a field row whose ticket row is gone (never written by this class)
+            }
+            const std::string fieldKey = q.getColumn(1).getText();
+            std::string value = q.getColumn(2).isNull() ? std::string() : std::string(q.getColumn(2).getText());
+            CachedTicket& row = found[it->second];
+            (rich ? row.fieldRichValues : row.fieldValues)[fieldKey] = std::move(value);
+        }
+        q.reset();
+    };
+    readValues(stmt_get_fields_in_, kFieldsSql, false);
+    readValues(stmt_get_rich_in_, kRichSql, true);
+
+    // Emit in the caller's id order (the ids are distinct, so each row moves out once).
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto it = slotOfId.find(ids[i]);
+        if (it != slotOfId.end()) {
+            out.push_back(std::move(found[it->second]));
+        }
+    }
+}
+
 std::vector<CachedTicket> LocalCacheManager::GetTicketsByIds(const std::string& backendKey,
                                                              const std::vector<std::string>& ids) {
     std::vector<CachedTicket> rows;
-    rows.reserve(ids.size());
+    if (ids.empty()) {
+        return rows;
+    }
+    // Repeated ids are read once, in the order of their first occurrence.
+    std::vector<std::string> unique;
+    unique.reserve(ids.size());
+    {
+        std::unordered_set<std::string> seen;
+        seen.reserve(ids.size());
+        for (const std::string& id : ids) {
+            if (seen.insert(id).second) {
+                unique.push_back(id);
+            }
+        }
+    }
+    rows.reserve(unique.size());
     // Read in chunks and release the connection guard between them: the guard is shared with every UI-thread cache
     // call (the drain's saves, field edits), and a worker reading thousands of rows must not hold it throughout.
-    constexpr std::size_t kChunk = 150;
     try {
-        for (std::size_t offset = 0; offset < ids.size(); offset += kChunk) {
-            const std::size_t end = (std::min)(ids.size(), offset + kChunk);
+        for (std::size_t offset = 0; offset < unique.size(); offset += kIdsPerChunk) {
+            const std::size_t count = (std::min)(unique.size() - offset, kIdsPerChunk);
             const ConnGuard guard(*this, "GetTicketsByIds");
             const lcm_detail::ReadSnapshot snapshot(guard, conn(guard)); // one snapshot per chunk
-            for (std::size_t i = offset; i < end; ++i) {
-                CachedTicket row;
-                if (readTicketRows_(guard, backendKey, ids[i], row)) {
-                    rows.push_back(std::move(row));
-                }
-            }
+            readTicketRowsChunk_(guard, backendKey, unique.data() + offset, count, rows);
         }
     } catch (const std::exception& ex) {
         LOG_ERROR("LocalCacheManager::GetTicketsByIds failed rows=%zu err=%s", ids.size(), ex.what());

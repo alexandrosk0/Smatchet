@@ -306,6 +306,10 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     /// Read one ticket's rows (false when absent); no transaction needed.
     bool readTicketRows_(const ConnGuard& guard, const std::string& backendKey, const std::string& ticketId,
                          CachedTicket& out);
+    /// Read the rows of `ids[0..count)` (1..150 DISTINCT ids) with three IN-list statements, appending the ones that
+    /// exist to `out` in `ids` order. The caller holds the guard and, for a consistent view, a read snapshot.
+    void readTicketRowsChunk_(const ConnGuard& guard, const std::string& backendKey, const std::string* ids,
+                              std::size_t count, std::vector<CachedTicket>& out);
     /// `ticket_sync_meta` helpers (they use cached statements).
     void deleteSyncMeta_(const ConnGuard& guard, const std::string& backendKey, const std::string& ticketId);
     bool readSyncMeta_(const ConnGuard& guard, const std::string& backendKey, const std::string& ticketId,
@@ -394,6 +398,9 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     std::unique_ptr<SQLite::Statement> stmt_get_exists_;
     std::unique_ptr<SQLite::Statement> stmt_get_fields_;
     std::unique_ptr<SQLite::Statement> stmt_get_rich_;
+    std::unique_ptr<SQLite::Statement> stmt_get_exists_in_; // IN-list forms for readTicketRowsChunk_
+    std::unique_ptr<SQLite::Statement> stmt_get_fields_in_;
+    std::unique_ptr<SQLite::Statement> stmt_get_rich_in_;
     std::unique_ptr<SQLite::Statement> stmt_meta_read_;
     std::unique_ptr<SQLite::Statement> stmt_meta_write_;
     std::unique_ptr<SQLite::Statement> stmt_meta_delete_;
