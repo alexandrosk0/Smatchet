@@ -170,6 +170,9 @@ TEST_CASE("EnsureSiteOrigin — adds https:// to a bare host, keeps an explicit 
     CHECK(EnsureSiteOrigin("http://jira.example.com/jira") == "https://jira.example.com/jira");
     CHECK(EnsureSiteOrigin("http://localhost:8080/jira") == "http://localhost:8080/jira");
     CHECK(EnsureSiteOrigin("HTTP://127.0.0.1:2990/jira/") == "HTTP://127.0.0.1:2990/jira");
+    // Leading vertical tab / form feed is trimmed before the scheme test, so the upgrade slices the right prefix.
+    CHECK(EnsureSiteOrigin("\v\fhttp://jira.example.com/jira") == "https://jira.example.com/jira");
+    CHECK(EnsureSiteOrigin("\vjira.example.com") == "https://jira.example.com");
     CHECK(EnsureSiteOrigin("").empty());
     CHECK(EnsureSiteOrigin("   ").empty());
 }

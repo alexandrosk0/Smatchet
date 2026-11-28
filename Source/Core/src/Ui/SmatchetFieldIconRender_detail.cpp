@@ -30,7 +30,8 @@ std::string JoinDomainAndPath(std::string domain, const std::string& path) {
 }
 
 std::string EnsureSiteOrigin(std::string domain) {
-    domain = TrimCopyAsciiWhitespace(domain);
+    // isspace trim: the same set ShouldUpgradeCleartextBase trims, so the prefix it tests is the one sliced below.
+    domain = TrimCopyIsspace(domain);
     while (!domain.empty() && (domain.back() == '/' || domain.back() == '\\')) {
         domain.pop_back();
     }
@@ -42,7 +43,7 @@ std::string EnsureSiteOrigin(std::string domain) {
     }
     // The tracker never talks cleartext to a non-loopback host (NormalizeBaseUrl upgrades such a base), so
     // the icon origin is the upgraded one too: the site's own https icons must match it (#2560 review).
-    if (TrackerHttpPure::ShouldUpgradeCleartextBase(domain)) {
+    if (ToLowerAsciiCopy(domain.substr(0, 7)) == "http://" && TrackerHttpPure::ShouldUpgradeCleartextBase(domain)) {
         return "https://" + domain.substr(7);
     }
     return domain;
