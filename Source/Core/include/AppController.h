@@ -407,8 +407,9 @@ class AppController : public IAppThreading,
     void SetLocalCacheStatusForTest(const smatchet::persistence::LocalCacheStatus& status, bool notify = false) {
         SetLocalCacheStatus_(status, notify);
     }
-    /// TEST SEAM: the next repair's first open throws right after the damaged file was moved aside, to exercise the
-    /// retry that carries the queues over from the moved copy. No production caller.
+    /// TEST SEAM: while set, each repair's first open throws right after the damaged file was moved aside, to exercise
+    /// the retry that carries the queues over from the moved copy (the retry itself is unaffected). No production
+    /// caller.
     void SetRepairFailAfterQuarantineForTest(bool fail) { repairFailAfterQuarantineForTest_ = fail; }
     /// Before `Initialize`: false stops the one-time copy of a cache file left at an older location (an explicit
     /// `SMATCHET_USER_DATA` directory is a sandbox, not a place to adopt the user's real cache from).

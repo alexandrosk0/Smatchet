@@ -89,8 +89,7 @@ inline std::string DescribeCacheRepairFailure(bool moved, const std::string& det
     if (!moved) {
         return "Local cache was not repaired: " + detail;
     }
-    return "The damaged local cache was moved aside, but the new database could not be set up: " + detail +
-           " Restart Smatchet to try again.";
+    return "The damaged local cache was moved aside, but the new database could not be set up: " + detail;
 }
 
 /// The success text of a repair: how much of the queue came across, and what did not.

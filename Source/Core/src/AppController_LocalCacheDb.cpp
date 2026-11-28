@@ -221,10 +221,13 @@ std::string AppController::TakeLocalCacheRepairNotice() {
     // weak_ptr keeps its control block, so that address cannot be handed to a different cache while it is remembered.
     const bool alreadyAnnounced = !repairNoticedFor_.owner_before(cache) &&
                                   !std::weak_ptr<LocalCacheManager>(cache).owner_before(repairNoticedFor_);
-    if (alreadyAnnounced || GetLocalCacheStatus().UsingLegacyPath) {
+    if (alreadyAnnounced) {
+        return std::string();
+    }
+    repairNoticedFor_ = cache; // settled for this cache either way, so a borrowed file is not re-checked every frame
+    if (GetLocalCacheStatus().UsingLegacyPath) {
         return std::string(); // a borrowed older file cannot be repaired: do not point at a button that is off
     }
-    repairNoticedFor_ = cache;
     return SmatchetLocalization::T("cache.notice.repair_suggested",
                                    "The local database reported damage. Open Preferences > General and choose "
                                    "\"Repair local database\" to keep your queued changes.");
@@ -979,8 +982,8 @@ void AppController::RepairCacheFileOnWorker_(const std::string& focusedCacheKey,
         try {
             fresh = std::make_shared<LocalCacheManager>(localCacheDbPath_, retry);
         } catch (const std::exception& again) {
-            outcome.Error += std::string(" The new database could not be set up (") + again.what() +
-                             "). Your queued changes are in " + movedTo + ".";
+            outcome.Error += std::string("; the retry failed too: ") + again.what() + ". Your queued changes are in " +
+                             movedTo + ".";
             return;
         }
         outcome.Error.clear();
