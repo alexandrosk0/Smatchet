@@ -27,6 +27,11 @@ namespace SmatchetFieldIconDiskCache {
 /// untrusted tracker or a hostile local file can make the worker allocate and decode.
 constexpr std::size_t kMaxIconFileBytes = 512u * 1024u;
 
+/// The error a fetch returns when it chose not to ask the network (the tracker is offline). The resolve and
+/// revalidate functions report it as `Skipped`, not as a failure: the caller records no backoff and asks again
+/// once the tracker is back.
+constexpr const char kFetchSkippedOffline[] = "Icon fetch skipped: the tracker is offline.";
+
 using IconBytes = std::vector<unsigned char>;
 /// Fetch `url` (already host-confined by the caller) and return its body, at most kMaxIconFileBytes.
 using FetchFn = std::function<Result<IconBytes>(const std::string& url)>;
@@ -46,12 +51,18 @@ struct IconResolveOutcome {
     std::string Error;           ///< why it failed (empty when Ok)
     bool RemovedBadFile = false; ///< an undecodable cache file was deleted on the way
     bool NotFound = false;       ///< a local file did not exist (expected for an optional bundled icon)
+    bool Skipped = false;        ///< not cached and the fetch was skipped offline: not a failure, retry when online
 };
 
 /// `<userDataDir>cache/field_icons/`, created if missing. `userDataDir` ends in a separator (as
 /// ConfigManager::GetUserDataDirectory returns it). False with `outError` set on an empty base or a
 /// directory that cannot be created.
 bool EnsureCacheDir(const std::string& userDataDir, std::string& outDir, std::string& outError);
+
+/// Wraps `inner` so it is not called while `isOffline()` is true: the wrapper returns `kFetchSkippedOffline`
+/// instead. Without an `inner` or an `isOffline` it passes `inner` through unchanged. `isOffline` runs on the
+/// worker, so it must be thread-safe.
+FetchFn MakeOfflineGatedFetch(FetchFn inner, std::function<bool()> isOffline);
 
 /// The decoded icon for `url`: the cache file when it decodes, otherwise a fetch whose bytes are
 /// decoded, then cached. A cache file that is too large or does not decode is removed and re-fetched
@@ -67,6 +78,7 @@ enum class RevalidateResult {
     Fresh,     ///< no cache file, or it was written less than kRevalidateAfterSeconds ago: nothing done
     Refreshed, ///< the file was stale; a fetched, decodable copy replaced it
     Failed,    ///< the file was stale but the fetch or decode failed; the old file is untouched
+    Skipped,   ///< the file was stale but the fetch was skipped offline: nothing done, not a failure
 };
 
 /// Re-fetch `url` when its cache file is at least kRevalidateAfterSeconds old, so a changed server icon is

@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <chrono>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <stdexcept>
 #include <string>
@@ -330,6 +331,86 @@ TEST_SUITE("SmatchetFieldIconDiskCache") {
         // Still stale, so a later success can refresh it.
         fetch.Reply = Result<IconBytes>::Ok(Bytes("OKnew"));
         CHECK(RevalidateUrlIcon(cacheDir, kUrl, fetch.Fn(), FakeDecode) == RevalidateResult::Refreshed);
+    }
+
+    // Q16: while the tracker is offline the production fetch is skipped. The disk cache still answers, and a skip is
+    // reported as Skipped (no failure for the caller to back off on), so the icon is fetched once the tracker is back.
+    TEST_CASE("an offline-gated fetch is not called while offline and is called once online") {
+        ScopedTempDir dir;
+        std::string cacheDir, err;
+        REQUIRE(EnsureCacheDir(dir.Path() + "/", cacheDir, err));
+        CountingFetch inner;
+        bool offline = true;
+        const FetchFn gated = MakeOfflineGatedFetch(inner.Fn(), [&offline]() { return offline; });
+
+        const IconResolveOutcome skipped = ResolveUrlIcon(cacheDir, kUrl, gated, FakeDecode);
+        CHECK_FALSE(skipped.Ok);
+        CHECK(skipped.Skipped);
+        CHECK(inner.Calls == 0);
+        CHECK(Names(cacheDir).empty()); // nothing cached, nothing written
+
+        offline = false;
+        const IconResolveOutcome online = ResolveUrlIcon(cacheDir, kUrl, gated, FakeDecode);
+        CHECK(online.Ok);
+        CHECK_FALSE(online.Skipped);
+        CHECK(online.Source == IconSource::Network);
+        CHECK(inner.Calls == 1);
+    }
+
+    TEST_CASE("offline, an icon already on disk still loads and the fetch is never consulted") {
+        ScopedTempDir dir;
+        std::string cacheDir, err;
+        REQUIRE(EnsureCacheDir(dir.Path() + "/", cacheDir, err));
+        Write(CacheFile(cacheDir), "OKcached");
+        CountingFetch inner;
+        const FetchFn gated = MakeOfflineGatedFetch(inner.Fn(), []() { return true; });
+        const IconResolveOutcome outcome = ResolveUrlIcon(cacheDir, kUrl, gated, FakeDecode);
+        CHECK(outcome.Ok);
+        CHECK(outcome.Source == IconSource::Disk);
+        CHECK_FALSE(outcome.Skipped);
+        CHECK(inner.Calls == 0);
+    }
+
+    TEST_CASE("a real failure is not reported as a skip") {
+        ScopedTempDir dir;
+        std::string cacheDir, err;
+        REQUIRE(EnsureCacheDir(dir.Path() + "/", cacheDir, err));
+        CountingFetch inner;
+        inner.Reply = Result<IconBytes>::Err("HTTP status 404");
+        const FetchFn gated = MakeOfflineGatedFetch(inner.Fn(), []() { return false; });
+        const IconResolveOutcome outcome = ResolveUrlIcon(cacheDir, kUrl, gated, FakeDecode);
+        CHECK_FALSE(outcome.Ok);
+        CHECK_FALSE(outcome.Skipped); // the caller backs off on this one
+        CHECK(inner.Calls == 1);
+    }
+
+    TEST_CASE("MakeOfflineGatedFetch passes an empty fetch or predicate through unchanged") {
+        CHECK_FALSE(static_cast<bool>(MakeOfflineGatedFetch(FetchFn(), []() { return true; })));
+        CountingFetch inner;
+        const FetchFn passthrough = MakeOfflineGatedFetch(inner.Fn(), std::function<bool()>());
+        REQUIRE(static_cast<bool>(passthrough));
+        CHECK(passthrough(kUrl).has_value());
+        CHECK(inner.Calls == 1);
+    }
+
+    TEST_CASE("RevalidateUrlIcon: offline it skips, keeps the old file and stays stale for the next online try") {
+        ScopedTempDir dir;
+        std::string cacheDir, err;
+        REQUIRE(EnsureCacheDir(dir.Path() + "/", cacheDir, err));
+        Write(CacheFile(cacheDir), "OKold");
+        SetAge(CacheFile(cacheDir), kEightDays);
+        CountingFetch inner;
+        inner.Reply = Result<IconBytes>::Ok(Bytes("OKnew"));
+        bool offline = true;
+        const FetchFn gated = MakeOfflineGatedFetch(inner.Fn(), [&offline]() { return offline; });
+
+        CHECK(RevalidateUrlIcon(cacheDir, kUrl, gated, FakeDecode) == RevalidateResult::Skipped);
+        CHECK(inner.Calls == 0);
+        CHECK(ReadAll(CacheFile(cacheDir)) == "OKold");
+
+        offline = false;
+        CHECK(RevalidateUrlIcon(cacheDir, kUrl, gated, FakeDecode) == RevalidateResult::Refreshed);
+        CHECK(ReadAll(CacheFile(cacheDir)) == "OKnew");
     }
 
     TEST_CASE("PruneCacheDir: legacy names, old temps and the oldest icons over the cap go; foreign files stay") {
