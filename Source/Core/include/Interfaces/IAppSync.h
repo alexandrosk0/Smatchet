@@ -80,6 +80,14 @@ class IAppSync {
     /// UI thread: tries the cache's database file again after a session-only start (the Preferences "Retry"); a full
     /// sync follows on success. Non-pure: facet fakes report it unsupported.
     virtual VoidResult StartReopenLocalCache() { return VoidResult::Err("unsupported"); }
+    /// UI thread: repairs a cache file that reported corruption (`GetLocalCacheStatus().RepairSuggested`). Runs the
+    /// recreate's worker and gate, but moves the damaged file aside (`<db>.corrupt-<ts>`) instead of deleting it and
+    /// carries the offline queues over from the moved copy; a full sync follows on success. Refused while the cache is
+    /// session-only, borrowed from an older location, still opening, recreating, or has reported no damage. `onDone`
+    /// gets the outcome (`Repaired`, `RecoveredRows`, `IncompleteTables`). Non-pure: facet fakes report it unsupported.
+    virtual VoidResult StartRepairLocalCacheDatabase(std::function<void(const smatchet::sync::CacheRecreateOutcome&)>) {
+        return VoidResult::Err("unsupported");
+    }
     virtual smatchet::persistence::LocalCacheStatus GetLocalCacheStatus() const {
         smatchet::persistence::LocalCacheStatus status;
         status.State = smatchet::persistence::LocalCacheState::Ready;

@@ -383,6 +383,8 @@ class AppController : public IAppThreading,
      */
     VoidResult
     StartRecreateLocalCacheDatabase(std::function<void(const smatchet::sync::CacheRecreateOutcome&)> onDone) override;
+    VoidResult
+    StartRepairLocalCacheDatabase(std::function<void(const smatchet::sync::CacheRecreateOutcome&)> onDone) override;
     bool IsLocalCacheRecreating() const override { return cacheRecreating_.load(); }
     /// True from `Initialize` (or a retry) until the cache open has finished and been published. Any thread.
     bool IsLocalCacheOpening() const;
@@ -400,10 +402,14 @@ class AppController : public IAppThreading,
     /// production caller.
     void StartStartupCacheOpenForTest(const std::string& dbPath, const std::string& cacheKey,
                                       const std::vector<std::string>& legacyCandidates = std::vector<std::string>());
-    /// TEST SEAM (headless AppController tests): publishes `status` as the cache's status. No production caller.
-    void SetLocalCacheStatusForTest(const smatchet::persistence::LocalCacheStatus& status) {
-        SetLocalCacheStatus_(status, false);
+    /// TEST SEAM (headless AppController tests, bucket-E): publishes `status` as the cache's status; `notify` arms the
+    /// one-shot startup notice for it. No production caller.
+    void SetLocalCacheStatusForTest(const smatchet::persistence::LocalCacheStatus& status, bool notify = false) {
+        SetLocalCacheStatus_(status, notify);
     }
+    /// TEST SEAM: the next repair's first open throws right after the damaged file was moved aside, to exercise the
+    /// retry that carries the queues over from the moved copy. No production caller.
+    void SetRepairFailAfterQuarantineForTest(bool fail) { repairFailAfterQuarantineForTest_ = fail; }
     /// Before `Initialize`: false stops the one-time copy of a cache file left at an older location (an explicit
     /// `SMATCHET_USER_DATA` directory is a sandbox, not a place to adopt the user's real cache from).
     void SetLegacyCacheImportEnabled(bool enabled) { legacyCacheImportEnabled_ = enabled; }
@@ -413,6 +419,9 @@ class AppController : public IAppThreading,
     /// One-shot startup notice for the user about the cache (a session-only run, a rebuild); "" when there is none, and
     /// after it has been taken. UI thread.
     std::string TakeLocalCacheStartupNotice();
+    /// One-shot notice that a write on the open cache reported corruption and a repair is on offer (Preferences >
+    /// General); "" when there is none, or once the same cache object has been reported. UI thread, no SQLite.
+    std::string TakeLocalCacheRepairNotice();
 
     /// Bucket-E (ImGui Test Engine) opt-in: ensure a live LocalCacheManager + the
     /// owned offline-queue service exist so test scenarios that exercise the
@@ -2191,9 +2200,14 @@ class AppController : public IAppThreading,
     /// The worker body: join the handed-out sync threads, withdraw the cache on the UI thread, join the background
     /// tasks, delete the files and open the new database, then post FinishCacheRecreate_.
     void RunCacheRecreateWorker_(std::shared_ptr<std::vector<std::thread>> syncThreads, std::string focusedCacheKey,
-                                 std::function<void(const smatchet::sync::CacheRecreateOutcome&)> onDone);
+                                 bool repair, std::function<void(const smatchet::sync::CacheRecreateOutcome&)> onDone);
+    /// The shared start of a recreate and a repair (UI thread): the gate, the refusals, the pane quiesce, the worker.
+    VoidResult StartCacheRebuild_(bool repair, std::function<void(const smatchet::sync::CacheRecreateOutcome&)> onDone);
+    /// Worker, repair only: the old cache is released; moves the damaged file aside, opens a fresh one with the queues
+    /// carried over and publishes it. Fills `outcome` (`Repaired`, `Wiped` once the file moved).
+    void RepairCacheFileOnWorker_(const std::string& focusedCacheKey, smatchet::sync::CacheRecreateOutcome& outcome);
     /// Worker steps 2..: everything after the sync threads were joined. Returns what the recreate did.
-    smatchet::sync::CacheRecreateOutcome RecreateCacheFilesOnWorker_(const std::string& focusedCacheKey);
+    smatchet::sync::CacheRecreateOutcome RecreateCacheFilesOnWorker_(const std::string& focusedCacheKey, bool repair);
     /// Worker: asks the UI thread to detach the cache from `Cache` (so no UI code can reach it any more) and waits.
     /// False when the application shut down first.
     bool WithdrawCacheOnUiThread_(std::shared_ptr<LocalCacheManager>& outOldCache);
@@ -2231,6 +2245,8 @@ class AppController : public IAppThreading,
     void JoinCacheRecreateWorker_();
     std::atomic<bool> noFrameLoop_{false}; ///< the one-shot in-process CLI: no frame loop drains the dispatcher
     std::atomic<unsigned> localCacheOpenGeneration_{0};
+    std::weak_ptr<LocalCacheManager> repairNoticedFor_; ///< the cache whose damage was last announced (UI thread)
+    bool repairFailAfterQuarantineForTest_ = false;
     std::atomic<bool> cacheRecreating_{false};    ///< the "recreating" gate: up from Start until FinishCacheRecreate_
     std::atomic<bool> cacheRecreateAbort_{false}; ///< raised by ~AppController so the worker stops waiting on the UI
     std::atomic<long long> cacheRecreateHolderWaitMs_{5000}; ///< ReleaseWithdrawnCache_'s bounded waits (test seam)

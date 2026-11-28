@@ -10,7 +10,9 @@
 // The recreate runs on a worker behind a "recreating" gate (AppController::StartRecreateLocalCacheDatabase), so its
 // result arrives later as a CacheRecreateOutcome on the UI thread.
 
+#include <cstdint>
 #include <string>
+#include <vector>
 
 namespace smatchet {
 namespace sync {
@@ -24,6 +26,15 @@ struct CacheRecreateOutcome {
     /// Set with `Ok`: the new database is in place, but a file of the old one could not be deleted (it was moved
     /// aside and can still hold cached data). Empty when the wipe removed everything.
     std::string Warning;
+    /// This outcome is of a repair, not a recreate: the damaged file is moved aside instead of deleted and the offline
+    /// queues are carried over from the moved copy where they can be read. `Wiped` then means the damaged file was
+    /// moved aside (so it is true even when the repair failed afterwards).
+    bool Repaired = false;
+    /// A repair only: how many queued rows were carried over, and which queue tables could not be copied whole.
+    std::int64_t RecoveredRows = 0;
+    std::vector<std::string> IncompleteTables;
+    /// A repair only: where the damaged file now is (`<db>.corrupt-<ts>`), kept for the user to inspect or send on.
+    std::string QuarantinedPath;
 };
 
 /// Why a recreate cannot start now ("" = it can): no database path is configured, the application is shutting
@@ -57,6 +68,45 @@ inline std::string CacheRecreateStartRefusal(bool dbPathEmpty, bool shuttingDown
     return std::string();
 }
 
+/// Why a REPAIR cannot start now ("" = it can): everything that refuses a recreate, plus a cache with no corruption
+/// reported (a repair moves the file aside, so it is only for a file that failed). A refusal changes nothing.
+inline std::string CacheRepairStartRefusal(bool dbPathEmpty, bool shuttingDown, bool alreadyRecreating,
+                                           bool cacheNotOpen, bool cacheOpening, bool usingLegacyPath,
+                                           bool corruptionReported) {
+    const std::string common = CacheRecreateStartRefusal(dbPathEmpty, shuttingDown, alreadyRecreating, cacheNotOpen,
+                                                         cacheOpening, usingLegacyPath);
+    if (!common.empty()) {
+        return common;
+    }
+    if (!corruptionReported) {
+        return "No damage to the local cache has been reported, so there is nothing to repair.";
+    }
+    return std::string();
+}
+
+/// The failure text of a repair that did not finish. `moved`: the damaged file was already moved aside.
+inline std::string DescribeCacheRepairFailure(bool moved, const std::string& detail) {
+    if (!moved) {
+        return "Local cache was not repaired: " + detail;
+    }
+    return "The damaged local cache was moved aside, but the new database could not be set up: " + detail +
+           " Restart Smatchet to try again.";
+}
+
+/// The success text of a repair: how much of the queue came across, and what did not.
+inline std::string DescribeCacheRepairSuccess(const CacheRecreateOutcome& outcome) {
+    std::string text = "Local database repaired: " + std::to_string(outcome.RecoveredRows) +
+                       " queued item(s) carried over; refreshing issues.";
+    if (!outcome.IncompleteTables.empty()) {
+        text += " Could not read part of: ";
+        for (std::size_t i = 0; i < outcome.IncompleteTables.size(); ++i) {
+            text += (i == 0 ? "" : ", ") + outcome.IncompleteTables[i];
+        }
+        text += ".";
+    }
+    return text;
+}
+
 /// `wiped`: whether any cache file was deleted before the failure. `detail`: the error text of the failed step.
 inline std::string DescribeCacheRecreateFailure(bool wiped, const std::string& detail) {
     if (!wiped) {
@@ -69,7 +119,11 @@ inline std::string DescribeCacheRecreateFailure(bool wiped, const std::string& d
 
 /// The failure text for a finished recreate; "" when it succeeded.
 inline std::string DescribeCacheRecreateOutcome(const CacheRecreateOutcome& outcome) {
-    return outcome.Ok ? std::string() : DescribeCacheRecreateFailure(outcome.Wiped, outcome.Error);
+    if (outcome.Ok) {
+        return std::string();
+    }
+    return outcome.Repaired ? DescribeCacheRepairFailure(outcome.Wiped, outcome.Error)
+                            : DescribeCacheRecreateFailure(outcome.Wiped, outcome.Error);
 }
 
 } // namespace sync

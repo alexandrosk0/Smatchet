@@ -30,16 +30,19 @@ namespace fs = ghc::filesystem;
 
 /// Best-effort move of `from` -> `to` (never throws). Used to quarantine a corrupt
 /// cache file + its WAL sidecars before rebuilding. A missing `from` is a silent no-op.
-void QuarantinePath(const std::string& from, const std::string& to) {
+/// @return false only when the file exists and could not be moved.
+bool QuarantinePath(const std::string& from, const std::string& to) {
     std::error_code ec;
     if (!fs::exists(from, ec) || ec) {
-        return;
+        return true;
     }
     fs::rename(from, to, ec);
     if (ec) {
         LOG_WARN("LocalCacheManager: could not quarantine '%s' -> '%s': %s", from.c_str(), to.c_str(),
                  ec.message().c_str());
+        return false;
     }
+    return true;
 }
 
 using lcm_detail::AddColumnIfMissing;
@@ -302,7 +305,13 @@ LocalCacheManager::LocalCacheManager(const std::string& dbPath, const OpenOption
     // succeeds, so they never reach this catch. The guard is taken per attempt and is released before the backoff
     // sleep (it is out of scope in the catch).
     constexpr int kMaxInitAttempts = 5;
-    for (int attempt = 0;; ++attempt) {
+    if (options.QuarantineExistingFile) {
+        // A repair of a file that still opens: move it aside and carry the queues over, as for a corrupt file.
+        const ConnGuard guard(*this, "RepairQuarantine");
+        RebuildFreshAfterCorruption(guard, "repair requested after a corruption error", options);
+    }
+    const bool schemaStillToInit = !options.QuarantineExistingFile; // a repair has just initialised the fresh file
+    for (int attempt = 0; schemaStillToInit; ++attempt) {
         if (busyState.AbortRequested()) {
             throw std::runtime_error("LocalCacheManager: the open was aborted");
         }
@@ -314,7 +323,7 @@ LocalCacheManager::LocalCacheManager(const std::string& dbPath, const OpenOption
             const int code = ex.getErrorCode();
             if (smatchet::IsRebuildableCorruptCode(code) && options.RebuildCorruptFile) {
                 const ConnGuard guard(*this, "RebuildFreshAfterCorruption");
-                RebuildFreshAfterCorruption(guard, ex);
+                RebuildFreshAfterCorruption(guard, ex.what(), options);
                 break;
             }
             if (smatchet::ShouldRetryBusyInit(code, attempt, kMaxInitAttempts)) {
@@ -329,6 +338,15 @@ LocalCacheManager::LocalCacheManager(const std::string& dbPath, const OpenOption
             }
             throw; // non-transient, or the retry budget is exhausted → propagate
         }
+    }
+    if (!options.SalvageFrom.empty()) {
+        // The repair that moved the file aside failed before it could carry the queues over: do it now, from the copy.
+        const ConnGuard guard(*this, "SalvageRetry");
+        const bool underDbPath =
+            options.SalvageFrom.size() > dbPath_.size() && options.SalvageFrom.compare(0, dbPath_.size(), dbPath_) == 0;
+        const std::string suffix = underDbPath ? options.SalvageFrom.substr(dbPath_.size()) : std::string();
+        SalvageFromQuarantine_(guard, options.SalvageFrom, dbPath_ + "-wal" + suffix,
+                               "repair retried after the fresh open failed");
     }
     LOG_INFO("LocalCacheManager: schema ready");
 }
@@ -354,26 +372,49 @@ std::string LocalCacheManager::MakeClaimToken_() {
 
 bool LocalCacheManager::OpenAbortRequested_() const { return openBusy_ != nullptr && openBusy_->AbortRequested(); }
 
-void LocalCacheManager::RebuildFreshAfterCorruption(const ConnGuard& guard, const SQLite::Exception& ex) {
+void LocalCacheManager::NoteCorruption_(const char* op, const char* what) noexcept {
+    if (!corruptionSuspected_.exchange(true, std::memory_order_acq_rel)) {
+        try {
+            LOG_ERROR("LocalCacheManager: '%s' reported database corruption (%s); the cache file needs a repair", op,
+                      what);
+        } catch (...) { // catch-all-ok: the latch is already up; a logging failure must not escape a noexcept
+        }
+    }
+}
+
+void LocalCacheManager::RebuildFreshAfterCorruption(const ConnGuard& guard, const std::string& reason,
+                                                    const OpenOptions& options) {
     SQLite::Database& db = conn(guard);
     const std::string suffix = smatchet::MakeCorruptQuarantineSuffix(static_cast<long long>(std::time(nullptr)));
     LOG_ERROR("LocalCacheManager: cache file '%s' is corrupt (%s); quarantining to '%s' and "
               "rebuilding a fresh cache",
-              dbPath_.c_str(), ex.what(), (dbPath_ + suffix).c_str());
+              dbPath_.c_str(), reason.c_str(), (dbPath_ + suffix).c_str());
     // Release the SQLite handle BEFORE renaming — Windows cannot move an open file. Move-assigning
     // an in-memory DB closes the on-disk connection (SQLiteCpp Database is move-assignable).
     db = SQLite::Database(":memory:");
     // Quarantine the corrupt main DB AND its WAL sidecars — a stale -wal/-shm against a fresh main
     // DB is itself a corruption hazard. Best-effort (QuarantinePath never throws).
-    QuarantinePath(dbPath_, dbPath_ + suffix);
+    if (!QuarantinePath(dbPath_, dbPath_ + suffix) && options.QuarantineExistingFile) {
+        // A repair must not go on as if the damaged file had been set aside: the fresh open below would find the same
+        // file and report a repair that changed nothing. Nothing moved, so the caller can say so.
+        throw std::runtime_error("the damaged database file could not be moved aside (is another Smatchet or a file "
+                                 "scanner using it?)");
+    }
+    std::error_code existsEc;
+    if (options.QuarantinedTo != nullptr && fs::exists(dbPath_ + suffix, existsEc)) {
+        *options.QuarantinedTo = dbPath_ + suffix; // from here on the queues live only in that copy
+    }
     QuarantinePath(dbPath_ + "-wal", dbPath_ + "-wal" + suffix);
     QuarantinePath(dbPath_ + "-shm", dbPath_ + "-shm" + suffix);
+    if (options.FailAfterQuarantineForTest) {
+        throw std::runtime_error("injected failure after the damaged file was moved aside");
+    }
     // Reopen on the now-absent path → fresh empty DB, then re-init. A throw HERE is an
     // unrecoverable environment fault (not a corrupt file) and propagates.
     db = SQLite::Database(dbPath_, SQLite::OPEN_READWRITE | SQLite::OPEN_CREATE | SQLite::OPEN_FULLMUTEX);
     ApplyWalPragmas(guard);
     InitSchema(guard);
-    SalvageFromQuarantine_(guard, dbPath_ + suffix, dbPath_ + "-wal" + suffix, ex.what());
+    SalvageFromQuarantine_(guard, dbPath_ + suffix, dbPath_ + "-wal" + suffix, reason);
 }
 
 void LocalCacheManager::ApplyWalPragmas(const ConnGuard& guard) {

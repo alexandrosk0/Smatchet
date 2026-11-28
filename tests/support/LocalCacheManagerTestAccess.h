@@ -3,6 +3,7 @@
 // LocalCacheManager and of its ConnGuard; the single definition lives here so every test TU sees the same type.
 
 #include "LocalCacheManager.h"
+#include "../../Source/Core/src/Persistence/LocalCacheManagerInternal.h" // RunTxn_ is a template defined here
 
 struct LocalCacheManagerTestAccess {
     /// Holds the manager's connection guard for the duration of `fn(guard)`.
@@ -29,6 +30,12 @@ struct LocalCacheManagerTestAccess {
                         const std::string& reason) {
         WithGuard(mgr, [&](const LocalCacheManager::ConnGuard& guard) {
             mgr.SalvageFromQuarantine_(guard, quarantinedMain, quarantinedWal, reason);
+        });
+    }
+    /// Runs a write transaction whose body throws a SQLite error with `code`, as a failing statement would.
+    static void ThrowFromTxn(LocalCacheManager& mgr, int code) {
+        mgr.RunTxn_("TestThrow", [&](const LocalCacheManager::ConnGuard&, SQLite::Database&) -> int {
+            throw SQLite::Exception("injected test error", code);
         });
     }
 };
