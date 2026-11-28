@@ -2,7 +2,7 @@
 
 > **Slug**: `ui-panels-iapp-facets-reopen` (matches this file's basename without `.md`).
 >
-> **Status**: `deferred` — the machine-readable lifecycle marker. Values: `active` (driving in-flight work) · `shipped` (post-ship sections populated + all cited PRs merged — this file belongs in `docs/plans/shipped/`) · `blocked` / `deferred` (paused — one-line why). **Flip to `shipped` in the SAME post-ship PR that fills § Implementation log AND `git mv`s this file active → shipped** (see § Archive). `agents/scripts/core/plan-archival-owed.sh` nags at SessionStart if any `active/` plan is marked `shipped` but never moved.
+> **Status**: `deferred` — the machine-readable lifecycle marker. Values: `active` (driving in-flight work) · `shipped` (post-ship sections populated + all cited PRs merged — this file belongs in `docs/plans/shipped/`) · `blocked` / `deferred` (paused — one-line why). **Flip to `shipped` in the SAME post-ship PR that fills § Implementation log AND `git mv`s this file active → shipped** (see `AGENTS.md` § Plan revision after implementation; this plan's Archive block was consumed by that step). `agents/scripts/core/plan-archival-owed.sh` nags at SessionStart if any `active/` plan is marked `shipped` but never moved.
 >
 > **Usage**: copy this template to `docs/plans/active/<slug>.md` as the first step of any new plan. Fill every section. Sections that genuinely don't apply get `N/A — <one-line reason>`, not deletion — the headings drive the "did you consider this?" forcing function for every author + reviewer agent.
 >
@@ -131,7 +131,7 @@ N/A — single decision, owner. No slices.
 - **Bash-driver scenario / screenshot / sanitizer**: N/A — no code. The figures above are reproducible with `python3 agent-layer/agents/scripts/core/appcontroller_fan_in_audit.py --list` and `--diff origin/develop`.
 - **Build gate**: N/A — no code. Would be `cmake --build --preset ninja-iter-msvc --target SmatchetStandalone SmatchetCore_DX12` for any accepted option.
 - **Doc validation (blocks plan-doc PRs — keep this bullet)**: the canonical `scripts/dev/test-docs.sh` suite green (it enumerates the doc-validation steps — anchors / agent-contract / plan-index / ref-integrity / portable-purity / md_lint; defer to the script, don't hardcode the sub-step list here). A red doc-validation job blocks merge even though non-required. Not run while staging this draft.
-- **Plan stress-test — `grill-with-docs` (keep this bullet)**: stress-test this plan against the domain model + sharpen terms before finalising; record the outcome. Required for every plan — do not delete. **Still owed**: this draft skipped it; the plan is not final until it runs.
+- **Plan stress-test — `grill-with-docs` (keep this bullet)**: stress-test this plan against the domain model + sharpen terms before finalising; record the outcome. Required for every plan — do not delete. **Outcome (2026-11-28, non-interactive pass by the closing agent; the skill's interactive grilling needs the owner and did not run)**: checked the plan's terms against `docs/CONTEXT.md` and `docs/adr/`. The glossary has no entry for fan-in, facet or read-model, and no ADR covers the AppController fan-in decision (the record lives in the `appcontroller-fan-in*` plan family). ADR-0020 is the sync-cache seam, not an `IAppGrid` facet, as already flagged under Risks. Nothing found that contradicts the decision; no glossary update or ADR is warranted for a no-change rejection. Exception: the interactive grill was not run; the owner may request one if the plan is ever revisited.
 - **Manual residue**: none.
 
 ## Open questions
@@ -161,7 +161,7 @@ N/A — single decision, owner. No slices.
 
 ## Deviations from plan
 - None to the recommendation. Only the lifecycle differs from the template's default: status `deferred` and the `deferred/` tier instead of `shipped`, because no work shipped.
-- The "plan stress-test (`grill-with-docs`)" item was not run; the decision is a no-change rejection and the plan stays reference material.
+- The `grill-with-docs` stress-test ran only as a non-interactive glossary/ADR check (outcome recorded in § Verification); the interactive grilling was not run because the decision is a no-change rejection and needs the owner.
 
 ## Verification (actual)
 - Figures above: re-measured, passed (ratchet rc 0).
