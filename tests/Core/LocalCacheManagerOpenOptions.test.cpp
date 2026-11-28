@@ -80,9 +80,12 @@ TEST_CASE("LocalCacheManager open: RebuildCorruptFile=false leaves a corrupt fil
     options.RebuildCorruptFile = false;
     CHECK_THROWS(LocalCacheManager(file.Path(), options));
 
-    std::ifstream in(file.Path(), std::ios::binary);
-    const std::string after((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    CHECK(after == garbage); // not moved aside, not rewritten
+    {
+        // Closed before the default rebuild below: Windows cannot rename a file that is still open.
+        std::ifstream in(file.Path(), std::ios::binary);
+        const std::string after((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CHECK(after == garbage); // not moved aside, not rewritten
+    }
     const ghc::filesystem::path dir = ghc::filesystem::path(file.Path()).parent_path();
     const std::string stem = ghc::filesystem::path(file.Path()).filename().string();
     for (ghc::filesystem::directory_iterator it(dir); it != ghc::filesystem::directory_iterator(); ++it) {
