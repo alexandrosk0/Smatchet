@@ -3,6 +3,7 @@
 #include "JsonParseUtil.h"
 #include "Sha256.h"
 #include "StringUtil.h"
+#include "TrackerHttpPure.h"
 
 #include <nlohmann/json.hpp>
 
@@ -33,10 +34,18 @@ std::string EnsureSiteOrigin(std::string domain) {
     while (!domain.empty() && (domain.back() == '/' || domain.back() == '\\')) {
         domain.pop_back();
     }
-    if (domain.empty() || domain.find("://") != std::string::npos) {
+    if (domain.empty()) {
         return domain;
     }
-    return "https://" + domain;
+    if (domain.find("://") == std::string::npos) {
+        return "https://" + domain;
+    }
+    // The tracker never talks cleartext to a non-loopback host (NormalizeBaseUrl upgrades such a base), so
+    // the icon origin is the upgraded one too: the site's own https icons must match it (#2560 review).
+    if (TrackerHttpPure::ShouldUpgradeCleartextBase(domain)) {
+        return "https://" + domain.substr(7);
+    }
+    return domain;
 }
 
 bool SlugIsKnown(const std::string& s) {

@@ -166,7 +166,10 @@ TEST_CASE("EnsureSiteOrigin — adds https:// to a bare host, keeps an explicit 
     CHECK(EnsureSiteOrigin("jira.example.com/jira//") == "https://jira.example.com/jira");
     CHECK(EnsureSiteOrigin("jira.example.com:8443") == "https://jira.example.com:8443");
     CHECK(EnsureSiteOrigin("https://jira.example.com/") == "https://jira.example.com");
-    CHECK(EnsureSiteOrigin("http://jira.example.com/jira") == "http://jira.example.com/jira");
+    // A cleartext non-loopback site is upgraded, as the tracker itself does (NormalizeBaseUrl); loopback http stays.
+    CHECK(EnsureSiteOrigin("http://jira.example.com/jira") == "https://jira.example.com/jira");
+    CHECK(EnsureSiteOrigin("http://localhost:8080/jira") == "http://localhost:8080/jira");
+    CHECK(EnsureSiteOrigin("HTTP://127.0.0.1:2990/jira/") == "HTTP://127.0.0.1:2990/jira");
     CHECK(EnsureSiteOrigin("").empty());
     CHECK(EnsureSiteOrigin("   ").empty());
 }
@@ -182,7 +185,7 @@ TEST_CASE("ResolveJiraIconUrlReference — a scheme-less saved domain still yiel
           "https://jira.example.com/jira/images/icons/p.png");
     // An explicit scheme is kept.
     CHECK(ResolveJiraIconUrlReference("/images/icons/p.png", "http://jira.example.com") ==
-          "http://jira.example.com/images/icons/p.png");
+          "https://jira.example.com/images/icons/p.png");
     CHECK(ResolveJiraIconUrlReference("/images/icons/p.png", "https://jira.example.com") ==
           "https://jira.example.com/images/icons/p.png");
     // Absolute and protocol-relative iconUrls keep working against a scheme-less domain; off-origin still rejected.
@@ -202,7 +205,7 @@ TEST_CASE("ResolveSlugFallbackIconUrl — origin-qualified for scheme-less, http
     CHECK(ResolveSlugFallbackIconUrl("high", "jira.example.com/jira/") ==
           "https://jira.example.com/jira/images/icons/priorities/high.png");
     CHECK(ResolveSlugFallbackIconUrl("high", "http://jira.example.com") ==
-          "http://jira.example.com/images/icons/priorities/high.png");
+          "https://jira.example.com/images/icons/priorities/high.png");
     CHECK(ResolveSlugFallbackIconUrl("high", "https://jira.example.com/") ==
           "https://jira.example.com/images/icons/priorities/high.png");
     CHECK(ResolveSlugFallbackIconUrl("", "jira.example.com").empty());
@@ -236,7 +239,11 @@ TEST_CASE("IconUrlHostAllowed — parser-differential and off-origin shapes are 
     // Scheme: only http(s), and the site's own (no https -> http downgrade, no other scheme).
     CHECK_FALSE(IconUrlHostAllowed("http://jira.example.com/p.png", domain));
     CHECK_FALSE(IconUrlHostAllowed("ftp://jira.example.com/p.png", domain));
-    CHECK(IconUrlHostAllowed("http://jira.internal:8080/p.png", "http://jira.internal:8080/jira"));
+    // A cleartext non-loopback site is upgraded like the tracker connection: its https icons match, http ones
+    // do not; a loopback http site keeps http.
+    CHECK(IconUrlHostAllowed("https://jira.internal:8080/p.png", "http://jira.internal:8080/jira"));
+    CHECK_FALSE(IconUrlHostAllowed("http://jira.internal:8080/p.png", "http://jira.internal:8080/jira"));
+    CHECK(IconUrlHostAllowed("http://localhost:2990/p.png", "http://localhost:2990/jira"));
     // Ports: malformed, out of range, or empty.
     CHECK_FALSE(IconUrlHostAllowed("https://jira.example.com:/p.png", domain));
     CHECK_FALSE(IconUrlHostAllowed("https://jira.example.com:0/p.png", domain));
@@ -274,7 +281,9 @@ TEST_CASE("ParseHttpOrigin — effective port and lowercasing") {
 
 TEST_CASE("ResolveJiraIconUrlReference — protocol-relative takes the site's scheme (#2560)") {
     CHECK(ResolveJiraIconUrlReference("//jira.internal:8080/p.png", "http://jira.internal:8080") ==
-          "http://jira.internal:8080/p.png");
+          "https://jira.internal:8080/p.png");
+    CHECK(ResolveJiraIconUrlReference("//localhost:2990/p.png", "http://localhost:2990") ==
+          "http://localhost:2990/p.png");
     CHECK(ResolveJiraIconUrlReference("//jira.example.com/p.png", "jira.example.com") ==
           "https://jira.example.com/p.png");
     CHECK(ResolveJiraIconUrlReference("//evil.com\\@jira.example.com/p.png", "jira.example.com").empty());

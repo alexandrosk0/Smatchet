@@ -19,7 +19,9 @@ std::string JoinDomainAndPath(std::string domain, const std::string& path);
 /** The tracker site as an origin the icon fetch can use: trimmed, trailing slashes/backslashes stripped, and
  *  `https://` prefixed when the saved domain carries no scheme (the Jira Domain field is saved as a bare host,
  *  e.g. "yourcompany.atlassian.net", or "host/jira" with a context path). A domain that already holds "://"
- *  (an explicit `http://` or `https://`) is kept as is. Empty in, empty out. Same rule IconUrlHostAllowed applies. */
+ *  (an explicit `http://` or `https://`) is kept as is, except that a cleartext `http://` to a non-loopback host
+ *  is upgraded to `https://`, as NormalizeBaseUrl does for the tracker connection itself, so the icon origin is
+ *  the one the tracker really uses. Empty in, empty out. Same rule IconUrlHostAllowed applies. */
 std::string EnsureSiteOrigin(std::string domain);
 
 /** True when `s` is one of the known Jira priority slugs (blocker, critical, high, …). */
