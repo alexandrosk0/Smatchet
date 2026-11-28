@@ -1401,6 +1401,9 @@ add_executable(SmatchetTests
     # already linked below. The generated SmatchetBuildInfo.h reaches it through
     # SmatchetCoreInterface's include dir — a broken CMake codegen fails the
     # "generated dep manifest is present" case here.
+    # docs/plans/whisper-prefs-plugin-surface.md S1 — IPlugin capability query + page ordering.
+    # Header-only (PluginHost.cpp needs AppController and is not linked into this rig).
+    Core/PluginCapabilities.test.cpp
     Core/AboutInfo.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Diagnostics/AboutInfo.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Diagnostics/HostMachineInfo.cpp"

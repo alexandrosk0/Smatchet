@@ -1,11 +1,16 @@
 #pragma once
 
 #include "IPlugin.h"
+#include "PluginCapabilities.h"
+#include "PluginCapabilitiesPure.h"
 #include <memory>
+#include <string>
 #include <vector>
 
 class AppController;
+class IAppThreading;
 struct TrackerConfig;
+struct UiDrawSession;
 #if defined(SMATCHET_WITH_MCP)
 #include "McpServerStatus.h"
 #endif
@@ -19,6 +24,22 @@ class PluginHost {
     void OnDraw(AppController& app);
     void OnStop();
 
+    /// UI thread. Draws every registered IPluginPreferencesPage whose category matches, in
+    /// (PreferencesOrder, Id) order. Capabilities are re-queried on every call and never cached.
+    /// Catches and LOG_ERRORs a throwing page and disables that page (by plugin Id) for the
+    /// session. No-op with zero plugins.
+    void DrawPreferencesPages(IAppThreading& app, UiDrawSession& d, const char* categoryId);
+
+    /// UI thread. Draws every IPluginMainWindowBanner in registration order; returns true when
+    /// any banner asked for a save. A throwing banner is logged once and disabled for the session.
+    bool DrawMainWindowBanners(IAppThreading& app, TrackerConfig& cfg);
+
+    /// The pages DrawPreferencesPages would draw for `categoryId`, already sorted: capabilities
+    /// re-queried now, plugins whose page was disabled by a throw skipped. Pointers are borrowed
+    /// and valid only until the plugin list or a plugin changes (never cache them). Public so a
+    /// doctest can assert filtering and order without a UiDrawSession.
+    std::vector<smatchet::plugins::PreferencesPageEntry> CollectPreferencesPages(const char* categoryId) const;
+
 #if defined(SMATCHET_WITH_MCP)
     /** Add/remove MCP plugin when config changes (UI thread; after first OnStart). */
     void SyncMcpPluginWithConfig(AppController& app, const TrackerConfig& cfg);
@@ -26,7 +47,11 @@ class PluginHost {
 #endif
 
   private:
+    static bool IsDisabled(const std::vector<std::string>& disabled, const char* pluginId);
+
     std::vector<std::unique_ptr<IPlugin>> plugins_;
+    std::vector<std::string> disabledPages_;   ///< plugin Ids whose preferences page threw
+    std::vector<std::string> disabledBanners_; ///< plugin Ids whose banner threw
 #if defined(SMATCHET_WITH_MCP)
     bool on_start_completed_ = false;
 #endif
