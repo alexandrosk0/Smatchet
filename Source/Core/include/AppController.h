@@ -433,9 +433,10 @@ class AppController : public IAppThreading,
     /// cache database path, so `StartRecreateLocalCacheDatabase` has a real file to withdraw, wipe and reopen without
     /// a full `Initialize`. No production caller.
     bool OpenLocalCacheFileForTest(const std::string& dbPath);
-    /// TEST SEAM (headless AppController tests): counts every grid re-read from the local cache (each time
-    /// `RefreshLocalDataCheckedImpl_` reaches its full-table read) into `counter`, which the test keeps past
-    /// `~AppController` to see what the shutdown flush did. Set once before any worker runs. No production caller.
+    /// TEST SEAM (headless AppController tests): counts every time a pane's roster is brought up to date from the
+    /// local cache (each time `RefreshLocalDataCheckedImpl_` reaches its read, and each time `ApplySavedRowToPane_`
+    /// starts) into `counter`, which the test keeps past `~AppController` to see what the shutdown flush did. Set once
+    /// before any worker runs. No production caller.
     void SetLocalDataRefreshCounterForTest(std::shared_ptr<std::atomic<std::uint32_t>> counter);
     /// TEST SEAM (UI tests): marks the queued field edit `id` as suspended on a conflict carrying `contextJson`,
     /// the state the replay's conflict gate writes, then asks for the queue view to be reread (on a worker, so

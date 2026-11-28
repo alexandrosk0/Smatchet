@@ -493,7 +493,7 @@ void AppController::RefreshLocalDataCheckedImpl_(GridLiveContext& ctx, const std
             std::lock_guard<std::mutex> lock(ctx.activeTicketsMutex_);
             // Capture-then-check (issue #1081): the caller latched ctx's backend generation
             // at work-capture time; if the backend was swapped/retired since — including
-            // DURING the GetAllTickets read above — this wholesale replace would push the
+            // DURING the cache read above — this wholesale replace would push the
             // OLD backend's rows into the NEW backend's just-cleared grid. Re-checked under
             // ctx.activeTicketsMutex_ (the SAME context the caller captured from) so the
             // decision is ordered against the swap path's locked clear+publish.
@@ -525,7 +525,7 @@ void AppController::RefreshLocalDataCheckedImpl_(GridLiveContext& ctx, const std
         // The admitted row now belongs to this pane for good — record it, or the NEXT refresh
         // (which re-reads the recorded set) would filter the freshly-saved ticket back out.
         // Appended ATOMICALLY (issue #2050): this method is worker-invoked, so writing back the
-        // `owned` copy snapshotted before the GetAllTickets read above would silently revert a
+        // `owned` copy snapshotted before the cache read above would silently revert a
         // PublishOwnedTicketIds that landed in that window — dropping the freshly-synced rows
         // from the grid AND unpinning them from a sibling's stale deletion. AddPaneOwnedTicketId
         // re-reads the entry under the store's lock and appends, so both writes survive.
@@ -644,6 +644,9 @@ void AppController::SaveTicketThenRefresh_(GridLiveContext& ctx, std::uint64_t c
 
 void AppController::ApplySavedRowToPane_(GridLiveContext& ctx, std::uint64_t capturedGeneration,
                                          const std::string& capturedKey, const CachedTicket& ticket) {
+    if (localDataRefreshCounterForTest_) {
+        localDataRefreshCounterForTest_->fetch_add(1, std::memory_order_relaxed);
+    }
     bool appended = false;
     {
         std::lock_guard<std::mutex> lock(ctx.activeTicketsMutex_);
