@@ -78,7 +78,7 @@ Each body records the user's approval for crossing its locks.
 #2537 also merged under `tests-out-of-band` (added 2026-11-28T04:56:05Z). It adds a call to `PruneLiveToActiveTickets` inside `AppController::PruneEditMetaCacheToActiveTickets`. Its body says no test reaches the call site, because that needs an `AppController` posix test that could not be built on the authoring host. The callee has its own tests; at `a7c39640f` no file under `tests/` calls the `AppController` method.
 
 ### Root cause
-Locks claim whole files, and the overlaps include widely shared ones (`AppController.h`, `tests/CMakeLists.txt`, `SmatchetLocalization.cpp`). The gate reported each overlap, and each was waived by name. Whether `git merge-tree` of each head against each holder's branch was clean was not replayed. #2537's body says the holder's branch was not on origin then.
+Locks claim whole files, and the overlaps include widely shared ones (`AppController.h`, `tests/CMakeLists.txt`, `SmatchetLocalization.cpp`). Each lock the bodies name was waived by slug. Whether `git merge-tree` of each head against each holder's branch was clean was not replayed. #2537's body says the holder's branch was not on origin then.
 
 #2528 opened on 2026-11-27. Its body dates the `dispatcher-drain-flake` claim to 2026-11-28T14:10Z and a `batch28-grid-drafts` claim to 14:21Z (#2537 had crossed a claim of that slug earlier the same day). `lock-claim.sh` makes no `gh` call, so a claim does not name open PRs that already edit the claimed files.
 
