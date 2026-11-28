@@ -25,6 +25,8 @@
 #include "Commands/MainThreadDispatch.h"
 #include "MainThreadDispatcher.h"
 
+#include "../support/DrainDispatcher.h"
+
 #include <doctest/doctest.h>
 
 #include <atomic>
@@ -36,14 +38,9 @@
 #include <thread>
 #include <vector>
 
-namespace {
+using smatchet_tests::DrainAll;
 
-// Drain until empty: one Drain() stops at its time budget, which a sanitizer build can hit.
-void DrainAll(MainThreadDispatcher& dispatcher) {
-    do {
-        dispatcher.Drain();
-    } while (dispatcher.QueueLen() > 0);
-}
+namespace {
 
 // 4 producers x 512 = 2048 total tasks, kept strictly below kMaxQueueSize (4096) so the
 // drop-oldest-on-overflow path never fires regardless of producer/drainer interleaving — that
@@ -191,7 +188,7 @@ TEST_CASE("MainThreadDispatcher: completions and droppable tasks drain together 
     dispatcher.PostCompletionToMainThread([&order] { order.push_back(1); });
     dispatcher.PostToMainThread([&order] { order.push_back(2); });
     dispatcher.PostCompletionToMainThread([&order] { order.push_back(3); });
-    dispatcher.Drain();
+    DrainAll(dispatcher);
     REQUIRE(order.size() == 4u);
     for (int i = 0; i < 4; ++i) {
         CHECK(order[static_cast<std::size_t>(i)] == i);

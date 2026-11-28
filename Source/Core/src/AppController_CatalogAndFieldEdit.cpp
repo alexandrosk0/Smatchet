@@ -474,6 +474,9 @@ void AppController::RefreshLocalDataCheckedImpl_(GridLiveContext& ctx, const std
     if (cache) {
         // The ticket orders this refresh against the others in flight for the pane (taken before the read starts).
         const std::uint64_t refreshTicket = ctx.localRefreshGate_.Begin();
+        if (localDataRefreshCounterForTest_) {
+            localDataRefreshCounterForTest_->fetch_add(1, std::memory_order_relaxed);
+        }
         // The cache read stays OUTSIDE activeTicketsMutex_ (SQLite I/O under the tickets mutex would block the
         // UI-thread readers, Pillar 2); the generation re-check below is therefore the authoritative gate, taken
         // immediately before the swap-in.
@@ -622,6 +625,10 @@ void AppController::SaveTicketThenRefresh_(GridLiveContext& ctx, std::uint64_t c
     } catch (const std::exception& ex) {
         LOG_ERROR("AppController::UpdateTicket local cache write failed key='%s' ticket='%s' err=%s",
                   capturedKey.c_str(), ticket.id.c_str(), ex.what());
+        return;
+    }
+    if (shuttingDown_.load()) {
+        // The tail flush at quit runs a stranded save here: the row is stored; nothing is left to show it.
         return;
     }
     // Apply the saved row to the pane in memory: no namespace re-read, and a read already in flight cannot put the
@@ -919,14 +926,45 @@ void AppController::SaveAvailableUsersForOfflineAsync(const std::string& cacheBa
     if (!store || cacheBackendKey.empty() || usersPayloadJson.empty()) {
         return;
     }
-    try {
-        LaunchBackgroundTask([store, cacheBackendKey, payload = std::move(usersPayloadJson)]() {
-            store->UpsertLookup(cacheBackendKey, smatchet::lookup::kUsersKind, smatchet::lookup::kUsersKey, payload);
-        });
-    } catch (const std::exception& ex) {
-        LOG_WARN("AppController: saving the user roster did not start: %s", ex.what());
+    {
+        // Latest wins: a roster still waiting for its turn is replaced, never written after the newer one.
+        std::lock_guard<std::mutex> lock(pendingRosterMutex_);
+        PendingRoster& slot = pendingRosterByBackend_[cacheBackendKey];
+        slot.Store = store;
+        slot.Payload = std::move(usersPayloadJson);
+    }
+    const std::string launchError =
+        usersRosterIo_.Post([this, cacheBackendKey]() { WritePendingRoster_(cacheBackendKey); });
+    if (!launchError.empty()) {
+        // The roster stays queued and is written by the next post (or the shutdown flush).
+        LOG_WARN("AppController: saving the user roster did not start: %s", launchError.c_str());
     }
 }
+
+void AppController::WritePendingRoster_(const std::string& cacheBackendKey) {
+    PendingRoster pending;
+    {
+        std::lock_guard<std::mutex> lock(pendingRosterMutex_);
+        const auto it = pendingRosterByBackend_.find(cacheBackendKey);
+        if (it == pendingRosterByBackend_.end()) {
+            return; // an earlier task of this queue already wrote the newest roster
+        }
+        pending = std::move(it->second);
+        pendingRosterByBackend_.erase(it);
+    }
+    const std::shared_ptr<LocalCacheManager> store = pending.Store.lock();
+    if (!store) {
+        return; // the cache was replaced meanwhile: the new one resyncs and refetches the roster
+    }
+    try {
+        store->UpsertLookup(cacheBackendKey, smatchet::lookup::kUsersKind, smatchet::lookup::kUsersKey,
+                            pending.Payload);
+    } catch (const std::exception& ex) {
+        LOG_WARN("AppController: saving the user roster for '%s' failed: %s", cacheBackendKey.c_str(), ex.what());
+    }
+}
+
+bool AppController::FlushUsersRosterSaves(std::chrono::milliseconds timeout) { return usersRosterIo_.Flush(timeout); }
 
 void AppController::SeedAvailableUsersFromStoreAsync() {
     GridLiveContext& ctx = focusedContext(); // latch once: the apply below targets this pane
@@ -1277,14 +1315,6 @@ std::shared_ptr<const TrackerField> AppController::FindFieldSnapshotById(const s
     const GridContextFieldCatalog& cat =
         fieldCatalog(); // latch once — lock/object must resolve to the same context (Pillar 3)
     return cat.FindFieldSnapshot(fieldId);
-}
-
-const TrackerField* AppController::FindFieldById(const std::string& fieldId) const {
-    // The pin keeps one catalog generation alive per thread until that thread's next lookup, so the raw
-    // pointer stays readable across a concurrent catalog swap for exactly that long.
-    thread_local std::shared_ptr<const TrackerField> pinned;
-    pinned = FindFieldSnapshotById(fieldId);
-    return pinned.get();
 }
 
 void AppController::ApplyCatalogCorrections(std::vector<TrackerField>& fields, const std::string& trackerType) {

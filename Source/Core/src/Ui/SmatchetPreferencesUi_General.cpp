@@ -357,8 +357,9 @@ void DrawGeneralLocalDatabaseSection(IAppSync& sync, UiDrawSession& d) {
     ImGui::SameLine();
     SmatchetHelpMarker::Render("prefs.local_data.recreate_intro.help",
                                "Stored tickets, offline create queues, and pending field edits live in a "
-                               "local SQLite file. Recreating it clears that data only; tracker credentials "
-                               "and views are not removed. A full issue refresh runs afterward.");
+                               "local SQLite file. Recreating it clears that data and the downloaded attachment copies "
+                               "and icons; tracker credentials and views are not removed. A full issue "
+                               "refresh runs afterward.");
     ImGui::Spacing();
     const smatchet::persistence::LocalCacheStatus cacheStatus = sync.GetLocalCacheStatus();
     // While an older file is borrowed, that file (not the planned location) is the one in use.
@@ -411,7 +412,10 @@ void DrawGeneralLocalDatabaseSection(IAppSync& sync, UiDrawSession& d) {
               : borrowed  ? SmatchetLocalization::T("prefs.local_db.recreate_legacy",
                                                     "Unavailable while this session uses a cache file from an older "
                                                      "location. Restart Smatchet to move it first.")
-                          : "Permanently delete the local cache file and start with an empty database.");
+                          : SmatchetLocalization::T("prefs.local_data.recreate_tooltip",
+                                                    "Permanently delete the local cache file and downloaded "
+                                                     "attachment copies and icons, and start with an empty "
+                                                     "database."));
     if (recreating) {
         ImGui::SameLine();
         ImGui::TextDisabled("%s", SmatchetLocalization::T("prefs.local_db.recreating", "Recreating the database..."));
@@ -422,8 +426,8 @@ void DrawGeneralLocalDatabaseSection(IAppSync& sync, UiDrawSession& d) {
     if (smatchet::ui::BeginDialog(s_recreateDialog, "Delete local database?###RecreateSqliteDbConfirm", nullptr,
                                   ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::TextWrapped(
-            "This removes cached issues and any queued offline writes stored on this machine. It does not "
-            "delete anything on the tracker. Continue?");
+            "This removes cached issues, downloaded attachment copies and icons, and any queued offline writes "
+            "stored on this machine. It does not delete anything on the tracker. Continue?");
         ImGui::Separator();
         // P2-M16: action-first order + the shared destructive styling, now drawn by the shared footer.
         const bool deleteClicked =

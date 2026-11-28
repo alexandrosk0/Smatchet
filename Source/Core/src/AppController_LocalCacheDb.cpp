@@ -8,15 +8,18 @@
 // clang-format off
 // SMATCHET_DEVIATION(rule=app-controller-fan-in; reason=behavior-preserving TU split of AppController.cpp, a companion TU defining the AppController local-cache database methods needs the full class definition and adds no new coupling; owner=orchestrator; revisit=when AppController.h is narrowed per ADR-0020 / debt.md)
 #include "AppController.h"
+#include "AttachmentAppUpdateService.h"
 #include "LeftViewHistoryService.h"
 // clang-format on
 
 #include "Config/CacheBackendKeyPure.h" // LegacyCacheKeyRekeys
 #include "ConfigManager.h"
+#include "EditMetaCacheService.h"
 #include "LocalCacheManager.h"
 #include "Persistence/LocalCacheLocationMigration.h"
 #include "Logger.h"
 #include "Persistence/CacheRetentionPolicyPure.h"
+#include "SmatchetFieldIconRender.h"
 #include "SmatchetLocalization.h"
 #include "Ui/SmatchetToast.h" // the completion toast (the recreate has no other UI)
 // The cache recreate drives per-context streaming-sync teardown through
@@ -48,6 +51,11 @@
 #include <vector>
 
 namespace {
+
+// ~AppController flush budgets (SQLite writes must not be lost at quit). The pre-flag budget is shared by every queue
+// flushed before `shuttingDown_` is set; the tail budget by every queue flushed after the pool is joined.
+constexpr std::chrono::seconds kShutdownPreFlagBudget{5};
+constexpr std::chrono::seconds kShutdownTailBudget{3};
 
 // Deletes the database file and its -wal/-shm sidecars. `anyRemoved` is set once the database file itself is
 // gone, so a caller can tell a wipe that removed the rows from one that left them in place.
@@ -619,22 +627,87 @@ VoidResult AppController::StartRecreateLocalCacheDatabase(
     return VoidOk();
 }
 
-void AppController::DrainCatalogWorkBeforeShutdown_() {
-    if (!catalogSnapshotIo_.Flush(std::chrono::seconds(5))) {
-        LOG_WARN("AppController shutdown: the field-catalog snapshot save did not finish within 5 s.");
+void AppController::FlushQueuesBeforeShutdownFlag_() {
+    const auto deadline = std::chrono::steady_clock::now() + kShutdownPreFlagBudget;
+    DrainCatalogWorkBeforeShutdown_(deadline);
+    FlushTicketSavesBeforeShutdown_(deadline);
+}
+
+void AppController::DrainCatalogWorkBeforeShutdown_(std::chrono::steady_clock::time_point deadline) {
+    if (!catalogSnapshotIo_.Flush(smatchet::RemainingUntil(deadline))) {
+        LOG_WARN("AppController shutdown: the field-catalog snapshot save did not finish within the %lld s budget.",
+                 static_cast<long long>(kShutdownPreFlagBudget.count()));
+    }
+    if (!usersRosterIo_.Flush(smatchet::RemainingUntil(deadline))) {
+        LOG_WARN("AppController shutdown: a queued user-roster save did not finish within the %lld s budget.",
+                 static_cast<long long>(kShutdownPreFlagBudget.count()));
+    }
+    if (editMeta_ && !editMeta_->FlushScopeSaves(smatchet::RemainingUntil(deadline))) {
+        LOG_WARN("AppController shutdown: a queued edit-permissions save did not finish within the %lld s budget.",
+                 static_cast<long long>(kShutdownPreFlagBudget.count()));
     }
     if (startupCatalogRestoreSlot_.valid()) {
         startupCatalogRestoreSlot_.wait();
     }
 }
 
-void AppController::FlushTicketSavesBeforeShutdown_() {
+void AppController::FlushTicketSavesBeforeShutdown_(std::chrono::steady_clock::time_point deadline) {
     // Once shuttingDown_ is set, LaunchBackgroundTask drops the queue's drain task, so a save posted just before
-    // quit would never reach SQLite. Bounded like the catalog flush above.
-    if (!ticketSaves_.Flush(std::chrono::seconds(5))) {
-        LOG_WARN("AppController shutdown: a queued ticket cache save did not finish within 5 s.");
+    // quit would never reach SQLite. Bounded by the budget shared with the catalog flush above.
+    if (!ticketSaves_.Flush(smatchet::RemainingUntil(deadline))) {
+        LOG_WARN("AppController shutdown: a queued ticket cache save did not finish within the %lld s budget.",
+                 static_cast<long long>(kShutdownPreFlagBudget.count()));
     }
-    FlushLeftViewHistoryBeforeShutdown_(); // the same risk: its queue's drain is a background task too
+    FlushLeftViewHistoryBeforeShutdown_(deadline); // the same risk: its queue's drain is a background task too
+}
+
+void AppController::FlushSerialQueuesOnShutdownThread_() {
+    // Pool joined: no drain runs, so Flush runs every stranded task on this thread. A task found here ran after
+    // `shuttingDown_` was set (SaveTicketThenRefresh_ then skips its grid re-read).
+    const auto deadline = std::chrono::steady_clock::now() + kShutdownTailBudget;
+    const long long budgetSec = static_cast<long long>(kShutdownTailBudget.count());
+    struct NamedQueue {
+        const char* Name;
+        smatchet::SerialTaskQueue* Queue;
+    };
+    const NamedQueue queues[] = {{"ticket cache saves", &ticketSaves_},
+                                 {"user-roster saves", &usersRosterIo_},
+                                 {"field-catalog snapshot saves", &catalogSnapshotIo_}};
+    for (const NamedQueue& entry : queues) {
+        const std::size_t pending = entry.Queue->PendingCount();
+        if (!entry.Queue->Flush(smatchet::RemainingUntil(deadline))) {
+            LOG_ERROR("AppController shutdown: %s still pending after the %lld s tail flush (%zu task(s)).", entry.Name,
+                      budgetSec, entry.Queue->PendingCount());
+        } else if (pending > 0) {
+            LOG_INFO("AppController shutdown: tail flush ran %zu stranded %s task(s).", pending, entry.Name);
+        }
+    }
+    if (leftViewHistory_ && !leftViewHistory_->Flush(smatchet::RemainingUntil(deadline))) {
+        LOG_ERROR("AppController shutdown: left-view history writes still pending after the %lld s tail flush.",
+                  budgetSec);
+    }
+    if (editMeta_ && !editMeta_->FlushScopeSaves(smatchet::RemainingUntil(deadline))) {
+        LOG_ERROR("AppController shutdown: edit-permissions saves still pending after the %lld s tail flush.",
+                  budgetSec);
+    }
+}
+
+bool AppController::FlushPendingCacheWrites(std::chrono::milliseconds budget) {
+    // catalogSnapshotIo_ writes a JSON file, not the cache, so it stays out.
+    const auto deadline = std::chrono::steady_clock::now() + budget;
+    bool drained = ticketSaves_.Flush(smatchet::RemainingUntil(deadline));
+    if (leftViewHistory_) {
+        drained = leftViewHistory_->Flush(smatchet::RemainingUntil(deadline)) && drained;
+    }
+    drained = usersRosterIo_.Flush(smatchet::RemainingUntil(deadline)) && drained;
+    if (editMeta_) {
+        drained = editMeta_->FlushScopeSaves(smatchet::RemainingUntil(deadline)) && drained;
+    }
+    if (!drained) {
+        LOG_WARN("AppController: queued cache writes did not finish within %lld ms.",
+                 static_cast<long long>(budget.count()));
+    }
+    return drained;
 }
 
 void AppController::JoinCacheRecreateWorker_() {
@@ -760,6 +833,22 @@ bool AppController::ReleaseWithdrawnCache_(std::shared_ptr<LocalCacheManager> ol
     return false;
 }
 
+namespace {
+
+// Clears the downloaded attachment copies and field-icon files (worker only; best effort, never throws).
+void PurgeDownloadedFileCaches(AttachmentAppUpdateService* attachments) {
+    try {
+        const std::size_t attachmentCopies = attachments != nullptr ? attachments->PurgeLocalAttachmentCache() : 0;
+        const std::size_t iconFiles = SmatchetFieldIconRender::PurgeDiskCache();
+        LOG_INFO("AppController: recreate cleared %zu attachment copies and %zu icon files", attachmentCopies,
+                 iconFiles);
+    } catch (const std::exception& ex) {
+        LOG_WARN("AppController: clearing the downloaded file caches failed: %s", ex.what());
+    }
+}
+
+} // namespace
+
 smatchet::sync::CacheRecreateOutcome AppController::RecreateCacheFilesOnWorker_(const std::string& focusedCacheKey) {
     smatchet::sync::CacheRecreateOutcome outcome;
     std::shared_ptr<LocalCacheManager> oldCache;
@@ -788,6 +877,11 @@ smatchet::sync::CacheRecreateOutcome AppController::RecreateCacheFilesOnWorker_(
     }
 
     outcome.Wiped = true; // the database is gone from here on, whatever happens to the new one
+    // Downloaded attachment copies and field icons are cache of the same kind: re-fetched on demand, and keyed to
+    // the site and account the database described. "Recreate" clears them too (best effort, per file; a file a
+    // viewer holds open is skipped). Runs only after the database files went, so a recreate that is refused or
+    // fails earlier deletes nothing.
+    PurgeDownloadedFileCaches(attachmentAppUpdate_.get());
     // The database went but a sidecar would not: the new database still gets its one-time stamps below (an
     // unstamped fresh file would run those migrations against rows written later), and the leftover is reported.
     const std::string leftover = removeResult.has_value() ? std::string() : removeResult.error();
@@ -965,6 +1059,10 @@ void AppController::RefreshOtherPanesAfterCacheWipe_() {
         }
         ctx.ActiveTicketsRevision.fetch_add(1);
     }
+}
+
+void AppController::SetLocalDataRefreshCounterForTest(std::shared_ptr<std::atomic<std::uint32_t>> counter) {
+    localDataRefreshCounterForTest_ = std::move(counter);
 }
 
 bool AppController::OpenLocalCacheFileForTest(const std::string& dbPath) {

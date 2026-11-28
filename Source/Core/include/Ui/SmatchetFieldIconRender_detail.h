@@ -7,6 +7,7 @@
 // the icon HTTP GET at an arbitrary host. The I/O shell (texture cache, cpr fetch, ImGui
 // draw) stays in SmatchetFieldIconRender.cpp.
 
+#include <cstddef>
 #include <string>
 
 namespace SmatchetFieldIconRender {
@@ -14,6 +15,12 @@ namespace detail {
 
 /** `domain` with trailing slashes/backslashes stripped, joined with `path` by exactly one '/'. */
 std::string JoinDomainAndPath(std::string domain, const std::string& path);
+
+/** The tracker site as an origin the icon fetch can use: trimmed, trailing slashes/backslashes stripped, and
+ *  `https://` prefixed when the saved domain carries no scheme (the Jira Domain field is saved as a bare host,
+ *  e.g. "yourcompany.atlassian.net", or "host/jira" with a context path). A domain that already holds "://"
+ *  (an explicit `http://` or `https://`) is kept as is. Empty in, empty out. Same rule IconUrlHostAllowed applies. */
+std::string EnsureSiteOrigin(std::string domain);
 
 /** True when `s` is one of the known Jira priority slugs (blocker, critical, high, …). */
 bool SlugIsKnown(const std::string& s);
@@ -37,13 +44,26 @@ bool IconUrlHostAllowed(const std::string& absoluteUrl, const std::string& jiraD
  *  domain. Empty when the reference is empty, malformed, or off-origin. */
 std::string ResolveJiraIconUrlReference(const std::string& iconUrl, const std::string& jiraDomain);
 
+/** Same-origin fallback icon URL the Jira admin priorities page serves for a known slug:
+ *  `<site origin>/images/icons/priorities/<slug>.png`. Empty when the domain or the slug is empty. */
+std::string ResolveSlugFallbackIconUrl(const std::string& slug, const std::string& jiraDomain);
+
 /** Parse a tracker-supplied priority cell value: a (possibly double-encoded) JSON object with
  *  `iconUrl` + `name`/`value`, or a bare label. Returns false only when nothing usable was
  *  extracted; a non-JSON value degrades to label(+slug). */
 bool ParsePriorityJson(const std::string& raw, std::string& outIconUrl, std::string& outLabel, std::string& outSlug);
 
-/** Stable on-disk cache filename for a fetched icon URL ("icon_<hash-hex>.bin"). */
+/** Stable on-disk cache filename for a fetched icon URL: "icon_" + SHA-256 hex of the URL + ".bin". The
+ *  full digest (64 lowercase hex digits) makes a collision between two URLs infeasible, unlike the
+ *  64-bit std::hash names older builds wrote. */
 std::string UrlToCacheFileName(const std::string& url);
+
+/** True for exactly the shape UrlToCacheFileName produces (the prune only ever deletes such names). */
+bool IsIconCacheFileName(const std::string& name);
+
+/** True for a name older builds wrote ("icon_" + 1-16 lowercase hex digits + ".bin"): never read again,
+ *  deleted by the prune. */
+bool IsLegacyIconCacheFileName(const std::string& name);
 
 } // namespace detail
 } // namespace SmatchetFieldIconRender

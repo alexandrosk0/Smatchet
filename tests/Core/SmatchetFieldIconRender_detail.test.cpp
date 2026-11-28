@@ -118,11 +118,101 @@ TEST_CASE("ParsePriorityJson — object, double-encoded, bare label, hostile jun
     CHECK_FALSE(ParsePriorityJson("   ", iconUrl, label, slug));
 }
 
-TEST_CASE("UrlToCacheFileName — stable, distinct, filesystem-safe") {
+TEST_CASE("UrlToCacheFileName — SHA-256 of the URL, stable, distinct, filesystem-safe") {
     const std::string a = UrlToCacheFileName("https://j/i.png");
     CHECK(a == UrlToCacheFileName("https://j/i.png"));
-    CHECK(a.rfind("icon_", 0) == 0);
-    CHECK(a.substr(a.size() - 4) == ".bin");
+    // Golden: icon_ + the NIST SHA-256 of the URL bytes + .bin (64-bit std::hash names collided far sooner).
+    CHECK(a == "icon_c445ec32465dab4696831c7109373dad7d27a9917516186121812d182eae6e15.bin");
     CHECK(a != UrlToCacheFileName("https://j/other.png"));
     CHECK(a.find('/') == std::string::npos);
+    CHECK(a.size() == 5 + 64 + 4);
+}
+
+TEST_CASE("IsIconCacheFileName / IsLegacyIconCacheFileName — exact shapes") {
+    const std::string current = UrlToCacheFileName("https://j/i.png");
+    CHECK(IsIconCacheFileName(current));
+    CHECK_FALSE(IsLegacyIconCacheFileName(current));
+
+    // Older builds named files after a 64-bit std::hash: icon_<1-16 hex>.bin.
+    CHECK(IsLegacyIconCacheFileName("icon_1a2b3c4d5e6f7a8b.bin"));
+    CHECK(IsLegacyIconCacheFileName("icon_0.bin"));
+    CHECK_FALSE(IsIconCacheFileName("icon_1a2b3c4d5e6f7a8b.bin"));
+
+    // Neither: wrong prefix/suffix, uppercase, non-hex, or a length that is neither shape.
+    const std::string sixtyThree(63, 'a');
+    const std::string sixtyFive(65, 'a');
+    CHECK_FALSE(IsIconCacheFileName("icon_" + sixtyThree + ".bin"));
+    CHECK_FALSE(IsIconCacheFileName("icon_" + sixtyFive + ".bin"));
+    CHECK_FALSE(IsLegacyIconCacheFileName("icon_" + sixtyThree + ".bin"));
+    CHECK_FALSE(IsLegacyIconCacheFileName("icon_" + std::string(17, 'a') + ".bin"));
+    CHECK_FALSE(IsIconCacheFileName("icon_" + std::string(64, 'A') + ".bin"));
+    CHECK_FALSE(IsLegacyIconCacheFileName("icon_ZZ.bin"));
+    CHECK_FALSE(IsLegacyIconCacheFileName("icon_.bin"));
+    CHECK_FALSE(IsLegacyIconCacheFileName("icon_ab.png"));
+    CHECK_FALSE(IsLegacyIconCacheFileName("xicon_ab.bin"));
+    CHECK_FALSE(IsLegacyIconCacheFileName(""));
+    CHECK_FALSE(IsIconCacheFileName("icon_" + std::string(64, 'a') + ".bin.part-1-2")); // a temp sibling
+}
+
+// #2558: the Jira Domain is saved as a bare host ("yourcompany.atlassian.net", or "host/jira" with a context path),
+// so the icon resolvers must add the scheme themselves — a scheme-less result is read as a local file path.
+TEST_CASE("EnsureSiteOrigin — adds https:// to a bare host, keeps an explicit scheme, tidies slashes") {
+    CHECK(EnsureSiteOrigin("yourcompany.atlassian.net") == "https://yourcompany.atlassian.net");
+    CHECK(EnsureSiteOrigin("  yourcompany.atlassian.net/  ") == "https://yourcompany.atlassian.net");
+    CHECK(EnsureSiteOrigin("jira.example.com/jira") == "https://jira.example.com/jira");
+    CHECK(EnsureSiteOrigin("jira.example.com/jira//") == "https://jira.example.com/jira");
+    CHECK(EnsureSiteOrigin("jira.example.com:8443") == "https://jira.example.com:8443");
+    CHECK(EnsureSiteOrigin("https://jira.example.com/") == "https://jira.example.com");
+    CHECK(EnsureSiteOrigin("http://jira.example.com/jira") == "http://jira.example.com/jira");
+    CHECK(EnsureSiteOrigin("").empty());
+    CHECK(EnsureSiteOrigin("   ").empty());
+}
+
+TEST_CASE("ResolveJiraIconUrlReference — a scheme-less saved domain still yields an http(s) URL (#2558)") {
+    // The case that used to fail: relative iconUrl on the saved bare-host form.
+    CHECK(ResolveJiraIconUrlReference("/images/icons/priorities/high.svg", "yourcompany.atlassian.net") ==
+          "https://yourcompany.atlassian.net/images/icons/priorities/high.svg");
+    // Context path (Jira Server under /jira) and trailing slash.
+    CHECK(ResolveJiraIconUrlReference("/images/icons/p.png", "jira.example.com/jira") ==
+          "https://jira.example.com/jira/images/icons/p.png");
+    CHECK(ResolveJiraIconUrlReference("/images/icons/p.png", "jira.example.com/jira/") ==
+          "https://jira.example.com/jira/images/icons/p.png");
+    // An explicit scheme is kept.
+    CHECK(ResolveJiraIconUrlReference("/images/icons/p.png", "http://jira.example.com") ==
+          "http://jira.example.com/images/icons/p.png");
+    CHECK(ResolveJiraIconUrlReference("/images/icons/p.png", "https://jira.example.com") ==
+          "https://jira.example.com/images/icons/p.png");
+    // Absolute and protocol-relative iconUrls keep working against a scheme-less domain; off-origin still rejected.
+    CHECK(ResolveJiraIconUrlReference("https://yourcompany.atlassian.net/i.png", "yourcompany.atlassian.net") ==
+          "https://yourcompany.atlassian.net/i.png");
+    CHECK(ResolveJiraIconUrlReference("//yourcompany.atlassian.net/i.png", "yourcompany.atlassian.net") ==
+          "https://yourcompany.atlassian.net/i.png");
+    CHECK(ResolveJiraIconUrlReference("https://evil.example.net/i.png", "yourcompany.atlassian.net").empty());
+    // No configured domain: a relative reference has no origin to join, so it must not come back as a bare path.
+    CHECK(ResolveJiraIconUrlReference("/images/icons/p.png", "").empty());
+    CHECK(ResolveJiraIconUrlReference("/images/icons/p.png", "   ").empty());
+}
+
+TEST_CASE("ResolveSlugFallbackIconUrl — origin-qualified for scheme-less, http and https domains (#2558)") {
+    CHECK(ResolveSlugFallbackIconUrl("high", "yourcompany.atlassian.net") ==
+          "https://yourcompany.atlassian.net/images/icons/priorities/high.png");
+    CHECK(ResolveSlugFallbackIconUrl("high", "jira.example.com/jira/") ==
+          "https://jira.example.com/jira/images/icons/priorities/high.png");
+    CHECK(ResolveSlugFallbackIconUrl("high", "http://jira.example.com") ==
+          "http://jira.example.com/images/icons/priorities/high.png");
+    CHECK(ResolveSlugFallbackIconUrl("high", "https://jira.example.com/") ==
+          "https://jira.example.com/images/icons/priorities/high.png");
+    CHECK(ResolveSlugFallbackIconUrl("", "jira.example.com").empty());
+    CHECK(ResolveSlugFallbackIconUrl("high", "").empty());
+    CHECK(ResolveSlugFallbackIconUrl("high", "   ").empty());
+}
+
+TEST_CASE("IconUrlHostAllowed — same-origin confinement holds for a padded or slash-terminated scheme-less domain") {
+    const std::string padded = "  jira.example.com/  ";
+    CHECK(IconUrlHostAllowed("https://jira.example.com/p.png", padded));
+    CHECK_FALSE(IconUrlHostAllowed("https://evil.com/p.png", padded));
+    CHECK_FALSE(IconUrlHostAllowed("https://jira.example.com.evil.net/p.png", padded));
+    CHECK_FALSE(IconUrlHostAllowed("https://jira.example.com@evil.com/p.png", padded));
+    CHECK_FALSE(IconUrlHostAllowed("https://jira.example.com:443@evil.com/p.png", padded));
+    CHECK_FALSE(IconUrlHostAllowed("https://jira.example.com/p.png", ""));
 }

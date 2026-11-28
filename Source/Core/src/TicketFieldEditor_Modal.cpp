@@ -5,6 +5,9 @@
 #include "Commands/IAppThreading.h"
 #include "CppSyntaxHighlight.h"
 #include "DictationInsertionRouter.h"
+#include "Interfaces/IAppTicketMutations.h" // LatchLongTextOwnerTarget
+#include "Logger.h"
+#include "PendingActionTypes.h" // PendingActionTarget: the pane an open acts for
 #include "SmatchetFieldRender.h"
 #include "MarkdownConvert.h"
 #include "MarkdownPreviewRender.h"
@@ -41,6 +44,7 @@ extern UiDrawSession g_ui;
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -132,6 +136,15 @@ struct ActiveLongTextEditorState {
     /// That kept edit started from text that is not what the editor was seeded with this time: the saved
     /// value changed in between.
     bool DraftBaseChanged = false;
+    /// The pane this open acts for, latched once at the open (OpenLongTextEditor's `owner`). The draft scope
+    /// names its tracker site and Save is bound to it, whichever pane hosts the modal (#2504). Reset by
+    /// CloseLongTextEditor, so its backend handle never outlives the open.
+    PendingActionTarget Target;
+    /// LongTextDraftScope of Target. Empty when the target has no tracker site: nothing is kept or put back.
+    std::string DraftScope;
+    /// A draft kept before drafts named their site may be brought back by this open: every live pane context
+    /// was on Target's site when it opened (LegacyLongTextDraftAdoptable).
+    bool LegacyDraftAdoptable = false;
 };
 
 ActiveLongTextEditorState s_ActiveLongTextState;
@@ -144,6 +157,9 @@ int s_LongTextLoadGenCounter = 0;
 // Latched by RenderLongTextModal for SmatchetTest_GetLongTextEditorSnapshot: a popup can only be
 // asked about from the window that opened it.
 bool s_LongTextDiscardConfirmOpenForTests = false;
+// Latched by CommitLongTextEdit when it hands an edit to the grid pipeline; reset by each open.
+std::string s_LongTextLastCommitTargetBackendKeyForTests;
+std::string s_LongTextLastCommitTargetPaneIdForTests;
 #endif
 
 constexpr const char* kLongTextModalPopupId = "EditLongTextModal";
@@ -225,36 +241,86 @@ void DrawLongTextSourcePane() {
 // Draws the required-field marker and the loading / raw-HTML / dropped-ADF-nodes fidelity banners
 // at the top of the modal. Extracted verbatim from RenderLongTextModal; behaviour byte-identical.
 // ---- Kept edit (docs/plans/input-ux-w2-drafts-undo.md): an unsaved edit survives a close, a restart and
-// a crash, per issue and field. The draft is the buffer plus the seed it started from.
+// a crash, per tracker site, issue and field (#2504). The draft is the buffer plus the seed it started from.
 constexpr const char* kLongTextDraftSurface = "longtext";
 
-std::string LongTextDraftScope() { return s_ActiveLongTextState.IssueId + "|" + s_ActiveLongTextState.Field.Id; }
-
 // Keeps the buffer as the draft while it differs from the seed; erases the draft when it does not (a
-// value typed back to the original is no edit). Never while the value is still loading.
+// value typed back to the original is no edit). Never while the value is still loading, and never for an
+// open with no tracker site to name (empty DraftScope).
 void SaveLongTextDraft() {
     const ActiveLongTextEditorState& st = s_ActiveLongTextState;
-    if (!st.Active || st.LoadingMarkdown || st.Buffer.empty()) {
+    if (!st.Active || st.LoadingMarkdown || st.Buffer.empty() || st.DraftScope.empty()) {
         return;
     }
     const std::string text(st.Buffer.data());
     if (text == st.BufferSeedShown) {
-        smatchet::drafts::Erase(kLongTextDraftSurface, LongTextDraftScope());
+        smatchet::drafts::Erase(kLongTextDraftSurface, st.DraftScope);
     } else {
-        smatchet::drafts::Put(kLongTextDraftSurface, LongTextDraftScope(), text, st.BufferSeedShown);
+        smatchet::drafts::Put(kLongTextDraftSurface, st.DraftScope, text, st.BufferSeedShown);
     }
 }
 
-void EraseLongTextDraft() { smatchet::drafts::Erase(kLongTextDraftSurface, LongTextDraftScope()); }
+void EraseLongTextDraft() {
+    if (!s_ActiveLongTextState.DraftScope.empty()) {
+        smatchet::drafts::Erase(kLongTextDraftSurface, s_ActiveLongTextState.DraftScope);
+    }
+}
 
-// After the buffer holds the seed: puts back the edit kept for this issue and field, when there is one.
+// A draft kept before drafts named their site that this open may not bring back stays in the store (and in
+// smatchet_drafts.json); say so once per draft, so the text can be recovered by hand. UI thread only.
+void LogHiddenLegacyLongTextDraftOnce(const std::string& legacyScope) {
+    static std::set<std::string> s_logged;
+    if (!s_logged.insert(legacyScope).second) {
+        return;
+    }
+    LOG_INFO("LongTextDraft: an unsaved edit of %s field '%s' was kept before drafts named their tracker site, "
+             "and the open panes are not all on this editor's site, so it is not offered (#2504). It stays in "
+             "smatchet_drafts.json (surface \"%s\", scope \"%s\").",
+             s_ActiveLongTextState.IssueId.c_str(), s_ActiveLongTextState.Field.Id.c_str(), kLongTextDraftSurface,
+             legacyScope.c_str());
+}
+
+// Moves a draft kept under the site-less scope (before #2504) to this open's scope when only this site is
+// open, so it comes back here and on no other site. Leaves it where it is otherwise.
+bool AdoptLegacyLongTextDraft(smatchet::drafts::DraftEntry& out) {
+    const ActiveLongTextEditorState& st = s_ActiveLongTextState;
+    const std::string legacy = TicketFieldEditorLongTextPure::LegacyLongTextDraftScope(st.IssueId, st.Field.Id);
+    smatchet::drafts::DraftEntry kept;
+    if (!smatchet::drafts::Get(kLongTextDraftSurface, legacy, kept)) {
+        return false;
+    }
+    if (!st.LegacyDraftAdoptable) {
+        LogHiddenLegacyLongTextDraftOnce(legacy);
+        return false;
+    }
+    if (kept.Text.empty() || kept.Text == st.BufferSeedShown) {
+        return false; // nothing to bring back
+    }
+    if (!smatchet::drafts::Put(kLongTextDraftSurface, st.DraftScope, kept.Text, kept.Base)) {
+        return false; // over a bound: leave the old entry where it is
+    }
+    smatchet::drafts::Erase(kLongTextDraftSurface, legacy); // moved: it belongs to this site only now
+    // The move cannot be undone, so it is logged: a draft typed on a site whose pane has since closed would land
+    // here unwarned when both sites hold the same field text.
+    LOG_INFO("LongTextDraft: adopted an unsaved edit of %s field '%s' kept before drafts named their tracker site "
+             "(#2504); it now belongs to scope \"%s\" (surface \"%s\").",
+             st.IssueId.c_str(), st.Field.Id.c_str(), st.DraftScope.c_str(), kLongTextDraftSurface);
+    out = kept;
+    return true;
+}
+
+// After the buffer holds the seed: puts back the edit kept for this site, issue and field, when there is one.
 void RestoreLongTextDraft() {
     ActiveLongTextEditorState& st = s_ActiveLongTextState;
     st.DraftRestored = false;
     st.DraftBaseChanged = false;
+    if (st.Buffer.empty() || st.DraftScope.empty()) {
+        return;
+    }
     smatchet::drafts::DraftEntry draft;
-    if (st.Buffer.empty() || !smatchet::drafts::Get(kLongTextDraftSurface, LongTextDraftScope(), draft) ||
-        draft.Text.empty() || draft.Text == st.BufferSeedShown) {
+    const bool found =
+        smatchet::drafts::Get(kLongTextDraftSurface, st.DraftScope, draft) || AdoptLegacyLongTextDraft(draft);
+    if (!found || draft.Text.empty() || draft.Text == st.BufferSeedShown) {
         return;
     }
     const std::size_t copy = (std::min)(draft.Text.size(), ActiveLongTextEditorState::kBufferSize - 1);
@@ -596,6 +662,16 @@ void CommitLongTextEdit(std::vector<PendingFieldEdit>& pendingEdits) {
         edit.Values = {newValue};
         edit.Preformatted = s_ActiveLongTextState.RawMode;
         edit.OriginalRichValue = s_ActiveLongTextState.OriginalRichValue;
+        // Bound to the pane that opened the editor, with or without a tracker: the grid loop stamps only
+        // unbound edits, so this one goes to the site the draft was kept for, whichever pane hosts the
+        // modal (#2504). A pane with no tracker fails the send instead of moving to another pane.
+        if (!s_ActiveLongTextState.Target.PaneId.empty()) {
+            edit.Target = s_ActiveLongTextState.Target;
+        }
+#if defined(SMATCHET_BUILD_UI_TESTS)
+        s_LongTextLastCommitTargetBackendKeyForTests = edit.Target.BackendKey;
+        s_LongTextLastCommitTargetPaneIdForTests = edit.Target.PaneId;
+#endif
         pendingEdits.push_back(std::move(edit));
 
         // Warn on save when the stored value may lose formatting. RefreshSaveFidelityCache brings
@@ -773,13 +849,38 @@ void SeedLongTextBuffer(const std::string& seed) {
     s_ActiveLongTextState.BufferSeedShown = plan.Shown;
 }
 
+// Latches the pane this open acts for and the draft scope that names its tracker site (#2504). Runs before
+// the seed, so both RestoreLongTextDraft paths (inline and the worker post-back) read this open's scope.
+void BindLongTextOwner(const PendingActionTarget& owner, const std::vector<std::string>& liveSiteKeys,
+                       const std::string& issueId, const std::string& fieldId) {
+    ActiveLongTextEditorState& st = s_ActiveLongTextState;
+    st.Target = owner;
+    st.DraftScope = TicketFieldEditorLongTextPure::LongTextDraftScope(owner.BackendKey, issueId, fieldId);
+    st.LegacyDraftAdoptable =
+        TicketFieldEditorLongTextPure::LegacyLongTextDraftAdoptable(liveSiteKeys, owner.BackendKey);
+#if defined(SMATCHET_BUILD_UI_TESTS)
+    s_LongTextLastCommitTargetBackendKeyForTests.clear();
+    s_LongTextLastCommitTargetPaneIdForTests.clear();
+#endif
+}
+
 } // namespace
 
-void OpenLongTextEditor(IAppThreading& app, const std::string& issueId, const TrackerField& field,
-                        const std::string& label, const std::string& currentStrippedValue,
+PendingActionTarget LatchLongTextOwnerTarget(const IAppTicketMutations& mutations) {
+    // The grid cells open the editor from inside their pane's draw, so this is the pane whose cell was used,
+    // even while focus has not followed the click yet. Same rule as the worklog dialog's target.
+    const GridPane* drawingPane = g_ui.activePaneForDraw;
+    return drawingPane != nullptr ? mutations.LatchPendingActionTargetForPane(drawingPane->id)
+                                  : mutations.LatchPendingActionTarget();
+}
+
+void OpenLongTextEditor(IAppThreading& app, const PendingActionTarget& owner,
+                        const std::vector<std::string>& liveSiteKeys, const std::string& issueId,
+                        const TrackerField& field, const std::string& label, const std::string& currentStrippedValue,
                         const std::string& currentRichValue) {
     s_ActiveLongTextState.IssueId = issueId;
     s_ActiveLongTextState.Field = field;
+    BindLongTextOwner(owner, liveSiteKeys, issueId, field.Id);
     s_ActiveLongTextState.FieldLabel = label.empty() ? field.Id : label;
     s_ActiveLongTextState.OriginalStrippedValue = currentStrippedValue;
     s_ActiveLongTextState.OriginalRichValue = currentRichValue;
@@ -891,9 +992,13 @@ LongTextEditorTestSnapshot SmatchetTest_GetLongTextEditorSnapshot() {
     snap.Dirty = LongTextHasUnsavedEdit();
     snap.DiscardConfirmOpen = snap.Active && s_LongTextDiscardConfirmOpenForTests;
     snap.DraftRestored = s_ActiveLongTextState.DraftRestored;
+    snap.DraftBaseChanged = s_ActiveLongTextState.DraftBaseChanged;
     if (!s_ActiveLongTextState.Buffer.empty()) {
         snap.Buffer = s_ActiveLongTextState.Buffer.data();
     }
+    snap.DraftScope = s_ActiveLongTextState.DraftScope;
+    snap.LastCommitTargetBackendKey = s_LongTextLastCommitTargetBackendKeyForTests;
+    snap.LastCommitTargetPaneId = s_LongTextLastCommitTargetPaneIdForTests;
     return snap;
 }
 #endif // SMATCHET_BUILD_UI_TESTS

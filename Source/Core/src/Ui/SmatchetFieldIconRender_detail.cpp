@@ -1,6 +1,7 @@
 #include "SmatchetFieldIconRender_detail.h"
 
 #include "JsonParseUtil.h"
+#include "Sha256.h"
 #include "StringUtil.h"
 
 #include <nlohmann/json.hpp>
@@ -8,7 +9,6 @@
 #include <algorithm>
 #include <cstddef>
 #include <functional>
-#include <sstream>
 #include <unordered_set>
 
 namespace SmatchetFieldIconRender {
@@ -26,6 +26,17 @@ std::string JoinDomainAndPath(std::string domain, const std::string& path) {
         return domain + path;
     }
     return domain + "/" + path;
+}
+
+std::string EnsureSiteOrigin(std::string domain) {
+    domain = TrimCopyAsciiWhitespace(domain);
+    while (!domain.empty() && (domain.back() == '/' || domain.back() == '\\')) {
+        domain.pop_back();
+    }
+    if (domain.empty() || domain.find("://") != std::string::npos) {
+        return domain;
+    }
+    return "https://" + domain;
 }
 
 bool SlugIsKnown(const std::string& s) {
@@ -96,9 +107,7 @@ bool IconUrlHostAllowed(const std::string& absoluteUrl, const std::string& jiraD
     if (urlHost.empty()) {
         return false; // not a well-formed absolute URL — reject rather than guess
     }
-    const std::string domainWithScheme =
-        jiraDomain.find("://") != std::string::npos ? jiraDomain : "https://" + jiraDomain;
-    const std::string domainHost = ExtractUrlHost(domainWithScheme);
+    const std::string domainHost = ExtractUrlHost(EnsureSiteOrigin(jiraDomain));
     return !domainHost.empty() && urlHost == domainHost;
 }
 
@@ -115,9 +124,20 @@ std::string ResolveJiraIconUrlReference(const std::string& iconUrl, const std::s
         return IconUrlHostAllowed(absolute, jiraDomain) ? absolute : std::string();
     }
     if (!t.empty() && t[0] == '/') {
-        return JoinDomainAndPath(jiraDomain, t); // relative — already same-origin by construction
+        // Relative — same-origin by construction. The saved domain is a bare host, so it needs its scheme here:
+        // a scheme-less result is read as a local file path and the icon is never fetched (#2558).
+        const std::string origin = EnsureSiteOrigin(jiraDomain);
+        return origin.empty() ? std::string() : JoinDomainAndPath(origin, t);
     }
     return std::string();
+}
+
+std::string ResolveSlugFallbackIconUrl(const std::string& slug, const std::string& jiraDomain) {
+    const std::string origin = EnsureSiteOrigin(jiraDomain);
+    if (slug.empty() || origin.empty()) {
+        return std::string();
+    }
+    return JoinDomainAndPath(origin, std::string("/images/icons/priorities/") + slug + ".png");
 }
 
 bool ParsePriorityJson(const std::string& raw, std::string& outIconUrl, std::string& outLabel, std::string& outSlug) {
@@ -148,12 +168,36 @@ bool ParsePriorityJson(const std::string& raw, std::string& outIconUrl, std::str
     return !outIconUrl.empty() || !outSlug.empty() || !outLabel.empty();
 }
 
-std::string UrlToCacheFileName(const std::string& url) {
-    const std::size_t h = std::hash<std::string>{}(url);
-    std::ostringstream oss;
-    oss << "icon_" << std::hex << h << ".bin";
-    return oss.str();
+std::string UrlToCacheFileName(const std::string& url) { return "icon_" + smatchet::hashing::Sha256Hex(url) + ".bin"; }
+
+namespace {
+
+bool IsLowerHexRun(const std::string& s, std::size_t from, std::size_t to) {
+    for (std::size_t i = from; i < to; ++i) {
+        const char c = s[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+            return false;
+        }
+    }
+    return true;
 }
+
+// "icon_" + `hexLen` lowercase hex digits + ".bin"; `minHex`..`maxHex` bounds the digit count.
+bool MatchesIconName(const std::string& name, std::size_t minHex, std::size_t maxHex) {
+    constexpr std::size_t kPrefix = 5; // "icon_"
+    constexpr std::size_t kSuffix = 4; // ".bin"
+    if (name.size() < kPrefix + minHex + kSuffix || name.size() > kPrefix + maxHex + kSuffix ||
+        name.compare(0, kPrefix, "icon_") != 0 || name.compare(name.size() - kSuffix, kSuffix, ".bin") != 0) {
+        return false;
+    }
+    return IsLowerHexRun(name, kPrefix, name.size() - kSuffix);
+}
+
+} // namespace
+
+bool IsIconCacheFileName(const std::string& name) { return MatchesIconName(name, 64, 64); }
+
+bool IsLegacyIconCacheFileName(const std::string& name) { return MatchesIconName(name, 1, 16); }
 
 } // namespace detail
 } // namespace SmatchetFieldIconRender

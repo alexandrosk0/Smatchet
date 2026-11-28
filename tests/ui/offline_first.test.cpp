@@ -22,6 +22,7 @@
 #include "FakeNetworkSwitch.h"
 #include "FakeTrackerClient.h"
 #include "LocalCacheManager.h"               // enqueue rows for another site directly
+#include "LookupPayloadsPure.h"              // SerializeUsers — the saved roster payload
 #include "SmatchetCommentsModalUi.h"         // OpenCommentsModal + GetCommentsModalSnapshotForTests
 #include "SmatchetGridUiSupport.h"           // ProcessGridFieldEdits — the real grid commit pipeline
 #include "SmatchetProjectPicker.h"           // StartAllProjectsFetch — the picker's "All projects" load
@@ -40,6 +41,7 @@
 #include "imgui_te_engine.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -263,9 +265,9 @@ static void RegisterOfflineFirstStatusEditOfflineQueuesThenReplays(ImGuiTestEngi
         }
         const std::shared_ptr<ITrackerBackend> backend = app->BackendShared();
         auto* fake = dynamic_cast<smatchet_tests::FakeTrackerClient*>(backend.get());
-        // Copied at once: FindFieldById points into the catalog vector, which a field-catalog
-        // fetch completing on any later frame (the yields below) replaces.
-        const TrackerField* foundStatusField = app->FindFieldById("status");
+        // Copied at once, so the test owns the field it edits whatever a later field-catalog fetch (the yields
+        // below) does to the catalog.
+        const std::shared_ptr<const TrackerField> foundStatusField = app->FindFieldSnapshotById("status");
         const auto tickets = app->GetActiveTicketsSnapshot();
         IM_CHECK_NO_RET(fake != nullptr);
         IM_CHECK_NO_RET(foundStatusField != nullptr);
@@ -646,6 +648,82 @@ static void RegisterOfflineFirstUsersRestoredFromSavedRoster(ImGuiTestEngine* en
         IM_CHECK_NO_RET(restored);
         IM_CHECK_NO_RET(HasUser(*app, "acc-bob", "Bob Offline"));
         IM_CHECK_NO_RET(smatchet_tests::GlobalFakeNetwork().CallsWhileDown() == 0);
+    };
+}
+
+// OfflineFirst/UsersRoster_SavesInOrder: rosters saved back to back leave the NEWEST in the local lookup cache,
+// never an older one written after it (the roster saves run latest-wins on their own queue, off the UI thread).
+// The last roster is the fixture's own, so the saved row stays valid for the tests that restore it.
+static void RegisterOfflineFirstUsersRosterSavesInOrder(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "UsersRoster_SavesInOrder");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!OfflineFirstFixtureActive(ctx)) {
+            return;
+        }
+        smatchet_tests::ScopedFakeNetworkReset reset;
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (!app) {
+            IM_CHECK_NO_RET(app != nullptr);
+            return;
+        }
+        IM_CHECK_NO_RET(WaitForConnectivity(ctx, *app, TrackerConnectivityState::AuthenticatedReachable));
+        const std::string backendKey = app->FocusedCacheBackendKey();
+        IM_CHECK_NO_RET(!backendKey.empty());
+
+        const auto roster = [](const char* accountId, const char* displayName) {
+            TrackerUser user;
+            user.AccountId = accountId;
+            user.DisplayName = displayName;
+            return std::vector<TrackerUser>{user};
+        };
+        constexpr int kStaleRosters = 20;
+        for (int i = 0; i < kStaleRosters; ++i) {
+            const std::string id = "acc-stale-" + std::to_string(i);
+            app->SaveAvailableUsersForOfflineAsync(
+                backendKey, smatchet::lookup::SerializeUsers(roster(id.c_str(), "Stale Roster")));
+        }
+        std::vector<TrackerUser> newest = roster("acc-ana", "Ana Offline");
+        TrackerUser bob;
+        bob.AccountId = "acc-bob";
+        bob.DisplayName = "Bob Offline";
+        newest.push_back(bob);
+        app->SaveAvailableUsersForOfflineAsync(backendKey, smatchet::lookup::SerializeUsers(newest));
+
+        IM_CHECK_NO_RET(app->FlushUsersRosterSaves(std::chrono::seconds(10)));
+
+        // The stored row itself is the newest roster, read straight from the lookup cache (a live fetch cannot
+        // stand in for it).
+        const std::shared_ptr<ILookupCache> store = app->LookupCacheShared();
+        if (!store) {
+            IM_CHECK_NO_RET(store != nullptr);
+            return;
+        }
+        LookupCacheRow row;
+        std::vector<TrackerUser> stored;
+        const bool readable =
+            store->TryGetLookup(backendKey, smatchet::lookup::kUsersKind, smatchet::lookup::kUsersKey, row) &&
+            smatchet::lookup::ParseUsers(row.PayloadJson, stored);
+        if (!readable || stored.size() != 2U) {
+            IM_CHECK_NO_RET(readable && stored.size() == 2U); // the newest roster (ana, bob) is what is stored
+            return;
+        }
+        IM_CHECK_NO_RET(stored[0].AccountId == "acc-ana" && stored[1].AccountId == "acc-bob");
+
+        // The pane loses its in-memory roster; what the store restores is the newest save.
+        app->SetAvailableUsers({});
+        int frame = 0;
+        const bool restored = YieldUntil(ctx, 600, [app, &frame]() {
+            if (frame++ % 10 == 0) {
+                app->SeedAvailableUsersFromStoreAsync();
+            }
+            return HasUser(*app, "acc-ana", "Ana Offline");
+        });
+        IM_CHECK_NO_RET(restored);
+        IM_CHECK_NO_RET(HasUser(*app, "acc-bob", "Bob Offline"));
+        for (int i = 0; i < kStaleRosters; ++i) {
+            const std::string id = "acc-stale-" + std::to_string(i);
+            IM_CHECK_NO_RET(!HasUser(*app, id.c_str(), "Stale Roster"));
+        }
     };
 }
 
@@ -1229,7 +1307,7 @@ static void RegisterOfflineFirstPendingCueGridRowShowsPending(ImGuiTestEngine* e
             IM_CHECK_NO_RET(app != nullptr);
             return;
         }
-        const TrackerField* foundStatusField = app->FindFieldById("status");
+        const std::shared_ptr<const TrackerField> foundStatusField = app->FindFieldSnapshotById("status");
         const auto tickets = app->GetActiveTicketsSnapshot();
         IM_CHECK_NO_RET(foundStatusField != nullptr);
         IM_CHECK_NO_RET(tickets != nullptr);
@@ -1375,6 +1453,7 @@ extern "C" void SmatchetRegisterOfflineFirstTests(ImGuiTestEngine* engine) {
     RegisterOfflineFirstWorklogOfflineQueues(engine);
     RegisterOfflineFirstComponentsOfflineShowsSavedOptions(engine);
     RegisterOfflineFirstUsersRestoredFromSavedRoster(engine);
+    RegisterOfflineFirstUsersRosterSavesInOrder(engine);
     RegisterOfflineFirstProjectPickerOfflineShowsSavedProjects(engine);
     RegisterOfflineFirstWatchersOfflineKeepsSavedList(engine);
     RegisterOfflineFirstUserInfoGroupsOfflineOfferRetry(engine);

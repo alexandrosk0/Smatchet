@@ -433,6 +433,10 @@ class AppController : public IAppThreading,
     /// cache database path, so `StartRecreateLocalCacheDatabase` has a real file to withdraw, wipe and reopen without
     /// a full `Initialize`. No production caller.
     bool OpenLocalCacheFileForTest(const std::string& dbPath);
+    /// TEST SEAM (headless AppController tests): counts every grid re-read from the local cache (each time
+    /// `RefreshLocalDataCheckedImpl_` reaches its full-table read) into `counter`, which the test keeps past
+    /// `~AppController` to see what the shutdown flush did. Set once before any worker runs. No production caller.
+    void SetLocalDataRefreshCounterForTest(std::shared_ptr<std::atomic<std::uint32_t>> counter);
     /// TEST SEAM (UI tests): marks the queued field edit `id` as suspended on a conflict carrying `contextJson`,
     /// the state the replay's conflict gate writes, then asks for the queue view to be reread (on a worker, so
     /// the caller waits for `GetOfflineQueueSnapshot` to show it). Writes state only: no conflict logic runs.
@@ -999,8 +1003,12 @@ class AppController : public IAppThreading,
     void SetAvailableUsers(std::vector<TrackerUser> users);
     /// UI thread. Save a live user roster (smatchet::lookup::SerializeUsers output) to the lookup cache
     /// under `cacheBackendKey`, on a worker, for offline use (Quality Pillar 6). An empty payload saves
-    /// nothing, so an empty or failed fetch never replaces a saved roster.
+    /// nothing, so an empty or failed fetch never replaces a saved roster. Saves for one backend are
+    /// latest-wins: a newer roster replaces one still waiting to be written, so the stored row is always the
+    /// newest and no obsolete write reaches SQLite.
     void SaveAvailableUsersForOfflineAsync(const std::string& cacheBackendKey, std::string usersPayloadJson);
+    /// Blocks until every queued roster save has run, or `timeout` passes (true: none left). Shutdown and tests.
+    bool FlushUsersRosterSaves(std::chrono::milliseconds timeout);
     /// UI thread. When the focused pane has no users yet, load the roster saved by an earlier session
     /// on a worker and apply it on the UI thread, unless a live roster (or another tracker) got there
     /// first. Lets the JQL autocomplete and assignee names work before, or without, a live fetch.
@@ -1192,10 +1200,6 @@ class AppController : public IAppThreading,
     /// the catalog generation the field was found in, so the field stays readable while the handle is held,
     /// even after a worker replaces the catalog or a tracker switch clears it.
     std::shared_ptr<const TrackerField> FindFieldSnapshotById(const std::string& fieldId) const override;
-    /// Legacy raw-pointer form of FindFieldSnapshotById. The pointer is valid until the calling thread's next
-    /// FindFieldById call: read or copy the field at once, and never store the pointer or hand it to another
-    /// thread. New code uses FindFieldSnapshotById.
-    const TrackerField* FindFieldById(const std::string& fieldId) const;
 
     /** Component options for one Jira project key (e.g. "PROJ") in the focused tracker, from
      *  ProjectComponentsCacheService (Quality Pillar 6): the live list, else the list saved from an
@@ -1693,7 +1697,9 @@ class AppController : public IAppThreading,
     struct PaneCatalogFetchStatus {
         bool OwnCatalogPopulated = false; ///< loaded or restored (IsPaneFieldCatalogPopulated)
         bool InFlight = false;            ///< the pane's own catalog fetch is running
-        bool Failed = false;   ///< the last fetch failed with no saved copy the pane took, or its result was owed
+        /// The pane's last own catalog fetch failed with no saved copy the pane took, or its result was owed; or, with
+        /// no catalog in the pane, the session's grid catalog fetch for it failed (the focused pane's).
+        bool Failed = false;
         bool CanRetry = false; ///< the pane has a stored catalog-fetch configuration for Retry, and none is parked
         /// The fetch is parked until the pane's backend is installed (its first sync is held back); it starts on its
         /// own then, so this is a wait, not a failure.
@@ -2049,6 +2055,12 @@ class AppController : public IAppThreading,
     /// poll it from its warm worker to bail out of long loops (god-object decomposition Phase 1).
     bool IsShuttingDown() const override { return shuttingDown_.load(); }
 
+    /// UI thread. Waits up to `budget` (shared by every queue) for the queued writes that reach the local cache:
+    /// UpdateTicket's saves, the left-view history, the user-roster saves and the edit-permissions saves. A task a
+    /// refused launch left queued runs on the caller. For the Android host's APP_CMD_SAVE_STATE, where the process
+    /// may be killed once backgrounded. True when every queue drained.
+    bool FlushPendingCacheWrites(std::chrono::milliseconds budget);
+
   private:
     void JoinBackgroundTasks();
     /// Join + erase any background workers whose task has completed (their `done` flag is set,
@@ -2102,6 +2114,24 @@ class AppController : public IAppThreading,
     /// also flushes the queue before shutdown flags the pool, so a save still queued reaches the file.
     smatchet::SerialTaskQueue catalogSnapshotIo_{
         [this](std::function<void()> task) { LaunchBackgroundTask(std::move(task)); }};
+    /// SetLocalDataRefreshCounterForTest's counter (null outside tests). Set once, before any worker runs.
+    std::shared_ptr<std::atomic<std::uint32_t>> localDataRefreshCounterForTest_;
+    /// The user roster's saves (`SaveAvailableUsersForOfflineAsync`), off the UI thread (Pillar 2). A save sets the
+    /// backend's slot in `pendingRosterByBackend_` and posts a task that writes whatever the slot holds then, so
+    /// the newest roster wins and the queue never writes an obsolete one. Declared after `ticketSaves_` and
+    /// `catalogSnapshotIo_` only for readability: each queue is flushed explicitly at shutdown.
+    smatchet::SerialTaskQueue usersRosterIo_{
+        [this](std::function<void()> task) { LaunchBackgroundTask(std::move(task)); }};
+    /// One roster waiting to be written: the cache it was meant for (weak: a save never keeps a replaced
+    /// database file open) and its payload.
+    struct PendingRoster {
+        std::weak_ptr<LocalCacheManager> Store;
+        std::string Payload;
+    };
+    std::mutex pendingRosterMutex_; ///< guards pendingRosterByBackend_ (a leaf lock)
+    std::unordered_map<std::string, PendingRoster> pendingRosterByBackend_; ///< cache backend key -> newest roster
+    /// usersRosterIo_ task body: write (and clear) the roster waiting under `cacheBackendKey`, if any.
+    void WritePendingRoster_(const std::string& cacheBackendKey);
 
     // Offline-replay throttle + in-flight guards + legacyPendingStartupBanner_ all moved to
     // OfflineQueueService (item 12 extraction phases 1A / 1C). Accessed via offlineQueue_.
@@ -2198,13 +2228,21 @@ class AppController : public IAppThreading,
     /// UI thread: lift the gate on every service, refresh what the new (or missing) database changed, call `onDone`.
     void FinishCacheRecreate_(const smatchet::sync::CacheRecreateOutcome& outcome,
                               const std::function<void(const smatchet::sync::CacheRecreateOutcome&)>& onDone);
+    /// ~AppController, before `shuttingDown_` is set: every serial queue that writes (catalog snapshot, ticket
+    /// saves, left-view history, user roster, edit-permission scopes) flushes under ONE shared budget
+    /// (`kShutdownPreFlagBudget`), not one budget each.
+    void FlushQueuesBeforeShutdownFlag_();
     /// ~AppController: a field-catalog snapshot save still queued must reach the file (once the pool is flagged its
     /// drain would be skipped; bounded, a save is one small file write), and the startup restore's std::async read
     /// is waited for (RAII join) rather than left to the member destructor.
-    void DrainCatalogWorkBeforeShutdown_();
+    void DrainCatalogWorkBeforeShutdown_(std::chrono::steady_clock::time_point deadline);
     /// ~AppController: flush `ticketSaves_` (bounded) before shutdown makes LaunchBackgroundTask drop its drain.
-    void FlushTicketSavesBeforeShutdown_();
-    void FlushLeftViewHistoryBeforeShutdown_();
+    void FlushTicketSavesBeforeShutdown_(std::chrono::steady_clock::time_point deadline);
+    void FlushLeftViewHistoryBeforeShutdown_(std::chrono::steady_clock::time_point deadline);
+    /// ~AppController, after JoinBackgroundTasks: a Post that raced `shuttingDown_` had its drain dropped and its
+    /// task left queued. Runs those on this thread (they run to completion: the budget bounds only the wait on a
+    /// drain another thread is still running); logs ERROR for what is left.
+    void FlushSerialQueuesOnShutdownThread_();
     std::unique_ptr<smatchet::LeftViewHistoryService> leftViewHistory_;
     bool leftViewNotifyEnabled_ = false; ///< The user's notify preference, from the last reload's config; UI thread.
     /// ~AppController: a cache recreate still running stops waiting on the UI thread (its posts are dropped once the

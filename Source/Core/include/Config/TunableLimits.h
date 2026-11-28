@@ -77,10 +77,13 @@ namespace limits {
     X(LookupMaxStoredProjects, "lookup_max_stored_projects", 10000, 100, 1000000)                                      \
     X(LookupLiveMaxAgeSec, "lookup_live_max_age_sec", 1800, 0, 86400)                                                  \
     X(TransitionsLiveCacheMax, "transitions_live_cache_max", 512, 16, 100000)                                          \
+    X(LearnedWorkflowMaxAgeDays, "learned_workflow_max_age_days", 180, 0, 3650)                                        \
     X(FieldIconPathCacheMax, "field_icon_path_cache_max", 256, 16, 100000)                                             \
     X(FieldIconFetchNegativeMax, "field_icon_fetch_negative_max", 256, 16, 100000)                                     \
     X(PriorityResolveMemoMax, "priority_resolve_memo_max", 256, 16, 100000)                                            \
     X(GridRenderCacheMax, "grid_render_cache_max", 256, 16, 100000)                                                    \
+    X(FieldIconDiskCacheMaxMiB, "field_icon_disk_cache_max_mib", 32, 1, 1024)                                          \
+    X(LuaFieldCacheMax, "lua_field_cache_max", 16384, 256, 1000000)                                                    \
     X(CodeColorCacheMax, "code_color_cache_max", 256, 16, 100000)                                                      \
     X(AiMaxCachedPlans, "ai_max_cached_plans", 256, 8, 10000)                                                          \
     X(AiPlanCacheMaxMiB, "ai_plan_cache_max_mib", 4, 1, 256)                                                           \
@@ -113,7 +116,7 @@ struct LimitsConfig {
 /// One row of the table, for the JSON load/save loop and the unit test.
 struct LimitDescriptor {
     const char* key;
-    int LimitsConfig::* member;
+    int LimitsConfig::*member;
     int defaultValue;
     int minValue;
     int maxValue;
