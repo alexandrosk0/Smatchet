@@ -20,6 +20,7 @@
 #include "Persistence/SmatchetImageTextureCache.h"
 
 #include "imgui.h"
+#include "imgui_internal.h" // ImGuiContext::UserTextures
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
@@ -32,8 +33,10 @@ namespace {
 
 constexpr int kFramesBound = 120; ///< Generous: GL3 needs about three frames; this only bounds a failure.
 
+// How many of `handed` ImGui still has registered. Reads ImGui's own user-texture list, which RegisterUserTexture /
+// UnregisterUserTexture change at once; PlatformIO.Textures is only rebuilt from it at the next NewFrame, so it lags.
 std::size_t RegisteredCount(const std::vector<ImTextureData*>& handed) {
-    const ImVector<ImTextureData*>& all = ImGui::GetPlatformIO().Textures;
+    const ImVector<ImTextureData*>& all = ImGui::GetCurrentContext()->UserTextures;
     std::size_t found = 0;
     for (std::size_t i = 0; i < handed.size(); ++i) {
         for (int j = 0; j < all.Size; ++j) {
