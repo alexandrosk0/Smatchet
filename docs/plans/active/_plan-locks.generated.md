@@ -10,24 +10,6 @@
 
 ## In-flight locks (1 active)
 
-### `input-ux-w3-filter-s4`
-
-- **Owner**: `orchestrator`
-- **Branch**: `claude/w3-filter-without-jql-s4-eb8d04`
-- **Originating plan**: [`docs/plans/active/input-ux-w3-filter-without-jql.md`](../../../docs/plans/active/input-ux-w3-filter-without-jql.md)
-- **Started**: 2026-11-28T13:51:27Z
-- **Write set** (11 paths):
-  - `Source/Core/include/Ui/SmatchetInput.h`
-  - `Source/Core/src/Ui/SmatchetInput.cpp`
-  - `Source/Core/include/QuerySuggestTypes.h`
-  - `Source/Core/include/Ui/SmatchetAutocompleteUi.h`
-  - `Source/Core/src/Ui/SmatchetAutocompleteUi.cpp`
-  - `Source/Core/src/Ui/SmatchetAutocompleteUi_detail.h`
-  - `Source/Core/src/Ui/SmatchetAutocompleteUi_detail.cpp`
-  - `Source/Core/include/Ui/SmatchetUiSession.h`
-  - `Source/Core/src/Ui/SmatchetViewsDashboardUi_widgets.cpp`
-  - `Source/Core/src/Ui/SmatchetViewsDashboardUi.cpp`
-  - `tests/Core/AutocompleteListNav.test.cpp`
 ### `coverage-install-resilience`
 
 - **Owner**: `orchestrator`
