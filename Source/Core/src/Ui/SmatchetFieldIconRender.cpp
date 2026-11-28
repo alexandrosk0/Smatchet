@@ -74,7 +74,9 @@ SmatchetFieldIconDiskCache::FetchFn ProductionFetch() {
     return [](const std::string& url) -> Result<SmatchetFieldIconDiskCache::IconBytes> {
         using R = Result<SmatchetFieldIconDiskCache::IconBytes>;
         /* PILLAR2_WORKER_ONLY */ // est-latency: ~3000ms — runs only inside the worker launched by LaunchIconResolve.
-        cpr::Response r = cpr::Get(cpr::Url{url}, cpr::Timeout{3000});
+        // No redirects: the same-origin check ran on `url`, and a redirect would carry the fetch to a host the
+        // check never saw (#2560). A 3xx is then an ordinary failure: fallback icon, backoff.
+        cpr::Response r = cpr::Get(cpr::Url{url}, cpr::Timeout{3000}, cpr::Redirect{false, false});
         if (r.error.code != cpr::ErrorCode::OK) {
             return R::Err(r.error.message);
         }

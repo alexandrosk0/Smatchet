@@ -68,47 +68,126 @@ std::string NormalizeSlugFromLabel(std::string label) {
     return {};
 }
 
-std::string ExtractUrlHost(const std::string& url) {
-    const std::size_t schemeEnd = url.find("://");
-    if (schemeEnd == std::string::npos) {
-        return std::string();
+namespace {
+
+bool IsLdhChar(char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.'; }
+
+bool IsIpv6LiteralChar(char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || c == ':' || c == '.'; }
+
+// Port digits after the ':' of an authority: 1-5 decimal digits naming 1..65535, nothing else.
+bool ParsePortDigits(const std::string& digits, int& out) {
+    if (digits.empty() || digits.size() > 5) {
+        return false;
     }
-    const std::size_t hostStart = schemeEnd + 3;
-    std::size_t hostEnd = url.find_first_of("/?#", hostStart);
-    if (hostEnd == std::string::npos) {
-        hostEnd = url.size();
-    }
-    std::string hostPort = url.substr(hostStart, hostEnd - hostStart);
-    // Strip userinfo (everything through the last '@') BEFORE the port handling below —
-    // otherwise "https://jira.example.com:443@evil.com/p.png" is truncated at the
-    // userinfo's ':' to the tracker's own host and the fetch escapes to evil.com
-    // (SSRF bypass of the audit-#14 same-origin confinement).
-    const std::size_t atSign = hostPort.rfind('@');
-    if (atSign != std::string::npos) {
-        hostPort = hostPort.substr(atSign + 1);
-    }
-    if (!hostPort.empty() && hostPort.front() == '[') {
-        // Bracketed IPv6 literal — keep the brackets, drop any trailing ":port".
-        const std::size_t close = hostPort.find(']');
-        if (close != std::string::npos) {
-            hostPort = hostPort.substr(0, close + 1);
+    int value = 0;
+    for (const char c : digits) {
+        if (c < '0' || c > '9') {
+            return false;
         }
+        value = value * 10 + (c - '0');
+    }
+    if (value < 1 || value > 65535) {
+        return false;
+    }
+    out = value;
+    return true;
+}
+
+// Host (lowercased) and port of `authority`, which has already been screened for '@', '\',
+// '%', whitespace and control characters. `defaultPort` applies when no port is written.
+bool ParseHostAndPort(const std::string& authority, int defaultPort, std::string& host, int& port) {
+    std::string rest;
+    if (!authority.empty() && authority.front() == '[') {
+        const std::size_t close = authority.find(']');
+        if (close == std::string::npos || close == 1) {
+            return false;
+        }
+        host = authority.substr(0, close + 1);
+        for (std::size_t i = 1; i < close; ++i) {
+            if (!IsIpv6LiteralChar(host[i])) {
+                return false;
+            }
+        }
+        rest = authority.substr(close + 1);
     } else {
-        const std::size_t colon = hostPort.rfind(':');
-        if (colon != std::string::npos) {
-            hostPort = hostPort.substr(0, colon);
+        const std::size_t colon = authority.find(':');
+        host = authority.substr(0, colon);
+        if (host.empty() || host.front() == '.' || host.back() == '.') {
+            return false;
+        }
+        for (const char c : host) {
+            if (!IsLdhChar(c)) {
+                return false;
+            }
+        }
+        rest = colon == std::string::npos ? std::string() : authority.substr(colon);
+    }
+    if (rest.empty()) {
+        port = defaultPort;
+        return true;
+    }
+    return rest.front() == ':' && ParsePortDigits(rest.substr(1), port);
+}
+
+} // namespace
+
+bool ParseHttpOrigin(const std::string& url, HttpOrigin& out) {
+    // A backslash is a path separator to a WHATWG parser and an ordinary character to ours: with
+    // one in play the two can disagree on the host ("https://evil.com\@site/" is evil.com to a
+    // browser, site to a naive split), so no icon URL carrying one is trusted (#2560).
+    if (url.find('\\') != std::string::npos) {
+        return false;
+    }
+    const std::string lower = ToLowerAsciiCopy(url);
+    std::string scheme;
+    int defaultPort = 0;
+    if (lower.rfind("https://", 0) == 0) {
+        scheme = "https";
+        defaultPort = 443;
+    } else if (lower.rfind("http://", 0) == 0) {
+        scheme = "http";
+        defaultPort = 80;
+    } else {
+        return false;
+    }
+    const std::size_t authorityStart = scheme.size() + 3;
+    std::size_t authorityEnd = lower.find_first_of("/?#", authorityStart);
+    if (authorityEnd == std::string::npos) {
+        authorityEnd = lower.size();
+    }
+    const std::string authority = lower.substr(authorityStart, authorityEnd - authorityStart);
+    // Userinfo has no place in an icon URL, and "own-host@evil" / "own-host:443@evil" shapes are
+    // the classic way to make the checked host differ from the connected one: refuse any '@'.
+    for (const char c : authority) {
+        const unsigned char u = static_cast<unsigned char>(c);
+        if (c == '@' || c == '%' || u <= 0x20 || u >= 0x7f) {
+            return false;
         }
     }
-    return ToLowerAsciiCopy(std::move(hostPort));
+    std::string host;
+    int port = 0;
+    if (!ParseHostAndPort(authority, defaultPort, host, port)) {
+        return false;
+    }
+    out.Scheme = std::move(scheme);
+    out.Host = std::move(host);
+    out.Port = port;
+    return true;
+}
+
+std::string ExtractUrlHost(const std::string& url) {
+    HttpOrigin origin;
+    return ParseHttpOrigin(url, origin) ? origin.Host : std::string();
 }
 
 bool IconUrlHostAllowed(const std::string& absoluteUrl, const std::string& jiraDomain) {
-    const std::string urlHost = ExtractUrlHost(absoluteUrl);
-    if (urlHost.empty()) {
-        return false; // not a well-formed absolute URL — reject rather than guess
+    HttpOrigin icon;
+    HttpOrigin site;
+    if (!ParseHttpOrigin(absoluteUrl, icon) || !ParseHttpOrigin(EnsureSiteOrigin(jiraDomain), site)) {
+        return false; // not a well-formed absolute URL, or no usable site — reject rather than guess
     }
-    const std::string domainHost = ExtractUrlHost(EnsureSiteOrigin(jiraDomain));
-    return !domainHost.empty() && urlHost == domainHost;
+    // Same origin in full: another port on the tracker's host is another service (#2560).
+    return icon.Scheme == site.Scheme && icon.Host == site.Host && icon.Port == site.Port;
 }
 
 std::string ResolveJiraIconUrlReference(const std::string& iconUrl, const std::string& jiraDomain) {
@@ -120,7 +199,12 @@ std::string ResolveJiraIconUrlReference(const std::string& iconUrl, const std::s
         return IconUrlHostAllowed(t, jiraDomain) ? t : std::string();
     }
     if (t.rfind("//", 0) == 0) {
-        const std::string absolute = std::string("https:") + t;
+        // Protocol-relative: it takes the site's own scheme, as a browser resolves it against the site.
+        HttpOrigin site;
+        if (!ParseHttpOrigin(EnsureSiteOrigin(jiraDomain), site)) {
+            return std::string();
+        }
+        const std::string absolute = site.Scheme + ":" + t;
         return IconUrlHostAllowed(absolute, jiraDomain) ? absolute : std::string();
     }
     if (!t.empty() && t[0] == '/') {
