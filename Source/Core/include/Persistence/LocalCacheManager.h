@@ -19,6 +19,7 @@
 #include "LeftViewRecord.h"
 #include "ISyncCache.h"
 #include "OfflineQueueReplayPolicy.h"
+#include "Persistence/CacheRetentionPolicyPure.h"
 #include "Persistence/LocalCacheStatusPure.h"
 
 #if defined(SMATCHET_WITH_AI)
@@ -176,6 +177,35 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     const smatchet::persistence::LocalCacheRecoveryReport& RecoveryReport() const noexcept { return recovery_; }
     /// The last rebuild recorded in the file, from this or an earlier launch. False when none was recorded.
     bool ReadLastRecoveryReport(smatchet::persistence::LocalCacheRecoveryReport& out);
+
+    // ---- Retention of unused cache namespaces (LocalCacheManager_Retention.cpp), worker threads only ----
+    // A namespace is one backend key's rows in the cache tables (tickets, field values, sync meta, saved lookups). The
+    // queue tables (pending_*, *_dead) and left_view_history are never read for deletion or touched by any of this.
+
+    /// Every namespace found in the cache tables or stamped in `cache_namespace_seen`, with when the sweep last saw
+    /// it and whether a live queue table holds a row for it. One bounded pass (an index skip-scan per table).
+    std::vector<smatchet::persistence::CacheNamespaceStat> LoadCacheNamespaceStats();
+    /// Records that `keys` were in use at `nowSec` (one transaction). Empty keys are skipped.
+    void StampCacheNamespacesSeen(const std::vector<std::string>& keys, std::int64_t nowSec);
+
+    enum class CachePurgeStop : std::uint8_t { None, Requested, KeyLive, QueuedRows };
+    struct CachePurgeResult {
+        std::size_t TicketsDeleted = 0;
+        std::size_t OtherRowsDeleted = 0;
+        /// Why the purge ended early; `None` means the namespace is gone (its stamp too).
+        CachePurgeStop Stopped = CachePurgeStop::None;
+    };
+    /// Deletes the cache rows of namespace `key` in transactions of at most `chunkRows` tickets (or other rows). Before
+    /// each chunk `shouldStop` and then `isKeyLive(key)` are asked, outside the connection guard (they may take other
+    /// locks); the chunk itself re-checks, in its own transaction, that no live queue table holds a row for the key
+    /// and stops if one does. Every chunk removes whole tickets (rows, field values, rich values, meta), so a stop
+    /// at any point leaves no orphans; the stamp goes last, so an interrupted purge resumes at the next sweep.
+    CachePurgeResult PurgeCacheNamespace(const std::string& key, std::size_t chunkRows,
+                                         const std::function<bool()>& shouldStop,
+                                         const std::function<bool(const std::string&)>& isKeyLive);
+    /// A mutable `cache_meta` VALUE (not a set-once flag): false when the key is absent.
+    bool TryGetCacheMetaValue(const std::string& key, std::string& out);
+    void SetCacheMetaValue(const std::string& key, const std::string& value);
 
     /** Generic `cache_meta` flag helpers used by one-shot migration sweeps. */
     bool HasCacheMetaFlag(const std::string& key) override;

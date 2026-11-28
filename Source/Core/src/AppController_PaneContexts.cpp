@@ -63,18 +63,6 @@ namespace {
 /// pane parked behind another all session frees its sync worker + ticket memory.
 const std::chrono::milliseconds kHiddenContextGrace(30000);
 
-// A pane names its tracker by kind ("Jira", "Plane"); the cache is namespaced by that tracker's site and
-// account. Resolves the kind against the in-memory config (ConfigManager::Load is served from its cache).
-// A key that already names a site is kept as is.
-std::string ResolvePaneCacheKey(const std::string& paneBackendKey) {
-    if (paneBackendKey.empty() || paneBackendKey.find_first_of("@:") != std::string::npos) {
-        return paneBackendKey;
-    }
-    TrackerConfig cfg = ConfigManager::Load();
-    cfg.TrackerType = paneBackendKey;
-    return smatchet::cache_keys::TrackerCacheBackendKey(cfg);
-}
-
 // Salient field ids of the pane's catalog (UI thread, catalog mutex); empty while the catalog is not loaded.
 std::vector<std::string> ResolveSalientFieldIds(GridLiveContext& ctx) {
     std::lock_guard<std::mutex> lock(ctx.fieldCatalog.availableFieldsMutex_);
@@ -302,7 +290,7 @@ GridLiveContext* AppController::EnsurePaneContextLive(const std::string& paneId,
         }
         // Stamp the site key (#2268) before the first sync re-stamps it, so cache writes made in between
         // land in the site's namespace, never in the bare tracker kind's.
-        const std::string siteKey = ResolvePaneCacheKey(backendKey);
+        const std::string siteKey = smatchet::cache_keys::ResolvePaneCacheKey(ConfigManager::Load(), backendKey);
         if (!siteKey.empty()) {
             ctx->SetCacheBackendKey(siteKey);
         }
@@ -598,6 +586,7 @@ void AppController::TickAllContexts() {
     }
     retireExpiredHiddenContexts_(start);
     evictHiddenPanesOverCap_();
+    MaybeStartCacheRetentionSweep_();
 }
 
 void AppController::SetWindowFocused(bool focused) {

@@ -16,6 +16,7 @@
 #include "LocalCacheManager.h"
 #include "Persistence/LocalCacheLocationMigration.h"
 #include "Logger.h"
+#include "Persistence/CacheRetentionPolicyPure.h"
 #include "SmatchetLocalization.h"
 #include "Ui/SmatchetToast.h" // the completion toast (the recreate has no other UI)
 // The cache recreate drives per-context streaming-sync teardown through
@@ -26,13 +27,16 @@
 #include "Sync/PendingActionQueueService.h"
 #include "Sync/CacheRecreateReportPure.h"
 #include "TicketSyncService.h"
+#include "TimeNowPure.h"
 
 #include <ghc/filesystem.hpp>
 
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
+#include <functional>
 #include <future>
 #include <map>
 #include <memory>
@@ -519,6 +523,7 @@ void AppController::FinishStartupCacheOpen_(StartupCacheOpenOutcome outcome, boo
         svc->EndCacheTeardown(isReopen && outcome.Opened && svc == focusedSync);
     }
     cacheRecreating_.store(false); // down before the follow-up sync starts
+    SeedCacheRetentionSchedule_();
     if (isReopen && outcome.Opened) {
         LOG_INFO("AppController: the local cache is open on its file again.");
         SyncWithBackendMode(nullptr, nullptr, smatchet::sync::SyncMode::Full);
@@ -1033,4 +1038,132 @@ bool AppController::EnsureLocalCacheForUiTest() {
         }
     }
     return Cache != nullptr;
+}
+
+// ---- Retention of unused cache namespaces (cache-hardening RP-5) -------------------------------------------------
+
+void AppController::SeedCacheRetentionSchedule_() {
+    // UI thread, from FinishStartupCacheOpen_: the first check waits so the sweep never competes with startup work.
+    nextRetentionCheckAt_ =
+        std::chrono::steady_clock::now() + std::chrono::seconds(smatchet::persistence::kRetentionStartupDelaySec);
+}
+
+void AppController::MaybeStartCacheRetentionSweep_() {
+    // UI thread, once per frame: one clock compare until the next check is due.
+    const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+    if (now < nextRetentionCheckAt_) {
+        return;
+    }
+    nextRetentionCheckAt_ = now + std::chrono::minutes(10); // the worker decides from the stored last-run time
+    if (shuttingDown_.load() || cacheRecreating_.load() || retentionSweepRunning_.load()) {
+        return;
+    }
+    // Only a file this process owns: never a memory-only session cache, and never a file borrowed from an older
+    // location another Smatchet may use.
+    const smatchet::persistence::LocalCacheStatus status = GetLocalCacheStatus();
+    if (status.State != smatchet::persistence::LocalCacheState::Ready || status.UsingLegacyPath) {
+        return;
+    }
+    const std::shared_ptr<LocalCacheManager> cache = std::atomic_load(&Cache);
+    if (!cache) {
+        return;
+    }
+    retentionSweepRunning_.store(true);
+    const std::weak_ptr<LocalCacheManager> weakCache = cache;
+    const TrackerConfig cfg = ConfigManager::Load(); // served from its cache: no I/O on the UI thread
+    try {
+        LaunchBackgroundTask([this, weakCache, cfg]() { RunCacheRetentionSweepOnWorker_(weakCache, cfg); });
+    } catch (const std::exception& ex) {
+        retentionSweepRunning_.store(false);
+        LOG_WARN("AppController: the cache retention sweep did not start: %s", ex.what());
+    }
+}
+
+void AppController::RunCacheRetentionSweepOnWorker_(const std::weak_ptr<LocalCacheManager>& weakCache,
+                                                    const TrackerConfig& cfg) {
+    /* PILLAR2_WORKER_ONLY */ // est-latency: ~50 ms scan, then ~5 ms per 500-ticket purge chunk
+    struct ClearOnExit {
+        std::atomic<bool>& Flag;
+        ~ClearOnExit() { Flag.store(false); }
+    } clearOnExit{retentionSweepRunning_};
+    namespace persistence = smatchet::persistence;
+    constexpr const char* kLastSweepKey = "retention_sweep_last_at";
+    try {
+        const std::shared_ptr<LocalCacheManager> cache = weakCache.lock();
+        if (!cache) {
+            return; // the cache was replaced meanwhile
+        }
+        const std::int64_t nowSec = TimeNowPure::NowUnixSeconds();
+        std::string lastText;
+        std::int64_t lastSweepSec = 0;
+        if (cache->TryGetCacheMetaValue(kLastSweepKey, lastText)) {
+            lastSweepSec = std::strtoll(lastText.c_str(), nullptr, 10);
+        }
+        if (!persistence::RetentionSweepDue(nowSec, lastSweepSec)) {
+            return;
+        }
+
+        // The keys still in use: what the configuration reaches (every tracker, the saved panes' trackers) and
+        // what a live pane context holds.
+        std::vector<std::string> paneKeys;
+        const PersistentPanesFile panes = ConfigManager::LoadPanesFromDisk();
+        for (std::size_t i = 0; i < panes.Panes.size(); ++i) {
+            paneKeys.push_back(panes.Panes[i].BackendKey);
+        }
+        std::vector<std::string> keep = smatchet::cache_keys::ConfiguredCacheBackendKeys(cfg, paneKeys);
+        const std::vector<std::string> live = LiveCacheBackendKeys();
+        keep.insert(keep.end(), live.begin(), live.end());
+        const auto isKept = [&keep](const std::string& key) {
+            return std::find(keep.begin(), keep.end(), key) != keep.end();
+        };
+
+        std::vector<std::string> toStamp;
+        std::vector<std::string> toPurge;
+        const std::vector<persistence::CacheNamespaceStat> stats = cache->LoadCacheNamespaceStats();
+        for (std::size_t i = 0; i < stats.size(); ++i) {
+            const persistence::CacheRetentionDecision d =
+                persistence::DecideCacheRetention(stats[i], isKept(stats[i].BackendKey), nowSec);
+            if (d.StampNow) {
+                toStamp.push_back(stats[i].BackendKey);
+            } else if (d.Purge) {
+                toPurge.push_back(stats[i].BackendKey);
+            }
+        }
+        cache->StampCacheNamespacesSeen(toStamp, nowSec);
+
+        // Every chunk asks again, outside the connection guard: stop for shutdown or a cache that is being replaced,
+        // and spare a key a pane has taken up since the scan.
+        const std::function<bool()> shouldStop = [this, &cache]() {
+            return shuttingDown_.load() || cacheRecreating_.load() || cacheRecreateAbort_.load() ||
+                   std::atomic_load(&Cache) != cache;
+        };
+        const std::function<bool(const std::string&)> isKeyLive = [this](const std::string& key) {
+            const std::vector<std::string> liveNow = LiveCacheBackendKeys();
+            return std::find(liveNow.begin(), liveNow.end(), key) != liveNow.end();
+        };
+        bool interrupted = false;
+        std::size_t purgedNamespaces = 0;
+        std::size_t purgedTickets = 0;
+        for (std::size_t i = 0; i < toPurge.size() && !interrupted; ++i) {
+            const LocalCacheManager::CachePurgeResult r =
+                cache->PurgeCacheNamespace(toPurge[i], persistence::kRetentionPurgeChunkRows, shouldStop, isKeyLive);
+            purgedTickets += r.TicketsDeleted;
+            if (r.Stopped == LocalCacheManager::CachePurgeStop::None) {
+                ++purgedNamespaces;
+                LOG_INFO("AppController: cache retention removed the unused namespace '%s' (%zu tickets)",
+                         toPurge[i].c_str(), r.TicketsDeleted);
+            } else if (r.Stopped == LocalCacheManager::CachePurgeStop::Requested) {
+                interrupted = true; // resumes at the next sweep: the stamp is still there
+            }
+        }
+        if (!interrupted) {
+            cache->SetCacheMetaValue(kLastSweepKey, std::to_string(nowSec));
+        }
+        LOG_INFO("AppController: cache retention sweep %s: %zu namespace(s) seen, %zu removed (%zu tickets)",
+                 interrupted ? "interrupted" : "done", stats.size(), purgedNamespaces, purgedTickets);
+    } catch (const std::exception& ex) {
+        LOG_ERROR("AppController: the cache retention sweep failed: %s", ex.what());
+    } catch (...) {
+        LOG_ERROR("AppController: the cache retention sweep failed with a non-standard exception.");
+    }
 }

@@ -453,6 +453,11 @@ void LocalCacheManager::InitSchema(const ConnGuard& guard) {
     db.exec("CREATE TABLE IF NOT EXISTS cache_meta ("
             "key TEXT PRIMARY KEY, "
             "value TEXT NOT NULL)");
+    // When the retention sweep last saw each backend key in use (LocalCacheManager_Retention.cpp). Cache data, so a
+    // corrupt-file rebuild does not carry it over (the sweep stamps the keys again).
+    db.exec("CREATE TABLE IF NOT EXISTS cache_namespace_seen ("
+            "backend_key TEXT PRIMARY KEY, "
+            "last_seen_at INTEGER NOT NULL)");
     InitFieldEditQueueSchema(guard, db);
     InitLookupCacheSchema_(guard);
     InitLeftViewHistorySchema_(guard);

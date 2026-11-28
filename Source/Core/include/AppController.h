@@ -404,6 +404,9 @@ class AppController : public IAppThreading,
     void SetLocalCacheStatusForTest(const smatchet::persistence::LocalCacheStatus& status) {
         SetLocalCacheStatus_(status, false);
     }
+    /// TEST SEAM (headless AppController tests): the next `TickAllContexts` checks the cache retention sweep at once
+    /// instead of after the startup delay. No production caller.
+    void MakeCacheRetentionCheckDueForTest() { nextRetentionCheckAt_ = std::chrono::steady_clock::now(); }
     /// Before `Initialize`: false stops the one-time copy of a cache file left at an older location (an explicit
     /// `SMATCHET_USER_DATA` directory is a sandbox, not a place to adopt the user's real cache from).
     void SetLegacyCacheImportEnabled(bool enabled) { legacyCacheImportEnabled_ = enabled; }
@@ -2273,6 +2276,17 @@ class AppController : public IAppThreading,
     /// UI thread, no SQLite: publishes the cache and the status, lifts the gate, refreshes what read the missing
     /// cache, and (after a retry) starts the full sync.
     void FinishStartupCacheOpen_(StartupCacheOpenOutcome outcome, bool isReopen);
+    /// Namespace retention (RP-5). UI thread: starts the daily sweep on a worker when it is due and the cache is a
+    /// file this process owns (state Ready, not a borrowed older file); a clock compare per frame otherwise.
+    void MaybeStartCacheRetentionSweep_();
+    /// UI thread: delays the first check after a cache publish.
+    void SeedCacheRetentionSchedule_();
+    /// Worker: stamps the namespaces still in use and purges those unused for the retention age (queue tables never
+    /// touched); `cfg` names the trackers the configuration still reaches.
+    void RunCacheRetentionSweepOnWorker_(const std::weak_ptr<LocalCacheManager>& weakCache, const TrackerConfig& cfg);
+    /// UI thread only. Never due until a cache publish seeds it (SeedCacheRetentionSchedule_).
+    std::chrono::steady_clock::time_point nextRetentionCheckAt_ = std::chrono::steady_clock::time_point::max();
+    std::atomic<bool> retentionSweepRunning_{false};
     /// UI thread: flags every pane's sync cancelled and blocked behind the cache gate; returns the worker threads
     /// handed out to be joined OFF the UI thread, and the services in `outServices`.
     std::shared_ptr<std::vector<std::thread>>

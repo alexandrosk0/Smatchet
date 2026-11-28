@@ -144,6 +144,35 @@ std::vector<std::pair<std::string, std::string>> LegacyCacheKeyRekeys(const Trac
     return out;
 }
 
+std::string ResolvePaneCacheKey(const TrackerConfig& cfg, const std::string& paneKey) {
+    if (paneKey.empty() || paneKey.find_first_of("@:") != std::string::npos) {
+        return paneKey;
+    }
+    TrackerConfig paneCfg = cfg;
+    paneCfg.TrackerType = paneKey;
+    return TrackerCacheBackendKey(paneCfg);
+}
+
+std::vector<std::string> ConfiguredCacheBackendKeys(const TrackerConfig& cfg,
+                                                    const std::vector<std::string>& paneKeys) {
+    std::vector<std::string> keys;
+    const auto add = [&keys](const std::string& key) {
+        if (!key.empty() && std::find(keys.begin(), keys.end(), key) == keys.end()) {
+            keys.push_back(key);
+        }
+    };
+    add(TrackerCacheBackendKey(cfg));
+    const std::vector<std::pair<std::string, std::string>> rekeys = LegacyCacheKeyRekeys(cfg);
+    for (std::size_t i = 0; i < rekeys.size(); ++i) {
+        add(rekeys[i].second);
+        add(rekeys[i].first); // a row still under the legacy kind key belongs to a tracker that is configured
+    }
+    for (std::size_t i = 0; i < paneKeys.size(); ++i) {
+        add(ResolvePaneCacheKey(cfg, paneKeys[i]));
+    }
+    return keys;
+}
+
 std::string CacheBackendKeyKind(const std::string& key) {
     const std::string::size_type sep = key.find_first_of("@:");
     return sep == std::string::npos ? key : key.substr(0, sep);
