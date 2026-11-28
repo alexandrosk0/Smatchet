@@ -820,8 +820,8 @@ class AppController : public IAppThreading,
     // GridContextDepsAdapter). A ctx-less public overload re-resolved focusedContext() at
     // apply time — per-context generation counters can be equal-by-coincidence across panes,
     // passing the gate while focus moved.
-    /// Replace `ticket`'s row in the focused pane at once; its local-cache write and the grid re-read
-    /// run on a worker, in call order (Pillar 2). UI thread.
+    /// Replace `ticket`'s row in the focused pane at once; its local-cache write and the saved row's
+    /// apply to the grid run on a worker, in call order (Pillar 2). UI thread.
     void UpdateTicket(const CachedTicket& ticket);
 
     std::vector<CachedTicket> GetActiveTickets() const;
@@ -1555,15 +1555,31 @@ class AppController : public IAppThreading,
     std::future<IssueCreateResult> LaunchIssueCreate_(const IssueDraft& draft, smatchet::ui::CancelToken cancel,
                                                       bool queueOnNetworkFailure);
     /// UpdateTicket's body for `ctx`, gated on `capturedGeneration` (the #1081 capture-then-check). Patches
-    /// the row in memory at once and queues the SQLite save (plus the grid re-read) on `ticketSaves_`.
+    /// the row in memory at once and queues the SQLite save (then the saved row's apply to the grid) on `ticketSaves_`.
     void UpdateTicketInContext_(GridLiveContext& ctx, std::uint64_t capturedGeneration, const CachedTicket& ticket);
     /// Replace the row with `ticket.id` in ctx's grid, unless the pane switched tracker or the row is gone.
     void PatchActiveTicketInPlace_(GridLiveContext& ctx, std::uint64_t capturedGeneration, const CachedTicket& ticket);
-    /// Worker (`ticketSaves_`): write `ticket` under `capturedKey` into the cache it was queued against, then
-    /// re-read ctx's grid when no newer save for ctx was queued meanwhile (`saveSeq`).
+    /// What ReadPaneRosterFromCache_ read: the pane's rows, and whether the pane had a recorded owned-id set.
+    struct PaneRosterReadResult {
+        std::vector<CachedTicket> Rows;
+        bool HadOwnedSet = false;
+    };
+    /// Worker: the rows pane `paneId` shows from `cache` under `cacheKey`. A recorded owned-id set (looked up once)
+    /// reads exactly those ids, plus `admitId` (empty = none), sorted by id; a recorded EMPTY set with no `admitId`
+    /// reads nothing (a retired pane renders empty, issue #2063); no recorded set (a cold start) reads the whole
+    /// namespace, the best seed available. Throws what the cache throws.
+    PaneRosterReadResult ReadPaneRosterFromCache_(LocalCacheManager& cache, const std::string& cacheKey,
+                                                  const std::string& paneId, const std::string& admitId) const;
+    /// Worker (`ticketSaves_`), after `ticket` was written under `capturedKey`: puts the saved row into ctx's roster
+    /// in memory (replacing it, or appending it when the pane did not show it) and records it in the refresh gate's
+    /// overlay, so a wholesale read that started before the save cannot bring the older row back. Dropped when the
+    /// pane's backend generation moved since `capturedGeneration`.
+    void ApplySavedRowToPane_(GridLiveContext& ctx, std::uint64_t capturedGeneration, const std::string& capturedKey,
+                              const CachedTicket& ticket);
+    /// Worker (`ticketSaves_`): write `ticket` under `capturedKey` into the cache it was queued against, then apply
+    /// the saved row to ctx's roster (ApplySavedRowToPane_).
     void SaveTicketThenRefresh_(GridLiveContext& ctx, std::uint64_t capturedGeneration, const std::string& capturedKey,
-                                const CachedTicket& ticket, const std::weak_ptr<LocalCacheManager>& queuedCache,
-                                std::uint64_t saveSeq);
+                                const CachedTicket& ticket, const std::weak_ptr<LocalCacheManager>& queuedCache);
     /// The live context `target` was latched from, or null when that pane was retired or switched tracker
     /// since (its backend generation moved). Any thread: the map is read under gridContextsMutex_, and a
     /// context is never freed while the app runs (retired ones become husks).

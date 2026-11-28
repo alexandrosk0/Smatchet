@@ -229,6 +229,10 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         Core/LocalCacheManagerLookup.test.cpp
         # ticket_sync_meta + the chunked GetTicketsByIds IN-list read (RP-1).
         Core/LocalCacheTicketSyncMeta.test.cpp
+        # Header-only pure logic of the pane roster read: the saved-row overlay of the refresh gate and the
+        # owned-ids read decision (cache-hardening RP-2), so the Linux lane runs them.
+        Core/ActiveRowMerge.test.cpp
+        Core/TicketRosterFilterPure.test.cpp
         Core/LocalCacheIdentityRekey.test.cpp
         # ISyncCache dual-impl contract (real LocalCacheManager + FakeSyncCache), incl. the pending-action
         # queue — runs here too so the Linux lane covers the real SQLite half.
@@ -2476,6 +2480,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/AppControllerStartupCacheOpen.posix.test.cpp
         # ~AppController joins tasks launched while shutdown begins (#2308): a stress over the real controller.
         Core/AppControllerShutdown.posix.test.cpp
+        # A pane's roster read (owned ids only) and the in-memory apply of a saved row (cache-hardening RP-2).
+        Core/AppControllerPaneRoster.posix.test.cpp
     )
     target_include_directories(SmatchetCommandsTests PRIVATE
         "${CMAKE_SOURCE_DIR}/Source/Core/include"

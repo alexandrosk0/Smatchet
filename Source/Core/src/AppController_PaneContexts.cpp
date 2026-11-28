@@ -407,15 +407,9 @@ void AppController::EnsurePaneLiveSyncStarted(const std::string& paneId, const T
             const std::string seedKey = smatchet::cache_keys::TrackerCacheBackendKey(cfgCopy);
             if (!seedKey.empty()) {
                 try {
-                    seedTickets = seedCache->GetAllTickets(seedKey);
-                    std::vector<std::string> ownedIds;
-                    if (TryGetPaneOwnedTicketIds(seedKey, paneId, ownedIds)) {
-                        const std::set<std::string> keep(ownedIds.begin(), ownedIds.end());
-                        seedTickets.erase(
-                            std::remove_if(seedTickets.begin(), seedTickets.end(),
-                                           [&keep](const CachedTicket& t) { return keep.find(t.id) == keep.end(); }),
-                            seedTickets.end());
-                    }
+                    // The pane's recorded owned ids only (a recorded empty set seeds nothing; no set reads the
+                    // whole namespace, the documented cold-start seed).
+                    seedTickets = ReadPaneRosterFromCache_(*seedCache, seedKey, paneId, std::string()).Rows;
                 } catch (const std::exception& ex) {
                     // Non-fatal: an unreadable cache just means no instant snapshot — the live
                     // fetch still populates the grid. Logged, not swallowed (policy).
@@ -974,6 +968,7 @@ void AppController::retireExpiredHiddenContexts_(std::chrono::steady_clock::time
             std::lock_guard<std::mutex> lock(ctx.activeTicketsMutex_);
             std::vector<CachedTicket>().swap(ctx.ActiveTickets);
             ctx.activeTicketsPublished_.reset();
+            ctx.localRefreshGate_.ClearSavedRows(); // the retired pane's namespace is gone with its roster
         }
         {
             // Husk hygiene: the retired context stays alive for latched readers (graveyard
