@@ -131,8 +131,8 @@ None. Lock ownership and a recorded test-delta waiver are not something a code r
 
 #2517, #2525 and #2531 also carry an `independent-review:` line.
 
-This change also adds the merge-snapshot rows that `develop` lacked for 34 merges:
-- Six are copied as written from other worktrees' working copies: #2480, #2516, #2528, #2530, #2531 and #2541.
+This change also adds the merge-snapshot rows that `develop` lacked for 32 merges:
+- Four are copied as written from other worktrees' working copies: #2480, #2516, #2528 and #2530.
 - Seven are `GATES_PASSED` / `orchestrator`: #2525, #2526, #2527, #2543, #2544, #2545 and #2551, merged by one session's poller, which writes no row. The verdict is the one the poller acted on. Their `redChecks` and `overrideLabels` were read from the live rollup and labels after the merge, not at the decision instant.
 - The other 21 are `BACKFILLED` / `git-janitor`.
 
