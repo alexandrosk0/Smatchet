@@ -166,3 +166,113 @@ TEST_CASE("AdmitRowIfMissing: a refresh that lost the race still owes the row it
     CHECK_FALSE(AdmitRowIfMissing(active, read, ""));
     CHECK_FALSE(AdmitRowIfMissing(active, read, "Z-9")); // not in the read either
 }
+
+// ---- saved-row overlay (cache-hardening RP-2) -----------------------------------------------------------------
+
+TEST_CASE("LocalRefreshGate overlay: a read that started before a save cannot put the older row back") {
+    LocalRefreshGate gate;
+    const std::uint64_t read = gate.Begin();  // the wholesale read starts...
+    const std::uint64_t saved = gate.Begin(); // ...then a save lands and is applied
+    gate.RecordSavedRow(saved, 7, "K", Row("A-1", "T2", "new"));
+
+    std::vector<CachedTicket> fromRead = {Row("A-1", "T1", "old"), Row("A-2", "T1", "other")};
+    REQUIRE(gate.ClaimWholesale(read));
+    CHECK(gate.OverlayNewerSavedRows(fromRead, read, 7, "K"));
+    REQUIRE(fromRead.size() == 2);
+    CHECK(fromRead[0].GetFieldValue("summary") == "new");
+    CHECK(fromRead[1].GetFieldValue("summary") == "other"); // the sibling rows the read carries stay
+}
+
+TEST_CASE("LocalRefreshGate overlay: a saved row the read left out is appended") {
+    LocalRefreshGate gate;
+    const std::uint64_t read = gate.Begin();
+    gate.RecordSavedRow(gate.Begin(), 1, "K", Row("A-9", "T", "fresh"));
+    std::vector<CachedTicket> fromRead = {Row("A-1", "T")};
+    CHECK(gate.OverlayNewerSavedRows(fromRead, read, 1, "K"));
+    REQUIRE(fromRead.size() == 2);
+    CHECK(fromRead[1].id == "A-9");
+}
+
+TEST_CASE("LocalRefreshGate overlay: a read that started after the save already holds the row, and claims prune it") {
+    LocalRefreshGate gate;
+    gate.RecordSavedRow(gate.Begin(), 1, "K", Row("A-1", "T2", "new"));
+    const std::uint64_t later = gate.Begin();
+    std::vector<CachedTicket> fromRead = {Row("A-1", "T2", "from disk")};
+    CHECK_FALSE(gate.OverlayNewerSavedRows(fromRead, later, 1, "K")); // not newer than the read
+    CHECK(fromRead[0].GetFieldValue("summary") == "from disk");
+    REQUIRE(gate.ClaimWholesale(later));
+    CHECK(gate.SavedRowCount() == 0); // the claim dropped the record older than itself
+}
+
+TEST_CASE("LocalRefreshGate overlay: records of another generation or backend key never apply") {
+    LocalRefreshGate gate;
+    const std::uint64_t read = gate.Begin();
+    gate.RecordSavedRow(gate.Begin(), 1, "KeyA", Row("A-1", "T", "old era"));
+    gate.RecordSavedRow(gate.Begin(), 2, "KeyB", Row("B-1", "T", "other namespace"));
+    std::vector<CachedTicket> fromRead = {Row("A-1", "T", "disk")};
+    CHECK_FALSE(gate.OverlayNewerSavedRows(fromRead, read, 2, "KeyA")); // generation moved on
+    CHECK_FALSE(gate.OverlayNewerSavedRows(fromRead, read, 1, "KeyB")); // read another namespace
+    CHECK_FALSE(gate.OverlayNewerSavedRows(fromRead, read, 3, "KeyB"));
+    CHECK(fromRead.size() == 1);
+    CHECK(fromRead[0].GetFieldValue("summary") == "disk");
+}
+
+TEST_CASE("LocalRefreshGate overlay: a newer save of the same row replaces its record; the oldest drops past the cap") {
+    LocalRefreshGate gate;
+    const std::uint64_t read = gate.Begin();
+    gate.RecordSavedRow(gate.Begin(), 1, "K", Row("A-1", "T", "v1"));
+    gate.RecordSavedRow(gate.Begin(), 1, "K", Row("A-1", "T", "v2"));
+    CHECK(gate.SavedRowCount() == 1);
+    std::vector<CachedTicket> fromRead;
+    CHECK(gate.OverlayNewerSavedRows(fromRead, read, 1, "K"));
+    REQUIRE(fromRead.size() == 1);
+    CHECK(fromRead[0].GetFieldValue("summary") == "v2");
+
+    const std::size_t cap = LocalRefreshGate::kMaxSavedRowOverlay;
+    LocalRefreshGate capped;
+    const std::uint64_t cappedRead = capped.Begin();
+    for (std::size_t i = 0; i < cap + 5; ++i) {
+        capped.RecordSavedRow(capped.Begin(), 1, "K", Row("ID-" + std::to_string(i), "T"));
+    }
+    CHECK(capped.SavedRowCount() == cap);
+    std::vector<CachedTicket> rows;
+    capped.OverlayNewerSavedRows(rows, cappedRead, 1, "K");
+    CHECK(rows.size() == cap);
+    CHECK(rows.front().id == "ID-5"); // the five oldest were dropped
+}
+
+TEST_CASE("LocalRefreshGate overlay: ClearSavedRows forgets everything; an unchecked refresh is still tag-matched") {
+    LocalRefreshGate gate;
+    const std::uint64_t read = gate.Begin();
+    gate.RecordSavedRow(gate.Begin(), 1, "K", Row("A-1", "T"));
+    gate.ClearSavedRows();
+    std::vector<CachedTicket> rows;
+    CHECK_FALSE(gate.OverlayNewerSavedRows(rows, read, 1, "K"));
+    CHECK(rows.empty());
+    CHECK(gate.SavedRowCount() == 0);
+}
+
+TEST_CASE("LocalRefreshGate overlay: a re-saved row is the newest record, so the cap evicts an older one first") {
+    LocalRefreshGate gate;
+    const std::uint64_t read = gate.Begin();
+    const std::size_t cap = LocalRefreshGate::kMaxSavedRowOverlay;
+    for (std::size_t i = 0; i < cap; ++i) {
+        gate.RecordSavedRow(gate.Begin(), 1, "K", Row("ID-" + std::to_string(i), "T", "v1"));
+    }
+    gate.RecordSavedRow(gate.Begin(), 1, "K", Row("ID-0", "T", "v2")); // the oldest record, saved again
+    gate.RecordSavedRow(gate.Begin(), 1, "K", Row("EXTRA", "T"));      // over the cap: ID-1 goes, not ID-0
+    std::vector<CachedTicket> rows;
+    gate.OverlayNewerSavedRows(rows, read, 1, "K");
+    REQUIRE(rows.size() == cap);
+    const auto has = [&rows](const std::string& id) {
+        for (const CachedTicket& r : rows) {
+            if (r.id == id) {
+                return r.GetFieldValue("summary");
+            }
+        }
+        return std::string("<absent>");
+    };
+    CHECK(has("ID-0") == "v2");
+    CHECK(has("ID-1") == "<absent>");
+    CHECK(has("EXTRA") == "s");
+}

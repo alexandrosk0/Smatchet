@@ -13,10 +13,12 @@
 #include <vector>
 
 using smatchet::cache_keys::CacheBackendKeyKind;
+using smatchet::cache_keys::ConfiguredCacheBackendKeys;
 using smatchet::cache_keys::DescribeCacheBackendKey;
 using smatchet::cache_keys::IsHeldCacheKey;
 using smatchet::cache_keys::JiraSiteCacheKey;
 using smatchet::cache_keys::LegacyCacheKeyRekeys;
+using smatchet::cache_keys::ResolvePaneCacheKey;
 using smatchet::cache_keys::TrackerCacheBackendKey;
 using smatchet::jira_backends::AddExtra;
 using smatchet::jira_backends::ApplyActiveLiveFields;
@@ -209,4 +211,40 @@ TEST_CASE("JiraSiteCacheKey separates accounts on one site and inherits the acco
     CHECK(JiraSiteCacheKey(noAccount, "first.atlassian.net") == "Jira@first.atlassian.net");
     // No site: the bare kind.
     CHECK(JiraSiteCacheKey(a, "") == "Jira");
+}
+
+TEST_CASE("ResolvePaneCacheKey gives a pane's tracker kind the site `cfg` names for it, and keeps site keys") {
+    TrackerConfig cfg = JiraConfig("acme.atlassian.net", "a@example.com");
+    cfg.PlaneUrl = "https://plane.internal";
+    cfg.PlaneWorkspaceSlug = "ws";
+    // The active tracker is Jira, yet a Plane pane resolves to its own site.
+    CHECK(ResolvePaneCacheKey(cfg, "Plane") == "Plane@plane.internal/ws");
+    CHECK(ResolvePaneCacheKey(cfg, "Jira") == std::string("Jira@acme.atlassian.net#") + kHashA);
+    CHECK(ResolvePaneCacheKey(cfg, "Jira@other.example#abc") == "Jira@other.example#abc"); // already a site key
+    CHECK(ResolvePaneCacheKey(cfg, "Jira:host") == "Jira:host");
+    CHECK(ResolvePaneCacheKey(cfg, "").empty());
+    CHECK(cfg.TrackerType == "Jira"); // the caller's config is untouched
+}
+
+TEST_CASE("ConfiguredCacheBackendKeys is the over-inclusive set of keys the configuration still reaches") {
+    TrackerConfig cfg = JiraConfig("acme.atlassian.net", "a@example.com");
+    cfg.PlaneUrl = "https://plane.internal";
+    cfg.PlaneWorkspaceSlug = "ws";
+    const std::string jira = std::string("Jira@acme.atlassian.net#") + kHashA;
+
+    const std::vector<std::string> keys =
+        ConfiguredCacheBackendKeys(cfg, {"Plane", "Jira", "GitHub", "Jira@gone.example#zz"});
+    const auto has = [&keys](const std::string& k) { return std::find(keys.begin(), keys.end(), k) != keys.end(); };
+    CHECK(has(jira));
+    CHECK(has("Jira")); // the legacy kind key of a configured tracker
+    CHECK(has("Plane@plane.internal/ws"));
+    CHECK(has("Jira@gone.example#zz")); // a pane's own site key is kept as it is
+    CHECK(has("GitHub"));               // an unconfigured tracker keeps its bare kind
+    CHECK_FALSE(has("Jira@unrelated.example#00"));
+    CHECK(keys.front() == jira); // the active tracker first
+    for (const std::string& k : keys) {
+        CHECK_FALSE(k.empty());
+        CHECK(std::count(keys.begin(), keys.end(), k) == 1); // no duplicates
+    }
+    CHECK(ConfiguredCacheBackendKeys(cfg, {}).size() >= 1u);
 }

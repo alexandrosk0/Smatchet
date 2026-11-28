@@ -143,7 +143,8 @@ TEST_CASE("~AppController's tail flush saves an UpdateTicket posted after the sh
         REQUIRE(reopened.TryGetTicket(backendKey, "TAIL-1", row));
         CHECK(row.GetFieldValue("summary") == "posted after the flag");
     }
-    // The stranded save only stores the row: the shutdown thread never re-reads the grid from the cache.
+    // The stranded save only stores the row: the shutdown thread neither re-reads the grid from the cache nor applies
+    // the row to it (the counter counts both).
     CHECK(gridRereads->load() == 0u);
     removeFiles();
 }
