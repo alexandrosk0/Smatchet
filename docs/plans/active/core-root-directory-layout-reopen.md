@@ -12,7 +12,7 @@
 
 ## Context
 
-**DRAFT — awaiting the owner's accept or reject. No implementation is authorised by this file.**
+**Owner accepted option (b) on 2026-11-28 (the cache-cluster `.cpp` pilot into `Source/Core/src/Persistence/`, with the stop condition below); options (c) and (d) and every other cluster are not authorised.**
 
 Earlier in this session the orchestrator recommended moving the files at the root of `Source/Core/src/` and `Source/Core/include/` into named subdirectories. It made that recommendation before reading the project's records. The records show the project already weighed this and chose otherwise. The owner asked for a plan that makes the case for reopening, as strongly as the evidence allows and no stronger.
 
