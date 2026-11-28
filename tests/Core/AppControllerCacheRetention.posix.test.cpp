@@ -5,6 +5,7 @@
 
 #include <doctest/doctest.h>
 
+#include "../support/LocalCacheManagerTestAccess.h"
 #include "../support/OfflineQueueTestEnv.h"
 
 #include "AppController.h"
@@ -20,6 +21,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -163,4 +165,24 @@ TEST_CASE(
         }
         CHECK(restamped);
     }
+}
+
+TEST_CASE("cache retention: free pages left by an earlier sweep are handed back by the next one") {
+    Rig rig;
+    // A big namespace is purged by a first sweep that leaves the free pages (as one whose vacuum was cut short does).
+    std::vector<CachedTicket> bulky;
+    for (int i = 0; i < 300; ++i) {
+        CachedTicket t = Row("B-" + std::to_string(i));
+        t.fieldValues["summary"] = std::string(6000, 'x');
+        bulky.push_back(t);
+    }
+    rig.Cache->SaveTickets("Unused@x", bulky);
+    rig.Cache->PurgeCacheNamespace("Unused@x", 100, []() { return false; }, [](const std::string&) { return false; });
+    const auto freePages = [&]() { return LocalCacheManagerTestAccess::QueryInt(*rig.Cache, "PRAGMA freelist_count"); };
+    REQUIRE(freePages() > 0);
+    // The next sweep finds nothing to purge (the namespace is gone) and still returns the pages.
+    rig.App.MakeCacheRetentionCheckDueForTest();
+    rig.App.TickAllContexts();
+    REQUIRE(WaitUntil([&]() { return rig.SweepRecorded(); }));
+    CHECK(freePages() == 0);
 }

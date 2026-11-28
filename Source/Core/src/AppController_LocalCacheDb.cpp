@@ -1156,14 +1156,16 @@ void AppController::RunCacheRetentionSweepOnWorker_(const std::weak_ptr<LocalCac
                 interrupted = true; // resumes at the next sweep: the stamp is still there
             }
         }
-        if (purgedTickets > 0 && !interrupted) {
-            // The purge left free pages: free them a few at a time (a no-op on a file made before this feature).
+        if (!interrupted) {
+            // Free pages: whatever the purges left now, or an earlier sweep's vacuum that was cut short. Free them a
+            // few at a time; two pragmas and nothing more when there are none, and a no-op on a file made before the
+            // incremental mode existed.
             const std::size_t pages = cache->IncrementalVacuumStep(shouldStop);
             if (pages > 0) {
                 LOG_INFO("AppController: cache retention freed %zu page(s) of the file", pages);
             }
-            // A vacuum that a stop request cut short has not finished: do not record the sweep as done, so the next
-            // one resumes (the purge left nothing else to do, but the free pages are still there).
+            // A vacuum a stop request cut short has not finished: the sweep is not recorded as done, so the next one
+            // runs the step again.
             interrupted = shouldStop();
         }
         if (!interrupted) {
