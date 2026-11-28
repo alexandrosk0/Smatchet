@@ -28,6 +28,17 @@ std::string JoinDomainAndPath(std::string domain, const std::string& path) {
     return domain + "/" + path;
 }
 
+std::string EnsureSiteOrigin(std::string domain) {
+    domain = TrimCopyAsciiWhitespace(domain);
+    while (!domain.empty() && (domain.back() == '/' || domain.back() == '\\')) {
+        domain.pop_back();
+    }
+    if (domain.empty() || domain.find("://") != std::string::npos) {
+        return domain;
+    }
+    return "https://" + domain;
+}
+
 bool SlugIsKnown(const std::string& s) {
     static const std::unordered_set<std::string> kKnown = {"blocker", "critical", "high",   "highest", "low",
                                                            "lowest",  "major",    "medium", "minor",   "trivial"};
@@ -96,9 +107,7 @@ bool IconUrlHostAllowed(const std::string& absoluteUrl, const std::string& jiraD
     if (urlHost.empty()) {
         return false; // not a well-formed absolute URL — reject rather than guess
     }
-    const std::string domainWithScheme =
-        jiraDomain.find("://") != std::string::npos ? jiraDomain : "https://" + jiraDomain;
-    const std::string domainHost = ExtractUrlHost(domainWithScheme);
+    const std::string domainHost = ExtractUrlHost(EnsureSiteOrigin(jiraDomain));
     return !domainHost.empty() && urlHost == domainHost;
 }
 
@@ -115,9 +124,20 @@ std::string ResolveJiraIconUrlReference(const std::string& iconUrl, const std::s
         return IconUrlHostAllowed(absolute, jiraDomain) ? absolute : std::string();
     }
     if (!t.empty() && t[0] == '/') {
-        return JoinDomainAndPath(jiraDomain, t); // relative — already same-origin by construction
+        // Relative — same-origin by construction. The saved domain is a bare host, so it needs its scheme here:
+        // a scheme-less result is read as a local file path and the icon is never fetched (#2558).
+        const std::string origin = EnsureSiteOrigin(jiraDomain);
+        return origin.empty() ? std::string() : JoinDomainAndPath(origin, t);
     }
     return std::string();
+}
+
+std::string ResolveSlugFallbackIconUrl(const std::string& slug, const std::string& jiraDomain) {
+    const std::string origin = EnsureSiteOrigin(jiraDomain);
+    if (slug.empty() || origin.empty()) {
+        return std::string();
+    }
+    return JoinDomainAndPath(origin, std::string("/images/icons/priorities/") + slug + ".png");
 }
 
 bool ParsePriorityJson(const std::string& raw, std::string& outIconUrl, std::string& outLabel, std::string& outSlug) {

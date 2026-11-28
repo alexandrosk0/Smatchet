@@ -22,6 +22,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <memory>
 #include <string>
@@ -112,9 +113,11 @@ TEST_CASE("~AppController's tail flush saves an UpdateTicket posted after the sh
     removeFiles();
     std::string backendKey;
     const auto started = std::make_shared<std::atomic<bool>>(false);
+    const auto gridRereads = std::make_shared<std::atomic<std::uint32_t>>(0);
     {
         AppController app;
         REQUIRE(app.OpenLocalCacheFileForTest(path));
+        app.SetLocalDataRefreshCounterForTest(gridRereads);
         backendKey = app.FocusedCacheBackendKey();
         // The task is joined by ~AppController, so it can outlive the flush that precedes the flag: it waits for the
         // flag, then posts its save, whose drain launch is refused.
@@ -140,6 +143,8 @@ TEST_CASE("~AppController's tail flush saves an UpdateTicket posted after the sh
         REQUIRE(reopened.TryGetTicket(backendKey, "TAIL-1", row));
         CHECK(row.GetFieldValue("summary") == "posted after the flag");
     }
+    // The stranded save only stores the row: the shutdown thread never re-reads the grid from the cache.
+    CHECK(gridRereads->load() == 0u);
     removeFiles();
 }
 

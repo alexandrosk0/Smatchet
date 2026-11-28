@@ -20,6 +20,7 @@
 #include <doctest/doctest.h>
 
 #include <chrono>
+#include <ctime>
 #include <deque>
 #include <functional>
 #include <memory>
@@ -100,6 +101,19 @@ class HookedLoadLookupCache : public FakeLookupCache {
             const std::function<void()> hook = std::move(AfterRead);
             AfterRead = nullptr;
             hook();
+        }
+        return rows;
+    }
+};
+
+// A store that returns its rows with no save time (a row written before the column existed, or by a store that never
+// stamped it): the age of such a row is unknown.
+class UnstampedLoadLookupCache : public FakeLookupCache {
+  public:
+    std::vector<LookupCacheRow> LoadLookups(const std::string& backendKey, const std::string& kind) override {
+        std::vector<LookupCacheRow> rows = FakeLookupCache::LoadLookups(backendKey, kind);
+        for (LookupCacheRow& row : rows) {
+            row.UpdatedAtEpochSec = 0;
         }
         return rows;
     }
@@ -944,5 +958,94 @@ TEST_SUITE("IssueTransitionsCacheService live map bound") {
         svc.PruneLiveToActiveTickets();
 
         CHECK_FALSE(svc.GetAvailableTransitions(Query(IssueId(40))).fromLive);
+    }
+}
+
+TEST_SUITE("IssueTransitionsCacheService learned workflow retention") {
+
+    constexpr std::int64_t kDaySec = 24 * 60 * 60;
+
+    std::int64_t NowSec() { return static_cast<std::int64_t>(std::time(nullptr)); }
+
+    // Saves the edge "PROJ|bug|1 -> 3" in `store` with save time `savedAt`, then reads it as a new session offline.
+    TransitionsLookup OfflineAfterRestart(FakeEditMetaDeps & deps, const std::shared_ptr<FakeLookupCache>& store,
+                                          std::int64_t savedAt) {
+        store->StampEpochSec = savedAt;
+        store->UpsertLookup("Jira", smatchet::workflow::kLearnedTransitionsKind, "PROJ|bug|1",
+                            smatchet::workflow::SerializeTransitionTargets({Option("3", "Done")}));
+        deps.Fake()->SetSupportsIssueTransitions(true);
+        deps.LookupCacheImpl = store;
+        deps.ConnectivityImpl = TrackerConnectivityState::TransportDown;
+        IssueTransitionsCacheService svc(deps);
+        svc.EnsureIssueTransitionsLoaded(Query("PROJ-1"));
+        return svc.GetAvailableTransitions(Query("PROJ-2"));
+    }
+
+    TEST_CASE("a recently learned edge is restored after a restart") {
+        FakeEditMetaDeps deps;
+        const TransitionsLookup lookup = OfflineAfterRestart(deps, std::make_shared<FakeLookupCache>(), NowSec());
+        CHECK(lookup.fromLearned);
+        REQUIRE(lookup.options.size() == 1u);
+        CHECK(lookup.options[0].Id == "3");
+    }
+
+    TEST_CASE("an edge older than the default 180 days is not restored, and stays in the store") {
+        FakeEditMetaDeps deps;
+        const auto store = std::make_shared<FakeLookupCache>();
+        const TransitionsLookup lookup = OfflineAfterRestart(deps, store, NowSec() - 181 * kDaySec);
+        CHECK_FALSE(lookup.fromLearned);
+        CHECK(lookup.options.empty());
+        LookupCacheRow row;
+        // nothing is deleted: only the restore skips the aged row
+        CHECK(store->TryGetLookup("Jira", smatchet::workflow::kLearnedTransitionsKind, "PROJ|bug|1", row));
+    }
+
+    TEST_CASE("an edge a little younger than the limit is restored, a little older is not") {
+        smatchet_tests::ScopedLimits limits(
+            [](smatchet::limits::LimitsConfig& l) { l.LearnedWorkflowMaxAgeDays = 30; });
+        {
+            FakeEditMetaDeps deps;
+            CHECK(OfflineAfterRestart(deps, std::make_shared<FakeLookupCache>(), NowSec() - 30 * kDaySec + 600)
+                      .fromLearned);
+        }
+        {
+            FakeEditMetaDeps deps;
+            CHECK_FALSE(OfflineAfterRestart(deps, std::make_shared<FakeLookupCache>(), NowSec() - 30 * kDaySec - 600)
+                            .fromLearned);
+        }
+    }
+
+    TEST_CASE("a limit of 0 keeps every edge, however old") {
+        smatchet_tests::ScopedLimits limits([](smatchet::limits::LimitsConfig& l) { l.LearnedWorkflowMaxAgeDays = 0; });
+        FakeEditMetaDeps deps;
+        CHECK(OfflineAfterRestart(deps, std::make_shared<FakeLookupCache>(), 1000).fromLearned);
+    }
+
+    TEST_CASE("an edge of unknown age is kept") {
+        FakeEditMetaDeps deps;
+        CHECK(OfflineAfterRestart(deps, std::make_shared<UnstampedLoadLookupCache>(), NowSec()).fromLearned);
+    }
+
+    TEST_CASE("an aged edge does not stop the tracker relearning it, and the relearned edge is stamped fresh") {
+        FakeEditMetaDeps deps;
+        const auto store = std::make_shared<FakeLookupCache>();
+        store->StampEpochSec = NowSec() - 400 * kDaySec;
+        store->UpsertLookup("Jira", smatchet::workflow::kLearnedTransitionsKind, "PROJ|bug|1",
+                            smatchet::workflow::SerializeTransitionTargets({Option("3", "Done")}));
+        deps.Fake()->SetSupportsIssueTransitions(true);
+        deps.Fake()->SetIssueTransitions("PROJ-1", {Option("2", "In Progress"), Option("3", "Done")});
+        deps.LookupCacheImpl = store;
+        store->StampEpochSec = 0; // writes from now on carry the real time
+        IssueTransitionsCacheService svc(deps);
+
+        svc.EnsureIssueTransitionsLoaded(Query("PROJ-1")); // online: skips the aged row, then learns 2 and 3
+
+        deps.ConnectivityImpl = TrackerConnectivityState::TransportDown;
+        const TransitionsLookup offline = svc.GetAvailableTransitions(Query("PROJ-2"));
+        CHECK(offline.fromLearned);
+        CHECK(offline.options.size() == 2u);
+        LookupCacheRow row;
+        REQUIRE(store->TryGetLookup("Jira", smatchet::workflow::kLearnedTransitionsKind, "PROJ|bug|1", row));
+        CHECK(row.UpdatedAtEpochSec > NowSec() - 60);
     }
 }

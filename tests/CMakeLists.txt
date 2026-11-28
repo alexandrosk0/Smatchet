@@ -399,6 +399,8 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         Core/LookupPayloadsPure.test.cpp
         Core/ProjectComponentsCacheService.test.cpp
         Core/ProjectListLookup.test.cpp
+        # Which saved lookup rows are served, and which are kept (header-only).
+        Core/LookupFreshnessPure.test.cpp
         # The attachment disk cache (S13) and the shared download body cap.
         Core/AttachmentCachePure.test.cpp
         Core/AttachmentDiskCache.test.cpp
