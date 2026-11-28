@@ -149,6 +149,11 @@ void GridContextDepsAdapter::SetBackend(std::unique_ptr<ITrackerBackend> backend
     // capture backendGeneration_ at work-capture time and drop their apply on mismatch
     // (capture-then-check — see GridLiveContext.h).
     ctx().backendGeneration_.fetch_add(1);
+    {
+        // The saved rows the refresh gate remembers belong to the namespace the pane just left.
+        std::lock_guard<std::mutex> lock(ctx().activeTicketsMutex_);
+        ctx().localRefreshGate_.ClearSavedRows();
+    }
     app_.RetireBackend(std::move(old));
     // A pane catalog fetch parked because the pane had no backend yet (its first sync was held back) resumes now.
     app_.notePaneBackendInstalled_(ctx().PaneId);

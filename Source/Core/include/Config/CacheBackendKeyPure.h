@@ -35,6 +35,17 @@ std::string JiraSiteCacheKey(const TrackerConfig& cfg, const std::string& domain
 /// active one. A legacy key whose tracker has no configured identity maps to itself and is left out.
 std::vector<std::pair<std::string, std::string>> LegacyCacheKeyRekeys(const TrackerConfig& cfg);
 
+/// The cache key a pane running tracker `paneKey` ("Jira", "Plane", ...) reads and writes under, resolved against
+/// `cfg`: the kind is given the site and account `cfg` names for it. A key that already names a site (it holds '@' or
+/// ':') and an empty key are returned as they are.
+std::string ResolvePaneCacheKey(const TrackerConfig& cfg, const std::string& paneKey);
+
+/// Every cache key the configuration can still reach: the active tracker's key, the site key of every configured
+/// tracker (all Jira sites, Plane, GitHub, Linear) together with its legacy kind key, and the key each of `paneKeys`
+/// (the tracker kinds of the saved panes) resolves to. Deliberately over-inclusive and free of duplicates and empty
+/// keys, in first-seen order: a key in this set is never aged out of the cache.
+std::vector<std::string> ConfiguredCacheBackendKeys(const TrackerConfig& cfg, const std::vector<std::string>& paneKeys);
+
 /// The tracker kind a cache key belongs to ("Jira" for "Jira@acme.atlassian.net#...", "Jira:host" or "Jira").
 std::string CacheBackendKeyKind(const std::string& key);
 

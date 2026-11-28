@@ -83,6 +83,11 @@ class FakeSyncCache : public ISyncCache {
             metaNs->second.erase(ticketId); // the meta row goes with its ticket, as in the real cache
         }
     }
+    /// Whole-namespace row reads seen (tests assert a hot path reads ids or a chunk, not every row).
+    int GetAllTicketsCallCount() const {
+        std::lock_guard<std::mutex> lk(m_);
+        return getAllTicketsCalls_;
+    }
     /// Batch deletes seen (tests assert the stale sweep is ONE transaction, not one delete per row).
     int DeleteTicketsCallCount() const {
         std::lock_guard<std::mutex> lk(m_);
@@ -164,6 +169,7 @@ class FakeSyncCache : public ISyncCache {
     }
     std::vector<CachedTicket> GetAllTickets(const std::string& backendKey) override {
         std::lock_guard<std::mutex> lk(m_);
+        ++getAllTicketsCalls_;
         std::vector<CachedTicket> out;
         const auto ns = tickets_.find(backendKey);
         if (ns != tickets_.end()) {
@@ -676,6 +682,7 @@ class FakeSyncCache : public ISyncCache {
     std::map<std::string, std::map<std::string, CachedTicket>> tickets_;
     std::map<std::string, std::map<std::string, TicketSyncMeta>> meta_;
     int deleteTicketsCalls_ = 0;
+    int getAllTicketsCalls_ = 0;
     bool throwNonStdOnDelete_ = false;
     int failSaveCountdown_ = 0;
     bool failGetSyncMeta_ = false;

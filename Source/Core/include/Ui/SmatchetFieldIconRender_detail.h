@@ -19,7 +19,9 @@ std::string JoinDomainAndPath(std::string domain, const std::string& path);
 /** The tracker site as an origin the icon fetch can use: trimmed, trailing slashes/backslashes stripped, and
  *  `https://` prefixed when the saved domain carries no scheme (the Jira Domain field is saved as a bare host,
  *  e.g. "yourcompany.atlassian.net", or "host/jira" with a context path). A domain that already holds "://"
- *  (an explicit `http://` or `https://`) is kept as is. Empty in, empty out. Same rule IconUrlHostAllowed applies. */
+ *  (an explicit `http://` or `https://`) is kept as is, except that a cleartext `http://` to a non-loopback host
+ *  is upgraded to `https://`, as NormalizeBaseUrl does for the tracker connection itself, so the icon origin is
+ *  the one the tracker really uses. Empty in, empty out. Same rule IconUrlHostAllowed applies. */
 std::string EnsureSiteOrigin(std::string domain);
 
 /** True when `s` is one of the known Jira priority slugs (blocker, critical, high, …). */
@@ -29,14 +31,29 @@ bool SlugIsKnown(const std::string& s);
  *  separators tolerated), or empty when the label maps to no known slug. */
 std::string NormalizeSlugFromLabel(std::string label);
 
-/** Lowercased host (no scheme, no port, no path) from an absolute "scheme://host[:port]/..."
- *  URL. Empty on a schemeless/malformed input. CPP_CODE_AUDIT.md #14 — same-origin comparison
- *  only; not a general URL parser. */
+/** Origin of an absolute http(s) URL: lowercase scheme and host, and the effective port (the
+ *  explicit one, else 80 / 443). */
+struct HttpOrigin {
+    std::string Scheme;
+    std::string Host;
+    int Port = 0;
+};
+
+/** Strict origin parse for the icon same-origin check (CPP_CODE_AUDIT.md #14, #2560). True and
+ *  `out` filled only for `http://` or `https://` followed by a plain authority that ends at the
+ *  first '/', '?' or '#': an LDH host name or a bracketed IPv6 literal, then an optional
+ *  ":<1..65535>" port. Anything a URL parser could read differently is refused rather than
+ *  guessed at: userinfo ('@'), a backslash anywhere in the URL, '%', whitespace or control
+ *  characters in the authority, an empty port. Not a general URL parser. */
+bool ParseHttpOrigin(const std::string& url, HttpOrigin& out);
+
+/** Lowercased host of `url` per ParseHttpOrigin, or empty when it does not parse. */
 std::string ExtractUrlHost(const std::string& url);
 
-/** True when `absoluteUrl`'s host matches `jiraDomain`'s host. CPP_CODE_AUDIT.md #14: a
- *  malicious/compromised tracker's priority `iconUrl` must not be able to drive the icon
- *  fetch at an arbitrary host (e.g. the cloud-metadata IP). */
+/** True when `absoluteUrl` has the Jira site's origin: same scheme, host and effective port as
+ *  EnsureSiteOrigin(jiraDomain), both parsed by ParseHttpOrigin. CPP_CODE_AUDIT.md #14: a
+ *  malicious/compromised tracker's priority `iconUrl` must not be able to drive the icon fetch
+ *  at another host, or at another service on the tracker's host (e.g. the cloud-metadata IP). */
 bool IconUrlHostAllowed(const std::string& absoluteUrl, const std::string& jiraDomain);
 
 /** Absolute URL from a Jira `iconUrl` (same-origin enforced via IconUrlHostAllowed, including

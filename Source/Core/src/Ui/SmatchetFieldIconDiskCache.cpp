@@ -161,6 +161,7 @@ IconResolveOutcome ResolveUrlIcon(const std::string& cacheDir, const std::string
     if (!fetched.has_value()) {
         IconResolveOutcome outcome = Failure(fetched.error());
         outcome.RemovedBadFile = removedBad;
+        outcome.Skipped = fetched.error() == kFetchSkippedOffline;
         return outcome;
     }
     const IconBytes& body = fetched.value();
@@ -192,6 +193,18 @@ IconResolveOutcome ResolveUrlIcon(const std::string& cacheDir, const std::string
     return outcome;
 }
 
+FetchFn MakeOfflineGatedFetch(FetchFn inner, std::function<bool()> isOffline) {
+    if (!inner || !isOffline) {
+        return inner;
+    }
+    return [inner, isOffline](const std::string& url) -> Result<IconBytes> {
+        if (isOffline()) {
+            return Result<IconBytes>::Err(kFetchSkippedOffline);
+        }
+        return inner(url);
+    };
+}
+
 RevalidateResult RevalidateUrlIcon(const std::string& cacheDir, const std::string& url, const FetchFn& fetch,
                                    const DecodeFn& decode) {
     if (cacheDir.empty() || url.empty() || !fetch || !decode) {
@@ -205,6 +218,9 @@ RevalidateResult RevalidateUrlIcon(const std::string& cacheDir, const std::strin
             return RevalidateResult::Fresh; // no file to refresh, or it is recent
         }
         Result<IconBytes> fetched = fetch(url);
+        if (!fetched.has_value() && fetched.error() == kFetchSkippedOffline) {
+            return RevalidateResult::Skipped; // offline: keep the old file, record nothing, ask again online
+        }
         if (!fetched.has_value() || fetched.value().empty() || fetched.value().size() > kMaxIconFileBytes) {
             return RevalidateResult::Failed;
         }

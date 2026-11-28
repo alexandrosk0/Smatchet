@@ -411,6 +411,9 @@ class AppController : public IAppThreading,
     /// the retry that carries the queues over from the moved copy (the retry itself is unaffected). No production
     /// caller.
     void SetRepairFailAfterQuarantineForTest(bool fail) { repairFailAfterQuarantineForTest_ = fail; }
+    /// TEST SEAM (headless AppController tests): the next `TickAllContexts` checks the cache retention sweep at once
+    /// instead of after the startup delay. No production caller.
+    void MakeCacheRetentionCheckDueForTest() { nextRetentionCheckAt_ = std::chrono::steady_clock::now(); }
     /// Before `Initialize`: false stops the one-time copy of a cache file left at an older location (an explicit
     /// `SMATCHET_USER_DATA` directory is a sandbox, not a place to adopt the user's real cache from).
     void SetLegacyCacheImportEnabled(bool enabled) { legacyCacheImportEnabled_ = enabled; }
@@ -440,9 +443,10 @@ class AppController : public IAppThreading,
     /// cache database path, so `StartRecreateLocalCacheDatabase` has a real file to withdraw, wipe and reopen without
     /// a full `Initialize`. No production caller.
     bool OpenLocalCacheFileForTest(const std::string& dbPath);
-    /// TEST SEAM (headless AppController tests): counts every grid re-read from the local cache (each time
-    /// `RefreshLocalDataCheckedImpl_` reaches its full-table read) into `counter`, which the test keeps past
-    /// `~AppController` to see what the shutdown flush did. Set once before any worker runs. No production caller.
+    /// TEST SEAM (headless AppController tests): counts every time a pane's roster is brought up to date from the
+    /// local cache (each time `RefreshLocalDataCheckedImpl_` reaches its read, and each time `ApplySavedRowToPane_`
+    /// starts) into `counter`, which the test keeps past `~AppController` to see what the shutdown flush did. Set once
+    /// before any worker runs. No production caller.
     void SetLocalDataRefreshCounterForTest(std::shared_ptr<std::atomic<std::uint32_t>> counter);
     /// TEST SEAM (UI tests): marks the queued field edit `id` as suspended on a conflict carrying `contextJson`,
     /// the state the replay's conflict gate writes, then asks for the queue view to be reread (on a worker, so
@@ -834,8 +838,8 @@ class AppController : public IAppThreading,
     // GridContextDepsAdapter). A ctx-less public overload re-resolved focusedContext() at
     // apply time — per-context generation counters can be equal-by-coincidence across panes,
     // passing the gate while focus moved.
-    /// Replace `ticket`'s row in the focused pane at once; its local-cache write and the grid re-read
-    /// run on a worker, in call order (Pillar 2). UI thread.
+    /// Replace `ticket`'s row in the focused pane at once; its local-cache write and the saved row's
+    /// apply to the grid run on a worker, in call order (Pillar 2). UI thread.
     void UpdateTicket(const CachedTicket& ticket);
 
     std::vector<CachedTicket> GetActiveTickets() const;
@@ -1569,15 +1573,31 @@ class AppController : public IAppThreading,
     std::future<IssueCreateResult> LaunchIssueCreate_(const IssueDraft& draft, smatchet::ui::CancelToken cancel,
                                                       bool queueOnNetworkFailure);
     /// UpdateTicket's body for `ctx`, gated on `capturedGeneration` (the #1081 capture-then-check). Patches
-    /// the row in memory at once and queues the SQLite save (plus the grid re-read) on `ticketSaves_`.
+    /// the row in memory at once and queues the SQLite save (then the saved row's apply to the grid) on `ticketSaves_`.
     void UpdateTicketInContext_(GridLiveContext& ctx, std::uint64_t capturedGeneration, const CachedTicket& ticket);
     /// Replace the row with `ticket.id` in ctx's grid, unless the pane switched tracker or the row is gone.
     void PatchActiveTicketInPlace_(GridLiveContext& ctx, std::uint64_t capturedGeneration, const CachedTicket& ticket);
-    /// Worker (`ticketSaves_`): write `ticket` under `capturedKey` into the cache it was queued against, then
-    /// re-read ctx's grid when no newer save for ctx was queued meanwhile (`saveSeq`).
+    /// What ReadPaneRosterFromCache_ read: the pane's rows, and whether the pane had a recorded owned-id set.
+    struct PaneRosterReadResult {
+        std::vector<CachedTicket> Rows;
+        bool HadOwnedSet = false;
+    };
+    /// Worker: the rows pane `paneId` shows from `cache` under `cacheKey`. A recorded owned-id set (looked up once)
+    /// reads exactly those ids, plus `admitId` (empty = none), sorted by id; a recorded EMPTY set with no `admitId`
+    /// reads nothing (a retired pane renders empty, issue #2063); no recorded set (a cold start) reads the whole
+    /// namespace, the best seed available. Throws what the cache throws.
+    PaneRosterReadResult ReadPaneRosterFromCache_(LocalCacheManager& cache, const std::string& cacheKey,
+                                                  const std::string& paneId, const std::string& admitId) const;
+    /// Worker (`ticketSaves_`), after `ticket` was written under `capturedKey`: puts the saved row into ctx's roster
+    /// in memory (replacing it, or appending it when the pane did not show it) and records it in the refresh gate's
+    /// overlay, so a wholesale read that started before the save cannot bring the older row back. Dropped when the
+    /// pane's backend generation moved since `capturedGeneration`.
+    void ApplySavedRowToPane_(GridLiveContext& ctx, std::uint64_t capturedGeneration, const std::string& capturedKey,
+                              const CachedTicket& ticket);
+    /// Worker (`ticketSaves_`): write `ticket` under `capturedKey` into the cache it was queued against, then apply
+    /// the saved row to ctx's roster (ApplySavedRowToPane_).
     void SaveTicketThenRefresh_(GridLiveContext& ctx, std::uint64_t capturedGeneration, const std::string& capturedKey,
-                                const CachedTicket& ticket, const std::weak_ptr<LocalCacheManager>& queuedCache,
-                                std::uint64_t saveSeq);
+                                const CachedTicket& ticket, const std::weak_ptr<LocalCacheManager>& queuedCache);
     /// The live context `target` was latched from, or null when that pane was retired or switched tracker
     /// since (its backend generation moved). Any thread: the map is read under gridContextsMutex_, and a
     /// context is never freed while the app runs (retired ones become husks).
@@ -2312,6 +2332,17 @@ class AppController : public IAppThreading,
     /// UI thread, no SQLite: publishes the cache and the status, lifts the gate, refreshes what read the missing
     /// cache, and (after a retry) starts the full sync.
     void FinishStartupCacheOpen_(StartupCacheOpenOutcome outcome, bool isReopen);
+    /// Namespace retention (RP-5). UI thread: starts the daily sweep on a worker when it is due and the cache is a
+    /// file this process owns (state Ready, not a borrowed older file); a clock compare per frame otherwise.
+    void MaybeStartCacheRetentionSweep_();
+    /// UI thread: delays the first check after a cache publish.
+    void SeedCacheRetentionSchedule_();
+    /// Worker: stamps the namespaces still in use and purges those unused for the retention age (queue tables never
+    /// touched); `cfg` names the trackers the configuration still reaches.
+    void RunCacheRetentionSweepOnWorker_(const std::weak_ptr<LocalCacheManager>& weakCache, const TrackerConfig& cfg);
+    /// UI thread only. Never due until a cache publish seeds it (SeedCacheRetentionSchedule_).
+    std::chrono::steady_clock::time_point nextRetentionCheckAt_ = std::chrono::steady_clock::time_point::max();
+    std::atomic<bool> retentionSweepRunning_{false};
     /// UI thread: flags every pane's sync cancelled and blocked behind the cache gate; returns the worker threads
     /// handed out to be joined OFF the UI thread, and the services in `outServices`.
     std::shared_ptr<std::vector<std::thread>>

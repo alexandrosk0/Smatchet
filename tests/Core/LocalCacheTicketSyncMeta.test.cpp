@@ -5,12 +5,14 @@
 // transaction, and the one-time site re-key carries it along.
 
 #include "../support/SqliteMemFixture.h"
+#include "../support/LocalCacheManagerTestAccess.h"
 #include "../support/TempDbFile.h"
 
 #include "LocalCacheManager.h"
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <string>
 #include <utility>
 #include <vector>
@@ -251,5 +253,165 @@ TEST_SUITE("LocalCacheTicketSyncMeta") {
         REQUIRE(rows.size() == 1u);
         CHECK(rows[0].GetFieldValue("summary") == "nostamp");
         CHECK(cache.GetTicketSyncMeta("K").empty());
+    }
+}
+
+// GetTicketsByIds reads whole chunks with IN-list statements (docs/plans/active/cache-hardening.md RP-1). The cases
+// pin its contract at the chunk boundaries: distinct ids in first-occurrence order, missing ids skipped, field values
+// and rich values as TryGetTicket reads them, and no row from another backend.
+namespace {
+
+std::string IdOf(std::size_t i) { return "ID-" + std::to_string(i); }
+
+CachedTicket RichRow(const std::string& id) {
+    CachedTicket t;
+    t.id = id;
+    t.fieldValues["summary"] = "sum " + id;
+    t.fieldValues["status"] = "Open";
+    t.fieldRichValues["description"] = "<p>" + id + "</p>";
+    return t;
+}
+
+} // namespace
+
+TEST_SUITE("LocalCacheGetTicketsByIds") {
+
+    TEST_CASE("chunk boundaries: 0, 1, 149, 150, 151 and 301 ids read every stored row in the caller's order") {
+        SqliteMemFixture fx;
+        std::vector<CachedTicket> stored;
+        for (std::size_t i = 0; i < 301; ++i) {
+            stored.push_back(RichRow(IdOf(i)));
+        }
+        fx.Ref().SaveTickets("K", stored);
+        for (const std::size_t n :
+             {std::size_t(0), std::size_t(1), std::size_t(149), std::size_t(150), std::size_t(151), std::size_t(301)}) {
+            CAPTURE(n);
+            std::vector<std::string> ids;
+            // Newest-first order so a result sorted by id could not pass for the caller's order.
+            for (std::size_t i = 0; i < n; ++i) {
+                ids.push_back(IdOf(n - 1 - i));
+            }
+            const std::vector<CachedTicket> rows = fx.Ref().GetTicketsByIds("K", ids);
+            REQUIRE(rows.size() == n);
+            for (std::size_t i = 0; i < n; ++i) {
+                CHECK(rows[i].id == ids[i]);
+                CHECK(rows[i].GetFieldValue("summary") == "sum " + ids[i]);
+                CHECK(rows[i].fieldRichValues.at("description") == "<p>" + ids[i] + "</p>");
+            }
+        }
+    }
+
+    TEST_CASE("repeated ids come back once, in the order of their first occurrence") {
+        SqliteMemFixture fx;
+        fx.Ref().SaveTickets("K", {RichRow("A"), RichRow("B"), RichRow("C")});
+        const std::vector<CachedTicket> rows = fx.Ref().GetTicketsByIds("K", {"B", "A", "B", "C", "A", "B"});
+        REQUIRE(rows.size() == 3u);
+        CHECK(rows[0].id == "B");
+        CHECK(rows[1].id == "A");
+        CHECK(rows[2].id == "C");
+        // A repeat that straddles a chunk boundary is still read once.
+        std::vector<std::string> ids;
+        for (std::size_t i = 0; i < 160; ++i) {
+            ids.push_back(i % 2 == 0 ? "A" : "B");
+        }
+        CHECK(fx.Ref().GetTicketsByIds("K", ids).size() == 2u);
+    }
+
+    TEST_CASE("missing ids are skipped, also inside a full chunk") {
+        SqliteMemFixture fx;
+        fx.Ref().SaveTickets("K", {RichRow("A"), RichRow("C")});
+        std::vector<std::string> ids;
+        for (std::size_t i = 0; i < 200; ++i) {
+            ids.push_back(i == 7 ? "A" : (i == 150 ? "C" : "MISSING-" + std::to_string(i)));
+        }
+        const std::vector<CachedTicket> rows = fx.Ref().GetTicketsByIds("K", ids);
+        REQUIRE(rows.size() == 2u);
+        CHECK(rows[0].id == "A");
+        CHECK(rows[1].id == "C");
+        CHECK(fx.Ref().GetTicketsByIds("K", {"nope"}).empty());
+    }
+
+    TEST_CASE("a ticket with no field rows reads as an empty ticket, not as missing") {
+        SqliteMemFixture fx;
+        CachedTicket bare;
+        bare.id = "BARE";
+        fx.Ref().SaveTicket("K", bare);
+        const std::vector<CachedTicket> rows = fx.Ref().GetTicketsByIds("K", {"BARE"});
+        REQUIRE(rows.size() == 1u);
+        CHECK(rows[0].fieldValues.empty());
+        CHECK(rows[0].fieldRichValues.empty());
+    }
+
+    TEST_CASE("a NULL stored field value reads as the empty string, as TryGetTicket reads it") {
+        SqliteMemFixture fx;
+        fx.Ref().SaveTickets("K", {RichRow("A")});
+        LocalCacheManagerTestAccess::WithGuard(fx.Ref(), [&](const LocalCacheManager::ConnGuard& guard) {
+            SQLite::Database& db = LocalCacheManagerTestAccess::Conn(fx.Ref(), guard);
+            db.exec("UPDATE ticket_field_values_v2 SET field_value = NULL WHERE field_key = 'status'");
+            db.exec("UPDATE ticket_field_rich_values_v2 SET field_value = NULL");
+        });
+        const std::vector<CachedTicket> rows = fx.Ref().GetTicketsByIds("K", {"A"});
+        REQUIRE(rows.size() == 1u);
+        CachedTicket single;
+        REQUIRE(fx.Ref().TryGetTicket("K", "A", single));
+        CHECK(rows[0].fieldValues == single.fieldValues);
+        CHECK(rows[0].fieldRichValues == single.fieldRichValues);
+        CHECK(rows[0].fieldValues.at("status").empty());
+        CHECK(rows[0].fieldRichValues.at("description").empty());
+    }
+
+    TEST_CASE("another backend's rows never leak in, even for the same id") {
+        SqliteMemFixture fx;
+        CachedTicket other = RichRow("A");
+        other.fieldValues["summary"] = "from other backend";
+        fx.Ref().SaveTickets("K", {RichRow("A")});
+        fx.Ref().SaveTickets("OTHER", {other, RichRow("ONLY-OTHER")});
+        const std::vector<CachedTicket> rows = fx.Ref().GetTicketsByIds("K", {"A", "ONLY-OTHER"});
+        REQUIRE(rows.size() == 1u);
+        CHECK(rows[0].GetFieldValue("summary") == "sum A");
+        CHECK(rows[0].fieldValues.size() == 2u);
+    }
+
+    TEST_CASE("every row equals what TryGetTicket returns for the same id") {
+        SqliteMemFixture fx;
+        std::vector<CachedTicket> stored;
+        std::vector<std::string> ids;
+        for (std::size_t i = 0; i < 170; ++i) {
+            CachedTicket t = RichRow(IdOf(i));
+            t.fieldValues["n"] = std::to_string(i);
+            stored.push_back(t);
+            ids.push_back(t.id);
+        }
+        fx.Ref().SaveTickets("K", stored);
+        const std::vector<CachedTicket> rows = fx.Ref().GetTicketsByIds("K", ids);
+        REQUIRE(rows.size() == ids.size());
+        for (const CachedTicket& row : rows) {
+            CachedTicket single;
+            REQUIRE(fx.Ref().TryGetTicket("K", row.id, single));
+            CHECK(row.fieldValues == single.fieldValues);
+            CHECK(row.fieldRichValues == single.fieldRichValues);
+        }
+    }
+
+    TEST_CASE("DeleteTickets removes a set larger than one transaction, with its meta, and only that set") {
+        SqliteMemFixture fx;
+        std::vector<CachedTicket> stored;
+        std::vector<TicketSyncMeta> metas;
+        std::vector<std::string> stale;
+        for (std::size_t i = 0; i < 1201; ++i) {
+            stored.push_back(RichRow(IdOf(i)));
+            metas.push_back(Meta("T", {"summary"}));
+            if (i % 2 == 0) {
+                stale.push_back(IdOf(i)); // 601 ids: two transactions
+            }
+        }
+        fx.Ref().SaveTicketsWithSyncMeta("K", stored, metas);
+        fx.Ref().SaveTickets("OTHER", {RichRow(IdOf(0))});
+        fx.Ref().DeleteTickets("K", stale);
+        const std::vector<std::string> left = fx.Ref().GetAllTicketIds("K");
+        CHECK(left.size() == 600u);
+        CHECK(fx.Ref().GetTicketSyncMeta("K").size() == 600u);
+        CHECK(fx.Ref().GetTicketsByIds("K", {IdOf(0), IdOf(2), IdOf(1)}).size() == 1u); // only the odd one is left
+        CHECK(fx.Ref().GetTicketsByIds("OTHER", {IdOf(0)}).size() == 1u);               // another backend is untouched
     }
 }

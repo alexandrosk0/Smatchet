@@ -17,6 +17,19 @@
 
 namespace smatchet {
 
+/// How a pane's refresh from the local cache reads its roster, from the pane's recorded owned-id set.
+///   WholeNamespace - no set was ever recorded (a cold start): the whole backend namespace is the best seed.
+///   OwnedIds       - read exactly the recorded ids (plus the row the caller just saved, when it names one).
+///   Nothing        - a recorded EMPTY set (a retired pane, issue #2063) and no saved row: the roster renders empty.
+enum class PaneRosterRead { WholeNamespace, OwnedIds, Nothing };
+
+inline PaneRosterRead DecidePaneRosterRead(bool hasOwned, bool ownedEmpty, bool hasAdmitId) {
+    if (!hasOwned) {
+        return PaneRosterRead::WholeNamespace;
+    }
+    return (ownedEmpty && !hasAdmitId) ? PaneRosterRead::Nothing : PaneRosterRead::OwnedIds;
+}
+
 /// Erase every row whose `id` is absent from `keep`, preserving the order of the survivors.
 /// Returns the number of rows removed (0 = the roster already matched the keep set).
 inline std::size_t RetainTicketsInKeepSet(std::vector<CachedTicket>& rows,
