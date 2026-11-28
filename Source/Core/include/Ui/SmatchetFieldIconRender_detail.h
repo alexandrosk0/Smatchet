@@ -16,6 +16,12 @@ namespace detail {
 /** `domain` with trailing slashes/backslashes stripped, joined with `path` by exactly one '/'. */
 std::string JoinDomainAndPath(std::string domain, const std::string& path);
 
+/** The tracker site as an origin the icon fetch can use: trimmed, trailing slashes/backslashes stripped, and
+ *  `https://` prefixed when the saved domain carries no scheme (the Jira Domain field is saved as a bare host,
+ *  e.g. "yourcompany.atlassian.net", or "host/jira" with a context path). A domain that already holds "://"
+ *  (an explicit `http://` or `https://`) is kept as is. Empty in, empty out. Same rule IconUrlHostAllowed applies. */
+std::string EnsureSiteOrigin(std::string domain);
+
 /** True when `s` is one of the known Jira priority slugs (blocker, critical, high, …). */
 bool SlugIsKnown(const std::string& s);
 
@@ -37,6 +43,10 @@ bool IconUrlHostAllowed(const std::string& absoluteUrl, const std::string& jiraD
  *  the protocol-relative `//host/...` shape), or a `/...` reference joined with the Jira site
  *  domain. Empty when the reference is empty, malformed, or off-origin. */
 std::string ResolveJiraIconUrlReference(const std::string& iconUrl, const std::string& jiraDomain);
+
+/** Same-origin fallback icon URL the Jira admin priorities page serves for a known slug:
+ *  `<site origin>/images/icons/priorities/<slug>.png`. Empty when the domain or the slug is empty. */
+std::string ResolveSlugFallbackIconUrl(const std::string& slug, const std::string& jiraDomain);
 
 /** Parse a tracker-supplied priority cell value: a (possibly double-encoded) JSON object with
  *  `iconUrl` + `name`/`value`, or a bare label. Returns false only when nothing usable was

@@ -33,9 +33,9 @@ namespace {
 // Pure resolution/parsing half — extracted to SmatchetFieldIconRender_detail.cpp (gap-map
 // Tier 5 `_detail` pattern) so the untrusted-input logic is doctest-covered without this
 // TU's cpr/ImGui/texture-cache closure.
-using SmatchetFieldIconRender::detail::JoinDomainAndPath;
 using SmatchetFieldIconRender::detail::ParsePriorityJson;
 using SmatchetFieldIconRender::detail::ResolveJiraIconUrlReference;
+using SmatchetFieldIconRender::detail::ResolveSlugFallbackIconUrl;
 using SmatchetFieldIconRender::detail::SlugIsKnown;
 
 std::mutex g_jiraDomainForPriorityIconsMutex;
@@ -505,9 +505,7 @@ bool LoadPriorityIconWithFallbacks(AppController& app, const std::string& iconUr
         candidates.push_back(s);
     };
     pushUnique(ResolveJiraIconUrlReference(iconUrl, domain));
-    if (!slug.empty() && !domain.empty()) {
-        pushUnique(JoinDomainAndPath(domain, std::string("/images/icons/priorities/") + slug + ".png"));
-    }
+    pushUnique(ResolveSlugFallbackIconUrl(slug, domain));
     pushUnique(TryBundledPriorityPngPath(slug));
     if (candidates.empty()) {
         outLastError = "No priority icon source.";
