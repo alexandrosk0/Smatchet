@@ -1156,6 +1156,13 @@ void AppController::RunCacheRetentionSweepOnWorker_(const std::weak_ptr<LocalCac
                 interrupted = true; // resumes at the next sweep: the stamp is still there
             }
         }
+        if (purgedTickets > 0 && !interrupted) {
+            // The purge left free pages: give them back a few at a time (a no-op on a file made before this feature).
+            const std::size_t pages = cache->IncrementalVacuumStep(shouldStop);
+            if (pages > 0) {
+                LOG_INFO("AppController: cache retention returned %zu free page(s) to the file", pages);
+            }
+        }
         if (!interrupted) {
             cache->SetCacheMetaValue(kLastSweepKey, std::to_string(nowSec));
         }

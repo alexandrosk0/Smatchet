@@ -232,6 +232,8 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         # Retention of unused cache namespaces: the pure decision and the queue-safe chunked purge (RP-5).
         Core/CacheRetentionPolicyPure.test.cpp
         Core/LocalCacheRetention.test.cpp
+        # Incremental auto-vacuum on a new file, and the step that returns free pages after a purge (RP-6).
+        Core/LocalCacheVacuum.test.cpp
         # Header-only pure logic of the pane roster read: the saved-row overlay of the refresh gate and the
         # owned-ids read decision (cache-hardening RP-2), so the Linux lane runs them.
         Core/ActiveRowMerge.test.cpp
@@ -1796,6 +1798,7 @@ add_executable(SmatchetTests
     Core/LocalCacheTicketSyncMeta.test.cpp
     Core/CacheRetentionPolicyPure.test.cpp
     Core/LocalCacheRetention.test.cpp
+    Core/LocalCacheVacuum.test.cpp
     Core/TicketsMonitorCommand.test.cpp
     # ticket-change-monitor S2 — toast-manager history ring (Ui/ToastHistoryPure.h, header-only):
     # bounded oldest-first eviction + RowAction retention, the core of SmatchetToastManager::Push's

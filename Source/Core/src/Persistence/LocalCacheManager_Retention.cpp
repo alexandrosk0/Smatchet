@@ -232,3 +232,34 @@ void LocalCacheManager::SetCacheMetaValue(const std::string& key, const std::str
         throw;
     }
 }
+
+std::size_t LocalCacheManager::IncrementalVacuumStep(const std::function<bool()>& shouldStop) {
+    constexpr int kPagesPerStep = 256;
+    std::size_t freed = 0;
+    try {
+        for (;;) {
+            if (shouldStop && shouldStop()) {
+                return freed;
+            }
+            const ConnGuard guard(*this, "IncrementalVacuumStep");
+            SQLite::Database& db = conn(guard);
+            // 2 = incremental. Any other mode (none, full) has nothing to give back in steps.
+            if (db.execAndGet("PRAGMA auto_vacuum").getInt() != 2) {
+                return freed;
+            }
+            const int before = db.execAndGet("PRAGMA freelist_count").getInt();
+            if (before <= 0) {
+                return freed;
+            }
+            db.exec("PRAGMA incremental_vacuum(" + std::to_string(kPagesPerStep) + ")");
+            const int after = db.execAndGet("PRAGMA freelist_count").getInt();
+            if (after >= before) {
+                return freed; // no progress (a reader holds the pages): try again at the next sweep
+            }
+            freed += static_cast<std::size_t>(before - after);
+        }
+    } catch (const std::exception& ex) {
+        LOG_WARN("LocalCacheManager::IncrementalVacuumStep stopped: %s", ex.what());
+        return freed;
+    }
+}

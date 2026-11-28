@@ -203,6 +203,11 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     CachePurgeResult PurgeCacheNamespace(const std::string& key, std::size_t chunkRows,
                                          const std::function<bool()>& shouldStop,
                                          const std::function<bool(const std::string&)>& isKeyLive);
+    /// Hands free pages back to the file in steps of 256 pages, each in its own hold of the connection guard, until
+    /// none is left or `shouldStop` says so (asked between steps, outside the guard). A no-op on a file that was not
+    /// created with incremental auto-vacuum (every file older than this feature) and on a memory database. Never a full
+    /// VACUUM. Returns the pages freed.
+    std::size_t IncrementalVacuumStep(const std::function<bool()>& shouldStop);
     /// A mutable `cache_meta` VALUE (not a set-once flag): false when the key is absent.
     bool TryGetCacheMetaValue(const std::string& key, std::string& out);
     void SetCacheMetaValue(const std::string& key, const std::string& value);

@@ -395,6 +395,16 @@ void LocalCacheManager::ApplyWalPragmas(const ConnGuard& guard) {
         // The cache has no trigger, view or generated column, so nothing in its schema needs to run SQL functions: a
         // file carrying such objects (an adopted older file) must not get to run them.
         db.exec("PRAGMA trusted_schema=OFF");
+        // A NEW file (nothing in sqlite_master yet) is created with incremental auto-vacuum, so the free pages a
+        // namespace purge leaves can be handed back in small steps (IncrementalVacuumStep). The mode can only be chosen
+        // before the first table exists; an existing file keeps its own (its freed pages are reused, never returned),
+        // and no VACUUM ever runs, which would rewrite the whole file under the lock.
+        {
+            SQLite::Statement schemaProbe(db, "SELECT 1 FROM sqlite_master LIMIT 1");
+            if (!schemaProbe.executeStep()) {
+                db.exec("PRAGMA auto_vacuum=INCREMENTAL");
+            }
+        }
         db.exec("PRAGMA journal_mode=WAL");
         db.exec("PRAGMA synchronous=NORMAL");
     } catch (const std::exception& ex) {
