@@ -12,7 +12,7 @@
 # Env:   OCC_INSTALL_DIR  test seam: moves only the post-install check, not the install. The
 #                         installer always uses its own default, under Program Files.
 #
-# Exit: 0 installed · 1 download failed · 2 checksum mismatch ·
+# Exit: 0 installed · 1 download failed or a required tool is missing · 2 checksum mismatch ·
 #       3 installer failed, or it left no OpenCppCoverage.exe
 # Tests: tests/bats/coverage_gate.bats
 
@@ -30,6 +30,9 @@ fail() {
     echo "::error title=OPENCPPCOVERAGE-INSTALL::$*" >&2
     exit "$rc"
 }
+
+command -v curl >/dev/null 2>&1 || fail 1 "curl is not on PATH"
+command -v sha256sum >/dev/null 2>&1 || fail 1 "sha256sum is not on PATH"
 
 work="$(mktemp -d)" || fail 1 "could not create a temporary directory"
 trap 'rm -rf "$work"' EXIT
