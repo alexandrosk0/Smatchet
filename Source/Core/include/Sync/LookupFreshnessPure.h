@@ -23,6 +23,17 @@ inline bool IsLookupRowFresh(std::int64_t savedAtEpochSec, std::int64_t nowEpoch
     return nowEpochSec - savedAtEpochSec < ttlSec;
 }
 
+/// Retention of a saved row that is NOT a stand-in for a live fetch (the remembered workflow): false only when the
+/// row is known to be older than `maxAgeSec`. Unlike IsLookupRowFresh, a row of unknown age (<= 0), a save time in
+/// the future (clock moved back) and a non-positive limit (0 = keep forever) are all kept: dropping a row on a
+/// missing timestamp would discard data the user can still use offline.
+inline bool IsLookupRowRetained(std::int64_t savedAtEpochSec, std::int64_t nowEpochSec, std::int64_t maxAgeSec) {
+    if (savedAtEpochSec <= 0 || maxAgeSec <= 0 || nowEpochSec < savedAtEpochSec) {
+        return true;
+    }
+    return IsLookupRowFresh(savedAtEpochSec, nowEpochSec, maxAgeSec);
+}
+
 /// Seconds until a row saved at `savedAtEpochSec` expires (0 when it already has or its age is unknown).
 inline std::int64_t SecondsUntilLookupStale(std::int64_t savedAtEpochSec, std::int64_t nowEpochSec,
                                             std::int64_t ttlSec) {

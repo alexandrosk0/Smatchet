@@ -139,7 +139,7 @@ static void DrawUserInfoMenuItemIfUserField(AppController* app, UiDrawSession* u
     if (!app || !ui || fieldId.empty() || rawValue.empty()) {
         return;
     }
-    const TrackerField* field = app->FindFieldById(fieldId);
+    const std::shared_ptr<const TrackerField> field = app->FindFieldSnapshotById(fieldId);
     if (!field || !field->IsUserType) {
         return;
     }
