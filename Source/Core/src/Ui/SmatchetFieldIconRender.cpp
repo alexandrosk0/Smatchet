@@ -10,6 +10,7 @@
 #include "StringUtil.h"
 #include "TicketGridModel.h"
 #include "TrackerFieldValueUtils.h"
+#include "TrackerHttpUtils.h"
 
 #include "imgui.h"
 
@@ -73,8 +74,12 @@ std::string TryBundledPriorityPngPath(const std::string& slug) {
 SmatchetFieldIconDiskCache::FetchFn ProductionFetch() {
     return [](const std::string& url) -> Result<SmatchetFieldIconDiskCache::IconBytes> {
         using R = Result<SmatchetFieldIconDiskCache::IconBytes>;
+        // The tracker's own redirect and TLS policy. No redirects: the same-origin check ran on `url`, and a
+        // redirect would carry the fetch to a host the check never saw (#2560); a 3xx is an ordinary failure
+        // (fallback icon, backoff). The SSL options give it the same trust anchor as tracker traffic (Android CA).
         /* PILLAR2_WORKER_ONLY */ // est-latency: ~3000ms — runs only inside the worker launched by LaunchIconResolve.
-        cpr::Response r = cpr::Get(cpr::Url{url}, cpr::Timeout{3000});
+        cpr::Response r =
+            cpr::Get(cpr::Url{url}, cpr::Timeout{3000}, MakeTrackerRedirectPolicy(), MakeTrackerSslOptions());
         if (r.error.code != cpr::ErrorCode::OK) {
             return R::Err(r.error.message);
         }
