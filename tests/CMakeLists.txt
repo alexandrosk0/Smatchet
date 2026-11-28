@@ -295,7 +295,7 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         Core/EditMetaCacheService.test.cpp
         Core/EditMetaScopePure.test.cpp
         Core/EditMetaCacheConcurrent.test.cpp
-        "${CMAKE_SOURCE_DIR}/Source/Core/src/EditMetaCacheService.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/EditMetaCacheService.cpp"
         # --- FieldEditPipelineService (AppController god-object decomposition Phase 2): the
         #     field-edit network pipeline. Holds NO long-lived mutex (call-frame-scoped ctx), so
         #     it is TSan-neutral, but its .cpp calls EditMetaCacheService (above) on the same
@@ -304,18 +304,18 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         #     FakeFieldEditDeps / FakeEditMetaDeps / FakeTrackerClient).
         Core/FieldEditPipelineService.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/FieldEditPipelineService.cpp"
-        "${CMAKE_SOURCE_DIR}/Source/Core/src/IssueTransitionsCacheService.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/IssueTransitionsCacheService.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/LearnedWorkflowPure.cpp"
         # Offline lookups (offline-first S11): EditMetaCacheService saves per-type permissions
         # (LookupPayloadsPure); the component cache service + its option codec; the saved project
         # list behind the project picker (S12).
-        "${CMAKE_SOURCE_DIR}/Source/Core/src/LookupPayloadsPure.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LookupPayloadsPure.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/FieldOptionsJsonPure.cpp"
-        "${CMAKE_SOURCE_DIR}/Source/Core/src/ProjectComponentsCacheService.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/ProjectComponentsCacheService.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/ProjectListLookup.cpp"
         # The attachment disk cache (offline-first S13): its pure rules and the file store.
-        "${CMAKE_SOURCE_DIR}/Source/Core/src/AttachmentCachePure.cpp"
-        "${CMAKE_SOURCE_DIR}/Source/Core/src/AttachmentDiskCache.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/AttachmentCachePure.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/AttachmentDiskCache.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/AttachmentUncachedStore.cpp"
         # --- ConnectivityMonitorService (AppController god-object decomposition Phase 3): the
         #     tracker connectivity-probe FSM. UI-thread-only by contract (no mutex) but it owns the
@@ -1706,21 +1706,21 @@ add_executable(SmatchetTests
     # GridLiveContext / ConfigManager / TrackerFieldValueUtils / TrackerFieldValueParser /
     # ProjectResolver (ExtractIssueKeyPrefix) — all already linked into this target. cpr/ImGui/
     # SQLite-free; Core/EditMetaCacheService.test.cpp drives it via header-only fakes.
-    "${CMAKE_SOURCE_DIR}/Source/Core/src/EditMetaCacheService.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/EditMetaCacheService.cpp"
     # FieldEditPipelineService (AppController god-object decomposition Phase 2). Pulls
     # EditMetaCacheService (above) + the audit pair (BackendAuditTrail / FieldEditAuditSource,
     # already linked above for OfflineQueueService) + ConfigManager + TrackerFieldValueUtils /
     # TrackerFieldSchema — all already in this target. cpr/ImGui/SQLite-free;
     # Core/FieldEditPipelineService.test.cpp drives it via header-only fakes.
     "${CMAKE_SOURCE_DIR}/Source/Core/src/FieldEditPipelineService.cpp"
-    "${CMAKE_SOURCE_DIR}/Source/Core/src/IssueTransitionsCacheService.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/IssueTransitionsCacheService.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/LearnedWorkflowPure.cpp"
     # Offline lookups (offline-first S11): the lookup payload codecs (EditMetaCacheService, the
     # component cache, FieldCatalogCache's option codec) + the per-project component cache service;
     # the saved project list behind the project picker (S12).
-    "${CMAKE_SOURCE_DIR}/Source/Core/src/LookupPayloadsPure.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LookupPayloadsPure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/FieldOptionsJsonPure.cpp"
-    "${CMAKE_SOURCE_DIR}/Source/Core/src/ProjectComponentsCacheService.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/ProjectComponentsCacheService.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/ProjectListLookup.cpp"
     # ConnectivityMonitorService (AppController god-object decomposition Phase 3). Pulls
     # ConfigManager + ITrackerConnectivity (header-only) + RedactHttpBodyForLog / ResolveSslConfig
@@ -1733,8 +1733,8 @@ add_executable(SmatchetTests
     # cpr dependency is why this TU is linked ONLY into this cpr-linked rig (not the TSan / pure-sync
     # rigs); Core/AttachmentAppUpdateService.test.cpp drives it via the header-only fake.
     "${CMAKE_SOURCE_DIR}/Source/Core/src/AttachmentAppUpdateService.cpp"
-    "${CMAKE_SOURCE_DIR}/Source/Core/src/AttachmentCachePure.cpp"
-    "${CMAKE_SOURCE_DIR}/Source/Core/src/AttachmentDiskCache.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/AttachmentCachePure.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/AttachmentDiskCache.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/AttachmentUncachedStore.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerHttpUtils.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerHttpPure.cpp"
