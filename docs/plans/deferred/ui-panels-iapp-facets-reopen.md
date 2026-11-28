@@ -2,7 +2,7 @@
 
 > **Slug**: `ui-panels-iapp-facets-reopen` (matches this file's basename without `.md`).
 >
-> **Status**: `active` — the machine-readable lifecycle marker. Values: `active` (driving in-flight work) · `shipped` (post-ship sections populated + all cited PRs merged — this file belongs in `docs/plans/shipped/`) · `blocked` / `deferred` (paused — one-line why). **Flip to `shipped` in the SAME post-ship PR that fills § Implementation log AND `git mv`s this file active → shipped** (see § Archive). `agents/scripts/core/plan-archival-owed.sh` nags at SessionStart if any `active/` plan is marked `shipped` but never moved.
+> **Status**: `deferred` — the machine-readable lifecycle marker. Values: `active` (driving in-flight work) · `shipped` (post-ship sections populated + all cited PRs merged — this file belongs in `docs/plans/shipped/`) · `blocked` / `deferred` (paused — one-line why). **Flip to `shipped` in the SAME post-ship PR that fills § Implementation log AND `git mv`s this file active → shipped** (see § Archive). `agents/scripts/core/plan-archival-owed.sh` nags at SessionStart if any `active/` plan is marked `shipped` but never moved.
 >
 > **Usage**: copy this template to `docs/plans/active/<slug>.md` as the first step of any new plan. Fill every section. Sections that genuinely don't apply get `N/A — <one-line reason>`, not deletion — the headings drive the "did you consider this?" forcing function for every author + reviewer agent.
 >
@@ -12,7 +12,9 @@
 
 ## Context
 
-**DRAFT — awaiting the owner's accept or reject. No implementation is authorised by this plan.**
+> **STATUS: DEFERRED (pending a revisit trigger: a Ui read-model lands for product reasons, or a measured rebuild-time problem traced to `AppController.h` in Ui TUs)**
+>
+> **Decided 2026-11-28: owner accepted option (a); the reopen is rejected; no code change.** Re-measured on `origin/develop` @ `061a7d7` the same day: 71 `AppController.h` includers tree-wide (70 `.cpp`, 1 `.h`), 32 under `Ui/`, ratchet `--diff origin/develop` passes (rc 0), documented baseline constant still 70. See § Implementation log for drift from the 2026-11-25 figures below.
 
 Per the task brief, the orchestrator earlier recommended that UI panels depend on narrow interfaces instead of the whole [`AppController.h`](../../../Source/Core/include/AppController.h), before reading the project's records (this is not checkable in the tree). The records show the project already weighed this and closed it. This plan re-measures the tree and states whether anything justifies reopening.
 
@@ -147,28 +149,22 @@ N/A — single decision, owner. No slices.
 - A rebuild-time measurement of `AppController.h` — needed before (c) can be argued.
 
 ## Implementation log
-*(populated post-ship per `AGENTS.md` § Plan revision after implementation — bullet per shipped commit: `<sha> · <one-line summary>`)*
+- Docs-only close-out; no C++ edited. The 2026-11-28 owner decision accepted § Approach > Recommendation (option (a), do nothing); options (b)/(c)/(d) were not started.
+- Re-measured on `origin/develop` @ `061a7d7` with `appcontroller_fan_in_audit.py --list` / `--diff origin/develop`:
+  - Includers tree-wide: **71** (70 `.cpp`, 1 `.h`), unchanged from the plan's branch figure; `origin/develop` itself is now 71 (the plan recorded 73 there, since drifted down by two).
+  - Includers under `Ui/`: **32**, unchanged.
+  - Ratchet vs `origin/develop`: passes, rc 0. Baseline constant `BASELINE_FAN_IN` is still **70**, so the measured count (71) and the constant still differ by one; the audit treats the constant as informational. Moving it (and the agent-layer AGENTS.md row) is the agent layer's call and was not touched.
+  - `AppController.h`: **2,325** lines (plan: 2,181) and **61** `#include` lines (plan: 60), so the header grew since the plan was written. This does not change the recommendation; it is a (c)-style compile-cost datum only.
+  - Ui TUs including an `Interfaces/IApp*` facet: 8, unchanged.
+- Residue sweep (`docs/`, `agent-layer/docs/`, `CONTEXT*.md`, `docs/self-improvement/`, backlog): no citation of this plan's path or slug, and no backlog or self-improvement entry naming this reopen, so nothing to clear. The stale `IAppGrid` / ADR-0020 deviation text in `SmatchetBulkFieldEditPopup.cpp` stays a flagged follow-up.
+- Archived to `docs/plans/deferred/` (rejected decision with a named revisit trigger), not `shipped/`: nothing shipped.
 
 ## Deviations from plan
-*(populated post-ship — what changed, removed, or deferred relative to the original plan, with one-line rationale per item)*
+- None to the recommendation. Only the lifecycle differs from the template's default: status `deferred` and the `deferred/` tier instead of `shipped`, because no work shipped.
+- The "plan stress-test (`grill-with-docs`)" item was not run; the decision is a no-change rejection and the plan stays reference material.
 
 ## Verification (actual)
-*(populated post-ship — what was actually tested + result, passed / failed / not-run)*
+- Figures above: re-measured, passed (ratchet rc 0).
+- Build, Bucket A/E, perf gates: N/A, no code changed.
+- `bash scripts/dev/test-docs.sh`: passed (20/20 steps, incl. markdown-link and plan-ref checks).
 
-## Archive (post-ship — DO IN THIS PR, never a follow-up)
-*The `git mv` is the step that reliably gets dropped (empirically ~62% of post-ship plans drifted stale-in-place). Bind it to the impl-log write: in the SAME PR that populates the three sections above —*
-1. *flip the § Status header to `shipped`,*
-2. *`git mv docs/plans/active/<slug>.md docs/plans/shipped/<slug>.md`,*
-   > **Keep the literal `<slug>` placeholder in this committed step — do NOT
-   > expand it to this plan's real filename.** Writing the actual basename here
-   > manufactures a `docs/plans/shipped/<name>.md` path that points at a file
-   > still living in `active/` (the move hasn't happened yet), which
-   > `test-plan-ref-integrity.sh` reports as a dangling self-reference. The gate
-   > carves out the *placeholder* form on the Archive `git mv` line; the
-   > expanded form defeats that carve-out. Run the literal command with your
-   > slug substituted at the shell — never bake the expansion into the file.
-3. *regen the index: `bash agents/scripts/core/test-plan-index.sh --fix`.*
-
-*No ref-sweep — references use the tier-less form `docs/plans/<slug>.md` (the gates resolve it against any tier; PR #890), so the move can't break them. Write new plan references tier-less.*
-
-*(Delete this `## Archive` block as part of step 2 — once moved to `shipped/`, the file is reference material and the checklist has served its purpose.)*
