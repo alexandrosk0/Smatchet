@@ -251,3 +251,28 @@ TEST_CASE("LocalRefreshGate overlay: ClearSavedRows forgets everything; an unche
     CHECK(rows.empty());
     CHECK(gate.SavedRowCount() == 0);
 }
+
+TEST_CASE("LocalRefreshGate overlay: a re-saved row is the newest record, so the cap evicts an older one first") {
+    LocalRefreshGate gate;
+    const std::uint64_t read = gate.Begin();
+    const std::size_t cap = LocalRefreshGate::kMaxSavedRowOverlay;
+    for (std::size_t i = 0; i < cap; ++i) {
+        gate.RecordSavedRow(gate.Begin(), 1, "K", Row("ID-" + std::to_string(i), "T", "v1"));
+    }
+    gate.RecordSavedRow(gate.Begin(), 1, "K", Row("ID-0", "T", "v2")); // the oldest record, saved again
+    gate.RecordSavedRow(gate.Begin(), 1, "K", Row("EXTRA", "T"));      // over the cap: ID-1 goes, not ID-0
+    std::vector<CachedTicket> rows;
+    gate.OverlayNewerSavedRows(rows, read, 1, "K");
+    REQUIRE(rows.size() == cap);
+    const auto has = [&rows](const std::string& id) {
+        for (const CachedTicket& r : rows) {
+            if (r.id == id) {
+                return r.GetFieldValue("summary");
+            }
+        }
+        return std::string("<absent>");
+    };
+    CHECK(has("ID-0") == "v2");
+    CHECK(has("ID-1") == "<absent>");
+    CHECK(has("EXTRA") == "s");
+}

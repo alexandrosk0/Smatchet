@@ -1101,7 +1101,7 @@ bool FindActiveTicket(AppController& app, const char* issueId, CachedTicket& out
 
 // OfflineFirst/UpdateTicket_ShowsNowAndSavesInOrder: UpdateTicket patches the grid row at once and writes
 // the local cache on a worker (Pillar 2: no SQLite on the UI thread). Two quick updates of one ticket land
-// in call order, and the grid re-read after the last save keeps the latest row.
+// in call order, and the saved row applied to the grid after the last save keeps the latest row.
 static void RegisterOfflineFirstUpdateTicketShowsNowAndSavesInOrder(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "UpdateTicket_ShowsNowAndSavesInOrder");
     t->TestFunc = [](ImGuiTestContext* ctx) {

@@ -50,11 +50,12 @@ class LocalRefreshGate {
     /// record for the same id and namespace replaces the older one. Call under the roster's lock.
     void RecordSavedRow(std::uint64_t ticket, std::uint64_t generation, const std::string& backendKey,
                         const CachedTicket& row) {
-        for (SavedRow& r : savedRows_) {
+        for (std::size_t i = 0; i < savedRows_.size(); ++i) {
+            const SavedRow& r = savedRows_[i];
             if (r.Generation == generation && r.BackendKey == backendKey && r.Row.id == row.id) {
-                r.Ticket = ticket;
-                r.Row = row;
-                return;
+                // Re-saved: it becomes the newest record, so the cap below evicts a truly older one first.
+                savedRows_.erase(savedRows_.begin() + static_cast<std::ptrdiff_t>(i));
+                break;
             }
         }
         if (savedRows_.size() >= kMaxSavedRowOverlay) {

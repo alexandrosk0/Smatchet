@@ -643,6 +643,12 @@ void AppController::ApplySavedRowToPane_(GridLiveContext& ctx, std::uint64_t cap
         if (ctx.backendGeneration_.load() != capturedGeneration) {
             return; // the pane switched tracker or was retired since the save was queued
         }
+        // A tracker swap bumps the generation first and sets the new cache key a moment later, so a save latched in
+        // between holds the new generation with the old site's key: its row must not enter the new roster. (The key
+        // mutex is a leaf lock.)
+        if (ctx.CacheBackendKeyCopy() != capturedKey) {
+            return;
+        }
         // Taken inside the roster lock, after the save committed: a wholesale read that started earlier holds an
         // older copy of this row and is overlaid with it when it lands.
         const std::uint64_t ticketNo = ctx.localRefreshGate_.Begin();
