@@ -147,9 +147,13 @@ bool OfflineSkipHolds(const std::string& key, bool offlineNow) {
     return false;
 }
 
-SmatchetFieldIconDiskCache::FetchFn& IconFetchFnSlot() {
-    static SmatchetFieldIconDiskCache::FetchFn fn = SmatchetFieldIconDiskCache::MakeOfflineGatedFetch(
+// What production uses: the capped GET behind the offline gate. A test that restores the default gets this too.
+SmatchetFieldIconDiskCache::FetchFn GatedProductionFetch() {
+    return SmatchetFieldIconDiskCache::MakeOfflineGatedFetch(
         ProductionFetch(), []() { return TrackerOfflineHint().load(std::memory_order_relaxed); });
+}
+SmatchetFieldIconDiskCache::FetchFn& IconFetchFnSlot() {
+    static SmatchetFieldIconDiskCache::FetchFn fn = GatedProductionFetch();
     return fn;
 }
 SmatchetFieldIconDiskCache::FetchFn CurrentIconFetchFn() {
@@ -650,7 +654,7 @@ void SetPriorityIconDomainForTest(const std::string& domain) {
 
 void SetIconFetchFnForTest(SmatchetFieldIconDiskCache::FetchFn fn) {
     std::lock_guard<std::mutex> lock(IconFetchFnMutex());
-    IconFetchFnSlot() = fn ? std::move(fn) : ProductionFetch();
+    IconFetchFnSlot() = fn ? std::move(fn) : GatedProductionFetch();
 }
 
 std::size_t PurgeDiskCache() {
