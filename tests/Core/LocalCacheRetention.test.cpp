@@ -231,7 +231,11 @@ TEST_SUITE("LocalCacheRetention") {
             SeedNamespace(cache, "Old", 30);
             SeedNamespace(cache, "Keep", 30);
             cache.PurgeCacheNamespace("Old", 7, kNeverStop, kNeverLive);
-            CHECK(LocalCacheManagerTestAccess::QueryInt(cache, "PRAGMA integrity_check") != -1);
+            LocalCacheManagerTestAccess::WithGuard(cache, [&](const LocalCacheManager::ConnGuard& guard) {
+                SQLite::Statement check(LocalCacheManagerTestAccess::Conn(cache, guard), "PRAGMA integrity_check");
+                REQUIRE(check.executeStep());
+                CHECK(check.getColumn(0).getString() == "ok");
+            });
         }
         LocalCacheManager reopened(file.Path());
         CHECK(Count(reopened, "tickets_v2", "Keep") == 30);

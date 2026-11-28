@@ -8,6 +8,7 @@
 #include "../support/OfflineQueueTestEnv.h"
 
 #include "AppController.h"
+#include "Config/CacheBackendKeyPure.h"
 #include "ConfigManager.h"
 #include "GridContextDepsAdapter.h"
 #include "LocalCacheManager.h"
@@ -126,4 +127,40 @@ TEST_CASE("cache retention: a memory-only session cache and a borrowed older fil
     rig.App.TickAllContexts();
     REQUIRE(WaitUntil([&]() { return rig.SweepRecorded(); }));
     CHECK(rig.Tickets("Unused@x") == 0);
+}
+
+TEST_CASE(
+    "cache retention: a key the configuration, a saved pane or a live pane still reaches survives and is re-stamped") {
+    Rig rig;
+    const std::int64_t now = TimeNowPure::NowUnixSeconds();
+    // Reached by the configuration: the active tracker's own key.
+    const std::string configured = smatchet::cache_keys::TrackerCacheBackendKey(ConfigManager::Load());
+    // Reached only by a saved pane (its tracker kind resolves to this site key through the config) ...
+    PersistentPanesFile panes;
+    GridPaneDescriptor pane;
+    pane.Id = "pane-b";
+    pane.BackendKey = "Plane@pane.example/ws"; // a site key is kept as it is
+    panes.Panes.push_back(pane);
+    ConfigManager::SavePanesToDisk(panes);
+    // ... and by a live pane context.
+    rig.Adapter.SetCacheBackendKey("LiveOnly@x");
+    for (const std::string& key : {configured, std::string("Plane@pane.example/ws"), std::string("LiveOnly@x")}) {
+        rig.Cache->SaveTickets(key, {Row("A-1")});
+        rig.Cache->StampCacheNamespacesSeen({key}, rig.Old);
+    }
+    rig.App.MakeCacheRetentionCheckDueForTest();
+    rig.App.TickAllContexts();
+    REQUIRE(WaitUntil([&]() { return rig.SweepRecorded(); }));
+    CHECK(rig.Tickets("Unused@x") == 0); // the unreferenced one still goes
+    for (const std::string& key : {configured, std::string("Plane@pane.example/ws"), std::string("LiveOnly@x")}) {
+        CAPTURE(key);
+        CHECK(rig.Tickets(key) == 1);
+        bool restamped = false;
+        for (const auto& stat : rig.Cache->LoadCacheNamespaceStats()) {
+            if (stat.BackendKey == key) {
+                restamped = stat.Seen && stat.LastSeenAtSec >= now;
+            }
+        }
+        CHECK(restamped);
+    }
 }
