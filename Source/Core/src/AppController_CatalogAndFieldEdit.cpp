@@ -474,6 +474,9 @@ void AppController::RefreshLocalDataCheckedImpl_(GridLiveContext& ctx, const std
     if (cache) {
         // The ticket orders this refresh against the others in flight for the pane (taken before the read starts).
         const std::uint64_t refreshTicket = ctx.localRefreshGate_.Begin();
+        if (localDataRefreshCounterForTest_) {
+            localDataRefreshCounterForTest_->fetch_add(1, std::memory_order_relaxed);
+        }
         // Full-table read stays OUTSIDE activeTicketsMutex_ (SQLite I/O under the tickets
         // mutex would block the UI-thread readers, Pillar 2); the generation re-check below
         // is therefore the authoritative gate, taken immediately before the swap-in.
