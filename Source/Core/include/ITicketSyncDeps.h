@@ -108,6 +108,12 @@ class ITicketSyncDeps {
     /// call site. Defaulted empty so single-context deps implementations (the test fakes) keep
     /// the previous behaviour without a stub.
     virtual std::vector<std::string> TicketIdsRetainedByOtherContexts() const { return {}; }
+    /// False while the owned id sets saved before the last restart have not been restored yet
+    /// (cache-hardening RP-4): until then `TicketIdsRetainedByOtherContexts` is missing the rows a
+    /// pane that has not synced this session still owns, so a full sync defers its stale delete to
+    /// a later full sync instead of deleting them. Any thread. Defaulted true so the test fakes and
+    /// single-context deps keep deleting as before.
+    virtual bool StaleDeleteRetentionReady() const { return true; }
     /// Record the ticket ids THIS pane's own sync just kept, so a sibling's stale-deletion sweep
     /// can subtract them (see `TicketIdsRetainedByOtherContexts` above for why that subtraction
     /// exists). Published once per completed full-sync session on the UI thread. Distinct from the

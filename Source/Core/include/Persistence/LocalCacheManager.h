@@ -5,6 +5,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -78,6 +79,19 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
         /// False for a file that is not ours to repair (an older location's cache opened for one session): a corrupt
         /// file then makes the constructor throw instead of being moved aside and replaced by an empty one.
         bool RebuildCorruptFile = true;
+        /// True for a user-requested repair of a file that still opens (the corruption latch fired): the file and its
+        /// sidecars are moved aside as `<db>.corrupt-<ts>` and a fresh cache replaces them, with the queues salvaged
+        /// from the moved copy exactly as after a corrupt-file rebuild (`RecoveryReport()` says what was carried).
+        bool QuarantineExistingFile = false;
+        /// Out (optional): set to the quarantined main file's path the moment the file was moved aside, before the
+        /// fresh open that can still fail. A caller that then sees the constructor throw knows the queues live only
+        /// in that copy. Must outlive the call.
+        std::string* QuarantinedTo = nullptr;
+        /// The main file of an earlier quarantine to salvage the queues from after a normal open: a repair whose
+        /// fresh open failed is retried this way, so the queues are carried over instead of stranded.
+        std::string SalvageFrom;
+        /// TEST SEAM: the constructor throws right after the file was moved aside (QuarantineExistingFile only).
+        bool FailAfterQuarantineForTest = false;
     };
 
     explicit LocalCacheManager(const std::string& dbPath);
@@ -175,6 +189,10 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
 
     /// What the corrupt-file rebuild of THIS open did (`Rebuilt` is false when the file opened normally).
     const smatchet::persistence::LocalCacheRecoveryReport& RecoveryReport() const noexcept { return recovery_; }
+    /// True once a write transaction on this connection failed with a corruption code (`SQLITE_CORRUPT` /
+    /// `SQLITE_NOTADB`). A latch: it never clears on this object, because the file may be damaged even when the next
+    /// statement works; a repair opens a new manager. Any thread, no SQLite.
+    bool CorruptionSuspected() const noexcept { return corruptionSuspected_.load(std::memory_order_acquire); }
     /// The last rebuild recorded in the file, from this or an earlier launch. False when none was recorded.
     bool ReadLastRecoveryReport(smatchet::persistence::LocalCacheRecoveryReport& out);
 
@@ -283,6 +301,21 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
                       LookupCacheRow& out) override;
     std::vector<LookupCacheRow> LoadLookups(const std::string& backendKey, const std::string& kind) override;
     bool DeleteLookup(const std::string& backendKey, const std::string& kind, const std::string& cacheKey) override;
+    /// One `lookup_cache` row of `kind` read across every backend namespace (LoadLookupsAllBackends).
+    struct BackendLookupRow {
+        std::string BackendKey;
+        std::string CacheKey;
+        std::string PayloadJson;
+        std::int64_t UpdatedAtEpochSec = 0;
+    };
+    /// Concrete only (not on ILookupCache): in ONE transaction, deletes every row of (`kind`, `cacheKey`) in every
+    /// backend namespace and inserts one row per entry of `payloadByBackendKey` (backend key -> payload). An empty map
+    /// just deletes. Worker threads only. False when nothing was committed (logged).
+    bool ReplaceLookupRowsForCacheKey(const std::string& kind, const std::string& cacheKey,
+                                      const std::map<std::string, std::string>& payloadByBackendKey);
+    /// Concrete only: every row of `kind` in every backend namespace, ordered by (backend key, cache key). Worker
+    /// threads only. Throws on a read failure, never a partial list (the ILookupCache::LoadLookups contract).
+    std::vector<BackendLookupRow> LoadLookupsAllBackends(const std::string& kind);
 
     // History of issues that left a view (LocalCacheManager_LeftViewHistory.cpp), worker threads only.
     /// In one transaction: inserts `rows` (setting each row's id), saves the view's listing, and trims the history
@@ -382,7 +415,13 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     /// from InitSchema): release the handle, quarantine the bad file + its WAL sidecars to
     /// `<db>.corrupt-<ts>`, reopen a fresh DB on the same path, and re-init. A throw here is an
     /// unrecoverable environment fault and propagates.
-    void RebuildFreshAfterCorruption(const ConnGuard& guard, const SQLite::Exception& ex);
+    void RebuildFreshAfterCorruption(const ConnGuard& guard, const std::string& reason, const OpenOptions& options);
+    /// Raises the corruption latch for a failed `op` (logged once per object, however many writes then fail).
+    void NoteCorruption_(const char* op, const char* what) noexcept;
+    /// Raises the latch when `ex` carries a corruption code. For a write path that catches its own exceptions (the
+    /// retention vacuum) and so cannot rely on `RunTxn_` to do it.
+    void NoteIfCorruption_(const char* op, const SQLite::Exception& ex) noexcept;
+    std::atomic<bool> corruptionSuspected_{false};
 
     /// Sets CloseSignal() when destroyed. Declared first so it is destroyed last: by then `db_` and every prepared
     /// statement are gone, so the signal means the connection is really closed.

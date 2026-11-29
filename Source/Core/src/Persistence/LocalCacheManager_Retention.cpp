@@ -258,6 +258,10 @@ std::size_t LocalCacheManager::IncrementalVacuumStep(const std::function<bool()>
             }
             freed += static_cast<std::size_t>(before - after);
         }
+    } catch (const SQLite::Exception& ex) {
+        NoteIfCorruption_("IncrementalVacuumStep", ex); // a vacuum that finds damage offers the repair like any write
+        LOG_WARN("LocalCacheManager::IncrementalVacuumStep stopped: %s", ex.what());
+        return freed;
     } catch (const std::exception& ex) {
         LOG_WARN("LocalCacheManager::IncrementalVacuumStep stopped: %s", ex.what());
         return freed;

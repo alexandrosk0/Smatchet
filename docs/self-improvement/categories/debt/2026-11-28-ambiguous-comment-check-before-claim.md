@@ -19,4 +19,4 @@ the order of the offline-first replay for every ambiguous comment, so it needs i
 race over one `FakeSyncCache`, as in the SQ-5 take-over test). Until then the Sync leaf invariant says "never twice" only
 for rows read as `sending`.
 
-Found by the SQ-5 code review (cache-hardening plan, `docs/plans/active/cache-hardening.md`).
+Found by the SQ-5 code review (cache-hardening plan, `docs/plans/cache-hardening.md`).

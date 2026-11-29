@@ -481,6 +481,11 @@ void AppController::RefreshLocalDataCheckedImpl_(GridLiveContext& ctx, const std
         // UI-thread readers, Pillar 2); the generation re-check below is therefore the authoritative gate, taken
         // immediately before the swap-in.
         const std::string cacheKey = ctx.CacheBackendKeyCopy();
+        if (!IsOnUiThread()) {
+            // The blocking gate (RP-4): the owned id sets saved before the restart are in the store before the read
+            // below decides between the pane's own ids and the whole namespace. A worker only: it may read SQLite.
+            EnsurePaneOwnedIdsRestored_();
+        }
         // The namespace is shared by every pane (ADR-0018 decision 4), so a pane reads only the ids its own sync
         // recorded (and `admitId`, the row its caller just saved); only the ABSENCE of a recorded set is a cold
         // start where the whole namespace is the best seed (what the bootstrap refresh relies on). A recorded but

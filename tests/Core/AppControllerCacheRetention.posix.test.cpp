@@ -18,6 +18,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <sqlite3.h>
 #include <memory>
 #include <string>
 #include <thread>
@@ -129,6 +130,17 @@ TEST_CASE("cache retention: a memory-only session cache and a borrowed older fil
     rig.App.TickAllContexts();
     REQUIRE(WaitUntil([&]() { return rig.SweepRecorded(); }));
     CHECK(rig.Tickets("Unused@x") == 0);
+}
+
+TEST_CASE("cache retention: a cache that has reported damage is not swept") {
+    Rig rig;
+    CHECK_THROWS(LocalCacheManagerTestAccess::ThrowFromTxn(*rig.Cache, SQLITE_CORRUPT));
+    REQUIRE(rig.App.GetLocalCacheStatus().RepairSuggested);
+    rig.App.MakeCacheRetentionCheckDueForTest();
+    rig.App.TickAllContexts();
+    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    CHECK_FALSE(rig.SweepRecorded());    // no sweep started, so nothing was recorded
+    CHECK(rig.Tickets("Unused@x") == 2); // and nothing was purged or moved on the damaged file
 }
 
 TEST_CASE(
