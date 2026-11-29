@@ -128,6 +128,15 @@ void AppController::EnsurePaneOwnedIdsRestored_() {
         if (!cache) {
             return; // not open yet: the open's publish launches the restore again
         }
+        // Re-read the state after the cache: FinishStartupCacheOpen_ publishes Cache a few lines before it sets the
+        // status, so a cache seen while the state still reads Opening may be a session-only :memory: one (or the old
+        // cache during a reopen). Settling on it would lift the stale-delete hold without the file's sets; Finish
+        // launches the restore again once the status is set.
+        const std::uint8_t stateAfterLoad = localCacheState_.load(std::memory_order_acquire);
+        if (IsSessionOnly(stateAfterLoad) ||
+            stateAfterLoad == static_cast<std::uint8_t>(smatchet::persistence::LocalCacheState::Opening)) {
+            return;
+        }
         std::vector<LocalCacheManager::BackendLookupRow> rows;
         try {
             rows = cache->LoadLookupsAllBackends(paneowned::kPaneOwnedIdsKind);

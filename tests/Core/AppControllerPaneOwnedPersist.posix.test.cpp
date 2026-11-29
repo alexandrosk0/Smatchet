@@ -749,3 +749,28 @@ TEST_CASE("pane-owned persistence: a change landing between a drain's copy and i
         CHECK(SavedRows(app)[std::string(kJira) + "|pane-1"] == Ids({"A-1", "C-1"}));
     }
 }
+
+TEST_CASE("pane-owned persistence: a cache published while the state still reads Opening does not settle the restore") {
+    // FinishStartupCacheOpen_ publishes Cache a few lines before it sets the status. A worker restoring in that window
+    // must not settle on that cache (it may be the session-only :memory: one); Finish launches the restore again.
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db;
+    SeedSavedSet(db.Path, kJira, "pane-1", {"A-1"});
+    AppController app;
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    smatchet::persistence::LocalCacheStatus status;
+    status.State = smatchet::persistence::LocalCacheState::Opening;
+    app.SetLocalCacheStatusForTest(status);
+
+    app.RestorePaneOwnedIdsForTest();
+    bool present = true;
+    CHECK(Owned(app, kJira, "pane-1", present).empty());
+    CHECK_FALSE(present);
+    CHECK_FALSE(app.PaneOwnedStaleDeleteReadyForTest()); // still held: nothing was restored
+
+    status.State = smatchet::persistence::LocalCacheState::Ready;
+    app.SetLocalCacheStatusForTest(status);
+    app.RestorePaneOwnedIdsForTest();
+    CHECK(Owned(app, kJira, "pane-1", present) == Ids({"A-1"}));
+    CHECK(app.PaneOwnedStaleDeleteReadyForTest());
+}

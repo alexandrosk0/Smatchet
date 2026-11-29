@@ -65,7 +65,8 @@ inline bool DecodePaneOwnedIds(const std::string& payload, std::vector<std::stri
         return false;
     }
     std::string err;
-    // Depth 2 is all the shape needs (object -> array -> strings); every id is at least three bytes of text.
+    // The shape needs depth 2 (object -> array -> strings); the cap of 4 leaves headroom so a slightly deeper payload
+    // is refused by the shape check below rather than by the parser. Every id is at least three bytes of text.
     const nlohmann::json root = json_safe::ParseBounded(payload, err, kMaxPaneOwnedPayloadBytes, /*maxDepth=*/4,
                                                         kMaxPaneOwnedPayloadBytes / 3 + 8);
     if (!err.empty() || !root.is_object() || root.size() != 2) {
