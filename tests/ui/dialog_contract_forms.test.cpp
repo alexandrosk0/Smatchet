@@ -328,7 +328,7 @@ bool DesktopToolbarShown(ImGuiTestContext* ctx) {
 
 bool OpenToolbarEditor(ImGuiTestContext* ctx) {
     g_ui.appUpdateModalOpen = false;
-    // The toolbar's own context menu: the View menu does not stay open across the engine's menu navigation.
+    // The toolbar's own context menu: it stays reachable while the first-launch gate disables the Windows menu.
     ctx->MouseMove("//##SmatchetToolbar");
     ctx->MouseClick(ImGuiMouseButton_Right);
     ctx->ItemClick("//$FOCUSED/Customize Toolbar...");

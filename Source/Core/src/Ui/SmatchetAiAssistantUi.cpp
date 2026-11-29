@@ -91,7 +91,7 @@ bool s_inputCharBufSeeded = false;
 // truncation toast. Single-threaded UI-thread access — no atomic needed.
 std::size_t s_inputTruncatedDroppedBytes = 0;
 
-// Frame on which the user last asked for the panel (shortcut, View menu, side-bar reveal); -1 when
+// Frame on which the user last asked for the panel (shortcut, Windows menu, side-bar reveal); -1 when
 // there is no request. The caret goes into the message box once from it. A panel that is merely
 // restored open at startup never sets it, so it does not take the keyboard from the grid.
 int s_caretRequestFrame = -1;

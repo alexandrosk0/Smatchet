@@ -20,10 +20,10 @@
 //      from inside Draw). This is folded into the menu-bar test — one combined
 //      "main UI smoke" test rather than two redundant boots.
 //   3. SmatchetToolbarUi::RenderEditor (SmatchetToolbarUi.cpp, ~288L) — the
-//      toolbar EDITOR (a BeginPopupModal). Opened via the Windows-menu item
-//      "Customize Toolbar..." which calls toolbar_.OpenEditor() — the exact
-//      production path. Driving the menu item exercises drawMainMenuBar AND
-//      RenderEditor in one flow. The editor renders config-backed widgets only
+//      toolbar EDITOR (a BeginPopupModal). Opened via the toolbar's right-click
+//      "Customize Toolbar..." item, a production path that requests the editor
+//      the same way the Windows-menu item does and stays reachable while the
+//      first-launch gate disables that menu. The editor renders config-backed widgets only
 //      (it lists app.Commands().All(), valid at boot) — ZERO project/ticket
 //      backend, so it is green.
 //   4. SmatchetUI::drawBulkImportWindow (SmatchetBulkTicketsUi.cpp, ~399L) — a
@@ -158,8 +158,8 @@ void RegisterMainMenuBarRenderSmoke(ImGuiTestEngine* engine) {
 // --- Toolbar editor (Customize Toolbar...) -------------------------------
 // SmatchetToolbarUi::RenderEditor (SmatchetToolbarUi.cpp) is a BeginPopupModal
 // that renders only once toolbar_.OpenEditor() has set requestEditorOpen_. The
-// production trigger is the Windows-menu item "Customize Toolbar..." — clicking it
-// exercises drawMainMenuBar AND RenderEditor in one flow. The modal title is
+// test opens it from the toolbar's right-click "Customize Toolbar..." item (the
+// Windows menu carries the same item). The modal title is
 // "Customize Toolbar###SmatchetToolbarEditor" (the "###" stable-ID suffix built by
 // SmatchetLocalization::WindowTitle so the popup ID survives title translation);
 // once live, the editor submits its
