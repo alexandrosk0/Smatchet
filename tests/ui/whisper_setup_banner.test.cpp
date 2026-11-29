@@ -22,6 +22,8 @@
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
+#include <string>
+
 extern UiDrawSession g_ui;
 
 namespace {
@@ -43,6 +45,34 @@ template <typename Pred> bool YieldUntil(ImGuiTestContext* ctx, Pred pred, int m
     return false;
 }
 
+// Everything the tests below change on the shared session, with the persisted setup fields included.
+// "No thanks" persists `WhisperSetupCompleted` and `WhisperSetupChoice`, and the banner's save runs
+// through the debounced profile save, so the original values go back and the profile is saved again:
+// a test run outside an isolated profile must not leave a developer's first-run prompt answered.
+struct SessionSnapshot {
+    bool setupCompleted;
+    bool enabled;
+    bool zenMode;
+    bool showPreferences;
+    bool updateModalOpen;
+    std::string setupChoice;
+};
+
+SessionSnapshot TakeSnapshot() {
+    return SessionSnapshot{g_ui.cfg.WhisperSetupCompleted, g_ui.cfg.WhisperEnabled, g_ui.cfg.ZenMode,
+                           g_ui.showPreferences,           g_ui.appUpdateModalOpen, g_ui.cfg.WhisperSetupChoice};
+}
+
+void RestoreSnapshot(const SessionSnapshot& snap) {
+    g_ui.cfg.WhisperSetupCompleted = snap.setupCompleted;
+    g_ui.cfg.WhisperEnabled = snap.enabled;
+    g_ui.cfg.ZenMode = snap.zenMode;
+    g_ui.cfg.WhisperSetupChoice = snap.setupChoice;
+    g_ui.showPreferences = snap.showPreferences;
+    g_ui.appUpdateModalOpen = snap.updateModalOpen;
+    MarkPrefsDirty(g_ui); // persist the restored values over whatever the banner's save wrote
+}
+
 // A fresh-install config: dictation unanswered, no Zen mode, nothing else open over the banner.
 void ArmUnansweredBanner() {
     g_ui.cfg.WhisperSetupCompleted = false;
@@ -50,13 +80,6 @@ void ArmUnansweredBanner() {
     g_ui.cfg.ZenMode = false;
     g_ui.showPreferences = false;
     g_ui.appUpdateModalOpen = false; // the update modal inhibits clicks on everything under it
-}
-
-// Leave setup answered and Zen off: the same state the other bucket-E tests assume.
-void RestoreAnswered(bool wasEnabled) {
-    g_ui.cfg.WhisperSetupCompleted = true;
-    g_ui.cfg.WhisperEnabled = wasEnabled;
-    g_ui.cfg.ZenMode = false;
 }
 
 void RegisterBannerLifecycle(ImGuiTestEngine* engine) {
@@ -67,14 +90,14 @@ void RegisterBannerLifecycle(ImGuiTestEngine* engine) {
             ctx->LogInfo("SKIP: no booted app / plugin host");
             return;
         }
-        const bool wasEnabled = g_ui.cfg.WhisperEnabled;
+        const SessionSnapshot original = TakeSnapshot();
 
         // Unanswered: the plugin draws the banner.
         ArmUnansweredBanner();
         const bool shown = YieldUntil(ctx, [] { return BannerIsLive(); });
         IM_CHECK_NO_RET(shown);
         if (!shown) { // no Whisper plugin registered in this boot: nothing further to assert
-            RestoreAnswered(wasEnabled);
+            RestoreSnapshot(original);
             return;
         }
 
@@ -95,8 +118,8 @@ void RegisterBannerLifecycle(ImGuiTestEngine* engine) {
         }
         IM_CHECK_NO_RET(!BannerIsLive());
 
-        // IM_CHECK_NO_RET above never returns early, so the state always ends answered.
-        RestoreAnswered(wasEnabled);
+        // IM_CHECK_NO_RET above never returns early, so the original state always comes back.
+        RestoreSnapshot(original);
         ctx->Yield();
     };
 }
@@ -109,12 +132,14 @@ void RegisterBannerHiddenWhenAnswered(ImGuiTestEngine* engine) {
             ctx->LogInfo("SKIP: no booted app / plugin host");
             return;
         }
-        const bool wasEnabled = g_ui.cfg.WhisperEnabled;
-        RestoreAnswered(wasEnabled);
+        const SessionSnapshot original = TakeSnapshot();
+        g_ui.cfg.WhisperSetupCompleted = true;
+        g_ui.cfg.ZenMode = false;
         for (int i = 0; i < 10; ++i) {
             ctx->Yield();
-            IM_CHECK(!BannerIsLive());
+            IM_CHECK_NO_RET(!BannerIsLive());
         }
+        RestoreSnapshot(original);
     };
 }
 
