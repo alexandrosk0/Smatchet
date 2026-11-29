@@ -24,6 +24,7 @@
 #include "ITicketSyncDeps.h"
 #include "TicketSyncService.h"
 #include "Sync/ChangeMonitorRosterProbe.h"
+#include "Sync/MonitorProbeConfigPure.h"
 #include "Sync/WalkOwnedKeysPure.h"
 #include "Sync/DeltaSyncPure.h"
 #include "Sync/RemoteChangeInvalidationPure.h"
@@ -126,6 +127,9 @@ TEST_CASE("TicketSyncService::ApplyIssueFetchPack full-sync deletes stale rows o
 
     CHECK(deps.PendingLuaWindowBumpImpl == true);
     CHECK(deps.DeferredLiveNotifyCalls == 1);
+    // The stale sweep is one batched delete over the id list, and reads no row bodies.
+    CHECK(deps.CacheImpl->DeleteTicketsCallCount() == 1);
+    CHECK(deps.CacheImpl->GetAllTicketsCallCount() == 0);
 }
 
 TEST_CASE("TicketSyncService::FilterStaleIdsRetainedElsewhere drops sibling-pane ids and preserves order") {
@@ -1148,6 +1152,64 @@ TEST_CASE("TicketSyncService purges a cached row the completed descendant walk n
     svc.CancelAndJoinActiveStreamingSync();
 }
 
+// cache-hardening RP-4: until the owned id sets saved before the restart are restored, the retention set misses the
+// rows a pane that has not synced this session still owns, so neither stale-delete path may delete anything yet.
+TEST_CASE("TicketSyncService::ApplyIssueFetchPack defers the stale delete until the saved owned id sets are restored" *
+          doctest::test_suite("[high-risk]")) {
+    FakeTicketSyncDeps deps;
+    deps.CacheImpl->SaveTicket("Jira", MakeTicket("ABC-1"));
+    deps.CacheImpl->SaveTicket("Jira", MakeTicket("OWNED-BY-SLEEPER"));
+    deps.StaleDeleteRetentionReadyImpl = false;
+    TicketSyncService svc(deps);
+
+    TrackerIssueFetchPack pack;
+    pack.Tickets.push_back(MakeTicket("ABC-1", "kept"));
+    pack.FullSyncCompleted = true;
+    svc.ApplyIssueFetchPack(pack);
+
+    CachedTicket got;
+    CHECK(deps.CacheImpl->TryGetTicket("Jira", "OWNED-BY-SLEEPER", got));
+    CHECK(deps.CacheImpl->DeleteTicketsCallCount() == 0);
+
+    // Once the restore has settled, the next full sync deletes what is still stale.
+    deps.StaleDeleteRetentionReadyImpl = true;
+    svc.ApplyIssueFetchPack(pack);
+    CHECK_FALSE(deps.CacheImpl->TryGetTicket("Jira", "OWNED-BY-SLEEPER", got));
+    CHECK(deps.CacheImpl->TryGetTicket("Jira", "ABC-1", got));
+}
+
+TEST_CASE("TicketSyncService streaming full sync defers the stale delete until the saved owned id sets are restored" *
+          doctest::test_suite("[high-risk]")) {
+    FakeTicketSyncDeps deps;
+    deps.CacheImpl->SaveTicket("Jira", MakeChildTicket("STORY-1", "EPIC-1"));
+    deps.StaleDeleteRetentionReadyImpl = false;
+    auto* fake = static_cast<FakeTrackerClient*>(deps.BackendImpl.get());
+    std::vector<CachedTicket> scripted;
+    scripted.push_back(MakeTicket("EPIC-1", "Root epic"));
+    fake->SetFetchIssuesResult(scripted, /*fullSyncCompleted=*/true);
+    fake->SetFetchChildrenOfKeysResult(true, std::vector<CachedTicket>()); // STORY-1 is stale for this query
+
+    TicketSyncService svc(deps);
+    TrackerConfig cfg;
+    cfg.TrackerType = "fake";
+    ViewsStore views;
+    svc.SyncWithBackend(&cfg, &views);
+    REQUIRE(SpinUntil(svc, [&]() { return !svc.IsActive(); }));
+    for (int i = 0; i < 20; ++i) {
+        svc.TickStreamingApply(); // a seeded delete would run on these ticks
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    CachedTicket got;
+    CHECK(deps.CacheImpl->TryGetTicket("Jira", "STORY-1", got));
+    CHECK(deps.CacheImpl->DeleteTicketsCallCount() == 0);
+
+    deps.StaleDeleteRetentionReadyImpl = true;
+    svc.SyncWithBackend(&cfg, &views);
+    REQUIRE(SpinUntil(svc, [&]() { return !svc.IsActive() && !deps.CacheImpl->TryGetTicket("Jira", "STORY-1", got); }));
+
+    svc.CancelAndJoinActiveStreamingSync();
+}
+
 // A children fetch the backend's page cap stopped did not read every child, so the children it did not
 // return are not proven gone: the walk keeps them rather than stale-purging them.
 TEST_CASE("TicketSyncService keeps cached descendants when the children fetch was truncated") {
@@ -1527,6 +1589,71 @@ TEST_CASE("TicketSyncService::SessionEpoch moves once per started streaming sess
     svc.SyncWithBackend(&cfg, &views);
     CHECK(svc.SessionEpoch() == 2);
     REQUIRE(SpinUntil(svc, [&]() { return !svc.IsActive(); }));
+
+    svc.CancelAndJoinActiveStreamingSync();
+}
+
+TEST_CASE("TicketSyncService::LastSessionConfig names the config and views the latest started session ran") {
+    FakeTicketSyncDeps deps;
+    auto* fake = static_cast<FakeTrackerClient*>(deps.BackendImpl.get());
+    fake->SetFetchIssuesResult({MakeTicket("ABC-1")}, /*fullSyncCompleted=*/true);
+
+    TicketSyncService svc(deps);
+    TrackerConfig got;
+    got.JqlQuery = "untouched";
+    std::shared_ptr<const ViewsStore> gotViews;
+    CHECK_FALSE(svc.LastSessionConfig(got, gotViews)); // no session yet: outputs untouched
+    CHECK(got.JqlQuery == "untouched");
+    CHECK(gotViews == nullptr);
+
+    TrackerConfig cfg;
+    cfg.TrackerType = "fake";
+    cfg.JqlQuery = "creator=currentUser()";
+    cfg.GitHubOwner = "owner-a";
+    cfg.GitHubRepo = "repo-x";
+    cfg.SelectedFields = {"summary", "status"};
+    ViewsStore views;
+    ViewDefinition view;
+    view.Id = "view-a";
+    view.Fields = {"summary", "status"};
+    views.Views.push_back(view);
+    views.ActiveViewId = "view-a";
+    svc.SyncWithBackend(&cfg, &views);
+    REQUIRE(SpinUntil(svc, [&]() { return !svc.IsActive(); }));
+    REQUIRE(svc.LastSessionConfig(got, gotViews));
+    CHECK(got.JqlQuery == "creator=currentUser()");
+    CHECK(got.GitHubOwner == "owner-a");
+    CHECK(got.GitHubRepo == "repo-x");
+    CHECK(got.SelectedFields == std::vector<std::string>{"summary", "status"});
+    REQUIRE(gotViews != nullptr);
+    CHECK(gotViews->ActiveViewId == "view-a");
+    REQUIRE(gotViews->Views.size() == 1);
+    CHECK(gotViews->Views[0].Fields == std::vector<std::string>{"summary", "status"});
+
+    // A view opened in the same pane syncs with its own query and views: those are what the pane's rows now answer.
+    // The store handed out earlier is immutable - a probe still holding it reads the session it was issued for.
+    const std::shared_ptr<const ViewsStore> earlierViews = gotViews;
+    cfg.JqlQuery = "textfields ~ \"okr2*\"";
+    view.Id = "view-b";
+    view.Fields = {"summary", "assignee"};
+    views.Views.push_back(view);
+    views.ActiveViewId = "view-b";
+    svc.SyncWithBackend(&cfg, &views);
+    REQUIRE(SpinUntil(svc, [&]() { return !svc.IsActive(); }));
+    REQUIRE(svc.LastSessionConfig(got, gotViews));
+    CHECK(got.JqlQuery == "textfields ~ \"okr2*\"");
+    REQUIRE(gotViews != nullptr);
+    CHECK(gotViews != earlierViews);
+    CHECK(gotViews->ActiveViewId == "view-b");
+    CHECK(earlierViews->ActiveViewId == "view-a");
+    CHECK(earlierViews->Views.size() == 1);
+
+    // An empty query is the backend's default query, still a known one.
+    cfg.JqlQuery.clear();
+    svc.SyncWithBackend(&cfg, &views);
+    REQUIRE(SpinUntil(svc, [&]() { return !svc.IsActive(); }));
+    REQUIRE(svc.LastSessionConfig(got, gotViews));
+    CHECK(got.JqlQuery.empty());
 
     svc.CancelAndJoinActiveStreamingSync();
 }
@@ -2777,6 +2904,138 @@ TEST_CASE("Monitor pane state: an incomplete roster is skipped until the pane re
     CHECK(state.RefusedKeys.empty());
 }
 
+namespace {
+// The focused pane's config: GitHub repo Y, its own query and fields, the monitor settings the user chose.
+TrackerConfig FocusedPaneConfigForProbe() {
+    TrackerConfig cfg;
+    cfg.TrackerType = "GitHub";
+    cfg.GitHubOwner = "owner";
+    cfg.GitHubRepo = "repo-y";
+    cfg.JqlQuery = "is:open label:focused";
+    cfg.SelectedFields = {"summary", "labels"};
+    cfg.TicketChangeMonitorEnabled = true;
+    cfg.TicketChangeMonitorIntervalSec = 45;
+    cfg.DeltaSyncEnabled = false;
+    return cfg;
+}
+
+// An unfocused pane's session config: GitHub repo X, its own query and fields, stale monitor settings.
+TrackerConfig UnfocusedPaneSessionConfigForProbe() {
+    TrackerConfig cfg;
+    cfg.TrackerType = "GitHub";
+    cfg.GitHubOwner = "owner";
+    cfg.GitHubRepo = "repo-x";
+    cfg.JqlQuery = "is:open label:pane-a";
+    cfg.SelectedFields = {"summary", "assignee"};
+    cfg.TicketChangeMonitorEnabled = false;
+    cfg.TicketChangeMonitorIntervalSec = 600;
+    cfg.DeltaSyncEnabled = true;
+    return cfg;
+}
+} // namespace
+
+TEST_CASE("Monitor probe config: an unfocused pane is probed with its own session's repository, query and fields") {
+    using smatchet::sync::ChooseMonitorProbeConfig;
+    const TrackerConfig focused = FocusedPaneConfigForProbe();
+    // GitHub pane A (repo X) is unfocused while pane B (repo Y) has focus: A's probe must run against repo X,
+    // or the membership reconcile reads A's rows as having left the view and drops them.
+    const TrackerConfig probed =
+        ChooseMonitorProbeConfig(focused, /*sessionStarted=*/true, UnfocusedPaneSessionConfigForProbe(), "stale-kick");
+    CHECK(probed.GitHubOwner == "owner");
+    CHECK(probed.GitHubRepo == "repo-x");
+    CHECK(probed.JqlQuery == "is:open label:pane-a"); // the session's query, never the kick stamp's
+    CHECK(probed.SelectedFields == std::vector<std::string>{"summary", "assignee"});
+    // The monitor's own settings stay global.
+    CHECK(probed.TicketChangeMonitorEnabled);
+    CHECK(probed.TicketChangeMonitorIntervalSec == 45);
+    CHECK_FALSE(probed.DeltaSyncEnabled);
+}
+
+TEST_CASE("Monitor probe config: an empty session query is the backend's default query, not unknown") {
+    using smatchet::sync::ChooseMonitorProbeConfig;
+    TrackerConfig session = UnfocusedPaneSessionConfigForProbe();
+    session.JqlQuery.clear();
+    const TrackerConfig probed =
+        ChooseMonitorProbeConfig(FocusedPaneConfigForProbe(), true, session, "creator=currentUser()");
+    CHECK(probed.JqlQuery.empty());
+    CHECK(probed.GitHubRepo == "repo-x");
+}
+
+TEST_CASE("Monitor probe config: before a session the focused config is kept, its query from the kick stamp") {
+    using smatchet::sync::ChooseMonitorProbeConfig;
+    const TrackerConfig focused = FocusedPaneConfigForProbe();
+    // The session config is ignored when no session started (the service hands out an untouched default).
+    TrackerConfig probed =
+        ChooseMonitorProbeConfig(focused, /*sessionStarted=*/false, UnfocusedPaneSessionConfigForProbe(), "kicked");
+    CHECK(probed.JqlQuery == "kicked");
+    CHECK(probed.GitHubRepo == "repo-y");
+    CHECK(probed.SelectedFields == focused.SelectedFields);
+    CHECK(probed.TicketChangeMonitorIntervalSec == 45);
+
+    // Nothing known about the pane: the focused config's query stands.
+    probed = ChooseMonitorProbeConfig(focused, false, TrackerConfig(), "");
+    CHECK(probed.JqlQuery == "is:open label:focused");
+    CHECK(probed.GitHubRepo == "repo-y");
+}
+
+TEST_CASE("Monitor probe config: a token saved after the pane's sync reaches its probes on the same site") {
+    using smatchet::sync::ChooseMonitorProbeConfig;
+    TrackerConfig session;
+    session.TrackerType = "Jira";
+    session.Domain = "acme.atlassian.net";
+    session.Email = "dev@acme.test";
+    session.ApiToken = "revoked-token";
+    session.JqlQuery = "project = A";
+    TrackerConfig global = session;
+    global.ApiToken = "fresh-token"; // the user saved a new token; only the focused pane re-synced
+    global.JqlQuery = "project = B";
+
+    const TrackerConfig probed = ChooseMonitorProbeConfig(global, true, session, "");
+    CHECK(probed.ApiToken == "fresh-token");
+    CHECK(probed.Email == "dev@acme.test");
+    CHECK(probed.JqlQuery == "project = A"); // the pane's own query still wins
+
+    // A Plane pane on the focused workspace takes the fresh key the same way.
+    TrackerConfig planeSession;
+    planeSession.TrackerType = "Plane";
+    planeSession.PlaneUrl = "https://api.plane.so";
+    planeSession.PlaneWorkspaceSlug = "ws";
+    planeSession.PlaneApiKey = "old-key";
+    TrackerConfig planeGlobal = planeSession;
+    planeGlobal.PlaneApiKey = "new-key";
+    CHECK(ChooseMonitorProbeConfig(planeGlobal, true, planeSession, "").PlaneApiKey == "new-key");
+}
+
+TEST_CASE("Monitor probe config: a pane on another site or account keeps its own secrets") {
+    using smatchet::sync::ChooseMonitorProbeConfig;
+    TrackerConfig session;
+    session.TrackerType = "Jira";
+    session.Domain = "acme.atlassian.net";
+    session.Email = "dev@acme.test";
+    session.ApiToken = "acme-token";
+
+    TrackerConfig otherSite = session;
+    otherSite.Domain = "other.atlassian.net";
+    otherSite.ApiToken = "other-token";
+    TrackerConfig probed = ChooseMonitorProbeConfig(otherSite, true, session, "");
+    CHECK(probed.Domain == "acme.atlassian.net");
+    CHECK(probed.ApiToken == "acme-token"); // never the other site's token against this host
+
+    TrackerConfig otherAccount = session;
+    otherAccount.Email = "someone-else@acme.test";
+    otherAccount.ApiToken = "someone-else-token";
+    probed = ChooseMonitorProbeConfig(otherAccount, true, session, "");
+    CHECK(probed.Email == "dev@acme.test");
+    CHECK(probed.ApiToken == "acme-token");
+
+    // The GitHub pane on repo X keeps its PAT while repo Y has focus.
+    TrackerConfig repoX = UnfocusedPaneSessionConfigForProbe();
+    repoX.GitHubPat = "pat-x";
+    TrackerConfig repoY = FocusedPaneConfigForProbe();
+    repoY.GitHubPat = "pat-y";
+    CHECK(ChooseMonitorProbeConfig(repoY, true, repoX, "").GitHubPat == "pat-x");
+}
+
 TEST_CASE("Monitor pane state: the remembered refusals are bounded") {
     smatchet::sync::ChangeMonitorPaneState state;
     smatchet::sync::ChangeProbeCycleNotes notes;
@@ -2988,6 +3247,45 @@ TEST_CASE("A completed delta reload publishes the view's own ids, not the hierar
 
     CHECK(rig.deps.ViewListedPublishes == 1);
     CHECK(rig.deps.ViewListed == std::vector<std::string>{"ABC-1"});
+}
+
+TEST_CASE("A complete reload reports its own query, view, listing and the rows it dropped") {
+    DeltaRig rig;
+    rig.cfg.JqlQuery = "status != Done";
+    ViewDefinition view;
+    view.Id = "view-1";
+    view.Name = "Open work";
+    rig.views.ActiveViewId = "view-1";
+    rig.views.Views.push_back(view);
+    rig.deps.ActiveTickets().push_back(MakeTicket("ABC-9", "gone"));
+    rig.fake->SetFetchIssuesResult({Stamped("ABC-1", "T1")}, true);
+
+    rig.Sync(smatchet::sync::SyncMode::Full);
+    REQUIRE(rig.Settle());
+
+    REQUIRE(rig.deps.ViewListingCompletions.size() == 1);
+    const ViewListingCompletion& completion = rig.deps.ViewListingCompletions[0];
+    CHECK(completion.query == "status != Done");
+    CHECK(completion.viewId == "view-1");
+    CHECK(completion.viewName == "Open work");
+    CHECK(completion.listed == std::vector<std::string>{"ABC-1"});
+    CHECK(completion.stillHeld.count("ABC-1") == 1);
+    REQUIRE(completion.droppedRows.size() == 1);
+    CHECK(completion.droppedRows[0].id == "ABC-9");
+    CHECK(completion.droppedRows[0].GetFieldValue("summary") == "gone");
+}
+
+TEST_CASE("An empty or partial reload reports no listing") {
+    DeltaRig rig;
+    rig.fake->SetFetchIssuesResult({}, true);
+    rig.Sync(smatchet::sync::SyncMode::Full);
+    REQUIRE(rig.Settle());
+    CHECK(rig.deps.ViewListingCompletions.empty());
+
+    rig.fake->SetFetchIssuesResult({Stamped("ABC-1", "T1")}, false);
+    rig.Sync(smatchet::sync::SyncMode::Full);
+    REQUIRE(rig.Settle());
+    CHECK(rig.deps.ViewListingCompletions.empty());
 }
 
 TEST_CASE("A full reload publishes the ids its query streamed") {

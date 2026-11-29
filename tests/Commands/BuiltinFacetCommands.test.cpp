@@ -297,8 +297,16 @@ struct FakeMutations : IAppTicketMutations {
         StatusField.Id = "status";
         StatusField.Name = "Status";
     }
-    const TrackerField* FindFieldById(const std::string& fieldId) const override {
-        return fieldId == "status" ? &StatusField : nullptr;
+    TrackerConnectivityState GetLastTrackerConnectivityState() const override {
+        return TrackerConnectivityState::AuthenticatedReachable;
+    }
+    bool IsShuttingDown() const override { return false; }
+    // A copy the caller owns: a handler that let the handle go before reading the field reads freed memory.
+    std::shared_ptr<const TrackerField> FindFieldSnapshotById(const std::string& fieldId) const override {
+        if (fieldId == "status") {
+            return std::make_shared<const TrackerField>(StatusField);
+        }
+        return nullptr;
     }
     static PendingActionSubmitResult Outcome(PendingActionSubmitResult::Kind kind, const char* rejection) {
         PendingActionSubmitResult r;
@@ -308,6 +316,11 @@ struct FakeMutations : IAppTicketMutations {
         return r;
     }
     PendingActionTarget LatchPendingActionTarget() const override { return PendingActionTarget(); }
+    PendingActionTarget LatchPendingActionTargetForPane(const std::string& paneId) const override {
+        PendingActionTarget target;
+        target.PaneId = paneId;
+        return target;
+    }
     PendingActionSubmitResult SubmitFieldEditOrQueue(const PendingActionTarget&, const std::string& issueId,
                                                      const TrackerField&,
                                                      const std::vector<std::string>& values) override {
@@ -396,10 +409,10 @@ struct FakeFields : IAppFields {
     std::shared_ptr<const std::vector<TrackerField>> GetAvailableFields() const override {
         return std::make_shared<std::vector<TrackerField>>(Fields);
     }
-    const TrackerField* FindFieldById(const std::string& fieldId) const override {
+    std::shared_ptr<const TrackerField> FindFieldSnapshotById(const std::string& fieldId) const override {
         for (const TrackerField& f : Fields) {
             if (f.Id == fieldId) {
-                return &f;
+                return std::make_shared<const TrackerField>(f);
             }
         }
         return nullptr;

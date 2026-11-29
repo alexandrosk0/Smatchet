@@ -1,16 +1,17 @@
 #include "TicketSyncService.h"
 
-#include "AppController.h"
 #include "CacheBackendKeyPure.h"
 #include "ConfigManager.h"
 #include "ITicketSyncDeps.h"
+#include "ITrackerBackend.h" // complete type: the factory returns unique_ptr<ITrackerBackend>
 #include "ITrackerBackendFactory.h"
+#include "ITrackerConnectivity.h" // GetTrackerType (the backend-swap check)
 #include "ISyncCache.h"
 #include "ITrackerIssueReader.h" // FetchIssuesForKeys + TrackerIssueFetchSummary (parent top-up)
 #include "Logger.h"
 #include "StringUtil.h"
 #include "TimeNowPure.h"
-#include "Tracker/TrackerError.h"                // TrackerError is only forward-declared by TicketSyncService.h
+#include "TrackerError.h"                        // TrackerError is only forward-declared by TicketSyncService.h
 #include "Sync/RemoteVersionPure.h"              // never persist a row older than the cached version
 #include "TicketSyncMeta.h"                      // BuildSyncMeta: the tracker version stored beside each saved row
 #include "Sync/RefusalIsolatingFetchPure.h"      // refusal-isolating key-batch download (shared with the monitor)
@@ -18,7 +19,6 @@
 #include "Sync/LazyEnrichmentCarryForwardPure.h" // keeps a lazily fetched comment thread across syncs
 #include "Sync/TicketRosterFilterPure.h"         // shared keep-set roster filter (also used by the local-data refresh)
 #include "Tracker/ParentHierarchyPure.h"         // ParentKeyOf — the one parent-field contract
-#include "Views.h"
 
 #include <algorithm>
 #include <chrono>
@@ -366,7 +366,14 @@ void TicketSyncService::ApplyIssueFetchPack(TrackerIssueFetchPack pack) {
     // times AND persisted EmptyFullSyncMinStreakElapsed() we trust it, so genuinely-empty projects
     // converge eventually without a burst of back-to-back empties qualifying (#2143).
     NoteFullSyncEmptiness(fullSyncCompleted, freshTickets.empty());
-    if (fullSyncCompleted) {
+    // The owned id sets saved before the restart are not restored yet (RP-4): the retention set below would miss the
+    // rows a pane that has not synced this session still owns. Defer the delete to a later full sync.
+    const bool retentionReady = deps_.StaleDeleteRetentionReady();
+    if (fullSyncCompleted && !retentionReady) {
+        LOG_INFO("TicketSyncService::ApplyIssueFetchPack deferred the stale delete: the saved pane-owned id sets are "
+                 "not restored yet.");
+    }
+    if (fullSyncCompleted && retentionReady) {
         std::unordered_set<std::string> keepIds;
         keepIds.reserve(freshTickets.size());
         for (const auto& t : freshTickets) {
@@ -374,10 +381,12 @@ void TicketSyncService::ApplyIssueFetchPack(TrackerIssueFetchPack pack) {
                 keepIds.insert(t.id);
             }
         }
-        std::vector<CachedTicket> existing = deps_.Cache()->GetAllTickets(backendKey);
+        // Ids only: the sweep needs no row bodies, and one DeleteTickets call removes the stale set in bounded
+        // transactions.
+        const std::vector<std::string> existingIds = deps_.Cache()->GetAllTicketIds(backendKey);
         // Single source of truth for the wipe decision — the same helper the streaming path uses,
         // so the empty-full-sync data-loss guard can never drift between the two apply paths.
-        if (!ShouldSkipMassDeletionOnEmptyFullSync(keepIds.size(), existing.size(), consecutiveEmptyFullSyncs_,
+        if (!ShouldSkipMassDeletionOnEmptyFullSync(keepIds.size(), existingIds.size(), consecutiveEmptyFullSyncs_,
                                                    kEmptyFullSyncWipeThreshold, EmptyStreakElapsed(),
                                                    EmptyFullSyncMinStreakElapsed())) {
             // Rows a sibling pane is displaying are not stale — this session's query simply does
@@ -387,16 +396,20 @@ void TicketSyncService::ApplyIssueFetchPack(TrackerIssueFetchPack pack) {
             const std::unordered_set<std::string> retainedElsewhere(retainedElsewhereVec.begin(),
                                                                     retainedElsewhereVec.end());
             std::size_t retainedSkipped = 0;
-            for (const auto& row : existing) {
-                if (keepIds.find(row.id) != keepIds.end()) {
+            std::vector<std::string> staleIds;
+            for (const std::string& id : existingIds) {
+                if (keepIds.find(id) != keepIds.end()) {
                     continue;
                 }
-                if (retainedElsewhere.find(row.id) != retainedElsewhere.end()) {
+                if (retainedElsewhere.find(id) != retainedElsewhere.end()) {
                     ++retainedSkipped;
                     continue;
                 }
-                deps_.Cache()->DeleteTicket(backendKey, row.id);
-                ++deleted;
+                staleIds.push_back(id);
+            }
+            if (!staleIds.empty()) {
+                deps_.Cache()->DeleteTickets(backendKey, staleIds);
+                deleted = staleIds.size();
             }
             if (retainedSkipped > 0) {
                 LOG_INFO("TicketSyncService::ApplyIssueFetchPack kept %zu stale-marked row(s) retained by other live "
@@ -751,6 +764,17 @@ void TicketSyncService::FinalizeStreamingSessionIfDone() {
     }
 }
 
+bool TicketSyncService::LastSessionConfig(TrackerConfig& outCfg, std::shared_ptr<const ViewsStore>& outViews) const {
+    // sessionEpoch_ moves in StartStreamingSync, on the UI thread, right before sessionCfg_ and sessionViews_ are
+    // latched there; this reader is on the UI thread too, so a non-zero epoch always comes with the session's state.
+    if (sessionEpoch_.load() == 0) {
+        return false;
+    }
+    outCfg = sessionCfg_;
+    outViews = sessionViews_;
+    return true;
+}
+
 smatchet::sync::SyncSessionStats TicketSyncService::LastSessionStats() const {
     std::lock_guard<std::mutex> lock(statsMutex_);
     return lastStats_;
@@ -796,6 +820,17 @@ void TicketSyncService::RecordSessionStats(const std::string& fetchError, bool f
 
 void TicketSyncService::SeedStaleDeletionForSession(bool fullSyncCompleted, std::size_t keptThisSession) {
     if (!fullSyncCompleted) {
+        return;
+    }
+    if (!deps_.StaleDeleteRetentionReady()) {
+        // The owned id sets saved before the restart are not restored yet (RP-4), so the retention set would miss
+        // rows a pane that has not synced this session still owns. Nothing is seeded: a later full sync marks them
+        // again once the restore has settled.
+        std::lock_guard<std::mutex> qLock(activeStreamingSync_.QueueMutex);
+        LOG_INFO("TicketSyncService::TickStreamingApply deferred the stale delete of %zu row(s): the saved "
+                 "pane-owned id sets are not restored yet.",
+                 activeStreamingSync_.BackgroundStaleIds.size());
+        activeStreamingSync_.BackgroundStaleIds.clear();
         return;
     }
 
@@ -864,6 +899,13 @@ void TicketSyncService::ConvergeActiveTicketsToSessionKeepSet(bool fullSyncCompl
     {
         std::lock_guard<std::mutex> lock(deps_.ActiveTicketsMutex());
         std::vector<CachedTicket>& rows = deps_.ActiveTickets();
+        for (CachedTicket& row : rows) {
+            if (keep.find(row.id) == keep.end()) {
+                // Moved, not copied (the lock is held, and a mass drop can be many rows): the last-known values an
+                // explanation compares against. The moved-from row has an empty id, which the keep set never names.
+                convergedOutRows_.push_back(std::move(row));
+            }
+        }
         const std::size_t dropped = smatchet::RetainTicketsInKeepSet(rows, keep);
         ownedIds.reserve(rows.size());
         for (std::size_t i = 0; i < rows.size(); ++i) {
@@ -891,6 +933,18 @@ void TicketSyncService::PublishViewListing(bool fullSyncCompleted) {
     if (fullSyncCompleted) {
         deps_.PublishViewListedIds(listed);
     }
+    if (fullSyncCompleted && !listed.empty()) {
+        ViewListingCompletion completion;
+        completion.cfg = &sessionCfg_;
+        completion.query = sessionCfg_.JqlQuery;
+        completion.viewId = sessionViewId_;
+        completion.viewName = sessionViewName_;
+        completion.stillHeld = activeStreamingSync_.KeepIds; // the worker has exited: same lock-free read as above
+        completion.droppedRows = std::move(convergedOutRows_);
+        completion.listed = std::move(listed);
+        deps_.OnViewListingCompleted(std::move(completion));
+    }
+    convergedOutRows_.clear();
 }
 
 bool TicketSyncService::IsActive() const {
@@ -1167,6 +1221,12 @@ void TicketSyncService::StartStreamingSync(const TrackerConfig& cfgCopy, const V
     const std::uint64_t reqId = ++currentFetchRequestId_;
     ++sessionEpoch_;
     activeMode_ = mode;
+    sessionCfg_ = cfgCopy;
+    sessionViews_ = std::make_shared<const ViewsStore>(viewsCopy);
+    const ViewDefinition* sessionView = ConfigManager::FindActiveViewOrFirst(viewsCopy.Views, viewsCopy.ActiveViewId);
+    sessionViewId_ = sessionView != nullptr ? sessionView->Id : std::string();
+    sessionViewName_ = sessionView != nullptr ? sessionView->Name : std::string();
+    convergedOutRows_.clear();
     mergeIndex_.Release(); // a new session builds its map once, from the roster as it is then
     if (mode == smatchet::sync::SyncMode::Full) {
         refusedKeys_.Clear(); // an explicit full sync asks again about every key (the worker is joined above)
@@ -1197,8 +1257,10 @@ void TicketSyncService::StartStreamingSync(const TrackerConfig& cfgCopy, const V
     LOG_INFO("TicketSyncService: Spawning background worker for async streaming fetch request ID=%llu",
              static_cast<unsigned long long>(reqId));
 
-    activeStreamingSync_.WorkerThread = std::thread(
-        [this, reqId, cfgCopy, viewsCopy, mode]() { RunStreamingWorkerBody(reqId, cfgCopy, viewsCopy, mode); });
+    // The worker reads the same immutable store the session latched (sessionViews_), not a second copy.
+    activeStreamingSync_.WorkerThread = std::thread([this, reqId, cfgCopy, views = sessionViews_, mode]() {
+        RunStreamingWorkerBody(reqId, cfgCopy, *views, mode);
+    });
 }
 
 std::string TicketSyncService::LoadSessionMeta() {

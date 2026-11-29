@@ -34,6 +34,852 @@
 
 <!-- Latest first. Append new entries at the top. -->
 
+## 2026-11-28 · PR #2547, #2552, #2555, #2556, #2557, #2559, #2562, #2565 · override: `cr-out-of-band` on all eight (with `cr-disposition:cr-auto-review-disabled`), plus `bugbot-out-of-band` on #2559 and #2562
+
+### What escaped
+Eight PRs merged to `develop` with the CodeRabbit gate waived and had no postmortem entry. The `CodeRabbit` check is `skipped` on each merged head, and no review, inline comment or `@coderabbitai review` comment is recorded on any of them.
+
+| PR | merged (UTC) | head | files / C++, lines | `cr-out-of-band` added | CodeRabbit's first comment | `adversarial-code-review:` line, pinned to that head |
+|---|---|---|---|---|---|---|
+| #2547 | 21:35:51 | `df3c2579e` | 68 / 61, +6290/-1230 | 13:23:31 | 13:23:34 | 0 findings |
+| #2552 | 20:44:06 | `b727f47b1` | 22 / 18, +812/-112 | 17:28:58 | 17:28:43 | 1 Low, refuted and listed under known limits |
+| #2555 | 19:59:44 | `1371e9e4e` | 8 / 7, +170/-7 | 17:40:30 | 17:40:33 | 0 findings |
+| #2556 | 20:33:59 | `ae6d15df9` | 7 / 5, +118/-19 | 17:47:00 | 17:47:03 | 0 findings; 3 found in staged passes and fixed |
+| #2557 | 22:43:25 | `91971584e` | 13 / 8, +539/-33 | 17:54:31 | 17:54:33 | 3 Low |
+| #2559 | 20:59:08 | `9746af75e` | 4 / 4, +99/-8 | 18:14:55 | 18:15:01 | 0 findings; 1 Medium fixed in-branch |
+| #2562 | 22:29:25 | `cf5b47c66` | 4 / 4, +246/-54 | 19:07:02 | 19:07:03 | 0 findings; 3 earlier ones fixed |
+| #2565 | 23:38:49 | `60041a302` | 34 / 31, +2158/-117 | 22:00:43 | 22:00:46 | 3 Low, none open |
+
+All times are 2026-11-28. #2547 and #2565 also carry an `independent-review:` line. `Plan-lock gate` is `success` on all eight.
+
+Cursor posted `Bugbot couldn't run - usage limit reached` on all eight. `bugbot-out-of-band` went on #2559 at 18:16:41 and on #2562 at 19:27:41, after that notice. `Cursor Bugbot` ended `neutral` on both merged heads, and no Bugbot inline comment is recorded on either.
+
+#2559 and #2562 change which URLs the priority-icon fetch may reach. Neither body carries a security-review verdict line, and whether one ran was not established. #2562 closes #2560, whose gaps the issue says a code review found during the #2559 work. The origin check it tightens is older than both (`5276f7954`, 2026-07-02).
+
+This change also adds merge-snapshot rows for these eight and for #2554 and #2564, which took no override label. `develop` lacked all ten. The #2564 row is `GATES_PASSED` / `orchestrator`, the verdict its poller acted on; the other nine are `BACKFILLED` / `git-janitor`.
+
+### Root cause
+The repository has fewer than 10 stars, so CodeRabbit reviews only on a manual trigger. On seven of the eight the waiver label went on seconds before CodeRabbit's first comment, and no trigger was posted afterwards. How the labels were approved was not read. Why `bugbot-out-of-band` was needed when the gate already passes a usage-capped Bugbot was not established.
+
+The row writer dropped `bugbot-out-of-band` from the rows for #2559 and #2562: the label list it resolved does not name it. Both rows were corrected to match GitHub.
+
+Provenance: merge metadata, labels, comments, reviews, check results, PR bodies and #2560 were read from the GitHub API on 2026-11-28; the scripts were read and run at `agent-layer` `4b71217`.
+
+### Preventing gate
+None new for the waivers: they are the known no-automatic-review shape, which the existing P1 entry covers. For the dropped label, the projection keeps every label the gate honours, filed below.
+
+### Eval case
+None. Review availability and ledger bookkeeping are not something a code reviewer scores, and no defect is known to have shipped under these labels.
+
+### Filed as
+- [`categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md`](categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md) (existing, P1; **Observed on** updated)
+- [`categories/tooling/2026-11-26-merge-snapshot-rows-stay-uncommitted-in-the-merging-worktree.md`](categories/tooling/2026-11-26-merge-snapshot-rows-stay-uncommitted-in-the-merging-worktree.md) (existing, P2; **Observed on** updated)
+- [`categories/tooling/2026-11-28-ledger-label-projection-drops-bugbot-override.md`](categories/tooling/2026-11-28-ledger-label-projection-drops-bugbot-override.md) (new, P2)
+
+## 2026-11-28 · PR #2538 · override: `cr-out-of-band` on an `agent-layer` pointer bump, where no override label is sanctioned
+
+### What escaped
+#2538 (`chore(agent-layer): bump to 4b71217`, the gitlink only) merged at 2026-11-28T15:58:34Z with `cr-out-of-band` and `cr-disposition:cr-auto-review-disabled`. [`merge-gates.md`](../../agent-layer/docs/agent-rules/merge-gates.md) § Bump-PR gate profile says no `*-out-of-band` label is sanctioned on a bump PR. The `CR findings (0 actionable)` status on the head ended `success`.
+
+| UTC, 2026-11-28 | event |
+|---|---|
+| 04:48:17 | a comment on the PR says the label waiver is not available on a bump, and that the way through is a human-authored `@coderabbitai review` comment |
+| 14:08:19 | both labels added |
+| 14:31:22 | auto-merge (squash) enabled |
+| 15:58:34 | merged |
+
+No CodeRabbit review and no inline comment by it is recorded. The body carries `adversarial-code-review: n/a` and an `independent-review:` line (a separate review agent on the pinned layer diff, 0 findings), both pinned to the merged head. #2378 and #2495 are earlier merges of a gitlink-only change under `cr-out-of-band`.
+
+### Root cause
+The rule exists as prose. `merge-gates.sh` and `merge-gates.d/` mention the gitlink only around the pure-docs allow-list, and nothing found in them refuses an override label on a gitlink-only diff. All actors share one login, so who added the labels, and whether the rule was weighed then, was not established.
+
+Provenance: the labels, comments, body, auto-merge request and check results were read from the GitHub API on 2026-11-28; the scripts were read at `agent-layer` `4b71217`. The earlier gitlink-only merges were found by `git diff-tree` over the merge commits of the ledger rows that carry an override label.
+
+### Preventing gate
+On a diff that is only the `agent-layer` gitlink, the merge gates ignore every `*-out-of-band` label and print why, filed below.
+
+### Eval case
+None. A label rule on a one-line gitlink diff is not something a code reviewer scores, and no defect is known to have shipped.
+
+### Filed as
+[`categories/tooling/2026-11-28-merge-gates-honour-override-labels-on-a-pointer-bump.md`](categories/tooling/2026-11-28-merge-gates-honour-override-labels-on-a-pointer-bump.md) (new, P2).
+
+## 2026-11-28 · PR #2481, #2528, #2537 · red check: `Plan-lock gate`; override: `plan-lock-out-of-band` on all three, `tests-out-of-band` on #2537
+
+### What escaped
+All three merged with `Plan-lock gate` red on the merged head.
+
+| PR | merged (UTC) | locks crossed, per the body's `plan-lock-disposition:` lines | `plan-lock-out-of-band` added (UTC) |
+|---|---|---|---|
+| #2481 | 2026-11-27 04:28:09 | `input-ux-w3-grid-s2`, `input-ux-w3-grid-s4` | 2026-11-23 20:07:19 |
+| #2528 | 2026-11-28 15:49:52 | `input-ux-w3-grid-s4`, `catalog-field-handle-2501`, `dispatcher-drain-flake`, `batch28-grid-drafts` | 2026-11-27 14:39:20 |
+| #2537 | 2026-11-28 06:03:20 | `batch28-grid-drafts` | 2026-11-28 04:48:40 |
+
+Each body records the user's approval for crossing its locks.
+
+#2537 also merged under `tests-out-of-band` (added 2026-11-28T04:56:05Z). It adds a call to `PruneLiveToActiveTickets` inside `AppController::PruneEditMetaCacheToActiveTickets`. Its body says no test reaches the call site, because that needs an `AppController` posix test that could not be built on the authoring host. The callee has its own tests; at `a7c39640f` no file under `tests/` calls the `AppController` method.
+
+### Root cause
+Locks claim whole files, and the overlaps include widely shared ones (`AppController.h`, `tests/CMakeLists.txt`, `SmatchetLocalization.cpp`). Each lock the bodies name was waived by slug. Whether `git merge-tree` of each head against each holder's branch was clean was not replayed. #2537's body says the holder's branch was not on origin then.
+
+#2528 opened on 2026-11-27. Its body dates the `dispatcher-drain-flake` claim to 2026-11-28T14:10Z and a `batch28-grid-drafts` claim to 14:21Z (#2537 had crossed a claim of that slug earlier the same day). `lock-claim.sh` makes no `gh` call, so a claim does not name open PRs that already edit the claimed files.
+
+Provenance: merge metadata, labels and PR bodies were read from the GitHub API on 2026-11-28; `lock-claim.sh` at `agent-layer` `4b71217`. The `Plan-lock gate` job logs were not read.
+
+### Preventing gate
+- Path-only overlaps: the existing merge-tree proposal (P2) covers them. It would keep a lock red while its holder's branch is not on origin.
+- A claim over an open PR: the claim step names the open PRs that edit its files, filed below.
+- `tests-out-of-band` on #2537: none — override legitimate (the reason is recorded on the PR and the callee is tested). The owed call-site test is filed below.
+
+### Eval case
+None. Lock ownership and a recorded test-delta waiver are not something a code reviewer scores, and no defect is known to have shipped.
+
+### Filed as
+- [`categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md`](categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md) (existing, P2; **Observed on** updated)
+- [`categories/tooling/2026-11-28-lock-claim-does-not-name-open-prs-editing-the-claimed-files.md`](categories/tooling/2026-11-28-lock-claim-does-not-name-open-prs-editing-the-claimed-files.md) (new, P3)
+- [`categories/test/2026-11-28-transitions-prune-hook-has-no-call-site-test.md`](categories/test/2026-11-28-transitions-prune-hook-has-no-call-site-test.md) (new, P3)
+
+## 2026-11-28 · PR #2516, #2517, #2520, #2523, #2525, #2526, #2527, #2530, #2531, #2532, #2534, #2536, #2537, #2539, #2540, #2541, #2542, #2543, #2544, #2545, #2546, #2548, #2550, #2551 · override: `cr-out-of-band` on all 24 (with `cr-disposition:cr-auto-review-disabled`)
+
+### What escaped
+24 PRs merged to `develop` with the CodeRabbit gate waived and had no entry for that waiver. No review and no inline comment by CodeRabbit is recorded on 23 of them. #2541 differs: CodeRabbit posted a walkthrough with no actionable comments up to its head `a0fc1`, last updated 2026-11-28T14:03:14Z, 27 minutes before the merge. The label had been added at 05:29:20Z, before that.
+
+| PR | merged (UTC) | head | files / C++, lines | `CodeRabbit` check | `adversarial-code-review:` line, pinned to that head |
+|---|---|---|---|---|---|
+| #2516 | 2026-11-27 14:12:12 | `752553c2d` | 1 / 0, +33/-27 | `skipped` | `n/a`: generated plan-lock mirror |
+| #2517 | 2026-11-28 05:41:49 | `c40d67a74` | 6 / 0, +89/-44 | `skipped` | 4 findings, all fixed |
+| #2520 | 2026-11-27 13:42:02 | `acd15e697` | 4 / 3, +163/-160 | `skipped` | 4 Low; 2 fixed, the rest deferred |
+| #2523 | 2026-11-27 14:53:13 | `03fee5710` | 22 / 20, +318/-38 | `skipped` | 1 Low, deferred |
+| #2525 | 2026-11-27 18:46:44 | `7f44c9ce5` | 31 / 22, +1991/-115 | `skipped` | 12 findings; High and 2 Medium fixed, the rest done or recorded as debt |
+| #2526 | 2026-11-27 19:24:03 | `b78aab790` | 1 / 0, +3/-2 | `skipped` | `n/a`: docs only |
+| #2527 | 2026-11-27 19:24:06 | `ebef4aaa7` | 13 / 10, +317/-81 | `skipped` | 2 Low, fixed |
+| #2530 | 2026-11-28 15:13:29 | `677c3df41` | 1 / 0, +16/-69 | `skipped` | `n/a`: generated plan-lock mirror |
+| #2531 | 2026-11-28 01:26:57 | `d7eaeeaf4` | 18 / 6, +481/-111 | `skipped` | 4 findings, all fixed |
+| #2532 | 2026-11-27 22:46:14 | `486e14b39` | 1 / 0, +7/-1 | `skipped` | `n/a`: docs only |
+| #2534 | 2026-11-28 02:43:47 | `c7d11b2e4` | 1 / 0, +585/-0 | `skipped` | `n/a`: docs-only plan |
+| #2536 | 2026-11-28 02:44:30 | `3d263f85c` | 17 / 17, +1322/-78 | `skipped` | 0 findings in the branch review; per-slice reviews 0 Critical/High |
+| #2537 | 2026-11-28 06:03:20 | `08f69084e` | 1 / 1, +7/-1 | `skipped` | `n/a` on a C++ change: the callee's review is cited |
+| #2539 | 2026-11-28 07:08:00 | `4c3206345` | 24 / 22, +1946/-208 | `skipped` | 1 Low, deferred |
+| #2540 | 2026-11-28 07:08:32 | `09b7459c2` | 9 / 7, +70/-108 | `skipped` | 0 findings |
+| #2541 | 2026-11-28 14:30:15 | `a0fc1ef5d` | 5 / 3, +78/-14 | `success` | 1 Low, follow-up |
+| #2542 | 2026-11-28 13:14:38 | `5df948398` | 1 / 0, +6/-6 | `skipped` | `n/a`: docs only |
+| #2543 | 2026-11-28 07:58:22 | `ffbde4858` | 10 / 7, +1304/-7 | `skipped` | 9 findings; High and 3 Medium fixed, 5 Low open |
+| #2544 | 2026-11-28 17:05:52 | `74a7067ba` | 9 / 6, +353/-34 | `skipped` | 3 Low, open |
+| #2545 | 2026-11-28 14:59:57 | `5d4bef45b` | 11 / 11, +291/-87 | `skipped` | 8 findings; 4 Medium fixed, 3 Low open |
+| #2546 | 2026-11-28 16:08:38 | `48077b88b` | 71 / 64, +4196/-703 | `skipped` | 4 findings; 1 Medium and 2 Low backlogged, 1 Low fixed |
+| #2548 | 2026-11-28 15:28:59 | `747975382` | 15 / 13, +582/-185 | `skipped` | 1 Medium deferred, 3 Low fixed |
+| #2550 | 2026-11-28 17:24:41 | `af0e9e7ea` | 1 / 0, +5/-5 | `skipped` | `n/a`: docs only |
+| #2551 | 2026-11-28 18:03:01 | `add7674f5` | 6 / 5, +69/-21 | `skipped` | 6 findings; 5 fixed, 1 deferred |
+
+#2517, #2525 and #2531 also carry an `independent-review:` line.
+
+This change also adds the merge-snapshot rows that `develop` lacked for 32 merges:
+- Four are copied as written from other worktrees' working copies: #2480, #2516, #2528 and #2530.
+- Seven are `GATES_PASSED` / `orchestrator`: #2525, #2526, #2527, #2543, #2544, #2545 and #2551, merged by one session's poller, which writes no row. The verdict is the one the poller acted on. Their `redChecks` and `overrideLabels` were read from the live rollup and labels after the merge, not at the decision instant.
+- The other 21 are `BACKFILLED` / `git-janitor`.
+
+### Root cause
+The repository has fewer than 10 stars, so CodeRabbit reviews only on a manual trigger. #2525 was triggered at 2026-11-27T13:36:37Z and answered `Review rate limited`. No other trigger comment was found on the 23 without a review (a comment on #2517 quotes the command while explaining the options). The author of this entry holds a record of the user's approval for the labels on #2525, #2527, #2543, #2544, #2545 and #2551; how the others were approved was not read.
+
+Provenance: merge metadata, labels, comments, reviews, check results and PR bodies were read from the GitHub API on 2026-11-28. `redChecks` on the `BACKFILLED` rows is the `safe-admin-merge.sh` `downgraded_red_checks` projection of the live rollup, sourced from a worktree at `origin/develop` `a7c39640f` (`agent-layer` `4b71217`).
+
+### Preventing gate
+None for the waivers: they are the known no-automatic-review shape, which the existing P1 entry covers. The missing rows are the existing P2 entry's class.
+
+### Eval case
+None. Review availability and ledger bookkeeping are not something a code reviewer scores, and no defect is known to have shipped.
+
+### Filed as
+- [`categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md`](categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md) (existing, P1; **Observed on** updated)
+- [`categories/tooling/2026-11-26-merge-snapshot-rows-stay-uncommitted-in-the-merging-worktree.md`](categories/tooling/2026-11-26-merge-snapshot-rows-stay-uncommitted-in-the-merging-worktree.md) (existing, P2; **Observed on** updated)
+
+## 2026-11-26 · PR #2367, #2373, #2377, #2383, #2388, #2393, #2399, #2519 · override: `cr-out-of-band` on all eight (with `cr-disposition:cr-auto-review-disabled`)
+
+### What escaped
+Eight PRs merged to `develop` with the CodeRabbit gate waived and had no postmortem entry. CodeRabbit reported `Review skipped` on each merged head and no review by it is recorded on any of them.
+
+| PR | merged (UTC) | head | diff | verdict line in the PR body, pinned to that head |
+|---|---|---|---|---|
+| #2367 | 2026-10-25 21:21:59 | `edc791725` | layer bump, docs and data; no C++ | `n/a` |
+| #2373 | 2026-11-01 14:58:49 | `a2ce4c719` | layer bump and one backlog line | `n/a` |
+| #2377 | 2026-11-01 20:00:29 | `b975d6766` | docs only | `n/a` |
+| #2383 | 2026-11-03 01:17:15 | `3a50e99e6` | one data file | `n/a` |
+| #2388 | 2026-11-04 06:05:15 | `73fbe09ed` | review-gate workflow, PR template, layer pin; no C++ | 0 findings, plus a separate review agent with 0 |
+| #2393 | 2026-11-04 23:39:34 | `57f809983` | review docs and layer pin; no C++ | 12 findings fixed or kept by design, plus a separate review agent |
+| #2399 | 2026-11-09 21:32:04 | `02ad4277b` | one nightly workflow | 2 findings fixed, plus a separate review agent |
+| #2519 | 2026-11-27 03:20:58 | `9d582b189` | 35 files, 34 of them C++, +1348/-149 | 3 Low, deferred; no `independent-review` line |
+
+This change also adds the merge-snapshot rows that were missing for 23 merges: 21 from 2026-10-25 to 2026-11-09, plus #2518 and #2519.
+- Two are copied as written at merge time from other worktrees' working copies: #2382 and #2519.
+- One is `GATES_PASSED` / `orchestrator`: #2518, merged by this session's poller.
+- The other twenty are `BACKFILLED` / `git-janitor`.
+
+### Root cause
+The repository has fewer than 10 stars, so CodeRabbit reviews only on a manual trigger. No manual trigger comment was found on these eight. How each label was approved was not read for this entry.
+
+The SessionStart nudge reports snapshot holes for a 6 h window only. Why no row was written for each older merge was not established.
+
+Provenance: merge metadata, labels, check runs, commit statuses and PR bodies were read from the GitHub API on 2026-11-27. `redChecks` on the `BACKFILLED` rows is the `safe-admin-merge.sh` `downgraded_red_checks` projection of the live rollup, sourced from a worktree at `origin/develop` `3dd0270a0`, not a read of the decision instant.
+
+### Preventing gate
+None for the waivers: they are the known no-automatic-review shape, which the existing P1 entry covers. The stranded and missing rows are the existing P2 entry's class.
+
+### Eval case
+None. Review availability and ledger bookkeeping are not something a code reviewer scores, and no defect is known to have shipped.
+
+### Filed as
+- [`categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md`](categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md) (existing, P1; **Observed on** updated)
+- [`categories/tooling/2026-11-26-merge-snapshot-rows-stay-uncommitted-in-the-merging-worktree.md`](categories/tooling/2026-11-26-merge-snapshot-rows-stay-uncommitted-in-the-merging-worktree.md) (existing, P2; **Observed on** updated)
+
+## 2026-11-26 · PR #2490, #2494, #2496, #2515 · merged on gate scripts run from a stale checkout (plan CI-proof gate not evaluated)
+
+### What escaped
+Four PRs were merged by a coordinator session's in-session poller after `develop` had gained the plan CI-proof gate (#2492, 2026-11-25T15:09:39Z, pin `4334c2b`), but the poller ran `merge-gates.sh` from that session's worktree, whose `agent-layer` was still at `75e1728`. Their snapshot rows read `GATES_PASSED` / `orchestrator`; that verdict does not include the plan CI-proof gate.
+
+| PR | merged (UTC) | plan CI-proof gate, replayed |
+|---|---|---|
+| #2490 | 2026-11-25 17:03:20 | nothing skipped (rc 0) |
+| #2494 | 2026-11-25 20:27:03 | nothing skipped (rc 0) |
+| #2496 | 2026-11-26 17:59:33 | nothing skipped (rc 0) |
+| #2515 | 2026-11-26 18:53:33 | not applicable, no plan doc changed |
+
+No merge is known to have passed that the current gate would have blocked.
+
+### Root cause
+The poller script changed into the coordinator's long-lived worktree before running the gates. `merge-gates.sh` can detect that its files differ from the layer's `develop`, but the default `MERGE_GATES_FRESHNESS=warn` does not block, and the poller kept only the `Poll` summary line on a pass.
+
+Provenance: the replay ran `_mg_plan_proof_verdict` on 2026-11-26 against each head, with `merge-gates.sh` sourced from a worktree at `origin/develop` `97dd196cd` (layer `5bf96d5`). It reads the check runs as they are now. The stale checkout's `stale` verdict was produced the same day.
+
+### Preventing gate
+A stale `merge-gates.sh` refuses `GATES_PASSED` unless the caller opts into `warn`, filed below. This change's own PR is polled from a fresh worktree with `MERGE_GATES_FRESHNESS=block`.
+
+### Eval case
+None — not agent-reviewable. This is which copy of a script ran, not a diff a reviewer scores.
+
+### Filed as
+[`categories/tooling/2026-11-26-stale-merge-gates-only-warns-and-an-in-session-poller-merges-anyway.md`](categories/tooling/2026-11-26-stale-merge-gates-only-warns-and-an-in-session-poller-merges-anyway.md) (new, P1).
+
+## 2026-11-26 · PR #2437, #2438, #2485, #2490, #2492, #2493, #2495, #2496, #2497 · override: `cr-out-of-band` on all nine (with `cr-disposition:cr-auto-review-disabled`)
+
+### What escaped
+Nine PRs merged to `develop` with the CodeRabbit gate waived. No CodeRabbit review covers any of the nine merged heads. #2493 was reviewed at an earlier head; for the other eight no review is recorded.
+
+| PR | merged (UTC) | head | CodeRabbit check on the merged head | verdict line in the PR body, pinned to that head | snapshot row |
+|---|---|---|---|---|---|
+| #2437 | 2026-11-16 17:32:20 | `feb857c32` | `skipped` | 6 findings (2 High, 1 Medium, 3 Low); Highs and Medium fixed | `BACKFILLED` |
+| #2438 | 2026-11-17 04:23:55 | `02094d5d3` | `skipped` | 20 findings over seven rounds, none Critical or High | `BACKFILLED` |
+| #2492 | 2026-11-25 15:09:39 | `f4e650d7b` | `skipped` | 0 from the adversarial pass; 4 from a code-review agent, the Medium fixed | `GATES_PASSED`, `CodeRabbit` red |
+| #2490 | 2026-11-25 17:03:20 | `57acf77c6` | `skipped` | 4 Low, fixed | `GATES_PASSED` |
+| #2485 | 2026-11-25 19:55:03 | `6b4026337` | `neutral`, `Review rate limited` (two manual triggers) | 1 finding, fixed | `GATES_PASSED`, `CodeRabbit` red |
+| #2493 | 2026-11-25 20:02:20 | `26486f0a2` | `neutral`, `Review rate limited`; one `COMMENTED` review on `5b5ab1751` | 5 Low, carried in the body | `BACKFILLED` |
+| #2495 | 2026-11-26 14:28:54 | `f8c2e7b4d` | `skipped` | `n/a`, gitlink-only bump; layer diff reviewed in the layer repository | `BACKFILLED` |
+| #2497 | 2026-11-26 16:02:04 | `b6c2dbaf2` | `skipped` | `n/a`, generated plan-lock mirror | `GATES_PASSED`, `CodeRabbit` red |
+| #2496 | 2026-11-26 17:59:33 | `7e94c0275` | `skipped` | 7 findings (1 Critical, 1 High, 5 Low), 6 fixed, 1 needed no change | `GATES_PASSED` |
+
+#2493 gained commits after the reviewed head `5b5ab1751`, among them `63e0e4236` (architecture-map accessibility) and `26486f0a2` (a marker on a domain-to-Ui include). #2495's body says it carries no `*-out-of-band` label; `cr-out-of-band` was added at 2026-11-25T18:02:19Z.
+
+This change also closes a snapshot gap. 21 PRs merged between 2026-11-13 and 2026-11-26 had no row on `develop`:
+- Nine rows are copied as written at merge time from other worktrees' working copies: #2423, #2431, #2436, #2447, #2485, #2488, #2492, #2497, #2498.
+- Five are `GATES_PASSED` / `orchestrator` for PRs this session's in-session poller merged with `--match-head-commit`: #2490, #2491, #2494, #2496, #2515.
+- Seven are `BACKFILLED` / `git-janitor`: #2433, #2437, #2438, #2479, #2487, #2493, #2495.
+
+21 older merges, from 2026-10-25 to 2026-11-09, also have no row and are not added here.
+
+### Root cause
+The repository has fewer than 10 stars, so CodeRabbit reviews only on a manual trigger, and the triggers are rate-limited. The user's chat approvals for the Wave 2 leftovers and Wave 3 slices cover #2490 and #2496. How the other seven labels were approved was not read for this entry.
+
+The snapshot gap has two causes: the in-session poller writes no row, and rows that other merge actors did write stayed uncommitted.
+
+Provenance: merge metadata, labels, check runs, review states and PR bodies were read from the GitHub API on 2026-11-26. `redChecks` on the `BACKFILLED` rows is the `safe-admin-merge.sh` `downgraded_red_checks` projection of the live rollup, sourced from a worktree at `origin/develop` `97dd196cd`, not a read of the decision instant. #2496 also needed a third `Coverage` attempt (a config-save test failure, then a package-feed 504), recorded from this session's run of that merge.
+
+### Preventing gate
+None for the CodeRabbit waivers: no review was obtainable without a manual, rate-limited trigger, and the class is the existing P1 entry's. For the stranded rows: report uncommitted ledger rows across worktrees, filed below.
+
+### Eval case
+None. Review availability and ledger bookkeeping are not something a code reviewer scores, and no defect is known to have shipped.
+
+### Filed as
+- [`categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md`](categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md) (existing, P1; **Observed on** updated)
+- [`categories/tooling/2026-11-26-merge-snapshot-rows-stay-uncommitted-in-the-merging-worktree.md`](categories/tooling/2026-11-26-merge-snapshot-rows-stay-uncommitted-in-the-merging-worktree.md) (new, P2)
+
+## 2026-11-26 · PR #2488, #2494 · override: `plan-lock-out-of-band` on both; red check: `Plan-lock gate` on #2488; `cr-out-of-band` on #2494
+
+### What escaped
+Two PRs from parallel sessions carried `plan-lock-out-of-band`. #2488 merged past a red `Plan-lock gate`. #2494's gate was green again by the time it merged.
+
+| PR | merged (UTC) | head | lock crossed (holder) | files | gate on the merged head |
+|---|---|---|---|---|---|
+| #2488 | 2026-11-25 16:46:27 | `6c5534303` | `grid-search-focus-keeps-popups` (#2485, open) | `tests/ui/bulk_field_edit.test.cpp` | red (jobs 139259549114, 139335301911) |
+| #2494 | 2026-11-25 20:27:03 | `5960a6d57` | `bulk-status-allowed-transitions` (#2488, open at push) | `SmatchetUiSession.h`, `SmatchetLocalization.cpp`, `TicketFieldEditor.cpp` | green (job 139424419975, 18:32:47Z) |
+
+- **#2488**: the label went on at 14:13:40Z. The body's `plan-lock-disposition` line says the user approved merging #2488 first, with #2485 rebasing afterwards and resolving that one test file. The line also says a dry-run merge showed only that file conflicting. #2485 merged at 19:55:03Z. The body separately records a one-time push-lock override against `input-ux-w3-grid-s2`.
+- **#2494**: the lock claim was refused at push, and the push used `SMATCHET_ALLOW_UNLOCKED_PUSH=1` with the user's OK for that push. The gate was red on that head at 16:34:02Z (job 139350051685). The label went on at 16:39:30Z with the user's OK. #2488 merged seven minutes later, and the re-run at 18:32:47Z logged `no cross-branch plan-lock collision`. The PR body carries no `plan-lock-disposition` line. #2494 has one commit and merged on top of #2488 without a rebase. Its `cr-out-of-band` label is the known CodeRabbit shape (check `skipped`, never reviewed; adversarial review of 10 findings pinned to the head, covered by the user's Wave 3 approval).
+
+#2494 then sat `BLOCKED` with all 22 checks passing until cancelled workflow runs left on the head were re-run, as #2496 did later.
+
+### Root cause
+Two sessions worked in overlapping files at the same time. On #2488 the lock did its job: the overlap was a real conflict, and the override records the chosen order. On #2494 the label was added while the holder was minutes from merging; by merge time it waived nothing.
+
+Provenance: gate verdicts come from the CI job logs named above, and labels, merge times and PR bodies from the GitHub API on 2026-11-26. The #2494 approvals and the re-runs that cleared `BLOCKED` are from this session's own record of that merge.
+
+### Preventing gate
+None — the #2488 override was legitimate, with a disposition line naming the holder and the order. The #2494 label that outlived its collision is the existing P3 detector entry's class, and the phantom `BLOCKED` is the existing P2 cancelled-suite entry's class; both lists are updated.
+
+### Eval case
+None — not agent-reviewable. These are lock-ordering decisions, and no defect is known to have shipped on the overlaps.
+
+### Filed as
+- [`categories/tooling/2026-11-20-postmortem-owed-flags-an-override-whose-gate-passed-on-the-merged-head.md`](categories/tooling/2026-11-20-postmortem-owed-flags-an-override-whose-gate-passed-on-the-merged-head.md) (existing, P3; **Observed on** updated)
+- [`categories/tooling/2026-11-25-merge-gates-name-the-cancelled-suite-behind-a-phantom-blocked.md`](categories/tooling/2026-11-25-merge-gates-name-the-cancelled-suite-behind-a-phantom-blocked.md) (existing, P2; **Observed on** updated)
+
+## 2026-11-26 · PR #2484 · override: `tests-out-of-band` on a behaviour-preserving file split
+
+### What escaped
+#2484 (head `5b58de967`, merged 2026-11-24T20:43:24Z) moved the pane-catalog code from `AppController_PaneContexts.cpp` into `AppController_PaneCatalog.cpp` and changed no test. The label went on at 13:01:28Z, and `Test-delta gate` logged that it was dismissed (job 138503258651).
+
+### Root cause
+`Test-delta gate` asks for a test change whenever production files change, and a pure move has none to make. The PR body states the reason and names `AppControllerFieldCatalog.posix.test.cpp` as covering the moved functions (87 of 87 cases passing, as the body reports). It records no user approval for the label.
+
+Provenance: read from the GitHub API on 2026-11-26. A line-set comparison of the merge commit `628e329c9` found all but two of the 500 non-blank lines removed from the old file present in the new one; the two are comment lines. The comparison ignores line order.
+
+### Preventing gate
+None — override legitimate (a file split covered by existing tests).
+
+### Eval case
+None — not agent-reviewable. The gate fired on a diff shape it cannot tell from an untested change, and no defect is known to have shipped.
+
+### Filed as
+No new category entry.
+
+## 2026-11-25 · PR #2473, #2474, #2475, #2477, #2482, #2483, #2486 · override: `cr-out-of-band` on all seven (with `cr-disposition:cr-auto-review-disabled`); #2483 also blocked a day on a phantom BLOCKED state
+
+### What escaped
+Seven PRs of the Wave 2 leftovers, the Wave 3 grid slices and their plan/doc PRs merged to `develop` between 2026-11-23 and 2026-11-25 with `cr-out-of-band` and a `cr-disposition:` label. CodeRabbit's check run is `skipped` on their heads, the known shape from the entries below. The labels were added under the user's chat approvals for the Wave 2/3 slices ("Yes, all four", "Yes, all 4.1 leftovers"). #2475's merge was not re-read here beyond its labels and metadata.
+
+| PR | merged (UTC) | head |
+|---|---|---|
+| #2474 | 2026-11-23 15:13:55 | `b9ff3c526` |
+| #2473 | 2026-11-23 17:15:10 | `ded241e06` |
+| #2475 | 2026-11-23 18:10:54 | `978d65717` |
+| #2477 | 2026-11-23 18:37:52 | `7995e4f0d` |
+| #2482 | 2026-11-24 14:20:14 | `dde2101ba` |
+| #2486 | 2026-11-25 13:45:23 | `6bfe12180` |
+| #2483 | 2026-11-25 13:58:03 | `c1b80e7df` |
+
+#2483 (grid S2) also stayed `BLOCKED` for about a day with every required context green, and #2468 and #2482 had shown the same state earlier.
+
+### Root cause
+The waivers: the repository is under 10 stars, so CodeRabbit does not run on its own, and the user approved each waiver in chat.
+
+The phantom BLOCKED state: overlapping label and body events started duplicate workflow runs, and workflow concurrency cancelled two attempt-1 runs on #2483's head (`Perf PR-fast` 45394384422, `All checks green` 45394384325). Later attempts passed, but the cancelled check suites stayed on the commit and kept the merge state BLOCKED. The PR's check list collapses runs by name, so it showed all green, and `merge-gates.sh` could only report `mergeStateStatus=BLOCKED`. The cancelled suites were found through `GET /commits/<sha>/check-suites`; re-running the two runs one at a time cleared it with no rebase.
+
+Provenance: merge metadata and labels were read from the GitHub API on 2026-11-25; the check-suite evidence from the same API on the head `c1b80e7df`. The snapshot rows for #2473-#2475 and #2483 are `BACKFILLED`, so their `redChecks` is empty by construction, not read from the decision instant. Their live rollups still carry superseded cancelled contexts (the lossy rollup, ADR-0017).
+
+### Preventing gate
+The `cr-out-of-band` waivers: none, each is a deliberate override the user approved in chat. The phantom BLOCKED state: when the poll ends BLOCKED on an all-green rollup, `merge-gates.sh` lists the head's cancelled check suites and the rerun command, filed below.
+
+### Eval case
+None. A cancelled check suite hidden behind a passing attempt is not something a code reviewer scores, so the miss is not agent-reviewable.
+
+### Filed as
+[`tooling/2026-11-25-merge-gates-name-the-cancelled-suite-behind-a-phantom-blocked.md`](categories/tooling/2026-11-25-merge-gates-name-the-cancelled-suite-behind-a-phantom-blocked.md).
+
+## 2026-11-21 · PR #2468 (develop red on its merge commit), #2470 (the fix) · red check: `Bucket-E UI tests (Mesa headless GL)` on develop run 44917896468; override: `cr-out-of-band` on #2452, #2469, #2470
+
+### What escaped
+`develop` went red on the #2468 merge commit `859685b18`: Bucket-E failed on every attempt of run 44917896468 (job 136894582785) at 15:11Z, after a green run on `c7dd16e4e` at 13:31Z. Every open PR inherited the red, because the PR runs test the merge with develop. #2468's own head had passed Bucket-E (338/338 in 205 s) and every gate before the merge.
+
+Also merged under the user-approved `cr-out-of-band` waiver in this stretch: #2452 (the cloud session's catalog-scope fix, `a9dbeb971`, merged 19:50:51Z, `BACKFILLED`), #2470 (`018b66afd`, 18:08:36Z) and #2469 (`c486ef965`, 20:25:50Z). CodeRabbit is `skipped` on all three, the known shape from the entries below. #2471, the previous ledger PR, is added without an override.
+
+### Root cause
+The suite ran out of its wall-clock budget; it was not a #2468 regression and not merge skew (root cause from the 4.1 session, which read the develop run's logs). Every attempt of 44917896468 ended `{"code":"timeout"}` at about 233 s against `--timeout=230000`, killing whatever test was running (AiPrefs, then AiChat). The `SplitterDragAfterMinimizeKeepsDocking` `anyMoved` errors appear only on retries 2 and 3, which boot on the killed attempt's profile ([`infra/2026-11-18-bucket-e-retry-reuses-profile.md`](categories/infra/2026-11-18-bucket-e-retry-reuses-profile.md)). The suite was already at 206 to 224 s of 230 s before #2468 (333 tests; runs 44908939219 and 44909491355); #2468 added 5 tests and the develop push run landed on a slower runner that needs about 245 s. Between #2468's head and `859685b18`, develop changed only CI, scripts and docs.
+
+The gate hole: a green Bucket-E run reports pass or fail, not how close to the deadline it was, so the shrinking headroom was invisible until a slow runner crossed it. This is the third raise of the same setting (160, 230, then 300 s, in #2470), each after a red.
+
+Provenance: the failure evidence is quoted from the 4.1 session's investigation of the run logs, not re-read here; the merge metadata and labels were read from the GitHub API on 2026-11-21 after 20:25Z, and the rows' projections came from `safe-admin-merge.sh`'s `downgraded_red_checks` / `override_labels_csv` on a worktree based on `origin/develop`.
+
+### Preventing gate
+Warn when a green Bucket-E run used more than 85% of its `--timeout`, so a raise happens before the red rather than after it. This is item (a) of [`tooling/2026-11-17-bucket-e-lane-retry-and-headroom.md`](categories/tooling/2026-11-17-bucket-e-lane-retry-and-headroom.md), which #2470 already updated with this recurrence. The `cr-out-of-band` waivers on #2452, #2469 and #2470: none, each is a deliberate override the user approved in chat.
+
+### Eval case
+None. A suite sitting at its CI deadline is not something a code reviewer scores, so the miss is not agent-reviewable.
+
+### Filed as
+The headroom warning is item (a) of the existing tooling entry above; the retry/profile hazard is the infra entry above. No new category entry.
+
+## 2026-11-21 · PR #2439, #2442, #2450, #2461, #2464, #2465, #2466, #2467, #2468 · override: `cr-out-of-band` on all nine (+ `plan-lock-out-of-band` on #2439); red check: `Perf PR-fast (windows-2022)` on #2450
+
+### What escaped
+Nine PRs merged to `develop` between 2026-11-20 and 2026-11-21 with `cr-out-of-band` and a `cr-disposition:` label, each added with the user's OK (per-PR, in chat). CodeRabbit never reviewed their final heads: the repository is under 10 stars, so its check run is `skipped`, `neutral` or `cancelled` and it reviews only on a rate-limited manual trigger. #2439 also carried `plan-lock-out-of-band`. #2442 is a CI-only change from a cloud session, merged by the watcher after the user approved it in the coordinator's chat.
+
+| PR | merged (UTC) | head | note |
+|---|---|---|---|
+| #2450 | 2026-11-20 21:41:34 | `dbd2e073e` | grid bulk edit; `Perf PR-fast (windows-2022)` has a re-run started 21:40:32 that failed 22:02:38, after the merge |
+| #2439 | 2026-11-21 03:38:30 | `4ed2dc347` | drafts and undo; a code-review agent verdict pinned to the head |
+| #2442 | 2026-11-21 14:54:42 | `2d37e008e` | sanitizer-lane trigger set (CI only) |
+| #2461, #2464 | 2026-11-21 12:38 | `a8d735988`, `c507f3b78` | Wave 3 plan PRs (docs) |
+| #2465 | 2026-11-21 13:31:44 | `77e295dc0` | Wave 3 plan PR (docs) |
+| #2468 | 2026-11-21 15:11:54 | `15e012b13` | dialog contract slice 3; see below |
+| #2466, #2467 | 2026-11-21 16:31, 16:45 | `fbc7adba9`, `9f6f0e78c` | attachments plan (docs); deferrals fix |
+
+No merge-snapshot row existed for any of the nine (the `merge-snapshot holes` nudge listed #2461 and #2464; the older ones were outside its 6 h window). They are added in this change: `GATES_PASSED` / `orchestrator` for the PRs the in-session poller merged (#2439, #2461, #2464, #2466, #2467, #2468, plus #2462), `BACKFILLED` / `git-janitor` for the four it did not merge or could not prove (#2442, #2450, #2463, #2465).
+
+#2468 then turned `develop` red: Bucket-E `SplitterDragAfterMinimizeKeepsDocking` failed on the merge commit (run 44917896468) while its own PR checks were green. The 4.1 session is root-causing it; that escape gets its own entry once the cause is known.
+
+### Root cause
+- **CodeRabbit waivers:** the known shape from the 2026-11-20 entry below. No obtainable automatic review; a separate-context code-review agent stood in, its verdict pinned to the merged head in each PR body.
+- **#2465:** merged under a waiver the user approved in chat ("Waive all three"); the PR's own authoring session did not apply the label and reported that CodeRabbit never reviewed the final head, so the provenance lives in chat, not on the PR.
+- **#2450:** a `Perf PR-fast` re-run was in flight one minute before the merge and failed 21 minutes after it. Whether the merge path saw it as pending is not determinable from a `BACKFILLED` row. Cause of the failure not established (see Filed as).
+- **Snapshot holes:** the in-session poller calls `merge-gates.sh` and `gh pr merge` directly and writes no row, as in the 2026-11-20 entry.
+
+Provenance: check-run conclusions and labels were read from the GitHub API on 2026-11-21 after 16:45Z. Row projections came from `safe-admin-merge.sh`'s `downgraded_red_checks` / `override_labels_csv`, sourced from a worktree based on `origin/develop` (`cd0e5102f`).
+
+### Preventing gate
+None for the CodeRabbit waivers: each was a deliberate, user-approved override. For #2450, open: the gate would be a re-read of the rollup at merge time, if the re-run turns out to have raced the poller. Filed below; it closes when that is answered.
+
+### Eval case
+None. The waivers are decisions, and the #2450 gap is a CI re-run race, so neither is agent-reviewable.
+
+### Filed as
+[`categories/process/2026-11-21-perf-rerun-in-flight-at-merge-and-failed-after-2450.md`](categories/process/2026-11-21-perf-rerun-in-flight-at-merge-and-failed-after-2450.md); the `cr-out-of-band` / label-only trigger noise is already in [`categories/tooling/2026-11-20-postmortem-owed-flags-an-override-whose-gate-passed-on-the-merged-head.md`](categories/tooling/2026-11-20-postmortem-owed-flags-an-override-whose-gate-passed-on-the-merged-head.md).
+
+## 2026-11-20 · PR #2440, #2441 · override: `cr-out-of-band` + `plan-lock-out-of-band` on both (CodeRabbit `skipped` on both merged heads; `Plan-lock gate` green on both)
+
+### What escaped
+Two input-UX Wave 2 PRs merged with `cr-out-of-band`, `plan-lock-out-of-band` and `cr-disposition:cr-auto-review-disabled`, all three labels added on 2026-11-16 with the user's OK. CodeRabbit's check run on each merged head is `skipped` (`Review skipped: manual review required for this OSS repository`), which `postmortem-owed.sh` reads as a red check. The newest run of every other check on each merged head was green, `Plan-lock gate` included.
+
+| PR | merged (UTC) | head | diff | CodeRabbit on the PR | other review |
+|---|---|---|---|---|---|
+| #2441 | 2026-11-20 04:45:35 | `7dc782aab` | Wave 2 piece 4.5, tolerant parsing with inline errors, 47 files | never reviewed; the under-10-stars notice only | code-review agent over the staged diff, the branch and each of two develop merges: 4 High and 3 Medium on the staged diff, merge damage on the branch, 1 High and 2 Medium on the first merge, all fixed; 1 Low accepted as documented TitleSearch bias; the second merge clean. Verdict line pinned to the merged head. Bugbot reviewed and its findings were followed up |
+| #2440 | 2026-11-20 15:30:36 | `ccc653a1f` | Wave 2 piece 4.6, keyboard equivalents for pointer gestures, 47 files | never reviewed; the under-10-stars notice only | independent code-review agent over the full branch diff after five develop merges: 1 Low accepted and carried. Verdict and `independent-review` lines pinned to the merged head |
+
+The `plan-lock-out-of-band` label waived lock crossings that existed while the Wave 2 branches overlapped each other's write sets. By merge the crossings were gone: `Plan-lock gate` passed on both merged heads (jobs 136054443680 and 136338805726), so the label waived nothing at merge. This is the shape the existing P3 entry describes.
+
+Neither PR had a `merge-snapshots.jsonl` row; the SessionStart `merge-snapshot holes` nudge listed #2440. Both are added in this change as `GATES_PASSED` / `orchestrator`, because the in-session poller passed `merge-gates.sh` on the merged head and merged with `--match-head-commit`. #2456 (`BACKFILLED` / `git-janitor`, merged by another session) and #2457 (`GATES_PASSED` / `orchestrator`) are added too; neither carried an override.
+
+### Root cause
+Neither PR shipped a known defect. Both are the known shapes:
+
+- **No obtainable automatic review.** The repository has fewer than 10 stars, so CodeRabbit reviews only on a rate-limited manual trigger. A separate-context code-review agent stood in for it, with its verdict pinned to the merged head.
+- **A label that outlived its collision.** `postmortem-owed.sh` judges by the override label alone, so it flags a `plan-lock-out-of-band` whose gate was green at merge.
+
+The snapshot holes have the cause the 2026-11-20 entry below names: the in-session poller calls `merge-gates.sh` and `gh pr merge` directly and writes no row.
+
+Provenance: check-run conclusions, review states and label timelines were read from the GitHub API on 2026-11-20 after 15:30Z. The snapshot projections came from `safe-admin-merge.sh`'s `downgraded_red_checks` / `override_labels_csv`, sourced from a worktree at `origin/develop` `79baaa7a4`.
+
+### Preventing gate
+None — the override was legitimate for both. Each had the user's OK and a code-review agent verdict pinned to the merged head, and CodeRabbit could not be had without a manual, rate-limited trigger. The class is the existing P1 entry's, and both PRs are added to its **Observed on** list. The inert `plan-lock-out-of-band` is the existing P3 entry's class; both PRs are added to its **Observed on** list. Both are snapshot rows the merge actor did not write, so that entry's fix would still need a sanctioned merge actor to settle them.
+
+### Eval case
+None — not agent-reviewable. These are review-availability and detector-precision decisions, and no defect is known to have shipped.
+
+### Filed as
+- [`categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md`](categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md) (existing, P1; **Observed on** updated)
+- [`categories/tooling/2026-11-20-postmortem-owed-flags-an-override-whose-gate-passed-on-the-merged-head.md`](categories/tooling/2026-11-20-postmortem-owed-flags-an-override-whose-gate-passed-on-the-merged-head.md) (existing, P3; **Observed on** updated)
+
+## 2026-11-20 · PR #2443, #2451, #2454 · override: `cr-out-of-band` on all three (CodeRabbit `skipped` on every merged head), plus a `plan-lock-out-of-band` label on #2443 that its merged head never needed
+
+### What escaped
+Three PRs merged with `cr-out-of-band` + `cr-disposition:cr-auto-review-disabled`. CodeRabbit's check run on each merged head is `skipped` (`Review skipped: manual review required for this OSS repository`), which `postmortem-owed.sh` reads as a red check. #2443 also carried `plan-lock-out-of-band`. The newest run of every other check on each merged head was green.
+
+| PR | merged (UTC) | head | diff | CodeRabbit on the PR | other review |
+|---|---|---|---|---|---|
+| #2454 | 2026-11-19 21:32:32 | `cb99195bd` | CI runner-label pin on four workflows + one backlog entry; 0 C++ lines | never reviewed; the under-10-stars notice only | code-review agent: 1 Medium (the `monkey-nightly` sibling lane) fixed, Lows addressed; `adversarial-code-review: n/a` line pinned to the merged head |
+| #2451 | 2026-11-19 23:10:34 | `28c313ba6` | pane-picker Jira-site rows (#2444), 16 files | one `COMMENTED` review on `2fa0a82e5f` (4 actionable, all 4 threads resolved); `7e63ae5849` (Jira site rows when the live site has no token) came later and was not seen; after it, a docs commit and a develop merge-in | code-review agent: 8 findings (1 High waived by the user and tracked in #2446, 1 fixed, rest deferred to `debt/2026-11-18-pane-picker-jira-sites-deferred.md`); Bugbot reviewed `602eebd46f`, its one Medium resolved |
+| #2443 | 2026-11-20 00:43:43 | `6cf8ae608` | input-UX Wave 2 piece 4.4 (a key for every primary action), 50 files | never reviewed; the under-10-stars notice only | 13 rounds of code-review agent; the last whole-branch round 0 findings, earlier rounds 2 Highs and 3 Mediums fixed, 1 Medium accepted and recorded in the plan; Bugbot reviewed `c46972ab85` |
+
+`plan-lock-out-of-band` went on #2443 at 2026-11-19T13:19:28Z, with the user's OK in the authoring session. The red it waived was `Plan-lock gate` run 44536629642 on `6fde446a55`: `.github/workflows/build-and-test.yml` and `mobile-emulator-smoke.yml` overlapped `ci-mobile-ubuntu-24-04-pin`, the lock #2454 held for the same runner pin. #2443 then reverted its own copy of the pin in favour of #2454, and #2454 merged and released the lock. `Plan-lock gate` on the merged head passed (job 135947572166), so the label waived nothing at merge.
+
+None of the four PRs (#2443, #2451, #2454 and #2455) had a `merge-snapshots.jsonl` row. They are added in this change: #2455 as `GATES_PASSED` / `orchestrator`, because the in-session poller passed `merge-gates.sh` and merged it with `--match-head-commit`; the other three as `BACKFILLED` / `git-janitor`, because no merge actor wrote one.
+
+### Root cause
+None of the three shipped a known defect. The shapes are the known ones:
+
+- **No obtainable automatic review** (#2443, #2454). The repository has fewer than 10 stars, so CodeRabbit reviews only on a manual trigger, and the triggers here are rate-limited. A separate-context code-review agent stood in for it, with its verdict pinned to the merged head.
+- **Reviewed at an earlier head** (#2451). CodeRabbit reviewed the first code commit plus a develop merge-in; the one later code commit was reviewed by the code-review agent and Bugbot, not by CodeRabbit.
+- **A label that outlived its collision** (#2443 × `ci-mobile-ubuntu-24-04-pin`). The crossing was real while #2443 carried the duplicate pin; the revert ended it, and the gate on the merged head was green. `postmortem-owed.sh` judges by the override label alone, so it flags an override the merge never used. #2443's backfilled snapshot row records `redChecks: []`, but a backfilled row is read from the live rollup after the merge, so only a row the merge actor wrote could settle it.
+
+The snapshot holes come from how the merges were run. The in-session poller called `merge-gates.sh` and `gh pr merge` directly and wrote no row; it is not a sanctioned merge actor (`safe-merge.sh`, the merge-watcher). The other merges were made outside this session.
+
+Provenance: the check-run conclusions, review states, label timelines and the `Plan-lock gate` log were read from the GitHub API on 2026-11-20 around 01:10Z. The snapshot projections came from `safe-admin-merge.sh`'s `downgraded_red_checks` / `override_labels_csv`, sourced from a worktree at `origin/develop` `8cf3bb91a`.
+
+### Preventing gate
+None — the override was legitimate for all three. Each had the user's OK and a code-review agent verdict pinned to the merged head, and CodeRabbit could not be had without a manual, rate-limited trigger. The class is the existing P1 entry's, and the three PRs are added to its **Observed on** list.
+
+The inert `plan-lock-out-of-band` is new. It is filed as [`categories/tooling/2026-11-20-postmortem-owed-flags-an-override-whose-gate-passed-on-the-merged-head.md`](categories/tooling/2026-11-20-postmortem-owed-flags-an-override-whose-gate-passed-on-the-merged-head.md) (P3): when a snapshot row exists, `postmortem-owed.sh` should count an override label only if the check it names is in `redChecks`.
+
+The snapshot holes need no new gate. The SessionStart `merge-snapshot holes` nudge caught them inside the backfill window, and the fix is to merge through a sanctioned actor.
+
+### Eval case
+None — not agent-reviewable. These are review-availability and detector-precision decisions, and no defect is known to have shipped.
+
+### Filed as
+- [`categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md`](categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md) (existing, P1; **Observed on** updated)
+- [`categories/tooling/2026-11-20-postmortem-owed-flags-an-override-whose-gate-passed-on-the-merged-head.md`](categories/tooling/2026-11-20-postmortem-owed-flags-an-override-whose-gate-passed-on-the-merged-head.md) (new, P3)
+
+## 2026-11-19 · PR #2430, #2432, #2433 · override: `plan-lock-out-of-band` over four lock crossings, two of them merge-clean against the holder's open PR (plus `cr-out-of-band` on all three)
+
+### What escaped
+Three input-UX and picker PRs merged past a red `Plan-lock gate`, each waived by `plan-lock-out-of-band` with one `plan-lock-disposition:` body line per lock. All three also carried `cr-out-of-band`. The newest run of every other check on each merged head was green.
+
+| PR | merged (UTC) | head | locks red on the merged head (holder at merge time) | overlap |
+|---|---|---|---|---|
+| #2430 | 2026-11-16 00:36:37 | `3e52e1cb8` | `input-ux-wave1-palette` (#2433, open) | `CommandPaletteUi.cpp` |
+| | | | `bulk-edit-rows` (#2434, open) | `tests/ui/CMakeLists.txt`, `tests/ui/ui_tests_registry.cpp` |
+| #2432 | 2026-11-17 10:22:10 | `9e03b4a0b` | `pane-picker-jira-sites` (branch not on origin until 2026-11-18; later #2451) | `GridPane.h`, `SmatchetGridHeaderUi.cpp`, `SmatchetGridPaneWindows.cpp`, `tests/CMakeLists.txt` |
+| #2433 | 2026-11-16 13:24:50 | `b12bdb424` | `bulk-edit-rows` (#2434, open) | `SmatchetGridUiSupport.h/.cpp`, `SmatchetActiveProjectGridTable.cpp`, `SmatchetLocalization.cpp`, `tests/ui/CMakeLists.txt`, `tests/ui/ui_tests_registry.cpp` |
+
+The locks are the ones the `Plan-lock gate` job logs on each merged head name (jobs 132981205588, 133875743961 and 133046270965). The user approved each override in the authoring session.
+
+CodeRabbit on the merged heads:
+- **#2430**: never reviewed.
+  - Two `@coderabbitai review` requests, on 2026-11-13 and 2026-11-15, came back rate-limited.
+  - The snapshot row reads `crState: NONE+rate-limit CODE-PR-pause`.
+  - Disposition label: `cr-disposition:rate-limited-operator-waived`.
+- **#2432**: reviewed through `dc588ba99` (three `COMMENTED` reviews).
+  - Three later code commits were not seen:
+    - `6228bee67`: Enter in a tick-box list inside a modal.
+    - `3bc0f6115`: a test seam.
+    - `7a23ad227`: bucket-E time budget.
+  - Two develop merge-ins also came after the last review.
+  - The snapshot row reads `STALE_UNKNOWN`.
+  - Disposition label: `cr-disposition:cr-auto-review-disabled`.
+- **#2433**: a summary comment only, no review.
+  - Disposition label: `cr-disposition:cr-auto-review-disabled`.
+
+Each PR body carries an `adversarial-code-review:` line pinned to the merged head. #2430 and #2432 have `merge-snapshots.jsonl` rows (`GATES_PASSED`, `orchestrator-automerge`). #2433 has none, so it is left for the `git-janitor` backfill along with #2431 and #2438.
+
+### Root cause
+There are three shapes, and none of them shipped a defect.
+
+- **Merge-clean overlap with a pushed holder** (#2430 × `bulk-edit-rows`, #2433 × `bulk-edit-rows`).
+  - This is the path-only class of the entries below.
+  - #2434's branch was on origin with an open PR.
+  - `git merge-tree --write-tree` of each PR's merged head against #2434's head at that moment is clean. Those heads are `475cb544b` and `1fdc0127e`, the latest #2434 commit at or before each merge.
+- **A real conflict with an open holder** (#2430 × `input-ux-wave1-palette`).
+  - Replayed against #2433's head at the time #2430 merged (`8e51e3be9`), the merge conflicts in `CommandPaletteUi.cpp` and in both UI test registries.
+  - The user picked the order. #2433 then merged develop and resolved the conflict (`e70a5b1a3`), as its disposition line said it would.
+  - The lock did its job: it forced the decision, and the override records it.
+- **A holder with nothing pushed** (#2432 × `pane-picker-jira-sites`).
+  - The lock's branch first reached origin on 2026-11-18, the day after the merge. Its edits could not be checked, so the claim had to stand in for them.
+  - The user directed the PR in.
+  - Replayed now against that branch's commit as of the merge (`d128d5793`), the merge is clean.
+
+The CodeRabbit side is the known one. CodeRabbit reviews only on request here, the requests are rate-limited, and `merge-gates.sh` cannot read a clean incremental review (#2432's `STALE_UNKNOWN`).
+
+Provenance: the gate verdicts come from the CI job logs above. The merge-tree replays ran on 2026-11-19 from a worktree at `origin/develop` `40ab6e84e`.
+
+### Preventing gate
+None — the override was legitimate for all four crossings. Each has a per-slug disposition and the user's OK, and the holder sequenced and resolved the one real conflict.
+
+The class gate for the two merge-clean crossings is already filed: [`categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md`](categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md), which settles a pushed lock's overlap with `git merge-tree`.
+- Replayed here, it WARNs on both. #2433 would have needed no override at all.
+- #2430 would still have been red on `input-ux-wave1-palette`, which is correct.
+- That brings the overrides it would have removed to six.
+
+These PRs are added to that entry's **Observed on** list. Its priority (P2) is left for the next triage.
+
+The CodeRabbit waivers belong to the existing P1 entry's class, and the three PRs are added to its **Observed on** list.
+
+### Eval case
+None — not agent-reviewable. These are lock-granularity and review-availability gate decisions, and no defect is known to have shipped on the overlaps.
+
+### Filed as
+- [`categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md`](categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md) (existing, P2; **Observed on** updated)
+- [`categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md`](categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md) (existing, P1; **Observed on** updated)
+
+## 2026-11-13 · PR #2410 · override: `cr-out-of-band` + `cr-disposition:cr-auto-review-disabled` after CodeRabbit reviewed the last code commit and only develop merge-ins followed
+
+### What escaped
+`fix(tracker): list each Jira status name once` (#2410, head `b85365824ad6`) merged 2026-11-13T14:50:39Z as `41c1b3cc6`. It went through the gate poller: its `merge-snapshots.jsonl` row reads `GATES_PASSED`, `orchestrator-automerge`, `redChecks: ["CodeRabbit"]`, `overrideLabels: ["cr-out-of-band"]`, `crState: STALE_UNKNOWN`.
+
+The diff is strict-zone C++ plus tests, 33 files (+640/−163): status-option merging in `Source/Core/{include,src}/Tracker/` (16 files, including a new `StatusOptionMergePure.h`), the status combo and field-option helpers, and 13 doctest units under `tests/Core/`. On the head:
+- CodeRabbit reviewed the code: `dcb99bdbd0` and twice on `6c6f028770`, the last commit that changes the PR's diff. Its one minor finding was fixed. The three later commits (`e19751f0db`, `64a65ceb6b`, `b85365824a`) are develop merge-ins; the PR's own patch-id is `71c9abda6594` at both `64a65ceb6b` and the merged head.
+- `Cursor Bugbot` hit its usage limit on every run.
+- The PR body carries `adversarial-code-review: 8 findings: 7 low (4 fixed, 3 deferred and listed) + 1 CR minor fixed; re-review 0 new`, re-pinned to the merged head with the note that the delta is develop merge-ins only.
+
+Both labels went on at 2026-11-12T18:03:22Z with the maintainer's OK in chat. Every other check's newest run on the merged head was green.
+
+### Root cause
+The external review existed for every line of the PR's diff; the gate could not credit it. CodeRabbit's clean follow-up review has no `Actionable comments posted` header, so `merge-gates.sh` read the state as `STALE_UNKNOWN` and blocked by its safe default — the #2401 shape. Each develop merge-in reset the review state while the re-review quota was spent.
+
+The merge then took a day for reasons that are not about review:
+- On head `e19751f0db`, a `claude` app check suite sat `queued` with zero runs, and GitHub held `mergeStateStatus` at `BLOCKED` with all 22 contexts green. `gh pr update-branch` cleared it, as for #2401 and #2408.
+- On head `64a65ceb6b`, `Cursor Bugbot` posted `Bugbot couldn't run - usage limit reached` but left its check run `queued`. `All checks green (block-on-any-red)` counted it as pending and failed after 10200s (`still pending after 10200s — a timeout is red`). `merge-gates.sh` already passes a usage-capped Bugbot by its no-wedge rule; the CI roll-up does not. Another `gh pr update-branch` gave Bugbot a fresh attempt.
+- On the merged head, the `All checks green` run was cancelled at 2026-11-13T14:00:18Z mid-wait, with no new event on the PR to explain it; a re-run of that job passed and the poll merged the PR.
+
+### Preventing gate
+None — override legitimate. CodeRabbit reviewed the full diff and its finding was fixed; the waiver bridged a gate that could not read the clean follow-up review. The wedges are not escapes, but the Bugbot one is a gate hole of its own: it is added as a third shape to the existing tooling entry below, with the next action to make `All checks green` treat a `queued` Bugbot check run plus a usage-limit comment as terminal, as `merge-gates.sh` does. This PR is added to the P1 entry's **Observed on** list.
+
+### Eval case
+None — not agent-reviewable. No defect is known to have shipped; the review that ran fixed its findings and the three deferred lows are listed in the PR body. The gap is gate parsing and CI wedges, not a missed defect.
+
+### Filed as
+[`categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md`](categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md) (existing, P1; **Observed on** updated) and [`categories/tooling/2026-11-11-merge-gates-blind-to-zero-job-cancelled-run.md`](categories/tooling/2026-11-11-merge-gates-blind-to-zero-job-cancelled-run.md) (existing, P2; third shape added)
+
+## 2026-11-12 · PR #2409 · override: `cr-out-of-band` + `cr-disposition:cr-auto-review-disabled` on a grid-header change CodeRabbit never reviewed
+
+### What escaped
+`feat(grid): remove a column from the header right-click menu` (#2409, head `a7a03525a2eb`) merged 2026-11-12T18:25:37Z as `7d6e8dd91`. It went through the gate poller: its `merge-snapshots.jsonl` row reads `GATES_PASSED`, `orchestrator-automerge`, `redChecks: ["CodeRabbit"]`, `overrideLabels: ["cr-out-of-band"]`, `crState: NONE+rate-limit CODE-PR-pause`.
+
+The diff is UI-layer C++ plus tests, 10 files (+582/−9): the header context-menu entry in `Source/Core/src/Ui/SmatchetActiveProjectGridTable.cpp` (+65/−1), a pure helper `Source/Core/include/ViewColumnsPure.h` (+31) with `tests/Core/ViewColumnsPure.test.cpp` (+97), two localization strings, and a bucket-E test in `tests/ui/grid_header_drag.test.cpp` (+370/−3). No strict-zone code. On the head:
+- CodeRabbit never posted a review on any commit; the snapshot's `crState` is the rate-limit pause on a code PR.
+- `Cursor Bugbot` was terminal (`couldn't run / usage limit`), which the gate passes by its no-wedge rule.
+- The PR body carries `adversarial-code-review: 8 findings over 3 rounds (3 medium, 5 low), all fixed; final round 0`, re-pinned to the merged head with the note that the delta is a develop merge-in only.
+
+Both labels went on at 2026-11-12T18:03:19Z with the maintainer's OK in chat. Every other check's newest run on the head was green.
+
+### Root cause
+CodeRabbit reviews this repository only on request (under 10 stars), and the review quota was spent across the day's PRs. `merge-gates.sh` correctly held the PR and named the `cr-out-of-band` + `cr-disposition:` pair as the escape; this PR took that documented waiver. The merge was also held for a day by the #2400 UBSan crash, which failed this PR's sanitizer lane until #2415 fixed it.
+
+### Preventing gate
+None — override legitimate. It is the documented waiver for a rate-limited CodeRabbit on a code PR, applied with the maintainer's OK, on a UI-layer diff with a three-round code review recorded on the head and every finding fixed. The upstream cause (on-request-only CodeRabbit with a quota) is already filed at P1 below; this PR is added to that entry's **Observed on** list.
+
+### Eval case
+None — not agent-reviewable. No defect is known to have shipped; the review that ran fixed all eight findings. The gap is review availability, not a missed defect.
+
+### Filed as
+[`categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md`](categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md) (existing, P1; **Observed on** updated)
+
+## 2026-11-12 · PR #2407 · override: `cr-out-of-band` + `cr-disposition:cr-auto-review-disabled` after CodeRabbit reviewed an earlier head and a CI-wiring commit followed
+
+### What escaped
+`feat(ui): grid of issues that left a view, newest first, with a reason` (#2407, head `34a153d01fc3`) merged 2026-11-12T18:25:22Z as `fcafc4be2`. It was merged under the shared maintainer account by a path other than the waiting `safe-merge.sh` poll (no auto-merge was armed on it), so no snapshot row was written at merge; the row was backfilled as `BACKFILLED`, `git-janitor`, `overrideLabels: ["cr-out-of-band"]`. The poll log for that head shows the CR block (`STALE_UNKNOWN`) downgraded to WARN by the label pair.
+
+The diff is large: 64 files (+3779/−46) across `Source/Core` sync, persistence, tracker and UI, a new `LeftViewHistoryService`, and a CI step in `.github/workflows/build-and-test.yml` (+9/−7). On the head:
+- CodeRabbit reviewed `60387087ca` (three reviews on 2026-11-11). After that came a develop merge-in (`0fcfd5c40a`) and one real change, `34a153d01f`, which wires the left-view bucket-E test into the CI fixture loop. CodeRabbit did not review that commit.
+- The PR body carries `adversarial-code-review: 20 findings, 1 critical + 4 medium + 5 low fixed, 10 low deferred` and `independent-review: code-review agent (separate context, saw only the diff); 20 findings, 10 fixed, 10 deferred`, both pinned to the merged head. The ten deferred lows are listed by name in the body.
+
+Both labels went on at 2026-11-12T18:03:15Z with the maintainer's OK in chat. Every other check's newest run on the head was green.
+
+### Root cause
+The external review existed for the product code, but not for the last commit, and the gate could not credit what it had. CodeRabbit's later reviews carry no `Actionable comments posted` header, so `merge-gates.sh` read the state as `STALE_UNKNOWN` and blocked by its safe default — the same parsing gap as #2401. A re-review of the CI-wiring commit would have needed a manual trigger against a spent quota. The merge was also held for a day by the #2400 UBSan crash.
+
+### Preventing gate
+None — override legitimate. CodeRabbit reviewed the product diff, the one unreviewed commit is a CI step reviewed by the separate-context code-review agent, and ten deferred lows are named in the open. The causes are already known: the gate's `STALE_UNKNOWN` reading and on-request-only review (P1, below), and the missing snapshot row from an out-of-band merge was caught by the SessionStart merge-snapshot-holes nudge that caught it. This PR is added to the P1 entry's **Observed on** list.
+
+### Eval case
+None — not agent-reviewable. No defect is known to have shipped; the deferred lows are known and listed. The gap is review availability and gate parsing, not a missed defect.
+
+### Filed as
+[`categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md`](categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md) (existing, P1; **Observed on** updated)
+
+## 2026-11-12 · PR #2401 · override: `cr-out-of-band` + `cr-disposition:cr-auto-review-disabled` after CodeRabbit reviewed the code but the gate read its clean incremental review as stale
+
+### What escaped
+`refactor(ui): move the stale-index row count into the pure header` (#2401, head `ffb8a503428a`) merged 2026-11-12T15:12:47Z as `eb0312d6c`. It went through the gate poller: its `merge-snapshots.jsonl` row reads `GATES_PASSED`, `orchestrator-automerge`, `redChecks: ["CodeRabbit"]`, `overrideLabels: ["cr-out-of-band"]`, `crState: STALE_UNKNOWN`.
+
+The diff is small UI-layer C++: `Source/Core/include/Ui/StatusBarRowCountPure.h` (+16/−1), `Source/Core/src/Ui/SmatchetStatusBarUi.cpp` (+1/−9) and `tests/Core/StatusBarRowCountPure.test.cpp` (+15). On the head:
+- CodeRabbit did review the code. Its review of `7478dc9cac` posted 1 actionable comment and 2 nitpicks; the fix landed in `979a7f8ab`, and CodeRabbit's incremental review of `979a7f8ab` posted nothing. The two later commits (`b4af5e023`, `ffb8a5034`) are develop merge-ins that do not touch the reviewed files, and a manual re-review request was refused as `Review rate limited`.
+- The PR body carries `adversarial-code-review: 1 finding, 1 fixed in 979a7f8ab`, re-pinned to the merged head with the note that it is a develop merge with no change to the reviewed files.
+
+Both labels went on at 2026-11-11T20:34:42Z with the maintainer's OK in chat. A PR comment recorded the waiver and why. Every other check's newest run on the merged head was green.
+
+### Root cause
+The external review existed; the gate could not credit it. CodeRabbit's clean incremental review has no `Actionable comments posted` header, so `merge-gates.sh` read the latest review as `STALE_UNKNOWN` and blocked by its safe default. That is the shape #2414 taught the `CR finding gate` workflow to pass. The waiver was applied before #2414 merged, and each develop merge-in afterwards reset the review state while the re-review quota was spent.
+
+The merge was further delayed by the same ghost queued check suites as #2408 (eight suites from the 20:34Z `labeled` events, `queued` with zero runs, uncancellable). An admin merge was refused with `3 of 23 required status checks are expected`; `gh pr update-branch` gave the PR a fresh head, and the normal gate poll merged it.
+
+### Preventing gate
+None — override legitimate. CodeRabbit reviewed the code and its one finding was fixed; the waiver bridged a gate that could not read the clean follow-up review and a re-review quota that was exhausted. The CR finding gate's half of the parsing gap is fixed by #2414. Whether `merge-gates.sh` reads the same shape is not verified here; the snapshot's `STALE_UNKNOWN` says it did not at merge time, and that belongs on the existing P1 entry below rather than a new one.
+
+### Eval case
+None — not agent-reviewable. No defect is known to have shipped; the review that ran found one issue and it was fixed. The gap is gate parsing and review quota, not a missed defect.
+
+### Filed as
+[`categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md`](categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md) (existing, P1; **Observed on** updated)
+
+## 2026-11-12 · PR #2408 · override: `cr-out-of-band` + `cr-disposition:cr-auto-review-disabled` on a test-tooling diff CodeRabbit never reviewed
+
+### What escaped
+`test(agent-eval): case packets request the code-review heading format` (#2408, head `dd5c0ae9c93e`) merged 2026-11-12T14:25:55Z as `96f0858bf`. It went through the gate poller: its `merge-snapshots.jsonl` row reads `GATES_PASSED`, `orchestrator-automerge`, `redChecks: ["CodeRabbit"]`, `overrideLabels: ["cr-out-of-band"]`.
+
+The diff is test tooling: `scripts/dev/agent-eval-run.sh` (+4/−2), four `tests/agent-eval/code-review/*.json` case packets (one line each) and `tests/bats/agent_eval_run.bats` (+26). No C++ and no gate script. On the head:
+- CodeRabbit never reviewed the PR. Its only comment (2026-11-11T03:24:48Z) was the notice that repositories under 10 stars get no automatic review.
+- `Cursor Bugbot` could not run (usage limit), which the gate treats as a no-wedge pass.
+- The PR body carries `adversarial-code-review: 3 findings, 2 fixed, 1 deferred to user` and `independent-review: code-review agent, separate subagent context, 2 rounds; 3 findings, 2 fixed, 1 deferred to user`. Both were re-pinned to the merged head, whose patch is identical to the reviewed `93d0bbd` (the delta is a develop merge-in).
+
+Both labels went on at 2026-11-11T20:34:46Z with the maintainer's OK in chat. A PR comment recorded the waiver and why. Every other check's newest run on the merged head was green.
+
+### Root cause
+CodeRabbit reviews this repository only on request (under 10 stars), and no request was spent on this PR while its quota was being rationed. `merge-gates.sh` held the PR on the missing review and named the `cr-out-of-band` + `cr-disposition:` pair as the escape; this PR took that documented waiver.
+
+The merge was delayed, not driven, by two unrelated blockers: the UBSan lane crash fixed by #2415, and eight check suites created by the 20:34Z `labeled` events that stayed `queued` with zero runs. GitHub would not cancel or re-run them and kept the PR `BLOCKED` with every required check green. `gh pr update-branch` gave the PR a fresh head, and the normal gate poll merged it.
+
+### Preventing gate
+None — override legitimate. It is the documented waiver for an unreviewed CodeRabbit on a code PR, applied with the maintainer's OK, on a test-tooling diff with a separate-context review recorded on the head.
+
+The upstream cause (CodeRabbit reviews only on request, Bugbot hits its usage cap) is already filed at P1: [`categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md`](categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md). This PR is added to that entry's **Observed on** list. The ghost queued suites are recorded on [`categories/tooling/2026-11-11-merge-gates-blind-to-zero-job-cancelled-run.md`](categories/tooling/2026-11-11-merge-gates-blind-to-zero-job-cancelled-run.md).
+
+### Eval case
+None — not agent-reviewable. No defect is known to have shipped; the independent review's deferred item (a layer doc outside this repository) was surfaced to the maintainer in the PR body. The gap is review availability, not a missed defect.
+
+### Filed as
+[`categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md`](categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md) (existing, P1; **Observed on** updated)
+
+## 2026-11-12 · PR #2400 · post-merge break: a required lane's new config merged with that lane `skipped`, then crashed on #2407, #2409 and #2410
+
+### What escaped
+`fix(sanitizers): UBSan + instrumented rig on the clang-cl lanes` (#2400, head `866c18161`) merged 2026-11-09T21:32:19Z as `2e1f9a0de`. It changed how the required `Sanitizer (UBSan via Clang)` check builds and runs:
+- UBSan and `/clang:-fsanitize-address-use-after-return=never` in the clang-cl arm of `cmake/Sanitizers.cmake`;
+- the doctest rig built instrumented in that job;
+- matching `CMakePresets.json`, workflow and test edits.
+
+On #2400's head that check concluded `skipped`, as did `Sanitizer (ASAN via MSVC)`. The PR merged with `cr-out-of-band` + `cr-disposition:cr-auto-review-disabled`; no other override was involved.
+
+The lane then stayed `skipped` on the develop push of `2e1f9a0de` and on the next two merges (#2392, #2414). `sanitizer-nightly.yml` went green on `2e1f9a0de` (run 42811948214), because its clang job is build-only.
+
+The first execution of the new config was on three unrelated PRs, on 2026-11-11: #2407 (run 42945983692), #2409 (42954758927) and #2410 (42965923809). Each crashed in `LaunchIntoSlot` (`Source/Core/include/Ui/AsyncLoadGatePure.h:86`) with an ASan access violation at `0x41b58abb`, inside `ex.what()` of a `catch (const std::exception&)`. All three stayed blocked until #2415.
+
+### Root cause
+Toolchain cause: the code has no UB. clang-cl 19 and 20 miscompile the ASan stack frame of a function holding a C++ catch funclet, so the funclet reads the caught exception from the wrong slot. The fault address is the ASan frame magic `0x41B58AB3` + 8. Evidence:
+- A standalone copy of the test crashes identically on clang-cl 19.1.5 with ASan alone.
+- It passes on 22.1.6.
+- The runner's image ships 20.1.8.
+
+#2400 was validated on local LLVM 22.1.6 only. Its plan says so and names the gap: "The runner's LLVM 20.1.8 may behave differently from local LLVM 22.1.6; CI on this PR is the proof."
+
+Gate holes, blameless:
+1. **The lane's trigger set omitted the lane's own config.** The `changes` job in `build-and-test.yml` sets `source_core_cpp` only for `Source/Core` and `Source/Plugins` C++. #2400 changed none, so the lane skipped on the PR that reconfigured it.
+2. **A skipped required check is a pass.** Branch protection and `merge-gates.sh` both accept `skipped`. No gate compared it with the plan's § Verification, which named this check green on this PR as the proof.
+3. **Nothing else executes clang-cl ASan code.** The nightly clang job builds and runs nothing. So once the PR-time lane skipped, the first run of the new config was on whichever Core PR came next.
+
+A fourth contributor: the toolchain was unpinned. The lane took whatever LLVM the runner image carried, so "verified locally on 22" said nothing about CI.
+
+Gate-tool provenance: check conclusions are from `gh api …/commits/<sha>/check-runs` against GitHub, 2026-11-12. The `changes`-job reading is from `build-and-test.yml` at `2e1f9a0de` and at `origin/develop` `2a22aabf1`.
+
+### Preventing gate
+Shipped in #2415:
+- The `changes` job now flips `source_core_cpp` on `cmake/Sanitizers.cmake` and `.github/actions/setup-pinned-llvm/*`. Replayed on #2400's file list, the lane runs on #2400 itself.
+- Both clang-cl lanes run a pinned LLVM 22.1.6 from `.github/actions/setup-pinned-llvm`. Its install is SHA-256-checked, and a `clang-cl --version` check fails setup on any other version.
+- `cmake/Sanitizers.cmake` refuses clang-cl < 22 under `SMATCHET_SANITIZER=asan`, so image drift fails at configure, not inside a catch block.
+
+#2415's own `Sanitizer (UBSan via Clang)` run on 22.1.6 is green, with `smatchet_tests` passed.
+
+Open, filed below (suggestion-only):
+- Add the rest of #2400's inputs to the trigger set: `CMakePresets.json`, the lane's job definition, `tests/**`.
+- A bats case pinning that set.
+- Run the instrumented rig in the nightly clang job.
+- Have `pre-ship.sh` / the plan-doc lint refuse when a check that a plan's § Verification names as the proof is `skipped` on the PR.
+
+### Eval case
+**Yes — agent-reviewable.** Input: the #2400 diff, including its plan's § Risks line "CI on this PR is the proof", together with the `changes` job's `source_core_cpp` `case` in `build-and-test.yml` as context.
+
+Reference outcome: a competent reviewer notes that the diff touches no `Source/Core` or `Source/Plugins` C++. So the `Sanitizer (UBSan via Clang)` job it reconfigures will be skipped on this PR, and the LLVM-20 proof the plan relies on never runs. The reviewer asks for the trigger set to cover `cmake/Sanitizers.cmake` before merge.
+
+No execution required: the skip is readable from the diff and the workflow. Candidate for `tests/agent-eval/code-review/_candidates/`, promoted by a human.
+
+### Filed as
+[`categories/infra/2026-11-12-delta-gated-lane-skips-the-pr-that-reconfigures-it.md`](categories/infra/2026-11-12-delta-gated-lane-skips-the-pr-that-reconfigures-it.md) (new, P1). Fix and first half of the gate: #2415.
+
+## 2026-11-11 · PR #2392 · override: `cr-out-of-band` + `cr-disposition:cr-auto-review-disabled` after a manual CodeRabbit trigger was rate-limited
+
+### What escaped
+`fix(agent-eval): parse real-mode findings from code-review severity headings` (#2392, head `ae8256ae2451`) merged 2026-11-11T03:20:47Z as `671aa9c8e`. It went through the gate poller: its `merge-snapshots.jsonl` row reads `GATES_PASSED`, `orchestrator-automerge`, `redChecks: ["CodeRabbit"]`, `overrideLabels: ["cr-out-of-band"]`, `crState: NONE+rate-limit CODE-PR-pause`.
+
+The diff is test tooling: `scripts/dev/agent-eval-run.sh` (+188/−6), `tests/bats/agent_eval_run.bats` (+286/−1) and `docs/agent-eval/result-schema.json` (+6/−1). No C++ and no gate script. On the head:
+- CodeRabbit never reviewed the PR. Its first auto-generated comment (2026-11-04) was a rate-limit notice. A human-credentialed `@coderabbitai review` from `scripts/dev/trigger-coderabbit-review.sh` at 2026-11-11T02:26:59Z got a `Review rate limited` check run (`neutral`).
+- `Cursor Bugbot` was `neutral` (`Error`).
+- The PR body carries `adversarial-code-review: 11 findings, 10 fixed, 1 deferred to user` and `independent-review: code-review agent, separate subagent context, 6 rounds; 11 findings, 10 fixed, 1 deferred to user`. Both were pinned to the merged head.
+
+Both labels went on at 2026-11-11T02:52:57Z, after the rate-limited trigger, with the maintainer's OK in chat. A PR comment recorded the waiver and why. Every other check's newest run on the head was green.
+
+### Root cause
+CodeRabbit reviews this repository only on request (under 10 stars), and the on-request review was refused by its quota. `merge-gates.sh` correctly held the PR (`NONE+rate-limit CODE-PR-pause`) and named the `cr-out-of-band` + `cr-disposition:` pair as the escape. This PR took that documented waiver.
+
+The disposition names the standing cause (auto-review off) rather than the proximate one (the manual trigger was rate-limited); `cr-disposition:cr-rate-limited` would have matched the snapshot's `crState` more exactly. Either waives the same block.
+
+Unlike #2395, the merge did not ship unreviewed: a separate-context code-review agent ran six rounds on the diff and its findings were fixed or deferred in the open. What is missing is the *external* reviewer, which is the gap the review-assurance entry tracks.
+
+### Preventing gate
+None — override legitimate. It is the documented waiver for a rate-limited CodeRabbit on a code PR, applied with the maintainer's OK, on a test-tooling diff with an independent multi-round review recorded on the head.
+
+The upstream cause (CodeRabbit reviews only on request and runs out of quota, Bugbot errors or is capped) is already filed at P1: [`categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md`](categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md). Enabling CodeRabbit auto-review is a human account action, not a gate (2026-08-19 #2127 entry). This PR is added to that entry's **Observed on** list.
+
+### Eval case
+None — not agent-reviewable. No defect is known to have shipped; the independent review's one open item (eval packets don't ask for the heading format) was surfaced and deferred to the maintainer in the PR body. The gap is review availability, not a missed defect.
+
+### Filed as
+[`categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md`](categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md) (existing, P1; **Observed on** updated)
+
+## 2026-11-10 · PR #2395 · override: `cr-out-of-band` + `cr-disposition:cr-auto-review-disabled` on a one-line relay config change CodeRabbit skipped
+
+### What escaped
+`fix(relay): send crash minidumps to the private dumps repo` (#2395, head `776c65811`) merged 2026-11-05T03:05:19Z as `06d3f4628`. It went through the gate poller: its `merge-snapshots.jsonl` row reads `GATES_PASSED`, `orchestrator-automerge`, `redChecks: ["CodeRabbit"]`, `overrideLabels: ["cr-out-of-band"]`.
+
+The diff is one line in `tools/bug-report-relay/wrangler.toml`: it sets `DUMPS_REPO`, which was empty before. On the head:
+- the `CodeRabbit` check run concluded `skipped` (auto-review is off for repositories under 10 stars), and no review was posted;
+- `Cursor Bugbot` was `neutral` (usage cap);
+- the PR body's verdict line is `adversarial-code-review: n/a — one-line config value; …`.
+
+Both labels went on at 2026-11-04T23:20:06Z, before CodeRabbit's first run. No `@coderabbitai review` comment was posted. Every other check's newest run on the head was green.
+
+### Root cause
+CodeRabbit reviews this repository only on request. `merge-gates.sh` blocks a CR-skipped head and names two ways forward: a human-triggered review (`scripts/dev/trigger-coderabbit-review.sh`), or the `cr-out-of-band` + `cr-disposition:cr-auto-review-disabled` pair. This PR took the second, the documented waiver.
+
+The change carried little risk:
+- The relay's Worker already refuses to upload a minidump unless the destination repo is private (`isDumpRepoPrivate` in `src/index.js`).
+- `test/index.test.mjs` covers the private-repo and `DUMPS_REPO`-precedence paths.
+- The PR set a value that guard checks; it did not touch the guard.
+
+So the merge shipped with no independent review of any kind. That is the open state the review-assurance ladder entry describes, accepted here on purpose for a config value.
+
+### Preventing gate
+None — override legitimate. It is the documented waiver for a CR-skipped head, on a one-line config value whose safety property is enforced and tested in code the PR did not change.
+
+The upstream cause (CodeRabbit reviews only on request, Bugbot is capped, and the self-review verdict line is a presence check) is already filed at P1: [`categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md`](categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md), actions 1 and 2 open. Enabling CodeRabbit auto-review is a human account action, not a gate (2026-08-19 #2127 entry). This PR is added to that entry's **Observed on** list.
+
+### Eval case
+None — not agent-reviewable. The diff is one correct config value, so a reviewer would rightly find nothing. The gap is review availability, not a missed defect.
+
+### Filed as
+[`categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md`](categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md) (existing, P1; **Observed on** updated)
+
+## 2026-11-10 · PR #2375, #2385, #2389 · override: `plan-lock-out-of-band` over path-only overlaps that `git merge-tree` shows clean (plus a moot `tests-out-of-band` on #2385 and #2389)
+
+### What escaped
+Three PRs merged on 2026-11-04, each past a red `Plan-lock gate` waived by `plan-lock-out-of-band`. The newest run of every other check on each merged head was green, apart from `Cursor Bugbot`, which was neutral because of its usage cap.
+
+| PR | merged (UTC) | head | locks crossed (holder) | overlap |
+|---|---|---|---|---|
+| #2375 | 05:16:26 | `8a1fcb335` | `status-bar-row-count` (#2390) | `tests/CMakeLists.txt` |
+| #2385 | 02:51:41 | `10fef8298` | `build-dir-gitignore-guard` (#2384), `fieldcatalog-snapshot` (#2375), `require-all-checks-green` (#2387) | `.gitignore`; five comment-only lines in the `fieldcatalog-snapshot` write set; `project.config.json` |
+| #2389 | 14:15:33 | `00284ee6b` | `require-all-checks-green` (#2387) | one `_doc` string in `project.config.json` |
+
+Each PR body carries one `plan-lock-disposition:` line per lock crossed. Each line names the holder, says the hunks are disjoint and reports a clean `git merge-tree`. #2375's line also records that the user approved the override in that session.
+
+#2385 and #2389 also carry `tests-out-of-band`. None of the three has a `merge-snapshots.jsonl` row.
+
+### Root cause
+This is the path-only overlap class of the #2313 and #2372 entries above, for the sixth, seventh and eighth time. A plan lock claims whole files, and `plan-lock-gate.sh` compares paths only. So a disjoint edit to a shared file (`.gitignore`, `project.config.json`, `tests/CMakeLists.txt`) reads as contention.
+
+Every holder's branch had an open PR, so the evidence that settles the overlap was on origin. Each session ran the merge by hand, recorded it and spent an override. Reproduced 2026-11-10 from this lead worktree, branched from `origin/develop` at `99b7ed8ff`: `git merge-tree --write-tree` of each PR head against each holder's PR head is clean for all five pairs:
+
+- #2375 × #2390
+- #2385 × #2384
+- #2385 × #2375
+- #2385 × #2387
+- #2389 × #2387
+
+These are the holders' final heads, not their heads at merge time. Every red has a recorded per-slug disposition.
+
+The `tests-out-of-band` labels were not load-bearing. `scripts/dev/coverage-delta-gate.sh`, run without the label on each head against its squash parent, reports `PASS — production + test files both changed`:
+- #2385: 19 production changes, 3 test changes.
+- #2389: 6 production changes, 5 test changes.
+
+### Preventing gate
+None — override legitimate. Each crossing is a disjoint-hunk overlap, recorded per slug in the PR body, and the merge is clean when replayed.
+
+The class gate is already filed, [`categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md`](categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md): settle a pushed lock's overlap with `git merge-tree`, not by path. Replayed on these three, it reports WARNs and no red, because every holder's branch was on origin. With #2313 and #2372 that makes five overrides it would have removed.
+
+These three are added to that entry's **Observed on** list. Its priority (P2) is left for the next triage.
+
+### Eval case
+None — not agent-reviewable. These are lock-granularity gate decisions, and the code on the overlaps holds no defect.
+
+### Filed as
+[`categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md`](categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md) (existing, P2; **Observed on** updated)
+
 ## 2026-11-03 · PR #2380, #2368, #2371 · direct merges past a red `All checks green (block-on-any-red)` and a never-green `CR findings (0 actionable)`, because neither is a required context
 
 ### What escaped

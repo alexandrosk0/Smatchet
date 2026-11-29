@@ -123,6 +123,10 @@ std::string GridContextDepsAdapter::CacheBackendKey() const { return ctx().Cache
 
 bool GridContextDepsAdapter::IsCacheRecreating() const { return app_.IsLocalCacheRecreating(); }
 
+smatchet::persistence::CacheEnqueueBlock GridContextDepsAdapter::EnqueueBlock() const {
+    return app_.LocalCacheEnqueueBlock();
+}
+
 std::uint64_t GridContextDepsAdapter::BackendGeneration() const { return ctx().backendGeneration_.load(); }
 
 // ---- ITicketSyncDeps ------------------------------------------------------------------
@@ -145,7 +149,14 @@ void GridContextDepsAdapter::SetBackend(std::unique_ptr<ITrackerBackend> backend
     // capture backendGeneration_ at work-capture time and drop their apply on mismatch
     // (capture-then-check — see GridLiveContext.h).
     ctx().backendGeneration_.fetch_add(1);
+    {
+        // The saved rows the refresh gate remembers belong to the namespace the pane just left.
+        std::lock_guard<std::mutex> lock(ctx().activeTicketsMutex_);
+        ctx().localRefreshGate_.ClearSavedRows();
+    }
     app_.RetireBackend(std::move(old));
+    // A pane catalog fetch parked because the pane had no backend yet (its first sync was held back) resumes now.
+    app_.notePaneBackendInstalled_(ctx().PaneId);
 }
 
 ITrackerBackendFactory* GridContextDepsAdapter::BackendFactory() { return app_.backendFactory_.get(); }
@@ -154,6 +165,16 @@ void GridContextDepsAdapter::SetCacheBackendKey(const std::string& key) { ctx().
 
 std::vector<std::string> GridContextDepsAdapter::TicketIdsRetainedByOtherContexts() const {
     return app_.CollectTicketIdsRetainedByOtherContexts(ctx());
+}
+
+bool GridContextDepsAdapter::StaleDeleteRetentionReady() const {
+    if (app_.PaneOwnedStaleDeleteReady_()) {
+        return true;
+    }
+    // A restore whose read failed stays unsettled (RP-4): this deferred stale delete is the moment to try again. No
+    // SQLite here; the restore runs on a worker, one at a time.
+    app_.LaunchPaneOwnedRestore_();
+    return false;
 }
 
 smatchet::sync::TrackerTrafficSample GridContextDepsAdapter::SampleTrackerTraffic() const {
@@ -172,6 +193,14 @@ void GridContextDepsAdapter::PublishOwnedTicketIds(const std::vector<std::string
 
 void GridContextDepsAdapter::PublishViewListedIds(const std::vector<std::string>& ids) {
     ctx().monitorState.SetViewListing(ids); // UI thread, same discipline as the other monitor bookkeeping
+}
+
+void GridContextDepsAdapter::OnViewListingCompleted(ViewListingCompletion completion) {
+    GridLiveContext& c = ctx();
+    c.monitorState.ViewListedQuery = completion.query;
+    c.monitorState.ViewListedViewId = completion.viewId;
+    c.monitorState.ViewListedViewName = completion.viewName;
+    app_.onViewListingCompleted_(c, std::move(completion));
 }
 
 // Re-pointed (Phase 3): the connectivity state moved into the GLOBAL ConnectivityMonitorService.
@@ -309,8 +338,10 @@ GridContextDepsAdapter::GetActiveTicketsSnapshotsAllPanes() const {
     return app_.CollectActiveTicketSnapshotsAcrossContexts();
 }
 
-const TrackerField* GridContextDepsAdapter::FindFieldById(const std::string& fieldId) const {
-    return app_.FindFieldById(fieldId);
+// Per-context, like AvailableFields above: a pane-frozen adapter answers from its own pane's catalog, so an
+// edit-meta check for an unfocused pane is never judged against the focused pane's field ids.
+std::shared_ptr<const TrackerField> GridContextDepsAdapter::FindFieldSnapshotById(const std::string& fieldId) const {
+    return ctx().fieldCatalog.FindFieldSnapshot(fieldId);
 }
 
 // CONST overload, distinct from the non-const RequestDeferredLiveTrackerBackendSuccessNotify above —

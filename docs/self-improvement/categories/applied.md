@@ -13,6 +13,32 @@
 
 <!-- Latest first. Append on archival. -->
 
+- 2026-11-26 · legacy-find-field-by-id-pinned-accessor · [debt] · P3 — `AppController::FindFieldById` survives as a per-thread pinned raw-pointer accessor for callers in four files
+
+Details:
+The fix for #2501 moved every caller that goes through `IAppFields`, `IAppTicketMutations` or `IEditMetaDeps` to
+`FindFieldSnapshotById`, which returns a handle that shares the lifetime of the catalog generation the field lives
+in. The raw-pointer `AppController::FindFieldById` could not be removed in the same change: two of its callers sit in
+files another branch held a plan-lock on (`Source/Core/src/Ui/SmatchetGridUiSupport.cpp`,
+`tests/ui/grid_spreadsheet_keys.test.cpp`). It stays as a non-virtual accessor backed by a `thread_local` pin
+(`Source/Core/src/AppController_CatalogAndFieldEdit.cpp`), so the pointer is valid until the calling thread's next
+call. That guarantee is a documented rule, not something the type enforces, and the pin keeps one superseded
+generation alive per calling thread. Two more test files were left on it to keep the change small:
+`tests/ui/bulk_field_edit.test.cpp` and `tests/ui/offline_first.test.cpp`. Every remaining caller reads or copies
+the field at once.
+
+Concrete next action:
+When the `input-ux-w3-grid-s4` lock lifts, move the callers in those four files to `FindFieldSnapshotById`, delete
+`AppController::FindFieldById` and its pin, and drop the legacy-pin case from
+`tests/Core/AppControllerFieldCatalog.posix.test.cpp`.
+
+Resolution: applied 2026-11-28 (batch28-grid-drafts PR, branch `claude/batch28-grid-drafts`). The callers in
+`SmatchetGridUiSupport.cpp`, `grid_spreadsheet_keys.test.cpp`, `bulk_field_edit.test.cpp` and `offline_first.test.cpp`
+moved to `FindFieldSnapshotById`; `AppController::FindFieldById`, its `thread_local` pin and the legacy-pin case in
+`AppControllerFieldCatalog.posix.test.cpp` are deleted.
+Status: applied (2026-11-28; was: open)
+Last-reviewed: 2026-11-28
+
 # `postmortem-owed.sh`'s batched GraphQL fetch times out at the default window, and the failure reads as "last 20 merges clean"
 
 - **Category**: tooling
@@ -132,197 +158,6 @@ Resolution: applied 2026-10-06 (backlog-sweep-2026-10, PR #2296) — header-only
 Status: applied (2026-10-06; was: open)
 Last-reviewed: 2026-10-06
 
-# A `SMATCHET_DEVIATION` marker wrapped across comment lines never expires
-
-- **Category**: tooling
-- **Priority**: P2
-- **Date**: 2026-09-30
-- **Observed on**: the 2026-10-01 deviation renewal (the markers renewed or resolved alongside this entry)
-- **Status**: open
-
-## What happened
-
-`deviation-overdue` reads markers one line at a time (`DEV_RE='SMATCHET_DEVIATION\((.*)\)'` in
-`agent-layer/agents/scripts/project/lint-rules.d/00-common.sh`). When a marker's reason wraps onto following
-comment lines, the `revisit=` field sits on a continuation line the rule never parses, so the marker
-never expires: the fail-open direction. Eleven wrapped markers dated 2026-09-30 / 2026-10-01 were
-past due without any gate noticing; the renewal rewrote them as single-line markers. Wrapped markers
-with later dates remain in `Source/` (for example the backend-client headers under
-`Source/Core/include/Tracker/`, `OllamaClient.cpp`, `OpenAiClient.cpp`). `dup_audit.py` has the same
-per-line reading, so a wrapped marker may also fail to suppress the clone it was written for; its
-`_ineffective_dup_deviation` diagnostic already names that cause.
-
-Most of these markers were wrapped by clang-format before `CommentPragmas: '^ *SMATCHET_DEVIATION'`
-protected them.
-
-## Concrete next action
-
-1. Rewrite the remaining wrapped markers as single-line markers, with the explanation kept as plain
-   comment prose above them.
-2. Make the grammar fail closed: in `scan_file_rules`, a comment line that contains
-   `SMATCHET_DEVIATION(` but no closing `)` emits `deviation-overdue` ("marker must be one line"),
-   like an empty `revisit=`. Add a `--selftest` case and a bats case.
-  Resolution: verified-in-tree 2026-10-04 (backlog-sweep-2026-10) — deviation-malformed (absolute-0) fails a SMATCHET_DEVIATION marker that is not one whole line with rule/reason/owner/revisit (lint-rules.d/10-line-rules.sh + 00-common.sh helpers, fixture tests/fixtures/lint_rules/deviation-malformed.cpp), so a wrapped marker can no longer dodge expiry.
-  Status: applied (2026-10-04)
-
-- 2026-09-29 · offline-first calibration (S13) · [debt] · P3 — the bulk-import hydration prefetch retries a failed fetch every frame
-
-  Details: `Ui/SmatchetBulkTicketsUi.cpp` calls `app.PrefetchIssueTicketsForKeys(keysNeedingHydration)`
-  on every frame the Bulk Import panel draws. `AppController::PrefetchIssueTicketsFrom` only
-  de-duplicates keys that are still in flight. When a fetch fails, its keys are released and the next
-  frame launches the same fetch again, with no backoff. While the tracker is reachable but failing
-  (5xx, rate limit), that is a continuous stream of doomed requests for as long as the panel is open.
-  Since S13 the prefetch is skipped while the tracker is known offline, so the offline case is covered.
-  Found by the offline-first calibration review (`offline-network-read-ungated` hit on
-  `AppController_TicketPrefetch.cpp`).
-
-  Concrete next action: route the prefetch through a `KeyedLookupCache` keyed by
-  (backend key, issue key), or keep a per-key retry-after next to `bulkImportPrefetchKeysInFlight_`.
-  After a failure the key then waits out `kLookupRetryAfterSeconds`, and `OnConnectivityRecovered`
-  clears the wait.
-  Status: applied (offline-first follow-ups) — a failed prefetch holds its (backend key, issue key) entries back for `kLookupRetryAfterSeconds`; a connectivity recovery clears every backoff
-  Last-reviewed: 2026-10-05
-
-- 2026-09-24 · offline-first sweep · [debt] · P2 — the offline-queue counts run a SQLite SELECT on the UI thread every frame
-
-  Details: `Ui/SmatchetUI.cpp` sets `d.cachedPendingFieldEditCount` from
-  `app.GetPendingFieldEdits().size()` once per frame. `OfflineQueueService::GetPendingFieldEdits`
-  loads every row through `LocalCacheManager::LoadPendingFieldEdits`, only to count them. The status
-  bar (`Ui/SmatchetStatusBarUi.cpp`) does the same for creates: `app.GetPendingCreateCount()` loads
-  every pending create through `LoadPendingCreates()` and returns `.size()`. Both reads are synchronous
-  SQLite I/O on the render path (Quality Pillar 2). They are cheap while the queue is empty, but they
-  grow with the queue, which is exactly the offline case the queue exists for. Found by the
-  offline-first sweep (docs/plans/shipped/offline-first.md).
-
-  Concrete next action: keep both counts in `OfflineQueueService` as atomics. Update them on the worker
-  after every enqueue, replay, archive and restore (the same places that already touch the tables).
-  The UI then reads the atomics and never queries SQLite in a frame.
-  Status: applied (offline-first follow-ups) — OfflineQueueService and PendingActionQueueService publish an in-memory snapshot of their tables (`Sync/PublishedSnapshot.h`), rebuilt on a worker after every change; the status bar and the Offline Queue panel read it and never query SQLite in a frame
-  Last-reviewed: 2026-10-05
-
-- 2026-09-24 · offline-first sweep · [debt] · P2 — `AppController::UpdateTicket` writes the ticket to SQLite on the UI thread
-
-  Details: `AppController::UpdateTicket` (`AppController_CatalogAndFieldEdit.cpp`) calls
-  `Cache->SaveTicket(capturedKey, ticket)` inline, and its callers apply field-edit results on the
-  UI thread (`ApplyFieldEditResult` through the grid pipeline's main-thread post-back). The write runs
-  inside `RunWriteTxnWithBusyRetry`, whose busy-retry deadline can hold the frame, so a contended
-  cache stalls the UI (Quality Pillar 2). Every queued offline edit also passes through this path when
-  it is applied locally. Found by the offline-first sweep (docs/plans/shipped/offline-first.md).
-
-  Concrete next action: post the `SaveTicket` call to a worker. Keep the key-and-generation latch
-  that precedes it (issue #1081), and pass the latched key into the worker so the write still lands
-  under the captured backend. The in-memory ticket update and `RefreshLocalData()` stay on the UI
-  thread.
-  Status: applied (offline-first follow-ups) — UpdateTicket patches the pane's row in memory on the UI thread and queues the SQLite write plus the grid re-read on a worker (`SerialTaskQueue.h`), in call order; only the latest queued save for a pane re-reads the grid
-  Last-reviewed: 2026-10-05
-
-- 2026-09-24 · offline-first sweep · [debt] · P2 — the project picker reads and parses the catalog-cache index every frame while its combo is open
-
-  Details: `Ui/SmatchetProjectPicker.cpp` `DrawRecentSection` calls
-  `FieldCatalogCache::ListCachedProjects()` on every frame the picker combo is open. That call reads
-  the field-catalog cache from disk and parses its JSON, so an open picker does synchronous file I/O
-  plus a parse on the render path (Quality Pillar 2). The cost grows with the number of cached
-  projects. Found by the offline-first sweep (docs/plans/shipped/offline-first.md).
-
-  Concrete next action: load the list once when the popup opens, on a worker, and keep it in the
-  picker's state until the popup closes. Show the previous list, or an empty list, while that load
-  runs.
-  Status: applied (offline-first follow-ups) — the picker reads the recently used projects on a worker once per popup open (`SmatchetProjectPicker::StartRecentProjectsLoad`) and draws the rows it last read
-  Last-reviewed: 2026-10-05
-
-# An orphaned plan-lock has no direct write path for a session-scoped token — release it through a closing PR's `lock-slug:` line instead
-
-- **Category**: process
-- **Priority**: P3
-- **Date**: 2026-09-10
-- **Observed on**: Issue #2182 (`refs/locks/fa-fetch-raw-host`), alongside #2183/`pillar2-shutdown-flush` (PR #2201's session) and #2198's `parent-issue-hierarchy` (same session)
-- **Status**: applied (this PR)
-
-  Concrete next action: route the prefetch through a `KeyedLookupCache` keyed by
-  (backend key, issue key), or keep a per-key retry-after next to `bulkImportPrefetchKeysInFlight_`.
-  After a failure the key then waits out `kLookupRetryAfterSeconds`, and `OnConnectivityRecovered`
-  clears the wait.
-  Status: applied (offline-first follow-ups) — a failed prefetch holds its (backend key, issue key) entries back for `kLookupRetryAfterSeconds`; a connectivity recovery clears every backoff
-  Last-reviewed: 2026-10-05
-
-# A `SMATCHET_DEVIATION` marker wrapped across comment lines never expires
-
-- **Category**: tooling
-- **Priority**: P2
-- **Date**: 2026-09-30
-- **Observed on**: the 2026-10-01 deviation renewal (the markers renewed or resolved alongside this entry)
-- **Status**: applied (2026-10-06 — both actions shipped elsewhere; closed by the Batch 26 historical review: #2290 added the absolute `deviation-malformed` rule (`dev_marker_malformed` in `lint-rules.d/00-common.sh`, called from `10-line-rules.sh`), which fails a marker that does not close with rule/reason/owner/revisit on one line, and no first-party marker under `Source/` is wrapped any more (checked 2026-10-06: none lacks `revisit=` on its own line).)
-
-## What happened
-
-`deviation-overdue` reads markers one line at a time (`DEV_RE='SMATCHET_DEVIATION\((.*)\)'` in
-`agent-layer/agents/scripts/project/lint-rules.d/00-common.sh`). When a marker's reason wraps onto following
-comment lines, the `revisit=` field sits on a continuation line the rule never parses, so the marker
-never expires: the fail-open direction. Eleven wrapped markers dated 2026-09-30 / 2026-10-01 were
-past due without any gate noticing; the renewal rewrote them as single-line markers. Wrapped markers
-with later dates remain in `Source/` (for example the backend-client headers under
-`Source/Core/include/Tracker/`, `OllamaClient.cpp`, `OpenAiClient.cpp`). `dup_audit.py` has the same
-per-line reading, so a wrapped marker may also fail to suppress the clone it was written for; its
-`_ineffective_dup_deviation` diagnostic already names that cause.
-
-Most of these markers were wrapped by clang-format before `CommentPragmas: '^ *SMATCHET_DEVIATION'`
-protected them.
-
-## Concrete next action
-
-1. Rewrite the remaining wrapped markers as single-line markers, with the explanation kept as plain
-   comment prose above them.
-2. Make the grammar fail closed: in `scan_file_rules`, a comment line that contains
-   `SMATCHET_DEVIATION(` but no closing `)` emits `deviation-overdue` ("marker must be one line"),
-   like an empty `revisit=`. Add a `--selftest` case and a bats case.
-
-# An orphaned plan-lock has no direct write path for a session-scoped token — release it through a closing PR's `lock-slug:` line instead
-
-- **Category**: process
-- **Priority**: P3
-- **Date**: 2026-09-10
-- **Observed on**: Issue #2182 (`refs/locks/fa-fetch-raw-host`), alongside #2183/`pillar2-shutdown-flush` (PR #2201's session) and #2198's `parent-issue-hierarchy` (same session)
-- **Status**: applied (PR #2211 released the lock; the recipe was codified in `docs/agent-rules/ship-loops.md` (Release wiring) by the Batch 26 historical review, 2026-10-06)
-
-## What happened
-
-`refs/locks/fa-fetch-raw-host` was claimed 2026-08-17 by branch
-`fix/fa-fetch-raw-host` for a one-line fix to
-`.github/actions/fetch-fontawesome/action.yml`. The fix landed the next day —
-folded into unrelated PR #2119 rather than shipped from the locked branch —
-so `fix/fa-fetch-raw-host` was deleted with no PR ever pointing back at the
-`fa-fetch-raw-host` slug. `lock-staleness.yml` flagged it 23 days later as
-Issue #2182.
-
-## Why the obvious fixes don't apply
-
-- `lock-cleanup.yml` only fires on `pull_request: closed` and only releases a
-  ref named by a `lock-slug:` line in *that* PR's body. A lock whose branch
-  never became a PR — or whose fix shipped under an unrelated PR, as here —
-  is orphaned forever by that path alone.
-- `lock-release.sh` pushes a ref delete straight to `refs/locks/*`, which
-  needs git credentials with write access to that namespace. A
-  session-scoped `GITHUB_TOKEN` / CCR credential does not have it —
-  confirmed by a repeatable HTTP 403 chasing the same problem for
-  `parent-issue-hierarchy` (#2198's lock), released only because the repo
-  owner ran the push locally with `SMATCHET_ALLOW_MERGED_PR_PUSH=1`.
-
-## The fix that generalizes
-
-`lock-cleanup.yml` releases on **any** PR close, merged or abandoned — so a
-PR that carries `lock-slug: <slug>` in its body releases the ref the moment
-it closes, whether or not its own diff touches the locked write-set at all.
-PR #2195 used exactly this to release `pillar2-shutdown-flush` for #2183;
-this PR does the same for `fa-fetch-raw-host` — the diff is this note, and
-the ref is released by the `lock-slug:` line in the PR body, not by the
-note's content.
-
-Any future orphaned-lock Issue where the branch is gone and no PR names the
-slug can be closed the same way: open (and merge or close) a PR whose body
-carries `lock-slug: <slug>`. No push access to `refs/locks/*` required.
-  Resolution: verified-in-tree 2026-10-04 (backlog-sweep-2026-10) — lock-staleness-sweep.sh's stale-lock Issue body offers the lock-slug PR path for agents without ref-write access; the sweep also gains a workflow_dispatch release path in this sweep.
-  Status: applied (2026-10-04)
-
 # dup_audit delta gate false-flags a clone in UNCHANGED files (winnow boundary drift)
 
 **Category**: tooling · **Priority**: P2 · **Status**: applied (fixed in the N12 slice-3 PR)
@@ -365,142 +200,204 @@ closes the false-positive class.
   Resolution: verified-in-tree 2026-10-04 (backlog-sweep-2026-10) — dup_audit.py grandfathers clones between files whose normalized token streams are unchanged at base and head (the boundary-drift case), with selftest coverage; nothing left to do.
   Status: applied (2026-10-04)
 
-- 2026-09-07 · code-review · [debt] · P2 — worker-side missing-parent fetch gates on the ACTIVE view; the grid projection gates per pane
+# The grid search box still inlines the Esc-clears-search block
 
-  Details: `TicketSyncService::FetchMissingParentsIntoQueue` decides whether to skip the keyed parent fetch
-  by reading `ConfigManager::FindActiveViewOrFirst(viewsCopy.Views, viewsCopy.ActiveViewId)`'s `HideParents`
-  and the global `TrackerConfig::LoadParentIssues` — one decision for the whole sync. But the grid's row
-  projection (`SmatchetActiveProjectGridTable.cpp`, `HierarchyOptionsForView(activeViewForGrid)`) reads
-  the hierarchy options **per pane** (ADR-0018 multi-pane views). A background pane whose own view wants
-  Story group / does not hide parents gets no parent top-up whenever the globally-active view happens to
-  hide parents — the two switches read different scopes for the same feature.
-  Found during adversarial review of docs/plans/shipped/parent-issue-hierarchy.md (PR #2198).
-
-  Concrete next action: either (a) make the worker-side gate check every open pane's view (fetch parents
-  if ANY pane wants them), or (b) document the active-view-only scope as an intentional simplification in
-  docs/guides/parent-hierarchy.md and drop the cost only when literally no pane could use the result.
-  Enumerator: `g_ui.gridPanes` (or the pane-view resolver used by `HierarchyOptionsForView` callers) is the
-  per-pane view source of truth to reconcile against.
-  Resolution: not a defect, closed 2026-10-04 (backlog-sweep-2026-10) — every sync is pane-scoped: pane-kicked syncs re-point views.ActiveViewId to the pane's own view before SyncPaneWithBackend, and the focused pane syncs against the active view, so FetchMissingParentsIntoQueue resolves each pane's own HideParents.
-  Status: applied (2026-10-04; was: open)
-  Last-reviewed: 2026-10-04
-
-# Re-running a body-reading gate replays a frozen event payload — and the rollup dedup turns that into a fresh red
-
-- **Category**: process
-- **Priority**: P2
-- **Date**: 2026-09-07
-- **Observed on**: PR #2180 (`claude/agent-layer-a1-seam`) — two `gh run rerun` invocations against run `34139417600`, the second landing a terminal `FAILURE` at `17:03:05Z` where the head had previously carried only a stale `CANCELLED`
-- **Status**: open
+- **Category**: debt
+- **Priority**: P3
+- **Date**: 2026-11-18
+- **Observed on**: PR #2443 (input UX 4.4 action keys), DRY gate after its develop merge.
+- **Status**: applied (2026-11-20; was: open)
 
 ## What happened
 
-`Intent section` was red on #2180's head. The reflex remedy — the one `merge-gates.md` documents —
-is `gh run rerun <id>`. It was issued twice. Neither run could ever have passed, and the second one
-made the gate strictly worse than before it ran.
-
-The re-trigger that actually worked was a **PR body edit**, which produced run `34147012343`,
-`SUCCESS` at `17:17:52Z`.
-
-## The mechanics, source-read
-
-1. `.github/workflows/doc-validation.yml:536` passes the body into the check as
-   `PR_BODY: ${{ github.event.pull_request.body }}` — the body **as it stood in the event payload
-   that started the run**, not the body as it stands now. `PR_HEAD_SHA` at line 537 comes from the
-   same frozen payload.
-2. `gh run rerun` re-executes a run against its **original** payload. So a rerun of a `synchronize`
-   run re-reads the body from the moment of that push. If the body was wrong then — a missing
-   `## Intent`, or a `head=` that no longer matches after a later push — it is still wrong on every
-   rerun, forever. The condition being waited on is immutable, so the retry can never converge.
-3. The workflow already knows this and says so, at `doc-validation.yml:73-79`: `edited` is in the
-   trigger list precisely so "a PR that adds or fixes its `## Intent` section via a body edit
-   re-runs the `Intent section` job and self-heals the stale-red — no wasted empty-commit push".
-   The comment documents the cure. `merge-gates.md`'s 405-recovery recipe has also warned against
-   the reflex since #2120 (2026-08-18): "do not re-run a job whose result depends on the PR body
-   (`Intent section`)". The halt-code 8 row, which is where an agent reading a BLOCK lands first,
-   does not.
-4. The rerun is not merely futile — it is **actively regressive**. `merge-gates.sh:30-32`:
-   > Rollup dedup: required CheckRuns with the same `.name` are deduped to the entry with the latest
-   > `.startedAt` so stale FAILUREs from rerun jobs don't falsely block.
-   Latest-`startedAt`-wins is the right rule for its stated purpose, but it cuts both ways: a rerun
-   always carries the newest `startedAt`, so a rerun that fails **displaces whatever was there
-   before**. On #2180 the pre-rerun state was a `CANCELLED` entry that blocked nothing; the post-rerun
-   state was a terminal `FAILURE` that blocked everything. The remedy manufactured the block it was
-   invoked to clear.
-
-## The class, and how small it is
-
-Exactly **one** PR-gating workflow in this repo reads a frozen payload field as its subject:
-
-```
-grep -rln 'github.event.pull_request.body\|github.event.pull_request.title' .github/workflows/
-  .github/workflows/doc-validation.yml     # pull_request: [opened, synchronize, reopened, edited]
-  .github/workflows/lock-cleanup.yml       # pull_request: [closed] — not a gate
-```
-
-That is the whole population today. The bound is what makes a gate cheap; the fact that the
-population is one is also why the trap has never been written down.
-
-## Why the existing docs point the wrong way
-
-[`merge-gates.md`](../../../agent-layer/docs/agent-rules/merge-gates.md) is where an agent looks when a check is red,
-and it prescribes `gh run rerun` in two places:
-
-- the halt-code 8 row (*Cancelled-while-pending*, in the halt-prompt return-code table): "Rerun the
-  named run(s) (`gh run rerun <id>` from the BLOCK output), then re-poll". **Unscoped**: nothing there
-  says "unless the workflow's subject is the event payload".
-- the 405-recovery recipe: `gh run rerun <run-id>  # the run whose job is CANCELLED, not the newer
-  one`, followed by "No push, no force, no PR-body re-pin". This one IS scoped: a few lines below it
-  says not to re-run a body-reading job (`Intent section`) and to edit the body instead (#2120).
-
-Both reruns are correct **for the concurrency-collapse case they were written for**, where the run
-never executed and the payload is irrelevant. Only the halt-code 8 row is missing the carve-out.
+The settings search (`SmatchetPreferencesUi.cpp`, #2443) and the grid search (`SmatchetGridHeaderUi.cpp`, #2435) each had the same block that makes Esc clear the query and leave the box (clear the buffer, `ClearActiveID`, drop `InputTextDeactivatedState`). #2443 moved it to `SmatchetInput::ClearSearchOnEscape` and the settings search calls it, but `SmatchetGridHeaderUi.cpp` was held by plan-lock `pane-picker-jira-sites`, so the grid copy stayed inline and the helper carries a `SMATCHET_DEVIATION(rule=duplication)` marker (revisit 2027-01-31).
 
 ## Concrete next action
 
-1. **Scope the rerun remedy in the halt-code 8 row.** The 405-recovery recipe already carries the
-   carve-out (#2120); add the same one line to the halt-code 8 row of `merge-gates.md`'s halt-prompt
-   return-code table: a rerun cannot fix a check whose input is the event payload
-   (`github.event.pull_request.*`); for those, edit the PR body to fire the `edited` trigger.
-   Enumerator: the `grep -rln` above — keep the carve-out keyed on that command, not on a hardcoded
-   workflow name, so it stays true when the population grows.
-2. **Make the workflow say it at the point of temptation.** The `doc-validation.yml:73-79` comment
-   explains why `edited` exists; extend it with the inverse — that `gh run rerun` replays the stale
-   body and can never pass. An agent reading the failing workflow should not have to find the
-   remedy doc to learn the remedy is wrong here.
-3. **Assert the property rather than the instance**, in `tests/bats/workflow_job_mask.bats` (the
-   existing workflow-YAML-shape suite): every `pull_request`-triggered workflow that references
-   `github.event.pull_request.body` or `.title` MUST list `edited` in its `types:`. Without `edited`
-   such a gate has *no* re-trigger at all short of a new commit — the failure mode one config edit
-   away from today's, and the one a name-based carve-out would not catch.
-4. **Record the dedup's second edge.** The `merge-gates.sh:30-32` comment justifies latest-wins in
-   one direction only ("stale FAILUREs … don't falsely block"). Note the other: a rerun's fresh
-   FAILURE displaces an older SUCCESS or a harmless CANCELLED. The rule is still right; a reader
-   deciding whether to rerun needs to know it is not free.
+Once `pane-picker-jira-sites` is released, replace the inline block before `##GridFilter` in `SmatchetGridHeaderUi.cpp` with `SmatchetInput::ClearSearchOnEscape(pane.gridSearchInputId, pane.gridSearchBuf);` (add `#include "Ui/SmatchetInput.h"` if missing), then delete the deviation marker above `ClearSearchOnEscape` in `Source/Core/src/Ui/SmatchetInput.cpp`. The `GridSearch` bucket-E tests cover the Esc behaviour.
 
-Triggered-follow-up: when=pr-count:base=develop;since=2026-09-07;n=20; action=re-check whether the rerun carve-out landed in merge-gates.md, whether any new workflow reads `github.event.pull_request.body` without an `edited` trigger, and whether another rerun-induced FAILURE displaced a green; baseline=1 rerun-manufactured FAILURE on PR #2180 and 1 payload-reading gate repo-wide, 2026-09-07; fired=2026-10-05 (carve-out landed in merge-gates.md halt-code-8 row + 405 recipe; tests/bats/workflow_event_payload.bats finds no payload-reading workflow without `edited`; rerun-displaced-green incidence not checked — needs run history)
-  Resolution: applied 2026-10-05 (backlog-sweep-2026-10, PR #2296) — (1) carve-out in merge-gates.md at the halt-code-8 row and the 405 recipe; (2) the inverse warning in doc-validation.yml's edited comment; (3) tests/bats/workflow_event_payload.bats asserts every pull_request workflow reading the body/title lists edited (closed-only exempt); (4) the dedup's second edge is documented in merge-gates.sh.
-  Status: applied (2026-10-04)
+## Resolution
 
-- 2026-09-07 · code-review · [tooling] · P2 — `SmatchetLocalization::T(key, fallback)` returns the call-site fallback for en-US, not the table's English column — editing one without the other is a silent no-op
+Applied 2026-11-20 (input UX Wave 2 lock deferrals, branch `claude/vigorous-khayyam-8e2d16`): the grid search box calls `SmatchetInput::ClearSearchOnEscape(pane.gridSearchInputId, pane.gridSearchBuf)` and the inline block is gone; the `SMATCHET_DEVIATION(rule=duplication)` marker above the helper is deleted. Behaviour unchanged, covered by the existing `GridSearch` bucket-E Esc cases.
 
-  Details: `TranslateEntryLocked` (`Source/Core/src/SmatchetLocalization.cpp`) returns
-  `fallback ? fallback : entry.English` for the active en-US language — the `kEntries` table's English
-  column is used only as an *overrides lookup key* (`overrides.find(entry.English)`), never rendered
-  directly. A diff that edits only `kEntries`'s English string (e.g. renaming a label) changes nothing
-  user-visible in English; the call-site `T("key", "...")` literal is what actually renders. This bit twice
-  in one session on the same PR (#2198): the author renamed "Story group" -> "Parent group" by editing only
-  the table row, and a review pass initially read the table as the source of truth too before tracing the
-  function. The mismatch also silently broke the feature's only bucket-E UI-test coverage — the test's item
-  ref matched the (unwritten) new label, so `ClickSortByCheckbox` never resolved it.
-  Found during adversarial review of docs/plans/shipped/parent-issue-hierarchy.md.
+- 2026-11-19 · input-ux-w2-action-keys · [debt] · P2 — Archive the `input-ux-w2-action-keys` plan (move to `shipped/` and add the INDEX row) once `docs/plans/INDEX.md` is free
 
-  Concrete next action: document the fallback-wins-for-en-US contract in `docs/agent-rules/cpp-rules.md`
-  § Conventions (near any existing localization guidance), and add a cheap delta-gated check: for every
-  changed `kEntries` row `{"<key>", "<english>", ...}` in `SmatchetLocalization.cpp`, grep the repo for
-  `T("<key>"` call sites and flag if none of their literal fallback strings match the new `<english>` value.
-  Enumerator: the `kEntries` array in `Source/Core/src/SmatchetLocalization.cpp`; rule id sketch
-  `localization-english-fallback-drift`.
-  Resolution: applied 2026-10-05 (backlog-sweep-2026-10, PR #2296) — docs/agent-rules/cpp-rules.md § Localization states the fallback-wins rule; agents/scripts/project/test-localization-drift.sh (WARN-first; --diff/--all/--strict/--selftest; C-escape aware) compares call-site fallbacks with the table's English column. Whole-tree: 380 call sites, 3 drifts, all real (toast.reverted_layout, cmdpalette.destructive_hint, whisper.preferences.testConnection.failure) — product text, so filed as GitHub Issue #2305 rather than changed here (visual-validation rule).
-  Status: applied (2026-10-04; was: open)
-  Last-reviewed: 2026-10-04
+Details:
+PR #2443 (Wave 2 piece 4.4) left its plan under `docs/plans/active/` although the Implementation log, Deviations and
+Verification (actual) are filled in. Plan-lock `pane-picker-jira-sites` (branch `claude/plus-dropdown-two-jira-261a42`)
+holds `docs/plans/INDEX.md`, and both the pre-push gate and the CI `Plan-lock gate` refuse a diff that touches it, so
+the index row and the `git mv` were taken out of the PR (owner instruction) instead of overriding the lock.
+
+Concrete next action:
+After #2443 merges and the lock is released: in a docs-only change, flip the plan's Status to `shipped`,
+`git mv` it from `docs/plans/active/` into `docs/plans/shipped/` (same basename), delete its
+`## Archive` block, run `bash agent-layer/agents/scripts/core/test-plan-index.sh --fix`, and ship it as a pure-docs PR.
+
+Resolution: applied 2026-11-20 (input UX Wave 2 lock-deferrals PR, branch `claude/vigorous-khayyam-8e2d16`). The
+plan's Status is `shipped`, it moved to `docs/plans/shipped/input-ux-w2-action-keys.md` with its `## Archive` block
+deleted, and `test-plan-index.sh --fix` regenerated `docs/plans/INDEX.md`. It went in alongside the row-14 code it was
+waiting on, not as a separate docs PR, so the plan's last open item and its archive land together.
+Status: applied (2026-11-20; was: open)
+Last-reviewed: 2026-11-20
+
+# ConfigSaveConcurrency "flushes on Stop" can fail under the coverage lane
+
+- **Category**: test
+- **Priority**: P3
+- **Date**: 2026-11-26
+- **Observed on**: PR #2496 (input UX Wave 2 leftover), `Coverage (windows-2022 + OpenCppCoverage)`, attempt 1 (job 139447158443, 2026-11-25). The PR does not touch config code. Attempt 2 failed on a Chocolatey 504 while installing OpenCppCoverage; attempt 3 passed.
+- **Status**: applied 2026-11-27: the cause is confirmed from the code; the test now waits for the worker's writes on disk before `Stop()`, and the product exposure is tracked as alexandrosk0/Smatchet#2529
+
+## What happened
+
+`tests/Core/ConfigSaveConcurrency.test.cpp`, case "config_save worker persists both config kinds and flushes on Stop", failed at line 118:
+
+```
+CHECK( ConfigManager::LoadAnnotateAnalysis().ChangelistCacheMaxEntries == 256 ) is NOT correct!
+```
+
+The case enqueues a tracker config and then an annotate config, calls `smatchet::config_save::Stop()`, and expects both on disk. The tracker check on the line before it passed. 4437 of the 4438 cases passed in that run. Locally the case passed 3 runs out of 3.
+
+The likely cause, not confirmed: `Stop()` (`Source/Core/src/ConfigSaveWorker.cpp`) waits at most `kStopDrainBudget` (250 ms) for queued writes. After that it logs `config_save: drain budget exhausted; dropping pending config write(s)` and drops them by design. Under OpenCppCoverage instrumentation two config writes can take longer than 250 ms, so the annotate write is dropped and the test sees the old value. The test treats a best-effort drain as a guarantee.
+
+## Concrete next action
+
+- Confirm it: run the case in a loop under OpenCppCoverage, or with an artificial delay in the worker's write. Check whether the drain-budget warning is logged on the failing run. The failing job's log has no `drain budget exhausted` line, but that does not rule the cause out until it is known whether the test binary's `LOG_WARN` output reaches the job log at all.
+- If confirmed, make the test independent of the budget. For example, wait until the worker has written both configs (poll the files, or add a test-only "queue empty" query) before calling `Stop()`. Or add a test-only override of the budget. Do not raise the shipping budget for the test's sake.
+- If the warning is not logged, the cause is something else, such as write ordering between the two kinds: raise a GitHub Issue instead, since a lost config write is user-observable.
+
+## Resolution
+
+The cause is the `Stop()` drain budget, not write ordering between the two kinds. `Stop()` sets its deadline once, at entry (`Source/Core/src/ConfigSaveWorker.cpp:195`, `kStopDrainBudget` of 250 ms at `:31`), so the time of a write already in flight counts against the budget. The sequence that fits the failing run: the worker took the tracker slot on its own and started the whole-image tracker write (`ConfigManager::FlushPendingTrackerSave`, `:123`); the test thread then queued the annotate config and called `Stop()`. The tracker write ran past 250 ms under OpenCppCoverage, so `Stop()` cleared the still-queued annotate slot (`:210-216`) and the worker returned without writing it (`:157-159`). The value the test saw, 512, is the `AnnotateAnalysisConfig` default that `LoadAnnotateAnalysis` returns when no `annotate_analysis` section is on disk, which confirms the write never happened.
+
+The job log had no `drain budget exhausted` line because the logger has no stdout, stderr or debugger sink (`Source/Core/src/Logger.cpp`). In the unit-test binary no file sink is set either (`SetFileSinkPath` is called only by the Standalone and Android mains), so the warning lands only in the in-memory ring buffer and is never visible in the job log.
+
+Fix: `tests/Core/ConfigSaveConcurrency.test.cpp` no longer treats the bounded drain as a guarantee. A helper, `WaitForConfigOnDisk`, polls until the worker has written what the case expects (30 s deadline, then a clean `REQUIRE` failure), and only then calls `Stop()`. The raw-keys case had the same exposure and gets the same wait. The stale comments that promised `Stop()` flushes everything are corrected, in the test and at `Source/Core/src/Ui/SmatchetUI_Layout.cpp` (the quit-time prefs enqueue). The shipping budget is unchanged.
+
+The same mechanism can drop a settings change made just before quit, when another config write is in flight for longer than the budget at shutdown. That is user-observable, so it is tracked as a GitHub Issue: alexandrosk0/Smatchet#2529.
+Status: applied (2026-11-27; was: open)
+Last-reviewed: 2026-11-27
+
+# Field-icon bucket-E test (priority_icon_bad_bytes) deferred; LaunchIconResolve has no UI-side test
+
+- **Category**: test
+- **Priority**: P2
+- **Date**: 2026-11-28
+- **Observed on**: the FI (file, icon and attachment caches) workstream of `docs/plans/cache-hardening.md`, FI-5 slice.
+- **Status**: applied (tests/ui/priority_icon_bad_bytes.test.cpp; memo expiry split into the negative-memo-has-no-clock-seam entry)
+
+## What happened
+
+The plan's Verification section lists a bucket-E test `tests/ui/priority_icon_bad_bytes.test.cpp` (one launch, a bad cached icon file removed, the fallback drawn, the negative memo expiring after a faked 5 minutes). It was not written: the Linux build environment has no GLFW/X11 and no UI test engine, so it could not be run or even linked. The disk-cache half (`SmatchetFieldIconDiskCache`) and the pure rules are covered by doctest cases that do run.
+
+`SmatchetFieldIconRender::SetIconFetchFnForTest` was added for that test and has no caller yet. The UI-side logic in `LaunchIconResolve` (mark before launch, release exactly once, a throwing launch, one completion post, memo expiry) therefore has no automated test.
+
+## Concrete next action
+
+Write the bucket-E test (or a rig doctest that drives `LaunchIconResolve` through the hook with a fake fetch and a fake clock), run it where the full rig builds, and give `SetIconFetchFnForTest` its first caller.
+# Shutdown tail flush: "no grid re-read" and the roster bucket-E test are not asserted
+
+- **Category**: test
+- **Priority**: P3
+- **Date**: 2026-11-28
+- **Observed on**: the cache-hardening RP-3 / EM-4 follow-up PR (shutdown flush, user-roster latest-wins queue).
+- **Status**: applied
+
+## What happened
+
+`docs/plans/cache-hardening.md` § Verification asks for two checks the follow-up PR does not carry:
+
+1. `AppControllerShutdown.posix` should assert that the tail flush runs a stranded `UpdateTicket` save **without** a grid re-read. The `shuttingDown_` early return in `AppController::SaveTicketThenRefresh_` is exercised by the existing case `~AppController's tail flush saves an UpdateTicket posted after the shutdown flag` (the row reaches the file and nothing crashes), but nothing counts re-reads, so a regression that re-read at quit would not fail a test.
+2. EM-4's bucket-E case `UsersRoster_SavesInOrder` in `tests/ui/offline_first.test.cpp` is replaced by the bucket-A cases `~AppController leaves the newest user roster in the cache file and never an older one` and `AppController::FlushUsersRosterSaves waits for a queued roster save`, which pin the same order and flush contract without the ImGui rig.
+
+## Concrete next action
+
+- Give `RefreshLocalDataCheckedImpl_` (or the posix test seam) an observable re-read counter, then assert `0` re-reads across the tail flush in the posix case above.
+- Add `UsersRoster_SavesInOrder` to `tests/ui/offline_first.test.cpp` only if a roster-in-the-grid behaviour is found that the bucket-A cases cannot reach; otherwise close this half as covered.
+
+Resolution: applied 2026-11-28 (cache-hardening wave, follow-up PR to #2548). (1) `AppController::SetLocalDataRefreshCounterForTest` counts each grid re-read the cache refresh makes; `AppControllerShutdown.posix` now asserts `0` re-reads after the tail flush runs a stranded `UpdateTicket` save. Mutation-checked: with the `shuttingDown_` early return in `SaveTicketThenRefresh_` disabled the case fails (`1 == 0`). (2) Bucket-E case `OfflineFirst/UsersRoster_SavesInOrder` added to `tests/ui/offline_first.test.cpp` (twenty stale rosters then the fixture roster; the restored roster is the newest and no stale account appears). It does not build or run in the Linux container; CI's bucket-E lane is its proof.
+# The plan CI-proof gate reads the `_*.md` meta-files in `docs/plans/active/` as plans
+
+- **Category**: tooling
+- **Priority**: P3
+- **Date**: 2026-11-25
+- **Observed on**: independent review of the agent-layer bump 75e1728 -> 4334c2b (the-unwilling-agentic-bunch#23, the plan CI-proof gate). Latent: nothing has fired yet.
+- **Status**: applied — host side applied: `plan-ci-proof-check.sh` excludes `docs/plans/{active,shipped}/_*` from its pathspecs and filters through `_mg_planproof_is_plan`. Layer side in the-unwilling-agentic-bunch#27 (`_mg_planproof_is_plan` skips `_*`); reached the host with the agent-layer bump in #2538.
+
+## What happened
+
+`_mg_planproof_is_plan` in `agent-layer/agents/scripts/core/merge-gates.d/30-plan-proof.sh` accepts any `docs/plans/active/*.md` or `docs/plans/shipped/*.md` one level deep. That glob also matches the three meta-files in `docs/plans/active/`, which are not plans:
+
+- `_plan-template.md` has a real `## Verification` heading (line 99).
+- `_plan-locks.generated.md` is bot-rendered.
+- `_plan-locks-archive.md` is the archive of released locks.
+
+Placeholder names such as `<check>` are already filtered out. But a docs-only edit to the template that adds a real check name as an example (`CI: "Sanitizer (UBSan via Clang)" green on this PR`) would be read as a proof. A docs-only PR skips that lane, so the gate would block the merge with `BLOCK: plan CI-proof skipped …`.
+
+The host's pre-push predictor, `scripts/dev/plan-ci-proof-check.sh`, has the same scope. Its pathspecs (lines 141-143) are `docs/plans/active/*.md` and `docs/plans/shipped/*.md`, which also match `_*.md`, so it would predict the same false skip.
+
+## Concrete next action
+
+Make both copies skip a basename that starts with `_`:
+
+- In the layer, add `docs/plans/active/_*|docs/plans/shipped/_*) return 1 ;;` ahead of the accepting arm in `_mg_planproof_is_plan`. Add a fixture to `agent-layer/tests/bats/merge_gates.bats` where an added `CI:` line in `_plan-template.md` is ignored.
+- In the host, add the exclude pathspecs `':(exclude)docs/plans/active/_*'` and `':(exclude)docs/plans/shipped/_*'` to the three `git diff` / `git ls-files` calls in `plan-ci-proof-check.sh`.
+
+The fix in [`2026-11-25-plan-proof-parser-hand-copied-host-vs-layer.md`](applied.md) would let the host take the layer's `_mg_planproof_is_plan` and fix both at once.
+
+# The plan CI-proof gate turns a failed commit-status read into a final "never ran" block
+
+- **Category**: tooling
+- **Priority**: P3
+- **Date**: 2026-11-25
+- **Observed on**: independent review of the agent-layer bump 75e1728 -> 4334c2b (the-unwilling-agentic-bunch#23, the plan CI-proof gate). Latent: nothing has fired yet.
+- **Status**: applied — fixed in the-unwilling-agentic-bunch#27 (a failed commit-statuses read prints UNDECIDED and holds the poll); reached the host with the agent-layer bump in #2538.
+
+## What happened
+
+`_mg_plan_proof_verdict` in `agent-layer/agents/scripts/core/merge-gates.sh` looks up each proof check on the PR head in two steps:
+
+1. It reads the check runs for that name. A failed read prints `UNDECIDED` and sets `undecided=1`, so the poll holds and retries.
+2. When no check run of that name exists (`absent`), it falls back to the head's commit statuses (around line 607):
+
+   ```bash
+   contexts="$(gh api "repos/${owner}/${repo}/commits/${sha}/statuses?per_page=100" --paginate \
+       --jq '.[].context' 2>/dev/null || true)"
+   ```
+
+   The `|| true` swallows a failure. A transient REST error leaves `contexts` empty and `concl` stays `absent`, which the gate treats as a skip.
+
+So a REST blip in step 2 is reported as `BLOCK: plan CI-proof skipped …`, with the proof check listed as never having run. That is rc 1, which ends the poll at once. Step 1 handles the same kind of failure as a retry.
+
+`merge-watcher.py` re-polls every cycle, so it recovers on the next poll. An orchestrator `poll_merge_gates` call halts immediately and names the wrong cause, which sends the session hunting for a skipped lane that does not exist.
+
+## Concrete next action
+
+Make step 2 match step 1: drop the `|| true`, and when the `statuses` read fails, print `UNDECIDED\t the commit statuses for "<check>" (<path>) could not be read`, set `undecided=1` and `continue`. Add a fixture to `agent-layer/tests/bats/merge_gates.bats` with a stubbed `gh` whose `check-runs` call returns an empty list and whose `statuses` call fails. Assert rc 2 (undecided), not rc 1.
+
+# The plan CI-proof parser is hand-copied between the host's pre-push check and the layer's merge gate
+
+- **Category**: tooling
+- **Priority**: P3
+- **Date**: 2026-11-25
+- **Observed on**: independent review of the agent-layer bump 75e1728 -> 4334c2b (the-unwilling-agentic-bunch#23, the plan CI-proof gate).
+- **Status**: applied — `scripts/dev/plan-ci-proof-check.sh` now sources the layer's `merge-gates.d/30-plan-proof.sh` and delegates to `_mg_planproof_checks` / `_mg_planproof_is_plan`, failing closed (exit 2) when the module or a function is missing; its own copy of the parser is gone. Its bats suite now runs the layer's parser, so it is the cross-copy test.
+
+## What happened
+
+Two scripts decide which `CI: "<check>" green on this PR` lines in a plan's `## Verification` section count as proofs:
+
+- the host's pre-push predictor, `scripts/dev/plan-ci-proof-check.sh` (parser around lines 85-110);
+- the layer's merge-time gate, `agent-layer/agents/scripts/core/merge-gates.d/30-plan-proof.sh` (`_mg_planproof_checks`, around line 98).
+
+The parser is the same code in both: the fence-tracking awk, the `## Verification` section awk with its added-line filter, and the `grep -oE` / `sed -E` / `grep -vE '^<[^>]*>$'` pipeline. The host copy carries a comment saying it is kept in step with the layer's, but nothing checks that. No test in the host or the layer runs both copies on the same fixtures. A search of `tests/`, `scripts/` and `.github/` for `30-plan-proof` and `_mg_planproof` finds no shared test.
+
+If they drift, pre-ship predicts one verdict and the merge gate applies another. The point of the pre-push check is to catch at push time the skip the gate would block on at merge.
+
+## Concrete next action
+
+Have the host source the layer module instead of keeping its own copy. `plan-ci-proof-check.sh` sources `"$AGENT_LAYER_ROOT/agents/scripts/core/merge-gates.d/30-plan-proof.sh"`, which only defines functions and is safe to source, then calls `_mg_planproof_checks <file> <added>` and `_mg_planproof_is_plan`. Delete the host's copy of the awk/grep pipeline.
+
+Resolve `AGENT_LAYER_ROOT` the way the other host wrappers do, through `scripts/dev/project-config.sh`, and fail closed when the mount is missing. Keep the existing host bats cases for `plan-ci-proof-check.sh`. They become the cross-copy test, because they now run the layer's parser.
+
+Doing this also lets the `_*.md` fix in [`2026-11-25-plan-proof-gate-reads-plans-dir-meta-files-as-plans.md`](applied.md) land in one place.

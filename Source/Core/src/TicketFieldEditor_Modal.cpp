@@ -1,9 +1,13 @@
 #include "TicketFieldEditor.h"
+#include "DraftStore.h"
 #include "TicketFieldEditor_detail.h"
 
 #include "Commands/IAppThreading.h"
 #include "CppSyntaxHighlight.h"
 #include "DictationInsertionRouter.h"
+#include "Interfaces/IAppTicketMutations.h" // LatchLongTextOwnerTarget
+#include "Logger.h"
+#include "PendingActionTypes.h" // PendingActionTarget: the pane an open acts for
 #include "SmatchetFieldRender.h"
 #include "MarkdownConvert.h"
 #include "MarkdownPreviewRender.h"
@@ -14,6 +18,9 @@
 #include "TrackerFieldSchema.h"
 
 #include "Json/BoundedJsonParse.h"
+#include "Ui/DialogKeysPure.h"
+#include "Ui/GestureKeys.h"
+#include "Ui/SmatchetDialogScope.h"
 
 #include "Ui/SmatchetModalPopupOpen.h"
 #include "Ui/SmatchetToast.h"
@@ -37,6 +44,7 @@ extern UiDrawSession g_ui;
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -93,6 +101,15 @@ struct ActiveLongTextEditorState {
     std::string BufferSeedShown;
     bool Active = false;
     bool JustOpened = false;
+    /// The popup was dismissed around unsaved text (the title-bar X, or another popup replacing it):
+    /// the next frame puts the editor back with the discard confirm up instead of dropping the text.
+    bool ReopenForDiscardConfirm = false;
+    /// Frame of the last such re-open. A second dismissal right after it means something keeps
+    /// closing the popup; the editor then closes rather than re-opening every frame.
+    int ReopenFrame = -1;
+    /// Give the text editor the keyboard on its next draw: set when the editor opens and when the
+    /// discard confirm is answered with "keep editing", so typing carries on without a click.
+    bool FocusEditorPending = false;
     /// Three-way preview mode. Ctrl+P cycles Edit -> Split -> Preview -> Edit.
     enum class PreviewModeT { EditOnly, Split, PreviewOnly };
     PreviewModeT PreviewMode = PreviewModeT::EditOnly;
@@ -111,14 +128,45 @@ struct ActiveLongTextEditorState {
     /// Pillar 2 — set while a worker thread computes the Markdown seed from a large rich value.
     /// Buffer holds a placeholder until the worker posts back via MainThreadDispatcher.
     bool LoadingMarkdown = false;
-    /// Monotonically-increasing generation token. Worker compares against current LoadGen on
-    /// post-back and discards if the user opened a different editor since dispatch.
+    /// Generation token of this open. Worker compares against current LoadGen on post-back and
+    /// discards if the user opened a different editor since dispatch.
     int LoadGen = 0;
+    /// The buffer was filled from an unsaved edit kept by an earlier open (DraftStore, surface "longtext").
+    bool DraftRestored = false;
+    /// That kept edit started from text that is not what the editor was seeded with this time: the saved
+    /// value changed in between.
+    bool DraftBaseChanged = false;
+    /// The pane this open acts for, latched once at the open (OpenLongTextEditor's `owner`). The draft scope
+    /// names its tracker site and Save is bound to it, whichever pane hosts the modal (#2504). Reset by
+    /// CloseLongTextEditor, so its backend handle never outlives the open.
+    PendingActionTarget Target;
+    /// LongTextDraftScope of Target. Empty when the target has no tracker site: nothing is kept or put back.
+    std::string DraftScope;
+    /// A draft kept before drafts named their site may be brought back by this open: every live pane context
+    /// was on Target's site when it opened (LegacyLongTextDraftAdoptable).
+    bool LegacyDraftAdoptable = false;
 };
 
 ActiveLongTextEditorState s_ActiveLongTextState;
+/// Source of LoadGen. Kept outside the state because a close resets the state: counting from there
+/// would hand the next open the same number, and a late seed for the editor just closed would
+/// land in the new one.
+int s_LongTextLoadGenCounter = 0;
+
+#if defined(SMATCHET_BUILD_UI_TESTS)
+// Latched by RenderLongTextModal for SmatchetTest_GetLongTextEditorSnapshot: a popup can only be
+// asked about from the window that opened it.
+bool s_LongTextDiscardConfirmOpenForTests = false;
+// Latched by CommitLongTextEdit when it hands an edit to the grid pipeline; reset by each open.
+std::string s_LongTextLastCommitTargetBackendKeyForTests;
+std::string s_LongTextLastCommitTargetPaneIdForTests;
+#endif
 
 constexpr const char* kLongTextModalPopupId = "EditLongTextModal";
+// "###": the id stays stable while the visible title is translated.
+constexpr const char* kLongTextDiscardPopupId = "Discard changes?###LongTextDiscardConfirm";
+// A dismissal this soon after a guarded re-open is not the user: give up instead of looping.
+constexpr int kLongTextReopenSettleFrames = 2;
 
 using TicketFieldEditorLongTextPure::ClassifyRichValue;
 
@@ -136,6 +184,10 @@ using TicketFieldEditorLongTextPure::RoundTripPreview;
 struct LongTextModalCtx {
     ActiveLongTextEditorState::PreviewModeT EffectiveMode = ActiveLongTextEditorState::PreviewModeT::EditOnly;
     bool CtrlDown = false;
+    /// The discard confirm was up when this frame began: the editor's own shortcuts stand down.
+    bool DiscardConfirmOpen = false;
+    /// Hand the keyboard to the text editor this frame (see FocusEditorPending).
+    bool FocusEditor = false;
     float SplitterW = 6.0f;
     float PanesW = 0.0f;
     float EditorW = 0.0f;
@@ -188,6 +240,110 @@ void DrawLongTextSourcePane() {
 
 // Draws the required-field marker and the loading / raw-HTML / dropped-ADF-nodes fidelity banners
 // at the top of the modal. Extracted verbatim from RenderLongTextModal; behaviour byte-identical.
+// ---- Kept edit (docs/plans/input-ux-w2-drafts-undo.md): an unsaved edit survives a close, a restart and
+// a crash, per tracker site, issue and field (#2504). The draft is the buffer plus the seed it started from.
+constexpr const char* kLongTextDraftSurface = "longtext";
+
+// Keeps the buffer as the draft while it differs from the seed; erases the draft when it does not (a
+// value typed back to the original is no edit). Never while the value is still loading, and never for an
+// open with no tracker site to name (empty DraftScope).
+void SaveLongTextDraft() {
+    const ActiveLongTextEditorState& st = s_ActiveLongTextState;
+    if (!st.Active || st.LoadingMarkdown || st.Buffer.empty() || st.DraftScope.empty()) {
+        return;
+    }
+    const std::string text(st.Buffer.data());
+    if (text == st.BufferSeedShown) {
+        smatchet::drafts::Erase(kLongTextDraftSurface, st.DraftScope);
+    } else {
+        smatchet::drafts::Put(kLongTextDraftSurface, st.DraftScope, text, st.BufferSeedShown);
+    }
+}
+
+void EraseLongTextDraft() {
+    if (!s_ActiveLongTextState.DraftScope.empty()) {
+        smatchet::drafts::Erase(kLongTextDraftSurface, s_ActiveLongTextState.DraftScope);
+    }
+}
+
+// A draft kept before drafts named their site that this open may not bring back stays in the store (and in
+// smatchet_drafts.json); say so once per draft, so the text can be recovered by hand. UI thread only.
+void LogHiddenLegacyLongTextDraftOnce(const std::string& legacyScope) {
+    static std::set<std::string> s_logged;
+    if (!s_logged.insert(legacyScope).second) {
+        return;
+    }
+    LOG_INFO("LongTextDraft: an unsaved edit of %s field '%s' was kept before drafts named their tracker site, "
+             "and the open panes are not all on this editor's site, so it is not offered (#2504). It stays in "
+             "smatchet_drafts.json (surface \"%s\", scope \"%s\").",
+             s_ActiveLongTextState.IssueId.c_str(), s_ActiveLongTextState.Field.Id.c_str(), kLongTextDraftSurface,
+             legacyScope.c_str());
+}
+
+// Moves a draft kept under the site-less scope (before #2504) to this open's scope when only this site is
+// open, so it comes back here and on no other site. Leaves it where it is otherwise.
+bool AdoptLegacyLongTextDraft(smatchet::drafts::DraftEntry& out) {
+    const ActiveLongTextEditorState& st = s_ActiveLongTextState;
+    const std::string legacy = TicketFieldEditorLongTextPure::LegacyLongTextDraftScope(st.IssueId, st.Field.Id);
+    smatchet::drafts::DraftEntry kept;
+    if (!smatchet::drafts::Get(kLongTextDraftSurface, legacy, kept)) {
+        return false;
+    }
+    if (!st.LegacyDraftAdoptable) {
+        LogHiddenLegacyLongTextDraftOnce(legacy);
+        return false;
+    }
+    if (kept.Text.empty() || kept.Text == st.BufferSeedShown) {
+        return false; // nothing to bring back
+    }
+    if (!smatchet::drafts::Put(kLongTextDraftSurface, st.DraftScope, kept.Text, kept.Base)) {
+        return false; // over a bound: leave the old entry where it is
+    }
+    smatchet::drafts::Erase(kLongTextDraftSurface, legacy); // moved: it belongs to this site only now
+    // The move cannot be undone, so it is logged: a draft typed on a site whose pane has since closed would land
+    // here unwarned when both sites hold the same field text.
+    LOG_INFO("LongTextDraft: adopted an unsaved edit of %s field '%s' kept before drafts named their tracker site "
+             "(#2504); it now belongs to scope \"%s\" (surface \"%s\").",
+             st.IssueId.c_str(), st.Field.Id.c_str(), st.DraftScope.c_str(), kLongTextDraftSurface);
+    out = kept;
+    return true;
+}
+
+// After the buffer holds the seed: puts back the edit kept for this site, issue and field, when there is one.
+void RestoreLongTextDraft() {
+    ActiveLongTextEditorState& st = s_ActiveLongTextState;
+    st.DraftRestored = false;
+    st.DraftBaseChanged = false;
+    if (st.Buffer.empty() || st.DraftScope.empty()) {
+        return;
+    }
+    smatchet::drafts::DraftEntry draft;
+    const bool found =
+        smatchet::drafts::Get(kLongTextDraftSurface, st.DraftScope, draft) || AdoptLegacyLongTextDraft(draft);
+    if (!found || draft.Text.empty() || draft.Text == st.BufferSeedShown) {
+        return;
+    }
+    const std::size_t copy = (std::min)(draft.Text.size(), ActiveLongTextEditorState::kBufferSize - 1);
+    std::memcpy(st.Buffer.data(), draft.Text.data(), copy);
+    st.Buffer[copy] = '\0';
+    st.DraftRestored = true;
+    st.DraftBaseChanged = draft.Base != st.BufferSeedShown;
+}
+
+// "Use saved text": the buffer goes back to the seed and the kept edit is dropped.
+void DropRestoredLongTextDraft() {
+    ActiveLongTextEditorState& st = s_ActiveLongTextState;
+    EraseLongTextDraft();
+    st.DraftRestored = false;
+    st.DraftBaseChanged = false;
+    if (st.Buffer.empty()) {
+        return;
+    }
+    const std::size_t copy = (std::min)(st.BufferSeedShown.size(), ActiveLongTextEditorState::kBufferSize - 1);
+    std::memset(st.Buffer.data(), 0, st.Buffer.size());
+    std::memcpy(st.Buffer.data(), st.BufferSeedShown.data(), copy);
+}
+
 void DrawLongTextBanners() {
     ImGui::Text("Edit %s — %s", s_ActiveLongTextState.FieldLabel.c_str(), s_ActiveLongTextState.IssueId.c_str());
     // Required-field marker: red asterisk with tooltip, mirrors the inline-glyph in new-issue draft rows.
@@ -206,6 +362,20 @@ void DrawLongTextBanners() {
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.6f, 0.85f, 1.0f, 1.0f));
         ImGui::TextUnformatted("Loading description...");
         ImGui::PopStyleColor();
+    }
+
+    if (s_ActiveLongTextState.DraftRestored && !s_ActiveLongTextState.LoadingMarkdown) {
+        ImGui::TextWrapped("%s", SmatchetLocalization::T("longtext.draft_restored",
+                                                         "Restored your unsaved edit from an earlier session."));
+        if (s_ActiveLongTextState.DraftBaseChanged) {
+            ImGui::TextWrapped("%s",
+                               SmatchetLocalization::T("longtext.draft_base_changed",
+                                                       "The saved text changed since you started this edit; saving "
+                                                       "replaces it with yours."));
+        }
+        if (ImGui::SmallButton(SmatchetLocalization::T("longtext.draft_use_saved", "Use saved text"))) {
+            DropRestoredLongTextDraft();
+        }
     }
 
     // Content exceeds the editor's fixed buffer — anything past kBufferSize - 1 bytes is not
@@ -311,6 +481,14 @@ void DrawLongTextEditorPane(const LongTextModalCtx& ctx) {
     // Apply theme-aware palette per-frame. Without this the TextEditor uses its built-in
     // dark palette; same pattern as Lua console + AI chat editor.
     s_LongTextEditor.SetPalette(SmatchetTheme::GetThemedLuaConsolePalette());
+    // While the value is still loading the pane shows a placeholder the loaded text will replace,
+    // so typing into it would be thrown away (or saved on top of the placeholder).
+    s_LongTextEditor.SetReadOnly(s_ActiveLongTextState.LoadingMarkdown);
+    if (ctx.FocusEditor) {
+        // The editor is a child window that reads keys only while that window has focus, and a
+        // child is not a focusable item, so the focus request has to name the window itself.
+        ImGui::SetNextWindowFocus();
+    }
     s_LongTextEditor.Render("##LongTextEditorBuf", ImVec2(ctx.EditorW, ctx.InputH), false);
     if (s_LongTextEditor.IsTextChanged()) {
         std::string newText = s_LongTextEditor.GetText();
@@ -320,6 +498,7 @@ void DrawLongTextEditorPane(const LongTextModalCtx& ctx) {
         const std::size_t copy = (std::min)(newText.size(), ActiveLongTextEditorState::kBufferSize - 1);
         std::memcpy(s_ActiveLongTextState.Buffer.data(), newText.data(), copy);
         s_ActiveLongTextState.Buffer[copy] = '\0';
+        SaveLongTextDraft();
     }
 }
 
@@ -333,8 +512,20 @@ void DrawLongTextSplitter(const LongTextModalCtx& ctx) {
     if (splitterHover || splitterActive) {
         ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
     }
+    // The divider moves with the mouse, or one step (5% of the panes) per ui.splitter.grow / ui.splitter.shrink
+    // while the editor has the keyboard.
+    float dx = 0.0f;
+    // keyboard-equivalent: ui.splitter.grow, ui.splitter.shrink
     if (splitterActive && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0.0f)) {
-        const float dx = ImGui::GetIO().MouseDelta.x;
+        dx = ImGui::GetIO().MouseDelta.x;
+    }
+    if (smatchet::ui::TakeGestureKeyForCurrentWindow(smatchet::ui::GestureKey::SplitterGrow)) {
+        dx += ctx.PanesW * 0.05f;
+    }
+    if (smatchet::ui::TakeGestureKeyForCurrentWindow(smatchet::ui::GestureKey::SplitterShrink)) {
+        dx -= ctx.PanesW * 0.05f;
+    }
+    if (dx != 0.0f) {
         if (ctx.PanesW > 0.0f) {
             float r = s_ActiveLongTextState.SplitterRatio + dx / ctx.PanesW;
             if (r < 0.15f)
@@ -471,6 +662,16 @@ void CommitLongTextEdit(std::vector<PendingFieldEdit>& pendingEdits) {
         edit.Values = {newValue};
         edit.Preformatted = s_ActiveLongTextState.RawMode;
         edit.OriginalRichValue = s_ActiveLongTextState.OriginalRichValue;
+        // Bound to the pane that opened the editor, with or without a tracker: the grid loop stamps only
+        // unbound edits, so this one goes to the site the draft was kept for, whichever pane hosts the
+        // modal (#2504). A pane with no tracker fails the send instead of moving to another pane.
+        if (!s_ActiveLongTextState.Target.PaneId.empty()) {
+            edit.Target = s_ActiveLongTextState.Target;
+        }
+#if defined(SMATCHET_BUILD_UI_TESTS)
+        s_LongTextLastCommitTargetBackendKeyForTests = edit.Target.BackendKey;
+        s_LongTextLastCommitTargetPaneIdForTests = edit.Target.PaneId;
+#endif
         pendingEdits.push_back(std::move(edit));
 
         // Warn on save when the stored value may lose formatting. RefreshSaveFidelityCache brings
@@ -484,17 +685,70 @@ void CommitLongTextEdit(std::vector<PendingFieldEdit>& pendingEdits) {
                 ToastType::Warning);
         }
     }
+    EraseLongTextDraft(); // saved (or nothing changed): no kept edit to bring back
     ImGui::CloseCurrentPopup();
     CloseLongTextEditor();
+}
+
+// IsPopupOpen hashes the id it is given, while the localized OpenPopup / BeginPopupModal hash the
+// translated title: ask with the same transform so the answer holds in every locale.
+bool LongTextPopupOpen(const char* popupId) {
+    return ImGui::IsPopupOpen(SmatchetLocalization::WindowTitleFromSource(popupId));
+}
+
+// True when closing now would drop text the user typed (same baseline as the Save diff).
+bool LongTextHasUnsavedEdit() {
+    const ActiveLongTextEditorState& st = s_ActiveLongTextState;
+    if (!st.Active || st.Buffer.empty()) {
+        return false;
+    }
+    return TicketFieldEditorLongTextPure::ShouldConfirmLongTextDiscard(std::string(st.Buffer.data()),
+                                                                       st.BufferSeedShown, st.LoadingMarkdown);
+}
+
+// The "discard your changes?" confirm, drawn inside the editor popup, on the dialog scope's destructive
+// footer: Discard changes is red, Keep editing has the keyboard, and Esc keeps too, so no single stray key
+// discards. The Esc that opened the confirm is not read as its answer (the scope reads Esc only once the
+// confirm has had the keyboard for a frame). Returns true when the user chose to discard.
+bool DrawLongTextDiscardConfirm() {
+    static smatchet::ui::DialogScopeState s_discardDialog;
+    bool discard = false;
+    if (smatchet::ui::BeginDialog(s_discardDialog, kLongTextDiscardPopupId, nullptr,
+                                  ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextUnformatted(SmatchetLocalization::T("longtext.discard_confirm.body",
+                                                       "You have unsaved changes in this field. Discard them?"));
+        ImGui::Spacing();
+        const smatchet::dialogkeys::ConfirmPick pick = smatchet::ui::ConfirmFooter(
+            s_discardDialog, smatchet::ui::DestructiveFooter(
+                                 SmatchetLocalization::T("longtext.discard_confirm.discard", "Discard changes"),
+                                 SmatchetLocalization::T("longtext.discard_confirm.keep", "Keep editing")));
+        if (pick == smatchet::dialogkeys::ConfirmPick::Primary) {
+            discard = true;
+            ImGui::CloseCurrentPopup();
+        } else if (pick == smatchet::dialogkeys::ConfirmPick::Cancel) {
+            s_ActiveLongTextState.FocusEditorPending = true; // ConfirmFooter closed the confirm
+        }
+        smatchet::ui::EndDialog(s_discardDialog);
+    }
+    return discard;
 }
 
 // Draws the footer hint, the formatting-loss acknowledgement gate, Save / Cancel buttons, and the
 // Edit/Split/Preview segmented control, then applies the save (Ctrl+Enter / Save) or cancel
 // (Esc / Cancel) action. Save is disabled until the loss acknowledgement is ticked when required.
+// Cancel with unsaved text asks first (DrawLongTextDiscardConfirm); a clean buffer closes at once.
 void DrawLongTextFooter(const LongTextModalCtx& ctx, std::vector<PendingFieldEdit>& pendingEdits) {
-    // Ctrl+Enter saves; Esc cancels. Both work even when the textarea is focused.
-    const bool ctrlEnter = ctx.CtrlDown && ImGui::IsKeyPressed(ImGuiKey_Enter, false);
-    const bool escPressed = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+    // Ctrl+Enter saves; Esc cancels. Both work even when the textarea is focused. While the discard
+    // confirm is up the keys belong to it: Esc there keeps editing, and nothing saves behind it.
+    // This editor reads Esc itself instead of through smatchet::ui::DialogReadKeys on purpose: a dirty cancel
+    // already asks, and Keep editing puts the caret back, so no Esc loses text. The scope's layered rule
+    // (the first Esc only leaves the field) would add a key press to every dirty cancel and protect nothing
+    // more. To adopt it, move this modal from BeginPopupModal to BeginDialog / EndDialog (the scope records its
+    // last-frame keyboard state in EndDialog, without which the first Esc reads as "nothing being typed in")
+    // and pass `nothingTyped = !ShouldConfirmLongTextDiscard(...)` to DialogReadKeys.
+    const bool discardWasOpen = ctx.DiscardConfirmOpen;
+    const bool ctrlEnter = !discardWasOpen && ctx.CtrlDown && ImGui::IsKeyPressed(ImGuiKey_Enter, false);
+    const bool escPressed = !discardWasOpen && ImGui::IsKeyPressed(ImGuiKey_Escape, false);
 
     const char* footerHint = s_ActiveLongTextState.RawMode
                                  ? "Ctrl+Enter to save · Esc to cancel · raw HTML mode (Markdown disabled)"
@@ -508,7 +762,8 @@ void DrawLongTextFooter(const LongTextModalCtx& ctx, std::vector<PendingFieldEdi
     // authoritative for the current buffer in every mode; raw-HTML verbatim saves warn via toast
     // but never gate here (RequireAck=false).
     RefreshSaveFidelityCache();
-    const bool blockSave = s_ActiveLongTextState.LastFidelityRequireAck && !s_ActiveLongTextState.LossAcknowledged;
+    const bool blockSave = s_ActiveLongTextState.LoadingMarkdown ||
+                           (s_ActiveLongTextState.LastFidelityRequireAck && !s_ActiveLongTextState.LossAcknowledged);
     if (s_ActiveLongTextState.LastFidelityRequireAck) {
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.7f, 0.2f, 1.0f));
         ImGui::Checkbox("I understand — save anyway (some formatting will be lost)",
@@ -561,7 +816,21 @@ void DrawLongTextFooter(const LongTextModalCtx& ctx, std::vector<PendingFieldEdi
 
     if (save) {
         CommitLongTextEdit(pendingEdits);
-    } else if (cancel) {
+        return;
+    }
+    bool closeNow = false;
+    if (cancel) {
+        if (LongTextHasUnsavedEdit()) {
+            ImGui::OpenPopup(kLongTextDiscardPopupId);
+        } else {
+            closeNow = true;
+        }
+    }
+    if (DrawLongTextDiscardConfirm()) {
+        EraseLongTextDraft(); // the user chose to throw the edit away
+        closeNow = true;
+    }
+    if (closeNow) {
         ImGui::CloseCurrentPopup();
         CloseLongTextEditor();
     }
@@ -580,13 +849,38 @@ void SeedLongTextBuffer(const std::string& seed) {
     s_ActiveLongTextState.BufferSeedShown = plan.Shown;
 }
 
+// Latches the pane this open acts for and the draft scope that names its tracker site (#2504). Runs before
+// the seed, so both RestoreLongTextDraft paths (inline and the worker post-back) read this open's scope.
+void BindLongTextOwner(const PendingActionTarget& owner, const std::vector<std::string>& liveSiteKeys,
+                       const std::string& issueId, const std::string& fieldId) {
+    ActiveLongTextEditorState& st = s_ActiveLongTextState;
+    st.Target = owner;
+    st.DraftScope = TicketFieldEditorLongTextPure::LongTextDraftScope(owner.BackendKey, issueId, fieldId);
+    st.LegacyDraftAdoptable =
+        TicketFieldEditorLongTextPure::LegacyLongTextDraftAdoptable(liveSiteKeys, owner.BackendKey);
+#if defined(SMATCHET_BUILD_UI_TESTS)
+    s_LongTextLastCommitTargetBackendKeyForTests.clear();
+    s_LongTextLastCommitTargetPaneIdForTests.clear();
+#endif
+}
+
 } // namespace
 
-void OpenLongTextEditor(IAppThreading& app, const std::string& issueId, const TrackerField& field,
-                        const std::string& label, const std::string& currentStrippedValue,
+PendingActionTarget LatchLongTextOwnerTarget(const IAppTicketMutations& mutations) {
+    // The grid cells open the editor from inside their pane's draw, so this is the pane whose cell was used,
+    // even while focus has not followed the click yet. Same rule as the worklog dialog's target.
+    const GridPane* drawingPane = g_ui.activePaneForDraw;
+    return drawingPane != nullptr ? mutations.LatchPendingActionTargetForPane(drawingPane->id)
+                                  : mutations.LatchPendingActionTarget();
+}
+
+void OpenLongTextEditor(IAppThreading& app, const PendingActionTarget& owner,
+                        const std::vector<std::string>& liveSiteKeys, const std::string& issueId,
+                        const TrackerField& field, const std::string& label, const std::string& currentStrippedValue,
                         const std::string& currentRichValue) {
     s_ActiveLongTextState.IssueId = issueId;
     s_ActiveLongTextState.Field = field;
+    BindLongTextOwner(owner, liveSiteKeys, issueId, field.Id);
     s_ActiveLongTextState.FieldLabel = label.empty() ? field.Id : label;
     s_ActiveLongTextState.OriginalStrippedValue = currentStrippedValue;
     s_ActiveLongTextState.OriginalRichValue = currentRichValue;
@@ -602,6 +896,11 @@ void OpenLongTextEditor(IAppThreading& app, const std::string& issueId, const Tr
     s_ActiveLongTextState.DroppedAdfNodeTypes.clear();
     s_ActiveLongTextState.LoadingMarkdown = false;
     s_ActiveLongTextState.LossAcknowledged = false;
+    s_ActiveLongTextState.ReopenForDiscardConfirm = false;
+    s_ActiveLongTextState.ReopenFrame = -1;
+    s_ActiveLongTextState.DraftRestored = false;
+    s_ActiveLongTextState.DraftBaseChanged = false;
+    s_ActiveLongTextState.FocusEditorPending = true;
     s_ActiveLongTextState.OriginalRichPretty.clear();
     // Reset the round-trip preview + save-fidelity caches so no assessment leaks in from the
     // previously-edited document (both keyed on the buffer, which we are about to reseed).
@@ -611,7 +910,7 @@ void OpenLongTextEditor(IAppThreading& app, const std::string& issueId, const Tr
     s_ActiveLongTextState.RoundTripPending = false;
     s_ActiveLongTextState.LastFidelityInput.clear();
     s_ActiveLongTextState.LastFidelityAssessed = false;
-    ++s_ActiveLongTextState.LoadGen;
+    s_ActiveLongTextState.LoadGen = ++s_LongTextLoadGenCounter;
 
     // Large rich values are parsed on a worker to keep the UI thread responsive; small ones stay inline.
     const bool deferSeed = currentRichValue.size() > kAsyncRichSeedThresholdBytes &&
@@ -628,6 +927,7 @@ void OpenLongTextEditor(IAppThreading& app, const std::string& issueId, const Tr
             ComputeOriginalRichPretty(s_ActiveLongTextState.RichKind, currentRichValue);
         s_ActiveLongTextState.Buffer.assign(ActiveLongTextEditorState::kBufferSize, '\0');
         SeedLongTextBuffer(seed);
+        RestoreLongTextDraft();
     } else {
         // Show a placeholder so the modal renders immediately; worker replaces it on post-back.
         const std::string placeholder = "Loading description...";
@@ -662,6 +962,7 @@ void OpenLongTextEditor(IAppThreading& app, const std::string& issueId, const Tr
                 s_ActiveLongTextState.Buffer.assign(ActiveLongTextEditorState::kBufferSize, '\0');
                 SeedLongTextBuffer(seed);
                 s_ActiveLongTextState.LoadingMarkdown = false;
+                RestoreLongTextDraft();
             });
         });
     }
@@ -684,24 +985,50 @@ void CloseLongTextEditor() {
     s_ActiveLongTextState = ActiveLongTextEditorState{};
 }
 
+#if defined(SMATCHET_BUILD_UI_TESTS)
+LongTextEditorTestSnapshot SmatchetTest_GetLongTextEditorSnapshot() {
+    LongTextEditorTestSnapshot snap;
+    snap.Active = s_ActiveLongTextState.Active;
+    snap.Dirty = LongTextHasUnsavedEdit();
+    snap.DiscardConfirmOpen = snap.Active && s_LongTextDiscardConfirmOpenForTests;
+    snap.DraftRestored = s_ActiveLongTextState.DraftRestored;
+    snap.DraftBaseChanged = s_ActiveLongTextState.DraftBaseChanged;
+    if (!s_ActiveLongTextState.Buffer.empty()) {
+        snap.Buffer = s_ActiveLongTextState.Buffer.data();
+    }
+    snap.DraftScope = s_ActiveLongTextState.DraftScope;
+    snap.LastCommitTargetBackendKey = s_LongTextLastCommitTargetBackendKeyForTests;
+    snap.LastCommitTargetPaneId = s_LongTextLastCommitTargetPaneIdForTests;
+    return snap;
+}
+#endif // SMATCHET_BUILD_UI_TESTS
+
 void TicketFieldEditor::RenderLongTextModal(std::vector<PendingFieldEdit>& pendingEdits) {
     if (!s_ActiveLongTextState.Active) {
         return;
     }
 
-    if (s_ActiveLongTextState.JustOpened) {
-        // OpenPopup must be called at the same window-depth as BeginPopupModal. Both live here,
-        // outside the table, so ImGui can correctly anchor the popup to this window.
-        smatchet::ui::OpenCenteredModalPopup(kLongTextModalPopupId, 0.6f, 0.65f);
-    }
+    // OpenPopup must be called at the same window-depth as BeginPopupModal. Both live here,
+    // outside the table, so ImGui can correctly anchor the popup to this window.
+    const bool reopenForConfirm = s_ActiveLongTextState.ReopenForDiscardConfirm;
+    smatchet::ui::OpenOrBringBackModalPopup(kLongTextModalPopupId, s_ActiveLongTextState.JustOpened, reopenForConfirm,
+                                            0.6f, 0.65f);
 
     // The title-bar close (X) is driven by p_open, the same affordance as every other window. When
-    // the user clicks it ImGui clears the open flag and auto-dismisses the popup; the dismissed-
-    // without-intervention branch below then runs the editor-close path, giving the X the same
-    // discard semantics as Esc and the Cancel button.
+    // the user clicks it ImGui clears the open flag and dismisses the popup inside BeginPopupModal,
+    // on that same frame, so the X cannot be vetoed in place. The dismissed branch below gives it the
+    // same semantics as Esc and the Cancel button: a clean buffer closes, unsaved text comes back
+    // next frame with the discard confirm up.
     bool modalOpen = true;
     if (ImGui::BeginPopupModal(kLongTextModalPopupId, &modalOpen,
                                ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings)) {
+        if (reopenForConfirm) {
+            s_ActiveLongTextState.ReopenForDiscardConfirm = false;
+            s_ActiveLongTextState.ReopenFrame = ImGui::GetFrameCount();
+            ImGui::OpenPopup(kLongTextDiscardPopupId);
+        }
+        // Read before the footer can open it, so the key that opens the confirm is not also its answer.
+        const bool discardConfirmOpen = LongTextPopupOpen(kLongTextDiscardPopupId);
         DrawLongTextBanners();
         // Read-only original-source pane (collapsed by default) for raw-HTML / dropped-node paths.
         // Drawn before the input-size reservation so an expanded pane shrinks the editor, not the footer.
@@ -712,21 +1039,27 @@ void TicketFieldEditor::RenderLongTextModal(std::vector<PendingFieldEdit>& pendi
                               ImGui::GetStyle().ItemSpacing.y;
         const ImVec2 inputSize(-FLT_MIN, ImGui::GetContentRegionAvail().y - footerH);
 
-        if (s_ActiveLongTextState.JustOpened) {
-            ImGui::SetKeyboardFocusHere();
-            s_ActiveLongTextState.JustOpened = false;
-        }
+        // The keyboard goes to the text editor once nothing is in front of it. In Preview mode there
+        // is no editor to take it, so the request waits until the editor pane is shown.
+        const bool focusEditorWanted = s_ActiveLongTextState.FocusEditorPending && !discardConfirmOpen;
 
         // Modifier state — declared up here so the Ctrl+P preview-mode shortcut sees it
         // before we render the panes. Ctrl+Enter / Esc are checked again below for save/cancel.
         const bool ctrlDown = ImGui::IsKeyDown(ImGuiKey_LeftCtrl) || ImGui::IsKeyDown(ImGuiKey_RightCtrl);
-        HandleLongTextPreviewModeHotkey(ctrlDown);
+        if (!discardConfirmOpen) {
+            HandleLongTextPreviewModeHotkey(ctrlDown);
+        }
 
         // Preview is disabled in raw-HTML mode — force EditOnly there regardless of the user's choice.
         using PreviewModeT = ActiveLongTextEditorState::PreviewModeT;
         LongTextModalCtx ctx;
         ctx.EffectiveMode = s_ActiveLongTextState.RawMode ? PreviewModeT::EditOnly : s_ActiveLongTextState.PreviewMode;
         ctx.CtrlDown = ctrlDown;
+        ctx.DiscardConfirmOpen = discardConfirmOpen;
+        ctx.FocusEditor = focusEditorWanted && ctx.EffectiveMode != PreviewModeT::PreviewOnly;
+        if (ctx.FocusEditor) {
+            s_ActiveLongTextState.FocusEditorPending = false;
+        }
         ctx.InputH = inputSize.y;
 
         // Pane layout for Split mode: [editor] [splitter] [preview].
@@ -751,10 +1084,29 @@ void TicketFieldEditor::RenderLongTextModal(std::vector<PendingFieldEdit>& pendi
         }
 
         DrawLongTextFooter(ctx, pendingEdits);
+#if defined(SMATCHET_BUILD_UI_TESTS)
+        s_LongTextDiscardConfirmOpenForTests = LongTextPopupOpen(kLongTextDiscardPopupId);
+#endif
 
         ImGui::EndPopup();
     } else {
-        // Modal dismissed without our intervention — stay self-consistent.
-        CloseLongTextEditor();
+#if defined(SMATCHET_BUILD_UI_TESTS)
+        s_LongTextDiscardConfirmOpenForTests = false;
+#endif
+        if (LongTextPopupOpen(kLongTextModalPopupId)) {
+            // Still open, just not drawn this frame (clipped, e.g. a minimised host): nothing was
+            // dismissed, so the editor and its text stay as they are.
+            return;
+        }
+        // Dismissed without the footer's say: the title-bar X, or another popup took its place.
+        // Unsaved text is kept and asked about next frame. A dismissal right after such a re-open
+        // means something keeps closing the popup, so that one closes for good rather than loop.
+        if (smatchet::dialogkeys::DismissedPopupComesBack(LongTextHasUnsavedEdit(), reopenForConfirm,
+                                                          ImGui::GetFrameCount(), s_ActiveLongTextState.ReopenFrame,
+                                                          kLongTextReopenSettleFrames)) {
+            s_ActiveLongTextState.ReopenForDiscardConfirm = true;
+        } else {
+            CloseLongTextEditor();
+        }
     }
 }

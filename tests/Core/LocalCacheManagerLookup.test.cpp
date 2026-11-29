@@ -11,6 +11,7 @@
 
 #include <doctest/doctest.h>
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -73,6 +74,44 @@ TEST_SUITE("LocalCacheManagerLookup") {
         REQUIRE(cache.DeleteLookup("Jira", kKind, "K"));
         CHECK(cache.TryGetLookup("Plane", kKind, "K", row));
         CHECK(cache.TryGetLookup("Jira", "other_kind", "K", row));
+    }
+
+    // cache-hardening RP-4: the concrete-only pair behind the saved owned id sets (one row per backend key and pane).
+    TEST_CASE("ReplaceLookupRowsForCacheKey swaps one cache key's rows across every backend in one step") {
+        SqliteMemFixture fx;
+        LocalCacheManager& cache = fx.Ref();
+        constexpr const char* kOwned = "pane_owned_ids";
+        REQUIRE(cache.UpsertLookup("Jira", kOwned, "pane-1", "old-jira"));
+        REQUIRE(cache.UpsertLookup("Plane", kOwned, "pane-1", "old-plane"));
+        REQUIRE(cache.UpsertLookup("Jira", kOwned, "pane-2", "sibling"));
+        REQUIRE(cache.UpsertLookup("Jira", kKind, "pane-1", "other kind, same key"));
+
+        std::map<std::string, std::string> rows;
+        rows["GitHub"] = "new-github";
+        rows["Jira"] = "new-jira";
+        REQUIRE(cache.ReplaceLookupRowsForCacheKey(kOwned, "pane-1", rows));
+
+        const std::vector<LocalCacheManager::BackendLookupRow> all = cache.LoadLookupsAllBackends(kOwned);
+        REQUIRE(all.size() == 3u); // ordered by (backend key, cache key)
+        CHECK(all[0].BackendKey == "GitHub");
+        CHECK(all[0].CacheKey == "pane-1");
+        CHECK(all[0].PayloadJson == "new-github");
+        CHECK(all[0].UpdatedAtEpochSec > 0);
+        CHECK(all[1].BackendKey == "Jira");
+        CHECK(all[1].CacheKey == "pane-1");
+        CHECK(all[1].PayloadJson == "new-jira");
+        CHECK(all[2].CacheKey == "pane-2"); // another pane's row is untouched
+        LookupCacheRow row;
+        CHECK_FALSE(cache.TryGetLookup("Plane", kOwned, "pane-1", row)); // a backend not in the new set is gone
+        REQUIRE(cache.TryGetLookup("Jira", kKind, "pane-1", row));       // another kind is untouched
+        CHECK(row.PayloadJson == "other kind, same key");
+
+        // An empty set deletes the key's rows everywhere.
+        REQUIRE(cache.ReplaceLookupRowsForCacheKey(kOwned, "pane-1", std::map<std::string, std::string>()));
+        const std::vector<LocalCacheManager::BackendLookupRow> rest = cache.LoadLookupsAllBackends(kOwned);
+        REQUIRE(rest.size() == 1u);
+        CHECK(rest[0].CacheKey == "pane-2");
+        CHECK(cache.LoadLookupsAllBackends("nothing_here").empty());
     }
 
 } // TEST_SUITE

@@ -36,6 +36,7 @@
 #include <cstddef>
 #include <deque>
 #include <functional>
+#include <future>
 #include <iterator>
 #include <mutex>
 #include <stdexcept>
@@ -488,22 +489,26 @@ class FakeTrackerClient : public ITrackerBackend,
         if (NetworkDown()) {
             return Result<std::unordered_map<std::string, bool>, TrackerError>::Err(network_->MakeError());
         }
-        ++fetchIssueEditMetaCalls_;
-        fetchIssueEditMetaKeys_.push_back(issueKeyOrId);
-        const auto perIssue = issueEditMetaByIssue_.find(issueKeyOrId);
-        if (perIssue != issueEditMetaByIssue_.end()) {
-            const ScriptedEditMeta& s = perIssue->second;
-            if (!s.Ok) {
-                return Result<std::unordered_map<std::string, bool>, TrackerError>::Err(
-                    TrackerErrorInvalidRequest(s.Error));
-            }
-            return Result<std::unordered_map<std::string, bool>, TrackerError>::Ok(s.FieldCanEdit);
+        // The scripted answer is read under the lock, then the hook runs with the lock released: the answer is
+        // already fixed when the hook interleaves (an Invalidate, a Refresh) with this "in-flight" fetch.
+        ScriptedEditMeta answer;
+        std::function<void(const std::string&)> hook;
+        {
+            std::lock_guard<std::mutex> lock(editMetaMutex_);
+            ++fetchIssueEditMetaCalls_;
+            fetchIssueEditMetaKeys_.push_back(issueKeyOrId);
+            const auto perIssue = issueEditMetaByIssue_.find(issueKeyOrId);
+            answer = perIssue != issueEditMetaByIssue_.end() ? perIssue->second : issueEditMetaDefault_;
+            hook = fetchIssueEditMetaHook_;
         }
-        if (!issueEditMetaDefault_.Ok) {
+        if (hook) {
+            hook(issueKeyOrId);
+        }
+        if (!answer.Ok) {
             return Result<std::unordered_map<std::string, bool>, TrackerError>::Err(
-                TrackerErrorInvalidRequest(issueEditMetaDefault_.Error));
+                TrackerErrorInvalidRequest(answer.Error));
         }
-        return Result<std::unordered_map<std::string, bool>, TrackerError>::Ok(issueEditMetaDefault_.FieldCanEdit);
+        return Result<std::unordered_map<std::string, bool>, TrackerError>::Ok(std::move(answer.FieldCanEdit));
     }
 
     Result<TrackerProjectComponents, TrackerError> FetchProjectComponents(const TrackerConfig& /*cfg*/,
@@ -611,6 +616,9 @@ class FakeTrackerClient : public ITrackerBackend,
     }
 
     bool SupportsIssueTransitions() const override { return supportsIssueTransitions_; }
+    bool IssueEditMetaVariesPerIssue(const std::string& /*issueKeyOrId*/) const override {
+        return editMetaVariesPerIssue_;
+    }
 
     Result<std::vector<TrackerIssueComment>, TrackerError> FetchIssueComments(const std::string& issueKey) override {
         if (NetworkDown()) {
@@ -684,6 +692,15 @@ class FakeTrackerClient : public ITrackerBackend,
         call.IssueKey = issueKey;
         call.Body = plainText;
         addCommentCalls_.push_back(std::move(call));
+        addCommentCallCount_.fetch_add(1, std::memory_order_release);
+        std::shared_future<void> hold;
+        {
+            std::lock_guard<std::mutex> lock(addCommentHoldMutex_);
+            hold = addCommentHold_;
+        }
+        if (hold.valid()) {
+            hold.wait(); // on the post worker: keeps the post in flight until the test releases it
+        }
         return PopWriteReply(addCommentReplies_);
     }
 
@@ -738,8 +755,14 @@ class FakeTrackerClient : public ITrackerBackend,
     std::size_t AttachFilesCallCount() const { return attachFilesCalls_.size(); }
     const std::vector<AttachFilesCall>& AttachFilesCalls() const { return attachFilesCalls_; }
 
-    std::size_t FetchIssueEditMetaCallCount() const { return fetchIssueEditMetaCalls_; }
-    const std::vector<std::string>& FetchIssueEditMetaKeys() const { return fetchIssueEditMetaKeys_; }
+    std::size_t FetchIssueEditMetaCallCount() const {
+        std::lock_guard<std::mutex> lock(editMetaMutex_);
+        return fetchIssueEditMetaCalls_;
+    }
+    std::vector<std::string> FetchIssueEditMetaKeys() const {
+        std::lock_guard<std::mutex> lock(editMetaMutex_);
+        return fetchIssueEditMetaKeys_;
+    }
     std::size_t FetchProjectComponentsCallCount() const { return fetchProjectComponentsCalls_; }
     const std::vector<std::string>& FetchProjectComponentsKeys() const { return fetchProjectComponentsKeys_; }
 
@@ -985,27 +1008,38 @@ class FakeTrackerClient : public ITrackerBackend,
     }
 
     // EditMetaCacheService scripting: per-issue + default editmeta (field id -> can-edit map).
+    // The editmeta scripting and counters are guarded (a warm worker fetches while the test thread scripts).
     void SetIssueEditMetaSuccess(const std::string& issueId, std::unordered_map<std::string, bool> fieldCanEdit) {
         ScriptedEditMeta s;
         s.Ok = true;
         s.FieldCanEdit = std::move(fieldCanEdit);
+        std::lock_guard<std::mutex> lock(editMetaMutex_);
         issueEditMetaByIssue_[issueId] = std::move(s);
     }
     void SetIssueEditMetaFailure(const std::string& issueId, const std::string& error) {
         ScriptedEditMeta s;
         s.Ok = false;
         s.Error = error;
+        std::lock_guard<std::mutex> lock(editMetaMutex_);
         issueEditMetaByIssue_[issueId] = std::move(s);
     }
     void SetDefaultIssueEditMetaSuccess(std::unordered_map<std::string, bool> fieldCanEdit) {
+        std::lock_guard<std::mutex> lock(editMetaMutex_);
         issueEditMetaDefault_.Ok = true;
         issueEditMetaDefault_.FieldCanEdit = std::move(fieldCanEdit);
         issueEditMetaDefault_.Error.clear();
     }
     void SetDefaultIssueEditMetaFailure(const std::string& error) {
+        std::lock_guard<std::mutex> lock(editMetaMutex_);
         issueEditMetaDefault_.Ok = false;
         issueEditMetaDefault_.FieldCanEdit.clear();
         issueEditMetaDefault_.Error = error;
+    }
+    /// Called with the issue id on every FetchIssueEditMeta, after its answer is fixed and with no fake lock held:
+    /// a test interleaves a call into the service (Refresh, Invalidate) with the fetch that is "in flight".
+    void SetFetchIssueEditMetaHook(std::function<void(const std::string&)> hook) {
+        std::lock_guard<std::mutex> lock(editMetaMutex_);
+        fetchIssueEditMetaHook_ = std::move(hook);
     }
 
     // Per-project component scripting (Options is what ProjectComponentsCacheService caches and saves).
@@ -1037,13 +1071,16 @@ class FakeTrackerClient : public ITrackerBackend,
     std::size_t FetchFieldCatalogCalls() const { return fetchFieldCatalogCalls_; }
     void SetFieldCatalogResult(TrackerFieldCatalogResult result) { fieldCatalogResult_ = result; }
 
-    std::size_t FetchIssueTransitionsCalls() const { return fetchIssueTransitionsCalls_; }
+    std::size_t FetchIssueTransitionsCalls() const { return fetchIssueTransitionsCalls_.load(); }
     void SetIssueTransitions(const std::string& issueId, std::vector<TrackerFieldOption> transitions) {
         issueTransitionsByIssueId_[issueId] = std::move(transitions);
     }
     void SetIssueTransitionsError(TrackerError error) { issueTransitionsError_ = std::move(error); }
     void SetIssueTransitionsThrows(bool throws) { issueTransitionsThrows_ = throws; }
     void SetSupportsIssueTransitions(bool on) { supportsIssueTransitions_ = on; }
+    /// Default true (Jira's shape): a per-row fetch is worth it. False models a backend whose editmeta ignores
+    /// the issue id (Plane, Linear), where one fetch per project and type is enough.
+    void SetEditMetaVariesPerIssue(bool on) { editMetaVariesPerIssue_ = on; }
 
     std::size_t FetchIssueCommentsCalls() const { return fetchIssueCommentsCalls_; }
     void SetIssueComments(const std::string& issueKey, std::vector<TrackerIssueComment> comments) {
@@ -1061,7 +1098,15 @@ class FakeTrackerClient : public ITrackerBackend,
     }
 
     const std::vector<AddCommentCall>& AddCommentCalls() const { return addCommentCalls_; }
+    /// AddIssueCommentPlain calls so far, safe to poll from another thread while a post worker runs.
+    std::size_t AddCommentCallCount() const { return addCommentCallCount_.load(std::memory_order_acquire); }
     void EnqueueAddCommentResult(TrackerError error) { addCommentReplies_.push_back(std::move(error)); }
+    /// Keep each AddIssueCommentPlain waiting (after it is recorded) until `gate` is ready, so a test can
+    /// act while a post is in flight. Pass a default-constructed future to stop holding.
+    void HoldAddComment(std::shared_future<void> gate) {
+        std::lock_guard<std::mutex> lock(addCommentHoldMutex_);
+        addCommentHold_ = std::move(gate);
+    }
     const std::vector<AddWorklogCall>& AddWorklogCalls() const { return addWorklogCalls_; }
     void EnqueueAddWorklogResult(TrackerError error) { addWorklogReplies_.push_back(std::move(error)); }
     /// Issue keys AddIssueWatcher was called for, in order.
@@ -1092,6 +1137,7 @@ class FakeTrackerClient : public ITrackerBackend,
         fetchIssueCommentsCalls_ = 0;
         listProjectsCalls_ = 0;
         addCommentCalls_.clear();
+        addCommentCallCount_.store(0, std::memory_order_release);
         addCommentReplies_.clear();
         addWorklogCalls_.clear();
         addWorklogReplies_.clear();
@@ -1232,6 +1278,8 @@ class FakeTrackerClient : public ITrackerBackend,
     ScriptedEditMeta issueEditMetaDefault_{false, {}, "FetchIssueEditMeta not scripted"};
     std::size_t fetchIssueEditMetaCalls_ = 0;
     std::vector<std::string> fetchIssueEditMetaKeys_;
+    std::function<void(const std::string&)> fetchIssueEditMetaHook_;
+    mutable std::mutex editMetaMutex_; // guards the five editmeta members above
 
     // FetchProjectComponents — per-project scripted result + recording.
     struct ScriptedComponents {
@@ -1259,7 +1307,8 @@ class FakeTrackerClient : public ITrackerBackend,
     TrackerError issueTransitionsError_;
     bool issueTransitionsThrows_ = false;
     bool supportsIssueTransitions_ = false;
-    std::size_t fetchIssueTransitionsCalls_ = 0;
+    bool editMetaVariesPerIssue_ = true;
+    std::atomic<std::size_t> fetchIssueTransitionsCalls_{0}; // workers fetch concurrently in the TSan cases
 
     // FetchIssueComments (Pillar 6)
     std::unordered_map<std::string, std::vector<TrackerIssueComment>> issueCommentsByIssueKey_;
@@ -1275,6 +1324,9 @@ class FakeTrackerClient : public ITrackerBackend,
     // Collaboration scripting (Pillar 6)
     std::vector<AddCommentCall> addCommentCalls_;
     std::deque<TrackerError> addCommentReplies_;
+    std::atomic<std::size_t> addCommentCallCount_{0};
+    std::mutex addCommentHoldMutex_;
+    std::shared_future<void> addCommentHold_;
     std::vector<AddWorklogCall> addWorklogCalls_;
     std::deque<TrackerError> addWorklogReplies_;
     std::vector<std::string> addWatcherCalls_;

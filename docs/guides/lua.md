@@ -142,7 +142,7 @@ Global Smatchet application commands.
 
 | Function | Description |
 | :--- | :--- |
-| `smatchet.get_ticket(id)` | Fetches a `Ticket` object by its Jira key from the local cache. Returns `(ticket, error_msg)`. |
+| `smatchet.get_ticket(id)` | Fetches a `Ticket` object by its issue key. A draw callback or toolbar snippet (the UI-thread state) answers from the focused view's loaded rows and returns `(nil, "Ticket not loaded in the focused view")` for any other ticket; automation and MCP scripts read the local cache. Returns `(ticket, error_msg)`. |
 | `smatchet.get_active_tickets()` | Returns a Lua table (array) of all `Ticket` objects currently loaded in Smatchet's active project grid. |
 | `smatchet.create_issue(spec)` | Creates one issue on the **active** tracker (Jira, Plane, GitHub, or Linear) or queues an offline create. See below. |
 
@@ -183,6 +183,19 @@ This includes the `view.*` (saved-view CRUD) and `pane.*` (grid-pane scripting) 
 ```lua
 -- Destructive: must pass __confirm explicitly, else confirm-required.
 local r = commands.invoke("view.delete", { id = "abc", __confirm = true })
+```
+
+```lua
+-- One field on several tickets: ticket.set_field_bulk returns one result per row.
+local r = commands.invoke("ticket.set_field_bulk",
+    { ids = '["PROJ-1","PROJ-2"]', field = "labels", values = '["needs-review"]', mode = "add", __confirm = true })
+-- Called from a UI-thread script (a ticket action, the Lua console) it returns at once with
+-- { started = true, rowCount = N } and saves in the background, so test `rows` before reading it.
+if r.data.rows then
+    for _, row in ipairs(r.data.rows) do
+        print(row.id, row.state, row.message or "")
+    end
+end
 ```
 
 ```lua

@@ -101,6 +101,7 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     std::string CacheBackendKey() const override;
     /// The cache-recreate gate (IOfflineQueueDeps): a queued edit that finds no cache words its failure for it.
     bool IsCacheRecreating() const override;
+    smatchet::persistence::CacheEnqueueBlock EnqueueBlock() const override;
     /// Capture-then-check token (issue #1081) — the context's backendGeneration_ atomic.
     std::uint64_t BackendGeneration() const override;
 
@@ -113,10 +114,13 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     /// Sibling-pane retention set — forwards to AppController, which walks the other live
     /// contexts sharing this cache namespace (see ITicketSyncDeps for why).
     std::vector<std::string> TicketIdsRetainedByOtherContexts() const override;
+    /// False until the controller has restored the owned id sets saved before the restart (RP-4).
+    bool StaleDeleteRetentionReady() const override;
     /// Records THIS pane's kept ids under (cache backend key, pane id) so a sibling pane's sweep
     /// can subtract them even after the hidden-pane LRU has evicted this context's rows.
     void PublishOwnedTicketIds(const std::vector<std::string>& ids) override;
     void PublishViewListedIds(const std::vector<std::string>& ids) override;
+    void OnViewListingCompleted(ViewListingCompletion completion) override;
     /// Tracker HTTP counters from the process-wide NetworkUsageTracker (delta-sync session stats).
     smatchet::sync::TrackerTrafficSample SampleTrackerTraffic() const override;
     void SetLastTrackerTicketSyncWarning(const std::string& message, bool transient) override;
@@ -153,7 +157,7 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     std::shared_ptr<const std::vector<CachedTicket>> GetActiveTicketsSnapshot() const override;
     /// Every live pane's roster, for the process-wide editmeta prune (see IEditMetaDeps).
     std::vector<std::shared_ptr<const std::vector<CachedTicket>>> GetActiveTicketsSnapshotsAllPanes() const override;
-    const TrackerField* FindFieldById(const std::string& fieldId) const override;
+    std::shared_ptr<const TrackerField> FindFieldSnapshotById(const std::string& fieldId) const override;
     // CONST overload — distinct from the non-const RequestDeferredLiveTrackerBackendSuccessNotify()
     // above (shared by IOfflineQueueDeps + ITicketSyncDeps). Both are needed; they forward to the
     // same AppController method.

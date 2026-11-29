@@ -15,6 +15,7 @@
 #include "GridLiveContext.h"
 #include "GridContextDepsAdapter.h"
 #include "LocalCacheManager.h"
+#include "../support/LocalCacheManagerTestAccess.h"
 #include "Persistence/ISyncCache.h"
 #include "Sync/TicketSyncService.h"
 
@@ -23,6 +24,7 @@
 #include <cstdio>
 #include <fstream>
 #include <memory>
+#include <sqlite3.h>
 #include <string>
 #include <thread>
 
@@ -305,4 +307,156 @@ TEST_CASE("AppController cache recreate: the focused pane's held request rides o
     PumpFor(app, sync, 400); // the follow-up's views load lands, its session starts, any second one would too
 
     CHECK(sync.SessionEpoch() == epochBefore + 1); // exactly one session after the recreate
+}
+
+TEST_CASE("AppController cache repair: refused while no damage is reported, and nothing changes") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db;
+    AppController app;
+    GridContextDepsAdapter adapter(app);
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    UseFakeBackends(app);
+    REQUIRE(adapter.CacheShared()->EnqueuePendingCreate("Jira", "{\"summary\":\"queued\"}") > 0);
+    CHECK_FALSE(app.GetLocalCacheStatus().RepairSuggested);
+
+    int doneCalls = 0;
+    const VoidResult started =
+        app.StartRepairLocalCacheDatabase([&doneCalls](const smatchet::sync::CacheRecreateOutcome&) { ++doneCalls; });
+    REQUIRE_FALSE(started.has_value());
+    CHECK(started.error().find("nothing to repair") != std::string::npos);
+    CHECK_FALSE(app.IsLocalCacheRecreating());
+    CHECK(doneCalls == 0);
+    CHECK(adapter.CacheShared()->LoadPendingCreates().size() == 1u);
+}
+
+TEST_CASE("AppController cache repair: a corruption error offers the repair, which keeps the queued rows") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db;
+    AppController app;
+    GridContextDepsAdapter adapter(app);
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    UseFakeBackends(app);
+    std::shared_ptr<ISyncCache> original = adapter.CacheShared();
+    REQUIRE(original);
+    REQUIRE(original->EnqueuePendingCreate("Jira", "{\"summary\":\"queued before the damage\"}") > 0);
+
+    // A write fails with a corruption code: the latch rises, the status offers the repair, and the notice is one-shot.
+    std::shared_ptr<LocalCacheManager> manager = std::dynamic_pointer_cast<LocalCacheManager>(original);
+    REQUIRE(manager);
+    CHECK_THROWS(LocalCacheManagerTestAccess::ThrowFromTxn(*manager, SQLITE_CORRUPT));
+    CHECK(app.GetLocalCacheStatus().RepairSuggested);
+    CHECK_FALSE(app.TakeLocalCacheRepairNotice().empty());
+    CHECK(app.TakeLocalCacheRepairNotice().empty());
+    // Nothing of the test may still hold the old cache: the repair, like a recreate, waits for every holder to let go.
+    manager.reset();
+    original.reset();
+
+    int doneCalls = 0;
+    smatchet::sync::CacheRecreateOutcome outcome;
+    REQUIRE(app.StartRepairLocalCacheDatabase([&](const smatchet::sync::CacheRecreateOutcome& finished) {
+                   ++doneCalls;
+                   outcome = finished;
+               })
+                .has_value());
+    CHECK(app.IsLocalCacheRecreating());
+    REQUIRE(PumpUntil(app, [&]() { return doneCalls > 0; }));
+    CHECK(doneCalls == 1);
+    CHECK_FALSE(app.IsLocalCacheRecreating());
+    REQUIRE_MESSAGE(outcome.Ok, outcome.Error);
+    CHECK(outcome.Repaired);
+    CHECK(outcome.Wiped); // the damaged file was moved aside
+    CHECK(outcome.RecoveredRows >= 1);
+    CHECK(outcome.IncompleteTables.empty());
+    CHECK(std::ifstream(outcome.QuarantinedPath, std::ios::binary).good()); // kept, not deleted
+    std::remove(outcome.QuarantinedPath.c_str());
+    for (const char* sidecar : {"-wal", "-shm"}) {
+        std::remove((outcome.QuarantinedPath + sidecar).c_str());
+    }
+
+    // The new cache holds the queued row and starts with the latch down.
+    const std::shared_ptr<ISyncCache> repaired = adapter.CacheShared();
+    REQUIRE(repaired);
+    CHECK(repaired->LoadPendingCreates().size() == 1u);
+    const smatchet::persistence::LocalCacheStatus status = app.GetLocalCacheStatus();
+    CHECK_FALSE(status.RepairSuggested);
+    CHECK(status.LastRecovery.Rebuilt);
+    CHECK(status.LastRecovery.SalvagedRows >= 1);
+
+    // Damage on the repaired cache is announced again: the notice is per cache, not once per process.
+    const std::shared_ptr<LocalCacheManager> repairedManager = std::dynamic_pointer_cast<LocalCacheManager>(repaired);
+    REQUIRE(repairedManager);
+    CHECK(app.TakeLocalCacheRepairNotice().empty()); // no damage reported on the new cache yet
+    CHECK_THROWS(LocalCacheManagerTestAccess::ThrowFromTxn(*repairedManager, SQLITE_CORRUPT));
+    CHECK(app.GetLocalCacheStatus().RepairSuggested);
+    CHECK_FALSE(app.TakeLocalCacheRepairNotice().empty());
+}
+
+TEST_CASE("AppController cache repair: a failure after the damaged file moved is retried and still keeps the queue") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db;
+    AppController app;
+    GridContextDepsAdapter adapter(app);
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    UseFakeBackends(app);
+    {
+        std::shared_ptr<ISyncCache> original = adapter.CacheShared();
+        REQUIRE(original);
+        REQUIRE(original->EnqueuePendingCreate("Jira", "{\"summary\":\"queued before the damage\"}") > 0);
+        std::shared_ptr<LocalCacheManager> manager = std::dynamic_pointer_cast<LocalCacheManager>(original);
+        REQUIRE(manager);
+        CHECK_THROWS(LocalCacheManagerTestAccess::ThrowFromTxn(*manager, SQLITE_CORRUPT));
+    } // the test lets go of the old cache: the repair waits for every holder
+    app.SetRepairFailAfterQuarantineForTest(true);
+
+    int doneCalls = 0;
+    smatchet::sync::CacheRecreateOutcome outcome;
+    REQUIRE(app.StartRepairLocalCacheDatabase([&](const smatchet::sync::CacheRecreateOutcome& finished) {
+                   ++doneCalls;
+                   outcome = finished;
+               })
+                .has_value());
+    REQUIRE(PumpUntil(app, [&]() { return doneCalls > 0; }));
+    REQUIRE_MESSAGE(outcome.Ok, outcome.Error);
+    CHECK(outcome.Repaired);
+    CHECK(outcome.RecoveredRows >= 1);
+    CHECK(std::ifstream(outcome.QuarantinedPath, std::ios::binary).good());
+    std::remove(outcome.QuarantinedPath.c_str());
+    for (const char* sidecar : {"-wal", "-shm"}) {
+        std::remove((outcome.QuarantinedPath + sidecar).c_str());
+    }
+    const std::shared_ptr<ISyncCache> repaired = adapter.CacheShared();
+    REQUIRE(repaired);
+    CHECK(repaired->LoadPendingCreates().size() == 1u); // the row was not stranded in the moved copy
+    CHECK_FALSE(app.GetLocalCacheStatus().RepairSuggested);
+}
+
+TEST_CASE("AppController cache repair: refused for a session-only cache and for a borrowed older file") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db;
+    AppController app;
+    GridContextDepsAdapter adapter(app);
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    UseFakeBackends(app);
+    const std::shared_ptr<LocalCacheManager> manager =
+        std::dynamic_pointer_cast<LocalCacheManager>(adapter.CacheShared());
+    REQUIRE(manager);
+    CHECK_THROWS(LocalCacheManagerTestAccess::ThrowFromTxn(*manager, SQLITE_CORRUPT)); // damage reported, so only the
+                                                                                       // state refuses below
+    smatchet::persistence::LocalCacheStatus status = app.GetLocalCacheStatus();
+    status.UsingLegacyPath = true;
+    app.SetLocalCacheStatusForTest(status);
+    CHECK(app.TakeLocalCacheRepairNotice().empty()); // a borrowed file cannot be repaired: no toast pointing at it
+    const VoidResult borrowed = app.StartRepairLocalCacheDatabase(nullptr);
+    REQUIRE_FALSE(borrowed.has_value());
+    CHECK(borrowed.error().find("older location") != std::string::npos);
+    CHECK_FALSE(app.IsLocalCacheRecreating());
+
+    status.UsingLegacyPath = false;
+    status.State = smatchet::persistence::LocalCacheState::SessionOnly;
+    app.SetLocalCacheStatusForTest(status);
+    const VoidResult sessionOnly = app.StartRepairLocalCacheDatabase(nullptr);
+    REQUIRE_FALSE(sessionOnly.has_value());
+    CHECK(sessionOnly.error().find("not open on its database file") != std::string::npos);
+    CHECK_FALSE(app.IsLocalCacheRecreating());
+    CHECK(manager->CorruptionSuspected()); // nothing touched the file or the cache object
 }

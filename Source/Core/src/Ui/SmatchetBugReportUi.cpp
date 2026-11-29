@@ -13,6 +13,7 @@
 #include "SmatchetTheme.h"
 #include "SmatchetUiSession.h"
 #include "SmatchetWindowExpand.h"
+#include "Ui/SmatchetSubmitKeys.h"
 
 #include "imgui.h"
 #include "SmatchetLocalizedImGui.h"
@@ -309,7 +310,10 @@ void DrawActions(IAppThreading& app, IAppMeta& meta, UiDrawSession& d) {
     const bool canSubmit = target.Ok && !desc.empty() && !d.bugReportInFlight;
 
     const bool ctrlEnter = ImGui::IsKeyDown(ImGuiKey_LeftCtrl) || ImGui::IsKeyDown(ImGuiKey_RightCtrl);
-    const bool submitKey = ctrlEnter && ImGui::IsKeyPressed(ImGuiKey_Enter, false);
+    // Only while this window has the keyboard: Ctrl+Enter typed into another window or dialog (the
+    // comments box, the worklog dialog) must not also file this report.
+    const bool submitKey = ctrlEnter && ImGui::IsKeyPressed(ImGuiKey_Enter, false) &&
+                           ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
 
     // P2-M13: once the egress preview has seeded, IT is what Submit sends
     // (BodyOverride). If the description changed since the preview was built
@@ -327,7 +331,10 @@ void DrawActions(IAppThreading& app, IAppMeta& meta, UiDrawSession& d) {
     if (!canSubmit) {
         ImGui::BeginDisabled();
     }
-    const bool submitClicked = ImGui::Button(d.bugReportInFlight ? "Submitting…" : "Submit");
+    // Submit names its key (Ctrl+Enter, read above while this window has the keyboard).
+    const bool submitClicked = d.bugReportInFlight
+                                   ? ImGui::Button("Submitting…")
+                                   : smatchet::ui::KeyHintButton("Submit", smatchet::ui::CtrlEnterKeyName());
     if (!canSubmit) {
         ImGui::EndDisabled();
     }
@@ -340,8 +347,10 @@ void DrawActions(IAppThreading& app, IAppMeta& meta, UiDrawSession& d) {
     if (cancelClicked && !d.bugReportInFlight) {
         d.showBugReport = false;
     }
-    // Esc cancels when not in flight.
-    if (!d.bugReportInFlight && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+    // Esc cancels when not in flight, and only while this window has the keyboard: Esc pressed in
+    // another dialog (the comments box, the worklog dialog) must not also hide this one.
+    if (!d.bugReportInFlight && ImGui::IsKeyPressed(ImGuiKey_Escape, false) &&
+        ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) {
         d.showBugReport = false;
     }
 }

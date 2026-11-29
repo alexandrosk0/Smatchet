@@ -7,6 +7,7 @@
 #include "DataFreshnessCue.h"
 #include "IssueTransitionsCacheService.h"
 #include "StatusComboOptionsPure.h"
+#include "Ui/BulkFieldEditPure.h"
 #include "TrackerDateTimeFieldEditor.h"
 #include "TrackerGridFieldDisplay.h"
 #include "TrackerLabelsEditor.h"
@@ -17,16 +18,22 @@
 #include "TrackerFieldValueUtils.h"
 #include "TrackerFieldValueParser.h"
 #include "ProjectResolver.h"
+#include "RecentSelections.h"
 #include "TrackerFieldPayload.h"
 #include "DictationInsertionRouter.h"
+#include "FilterDropdown.h"
+#include "TrackerOptionDropdown.h"
 #include "MarkdownConvert.h"
 #include "TicketFieldEditorLongTextPure.h"
 #include "TicketFieldEditorDescriptionPure.h"
-#include "TicketFieldEditorOptionFilterPure.h"
 #include "TicketFieldEditorCommitPolicyPure.h"
 #include "TicketFieldEditorDurationPopupPure.h"
 #include "Ui/FieldPreviewLinePure.h"
+#include "Ui/SmatchetInlineError.h"
+#include "Ui/SmatchetToast.h"
+#include "Tracker/TrackerFieldValueParseExplain.h"
 #include "TouchCellEditGesture.h"
+#include "Ui/SmatchetGridUiSupport.h"
 #include "Types/ProjectComponentsTypes.h"
 #include "TextEditor.h"
 #include "Logger.h"
@@ -100,6 +107,15 @@ static int InputTextCallback_ClearSelectOnEditOpen(ImGuiInputTextCallbackData* d
     }
     SpreadsheetState* st = u->state;
     if (data->EventFlag != ImGuiInputTextFlags_CallbackAlways) {
+        return 0;
+    }
+    if (st->PendingGridInputTextSelectAll) {
+        // Enter opened the editor: the value is selected, so typing replaces it. Only once ImGui reports the field
+        // activated (before that its own activation would reset the selection).
+        if (data->EventActivated) {
+            data->SelectAll();
+            st->PendingGridInputTextSelectAll = false;
+        }
         return 0;
     }
     if (!st->PendingGridInputTextDeselect) {
@@ -366,6 +382,82 @@ bool DrawDurationFieldWithSuggestions(const char* label, char* buf, size_t bufSi
     return submitted || finalDeactivated;
 }
 
+smatchet::components::ComponentOptionsPick
+smatchet::components::PickProjectComponents(AppController& app, const std::string& projectKey,
+                                            const TrackerField& field, const std::string& catalogProjectKey,
+                                            ProjectComponentsLookup& holder) {
+    holder = app.GetComponentOptionsForProject(projectKey);
+    if (holder.freshness != smatchet::offline::DataFreshness::Fresh && app.EnsureProjectComponentsLoaded(projectKey)) {
+        holder = app.GetComponentOptionsForProject(projectKey); // report the fetch this frame, not the next
+    }
+    // `catalogProjectKey` was read with the catalog `field` came from (resolved once per pane per frame by the grid,
+    // captured with the field by the popup): no lookup or lock per cell, and never another catalog's scope.
+    const bool catalogIsRowProject =
+        !holder.options && smatchet::components::CatalogIsRowProject(catalogProjectKey, projectKey);
+    return PickComponentOptions(holder, catalogIsRowProject, field.AllowedValueOptions,
+                                app.GetLastTrackerConnectivityState());
+}
+
+TransitionsQuery smatchet::statuscombo::BuildStatusTransitionsQuery(const AppController& app,
+                                                                    const CachedTicket& ticket,
+                                                                    const TrackerField& field,
+                                                                    const std::string& currentValue) {
+    TransitionsQuery query;
+    query.IssueId = ticket.id;
+    query.ProjectKey = smatchet::ExtractIssueKeyPrefix(ticket.id);
+    query.IssueTypeKey = ToLowerAsciiCopy(TrimCopy(ticket.GetFieldValue("issuetype")));
+    query.FromStatusKey = TrackerFieldValueUtils::ResolveOptionId(field, currentValue);
+    query.FromStatusName = app.ResolveDisplayValue(field.Id, &field, currentValue);
+    return query;
+}
+
+smatchet::statuscombo::TicketStatusOptions
+smatchet::statuscombo::PickTicketStatusOptions(const TransitionsLookup& lookup, const TransitionsQuery& query,
+                                               const TrackerField& field) {
+    TicketStatusOptions result;
+    if (!lookup.applicable) {
+        return result;
+    }
+    result.Applicable = true;
+    result.Freshness = lookup.freshness;
+    TrackerFieldOption current;
+    current.Id = query.FromStatusKey;
+    current.Value = query.FromStatusName;
+    if (current.Value.empty()) {
+        current.Value = query.FromStatusKey;
+    }
+    // Live = the options came from this session's fetch, not "the tracker is reachable now": a live but empty
+    // list (no valid move) must not fall back to every status once offline.
+    result.Pick = PickStatusComboOptions(lookup.options, lookup.fromLive, field.AllowedValueOptions, current);
+    return result;
+}
+
+// First combo row when the status list is not the live transition set (Pillar 6 freshness cue). A live list is still
+// cached data once offline or stale, so it only goes without a cue while it is fresh.
+void smatchet::statuscombo::DrawStatusOptionsCue(StatusOptionsSource from, smatchet::offline::DataFreshness freshness) {
+    if (from == StatusOptionsSource::Live && freshness == smatchet::offline::DataFreshness::Fresh) {
+        return;
+    }
+    const char* text = nullptr;
+    if (freshness == smatchet::offline::DataFreshness::Refreshing ||
+        freshness == smatchet::offline::DataFreshness::LoadingNoCache) {
+        text = SmatchetLocalization::T("status.cue.checking", "Checking valid transitions\xE2\x80\xA6");
+    } else if (from == StatusOptionsSource::Learned) {
+        text = SmatchetLocalization::T("status.cue.cached_workflow", "Saved workflow (last seen online)");
+    } else if (from == StatusOptionsSource::Live) {
+        // This session's fetched moves, shown while the tracker is unreachable or its last check failed.
+        text = freshness == smatchet::offline::DataFreshness::CachedOffline
+                   ? SmatchetLocalization::T("status.cue.live_offline", "Valid moves as last fetched (offline)")
+                   : SmatchetLocalization::T("status.cue.live_stale",
+                                             "Valid moves as last fetched (the last check failed)");
+    } else {
+        text = SmatchetLocalization::T("status.cue.all_statuses_offline",
+                                       "All statuses shown \xE2\x80\x94 an invalid move is rejected when it syncs");
+    }
+    ImGui::TextDisabled("%s", text);
+    ImGui::Separator();
+}
+
 namespace {
 
 void QueueEdit(const std::string& issueId, const TrackerField& field, const std::vector<std::string>& values,
@@ -377,16 +469,13 @@ void QueueEdit(const std::string& issueId, const TrackerField& field, const std:
     // Scalar conflict base (ADR-0016): the pre-edit display value, captured at the single
     // QueueEdit choke point so every scalar grid/cell editor path records a base uniformly.
     // Rich (long-text modal) edits set OriginalRichValue instead and never reach here.
-    edit.OriginalValue = originalValue;
-    edit.HasOriginalValue = true; // a scalar base WAS captured here, even if it's blank (ADR-0016).
+    smatchet::grid::bulk::CaptureScalarBase(originalValue, edit); // shared with the bulk edit (BulkFieldEditPure.h)
     pendingEdits.push_back(std::move(edit));
 }
 
 std::string EncodeCascadingSelection(const std::string& parentId, const std::string& childId) {
     return parentId + "\x1f" + childId;
 }
-
-using TicketFieldEditorOptionFilterPure::OptionMatchesFilter;
 
 // Draws the inline field-value icon (status/priority sprite) centred-vertically inside the
 // [rectMin, rectMax] cell rect at frame height. Shared verbatim by the single-select preview
@@ -427,6 +516,92 @@ void DrawClippedPreviewTooltip(bool tooltipsEnabled, const char* previewCStr, fl
     ImGui::EndTooltip();
 }
 
+// Where the active cell goes after an inline editor ended on a key: Enter down, Shift+Enter up, Tab right, Shift+Tab
+// left. Ctrl+Enter is the apply-to-selection chord, so it moves nothing.
+GridEditExit EditExitForKey(bool tabPressed) {
+    const bool shift = ImGuiEffectiveKeyShift();
+    if (tabPressed) {
+        return shift ? GridEditExit::Left : GridEditExit::Right;
+    }
+    if (ImGuiEffectiveKeyCtrl()) {
+        return GridEditExit::None;
+    }
+    return shift ? GridEditExit::Up : GridEditExit::Down;
+}
+
+// Tab in the active single-line editor ends the edit like Enter does (the cell moves right, Shift+Tab left). The
+// editor claims Tab while it is the active item, so ImGui's own nav does not tab focus out of the cell first. Call it
+// right after the editor's item.
+bool InlineEditTabPressed(bool editJustStarted) {
+    const bool pressed = !editJustStarted && ImGui::IsItemActive() && ImGui::IsKeyPressed(ImGuiKey_Tab, false);
+    ImGui::SetItemKeyOwner(ImGuiKey_Tab);
+    return pressed;
+}
+
+// The last save of this cell was rejected: the editor opens on the value the user typed, with the tracker's message
+// under it, so the value is fixed rather than retyped (#31). A typed character that opened the editor (type-to-edit)
+// is the user's newer input and is kept.
+void SeedFromRejectedValue(const CachedTicket& ticket, const TrackerField& field, SpreadsheetState& state,
+                           bool editJustStarted) {
+    if (!editJustStarted || state.CellRejectedValue == nullptr ||
+        state.EditInitialValue != std::string(state.EditBuffer)) {
+        return;
+    }
+    std::snprintf(state.EditBuffer, sizeof(state.EditBuffer), "%s", state.CellRejectedValue->c_str());
+    state.EditRejectedMessage = state.CellRejectedMessage != nullptr ? *state.CellRejectedMessage : std::string();
+    state.EditRejectedIssueId = ticket.id;
+    state.EditRejectedFieldId = field.Id;
+}
+
+// The tracker's reason for the rejected value, under the field (the duration widget draws its own box).
+void DrawRejectedMessage(const SpreadsheetState& state, bool escapePressed, bool isDuration, const ImVec2& durationMin,
+                         const ImVec2& durationMax) {
+    if (state.EditRejectedMessage.empty() || escapePressed) {
+        return;
+    }
+    const ImVec2 inputMin = isDuration ? durationMin : ImGui::GetItemRectMin();
+    const ImVec2 inputMax = isDuration ? durationMax : ImGui::GetItemRectMax();
+    smatchet::ui::DrawInlineTextErrorBelowRect(state.EditRejectedMessage, inputMin, inputMax);
+}
+
+// How the inline editor's frame ended, as the key and focus handling above read it.
+struct InlineEditEnd {
+    bool ExplicitSubmit = false;
+    bool Deactivated = false;
+    bool ValueChanged = false;
+    bool Escape = false;
+    bool LoadedTruncated = false;
+    bool ApplyToSelection = false; ///< Ctrl+Enter
+    bool JustStarted = false;
+    GridEditExit ExitAfter = GridEditExit::None;
+};
+
+// Commits, cancels or ends the edit. Ctrl+Enter writes nothing here: it leaves the value as a bulk command, which the
+// grid runs for the selected rows (the edited one included), so an unchanged value is applied to them too.
+void ConcludeInlineEdit(const std::string& issueId, const TrackerField& field, SpreadsheetState& state,
+                        std::vector<PendingFieldEdit>& pendingEdits, const std::string& originalValue,
+                        const InlineEditEnd& end) {
+    if (end.Escape) {
+        state.ClearEditing(); // cancel — never PUT
+    } else if (end.ApplyToSelection && !end.LoadedTruncated) {
+        state.BulkCommand = GridBulkCommand::ApplyValue;
+        state.BulkIssueId = issueId;
+        state.BulkFieldId = field.Id;
+        state.BulkValue = state.EditBuffer;
+        state.ClearEditing();
+    } else if (!end.LoadedTruncated && ShouldCommitInlineFieldEdit(end.ExplicitSubmit, end.Deactivated,
+                                                                   kMobileInlineEditBuild, end.ValueChanged)) {
+        QueueEdit(issueId, field, {state.EditBuffer}, pendingEdits, originalValue);
+        state.ClearEditing();
+        state.PendingEditExit = end.ExitAfter;
+    } else if (ShouldEndInlineEdit(end.Escape, end.ExplicitSubmit, end.Deactivated)) {
+        state.ClearEditing(); // ended without a PUT (unchanged value, a too-long value, or mobile focus-loss)
+        state.PendingEditExit = end.ExitAfter;
+    } else if (end.JustStarted) {
+        state.EditJustStarted = false;
+    }
+}
+
 // Draws the active inline single-line text editor for a non-ADF text cell and commits / cancels
 // the edit. Extracted from RenderTextEditor's editing branch; behaviour byte-identical (duration
 // fields route through the suggestion widget, plain fields through InputText). Caller has already
@@ -435,14 +610,23 @@ void RenderTextInlineEdit(const CachedTicket& ticket, const TrackerField& field,
                           std::vector<PendingFieldEdit>& pendingEdits) {
     const bool editJustStarted = state.EditJustStarted;
     const bool isDuration = IsTimeDurationField(field.Id);
+    SeedFromRejectedValue(ticket, field, state, editJustStarted);
     bool explicitSubmit = false;
     bool deactivated = false;
+    bool tabPressed = false;
+
+    // The duration field's own rectangle: the widget ends in a "▼" button, so the error is placed from this.
+    ImVec2 durationRectMin(0.0f, 0.0f);
+    ImVec2 durationRectMax(0.0f, 0.0f);
 
     if (isDuration) {
         ImGui::SetNextItemWidth(-FLT_MIN);
         if (editJustStarted) {
             ImGui::SetKeyboardFocusHere();
         }
+        durationRectMin = ImGui::GetCursorScreenPos();
+        durationRectMax =
+            ImVec2(durationRectMin.x + ImGui::GetContentRegionAvail().x, durationRectMin.y + ImGui::GetFrameHeight());
         EditCbUser cbUser{&state};
         const bool committedOrDeactivated = DrawDurationFieldWithSuggestions(
             "##textedit_duration", state.EditBuffer, sizeof(state.EditBuffer), ImGuiInputTextFlags_CallbackAlways,
@@ -466,9 +650,25 @@ void RenderTextInlineEdit(const CachedTicket& ticket, const TrackerField& field,
         // value was not modified, so clicking another cell after merely refocusing closes the
         // editor. The dirty check below ensures an unchanged value still never PUTs.
         deactivated = !editJustStarted && ImGui::IsItemDeactivated();
+        tabPressed = InlineEditTabPressed(editJustStarted);
+        explicitSubmit = explicitSubmit || tabPressed;
     }
+    const GridEditExit exitAfter = explicitSubmit ? EditExitForKey(tabPressed) : GridEditExit::None;
 
     const bool escapePressed = ImGui::IsKeyPressed(ImGuiKey_Escape);
+    DrawRejectedMessage(state, escapePressed, isDuration, durationRectMin, durationRectMax);
+    // A typed duration is read the tolerant way ("1.5h", "90 m", "1:30"); one that does not read is explained
+    // under the field while the user types and is never committed (#38). An untouched value is left alone: a
+    // tracker figure this reader cannot parse is not the user's typo.
+    const bool durationEdited = isDuration && state.EditInitialValue != std::string(state.EditBuffer);
+    const TrackerParseExplain::DurationParse typedDuration =
+        durationEdited
+            ? TrackerParseExplain::ParseDurationInput(state.EditBuffer, TrackerParseExplain::BareNumberUnit::Minutes)
+            : TrackerParseExplain::DurationParse();
+    const bool durationUnreadable = durationEdited && !typedDuration.Ok && !typedDuration.Empty;
+    if (durationUnreadable) {
+        smatchet::ui::DrawInlineParseErrorBelowRect(typedDuration.Message, durationRectMin, durationRectMax);
+    }
     const std::string originalValue = ticket.GetFieldValue(field.Id);
     // Dirty check against the buffer's start content (state.EditInitialValue) — the value as loaded
     // when the edit opened — NOT the live field value. They are the same today (both GetFieldValue),
@@ -476,7 +676,31 @@ void RenderTextInlineEdit(const CachedTicket& ticket, const TrackerField& field,
     // the buffer against the live value would then read an untouched edit as dirty and fire a
     // spurious PUT. EditInitialValue is captured once at edit-start, so the dirty verdict reflects
     // only what the USER typed, never an out-of-band store change.
-    const bool valueChanged = state.EditInitialValue != std::string(state.EditBuffer);
+    bool valueChanged = state.EditInitialValue != std::string(state.EditBuffer);
+    if (isDuration && !escapePressed && (explicitSubmit || deactivated) && valueChanged) {
+        if (durationUnreadable) {
+            if (explicitSubmit) {
+                // Enter on text that does not read: stay in the field with the explanation under it.
+                ImGui::PushID("##textedit_duration");
+                ImGui::GetStateStorage()->SetInt(ImGui::GetID("##needRepositionAndFocus"), 1);
+                ImGui::PopID();
+                return;
+            }
+            // Focus left the cell: the caret cannot be kept, so say why nothing was saved.
+            SmatchetToastManager::Instance().Push(
+                SmatchetLocalization::T("field_editor.duration_not_saved", "Time not saved"),
+                (field.Name.empty() ? field.Id : field.Name) + ": " +
+                    TrackerParseExplain::DescribeParseMessage(typedDuration.Message),
+                ToastType::Warning);
+            state.ClearEditing();
+            return;
+        }
+        if (typedDuration.Ok && typedDuration.Canonical.size() < sizeof(state.EditBuffer)) {
+            // Commit the spelling the tracker and the sort already understand: "90 m" becomes "1h 30m".
+            std::memcpy(state.EditBuffer, typedDuration.Canonical.c_str(), typedDuration.Canonical.size() + 1);
+            valueChanged = state.EditInitialValue != std::string(state.EditBuffer);
+        }
+    }
     // DR23: if the stored value was longer than EditBuffer it was truncated on seed. Committing the
     // truncated copy would silently overwrite the field, destroying the untruncated tail — refuse the
     // commit (the value stays intact) and warn. The single-line inline cap stays; edit long values in
@@ -487,17 +711,16 @@ void RenderTextInlineEdit(const CachedTicket& ticket, const TrackerField& field,
                                                         "Value too long to edit inline — the change will not be "
                                                         "saved (it would truncate the field). Edit it elsewhere."));
     }
-    if (escapePressed) {
-        state.ClearEditing(); // cancel — never PUT
-    } else if (!loadedTruncated &&
-               ShouldCommitInlineFieldEdit(explicitSubmit, deactivated, kMobileInlineEditBuild, valueChanged)) {
-        QueueEdit(ticket.id, field, {state.EditBuffer}, pendingEdits, originalValue);
-        state.ClearEditing();
-    } else if (ShouldEndInlineEdit(escapePressed, explicitSubmit, deactivated)) {
-        state.ClearEditing(); // ended without a PUT (unchanged value, or mobile focus-loss)
-    } else if (editJustStarted) {
-        state.EditJustStarted = false;
-    }
+    InlineEditEnd end;
+    end.ExplicitSubmit = explicitSubmit;
+    end.Deactivated = deactivated;
+    end.ValueChanged = valueChanged;
+    end.Escape = escapePressed;
+    end.LoadedTruncated = loadedTruncated;
+    end.ApplyToSelection = explicitSubmit && !tabPressed && ImGuiEffectiveKeyCtrl();
+    end.JustStarted = editJustStarted;
+    end.ExitAfter = exitAfter;
+    ConcludeInlineEdit(ticket.id, field, state, pendingEdits, originalValue, end);
 }
 
 // Draws the hover preview tooltip for a display-mode text cell. Description-like fields render
@@ -559,7 +782,9 @@ void RenderTextEditor(AppController& app, const CachedTicket& ticket, const Trac
             if (state.EditJustStarted) {
                 const std::string& label = !field.Name.empty() ? field.Name : field.Id;
                 const std::string richValue = ticket.GetFieldRichValue(field.Id);
-                OpenLongTextEditor(app, ticket.id, field, label, currentValue, richValue);
+                // Latched once per open: the editor's draft and its Save belong to this cell's pane (#2504).
+                OpenLongTextEditor(app, LatchLongTextOwnerTarget(app), app.LiveCacheBackendKeys(), ticket.id, field,
+                                   label, currentValue, richValue);
                 // Do NOT call ImGui::OpenPopup here — we are inside a table cell.
                 // ImGui requires OpenPopup and BeginPopupModal at the same window depth.
                 // RenderLongTextModal (called after EndTable) sees JustOpened=true and
@@ -598,128 +823,50 @@ void RenderTextEditor(AppController& app, const CachedTicket& ticket, const Trac
     }
 }
 
-// The "(no options)" line of an open select combo, plus — when the catalog was fetched without a
-// project scope (#2146) — the one sentence that tells the user WHY the list is empty and what to
-// change. Without it an unscoped default view ("assignee=currentUser()") produced silently empty
-// version / custom-option dropdowns while the log said the catalog had loaded fine.
-void RenderEmptyOptionsNotice(const std::string& filterLower, bool catalogUnscoped) {
-    if (!filterLower.empty()) {
-        ImGui::TextDisabled("(no matching options)");
-        return;
+// The sentence shown under "No options" when the catalog was fetched without a project scope (#2146):
+// it tells the user WHY the list is empty and what to change. Without it an unscoped default view
+// ("assignee=currentUser()") produced silently empty version / custom-option dropdowns while the log
+// said the catalog had loaded fine. Null when the catalog is scoped.
+const char* UnscopedCatalogHint(bool catalogUnscoped) {
+    if (!catalogUnscoped) {
+        return nullptr;
     }
-    ImGui::TextDisabled("(no options)");
-    if (catalogUnscoped) {
-        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 24.0f);
-        ImGui::TextDisabled("%s", SmatchetLocalization::T("field.no_options.unscoped_hint",
-                                                          "This view has no single project, so project-scoped "
-                                                          "options were not loaded. Add `project = KEY` to the "
-                                                          "view's JQL to load them."));
-        ImGui::PopTextWrapPos();
-    }
+    return SmatchetLocalization::T("field.no_options.unscoped_hint",
+                                   "This view has no single project, so project-scoped options were not loaded. "
+                                   "Add `project = KEY` to the view's JQL to load them.");
 }
 
-// Draws the open single-select combo body: clear option, auto-focused filter input, and the
-// filtered option list with typeahead enter-commit. Lifted from the single-select editor, whose
-// caller owns the begin / end combo pair. Behaviour byte-identical to the inlined block.
+// Draws the open single-select combo body through the shared dropdown (filter, recent picks, keyboard):
+// the caller owns the begin / end combo pair and anything drawn above (the status cue).
 void RenderSingleSelectComboBody(const CachedTicket& ticket, const TrackerField& field, const std::string& currentValue,
-                                 SpreadsheetState& state, std::vector<PendingFieldEdit>& pendingEdits,
-                                 const std::string& editorKey, bool catalogUnscoped,
-                                 const std::vector<TrackerFieldOption>* opts = nullptr) {
-    const bool justOpened = (state.SingleSelectActiveKey != editorKey);
-    if (justOpened) {
-        state.SingleSelectActiveKey = editorKey;
-        state.SingleSelectSearchBuf[0] = '\0';
-    }
-
+                                 std::vector<PendingFieldEdit>& pendingEdits, const std::string& recentsScope,
+                                 bool catalogUnscoped, const std::vector<TrackerFieldOption>* opts = nullptr) {
     if (!opts) {
         opts = &field.AllowedValueOptions;
     }
-
     const std::string currentId = ResolveOptionId(field, currentValue);
-    const bool selectedNone = currentId.empty();
-    if (ImGui::Selectable("<clear>", selectedNone)) {
-        QueueEdit(ticket.id, field, {}, pendingEdits, ticket.GetFieldValue(field.Id));
-    }
-    ImGui::Separator();
-
-    // Quick-filter input — auto-focused on combo open so the user can start typing
-    // immediately. Enter on a single match commits that option and closes the combo.
-    if (justOpened) {
-        ImGui::SetKeyboardFocusHere();
-    }
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    const bool submitOnEnter =
-        ImGui::InputTextWithHint("##SingleSelectSearch", "Filter options", state.SingleSelectSearchBuf,
-                                 sizeof(state.SingleSelectSearchBuf), ImGuiInputTextFlags_EnterReturnsTrue);
-    ImGui::Separator();
-
-    const std::string filterLower = ToLowerAsciiCopy(TrimCopy(state.SingleSelectSearchBuf));
-    const TrackerFieldOption* firstMatch = nullptr;
-    bool drewAny = false;
+    std::vector<smatchet::dropdown::Item> items;
+    items.reserve(opts->size());
     for (const auto& option : *opts) {
-        if (!OptionMatchesFilter(option, filterLower)) {
-            continue;
-        }
-        const std::string optionId = option.Id.empty() ? option.Value : option.Id;
-        if (firstMatch == nullptr) {
-            firstMatch = &option;
-        }
-        drewAny = true;
-        const bool isSelected = (optionId == currentId);
-        ImGui::PushID(optionId.c_str());
-        if (ImGui::Selectable(option.Value.c_str(), isSelected)) {
-            // Guard against re-selecting the current value for status field — Jira's /transitions
-            // response omits the current status, so resubmitting it would have no matching transition.
-            // Compare using the same Id-or-Value fallback used for submission to handle id-less options.
-            if (!(field.Id == "status" && optionId == currentId && !currentId.empty())) {
-                // CPP_CODE_AUDIT.md #33 (single-select combo clears the field for id-less
-                // options): queue `optionId` (the same Id-or-Value fallback used for the
-                // widget's own ImGui id above), not the raw `option.Id` — an id-less option
-                // has `option.Id.empty()`, so queuing it directly sent {""} (a field clear)
-                // instead of the option the user actually clicked.
-                QueueEdit(ticket.id, field, {optionId}, pendingEdits, ticket.GetFieldValue(field.Id));
-            }
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::PopID();
+        smatchet::dropdown::Item item = smatchet::dropdown::ItemForOption(option);
+        item.Checked = !currentId.empty() && currentId == item.Id;
+        items.push_back(item);
     }
-    if (!drewAny) {
-        RenderEmptyOptionsNotice(filterLower, catalogUnscoped);
-    }
-    // Pressing enter commits when the filter narrows to a single match. When several still match,
-    // the top one is committed as a least-surprise default that mirrors typeahead pickers.
-    if (submitOnEnter && firstMatch != nullptr) {
-        const std::string firstMatchId = firstMatch->Id.empty() ? firstMatch->Value : firstMatch->Id;
+    smatchet::dropdown::Options options = smatchet::dropdown::SingleSelect(recentsScope);
+    options.ClearLabel = SmatchetLocalization::T("field.clear", "<clear>");
+    options.EmptyHint = UnscopedCatalogHint(catalogUnscoped);
+    const smatchet::dropdown::Event ev = smatchet::dropdown::DrawBody(items, options);
+    if (ev.Kind == smatchet::dropdown::EventKind::Cleared) {
+        QueueEdit(ticket.id, field, {}, pendingEdits, ticket.GetFieldValue(field.Id));
+    } else if (ev.Kind == smatchet::dropdown::EventKind::Picked) {
         // Guard against re-selecting the current value for status field — Jira's /transitions
         // response omits the current status, so resubmitting it would have no matching transition.
-        // Compare using the same Id-or-Value fallback used for submission to handle id-less options.
-        if (!(field.Id == "status" && firstMatchId == currentId && !currentId.empty())) {
-            QueueEdit(ticket.id, field, {firstMatchId}, pendingEdits, ticket.GetFieldValue(field.Id));
+        // ev.Id is the Id-or-Value fallback (OptionPickId), so an id-less option queues its Value and
+        // never {""} (a field clear) — CPP_CODE_AUDIT.md #33.
+        if (!(field.Id == "status" && ev.Id == currentId && !currentId.empty())) {
+            QueueEdit(ticket.id, field, {ev.Id}, pendingEdits, ticket.GetFieldValue(field.Id));
         }
-        ImGui::CloseCurrentPopup();
     }
-}
-
-// First combo row when the status list is not the live transition set (Pillar 6 freshness cue).
-void DrawStatusComboCue(smatchet::statuscombo::StatusOptionsSource from, smatchet::offline::DataFreshness freshness) {
-    const char* text = nullptr;
-    if (freshness == smatchet::offline::DataFreshness::Refreshing ||
-        freshness == smatchet::offline::DataFreshness::LoadingNoCache) {
-        text = SmatchetLocalization::T("status.cue.checking", "Checking valid transitions\xE2\x80\xA6");
-    } else if (from == smatchet::statuscombo::StatusOptionsSource::Learned) {
-        text = SmatchetLocalization::T("status.cue.cached_workflow", "Saved workflow (last seen online)");
-    } else if (from == smatchet::statuscombo::StatusOptionsSource::Live) {
-        // This session's fetched moves, shown while the tracker is unreachable or its last check failed.
-        text = freshness == smatchet::offline::DataFreshness::CachedOffline
-                   ? SmatchetLocalization::T("status.cue.live_offline", "Valid moves as last fetched (offline)")
-                   : SmatchetLocalization::T("status.cue.live_stale",
-                                             "Valid moves as last fetched (the last check failed)");
-    } else {
-        text = SmatchetLocalization::T("status.cue.all_statuses_offline",
-                                       "All statuses shown \xE2\x80\x94 an invalid move is rejected when it syncs");
-    }
-    ImGui::TextDisabled("%s", text);
-    ImGui::Separator();
 }
 
 void RenderSingleSelectEditor(const AppController& app, const CachedTicket& ticket, const TrackerField& field,
@@ -770,7 +917,8 @@ void RenderSingleSelectEditor(const AppController& app, const CachedTicket& tick
     // ID uniqueness comes from RenderFieldCell's CellIdScope (ticket.id + field.Id on stack).
     const float comboAvailBefore = ImGui::GetContentRegionAvail().x;
     ImGui::SetNextItemWidth(cellAvail);
-    const bool comboOpened = ImGui::BeginCombo("##singleselect", previewCStr, ImGuiComboFlags_NoArrowButton);
+    const bool comboOpened =
+        ImGui::BeginCombo("##singleselect", previewCStr, ImGuiComboFlags_NoArrowButton | ImGuiComboFlags_HeightLargest);
     const ImVec2 comboMin = ImGui::GetItemRectMin();
     const ImVec2 comboMax = ImGui::GetItemRectMax();
     if (comboOpened) {
@@ -779,35 +927,20 @@ void RenderSingleSelectEditor(const AppController& app, const CachedTicket& tick
         if (field.Id == "status") {
             // Pillar 6: never block on the live transitions fetch. Live transitions, else the workflow
             // remembered from earlier online use, else every status; the current status always shows.
-            const std::string currentId = ResolveOptionId(field, currentValue);
-            TransitionsQuery query;
-            query.IssueId = ticket.id;
-            query.ProjectKey = smatchet::ExtractIssueKeyPrefix(ticket.id);
-            query.IssueTypeKey = ToLowerAsciiCopy(TrimCopy(ticket.GetFieldValue("issuetype")));
-            query.FromStatusKey = currentId;
+            const TransitionsQuery query =
+                smatchet::statuscombo::BuildStatusTransitionsQuery(app, ticket, field, currentValue);
             app.EnsureIssueTransitionsLoaded(query);
             const TransitionsLookup lookup = app.GetAvailableTransitionsForIssue(query);
-            if (lookup.applicable) {
-                TrackerFieldOption current;
-                current.Id = currentId;
-                current.Value = app.ResolveDisplayValue(field.Id, &field, currentValue);
-                if (current.Value.empty()) {
-                    current.Value = currentId;
-                }
-                // Live = the options came from this session's fetch, not "the tracker is reachable now":
-                // a live but empty list (no valid move) must not fall back to every status once offline.
-                smatchet::statuscombo::StatusComboPick pick = smatchet::statuscombo::PickStatusComboOptions(
-                    lookup.options, lookup.fromLive, field.AllowedValueOptions, current);
-                statusOptions = std::move(pick.Options);
+            smatchet::statuscombo::TicketStatusOptions status =
+                smatchet::statuscombo::PickTicketStatusOptions(lookup, query, field);
+            if (status.Applicable) {
+                statusOptions = std::move(status.Pick.Options);
                 opts = &statusOptions;
-                // A live list is still cached data once offline or stale (Pillar 6: show the cue).
-                if (pick.From != smatchet::statuscombo::StatusOptionsSource::Live ||
-                    lookup.freshness != smatchet::offline::DataFreshness::Fresh) {
-                    DrawStatusComboCue(pick.From, lookup.freshness);
-                }
+                smatchet::statuscombo::DrawStatusOptionsCue(status.Pick.From, status.Freshness);
             }
         }
-        RenderSingleSelectComboBody(ticket, field, currentValue, state, pendingEdits, editorKey,
+        RenderSingleSelectComboBody(ticket, field, currentValue, pendingEdits,
+                                    smatchet::recents::MakeScopeKey(app.FocusedCacheBackendKey(), field.Id),
                                     opts->empty() && app.FieldCatalogLacksProjectScope(), opts);
         ImGui::EndCombo();
     }
@@ -826,20 +959,16 @@ void RenderSingleSelectEditor(const AppController& app, const CachedTicket& tick
     }
 }
 
-// Draws the open multi-select combo body: a freshness cue when the list is not live, clear-all, search
-// input, and the per-option checkbox list (checked options are always shown even when filtered out).
-// The caller owns BeginCombo/EndCombo and the effective-option resolution. `selectedSet` is mutated as
-// the user toggles checkboxes.
-void RenderMultiSelectComboBody(const CachedTicket& ticket, const TrackerField& field, SpreadsheetState& state,
-                                std::vector<PendingFieldEdit>& pendingEdits, const std::string& editorKey,
+// Draws the open multi-select combo body: a freshness cue when the list is not live, then the shared
+// dropdown in tick-box mode (clear-all, filter, recent picks; ticked options stay listed while a filter
+// hides them). The caller owns BeginCombo/EndCombo and the effective-option resolution. `selectedSet`
+// is mutated as the user toggles options.
+void RenderMultiSelectComboBody(const CachedTicket& ticket, const TrackerField& field,
+                                std::vector<PendingFieldEdit>& pendingEdits, const std::string& recentsScope,
                                 const std::vector<TrackerFieldOption>* opts, smatchet::offline::DataFreshness freshness,
                                 const std::string& freshnessDetail, std::unordered_set<std::string>& selectedSet,
                                 bool catalogUnscoped, AppController* refreshApp = nullptr,
                                 const std::string& refreshProjectKey = std::string()) {
-    if (state.MultiSelectActiveKey != editorKey) {
-        state.MultiSelectActiveKey = editorKey;
-        state.MultiSelectSearchBuf[0] = '\0';
-    }
     // Pillar 6: say when the list is saved, refreshing or not available yet instead of spinning.
     if (freshness != smatchet::offline::DataFreshness::Fresh) {
         DataFreshnessCue::Draw(freshness, freshnessDetail.empty() ? nullptr : freshnessDetail.c_str());
@@ -855,90 +984,61 @@ void RenderMultiSelectComboBody(const CachedTicket& ticket, const TrackerField& 
         ImGui::Separator();
     }
 
-    if (ImGui::Selectable("<clear all>", selectedSet.empty())) {
-        QueueEdit(ticket.id, field, {}, pendingEdits, ticket.GetFieldValue(field.Id));
-    }
-    ImGui::Separator();
-
-    const std::string searchHint = field.Id == "components" ? "Search components" : "Search options";
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    ImGui::InputTextWithHint("##MultiSelectSearch", searchHint.c_str(), state.MultiSelectSearchBuf,
-                             sizeof(state.MultiSelectSearchBuf));
-    ImGui::Separator();
-
-    const std::string filterLower = ToLowerAsciiCopy(TrimCopy(state.MultiSelectSearchBuf));
-    bool drewAny = false;
+    std::vector<smatchet::dropdown::Item> items;
+    items.reserve(opts->size());
     for (const auto& option : *opts) {
-        const std::string optionId = option.Id.empty() ? option.Value : option.Id;
-        bool checked = (selectedSet.find(optionId) != selectedSet.end());
-        if (!checked && !OptionMatchesFilter(option, filterLower)) {
-            continue;
-        }
-        drewAny = true;
-        // Per-option PushID disambiguates checkboxes whose visible labels could collide
-        // (e.g. duplicate option.Value across customfields); pop matches at the end of body.
-        ImGui::PushID(optionId.c_str());
-        if (option.Disabled) {
-            ImGui::BeginDisabled();
-        }
-        if (ImGui::Checkbox(option.Value.c_str(), &checked)) {
-            if (checked) {
-                selectedSet.insert(optionId);
-            } else {
-                selectedSet.erase(optionId);
-            }
-            std::vector<std::string> updated(selectedSet.begin(), selectedSet.end());
-            std::sort(updated.begin(), updated.end());
-            QueueEdit(ticket.id, field, updated, pendingEdits, ticket.GetFieldValue(field.Id));
-        }
-        if (option.Disabled) {
-            ImGui::EndDisabled();
-        }
-        if (!option.SecondaryValue.empty() && ImGui::IsItemHovered()) {
-            ImGui::BeginTooltip();
-            ImGui::PushTextWrapPos(ImGui::GetFontSize() * 48.0f);
-            ImGui::TextUnformatted(option.SecondaryValue.c_str());
-            ImGui::PopTextWrapPos();
-            ImGui::EndTooltip();
-        }
-        ImGui::PopID();
+        // SecondaryValue (a component's description) is matched by the filter, shown beside the label
+        // when it fits, and always available as the tooltip.
+        smatchet::dropdown::Item item = smatchet::dropdown::ItemForOption(option);
+        item.Tooltip = item.Secondary;
+        item.Checked = selectedSet.find(item.Id) != selectedSet.end();
+        items.push_back(item);
     }
+    smatchet::dropdown::Options options =
+        smatchet::dropdown::TickBoxes(recentsScope, SmatchetLocalization::T("field.clear_all", "<clear all>"));
     // With nothing cached the cue above already says why the list is empty. A successful fetch that
     // returned zero components is Fresh, so a genuinely empty project shows the no-options text.
-    if (!drewAny && (!filterLower.empty() || smatchet::offline::ShouldRenderContent(freshness))) {
-        RenderEmptyOptionsNotice(filterLower, catalogUnscoped);
+    if (!smatchet::offline::ShouldRenderContent(freshness)) {
+        options.EmptyText = "";
+    }
+    options.EmptyHint = UnscopedCatalogHint(catalogUnscoped);
+    const smatchet::dropdown::Event ev = smatchet::dropdown::DrawBody(items, options);
+    if (ev.Kind == smatchet::dropdown::EventKind::Cleared) {
+        if (!selectedSet.empty()) {
+            selectedSet.clear();
+            QueueEdit(ticket.id, field, {}, pendingEdits, ticket.GetFieldValue(field.Id));
+        }
+    } else if (ev.Kind == smatchet::dropdown::EventKind::Picked) {
+        if (selectedSet.erase(ev.Id) == 0) {
+            selectedSet.insert(ev.Id);
+        }
+        std::vector<std::string> updated(selectedSet.begin(), selectedSet.end());
+        std::sort(updated.begin(), updated.end());
+        QueueEdit(ticket.id, field, updated, pendingEdits, ticket.GetFieldValue(field.Id));
     }
 }
 
-// The option list a components editor or cell uses for its row (Pillar 6): the row's own project list,
-// live or saved, kicking a background fetch while it is not live; else the catalog's list when the
-// catalog was fetched for that same project; else none. Never another project's list: the catalog of a
-// cross-project view would offer components that do not exist in this row's project. `holder` keeps
-// the returned list alive.
+// The option list a components editor or cell uses for its row: PickProjectComponents on the row's project.
 smatchet::components::ComponentOptionsPick PickRowComponents(AppController& app, const CachedTicket& ticket,
                                                              const TrackerField& field,
+                                                             const std::string& catalogProjectKey,
                                                              ProjectComponentsLookup& holder) {
-    const std::string projectKey = smatchet::ExtractIssueKeyPrefix(ticket.id);
-    holder = app.GetComponentOptionsForProject(projectKey);
-    if (holder.freshness != smatchet::offline::DataFreshness::Fresh && app.EnsureProjectComponentsLoaded(projectKey)) {
-        holder = app.GetComponentOptionsForProject(projectKey); // report the fetch this frame, not the next
-    }
-    const bool catalogIsRowProject = !holder.options && app.IsFieldCatalogScopedToProject(projectKey);
-    return smatchet::components::PickComponentOptions(holder, catalogIsRowProject, field.AllowedValueOptions,
-                                                      app.GetLastTrackerConnectivityState());
+    return smatchet::components::PickProjectComponents(app, smatchet::ExtractIssueKeyPrefix(ticket.id), field,
+                                                       catalogProjectKey, holder);
 }
 
 void RenderMultiSelectEditor(AppController& app, const CachedTicket& ticket, const TrackerField& field,
                              const std::string& currentValue, SpreadsheetState& state,
-                             std::vector<PendingFieldEdit>& pendingEdits, bool tooltipsEnabled,
-                             bool singleClickToEdit) {
-    // The grid components MultiSelect is scoped to THIS row's own Jira project, as PickRowComponents
-    // explains. Every other field keeps the global AllowedValueOptions.
+                             std::vector<PendingFieldEdit>& pendingEdits, bool tooltipsEnabled, bool singleClickToEdit,
+                             const std::string& catalogProjectKey) {
+    // The grid components MultiSelect is scoped to THIS row's own Jira project, as PickProjectComponents
+    // (TicketFieldEditor.h) explains. Every other field keeps the global AllowedValueOptions.
     const std::vector<TrackerFieldOption>* opts = &field.AllowedValueOptions;
     ProjectComponentsLookup rowComponents;
     smatchet::offline::DataFreshness optionsFreshness = smatchet::offline::DataFreshness::Fresh;
     if (field.Id == "components") {
-        const smatchet::components::ComponentOptionsPick pick = PickRowComponents(app, ticket, field, rowComponents);
+        const smatchet::components::ComponentOptionsPick pick =
+            PickRowComponents(app, ticket, field, catalogProjectKey, rowComponents);
         opts = pick.Options;
         optionsFreshness = pick.Freshness;
     }
@@ -967,13 +1067,15 @@ void RenderMultiSelectEditor(AppController& app, const CachedTicket& ticket, con
     // ID uniqueness comes from RenderFieldCell's CellIdScope (ticket.id + field.Id on stack).
     const float comboAvailBefore = ImGui::GetContentRegionAvail().x;
     ImGui::SetNextItemWidth(-FLT_MIN);
-    if (ImGui::BeginCombo("##multiselect", preview.c_str(), ImGuiComboFlags_NoArrowButton)) {
+    if (ImGui::BeginCombo("##multiselect", preview.c_str(),
+                          ImGuiComboFlags_NoArrowButton | ImGuiComboFlags_HeightLargest)) {
         // Components have their own per-project lazy path, so the unscoped-catalog hint would
         // mislead there; every other project-scoped multi-select (versions, custom options) gets it.
         const bool catalogUnscoped = field.Id != "components" && opts->empty() && app.FieldCatalogLacksProjectScope();
         RenderMultiSelectComboBody(
-            ticket, field, state, pendingEdits, editorKey, opts, optionsFreshness, rowComponents.lastError, selectedSet,
-            catalogUnscoped, field.Id == "components" ? &app : nullptr,
+            ticket, field, pendingEdits, smatchet::recents::MakeScopeKey(app.FocusedCacheBackendKey(), field.Id), opts,
+            optionsFreshness, rowComponents.lastError, selectedSet, catalogUnscoped,
+            field.Id == "components" ? &app : nullptr,
             field.Id == "components" ? smatchet::ExtractIssueKeyPrefix(ticket.id) : std::string());
         ImGui::EndCombo();
     }
@@ -1083,6 +1185,63 @@ struct CellIdScope {
     CellIdScope& operator=(const CellIdScope&) = delete;
 };
 
+// Opens the editor of this cell when a key asked for it (F2, Enter, a typed character on the active cell: the grid's
+// cursor keys leave the request on `state` and the cell consumes it on its next draw). Each editor kind opens through
+// the code that already owns it, so a keyboard open and a click open reach the same state:
+// Text cells start the inline editor: F2 puts the caret at the end, Enter selects the value, and a typed character
+// replaces it; a typed seed on an F2 request (F2, then a character before the cell was drawn) is appended to the
+// value. Dropdown cells (single / multi select, cascading, labels) arm the popup, which opens on its next draw, and a
+// typed character is queued again so the dropdown's filter takes it. Date cells open their picker.
+// A typed seed counts as newer input than a value the tracker rejected: the editor opens on the live value plus the
+// seed, not on the rejected value (SeedFromRejectedValue reseeds only an untouched buffer). When the value plus the
+// seed does not fit the 511-byte edit buffer, the seed is dropped and F2 opens on the value alone; that limit is
+// accepted.
+// A request for another cell stays for it; the caller drops what no cell took.
+void StartEditFromKey(const CachedTicket& ticket, const TicketGridColumn& column, const TrackerField& field,
+                      const std::string& currentValue, SpreadsheetState& state) {
+    if (state.KeyEditIssueId != ticket.id || state.KeyEditFieldId != column.FieldId) {
+        return;
+    }
+    const GridEditStart kind = state.KeyEditKind;
+    const std::string seed = state.KeyEditSeed;
+    state.ClearKeyEdit();
+    switch (column.Plan) {
+    case TicketGridColumn::RenderPlan::TextEditor:
+        if (kind == GridEditStart::Typed && !TrackerFieldPayload::FieldUsesAdfDocument(field)) {
+            state.StartEditingFieldWithText(ticket.id, field.Id, currentValue, seed);
+        } else if (kind == GridEditStart::CaretAtEnd && !seed.empty() &&
+                   currentValue.size() + seed.size() < sizeof(state.EditBuffer) &&
+                   !TrackerFieldPayload::FieldUsesAdfDocument(field)) {
+            // F2 then a typed character: the text is appended and the caret stays at the end. Only when the whole
+            // result fits the buffer, so a cut never splits a UTF-8 sequence of the seed.
+            state.StartEditingFieldWithText(ticket.id, field.Id, currentValue, currentValue + seed);
+            state.PendingGridInputTextDeselect = true;
+            state.PendingGridInputTextSelectAll = false;
+        } else {
+            state.StartEditingField(ticket.id, field.Id, currentValue);
+            // StartEditingField puts the caret at the end (F2); Enter keeps ImGui's select-all instead.
+            state.PendingGridInputTextDeselect = kind != GridEditStart::SelectAll;
+            state.PendingGridInputTextSelectAll = kind == GridEditStart::SelectAll;
+        }
+        break;
+    case TicketGridColumn::RenderPlan::DateTimeEditor:
+        state.StartEditingField(ticket.id, field.Id, currentValue);
+        break;
+    case TicketGridColumn::RenderPlan::SingleSelect:
+    case TicketGridColumn::RenderPlan::MultiSelect:
+    case TicketGridColumn::RenderPlan::Cascading:
+    case TicketGridColumn::RenderPlan::Labels:
+        state.EditArmedKey = ticket.id + "::" + field.Id;
+        state.EditArmedJustOpened = true;
+        if (!seed.empty()) { // a Typed seed, or one an F2 request picked up while it waited
+            ImGui::GetIO().AddInputCharactersUTF8(seed.c_str());
+        }
+        break;
+    default:
+        break;
+    }
+}
+
 // Dispatches the "special" column render plans (attachments, watchers, votes, worklog, progress,
 // issue-restriction) to their grid-field-display renderers. Returns true when the cell was drawn.
 // A false result means the plan's guard did not match, so the caller falls through to its original
@@ -1142,7 +1301,8 @@ bool TryRenderSpecialColumnPlan(AppController& app, const CachedTicket& ticket, 
 // renderPlainText lambda; behaviour byte-identical.
 void RenderPlainTextCell(AppController& app, const CachedTicket& ticket, const TicketGridColumn& column,
                          const TrackerField* field, const std::string& currentValue, float availWidth,
-                         bool tooltipsEnabled, const std::string& dateFormatOption, int thresholdDays, bool disabled) {
+                         bool tooltipsEnabled, const std::string& dateFormatOption, int thresholdDays, bool disabled,
+                         const std::string& catalogProjectKey) {
     std::string display;
     if (column.IsDateLike) {
         display = DisplayValueForTrackerDateField(column.FieldId, field, currentValue, dateFormatOption, thresholdDays);
@@ -1156,7 +1316,7 @@ void RenderPlainTextCell(AppController& app, const CachedTicket& ticket, const T
         if (field != nullptr && column.FieldId == "components") {
             ProjectComponentsLookup rowComponents;
             const smatchet::components::ComponentOptionsPick pick =
-                PickRowComponents(app, ticket, *field, rowComponents);
+                PickRowComponents(app, ticket, *field, catalogProjectKey, rowComponents);
             effectiveField = *field;
             effectiveField.AllowedValueOptions = *pick.Options;
             displayField = &effectiveField;
@@ -1186,8 +1346,8 @@ void TicketFieldEditor::RenderFieldCell(AppController& app, const CachedTicket& 
                                         float availWidth, bool tooltipsEnabled, bool allowEdits,
                                         SpreadsheetState& state, std::vector<PendingFieldEdit>& pendingEdits,
                                         TrackerGridFieldAsyncState& trackerGridAsync,
-                                        const std::string& dateFormatOption, int thresholdDays,
-                                        bool singleClickToEdit) {
+                                        const std::string& dateFormatOption, int thresholdDays, bool singleClickToEdit,
+                                        const std::string& catalogProjectKey) {
     SMATCHET_UI_PERF_SCOPE("RenderFieldCell");
     CellIdScope cellIds(ticket.id.c_str(), column.FieldId.c_str(), columnIndex);
     // Cached recorded-cmd-list dispatch: cache hit replays in ~5 µs / cell; miss invokes
@@ -1211,8 +1371,12 @@ void TicketFieldEditor::RenderFieldCell(AppController& app, const CachedTicket& 
         return;
     }
 
+    if (state.KeyEditKind != GridEditStart::None && allowEdits && field != nullptr) {
+        StartEditFromKey(ticket, column, *field, currentValue, state);
+    }
+
     if (DispatchEditorByPlan(app, ticket, column, field, currentValue, availWidth, tooltipsEnabled, allowEdits, state,
-                             pendingEdits, dateFormatOption, thresholdDays, singleClickToEdit)) {
+                             pendingEdits, dateFormatOption, thresholdDays, singleClickToEdit, catalogProjectKey)) {
         return;
     }
 
@@ -1225,10 +1389,10 @@ bool TicketFieldEditor::DispatchEditorByPlan(AppController& app, const CachedTic
                                              bool allowEdits, SpreadsheetState& state,
                                              std::vector<PendingFieldEdit>& pendingEdits,
                                              const std::string& dateFormatOption, int thresholdDays,
-                                             bool singleClickToEdit) {
+                                             bool singleClickToEdit, const std::string& catalogProjectKey) {
     auto renderPlainText = [&](bool disabled) {
         RenderPlainTextCell(app, ticket, column, field, currentValue, availWidth, tooltipsEnabled, dateFormatOption,
-                            thresholdDays, disabled);
+                            thresholdDays, disabled, catalogProjectKey);
     };
 
     // A column can resolve its field to nullptr transiently when the active field catalog is
@@ -1278,7 +1442,7 @@ bool TicketFieldEditor::DispatchEditorByPlan(AppController& app, const CachedTic
             return true;
         }
         RenderMultiSelectEditor(app, ticket, *field, currentValue, state, pendingEdits, tooltipsEnabled,
-                                singleClickToEdit);
+                                singleClickToEdit, catalogProjectKey);
         return true;
     case TicketGridColumn::RenderPlan::SingleSelect:
         if (!allowEdits) {

@@ -21,6 +21,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "CachedTicketTypes.h"     // for CachedTicket (in vector & shared_ptr returns)
@@ -28,6 +29,19 @@
 #include "TimeNowPure.h"           // NowUnixSeconds (the default clock)
 
 class ISyncCache;
+struct TrackerConfig;
+
+/// What one complete reload of a pane's view returned. The query and view are the ones the session itself ran:
+/// the pane's other records of its query can lag behind a view switch or a focused sync.
+struct ViewListingCompletion {
+    const TrackerConfig* cfg = nullptr; ///< The session's config, valid for the call.
+    std::string query;
+    std::string viewId;
+    std::string viewName;
+    std::vector<std::string> listed;           ///< What the view's own query returned.
+    std::unordered_set<std::string> stillHeld; ///< Everything the session kept, the hierarchy walk's rows included.
+    std::vector<CachedTicket> droppedRows;     ///< Rows the session removed from the pane, as they last were.
+};
 class ITrackerBackend;
 class ITrackerIssueReader;
 class ITrackerConnectivity;
@@ -94,6 +108,12 @@ class ITicketSyncDeps {
     /// call site. Defaulted empty so single-context deps implementations (the test fakes) keep
     /// the previous behaviour without a stub.
     virtual std::vector<std::string> TicketIdsRetainedByOtherContexts() const { return {}; }
+    /// False while the owned id sets saved before the last restart have not been restored yet
+    /// (cache-hardening RP-4): until then `TicketIdsRetainedByOtherContexts` is missing the rows a
+    /// pane that has not synced this session still owns, so a full sync defers its stale delete to
+    /// a later full sync instead of deleting them. Any thread. Defaulted true so the test fakes and
+    /// single-context deps keep deleting as before.
+    virtual bool StaleDeleteRetentionReady() const { return true; }
     /// Record the ticket ids THIS pane's own sync just kept, so a sibling's stale-deletion sweep
     /// can subtract them (see `TicketIdsRetainedByOtherContexts` above for why that subtraction
     /// exists). Published once per completed full-sync session on the UI thread. Distinct from the
@@ -105,6 +125,10 @@ class ITicketSyncDeps {
     /// parents and children the hierarchy walk added). The change monitor uses it to tell a row that left the
     /// view from one the walk owns. UI thread, once per completed session. Defaulted no-op for the test fakes.
     virtual void PublishViewListedIds(const std::vector<std::string>& /*ids*/) {}
+    /// A complete, non-empty reload of this pane finished: the history of issues that left a view diffs its listing
+    /// against the view's saved one. UI thread, once per such session, after PublishViewListedIds. Defaulted no-op for
+    /// the test fakes.
+    virtual void OnViewListingCompleted(ViewListingCompletion /*completion*/) {}
 
     /// Tracker HTTP traffic counters right now (monotonic). A session reads it at its start and end
     /// to report requests and bytes in `SyncSessionStats`. Defaulted to zeros so test fakes need no

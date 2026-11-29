@@ -30,8 +30,28 @@ namespace ai {
 /// All three inputs are independently fatal — if any is true the button is
 /// disabled. No precedence assumptions; callers may surface a per-condition
 /// tooltip or status strip separately.
-inline bool DecideSendDisabled(bool inFlight, bool inputEmpty, bool hasController) {
-    return inFlight || inputEmpty || !hasController;
+/// `historyLoading`: the saved conversation is still being read from the local cache. A turn sent meanwhile would be
+/// replaced by the loaded rows and never stored, so Send waits for it.
+inline bool DecideSendDisabled(bool inFlight, bool inputEmpty, bool hasController, bool historyLoading = false) {
+    return inFlight || inputEmpty || !hasController || historyLoading;
+}
+
+/// What Esc does in the Assistant panel's input row.
+enum class AiEscAction { None, StopReply, LeaveInput };
+
+/// `panelHasKeyboard`: the panel or one of its child windows has keyboard focus, never a popup
+/// above it. While a reply is coming in, Esc stops it and leaves the caret alone (the next
+/// message may be half typed). Idle with the caret in the message box, Esc leaves the box.
+/// Otherwise nothing: the panel is a docked window, not a dialog, so Esc never closes it.
+inline AiEscAction DecideAssistantEsc(bool escPressed, bool panelHasKeyboard, bool inFlight, bool hasController,
+                                      bool caretInInput) {
+    if (!escPressed || !panelHasKeyboard) {
+        return AiEscAction::None;
+    }
+    if (inFlight && hasController) {
+        return AiEscAction::StopReply;
+    }
+    return caretInInput ? AiEscAction::LeaveInput : AiEscAction::None;
 }
 
 } // namespace ai

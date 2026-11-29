@@ -27,6 +27,21 @@
 // funcsize_preferences_tabs.test.cpp), and the explainer is TextWrapped, which
 // registers no addressable item ID at all.
 //
+//  3. Keyboard entry into the tab (docs/audits/INPUT_UX_AUDIT.md #72, #73): an
+//     asked-for open puts the keyboard in the first blank credential field (or the
+//     settings search box once the tracker is set up), a merely restored window
+//     takes nothing, and a bare Enter in a credential field runs Test connection.
+//
+//  4. The shared text field (Ui/SmatchetInput.h, audit § 4.2, plan
+//     docs/plans/input-ux-w2-text-field.md). Group "TextField": a self-contained probe
+//     window draws the REAL SmatchetInput::Text / TextBuf / Multiline with the option set
+//     the Preferences credential rows use, and pins the behaviours the audit asks for:
+//     a click selects the value (#9), a long paste is kept whole (#2, #132), Esc reverts
+//     and Enter / Tab / a click away commit and trim (§ 3), the caret stays for the next
+//     entry after Enter (#4), a field that appears takes the caret (#5), and the multiline
+//     keys (Enter newline, Ctrl+Enter submit, first Esc leaves the field). In the real
+//     Preferences window, the Email row trims on Enter and reverts on Esc.
+//
 // No backend, no network, no fixture env: the explainer reads only d.cfg and the
 // pin is set/cleared by UI-thread code. Registered under its own group so
 // scripts/dev/test-ui-tracker-first-run-setup.sh can filter it.
@@ -39,6 +54,11 @@
 #include "SmatchetLocalization.h"
 #include "SmatchetUiSession.h"
 #include "TrackerSetupPure.h"
+#include "Ui/SmatchetDialogScope.h" // the dialog contract (piece 4.1) the field must work inside
+#include "Ui/SmatchetInput.h"       // the shared text field under test
+#include "Ui/SmatchetSecretInput.h" // SmatchetTextInputCommittedWithEnter — the real Enter-commit signal
+// Private companion header of the Preferences split TUs, not on this target's include path.
+#include "../../Source/Core/src/Ui/SmatchetPreferencesUi_detail.h" // DrawCommentTemplateBodyField
 
 #include "ui_test_skip.h" // SmatchetUiTestIsHeadlessSoftwareGl
 
@@ -47,8 +67,10 @@
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
+#include <cstdio>
 #include <cstring>
 #include <string>
+#include <vector>
 
 // g_ui — the shared bag of UI-thread state. Set showPreferences /
 // requestPreferencesFocus directly, exactly as the Windows menu does.
@@ -107,18 +129,72 @@ void KeepTrackerBodyLive() {
 }
 
 // The engine's `**/label` wildcard does not resolve into the PrefsBody child window, so build the
-// id the draw code uses: PrefsBody seeds the stack, PrefsSection pushes the section id and the
-// button hashes its localized label under that. 0 while the body has not been drawn.
-ImGuiID TrackerTestConnectionButtonId() {
+// id the draw code uses: PrefsBody seeds the stack, PrefsSection pushes the section id and each
+// widget hashes its label under that. 0 while the body has not been drawn.
+ImGuiID TrackerBackendSectionItemId(const char* label) {
     const ImGuiContext* g = ImGui::GetCurrentContext();
     for (int i = 0; i < g->Windows.Size; ++i) {
         const ImGuiWindow* win = g->Windows[i];
         if (std::strstr(win->Name, "PrefsBody") != nullptr) {
-            const char* label = SmatchetLocalization::T("prefs.tracker.test.button", "Test connection");
             return ImHashStr(label, 0, ImHashStr("tracker.backend", 0, win->ID));
         }
     }
     return 0;
+}
+
+ImGuiID TrackerTestConnectionButtonId() {
+    return TrackerBackendSectionItemId(SmatchetLocalization::T("prefs.tracker.test.button", "Test connection"));
+}
+
+// A credential text row. `sourceLabel` is the English label the draw code passes; the localized
+// InputText wrapper turns it into the submitted label the same way.
+ImGuiID TrackerCredentialFieldId(const char* sourceLabel) {
+    return TrackerBackendSectionItemId(SmatchetLocalization::LabelFromSource(sourceLabel));
+}
+
+// The settings search box, the first widget of the Preferences window itself.
+ImGuiID PrefsSearchBoxId() {
+    const ImGuiWindow* win = ImGui::FindWindowByName("Preferences");
+    return win != nullptr ? ImHashStr(SmatchetLocalization::LabelFromSource("##PrefsSearch"), 0, win->ID) : 0;
+}
+
+// Closes Preferences through the real close gate and waits for resetPreferencesWindowState, so
+// the next open is a fresh open edge. Sets the reachability latch first: without it the first-run
+// lock re-opens the window on every frame. The staged buffers must still match cfg, or the gate
+// raises the unsaved-changes modal instead of closing.
+bool ClosePreferences(ImGuiTestContext* ctx) {
+    g_ui.cfg.BackendHasBeenReachable = true;
+    g_ui.showPreferences = false;
+    return YieldUntil(ctx, [] { return !g_ui.showPreferences && !g_ui.preferencesBuffersLoaded; });
+}
+
+// Blank Jira credentials: with the reachability latch set, NeedsSetup still reads true (a
+// required field is blank) and the first blank field is Domain.
+void BlankJiraCredentials(TrackerConfig& cfg) {
+    cfg.TrackerType = "Jira";
+    cfg.JiraBackends.clear();
+    cfg.Domain.clear();
+    cfg.Email.clear();
+    cfg.ApiToken.clear();
+}
+
+// Shared teardown for the open-focus tests: release any text field still being edited, undo
+// what the test typed, close through the gate while the buffers still match the test's cfg, and
+// only then put the original cfg back (restoring first would re-arm the first-run lock, or make
+// the buffers read dirty). Every caller clears JiraBackends, so cfg.Domain is what the Domain
+// buffer was loaded from.
+void CloseAndRestore(ImGuiTestContext* ctx, const TrackerConfig& cfgBackup, PreferencesCategory categoryBackup) {
+    g_keepTrackerBodyLive = false;
+    ImGui::ClearActiveID();
+    ctx->Yield();
+    g_ui.prefsSearchBuf[0] = '\0';
+    std::snprintf(g_ui.domainBuf, sizeof(g_ui.domainBuf), "%s", g_ui.cfg.Domain.c_str());
+    // A buffer left differing from cfg would raise the unsaved-changes modal here instead of
+    // closing, and leave it up for every test that follows.
+    const bool closedClean = ClosePreferences(ctx);
+    IM_CHECK_NO_RET(closedClean);
+    g_ui.cfg = cfgBackup;
+    g_ui.preferencesCategory = categoryBackup;
 }
 
 // A config the credential-completeness half of NeedsSetup is satisfied by, so
@@ -226,9 +302,14 @@ static void RegisterVerifiedPinClearsOnClose(ImGuiTestEngine* engine) {
         IM_CHECK_NO_RET(!g_ui.trackerPrefsTestVerifiedFingerprint.empty());
 
         // No credential buffer was touched, so the close gate takes the plain
-        // resetPreferencesWindowState path rather than the guard modal.
+        // resetPreferencesWindowState path rather than the guard modal. The reachability
+        // latch has to be set for the close to go through at all: on a fresh profile the
+        // first-run lock puts the window back on every frame.
+        const bool reachableBackup = g_ui.cfg.BackendHasBeenReachable;
+        g_ui.cfg.BackendHasBeenReachable = true;
         g_ui.showPreferences = false;
         IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.trackerPrefsTestVerifiedFingerprint.empty(); }));
+        g_ui.cfg.BackendHasBeenReachable = reachableBackup;
     };
 }
 
@@ -267,6 +348,11 @@ static void RegisterTestConnectionClickBalanced(ImGuiTestEngine* engine) {
         // mouse path, and Button() returns true for a nav activation exactly as for a click.
         const ImGuiTestRef buttonRef(TrackerTestConnectionButtonId());
         IM_CHECK_NO_RET(buttonRef.ID != 0);
+        // Opening Preferences puts the keyboard in a text field (the first blank credential, or
+        // the search box). A text field that is being edited keeps the activation key for
+        // itself, so release it first — what a user does by pressing Tab or clicking away.
+        ImGui::ClearActiveID();
+        ctx->Yield();
         const int genBefore = g_ui.trackerPrefsTestGen;
         ctx->SetInputMode(ImGuiInputSource_Keyboard);
         ctx->ItemNavActivate(buttonRef);
@@ -282,10 +368,809 @@ static void RegisterTestConnectionClickBalanced(ImGuiTestEngine* engine) {
     };
 }
 
+// ---------------------------------------------------------------------------
+// TrackerFirstRun_OpenFocusesBlankCredentialAndEnterRunsTest
+// Opening Preferences while the tracker still needs setting up puts the keyboard in the first
+// blank credential field, so the user can type without clicking. Enter in a credential field
+// then runs Test connection. Both used to need the mouse: nothing took focus on open, and Enter
+// in the fields did nothing.
+// ---------------------------------------------------------------------------
+static void RegisterOpenFocusesBlankCredential(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "TrackerFirstRun", "OpenFocusesBlankCredentialAndEnterRunsTest");
+    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { KeepTrackerBodyLive(); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+
+        const TrackerConfig cfgBackup = g_ui.cfg;
+        const PreferencesCategory categoryBackup = g_ui.preferencesCategory;
+        const bool closed = ClosePreferences(ctx);
+        IM_CHECK_NO_RET(closed);
+        if (!closed) {
+            g_ui.cfg = cfgBackup;
+            return;
+        }
+
+        BlankJiraCredentials(g_ui.cfg);
+        g_ui.preferencesCategory = PreferencesCategory::Tracker;
+        g_ui.prefsSearchBuf[0] = '\0';
+        g_keepTrackerBodyLive = true;
+        const bool opened = OpenPreferences(ctx) && YieldUntil(ctx, [] { return g_ui.preferencesBuffersLoaded; });
+        IM_CHECK_NO_RET(opened);
+
+        // No click: the open itself must have activated the Domain field.
+        const bool domainFocused = YieldUntil(
+            ctx,
+            [] {
+                const ImGuiID domainId = TrackerCredentialFieldId("Domain");
+                return domainId != 0 && ImGui::GetActiveID() == domainId;
+            },
+            60);
+        IM_CHECK_NO_RET(domainFocused);
+        if (domainFocused) {
+            ctx->KeyChars("zq");
+            ctx->Yield();
+            IM_CHECK_NO_RET(std::strcmp(g_ui.domainBuf, "zq") == 0); // typed keys land in the field
+
+            // Blank it again so the probe below runs on the same empty credentials the click
+            // test uses (no host name to resolve), and the buffers match cfg at close.
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+            ctx->KeyPress(ImGuiKey_Delete);
+            ctx->Yield();
+            IM_CHECK_NO_RET(g_ui.domainBuf[0] == '\0');
+
+            const int genBefore = g_ui.trackerPrefsTestGen;
+            ctx->KeyPress(ImGuiKey_Enter);
+            YieldUntil(ctx, [genBefore] { return g_ui.trackerPrefsTestGen != genBefore; }, 30);
+            IM_CHECK_NO_RET(g_ui.trackerPrefsTestGen == genBefore + 1); // Enter ran exactly one probe
+            YieldUntil(ctx, [] { return !g_ui.trackerPrefsTestInFlight; }, 600);
+        }
+
+        CloseAndRestore(ctx, cfgBackup, categoryBackup);
+    };
+}
+
+// ---------------------------------------------------------------------------
+// TrackerFirstRun_OpenFocusesSearchBoxOnceSetUp
+// With the tracker set up there is no blank credential to fill, so an explicit open puts the
+// keyboard in the settings search box: typing narrows the settings straight away.
+// ---------------------------------------------------------------------------
+static void RegisterOpenFocusesSearchBox(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "TrackerFirstRun", "OpenFocusesSearchBoxOnceSetUp");
+    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { KeepTrackerBodyLive(); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+
+        const TrackerConfig cfgBackup = g_ui.cfg;
+        const PreferencesCategory categoryBackup = g_ui.preferencesCategory;
+        const bool closed = ClosePreferences(ctx);
+        IM_CHECK_NO_RET(closed);
+        if (!closed) {
+            g_ui.cfg = cfgBackup;
+            return;
+        }
+
+        g_ui.cfg.JiraBackends.clear();
+        FillJiraCredentials(g_ui.cfg);
+        IM_CHECK_NO_RET(!TrackerSetupPure::NeedsSetup(g_ui.cfg));
+        // The Tracker page is showing, so a blank credential WOULD be the target; none is blank.
+        g_ui.preferencesCategory = PreferencesCategory::Tracker;
+        g_ui.prefsSearchBuf[0] = '\0';
+        g_keepTrackerBodyLive = true;
+        const bool opened = OpenPreferences(ctx) && YieldUntil(ctx, [] { return g_ui.preferencesBuffersLoaded; });
+        IM_CHECK_NO_RET(opened);
+
+        const bool searchFocused = YieldUntil(
+            ctx,
+            [] {
+                const ImGuiID searchId = PrefsSearchBoxId();
+                return searchId != 0 && ImGui::GetActiveID() == searchId;
+            },
+            60);
+        IM_CHECK_NO_RET(searchFocused);
+        if (searchFocused) {
+            ctx->KeyChars("zzqq");
+            ctx->Yield();
+            IM_CHECK_NO_RET(std::strcmp(g_ui.prefsSearchBuf, "zzqq") == 0);
+        }
+
+        CloseAndRestore(ctx, cfgBackup, categoryBackup);
+    };
+}
+
+// ---------------------------------------------------------------------------
+// TrackerFirstRun_RestoredOpenLeavesKeyboardAlone
+// A Preferences window that is merely shown — restored with the saved layout at startup, with no
+// one asking for it — must not take the keyboard: the user's first keys belong to the grid.
+// ---------------------------------------------------------------------------
+static void RegisterRestoredOpenLeavesKeyboardAlone(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "TrackerFirstRun", "RestoredOpenLeavesKeyboardAlone");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+
+        const TrackerConfig cfgBackup = g_ui.cfg;
+        const PreferencesCategory categoryBackup = g_ui.preferencesCategory;
+        const bool closed = ClosePreferences(ctx);
+        IM_CHECK_NO_RET(closed);
+        if (!closed) {
+            g_ui.cfg = cfgBackup;
+            return;
+        }
+
+        // Set up, so an ASKED-FOR open would focus the search box (the sibling test above).
+        g_ui.cfg.JiraBackends.clear();
+        FillJiraCredentials(g_ui.cfg);
+        g_ui.prefsSearchBuf[0] = '\0';
+        ImGui::ClearActiveID();
+        g_ui.requestPreferencesFocus = false;
+        g_ui.showPreferences = true; // shown, not requested: what the startup layout restore does
+
+        const bool drawn = YieldUntil(ctx, [] { return g_ui.preferencesBuffersLoaded; }, 120);
+        if (!drawn) {
+            // Docked behind a sibling tab with nothing selecting it: the body never draws, so
+            // there is no open edge to observe on this host.
+            ctx->LogInfo("SKIP: the restored Preferences tab never became visible on this host");
+        } else {
+            // Nothing in the window may activate: not the search box, and not a credential field
+            // either. Scoped to the Preferences window, so an unrelated active item elsewhere in
+            // the app is not read as a steal.
+            bool prefsTookKeyboard = false;
+            for (int i = 0; i < 10; ++i) {
+                ctx->Yield();
+                const ImGuiContext& g = *GImGui;
+                const ImGuiWindow* prefs = ImGui::FindWindowByName("Preferences");
+                prefsTookKeyboard = prefsTookKeyboard || (g.ActiveId != 0 && g.ActiveIdWindow != nullptr &&
+                                                          prefs != nullptr && g.ActiveIdWindow->RootWindow == prefs);
+            }
+            IM_CHECK_NO_RET(!prefsTookKeyboard);
+        }
+
+        CloseAndRestore(ctx, cfgBackup, categoryBackup);
+    };
+}
+
+// ---------------------------------------------------------------------------
+// TrackerFirstRun_CredentialEnterCommit_BareEnterOnly
+// Drives the REAL Enter-commit signal the credential rows feed into Test connection, in a
+// self-contained window (the docked Preferences body clips its lower rows out of the engine's
+// item table). Only a bare Enter is a commit: Enter with Ctrl, Shift or Alt held also deactivates
+// a single-line input, and so do Esc and clicking away, but none of them may start a probe.
+// ---------------------------------------------------------------------------
+namespace {
+
+struct EnterProbeState {
+    char plain[64];
+    char secret[64];
+    int plainEnters;
+    int secretEnters;
+};
+
+EnterProbeState g_enterProbe;
+
+} // namespace
+
+static void RegisterCredentialEnterCommit(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "TrackerFirstRun", "CredentialEnterCommit_BareEnterOnly");
+    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) {
+        ImGui::SetNextWindowSize(ImVec2(520, 140), ImGuiCond_Appearing);
+        if (ImGui::Begin("SmatchetTest::CredentialEnter", nullptr,
+                         ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings)) {
+            ImGui::InputText("##PlainProbe", g_enterProbe.plain, sizeof(g_enterProbe.plain));
+            if (SmatchetTextInputCommittedWithEnter()) {
+                ++g_enterProbe.plainEnters;
+            }
+            bool secretEnter = false;
+            SmatchetSecretInputText("##SecretProbe", g_enterProbe.secret, sizeof(g_enterProbe.secret), nullptr,
+                                    &secretEnter);
+            if (secretEnter) {
+                ++g_enterProbe.secretEnters;
+            }
+            ImGui::Button("Sink##CredentialEnter"); // focus target: click to leave a field
+        }
+        ImGui::End();
+    };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        g_enterProbe = EnterProbeState{};
+        ctx->SetRef("SmatchetTest::CredentialEnter");
+        ctx->Yield(2);
+
+        ctx->ItemClick("##SecretProbe");
+        ctx->KeyChars("abc");
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield();
+        IM_CHECK_EQ(g_enterProbe.secretEnters, 1);
+        IM_CHECK_STR_EQ(g_enterProbe.secret, "abc"); // the commit keeps the typed value
+        IM_CHECK_EQ(g_enterProbe.plainEnters, 0);    // reported for the field that was committed only
+
+        ctx->ItemClick("##SecretProbe");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+        ctx->Yield();
+        ctx->ItemClick("##SecretProbe");
+        ctx->KeyPress(ImGuiMod_Shift | ImGuiKey_Enter);
+        ctx->Yield();
+        ctx->ItemClick("##SecretProbe");
+        ctx->KeyPress(ImGuiMod_Alt | ImGuiKey_Enter);
+        ctx->Yield();
+        ctx->ItemClick("##SecretProbe");
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield();
+        ctx->ItemClick("##SecretProbe");
+        ctx->ItemClick("Sink##CredentialEnter");
+        ctx->Yield();
+        IM_CHECK_EQ(g_enterProbe.secretEnters, 1); // none of those is a commit
+
+        ctx->ItemClick("##SecretProbe");
+        ctx->KeyPress(ImGuiKey_KeypadEnter);
+        ctx->Yield();
+        IM_CHECK_EQ(g_enterProbe.secretEnters, 2);
+
+        ctx->ItemClick("##PlainProbe");
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield();
+        IM_CHECK_EQ(g_enterProbe.plainEnters, 1);
+        IM_CHECK_EQ(g_enterProbe.secretEnters, 2);
+    };
+}
+
+// ---------------------------------------------------------------------------
+// Group "TextField" — the shared text field in a self-contained probe window.
+//
+// The probe draws the production widgets (SmatchetInput::Text / TextBuf / Multiline) with the
+// same option sets the Preferences rows use, so a regression in the widget fails here without
+// needing a live Preferences body (whose lower rows clip out of the engine's item table).
+// ---------------------------------------------------------------------------
+namespace {
+
+struct TextFieldProbe {
+    std::string str;      // Text: replace-the-value field (selectAllOnFocus + trimOnCommit)
+    char buf[16] = {};    // TextBuf: the fixed-buffer variant the Preferences rows use
+    std::string add;      // Text: add-another field (refocusAfterEnter)
+    std::string focusVal; // Text: focusOnAppear field, drawn only while showFocusField
+    std::string composer; // Multiline
+    bool showFocusField = false;
+    int strCommits = 0;
+    int strEnters = 0;
+    int strReverts = 0;
+    int bufCommits = 0;
+    int mlSubmits = 0;
+    int mlLeft = 0;
+    std::vector<std::string> addLog; // each value Enter added
+};
+
+TextFieldProbe g_textProbe;
+
+void DrawTextFieldProbe() {
+    TextFieldProbe& p = g_textProbe;
+    ImGui::SetNextWindowSize(ImVec2(520, 320), ImGuiCond_Appearing);
+    if (!ImGui::Begin("SmatchetTest::TextField", nullptr,
+                      ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings)) {
+        ImGui::End();
+        return;
+    }
+    // The Preferences credential rows' option set (CredentialInputText).
+    SmatchetInput::TextOptions replaceOpts;
+    replaceOpts.hint = "e.g. value";
+    replaceOpts.selectAllOnFocus = true;
+    replaceOpts.trimOnCommit = true;
+
+    const SmatchetInput::TextResult str = SmatchetInput::Text("##StrField", p.str, replaceOpts);
+    p.strCommits += str.committed ? 1 : 0;
+    p.strEnters += str.enterCommitted ? 1 : 0;
+    p.strReverts += str.reverted ? 1 : 0;
+
+    const SmatchetInput::TextResult buf = SmatchetInput::TextBuf("##BufField", p.buf, sizeof(p.buf), replaceOpts);
+    p.bufCommits += buf.committed ? 1 : 0;
+
+    SmatchetInput::TextOptions addOpts;
+    addOpts.refocusAfterEnter = true;
+    const SmatchetInput::TextResult add = SmatchetInput::Text("##AddField", p.add, addOpts);
+    if (add.enterCommitted) {
+        p.addLog.push_back(p.add);
+        p.add.clear();
+    }
+
+    if (p.showFocusField) {
+        SmatchetInput::TextOptions focusOpts;
+        focusOpts.focusOnAppear = true;
+        SmatchetInput::Text("##FocusField", p.focusVal, focusOpts);
+    }
+
+    SmatchetInput::MultilineOptions mlOpts;
+    mlOpts.hint = "Ctrl+Enter to send";
+    const SmatchetInput::MultilineResult ml =
+        SmatchetInput::Multiline("##Composer", p.composer, ImVec2(300, 60), mlOpts);
+    p.mlSubmits += ml.submitted ? 1 : 0;
+    p.mlLeft += ml.leftField ? 1 : 0;
+
+    ImGui::Button("Sink##TextField"); // click target that takes the keyboard away from a field
+    ImGui::End();
+}
+
+// Opens the probe window and focuses it (the focus-on-appear rule only takes the caret in the
+// focused window).
+void BeginTextFieldProbe(ImGuiTestContext* ctx) {
+    g_textProbe = TextFieldProbe{};
+    ctx->SetRef("SmatchetTest::TextField");
+    ctx->Yield(2);
+    // By window id: a name passed to WindowFocus is resolved relative to the ref set above and would
+    // not find this window.
+    const ImGuiWindow* probe = ImGui::FindWindowByName("SmatchetTest::TextField");
+    IM_CHECK_NO_RET(probe != nullptr);
+    if (probe != nullptr) {
+        ctx->WindowFocus(probe->ID);
+    }
+    ctx->Yield();
+}
+
+} // namespace
+
+// A click into a field that holds a value selects it, so the first thing typed replaces it (#9).
+static void RegisterTextFieldClickSelectsAndReplaces(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "TextField", "ClickSelectsValueSoTypingReplacesIt");
+    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { DrawTextFieldProbe(); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        BeginTextFieldProbe(ctx);
+        g_textProbe.str = "old value";
+        std::snprintf(g_textProbe.buf, sizeof(g_textProbe.buf), "%s", "seed");
+        ctx->Yield();
+
+        ctx->ItemClick("##StrField");
+        ctx->KeyChars("new");
+        ctx->Yield();
+        IM_CHECK_STR_EQ(g_textProbe.str.c_str(), "new"); // replaced, not "old valuenew"
+
+        ctx->ItemClick("##BufField"); // the fixed-buffer variant selects too
+        ctx->KeyChars("ab");
+        ctx->Yield();
+        IM_CHECK_STR_EQ(g_textProbe.buf, "ab");
+    };
+}
+
+// A paste far past any old fixed buffer is kept whole in a std::string field (#2, #132), and a
+// fixed-buffer field stays bounded and NUL-terminated rather than overflowing.
+static void RegisterTextFieldLongPasteIsKept(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "TextField", "LongPasteIsKeptInStringFieldAndBoundedInBuffer");
+    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { DrawTextFieldProbe(); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        BeginTextFieldProbe(ctx);
+        const std::string longText(600, 'A'); // past the old 512 B grid / 260 B path buffers
+        ImGui::SetClipboardText(longText.c_str());
+
+        ctx->ItemClick("##StrField");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_V);
+        ctx->Yield(2);
+        IM_CHECK_EQ(static_cast<int>(g_textProbe.str.size()), 600); // nothing clipped
+        IM_CHECK(g_textProbe.str == longText);
+
+        ctx->ItemClick("##BufField");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_V);
+        ctx->Yield(2);
+        const std::size_t bufLen = std::strlen(g_textProbe.buf);
+        IM_CHECK(bufLen <= sizeof(g_textProbe.buf) - 1u); // ImGui bounds it; still NUL-terminated
+        IM_CHECK_EQ(g_textProbe.buf[sizeof(g_textProbe.buf) - 1], '\0');
+        IM_CHECK_EQ(static_cast<int>(bufLen), static_cast<int>(sizeof(g_textProbe.buf) - 1u));
+    };
+}
+
+// How an edit ends (§ 3 single-line row): Esc reverts; Enter, Ctrl+Enter, Tab and a click away
+// commit; only a bare Enter is the field's Enter; a commit trims.
+static void RegisterTextFieldEnterEscCommit(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "TextField", "EscRevertsAndEnterTabClickAwayCommitAndTrim");
+    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { DrawTextFieldProbe(); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        BeginTextFieldProbe(ctx);
+        g_textProbe.str = "keep";
+        ctx->Yield();
+
+        // Esc: back to the value the field had when it was activated; nothing committed.
+        ctx->ItemClick("##StrField");
+        ctx->KeyChars("X");
+        ctx->Yield();
+        IM_CHECK_STR_EQ(g_textProbe.str.c_str(), "X");
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ(g_textProbe.str.c_str(), "keep");
+        IM_CHECK_EQ(g_textProbe.strReverts, 1);
+        IM_CHECK_EQ(g_textProbe.strCommits, 0);
+
+        // Bare Enter: committed, the field's Enter, and the edge whitespace is dropped.
+        ctx->ItemClick("##StrField");
+        ctx->KeyChars("  Y  ");
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ(g_textProbe.str.c_str(), "Y");
+        IM_CHECK_EQ(g_textProbe.strCommits, 1);
+        IM_CHECK_EQ(g_textProbe.strEnters, 1);
+
+        // A click elsewhere commits too, but it is not the field's Enter.
+        ctx->ItemClick("##StrField");
+        ctx->KeyChars("Z");
+        ctx->ItemClick("Sink##TextField");
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ(g_textProbe.str.c_str(), "Z");
+        IM_CHECK_EQ(g_textProbe.strCommits, 2);
+        IM_CHECK_EQ(g_textProbe.strEnters, 1);
+
+        // Ctrl+Enter commits and stays the dialog's Save key: not the field's Enter.
+        ctx->ItemClick("##StrField");
+        ctx->KeyChars("W");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ(g_textProbe.str.c_str(), "W");
+        IM_CHECK_EQ(g_textProbe.strCommits, 3);
+        IM_CHECK_EQ(g_textProbe.strEnters, 1);
+
+        // Tab commits too and moves on to the next field: not the field's Enter either.
+        ctx->ItemClick("##StrField");
+        ctx->KeyChars("  V  ");
+        ctx->KeyPress(ImGuiKey_Tab);
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ(g_textProbe.str.c_str(), "V"); // committed and trimmed
+        IM_CHECK_EQ(g_textProbe.strCommits, 4);
+        IM_CHECK_EQ(g_textProbe.strEnters, 1);
+
+        // The fixed-buffer variant trims on commit as well.
+        ctx->ItemClick("##BufField");
+        ctx->KeyChars("  k  ");
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ(g_textProbe.buf, "k");
+        IM_CHECK_EQ(g_textProbe.bufCommits, 1);
+    };
+}
+
+// After a bare Enter in an add-another field the caret is still in it: the next entry needs no click (#4).
+static void RegisterTextFieldRefocusAfterEnter(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "TextField", "EnterKeepsTheCaretForTheNextEntry");
+    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { DrawTextFieldProbe(); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        BeginTextFieldProbe(ctx);
+
+        ctx->ItemClick("##AddField");
+        ctx->KeyChars("one");
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(2);
+        // No click: the keyboard is still in the field, so the second entry types straight in.
+        ctx->KeyChars("two");
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(2);
+
+        IM_CHECK_EQ(static_cast<int>(g_textProbe.addLog.size()), 2);
+        if (g_textProbe.addLog.size() == 2u) {
+            IM_CHECK_STR_EQ(g_textProbe.addLog[0].c_str(), "one");
+            IM_CHECK_STR_EQ(g_textProbe.addLog[1].c_str(), "two");
+        }
+    };
+}
+
+// A field that appears (a Rename swapped it in, a popup opened) takes the caret on its first
+// frame, every time it appears, with no click (#5).
+static void RegisterTextFieldFocusOnAppear(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "TextField", "FieldThatAppearsTakesTheCaret");
+    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { DrawTextFieldProbe(); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        BeginTextFieldProbe(ctx);
+        ImGui::ClearActiveID();
+        ctx->Yield();
+
+        g_textProbe.showFocusField = true;
+        ctx->Yield(3);
+        const ImGuiID focusId = ctx->ItemInfo("##FocusField", ImGuiTestOpFlags_NoError).ID;
+        IM_CHECK(focusId != 0);
+        IM_CHECK_EQ(ImGui::GetActiveID(), focusId);
+        ctx->KeyChars("ab");
+        ctx->Yield();
+        IM_CHECK_STR_EQ(g_textProbe.focusVal.c_str(), "ab"); // typed with no click
+
+        // Gone, then back: a new appearance takes the caret again.
+        g_textProbe.showFocusField = false;
+        ctx->Yield(3);
+        ImGui::ClearActiveID();
+        ctx->Yield();
+        g_textProbe.showFocusField = true;
+        ctx->Yield(3);
+        IM_CHECK_EQ(ImGui::GetActiveID(), ctx->ItemInfo("##FocusField", ImGuiTestOpFlags_NoError).ID);
+
+        // Staying drawn does not keep taking it back: click away and the caret stays away.
+        ctx->ItemClick("Sink##TextField");
+        ctx->Yield(3);
+        IM_CHECK(ImGui::GetActiveID() != ctx->ItemInfo("##FocusField", ImGuiTestOpFlags_NoError).ID);
+        g_textProbe.showFocusField = false;
+        ctx->Yield(2);
+    };
+}
+
+// § 3 multiline row: Enter types a newline, Ctrl+Enter submits, the first Esc leaves the field and
+// keeps what was typed.
+static void RegisterTextFieldMultilineKeys(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "TextField", "MultilineEnterNewlineCtrlEnterSubmitsEscKeepsText");
+    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { DrawTextFieldProbe(); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        BeginTextFieldProbe(ctx);
+
+        ctx->ItemClick("##Composer");
+        ctx->KeyChars("a");
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->KeyChars("b");
+        ctx->Yield();
+        IM_CHECK_STR_EQ(g_textProbe.composer.c_str(), "a\nb"); // Enter typed a newline
+        IM_CHECK_EQ(g_textProbe.mlSubmits, 0);
+
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+        ctx->Yield(2);
+        IM_CHECK_EQ(g_textProbe.mlSubmits, 1);
+        IM_CHECK_STR_EQ(g_textProbe.composer.c_str(), "a\nb"); // no stray newline from the submit
+
+        // The first Esc leaves the field and KEEPS the text (ImGui alone would revert the edit).
+        ctx->ItemClick("##Composer");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_End); // caret at the end whatever the line height is
+        ctx->KeyChars("c");
+        ctx->Yield();
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(2);
+        IM_CHECK_EQ(g_textProbe.mlLeft, 1);
+        IM_CHECK_STR_EQ(g_textProbe.composer.c_str(), "a\nbc");
+        IM_CHECK(ImGui::GetActiveID() != ctx->ItemInfo("##Composer", ImGuiTestOpFlags_NoError).ID);
+    };
+}
+
+// The comment-template Body box of Preferences > Editing (#2503). The docked Preferences body clips its lower
+// rows out of the engine's item table and the editor's selection is a function-static, so the probe hosts the
+// same function the editor calls.
+namespace {
+struct TemplateBodyProbe {
+    std::string body;
+    int edits = 0; // frames the field reported a change: each one is copied to cfg and autosaved
+};
+TemplateBodyProbe g_templateBody;
+
+void DrawTemplateBodyProbe() {
+    ImGui::SetNextWindowSize(ImVec2(520, 160), ImGuiCond_Appearing);
+    if (ImGui::Begin("SmatchetTest::TemplateBody", nullptr,
+                     ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings)) {
+        if (SmatchetPreferencesUiDetail::DrawCommentTemplateBodyField("##TemplateBody", g_templateBody.body)) {
+            ++g_templateBody.edits;
+        }
+    }
+    ImGui::End();
+}
+} // namespace
+
+static void RegisterTextFieldTemplateBodyEscKeepsText(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "TextField", "CommentTemplateBodyEscKeepsTypedText");
+    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { DrawTemplateBodyProbe(); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        g_templateBody = TemplateBodyProbe{};
+        g_templateBody.body = "Seed for {key}";
+        ctx->SetRef("SmatchetTest::TemplateBody");
+        ctx->Yield(2);
+        const ImGuiWindow* probe = ImGui::FindWindowByName("SmatchetTest::TemplateBody");
+        IM_CHECK_NO_RET(probe != nullptr);
+        if (probe != nullptr) {
+            ctx->WindowFocus(probe->ID);
+        }
+        ctx->Yield();
+
+        ctx->ItemClick("##TemplateBody");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_End); // caret at the end wherever the click landed
+        ctx->KeyChars(" typed");
+        ctx->Yield();
+        IM_CHECK_STR_EQ(g_templateBody.body.c_str(), "Seed for {key} typed");
+        const int editsBeforeEsc = g_templateBody.edits;
+        IM_CHECK(editsBeforeEsc > 0);
+
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ(g_templateBody.body.c_str(), "Seed for {key} typed"); // kept, not reverted to the seed
+        IM_CHECK_EQ(g_templateBody.edits, editsBeforeEsc);                    // Esc is not an edit: nothing to save
+        IM_CHECK(ImGui::GetActiveID() != ctx->ItemInfo("##TemplateBody", ImGuiTestOpFlags_NoError).ID); // left the box
+    };
+}
+
+// A text field inside a dialog scope (piece 4.1): DialogReadKeys takes the first Esc, leaves the field
+// and keeps what was typed, before the field is drawn. ImGui then never runs its own revert, so the
+// field must report a commit (trimmed, saved by a caller that saves on `committed`), not a revert.
+namespace {
+
+struct DialogFieldProbe {
+    bool requestOpen = false;
+    bool requestClose = false;
+    std::string value;
+    int commits = 0;
+    int reverts = 0;
+};
+
+DialogFieldProbe g_dialogField;
+smatchet::ui::DialogScopeState g_dialogFieldScope;
+
+void DrawDialogFieldProbe() {
+    DialogFieldProbe& p = g_dialogField;
+    ImGui::SetNextWindowSize(ImVec2(420, 200), ImGuiCond_Appearing);
+    if (ImGui::Begin("SmatchetTest::TextFieldDialogHost", nullptr,
+                     ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings)) {
+        if (p.requestOpen) {
+            p.requestOpen = false;
+            ImGui::OpenPopup("Probe dialog###TextFieldDialogProbe");
+        }
+        if (smatchet::ui::BeginDialog(g_dialogFieldScope, "Probe dialog###TextFieldDialogProbe", nullptr,
+                                      ImGuiWindowFlags_NoSavedSettings)) {
+            smatchet::ui::DialogReadKeys(g_dialogFieldScope, false); // typed text: the first Esc leaves the field
+            smatchet::ui::DialogFocusHere(g_dialogFieldScope);
+            SmatchetInput::TextOptions opts;
+            opts.trimOnCommit = true;
+            const SmatchetInput::TextResult r = SmatchetInput::Text("##DialogField", p.value, opts);
+            p.commits += r.committed ? 1 : 0;
+            p.reverts += r.reverted ? 1 : 0;
+            if (p.requestClose) {
+                p.requestClose = false;
+                ImGui::CloseCurrentPopup();
+            }
+            smatchet::ui::EndDialog(g_dialogFieldScope);
+        }
+    }
+    ImGui::End();
+}
+
+} // namespace
+
+static void RegisterTextFieldInsideDialogScope(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "TextField", "EscTakenByTheDialogScopeKeepsTextAndReportsCommit");
+    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { DrawDialogFieldProbe(); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        g_dialogField = DialogFieldProbe{};
+        ctx->SetRef("SmatchetTest::TextFieldDialogHost");
+        ctx->Yield(2);
+        ImGui::ClearActiveID();
+        g_dialogField.requestOpen = true;
+        for (int i = 0; i < 30 && ImGui::GetCurrentContext()->OpenPopupStack.Size == 0; ++i) {
+            ctx->Yield();
+        }
+        ctx->Yield(3);
+        // The dialog's own opening focus put the caret in the field: no click.
+        const ImGuiContext& g = *ImGui::GetCurrentContext();
+        IM_CHECK(g.ActiveId != 0 && ImGui::GetInputTextState(g.ActiveId) != nullptr);
+
+        ctx->KeyChars("  hi  ");
+        ctx->Yield();
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ(g_dialogField.value.c_str(), "hi"); // kept, and trimmed as the edit ended
+        IM_CHECK_EQ(g_dialogField.commits, 1);
+        IM_CHECK_EQ(g_dialogField.reverts, 0);
+        IM_CHECK(g.OpenPopupStack.Size > 0); // the first Esc only left the field; the dialog stays
+
+        g_dialogField.requestClose = true;
+        ctx->Yield(3);
+        IM_CHECK_EQ(g.OpenPopupStack.Size, 0);
+    };
+}
+
+// The shared text field in the REAL Preferences window: the Email row (a Jira credential row, drawn
+// through CredentialInputText) reverts on Esc and trims on Enter. Both tests open Preferences with only
+// Email blank, so the open puts the caret straight in it: no click, no Tab.
+namespace {
+
+// Opens Preferences on the Jira tab with the caret in the Email row. Domain is filled, so Email is the
+// first blank credential and the open itself puts the caret there (no Tab, no click). Test connection (run
+// by Enter) cannot reach a real server for two reasons: the token is blank, which the probe turns back
+// before any request (ProbeReachability -> EnsureTrackerAuthConfig), and the host is on the reserved
+// .invalid TLD, which never resolves. False (with the checks already recorded) when a step did not land;
+// the caller then still runs CloseAndRestore.
+bool OpenPreferencesAtEmail(ImGuiTestContext* ctx) {
+    BlankJiraCredentials(g_ui.cfg);
+    g_ui.cfg.Domain = "probe.invalid";
+    g_ui.preferencesCategory = PreferencesCategory::Tracker;
+    g_ui.prefsSearchBuf[0] = '\0';
+    g_keepTrackerBodyLive = true;
+    const bool opened = OpenPreferences(ctx) && YieldUntil(ctx, [] { return g_ui.preferencesBuffersLoaded; });
+    IM_CHECK_RETV(opened, false);
+    const bool emailFocused = YieldUntil(
+        ctx,
+        [] {
+            const ImGuiID emailId = TrackerCredentialFieldId("Email");
+            return emailId != 0 && ImGui::GetActiveID() == emailId;
+        },
+        60);
+    IM_CHECK_RETV(emailFocused, false);
+    return true;
+}
+
+// Registers one Email-row test; `body` runs with the caret already in Email.
+template <typename Body> void RegisterEmailRowTest(ImGuiTestEngine* engine, const char* name, Body body) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "TextField", name);
+    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { KeepTrackerBodyLive(); };
+    t->TestFunc = body;
+}
+
+} // namespace
+
+static void RegisterPreferencesEmailEscReverts(ImGuiTestEngine* engine) {
+    RegisterEmailRowTest(engine, "PreferencesEmailRevertsOnEsc", [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        const TrackerConfig cfgBackup = g_ui.cfg;
+        const PreferencesCategory categoryBackup = g_ui.preferencesCategory;
+        const bool closed = ClosePreferences(ctx);
+        IM_CHECK_NO_RET(closed);
+        if (!closed) {
+            g_ui.cfg = cfgBackup;
+            return;
+        }
+        if (OpenPreferencesAtEmail(ctx)) {
+            ctx->KeyChars("zz");
+            ctx->Yield();
+            IM_CHECK_NO_RET(std::strcmp(g_ui.emailBuf, "zz") == 0);
+            ctx->KeyPress(ImGuiKey_Escape);
+            ctx->Yield(2);
+            IM_CHECK_NO_RET(g_ui.emailBuf[0] == '\0'); // back to what the field held when it was activated
+        }
+        CloseAndRestore(ctx, cfgBackup, categoryBackup);
+    });
+}
+
+static void RegisterPreferencesEmailEnterTrims(ImGuiTestEngine* engine) {
+    RegisterEmailRowTest(engine, "PreferencesEmailTrimsOnEnterAndRunsTest", [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        const TrackerConfig cfgBackup = g_ui.cfg;
+        const PreferencesCategory categoryBackup = g_ui.preferencesCategory;
+        const bool closed = ClosePreferences(ctx);
+        IM_CHECK_NO_RET(closed);
+        if (!closed) {
+            g_ui.cfg = cfgBackup;
+            return;
+        }
+        if (OpenPreferencesAtEmail(ctx)) {
+            ctx->KeyChars("  me@x.io  ");
+            ctx->Yield();
+            IM_CHECK_NO_RET(std::strcmp(g_ui.emailBuf, "  me@x.io  ") == 0); // untouched while typing
+            const int genBefore = g_ui.trackerPrefsTestGen;
+            ctx->KeyPress(ImGuiKey_Enter);
+            YieldUntil(ctx, [genBefore] { return g_ui.trackerPrefsTestGen != genBefore; }, 30);
+            IM_CHECK_NO_RET(std::strcmp(g_ui.emailBuf, "me@x.io") == 0); // trimmed as the edit ended
+            IM_CHECK_NO_RET(g_ui.trackerPrefsTestGen == genBefore + 1);  // and Enter ran one probe
+            YieldUntil(ctx, [] { return !g_ui.trackerPrefsTestInFlight; }, 600);
+            g_ui.emailBuf[0] = '\0'; // match the blank cfg so closing raises no unsaved-changes modal
+        }
+        CloseAndRestore(ctx, cfgBackup, categoryBackup);
+    });
+}
+
 extern "C" void SmatchetRegisterTrackerFirstRunSetupTests(ImGuiTestEngine* engine) {
     RegisterExplainerBranches(engine);
     RegisterVerifiedPinClearsOnClose(engine);
     RegisterTestConnectionClickBalanced(engine);
+    RegisterOpenFocusesBlankCredential(engine);
+    RegisterOpenFocusesSearchBox(engine);
+    RegisterRestoredOpenLeavesKeyboardAlone(engine);
+    RegisterCredentialEnterCommit(engine);
+    RegisterTextFieldClickSelectsAndReplaces(engine);
+    RegisterTextFieldLongPasteIsKept(engine);
+    RegisterTextFieldEnterEscCommit(engine);
+    RegisterTextFieldRefocusAfterEnter(engine);
+    RegisterTextFieldFocusOnAppear(engine);
+    RegisterTextFieldMultilineKeys(engine);
+    RegisterTextFieldTemplateBodyEscKeepsText(engine);
+    RegisterTextFieldInsideDialogScope(engine);
+    RegisterPreferencesEmailEscReverts(engine);
+    RegisterPreferencesEmailEnterTrims(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

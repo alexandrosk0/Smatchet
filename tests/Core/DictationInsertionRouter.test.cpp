@@ -458,6 +458,28 @@ TEST_CASE("DictationInsertionRouter::ConsumePendingReloadItemId: set by splice i
     router.UnregisterInputText(ai);
 }
 
+TEST_CASE("DictationInsertionRouter::TakeLastConsumedReloadItemIdForTest: reports a drained id once") {
+    // The frame's one drain (SmatchetLocalizedImGui::ApplyPendingDictationReload, #2458) consumes the
+    // pending id before a scenario or test can, so they read what it consumed from here.
+    DictationInsertionRouter router;
+    char box[64] = {0};
+    constexpr unsigned int kItemId = 0x2458u;
+    router.RegisterInputTextWithItemId(box, sizeof(box), nullptr, kItemId);
+
+    CHECK(router.TakeLastConsumedReloadItemIdForTest() == 0u); // nothing consumed yet
+
+    router.InsertIntoFocusedInputText("dictated", kItemId);
+    CHECK(router.TakeLastConsumedReloadItemIdForTest() == 0u); // armed, not consumed yet
+    CHECK(router.ConsumePendingReloadItemId() == kItemId);     // the drain
+    CHECK(router.TakeLastConsumedReloadItemIdForTest() == kItemId);
+    CHECK(router.TakeLastConsumedReloadItemIdForTest() == 0u); // test-and-clear
+
+    CHECK(router.ConsumePendingReloadItemId() == 0u); // an empty drain leaves no id behind
+    CHECK(router.TakeLastConsumedReloadItemIdForTest() == 0u);
+
+    router.UnregisterInputText(box);
+}
+
 TEST_CASE("DictationInsertionRouter::ConsumePendingReloadItemId: not armed by ItemId=0 entry") {
     // Legacy / scenario / headless path: when the only registered entry has
     // ItemId=0 (no live ImGui widget) AND the shadow has no id either, the
@@ -588,6 +610,25 @@ TEST_CASE("DictationInsertionRouter::IsFocusedTargetAiAssistant: false when anot
     router.UnregisterInputText(other);
 }
 
+TEST_CASE("DictationInsertionRouter: a discard request stops the indicator and is taken once") {
+    DictationInsertionRouter router;
+    CHECK_FALSE(router.TakeDiscardRequest()); // nothing asked
+    router.SetRecording(true);
+    router.RequestDiscard();
+    CHECK_FALSE(router.IsRecording()); // the overlay goes away at once
+    CHECK(router.TakeDiscardRequest());
+    CHECK_FALSE(router.TakeDiscardRequest()); // test-and-clear
+}
+
+TEST_CASE("DictationInsertionRouter: a new press clears a discard nobody took") {
+    DictationInsertionRouter router;
+    router.RequestDiscard(); // landed after the previous release
+    router.ClearDiscardRequest();
+    router.SetRecording(true);
+    CHECK(router.IsRecording());
+    CHECK_FALSE(router.TakeDiscardRequest()); // the next clip is not dropped
+}
+
 #else // SMATCHET_WITH_WHISPER not defined — stubs TU is linked.
 
 TEST_CASE("DictationInsertionRouter stubs: every method is a no-op") {
@@ -618,6 +659,11 @@ TEST_CASE("DictationInsertionRouter stubs: every method is a no-op") {
     // four UI surfaces call g_dictationRouter unconditionally).
     g_dictationRouter.RegisterInputText(buf, sizeof(buf), &cursor);
     CHECK(g_dictationRouter.RegisteredCountForTest() == 0u);
+
+    // The discard flag links and never reports a request.
+    router.RequestDiscard();
+    CHECK_FALSE(router.TakeDiscardRequest());
+    router.ClearDiscardRequest();
 }
 
 #endif // SMATCHET_WITH_WHISPER

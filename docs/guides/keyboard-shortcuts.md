@@ -121,6 +121,138 @@ shortcuts** section of the editor:
 
 These are multi-key or modal-local and are out of scope for v1 rebinding.
 
+The **Preferences** window has fixed keys of its own, active only while it has
+keyboard focus:
+
+| Shortcut | Action |
+|---|---|
+| `Ctrl+S` | Save & Sync, and save any unsaved Assistant settings |
+| `Enter` in a tracker connection field | Test connection |
+| `Enter` in the settings search box | Put the caret on the first matching setting |
+| `Esc` in the settings search box | Clear the search and leave the box |
+
+The settings search is also a rebindable command, `preferences.search.focus`
+(`Ctrl+Shift+,` by default): it opens Preferences, or raises it, with the caret in the
+search box, and the box's placeholder names the key. Closing Preferences clears the search.
+
+Opening Preferences puts the keyboard in the first blank connection field while the
+tracker is still being set up, and in the settings search box afterwards.
+
+The dialogs and panels you type into share fixed keys, active while they have keyboard
+focus:
+
+| Dialog | Shortcut | Action |
+|---|---|---|
+| Log work | `Enter` in **Time spent** | Save |
+| Log work | `Ctrl+Enter` in any field | Save |
+| Log work | `Esc` | Cancel. With the caret in a field and text typed, the first `Esc` only leaves the field. What you typed is kept and comes back when you open Log work on that issue again (**Clear** drops it) |
+| Comments | `Ctrl+Enter` in the comment box | Post the comment |
+| Comments | `Esc` | Leave the comment box, keeping the text; then close (asks before discarding a comment). In an empty box, close at once. A comment you did not discard is kept for that issue and comes back when you open Comments on it again |
+| Long-text editor | `Ctrl+Enter` | Save |
+| Long-text editor | `Esc` | Cancel (asks before discarding unsaved changes). Unsaved changes are kept per issue and field, and come back when the editor opens on it again (**Use saved text** drops them) |
+| Long-text editor | `Ctrl+P` | Cycle Edit / Split / Preview |
+| Assistant | `Esc` while a reply is coming in | Stop the reply. The message box keeps the caret and what you typed |
+| Assistant | `Esc` in the message box | Leave the box, keeping the text, and go back to where you were |
+| Offline queue | `Enter` on a **Conflict** (or **Held**) row | Open the merge-conflict resolver |
+| Merge-conflict resolver | `Enter` in the value field | Save the value |
+| Merge-conflict resolver | `Ctrl+Enter` | Save (a text conflict: only once every `<<<<<<<` marker is gone) |
+| Merge-conflict resolver | `Esc` | Leave the field, keeping the text. With nothing typed, close. `Esc` never discards a typed resolution: use **Cancel** |
+| Merge-conflict resolver | `Alt+M` / `Alt+T` | **Use Mine** / **Use Theirs** |
+| Report a bug | `Ctrl+Enter` | Submit |
+| Annotate | `Ctrl+Enter` in the callstack box | Process |
+| Scripts & Actions | `Ctrl+Enter` or `F5` | Run the open script (the row's **Run** / **Run on selected** button) |
+| Dictation overlay | `Esc` while recording | Cancel: the clip is dropped, nothing is transcribed or typed |
+| Customize Toolbar | `Ctrl+Enter` | Save |
+| Customize Toolbar | `Esc` | Cancel, when nothing is changed. With an edit made (a field, a move or a removal), `Esc` only leaves the field, and with no field to leave it does nothing: **Cancel** discards the edits |
+| Save view as new | `Enter` in the name, or `Ctrl+Enter` | Save |
+| Save view as new | `Esc` | Cancel. With a name of your own typed and the caret in it, the first `Esc` only leaves the field |
+
+A submit button names its key at its right edge (**Post Comment** `Ctrl+Enter`, **Save**
+`Ctrl+Enter`), the way a menu item names its shortcut, and a composer's placeholder sits
+inside the empty box.
+
+Typed text that has not been sent is saved as you type, off the UI thread, in
+`smatchet_drafts.json` beside your settings (comments, long-text edits, Log work, the
+Assistant message box and a typed merge resolution), so a restart or a crash does not
+lose it. Sending, saving or choosing **Discard** erases it.
+
+A confirmed action can be taken back from its notification for a few seconds: clearing
+the Assistant conversation. The notification has an **Undo**
+button, and `Ctrl+Z` does the same while no text field has the caret and no dialog is
+open. Dismissing the notification, or letting it go, makes the action final. Clear is
+unavailable while a reply is coming in.
+
+Dragging a side bar or the bottom panel into the edge of the window shows "release to hide";
+`Esc` while dragging cancels the hide.
+
+Log work opens with the caret in **Time spent**, Comments opened from a cell with the
+caret in the comment box, and the long-text editor with the caret in the text (when it
+opens in Preview, the caret goes there once the editor pane is shown).
+Asking for the Assistant (`Ctrl+Shift+A`, **View → Assistant**, or revealing its side bar)
+puts the caret in the message box. A panel that was already open when the app started
+leaves the keyboard where it is.
+
+### Confirm dialogs
+
+Every confirm dialog (Delete view, Discard changes, Discard queued work, Delete local
+database, Reset keyboard shortcuts, Reset window layout, Clear conversation, the discard
+questions of the long-text editor and of Comments, Unsaved changes in Preferences or the
+Lua console, and the custom-endpoint and outbound-context consent prompts) uses the same
+keys:
+
+| Shortcut | Action |
+|---|---|
+| `Enter` | Run the button that has the keyboard. `Ctrl+Enter` does not: it is the save key of the form under the confirm |
+| `Esc` | Cancel: the same as the last button (**Cancel**, **Keep**, **Keep editing**, **Keep writing**, **Keep my shortcuts**) |
+| `Tab` / arrows | Move between the buttons |
+
+When a confirm opens, the keyboard is on its safe button if the action deletes or
+replaces something, or if it is a consent prompt. Otherwise it is on the action
+(**Save & switch**, **Save & Sync**, **Save**). So pressing `Enter` straight away never
+deletes anything. A destructive action button is red.
+
+The **Pick Icon** dialog opens with the caret in its search box. `Enter` picks the icon
+when exactly one matches, and `Esc` closes it.
+
+**About**, **Update Available**, the Annotate assignee and Jira user profile windows, the
+bulk-import project picker and the date-time picker close on `Esc`. About and the Annotate
+windows open with the keyboard on **Close**. **Update Available** opens on **Later**: it can
+appear while you type, so pressing `Enter` straight away installs nothing and skips nothing.
+**Customize Toolbar** opens with the keyboard on its button list, and **Add command** or
+**Add Lua** puts the caret in the new button's first field.
+
+When the last open dialog, or the command palette, closes, the caret goes back to the text
+field that had it before, with the text and the cursor as you left them. That includes a
+dialog that opened by itself while you were typing. Running a command from the palette, or
+clicking into another field while it is open, leaves the keyboard where it is.
+
+While any modal dialog is open, the shortcuts in **Default bindings** below do nothing, except the
+zoom shortcuts, **Full Screen** and the list and divider keys below (`Alt+Up`, `Alt+Down`, `Delete`,
+`Shift+Alt+arrows`), which act only on the list or divider that has the keyboard. A shortcut that ran behind a
+confirm could change or remove what the confirm is asking about.
+
+## Dialog key rules
+
+The dialogs and composers follow one set of keys, so a key means the same thing in every
+window. Where a dialog's row in the tables above differs, the row describes what it does today.
+
+| Where | Enter | Ctrl+Enter | Esc | Tab |
+|---|---|---|---|---|
+| Single-line field | Commit | Same as Enter | Revert to the previous value | Commit, move to the next control |
+| Multiline composer (comment, worklog description, callstack) | New line | Submit | Leave the field; a second `Esc` closes, and typed text is kept or asked about | Next control, never a tab character |
+| Chat composer (Assistant) | Send | New line | Stop the reply in flight, else leave the field | Next control |
+| Picker or filter popup | Pick the highlighted row; nothing on an empty list | — | Close, change nothing | Accept the highlighted row |
+| Form dialog | Field-level commit | Save | Cancel, asking first when something is typed | Next field |
+| Confirm dialog | Activate the focused button | — | Cancel | Move between buttons |
+| Search box | Go to the first result | — | Clear the search and leave the box | Next control |
+
+- A button that has a key names it, dim, at its right edge.
+- A key that belongs to a window (the tables above) acts only while that window has keyboard
+  focus, so it cannot fire a dialog hidden behind another one.
+- A global shortcut (the table below) fires from anywhere, unless a text field has the caret
+  and the combo is one typing can produce. While a modal dialog is open they do nothing, except
+  the zoom shortcuts, **Full Screen** and the list and divider keys (see **Confirm dialogs** above).
+
 ## Default bindings
 
 | Action | Default | Command id |
@@ -143,6 +275,71 @@ These are multi-key or modal-local and are out of scope for v1 rebinding.
 | Zoom In | `Ctrl+=`, `Ctrl+Shift+=` (i.e. `Ctrl++`), `Ctrl+NumAdd`, `Ctrl+MouseWheelUp` | `ui.zoom.in` |
 | Zoom Out | `Ctrl+-`, `Ctrl+NumSubtract`, `Ctrl+MouseWheelDown` | `ui.zoom.out` |
 | Reset Zoom | `Ctrl+0`, `Ctrl+Num0` | `ui.zoom.reset` |
+| Move the selected row up (focused list) | `Alt+Up` | `ui.list.move_up` |
+| Move the selected row down (focused list) | `Alt+Down` | `ui.list.move_down` |
+| Remove the selected row (focused list) | `Delete` | `ui.list.remove` |
+| Move the focused splitter down / right | `Shift+Alt+Down`, `Shift+Alt+Right` | `ui.splitter.grow` |
+| Move the focused splitter up / left | `Shift+Alt+Up`, `Shift+Alt+Left` | `ui.splitter.shrink` |
+| Make the focused panel bigger | `Ctrl+Alt+PageUp` | `view.panel.grow` |
+| Make the focused panel smaller | `Ctrl+Alt+PageDown` | `view.panel.shrink` |
+| Quick-create issue | `Ctrl+Shift+T` | `issue.quick_create.open` |
+| Search settings | `Ctrl+Shift+,` | `preferences.search.focus` |
+| Next view | `Ctrl+PageDown` | `view.next` |
+| Previous view | `Ctrl+PageUp` | `view.previous` |
+| Search issues (focused grid pane) | `Ctrl+F`, `/` | `grid.search.focus` |
+
+`/` on its own does nothing while you are typing in a field, so it never takes a
+typed slash; `Ctrl+F` works from anywhere. In the search box, **Esc** clears the
+search and leaves the box.
+
+## Grid cell cursor
+
+The ticket grid keeps one **active cell**, drawn with a focus ring. Click a cell to make it the active one, or click a row's ID cell to select the row. With **Single-click to edit grid cells** on (the default) a click on an editable cell also opens its editor when you release over the same cell; with it off a double-click opens it. Dragging from one cell to another selects a range and opens no editor. With the grid focused and no text box in use:
+
+| Keys | Action |
+|---|---|
+| `Up` `Down` `Left` `Right` | Move the active cell one cell. The selection becomes that cell, so `Ctrl+C` copies it. |
+| `Home` / `End` | First / last cell of the row. |
+| `Ctrl+Home` / `Ctrl+End` | First / last cell of the grid. |
+| `PageUp` / `PageDown` | Move by a screenful of rows. |
+| `Shift` + any of the above | Grow a cell range from where it started. The active cell stays put. |
+| `Shift`+click, or drag between cells | Select a cell range. |
+| `Esc` | Clear the selection; the active cell stays. |
+| `F2` | Edit the active cell, the caret at the end of the value. |
+| `Enter` | Edit the active cell with the value selected, so typing replaces it. |
+| A letter, digit or symbol | Start editing the active cell with that text instead of its value (type-to-edit). On a dropdown cell the character goes into the dropdown's filter. |
+| `Ctrl+Z` | Undo the newest edit made in this grid pane: a cell you saved, or a whole bulk write (each row gets its own old value back). |
+| `Ctrl+V` | Paste. One copied value goes to the active cell, or to every cell of the selected range. A copied block of cells is laid out from the active cell, rightwards and downwards. |
+| `Ctrl+D` | Fill down: copy the top row of the selected range into the rows below it, column by column. |
+
+While a text cell is being edited:
+
+| Keys | Action |
+|---|---|
+| `Enter` / `Shift+Enter` | Save and move the active cell down / up. |
+| `Tab` / `Shift+Tab` | Save and move the active cell right / left, wrapping to the next / previous row. |
+| `Ctrl+Enter` | Save the typed value to this column of every selected row (the rows of the cell range, or the rows selected by their ID cell), and stay on the cell. With no selection, or one that does not hold this row, it saves this cell only. |
+| `Esc` | Drop the change; the cell is not written and stays the active cell. |
+
+Moving after a save skips cells you cannot edit (read-only columns and issues), and opens no editor: press `Enter`, `F2` or just type to edit the next cell. With nothing editable that way, the active cell stays. Saving an unchanged value writes nothing and still moves. On a duration cell `Tab` keeps its old behaviour (it leaves the cell and saves), and the picker of a date cell opens on `F2` / `Enter` / typing without taking the typed text.
+
+Every saved grid edit also shows a **Saved** toast with an **Undo** button (about 6 seconds); `Ctrl+Z` presses it while it is up, and after it is gone `Ctrl+Z` on the grid undoes from the pane's last 50 edits. An edit that has not finished saving answers "Still saving" and stays undoable. An undo that finds the field changed meanwhile (by someone else, or by sync) reports a conflict instead of overwriting it. The cell's right-click menu has the same action as "Undo <field> on <issue> (Ctrl+Z)". Dates, cascading fields and option lists the editors write as text are not recorded. A cell whose save the tracker rejected reopens with the value you typed and the tracker's message under it (`Esc` drops it).
+
+The grid scrolls to keep the active cell in view, clear of the header row and the ID column. The active cell, a cell range and a row selection follow their issues: a sync or a re-sort does not drop them (only rows that left the view are dropped), and the active cell also follows its row through a search and comes back when the search is cleared. Typing in the search box still clears a range or row selection, as before. The arrow keys belong to the grid while it has the keyboard, so the generic focus cursor does not move with them.
+
+**Paste, fill down and `Ctrl+Enter`** write through the same path as a bulk "Set ... for N rows": cells you cannot edit and cells that already hold the value are skipped and counted, a column of several rows is one bulk write with one summary toast and one `Ctrl+Z` (a date column is written but has no undo), and a single cell is an ordinary edit. More than 10 cells ask "Apply ...?" first, and nothing is sent until you press Apply. Each pasted cell is read as its column's kind: a name in a dropdown column must be one of its options, a number column takes a number, a date and a duration are read the same tolerant way as when you type them, and text that does not fit is skipped, never written as raw text. One paste writes at most 2,000 cells; the rest are counted as skipped. Rich-text columns (Description) and the ID column take no paste. `Ctrl+C` in the grid and `Ctrl+V` back round-trip for text, numbers, durations, dropdown values and dates. Columns whose choices load on demand (people, for one) are skipped by a paste, and text that held a tab or a line break is copied flattened. A date copied from somewhere else must be a full date ("2026-03-04", "Mar 4"), because the grid's short form of an old date ("-2w") does not say which day it was. The cell's right-click menu has "Paste (Ctrl+V)" and "Fill down (Ctrl+D)"; Paste from the menu lands on the cell you clicked when it is outside the range. Design: `docs/plans/shipped/input-ux-w3-grid-spreadsheet.md`.
+
+## Keyboard versions of mouse gestures
+
+Every drag has a command you can bind, so none of these needs the mouse:
+
+- **Lists and splitters** (`ui.list.*`, `ui.splitter.*`): they act only on the list or divider in the window that has the keyboard. With none focused, the key does nothing. They still run while a dialog is open, because the lists and dividers they serve sit inside dialogs. So far: the Customize Toolbar button list (select a row with `Space` or `Enter`, then `Alt+Up`, `Alt+Down` or `Delete`), and the divider in the long-text editor's Split view, the MCP panel and the Scripts window. The Up, Down and Delete buttons in the toolbar editor name the command in their tooltips, so a rebind never leaves a stale hint.
+- **Panels** (`view.panel.grow`, `view.panel.shrink`): resize the bottom panel or a side bar by two text lines per press. They take a `panel` argument, `focused` (the default: the panel holding the focused window), `bottom`, `primary` or `secondary`, so a binding can name one. The size is clamped and saved like a splitter drag.
+- **Date pickers**: the popup opens with the keyboard on the chosen day. `PageUp` / `PageDown` move a month (with `Shift`, a year), `Home` / `End` go to the first / last day, `T` goes to today, and the arrows move between days. `Enter` picks the focused day, and `Ctrl+Enter` applies in the full picker. The **Today**, **Tomorrow** and **In a week** buttons set the day at once.
+- **Path remaps** (Preferences, Annotate): **Add path remap** puts the caret in the new rule's *from* field, and `Enter` in the last, filled *to* field adds the next rule.
+- **Read-only text** (comments, descriptions): click the text or tab to it, then `Ctrl+A` selects all and `Ctrl+C` copies, with the mouse anywhere.
+
+Not yet: moving and resizing grid columns, the sort-rule list and the filter popups are waiting on other changes to the files they live in, and are listed in `docs/plans/input-ux-w2-gesture-keys.md`.
 
 ## Upgrading from an older build
 
@@ -159,6 +356,19 @@ to the full set in the table above (including `Ctrl+MouseWheelUp` /
 `Ctrl+MouseWheelDown`). A zoom binding you had already rebound — or deliberately
 cleared — is left exactly as you set it; use **Reset all to defaults** if you want
 the alias set instead.
+
+The grid search shortcut (`grid.search.focus`) is added once to a config saved
+before it existed. A binding you already gave that command is kept as it is.
+
+The keyboard versions of the mouse gestures (`ui.list.move_up` / `ui.list.move_down` /
+`ui.list.remove`, `ui.splitter.grow` / `ui.splitter.shrink`, `view.panel.grow` /
+`view.panel.shrink`) are added the same way, once, to a config saved before they
+existed (`migrated_gesture_keys_v1`). A command you had already bound keeps your
+binding.
+
+The settings-search and view-stepping shortcuts (`preferences.search.focus`, `view.next`, `view.previous`)
+are added the same way, once, to a config saved before they existed; a binding you already gave one of
+those commands is kept as it is.
 
 Configs that already ran #2276's wheel migration (`migrated_multi_hotkey_zoom_v2`)
 but still hold only a *partial* default set — the common case is just `Ctrl+=` /

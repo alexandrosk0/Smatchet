@@ -10,6 +10,7 @@
 #include "Logger.h"
 #include "P4Annotate.h"
 #include "SmatchetHelpMarker.h"
+#include "SmatchetLocalization.h"
 #include "SmatchetUiSession.h" // g_ui — this TU has no UiDrawSession& parameter to thread through
 #include "SmatchetWindowExpand.h"
 #include "TrackerDateTimeFieldEditor.h"
@@ -17,7 +18,10 @@
 #include "Ui/P4ClPreview.h"
 #include "Ui/P4vLaunch.h"
 #include "Ui/PendingActionSubmitAsync.h"
+#include "Ui/SmatchetDialogScope.h"
+#include "Ui/SmatchetSubmitKeys.h"
 #include "Tracker/AnnotateContextCommentPure.h"
+#include "Tracker/TrackerInputNormalisePure.h"
 
 #include <algorithm>
 #include <atomic>
@@ -60,8 +64,11 @@ bool DrawAnnotateHeaderToolbar(AnnotateDrawCtx& ctx) {
     if (ImGui::Button("Ask AI")) {
         const std::string payload = BuildAiExport();
         ImGui::SetClipboardText(payload.c_str());
-        if (State().aiUrl[0] != '\0') {
-            app.OpenUrl(std::string(State().aiUrl));
+        // The URL field may still show text it refused; open the last URL that worked instead.
+        const std::string aiUrl = TrackerInputNormalise::AcceptedOr(
+            TrackerInputNormalise::ValidateHttpUrl(State().aiUrl), State().annotateCfg.AiChatUrl);
+        if (!aiUrl.empty()) {
+            app.OpenUrl(aiUrl);
         }
     }
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
@@ -264,7 +271,8 @@ void DrawCallstackProcessControls(AnnotateDrawCtx& ctx) {
     }
 
     PushAnnotateLinkButtonColors(theme);
-    if (ImGui::Button("Process") && !ctx.Busy) {
+    // Ctrl+Enter in the callstack box runs this too (DrawCallstackBufferField); the button says so.
+    if (smatchet::ui::KeyHintButton("Process", smatchet::ui::CtrlEnterKeyName()) && !ctx.Busy) {
         RunAnnotateProcessFromBuffers();
     }
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort) && !ctx.Busy) {
@@ -282,8 +290,9 @@ void DrawCallstackProcessControls(AnnotateDrawCtx& ctx) {
     PopAnnotateLinkButtonColors();
 }
 
-// Raw (read-only colored) or multiline editable callstack buffer field.
-void DrawCallstackBufferField() {
+// Raw (read-only colored) or multiline editable callstack buffer field. Ctrl+Enter in the editable box
+// runs Process, as the button does, unless a run is already going (`busy`).
+void DrawCallstackBufferField(bool busy) {
     if (State().showRaw) {
         float rawMaxLineW = 0.f;
         for (const char* p = State().callstackBuf; *p != '\0';) {
@@ -311,8 +320,14 @@ void DrawCallstackBufferField() {
         DrawColoredCallstackText(State().callstackBuf);
         ImGui::EndChild();
     } else {
-        ImGui::InputTextMultiline("##callstackpaste", State().callstackBuf, sizeof(State().callstackBuf),
-                                  ImVec2(-1.f, 120.f), 0);
+        const bool submitted = smatchet::ui::SubmitMultilineInput(
+            "##callstackpaste", State().callstackBuf, sizeof(State().callstackBuf), ImVec2(-1.f, 120.f),
+            SmatchetLocalization::T("annotate.callstack_placeholder",
+                                    "Paste a callstack, then press Ctrl+Enter to process it"),
+            0, /*dictation=*/false); // the buffer belongs to the AnnotateAnalysisUi instance, not static storage
+        if (submitted && !busy) {
+            RunAnnotateProcessFromBuffers();
+        }
     }
 }
 
@@ -380,8 +395,9 @@ void DrawCallstackRowFnLocCells(AnnotateDrawCtx& ctx, const AnnotateRow& row) {
         const std::string shortLoc = shortPath + ":" + std::to_string(row.Parsed.LineNumber);
         PushAnnotateLinkTextOnly(theme);
         if (ImGui::SelectableRaw(shortLoc.c_str(), false, ImGuiSelectableFlags_AllowOverlap)) {
-            P4vLaunch::LaunchP4VcLike(State().annotateCfg, State().timeTpl, State().changeTpl, true, row.PathForP4,
-                                      row.Parsed.LineNumber, row.Annotate.Changelist);
+            P4vLaunch::LaunchP4VcLikeReporting(State().annotateCfg, State().timeTpl, State().changeTpl, true,
+                                               row.PathForP4, row.Parsed.LineNumber, row.Annotate.Changelist,
+                                               &State().lastUiStatus);
         }
         PopAnnotateLinkTextOnly();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
@@ -460,8 +476,9 @@ void DrawCallstackRowClDateCells(AnnotateDrawCtx& ctx, const AnnotateRow& row, b
             }
         }
         if (ImGui::IsItemClicked() && !pending && !row.Annotate.Changelist.empty()) {
-            P4vLaunch::LaunchP4VcLike(State().annotateCfg, State().timeTpl, State().changeTpl, false, row.PathForP4,
-                                      row.Parsed.LineNumber, row.Annotate.Changelist);
+            P4vLaunch::LaunchP4VcLikeReporting(State().annotateCfg, State().timeTpl, State().changeTpl, false,
+                                               row.PathForP4, row.Parsed.LineNumber, row.Annotate.Changelist,
+                                               &State().lastUiStatus);
         }
     }
 
@@ -549,7 +566,7 @@ void DrawAnnotateCallstackTab(AnnotateDrawCtx& ctx) {
     }
 
     if (!streamlinedHide) {
-        DrawCallstackBufferField();
+        DrawCallstackBufferField(ctx.Busy);
     }
 
     if (!State().showRaw && ctx.NRow > 0) {
@@ -637,8 +654,8 @@ void DrawEntryLineClCell(const EntryLineCtx& lc, const P4AnnotatedLine& ln) {
         PushAnnotateLinkTextOnly(theme);
         if (ImGui::SelectableRaw(ln.Changelist.c_str(), false, ImGuiSelectableFlags_AllowOverlap,
                                  ImVec2(clCellW, lc.HitH))) {
-            P4vLaunch::LaunchP4VcLike(State().annotateCfg, State().timeTpl, State().changeTpl, false, lc.Row.PathForP4,
-                                      ln.SourceLine, ln.Changelist);
+            P4vLaunch::LaunchP4VcLikeReporting(State().annotateCfg, State().timeTpl, State().changeTpl, false,
+                                               lc.Row.PathForP4, ln.SourceLine, ln.Changelist, &State().lastUiStatus);
         }
         PopAnnotateLinkTextOnly();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
@@ -873,7 +890,7 @@ void DrawAssignIssueAction(AnnotateDrawCtx& ctx, bool readOnlyMode, bool commitI
     const std::string& selectedJiraIssueKey = ctx.SelectedJiraIssueKey;
     ImGui::BeginDisabled(readOnlyMode || commitInFlight);
     if (ImGui::Selectable("Assign issue to user", false)) {
-        const TrackerField* f = app.FindFieldById("assignee");
+        const std::shared_ptr<const TrackerField> f = app.FindFieldSnapshotById("assignee");
         if (!hasJiraAccount) {
             LOG_ERROR("Annotate UI: assign skipped — no Jira account match for this Perforce user.");
             State().lastUiStatus =
@@ -979,7 +996,7 @@ void DrawAssignAndContextAction(AnnotateDrawCtx& ctx, bool readOnlyMode, bool co
     }
     ImGui::BeginDisabled(!hasJiraAccount || readOnlyMode || commitInFlight);
     if (ImGui::Selectable("Assign and add Annotate context", false)) {
-        const TrackerField* f = app.FindFieldById("assignee");
+        const std::shared_ptr<const TrackerField> f = app.FindFieldSnapshotById("assignee");
         if (!f) {
             State().lastUiStatus = "Error: the assignee field isn't in the loaded field catalog - refresh the catalog "
                                    "(Preferences > Tracker > Save & Sync) and retry.";
@@ -1064,6 +1081,18 @@ void DrawAssignModalBody(AnnotateDrawCtx& ctx, const TrackerConfig& cfg, bool re
     DrawAssignAndContextAction(ctx, readOnly, commitInFlight, hasJiraAccount);
 }
 
+// Keys (smatchet::ui dialog contract) of the assign and profile dialogs: the keyboard starts on Close, so
+// Enter straight away posts nothing, and Esc closes. Arrows reach the actions above Close.
+smatchet::ui::DialogScopeState s_assignDialog;
+smatchet::ui::DialogScopeState s_profileDialog;
+
+// Esc closes the dialog. Read before any item of the dialog.
+void CloseOnEsc(smatchet::ui::DialogScopeState& s) {
+    if (smatchet::ui::DialogReadKeys(s, true, /*readSubmit=*/false).Esc == smatchet::dialogkeys::EscapeAction::Cancel) {
+        ImGui::CloseCurrentPopup();
+    }
+}
+
 } // namespace
 
 void DrawAnnotateAssignModal(AnnotateDrawCtx& ctx) {
@@ -1073,9 +1102,10 @@ void DrawAnnotateAssignModal(AnnotateDrawCtx& ctx) {
         ImGui::OpenPopup("annotate_assign");
         State().openAssignModal = false;
     }
-    if (!ImGui::BeginPopupModal("annotate_assign", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    if (!smatchet::ui::BeginDialog(s_assignDialog, "annotate_assign", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         return;
     }
+    CloseOnEsc(s_assignDialog);
     const TrackerConnectivityBannerForUi jiraBanner = app.GetTrackerConnectivityBannerForUi(nullptr);
     const TrackerConfig cfg = ConfigManager::Load();
     ImGui::TextUnformatted(State().assignTitle.c_str());
@@ -1105,6 +1135,7 @@ void DrawAnnotateAssignModal(AnnotateDrawCtx& ctx) {
         DrawAssignModalBody(ctx, cfg, cfg.ReadOnlyMode);
     }
     PushAnnotateLinkButtonColors(theme);
+    smatchet::ui::DialogFocusHere(s_assignDialog);
     if (ImGui::Button("Close")) {
         ImGui::CloseCurrentPopup();
     }
@@ -1112,7 +1143,7 @@ void DrawAnnotateAssignModal(AnnotateDrawCtx& ctx) {
         ImGui::SetTooltip("Close this dialog without making further changes.");
     }
     PopAnnotateLinkButtonColors();
-    ImGui::EndPopup();
+    smatchet::ui::EndDialog(s_assignDialog);
 }
 
 void DrawAnnotateProfileModal(AnnotateDrawCtx& ctx) {
@@ -1121,9 +1152,10 @@ void DrawAnnotateProfileModal(AnnotateDrawCtx& ctx) {
         ImGui::OpenPopup("Jira user profile");
         State().openProfileModal = false;
     }
-    if (!ImGui::BeginPopupModal("Jira user profile", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    if (!smatchet::ui::BeginDialog(s_profileDialog, "Jira user profile", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         return;
     }
+    CloseOnEsc(s_profileDialog);
     if (!State().profileErr.empty() && State().profileName.empty()) {
         ImGui::TextUnformatted(State().profileErr.c_str());
     } else {
@@ -1143,6 +1175,7 @@ void DrawAnnotateProfileModal(AnnotateDrawCtx& ctx) {
         }
     }
     PushAnnotateLinkButtonColors(theme);
+    smatchet::ui::DialogFocusHere(s_profileDialog);
     if (ImGui::Button("Close")) {
         ImGui::CloseCurrentPopup();
     }
@@ -1150,7 +1183,7 @@ void DrawAnnotateProfileModal(AnnotateDrawCtx& ctx) {
         ImGui::SetTooltip("Close the Jira user profile dialog.");
     }
     PopAnnotateLinkButtonColors();
-    ImGui::EndPopup();
+    smatchet::ui::EndDialog(s_profileDialog);
 }
 
 } // namespace AnnotateInternal

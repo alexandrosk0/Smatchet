@@ -11,9 +11,13 @@
 #include "DataFreshnessCue.h"
 #include "JiraBackendInstancesPure.h"
 #include "SmatchetUiSession.h"
+#include "GridPane.h"
+#include "Ui/SmatchetGridPaneWindows.h"
 #include "SmatchetWindowExpand.h"
 #include "SmatchetToast.h"
 #include "SmatchetLocalization.h"
+#include "Tracker/JqlQueryValidatePure.h"
+#include "Ui/SmatchetInlineError.h"
 #include "SmatchetTheme.h"
 #include "Ui/SmatchetDestructiveButton.h"
 #include "SmatchetDragCheckbox.h"
@@ -21,10 +25,17 @@
 #include "TrackerFieldSchema.h"
 #include "Logger.h"
 #include "Ui/SmatchetIconButtons.h"
+#include "Ui/SmatchetInput.h"
+#include "Ui/SmatchetMatchHighlight.h"
+#include "Ui/SmatchetSecretInput.h"
+#include "Ui/SmatchetViewSwitchTooltip.h"
+#include "ViewPickerPure.h"
+#include "TextMatchPure.h"
 
 #include "IconsFontAwesome6.h"
 #include "imgui.h"
 #include "imgui_internal.h"
+#include "Ui/SmatchetDialogScope.h"
 #include "SmatchetLocalizedImGui.h"
 // Routes all ImGui::* calls in this TU through the localization/wrapper namespace.
 #define ImGui SmatchetLocalizedImGui
@@ -38,6 +49,7 @@
 #include <functional>
 #include <string>
 #include <unordered_set>
+#include <memory>
 #include <vector>
 
 using SmatchetViewsDashboardUiDetail::CategorizeAvailableFields;
@@ -59,27 +71,7 @@ enum ViewsEditorTab : int {
 // mirrors of it. Resets autocomplete state too. See UiDrawSession::viewDraft.
 void LoadBuffersFromView(UiDrawSession& d, const ViewDefinition& view) {
     std::memset(d.fieldSearchBuf, 0, sizeof(d.fieldSearchBuf));
-    d.viewJqlEditor.jqlAcpApplyReplace = false;
-    d.viewJqlEditor.jqlAcpReplaceStart = -1;
-    d.viewJqlEditor.jqlAcpReplaceEnd = -1;
-    d.viewJqlEditor.jqlAcpReplaceText.clear();
-    d.viewJqlEditor.jqlAcpListSelected = -1;
-    d.viewJqlEditor.jqlAcpLastCursor = 0;
-    d.viewJqlEditor.jqlAcpLastSelectionStart = 0;
-    d.viewJqlEditor.jqlAcpLastSelectionEnd = 0;
-    d.viewJqlEditor.jqlAcpWantsJqlInputFocus = false;
-    d.viewJqlEditor.jqlAcpScrollToSelected = false;
-    d.viewJqlEditor.jqlAcpCaretSnapFramesRemaining = 0;
-    d.viewJqlEditor.jqlWantsApplyFromEnter = false;
-    // Reset async user-search state too — otherwise a prior view's in-flight results / pending
-    // dispatch bleed into the freshly loaded view (#5). Mirrors the early-return resets in
-    // TrackerQueryAcp_TickDebouncedUserSearch; the running future (if any) is dropped as stale by
-    // the next poll (armed id moved on) rather than destroyed here (would block the UI thread).
-    d.viewJqlEditor.jqlAcpAsyncUserItems.clear();
-    d.viewJqlEditor.jqlAcpAsyncUserError.clear();
-    d.viewJqlEditor.jqlAcpUserSearchQuery.clear();
-    d.viewJqlEditor.jqlAcpUserSearchFireAt = 0.0;
-    d.viewJqlEditor.jqlAcpUserSearchInFlightId = 0;
+    TrackerQueryAcp_ResetForNewText(d.viewJqlEditor);
 
     d.viewDraft = view;
     d.viewDraftBase = view;
@@ -138,10 +130,90 @@ struct ViewsDashboardDrawCtx {
     std::function<void(const std::string&)> activateView;
 };
 
+namespace {
+
+// The right-click menu of one views-sidebar row: rename, duplicate, delete.
+void DrawViewsSidebarRowMenu(ViewsDashboardDrawCtx& ctx, const ViewDefinition& view) {
+    UiDrawSession& d = ctx.d;
+    if (!ImGui::BeginPopupContextItem("##ViewRowMenu")) {
+        return;
+    }
+    if (ImGui::MenuItem("Rename...")) {
+        // DR13b: the inline title editor is bound to the ACTIVE view, so a rename must
+        // switch to the right-clicked row first. A dirty editor defers that switch behind
+        // the discard-confirm; arming the rename here would rename the still-active
+        // (wrong) view. Begin editing only once a clean switch has actually landed.
+        if (view.Id == ctx.activeView->Id) {
+            d.viewsTitleEditing = true;
+        } else {
+            const std::string id = view.Id;
+            ctx.requestActivate(id);
+            if (!d.viewsShowDiscardConfirm) {
+                d.viewsTitleEditing = true;
+            }
+        }
+    }
+    if (ImGui::MenuItem("Duplicate")) {
+        // DEFERRED create (Pillar 3 crash fix): creating here would reallocate
+        // store.Views WHILE the sidebar iterates it (and dangle ctx.activeView for
+        // the rest of the frame). Copy the payload now; apply next frame.
+        ViewDefinition dup = view;
+        dup.Id.clear();
+        dup.Name = view.Name + " (copy)";
+        d.viewsPendingCreate = true;
+        d.viewsPendingCreatePayload = std::move(dup);
+        d.viewsPendingCreateToastTitle = "View duplicated";
+        d.viewsPendingCreateToastMs = 1500;
+        d.viewsPendingCreateAdoptCfg = false;
+    }
+    ImGui::Separator();
+    const bool canDelete = ctx.store.Views.size() > 1;
+    if (!canDelete) {
+        ImGui::BeginDisabled();
+    }
+    if (ImGui::MenuItem("Delete view...")) {
+        // DR13b: delete targets the RIGHT-CLICKED view id, independent of which view is
+        // active or whether the active view's editor is dirty. Previously this force-
+        // activated the row (which a dirty editor defers) yet the confirm + latch still
+        // targeted the active view — deleting the wrong view. Deleting a non-active view
+        // leaves the current editing context untouched.
+        d.viewsPendingDeleteId = view.Id;
+        d.viewsShowDeleteConfirm = true;
+    }
+    if (!canDelete) {
+        ImGui::EndDisabled();
+    }
+    ImGui::EndPopup();
+}
+
+// One views-sidebar row: "* " on the active view, then the name with the letters the search matched marked.
+// The row's id is the view id, so it stays put while the search reorders the list.
+void DrawViewsSidebarRow(ViewsDashboardDrawCtx& ctx, const ViewDefinition& view,
+                         const std::vector<smatchet::textmatch::ByteRange>& nameRanges) {
+    const bool isActive = (view.Id == ctx.activeView->Id);
+    ImGui::PushID(view.Id.c_str());
+    const char* marker = isActive ? "* " : "  ";
+    const ImVec2 textPos = ImGui::GetCursorScreenPos();
+    if (ImGui::SelectableRaw("##row", isActive, ImGuiSelectableFlags_AllowDoubleClick,
+                             ImVec2(0.0f, ImGui::GetTextLineHeight()))) {
+        const std::string id = view.Id;
+        ctx.requestActivate(id);
+    }
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImU32 textCol = ImGui::GetColorU32(ImGuiCol_Text);
+    dl->AddText(textPos, textCol, marker);
+    const ImVec2 namePos(textPos.x + ImGui::CalcTextSize(marker).x, textPos.y);
+    SmatchetMatchHighlight::DrawText(dl, namePos, textCol, view.Name.c_str(), view.Name.c_str() + view.Name.size(),
+                                     nameRanges.empty() ? nullptr : nameRanges.data(), nameRanges.size());
+    DrawViewsSidebarRowMenu(ctx, view);
+    ImGui::PopID();
+}
+
+} // namespace
+
 void SmatchetUI::drawViewsSidebar(ViewsDashboardDrawCtx& ctx) {
     UiDrawSession& d = ctx.d;
     const ViewsStore& store = ctx.store;
-    const ViewDefinition* activeView = ctx.activeView;
 
     ImGui::BeginChild("ViewsSidebar", ImVec2(ctx.sidebarWidth, 0), true);
     {
@@ -154,73 +226,36 @@ void SmatchetUI::drawViewsSidebar(ViewsDashboardDrawCtx& ctx) {
         }
         ImGui::Separator();
         ImGui::SetNextItemWidth(-FLT_MIN);
-        ImGui::InputTextWithHint("##ViewsSidebarSearch", "Search views...", d.viewsSidebarSearchBuf,
-                                 sizeof(d.viewsSidebarSearchBuf));
+        // A bare Enter opens the first view the search lists, as a click on it would; with nothing typed it
+        // does nothing (INPUT_UX_AUDIT.md #65). Ctrl+Enter stays the dashboard's Apply & Sync key.
+        const bool searchEnter =
+            ImGui::InputTextWithHint("##ViewsSidebarSearch", "Search views...", d.viewsSidebarSearchBuf,
+                                     sizeof(d.viewsSidebarSearchBuf), ImGuiInputTextFlags_EnterReturnsTrue) &&
+            SmatchetTextInputCommittedWithEnter();
+        if (ImGui::IsItemHovered()) {
+            SmatchetViewSwitchTooltip::Show(
+                SmatchetLocalization::T("views.sidebar_search_tooltip", "Enter opens the first view listed."),
+                d.cfg.Keybindings.Bindings);
+        }
         ImGui::Spacing();
 
+        // The shared matcher picks and orders the rows and marks the letters that matched (one-matcher plan).
+        // Both kept across frames, so the per-frame scoring and the listed rows allocate nothing once the buffers
+        // have grown (Ui AGENTS.md); only the query words are rebuilt while something is typed.
+        static smatchet::textmatch::Scratch s_viewsSearchScratch; // UI thread only
+        static smatchet::views::ViewListBuffers s_viewsListed;    // UI thread only
+        smatchet::views::ListViewsForSearch(
+            store.Views.size(), [&store](std::size_t i) -> const std::string& { return store.Views[i].Name; },
+            d.viewsSidebarSearchBuf, s_viewsSearchScratch, s_viewsListed);
+        const std::vector<smatchet::views::ListedView>& listed = s_viewsListed.Listed;
+        if (searchEnter && !listed.empty() && !smatchet::textmatch::MakeQuery(d.viewsSidebarSearchBuf).Empty()) {
+            const std::string firstId = store.Views[listed.front().Index].Id;
+            ctx.requestActivate(firstId);
+        }
+
         ImGui::BeginChild("ViewsSidebarList", ImVec2(0, -ImGui::GetFrameHeightWithSpacing()), false);
-        for (const auto& view : store.Views) {
-            if (!SmatchetViewsDashboardUiDetail::ContainsCaseInsensitive(view.Name, d.viewsSidebarSearchBuf)) {
-                continue;
-            }
-            const bool isActive = (view.Id == activeView->Id);
-            ImGui::PushID(view.Id.c_str());
-            std::string label;
-            label.reserve(view.Name.size() + 4);
-            label += isActive ? "* " : "  ";
-            label += view.Name;
-            if (ImGui::Selectable(label.c_str(), isActive, ImGuiSelectableFlags_AllowDoubleClick)) {
-                ctx.requestActivate(view.Id);
-            }
-            // Hover-revealed context menu for rename / duplicate / delete.
-            if (ImGui::BeginPopupContextItem("##ViewRowMenu")) {
-                if (ImGui::MenuItem("Rename...")) {
-                    // DR13b: the inline title editor is bound to the ACTIVE view, so a rename must
-                    // switch to the right-clicked row first. A dirty editor defers that switch behind
-                    // the discard-confirm; arming the rename here would rename the still-active
-                    // (wrong) view. Begin editing only once a clean switch has actually landed.
-                    if (view.Id == activeView->Id) {
-                        d.viewsTitleEditing = true;
-                    } else {
-                        ctx.requestActivate(view.Id);
-                        if (!d.viewsShowDiscardConfirm) {
-                            d.viewsTitleEditing = true;
-                        }
-                    }
-                }
-                if (ImGui::MenuItem("Duplicate")) {
-                    // DEFERRED create (Pillar 3 crash fix): creating here would reallocate
-                    // store.Views WHILE this loop iterates it (and dangle ctx.activeView for
-                    // the rest of the frame). Copy the payload now; apply next frame.
-                    ViewDefinition dup = view;
-                    dup.Id.clear();
-                    dup.Name = view.Name + " (copy)";
-                    d.viewsPendingCreate = true;
-                    d.viewsPendingCreatePayload = std::move(dup);
-                    d.viewsPendingCreateToastTitle = "View duplicated";
-                    d.viewsPendingCreateToastMs = 1500;
-                    d.viewsPendingCreateAdoptCfg = false;
-                }
-                ImGui::Separator();
-                const bool canDelete = store.Views.size() > 1;
-                if (!canDelete) {
-                    ImGui::BeginDisabled();
-                }
-                if (ImGui::MenuItem("Delete view...")) {
-                    // DR13b: delete targets the RIGHT-CLICKED view id, independent of which view is
-                    // active or whether the active view's editor is dirty. Previously this force-
-                    // activated the row (which a dirty editor defers) yet the confirm + latch still
-                    // targeted the active view — deleting the wrong view. Deleting a non-active view
-                    // leaves the current editing context untouched.
-                    d.viewsPendingDeleteId = view.Id;
-                    d.viewsShowDeleteConfirm = true;
-                }
-                if (!canDelete) {
-                    ImGui::EndDisabled();
-                }
-                ImGui::EndPopup();
-            }
-            ImGui::PopID();
+        for (const smatchet::views::ListedView& row : listed) {
+            DrawViewsSidebarRow(ctx, store.Views[row.Index], row.NameRanges);
         }
         ImGui::EndChild();
 
@@ -354,14 +389,26 @@ void SmatchetUI::drawViewsEditorHeader(ViewsDashboardDrawCtx& ctx) {
 
     // Title row. The buffer is a display mirror of d.viewDraft.Name (see its doc comment) —
     // committing writes straight into the draft, no separate dirty flag to set.
+    // The first frame of a rename: Rename... in the sidebar's row menu (or the mobile drawer's) leaves the
+    // keyboard elsewhere, and the field only takes the caret in a focused window.
+    static bool s_titleWasEditing = false; // UI thread only; one views editor
+    const bool titleRenameStarted = d.viewsTitleEditing && !s_titleWasEditing;
+    s_titleWasEditing = d.viewsTitleEditing;
     if (d.viewsTitleEditing) {
-        ImGui::SetNextItemWidth(-260.0f);
-        if (ImGui::InputText("##ViewTitle", d.viewNameBuf, sizeof(d.viewNameBuf),
-                             ImGuiInputTextFlags_EnterReturnsTrue)) {
-            d.viewsTitleEditing = false;
-            d.viewDraft.Name = d.viewNameBuf;
+        // Rename swaps this field in with the caret in it and the name selected, so typing replaces it
+        // (INPUT_UX_AUDIT.md #5). Enter, Tab or a click away keeps the new name; Esc puts the old one
+        // back (the field restores the buffer). Either way the edit is over.
+        if (titleRenameStarted) {
+            ImGui::SetWindowFocus();
         }
-        if (ImGui::IsItemDeactivated()) {
+        SmatchetInput::TextOptions titleOpts;
+        titleOpts.focusOnAppear = true;
+        titleOpts.selectAllOnFocus = true;
+        titleOpts.trimOnCommit = true;
+        ImGui::SetNextItemWidth(-260.0f);
+        const SmatchetInput::TextResult title =
+            SmatchetInput::TextBuf("##ViewTitle", d.viewNameBuf, sizeof(d.viewNameBuf), titleOpts);
+        if (title.committed || title.reverted) {
             d.viewsTitleEditing = false;
             d.viewDraft.Name = d.viewNameBuf;
         }
@@ -378,7 +425,13 @@ void SmatchetUI::drawViewsEditorHeader(ViewsDashboardDrawCtx& ctx) {
         }
     }
 
-    // Action buttons on a separate row below the title for a more compact header.
+    // Action buttons on a separate row below the title for a more compact header. The commit action
+    // comes first and the destructive one last; the ViewsEditorHeader UI test pins the order.
+    if (SmatchetIconLeadingButton(ICON_FA_ARROWS_ROTATE, "Apply & Sync",
+                                  "Apply changes and sync issues (Ctrl+Enter).")) {
+        ctx.applyAndSync();
+    }
+    ImGui::SameLine();
     const bool disableDiscard = !dirty;
     if (disableDiscard) {
         ImGui::BeginDisabled();
@@ -388,11 +441,6 @@ void SmatchetUI::drawViewsEditorHeader(ViewsDashboardDrawCtx& ctx) {
     }
     if (disableDiscard) {
         ImGui::EndDisabled();
-    }
-    ImGui::SameLine();
-    if (SmatchetIconLeadingButton(ICON_FA_ARROWS_ROTATE, "Apply & Sync",
-                                  "Apply changes and sync issues (Ctrl+Enter).")) {
-        ctx.applyAndSync();
     }
     ImGui::SameLine();
     const bool disableDelete = (store.Views.size() <= 1);
@@ -469,13 +517,44 @@ void SmatchetUI::drawViewsFilterTab(ViewsDashboardDrawCtx& ctx) {
                                                                      app.GetAvailableUsers(), d.viewJqlEditor,
                                                                      std::string(d.viewJqlEditor.buf));
         }
+        // What is wrong with the query, under the editor while the user types (#63). Checked again only when
+        // the text changes: the scan is cheap but there is no reason to allocate for it every frame.
+        static std::string s_checkedText;
+        static bool s_checkedJql = false;
+        static const void* s_checkedCatalog = nullptr;
+        static std::size_t s_checkedCatalogSize = 0;
+        static TrackerParseExplain::ParseMessage s_checkedProblem;
+        // Only Jira queries are JQL: the other backends take field:value filters, where an apostrophe and a word
+        // such as "in" are plain text.
+        const bool isJql =
+            smatchet::tracker::BackendIndexFromType(d.cfg.TrackerType) == smatchet::tracker::kBackendJira;
+        const std::shared_ptr<const std::vector<TrackerField>> catalog = isJql ? app.GetAvailableFields() : nullptr;
+        const std::size_t catalogSize = catalog ? catalog->size() : 0;
+        if (s_checkedJql != isJql || s_checkedCatalog != catalog.get() || s_checkedCatalogSize != catalogSize ||
+            s_checkedText != d.viewJqlEditor.buf) {
+            s_checkedJql = isJql;
+            s_checkedCatalog = catalog.get();
+            s_checkedCatalogSize = catalogSize;
+            s_checkedText = d.viewJqlEditor.buf;
+            s_checkedProblem = JqlQueryValidate::ValidateQuery(
+                s_checkedText, isJql ? JqlQueryValidate::QueryDialect::Jql : JqlQueryValidate::QueryDialect::FieldValue,
+                catalog.get());
+        }
+        smatchet::ui::DrawInlineParseError(s_checkedProblem);
         ImGui::TextDisabled(isPlane
                                 ? "field:value AND field:value  ·  Up/Down list  ·  Enter/Tab pick  ·  Esc close list"
                                 : "JQL tokens + catalog  ·  Up/Down list  ·  Enter/Tab pick  ·  Esc close list");
 
         if (d.viewJqlEditor.jqlWantsApplyFromEnter) {
             d.viewJqlEditor.jqlWantsApplyFromEnter = false;
-            ctx.applyAndSync();
+            if (JqlQueryValidate::IsBlockingQueryError(s_checkedProblem)) {
+                // Enter on a query that cannot be sent: the error under the editor stays, nothing is applied.
+                SmatchetToastManager::Instance().Push(
+                    SmatchetLocalization::T("gridsearch.query_refused", "Query not applied"),
+                    TrackerParseExplain::DescribeParseMessage(s_checkedProblem), ToastType::Warning);
+            } else {
+                ctx.applyAndSync();
+            }
         }
 
         ImGui::EndTabItem();
@@ -678,6 +757,9 @@ void SmatchetUI::drawViewsFieldsTab(ViewsDashboardDrawCtx& ctx) {
             ImGui::SetNextItemWidth(-FLT_MIN);
             ImGui::InputTextWithHint("##ViewFieldSearch", "Search field id or name", d.fieldSearchBuf,
                                      sizeof(d.fieldSearchBuf));
+            ImGui::TextDisabled(
+                "%s", SmatchetLocalization::T("views.remove_column_hint",
+                                              "(right-click a grid column header to remove it from the view)"));
 
             const CategorizedFields categorized = CategorizeAvailableFields(availableFields, d.fieldSearchBuf);
             const std::vector<const TrackerField*>& visibleFields = categorized.visible;
@@ -959,31 +1041,27 @@ void SmatchetUI::drawViewsModals(ViewsDashboardDrawCtx& ctx) {
         ImGui::OpenPopup("Discard changes?");
         d.viewsShowDiscardConfirm = false;
     }
-    if (ImGui::BeginPopupModal("Discard changes?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    // Keys: smatchet::ui::ConfirmFooter. Saving is not destructive, so Enter saves and switches; Esc cancels.
+    static smatchet::ui::DialogScopeState s_discardDialog;
+    if (smatchet::ui::BeginDialog(s_discardDialog, "Discard changes?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::TextUnformatted("You have unsaved changes on this view.");
         ImGui::Spacing();
-        if (ImGui::Button("Save & switch")) {
+        const smatchet::dialogkeys::ConfirmPick pick = smatchet::ui::ConfirmFooter(
+            s_discardDialog, smatchet::ui::UnsavedChangesFooter("Save & switch", "Discard & switch"));
+        if (pick == smatchet::dialogkeys::ConfirmPick::Primary) {
             ctx.applyAndSync();
+        }
+        if (pick == smatchet::dialogkeys::ConfirmPick::Primary ||
+            pick == smatchet::dialogkeys::ConfirmPick::Alternate) {
             if (!d.viewsPendingActivateId.empty()) {
                 ctx.activateView(d.viewsPendingActivateId);
                 d.viewsPendingActivateId.clear();
             }
             ImGui::CloseCurrentPopup();
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Discard & switch")) {
-            if (!d.viewsPendingActivateId.empty()) {
-                ctx.activateView(d.viewsPendingActivateId);
-                d.viewsPendingActivateId.clear();
-            }
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Cancel")) {
+        } else if (pick == smatchet::dialogkeys::ConfirmPick::Cancel) {
             d.viewsPendingActivateId.clear();
-            ImGui::CloseCurrentPopup();
         }
-        ImGui::EndPopup();
+        smatchet::ui::EndDialog(s_discardDialog);
     }
 
     // -------- Delete-view confirm modal --------
@@ -991,7 +1069,9 @@ void SmatchetUI::drawViewsModals(ViewsDashboardDrawCtx& ctx) {
         ImGui::OpenPopup("Delete view?");
         d.viewsShowDeleteConfirm = false;
     }
-    if (ImGui::BeginPopupModal("Delete view?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    // Keys: smatchet::ui::ConfirmFooter. Destructive, so Cancel takes the keyboard on open and Enter cancels.
+    static smatchet::ui::DialogScopeState s_deleteDialog;
+    if (smatchet::ui::BeginDialog(s_deleteDialog, "Delete view?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         // DR13b: the confirm + latch target d.viewsPendingDeleteId (the right-clicked view), which
         // may NOT be the active view. Resolve its name from the store for the prompt + toast; an
         // empty target falls back to the active view (back-compat for callers that only set the
@@ -1001,22 +1081,19 @@ void SmatchetUI::drawViewsModals(ViewsDashboardDrawCtx& ctx) {
             SmatchetViewsDashboardUiDetail::FindViewName(ctx.store, targetId, activeView->Name);
         ImGui::Text("Delete view \"%s\"? This cannot be undone.", targetName.c_str());
         ImGui::Spacing();
-        SmatchetPushDestructiveButtonColors();
-        if (ImGui::Button("Delete")) {
+        const smatchet::dialogkeys::ConfirmPick pick =
+            smatchet::ui::ConfirmFooter(s_deleteDialog, smatchet::ui::DestructiveFooter("Delete"));
+        if (pick == smatchet::dialogkeys::ConfirmPick::Primary) {
             // Defer the erase to top-of-next-frame: Views::Delete erases from store.Views — same
             // pointer-invalidation class as the create latch. Copy the name now, mutate next frame.
             // viewsPendingDeleteId carries the target through to applyPendingViewDelete.
             d.viewsPendingDeleteActive = true;
             d.viewsPendingDeleteToastName = targetName;
             ImGui::CloseCurrentPopup();
-        }
-        SmatchetPopDestructiveButtonColors();
-        ImGui::SameLine();
-        if (ImGui::Button("Cancel")) {
+        } else if (pick == smatchet::dialogkeys::ConfirmPick::Cancel) {
             d.viewsPendingDeleteId.clear();
-            ImGui::CloseCurrentPopup();
         }
-        ImGui::EndPopup();
+        smatchet::ui::EndDialog(s_deleteDialog);
     }
 }
 
@@ -1116,7 +1193,12 @@ void SmatchetUI::drawViewsDashboardWindow(AppController& app, UiDrawSession& d, 
 
     ImGui::EndChild(); // ViewsEditor
 
-    drawViewsModals(ctx);
+    // Embedded (the mobile Views page), the shell draws these modals every frame through
+    // drawMobileViewsModals. Drawing them here as well would run each dialog twice per frame under two
+    // ID stacks: the second BeginDialog finds its popup closed and resets the shared dialog state.
+    if (!embedded) {
+        drawViewsModals(ctx);
+    }
 
     if (!embedded) {
         ImGui::End();
@@ -1140,6 +1222,26 @@ void SmatchetUI::drawViewsConnectivityBanner(AppController& app, UiDrawSession& 
     if (jiraBanner.Kind != TrackerConnectivityBannerForUi::Level::None) {
         ImGui::Separator();
     }
+}
+
+bool SmatchetUI::switchActiveJiraSite(AppController& app, UiDrawSession& d, const std::string& domain,
+                                      bool resyncFocused) {
+    if (!smatchet::jira_backends::SelectActive(d.cfg, domain)) {
+        LOG_WARN("switchActiveJiraSite: no configured Jira site matches '%s'; active site unchanged", domain.c_str());
+        return false;
+    }
+    LOG_INFO("switchActiveJiraSite: active Jira site -> '%s' (resyncFocused=%d)", d.cfg.ActiveJiraDomain.c_str(),
+             resyncFocused ? 1 : 0);
+    // JiraClient cfg-less paths re-read the Load cache. A queued tracker write
+    // leaves that cache on the previous origin until the worker drains, so sync
+    // would talk to the old host. Blocking Save matches persist-before-sync.
+    ConfigManager::Save(d.cfg);
+    if (resyncFocused) {
+        // The catalog belongs to the focused pane: refetch only when that pane is on Jira.
+        d.triggerCatalogRefetch = true;
+        app.SyncWithBackend(&d.cfg, &ViewState.GetStore());
+    }
+    return true;
 }
 
 void SmatchetUI::drawViewsJiraDomainPicker(AppController& app, UiDrawSession& d) {
@@ -1168,14 +1270,9 @@ void SmatchetUI::drawViewsJiraDomainPicker(AppController& app, UiDrawSession& d)
             const bool selected = static_cast<int>(i) == current;
             const char* label = d.cfg.JiraBackends[i].Domain.c_str();
             if (ImGui::Selectable(label, selected) && !selected) {
-                if (smatchet::jira_backends::SelectActive(d.cfg, d.cfg.JiraBackends[i].Domain)) {
-                    // JiraClient cfg-less paths re-read the Load cache. A queued tracker write
-                    // leaves that cache on the previous origin until the worker drains, so sync
-                    // would talk to the old host. Blocking Save matches persist-before-sync.
-                    ConfigManager::Save(d.cfg);
-                    d.triggerCatalogRefetch = true;
-                    app.SyncWithBackend(&d.cfg, &ViewState.GetStore());
-                }
+                // Defensive copy: the switch rewrites d.cfg; `label` must not be read after it.
+                const std::string domain = d.cfg.JiraBackends[i].Domain;
+                switchActiveJiraSite(app, d, domain, /*resyncFocused=*/true);
             }
             if (selected) {
                 ImGui::SetItemDefaultFocus();
@@ -1324,12 +1421,135 @@ void SmatchetUI::applyPendingViewCreate(UiDrawSession& d) {
     SmatchetToastManager::Instance().Push(toastTitle, nowActive->Name, ToastType::Success, toastMs);
 }
 
+// Re-home the Views editor, the query config and the grid onto the active view, after a store change made
+// another view active (a delete of the active view, or its Undo).
+static void RehomeOnActiveView(AppController& app, UiDrawSession& d, Views& views) {
+    const ViewDefinition* nowActive = views.GetActiveView();
+    if (!nowActive) {
+        return;
+    }
+    LoadBuffersFromView(d, *nowActive);
+    d.cfg.JqlQuery = nowActive->Jql;
+    d.cfg.SelectedFields = nowActive->Fields;
+    SmatchetViewsDashboardUiDetail::SyncWithCurrentView(app, d, views.GetStore(), true);
+}
+
+static void PushViewRestoreRefusedToast() {
+    SmatchetToastManager::Instance().Push(
+        SmatchetLocalization::T("toast.view_restore_refused", "View not restored"),
+        SmatchetLocalization::T("toast.view_restore_refused_body", "The tracker changed since the view was deleted."),
+        ToastType::Warning);
+}
+
+// The toast of a deleted view, with Undo (docs/plans/input-ux-w2-view-delete-undo.md; INPUT_UX_AUDIT.md #90).
+// Undo only latches what the delete captured (UiDrawSession::viewsPendingRestore): the store is resized at the
+// top of the next frame, never from the toast's click handler. `paneIds` are the grid panes that showed the
+// view; in the next frame they fall back to `fallbackId`, the view active after the delete (resolvePaneView),
+// so the restore binds them to it again.
+static void PushViewDeletedUndoToast(UiDrawSession& d, const std::string& name, const ViewDefinition& removed,
+                                     bool wasActive, const std::vector<std::string>& paneIds,
+                                     const std::string& fallbackId) {
+    if (removed.Id.empty()) {
+        SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.view_deleted", "View deleted"), name,
+                                              ToastType::Info, 1800);
+        return;
+    }
+    UiDrawSession* const dp = &d;
+    const std::string backendKey = ConfigManager::NormalizeViewsBackendKey(d.cfg.TrackerType);
+    const std::string focusedPaneId = d.focusedPaneId;
+    SmatchetToastManager::Instance().PushUndoable(
+        SmatchetLocalization::T("toast.view_deleted", "View deleted"), name, 8000,
+        [dp, removed, wasActive, backendKey, paneIds, fallbackId, focusedPaneId]() {
+            // Checked again when the latch is consumed; this one answers the click at once.
+            if (ConfigManager::NormalizeViewsBackendKey(dp->cfg.TrackerType) != backendKey) {
+                LOG_INFO("views: undo of the '%s' delete refused, the tracker changed", removed.Id.c_str());
+                PushViewRestoreRefusedToast();
+                return;
+            }
+            dp->viewsPendingRestore = true;
+            dp->viewsPendingRestorePayload = removed;
+            dp->viewsPendingRestoreWasActive = wasActive;
+            dp->viewsPendingRestoreBackendKey = backendKey;
+            dp->viewsPendingRestorePaneIds = paneIds;
+            dp->viewsPendingRestoreFallbackId = fallbackId;
+            dp->viewsPendingRestoreFocusedPaneId = focusedPaneId;
+        },
+        nullptr);
+}
+
+// Consume the view-delete Undo latch (UiDrawSession::viewsPendingRestore) at the top-of-Draw latch point. The
+// restored view keeps its id unless a newer view took it. It becomes the active view again only when the pane
+// focused now showed it (RestoredViewTakesFocus) and the Views editor holds no unapplied edits of the view now
+// active; otherwise the user stays where they are.
+static void ApplyPendingViewRestore(AppController& app, UiDrawSession& d, Views& views) {
+    if (!d.viewsPendingRestore) {
+        return;
+    }
+    d.viewsPendingRestore = false;
+    const ViewDefinition payload = std::move(d.viewsPendingRestorePayload);
+    d.viewsPendingRestorePayload = ViewDefinition();
+    const bool wasActive = d.viewsPendingRestoreWasActive;
+    d.viewsPendingRestoreWasActive = false;
+    const std::string backendKey = std::move(d.viewsPendingRestoreBackendKey);
+    d.viewsPendingRestoreBackendKey.clear();
+    SmatchetViewsDashboardUiDetail::PaneRestoreTarget target;
+    target.PaneIds = std::move(d.viewsPendingRestorePaneIds);
+    d.viewsPendingRestorePaneIds.clear();
+    target.FallbackId = std::move(d.viewsPendingRestoreFallbackId);
+    d.viewsPendingRestoreFallbackId.clear();
+    const std::string focusedAtDelete = std::move(d.viewsPendingRestoreFocusedPaneId);
+    d.viewsPendingRestoreFocusedPaneId.clear();
+    if (ConfigManager::NormalizeViewsBackendKey(d.cfg.TrackerType) != backendKey) {
+        LOG_INFO("views: undo of the '%s' delete refused, the tracker changed", payload.Id.c_str());
+        PushViewRestoreRefusedToast();
+        return;
+    }
+    // Read before Create: it appends to the store, which invalidates every ViewDefinition*.
+    std::string keepActiveId;
+    if (const ViewDefinition* activeBefore = views.GetActiveView()) {
+        bool keep = !SmatchetViewsDashboardUiDetail::RestoredViewTakesFocus(d.gridPanes, d.focusedPaneId,
+                                                                            focusedAtDelete, target.PaneIds, wasActive);
+        if (!keep) {
+            SyncViewsEditorDraft(d, *activeBefore);
+            keep = ViewDraftHasUnsavedEdits(d.viewDraft, *activeBefore);
+        }
+        if (keep) {
+            keepActiveId = activeBefore->Id;
+        }
+    }
+    if (!views.Create(payload)) {
+        LOG_WARN("views: undo could not re-create view '%s'", payload.Id.c_str());
+        return;
+    }
+    const ViewDefinition* const restored = views.GetActiveView();
+    const std::string restoredId = restored ? restored->Id : payload.Id;
+    const std::string restoredName = restored ? restored->Name : payload.Name;
+    target.BackendKey = backendKey;
+    target.DeletedId = payload.Id;
+    target.RestoredId = restoredId;
+    if (SmatchetViewsDashboardUiDetail::RebindPanesToRestoredView(d.gridPanes, d.focusedPaneId, target)) {
+        SmatchetGridPaneWindows::MarkPanesDirty(d);
+    }
+    if (!keepActiveId.empty() && views.Find(keepActiveId) != nullptr) {
+        // Create made the restored view active; stay on the view the user is on. The editor and the grid
+        // already show it.
+        views.Activate(keepActiveId);
+    } else {
+        RehomeOnActiveView(app, d, views);
+    }
+    LOG_INFO("views: undo restored view '%s' (active: '%s')", restoredId.c_str(),
+             keepActiveId.empty() ? restoredId.c_str() : keepActiveId.c_str());
+    SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.view_restored", "View restored"), restoredName,
+                                          ToastType::Success, 1800);
+}
+
 // Consume the one-frame deferred view-DELETE latch (see
 // UiDrawSession::viewsPendingDeleteActive). Runs immediately after the create
 // latch at the top of SmatchetUI::Draw — same rationale: Views::DeleteActive
 // erases from store.Views, so it must never run while frame-resolved
-// ViewDefinition* are live.
+// ViewDefinition* are live. The view-delete Undo latch is consumed here first.
 void SmatchetUI::applyPendingViewDelete(AppController& app, UiDrawSession& d) {
+    ApplyPendingViewRestore(app, d, ViewState);
     if (!d.viewsPendingDeleteActive) {
         return;
     }
@@ -1345,21 +1565,21 @@ void SmatchetUI::applyPendingViewDelete(AppController& app, UiDrawSession& d) {
     const ViewDefinition* activeBefore = ViewState.GetActiveView();
     const std::string activeIdBefore = activeBefore ? activeBefore->Id : std::string();
     const bool deletingActive = targetId.empty() || targetId == activeIdBefore;
+    // Taken before the erase: Undo puts this definition back, and the panes that showed it.
+    const ViewDefinition* const doomed = ViewState.Find(deletingActive ? activeIdBefore : targetId);
+    const ViewDefinition removedView = doomed ? *doomed : ViewDefinition();
+    const std::vector<std::string> paneIds =
+        SmatchetViewsDashboardUiDetail::PaneIdsShowingView(d.gridPanes, removedView.Id);
     const bool ok = deletingActive ? ViewState.DeleteActive() : ViewState.Delete(targetId);
     if (!ok) {
         return;
     }
     if (deletingActive) {
-        const ViewDefinition* nowActive = ViewState.GetActiveView();
-        if (nowActive) {
-            LoadBuffersFromView(d, *nowActive);
-            d.cfg.JqlQuery = nowActive->Jql;
-            d.cfg.SelectedFields = nowActive->Fields;
-            SmatchetViewsDashboardUiDetail::SyncWithCurrentView(app, d, ViewState.GetStore(), true);
-        }
+        RehomeOnActiveView(app, d, ViewState);
     }
-    SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.view_deleted", "View deleted"), deletedName,
-                                          ToastType::Info, 1800);
+    const ViewDefinition* const fallback = ViewState.GetActiveView();
+    PushViewDeletedUndoToast(d, deletedName, removedView, deletingActive, paneIds,
+                             fallback ? fallback->Id : std::string());
 }
 
 // Window-level keyboard shortcuts: Ctrl+Enter = Apply, Ctrl+N = New. Split out of

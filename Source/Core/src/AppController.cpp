@@ -16,6 +16,7 @@
 #endif
 
 #include "AppController.h"
+#include "LeftViewHistoryService.h"
 #include "AppControllerImpl.h"
 #include "GridContextDepsAdapter.h"
 #include "GridPaneEvictionPolicy.h"
@@ -122,6 +123,7 @@
 #include "SmatchetMergeWatchNotifyServer.h"
 
 #include "AiTypes.h"
+#include "DraftStore.h"
 #include "ConfigSaveWorker.h" // not AI-gated — config saves happen regardless of feature flags
 #if defined(SMATCHET_WITH_AI)
 #include "AiAssistantController.h"
@@ -187,8 +189,16 @@ ILuaBindingHost* AppController::GetLuaBindingHost() {
 #endif
 }
 
-AppController::~AppController() {
+// The user's own work that is still pending when the app closes. Undoable actions still inside their undo
+// window (a cleared chat) become final now, while the workers they write through are
+// still running; then the typed-text drafts are written and their worker is joined
+// (docs/plans/input-ux-w2-drafts-undo.md). Both are no-ops when nothing is pending.
+static void SettleUserWorkBeforeShutdown() {
+    SmatchetToastManager::Instance().CommitPendingUndos();
+    smatchet::drafts::Stop();
+}
 
+AppController::~AppController() {
     // Shutdown ordering matters here — every background thread that can post to mainThreadDispatcher
     // or read `this` via __smatchet_app must be joined BEFORE member destruction begins. This
     // matches the contract described in MainThreadDispatcher.h and AppController_LuaBindings.cpp.
@@ -201,6 +211,7 @@ AppController::~AppController() {
         mergeWatchNotifyServer_->Stop();
         mergeWatchNotifyServer_.reset();
     }
+    SettleUserWorkBeforeShutdown(); // undo windows close, typed-text drafts reach the disk
 #if defined(SMATCHET_WITH_AI)
     // Drop the AI assistant first — its worker may still be inside SendStreaming. The
     // dtor flips the cancel atom + joins; only after the join can the main-thread
@@ -216,9 +227,9 @@ AppController::~AppController() {
     smatchet::ai::chat_persist::Stop();
 #endif
 
-    // Stop the coalescing config-save worker: flush pending config writes within a bounded budget,
-    // then join. Not AI-gated — config saves happen regardless of feature flags. After this, any
-    // further config save falls back to a synchronous write on the caller.
+    // Stop the coalescing config-save worker: a bounded, best-effort drain (a write still queued when the
+    // budget runs out is dropped, Issue #2529), then join. Not AI-gated. After this, a config save falls
+    // back to a synchronous write on the caller.
     smatchet::config_save::Stop();
 
     mainThreadDispatcher.BeginShutdown();
@@ -280,13 +291,10 @@ AppController::~AppController() {
 #endif
 
     // Join UiDrawSession std::async futures that captured this controller (via static `g_ui`) before
-
     // tearing down members other threads may still touch.
-
     DrainUiDrawSessionFuturesBeforeAppTeardown(*this);
 
-    DrainCatalogWorkBeforeShutdown_(); // queued snapshot saves reach the file; the startup restore read is joined
-    FlushTicketSavesBeforeShutdown_(); // the same for UpdateTicket's queued cache writes
+    FlushQueuesBeforeShutdownFlag_(); // queued snapshot / ticket / left-view writes reach their files
     shuttingDown_.store(true);
 
     // Drain the in-flight connectivity probe future before joining the background pool — the FSM's
@@ -297,6 +305,8 @@ AppController::~AppController() {
     }
 
     JoinBackgroundTasks();
+
+    FlushSerialQueuesOnShutdownThread_(); // saves posted once the pool was flagged lost their drain: run them here
 
     // A4 (BACKLOG_CODE_REVIEW.md): every background thread that can emit a log line is joined
     // above, so flush the async file sink now — this guarantees the whole shutdown-sequence log

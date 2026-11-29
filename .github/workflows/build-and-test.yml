@@ -150,101 +150,15 @@ jobs:
               range="${before}...HEAD"
             fi
           fi
-          files=$(git diff --name-only $range 2>/dev/null || true)
-          echo "Changed files in ${range}:"; printf '  %s\n' $files
-          # Default code=true (fail-safe). Only flip to false when we have a
-          # non-empty file list AND every entry is a docs-class path.
-          code=true
-          if [ -n "$files" ]; then
-            code=false
-            while IFS= read -r f; do
-              [ -z "$f" ] && continue
-              case "$f" in
-                # Build-invoked exception: test-lint-rules.sh is the strict-zone
-                # delta gate run by comment-noise-gate's code-gated
-                # "--diff origin/develop" step, plus the develop-push
-                # "--catalog --refresh" job.
-                # It lives in the agent layer, so it reaches this repo only through
-                # the agent-layer gitlink, and a change to it MUST trigger the build
-                # so the gate is re-validated — otherwise a bump that moves only the
-                # gate skips the build and the gate never runs. So a pointer bump is
-                # code. Keep before the agents/* docs-class arm (case matches first
-                # pattern).
-                agent-layer|.gitmodules) code=true; break ;;
-                # Docs-class scripts: test-docs.sh is the local mirror of
-                # .github/workflows/doc-validation.yml (anchors / agent-contract /
-                # plan-index / ...). It runs no compiler and touches no product
-                # code, so a change to it alone must NOT trigger the expensive
-                # Windows builds — doc-validation.yml re-validates it on its own.
-                # (Other scripts/dev/*.sh — doctor.sh, test-build-warnings.sh, etc.
-                # — DO affect the build and stay non-docs via the *) arm below.)
-                scripts/dev/test-docs.sh) ;;
-                *.md|docs/*|agents/*|scripts/dev/local/*|.gitignore|.gitattributes|.coderabbit.yaml|.github/CODEOWNERS|.github/pull_request_template.md) ;;
-                *) code=true; break ;;
-              esac
-            done <<< "$files"
-          fi
-          echo "non-docs changes present: ${code}"
-          echo "code=${code}" >> "$GITHUB_OUTPUT"
-          # ASAN Core-delta gate (docs/plans/ci-build-time-reduction.md Q5):
-          # the sanitizer-asan job builds Debug (uncacheable by sccache) and is the
-          # only real per-PR asan lever, so run it pre-merge ONLY when first-party
-          # shared C++ that can introduce UB changed — Source/Core or Source/Plugins
-          # (.cpp/.h/.hpp/.cc). Standalone-only / docs / yaml PRs skip asan pre-merge;
-          # sanitizer-nightly still covers them. **Fail-safe = TRUE on uncertainty**:
-          # an empty/failed `$files` means we could NOT classify the diff, so we must
-          # NOT skip the pre-merge sanitizer safety gate — default to running asan
-          # (mirrors the `code=true` fail-safe above). Only a *non-empty* file list
-          # with no Core/Plugins C++ match yields false (the intended skip on
-          # docs/yaml/Standalone-only PRs). In `case`, * spans '/', so nested paths match.
-          if [ -z "$files" ]; then
-            source_core_cpp=true
-          else
-            source_core_cpp=false
-            while IFS= read -r f; do
-              [ -z "$f" ] && continue
-              case "$f" in
-                Source/Core/*.cpp|Source/Core/*.h|Source/Core/*.hpp|Source/Core/*.cc|Source/Core/*.cxx|Source/Core/*.hh|Source/Plugins/*.cpp|Source/Plugins/*.h|Source/Plugins/*.hpp|Source/Plugins/*.cc|Source/Plugins/*.cxx|Source/Plugins/*.hh)
-                  source_core_cpp=true; break ;;
-              esac
-            done <<< "$files"
-          fi
-          echo "Source/Core|Plugins C++ changed (asan gate): ${source_core_cpp}"
-          echo "source_core_cpp=${source_core_cpp}" >> "$GITHUB_OUTPUT"
-          # Android-only diff gate: skip the desktop standalone builds + their
-          # downstream tests when the diff touches ONLY android/mobile paths —
-          # Source/Mobile/** (the mobile source tree, compiled by NO desktop job)
-          # and cmake/toolchains/** (the NDK toolchain wrapper, consumed only by
-          # the android-ndk preset). The mobile-android-ndk job — the ONLY job
-          # that compiles Source/Mobile — gates on `code`, not this, so it still
-          # runs; mobile-posix-core-check (CORE-only, host clang) is skipped since
-          # a Source/Mobile change can't affect CORE_SOURCES and android-ndk
-          # already cross-compiles CORE for the android-only case.
-          # Set true ONLY when code==true AND every changed file is an android-only
-          # path OR a docs-class path the `code` gate above already treats as
-          # non-compiling (so a mobile change + its plan-doc update still skips
-          # desktop). The two build-invoked arms (test-lint-rules.sh / test-docs.sh)
-          # MIRROR the `code` arms above so a gate-script change can't be mis-skipped.
-          # **Fail-safe = FALSE** (run the full desktop suite) on ANY uncertainty:
-          # empty/failed diff or code==false leaves it false; any non-android,
-          # non-docs file flips it false. A skipped REQUIRED check (windows-msvc /
-          # -light) counts as success for branch protection — same as docs-only.
-          android_only=false
-          if [ "$code" = "true" ] && [ -n "$files" ]; then
-            android_only=true
-            while IFS= read -r f; do
-              [ -z "$f" ] && continue
-              case "$f" in
-                agent-layer|.gitmodules) android_only=false; break ;;
-                Source/Mobile/*|cmake/toolchains/*) ;;
-                scripts/dev/test-docs.sh) ;;
-                *.md|docs/*|agents/*|scripts/dev/local/*|.gitignore|.gitattributes|.coderabbit.yaml|.github/CODEOWNERS|.github/pull_request_template.md) ;;
-                *) android_only=false; break ;;
-              esac
-            done <<< "$files"
-          fi
-          echo "android-only diff (skip desktop builds): ${android_only}"
-          echo "android_only=${android_only}" >> "$GITHUB_OUTPUT"
+          # The classification itself lives in scripts/ci/detect-changes.sh so
+          # tests/bats/detect_changes.bats can pin it: every sanitizer-lane input
+          # (Core/Plugins C++, cmake/Sanitizers.cmake, the pinned-LLVM action,
+          # CMakePresets.json, sanitizer-nightly.yml, the doctest rig under tests/,
+          # and the sanitizer jobs of this file) must flip source_core_cpp, or a PR
+          # that reconfigures a lane skips that lane and the skip counts as a pass
+          # (#2400). The script prints the three outputs on stdout and its
+          # reasoning on stderr; fail-safe values on an unclassifiable diff.
+          bash scripts/ci/detect-changes.sh "$range" >> "$GITHUB_OUTPUT"
 
   # High-integrity C++ delta gate (docs/plans/shipped/high-integrity-cpp-enforcement.md),
   # broken out of the windows-msvc build job into its OWN required lane. WHY: the
@@ -1427,8 +1341,8 @@ jobs:
     name: Bucket-E UI tests (Mesa headless GL)
     needs: windows-msvc
     runs-on: windows-2022
-    # 30 -> 45: build (~9.6m) + the retry-on-collapse test step (attempts=3, each
-    # up to ~250 s under `timeout 300`: the 160 s --timeout deadline plus the spawn's
+    # 30 -> 45: build (~9.6m warm, ~12.5m cold on run 44917896468) + the retry-on-collapse test step (attempts=3, each
+    # up to ~235 s typical, <= ~395 s worst case, capped by `timeout 420`: the 300 s --timeout deadline plus the spawn's
     # ready/dispatch/quit bounds) can exceed 30m on a slow runner — on develop run
     # 28289436753 the ui_test.run step ran 20.1m on top of the ~9.6m build and hit
     # the 30-min cap (cancelled). 45m lets all 3 retry attempts complete on the
@@ -1564,13 +1478,29 @@ jobs:
             # this lane needs more wall-clock without inflating the suite's
             # frame allowance. The suite then grew to ~119 s under llvmpipe and
             # tripped that 120 s deadline (develop run 41318850756), so the
-            # wall-clock is now set directly: --timeout=160000 keeps ~33%
-            # headroom over the measured run.
+            # wall-clock is now set directly: --timeout=160000 kept ~33%
+            # headroom over the measured run. Develop then used 157.9 s of it for
+            # 243 tests (4,768 frames, ~33 ms per frame, run 43919421571), leaving
+            # ~2 s; adding 14 UI tests (~350 frames, ~12 s) tripped the deadline on
+            # the attempts of PR #2438 whose logs were read, each ending in {"code":"timeout"}.
+            # --timeout=230000 kept ~33% headroom over the ~170 s that suite needs.
+            # The suite then grew to 333 tests and used 206-224 s of it on PR runs
+            # (runs 44908939219, 44909491355), and #2468's 338 used 205 s; develop
+            # run 44917896468 (a slower runner) hit the deadline at ~233 s on all
+            # three attempts, each ending in {"code":"timeout"}. --timeout=300000
+            # keeps ~33% headroom over ~225 s on the PR runners, ~20% on that
+            # slower develop runner (it reached ~315 of 338 tests in 230 s, so it
+            # needs ~245 s).
+            # --frames stays 5400: it is inert for ui_test.run once --timeout is set (it only
+            # feeds the "[spawn] scenario running" log line); --timeout alone bounds the suite.
+            # The outer `timeout` is 420: worst case for one attempt is the deadline plus
+            # the spawn's ready wait (30 s), dispatch (32 s) and quit POST (32 s), ~395 s,
+            # plus a few seconds of probe slack (attach probe, ready-probe overshoot).
             # The outer `timeout` stays above that deadline so the harness, not
             # coreutils, reports the failure.
-            echo "bucket-E: attempt ${attempt}/${attempts} — ui_test.run --all --frames=5400 --timeout=160000 --spawn --yes"
+            echo "bucket-E: attempt ${attempt}/${attempts} — ui_test.run --all --frames=5400 --timeout=300000 --spawn --yes"
             set +e
-            out="$(timeout 300 ./Smatchet.exe cmd ui_test.run --all --frames=5400 --timeout=160000 --spawn --yes 2>&1)"
+            out="$(timeout 420 ./Smatchet.exe cmd ui_test.run --all --frames=5400 --timeout=300000 --spawn --yes 2>&1)"
             rc=$?
             set -e
             # The parent has returned, so any surviving Smatchet.exe is this attempt's
@@ -1858,12 +1788,19 @@ jobs:
             exit "$rc"
           fi
 
-      # GridSearch (grid header search box Enter-apply) + GridPanes (dockable grid panes). Both groups
-      # need the fixture's loaded tickets, and neither ran anywhere before: the bucket-e-ui-tests
-      # `--all` lane has no fixture, so they SKIP there, and the JiraDeterministic filter above
-      # excludes them. Each driver sets its own filter and seeded profile; the zero-run floor in the
-      # driver fails a filter that matched nothing.
-      - name: Run grid search + grid panes bucket-E (hard)
+      # GridSearch (grid header search box Enter-apply) + GridPanes (dockable grid panes) +
+      # LeftViewHistory (issues that left a view, with their reason); test-ui-bulk-field-edit (the grid's bulk
+      # "Set <Field> for N rows" edit) generates its own fixture and rides this loop. test-ui-grid-spreadsheet
+      # (the grid's keyboard cell cursor) sets its own fixture and rides it too. The first three need the fixture's
+      # loaded tickets, and none ran anywhere before: the bucket-e-ui-tests `--all` lane has no
+      # fixture, so they SKIP there, and the JiraDeterministic filter above excludes them. Each
+      # driver sets its own filter and seeded profile; the zero-run floor in the driver fails a
+      # filter that matched nothing. test-ui-left-view-history overrides the basic-grid.json fixture
+      # below with its own left-view-history.json. test-ui-data-dependent-windows runs the
+      # DataDependentWindowsSmoke group, whose new-issue draft-row cases (keys, the kept draft) skip
+      # without the fixture. test-ui-offline-conflict-modal is not in this loop yet: two of its cases
+      # fail under Mesa (docs/self-improvement/categories/test/2026-11-27-conflict-modal-panes-two-cases-fail-under-mesa.md).
+      - name: Run grid search + grid panes + left-view history + data-dependent windows bucket-E (hard)
         if: ${{ !cancelled() }}
         shell: bash
         env:
@@ -1874,7 +1811,7 @@ jobs:
         run: |
           set -uo pipefail
           failed=0
-          for driver in test-ui-grid-search-apply test-ui-grid-pane-windows; do
+          for driver in test-ui-grid-search-apply test-ui-grid-pane-windows test-ui-left-view-history test-ui-bulk-field-edit test-ui-grid-spreadsheet test-ui-data-dependent-windows; do
             attempts=2
             rc=1
             for attempt in $(seq 1 "$attempts"); do
@@ -2180,9 +2117,11 @@ jobs:
   sanitizer-asan:
     name: Sanitizer (ASAN via MSVC)
     # Core-delta gate (docs/plans/ci-build-time-reduction.md Q5): run
-    # pre-merge ONLY when Source/Core|Plugins C++ changed (the `changes` job's
-    # source_core_cpp output). Standalone-only / docs / yaml PRs skip it here;
-    # sanitizer-nightly (cron) still covers them. asan builds Debug — uncacheable
+    # pre-merge ONLY when Source/Core|Plugins C++, the sanitizer config or the
+    # doctest rig changed (the `changes` job's source_core_cpp output; the full
+    # trigger set is in scripts/ci/detect-changes.sh). Standalone-only / docs /
+    # unrelated-yaml PRs skip it here; sanitizer-nightly (cron) still covers
+    # them. asan builds Debug — uncacheable
     # by sccache — so skipping it on non-Core PRs is the only real per-PR lever.
     # `needs: changes` so the output is available; still after windows-msvc to
     # avoid spending a runner when the main build is already broken.
@@ -2318,13 +2257,16 @@ jobs:
 
   sanitizer-ubsan-pr:
     name: Sanitizer (UBSan via Clang)
-    # Per-PR UBSan using ninja-clang-asan (Clang -fsanitize=address,undefined).
-    # MSVC has no UBSan; clang-cl (present on windows-2022) delivers both ASan
-    # and UBSan via Sanitizers.cmake's "asan" branch for Clang.
+    # Per-PR UBSan using ninja-clang-asan (clang-cl -fsanitize=address +
+    # -fsanitize=undefined). MSVC has no UBSan; clang-cl (pinned LLVM via
+    # .github/actions/setup-pinned-llvm) delivers both via the clang-cl arm of smatchet_apply_sanitizers(). The doctest
+    # rig is built instrumented too (SMATCHET_SANITIZE_TESTS=ON) — without it the
+    # rig compiles its Core TUs uninstrumented and this run proves nothing.
     # docs/plans/active/build-quality-velocity-hardening.md #11.
     #
     # Core-delta gate: mirrors sanitizer-asan — skip on Standalone-only / docs /
-    # yaml PRs (source_core_cpp=false); sanitizer-nightly still covers those paths
+    # unrelated-yaml PRs (source_core_cpp=false; trigger set in
+    # scripts/ci/detect-changes.sh); sanitizer-nightly still covers those paths
     # nightly. Promoted to a REQUIRED branch-protection check in Slice C (it gates
     # every Core PR); the ubsan-out-of-band label is its in-workflow escape.
     needs: [changes, windows-msvc]
@@ -2342,16 +2284,12 @@ jobs:
       - name: Setup MSVC dev environment
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
 
-      - name: Put LLVM (clang-cl) on PATH
-        shell: bash
-        run: |
-          # windows-2022 ships LLVM at C:\Program Files\LLVM; ensure clang-cl is
-          # reachable for the ninja-clang-asan preset. Mirrors sanitizer-nightly.yml.
-          echo "C:\\Program Files\\LLVM\\bin" >> "$GITHUB_PATH"
-
-      - name: Verify clang-cl
-        shell: bash
-        run: clang-cl --version
+      # Pinned LLVM, not the runner image's C:\Program Files\LLVM (20.1.8 in
+      # 2026-11): clang-cl <= 20 miscompiles the ASan frame of a function holding a
+      # catch funclet, so the instrumented rig faulted in LaunchIntoSlot's
+      # `catch (const std::exception&)`. Rationale + version pin live in the action.
+      - name: Set up pinned LLVM (clang-cl)
+        uses: ./.github/actions/setup-pinned-llvm
 
       - name: Setup sccache (object cache)
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
@@ -2376,11 +2314,11 @@ jobs:
       # the ASAN per-PR job. Add SMATCHET_BUILD_TESTS so ctest actually exercises
       # code under the sanitizer (not just a "no tests" green). UBSan halt-on-error
       # is not a separate flag here — Clang's -fno-sanitize-recover=all (set by
-      # Sanitizers.cmake for the non-MSVC Clang path) already terminates on the
+      # Sanitizers.cmake's clang-cl arm) already terminates on the
       # first UB violation rather than continuing, which is the correct behaviour
       # for a CI gate: a UB finding must fail the job, not be logged and ignored.
       - name: Configure ninja-clang-asan (ASan+UBSan, tests on)
-        run: cmake --preset ninja-clang-asan -DSMATCHET_WITH_WHISPER=OFF -DSMATCHET_WITH_LUA_AUTOMATION=OFF -DSMATCHET_BUILD_TESTS=ON
+        run: cmake --preset ninja-clang-asan -DSMATCHET_WITH_WHISPER=OFF -DSMATCHET_WITH_LUA_AUTOMATION=OFF -DSMATCHET_BUILD_TESTS=ON -DSMATCHET_SANITIZE_TESTS=ON
 
       - name: Build (Clang ASan+UBSan)
         run: cmake --build --preset ninja-clang-asan --target SmatchetStandalone SmatchetTests
@@ -2402,7 +2340,8 @@ jobs:
         id: ctest_ubsan
         continue-on-error: ${{ steps.oob.outputs.oob == '1' }}
         working-directory: build/ninja-clang-asan
-        run: ctest --output-on-failure
+        # --no-tests=error: an empty test list must fail, not pass vacuously.
+        run: ctest --output-on-failure --no-tests=error
 
       - name: Warn on downgraded UBSan failure
         if: ${{ steps.ctest_ubsan.outcome == 'failure' && steps.oob.outputs.oob == '1' }}
@@ -2599,7 +2538,11 @@ jobs:
     name: Mobile — POSIX core compile gate (Linux clang)
     needs: changes
     if: ${{ needs.changes.outputs.code == 'true' && needs.changes.outputs.android_only != 'true' }}
-    runs-on: ubuntu-latest
+    # Pinned to ubuntu-24.04, NOT ubuntu-latest: ubuntu-latest flipped to ubuntu-26.04 on
+    # 2026-11-18 (clang 21, newer libstdc++), where bundled cpr 1.9.2 `callback.h` fails with
+    # `unknown type name 'intptr_t'` (no <cstdint>). Stopgap until the 26.04 port lands
+    # (backlog: infra/2026-11-19-mobile-lanes-ubuntu-26-04-port).
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
@@ -2610,19 +2553,17 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
+      # clang/lld: the host Linux toolchain (Slice 0b — this is the #else side
+      # of every platform #ifdef). xorg-dev + libgl1-mesa-dev: GLFW 3.3.8's
+      # add_subdirectory runs find_package(X11 REQUIRED) at CONFIGURE time and
+      # FATALs without them (3.3.8 predates GLFW_BUILD_X11=OFF, added in 3.4).
+      # glfw IS fetched on Linux (its guard is `NOT ANDROID AND NOT IOS`) but is
+      # never BUILT: the build step targets only SmatchetCore_PosixCheck + its
+      # non-glfw deps (cpr/sqlite/md4c), none of which pull glfw.
       - name: Install clang + X11/GL dev headers (glfw configure-time deps)
-        shell: bash
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          # clang/lld: the host Linux toolchain (Slice 0b — this is the #else side
-          # of every platform #ifdef). xorg-dev + libgl1-mesa-dev: GLFW 3.3.8's
-          # add_subdirectory runs find_package(X11 REQUIRED) at CONFIGURE time and
-          # FATALs without them (3.3.8 predates GLFW_BUILD_X11=OFF, added in 3.4).
-          # glfw IS fetched on Linux (its guard is `NOT ANDROID AND NOT IOS`) but is
-          # never BUILT: the build step targets only SmatchetCore_PosixCheck + its
-          # non-glfw deps (cpr/sqlite/md4c), none of which pull glfw.
-          sudo apt-get install -y clang lld xorg-dev libgl1-mesa-dev
+        uses: ./.github/actions/apt-install
+        with:
+          packages: clang lld xorg-dev libgl1-mesa-dev
 
       - name: Cache FetchContent _deps (posix-core-check)
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -2679,7 +2620,11 @@ jobs:
     name: Mobile — Android NDK arm64-v8a (.so configure+link)
     needs: changes
     if: ${{ needs.changes.outputs.code == 'true' }}
-    runs-on: ubuntu-latest
+    # Pinned to ubuntu-24.04, NOT ubuntu-latest: ubuntu-latest flipped to ubuntu-26.04 on
+    # 2026-11-18 (CMake 4.4): the NDK link line picks up host `-lzstd -l:libjitterentropy.a`
+    # (suspected CMake 4 FindOpenSSL / pkg-config). Stopgap until the 26.04 port
+    # lands (backlog: infra/2026-11-19-mobile-lanes-ubuntu-26-04-port).
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
       contents: read
@@ -2701,11 +2646,9 @@ jobs:
           persist-credentials: false
 
       - name: Install OpenSSL build prereqs (make + perl)
-        shell: bash
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y make perl
+        uses: ./.github/actions/apt-install
+        with:
+          packages: make perl
 
       - name: Install + pin Android NDK
         shell: bash
@@ -2806,7 +2749,8 @@ jobs:
     # mobile-android-ndk; restored OpenSSL cache wins.
     needs: [changes, mobile-android-ndk]
     if: ${{ needs.changes.outputs.code == 'true' }}
-    runs-on: ubuntu-latest
+    # Pinned to ubuntu-24.04 with mobile-android-ndk (same 26.04 NDK link break; see there).
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
       contents: read
@@ -2825,17 +2769,35 @@ jobs:
           persist-credentials: false
 
       - name: Set up JDK 17 (AGP 8.5 toolchain)
-        uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "17"
 
+      - name: Cache Gradle dependencies
+        # ~/.gradle/caches + ~/.gradle/wrapper (the AGP classpath, the test classpath, the
+        # wrapper distribution), so a run only reaches Maven Central / the Gradle plugin
+        # portal for what changed. Without it every run downloads all of it and fails
+        # outright when Central answers 429 Too Many Requests to the shared runner
+        # addresses. The key hashes the Gradle files; when they change, restore-keys falls
+        # back to the newest entry with this prefix, so only the delta is downloaded, and
+        # the new key is saved after a successful job. A develop push seeds entries for PR
+        # runs. The prefix is per job: this job also runs testDebugUnitTest, whose classpath
+        # the emulator job's assembleDebug-only entry lacks. (setup-java's built-in
+        # `cache: gradle` has no restore-keys input, hence a direct actions/cache.)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-apk-${{ runner.os }}-${{ hashFiles('Source/Mobile/AndroidApp/**/*.gradle', 'Source/Mobile/AndroidApp/gradle/wrapper/gradle-wrapper.properties', 'Source/Mobile/AndroidApp/gradle.properties') }}
+          restore-keys: |
+            gradle-apk-${{ runner.os }}-
+
       - name: Install OpenSSL build prereqs + ninja
-        shell: bash
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y make perl ninja-build
+        uses: ./.github/actions/apt-install
+        with:
+          packages: make perl ninja-build
 
       - name: Install + pin Android NDK
         shell: bash
@@ -2920,6 +2882,16 @@ jobs:
           cd Source/Mobile/AndroidApp
           chmod +x ./gradlew
           ./gradlew --no-daemon assembleDebug -Pandroid.injected.build.abi=arm64-v8a
+
+      - name: Cache Robolectric android-all jar
+        # Robolectric fetches its android-all jar itself into ~/.m2/repository, not
+        # through Gradle, so the Gradle cache above does not hold it. It is the
+        # largest single download from Maven Central in this job. Keyed on the
+        # Robolectric version (app/build.gradle) and the pinned SDK level.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-android-all-${{ runner.os }}-${{ hashFiles('Source/Mobile/AndroidApp/app/build.gradle', 'Source/Mobile/AndroidApp/app/src/test/resources/robolectric.properties') }}
 
       - name: Gradle testDebugUnitTest (Robolectric JVM, WS5 item 17)
         shell: bash
@@ -3016,12 +2988,13 @@ jobs:
           persist-credentials: false
 
       - name: Install cppcheck
+        uses: ./.github/actions/apt-install
+        with:
+          packages: cppcheck
+
+      - name: Report cppcheck version
         shell: bash
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y cppcheck
-          cppcheck --version
+        run: cppcheck --version
 
       - name: Resolve diff range (first-party C++ only)
         id: range

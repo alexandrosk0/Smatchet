@@ -3,6 +3,7 @@
 // The Offline Queue panel's "Other queued changes" table (Quality Pillar 6): queued and failed comments,
 // worklogs and watches, read from the IAppPendingActions snapshot, never SQLite. UI thread only.
 
+#include <cstdint>
 #include <string>
 
 class IAppPendingActions;
@@ -26,3 +27,14 @@ int HeldRowsDrawnForTests();
 void ResetHeldRowsDrawnForTests();
 
 } // namespace SmatchetOfflineQueueActionsUi
+
+/// Conflict resolver, for the UI tests (UI thread; defined with the resolver in SmatchetOfflineQueueUi.cpp).
+/// True while the resolver shows a resolution that was typed before and kept when it was cancelled.
+bool SmatchetOfflineConflictDraftRestoredForTest();
+/// Forgets every kept resolution, so one test case does not open on what another one typed.
+void SmatchetOfflineConflictDraftsClearForTest();
+/// The text of the resolver's "not saved" hint, shown after an Esc around a typed resolution.
+const char* SmatchetOfflineConflictUnsavedHintTextForTest();
+/// Conflict rows held by "Discard my edit" while its Undo toast is live (#116), and whether `id` is one.
+int SmatchetOfflineConflictDiscardHeldCountForTest();
+bool SmatchetOfflineConflictDiscardHeldForTest(std::int64_t id);

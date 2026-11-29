@@ -7,6 +7,8 @@
 #include "Types/AppUpdateTypes.h"    // AppUpdateInfo (by-value member + std::future<AppUpdateInfo>)
 #include "Types/AttachmentTypes.h"   // AttachmentDescriptor
 #include "Types/FieldEditTypes.h"    // FieldEditResult
+#include "Types/TransitionsTypes.h"  // TransitionsQuery (the bulk-edit status picker's per-row queries)
+#include "StatusComboOptionsPure.h"  // StatusOptionsSource (the bulk-edit status picker's cached list)
 #include "Types/CatalogFetchTypes.h" // GridCatalogFetchLatch (the grid's catalog fetch, latched at launch)
 #include "PendingActionTypes.h"      // PendingActionTarget (the pane a grid edit was made in)
 #include "Sync/SyncTypes.h"          // TrackerIssueFetchPack, TrackerConnectivityBannerForUi (::Level member init)
@@ -34,6 +36,9 @@
 #include "AsyncLoadGatePure.h"       // LaunchIntoSlot / TakeFromSlot for the cached-projects read
 #include "Sync/PendingOverlayPure.h" // PendingOverlay (the grid's pending-edit cue)
 #include "Ui/CachedProjectsPure.h"   // RemoveForgottenProjects (a stale read must not resurrect a Forget)
+#include "Ui/BulkFieldEditPure.h"    // BulkFieldEditJob (the bulk field-edit jobs of this session)
+#include "Ui/DialogScopeState.h"     // the keyboard state of the bulk confirm dialog
+#include "Ui/GridUndoPure.h"         // History (the grid's undoable cell writes)
 #include "SmatchetFocusRequest.h"
 #include "SmatchetWindowExpand.h"
 #if defined(SMATCHET_WITH_AI)
@@ -43,7 +48,6 @@
 
 #include "imgui.h"
 
-#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -51,6 +55,7 @@
 #include <deque>
 #include <functional>
 #include <future>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -138,6 +143,70 @@ struct PendingFieldEdit {
     /// The pane the edit was made in, latched when its pane enqueues it (#2260): the edit is sent to,
     /// queued for and applied in that pane even if focus moves first. Empty = the focused pane at dispatch.
     PendingActionTarget Target;
+    /// The bulk field-edit job (UiDrawSession::bulkFieldEditJobs) this row belongs to; 0 = a plain single-cell
+    /// edit. The commit result folds back into the job, and the row reports through the job's summary toast
+    /// instead of one toast per row. Never persisted: an offline-queue replay reports through the replay path.
+    std::uint64_t BulkJobId = 0;
+    /// True for the inverse edit an undo queues: its commit pushes no history entry and no second undo toast, and
+    /// its success toast reads "Undone". Never persisted.
+    bool IsUndo = false;
+    /// The grid undo history entry (UiDrawSession::gridUndo) this edit belongs to; 0 = not recorded. Stamped when the
+    /// entry is pushed so the commit result finds it (an empty display after a clear cannot serve as the marker).
+    std::uint64_t UndoEntryId = 0;
+};
+
+/// The grid's "Set <Field> for N rows" popup (SmatchetBulkFieldEditPopup.cpp): filled by the cell context menu,
+/// drawn by the pane the click came from. In-memory only; one request at a time (a modal popup).
+struct BulkEditPopupRequest {
+    enum class Stage { Pick, Confirm };
+    bool Active = false;
+    bool OpenPending = false;    ///< the popup was just requested: open it on the next draw
+    bool ConfirmPending = false; ///< the confirm popup is to be opened on the next draw
+    Stage CurrentStage = Stage::Pick;
+    std::string PaneId;                 ///< the pane the user acted in
+    std::string ClickedIssueId;         ///< the row whose cell was right-clicked (its project scopes the option list)
+    TrackerField Field;                 ///< the clicked column's catalog field
+    std::string FieldCatalogProjectKey; ///< the project Field's catalog was fetched for ("" = unscoped), copied with it
+    std::vector<std::string> IssueIds;  ///< the selected issues, resolved when the menu item was clicked
+    std::string PaneCacheKey; ///< the pane's cache backend key (the recent-picks scope), copied from the menu ctx
+    // Draw-time state, rebuilt when the popup opens.
+    smatchet::grid::bulk::BulkFieldEditJob Preview; ///< rows with before-values and pre-flight skips; no values yet
+    smatchet::grid::bulk::BulkMode Mode = smatchet::grid::bulk::BulkMode::Replace;
+    std::vector<std::string> Picked;           ///< multi-value fields: the ticked option ids
+    std::vector<std::string> PendingValues;    ///< the values waiting for the confirm step
+    bool Clear = false;                        ///< the pending apply clears the field
+    std::vector<std::string> LabelSuggestions; ///< labels fields: every label seen in the pane's tickets
+    /// The status field only: one transitions query per row the job will touch, taken when the popup opens (project,
+    /// issue type and current status of the row), so the picker offers the moves every one of them allows.
+    std::vector<TransitionsQuery> StatusQueries;
+    /// The status picker's list, recomputed every few frames rather than every frame (a selection can hold
+    /// thousands of rows): the statuses every row can move to, and where the least live row's list came from.
+    struct StatusPickCache {
+        bool Valid = false;          ///< computed at least once since the popup opened
+        bool Applicable = false;     ///< the tracker has transitions; false = the catalog's list stands
+        int Frame = 0;               ///< ImGui frame of the last recompute
+        std::size_t FetchCursor = 0; ///< next row a live fetch may start from (rows take turns)
+        /// The pane snapshot the row queries were last rebuilt from (held; the same snapshot needs no rebuild).
+        std::shared_ptr<const void> QuerySnapshot;
+        /// Large selections: the one row per (project, issue type, status) group whose live fetch teaches the rest.
+        std::unordered_map<std::string, std::string> GroupRep;
+        std::vector<TrackerFieldOption> Options;
+        smatchet::statuscombo::StatusOptionsSource From = smatchet::statuscombo::StatusOptionsSource::Live;
+        smatchet::offline::DataFreshness Freshness = smatchet::offline::DataFreshness::Fresh;
+    };
+    StatusPickCache StatusCache;
+};
+
+/// A keyboard bulk write (Ctrl+Enter, fill-down, a paste) waiting for its "Apply to N rows?" answer: parked by
+/// RequestBulkFieldEdit, drawn by DrawGridBulkDialogs in the pane it came from. In-memory only; one at a time.
+struct PendingBulkConfirm {
+    bool Active = false;
+    bool OpenPending = false; ///< the dialog was just requested: open it on the next draw
+    std::string PaneId;
+    std::vector<smatchet::grid::bulk::BulkColumnWrite> Columns;
+    int ToWrite = 0; ///< cells that will be written, as of the request
+    int Skipped = 0; ///< cells that will be left alone, as of the request
+    smatchet::ui::DialogScopeState Scope;
 };
 
 struct FieldEditCommitResult {
@@ -213,6 +282,20 @@ struct CellWriteFeedback {
     CellWriteState State = CellWriteState::Saving;
     std::string Message;
     int FramesRemaining = 0;
+    /// On Error: the value the user typed (the edit's first value), so reopening the cell puts it back in the editor
+    /// with the message under it instead of losing it. Cleared by the next commit or Esc on that cell.
+    std::string RejectedValue;
+};
+
+/// What an undo needs that the pure history does not carry: the pane's target and the tracker field of each change.
+/// Keyed by the history entry id; dropped once the entry leaves the history.
+class AppController;
+
+struct GridUndoContext {
+    PendingActionTarget Target;
+    TrackerField Field;
+    AppController* App =
+        nullptr; ///< the controller that made the edit; the bulk summary toast's Undo needs it (non-owning)
 };
 
 /// Reusable JQL/filter editor state — buffer + autocomplete bookkeeping for one
@@ -244,6 +327,11 @@ struct JqlEditorState {
     bool jqlWantsApplyFromEnter = false;
     /** Esc closed suggestion list until focus leaves input. */
     bool jqlAcpListDismissed = false;
+    /** The queued replacement is a whole query: once it is in the buffer, apply it. */
+    bool jqlAcpCommitAfterReplace = false;
+    /** Screen rectangle of the suggestion popup as drawn this frame; both zero while it is closed. */
+    ImVec2 jqlAcpPopupMin;
+    ImVec2 jqlAcpPopupMax;
     /** Debounced Jira user search (hybrid async on main thread). */
     uint64_t jqlAcpUserSearchRequestId = 0;
     double jqlAcpUserSearchFireAt = 0.0;
@@ -251,6 +339,8 @@ struct JqlEditorState {
     std::string jqlAcpUserSearchQuery;
     std::vector<QuerySuggestion> jqlAcpAsyncUserItems;
     std::string jqlAcpAsyncUserError;
+    /** The user search for the typed value is held because the tracker is offline. */
+    bool jqlAcpUserSearchPaused = false;
 
     /// JQL @-mention worker-thread search (Pillar 2 — finding #3). When set, the result of
     /// `SearchUsersByQuery` is pending in `jqlAcpUserSearchFuture`; polled per-frame via
@@ -287,6 +377,8 @@ struct JqlEditorState {
     /// a restored view's ids unnamed all session. Bounded so a genuinely broken config
     /// stops costing an HTTP call: after `kJqlIdResolveMaxFailures` the ids stay attempted.
     std::vector<std::string> jqlIdResolveInFlightIds;
+    /// The lookup in flight was started for an earlier owner of this editor: drop its answer.
+    bool jqlIdResolveDiscard = false;
     double jqlIdResolveRetryAt = 0.0;
     int jqlIdResolveFailures = 0;
 
@@ -527,6 +619,10 @@ struct UiDrawSession {
     bool showNotificationCenterWindow = false;
     /// One-frame focus latch for the Notification Center. See `requestPreferencesFocus`.
     bool requestNotificationCenterFocus = false;
+    /** Issues that left a view. Opened from the menu, `view.toggle.left_view_history`, or a departures toast. */
+    bool showLeftViewHistory = false;
+    /// One-frame focus latch for the left-view history. See `requestPreferencesFocus`.
+    bool requestLeftViewHistoryFocus = false;
     int layoutForceDefaultsFrames = 0;
     std::unordered_set<std::string> pendingReDockWindows;
     /// Latch set when a layout reset is requested MID-FRAME (menu bar, command dispatch).
@@ -919,6 +1015,20 @@ struct UiDrawSession {
     /// (the active view). Lets deletion hit the right-clicked view regardless of which view is
     /// active or whether the active view's editor is dirty. Empty falls back to the active view.
     std::string viewsPendingDeleteId;
+    /// Undo of a view delete (the "View deleted" toast; docs/plans/input-ux-w2-view-delete-undo.md). The
+    /// toast's undo callback only latches the deleted definition here; SmatchetUI::applyPendingViewDelete
+    /// re-creates it at the top of the next frame, before the delete latch, for the same reason as the
+    /// create latch above. Consume-once, single-slot. All of it is captured at delete time: whether the
+    /// deleted view was the active one, the views bucket it lived in (NormalizeViewsBackendKey; the
+    /// restore is refused if the bucket changed), the ids of the grid panes that showed it, the view
+    /// active right after the delete (where those panes fell back to) and the pane focused at the delete.
+    bool viewsPendingRestore = false;
+    ViewDefinition viewsPendingRestorePayload;
+    bool viewsPendingRestoreWasActive = false;
+    std::string viewsPendingRestoreBackendKey;
+    std::vector<std::string> viewsPendingRestorePaneIds;
+    std::string viewsPendingRestoreFallbackId;
+    std::string viewsPendingRestoreFocusedPaneId;
 
     // ---- Grid panes (multi-grid-tabs Slice 2, ADR-0018) ----
     // The per-pane grid runtime that used to live here as singleton fields
@@ -1066,6 +1176,15 @@ struct UiDrawSession {
     int lastToastedGridBannerKind = 0;
     std::string lastToastedGridBannerMessage;
     std::deque<PendingFieldEdit> queuedFieldEdits;
+    /// Bulk field-edit jobs of this session, by id (PendingFieldEdit::BulkJobId). In memory only; the oldest
+    /// finished jobs are dropped when a new one starts (StartBulkFieldEdit).
+    std::map<std::uint64_t, smatchet::grid::bulk::BulkFieldEditJob> bulkFieldEditJobs;
+    std::uint64_t nextBulkJobId = 1;
+    /// Grid cell writes that can be undone (Ui/GridUndoPure.h), and the pane target + field behind each entry.
+    smatchet::grid::undo::History gridUndo;
+    std::map<std::uint64_t, GridUndoContext> gridUndoContext;
+    BulkEditPopupRequest bulkEditPopupRequest;
+    PendingBulkConfirm pendingBulkConfirm;
     bool hasInFlightEdit = false;
     PendingFieldEdit inFlightEdit;
     std::string inFlightOriginalEstimateSnapshot;
@@ -1126,13 +1245,6 @@ struct UiDrawSession {
     bool newIssueFocusSummaryPending = false;
     IssueDraft newIssueDraft;
     std::unordered_map<std::string, std::vector<char>> newIssueDraftEditBufs;
-    /** Per-field quick-filter buffers for new-issue draft single-select combos. Indexed by
-     *  fieldId; cleared whenever `newIssueDraftEditBufs` resets. Mirrors the grid editor's
-     *  `SpreadsheetState::SingleSelectSearchBuf` pattern. */
-    std::unordered_map<std::string, std::array<char, 128>> newIssueDraftComboSearchBufs;
-    /** Last fieldId whose combo was open — when it changes, the new fieldId's search buffer
-     *  is zeroed so the user starts on an empty filter when moving between dropdowns. */
-    std::string newIssueDraftComboSearchActiveField;
     std::future<IssueCreateResult> newIssueCreateFuture;
     bool newIssueCreateInFlight = false;
     std::vector<std::string> newIssueMissingFieldIds;

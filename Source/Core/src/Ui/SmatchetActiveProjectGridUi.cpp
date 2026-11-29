@@ -2,6 +2,7 @@
 #include "SmatchetActiveProjectGridUi_Internal.h"
 #include "SmatchetGridPaneWindows.h" // detail::PaneViewSelfRepairAllowed (HIGH-1) + ChoosePaneColumnsSource
 #include "SmatchetGridUiSupport.h"
+#include "Ui/SmatchetDialogScope.h"
 #include "SmatchetDockNodeIds.h" // central-node re-dock for extra panes on a layout reset
 #include "SmatchetViewsDashboardUi_detail.h"
 #include "SmatchetAutocompleteUi.h"
@@ -95,7 +96,192 @@ void PrepareExtraPaneWindow(UiDrawSession& d, GridPane& pane, bool wantFocus) {
 // central node to come alive so the re-dock above can land. Normal off-screen / degenerate-rect
 // rescue resumes the frame the countdown expires.
 
+// One log line per change of a pane's catalog cue. Waiting on a fetch is the normal cold-start state and logs at
+// INFO. A failed fetch, or a catalog that knows none of the view's fields, needs the user and logs at WARN.
+void LogCatalogCueChange(GridPane& pane, GridCatalogCue cue, const GridCatalogCoverage& coverage,
+                         const AppController::PaneCatalogFetchStatus& status) {
+    const char* const id = pane.id.c_str();
+    switch (cue) {
+    case GridCatalogCue::None:
+        pane.catalogCueLoggedError.clear();
+        if (coverage.FieldColumns == 0) {
+            LOG_INFO("Grid pane='%s' view shows no field columns; the catalog read-only cue is cleared.", id);
+        } else {
+            LOG_INFO("Grid pane='%s' field catalog resolves %zu of %zu field column(s); cells are editable again.", id,
+                     coverage.ResolvedFieldColumns, coverage.FieldColumns);
+        }
+        break;
+    case GridCatalogCue::Loading:
+        LOG_INFO("Grid pane='%s' cells are read-only for a catalog reason: waiting for its field catalog fetch "
+                 "(%zu field column(s), focused=%s).",
+                 id, coverage.FieldColumns, pane.focused ? "yes" : "no");
+        break;
+    case GridCatalogCue::AwaitingBackend:
+        LOG_INFO("Grid pane='%s' cells are read-only for a catalog reason: its field catalog fetch waits for the "
+                 "pane's tracker backend (%zu field column(s), focused=%s).",
+                 id, coverage.FieldColumns, pane.focused ? "yes" : "no");
+        break;
+    case GridCatalogCue::NotLoaded:
+        LOG_INFO("Grid pane='%s' cells are read-only for a catalog reason: no field catalog loaded yet and no fetch "
+                 "running (%zu field column(s), focused=%s).",
+                 id, coverage.FieldColumns, pane.focused ? "yes" : "no");
+        break;
+    case GridCatalogCue::Unavailable:
+        // Offline, every sync retry flips Loading -> Unavailable with the same error: WARN once per distinct error.
+        if (!status.LastError.empty() && status.LastError == pane.catalogCueLoggedError) {
+            LOG_INFO("Grid pane='%s' field catalog still not available (%s).", id, status.LastError.c_str());
+        } else {
+            pane.catalogCueLoggedError = status.LastError;
+            LOG_WARN("Grid pane='%s' cells are read-only for a catalog reason: its field catalog could not be "
+                     "loaded (%s).",
+                     id, status.LastError.c_str());
+        }
+        break;
+    case GridCatalogCue::Unresolved:
+        LOG_WARN("Grid pane='%s' cells are read-only for a catalog reason: its field catalog has none of the view's "
+                 "%zu field column(s).",
+                 id, coverage.FieldColumns);
+        break;
+    }
+}
+
+const char* CatalogCueText(GridCatalogCue cue) {
+    switch (cue) {
+    case GridCatalogCue::Loading:
+        return SmatchetLocalization::T("grid.catalog_loading", "Loading the field catalog for this grid \xE2\x80\x94 "
+                                                               "cells are read-only until it loads.");
+    case GridCatalogCue::AwaitingBackend:
+        return SmatchetLocalization::T("grid.catalog_awaiting_backend", "Waiting for this grid's tracker connection "
+                                                                        "\xE2\x80\x94 cells are read-only until its "
+                                                                        "field catalog loads.");
+    case GridCatalogCue::NotLoaded:
+        return SmatchetLocalization::T("grid.catalog_read_only", "Field catalog not loaded for this grid yet "
+                                                                 "\xE2\x80\x94 cells are read-only until it loads.");
+    case GridCatalogCue::Unavailable:
+        return SmatchetLocalization::T("grid.catalog_unavailable", "Field catalog not available for this grid "
+                                                                   "\xE2\x80\x94 cells are read-only.");
+    case GridCatalogCue::Unresolved:
+        return SmatchetLocalization::T("grid.catalog_unresolved", "None of this view's fields are in this grid's "
+                                                                  "field catalog \xE2\x80\x94 cells are read-only.");
+    case GridCatalogCue::None:
+        break;
+    }
+    return "";
+}
+
+void DrawCatalogCueTooltip(GridCatalogCue cue, const GridCatalogCoverage& coverage,
+                           const AppController::PaneCatalogFetchStatus& status) {
+    const int columns = static_cast<int>(coverage.FieldColumns);
+    if (cue == GridCatalogCue::Unavailable) {
+        ImGui::SetTooltip("%s", SmatchetLocalization::Format("grid.catalog_unavailable_tip",
+                                                             "The field catalog could not be loaded, so no cell can "
+                                                             "be edited. Last error: %s",
+                                                             status.LastError.c_str()));
+    } else if (cue == GridCatalogCue::Unresolved) {
+        ImGui::SetTooltip("%s", SmatchetLocalization::Format("grid.catalog_unresolved_tip",
+                                                             "This grid's field catalog has none of this view's %d "
+                                                             "field column(s), so no cell can be edited.",
+                                                             columns));
+    } else {
+        ImGui::SetTooltip("%s", SmatchetLocalization::Format(
+                                    "grid.catalog_read_only_tip",
+                                    "None of this view's %d field column(s) is in the field catalog this grid "
+                                    "resolved, so no cell can be edited. Editing comes back once the catalog loads.",
+                                    columns));
+    }
+}
+
+// Draws the cue's Retry button after the cue text whose right edge is `cueTextRight`. The cue text does not wrap, so
+// Retry stays beside it only when both fit the pane and otherwise goes on the next line: a narrow docked pane never
+// clips the one action that recovers the catalog.
+void DrawCatalogCueRetry(AppController& app, const std::string& paneId, float cueTextRight) {
+    const char* retryLabel = SmatchetLocalization::T("grid.catalog_retry", "Retry");
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float retryWidth = ImGui::CalcTextSize(retryLabel).x + style.FramePadding.x * 2.0f;
+    const float contentRight = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+    if (cueTextRight + style.ItemSpacing.x + retryWidth <= contentRight) {
+        ImGui::SameLine();
+    }
+    if (ImGui::SmallButton(retryLabel)) {
+        app.RetryPaneFieldCatalog(paneId);
+    }
+}
+
+// Binds each edit that names no pane yet to `paneId`, so it is sent to, queued for and applied in that pane even if
+// focus moves before the pump reaches it (#2260). An edit that already names its pane keeps it: the long-text editor
+// binds to the pane that opened it, which need not be the focused pane hosting the modal (#2504). Same "unbound" rule
+// as DiscardQueuedGridFieldEditsOnBackendSwitch. The pane target is latched once, and only when there is an edit.
+void BindUnboundEditsToPane(AppController& app, const std::string& paneId, std::vector<PendingFieldEdit>& edits) {
+    if (edits.empty()) {
+        return;
+    }
+    const PendingActionTarget paneTarget = app.LatchPendingActionTargetForPane(paneId);
+    for (PendingFieldEdit& edit : edits) {
+        if (edit.Target.PaneId.empty()) {
+            edit.Target = paneTarget;
+        }
+    }
+}
+
 } // namespace
+
+// A pane whose column set resolved no field in its catalog renders every cell as plain text, with
+// no edit affordance and no banner: the Read-only preference and the tracker error banner are both
+// off. Log each change of that state once and, while it holds, say why above the table and offer
+// Retry when the catalog fetch can run again (Pillar 6: never a silent degraded state, a failed read
+// offers Retry). Declared in SmatchetActiveProjectGridUi_Internal.h. Steady state (editable pane):
+// O(columns) per visible pane per frame and nothing else. While the pane is blocked, the fetch status
+// is read each frame without its error text, which is copied only when the cue changes or its tooltip
+// is open.
+void NoteAndCueCatalogReadOnly(AppController& app, const UiDrawSession& d, GridPane& pane,
+                               const std::vector<TicketGridColumn>& columns, bool readOnlyMode) {
+    const GridCatalogCoverage coverage = MeasureGridCatalogCoverage(columns);
+    const bool blocked = GridCellsReadOnlyForCatalog(coverage);
+    if (!blocked && pane.catalogCue == GridCatalogCue::None) {
+        return;
+    }
+    AppController::PaneCatalogFetchStatus status;
+    bool loading = false;
+    if (blocked) {
+        status = app.GetPaneCatalogFetchStatus(pane.id, /*withLastError=*/false);
+        // The pane's catalog can also be on its way through the session's grid fetch (keyed on the pane it was latched
+        // for, which keeps its loading cue after focus moves on), a refetch queued for the focused pane that starts
+        // next frame, or a saved-catalog restore. All are loads in flight: the cue says loading and offers no Retry of
+        // the pane's own fetch beside them.
+        const bool sessionFetchForPane =
+            d.fieldCatalogLoading && app.IsGridCatalogFetchForPane(d.fieldCatalogFetchLatch, pane.id);
+        const bool refetchQueuedForPane = d.triggerCatalogRefetch && pane.focused;
+        loading =
+            status.InFlight || sessionFetchForPane || refetchQueuedForPane || app.IsFieldCatalogRestoring(pane.id);
+    }
+    const GridCatalogCue cue =
+        ChooseGridCatalogCue(blocked, status.OwnCatalogPopulated, loading, status.AwaitingBackend, status.Failed);
+    if (cue != pane.catalogCue) {
+        pane.catalogCue = cue;
+        if (cue == GridCatalogCue::Unavailable) {
+            status.LastError = app.GetPaneCatalogFetchStatus(pane.id).LastError; // the log names it
+        }
+        LogCatalogCueChange(pane, cue, coverage, status);
+    }
+    if (cue == GridCatalogCue::None || readOnlyMode) {
+        return; // the Read-only preference / error banner already says why nothing is editable
+    }
+    ImGui::PushID("catalogCue");
+    ImGui::TextDisabled("%s", CatalogCueText(cue));
+    const float cueTextRight = ImGui::GetItemRectMax().x;
+    if (ImGui::IsItemHovered()) {
+        if (cue == GridCatalogCue::Unavailable && status.LastError.empty()) {
+            status.LastError = app.GetPaneCatalogFetchStatus(pane.id).LastError; // only while the tooltip is open
+        }
+        DrawCatalogCueTooltip(cue, coverage, status);
+    }
+    const bool canRetry =
+        (cue == GridCatalogCue::NotLoaded || cue == GridCatalogCue::Unavailable) && status.CanRetry && !loading;
+    if (canRetry) {
+        DrawCatalogCueRetry(app, pane.id, cueTextRight);
+    }
+    ImGui::PopID();
+}
 
 // Re-entrant per-pane grid window (multi-grid-tabs Slice 2, plan item 14). Called once
 // per visible GridPane per frame by drawGridPaneWindows (SmatchetGridPaneWindows.cpp),
@@ -270,7 +456,7 @@ void SmatchetUI::drawActiveProjectWindow(AppController& app, UiDrawSession& d, G
 
     // Google-Sheets-style selection: end drag on mouse release, clear on outside
     // click, and service Ctrl+C (copy as TSV) / Escape (clear) / Shift+Space (whole
-    // row) while focused. The helper early-returns when no grid was drawn this frame.
+    // row) while focused, then the cell-cursor keys. The helper early-returns when no grid was drawn this frame.
     drawActiveProjectGridRectSelKeys(ctx);
 
     // Long-text / ADF modal editor lives at top-level so it survives the originating cell scrolling out
@@ -286,16 +472,10 @@ void SmatchetUI::drawActiveProjectWindow(AppController& app, UiDrawSession& d, G
     }
 
     // Enqueue only — the pane-window host runs the dispatch pump + chip decay ONCE per
-    // frame (review MEDIUM-1: a per-pane pump faded chips N× faster). Each edit keeps
-    // THIS pane, so it is sent to, queued for and applied in it even if focus moves
-    // before the pump reaches it (#2260).
-    if (!pendingEdits.empty()) {
-        const PendingActionTarget paneTarget = app.LatchPendingActionTargetForPane(pane.id);
-        for (PendingFieldEdit& edit : pendingEdits) {
-            edit.Target = paneTarget;
-        }
-    }
+    // frame (review MEDIUM-1: a per-pane pump faded chips N× faster).
+    BindUnboundEditsToPane(app, pane.id, pendingEdits);
     EnqueueGridFieldEdits(d, pendingEdits, readOnlyMode);
+    DrawGridBulkDialogs(app, d, pane, readOnlyMode);
     if (pane.focused) {
         MaybeToastGridBannerFromSession(d);
     }
@@ -358,7 +538,7 @@ const TrackerFieldCatalogIndex& SmatchetUI::resolvePaneCatalog(AppController& ap
     if (!pane.cachedPaneCatalogValid || !pane.cachedPaneCatalogIndex || pane.cachedPaneCatalogRevision != rev) {
         // Hold the catalog snapshot so the index's raw TrackerField* stay valid (the index points
         // INTO this immutable vector; a catalog swap publishes a new one instead of rewriting it).
-        pane.cachedPaneCatalogFields = app.GetPaneAvailableFields(pane.id);
+        pane.cachedPaneCatalogFields = app.GetPaneAvailableFields(pane.id, pane.cachedPaneCatalogProjectKey);
         pane.cachedPaneCatalogIndex = std::make_shared<const TrackerFieldCatalogIndex>(*pane.cachedPaneCatalogFields);
         pane.cachedPaneCatalogRevision = rev;
         pane.cachedPaneCatalogValid = true;
@@ -635,15 +815,22 @@ void SmatchetUI::drawActiveProjectSaveAsNewModal(ActiveProjectDrawCtx& ctx) {
         activeProjectState_.openSaveAsNewModal = false;
     }
 
-    // Save-as-new modal: name input + Save / Cancel.
-    if (ImGui::BeginPopupModal("Save view as new", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    // Save-as-new modal: name input + Save / Cancel. Keys (smatchet::ui dialog contract): the caret starts in
+    // the name, Enter or Ctrl+Enter saves, Esc cancels (a first Esc only leaves a name that was changed).
+    static smatchet::ui::DialogScopeState s_saveAsNewDialog;
+    if (smatchet::ui::BeginDialog(s_saveAsNewDialog, "Save view as new", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        const std::string suggestedName = activeViewForGrid->Name + " (copy)";
         if (ImGui::IsWindowAppearing()) {
-            std::snprintf(s_newViewName, sizeof(activeProjectState_.newViewNameBuf), "%s (copy)",
-                          activeViewForGrid->Name.c_str());
-            ImGui::SetKeyboardFocusHere();
+            std::snprintf(s_newViewName, sizeof(activeProjectState_.newViewNameBuf), "%s", suggestedName.c_str());
+        }
+        const smatchet::ui::DialogKeys keys =
+            smatchet::ui::DialogReadKeys(s_saveAsNewDialog, suggestedName == s_newViewName);
+        if (keys.Esc == smatchet::dialogkeys::EscapeAction::Cancel) {
+            ImGui::CloseCurrentPopup();
         }
         ImGui::TextUnformatted("New view name");
         ImGui::SetNextItemWidth(300.0f);
+        smatchet::ui::DialogFocusHere(s_saveAsNewDialog);
         const bool committed =
             ImGui::InputText("##NewViewName", s_newViewName, sizeof(activeProjectState_.newViewNameBuf),
                              ImGuiInputTextFlags_EnterReturnsTrue);
@@ -651,7 +838,7 @@ void SmatchetUI::drawActiveProjectSaveAsNewModal(ActiveProjectDrawCtx& ctx) {
         if (disabled) {
             ImGui::BeginDisabled();
         }
-        const bool saveClicked = ImGui::Button("Save") || committed;
+        const bool saveClicked = ImGui::Button("Save") || committed || keys.Submit;
         if (disabled) {
             ImGui::EndDisabled();
         }
@@ -681,6 +868,6 @@ void SmatchetUI::drawActiveProjectSaveAsNewModal(ActiveProjectDrawCtx& ctx) {
             d.viewsHasOriginalSnapshot = false;
             ImGui::CloseCurrentPopup();
         }
-        ImGui::EndPopup();
+        smatchet::ui::EndDialog(s_saveAsNewDialog);
     }
 }

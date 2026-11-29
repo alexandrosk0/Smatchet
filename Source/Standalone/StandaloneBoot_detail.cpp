@@ -39,6 +39,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdlib>
 #include <system_error>
 
 // g_ui is defined in SmatchetUI.cpp; the header-side extern is gated on
@@ -69,6 +70,43 @@ void EnsureDirectoryExists(const std::string& path) {
     ghc::filesystem::create_directories(ghc::filesystem::path(path), ec);
 }
 
+namespace {
+
+void AbsolutizeExplicitDbPath(bool cliHasDbPath, std::string& dbPath) {
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4996) // getenv: cross-platform — _dupenv_s is MSVC-only
+#endif
+    const char* const envDbPath = std::getenv("SMATCHET_DB_PATH");
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+    const bool explicitOverride = cliHasDbPath || (envDbPath != nullptr && envDbPath[0] != '\0');
+    if (!explicitOverride || dbPath.empty()) {
+        return;
+    }
+    const ghc::filesystem::path configured = ghc::filesystem::u8path(dbPath);
+    if (!configured.is_relative()) {
+        return;
+    }
+    std::error_code ec;
+    const ghc::filesystem::path absolute = ghc::filesystem::absolute(configured, ec);
+    if (ec) {
+        LOG_WARN("db-path: could not make '%s' absolute (%s); keeping it as given", dbPath.c_str(),
+                 ec.message().c_str());
+        return;
+    }
+    dbPath = absolute.lexically_normal().string();
+}
+
+} // namespace
+
+TrackerConfig LoadBootConfig(const ConfigManager::CliOverrides& cli) {
+    TrackerConfig cfg = ConfigManager::Load(cli);
+    AbsolutizeExplicitDbPath(cli.HasDbPath, cfg.DbPath);
+    return cfg;
+}
+
 std::string ResolveStandaloneUserDataDir(const std::string& exeDir) {
     const ConfigManager::StoragePreference pref =
         ConfigManager::GetStoragePreference(exeDir, ConfigManager::StoragePreference::Shared);
@@ -89,42 +127,16 @@ void KeypadEnterBridgeCallback(GLFWwindow* window, int key, int scancode, int ac
     ImGui_ImplGlfw_KeyCallback(window, key, scancode, action, mods);
 }
 
-namespace {
-
-// Case-insensitive markdown extension check on a UTF-8 path (GLFW hands drop
-// paths as UTF-8). ASCII lowering is enough — the extensions matched are ASCII.
-bool HasMarkdownExtension(const std::string& pathUtf8) {
-    std::string ext = ghc::filesystem::path(pathUtf8).extension().generic_string();
-    for (std::size_t i = 0; i < ext.size(); ++i) {
-        if (ext[i] >= 'A' && ext[i] <= 'Z') {
-            ext[i] = static_cast<char>(ext[i] - 'A' + 'a');
-        }
-    }
-    return ext == ".md" || ext == ".markdown";
-}
-
-} // namespace
-
 void MarkdownFileDropCallback(GLFWwindow* /*window*/, int count, const char** paths) {
-    std::vector<std::string> markdown;
-    int ignored = 0;
+    std::vector<std::string> dropped;
+    dropped.reserve(count > 0 ? static_cast<std::size_t>(count) : 0u);
     for (int i = 0; i < count; ++i) {
-        if (paths[i] == nullptr) {
-            continue;
-        }
-        if (HasMarkdownExtension(paths[i])) {
-            markdown.push_back(paths[i]);
-        } else {
-            ++ignored;
+        if (paths[i] != nullptr) {
+            dropped.push_back(paths[i]);
         }
     }
-    // Batch call: every match joins the picker, the first drop becomes the
-    // active doc. No-op on an empty batch.
-    smatchet::PlanDocViewerOpenExternalFiles(g_ui, markdown);
-    if (ignored > 0) {
-        LOG_INFO("file drop: ignored %d non-markdown file(s) — only .md/.markdown open in the Plan Docs viewer",
-                 ignored);
-    }
+    // The viewer sorts markdown from the rest, and says so when something was not opened.
+    smatchet::PlanDocViewerOpenDroppedPaths(g_ui, dropped);
 }
 
 void PackRgbDropAlpha(const unsigned char* rgbaSrc, int w, int h, bool flipVertical, std::vector<unsigned char>& rgb) {

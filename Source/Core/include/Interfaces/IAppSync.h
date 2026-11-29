@@ -15,23 +15,30 @@
 // Pillar-1 exclusion protects. GetFieldCatalogError is header-inlined but its only callers are
 // command TUs (never a draw loop), so its vtable slot is likewise off the hot path.
 
-#include "OfflineFirstPure.h"             // IsOfflineState (rank-0)
-#include "SmatchetResult.h"               // VoidResult (StartRecreateLocalCacheDatabase)
-#include "Sync/CacheRecreateReportPure.h" // CacheRecreateOutcome (rank-0)
-#include "Sync/SyncMode.h"                // SyncMode (rank-0)
-#include "Sync/SyncSessionStats.h"        // SyncSessionStats (rank-0)
-#include "Sync/SyncTypes.h"               // TrackerIssueFetchPack (rank-0)
-#include "Types/ConnectivityTypes.h"      // TrackerConnectivityState (rank-0)
+#include "OfflineFirstPure.h"                 // IsOfflineState (rank-0)
+#include "Persistence/LocalCacheStatusPure.h" // LocalCacheStatus (rank-0)
+#include "SmatchetResult.h"                   // VoidResult (StartRecreateLocalCacheDatabase)
+#include "Sync/CacheRecreateReportPure.h"     // CacheRecreateOutcome (rank-0)
+#include "Sync/SyncMode.h"                    // SyncMode (rank-0)
+#include "Sync/SyncSessionStats.h"            // SyncSessionStats (rank-0)
+#include "Sync/SyncTypes.h"                   // TrackerIssueFetchPack (rank-0)
+#include "Types/ConnectivityTypes.h"          // TrackerConnectivityState (rank-0)
 
 #include <functional>
 #include <string>
 
 struct TrackerConfig; // pointer param — fwd-decl (concrete callers hold the full definition)
 struct ViewsStore;    // pointer param — fwd-decl
+namespace smatchet {
+class LeftViewHistoryService;
+}
 
 class IAppSync {
   public:
     virtual ~IAppSync() = default;
+
+    /// The history of issues that left a view; UI thread. Null where there is none (test fakes, before Initialize).
+    virtual smatchet::LeftViewHistoryService* LeftViewHistory() { return nullptr; }
 
     virtual void SyncWithBackend(const TrackerConfig* configOverride = nullptr,
                                  const ViewsStore* viewsOverride = nullptr) = 0;
@@ -68,6 +75,24 @@ class IAppSync {
     /// Absolute path of the local cache database, for display; the raw configured path when it
     /// cannot be resolved.
     virtual std::string GetResolvedLocalCacheDbPath() const = 0;
+    /// The cache's state for the user: ready, or memory-only for this session after a failed open (with the reason),
+    /// plus what a corrupt-file rebuild did. A copy; any thread. Non-pure: facet fakes report a default (Ready) status.
+    /// UI thread: tries the cache's database file again after a session-only start (the Preferences "Retry"); a full
+    /// sync follows on success. Non-pure: facet fakes report it unsupported.
+    virtual VoidResult StartReopenLocalCache() { return VoidResult::Err("unsupported"); }
+    /// UI thread: repairs a cache file that reported corruption (`GetLocalCacheStatus().RepairSuggested`). Runs the
+    /// recreate's worker and gate, but moves the damaged file aside (`<db>.corrupt-<ts>`) instead of deleting it and
+    /// carries the offline queues over from the moved copy; a full sync follows on success. Refused while the cache is
+    /// session-only, borrowed from an older location, still opening, recreating, or has reported no damage. `onDone`
+    /// gets the outcome (`Repaired`, `RecoveredRows`, `IncompleteTables`). Non-pure: facet fakes report it unsupported.
+    virtual VoidResult StartRepairLocalCacheDatabase(std::function<void(const smatchet::sync::CacheRecreateOutcome&)>) {
+        return VoidResult::Err("unsupported");
+    }
+    virtual smatchet::persistence::LocalCacheStatus GetLocalCacheStatus() const {
+        smatchet::persistence::LocalCacheStatus status;
+        status.State = smatchet::persistence::LocalCacheState::Ready;
+        return status;
+    }
     virtual void RefreshLocalData() = 0;
     /// RefreshLocalData whose SQLite read runs on a background task: call on the UI thread, which
     /// resolves the focused context and latches its backend generation; the swap-in is generation

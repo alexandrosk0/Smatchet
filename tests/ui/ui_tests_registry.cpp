@@ -28,6 +28,8 @@ extern "C" void SmatchetRegisterSyncStallVisibleCueTests(ImGuiTestEngine* engine
 extern "C" void SmatchetRegisterAnnotateBeforeClCueTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterToolbarAppendCacheCueTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterAttachmentThumbnailLoadingCueTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterImageTextureCacheEvictionTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterPriorityIconBadBytesTests(ImGuiTestEngine* engine);
 // nightly-monkey-tester Layer 2 — random-input UI monkey (self-gated on SMATCHET_UI_MONKEY=1).
 extern "C" void SmatchetRegisterUiMonkeyTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterDescriptionTooltipMarkdownRenderTests(ImGuiTestEngine* engine);
@@ -36,6 +38,8 @@ extern "C" void SmatchetRegisterAnnotatePrefsPersistFlowTests(ImGuiTestEngine* e
 extern "C" void SmatchetRegisterDataDependentWindowsSmokeTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterPlanDocViewerExternalOpenTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterNotificationCenterTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterLocalCacheNoticeTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterLeftViewHistoryTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterFuncSizeWindowRenderSmokeTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterFuncSizePreferencesTabsTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterPrefsSchemaCoverageTests(ImGuiTestEngine* engine);
@@ -51,16 +55,26 @@ extern "C" void SmatchetRegisterDockSlotLivenessTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterWindowExpandTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterDockedTabFocusTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterDurationInlineEditCommitTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterTolerantParseInlineErrorTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterFilterDropdownTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterBulkFieldEditTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterGridSpreadsheetKeysTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterGridUndoWrongTargetTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterMobileViewsConfirmModalTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterMobileViewQuickSwitcherTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterMobileDesktopLayoutRoundtripTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterViewsFieldSelectionTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterViewsEditorHeaderTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterDragCheckboxPaintTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterTouchGestureTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterUserInfoWindowTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterKeybindingsEditorRebindTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterCommandPaletteInlineTypingTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterCommandPaletteDeferredDispatchTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterCommandPaletteInputRecoveryTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterCommandPaletteCancelTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterDialogContractFormTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterGestureKeysTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterGridSearchApplyTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterOfflineConflictModalPanesTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterOfflineFirstTests(ImGuiTestEngine* engine);
@@ -104,6 +118,8 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
     SmatchetRegisterAnnotateBeforeClCueTests(engine);
     SmatchetRegisterToolbarAppendCacheCueTests(engine);
     SmatchetRegisterAttachmentThumbnailLoadingCueTests(engine);
+    SmatchetRegisterImageTextureCacheEvictionTests(engine);
+    SmatchetRegisterPriorityIconBadBytesTests(engine);
     SmatchetRegisterUiMonkeyTests(engine); // self-gated on SMATCHET_UI_MONKEY=1
     SmatchetRegisterDescriptionTooltipMarkdownRenderTests(engine);
     SmatchetRegisterSpawnWarmupDeterministicGateTests(engine);
@@ -111,6 +127,8 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
     SmatchetRegisterDataDependentWindowsSmokeTests(engine);
     SmatchetRegisterPlanDocViewerExternalOpenTests(engine);
     SmatchetRegisterNotificationCenterTests(engine);
+    SmatchetRegisterLocalCacheNoticeTests(engine);
+    SmatchetRegisterLeftViewHistoryTests(engine);
     SmatchetRegisterFuncSizeWindowRenderSmokeTests(engine);
     SmatchetRegisterFuncSizePreferencesTabsTests(engine);
     SmatchetRegisterPrefsSchemaCoverageTests(engine);
@@ -126,20 +144,30 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
     SmatchetRegisterWindowExpandTests(engine);
     SmatchetRegisterDockedTabFocusTests(engine);
     SmatchetRegisterDurationInlineEditCommitTests(engine);
+    SmatchetRegisterTolerantParseInlineErrorTests(engine);
+    SmatchetRegisterFilterDropdownTests(engine);
+    SmatchetRegisterBulkFieldEditTests(engine);
+    SmatchetRegisterGridSpreadsheetKeysTests(engine);
+    SmatchetRegisterGridUndoWrongTargetTests(engine); // after the keys tests: it switches the tracker site
     SmatchetRegisterMobileViewsConfirmModalTests(engine);
     SmatchetRegisterMobileViewQuickSwitcherTests(engine);
     SmatchetRegisterMobileDesktopLayoutRoundtripTests(engine);
     SmatchetRegisterViewsFieldSelectionTests(engine);
+    SmatchetRegisterViewsEditorHeaderTests(engine);
     SmatchetRegisterDragCheckboxPaintTests(engine);
     SmatchetRegisterTouchGestureTests(engine);
     SmatchetRegisterUserInfoWindowTests(engine);
     SmatchetRegisterKeybindingsEditorRebindTests(engine);
     SmatchetRegisterCommandPaletteInlineTypingTests(engine);
     SmatchetRegisterCommandPaletteDeferredDispatchTests(engine);
+    SmatchetRegisterCommandPaletteInputRecoveryTests(engine);
+    SmatchetRegisterCommandPaletteCancelTests(engine);
+    SmatchetRegisterDialogContractFormTests(engine);
     SmatchetRegisterGridSearchApplyTests(engine);
     SmatchetRegisterOfflineConflictModalPanesTests(engine);
     SmatchetRegisterOfflineFirstTests(engine);
     SmatchetRegisterFieldViewerModalTests(engine);
+    SmatchetRegisterGestureKeysTests(engine);
 #if defined(SMATCHET_WITH_AI)
     SmatchetRegisterAiAssistantPanelDockSwapTests(engine);
     SmatchetRegisterAiChatPanelTests(engine);

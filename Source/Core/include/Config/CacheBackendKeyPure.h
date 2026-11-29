@@ -23,10 +23,28 @@ namespace cache_keys {
 /// The cache key for the tracker `cfg` currently points at (its TrackerType and live site fields).
 std::string TrackerCacheBackendKey(const TrackerConfig& cfg);
 
+/// The key of the Jira site `domain` (any spelling; an empty or unparsable domain gives the bare "Jira") as
+/// `cfg` uses it: "Jira@<host>#<acct>", whatever tracker is active. The account is the live email, else that
+/// site's instance email, else the first instance's (the same rule TrackerCacheBackendKey applies to the active
+/// site). For data that belongs to a Jira site even while another tracker is showing, such as a downloaded
+/// attachment: it is keyed by site and account, so another account on the same site never reuses the file.
+std::string JiraSiteCacheKey(const TrackerConfig& cfg, const std::string& domain);
+
 /// The one-time move from the legacy kind keys ("Jira", "Jira:<host>", "Plane", "GitHub", "Linear") to the
 /// site keys `cfg` gives them, as (legacy key, site key) pairs. Covers every configured tracker, not only the
 /// active one. A legacy key whose tracker has no configured identity maps to itself and is left out.
 std::vector<std::pair<std::string, std::string>> LegacyCacheKeyRekeys(const TrackerConfig& cfg);
+
+/// The cache key a pane running tracker `paneKey` ("Jira", "Plane", ...) reads and writes under, resolved against
+/// `cfg`: the kind is given the site and account `cfg` names for it. A key that already names a site (it holds '@' or
+/// ':') and an empty key are returned as they are.
+std::string ResolvePaneCacheKey(const TrackerConfig& cfg, const std::string& paneKey);
+
+/// Every cache key the configuration can still reach: the active tracker's key, the site key of every configured
+/// tracker (all Jira sites, Plane, GitHub, Linear) together with its legacy kind key, and the key each of `paneKeys`
+/// (the tracker kinds of the saved panes) resolves to. Deliberately over-inclusive and free of duplicates and empty
+/// keys, in first-seen order: a key in this set is never aged out of the cache.
+std::vector<std::string> ConfiguredCacheBackendKeys(const TrackerConfig& cfg, const std::vector<std::string>& paneKeys);
 
 /// The tracker kind a cache key belongs to ("Jira" for "Jira@acme.atlassian.net#...", "Jira:host" or "Jira").
 std::string CacheBackendKeyKind(const std::string& key);

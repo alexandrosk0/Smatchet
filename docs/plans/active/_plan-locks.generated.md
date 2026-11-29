@@ -8,7 +8,66 @@
 >
 > **When was this last regenerated?** Run `git log -1 --format=%cI docs/plans/active/_plan-locks.generated.md`.
 
-## No active plan-locks
+## In-flight locks (4 active)
 
-_Empty — no slices currently claim a write set. New claims arrive via
-`bash agents/scripts/core/lock-claim.sh <slug> <write-set-file>`._
+### `b28fu-cfg`
+
+- **Owner**: `orchestrator`
+- **Branch**: `claude/b28fu-cfg`
+- **Started**: 2026-11-28T23:50:43Z
+- **Updated**: 2026-11-29T00:25:01Z
+- **Write set** (13 paths):
+  - `Source/Core/src/ConfigSaveWorker.cpp`
+  - `Source/Core/include/ConfigSaveWorker.h`
+  - `Source/Core/src/AppController.cpp`
+  - `Source/Core/src/Ui/SmatchetUI_Layout.cpp`
+  - `Source/Core/src/Ui/SmatchetUI.cpp`
+  - `tests/Core/ConfigSaveConcurrency.test.cpp`
+  - `Source/Core/include/Config/KeybindingsConfig.h`
+  - `Source/Core/src/Config/KeybindingsConfig.cpp`
+  - `Source/Core/src/Config/ConfigManager_Load.cpp`
+  - `Source/Core/src/Config/ConfigManager_Save.cpp`
+  - `Source/Core/include/Config/ConfigManager.h`
+  - `tests/Core/ConfigMigration.test.cpp`
+  - `tests/Core/KeybindingsConfig.test.cpp`
+
+### `b28fu-modal`
+
+- **Owner**: `orchestrator`
+- **Branch**: `claude/b28fu-modal`
+- **Started**: 2026-11-28T23:50:48Z
+- **Write set** (10 paths):
+  - `Source/Core/src/Ui/SmatchetOfflineQueueUi.cpp`
+  - `Source/Core/src/Ui/SmatchetToast.cpp`
+  - `tests/ui/offline_conflict_modal_panes.test.cpp`
+  - `scripts/dev/test-ui-offline-conflict-modal.sh`
+  - `scripts/dev/test-ui-jira-deterministic-backend.sh`
+  - `scripts/dev/lib/ui-test-driver.sh`
+  - `.github/workflows/build-and-test.yml`
+  - `docs/self-improvement/categories/test/2026-11-27-conflict-modal-panes-two-cases-fail-under-mesa.md`
+  - `docs/self-improvement/categories/test/2026-11-27-conflict-modal-panes-pass-with-every-case-skipped.md`
+  - `docs/self-improvement/categories/applied.md`
+- **Notes**: batch28 follow-ups
+
+### `b28fu-tool`
+
+- **Owner**: `orchestrator`
+- **Branch**: `claude/b28fu-tool`
+- **Started**: 2026-11-28T23:50:52Z
+- **Write set** (2 paths):
+  - `scripts/dev/pre-ship.sh`
+  - `scripts/git-hooks/pre-commit`
+- **Notes**: batch28 follow-ups
+
+### `coverage-install-resilience`
+
+- **Owner**: `orchestrator`
+- **Branch**: `claude/coverage-install-resilience`
+- **Started**: 2026-11-28T17:27:34Z
+- **Updated**: 2026-11-28T18:07:16Z
+- **Write set** (4 paths):
+  - `.github/workflows/coverage.yml`
+  - `scripts/dev/coverage.sh`
+  - `scripts/dev/install-opencppcoverage.sh`
+  - `tests/bats/coverage_gate.bats`
+

@@ -10,6 +10,7 @@
 #include "SmatchetInputModifierBridge.h"
 #include "StringUtil.h"
 #include "Ui/GridCopyPure.h"
+#include "Ui/GridPastePure.h"
 #include "Ui/SmatchetUserInfoUi.h"
 
 #include "imgui.h"
@@ -138,7 +139,7 @@ static void DrawUserInfoMenuItemIfUserField(AppController* app, UiDrawSession* u
     if (!app || !ui || fieldId.empty() || rawValue.empty()) {
         return;
     }
-    const TrackerField* field = app->FindFieldById(fieldId);
+    const std::shared_ptr<const TrackerField> field = app->FindFieldSnapshotById(fieldId);
     if (!field || !field->IsUserType) {
         return;
     }
@@ -196,7 +197,103 @@ void DrawKeyCellCopyMenuItems(AppController* app, UiDrawSession* ui, const std::
     }
 }
 
+// Data-cell item "Set <Field> for N rows..." (bulk edit, docs/plans/bulk-edit-rows.md): shown when the clicked row
+// is inside a selection of two or more whole rows and the column is a choice field the bulk edit can set. The click
+// only files a request; the pane draws the popup (SmatchetBulkFieldEditPopup.cpp) and hands the pick to
+// StartBulkFieldEdit. Built inside the open menu only, so the label formatting costs nothing while it is closed.
+void DrawBulkEditMenuItem(UiDrawSession* ui, const std::string& issueKey, bool readOnlyMode,
+                          const GridKeyCellMenuCtx* keyMenu) {
+    if (!ui || readOnlyMode || !keyMenu || !keyMenu->sel || !keyMenu->field || !keyMenu->tickets ||
+        !keyMenu->sortedIdx || !keyMenu->sel->RowSelected(keyMenu->clickedRow) || keyMenu->sel->Rows.size() < 2 ||
+        smatchet::grid::bulk::ClassifyBulkField(*keyMenu->field) == smatchet::grid::bulk::BulkFieldKind::Unsupported) {
+        return;
+    }
+    const TrackerField& field = *keyMenu->field;
+    const std::string fieldName = field.Name.empty() ? field.Id : field.Name;
+    // Keyed Format: a pre-formatted label never matches the source-text catalog lookup.
+    const std::string label = SmatchetLocalization::Format(
+        "grid.bulk.menu_set", "Set %s for %d rows...", fieldName.c_str(), static_cast<int>(keyMenu->sel->Rows.size()));
+    if (!ImGui::MenuItem(label.c_str())) {
+        return;
+    }
+    BulkEditPopupRequest request;
+    request.Active = true;
+    request.OpenPending = true;
+    request.PaneId = ui->pane().id;
+    request.ClickedIssueId = issueKey;
+    request.Field = field;
+    // Captured with the field it describes: the popup's component options stay bound to this scope even if the
+    // pane's catalog moves to another project while it is open.
+    if (keyMenu->catalogProjectKey) {
+        request.FieldCatalogProjectKey = *keyMenu->catalogProjectKey;
+    }
+    if (keyMenu->paneCacheKey) {
+        request.PaneCacheKey = *keyMenu->paneCacheKey;
+    }
+    for (size_t ticketIdx :
+         ResolveGridRowsToTicketIndices(keyMenu->sel->Rows, *keyMenu->sortedIdx, keyMenu->tickets->size())) {
+        request.IssueIds.push_back((*keyMenu->tickets)[ticketIdx].id);
+    }
+    ui->bulkEditPopupRequest = std::move(request);
+}
+
+// Data-cell item "Undo <Field> on <KEY> (Ctrl+Z)" (input UX Wave 3, S3): undoes this pane's newest grid edit, the same
+// action as Ctrl+Z on the grid. Shown only while there is one to undo.
+void DrawUndoMenuItem(AppController* app, UiDrawSession* ui, bool readOnlyMode) {
+    if (!app || !ui || readOnlyMode) {
+        return;
+    }
+    const smatchet::grid::undo::Entry* newest = ui->gridUndo.PeekNewest(ui->pane().id);
+    if (newest == nullptr || newest->Changes.empty()) {
+        return;
+    }
+    const std::map<std::uint64_t, GridUndoContext>::const_iterator ctx = ui->gridUndoContext.find(newest->Id);
+    if (ctx == ui->gridUndoContext.end()) {
+        return;
+    }
+    const std::string fieldName = ctx->second.Field.Name.empty() ? ctx->second.Field.Id : ctx->second.Field.Name;
+    const std::string label =
+        newest->Changes.size() == 1
+            ? SmatchetLocalization::Format("grid.undo.menu_one", "Undo %s on %s (Ctrl+Z)", fieldName.c_str(),
+                                           newest->Changes.front().IssueId.c_str())
+            : SmatchetLocalization::Format("grid.undo.menu_many", "Undo %s on %d rows (Ctrl+Z)", fieldName.c_str(),
+                                           static_cast<int>(newest->Changes.size()));
+    if (ImGui::MenuItem(label.c_str())) {
+        UndoNewestGridEntry(*app, *ui, ui->pane().id);
+    }
+}
+
+// Data-cell items "Paste (Ctrl+V)" and "Fill down (Ctrl+D)" (input UX Wave 3, S4). Each leaves the request its key
+// leaves, and the pane's key handler runs it on its next draw. Paste names the clicked cell, so it lands there when
+// that cell is outside the cell range.
+void DrawPasteMenuItems(UiDrawSession* ui, const std::string& issueKey, const std::string& fieldId, bool readOnlyMode,
+                        const GridKeyCellMenuCtx* keyMenu) {
+    if (!ui || readOnlyMode || !keyMenu || !keyMenu->sel) {
+        return;
+    }
+    SpreadsheetState& gs = ui->pane().gridState;
+    if (ImGui::MenuItem(SmatchetLocalization::T("grid.paste.menu_paste", "Paste (Ctrl+V)"))) {
+        gs.ClearBulkCommand();
+        gs.BulkCommand = GridBulkCommand::Paste;
+        gs.BulkIssueId = issueKey;
+        gs.BulkFieldId = fieldId;
+    }
+    const bool hasRange = keyMenu->sel->Active && keyMenu->sel->RangeMulti;
+    if (ImGui::MenuItem(SmatchetLocalization::T("grid.paste.menu_fill_down", "Fill down (Ctrl+D)"), nullptr, false,
+                        hasRange)) {
+        gs.ClearBulkCommand();
+        gs.BulkCommand = GridBulkCommand::FillDown;
+    }
+}
+
+smatchet::grid::paste::CopyRecord& GridCopyRecord() {
+    static smatchet::grid::paste::CopyRecord record;
+    return record;
+}
+
 } // namespace
+
+const smatchet::grid::paste::CopyRecord& LastGridCopy() { return GridCopyRecord(); }
 
 /**
  * Right-click on the cell group: Copy (plain RMB). Shift+RMB: full raw cached value panel.
@@ -261,6 +358,10 @@ void DrawGridCellRightClickPopups(const std::string& imguiStackId, const std::st
         }
         if (fieldId.empty()) {
             DrawKeyCellCopyMenuItems(app, ui, issueKey, rowForAnnotateMenu, keyMenu);
+        } else {
+            DrawPasteMenuItems(ui, issueKey, fieldId, readOnlyMode, keyMenu);
+            DrawBulkEditMenuItem(ui, issueKey, readOnlyMode, keyMenu);
+            DrawUndoMenuItem(app, ui, readOnlyMode);
         }
         DrawAnnotateFromCallstackMenuIfAny(app, ui, rowForAnnotateMenu, issueKey);
         DrawUserInfoMenuItemIfUserField(app, ui, fieldId, rawValue);
@@ -282,7 +383,8 @@ void DrawGridCellRightClickPopups(const std::string& imguiStackId, const std::st
                         // resolved template instead; the user fills it in and posts from
                         // there (or discards).
                         OpenCommentsModal(*app, issueKey,
-                                          BuildTemplateCommentBody(issueKey, t.Id, ui->cfg.QuickCommentTemplates));
+                                          BuildTemplateCommentBody(issueKey, t.Id, ui->cfg.QuickCommentTemplates),
+                                          CommentsOpenFocus::Composer);
                     }
                 }
             }
@@ -293,7 +395,8 @@ void DrawGridCellRightClickPopups(const std::string& imguiStackId, const std::st
 }
 
 void DrawTicketGridHeaderContextMenu(const TicketGridColumn& col, const TrackerField* meta) {
-    // Power-user only: Shift + right-click on header (plain RMB keeps default table header behavior).
+    // Power-user only: Shift + right-click on header. A plain right-click keeps ImGui's table
+    // context menu (sizing, Reset order) plus Remove column (DrawHeaderRemoveColumnMenuItem).
     if (ImGui::IsItemHovered() && ImGui::IsMouseReleased(ImGuiMouseButton_Right) && ImGui::GetIO().KeyShift) {
         ImGui::SetNextWindowPos(ImGui::GetMousePos(), ImGuiCond_Appearing, ImVec2(0.0f, 0.0f));
         ImGui::SetNextWindowSize(ImVec2(520.0f, 420.0f), ImGuiCond_FirstUseEver);
@@ -426,6 +529,9 @@ void CopyGridRectAsTsv(const std::vector<CachedTicket>& tickets, const std::vect
     }
 
     std::string out;
+    // The stored date behind each date cell, cell for cell as the text is written: the text shows a date in its
+    // display form, which a paste cannot read back.
+    std::vector<std::vector<std::string>> exact;
     for (int r : allRows) {
         const size_t logicalRow = static_cast<size_t>(r);
         size_t ticketIdx = logicalRow;
@@ -450,19 +556,26 @@ void CopyGridRectAsTsv(const std::vector<CachedTicket>& tickets, const std::vect
         if (c0 < 0 || c1 < c0)
             continue;
 
+        exact.emplace_back();
         for (int c = c0; c <= c1; ++c) {
             if (c < 0 || c >= static_cast<int>(columns.size()))
                 continue;
             const TicketGridColumn& col = columns[static_cast<size_t>(c)];
-            const TrackerField* meta =
-                (col.ColumnKind == TicketGridColumn::Kind::Id) ? nullptr : catalog.Find(col.FieldId);
+            const bool isKey = col.ColumnKind == TicketGridColumn::Kind::Id;
+            const TrackerField* meta = isKey ? nullptr : catalog.Find(col.FieldId);
             out += TsvCopyCell(GetCellRawForCopy(t, col, meta));
+            exact.back().push_back(!isKey && IsTrackerDateOrDateTimeField(col.FieldId, meta)
+                                       ? t.GetFieldValue(col.FieldId)
+                                       : std::string());
             if (c < c1)
                 out.push_back('\t');
         }
         out.push_back('\n');
     }
     ImGui::SetClipboardText(out.c_str());
+    smatchet::grid::paste::CopyRecord& record = GridCopyRecord();
+    record.Tsv = std::move(out);
+    record.Exact = std::move(exact);
 }
 
 std::string BuildGridRowsCsv(const std::vector<CachedTicket>& tickets, const std::vector<size_t>& sortedIdx,
@@ -515,8 +628,7 @@ void GridSelectAllRows(GridPane& pane, const std::vector<CachedTicket>& tickets)
     }
     if (rowCount > 0) {
         sel.PrimaryRow = 0;
-        sel.SortSignature =
-            ComputeGridSortSignature(pane.cachedSortFingerprint, pane.cachedSortTicketsRevision, tickets.size());
+        sel.SortSignature = ComputeGridSortSignature(pane.cachedSortFingerprint, pane.snapshotRevision, tickets.size());
         const size_t firstTicketIndex = !pane.filteredIndices.empty() ? pane.filteredIndices.front() : 0;
         if (firstTicketIndex < tickets.size()) {
             pane.gridState.ActiveIssueId = tickets[firstTicketIndex].id;
@@ -621,15 +733,19 @@ void CancelUnfinishedNewIssueForGridChange(UiDrawSession& d) {
         return;
     }
     // The grid path has no confirmation seam (the view/query is already switching), so a
-    // draft with real content at least announces its own destruction instead of vanishing
-    // silently (P2-H4).
+    // draft with real content says where it went instead of vanishing silently (P2-H4). A row
+    // opened with "+ New Issue" keeps its typed text in the draft store (audit #51).
+    const bool kept = KeepNewIssueRowDraftOnClose(d);
     if (d.newIssueDraftActive && NewIssueDraftHasUserContent(d)) {
         SmatchetToastManager::Instance().Push(
             SmatchetLocalization::T("toast.new_issue", "New issue"),
-            SmatchetLocalization::T("draft.discarded_on_view_change",
-                                    "The in-progress new-issue draft was discarded by the view change."),
-            ToastType::Warning);
+            kept ? SmatchetLocalization::T("draft.kept_on_view_change",
+                                           "The view change closed your new-issue draft. + New Issue brings it back.")
+                 : SmatchetLocalization::T("draft.discarded_on_view_change",
+                                           "The in-progress new-issue draft was discarded by the view change."),
+            kept ? ToastType::Info : ToastType::Warning);
     }
+    ForgetNewIssueRowDraft();
     d.newIssueDraftActive = false;
     d.newIssueScrollDraftRowIntoViewPending = false;
     d.newIssueFocusSummaryPending = false;

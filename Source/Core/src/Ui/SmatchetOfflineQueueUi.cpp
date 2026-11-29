@@ -1,9 +1,11 @@
 #include "SmatchetGridUiSupport.h"
+#include "DraftStore.h"
 
 #include "AppController.h"
 #include <nlohmann/json.hpp> // fan-in Phase 2: AppController.h closed the transitive json door (json_fwd); this TU uses nlohmann::json directly.
 #include "ConfigManager.h"
 #include "IssueDraft.h"
+#include "Logger.h"
 #include "Json/BoundedJsonParse.h"
 #include "MarkdownConvert.h"
 #include "MarkdownPreviewRender.h"
@@ -12,12 +14,18 @@
 #include "SmatchetLocalization.h"
 #include "SmatchetUiSession.h"
 #include "SmatchetToast.h"
+#include "Ui/DialogKeysPure.h"
+#include "Ui/SmatchetSubmitKeys.h"
 #include "Ui/SmatchetOfflineQueueActionsUi.h"
 #include "CacheBackendKeyPure.h"
 #include "StringUtil.h"
+#include "Tracker/TrackerFieldValueParseExplain.h"
+#include "TrackerFieldValueUtils.h"
+#include "Ui/SmatchetInlineError.h"
 
 #include "imgui.h"
 #include "imgui_internal.h"
+#include "Ui/SmatchetDialogScope.h"
 #include "SmatchetLocalizedImGui.h"
 // Routes all ImGui::* calls in this TU through the localization/wrapper namespace.
 #define ImGui SmatchetLocalizedImGui
@@ -29,7 +37,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -574,6 +584,93 @@ static std::string UnifiedOfflineRowClipboardLine(const UnifiedOfflineRow& u) {
 // so a file-scope static is behaviour-identical to the former in-function static local.
 static std::unordered_set<std::string> g_selectedOfflineRowKeys;
 
+// Conflict rows whose "Discard my edit" is still inside its Undo window, audit finding #116 (plan:
+// docs/plans/shipped/input-ux-w2-conflict-discard-undo.md). They stay queued, hidden from the panel, and are
+// deleted when the toast settles. A conflict row never replays, so holding it is safe. UI thread only.
+enum class HeldDiscardState {
+    UndoWindow,    // the toast is live; Undo releases the row
+    AwaitingCache, // the toast settled while the local cache was withdrawn for a recreate; retried on draw
+    Deleted,       // deleted; hidden until the published snapshot no longer has the row (no flicker)
+};
+
+struct HeldConflictDiscard {
+    HeldDiscardState State = HeldDiscardState::UndoWindow;
+    std::weak_ptr<ILookupCache> CacheAtDiscard; // the app's one local cache at the discard
+};
+
+static std::unordered_map<std::int64_t, HeldConflictDiscard> g_conflictDiscardHeld;
+
+// True when `now` is the very cache object the discard saw (same owner, so an expired one never matches).
+static bool IsCacheAtDiscard(const HeldConflictDiscard& held, const std::shared_ptr<ILookupCache>& now) {
+    return !held.CacheAtDiscard.owner_before(now) && !now.owner_before(held.CacheAtDiscard);
+}
+
+// Deletes a held discard whose toast settled. If the cache is withdrawn (a recreate is running) the entry
+// waits and is retried on the next panel draw. A cache that is a different object than at the discard means
+// the database was recreated: its row ids are not the discarded one, so nothing is deleted. A failed delete
+// releases the row (it stays a conflict, never replayed) and says so in the panel.
+static void SettleHeldConflictDiscard(AppController& app, UiDrawSession& d, std::int64_t id) {
+    const auto it = g_conflictDiscardHeld.find(id);
+    if (it == g_conflictDiscardHeld.end()) {
+        return;
+    }
+    const std::shared_ptr<ILookupCache> cacheNow = app.LookupCacheShared();
+    if (!cacheNow) {
+        it->second.State = HeldDiscardState::AwaitingCache;
+        return;
+    }
+    if (!IsCacheAtDiscard(it->second, cacheNow)) {
+        LOG_INFO("offline: discard of conflicted edit id=%lld dropped, the local cache was recreated",
+                 static_cast<long long>(id));
+        g_conflictDiscardHeld.erase(it);
+        return;
+    }
+    if (app.DeletePendingFieldEdits({id}).Failed > 0) {
+        LOG_WARN("offline: discard of conflicted edit id=%lld failed; it stays queued", static_cast<long long>(id));
+        g_conflictDiscardHeld.erase(it);
+        ArmOfflineQueuePanelStatus(d, SmatchetLocalization::T("offline.conflict.discard_failed",
+                                                              "The edit could not be discarded; it is still queued."));
+        return;
+    }
+    it->second.State = HeldDiscardState::Deleted;
+}
+
+static bool IsHeldConflictDiscard(const UnifiedOfflineRow& row) {
+    return row.kind == UnifiedOfflineKind::PendingFieldEdit && g_conflictDiscardHeld.count(row.dbId) != 0;
+}
+
+// Settles held discards that were waiting for the cache, forgets deleted ones the snapshot no longer has (or
+// whose database was recreated since, as the new one numbers its rows from 1 again), then takes the rows still
+// held out of the panel's rows.
+static void DropHeldConflictDiscards(AppController& app, UiDrawSession& d, std::vector<UnifiedOfflineRow>& rows) {
+    if (g_conflictDiscardHeld.empty()) {
+        return;
+    }
+    std::unordered_set<std::int64_t> liveEditIds;
+    for (const UnifiedOfflineRow& row : rows) {
+        if (row.kind == UnifiedOfflineKind::PendingFieldEdit) {
+            liveEditIds.insert(row.dbId);
+        }
+    }
+    const std::shared_ptr<ILookupCache> cacheNow = app.LookupCacheShared();
+    std::vector<std::int64_t> awaiting;
+    for (auto it = g_conflictDiscardHeld.begin(); it != g_conflictDiscardHeld.end();) {
+        const bool otherDatabase = cacheNow && !IsCacheAtDiscard(it->second, cacheNow);
+        if (it->second.State == HeldDiscardState::Deleted && (liveEditIds.count(it->first) == 0 || otherDatabase)) {
+            it = g_conflictDiscardHeld.erase(it);
+            continue;
+        }
+        if (it->second.State == HeldDiscardState::AwaitingCache) {
+            awaiting.push_back(it->first);
+        }
+        ++it;
+    }
+    for (const std::int64_t id : awaiting) {
+        SettleHeldConflictDiscard(app, d, id);
+    }
+    rows.erase(std::remove_if(rows.begin(), rows.end(), IsHeldConflictDiscard), rows.end());
+}
+
 struct OfflineDrawCtx {
     AppController& app;
     UiDrawSession& d;
@@ -912,6 +1009,24 @@ static void OnContextRestoreDeadEdits(OfflineDrawCtx& ctx, const std::vector<Uni
     ArmOfflineQueuePanelStatus(ctx.d, buf);
 }
 
+static bool IsResolvableConflictRow(const UnifiedOfflineRow& row) {
+    return row.hasMergeConflict && row.kind == UnifiedOfflineKind::PendingFieldEdit;
+}
+
+// Every way into the conflict resolver goes through here: double-click, the context menu, Enter on the row.
+static void RequestConflictResolve(UiDrawSession& d, const UnifiedOfflineRow& row) {
+    d.conflictResolveDbId = row.dbId;
+    d.conflictContextJson = row.conflictContextJson;
+    d.showConflictResolveModal = true;
+}
+
+// Enter or keypad Enter went down this frame with no modifier held (no key repeat).
+static bool PlainEnterPressed() {
+    const ImGuiIO& io = ImGui::GetIO();
+    return !io.KeyCtrl && !io.KeyShift && !io.KeyAlt && !io.KeySuper &&
+           (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false));
+}
+
 static void DrawOfflineRowContextMenu(OfflineDrawCtx& ctx, const UnifiedOfflineRow& row) {
     UiDrawSession& d = ctx.d;
     std::vector<UnifiedOfflineRow> picks = CollectOfflineContextPicks(ctx.rows, row);
@@ -931,12 +1046,9 @@ static void DrawOfflineRowContextMenu(OfflineDrawCtx& ctx, const UnifiedOfflineR
     }
 
     // Conflict resolution — only for a single pending field edit with a conflict.
-    const bool singleConflict =
-        (picks.size() == 1 && picks[0].kind == UnifiedOfflineKind::PendingFieldEdit && picks[0].hasMergeConflict);
+    const bool singleConflict = picks.size() == 1 && IsResolvableConflictRow(picks[0]);
     if (singleConflict && ImGui::MenuItem("Resolve merge conflict...")) {
-        d.conflictResolveDbId = picks[0].dbId;
-        d.conflictContextJson = picks[0].conflictContextJson;
-        d.showConflictResolveModal = true;
+        RequestConflictResolve(d, picks[0]);
     }
 
     if (ImGui::MenuItem("Discard selected row(s)")) {
@@ -974,6 +1086,12 @@ static void DrawOfflineRowStateCell(OfflineDrawCtx& ctx, const UnifiedOfflineRow
     const bool held = queued && smatchet::cache_keys::IsHeldCacheKey(row.backendKey, ctx.liveCacheKeys);
     ImGui::Selectable(held ? SmatchetOfflineQueueActionsUi::HeldStateLabel() : row.state.c_str(), false,
                       ImGuiSelectableFlags_SpanAllColumns);
+    // Enter on the row under the keyboard cursor opens the resolver. Space and a single click keep only
+    // placing the cursor on the row. The table must hold the keyboard itself: with the row menu or the
+    // resolver open above it, or the keyboard in another pane, Enter is not this row's key.
+    if (IsResolvableConflictRow(row) && ImGui::IsItemFocused() && ImGui::IsWindowFocused() && PlainEnterPressed()) {
+        RequestConflictResolve(d, row);
+    }
     if (held) {
         SmatchetOfflineQueueActionsUi::NoteHeldRowDrawn();
     }
@@ -982,11 +1100,8 @@ static void DrawOfflineRowStateCell(OfflineDrawCtx& ctx, const UnifiedOfflineRow
             SmatchetOfflineQueueActionsUi::ShowHeldTooltip(row.backendKey);
         }
         ctx.hoveredKey = row.key;
-        if (ImGui::IsMouseDoubleClicked(0) && row.hasMergeConflict &&
-            row.kind == UnifiedOfflineKind::PendingFieldEdit) {
-            d.conflictResolveDbId = row.dbId;
-            d.conflictContextJson = row.conflictContextJson;
-            d.showConflictResolveModal = true;
+        if (ImGui::IsMouseDoubleClicked(0) && IsResolvableConflictRow(row)) {
+            RequestConflictResolve(d, row);
         }
     }
     const bool rightClicked = ImGui::BeginPopupContextItem("offRowCtx", ImGuiPopupFlags_MouseButtonRight);
@@ -1148,6 +1263,8 @@ struct ConflictModalCtx {
     std::string Theirs;
     std::string Base;
     std::string RichKind = "adf";
+    std::string FieldId;   ///< the field the queued edit is for ("" when the context predates it)
+    std::string FieldKind; ///< "sprint" when the queue service recorded it ("" otherwise, and in older contexts)
     bool Valid = false;
 };
 
@@ -1157,11 +1274,21 @@ static ConflictModalCtx ParseConflictModalCtx(const std::string& json) {
         std::string parseErr;
         const nlohmann::json ctx = smatchet::json_safe::ParseBounded(json, parseErr);
         if (parseErr.empty() && ctx.is_object()) {
-            out.Kind = ctx.value("kind", std::string("text"));
-            out.Mine = ctx.value("mine", std::string());
-            out.Theirs = ctx.value("theirs", std::string());
-            out.Base = ctx.value("base", std::string());
-            out.RichKind = ctx.value("richKind", std::string("adf"));
+            // The context's text members and the value each keeps when the key is absent.
+            struct TextMember {
+                const char* Key;
+                const char* Fallback;
+                std::string ConflictModalCtx::*Member;
+            };
+            static const TextMember kMembers[] = {
+                {"kind", "text", &ConflictModalCtx::Kind},        {"mine", "", &ConflictModalCtx::Mine},
+                {"theirs", "", &ConflictModalCtx::Theirs},        {"base", "", &ConflictModalCtx::Base},
+                {"richKind", "adf", &ConflictModalCtx::RichKind}, {"fieldId", "", &ConflictModalCtx::FieldId},
+                {"fieldKind", "", &ConflictModalCtx::FieldKind},
+            };
+            for (const TextMember& m : kMembers) {
+                out.*(m.Member) = ctx.value(m.Key, std::string(m.Fallback));
+            }
             out.Valid = (out.Kind == "text" || out.Kind == "scalar" || out.Kind == "unverified");
         }
     } catch (...) { // catch-all-ok: malformed conflict context → Valid stays false (safe read-only render)
@@ -1173,15 +1300,237 @@ static ConflictModalCtx ParseConflictModalCtx(const std::string& json) {
 static const char* const kConflictNotRequeued =
     "The edit could not be re-queued. Your resolution is still here; retry when ready.";
 
+// Keyboard state of the conflict resolver. Reset each time it opens (DrawOfflineConflictModal).
+static bool g_conflictFocusFieldPending = false;        // one-shot: put the caret in the resolved field
+static smatchet::ui::DialogScopeState g_conflictDialog; // the dialog scope's memory of the last frame's keyboard
+static bool g_conflictEscUnsavedHint = false;           // Esc was pressed around a resolution that is not saved
+static std::string g_conflictSeed;                      // the resolved field as opened: the "nothing typed" baseline
+static bool g_conflictDraftRestored = false;            // the field opened with a resolution kept from a Cancel
+
+// A resolution that was typed and then cancelled, kept so that Cancel does not lose a hand merge. It lives
+// in the draft store (DraftStore.h, surface "offline.conflict", scope = the queue id), so it also survives
+// a restart. The entry's base is the field as the resolver opened it then (`g_conflictSeed`): the text
+// comes back only into a conflict that opens with the same seed, so it never lands on a conflict whose two
+// sides have changed, nor on another edit that was given the same queue id later.
+static const char* const kConflictDraftSurface = "offline.conflict";
+
+static std::string ConflictDraftScope(std::int64_t dbId) { return std::to_string(static_cast<long long>(dbId)); }
+
+static void ResetConflictKeyboardState() {
+    g_conflictFocusFieldPending = false;
+    g_conflictEscUnsavedHint = false;
+    g_conflictDraftRestored = false;
+    g_conflictSeed.clear();
+}
+
+// Keeps what the resolved field holds when it differs from what the resolver opened with. True when kept.
+static bool KeepConflictDraft(const UiDrawSession& d) {
+    if (d.conflictResolveDbId == 0 || d.conflictResolveBuf.empty()) {
+        return false;
+    }
+    const std::string typed(d.conflictResolveBuf.data());
+    const std::string scope = ConflictDraftScope(d.conflictResolveDbId);
+    if (typed == g_conflictSeed) {
+        smatchet::drafts::Erase(kConflictDraftSurface, scope);
+        return false;
+    }
+    return smatchet::drafts::Put(kConflictDraftSurface, scope, typed, g_conflictSeed);
+}
+
+// On open, after the field is seeded: puts back the resolution kept for this edit, when the conflict
+// still opens the way it did then.
+static void RestoreConflictDraft(UiDrawSession& d) {
+    g_conflictDraftRestored = false;
+    const std::string scope = ConflictDraftScope(d.conflictResolveDbId);
+    smatchet::drafts::DraftEntry draft;
+    if (!smatchet::drafts::Get(kConflictDraftSurface, scope, draft)) {
+        return;
+    }
+    if (d.conflictResolveBuf.empty() || draft.Base != g_conflictSeed) {
+        smatchet::drafts::Erase(kConflictDraftSurface, scope);
+        return;
+    }
+    const std::size_t n = (std::min)(draft.Text.size(), d.conflictResolveBuf.size() - 1);
+    std::fill(d.conflictResolveBuf.begin(), d.conflictResolveBuf.end(), '\0');
+    std::memcpy(d.conflictResolveBuf.data(), draft.Text.data(), n);
+    g_conflictDraftRestored = true;
+}
+
+// "Start over": the field goes back to what the resolver opens with, and the kept resolution is dropped.
+static void DropConflictDraft(UiDrawSession& d) {
+    smatchet::drafts::Erase(kConflictDraftSurface, ConflictDraftScope(d.conflictResolveDbId));
+    g_conflictDraftRestored = false;
+    g_conflictEscUnsavedHint = false;
+    if (d.conflictResolveBuf.empty()) {
+        return;
+    }
+    const std::size_t n = (std::min)(g_conflictSeed.size(), d.conflictResolveBuf.size() - 1);
+    std::fill(d.conflictResolveBuf.begin(), d.conflictResolveBuf.end(), '\0');
+    std::memcpy(d.conflictResolveBuf.data(), g_conflictSeed.data(), n);
+    g_conflictFocusFieldPending = true;
+}
+
 static void FinishConflictModal(UiDrawSession& d, const char* statusMsg) {
+    smatchet::drafts::Erase(kConflictDraftSurface, ConflictDraftScope(d.conflictResolveDbId));
     d.conflictResolveError.clear();
     d.conflictResolveBuf.clear();
     d.conflictContextJson.clear();
     d.conflictResolveDbId = 0;
+    ResetConflictKeyboardState();
     ImGui::CloseCurrentPopup();
     if (statusMsg) {
         ArmOfflineQueuePanelStatus(d, statusMsg);
     }
+}
+
+// "Discard my edit": close the resolver and hold the row behind an undoable toast (#116). Undo shows it
+// again; otherwise the toast's settle deletes it through DeletePendingFieldEdits, which writes the audit entry
+// (ADR-0016: dead letters stay failures-only). See SettleHeldConflictDiscard for the cache-recreate cases.
+// Known gap: a recreate that fails after closing the database reopens the same file as a new cache object,
+// so the settle drops the delete and the edit comes back as a conflict row (no data lost; discard it again).
+static void DiscardConflictEditWithUndo(AppController& app, UiDrawSession& d) {
+    const std::int64_t id = d.conflictResolveDbId;
+    FinishConflictModal(d, nullptr);
+    if (id == 0) {
+        return;
+    }
+    HeldConflictDiscard held;
+    held.CacheAtDiscard = app.LookupCacheShared(); // LookupCacheShared is the app's one local cache
+    g_conflictDiscardHeld[id] = held;
+    AppController* const appPtr = &app;
+    UiDrawSession* const dp = &d;
+    SmatchetToastManager::Instance().PushUndoable(
+        SmatchetLocalization::T("offline.conflict.discarded", "Edit discarded"),
+        SmatchetLocalization::T("offline.conflict.discarded_body", "Undo puts it back in the offline queue."), 8000,
+        [id]() {
+            g_conflictDiscardHeld.erase(id);
+            LOG_INFO("offline: discard of conflicted edit id=%lld undone", static_cast<long long>(id));
+        },
+        [appPtr, dp, id]() { SettleHeldConflictDiscard(*appPtr, *dp, id); });
+}
+
+// Cancel, Close, and Esc with nothing typed: close the resolver. The edit stays queued. A resolution that
+// was typed is kept for the next time this conflict is opened, and the panel says so.
+static void CancelConflictModal(UiDrawSession& d) {
+    const bool kept = KeepConflictDraft(d);
+    d.conflictResolveBuf.clear();
+    ResetConflictKeyboardState();
+    ImGui::CloseCurrentPopup();
+    if (kept) {
+        ArmOfflineQueuePanelStatus(d, SmatchetLocalization::T("offline.conflict.draft_saved",
+                                                              "What you typed is saved, also if Smatchet closes. "
+                                                              "Open the conflict again to go on with it."));
+    }
+}
+
+// The hint after an Esc around a typed resolution makes the same promise as the Cancel message: Cancel keeps the
+// text in the draft store, which outlives the app (#2510).
+static const char* ConflictEscUnsavedHintText() {
+    return SmatchetLocalization::T("offline.conflict.esc_unsaved_kept",
+                                   "Your resolution is not saved. Save it, or click Cancel to come back to it "
+                                   "later: it is kept, also if Smatchet closes.");
+}
+
+struct ConflictModalKeys {
+    bool Save = false;      // Ctrl+Enter, in the panes that have a resolved field
+    bool Close = false;     // an Esc that closes: nothing was typed
+    bool UseMine = false;   // Alt+M, in the panes that offer Use Mine / Use Theirs
+    bool UseTheirs = false; // Alt+T
+};
+
+// Reads the resolver's own keys. Call inside the modal before any of its items are drawn: a key the resolver
+// takes must not also reach the field or button that has the keyboard. `fieldLabel` is the resolved field's
+// label, or null in a pane that has none.
+// - Esc and Ctrl+Enter are the dialog scope's (smatchet::ui::DialogReadKeys): only while the resolver itself
+//   has the keyboard, so a popup above it keeps its keys. The resolved field is the one that counts as
+//   being typed in: the Mine and Theirs panes are read-only fields that can hold the active item too, and a
+//   click into one must not turn the next Esc into "leave the field".
+// - Esc never throws typed text away. With the caret in the field and something typed, the first Esc only
+//   leaves the field: what was typed stays (the field's own Esc would put back its text from before the caret
+//   entered). The next Esc keeps the resolver open and says how to discard. With nothing typed, Esc closes.
+// - Ctrl+Enter saves, in the panes that have a resolved field. The scope leaves the field first and drops nav
+//   activation for the frame: ImGui activates the button under the keyboard cursor on Enter whatever the
+//   modifiers, so Ctrl+Enter with the cursor on Use Theirs would otherwise resolve to the server's value.
+// - Alt+M / Alt+T pick a side, as Use Mine / Use Theirs do, in the panes that have a resolved field. Both
+//   chords in one frame pick neither, so a stray second key never decides.
+static ConflictModalKeys ReadConflictModalKeys(const UiDrawSession& d, const char* fieldLabel) {
+    const ImGuiContext& g = *ImGui::GetCurrentContext();
+    const bool owns =
+        ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows | ImGuiFocusedFlags_NoPopupHierarchy);
+    const ImGuiID fieldId = fieldLabel != nullptr ? ImGui::GetID(fieldLabel) : 0;
+    const bool fieldActive = fieldId != 0 && g.ActiveId == fieldId;
+    const bool nothingTyped = fieldLabel == nullptr || d.conflictResolveBuf.empty() ||
+                              std::strcmp(d.conflictResolveBuf.data(), g_conflictSeed.c_str()) == 0;
+    if (fieldActive) {
+        g_conflictEscUnsavedHint = false;
+    }
+    // A pane with no resolved field has nothing to save: it leaves Ctrl+Enter alone.
+    const smatchet::ui::DialogKeys dialogKeys =
+        smatchet::ui::DialogReadKeys(g_conflictDialog, nothingTyped, fieldLabel != nullptr, fieldId);
+
+    ConflictModalKeys keys;
+    keys.Save = dialogKeys.Submit;
+    const bool escCancels = dialogKeys.Esc == smatchet::dialogkeys::EscapeAction::Cancel;
+    keys.Close = escCancels && nothingTyped;
+    if (escCancels && !nothingTyped) {
+        g_conflictEscUnsavedHint = true;
+    }
+    if (fieldLabel != nullptr && owns) {
+        const bool mine = ImGui::IsKeyChordPressed(ImGuiMod_Alt | ImGuiKey_M);
+        const bool theirs = ImGui::IsKeyChordPressed(ImGuiMod_Alt | ImGuiKey_T);
+        keys.UseMine = mine && !theirs;
+        keys.UseTheirs = theirs && !mine;
+    }
+    if (fieldActive && (keys.UseMine || keys.UseTheirs)) {
+        ImGui::ClearActiveID();
+    }
+    return keys;
+}
+
+// Puts the caret in the resolved field, once per request; call right before the field. When the request
+// waits, is dropped or is taken: smatchet::dialogkeys::ResolveCaretRequest. Here the Enter that is waited
+// out is the one that opened the resolver from the row: repeated into the field it would save a value
+// unasked, or type newlines into the text.
+static void TakeConflictCaretRequest() {
+    if (!g_conflictFocusFieldPending) {
+        return;
+    }
+    const ImGuiContext& g = *ImGui::GetCurrentContext();
+    const smatchet::dialogkeys::CaretRequest request = smatchet::dialogkeys::ResolveCaretRequest(
+        ImGui::IsKeyDown(ImGuiKey_Enter) || ImGui::IsKeyDown(ImGuiKey_KeypadEnter),
+        g.MovingWindow != nullptr || ImGui::IsDragDropActive(),
+        ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows | ImGuiFocusedFlags_NoPopupHierarchy));
+    if (request == smatchet::dialogkeys::CaretRequest::Wait) {
+        return;
+    }
+    g_conflictFocusFieldPending = false;
+    if (request == smatchet::dialogkeys::CaretRequest::Take) {
+        ImGui::SetKeyboardFocusHere();
+    }
+}
+
+// Use Mine / Use Theirs, by click or by Alt+M / Alt+T, with each button naming its key. Shared by the text and
+// the scalar panes, so the two keep the same keys. `resolve` gets the chosen side's value. One side per frame,
+// and none once the conflict is resolved: a click on one button with the other's chord in the same frame
+// resolves once, to the clicked side.
+template <typename Resolve>
+static void DrawConflictPickButtons(const UiDrawSession& d, const ConflictModalCtx& cc, const ConflictModalKeys& keys,
+                                    Resolve&& resolve) {
+    const bool mineClicked = smatchet::ui::KeyHintButton("Use Mine", "Alt+M", ImVec2(110, 0));
+    ImGui::SameLine();
+    const bool theirsClicked = smatchet::ui::KeyHintButton("Use Theirs", "Alt+T", ImVec2(110, 0));
+    if (d.conflictResolveDbId == 0) {
+        return;
+    }
+    if (mineClicked || (keys.UseMine && !theirsClicked)) {
+        resolve(cc.Mine);
+    } else if (theirsClicked || keys.UseTheirs) {
+        resolve(cc.Theirs);
+    }
+}
+
+static void DrawConflictKeysHint(const char* key, const char* fallback) {
+    ImGui::TextDisabled("%s", SmatchetLocalization::T(key, fallback));
 }
 
 // Keep both the popup and its editor buffer intact until the queue accepts the resolution.
@@ -1199,6 +1548,7 @@ static void HandleConflictRequeueResult(UiDrawSession& d, bool requeued, const c
 static void DrawConflictPaneText(OfflineDrawCtx& octx, const ConflictModalCtx& cc) {
     AppController& app = octx.app;
     UiDrawSession& d = octx.d;
+    const ConflictModalKeys keys = ReadConflictModalKeys(d, "##CRResolved");
 
     const ImVec2 vp = ImGui::GetMainViewport()->Size;
     const float halfW = vp.x * 0.28f;
@@ -1225,6 +1575,7 @@ static void DrawConflictPaneText(OfflineDrawCtx& octx, const ConflictModalCtx& c
     if (d.conflictResolveBuf.empty()) {
         d.conflictResolveBuf.assign(64 * 1024, '\0');
     }
+    TakeConflictCaretRequest();
     ImGui::InputTextMultiline("##CRResolved", d.conflictResolveBuf.data(), d.conflictResolveBuf.size(),
                               ImVec2(-FLT_MIN, resolvedH), ImGuiInputTextFlags_AllowTabInput);
 
@@ -1242,34 +1593,102 @@ static void DrawConflictPaneText(OfflineDrawCtx& octx, const ConflictModalCtx& c
                                     kConflictNotRequeued);
     };
 
-    if (ImGui::Button("Use Mine", ImVec2(110, 0))) {
-        doResolve(cc.Mine);
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Use Theirs", ImVec2(110, 0))) {
-        doResolve(cc.Theirs);
-    }
+    DrawConflictPickButtons(d, cc, keys, doResolve);
     ImGui::SameLine();
     const bool saveEnabled = !hasConflictMarkers;
     if (!saveEnabled)
         ImGui::BeginDisabled();
-    if (ImGui::Button("Save resolved", ImVec2(130, 0))) {
-        doResolve(std::string(d.conflictResolveBuf.data()));
-    }
+    const bool saveClicked =
+        smatchet::ui::KeyHintButton("Save resolved", smatchet::ui::CtrlEnterKeyName(), ImVec2(130, 0));
     if (!saveEnabled)
         ImGui::EndDisabled();
+    // Ctrl+Enter saves under the same rule as the button: not while a conflict marker is left. Neither the
+    // key nor the button does anything once Use Mine or Use Theirs has resolved the conflict earlier in this
+    // frame: the resolution text is gone by then.
+    const bool stillOpen = d.conflictResolveDbId != 0;
+    const bool keyboardSave = keys.Save && stillOpen;
+    if ((saveClicked || keyboardSave) && saveEnabled && stillOpen) {
+        doResolve(std::string(d.conflictResolveBuf.data()));
+    }
+    if (keyboardSave && (!saveEnabled || !d.conflictResolveError.empty())) {
+        g_conflictFocusFieldPending = true; // turned down: the caret goes back into the text to fix it
+    }
     ImGui::SameLine();
-    if (ImGui::Button("Cancel", ImVec2(80, 0))) {
-        d.conflictResolveBuf.clear();
-        ImGui::CloseCurrentPopup();
+    if (ImGui::Button("Cancel", ImVec2(80, 0)) || keys.Close) {
+        CancelConflictModal(d);
+    }
+    DrawConflictKeysHint("offline.conflict.keys_text",
+                         "Ctrl+Enter saves. Esc leaves the text box and keeps what you typed.");
+}
+
+// What kind of value the queued edit's field takes, for the hint under the resolved-value box and for the text
+// shown when the replay turns the value down (#115). The kind comes from the conflict context: the kind the queue
+// service recorded, else the field id (a Jira sprint is a custom field whose id does not say so, #2513).
+enum class ScalarConflictKind : unsigned char { Estimate, Sprint, Other };
+
+static ScalarConflictKind ScalarKindForField(const std::string& fieldId, const std::string& fieldKind) {
+    if (TrackerFieldValueUtils::IsTimeDurationField(fieldId)) {
+        return ScalarConflictKind::Estimate;
+    }
+    if (fieldKind == "sprint") {
+        return ScalarConflictKind::Sprint;
+    }
+    return ToLowerAsciiCopy(fieldId).find("sprint") != std::string::npos ? ScalarConflictKind::Sprint
+                                                                         : ScalarConflictKind::Other;
+}
+
+static TrackerParseExplain::ParseMessageId RejectionIdForKind(ScalarConflictKind kind) {
+    switch (kind) {
+    case ScalarConflictKind::Estimate:
+        return TrackerParseExplain::ParseMessageId::ConflictValueRejectedEstimate;
+    case ScalarConflictKind::Sprint:
+        return TrackerParseExplain::ParseMessageId::ConflictValueRejectedSprint;
+    case ScalarConflictKind::Other:
+    default:
+        return TrackerParseExplain::ParseMessageId::ConflictValueRejectedGeneric;
     }
 }
 
+static const char* ScalarHintForKind(ScalarConflictKind kind) {
+    switch (kind) {
+    case ScalarConflictKind::Estimate:
+        return SmatchetLocalization::T("offline.conflict.hint.estimate", "An estimate takes a time like 3d or 2h 30m.");
+    case ScalarConflictKind::Sprint:
+        return SmatchetLocalization::T("offline.conflict.hint.sprint", "A sprint takes its name or its id.");
+    case ScalarConflictKind::Other:
+    default:
+        return SmatchetLocalization::T("offline.conflict.hint.other", "Enter one of this field's own values.");
+    }
+}
+
+// The value as it will be sent: an estimate is read the tolerant way ("1.5d", "90 m") and sent as "1d 4h" / "1h 30m".
+// `problem` is set when an estimate does not read, and Save value stays off until it does.
+static std::string ResolvedValueToSend(const std::string& typed, ScalarConflictKind kind,
+                                       TrackerParseExplain::ParseMessage& problem) {
+    problem = TrackerParseExplain::ParseMessage();
+    if (kind != ScalarConflictKind::Estimate) {
+        return typed;
+    }
+    const TrackerParseExplain::DurationParse parsed =
+        TrackerParseExplain::ParseDurationInput(typed, TrackerParseExplain::BareNumberUnit::Minutes);
+    if (parsed.Ok) {
+        return parsed.Canonical;
+    }
+    problem =
+        parsed.Empty
+            ? TrackerParseExplain::ParseMessage{TrackerParseExplain::ParseMessageId::ConflictValueRejectedEstimate,
+                                                std::string(), 0, 0}
+            : parsed.Message;
+    return typed;
+}
+
 // Scalar conflict pane (`kind:"scalar"`): mine vs theirs + an editable value. Use Mine / Use
-// Theirs / Save edited. Writes the chosen value verbatim (no Markdown reconversion).
+// Theirs / Save edited. Writes the chosen value as it is (no Markdown reconversion); an estimate is sent in its
+// canonical form ("1h 30m"), read the tolerant way first.
 static void DrawConflictPaneScalar(OfflineDrawCtx& octx, const ConflictModalCtx& cc) {
     AppController& app = octx.app;
     UiDrawSession& d = octx.d;
+    const ConflictModalKeys keys = ReadConflictModalKeys(d, "##SCResolved");
 
     const ImVec2 vp = ImGui::GetMainViewport()->Size;
     const float halfW = vp.x * 0.28f;
@@ -1293,43 +1712,73 @@ static void DrawConflictPaneScalar(OfflineDrawCtx& octx, const ConflictModalCtx&
     if (d.conflictResolveBuf.empty()) {
         d.conflictResolveBuf.assign(8 * 1024, '\0');
     }
+    TakeConflictCaretRequest();
     ImGui::SetNextItemWidth(-FLT_MIN);
-    ImGui::InputText("##SCResolved", d.conflictResolveBuf.data(), d.conflictResolveBuf.size());
+    // The value is selected whenever the caret enters, by key or by click, so typing replaces it. An arrow
+    // key or a second click places the caret and keeps it.
+    const bool enterSaves = ImGui::InputText("##SCResolved", d.conflictResolveBuf.data(), d.conflictResolveBuf.size(),
+                                             ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
     ImGui::Spacing();
+
+    // The kind of value this field takes: a hint while it reads, the parser's reason while it does not (#115).
+    const ScalarConflictKind kind = ScalarKindForField(cc.FieldId, cc.FieldKind);
+    TrackerParseExplain::ParseMessage valueProblem;
+    const std::string valueToSend = ResolvedValueToSend(std::string(d.conflictResolveBuf.data()), kind, valueProblem);
+    if (valueProblem.IsError()) {
+        smatchet::ui::DrawInlineParseError(valueProblem);
+    } else {
+        ImGui::TextDisabled("%s", ScalarHintForKind(kind));
+    }
 
     auto doResolve = [&](const std::string& chosen) {
         const bool requeued = app.ResolveFieldEditConflict(d.conflictResolveDbId, chosen, std::string(), "scalar");
-        HandleConflictRequeueResult(d, requeued, "Conflict resolved — edit re-queued for replay.",
-                                    "That value cannot be used for this field, so the edit is still waiting and "
-                                    "your resolution is still here. Enter one of the field's values: for a sprint, "
-                                    "its name or id; for an estimate, a value such as 3d.");
+        TrackerParseExplain::ParseMessage rejected;
+        rejected.Id = RejectionIdForKind(kind);
+        const std::string failure =
+            TrackerParseExplain::DescribeParseMessage(rejected) + " " +
+            SmatchetLocalization::T("offline.conflict.kept_edit",
+                                    "The edit is still waiting and your resolution is still here.");
+        HandleConflictRequeueResult(d, requeued, "Conflict resolved — edit re-queued for replay.", failure.c_str());
     };
 
-    if (ImGui::Button("Use Mine", ImVec2(110, 0))) {
-        doResolve(cc.Mine);
+    DrawConflictPickButtons(d, cc, keys, doResolve);
+    ImGui::SameLine();
+    // Neither a key nor the button does anything once Use Mine or Use Theirs has resolved the conflict
+    // earlier in this frame: the resolution text is gone by then.
+    const bool stillOpen = d.conflictResolveDbId != 0;
+    const bool saveBlocked = valueProblem.IsError();
+    const bool keyboardSave = (enterSaves || keys.Save) && stillOpen && !saveBlocked;
+    if (saveBlocked) {
+        ImGui::BeginDisabled();
+    }
+    const bool saveClicked =
+        smatchet::ui::KeyHintButton("Save value", smatchet::ui::CtrlEnterKeyName(), ImVec2(130, 0));
+    if (saveBlocked) {
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip("%s", TrackerParseExplain::DescribeParseMessage(valueProblem).c_str());
+        }
+    }
+    if ((saveClicked || keyboardSave) && stillOpen) {
+        doResolve(valueToSend);
+        if (keyboardSave && !d.conflictResolveError.empty()) {
+            g_conflictFocusFieldPending = true; // the value was turned down: caret back in the field to fix it
+        }
     }
     ImGui::SameLine();
-    if (ImGui::Button("Use Theirs", ImVec2(110, 0))) {
-        doResolve(cc.Theirs);
+    if (ImGui::Button("Cancel", ImVec2(80, 0)) || keys.Close) {
+        CancelConflictModal(d);
     }
-    ImGui::SameLine();
-    if (ImGui::Button("Save value", ImVec2(130, 0))) {
-        doResolve(std::string(d.conflictResolveBuf.data()));
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Cancel", ImVec2(80, 0))) {
-        d.conflictResolveBuf.clear();
-        ImGui::CloseCurrentPopup();
-    }
+    DrawConflictKeysHint("offline.conflict.keys_scalar", "Enter saves. Esc leaves the field and keeps what you typed.");
 }
 
 // Unverified pane for the `unverified` kind, where the server value could not be read. The
 // Force Mine button replays the queued edit (an Original Estimate edit sends only that estimate); the Discard
-// button hard-deletes the queue
-// row and writes an audit entry.
+// button deletes the queue row behind an Undo toast (DiscardConflictEditWithUndo).
 static void DrawConflictPaneUnverified(OfflineDrawCtx& octx, const ConflictModalCtx& cc) {
     AppController& app = octx.app;
     UiDrawSession& d = octx.d;
+    const ConflictModalKeys keys = ReadConflictModalKeys(d, nullptr);
 
     ImGui::TextDisabled("The server value for this field couldn't be read, so we can't tell whether it changed.");
     ImGui::Spacing();
@@ -1344,24 +1793,21 @@ static void DrawConflictPaneUnverified(OfflineDrawCtx& octx, const ConflictModal
     }
     ImGui::SameLine();
     if (ImGui::Button("Discard my edit", ImVec2(150, 0))) {
-        // Hard-delete the queue row; DeletePendingFieldEdits writes the audit entry (ADR-0016 —
-        // dead-letter stays failures-only; the audit log carries discard traceability).
-        app.DeletePendingFieldEdits({d.conflictResolveDbId});
-        FinishConflictModal(d, "Edit discarded.");
+        DiscardConflictEditWithUndo(app, d);
     }
     ImGui::SameLine();
-    if (ImGui::Button("Cancel", ImVec2(80, 0))) {
-        d.conflictResolveBuf.clear();
-        ImGui::CloseCurrentPopup();
+    if (ImGui::Button("Cancel", ImVec2(80, 0)) || keys.Close) {
+        CancelConflictModal(d);
     }
 }
 
 // Non-actionable pane for a malformed / unknown conflict_context_json (Valid==false). Renders a
-// read-only explanation and offers ONLY Close + a hard Discard — never Use Mine/Theirs/Force/Save,
+// read-only explanation and offers ONLY Close + Discard (undoable) — never Use Mine/Theirs/Force/Save,
 // which on a corrupt context could resolve the row to empty content and clobber the user's edit.
 static void DrawConflictPaneUnknown(OfflineDrawCtx& octx) {
     UiDrawSession& d = octx.d;
     AppController& app = octx.app;
+    const ConflictModalKeys keys = ReadConflictModalKeys(d, nullptr);
 
     ImGui::TextDisabled("Conflict details could not be read.");
     ImGui::Spacing();
@@ -1375,14 +1821,11 @@ static void DrawConflictPaneUnknown(OfflineDrawCtx& octx) {
     ImGui::Spacing();
 
     if (ImGui::Button("Discard my edit", ImVec2(150, 0))) {
-        // Hard-delete the queue row; DeletePendingFieldEdits writes the audit entry (ADR-0016).
-        app.DeletePendingFieldEdits({d.conflictResolveDbId});
-        FinishConflictModal(d, "Edit discarded.");
+        DiscardConflictEditWithUndo(app, d);
     }
     ImGui::SameLine();
-    if (ImGui::Button("Close", ImVec2(80, 0))) {
-        d.conflictResolveBuf.clear();
-        ImGui::CloseCurrentPopup();
+    if (ImGui::Button("Close", ImVec2(80, 0)) || keys.Close) {
+        CancelConflictModal(d);
     }
 }
 
@@ -1415,10 +1858,19 @@ static void DrawOfflineConflictModal(OfflineDrawCtx& octx) {
             const size_t n = (std::min)(seed.size(), static_cast<size_t>(64 * 1024 - 1));
             std::memcpy(d.conflictResolveBuf.data(), seed.data(), n);
         }
+        // Keyboard: the caret starts in the resolved field (the panes without one have nothing to type in),
+        // and what the field holds now is the baseline for "nothing typed".
+        g_conflictSeed.assign(d.conflictResolveBuf.empty() ? "" : d.conflictResolveBuf.data());
+        g_conflictFocusFieldPending = !d.conflictResolveBuf.empty();
+        g_conflictDialog = smatchet::ui::DialogScopeState();
+        g_conflictEscUnsavedHint = false;
+        // A resolution typed here before and cancelled comes back. The baseline stays the seed, so the
+        // restored text counts as typed: Esc does not close around it.
+        RestoreConflictDraft(d);
     }
 
-    if (ImGui::BeginPopupModal("ResolveMergeConflict", nullptr,
-                               ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings)) {
+    if (smatchet::ui::BeginDialog(g_conflictDialog, "ResolveMergeConflict", nullptr,
+                                  ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings)) {
         const ConflictModalCtx cc = ParseConflictModalCtx(d.conflictContextJson);
         if (!cc.Valid) {
             DrawConflictPaneUnknown(octx);
@@ -1432,13 +1884,41 @@ static void DrawOfflineConflictModal(OfflineDrawCtx& octx) {
         if (!d.conflictResolveError.empty()) {
             ImGui::TextWrapped("%s", d.conflictResolveError.c_str());
         }
-        ImGui::EndPopup();
-    } else if (!d.conflictResolveBuf.empty() && d.conflictResolveDbId == 0) {
-        d.conflictResolveBuf.clear();
+        if (g_conflictDraftRestored) {
+            if (ImGui::Button(SmatchetLocalization::T("offline.conflict.start_over", "Start over"))) {
+                DropConflictDraft(d);
+            }
+            ImGui::SameLine();
+            ImGui::TextDisabled("%s", SmatchetLocalization::T("offline.conflict.draft_restored",
+                                                              "This is what you typed here before you cancelled."));
+        }
+        if (g_conflictEscUnsavedHint) {
+            ImGui::TextWrapped("%s", ConflictEscUnsavedHintText());
+        }
+        smatchet::ui::EndDialog(g_conflictDialog);
+    } else {
+        if (!d.conflictResolveBuf.empty() && d.conflictResolveDbId == 0) {
+            d.conflictResolveBuf.clear();
+        }
     }
 }
 
 } // namespace
+
+bool SmatchetOfflineConflictUnsavedHintShownForTest() { return g_conflictEscUnsavedHint; }
+
+const char* SmatchetOfflineConflictUnsavedHintTextForTest() { return ConflictEscUnsavedHintText(); }
+
+bool SmatchetOfflineConflictDraftRestoredForTest() { return g_conflictDraftRestored; }
+
+void SmatchetOfflineConflictDraftsClearForTest() {
+    smatchet::drafts::EraseSurface(kConflictDraftSurface);
+    g_conflictDraftRestored = false;
+}
+
+int SmatchetOfflineConflictDiscardHeldCountForTest() { return static_cast<int>(g_conflictDiscardHeld.size()); }
+
+bool SmatchetOfflineConflictDiscardHeldForTest(std::int64_t id) { return g_conflictDiscardHeld.count(id) != 0; }
 
 // P2-M1 confirm modal: opened from RequestOfflineDiscard when the discard set contains
 // rows still queued to replay. Panel-level (outside the row context popup) so the modal
@@ -1448,8 +1928,10 @@ static void DrawOfflineDiscardConfirmModal(OfflineDrawCtx& ctx) {
         ImGui::OpenPopup("Discard queued work?###OfflineDiscardConfirm");
         g_offlineDiscardConfirmRequested = false;
     }
-    if (!ImGui::BeginPopupModal("Discard queued work?###OfflineDiscardConfirm", nullptr,
-                                ImGuiWindowFlags_AlwaysAutoResize)) {
+    // Keys: smatchet::ui::ConfirmFooter. Destructive, so Keep takes the keyboard on open and Enter keeps.
+    static smatchet::ui::DialogScopeState s_discardDialog;
+    if (!smatchet::ui::BeginDialog(s_discardDialog, "Discard queued work?###OfflineDiscardConfirm", nullptr,
+                                   ImGuiWindowFlags_AlwaysAutoResize)) {
         return;
     }
     ImGui::TextWrapped("%s", SmatchetLocalization::Format(
@@ -1458,17 +1940,16 @@ static void DrawOfflineDiscardConfirmModal(OfflineDrawCtx& ctx) {
                                  "of that offline work. Discard deletes them permanently.",
                                  static_cast<int>(g_offlineDiscardConfirmKeys.size())));
     ImGui::Spacing();
-    if (ImGui::Button("Discard rows")) {
+    const smatchet::dialogkeys::ConfirmPick pick =
+        smatchet::ui::ConfirmFooter(s_discardDialog, smatchet::ui::DestructiveFooter("Discard rows", "Keep"));
+    if (pick == smatchet::dialogkeys::ConfirmPick::Primary) {
         DiscardOfflineRowKeys(ctx, g_offlineDiscardConfirmKeys);
         g_offlineDiscardConfirmKeys.clear();
         ImGui::CloseCurrentPopup();
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Keep")) {
+    } else if (pick == smatchet::dialogkeys::ConfirmPick::Cancel) {
         g_offlineDiscardConfirmKeys.clear();
-        ImGui::CloseCurrentPopup();
     }
-    ImGui::EndPopup();
+    smatchet::ui::EndDialog(s_discardDialog);
 }
 
 bool DrawUnifiedOfflineQueuesPanel(AppController& app, UiDrawSession& d) {
@@ -1476,12 +1957,13 @@ bool DrawUnifiedOfflineQueuesPanel(AppController& app, UiDrawSession& d) {
     const std::shared_ptr<const OfflineQueueSnapshot> queues = app.GetOfflineQueueSnapshot();
     const bool queuesEmpty = queues->PendingCreates.empty() && queues->DeadCreates.empty() &&
                              queues->PendingEdits.empty() && queues->DeadEdits.empty();
+    std::vector<UnifiedOfflineRow> rows =
+        BuildUnifiedOfflineRows(queues->PendingCreates, queues->DeadCreates, queues->PendingEdits, queues->DeadEdits);
+    // Before the empty-queue return: a discard that deleted the last queued row is forgotten here.
+    DropHeldConflictDiscards(app, d, rows);
     if (queuesEmpty && !SmatchetOfflineQueueActionsUi::HasRows(app)) {
         return false;
     }
-
-    std::vector<UnifiedOfflineRow> rows =
-        BuildUnifiedOfflineRows(queues->PendingCreates, queues->DeadCreates, queues->PendingEdits, queues->DeadEdits);
     PruneOfflineSelectionToLiveRows(rows);
     ExpireOfflinePanelStatus(d);
 

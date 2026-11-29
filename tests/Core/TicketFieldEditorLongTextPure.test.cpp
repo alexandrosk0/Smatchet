@@ -202,6 +202,27 @@ TEST_CASE("ShouldQueueLongTextEdit: a real edit still queues") {
     CHECK(TicketFieldEditorLongTextPure::ShouldQueueLongTextEdit("same", "same") == false);
 }
 
+TEST_CASE("ShouldConfirmLongTextDiscard: only typed text that a close would lose asks first") {
+    using TicketFieldEditorLongTextPure::ShouldConfirmLongTextDiscard;
+    CHECK(ShouldConfirmLongTextDiscard("edited", "seed", /*seedLoading=*/false) == true);
+    CHECK(ShouldConfirmLongTextDiscard("", "seed", false) == true); // clearing the field is an edit too
+    CHECK(ShouldConfirmLongTextDiscard("same", "same", false) == false);
+    CHECK(ShouldConfirmLongTextDiscard("", "", false) == false);
+}
+
+TEST_CASE("ShouldConfirmLongTextDiscard: a seed still loading has nothing to lose") {
+    using TicketFieldEditorLongTextPure::ShouldConfirmLongTextDiscard;
+    // The buffer holds a placeholder the worker's post-back overwrites, typed-over or not.
+    CHECK(ShouldConfirmLongTextDiscard("Loading description...", "Loading description...", true) == false);
+    CHECK(ShouldConfirmLongTextDiscard("typed over the placeholder", "Loading description...", true) == false);
+}
+
+TEST_CASE("ShouldConfirmLongTextDiscard: an untouched truncated document closes without asking") {
+    const std::string fullSeed(100 * 1024, 'z');
+    const auto plan = TicketFieldEditorLongTextPure::PlanSeedCopy(fullSeed, 64 * 1024);
+    CHECK(TicketFieldEditorLongTextPure::ShouldConfirmLongTextDiscard(plan.Shown, plan.Shown, false) == false);
+}
+
 TEST_CASE("AssessLongTextSaveFidelity: clean save has no loss and no ack gate") {
     const auto f = TicketFieldEditorLongTextPure::AssessLongTextSaveFidelity(
         /*rawMode=*/false, /*droppedAdfNodeTypes=*/{}, /*roundTripLossy=*/false, /*seedTruncated=*/false,
@@ -220,8 +241,8 @@ TEST_CASE("AssessLongTextSaveFidelity: truncation is a definite loss and gates S
 }
 
 TEST_CASE("AssessLongTextSaveFidelity: dropped ADF nodes gate Save and list up to five") {
-    const auto f = TicketFieldEditorLongTextPure::AssessLongTextSaveFidelity(
-        false, {"panel", "mention", "inlineCard"}, false, false, false);
+    const auto f = TicketFieldEditorLongTextPure::AssessLongTextSaveFidelity(false, {"panel", "mention", "inlineCard"},
+                                                                             false, false, false);
     CHECK(f.LossPossible == true);
     CHECK(f.RequireAck == true);
     CHECK(f.ToastSummary.find("panel") != std::string::npos);
@@ -230,8 +251,8 @@ TEST_CASE("AssessLongTextSaveFidelity: dropped ADF nodes gate Save and list up t
 }
 
 TEST_CASE("AssessLongTextSaveFidelity: more than five dropped node types are elided with an ellipsis") {
-    const auto f = TicketFieldEditorLongTextPure::AssessLongTextSaveFidelity(
-        false, {"a", "b", "c", "d", "e", "f", "g"}, false, false, false);
+    const auto f = TicketFieldEditorLongTextPure::AssessLongTextSaveFidelity(false, {"a", "b", "c", "d", "e", "f", "g"},
+                                                                             false, false, false);
     CHECK(f.RequireAck == true);
     CHECK(f.ToastSummary.find("...") != std::string::npos);
     // The sixth+ node types are not spelled out.
@@ -278,4 +299,34 @@ TEST_CASE("AssessLongTextSaveFidelity: multiple signals join in precedence order
     CHECK(dropped < rt);
     CHECK(rt < raw);
     CHECK(f.ToastSummary.find("; ") != std::string::npos);
+}
+
+TEST_CASE("LongTextDraftScope names the tracker site, the issue and the field (#2504)") {
+    using TicketFieldEditorLongTextPure::LegacyLongTextDraftScope;
+    using TicketFieldEditorLongTextPure::LongTextDraftScope;
+    CHECK(LongTextDraftScope("site-a", "PROJ-12", "description") == "site-a|PROJ-12|description");
+    // The same issue key on two sites keeps two drafts.
+    CHECK(LongTextDraftScope("site-a", "PROJ-12", "description") !=
+          LongTextDraftScope("site-b", "PROJ-12", "description"));
+    CHECK(LongTextDraftScope("site-a", "PROJ-12", "description") !=
+          LongTextDraftScope("site-a", "PROJ-12", "environment"));
+    // No site to name: nothing is kept.
+    CHECK(LongTextDraftScope("", "PROJ-12", "description").empty());
+    CHECK(LegacyLongTextDraftScope("PROJ-12", "description") == "PROJ-12|description");
+    CHECK(LongTextDraftScope("site-a", "PROJ-12", "description") != LegacyLongTextDraftScope("PROJ-12", "description"));
+}
+
+TEST_CASE("LegacyLongTextDraftAdoptable: a site-less draft comes back only when one site is open (#2504)") {
+    using TicketFieldEditorLongTextPure::LegacyLongTextDraftAdoptable;
+    // Every live pane is on the editor's site: no other site could have kept it.
+    CHECK(LegacyLongTextDraftAdoptable({"site-a"}, "site-a"));
+    CHECK(LegacyLongTextDraftAdoptable({"site-a", "site-a"}, "site-a"));
+    // Two sites open: the draft could belong to either, so neither gets it.
+    CHECK_FALSE(LegacyLongTextDraftAdoptable({"site-a", "site-b"}, "site-a"));
+    CHECK_FALSE(LegacyLongTextDraftAdoptable({"site-a", "site-b"}, "site-b"));
+    // The one live site is not the editor's.
+    CHECK_FALSE(LegacyLongTextDraftAdoptable({"site-b"}, "site-a"));
+    // No site to name, or no live context.
+    CHECK_FALSE(LegacyLongTextDraftAdoptable({"site-a"}, ""));
+    CHECK_FALSE(LegacyLongTextDraftAdoptable({}, "site-a"));
 }

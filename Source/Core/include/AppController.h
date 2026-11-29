@@ -98,6 +98,8 @@ class AiAssistantController;
 // Leaf pure header (STL-only): supplies smatchet::MembershipRemovalVerdict, named
 // by-value in the membership-reconcile private method decls below (S1c-3, item 10).
 #include "Sync/MembershipDiffPure.h"
+// Leaf pure header: the cache-state vocabulary (LocalCacheState / CacheEnqueueBlock / LocalCacheStatus).
+#include "Persistence/LocalCacheStatusPure.h"
 // Leaf pure header (STL-only): supplies smatchet::PaneOwnedTicketIdStore, held BY VALUE as the
 // per-pane owned-ticket-id member below, so it cannot be forward-declared.
 #include "Sync/PaneOwnedTicketIdStore.h"
@@ -133,6 +135,13 @@ class AiAssistantController;
 
 class ITrackerBackendFactory;
 class ILookupCache;
+namespace smatchet {
+class LeftViewHistoryService;
+struct LeftViewCapture;
+struct LeftViewRecord;
+struct MembershipReconcilePlan;
+} // namespace smatchet
+struct ViewListingCompletion;
 class LocalCacheManager; // fan-in Phase 1: fwd-decl (was a direct heavy include); `std::unique_ptr<LocalCacheManager>
                          // Cache` member is fine with the incomplete type since ~AppController is out-of-line. Defining
                          // TUs include LocalCacheManager.h directly.
@@ -237,6 +246,8 @@ class AppController : public IAppThreading,
     /// ticket-sync + Lua host, drain buffered log sinks, and run the one-time
     /// legacy-pending offline cleanup.
     void InitConfig(const std::string& dbPath, const std::string& backendType);
+    /// Resolves `dbPath` to the cache's absolute location (`localCacheDbPath_`) and the older locations to import from.
+    void PlanLocalCacheLocation_(const std::string& dbPath);
     /// Eagerly construct the deps adapter + the owned single-responsibility services
     /// (connectivity / editmeta / offline-queue / field-edit / per-context ticket-sync) so every
     /// delegator + adapter override has a live target from the first frame tick. Called once from
@@ -255,13 +266,11 @@ class AppController : public IAppThreading,
     /// No-op (leaving backendFactory_ untouched) otherwise.
     void MaybeInstallGitHubFixtureFactory(const std::string& activeTracker);
 
-    /// InitBackends helper — run the one-time legacy-project / legacy-Plane-view
-    /// sweeps for the resolved backend, each guarded by its own cache_meta marker.
-    void RunLegacyStartupSweeps(const std::string& activeTrackerType);
-    /// InitBackends helper — the one-time cache migrations (tickets_v2 copy, queue key stamp, site-key
-    /// re-key), run before the first ticket read or replay tick. Each is transactional: a failure is logged
-    /// and retried at the next start.
-    void RunOneTimeCacheMigrations(const TrackerConfig& cfg, const std::string& resolvedCacheKey);
+    /// The one-time cache migrations (tickets_v2 copy, queue key stamp, site-key re-key), run on the startup open
+    /// worker before the cache is published, so before the first ticket read or replay tick. Each is transactional: a
+    /// failure is logged and retried at the next start. Static: it touches only `cache`.
+    static void RunOneTimeCacheMigrations_(LocalCacheManager& cache, const std::string& resolvedCacheKey,
+                                           const std::vector<std::pair<std::string, std::string>>& rekeys);
 
     /// Phase 3 — resolve the Lua scripts directory, probe script files, refresh
     /// local data, and restore the field catalog from a local snapshot when present.
@@ -374,7 +383,49 @@ class AppController : public IAppThreading,
      */
     VoidResult
     StartRecreateLocalCacheDatabase(std::function<void(const smatchet::sync::CacheRecreateOutcome&)> onDone) override;
+    VoidResult
+    StartRepairLocalCacheDatabase(std::function<void(const smatchet::sync::CacheRecreateOutcome&)> onDone) override;
     bool IsLocalCacheRecreating() const override { return cacheRecreating_.load(); }
+    /// True from `Initialize` (or a retry) until the cache open has finished and been published. Any thread.
+    bool IsLocalCacheOpening() const;
+    /// Counts the opens that have been published (startup, and every Retry): 0 until the first. Any thread. A panel
+    /// that read the cache once compares it with the value it last saw to notice a later open.
+    unsigned LocalCacheOpenGeneration() const { return localCacheOpenGeneration_.load(std::memory_order_acquire); }
+    /// UI thread: waits up to `timeout` for the open to finish, running the main-thread completions meanwhile (the
+    /// one-shot CLI has no frame loop to do that). True once the cache is open (ready or session-only).
+    bool WaitForLocalCacheOpen(std::chrono::milliseconds timeout);
+    /// UI thread: tries the durable file again after a session-only start (the Preferences "Retry"). The open runs on
+    /// a worker behind the same gate as the first one; on success a full sync follows. Err when it cannot start.
+    VoidResult StartReopenLocalCache() override;
+    /// TEST SEAM (headless AppController tests): the startup open for `dbPath` and cache key `cacheKey`, as
+    /// `InitBackends` launches it, without a full `Initialize`. Raises the gate and sets the state to Opening. No
+    /// production caller.
+    void StartStartupCacheOpenForTest(const std::string& dbPath, const std::string& cacheKey,
+                                      const std::vector<std::string>& legacyCandidates = std::vector<std::string>());
+    /// TEST SEAM (headless AppController tests, bucket-E): publishes `status` as the cache's status; `notify` arms the
+    /// one-shot startup notice for it. No production caller.
+    void SetLocalCacheStatusForTest(const smatchet::persistence::LocalCacheStatus& status, bool notify = false) {
+        SetLocalCacheStatus_(status, notify);
+    }
+    /// TEST SEAM: while set, each repair's first open throws right after the damaged file was moved aside, to exercise
+    /// the retry that carries the queues over from the moved copy (the retry itself is unaffected). No production
+    /// caller.
+    void SetRepairFailAfterQuarantineForTest(bool fail) { repairFailAfterQuarantineForTest_ = fail; }
+    /// TEST SEAM (headless AppController tests): the next `TickAllContexts` checks the cache retention sweep at once
+    /// instead of after the startup delay. No production caller.
+    void MakeCacheRetentionCheckDueForTest() { nextRetentionCheckAt_ = std::chrono::steady_clock::now(); }
+    /// Before `Initialize`: false stops the one-time copy of a cache file left at an older location (an explicit
+    /// `SMATCHET_USER_DATA` directory is a sandbox, not a place to adopt the user's real cache from).
+    void SetLegacyCacheImportEnabled(bool enabled) { legacyCacheImportEnabled_ = enabled; }
+    /// Why a durable offline enqueue is refused right now (`None` = allowed). Any thread; lock-free.
+    smatchet::persistence::CacheEnqueueBlock LocalCacheEnqueueBlock() const;
+    smatchet::persistence::LocalCacheStatus GetLocalCacheStatus() const override;
+    /// One-shot startup notice for the user about the cache (a session-only run, a rebuild); "" when there is none, and
+    /// after it has been taken. UI thread.
+    std::string TakeLocalCacheStartupNotice();
+    /// One-shot notice that a write on the open cache reported corruption and a repair is on offer (Preferences >
+    /// General); "" when there is none, or once the same cache object has been reported. UI thread, no SQLite.
+    std::string TakeLocalCacheRepairNotice();
 
     /// Bucket-E (ImGui Test Engine) opt-in: ensure a live LocalCacheManager + the
     /// owned offline-queue service exist so test scenarios that exercise the
@@ -392,10 +443,73 @@ class AppController : public IAppThreading,
     /// cache database path, so `StartRecreateLocalCacheDatabase` has a real file to withdraw, wipe and reopen without
     /// a full `Initialize`. No production caller.
     bool OpenLocalCacheFileForTest(const std::string& dbPath);
+    /// TEST SEAM (headless AppController tests): counts every time a pane's roster is brought up to date from the
+    /// local cache (each time `RefreshLocalDataCheckedImpl_` reaches its read, and each time `ApplySavedRowToPane_`
+    /// starts) into `counter`, which the test keeps past `~AppController` to see what the shutdown flush did. Set once
+    /// before any worker runs. No production caller.
+    void SetLocalDataRefreshCounterForTest(std::shared_ptr<std::atomic<std::uint32_t>> counter);
+    /// TEST SEAM (UI tests): marks the queued field edit `id` as suspended on a conflict carrying `contextJson`,
+    /// the state the replay's conflict gate writes, then asks for the queue view to be reread (on a worker, so
+    /// the caller waits for `GetOfflineQueueSnapshot` to show it). Writes state only: no conflict logic runs.
+    /// Returns false without a live cache or queue. No production caller.
+    bool MarkFieldEditConflictForTest(std::int64_t id, const std::string& contextJson);
+    /// TEST SEAM (headless AppController tests): runs the pane sync kick's catalog step for pane `paneId`, whose
+    /// backend is already in place, as if the kick had resolved a view whose query is `ownViewQuery`: the project
+    /// derivation, the off-thread fetch or saved-snapshot fallback, and the apply all run as in production. The
+    /// caller pumps `mainThreadDispatcher` for the apply. No production caller.
+    void KickPaneCatalogFetchForTest(const std::string& paneId, const TrackerConfig& cfg,
+                                     const std::string& ownViewQuery);
+    /// TEST SEAM (headless AppController tests): starts the startup restore of the saved field catalog for the
+    /// focused pane exactly as InitFieldCatalog does (the latch, then the snapshot read on a worker), without the
+    /// rest of Initialize. The caller calls PollStartupCatalogRestore until IsStartupCatalogRestorePending clears,
+    /// which runs the production install. No production caller.
+    void LaunchStartupCatalogRestoreForTest(const TrackerConfig& cfg, const std::string& activeTrackerType) {
+        LaunchStartupCatalogRestore_(cfg, activeTrackerType);
+    }
     /// TEST SEAM: how long a cache recreate waits for other owners of the old cache to let go, and for its close to
     /// finish, before it gives up without deleting anything (default 5 s). Set before StartRecreateLocalCacheDatabase.
     void SetCacheRecreateHolderWaitForTest(std::chrono::milliseconds wait) {
         cacheRecreateHolderWaitMs_.store(static_cast<long long>(wait.count()));
+    }
+    /// TEST SEAMS (headless AppController tests, cache-hardening RP-4): the owned id set operations the sync, save,
+    /// purge and retirement paths call, the one-shot restore run on the calling thread, and a wait for the persist
+    /// drain. No production caller.
+    bool TryGetPaneOwnedTicketIdsForTest(const std::string& backendKey, const std::string& paneId,
+                                         std::vector<std::string>& outIds) const {
+        return TryGetPaneOwnedTicketIds(backendKey, paneId, outIds);
+    }
+    void SetPaneOwnedTicketIdsForTest(const std::string& backendKey, const std::string& paneId,
+                                      const std::vector<std::string>& ids) {
+        SetPaneOwnedTicketIds(backendKey, paneId, ids);
+    }
+    bool AddPaneOwnedTicketIdForTest(const std::string& backendKey, const std::string& paneId, const std::string& id) {
+        return AddPaneOwnedTicketId(backendKey, paneId, id);
+    }
+    void DropPaneOwnedTicketIdsForTest(const std::string& backendKey, const std::string& paneId,
+                                       const std::vector<std::string>& ids) {
+        DropPaneOwnedTicketIds(backendKey, paneId, ids);
+    }
+    void ForgetPaneOwnedTicketIdsForTest(const std::string& paneId) { ForgetPaneOwnedTicketIds(paneId); }
+    void RestorePaneOwnedIdsForTest() { EnsurePaneOwnedIdsRestored_(); }
+    void MarkAllPaneOwnedDirtyForTest() { MarkAllPaneOwnedDirty_(); }
+    bool PaneOwnedStaleDeleteReadyForTest() const { return PaneOwnedStaleDeleteReady_(); }
+    bool FlushPaneOwnedPersistForTest(std::chrono::milliseconds timeout) { return paneOwnedPersist_.Flush(timeout); }
+    /// Whether LaunchPaneOwnedRestore_ still has a restore in flight (tests wait for it to finish).
+    bool PaneOwnedRestoreInFlightForTest() const { return paneOwnedRestoreLaunched_.load(); }
+    /// Runs on the drain worker for each pane, after the drain copied the pane's state and before it takes the dirty
+    /// lock: a test changes the store there to land a change between the two. Set only while no drain is queued.
+    void SetPaneOwnedDrainAfterSnapshotHookForTest(std::function<void(const std::string& paneId)> hook) {
+        paneOwnedDrainAfterSnapshotForTest_ = std::move(hook);
+    }
+    /// Counts the restores LaunchPaneOwnedRestore_ starts on a worker (null outside tests). Set before any launch.
+    void SetPaneOwnedRestoreLaunchCounterForTest(std::shared_ptr<std::atomic<std::uint32_t>> counter) {
+        paneOwnedRestoreLaunchCounterForTest_ = std::move(counter);
+    }
+    /// Runs on EnsurePaneLiveSyncStarted's worker with the rows its cache seed read for the pane, before they are
+    /// posted to the UI thread. Set before the kick.
+    void SetPaneSeedReadHookForTest(
+        std::function<void(const std::string& paneId, const std::vector<CachedTicket>& seed)> hook) {
+        paneSeedReadForTest_ = std::move(hook);
     }
 
 #if defined(SMATCHET_WITH_AI)
@@ -442,6 +556,9 @@ class AppController : public IAppThreading,
     /// automation worker sets on a Lua error. UI-thread: call once per frame in OnDraw.
     /// Returns true if the plugin should bring the Scripting window to the foreground.
     bool ConsumeScriptingWindowRequest() override;
+
+    /// The history of issues that left a view. Null only before Initialize.
+    smatchet::LeftViewHistoryService* LeftViewHistory() override { return leftViewHistory_.get(); }
 
     /**
      * Optional host callback for launching URLs.
@@ -761,8 +878,8 @@ class AppController : public IAppThreading,
     // GridContextDepsAdapter). A ctx-less public overload re-resolved focusedContext() at
     // apply time — per-context generation counters can be equal-by-coincidence across panes,
     // passing the gate while focus moved.
-    /// Replace `ticket`'s row in the focused pane at once; its local-cache write and the grid re-read
-    /// run on a worker, in call order (Pillar 2). UI thread.
+    /// Replace `ticket`'s row in the focused pane at once; its local-cache write and the saved row's
+    /// apply to the grid run on a worker, in call order (Pillar 2). UI thread.
     void UpdateTicket(const CachedTicket& ticket);
 
     std::vector<CachedTicket> GetActiveTickets() const;
@@ -812,6 +929,15 @@ class AppController : public IAppThreading,
     std::shared_ptr<const std::vector<TrackerField>> GetAvailableFields() const override {
         const GridContextFieldCatalog& cat = fieldCatalog(); // latch once (Pillar 3)
         std::lock_guard<std::mutex> lk(cat.availableFieldsMutex_);
+        return cat.AvailableFields;
+    }
+    /// GetAvailableFields plus the project that snapshot was fetched for ("" = unscoped), read together under one
+    /// lock so they always describe the same catalog. The grid builds its shared frame index from the snapshot and
+    /// keeps the key beside it, so a components cell never compares against another catalog's project.
+    std::shared_ptr<const std::vector<TrackerField>> GetAvailableFields(std::string& outProjectKey) const {
+        const GridContextFieldCatalog& cat = fieldCatalog(); // latch once (Pillar 3)
+        std::lock_guard<std::mutex> lk(cat.availableFieldsMutex_);
+        outProjectKey = cat.currentCatalogProjectKey_;
         return cat.AvailableFields;
     }
     /// When the field catalog restored at startup was saved from a live fetch (epoch seconds); 0 when none was
@@ -907,6 +1033,9 @@ class AppController : public IAppThreading,
     GridCatalogFetchLatch LatchGridCatalogFetch();
     /// True when `latch` was taken for the pane that is focused now (UI thread).
     bool IsGridCatalogFetchForFocusedPane(const GridCatalogFetchLatch& latch) const;
+    /// True when `latch` was taken for pane `paneId`'s live context, focused or not (UI thread): the grid fetch it
+    /// names is that pane's catalog load, even after focus has moved to another pane.
+    bool IsGridCatalogFetchForPane(const GridCatalogFetchLatch& latch, const std::string& paneId) const;
     /// UI thread: applies the grid's field-catalog fetch result to the pane `latch` names, the way RefreshFieldCatalog
     /// applies its own: the snapshot is keyed by `fetchCfg` and `projectKey` (the configuration and project the fetch
     /// ran with, not whatever is configured when it lands), the Jira-vs-Plane fixups follow `fetchCfg`'s tracker, and
@@ -925,8 +1054,12 @@ class AppController : public IAppThreading,
     void SetAvailableUsers(std::vector<TrackerUser> users);
     /// UI thread. Save a live user roster (smatchet::lookup::SerializeUsers output) to the lookup cache
     /// under `cacheBackendKey`, on a worker, for offline use (Quality Pillar 6). An empty payload saves
-    /// nothing, so an empty or failed fetch never replaces a saved roster.
+    /// nothing, so an empty or failed fetch never replaces a saved roster. Saves for one backend are
+    /// latest-wins: a newer roster replaces one still waiting to be written, so the stored row is always the
+    /// newest and no obsolete write reaches SQLite.
     void SaveAvailableUsersForOfflineAsync(const std::string& cacheBackendKey, std::string usersPayloadJson);
+    /// Blocks until every queued roster save has run, or `timeout` passes (true: none left). Shutdown and tests.
+    bool FlushUsersRosterSaves(std::chrono::milliseconds timeout);
     /// UI thread. When the focused pane has no users yet, load the roster saved by an earlier session
     /// on a worker and apply it on the UI thread, unless a live roster (or another tracker) got there
     /// first. Lets the JQL autocomplete and assignee names work before, or without, a live fetch.
@@ -1051,7 +1184,7 @@ class AppController : public IAppThreading,
     /// The pane `paneId` as a write target, for an edit made in a pane that may not hold focus (the grid).
     /// A pane without a live context yields a target with no backend, so the write fails rather than
     /// landing in another pane. UI thread.
-    PendingActionTarget LatchPendingActionTargetForPane(const std::string& paneId) const;
+    PendingActionTarget LatchPendingActionTargetForPane(const std::string& paneId) const override;
     PendingActionSubmitResult SubmitOrQueueComment(const PendingActionTarget& target, const std::string& issueKey,
                                                    const std::string& body) override;
     PendingActionSubmitResult SubmitOrQueueWorklog(const PendingActionTarget& target, const std::string& issueId,
@@ -1114,7 +1247,10 @@ class AppController : public IAppThreading,
     /// True while a prefetch of `issueKey` from the focused pane's tracker is in flight. UI thread, per row.
     bool IsBulkImportPrefetchInFlight(const std::string& issueKey) const;
 
-    const TrackerField* FindFieldById(const std::string& fieldId) const override;
+    /// The focused pane's catalog field with this id, or null. Any thread. The handle shares the lifetime of
+    /// the catalog generation the field was found in, so the field stays readable while the handle is held,
+    /// even after a worker replaces the catalog or a tracker switch clears it.
+    std::shared_ptr<const TrackerField> FindFieldSnapshotById(const std::string& fieldId) const override;
 
     /** Component options for one Jira project key (e.g. "PROJ") in the focused tracker, from
      *  ProjectComponentsCacheService (Quality Pillar 6): the live list, else the list saved from an
@@ -1128,6 +1264,16 @@ class AppController : public IAppThreading,
      *  case), so the catalog's component options are that project's own. Read under
      *  availableFieldsMutex_. */
     bool IsFieldCatalogScopedToProject(const std::string& projectKey) const;
+
+    /** The project the focused context's field catalog was fetched for ("" = unscoped). Read under
+     *  availableFieldsMutex_. */
+    std::string GetFieldCatalogProjectKey() const;
+
+    /** The project grid pane `paneId`'s OWN context catalog was fetched for ("" = unscoped); the
+     *  focused context's for an unknown pane. A pane whose cells read its own catalog (the per-pane
+     *  catalog routing) compares a row's project against this, resolved once per pane per frame, so
+     *  another project's components never stand in for the row's (ComponentOptionsPickPure.h). */
+    std::string GetPaneFieldCatalogProjectKey(const std::string& paneId) const;
 
     /** True when the focused context's field catalog was fetched for the Jira backend WITHOUT a
      *  project scope (#2146): the active view's JQL resolved to no single project, so createmeta
@@ -1165,6 +1311,11 @@ class AppController : public IAppThreading,
     bool CanEditFieldForIssue(const std::string& issueId, const std::string& fieldId,
                               const TrackerField* fieldMeta = nullptr,
                               const std::string* issueTypeKeyOverride = nullptr) const;
+    /// Same check against the tracker namespace `backendKey` and the given issue type, never the focused pane's
+    /// (a pane-bound write, #2260). An empty `issueTypeKey` skips the per-issue-type fallback. Memory read only.
+    bool CanEditFieldForIssueWithType(const std::string& backendKey, const std::string& issueId,
+                                      const std::string& fieldId, const TrackerField* fieldMeta,
+                                      const std::string& issueTypeKey) const;
 
     // Field-edit pipeline delegators — forward to `fieldEdit_` (FieldEditPipelineService, god-object
     // decomposition Phase 2). Every field edit is bound to the pane the user acted in (#2260).
@@ -1447,6 +1598,87 @@ class AppController : public IAppThreading,
     /// Owns the innermost lock in the hierarchy — never take gridContextsMutex_ or a per-context
     /// mutex while inside one of its methods.
     smatchet::PaneOwnedTicketIdStore paneOwnedTicketIds_;
+
+    /// --- Owned id sets across restarts (cache-hardening RP-4, AppController_PaneOwnedPersist.cpp) ----------------
+    /// Each pane's owned id set (the ids its own syncs admitted, never the change monitor's session-only tracked set)
+    /// is saved as `lookup_cache` rows of kind `pane_owned_ids`, one per (backend key, pane id), and restored once per
+    /// process by one blocking restore across every backend. Set/Add/Drop/Forget mark the pane Changed, Erase marks
+    /// it Erased. The saved rows keep the pane's last non-empty set under the backend key its latest Set published
+    /// under (an emptying Set and a retirement keep it; a Drop removes the dropped ids from it, and a Drop that empties
+    /// the set saves nothing under that key).
+    /// Lock order: paneOwnedRestoreMutex_ -> paneOwnedDirtyMutex_ -> the store's mutex (innermost). Every store change
+    /// the saved rows follow runs under paneOwnedDirtyMutex_ together with its mark, so a restore or a drain never
+    /// sees one without the other. The connection guard is taken under paneOwnedRestoreMutex_ only, never under
+    /// paneOwnedDirtyMutex_.
+    enum class PaneOwnedDirtyReason { Changed, Erased };
+    /// A saved set, shared between paneOwnedSaved_ and a drain's write so neither copies the ids under the lock.
+    using PaneOwnedIdsPtr = std::shared_ptr<const std::vector<std::string>>;
+    /// Worker thread (blocks while another thread restores). One-shot: loads every saved set, seeds the store with
+    /// each one the pane does not hold yet (SeedIfAbsent) and settles; a row it skips (unreadable, empty, or of a
+    /// pane erased before the restore ran) is deleted by the drain that follows. Returns at once once settled; does
+    /// nothing (and stays unsettled) while there is no cache, the cache is a session-only one, or the read fails: a
+    /// failed read is retried by the next caller, and until then stale deletes and writes keep waiting.
+    void EnsurePaneOwnedIdsRestored_();
+    /// Any thread, from a cache publish or a deferred stale delete: runs EnsurePaneOwnedIdsRestored_ on a worker when
+    /// it is still owed (one launch at a time). Once settled it posts the persist drain instead, so marks a withdrawn
+    /// cache or a failed write left behind are written to the cache now in place.
+    void LaunchPaneOwnedRestore_();
+    /// Any thread: queues every pane with a saved set for rewriting, after the cache file was replaced (recreate)
+    /// or reopened from a session-only start, so the file holds what the panes own now.
+    void MarkAllPaneOwnedDirty_();
+    /// Caller holds paneOwnedDirtyMutex_. Queues `paneId` for the persist drain; an erase also drops its saved sets.
+    void NotePaneOwnedDirtyLocked_(const std::string& paneId, PaneOwnedDirtyReason reason);
+    /// Caller holds paneOwnedDirtyMutex_: a Changed mark, keeping `emptiedFrom` (the non-empty set the change just
+    /// emptied under `backendKey`, if any) as the pane's last non-empty set there.
+    void NotePaneOwnedChangedLocked_(const std::string& paneId, const std::string& backendKey,
+                                     std::vector<std::string>&& emptiedFrom);
+    /// Caller holds paneOwnedDirtyMutex_: a Changed mark for a Drop of `dropped` under `backendKey`, which also
+    /// removes those ids from the saved set there. When the drop emptied the store's set (`emptiedStore`), the pane
+    /// saves nothing under that key, whatever older set paneOwnedSaved_ held (one the drain had not replaced yet, or
+    /// the file's row a later restore would bring back): a null entry records that.
+    void NotePaneOwnedDroppedLocked_(const std::string& paneId, const std::string& backendKey,
+                                     const std::vector<std::string>& dropped, bool emptiedStore);
+    /// Caller holds paneOwnedDirtyMutex_: a Set under `backendKey` makes it the pane's live key; the saved sets under
+    /// every other key are dropped, so a pane that moved to another site stops restoring (and pinning) the old one.
+    void NotePaneOwnedLiveKeyLocked_(const std::string& paneId, const std::string& backendKey);
+    /// Caller holds paneOwnedDirtyMutex_: moves every non-empty set of `current` into paneOwnedSaved_[paneId], except
+    /// a set under a key other than the pane's live key (when it has one).
+    void MergeNonEmptyPaneOwnedLocked_(const std::string& paneId,
+                                       std::map<std::string, std::vector<std::string>>&& current);
+    /// Posts one drain to paneOwnedPersist_ unless one is queued already, and only once the restore has settled.
+    void PostPaneOwnedPersistDrain_();
+    /// paneOwnedPersist_ task body (worker): writes every pane marked dirty, newest state, one transaction each. A
+    /// pane whose write fails is marked again (it is retried by the next post: a mark, a cache publish, a flush).
+    void DrainPaneOwnedPersist_();
+    /// What ITicketSyncDeps::StaleDeleteRetentionReady answers: the restore has settled, or the cache is a
+    /// session-only one (nothing durable to restore). Any thread.
+    bool PaneOwnedStaleDeleteReady_() const;
+    /// Held for the whole restore, so a refresh worker that needs the restored sets waits for it (the blocking gate).
+    std::mutex paneOwnedRestoreMutex_;
+    /// True once the restore read a durable cache. Read lock-free by the stale-delete gate and the drain post.
+    std::atomic<bool> paneOwnedRestoreSettled_{false};
+    /// A restore launched by LaunchPaneOwnedRestore_ has not finished (or been dropped) yet.
+    std::atomic<bool> paneOwnedRestoreLaunched_{false};
+    /// A drain is posted and has not started yet (coalesces the marks of a burst into one drain).
+    std::atomic<bool> paneOwnedDrainQueued_{false};
+    struct PaneOwnedDirty {
+        bool ClearSaved = false; ///< erased since the last drain: a restore must not seed the old pane's rows
+    };
+    /// Guards paneOwnedDirty_ and paneOwnedSaved_. Taken before the store's lock, never under it.
+    std::mutex paneOwnedDirtyMutex_;
+    std::map<std::string, PaneOwnedDirty> paneOwnedDirty_; ///< pane id -> what its next drain must do
+    /// pane id -> backend key -> the last NON-EMPTY set written (or restored) for it: what the saved rows hold. A
+    /// null entry means nothing is saved under that key (a Drop emptied the set): the drain writes no row for it, and
+    /// the restore does not put the file's older row back in its place.
+    std::map<std::string, std::map<std::string, PaneOwnedIdsPtr>> paneOwnedSaved_;
+    /// pane id -> the backend key its latest Set this session published under. Guarded by paneOwnedDirtyMutex_.
+    std::map<std::string, std::string> paneOwnedLiveKey_;
+    /// SetPaneOwnedDrainAfterSnapshotHookForTest; empty in production.
+    std::function<void(const std::string& paneId)> paneOwnedDrainAfterSnapshotForTest_;
+    /// SetPaneOwnedRestoreLaunchCounterForTest's counter; null in production.
+    std::shared_ptr<std::atomic<std::uint32_t>> paneOwnedRestoreLaunchCounterForTest_;
+    /// SetPaneSeedReadHookForTest; empty in production.
+    std::function<void(const std::string& paneId, const std::vector<CachedTicket>& seed)> paneSeedReadForTest_;
     /// Shared body of the RefreshLocalData paths (issue #1081): null = unchecked UI-thread
     /// refresh; non-null = drop the replace (under ctx.activeTicketsMutex_) when ctx's
     /// backendGeneration_ no longer matches the captured value. `ctx` MUST be the context the
@@ -1462,15 +1694,31 @@ class AppController : public IAppThreading,
     std::future<IssueCreateResult> LaunchIssueCreate_(const IssueDraft& draft, smatchet::ui::CancelToken cancel,
                                                       bool queueOnNetworkFailure);
     /// UpdateTicket's body for `ctx`, gated on `capturedGeneration` (the #1081 capture-then-check). Patches
-    /// the row in memory at once and queues the SQLite save (plus the grid re-read) on `ticketSaves_`.
+    /// the row in memory at once and queues the SQLite save (then the saved row's apply to the grid) on `ticketSaves_`.
     void UpdateTicketInContext_(GridLiveContext& ctx, std::uint64_t capturedGeneration, const CachedTicket& ticket);
     /// Replace the row with `ticket.id` in ctx's grid, unless the pane switched tracker or the row is gone.
     void PatchActiveTicketInPlace_(GridLiveContext& ctx, std::uint64_t capturedGeneration, const CachedTicket& ticket);
-    /// Worker (`ticketSaves_`): write `ticket` under `capturedKey` into the cache it was queued against, then
-    /// re-read ctx's grid when no newer save for ctx was queued meanwhile (`saveSeq`).
+    /// What ReadPaneRosterFromCache_ read: the pane's rows, and whether the pane had a recorded owned-id set.
+    struct PaneRosterReadResult {
+        std::vector<CachedTicket> Rows;
+        bool HadOwnedSet = false;
+    };
+    /// Worker: the rows pane `paneId` shows from `cache` under `cacheKey`. A recorded owned-id set (looked up once)
+    /// reads exactly those ids, plus `admitId` (empty = none), sorted by id; a recorded EMPTY set with no `admitId`
+    /// reads nothing (a retired pane renders empty, issue #2063); no recorded set (a cold start) reads the whole
+    /// namespace, the best seed available. Throws what the cache throws.
+    PaneRosterReadResult ReadPaneRosterFromCache_(LocalCacheManager& cache, const std::string& cacheKey,
+                                                  const std::string& paneId, const std::string& admitId) const;
+    /// Worker (`ticketSaves_`), after `ticket` was written under `capturedKey`: puts the saved row into ctx's roster
+    /// in memory (replacing it, or appending it when the pane did not show it) and records it in the refresh gate's
+    /// overlay, so a wholesale read that started before the save cannot bring the older row back. Dropped when the
+    /// pane's backend generation moved since `capturedGeneration`.
+    void ApplySavedRowToPane_(GridLiveContext& ctx, std::uint64_t capturedGeneration, const std::string& capturedKey,
+                              const CachedTicket& ticket);
+    /// Worker (`ticketSaves_`): write `ticket` under `capturedKey` into the cache it was queued against, then apply
+    /// the saved row to ctx's roster (ApplySavedRowToPane_).
     void SaveTicketThenRefresh_(GridLiveContext& ctx, std::uint64_t capturedGeneration, const std::string& capturedKey,
-                                const CachedTicket& ticket, const std::weak_ptr<LocalCacheManager>& queuedCache,
-                                std::uint64_t saveSeq);
+                                const CachedTicket& ticket, const std::weak_ptr<LocalCacheManager>& queuedCache);
     /// The live context `target` was latched from, or null when that pane was retired or switched tracker
     /// since (its backend generation moved). Any thread: the map is read under gridContextsMutex_, and a
     /// context is never freed while the app runs (retired ones become husks).
@@ -1509,7 +1757,8 @@ class AppController : public IAppThreading,
     void SetFocusedPane(const std::string& paneId);
     /// UI thread. Ensure a live GridLiveContext exists for `paneId` (constructs the
     /// per-context deps adapter + TicketSyncService on first sight — backend instantiation
-    /// happens inside the first sync's SwapBackendIfTrackerChanged, off the UI thread) and
+    /// happens inside the first sync's SwapBackendIfTrackerChanged, which runs on the UI
+    /// thread when the sync starts and bumps the context's backend generation) and
     /// stamp it visible this frame. A brand-new context whose `backendKey` matches the
     /// default context's gets the default's field catalog copied in (one-time, pane-show —
     /// duplicate/same-backend panes render dropdowns immediately instead of raw values).
@@ -1571,6 +1820,35 @@ class AppController : public IAppThreading,
     /// this one, so a TrackerFieldCatalogIndex built from it stays valid while the snapshot is
     /// held). Falls back to the focused catalog's snapshot when the pane has no populated context.
     std::shared_ptr<const std::vector<TrackerField>> GetPaneAvailableFields(const std::string& paneId) const;
+    /// GetPaneAvailableFields plus the project that snapshot was fetched for ("" = unscoped), read under the same
+    /// lock. The grid caches the key beside the per-pane index it builds from the snapshot, so a components cell
+    /// never pairs that index with another catalog's project (e.g. a re-created context at the same revision).
+    std::shared_ptr<const std::vector<TrackerField>> GetPaneAvailableFields(const std::string& paneId,
+                                                                            std::string& outProjectKey) const;
+    /// The pane's own catalog and its catalog fetch, for the grid's read-only cue (UI thread).
+    struct PaneCatalogFetchStatus {
+        bool OwnCatalogPopulated = false; ///< loaded or restored (IsPaneFieldCatalogPopulated)
+        bool InFlight = false;            ///< the pane's own catalog fetch is running
+        /// The pane's last own catalog fetch failed with no saved copy the pane took, or its result was owed; or, with
+        /// no catalog in the pane, the session's grid catalog fetch for it failed (the focused pane's).
+        bool Failed = false;
+        bool CanRetry = false; ///< the pane has a stored catalog-fetch configuration for Retry, and none is parked
+        /// The fetch is parked until the pane's backend is installed (its first sync is held back); it starts on its
+        /// own then, so this is a wait, not a failure.
+        bool AwaitingBackend = false;
+        std::string LastError;
+    };
+    /// UI thread. All false for a pane with no live context. `withLastError` false leaves LastError empty, so a
+    /// caller that reads the status every frame (the grid's read-only cue) copies no string; it asks again with the
+    /// error when it needs the text.
+    PaneCatalogFetchStatus GetPaneCatalogFetchStatus(const std::string& paneId, bool withLastError = true) const;
+    /// UI thread. Fetches the pane's catalog again with its latest stored configuration (PaneCatalogFetchState::
+    /// Config); a no-op while a fetch runs or is parked until the pane's backend is installed, when no configuration
+    /// was stored, or when the pane already has a live catalog. When that configuration names another site than the
+    /// pane serves now, nothing is fetched with it: a sync already running brings the new site's catalog, otherwise the
+    /// pane's sync kick is re-armed so the frame loop kicks it with its current configuration. The fetch runs on a
+    /// worker.
+    void RetryPaneFieldCatalog(const std::string& paneId);
     /// Kick a sync on ONE pane's context with its own (config, views) pair — the per-pane
     /// twin of SyncWithBackend (which targets the focused context).
     void SyncPaneWithBackend(const std::string& paneId, const TrackerConfig* configOverride,
@@ -1610,7 +1888,24 @@ class AppController : public IAppThreading,
                                        std::vector<smatchet::MembershipRemovalVerdict> verdicts,
                                        std::chrono::system_clock::time_point polledAt, std::uint64_t capturedGeneration,
                                        std::uint64_t capturedSyncEpoch, bool addNewRows,
-                                       const smatchet::sync::ChangeProbeCycleNotes& notes);
+                                       const smatchet::sync::ChangeProbeCycleNotes& notes,
+                                       const TrackerConfig& probedCfg);
+    /// Records the departures a change probe found, in the history of issues that left a view, when the probe ran
+    /// the query the view's last reload answered and the key is one that reload listed. Anything else is not
+    /// provably a departure and stays out of the history. UI thread. AppController_LeftViewHistory.cpp.
+    void recordMonitorDepartures_(GridLiveContext& ctx, const std::string& paneId,
+                                  const std::vector<CachedTicket>& prev, const smatchet::MembershipReconcilePlan& plan,
+                                  const TrackerConfig& probedCfg);
+    /// A complete reload finished: hands its listing to the history. UI thread.
+    void onViewListingCompleted_(GridLiveContext& ctx, ViewListingCompletion completion);
+    /// The change monitor added rows the view's roster listed: the saved listing names them from now on. UI thread.
+    void noteMonitorRowsAdded_(GridLiveContext& ctx, const std::vector<std::string>& addedKeys,
+                               const TrackerConfig& probedCfg);
+    smatchet::LeftViewCapture makeLeftViewCapture_(GridLiveContext& ctx, const std::string& viewId,
+                                                   const std::string& viewName, const std::string& query,
+                                                   const TrackerConfig& cfg);
+    void initLeftViewHistory_();
+    void onReloadDepartures_(const std::vector<smatchet::LeftViewRecord>& rows);
     /// applyChangeProbeOnMainThread_ halves: drop the shared cache rows of 404'd keys no sibling pane retains,
     /// and persist the rows a probe updated (worker write, latched cache handle). UI thread.
     void dropUnheldCacheRows_(const GridLiveContext& ctx, const std::string& paneId, const std::string& backendKey,
@@ -1640,23 +1935,85 @@ class AppController : public IAppThreading,
     /// (the same-backend seed in EnsurePaneContextLive doesn't apply), so their grid renders
     /// raw field values until focus refetches the focused catalog. This kicks an off-thread
     /// catalog fetch against the pane's OWN backend + config and writes the result INTO the
-    /// captured GridLiveContext (NOT fieldCatalog()), gated by the #1081 kick-time generation
-    /// check so a mid-flight backend swap / context retirement drops the stale apply. UI thread
-    /// only; a no-op when the pane already has a populated catalog (same-backend seed) or is
-    /// backend-less. cfgCopy carries the pane's own backend endpoint fields (flat TrackerConfig
-    /// holds every backend's endpoint simultaneously — no per-backend endpoint plumbing needed).
+    /// captured GridLiveContext (NOT fieldCatalog()). The backend generation and catalog epoch are latched
+    /// here, together with the backend handle the fetch runs on, so a swap or retirement during the fetch
+    /// drops the apply while the swap that SyncPaneWithBackend makes before this call does not (the
+    /// generation the kick captured before that swap is already stale here). UI thread only. It always
+    /// stores cfgCopy and projectKey as the pane's latest catalog-fetch request, even while a fetch runs or
+    /// when none can start, unless the pane already has a live catalog for that scope (then a fetch still
+    /// in flight is superseded: PaneCatalogFetchSeq moves). A pane with no backend yet is recorded as failed
+    /// for the grid's Retry. cfgCopy carries the pane's own backend endpoint fields (flat TrackerConfig holds
+    /// every backend's endpoint simultaneously). `projectKey` scopes the fetch and its saved-snapshot
+    /// fallback key: the single project the pane's own resolved view names (smatchet::catalog::
+    /// PaneCatalogProjectKey), "" when it names zero or several (unscoped: no createmeta enrichment).
+    /// `refetchAttempt` counts the re-fetches a dropped apply has made (smatchet::DecidePaneCatalogApply).
     void populatePaneCatalogAfterSync_(const std::string& paneId, const TrackerConfig& cfgCopy,
-                                       const std::string& projectKey, std::uint64_t capturedGeneration);
-    /// Main-thread apply of populatePaneCatalogAfterSync_'s off-thread fetch: re-validate the
-    /// captured context is still current (present + generation unchanged), then write the fields
-    /// into ITS fieldCatalog under the context mutex and bump the per-context revision. A non-empty
-    /// `restoredWarning` marks the saved snapshot the worker fell back to after a failed fetch
-    /// (Quality Pillar 6): it is applied only to a pane with no catalog, becomes the pane's catalog
-    /// warning, and leaves the catalog "not loaded" so the next sync kick retries the live fetch.
-    void applyPaneCatalogOnMainThread_(const std::string& paneId, std::uint64_t capturedGeneration,
-                                       std::vector<TrackerField> fields, std::vector<TrackerComponent> components,
-                                       std::vector<TrackerIssueTypeCreateMeta> issueTypeMeta,
-                                       const std::string& restoredWarning);
+                                       const std::string& projectKey, unsigned refetchAttempt);
+    /// The catalog step of the pane sync kick: scopes pane `paneId`'s own catalog fetch to the project
+    /// `ownViewQuery` (the query of the view the kick resolved for the pane, "" for none) names, read
+    /// with the pane's own backend parser, and hands it to populatePaneCatalogAfterSync_. UI thread,
+    /// after the kick's SyncPaneWithBackend.
+    /// With no backend installed yet (the pane's first sync is held back), the request is parked instead
+    /// (PaneCatalogFetchState::AwaitingBackend) until resumePaneCatalogFetch_ runs it.
+    void kickPaneCatalogFetch_(const std::string& paneId, const TrackerConfig& cfg, const std::string& ownViewQuery);
+    /// Called by GridContextDepsAdapter::SetBackend after it installs a context's backend. Any thread: posts
+    /// resumePaneCatalogFetch_ for `paneId` to the UI thread as a completion (never dropped).
+    void notePaneBackendInstalled_(const std::string& paneId);
+    /// UI thread: starts the catalog fetch parked for pane `paneId` while it had no backend, scoped with the installed
+    /// backend's parser (kickPaneCatalogFetch_). A no-op when nothing is parked, the context is gone, or there is still
+    /// no backend.
+    void resumePaneCatalogFetch_(const std::string& paneId);
+    /// What a pane catalog fetch worker hands to the main thread.
+    struct PaneCatalogFetchResult {
+        std::vector<TrackerField> Fields; ///< catalog corrections already applied (ApplyCatalogCorrections)
+        std::vector<TrackerComponent> Components;
+        std::vector<TrackerIssueTypeCreateMeta> IssueTypeMeta;
+        /// The project the catalog that lands describes ("" = unscoped): the fetch's own, unless the unscoped
+        /// snapshot stood in for the project's (smatchet::sync::RestoredSnapshotScope).
+        std::string ProjectKey;
+        std::string RestoredWarning; ///< non-empty: the saved snapshot the worker fell back to after a failed fetch
+        bool Failed = false;         ///< the fetch failed and no saved copy exists; Error says why
+        std::string Error;
+    };
+    /// Worker body of populatePaneCatalogAfterSync_: fetches the catalog scoped to `projectKey`, falls back to the
+    /// saved snapshot (the project's, else the unscoped one) when the fetch fails, and applies the catalog
+    /// corrections. Never throws: a failure, a throw included, comes back as Failed so the apply clears InFlight.
+    static PaneCatalogFetchResult fetchPaneCatalogOnWorker_(const std::string& paneId, ITrackerBackend& backend,
+                                                            const TrackerConfig& cfg, const std::string& projectKey);
+    /// What writePaneCatalog_ did with a usable result.
+    enum class PaneCatalogWriteOutcome : std::uint8_t {
+        Written, ///< the result is the pane's catalog now
+        /// Not written, nothing owed: a live catalog covering the requested scope landed first, or the pane already
+        /// shows this same saved copy (offline, each sync kick restores it again).
+        AlreadyAnswered,
+        KeptExisting, ///< not written: a saved copy never replaces another scope's loaded catalog, so the request is
+                      ///< owed
+    };
+    /// Writes a usable pane catalog `result` into `cat` under its mutex, pinning the result's project. Coverage is
+    /// judged against `requestedProject`, the scope the fetch was started for. `previousWarning` receives the catalog
+    /// warning the write replaced. Does not bump the catalog revision.
+    static PaneCatalogWriteOutcome writePaneCatalog_(GridContextFieldCatalog& cat, const std::string& requestedProject,
+                                                     PaneCatalogFetchResult& result, std::string& previousWarning);
+    /// The tail of applyPaneCatalogOnMainThread_ for a usable result fetched for `requestedProject`: writes it
+    /// (writePaneCatalog_), settles the pane's fetch state (a saved copy the pane does not take leaves the request
+    /// failed and retryable), bumps the catalog revision after a write, and logs. UI thread.
+    void landPaneCatalog_(const std::string& paneId, GridLiveContext& ctx, const std::string& requestedProject,
+                          PaneCatalogFetchResult result);
+    /// Main-thread apply of populatePaneCatalogAfterSync_'s off-thread fetch (smatchet::DecidePaneCatalogApply):
+    /// writes the result into the pane's context when it is still the pane's latest fetch (`fetchSeq` against
+    /// PaneCatalogFetchSeq, so an older view's fetch never lands last), its backend generation and catalog epoch are
+    /// unchanged, it was fetched for the site the pane serves, and no live catalog covering its scope landed
+    /// meanwhile; the catalog's project is pinned with it. An unusable result for a pane that still has no catalog
+    /// fetches again with the pane's latest request when that names the pane's site, else it is recorded as failed
+    /// for the cue. A restored snapshot (RestoredWarning) is applied only to a pane with no catalog, becomes the
+    /// pane's catalog warning, and leaves the catalog "not loaded" so the next sync kick retries the live fetch.
+    void applyPaneCatalogOnMainThread_(const std::string& paneId, std::uint64_t fetchToken, std::uint64_t fetchSeq,
+                                       std::uint64_t capturedGeneration, std::uint64_t capturedEpoch,
+                                       const std::shared_ptr<const TrackerConfig>& cfg, unsigned refetchAttempt,
+                                       PaneCatalogFetchResult result);
+    /// Source of GridLiveContext::PaneCatalogFetchState::FetchToken: one per pane catalog fetch, never reused.
+    /// UI thread only (populatePaneCatalogAfterSync_).
+    std::uint64_t paneCatalogFetchSeq_ = 0;
     /// TickAllContexts phase 2 — retire non-default contexts hidden longer than
     /// kHiddenContextGraceMs whose sync is idle (backend → ADR-0012 graveyard).
     void retireExpiredHiddenContexts_(std::chrono::steady_clock::time_point now);
@@ -1803,16 +2160,14 @@ class AppController : public IAppThreading,
     // WarmIssueTypeEditMetaWorker moved into EditMetaCacheService (god-object decomposition
     // Phase 1). Accessed via `editMeta_`; the public delegators below preserve the prior surface.
 
-    // Synthetic-column fixups (#823) on a catalog that is not published yet: the published
-    // AvailableFields is an immutable snapshot, so the caller fixes up its own vector and then
-    // publishes it in one swap under the catalog mutex.
-    void EnsureCatalogHistoryField(std::vector<TrackerField>& fields);
-    void EnsureCatalogCommentsField(std::vector<TrackerField>& fields);
-    // issue-comments fix (#1291) — erase Jira's legacy system `comment` field (ADF blob) from the
-    // catalog so it stops duplicating the synthetic `comments` count column in the Fields picker.
-    // Same unpublished-vector contract as the Ensure* helpers above. The blob survives in per-ticket
-    // fieldValues["comment"] (Jira mapper, catalog-independent) for the Comments-cell hover tooltip.
-    void EraseCatalogLegacyCommentField(std::vector<TrackerField>& fields);
+    // Every correction an applied catalog of `trackerType` gets before it is published, live or restored —
+    // the focused apply, the error-path and startup snapshot restores and a pane's own catalog all call it:
+    // every tracker but Plane gets its non-editable timetracking fields marked read-only, Jira's legacy
+    // `comment` field (an ADF blob that duplicated the Comments column, #1291) erased, and the synthetic
+    // History (#823) and Comments columns added; Plane as fetched. Works on a vector that is not published
+    // yet (the caller publishes it in one swap under the catalog mutex). Static and stateless, so a pane
+    // catalog worker calls it before posting its result.
+    static void ApplyCatalogCorrections(std::vector<TrackerField>& fields, const std::string& trackerType);
     // TryBuildFieldEditPayloadForNetwork + SubmitFieldEditCtx + the three SubmitFieldEdit branch
     // helpers (Sprint/Timetracking/Regular) moved into FieldEditPipelineService (god-object
     // decomposition Phase 2). Accessed via `fieldEdit_`; the public delegators above preserve the
@@ -1830,7 +2185,13 @@ class AppController : public IAppThreading,
 
     /// True once shutdown has begun. Public so `EditMetaCacheService` (via the deps adapter) can
     /// poll it from its warm worker to bail out of long loops (god-object decomposition Phase 1).
-    bool IsShuttingDown() const { return shuttingDown_.load(); }
+    bool IsShuttingDown() const override { return shuttingDown_.load(); }
+
+    /// UI thread. Waits up to `budget` (shared by every queue) for the queued writes that reach the local cache:
+    /// UpdateTicket's saves, the left-view history, the user-roster saves and the edit-permissions saves. A task a
+    /// refused launch left queued runs on the caller. For the Android host's APP_CMD_SAVE_STATE, where the process
+    /// may be killed once backgrounded. True when every queue drained.
+    bool FlushPendingCacheWrites(std::chrono::milliseconds budget);
 
   private:
     void JoinBackgroundTasks();
@@ -1885,6 +2246,28 @@ class AppController : public IAppThreading,
     /// also flushes the queue before shutdown flags the pool, so a save still queued reaches the file.
     smatchet::SerialTaskQueue catalogSnapshotIo_{
         [this](std::function<void()> task) { LaunchBackgroundTask(std::move(task)); }};
+    /// SetLocalDataRefreshCounterForTest's counter (null outside tests). Set once, before any worker runs.
+    std::shared_ptr<std::atomic<std::uint32_t>> localDataRefreshCounterForTest_;
+    /// The user roster's saves (`SaveAvailableUsersForOfflineAsync`), off the UI thread (Pillar 2). A save sets the
+    /// backend's slot in `pendingRosterByBackend_` and posts a task that writes whatever the slot holds then, so
+    /// the newest roster wins and the queue never writes an obsolete one. Declared after `ticketSaves_` and
+    /// `catalogSnapshotIo_` only for readability: each queue is flushed explicitly at shutdown.
+    smatchet::SerialTaskQueue usersRosterIo_{
+        [this](std::function<void()> task) { LaunchBackgroundTask(std::move(task)); }};
+    /// The owned id sets' saves (RP-4 persist drain), off the UI thread. Declared after `ticketSaves_` (and the other
+    /// queues), so it is destroyed first; flushed explicitly at shutdown with the other cache-write queues.
+    smatchet::SerialTaskQueue paneOwnedPersist_{
+        [this](std::function<void()> task) { LaunchBackgroundTask(std::move(task)); }};
+    /// One roster waiting to be written: the cache it was meant for (weak: a save never keeps a replaced
+    /// database file open) and its payload.
+    struct PendingRoster {
+        std::weak_ptr<LocalCacheManager> Store;
+        std::string Payload;
+    };
+    std::mutex pendingRosterMutex_; ///< guards pendingRosterByBackend_ (a leaf lock)
+    std::unordered_map<std::string, PendingRoster> pendingRosterByBackend_; ///< cache backend key -> newest roster
+    /// usersRosterIo_ task body: write (and clear) the roster waiting under `cacheBackendKey`, if any.
+    void WritePendingRoster_(const std::string& cacheBackendKey);
 
     // Offline-replay throttle + in-flight guards + legacyPendingStartupBanner_ all moved to
     // OfflineQueueService (item 12 extraction phases 1A / 1C). Accessed via offlineQueue_.
@@ -1963,9 +2346,14 @@ class AppController : public IAppThreading,
     /// The worker body: join the handed-out sync threads, withdraw the cache on the UI thread, join the background
     /// tasks, delete the files and open the new database, then post FinishCacheRecreate_.
     void RunCacheRecreateWorker_(std::shared_ptr<std::vector<std::thread>> syncThreads, std::string focusedCacheKey,
-                                 std::function<void(const smatchet::sync::CacheRecreateOutcome&)> onDone);
+                                 bool repair, std::function<void(const smatchet::sync::CacheRecreateOutcome&)> onDone);
+    /// The shared start of a recreate and a repair (UI thread): the gate, the refusals, the pane quiesce, the worker.
+    VoidResult StartCacheRebuild_(bool repair, std::function<void(const smatchet::sync::CacheRecreateOutcome&)> onDone);
+    /// Worker, repair only: the old cache is released; moves the damaged file aside, opens a fresh one with the queues
+    /// carried over and publishes it. Fills `outcome` (`Repaired`, `Wiped` once the file moved).
+    void RepairCacheFileOnWorker_(const std::string& focusedCacheKey, smatchet::sync::CacheRecreateOutcome& outcome);
     /// Worker steps 2..: everything after the sync threads were joined. Returns what the recreate did.
-    smatchet::sync::CacheRecreateOutcome RecreateCacheFilesOnWorker_(const std::string& focusedCacheKey);
+    smatchet::sync::CacheRecreateOutcome RecreateCacheFilesOnWorker_(const std::string& focusedCacheKey, bool repair);
     /// Worker: asks the UI thread to detach the cache from `Cache` (so no UI code can reach it any more) and waits.
     /// False when the application shut down first.
     bool WithdrawCacheOnUiThread_(std::shared_ptr<LocalCacheManager>& outOldCache);
@@ -1981,22 +2369,109 @@ class AppController : public IAppThreading,
     /// UI thread: lift the gate on every service, refresh what the new (or missing) database changed, call `onDone`.
     void FinishCacheRecreate_(const smatchet::sync::CacheRecreateOutcome& outcome,
                               const std::function<void(const smatchet::sync::CacheRecreateOutcome&)>& onDone);
+    /// ~AppController, before `shuttingDown_` is set: every serial queue that writes (catalog snapshot, ticket
+    /// saves, left-view history, user roster, edit-permission scopes) flushes under ONE shared budget
+    /// (`kShutdownPreFlagBudget`), not one budget each.
+    void FlushQueuesBeforeShutdownFlag_();
     /// ~AppController: a field-catalog snapshot save still queued must reach the file (once the pool is flagged its
     /// drain would be skipped; bounded, a save is one small file write), and the startup restore's std::async read
     /// is waited for (RAII join) rather than left to the member destructor.
-    void DrainCatalogWorkBeforeShutdown_();
+    void DrainCatalogWorkBeforeShutdown_(std::chrono::steady_clock::time_point deadline);
     /// ~AppController: flush `ticketSaves_` (bounded) before shutdown makes LaunchBackgroundTask drop its drain.
-    void FlushTicketSavesBeforeShutdown_();
+    void FlushTicketSavesBeforeShutdown_(std::chrono::steady_clock::time_point deadline);
+    void FlushLeftViewHistoryBeforeShutdown_(std::chrono::steady_clock::time_point deadline);
+    /// ~AppController, after JoinBackgroundTasks: a Post that raced `shuttingDown_` had its drain dropped and its
+    /// task left queued. Runs those on this thread (they run to completion: the budget bounds only the wait on a
+    /// drain another thread is still running); logs ERROR for what is left.
+    void FlushSerialQueuesOnShutdownThread_();
+    std::unique_ptr<smatchet::LeftViewHistoryService> leftViewHistory_;
+    bool leftViewNotifyEnabled_ = false; ///< The user's notify preference, from the last reload's config; UI thread.
     /// ~AppController: a cache recreate still running stops waiting on the UI thread (its posts are dropped once the
     /// dispatcher shut down) and is joined before any member goes: it touches `Cache`, the services and the pool.
     void JoinCacheRecreateWorker_();
-    std::atomic<bool> noFrameLoop_{false};        ///< the one-shot in-process CLI: no frame loop drains the dispatcher
+    std::atomic<bool> noFrameLoop_{false}; ///< the one-shot in-process CLI: no frame loop drains the dispatcher
+    std::atomic<unsigned> localCacheOpenGeneration_{0};
+    std::weak_ptr<LocalCacheManager> repairNoticedFor_; ///< the cache whose damage was last announced (UI thread)
+    bool repairFailAfterQuarantineForTest_ = false;
     std::atomic<bool> cacheRecreating_{false};    ///< the "recreating" gate: up from Start until FinishCacheRecreate_
     std::atomic<bool> cacheRecreateAbort_{false}; ///< raised by ~AppController so the worker stops waiting on the UI
     std::atomic<long long> cacheRecreateHolderWaitMs_{5000}; ///< ReleaseWithdrawnCache_'s bounded waits (test seam)
     std::thread cacheRecreateWorker_;                        ///< joined by the next Start and by ~AppController
 
     std::string localCacheDbPath_;
+    bool legacyCacheImportEnabled_ = true;           ///< set before Initialize; UI thread
+    std::vector<std::string> legacyCacheCandidates_; ///< the planner's older locations; written once in InitConfig
+
+    /// The cache's state, set at open and by the recreate. `localCacheState_` mirrors `localCacheStatus_.State` so the
+    /// enqueue paths read it without the lock; the rest of the status and the one-shot notice flag are guarded by
+    /// `localCacheStatusMutex_`.
+    mutable std::mutex localCacheStatusMutex_;
+    smatchet::persistence::LocalCacheStatus localCacheStatus_;
+    bool localCacheNoticePending_ = false;
+    std::atomic<std::uint8_t> localCacheState_{
+        static_cast<std::uint8_t>(smatchet::persistence::LocalCacheState::Ready)};
+    /// Publishes `status` as the cache's status and arms the one-shot notice when `notify`.
+    void SetLocalCacheStatus_(const smatchet::persistence::LocalCacheStatus& status, bool notify);
+    /// What the startup open needs, captured by value on the UI thread: the worker never reads `localCacheDbPath_`.
+    struct StartupCacheOpenRequest {
+        bool IsReopen = false;
+        std::string TargetPath;
+        /// Older locations to copy a cache from when `TargetPath` does not exist yet (empty = no import).
+        std::vector<std::string> LegacyCandidates;
+        std::string FocusedCacheKey;
+        std::vector<std::pair<std::string, std::string>> Rekeys;
+        std::string ActiveTrackerType;
+    };
+    /// What the open worker hands back to the UI thread.
+    struct StartupCacheOpenOutcome {
+        std::shared_ptr<LocalCacheManager> OpenedCache; ///< null when even the memory-only cache failed
+        bool Opened = false;                            ///< the durable file is open
+        bool SessionOnly = false;                       ///< the file failed and OpenedCache is memory-only
+        std::string OpenedPath; ///< the file that is open: the target, or an older file used for this session
+        std::string Error;
+        /// The import of an older cache file: `UsingLegacyPath` when the copy could not be made and the older file
+        /// itself is open; `ImportedFrom` when it was copied to the target; `OtherLegacyCaches` for readable ones left.
+        bool UsingLegacyPath = false;
+        std::string LegacyPath;
+        std::string ImportedFrom;
+        std::vector<std::string> OtherLegacyCaches;
+        smatchet::persistence::LocalCacheRecoveryReport
+            Recovery;         ///< a rebuild of this launch, else the last one recorded
+        bool Aborted = false; ///< shutdown began: nothing is published
+        std::size_t LegacyDropped = 0;
+        bool QueueChangedBySweep = false;
+        /// (view name, query) of the saved Plane views the one-time sweep has to check for a project scope.
+        std::vector<std::pair<std::string, std::string>> PlaneViewsToCheck;
+    };
+    /// UI thread: raises the gate, sets the state to Opening and starts the open on `cacheRecreateWorker_`; the
+    /// completion is posted to the UI thread (FinishStartupCacheOpen_). A worker that cannot start degrades to a
+    /// memory-only cache at once.
+    void LaunchStartupCacheOpen_(StartupCacheOpenRequest request);
+    /// Worker: copies the best older cache file to `target` when it does not exist yet, recording the result on
+    /// `outcome`; returns the path to open (the older file itself when it could not be copied just now).
+    static std::string ImportLegacyCacheForOpen_(const std::string& target, const std::vector<std::string>& candidates,
+                                                 const std::atomic<bool>& abort, StartupCacheOpenOutcome& outcome);
+    /// Worker: opens the file (interruptible), runs the one-time migrations and sweeps, falls back to a memory-only
+    /// cache when the file will not open. Never throws.
+    StartupCacheOpenOutcome OpenStartupCacheOnWorker_(const StartupCacheOpenRequest& request) noexcept;
+    /// UI thread, no SQLite: publishes the cache and the status, lifts the gate, refreshes what read the missing
+    /// cache, and (after a retry) starts the full sync.
+    void FinishStartupCacheOpen_(StartupCacheOpenOutcome outcome, bool isReopen);
+    /// Namespace retention (RP-5). UI thread: starts the daily sweep on a worker when it is due and the cache is a
+    /// file this process owns (state Ready, not a borrowed older file); a clock compare per frame otherwise.
+    void MaybeStartCacheRetentionSweep_();
+    /// UI thread: delays the first check after a cache publish.
+    void SeedCacheRetentionSchedule_();
+    /// Worker: stamps the namespaces still in use and purges those unused for the retention age (queue tables never
+    /// touched); `cfg` names the trackers the configuration still reaches.
+    void RunCacheRetentionSweepOnWorker_(const std::weak_ptr<LocalCacheManager>& weakCache, const TrackerConfig& cfg);
+    /// UI thread only. Never due until a cache publish seeds it (SeedCacheRetentionSchedule_).
+    std::chrono::steady_clock::time_point nextRetentionCheckAt_ = std::chrono::steady_clock::time_point::max();
+    std::atomic<bool> retentionSweepRunning_{false};
+    /// UI thread: flags every pane's sync cancelled and blocked behind the cache gate; returns the worker threads
+    /// handed out to be joined OFF the UI thread, and the services in `outServices`.
+    std::shared_ptr<std::vector<std::thread>>
+    QuiescePaneSyncsForCacheGate_(std::vector<TicketSyncService*>& outServices);
 
     /// Set once in `Initialize` (which runs on the UI thread) and read by `IsOnUiThread`
     /// from any thread. `std::thread::id` is trivially copyable; atomic load via std::atomic

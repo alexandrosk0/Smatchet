@@ -32,7 +32,7 @@
 #include "CachedTicketTypes.h"    // For CachedTicket inside StreamingSyncState (SQLite-free; ADR-0020).
 #include "Sync/RefusedKeysPure.h" // RefusedKeySet (the keys a tracker refused on a delta attempt)
 
-struct TrackerError;             // Tracker/TrackerError.h — only named in the FetchHierarchyHop declaration
+struct TrackerError;             // TrackerError.h — only named in the FetchHierarchyHop declaration
 struct TrackerIssueFetchSummary; // ITrackerIssueReader.h — by-reference only (parent top-up seam)
 
 class ITicketSyncDeps;
@@ -135,6 +135,14 @@ class TicketSyncService {
     /// is issued and drops its result when it moved: a sync that began in between writes newer rows
     /// than the probe saw. Any thread.
     std::uint64_t SessionEpoch() const { return sessionEpoch_.load(); }
+
+    /// The config and views the most recently started session ran with, copied into `outCfg` and `outViews` (the
+    /// views are shared and immutable: a later session latches a new store, it never edits this one). False, with
+    /// both outputs untouched, while no session has started. Every sync of the pane goes through StartStreamingSync,
+    /// whatever started it (a pane kick, a view opened in place, a refresh), so this is what the pane's rows answer:
+    /// its query (an empty `JqlQuery` is the backend's default query), its repository / project and its active
+    /// view's fields. The change monitor probes the pane with it. UI thread.
+    bool LastSessionConfig(TrackerConfig& outCfg, std::shared_ptr<const ViewsStore>& outViews) const;
 
     /// How many times the apply drain built its id -> index map from scratch (cumulative). A session builds it once
     /// and rebuilds only when the roster changed behind it; diagnostics and tests. UI thread.
@@ -421,6 +429,15 @@ class TicketSyncService {
     /// Mode of the session started last (UI thread only); a later Delta request must not downgrade it while
     /// its fetch is still running.
     smatchet::sync::SyncMode activeMode_ = smatchet::sync::SyncMode::Delta;
+    /// What the current session asked for, latched in StartStreamingSync; UI thread. See ViewListingCompletion.
+    TrackerConfig sessionCfg_;
+    /// The views the current session ran with, latched beside sessionCfg_; UI thread (the store itself is immutable,
+    /// so a monitor probe may read its copy of the pointer on a worker).
+    std::shared_ptr<const ViewsStore> sessionViews_;
+    std::string sessionViewId_;
+    std::string sessionViewName_;
+    /// Rows the session's convergence removed from the pane, consumed by PublishViewListing; UI thread.
+    std::vector<CachedTicket> convergedOutRows_;
     /// Versions of the cached rows as of the session start; worker-thread only (written before the first
     /// batch is queued, read while persisting the batches of the same session).
     std::unordered_map<std::string, TicketSyncMeta> sessionMeta_;

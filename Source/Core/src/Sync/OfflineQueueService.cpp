@@ -1,6 +1,5 @@
 #include "OfflineQueueService.h"
 
-#include "AppController.h"
 #include "BackendAuditTrail.h"
 #include "ConfigManager.h"
 #include "FieldEditAuditSource.h"
@@ -20,7 +19,6 @@
 #include "ScopeExit.h"
 #include "TextMerge.h"
 #include "TrackerFieldPayloadPure.h" // sprint_add + timetracking queued payloads
-#include "Views.h"
 
 #include <algorithm>
 #include <chrono>
@@ -298,50 +296,57 @@ std::string OfflineQueueService::TakeLegacyPendingStartupBanner() { return std::
 void OfflineQueueService::RunLegacyProjectSweep(const std::string& legacyJiraProjectKey,
                                                 const std::string& legacyPlaneProjectId,
                                                 const std::string& trackerType) {
-    static const std::string kSweepFlag = "legacy_project_swept_v1";
-    if (!deps_.Cache()) {
+    const std::shared_ptr<ISyncCache> cache = deps_.CacheShared();
+    if (!cache) {
         LOG_WARN("OfflineQueueService::RunLegacyProjectSweep skipped: cache not initialized.");
         return;
     }
+    const bool backendIsPlane = ConfigManager::NormalizeViewsBackendKey(trackerType) == "Plane";
+    if (RunLegacyProjectSweepOn(*cache, trackerType, backendIsPlane ? legacyPlaneProjectId : legacyJiraProjectKey)) {
+        RefreshSnapshotAsync(true);
+    }
+}
+
+bool OfflineQueueService::RunLegacyProjectSweepOn(ISyncCache& cache, const std::string& trackerType,
+                                                  const std::string& legacyProjectKey) {
+    static const std::string kSweepFlag = "legacy_project_swept_v1";
     try {
-        if (deps_.Cache()->HasCacheMetaFlag(kSweepFlag)) {
-            return;
+        if (cache.HasCacheMetaFlag(kSweepFlag)) {
+            return false;
         }
     } catch (const std::exception& ex) {
         LOG_ERROR("OfflineQueueService::RunLegacyProjectSweep flag probe failed: %s", ex.what());
-        return;
+        return false;
     }
 
-    const bool backendIsPlane = ConfigManager::NormalizeViewsBackendKey(trackerType) == "Plane";
-    const std::string& legacyForBackend = backendIsPlane ? legacyPlaneProjectId : legacyJiraProjectKey;
+    const std::string& legacyForBackend = legacyProjectKey;
 
     std::vector<PendingCreate> rows;
     try {
-        rows = deps_.Cache()->LoadPendingCreates();
+        rows = cache.LoadPendingCreates();
     } catch (const std::exception& ex) {
         LOG_ERROR("OfflineQueueService::RunLegacyProjectSweep LoadPendingCreates failed: %s", ex.what());
-        return;
+        return false;
     }
 
     LegacyProjectSweepTally tally;
     for (const PendingCreate& pc : rows) {
-        SweepOneLegacyPendingCreate(pc, legacyForBackend, tally);
-    }
-    if (tally.Recovered > 0 || tally.DeadLettered > 0) {
-        RefreshSnapshotAsync(true);
+        SweepOneLegacyPendingCreate(cache, pc, legacyForBackend, tally);
     }
 
     try {
-        deps_.Cache()->SetCacheMetaFlag(kSweepFlag);
+        cache.SetCacheMetaFlag(kSweepFlag);
     } catch (const std::exception& ex) {
         LOG_ERROR("OfflineQueueService::RunLegacyProjectSweep flag set failed: %s", ex.what());
     }
 
-    LOG_INFO("Legacy-project sweep: recovered=%d, dead-lettered=%d, untouched=%d", tally.Recovered, tally.DeadLettered,
-             tally.Untouched);
+    LOG_INFO("Legacy-project sweep (%s): recovered=%d, dead-lettered=%d, untouched=%d", trackerType.c_str(),
+             tally.Recovered, tally.DeadLettered, tally.Untouched);
+    return tally.Recovered > 0 || tally.DeadLettered > 0;
 }
 
-void OfflineQueueService::SweepOneLegacyPendingCreate(const PendingCreate& pc, const std::string& legacyForBackend,
+void OfflineQueueService::SweepOneLegacyPendingCreate(ISyncCache& cache, const PendingCreate& pc,
+                                                      const std::string& legacyForBackend,
                                                       LegacyProjectSweepTally& tally) {
     IssueDraft draft;
     std::string parseErr;
@@ -375,7 +380,7 @@ void OfflineQueueService::SweepOneLegacyPendingCreate(const PendingCreate& pc, c
         draft.ProjectKey = recoveredKey;
         const std::string newPayload = IssueDraftHelpers::ToJson(draft);
         try {
-            deps_.Cache()->UpdatePendingCreatePayload(pc.Id, newPayload);
+            cache.UpdatePendingCreatePayload(pc.Id, newPayload);
             ++tally.Recovered;
             LOG_INFO("Sweep: pending_create id=%lld project recovered from %s", static_cast<long long>(pc.Id),
                      recoverySource.c_str());
@@ -397,7 +402,7 @@ void OfflineQueueService::SweepOneLegacyPendingCreate(const PendingCreate& pc, c
         "offline_legacy_project_sweep", "startup_migration", "legacy_missing_project",
         std::string("IssueDraft has no ProjectKey and no parent/legacy fallback is available."));
     try {
-        deps_.Cache()->ArchivePendingCreate(pc.Id, "legacy_missing_project", terminal);
+        cache.ArchivePendingCreate(pc.Id, "legacy_missing_project", terminal);
         ++tally.DeadLettered;
         LOG_WARN("Sweep: pending_create id=%lld dead-lettered (legacy_missing_project)", static_cast<long long>(pc.Id));
         BackendAuditTrail::AppendResult(
@@ -407,7 +412,7 @@ void OfflineQueueService::SweepOneLegacyPendingCreate(const PendingCreate& pc, c
         LOG_ERROR("Sweep: ArchivePendingCreate failed id=%lld err=%s; falling back to delete",
                   static_cast<long long>(pc.Id), ex.what());
         try {
-            deps_.Cache()->DeletePendingCreate(pc.Id);
+            cache.DeletePendingCreate(pc.Id);
             ++tally.DeadLettered;
             LOG_WARN("Sweep: pending_create id=%lld dropped (archive unavailable). payload_preview=%.200s",
                      static_cast<long long>(pc.Id), pc.Payload.c_str());
@@ -432,10 +437,12 @@ std::int64_t OfflineQueueService::QueueCreateOffline(const IssueDraft& draft, co
     }
     // Before the cache is latched: the old file is still there for the first moments of a recreate and a row written
     // into it would be wiped with it.
-    if (deps_.IsCacheRecreating()) {
-        LOG_WARN("OfflineQueueService::QueueCreateOffline refused: the local cache is being recreated.");
+    const smatchet::persistence::CacheEnqueueBlock createBlock = deps_.EnqueueBlock();
+    if (createBlock != smatchet::persistence::CacheEnqueueBlock::None) {
+        LOG_WARN("OfflineQueueService::QueueCreateOffline refused: the local cache cannot take a write (block=%d).",
+                 static_cast<int>(createBlock));
         if (outError != nullptr) {
-            *outError = smatchet::sync::CacheRecreatingEnqueueMessage();
+            *outError = smatchet::sync::CacheEnqueueBlockedMessage(createBlock);
         }
         return 0;
     }
@@ -447,8 +454,9 @@ std::int64_t OfflineQueueService::QueueCreateOffline(const IssueDraft& draft, co
     std::shared_ptr<ISyncCache> cache = deps_.CacheShared();
     if (!cache) {
         LOG_WARN("OfflineQueueService::QueueCreateOffline skipped: cache not initialized.");
-        if (outError != nullptr && deps_.IsCacheRecreating()) {
-            *outError = smatchet::sync::CacheRecreatingEnqueueMessage(); // the recreate began after the check above
+        const smatchet::persistence::CacheEnqueueBlock late = deps_.EnqueueBlock();
+        if (outError != nullptr && late != smatchet::persistence::CacheEnqueueBlock::None) {
+            *outError = smatchet::sync::CacheEnqueueBlockedMessage(late); // the gate went up after the check above
         }
         return 0;
     }
@@ -477,9 +485,9 @@ std::int64_t OfflineQueueService::QueueCreateOffline(const IssueDraft& draft, co
     }
 }
 
-AppController::DeadLetterRestoreSummary
+::DeadLetterRestoreSummary
 OfflineQueueService::RestoreDeadPendingCreates(const std::vector<std::int64_t>& originalIds) {
-    AppController::DeadLetterRestoreSummary summary;
+    ::DeadLetterRestoreSummary summary;
     if (!deps_.Cache() || originalIds.empty()) {
         return summary;
     }
@@ -519,9 +527,9 @@ OfflineQueueService::RestoreDeadPendingCreates(const std::vector<std::int64_t>& 
     return summary;
 }
 
-AppController::DeadFieldEditRestoreSummary
+::DeadFieldEditRestoreSummary
 OfflineQueueService::RestoreDeadPendingFieldEdits(const std::vector<std::int64_t>& originalIds) {
-    AppController::DeadFieldEditRestoreSummary summary;
+    ::DeadFieldEditRestoreSummary summary;
     if (!deps_.Cache() || originalIds.empty()) {
         return summary;
     }
@@ -558,9 +566,8 @@ OfflineQueueService::RestoreDeadPendingFieldEdits(const std::vector<std::int64_t
     return summary;
 }
 
-AppController::DeadLetterDeleteSummary
-OfflineQueueService::DeleteDeadPendingCreates(const std::vector<std::int64_t>& deadIds) {
-    AppController::DeadLetterDeleteSummary summary;
+::DeadLetterDeleteSummary OfflineQueueService::DeleteDeadPendingCreates(const std::vector<std::int64_t>& deadIds) {
+    ::DeadLetterDeleteSummary summary;
     if (!deps_.Cache() || deadIds.empty()) {
         return summary;
     }
@@ -588,9 +595,8 @@ OfflineQueueService::DeleteDeadPendingCreates(const std::vector<std::int64_t>& d
     return summary;
 }
 
-AppController::PendingQueueDeleteSummary
-OfflineQueueService::DeletePendingCreates(const std::vector<std::int64_t>& pendingIds) {
-    AppController::PendingQueueDeleteSummary summary;
+::PendingQueueDeleteSummary OfflineQueueService::DeletePendingCreates(const std::vector<std::int64_t>& pendingIds) {
+    ::PendingQueueDeleteSummary summary;
     if (!deps_.Cache() || pendingIds.empty()) {
         return summary;
     }
@@ -634,17 +640,19 @@ std::int64_t OfflineQueueService::QueueFieldEditOffline(const std::string& issue
     // reasoning as QueueCreateOffline: the UI thread may swap the cache mid-enqueue.
     // Before the cache is latched: the old file is still there for the first moments of a recreate and an edit queued
     // into it would be wiped with it.
-    if (deps_.IsCacheRecreating()) {
-        outError = smatchet::sync::CacheRecreatingEnqueueMessage();
-        LOG_WARN("OfflineQueueService::QueueFieldEditOffline refused: the local cache is being recreated issue=%s "
-                 "field=%s",
-                 issueKey.c_str(), fieldId.c_str());
+    const smatchet::persistence::CacheEnqueueBlock editBlock = deps_.EnqueueBlock();
+    if (editBlock != smatchet::persistence::CacheEnqueueBlock::None) {
+        outError = smatchet::sync::CacheEnqueueBlockedMessage(editBlock);
+        LOG_WARN("OfflineQueueService::QueueFieldEditOffline refused: the local cache cannot take a write (block=%d) "
+                 "issue=%s field=%s",
+                 static_cast<int>(editBlock), issueKey.c_str(), fieldId.c_str());
         return 0;
     }
     std::shared_ptr<ISyncCache> cache = deps_.CacheShared();
     if (!cache) {
-        outError = deps_.IsCacheRecreating()
-                       ? smatchet::sync::CacheRecreatingEnqueueMessage()
+        const smatchet::persistence::CacheEnqueueBlock late = deps_.EnqueueBlock();
+        outError = late != smatchet::persistence::CacheEnqueueBlock::None
+                       ? smatchet::sync::CacheEnqueueBlockedMessage(late)
                        : SmatchetLocalization::T("offline.cache_unavailable",
                                                  "Local cache is unavailable, so this edit cannot be queued "
                                                  "offline. Restart Smatchet or check Settings -> Preferences -> "
@@ -845,9 +853,8 @@ bool OfflineQueueService::ResolveFieldEditConflict(std::int64_t id, const std::s
     return false;
 }
 
-AppController::PendingFieldEditDeleteSummary
-OfflineQueueService::DeletePendingFieldEdits(const std::vector<std::int64_t>& ids) {
-    AppController::PendingFieldEditDeleteSummary summary;
+::PendingFieldEditDeleteSummary OfflineQueueService::DeletePendingFieldEdits(const std::vector<std::int64_t>& ids) {
+    ::PendingFieldEditDeleteSummary summary;
     if (!deps_.Cache() || ids.empty()) {
         return summary;
     }
@@ -875,9 +882,9 @@ OfflineQueueService::DeletePendingFieldEdits(const std::vector<std::int64_t>& id
     return summary;
 }
 
-AppController::DeadFieldEditDeleteSummary
+::DeadFieldEditDeleteSummary
 OfflineQueueService::DeleteDeadPendingFieldEdits(const std::vector<std::int64_t>& deadIds) {
-    AppController::DeadFieldEditDeleteSummary summary;
+    ::DeadFieldEditDeleteSummary summary;
     if (!deps_.Cache() || deadIds.empty()) {
         return summary;
     }
@@ -1187,6 +1194,15 @@ OfflineQueueService::ResolveFieldEditScalarConflict(const PendingFieldEditRecord
     ctx["mine"] = mine;
     ctx["theirs"] = theirs;
     ctx["fieldId"] = fid;
+    // The resolver's hint and rejection text depend on what the field takes, and a Jira sprint is a custom field
+    // whose id does not say so (#2513). The queued sprint payload shape needs no loaded catalog, and the catalog
+    // check covers a sprint field queued in another shape. Other fields carry no kind member at all.
+    std::string queuedSprintId;
+    const std::shared_ptr<const TrackerField> catalogField = FindCatalogField(fid);
+    if (TrackerFieldPayloadPure::TryParseSprintAddPayload(fieldsPayload, queuedSprintId) ||
+        (catalogField && TrackerFieldPayloadPure::IsSprintField(*catalogField))) {
+        ctx["fieldKind"] = "sprint";
+    }
     const std::string auditOp = BackendAuditTrail::MakeOperationId("offline-field-conflict");
     const nlohmann::json auditData{{"pending_field_edit_id", row.Id}, {"field_id", fid}, {"kind", "scalar"}};
     BackendAuditTrail::AppendBegin("offline_field_edit_conflict", FieldEditAuditSource::Current(), row.IssueKey,

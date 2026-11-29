@@ -1,23 +1,49 @@
 // field_viewer_modal.test.cpp — bucket-E tests for the generic field-viewer modal shell (History +
-// Comments). Registered in the "OfflineFirst" group so scripts/dev/test-ui-offline-first.sh runs them
-// against the same fixture (the modal renders only from a focused grid pane, as the Comments tests need).
-// Under any other fixture they skip with an informational log.
+// Comments), the comments post box's keyboard contract, and the long-text editor's close guard (the
+// other modal the grid pane draws). Registered in the "OfflineFirst" group so scripts/dev/test-ui-offline-first.sh runs
+// them against the same fixture (the modal renders only from a focused grid pane, as the Comments tests need). Under
+// any other fixture they skip with an informational log.
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
 #include "AppController.h"
 #include "CachedTicketTypes.h"
+#include "DictationInsertionRouter.h" // a dictation splice into the comment box
+#include "DraftStore.h"
 #include "Commands/Scenarios/UiTestScenario.h"
+#include "FakeNetworkSwitch.h"
+#include "FakeTrackerClient.h"  // the posts the fixture tracker received
+#include "PendingActionTypes.h" // the pane the long-text editor acts for
 #include "SmatchetCommentsModalUi.h"
+#include "TicketFieldEditorLongTextPure.h" // LongTextDraftScope
+#include "TicketFieldEditor_detail.h"      // OpenLongTextEditor + its test snapshot
+#include "TrackerFieldSchema.h"
+#include "Types/ConnectivityTypes.h"
 #include "Ui/SmatchetFieldViewerModalUi.h"
+#include "Ui/SmatchetSubmitKeys.h"
+#include "Ui/SmatchetUiSession.h" // g_ui: the grid edit pipeline a long-text Save goes through
+#include "UiTestWriteScope.h"     // the fresh profile is read-only, which disables the inputs under test
 
 #include "imgui.h"
+#include "imgui_internal.h" // the popup stack: which modal is on top
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
+#include <algorithm>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <functional>
+#include <future>
+#include <iterator>
 #include <string>
+#include <utility>
+#include <vector>
+
+extern UiDrawSession g_ui;
 
 namespace {
 
@@ -59,6 +85,152 @@ void CloseViewerWithEscape(ImGuiTestContext* ctx) {
     }
 }
 
+// Pull the connectivity probe forward until the tracker reads as reachable: the post box is disabled
+// while it does not.
+bool WaitForOnline(ImGuiTestContext* ctx, AppController& app) {
+    return YieldUntil(ctx, 600, [&app]() {
+        if (app.GetLastTrackerConnectivityState() == TrackerConnectivityState::AuthenticatedReachable) {
+            return true;
+        }
+        app.RequestTrackerProbeNow();
+        return false;
+    });
+}
+
+// The topmost open popup when it is a modal (a viewer, an editor, or the confirm above one), else null.
+ImGuiWindow* TopModal() {
+    ImGuiContext& g = *GImGui;
+    if (g.OpenPopupStack.Size == 0) {
+        return nullptr;
+    }
+    ImGuiWindow* top = g.OpenPopupStack.back().Window;
+    return (top != nullptr && (top->Flags & ImGuiWindowFlags_Modal) != 0) ? top : nullptr;
+}
+
+// Clicks the button `label` of the topmost modal. False (and no click) when that modal has no such button.
+bool ClickInTopModal(ImGuiTestContext* ctx, const char* label) {
+    ImGuiWindow* top = TopModal();
+    if (top == nullptr) {
+        return false;
+    }
+    ctx->SetRef(top->ID);
+    if (!ctx->ItemExists(label)) {
+        return false;
+    }
+    ctx->ItemClick(label);
+    return true;
+}
+
+bool WaitForComposerCaret(ImGuiTestContext* ctx) {
+    return YieldUntil(ctx, 60, []() { return GetCommentsModalSnapshotForTests().ComposerActive; });
+}
+
+// Closes the comments viewer from wherever a case left it: answers the discard confirm when it is up,
+// otherwise presses Esc (which first leaves the post box, then asks, then closes).
+void CloseCommentsViewer(ImGuiTestContext* ctx) {
+    for (int i = 0; i < 6 && GetFieldViewerSnapshotForTests().Active; ++i) {
+        if (!ClickInTopModal(ctx, "Discard comment")) {
+            ctx->KeyPress(ImGuiKey_Escape);
+        }
+        ctx->Yield(3);
+    }
+    if (GetFieldViewerSnapshotForTests().Active) {
+        ctx->LogError("comments viewer still open after the close sequence");
+    }
+}
+
+// The tracker sites the long-text cases open the editor on. Neither is a live pane context of the fixture:
+// the editor only keeps and restores drafts under the site it was opened for, and a Save carries that site.
+constexpr const char* kLongTextSiteA = "uitest-longtext-site-a";
+constexpr const char* kLongTextSiteB = "uitest-longtext-site-b";
+// The pane the long-text cases open the editor from. Never the fixture's pane, so a Save that reaches the
+// pipeline bound to the pane hosting the modal instead of this one is told apart (#2504).
+constexpr const char* kLongTextOpenerPane = "uitest-longtext-opener-pane";
+
+std::vector<std::string> BothLongTextSites() { return {kLongTextSiteA, kLongTextSiteB}; }
+
+// Opens the long-text editor for OFF-1's description as a cell of `paneId` on `siteKey` would, with
+// `liveSiteKeys` as the live pane contexts' sites (two sites by default). The target has no backend: a Save
+// fails at the send ("No tracker backend initialized.") instead of reaching any tracker.
+void OpenLongTextForTest(AppController& app, const char* seed, const char* siteKey = kLongTextSiteA,
+                         const char* paneId = kLongTextOpenerPane,
+                         const std::vector<std::string>& liveSiteKeys = BothLongTextSites()) {
+    TrackerField field;
+    field.Id = "description";
+    field.Name = "Description";
+    PendingActionTarget owner;
+    owner.BackendKey = siteKey;
+    owner.PaneId = paneId;
+    OpenLongTextEditor(app, owner, liveSiteKeys, "OFF-1", field, "Description", seed, std::string());
+}
+
+// The draft-store scope the editor keeps OFF-1's description under on `siteKey`.
+std::string LongTextScopeForTest(const char* siteKey) {
+    return TicketFieldEditorLongTextPure::LongTextDraftScope(siteKey, "OFF-1", "description");
+}
+
+// The scope such a draft was kept under before drafts named their site.
+constexpr const char* kLegacyLongTextScope = "OFF-1|description";
+
+// Types `text` into the long-text editor and waits until the editor reports it as an unsaved edit.
+// That only happens when the editor has the keyboard, so it also proves where the caret is.
+bool TypeIntoLongText(ImGuiTestContext* ctx, const char* text) {
+    ctx->Yield(4); // the popup opens and hands the keyboard to the editor
+    ctx->KeyChars(text);
+    return YieldUntil(ctx, 30, [text]() {
+        const LongTextEditorTestSnapshot snap = SmatchetTest_GetLongTextEditorSnapshot();
+        return snap.Dirty && snap.Buffer.find(text) != std::string::npos;
+    });
+}
+
+// Closes the long-text editor from wherever a case left it, discarding what was typed.
+void CloseLongTextForTest(ImGuiTestContext* ctx) {
+    for (int i = 0; i < 6 && SmatchetTest_GetLongTextEditorSnapshot().Active; ++i) {
+        if (!ClickInTopModal(ctx, "Discard changes")) {
+            ctx->KeyPress(ImGuiKey_Escape);
+        }
+        ctx->Yield(3);
+    }
+    if (SmatchetTest_GetLongTextEditorSnapshot().Active) {
+        ctx->LogError("long-text editor still open after the close sequence");
+        CloseLongTextEditor(); // never leave its state behind for the next test
+    }
+}
+
+// Looks for `needle` in a file without reading it on the UI thread (Pillar 2): each poll either starts one
+// read on a worker or looks at the result of the one it started on an earlier frame, and never blocks.
+class FileContainsPoll {
+  public:
+    FileContainsPoll(std::string path, std::string needle) : path_(std::move(path)), needle_(std::move(needle)) {}
+
+    bool operator()() {
+        if (found_) {
+            return true; // latched: asking again after success stays true
+        }
+        if (!pending_.valid()) {
+            const std::string path = path_;
+            const std::string needle = needle_;
+            pending_ = std::async(std::launch::async, [path, needle]() {
+                /* PILLAR2_WORKER_ONLY */ // est-latency: 1ms - reads one small file, off the UI thread
+                std::ifstream in(path, std::ios::binary);
+                const std::string body((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                return body.find(needle) != std::string::npos;
+            });
+            return false;
+        }
+        if (pending_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+            return false;
+        }
+        found_ = pending_.get(); // the future is spent: the next poll starts a new read unless found
+        return found_;
+    }
+
+  private:
+    std::string path_;
+    std::string needle_;
+    std::future<bool> pending_;
+    bool found_ = false;
+};
 } // namespace
 
 // OfflineFirst/FieldViewer_HistoryOpensAndEscCloses: the History field opens the generic viewer
@@ -140,10 +312,912 @@ static void RegisterFieldViewerHistoryReplacesComments(ImGuiTestEngine* engine) 
     };
 }
 
+// The cases below type into the comments post box and the long-text editor. Both are disabled or
+// refuse the keyboard in read-only mode (the fresh-profile default), so each takes a write scope.
+#define SMATCHET_INPUT_CASE_PREAMBLE(ctx, app)                                                                         \
+    if (!OfflineFirstFixtureActive(ctx)) {                                                                             \
+        return;                                                                                                        \
+    }                                                                                                                  \
+    smatchet::drafts::ResetForTests(); /* a draft one case leaves must not prefill the next */                         \
+    smatchet_tests::ScopedFakeNetworkReset networkReset;                                                               \
+    BucketE::UiTestWriteScope writeScope;                                                                              \
+    AppController* app = SmatchetActiveUiTestAppController();                                                          \
+    if (!app) {                                                                                                        \
+        IM_CHECK_NO_RET(app != nullptr);                                                                               \
+        return;                                                                                                        \
+    }                                                                                                                  \
+    IM_CHECK_NO_RET(WaitForOnline(ctx, *app))
+
+// OfflineFirst/Comments_UserOpenPutsCaretInPostBox: opening Comments from a cell puts the caret in
+// the post box, and Esc on the untouched box closes the viewer in one press.
+static void RegisterCommentsUserOpenPutsCaretInPostBox(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "Comments_UserOpenPutsCaretInPostBox");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        const CachedTicket ticket = MakeTicketWithHistory("OFF-1", "x");
+        IM_CHECK_NO_RET(OpenFieldViewerForField(*app, ticket, "comments"));
+        IM_CHECK_NO_RET(WaitForComposerCaret(ctx));
+
+        ctx->KeyPress(ImGuiKey_Escape);
+        IM_CHECK_NO_RET(YieldUntil(ctx, 30, []() { return !GetFieldViewerSnapshotForTests().Active; }));
+        CloseCommentsViewer(ctx);
+    };
+}
+
+// OfflineFirst/Comments_ProgrammaticOpenLeavesKeyboardAlone: an open nobody asked for with a click
+// (a command, a deep link) does not take the keyboard.
+static void RegisterCommentsProgrammaticOpenLeavesKeyboard(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "Comments_ProgrammaticOpenLeavesKeyboardAlone");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        OpenCommentsModal(*app, "OFF-1");
+        ctx->Yield(10);
+        IM_CHECK_NO_RET(GetCommentsModalSnapshotForTests().Active);
+        IM_CHECK_NO_RET(!GetCommentsModalSnapshotForTests().ComposerActive);
+        CloseCommentsViewer(ctx);
+    };
+}
+
+// OfflineFirst/Comments_EscKeepsTypedText: Esc in the post box leaves the box with the comment still
+// in it; the next Esc asks before discarding, and "Keep writing" keeps it.
+static void RegisterCommentsEscKeepsTypedText(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "Comments_EscKeepsTypedText");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        const CachedTicket ticket = MakeTicketWithHistory("OFF-1", "x");
+        IM_CHECK_NO_RET(OpenFieldViewerForField(*app, ticket, "comments"));
+        IM_CHECK_NO_RET(WaitForComposerCaret(ctx));
+        ctx->KeyChars("draft one");
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(GetCommentsModalSnapshotForTests().PostDraft.c_str(), "draft one");
+
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(GetFieldViewerSnapshotForTests().Active);
+        IM_CHECK_NO_RET(!GetCommentsModalSnapshotForTests().ComposerActive);
+        IM_CHECK_STR_EQ_NO_RET(GetCommentsModalSnapshotForTests().PostDraft.c_str(), "draft one");
+
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(GetFieldViewerSnapshotForTests().Active);
+        IM_CHECK_NO_RET(ClickInTopModal(ctx, "Keep writing"));
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(GetFieldViewerSnapshotForTests().Active);
+        IM_CHECK_STR_EQ_NO_RET(GetCommentsModalSnapshotForTests().PostDraft.c_str(), "draft one");
+        CloseCommentsViewer(ctx);
+    };
+}
+
+// OfflineFirst/Comments_EscInEmptyBoxClosesInOnePress: the caret starts in the post box, and Esc with nothing
+// typed closes the viewer at once (the shell's dialog scope reads it; the box no longer asks for the close).
+static void RegisterCommentsEscInEmptyBoxClosesInOnePress(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "Comments_EscInEmptyBoxClosesInOnePress");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        const CachedTicket ticket = MakeTicketWithHistory("OFF-1", "x");
+        IM_CHECK_NO_RET(OpenFieldViewerForField(*app, ticket, "comments"));
+        IM_CHECK_NO_RET(WaitForComposerCaret(ctx));
+        IM_CHECK_NO_RET(GetCommentsModalSnapshotForTests().PostDraft.empty());
+        ctx->KeyPress(ImGuiKey_Escape);
+        const bool closed = YieldUntil(ctx, 30, []() { return !GetFieldViewerSnapshotForTests().Active; });
+        IM_CHECK_NO_RET(closed);
+        CloseCommentsViewer(ctx);
+    };
+}
+
+// OfflineFirst/Comments_EscOnSpacesOnlyBoxLeavesThenAsks: a box holding only spaces still holds something
+// the viewer would drop, so it takes the same two presses as typed text: the first Esc leaves the box, the
+// second asks before discarding.
+static void RegisterCommentsEscOnSpacesOnlyBoxLeavesThenAsks(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "Comments_EscOnSpacesOnlyBoxLeavesThenAsks");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        const CachedTicket ticket = MakeTicketWithHistory("OFF-1", "x");
+        IM_CHECK_NO_RET(OpenFieldViewerForField(*app, ticket, "comments"));
+        IM_CHECK_NO_RET(WaitForComposerCaret(ctx));
+        ImGuiWindow* viewer = TopModal();
+        IM_CHECK_NO_RET(viewer != nullptr);
+        const ImGuiID viewerId = viewer != nullptr ? viewer->ID : 0;
+        ctx->KeyChars("   ");
+        ctx->Yield(2);
+
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(GetFieldViewerSnapshotForTests().Active);
+        IM_CHECK_NO_RET(!GetCommentsModalSnapshotForTests().ComposerActive);
+        ImGuiWindow* top = TopModal();
+        IM_CHECK_NO_RET(top != nullptr && top->ID == viewerId); // no confirm yet: that Esc only left the box
+
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(3);
+        top = TopModal();
+        IM_CHECK_NO_RET(top != nullptr && top->ID != viewerId); // the second Esc asks
+        IM_CHECK_NO_RET(ClickInTopModal(ctx, "Keep writing"));
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(GetFieldViewerSnapshotForTests().Active);
+        CloseCommentsViewer(ctx);
+    };
+}
+
+// OfflineFirst/Comments_DiscardConfirmKeysKeep: the discard confirm is on the dialog scope's destructive
+// footer. The Esc that opens it is not its answer (it stays up); Esc then keeps writing, and so does Enter,
+// since Keep writing has the keyboard. The comment survives both.
+static void RegisterCommentsDiscardConfirmKeysKeep(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "Comments_DiscardConfirmKeysKeep");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        const CachedTicket ticket = MakeTicketWithHistory("OFF-1", "x");
+        IM_CHECK_NO_RET(OpenFieldViewerForField(*app, ticket, "comments"));
+        IM_CHECK_NO_RET(WaitForComposerCaret(ctx));
+        ImGuiWindow* viewer = TopModal();
+        IM_CHECK_NO_RET(viewer != nullptr);
+        const ImGuiID viewerId = viewer != nullptr ? viewer->ID : 0;
+        const auto confirmUp = [viewerId]() {
+            ImGuiWindow* top = TopModal();
+            return top != nullptr && top->ID != viewerId;
+        };
+        ctx->KeyChars("draft one");
+        ctx->Yield(2);
+
+        for (int round = 0; round < 2; ++round) {
+            ctx->KeyPress(ImGuiKey_Escape); // round 0: leaves the box; round 1: nothing to leave
+            ctx->Yield(3);
+            if (!confirmUp()) {
+                ctx->KeyPress(ImGuiKey_Escape); // asks
+            }
+            IM_CHECK_NO_RET(YieldUntil(ctx, 30, confirmUp));
+            ctx->Yield(3);
+            IM_CHECK_NO_RET(confirmUp()); // the Esc that opened it did not answer it
+
+            ctx->KeyPress(round == 0 ? ImGuiKey_Escape : ImGuiKey_Enter);
+            IM_CHECK_NO_RET(YieldUntil(ctx, 30, [&confirmUp]() { return !confirmUp(); }));
+            IM_CHECK_NO_RET(GetFieldViewerSnapshotForTests().Active);
+            IM_CHECK_STR_EQ_NO_RET(GetCommentsModalSnapshotForTests().PostDraft.c_str(), "draft one");
+        }
+        CloseCommentsViewer(ctx);
+    };
+}
+
+// OfflineFirst/Comments_TitleBarCloseKeepsDraft: the title-bar X with a comment typed does not lose it:
+// the viewer comes back with the comment and the question that Close and Esc ask.
+static void RegisterCommentsTitleBarCloseKeepsDraft(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "Comments_TitleBarCloseKeepsDraft");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        const CachedTicket ticket = MakeTicketWithHistory("OFF-1", "x");
+        IM_CHECK_NO_RET(OpenFieldViewerForField(*app, ticket, "comments"));
+        IM_CHECK_NO_RET(WaitForComposerCaret(ctx));
+        ctx->KeyChars("draft one");
+        ctx->Yield(2);
+
+        ImGuiWindow* viewer = TopModal();
+        IM_CHECK_NO_RET(viewer != nullptr);
+        if (viewer != nullptr) {
+            const ImGuiID viewerId = viewer->ID;
+            ctx->WindowClose(viewerId);
+            // Back, with the question above it: the topmost modal is no longer the viewer itself.
+            IM_CHECK_NO_RET(YieldUntil(ctx, 30, [viewerId]() {
+                ImGuiWindow* top = TopModal();
+                return GetFieldViewerSnapshotForTests().Active && top != nullptr && top->ID != viewerId;
+            }));
+            IM_CHECK_STR_EQ_NO_RET(GetCommentsModalSnapshotForTests().PostDraft.c_str(), "draft one");
+
+            IM_CHECK_NO_RET(ClickInTopModal(ctx, "Keep writing"));
+            ctx->Yield(3);
+            IM_CHECK_NO_RET(GetFieldViewerSnapshotForTests().Active);
+            IM_CHECK_STR_EQ_NO_RET(GetCommentsModalSnapshotForTests().PostDraft.c_str(), "draft one");
+        }
+        CloseCommentsViewer(ctx);
+    };
+}
+
+// OfflineFirst/Comments_BlankBoxCannotPost: a box holding only spaces posts nothing, by the button or
+// by Ctrl+Enter, and Ctrl+Enter gives the caret back.
+static void RegisterCommentsBlankBoxCannotPost(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "Comments_BlankBoxCannotPost");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        auto* fake = dynamic_cast<smatchet_tests::FakeTrackerClient*>(app->BackendShared().get());
+        IM_CHECK_NO_RET(fake != nullptr);
+        if (!fake) {
+            return;
+        }
+        const CachedTicket ticket = MakeTicketWithHistory("OFF-1", "x");
+        IM_CHECK_NO_RET(OpenFieldViewerForField(*app, ticket, "comments"));
+        IM_CHECK_NO_RET(WaitForComposerCaret(ctx));
+        IM_CHECK_NO_RET(!GetCommentsModalSnapshotForTests().PostEnabled);
+        ctx->KeyChars("   ");
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(GetCommentsModalSnapshotForTests().PostDraft.c_str(), "   ");
+        IM_CHECK_NO_RET(!GetCommentsModalSnapshotForTests().PostEnabled);
+
+        const std::size_t postsBefore = fake->AddCommentCalls().size();
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+        ctx->Yield(4);
+        IM_CHECK_NO_RET(!GetCommentsModalSnapshotForTests().PostInFlight);
+        IM_CHECK_NO_RET(WaitForComposerCaret(ctx));
+        ctx->Yield(20); // a post would have reached the fake tracker by now
+        IM_CHECK_NO_RET(fake->AddCommentCalls().size() == postsBefore);
+        CloseCommentsViewer(ctx);
+    };
+}
+
+// OfflineFirst/Comments_CtrlEnterPosts: Ctrl+Enter in the post box sends the comment once, clears the
+// box and gives the caret back for the next one.
+static void RegisterCommentsCtrlEnterPosts(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "Comments_CtrlEnterPosts");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        auto* fake = dynamic_cast<smatchet_tests::FakeTrackerClient*>(app->BackendShared().get());
+        IM_CHECK_NO_RET(fake != nullptr);
+        if (!fake) {
+            return;
+        }
+        const CachedTicket ticket = MakeTicketWithHistory("OFF-1", "x");
+        IM_CHECK_NO_RET(OpenFieldViewerForField(*app, ticket, "comments"));
+        IM_CHECK_NO_RET(WaitForComposerCaret(ctx));
+        const std::size_t postsBefore = fake->AddCommentCalls().size();
+        ctx->KeyChars("sent from the keyboard");
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(GetCommentsModalSnapshotForTests().PostEnabled);
+
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+        // The post is over when the box is empty again (cleared by the result on this thread).
+        IM_CHECK_NO_RET(YieldUntil(ctx, 600, []() {
+            const CommentsModalSnapshot snap = GetCommentsModalSnapshotForTests();
+            return !snap.PostInFlight && snap.PostDraft.empty();
+        }));
+        IM_CHECK_NO_RET(fake->AddCommentCalls().size() == postsBefore + 1);
+        if (fake->AddCommentCalls().size() == postsBefore + 1) {
+            IM_CHECK_STR_EQ_NO_RET(fake->AddCommentCalls().back().IssueKey.c_str(), "OFF-1");
+            IM_CHECK_STR_EQ_NO_RET(fake->AddCommentCalls().back().Body.c_str(), "sent from the keyboard");
+        }
+        IM_CHECK_NO_RET(WaitForComposerCaret(ctx));
+        CloseCommentsViewer(ctx);
+    };
+}
+
+// OfflineFirst/Comments_EscOnFilledBoxNobodyTypedIn: Esc in a box that holds text the user has not
+// typed into since the caret arrived (a template, or a draft the caret was put back into) only
+// leaves the box. It must not ask to close: that would put "Discard comment" one key away.
+static void RegisterCommentsEscOnFilledBoxOnlyLeaves(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "Comments_EscOnFilledBoxNobodyTypedIn");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        OpenCommentsModal(*app, "OFF-1", "template text", CommentsOpenFocus::Composer);
+        IM_CHECK_NO_RET(WaitForComposerCaret(ctx));
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(GetFieldViewerSnapshotForTests().Active);
+        IM_CHECK_NO_RET(!GetCommentsModalSnapshotForTests().ComposerActive);
+        IM_CHECK_STR_EQ_NO_RET(GetCommentsModalSnapshotForTests().PostDraft.c_str(), "template text");
+        IM_CHECK_NO_RET(!ClickInTopModal(ctx, "Keep writing")); // no discard question came up
+        CloseCommentsViewer(ctx);
+    };
+}
+
+// OfflineFirst/Comments_TemplateOpenKeepsPrefill: a template opens Comments with its text in the box
+// and the caret there; typing adds to the template instead of replacing it.
+static void RegisterCommentsTemplateOpenKeepsPrefill(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "Comments_TemplateOpenKeepsPrefill");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        OpenCommentsModal(*app, "OFF-1", "template text", CommentsOpenFocus::Composer);
+        IM_CHECK_NO_RET(WaitForComposerCaret(ctx));
+        IM_CHECK_STR_EQ_NO_RET(GetCommentsModalSnapshotForTests().PostDraft.c_str(), "template text");
+        ctx->KeyChars("!");
+        ctx->Yield(2);
+        const std::string draft = GetCommentsModalSnapshotForTests().PostDraft;
+        IM_CHECK_NO_RET(draft.find("template text") != std::string::npos);
+        IM_CHECK_NO_RET(draft.size() == std::strlen("template text") + 1);
+        CloseCommentsViewer(ctx);
+    };
+}
+
+// OfflineFirst/Comments_OtherIssueStartsWithEmptyBox: opening another issue's comments while typing
+// starts that issue with an empty box. The text being typed must not follow the caret across.
+static void RegisterCommentsOtherIssueStartsEmpty(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "Comments_OtherIssueStartsWithEmptyBox");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        const CachedTicket first = MakeTicketWithHistory("OFF-1", "x");
+        IM_CHECK_NO_RET(OpenFieldViewerForField(*app, first, "comments"));
+        IM_CHECK_NO_RET(WaitForComposerCaret(ctx));
+        ctx->KeyChars("for the first issue");
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(GetCommentsModalSnapshotForTests().PostDraft.c_str(), "for the first issue");
+
+        const CachedTicket second = MakeTicketWithHistory("OFF-2", "x");
+        IM_CHECK_NO_RET(OpenFieldViewerForField(*app, second, "comments"));
+        IM_CHECK_NO_RET(WaitForComposerCaret(ctx));
+        ctx->Yield(4);
+        IM_CHECK_STR_EQ_NO_RET(GetCommentsModalSnapshotForTests().PostDraft.c_str(), "");
+        ctx->KeyChars("b");
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(GetCommentsModalSnapshotForTests().PostDraft.c_str(), "b");
+        IM_CHECK_STR_EQ_NO_RET(GetFieldViewerSnapshotForTests().IssueId.c_str(), "OFF-2");
+        CloseCommentsViewer(ctx);
+    };
+}
+
+// OfflineFirst/LongText_UntouchedEscCloses: with nothing typed, Esc closes the editor at once.
+static void RegisterLongTextUntouchedEscCloses(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "LongText_UntouchedEscCloses");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        OpenLongTextForTest(*app, "seed text");
+        ctx->Yield(4);
+        IM_CHECK_NO_RET(SmatchetTest_GetLongTextEditorSnapshot().Active);
+        IM_CHECK_NO_RET(!SmatchetTest_GetLongTextEditorSnapshot().Dirty);
+        ctx->KeyPress(ImGuiKey_Escape);
+        IM_CHECK_NO_RET(YieldUntil(ctx, 30, []() { return !SmatchetTest_GetLongTextEditorSnapshot().Active; }));
+        CloseLongTextForTest(ctx);
+    };
+}
+
+// OfflineFirst/LongText_EscWithTextAsksAndKeeps: the editor opens with the caret in it; Esc with typed
+// text asks first, Esc again keeps editing, and the caret is back where it was.
+static void RegisterLongTextEscWithTextAsksAndKeeps(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "LongText_EscWithTextAsksAndKeeps");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        OpenLongTextForTest(*app, "seed text");
+        IM_CHECK_NO_RET(TypeIntoLongText(ctx, "abc"));
+
+        ctx->KeyPress(ImGuiKey_Escape);
+        IM_CHECK_NO_RET(
+            YieldUntil(ctx, 30, []() { return SmatchetTest_GetLongTextEditorSnapshot().DiscardConfirmOpen; }));
+        IM_CHECK_NO_RET(SmatchetTest_GetLongTextEditorSnapshot().Active);
+
+        ctx->KeyPress(ImGuiKey_Escape);
+        IM_CHECK_NO_RET(
+            YieldUntil(ctx, 30, []() { return !SmatchetTest_GetLongTextEditorSnapshot().DiscardConfirmOpen; }));
+        IM_CHECK_NO_RET(SmatchetTest_GetLongTextEditorSnapshot().Active);
+        IM_CHECK_NO_RET(SmatchetTest_GetLongTextEditorSnapshot().Dirty);
+
+        ctx->Yield(3);
+        ctx->KeyChars("d");
+        IM_CHECK_NO_RET(YieldUntil(ctx, 30, []() {
+            return SmatchetTest_GetLongTextEditorSnapshot().Buffer.find("abcd") != std::string::npos;
+        }));
+        CloseLongTextForTest(ctx);
+        IM_CHECK_NO_RET(!SmatchetTest_GetLongTextEditorSnapshot().Active);
+    };
+}
+
+// OfflineFirst/LongText_CancelAsks_DiscardCloses: Cancel with typed text asks first; Ctrl+Enter while
+// the question is up saves nothing and answers nothing, even with the keyboard cursor on Discard;
+// "Discard changes" closes the editor.
+static void RegisterLongTextCancelAsksDiscardCloses(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "LongText_CancelAsks_DiscardCloses");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        OpenLongTextForTest(*app, "seed text");
+        IM_CHECK_NO_RET(TypeIntoLongText(ctx, "abc"));
+
+        IM_CHECK_NO_RET(ClickInTopModal(ctx, "Cancel"));
+        IM_CHECK_NO_RET(
+            YieldUntil(ctx, 30, []() { return SmatchetTest_GetLongTextEditorSnapshot().DiscardConfirmOpen; }));
+
+        // A save would close the editor. It must stay open, with the text still unsaved.
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+        ctx->Yield(4);
+        IM_CHECK_NO_RET(SmatchetTest_GetLongTextEditorSnapshot().Active);
+        IM_CHECK_NO_RET(SmatchetTest_GetLongTextEditorSnapshot().Dirty);
+        IM_CHECK_NO_RET(SmatchetTest_GetLongTextEditorSnapshot().DiscardConfirmOpen);
+
+        // The same with the keyboard cursor shown on Discard: ImGui's nav must not press it on Ctrl+Enter.
+        ImGuiWindow* confirm = TopModal();
+        IM_CHECK_NO_RET(confirm != nullptr);
+        if (confirm != nullptr) {
+            ctx->SetRef(confirm->ID);
+            ctx->NavMoveTo("Discard changes");
+            IM_CHECK_NO_RET(ImGui::GetFocusID() == ctx->GetID("Discard changes"));
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+            ctx->Yield(4);
+            IM_CHECK_NO_RET(SmatchetTest_GetLongTextEditorSnapshot().Active);
+            IM_CHECK_NO_RET(SmatchetTest_GetLongTextEditorSnapshot().Dirty);
+            IM_CHECK_NO_RET(SmatchetTest_GetLongTextEditorSnapshot().DiscardConfirmOpen);
+        }
+
+        IM_CHECK_NO_RET(ClickInTopModal(ctx, "Discard changes"));
+        IM_CHECK_NO_RET(YieldUntil(ctx, 30, []() { return !SmatchetTest_GetLongTextEditorSnapshot().Active; }));
+        CloseLongTextForTest(ctx);
+    };
+}
+
+// OfflineFirst/LongText_TitleBarCloseKeepsText: the title-bar X with typed text does not lose it: the
+// editor comes back with the text and the same question.
+static void RegisterLongTextTitleBarCloseKeepsText(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "LongText_TitleBarCloseKeepsText");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        OpenLongTextForTest(*app, "seed text");
+        IM_CHECK_NO_RET(TypeIntoLongText(ctx, "abc"));
+
+        ImGuiWindow* editor = TopModal();
+        IM_CHECK_NO_RET(editor != nullptr);
+        if (editor != nullptr) {
+            ctx->WindowClose(editor->ID);
+            IM_CHECK_NO_RET(YieldUntil(ctx, 30, []() {
+                const LongTextEditorTestSnapshot snap = SmatchetTest_GetLongTextEditorSnapshot();
+                return snap.Active && snap.DiscardConfirmOpen;
+            }));
+            IM_CHECK_NO_RET(SmatchetTest_GetLongTextEditorSnapshot().Buffer.find("abc") != std::string::npos);
+
+            IM_CHECK_NO_RET(ClickInTopModal(ctx, "Keep editing"));
+            ctx->Yield(3);
+            const LongTextEditorTestSnapshot kept = SmatchetTest_GetLongTextEditorSnapshot();
+            IM_CHECK_NO_RET(kept.Active);
+            IM_CHECK_NO_RET(!kept.DiscardConfirmOpen);
+            IM_CHECK_NO_RET(kept.Dirty);
+        }
+        CloseLongTextForTest(ctx);
+    };
+}
+
+// OfflineFirst/Comments_PostButtonNamesItsKey_PlaceholderInsideBox: the Post Comment button prints
+// Ctrl+Enter, and the placeholder is drawn inside the empty box (not on a line under it) and goes once
+// something is typed (INPUT_UX_AUDIT.md #6 / #59).
+static void RegisterCommentsPostButtonNamesKey(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "Comments_PostButtonNamesItsKey_PlaceholderInsideBox");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        const CachedTicket ticket = MakeTicketWithHistory("OFF-1", "x");
+        IM_CHECK_NO_RET(OpenFieldViewerForField(*app, ticket, "comments"));
+        IM_CHECK_NO_RET(WaitForComposerCaret(ctx));
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(smatchet::ui::KeyHintDrawnForTest("Post Comment").c_str(), "Ctrl+Enter");
+        IM_CHECK_NO_RET(smatchet::ui::PlaceholderDrawnForTest("##CommentsPostBox"));
+
+        ctx->KeyChars("typed");
+        ctx->Yield(3); // the last placeholder draw ages out of the seam's two-frame window
+        IM_CHECK_NO_RET(!smatchet::ui::PlaceholderDrawnForTest("##CommentsPostBox"));
+        IM_CHECK_STR_EQ_NO_RET(smatchet::ui::KeyHintDrawnForTest("Post Comment").c_str(), "Ctrl+Enter");
+        CloseCommentsViewer(ctx);
+    };
+}
+
+// The draft store key the comments box uses for `issueId` on the focused tracker.
+static std::string CommentsDraftScopeForTest(AppController& app, const char* issueId) {
+    return app.FocusedCacheBackendKey() + "|" + issueId;
+}
+
+// OfflineFirst/Comments_DraftSurvivesReplaceAndComesBack: what is typed in the comment box is kept as it
+// is typed. Opening another issue's comments (which replaces the viewer) does not lose it, and opening
+// the first issue again brings it back with a line that says so.
+static void RegisterCommentsDraftSurvivesReplace(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "Comments_DraftSurvivesReplaceAndComesBack");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        const CachedTicket first = MakeTicketWithHistory("OFF-1", "x");
+        IM_CHECK_NO_RET(OpenFieldViewerForField(*app, first, "comments"));
+        IM_CHECK_NO_RET(WaitForComposerCaret(ctx));
+        ctx->KeyChars("kept across a close");
+        ctx->Yield(2);
+
+        smatchet::drafts::DraftEntry stored;
+        IM_CHECK_NO_RET(smatchet::drafts::Get("comments", CommentsDraftScopeForTest(*app, "OFF-1"), stored));
+        IM_CHECK_STR_EQ_NO_RET(stored.Text.c_str(), "kept across a close");
+
+        const CachedTicket second = MakeTicketWithHistory("OFF-2", "x");
+        IM_CHECK_NO_RET(OpenFieldViewerForField(*app, second, "comments"));
+        IM_CHECK_NO_RET(WaitForComposerCaret(ctx));
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(GetCommentsModalSnapshotForTests().PostDraft.c_str(), "");
+        IM_CHECK_NO_RET(!GetCommentsModalSnapshotForTests().DraftRestored);
+
+        IM_CHECK_NO_RET(OpenFieldViewerForField(*app, first, "comments"));
+        IM_CHECK_NO_RET(WaitForComposerCaret(ctx));
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(GetCommentsModalSnapshotForTests().PostDraft.c_str(), "kept across a close");
+        IM_CHECK_NO_RET(GetCommentsModalSnapshotForTests().DraftRestored);
+        CloseCommentsViewer(ctx); // discards: the box is not empty
+    };
+}
+
+#if defined(SMATCHET_WITH_WHISPER) // the router is a no-op stub without Whisper
+// OfflineFirst/Comments_DictatedTextIsKeptAsDraft: text dictated into the comment box is kept like typed
+// text. The router writes the buffer without an edit event, so a draft kept only on IsItemEdited would
+// miss it, and a stale draft would come back after the comment was posted. A key typed after the splice
+// keeps the dictated text: the frame's one drain (#2458) has the box re-read its buffer, and the box has
+// no drain of its own, so without it ImGui's own copy of the text would be written back.
+static void RegisterCommentsDictatedTextIsKept(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "Comments_DictatedTextIsKeptAsDraft");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        const CachedTicket ticket = MakeTicketWithHistory("OFF-1", "x");
+        IM_CHECK_NO_RET(OpenFieldViewerForField(*app, ticket, "comments"));
+        IM_CHECK_NO_RET(WaitForComposerCaret(ctx));
+        ctx->KeyChars("typed");
+        ctx->Yield(2);
+        g_dictationRouter.InsertIntoFocusedInputText(" and dictated", GImGui->ActiveId);
+        ctx->Yield(3);
+        ctx->KeyChars("!");
+        ctx->Yield(2);
+
+        const std::string box = GetCommentsModalSnapshotForTests().PostDraft;
+        IM_CHECK_STR_EQ_NO_RET(box.c_str(), "typed and dictated!");
+        smatchet::drafts::DraftEntry stored;
+        IM_CHECK_NO_RET(smatchet::drafts::Get("comments", CommentsDraftScopeForTest(*app, "OFF-1"), stored));
+        IM_CHECK_STR_EQ_NO_RET(stored.Text.c_str(), box.c_str());
+        CloseCommentsViewer(ctx); // discards: the box is not empty
+    };
+}
+#endif
+
+// OfflineFirst/Comments_ReopenWhilePostingClearsPostedDraft (#2459): open another issue and come back
+// while a comment is still posting, and the box restores the stored draft, which is the comment being
+// posted. Once the post goes through, that box is cleared and no longer marked restored, so the same
+// comment is not offered for posting twice.
+static void RegisterCommentsReopenWhilePostingClears(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "Comments_ReopenWhilePostingClearsPostedDraft");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        auto* fake = dynamic_cast<smatchet_tests::FakeTrackerClient*>(app->BackendShared().get());
+        IM_CHECK_NO_RET(fake != nullptr);
+        if (!fake) {
+            return;
+        }
+        std::promise<void> release;
+        fake->HoldAddComment(release.get_future().share());
+        struct ReleaseOnExit { // a failed check must not leave the post worker waiting
+            std::promise<void>* p;
+            smatchet_tests::FakeTrackerClient* f;
+            ~ReleaseOnExit() {
+                f->HoldAddComment(std::shared_future<void>());
+                try {
+                    p->set_value();
+                } catch (const std::future_error&) {
+                    // already released by the case
+                }
+            }
+        } releaseOnExit{&release, fake};
+
+        const CachedTicket first = MakeTicketWithHistory("OFF-1", "x");
+        IM_CHECK_NO_RET(OpenFieldViewerForField(*app, first, "comments"));
+        IM_CHECK_NO_RET(WaitForComposerCaret(ctx));
+        const std::size_t postsBefore = fake->AddCommentCallCount();
+        ctx->KeyChars("posted once");
+        ctx->Yield(2);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+        IM_CHECK_NO_RET(YieldUntil(ctx, 60, [&]() { return fake->AddCommentCallCount() == postsBefore + 1; }));
+        IM_CHECK_NO_RET(GetCommentsModalSnapshotForTests().PostInFlight);
+
+        const CachedTicket second = MakeTicketWithHistory("OFF-2", "x");
+        IM_CHECK_NO_RET(OpenFieldViewerForField(*app, second, "comments"));
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(OpenFieldViewerForField(*app, first, "comments"));
+        // The caret is in the box, so ImGui holds its own copy of the text: the clear must reach it too.
+        IM_CHECK_NO_RET(WaitForComposerCaret(ctx));
+        IM_CHECK_STR_EQ_NO_RET(GetCommentsModalSnapshotForTests().PostDraft.c_str(), "posted once");
+        IM_CHECK_NO_RET(GetCommentsModalSnapshotForTests().DraftRestored);
+
+        fake->HoldAddComment(std::shared_future<void>());
+        release.set_value();
+        IM_CHECK_NO_RET(YieldUntil(ctx, 600, []() { return GetCommentsModalSnapshotForTests().PostDraft.empty(); }));
+        IM_CHECK_NO_RET(!GetCommentsModalSnapshotForTests().DraftRestored);
+        smatchet::drafts::DraftEntry stored;
+        IM_CHECK_NO_RET(!smatchet::drafts::Get("comments", CommentsDraftScopeForTest(*app, "OFF-1"), stored));
+        ctx->Yield(3); // the box stays empty on the frames after the clear
+        IM_CHECK_STR_EQ_NO_RET(GetCommentsModalSnapshotForTests().PostDraft.c_str(), "");
+        IM_CHECK_NO_RET(fake->AddCommentCallCount() == postsBefore + 1);
+        CloseCommentsViewer(ctx);
+    };
+}
+
+// OfflineFirst/Comments_DiscardErasesTheKeptDraft: Esc asks, and choosing "Discard comment" throws the
+// text away for good: nothing is kept, and the next open starts with an empty box.
+static void RegisterCommentsDiscardErasesDraft(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "Comments_DiscardErasesTheKeptDraft");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        const CachedTicket ticket = MakeTicketWithHistory("OFF-1", "x");
+        IM_CHECK_NO_RET(OpenFieldViewerForField(*app, ticket, "comments"));
+        IM_CHECK_NO_RET(WaitForComposerCaret(ctx));
+        ctx->KeyChars("to be thrown away");
+        ctx->Yield(2);
+        smatchet::drafts::DraftEntry stored;
+        IM_CHECK_NO_RET(smatchet::drafts::Get("comments", CommentsDraftScopeForTest(*app, "OFF-1"), stored));
+
+        ctx->KeyPress(ImGuiKey_Escape); // leaves the box
+        ctx->Yield(3);
+        ctx->KeyPress(ImGuiKey_Escape); // asks
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(GetFieldViewerSnapshotForTests().Active);
+        IM_CHECK_NO_RET(smatchet::drafts::Get("comments", CommentsDraftScopeForTest(*app, "OFF-1"), stored));
+
+        IM_CHECK_NO_RET(ClickInTopModal(ctx, "Discard comment"));
+        IM_CHECK_NO_RET(YieldUntil(ctx, 30, []() { return !GetFieldViewerSnapshotForTests().Active; }));
+        IM_CHECK_NO_RET(!smatchet::drafts::Get("comments", CommentsDraftScopeForTest(*app, "OFF-1"), stored));
+
+        IM_CHECK_NO_RET(OpenFieldViewerForField(*app, ticket, "comments"));
+        IM_CHECK_NO_RET(WaitForComposerCaret(ctx));
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(GetCommentsModalSnapshotForTests().PostDraft.c_str(), "");
+        IM_CHECK_NO_RET(!GetCommentsModalSnapshotForTests().DraftRestored);
+        CloseCommentsViewer(ctx);
+    };
+}
+
+// OfflineFirst/LongText_DraftComesBackOnReopen: the edit typed in the long-text editor is kept per issue
+// and field. Closing the editor without answering the question (here the way a replace or an exit does,
+// by dropping its state) leaves it, and the next open puts it back with the dirty guard armed; "Discard
+// changes" erases it.
+static void RegisterLongTextDraftComesBack(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "LongText_DraftComesBackOnReopen");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        OpenLongTextForTest(*app, "seed text");
+        IM_CHECK_NO_RET(TypeIntoLongText(ctx, "abc"));
+        smatchet::drafts::DraftEntry stored;
+        IM_CHECK_NO_RET(smatchet::drafts::Get("longtext", LongTextScopeForTest(kLongTextSiteA), stored));
+        IM_CHECK_NO_RET(stored.Text.find("abc") != std::string::npos);
+        IM_CHECK_STR_EQ_NO_RET(stored.Base.c_str(), "seed text");
+
+        CloseLongTextEditor(); // not a discard: the draft stays
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(smatchet::drafts::Get("longtext", LongTextScopeForTest(kLongTextSiteA), stored));
+
+        OpenLongTextForTest(*app, "seed text");
+        IM_CHECK_NO_RET(YieldUntil(ctx, 30, []() { return SmatchetTest_GetLongTextEditorSnapshot().Active; }));
+        ctx->Yield(3);
+        const LongTextEditorTestSnapshot restored = SmatchetTest_GetLongTextEditorSnapshot();
+        IM_CHECK_NO_RET(restored.DraftRestored);
+        IM_CHECK_NO_RET(restored.Dirty);
+        IM_CHECK_NO_RET(restored.Buffer.find("abc") != std::string::npos);
+
+        // Esc asks (the restored text is unsaved), and discarding erases the draft.
+        CloseLongTextForTest(ctx);
+        IM_CHECK_NO_RET(!SmatchetTest_GetLongTextEditorSnapshot().Active);
+        IM_CHECK_NO_RET(!smatchet::drafts::Get("longtext", LongTextScopeForTest(kLongTextSiteA), stored));
+
+        OpenLongTextForTest(*app, "seed text");
+        ctx->Yield(4);
+        IM_CHECK_NO_RET(!SmatchetTest_GetLongTextEditorSnapshot().DraftRestored);
+        IM_CHECK_NO_RET(!SmatchetTest_GetLongTextEditorSnapshot().Dirty);
+        CloseLongTextForTest(ctx);
+    };
+}
+
+// Opens the editor and waits until it has drawn, so the snapshot describes this open.
+static bool OpenLongTextAndWait(ImGuiTestContext* ctx, AppController& app, const char* seed, const char* siteKey,
+                                const std::vector<std::string>& liveSiteKeys = BothLongTextSites()) {
+    OpenLongTextForTest(app, seed, siteKey, kLongTextOpenerPane, liveSiteKeys);
+    const bool active = YieldUntil(ctx, 30, []() { return SmatchetTest_GetLongTextEditorSnapshot().Active; });
+    ctx->Yield(3);
+    return active;
+}
+
+// OfflineFirst/LongText_DraftStaysOnItsTrackerSite (#2504): two tracker sites can have an issue with the
+// same key. An edit kept on one site does not come back when the same field opens on the other, and the
+// other site's open does not touch it; it comes back on its own site.
+static void RegisterLongTextDraftStaysOnItsTrackerSite(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "LongText_DraftStaysOnItsTrackerSite");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        IM_CHECK_NO_RET(OpenLongTextAndWait(ctx, *app, "seed text", kLongTextSiteA));
+        IM_CHECK_NO_RET(TypeIntoLongText(ctx, "abc"));
+        smatchet::drafts::DraftEntry stored;
+        IM_CHECK_NO_RET(smatchet::drafts::Get("longtext", LongTextScopeForTest(kLongTextSiteA), stored));
+        IM_CHECK_NO_RET(stored.Text.find("abc") != std::string::npos);
+        IM_CHECK_NO_RET(!smatchet::drafts::Get("longtext", kLegacyLongTextScope, stored));
+
+        CloseLongTextEditor(); // not a discard: the draft stays
+        ctx->Yield(3);
+
+        IM_CHECK_NO_RET(OpenLongTextAndWait(ctx, *app, "seed text", kLongTextSiteB));
+        const LongTextEditorTestSnapshot otherSite = SmatchetTest_GetLongTextEditorSnapshot();
+        IM_CHECK_NO_RET(!otherSite.DraftRestored);
+        IM_CHECK_NO_RET(!otherSite.Dirty);
+        IM_CHECK_STR_EQ_NO_RET(otherSite.Buffer.c_str(), "seed text");
+        IM_CHECK_STR_EQ_NO_RET(otherSite.DraftScope.c_str(), LongTextScopeForTest(kLongTextSiteB).c_str());
+        CloseLongTextForTest(ctx); // untouched: closes at once
+        IM_CHECK_NO_RET(smatchet::drafts::Get("longtext", LongTextScopeForTest(kLongTextSiteA), stored));
+
+        IM_CHECK_NO_RET(OpenLongTextAndWait(ctx, *app, "seed text", kLongTextSiteA));
+        const LongTextEditorTestSnapshot ownSite = SmatchetTest_GetLongTextEditorSnapshot();
+        IM_CHECK_NO_RET(ownSite.DraftRestored);
+        IM_CHECK_NO_RET(ownSite.Buffer.find("abc") != std::string::npos);
+        CloseLongTextForTest(ctx); // discards: the draft is erased
+        IM_CHECK_NO_RET(!smatchet::drafts::Get("longtext", LongTextScopeForTest(kLongTextSiteA), stored));
+    };
+}
+
+// OfflineFirst/LongText_LegacyDraftComesBackOnlyWhenOneSiteIsOpen (#2504): a draft kept before drafts named
+// their tracker site could belong to any site. With two sites open it is offered on neither and stays in the
+// store. With only one site open it comes back there (still saying the saved text changed when it did), and
+// moves under that site, so no other site gets it later.
+static void RegisterLongTextLegacyDraftOnlyWhenOneSiteIsOpen(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "LongText_LegacyDraftComesBackOnlyWhenOneSiteIsOpen");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        IM_CHECK_NO_RET(smatchet::drafts::Put("longtext", kLegacyLongTextScope, "old edit", "seed text"));
+        smatchet::drafts::DraftEntry stored;
+
+        // Two sites open: not offered, not lost.
+        IM_CHECK_NO_RET(OpenLongTextAndWait(ctx, *app, "seed text", kLongTextSiteB));
+        IM_CHECK_NO_RET(!SmatchetTest_GetLongTextEditorSnapshot().DraftRestored);
+        IM_CHECK_STR_EQ_NO_RET(SmatchetTest_GetLongTextEditorSnapshot().Buffer.c_str(), "seed text");
+        CloseLongTextForTest(ctx);
+        IM_CHECK_NO_RET(smatchet::drafts::Get("longtext", kLegacyLongTextScope, stored));
+
+        // Only site A open: it comes back, and the saved text changed since it was typed.
+        const std::vector<std::string> onlySiteA{kLongTextSiteA};
+        IM_CHECK_NO_RET(OpenLongTextAndWait(ctx, *app, "other text", kLongTextSiteA, onlySiteA));
+        const LongTextEditorTestSnapshot adopted = SmatchetTest_GetLongTextEditorSnapshot();
+        IM_CHECK_NO_RET(adopted.DraftRestored);
+        IM_CHECK_NO_RET(adopted.DraftBaseChanged);
+        IM_CHECK_STR_EQ_NO_RET(adopted.Buffer.c_str(), "old edit");
+        IM_CHECK_NO_RET(smatchet::drafts::Get("longtext", LongTextScopeForTest(kLongTextSiteA), stored));
+        IM_CHECK_STR_EQ_NO_RET(stored.Text.c_str(), "old edit");
+        IM_CHECK_STR_EQ_NO_RET(stored.Base.c_str(), "seed text");
+        IM_CHECK_NO_RET(!smatchet::drafts::Get("longtext", kLegacyLongTextScope, stored)); // moved
+        CloseLongTextEditor(); // not a discard: the draft stays under site A
+        ctx->Yield(3);
+
+        // Site B alone later: the draft belongs to site A now.
+        const std::vector<std::string> onlySiteB{kLongTextSiteB};
+        IM_CHECK_NO_RET(OpenLongTextAndWait(ctx, *app, "other text", kLongTextSiteB, onlySiteB));
+        IM_CHECK_NO_RET(!SmatchetTest_GetLongTextEditorSnapshot().DraftRestored);
+        CloseLongTextForTest(ctx);
+        IM_CHECK_NO_RET(smatchet::drafts::Get("longtext", LongTextScopeForTest(kLongTextSiteA), stored));
+        smatchet::drafts::Erase("longtext", LongTextScopeForTest(kLongTextSiteA));
+    };
+}
+
+// The long-text Save of OFF-1's description, while the grid pipeline still holds it: queued, or the edit
+// dispatched last. Null when neither is that Save.
+static const PendingFieldEdit* LongTextSaveInPipeline() {
+    for (const PendingFieldEdit& edit : g_ui.queuedFieldEdits) {
+        if (edit.IssueId == "OFF-1" && edit.Field.Id == "description") {
+            return &edit;
+        }
+    }
+    if (g_ui.inFlightEdit.IssueId == "OFF-1" && g_ui.inFlightEdit.Field.Id == "description") {
+        return &g_ui.inFlightEdit;
+    }
+    return nullptr;
+}
+
+// Leaves no trace of the case's failed Save for later cases: nothing queued or kept for the fake site, no
+// banner, no cell feedback. Returns how many offline rows the Save left for the fake site (expected none).
+static std::size_t ClearLongTextSaveTraces(AppController& app) {
+    g_ui.queuedFieldEdits.erase(
+        std::remove_if(g_ui.queuedFieldEdits.begin(), g_ui.queuedFieldEdits.end(),
+                       [](const PendingFieldEdit& edit) { return edit.Target.PaneId == kLongTextOpenerPane; }),
+        g_ui.queuedFieldEdits.end());
+    std::vector<std::int64_t> rows;
+    for (const PendingFieldEditRecord& row : app.GetPendingFieldEdits()) {
+        if (row.BackendKey == kLongTextSiteA) {
+            rows.push_back(row.Id);
+        }
+    }
+    if (!rows.empty()) {
+        app.DeletePendingFieldEdits(rows);
+    }
+    g_ui.gridEditError.clear();
+    g_ui.gridEditSuccess.clear();
+    g_ui.cellFeedbackByKey.erase("OFF-1|description");
+    return rows.size();
+}
+
+// OfflineFirst/LongText_SaveBindsToTheOpeningPane (#2504): the editor is hosted by the focused pane, but a
+// Save goes to the pane whose cell opened it, the same site its draft was kept for. The edit that reaches
+// the grid pipeline names the opener pane and its site, not the hosting pane. The target has no backend, so
+// the send fails ("No tracker backend initialized.") and nothing is queued.
+static void RegisterLongTextSaveBindsToTheOpeningPane(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "LongText_SaveBindsToTheOpeningPane");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        IM_CHECK_NO_RET(g_ui.focusedPane().id != kLongTextOpenerPane);
+        IM_CHECK_NO_RET(YieldUntil(ctx, 600, []() { return !g_ui.hasInFlightEdit; }));
+        g_ui.inFlightEdit = PendingFieldEdit(); // only this case's Save may match below
+
+        IM_CHECK_NO_RET(OpenLongTextAndWait(ctx, *app, "seed text", kLongTextSiteA));
+        IM_CHECK_NO_RET(TypeIntoLongText(ctx, "abc"));
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+        IM_CHECK_NO_RET(YieldUntil(ctx, 30, []() { return !SmatchetTest_GetLongTextEditorSnapshot().Active; }));
+        const LongTextEditorTestSnapshot saved = SmatchetTest_GetLongTextEditorSnapshot();
+        IM_CHECK_STR_EQ_NO_RET(saved.LastCommitTargetBackendKey.c_str(), kLongTextSiteA);
+        IM_CHECK_STR_EQ_NO_RET(saved.LastCommitTargetPaneId.c_str(), kLongTextOpenerPane);
+
+        // What reached the pipeline, past the grid loop that binds unbound edits to the hosting pane.
+        IM_CHECK_NO_RET(YieldUntil(ctx, 30, []() { return LongTextSaveInPipeline() != nullptr; }));
+        const PendingFieldEdit* reached = LongTextSaveInPipeline();
+        if (reached != nullptr) {
+            IM_CHECK_STR_EQ_NO_RET(reached->Target.PaneId.c_str(), kLongTextOpenerPane);
+            IM_CHECK_STR_EQ_NO_RET(reached->Target.BackendKey.c_str(), kLongTextSiteA);
+        }
+
+        // The send fails for want of a backend; wait for it to settle, then leave nothing behind.
+        IM_CHECK_NO_RET(YieldUntil(ctx, 600, []() {
+            return !g_ui.hasInFlightEdit &&
+                   std::none_of(g_ui.queuedFieldEdits.begin(), g_ui.queuedFieldEdits.end(),
+                                [](const PendingFieldEdit& edit) { return edit.Target.PaneId == kLongTextOpenerPane; });
+        }));
+        IM_CHECK_NO_RET(ClearLongTextSaveTraces(*app) == 0);
+        smatchet::drafts::DraftEntry stored;
+        IM_CHECK_NO_RET(!smatchet::drafts::Get("longtext", LongTextScopeForTest(kLongTextSiteA), stored));
+    };
+}
+
+// OfflineFirst/DraftStore_PersistsWithoutStopAndReloads: the draft store writes a draft to its file on its
+// own worker while the app runs (so a crash keeps it), and a restart (Stop, then Start on the same file)
+// brings it back. This is the worker half of the store; the map's rules (isolation, bounds, eviction, the
+// file format) are doctest cases in OfflineFirstPure.test.cpp. Needs no fixture: the profile is isolated.
+static void RegisterDraftStorePersistsAndReloads(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "DraftStore_PersistsWithoutStopAndReloads");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const std::string path = smatchet::drafts::DefaultPath();
+        FileContainsPoll fileHasText(path, "kept by the worker");
+        // The store works on wall-clock time (a write debounce, a worker start), and the test engine runs
+        // frames unthrottled, so every wait here is a deadline in seconds, not a frame count.
+        const auto waitFor = [ctx](const std::function<bool()>& done) {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            bool ok = done();
+            while (!ok && std::chrono::steady_clock::now() < deadline) {
+                ctx->Yield();
+                ok = done();
+            }
+            return ok; // the last answer: a stateful predicate is not asked once more after the loop
+        };
+        IM_CHECK_NO_RET(waitFor([]() { return smatchet::drafts::IsLoaded(); }));
+        smatchet::drafts::ResetForTests();
+        IM_CHECK_NO_RET(smatchet::drafts::Put("comments", "UITEST|OFF-9", "kept by the worker", "its base"));
+
+        // It reaches the disk with no Stop: the debounce is under a second, the cap two seconds.
+        IM_CHECK_NO_RET(waitFor([&fileHasText]() { return fileHasText(); }));
+
+        // A restart: nothing in memory, the file is read at Start.
+        smatchet::drafts::Stop();
+        smatchet::drafts::ResetForTests();
+        smatchet::drafts::DraftEntry entry;
+        IM_CHECK_NO_RET(!smatchet::drafts::Get("comments", "UITEST|OFF-9", entry));
+        smatchet::drafts::Start(path);
+        IM_CHECK_NO_RET(waitFor([]() { return smatchet::drafts::IsLoaded(); }));
+        IM_CHECK_NO_RET(smatchet::drafts::Get("comments", "UITEST|OFF-9", entry));
+        IM_CHECK_STR_EQ_NO_RET(entry.Text.c_str(), "kept by the worker");
+        IM_CHECK_STR_EQ_NO_RET(entry.Base.c_str(), "its base");
+
+        smatchet::drafts::ResetForTests(); // the worker is running again: it writes the empty store
+    };
+}
+
+#undef SMATCHET_INPUT_CASE_PREAMBLE
+
 extern "C" void SmatchetRegisterFieldViewerModalTests(ImGuiTestEngine* engine) {
     RegisterFieldViewerHistoryOpensAndEscCloses(engine);
     RegisterFieldViewerUnknownFieldRejected(engine);
     RegisterFieldViewerHistoryReplacesComments(engine);
+    RegisterCommentsUserOpenPutsCaretInPostBox(engine);
+    RegisterCommentsProgrammaticOpenLeavesKeyboard(engine);
+    RegisterCommentsEscKeepsTypedText(engine);
+    RegisterCommentsDiscardConfirmKeysKeep(engine);
+    RegisterCommentsTitleBarCloseKeepsDraft(engine);
+    RegisterCommentsBlankBoxCannotPost(engine);
+    RegisterCommentsEscInEmptyBoxClosesInOnePress(engine);
+    RegisterCommentsEscOnSpacesOnlyBoxLeavesThenAsks(engine);
+    RegisterCommentsCtrlEnterPosts(engine);
+    RegisterCommentsEscOnFilledBoxOnlyLeaves(engine);
+    RegisterCommentsTemplateOpenKeepsPrefill(engine);
+    RegisterCommentsOtherIssueStartsEmpty(engine);
+    RegisterCommentsPostButtonNamesKey(engine);
+    RegisterLongTextUntouchedEscCloses(engine);
+    RegisterLongTextEscWithTextAsksAndKeeps(engine);
+    RegisterLongTextCancelAsksDiscardCloses(engine);
+    RegisterLongTextTitleBarCloseKeepsText(engine);
+    RegisterCommentsDraftSurvivesReplace(engine);
+#if defined(SMATCHET_WITH_WHISPER)
+    RegisterCommentsDictatedTextIsKept(engine);
+#endif
+    RegisterCommentsReopenWhilePostingClears(engine);
+    RegisterCommentsDiscardErasesDraft(engine);
+    RegisterLongTextDraftComesBack(engine);
+    RegisterLongTextDraftStaysOnItsTrackerSite(engine);
+    RegisterLongTextLegacyDraftOnlyWhenOneSiteIsOpen(engine);
+    RegisterLongTextSaveBindsToTheOpeningPane(engine);
+    RegisterDraftStorePersistsAndReloads(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

@@ -2,6 +2,7 @@
 
 #include "ConfigManager.h"
 #include "StringUtil.h"
+#include "Tracker/TrackerInputNormalisePure.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -98,6 +99,13 @@ void ResetKeybindingsCaptureState();
 bool DrawKeybindingCombosCellForTest(Keybinding& b, const std::string& rowKey, std::string& capturingKey);
 #endif
 
+/// The Body box of the comment-template editors (Editing > Quick comments / Annotate
+/// comments). It is the shared multiline field, so the first Esc leaves the box and keeps
+/// the text. `bodyWidgetId` is the "##..." ImGui id; returns true on a frame the text
+/// changed. Its own function so bucket-E can host the real field in a floating window.
+/// Defined in SmatchetPreferencesUi_Templates.cpp.
+bool DrawCommentTemplateBodyField(const char* bodyWidgetId, std::string& text);
+
 /// Fold a keybindings-revision edge into the Preferences keybinding-row match cache.
 /// `seenRevision` is the revision the cached scan last ran against and `dirty` its
 /// rescan flag; both are updated in place. Returns true when this call armed a rescan.
@@ -175,6 +183,52 @@ inline void TrimTrackerCredentialFields(TrackerConfig& cfg) {
     }
 }
 
+/// Audit #80 — what the user pasted into a site field, read the tolerant way: a Jira board URL becomes its host,
+/// a Plane app URL its API base plus the workspace, a GitHub repository URL the API base plus owner and repo.
+/// Runs after TrimTrackerCredentialFields on save, so a value the user never left the field to rewrite is
+/// still stored in the form the base-URL builders expect. A value that does not read stays as typed (trimmed):
+/// the field already shows why. Owner, repo and workspace found in a URL only fill a field that is empty.
+/// Pure, like the trim above.
+inline void NormaliseTrackerSiteFields(TrackerConfig& cfg) {
+    using TrackerInputNormalise::NormaliseSiteField;
+    using TrackerInputNormalise::SiteField;
+    using TrackerInputNormalise::SiteUrlParse;
+    const SiteUrlParse domain = NormaliseSiteField(cfg.Domain, SiteField::JiraDomain);
+    if (domain.Ok) {
+        cfg.Domain = domain.Value;
+    }
+    for (std::size_t i = 0; i < cfg.JiraBackends.size(); ++i) {
+        const SiteUrlParse extra = NormaliseSiteField(cfg.JiraBackends[i].Domain, SiteField::JiraDomain);
+        if (extra.Ok) {
+            cfg.JiraBackends[i].Domain = extra.Value;
+        }
+    }
+    const SiteUrlParse plane = NormaliseSiteField(cfg.PlaneUrl, SiteField::PlaneUrl);
+    if (plane.Ok) {
+        cfg.PlaneUrl = plane.Value;
+        if (cfg.PlaneWorkspaceSlug.empty()) {
+            cfg.PlaneWorkspaceSlug = plane.WorkspaceSlug;
+        }
+    }
+    const SiteUrlParse github = NormaliseSiteField(cfg.GitHubBaseUrl, SiteField::GitHubBaseUrl);
+    if (github.Ok) {
+        cfg.GitHubBaseUrl = github.Value;
+        if (cfg.GitHubOwner.empty()) {
+            cfg.GitHubOwner = github.Owner;
+        }
+        if (cfg.GitHubRepo.empty()) {
+            cfg.GitHubRepo = github.Repo;
+        }
+    }
+    const SiteUrlParse owner = NormaliseSiteField(cfg.GitHubOwner, SiteField::GitHubOwner);
+    if (owner.Ok) {
+        cfg.GitHubOwner = owner.Value;
+        if (cfg.GitHubRepo.empty()) {
+            cfg.GitHubRepo = owner.Repo;
+        }
+    }
+}
+
 #if defined(SMATCHET_WITH_AI)
 /// The AI-related `TrackerConfig` fields the Assistant Preferences tab edits.
 /// Copies just these from `src` into `dst`, leaving every non-AI field of `dst`
@@ -217,6 +271,15 @@ inline bool AssistantAiFieldsDiffer(const TrackerConfig& a, const TrackerConfig&
            a.AgentsMdAutoDiscoverProject != b.AgentsMdAutoDiscoverProject;
 }
 
+/// True when the Assistant settings hold staged edits the in-tab Save has not committed. `seeded`
+/// is UiDrawSession::assistantPrefsWorkingSeeded: until the tab has drawn once this open session
+/// the working copy is a default-constructed TrackerConfig, which differs from any real cfg, so an
+/// unseeded copy must read clean. Drives the close gate (a close with staged edits routes through
+/// the guard modal rather than discarding them) and the nav marker. Pure — bucket-A testable.
+inline bool AssistantPrefsWorkingCopyDirty(bool seeded, const TrackerConfig& working, const TrackerConfig& cfg) {
+    return seeded && AssistantAiFieldsDiffer(working, cfg);
+}
+
 /// #1706 — reset the Assistant-tab seed latches when the Preferences window
 /// closes (Discard-on-close). Clearing `workingSeeded` makes the working COPY
 /// re-seed from cfg on reopen; setting `forceReseed` makes SeedAssistantBuffers
@@ -246,6 +309,24 @@ inline bool McpPrefsFieldsDiffer(bool enabled, int port, bool allowRemote, bool 
            allowLuaExecution != cfg.McpAllowLuaExecution || authToken != cfg.McpAuthToken;
 }
 
+/// Which sentence the unsaved-changes guard modal shows. One per dirty-domain combination that
+/// has its own wording; anything involving the Assistant plus another domain gets the generic one.
+enum class PrefsCloseGuardKind { Tracker, Mcp, TrackerAndMcp, Assistant, Generic };
+
+/// Picks the guard-modal wording from the per-domain dirty flags. "Nothing dirty" maps to Tracker:
+/// the modal can outlive the edit that opened it (the buffers re-matched while it was up), and the
+/// Tracker sentence was the fallback before the Assistant joined the gate. Pure — bucket-A testable,
+/// and deliberately not feature-gated so the mapping is covered in every build.
+inline PrefsCloseGuardKind PickPrefsCloseGuardKind(bool trackerDirty, bool mcpDirty, bool assistantDirty) {
+    if (assistantDirty) {
+        return (trackerDirty || mcpDirty) ? PrefsCloseGuardKind::Generic : PrefsCloseGuardKind::Assistant;
+    }
+    if (mcpDirty) {
+        return trackerDirty ? PrefsCloseGuardKind::TrackerAndMcp : PrefsCloseGuardKind::Mcp;
+    }
+    return PrefsCloseGuardKind::Tracker;
+}
+
 } // namespace SmatchetPreferencesUiDetail
 
 // Lazy-load flags for the template lists drawn by DrawEditingPreferencesTab.
@@ -259,6 +340,9 @@ struct SmatchetPreferencesUiTemplateFlags {
 
 #if defined(SMATCHET_WITH_AI)
 void DrawAssistantPreferencesTab(AppController& app, UiDrawSession& d);
+/// Commits the Assistant working copy into cfg and persists it — the in-tab Save button's action,
+/// exposed so the window-level save paths (close-guard modal, Ctrl+S) can run it. UI-thread-only.
+void CommitAssistantPrefsWorkingCopy(AppController& app, UiDrawSession& d);
 #endif
 
 #if defined(SMATCHET_WITH_WHISPER)

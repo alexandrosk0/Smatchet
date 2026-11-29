@@ -235,6 +235,52 @@ TEST_CASE("CallstackParser::ApplyPathRemaps prefers longest matching prefix" * d
     }
 }
 
+TEST_CASE("CallstackParser::ApplyPathRemaps tolerates case, slash direction, edge spaces and a missing slash") {
+    SUBCASE("a Windows rule matches a frame with the other slashes and case") {
+        std::vector<PathRemapRule> rules;
+        rules.push_back(MakeRule("D:\\Work\\Game", "C:/Game/"));
+        CHECK(ApplyPathRemaps("d:/work/game/Source/x.cpp", rules) == "C:/Game/Source/x.cpp");
+        CHECK(ApplyPathRemaps("D:\\Work\\Game\\Source\\x.cpp", rules) == "C:/Game/Source\\x.cpp");
+    }
+    SUBCASE("a rule without its trailing slash matches whole segments only") {
+        std::vector<PathRemapRule> rules;
+        rules.push_back(MakeRule("D:/Work/Game", "E:/G"));
+        CHECK(ApplyPathRemaps("D:/Work/Games/x.cpp", rules) == "D:/Work/Games/x.cpp");
+        CHECK(ApplyPathRemaps("D:/Work/Game/x.cpp", rules) == "E:/G/x.cpp");
+        CHECK(ApplyPathRemaps("D:/Work/Game", rules) == "E:/G");
+    }
+    SUBCASE("the join never doubles or drops the separator") {
+        std::vector<PathRemapRule> rules;
+        rules.push_back(MakeRule("/depot/foo/", "C:\\local\\foo"));
+        CHECK(ApplyPathRemaps("/depot/foo/src/bar.cpp", rules) == "C:\\local\\foo\\src/bar.cpp");
+        std::vector<PathRemapRule> both;
+        both.push_back(MakeRule("/depot/foo", "C:/local/foo/"));
+        CHECK(ApplyPathRemaps("/depot/foo/src/bar.cpp", both) == "C:/local/foo/src/bar.cpp");
+    }
+    SUBCASE("an empty ToPrefix strips the prefix, leaving the path relative to it") {
+        std::vector<PathRemapRule> rules;
+        rules.push_back(MakeRule("/depot/", ""));
+        CHECK(ApplyPathRemaps("/depot/src/a.cpp", rules) == "src/a.cpp");
+        std::vector<PathRemapRule> noSlash;
+        noSlash.push_back(MakeRule("/depot", ""));
+        CHECK(ApplyPathRemaps("/depot/src/a.cpp", noSlash) == "/src/a.cpp"); // the rule kept the separator out
+    }
+    SUBCASE("pasted edge whitespace on either field is ignored") {
+        std::vector<PathRemapRule> rules;
+        rules.push_back(MakeRule("  /depot/x/ \t", " /mapped/ "));
+        CHECK(ApplyPathRemaps("/depot/x/a.cpp", rules) == "/mapped/a.cpp");
+        std::vector<PathRemapRule> blank;
+        blank.push_back(MakeRule("   ", "/IGNORED/"));
+        CHECK(ApplyPathRemaps("/depot/x/a.cpp", blank) == "/depot/x/a.cpp");
+    }
+    SUBCASE("POSIX and depot paths stay case-sensitive") {
+        std::vector<PathRemapRule> rules;
+        rules.push_back(MakeRule("//depot/Main/", "/src/"));
+        CHECK(ApplyPathRemaps("//depot/main/a.cpp", rules) == "//depot/main/a.cpp");
+        CHECK(ApplyPathRemaps("//depot/Main/a.cpp", rules) == "/src/a.cpp");
+    }
+}
+
 TEST_CASE("CallstackParser::FrameMatchesIgnoreKeywords matches case-insensitively across raw/function/path") {
     const ParsedCallstackFrame frame = MakeFrame("RawLine has Marker", "Function::Foo", "C:/Path/Bar.cpp");
 
@@ -325,10 +371,11 @@ TEST_CASE("CallstackParser::ParseCallstackText survives adversarial inputs" * do
         const std::vector<ParsedCallstackFrame> frames = ParseCallstackText(text);
         const auto t1 = std::chrono::steady_clock::now();
         const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
-#if defined(__SANITIZE_ADDRESS__) || defined(SMATCHET_COVERAGE)
+#if defined(__SANITIZE_ADDRESS__) || defined(SMATCHET_ASAN) || defined(SMATCHET_COVERAGE)
         // MSVC (+ GCC) define __SANITIZE_ADDRESS__ under /fsanitize=address — the rig
-        // that flaked (Sanitizer ASAN via MSVC). Clang's ASan uses __has_feature, but
-        // the Clang sanitizer lane here is UBSan, not ASan, so this guard suffices.
+        // that flaked (Sanitizer ASAN via MSVC). clang-cl does not define it reliably,
+        // so SMATCHET_ASAN (set by smatchet_apply_sanitizers on every ASan target) covers
+        // the clang-cl ASan+UBSan rig on older toolchains.
         // SMATCHET_COVERAGE (the OpenCppCoverage capture build, coverage.yml) adds the same
         // heavy per-line instrumentation overhead without defining __SANITIZE_ADDRESS__, so it
         // hit the identical 2 s false-red on the coverage lane — the 10x ceiling covers both.

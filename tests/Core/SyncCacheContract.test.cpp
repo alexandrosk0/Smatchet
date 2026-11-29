@@ -316,6 +316,38 @@ TEST_CASE_TEMPLATE("ISyncCache: pending actions are FIFO, keep backend key and s
     CHECK(rows[0].Id == b);
 }
 
+TEST_CASE_TEMPLATE("ISyncCache: only a move to `sending` writes a claim, and a claim is taken over by the claim read",
+                   M, RealCacheMaker, FakeCacheMaker) {
+    auto c = M::Make();
+    const std::int64_t id = c->EnqueuePendingAction("Jira", "comment_add", "PROJ-1", "{}", "pending");
+    CHECK(c->LoadPendingActions()[0].ClaimedAtEpochSec == 0);
+    CHECK_FALSE(c->LoadPendingActions()[0].ClaimIsOwn);
+
+    REQUIRE(c->TransitionPendingAction(id, "pending", "sending", 1, ""));
+    PendingActionRecord row = c->LoadPendingActions()[0];
+    CHECK(row.State == "sending");
+    CHECK(row.ClaimedAtEpochSec > 0);
+    CHECK(row.ClaimIsOwn);
+
+    // A take-over names the claim it read: a stale read (another claim, or none) matches nothing.
+    CHECK_FALSE(c->TakeOverPendingActionClaim(id, row.ClaimedAtEpochSec - 5000, 2, "stale"));
+    CHECK(c->LoadPendingActions()[0].Attempts == 1);
+    CHECK(c->TakeOverPendingActionClaim(id, row.ClaimedAtEpochSec, 2, "taken"));
+    row = c->LoadPendingActions()[0];
+    CHECK(row.State == "sending");
+    CHECK(row.Attempts == 2);
+    CHECK(row.LastError == "taken");
+    CHECK(row.ClaimIsOwn);
+
+    // Any other state releases the claim, and a row that is not `sending` cannot be taken over.
+    c->UpdatePendingAction(id, "ambiguous", 2, "lost");
+    row = c->LoadPendingActions()[0];
+    CHECK(row.ClaimedAtEpochSec == 0);
+    CHECK_FALSE(row.ClaimIsOwn);
+    CHECK_FALSE(c->TakeOverPendingActionClaim(id, 0, 3, "x"));
+    CHECK_FALSE(c->TakeOverPendingActionClaim(id + 99, 0, 3, "x")); // a row that is gone
+}
+
 TEST_CASE_TEMPLATE("ISyncCache: a dead pending action keeps its state and key; restore resumes from it", M,
                    RealCacheMaker, FakeCacheMaker) {
     auto c = M::Make();
@@ -515,4 +547,25 @@ TEST_CASE_TEMPLATE("ISyncCache: GetTicketsByIds returns the existing rows and sk
     const std::vector<CachedTicket> rows = c->GetTicketsByIds("Jira", {"A-3", "A-1", "A-9", "NOPE-1"});
     CHECK(SortedIds(rows) == std::vector<std::string>{"A-1", "A-3"});
     CHECK(c->GetTicketsByIds("Jira", {}).empty());
+}
+
+TEST_CASE_TEMPLATE(
+    "ISyncCache: GetTicketsByIds returns exactly the requested subset of a namespace larger than a chunk", M,
+    RealCacheMaker, FakeCacheMaker) {
+    auto c = M::Make();
+    std::vector<CachedTicket> all;
+    for (int i = 0; i < 400; ++i) {
+        all.push_back(MakeTicket("A-" + std::to_string(i), "row " + std::to_string(i)));
+    }
+    c->SaveTickets("Jira", all);
+    std::vector<std::string> want;
+    for (int i = 0; i < 400; i += 2) { // 200 ids: more than one 150-id chunk
+        want.push_back("A-" + std::to_string(i));
+    }
+    want.push_back("A-0"); // a repeat is returned once
+    want.push_back("MISSING");
+    std::vector<std::string> expected(want.begin(), want.end() - 2);
+    std::sort(expected.begin(), expected.end());
+    const std::vector<CachedTicket> rows = c->GetTicketsByIds("Jira", want);
+    CHECK(SortedIds(rows) == expected);
 }

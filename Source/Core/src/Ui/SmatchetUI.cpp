@@ -1,5 +1,6 @@
 // SMATCHET_DEVIATION(rule=tu-line-ceiling; reason=UI orchestrator TU over the 1,200-line advisory ceiling; split in debt 2026-10-03-ui-tu-ceiling-splits; owner=orchestrator; revisit=2027-06-30)
 #include "SmatchetUI.h"
+#include "DraftStore.h"
 #include "AppController.h"
 #include <nlohmann/json.hpp> // fan-in Phase 2: AppController.h closed the transitive json door (json_fwd); this TU uses nlohmann::json directly.
 #include "SmatchetViewVisibility.h"
@@ -16,7 +17,6 @@
 #include "CacheBackendKeyPure.h"
 #include "ConfigManager.h"
 #include "ConfigSaveWorker.h"
-#include "Json/BoundedJsonParse.h"
 #include "Tracker/TrackerBackendKind.h"
 #include "TrackerGridFieldDisplay.h"
 #include "SmatchetGridUiSupport.h"
@@ -25,6 +25,7 @@
 #include "SmatchetTheme.h"
 #include "SmatchetUiDensity.h"
 #include "Ui/TouchInputRouter.h"
+#include "Ui/SmatchetDialogScope.h"
 #include "Logger.h"
 #include "Sync/CatalogRestorePure.h"
 #include "Sync/LookupFreshnessPure.h"
@@ -50,6 +51,7 @@
 #include "SmatchetAiAssistantUi.h"
 #endif
 #include "SmatchetToast.h"
+#include "SmatchetLeftViewHistoryUi.h"
 #include "SmatchetNotificationCenterUi.h"
 #include "SmatchetImGuiFonts.h"
 #include "SmatchetLocalization.h"
@@ -189,6 +191,10 @@ static void DrainAppUpdateCheck(UiDrawSession& d) {
     }
 }
 
+// Keys (smatchet::ui dialog contract): the dialog opens by itself, often while the user is typing, so the
+// keyboard starts on Later and Enter straight away installs nothing. Esc is Later.
+static smatchet::ui::DialogScopeState s_appUpdateDialog;
+
 static void DrawAppUpdateModal(AppController& app, UiDrawSession& d) {
     if (d.appUpdateModalOpen) {
         ImGui::OpenPopup("Update Available###AppUpdateAvailable");
@@ -205,8 +211,8 @@ static void DrawAppUpdateModal(AppController& app, UiDrawSession& d) {
     if (!d.appUpdateModalOpen) {
         return;
     }
-    if (!ImGui::BeginPopupModal("Update Available###AppUpdateAvailable", &d.appUpdateModalOpen,
-                                ImGuiWindowFlags_AlwaysAutoResize)) {
+    if (!smatchet::ui::BeginDialog(s_appUpdateDialog, "Update Available###AppUpdateAvailable", &d.appUpdateModalOpen,
+                                   ImGuiWindowFlags_AlwaysAutoResize)) {
         return;
     }
 
@@ -247,8 +253,12 @@ static void DrawAppUpdateModal(AppController& app, UiDrawSession& d) {
             }
         }
     } else {
-        // Auto-size: the label translates, so a fixed 170px width clips the French text.
-        if (ImGui::Button("Download and Install")) {
+        // Auto-size: the labels translate, so a fixed width clips the French text.
+        smatchet::ui::ConfirmFooterSpec footer = smatchet::ui::ConsentFooter("Download and Install");
+        footer.AlternateLabel = "Skip This Version";
+        footer.CancelLabel = "Later";
+        const smatchet::dialogkeys::ConfirmPick pick = smatchet::ui::ConfirmFooter(s_appUpdateDialog, footer);
+        if (pick == smatchet::dialogkeys::ConfirmPick::Primary) {
             d.installerDownloadInFlight = true;
             d.installerDownloadCancel = std::make_shared<std::atomic<bool>>(false);
             const std::string downloadUrl = d.appUpdateInfo.InstallerAsset.DownloadUrl;
@@ -275,21 +285,16 @@ static void DrawAppUpdateModal(AppController& app, UiDrawSession& d) {
                     }
                 });
             });
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Skip This Version")) {
+        } else if (pick == smatchet::dialogkeys::ConfirmPick::Alternate) {
             d.cfg.UpdateSkipVersion = d.appUpdateInfo.LatestVersion;
             ConfigManager::Save(d.cfg);
             d.appUpdateModalOpen = false;
             ImGui::CloseCurrentPopup();
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Later", ImVec2(90.0f, 0.0f))) {
-            d.appUpdateModalOpen = false;
-            ImGui::CloseCurrentPopup();
+        } else if (pick == smatchet::dialogkeys::ConfirmPick::Cancel) {
+            d.appUpdateModalOpen = false; // ConfirmFooter closed the popup
         }
     }
-    ImGui::EndPopup();
+    smatchet::ui::EndDialog(s_appUpdateDialog);
 }
 
 /// The project the field catalog is scoped to for a view's JQL: the one value both the catalog fetch and the
@@ -395,6 +400,11 @@ StartFieldCatalogFetchAsync(AppController& app, const TrackerConfig& fetchCfg, c
 
 void SmatchetUI::Draw(AppController& app) {
     UiDrawSession& d = g_ui;
+    // Before any window draws: hands the caret back to the field that had it when the last modal closed.
+    smatchet::ui::ServiceDialogFocusReturn();
+    // Dictation reload before the palette, Quick Create and bug report overlays draw. It covers splices from
+    // hosts that also drain the dispatcher before NewFrame, such as the spawn and Android loops (#2458).
+    SmatchetLocalizedImGui::ApplyPendingDictationReload();
     drawInitConfigOnce(app, d);
     drawResolveUiMode(d);
     drawApplyAppearanceSettings(d);
@@ -492,6 +502,9 @@ void SmatchetUI::drawInitConfigOnce(AppController& app, UiDrawSession& d) {
         ConfigManager::Save(g_ui.cfg);
     }
 
+    // Typed-text drafts (DraftStore.h): read on the store's own worker, then restored as surfaces open.
+    smatchet::drafts::Start(smatchet::drafts::DefaultPath());
+
     g_ui.cfgInitialized = true;
     // Config (incl. cfg.Keybindings) just loaded — force the shortcut parse cache to
     // rebuild from it on the first dispatchKeybindings this frame.
@@ -586,9 +599,43 @@ void SmatchetUI::drawApplyAppearanceSettings(UiDrawSession& d) {
 // Per-frame background work: startup banners, update-check kickoff, panel-status expiry,
 // offline-queue ticks, and one-time attachment / open-file handler registration.
 void SmatchetUI::drawPerFrameTicksAndHandlers(AppController& app, UiDrawSession& d) {
-    if (d.cfgInitialized && !d.offlineLegacyStartupBannerConsumed) {
+    // The startup cache open runs on a worker: when it takes visibly long (a file another process holds), say so.
+    {
+        static std::chrono::steady_clock::time_point s_openingSince;
+        static bool s_openingCueShown = false;
+        if (app.IsLocalCacheOpening()) {
+            const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+            if (s_openingSince == std::chrono::steady_clock::time_point()) {
+                s_openingSince = now;
+            } else if (!s_openingCueShown && now - s_openingSince > std::chrono::milliseconds(250)) {
+                s_openingCueShown = true;
+                SmatchetToastManager::Instance().Push(
+                    SmatchetLocalization::T("toast.local_cache", "Local database"),
+                    SmatchetLocalization::T("cache.opening_cue", "Opening the local database..."), ToastType::Info,
+                    4000);
+            }
+        }
+    }
+    // A write on the open cache reported corruption: say so once, with where the repair is (a persistent line and the
+    // button live in Preferences > General; the toast is gone after a while).
+    {
+        const std::string repairNotice = app.TakeLocalCacheRepairNotice();
+        if (!repairNotice.empty()) {
+            SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.local_cache", "Local database"),
+                                                  repairNotice, ToastType::Error, 20000);
+        }
+    }
+    // The startup banners wait for the cache open: the legacy-pending banner and the cache notice are produced by it.
+    if (d.cfgInitialized && !d.offlineLegacyStartupBannerConsumed && !app.IsLocalCacheOpening()) {
         d.offlineLegacyStartupBannerConsumed = true;
         d.offlineLegacyStartupBannerText = app.TakeLegacyPendingStartupBanner();
+        // Same seam for the cache: a memory-only session (the open failed) or a rebuilt-after-corruption file was
+        // previously visible only in the log.
+        const std::string cacheNotice = app.TakeLocalCacheStartupNotice();
+        if (!cacheNotice.empty()) {
+            SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.local_cache", "Local database"),
+                                                  cacheNotice, ToastType::Warning, 15000);
+        }
         // One-shot corrupt-config notice (previously log-only: settings reverted to defaults
         // with zero UI signal). Same startup seam as the legacy banner; UI thread only.
         const std::string badConfigName = ConfigManager::TakeStartupConfigWarning();
@@ -832,6 +879,10 @@ void SmatchetUI::drawViewStateAndConnectivity(AppController& app, UiDrawSession&
     static bool s_ticketFocusHandlerRegistered = false;
     if (!s_ticketFocusHandlerRegistered) {
         s_ticketFocusHandlerRegistered = true;
+        SetLeftViewHistoryOpenHandler([]() {
+            g_ui.showLeftViewHistory = true;
+            g_ui.requestLeftViewHistoryFocus = true;
+        });
         SetTicketChangeFocusHandler([](const std::string& paneId, const std::string& issueId) {
             if (!paneId.empty()) {
                 g_ui.focusedPaneId = paneId;
@@ -884,6 +935,8 @@ void SmatchetUI::drawViewStateAndConnectivity(AppController& app, UiDrawSession&
         SMATCHET_UI_PERF_SCOPE("MainThreadDispatcher::Drain");
         app.mainThreadDispatcher.Drain();
     }
+    // After the drain (dictation post-backs splice there) and before the panels draw (#2458).
+    SmatchetLocalizedImGui::ApplyPendingDictationReload();
     {
         SMATCHET_UI_PERF_SCOPE("drawEnsureCatalogAndInitialSync");
         drawEnsureCatalogAndInitialSync(app, d);
@@ -904,11 +957,13 @@ void SmatchetUI::drawViewStateAndConnectivity(AppController& app, UiDrawSession&
             // The index holds raw pointers into the catalog vector, so the frame context owns the snapshot it
             // was built from. The snapshot is swapped in after the index: the previous one is released only
             // once the index built from it is gone.
-            std::shared_ptr<const std::vector<TrackerField>> catalog = app.GetAvailableFields();
+            std::string catalogProjectKey;
+            std::shared_ptr<const std::vector<TrackerField>> catalog = app.GetAvailableFields(catalogProjectKey);
             gridFrameCtx_.catalogIndex = std::make_unique<TrackerFieldCatalogIndex>(*catalog);
             gridFrameCtx_.columns = av ? TicketGridColumnsBuilder::Build(*av, *gridFrameCtx_.catalogIndex)
                                        : std::vector<TicketGridColumn>();
             gridFrameCtx_.catalogFields = std::move(catalog);
+            gridFrameCtx_.catalogProjectKey = std::move(catalogProjectKey);
         }
     }
 }
@@ -1103,12 +1158,21 @@ void SmatchetUI::dispatchKeybindings(AppController& app, UiDrawSession& d) {
         return;
     }
     const int frame = ::ImGui::GetFrameCount();
+    const bool modalUp = smatchet::ui::AnyModalDialogOpen();
     bool consumedWheel = false;
     bool wheelAccumulated = false;
     bool wheelFired = false;
     for (size_t i = 0; i < keybindingCache_.size(); ++i) {
         const ParsedKeybinding& pk = keybindingCache_[i];
         if (!smatchet::ui::MatchHotkey(io, pk.hk)) {
+            continue;
+        }
+        // Audit #88: nothing runs behind a modal dialog. A command there could change or remove what the
+        // dialog asks about (Delete view? with its pending target), or open the palette over it. Only zoom,
+        // fullscreen and the focus-scoped list / splitter keys pass (GlobalShortcutAllowedUnderModal). Checked
+        // first: a muted wheel combo leaves the wheel to the dialog, and a muted combo does not count as this
+        // frame's firing of its action in the alias de-dup.
+        if (modalUp && !smatchet::dialogkeys::GlobalShortcutAllowedUnderModal(pk.commandId.c_str())) {
             continue;
         }
         // Wheel bindings own the delta for this frame — mark now, clear after the
@@ -1154,23 +1218,10 @@ void SmatchetUI::dispatchKeybindings(AppController& app, UiDrawSession& d) {
             }
             continue;
         }
-        nlohmann::json args = nlohmann::json::object();
-        if (!pk.argsJson.empty()) {
-            std::string parseErr;
-            args = smatchet::json_safe::ParseBounded(pk.argsJson, parseErr);
-            if (!parseErr.empty()) {
-                LOG_WARN("Keybindings: bad args JSON for command \"%s\": %s", pk.commandId.c_str(), parseErr.c_str());
-                args = nlohmann::json::object();
-            }
-        }
-        smatchet::cmd::CommandContext ctx;
-        ctx.ScenarioHost = &app;
-        ctx.Threading = &app;
-        ctx.Source = smatchet::cmd::CommandSource::Internal;
-        const smatchet::cmd::CommandResult r = app.Commands().Dispatch(pk.commandId, args, ctx);
-        if (!r.Ok) {
-            LOG_WARN("Keybindings: command \"%s\" failed: %s", pk.commandId.c_str(), r.Error.Message.c_str());
-        }
+        // Args that are not a JSON object are refused with a notice, the same as on a toolbar button: a
+        // shortcut set from a button carries that button's args.
+        smatchet::ui::DispatchCommandWithArgsText(app, pk.commandId, pk.argsJson,
+                                                  smatchet::ui::ArgsTextOrigin::Shortcut);
     }
     if (!consumedWheel && io.MouseWheel != 0.0f) {
         // A wheel event no binding claimed (the modifier was released): a later gesture starts from
@@ -1448,6 +1499,10 @@ void SmatchetUI::drawSecondaryWindowsTail(AppController& app, UiDrawSession& d) 
         SMATCHET_UI_PERF_SCOPE("SmatchetDrawNotificationCenterWindow");
         SmatchetDrawNotificationCenterWindow(d);
     }
+    if (d.showLeftViewHistory && app.LeftViewHistory() != nullptr) {
+        SMATCHET_UI_PERF_SCOPE("SmatchetDrawLeftViewHistoryWindow");
+        SmatchetDrawLeftViewHistoryWindow(d, *app.LeftViewHistory());
+    }
     if (g_ui.showPerformance) {
         g_perfUi.DrawFpsOverlay();
     }
@@ -1595,7 +1650,8 @@ void SmatchetUI::drawEndOfFramePersistence(UiDrawSession& d) {
         // but the write itself still ran on the frame thread. Hand the snapshot to the config-save
         // worker instead — it coalesces again (latest-wins) and does the whole-file replace
         // off-thread. The teardown drain (DrainUiDrawSessionFuturesBeforeAppTeardown) enqueues
-        // through the same slot, so the newest snapshot always wins and nothing is lost at exit.
+        // through the same slot, so the newest snapshot wins. At exit, Stop()'s drain is bounded: a
+        // snapshot still queued when its budget runs out is dropped (Issue #2529).
         smatchet::config_save::EnqueueTrackerConfig(g_ui.cfg);
         g_ui.prefsDirty = false;
     }

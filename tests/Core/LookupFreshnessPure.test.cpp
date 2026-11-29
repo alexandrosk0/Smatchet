@@ -9,6 +9,7 @@
 
 using smatchet::sync::CanSkipCatalogFetch;
 using smatchet::sync::IsLookupRowFresh;
+using smatchet::sync::IsLookupRowRetained;
 using smatchet::sync::SecondsUntilLookupStale;
 
 TEST_CASE("IsLookupRowFresh: younger than the lifetime is fresh, at or past it is not") {
@@ -47,4 +48,18 @@ TEST_CASE("CanSkipCatalogFetch: a fresh snapshot that resolves every view column
     CHECK_FALSE(CanSkipCatalogFetch(1000, 1100, 600, {"summary"}, catalog, "OTHER", "PROJ"));
     CHECK_FALSE(CanSkipCatalogFetch(1000, 1100, 600, {"summary"}, catalog, "PROJ", ""));
     CHECK(CanSkipCatalogFetch(1000, 1100, 600, {"summary"}, catalog, "", "")); // view resolves no project either
+}
+
+TEST_CASE("IsLookupRowRetained: only a row known to be older than the limit is dropped") {
+    CHECK(IsLookupRowRetained(1000, 1059, 60));
+    CHECK_FALSE(IsLookupRowRetained(1000, 1060, 60));
+    CHECK_FALSE(IsLookupRowRetained(1000, 99999, 60));
+}
+
+TEST_CASE("IsLookupRowRetained: an unknown age, a clock that moved back or no limit keeps the row") {
+    CHECK(IsLookupRowRetained(0, 99999, 60));
+    CHECK(IsLookupRowRetained(-5, 99999, 60));
+    CHECK(IsLookupRowRetained(2000, 1000, 60));
+    CHECK(IsLookupRowRetained(1000, 99999, 0));
+    CHECK(IsLookupRowRetained(1000, 99999, -1));
 }

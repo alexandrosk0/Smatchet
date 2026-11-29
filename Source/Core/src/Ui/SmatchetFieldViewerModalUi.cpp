@@ -2,7 +2,9 @@
 
 #include "CachedTicketTypes.h"
 #include "SmatchetCommentsModalUi.h"
+#include "Ui/DialogKeysPure.h"
 #include "Ui/SmatchetActivityLogViewerUi.h"
+#include "Ui/SmatchetDialogScope.h"
 #include "Ui/SmatchetFieldViewerKindPure.h"
 #include "Ui/SmatchetModalPopupOpen.h"
 #include "SmatchetLocalization.h"
@@ -21,6 +23,8 @@ namespace {
 // "###" ids: the visible title varies per content / issue while the popup id stays stable.
 constexpr const char* kFieldViewerPopupId = "###FieldViewerModal";
 constexpr const char* kFieldViewerDiscardPopupId = "###FieldViewerDiscardConfirm";
+// A dismissal this soon after the viewer came back to ask is not the user: it closes instead of looping.
+constexpr int kFieldViewerReopenSettleFrames = 2;
 
 /// Singleton state, decoupled from the grid cell so the modal survives the originating cell scrolling
 /// out of view: the cell opens it, then the top-level `RenderFieldViewerModal` owns the lifecycle.
@@ -34,6 +38,11 @@ struct FieldViewerState {
     std::string DiscardLabel;
     bool Active = false;
     bool JustOpened = false;
+    /// The popup was dismissed around unsaved input (the title-bar X, or another popup taking its
+    /// place): it comes back next frame with the discard question up.
+    bool ReopenForDiscardConfirm = false;
+    /// Frame of the last such return; negative when there was none.
+    int ReopenFrame = -1;
 };
 
 FieldViewerState s_Viewer;
@@ -65,12 +74,14 @@ void OpenFieldViewer(std::unique_ptr<IFieldViewerContent> content, const std::st
     s_Viewer.DiscardLabel = std::string(s_Viewer.Content->DiscardConfirmTitle()) + kFieldViewerDiscardPopupId;
     s_Viewer.Active = true;
     s_Viewer.JustOpened = true;
+    s_Viewer.ReopenForDiscardConfirm = false;
+    s_Viewer.ReopenFrame = -1;
 }
 
 bool OpenFieldViewerForField(AppController& app, const CachedTicket& ticket, const std::string& fieldId) {
     switch (SmatchetFieldViewer::FieldViewerKindForFieldId(fieldId)) {
     case SmatchetFieldViewer::FieldViewerKind::Comments:
-        OpenCommentsModal(app, ticket.id);
+        OpenCommentsModal(app, ticket.id, std::string(), CommentsOpenFocus::Composer);
         return true;
     case SmatchetFieldViewer::FieldViewerKind::ActivityLog:
         OpenFieldViewer(MakeActivityLogViewerContent(ticket.GetFieldValueRef(fieldId)), ticket.id, fieldId);
@@ -86,16 +97,26 @@ void RenderFieldViewerModal(AppController& app, bool readOnlyMode) {
         return;
     }
 
-    if (s_Viewer.JustOpened) {
-        // OpenPopup must be called at the same window-depth as BeginPopupModal — both here, outside
-        // the table, so ImGui can anchor the popup to this stable top-level window.
-        smatchet::ui::OpenCenteredModalPopup(kFieldViewerPopupId, 0.5f, 0.6f);
-        s_Viewer.JustOpened = false;
-    }
+    const bool reopenForConfirm = s_Viewer.ReopenForDiscardConfirm;
+    // OpenPopup must be called at the same window-depth as BeginPopupModal — both here, outside
+    // the table, so ImGui can anchor the popup to this stable top-level window.
+    smatchet::ui::OpenOrBringBackModalPopup(kFieldViewerPopupId, s_Viewer.JustOpened, reopenForConfirm, 0.5f, 0.6f);
 
+    // The title-bar X is driven by p_open. When it is clicked ImGui clears the flag and dismisses the
+    // popup inside BeginPopupModal on that same frame, so the X cannot be turned down in place. The
+    // dismissed branch below gives it the meaning of the Close button and Esc: a viewer with nothing
+    // unsaved closes, unsaved input comes back next frame with the discard question up.
     bool modalOpen = true;
-    if (ImGui::BeginPopupModal(s_Viewer.WindowLabel.c_str(), &modalOpen,
-                               ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings)) {
+    static smatchet::ui::DialogScopeState s_viewerDialog;
+    if (smatchet::ui::BeginDialog(s_viewerDialog, s_Viewer.WindowLabel.c_str(), &modalOpen,
+                                  ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings)) {
+        // Esc is the dialog scope's, read before the content draws so the key a field takes does not also
+        // reach the field (smatchet::ui::DialogReadKeys): with the caret in a field and something unsaved,
+        // the first Esc only leaves that field and what was typed stays; with nothing unsaved, Esc closes
+        // even from a field; with the discard confirm up the keys are the confirm's (this dialog does not
+        // hold the keyboard then). Ctrl+Enter is left to the content (the comments box posts with it).
+        const smatchet::ui::DialogKeys dialogKeys =
+            smatchet::ui::DialogReadKeys(s_viewerDialog, !s_Viewer.Content->HasUnsavedInput(), /*readSubmit=*/false);
         // Room for the Close row (separator + button) under the content's body. The body child keeps
         // its scrollbar as a fallback: content whose own layout overflows stays reachable.
         const float closeRowH = ImGui::GetStyle().ItemSpacing.y * 2.0f + ImGui::GetFrameHeight() + 1.0f;
@@ -106,15 +127,13 @@ void RenderFieldViewerModal(AppController& app, bool readOnlyMode) {
 
         ImGui::Separator();
         bool wantClose = ImGui::Button("Close", ImVec2(100, 0));
-        // P2-M3: Esc while an input is being edited only defocuses it (ImGui's own
-        // revert-and-deactivate) — it must not also tear down the modal around the draft. Only a
-        // second, unfocused Esc reaches the close path. While the discard confirm is up, Esc is its
-        // "keep writing" (handled inside it), not another close request that re-opens it.
-        const bool discardWasOpen = ImGui::IsPopupOpen(kFieldViewerDiscardPopupId);
-        if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !ImGui::GetIO().WantTextInput && !discardWasOpen) {
+        // An Esc that cancels takes the Close row's path, so unsaved input still gets the discard question.
+        if (dialogKeys.Esc == smatchet::dialogkeys::EscapeAction::Cancel) {
             wantClose = true;
         }
-        if (!modalOpen) { // title-bar X — same guard as Close/Esc (the local resets next frame)
+        if (reopenForConfirm) { // back after a dismissal around unsaved input: ask now
+            s_Viewer.ReopenForDiscardConfirm = false;
+            s_Viewer.ReopenFrame = ImGui::GetFrameCount();
             wantClose = true;
         }
         bool closeNow = false;
@@ -125,30 +144,47 @@ void RenderFieldViewerModal(AppController& app, bool readOnlyMode) {
                 closeNow = true;
             }
         }
+        // The discard confirm, on the dialog scope's destructive footer: Discard is red, Keep has the keyboard,
+        // and Esc keeps (read only once the confirm has had the keyboard, so the Esc that opened it is not its
+        // answer). Keep / Esc close it inside ConfirmFooter.
+        static smatchet::ui::DialogScopeState s_discardDialog;
         bool discardConfirmed = false;
-        if (ImGui::BeginPopupModal(s_Viewer.DiscardLabel.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        if (smatchet::ui::BeginDialog(s_discardDialog, s_Viewer.DiscardLabel.c_str(), nullptr,
+                                      ImGuiWindowFlags_AlwaysAutoResize)) {
             ImGui::TextUnformatted(s_Viewer.Content->DiscardConfirmText());
-            if (ImGui::Button(s_Viewer.Content->DiscardButtonLabel())) {
+            const smatchet::dialogkeys::ConfirmPick pick = smatchet::ui::ConfirmFooter(
+                s_discardDialog, smatchet::ui::DestructiveFooter(s_Viewer.Content->DiscardButtonLabel(),
+                                                                 s_Viewer.Content->KeepButtonLabel()));
+            if (pick == smatchet::dialogkeys::ConfirmPick::Primary) {
                 discardConfirmed = true;
                 ImGui::CloseCurrentPopup();
             }
-            ImGui::SameLine();
-            if (ImGui::Button(s_Viewer.Content->KeepButtonLabel()) ||
-                (discardWasOpen && !discardConfirmed && ImGui::IsKeyPressed(ImGuiKey_Escape, false))) {
-                ImGui::CloseCurrentPopup();
-            }
-            ImGui::EndPopup();
+            smatchet::ui::EndDialog(s_discardDialog);
         }
         if (closeNow || discardConfirmed) {
             ImGui::CloseCurrentPopup();
         }
-        ImGui::EndPopup();
+        smatchet::ui::EndDialog(s_viewerDialog);
+        if (discardConfirmed) {
+            s_Viewer.Content->OnDiscard();
+        }
         if (closeNow || discardConfirmed) {
             CloseFieldViewer();
         }
     } else {
-        // Modal dismissed without our intervention (title-bar X) — stay self-consistent.
-        CloseFieldViewer();
+        if (ImGui::IsPopupOpen(kFieldViewerPopupId)) {
+            // Still open, just not drawn this frame (clipped, e.g. a minimised host): nothing was
+            // dismissed, so the viewer and its input stay as they are.
+            return;
+        }
+        // Dismissed without the Close row's say: the title-bar X, or another popup took its place.
+        if (smatchet::dialogkeys::DismissedPopupComesBack(s_Viewer.Content->HasUnsavedInput(), reopenForConfirm,
+                                                          ImGui::GetFrameCount(), s_Viewer.ReopenFrame,
+                                                          kFieldViewerReopenSettleFrames)) {
+            s_Viewer.ReopenForDiscardConfirm = true;
+        } else {
+            CloseFieldViewer();
+        }
     }
 }
 

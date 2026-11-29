@@ -4,6 +4,8 @@
 #include "AppController.h"
 #include "CachedTicketTypes.h"
 #include "DataFreshnessCue.h"
+#include "DictationInsertionRouter.h"
+#include "DraftStore.h"
 #include "ITrackerCollaboration.h"
 #include "Logger.h"
 #include "MarkdownPreviewRender.h"
@@ -18,9 +20,11 @@
 #include "Ui/SmatchetCommentsModalSeedPure.h"
 #include "Ui/SmatchetFieldViewerModalUi.h"
 #include "Ui/SmatchetHeightCulledList.h"
+#include "Ui/SmatchetSubmitKeys.h"
 #include "Ui/SmatchetToast.h"
 
 #include "imgui.h"
+#include "imgui_internal.h"
 #include "SmatchetLocalizedImGui.h"
 // Routes all ImGui::* calls in this TU through the localization/wrapper namespace.
 #define ImGui SmatchetLocalizedImGui
@@ -90,7 +94,36 @@ struct CommentsModalState {
 
     static constexpr size_t kPostBufferSize = 16 * 1024;
     std::vector<char> PostBuf;
+    /// Put the caret in the post box on its next enabled draw: set by an open the user asked for,
+    /// by Ctrl+Enter on a blank box, and when a post sent from the keyboard comes back.
+    bool FocusComposerPending = false;
+    /// The post in flight was sent with Ctrl+Enter, so the caret returns to the box afterwards.
+    bool PostSentFromKeyboard = false;
+    /// Where keyboard focus was when that post went out (0 = not tracked). The caret returns only
+    /// if focus is still there: a user who moved to a button while waiting keeps their place.
+    ImGuiID FocusIdAtKeyboardPost = 0;
+    /// The caret is in the post box (as of the last draw).
+    bool ComposerActive = false;
+    /// The Post button would act on a click (as of the last draw).
+    bool PostEnabled = false;
+    /// The draft store scope of this open: tracker site and issue. Empty = no draft is kept.
+    std::string DraftScope;
+    /// The post box was filled from a draft kept by an earlier open, and nothing was typed since.
+    bool DraftRestored = false;
+    /// The post box text as of the last draft hand-over (or as filled at open / cleared by a post).
+    /// Compared with PostBuf each frame so a dictation splice, which raises no edit event, is kept too.
+    std::string DraftSynced;
+    /// The post box's ImGui id, as of the last draw: a clear from outside the draw reloads its text state.
+    ImGuiID PostBoxId = 0;
 };
+
+/// The draft store surface of the post box (DraftStore.h).
+constexpr const char* kCommentsDraftSurface = "comments";
+
+/// Tracker site and issue: two sites never share a draft for the same key.
+std::string CommentsDraftScope(const std::string& backendKey, const std::string& issueId) {
+    return backendKey + "|" + issueId;
+}
 
 CommentsModalState s_CommentsState;
 
@@ -99,7 +132,17 @@ CommentsModalState s_CommentsState;
 /// pinned Gen to 1 and made the stale-guard inert (#1713). Each dispatch takes the next value.
 int s_genCounter = 0;
 
-void CloseCommentsModal() { s_CommentsState = CommentsModalState{}; }
+/// Resets the comments state. The post box registers PostBuf with the dictation router while it has the
+/// caret, and the router keeps that pointer past blur as its sticky target, so the buffer is unregistered
+/// before the reset frees it (the long-text editor's CloseLongTextEditor does the same).
+void ResetCommentsState() {
+    if (!s_CommentsState.PostBuf.empty()) {
+        g_dictationRouter.UnregisterInputText(s_CommentsState.PostBuf.data());
+    }
+    s_CommentsState = CommentsModalState{};
+}
+
+void CloseCommentsModal() { ResetCommentsState(); }
 
 /// Where one comments load starts: the copies saved with the ticket (parsed on the worker) and
 /// whether to ask the tracker even while the last probe says it is unreachable (an explicit Retry).
@@ -465,8 +508,13 @@ void DrawCommentsThreadPane(AppController& app, smatchet::offline::DataFreshness
 /// UI-thread end of a post: toast what actually happened (posted, saved offline, or failed). A posted
 /// or queued comment clears the box — a queued one shows in the thread from the queue snapshot — and a
 /// posted one reloads the thread. Only the same open of this issue's modal is touched (OpenGen).
-void ApplyCommentPostResult(AppController& app, const std::string& issueId, int openGen,
-                            const PendingActionSubmitResult& result) {
+void ApplyCommentPostResult(AppController& app, const std::string& issueId, int openGen, const std::string& draftScope,
+                            const std::string& postedBody, const PendingActionSubmitResult& result) {
+    if (result.K != PendingActionSubmitResult::Kind::Failed && !draftScope.empty()) {
+        // Sent or saved to the queue: the draft is done, whether or not the modal is still open. Only
+        // while it still holds what was posted: text typed since stays.
+        smatchet::drafts::EraseIfText(kCommentsDraftSurface, draftScope, postedBody);
+    }
     switch (result.K) {
     case PendingActionSubmitResult::Kind::Sent:
         SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.comment_posted", "Comment Posted"),
@@ -491,11 +539,30 @@ void ApplyCommentPostResult(AppController& app, const std::string& issueId, int 
     }
     if (SmatchetCommentsModalGen::CallbackIsStale(s_CommentsState.Active, s_CommentsState.OpenGen, openGen,
                                                   s_CommentsState.IssueId, issueId)) {
+        // A later open of this issue restored the comment being posted as a draft: now that it went
+        // through, clear it, or the box invites posting it twice (#2459).
+        if (SmatchetCommentsModalGen::PostedBodyRestoredAsDraft(
+                result.K != PendingActionSubmitResult::Kind::Failed, s_CommentsState.Active, s_CommentsState.DraftScope,
+                draftScope, s_CommentsState.DraftRestored, s_CommentsState.PostBuf.data(), postedBody)) {
+            s_CommentsState.PostBuf.assign(CommentsModalState::kPostBufferSize, '\0');
+            s_CommentsState.DraftSynced.clear(); // the draft was settled above
+            s_CommentsState.DraftRestored = false;
+            // With the caret in the box ImGui edits its own copy and would write the posted text back.
+            if (ImGuiInputTextState* box = ImGui::GetInputTextState(s_CommentsState.PostBoxId)) {
+                box->ReloadUserBufAndMoveToEnd();
+            }
+        }
         return;
     }
     s_CommentsState.PostInFlight = false;
+    if (s_CommentsState.PostSentFromKeyboard) {
+        // Typed and sent without the mouse: the next comment, or a retry, starts without it too.
+        s_CommentsState.PostSentFromKeyboard = false;
+        s_CommentsState.FocusComposerPending = true;
+    }
     if (result.K != PendingActionSubmitResult::Kind::Failed) {
         s_CommentsState.PostBuf.assign(CommentsModalState::kPostBufferSize, '\0');
+        s_CommentsState.DraftSynced.clear(); // the draft was settled by ApplyCommentPostResult
     }
     if (result.K == PendingActionSubmitResult::Kind::Sent) {
         ReloadComments(app, /*forceNetwork=*/false);
@@ -505,15 +572,16 @@ void ApplyCommentPostResult(AppController& app, const std::string& issueId, int 
 /// Post on a worker (Pillar 2): sent now, or saved to the pending-action queue when the tracker is
 /// unreachable (Pillar 6). As with the load, PostInFlight is published only after the launch returned
 /// and the worker always posts a result, a throw included, so Post can never stay disabled.
-void KickCommentPost(AppController& app, const std::string& issueId, const std::string& body, int openGen) {
+void KickCommentPost(AppController& app, const std::string& issueId, const std::string& body, int openGen,
+                     const std::string& draftScope) {
     AppController* appPtr = &app;
     // Latched at Post: the comment goes to this pane's tracker even if focus moves before the worker runs.
     const PendingActionTarget target = app.LatchPendingActionTarget();
     try {
         smatchet::ui::SubmitPendingActionAsync(
             app, [appPtr, target, issueId, body]() { return appPtr->SubmitOrQueueComment(target, issueId, body); },
-            [appPtr, issueId, openGen](const PendingActionSubmitResult& result) {
-                ApplyCommentPostResult(*appPtr, issueId, openGen, result);
+            [appPtr, issueId, openGen, draftScope, body](const PendingActionSubmitResult& result) {
+                ApplyCommentPostResult(*appPtr, issueId, openGen, draftScope, body, result);
             });
         s_CommentsState.PostInFlight = true;
     } catch (const std::exception& ex) {
@@ -531,8 +599,58 @@ void KickCommentPost(AppController& app, const std::string& issueId, const std::
     }
 }
 
-/// Draws the post box + Post button, disabled while read-only or a post is in flight. Offline a post
-/// is saved to the pending-action queue and sent on reconnect; the hint says so.
+/// True when the post box holds something worth posting (not blank, not only whitespace).
+bool PostBufHasText() {
+    for (const char* p = s_CommentsState.PostBuf.data(); *p != '\0'; ++p) {
+        if (*p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// The post box itself, with its keyboard contract. Returns true on Ctrl+Enter.
+/// - A pending focus request lands here (never while the box is disabled).
+/// - Esc is the field viewer shell's (it reads it before this box draws, through the dialog scope): it leaves
+///   the box with the typed text intact, since ImGui's own Esc would put back the text from before the caret
+///   entered and silently drop the comment, and in a box with no text it closes the viewer, so a caret
+///   placed on open does not cost an extra key press.
+/// - The id carries this open's generation: a box that was being typed in when another issue's
+///   comments replaced it must not carry its text over into the new box.
+bool DrawCommentsPostInput(bool disabled, bool readOnlyMode) {
+    CommentsModalState& st = s_CommentsState;
+    ImGui::PushID(st.OpenGen);
+    // A focus request is ignored while a window is being dragged, so the request waits that out.
+    const ImGuiContext& g = *ImGui::GetCurrentContext();
+    if (st.FocusComposerPending && !st.PostInFlight && g.MovingWindow == nullptr && !ImGui::IsDragDropActive()) {
+        const bool focusMovedAway = st.FocusIdAtKeyboardPost != 0 && ImGui::GetFocusID() != st.FocusIdAtKeyboardPost;
+        st.FocusComposerPending = false;
+        st.FocusIdAtKeyboardPost = 0;
+        if (!readOnlyMode && !focusMovedAway) {
+            ImGui::SetKeyboardFocusHere();
+        }
+    }
+    // The placeholder sits inside the empty box; Ctrl+Enter submits (Ui/SmatchetSubmitKeys.h).
+    const bool ctrlEnter = smatchet::ui::SubmitMultilineInput(
+        "##CommentsPostBox", st.PostBuf.data(), CommentsModalState::kPostBufferSize, ImVec2(-FLT_MIN, 80.0f),
+        SmatchetLocalization::T("comments.post_placeholder", "Write a comment (Markdown supported)..."));
+    st.ComposerActive = ImGui::IsItemActive();
+    st.PostBoxId = ImGui::GetItemID();
+    if (!st.DraftScope.empty() && st.DraftSynced.compare(st.PostBuf.data()) != 0) {
+        // Kept as it changes (an empty box erases the draft), so a close, a replace by another issue or
+        // a crash does not lose it. Compared by value, not IsItemEdited: a dictation splice writes the
+        // buffer without an edit event. A map update; the file is written off the UI thread.
+        st.DraftRestored = false;
+        st.DraftSynced = st.PostBuf.data();
+        smatchet::drafts::Put(kCommentsDraftSurface, st.DraftScope, st.DraftSynced);
+    }
+    ImGui::PopID();
+    return ctrlEnter && !disabled;
+}
+
+/// Draws the post box + Post button, disabled while read-only or a post is in flight. Ctrl+Enter in
+/// the box posts like the button; a blank box posts nothing either way. Offline a post is saved to the
+/// pending-action queue and sent on reconnect; the hint says so.
 void DrawCommentsPostBox(AppController& app, bool readOnlyMode) {
     const bool disabled = readOnlyMode || s_CommentsState.PostInFlight;
 
@@ -548,25 +666,39 @@ void DrawCommentsPostBox(AppController& app, bool readOnlyMode) {
                                                           "posted when the tracker is reachable."));
     }
 
+    if (s_CommentsState.DraftRestored && s_CommentsState.PostBuf.data()[0] != '\0') {
+        ImGui::TextDisabled("%s", SmatchetLocalization::T("comments.draft_restored",
+                                                          "Draft restored from your last session on this issue."));
+    }
     if (disabled) {
         ImGui::BeginDisabled();
     }
-    ImGui::InputTextMultiline("##CommentsPostBox", s_CommentsState.PostBuf.data(), CommentsModalState::kPostBufferSize,
-                              ImVec2(-FLT_MIN, 80.0f));
-    const bool hasText = s_CommentsState.PostBuf.data()[0] != '\0';
-    if (!hasText) {
-        ImGui::TextDisabled(
-            "%s", SmatchetLocalization::T("comments.post_placeholder", "Write a comment (Markdown supported)..."));
-    }
-    const bool post =
-        ImGui::Button(SmatchetLocalization::T("comments.post_button", "Post Comment"), ImVec2(140, 0)) && hasText;
+    const bool ctrlEnter = DrawCommentsPostInput(disabled, readOnlyMode);
+    const bool hasText = PostBufHasText();
+    ImGui::BeginDisabled(!hasText);
+    // The button names its key; read-only mode has no key to name.
+    const bool clicked =
+        smatchet::ui::KeyHintButton(SmatchetLocalization::T("comments.post_button", "Post Comment"),
+                                    readOnlyMode ? nullptr : smatchet::ui::CtrlEnterKeyName(), ImVec2(140, 0));
+    ImGui::EndDisabled();
     if (disabled) {
         ImGui::EndDisabled();
     }
+    s_CommentsState.PostEnabled = !disabled && hasText;
 
-    if (post) {
+    if ((clicked || ctrlEnter) && s_CommentsState.PostEnabled) {
+        const bool fromKeyboard = ctrlEnter && !clicked;
         KickCommentPost(app, s_CommentsState.IssueId, std::string(s_CommentsState.PostBuf.data()),
-                        s_CommentsState.OpenGen);
+                        s_CommentsState.OpenGen, s_CommentsState.DraftScope);
+        // Sent from the keyboard: the caret returns when the result arrives, or at once when the
+        // post could not start.
+        s_CommentsState.PostSentFromKeyboard = fromKeyboard && s_CommentsState.PostInFlight;
+        s_CommentsState.FocusIdAtKeyboardPost = s_CommentsState.PostSentFromKeyboard ? ImGui::GetFocusID() : 0;
+        s_CommentsState.FocusComposerPending = fromKeyboard && !s_CommentsState.PostInFlight;
+    } else if (ctrlEnter) {
+        // Nothing to post yet: Ctrl+Enter took the caret out of the box, so put it back.
+        s_CommentsState.FocusIdAtKeyboardPost = 0;
+        s_CommentsState.FocusComposerPending = true;
     }
 }
 
@@ -601,28 +733,48 @@ class CommentsViewerContent final : public IFieldViewerContent {
     }
     const char* DiscardButtonLabel() const override { return "Discard comment"; }
     const char* KeepButtonLabel() const override { return "Keep writing"; }
+    // The user chose to throw the comment away: the kept draft goes with it. A plain close, a replace by
+    // another viewer or an exit keeps it for the next open.
+    void OnDiscard() override {
+        if (!s_CommentsState.DraftScope.empty()) {
+            smatchet::drafts::Erase(kCommentsDraftSurface, s_CommentsState.DraftScope);
+        }
+    }
     // Resets s_CommentsState, so Active=false drops any late load / post post-back.
     void OnClose() override { CloseCommentsModal(); }
 };
 
 } // namespace
 
-void OpenCommentsModal(AppController& app, const std::string& issueId, const std::string& prefillBody) {
+void OpenCommentsModal(AppController& app, const std::string& issueId, const std::string& prefillBody,
+                       CommentsOpenFocus focus) {
     // First: replacing a viewer runs its OnClose, which (for a previous Comments open) resets
     // s_CommentsState — that must happen before this open seeds the state below.
     OpenFieldViewer(std::make_unique<CommentsViewerContent>(), issueId, "comments");
-    s_CommentsState = CommentsModalState{};
+    ResetCommentsState();
     s_CommentsState.IssueId = issueId;
     s_CommentsState.Active = true;
+    s_CommentsState.FocusComposerPending = focus == CommentsOpenFocus::Composer;
     // Take the next monotonic token from the file-static counter (survives the reset above) so this
     // open is distinguishable from a prior open's still-in-flight fetch (#1713).
     s_CommentsState.Gen = SmatchetCommentsModalGen::AllocGen(s_genCounter);
     s_CommentsState.OpenGen = s_CommentsState.Gen;
     s_CommentsState.PostBuf.assign(CommentsModalState::kPostBufferSize, '\0');
+    s_CommentsState.DraftScope = CommentsDraftScope(app.FocusedCacheBackendKey(), issueId);
     if (!prefillBody.empty()) {
+        // A template or other caller supplied the text: it is what the user asked for, so it wins over a
+        // kept draft (which stays stored until the box is edited).
         const std::size_t copyLen = (std::min)(prefillBody.size(), CommentsModalState::kPostBufferSize - 1);
         std::memcpy(s_CommentsState.PostBuf.data(), prefillBody.data(), copyLen);
+    } else {
+        smatchet::drafts::DraftEntry draft;
+        if (smatchet::drafts::Get(kCommentsDraftSurface, s_CommentsState.DraftScope, draft) && !draft.Text.empty()) {
+            const std::size_t copyLen = (std::min)(draft.Text.size(), CommentsModalState::kPostBufferSize - 1);
+            std::memcpy(s_CommentsState.PostBuf.data(), draft.Text.data(), copyLen);
+            s_CommentsState.DraftRestored = true;
+        }
     }
+    s_CommentsState.DraftSynced = s_CommentsState.PostBuf.data(); // what the open filled in is not an edit
     CommentsLoadRequest req;
     req.IssueId = issueId;
     req.Gen = s_CommentsState.Gen;
@@ -655,6 +807,13 @@ CommentsModalSnapshot GetCommentsModalSnapshotForTests() {
     snap.PendingCommentCount = s_CommentsState.PendingComments.size();
     if (!s_CommentsState.Comments.empty()) {
         snap.FirstAuthor = s_CommentsState.Comments.front().Author;
+    }
+    snap.ComposerActive = s_CommentsState.ComposerActive;
+    snap.PostEnabled = s_CommentsState.PostEnabled;
+    snap.PostInFlight = s_CommentsState.PostInFlight;
+    snap.DraftRestored = s_CommentsState.DraftRestored;
+    if (!s_CommentsState.PostBuf.empty()) {
+        snap.PostDraft = s_CommentsState.PostBuf.data();
     }
     return snap;
 }

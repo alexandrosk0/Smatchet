@@ -101,6 +101,9 @@ class FakeTicketSyncDeps : public ITicketSyncDeps {
     /// default (single-context tests behave exactly as before); a multi-pane test sets it to
     /// assert stale-deletion never removes a row another live pane still holds.
     std::vector<std::string> RetainedByOtherContextsImpl;
+    /// What StaleDeleteRetentionReady answers (true = the saved owned id sets are restored). A test
+    /// sets it false to pin that a full sync defers its stale delete meanwhile.
+    bool StaleDeleteRetentionReadyImpl = true;
 
     /// Each SampleTrackerTraffic call reports 5 more requests than the previous one, so a session's
     /// request delta (start sample vs end sample) is a known 5 and the stats record can be asserted.
@@ -123,6 +126,12 @@ class FakeTicketSyncDeps : public ITicketSyncDeps {
     /// What PublishViewListedIds received (the view query's own ids of the last completed session) and how often.
     std::vector<std::string> ViewListed;
     int ViewListedPublishes = 0;
+    /// What OnViewListingCompleted received, its config pointer cleared (it is valid only for the call).
+    std::vector<ViewListingCompletion> ViewListingCompletions;
+    void OnViewListingCompleted(ViewListingCompletion completion) override {
+        ViewListingCompletions.push_back(std::move(completion));
+        ViewListingCompletions.back().cfg = nullptr;
+    }
     void PublishViewListedIds(const std::vector<std::string>& ids) override {
         ViewListed = ids;
         ++ViewListedPublishes;
@@ -203,6 +212,7 @@ class FakeTicketSyncDeps : public ITicketSyncDeps {
     std::string CacheBackendKey() const override { return CacheBackendKeyImpl; }
     void SetCacheBackendKey(const std::string& key) override { CacheBackendKeyImpl = key; }
     std::vector<std::string> TicketIdsRetainedByOtherContexts() const override { return RetainedByOtherContextsImpl; }
+    bool StaleDeleteRetentionReady() const override { return StaleDeleteRetentionReadyImpl; }
 
     void SetLastTrackerTicketSyncWarning(const std::string& message, bool transient) override {
         LastTrackerTicketSyncWarning = message;

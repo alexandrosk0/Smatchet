@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <algorithm>
+#include <exception>
 #include <deque>
 #include <mutex>
 #include <unordered_map>
@@ -30,6 +31,9 @@
 #include "Logger.h"
 #include "imgui_impl_dx12.h"
 #include "SmatchetImGuiFonts.h"
+#include "Persistence/SrvHeapBudgetPure.h"
+#include "SmatchetImageTextureCache.h"
+#include "TunableLimits.h"
 #endif
 
 // Smatchet core components (needed for the pImpl state).
@@ -154,6 +158,9 @@ bool IsThisProcessForeground() {
 struct SmatchetImGuiHost::Impl {
     std::atomic<bool> Initialized{false};
     std::atomic<bool> Initializing{false};
+    /// Set when Initialize failed in a way a retry cannot fix (the app or a plugin threw): BeginFrame stops retrying.
+    /// Never cleared: a host instance is single-use after such a failure (create a new one to try again).
+    std::atomic<bool> InitFailedTerminal{false};
     std::atomic<bool> BuildingFrame{false};
     // Wall-clock time of the previous BeginFrame. The plugin passes a fixed 1/60 s, which made ImGui's
     // clock (double-click window, touch long-press) run at the presentation rate instead of real time.
@@ -310,6 +317,12 @@ static bool Smatchet_ImplDX12_InitBackend(const SmatchetRendererInitInfo& render
             LOG_WARN("SmatchetImGuiHost: DX12 SRV heap has %d slot(s); attachment thumbnails and other dynamic "
                      "textures will not render. Pass NumSrvDescriptors>=2 in SmatchetRendererInitInfo.",
                      a.Capacity);
+        }
+        const int cacheMaxEntries = smatchet::limits::Get().ImageTextureCacheMaxEntries;
+        if (a.Capacity > 1 && !smatchet::persistence::SrvHeapCoversTextureCache(a.Capacity, cacheMaxEntries)) {
+            LOG_WARN("SmatchetImGuiHost: DX12 SRV heap capacity %d cannot hold image_texture_cache_max_entries=%d "
+                     "plus %d reserved descriptors; textures past the capacity will alias.",
+                     a.Capacity, cacheMaxEntries, smatchet::persistence::kSrvHeapReservedDescriptors);
         }
     }
 
@@ -505,6 +518,8 @@ bool SmatchetImGuiHost::initImGuiContextAndBackend(const InitOptions& options, s
     }
     if (!Smatchet_ImplDX12_InitBackend(options.Renderer, outError)) {
         LOG_ERROR("SmatchetImGuiHost::Initialize backend init failed: %s", outError.c_str());
+        // Backend init failed, so no user texture reached the GPU; still drop the cache before the context goes.
+        SmatchetImageTextureCache::DropAllForContextTeardown();
         ImGui::DestroyContext();
         return false;
     }
@@ -588,9 +603,6 @@ bool SmatchetImGuiHost::Initialize(const InitOptions& options, std::string& outE
     ImplData->App.SetAttachmentViewerHandler(options.AttachmentViewerHandler);
     ImplData->App.SetCloseEmbeddedUiHandler([this]() { SetUiVisible(false); });
 
-    initRegisterPlugins(options, cfg);
-    ImplData->Plugins.OnEarlyInit(ImplData->App);
-
     std::string resolvedDbPath = options.DbPath;
     if (cfg.DbPath != SmatchetDefaults::kDefaultDbPath) {
         resolvedDbPath = cfg.DbPath;
@@ -600,8 +612,25 @@ bool SmatchetImGuiHost::Initialize(const InitOptions& options, std::string& outE
         resolvedBackend = cfg.TrackerType;
     }
 
-    ImplData->App.Initialize(resolvedDbPath, resolvedBackend);
-    ImplData->Plugins.OnStart(ImplData->App);
+    // Nothing may throw out of here: Initialize is reached from the C ABI (SmatchetHost_BeginFrame), where an escaping
+    // exception is undefined behaviour. A throw is not retryable either (the app is half built), so it ends the lazy
+    // retry in BeginFrame and surfaces through LastInitError.
+    try {
+        initRegisterPlugins(options, cfg);
+        ImplData->Plugins.OnEarlyInit(ImplData->App);
+        ImplData->App.Initialize(resolvedDbPath, resolvedBackend);
+        ImplData->Plugins.OnStart(ImplData->App);
+    } catch (const std::exception& ex) {
+        outError = std::string("Initialization threw: ") + ex.what();
+    } catch (...) { // catch-all-ok: reported through outError and LastInitError below
+        outError = "Initialization threw an unknown exception.";
+    }
+    if (!outError.empty()) {
+        ImplData->LastInitError = outError;
+        ImplData->InitFailedTerminal.store(true, std::memory_order_release);
+        LOG_ERROR("SmatchetImGuiHost::Initialize failed: %s", outError.c_str());
+        return false;
+    }
     ImplData->App.SetRuntimePluginHost(&ImplData->Plugins);
 
     ImplData->Initialized.store(true, std::memory_order_release);
@@ -633,6 +662,8 @@ void SmatchetImGuiHost::Shutdown() {
             ImGui::SetCurrentContext(ImplData->ImGuiCtx);
         }
         ImGui_ImplDX12_Shutdown();
+        // After the backend Shutdown (it freed the GPU side of every user texture), before the context goes.
+        SmatchetImageTextureCache::DropAllForContextTeardown();
         ImGui::DestroyContext();
         ImplData->ImGuiCtx = nullptr;
     }
@@ -648,7 +679,8 @@ void SmatchetImGuiHost::BeginFrame(float deltaTimeSeconds, float viewportWidth, 
 
     // Lazy init while UI is visible (retry if DX resources weren't ready at first show).
     if (!ImplData->Initialized.load(std::memory_order_acquire)) {
-        if (IsUiVisible() && ImplData->OptionsSet.load(std::memory_order_acquire)) {
+        if (IsUiVisible() && ImplData->OptionsSet.load(std::memory_order_acquire) &&
+            !ImplData->InitFailedTerminal.load(std::memory_order_acquire)) {
 #if defined(_WIN32)
             // Prevent multiple concurrent Initialize() calls (can corrupt ImGui global state).
             if (!ImplData->Initializing.exchange(true, std::memory_order_acq_rel)) {

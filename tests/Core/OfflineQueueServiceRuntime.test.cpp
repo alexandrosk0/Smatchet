@@ -519,6 +519,7 @@ TEST_CASE("OfflineQueueServiceRuntime: scalar conflict suspends with kind:scalar
     const auto row = svc.GetPendingFieldEdits().front();
     CHECK(row.HasMergeConflict);
     CHECK(row.ConflictContextJson.find("\"kind\":\"scalar\"") != std::string::npos);
+    CHECK(row.ConflictContextJson.find("fieldKind") == std::string::npos);
     CHECK(svc.GetDeadPendingFieldEdits().empty());
     CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 0u);
 }
@@ -1300,6 +1301,45 @@ TEST_CASE("OfflineQueueServiceRuntime: a sprint conflict shows the queued sprint
     CHECK(deps.BackendImpl->AddIssueToSprintCallCount() == 0u);
 }
 
+// A Jira sprint is a custom field whose id does not say "sprint", so the conflict context names the kind the
+// resolver needs for its hint and rejection text (#2513).
+TEST_CASE("OfflineQueueServiceRuntime: a sprint conflict on a custom field id records fieldKind sprint") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    CachedTicket fresh;
+    fresh.id = "PROJ-66";
+    fresh.fieldValues["customfield_10020"] = "Sprint 43"; // theirs moved from the captured base
+    deps.BackendImpl->SetFetchIssuesForKeysResult(true, {fresh});
+
+    nlohmann::json payload = {{"sprint_add", "42"}};
+    SUBCASE("a queued sprint payload, catalog not loaded") {}
+    SUBCASE("the catalog field's family") {
+        deps.Fields = {MakeField("customfield_10020", TrackerFieldFamily::Sprint)};
+        payload = {{"customfield_10020", "Sprint 42"}};
+    }
+    SUBCASE("the catalog field's gh-sprint schema") {
+        TrackerField f = MakeField("customfield_10020");
+        f.SchemaCustom = "com.pyxis.greenhopper.jira:gh-sprint";
+        deps.Fields = {f};
+        payload = {{"customfield_10020", "Sprint 42"}};
+    }
+
+    OfflineQueueService svc(deps);
+    std::string err;
+    REQUIRE(svc.QueueFieldEditOffline("PROJ-66", "customfield_10020", payload.dump(), err, std::string(), "Sprint 41",
+                                      true) > 0);
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineFieldEdits();
+
+    REQUIRE(svc.GetPendingFieldEdits().size() == 1u);
+    const auto row = svc.GetPendingFieldEdits().front();
+    REQUIRE(row.HasMergeConflict);
+    const nlohmann::json ctx = nlohmann::json::parse(row.ConflictContextJson);
+    CHECK(ctx["kind"] == "scalar");
+    CHECK(ctx["fieldId"] == "customfield_10020");
+    CHECK(ctx.value("fieldKind", std::string()) == "sprint");
+}
+
 // Resolving a sprint / estimate conflict rebuilds the payload in its own shape; a value that names no
 // sprint leaves the edit suspended (and says so) instead of queueing a payload the tracker rejects.
 TEST_CASE("OfflineQueueServiceRuntime: resolving a sprint or estimate conflict keeps its payload shape" *
@@ -1365,4 +1405,66 @@ TEST_CASE("OfflineQueueServiceRuntime: a create the tracker provably did not app
     REQUIRE(svc.GetPendingCreateCount() == 1u);
     CHECK(svc.GetPendingCreates().front().Attempts == 1);
     CHECK(svc.GetDeadPendingCreateCount() == 0u);
+}
+
+// --- Why an enqueue is refused: each CacheEnqueueBlock names its own reason on every durable enqueue path -----------
+
+TEST_CASE("a create and a field edit refused by an enqueue block say why, and write nothing") {
+    using smatchet::persistence::CacheEnqueueBlock;
+    struct Case {
+        CacheEnqueueBlock Block;
+        const char* Expect;
+    };
+    const Case cases[] = {{CacheEnqueueBlock::Opening, "still opening"},
+                          {CacheEnqueueBlock::SessionOnly, "could not be opened"}};
+    for (const Case& c : cases) {
+        OfflineQueueTestEnvGuard guard;
+        FakeOfflineQueueDeps deps;
+        OfflineQueueService svc(deps);
+        deps.EnqueueBlockImpl = c.Block; // the cache itself is present (session-only keeps a memory cache)
+
+        std::string editErr;
+        CHECK(svc.QueueFieldEditOffline("PROJ-1", "summary", "{\"summary\":\"v\"}", editErr, std::string()) == 0);
+        CHECK(editErr.find(c.Expect) != std::string::npos);
+        CHECK(deps.CacheImpl->LoadPendingFieldEdits().empty());
+
+        std::string createErr;
+        CHECK(svc.QueueCreateOffline(MakeBasicCreateDraft("blocked"), std::string(), &createErr) == 0);
+        CHECK(createErr == editErr); // one wording per reason, on every path
+        CHECK(deps.CacheImpl->LoadPendingCreates().empty());
+    }
+}
+
+TEST_CASE("with no enqueue block a create and a field edit queue as before") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    OfflineQueueService svc(deps);
+    std::string err;
+    CHECK(svc.QueueFieldEditOffline("PROJ-1", "summary", "{\"summary\":\"v\"}", err, std::string()) > 0);
+    CHECK(svc.QueueCreateOffline(MakeBasicCreateDraft("blocked"), std::string(), &err) > 0);
+    CHECK(err.empty());
+}
+
+// --- The startup legacy-project sweep against an explicit cache (it runs on the open worker, before publication) -----
+
+TEST_CASE("RunLegacyProjectSweepOn recovers a queued create's project from its parent key, once") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    OfflineQueueService svc(deps);
+    IssueDraft draft = MakeBasicCreateDraft("legacy row");
+    draft.ProjectKey.clear();           // a row queued before the global project was removed
+    draft.ExistingIssueKey = "PROJ-12"; // the parent key names the project
+    const std::int64_t id = deps.CacheImpl->EnqueuePendingCreate("Jira@test#1", IssueDraftHelpers::ToJson(draft));
+    REQUIRE(id > 0);
+
+    CHECK(svc.RunLegacyProjectSweepOn(*deps.CacheImpl, "Jira")); // it changed a row
+    const std::vector<PendingCreate> after = deps.CacheImpl->LoadPendingCreates();
+    REQUIRE(after.size() == 1u);
+    IssueDraft recovered;
+    std::string err;
+    REQUIRE(IssueDraftHelpers::FromJson(after[0].Payload, recovered, err));
+    CHECK(recovered.ProjectKey == "PROJ");
+    CHECK(deps.CacheImpl->HasCacheMetaFlag("legacy_project_swept_v1"));
+
+    CHECK_FALSE(svc.RunLegacyProjectSweepOn(*deps.CacheImpl, "Jira")); // flagged: nothing to do the second time
 }

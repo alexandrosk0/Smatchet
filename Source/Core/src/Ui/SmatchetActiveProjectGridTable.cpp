@@ -1,4 +1,5 @@
 #include "SmatchetUI.h"
+#include "SmatchetActiveProjectGridIds.h"
 #include "SmatchetActiveProjectGridUi_Internal.h"
 #include "SmatchetGridColumnInteraction_detail.h"
 #include "SmatchetGridPaneWindows.h" // detail::PaneViewSelfRepairAllowed (HIGH-1) + ChoosePaneColumnsSource
@@ -209,7 +210,8 @@ static std::string BuildGridSortFingerprint(const ImGuiTableSortSpecs* sortSpecs
 }
 
 // Step 2 of RebuildGridSortAndFilterProjection: `pane.cachedSortedIndices` → `pane.filteredIndices`.
-// Quick-filter is the full-text match (TicketMatchesGridFilter), fed by the search box's
+// Quick-filter is the every-word full-text match (TicketMatchesGridFilterTokens), with a letters-in-order
+// title fallback when nothing matches as written (TicketTitleMatchesGridFilterFuzzy), fed by the search box's
 // EFFECTIVE filter (GridSearchRowFilterText) rather than the raw box text: a ticket key /
 // structured query in the box is a commit-on-Enter action, and substring-matching it against
 // the rows would blank the grid (most visibly right after its own Enter re-ran the view) —
@@ -252,22 +254,43 @@ static void ApplyGridFilterProjection(GridPane& pane, const std::vector<CachedTi
                                       const GridHierarchyOptions& hierarchy,
                                       const TrackerFieldCatalogIndex& catalogIndex) {
     pane.filteredIndices.clear();
+    ++pane.filteredRowsRevision;
     const std::string filter = GridSearchRowFilterText(pane);
     const bool filterActive = !filter.empty();
+    // Split and lowercase the words once here, not once per ticket.
+    const std::vector<std::string> filterWords = SplitGridFilterTokens(filter);
     const CatalogGridFilterDisplay display(catalogIndex);
     auto checkMatch = [&](size_t idx) {
         if (idx >= tickets.size())
             return false;
-        return TicketMatchesGridFilter(tickets[idx], filter, &display);
+        return TicketMatchesGridFilterTokens(tickets[idx], filterWords, &display);
     };
     auto isPresentParent = [&](size_t idx) {
         return hierarchy.hideParents && idx < tickets.size() && pane.cachedParentIds.count(tickets[idx].id) != 0;
     };
 
     std::vector<char> keep(tickets.size(), 0);
+    bool anyExact = false; // some row holds every word as written, shown or not (a hidden parent counts)
     for (size_t idx : pane.cachedSortedIndices) {
-        if (idx < tickets.size() && checkMatch(idx) && !isPresentParent(idx)) {
-            keep[idx] = 1;
+        if (idx < tickets.size() && checkMatch(idx)) {
+            anyExact = true;
+            if (!isPresentParent(idx)) {
+                keep[idx] = 1;
+            }
+        }
+    }
+    // No row holds every word as written: fall back to titles that hold the words' letters in order (a typo,
+    // a dropped letter), the shared matcher's exact-first rule. A filter the matcher splits into no words
+    // (only no-break or other wide spaces) falls back to nothing: an empty query would match every title.
+    const smatchet::textmatch::Query query =
+        filterActive && !anyExact ? smatchet::textmatch::MakeQuery(filter) : smatchet::textmatch::Query();
+    if (!query.Empty()) {
+        smatchet::textmatch::Scratch scratch;
+        for (size_t idx : pane.cachedSortedIndices) {
+            if (idx < tickets.size() && !isPresentParent(idx) &&
+                TicketTitleMatchesGridFilterFuzzy(tickets[idx], query, scratch)) {
+                keep[idx] = 1;
+            }
         }
     }
     if (filterActive && hierarchy.storyGroupSort && !hierarchy.hideParents) {
@@ -558,6 +581,57 @@ static void CaptureHeaderDragColumnOrder(UiDrawSession& d, Views& viewState,
     d.viewLayoutSaveAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
 }
 
+// Take the header menu's column off the pane's own view and autosave it like a header drag. Panes
+// showing the same view share its column list, so they all lose the column. The editor draft loses
+// it too (draft and rebase ancestor both, so the removal reads as neither a user edit nor a change
+// to adopt): rebasing alone would keep the column in a draft holding other pending column edits, and
+// their Apply would bring it back.
+static void RemoveHeaderMenuColumnFromPaneView(UiDrawSession& d, Views& viewState, GridPane& pane,
+                                               ViewDefinition& view) {
+    const std::string& key = pane.headerMenuColumnKey;
+    if (!RemoveViewColumn(key, view)) {
+        return;
+    }
+    if (d.viewDraftId == view.Id) {
+        RemoveViewColumn(key, d.viewDraft);
+        RemoveViewColumn(key, d.viewDraftBase);
+    }
+    if (view.Id == viewState.GetStore().ActiveViewId) {
+        d.cfg.SelectedFields = view.Fields; // what a Fields-tab Apply leaves here for the next sync
+    }
+    // The rectangle addresses columns by index, and every column after the removed one shifts.
+    // Every pane on this view also clears it next frame (columnKeysChanged); this pane clears it now
+    // because the rest of this frame still reads it. An edit is keyed by field, so only an edit of
+    // the removed field ends.
+    pane.gridState.RectSel.Clear();
+    if (!pane.headerMenuColumnFieldId.empty() && pane.gridState.EditingFieldId == pane.headerMenuColumnFieldId) {
+        pane.gridState.ClearEditing();
+    }
+    viewState.BumpRevision();
+    d.viewLayoutSaveAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
+}
+
+// Appends "Remove column from view" to ImGui's default header menu (Size column to fit, Size all
+// columns to fit, Reset order), which a plain right-click opens. Call right after the header row's
+// TableNextRow: that is what submits the default items, so this lands below them, and the frame
+// that opens the menu has not reached here yet, so ImGui's auto-resize measures the whole menu.
+// Offered only on the pane's own view: a fallback-resolved pane (cross-backend, its view not in the
+// loaded bucket) renders columns it cannot edit. Returns true when the item was clicked.
+static bool DrawHeaderRemoveColumnMenuItem(const GridPane& pane, const ViewDefinition* paneView) {
+    ImGuiTable* table = ImGui::GetCurrentTable();
+    if (table == nullptr || !ImGui::TableBeginContextMenuPopup(table)) {
+        return false;
+    }
+    bool clicked = false;
+    if (paneView != nullptr && paneView->Id == pane.viewId &&
+        CanRemoveViewColumn(*paneView, pane.headerMenuColumnKey)) {
+        ImGui::Separator();
+        clicked = ImGui::MenuItem(SmatchetLocalization::T("views.remove_column", "Remove column from view"));
+    }
+    ImGui::EndPopup();
+    return clicked;
+}
+
 } // namespace
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
@@ -796,6 +870,8 @@ void SmatchetUI::drawActiveProjectTable(ActiveProjectDrawCtx& ctx) {
         // frame behind the projection rebuild inside the table — fine for a hint strip).
         DrawGridZeroResultsStrip(ctx, /*viewIsEmpty=*/false);
     }
+    // Only over a table that is drawn: the welcome / loading / error states above replace it and say why already.
+    NoteAndCueCatalogReadOnly(ctx.app, d, ctx.pane, columns, ctx.readOnlyMode);
 
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(ImGui::GetStyle().FramePadding.x, 1.0f));
     if (!columns.empty() && ImGui::BeginTable("TicketGrid", static_cast<int>(columns.size()), tableFlags)) {
@@ -823,6 +899,10 @@ void SmatchetUI::drawActiveProjectTable(ActiveProjectDrawCtx& ctx) {
             // ImGui's sort state is per column INDEX too; re-derive it from the view by key so
             // the arrow and the row order stay on the column the user sorted, not its old index.
             ctx.pane.forceApplySortSpecs = true;
+            // So is the rectangle selection: after a column is added, removed or moved it would
+            // cover different fields, and Ctrl+C / paste would hit them. This runs for every pane
+            // on the changed view, not only the one the change was made in.
+            ctx.pane.gridState.RectSel.Clear();
         }
         ctx.pane.lastDrawnColumnKeys = std::move(currentColumnKeys);
         // Scenario-driven scroll: honor the target set by ScenarioRunner::Tick so automated
@@ -861,6 +941,9 @@ void SmatchetUI::drawActiveProjectTable(ActiveProjectDrawCtx& ctx) {
             }
         }
         ImGui::EndTable();
+        if (ctx.removeHeaderMenuColumn && ctx.activeViewForGrid != nullptr) {
+            RemoveHeaderMenuColumnFromPaneView(d, ViewState, ctx.pane, *ctx.activeViewForGrid);
+        }
     }
     ImGui::PopStyleVar();
 }
@@ -868,7 +951,7 @@ void SmatchetUI::drawActiveProjectTable(ActiveProjectDrawCtx& ctx) {
 void SmatchetUI::drawActiveProjectGridSetup(ActiveProjectDrawCtx& ctx) {
     const std::vector<TicketGridColumn>& columns = ctx.columns;
     const TrackerFieldCatalogIndex& catalogIndex = ctx.catalogIndex;
-    ViewDefinition* activeViewForGrid = ctx.activeViewForGrid;
+    const ViewDefinition* activeViewForGrid = ctx.activeViewForGrid;
     const bool gridSortEnvironmentChanged = ctx.gridSortEnvironmentChanged;
 
     SMATCHET_UI_PERF_SCOPE("activeProject:grid.setup");
@@ -896,6 +979,7 @@ void SmatchetUI::drawActiveProjectGridSetup(ActiveProjectDrawCtx& ctx) {
     ctx.requestedColumnWidths = std::move(colWidths);
     ImGui::TableSetupScrollFreeze(1, 1);
     ImGui::TableNextRow(ImGuiTableRowFlags_Headers);
+    ctx.removeHeaderMenuColumn = DrawHeaderRemoveColumnMenuItem(ctx.pane, activeViewForGrid);
     for (int hci = 0; hci < static_cast<int>(columns.size()); ++hci) {
         ImGui::TableSetColumnIndex(hci);
         const TicketGridColumn& hcol = columns[static_cast<size_t>(hci)];
@@ -903,6 +987,11 @@ void SmatchetUI::drawActiveProjectGridSetup(ActiveProjectDrawCtx& ctx) {
         // Match ImGui::TableHeadersRow(): TableHeader IDs must be unique even when labels repeat.
         ImGui::PushID(hci);
         ImGui::TableHeader(hcol.Label.c_str());
+        // The same test TableHeader just used to open its context menu on this column.
+        if (ImGui::IsPopupOpenRequestForItem(ImGuiPopupFlags_None, ImGui::GetItemID())) {
+            ctx.pane.headerMenuColumnKey = hcol.Key;
+            ctx.pane.headerMenuColumnFieldId = hcol.FieldId;
+        }
         smatchet::ui::touch::MarkLastItemAsTouchDragSurface(); // finger drag reorders the column
 
         const TrackerField* hdrMeta =
@@ -1010,7 +1099,11 @@ void SmatchetUI::drawActiveProjectGridSort(ActiveProjectDrawCtx& ctx) {
     // "=") leaves the effective filter empty but must still rebuild the projection.
     bool filterChanged = (std::strcmp(lastFilter, pane.gridSearchBuf) != 0);
     if (filterChanged) {
+        // A search clears the row selection and the range, kept ids included (else the identity remap brings the rows
+        // back).
         pane.gridState.RectSel.ClearAll();
+        pane.gridState.RectSel.KeepIssueIds.clear();
+        pane.gridState.RectSel.KeepRows.clear();
     }
 
     // Treat sort+filter as one cached projection with a dirty flag and refresh it at a bounded interval (500ms)
@@ -1042,6 +1135,47 @@ void SmatchetUI::drawActiveProjectGridSort(ActiveProjectDrawCtx& ctx) {
     }
 }
 
+// The project the catalog this pane's cells read this frame was fetched for ("" = unscoped), always the key read with
+// that catalog's snapshot: the pane's cached own-catalog key when resolvePaneCatalog routed it to its own index, else
+// `sharedIndexProjectKey`, the key read with the shared frame index's snapshot. Never a live read, which can belong
+// to another catalog (focus moved after the shared index was built; a re-created context at the cached revision).
+static const std::string& RoutedCatalogProjectKey(const GridPane& pane, const std::string& sharedIndexProjectKey) {
+    return pane.cachedPaneCatalogValid ? pane.cachedPaneCatalogProjectKey : sharedIndexProjectKey;
+}
+
+// The selection, the cell range and the active cell are drawn by sort-order row index and kept by identity
+// (SpreadsheetState: KeepIssueIds / RangeIssueIds / ActiveIssueId). A change of sort order, shown rows or row count
+// re-expresses them in the new order (Remap) instead of clearing them: a sync, a re-sort or a landed edit moves the
+// rows, and only a row that left the view drops out of the selection. A search changes the shown order without
+// changing the sort signature, hence the filtered-rows revision.
+static void RemapGridSelectionIdentity(GridPane& pane, const std::vector<CachedTicket>& tickets,
+                                       const std::vector<TicketGridColumn>& columns, std::uint64_t gridSortSig,
+                                       bool rowsShrunk) {
+    GridRectSelection& rectSel = pane.gridState.RectSel;
+    SpreadsheetState& gs = pane.gridState;
+    const bool shownRowsChanged = gs.ShownRowsRevision != pane.filteredRowsRevision;
+    const bool orderChanged = (rectSel.HasAnySelection() || !rectSel.KeepIssueIds.empty()) &&
+                              (rectSel.SortSignature != gridSortSig || shownRowsChanged);
+    const GridShownRowIds shownIds{pane.filteredIndices, tickets};
+    const GridDrawnColumnFieldIds columnIds{columns};
+    const int shownRowCount = static_cast<int>(pane.filteredIndices.size());
+    const int drawnColumnCount = static_cast<int>(columns.size());
+    if (orderChanged || rowsShrunk) {
+        rectSel.Remap(shownRowCount, shownIds, drawnColumnCount, columnIds, gridSortSig);
+    } else if (rectSel.SortSignature == gridSortSig) {
+        rectSel.SyncRows(shownRowCount, shownIds); // a gesture (or a menu) changed Rows: mirror it by identity
+    }
+    gs.ShownRowsRevision = pane.filteredRowsRevision;
+    gs.ResolveActive(shownRowCount, shownIds, drawnColumnCount, columnIds, gridSortSig);
+    if (gs.ScrollToRow >= shownRowCount) {
+        gs.ScrollToRow = gs.ScrollToCol = -1; // the row left the view: a pending scroll must not land elsewhere later
+    }
+    // PageUp / PageDown move one body of rows: the room left in the table, in rows.
+    const float bodyRowH = ImGui::GetTextLineHeight() + ImGui::GetStyle().CellPadding.y * 2.0f;
+    const int bodyRows = bodyRowH > 0.0f ? static_cast<int>(ImGui::GetContentRegionAvail().y / bodyRowH) : 0;
+    gs.PageRows = bodyRows > 2 ? bodyRows - 1 : 1;
+}
+
 void SmatchetUI::drawActiveProjectGridRows(ActiveProjectDrawCtx& ctx) {
     AppController& app = ctx.app;
     GridPane& pane = ctx.pane;
@@ -1050,27 +1184,23 @@ void SmatchetUI::drawActiveProjectGridRows(ActiveProjectDrawCtx& ctx) {
     const bool readOnlyMode = ctx.readOnlyMode;
     std::uint64_t& gridSortSig = ctx.gridSortSig;
 
-    // Rectangular selection invalidation: anchor/extent are expressed in
-    // current sort-order row indices, so any change to sort order or ticket
-    // set must clear the selection to avoid nonsense highlights / copies.
     gridSortSig = ComputeGridSortSignature(pane.cachedSortFingerprint, pane.snapshotRevision, tickets.size());
-    if (pane.gridState.RectSel.HasAnySelection() && pane.gridState.RectSel.SortSignature != gridSortSig) {
-        pane.gridState.RectSel.ClearAll();
-    }
-
     SMATCHET_UI_PERF_SCOPE("activeProject:grid.rows");
     // The pending-edit cue (offline queue) of this pane's rows: the index is rebuilt only when a queue snapshot changed
     // (no SQLite, no per-row work), and the pane's own cache namespace keys every row lookup below.
     RefreshPendingOverlay(app, ctx.d);
     ctx.cacheBackendKey = app.PaneCacheBackendKey(pane.id);
+    ctx.catalogProjectKey = RoutedCatalogProjectKey(pane, gridFrameCtx_.catalogProjectKey);
+    ctx.cellMenu = GridKeyCellMenuCtx{&ctx.tickets,      &pane.filteredIndices,   &ctx.columns,
+                                      &ctx.catalogIndex, &pane.gridState.RectSel, -1,
+                                      nullptr,           &ctx.cacheBackendKey,    &ctx.catalogProjectKey};
     const size_t oldFilteredCount = pane.filteredIndices.size();
     pane.filteredIndices.erase(std::remove_if(pane.filteredIndices.begin(), pane.filteredIndices.end(),
                                               [&](size_t idx) { return idx >= tickets.size(); }),
                                pane.filteredIndices.end());
-    if (pane.filteredIndices.size() != oldFilteredCount) {
-        pane.gridState.RectSel.ClearAll();
-    }
+    const bool rowsShrunk = pane.filteredIndices.size() != oldFilteredCount;
     const std::vector<size_t>& indicesToUse = pane.filteredIndices;
+    RemapGridSelectionIdentity(pane, tickets, columns, gridSortSig, rowsShrunk);
 
     // Per-frame cache: raw status string → highlight color. Avoids ToLowerAsciiCopy +
     // 4 find() per visible row — each unique status value is lowercased only once.
@@ -1112,6 +1242,11 @@ void SmatchetUI::drawActiveProjectGridRows(ActiveProjectDrawCtx& ctx) {
 
     ImGuiListClipper clipper;
     clipper.Begin(static_cast<int>(indicesToUse.size()));
+    // Rows a keyboard move is heading for stay drawn (and so reachable by the scroll) wherever the clipper window
+    // sits: without this, a cell the arrows moved far off screen is never submitted and never scrolled to.
+    if (pane.gridState.ScrollToRow >= 0 && pane.gridState.ScrollToRow < static_cast<int>(indicesToUse.size())) {
+        clipper.IncludeItemByIndex(pane.gridState.ScrollToRow);
+    }
     while (clipper.Step()) {
         for (int clippedRow = clipper.DisplayStart; clippedRow < clipper.DisplayEnd; ++clippedRow) {
             const size_t r = static_cast<size_t>(clippedRow);

@@ -16,6 +16,14 @@
 class AppController;
 class Views;
 
+namespace smatchet {
+namespace grid {
+namespace paste {
+struct CopyRecord;
+}
+} // namespace grid
+} // namespace smatchet
+
 /// Begin a new-issue draft seeded from the last visible ticket (defined in
 /// SmatchetGridHeaderUi.cpp). Exposed so the pane-window host can replay a DEFERRED
 /// "+ New Issue" click from a not-yet-focused pane after the focus/view switch lands
@@ -23,9 +31,10 @@ class Views;
 void StartNewIssueDraft(AppController& app, UiDrawSession& d, ViewDefinition* activeViewForGrid,
                         const std::vector<CachedTicket>& tickets);
 
-/// What the Key cell's right-click menu needs to build "Copy N selected rows as CSV". Built on the
-/// stack at the key-cell call site (no allocations); value cells pass nullptr. Every pointer
-/// member must be non-null.
+/// What a cell's right-click menu needs: the Key cell's "Copy N selected rows as CSV" and a data cell's
+/// "Set <Field> for N rows...". The first six members must be set; `field` and `paneCacheKey` only by data cells.
+/// Pointers, never owned strings: per-cell grid code allocates nothing (Ui AGENTS.md). The pane builds ONE ctx
+/// before its row loop; each data cell then writes only `clickedRow` and `field`.
 struct GridKeyCellMenuCtx {
     const std::vector<CachedTicket>* tickets;
     const std::vector<size_t>* sortedIdx;
@@ -33,6 +42,10 @@ struct GridKeyCellMenuCtx {
     const TrackerFieldCatalogIndex* catalog;
     const GridRectSelection* sel;
     int clickedRow;
+    const TrackerField* field = nullptr;       ///< the clicked column's catalog field (data cells)
+    const std::string* paneCacheKey = nullptr; ///< AppController::PaneCacheBackendKey of the pane (data cells)
+    /// The project `catalog` (and so `field`) was fetched for, "" = unscoped (ActiveProjectDrawCtx::catalogProjectKey)
+    const std::string* catalogProjectKey = nullptr;
 };
 
 // SMATCHET_DEVIATION(rule=duplication; reason=declaration mirrors its definition's long parameter list, not a copy-paste clone; owner=grid-engine; revisit=2027-10-13)
@@ -62,6 +75,10 @@ void CopyGridRectAsTsv(const std::vector<CachedTicket>& tickets, const std::vect
                        const std::vector<TicketGridColumn>& columns, const TrackerFieldCatalogIndex& catalog,
                        const GridRectSelection& sel);
 
+/// What the last CopyGridRectAsTsv put on the clipboard, with the stored date behind each date cell: a paste of that
+/// very text reads the dates from here (the copied text shows them in display form). UI thread only.
+const smatchet::grid::paste::CopyRecord& LastGridCopy();
+
 /// CSV (RFC 4180 quoting, LF line endings) of the visible grid columns for the whole-row selection `rows`: a header
 /// line of column labels, then one line per row in grid sort order, values as Ctrl+C copies them.
 std::string BuildGridRowsCsv(const std::vector<CachedTicket>& tickets, const std::vector<size_t>& sortedIdx,
@@ -83,6 +100,16 @@ void CancelUnfinishedNewIssueForGridChange(UiDrawSession& d);
 /// seed fields (assignee, priority, ...) alone do not count as content.
 bool NewIssueDraftHasUserContent(const UiDrawSession& d);
 
+/// The kept new-issue draft (SmatchetNewIssueDraftUi.cpp, INPUT_UX_AUDIT.md #51). The draft-store scope of
+/// the row's entry for the focused tracker connection.
+std::string NewIssueRowDraftScope(const AppController& app);
+/// Before a view change closes the row: stores its typed text one last time. True when that text is kept
+/// ("+ New Issue" brings it back); false for a row the offline queue loaded, an empty row, or one whose
+/// create is still running (that create's result settles the entry).
+bool KeepNewIssueRowDraftOnClose(const UiDrawSession& d);
+/// The row was closed by something other than its own buttons: the next row decides afresh whether it is kept.
+void ForgetNewIssueRowDraft();
+
 // Consolidated Shared Utilities
 bool ImGuiEffectiveKeyCtrl();
 bool ImGuiEffectiveKeyShift();
@@ -94,6 +121,9 @@ void SyncWithCurrentView(AppController& app, UiDrawSession& d, const ViewsStore&
 // --- Extracted Grid Panels & Pipelines ---
 
 bool DrawUnifiedOfflineQueuesPanel(AppController& app, UiDrawSession& d);
+/// TEST SEAM: true while the conflict resolver shows its "your resolution is not saved" line, the answer to an
+/// Esc pressed around typed text. The line is plain text with no item id, so a UI test cannot find it by label.
+bool SmatchetOfflineConflictUnsavedHintShownForTest();
 
 void RenderNewIssueDraftRow(AppController& app, UiDrawSession& d, const std::vector<TicketGridColumn>& columns,
                             const TrackerConfig& cfg, const CachedTicket* lastVisibleTicket);
@@ -128,6 +158,80 @@ void PumpGridFieldEdits(AppController& app, UiDrawSession& d, bool readOnlyMode)
 /// (perf.grid_edit_pump command, UI tests); their edits go to the focused pane.
 void ProcessGridFieldEdits(AppController& app, UiDrawSession& d, const std::vector<PendingFieldEdit>& pendingEdits,
                            bool readOnlyMode);
+
+// --- Bulk field edit (docs/plans/bulk-edit-rows.md) ---
+
+/// Pre-flight and snapshot of a bulk edit: one row per distinct id of `issueIds` with its before-value (cached
+/// display value and option ids), and a Skipped state for a row that is no longer in the pane's tickets, not
+/// editable (AppController::CanEditFieldForIssue, a memory read) or, when `rowValues` is given, already holding
+/// the result. `rowValues` receives the values to write per row (parallel to `Rows`); null builds a preview with
+/// no values. Memory only: UI thread safe.
+// SMATCHET_DEVIATION(rule=duplication; reason=a header declaration mirrors its definition signature; owner=grid-engine; revisit=2027-05-15)
+smatchet::grid::bulk::BulkFieldEditJob
+PrepareBulkFieldEditJob(AppController& app, const std::string& paneId, const TrackerField& field,
+                        const std::vector<std::string>& issueIds, const std::vector<std::string>& values,
+                        smatchet::grid::bulk::BulkMode mode, std::vector<std::vector<std::string>>* rowValues);
+
+/// Starts a bulk edit: records the job in `d.bulkFieldEditJobs`, keeps the selection by issue id, and fans the
+/// rows out into `d.queuedFieldEdits` through EnqueueGridFieldEdits (every row then commits through the one edit
+/// pipeline). Returns the job id, or 0 when nothing was sent (read-only, or every row skipped; a toast says why).
+// SMATCHET_DEVIATION(rule=duplication; reason=a header declaration mirrors its definition signature; owner=grid-engine; revisit=2027-05-15)
+std::uint64_t StartBulkFieldEdit(AppController& app, UiDrawSession& d, const std::string& paneId,
+                                 const TrackerField& field, const std::vector<std::string>& issueIds,
+                                 const std::vector<std::string>& values, smatchet::grid::bulk::BulkMode mode,
+                                 bool readOnlyMode);
+
+/// Per-row bulk edit: every row gets its own values (a pasted column, or an undo that gives each row its own
+/// before-value back, with the value we wrote as the row's ADR-0016 conflict base). Always Replace mode. An undo job
+/// passes `undoTarget`, the target its history entry was written to: the rows go there instead of to a fresh latch of
+/// the pane, the job records no history entry and its summary toast reads "Undone".
+std::uint64_t StartBulkFieldEdit(AppController& app, UiDrawSession& d, const std::string& paneId,
+                                 const TrackerField& field, const std::vector<smatchet::grid::bulk::BulkRowInput>& rows,
+                                 bool readOnlyMode, const PendingActionTarget* undoTarget = nullptr);
+
+// SMATCHET_DEVIATION(rule=duplication; reason=a header declaration mirrors its definition signature; owner=grid-engine; revisit=2027-05-15)
+smatchet::grid::bulk::BulkFieldEditJob
+PrepareBulkFieldEditJob(AppController& app, const std::string& paneId, const TrackerField& field,
+                        const std::vector<smatchet::grid::bulk::BulkRowInput>& rows,
+                        std::vector<std::vector<std::string>>* rowValues);
+
+/// One cell written from the keyboard bulk path (a paste onto one cell, a column of one row): pre-flighted like a bulk
+/// row, then queued as an ordinary edit bound to `paneId`, so it gets the single-cell toast and history entry. False
+/// when the row was skipped (not editable, gone, or already holding the value).
+bool QueueSingleCellFieldEdit(AppController& app, UiDrawSession& d, const std::string& paneId,
+                              const TrackerField& field, const smatchet::grid::bulk::BulkRowInput& row,
+                              bool readOnlyMode);
+
+/// Undo (docs/plans/shipped/input-ux-w3-grid-spreadsheet.md, S3). The toast's Undo button: takes history entry
+/// `entryId` and queues its inverse as ordinary edits. A no-op when the entry is gone. An entry whose pane switched
+/// tracker or site (or Jira account) since is dropped, with the "nothing to undo" toast and no write.
+void UndoGridEntryById(AppController& app, UiDrawSession& d, std::uint64_t entryId);
+
+/// Grid Ctrl+Z: undoes the newest entry of `paneId`, after dropping the pane's entries written to a tracker it has
+/// since left (so an older entry of the tracker shown now is next). An entry whose save has not landed yet answers with
+/// an info toast and stays; an empty history answers with a quiet info toast. Returns true when an entry was taken.
+bool UndoNewestGridEntry(AppController& app, UiDrawSession& d, const std::string& paneId);
+
+/// Every keyboard bulk write (Ctrl+Enter, fill-down, a paste) goes through here: one entry per column, each row
+/// with its own values. A column of one row is queued as an ordinary single-cell edit, a longer one as a per-row bulk
+/// job (its own history entry and summary toast). More than kConfirmThreshold cells in all park the write on
+/// `d.pendingBulkConfirm` until its dialog (DrawGridBulkDialogs) gets Apply. `skipped` counts the cells the caller
+/// already left out, so the confirm (or a toast) can say how many were not written.
+void RequestBulkFieldEdit(AppController& app, UiDrawSession& d, const std::string& paneId,
+                          std::vector<smatchet::grid::bulk::BulkColumnWrite> columns, int skipped, bool readOnlyMode);
+
+/// Draws the pane's two bulk dialogs: the context menu's "Set <Field> for N rows" popup, and the "Apply to N rows?"
+/// confirm of a parked keyboard write that came from `pane`. Call once per pane draw.
+void DrawGridBulkDialogs(AppController& app, UiDrawSession& d, GridPane& pane, bool readOnlyMode);
+
+/// Folds one row's result into its job (UI thread). An unknown job is ignored with a warning. When the last row
+/// lands, the one summary toast is pushed.
+void FoldBulkRowResult(UiDrawSession& d, std::uint64_t jobId, const std::string& issueId,
+                       smatchet::grid::bulk::BulkRowState state, const std::string& message);
+
+/// Selects exactly the rows of `paneId`'s grid that show `issueIds` (the summary toast's "failed rows" click).
+/// Applied on the pane's next draw, against its current sort order.
+void SelectGridRowsByIssueIds(UiDrawSession& d, const std::string& paneId, const std::set<std::string>& issueIds);
 
 /// Brings `d.pendingOverlay` up to date with the offline-queue snapshots (in-memory, published by the queue
 /// workers: no SQLite). One shared_ptr load per snapshot per call; the index is rebuilt only when a snapshot was

@@ -1,11 +1,13 @@
 #include "TrackerGridFieldDisplay.h"
 #include "UiPerfMonitor.h"
+// SMATCHET_DEVIATION(rule=no-appcontroller-include-in-domain; reason=the watchers/votes/attachments cell renderers call about a dozen AppController members across the pending-actions, sync, attachment and ticket-data seams, so no single narrower IApp* interface covers them and splitting them is a design change; owner=tracker; revisit=2027-05-28)
 #include "AppController.h"
 #include "ConfigManager.h"
 
 #include "DataFreshnessCue.h"
 #include "TunableLimits.h"
 #include "Logger.h"
+// SMATCHET_DEVIATION(rule=no-ui-include-in-domain; reason=this TU draws grid cells through the shared Ui field renderer and predates the rule matching bare-name includes, and inverting that seam is a design change; owner=orchestrator; revisit=2027-05-25)
 #include "SmatchetFieldRender.h"
 #include "SmatchetLocalization.h"
 #include "StringUtil.h"

@@ -385,3 +385,291 @@ TEST_CASE("Save round-trip keeps column order") {
               std::vector<std::string>{"id", "field:status", "field:summary", "field:assignee", "field:priority"});
     }
 }
+
+TEST_CASE("CanRemoveViewColumn locks only the id column, like the Fields tab") {
+    const ViewDefinition v = MakeView({{"id", 90.0f}, {"field:summary", 0.0f}, {"field:status", 0.0f}});
+    CHECK(CanRemoveViewColumn(v, "field:summary"));
+    CHECK(CanRemoveViewColumn(v, " field:status "));
+    CHECK_FALSE(CanRemoveViewColumn(v, "id"));
+    CHECK_FALSE(CanRemoveViewColumn(v, "field:priority")); // not on this view
+    CHECK_FALSE(CanRemoveViewColumn(v, "summary"));        // not a column key
+    CHECK_FALSE(CanRemoveViewColumn(v, ""));
+
+    SUBCASE("a field in the frozen first slot can go: the Fields tab locks only ID") {
+        const ViewDefinition reordered = MakeView({{"field:summary", 0.0f}, {"id", 90.0f}, {"field:status", 0.0f}});
+        CHECK(reordered.Columns.front().Key == "field:summary");
+        CHECK(CanRemoveViewColumn(reordered, "field:summary"));
+    }
+}
+
+TEST_CASE("RemoveViewColumn") {
+    ViewDefinition v =
+        MakeView({{"id", 90.0f}, {"field:status", 120.0f}, {"field:summary", 320.0f}, {"field:assignee", 200.0f}});
+    ViewSortSpec onSummary;
+    onSummary.ColumnKey = "field:summary";
+    ViewSortSpec onAssignee;
+    onAssignee.ColumnKey = "field:assignee";
+    v.SortSpecs = {onSummary, onAssignee};
+
+    SUBCASE("drops only that column; the others keep position and width") {
+        CHECK(RemoveViewColumn("field:summary", v));
+        REQUIRE(v.Columns.size() == 3);
+        CHECK(v.Columns[0].Key == "id");
+        CHECK(v.Columns[1].Key == "field:status");
+        CHECK(v.Columns[1].Width == doctest::Approx(120.0f));
+        CHECK(v.Columns[2].Key == "field:assignee");
+        CHECK(v.Columns[2].Width == doctest::Approx(200.0f));
+    }
+    SUBCASE("Fields is regenerated and a sort rule on the column goes with it") {
+        CHECK(RemoveViewColumn("field:summary", v));
+        CHECK(v.Fields == std::vector<std::string>{"status", "assignee"});
+        REQUIRE(v.SortSpecs.size() == 1);
+        CHECK(v.SortSpecs[0].ColumnKey == "field:assignee");
+    }
+    SUBCASE("a refused key leaves the view untouched") {
+        const ViewDefinition before = v;
+        CHECK_FALSE(RemoveViewColumn("id", v));
+        CHECK_FALSE(RemoveViewColumn("field:priority", v));
+        CHECK(v == before);
+    }
+    SUBCASE("removing twice is a no-op the second time") {
+        CHECK(RemoveViewColumn("field:summary", v));
+        const ViewDefinition once = v;
+        CHECK_FALSE(RemoveViewColumn("field:summary", v));
+        CHECK(v == once);
+    }
+    SUBCASE("every field can go: the grid still has its id column") {
+        CHECK(RemoveViewColumn("field:status", v));
+        CHECK(RemoveViewColumn("field:summary", v));
+        CHECK(RemoveViewColumn("field:assignee", v));
+        REQUIRE(v.Columns.size() == 1);
+        CHECK(v.Columns[0].Key == "id");
+    }
+}
+
+TEST_CASE("RemoveViewColumn against the Views editor draft") {
+    const ViewDefinition loaded =
+        MakeView({{"id", 90.0f}, {"field:status", 120.0f}, {"field:summary", 320.0f}, {"field:assignee", 200.0f}});
+    ViewDefinition saved = loaded;
+    ViewDefinition draft = loaded;
+    ViewDefinition base = loaded;
+
+    SUBCASE("no phantom unsaved edits: draft and base lose the column along with the saved view") {
+        RemoveViewColumn("field:summary", saved);
+        RemoveViewColumn("field:summary", draft);
+        RemoveViewColumn("field:summary", base);
+        CHECK_FALSE(ViewDraftHasUnsavedEdits(draft, saved));
+        RebaseViewDraft(draft, base, saved);
+        CHECK_FALSE(ViewDraftHasUnsavedEdits(draft, saved));
+    }
+    SUBCASE("a draft the removal did not reach still adopts it on the next rebase") {
+        RemoveViewColumn("field:summary", saved);
+        RebaseViewDraft(draft, base, saved);
+        CHECK_FALSE(ViewDraftHasUnsavedEdits(draft, saved));
+    }
+    SUBCASE("a pending column edit survives, and its Apply does not bring the column back") {
+        draft.Columns.push_back({"field:priority", 0.0f}); // ticked in the Fields tab, not applied yet
+        RemoveViewColumn("field:summary", saved);
+        RemoveViewColumn("field:summary", draft);
+        RemoveViewColumn("field:summary", base);
+        RebaseViewDraft(draft, base, saved);
+        CHECK(ViewDraftHasUnsavedEdits(draft, saved));
+
+        const ViewDefinition merged = MergeDraftEditsOntoSaved(draft, saved);
+        std::vector<std::string> keys;
+        for (const auto& c : merged.Columns)
+            keys.push_back(c.Key);
+        CHECK(keys == std::vector<std::string>{"id", "field:status", "field:assignee", "field:priority"});
+    }
+}
+
+// A switch from outside the Views dashboard (view.next / view.previous, bound to Ctrl+PageDown / Ctrl+PageUp)
+// asks only when the editor holds an edit of the user's. It cannot rebase the live draft, so it judges a copy.
+TEST_CASE("ViewDraftWouldLoseEditsOnSwitch") {
+    const ViewDefinition saved = MakeView({{"id", 90.0f}, {"field:summary", 0.0f}, {"field:status", 0.0f}});
+    SUBCASE("an untouched draft loses nothing") {
+        CHECK_FALSE(ViewDraftWouldLoseEditsOnSwitch(saved, saved, saved, false, ""));
+    }
+    SUBCASE("an edit the user made in the editor would be lost") {
+        ViewDefinition draft = saved;
+        draft.Name = "Renamed";
+        CHECK(ViewDraftWouldLoseEditsOnSwitch(draft, saved, saved, false, ""));
+        draft = saved;
+        draft.Jql = "status = Open";
+        CHECK(ViewDraftWouldLoseEditsOnSwitch(draft, saved, saved, false, ""));
+        draft = saved;
+        std::swap(draft.Columns[1], draft.Columns[2]);
+        CHECK(ViewDraftWouldLoseEditsOnSwitch(draft, saved, saved, false, ""));
+    }
+    SUBCASE("a change made elsewhere since the draft was synced is not an edit of the user's") {
+        // The grid autosaved a column drag and a rename came in through view.update: the draft is a stale
+        // snapshot (draft == base), not an unsaved edit, so no question is asked.
+        ViewDefinition changed = saved;
+        std::swap(changed.Columns[1], changed.Columns[2]);
+        changed.Name = "Renamed by a command";
+        CHECK(ViewDraftHasUnsavedEdits(saved, changed)); // the raw compare would have read it as "unsaved"
+        CHECK_FALSE(ViewDraftWouldLoseEditsOnSwitch(saved, saved, changed, false, ""));
+    }
+    SUBCASE("an edit by the user survives a change made elsewhere") {
+        ViewDefinition draft = saved;
+        draft.Jql = "assignee = me";
+        ViewDefinition changed = saved;
+        changed.Name = "Renamed by a command";
+        CHECK(ViewDraftWouldLoseEditsOnSwitch(draft, saved, changed, false, ""));
+    }
+    SUBCASE("a rename still being typed counts: it has not reached the draft yet") {
+        CHECK(ViewDraftWouldLoseEditsOnSwitch(saved, saved, saved, true, "New name"));
+        // The title box opened and nothing was typed: the buffer holds the saved name.
+        CHECK_FALSE(ViewDraftWouldLoseEditsOnSwitch(saved, saved, saved, true, saved.Name));
+        // A closed title box's buffer is a display mirror and never counts.
+        CHECK_FALSE(ViewDraftWouldLoseEditsOnSwitch(saved, saved, saved, false, "stale text"));
+    }
+    SUBCASE("the caller's draft and base are not touched") {
+        ViewDefinition draft = saved;
+        draft.Name = "Renamed";
+        ViewDefinition base = saved;
+        ViewDefinition changed = saved;
+        changed.Jql = "x = 1";
+        ViewDraftWouldLoseEditsOnSwitch(draft, base, changed, false, "");
+        CHECK(draft.Name == "Renamed");
+        CHECK(draft.Jql == saved.Jql);
+        CHECK(base.Jql == saved.Jql);
+    }
+}
+
+// ---- ViewPickerPure.h: the views sidebar search and the view-switch key hint -----------------------------
+// (Lives here, not in its own TU, while tests/CMakeLists.txt is edited by open PRs: debt
+// 2026-11-16-text-field-migration-blocked-surfaces.)
+
+#include "ViewPickerPure.h"
+
+namespace {
+
+std::vector<std::size_t> ListedIndices(const std::vector<std::string>& names, const char* query) {
+    smatchet::textmatch::Scratch scratch;
+    const std::vector<smatchet::views::ListedView> rows = smatchet::views::ListViewsForSearch(
+        names.size(), [&names](std::size_t i) -> const std::string& { return names[i]; }, query, scratch);
+    std::vector<std::size_t> out;
+    for (const smatchet::views::ListedView& r : rows) {
+        out.push_back(r.Index);
+    }
+    return out;
+}
+
+} // namespace
+
+TEST_CASE("ListViewsForSearch: nothing typed lists every view in store order, unmarked") {
+    const std::vector<std::string> names = {"Sprint", "Backlog", "Bugs"};
+    CHECK(ListedIndices(names, "") == std::vector<std::size_t>({0, 1, 2}));
+    CHECK(ListedIndices(names, "   ") == std::vector<std::size_t>({0, 1, 2})); // whitespace makes no word
+    CHECK(ListedIndices(names, nullptr) == std::vector<std::size_t>({0, 1, 2}));
+    smatchet::textmatch::Scratch scratch;
+    const auto rows = smatchet::views::ListViewsForSearch(
+        names.size(), [&names](std::size_t i) -> const std::string& { return names[i]; }, "", scratch);
+    for (const auto& r : rows) {
+        CHECK(r.NameRanges.empty());
+    }
+    CHECK(ListedIndices({}, "bug").empty());
+}
+
+TEST_CASE("ListViewsForSearch: words in any order, case-folded; exact rows only when there is one") {
+    const std::vector<std::string> names = {"Team bugs open", "Open bugs", "Release notes", "Bugfix sprint, open"};
+    // "open bugs" occurs as written (in any word order) in rows 0 and 1, so row 3, where "bugs" only matches
+    // letter by letter (b-u-g ... s), is left out.
+    const auto exact = ListedIndices(names, "BUGS open");
+    CHECK(exact.size() == 2);
+    CHECK(std::find(exact.begin(), exact.end(), std::size_t{3}) == exact.end());
+    CHECK(std::find(exact.begin(), exact.end(), std::size_t{2}) == exact.end());
+    // No row holds "rls" as written: names holding its letters in order are listed.
+    CHECK(ListedIndices(names, "rls") == std::vector<std::size_t>({2}));
+    CHECK(ListedIndices(names, "zzz").empty());
+    // With no exact row, the letters-in-order row is listed.
+    CHECK(ListedIndices(names, "bugs sprint") == std::vector<std::size_t>({3}));
+}
+
+TEST_CASE("ListViewsForSearch: best match first, ties keep store order, ranges mark the name") {
+    const std::vector<std::string> names = {"My open sprint", "Sprint", "Old sprint board"};
+    const auto order = ListedIndices(names, "sprint");
+    REQUIRE(order.size() == 3);
+    CHECK(order.front() == 1); // the whole name typed ranks first: Enter opens it
+    const std::vector<std::string> same = {"alpha one", "alpha two"};
+    CHECK(ListedIndices(same, "alpha") == std::vector<std::size_t>({0, 1}));
+
+    smatchet::textmatch::Scratch scratch;
+    const auto rows = smatchet::views::ListViewsForSearch(
+        names.size(), [&names](std::size_t i) -> const std::string& { return names[i]; }, "sprint", scratch);
+    REQUIRE(!rows.empty());
+    REQUIRE(rows.front().NameRanges.size() == 1);
+    CHECK(rows.front().NameRanges[0].Begin == 0);
+    CHECK(rows.front().NameRanges[0].End == 6);
+}
+
+TEST_CASE("ListViewsForSearch: reused buffers give each frame's list, with no rows or marks left from before") {
+    const std::vector<std::string> names = {"My open sprint", "Sprint", "Old sprint board", "Backlog"};
+    const auto nameAt = [&names](std::size_t i) -> const std::string& { return names[i]; };
+    smatchet::textmatch::Scratch scratch;
+    smatchet::views::ViewListBuffers buf;
+
+    smatchet::views::ListViewsForSearch(names.size(), nameAt, "sprint", scratch, buf);
+    REQUIRE(buf.Listed.size() == 3);
+    CHECK(buf.Listed.front().Index == 1);
+
+    // A shorter list: no row left over from the longer one, and each row's marks are its own.
+    smatchet::views::ListViewsForSearch(names.size(), nameAt, "backlog", scratch, buf);
+    REQUIRE(buf.Listed.size() == 1);
+    CHECK(buf.Listed[0].Index == 3);
+    REQUIRE(buf.Listed[0].NameRanges.size() == 1);
+    CHECK(buf.Listed[0].NameRanges[0].Begin == 0);
+    CHECK(buf.Listed[0].NameRanges[0].End == 7);
+
+    // Nothing typed: every view, unmarked, although the rows held marks a frame ago.
+    smatchet::views::ListViewsForSearch(names.size(), nameAt, "sprint", scratch, buf);
+    smatchet::views::ListViewsForSearch(names.size(), nameAt, "", scratch, buf);
+    REQUIRE(buf.Listed.size() == 4);
+    for (std::size_t k = 0; k < buf.Listed.size(); ++k) {
+        CHECK(buf.Listed[k].Index == k);
+        CHECK(buf.Listed[k].NameRanges.empty());
+    }
+
+    // The same answer as a fresh call.
+    smatchet::views::ListViewsForSearch(names.size(), nameAt, "old board", scratch, buf);
+    const auto fresh = smatchet::views::ListViewsForSearch(names.size(), nameAt, "old board", scratch);
+    REQUIRE(buf.Listed.size() == fresh.size());
+    for (std::size_t k = 0; k < fresh.size(); ++k) {
+        CHECK(buf.Listed[k].Index == fresh[k].Index);
+        REQUIRE(buf.Listed[k].NameRanges.size() == fresh[k].NameRanges.size());
+        for (std::size_t r = 0; r < fresh[k].NameRanges.size(); ++r) {
+            CHECK(buf.Listed[k].NameRanges[r].Begin == fresh[k].NameRanges[r].Begin);
+            CHECK(buf.Listed[k].NameRanges[r].End == fresh[k].NameRanges[r].End);
+        }
+    }
+
+    // A smaller store after a larger one (a view deleted): only its own views are listed.
+    const std::vector<std::string> fewer = {"Backlog", "Sprint"};
+    const auto fewerAt = [&fewer](std::size_t i) -> const std::string& { return fewer[i]; };
+    smatchet::views::ListViewsForSearch(fewer.size(), fewerAt, "sprint", scratch, buf);
+    REQUIRE(buf.Listed.size() == 1);
+    CHECK(buf.Listed[0].Index == 1);
+    REQUIRE(buf.Listed[0].NameRanges.size() == 1);
+    CHECK(buf.Listed[0].NameRanges[0].Begin == 0);
+    CHECK(buf.Listed[0].NameRanges[0].End == 6);
+    smatchet::views::ListViewsForSearch(fewer.size(), fewerAt, "", scratch, buf);
+    CHECK(buf.Listed.size() == 2);
+}
+
+TEST_CASE("ViewSwitchKeysTooltip names the bound view keys, read live") {
+    KeybindingsConfig cfg = KeybindingsConfig::Defaults();
+    const std::string tip =
+        smatchet::views::ViewSwitchKeysTooltip("Lead.", cfg.Bindings, "Next view:", "Previous view:");
+    CHECK(tip == "Lead.\nNext view: Ctrl+PageDown\nPrevious view: Ctrl+PageUp");
+
+    // A rebind shows at once; an unbound or disabled command adds no line.
+    const int next = cfg.FindBindingIndex("view.next", "{}");
+    const int prev = cfg.FindBindingIndex("view.previous", "{}");
+    REQUIRE(next >= 0);
+    REQUIRE(prev >= 0);
+    cfg.Bindings[static_cast<std::size_t>(next)].Hotkeys = {"Alt+Right"};
+    cfg.Bindings[static_cast<std::size_t>(prev)].Enabled = false;
+    CHECK(smatchet::views::ViewSwitchKeysTooltip("Lead.", cfg.Bindings, "N:", "P:") == "Lead.\nN: Alt+Right");
+    CHECK(smatchet::views::ViewSwitchKeysTooltip("Lead.", {}, "N:", "P:") == "Lead.");
+}

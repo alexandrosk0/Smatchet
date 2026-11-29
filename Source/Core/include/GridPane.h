@@ -37,6 +37,10 @@ struct PaneAddRequest {
     std::string sourceId;         ///< Focused pane to duplicate; empty = no request.
     std::string targetBackendKey; ///< Backend for the new pane; empty = same as source.
     std::string targetViewId;     ///< View for the new pane; empty = backend default.
+    /// Jira site the host makes active before the new pane opens (#2444); empty = no site switch.
+    /// The site is one global setting, so a switch moves every Jira pane; the new pane never
+    /// inherits the source pane's rows, which belong to the previous site.
+    std::string targetJiraDomain;
 };
 
 /// Search-box capacity; matches JqlEditorState::buf so a typed query is never truncated.
@@ -66,6 +70,15 @@ struct GridPane {
     /// Grid-header search box: words/keys filter the loaded rows as typed, a structured query
     /// commits on Enter (GridSearchInputClassifier routes it; see GridSearchFiltersRows).
     char gridSearchBuf[kGridSearchBufSize] = {};
+    /// Set by the `grid.search.focus` command (Ctrl+F or /): the next header draw puts the caret
+    /// in this pane's search box and clears it. The host counts it down once per frame, so a
+    /// request for a pane whose header is not drawing (hidden tab, closed window) expires instead
+    /// of taking the keyboard later.
+    int gridSearchFocusFramesLeft = 0;
+    /// ImGui id of this pane's search box, recorded after it draws (an ImGuiID; kept as a plain
+    /// unsigned so this header stays free of ImGui). Lets the next frame tell whether an Esc was
+    /// aimed at this box before the box draws.
+    unsigned int gridSearchInputId = 0;
     /// RAW box text the cached projection was built from — raw, not the effective filter, so
     /// a classification flip alone still invalidates it.
     char lastSearchBuf[kGridSearchBufSize] = {};
@@ -73,6 +86,10 @@ struct GridPane {
     // Sort + filter projection cache (per-pane so N panes don't thrash one cache).
     std::vector<size_t> cachedSortedIndices;
     std::vector<size_t> filteredIndices;
+    /// Bumped each time `filteredIndices` is rebuilt (a sort, filter or search change): the grid compares it to the
+    /// revision its selection and active cell were last expressed in, because a search that narrows the rows changes
+    /// the shown order without touching the sort signature.
+    std::uint64_t filteredRowsRevision = 0;
     /// Parent-issue hierarchy projection (populated only when the view's StoryGroupSort is on;
     /// empty otherwise so the row draw stays branch-free on the common path).
     std::vector<int> cachedDepths;                   ///< indexed by ticket index → nesting depth
@@ -132,6 +149,13 @@ struct GridPane {
     /// (including a pure width or sort edit, or an unrelated catalog change), which must NOT
     /// discard an in-progress or just-settled header drag.
     std::vector<std::string> lastDrawnColumnKeys;
+    /// Key of the column whose header last opened ImGui's table context menu, latched on the open.
+    /// The menu's Remove action targets this key and not ImGui's column index, because an index
+    /// names a different column as soon as the column set changes under the open menu.
+    std::string headerMenuColumnKey;
+    /// Field id of that same column, latched with it: an in-progress cell edit is keyed by field id,
+    /// so Remove ends only an edit of the removed field.
+    std::string headerMenuColumnFieldId;
 
     /// Per-pane field-catalog index for read routing (per-pane-catalog-value-read-routing).
     /// A non-focused cross-backend pane resolves its cell option labels / display names
@@ -150,12 +174,20 @@ struct GridPane {
     /// first routes to its own catalog; a focused / unpopulated pane reads the shared index.
     std::shared_ptr<const std::vector<TrackerField>> cachedPaneCatalogFields;
     std::shared_ptr<const TrackerFieldCatalogIndex> cachedPaneCatalogIndex;
+    /// Project cachedPaneCatalogFields was fetched for ("" = unscoped), read with it under one lock and replaced only
+    /// with it: the components cells compare their row's project against this, never against the live context.
+    std::string cachedPaneCatalogProjectKey;
     /// Per-context catalog revision the cached index was built from (staleness invalidation:
     /// a same-backend re-seed / a fetch bumps the context revision → the index rebuilds).
     std::uint64_t cachedPaneCatalogRevision = 0;
     /// True while cachedPaneCatalogIndex is the live route for this pane (used to detect a
     /// focus flip back to the shared index without tearing the cache down eagerly).
     bool cachedPaneCatalogValid = false;
+    /// The catalog cue this pane showed last frame (ChooseGridCatalogCue): None unless every cell is read-only
+    /// because of the field catalog. UI thread only; kept so the grid logs each change once instead of every frame.
+    GridCatalogCue catalogCue = GridCatalogCue::None;
+    /// The fetch error the last "not available" WARN named, so the same error repeating offline logs at INFO.
+    std::string catalogCueLoggedError;
 
     /// Table column a single-column auto-fit was requested for last frame (border double-click,
     /// "Size column to fit"), latched after layout: this frame's BeginTable applies the fit, and the

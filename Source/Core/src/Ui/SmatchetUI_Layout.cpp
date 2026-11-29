@@ -404,8 +404,10 @@ void DrainUiDrawSessionFuturesBeforeAppTeardown(AppController& app) {
         // Enqueue rather than Save (#2145): the end-of-frame drain now fills the worker's
         // coalescing slot, and a direct Save here could be overwritten by an older snapshot still
         // pending in that slot. Enqueue replaces the slot with this newest snapshot instead, and
-        // falls back to a synchronous save when the worker is already stopped, so the final state
-        // reaches disk either way (config_save::Stop flushes pending writes before joining).
+        // falls back to a synchronous save when the worker is already stopped (as it is when
+        // ~AppController reaches this drain). config_save::Stop does not guarantee a flush: it
+        // makes a best-effort, budget-bounded drain before joining, and a write still queued when
+        // the budget runs out is dropped.
         smatchet::config_save::EnqueueTrackerConfig(d.cfg);
         d.prefsDirty = false;
     }
@@ -449,6 +451,19 @@ void DrainUiDrawSessionFuturesBeforeAppTeardown(AppController& app) {
     d.trackerGridAsync.watchSelfInProgress = false;
 
     d.hasInFlightEdit = false;
+    {
+        // The one-at-a-time pump holds the rest of a bulk job in memory until each row is sent; they reach the
+        // offline queue only through a send, so say how many a quit leaves behind rather than lose them silently.
+        int unsentBulkRows = 0;
+        for (const PendingFieldEdit& edit : d.queuedFieldEdits) {
+            if (edit.BulkJobId != 0) {
+                ++unsentBulkRows;
+            }
+        }
+        if (unsentBulkRows > 0) {
+            LOG_WARN("Shutdown: %d bulk-edit rows were still waiting to be sent and were dropped", unsentBulkRows);
+        }
+    }
 
     DrainFutureJoinQuiet(d.newIssueCreateFuture);
     d.newIssueCreateInFlight = false;

@@ -25,6 +25,7 @@
 
 class ITrackerBackend;
 class TicketSyncService;
+struct TrackerConfig;
 struct ViewDefinition;
 
 /// Per-context in-memory field-catalog block (multi-grid Slice 3, plan item 17 +
@@ -42,6 +43,10 @@ struct GridContextFieldCatalog {
     /// drops its result, so the newest refresh decides the catalog. A catalog applied by another path
     /// (the grid's own fetch) does not supersede a refresh.
     std::atomic<std::uint64_t> RefreshSeq{0};
+    /// Bumped as each pane-own catalog fetch starts (AppController::populatePaneCatalogAfterSync_, UI thread);
+    /// its apply lands only while it is still the latest, so a fetch for the pane's previous view that
+    /// finishes last never replaces the current view's catalog.
+    std::atomic<std::uint64_t> PaneCatalogFetchSeq{0};
     /// Failed-refresh snapshot restores (SetFieldCatalog / HandleFieldCatalogError) waiting on the file read for THIS
     /// pane: drives the pane's "loading saved fields" cue (AppController::IsFieldCatalogRestoring).
     std::atomic<int> errorRestoresInFlight{0};
@@ -69,6 +74,26 @@ struct GridContextFieldCatalog {
     std::string currentCatalogProjectKey_;
     // Per-project component options are not per-pane: ProjectComponentsCacheService keys them by
     // tracker and project, so panes on one tracker share them.
+
+    /// The catalog field with this id, or null when the catalog has none. The handle shares the lifetime of
+    /// the generation it was found in, so the field stays readable after a writer swaps the catalog. Costs one
+    /// lock and one refcount bump, never a field copy. Safe on any thread.
+    std::shared_ptr<const TrackerField> FindFieldSnapshot(const std::string& fieldId) const {
+        std::shared_ptr<const std::vector<TrackerField>> generation;
+        {
+            std::lock_guard<std::mutex> lock(availableFieldsMutex_);
+            generation = AvailableFields;
+        }
+        if (!generation) {
+            return nullptr;
+        }
+        for (const TrackerField& field : *generation) {
+            if (field.Id == fieldId) {
+                return std::shared_ptr<const TrackerField>(generation, &field);
+            }
+        }
+        return nullptr;
+    }
 };
 
 /// Per-context lazy in-memory group roster (user-info-window Slice 3, plan item 15;
@@ -124,10 +149,6 @@ struct GridLiveContext {
     std::vector<CachedTicket> ActiveTickets;
     mutable std::shared_ptr<const std::vector<CachedTicket>> activeTicketsPublished_;
     std::atomic<std::uint64_t> ActiveTicketsRevision{0};
-    /// Sequence of the last ticket save AppController::UpdateTicket queued for this pane. Only the save
-    /// that is still the latest when it lands re-reads the grid, so a burst of edits never flashes an
-    /// intermediate row (Pillar 2: the saves run on a worker).
-    std::atomic<std::uint64_t> ticketSaveSeq_{0};
     /// Orders this pane's reads of the local cache: a refresh that started earlier never replaces the rows of one
     /// that started later and landed first. The ticket is taken before the read; the claim is made under
     /// activeTicketsMutex_ (AppController::RefreshLocalDataCheckedImpl_).
@@ -211,7 +232,9 @@ struct GridLiveContext {
     /// cleared by the session-end deps hook on fetch error; same single-thread discipline
     /// as initialSyncKicked). Compared against the adopted view's saved JQL on a pane focus
     /// switch: a drift (view edited after the context synced) re-kicks the sync instead of
-    /// rendering stale rows (review MEDIUM-2).
+    /// rendering stale rows (review MEDIUM-2). Not updated when a view is opened in place, so it is
+    /// NOT the query the pane's rows answer: the change monitor polls with
+    /// TicketSyncService::LastSessionConfig and falls back to this only before the first session.
     std::string lastSyncedJql;
 
     /// The pane's OWN ViewDefinition, resolved from ITS backend's views bucket by the
@@ -223,6 +246,44 @@ struct GridLiveContext {
     /// pane's first sync resolves it. shared_ptr<const> so the type stays forward-declared
     /// here (full ViewDefinition is heavy — see ConfigManager.h).
     std::shared_ptr<const ViewDefinition> resolvedOwnView;
+
+    /// The pane's own field-catalog fetch (AppController::populatePaneCatalogAfterSync_), for the grid's cue and its
+    /// Retry. UI thread only: written by the launch and by the main-thread apply, read by the grid draw.
+    struct PaneCatalogFetchState {
+        /// The pane's latest catalog-fetch configuration: stored by every populate call (each sync kick, re-fetch
+        /// and Retry), even when the pane's live catalog already answers it, while a fetch runs or when none could
+        /// start, so it can differ from the one the running fetch uses; the apply judges a result by the
+        /// configuration captured with that fetch, never by this. Retry and the apply's re-fetch run this one. Null
+        /// until populate first runs for the pane. shared_ptr<const> so TrackerConfig stays forward-declared here.
+        std::shared_ptr<const TrackerConfig> Config;
+        /// The project that latest request is scoped to ("" = unscoped), stored with Config.
+        std::string ProjectKey;
+        /// Names the fetch in flight (AppController::paneCatalogFetchSeq_, unique for the process). A result whose
+        /// token differs is from a superseded fetch, or from a context this pane id had before it was retired, and
+        /// touches nothing here.
+        std::uint64_t FetchToken = 0;
+        bool InFlight = false;
+        /// The scope (project, "" = unscoped), tracker site (cache key) and PaneCatalogFetchSeq of the fetch in
+        /// flight. A request for the same scope and site while that fetch is still the pane's latest is a duplicate
+        /// and waits for it; any other request supersedes it. Once a skip (the loaded catalog answers the view) or a
+        /// newer fetch has moved the sequence, the fetch in flight will be dropped, so it is no request's answer.
+        std::string InFlightProjectKey;
+        std::string InFlightSiteKey;
+        std::uint64_t InFlightSeq = 0;
+        /// The last fetch failed with no saved copy to fall back to, or its result was owed after a backend change.
+        /// Also set when the fetch failed and its saved copy did not replace the catalog the pane shows. Cleared when
+        /// a fetch starts, a catalog lands, or the loaded catalog turns out to answer the pane's latest request.
+        bool Failed = false;
+        std::string LastError;
+        /// The pane's catalog step ran before its backend existed (its first sync was held back, as during a cache
+        /// recreate), so no fetch could start and the view's project could not be read with the backend's parser.
+        /// The request is parked, not failed: installing the backend (GridContextDepsAdapter::SetBackend) resumes it
+        /// (AppController::resumePaneCatalogFetch_), scoping it from AwaitingViewQuery, the query of the view the
+        /// parked kick resolved. Cleared by any kick that finds a backend.
+        bool AwaitingBackend = false;
+        std::string AwaitingViewQuery;
+    };
+    PaneCatalogFetchState paneCatalogFetch;
 
     // --- Ticket-change monitor anchors (ticket-change-monitor plan, S1c-2, item 8) --------
     // UI-thread-only bookkeeping for the per-pane change probe, same single-thread discipline
