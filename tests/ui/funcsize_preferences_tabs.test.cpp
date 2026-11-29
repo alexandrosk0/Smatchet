@@ -36,6 +36,7 @@
 
 #include "AppController.h"
 #include "Commands/Scenarios/UiTestScenario.h"
+#include "SmatchetLocalization.h"
 #include "SmatchetUiSession.h"
 
 #include <cstring>
@@ -71,12 +72,13 @@ bool WindowIsLive(const char* title) {
 // Raw ImGui id of a section's CollapsingHeader. The engine's "**/label" wildcard does not resolve
 // into the Preferences body, so rebuild the id chain the draw code uses: the PrefsBody child seeds the
 // stack, PrefsSectionBegin pushes the dotted section id, and the header hashes its title under that.
-// Returns 0 while the body window is not live.
+// The renderer draws through the localizing ImGui wrapper, so the title is run through the same
+// LabelFromSource (English comes back unchanged). Returns 0 while the body window is not live.
 ImGuiID SectionHeaderId(const char* sectionId, const char* title) {
     ImGuiContext* g = ImGui::GetCurrentContext();
     for (ImGuiWindow* win : g->Windows) {
         if (win->Active && std::strstr(win->Name, "PrefsBody") != nullptr) {
-            return ImHashStr(title, 0, ImHashStr(sectionId, 0, win->ID));
+            return ImHashStr(SmatchetLocalization::LabelFromSource(title), 0, ImHashStr(sectionId, 0, win->ID));
         }
     }
     return 0;

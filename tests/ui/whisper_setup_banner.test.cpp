@@ -14,6 +14,7 @@
 
 #include "AppController.h"
 #include "Commands/Scenarios/UiTestScenario.h"
+#include "SmatchetLocalization.h"
 #include "SmatchetUiSession.h"
 
 #include "imgui.h"
@@ -85,7 +86,7 @@ void RegisterBannerLifecycle(ImGuiTestEngine* engine) {
 
         // "No thanks" answers the prompt: completed, disabled, banner gone and it stays gone.
         ctx->SetRef(kBannerWindow);
-        ctx->ItemClick("No thanks");
+        ctx->ItemClick(SmatchetLocalization::T("whisper.banner.disable", "No thanks")); // the banner's own label
         IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !BannerIsLive(); }));
         IM_CHECK_NO_RET(g_ui.cfg.WhisperSetupCompleted);
         IM_CHECK_NO_RET(!g_ui.cfg.WhisperEnabled);
