@@ -770,6 +770,23 @@ const TranslationEntry kEntries[] = {
      "Unavailable while this session uses a cache file from an older location. Restart Smatchet to move it first.",
      u8"Indisponible tant que cette session utilise un fichier de cache d'un ancien emplacement. Redémarrez "
      u8"Smatchet pour le déplacer d'abord."},
+    {"prefs.local_db.repair", "Repair local database", u8"Réparer la base de données locale"},
+    {"prefs.local_db.repair_suggested",
+     "A write to the local database reported damage. Repair moves the damaged file aside and carries your queued "
+     "offline changes over to a fresh database; cached issues are fetched again.",
+     u8"Une écriture dans la base de données locale a signalé un dommage. La réparation met le fichier endommagé de "
+     u8"côté et reporte vos modifications hors ligne en file dans une nouvelle base ; les tickets en cache sont "
+     u8"récupérés à nouveau."},
+    {"prefs.local_db.repair_tooltip",
+     "Move the damaged database file aside (it is kept next to the database) and start a fresh one with your queued "
+     "changes.",
+     u8"Met de côté le fichier de base de données endommagé (il est conservé à côté de la base) et en démarre une "
+     u8"nouvelle avec vos modifications en file."},
+    {"cache.notice.repair_suggested",
+     "The local database reported damage. Open Preferences > General and choose \"Repair local database\" to keep your "
+     "queued changes.",
+     u8"La base de données locale a signalé un dommage. Ouvrez Préférences > Général et choisissez « Réparer la base "
+     u8"de données locale » pour conserver vos modifications en file."},
     {"prefs.local_db.last_rebuilt", "The database was damaged and has been rebuilt. The damaged copy is kept at %s.",
      u8"La base de données était endommagée et a été reconstruite. La copie endommagée est conservée à "
      u8"l'emplacement %s."},

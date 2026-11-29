@@ -616,6 +616,15 @@ void SmatchetUI::drawPerFrameTicksAndHandlers(AppController& app, UiDrawSession&
             }
         }
     }
+    // A write on the open cache reported corruption: say so once, with where the repair is (a persistent line and the
+    // button live in Preferences > General; the toast is gone after a while).
+    {
+        const std::string repairNotice = app.TakeLocalCacheRepairNotice();
+        if (!repairNotice.empty()) {
+            SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.local_cache", "Local database"),
+                                                  repairNotice, ToastType::Error, 20000);
+        }
+    }
     // The startup banners wait for the cache open: the legacy-pending banner and the cache notice are produced by it.
     if (d.cfgInitialized && !d.offlineLegacyStartupBannerConsumed && !app.IsLocalCacheOpening()) {
         d.offlineLegacyStartupBannerConsumed = true;
