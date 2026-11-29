@@ -1,4 +1,5 @@
 #include "TrackerLabelsEditor.h"
+// SMATCHET_DEVIATION(rule=no-appcontroller-include-in-domain; reason=the labels editor reads the active-tickets snapshot, resolves display values and the backend key through the AppController it is handed, and no single narrower IApp* interface covers all three; owner=tracker; revisit=2027-05-28)
 #include "AppController.h"
 #include "FilterDropdown.h"
 #include "RecentSelections.h"

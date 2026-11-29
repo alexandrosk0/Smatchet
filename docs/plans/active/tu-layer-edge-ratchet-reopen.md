@@ -12,7 +12,7 @@
 
 ## Context
 
-**DRAFT — awaiting the owner's accept / reject. No implementation is authorised by this plan.**
+**Owner accepted option (b) on 2026-11-28**: reject (c)/(d); add `no-appcontroller-include-in-domain` with the two Tracker TUs deviated.
 
 This is a reopen proposal. In the session that spawned this plan the orchestrating agent recommended "a ratchet on upward includes that also counts edges from `.cpp` files to headers" before it had read the project's records (session history; unverified from the tree). The records show the project already considered translation-unit (TU) edges and kept them out of the layer DAG on purpose. The owner asked for the case for reopening, so they can accept or reject it.
 
@@ -28,7 +28,7 @@ This is a reopen proposal. In the session that spawned this plan the orchestrati
 
 So the project chose: header→header DAG for everything, plus one targeted TU rule for the one direction that is never legitimate (domain → Ui).
 
-The owner has separately approved (unverified from the tree; taken from the task brief) an agent-layer change that makes `no-ui-include-in-domain` also catch bare-name includes of Ui headers. Verified today: in the rule's domain dirs, exactly one bare-name Ui include remains — `Source/Core/src/Tracker/TrackerGridFieldDisplay.cpp:9` includes `SmatchetFieldRender.h`, which resolves only to `Source/Core/include/Ui/`. The three other domain→Ui TU edges (`Tracker/TrackerDateTimeFieldEditor.cpp:9,11,13`) are path-qualified and each carries a `SMATCHET_DEVIATION(rule=no-ui-include-in-domain; …; revisit=2027-02-16)`. This plan is about what stays uncovered after that fix.
+The owner has separately approved (unverified from the tree; taken from the task brief) an agent-layer change that makes `no-ui-include-in-domain` also catch bare-name includes of Ui headers. Verified today: in the rule's domain dirs, exactly one bare-name Ui include remains — `Source/Core/src/Tracker/TrackerGridFieldDisplay.cpp` includes `SmatchetFieldRender.h`, which resolves only to `Source/Core/include/Ui/`. The three other domain→Ui TU edges (`Tracker/TrackerDateTimeFieldEditor.cpp:9,11,13`) are path-qualified and each carries a `SMATCHET_DEVIATION(rule=no-ui-include-in-domain; …; revisit=2027-02-16)`. This plan is about what stays uncovered after that fix.
 
 ### What this plan asks
 
@@ -58,7 +58,7 @@ Method: `python3 -c` importing `include_cycle_audit` (`texts_head`, `build_graph
 Named-layer includers (rank >= 1) account for 104 edges. 93 of them (Commands → AppController/Ui, AppController → Ui) are the "TU implements against higher-layer headers" pattern the recorded rationale names as normal.
 
 The domain residue:
-- Domain → AppController: `Tracker/TrackerGridFieldDisplay.cpp:3`, `Tracker/TrackerLabelsEditor.cpp:2`. (`Source/Plugins/Mcp/McpPlugin.cpp` also includes `AppController.h`; it is in rule 85's scope but outside `include_cycle_audit`'s `Source/Core/` scope. Not examined further.)
+- Domain → AppController: `Tracker/TrackerGridFieldDisplay.cpp`, `Tracker/TrackerLabelsEditor.cpp` (the `#include "AppController.h"` line in each; both now carry a deviation marker). (`Source/Plugins/Mcp/McpPlugin.cpp` also includes `AppController.h`; it is in rule 85's scope but outside `include_cycle_audit`'s `Source/Core/` scope. Not examined further.)
 - Sync/Persistence → Tracker: `Persistence/LocalCacheManager.cpp:3` → `Tracker/IssueDraft.h`; `Sync/OfflineQueueService.cpp:7,8,21` → `Tracker/IssueCreatePipeline.h`, `Tracker/IssueDraft.h`, `Tracker/TrackerFieldPayloadPure.h`; `Sync/TicketSyncService.cpp:21` → `Tracker/ParentHierarchyPure.h`. These are data types and pure helpers a sync service consumes; the Sync headers stay clean (the header gate is at 0).
 
 What the rank-0 exemption hides: 42 edges from 13 rank-0 TUs (11 at the `Source/Core/src/` root, 2 in `Diagnostics/`) into `Ui/`. Most are UI-ish code that lives at the root (`TicketFieldEditor*.cpp` 27 edges, `SmatchetGrid*.cpp` 7). But service-like root TUs are in there too: `Diagnostics/BugReportService.cpp:23` → `Ui/SmatchetImGuiHostC.h`, `SmatchetMergeWatchNotifyServer.cpp:6` → `Ui/SmatchetToast.h`, `SmatchetTicketChangeNotifications.cpp:9` → `Ui/SmatchetToast.h`, `AiPrefsTestConnection.cpp:15` → `Ui/SmatchetUiSession.h`. Rank 0 has no position in the hierarchy, so "upward" is undefined for these; a rank-based gate cannot see them by construction.
@@ -97,8 +97,8 @@ Agent-layer repository (`agent-layer/`):
 4. [`AGENTS.md`](../../../agent-layer/AGENTS.md) — enforcement contract-card: add the rule id to the `no-ui-include-in-domain` row (or a sibling row) so the selftest token check finds it.
 
 Smatchet:
-5. `Source/Core/src/Tracker/TrackerGridFieldDisplay.cpp:3` — deviation marker above `#include "AppController.h"` (or remove the include if the TU can take a narrower deps interface).
-6. `Source/Core/src/Tracker/TrackerLabelsEditor.cpp:2` — same.
+5. `Source/Core/src/Tracker/TrackerGridFieldDisplay.cpp` (the `AppController.h` include) — deviation marker above `#include "AppController.h"` (or remove the include if the TU can take a narrower deps interface).
+6. `Source/Core/src/Tracker/TrackerLabelsEditor.cpp` (the `AppController.h` include) — same.
 7. `agent-layer` submodule pointer bump.
 
 ## Existing utilities reused
@@ -158,14 +158,14 @@ N/A — single slice, agent-layer lint (`agent-layer/agents/scripts/project/`), 
 - **Bash-driver scenario / screenshot / sanitizer**: `bash agent-layer/agents/scripts/project/test-lint-rules.sh --selftest`; `--scan-ui-include` returns empty on the tree with the two markers; the new `lint_rules.bats` cases pass.
 - **Build gate**: `cmake --build --preset ninja-iter-msvc --target SmatchetStandalone SmatchetCore_DX12` (dual-target) — comment-only change, run once.
 - **Doc validation (blocks plan-doc PRs — keep this bullet)**: the canonical `scripts/dev/test-docs.sh` suite green (it enumerates the doc-validation steps — anchors / agent-contract / plan-index / ref-integrity / portable-purity / md_lint; defer to the script, don't hardcode the sub-step list here). A red doc-validation job blocks merge even though non-required. Not run while drafting.
-- **Plan stress-test — `grill-with-docs` (keep this bullet)**: **still owed** — this draft skipped the grill pass; run `grill-with-docs` against it before the plan is final, and record the outcome.
+- **Plan stress-test — `grill-with-docs` (keep this bullet)**: **not run** — the draft skipped the grill pass and the implementing session did not run one either; the owner accepted option (b) as drafted on 2026-11-28. Run it before the plan is final if the owner wants the stress-test.
 - **Manual residue**: none.
 
 ## Open questions
 
-1. Is `Source/Plugins/Mcp/McpPlugin.cpp` including `AppController.h` sanctioned? Answers: Mcp plugin owner. Decides whether Mcp joins the new rule's scope later.
-2. Deviate or fix the two Tracker TUs? Answers: Tracker subsystem owner (a probe of which `AppController` members they use).
-3. **Decision request for the owner:** accept the recommended option (reject (c)/(d); add `no-appcontroller-include-in-domain` as option (b)), pick another listed option ((a) do nothing, (b) with the Commands candidate, (c) or (d)), or reject the reopen.
+1. Is `Source/Plugins/Mcp/McpPlugin.cpp` including `AppController.h` sanctioned? Answers: Mcp plugin owner. Decides whether Mcp joins the new rule's scope later. **Still open**; Mcp is out of scope of the new rule until answered.
+2. Deviate or fix the two Tracker TUs? Answers: Tracker subsystem owner (a probe of which `AppController` members they use). **Resolved**: deviate; see § Deviations from plan.
+3. **Resolved — owner accepted option (b) on 2026-11-28 (see § Context).** Was: **decision request for the owner:** accept the recommended option (reject (c)/(d); add `no-appcontroller-include-in-domain` as option (b)), pick another listed option ((a) do nothing, (b) with the Commands candidate, (c) or (d)), or reject the reopen.
 
 ## Out of scope (flagged, not designed)
 
@@ -178,11 +178,21 @@ N/A — single slice, agent-layer lint (`agent-layer/agents/scripts/project/`), 
 ## Implementation log
 *(populated post-ship per `AGENTS.md` § Plan revision after implementation — bullet per shipped commit: `<sha> · <one-line summary>`)*
 
+- PR A (Smatchet): owner-acceptance note in § Context; `SMATCHET_DEVIATION(rule=no-appcontroller-include-in-domain; …; owner=tracker; revisit=2027-05-28)` above `#include "AppController.h"` in `Tracker/TrackerGridFieldDisplay.cpp` and `Tracker/TrackerLabelsEditor.cpp`. Lands before the rule so the tree stays green.
+- PR B (agent-layer): the `no-appcontroller-include-in-domain` rule, selftest fixtures, bats cases, contract-card entry. *(SHA to fill when merged.)*
+- PR C (Smatchet): `agent-layer` pointer bump to the merged PR B commit, and the shipped flip + archive. *(Pending.)*
+
 ## Deviations from plan
 *(populated post-ship — what changed, removed, or deferred relative to the original plan, with one-line rationale per item)*
 
+- Open question 2 resolved as **deviate, not fix**: a probe showed `TrackerGridFieldDisplay.cpp` calls about a dozen `AppController` members across the pending-actions, sync, attachment and ticket-data seams, and `TrackerLabelsEditor.cpp` three (`GetActiveTicketsSnapshot`, `ResolveDisplayValue`, `FocusedCacheBackendKey`). No single `Interfaces/IApp*.h` covers either, so a narrower-interface swap is not trivial. Revisit date 2027-05-28 keeps every date at or under the 8-marker cohort limit.
+- Re-measure (2026-11-28): the same two includers as the plan; `Source/Plugins/Mcp/McpPlugin.cpp:13` still includes it and stays out of scope (open question 1 unanswered).
+- The shipped flip and the Archive `git mv` move to PR C, the last PR of the plan: the status cannot be `shipped` while PR B is unmerged.
+
 ## Verification (actual)
 *(populated post-ship — what was actually tested + result, passed / failed / not-run)*
+
+- PR A: see the PR body for the `pre-ship.sh` result. The rule itself is verified in PR B (selftest + bats) and `--scan-ui-include` over the tree in PR C.
 
 ## Archive (post-ship — DO IN THIS PR, never a follow-up)
 *The `git mv` is the step that reliably gets dropped (empirically ~62% of post-ship plans drifted stale-in-place). Bind it to the impl-log write: in the SAME PR that populates the three sections above —*

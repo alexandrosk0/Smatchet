@@ -1,5 +1,6 @@
 #include "TrackerGridFieldDisplay.h"
 #include "UiPerfMonitor.h"
+// SMATCHET_DEVIATION(rule=no-appcontroller-include-in-domain; reason=the watchers/votes/attachments cell renderers call about a dozen AppController members across the pending-actions, sync, attachment and ticket-data seams, so no single narrower IApp* interface covers them and splitting them is a design change; owner=tracker; revisit=2027-05-28)
 #include "AppController.h"
 #include "ConfigManager.h"
 
