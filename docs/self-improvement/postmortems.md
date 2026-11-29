@@ -34,6 +34,50 @@
 
 <!-- Latest first. Append new entries at the top. -->
 
+## 2026-11-29 · PR #2561, #2563, #2566, #2567, #2571, #2572, #2574 · override: `cr-out-of-band` on all seven (with a `cr-disposition:` label), plus `bugbot-out-of-band` on #2572 and #2574
+
+### What escaped
+Seven PRs merged to `develop` with the CodeRabbit gate waived and had no postmortem entry. CodeRabbit reviewed one of them, #2567. No review by it is recorded on the other six.
+
+| PR | change | merged (UTC) | head | files / C++, lines | `cr-out-of-band` added | CodeRabbit's first comment | trigger comments | `adversarial-code-review:` line |
+|---|---|---|---|---|---|---|---|---|
+| #2563 | plan-lock mirror regeneration | 11-28 23:58:11 | `456cbffdd` | 1 / 0, +9/-16 | 11-28 23:22:07 | 11-28 19:07:57 | none | `n/a`, generated file |
+| #2567 | plan close-out docs | 11-29 00:37:48 | `6f9a45899` | 4 / 0, +57/-26 | 11-29 00:06:21 | 11-28 23:02:33 | 11-28 23:02:29, 11-29 00:10:19 | `n/a`, docs only |
+| #2561 | coverage tool install in CI | 11-29 00:46:06 | `67811ff51` | 4 / 0, +143/-13 | 11-29 00:08:18 | 11-28 19:01:08 (rate limited) | 11-28 23:57:03 | 8 findings: 6 fixed, 2 Low skipped |
+| #2571 | plan-lock mirror regeneration | 11-29 02:29:33 | `fac78b2d3` | 1 / 0, +50/-1 | 11-29 00:54:45 | 11-29 00:43:32 | none | no line in the body |
+| #2572 | pane ticket ids restored after restart | 11-29 05:08:12 | `8b2dafda2` | 23 / 19, +1959/-27 | 11-29 04:16:17 | 11-29 04:16:23 | none | 2 findings accepted as Low, after 2 fixed |
+| #2566 | cache corruption latch and Repair | 11-29 05:26:12 | `27ea0bf14` | 22 / 20, +1026/-70 | 11-28 22:32:28 | 11-28 22:32:31 | none | 0 findings, none open |
+| #2574 | cache-hardening plan close-out | 11-29 06:40:55 | `d130c81ff` | 7 / 3, +172/-29 | 11-29 05:30:49 | 11-29 05:30:55 | none | `n/a`, docs and 3 comment lines |
+
+Years are 2026. The verdict lines that exist are pinned to the merged head. #2561 also carries an `independent-review:` line. The `cr-disposition:` label is `cr-rate-limited` on #2561 and `cr-auto-review-disabled` on the other six. `Plan-lock gate` is `success` on all seven.
+
+On #2561 the manual trigger came back as not completed. On #2567 CodeRabbit posted an actionable comment on `1c74380` and another on `61c1f26`; both Minor findings were answered, the second with the fix in the merged head, where CodeRabbit replied in the thread at 00:20:50. The `CR findings (0 actionable)` status on that head reads as overridden.
+
+Cursor posted `Bugbot couldn't run - usage limit reached` on all seven. `Cursor Bugbot` ended `neutral` on each merged head.
+
+This change also adds merge-snapshot rows for these seven and for #2568, #2570 and #2573, which took no override label. `develop` lacked all ten. The rows for #2563 and #2567 are the `GATES_PASSED` / `orchestrator-automerge` rows their merge actor wrote; the other eight are `BACKFILLED` / `git-janitor`.
+
+### Root cause
+The repository has fewer than 10 stars, so CodeRabbit reviews only on a manual trigger. On five of the seven no trigger was posted. On #2561 the one trigger met the rate limit. On #2567 the label went on between the two triggers and stayed through the merge. How the labels were approved was not read.
+
+Two bookkeeping gaps came with them:
+- `postmortem-owed.sh` did not list all seven. With the new rows in place it listed #2566, #2567, #2572 and #2574. With an empty snapshot ledger it reported the window clean. The waiver label itself turns `CR findings` green, and the script reads that green as proof that the label waived nothing.
+- The label list the row writer resolved does not name `bugbot-out-of-band`. The rows for #2572 and #2574 were corrected by hand to match the labels on GitHub.
+
+Provenance: merge metadata, labels, comments, reviews, statuses, check results and PR bodies were read from the GitHub API on 2026-11-29; the scripts were read and run at `agent-layer` `4b71217`.
+
+### Preventing gate
+None new for the waivers: they are the known no-automatic-review shape, which the existing P1 entry covers. For the detector, a waiver that greened its own gate stays listed, filed below.
+
+### Eval case
+None. Review availability and ledger bookkeeping are not something a code reviewer scores, and no defect is known to have shipped under these labels.
+
+### Filed as
+- [`categories/tooling/2026-11-29-postmortem-owed-drops-a-waiver-that-greened-its-own-gate.md`](categories/tooling/2026-11-29-postmortem-owed-drops-a-waiver-that-greened-its-own-gate.md) (new, P2)
+- [`categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md`](categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md) (existing, P1; **Observed on** updated)
+- [`categories/tooling/2026-11-26-merge-snapshot-rows-stay-uncommitted-in-the-merging-worktree.md`](categories/tooling/2026-11-26-merge-snapshot-rows-stay-uncommitted-in-the-merging-worktree.md) (existing, P2; **Observed on** updated)
+- [`categories/tooling/2026-11-28-ledger-label-projection-drops-bugbot-override.md`](categories/tooling/2026-11-28-ledger-label-projection-drops-bugbot-override.md) (existing, P2; **Observed on** updated)
+
 ## 2026-11-28 · PR #2547, #2552, #2555, #2556, #2557, #2559, #2562, #2565 · override: `cr-out-of-band` on all eight (with `cr-disposition:cr-auto-review-disabled`), plus `bugbot-out-of-band` on #2559 and #2562
 
 ### What escaped
