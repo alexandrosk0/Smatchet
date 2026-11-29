@@ -72,7 +72,7 @@ Second slice — the eight audit findings (originally listed as follow-ups, now 
 | `Source/Core/include/Sync/PaneOwnedTicketIdStore.h` | the header-only store itself; `Forget` tombstones (records an EMPTY set), `Erase` drops the entry outright — see § Tombstone vs erase |
 | `Source/Core/src/AppController_PaneContexts.cpp` | owned-id store; the 404 purge skips ids a sibling still retains; `DropPaneOwnedTicketIds` |
 | `Source/Core/src/AppController_CatalogAndFieldEdit.cpp` | `RefreshLocalData` scopes the namespace-wide read to the pane's owned ids (+ `admitId`) |
-| `Source/Core/src/EditMetaCacheService.cpp` | editmeta prune unions every live pane's roster |
+| `Source/Core/src/Persistence/EditMetaCacheService.cpp` | editmeta prune unions every live pane's roster |
 | `Source/Core/src/SmatchetTicketChangeNotifications.cpp` | toast dedup signature keyed per pane |
 | `tests/Core/TicketRosterFilterPure.test.cpp` + `tests/CMakeLists.txt` | 4 doctest cases for the shared filter |
 
