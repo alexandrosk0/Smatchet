@@ -23,8 +23,8 @@ class IPluginPreferencesPage {
   public:
     static PluginCapabilityId CapabilityId() { return PluginCapabilityId::PreferencesPage; }
     /// SmatchetPrefsSchema category id this page draws into (e.g. "ai_voice"). Must name a
-    /// category the core preferences window already draws; a page that names any other id is
-    /// never queried, so it is never shown.
+    /// category the core preferences window already draws; a page that names any other id never
+    /// matches a category the host draws, so it is never shown.
     virtual const char* PreferencesCategoryId() const = 0;
     /// Ascending sort key within the category. Core-owned sections draw first (implicit
     /// order 0..99); plugins use >= 100. Ties break on IPlugin::Id().

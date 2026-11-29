@@ -1,8 +1,9 @@
 # Plan — Move the Whisper preferences page behind the plugin contract
+<!-- plan-date: 2026-11-25 -->
 
 > **Slug**: `whisper-prefs-plugin-surface` (matches this file's basename without `.md`).
 >
-> **Status**: `active` — the machine-readable lifecycle marker. Values: `active` (driving in-flight work) · `shipped` (post-ship sections populated + all cited PRs merged — this file belongs in `docs/plans/shipped/`) · `blocked` / `deferred` (paused — one-line why). **Flip to `shipped` in the SAME post-ship PR that fills § Implementation log AND `git mv`s this file active → shipped** (see § Archive). `agents/scripts/core/plan-archival-owed.sh` nags at SessionStart if any `active/` plan is marked `shipped` but never moved.
+> **Status**: `shipped`
 >
 > **Usage**: copy this template to `docs/plans/active/<slug>.md` as the first step of any new plan. Fill every section. Sections that genuinely don't apply get `N/A — <one-line reason>`, not deletion — the headings drive the "did you consider this?" forcing function for every author + reviewer agent.
 >
@@ -337,8 +338,8 @@ Per `AGENTS.md` § Verification automation — zero manual steps. Buckets:
   - Banner renders when `WhisperSetupCompleted=false`, hidden in Zen and after an answer, "No thanks" sets completed: new `tests/ui/whisper_setup_banner.test.cpp` (S3).
 - **Bash-driver scenario / screenshot / sanitizer**: pixel parity of the moved page and banner is bucket C (`bucket-c-screenshot-diff`) if a prefs AI & Voice scenario exists; I did not find one (unverified). Without it, the visual-validation pause fires and the bucket-E items above are the coverage that lifts it. Hotkey hot-rebind, mic test and cloud/local E2E probes (real WASAPI, Win32 hook, network) stay manual until a UI-engine test with `WhisperPlugin::SetMockTranscription` and a fake capture seam exists; file that as a bucket-E follow-up.
 - **Build gate**: `cmake --build --preset ninja-iter-msvc --target SmatchetStandalone SmatchetCore_DX12` (dual-target), anchored to the gated files in § Files to modify.
-- **Doc validation (blocks plan-doc PRs — keep this bullet)**: the canonical `scripts/dev/test-docs.sh` suite green (it enumerates the doc-validation steps — anchors / agent-contract / plan-index / ref-integrity / portable-purity / md_lint; defer to the script, don't hardcode the sub-step list here). A red doc-validation job blocks merge even though non-required. Not run in this drafting task (forbidden by the task rules).
-- **Plan stress-test — `grill-with-docs` (keep this bullet)**: stress-test this plan against the domain model + sharpen terms before finalising; record the outcome. **The grill pass is still owed before this plan is final.** It was skipped in this drafting task by instruction.
+- **Doc validation (blocks plan-doc PRs — keep this bullet)**: the canonical `scripts/dev/test-docs.sh` suite green (it enumerates the doc-validation steps — anchors / agent-contract / plan-index / ref-integrity / portable-purity / md_lint; defer to the script, don't hardcode the sub-step list here). A red doc-validation job blocks merge even though non-required. Run through `scripts/dev/pre-ship.sh` (it mirrors `scripts/dev/test-docs.sh`); results in § Verification (actual).
+- **Plan stress-test — `grill-with-docs` (keep this bullet)**: stress-test this plan against the domain model + sharpen terms before finalising; record the outcome. The pass ran during implementation; its corrections are recorded in § Deviations.
 - **Manual residue**: the hardware-dependent probes above. Deferred-automation action: the bucket-E follow-up named there, plus a `docs/self-improvement/categories/tooling.md` entry when this plan is accepted.
 
 ## Open questions
@@ -361,7 +362,7 @@ Corrections to the architect report, found while checking it against the tree:
 
 ## Out of scope (flagged, not designed)
 
-**Deferral residue-sweep (keep this note)** — per `AGENTS.md` § Process rules § Scope-reduction edits: before finalising, grep `**/CONTEXT*.md`, `docs/adr/`, `agents/*.md`, and `docs/self-improvement/categories/` for stray references to anything deferred here, and revise or delete them. Not run in this drafting task; owed at finalisation. Known candidate: the debt entry `docs/self-improvement/categories/debt/2026-08-29-iplugin-mcp-accessor-dormant-watch.md` is archived by S1, not deferred.
+**Deferral residue-sweep (keep this note)** — per `AGENTS.md` § Process rules § Scope-reduction edits: before finalising, grep `**/CONTEXT*.md`, `docs/adr/`, `agents/*.md`, and `docs/self-improvement/categories/` for stray references to anything deferred here, and revise or delete them. Run at implementation: no stale reference to a deferred symbol (`ScenarioProvider`, `no-plugin-include-in-core-ui`, plugin-registered schema rows) exists in `**/CONTEXT*.md`, `docs/adr/`, `agents/`, or the self-improvement categories, and no live reference to the moved or removed symbols remains outside historical docs. The one candidate, the debt entry `docs/self-improvement/categories/debt/2026-08-29-iplugin-mcp-accessor-dormant-watch.md` is archived by S1, not deferred.
 
 - The overlay (`SmatchetWhisperOverlayUi.cpp`) into `OnDraw` — no plugin include today; follow-up plan only if wanted.
 - The two Whisper Scenarios moving into the plugin — Open question 1.
@@ -371,28 +372,51 @@ Corrections to the architect report, found while checking it against the tree:
 - An enforcing lint gate — Open question 2.
 
 ## Implementation log
-*(populated post-ship per `AGENTS.md` § Plan revision after implementation — bullet per shipped commit: `<sha> · <one-line summary>`)*
+- `062693a` · plan accepted by the owner (header note replaces the DRAFT banner).
+- `6501c53` · S1: `PluginCapabilities.h` / `PluginCapabilitiesPure.h` / `PluginMcpStatusCapability.h`; `IPlugin::QueryCapability` + `QueryPluginCapability<Cap>`; `PluginHost::DrawPreferencesPages` / `DrawMainWindowBanners` / `CollectPreferencesPages`; `McpPlugin` serves `IPluginMcpStatus`; the dormant-watch debt entry is archived; bucket-A doctest `tests/Core/PluginCapabilities.test.cpp` and bucket-E `tests/ui/plugin_surface_host.test.cpp`.
+- `48dfac3` · S2: `Ui/PreferencesSectionChrome.h` promoted; the dead Whisper include block removed from `SmatchetPreferencesUi.cpp`; plugin pages drawn after the core sections; generic banner call under the toolbar (Zen mode suppresses it, a requested save goes through `MarkPrefsDirty`); Whisper section assertion in `funcsize_preferences_tabs.test.cpp`; hardware-probe follow-up filed.
+- `e251be1` · S3: the banner `git mv`'d to `Source/Plugins/Whisper/WhisperSetupBanner.{h,cpp}`; `WhisperPlugin` serves `MainWindowBanner`; core banner call and CMake lines removed; leaf `AGENTS.md` + `CONTEXT-MAP.md` row; `tests/ui/whisper_setup_banner.test.cpp`; marker inventory regenerated.
+- `c737b8e` · S4: the page `git mv`'d to `Source/Plugins/Whisper/WhisperPreferencesPage.cpp` (`smatchet::whisper::prefs::DrawPage`); `WhisperPlugin` serves `PreferencesPage` (`ai_voice`, order 100); core declaration and call removed; debt entry for the download consent read filed.
 
 ## Deviations from plan
-*(populated post-ship — what changed, removed, or deferred relative to the original plan, with one-line rationale per item)*
+Scope defaults the owner left to the plan: the two `Whisper*Scenario.cpp` TUs stay in core (open question 1, follow-up); no new lint gate (open question 2, follow-up); the `ai_voice.*` schema rows stay in core (open question 3); plugin page order stays 100 (open question 4); `perf-scenario-map.json` gets no `Source/Plugins/Whisper/` glob (open question 6, follow-up: the PR-fast signal is `idle`, which draws the banner slot every frame).
+
+**Stress-test pass (grill-with-docs, run by the implementer against the code, not interactively):**
+- Re-measured every citation against `develop` at `061a7d7`. The structure held; line numbers drifted (banner call in `SmatchetUI.cpp` ~980 not 944-953; `DrawWhisperPreferencesTab` declaration at `_detail.h:349` not 342; Autosend scenario include at line 45 not 46). `SmatchetPreferencesUi.cpp` already included `PluginHost.h`, but only under `SMATCHET_WITH_MCP`; S2 made it unconditional.
+- Open question 5 (probe): neither Linux preset compiles Whisper. `ninja-test-linux` builds only `SmatchetTsanTests` with `SMATCHET_BUILD_APP=OFF`; `posix-core-check` sets Whisper OFF and builds `SmatchetCore_PosixCheck`. But a plain Linux clang configure (Whisper/AI/MCP/Lua ON, `SMATCHET_BUILD_UI_TESTS=ON`, `-lGL`) compiles and links the whole app, and the bucket-E tests run under `xvfb-run` with llvmpipe. So the plan's "ON path is Windows-only" overstated the limit: compile, link and the bucket-E tests all ran on Linux. Only WASAPI, the Win32 hook, MSVC, DX12 and Unreal remain CI-only.
+- The plan's bucket-A case "`GetMcpServerStatus` via a fake `IPluginMcpStatus`" cannot run in `SmatchetTests`: `PluginHost.cpp` needs `AppController` and is not linked there, and `UiDrawSession` is not linkable either.
+
+**Changes from the plan text:**
+- `SortPreferencesPages` is a header-only inline in `PluginCapabilitiesPure.h`, not a `PluginHost` static, so the doctest can drive it. `PluginHost` gained a public `CollectPreferencesPages(categoryId)` (the filter-and-sort half of `DrawPreferencesPages`) for the same reason. The host-level cases (filtering, throw-disable, banners, MCP status) moved to bucket E (`tests/ui/plugin_surface_host.test.cpp`).
+- A throwing banner is disabled for the session (`disabledBanners_`), alongside `disabledPages_`, so a faulty banner logs once instead of every frame.
+- A page naming a category core does not draw is simply never drawn (it never matches a category the host asks for); the plan's "logged once and skipped" was dropped (the host has no list of valid ids, and a never-drawn page is visible in the plugin's own test).
+- S2 draws plugin pages with one call after the switch in `drawPreferencesCategoryBody`, via a file-local `PreferencesCategorySchemaId`, instead of one call at the end of each case. The effect is the same and the call exists once. An indexed table plus `static_assert`s replaced the first draft's `switch`, which the duplication gate flagged as a clone.
+- The banner capability's save contract changed from "caller `ConfigManager::Save`s" to "host persists through `MarkPrefsDirty`" (debounced, written off the UI thread by the config-save worker). A synchronous Save from the frame would have been a new Pillar 2 site. The old direct Whisper call in `SmatchetUI.cpp` was the last such site on this path and is gone.
+- The perf scope `SmatchetWhisperSetupBanner::Render` now sits in `WhisperPlugin::DrawMainWindowBanner` (`Source/Plugins/Whisper/WhisperPlugin.cpp:1190`, literal unchanged, still opens only when the banner draws). Regenerating `docs/perf/MARKER_INVENTORY.md` in `e251be1` also moved unrelated rows, because the file last regenerated on 2026-11-03.
+- New file `WhisperPreferencesPage.h` (the declaration of `DrawPage`); the plan listed no header. The banner's `#if !defined(SMATCHET_WITH_WHISPER)` guard inside `Render` and the dead `#if` in `StampFreshConsent` were dropped (the subtree is CMake-gated).
+- The hotkey rebind takes the passed `WhisperPlugin&` instead of `InstanceForUi()`. Before `OnStart` the old code skipped the rebind silently; the new code shows "WhisperPlugin not started yet". The page is drawn by the plugin itself, so this is unreachable in practice.
+- The two download buttons keep their synchronous `ConfigManager::Save`: `ModelDownloader::Start` checks consent against `ConfigManager::Load()` (the disk copy), and a review showed that removing the banner's Save would make every download fail with "consent required". Moved unchanged and recorded as `docs/self-improvement/categories/debt/2026-11-29-whisper-download-consent-reads-disk-config.md`. The leaf `AGENTS.md` names them as the exception.
+- Deferred-automation entries filed as `docs/self-improvement/categories/test/2026-11-28-whisper-hardware-probes-need-a-bucket-e-seam.md` (the plan said a `tooling.md` entry).
+- `docs/area-map.json` has no route for `Source/Plugins/Whisper/**`, so the new leaf got only its `CONTEXT-MAP.md` row. A route needs a matching `area:` label.
+- Docs that named the old page path (`imgui-draw-pattern.md`, `error-surface-inventory.md`, `SmatchetHotkeyCapture.h`) now name the plugin file; `docs/audits/INPUT_UX_AUDIT.md` keeps the old path as historical evidence.
 
 ## Verification (actual)
-*(populated post-ship — what was actually tested + result, passed / failed / not-run)*
+Built and run in the Linux container (clang 18, Ninja). Windows, MSVC, DX12 and Unreal were not available here; those lanes are CI-only.
 
-## Archive (post-ship — DO IN THIS PR, never a follow-up)
-*The `git mv` is the step that reliably gets dropped (empirically ~62% of post-ship plans drifted stale-in-place). Bind it to the impl-log write: in the SAME PR that populates the three sections above —*
-1. *flip the § Status header to `shipped`,*
-2. *`git mv docs/plans/active/<slug>.md docs/plans/shipped/<slug>.md`,*
-   > **Keep the literal `<slug>` placeholder in this committed step — do NOT
-   > expand it to this plan's real filename.** Writing the actual basename here
-   > manufactures a `docs/plans/shipped/<name>.md` path that points at a file
-   > still living in `active/` (the move hasn't happened yet), which
-   > `test-plan-ref-integrity.sh` reports as a dangling self-reference. The gate
-   > carves out the *placeholder* form on the Archive `git mv` line; the
-   > expanded form defeats that carve-out. Run the literal command with your
-   > slug substituted at the shell — never bake the expansion into the file.
-3. *regen the index: `bash agents/scripts/core/test-plan-index.sh --fix`.*
+**Passed locally:**
+- Bucket A: `tests/Core/PluginCapabilities.test.cpp` (6 cases: stable ids, nullptr default, multiple-inheritance subobject cast with `IPlugin` first and last, page ordering and Id tie-break, empty and single lists) compiled with `-Wall -Wextra -Wpedantic -Werror` and run under doctest. It was linked by hand against the three TUs `TrackerConfig` needs, not through `SmatchetTests` (Windows-only rig), so the `tests/CMakeLists.txt` registration is proved by CI, not here.
+- Feature-OFF: `cmake --preset posix-core-check` plus `cmake --build --preset posix-core-check` (Whisper/AI/MCP/Lua OFF) at the final tree; and a Linux full-app configure with Whisper/AI/MCP/Lua OFF, `SMATCHET_BUILD_UI_TESTS=ON`, compiling `PluginHost.cpp`, `SmatchetPreferencesUi.cpp`, `SmatchetPreferencesUi_Shell.cpp`, `SmatchetUI.cpp`, `SmatchetMcpServerUi.cpp`, `ui_tests_registry.cpp` and the two touched bucket-E tests.
+- Feature-ON: a Linux full-app configure with Whisper/AI/MCP/Lua ON and `SMATCHET_BUILD_UI_TESTS=ON` compiles and links `Smatchet` with all four slices (`-lGL` added to the linker flags; no source change).
+- Bucket E, run under `xvfb-run` with llvmpipe on that binary: `PluginSurface` 3/3 (preferences-page filter, order and disable-on-throw; banner save flag and disable-on-throw; MCP status through the capability), `WhisperSetupBanner` 2/2 (shows, hides in Zen mode, "No thanks" answers and stays hidden, never draws once answered), `FuncSizePreferencesTabs` 1/1 (including the new "Voice dictation" / "Voice diagnostics" header assertion, which now passes only through the plugin), `Preferences` 7/7, `Whisper` 4/4, `Mcp` 8/8, and `PrefsSearchFilter` 6/6 alone.
+- Gates: `bash agent-layer/agents/scripts/project/test-lint-rules.sh --diff origin/develop` exit 0 (advisory WARNs only: `tu-line-ceiling` on the two already-oversized TUs, one soft function-size on the moved `DrawWhisperModelPicker`, comment ratio on two headers); `dup_audit.py --diff origin/develop` exit 0 (both `git mv`s register as renames); `test-plan-ref-integrity.sh`, `test-plan-claim-anchors.sh` and `test-perf-marker-inventory.sh` pass.
+- Code review: each slice commit was reviewed by the project's `code-review` agent on its staged diff and acked; four of those reviews found real defects that were fixed before the commit (a synchronous save in the banner seam; a duplicated enum switch; a banner test that skipped its restore; a Save removal that would have broken the download button).
 
-*No ref-sweep — references use the tier-less form `docs/plans/<slug>.md` (the gates resolve it against any tier; PR #890), so the move can't break them. Write new plan references tier-less.*
+**Observed and not caused by this branch:** the bucket-E subset filters `PrefsS` (and `Prefs`) fail `PrefsSearchFilter/QueryLeavesOnlyTheLiveMatchingWidget` (the `vsy` query never activates the filter) when it runs after `PrefsSchemaCoverage` in one process. The same subset on a build of the merge base (`061a7d7`) fails identically (6 passed, 1 failed), and the test passes alone, so it is an existing test-ordering interaction. It is not filed here because CI runs the full suite in one order.
 
-*(Delete this `## Archive` block as part of step 2 — once moved to `shipped/`, the file is reference material and the checklist has served its purpose.)*
+**Not run (CI-only or unavailable):**
+- The Windows lanes: `ninja-iter-msvc` Whisper ON and OFF, `windows-msvc-light`, the DX12 `SmatchetCore_DX12` build, the Unreal build, the ARM64 and Android presets, and the sanitizer lanes.
+- `SmatchetTests` (the doctest rig links `PluginCapabilities.test.cpp` there) and `scripts/dev/test-all.sh`.
+- The Perf PR-fast `idle` scenario and the § Perf-gates Step 7 local baseline check.
+- Real hardware paths: WASAPI capture, the Win32 push-to-talk hook and hot-rebind, the microphone test, and the cloud and local transcription round trips (tracked in `docs/self-improvement/categories/test/2026-11-28-whisper-hardware-probes-need-a-bucket-e-seam.md`); the banner's "Download + enable" path (no bucket-E seam; tracked in the consent debt entry).
+- Pixel parity of the moved page and banner: no bucket-C scenario exists. Structure is covered by the bucket-E tests above, which is what lifts the visual-validation pause.
+- `cppcheck` is not installed in this container; the local `clang-tidy` is too old for the repo's `.clang-tidy`.

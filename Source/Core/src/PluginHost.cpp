@@ -222,9 +222,3 @@ void PluginHost::SyncMcpPluginWithConfig(AppController& app, const TrackerConfig
     }
 }
 #endif
-
-
-
-
-
-

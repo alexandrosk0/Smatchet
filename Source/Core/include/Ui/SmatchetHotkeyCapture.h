@@ -76,17 +76,16 @@ void ComputeKeybindingRowConflicts(const std::vector<Keybinding>& bindings,
 /// once per frame. On a commit / clear, Draw mutates `cfg.Keybindings` and returns
 /// true so the caller persists the config + marks the dispatch cache dirty.
 class QuickBindPopup {
-public:
+  public:
     /// Queue the popup to open on the next Draw, targeting the (commandId, argsJson)
     /// action with a human label for the header. Replaces any still-pending target.
-    void Open(const std::string& commandId, const std::string& displayName,
-              const std::string& argsJson);
+    void Open(const std::string& commandId, const std::string& displayName, const std::string& argsJson);
 
     /// Draw the modal when open/queued. Returns true on the single frame a binding
     /// changed (set or cleared); false otherwise.
     bool Draw(TrackerConfig& cfg);
 
-private:
+  private:
     bool pendingOpen_ = false;
     bool capturing_ = false;
     std::string commandId_;

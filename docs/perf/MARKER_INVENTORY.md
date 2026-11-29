@@ -6,7 +6,7 @@
 > vendored `ThirdParty/` excluded. Slice 4 of
 > `docs/plans/shipped/pillar-1-2-perf-review-system.md`.
 
-Last regenerated at: 2026-11-28T23:50:52Z
+Last regenerated at: 2026-11-29T00:18:22Z
 
 ## Committed markers
 
@@ -16,7 +16,7 @@ Production scopes that ship in every build. Names are stable contract surface â€
 
 | location | scope name |
 |---|---|
-| `Source/Plugins/Whisper/WhisperPlugin.cpp:1182` | `SmatchetWhisperSetupBanner::Render` |
+| `Source/Plugins/Whisper/WhisperPlugin.cpp:1190` | `SmatchetWhisperSetupBanner::Render` |
 
 ### Source/Core / Commands
 
