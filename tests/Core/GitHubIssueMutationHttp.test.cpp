@@ -5,6 +5,7 @@
 // request, so cases run under TestEnvGuard with the loopback config saved into the
 // guard's private dir (JiraIssueMutationHttp / PlaneIssueMutationHttp precedent).
 
+#include "BackendAuditTrail.h"
 #include "GitHubClient.h"
 #include "HttpRequestCapture.h"
 #include "JiraCatalogHttpFixture.h"
@@ -15,7 +16,9 @@
 
 #include <nlohmann/json.hpp>
 
+#include <chrono>
 #include <string>
+#include <thread>
 #include <vector>
 
 using smatchet_tests::HttpRequestCapture;
@@ -203,6 +206,27 @@ TEST_CASE("GitHub UpdateIssueFields — failure statuses classify into the Track
         CHECK_FALSE(err.IsOk());
         CHECK(err.Detail.find("owner/repo#N") != std::string::npos);
         CHECK(fx.RequestCount(kIssuePath) == 0);
+    }
+    SUBCASE("a rejected PATCH records exactly one failed audit result carrying the returned detail") {
+        fx.ScriptStatus(kIssuePath, 400, "PATCH");
+        const TrackerError err = client.UpdateIssueFields("o/r#7", fields);
+        REQUIRE_FALSE(err.IsOk());
+
+        // The audit writer is async: poll the readback for the result line (2 s budget).
+        std::vector<nlohmann::json> failedResults;
+        for (int attempt = 0; attempt < 200 && failedResults.empty(); ++attempt) {
+            for (const auto& e : BackendAuditTrail::ReadRecentEvents(500).value_or(std::vector<nlohmann::json>{})) {
+                if (e.value("action", std::string()) == "issue_update_fields" &&
+                    e.value("phase", std::string()) == "result" && e.value("success", true) == false) {
+                    failedResults.push_back(e);
+                }
+            }
+            if (failedResults.empty()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+        }
+        REQUIRE(failedResults.size() == 1);
+        CHECK(failedResults.front().value("error", std::string()) == err.Detail);
     }
 }
 
