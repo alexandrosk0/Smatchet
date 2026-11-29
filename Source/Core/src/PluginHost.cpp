@@ -5,12 +5,13 @@
 
 #if defined(SMATCHET_WITH_MCP)
 #include "McpPlugin.h"
-#include <cstring>
-#include <string>
+#include "PluginMcpStatusCapability.h"
 #endif
 
 #include <algorithm>
+#include <cstring>
 #include <exception>
+#include <string>
 
 void PluginHost::Register(std::unique_ptr<IPlugin> plugin) {
     if (plugin) {
@@ -76,17 +77,86 @@ void PluginHost::OnStop() {
 #endif
 }
 
+bool PluginHost::IsDisabled(const std::vector<std::string>& disabled, const char* pluginId) {
+    return std::find(disabled.begin(), disabled.end(), pluginId) != disabled.end();
+}
+
+std::vector<smatchet::plugins::PreferencesPageEntry> PluginHost::CollectPreferencesPages(const char* categoryId) const {
+    std::vector<smatchet::plugins::PreferencesPageEntry> pages;
+    if (categoryId == nullptr) {
+        return pages;
+    }
+    // Re-queried each call (a cached capability pointer would dangle if SyncMcpPluginWithConfig
+    // removed the plugin). The vector allocates only when a page actually matches.
+    for (const std::unique_ptr<IPlugin>& p : plugins_) {
+        if (!p || IsDisabled(disabledPages_, p->Id())) {
+            continue;
+        }
+        IPluginPreferencesPage* page = QueryPluginCapability<IPluginPreferencesPage>(*p);
+        if (page != nullptr && std::strcmp(page->PreferencesCategoryId(), categoryId) == 0) {
+            pages.emplace_back(p.get(), page);
+        }
+    }
+    smatchet::plugins::SortPreferencesPages(pages);
+    return pages;
+}
+
+void PluginHost::DrawPreferencesPages(IAppThreading& app, UiDrawSession& d, const char* categoryId) {
+    if (plugins_.empty()) {
+        return;
+    }
+    const std::vector<smatchet::plugins::PreferencesPageEntry> pages = CollectPreferencesPages(categoryId);
+    for (const smatchet::plugins::PreferencesPageEntry& entry : pages) {
+        try {
+            entry.second->DrawPreferencesPage(app, d);
+        } catch (const std::exception& ex) {
+            LOG_ERROR("PluginHost: preferences page of plugin '%s' threw (%s); disabled for this session",
+                      entry.first->Id(), ex.what());
+            disabledPages_.emplace_back(entry.first->Id());
+        } catch (...) {
+            LOG_ERROR("PluginHost: preferences page of plugin '%s' threw an unknown exception; disabled for this "
+                      "session",
+                      entry.first->Id());
+            disabledPages_.emplace_back(entry.first->Id());
+        }
+    }
+}
+
+bool PluginHost::DrawMainWindowBanners(IAppThreading& app, TrackerConfig& cfg) {
+    bool wantsSave = false;
+    for (const std::unique_ptr<IPlugin>& p : plugins_) {
+        if (!p || IsDisabled(disabledBanners_, p->Id())) {
+            continue;
+        }
+        IPluginMainWindowBanner* banner = QueryPluginCapability<IPluginMainWindowBanner>(*p);
+        if (banner == nullptr) {
+            continue;
+        }
+        try {
+            wantsSave = banner->DrawMainWindowBanner(app, cfg) || wantsSave;
+        } catch (const std::exception& ex) {
+            LOG_ERROR("PluginHost: banner of plugin '%s' threw (%s); disabled for this session", p->Id(), ex.what());
+            disabledBanners_.emplace_back(p->Id());
+        } catch (...) {
+            LOG_ERROR("PluginHost: banner of plugin '%s' threw an unknown exception; disabled for this session",
+                      p->Id());
+            disabledBanners_.emplace_back(p->Id());
+        }
+    }
+    return wantsSave;
+}
+
 #if defined(SMATCHET_WITH_MCP)
 McpServerStatus PluginHost::GetMcpServerStatus() const {
-    // Ask each plugin via the virtual TryGetMcpStatusSnapshot hook on IPlugin so the host
-    // doesn't need RTTI / a McpPlugin include. Only McpPlugin overrides the hook; other
-    // plugins return false and we skip them.
+    // Ask each plugin for its McpStatus capability so the host doesn't need RTTI / a McpPlugin
+    // include. Only McpPlugin implements it; other plugins answer nullptr and are skipped.
     for (size_t i = 0; i < plugins_.size(); ++i) {
         if (!plugins_[i]) {
             continue;
         }
+        IPluginMcpStatus* cap = QueryPluginCapability<IPluginMcpStatus>(*plugins_[i]);
         McpServerStatus s;
-        if (plugins_[i]->TryGetMcpStatusSnapshot(s)) {
+        if (cap != nullptr && cap->TryGetMcpStatusSnapshot(s)) {
             return s;
         }
     }
@@ -152,9 +222,3 @@ void PluginHost::SyncMcpPluginWithConfig(AppController& app, const TrackerConfig
     }
 }
 #endif
-
-
-
-
-
-

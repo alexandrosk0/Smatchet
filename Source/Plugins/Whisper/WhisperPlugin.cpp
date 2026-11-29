@@ -24,11 +24,14 @@
 #include "SilenceTrim.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetToast.h"
+#include "UiPerfMonitor.h"
 #include "WavWriter.h"
 #include "WhisperApiClient.h"
 #include "WhisperApiKeyResolve.h"
 #include "WhisperConsentGate.h"
 #include "WhisperLocal.h"
+#include "WhisperPreferencesPage.h"
+#include "WhisperSetupBanner.h"
 #include "WindowsAudioCapture.h"
 
 #include "imgui.h"
@@ -249,7 +252,7 @@ smatchet::cmd::Command BuildStatusCommand(WhisperPlugin::PhaseEState* state) {
 // A single ModelDownloader instance is owned at file scope so download state
 // survives a CLI re-invocation (the user issues `whisper.download-model` and
 // then `whisper.model-progress` repeatedly on the same process). The setup
-// banner has its own instance (SmatchetWhisperSetupBanner.cpp); banner vs.
+// banner has its own instance (WhisperSetupBanner.cpp); banner vs.
 // CLI are intentionally distinct so the banner is not interrupted by a CLI
 // poll that happens to land on the same model.
 
@@ -1162,6 +1165,31 @@ WhisperPlugin* WhisperPlugin::InstanceForUi() { return g_whisperPluginInstance; 
 
 WhisperPlugin::WhisperPlugin() : phaseE_(std::make_unique<PhaseEState>()) {}
 WhisperPlugin::~WhisperPlugin() = default;
+
+void* WhisperPlugin::QueryCapability(PluginCapabilityId id) {
+    // static_cast to the capability base first: under multiple inheritance a void* taken from
+    // `this` would point at the IPlugin subobject.
+    if (id == PluginCapabilityId::MainWindowBanner) {
+        return static_cast<IPluginMainWindowBanner*>(this);
+    }
+    if (id == PluginCapabilityId::PreferencesPage) {
+        return static_cast<IPluginPreferencesPage*>(this);
+    }
+    return nullptr;
+}
+
+void WhisperPlugin::DrawPreferencesPage(IAppThreading& app, UiDrawSession& d) {
+    smatchet::whisper::prefs::DrawPage(*this, app, d);
+}
+
+bool WhisperPlugin::DrawMainWindowBanner(IAppThreading& app, TrackerConfig& cfg) {
+    // The plugin owns the visibility test: once the user has answered, nothing draws.
+    if (cfg.WhisperSetupCompleted) {
+        return false;
+    }
+    SMATCHET_UI_PERF_SCOPE("SmatchetWhisperSetupBanner::Render");
+    return smatchet::whisper::banner::Render(app, cfg);
+}
 
 bool WhisperPlugin::ReregisterHotkey(const std::string& descriptor, std::string& outError) {
     outError.clear();

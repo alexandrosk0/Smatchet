@@ -1,6 +1,6 @@
 #pragma once
 
-// SmatchetWhisperSetupBanner — first-run dictation consent banner pinned to
+// WhisperSetupBanner — first-run dictation consent banner pinned to
 // the top of the main window immediately under the menu bar.
 //
 // Lifecycle: visible while `cfg.WhisperSetupCompleted == false`. Three
@@ -32,8 +32,9 @@ namespace banner {
 
 /// Renders the banner if `cfg.WhisperSetupCompleted` is false. Returns
 /// true when the caller should re-save the config (a button click changed
-/// fields on cfg). The caller (SmatchetUI.cpp main draw) is responsible
-/// for `ConfigManager::Save(cfg)` on a true return.
+/// fields on cfg). The caller (WhisperPlugin::DrawMainWindowBanner, reached
+/// through PluginHost::DrawMainWindowBanners) returns that flag to the host,
+/// which persists cfg through the debounced async save.
 ///
 /// MUST be called between the main menu bar and the dock space — the
 /// banner uses ImGui::SetNextWindowPos to pin itself to the top of the

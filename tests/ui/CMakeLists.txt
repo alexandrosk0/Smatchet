@@ -33,6 +33,8 @@ set(_SMATCHET_UI_TEST_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/ai_assistant_enter_send.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ai_assistant_input_paste_overflow.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ai_prefs_autosave_flow.test.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/plugin_surface_host.test.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/whisper_setup_banner.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ai_assistant_preferences_docking.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ai_assistant_preferences_enter_send.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ai_assistant_preferences_validation_banner.test.cpp"

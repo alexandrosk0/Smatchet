@@ -2,6 +2,7 @@
 #include "SmatchetUI.h"
 #include "DraftStore.h"
 #include "AppController.h"
+#include "PluginHost.h"
 #include <nlohmann/json.hpp> // fan-in Phase 2: AppController.h closed the transitive json door (json_fwd); this TU uses nlohmann::json directly.
 #include "SmatchetViewVisibility.h"
 #include "SmatchetBottomPanelDrag.h"
@@ -56,7 +57,6 @@
 #include "SmatchetImGuiFonts.h"
 #include "SmatchetLocalization.h"
 #if defined(SMATCHET_WITH_WHISPER)
-#include "SmatchetWhisperSetupBanner.h"
 #include "SmatchetWhisperOverlayUi.h"
 #include "DictationInsertionRouter.h"
 #endif
@@ -980,17 +980,16 @@ void SmatchetUI::drawChromeAndModeToggles(AppController& app, UiDrawSession& d) 
         SMATCHET_UI_PERF_SCOPE("SmatchetToolbarUi::Draw");
         toolbar_.Draw(app, d.cfg);
     }
-#if defined(SMATCHET_WITH_WHISPER)
-    // Whisper first-run dictation setup banner — pinned under the menu bar,
-    // visible only while cfg.WhisperSetupCompleted == false. Renders nothing
-    // once the user has answered (Enable / No thanks). See
-    // docs/plans/shipped/whisper-dictation.md § Setup banner spec.
-    if (!d.cfg.WhisperSetupCompleted && !d.cfg.ZenMode) {
-        SMATCHET_UI_PERF_SCOPE("SmatchetWhisperSetupBanner::Render");
-        if (smatchet::whisper::banner::Render(app, d.cfg)) {
-            ConfigManager::Save(d.cfg);
+    // Plugin-contributed banners under the toolbar (each plugin owns its visibility test), e.g. the
+    // Whisper first-run dictation setup banner. Zen mode suppresses them all.
+    if (!d.cfg.ZenMode) {
+        if (::PluginHost* ph = app.RuntimePluginHost()) {
+            if (ph->DrawMainWindowBanners(app, d.cfg)) {
+                MarkPrefsDirty(d); // debounced, written off the UI thread by the config-save worker
+            }
         }
     }
+#if defined(SMATCHET_WITH_WHISPER)
     // Phase E — floating amplitude-meter overlay while push-to-talk capture is
     // active. Cheap when idle (single atomic load + early return); when active
     // draws one ImGui::ProgressBar + a Cancel button.

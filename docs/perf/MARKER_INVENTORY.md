@@ -6,11 +6,17 @@
 > vendored `ThirdParty/` excluded. Slice 4 of
 > `docs/plans/shipped/pillar-1-2-perf-review-system.md`.
 
-Last regenerated at: 2026-11-03T21:09:56Z
+Last regenerated at: 2026-11-29T00:18:22Z
 
 ## Committed markers
 
 Production scopes that ship in every build. Names are stable contract surface â€” `perf.snapshot` keys, baseline rows, agent reports.
+
+### Plugins / Whisper
+
+| location | scope name |
+|---|---|
+| `Source/Plugins/Whisper/WhisperPlugin.cpp:1190` | `SmatchetWhisperSetupBanner::Render` |
 
 ### Source/Core / Commands
 
@@ -22,60 +28,60 @@ Production scopes that ship in every build. Names are stable contract surface â€
 
 | location | scope name |
 |---|---|
-| `Source/Core/src/SmatchetGridFieldEditPipeline.cpp:254` | `grid.cell_commit_pump` |
-| `Source/Core/src/Tracker/TrackerGridFieldDisplay.cpp:130` | `TryRenderIssueRestrictionField` |
-| `Source/Core/src/Tracker/TrackerGridFieldDisplay.cpp:143` | `RenderAttachmentsField` |
-| `Source/Core/src/Tracker/TrackerGridFieldDisplay.cpp:329` | `RenderWatchersField` |
-| `Source/Core/src/Tracker/TrackerGridFieldDisplay.cpp:428` | `RenderVotesField` |
-| `Source/Core/src/Tracker/TrackerGridFieldDisplay.cpp:498` | `RenderWorklogField` |
-| `Source/Core/src/Tracker/TrackerGridFieldDisplay.cpp:94` | `TryRenderProgressJsonField` |
+| `Source/Core/src/SmatchetGridFieldEditPipeline.cpp:613` | `grid.cell_commit_pump` |
+| `Source/Core/src/Tracker/TrackerGridFieldDisplay.cpp:131` | `TryRenderIssueRestrictionField` |
+| `Source/Core/src/Tracker/TrackerGridFieldDisplay.cpp:144` | `RenderAttachmentsField` |
+| `Source/Core/src/Tracker/TrackerGridFieldDisplay.cpp:330` | `RenderWatchersField` |
+| `Source/Core/src/Tracker/TrackerGridFieldDisplay.cpp:429` | `RenderVotesField` |
+| `Source/Core/src/Tracker/TrackerGridFieldDisplay.cpp:499` | `RenderWorklogField` |
+| `Source/Core/src/Tracker/TrackerGridFieldDisplay.cpp:95` | `TryRenderProgressJsonField` |
 
 ### Source/Core / UI
 
 | location | scope name |
 |---|---|
-| `Source/Core/src/Ui/SmatchetActiveProjectGridCells.cpp:621` | `activeProject:grid.newIssue` |
-| `Source/Core/src/Ui/SmatchetActiveProjectGridCells.cpp:646` | `activeProject:grid.rectSel.keys` |
-| `Source/Core/src/Ui/SmatchetActiveProjectGridTable.cpp:1061` | `activeProject:grid.rows` |
-| `Source/Core/src/Ui/SmatchetActiveProjectGridTable.cpp:1179` | `activeProject:grid.post` |
-| `Source/Core/src/Ui/SmatchetActiveProjectGridTable.cpp:874` | `activeProject:grid.setup` |
-| `Source/Core/src/Ui/SmatchetActiveProjectGridTable.cpp:962` | `activeProject:grid.sort` |
-| `Source/Core/src/Ui/SmatchetActiveProjectGridUi.cpp:532` | `activeProject:header` |
-| `Source/Core/src/Ui/SmatchetAiAssistantUi.cpp:385` | `ai_chat.history.pin_strip` |
-| `Source/Core/src/Ui/SmatchetAiAssistantUi.cpp:626` | `ai_chat.history.render_turn` |
-| `Source/Core/src/Ui/SmatchetAiAssistantUi.cpp:739` | `ai_chat.history.draw` |
+| `Source/Core/src/Ui/SmatchetActiveProjectGridCells.cpp:741` | `activeProject:grid.newIssue` |
+| `Source/Core/src/Ui/SmatchetActiveProjectGridCells.cpp:766` | `activeProject:grid.rectSel.keys` |
+| `Source/Core/src/Ui/SmatchetActiveProjectGridTable.cpp:1051` | `activeProject:grid.sort` |
+| `Source/Core/src/Ui/SmatchetActiveProjectGridTable.cpp:1188` | `activeProject:grid.rows` |
+| `Source/Core/src/Ui/SmatchetActiveProjectGridTable.cpp:1314` | `activeProject:grid.post` |
+| `Source/Core/src/Ui/SmatchetActiveProjectGridTable.cpp:957` | `activeProject:grid.setup` |
+| `Source/Core/src/Ui/SmatchetActiveProjectGridUi.cpp:711` | `activeProject:header` |
+| `Source/Core/src/Ui/SmatchetAiAssistantUi.cpp:394` | `ai_chat.history.pin_strip` |
+| `Source/Core/src/Ui/SmatchetAiAssistantUi.cpp:635` | `ai_chat.history.render_turn` |
+| `Source/Core/src/Ui/SmatchetAiAssistantUi.cpp:748` | `ai_chat.history.draw` |
 | `Source/Core/src/Ui/SmatchetGridPaneWindows.cpp:155` | `pane.render` |
-| `Source/Core/src/Ui/SmatchetGridPaneWindows.cpp:187` | `pane.switch` |
-| `Source/Core/src/Ui/SmatchetUI.cpp:1214` | `drawLegacyStartupBanner` |
-| `Source/Core/src/Ui/SmatchetUI.cpp:1228` | `SmatchetPerfUi::DrawWindow` |
-| `Source/Core/src/Ui/SmatchetUI.cpp:1251` | `SmatchetUserInfoUi::DrawWindow` |
-| `Source/Core/src/Ui/SmatchetUI.cpp:1281` | `drawPreferencesWindow` |
-| `Source/Core/src/Ui/SmatchetUI.cpp:1285` | `drawViewsDashboardWindow` |
-| `Source/Core/src/Ui/SmatchetUI.cpp:1292` | `drawActiveProjectWindow` |
-| `Source/Core/src/Ui/SmatchetUI.cpp:1298` | `drawAttachmentPreviewWindow` |
-| `Source/Core/src/Ui/SmatchetUI.cpp:1302` | `drawBulkImportWindow` |
-| `Source/Core/src/Ui/SmatchetUI.cpp:1306` | `drawBulkExportWindow` |
-| `Source/Core/src/Ui/SmatchetUI.cpp:1310` | `DrawPlanDocViewer` |
-| `Source/Core/src/Ui/SmatchetUI.cpp:1376` | `SmatchetToastManager::Render` |
-| `Source/Core/src/Ui/SmatchetUI.cpp:1397` | `DrawStatusBarAutoHide` |
-| `Source/Core/src/Ui/SmatchetUI.cpp:1403` | `drawAuditWindow` |
-| `Source/Core/src/Ui/SmatchetUI.cpp:1408` | `drawAiAssistantPanel` |
-| `Source/Core/src/Ui/SmatchetUI.cpp:1413` | `TrackerGridFieldDisplay::DrawWatchersListWindow` |
-| `Source/Core/src/Ui/SmatchetUI.cpp:1417` | `TrackerGridFieldDisplay::DrawVotesListWindow` |
-| `Source/Core/src/Ui/SmatchetUI.cpp:1422` | `SmatchetDrawMcpServerWindow` |
-| `Source/Core/src/Ui/SmatchetUI.cpp:1427` | `drawLogWindow` |
-| `Source/Core/src/Ui/SmatchetUI.cpp:1437` | `SmatchetDrawNotificationCenterWindow` |
-| `Source/Core/src/Ui/SmatchetUI.cpp:1562` | `ViewState::SaveDebounced` |
-| `Source/Core/src/Ui/SmatchetUI.cpp:1582` | `config_save::EnqueueTrackerConfig (prefs-debounced)` |
-| `Source/Core/src/Ui/SmatchetUI.cpp:408` | `SmatchetUI::Draw` |
-| `Source/Core/src/Ui/SmatchetUI.cpp:786` | `ViewState::EnsureLoaded` |
-| `Source/Core/src/Ui/SmatchetUI.cpp:841` | `TickTrackerConnectivityMonitor` |
-| `Source/Core/src/Ui/SmatchetUI.cpp:878` | `MainThreadDispatcher::Drain` |
-| `Source/Core/src/Ui/SmatchetUI.cpp:882` | `drawEnsureCatalogAndInitialSync` |
-| `Source/Core/src/Ui/SmatchetUI.cpp:910` | `drawMainMenuBar` |
-| `Source/Core/src/Ui/SmatchetUI.cpp:914` | `SmatchetToolbarUi::Draw` |
-| `Source/Core/src/Ui/SmatchetUI.cpp:923` | `SmatchetWhisperSetupBanner::Render` |
-| `Source/Core/src/Ui/SmatchetUI.cpp:932` | `SmatchetWhisperOverlayUi::Render` |
+| `Source/Core/src/Ui/SmatchetGridPaneWindows.cpp:191` | `pane.switch` |
+| `Source/Core/src/Ui/SmatchetUI.cpp:1266` | `drawLegacyStartupBanner` |
+| `Source/Core/src/Ui/SmatchetUI.cpp:1280` | `SmatchetPerfUi::DrawWindow` |
+| `Source/Core/src/Ui/SmatchetUI.cpp:1303` | `SmatchetUserInfoUi::DrawWindow` |
+| `Source/Core/src/Ui/SmatchetUI.cpp:1333` | `drawPreferencesWindow` |
+| `Source/Core/src/Ui/SmatchetUI.cpp:1337` | `drawViewsDashboardWindow` |
+| `Source/Core/src/Ui/SmatchetUI.cpp:1344` | `drawActiveProjectWindow` |
+| `Source/Core/src/Ui/SmatchetUI.cpp:1350` | `drawAttachmentPreviewWindow` |
+| `Source/Core/src/Ui/SmatchetUI.cpp:1354` | `drawBulkImportWindow` |
+| `Source/Core/src/Ui/SmatchetUI.cpp:1358` | `drawBulkExportWindow` |
+| `Source/Core/src/Ui/SmatchetUI.cpp:1362` | `DrawPlanDocViewer` |
+| `Source/Core/src/Ui/SmatchetUI.cpp:1428` | `SmatchetToastManager::Render` |
+| `Source/Core/src/Ui/SmatchetUI.cpp:1449` | `DrawStatusBarAutoHide` |
+| `Source/Core/src/Ui/SmatchetUI.cpp:1455` | `drawAuditWindow` |
+| `Source/Core/src/Ui/SmatchetUI.cpp:1460` | `drawAiAssistantPanel` |
+| `Source/Core/src/Ui/SmatchetUI.cpp:1465` | `TrackerGridFieldDisplay::DrawWatchersListWindow` |
+| `Source/Core/src/Ui/SmatchetUI.cpp:1469` | `TrackerGridFieldDisplay::DrawVotesListWindow` |
+| `Source/Core/src/Ui/SmatchetUI.cpp:1474` | `SmatchetDrawMcpServerWindow` |
+| `Source/Core/src/Ui/SmatchetUI.cpp:1479` | `drawLogWindow` |
+| `Source/Core/src/Ui/SmatchetUI.cpp:1489` | `SmatchetDrawNotificationCenterWindow` |
+| `Source/Core/src/Ui/SmatchetUI.cpp:1493` | `SmatchetDrawLeftViewHistoryWindow` |
+| `Source/Core/src/Ui/SmatchetUI.cpp:1618` | `ViewState::SaveDebounced` |
+| `Source/Core/src/Ui/SmatchetUI.cpp:1638` | `config_save::EnqueueTrackerConfig (prefs-debounced)` |
+| `Source/Core/src/Ui/SmatchetUI.cpp:424` | `SmatchetUI::Draw` |
+| `Source/Core/src/Ui/SmatchetUI.cpp:830` | `ViewState::EnsureLoaded` |
+| `Source/Core/src/Ui/SmatchetUI.cpp:889` | `TickTrackerConnectivityMonitor` |
+| `Source/Core/src/Ui/SmatchetUI.cpp:926` | `MainThreadDispatcher::Drain` |
+| `Source/Core/src/Ui/SmatchetUI.cpp:932` | `drawEnsureCatalogAndInitialSync` |
+| `Source/Core/src/Ui/SmatchetUI.cpp:967` | `drawMainMenuBar` |
+| `Source/Core/src/Ui/SmatchetUI.cpp:971` | `SmatchetToolbarUi::Draw` |
+| `Source/Core/src/Ui/SmatchetUI.cpp:988` | `SmatchetWhisperOverlayUi::Render` |
 
 ### Source/Core / headers
 
@@ -88,14 +94,14 @@ Production scopes that ship in every build. Names are stable contract surface â€
 
 | location | scope name |
 |---|---|
-| `Source/Core/src/AppController_LuaBindings_Draw.cpp:1167` | `LuaWindow::Record` |
-| `Source/Core/src/AppController_LuaBindings_Draw.cpp:1233` | `LuaWindow::Replay` |
-| `Source/Core/src/AppController_LuaBindings_Draw.cpp:486` | `LuaDrawList::Replay` |
-| `Source/Core/src/AppController_LuaBindings_Draw.cpp:601` | `LuaDrawList::Record` |
-| `Source/Core/src/AppController_PaneContexts.cpp:697` | `AppController::TickAllContexts` |
-| `Source/Core/src/AppController_PaneContexts.cpp:744` | `AppController::TickChangeMonitors` |
+| `Source/Core/src/AppController_LuaBindings_Draw.cpp:1194` | `LuaWindow::Record` |
+| `Source/Core/src/AppController_LuaBindings_Draw.cpp:1260` | `LuaWindow::Replay` |
+| `Source/Core/src/AppController_LuaBindings_Draw.cpp:488` | `LuaDrawList::Replay` |
+| `Source/Core/src/AppController_LuaBindings_Draw.cpp:626` | `LuaDrawList::Record` |
+| `Source/Core/src/AppController_PaneContexts.cpp:574` | `AppController::TickAllContexts` |
+| `Source/Core/src/AppController_PaneContexts.cpp:621` | `AppController::TickChangeMonitors` |
 | `Source/Core/src/CompactDateFormat.cpp:243` | `FormatCompactJiraDateForDisplay` |
-| `Source/Core/src/TicketFieldEditor.cpp:1191` | `RenderFieldCell` |
+| `Source/Core/src/TicketFieldEditor.cpp:1351` | `RenderFieldCell` |
 
 ## In-flight `perf_temp:*` markers
 
