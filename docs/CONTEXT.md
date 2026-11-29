@@ -84,6 +84,10 @@ Vocabulary for off-UI-thread work and the object-lifetime rules that keep it cra
 - **Facet (`IApp*`)** — a narrow interface under `Interfaces/` that `AppController` implements, so a caller can depend on a slice of it instead of the concrete class.
 - **Per-frame getter** — a getter called every frame by a draw loop. A facet may declare it; the cost accepted is one virtual call per getter per frame (a call through the concrete `AppController&` is also virtual unless the compiler devirtualizes it). Per-frame callers keep binding the concrete `AppController&` so they do not depend on a facet header.
 
+## Persistence
+
+- **Persistence leaf** — The `src/Persistence/` directory: code that stores or retrieves cached data durably, or the pure payload and path logic those storage services call. Membership follows what a file does, not whether its name ends in `Cache`; a cache that is purely in memory is not part of it.
+
 ## Plugin architecture
 
 Optional Smatchet plugins gated by compile-time flags. See `Source/Plugins/` directory + `AGENTS.md` § Optional plugins.

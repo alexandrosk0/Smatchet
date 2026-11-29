@@ -1,8 +1,9 @@
 # Plan — Reopen: give the files at the Core root directories
+<!-- plan-date: 2026-11-25 -->
 
 > **Slug**: `core-root-directory-layout-reopen` (matches this file's basename without `.md`).
 >
-> **Status**: `active` — the machine-readable lifecycle marker. Values: `active` (driving in-flight work) · `shipped` (post-ship sections populated + all cited PRs merged — this file belongs in `docs/plans/shipped/`) · `blocked` / `deferred` (paused — one-line why). **Flip to `shipped` in the SAME post-ship PR that fills § Implementation log AND `git mv`s this file active → shipped** (see § Archive). `agents/scripts/core/plan-archival-owed.sh` nags at SessionStart if any `active/` plan is marked `shipped` but never moved.
+> **Status**: `shipped` — the machine-readable lifecycle marker. Values: `active` (driving in-flight work) · `shipped` (post-ship sections populated + all cited PRs merged — this file belongs in `docs/plans/shipped/`) · `blocked` / `deferred` (paused — one-line why). **Flip to `shipped` in the SAME post-ship PR that fills § Implementation log AND `git mv`s this file active → shipped** (see § Archive). `agents/scripts/core/plan-archival-owed.sh` nags at SessionStart if any `active/` plan is marked `shipped` but never moved.
 >
 > **Usage**: copy this template to `docs/plans/active/<slug>.md` as the first step of any new plan. Fill every section. Sections that genuinely don't apply get `N/A — <one-line reason>`, not deletion — the headings drive the "did you consider this?" forcing function for every author + reviewer agent.
 >
@@ -12,7 +13,7 @@
 
 ## Context
 
-**DRAFT — awaiting the owner's accept or reject. No implementation is authorised by this file.**
+**Owner accepted option (b) on 2026-11-28 (the cache-cluster `.cpp` pilot into `Source/Core/src/Persistence/`, with the stop condition below); options (c) and (d) and every other cluster are not authorised.**
 
 Earlier in this session the orchestrator recommended moving the files at the root of `Source/Core/src/` and `Source/Core/include/` into named subdirectories. It made that recommendation before reading the project's records. The records show the project already weighed this and chose otherwise. The owner asked for a plan that makes the case for reopening, as strongly as the evidence allows and no stronger.
 
@@ -79,7 +80,7 @@ Other registrations, checked per cluster:
 
 Take **(b), the cache-cluster pilot only**: move the six cache `.cpp` files into `Source/Core/src/Persistence/`, headers stay put. It is the one move whose benefit (a leaf that already exists and already claims these files) needs no new structure, and whose registrations are all visible. The six `.cpp` compile in the container (`posix-core-check`) and the six `SmatchetTsanTests` literals are exercised there; the six `SmatchetTests` literals (`tests/CMakeLists.txt:1605-1633`) are CI-only. Reject (c) and (d). Pair (a)'s cheap gap fix: if the owner wants AI routed, add an `ai` route to `docs/area-map.json` as a separate change.
 
-**Stop condition.** Stop after the pilot. Do not plan a second cluster unless (1) the pilot merged with no gate override and no strict-zone deviation, and (2) a second cluster has a leaf `AGENTS.md` with real content first (CONTEXT-MAP § Growth path: "Add a leaf when content exists"). Revert the pilot if any strict-zone rule needs a new `SMATCHET_DEVIATION` to land it.
+**Stop condition.** Stop after the pilot. Do not plan a second cluster unless (1) the pilot merged with no gate override except the `tests-out-of-band` label for pure renames (which the test-delta gate and the PR template themselves name) and no strict-zone deviation, and (2) a second cluster has a leaf `AGENTS.md` with real content first (CONTEXT-MAP § Growth path: "Add a leaf when content exists"). Revert the pilot if any strict-zone rule needs a new `SMATCHET_DEVIATION` to land it.
 
 ## Interface contracts
 
@@ -93,12 +94,12 @@ N/A for a Symbol / CMake-variable table — no symbol or CMake variable is added
 
 **Moves (`git mv`, pure renames, own commit):**
 
-1. [`Source/Core/src/EditMetaCacheService.cpp`](../../../Source/Core/src/EditMetaCacheService.cpp) → `Source/Core/src/Persistence/EditMetaCacheService.cpp`
-2. [`Source/Core/src/IssueTransitionsCacheService.cpp`](../../../Source/Core/src/IssueTransitionsCacheService.cpp) → `Source/Core/src/Persistence/`
-3. [`Source/Core/src/ProjectComponentsCacheService.cpp`](../../../Source/Core/src/ProjectComponentsCacheService.cpp) → `Source/Core/src/Persistence/`
-4. [`Source/Core/src/AttachmentDiskCache.cpp`](../../../Source/Core/src/AttachmentDiskCache.cpp) → `Source/Core/src/Persistence/`
-5. [`Source/Core/src/AttachmentCachePure.cpp`](../../../Source/Core/src/AttachmentCachePure.cpp) → `Source/Core/src/Persistence/`
-6. [`Source/Core/src/LookupPayloadsPure.cpp`](../../../Source/Core/src/LookupPayloadsPure.cpp) → `Source/Core/src/Persistence/`
+1. [`Source/Core/src/EditMetaCacheService.cpp`](../../../Source/Core/src/Persistence/EditMetaCacheService.cpp) → `Source/Core/src/Persistence/EditMetaCacheService.cpp`
+2. [`Source/Core/src/IssueTransitionsCacheService.cpp`](../../../Source/Core/src/Persistence/IssueTransitionsCacheService.cpp) → `Source/Core/src/Persistence/`
+3. [`Source/Core/src/ProjectComponentsCacheService.cpp`](../../../Source/Core/src/Persistence/ProjectComponentsCacheService.cpp) → `Source/Core/src/Persistence/`
+4. [`Source/Core/src/AttachmentDiskCache.cpp`](../../../Source/Core/src/Persistence/AttachmentDiskCache.cpp) → `Source/Core/src/Persistence/`
+5. [`Source/Core/src/AttachmentCachePure.cpp`](../../../Source/Core/src/Persistence/AttachmentCachePure.cpp) → `Source/Core/src/Persistence/`
+6. [`Source/Core/src/LookupPayloadsPure.cpp`](../../../Source/Core/src/Persistence/LookupPayloadsPure.cpp) → `Source/Core/src/Persistence/`
 
 None includes a src-local header, so the existing private root `Source/Core/src` still resolves everything. `file(GLOB_RECURSE CORE_SOURCES …)` at `Source/Core/CMakeLists.txt:30` picks them up.
 
@@ -162,7 +163,7 @@ N/A — single slice, owner `Source/Core/src/Persistence/AGENTS.md`. Write set: 
 - **Bash-driver scenario / screenshot / sanitizer**: `posix-core-check` compiles the moved TUs in the container; `ninja-tsan-linux` covers `SmatchetTsanTests`. `bash agents/scripts/project/test-lint-rules.sh --diff origin/develop` clean; `include_cycle_audit.py` unchanged result. `git grep -nE 'Source/Core/src/(EditMetaCacheService|IssueTransitionsCacheService|ProjectComponentsCacheService|AttachmentDiskCache|AttachmentCachePure|LookupPayloadsPure)\.cpp'` returns only historical ledgers and shipped plans.
 - **Build gate**: `cmake --build --preset ninja-iter-msvc --target SmatchetStandalone SmatchetCore_DX12` (dual-target) — CI-only from a Linux container.
 - **Doc validation (blocks plan-doc PRs — keep this bullet)**: the canonical `scripts/dev/test-docs.sh` suite green (it enumerates the doc-validation steps — anchors / agent-contract / plan-index / ref-integrity / portable-purity / md_lint; defer to the script, don't hardcode the sub-step list here). A red doc-validation job blocks merge even though non-required.
-- **Plan stress-test — `grill-with-docs` (keep this bullet)**: stress-test this plan against the domain model + sharpen terms before finalising; record the outcome. Required for every plan — do not delete. **Still owed**: this draft skipped the grill pass; it must run before the plan is final.
+- **Plan stress-test — `grill-with-docs` (keep this bullet)**: stress-test this plan against the domain model + sharpen terms before finalising; record the outcome. Required for every plan — do not delete. **Done**: see § Verification (actual).
 - **Manual residue**: none.
 
 ## Open questions
@@ -180,28 +181,27 @@ N/A — single slice, owner `Source/Core/src/Persistence/AGENTS.md`. Write set: 
 - Header moves for the cache cluster — blocked by the back-edges; would need the Tracker schema types relocated first.
 
 ## Implementation log
-*(populated post-ship per `AGENTS.md` § Plan revision after implementation — bullet per shipped commit: `<sha> · <one-line summary>`)*
+
+- `de9e0b6` · plan banner: DRAFT replaced by the owner-acceptance note naming option (b).
+- `7414f47` · six `git mv` renames of the cache-service `.cpp` files into `Source/Core/src/Persistence/` (100% similarity, 0 lines changed).
+- registrations commit (the PR's third commit) · 12 `tests/CMakeLists.txt` literals, `EMC-01`/`EMC-02` in `scripts/dev/mutation-smoke-corpus.json`, the CONTEXT-MAP cache row, the `pane-stale-delete-collision` citation, this plan's own move-list links, and this post-ship record.
 
 ## Deviations from plan
-*(populated post-ship — what changed, removed, or deferred relative to the original plan, with one-line rationale per item)*
+
+- **Stale line numbers.** The 12 `tests/CMakeLists.txt` literals sat at `:298,307,312,314,317,318` and `:1709,1716,1721,1723,1736,1737` on the develop the pilot was cut from, not at the lines the plan cites. Edited by path match, so no effect on the result. The mutation-corpus lines (`:134`, `:142`), the CONTEXT-MAP row (`:41`) and the `pane-stale-delete-collision` line (`:75`) were still correct.
+- **Strict-zone size.** § Risks said 1,538 lines become strict; the six files total 2,033 lines.
+- **CONTEXT-MAP row.** Kept the five files that still sit outside the leaf directory (`AppController_LocalCacheDb.cpp`, `EditMetaScopePure.h`, `AttachmentUncachedStore.cpp`, `FileTimeSeconds.h`, `ListRegularFiles.h`) and added a parenthetical naming the six moved files, so the move stays discoverable from the map.
+- **Plan's own links.** The move list's link targets pointed at the old paths and failed `test-markdown-links` after the rename; repointed them to the new paths.
+- **Not edited: `docs/plans/cache-hardening.md`.** It cites the old `Source/Core/src/<file>.cpp` paths about a dozen times, many with line numbers, as an inventory of a different plan. The doc gates do not flag them (they are code spans, not links). Left as written: it was in flight when this PR opened and has since been archived, so its citations are now a historical record of the pre-move layout.
+- **No strict-zone deviation was needed.** The stop condition (revert if a strict-zone rule needs a new `SMATCHET_DEVIATION`) was not triggered.
+- **`grill-with-docs` run interactively with the owner on 2026-11-29 (after the PR opened); two outcomes, both folded in.** (a) Membership of `src/Persistence/` is by role, not by the `*Cache` name: a file belongs there if it stores or retrieves cached data durably (through `ILookupCache`, SQLite or disk) or is the pure payload/path logic that storage layer calls. The original reorg's `*Cache` pattern was shorthand, so all six moved files qualify (three cache services over `ILookupCache`, `AttachmentDiskCache` on disk, `AttachmentCachePure` and `LookupPayloadsPure` as pure helpers); an in-memory-only cache (no `ILookupCache`, no disk) would not belong there. Recorded in `docs/CONTEXT.md` as "Persistence leaf". (b) The stop condition's criterion (1) is reworded in § Approach: "no gate override and no strict-zone deviation" became "no gate override except the `tests-out-of-band` label for pure renames, which the test-delta gate and the PR template themselves name, and no strict-zone deviation". The pilot used exactly that one label, with the owner's approval. Reason: any cluster move is a pure rename and trips the same gate, so the literal wording could never be met.
+- **Open questions left open.** Whether the owner's harness generates the Persistence leaf `CLAUDE.md` shim, and whether to add an `ai` route to `docs/area-map.json`, stay with the owner. The `input-ux-w3-attachments-drop-paste` plan still edits the same CONTEXT-MAP Persistence row, so expect a textual conflict whichever of the two merges second.
 
 ## Verification (actual)
-*(populated post-ship — what was actually tested + result, passed / failed / not-run)*
 
-## Archive (post-ship — DO IN THIS PR, never a follow-up)
-*The `git mv` is the step that reliably gets dropped (empirically ~62% of post-ship plans drifted stale-in-place). Bind it to the impl-log write: in the SAME PR that populates the three sections above —*
-1. *flip the § Status header to `shipped`,*
-2. *`git mv docs/plans/active/<slug>.md docs/plans/shipped/<slug>.md`,*
-   > **Keep the literal `<slug>` placeholder in this committed step — do NOT
-   > expand it to this plan's real filename.** Writing the actual basename here
-   > manufactures a `docs/plans/shipped/<name>.md` path that points at a file
-   > still living in `active/` (the move hasn't happened yet), which
-   > `test-plan-ref-integrity.sh` reports as a dangling self-reference. The gate
-   > carves out the *placeholder* form on the Archive `git mv` line; the
-   > expanded form defeats that carve-out. Run the literal command with your
-   > slug substituted at the shell — never bake the expansion into the file.
-3. *regen the index: `bash agents/scripts/core/test-plan-index.sh --fix`.*
-
-*No ref-sweep — references use the tier-less form `docs/plans/<slug>.md` (the gates resolve it against any tier; PR #890), so the move can't break them. Write new plan references tier-less.*
-
-*(Delete this `## Archive` block as part of step 2 — once moved to `shipped/`, the file is reference material and the checklist has served its purpose.)*
+- **Strict-zone gates** (`agent-layer/agents/scripts/project/test-lint-rules.sh --diff origin/develop`, run by the code-review agent on the rename commit): exit 0, every sub-gate PASS (strict-zone, comment-noise, no-raw-new/deviation/no-detach, GLFW-in-core-headers, Pillar-6 offline, no-ui-include-in-domain, catch-all, function size, include-cycle/layer back-edge, AppController fan-in, agent size). `clang-format --dry-run`, `dup_audit.py --diff` and `function_size_audit.py --diff` clean; the largest moved file is 790 lines (under the 1,200 ceiling). **Not run**: `narrowing-conversions` (needs a clang compile db; Windows post-merge lane), cppcheck (not installed), clang-tidy (container version rejects the repo `.clang-tidy`).
+- **Compile**: `cmake --preset posix-core-check` + build passed; the six TUs compile from `src/Persistence/` (re-configured after the move because `CORE_SOURCES` is a GLOB). Passed.
+- **Tests**: `ninja-test-linux` configure and build passed; `SmatchetTsanTests` ran 1770 test cases, 1770 passed, 0 failed, 1 skipped (19,002 assertions). The 56 cases for the six moved files (EditMeta, IssueTransitions, ProjectComponents, LookupPayloads, AttachmentCache, AttachmentDisk) all pass. Passed.
+- **Doc validation**: `scripts/dev/test-docs.sh` 20 passed, 0 failed. Passed.
+- **Plan stress-test (`grill-with-docs`)**: run interactively with the owner on 2026-11-29; outcomes in Deviations.
+- **CI-only, not verified locally**: the `SmatchetTests` target (its six literals at `tests/CMakeLists.txt:1709-1737`), the MSVC / DX12 dual-target build, Unreal packaging, coverage, and the Windows clang-tidy lane.
