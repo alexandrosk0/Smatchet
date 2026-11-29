@@ -8,6 +8,9 @@
 // funcsize_preferences_tabs test drives Preferences, and restore the setup fields they change (and
 // mark the profile dirty) so a run leaves the profile as it found it.
 //
+// Run it through scripts/dev/test-ui-whisper-setup-banner.sh: the driver points the run at a throwaway
+// profile, so a run that dies after "No thanks" cannot leave a developer's own prompt answered.
+//
 // Not covered: "Enable" -> "Download + enable" (a real model download).
 
 #if defined(SMATCHET_BUILD_UI_TESTS) && defined(SMATCHET_WITH_WHISPER)
