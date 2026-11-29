@@ -1413,6 +1413,9 @@ add_executable(SmatchetTests
     # filter-before-tail, and the redacted-at-ingest property the command relies on —
     # are covered here so the required Windows lane carries them too.
     Core/LogTailSelect.test.cpp
+    # docs/plans/whisper-prefs-plugin-surface.md S1 — IPlugin capability query + page ordering.
+    # Header-only (PluginHost.cpp needs AppController and is not linked into this rig).
+    Core/PluginCapabilities.test.cpp
     # docs/plans/shipped/about-dialog-help-menu.md Slice 3 — Help > About pure data
     # layer. AboutInfo.cpp takes no AppController (version/repo arrive as strings),
     # so the rig links it without cpr/SQLite; it does pull HostMachineInfo.cpp (the

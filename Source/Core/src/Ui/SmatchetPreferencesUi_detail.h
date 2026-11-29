@@ -3,6 +3,7 @@
 #include "ConfigManager.h"
 #include "StringUtil.h"
 #include "Tracker/TrackerInputNormalisePure.h"
+#include "Ui/PreferencesSectionChrome.h" // PrefsSectionBegin / PrefsSectionEnd / PrefsSection
 
 #include <cstddef>
 #include <cstdint>
@@ -15,7 +16,6 @@
 class SmatchetUI;
 class AppController;
 class IAppCommands;        // fan-in Phase 6: keybindings tab takes the narrow registry facet
-class IAppThreading;       // fan-in Phase 6 T4: whisper tab only launches workers + posts back
 class IAppTicketMutations; // Scope A: templates tab forwards the field-lookup facet to Annotate prefs
 class IAppMeta;            // General tab: update check + quit
 class IAppSync;            // General tab: local-cache path, recreate + resync
@@ -24,27 +24,6 @@ struct UiDrawSession;
 enum class PreferencesCategory : std::uint8_t; // full definition in SmatchetUiSession.h
 
 namespace SmatchetPreferencesUiDetail {
-
-/// Collapsible section chrome for the Preferences right pane (rail IA — see
-/// docs/plans/shipped/preferences-ia-resegmentation-and-search.md). Begin pushes
-/// the section's ID scope, draws the CollapsingHeader (title from
-/// SmatchetPrefsSchema::FindSection) + per-section save-semantics hint, applies
-/// the persisted collapsed state, and — once the filter goes live in slice 3 —
-/// hides the section on no-match / force-expands it on match. Returns true when
-/// the body should draw; on false it has already popped the ID scope. End pops
-/// the ID scope and adds trailing spacing. Both defined in
-/// SmatchetPreferencesUi_Shell.cpp so ImGui stays out of this header; the
-/// template below is the only sanctioned call shape (a Begin/End pair never
-/// spans two functions — SmatchetUI.h contract).
-bool PrefsSectionBegin(UiDrawSession& d, const char* sectionId);
-void PrefsSectionEnd(UiDrawSession& d, const char* sectionId);
-
-template <typename BodyFn> inline void PrefsSection(UiDrawSession& d, const char* sectionId, BodyFn&& body) {
-    if (PrefsSectionBegin(d, sectionId)) {
-        body();
-        PrefsSectionEnd(d, sectionId);
-    }
-}
 
 /// True when the live global query hits at least one keybinding row (command
 /// label, command id or hotkey). The rows are dynamic and have no descriptors,
@@ -343,10 +322,6 @@ void DrawAssistantPreferencesTab(AppController& app, UiDrawSession& d);
 /// Commits the Assistant working copy into cfg and persists it — the in-tab Save button's action,
 /// exposed so the window-level save paths (close-guard modal, Ctrl+S) can run it. UI-thread-only.
 void CommitAssistantPrefsWorkingCopy(AppController& app, UiDrawSession& d);
-#endif
-
-#if defined(SMATCHET_WITH_WHISPER)
-void DrawWhisperPreferencesTab(IAppThreading& app, UiDrawSession& d);
 #endif
 
 /// "Unreal" tab — quick-create engine-context prefill toggles. Surfaced only when
