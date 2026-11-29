@@ -131,7 +131,7 @@
   },
   {
     "id": "EMC-01-status-editable",
-    "file": "Source/Core/src/EditMetaCacheService.cpp",
+    "file": "Source/Core/src/Persistence/EditMetaCacheService.cpp",
     "search": "if (fieldKey == \"status\") {",
     "replace": "if (fieldKey != \"status\") {",
     "expect": "killed",
@@ -139,7 +139,7 @@
   },
   {
     "id": "EMC-02-carveout-or-to-and",
-    "file": "Source/Core/src/EditMetaCacheService.cpp",
+    "file": "Source/Core/src/Persistence/EditMetaCacheService.cpp",
     "search": "    if (fieldIt == it->second.fieldCanEdit.end()) {\n        if (fieldKey == \"priority\" || fieldKey == \"components\") {",
     "replace": "    if (fieldIt == it->second.fieldCanEdit.end()) {\n        if (fieldKey == \"priority\" && fieldKey == \"components\") {",
     "expect": "killed",

@@ -88,6 +88,10 @@ Vocabulary for off-UI-thread work and the object-lifetime rules that keep it cra
 
 - **Domain subsystems (lint scope)** — the directories whose code must not reach up to the Ui or to AppController: Tracker, Sync, Persistence, Config, Diagnostics, Privacy and Imaging under `Source/Core/{src,include}`. Not the Jira domain (a tracker site host). The `src` root, Commands, Ui, Standalone and the plugins are outside this scope; `Source/Plugins/Mcp` is covered by the Ui rule only.
 
+## Persistence
+
+- **Persistence leaf** — The `src/Persistence/` directory: code that stores or retrieves cached data durably, or the pure payload and path logic those storage services call. Membership follows what a file does, not whether its name ends in `Cache`; a cache that is purely in memory is not part of it.
+
 ## Plugin architecture
 
 Optional Smatchet plugins gated by compile-time flags. See `Source/Plugins/` directory + `AGENTS.md` § Optional plugins.
