@@ -209,23 +209,53 @@ TEST_CASE("GitHub UpdateIssueFields — failure statuses classify into the Track
     }
     SUBCASE("a rejected PATCH records exactly one failed audit result carrying the returned detail") {
         fx.ScriptStatus(kIssuePath, 400, "PATCH");
+        // The audit writer is async and FIFO: a sentinel line that reads back proves every line
+        // queued before it is on disk. Earlier subcases can leave lines that land in this run's
+        // file, so only lines strictly between the two sentinels are counted.
+        const std::string fromId = BackendAuditTrail::MakeOperationId("audit-barrier-from");
+        const std::string toId = BackendAuditTrail::MakeOperationId("audit-barrier-to");
+        // Polls (2 s budget) until the sentinel reads back; returns the events read, or empty on timeout.
+        auto awaitSentinel = [](const std::string& operationId) {
+            for (int attempt = 0; attempt < 200; ++attempt) {
+                const std::vector<nlohmann::json> events =
+                    BackendAuditTrail::ReadRecentEvents(500).value_or(std::vector<nlohmann::json>{});
+                for (const auto& e : events) {
+                    if (e.value("operation_id", std::string()) == operationId) {
+                        return events;
+                    }
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            return std::vector<nlohmann::json>{};
+        };
+
+        BackendAuditTrail::AppendResult("audit_barrier", "test", "barrier", fromId, true, "", nlohmann::json::object());
+        REQUIRE_FALSE(awaitSentinel(fromId).empty());
+
         const TrackerError err = client.UpdateIssueFields("o/r#7", fields);
         REQUIRE_FALSE(err.IsOk());
 
-        // The audit writer is async: poll the readback for the result line (2 s budget).
+        BackendAuditTrail::AppendResult("audit_barrier", "test", "barrier", toId, true, "", nlohmann::json::object());
+        const std::vector<nlohmann::json> events = awaitSentinel(toId);
+        REQUIRE_FALSE(events.empty());
+
         std::vector<nlohmann::json> failedResults;
-        for (int attempt = 0; attempt < 200 && failedResults.empty(); ++attempt) {
-            for (const auto& e : BackendAuditTrail::ReadRecentEvents(500).value_or(std::vector<nlohmann::json>{})) {
-                if (e.value("action", std::string()) == "issue_update_fields" &&
-                    e.value("phase", std::string()) == "result" && e.value("success", true) == false) {
-                    failedResults.push_back(e);
-                }
+        bool insideWindow = false;
+        for (const auto& e : events) {
+            const std::string op = e.value("operation_id", std::string());
+            if (op == toId) {
+                break;
             }
-            if (failedResults.empty()) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            if (insideWindow && e.value("action", std::string()) == "issue_update_fields" &&
+                e.value("phase", std::string()) == "result" && e.value("success", true) == false) {
+                failedResults.push_back(e);
+            }
+            if (op == fromId) {
+                insideWindow = true;
             }
         }
         REQUIRE(failedResults.size() == 1);
+        CHECK_FALSE(err.Detail.empty());
         CHECK(failedResults.front().value("error", std::string()) == err.Detail);
     }
 }
