@@ -283,7 +283,7 @@ Last-reviewed: 2026-11-27
 - **Category**: test
 - **Priority**: P2
 - **Date**: 2026-11-28
-- **Observed on**: the FI (file, icon and attachment caches) workstream of `docs/plans/active/cache-hardening.md`, FI-5 slice.
+- **Observed on**: the FI (file, icon and attachment caches) workstream of `docs/plans/cache-hardening.md`, FI-5 slice.
 - **Status**: applied (tests/ui/priority_icon_bad_bytes.test.cpp; memo expiry split into the negative-memo-has-no-clock-seam entry)
 
 ## What happened
@@ -305,7 +305,7 @@ Write the bucket-E test (or a rig doctest that drives `LaunchIconResolve` throug
 
 ## What happened
 
-`docs/plans/active/cache-hardening.md` § Verification asks for two checks the follow-up PR does not carry:
+`docs/plans/cache-hardening.md` § Verification asks for two checks the follow-up PR does not carry:
 
 1. `AppControllerShutdown.posix` should assert that the tail flush runs a stranded `UpdateTicket` save **without** a grid re-read. The `shuttingDown_` early return in `AppController::SaveTicketThenRefresh_` is exercised by the existing case `~AppController's tail flush saves an UpdateTicket posted after the shutdown flag` (the row reaches the file and nothing crashes), but nothing counts re-reads, so a regression that re-read at quit would not fail a test.
 2. EM-4's bucket-E case `UsersRoster_SavesInOrder` in `tests/ui/offline_first.test.cpp` is replaced by the bucket-A cases `~AppController leaves the newest user roster in the cache file and never an older one` and `AppController::FlushUsersRosterSaves waits for a queued roster save`, which pin the same order and flush contract without the ImGui rig.

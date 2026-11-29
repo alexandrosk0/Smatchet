@@ -1,5 +1,5 @@
 // How a pane reads its roster from the local cache and what a single-ticket save does to it
-// (docs/plans/active/cache-hardening.md RP-2): the refresh reads only the ids the pane's own sync recorded, a recorded
+// (docs/plans/cache-hardening.md RP-2): the refresh reads only the ids the pane's own sync recorded, a recorded
 // empty set renders empty, and UpdateTicket applies the saved row to the pane in memory (admitting it into the pane's
 // recorded set) instead of re-reading the namespace. Real headless AppController over a file database; the ordering
 // of an in-flight read against a save is covered where it is decided, in ActiveRowMerge.test.cpp.

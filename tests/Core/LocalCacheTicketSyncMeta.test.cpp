@@ -256,7 +256,7 @@ TEST_SUITE("LocalCacheTicketSyncMeta") {
     }
 }
 
-// GetTicketsByIds reads whole chunks with IN-list statements (docs/plans/active/cache-hardening.md RP-1). The cases
+// GetTicketsByIds reads whole chunks with IN-list statements (docs/plans/cache-hardening.md RP-1). The cases
 // pin its contract at the chunk boundaries: distinct ids in first-occurrence order, missing ids skipped, field values
 // and rich values as TryGetTicket reads them, and no row from another backend.
 namespace {
