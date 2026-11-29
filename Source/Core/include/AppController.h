@@ -205,7 +205,7 @@ class AppController : public IAppThreading,
     /// Creates the default (kDefaultPaneId) GridLiveContext so `focusedContext()` is valid
     /// from construction onward (multi-grid Slice 1, ADR-0018).
     AppController();
-    ~AppController();
+    ~AppController() override;
 
     /// Sol-free accessor to the Lua binding host (AppController::Impl implements ILuaBindingHost).
     /// Returns nullptr in the no-Lua build. Pointer return keeps sol2 out of this header — see

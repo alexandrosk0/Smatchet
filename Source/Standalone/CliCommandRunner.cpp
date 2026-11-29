@@ -56,8 +56,6 @@
 #endif
 #endif
 
-namespace fs = ghc::filesystem;
-
 namespace smatchet {
 namespace cli {
 

@@ -12,6 +12,7 @@
 #include "Tracker/TrackerBackendKind.h"
 #include "SmatchetUiSession.h"
 #include "SmatchetViewsDashboardUi_detail.h"
+#include "Logger.h"
 #include "SmatchetLocalization.h"
 #include "imgui.h"
 #include "SmatchetLocalizedImGui.h"
@@ -523,7 +524,7 @@ void ConsumeAccountIdResolve(JqlEditorState& st) {
         // A worker exception is a failed lookup like any other (retried with backoff), never a
         // throw on the UI thread.
         result.Ok = false;
-        result.Error = ex.what();
+        LOG_WARN("ConsumeAccountIdResolve: id-resolve worker threw err=%s", ex.what());
     }
     st.jqlIdResolveInFlight = false;
     if (st.jqlIdResolveDiscard) {

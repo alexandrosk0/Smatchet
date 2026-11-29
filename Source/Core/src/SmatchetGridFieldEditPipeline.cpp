@@ -57,7 +57,6 @@ void PushUnlessBulk(bool bulkRow, const std::string& title, const std::string& m
 // landed or failed, and an undo queues the inverse edit through the same pipeline.
 
 using smatchet::grid::undo::CellChange;
-using smatchet::grid::undo::ChangeState;
 
 // The cell's display value as the pane's ticket shows it now. Read after the local apply, it is the value we wrote
 // and so the ADR-0016 conflict base of the inverse edit. Empty for a cleared field (or an issue that is gone).
