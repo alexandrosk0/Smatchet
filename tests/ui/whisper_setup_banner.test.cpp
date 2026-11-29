@@ -5,8 +5,8 @@
 // The banner is the "##WhisperSetupBanner" window pinned under the toolbar. It shows while
 // cfg.WhisperSetupCompleted is false, Zen mode suppresses it (core owns that test), and answering
 // "No thanks" sets WhisperSetupCompleted and hides it. The tests flip g_ui.cfg directly, the way the
-// funcsize_preferences_tabs test drives Preferences, and always leave setup completed so later tests
-// do not draw a banner over their widgets.
+// funcsize_preferences_tabs test drives Preferences, and restore the setup fields they change (and
+// mark the profile dirty) so a run leaves the profile as it found it.
 //
 // Not covered: "Enable" -> "Download + enable" (a real model download).
 
