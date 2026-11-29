@@ -6,6 +6,7 @@
 #include "McpAuthTokenPure.h"
 #include "SmatchetDefaults.h"
 #include "McpServerStatus.h"
+#include "PluginMcpStatusCapability.h"
 #include <memory>
 #include <nlohmann/json_fwd.hpp>
 #include <string>
@@ -15,7 +16,7 @@ class Request;
 class Response;
 } // namespace httplib
 
-class McpPlugin : public IPlugin {
+class McpPlugin : public IPlugin, public IPluginMcpStatus {
   public:
     explicit McpPlugin(int port = SmatchetDefaults::Mcp::kDefaultPort);
     ~McpPlugin() override;
@@ -26,6 +27,14 @@ class McpPlugin : public IPlugin {
     void OnStop() override;
 
     bool NeedsRestart(const TrackerConfig& cfg) const override;
+    /// Answers the McpStatus capability. static_cast to the base first: under multiple
+    /// inheritance a void* taken from `this` would point at the IPlugin subobject.
+    void* QueryCapability(PluginCapabilityId id) override {
+        if (id == PluginCapabilityId::McpStatus) {
+            return static_cast<IPluginMcpStatus*>(this);
+        }
+        return nullptr;
+    }
     bool TryGetMcpStatusSnapshot(McpServerStatus& out) const override {
         out = GetStatus();
         return true;
