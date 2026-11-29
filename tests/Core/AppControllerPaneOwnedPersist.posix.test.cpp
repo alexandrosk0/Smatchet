@@ -1,4 +1,4 @@
-// Each pane's owned id set across restarts (docs/plans/active/cache-hardening.md RP-4): the ids a pane's own syncs
+// Each pane's owned id set across restarts (docs/plans/cache-hardening.md RP-4): the ids a pane's own syncs
 // admitted are saved as `pane_owned_ids` lookup rows, restored once per process before stale deletes may run, and
 // follow the store's changes: Set/Add/Drop rewrite them (keeping the last non-empty set, without the ids a Drop
 // removed, under the key the pane last synced under), Forget (retirement) keeps them, Erase (a recycled pane id) and a
