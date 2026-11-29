@@ -22,6 +22,8 @@
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <unordered_map>
+#include <unordered_set>
 #include <thread> // std::this_thread::sleep_for — bounded backoff between schema-init retries (G2)
 
 namespace {
@@ -30,16 +32,19 @@ namespace fs = ghc::filesystem;
 
 /// Best-effort move of `from` -> `to` (never throws). Used to quarantine a corrupt
 /// cache file + its WAL sidecars before rebuilding. A missing `from` is a silent no-op.
-void QuarantinePath(const std::string& from, const std::string& to) {
+/// @return false only when the file exists and could not be moved.
+bool QuarantinePath(const std::string& from, const std::string& to) {
     std::error_code ec;
     if (!fs::exists(from, ec) || ec) {
-        return;
+        return true;
     }
     fs::rename(from, to, ec);
     if (ec) {
         LOG_WARN("LocalCacheManager: could not quarantine '%s' -> '%s': %s", from.c_str(), to.c_str(),
                  ec.message().c_str());
+        return false;
     }
+    return true;
 }
 
 using lcm_detail::AddColumnIfMissing;
@@ -302,7 +307,13 @@ LocalCacheManager::LocalCacheManager(const std::string& dbPath, const OpenOption
     // succeeds, so they never reach this catch. The guard is taken per attempt and is released before the backoff
     // sleep (it is out of scope in the catch).
     constexpr int kMaxInitAttempts = 5;
-    for (int attempt = 0;; ++attempt) {
+    if (options.QuarantineExistingFile) {
+        // A repair of a file that still opens: move it aside and carry the queues over, as for a corrupt file.
+        const ConnGuard guard(*this, "RepairQuarantine");
+        RebuildFreshAfterCorruption(guard, "repair requested after a corruption error", options);
+    }
+    const bool schemaStillToInit = !options.QuarantineExistingFile; // a repair has just initialised the fresh file
+    for (int attempt = 0; schemaStillToInit; ++attempt) {
         if (busyState.AbortRequested()) {
             throw std::runtime_error("LocalCacheManager: the open was aborted");
         }
@@ -314,7 +325,7 @@ LocalCacheManager::LocalCacheManager(const std::string& dbPath, const OpenOption
             const int code = ex.getErrorCode();
             if (smatchet::IsRebuildableCorruptCode(code) && options.RebuildCorruptFile) {
                 const ConnGuard guard(*this, "RebuildFreshAfterCorruption");
-                RebuildFreshAfterCorruption(guard, ex);
+                RebuildFreshAfterCorruption(guard, ex.what(), options);
                 break;
             }
             if (smatchet::ShouldRetryBusyInit(code, attempt, kMaxInitAttempts)) {
@@ -329,6 +340,15 @@ LocalCacheManager::LocalCacheManager(const std::string& dbPath, const OpenOption
             }
             throw; // non-transient, or the retry budget is exhausted → propagate
         }
+    }
+    if (!options.SalvageFrom.empty()) {
+        // The repair that moved the file aside failed before it could carry the queues over: do it now, from the copy.
+        const ConnGuard guard(*this, "SalvageRetry");
+        const bool underDbPath =
+            options.SalvageFrom.size() > dbPath_.size() && options.SalvageFrom.compare(0, dbPath_.size(), dbPath_) == 0;
+        const std::string suffix = underDbPath ? options.SalvageFrom.substr(dbPath_.size()) : std::string();
+        SalvageFromQuarantine_(guard, options.SalvageFrom, dbPath_ + "-wal" + suffix,
+                               "repair retried after the fresh open failed");
     }
     LOG_INFO("LocalCacheManager: schema ready");
 }
@@ -354,26 +374,55 @@ std::string LocalCacheManager::MakeClaimToken_() {
 
 bool LocalCacheManager::OpenAbortRequested_() const { return openBusy_ != nullptr && openBusy_->AbortRequested(); }
 
-void LocalCacheManager::RebuildFreshAfterCorruption(const ConnGuard& guard, const SQLite::Exception& ex) {
+void LocalCacheManager::NoteCorruption_(const char* op, const char* what) noexcept {
+    if (!corruptionSuspected_.exchange(true, std::memory_order_acq_rel)) {
+        try {
+            LOG_ERROR("LocalCacheManager: '%s' reported database corruption (%s); the cache file needs a repair", op,
+                      what);
+        } catch (...) { // catch-all-ok: the latch is already up; a logging failure must not escape a noexcept
+        }
+    }
+}
+
+void LocalCacheManager::NoteIfCorruption_(const char* op, const SQLite::Exception& ex) noexcept {
+    if (smatchet::IsRebuildableCorruptCode(ex.getErrorCode())) {
+        NoteCorruption_(op, ex.what());
+    }
+}
+
+void LocalCacheManager::RebuildFreshAfterCorruption(const ConnGuard& guard, const std::string& reason,
+                                                    const OpenOptions& options) {
     SQLite::Database& db = conn(guard);
     const std::string suffix = smatchet::MakeCorruptQuarantineSuffix(static_cast<long long>(std::time(nullptr)));
     LOG_ERROR("LocalCacheManager: cache file '%s' is corrupt (%s); quarantining to '%s' and "
               "rebuilding a fresh cache",
-              dbPath_.c_str(), ex.what(), (dbPath_ + suffix).c_str());
+              dbPath_.c_str(), reason.c_str(), (dbPath_ + suffix).c_str());
     // Release the SQLite handle BEFORE renaming — Windows cannot move an open file. Move-assigning
     // an in-memory DB closes the on-disk connection (SQLiteCpp Database is move-assignable).
     db = SQLite::Database(":memory:");
     // Quarantine the corrupt main DB AND its WAL sidecars — a stale -wal/-shm against a fresh main
     // DB is itself a corruption hazard. Best-effort (QuarantinePath never throws).
-    QuarantinePath(dbPath_, dbPath_ + suffix);
+    if (!QuarantinePath(dbPath_, dbPath_ + suffix) && options.QuarantineExistingFile) {
+        // A repair must not go on as if the damaged file had been set aside: the fresh open below would find the same
+        // file and report a repair that changed nothing. Nothing moved, so the caller can say so.
+        throw std::runtime_error("the damaged database file could not be moved aside (is another Smatchet or a file "
+                                 "scanner using it?)");
+    }
+    std::error_code existsEc;
+    if (options.QuarantinedTo != nullptr && fs::exists(dbPath_ + suffix, existsEc)) {
+        *options.QuarantinedTo = dbPath_ + suffix; // from here on the queues live only in that copy
+    }
     QuarantinePath(dbPath_ + "-wal", dbPath_ + "-wal" + suffix);
     QuarantinePath(dbPath_ + "-shm", dbPath_ + "-shm" + suffix);
+    if (options.FailAfterQuarantineForTest) {
+        throw std::runtime_error("injected failure after the damaged file was moved aside");
+    }
     // Reopen on the now-absent path → fresh empty DB, then re-init. A throw HERE is an
     // unrecoverable environment fault (not a corrupt file) and propagates.
     db = SQLite::Database(dbPath_, SQLite::OPEN_READWRITE | SQLite::OPEN_CREATE | SQLite::OPEN_FULLMUTEX);
     ApplyWalPragmas(guard);
     InitSchema(guard);
-    SalvageFromQuarantine_(guard, dbPath_ + suffix, dbPath_ + "-wal" + suffix, ex.what());
+    SalvageFromQuarantine_(guard, dbPath_ + suffix, dbPath_ + "-wal" + suffix, reason);
 }
 
 void LocalCacheManager::ApplyWalPragmas(const ConnGuard& guard) {
@@ -393,6 +442,16 @@ void LocalCacheManager::ApplyWalPragmas(const ConnGuard& guard) {
         // The cache has no trigger, view or generated column, so nothing in its schema needs to run SQL functions: a
         // file carrying such objects (an adopted older file) must not get to run them.
         db.exec("PRAGMA trusted_schema=OFF");
+        // A NEW file (nothing in sqlite_master yet) is created with incremental auto-vacuum, so the free pages a
+        // namespace purge leaves can be handed back in small steps (IncrementalVacuumStep). The mode can only be chosen
+        // before the first table exists; an existing file keeps its own (its freed pages are reused, never returned),
+        // and no VACUUM ever runs, which would rewrite the whole file under the lock.
+        {
+            SQLite::Statement schemaProbe(db, "SELECT 1 FROM sqlite_master LIMIT 1");
+            if (!schemaProbe.executeStep()) {
+                db.exec("PRAGMA auto_vacuum=INCREMENTAL");
+            }
+        }
         db.exec("PRAGMA journal_mode=WAL");
         db.exec("PRAGMA synchronous=NORMAL");
     } catch (const std::exception& ex) {
@@ -451,6 +510,11 @@ void LocalCacheManager::InitSchema(const ConnGuard& guard) {
     db.exec("CREATE TABLE IF NOT EXISTS cache_meta ("
             "key TEXT PRIMARY KEY, "
             "value TEXT NOT NULL)");
+    // When the retention sweep last saw each backend key in use (LocalCacheManager_Retention.cpp). Cache data, so a
+    // corrupt-file rebuild does not carry it over (the sweep stamps the keys again).
+    db.exec("CREATE TABLE IF NOT EXISTS cache_namespace_seen ("
+            "backend_key TEXT PRIMARY KEY, "
+            "last_seen_at INTEGER NOT NULL)");
     InitFieldEditQueueSchema(guard, db);
     InitLookupCacheSchema_(guard);
     InitLeftViewHistorySchema_(guard);
@@ -648,36 +712,145 @@ void LocalCacheManager::DeleteTickets(const std::string& backendKey, const std::
     if (ids.empty()) {
         return;
     }
+    // One transaction per chunk of kDeleteChunkTickets, so the connection guard (shared with every UI-thread cache
+    // call) is released between chunks however large the stale set is. A chunk deletes whole tickets, so an error
+    // part-way leaves the earlier chunks deleted and the rest in place, as the per-row delete it replaces did.
+    constexpr std::size_t kDeleteChunkTickets = 500;
     try {
-        RunTxn_("DeleteTickets", [&](const ConnGuard& guard, SQLite::Database&) {
-            for (const std::string& id : ids) {
-                deleteTicketRows_(guard, backendKey, id);
-            }
-        });
+        for (std::size_t offset = 0; offset < ids.size(); offset += kDeleteChunkTickets) {
+            const std::size_t end = (std::min)(ids.size(), offset + kDeleteChunkTickets);
+            RunTxn_("DeleteTickets", [&](const ConnGuard& guard, SQLite::Database&) {
+                for (std::size_t i = offset; i < end; ++i) {
+                    deleteTicketRows_(guard, backendKey, ids[i]);
+                }
+            });
+        }
     } catch (const std::exception& ex) {
         LOG_ERROR("LocalCacheManager::DeleteTickets failed rows=%zu err=%s", ids.size(), ex.what());
         throw;
     }
 }
 
+namespace {
+
+/// Ids read per statement: one IN-list of this many placeholders, bound once per chunk. Also the chunk the connection
+/// guard is released between (GetTicketsByIds), so a long read never blocks the UI thread's cache calls for long.
+constexpr std::size_t kIdsPerChunk = 150;
+
+/// "SELECT <head> ... IN (?,?,...,?)" with exactly kIdsPerChunk placeholders after the backend-key parameter; built
+/// once per statement text so the cached prepared statement keeps one SQL string for its whole life.
+std::string BuildChunkInListSql(const char* head, const char* tail) {
+    std::string sql(head);
+    sql += " IN (";
+    for (std::size_t i = 0; i < kIdsPerChunk; ++i) {
+        sql += (i == 0) ? "?" : ",?";
+    }
+    sql += ")";
+    sql += tail;
+    return sql;
+}
+
+/// Binds `ids[0..count)` to parameters 2.. and pads the rest by re-binding the last id, so one fixed-size statement
+/// serves a short final chunk (a repeated id in an IN-list matches the same rows once).
+void BindChunkIds(SQLite::Statement& q, const std::string& backendKey, const std::string* ids, std::size_t count) {
+    q.bind(1, backendKey);
+    for (std::size_t i = 0; i < kIdsPerChunk; ++i) {
+        q.bind(static_cast<int>(i) + 2, ids[i < count ? i : count - 1]);
+    }
+}
+
+} // namespace
+
+void LocalCacheManager::readTicketRowsChunk_(const ConnGuard& guard, const std::string& backendKey,
+                                             const std::string* ids, std::size_t count,
+                                             std::vector<CachedTicket>& out) {
+    if (count == 0 || count > kIdsPerChunk) {
+        throw std::logic_error("LocalCacheManager::readTicketRowsChunk_: chunk size out of range");
+    }
+    static const std::string kExistsSql =
+        BuildChunkInListSql("SELECT id FROM tickets_v2 WHERE backend_key = ? AND id", "");
+    static const std::string kFieldsSql = BuildChunkInListSql(
+        "SELECT ticket_id, field_key, field_value FROM ticket_field_values_v2 WHERE backend_key = ? AND ticket_id", "");
+    static const std::string kRichSql = BuildChunkInListSql(
+        "SELECT ticket_id, field_key, field_value FROM ticket_field_rich_values_v2 WHERE backend_key = ? AND "
+        "ticket_id",
+        "");
+
+    // The rows that exist, found by id; they are emitted below in the caller's order.
+    std::unordered_map<std::string, std::size_t> slotOfId;
+    slotOfId.reserve(count);
+    std::vector<CachedTicket> found;
+    found.reserve(count);
+
+    SQLite::Statement& exists = stmt(guard, stmt_get_exists_in_, kExistsSql.c_str());
+    BindChunkIds(exists, backendKey, ids, count);
+    while (exists.executeStep()) {
+        const std::string id = exists.getColumn(0).getText();
+        if (slotOfId.emplace(id, found.size()).second) {
+            found.emplace_back();
+            found.back().id = id;
+        }
+    }
+    exists.reset(); // never leave a read cursor open across the caller's writes
+    if (found.empty()) {
+        return;
+    }
+
+    // NULL values read as "", as in readTicketRows_.
+    const auto readValues = [&](std::unique_ptr<SQLite::Statement>& slot, const std::string& sql, bool rich) {
+        SQLite::Statement& q = stmt(guard, slot, sql.c_str());
+        BindChunkIds(q, backendKey, ids, count);
+        while (q.executeStep()) {
+            const auto it = slotOfId.find(q.getColumn(0).getText());
+            if (it == slotOfId.end()) {
+                continue; // a field row whose ticket row is gone (never written by this class)
+            }
+            const std::string fieldKey = q.getColumn(1).getText();
+            std::string value = q.getColumn(2).isNull() ? std::string() : std::string(q.getColumn(2).getText());
+            CachedTicket& row = found[it->second];
+            (rich ? row.fieldRichValues : row.fieldValues)[fieldKey] = std::move(value);
+        }
+        q.reset();
+    };
+    readValues(stmt_get_fields_in_, kFieldsSql, false);
+    readValues(stmt_get_rich_in_, kRichSql, true);
+
+    // Emit in the caller's id order (the ids are distinct, so each row moves out once).
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto it = slotOfId.find(ids[i]);
+        if (it != slotOfId.end()) {
+            out.push_back(std::move(found[it->second]));
+        }
+    }
+}
+
 std::vector<CachedTicket> LocalCacheManager::GetTicketsByIds(const std::string& backendKey,
                                                              const std::vector<std::string>& ids) {
     std::vector<CachedTicket> rows;
-    rows.reserve(ids.size());
+    if (ids.empty()) {
+        return rows;
+    }
+    // Repeated ids are read once, in the order of their first occurrence.
+    std::vector<std::string> unique;
+    unique.reserve(ids.size());
+    {
+        std::unordered_set<std::string> seen;
+        seen.reserve(ids.size());
+        for (const std::string& id : ids) {
+            if (seen.insert(id).second) {
+                unique.push_back(id);
+            }
+        }
+    }
+    rows.reserve(unique.size());
     // Read in chunks and release the connection guard between them: the guard is shared with every UI-thread cache
     // call (the drain's saves, field edits), and a worker reading thousands of rows must not hold it throughout.
-    constexpr std::size_t kChunk = 150;
     try {
-        for (std::size_t offset = 0; offset < ids.size(); offset += kChunk) {
-            const std::size_t end = (std::min)(ids.size(), offset + kChunk);
+        for (std::size_t offset = 0; offset < unique.size(); offset += kIdsPerChunk) {
+            const std::size_t count = (std::min)(unique.size() - offset, kIdsPerChunk);
             const ConnGuard guard(*this, "GetTicketsByIds");
             const lcm_detail::ReadSnapshot snapshot(guard, conn(guard)); // one snapshot per chunk
-            for (std::size_t i = offset; i < end; ++i) {
-                CachedTicket row;
-                if (readTicketRows_(guard, backendKey, ids[i], row)) {
-                    rows.push_back(std::move(row));
-                }
-            }
+            readTicketRowsChunk_(guard, backendKey, unique.data() + offset, count, rows);
         }
     } catch (const std::exception& ex) {
         LOG_ERROR("LocalCacheManager::GetTicketsByIds failed rows=%zu err=%s", ids.size(), ex.what());

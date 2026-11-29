@@ -18,6 +18,7 @@
 #include "LocalCacheManager.h"
 #include "Persistence/LocalCacheLocationMigration.h"
 #include "Logger.h"
+#include "Persistence/CacheRetentionPolicyPure.h"
 #include "SmatchetFieldIconRender.h"
 #include "SmatchetLocalization.h"
 #include "Ui/SmatchetToast.h" // the completion toast (the recreate has no other UI)
@@ -29,13 +30,17 @@
 #include "Sync/PendingActionQueueService.h"
 #include "Sync/CacheRecreateReportPure.h"
 #include "TicketSyncService.h"
+#include "TimeNowPure.h"
 
 #include <ghc/filesystem.hpp>
 
 #include <algorithm>
 #include <chrono>
+#include <ctime>
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
+#include <functional>
 #include <future>
 #include <map>
 #include <memory>
@@ -157,8 +162,16 @@ void AppController::SetLocalCacheStatus_(const smatchet::persistence::LocalCache
 }
 
 smatchet::persistence::LocalCacheStatus AppController::GetLocalCacheStatus() const {
-    std::lock_guard<std::mutex> lock(localCacheStatusMutex_);
-    return localCacheStatus_;
+    smatchet::persistence::LocalCacheStatus status;
+    {
+        std::lock_guard<std::mutex> lock(localCacheStatusMutex_);
+        status = localCacheStatus_;
+    }
+    // The latch lives on the open cache object (an atomic read, no SQLite); a repair or a reopen replaces the object,
+    // so the suggestion goes away with the damaged connection.
+    const std::shared_ptr<LocalCacheManager> cache = std::atomic_load(&Cache);
+    status.RepairSuggested = cache != nullptr && cache->CorruptionSuspected();
+    return status;
 }
 
 smatchet::persistence::CacheEnqueueBlock AppController::LocalCacheEnqueueBlock() const {
@@ -201,6 +214,27 @@ std::string AppController::TakeLocalCacheStartupNotice() {
         "The local database was damaged and has been rebuilt. {rows} queued item(s) were recovered, but some queued "
         "changes could not be. The damaged copy is kept at {quarantined}.");
     return smatchet::persistence::DescribeLocalCacheStartupNotice(status, strings);
+}
+
+std::string AppController::TakeLocalCacheRepairNotice() {
+    const std::shared_ptr<LocalCacheManager> cache = std::atomic_load(&Cache);
+    if (cache == nullptr || !cache->CorruptionSuspected()) {
+        return std::string();
+    }
+    // Compared by ownership, not by address: a repaired cache can be allocated where the old one was, and an expired
+    // weak_ptr keeps its control block, so that address cannot be handed to a different cache while it is remembered.
+    const bool alreadyAnnounced = !repairNoticedFor_.owner_before(cache) &&
+                                  !std::weak_ptr<LocalCacheManager>(cache).owner_before(repairNoticedFor_);
+    if (alreadyAnnounced) {
+        return std::string();
+    }
+    repairNoticedFor_ = cache; // settled for this cache either way, so a borrowed file is not re-checked every frame
+    if (GetLocalCacheStatus().UsingLegacyPath) {
+        return std::string(); // a borrowed older file cannot be repaired: do not point at a button that is off
+    }
+    return SmatchetLocalization::T("cache.notice.repair_suggested",
+                                   "The local database reported damage. Open Preferences > General and choose "
+                                   "\"Repair local database\" to keep your queued changes.");
 }
 
 bool AppController::IsLocalCacheOpening() const {
@@ -513,6 +547,13 @@ void AppController::FinishStartupCacheOpen_(StartupCacheOpenOutcome outcome, boo
             leftViewHistory_->Load(); // the load at init found no cache yet: read the history now that it is there
         }
     }
+    if (isReopen && outcome.Opened) {
+        MarkAllPaneOwnedDirty_(); // the reopened file gets the owned id sets the panes hold now (RP-4, X6)
+    }
+    // The owned id sets saved before the restart (RP-4, X3): one restore on a worker; the refresh workers below wait
+    // for it before they read a pane's rows, and stale deletes wait for it too (StaleDeleteRetentionReady). Once it
+    // has settled this posts the persist drain instead, for the marks that waited for a cache.
+    LaunchPaneOwnedRestore_();
     RefreshLocalDataAsync();
     RereadOtherPanesFromCache_();
     // The saved user roster is read once per launch by the UI, on its first draw, which is before this open published
@@ -527,6 +568,7 @@ void AppController::FinishStartupCacheOpen_(StartupCacheOpenOutcome outcome, boo
         svc->EndCacheTeardown(isReopen && outcome.Opened && svc == focusedSync);
     }
     cacheRecreating_.store(false); // down before the follow-up sync starts
+    SeedCacheRetentionSchedule_();
     if (isReopen && outcome.Opened) {
         LOG_INFO("AppController: the local cache is open on its file again.");
         SyncWithBackendMode(nullptr, nullptr, smatchet::sync::SyncMode::Full);
@@ -575,6 +617,16 @@ void AppController::StartStartupCacheOpenForTest(const std::string& dbPath, cons
 
 VoidResult AppController::StartRecreateLocalCacheDatabase(
     std::function<void(const smatchet::sync::CacheRecreateOutcome&)> onDone) {
+    return StartCacheRebuild_(false, std::move(onDone));
+}
+
+VoidResult
+AppController::StartRepairLocalCacheDatabase(std::function<void(const smatchet::sync::CacheRecreateOutcome&)> onDone) {
+    return StartCacheRebuild_(true, std::move(onDone));
+}
+
+VoidResult AppController::StartCacheRebuild_(bool repair,
+                                             std::function<void(const smatchet::sync::CacheRecreateOutcome&)> onDone) {
     // UI thread. While the startup open runs, the gate is already up for it: say so instead of "already recreating".
     if (IsLocalCacheOpening()) {
         return VoidResult::Err(smatchet::sync::CacheRecreateStartRefusal(false, false, false, true, true));
@@ -584,11 +636,15 @@ VoidResult AppController::StartRecreateLocalCacheDatabase(
     if (!cacheRecreating_.compare_exchange_strong(expected, true)) {
         return VoidResult::Err(smatchet::sync::CacheRecreateStartRefusal(false, false, true));
     }
-    const std::string refusal = smatchet::sync::CacheRecreateStartRefusal(
-        localCacheDbPath_.empty(), shuttingDown_.load(), false,
-        localCacheState_.load(std::memory_order_acquire) !=
-            static_cast<std::uint8_t>(smatchet::persistence::LocalCacheState::Ready),
-        IsLocalCacheOpening(), GetLocalCacheStatus().UsingLegacyPath);
+    const smatchet::persistence::LocalCacheStatus status = GetLocalCacheStatus();
+    const bool notReady = localCacheState_.load(std::memory_order_acquire) !=
+                          static_cast<std::uint8_t>(smatchet::persistence::LocalCacheState::Ready);
+    const std::string refusal =
+        repair ? smatchet::sync::CacheRepairStartRefusal(localCacheDbPath_.empty(), shuttingDown_.load(), false,
+                                                         notReady, IsLocalCacheOpening(), status.UsingLegacyPath,
+                                                         status.RepairSuggested)
+               : smatchet::sync::CacheRecreateStartRefusal(localCacheDbPath_.empty(), shuttingDown_.load(), false,
+                                                           notReady, IsLocalCacheOpening(), status.UsingLegacyPath);
     if (!refusal.empty()) {
         cacheRecreating_.store(false);
         return VoidResult::Err(refusal);
@@ -602,8 +658,8 @@ VoidResult AppController::StartRecreateLocalCacheDatabase(
     const std::shared_ptr<std::vector<std::thread>> syncThreads = QuiescePaneSyncsForCacheGate_(services);
     const std::string focusedCacheKey = focusedContext().CacheBackendKeyCopy();
     try {
-        cacheRecreateWorker_ = std::thread([this, syncThreads, focusedCacheKey, onDone]() {
-            RunCacheRecreateWorker_(syncThreads, focusedCacheKey, onDone);
+        cacheRecreateWorker_ = std::thread([this, syncThreads, focusedCacheKey, repair, onDone]() {
+            RunCacheRecreateWorker_(syncThreads, focusedCacheKey, repair, onDone);
         });
     } catch (const std::exception& ex) {
         // No worker could start: undo the gate. Joining here is the last resort (the threads were cancelled).
@@ -616,9 +672,12 @@ VoidResult AppController::StartRecreateLocalCacheDatabase(
             svc->EndCacheTeardown();
         }
         cacheRecreating_.store(false);
-        return VoidResult::Err(std::string("Could not start the cache recreate: ") + ex.what());
+        return VoidResult::Err(
+            std::string(repair ? "Could not start the cache repair: " : "Could not start the cache recreate: ") +
+            ex.what());
     }
-    LOG_INFO("AppController: local cache recreate started (%zu pane sync worker(s) to stop).", syncThreads->size());
+    LOG_INFO("AppController: local cache %s started (%zu pane sync worker(s) to stop).", repair ? "repair" : "recreate",
+             syncThreads->size());
     return VoidOk();
 }
 
@@ -653,6 +712,13 @@ void AppController::FlushTicketSavesBeforeShutdown_(std::chrono::steady_clock::t
         LOG_WARN("AppController shutdown: a queued ticket cache save did not finish within the %lld s budget.",
                  static_cast<long long>(kShutdownPreFlagBudget.count()));
     }
+    // After the ticket saves: a save can admit an id into a pane's owned set, which queues a write here. The post
+    // first: a mark a failed or withdrawn write kept has no queued drain of its own.
+    PostPaneOwnedPersistDrain_();
+    if (!paneOwnedPersist_.Flush(smatchet::RemainingUntil(deadline))) {
+        LOG_WARN("AppController shutdown: a queued pane-owned id save did not finish within the %lld s budget.",
+                 static_cast<long long>(kShutdownPreFlagBudget.count()));
+    }
     FlushLeftViewHistoryBeforeShutdown_(deadline); // the same risk: its queue's drain is a background task too
 }
 
@@ -666,6 +732,7 @@ void AppController::FlushSerialQueuesOnShutdownThread_() {
         smatchet::SerialTaskQueue* Queue;
     };
     const NamedQueue queues[] = {{"ticket cache saves", &ticketSaves_},
+                                 {"pane-owned id saves", &paneOwnedPersist_},
                                  {"user-roster saves", &usersRosterIo_},
                                  {"field-catalog snapshot saves", &catalogSnapshotIo_}};
     for (const NamedQueue& entry : queues) {
@@ -695,6 +762,8 @@ bool AppController::FlushPendingCacheWrites(std::chrono::milliseconds budget) {
         drained = leftViewHistory_->Flush(smatchet::RemainingUntil(deadline)) && drained;
     }
     drained = usersRosterIo_.Flush(smatchet::RemainingUntil(deadline)) && drained;
+    PostPaneOwnedPersistDrain_(); // a mark a failed or withdrawn write kept has no queued drain of its own
+    drained = paneOwnedPersist_.Flush(smatchet::RemainingUntil(deadline)) && drained;
     if (editMeta_) {
         drained = editMeta_->FlushScopeSaves(smatchet::RemainingUntil(deadline)) && drained;
     }
@@ -729,7 +798,7 @@ std::vector<TicketSyncService*> AppController::CollectPaneSyncServices_() {
 }
 
 void AppController::RunCacheRecreateWorker_(std::shared_ptr<std::vector<std::thread>> syncThreads,
-                                            std::string focusedCacheKey,
+                                            std::string focusedCacheKey, bool repair,
                                             std::function<void(const smatchet::sync::CacheRecreateOutcome&)> onDone) {
     // All flagged before any is joined (Start), so the wait is about one in-flight request, not one per pane.
     for (std::thread& t : *syncThreads) {
@@ -740,12 +809,14 @@ void AppController::RunCacheRecreateWorker_(std::shared_ptr<std::vector<std::thr
     syncThreads->clear();
     smatchet::sync::CacheRecreateOutcome outcome;
     try {
-        outcome = RecreateCacheFilesOnWorker_(focusedCacheKey);
+        outcome = RecreateCacheFilesOnWorker_(focusedCacheKey, repair);
     } catch (const std::exception& ex) {
         outcome = smatchet::sync::CacheRecreateOutcome();
+        outcome.Repaired = repair;
         outcome.Error = ex.what();
     } catch (...) {
         outcome = smatchet::sync::CacheRecreateOutcome();
+        outcome.Repaired = repair;
         outcome.Error = "unknown error";
     }
     // A completion is never dropped for a full queue; at shutdown the post is a no-op and the process is ending.
@@ -842,10 +913,117 @@ void PurgeDownloadedFileCaches(AttachmentAppUpdateService* attachments) {
     }
 }
 
+// The one-time stamps a rebuilt file needs before it is published (worker only; never throws): the recreate's file
+// is empty and a repaired file carries only the queues, so each stamp either records "nothing to migrate" or finishes
+// a migration the salvage did not bring across. Every step is gated on its own `cache_meta` flag, so a flag the
+// salvage copied makes the step a no-op.
+void StampRebuiltCacheMigrations(LocalCacheManager& fresh, const std::string& focusedCacheKey, const char* what) {
+    try {
+        (void)fresh.RunOneTimeLegacyDropPendingAtMaxAttempts();
+        // Fresh DB — nothing to copy, but stamp the tickets_v2 migration flag so the one-time
+        // sweep never runs against rows written after this point (multi-grid Slice 1b).
+        (void)fresh.RunOneTimeTicketsV2CopyMigration(focusedCacheKey);
+        // Same for the pending-queue backend_key stamp (Slice 1c) — fresh DB, nothing to stamp,
+        // but consume the one-time flag so it never runs against rows written after this point.
+        (void)fresh.RunOneTimePendingQueueBackendKeyStamp(focusedCacheKey);
+        // And the site-key re-key (#2268): a fresh file holds no legacy rows; an empty list only sets the flag.
+        (void)fresh.RunOneTimeCacheIdentityRekey(std::vector<std::pair<std::string, std::string>>());
+    } catch (const std::exception& ex) {
+        LOG_WARN("AppController::%s legacy cleanup: %s", what, ex.what());
+    } catch (...) {
+        LOG_WARN("AppController::%s legacy cleanup: unknown exception", what);
+    }
+}
+
+// The user-facing result of a finished recreate or repair (UI thread).
+void ToastCacheRebuildOutcome(const smatchet::sync::CacheRecreateOutcome& outcome) {
+    const std::string title = std::string(SmatchetLocalization::T("toast.local_db_error_title", "Local database"));
+    if (outcome.Ok && outcome.Repaired) {
+        const std::string text = smatchet::sync::DescribeCacheRepairSuccess(outcome);
+        LOG_INFO("AppController: local cache repaired (%lld row(s) carried over, damaged file at %s).",
+                 static_cast<long long>(outcome.RecoveredRows), outcome.QuarantinedPath.c_str());
+        SmatchetToastManager::Instance().Push(
+            title, text, outcome.IncompleteTables.empty() ? ToastType::Success : ToastType::Warning, 8000);
+    } else if (outcome.Ok && !outcome.Warning.empty()) {
+        LOG_WARN("AppController: local cache recreated, with a leftover file: %s", outcome.Warning.c_str());
+        SmatchetToastManager::Instance().Push(
+            title,
+            std::string(SmatchetLocalization::T("toast.local_db_recreated_leftover",
+                                                "Local database recreated; refreshing issues. ")) +
+                outcome.Warning,
+            ToastType::Warning, 6000);
+    } else if (outcome.Ok) {
+        LOG_INFO("AppController: local cache recreated.");
+        SmatchetToastManager::Instance().Push(
+            std::string(SmatchetLocalization::T("toast.success", "Success")),
+            std::string(
+                SmatchetLocalization::T("toast.local_db_recreated", "Local database recreated; refreshing issues.")),
+            ToastType::Success, 4000);
+    } else {
+        const std::string detail = smatchet::sync::DescribeCacheRecreateOutcome(outcome);
+        LOG_WARN("AppController: local cache %s failed: %s", outcome.Repaired ? "repair" : "recreate", detail.c_str());
+        SmatchetToastManager::Instance().Push(title, detail, ToastType::Error, 6000);
+    }
+}
+
 } // namespace
 
-smatchet::sync::CacheRecreateOutcome AppController::RecreateCacheFilesOnWorker_(const std::string& focusedCacheKey) {
+void AppController::RepairCacheFileOnWorker_(const std::string& focusedCacheKey,
+                                             smatchet::sync::CacheRecreateOutcome& outcome) {
+    std::string movedTo; // set by the constructor once the damaged file is out of the way
+    LocalCacheManager::OpenOptions options;
+    options.Abort = &cacheRecreateAbort_;
+    options.QuarantineExistingFile = true;
+    options.QuarantinedTo = &movedTo;
+    options.FailAfterQuarantineForTest = repairFailAfterQuarantineForTest_;
+    std::shared_ptr<LocalCacheManager> fresh;
+    try {
+        fresh = std::make_shared<LocalCacheManager>(localCacheDbPath_, options);
+    } catch (const std::exception& ex) {
+        outcome.Error = ex.what();
+        if (movedTo.empty()) {
+            // The file never moved: put it back in use the ordinary way (a corrupt one is rebuilt by the constructor
+            // itself), so the app is where it was before the repair was tried.
+            try {
+                std::atomic_store(&Cache, std::make_shared<LocalCacheManager>(localCacheDbPath_));
+            } catch (const std::exception& reopen) {
+                outcome.Error += std::string(" Failed to reopen database: ") + reopen.what();
+            }
+            return;
+        }
+        // The file moved and the fresh open then failed: the queued rows now live only in the moved copy. Try once
+        // more, opening a plain file and carrying the queues over from that copy.
+        LOG_WARN("AppController: the repair moved the damaged cache to %s but the fresh open failed (%s); retrying "
+                 "with a salvage from the copy.",
+                 movedTo.c_str(), ex.what());
+        outcome.Wiped = true;
+        outcome.QuarantinedPath = movedTo;
+        LocalCacheManager::OpenOptions retry;
+        retry.Abort = &cacheRecreateAbort_;
+        retry.SalvageFrom = movedTo;
+        try {
+            fresh = std::make_shared<LocalCacheManager>(localCacheDbPath_, retry);
+        } catch (const std::exception& again) {
+            outcome.Error += std::string("; the retry failed too: ") + again.what() + ". Your queued changes are in " +
+                             movedTo + ".";
+            return;
+        }
+        outcome.Error.clear();
+    }
+    const smatchet::persistence::LocalCacheRecoveryReport& report = fresh->RecoveryReport();
+    outcome.Wiped = true; // the damaged file is moved aside from here on
+    outcome.RecoveredRows = report.SalvagedRows;
+    outcome.IncompleteTables = report.IncompleteTables;
+    outcome.QuarantinedPath = report.QuarantinedPath;
+    StampRebuiltCacheMigrations(*fresh, focusedCacheKey, "RepairLocalCacheDatabase");
+    std::atomic_store(&Cache, fresh); // published only once it is fully set up
+    outcome.Ok = true;
+}
+
+smatchet::sync::CacheRecreateOutcome AppController::RecreateCacheFilesOnWorker_(const std::string& focusedCacheKey,
+                                                                                bool repair) {
     smatchet::sync::CacheRecreateOutcome outcome;
+    outcome.Repaired = repair;
     std::shared_ptr<LocalCacheManager> oldCache;
     if (!WithdrawCacheOnUiThread_(oldCache)) {
         outcome.Error = "Application is shutting down.";
@@ -856,6 +1034,10 @@ smatchet::sync::CacheRecreateOutcome AppController::RecreateCacheFilesOnWorker_(
     JoinBackgroundTasks();
     if (!ReleaseWithdrawnCache_(std::move(oldCache), outcome.Error)) {
         return outcome; // nothing deleted; a cache is back in `Cache`
+    }
+    if (repair) {
+        RepairCacheFileOnWorker_(focusedCacheKey, outcome);
+        return outcome;
     }
 
     bool anyRemoved = false;
@@ -887,21 +1069,7 @@ smatchet::sync::CacheRecreateOutcome AppController::RecreateCacheFilesOnWorker_(
         outcome.Error = std::string("Failed to open new database: ") + ex.what();
         return outcome;
     }
-    try {
-        (void)fresh->RunOneTimeLegacyDropPendingAtMaxAttempts();
-        // Fresh DB — nothing to copy, but stamp the tickets_v2 migration flag so the one-time
-        // sweep never runs against rows written after this point (multi-grid Slice 1b).
-        (void)fresh->RunOneTimeTicketsV2CopyMigration(focusedCacheKey);
-        // Same for the pending-queue backend_key stamp (Slice 1c) — fresh DB, nothing to stamp,
-        // but consume the one-time flag so it never runs against rows written after this point.
-        (void)fresh->RunOneTimePendingQueueBackendKeyStamp(focusedCacheKey);
-        // And the site-key re-key (#2268): a fresh file holds no legacy rows; an empty list only sets the flag.
-        (void)fresh->RunOneTimeCacheIdentityRekey(std::vector<std::pair<std::string, std::string>>());
-    } catch (const std::exception& ex) {
-        LOG_WARN("AppController::StartRecreateLocalCacheDatabase legacy cleanup: %s", ex.what());
-    } catch (...) {
-        LOG_WARN("AppController::StartRecreateLocalCacheDatabase legacy cleanup: unknown exception");
-    }
+    StampRebuiltCacheMigrations(*fresh, focusedCacheKey, "StartRecreateLocalCacheDatabase");
     std::atomic_store(&Cache, fresh); // published only once it is fully set up
     outcome.Ok = true;
     outcome.Warning = leftover;
@@ -925,6 +1093,21 @@ void AppController::FinishCacheRecreate_(
     if (leftViewHistory_ && (outcome.Ok || outcome.Wiped)) {
         leftViewHistory_->ResetForCacheRecreate(); // the rows on screen came from the file that is gone
     }
+    if (outcome.Ok && outcome.Repaired) {
+        // Preferences and the status line say what the repair did, as for a corrupt-file rebuild at startup.
+        smatchet::persistence::LocalCacheStatus status = GetLocalCacheStatus();
+        status.RepairSuggested = false;
+        smatchet::persistence::LocalCacheRecoveryReport& recovery = status.LastRecovery;
+        recovery = smatchet::persistence::LocalCacheRecoveryReport();
+        recovery.Rebuilt = true;
+        recovery.WhenSec = static_cast<std::int64_t>(std::time(nullptr));
+        recovery.QuarantinedPath = outcome.QuarantinedPath;
+        recovery.Reason = "repair";
+        recovery.SalvageAttempted = true;
+        recovery.SalvagedRows = outcome.RecoveredRows;
+        recovery.IncompleteTables = outcome.IncompleteTables;
+        SetLocalCacheStatus_(status, false);
+    }
     if (outcome.Ok) {
         ClearLastTrackerTicketSyncWarning();
         if (offlineQueue_) {
@@ -934,12 +1117,16 @@ void AppController::FinishCacheRecreate_(
         if (pendingActions_) {
             pendingActions_->RequestSnapshotRefresh(); // the queue view must come from the new file
         }
+        MarkAllPaneOwnedDirty_(); // the new file gets the owned id sets the panes still hold (RP-4, X6)
         RefreshLocalDataAsync();
     } else if (outcome.Wiped) {
+        MarkAllPaneOwnedDirty_(); // part of the file is gone: write the owned id sets the panes still hold (RP-4)
         RefreshAfterPartialCacheWipe_();
     } else {
         // Nothing was deleted and a cache is back in place, but ticket saves queued before the withdraw were dropped
         // while it was out, so a pane can show rows SQLite never stored: re-read every pane from the file.
+        // The owned id set marks a drain kept while the cache was withdrawn are written to it now (RP-4).
+        PostPaneOwnedPersistDrain_();
         RefreshLocalDataAsync();
         RereadOtherPanesFromCache_();
     }
@@ -948,28 +1135,7 @@ void AppController::FinishCacheRecreate_(
                                             // one
     }
     cacheRecreating_.store(false); // down before the follow-up sync starts
-    if (outcome.Ok && !outcome.Warning.empty()) {
-        LOG_WARN("AppController: local cache recreated, with a leftover file: %s", outcome.Warning.c_str());
-        SmatchetToastManager::Instance().Push(
-            std::string(SmatchetLocalization::T("toast.local_db_error_title", "Local database")),
-            std::string(SmatchetLocalization::T("toast.local_db_recreated_leftover",
-                                                "Local database recreated; refreshing issues. ")) +
-                outcome.Warning,
-            ToastType::Warning, 6000);
-    } else if (outcome.Ok) {
-        LOG_INFO("AppController: local cache recreated.");
-        SmatchetToastManager::Instance().Push(
-            std::string(SmatchetLocalization::T("toast.success", "Success")),
-            std::string(
-                SmatchetLocalization::T("toast.local_db_recreated", "Local database recreated; refreshing issues.")),
-            ToastType::Success, 4000);
-    } else {
-        const std::string detail = smatchet::sync::DescribeCacheRecreateOutcome(outcome);
-        LOG_WARN("AppController: local cache recreate failed: %s", detail.c_str());
-        SmatchetToastManager::Instance().Push(
-            std::string(SmatchetLocalization::T("toast.local_db_error_title", "Local database")), detail,
-            ToastType::Error, 6000);
-    }
+    ToastCacheRebuildOutcome(outcome);
     if (followUpSync) {
         // The fold above and this sync are one decision: the focused service holds the folded mode until this call
         // consumes it. The configuration and the views come from disk (the recreate is not a settings save).
@@ -1105,6 +1271,7 @@ bool AppController::EnsureLocalCacheForUiTest() {
             // readers (mirrors the ADR-0012 Backend atomic-swap pattern).
             std::atomic_store(&Cache, std::make_shared<LocalCacheManager>(":memory:"));
             LOG_INFO("EnsureLocalCacheForUiTest: opened throwaway in-memory LocalCacheManager");
+            LaunchPaneOwnedRestore_(); // an empty throwaway file: settles the restore so stale deletes run
         } catch (const std::exception& ex) {
             LOG_ERROR("EnsureLocalCacheForUiTest: failed to open in-memory cache: %s", ex.what());
             return false;
@@ -1131,4 +1298,146 @@ bool AppController::EnsureLocalCacheForUiTest() {
         }
     }
     return Cache != nullptr;
+}
+
+// ---- Retention of unused cache namespaces (cache-hardening RP-5) -------------------------------------------------
+
+void AppController::SeedCacheRetentionSchedule_() {
+    // UI thread, from FinishStartupCacheOpen_: the first check waits so the sweep never competes with startup work.
+    nextRetentionCheckAt_ =
+        std::chrono::steady_clock::now() + std::chrono::seconds(smatchet::persistence::kRetentionStartupDelaySec);
+}
+
+void AppController::MaybeStartCacheRetentionSweep_() {
+    // UI thread, once per frame: one clock compare until the next check is due.
+    const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+    if (now < nextRetentionCheckAt_) {
+        return;
+    }
+    nextRetentionCheckAt_ = now + std::chrono::minutes(10); // the worker decides from the stored last-run time
+    if (shuttingDown_.load() || cacheRecreating_.load() || retentionSweepRunning_.load()) {
+        return;
+    }
+    // Only a file this process owns: never a memory-only session cache, and never a file borrowed from an older
+    // location another Smatchet may use. A file that has reported damage is left alone too: a purge or a vacuum
+    // moves pages, and the pages at risk can be the queues a repair would carry over.
+    const smatchet::persistence::LocalCacheStatus status = GetLocalCacheStatus();
+    if (status.State != smatchet::persistence::LocalCacheState::Ready || status.UsingLegacyPath ||
+        status.RepairSuggested) {
+        return;
+    }
+    const std::shared_ptr<LocalCacheManager> cache = std::atomic_load(&Cache);
+    if (!cache) {
+        return;
+    }
+    retentionSweepRunning_.store(true);
+    const std::weak_ptr<LocalCacheManager> weakCache = cache;
+    const TrackerConfig cfg = ConfigManager::Load(); // served from its cache: no I/O on the UI thread
+    try {
+        LaunchBackgroundTask([this, weakCache, cfg]() { RunCacheRetentionSweepOnWorker_(weakCache, cfg); });
+    } catch (const std::exception& ex) {
+        retentionSweepRunning_.store(false);
+        LOG_WARN("AppController: the cache retention sweep did not start: %s", ex.what());
+    }
+}
+
+void AppController::RunCacheRetentionSweepOnWorker_(const std::weak_ptr<LocalCacheManager>& weakCache,
+                                                    const TrackerConfig& cfg) {
+    /* PILLAR2_WORKER_ONLY */ // est-latency: ~50 ms scan, then ~5 ms per 500-ticket purge chunk
+    struct ClearOnExit {
+        std::atomic<bool>& Flag;
+        ~ClearOnExit() { Flag.store(false); }
+    } clearOnExit{retentionSweepRunning_};
+    namespace persistence = smatchet::persistence;
+    constexpr const char* kLastSweepKey = "retention_sweep_last_at";
+    try {
+        const std::shared_ptr<LocalCacheManager> cache = weakCache.lock();
+        if (!cache) {
+            return; // the cache was replaced meanwhile
+        }
+        const std::int64_t nowSec = TimeNowPure::NowUnixSeconds();
+        std::string lastText;
+        std::int64_t lastSweepSec = 0;
+        if (cache->TryGetCacheMetaValue(kLastSweepKey, lastText)) {
+            lastSweepSec = std::strtoll(lastText.c_str(), nullptr, 10);
+        }
+        if (!persistence::RetentionSweepDue(nowSec, lastSweepSec)) {
+            return;
+        }
+
+        // The keys still in use: what the configuration reaches (every tracker, the saved panes' trackers) and
+        // what a live pane context holds.
+        std::vector<std::string> paneKeys;
+        const PersistentPanesFile panes = ConfigManager::LoadPanesFromDisk();
+        for (std::size_t i = 0; i < panes.Panes.size(); ++i) {
+            paneKeys.push_back(panes.Panes[i].BackendKey);
+        }
+        std::vector<std::string> keep = smatchet::cache_keys::ConfiguredCacheBackendKeys(cfg, paneKeys);
+        const std::vector<std::string> live = LiveCacheBackendKeys();
+        keep.insert(keep.end(), live.begin(), live.end());
+        const auto isKept = [&keep](const std::string& key) {
+            return std::find(keep.begin(), keep.end(), key) != keep.end();
+        };
+
+        std::vector<std::string> toStamp;
+        std::vector<std::string> toPurge;
+        const std::vector<persistence::CacheNamespaceStat> stats = cache->LoadCacheNamespaceStats();
+        for (std::size_t i = 0; i < stats.size(); ++i) {
+            const persistence::CacheRetentionDecision d =
+                persistence::DecideCacheRetention(stats[i], isKept(stats[i].BackendKey), nowSec);
+            if (d.StampNow) {
+                toStamp.push_back(stats[i].BackendKey);
+            } else if (d.Purge) {
+                toPurge.push_back(stats[i].BackendKey);
+            }
+        }
+        cache->StampCacheNamespacesSeen(toStamp, nowSec);
+
+        // Every chunk asks again, outside the connection guard: stop for shutdown or a cache that is being replaced,
+        // and spare a key a pane has taken up since the scan.
+        const std::function<bool()> shouldStop = [this, &cache]() {
+            return shuttingDown_.load() || cacheRecreating_.load() || cacheRecreateAbort_.load() ||
+                   std::atomic_load(&Cache) != cache || cache->CorruptionSuspected();
+        };
+        const std::function<bool(const std::string&)> isKeyLive = [this](const std::string& key) {
+            const std::vector<std::string> liveNow = LiveCacheBackendKeys();
+            return std::find(liveNow.begin(), liveNow.end(), key) != liveNow.end();
+        };
+        bool interrupted = false;
+        std::size_t purgedNamespaces = 0;
+        std::size_t purgedTickets = 0;
+        for (std::size_t i = 0; i < toPurge.size() && !interrupted; ++i) {
+            const LocalCacheManager::CachePurgeResult r =
+                cache->PurgeCacheNamespace(toPurge[i], persistence::kRetentionPurgeChunkRows, shouldStop, isKeyLive);
+            purgedTickets += r.TicketsDeleted;
+            if (r.Stopped == LocalCacheManager::CachePurgeStop::None) {
+                ++purgedNamespaces;
+                LOG_INFO("AppController: cache retention removed the unused namespace '%s' (%zu tickets)",
+                         toPurge[i].c_str(), r.TicketsDeleted);
+            } else if (r.Stopped == LocalCacheManager::CachePurgeStop::Requested) {
+                interrupted = true; // resumes at the next sweep: the stamp is still there
+            }
+        }
+        if (!interrupted) {
+            // Free pages: whatever the purges left now, or an earlier sweep's vacuum that was cut short. Free them a
+            // few at a time; two pragmas and nothing more when there are none, and a no-op on a file made before the
+            // incremental mode existed.
+            const std::size_t pages = cache->IncrementalVacuumStep(shouldStop);
+            if (pages > 0) {
+                LOG_INFO("AppController: cache retention freed %zu page(s) of the file", pages);
+            }
+            // A vacuum a stop request cut short has not finished: the sweep is not recorded as done, so the next one
+            // runs the step again.
+            interrupted = shouldStop();
+        }
+        if (!interrupted) {
+            cache->SetCacheMetaValue(kLastSweepKey, std::to_string(nowSec));
+        }
+        LOG_INFO("AppController: cache retention sweep %s: %zu namespace(s) seen, %zu removed (%zu tickets)",
+                 interrupted ? "interrupted" : "done", stats.size(), purgedNamespaces, purgedTickets);
+    } catch (const std::exception& ex) {
+        LOG_ERROR("AppController: the cache retention sweep failed: %s", ex.what());
+    } catch (...) {
+        LOG_ERROR("AppController: the cache retention sweep failed with a non-standard exception.");
+    }
 }

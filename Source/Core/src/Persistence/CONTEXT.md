@@ -41,6 +41,10 @@ An idempotent, one-way named marker on the local cache (set-once, never unset) u
 A mutable named value in `cache_meta` (JSON in `value`), unlike a **meta flag** it is overwritten, and it is read only through its own accessor, never through `HasCacheMetaFlag`. Today: `last_corruption_recovery_v1`, the record of the last rebuild after a damaged file (what was salvaged, what was not, where the damaged copy is kept).
 _Avoid_: calling it a flag (a flag is set-once and tested for presence only)
 
+**Owned id set**:
+The ticket ids one grid pane's own syncs admitted under one **backend key** (`PaneOwnedTicketIdStore`). It scopes the pane's read of the shared namespace and keeps its rows out of a sibling pane's stale delete. Saved in `lookup_cache` as kind `pane_owned_ids` (cache key = pane id), it keeps the pane's last non-empty set under the backend key the pane last synced under (ids a drop removed are not kept, and a drop that empties the set keeps nothing) and is restored once per launch, after the cache opens; until that restore has read the table (a failed read is retried, never taken as an empty result), stale deletes and its writes wait.
+_Avoid_: tracked set (that is the change monitor's in-memory `ActiveTickets` keys, Tracker `CONTEXT.md`, never persisted)
+
 ## Relationships
 
 - The **local cache** contains the **sync cache** plus chat history and migration state.

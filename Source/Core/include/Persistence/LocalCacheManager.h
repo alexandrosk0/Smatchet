@@ -5,6 +5,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -19,6 +20,7 @@
 #include "LeftViewRecord.h"
 #include "ISyncCache.h"
 #include "OfflineQueueReplayPolicy.h"
+#include "Persistence/CacheRetentionPolicyPure.h"
 #include "Persistence/LocalCacheStatusPure.h"
 
 #if defined(SMATCHET_WITH_AI)
@@ -77,6 +79,19 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
         /// False for a file that is not ours to repair (an older location's cache opened for one session): a corrupt
         /// file then makes the constructor throw instead of being moved aside and replaced by an empty one.
         bool RebuildCorruptFile = true;
+        /// True for a user-requested repair of a file that still opens (the corruption latch fired): the file and its
+        /// sidecars are moved aside as `<db>.corrupt-<ts>` and a fresh cache replaces them, with the queues salvaged
+        /// from the moved copy exactly as after a corrupt-file rebuild (`RecoveryReport()` says what was carried).
+        bool QuarantineExistingFile = false;
+        /// Out (optional): set to the quarantined main file's path the moment the file was moved aside, before the
+        /// fresh open that can still fail. A caller that then sees the constructor throw knows the queues live only
+        /// in that copy. Must outlive the call.
+        std::string* QuarantinedTo = nullptr;
+        /// The main file of an earlier quarantine to salvage the queues from after a normal open: a repair whose
+        /// fresh open failed is retried this way, so the queues are carried over instead of stranded.
+        std::string SalvageFrom;
+        /// TEST SEAM: the constructor throws right after the file was moved aside (QuarantineExistingFile only).
+        bool FailAfterQuarantineForTest = false;
     };
 
     explicit LocalCacheManager(const std::string& dbPath);
@@ -174,8 +189,46 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
 
     /// What the corrupt-file rebuild of THIS open did (`Rebuilt` is false when the file opened normally).
     const smatchet::persistence::LocalCacheRecoveryReport& RecoveryReport() const noexcept { return recovery_; }
+    /// True once a write transaction on this connection failed with a corruption code (`SQLITE_CORRUPT` /
+    /// `SQLITE_NOTADB`). A latch: it never clears on this object, because the file may be damaged even when the next
+    /// statement works; a repair opens a new manager. Any thread, no SQLite.
+    bool CorruptionSuspected() const noexcept { return corruptionSuspected_.load(std::memory_order_acquire); }
     /// The last rebuild recorded in the file, from this or an earlier launch. False when none was recorded.
     bool ReadLastRecoveryReport(smatchet::persistence::LocalCacheRecoveryReport& out);
+
+    // ---- Retention of unused cache namespaces (LocalCacheManager_Retention.cpp), worker threads only ----
+    // A namespace is one backend key's rows in the cache tables (tickets, field values, sync meta, saved lookups). The
+    // queue tables (pending_*, *_dead) and left_view_history are never read for deletion or touched by any of this.
+
+    /// Every namespace found in the cache tables or stamped in `cache_namespace_seen`, with when the sweep last saw
+    /// it and whether a live queue table holds a row for it. One bounded pass (an index skip-scan per table).
+    std::vector<smatchet::persistence::CacheNamespaceStat> LoadCacheNamespaceStats();
+    /// Records that `keys` were in use at `nowSec` (one transaction). Empty keys are skipped.
+    void StampCacheNamespacesSeen(const std::vector<std::string>& keys, std::int64_t nowSec);
+
+    enum class CachePurgeStop : std::uint8_t { None, Requested, KeyLive, QueuedRows };
+    struct CachePurgeResult {
+        std::size_t TicketsDeleted = 0;
+        std::size_t OtherRowsDeleted = 0;
+        /// Why the purge ended early; `None` means the namespace is gone (its stamp too).
+        CachePurgeStop Stopped = CachePurgeStop::None;
+    };
+    /// Deletes the cache rows of namespace `key` in transactions of at most `chunkRows` tickets (or other rows). Before
+    /// each chunk `shouldStop` and then `isKeyLive(key)` are asked, outside the connection guard (they may take other
+    /// locks); the chunk itself re-checks, in its own transaction, that no live queue table holds a row for the key
+    /// and stops if one does. Every chunk removes whole tickets (rows, field values, rich values, meta), so a stop
+    /// at any point leaves no orphans; the stamp goes last, so an interrupted purge resumes at the next sweep.
+    CachePurgeResult PurgeCacheNamespace(const std::string& key, std::size_t chunkRows,
+                                         const std::function<bool()>& shouldStop,
+                                         const std::function<bool(const std::string&)>& isKeyLive);
+    /// Hands free pages back to the file in steps of 256 pages, each in its own hold of the connection guard, until
+    /// none is left or `shouldStop` says so (asked between steps, outside the guard). A no-op on a file that was not
+    /// created with incremental auto-vacuum (every file older than this feature) and on a memory database. Never a full
+    /// VACUUM. Returns the pages freed.
+    std::size_t IncrementalVacuumStep(const std::function<bool()>& shouldStop);
+    /// A mutable `cache_meta` VALUE (not a set-once flag): false when the key is absent.
+    bool TryGetCacheMetaValue(const std::string& key, std::string& out);
+    void SetCacheMetaValue(const std::string& key, const std::string& value);
 
     /** Generic `cache_meta` flag helpers used by one-shot migration sweeps. */
     bool HasCacheMetaFlag(const std::string& key) override;
@@ -248,6 +301,21 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
                       LookupCacheRow& out) override;
     std::vector<LookupCacheRow> LoadLookups(const std::string& backendKey, const std::string& kind) override;
     bool DeleteLookup(const std::string& backendKey, const std::string& kind, const std::string& cacheKey) override;
+    /// One `lookup_cache` row of `kind` read across every backend namespace (LoadLookupsAllBackends).
+    struct BackendLookupRow {
+        std::string BackendKey;
+        std::string CacheKey;
+        std::string PayloadJson;
+        std::int64_t UpdatedAtEpochSec = 0;
+    };
+    /// Concrete only (not on ILookupCache): in ONE transaction, deletes every row of (`kind`, `cacheKey`) in every
+    /// backend namespace and inserts one row per entry of `payloadByBackendKey` (backend key -> payload). An empty map
+    /// just deletes. Worker threads only. False when nothing was committed (logged).
+    bool ReplaceLookupRowsForCacheKey(const std::string& kind, const std::string& cacheKey,
+                                      const std::map<std::string, std::string>& payloadByBackendKey);
+    /// Concrete only: every row of `kind` in every backend namespace, ordered by (backend key, cache key). Worker
+    /// threads only. Throws on a read failure, never a partial list (the ILookupCache::LoadLookups contract).
+    std::vector<BackendLookupRow> LoadLookupsAllBackends(const std::string& kind);
 
     // History of issues that left a view (LocalCacheManager_LeftViewHistory.cpp), worker threads only.
     /// In one transaction: inserts `rows` (setting each row's id), saves the view's listing, and trims the history
@@ -306,6 +374,10 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     /// Read one ticket's rows (false when absent); no transaction needed.
     bool readTicketRows_(const ConnGuard& guard, const std::string& backendKey, const std::string& ticketId,
                          CachedTicket& out);
+    /// Read the rows of `ids[0..count)` (1..150 DISTINCT ids) with three IN-list statements, appending the ones that
+    /// exist to `out` in `ids` order. The caller holds the guard and, for a consistent view, a read snapshot.
+    void readTicketRowsChunk_(const ConnGuard& guard, const std::string& backendKey, const std::string* ids,
+                              std::size_t count, std::vector<CachedTicket>& out);
     /// `ticket_sync_meta` helpers (they use cached statements).
     void deleteSyncMeta_(const ConnGuard& guard, const std::string& backendKey, const std::string& ticketId);
     bool readSyncMeta_(const ConnGuard& guard, const std::string& backendKey, const std::string& ticketId,
@@ -343,7 +415,13 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     /// from InitSchema): release the handle, quarantine the bad file + its WAL sidecars to
     /// `<db>.corrupt-<ts>`, reopen a fresh DB on the same path, and re-init. A throw here is an
     /// unrecoverable environment fault and propagates.
-    void RebuildFreshAfterCorruption(const ConnGuard& guard, const SQLite::Exception& ex);
+    void RebuildFreshAfterCorruption(const ConnGuard& guard, const std::string& reason, const OpenOptions& options);
+    /// Raises the corruption latch for a failed `op` (logged once per object, however many writes then fail).
+    void NoteCorruption_(const char* op, const char* what) noexcept;
+    /// Raises the latch when `ex` carries a corruption code. For a write path that catches its own exceptions (the
+    /// retention vacuum) and so cannot rely on `RunTxn_` to do it.
+    void NoteIfCorruption_(const char* op, const SQLite::Exception& ex) noexcept;
+    std::atomic<bool> corruptionSuspected_{false};
 
     /// Sets CloseSignal() when destroyed. Declared first so it is destroyed last: by then `db_` and every prepared
     /// statement are gone, so the signal means the connection is really closed.
@@ -394,6 +472,9 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     std::unique_ptr<SQLite::Statement> stmt_get_exists_;
     std::unique_ptr<SQLite::Statement> stmt_get_fields_;
     std::unique_ptr<SQLite::Statement> stmt_get_rich_;
+    std::unique_ptr<SQLite::Statement> stmt_get_exists_in_; // IN-list forms for readTicketRowsChunk_
+    std::unique_ptr<SQLite::Statement> stmt_get_fields_in_;
+    std::unique_ptr<SQLite::Statement> stmt_get_rich_in_;
     std::unique_ptr<SQLite::Statement> stmt_meta_read_;
     std::unique_ptr<SQLite::Statement> stmt_meta_write_;
     std::unique_ptr<SQLite::Statement> stmt_meta_delete_;

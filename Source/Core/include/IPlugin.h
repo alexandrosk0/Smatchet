@@ -1,8 +1,6 @@
 #pragma once
 
-#if defined(SMATCHET_WITH_MCP)
-#include "McpServerStatus.h"
-#endif
+#include "PluginCapabilities.h"
 
 class AppController;
 struct TrackerConfig;
@@ -31,17 +29,19 @@ class IPlugin {
      *  Default: never restart (stateless / config-independent plugins). */
     virtual bool NeedsRestart(const TrackerConfig&) const { return false; }
 
-#if defined(SMATCHET_WITH_MCP)
-    /** Opaque status accessor for the MCP plugin so the host can surface it via PluginHost
-     *  without a dynamic_cast<McpPlugin*>. Default returns false (plugin is not an MCP server);
-     *  McpPlugin overrides it to fill `out` and return true. Same pattern as MatchesConfig
-     *  added earlier — keeps the plugin host RTTI-free. */
-    virtual bool TryGetMcpStatusSnapshot(McpServerStatus& /*out*/) const { return false; }
-#endif
+    /** Capability query (COM-style, RTTI-free, DLL-stable). Return static_cast<Cap*>(this)
+     *  for each implemented Cap whose Cap::CapabilityId() == id, else nullptr. Must be pure:
+     *  no allocation, no locks, same answer for the plugin's whole lifetime.
+     *  Invariant: the void* must come from exactly Cap*. Write
+     *  `return static_cast<IPluginPreferencesPage*>(this);`, never `return this;` — under
+     *  multiple inheritance a void* taken from `this` points at the wrong subobject.
+     *  Keep this the LAST virtual: slot order is part of the future DLL ABI. */
+    virtual void* QueryCapability(PluginCapabilityId /*id*/) { return nullptr; }
 };
 
-
-
-
-
-
+/** Typed capability query: nullptr when the plugin lacks Cap. The pointer is borrowed and valid
+ *  only for the call that obtained it (SyncMcpPluginWithConfig can remove a plugin mid-session),
+ *  so never cache it. */
+template <typename Cap> inline Cap* QueryPluginCapability(IPlugin& p) {
+    return static_cast<Cap*>(p.QueryCapability(Cap::CapabilityId()));
+}

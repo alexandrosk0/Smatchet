@@ -366,7 +366,14 @@ void TicketSyncService::ApplyIssueFetchPack(TrackerIssueFetchPack pack) {
     // times AND persisted EmptyFullSyncMinStreakElapsed() we trust it, so genuinely-empty projects
     // converge eventually without a burst of back-to-back empties qualifying (#2143).
     NoteFullSyncEmptiness(fullSyncCompleted, freshTickets.empty());
-    if (fullSyncCompleted) {
+    // The owned id sets saved before the restart are not restored yet (RP-4): the retention set below would miss the
+    // rows a pane that has not synced this session still owns. Defer the delete to a later full sync.
+    const bool retentionReady = deps_.StaleDeleteRetentionReady();
+    if (fullSyncCompleted && !retentionReady) {
+        LOG_INFO("TicketSyncService::ApplyIssueFetchPack deferred the stale delete: the saved pane-owned id sets are "
+                 "not restored yet.");
+    }
+    if (fullSyncCompleted && retentionReady) {
         std::unordered_set<std::string> keepIds;
         keepIds.reserve(freshTickets.size());
         for (const auto& t : freshTickets) {
@@ -374,10 +381,12 @@ void TicketSyncService::ApplyIssueFetchPack(TrackerIssueFetchPack pack) {
                 keepIds.insert(t.id);
             }
         }
-        std::vector<CachedTicket> existing = deps_.Cache()->GetAllTickets(backendKey);
+        // Ids only: the sweep needs no row bodies, and one DeleteTickets call removes the stale set in bounded
+        // transactions.
+        const std::vector<std::string> existingIds = deps_.Cache()->GetAllTicketIds(backendKey);
         // Single source of truth for the wipe decision — the same helper the streaming path uses,
         // so the empty-full-sync data-loss guard can never drift between the two apply paths.
-        if (!ShouldSkipMassDeletionOnEmptyFullSync(keepIds.size(), existing.size(), consecutiveEmptyFullSyncs_,
+        if (!ShouldSkipMassDeletionOnEmptyFullSync(keepIds.size(), existingIds.size(), consecutiveEmptyFullSyncs_,
                                                    kEmptyFullSyncWipeThreshold, EmptyStreakElapsed(),
                                                    EmptyFullSyncMinStreakElapsed())) {
             // Rows a sibling pane is displaying are not stale — this session's query simply does
@@ -387,16 +396,20 @@ void TicketSyncService::ApplyIssueFetchPack(TrackerIssueFetchPack pack) {
             const std::unordered_set<std::string> retainedElsewhere(retainedElsewhereVec.begin(),
                                                                     retainedElsewhereVec.end());
             std::size_t retainedSkipped = 0;
-            for (const auto& row : existing) {
-                if (keepIds.find(row.id) != keepIds.end()) {
+            std::vector<std::string> staleIds;
+            for (const std::string& id : existingIds) {
+                if (keepIds.find(id) != keepIds.end()) {
                     continue;
                 }
-                if (retainedElsewhere.find(row.id) != retainedElsewhere.end()) {
+                if (retainedElsewhere.find(id) != retainedElsewhere.end()) {
                     ++retainedSkipped;
                     continue;
                 }
-                deps_.Cache()->DeleteTicket(backendKey, row.id);
-                ++deleted;
+                staleIds.push_back(id);
+            }
+            if (!staleIds.empty()) {
+                deps_.Cache()->DeleteTickets(backendKey, staleIds);
+                deleted = staleIds.size();
             }
             if (retainedSkipped > 0) {
                 LOG_INFO("TicketSyncService::ApplyIssueFetchPack kept %zu stale-marked row(s) retained by other live "
@@ -807,6 +820,17 @@ void TicketSyncService::RecordSessionStats(const std::string& fetchError, bool f
 
 void TicketSyncService::SeedStaleDeletionForSession(bool fullSyncCompleted, std::size_t keptThisSession) {
     if (!fullSyncCompleted) {
+        return;
+    }
+    if (!deps_.StaleDeleteRetentionReady()) {
+        // The owned id sets saved before the restart are not restored yet (RP-4), so the retention set would miss
+        // rows a pane that has not synced this session still owns. Nothing is seeded: a later full sync marks them
+        // again once the restore has settled.
+        std::lock_guard<std::mutex> qLock(activeStreamingSync_.QueueMutex);
+        LOG_INFO("TicketSyncService::TickStreamingApply deferred the stale delete of %zu row(s): the saved "
+                 "pane-owned id sets are not restored yet.",
+                 activeStreamingSync_.BackgroundStaleIds.size());
+        activeStreamingSync_.BackgroundStaleIds.clear();
         return;
     }
 

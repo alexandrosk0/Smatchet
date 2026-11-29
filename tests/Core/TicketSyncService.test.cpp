@@ -127,6 +127,9 @@ TEST_CASE("TicketSyncService::ApplyIssueFetchPack full-sync deletes stale rows o
 
     CHECK(deps.PendingLuaWindowBumpImpl == true);
     CHECK(deps.DeferredLiveNotifyCalls == 1);
+    // The stale sweep is one batched delete over the id list, and reads no row bodies.
+    CHECK(deps.CacheImpl->DeleteTicketsCallCount() == 1);
+    CHECK(deps.CacheImpl->GetAllTicketsCallCount() == 0);
 }
 
 TEST_CASE("TicketSyncService::FilterStaleIdsRetainedElsewhere drops sibling-pane ids and preserves order") {
@@ -1144,6 +1147,64 @@ TEST_CASE("TicketSyncService purges a cached row the completed descendant walk n
     svc.SyncWithBackend(&cfg, &views);
 
     CachedTicket got;
+    REQUIRE(SpinUntil(svc, [&]() { return !svc.IsActive() && !deps.CacheImpl->TryGetTicket("Jira", "STORY-1", got); }));
+
+    svc.CancelAndJoinActiveStreamingSync();
+}
+
+// cache-hardening RP-4: until the owned id sets saved before the restart are restored, the retention set misses the
+// rows a pane that has not synced this session still owns, so neither stale-delete path may delete anything yet.
+TEST_CASE("TicketSyncService::ApplyIssueFetchPack defers the stale delete until the saved owned id sets are restored" *
+          doctest::test_suite("[high-risk]")) {
+    FakeTicketSyncDeps deps;
+    deps.CacheImpl->SaveTicket("Jira", MakeTicket("ABC-1"));
+    deps.CacheImpl->SaveTicket("Jira", MakeTicket("OWNED-BY-SLEEPER"));
+    deps.StaleDeleteRetentionReadyImpl = false;
+    TicketSyncService svc(deps);
+
+    TrackerIssueFetchPack pack;
+    pack.Tickets.push_back(MakeTicket("ABC-1", "kept"));
+    pack.FullSyncCompleted = true;
+    svc.ApplyIssueFetchPack(pack);
+
+    CachedTicket got;
+    CHECK(deps.CacheImpl->TryGetTicket("Jira", "OWNED-BY-SLEEPER", got));
+    CHECK(deps.CacheImpl->DeleteTicketsCallCount() == 0);
+
+    // Once the restore has settled, the next full sync deletes what is still stale.
+    deps.StaleDeleteRetentionReadyImpl = true;
+    svc.ApplyIssueFetchPack(pack);
+    CHECK_FALSE(deps.CacheImpl->TryGetTicket("Jira", "OWNED-BY-SLEEPER", got));
+    CHECK(deps.CacheImpl->TryGetTicket("Jira", "ABC-1", got));
+}
+
+TEST_CASE("TicketSyncService streaming full sync defers the stale delete until the saved owned id sets are restored" *
+          doctest::test_suite("[high-risk]")) {
+    FakeTicketSyncDeps deps;
+    deps.CacheImpl->SaveTicket("Jira", MakeChildTicket("STORY-1", "EPIC-1"));
+    deps.StaleDeleteRetentionReadyImpl = false;
+    auto* fake = static_cast<FakeTrackerClient*>(deps.BackendImpl.get());
+    std::vector<CachedTicket> scripted;
+    scripted.push_back(MakeTicket("EPIC-1", "Root epic"));
+    fake->SetFetchIssuesResult(scripted, /*fullSyncCompleted=*/true);
+    fake->SetFetchChildrenOfKeysResult(true, std::vector<CachedTicket>()); // STORY-1 is stale for this query
+
+    TicketSyncService svc(deps);
+    TrackerConfig cfg;
+    cfg.TrackerType = "fake";
+    ViewsStore views;
+    svc.SyncWithBackend(&cfg, &views);
+    REQUIRE(SpinUntil(svc, [&]() { return !svc.IsActive(); }));
+    for (int i = 0; i < 20; ++i) {
+        svc.TickStreamingApply(); // a seeded delete would run on these ticks
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    CachedTicket got;
+    CHECK(deps.CacheImpl->TryGetTicket("Jira", "STORY-1", got));
+    CHECK(deps.CacheImpl->DeleteTicketsCallCount() == 0);
+
+    deps.StaleDeleteRetentionReadyImpl = true;
+    svc.SyncWithBackend(&cfg, &views);
     REQUIRE(SpinUntil(svc, [&]() { return !svc.IsActive() && !deps.CacheImpl->TryGetTicket("Jira", "STORY-1", got); }));
 
     svc.CancelAndJoinActiveStreamingSync();

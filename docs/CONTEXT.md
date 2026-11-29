@@ -79,6 +79,11 @@ Vocabulary for off-UI-thread work and the object-lifetime rules that keep it cra
 - **Background task pool** — `AppController::LaunchBackgroundTask` + `JoinBackgroundTasks` (both in `Source/Core/src/AppController.cpp`). The joined fire-and-forget worker mechanism: each task runs on a `std::thread` appended to `backgroundWorkers_` and is **joined at shutdown** (before `~AppController` tears down app state). UI hand-back goes through `MainThreadDispatcher::PostToMainThread` — never touch ImGui state from a worker. This is the canonical replacement for raw `std::thread(...).detach()`, which is forbidden first-party-wide by the `no-detach` lint rule. Because the pool joins **only at shutdown**, a worker that must survive a *live* resource swap (e.g. the tracker backend changing) cannot rely on the join alone — it must additionally hold a `shared_ptr` to that resource (see *Active tracker backend* + ADR 0012).
 - **Active tracker backend** — the live `std::shared_ptr<ITrackerBackend> AppController::Backend`, built once in `Initialize` and **reassigned live** on a tracker switch (`TicketSyncService::SyncWithBackend` → `SetBackend`). Shared-owned (not `unique_ptr`) specifically so an in-flight background worker that captured a `shared_ptr` copy keeps the *old* backend alive until it finishes, even though a Jira→Plane switch has already swapped `Backend` to the new object. Rationale + rejected alternatives: [`docs/adr/0012-shared-ownership-active-tracker-backend.md`](adr/0012-shared-ownership-active-tracker-backend.md). Worker-spawning UI gets the strong reference via `AppController::BackendShared()`.
 
+## App controller seams
+
+- **Facet (`IApp*`)** — a narrow interface under `Interfaces/` that `AppController` implements, so a caller can depend on a slice of it instead of the concrete class.
+- **Per-frame getter** — a getter called every frame by a draw loop. A facet may declare it; the cost accepted is one virtual call per getter per frame (a call through the concrete `AppController&` is also virtual unless the compiler devirtualizes it). Per-frame callers keep binding the concrete `AppController&` so they do not depend on a facet header.
+
 ## Plugin architecture
 
 Optional Smatchet plugins gated by compile-time flags. See `Source/Plugins/` directory + `AGENTS.md` § Optional plugins.

@@ -118,6 +118,9 @@ struct LocalCacheStatus {
     std::string ImportedFrom;
     std::vector<std::string> OtherLegacyCaches;
     LocalCacheRecoveryReport LastRecovery;
+    /// A write on the open file failed with a corruption code, so a repair (quarantine the file, carry the queues
+    /// over) is on offer. Filled from the live cache when the status is read; never stored.
+    bool RepairSuggested = false;
 };
 
 /// Already-localized wording with `{path}`, `{error}`, `{rows}` and `{quarantined}` placeholders, so the pure

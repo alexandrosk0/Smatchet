@@ -227,6 +227,21 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         # lookup_cache (Pillar 6 offline lookups), in-memory cases — LocalCacheManager_Lookup.cpp
         # linked below.
         Core/LocalCacheManagerLookup.test.cpp
+        # ticket_sync_meta + the chunked GetTicketsByIds IN-list read (RP-1).
+        Core/LocalCacheTicketSyncMeta.test.cpp
+        # Retention of unused cache namespaces: the pure decision and the queue-safe chunked purge (RP-5).
+        Core/CacheRetentionPolicyPure.test.cpp
+        Core/LocalCacheRetention.test.cpp
+        # Incremental auto-vacuum on a new file, and the step that returns free pages after a purge (RP-6).
+        Core/LocalCacheVacuum.test.cpp
+        # Header-only pure logic of the pane roster read: the saved-row overlay of the refresh gate and the
+        # owned-ids read decision (cache-hardening RP-2), so the Linux lane runs them.
+        Core/ActiveRowMerge.test.cpp
+        Core/TicketRosterFilterPure.test.cpp
+        # Each pane's owned id set across restarts (RP-4): the store's restore seam and the saved payload codec, both
+        # header-only.
+        Core/PaneOwnedTicketIdStore.test.cpp
+        Core/PaneOwnedIdsPayloadPure.test.cpp
         Core/LocalCacheIdentityRekey.test.cpp
         # ISyncCache dual-impl contract (real LocalCacheManager + FakeSyncCache), incl. the pending-action
         # queue — runs here too so the Linux lane covers the real SQLite half.
@@ -237,6 +252,7 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_PendingActions.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_PendingQueues.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_Salvage.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_Retention.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheLocationMigration.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_CacheIdentity.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/IssueDraft.cpp"
@@ -654,6 +670,9 @@ add_executable(SmatchetTests
     # backend key, atomic single-id admit). Header-only
     # (Source/Core/include/Sync/PaneOwnedTicketIdStore.h); no production .cpp to link.
     Core/PaneOwnedTicketIdStore.test.cpp
+    # cache-hardening RP-4 — the saved owned id set's payload codec (strict shape, 4 MiB cap). Header-only
+    # (Source/Core/include/Sync/PaneOwnedIdsPayloadPure.h).
+    Core/PaneOwnedIdsPayloadPure.test.cpp
     # issue #1457 — gridContexts_ map-structure race (worker snapshot-find vs UI
     # retire-erase / emplace). Seam-level fixture; header-only, also in SmatchetTsanTests.
     Core/GridContextsMapRace1457.test.cpp
@@ -1394,6 +1413,9 @@ add_executable(SmatchetTests
     # filter-before-tail, and the redacted-at-ingest property the command relies on —
     # are covered here so the required Windows lane carries them too.
     Core/LogTailSelect.test.cpp
+    # docs/plans/whisper-prefs-plugin-surface.md S1 — IPlugin capability query + page ordering.
+    # Header-only (PluginHost.cpp needs AppController and is not linked into this rig).
+    Core/PluginCapabilities.test.cpp
     # docs/plans/shipped/about-dialog-help-menu.md Slice 3 — Help > About pure data
     # layer. AboutInfo.cpp takes no AppController (version/repo arrive as strings),
     # so the rig links it without cpr/SQLite; it does pull HostMachineInfo.cpp (the
@@ -1677,6 +1699,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_PendingActions.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_PendingQueues.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_Salvage.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_Retention.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheLocationMigration.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_CacheIdentity.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/BackendAuditTrail.cpp"
@@ -1840,6 +1863,9 @@ add_executable(SmatchetTests
     # delta-sync follow-up - a stale cached-projects read must not bring a forgotten project back.
     Core/CachedProjectsPure.test.cpp
     Core/LocalCacheTicketSyncMeta.test.cpp
+    Core/CacheRetentionPolicyPure.test.cpp
+    Core/LocalCacheRetention.test.cpp
+    Core/LocalCacheVacuum.test.cpp
     Core/TicketsMonitorCommand.test.cpp
     # ticket-change-monitor S2 — toast-manager history ring (Ui/ToastHistoryPure.h, header-only):
     # bounded oldest-first eviction + RowAction retention, the core of SmatchetToastManager::Push's
@@ -2535,6 +2561,12 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/AppControllerStartupCacheOpen.posix.test.cpp
         # ~AppController joins tasks launched while shutdown begins (#2308): a stress over the real controller.
         Core/AppControllerShutdown.posix.test.cpp
+        # A pane's roster read (owned ids only) and the in-memory apply of a saved row (cache-hardening RP-2).
+        Core/AppControllerPaneRoster.posix.test.cpp
+        # The daily namespace retention sweep as the controller runs it: due, owned file only, queue-safe (RP-5).
+        Core/AppControllerCacheRetention.posix.test.cpp
+        # Each pane's owned id set saved and restored across a restart, and the stale-delete hold (RP-4).
+        Core/AppControllerPaneOwnedPersist.posix.test.cpp
     )
     target_include_directories(SmatchetCommandsTests PRIVATE
         "${CMAKE_SOURCE_DIR}/Source/Core/include"

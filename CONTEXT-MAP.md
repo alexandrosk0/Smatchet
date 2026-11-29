@@ -21,6 +21,7 @@ This file is the **registry** (what exists where) and the **harness-discovery in
 | Sync | `Source/Core/src/Sync/AGENTS.md` | — | — |
 | Ui | `Source/Core/src/Ui/AGENTS.md` | — | — |
 | Mcp (plugin) | `Source/Plugins/Mcp/AGENTS.md` | — | — |
+| Whisper (plugin) | `Source/Plugins/Whisper/AGENTS.md` | — | — |
 
 Path → area routing (which area and doc own a file; the `area:*` Issue labels): [`docs/area-map.json`](docs/area-map.json). Adding or moving a leaf? Update its route's `docs` there too — `coderabbit-triage.py selftest` fails on a missing doc.
 
