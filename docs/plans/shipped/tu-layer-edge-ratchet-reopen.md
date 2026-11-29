@@ -1,8 +1,9 @@
 # Plan — Reopen: ratchet upward includes from translation units
+<!-- plan-date: 2026-11-25 -->
 
 > **Slug**: `tu-layer-edge-ratchet-reopen` (matches this file's basename without `.md`).
 >
-> **Status**: `active` — the machine-readable lifecycle marker. Values: `active` (driving in-flight work) · `shipped` (post-ship sections populated + all cited PRs merged — this file belongs in `docs/plans/shipped/`) · `blocked` / `deferred` (paused — one-line why). **Flip to `shipped` in the SAME post-ship PR that fills § Implementation log AND `git mv`s this file active → shipped** (see § Archive). `agents/scripts/core/plan-archival-owed.sh` nags at SessionStart if any `active/` plan is marked `shipped` but never moved.
+> **Status**: `shipped` — the machine-readable lifecycle marker. Values: `active` (driving in-flight work) · `shipped` (post-ship sections populated + all cited PRs merged — this file belongs in `docs/plans/shipped/`) · `blocked` / `deferred` (paused — one-line why). **Flip to `shipped` in the SAME post-ship PR that fills § Implementation log AND `git mv`s this file active → shipped** (see § Archive). `agents/scripts/core/plan-archival-owed.sh` nags at SessionStart if any `active/` plan is marked `shipped` but never moved.
 >
 > **Usage**: copy this template to `docs/plans/active/<slug>.md` as the first step of any new plan. Fill every section. Sections that genuinely don't apply get `N/A — <one-line reason>`, not deletion — the headings drive the "did you consider this?" forcing function for every author + reviewer agent.
 >
@@ -178,36 +179,23 @@ N/A — single slice, agent-layer lint (`agent-layer/agents/scripts/project/`), 
 ## Implementation log
 *(populated post-ship per `AGENTS.md` § Plan revision after implementation — bullet per shipped commit: `<sha> · <one-line summary>`)*
 
-- PR A (Smatchet): owner-acceptance note in § Context; `SMATCHET_DEVIATION(rule=no-appcontroller-include-in-domain; …; owner=tracker; revisit=2027-05-28)` above `#include "AppController.h"` in `Tracker/TrackerGridFieldDisplay.cpp` and `Tracker/TrackerLabelsEditor.cpp`. Lands before the rule so the tree stays green.
-- PR B (agent-layer): the `no-appcontroller-include-in-domain` rule, selftest fixtures, bats cases, contract-card entry. *(SHA to fill when merged.)*
-- PR C (Smatchet): `agent-layer` pointer bump to the merged PR B commit, and the shipped flip + archive. *(Pending.)*
+- `1ef861e` · PR A (Smatchet #2568): owner-acceptance note in § Context; `SMATCHET_DEVIATION(rule=no-appcontroller-include-in-domain; …; owner=tracker; revisit=2027-05-28)` above `#include "AppController.h"` in `Tracker/TrackerGridFieldDisplay.cpp` and `Tracker/TrackerLabelsEditor.cpp`. Lands before the rule so the tree stays green.
+- `b06bd68` · PR B (agent-layer #28): the `no-appcontroller-include-in-domain` rule in `85-ui-include-direction.sh` (evaluated independently of the Ui rule, own deviation token, `Source/Plugins/Mcp/` carved out, case-insensitive basename), selftest fixtures, bats cases, contract-card row; mechanics in `docs/agent-rules/cpp-rules.md` § Tiered enforcement.
+- PR C (Smatchet, this PR): `agent-layer` pointer bump `4b71217` → `b06bd68`, the shipped flip and the archive move.
 
 ## Deviations from plan
 *(populated post-ship — what changed, removed, or deferred relative to the original plan, with one-line rationale per item)*
 
 - Open question 2 resolved as **deviate, not fix**: a probe showed `TrackerGridFieldDisplay.cpp` calls about a dozen `AppController` members across the pending-actions, sync, attachment and ticket-data seams, and `TrackerLabelsEditor.cpp` three (`GetActiveTicketsSnapshot`, `ResolveDisplayValue`, `FocusedCacheBackendKey`). No single `Interfaces/IApp*.h` covers either, so a narrower-interface swap is not trivial. Revisit date 2027-05-28 keeps every date at or under the 8-marker cohort limit.
 - Re-measure (2026-11-28): the same two includers as the plan; `Source/Plugins/Mcp/McpPlugin.cpp:13` still includes it and stays out of scope (open question 1 unanswered).
-- The shipped flip and the Archive `git mv` move to PR C, the last PR of the plan: the status cannot be `shipped` while PR B is unmerged.
+- The shipped flip and the Archive `git mv` moved to PR C, the last PR of the plan: the status could not be `shipped` while PR B was unmerged.
+- The rule landed with two additions the plan did not list, both from review: the Ui and AppController rules are evaluated independently per include (a `no-ui-include-in-domain` deviation must not hide an AppController hit on e.g. `"Ui/AppController.h"`), and the `AppController.h` basename match is case-insensitive and accepts backslash spellings (the MSVC target resolves case-only spellings). The rule mechanics live in `docs/agent-rules/cpp-rules.md` § Tiered enforcement, with a pointer from the `AGENTS.md` contract-card row.
+- Not done, as planned: `grill-with-docs` was not run (see § Verification); open question 1 (Mcp) is still unanswered, so `Source/Plugins/Mcp/` stays out of the new rule's scope.
 
 ## Verification (actual)
 *(populated post-ship — what was actually tested + result, passed / failed / not-run)*
 
-- PR A: see the PR body for the `pre-ship.sh` result. The rule itself is verified in PR B (selftest + bats) and `--scan-ui-include` over the tree in PR C.
-
-## Archive (post-ship — DO IN THIS PR, never a follow-up)
-*The `git mv` is the step that reliably gets dropped (empirically ~62% of post-ship plans drifted stale-in-place). Bind it to the impl-log write: in the SAME PR that populates the three sections above —*
-1. *flip the § Status header to `shipped`,*
-2. *`git mv docs/plans/active/<slug>.md docs/plans/shipped/<slug>.md`,*
-   > **Keep the literal `<slug>` placeholder in this committed step — do NOT
-   > expand it to this plan's real filename.** Writing the actual basename here
-   > manufactures a `docs/plans/shipped/<name>.md` path that points at a file
-   > still living in `active/` (the move hasn't happened yet), which
-   > `test-plan-ref-integrity.sh` reports as a dangling self-reference. The gate
-   > carves out the *placeholder* form on the Archive `git mv` line; the
-   > expanded form defeats that carve-out. Run the literal command with your
-   > slug substituted at the shell — never bake the expansion into the file.
-3. *regen the index: `bash agents/scripts/core/test-plan-index.sh --fix`.*
-
-*No ref-sweep — references use the tier-less form `docs/plans/<slug>.md` (the gates resolve it against any tier; PR #890), so the move can't break them. Write new plan references tier-less.*
-
-*(Delete this `## Archive` block as part of step 2 — once moved to `shipped/`, the file is reference material and the checklist has served its purpose.)*
+- PR A (#2568): `scripts/dev/pre-ship.sh` passed; all PR checks green after the CodeRabbit-pending aggregate gate was re-run once; the build gate was not run locally (comment-only change, no MSVC in the authoring container) and CI's Windows + MSVC lanes passed.
+- PR B (agent-layer #28): `test-lint-rules.sh --selftest` passed; `bats tests/bats/lint_rules.bats` 124 ok, 0 not ok; `shellcheck` only the existing SC2034; layer `test-all.sh` 2412 passed, 0 failed on the first commit (exit 2 only for a test needing the host app binary); layer CI green. Two CodeRabbit findings (one Major) fixed and resolved.
+- PR C (this PR): `bash agent-layer/agents/scripts/project/test-lint-rules.sh --scan-ui-include` is empty on the Smatchet tree at the bumped pin; `check-layer-pin.sh` and `pre-ship.sh` results are in the PR body.
+- Plan stress-test `grill-with-docs`: not run; the owner accepted option (b) as drafted.

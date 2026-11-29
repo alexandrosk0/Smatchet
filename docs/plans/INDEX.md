@@ -250,6 +250,7 @@ The table below is **auto-generated** by `agents/scripts/core/test-plan-index.sh
 | [`input-ux-w2-create-drafts`](shipped/input-ux-w2-create-drafts.md) | 2026-11-24 | Plan — Input UX Wave 2 leftover: drafts for Quick Create, the new-issue row and the worklog Time remaining |
 | [`input-ux-w2-surface-leftovers`](shipped/input-ux-w2-surface-leftovers.md) | 2026-11-24 | Plan — Input UX Wave 2 leftover: the text-field and matcher surfaces the locks held back |
 | [`input-ux-w2-dictation-drain`](shipped/input-ux-w2-dictation-drain.md) | 2026-11-25 | Plan — Input UX Wave 2 leftover: one dictation reload drain, and a posted comment restored as a draft |
+| [`tu-layer-edge-ratchet-reopen`](shipped/tu-layer-edge-ratchet-reopen.md) | 2026-11-25 | Plan — Reopen: ratchet upward includes from translation units |
 | [`cache-hardening`](shipped/cache-hardening.md) | 2026-11-27 | umbrella — stable absolute SQLite cache path (retained across restarts), serialized cache connection, bounded/stale-safe lookup + editmeta + file/image caches, loss-free shutdown flush |
 <!-- END auto-plan-index -->
 
