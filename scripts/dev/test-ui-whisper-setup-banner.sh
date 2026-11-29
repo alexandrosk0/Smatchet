@@ -69,6 +69,18 @@ if [ "$PASSED" = "?" ] || [ "$FAILED" = "?" ]; then
     exit 1
 fi
 
+# Both counts must be plain integers: a null / string / negative count would make the
+# numeric floor below error out and fall through to exit 0 (fail-open).
+for _count in "$PASSED" "$FAILED"; do
+    case "$_count" in
+        '' | *[!0-9]*)
+            echo "$(basename "$0" .sh): FAIL - non-integer count in the ui_test.run envelope (passed='$PASSED' failed='$FAILED')." >&2
+            echo "Passed: 0  Failed: 1"
+            exit 1
+            ;;
+    esac
+done
+
 echo "Passed: $PASSED  Failed: $FAILED"
 # Zero-run floor (fail-open shape Z): a run that produces ZERO results leaves
 # PASSED=FAILED=0 and would exit green - a vanished/unparsed suite passing.
