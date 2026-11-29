@@ -1,8 +1,9 @@
 # Plan — Reopen: ratchet upward includes from translation units
+<!-- plan-date: 2026-11-25 -->
 
 > **Slug**: `tu-layer-edge-ratchet-reopen` (matches this file's basename without `.md`).
 >
-> **Status**: `active` — the machine-readable lifecycle marker. Values: `active` (driving in-flight work) · `shipped` (post-ship sections populated + all cited PRs merged — this file belongs in `docs/plans/shipped/`) · `blocked` / `deferred` (paused — one-line why). **Flip to `shipped` in the SAME post-ship PR that fills § Implementation log AND `git mv`s this file active → shipped** (see § Archive). `agents/scripts/core/plan-archival-owed.sh` nags at SessionStart if any `active/` plan is marked `shipped` but never moved.
+> **Status**: `shipped` — the machine-readable lifecycle marker. Values: `active` (driving in-flight work) · `shipped` (post-ship sections populated + all cited PRs merged — this file belongs in `docs/plans/shipped/`) · `blocked` / `deferred` (paused — one-line why). **Flip to `shipped` in the SAME post-ship PR that fills § Implementation log AND `git mv`s this file active → shipped**. `agents/scripts/core/plan-archival-owed.sh` nags at SessionStart if any `active/` plan is marked `shipped` but never moved.
 >
 > **Usage**: copy this template to `docs/plans/active/<slug>.md` as the first step of any new plan. Fill every section. Sections that genuinely don't apply get `N/A — <one-line reason>`, not deletion — the headings drive the "did you consider this?" forcing function for every author + reviewer agent.
 >
@@ -158,12 +159,12 @@ N/A — single slice, agent-layer lint (`agent-layer/agents/scripts/project/`), 
 - **Bash-driver scenario / screenshot / sanitizer**: `bash agent-layer/agents/scripts/project/test-lint-rules.sh --selftest`; `--scan-ui-include` returns empty on the tree with the two markers; the new `lint_rules.bats` cases pass.
 - **Build gate**: `cmake --build --preset ninja-iter-msvc --target SmatchetStandalone SmatchetCore_DX12` (dual-target) — comment-only change, run once.
 - **Doc validation (blocks plan-doc PRs — keep this bullet)**: the canonical `scripts/dev/test-docs.sh` suite green (it enumerates the doc-validation steps — anchors / agent-contract / plan-index / ref-integrity / portable-purity / md_lint; defer to the script, don't hardcode the sub-step list here). A red doc-validation job blocks merge even though non-required. Not run while drafting.
-- **Plan stress-test — `grill-with-docs` (keep this bullet)**: **not run** — the draft skipped the grill pass and the implementing session did not run one either; the owner accepted option (b) as drafted on 2026-11-28. Run it before the plan is final if the owner wants the stress-test.
+- **Plan stress-test — `grill-with-docs` (keep this bullet)**: **run, 2026-11-29** — an interactive pass with the owner (two questions); the outcome is recorded in § Deviations from plan (scope of "domain subsystems", the Mcp question, and what the rule is for).
 - **Manual residue**: none.
 
 ## Open questions
 
-1. Is `Source/Plugins/Mcp/McpPlugin.cpp` including `AppController.h` sanctioned? Answers: Mcp plugin owner. Decides whether Mcp joins the new rule's scope later. **Still open**; Mcp is out of scope of the new rule until answered.
+1. Is `Source/Plugins/Mcp/McpPlugin.cpp` including `AppController.h` sanctioned? Answers: Mcp plugin owner. Decides whether Mcp joins the new rule's scope later. **Closed 2026-11-29 (owner, grill-with-docs): sanctioned.** `McpPlugin::OnStart(AppController& app)` is the `IPlugin` lifecycle contract, so any plugin that overrides it must include `AppController.h` (Whisper and LuaConsole do too). Mcp stays outside the AppController rule; the Ui rule still covers Mcp. Revisit only if `IPlugin` gets a narrower host interface.
 2. Deviate or fix the two Tracker TUs? Answers: Tracker subsystem owner (a probe of which `AppController` members they use). **Resolved**: deviate; see § Deviations from plan.
 3. **Resolved — owner accepted option (b) on 2026-11-28 (see § Context).** Was: **decision request for the owner:** accept the recommended option (reject (c)/(d); add `no-appcontroller-include-in-domain` as option (b)), pick another listed option ((a) do nothing, (b) with the Commands candidate, (c) or (d)), or reject the reopen.
 
@@ -178,36 +179,29 @@ N/A — single slice, agent-layer lint (`agent-layer/agents/scripts/project/`), 
 ## Implementation log
 *(populated post-ship per `AGENTS.md` § Plan revision after implementation — bullet per shipped commit: `<sha> · <one-line summary>`)*
 
-- PR A (Smatchet): owner-acceptance note in § Context; `SMATCHET_DEVIATION(rule=no-appcontroller-include-in-domain; …; owner=tracker; revisit=2027-05-28)` above `#include "AppController.h"` in `Tracker/TrackerGridFieldDisplay.cpp` and `Tracker/TrackerLabelsEditor.cpp`. Lands before the rule so the tree stays green.
-- PR B (agent-layer): the `no-appcontroller-include-in-domain` rule, selftest fixtures, bats cases, contract-card entry. *(SHA to fill when merged.)*
-- PR C (Smatchet): `agent-layer` pointer bump to the merged PR B commit, and the shipped flip + archive. *(Pending.)*
+- `1ef861e` · PR A (Smatchet #2568): owner-acceptance note in § Context; `SMATCHET_DEVIATION(rule=no-appcontroller-include-in-domain; …; owner=tracker; revisit=2027-05-28)` above `#include "AppController.h"` in `Tracker/TrackerGridFieldDisplay.cpp` and `Tracker/TrackerLabelsEditor.cpp`. Lands before the rule so the tree stays green.
+- `b06bd68` · PR B (agent-layer #28): the `no-appcontroller-include-in-domain` rule in `85-ui-include-direction.sh` (evaluated independently of the Ui rule, own deviation token, `Source/Plugins/Mcp/` carved out, case-insensitive basename), selftest fixtures, bats cases, contract-card row; mechanics in `docs/agent-rules/cpp-rules.md` § Tiered enforcement.
+- PR C (Smatchet #2576): `agent-layer` pointer bump `4b71217` → `5472952` (PR D's merged commit, which contains PR B's `b06bd68`), two `SMATCHET_DEVIATION(rule=no-ui-include-in-domain; …; owner=diagnostics; revisit=2027-05-29)` markers in `Diagnostics/AboutInfo.cpp` and `Diagnostics/BugReportService.cpp` (the `#include "Ui/SmatchetImGuiHostC.h"` under `#if defined(SMATCHET_EMBEDDED_IN_UNREAL)`), the `docs/CONTEXT.md` glossary entry "Domain subsystems (lint scope)", the shipped flip and the archive move.
+- `5472952` · PR D (agent-layer #29, follow-up to #28): widens the shared domain list of both rules to seven directories (`UIINCLUDE_DOMAIN_DIRS`), with selftest, bats and docs; records Mcp's `AppController.h` include as sanctioned.
 
 ## Deviations from plan
 *(populated post-ship — what changed, removed, or deferred relative to the original plan, with one-line rationale per item)*
 
 - Open question 2 resolved as **deviate, not fix**: a probe showed `TrackerGridFieldDisplay.cpp` calls about a dozen `AppController` members across the pending-actions, sync, attachment and ticket-data seams, and `TrackerLabelsEditor.cpp` three (`GetActiveTicketsSnapshot`, `ResolveDisplayValue`, `FocusedCacheBackendKey`). No single `Interfaces/IApp*.h` covers either, so a narrower-interface swap is not trivial. Revisit date 2027-05-28 keeps every date at or under the 8-marker cohort limit.
-- Re-measure (2026-11-28): the same two includers as the plan; `Source/Plugins/Mcp/McpPlugin.cpp:13` still includes it and stays out of scope (open question 1 unanswered).
-- The shipped flip and the Archive `git mv` move to PR C, the last PR of the plan: the status cannot be `shipped` while PR B is unmerged.
+- Re-measure (2026-11-28): the same two includers as the plan; `Source/Plugins/Mcp/McpPlugin.cpp:13` still includes it and stays out of scope (open question 1 was closed later; see below).
+- The shipped flip and the Archive `git mv` moved to PR C, the last PR of the plan: the status could not be `shipped` while PR B was unmerged.
+- The rule landed with two additions the plan did not list, both from review: the Ui and AppController rules are evaluated independently per include (a `no-ui-include-in-domain` deviation must not hide an AppController hit on e.g. `"Ui/AppController.h"`), and the `AppController.h` basename match is case-insensitive and accepts backslash spellings (the MSVC target resolves case-only spellings). The rule mechanics live in `docs/agent-rules/cpp-rules.md` § Tiered enforcement, with a pointer from the `AGENTS.md` contract-card row.
+- **Grill-with-docs outcome (owner, 2026-11-29, two questions):**
+  - **Scope of "domain subsystems" is seven directories** under `Source/Core/{src,include}/`: Tracker, Sync, Persistence, Config, **Diagnostics, Privacy, Imaging**, for **both** `no-ui-include-in-domain` and `no-appcontroller-include-in-domain`. The src root, Commands, Ui, Standalone, Mobile and the plugins are outside it. The plan's earlier wording "domain dirs (Tracker/Sync/Persistence/Config)" is superseded; the widening is layer PR D (a follow-up to merged #28). "Domain" here is not the Jira domain (a tracker site host); see the `docs/CONTEXT.md` glossary entry.
+  - **Measured for the three new directories (2026-11-29):** no `AppController.h` include in any of them; two quote-form Ui includes, both `#include "Ui/SmatchetImGuiHostC.h"` under `#if defined(SMATCHET_EMBEDDED_IN_UNREAL)` (`Diagnostics/AboutInfo.cpp`, `Diagnostics/BugReportService.cpp`), deviated in PR C. No bare-name Ui hits.
+  - **`Source/Plugins/Mcp` stays outside the AppController rule** (owner confirmed; open question 1 closed as sanctioned, see § Open questions). The Ui rule still covers Mcp.
+  - **What the rule is for:** the project has 72 `AppController.h` includers today (71 `.cpp`, 1 header; measured 2026-11-29): 32 in `Ui`, 26 in the `src` root, 5 in Commands, 3 in Standalone, 3 in plugins (Mcp, Whisper, LuaConsole), 1 in Mobile and the 2 deviated Tracker TUs. Most are outside the rule by design. The rule is a tripwire for new files in the domain directories, not a ratchet on the count; the `app-controller-fan-in` gate does that (documented baseline 70).
 
 ## Verification (actual)
 *(populated post-ship — what was actually tested + result, passed / failed / not-run)*
 
-- PR A: see the PR body for the `pre-ship.sh` result. The rule itself is verified in PR B (selftest + bats) and `--scan-ui-include` over the tree in PR C.
-
-## Archive (post-ship — DO IN THIS PR, never a follow-up)
-*The `git mv` is the step that reliably gets dropped (empirically ~62% of post-ship plans drifted stale-in-place). Bind it to the impl-log write: in the SAME PR that populates the three sections above —*
-1. *flip the § Status header to `shipped`,*
-2. *`git mv docs/plans/active/<slug>.md docs/plans/shipped/<slug>.md`,*
-   > **Keep the literal `<slug>` placeholder in this committed step — do NOT
-   > expand it to this plan's real filename.** Writing the actual basename here
-   > manufactures a `docs/plans/shipped/<name>.md` path that points at a file
-   > still living in `active/` (the move hasn't happened yet), which
-   > `test-plan-ref-integrity.sh` reports as a dangling self-reference. The gate
-   > carves out the *placeholder* form on the Archive `git mv` line; the
-   > expanded form defeats that carve-out. Run the literal command with your
-   > slug substituted at the shell — never bake the expansion into the file.
-3. *regen the index: `bash agents/scripts/core/test-plan-index.sh --fix`.*
-
-*No ref-sweep — references use the tier-less form `docs/plans/<slug>.md` (the gates resolve it against any tier; PR #890), so the move can't break them. Write new plan references tier-less.*
-
-*(Delete this `## Archive` block as part of step 2 — once moved to `shipped/`, the file is reference material and the checklist has served its purpose.)*
+- PR A (#2568): `scripts/dev/pre-ship.sh` passed; all PR checks green after the CodeRabbit-pending aggregate gate was re-run once; the build gate was not run locally (comment-only change, no MSVC in the authoring container) and CI's Windows + MSVC lanes passed.
+- PR B (agent-layer #28): `test-lint-rules.sh --selftest` passed; `bats tests/bats/lint_rules.bats` 124 ok, 0 not ok; `shellcheck` only the existing SC2034; layer `test-all.sh` 2412 passed, 0 failed on the first commit (exit 2 only for a test needing the host app binary); layer CI green. Two CodeRabbit findings (one Major) fixed and resolved.
+- PR C (this PR): `bash agent-layer/agents/scripts/project/test-lint-rules.sh --scan-ui-include` is empty on the Smatchet tree at the bumped pin; `check-layer-pin.sh` and `pre-ship.sh` results are in the PR body.
+- Plan stress-test `grill-with-docs`: run interactively with the owner on 2026-11-29; outcome in § Deviations from plan.
+- PR D (agent-layer #29): the widened scope is verified by its selftest (pins the directory list to the `AGENTS.md` row and runs the real file-list function over a temp git tree) and bats cases (127 ok); full layer suite 2417 passed, 0 failed; results are in the layer PR. At the bumped pin `5472952`, `--scan-ui-include` is empty on the Smatchet tree under the widened seven-directory scope (with PR C's two Diagnostics markers; without them it reports exactly those two lines).

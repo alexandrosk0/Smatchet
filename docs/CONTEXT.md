@@ -84,6 +84,10 @@ Vocabulary for off-UI-thread work and the object-lifetime rules that keep it cra
 - **Facet (`IApp*`)** — a narrow interface under `Interfaces/` that `AppController` implements, so a caller can depend on a slice of it instead of the concrete class.
 - **Per-frame getter** — a getter called every frame by a draw loop. A facet may declare it; the cost accepted is one virtual call per getter per frame (a call through the concrete `AppController&` is also virtual unless the compiler devirtualizes it). Per-frame callers keep binding the concrete `AppController&` so they do not depend on a facet header.
 
+## Lint scope
+
+- **Domain subsystems (lint scope)** — the directories whose code must not reach up to the Ui or to AppController: Tracker, Sync, Persistence, Config, Diagnostics, Privacy and Imaging under `Source/Core/{src,include}`. Not the Jira domain (a tracker site host). The `src` root, Commands, Ui, Standalone and the plugins are outside this scope; `Source/Plugins/Mcp` is covered by the Ui rule only.
+
 ## Persistence
 
 - **Persistence leaf** — The `src/Persistence/` directory: code that stores or retrieves cached data durably, or the pure payload and path logic those storage services call. Membership follows what a file does, not whether its name ends in `Cache`; a cache that is purely in memory is not part of it.
