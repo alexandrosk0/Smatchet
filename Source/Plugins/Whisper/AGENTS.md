@@ -1,6 +1,6 @@
 # Whisper plugin — agent rules
 
-Scoped rules for `Source/Plugins/Whisper/` (the static push-to-talk dictation plugin: global hotkey, WASAPI capture, cloud and local transcription, the model catalog and downloader, the first-run setup banner and the Preferences page). Global rules stay in the root [`AGENTS.md`](../../../AGENTS.md). The plan that moved the banner and page here: [`docs/plans/whisper-prefs-plugin-surface.md`](../../../docs/plans/whisper-prefs-plugin-surface.md).
+Scoped rules for `Source/Plugins/Whisper/` (the static push-to-talk dictation plugin: global hotkey, WASAPI capture, cloud and local transcription, the model catalog and downloader, the first-run setup banner and the Preferences page). Global rules stay in the root [`AGENTS.md`](../../../AGENTS.md). The plan that moved the banner and page here: [`docs/plans/whisper-prefs-plugin-surface.md`](../../../docs/plans/shipped/whisper-prefs-plugin-surface.md).
 
 This is **not** a strict lint zone (the strict plugin zone is `Source/Plugins/Mcp/`), but the plugin-surface rules below are reviewed like one.
 
