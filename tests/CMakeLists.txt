@@ -238,6 +238,10 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         # owned-ids read decision (cache-hardening RP-2), so the Linux lane runs them.
         Core/ActiveRowMerge.test.cpp
         Core/TicketRosterFilterPure.test.cpp
+        # Each pane's owned id set across restarts (RP-4): the store's restore seam and the saved payload codec, both
+        # header-only.
+        Core/PaneOwnedTicketIdStore.test.cpp
+        Core/PaneOwnedIdsPayloadPure.test.cpp
         Core/LocalCacheIdentityRekey.test.cpp
         # ISyncCache dual-impl contract (real LocalCacheManager + FakeSyncCache), incl. the pending-action
         # queue — runs here too so the Linux lane covers the real SQLite half.
@@ -666,6 +670,9 @@ add_executable(SmatchetTests
     # backend key, atomic single-id admit). Header-only
     # (Source/Core/include/Sync/PaneOwnedTicketIdStore.h); no production .cpp to link.
     Core/PaneOwnedTicketIdStore.test.cpp
+    # cache-hardening RP-4 — the saved owned id set's payload codec (strict shape, 4 MiB cap). Header-only
+    # (Source/Core/include/Sync/PaneOwnedIdsPayloadPure.h).
+    Core/PaneOwnedIdsPayloadPure.test.cpp
     # issue #1457 — gridContexts_ map-structure race (worker snapshot-find vs UI
     # retire-erase / emplace). Seam-level fixture; header-only, also in SmatchetTsanTests.
     Core/GridContextsMapRace1457.test.cpp
@@ -2555,6 +2562,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/AppControllerPaneRoster.posix.test.cpp
         # The daily namespace retention sweep as the controller runs it: due, owned file only, queue-safe (RP-5).
         Core/AppControllerCacheRetention.posix.test.cpp
+        # Each pane's owned id set saved and restored across a restart, and the stale-delete hold (RP-4).
+        Core/AppControllerPaneOwnedPersist.posix.test.cpp
     )
     target_include_directories(SmatchetCommandsTests PRIVATE
         "${CMAKE_SOURCE_DIR}/Source/Core/include"

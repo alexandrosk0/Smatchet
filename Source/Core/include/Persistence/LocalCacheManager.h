@@ -5,6 +5,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -283,6 +284,21 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
                       LookupCacheRow& out) override;
     std::vector<LookupCacheRow> LoadLookups(const std::string& backendKey, const std::string& kind) override;
     bool DeleteLookup(const std::string& backendKey, const std::string& kind, const std::string& cacheKey) override;
+    /// One `lookup_cache` row of `kind` read across every backend namespace (LoadLookupsAllBackends).
+    struct BackendLookupRow {
+        std::string BackendKey;
+        std::string CacheKey;
+        std::string PayloadJson;
+        std::int64_t UpdatedAtEpochSec = 0;
+    };
+    /// Concrete only (not on ILookupCache): in ONE transaction, deletes every row of (`kind`, `cacheKey`) in every
+    /// backend namespace and inserts one row per entry of `payloadByBackendKey` (backend key -> payload). An empty map
+    /// just deletes. Worker threads only. False when nothing was committed (logged).
+    bool ReplaceLookupRowsForCacheKey(const std::string& kind, const std::string& cacheKey,
+                                      const std::map<std::string, std::string>& payloadByBackendKey);
+    /// Concrete only: every row of `kind` in every backend namespace, ordered by (backend key, cache key). Worker
+    /// threads only. Throws on a read failure, never a partial list (the ILookupCache::LoadLookups contract).
+    std::vector<BackendLookupRow> LoadLookupsAllBackends(const std::string& kind);
 
     // History of issues that left a view (LocalCacheManager_LeftViewHistory.cpp), worker threads only.
     /// In one transaction: inserts `rows` (setting each row's id), saves the view's listing, and trims the history

@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <ctime>
 #include <exception>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -110,4 +111,62 @@ bool LocalCacheManager::DeleteLookup(const std::string& backendKey, const std::s
         LOG_WARN("LocalCacheManager::DeleteLookup failed: %s", ex.what());
         return false;
     }
+}
+
+bool LocalCacheManager::ReplaceLookupRowsForCacheKey(const std::string& kind, const std::string& cacheKey,
+                                                     const std::map<std::string, std::string>& payloadByBackendKey) {
+    try {
+        const std::int64_t nowSec = std::time(nullptr);
+        RunTxn_("ReplaceLookupRowsForCacheKey", [&](const ConnGuard&, SQLite::Database& db) {
+            SQLite::Statement del(db, "DELETE FROM lookup_cache WHERE kind = ? AND cache_key = ?");
+            del.bind(1, kind);
+            del.bind(2, cacheKey);
+            del.exec();
+            if (payloadByBackendKey.empty()) {
+                return;
+            }
+            SQLite::Statement ins(db, "INSERT INTO lookup_cache (backend_key, kind, cache_key, payload_json, "
+                                      "schema_version, updated_at) VALUES (?, ?, ?, ?, 1, ?)");
+            for (std::map<std::string, std::string>::const_iterator it = payloadByBackendKey.begin();
+                 it != payloadByBackendKey.end(); ++it) {
+                ins.bind(1, it->first);
+                ins.bind(2, kind);
+                ins.bind(3, cacheKey);
+                ins.bind(4, it->second);
+                ins.bind(5, nowSec);
+                ins.exec();
+                ins.reset();
+                ins.clearBindings();
+            }
+        });
+        return true;
+    } catch (const std::exception& ex) {
+        LOG_WARN("LocalCacheManager::ReplaceLookupRowsForCacheKey failed kind=%s: %s", kind.c_str(), ex.what());
+        return false;
+    }
+}
+
+std::vector<LocalCacheManager::BackendLookupRow> LocalCacheManager::LoadLookupsAllBackends(const std::string& kind) {
+    std::vector<BackendLookupRow> result;
+    try {
+        const ConnGuard guard(*this, "LoadLookupsAllBackends");
+        SQLite::Database& db = conn(guard);
+        SQLite::Statement stmt(db, "SELECT backend_key, cache_key, payload_json, updated_at FROM lookup_cache "
+                                   "WHERE kind = ? ORDER BY backend_key, cache_key");
+        stmt.bind(1, kind);
+        // SMATCHET_DEVIATION(rule=duplication; reason=guarded SELECT-and-map readers share the guard-step-push-rethrow shape with the queue loaders; owner=orchestrator; revisit=sq-write-helper)
+        while (stmt.executeStep()) {
+            BackendLookupRow row;
+            row.BackendKey = stmt.getColumn(0).getText();
+            row.CacheKey = stmt.getColumn(1).getText();
+            row.PayloadJson = stmt.getColumn(2).getText();
+            row.UpdatedAtEpochSec = stmt.getColumn(3).getInt64();
+            result.push_back(std::move(row));
+        }
+    } catch (const std::exception& ex) {
+        // As LoadLookups: a partial list would read as complete, so the caller gets the failure instead.
+        LOG_WARN("LocalCacheManager::LoadLookupsAllBackends failed kind=%s: %s", kind.c_str(), ex.what());
+        throw;
+    }
+    return result;
 }

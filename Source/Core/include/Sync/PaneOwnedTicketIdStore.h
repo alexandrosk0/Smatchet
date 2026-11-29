@@ -22,6 +22,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace smatchet {
@@ -36,13 +37,22 @@ class PaneOwnedTicketIdStore {
         return backendKey + '\n' + paneId;
     }
 
-    /// Record the ids a pane's completed sync kept (replaces any previous set).
-    void Set(const std::string& backendKey, const std::string& paneId, const std::vector<std::string>& ids) {
+    /// Record the ids a pane's completed sync kept (replaces any previous set). When `ids` is empty and the set it
+    /// replaces was not, that set is moved into `*emptiedFrom` (when given): what the restart persistence keeps as
+    /// the pane's last non-empty set (cache-hardening RP-4), handed over without a copy.
+    void Set(const std::string& backendKey, const std::string& paneId, const std::vector<std::string>& ids,
+             std::vector<std::string>* emptiedFrom = nullptr) {
         if (paneId.empty()) {
             return; // context not registered in gridContexts_ yet — nothing to key on
         }
         std::lock_guard<std::mutex> lock(mutex_);
-        entries_[MakeKey(backendKey, paneId)] = ids;
+        std::vector<std::string>& entry = entries_[MakeKey(backendKey, paneId)];
+        if (ids.empty() && emptiedFrom != nullptr && !entry.empty()) {
+            emptiedFrom->swap(entry);
+            entry.clear();
+            return;
+        }
+        entry = ids;
     }
 
     /// Read a pane's recorded set. Returns false when the pane has NEVER recorded one (absent) —
@@ -83,21 +93,25 @@ class PaneOwnedTicketIdStore {
     }
 
     /// Subtract specific ids from one pane's recorded set without disturbing the rest — used when
-    /// a 404 reconcile purges cache rows, so the set stops whitelisting (and pinning) dead ids.
-    void Drop(const std::string& backendKey, const std::string& paneId, const std::vector<std::string>& ids) {
+    /// a 404 reconcile purges cache rows, so the set stops whitelisting (and pinning) dead ids. Unlike `Set` and
+    /// `Forget`, a drop that empties the set hands nothing over: every id it held is one the pane must stop claiming,
+    /// so none of them is a last non-empty set worth keeping across a restart (cache-hardening RP-4).
+    /// Returns true when this drop emptied a set that was not empty before it.
+    bool Drop(const std::string& backendKey, const std::string& paneId, const std::vector<std::string>& ids) {
         if (paneId.empty() || ids.empty()) {
-            return;
+            return false;
         }
         const std::set<std::string> drop(ids.begin(), ids.end());
         std::lock_guard<std::mutex> lock(mutex_);
         std::map<std::string, std::vector<std::string>>::iterator it = entries_.find(MakeKey(backendKey, paneId));
-        if (it == entries_.end()) {
-            return;
+        if (it == entries_.end() || it->second.empty()) {
+            return false;
         }
         std::vector<std::string>& owned = it->second;
         owned.erase(std::remove_if(owned.begin(), owned.end(),
                                    [&drop](const std::string& id) { return drop.find(id) != drop.end(); }),
                     owned.end());
+        return owned.empty();
     }
 
     /// Retirement: the pane keeps nothing pinned, but is NOT forgotten. Keyed by pane id ACROSS
@@ -107,7 +121,8 @@ class PaneOwnedTicketIdStore {
     /// sweep forever. Each match is emptied rather than erased so the entry stays a tombstone
     /// (issue #2063) — a revived pane must render empty until its own sync lands, not inherit the
     /// namespace-wide cold-start fallback and re-leak every sibling pane's rows into its grid.
-    void Forget(const std::string& paneId) {
+    /// Every non-empty set it empties is moved into `*emptiedFrom` (when given), keyed by backend key.
+    void Forget(const std::string& paneId, std::map<std::string, std::vector<std::string>>* emptiedFrom = nullptr) {
         if (paneId.empty()) {
             return;
         }
@@ -115,6 +130,9 @@ class PaneOwnedTicketIdStore {
         for (std::map<std::string, std::vector<std::string>>::iterator it = entries_.begin(); it != entries_.end();
              ++it) {
             if (KeyBelongsToPane(it->first, paneId)) {
+                if (emptiedFrom != nullptr && !it->second.empty()) {
+                    (*emptiedFrom)[BackendKeyOf(it->first, paneId)].swap(it->second);
+                }
                 std::vector<std::string>().swap(it->second); // tombstone: present, pins nothing
             }
         }
@@ -145,6 +163,40 @@ class PaneOwnedTicketIdStore {
         }
     }
 
+    /// Restart restore (cache-hardening RP-4): record `ids` for (backendKey, paneId) only when the pane has NO entry
+    /// under that key yet. A set a sync published this session (or a tombstone a retirement left) is newer than the
+    /// saved one and wins. Returns true when the saved set was taken.
+    /// `ids` is taken by value, so a caller that holds a lock around the seed moves a copy it made before the lock.
+    bool SeedIfAbsent(const std::string& backendKey, const std::string& paneId, std::vector<std::string> ids) {
+        if (paneId.empty()) {
+            return false;
+        }
+        std::string key = MakeKey(backendKey, paneId);
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (entries_.find(key) != entries_.end()) {
+            return false;
+        }
+        entries_.insert(std::make_pair(std::move(key), std::move(ids)));
+        return true;
+    }
+
+    /// Every entry `paneId` holds, keyed by backend key (tombstones included, as empty sets). The persist drain reads
+    /// a pane's whole state through this in one lock hold, so it never writes half of a concurrent change.
+    std::map<std::string, std::vector<std::string>> SnapshotPane(const std::string& paneId) const {
+        std::map<std::string, std::vector<std::string>> out;
+        if (paneId.empty()) {
+            return out;
+        }
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (std::map<std::string, std::vector<std::string>>::const_iterator it = entries_.begin();
+             it != entries_.end(); ++it) {
+            if (KeyBelongsToPane(it->first, paneId)) {
+                out[BackendKeyOf(it->first, paneId)] = it->second;
+            }
+        }
+        return out;
+    }
+
     /// Union of the ids recorded by every OTHER pane in `selfBackendKey`'s namespace. Backs the
     /// retention half of a full sync's stale-deletion: the recorded sets outlive the hidden-pane
     /// LRU swapping a pane's in-memory roster away, so relying on live rosters alone would let one
@@ -173,6 +225,11 @@ class PaneOwnedTicketIdStore {
         }
         const std::size_t start = key.size() - paneId.size();
         return key[start - 1] == '\n' && key.compare(start, std::string::npos, paneId) == 0;
+    }
+
+    /// The backend-key half of a `KeyBelongsToPane(key, paneId)` key.
+    static std::string BackendKeyOf(const std::string& key, const std::string& paneId) {
+        return key.substr(0, key.size() - paneId.size() - 1);
     }
 
     /// Guards `entries_` only. Written on the UI thread (sync finalize / retirement), read from

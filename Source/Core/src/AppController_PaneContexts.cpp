@@ -395,9 +395,13 @@ void AppController::EnsurePaneLiveSyncStarted(const std::string& paneId, const T
             const std::string seedKey = smatchet::cache_keys::TrackerCacheBackendKey(cfgCopy);
             if (!seedKey.empty()) {
                 try {
+                    EnsurePaneOwnedIdsRestored_(); // worker: the saved owned id sets first (RP-4 blocking gate)
                     // The pane's recorded owned ids only (a recorded empty set seeds nothing; no set reads the
                     // whole namespace, the documented cold-start seed).
                     seedTickets = ReadPaneRosterFromCache_(*seedCache, seedKey, paneId, std::string()).Rows;
+                    if (paneSeedReadForTest_) {
+                        paneSeedReadForTest_(paneId, seedTickets);
+                    }
                 } catch (const std::exception& ex) {
                     // Non-fatal: an unreadable cache just means no instant snapshot — the live
                     // fetch still populates the grid. Logged, not swallowed (policy).
@@ -972,9 +976,12 @@ void AppController::retireExpiredHiddenContexts_(std::chrono::steady_clock::time
             std::vector<TrackerUser>().swap(ctx.fieldCatalog.AvailableUsers);
         }
         // Deliberate: retirement (unlike LRU eviction) means this pane is gone for good as far as
-        // the retention sweep is concerned, so its owned-id set is emptied and its rows become
-        // eligible for a sibling's stale deletion again. Keeping the ids would pin rows in
-        // tickets_v2 forever — there is no pane-close hook, so retirement is the only reclaim point.
+        // the retention sweep of THIS session is concerned, so its in-memory owned-id set is emptied
+        // and its rows become eligible for a sibling's stale deletion again. The exception is a
+        // restart (cache-hardening RP-4, accepted as Q8): retirement keeps the pane's last non-empty
+        // set in the saved `pane_owned_ids` rows, the next launch restores it, and it pins those rows
+        // in CollectRetainedByOtherPanes until the pane re-syncs or its id is recycled for a new pane
+        // (Erase, which deletes the saved rows).
         // Keyed on the pane id ALONE (issue #2049): a pane whose backend was swapped mid-session
         // filed its set under the key that was live when its sync published, so keying the retire
         // on the key live NOW would leave that orphan pinning rows for the rest of the process.
@@ -1085,12 +1092,25 @@ AppController::CollectActiveTicketSnapshotsAcrossContexts() const {
     return snaps;
 }
 
-// The five owned-id accessors are thin forwarders onto the header-only store
-// (Sync/PaneOwnedTicketIdStore.h), which owns the innermost mutex and carries the absent /
-// recorded / tombstoned state machine + its unit tests.
+// The owned-id accessors forward onto the header-only store (Sync/PaneOwnedTicketIdStore.h), which owns the innermost
+// mutex and carries the absent / recorded / tombstoned state machine + its unit tests. Every change the saved rows must
+// follow (RP-4) runs under paneOwnedDirtyMutex_ together with its mark (the store's lock nests inside it, never the
+// other way round): a restore or a persist drain sees a change and its mark as one step, so a mark can never land after
+// an erase that overtook it. No ids are copied for the mark: only a set the change empties is kept, moved out of the
+// store, as the pane's last non-empty set; the drain reads the rest itself, on its worker.
 void AppController::SetPaneOwnedTicketIds(const std::string& backendKey, const std::string& paneId,
                                           const std::vector<std::string>& ids) {
-    paneOwnedTicketIds_.Set(backendKey, paneId, ids);
+    if (paneId.empty()) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(paneOwnedDirtyMutex_);
+        std::vector<std::string> emptied;
+        paneOwnedTicketIds_.Set(backendKey, paneId, ids, &emptied);
+        NotePaneOwnedLiveKeyLocked_(paneId, backendKey);
+        NotePaneOwnedChangedLocked_(paneId, backendKey, std::move(emptied));
+    }
+    PostPaneOwnedPersistDrain_();
 }
 
 bool AppController::TryGetPaneOwnedTicketIds(const std::string& backendKey, const std::string& paneId,
@@ -1100,14 +1120,59 @@ bool AppController::TryGetPaneOwnedTicketIds(const std::string& backendKey, cons
 
 bool AppController::AddPaneOwnedTicketId(const std::string& backendKey, const std::string& paneId,
                                          const std::string& id) {
-    return paneOwnedTicketIds_.Add(backendKey, paneId, id);
+    bool added = false;
+    {
+        std::lock_guard<std::mutex> lock(paneOwnedDirtyMutex_);
+        added = paneOwnedTicketIds_.Add(backendKey, paneId, id);
+        if (added) {
+            NotePaneOwnedChangedLocked_(paneId, backendKey, std::vector<std::string>());
+        }
+    }
+    if (added) {
+        PostPaneOwnedPersistDrain_();
+    }
+    return added;
 }
 
 void AppController::DropPaneOwnedTicketIds(const std::string& backendKey, const std::string& paneId,
                                            const std::vector<std::string>& ids) {
-    paneOwnedTicketIds_.Drop(backendKey, paneId, ids);
+    if (paneId.empty() || ids.empty()) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(paneOwnedDirtyMutex_);
+        const bool emptied = paneOwnedTicketIds_.Drop(backendKey, paneId, ids);
+        NotePaneOwnedDroppedLocked_(paneId, backendKey, ids, emptied);
+    }
+    PostPaneOwnedPersistDrain_();
 }
 
-void AppController::ForgetPaneOwnedTicketIds(const std::string& paneId) { paneOwnedTicketIds_.Forget(paneId); }
+// Retirement keeps the saved rows: they hold the pane's last non-empty set, which a restart restores (RP-4, Q8). The
+// sets the retirement empties are kept as that last set, and the pane is marked, so a drain whose copy of the pane
+// predates the retirement leaves the pane to a later drain instead of writing that older copy over them. No post here:
+// the caller holds gridContextsMutex_; that drain re-posts itself, and the next mark or flush posts one too.
+void AppController::ForgetPaneOwnedTicketIds(const std::string& paneId) {
+    if (paneId.empty()) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(paneOwnedDirtyMutex_);
+    std::map<std::string, std::vector<std::string>> emptied;
+    paneOwnedTicketIds_.Forget(paneId, &emptied);
+    MergeNonEmptyPaneOwnedLocked_(paneId, std::move(emptied));
+    NotePaneOwnedDirtyLocked_(paneId, PaneOwnedDirtyReason::Changed);
+}
 
-void AppController::ErasePaneOwnedTicketIds(const std::string& paneId) { paneOwnedTicketIds_.Erase(paneId); }
+void AppController::ErasePaneOwnedTicketIds(const std::string& paneId) {
+    if (paneId.empty()) {
+        return;
+    }
+    {
+        // The erase and its mark are one step under the dirty lock: a restore running meanwhile either seeded the
+        // recycled id before (and this erases it) or sees the mark and skips it, and a drain whose snapshot this
+        // erase overtook sees the mark and leaves the pane to the next drain.
+        std::lock_guard<std::mutex> lock(paneOwnedDirtyMutex_);
+        paneOwnedTicketIds_.Erase(paneId);
+        NotePaneOwnedDirtyLocked_(paneId, PaneOwnedDirtyReason::Erased);
+    }
+    PostPaneOwnedPersistDrain_();
+}
