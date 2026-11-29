@@ -19,6 +19,8 @@ add_library(SmatchetPlugin_Whisper STATIC
     ModelDownloader.cpp
     ModelDownloadPolicy.cpp
     WhisperConsentGate.cpp
+    # First-run dictation setup banner (drawn through the MainWindowBanner capability).
+    WhisperSetupBanner.cpp
     # Phase E — push-to-talk hotkey parsing + Win32 global hotkey hook.
     HotkeyParse.cpp
     GlobalHotkey_Win32.cpp

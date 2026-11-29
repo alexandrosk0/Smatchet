@@ -19,7 +19,7 @@
 #include "SmatchetHelpMarker.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetToast.h"
-#include "SmatchetWhisperSetupBanner.h"
+#include "WhisperSetupBanner.h"
 #include "SmatchetUiSession.h"
 #include "WavWriter.h"
 #include "WhisperApiClient.h"

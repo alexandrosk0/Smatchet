@@ -20,12 +20,13 @@
 // stub implementation for the OFF build.
 
 #include "IPlugin.h"
+#include "PluginCapabilities.h"
 
 #include <chrono>
 #include <memory>
 #include <string>
 
-class WhisperPlugin : public IPlugin {
+class WhisperPlugin : public IPlugin, public IPluginMainWindowBanner {
   public:
     WhisperPlugin();
     ~WhisperPlugin() override;
@@ -34,6 +35,12 @@ class WhisperPlugin : public IPlugin {
 
     void OnStart(AppController& app) override;
     void OnStop() override;
+
+    /// Answers the MainWindowBanner capability (the first-run dictation setup banner).
+    void* QueryCapability(PluginCapabilityId id) override;
+    /// Draws the first-run setup banner while `!cfg.WhisperSetupCompleted`; returns true when the
+    /// banner changed cfg (the host persists it). UI thread only.
+    bool DrawMainWindowBanner(IAppThreading& app, TrackerConfig& cfg) override;
 
     /// Test-injection seam — when set, the hotkey press/release path bypasses
     /// the real WASAPI capture loop and the cloud / local transcription

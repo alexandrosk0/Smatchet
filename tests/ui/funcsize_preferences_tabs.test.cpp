@@ -67,6 +67,7 @@ bool WindowIsLive(const char* title) {
     return win != nullptr && win->Active;
 }
 
+#if defined(SMATCHET_WITH_WHISPER) // only the Whisper section assertion below reads it
 // Raw ImGui id of a section's CollapsingHeader. The engine's "**/label" wildcard does not resolve
 // into the Preferences body, so rebuild the id chain the draw code uses: the PrefsBody child seeds the
 // stack, PrefsSectionBegin pushes the dotted section id, and the header hashes its title under that.
@@ -80,6 +81,7 @@ ImGuiID SectionHeaderId(const char* sectionId, const char* title) {
     }
     return 0;
 }
+#endif
 
 // Open Preferences and tick until the "Preferences" window is live (Active).
 // Mirrors the pilot's docked-window open recipe: re-arm the focus latch every

@@ -79,6 +79,9 @@ extern "C" void SmatchetRegisterOfflineConflictModalPanesTests(ImGuiTestEngine* 
 extern "C" void SmatchetRegisterOfflineFirstTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterFieldViewerModalTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterPluginSurfaceHostTests(ImGuiTestEngine* engine);
+#if defined(SMATCHET_WITH_WHISPER)
+extern "C" void SmatchetRegisterWhisperSetupBannerTests(ImGuiTestEngine* engine);
+#endif
 #if defined(SMATCHET_WITH_AI)
 extern "C" void SmatchetRegisterAiAssistantPanelDockSwapTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterAiChatPanelTests(ImGuiTestEngine* engine);
@@ -167,6 +170,9 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
     SmatchetRegisterOfflineFirstTests(engine);
     SmatchetRegisterFieldViewerModalTests(engine);
     SmatchetRegisterPluginSurfaceHostTests(engine);
+#if defined(SMATCHET_WITH_WHISPER)
+    SmatchetRegisterWhisperSetupBannerTests(engine);
+#endif
     SmatchetRegisterGestureKeysTests(engine);
 #if defined(SMATCHET_WITH_AI)
     SmatchetRegisterAiAssistantPanelDockSwapTests(engine);

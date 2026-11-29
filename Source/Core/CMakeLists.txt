@@ -120,19 +120,12 @@ endif()
 # `build-windows-no-whisper` job — see .github/workflows/build-and-test.yml).
 list(REMOVE_ITEM CORE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/src/DictationInsertionRouter_Whisper.cpp")
 list(REMOVE_ITEM CORE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/src/DictationInsertionRouter_Stubs.cpp")
-# Phase C — setup banner is source-list-conditional (gating layer 2). The TU
-# uses ImGui + ModelDownloader + ModelCatalog, all of which are inside the
-# Source/Plugins/Whisper subtree's `if(SMATCHET_WITH_WHISPER)` gate. CMake adds the
-# TU only on the ON path; the OFF build never compiles it (call site in
-# SmatchetUI.cpp is wrapped `#if defined(SMATCHET_WITH_WHISPER) ... #endif`).
-list(REMOVE_ITEM CORE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/src/SmatchetWhisperSetupBanner.cpp")
-# Phase E — amplitude-meter overlay TU, source-list-conditional with the same
-# shape as the setup banner. Compiled only on the ON path; the OFF build
+# Phase E — amplitude-meter overlay TU, source-list-conditional. Compiled only on the ON path; the OFF build
 # never visits it (call site in SmatchetUI.cpp is wrapped
 # `#if defined(SMATCHET_WITH_WHISPER) ... #endif`).
 list(REMOVE_ITEM CORE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/src/Ui/SmatchetWhisperOverlayUi.cpp")
 # Phase G — whisper-dictation-roundtrip scenario. Source-list conditional with
-# the same shape as the overlay + banner above: the TU references
+# the same shape as the overlay above: the TU references
 # WhisperPlugin::SetMockTranscription which lives behind the gate, so the OFF
 # build must not compile it. The matching RegisterFactory call in
 # AppController.cpp is also #ifdef'd on SMATCHET_WITH_WHISPER.
@@ -140,7 +133,6 @@ list(REMOVE_ITEM CORE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/src/Comma
 list(REMOVE_ITEM CORE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/src/Commands/Scenarios/WhisperAiAssistantAutosendScenario.cpp")
 if(SMATCHET_WITH_WHISPER)
     list(APPEND CORE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/src/DictationInsertionRouter_Whisper.cpp")
-    list(APPEND CORE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/src/SmatchetWhisperSetupBanner.cpp")
     list(APPEND CORE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/src/Ui/SmatchetWhisperOverlayUi.cpp")
     list(APPEND CORE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/src/Commands/Scenarios/WhisperDictationScenario.cpp")
     list(APPEND CORE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/src/Commands/Scenarios/WhisperAiAssistantAutosendScenario.cpp")
@@ -334,9 +326,8 @@ function(smatchet_configure_core_impl_target _target)
             "${CMAKE_CURRENT_SOURCE_DIR}/Source/Plugins/Mcp")
     endif()
     if(SMATCHET_WITH_WHISPER)
-        # SmatchetWhisperSetupBanner.cpp (compiled into CORE_SOURCES on the ON
-        # path) includes ModelDownloader.h / ModelCatalog.h / WhisperConsentGate.h
-        # which live in the Source/Plugins/Whisper/ subtree.
+        # SmatchetPreferencesUi_Whisper.cpp (compiled into CORE_SOURCES on the ON path) and the
+        # two Whisper Scenarios include headers that live in the Source/Plugins/Whisper/ subtree.
         target_include_directories("${_target}" PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source/Plugins/Whisper")
     endif()
     if(SMATCHET_WITH_LUA_AUTOMATION)
