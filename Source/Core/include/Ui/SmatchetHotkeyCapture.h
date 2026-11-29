@@ -3,7 +3,7 @@
 
 // Shared in-app ImGuiKey capture widget + the toolbar/command-palette "Set
 // shortcut..." quick-bind popup for the rebindable keyboard-shortcut feature.
-// Generalises the Whisper push-to-talk rebind UX (SmatchetPreferencesUi_Whisper.cpp)
+// Generalises the Whisper push-to-talk rebind UX (Source/Plugins/Whisper/WhisperPreferencesPage.cpp)
 // but captures an ImGuiKey combo, not a Win32 VK — the in-app shortcuts dispatch on
 // ImGui input frames, the Whisper hotkey is an OS-global RegisterHotKey. See
 // docs/plans/shipped/keyboard-shortcuts-rebindable.md.

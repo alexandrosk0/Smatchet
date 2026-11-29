@@ -106,11 +106,7 @@ const char* TranslatedDisplayName(const std::string& id, const char* fallback) {
 }
 
 void StampFreshConsent(TrackerConfig& cfg) {
-#if defined(SMATCHET_WITH_WHISPER)
     cfg.WhisperConsentTimestampSec = smatchet::whisper::consent::NowEpochSec();
-#else
-    (void)cfg;
-#endif
 }
 
 bool DispatchDownload(IAppThreading& app, TrackerConfig& cfg, std::string& outError) {
@@ -120,6 +116,9 @@ bool DispatchDownload(IAppThreading& app, TrackerConfig& cfg, std::string& outEr
     // SetupCompleted only flips on successful download (the next-launch
     // banner-suppress contract). Persisting Enabled+Model early lets the
     // CLI commands see them; the banner stays visible until Complete.
+    // The synchronous Save is load-bearing: ModelDownloader::Start checks
+    // consent against ConfigManager::Load() (the disk copy), so the fresh
+    // consent timestamp must be on disk before Start runs below.
     StampFreshConsent(cfg);
     ConfigManager::Save(cfg);
 

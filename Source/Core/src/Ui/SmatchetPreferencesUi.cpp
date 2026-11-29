@@ -1656,13 +1656,11 @@ void SmatchetUI::drawPreferencesCategoryBody(AppController& app, UiDrawSession& 
         drawPreferencesConnectionsTab(app, d);
         break;
     case PreferencesCategory::AiVoice:
-        // Two features, one category: each half compiles out with its own flag, and the
-        // nav rail hides the category only when both are off.
+        // Two features, one category: the Assistant half compiles out with SMATCHET_WITH_AI, and
+        // the Whisper half arrives as a plugin page (drawn after this switch). The nav rail hides
+        // the category only when both features are off.
 #if defined(SMATCHET_WITH_AI)
         DrawAssistantPreferencesTab(app, d);
-#endif
-#if defined(SMATCHET_WITH_WHISPER)
-        DrawWhisperPreferencesTab(app, d);
 #endif
         break;
     case PreferencesCategory::Editing:

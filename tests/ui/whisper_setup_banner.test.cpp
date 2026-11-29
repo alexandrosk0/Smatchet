@@ -87,13 +87,14 @@ void RegisterBannerLifecycle(ImGuiTestEngine* engine) {
         ctx->SetRef(kBannerWindow);
         ctx->ItemClick("No thanks");
         IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !BannerIsLive(); }));
-        IM_CHECK(g_ui.cfg.WhisperSetupCompleted);
-        IM_CHECK(!g_ui.cfg.WhisperEnabled);
+        IM_CHECK_NO_RET(g_ui.cfg.WhisperSetupCompleted);
+        IM_CHECK_NO_RET(!g_ui.cfg.WhisperEnabled);
         for (int i = 0; i < 5; ++i) {
             ctx->Yield();
         }
-        IM_CHECK(!BannerIsLive());
+        IM_CHECK_NO_RET(!BannerIsLive());
 
+        // IM_CHECK_NO_RET above never returns early, so the state always ends answered.
         RestoreAnswered(wasEnabled);
         ctx->Yield();
     };

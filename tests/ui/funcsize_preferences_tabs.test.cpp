@@ -5,7 +5,7 @@
 //
 // PURPOSE — STRUCTURAL coverage for the large Preferences *page* draw
 // functions:
-//   - DrawWhisperPreferencesTab       (SmatchetPreferencesUi_Whisper.cpp)
+//   - smatchet::whisper::prefs::DrawPage (Source/Plugins/Whisper/WhisperPreferencesPage.cpp)
 //   - DrawAssistantPreferencesTab     (SmatchetPreferencesUi_Assistant.cpp)
 //   - DrawEditingPreferencesTab       (SmatchetPreferencesUi_Templates.cpp)
 //   - DrawGeneralPreferencesTab       (SmatchetPreferencesUi_General.cpp)
@@ -159,15 +159,14 @@ void RegisterPreferencesTabsRenderSmoke(ImGuiTestEngine* engine) {
         SelectCategoryAndAssert(ctx, "**/Annotate###prefsNavAnnotate", PreferencesCategory::Annotate);
 
 #if defined(SMATCHET_WITH_AI) || defined(SMATCHET_WITH_WHISPER) // same guard as the rail row
-        // DrawAssistantPreferencesTab + DrawWhisperPreferencesTab now share one
+        // DrawAssistantPreferencesTab and the plugin's Whisper page now share one
         // category. The rail label may carry a " *" dirty marker, but
         // "###prefsNavAiVoice" keeps the item id stable either way.
         SelectCategoryAndAssert(ctx, "**/AI & Voice###prefsNavAiVoice", PreferencesCategory::AiVoice);
 #endif
 #if defined(SMATCHET_WITH_WHISPER)
-        // The Whisper page's two sections must be on screen under AI & Voice. They come from
-        // DrawWhisperPreferencesTab today and from the plugin's IPluginPreferencesPage once the page
-        // moves; this guards both. The header exists even when its section is collapsed.
+        // The Whisper page's two sections must be on screen under AI & Voice: the plugin draws them through
+        // its IPluginPreferencesPage. The header exists even when its section is collapsed.
         const ImGuiID dictationId = SectionHeaderId("ai_voice.dictation", "Voice dictation");
         const ImGuiID diagnosticsId = SectionHeaderId("ai_voice.diagnostics", "Voice diagnostics");
         IM_CHECK_NO_RET(dictationId != 0);

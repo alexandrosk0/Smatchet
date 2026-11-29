@@ -7,9 +7,10 @@
 #endif
 #endif
 
-#if defined(SMATCHET_WITH_WHISPER)
+#include "WhisperPreferencesPage.h"
 
-#include "SmatchetPreferencesUi_detail.h"
+#include "ConfigManager.h"
+#include "Ui/PreferencesSectionChrome.h"
 #include "Ui/SmatchetSecretInput.h"
 #include "Commands/IAppThreading.h"
 #include "HotkeyParse.h"
@@ -245,7 +246,8 @@ unsigned int CaptureHotkeyVkThisFrame() {
 
 // Commit a captured VK + the current modifier state into cfg.WhisperHotkey and
 // hot-rebind the live Win32 hook. Updates state.hotkeyError / hotkeyDisplay.
-void CommitCapturedHotkey(UiDrawSession& d, WhisperPrefsTabState& state, unsigned int capturedVk) {
+void CommitCapturedHotkey(WhisperPlugin& plugin, UiDrawSession& d, WhisperPrefsTabState& state,
+                          unsigned int capturedVk) {
     smatchet::whisper::hotkey::Hotkey hk;
     const ImGuiIO& io = ImGui::GetIO();
     if (io.KeyCtrl)
@@ -281,22 +283,19 @@ void CommitCapturedHotkey(UiDrawSession& d, WhisperPrefsTabState& state, unsigne
     // register-failure surface the error inline (the previous hook is already
     // torn down by ReregisterHotkey on its way through; user is left without
     // push-to-talk until they pick a working combo or restart).
-    WhisperPlugin* plug = WhisperPlugin::InstanceForUi();
-    if (plug != nullptr) {
-        std::string rebindErr;
-        if (!plug->ReregisterHotkey(newDescriptor, rebindErr)) {
-            state.hotkeyError = std::string(SmatchetLocalization::T("whisper.preferences.hotkeyErrorRebind",
-                                                                    "Hotkey rebind failed: ")) +
-                                rebindErr;
-            LOG_WARN("Whisper preferences: hot rebind failed: %s", rebindErr.c_str());
-        } else {
-            LOG_INFO("Whisper preferences: hot rebind applied to '%s'", newDescriptor.c_str());
-        }
+    std::string rebindErr;
+    if (!plugin.ReregisterHotkey(newDescriptor, rebindErr)) {
+        state.hotkeyError =
+            std::string(SmatchetLocalization::T("whisper.preferences.hotkeyErrorRebind", "Hotkey rebind failed: ")) +
+            rebindErr;
+        LOG_WARN("Whisper preferences: hot rebind failed: %s", rebindErr.c_str());
+    } else {
+        LOG_INFO("Whisper preferences: hot rebind applied to '%s'", newDescriptor.c_str());
     }
     state.capturing = false;
 }
 
-void DrawWhisperHotkey(UiDrawSession& d, WhisperPrefsTabState& state) {
+void DrawWhisperHotkey(WhisperPlugin& plugin, UiDrawSession& d, WhisperPrefsTabState& state) {
     // Hotkey display + Phase E rebind. Button label flips to the
     // capturing-prompt while the user is binding a new combo. Esc cancels.
     // Capture completes on the first non-modifier key press, at which point we
@@ -333,7 +332,7 @@ void DrawWhisperHotkey(UiDrawSession& d, WhisperPrefsTabState& state) {
         } else {
             const unsigned int capturedVk = CaptureHotkeyVkThisFrame();
             if (capturedVk != 0) {
-                CommitCapturedHotkey(d, state, capturedVk);
+                CommitCapturedHotkey(plugin, d, state, capturedVk);
             }
         }
     }
@@ -897,7 +896,11 @@ void DrawWhisperPrivacyAndRerun(UiDrawSession& d) {
 
 } // namespace
 
-void DrawWhisperPreferencesTab(IAppThreading& app, UiDrawSession& d) {
+namespace smatchet {
+namespace whisper {
+namespace prefs {
+
+void DrawPage(WhisperPlugin& plugin, IAppThreading& app, UiDrawSession& d) {
     // Whisper dictation Preferences tab — Phase C. Hotkey rebind UI lands in
     // Phase E, read-only display here. Master toggle persists through
     // MarkPrefsDirty (debounced save). Download / cancel buttons share the
@@ -920,7 +923,7 @@ void DrawWhisperPreferencesTab(IAppThreading& app, UiDrawSession& d) {
 
         DrawWhisperEnableAndMode(d);
         DrawWhisperModelPicker(app, d);
-        DrawWhisperHotkey(d, s_state);
+        DrawWhisperHotkey(plugin, d, s_state);
         DrawWhisperApiKey(d, s_state);
         DrawWhisperAdvancedRows(d);
         DrawWhisperPrivacyAndRerun(d);
@@ -940,4 +943,6 @@ void DrawWhisperPreferencesTab(IAppThreading& app, UiDrawSession& d) {
     });
 }
 
-#endif // SMATCHET_WITH_WHISPER
+} // namespace prefs
+} // namespace whisper
+} // namespace smatchet

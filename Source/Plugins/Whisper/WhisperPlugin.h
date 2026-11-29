@@ -26,7 +26,7 @@
 #include <memory>
 #include <string>
 
-class WhisperPlugin : public IPlugin, public IPluginMainWindowBanner {
+class WhisperPlugin : public IPlugin, public IPluginMainWindowBanner, public IPluginPreferencesPage {
   public:
     WhisperPlugin();
     ~WhisperPlugin() override;
@@ -36,11 +36,17 @@ class WhisperPlugin : public IPlugin, public IPluginMainWindowBanner {
     void OnStart(AppController& app) override;
     void OnStop() override;
 
-    /// Answers the MainWindowBanner capability (the first-run dictation setup banner).
+    /// Answers the MainWindowBanner and PreferencesPage capabilities.
     void* QueryCapability(PluginCapabilityId id) override;
     /// Draws the first-run setup banner while `!cfg.WhisperSetupCompleted`; returns true when the
     /// banner changed cfg (the host persists it). UI thread only.
     bool DrawMainWindowBanner(IAppThreading& app, TrackerConfig& cfg) override;
+
+    /// Preferences page: the Voice dictation / Voice diagnostics sections under "AI & Voice", drawn
+    /// after the core sections (order 100). UI thread only.
+    const char* PreferencesCategoryId() const override { return "ai_voice"; }
+    int PreferencesOrder() const override { return 100; }
+    void DrawPreferencesPage(IAppThreading& app, UiDrawSession& d) override;
 
     /// Test-injection seam — when set, the hotkey press/release path bypasses
     /// the real WASAPI capture loop and the cloud / local transcription

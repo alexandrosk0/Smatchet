@@ -326,8 +326,9 @@ function(smatchet_configure_core_impl_target _target)
             "${CMAKE_CURRENT_SOURCE_DIR}/Source/Plugins/Mcp")
     endif()
     if(SMATCHET_WITH_WHISPER)
-        # SmatchetPreferencesUi_Whisper.cpp (compiled into CORE_SOURCES on the ON path) and the
-        # two Whisper Scenarios include headers that live in the Source/Plugins/Whisper/ subtree.
+        # The two Whisper Scenarios (WhisperDictationScenario.cpp, WhisperAiAssistantAutosendScenario.cpp)
+        # use the WhisperPlugin::SetMockTranscription test seam, so they include WhisperPlugin.h /
+        # WhisperConsentGate.h from the Source/Plugins/Whisper/ subtree. Nothing else in core does.
         target_include_directories("${_target}" PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source/Plugins/Whisper")
     endif()
     if(SMATCHET_WITH_LUA_AUTOMATION)

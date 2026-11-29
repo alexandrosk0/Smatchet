@@ -16,7 +16,6 @@
 class SmatchetUI;
 class AppController;
 class IAppCommands;        // fan-in Phase 6: keybindings tab takes the narrow registry facet
-class IAppThreading;       // fan-in Phase 6 T4: whisper tab only launches workers + posts back
 class IAppTicketMutations; // Scope A: templates tab forwards the field-lookup facet to Annotate prefs
 class IAppMeta;            // General tab: update check + quit
 class IAppSync;            // General tab: local-cache path, recreate + resync
@@ -323,10 +322,6 @@ void DrawAssistantPreferencesTab(AppController& app, UiDrawSession& d);
 /// Commits the Assistant working copy into cfg and persists it — the in-tab Save button's action,
 /// exposed so the window-level save paths (close-guard modal, Ctrl+S) can run it. UI-thread-only.
 void CommitAssistantPrefsWorkingCopy(AppController& app, UiDrawSession& d);
-#endif
-
-#if defined(SMATCHET_WITH_WHISPER)
-void DrawWhisperPreferencesTab(IAppThreading& app, UiDrawSession& d);
 #endif
 
 /// "Unreal" tab — quick-create engine-context prefill toggles. Surfaced only when

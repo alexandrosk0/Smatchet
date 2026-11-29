@@ -30,6 +30,7 @@
 #include "WhisperApiKeyResolve.h"
 #include "WhisperConsentGate.h"
 #include "WhisperLocal.h"
+#include "WhisperPreferencesPage.h"
 #include "WhisperSetupBanner.h"
 #include "WindowsAudioCapture.h"
 
@@ -1171,7 +1172,14 @@ void* WhisperPlugin::QueryCapability(PluginCapabilityId id) {
     if (id == PluginCapabilityId::MainWindowBanner) {
         return static_cast<IPluginMainWindowBanner*>(this);
     }
+    if (id == PluginCapabilityId::PreferencesPage) {
+        return static_cast<IPluginPreferencesPage*>(this);
+    }
     return nullptr;
+}
+
+void WhisperPlugin::DrawPreferencesPage(IAppThreading& app, UiDrawSession& d) {
+    smatchet::whisper::prefs::DrawPage(*this, app, d);
 }
 
 bool WhisperPlugin::DrawMainWindowBanner(IAppThreading& app, TrackerConfig& cfg) {
