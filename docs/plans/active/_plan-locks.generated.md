@@ -8,11 +8,8 @@
 >
 > **When was this last regenerated?** Run `git log -1 --format=%cI docs/plans/active/_plan-locks.generated.md`.
 
-## In-flight locks (4 active)
+## In-flight locks (3 active)
 
-### `coverage-install-resilience`
-
-- **Owner**: `orchestrator`
 ### `b28fu-cfg`
 
 - **Owner**: `orchestrator`
@@ -61,16 +58,4 @@
   - `scripts/dev/pre-ship.sh`
   - `scripts/git-hooks/pre-commit`
 - **Notes**: batch28 follow-ups
-
-### `coverage-install-resilience`
-
-- **Owner**: `orchestrator`
-- **Branch**: `claude/coverage-install-resilience`
-- **Started**: 2026-11-28T17:27:34Z
-- **Updated**: 2026-11-28T18:07:16Z
-- **Write set** (4 paths):
-  - `.github/workflows/coverage.yml`
-  - `scripts/dev/coverage.sh`
-  - `scripts/dev/install-opencppcoverage.sh`
-  - `tests/bats/coverage_gate.bats`
 
