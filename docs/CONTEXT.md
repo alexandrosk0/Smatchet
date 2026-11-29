@@ -82,7 +82,7 @@ Vocabulary for off-UI-thread work and the object-lifetime rules that keep it cra
 ## App controller seams
 
 - **Facet (`IApp*`)** — a narrow interface under `Interfaces/` that `AppController` implements, so a caller can depend on a slice of it instead of the concrete class.
-- **Per-frame getter** — a getter called every frame by a draw loop; it may sit on a facet, but its per-frame callers keep binding the concrete `AppController&` so dispatch stays static.
+- **Per-frame getter** — a getter called every frame by a draw loop. A facet may declare it; the cost accepted is one virtual call per getter per frame (a call through the concrete `AppController&` is also virtual unless the compiler devirtualizes it). Per-frame callers keep binding the concrete `AppController&` so they do not depend on a facet header.
 
 ## Plugin architecture
 
