@@ -167,6 +167,16 @@ std::vector<std::string> GridContextDepsAdapter::TicketIdsRetainedByOtherContext
     return app_.CollectTicketIdsRetainedByOtherContexts(ctx());
 }
 
+bool GridContextDepsAdapter::StaleDeleteRetentionReady() const {
+    if (app_.PaneOwnedStaleDeleteReady_()) {
+        return true;
+    }
+    // A restore whose read failed stays unsettled (RP-4): this deferred stale delete is the moment to try again. No
+    // SQLite here; the restore runs on a worker, one at a time.
+    app_.LaunchPaneOwnedRestore_();
+    return false;
+}
+
 smatchet::sync::TrackerTrafficSample GridContextDepsAdapter::SampleTrackerTraffic() const {
     const NetworkUsageSnapshot snap = NetworkUsageTracker::Instance().GetSnapshot();
     smatchet::sync::TrackerTrafficSample sample;

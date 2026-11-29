@@ -461,6 +461,46 @@ class AppController : public IAppThreading,
     void SetCacheRecreateHolderWaitForTest(std::chrono::milliseconds wait) {
         cacheRecreateHolderWaitMs_.store(static_cast<long long>(wait.count()));
     }
+    /// TEST SEAMS (headless AppController tests, cache-hardening RP-4): the owned id set operations the sync, save,
+    /// purge and retirement paths call, the one-shot restore run on the calling thread, and a wait for the persist
+    /// drain. No production caller.
+    bool TryGetPaneOwnedTicketIdsForTest(const std::string& backendKey, const std::string& paneId,
+                                         std::vector<std::string>& outIds) const {
+        return TryGetPaneOwnedTicketIds(backendKey, paneId, outIds);
+    }
+    void SetPaneOwnedTicketIdsForTest(const std::string& backendKey, const std::string& paneId,
+                                      const std::vector<std::string>& ids) {
+        SetPaneOwnedTicketIds(backendKey, paneId, ids);
+    }
+    bool AddPaneOwnedTicketIdForTest(const std::string& backendKey, const std::string& paneId, const std::string& id) {
+        return AddPaneOwnedTicketId(backendKey, paneId, id);
+    }
+    void DropPaneOwnedTicketIdsForTest(const std::string& backendKey, const std::string& paneId,
+                                       const std::vector<std::string>& ids) {
+        DropPaneOwnedTicketIds(backendKey, paneId, ids);
+    }
+    void ForgetPaneOwnedTicketIdsForTest(const std::string& paneId) { ForgetPaneOwnedTicketIds(paneId); }
+    void RestorePaneOwnedIdsForTest() { EnsurePaneOwnedIdsRestored_(); }
+    void MarkAllPaneOwnedDirtyForTest() { MarkAllPaneOwnedDirty_(); }
+    bool PaneOwnedStaleDeleteReadyForTest() const { return PaneOwnedStaleDeleteReady_(); }
+    bool FlushPaneOwnedPersistForTest(std::chrono::milliseconds timeout) { return paneOwnedPersist_.Flush(timeout); }
+    /// Whether LaunchPaneOwnedRestore_ still has a restore in flight (tests wait for it to finish).
+    bool PaneOwnedRestoreInFlightForTest() const { return paneOwnedRestoreLaunched_.load(); }
+    /// Runs on the drain worker for each pane, after the drain copied the pane's state and before it takes the dirty
+    /// lock: a test changes the store there to land a change between the two. Set only while no drain is queued.
+    void SetPaneOwnedDrainAfterSnapshotHookForTest(std::function<void(const std::string& paneId)> hook) {
+        paneOwnedDrainAfterSnapshotForTest_ = std::move(hook);
+    }
+    /// Counts the restores LaunchPaneOwnedRestore_ starts on a worker (null outside tests). Set before any launch.
+    void SetPaneOwnedRestoreLaunchCounterForTest(std::shared_ptr<std::atomic<std::uint32_t>> counter) {
+        paneOwnedRestoreLaunchCounterForTest_ = std::move(counter);
+    }
+    /// Runs on EnsurePaneLiveSyncStarted's worker with the rows its cache seed read for the pane, before they are
+    /// posted to the UI thread. Set before the kick.
+    void SetPaneSeedReadHookForTest(
+        std::function<void(const std::string& paneId, const std::vector<CachedTicket>& seed)> hook) {
+        paneSeedReadForTest_ = std::move(hook);
+    }
 
 #if defined(SMATCHET_WITH_AI)
     /// Phase 3 of ai-chat-claude-desktop-parity. Thin pass-through to
@@ -1548,6 +1588,87 @@ class AppController : public IAppThreading,
     /// Owns the innermost lock in the hierarchy — never take gridContextsMutex_ or a per-context
     /// mutex while inside one of its methods.
     smatchet::PaneOwnedTicketIdStore paneOwnedTicketIds_;
+
+    /// --- Owned id sets across restarts (cache-hardening RP-4, AppController_PaneOwnedPersist.cpp) ----------------
+    /// Each pane's owned id set (the ids its own syncs admitted, never the change monitor's session-only tracked set)
+    /// is saved as `lookup_cache` rows of kind `pane_owned_ids`, one per (backend key, pane id), and restored once per
+    /// process by one blocking restore across every backend. Set/Add/Drop/Forget mark the pane Changed, Erase marks
+    /// it Erased. The saved rows keep the pane's last non-empty set under the backend key its latest Set published
+    /// under (an emptying Set and a retirement keep it; a Drop removes the dropped ids from it, and a Drop that empties
+    /// the set saves nothing under that key).
+    /// Lock order: paneOwnedRestoreMutex_ -> paneOwnedDirtyMutex_ -> the store's mutex (innermost). Every store change
+    /// the saved rows follow runs under paneOwnedDirtyMutex_ together with its mark, so a restore or a drain never
+    /// sees one without the other. The connection guard is taken under paneOwnedRestoreMutex_ only, never under
+    /// paneOwnedDirtyMutex_.
+    enum class PaneOwnedDirtyReason { Changed, Erased };
+    /// A saved set, shared between paneOwnedSaved_ and a drain's write so neither copies the ids under the lock.
+    using PaneOwnedIdsPtr = std::shared_ptr<const std::vector<std::string>>;
+    /// Worker thread (blocks while another thread restores). One-shot: loads every saved set, seeds the store with
+    /// each one the pane does not hold yet (SeedIfAbsent) and settles; a row it skips (unreadable, empty, or of a
+    /// pane erased before the restore ran) is deleted by the drain that follows. Returns at once once settled; does
+    /// nothing (and stays unsettled) while there is no cache, the cache is a session-only one, or the read fails: a
+    /// failed read is retried by the next caller, and until then stale deletes and writes keep waiting.
+    void EnsurePaneOwnedIdsRestored_();
+    /// Any thread, from a cache publish or a deferred stale delete: runs EnsurePaneOwnedIdsRestored_ on a worker when
+    /// it is still owed (one launch at a time). Once settled it posts the persist drain instead, so marks a withdrawn
+    /// cache or a failed write left behind are written to the cache now in place.
+    void LaunchPaneOwnedRestore_();
+    /// Any thread: queues every pane with a saved set for rewriting, after the cache file was replaced (recreate)
+    /// or reopened from a session-only start, so the file holds what the panes own now.
+    void MarkAllPaneOwnedDirty_();
+    /// Caller holds paneOwnedDirtyMutex_. Queues `paneId` for the persist drain; an erase also drops its saved sets.
+    void NotePaneOwnedDirtyLocked_(const std::string& paneId, PaneOwnedDirtyReason reason);
+    /// Caller holds paneOwnedDirtyMutex_: a Changed mark, keeping `emptiedFrom` (the non-empty set the change just
+    /// emptied under `backendKey`, if any) as the pane's last non-empty set there.
+    void NotePaneOwnedChangedLocked_(const std::string& paneId, const std::string& backendKey,
+                                     std::vector<std::string>&& emptiedFrom);
+    /// Caller holds paneOwnedDirtyMutex_: a Changed mark for a Drop of `dropped` under `backendKey`, which also
+    /// removes those ids from the saved set there. When the drop emptied the store's set (`emptiedStore`), the pane
+    /// saves nothing under that key, whatever older set paneOwnedSaved_ held (one the drain had not replaced yet, or
+    /// the file's row a later restore would bring back): a null entry records that.
+    void NotePaneOwnedDroppedLocked_(const std::string& paneId, const std::string& backendKey,
+                                     const std::vector<std::string>& dropped, bool emptiedStore);
+    /// Caller holds paneOwnedDirtyMutex_: a Set under `backendKey` makes it the pane's live key; the saved sets under
+    /// every other key are dropped, so a pane that moved to another site stops restoring (and pinning) the old one.
+    void NotePaneOwnedLiveKeyLocked_(const std::string& paneId, const std::string& backendKey);
+    /// Caller holds paneOwnedDirtyMutex_: moves every non-empty set of `current` into paneOwnedSaved_[paneId], except
+    /// a set under a key other than the pane's live key (when it has one).
+    void MergeNonEmptyPaneOwnedLocked_(const std::string& paneId,
+                                       std::map<std::string, std::vector<std::string>>&& current);
+    /// Posts one drain to paneOwnedPersist_ unless one is queued already, and only once the restore has settled.
+    void PostPaneOwnedPersistDrain_();
+    /// paneOwnedPersist_ task body (worker): writes every pane marked dirty, newest state, one transaction each. A
+    /// pane whose write fails is marked again (it is retried by the next post: a mark, a cache publish, a flush).
+    void DrainPaneOwnedPersist_();
+    /// What ITicketSyncDeps::StaleDeleteRetentionReady answers: the restore has settled, or the cache is a
+    /// session-only one (nothing durable to restore). Any thread.
+    bool PaneOwnedStaleDeleteReady_() const;
+    /// Held for the whole restore, so a refresh worker that needs the restored sets waits for it (the blocking gate).
+    std::mutex paneOwnedRestoreMutex_;
+    /// True once the restore read a durable cache. Read lock-free by the stale-delete gate and the drain post.
+    std::atomic<bool> paneOwnedRestoreSettled_{false};
+    /// A restore launched by LaunchPaneOwnedRestore_ has not finished (or been dropped) yet.
+    std::atomic<bool> paneOwnedRestoreLaunched_{false};
+    /// A drain is posted and has not started yet (coalesces the marks of a burst into one drain).
+    std::atomic<bool> paneOwnedDrainQueued_{false};
+    struct PaneOwnedDirty {
+        bool ClearSaved = false; ///< erased since the last drain: a restore must not seed the old pane's rows
+    };
+    /// Guards paneOwnedDirty_ and paneOwnedSaved_. Taken before the store's lock, never under it.
+    std::mutex paneOwnedDirtyMutex_;
+    std::map<std::string, PaneOwnedDirty> paneOwnedDirty_; ///< pane id -> what its next drain must do
+    /// pane id -> backend key -> the last NON-EMPTY set written (or restored) for it: what the saved rows hold. A
+    /// null entry means nothing is saved under that key (a Drop emptied the set): the drain writes no row for it, and
+    /// the restore does not put the file's older row back in its place.
+    std::map<std::string, std::map<std::string, PaneOwnedIdsPtr>> paneOwnedSaved_;
+    /// pane id -> the backend key its latest Set this session published under. Guarded by paneOwnedDirtyMutex_.
+    std::map<std::string, std::string> paneOwnedLiveKey_;
+    /// SetPaneOwnedDrainAfterSnapshotHookForTest; empty in production.
+    std::function<void(const std::string& paneId)> paneOwnedDrainAfterSnapshotForTest_;
+    /// SetPaneOwnedRestoreLaunchCounterForTest's counter; null in production.
+    std::shared_ptr<std::atomic<std::uint32_t>> paneOwnedRestoreLaunchCounterForTest_;
+    /// SetPaneSeedReadHookForTest; empty in production.
+    std::function<void(const std::string& paneId, const std::vector<CachedTicket>& seed)> paneSeedReadForTest_;
     /// Shared body of the RefreshLocalData paths (issue #1081): null = unchecked UI-thread
     /// refresh; non-null = drop the replace (under ctx.activeTicketsMutex_) when ctx's
     /// backendGeneration_ no longer matches the captured value. `ctx` MUST be the context the
@@ -2122,6 +2243,10 @@ class AppController : public IAppThreading,
     /// the newest roster wins and the queue never writes an obsolete one. Declared after `ticketSaves_` and
     /// `catalogSnapshotIo_` only for readability: each queue is flushed explicitly at shutdown.
     smatchet::SerialTaskQueue usersRosterIo_{
+        [this](std::function<void()> task) { LaunchBackgroundTask(std::move(task)); }};
+    /// The owned id sets' saves (RP-4 persist drain), off the UI thread. Declared after `ticketSaves_` (and the other
+    /// queues), so it is destroyed first; flushed explicitly at shutdown with the other cache-write queues.
+    smatchet::SerialTaskQueue paneOwnedPersist_{
         [this](std::function<void()> task) { LaunchBackgroundTask(std::move(task)); }};
     /// One roster waiting to be written: the cache it was meant for (weak: a save never keeps a replaced
     /// database file open) and its payload.

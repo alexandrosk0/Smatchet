@@ -517,6 +517,13 @@ void AppController::FinishStartupCacheOpen_(StartupCacheOpenOutcome outcome, boo
             leftViewHistory_->Load(); // the load at init found no cache yet: read the history now that it is there
         }
     }
+    if (isReopen && outcome.Opened) {
+        MarkAllPaneOwnedDirty_(); // the reopened file gets the owned id sets the panes hold now (RP-4, X6)
+    }
+    // The owned id sets saved before the restart (RP-4, X3): one restore on a worker; the refresh workers below wait
+    // for it before they read a pane's rows, and stale deletes wait for it too (StaleDeleteRetentionReady). Once it
+    // has settled this posts the persist drain instead, for the marks that waited for a cache.
+    LaunchPaneOwnedRestore_();
     RefreshLocalDataAsync();
     RereadOtherPanesFromCache_();
     // The saved user roster is read once per launch by the UI, on its first draw, which is before this open published
@@ -658,6 +665,13 @@ void AppController::FlushTicketSavesBeforeShutdown_(std::chrono::steady_clock::t
         LOG_WARN("AppController shutdown: a queued ticket cache save did not finish within the %lld s budget.",
                  static_cast<long long>(kShutdownPreFlagBudget.count()));
     }
+    // After the ticket saves: a save can admit an id into a pane's owned set, which queues a write here. The post
+    // first: a mark a failed or withdrawn write kept has no queued drain of its own.
+    PostPaneOwnedPersistDrain_();
+    if (!paneOwnedPersist_.Flush(smatchet::RemainingUntil(deadline))) {
+        LOG_WARN("AppController shutdown: a queued pane-owned id save did not finish within the %lld s budget.",
+                 static_cast<long long>(kShutdownPreFlagBudget.count()));
+    }
     FlushLeftViewHistoryBeforeShutdown_(deadline); // the same risk: its queue's drain is a background task too
 }
 
@@ -671,6 +685,7 @@ void AppController::FlushSerialQueuesOnShutdownThread_() {
         smatchet::SerialTaskQueue* Queue;
     };
     const NamedQueue queues[] = {{"ticket cache saves", &ticketSaves_},
+                                 {"pane-owned id saves", &paneOwnedPersist_},
                                  {"user-roster saves", &usersRosterIo_},
                                  {"field-catalog snapshot saves", &catalogSnapshotIo_}};
     for (const NamedQueue& entry : queues) {
@@ -700,6 +715,8 @@ bool AppController::FlushPendingCacheWrites(std::chrono::milliseconds budget) {
         drained = leftViewHistory_->Flush(smatchet::RemainingUntil(deadline)) && drained;
     }
     drained = usersRosterIo_.Flush(smatchet::RemainingUntil(deadline)) && drained;
+    PostPaneOwnedPersistDrain_(); // a mark a failed or withdrawn write kept has no queued drain of its own
+    drained = paneOwnedPersist_.Flush(smatchet::RemainingUntil(deadline)) && drained;
     if (editMeta_) {
         drained = editMeta_->FlushScopeSaves(smatchet::RemainingUntil(deadline)) && drained;
     }
@@ -939,12 +956,16 @@ void AppController::FinishCacheRecreate_(
         if (pendingActions_) {
             pendingActions_->RequestSnapshotRefresh(); // the queue view must come from the new file
         }
+        MarkAllPaneOwnedDirty_(); // the new file gets the owned id sets the panes still hold (RP-4, X6)
         RefreshLocalDataAsync();
     } else if (outcome.Wiped) {
+        MarkAllPaneOwnedDirty_(); // part of the file is gone: write the owned id sets the panes still hold (RP-4)
         RefreshAfterPartialCacheWipe_();
     } else {
         // Nothing was deleted and a cache is back in place, but ticket saves queued before the withdraw were dropped
         // while it was out, so a pane can show rows SQLite never stored: re-read every pane from the file.
+        // The owned id set marks a drain kept while the cache was withdrawn are written to it now (RP-4).
+        PostPaneOwnedPersistDrain_();
         RefreshLocalDataAsync();
         RereadOtherPanesFromCache_();
     }
@@ -1110,6 +1131,7 @@ bool AppController::EnsureLocalCacheForUiTest() {
             // readers (mirrors the ADR-0012 Backend atomic-swap pattern).
             std::atomic_store(&Cache, std::make_shared<LocalCacheManager>(":memory:"));
             LOG_INFO("EnsureLocalCacheForUiTest: opened throwaway in-memory LocalCacheManager");
+            LaunchPaneOwnedRestore_(); // an empty throwaway file: settles the restore so stale deletes run
         } catch (const std::exception& ex) {
             LOG_ERROR("EnsureLocalCacheForUiTest: failed to open in-memory cache: %s", ex.what());
             return false;

@@ -1,0 +1,776 @@
+// Each pane's owned id set across restarts (docs/plans/active/cache-hardening.md RP-4): the ids a pane's own syncs
+// admitted are saved as `pane_owned_ids` lookup rows, restored once per process before stale deletes may run, and
+// follow the store's changes: Set/Add/Drop rewrite them (keeping the last non-empty set, without the ids a Drop
+// removed, under the key the pane last synced under), Forget (retirement) keeps them, Erase (a recycled pane id) and a
+// skipped restore row delete them. Real headless AppController over a file
+// database, two controller lifetimes on one file standing in for a restart.
+
+#include <doctest/doctest.h>
+
+#include "../support/FakeTicketSyncDeps.h"
+#include "../support/OfflineQueueTestEnv.h"
+
+#include "AppController.h"
+#include "Config/CacheBackendKeyPure.h"
+#include "ConfigManager.h"
+#include "GridContextDepsAdapter.h"
+#include "LocalCacheManager.h"
+#include "Persistence/ISyncCache.h"
+#include "Persistence/LocalCacheStatusPure.h"
+#include "Sync/PaneOwnedIdsPayloadPure.h"
+
+#include <SQLiteCpp/SQLiteCpp.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+
+const char* const kJira = "Jira@pane-owned.example";
+const char* const kPlane = "Plane@pane-owned.example/ws";
+const char* const kKind = smatchet::paneowned::kPaneOwnedIdsKind;
+const std::chrono::milliseconds kFlush(10000);
+
+struct TempDb {
+    std::string Path;
+    TempDb() { Path = ConfigManager::GetUserDataDirectory() + "pane_owned_persist_test.sqlite"; }
+    ~TempDb() {
+        for (const char* suffix : {"", "-wal", "-shm", "-journal"}) {
+            std::remove((Path + suffix).c_str());
+        }
+    }
+};
+
+std::shared_ptr<LocalCacheManager> CacheOf(AppController& app) {
+    GridContextDepsAdapter adapter(app);
+    return std::dynamic_pointer_cast<LocalCacheManager>(adapter.CacheShared());
+}
+
+/// The saved rows, as "backend key|pane id" -> ids (an unreadable payload maps to {"<unreadable>"}).
+std::map<std::string, std::vector<std::string>> SavedRows(AppController& app) {
+    std::map<std::string, std::vector<std::string>> out;
+    const std::shared_ptr<LocalCacheManager> cache = CacheOf(app);
+    REQUIRE(cache);
+    const std::vector<LocalCacheManager::BackendLookupRow> rows = cache->LoadLookupsAllBackends(kKind);
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        std::vector<std::string> ids;
+        if (!smatchet::paneowned::DecodePaneOwnedIds(rows[i].PayloadJson, ids)) {
+            ids.assign(1, "<unreadable>");
+        }
+        out[rows[i].BackendKey + "|" + rows[i].CacheKey] = ids;
+    }
+    return out;
+}
+
+std::vector<std::string> Owned(const AppController& app, const std::string& key, const std::string& paneId,
+                               bool& present) {
+    std::vector<std::string> ids;
+    present = app.TryGetPaneOwnedTicketIdsForTest(key, paneId, ids);
+    std::sort(ids.begin(), ids.end());
+    return ids;
+}
+
+using Ids = std::vector<std::string>;
+
+/// Waits for `done`, draining the dispatcher the way a frame does (a cache open and a recreate finish there).
+template <typename Pred> bool PumpUntil(AppController& app, Pred done) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (!done()) {
+        if (std::chrono::steady_clock::now() > deadline) {
+            return false;
+        }
+        app.mainThreadDispatcher.Drain();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return true;
+}
+
+/// From a second connection: renames a table of the file, so the controller's next read or write of it fails the way
+/// an unreadable table does, and renaming it back makes it readable again with every row intact.
+void RenameTable(const std::string& path, const char* from, const char* to) {
+    SQLite::Database other(path, SQLite::OPEN_READWRITE);
+    other.setBusyTimeout(5000);
+    other.exec(std::string("ALTER TABLE ") + from + " RENAME TO " + to);
+}
+
+void SeedSavedSet(const std::string& path, const std::string& backendKey, const std::string& paneId, const Ids& ids) {
+    LocalCacheManager seed(path);
+    std::string payload;
+    REQUIRE(smatchet::paneowned::EncodePaneOwnedIds(ids, payload));
+    REQUIRE(seed.UpsertLookup(backendKey, kKind, paneId, payload));
+}
+
+CachedTicket Row(const std::string& id) {
+    CachedTicket t;
+    t.id = id;
+    t.fieldValues["summary"] = id;
+    return t;
+}
+
+} // namespace
+
+TEST_CASE("pane-owned persistence: the saved sets survive a restart and are restored once, before stale deletes") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db;
+    {
+        AppController app;
+        REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+        GridContextDepsAdapter adapter(app);
+        CHECK_FALSE(
+            app.PaneOwnedStaleDeleteReadyForTest()); // nothing restored yet: a full sync defers its stale delete
+        app.RestorePaneOwnedIdsForTest();
+        CHECK(adapter.StaleDeleteRetentionReady());
+
+        app.SetPaneOwnedTicketIdsForTest(kJira, "pane-1", {"A-2", "A-1"});
+        CHECK(app.AddPaneOwnedTicketIdForTest(kJira, "pane-1", "A-3"));
+        app.SetPaneOwnedTicketIdsForTest(kPlane, "pane-4", {"P-1"});
+        app.SetPaneOwnedTicketIdsForTest(kJira, "pane-2", {"B-1", "B-2"});
+        app.DropPaneOwnedTicketIdsForTest(kJira, "pane-2", {"B-2"});
+        app.SetPaneOwnedTicketIdsForTest(kJira, "pane-3", {"C-1"});
+        app.SetPaneOwnedTicketIdsForTest(kJira, "pane-3", {}); // emptied: the saved row keeps the last non-empty set
+        REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
+
+        std::map<std::string, Ids> rows = SavedRows(app);
+        REQUIRE(rows.size() == 4u);
+        CHECK(rows[std::string(kJira) + "|pane-1"] == Ids({"A-2", "A-1", "A-3"}));
+        CHECK(rows[std::string(kPlane) + "|pane-4"] == Ids({"P-1"}));
+        CHECK(rows[std::string(kJira) + "|pane-2"] == Ids({"B-1"}));
+        CHECK(rows[std::string(kJira) + "|pane-3"] == Ids({"C-1"}));
+    }
+    {
+        AppController app; // the restart
+        REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+        bool present = true;
+        CHECK(Owned(app, kJira, "pane-1", present).empty());
+        CHECK_FALSE(present);
+        app.SetPaneOwnedTicketIdsForTest(kJira, "pane-2", {"B-9"}); // synced before the restore ran: it wins
+        app.RestorePaneOwnedIdsForTest();
+        app.RestorePaneOwnedIdsForTest(); // one-shot: a second call changes nothing
+
+        CHECK(Owned(app, kJira, "pane-1", present) == Ids({"A-1", "A-2", "A-3"}));
+        CHECK(present);
+        CHECK(Owned(app, kPlane, "pane-4", present) == Ids({"P-1"}));
+        CHECK(Owned(app, kJira, "pane-2", present) == Ids({"B-9"}));
+        CHECK(Owned(app, kJira, "pane-3", present) == Ids({"C-1"}));
+        REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
+        CHECK(SavedRows(app)[std::string(kJira) + "|pane-2"] == Ids({"B-9"})); // the mark that waited is written now
+    }
+}
+
+TEST_CASE("pane-owned persistence: retirement (Forget) keeps the saved set, so a retired pane restores its last set") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db;
+    {
+        AppController app;
+        REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+        app.RestorePaneOwnedIdsForTest();
+        app.SetPaneOwnedTicketIdsForTest(kJira, "pane-1", {"A-1"});
+        REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
+        app.ForgetPaneOwnedTicketIdsForTest("pane-1");
+        bool present = false;
+        CHECK(Owned(app, kJira, "pane-1", present).empty()); // in-session: a tombstone, renders empty
+        CHECK(present);
+        REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
+        CHECK(SavedRows(app)[std::string(kJira) + "|pane-1"] == Ids({"A-1"}));
+    }
+    {
+        AppController app;
+        REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+        app.RestorePaneOwnedIdsForTest();
+        bool present = false;
+        CHECK(Owned(app, kJira, "pane-1", present) == Ids({"A-1"})); // accepted by the plan owner (Q8)
+    }
+}
+
+TEST_CASE("pane-owned persistence: Erase (a new pane on a recycled id) deletes the saved rows") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db;
+    // A pane holds rows under two keys only through a restore (a Set drops its other keys' saved sets).
+    SeedSavedSet(db.Path, kJira, "pane-1", {"A-1"});
+    SeedSavedSet(db.Path, kPlane, "pane-1", {"P-1"});
+    {
+        AppController app;
+        REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+        app.RestorePaneOwnedIdsForTest();
+        app.SetPaneOwnedTicketIdsForTest(kJira, "pane-2", {"B-1"});
+        REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
+        REQUIRE(SavedRows(app).size() == 3u);
+
+        app.ErasePaneOwnedTicketIds("pane-1");
+        REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
+        const std::map<std::string, Ids> rows = SavedRows(app);
+        REQUIRE(rows.size() == 1u);
+        CHECK(rows.begin()->first == std::string(kJira) + "|pane-2");
+
+        // The new pane's own sync is saved from scratch, never merged with the old pane's sets.
+        app.SetPaneOwnedTicketIdsForTest(kJira, "pane-1", {"N-1"});
+        REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
+        std::map<std::string, Ids> after = SavedRows(app);
+        CHECK(after.size() == 2u);
+        CHECK(after[std::string(kJira) + "|pane-1"] == Ids({"N-1"}));
+        CHECK(after.count(std::string(kPlane) + "|pane-1") == 0u);
+    }
+    {
+        AppController app;
+        REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+        app.RestorePaneOwnedIdsForTest();
+        bool present = true;
+        CHECK(Owned(app, kPlane, "pane-1", present).empty());
+        CHECK_FALSE(present);
+    }
+}
+
+TEST_CASE("pane-owned persistence: a skipped restore row (erased first, or unreadable) is not seeded and is deleted") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db;
+    {
+        AppController app;
+        REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+        app.RestorePaneOwnedIdsForTest();
+        app.SetPaneOwnedTicketIdsForTest(kJira, "pane-1", {"A-1"});
+        app.SetPaneOwnedTicketIdsForTest(kJira, "pane-2", {"B-1"});
+        REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
+        const std::shared_ptr<LocalCacheManager> cache = CacheOf(app);
+        REQUIRE(cache);
+        REQUIRE(cache->UpsertLookup(kJira, kKind, "pane-3", "{\"v\":2,\"ids\":[\"C-1\"]}"));
+    }
+    {
+        AppController app;
+        REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+        app.ErasePaneOwnedTicketIds("pane-1"); // a new pane took the id before the restore ran
+        app.RestorePaneOwnedIdsForTest();
+        bool present = true;
+        CHECK(Owned(app, kJira, "pane-1", present).empty());
+        CHECK_FALSE(present);
+        CHECK(Owned(app, kJira, "pane-3", present).empty());
+        CHECK_FALSE(present);
+        CHECK(Owned(app, kJira, "pane-2", present) == Ids({"B-1"}));
+        REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
+        const std::map<std::string, Ids> rows = SavedRows(app);
+        REQUIRE(rows.size() == 1u);
+        CHECK(rows.begin()->first == std::string(kJira) + "|pane-2");
+    }
+}
+
+TEST_CASE("pane-owned persistence: MarkAll rewrites every saved set into a replaced file") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db;
+    AppController app;
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    app.RestorePaneOwnedIdsForTest();
+    app.SetPaneOwnedTicketIdsForTest(kJira, "pane-1", {"A-1"});
+    app.SetPaneOwnedTicketIdsForTest(kJira, "pane-2", {"B-1"});
+    app.ForgetPaneOwnedTicketIdsForTest("pane-2"); // retired: its last non-empty set is still what the file must hold
+    REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
+    const std::shared_ptr<LocalCacheManager> cache = CacheOf(app);
+    REQUIRE(cache);
+    // Stand-in for a recreated (empty) file.
+    REQUIRE(cache->ReplaceLookupRowsForCacheKey(kKind, "pane-1", std::map<std::string, std::string>()));
+    REQUIRE(cache->ReplaceLookupRowsForCacheKey(kKind, "pane-2", std::map<std::string, std::string>()));
+    REQUIRE(SavedRows(app).empty());
+
+    app.MarkAllPaneOwnedDirtyForTest();
+    REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
+    std::map<std::string, Ids> rows = SavedRows(app);
+    REQUIRE(rows.size() == 2u);
+    CHECK(rows[std::string(kJira) + "|pane-1"] == Ids({"A-1"}));
+    CHECK(rows[std::string(kJira) + "|pane-2"] == Ids({"B-1"}));
+}
+
+TEST_CASE("pane-owned persistence: a failed restore read is not settled: nothing is written, and a retry restores") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db;
+    {
+        AppController app;
+        REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+        app.RestorePaneOwnedIdsForTest();
+        app.SetPaneOwnedTicketIdsForTest(kJira, "pane-1", {"A-1"});
+        app.SetPaneOwnedTicketIdsForTest(kPlane, "pane-3", {"P-1"});
+        app.SetPaneOwnedTicketIdsForTest(kJira, "pane-2", {"B-1"});
+        REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
+    }
+    AppController app;
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    RenameTable(db.Path, "lookup_cache", "lookup_cache_away");
+    app.RestorePaneOwnedIdsForTest(); // the read fails (SQLITE_BUSY, IOERR, a damaged page all end the same way)
+    RenameTable(db.Path, "lookup_cache_away", "lookup_cache");
+    CHECK_FALSE(app.PaneOwnedStaleDeleteReadyForTest()); // the stale-delete hold stays: nothing was restored
+
+    // Pane 1 syncs. Its write waits: it would replace rows the restore never read.
+    app.SetPaneOwnedTicketIdsForTest(kJira, "pane-1", {"A-9"});
+    REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
+    std::map<std::string, Ids> rows = SavedRows(app);
+    REQUIRE(rows.size() == 3u);
+    CHECK(rows[std::string(kPlane) + "|pane-3"] == Ids({"P-1"}));
+    CHECK(rows[std::string(kJira) + "|pane-1"] == Ids({"A-1"}));
+
+    // A deferred stale delete tries the restore again, on a worker.
+    GridContextDepsAdapter adapter(app);
+    CHECK_FALSE(adapter.StaleDeleteRetentionReady());
+    REQUIRE(PumpUntil(app, [&]() { return app.PaneOwnedStaleDeleteReadyForTest(); }));
+    bool present = false;
+    CHECK(Owned(app, kPlane, "pane-3", present) == Ids({"P-1"}));
+    CHECK(Owned(app, kJira, "pane-1", present) == Ids({"A-9"})); // synced this session: newer than the saved set
+    CHECK(Owned(app, kJira, "pane-2", present) == Ids({"B-1"}));
+    REQUIRE(PumpUntil(app, [&]() { return !app.PaneOwnedRestoreInFlightForTest(); }));
+    REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
+    rows = SavedRows(app);
+    REQUIRE(rows.size() == 3u);
+    CHECK(rows[std::string(kJira) + "|pane-1"] == Ids({"A-9"}));
+    CHECK(rows[std::string(kPlane) + "|pane-3"] == Ids({"P-1"}));
+    CHECK(rows[std::string(kJira) + "|pane-2"] == Ids({"B-1"}));
+}
+
+TEST_CASE("pane-owned persistence: a failed write keeps its mark, so an erase still reaches the file") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db;
+    AppController app;
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    app.RestorePaneOwnedIdsForTest();
+    app.SetPaneOwnedTicketIdsForTest(kJira, "pane-1", {"A-1"});
+    app.SetPaneOwnedTicketIdsForTest(kJira, "pane-2", {"B-1"});
+    REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
+    REQUIRE(SavedRows(app).size() == 2u);
+
+    RenameTable(db.Path, "lookup_cache", "lookup_cache_away");
+    app.ErasePaneOwnedTicketIds("pane-1");                      // a new pane on a recycled id
+    app.SetPaneOwnedTicketIdsForTest(kJira, "pane-2", {"B-2"}); // and a change
+    REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));          // both writes fail
+    RenameTable(db.Path, "lookup_cache_away", "lookup_cache");
+    std::map<std::string, Ids> rows = SavedRows(app);
+    REQUIRE(rows.size() == 2u); // nothing reached the file yet
+
+    // The marks were kept: the next flush (here the Android save-state one; shutdown does the same) writes them.
+    REQUIRE(app.FlushPendingCacheWrites(kFlush));
+    rows = SavedRows(app);
+    REQUIRE(rows.size() == 1u);
+    CHECK(rows[std::string(kJira) + "|pane-2"] == Ids({"B-2"}));
+}
+
+TEST_CASE("pane-owned persistence: marks kept while a recreate withdrew the cache are written when it fails") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db;
+    AppController app;
+    GridContextDepsAdapter adapter(app);
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    app.SetBackendFactory(std::make_unique<smatchet_tests::FakeTrackerBackendFactory>());
+    app.RestorePaneOwnedIdsForTest();
+    app.SetCacheRecreateHolderWaitForTest(std::chrono::milliseconds(1500)); // the holder below never lets go
+    const std::shared_ptr<ISyncCache> held = adapter.CacheShared();
+    REQUIRE(held);
+
+    int doneCalls = 0;
+    smatchet::sync::CacheRecreateOutcome outcome;
+    REQUIRE(app.StartRecreateLocalCacheDatabase([&](const smatchet::sync::CacheRecreateOutcome& finished) {
+                   ++doneCalls;
+                   outcome = finished;
+               })
+                .has_value());
+    REQUIRE(PumpUntil(app, [&]() { return doneCalls > 0 || adapter.CacheShared() == nullptr; }));
+    REQUIRE(doneCalls == 0);
+    // The cache is withdrawn: the drain this mark posts finds none and keeps the mark.
+    app.SetPaneOwnedTicketIdsForTest(kJira, "pane-1", {"A-1"});
+    REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
+
+    REQUIRE(PumpUntil(app, [&]() { return doneCalls > 0; }));
+    CHECK_FALSE(outcome.Ok);
+    CHECK_FALSE(outcome.Wiped);
+    REQUIRE(adapter.CacheShared().get() == held.get()); // the same file is back
+    REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
+    CHECK(SavedRows(app)[std::string(kJira) + "|pane-1"] == Ids({"A-1"}));
+}
+
+TEST_CASE("pane-owned persistence: a recreated file is given the owned id sets the panes still hold") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db;
+    AppController app;
+    GridContextDepsAdapter adapter(app);
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    app.SetBackendFactory(std::make_unique<smatchet_tests::FakeTrackerBackendFactory>());
+    app.RestorePaneOwnedIdsForTest();
+    app.SetPaneOwnedTicketIdsForTest(kJira, "pane-1", {"A-1"});
+    app.SetPaneOwnedTicketIdsForTest(kJira, "pane-2", {"B-1"});
+    app.ForgetPaneOwnedTicketIdsForTest("pane-2"); // retired: its last non-empty set still belongs in the file
+    REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
+
+    int doneCalls = 0;
+    smatchet::sync::CacheRecreateOutcome outcome;
+    REQUIRE(app.StartRecreateLocalCacheDatabase([&](const smatchet::sync::CacheRecreateOutcome& finished) {
+                   ++doneCalls;
+                   outcome = finished;
+               })
+                .has_value());
+    REQUIRE(PumpUntil(app, [&]() { return doneCalls > 0; }));
+    REQUIRE(outcome.Ok);
+    REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
+    std::map<std::string, Ids> rows = SavedRows(app);
+    CHECK(rows[std::string(kJira) + "|pane-1"] == Ids({"A-1"}));
+    CHECK(rows[std::string(kJira) + "|pane-2"] == Ids({"B-1"}));
+}
+
+TEST_CASE("pane-owned persistence: the startup open restores the saved sets and lifts the stale-delete hold") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db;
+    SeedSavedSet(db.Path, kJira, "pane-1", {"A-1", "A-2"});
+    AppController app;
+    // The refresh worker the open starts next would settle the restore too: count the open's own launch (X3).
+    const std::shared_ptr<std::atomic<std::uint32_t>> launches = std::make_shared<std::atomic<std::uint32_t>>(0);
+    app.SetPaneOwnedRestoreLaunchCounterForTest(launches);
+    app.StartStartupCacheOpenForTest(db.Path, kJira);
+    CHECK_FALSE(app.PaneOwnedStaleDeleteReadyForTest()); // opening: nothing restored, stale deletes wait
+    REQUIRE(app.WaitForLocalCacheOpen(std::chrono::seconds(20)));
+    REQUIRE(PumpUntil(app, [&]() { return app.PaneOwnedStaleDeleteReadyForTest(); }));
+    CHECK(launches->load() == 1u); // launched by the open itself, before anything asked for the saved sets
+    CHECK(GridContextDepsAdapter(app).StaleDeleteRetentionReady());
+    bool present = false;
+    CHECK(Owned(app, kJira, "pane-1", present) == Ids({"A-1", "A-2"}));
+    REQUIRE(PumpUntil(app, [&]() { return !app.PaneOwnedRestoreInFlightForTest(); }));
+}
+
+TEST_CASE("pane-owned persistence: a pane sync's cache seed waits for the restore and reads only the saved ids") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Jira";
+    cfg.Domain = "https://site-a.example.atlassian.net";
+    const std::string key = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    REQUIRE_FALSE(key.empty());
+    {
+        LocalCacheManager seed(db.Path);
+        seed.SaveTickets(key, {Row("MINE-1"), Row("SIB-1")}); // one namespace: this pane's row and a sibling's
+    }
+    SeedSavedSet(db.Path, key, "pane-9", {"MINE-1"});
+    AppController app;
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path)); // publishes the cache without launching the restore
+    app.SetBackendFactory(std::make_unique<smatchet_tests::FakeTrackerBackendFactory>());
+    REQUIRE(app.EnsurePaneContextLive("pane-9", "Jira") != nullptr);
+    CHECK_FALSE(app.PaneOwnedStaleDeleteReadyForTest());
+
+    std::mutex seedMutex;
+    std::vector<std::string> seedIds;
+    std::atomic<bool> seedRead{false};
+    app.SetPaneSeedReadHookForTest(
+        [&seedMutex, &seedIds, &seedRead](const std::string& paneId, const std::vector<CachedTicket>& seed) {
+            if (paneId != "pane-9") {
+                return;
+            }
+            std::lock_guard<std::mutex> lock(seedMutex);
+            for (std::size_t i = 0; i < seed.size(); ++i) {
+                seedIds.push_back(seed[i].id);
+            }
+            seedRead.store(true);
+        });
+    app.EnsurePaneLiveSyncStarted("pane-9", cfg, std::string()); // its worker restores before it seeds the pane
+    REQUIRE(PumpUntil(app, [&]() { return seedRead.load(); }));
+    {
+        std::lock_guard<std::mutex> lock(seedMutex);
+        CHECK(seedIds == Ids({"MINE-1"})); // never a cold start over the namespace: the sibling's row stays out
+    }
+    CHECK(app.PaneOwnedStaleDeleteReadyForTest());
+}
+
+TEST_CASE("pane-owned persistence: a refresh worker that runs before any restore waits for the saved set") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db;
+    {
+        LocalCacheManager seed(db.Path);
+        seed.SaveTickets(kJira, {Row("MINE-1"), Row("SIB-1")}); // one namespace: this pane's row and a sibling's
+    }
+    SeedSavedSet(db.Path, kJira, "main", {"MINE-1"}); // the focused pane's saved set
+    AppController app;
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path)); // publishes the cache without launching the restore
+    GridContextDepsAdapter adapter(app);
+    adapter.SetCacheBackendKey(kJira);
+    CHECK_FALSE(app.PaneOwnedStaleDeleteReadyForTest());
+    app.RefreshLocalDataAsync(); // a worker: it restores before it decides between the pane's ids and the namespace
+    REQUIRE(PumpUntil(app, [&]() {
+        const std::shared_ptr<const std::vector<CachedTicket>> rows = app.GetActiveTicketsSnapshot();
+        return rows && !rows->empty();
+    }));
+    const std::shared_ptr<const std::vector<CachedTicket>> rows = app.GetActiveTicketsSnapshot();
+    REQUIRE(rows->size() == 1u); // the sibling's row never leaks in
+    CHECK((*rows)[0].id == "MINE-1");
+    CHECK(app.PaneOwnedStaleDeleteReadyForTest());
+}
+
+TEST_CASE("pane-owned persistence: a session-only cache holds no stale delete") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    AppController app; // no cache yet: nothing restored
+    CHECK_FALSE(app.PaneOwnedStaleDeleteReadyForTest());
+    smatchet::persistence::LocalCacheStatus status;
+    status.State = smatchet::persistence::LocalCacheState::SessionOnly;
+    app.SetLocalCacheStatusForTest(status);
+    CHECK(app.PaneOwnedStaleDeleteReadyForTest()); // memory only: nothing was saved there before this launch
+    app.RestorePaneOwnedIdsForTest();
+    status.State = smatchet::persistence::LocalCacheState::Ready;
+    app.SetLocalCacheStatusForTest(status);
+    CHECK_FALSE(app.PaneOwnedStaleDeleteReadyForTest()); // the session-only restore did not settle for the file
+}
+
+TEST_CASE("pane-owned persistence: a set emptied by retirement before any drain is still saved; a drop's ids never") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db;
+    AppController app;
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    // Before the restore settles no drain runs, so the store's set is gone before any drain could read it.
+    app.SetPaneOwnedTicketIdsForTest(kJira, "pane-1", {"A-1"});
+    app.ForgetPaneOwnedTicketIdsForTest("pane-1");
+    app.SetPaneOwnedTicketIdsForTest(kJira, "pane-2", {"B-1", "B-2"});
+    app.DropPaneOwnedTicketIdsForTest(kJira, "pane-2", {"B-1", "B-2"}); // ids the pane must stop claiming
+    app.RestorePaneOwnedIdsForTest();
+    REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
+    std::map<std::string, Ids> rows = SavedRows(app);
+    REQUIRE(rows.size() == 1u);
+    CHECK(rows[std::string(kJira) + "|pane-1"] == Ids({"A-1"}));
+}
+
+TEST_CASE("pane-owned persistence: a worker's change racing the erase of a recycled pane id never saves the old set") {
+    // A queued save for the retired pane admits an id into its tombstone on a worker while the UI thread erases the
+    // pane id for a new pane. Whatever the order, the new pane owns nothing, so no row may be left for it. The order
+    // where the erase overtakes a drain's copy is pinned deterministically by the drain-hook case below; these rounds
+    // only cover the orders a thread start leaves (in practice the erase first).
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db;
+    AppController app;
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    app.RestorePaneOwnedIdsForTest();
+    for (int round = 0; round < 10; ++round) {
+        app.SetPaneOwnedTicketIdsForTest(kJira, "pane-2", {"OLD-1"});
+        app.ForgetPaneOwnedTicketIdsForTest("pane-2"); // retired: a tombstone, which Add extends
+        REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
+        std::thread worker(
+            [&app, round]() { (void)app.AddPaneOwnedTicketIdForTest(kJira, "pane-2", "X-" + std::to_string(round)); });
+        app.ErasePaneOwnedTicketIds("pane-2");
+        worker.join();
+        REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
+        bool present = true;
+        REQUIRE(Owned(app, kJira, "pane-2", present).empty());
+        REQUIRE_FALSE(present);
+        INFO("round " << round);
+        REQUIRE(SavedRows(app).count(std::string(kJira) + "|pane-2") == 0u);
+    }
+}
+
+TEST_CASE("pane-owned persistence: an erase landing between a drain's copy and its write leaves no row") {
+    // The drain copied the tombstone an Add extended; the pane id is then recycled for a new pane. Merging that copy
+    // after the erase cleared the saved sets would save the old pane's id for the new one.
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db;
+    AppController app;
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    app.RestorePaneOwnedIdsForTest();
+    app.SetPaneOwnedTicketIdsForTest(kJira, "pane-1", {"A-1"});
+    app.ForgetPaneOwnedTicketIdsForTest("pane-1"); // retired: a tombstone, which Add extends
+    REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
+    REQUIRE(SavedRows(app).count(std::string(kJira) + "|pane-1") == 1u);
+    bool fired = false;
+    app.SetPaneOwnedDrainAfterSnapshotHookForTest([&app, &fired](const std::string& paneId) {
+        if (fired || paneId != "pane-1") {
+            return;
+        }
+        fired = true; // the drain copied {X-1}
+        app.ErasePaneOwnedTicketIds("pane-1");
+    });
+    REQUIRE(app.AddPaneOwnedTicketIdForTest(kJira, "pane-1", "X-1"));
+    REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
+    REQUIRE(fired);
+    app.SetPaneOwnedDrainAfterSnapshotHookForTest(std::function<void(const std::string&)>());
+    REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
+    bool present = true;
+    CHECK(Owned(app, kJira, "pane-1", present).empty());
+    CHECK_FALSE(present);
+    CHECK(SavedRows(app).count(std::string(kJira) + "|pane-1") == 0u);
+}
+
+TEST_CASE("pane-owned persistence: a drop that empties a set no drain merged yet saves nothing, not an older set") {
+    // The pane's latest Set replaced the saved set; a drop then empties it before any drain read it. Whether a drain
+    // ran in between must not matter: nothing is saved under that key.
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db;
+    {
+        AppController app;
+        REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+        app.RestorePaneOwnedIdsForTest();
+        app.SetPaneOwnedTicketIdsForTest(kJira, "pane-1", {"X-1"});
+        REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
+        REQUIRE(SavedRows(app)[std::string(kJira) + "|pane-1"] == Ids({"X-1"}));
+
+        // After the restore: the drain copied {X-1}; a sync then publishes {X-2} and a drop empties it at once.
+        bool fired = false;
+        app.SetPaneOwnedDrainAfterSnapshotHookForTest([&app, &fired](const std::string& paneId) {
+            if (fired || paneId != "pane-1") {
+                return;
+            }
+            fired = true;
+            app.SetPaneOwnedTicketIdsForTest(kJira, "pane-1", {"X-2"});
+            app.DropPaneOwnedTicketIdsForTest(kJira, "pane-1", {"X-2"});
+        });
+        app.SetPaneOwnedTicketIdsForTest(kJira, "pane-1", {"X-1"});
+        REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
+        REQUIRE(fired);
+        app.SetPaneOwnedDrainAfterSnapshotHookForTest(std::function<void(const std::string&)>());
+        REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
+        CHECK(SavedRows(app).count(std::string(kJira) + "|pane-1") == 0u);
+
+        app.SetPaneOwnedTicketIdsForTest(kJira, "pane-1", {"X-3"}); // saved again for the next launch
+        REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
+        REQUIRE(SavedRows(app)[std::string(kJira) + "|pane-1"] == Ids({"X-3"}));
+    }
+    {
+        AppController app;
+        REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+        // Before the restore: no drain runs, so the restore finds no saved entry for the key the drop emptied.
+        app.SetPaneOwnedTicketIdsForTest(kJira, "pane-1", {"X-4"});
+        app.DropPaneOwnedTicketIdsForTest(kJira, "pane-1", {"X-4"});
+        app.RestorePaneOwnedIdsForTest();
+        bool present = false;
+        CHECK(Owned(app, kJira, "pane-1", present).empty()); // the tombstone wins over the file's {X-3}
+        CHECK(present);
+        REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
+        CHECK(SavedRows(app).count(std::string(kJira) + "|pane-1") == 0u);
+    }
+    {
+        AppController app;
+        REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+        app.RestorePaneOwnedIdsForTest();
+        bool present = true;
+        CHECK(Owned(app, kJira, "pane-1", present).empty());
+        CHECK_FALSE(present); // X-3, an id the pane's own sync replaced, is neither rendered nor pinned
+    }
+}
+
+TEST_CASE("pane-owned persistence: a drop removes its ids from the saved set, so a restart never brings them back") {
+    // Drop's callers (an issue that left the pane's view, a 404 purge) exist to stop the pane claiming those ids.
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db;
+    {
+        AppController app;
+        REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+        app.RestorePaneOwnedIdsForTest();
+        app.SetPaneOwnedTicketIdsForTest(kJira, "pane-1", {"X-1"});
+        app.SetPaneOwnedTicketIdsForTest(kJira, "pane-2", {"Y-1", "Y-2"});
+        app.SetPaneOwnedTicketIdsForTest(kJira, "pane-2", {}); // emptied: the saved row keeps {Y-1, Y-2}
+        REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
+        REQUIRE(SavedRows(app).size() == 2u);
+
+        app.DropPaneOwnedTicketIdsForTest(kJira, "pane-1", {"X-1"}); // empties the set
+        app.DropPaneOwnedTicketIdsForTest(kJira, "pane-2", {"Y-1"}); // the set is already empty; the saved one is not
+        REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
+        std::map<std::string, Ids> rows = SavedRows(app);
+        CHECK(rows.count(std::string(kJira) + "|pane-1") == 0u);
+        CHECK(rows[std::string(kJira) + "|pane-2"] == Ids({"Y-2"}));
+    }
+    {
+        AppController app;
+        REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+        app.RestorePaneOwnedIdsForTest();
+        bool present = true;
+        CHECK(Owned(app, kJira, "pane-1", present).empty());
+        CHECK_FALSE(present); // nothing saved: X-1 is neither rendered nor pinned against a sibling's stale delete
+        CHECK(Owned(app, kJira, "pane-2", present) == Ids({"Y-2"}));
+    }
+}
+
+TEST_CASE("pane-owned persistence: a pane that syncs under a new backend key stops saving and restoring the old one") {
+    // The old key's set would otherwise pin a sibling's rows on that site on every launch, with nothing to clear it.
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db;
+    SeedSavedSet(db.Path, kJira, "pane-2", {"OLD-1"}); // saved by an earlier launch, when pane 2 was on that site
+    {
+        AppController app;
+        REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+        app.SetPaneOwnedTicketIdsForTest(kPlane, "pane-2", {"N-1"}); // synced on its new site before the restore ran
+        app.RestorePaneOwnedIdsForTest();
+        bool present = true;
+        CHECK(Owned(app, kJira, "pane-2", present).empty());
+        CHECK_FALSE(present); // the orphan is not seeded
+
+        app.SetPaneOwnedTicketIdsForTest(kJira, "pane-1", {"A-1"});
+        REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
+        CHECK(SavedRows(app)[std::string(kJira) + "|pane-1"] == Ids({"A-1"}));
+        app.SetPaneOwnedTicketIdsForTest(kPlane, "pane-1", {"P-1"}); // the user moved pane 1 to the other site
+        REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
+        app.ForgetPaneOwnedTicketIdsForTest("pane-1"); // and a retirement does not bring the old key back
+        app.MarkAllPaneOwnedDirtyForTest();
+        REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
+        const std::map<std::string, Ids> rows = SavedRows(app);
+        REQUIRE(rows.size() == 2u);
+        CHECK(rows.at(std::string(kPlane) + "|pane-1") == Ids({"P-1"}));
+        CHECK(rows.at(std::string(kPlane) + "|pane-2") == Ids({"N-1"}));
+    }
+    {
+        AppController app;
+        REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+        app.RestorePaneOwnedIdsForTest();
+        bool present = true;
+        CHECK(Owned(app, kJira, "pane-1", present).empty());
+        CHECK_FALSE(present);
+        CHECK(Owned(app, kPlane, "pane-1", present) == Ids({"P-1"}));
+    }
+}
+
+TEST_CASE("pane-owned persistence: a change landing between a drain's copy and its write is never overwritten") {
+    // The drain copies a pane under the store's lock, then takes the dirty lock. A change in between that moves the
+    // newest non-empty set out of the store (an emptying Set, a retirement) must win over the drain's older copy.
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    for (int variant = 0; variant < 2; ++variant) {
+        INFO("variant " << variant);
+        TempDb db;
+        AppController app;
+        REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+        app.RestorePaneOwnedIdsForTest();
+        REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
+        bool fired = false;
+        app.SetPaneOwnedDrainAfterSnapshotHookForTest([&app, &fired, variant](const std::string& paneId) {
+            if (fired || paneId != "pane-1") {
+                return;
+            }
+            fired = true; // the drain copied {A-1}; a sync then publishes {A-1, C-1}, which is emptied at once
+            app.SetPaneOwnedTicketIdsForTest(kJira, "pane-1", {"A-1", "C-1"});
+            if (variant == 0) {
+                app.ForgetPaneOwnedTicketIdsForTest("pane-1");
+            } else {
+                app.SetPaneOwnedTicketIdsForTest(kJira, "pane-1", {});
+            }
+        });
+        app.SetPaneOwnedTicketIdsForTest(kJira, "pane-1", {"A-1"});
+        REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
+        REQUIRE(fired);
+        app.SetPaneOwnedDrainAfterSnapshotHookForTest(std::function<void(const std::string&)>());
+        CHECK(SavedRows(app)[std::string(kJira) + "|pane-1"] == Ids({"A-1", "C-1"}));
+    }
+}
+
+TEST_CASE("pane-owned persistence: a cache published while the state still reads Opening does not settle the restore") {
+    // FinishStartupCacheOpen_ publishes Cache a few lines before it sets the status. A worker restoring in that window
+    // must not settle on that cache (it may be the session-only :memory: one); Finish launches the restore again.
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db;
+    SeedSavedSet(db.Path, kJira, "pane-1", {"A-1"});
+    AppController app;
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    smatchet::persistence::LocalCacheStatus status;
+    status.State = smatchet::persistence::LocalCacheState::Opening;
+    app.SetLocalCacheStatusForTest(status);
+
+    app.RestorePaneOwnedIdsForTest();
+    bool present = true;
+    CHECK(Owned(app, kJira, "pane-1", present).empty());
+    CHECK_FALSE(present);
+    CHECK_FALSE(app.PaneOwnedStaleDeleteReadyForTest()); // still held: nothing was restored
+
+    status.State = smatchet::persistence::LocalCacheState::Ready;
+    app.SetLocalCacheStatusForTest(status);
+    app.RestorePaneOwnedIdsForTest();
+    CHECK(Owned(app, kJira, "pane-1", present) == Ids({"A-1"}));
+    CHECK(app.PaneOwnedStaleDeleteReadyForTest());
+}
