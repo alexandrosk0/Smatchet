@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "CachedTicketTypes.h"
@@ -59,12 +60,18 @@ class ISyncCache {
         (void)overwriteOlder;
         SaveTickets(backendKey, tickets);
     }
-    /// The rows for `ids` that exist under `backendKey` (missing ids are skipped; order unspecified).
+    /// The rows for `ids` that exist under `backendKey`: missing ids are skipped, a repeated id is returned once, and
+    /// the rows follow the order of each id's first occurrence in `ids`.
     virtual std::vector<CachedTicket> GetTicketsByIds(const std::string& backendKey,
                                                       const std::vector<std::string>& ids) {
         std::vector<CachedTicket> rows;
         rows.reserve(ids.size());
+        std::unordered_set<std::string> seen;
+        seen.reserve(ids.size());
         for (const std::string& id : ids) {
+            if (!seen.insert(id).second) {
+                continue;
+            }
             CachedTicket row;
             if (TryGetTicket(backendKey, id, row)) {
                 rows.push_back(std::move(row));
@@ -72,8 +79,8 @@ class ISyncCache {
         }
         return rows;
     }
-    /// DeleteTicket for each of `ids` (rows, field values and meta), in one transaction where the
-    /// implementation can.
+    /// DeleteTicket for each of `ids` (rows, field values and meta), in bounded transactions where the
+    /// implementation can (LocalCacheManager: 500 tickets each, so a large set never holds its connection long).
     virtual void DeleteTickets(const std::string& backendKey, const std::vector<std::string>& ids) {
         for (const std::string& id : ids) {
             DeleteTicket(backendKey, id);
