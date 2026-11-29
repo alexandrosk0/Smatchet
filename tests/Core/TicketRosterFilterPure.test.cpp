@@ -9,6 +9,8 @@
 
 #include "doctest/doctest.h"
 
+using smatchet::DecidePaneRosterRead;
+using smatchet::PaneRosterRead;
 using smatchet::RetainTicketsInKeepSet;
 
 namespace {
@@ -58,4 +60,19 @@ TEST_CASE("RetainTicketsInKeepSet: empty roster is a no-op") {
     const std::unordered_set<std::string> keep = {"A-1"};
     CHECK(RetainTicketsInKeepSet(rows, keep) == 0);
     CHECK(rows.empty());
+}
+
+TEST_CASE("DecidePaneRosterRead: no recorded set reads the whole namespace, whatever else is known") {
+    CHECK(DecidePaneRosterRead(false, false, false) == PaneRosterRead::WholeNamespace);
+    CHECK(DecidePaneRosterRead(false, true, true) == PaneRosterRead::WholeNamespace);
+}
+
+TEST_CASE("DecidePaneRosterRead: a recorded non-empty set reads exactly its ids") {
+    CHECK(DecidePaneRosterRead(true, false, false) == PaneRosterRead::OwnedIds);
+    CHECK(DecidePaneRosterRead(true, false, true) == PaneRosterRead::OwnedIds);
+}
+
+TEST_CASE("DecidePaneRosterRead: a retirement tombstone reads nothing unless the caller just saved a row") {
+    CHECK(DecidePaneRosterRead(true, true, false) == PaneRosterRead::Nothing);
+    CHECK(DecidePaneRosterRead(true, true, true) == PaneRosterRead::OwnedIds);
 }

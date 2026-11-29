@@ -374,10 +374,12 @@ void TicketSyncService::ApplyIssueFetchPack(TrackerIssueFetchPack pack) {
                 keepIds.insert(t.id);
             }
         }
-        std::vector<CachedTicket> existing = deps_.Cache()->GetAllTickets(backendKey);
+        // Ids only: the sweep needs no row bodies, and one DeleteTickets call removes the stale set in bounded
+        // transactions.
+        const std::vector<std::string> existingIds = deps_.Cache()->GetAllTicketIds(backendKey);
         // Single source of truth for the wipe decision — the same helper the streaming path uses,
         // so the empty-full-sync data-loss guard can never drift between the two apply paths.
-        if (!ShouldSkipMassDeletionOnEmptyFullSync(keepIds.size(), existing.size(), consecutiveEmptyFullSyncs_,
+        if (!ShouldSkipMassDeletionOnEmptyFullSync(keepIds.size(), existingIds.size(), consecutiveEmptyFullSyncs_,
                                                    kEmptyFullSyncWipeThreshold, EmptyStreakElapsed(),
                                                    EmptyFullSyncMinStreakElapsed())) {
             // Rows a sibling pane is displaying are not stale — this session's query simply does
@@ -387,16 +389,20 @@ void TicketSyncService::ApplyIssueFetchPack(TrackerIssueFetchPack pack) {
             const std::unordered_set<std::string> retainedElsewhere(retainedElsewhereVec.begin(),
                                                                     retainedElsewhereVec.end());
             std::size_t retainedSkipped = 0;
-            for (const auto& row : existing) {
-                if (keepIds.find(row.id) != keepIds.end()) {
+            std::vector<std::string> staleIds;
+            for (const std::string& id : existingIds) {
+                if (keepIds.find(id) != keepIds.end()) {
                     continue;
                 }
-                if (retainedElsewhere.find(row.id) != retainedElsewhere.end()) {
+                if (retainedElsewhere.find(id) != retainedElsewhere.end()) {
                     ++retainedSkipped;
                     continue;
                 }
-                deps_.Cache()->DeleteTicket(backendKey, row.id);
-                ++deleted;
+                staleIds.push_back(id);
+            }
+            if (!staleIds.empty()) {
+                deps_.Cache()->DeleteTickets(backendKey, staleIds);
+                deleted = staleIds.size();
             }
             if (retainedSkipped > 0) {
                 LOG_INFO("TicketSyncService::ApplyIssueFetchPack kept %zu stale-marked row(s) retained by other live "

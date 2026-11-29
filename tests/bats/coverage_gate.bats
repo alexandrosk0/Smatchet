@@ -10,6 +10,7 @@
 # These scripts each ship a hermetic `--selftest` (no build dir / exe / network
 # needed); this suite just runs them under bats so a regression reds a discoverable
 # test-*.sh wrapper (test-all.sh + test-orphan-bats.sh), not only a hand-run flag.
+# It also runs scripts/dev/install-opencppcoverage.sh against stubbed curl/sha256sum.
 #
 # Requires: bash, bats.
 # ----------------------------------------------------------------------------
@@ -210,6 +211,79 @@ cov_step() {
     cov_step 0 '[{"name":"coverage-out-of-band"}]'
     [ "$status" -eq 0 ]
     [[ "$output" != *"::warning::"* ]]
+}
+
+# ---------- install-opencppcoverage.sh: pinned download, checksum, install ----------
+# curl and sha256sum are stubbed on PATH: no network, and the "installer" the curl
+# stub writes is a shell script, so nothing real is downloaded or run.
+
+# run_install <curl-rc> <sha256 | pinned> <installer-rc> <leaves-exe: yes|no>
+run_install() {
+    local d="$BATS_TEST_TMPDIR/install" sha="$2"
+    local script="$REPO_ROOT/scripts/dev/install-opencppcoverage.sh"
+    rm -rf "$d"
+    mkdir -p "$d/bin" "$d/target"
+    [ "$sha" != "pinned" ] || sha="$(sed -n 's/^SHA256="\([0-9a-f]*\)"$/\1/p' "$script")"
+    cat > "$d/bin/curl" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$@" > "$d/curl.args"
+[ $1 -eq 0 ] || exit $1
+while [ "\$#" -gt 0 ]; do
+    if [ "\$1" = "--output" ]; then out="\$2"; fi
+    shift
+done
+cat > "\$out" <<'INSTALLER'
+#!/usr/bin/env bash
+printf '%s\n' "\$@" > "$d/installer.args"
+if [ "$4" = "yes" ]; then
+    printf '#!/bin/sh\n' > "$d/target/OpenCppCoverage.exe"
+    chmod +x "$d/target/OpenCppCoverage.exe"
+fi
+exit $3
+INSTALLER
+EOF
+    # The stub answers only for a file that exists, so hashing a wrong path fails.
+    # shellcheck disable=SC2016  # $1 stays literal: the stub expands it
+    printf '#!/usr/bin/env bash\n[ -f "$1" ] || exit 1\necho "%s  $1"\n' "$sha" > "$d/bin/sha256sum"
+    chmod +x "$d/bin/curl" "$d/bin/sha256sum"
+    run env PATH="$d/bin:$PATH" OCC_INSTALL_DIR="$d/target" bash "$script"
+    INSTALL_TMP="$d"
+}
+
+@test "install-opencppcoverage.sh: a verified installer runs silently and leaves the exe" {
+    run_install 0 pinned 0 yes
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"installed in"* ]]
+    for switch in /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-; do
+        grep -qx -- "$switch" "$INSTALL_TMP/installer.args"
+    done
+    for flag in --fail --proto --proto-redir --retry --retry-max-time --connect-timeout --max-time; do
+        grep -qx -- "$flag" "$INSTALL_TMP/curl.args"
+    done
+    grep -q '^https://github.com/OpenCppCoverage/OpenCppCoverage/releases/download/' "$INSTALL_TMP/curl.args"
+}
+
+@test "install-opencppcoverage.sh: a failed download is exit 1" {
+    run_install 22 pinned 0 yes
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"could not download"* ]]
+    [ ! -e "$INSTALL_TMP/installer.args" ]
+}
+
+@test "install-opencppcoverage.sh: a checksum mismatch is exit 2 and the installer never runs" {
+    run_install 0 0000000000000000000000000000000000000000000000000000000000000000 0 yes
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"checksum mismatch"* ]]
+    [ ! -e "$INSTALL_TMP/installer.args" ]
+}
+
+@test "install-opencppcoverage.sh: a failing installer, or one that leaves no exe, is exit 3" {
+    run_install 0 pinned 5 yes
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"exited 5"* ]]
+    run_install 0 pinned 0 no
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"left no OpenCppCoverage.exe"* ]]
 }
 
 # ---------- coverage-delta-gate.sh: classifier incl. wrapped LOG_* join ----------

@@ -19,6 +19,7 @@
 #include "LeftViewRecord.h"
 #include "ISyncCache.h"
 #include "OfflineQueueReplayPolicy.h"
+#include "Persistence/CacheRetentionPolicyPure.h"
 #include "Persistence/LocalCacheStatusPure.h"
 
 #if defined(SMATCHET_WITH_AI)
@@ -177,6 +178,40 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     /// The last rebuild recorded in the file, from this or an earlier launch. False when none was recorded.
     bool ReadLastRecoveryReport(smatchet::persistence::LocalCacheRecoveryReport& out);
 
+    // ---- Retention of unused cache namespaces (LocalCacheManager_Retention.cpp), worker threads only ----
+    // A namespace is one backend key's rows in the cache tables (tickets, field values, sync meta, saved lookups). The
+    // queue tables (pending_*, *_dead) and left_view_history are never read for deletion or touched by any of this.
+
+    /// Every namespace found in the cache tables or stamped in `cache_namespace_seen`, with when the sweep last saw
+    /// it and whether a live queue table holds a row for it. One bounded pass (an index skip-scan per table).
+    std::vector<smatchet::persistence::CacheNamespaceStat> LoadCacheNamespaceStats();
+    /// Records that `keys` were in use at `nowSec` (one transaction). Empty keys are skipped.
+    void StampCacheNamespacesSeen(const std::vector<std::string>& keys, std::int64_t nowSec);
+
+    enum class CachePurgeStop : std::uint8_t { None, Requested, KeyLive, QueuedRows };
+    struct CachePurgeResult {
+        std::size_t TicketsDeleted = 0;
+        std::size_t OtherRowsDeleted = 0;
+        /// Why the purge ended early; `None` means the namespace is gone (its stamp too).
+        CachePurgeStop Stopped = CachePurgeStop::None;
+    };
+    /// Deletes the cache rows of namespace `key` in transactions of at most `chunkRows` tickets (or other rows). Before
+    /// each chunk `shouldStop` and then `isKeyLive(key)` are asked, outside the connection guard (they may take other
+    /// locks); the chunk itself re-checks, in its own transaction, that no live queue table holds a row for the key
+    /// and stops if one does. Every chunk removes whole tickets (rows, field values, rich values, meta), so a stop
+    /// at any point leaves no orphans; the stamp goes last, so an interrupted purge resumes at the next sweep.
+    CachePurgeResult PurgeCacheNamespace(const std::string& key, std::size_t chunkRows,
+                                         const std::function<bool()>& shouldStop,
+                                         const std::function<bool(const std::string&)>& isKeyLive);
+    /// Hands free pages back to the file in steps of 256 pages, each in its own hold of the connection guard, until
+    /// none is left or `shouldStop` says so (asked between steps, outside the guard). A no-op on a file that was not
+    /// created with incremental auto-vacuum (every file older than this feature) and on a memory database. Never a full
+    /// VACUUM. Returns the pages freed.
+    std::size_t IncrementalVacuumStep(const std::function<bool()>& shouldStop);
+    /// A mutable `cache_meta` VALUE (not a set-once flag): false when the key is absent.
+    bool TryGetCacheMetaValue(const std::string& key, std::string& out);
+    void SetCacheMetaValue(const std::string& key, const std::string& value);
+
     /** Generic `cache_meta` flag helpers used by one-shot migration sweeps. */
     bool HasCacheMetaFlag(const std::string& key) override;
     void SetCacheMetaFlag(const std::string& key) override;
@@ -306,6 +341,10 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     /// Read one ticket's rows (false when absent); no transaction needed.
     bool readTicketRows_(const ConnGuard& guard, const std::string& backendKey, const std::string& ticketId,
                          CachedTicket& out);
+    /// Read the rows of `ids[0..count)` (1..150 DISTINCT ids) with three IN-list statements, appending the ones that
+    /// exist to `out` in `ids` order. The caller holds the guard and, for a consistent view, a read snapshot.
+    void readTicketRowsChunk_(const ConnGuard& guard, const std::string& backendKey, const std::string* ids,
+                              std::size_t count, std::vector<CachedTicket>& out);
     /// `ticket_sync_meta` helpers (they use cached statements).
     void deleteSyncMeta_(const ConnGuard& guard, const std::string& backendKey, const std::string& ticketId);
     bool readSyncMeta_(const ConnGuard& guard, const std::string& backendKey, const std::string& ticketId,
@@ -394,6 +433,9 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     std::unique_ptr<SQLite::Statement> stmt_get_exists_;
     std::unique_ptr<SQLite::Statement> stmt_get_fields_;
     std::unique_ptr<SQLite::Statement> stmt_get_rich_;
+    std::unique_ptr<SQLite::Statement> stmt_get_exists_in_; // IN-list forms for readTicketRowsChunk_
+    std::unique_ptr<SQLite::Statement> stmt_get_fields_in_;
+    std::unique_ptr<SQLite::Statement> stmt_get_rich_in_;
     std::unique_ptr<SQLite::Statement> stmt_meta_read_;
     std::unique_ptr<SQLite::Statement> stmt_meta_write_;
     std::unique_ptr<SQLite::Statement> stmt_meta_delete_;

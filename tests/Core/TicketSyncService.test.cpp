@@ -127,6 +127,9 @@ TEST_CASE("TicketSyncService::ApplyIssueFetchPack full-sync deletes stale rows o
 
     CHECK(deps.PendingLuaWindowBumpImpl == true);
     CHECK(deps.DeferredLiveNotifyCalls == 1);
+    // The stale sweep is one batched delete over the id list, and reads no row bodies.
+    CHECK(deps.CacheImpl->DeleteTicketsCallCount() == 1);
+    CHECK(deps.CacheImpl->GetAllTicketsCallCount() == 0);
 }
 
 TEST_CASE("TicketSyncService::FilterStaleIdsRetainedElsewhere drops sibling-pane ids and preserves order") {

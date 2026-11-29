@@ -14,6 +14,16 @@
       "scenarios": ["priority-grid-scroll", "cell-edit-burst"]
     },
     {
+      "area": "local cache reads and the saved-row apply behind a cell edit",
+      "globs": [
+        "Source/Core/src/Persistence/LocalCacheManager*.cpp",
+        "Source/Core/src/AppController_CatalogAndFieldEdit.cpp",
+        "Source/Core/include/Sync/LocalRefreshGatePure.h"
+      ],
+      "scenarios": ["cell-edit-burst"],
+      "note": "A cell edit saves the row and applies it to the pane in memory; the cache read paths it relied on (GetAllTickets, GetTicketsByIds) live in LocalCacheManager*.cpp."
+    },
+    {
       "area": "command palette and fuzzy match",
       "globs": [
         "Source/Core/src/Commands/CommandPaletteUi.cpp",

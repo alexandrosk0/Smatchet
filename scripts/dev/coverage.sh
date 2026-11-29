@@ -17,7 +17,7 @@
 #                                 build/ninja-test-msvc/.
 #   SMATCHET_COVERAGE_OUTPUT_DIR  output dir for coverage artifacts. Default: coverage/
 #   OPENCPPCOVERAGE_EXE           path to OpenCppCoverage.exe. Default: `OpenCppCoverage`
-#                                 from PATH (Chocolatey install lands at
+#                                 from PATH (the default install lands at
 #                                 /c/Program Files/OpenCppCoverage/OpenCppCoverage.exe).
 #                                 Also the seam tests/bats/coverage_gate.bats stubs.
 #
@@ -34,7 +34,8 @@
 #   4 — line coverage below --threshold (the only verdict the label may waive)
 #
 # Local install hint: https://github.com/OpenCppCoverage/OpenCppCoverage/releases
-# On MSYS2 / Windows: `choco install opencppcoverage` (CI runner default).
+# On Windows: `choco install opencppcoverage` locally; CI runs
+# scripts/dev/install-opencppcoverage.sh (pinned release, no Chocolatey).
 #
 # POSIX fallback recipe (DOCUMENTED, NOT WIRED HERE):
 #   apt-get install -y lcov          # gcov ships with gcc
@@ -248,6 +249,7 @@ if ! command -v "$OCC" >/dev/null 2>&1; then
     else
         echo "FAIL: OpenCppCoverage not found. Install via Chocolatey:" >&2
         echo "  choco install opencppcoverage" >&2
+        echo "Or, on a CI runner: bash scripts/dev/install-opencppcoverage.sh" >&2
         echo "Or download from https://github.com/OpenCppCoverage/OpenCppCoverage/releases" >&2
         echo "Or set OPENCPPCOVERAGE_EXE=/path/to/OpenCppCoverage.exe" >&2
         exit 2

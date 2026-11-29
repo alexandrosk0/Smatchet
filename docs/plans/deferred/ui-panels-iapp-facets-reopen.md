@@ -2,7 +2,7 @@
 
 > **Slug**: `ui-panels-iapp-facets-reopen` (matches this file's basename without `.md`).
 >
-> **Status**: `active` — the machine-readable lifecycle marker. Values: `active` (driving in-flight work) · `shipped` (post-ship sections populated + all cited PRs merged — this file belongs in `docs/plans/shipped/`) · `blocked` / `deferred` (paused — one-line why). **Flip to `shipped` in the SAME post-ship PR that fills § Implementation log AND `git mv`s this file active → shipped** (see § Archive). `agents/scripts/core/plan-archival-owed.sh` nags at SessionStart if any `active/` plan is marked `shipped` but never moved.
+> **Status**: `deferred` — the machine-readable lifecycle marker. Values: `active` (driving in-flight work) · `shipped` (post-ship sections populated + all cited PRs merged — this file belongs in `docs/plans/shipped/`) · `blocked` / `deferred` (paused — one-line why). **Flip to `shipped` in the SAME post-ship PR that fills § Implementation log AND `git mv`s this file active → shipped** (see `AGENTS.md` § Plan revision after implementation; this plan's Archive block was consumed by that step). `agents/scripts/core/plan-archival-owed.sh` nags at SessionStart if any `active/` plan is marked `shipped` but never moved.
 >
 > **Usage**: copy this template to `docs/plans/active/<slug>.md` as the first step of any new plan. Fill every section. Sections that genuinely don't apply get `N/A — <one-line reason>`, not deletion — the headings drive the "did you consider this?" forcing function for every author + reviewer agent.
 >
@@ -12,7 +12,9 @@
 
 ## Context
 
-**DRAFT — awaiting the owner's accept or reject. No implementation is authorised by this plan.**
+> **STATUS: DEFERRED (pending a revisit trigger: a Ui read-model lands for product reasons, or the named measurement below is judged a problem by the owner: touch `AppController.h`, count the TUs `ninja -n` says will rebuild, and time the rebuild on the standard dev preset; not met today, no measurement taken)**
+>
+> **Decided 2026-11-28: owner accepted option (a); the reopen is rejected; no code change.** Re-measured on `origin/develop` @ `061a7d7` the same day: 71 `AppController.h` includers tree-wide (70 `.cpp`, 1 `.h`), 32 under `Ui/`, ratchet `--diff origin/develop` passes (rc 0), documented baseline constant still 70. See § Implementation log for drift from the 2026-11-25 figures below.
 
 Per the task brief, the orchestrator earlier recommended that UI panels depend on narrow interfaces instead of the whole [`AppController.h`](../../../Source/Core/include/AppController.h), before reading the project's records (this is not checkable in the tree). The records show the project already weighed this and closed it. This plan re-measures the tree and states whether anything justifies reopening.
 
@@ -20,7 +22,7 @@ Per the task brief, the orchestrator earlier recommended that UI panels depend o
 
 - [`appcontroller-fan-in.md`](../appcontroller-fan-in.md) § Approach: facet carving "has the highest ceiling but is the **only** lever that edits includers and risks per-frame virtual-call cost, so it is **deferred**".
 - [`appcontroller-fan-in.md`](../appcontroller-fan-in.md) § UX Pillar callouts → Pillar 1: "Phase 5 must exclude **all per-frame inline getters** from any facet (keep them on the concrete class)". It names ten: `GetActiveTicketsRevision`, `GetFieldCatalogRevision`, `GetAvailableFields`, `GetTrackerBackend`, `GetLastTrackerConnectivityState`, `GetAvailableComponents`, `GetAvailableUsers`, `GetFieldCatalogError`, `GetFieldCatalogWarning`, `GetLastTicketSyncWarning`.
-- [`appcontroller-fan-in-phase5-facets.md`](../appcontroller-fan-in-phase5-facets.md) § Approach: "**No facet may contain any of them** … They stay on the concrete class and their callers (per-frame UI TUs) keep `AppController&` — those TUs are intentionally **out of scope** for migration."
+- [`appcontroller-fan-in-phase5-facets.md`](../appcontroller-fan-in-phase5-facets.md) § Approach: "**No facet may contain any of them** … They stay on the concrete class and their callers (per-frame UI TUs) keep `AppController&` — those TUs are intentionally **out of scope** for migration." **Superseded (owner, 2026-11-29)**: by the practised refinement, in which a facet may declare a per-frame getter while its per-frame callers keep binding the concrete `AppController&`; see the Pillar-1 notes in [`Interfaces/IAppFields.h`](../../../Source/Core/include/Interfaces/IAppFields.h) and [`Interfaces/IAppSync.h`](../../../Source/Core/include/Interfaces/IAppSync.h).
 - [`appcontroller-fan-in-phase5-facets.md`](../appcontroller-fan-in-phase5-facets.md) § Risks / non-goals: "**Non-goal: migrating the per-frame UI TUs** (`SmatchetActiveProjectGridUi.cpp`, `SmatchetUI.cpp`) — they keep `AppController&` by design."
 - [`appcontroller-fan-in-phase6-dissolution.md`](../appcontroller-fan-in-phase6-dissolution.md) § Risks / rules: "Never virtualize an inlined per-frame getter (Pillar-1)."
 - [`appcontroller-fan-in-phase6-dissolution.md`](../appcontroller-fan-in-phase6-dissolution.md) § Implementation log, T6: "**verdict: terminal by design (no code).** … the alternative — a non-virtual revision-gated snapshot read-model — would thread a new type through every Ui draw chain (~25–30 files) for at most ~5 include drops, since most G files also use non-snapshot surface and keep the include anyway. Fails the behavior-preserving-thrift bar; revisit only if a Ui read-model lands for product reasons."
@@ -54,7 +56,7 @@ State of the ten named getters today:
 
 - Still inline and on no facet: `GetActiveTicketsRevision`, `GetFieldCatalogRevision`, `GetAvailableComponents`, `GetAvailableUsers`, `GetFieldCatalogWarning`, `GetTrackerBackend`.
 - Already declared virtual on a facet: `GetAvailableFields` (`IAppFields`, still header-inlined on the class), `GetFieldCatalogError` (`IAppFields`, `IAppSync`), `GetLastTicketSyncWarning` and `GetLastTrackerConnectivityState` (`IAppSync`; the latter also `IAppTicketMutations`). The last two are out-of-line in `AppController_Connectivity.cpp`.
-- The `IAppSync.h` and `IAppFields.h` header comments record why: per-frame callers bind a concrete `AppController&`, so they keep static binding, and an out-of-line accessor costs "at most one vtable lookup/frame". The headers present this as a refinement of the Phase 5 rule (out-of-line or non-draw-loop getters only). Read literally, the Phase 5 text above ("No facet may contain any of them") no longer holds for four of the ten; no record found here amends it explicitly.
+- The `IAppSync.h` and `IAppFields.h` header comments record why: per-frame callers bind a concrete `AppController&`, which the notes call "static binding" (inaccurate for a non-final class whose getters are `override`: a call through the concrete type is still virtual unless the compiler devirtualizes it; correction tracked in the tooling backlog), and an out-of-line accessor costs "at most one vtable lookup/frame". The headers present this as a refinement of the Phase 5 rule (out-of-line or non-draw-loop getters only). Read literally, the Phase 5 text above ("No facet may contain any of them") no longer holds for four of the ten; no record found here amends it explicitly.
 
 Ui includers by text match on those ten names (a proxy: it misses calls through helpers):
 
@@ -129,7 +131,7 @@ N/A — single decision, owner. No slices.
 - **Bash-driver scenario / screenshot / sanitizer**: N/A — no code. The figures above are reproducible with `python3 agent-layer/agents/scripts/core/appcontroller_fan_in_audit.py --list` and `--diff origin/develop`.
 - **Build gate**: N/A — no code. Would be `cmake --build --preset ninja-iter-msvc --target SmatchetStandalone SmatchetCore_DX12` for any accepted option.
 - **Doc validation (blocks plan-doc PRs — keep this bullet)**: the canonical `scripts/dev/test-docs.sh` suite green (it enumerates the doc-validation steps — anchors / agent-contract / plan-index / ref-integrity / portable-purity / md_lint; defer to the script, don't hardcode the sub-step list here). A red doc-validation job blocks merge even though non-required. Not run while staging this draft.
-- **Plan stress-test — `grill-with-docs` (keep this bullet)**: stress-test this plan against the domain model + sharpen terms before finalising; record the outcome. Required for every plan — do not delete. **Still owed**: this draft skipped it; the plan is not final until it runs.
+- **Plan stress-test — `grill-with-docs` (keep this bullet)**: stress-test this plan against the domain model + sharpen terms before finalising; record the outcome. Required for every plan — do not delete. **Outcome**: Interactive `grill-with-docs` run with the owner 2026-11-29; outcome: (a) the PRACTISED rule is canonical: a facet (`IApp*`) may declare a per-frame getter as `IAppFields` (`GetAvailableFields`, `GetFieldCatalogError`) and `IAppSync` (`GetLastTrackerConnectivityState`, `GetLastTicketSyncWarning`) already do. The cost accepted is one virtual call per getter per frame (a call through the concrete `AppController&` is also virtual unless the compiler devirtualizes it); per-frame callers keep binding the concrete `AppController&` so they do not depend on a facet header. Honest consequence: virtualizing the header-inlined `GetAvailableFields` means it cannot inline unless devirtualized, so the accepted basis is the per-frame cost stated in the `IAppFields.h` / `IAppSync.h` Pillar-1 notes ("at most one vtable lookup/frame"), not static dispatch. No Perf PR-fast evidence for those declarations was located and nothing was re-measured here. The notes' own "keep static binding" reason is inaccurate for a non-final class and is tracked for correction (tooling backlog, `2026-11-29-fan-in-facet-comments-static-binding-claim.md`). the stricter Phase 5 sentence "No facet may contain any of them" is superseded by that refinement; (b) the second revisit trigger is a NAMED MEASUREMENT, not a number: touch `AppController.h`, count the TUs `ninja -n` says will rebuild and time the rebuild on the standard dev preset; the trigger is met when the owner judges that time a problem; not met today (no measurement taken); (c) the `BASELINE_FAN_IN` constant (70) vs measured 71 drift is left as is (descriptive, not enforced; the ratchet is a merge-base delta; raising it would contradict ratchet-down-only) and tracked as a follow-up in the tooling backlog (`docs/self-improvement/categories/tooling/2026-11-29-fan-in-baseline-constant-drift.md`). Glossary entries for Facet (`IApp*`) and Per-frame getter were added to `docs/CONTEXT.md`.
 - **Manual residue**: none.
 
 ## Open questions
@@ -147,28 +149,22 @@ N/A — single decision, owner. No slices.
 - A rebuild-time measurement of `AppController.h` — needed before (c) can be argued.
 
 ## Implementation log
-*(populated post-ship per `AGENTS.md` § Plan revision after implementation — bullet per shipped commit: `<sha> · <one-line summary>`)*
+- Docs-only close-out; no C++ edited. The 2026-11-28 owner decision accepted § Approach > Recommendation (option (a), do nothing); options (b)/(c)/(d) were not started.
+- Re-measured on `origin/develop` @ `061a7d7` with `appcontroller_fan_in_audit.py --list` / `--diff origin/develop`:
+  - Includers tree-wide: **71** (70 `.cpp`, 1 `.h`), unchanged from the plan's branch figure; `origin/develop` itself is now 71 (the plan recorded 73 there, since drifted down by two).
+  - Includers under `Ui/`: **32**, unchanged.
+  - Ratchet vs `origin/develop`: passes, rc 0. Baseline constant `BASELINE_FAN_IN` is still **70**, so the measured count (71) and the constant still differ by one; the audit treats the constant as informational. Moving it (and the agent-layer AGENTS.md row) is the agent layer's call and was not touched.
+  - `AppController.h`: **2,325** lines (plan: 2,181) and **61** `#include` lines (plan: 60), so the header grew since the plan was written. This does not change the recommendation; it is a (c)-style compile-cost datum only.
+  - Ui TUs including an `Interfaces/IApp*` facet: 8, unchanged.
+- Residue sweep (`docs/`, `agent-layer/docs/`, `CONTEXT*.md`, `docs/self-improvement/`, backlog): no citation of this plan's path or slug, and no backlog or self-improvement entry naming this reopen, so nothing to clear. The stale `IAppGrid` / ADR-0020 deviation text in `SmatchetBulkFieldEditPopup.cpp` stays a flagged follow-up.
+- Archived to `docs/plans/deferred/` (rejected decision with a named revisit trigger), not `shipped/`: nothing shipped.
 
 ## Deviations from plan
-*(populated post-ship — what changed, removed, or deferred relative to the original plan, with one-line rationale per item)*
+- None to the recommendation. Only the lifecycle differs from the template's default: status `deferred` and the `deferred/` tier instead of `shipped`, because no work shipped.
+- The `grill-with-docs` stress-test ran interactively with the owner on 2026-11-29 (outcome in § Verification); it superseded the Phase 5 "no facet may contain a per-frame getter" sentence with the practised refinement and named the second revisit trigger as a measurement.
 
 ## Verification (actual)
-*(populated post-ship — what was actually tested + result, passed / failed / not-run)*
+- Figures above: re-measured, passed (ratchet rc 0).
+- Build, Bucket A/E, perf gates: N/A, no code changed.
+- `bash scripts/dev/test-docs.sh`: passed (20/20 steps, incl. markdown-link and plan-ref checks).
 
-## Archive (post-ship — DO IN THIS PR, never a follow-up)
-*The `git mv` is the step that reliably gets dropped (empirically ~62% of post-ship plans drifted stale-in-place). Bind it to the impl-log write: in the SAME PR that populates the three sections above —*
-1. *flip the § Status header to `shipped`,*
-2. *`git mv docs/plans/active/<slug>.md docs/plans/shipped/<slug>.md`,*
-   > **Keep the literal `<slug>` placeholder in this committed step — do NOT
-   > expand it to this plan's real filename.** Writing the actual basename here
-   > manufactures a `docs/plans/shipped/<name>.md` path that points at a file
-   > still living in `active/` (the move hasn't happened yet), which
-   > `test-plan-ref-integrity.sh` reports as a dangling self-reference. The gate
-   > carves out the *placeholder* form on the Archive `git mv` line; the
-   > expanded form defeats that carve-out. Run the literal command with your
-   > slug substituted at the shell — never bake the expansion into the file.
-3. *regen the index: `bash agents/scripts/core/test-plan-index.sh --fix`.*
-
-*No ref-sweep — references use the tier-less form `docs/plans/<slug>.md` (the gates resolve it against any tier; PR #890), so the move can't break them. Write new plan references tier-less.*
-
-*(Delete this `## Archive` block as part of step 2 — once moved to `shipped/`, the file is reference material and the checklist has served its purpose.)*
