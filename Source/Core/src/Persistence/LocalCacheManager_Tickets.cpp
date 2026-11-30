@@ -223,6 +223,7 @@ void LocalCacheManager::DeleteTickets(const std::string& backendKey, const std::
     // call) is released between chunks however large the stale set is. A chunk deletes whole tickets, so an error
     // part-way leaves the earlier chunks deleted and the rest in place, as the per-row delete it replaces did.
     constexpr std::size_t kDeleteChunkTickets = 500;
+    const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
     try {
         for (std::size_t offset = 0; offset < ids.size(); offset += kDeleteChunkTickets) {
             const std::size_t end = (std::min)(ids.size(), offset + kDeleteChunkTickets);
@@ -232,6 +233,8 @@ void LocalCacheManager::DeleteTickets(const std::string& backendKey, const std::
                 }
             });
         }
+        LOG_TRACE("cache.db: DeleteTickets key='%s' ids=%zu chunks=%zu in %lld ms", backendKey.c_str(), ids.size(),
+                  (ids.size() + kDeleteChunkTickets - 1) / kDeleteChunkTickets, lcm_detail::MsSince(start));
     } catch (const std::exception& ex) {
         LOG_ERROR("LocalCacheManager::DeleteTickets failed rows=%zu err=%s", ids.size(), ex.what());
         throw;
@@ -352,6 +355,7 @@ std::vector<CachedTicket> LocalCacheManager::GetTicketsByIds(const std::string& 
     rows.reserve(unique.size());
     // Read in chunks and release the connection guard between them: the guard is shared with every UI-thread cache
     // call (the drain's saves, field edits), and a worker reading thousands of rows must not hold it throughout.
+    const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
     try {
         for (std::size_t offset = 0; offset < unique.size(); offset += kIdsPerChunk) {
             const std::size_t count = (std::min)(unique.size() - offset, kIdsPerChunk);
@@ -359,6 +363,9 @@ std::vector<CachedTicket> LocalCacheManager::GetTicketsByIds(const std::string& 
             const lcm_detail::ReadSnapshot snapshot(guard, conn(guard)); // one snapshot per chunk
             readTicketRowsChunk_(guard, backendKey, unique.data() + offset, count, rows);
         }
+        LOG_TRACE("cache.db: GetTicketsByIds key='%s' ids=%zu unique=%zu chunks=%zu found=%zu in %lld ms",
+                  backendKey.c_str(), ids.size(), unique.size(), (unique.size() + kIdsPerChunk - 1) / kIdsPerChunk,
+                  rows.size(), lcm_detail::MsSince(start));
     } catch (const std::exception& ex) {
         LOG_ERROR("LocalCacheManager::GetTicketsByIds failed rows=%zu err=%s", ids.size(), ex.what());
         throw;

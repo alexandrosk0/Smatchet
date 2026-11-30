@@ -32,6 +32,17 @@ std::string EntryKey(const std::string& backendKey, const std::string& projectKe
     return smatchet::workflow::BuildScopedKey(backendKey, projectKey);
 }
 
+/// One `cache.lookup:` line for a finished component fetch: where the list came from and how long it is.
+void TraceComponentsOutcome(const std::string& projectKey, const std::shared_ptr<const OptionsList>& fetched,
+                            bool servedFromSaved) {
+    if (!fetched) {
+        LOG_TRACE("cache.lookup: components project=%s: fetch failed", projectKey.c_str());
+        return;
+    }
+    LOG_TRACE("cache.lookup: components project=%s: %s (%zu option(s))", projectKey.c_str(),
+              servedFromSaved ? "served from the saved row" : "fetched live", fetched->size());
+}
+
 } // namespace
 
 ProjectComponentsCacheService::ProjectComponentsCacheService(IEditMetaDeps& deps) : deps_(deps) {}
@@ -87,6 +98,9 @@ bool ProjectComponentsCacheService::BeginFetch(const std::string& projectKey, bo
                               admit)) {
         return false; // current, in flight, offline, inside the failure backoff, or a saved list still in its lifetime
     }
+    // Past the admission only: once per fetch, never per frame.
+    LOG_TRACE("cache.lookup: components admitted project=%s key='%s' (%s)", projectKey.c_str(), backendKey.c_str(),
+              bypassSaved ? "refresh" : (ticket.WasLive ? "revalidate" : "load"));
     const std::shared_ptr<ILookupCache> store = deps_.LookupCacheShared();
     try {
         // `backend` keeps its field catalog alive for the whole fetch (ADR-0012 latched handle).
@@ -131,6 +145,8 @@ void ProjectComponentsCacheService::WarmForActiveTicketsAsync(TrackerConfig trac
             projectKeys.push_back(projectKey);
         }
     }
+    LOG_TRACE("cache.lookup: components warm: %zu project(s) seen, %zu to load or revalidate", seen.size(),
+              projectKeys.size());
     if (projectKeys.empty()) {
         return;
     }
@@ -218,6 +234,7 @@ void ProjectComponentsCacheService::FetchOne(const std::shared_ptr<ITrackerBacke
         return FetchResult::Ok(fetched);
     };
     smatchet::offline::RunKeyedFetch(cache_, ticket, fetchBody, [this]() { return deps_.SteadyNow(); });
+    TraceComponentsOutcome(projectKey, fetched, servedFromSaved);
     if (!fetched || !store || servedFromSaved) {
         return;
     }

@@ -310,6 +310,8 @@ void PruneCacheDirOncePerSession(const std::string& cacheDir) {
     }
     const std::uint64_t capBytes =
         static_cast<std::uint64_t>(smatchet::limits::MiB(smatchet::limits::Get().FieldIconDiskCacheMaxMiB));
+    LOG_TRACE("FieldIcon: first resolve worker prunes the cache dir (cap %llu bytes)",
+              static_cast<unsigned long long>(capBytes));
     (void)SmatchetFieldIconDiskCache::PruneCacheDir(cacheDir, capBytes);
 }
 
@@ -357,6 +359,11 @@ void LaunchIconResolve(AppController& app, const std::string& key,
             } catch (const std::exception& ex) {
                 outcome.Ok = false;
                 outcome.Error = ex.what();
+            }
+            if (Logger::Instance().ShouldLog(LogLevel::Trace)) {
+                LOG_TRACE("FieldIcon: resolve '%s': ok=%d skipped=%d not_found=%d",
+                          key.substr(0, key.find('?')).c_str(), outcome.Ok ? 1 : 0, outcome.Skipped ? 1 : 0,
+                          outcome.NotFound ? 1 : 0);
             }
             if (!outcome.Ok && outcome.Skipped) {
                 // Not cached and the tracker is offline: no failure, no backoff. The mark keeps the UI thread
@@ -569,7 +576,14 @@ void RememberPriorityResolution(const std::string& rawValue, const std::string& 
     }
     auto& m = PriorityRawValueToCacheKey();
     if (m.size() >= PriorityResolveMemoCap()) {
+        LOG_TRACE("FieldIcon: priority memo cleared at its cap (%zu entries)", m.size());
         m.clear();
+    }
+    // Logged on a memo write only (a state change), never on the per-frame hit. The priority JSON and its label
+    // are field values and stay out; the cache key is shown without its query string.
+    if (Logger::Instance().ShouldLog(LogLevel::Trace)) {
+        LOG_TRACE("FieldIcon: priority memo positive -> '%s' (%zu entries)",
+                  cacheKey.substr(0, cacheKey.find('?')).c_str(), m.size() + 1);
     }
     PriorityResolveMemo entry;
     entry.CacheKey = cacheKey;
@@ -587,8 +601,14 @@ void RememberNegativePriorityResolution(const std::string& rawValue, const std::
         return;
     auto& m = PriorityRawValueToCacheKey();
     if (m.size() >= PriorityResolveMemoCap()) {
+        LOG_TRACE("FieldIcon: priority memo cleared at its cap (%zu entries)", m.size());
         m.clear();
     }
+    const auto previous = m.find(rawValue);
+    LOG_TRACE(
+        "FieldIcon: priority memo negative (offline=%d, %s; backoff %lld s)", offline ? 1 : 0,
+        previous == m.end() ? "new" : (previous->second.Negative ? "an expired negative renewed" : "was positive"),
+        static_cast<long long>(std::chrono::duration_cast<std::chrono::seconds>(kIconFetchNegativeBackoff).count()));
     PriorityResolveMemo entry;
     entry.Label = label;
     entry.Negative = true;

@@ -43,6 +43,8 @@ std::set<std::string> ExpectedNames() {
     expected.insert("ai-chat-history-render");
 #endif
     expected.insert("idle");
+    // StartupTimeline spans (launch-to-first-frame, cache open-to-publish).
+    expected.insert("cold-start");
     expected.insert("command-contract-sweep");
     expected.insert("cell-edit-burst");
     expected.insert("attachment-preview-open");

@@ -260,6 +260,7 @@ void AppController::PlanLocalCacheLocation_(const std::string& dbPath) {
     // process working directory happens to be, and the older locations feed the one-time import. A path the planner
     // must not touch (the in-memory database, a URI) stays as given.
     if (dbPath == ":memory:" || dbPath.compare(0, 5, "file:") == 0) {
+        LOG_TRACE("cache.open: path plan: '%s' is used as given (memory or URI), no import candidates", dbPath.c_str());
         localCacheDbPath_ = dbPath;
         return;
     }
@@ -281,6 +282,16 @@ void AppController::PlanLocalCacheLocation_(const std::string& dbPath) {
         LOG_WARN("AppController: no user-data directory is set; the local cache '%s' resolves against the working "
                  "directory",
                  plan.Target.c_str());
+    }
+    if (Logger::Instance().ShouldLog(LogLevel::Trace)) {
+        const bool absolute = !dbPath.empty() && ghc::filesystem::u8path(dbPath).is_absolute();
+        LOG_TRACE("cache.open: path plan: configured='%s' (%s) target='%s' base=%s legacy_import=%s candidates=%zu",
+                  dbPath.c_str(), dbPath.empty() ? "empty" : (absolute ? "absolute" : "relative"), plan.Target.c_str(),
+                  plan.BaseFellBackToCwd ? "cwd-fallback" : "user-data", inputs.AllowLegacyImport ? "on" : "off",
+                  plan.LegacyCandidates.size());
+        for (std::size_t i = 0; i < plan.LegacyCandidates.size(); ++i) {
+            LOG_TRACE("cache.open: path plan: legacy candidate %zu: '%s'", i, plan.LegacyCandidates[i].c_str());
+        }
     }
 }
 

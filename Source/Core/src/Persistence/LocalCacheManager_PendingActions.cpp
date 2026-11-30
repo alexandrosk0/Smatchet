@@ -103,10 +103,13 @@ void LocalCacheManager::InitPendingActionsSchema_(const ConnGuard& guard) {
     // or may not have applied it, so replay checks before sending it again. A younger claim may be another running
     // Smatchet's send in flight: it is left alone, and replay skips it until its own lease runs out. A row that was
     // never claimed (written before claims existed) is old by this measure.
-    ExecBound(guard, db,
-              "UPDATE pending_actions SET state = 'ambiguous', claimed_by = '', claimed_at = 0 "
-              "WHERE state = 'sending' AND ABS(? - claimed_at) >= ?",
-              NowEpochSec(), static_cast<std::int64_t>(kMaxSendingClaimLeaseSec));
+    const int madeAmbiguous =
+        ExecBound(guard, db,
+                  "UPDATE pending_actions SET state = 'ambiguous', claimed_by = '', claimed_at = 0 "
+                  "WHERE state = 'sending' AND ABS(? - claimed_at) >= ?",
+                  NowEpochSec(), static_cast<std::int64_t>(kMaxSendingClaimLeaseSec));
+    LOG_TRACE("cache.queue: open: %d expired sending action(s) marked ambiguous (lease %lld s)", madeAmbiguous,
+              static_cast<long long>(kMaxSendingClaimLeaseSec));
 }
 
 std::int64_t LocalCacheManager::EnqueuePendingAction(const std::string& backendKey, const std::string& kind,
@@ -121,7 +124,10 @@ std::int64_t LocalCacheManager::EnqueuePendingAction(const std::string& backendK
                                      "state, attempts, last_error, created_at) VALUES (?, ?, ?, ?, ?, 0, '', ?) "
                                      "RETURNING id");
         BindAll(insert, 1, backendKey, kind, issueKey, payloadJson, state, NowEpochSec());
-        return lcm_detail::StepReturningId(insert);
+        const std::int64_t id = lcm_detail::StepReturningId(insert);
+        LOG_TRACE("cache.queue: enqueue action id=%lld kind=%s issue=%s state=%s key='%s'", static_cast<long long>(id),
+                  kind.c_str(), issueKey.c_str(), state.c_str(), backendKey.c_str());
+        return id;
     });
 }
 
@@ -158,11 +164,15 @@ bool LocalCacheManager::TransitionPendingAction(std::int64_t id, const std::stri
         const ConnGuard guard(*this, "TransitionPendingAction");
         // One statement, so the state check and the write are atomic against a concurrent discard.
         const bool claim = toState == PendingActionState::kSending;
-        return ExecBound(guard, conn(guard),
-                         "UPDATE pending_actions SET state = ?, attempts = ?, last_error = ?, claimed_by = ?, "
-                         "claimed_at = ? WHERE id = ? AND state = ?",
-                         toState, attempts, lastError, claim ? claimToken_ : std::string(), claim ? NowEpochSec() : 0,
-                         id, fromState) == 1;
+        const bool moved =
+            ExecBound(guard, conn(guard),
+                      "UPDATE pending_actions SET state = ?, attempts = ?, last_error = ?, claimed_by = ?, "
+                      "claimed_at = ? WHERE id = ? AND state = ?",
+                      toState, attempts, lastError, claim ? claimToken_ : std::string(), claim ? NowEpochSec() : 0, id,
+                      fromState) == 1;
+        LOG_TRACE("cache.queue: action id=%lld %s -> %s: %s", static_cast<long long>(id), fromState.c_str(),
+                  toState.c_str(), moved ? "moved" : "no match (discarded or changed)");
+        return moved;
     });
 }
 
@@ -172,10 +182,14 @@ bool LocalCacheManager::TakeOverPendingActionClaim(std::int64_t id, std::int64_t
         const ConnGuard guard(*this, "TakeOverPendingActionClaim");
         // The claim the caller read is the identity of the take-over: whoever changes it first (another process taking
         // the row over, or finishing it) makes every later caller's statement match nothing.
-        return ExecBound(guard, conn(guard),
-                         "UPDATE pending_actions SET attempts = ?, last_error = ?, claimed_by = ?, claimed_at = ? "
-                         "WHERE id = ? AND state = 'sending' AND claimed_at = ?",
-                         attempts, lastError, claimToken_, NowEpochSec(), id, staleClaimedAtEpochSec) == 1;
+        const bool taken =
+            ExecBound(guard, conn(guard),
+                      "UPDATE pending_actions SET attempts = ?, last_error = ?, claimed_by = ?, claimed_at = ? "
+                      "WHERE id = ? AND state = 'sending' AND claimed_at = ?",
+                      attempts, lastError, claimToken_, NowEpochSec(), id, staleClaimedAtEpochSec) == 1;
+        LOG_TRACE("cache.queue: action id=%lld claim take-over (claimed_at=%lld): %s", static_cast<long long>(id),
+                  static_cast<long long>(staleClaimedAtEpochSec), taken ? "won" : "lost");
+        return taken;
     });
 }
 

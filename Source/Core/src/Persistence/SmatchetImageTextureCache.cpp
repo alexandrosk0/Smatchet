@@ -161,6 +161,7 @@ static bool WouldExceedCapsUnlocked(std::size_t incomingBytes) {
 }
 
 static void EvictToFitUnlocked(std::size_t incomingBytes) {
+    std::size_t evicted = 0;
     while (!g_lru.empty() && WouldExceedCapsUnlocked(incomingBytes)) {
         const std::string victim = g_lru.back();
         g_lru.pop_back();
@@ -169,7 +170,12 @@ static void EvictToFitUnlocked(std::size_t incomingBytes) {
             g_totalBytes -= EntryBytes(it->second.Width, it->second.Height);
             QueueTextureDestroy(it->second.Texture);
             g_map.erase(it);
+            ++evicted;
         }
+    }
+    if (evicted > 0) {
+        LOG_TRACE("cache.texture: evicted %zu entr(ies) for %zu incoming bytes; %zu left (%zu bytes), destroys queued",
+                  evicted, incomingBytes, g_map.size(), g_totalBytes);
     }
 }
 
@@ -303,6 +309,7 @@ void TickPendingDestroys() {
     using smatchet::persistence::TextureDestroyStep;
     // In-place compaction: survivors keep their relative order, freed textures drop out.
     std::size_t kept = 0;
+    std::size_t freed = 0;
     for (std::size_t i = 0; i < pending.size(); ++i) {
         ImTextureData* tex = pending[i];
         if (tex == nullptr) {
@@ -313,6 +320,7 @@ void TickPendingDestroys() {
                                    tex->BackendUserData != nullptr, tex->UnusedFrames);
         if (step.Action == TextureDestroyAction::FreeNow) {
             ReleaseUserTexture(tex);
+            ++freed;
             continue;
         }
         tex->Status = static_cast<ImTextureStatus>(step.NewStatus);
@@ -320,6 +328,10 @@ void TickPendingDestroys() {
         pending[kept++] = tex;
     }
     pending.resize(kept);
+    // Per frame: only a frame that freed something logs (a state change), never a frame that only waits.
+    if (freed > 0) {
+        LOG_TRACE("cache.texture: destroy tick freed %zu texture(s), %zu still pending", freed, kept);
+    }
 }
 
 std::size_t PendingDestroyCount() {
@@ -331,6 +343,7 @@ void DropAllForContextTeardown() {
     // Lock order g_mutex -> g_pendingMutex, as in eviction.
     std::lock_guard<std::mutex> lock(g_mutex);
     std::lock_guard<std::mutex> pendingLock(g_pendingMutex);
+    LOG_TRACE("cache.texture: context teardown releases %zu live entr(ies)", g_map.size());
     // The backend's Shutdown already destroyed the GPU side of every registered user texture
     // (RefCount == 1); only the CPU-side ImTextureData and the registration remain. Live cache entries
     // and queued destroys are released the same way, then the bookkeeping is reset so a later context
@@ -343,6 +356,7 @@ void DropAllForContextTeardown() {
     g_lru.clear();
     g_totalBytes = 0;
     std::vector<ImTextureData*>& pending = PendingDestroyTextures();
+    LOG_TRACE("cache.texture: context teardown releases %zu queued destroy(s)", pending.size());
     for (std::size_t i = 0; i < pending.size(); ++i) {
         ReleaseUserTexture(pending[i]);
     }

@@ -80,6 +80,34 @@
       "scenarios": ["idle"]
     },
     {
+      "area": "cold start: cache open, startup init and the standalone boot loop",
+      "globs": [
+        "Source/Core/src/AppController_LocalCacheDb*.cpp",
+        "Source/Core/src/AppController_LocalCacheRebuild.cpp",
+        "Source/Core/src/AppController_Init.cpp",
+        "Source/Core/src/Persistence/LocalCacheLocationMigration.cpp",
+        "Source/Standalone/StandaloneAppBootstrap.cpp",
+        "Source/Standalone/main.cpp",
+        "Source/Core/src/Ui/SmatchetImGuiHost.cpp",
+        "Source/Core/src/StartupTimeline.cpp",
+        "Source/Core/include/StartupTimeline.h"
+      ],
+      "scenarios": ["cold-start", "idle"],
+      "note": "cold-start reports launch_to_first_frame_ms, launch_to_cache_publish_ms and cache_open_ms from the StartupTimeline marks; it is only a cold start under --spawn (a fresh process), which perf-run.sh always uses. idle covers the steady-state frame after the open. cold-start is map-only, not in perf-pr-fast-set.json, until it has a baseline."
+    },
+    {
+      "area": "ticket mutation commands (palette ticket.create, set_field_bulk and the single-ticket mutators)",
+      "globs": ["Source/Core/src/Commands/Builtin/BuiltinCommands_TicketMutations.cpp"],
+      "scenarios": ["idle"],
+      "note": "No registered scenario dispatches a ticket.* mutation (scenarios make no live tracker call); their UI-thread cost is the dispatch and the posted toast, measured through idle like the command palette. The blocking-wait class is the Pillar-2 static scanner's job."
+    },
+    {
+      "area": "field icons (priority icon resolve, fetch and disk cache)",
+      "globs": ["Source/Core/src/Ui/SmatchetFieldIcon*.cpp"],
+      "scenarios": ["priority-grid-scroll"],
+      "note": "The priority column draws its icon through SmatchetFieldIconRender on every visible row; priority-grid-scroll scrolls that column."
+    },
+    {
       "area": "scenarios and their registry",
       "globs": [
         "Source/Core/src/Commands/Scenarios/*Scenario.cpp",

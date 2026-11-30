@@ -48,6 +48,8 @@ using lcm_detail::AddColumnIfMissing;
 // A UI-thread wait for the connection longer than this is logged, at most once per interval.
 constexpr long long kUiWaitWarnUs = 2000;
 constexpr long long kUiWarnIntervalMs = 10000;
+// A worker wait for the connection at least this long is a `cache.db:` Trace line (Trace only).
+constexpr long long kWorkerWaitTraceMs = 50;
 
 // Creates / migrates the offline field-edit queue tables: `pending_field_edits` plus its
 // dead-letter twin. Extracted from the constructor so the schema-init body stays under the
@@ -168,6 +170,14 @@ LocalCacheManager::ConnGuard::ConnGuard(const LocalCacheManager& owner, const ch
             if (nowMs - last >= kUiWarnIntervalMs && s_lastWarnMs.compare_exchange_strong(last, nowMs)) {
                 LOG_WARN("LocalCacheManager::%s: the UI thread waited %lld us for the cache connection", op, waitedUs);
             }
+        }
+    } else if (Logger::Instance().ShouldLog(LogLevel::Trace)) {
+        // A worker waits too (a long UI-thread call or another worker): visible in a Trace log only.
+        const std::chrono::steady_clock::time_point waitStart = std::chrono::steady_clock::now();
+        lock_ = std::unique_lock<std::mutex>(owner.connMutex_);
+        const long long waitedMs = lcm_detail::MsSince(waitStart);
+        if (waitedMs >= kWorkerWaitTraceMs) {
+            LOG_TRACE("cache.db: %s waited %lld ms for the cache connection on a worker", op, waitedMs);
         }
     } else {
         lock_ = std::unique_lock<std::mutex>(owner.connMutex_);
@@ -346,7 +356,13 @@ void LocalCacheManager::NoteCorruption_(const char* op, const char* what) noexce
         try {
             LOG_ERROR("LocalCacheManager: '%s' reported database corruption (%s); the cache file needs a repair", op,
                       what);
+            LOG_TRACE("cache.db: corruption latch raised by '%s' on '%s'", op, dbPath_.c_str());
         } catch (...) { // catch-all-ok: the latch is already up; a logging failure must not escape a noexcept
+        }
+    } else {
+        try {
+            LOG_TRACE("cache.db: corruption reported again by '%s' (latch already up): %s", op, what);
+        } catch (...) { // catch-all-ok: a logging failure must not escape a noexcept
         }
     }
 }
@@ -369,7 +385,10 @@ void LocalCacheManager::RebuildFreshAfterCorruption(const ConnGuard& guard, cons
     db = SQLite::Database(":memory:");
     // Quarantine the corrupt main DB AND its WAL sidecars — a stale -wal/-shm against a fresh main
     // DB is itself a corruption hazard. Best-effort (QuarantinePath never throws).
-    if (!QuarantinePath(dbPath_, dbPath_ + suffix) && options.QuarantineExistingFile) {
+    const bool movedAside = QuarantinePath(dbPath_, dbPath_ + suffix);
+    LOG_TRACE("cache.db: quarantine of '%s' -> '%s': %s (repair=%d)", dbPath_.c_str(), (dbPath_ + suffix).c_str(),
+              movedAside ? "moved" : "not moved", options.QuarantineExistingFile ? 1 : 0);
+    if (!movedAside && options.QuarantineExistingFile) {
         // A repair must not go on as if the damaged file had been set aside: the fresh open below would find the same
         // file and report a repair that changed nothing. Nothing moved, so the caller can say so.
         throw std::runtime_error("the damaged database file could not be moved aside (is another Smatchet or a file "

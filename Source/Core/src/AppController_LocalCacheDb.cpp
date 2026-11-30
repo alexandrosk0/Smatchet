@@ -20,6 +20,7 @@
 #include "Logger.h"
 #include "Persistence/CacheRetentionPolicyPure.h"
 #include "SmatchetLocalization.h"
+#include "StartupTimeline.h"
 // GridLiveContext::ticketSync_ and offlineQueue_ are member unique_ptrs that AppController.h only
 // forward-declares, so the pointees must be complete here for the method calls.
 #include "OfflineQueueService.h"
@@ -50,6 +51,69 @@ namespace {
 // flushed before `shuttingDown_` is set; the tail budget by every queue flushed after the pool is joined.
 constexpr std::chrono::seconds kShutdownPreFlagBudget{5};
 constexpr std::chrono::seconds kShutdownTailBudget{3};
+
+long long MsSince(std::chrono::steady_clock::time_point start) {
+    return static_cast<long long>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count());
+}
+
+/// The import decision's name for a `cache.open:` line, in `LegacyCacheImportKind` declaration order.
+const char* ImportKindName(smatchet::persistence::LegacyCacheImportKind kind) {
+    static const char* const kNames[] = {"NotNeeded",        "Imported", "CreatedEmpty", "UseLegacyThisSession",
+                                         "LegacyUnreadable", "Deferred"};
+    const std::size_t index = static_cast<std::size_t>(kind);
+    return index < sizeof(kNames) / sizeof(kNames[0]) ? kNames[index] : "?";
+}
+
+/// The open worker's result, one line (a template so the private outcome type is never named here).
+template <typename Outcome>
+void TraceStartupCacheOpenOutcome(const Outcome& outcome, bool isReopen, std::chrono::steady_clock::time_point start) {
+    if (!Logger::Instance().ShouldLog(LogLevel::Trace)) {
+        return;
+    }
+    const char* result = outcome.Aborted ? "aborted" : (outcome.SessionOnly ? "session-only" : "opened");
+    LOG_TRACE("cache.open: %s open %s in %lld ms: path='%s' legacy=%d imported_from='%s' rebuilt=%d salvaged=%lld "
+              "incomplete_tables=%zu legacy_dropped=%zu error='%s'",
+              isReopen ? "reopen" : "startup", result, MsSince(start), outcome.OpenedPath.c_str(),
+              outcome.UsingLegacyPath ? 1 : 0, outcome.ImportedFrom.c_str(),
+              outcome.Recovery.Rebuilt && outcome.Recovery.FromThisLaunch ? 1 : 0,
+              static_cast<long long>(outcome.Recovery.SalvagedRows), outcome.Recovery.IncompleteTables.size(),
+              outcome.LegacyDropped, outcome.Error.c_str());
+}
+
+/// The UI thread's publish of an open, one line (a template for the same reason as the worker's outcome line).
+template <typename Outcome>
+void TraceStartupCachePublished(const Outcome& outcome, bool isReopen, unsigned openGeneration) {
+    if (!Logger::Instance().ShouldLog(LogLevel::Trace)) {
+        return;
+    }
+    LOG_TRACE("cache.open: published (state=%s, cache=%s, reopen=%d, generation=%u, legacy=%d, imported=%d, "
+              "rebuilt=%d)",
+              outcome.SessionOnly ? "SessionOnly" : "Ready", outcome.OpenedCache ? "yes" : "none", isReopen ? 1 : 0,
+              openGeneration, outcome.UsingLegacyPath ? 1 : 0, outcome.ImportedFrom.empty() ? 0 : 1,
+              outcome.Recovery.Rebuilt ? 1 : 0);
+}
+
+/// The retention sweep's plan for each namespace it scanned: kept (in use), stamped (clock starts or restarts) or due
+/// for a purge. Keys only; a key names a tracker site and account, never a secret.
+void TraceRetentionPlan(const std::vector<smatchet::persistence::CacheNamespaceStat>& stats,
+                        const std::vector<std::string>& keep, const std::vector<std::string>& toStamp,
+                        const std::vector<std::string>& toPurge, std::int64_t nowSec) {
+    if (!Logger::Instance().ShouldLog(LogLevel::Trace)) {
+        return;
+    }
+    LOG_TRACE("cache.retention: plan: %zu namespace(s), %zu key(s) in use, stamp=%zu purge=%zu", stats.size(),
+              keep.size(), toStamp.size(), toPurge.size());
+    for (std::size_t i = 0; i < stats.size(); ++i) {
+        const smatchet::persistence::CacheNamespaceStat& st = stats[i];
+        const bool kept = std::find(keep.begin(), keep.end(), st.BackendKey) != keep.end();
+        const bool purge = std::find(toPurge.begin(), toPurge.end(), st.BackendKey) != toPurge.end();
+        const bool stamp = std::find(toStamp.begin(), toStamp.end(), st.BackendKey) != toStamp.end();
+        LOG_TRACE("cache.retention: namespace '%s': %s (seen=%d last_seen_age_s=%lld queued=%d)", st.BackendKey.c_str(),
+                  purge ? "purge" : (kept ? "kept" : (stamp ? "stamped" : "aging")), st.Seen ? 1 : 0,
+                  st.Seen ? static_cast<long long>(nowSec - st.LastSeenAtSec) : -1LL, st.HasQueuedRows ? 1 : 0);
+    }
+}
 
 } // namespace
 
@@ -211,6 +275,7 @@ std::string AppController::ImportLegacyCacheForOpen_(const std::string& target,
                                                      const std::vector<std::string>& candidates,
                                                      const std::atomic<bool>& abort, StartupCacheOpenOutcome& outcome) {
     if (candidates.empty()) {
+        LOG_TRACE("cache.open: no legacy candidates; opening the planned target '%s'", target.c_str());
         return target;
     }
     smatchet::persistence::LegacyCacheImportOptions importOptions;
@@ -218,6 +283,9 @@ std::string AppController::ImportLegacyCacheForOpen_(const std::string& target,
     const smatchet::persistence::LegacyCacheImportResult imported =
         smatchet::persistence::ImportLegacyLocalCacheIfNeeded(target, candidates, importOptions);
     outcome.OtherLegacyCaches = imported.OtherCandidates;
+    LOG_TRACE("cache.open: legacy import decision=%s legacy='%s' open='%s' other_candidates=%zu (of %zu)",
+              ImportKindName(imported.Kind), imported.LegacyPath.c_str(), imported.OpenPath.c_str(),
+              imported.OtherCandidates.size(), candidates.size());
     if (!imported.Detail.empty()) {
         LOG_INFO("AppController: local cache location: %s", imported.Detail.c_str());
     }
@@ -358,8 +426,15 @@ void AppController::LaunchStartupCacheOpen_(StartupCacheOpenRequest request) {
     // UI thread. The gate stays up from here until FinishStartupCacheOpen_: no sync starts (requests are held), and an
     // enqueue is refused with "still opening".
     if (shuttingDown_.load()) {
+        LOG_TRACE("cache.open: launch skipped: shutting down");
         return;
     }
+    if (!request.IsReopen) {
+        smatchet::StartupTimeline::Mark(
+            smatchet::StartupMark::CacheOpenBegin); // the launch open only: no I/O, set once
+    }
+    LOG_TRACE("cache.open: launching the %s open on a worker: target='%s' candidates=%zu",
+              request.IsReopen ? "reopen" : "startup", request.TargetPath.c_str(), request.LegacyCandidates.size());
     cacheRecreating_.store(true);
     {
         smatchet::persistence::LocalCacheStatus status = GetLocalCacheStatus();
@@ -383,7 +458,9 @@ void AppController::LaunchStartupCacheOpen_(StartupCacheOpenRequest request) {
                 }
             }
             syncThreads->clear();
+            const std::chrono::steady_clock::time_point openStart = std::chrono::steady_clock::now();
             StartupCacheOpenOutcome outcome = OpenStartupCacheOnWorker_(request);
+            TraceStartupCacheOpenOutcome(outcome, isReopen, openStart);
             if (outcome.Aborted) {
                 return; // shutting down: nothing is published, and the controller's teardown joins this thread
             }
@@ -392,6 +469,7 @@ void AppController::LaunchStartupCacheOpen_(StartupCacheOpenRequest request) {
         });
     } catch (const std::exception& ex) {
         LOG_ERROR("AppController: the cache open worker could not start (%s); using a session-only cache", ex.what());
+        LOG_TRACE("cache.open: session-only reason=worker-start-failed");
         for (std::thread& t : *syncThreads) {
             if (t.joinable()) {
                 t.join();
@@ -413,6 +491,7 @@ void AppController::LaunchStartupCacheOpen_(StartupCacheOpenRequest request) {
 void AppController::FinishStartupCacheOpen_(StartupCacheOpenOutcome outcome, bool isReopen) {
     // UI thread, and no SQLite or file I/O: the worker did all of it.
     if (outcome.Aborted || shuttingDown_.load()) {
+        LOG_TRACE("cache.open: publish skipped (%s)", outcome.Aborted ? "aborted" : "shutting down");
         return;
     }
     std::atomic_store(&Cache, outcome.OpenedCache);
@@ -429,8 +508,9 @@ void AppController::FinishStartupCacheOpen_(StartupCacheOpenOutcome outcome, boo
     // A session-only start and a rebuild of this launch are told to the user once; a recovery from an earlier launch is
     // only shown in Preferences.
     SetLocalCacheStatus_(status, outcome.SessionOnly || (outcome.Recovery.Rebuilt && outcome.Recovery.FromThisLaunch));
-    localCacheOpenGeneration_.fetch_add(1,
-                                        std::memory_order_acq_rel); // after the status: a reader that sees it sees it
+    const unsigned openGeneration =
+        localCacheOpenGeneration_.fetch_add(1, std::memory_order_acq_rel) + 1; // after the status, for its readers
+    TraceStartupCachePublished(outcome, isReopen, openGeneration);
 
     if (outcome.LegacyDropped > 0 && offlineQueue_) {
         char buf[384];
@@ -490,21 +570,30 @@ void AppController::FinishStartupCacheOpen_(StartupCacheOpenOutcome outcome, boo
         LOG_INFO("AppController: the local cache is open on its file again.");
         SyncWithBackendMode(nullptr, nullptr, smatchet::sync::SyncMode::Full);
     }
+    if (!isReopen && !outcome.SessionOnly) {
+        // The cold-start scenario reads it. A session-only fallback is not a cache open: it leaves the mark unset, so
+        // no cache_open_ms row reads a fast ':memory:' degrade as an improvement.
+        smatchet::StartupTimeline::Mark(smatchet::StartupMark::CacheOpenPublished);
+    }
 }
 
 VoidResult AppController::StartReopenLocalCache() {
     // UI thread.
     if (shuttingDown_.load()) {
+        LOG_TRACE("cache.open: Retry refused: shutting down");
         return VoidResult::Err("Application is shutting down.");
     }
     if (localCacheState_.load(std::memory_order_acquire) !=
         static_cast<std::uint8_t>(smatchet::persistence::LocalCacheState::SessionOnly)) {
+        LOG_TRACE("cache.open: Retry refused: the cache is not session-only");
         return VoidResult::Err("The local cache is already open.");
     }
     bool expected = false;
     if (!cacheRecreating_.compare_exchange_strong(expected, true)) {
+        LOG_TRACE("cache.open: Retry refused: the recreate gate is up");
         return VoidResult::Err("The local cache is busy; try again in a moment.");
     }
+    LOG_TRACE("cache.open: Retry: reopening the file '%s'", localCacheDbPath_.c_str());
     StartupCacheOpenRequest request;
     request.IsReopen = true;
     request.TargetPath = localCacheDbPath_;
@@ -533,9 +622,15 @@ void AppController::StartStartupCacheOpenForTest(const std::string& dbPath, cons
 }
 
 void AppController::FlushQueuesBeforeShutdownFlag_() {
-    const auto deadline = std::chrono::steady_clock::now() + kShutdownPreFlagBudget;
+    const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    const auto deadline = start + kShutdownPreFlagBudget;
+    LOG_TRACE("cache.shutdown: pre-flag flush: pending ticket=%zu pane-owned=%zu roster=%zu catalog=%zu",
+              ticketSaves_.PendingCount(), paneOwnedPersist_.PendingCount(), usersRosterIo_.PendingCount(),
+              catalogSnapshotIo_.PendingCount());
     DrainCatalogWorkBeforeShutdown_(deadline);
     FlushTicketSavesBeforeShutdown_(deadline);
+    LOG_TRACE("cache.shutdown: pre-flag flush done in %lld ms (budget %lld s)", MsSince(start),
+              static_cast<long long>(kShutdownPreFlagBudget.count()));
 }
 
 void AppController::DrainCatalogWorkBeforeShutdown_(std::chrono::steady_clock::time_point deadline) {
@@ -588,6 +683,8 @@ void AppController::FlushSerialQueuesOnShutdownThread_() {
                                  {"field-catalog snapshot saves", &catalogSnapshotIo_}};
     for (const NamedQueue& entry : queues) {
         const std::size_t pending = entry.Queue->PendingCount();
+        LOG_TRACE("cache.shutdown: tail flush of %s: %zu task(s), %lld ms left", entry.Name, pending,
+                  static_cast<long long>(smatchet::RemainingUntil(deadline).count()));
         if (!entry.Queue->Flush(smatchet::RemainingUntil(deadline))) {
             LOG_ERROR("AppController shutdown: %s still pending after the %lld s tail flush (%zu task(s)).", entry.Name,
                       budgetSec, entry.Queue->PendingCount());
@@ -622,6 +719,8 @@ bool AppController::FlushPendingCacheWrites(std::chrono::milliseconds budget) {
         LOG_WARN("AppController: queued cache writes did not finish within %lld ms.",
                  static_cast<long long>(budget.count()));
     }
+    LOG_TRACE("cache.shutdown: FlushPendingCacheWrites drained=%d budget=%lld ms", drained ? 1 : 0,
+              static_cast<long long>(budget.count()));
     return drained;
 }
 
@@ -727,6 +826,8 @@ void AppController::MaybeStartCacheRetentionSweep_() {
     }
     nextRetentionCheckAt_ = now + std::chrono::minutes(10); // the worker decides from the stored last-run time
     if (shuttingDown_.load() || cacheRecreating_.load() || retentionSweepRunning_.load()) {
+        LOG_TRACE("cache.retention: check skipped (shutting_down=%d recreating=%d running=%d)",
+                  shuttingDown_.load() ? 1 : 0, cacheRecreating_.load() ? 1 : 0, retentionSweepRunning_.load() ? 1 : 0);
         return;
     }
     // Only a file this process owns: never a memory-only session cache, and never a file borrowed from an older
@@ -735,12 +836,17 @@ void AppController::MaybeStartCacheRetentionSweep_() {
     const smatchet::persistence::LocalCacheStatus status = GetLocalCacheStatus();
     if (status.State != smatchet::persistence::LocalCacheState::Ready || status.UsingLegacyPath ||
         status.RepairSuggested) {
+        LOG_TRACE("cache.retention: check skipped (ready=%d legacy=%d repair_suggested=%d)",
+                  status.State == smatchet::persistence::LocalCacheState::Ready ? 1 : 0, status.UsingLegacyPath ? 1 : 0,
+                  status.RepairSuggested ? 1 : 0);
         return;
     }
     const std::shared_ptr<LocalCacheManager> cache = std::atomic_load(&Cache);
     if (!cache) {
+        LOG_TRACE("cache.retention: check skipped (no cache)");
         return;
     }
+    LOG_TRACE("cache.retention: check due: starting the sweep worker");
     retentionSweepRunning_.store(true);
     const std::weak_ptr<LocalCacheManager> weakCache = cache;
     const TrackerConfig cfg = ConfigManager::Load(); // served from its cache: no I/O on the UI thread
@@ -772,7 +878,10 @@ void AppController::RunCacheRetentionSweepOnWorker_(const std::weak_ptr<LocalCac
         if (cache->TryGetCacheMetaValue(kLastSweepKey, lastText)) {
             lastSweepSec = std::strtoll(lastText.c_str(), nullptr, 10);
         }
-        if (!persistence::RetentionSweepDue(nowSec, lastSweepSec)) {
+        const bool due = persistence::RetentionSweepDue(nowSec, lastSweepSec);
+        LOG_TRACE("cache.retention: sweep due=%d (last run %lld s ago)", due ? 1 : 0,
+                  lastSweepSec > 0 ? static_cast<long long>(nowSec - lastSweepSec) : -1LL);
+        if (!due) {
             return;
         }
 
@@ -802,6 +911,7 @@ void AppController::RunCacheRetentionSweepOnWorker_(const std::weak_ptr<LocalCac
                 toPurge.push_back(stats[i].BackendKey);
             }
         }
+        TraceRetentionPlan(stats, keep, toStamp, toPurge, nowSec);
         cache->StampCacheNamespacesSeen(toStamp, nowSec);
 
         // Every chunk asks again, outside the connection guard: stop for shutdown or a cache that is being replaced,
