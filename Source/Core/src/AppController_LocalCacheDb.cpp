@@ -81,6 +81,19 @@ void TraceStartupCacheOpenOutcome(const Outcome& outcome, bool isReopen, std::ch
               outcome.LegacyDropped, outcome.Error.c_str());
 }
 
+/// The UI thread's publish of an open, one line (a template for the same reason as the worker's outcome line).
+template <typename Outcome>
+void TraceStartupCachePublished(const Outcome& outcome, bool isReopen, unsigned openGeneration) {
+    if (!Logger::Instance().ShouldLog(LogLevel::Trace)) {
+        return;
+    }
+    LOG_TRACE("cache.open: published (state=%s, cache=%s, reopen=%d, generation=%u, legacy=%d, imported=%d, "
+              "rebuilt=%d)",
+              outcome.SessionOnly ? "SessionOnly" : "Ready", outcome.OpenedCache ? "yes" : "none", isReopen ? 1 : 0,
+              openGeneration, outcome.UsingLegacyPath ? 1 : 0, outcome.ImportedFrom.empty() ? 0 : 1,
+              outcome.Recovery.Rebuilt ? 1 : 0);
+}
+
 /// The retention sweep's plan for each namespace it scanned: kept (in use), stamped (clock starts or restarts) or due
 /// for a purge. Keys only; a key names a tracker site and account, never a secret.
 void TraceRetentionPlan(const std::vector<smatchet::persistence::CacheNamespaceStat>& stats,
@@ -497,11 +510,7 @@ void AppController::FinishStartupCacheOpen_(StartupCacheOpenOutcome outcome, boo
     SetLocalCacheStatus_(status, outcome.SessionOnly || (outcome.Recovery.Rebuilt && outcome.Recovery.FromThisLaunch));
     const unsigned openGeneration =
         localCacheOpenGeneration_.fetch_add(1, std::memory_order_acq_rel) + 1; // after the status, for its readers
-    LOG_TRACE("cache.open: published (state=%s, cache=%s, reopen=%d, generation=%u, legacy=%d, imported=%d, "
-              "rebuilt=%d)",
-              outcome.SessionOnly ? "SessionOnly" : "Ready", outcome.OpenedCache ? "yes" : "none", isReopen ? 1 : 0,
-              openGeneration, outcome.UsingLegacyPath ? 1 : 0, outcome.ImportedFrom.empty() ? 0 : 1,
-              outcome.Recovery.Rebuilt ? 1 : 0);
+    TraceStartupCachePublished(outcome, isReopen, openGeneration);
 
     if (outcome.LegacyDropped > 0 && offlineQueue_) {
         char buf[384];
