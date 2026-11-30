@@ -132,6 +132,44 @@ TEST_CASE("cache trace: the RP-4 pane-owned restore logs each saved set at Trace
     CHECK(AllAtTrace(pane));
 }
 
+TEST_CASE("cache trace: the cache path plan logs its inputs and outcome at Trace") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    const ScopedLogLevel level(LogLevel::Trace);
+    {
+        AppController app;
+        app.SetLegacyCacheImportEnabled(false);
+        app.PlanLocalCacheLocationForTest(ConfigManager::GetUserDataDirectory() + "trace_plan.sqlite");
+    }
+    // Paths go through RedactLogLine, so only the fixed parts of the line are matched.
+    const std::vector<LogEntry> plan = EntriesContaining("cache.open: path plan: configured='");
+    REQUIRE(plan.size() == 1u);
+    CHECK(plan[0].message.find("(absolute)") != std::string::npos);
+    CHECK(plan[0].message.find("legacy_import=off") != std::string::npos);
+    CHECK(AllAtTrace(plan));
+
+    Logger::Instance().Clear();
+    {
+        AppController app;
+        app.PlanLocalCacheLocationForTest(":memory:");
+        CHECK(app.GetLocalCacheDbPath() == ":memory:");
+    }
+    const std::vector<LogEntry> given = EntriesContaining("is used as given (memory or URI), no import candidates");
+    CHECK(given.size() == 1u);
+    CHECK(AllAtTrace(given));
+}
+
+TEST_CASE("cache trace: at Info level the cache path plan writes no Trace line") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    const ScopedLogLevel level(LogLevel::Info);
+    {
+        AppController app;
+        app.SetLegacyCacheImportEnabled(false);
+        app.PlanLocalCacheLocationForTest(ConfigManager::GetUserDataDirectory() + "trace_plan_info.sqlite");
+        app.PlanLocalCacheLocationForTest(":memory:");
+    }
+    CHECK(EntriesContaining("cache.open: path plan:").empty());
+}
+
 TEST_CASE("cache trace: at Info level the same paths write no Trace line") {
     smatchet_tests::OfflineQueueTestEnvGuard env;
     TempDb openDb("trace_info_open.sqlite");

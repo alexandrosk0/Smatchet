@@ -92,9 +92,13 @@ bool LoadSavedRowsOnce(Deps& deps, StoreLoadLatch& latch, const std::string& bac
             bool loaded = false;
             ScopeExit releaseOnFailure([&latch, &backendKey, &loaded, kind]() {
                 if (!loaded) {
-                    LOG_TRACE("cache.lookup: saved %s rows for '%s' not loaded; retried after the backoff", kind,
-                              backendKey.c_str());
                     latch.MarkFailed(backendKey, Clock::now());
+                    // ScopeExit callables must not throw, and this one often runs while an exception unwinds.
+                    try {
+                        LOG_TRACE("cache.lookup: saved %s rows for '%s' not loaded; retried after the backoff", kind,
+                                  backendKey.c_str());
+                    } catch (...) { // catch-all-ok: a failed trace must not skip the release or terminate the unwind
+                    }
                 }
             });
             const auto rows = store->LoadLookups(backendKey, kind);

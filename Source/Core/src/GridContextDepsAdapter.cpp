@@ -174,7 +174,10 @@ bool GridContextDepsAdapter::StaleDeleteRetentionReady() const {
     }
     // A restore whose read failed stays unsettled (RP-4): this deferred stale delete is the moment to try again. No
     // SQLite here; the restore runs on a worker, one at a time.
-    LOG_TRACE("cache.paneowned: stale delete deferred for pane '%s': the saved owned id sets are not restored yet",
+    // Asked on every fetch pack, full or not, so this line says only that the check failed; the callers log the
+    // deferral itself when a stale delete was actually due.
+    LOG_TRACE("cache.paneowned: retention check for pane '%s': the saved owned id sets are not restored yet; "
+              "restore relaunched",
               ctx().PaneId.c_str());
     app_.LaunchPaneOwnedRestore_();
     return false;
