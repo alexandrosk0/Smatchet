@@ -432,6 +432,9 @@ bool InitAppAndPlugins(BootstrapContext& ctx, const TrackerConfig& cfg, const bo
 #endif
         // An explicit user-data directory is a sandbox: it never adopts a cache the user left at an older location.
         ctx.app->SetLegacyCacheImportEnabled(UserDataEnvOverride() == nullptr);
+        // The configured level (log_min_level / SMATCHET_LOG_LEVEL) before Initialize, so the cache path plan and the
+        // startup open are in a Trace log; the UI applies the same value again once it has loaded its config.
+        Logger::Instance().SetMinLevel(Logger::ParseLogLevelString(cfg.LogMinLevel, LogLevel::Info));
         ctx.app->Initialize(cfg.DbPath, cfg.TrackerType);
         ctx.pluginHost->OnStart(*ctx.app);
         return true;

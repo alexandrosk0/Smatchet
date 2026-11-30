@@ -482,6 +482,10 @@ ProbeSet ProbeAll(const std::vector<std::string>& candidates, const LegacyCacheI
         }
         probes.AnyExists = true;
         const LegacyCandidateInfo info = ProbeLegacyCandidate(candidates[i], options.BusyBudgetMs, options.Abort);
+        LOG_TRACE("cache.open: legacy probe '%s': %s pending=%lld tickets=%lld mtime=%lld", info.Path.c_str(),
+                  info.Error.empty() ? "readable" : (info.Busy ? "busy" : "corrupt"),
+                  static_cast<long long>(info.PendingLive), static_cast<long long>(info.TicketRows),
+                  static_cast<long long>(info.MtimeSec));
         if (info.Error.empty()) {
             probes.Readable.push_back(info);
         } else if (info.Busy) {
@@ -629,6 +633,9 @@ LegacyCacheImportResult ImportWithProbes(const std::string& target, const ProbeS
 LegacyCacheImportResult ImportUnderLock(const std::string& target, const std::vector<std::string>& candidates,
                                         const LegacyCacheImportOptions& options) {
     const ProbeSet probes = ProbeAll(candidates, options);
+    LOG_TRACE("cache.open: legacy probes: readable=%zu busy=%zu corrupt=%zu rejected=%zu any_exists=%d",
+              probes.Readable.size(), probes.Busy.size(), probes.Corrupt, probes.Rejected.size(),
+              probes.AnyExists ? 1 : 0);
     LegacyCacheImportResult result = ImportWithProbes(target, probes, options);
     std::vector<std::string> others = OthersThan(probes.Readable, result.LegacyPath);
     for (std::size_t i = 0; i < probes.Busy.size(); ++i) {
@@ -685,6 +692,7 @@ LegacyCacheImportResult ImportLegacyLocalCacheIfNeeded(const std::string& target
     result.OpenPath = target;
     try {
         if (target.empty() || PathExists(target)) {
+            LOG_TRACE("cache.open: legacy import not needed: the target exists");
             return result; // NotNeeded
         }
         std::error_code ec;
@@ -695,6 +703,11 @@ LegacyCacheImportResult ImportLegacyLocalCacheIfNeeded(const std::string& target
         const std::string lockPath = target + ".init-lock";
         const std::string note = MakeLockNote();
         const LockResult locked = AcquireInitLock(lockPath, note, options);
+        LOG_TRACE("cache.open: init-lock '%s': %s", lockPath.c_str(),
+                  locked == LockResult::Acquired
+                      ? "acquired"
+                      : (locked == LockResult::TimedOut ? "timed out"
+                                                        : (locked == LockResult::Aborted ? "aborted" : "not created")));
         if (locked == LockResult::Aborted) {
             result.Detail = "aborted";
             return result;

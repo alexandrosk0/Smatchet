@@ -13,6 +13,7 @@
 #include "ITrackerIssueMutations.h"
 #include "ITrackerIssueReader.h"
 #include "LocalCacheManager.h"
+#include "Logger.h"
 #include "NetworkUsageTracker.h"
 #include "SmatchetToast.h"
 
@@ -173,6 +174,8 @@ bool GridContextDepsAdapter::StaleDeleteRetentionReady() const {
     }
     // A restore whose read failed stays unsettled (RP-4): this deferred stale delete is the moment to try again. No
     // SQLite here; the restore runs on a worker, one at a time.
+    LOG_TRACE("cache.paneowned: stale delete deferred for pane '%s': the saved owned id sets are not restored yet",
+              ctx().PaneId.c_str());
     app_.LaunchPaneOwnedRestore_();
     return false;
 }

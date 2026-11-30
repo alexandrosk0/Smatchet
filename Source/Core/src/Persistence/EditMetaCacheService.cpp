@@ -161,6 +161,8 @@ void EditMetaCacheService::WarmIssueTypeEditMetaAtStartAsync(TrackerConfig track
             }
         }
     }
+    LOG_TRACE("cache.editmeta: type warm: %zu ticket(s), %zu scope(s) seen, %zu to warm (cap %zu)", tickets.size(),
+              indexByScope.size(), scopes.size(), static_cast<std::size_t>(smatchet::editmeta::kMaxScopesPerWarm));
     if (scopes.empty()) {
         return;
     }
@@ -188,6 +190,8 @@ void EditMetaCacheService::WarmIssueTypeEditMetaWorker(const std::vector<ScopeCa
             }
             if (i > 0) {
                 if (extraFetches == 0) {
+                    LOG_TRACE("cache.editmeta: warm budget spent: scope %s/%s stops after %zu candidate(s)",
+                              scope.Project.c_str(), scope.IssueTypeKey.c_str(), i);
                     triedAll = false;
                     break;
                 }
@@ -217,8 +221,13 @@ void EditMetaCacheService::WarmIssueTypeEditMetaWorker(const std::vector<ScopeCa
                 break;
             }
         }
+        LOG_TRACE("cache.editmeta: warm scope %s/%s: promoted=%d tried_all=%d failed_any=%d", scope.Project.c_str(),
+                  scope.IssueTypeKey.c_str(), promoted ? 1 : 0, triedAll ? 1 : 0, failedAny ? 1 : 0);
         if (!promoted && triedAll && !failedAny) {
             // Every candidate answered, none with an editable field: ask again in half an hour, not every warm.
+            LOG_TRACE("cache.editmeta: scope %s/%s has no representative answer; backing off %lld s",
+                      scope.Project.c_str(), scope.IssueTypeKey.c_str(),
+                      static_cast<long long>(smatchet::editmeta::kNoRepresentativeBackoffSec));
             const std::string scopeKey = smatchet::editmeta::BuildScopeStoreKey(scope.Project, scope.IssueTypeKey);
             std::lock_guard<std::mutex> lock(editMetaMutex_);
             scopeNoRepresentativeUntil_[InFlightKey(backendKey, scopeKey)] =
@@ -253,6 +262,9 @@ void EditMetaCacheService::EnsureSavedTypesLoaded(const std::string& backendKey)
                 item.Entry.loaded = true; // live stays false: a saved copy
                 restored.push_back(std::move(item));
             }
+            LOG_TRACE(
+                "cache.editmeta: saved scopes for '%s': %zu row(s), %zu restored (the rest too old or unreadable)",
+                key.c_str(), rows.size(), restored.size());
             {
                 std::lock_guard<std::mutex> lock(editMetaMutex_);
                 ScopeByProject& byProject = scopeEditMeta_[key];
@@ -599,6 +611,10 @@ VoidResult EditMetaCacheService::LoadIssueEditMeta(const std::shared_ptr<ITracke
     std::uint64_t scopeSeq = 0;
     const bool stale = StoreFetchResult(ticket, backendKey, issueId, hasScope ? &project : nullptr, issueTypeKey,
                                         variesPerIssue, fetched, promote, scopeSeq);
+    LOG_TRACE("cache.editmeta: fetch issue=%s gen=%llu ok=%d scope=%s/%s promote=%d save=%d superseded=%d",
+              issueId.c_str(), static_cast<unsigned long long>(ticket.Gen), ok ? 1 : 0,
+              hasScope ? project.c_str() : "-", issueTypeKey.c_str(), promote ? 1 : 0, scopeSeq != 0 ? 1 : 0,
+              stale ? 1 : 0);
     const std::string& fetchError = fetched.Error;
     const IssueEditMetaCache& cache = fetched.Cache;
 

@@ -90,12 +90,16 @@ bool LoadSavedRowsOnce(Deps& deps, StoreLoadLatch& latch, const std::string& bac
                 return; // already released: the launch failed or this task was dropped
             }
             bool loaded = false;
-            ScopeExit releaseOnFailure([&latch, &backendKey, &loaded]() {
+            ScopeExit releaseOnFailure([&latch, &backendKey, &loaded, kind]() {
                 if (!loaded) {
+                    LOG_TRACE("cache.lookup: saved %s rows for '%s' not loaded; retried after the backoff", kind,
+                              backendKey.c_str());
                     latch.MarkFailed(backendKey, Clock::now());
                 }
             });
-            apply(backendKey, store->LoadLookups(backendKey, kind));
+            const auto rows = store->LoadLookups(backendKey, kind);
+            LOG_TRACE("cache.lookup: loaded %zu saved %s row(s) for '%s'", rows.size(), kind, backendKey.c_str());
+            apply(backendKey, rows);
             loaded = true;
             latch.MarkLoaded(backendKey);
         });
