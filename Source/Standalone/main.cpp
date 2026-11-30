@@ -891,6 +891,8 @@ static bool RenderOneFrame(GLFWwindow* window, SmatchetUI& mainWindow, AppContro
             boot.dx12->BeginFrame(bg); // premultiplied clear inside, matching the GL path
             boot.dx12->RenderDrawData(drawData);
             boot.dx12->Present(syncInterval);
+            // Cold-start timeline: set once, only on a frame that presented; later frames are one relaxed load.
+            smatchet::StartupTimeline::Mark(smatchet::StartupMark::FirstFramePresented);
         }
     } else {
         glViewport(0, 0, display_w, display_h);
@@ -899,9 +901,8 @@ static bool RenderOneFrame(GLFWwindow* window, SmatchetUI& mainWindow, AppContro
         glClear(GL_COLOR_BUFFER_BIT);
         ImGui_ImplOpenGL3_RenderDrawData(drawData);
         glfwSwapBuffers(window);
+        smatchet::StartupTimeline::Mark(smatchet::StartupMark::FirstFramePresented);
     }
-    // Cold-start timeline: set once; every later frame is one relaxed atomic load.
-    smatchet::StartupTimeline::Mark(smatchet::StartupMark::FirstFramePresented);
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
     // ImGui Test Engine bucket-E hookup. The engine is created /

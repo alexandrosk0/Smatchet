@@ -1,6 +1,6 @@
 // ColdStartScenario — launch-to-first-frame and cache-open-to-publish timings.
 // Reads the process-wide StartupTimeline (Source/Core/include/StartupTimeline.h) in OnFinish and reports three
-// extra result rows next to the usual UiPerfMonitor rows:
+// result rows, and only these:
 //   launch_to_first_frame_ms   — ProcessStart → FirstFramePresented
 //   launch_to_cache_publish_ms — ProcessStart → CacheOpenPublished
 //   cache_open_ms              — CacheOpenBegin → CacheOpenPublished
@@ -11,13 +11,16 @@
 // The startup rows carry `name`, `lastTotalMs` and `calls: 1` only: no p99Ms / maxMs / avgPerCallMs, because the
 // per-frame Pillar-1 ceilings in perf-compare.py do not apply to a once-per-process span, and calls < the
 // min_baseline_calls floor keeps them out of the relative gate until a baseline policy for them exists.
+// No UiPerfMonitor rows: under --spawn the run starts at boot, so every per-frame scope's ring would hold the first
+// draw, the font atlas build and the cache-publish frame, and their p99 / max would trip the Pillar-1 ceilings on
+// startup frames. The steady-state frame after the open is the idle scenario's job.
+// A launch open that degraded to a session-only cache sets no CacheOpenPublished mark, so its cache rows are omitted
+// (a fast fallback to ':memory:' would read as an improvement) and the mark is listed in `missingMarks`.
 
 #include "Commands/Scenarios/IScenario.h"
 #include "StartupTimeline.h"
-#include "Ui/UiPerfRowsJson.h"
 
 #include <nlohmann/json.hpp>
-#include "UiPerfMonitor.h"
 
 #include <algorithm>
 #include <string>
@@ -77,7 +80,7 @@ class ColdStartScenario : public IScenario {
     }
 
     nlohmann::json OnFinish(IAppScenarioHost& /*app*/) override {
-        nlohmann::json rowsJson = UiPerfRowsToJson(UiPerfMonitor::Instance().GetLastFrameRows(/*includeP99=*/true));
+        nlohmann::json rowsJson = nlohmann::json::array();
         nlohmann::json timings = nlohmann::json::object();
         nlohmann::json missing = nlohmann::json::array();
         for (const StartupSpan& span : kStartupSpans) {

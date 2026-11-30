@@ -696,12 +696,14 @@ void RunRenderLoop(BootstrapContext& ctx, const std::function<bool()>& shouldSto
         // RunFrameLoop, and the mobile-texture-guard scenario forces its faults inside it.
         ImDrawData* drawData = ImGui::GetDrawData();
         smatchet::ui::GuardImGuiDynamicTextures(drawData);
+        bool presented = false; // a 0x0 DX12 frame skips Present and is not the first presented frame
         if (useDx12) {
             ctx.dx12->Resize(display_w, display_h);
             if (display_w > 0 && display_h > 0) {
                 ctx.dx12->BeginFrame(bg); // premultiplied clear inside, matching the GL path
                 ctx.dx12->RenderDrawData(drawData);
                 ctx.dx12->Present(smatchet::vsync::Enabled() ? 1 : 0);
+                presented = true;
             }
         } else {
             glViewport(0, 0, display_w, display_h);
@@ -709,8 +711,9 @@ void RunRenderLoop(BootstrapContext& ctx, const std::function<bool()>& shouldSto
             glClear(GL_COLOR_BUFFER_BIT);
             ImGui_ImplOpenGL3_RenderDrawData(drawData);
             glfwSwapBuffers(ctx.window);
+            presented = true;
         }
-        if (!firstFramePresented) {
+        if (presented && !firstFramePresented) {
             firstFramePresented = true;
             smatchet::StartupTimeline::Mark(smatchet::StartupMark::FirstFramePresented);
         }

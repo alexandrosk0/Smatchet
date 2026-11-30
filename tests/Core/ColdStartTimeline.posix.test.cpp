@@ -1,6 +1,7 @@
-// The cold-start timeline against the real headless AppController and the real scenario registry: the launch cache
-// open sets CacheOpenBegin / CacheOpenPublished once (a later Retry reopen does not move them), and the registered
-// `cold-start` scenario reports the three startup spans as result rows, or lists the marks it is missing.
+// The cold-start timeline against the real headless AppController and the real scenario registry: a launch cache
+// open that opens its file sets CacheOpenBegin / CacheOpenPublished, a session-only fallback publishes no open, a
+// Retry reopen sets neither, and the registered `cold-start` scenario reports the three startup spans (and no
+// UiPerfMonitor rows) as result rows, or lists the marks it is missing.
 // Linked into SmatchetCommandsTests (the full core archive), so the factory below is the production one.
 
 #include <doctest/doctest.h>
@@ -13,6 +14,7 @@
 #include "ConfigManager.h"
 #include "Persistence/LocalCacheStatusPure.h"
 #include "StartupTimeline.h"
+#include "UiPerfMonitor.h"
 
 #include <ghc/filesystem.hpp>
 #include <nlohmann/json.hpp>
@@ -64,30 +66,51 @@ bool Contains(const nlohmann::json& list, const std::string& value) {
 
 } // namespace
 
-TEST_CASE("cold-start timeline: the launch open marks begin and publish once; a reopen does not move them") {
+TEST_CASE("cold-start timeline: a launch open that opens the file marks begin and publish") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    StartupTimeline::ResetForTest();
+    StartupTimeline::Mark(StartupMark::ProcessStart);
+    const std::string dir = ConfigManager::GetUserDataDirectory() + "cold_start_timeline_ready_dir/";
+    ghc::filesystem::create_directories(dir);
+    TempDbFiles db(dir + "cache.sqlite");
+    AppController app;
+    app.StartStartupCacheOpenForTest(db.Path, kKey);
+    CHECK(StartupTimeline::IsMarked(StartupMark::CacheOpenBegin)); // set on the UI thread before the worker starts
+    REQUIRE(app.WaitForLocalCacheOpen(std::chrono::seconds(20)));
+    REQUIRE(app.GetLocalCacheStatus().State == LocalCacheState::Ready);
+    REQUIRE(StartupTimeline::IsMarked(StartupMark::CacheOpenPublished));
+    const double openMs = StartupTimeline::ElapsedMs(StartupMark::CacheOpenBegin, StartupMark::CacheOpenPublished);
+    const double publishMs = StartupTimeline::ElapsedMs(StartupMark::ProcessStart, StartupMark::CacheOpenPublished);
+    CHECK(openMs >= 0.0);
+    CHECK(publishMs >= openMs);
+    StartupTimeline::ResetForTest();
+}
+
+TEST_CASE("cold-start timeline: a session-only launch publishes no open, and a reopen sets neither mark") {
     smatchet_tests::OfflineQueueTestEnvGuard env;
     StartupTimeline::ResetForTest();
     StartupTimeline::Mark(StartupMark::ProcessStart);
     const std::string dir = ConfigManager::GetUserDataDirectory() + "cold_start_timeline_dir/";
     TempDbFiles db(dir + "cache.sqlite");
     AppController app;
-    // The directory is missing, so the launch open degrades to session-only: it is still the launch publish.
+    // The directory is missing, so the launch open degrades to session-only: a ':memory:' fallback is not a cache
+    // open, so no cache_open_ms span may come out of it.
     app.StartStartupCacheOpenForTest(db.Path, kKey);
-    CHECK(StartupTimeline::IsMarked(StartupMark::CacheOpenBegin)); // set on the UI thread before the worker starts
+    CHECK(StartupTimeline::IsMarked(StartupMark::CacheOpenBegin));
     REQUIRE(app.WaitForLocalCacheOpen(std::chrono::seconds(20)));
     REQUIRE(app.GetLocalCacheStatus().State == LocalCacheState::SessionOnly);
-    REQUIRE(StartupTimeline::IsMarked(StartupMark::CacheOpenPublished));
-    const double openMs = StartupTimeline::ElapsedMs(StartupMark::CacheOpenBegin, StartupMark::CacheOpenPublished);
-    const double publishMs = StartupTimeline::ElapsedMs(StartupMark::ProcessStart, StartupMark::CacheOpenPublished);
-    CHECK(openMs >= 0.0);
-    CHECK(publishMs >= openMs);
+    CHECK_FALSE(StartupTimeline::IsMarked(StartupMark::CacheOpenPublished));
 
+    // With no launch mark left for first-wins to hide behind, only the reopen guards keep the Retry open out of the
+    // timeline: both marks must stay unset after a reopen that succeeds.
+    StartupTimeline::ResetForTest();
+    StartupTimeline::Mark(StartupMark::ProcessStart);
     ghc::filesystem::create_directories(dir);
     REQUIRE(app.StartReopenLocalCache().has_value());
     REQUIRE(app.WaitForLocalCacheOpen(std::chrono::seconds(20)));
     CHECK(app.GetLocalCacheStatus().State == LocalCacheState::Ready);
-    CHECK(StartupTimeline::ElapsedMs(StartupMark::CacheOpenBegin, StartupMark::CacheOpenPublished) == openMs);
-    CHECK(StartupTimeline::ElapsedMs(StartupMark::ProcessStart, StartupMark::CacheOpenPublished) == publishMs);
+    CHECK_FALSE(StartupTimeline::IsMarked(StartupMark::CacheOpenBegin));
+    CHECK_FALSE(StartupTimeline::IsMarked(StartupMark::CacheOpenPublished));
     StartupTimeline::ResetForTest();
 }
 
@@ -119,9 +142,19 @@ TEST_CASE("cold-start scenario: registered, and reports the three startup spans 
     StartupTimeline::Mark(StartupMark::CacheOpenPublished);
     CHECK(scenario->IsDone(1)); // both waited-for marks are in
 
+    // A boot-frame scope already in UiPerfMonitor (the first draw, the font atlas build) must not reach the rows:
+    // its p99 / max would trip the per-frame Pillar-1 ceilings on startup frames.
+    UiPerfMonitor::Instance().Reset();
+    UiPerfMonitor::Instance().Record("ColdStartTest::BootFrame", std::chrono::milliseconds(500));
+    UiPerfMonitor::Instance().BeginFrame();
+    REQUIRE_FALSE(UiPerfMonitor::Instance().GetLastFrameRows().empty());
+
     const nlohmann::json out = scenario->OnFinish(app);
+    UiPerfMonitor::Instance().Reset();
     REQUIRE(out.contains("rows"));
     const nlohmann::json& rows = out["rows"];
+    CHECK(rows.size() == 3);
+    CHECK(FindRow(rows, "ColdStartTest::BootFrame") == nullptr);
     for (const char* name : {"launch_to_first_frame_ms", "launch_to_cache_publish_ms", "cache_open_ms"}) {
         INFO("row: " << name);
         const nlohmann::json* row = FindRow(rows, name);

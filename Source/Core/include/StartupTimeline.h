@@ -9,8 +9,8 @@
 //   ProcessStart        — first statement of the standalone main() (after the DLL search hardening), and the
 //                         Unreal host's SmatchetHost_Create (the plugin's StartupModule has no Core includes).
 //   CacheOpenBegin      — AppController::LaunchStartupCacheOpen_, the launch open (not a later reopen).
-//   CacheOpenPublished  — the end of AppController::FinishStartupCacheOpen_, the launch open (not a later reopen).
-//   FirstFramePresented — after the first present in each standalone frame loop (main.cpp, StandaloneAppBootstrap).
+//   CacheOpenPublished  — end of FinishStartupCacheOpen_, the launch open only, and not a session-only fallback.
+//   FirstFramePresented — the first presented/swapped frame in each standalone loop (a skipped 0x0 one is not).
 
 #include <atomic>
 #include <cstdint>

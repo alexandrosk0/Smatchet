@@ -87,6 +87,8 @@
         "Source/Core/src/AppController_Init.cpp",
         "Source/Core/src/Persistence/LocalCacheLocationMigration.cpp",
         "Source/Standalone/StandaloneAppBootstrap.cpp",
+        "Source/Standalone/main.cpp",
+        "Source/Core/src/Ui/SmatchetImGuiHost.cpp",
         "Source/Core/src/StartupTimeline.cpp",
         "Source/Core/include/StartupTimeline.h"
       ],

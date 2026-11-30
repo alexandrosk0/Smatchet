@@ -495,8 +495,10 @@ void AppController::FinishStartupCacheOpen_(StartupCacheOpenOutcome outcome, boo
         LOG_INFO("AppController: the local cache is open on its file again.");
         SyncWithBackendMode(nullptr, nullptr, smatchet::sync::SyncMode::Full);
     }
-    if (!isReopen) {
-        smatchet::StartupTimeline::Mark(smatchet::StartupMark::CacheOpenPublished); // the cold-start scenario reads it
+    if (!isReopen && !outcome.SessionOnly) {
+        // The cold-start scenario reads it. A session-only fallback is not a cache open: it leaves the mark unset, so
+        // no cache_open_ms row reads a fast ':memory:' degrade as an improvement.
+        smatchet::StartupTimeline::Mark(smatchet::StartupMark::CacheOpenPublished);
     }
 }
 
