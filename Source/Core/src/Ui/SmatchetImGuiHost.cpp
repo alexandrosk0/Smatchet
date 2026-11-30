@@ -29,6 +29,7 @@
 #include "imgui.h"
 #include "imgui_internal.h" // ImGuiContext::InputEventsTrail (per-frame activity sample)
 #include "Logger.h"
+#include "StartupTimeline.h"
 #include "imgui_impl_dx12.h"
 #include "SmatchetImGuiFonts.h"
 #include "Persistence/SrvHeapBudgetPure.h"
@@ -1177,6 +1178,9 @@ SmatchetImGuiHost* LookupHost(SmatchetImGuiHostHandle handle) {
 extern "C" {
 
 SmatchetImGuiHostHandle SmatchetHost_Create() {
+    // The Unreal plugin's StartupModule creates the host first, and it has no Core includes: the timeline origin is
+    // here.
+    smatchet::StartupTimeline::Mark(smatchet::StartupMark::ProcessStart);
     auto* host = new SmatchetImGuiHost(); // C-ABI handle — raw pointer is the public contract
     {
         std::lock_guard<std::mutex> lock(gHostHandleSetMutex);

@@ -20,6 +20,7 @@
 #include "Logger.h"
 #include "Persistence/CacheRetentionPolicyPure.h"
 #include "SmatchetLocalization.h"
+#include "StartupTimeline.h"
 // GridLiveContext::ticketSync_ and offlineQueue_ are member unique_ptrs that AppController.h only
 // forward-declares, so the pointees must be complete here for the method calls.
 #include "OfflineQueueService.h"
@@ -360,6 +361,10 @@ void AppController::LaunchStartupCacheOpen_(StartupCacheOpenRequest request) {
     if (shuttingDown_.load()) {
         return;
     }
+    if (!request.IsReopen) {
+        smatchet::StartupTimeline::Mark(
+            smatchet::StartupMark::CacheOpenBegin); // the launch open only: no I/O, set once
+    }
     cacheRecreating_.store(true);
     {
         smatchet::persistence::LocalCacheStatus status = GetLocalCacheStatus();
@@ -489,6 +494,9 @@ void AppController::FinishStartupCacheOpen_(StartupCacheOpenOutcome outcome, boo
     if (isReopen && outcome.Opened) {
         LOG_INFO("AppController: the local cache is open on its file again.");
         SyncWithBackendMode(nullptr, nullptr, smatchet::sync::SyncMode::Full);
+    }
+    if (!isReopen) {
+        smatchet::StartupTimeline::Mark(smatchet::StartupMark::CacheOpenPublished); // the cold-start scenario reads it
     }
 }
 

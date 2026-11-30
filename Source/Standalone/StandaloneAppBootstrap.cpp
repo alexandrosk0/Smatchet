@@ -33,6 +33,7 @@
 #include "SmatchetImageTextureCache.h"
 #include "SmatchetUI.h"
 #include "SmatchetUiSession.h"
+#include "StartupTimeline.h"
 #include "VsyncControl.h"
 
 #include "Logger.h"
@@ -640,6 +641,7 @@ void RunRenderLoop(BootstrapContext& ctx, const std::function<bool()>& shouldSto
     }
 
     const bool useDx12 = (ctx.renderer == StandaloneRenderer::Dx12);
+    bool firstFramePresented = false; // the cold-start mark is taken once, so later frames pay nothing
 
     while (!glfwWindowShouldClose(ctx.window)) {
         glfwPollEvents();
@@ -707,6 +709,10 @@ void RunRenderLoop(BootstrapContext& ctx, const std::function<bool()>& shouldSto
             glClear(GL_COLOR_BUFFER_BIT);
             ImGui_ImplOpenGL3_RenderDrawData(drawData);
             glfwSwapBuffers(ctx.window);
+        }
+        if (!firstFramePresented) {
+            firstFramePresented = true;
+            smatchet::StartupTimeline::Mark(smatchet::StartupMark::FirstFramePresented);
         }
         SmatchetApplyPendingWindowResize(ctx.window);
         SmatchetWritePendingScreenshot(ctx);

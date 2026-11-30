@@ -107,6 +107,7 @@ static bool g_MainWindowShownAfterFirstFrame = false;
 // UiDrawSession is defined in SmatchetUI.cpp (translation-unit global g_ui).
 // main.cpp reads requestFullScreenToggle and cfg.FullScreen after each frame.
 #include "SmatchetUiSession.h"
+#include "StartupTimeline.h"
 #include "ScreenshotCensor.h"      // log-a-bug-github — mosaic censor for the screenshot capture
 #include "Diagnostics/CrashSink.h" // log-a-bug-github phase 2 — crash marker + minidump survival
 #include "SmatchetCrashHandler.h"  // log-a-bug-github phase 2 — install OS crash handlers
@@ -899,6 +900,8 @@ static bool RenderOneFrame(GLFWwindow* window, SmatchetUI& mainWindow, AppContro
         ImGui_ImplOpenGL3_RenderDrawData(drawData);
         glfwSwapBuffers(window);
     }
+    // Cold-start timeline: set once; every later frame is one relaxed atomic load.
+    smatchet::StartupTimeline::Mark(smatchet::StartupMark::FirstFramePresented);
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
     // ImGui Test Engine bucket-E hookup. The engine is created /
@@ -1179,6 +1182,8 @@ int main(int argc, char** argv) {
     // kernel32 (always linked) and is declared by <windows.h>, included above.
     SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
 #endif
+    // Cold-start timeline origin (an atomic steady-clock stamp, no I/O): the cold-start scenario measures from here.
+    smatchet::StartupTimeline::Mark(smatchet::StartupMark::ProcessStart);
 
     smatchet::standalone::MainBootState boot;
 

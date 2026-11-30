@@ -437,6 +437,9 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         Core/AttachmentCachePure.test.cpp
         Core/AttachmentDiskCache.test.cpp
         Core/CappedBodyAccumulator.test.cpp
+        # The cold-start timeline marks (set once, ordered spans, missing marks); a cross-thread race case runs here.
+        Core/StartupTimeline.test.cpp
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/StartupTimeline.cpp"
         # The reader's default change / membership fetches keep the backend's error kind (S13).
         Core/TrackerIssueReaderDefaults.test.cpp
         # ITrackerIssueMutations::UpdateField's default body (header-only interface, local fake).
@@ -1504,6 +1507,8 @@ add_executable(SmatchetTests
     Core/AttachmentUncachedStore.test.cpp
     Core/AttachmentDiskCache.test.cpp
     Core/CappedBodyAccumulator.test.cpp
+    Core/StartupTimeline.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/StartupTimeline.cpp"
     Core/TrackerIssueReaderDefaults.test.cpp
     Core/TrackerIssueMutationsDefaults.test.cpp
     # error-message-quality-pass — pure Jira error-body extractor (errorMessages[]/errors{}
@@ -2563,6 +2568,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/AppControllerCacheRecreate.posix.test.cpp
         # The startup cache open on a worker: Opening gate, session-only degrade, retry, abort on destruction.
         Core/AppControllerStartupCacheOpen.posix.test.cpp
+        # The cold-start timeline marks from the launch cache open, and the registered cold-start scenario's rows.
+        Core/ColdStartTimeline.posix.test.cpp
         # ~AppController joins tasks launched while shutdown begins (#2308): a stress over the real controller.
         Core/AppControllerShutdown.posix.test.cpp
         # A pane's roster read (owned ids only) and the in-memory apply of a saved row (cache-hardening RP-2).
