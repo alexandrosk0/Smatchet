@@ -856,6 +856,9 @@ void SmatchetImGuiHost::RenderDrawData(SmatchetRendererBackend backend, void* na
             commandList->SetDescriptorHeaps(1, heaps);
         }
         ImGui_ImplDX12_RenderDrawData(drawData, commandList);
+        // Cold-start timeline: the engine presents the command list this records into, so the plugin's
+        // FirstFramePresented is the first frame drawn into it. Set once; later frames are one relaxed load.
+        smatchet::StartupTimeline::Mark(smatchet::StartupMark::FirstFramePresented);
     }
     ImplData->RenderingDraw.store(false, std::memory_order_release);
 #else

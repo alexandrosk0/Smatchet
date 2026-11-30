@@ -192,6 +192,8 @@ W1 and W3 add TRACE lines to their own new code in PR 1, under the § Interface 
 ## Verification (actual)
 *(populated post-ship — what was actually tested + result, passed / failed / not-run)*
 
+- **Gap (W5, not-run)**: no test checks that `StandaloneAppBootstrap::InitAppAndPlugins` applies `cfg.LogMinLevel` before `AppController::Initialize`. `CacheTraceLogging.posix.test.cpp` sets the level itself and drives the AppController test seams, and no test runs a full `Initialize`. Backlogged in `docs/self-improvement/categories/test/2026-11-30-bootstrap-log-level-order-has-no-test.md`.
+
 ## Archive (post-ship — DO IN THIS PR, never a follow-up)
 *The `git mv` is the step that reliably gets dropped. Bind it to the impl-log write: in the SAME PR that populates the three sections above —*
 1. *flip the § Status header to `shipped`,*

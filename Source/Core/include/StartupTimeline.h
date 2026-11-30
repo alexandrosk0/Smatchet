@@ -10,7 +10,8 @@
 //                         Unreal host's SmatchetHost_Create (the plugin's StartupModule has no Core includes).
 //   CacheOpenBegin      — AppController::LaunchStartupCacheOpen_, the launch open (not a later reopen).
 //   CacheOpenPublished  — end of FinishStartupCacheOpen_, the launch open only, and not a session-only fallback.
-//   FirstFramePresented — the first presented/swapped frame in each standalone loop (a skipped 0x0 one is not).
+//   FirstFramePresented — the first presented frame of a visible window in each standalone loop, never a skipped
+//                         0x0 one, and the first frame the Unreal host's RenderDrawData records for the engine.
 
 #include <atomic>
 #include <cstdint>

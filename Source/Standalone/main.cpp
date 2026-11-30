@@ -812,6 +812,18 @@ static void PumpPlatformEvents(GLFWwindow* window) {
     }
 }
 
+// Cold-start timeline FirstFramePresented: the first frame presented on a window the user can see. Under
+// SMATCHET_START_HIDDEN_UNTIL_FIRST_FRAME the first swap lands on the still-hidden window (the main loop shows and
+// re-maximizes it after RenderOneFrame), so that swap is skipped and the mark lands on the first swap after the show.
+static void MarkFirstVisibleFrame() noexcept {
+#if defined(SMATCHET_START_HIDDEN_UNTIL_FIRST_FRAME)
+    if (!g_MainWindowShownAfterFirstFrame) {
+        return;
+    }
+#endif
+    smatchet::StartupTimeline::Mark(smatchet::StartupMark::FirstFramePresented);
+}
+
 // Render exactly one frame: poll events, apply any pending font reload, run the
 // redaction-font swap window, build + draw the ImGui frame via the SEH-guarded
 // bridge, clear with the active theme background, render the draw data, and
@@ -892,7 +904,7 @@ static bool RenderOneFrame(GLFWwindow* window, SmatchetUI& mainWindow, AppContro
             boot.dx12->RenderDrawData(drawData);
             boot.dx12->Present(syncInterval);
             // Cold-start timeline: set once, only on a frame that presented; later frames are one relaxed load.
-            smatchet::StartupTimeline::Mark(smatchet::StartupMark::FirstFramePresented);
+            MarkFirstVisibleFrame();
         }
     } else {
         glViewport(0, 0, display_w, display_h);
@@ -901,7 +913,7 @@ static bool RenderOneFrame(GLFWwindow* window, SmatchetUI& mainWindow, AppContro
         glClear(GL_COLOR_BUFFER_BIT);
         ImGui_ImplOpenGL3_RenderDrawData(drawData);
         glfwSwapBuffers(window);
-        smatchet::StartupTimeline::Mark(smatchet::StartupMark::FirstFramePresented);
+        MarkFirstVisibleFrame();
     }
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
