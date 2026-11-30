@@ -52,6 +52,7 @@ ctest --preset ninja-fuzzer-linux                # -runs=0 smoke (loads seeds, e
 | `fuzz_locale_format_guard` | `smatchet::l10n::ConversionSpecifiers` / `FormatSpecifiersMatch` (locale format-string guard) | E2d (this PR) |
 | `fuzz_jira_map` | `smatchet::jira::AppendCachedTicketFromJiraSearchIssue` + `FindJiraTransitionId` / `ParseAvailableTransitionTargets` | Jira consuming layer |
 | `fuzz_jira_field_catalog` | `TrackerFieldCatalogPure` (`ParseFieldDefinition`, `ApplyCreateMetaToCatalog`, issue-type / component / board / sprint builders) | Jira consuming layer |
+| `fuzz_bounded_json` | `smatchet::json_safe::ParseBounded` / `ParseBoundedOrDiscarded` (the bounded parse every untrusted JSON ingress routes through; the first two input bytes set the depth and node caps) | command-input hardening |
 | `fuzz_duration_parse` | `TicketGridDurationSortPure::ParseDurationToSecondsForSort` (grid sort duration parser) | CPP_CODE_AUDIT.md #3/#19 |
 | `fuzz_semver_parse` | `smatchet::version::ParseSemanticVersion` (update-check release tag) | CPP_CODE_AUDIT.md #17 |
 | `fuzz_icon_origin` | `SmatchetFieldIconRender::detail` `ParseHttpOrigin` / `IconUrlHostAllowed` / `ResolveJiraIconUrlReference` / `EnsureSiteOrigin` / `DescribeIconUrlRefusal` (priority-icon same-origin check) | #2560 follow-up |

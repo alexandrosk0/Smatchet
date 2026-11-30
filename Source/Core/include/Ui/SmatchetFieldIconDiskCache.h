@@ -98,4 +98,15 @@ std::size_t PruneCacheDir(const std::string& cacheDir, std::uint64_t capBytes,
 /// Returns how many files were removed.
 std::size_t PurgeCacheDir(const std::string& cacheDir);
 
+/// Longest tracker-supplied string a trace line carries (TextForLog / UrlForLog), in bytes.
+constexpr std::size_t kMaxLoggedTextBytes = 200;
+
+/// A tracker-supplied string as a log line shows it: control bytes, CR/LF and ANSI sequences become spaces and
+/// secret shapes are redacted (smatchet::privacy::RedactLogLine), then it is capped at kMaxLoggedTextBytes, so a
+/// hostile value can neither forge a log line nor flood one.
+std::string TextForLog(const std::string& text);
+
+/// TextForLog of `url` with its query dropped, as the icon trace lines show a URL.
+std::string UrlForLog(const std::string& url);
+
 } // namespace SmatchetFieldIconDiskCache

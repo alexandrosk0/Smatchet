@@ -23,6 +23,7 @@
 #include "Ui/SmatchetToast.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <future>
 #include <memory>
@@ -657,7 +658,9 @@ void PostQueuedCreateToast(IMainThreadPoster& poster, const QueuedCreateOutcome&
 }
 
 // Starts the create on a tracked worker and returns at once; the outcome comes back as a toast (Pillar 2: neither
-// the tracker round-trip nor the SQLite queue insert may run on the UI thread). The live create is STARTED here, on
+// the tracker round-trip nor the SQLite queue insert may run on the UI thread). A refusal known before any work
+// (read-only mode, no tracker, the cache being recreated) is returned here instead, as the error result, so the
+// palette shows it inline as it did before the create moved off the UI thread. The live create is STARTED here, on
 // the UI thread: CreateIssueAsync reads the focused tracker, the field catalog and the cache namespace before it
 // launches its own worker, and those reads belong on the UI thread. Only the wait for it moves to the worker. The
 // offline create latches the focused pane's cache namespace here for the same reason: the worker runs later, and a
@@ -669,6 +672,12 @@ CommandResult StartCreateInBackground(IAppTicketMutations& app, IAppThreading& t
     IAppThreading* threadingPtr = &threading;
     const std::string projectKey = draft.ProjectKey;
     if (offline) {
+        const std::string refusal = app.OfflineCreateRefusal();
+        if (!refusal.empty()) {
+            LOG_WARN("ticket.create: the offline queue refused the create for project=%s before queueing: %s",
+                     projectKey.c_str(), refusal.c_str());
+            return CommandResult::Failure(ErrorCode::HandlerError, refusal);
+        }
         const std::string backendKey = app.LatchPendingActionTarget().BackendKey;
         LOG_TRACE("ticket.create: handing the offline create for project=%s to a worker, namespace latched=%s",
                   projectKey.c_str(), backendKey.empty() ? "(none; focused at insert)" : backendKey.c_str());
@@ -683,6 +692,13 @@ CommandResult StartCreateInBackground(IAppTicketMutations& app, IAppThreading& t
     } else {
         LOG_TRACE("ticket.create: starting the live create for project=%s; a worker waits for it", projectKey.c_str());
         const std::shared_future<IssueCreateResult> fut = app.CreateIssueAsync(draft).share();
+        // CreateIssueAsync settles its future before returning when it refuses up front; nothing is left to wait
+        // for, so the result goes back to the caller now.
+        if (fut.valid() && fut.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            LOG_TRACE("ticket.create: the live create for project=%s settled at once; returning it inline",
+                      projectKey.c_str());
+            return LiveCreateResult(WaitCreateResult(fut, projectKey));
+        }
         threading.LaunchBackgroundTask([threadingPtr, fut, projectKey]() {
             LOG_TRACE("ticket.create: worker waiting for the live create of project=%s", projectKey.c_str());
             const IssueCreateResult r = WaitCreateResult(fut, projectKey);
@@ -741,7 +757,8 @@ static void RegisterCreateCommand(CommandRegistry& reg, IAppTicketMutations& app
         "Creates the ticket on the tracker and returns {ok:true, issueKey}, or with offline=true saves it to the "
         "offline queue (sent on reconnect) and returns {queued:true, offlineId}. When dispatched on the UI thread "
         "(the command palette, a Lua ticket action) it returns {started:true, offline, projectKey} at once, creates "
-        "or queues in the background and shows the new key, or the error, as a toast. --dry-run returns "
+        "or queues in the background and shows the new key, or the error, as a toast; a refusal known up front "
+        "(read-only mode, no tracker, the cache unavailable) is still returned as the error. --dry-run returns "
         "{wouldDo:{projectKey, issueType, summary, offline}}. Example: "
         "ticket.create --projectKey=PROJ --summary=\"Fix auth bug\" --yes";
     c.Params = {

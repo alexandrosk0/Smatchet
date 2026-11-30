@@ -82,7 +82,7 @@ SmatchetFieldIconDiskCache::FetchFn ProductionFetch() {
     return [](const std::string& url) -> Result<SmatchetFieldIconDiskCache::IconBytes> {
         using R = Result<SmatchetFieldIconDiskCache::IconBytes>;
         constexpr std::size_t kCap = SmatchetFieldIconDiskCache::kMaxIconFileBytes;
-        const std::string shown = url.substr(0, url.find('?'));
+        const std::string shown = SmatchetFieldIconDiskCache::UrlForLog(url);
         // The body streams into a capped accumulator: the write callback refuses the chunk that would cross the
         // cap, which aborts the transfer, so a hostile tracker cannot make the worker buffer an unbounded body.
         CappedBodyAccumulator body(kCap, 16u * 1024u);
@@ -106,23 +106,24 @@ SmatchetFieldIconDiskCache::FetchFn ProductionFetch() {
         }
         if (r.error.code != cpr::ErrorCode::OK) {
             LOG_TRACE("FieldIcon: GET '%s' failed after %lld ms: transport error %d (%s)", shown.c_str(), elapsedMs,
-                      static_cast<int>(r.error.code), r.error.message.c_str());
+                      static_cast<int>(r.error.code), SmatchetFieldIconDiskCache::TextForLog(r.error.message).c_str());
             return R::Err(r.error.message);
         }
         if (r.status_code < 200 || r.status_code >= 300) {
             // A 3xx names where the tracker tried to send the fetch; its query is dropped like the URL's own.
             const auto location = r.header.find("Location");
             const std::string target =
-                location == r.header.end() ? std::string() : location->second.substr(0, location->second.find('?'));
+                location == r.header.end() ? std::string() : SmatchetFieldIconDiskCache::UrlForLog(location->second);
             LOG_TRACE("FieldIcon: GET '%s' refused: HTTP %ld after %lld ms%s%s (redirects are not followed)",
                       shown.c_str(), static_cast<long>(r.status_code), elapsedMs, target.empty() ? "" : ", Location ",
                       target.c_str());
             return R::Err("HTTP status " + std::to_string(r.status_code));
         }
         const auto contentType = r.header.find("Content-Type");
+        const std::string shownType =
+            contentType == r.header.end() ? std::string() : SmatchetFieldIconDiskCache::TextForLog(contentType->second);
         LOG_TRACE("FieldIcon: GET '%s' ok: HTTP %ld, %zu bytes, type '%s', %lld ms", shown.c_str(),
-                  static_cast<long>(r.status_code), body.Body().size(),
-                  contentType == r.header.end() ? "" : contentType->second.c_str(), elapsedMs);
+                  static_cast<long>(r.status_code), body.Body().size(), shownType.c_str(), elapsedMs);
         const std::string bytes = body.TakeBody();
         return R::Ok(SmatchetFieldIconDiskCache::IconBytes(bytes.begin(), bytes.end()));
     };
@@ -613,9 +614,11 @@ void TraceIconUrlRefusalOnce(const std::string& iconUrl, const std::string& doma
         traced.clear();
     }
     traced.insert(std::move(key));
+    // Both strings are tracker- or user-supplied: sanitised and capped so a hostile iconUrl cannot forge a line.
     LOG_TRACE("FieldIcon: priority iconUrl '%s' refused for site '%s': %s",
-              iconUrl.substr(0, iconUrl.find('?')).c_str(), domain.c_str(),
-              DescribeIconUrlRefusal(iconUrl, domain).c_str());
+              SmatchetFieldIconDiskCache::UrlForLog(iconUrl).c_str(),
+              SmatchetFieldIconDiskCache::TextForLog(domain).c_str(),
+              SmatchetFieldIconDiskCache::TextForLog(DescribeIconUrlRefusal(iconUrl, domain)).c_str());
 }
 
 /**

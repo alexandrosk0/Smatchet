@@ -1,8 +1,9 @@
 // ticket.create off the UI thread (#2580). The command palette dispatches on the UI thread with a frame loop
 // running: a live create must not wait there for the tracker round trip, nor an offline create for the SQLite
 // queue insert (Pillar 2). The handler hands both to a tracked worker, returns {started:true} at once and reports
-// the new key, the queue id or the error as a toast. A caller with no frame loop (the one-shot CLI) or on its own
-// thread (MCP) keeps the synchronous result.
+// the new key, the queue id or the error as a toast. A refusal known before any work is still returned inline, so
+// the palette shows it. A caller with no frame loop (the one-shot CLI) or on its own thread (MCP) keeps the
+// synchronous result.
 //
 // The fake tracker's create and queue insert block on a gate the test opens only AFTER Dispatch has returned: a
 // handler that waits for them inline cannot return {started:true}. A gate that is never opened settles after
@@ -105,6 +106,13 @@ class GatedTracker : public IAppTicketMutations {
     bool CreateOk = true;
     std::int64_t QueuedId = 77;
     std::string QueueRefusal;
+    // A refusal the app knows before any work: OfflineCreateRefusal's answer, and an up-front CreateIssueAsync
+    // refusal (its future is already settled when it returns, as AppController's read-only / no-backend checks do).
+    std::string OfflinePrecheckRefusal;
+    std::string LiveUpfrontRefusal;
+    // CreateIssueAsync hands out a future whose promise the test holds, so Abandon() can break it the way an app
+    // shutting down destroys the create task unrun.
+    bool HoldPromise = false;
 
     GatedTracker() : gateOpen_(gate_.get_future().share()) {}
     ~GatedTracker() override { Open(); } // a case that failed early still lets the pending create settle
@@ -122,6 +130,12 @@ class GatedTracker : public IAppTicketMutations {
     }
     int QueueCalls() const { return queueCalls_.load(); }
     int CreateCalls() const { return createCalls_.load(); }
+    // Destroys the held create promise without a value: its future reports std::future_errc::broken_promise.
+    void Abandon() {
+        std::lock_guard<std::mutex> lock(mu_);
+        held_.reset();
+    }
+    bool PromiseHandedOut() const { return handedOut_.load(); }
     // The focused pane's cache namespace, as the app's focus-following deps read it. A script's pane.next moves it.
     void Focus(const std::string& backendKey) {
         std::lock_guard<std::mutex> lock(mu_);
@@ -189,8 +203,23 @@ class GatedTracker : public IAppTicketMutations {
         return QueuedId;
     }
     // The tracker round trip stand-in: the returned future settles once the gate opens.
+    std::string OfflineCreateRefusal() const override { return OfflinePrecheckRefusal; }
     std::future<IssueCreateResult> CreateIssueAsync(const IssueDraft& draft, smatchet::ui::CancelToken) override {
         ++createCalls_;
+        if (!LiveUpfrontRefusal.empty()) {
+            std::promise<IssueCreateResult> refused;
+            IssueCreateResult err;
+            err.Error = LiveUpfrontRefusal;
+            refused.set_value(err);
+            return refused.get_future();
+        }
+        if (HoldPromise) {
+            std::lock_guard<std::mutex> lock(mu_);
+            held_ = std::make_unique<std::promise<IssueCreateResult>>();
+            std::future<IssueCreateResult> fut = held_->get_future();
+            handedOut_ = true;
+            return fut;
+        }
         const std::shared_future<void> open = gateOpen_;
         const std::string key = draft.ProjectKey + "-101";
         const bool ok = CreateOk;
@@ -212,8 +241,10 @@ class GatedTracker : public IAppTicketMutations {
 
   private:
     std::promise<void> gate_;
+    std::unique_ptr<std::promise<IssueCreateResult>> held_;
     std::shared_future<void> gateOpen_;
     std::atomic<bool> opened_{false};
+    std::atomic<bool> handedOut_{false};
     std::atomic<bool> createFinished_{false};
     std::atomic<bool> queueFinished_{false};
     std::atomic<int> queueCalls_{0};
@@ -425,5 +456,81 @@ TEST_CASE("ticket.create from a worker thread (MCP) waits on that thread and ret
     CHECK((*live.Data)["issueKey"] == "PROJ-101");
     REQUIRE(queued.Ok);
     CHECK((*queued.Data)["offlineId"] == 77);
+    CHECK(ui.Launches() == 0);
+}
+
+TEST_CASE("ticket.create from the palette returns a refusal known up front inline, with no worker and no toast") {
+    // The palette shows a failed result inline and stays open; only work that has started reports by toast.
+    SmatchetToastManager::Instance().ClearHistory();
+    GatedTracker tracker;
+    tracker.LiveUpfrontRefusal = "Read-only mode is enabled in Preferences.";
+    tracker.OfflinePrecheckRefusal = "The local database is being recreated, retry in a moment.";
+    FakeFrameLoop ui;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterTicketMutationCommands(reg, tracker);
+
+    const CommandResult live = reg.Dispatch("ticket.create", kLiveArgs, PaletteCtx(ui));
+    REQUIRE_FALSE(live.Ok);
+    CHECK(live.Error.Code == ErrorCode::BackendError);
+    CHECK(live.Error.Message == "Create failed: Read-only mode is enabled in Preferences.");
+
+    const CommandResult queued = reg.Dispatch("ticket.create", kOfflineArgs, PaletteCtx(ui));
+    REQUIRE_FALSE(queued.Ok);
+    CHECK(queued.Error.Code == ErrorCode::HandlerError);
+    CHECK(queued.Error.Message == tracker.OfflinePrecheckRefusal);
+    CHECK(tracker.QueueCalls() == 0); // refused before the insert was attempted
+
+    CHECK(ui.Launches() == 0);
+    CHECK(ui.PostedCount() == 0);
+    CHECK(SmatchetToastManager::Instance().History().empty());
+}
+
+TEST_CASE("ticket.create from the palette reports a create abandoned at shutdown (broken promise) as an error toast") {
+    // The worker is already waiting when the create's promise is destroyed unrun: WaitCreateResult turns the
+    // broken promise into a failed create, never an exception out of the background task.
+    SmatchetToastManager::Instance().ClearHistory();
+    GatedTracker tracker;
+    tracker.HoldPromise = true;
+    FakeFrameLoop ui;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterTicketMutationCommands(reg, tracker);
+
+    const CommandResult r = reg.Dispatch("ticket.create", kLiveArgs, PaletteCtx(ui));
+    REQUIRE(r.Ok);
+    CHECK((*r.Data)["started"] == true);
+    CHECK(ui.Launches() == 1);
+
+    tracker.Abandon();
+    ui.JoinWorkers();
+    CHECK(ui.Drain() == 1);
+    const ToastHistoryEntry* toast = LastToast();
+    REQUIRE(toast != nullptr);
+    CHECK(toast->Title == NewIssueTitle());
+    CHECK(toast->Type == ToastType::Error);
+    CHECK(toast->Message.find("abandoned") != std::string::npos);
+}
+
+TEST_CASE("ticket.create inline (one-shot CLI) returns a create abandoned at shutdown as a failure") {
+    SmatchetToastManager::Instance().ClearHistory();
+    GatedTracker tracker;
+    tracker.HoldPromise = true;
+    FakeFrameLoop ui;
+    ui.FrameLoop = false;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterTicketMutationCommands(reg, tracker);
+    CommandContext ctx = PaletteCtx(ui);
+    ctx.Source = CommandSource::Cli;
+
+    CommandResult r;
+    std::thread caller([&]() { r = reg.Dispatch("ticket.create", kLiveArgs, ctx); });
+    // The caller blocks in fut.get() until the promise goes; wait for the create to be handed out first.
+    while (!tracker.PromiseHandedOut()) {
+        std::this_thread::yield();
+    }
+    tracker.Abandon();
+    caller.join();
+    REQUIRE_FALSE(r.Ok);
+    CHECK(r.Error.Code == ErrorCode::BackendError);
+    CHECK(r.Error.Message.find("abandoned") != std::string::npos);
     CHECK(ui.Launches() == 0);
 }

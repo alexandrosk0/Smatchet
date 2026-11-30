@@ -230,6 +230,34 @@ std::string ResolveJiraIconUrlReference(const std::string& iconUrl, const std::s
     return std::string();
 }
 
+namespace {
+
+// The scheme `t` is written with, lowercased, or empty when it has none. RFC 3986 scheme characters before the
+// first ':', which must come before any '/', '?' or '#'. "host.example:8080/x" is a host and port, not a scheme:
+// a dotted prefix only counts as a scheme when "//" follows it.
+std::string WrittenScheme(const std::string& t) {
+    const std::size_t colon = t.find(':');
+    if (colon == std::string::npos || colon == 0 || t.find_first_of("/?#") < colon) {
+        return std::string();
+    }
+    if (std::isalpha(static_cast<unsigned char>(t[0])) == 0) {
+        return std::string();
+    }
+    for (std::size_t i = 1; i < colon; ++i) {
+        const char c = t[i];
+        if (std::isalnum(static_cast<unsigned char>(c)) == 0 && c != '+' && c != '-' && c != '.') {
+            return std::string();
+        }
+    }
+    const std::string scheme = t.substr(0, colon);
+    if (scheme.find('.') != std::string::npos && t.compare(colon + 1, 2, "//") != 0) {
+        return std::string();
+    }
+    return ToLowerAsciiCopy(scheme);
+}
+
+} // namespace
+
 std::string DescribeIconUrlRefusal(const std::string& iconUrl, const std::string& jiraDomain) {
     if (!ResolveJiraIconUrlReference(iconUrl, jiraDomain).empty()) {
         return std::string();
@@ -238,18 +266,34 @@ std::string DescribeIconUrlRefusal(const std::string& iconUrl, const std::string
     if (t.empty()) {
         return "the iconUrl is empty";
     }
+    // The shape of the reference first: these are refused whatever the saved domain is, so the domain must not
+    // be blamed for them.
+    const std::string scheme = WrittenScheme(t);
+    if (!scheme.empty()) {
+        if (scheme != "http" && scheme != "https") {
+            return "scheme '" + scheme + "' is not http(s)";
+        }
+        if (t.compare(0, scheme.size(), scheme) != 0) {
+            return "scheme '" + t.substr(0, scheme.size()) + "' must be written in lowercase";
+        }
+        if (t.compare(scheme.size(), 3, "://") != 0) {
+            return "scheme '" + scheme + ":' is not followed by '//'";
+        }
+    } else if (t[0] != '/') {
+        return "a bare relative reference (no scheme and no leading '/')";
+    }
     HttpOrigin site;
     if (!ParseHttpOrigin(EnsureSiteOrigin(jiraDomain), site)) {
         return "the saved tracker domain is not a usable http(s) origin";
     }
     std::string absolute;
-    if (t.rfind("https://", 0) == 0 || t.rfind("http://", 0) == 0) {
+    if (!scheme.empty()) {
         absolute = t;
     } else if (t.rfind("//", 0) == 0) {
         absolute = site.Scheme + ":" + t;
-    } else if (t[0] != '/') {
-        return "a bare relative reference (no scheme and no leading '/')";
     } else {
+        // A "/path" reference joins any non-empty site origin, so it is refused only with no site at all, which
+        // the check above has already reported.
         return "the site-relative path could not be joined to the site origin";
     }
     HttpOrigin icon;
