@@ -1083,7 +1083,6 @@ OfflineQueueService::EvaluateFieldEditConflict(const PendingFieldEditRecord& row
     // silently — a transient failure retries (until the cap, then asks); a permanent failure
     // (4xx, TrackerError::IsRetryable()==false) asks immediately.
     std::vector<CachedTicket> freshTickets;
-    std::string fetchErr;
     bool fetchOk = false;
     bool fetchErrTransient = false;
     try {
@@ -1095,19 +1094,16 @@ OfflineQueueService::EvaluateFieldEditConflict(const PendingFieldEditRecord& row
         if (fetchOk) {
             freshTickets = std::move(fetchResult.value());
         } else {
-            fetchErr = fetchResult.error().Detail;
             // N12 item 13: the backend's structured kind decides retryability — no text sniff.
             fetchErrTransient = fetchResult.error().IsRetryable();
         }
     } catch (const std::exception& ex) {
         fetchOk = false;
-        fetchErr = ex.what();
         fetchErrTransient = false; // a thrown re-fetch is a bug shape, not a transport signal
         LOG_WARN("TickOfflineFieldEdits: conflict re-fetch threw issue=%s field=%s err=%s", row.IssueKey.c_str(),
                  row.FieldId.c_str(), ex.what());
     } catch (...) {
         fetchOk = false;
-        fetchErr = "unknown exception";
         fetchErrTransient = false;
         LOG_WARN("TickOfflineFieldEdits: conflict re-fetch threw (unknown) issue=%s field=%s", row.IssueKey.c_str(),
                  row.FieldId.c_str());

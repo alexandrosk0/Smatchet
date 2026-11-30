@@ -866,7 +866,7 @@ TrackerError GitHubClient::UpdateIssueFields(const std::string& issueId, const n
     BackendAuditTrail::AppendBegin("issue_update_fields", "github_client", issueId, auditOp,
                                    nlohmann::json{{"diff", BackendAuditTrail::MakeFieldDiffUnknownBefore(fields)}});
     // Single failure funnel — every reject below records the audit result exactly once.
-    auto fail = [&issueId, &auditOp](TrackerError error) {
+    auto fail = [&issueId, &auditOp](const TrackerError& error) {
         BackendAuditTrail::AppendResult("issue_update_fields", "github_client", issueId, auditOp, false, error.Detail);
         return error;
     };
