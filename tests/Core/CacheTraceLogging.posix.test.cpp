@@ -1,4 +1,4 @@
-// The cache-hardening Trace log (docs/plans/active/cache-hardening-followups.md W5): with the level at Trace the
+// The cache-hardening Trace log (docs/plans/cache-hardening-followups.md W5): with the level at Trace the
 // startup open and the RP-4 pane-owned restore write their `cache.open:` / `cache.paneowned:` lines, at Trace level;
 // at the default Info level none of them is written. Captured through the Logger's own in-memory ring
 // (GetEntriesSnapshot), the seam the in-app log viewer reads. Real headless AppController over temp-dir files.

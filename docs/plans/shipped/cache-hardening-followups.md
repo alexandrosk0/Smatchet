@@ -4,7 +4,7 @@
 
 > **Slug**: `cache-hardening-followups` (matches this file's basename without `.md`).
 >
-> **Status**: `active` — five workstreams (W1–W5) in two PRs; nothing implemented yet.
+> **Status**: `shipped` — W1, W3, W4 in #2583; W2, W5 in PR 2.
 >
 > **Mandatory rules cross-link**: see `AGENTS.md` § Project rules § Plan location, § Plan-doc safety, § Plan revision after implementation, § Plan stress-test, § Plan template, § Plan-doc perf-gate section.
 
@@ -184,21 +184,22 @@ W1 and W3 add TRACE lines to their own new code in PR 1, under the § Interface 
 - **Runtime log-level toggle** (Q-D): no action unless the user asks.
 
 ## Implementation log
-*(populated post-ship per `AGENTS.md` § Plan revision after implementation — bullet per shipped commit: `<sha> · <one-line summary>`)*
+- `08e6ac73` · PR 1 (#2583): W1, priority-icon fetch streaming cap (`CappedBodyAccumulator` through a cpr `WriteCallback`), `fuzz_icon_origin` + 18-seed corpus, `attack-surface.md` entry, icon strings sanitised in trace lines, `DescribeIconUrlRefusal` reason fix. W3, the palette `ticket.create` runs off the UI thread (Fixes #2580), inline up-front refusals (`IAppTicketMutations::OfflineCreateRefusal`), UI-thread namespace latch for offline create, broken-promise handling. W4, a pure-move split into `AppController_LocalCacheRebuild.cpp` and `Persistence/LocalCacheManager_Tickets.cpp`, plus the stale `EnsureLocalCacheForUiTest` comment. This plan.
+- PR 2 (this PR): W2, `StartupTimeline` (process start, cache-open begin, cache published, first frame), the `cold-start` scenario, perf-map rules for the cache, startup, ticket-mutation and icon files. W5, TRACE pass over the cache paths with subsystem prefixes, a "Diagnosing with a Trace log" section in `Persistence/AGENTS.md`, the `CacheTraceLogging` test, `StandaloneAppBootstrap` applying `LogMinLevel` before `Initialize`.
 
 ## Deviations from plan
-*(populated post-ship — what changed, removed, or deferred relative to the original plan, with one-line rationale per item)*
+- **W4 seams**: each file split two ways, not three. `AppController_LocalCacheRebuild.cpp` holds recreate/repair/reopen, and `LocalCacheManager_Tickets.cpp` holds the ticket-row methods. Both parents are under the 1,200-line ceiling, so no third TU was needed.
+- **W1 test seam**: `SetIconFetchFnForTest` replaces the whole fetch, so it cannot exercise the cap. A `ProductionFetchForTest(url)` seam plus a loopback `httplib` server test (`SmatchetFieldIconFetch.posix.test.cpp`) was added instead (Q-B: a loopback rig existed).
+- **W3 inline refusals**: a refusal known up front (read-only, no backend or queue, enqueue block) returns inline, as before. Only work that has started goes to the worker and reports through a toast. The new `IAppTicketMutations::OfflineCreateRefusal()` virtual does the offline checks cheaply on the UI thread.
+- **W2 coverage**: `ticket-mutations` and `SmatchetFieldIconRender*.cpp` were also mapped (the plan probe found them mapped to nothing). `cold-start` waits until `--maxFrames` when the launch open degrades to session-only, so a failed open never reports a cache-open time.
+- **W5 scope**: `KeyedLookupCache.h` internals are not traced, because its admission runs every frame; the services trace admission instead. Enqueue of creates and field edits keeps its existing INFO "queued … id=" lines. Backend keys like `Jira@host#hash` can be redacted by `RedactLogLine` at ingestion, which is unchanged (a user decision).
+- **W5 bootstrap**: `StandaloneAppBootstrap` now applies `cfg.LogMinLevel` before `AppController::Initialize`. Before this, startup lines could never reach a Trace log. This is logging-only.
+- **Open questions**: Q-A, `cold-start` is map-only and not in `perf-pr-fast-set.json`, with no baseline yet (left to the user). Q-B, yes (loopback rig). Q-C, confirmed (the restore stays unsettled after a 30 s open timeout). Q-D, config only.
 
 ## Verification (actual)
-*(populated post-ship — what was actually tested + result, passed / failed / not-run)*
+- PR 1 (#2583): SmatchetCommandsTests 161/161 and SmatchetTsanTests 1878/1878 (1 skipped). Mutation checks: reverting to UI-thread `.get()` fails the #2580 test, and an always-continue write callback fails the cap test. `fuzz_icon_origin` ran 61 s, 3.47M execs, no crash. CI 39/39 green.
+- PR 2: SmatchetCommandsTests 171/171 and SmatchetTsanTests 1884/1884 (1 skipped). The `StartupTimeline` unit tests and the `ColdStartTimeline` and `CacheTraceLogging` tests pass. The reopen-guard mutation check fails as expected. Lint gate, `pillar2-scan` and format are clean. Two gate reviewers confirmed no findings at Medium or above, and the Lows were fixed.
+- Not run: `perf-run.sh cold-start` against a real standalone build (none in the cloud containers), the MSVC/DX12 dual-target build (CI), and a Trace-level `--spawn` idle run to check for lines repeating every frame.
+- SmatchetTests (posix-core-check) had one failure outside this diff: `UTF-8 value round-trips to UTF-16 (CR Bundle A1)` in `SubprocessCapturePure.test.cpp`, likely locale. CI is authoritative.
 
 - **Gap (W5, not-run)**: no test checks that `StandaloneAppBootstrap::InitAppAndPlugins` applies `cfg.LogMinLevel` before `AppController::Initialize`. `CacheTraceLogging.posix.test.cpp` sets the level itself and drives the AppController test seams, and no test runs a full `Initialize`. Backlogged in `docs/self-improvement/categories/test/2026-11-30-bootstrap-log-level-order-has-no-test.md`.
-
-## Archive (post-ship — DO IN THIS PR, never a follow-up)
-*The `git mv` is the step that reliably gets dropped. Bind it to the impl-log write: in the SAME PR that populates the three sections above —*
-1. *flip the § Status header to `shipped`,*
-2. *`git mv docs/plans/active/<slug>.md docs/plans/shipped/<slug>.md`,*
-   > **Keep the literal `<slug>` placeholder in this committed step — do NOT expand it to this plan's real filename.**
-3. *regen the index: `bash agents/scripts/core/test-plan-index.sh --fix`.*
-
-*(Delete this `## Archive` block as part of step 2.)*
