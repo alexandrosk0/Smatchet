@@ -37,6 +37,8 @@ extern std::unique_ptr<smatchet::cmd::IScenario> MakeUserInfoNarrowSeparateScena
 extern std::unique_ptr<smatchet::cmd::IScenario> MakeAiChatHistoryRenderScenario();
 #endif
 extern std::unique_ptr<smatchet::cmd::IScenario> MakeIdleScenario();
+// Launch-to-first-frame and cache-open-to-publish timings from the StartupTimeline marks.
+extern std::unique_ptr<smatchet::cmd::IScenario> MakeColdStartScenario();
 // Gap map Tier 3 — registry-wide command error-envelope contract sweep (mutation-free:
 // every probe is rejected by the Dispatch guards before any handler runs).
 extern std::unique_ptr<smatchet::cmd::IScenario> MakeCommandContractSweepScenario();
@@ -116,6 +118,9 @@ void RegisterAllScenarios(ScenarioRunner& runner) {
     // shipped pillar-1 / pillar-2 fix doesn't regress, or establishes the
     // baseline floor against which other scenarios are compared.
     runner.RegisterFactory("idle", []() { return ::MakeIdleScenario(); });
+    // cold-start — the StartupTimeline spans of this process (meaningful under --spawn, a fresh process). Mapped in
+    // scripts/dev/perf-scenario-map.json; not in perf-pr-fast-set.json until it has a baseline.
+    runner.RegisterFactory("cold-start", []() { return ::MakeColdStartScenario(); });
     runner.RegisterFactory("command-contract-sweep", []() { return ::MakeCommandContractSweepScenario(); });
     runner.RegisterFactory("cell-edit-burst", []() { return ::MakeCellEditBurstScenario(); });
     runner.RegisterFactory("attachment-preview-open", []() { return ::MakeAttachmentPreviewOpenScenario(); });

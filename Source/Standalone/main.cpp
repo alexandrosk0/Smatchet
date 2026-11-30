@@ -107,6 +107,7 @@ static bool g_MainWindowShownAfterFirstFrame = false;
 // UiDrawSession is defined in SmatchetUI.cpp (translation-unit global g_ui).
 // main.cpp reads requestFullScreenToggle and cfg.FullScreen after each frame.
 #include "SmatchetUiSession.h"
+#include "StartupTimeline.h"
 #include "ScreenshotCensor.h"      // log-a-bug-github — mosaic censor for the screenshot capture
 #include "Diagnostics/CrashSink.h" // log-a-bug-github phase 2 — crash marker + minidump survival
 #include "SmatchetCrashHandler.h"  // log-a-bug-github phase 2 — install OS crash handlers
@@ -811,6 +812,18 @@ static void PumpPlatformEvents(GLFWwindow* window) {
     }
 }
 
+// Cold-start timeline FirstFramePresented: the first frame presented on a window the user can see. Under
+// SMATCHET_START_HIDDEN_UNTIL_FIRST_FRAME the first swap lands on the still-hidden window (the main loop shows and
+// re-maximizes it after RenderOneFrame), so that swap is skipped and the mark lands on the first swap after the show.
+static void MarkFirstVisibleFrame() noexcept {
+#if defined(SMATCHET_START_HIDDEN_UNTIL_FIRST_FRAME)
+    if (!g_MainWindowShownAfterFirstFrame) {
+        return;
+    }
+#endif
+    smatchet::StartupTimeline::Mark(smatchet::StartupMark::FirstFramePresented);
+}
+
 // Render exactly one frame: poll events, apply any pending font reload, run the
 // redaction-font swap window, build + draw the ImGui frame via the SEH-guarded
 // bridge, clear with the active theme background, render the draw data, and
@@ -890,6 +903,8 @@ static bool RenderOneFrame(GLFWwindow* window, SmatchetUI& mainWindow, AppContro
             boot.dx12->BeginFrame(bg); // premultiplied clear inside, matching the GL path
             boot.dx12->RenderDrawData(drawData);
             boot.dx12->Present(syncInterval);
+            // Cold-start timeline: set once, only on a frame that presented; later frames are one relaxed load.
+            MarkFirstVisibleFrame();
         }
     } else {
         glViewport(0, 0, display_w, display_h);
@@ -898,6 +913,7 @@ static bool RenderOneFrame(GLFWwindow* window, SmatchetUI& mainWindow, AppContro
         glClear(GL_COLOR_BUFFER_BIT);
         ImGui_ImplOpenGL3_RenderDrawData(drawData);
         glfwSwapBuffers(window);
+        MarkFirstVisibleFrame();
     }
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
@@ -1179,6 +1195,8 @@ int main(int argc, char** argv) {
     // kernel32 (always linked) and is declared by <windows.h>, included above.
     SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
 #endif
+    // Cold-start timeline origin (an atomic steady-clock stamp, no I/O): the cold-start scenario measures from here.
+    smatchet::StartupTimeline::Mark(smatchet::StartupMark::ProcessStart);
 
     smatchet::standalone::MainBootState boot;
 

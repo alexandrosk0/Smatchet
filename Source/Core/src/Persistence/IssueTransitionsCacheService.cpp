@@ -99,6 +99,9 @@ void IssueTransitionsCacheService::EnsureIssueTransitionsLoaded(const Transition
                                [&q](const LiveTransitions& live) { return live.FromStatusKey != q.FromStatusKey; })) {
         return; // in flight, current, offline, or inside the failure backoff
     }
+    // Past the admission only: once per fetch, never per frame.
+    LOG_TRACE("cache.lookup: transitions admitted issue=%s from_status=%s key='%s'", q.IssueId.c_str(),
+              q.FromStatusKey.c_str(), backendKey.c_str());
     const std::shared_ptr<ILookupCache> store = deps_.LookupCacheShared();
     const bool haveCfg = configSnapshot != nullptr;
     TrackerConfig cfg = haveCfg ? *configSnapshot : TrackerConfig();
@@ -119,8 +122,15 @@ void IssueTransitionsCacheService::EnsureIssueTransitionsLoaded(const Transition
                 LiveTransitions live;
                 live.IssueId = q.IssueId;
                 live.FromStatusKey = q.FromStatusKey;
-                live.ServerElsewhere =
-                    RememberLearned(backendKey, q, r.value(), store) == LearnOutcome::ServerElsewhere;
+                const LearnOutcome learned = RememberLearned(backendKey, q, r.value(), store);
+                live.ServerElsewhere = learned == LearnOutcome::ServerElsewhere;
+                LOG_TRACE("cache.lookup: transitions fetched issue=%s options=%zu learned=%s", q.IssueId.c_str(),
+                          r.value().size(),
+                          learned == LearnOutcome::Remembered
+                              ? "remembered"
+                              : (learned == LearnOutcome::Erased
+                                     ? "erased (tombstone)"
+                                     : (learned == LearnOutcome::ServerElsewhere ? "server-elsewhere" : "skipped")));
                 live.Options = std::move(r.value());
                 return FetchResult::Ok(std::move(live));
             };
@@ -144,6 +154,7 @@ void IssueTransitionsCacheService::InvalidateIssueTransitions(const std::string&
     if (issueId.empty()) {
         return;
     }
+    LOG_TRACE("cache.lookup: transitions invalidated issue=%s", issueId.c_str());
     live_.Invalidate(LiveKey(backendKey, issueId));
 }
 
@@ -214,12 +225,16 @@ void IssueTransitionsCacheService::EnsureLearnedLoaded(const std::string& backen
                           smatchet::limits::Get().LearnedWorkflowMaxAgeDays);
             }
             std::lock_guard<std::mutex> lock(learnedMutex_);
+            std::size_t tombstoned = 0;
             for (auto& kv : parsed) {
                 if (learnedErased_.count(kv.first) != 0) {
+                    ++tombstoned;
                     continue; // erased after this load read its row: the stored copy is obsolete
                 }
                 learned_.emplace(std::move(kv.first), std::move(kv.second)); // never overwrite a newer edge
             }
+            LOG_TRACE("cache.lookup: learned workflow for '%s': %zu row(s), %zu aged out, %zu tombstoned", key.c_str(),
+                      rows.size(), aged, tombstoned);
         });
 }
 
