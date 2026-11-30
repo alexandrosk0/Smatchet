@@ -443,6 +443,9 @@ class AppController : public IAppThreading,
     /// cache database path, so `StartRecreateLocalCacheDatabase` has a real file to withdraw, wipe and reopen without
     /// a full `Initialize`. No production caller.
     bool OpenLocalCacheFileForTest(const std::string& dbPath);
+    /// TEST SEAM (headless AppController tests): runs the cache path planner Initialize runs, without the rest of
+    /// Initialize. No production caller.
+    void PlanLocalCacheLocationForTest(const std::string& dbPath) { PlanLocalCacheLocation_(dbPath); }
     /// TEST SEAM (headless AppController tests): counts every time a pane's roster is brought up to date from the
     /// local cache (each time `RefreshLocalDataCheckedImpl_` reaches its read, and each time `ApplySavedRowToPane_`
     /// starts) into `counter`, which the test keeps past `~AppController` to see what the shutdown flush did. Set once

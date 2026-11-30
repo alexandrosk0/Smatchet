@@ -1284,6 +1284,8 @@ void OfflineQueueService::ReplayOneFieldEdit(const PendingFieldEditRecord& row, 
                                              ITrackerIssueReader* reader, ITrackerIssueMutations* mutations,
                                              IOfflineQueueDeps& depsRef, FieldEditReplayTally& tally) {
     const int kMaxReplayAttempts = OfflineQueueReplayPolicy::kMaxReplayAttempts;
+    LOG_TRACE("cache.queue: field edit replay id=%lld issue=%s field=%s attempts=%d", static_cast<long long>(row.Id),
+              row.IssueKey.c_str(), row.FieldId.c_str(), row.Attempts);
     if (OfflineQueueReplayPolicy::ShouldArchive(row.Attempts)) {
         char detailBuf[384];
         std::snprintf(detailBuf, sizeof(detailBuf),
@@ -1424,6 +1426,8 @@ void OfflineQueueService::ReplayOneCreate(const PendingCreate& pc, ISyncCache* c
                                           const std::vector<TrackerField>& catalog, const std::string& backendKey,
                                           IOfflineQueueDeps& depsRef, CreateReplayTally& tally) {
     const int kMaxReplayAttempts = OfflineQueueReplayPolicy::kMaxReplayAttempts;
+    LOG_TRACE("cache.queue: create replay id=%lld key='%s' attempts=%d", static_cast<long long>(pc.Id),
+              backendKey.c_str(), pc.Attempts);
     const auto archivePending = [&](const std::string& reason, const std::string& terminalError) -> bool {
         return RunCreateCacheMutation(
             "archive_pending_create", pc.Id, [&]() { cache->ArchivePendingCreate(pc.Id, reason, terminalError); },

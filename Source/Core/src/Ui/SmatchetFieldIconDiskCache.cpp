@@ -301,6 +301,8 @@ std::size_t PruneCacheDir(const std::string& cacheDir, std::uint64_t capBytes, s
         }
         const std::vector<std::string> victims =
             SelectIconPruneVictims(files, capBytes, NowFileClockSeconds(), tempGraceSeconds);
+        LOG_TRACE("FieldIconDiskCache: prune of '%s': %zu file(s), %zu to remove (cap %llu bytes)", cacheDir.c_str(),
+                  files.size(), victims.size(), static_cast<unsigned long long>(capBytes));
         for (const std::string& name : victims) {
             std::error_code rmEc;
             if (fs::remove(fs::path(cacheDir) / name, rmEc) && !rmEc) {

@@ -142,16 +142,20 @@ bool AttachmentDiskCache::Lookup(const std::string& ns, const std::string& url, 
         std::string metaPath;
         std::string metaJson;
         EntryMeta meta;
+        // Logged by entry key (a hash of namespace and URL), never by the URL itself.
         if (!ResolveEntryPath(key + "/" + kEntryMetaFileName, metaPath) ||
             !ReadSmallFile(metaPath, kMaxEntryMetaBytes, metaJson) || !ParseEntryMeta(metaJson, meta) ||
             meta.Url != url || meta.Namespace != ns) {
+            LOG_TRACE("cache.attach: miss entry=%s (no readable entry.json for this namespace and URL)", key.c_str());
             return false;
         }
         std::string dataPath;
         std::error_code ec;
         if (!ResolveEntryPath(key + "/" + meta.FileName, dataPath) || !fs::is_regular_file(fs::path(dataPath), ec)) {
+            LOG_TRACE("cache.attach: miss entry=%s (the data file is gone)", key.c_str());
             return false;
         }
+        LOG_TRACE("cache.attach: hit entry=%s", key.c_str());
         // Mark it used (LRU is by modification time); a failure only makes it evict a little sooner.
         fs::last_write_time(fs::path(dataPath), fs::file_time_type::clock::now(), ec);
         out.FilePath = dataPath;
@@ -192,9 +196,11 @@ Result<LocalAttachment, TrackerError> AttachmentDiskCache::Store(const std::stri
         // The file first, entry.json last: an entry without entry.json never counts as a hit.
         if (ec || !WriteCacheFile(dataPath, fetched.Bytes, true, writeErr) ||
             !WriteCacheFile(metaPath, metaJson, false, writeErr)) {
+            LOG_TRACE("cache.attach: store entry=%s failed (%zu bytes)", key.c_str(), fetched.Bytes.size());
             return StoreResult::Err(TrackerErrorUnknown("The attachment could not be saved to the cache: " +
                                                         (ec ? ec.message() : writeErr)));
         }
+        LOG_TRACE("cache.attach: stored entry=%s (%zu bytes)", key.c_str(), fetched.Bytes.size());
         LocalAttachment stored;
         stored.FilePath = dataPath;
         stored.Mime = mime;
@@ -239,6 +245,7 @@ std::size_t AttachmentDiskCache::PurgeAll() {
     } catch (const std::exception& ex) {
         LOG_WARN("AttachmentDiskCache::PurgeAll failed: %s", ex.what());
     }
+    LOG_TRACE("cache.attach: purge removed %zu entr(ies)", removed);
     return removed;
 }
 
@@ -265,7 +272,10 @@ void AttachmentDiskCache::Prune() {
         }
         // Orphaned temps first (an evicted entry goes whole, but sweeping it first costs nothing and keeps the
         // order simple); their size is already outside each entry's total.
+        std::size_t staleTemps = 0;
+        const std::size_t scanned = entries.size();
         for (const CacheEntryInfo& entry : entries) {
+            staleTemps += entry.StaleFiles.size();
             if (entry.StaleFiles.empty()) {
                 continue;
             }
@@ -286,7 +296,8 @@ void AttachmentDiskCache::Prune() {
                 fs::last_write_time(entryDir, dirTime, timeEc);
             }
         }
-        for (const std::string& key : SelectEvictions(std::move(entries), capBytes_, now, graceSeconds_)) {
+        const std::vector<std::string> evictions = SelectEvictions(std::move(entries), capBytes_, now, graceSeconds_);
+        for (const std::string& key : evictions) {
             std::error_code rmEc;
             fs::remove_all(root / key, rmEc);
             if (rmEc) {
@@ -294,6 +305,8 @@ void AttachmentDiskCache::Prune() {
                          rmEc.message().c_str());
             }
         }
+        LOG_TRACE("cache.attach: prune: %zu entr(ies) scanned, %zu stale temp(s), %zu evicted (cap %llu bytes)",
+                  scanned, staleTemps, evictions.size(), static_cast<unsigned long long>(capBytes_));
     } catch (const std::exception& ex) {
         LOG_WARN("AttachmentDiskCache::Prune failed: %s", ex.what());
     }

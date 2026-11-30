@@ -153,6 +153,9 @@ VoidResult AppController::StartCacheRebuild_(bool repair,
                                                            notReady, IsLocalCacheOpening(), status.UsingLegacyPath);
     if (!refusal.empty()) {
         cacheRecreating_.store(false);
+        LOG_TRACE("cache.rebuild: %s refused (not_ready=%d legacy=%d repair_suggested=%d): %s",
+                  repair ? "repair" : "recreate", notReady ? 1 : 0, status.UsingLegacyPath ? 1 : 0,
+                  status.RepairSuggested ? 1 : 0, refusal.c_str());
         return VoidResult::Err(refusal);
     }
     if (cacheRecreateWorker_.joinable()) {
@@ -220,6 +223,7 @@ void AppController::RunCacheRecreateWorker_(std::shared_ptr<std::vector<std::thr
         }
     }
     syncThreads->clear();
+    const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
     smatchet::sync::CacheRecreateOutcome outcome;
     try {
         outcome = RecreateCacheFilesOnWorker_(focusedCacheKey, repair);
@@ -232,6 +236,14 @@ void AppController::RunCacheRecreateWorker_(std::shared_ptr<std::vector<std::thr
         outcome.Repaired = repair;
         outcome.Error = "unknown error";
     }
+    LOG_TRACE(
+        "cache.rebuild: %s worker done in %lld ms: ok=%d wiped=%d recovered_rows=%lld incomplete_tables=%zu "
+        "error='%s'",
+        repair ? "repair" : "recreate",
+        static_cast<long long>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count()),
+        outcome.Ok ? 1 : 0, outcome.Wiped ? 1 : 0, static_cast<long long>(outcome.RecoveredRows),
+        outcome.IncompleteTables.size(), outcome.Error.c_str());
     // A completion is never dropped for a full queue; at shutdown the post is a no-op and the process is ending.
     mainThreadDispatcher.PostCompletionToMainThread(
         [this, outcome, onDone]() { FinishCacheRecreate_(outcome, onDone); });
@@ -249,14 +261,17 @@ bool AppController::WithdrawCacheOnUiThread_(std::shared_ptr<LocalCacheManager>&
     handedBack.reset(); // the posted task is now the promise's sole owner: a task the dispatcher drops breaks it
     while (future.wait_for(std::chrono::milliseconds(50)) != std::future_status::ready) {
         if (cacheRecreateAbort_.load() || shuttingDown_.load()) {
+            LOG_TRACE("cache.rebuild: withdraw abandoned: shutting down");
             return false;
         }
     }
     try {
         outOldCache = future.get();
     } catch (const std::future_error&) {
+        LOG_TRACE("cache.rebuild: withdraw abandoned: the UI-thread post was discarded");
         return false; // the post was discarded (shutdown)
     }
+    LOG_TRACE("cache.rebuild: withdrew the cache on the UI thread (%s)", outOldCache ? "a cache was open" : "none");
     return true;
 }
 
@@ -276,6 +291,8 @@ bool AppController::ReleaseWithdrawnCache_(std::shared_ptr<LocalCacheManager> ol
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
     const long holdersAtDeadline = oldCache.use_count();
+    LOG_TRACE("cache.rebuild: release: %ld other holder(s) after the %lld ms wait", holdersAtDeadline - 1,
+              static_cast<long long>(budget.count()));
     const std::weak_ptr<LocalCacheManager> oldCacheWeak = oldCache;
     oldCache.reset();
     if (const std::shared_ptr<LocalCacheManager> stillHeld = oldCacheWeak.lock()) {
@@ -295,6 +312,7 @@ bool AppController::ReleaseWithdrawnCache_(std::shared_ptr<LocalCacheManager> ol
         closedInTime = closed->WaitFor(std::chrono::milliseconds(50));
     }
     if (closedInTime) {
+        LOG_TRACE("cache.rebuild: release: the old cache is closed");
         return true;
     }
     if (cacheRecreateAbort_.load()) {
@@ -390,10 +408,13 @@ void AppController::RepairCacheFileOnWorker_(const std::string& focusedCacheKey,
     options.QuarantinedTo = &movedTo;
     options.FailAfterQuarantineForTest = repairFailAfterQuarantineForTest_;
     std::shared_ptr<LocalCacheManager> fresh;
+    LOG_TRACE("cache.rebuild: repair: opening with quarantine of the existing file");
     try {
         fresh = std::make_shared<LocalCacheManager>(localCacheDbPath_, options);
     } catch (const std::exception& ex) {
         outcome.Error = ex.what();
+        LOG_TRACE("cache.rebuild: repair: the quarantine open failed (moved=%d): %s", movedTo.empty() ? 0 : 1,
+                  ex.what());
         if (movedTo.empty()) {
             // The file never moved: put it back in use the ordinary way (a corrupt one is rebuilt by the constructor
             // itself), so the app is where it was before the repair was tried.
@@ -428,6 +449,9 @@ void AppController::RepairCacheFileOnWorker_(const std::string& focusedCacheKey,
     outcome.RecoveredRows = report.SalvagedRows;
     outcome.IncompleteTables = report.IncompleteTables;
     outcome.QuarantinedPath = report.QuarantinedPath;
+    LOG_TRACE("cache.rebuild: repair: quarantined to '%s', salvaged %lld row(s), %zu table(s) incomplete",
+              report.QuarantinedPath.c_str(), static_cast<long long>(report.SalvagedRows),
+              report.IncompleteTables.size());
     StampRebuiltCacheMigrations(*fresh, focusedCacheKey, "RepairLocalCacheDatabase");
     std::atomic_store(&Cache, fresh); // published only once it is fully set up
     outcome.Ok = true;
@@ -456,6 +480,8 @@ smatchet::sync::CacheRecreateOutcome AppController::RecreateCacheFilesOnWorker_(
     bool anyRemoved = false;
     const VoidResult removeResult = RemoveLocalCacheDbFiles(localCacheDbPath_, anyRemoved);
     outcome.Wiped = anyRemoved;
+    LOG_TRACE("cache.rebuild: recreate: file removal ok=%d any_removed=%d", removeResult.has_value() ? 1 : 0,
+              anyRemoved ? 1 : 0);
     if (!removeResult.has_value() && !anyRemoved) {
         outcome.Error = removeResult.error();
         try {
@@ -499,6 +525,9 @@ void AppController::FinishCacheRecreate_(
     // follow-up then cancels or duplicates. Every other pane replays its held request as before.
     const bool followUpSync = outcome.Ok;
     const bool foldFocused = followUpSync;
+    LOG_TRACE("cache.rebuild: finish on the UI thread: %s ok=%d wiped=%d (follow-up sync=%d)",
+              outcome.Repaired ? "repair" : "recreate", outcome.Ok ? 1 : 0, outcome.Wiped ? 1 : 0,
+              followUpSync ? 1 : 0);
     const TicketSyncService* const focusedSync = focusedContext().ticketSync_.get();
     for (TicketSyncService* svc : CollectPaneSyncServices_()) {
         svc->EndCacheTeardown(foldFocused && svc == focusedSync);

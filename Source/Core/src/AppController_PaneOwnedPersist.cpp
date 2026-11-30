@@ -82,15 +82,18 @@ bool AppController::PaneOwnedStaleDeleteReady_() const {
 void AppController::LaunchPaneOwnedRestore_() {
     // Any thread: no SQLite here; the restore reads on a worker.
     if (paneOwnedRestoreSettled_.load()) {
+        LOG_TRACE("cache.paneowned: restore already settled; posting the persist drain");
         PostPaneOwnedPersistDrain_(); // a publish: marks a withdrawn cache or a failed write left behind go out now
         return;
     }
     if (IsSessionOnly(localCacheState_.load(std::memory_order_acquire))) {
+        LOG_TRACE("cache.paneowned: restore not launched: the cache is session-only");
         return;
     }
     if (paneOwnedRestoreLaunched_.exchange(true)) {
         return; // one is on its way; a caller that needs the sets now waits for it in EnsurePaneOwnedIdsRestored_
     }
+    LOG_TRACE("cache.paneowned: restore launched on a worker");
     try {
         const std::shared_ptr<ClearFlagOnRelease> inFlight =
             std::make_shared<ClearFlagOnRelease>(&paneOwnedRestoreLaunched_);
@@ -122,10 +125,12 @@ void AppController::EnsurePaneOwnedIdsRestored_() {
             return;
         }
         if (IsSessionOnly(localCacheState_.load(std::memory_order_acquire))) {
+            LOG_TRACE("cache.paneowned: restore unsettled: the cache is session-only");
             return; // memory only: the file's sets are restored when StartReopenLocalCache publishes it
         }
         const std::shared_ptr<LocalCacheManager> cache = std::atomic_load(&Cache);
         if (!cache) {
+            LOG_TRACE("cache.paneowned: restore unsettled: no cache is open yet");
             return; // not open yet: the open's publish launches the restore again
         }
         // Re-read the state after the cache: FinishStartupCacheOpen_ publishes Cache a few lines before it sets the
@@ -135,6 +140,8 @@ void AppController::EnsurePaneOwnedIdsRestored_() {
         const std::uint8_t stateAfterLoad = localCacheState_.load(std::memory_order_acquire);
         if (IsSessionOnly(stateAfterLoad) ||
             stateAfterLoad == static_cast<std::uint8_t>(smatchet::persistence::LocalCacheState::Opening)) {
+            LOG_TRACE("cache.paneowned: restore unsettled: the cache state is %s",
+                      IsSessionOnly(stateAfterLoad) ? "SessionOnly" : "Opening");
             return;
         }
         std::vector<LocalCacheManager::BackendLookupRow> rows;
@@ -147,6 +154,7 @@ void AppController::EnsurePaneOwnedIdsRestored_() {
             LOG_WARN("AppController: the saved pane-owned id sets could not be read (retried later): %s", ex.what());
             return;
         }
+        LOG_TRACE("cache.paneowned: restore read %zu saved row(s)", rows.size());
         std::vector<DecodedPaneOwnedRow> decoded = DecodePaneOwnedRows(rows); // no lock held: Pillar 2
         {
             std::lock_guard<std::mutex> lock(paneOwnedDirtyMutex_);
@@ -161,6 +169,8 @@ void AppController::EnsurePaneOwnedIdsRestored_() {
                 if (pending != paneOwnedDirty_.end() && pending->second.ClearSaved) {
                     // The pane id was recycled for a new pane before this ran: the old pane's set is not its own. The
                     // erase's drain deletes the row.
+                    LOG_TRACE("cache.paneowned: restore skipped pane '%s' key '%s': the pane id was recycled",
+                              row.PaneId.c_str(), row.BackendKey.c_str());
                     ++skipped;
                     continue;
                 }
@@ -168,6 +178,8 @@ void AppController::EnsurePaneOwnedIdsRestored_() {
                 if (live != paneOwnedLiveKey_.end() && live->second != row.BackendKey) {
                     // The pane already synced under another key this session: a row under an older key is an orphan
                     // that would pin another site's rows on every launch. The drain deletes it.
+                    LOG_TRACE("cache.paneowned: restore skipped pane '%s' key '%s': the pane syncs under '%s' now",
+                              row.PaneId.c_str(), row.BackendKey.c_str(), live->second.c_str());
                     paneOwnedDirty_[row.PaneId];
                     ++skipped;
                     continue;
@@ -175,7 +187,11 @@ void AppController::EnsurePaneOwnedIdsRestored_() {
                 // A set this session already saved for that key is newer and stays, and so does a null entry: a
                 // Drop emptied the pane's set there this session, so the file's older row is not brought back.
                 paneOwnedSaved_[row.PaneId].insert(std::make_pair(row.BackendKey, row.Saved));
-                if (paneOwnedTicketIds_.SeedIfAbsent(row.BackendKey, row.PaneId, std::move(row.Seed))) {
+                const std::size_t savedIds = row.Seed.size();
+                const bool seeded = paneOwnedTicketIds_.SeedIfAbsent(row.BackendKey, row.PaneId, std::move(row.Seed));
+                LOG_TRACE("cache.paneowned: restore pane '%s' key '%s': %zu id(s), %s", row.PaneId.c_str(),
+                          row.BackendKey.c_str(), savedIds, seeded ? "seeded" : "kept the live set");
+                if (seeded) {
                     ++restored;
                 }
             }
@@ -187,6 +203,8 @@ void AppController::EnsurePaneOwnedIdsRestored_() {
 }
 
 void AppController::NotePaneOwnedDirtyLocked_(const std::string& paneId, PaneOwnedDirtyReason reason) {
+    LOG_TRACE("cache.paneowned: mark pane '%s' (%s)", paneId.c_str(),
+              reason == PaneOwnedDirtyReason::Erased ? "erased" : "changed");
     PaneOwnedDirty& dirty = paneOwnedDirty_[paneId];
     if (reason == PaneOwnedDirtyReason::Erased) {
         dirty.ClearSaved = true;
@@ -288,6 +306,7 @@ void AppController::MarkAllPaneOwnedDirty_() {
 
 void AppController::PostPaneOwnedPersistDrain_() {
     if (!paneOwnedRestoreSettled_.load()) {
+        LOG_TRACE("cache.paneowned: drain deferred: the restore has not settled");
         return; // the restore posts once it has settled: a write before it would replace rows it has not read
     }
     if (paneOwnedDrainQueued_.exchange(true)) {
@@ -313,6 +332,7 @@ void AppController::DrainPaneOwnedPersist_() {
         return;
     }
     const std::shared_ptr<LocalCacheManager> cache = std::atomic_load(&Cache);
+    LOG_TRACE("cache.paneowned: drain: %zu marked pane(s), cache=%s", work.size(), cache ? "open" : "withdrawn");
     std::map<std::string, PaneOwnedDirty> failed;
     bool overtaken = false;
     for (std::map<std::string, PaneOwnedDirty>::const_iterator it = work.begin(); it != work.end(); ++it) {
@@ -333,6 +353,7 @@ void AppController::DrainPaneOwnedPersist_() {
                 // Changed since the swap (every Set/Add/Drop/Forget/Erase marks under this lock): the snapshot may be
                 // older than what that change kept in paneOwnedSaved_ (a set it emptied, ids it dropped, an erase), and
                 // merging it would write the older state over the newer one. The newer mark's drain writes the pane.
+                LOG_TRACE("cache.paneowned: drain skipped pane '%s': marked again since the swap", paneId.c_str());
                 overtaken = true;
                 continue;
             }
@@ -357,7 +378,10 @@ void AppController::DrainPaneOwnedPersist_() {
             }
         }
         // An empty map deletes the pane's rows: an erase, or a pane that never had a non-empty set to keep.
-        if (!cache->ReplaceLookupRowsForCacheKey(paneowned::kPaneOwnedIdsKind, paneId, payloads)) {
+        const bool written = cache->ReplaceLookupRowsForCacheKey(paneowned::kPaneOwnedIdsKind, paneId, payloads);
+        LOG_TRACE("cache.paneowned: write pane '%s': %zu key row(s)%s -> %s", paneId.c_str(), payloads.size(),
+                  payloads.empty() ? " (delete)" : "", written ? "ok" : "failed, kept marked");
+        if (!written) {
             failed.insert(*it); // logged by the cache; an erase that never reached the file must not be forgotten
         }
     }

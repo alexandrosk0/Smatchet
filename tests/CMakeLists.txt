@@ -2578,6 +2578,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/AppControllerCacheRetention.posix.test.cpp
         # Each pane's owned id set saved and restored across a restart, and the stale-delete hold (RP-4).
         Core/AppControllerPaneOwnedPersist.posix.test.cpp
+        # The cache Trace log: the startup open and the pane-owned restore write their Trace lines, none at Info.
+        Core/CacheTraceLogging.posix.test.cpp
         # The production field-icon fetch over a real cpr GET against a loopback server: the streaming body cap
         # stops an oversized transfer, and no redirect is followed (the attack-surface icon-fetch entry).
         Core/SmatchetFieldIconFetch.posix.test.cpp
