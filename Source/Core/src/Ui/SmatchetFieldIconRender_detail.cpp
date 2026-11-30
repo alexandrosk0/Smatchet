@@ -8,6 +8,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <cstddef>
 #include <functional>
 #include <unordered_set>
@@ -32,7 +33,10 @@ std::string JoinDomainAndPath(std::string domain, const std::string& path) {
 std::string EnsureSiteOrigin(std::string domain) {
     // isspace trim: the same set ShouldUpgradeCleartextBase trims, so the prefix it tests is the one sliced below.
     domain = TrimCopyIsspace(domain);
-    while (!domain.empty() && (domain.back() == '/' || domain.back() == '\\')) {
+    // Whitespace that the slashes hid ("host \/") goes too, so the result is already trimmed and a second call
+    // returns it unchanged (found by fuzz_icon_origin).
+    while (!domain.empty() && (domain.back() == '/' || domain.back() == '\\' ||
+                               std::isspace(static_cast<unsigned char>(domain.back())) != 0)) {
         domain.pop_back();
     }
     if (domain.empty()) {
@@ -224,6 +228,42 @@ std::string ResolveJiraIconUrlReference(const std::string& iconUrl, const std::s
         return origin.empty() ? std::string() : JoinDomainAndPath(origin, t);
     }
     return std::string();
+}
+
+std::string DescribeIconUrlRefusal(const std::string& iconUrl, const std::string& jiraDomain) {
+    if (!ResolveJiraIconUrlReference(iconUrl, jiraDomain).empty()) {
+        return std::string();
+    }
+    const std::string t = TrimCopyAsciiWhitespace(iconUrl);
+    if (t.empty()) {
+        return "the iconUrl is empty";
+    }
+    HttpOrigin site;
+    if (!ParseHttpOrigin(EnsureSiteOrigin(jiraDomain), site)) {
+        return "the saved tracker domain is not a usable http(s) origin";
+    }
+    std::string absolute;
+    if (t.rfind("https://", 0) == 0 || t.rfind("http://", 0) == 0) {
+        absolute = t;
+    } else if (t.rfind("//", 0) == 0) {
+        absolute = site.Scheme + ":" + t;
+    } else if (t[0] != '/') {
+        return "a bare relative reference (no scheme and no leading '/')";
+    } else {
+        return "the site-relative path could not be joined to the site origin";
+    }
+    HttpOrigin icon;
+    if (!ParseHttpOrigin(absolute, icon)) {
+        return "not a plain http(s) origin (userinfo, a backslash, '%', whitespace or a control byte, or a bad host "
+               "or port)";
+    }
+    if (icon.Scheme != site.Scheme) {
+        return "scheme '" + icon.Scheme + "' differs from the site's '" + site.Scheme + "'";
+    }
+    if (icon.Host != site.Host) {
+        return "host '" + icon.Host + "' differs from the site's '" + site.Host + "'";
+    }
+    return "port " + std::to_string(icon.Port) + " differs from the site's " + std::to_string(site.Port);
 }
 
 std::string ResolveSlugFallbackIconUrl(const std::string& slug, const std::string& jiraDomain) {

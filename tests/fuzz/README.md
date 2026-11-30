@@ -52,6 +52,20 @@ ctest --preset ninja-fuzzer-linux                # -runs=0 smoke (loads seeds, e
 | `fuzz_locale_format_guard` | `smatchet::l10n::ConversionSpecifiers` / `FormatSpecifiersMatch` (locale format-string guard) | E2d (this PR) |
 | `fuzz_jira_map` | `smatchet::jira::AppendCachedTicketFromJiraSearchIssue` + `FindJiraTransitionId` / `ParseAvailableTransitionTargets` | Jira consuming layer |
 | `fuzz_jira_field_catalog` | `TrackerFieldCatalogPure` (`ParseFieldDefinition`, `ApplyCreateMetaToCatalog`, issue-type / component / board / sprint builders) | Jira consuming layer |
+| `fuzz_duration_parse` | `TicketGridDurationSortPure::ParseDurationToSecondsForSort` (grid sort duration parser) | CPP_CODE_AUDIT.md #3/#19 |
+| `fuzz_semver_parse` | `smatchet::version::ParseSemanticVersion` (update-check release tag) | CPP_CODE_AUDIT.md #17 |
+| `fuzz_icon_origin` | `SmatchetFieldIconRender::detail` `ParseHttpOrigin` / `IconUrlHostAllowed` / `ResolveJiraIconUrlReference` / `EnsureSiteOrigin` / `DescribeIconUrlRefusal` (priority-icon same-origin check) | #2560 follow-up |
+
+`fuzz_icon_origin` checks invariants as well as looking for crashes. Its input is `<domain>\n<iconUrl>`, or just an
+`iconUrl` checked against a fixed site. It aborts on any of these violations:
+
+- An accepted URL contains a backslash, or its authority contains `@`, `%`, whitespace or a control byte.
+- An accepted URL's origin differs from the site's.
+- A resolved reference is neither an accepted URL nor the site origin joined to a `/path` reference.
+- `EnsureSiteOrigin` returns a different result when applied a second time.
+
+Its first run found that last case: a domain saved as `host \` came back as `https://host ` with a trailing space,
+which no icon URL could match. The fix is covered by `corpus/icon_origin/site_trailing_ws_behind_slash`.
 
 The three E2c drivers fuzz the tracker-response **consuming** layer — the pure
 JSON→`CachedTicket` mappers that walk an already-parsed DOM with structural
