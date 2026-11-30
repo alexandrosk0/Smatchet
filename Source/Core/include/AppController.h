@@ -1131,6 +1131,9 @@ class AppController : public IAppThreading,
      */
     std::int64_t QueueCreateOffline(const IssueDraft& draft) override;
     std::int64_t QueueCreateOffline(const IssueDraft& draft, std::string& outError) override;
+    /// Same, under the cache namespace `backendKey` latched by the caller (empty: the focused pane's, read now).
+    std::int64_t QueueCreateOffline(const IssueDraft& draft, const std::string& backendKey,
+                                    std::string& outError) override;
 
     /**
      * Replay any queued offline creates. No-op when the queue is empty or the

@@ -468,9 +468,12 @@ std::int64_t OfflineQueueService::QueueCreateOffline(const IssueDraft& draft, co
     try {
         // Stamp the enqueuing context's backend namespace (multi-grid Slice 1c) — replay
         // strictly matches this key, so a create queued under Jira never replays against Plane.
-        const std::int64_t id =
-            cache->EnqueuePendingCreate(backendKey.empty() ? deps_.CacheBackendKey() : backendKey, payload);
-        LOG_INFO("OfflineQueueService: queued offline create id=%lld", static_cast<long long>(id));
+        const std::string stampKey = backendKey.empty() ? deps_.CacheBackendKey() : backendKey;
+        LOG_TRACE("OfflineQueueService::QueueCreateOffline: stamping namespace=%s (%s) project=%s", stampKey.c_str(),
+                  backendKey.empty() ? "focused pane at insert" : "latched by caller", draft.ProjectKey.c_str());
+        const std::int64_t id = cache->EnqueuePendingCreate(stampKey, payload);
+        LOG_INFO("OfflineQueueService: queued offline create id=%lld namespace=%s", static_cast<long long>(id),
+                 stampKey.c_str());
         BackendAuditTrail::AppendResult("offline_queue_create", "ui", std::string(), std::to_string(id), true,
                                         std::string(),
                                         nlohmann::json{{"pending_create_id", id}, {"draft", auditDraft}});

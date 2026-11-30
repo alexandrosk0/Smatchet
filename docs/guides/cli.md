@@ -314,7 +314,7 @@ Mutations — all destructive (`--yes`), dry-run supported where noted.
 | `ticket.transition` | `id`, `toStatus` *(both required)* | Change status. Dry-run supported. |
 | `ticket.add_comment` | `id`, `body` *(both required)* | Post plain-text comment. |
 | `ticket.add_worklog` | `id`, `seconds` *(both required)*, `started?`, `comment?` | Log time. `seconds` is converted to `1h 30m` notation. |
-| `ticket.create` | `projectKey`, `summary` *(both required)*, `issueType?`, `offline?` | Create live or queue offline. Dry-run supported. |
+| `ticket.create` | `projectKey`, `summary` *(both required)*, `issueType?`, `offline?` | Create live (`{ok, issueKey}`) or queue offline (`{queued, offlineId}`). From the palette or a Lua ticket action it returns `{started:true, offline, projectKey}` at once, creates or queues in the background and shows the new key, or the error, as a toast. Dry-run supported. |
 
 ```bash
 # Two-phase safe field edit
