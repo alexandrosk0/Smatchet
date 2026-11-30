@@ -577,14 +577,17 @@ struct QueuedCreateOutcome {
     std::string Refusal;
 };
 
-QueuedCreateOutcome QueueCreate(IAppTicketMutations& app, const IssueDraft& draft) {
+// `backendKey` is the cache namespace latched where the user acted; empty means the focused pane's, read at insert.
+QueuedCreateOutcome QueueCreate(IAppTicketMutations& app, const IssueDraft& draft, const std::string& backendKey) {
     QueuedCreateOutcome out;
-    out.QueueId = app.QueueCreateOffline(draft, out.Refusal);
+    out.QueueId = app.QueueCreateOffline(draft, backendKey, out.Refusal);
     if (out.QueueId > 0) {
-        LOG_INFO("ticket.create: queued offline create id=%lld project=%s", static_cast<long long>(out.QueueId),
-                 draft.ProjectKey.c_str());
+        LOG_INFO("ticket.create: queued offline create id=%lld project=%s namespace=%s",
+                 static_cast<long long>(out.QueueId), draft.ProjectKey.c_str(),
+                 backendKey.empty() ? "(focused at insert)" : backendKey.c_str());
     } else {
-        LOG_WARN("ticket.create: the offline queue refused the create for project=%s: %s", draft.ProjectKey.c_str(),
+        LOG_WARN("ticket.create: the offline queue refused the create for project=%s namespace=%s: %s",
+                 draft.ProjectKey.c_str(), backendKey.empty() ? "(focused at insert)" : backendKey.c_str(),
                  out.Refusal.empty() ? "(no reason given)" : out.Refusal.c_str());
     }
     return out;
@@ -656,17 +659,23 @@ void PostQueuedCreateToast(IMainThreadPoster& poster, const QueuedCreateOutcome&
 // Starts the create on a tracked worker and returns at once; the outcome comes back as a toast (Pillar 2: neither
 // the tracker round-trip nor the SQLite queue insert may run on the UI thread). The live create is STARTED here, on
 // the UI thread: CreateIssueAsync reads the focused tracker, the field catalog and the cache namespace before it
-// launches its own worker, and those reads belong on the UI thread. Only the wait for it moves to the worker.
+// launches its own worker, and those reads belong on the UI thread. Only the wait for it moves to the worker. The
+// offline create latches the focused pane's cache namespace here for the same reason: the worker runs later, and a
+// script that dispatches ticket.create then pane.next would otherwise stamp the create with the next pane's tracker,
+// which replay (an exact key match) would send it to or never send it at all.
 CommandResult StartCreateInBackground(IAppTicketMutations& app, IAppThreading& threading, const IssueDraft& draft,
                                       const std::string& summary, bool offline) {
     IAppTicketMutations* appPtr = &app;
     IAppThreading* threadingPtr = &threading;
     const std::string projectKey = draft.ProjectKey;
     if (offline) {
-        LOG_TRACE("ticket.create: handing the offline create for project=%s to a worker", projectKey.c_str());
-        threading.LaunchBackgroundTask([appPtr, threadingPtr, draft, summary]() {
-            LOG_TRACE("ticket.create: worker queueing the offline create for project=%s", draft.ProjectKey.c_str());
-            const QueuedCreateOutcome q = QueueCreate(*appPtr, draft);
+        const std::string backendKey = app.LatchPendingActionTarget().BackendKey;
+        LOG_TRACE("ticket.create: handing the offline create for project=%s to a worker, namespace latched=%s",
+                  projectKey.c_str(), backendKey.empty() ? "(none; focused at insert)" : backendKey.c_str());
+        threading.LaunchBackgroundTask([appPtr, threadingPtr, draft, summary, backendKey]() {
+            LOG_TRACE("ticket.create: worker queueing the offline create for project=%s namespace=%s",
+                      draft.ProjectKey.c_str(), backendKey.c_str());
+            const QueuedCreateOutcome q = QueueCreate(*appPtr, draft, backendKey);
             PostQueuedCreateToast(*threadingPtr, q, summary);
             LOG_TRACE("ticket.create: posted the offline-queue outcome toast (id=%lld)",
                       static_cast<long long>(q.QueueId));
@@ -718,7 +727,8 @@ static void RegisterCreateCommand(CommandRegistry& reg, IAppTicketMutations& app
             }
             if (offline) {
                 LOG_TRACE("ticket.create: queueing the offline create inline (the caller waits)");
-                return QueuedCreateResult(QueueCreate(app, draft));
+                // The insert runs now, on the caller's thread: the focused namespace it reads is the dispatch's.
+                return QueuedCreateResult(QueueCreate(app, draft, std::string()));
             }
             LOG_TRACE("ticket.create: creating live inline (the caller waits)");
             return LiveCreateResult(WaitCreateResult(app.CreateIssueAsync(draft).share(), projectKey));

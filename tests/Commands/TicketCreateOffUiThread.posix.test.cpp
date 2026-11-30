@@ -122,9 +122,24 @@ class GatedTracker : public IAppTicketMutations {
     }
     int QueueCalls() const { return queueCalls_.load(); }
     int CreateCalls() const { return createCalls_.load(); }
+    // The focused pane's cache namespace, as the app's focus-following deps read it. A script's pane.next moves it.
+    void Focus(const std::string& backendKey) {
+        std::lock_guard<std::mutex> lock(mu_);
+        focusedKey_ = backendKey;
+    }
+    // The namespace the queued create was stamped with.
+    std::string QueuedNamespace() const {
+        std::lock_guard<std::mutex> lock(mu_);
+        return queuedNamespace_;
+    }
 
     std::shared_ptr<const TrackerField> FindFieldSnapshotById(const std::string&) const override { return nullptr; }
-    PendingActionTarget LatchPendingActionTarget() const override { return PendingActionTarget(); }
+    PendingActionTarget LatchPendingActionTarget() const override {
+        PendingActionTarget target;
+        std::lock_guard<std::mutex> lock(mu_);
+        target.BackendKey = focusedKey_;
+        return target;
+    }
     PendingActionTarget LatchPendingActionTargetForPane(const std::string&) const override {
         return PendingActionTarget();
     }
@@ -147,16 +162,24 @@ class GatedTracker : public IAppTicketMutations {
     }
     std::int64_t QueueCreateOffline(const IssueDraft& draft) override {
         std::string ignored;
-        return QueueCreateOffline(draft, ignored);
+        return QueueCreateOffline(draft, std::string(), ignored);
     }
-    // The SQLite insert stand-in: blocks the calling thread until the gate opens.
-    std::int64_t QueueCreateOffline(const IssueDraft&, std::string& outError) override {
+    std::int64_t QueueCreateOffline(const IssueDraft& draft, std::string& outError) override {
+        return QueueCreateOffline(draft, std::string(), outError);
+    }
+    // The SQLite insert stand-in: blocks the calling thread until the gate opens, then stamps the create the way
+    // OfflineQueueService does: the given namespace, or with none the focused pane's, read at insert time.
+    std::int64_t QueueCreateOffline(const IssueDraft&, const std::string& backendKey, std::string& outError) override {
         ++queueCalls_;
         {
             std::lock_guard<std::mutex> lock(mu_);
             queueThread_ = std::this_thread::get_id();
         }
         const bool opened = gateOpen_.wait_for(kGateTimeout) == std::future_status::ready;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            queuedNamespace_ = backendKey.empty() ? focusedKey_ : backendKey;
+        }
         queueFinished_ = true;
         if (!opened) {
             outError = "gate never opened";
@@ -197,6 +220,8 @@ class GatedTracker : public IAppTicketMutations {
     std::atomic<int> createCalls_{0};
     mutable std::mutex mu_;
     std::thread::id queueThread_;
+    std::string focusedKey_ = "jira:A";
+    std::string queuedNamespace_;
 };
 
 // The palette's context: an explicit confirm (Shift+Enter) and the app's threading facet.
@@ -298,6 +323,33 @@ TEST_CASE("ticket.create --offline from the palette queues on a worker, not on t
     REQUIRE(toast != nullptr);
     CHECK(toast->Title == SmatchetLocalization::T("toast.queued_offline", "Queued Offline"));
     CHECK(toast->Message == SmatchetLocalization::Format("toast.lua_queued", "Queued: %s", "Fix auth bug"));
+    CHECK(toast->Type == ToastType::Info);
+}
+
+TEST_CASE("ticket.create --offline from the palette queues under the pane focused at dispatch, not when it runs") {
+    // A Lua ticket action runs ticket.create {offline=true} and then pane.next: focus moves to a pane on another
+    // tracker before the worker inserts. Replay matches the stamped namespace exactly, so the create must carry the
+    // namespace of the pane that was focused when it was dispatched.
+    SmatchetToastManager::Instance().ClearHistory();
+    GatedTracker tracker;
+    tracker.Focus("jira:A");
+    FakeFrameLoop ui;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterTicketMutationCommands(reg, tracker);
+
+    const CommandResult r = reg.Dispatch("ticket.create", kOfflineArgs, PaletteCtx(ui));
+    REQUIRE(r.Ok);
+    CHECK((*r.Data)["started"] == true);
+    CHECK_FALSE(tracker.QueueFinished());
+    tracker.Focus("plane:B"); // pane.next, before the worker's insert completes
+
+    tracker.Open();
+    ui.JoinWorkers();
+    REQUIRE(tracker.QueueCalls() == 1);
+    CHECK(tracker.QueuedNamespace() == "jira:A");
+    CHECK(ui.Drain() == 1);
+    const ToastHistoryEntry* toast = LastToast();
+    REQUIRE(toast != nullptr);
     CHECK(toast->Type == ToastType::Info);
 }
 
