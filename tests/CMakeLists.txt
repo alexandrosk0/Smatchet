@@ -248,6 +248,7 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         Core/SyncCacheContract.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_Lookup.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_Tickets.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_LeftViewHistory.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_PendingActions.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_PendingQueues.cpp"
@@ -1695,6 +1696,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/AdfToMarkdown.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_Lookup.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_Tickets.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_LeftViewHistory.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_PendingActions.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_PendingQueues.cpp"
@@ -2553,6 +2555,8 @@ set_tests_properties(android_openssl_failfast_no_base PROPERTIES
 if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
     add_executable(SmatchetCommandsTests
         Commands/BuiltinCommandsDispatch.test.cpp
+        # ticket.create from the palette runs the create / offline queue on a worker and toasts the outcome (#2580).
+        Commands/TicketCreateOffUiThread.posix.test.cpp
         Core/AppControllerFieldCatalog.posix.test.cpp
         # File-backed by design (named in .coderabbit.yaml's test rules): the cache recreate deletes and reopens
         # the database file, so this TU opens a real file inside the test env's temp directory.
@@ -2567,6 +2571,9 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/AppControllerCacheRetention.posix.test.cpp
         # Each pane's owned id set saved and restored across a restart, and the stale-delete hold (RP-4).
         Core/AppControllerPaneOwnedPersist.posix.test.cpp
+        # The production field-icon fetch over a real cpr GET against a loopback server: the streaming body cap
+        # stops an oversized transfer, and no redirect is followed (the attack-surface icon-fetch entry).
+        Core/SmatchetFieldIconFetch.posix.test.cpp
     )
     target_include_directories(SmatchetCommandsTests PRIVATE
         "${CMAKE_SOURCE_DIR}/Source/Core/include"

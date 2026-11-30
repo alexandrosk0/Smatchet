@@ -23,6 +23,9 @@
 #include "Ui/SmatchetToast.h"
 
 #include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <future>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -434,14 +437,18 @@ nlohmann::json BulkResultData(const BulkRunTotals& t) {
             {"skipped", t.Summary.Skipped}};
 }
 
-// The background run has no caller to return the per-row result to, so the totals reach the user as one toast.
+// A background run started from the UI thread has no caller left to return its result to: the outcome reaches the
+// user as one toast, pushed on the UI thread (the toast manager is UI-thread state). A completion post, so a
+// droppable-task overflow cannot lose it.
+void PostOutcomeToast(IMainThreadPoster& poster, const std::string& title, const std::string& message, ToastType type) {
+    poster.PostCompletionToMainThread(
+        [title, message, type]() { SmatchetToastManager::Instance().Push(title, message, type, 6000); });
+}
+
 void PostBulkTotalsToast(IMainThreadPoster& poster, const TrackerField& field, const bulk::BulkSummary& summary) {
     const std::string name = field.Name.empty() ? field.Id : field.Name;
     const std::string title = SmatchetLocalization::Format("grid.bulk.done_title", "Bulk edit: %s", name.c_str());
-    const std::string message = bulk::BulkSummaryText(summary);
-    const ToastType type = bulk::BulkSummaryToastType(summary);
-    poster.PostCompletionToMainThread(
-        [title, message, type]() { SmatchetToastManager::Instance().Push(title, message, type, 6000); });
+    PostOutcomeToast(poster, title, bulk::BulkSummaryText(summary), bulk::BulkSummaryToastType(summary));
 }
 
 // Checks the `mode` / `values` pair against the field before any row is planned: add / remove needs a multi-value
@@ -565,6 +572,143 @@ static void RegisterSetFieldBulkCommand(CommandRegistry& reg, IAppTicketMutation
     reg.Register(std::move(c));
 }
 
+// The outcome of an offline-queue create: the queue row id (> 0), or 0 and why.
+struct QueuedCreateOutcome {
+    std::int64_t QueueId = 0;
+    std::string Refusal;
+};
+
+// `backendKey` is the cache namespace latched where the user acted; empty means the focused pane's, read at insert.
+QueuedCreateOutcome QueueCreate(IAppTicketMutations& app, const IssueDraft& draft, const std::string& backendKey) {
+    QueuedCreateOutcome out;
+    out.QueueId = app.QueueCreateOffline(draft, backendKey, out.Refusal);
+    if (out.QueueId > 0) {
+        LOG_INFO("ticket.create: queued offline create id=%lld project=%s namespace=%s",
+                 static_cast<long long>(out.QueueId), draft.ProjectKey.c_str(),
+                 backendKey.empty() ? "(focused at insert)" : backendKey.c_str());
+    } else {
+        LOG_WARN("ticket.create: the offline queue refused the create for project=%s namespace=%s: %s",
+                 draft.ProjectKey.c_str(), backendKey.empty() ? "(focused at insert)" : backendKey.c_str(),
+                 out.Refusal.empty() ? "(no reason given)" : out.Refusal.c_str());
+    }
+    return out;
+}
+
+std::string QueueRefusalText(const QueuedCreateOutcome& q) {
+    return q.Refusal.empty() ? std::string("Failed to queue offline create.") : q.Refusal;
+}
+
+CommandResult QueuedCreateResult(const QueuedCreateOutcome& q) {
+    if (q.QueueId <= 0) {
+        return CommandResult::Failure(ErrorCode::HandlerError, QueueRefusalText(q));
+    }
+    return CommandResult::Success({{"queued", true}, {"offlineId", static_cast<long long>(q.QueueId)}});
+}
+
+// Waits for the live create. A create task destroyed unrun (the app is shutting down) breaks its promise: that is a
+// failed create, reported like any other, never an exception out of a background task.
+IssueCreateResult WaitCreateResult(const std::shared_future<IssueCreateResult>& fut, const std::string& projectKey) {
+    IssueCreateResult r;
+    try {
+        r = fut.get();
+    } catch (const std::future_error& e) {
+        LOG_WARN("ticket.create: the create for project=%s was abandoned before it finished: %s", projectKey.c_str(),
+                 e.what());
+        r = IssueCreateResult();
+        r.Error = "the create was abandoned before it finished (the app is shutting down).";
+    }
+    if (r.Ok) {
+        LOG_INFO("ticket.create: created %s in project=%s", r.IssueKey.c_str(), projectKey.c_str());
+    } else {
+        LOG_WARN("ticket.create: the create failed for project=%s: %s", projectKey.c_str(), r.Error.c_str());
+    }
+    return r;
+}
+
+CommandResult LiveCreateResult(const IssueCreateResult& r) {
+    if (!r.Ok) {
+        return CommandResult::Failure(ErrorCode::BackendError, "Create failed: " + r.Error);
+    }
+    return CommandResult::Success({{"ok", true}, {"issueKey", r.IssueKey}});
+}
+
+void PostCreateFailureToast(IMainThreadPoster& poster, const std::string& why) {
+    PostOutcomeToast(poster, SmatchetLocalization::T("toast.new_issue", "New issue"),
+                     SmatchetLocalization::Format("cmdpalette.run_failed", "Could not run: %s", why.c_str()),
+                     ToastType::Error);
+}
+
+void PostLiveCreateToast(IMainThreadPoster& poster, const IssueCreateResult& r) {
+    if (!r.Ok) {
+        PostCreateFailureToast(poster, "ticket.create: " + r.Error);
+        return;
+    }
+    PostOutcomeToast(poster, SmatchetLocalization::T("toast.new_issue", "New issue"),
+                     SmatchetLocalization::Format("quickcreate.created", "Created %s", r.IssueKey.c_str()),
+                     ToastType::Success);
+}
+
+void PostQueuedCreateToast(IMainThreadPoster& poster, const QueuedCreateOutcome& q, const std::string& summary) {
+    if (q.QueueId <= 0) {
+        PostCreateFailureToast(poster, "ticket.create --offline: " + QueueRefusalText(q));
+        return;
+    }
+    PostOutcomeToast(poster, SmatchetLocalization::T("toast.queued_offline", "Queued Offline"),
+                     SmatchetLocalization::Format("toast.lua_queued", "Queued: %s", summary.c_str()), ToastType::Info);
+}
+
+// Starts the create on a tracked worker and returns at once; the outcome comes back as a toast (Pillar 2: neither
+// the tracker round-trip nor the SQLite queue insert may run on the UI thread). A refusal known before any work
+// (read-only mode, no tracker, the cache being recreated) is returned here instead, as the error result, so the
+// palette shows it inline as it did before the create moved off the UI thread. The live create is STARTED here, on
+// the UI thread: CreateIssueAsync reads the focused tracker, the field catalog and the cache namespace before it
+// launches its own worker, and those reads belong on the UI thread. Only the wait for it moves to the worker. The
+// offline create latches the focused pane's cache namespace here for the same reason: the worker runs later, and a
+// script that dispatches ticket.create then pane.next would otherwise stamp the create with the next pane's tracker,
+// which replay (an exact key match) would send it to or never send it at all.
+CommandResult StartCreateInBackground(IAppTicketMutations& app, IAppThreading& threading, const IssueDraft& draft,
+                                      const std::string& summary, bool offline) {
+    IAppTicketMutations* appPtr = &app;
+    IAppThreading* threadingPtr = &threading;
+    const std::string projectKey = draft.ProjectKey;
+    if (offline) {
+        const std::string refusal = app.OfflineCreateRefusal();
+        if (!refusal.empty()) {
+            LOG_WARN("ticket.create: the offline queue refused the create for project=%s before queueing: %s",
+                     projectKey.c_str(), refusal.c_str());
+            return CommandResult::Failure(ErrorCode::HandlerError, refusal);
+        }
+        const std::string backendKey = app.LatchPendingActionTarget().BackendKey;
+        LOG_TRACE("ticket.create: handing the offline create for project=%s to a worker, namespace latched=%s",
+                  projectKey.c_str(), backendKey.empty() ? "(none; focused at insert)" : backendKey.c_str());
+        threading.LaunchBackgroundTask([appPtr, threadingPtr, draft, summary, backendKey]() {
+            LOG_TRACE("ticket.create: worker queueing the offline create for project=%s namespace=%s",
+                      draft.ProjectKey.c_str(), backendKey.c_str());
+            const QueuedCreateOutcome q = QueueCreate(*appPtr, draft, backendKey);
+            PostQueuedCreateToast(*threadingPtr, q, summary);
+            LOG_TRACE("ticket.create: posted the offline-queue outcome toast (id=%lld)",
+                      static_cast<long long>(q.QueueId));
+        });
+    } else {
+        LOG_TRACE("ticket.create: starting the live create for project=%s; a worker waits for it", projectKey.c_str());
+        const std::shared_future<IssueCreateResult> fut = app.CreateIssueAsync(draft).share();
+        // CreateIssueAsync settles its future before returning when it refuses up front; nothing is left to wait
+        // for, so the result goes back to the caller now.
+        if (fut.valid() && fut.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            LOG_TRACE("ticket.create: the live create for project=%s settled at once; returning it inline",
+                      projectKey.c_str());
+            return LiveCreateResult(WaitCreateResult(fut, projectKey));
+        }
+        threading.LaunchBackgroundTask([threadingPtr, fut, projectKey]() {
+            LOG_TRACE("ticket.create: worker waiting for the live create of project=%s", projectKey.c_str());
+            const IssueCreateResult r = WaitCreateResult(fut, projectKey);
+            PostLiveCreateToast(*threadingPtr, r);
+            LOG_TRACE("ticket.create: posted the live-create outcome toast (ok=%d)", r.Ok ? 1 : 0);
+        });
+    }
+    return CommandResult::Success({{"started", true}, {"offline", offline}, {"projectKey", projectKey}});
+}
+
 static void RegisterCreateCommand(CommandRegistry& reg, IAppTicketMutations& app) {
     Command c = MakeCommand(
         "ticket.create", "Create a new ticket (live or queued offline).",
@@ -584,27 +728,39 @@ static void RegisterCreateCommand(CommandRegistry& reg, IAppTicketMutations& app
             draft.ProjectKey = projectKey;
             draft.IssueTypeName = issueTypeName;
             draft.FieldValues["summary"] = summary;
+            // The choice is the calling THREAD, as for ticket.set_field_bulk: the palette and a Lua ticket action
+            // dispatch on the UI thread with a frame loop running, so the create goes to a worker and its outcome
+            // comes back as a toast (Pillar 2). Anywhere else the caller already waits on its own thread (MCP, a
+            // context without the threading facet), and the one-shot in-process CLI has no frame loop to show a
+            // toast and exits once the command returns, so those create inline and get the result.
+            const bool onUi = ctx.Threading != nullptr && ctx.Threading->IsOnUiThread();
+            const bool frameLoop = ctx.Threading != nullptr && ctx.Threading->HasFrameLoop();
+            LOG_TRACE("ticket.create: project=%s type=%s offline=%d summaryLen=%zu threading=%d onUi=%d frameLoop=%d",
+                      projectKey.c_str(), issueTypeName.c_str(), offline ? 1 : 0, summary.size(),
+                      ctx.Threading != nullptr ? 1 : 0, onUi ? 1 : 0, frameLoop ? 1 : 0);
+            if (onUi && frameLoop) {
+                return StartCreateInBackground(app, *ctx.Threading, draft, summary, offline);
+            }
             if (offline) {
-                std::string queueRefusal;
-                const std::int64_t qid = app.QueueCreateOffline(draft, queueRefusal);
-                if (qid <= 0) {
-                    return CommandResult::Failure(ErrorCode::HandlerError,
-                                                  queueRefusal.empty() ? std::string("Failed to queue offline create.")
-                                                                       : queueRefusal);
-                }
-                return CommandResult::Success({{"queued", true}, {"offlineId", static_cast<long long>(qid)}});
+                LOG_TRACE("ticket.create: queueing the offline create inline (the caller waits)");
+                // The insert runs now, on the caller's thread: the focused namespace it reads is the dispatch's.
+                return QueuedCreateResult(QueueCreate(app, draft, std::string()));
             }
-            auto fut = app.CreateIssueAsync(draft);
-            const auto result = fut.get();
-            if (!result.Ok) {
-                return CommandResult::Failure(ErrorCode::BackendError, "Create failed: " + result.Error);
-            }
-            return CommandResult::Success({{"ok", true}, {"issueKey", result.IssueKey}});
+            LOG_TRACE("ticket.create: creating live inline (the caller waits)");
+            return LiveCreateResult(WaitCreateResult(app.CreateIssueAsync(draft).share(), projectKey));
         });
     c.Destructive = true;
     c.Idempotent = false;
     c.DryRunSupported = true;
     c.AsyncSafe = false;
+    c.Description =
+        "Creates the ticket on the tracker and returns {ok:true, issueKey}, or with offline=true saves it to the "
+        "offline queue (sent on reconnect) and returns {queued:true, offlineId}. When dispatched on the UI thread "
+        "(the command palette, a Lua ticket action) it returns {started:true, offline, projectKey} at once, creates "
+        "or queues in the background and shows the new key, or the error, as a toast; a refusal known up front "
+        "(read-only mode, no tracker, the cache unavailable) is still returned as the error. --dry-run returns "
+        "{wouldDo:{projectKey, issueType, summary, offline}}. Example: "
+        "ticket.create --projectKey=PROJ --summary=\"Fix auth bug\" --yes";
     c.Params = {
         PString("projectKey", "Tracker project key (e.g. 'PROJ').", true),
         PString("summary", "Issue summary.", true),

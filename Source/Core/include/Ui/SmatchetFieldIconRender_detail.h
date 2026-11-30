@@ -61,6 +61,11 @@ bool IconUrlHostAllowed(const std::string& absoluteUrl, const std::string& jiraD
  *  domain. Empty when the reference is empty, malformed, or off-origin. */
 std::string ResolveJiraIconUrlReference(const std::string& iconUrl, const std::string& jiraDomain);
 
+/** Why ResolveJiraIconUrlReference(iconUrl, jiraDomain) refuses `iconUrl`, as one short sentence for a trace
+ *  line (which part of the origin differs, or which shape is refused). Empty exactly when the reference resolves.
+ *  Diagnostics only: the decision is ResolveJiraIconUrlReference's. */
+std::string DescribeIconUrlRefusal(const std::string& iconUrl, const std::string& jiraDomain);
+
 /** Same-origin fallback icon URL the Jira admin priorities page serves for a known slug:
  *  `<site origin>/images/icons/priorities/<slug>.png`. Empty when the domain or the slug is empty. */
 std::string ResolveSlugFallbackIconUrl(const std::string& slug, const std::string& jiraDomain);

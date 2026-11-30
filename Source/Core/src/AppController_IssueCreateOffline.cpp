@@ -6,6 +6,7 @@
 #include "MarkdownConvert.h"
 #include "OfflineQueueService.h"
 #include "PendingActionPolicyPure.h"
+#include "Sync/CacheRecreatingMessage.h"
 #include "Sync/PendingActionQueueService.h"
 #include "TextMerge.h"
 #include "TrackerFieldPayload.h"
@@ -218,8 +219,36 @@ std::int64_t AppController::QueueCreateOffline(const IssueDraft& draft) {
 }
 
 std::int64_t AppController::QueueCreateOffline(const IssueDraft& draft, std::string& outError) {
+    return QueueCreateOffline(draft, std::string(), outError);
+}
+
+std::int64_t AppController::QueueCreateOffline(const IssueDraft& draft, const std::string& backendKey,
+                                               std::string& outError) {
     outError.clear();
-    return offlineQueue_ ? offlineQueue_->QueueCreateOffline(draft, std::string(), &outError) : 0;
+    if (!offlineQueue_) {
+        LOG_WARN("AppController::QueueCreateOffline: no offline queue yet (project=%s)", draft.ProjectKey.c_str());
+        return 0;
+    }
+    LOG_TRACE("AppController::QueueCreateOffline: project=%s backendKey=%s", draft.ProjectKey.c_str(),
+              backendKey.empty() ? "(focused pane, read now)" : backendKey.c_str());
+    return offlineQueue_->QueueCreateOffline(draft, backendKey, &outError);
+}
+
+std::string AppController::OfflineCreateRefusal() const {
+    if (ConfigManager::Load().ReadOnlyMode) {
+        return "Read-only mode is enabled in Preferences.";
+    }
+    if (!offlineQueue_) {
+        return "The offline queue is not ready yet.";
+    }
+    const smatchet::persistence::CacheEnqueueBlock block = LocalCacheEnqueueBlock();
+    if (block != smatchet::persistence::CacheEnqueueBlock::None) {
+        return smatchet::sync::CacheEnqueueBlockedMessage(block);
+    }
+    if (!std::atomic_load(&Cache)) {
+        return "The local cache is not open.";
+    }
+    return std::string();
 }
 
 // GetPendingCreateCount / GetDeadPendingCreateCount / GetDeadPendingCreates / GetPendingCreates:

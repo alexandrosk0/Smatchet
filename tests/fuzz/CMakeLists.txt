@@ -380,3 +380,25 @@ smatchet_add_fuzz_target(fuzz_semver_parse
     INCLUDES
         "${_fuzz_core}/include"
     CORPUS semver_parse)
+
+# --- priority-icon same-origin confinement (#2560 follow-up) -----------------
+
+# The SmatchetFieldIconRender::detail origin checks ParseHttpOrigin / IconUrlHostAllowed /
+# ResolveJiraIconUrlReference / EnsureSiteOrigin / DescribeIconUrlRefusal: the check that keeps a tracker-supplied
+# priority `iconUrl` from aiming the unauthenticated icon GET at another origin (an SSRF if a parser differential
+# slips through). The driver asserts the confinement invariants, not just no-crash. Closure: the ImGui/cpr-free
+# _detail TU + TrackerHttpPure.cpp (EnsureSiteOrigin's cleartext-upgrade rule) + AiErrorRedact.cpp (its only
+# first-party dep); nlohmann for ParsePriorityJson, which lives in the same TU.
+smatchet_add_fuzz_target(fuzz_icon_origin
+    SOURCES
+        fuzz_icon_origin.cpp
+        "${_fuzz_core}/src/Ui/SmatchetFieldIconRender_detail.cpp"
+        "${_fuzz_core}/src/Tracker/TrackerHttpPure.cpp"
+        "${_fuzz_core}/src/AiErrorRedact.cpp"
+    INCLUDES
+        "${_fuzz_core}/include"
+        "${_fuzz_core}/include/Ui"
+        "${_fuzz_core}/include/Tracker"
+    LIBS
+        nlohmann_json::nlohmann_json
+    CORPUS icon_origin)

@@ -338,6 +338,7 @@ struct FakeMutations : IAppTicketMutations {
         LastWorklogTimeSpent = timeSpent;
         return Outcome(WorklogOutcome, "worklog rejected");
     }
+    using IAppTicketMutations::QueueCreateOffline; // the latched-namespace overload keeps its default
     std::int64_t QueueCreateOffline(const IssueDraft&) override { return QueuedId; }
     std::int64_t QueueCreateOffline(const IssueDraft&, std::string& outError) override {
         outError = QueueRefusal;

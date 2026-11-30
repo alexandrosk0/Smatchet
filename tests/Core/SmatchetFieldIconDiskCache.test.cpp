@@ -467,3 +467,20 @@ TEST_SUITE("SmatchetFieldIconDiskCache") {
         CHECK(Names(cacheDir) == std::vector<std::string>{"empty-current-shape-is-not-this"});
     }
 }
+
+TEST_CASE("UrlForLog / TextForLog — a tracker-supplied string cannot forge or flood a log line") {
+    // CR/LF and other control bytes become spaces, so the value stays on one line.
+    const std::string forged = UrlForLog("https://jira.example.com/p.png\r\nt=0 level=ERROR fake");
+    CHECK(forged.find('\n') == std::string::npos);
+    CHECK(forged.find('\r') == std::string::npos);
+    CHECK(TextForLog(std::string("a\x1b[31mred\x07")).find('\x1b') == std::string::npos);
+    // The query is dropped (it can carry a signature), and the length is capped.
+    CHECK(UrlForLog("https://jira.example.com/p.png?sig=abc") == "https://jira.example.com/p.png");
+    // Short space-separated words, so the long-token redaction pass leaves them for the cap to cut.
+    std::string longUrl = "https://jira.example.com/";
+    for (int i = 0; i < 1000; ++i) {
+        longUrl += "ab ";
+    }
+    CHECK(UrlForLog(longUrl).size() < kMaxLoggedTextBytes + 32);
+    CHECK(UrlForLog(longUrl).find("[truncated]") != std::string::npos);
+}

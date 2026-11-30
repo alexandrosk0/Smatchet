@@ -199,6 +199,16 @@ end
 ```
 
 ```lua
+-- ticket.create behaves the same way: from a UI-thread script it returns
+-- { started = true, offline = false, projectKey = "PROJ" } at once, and the new key (or the error) shows as a toast.
+-- Off the UI thread it waits and returns { ok = true, issueKey = "PROJ-123" } ({ queued = true, offlineId = N } offline).
+local c = commands.invoke("ticket.create", { projectKey = "PROJ", summary = "Fix auth bug", __confirm = true })
+if c.ok and c.data.issueKey then
+    print("created " .. c.data.issueKey)
+end
+```
+
+```lua
 -- Focus the next grid pane, then rename it.
 commands.invoke("pane.next")
 local r = commands.invoke("pane.rename", { title = "Blockers" })

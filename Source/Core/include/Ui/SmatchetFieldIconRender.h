@@ -48,6 +48,13 @@ bool TryGetInlineFieldIconTexture(const AppController& app, const TrackerField& 
 void SetIconFetchFnForTest(SmatchetFieldIconDiskCache::FetchFn fn);
 
 /**
+ * Test seam: the production fetch itself (one capped, no-redirect cpr GET of `url`), without the offline gate or
+ * the replaceable slot, so a test can drive the streaming size cap against a loopback server. Does network I/O:
+ * worker or test thread only.
+ */
+Result<SmatchetFieldIconDiskCache::IconBytes> ProductionFetchForTest(const std::string& url);
+
+/**
  * Test seam: use `domain` instead of the saved tracker domain for priority icons: relative `iconUrl`s and slug
  * fallbacks resolve against it, and absolute ones are host-checked against it. Pass an empty string to restore the
  * saved configuration. Thread-safe.

@@ -173,6 +173,10 @@ TEST_CASE("EnsureSiteOrigin — adds https:// to a bare host, keeps an explicit 
     // Leading vertical tab / form feed is trimmed before the scheme test, so the upgrade slices the right prefix.
     CHECK(EnsureSiteOrigin("\v\fhttp://jira.example.com/jira") == "https://jira.example.com/jira");
     CHECK(EnsureSiteOrigin("\vjira.example.com") == "https://jira.example.com");
+    // Whitespace hidden behind a trailing slash is stripped too, so the result is stable under a second call.
+    CHECK(EnsureSiteOrigin("jira.example.com \\") == "https://jira.example.com");
+    CHECK(EnsureSiteOrigin("jira.example.com\v//") == "https://jira.example.com");
+    CHECK(EnsureSiteOrigin(EnsureSiteOrigin("jira.example.com /")) == EnsureSiteOrigin("jira.example.com /"));
     CHECK(EnsureSiteOrigin("").empty());
     CHECK(EnsureSiteOrigin("   ").empty());
 }
@@ -291,4 +295,47 @@ TEST_CASE("ResolveJiraIconUrlReference — protocol-relative takes the site's sc
           "https://jira.example.com/p.png");
     CHECK(ResolveJiraIconUrlReference("//evil.com\\@jira.example.com/p.png", "jira.example.com").empty());
     CHECK(ResolveJiraIconUrlReference("//jira.example.com/p.png", "").empty());
+}
+
+TEST_CASE("DescribeIconUrlRefusal — empty exactly when the reference resolves, else names what differs") {
+    const std::string domain = "https://jira.example.com";
+    CHECK(DescribeIconUrlRefusal("https://jira.example.com/p.png", domain).empty());
+    CHECK(DescribeIconUrlRefusal("//jira.example.com/p.png", domain).empty());
+    CHECK(DescribeIconUrlRefusal("/images/p.png", domain).empty());
+
+    CHECK(DescribeIconUrlRefusal("   ", domain) == "the iconUrl is empty");
+    CHECK(DescribeIconUrlRefusal("https://jira.example.com/p.png", "") ==
+          "the saved tracker domain is not a usable http(s) origin");
+    CHECK(DescribeIconUrlRefusal("images/p.png", domain).find("bare relative") != std::string::npos);
+    CHECK(DescribeIconUrlRefusal("https://jira.example.com@evil.com/p.png", domain).find("not a plain") !=
+          std::string::npos);
+    CHECK(DescribeIconUrlRefusal("http://jira.example.com/p.png", domain) ==
+          "scheme 'http' differs from the site's 'https'");
+    CHECK(DescribeIconUrlRefusal("https://evil.example.net/p.png", domain) ==
+          "host 'evil.example.net' differs from the site's 'jira.example.com'");
+    CHECK(DescribeIconUrlRefusal("https://jira.example.com:8443/p.png", domain) ==
+          "port 8443 differs from the site's 443");
+    CHECK(DescribeIconUrlRefusal("//evil.example.net/p.png", domain).find("host 'evil.example.net'") !=
+          std::string::npos);
+}
+
+TEST_CASE("DescribeIconUrlRefusal — names the reference's own shape before blaming the site domain") {
+    const std::string domain = "https://jira.example.com";
+    // A non-http(s) scheme is not a "bare relative reference".
+    CHECK(DescribeIconUrlRefusal("ftp://jira.example.com/p.png", domain) == "scheme 'ftp' is not http(s)");
+    CHECK(DescribeIconUrlRefusal("data:image/png;base64,AAAA", domain) == "scheme 'data' is not http(s)");
+    CHECK(DescribeIconUrlRefusal("javascript:alert(1)", domain) == "scheme 'javascript' is not http(s)");
+    // ResolveJiraIconUrlReference matches the scheme in lowercase only; say so rather than "no scheme".
+    CHECK(DescribeIconUrlRefusal("HTTPS://jira.example.com/p.png", domain) ==
+          "scheme 'HTTPS' must be written in lowercase");
+    CHECK(DescribeIconUrlRefusal("https:/jira.example.com/p.png", domain) == "scheme 'https:' is not followed by '//'");
+    // A host and port with no scheme is a bare relative reference, not a scheme named after the host.
+    CHECK(DescribeIconUrlRefusal("jira.example.com:8080/p.png", domain).find("bare relative") != std::string::npos);
+    // These are refused whatever the domain is, so an unusable domain is not the reason given for them.
+    CHECK(DescribeIconUrlRefusal("images/p.png", "").find("bare relative") != std::string::npos);
+    CHECK(DescribeIconUrlRefusal("ftp://jira.example.com/p.png", "") == "scheme 'ftp' is not http(s)");
+    // The domain is still the reason when the reference itself is well formed.
+    CHECK(DescribeIconUrlRefusal("//jira.example.com/p.png", "") ==
+          "the saved tracker domain is not a usable http(s) origin");
+    CHECK(DescribeIconUrlRefusal("/images/p.png", "") == "the saved tracker domain is not a usable http(s) origin");
 }
