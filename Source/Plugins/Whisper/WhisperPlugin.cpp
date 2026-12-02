@@ -339,7 +339,10 @@ smatchet::cmd::Command BuildDownloadModelCommand() {
             return CommandResult::Failure(ErrorCode::HandlerError, "AppController unavailable");
         }
         std::string err;
-        if (!PluginOwnedDownloader().Start(*ctx.Threading, modelId, destDir, err)) {
+        // Command handlers run off the UI thread, so reading the persisted config here is allowed.
+        // The caller stamped the consent timestamp through the banner / Preferences first.
+        const TrackerConfig cfg = ConfigManager::Load();
+        if (!PluginOwnedDownloader().Start(*ctx.Threading, cfg, modelId, destDir, err)) {
             return CommandResult::Failure(ErrorCode::HandlerError, err);
         }
         nlohmann::json out;
