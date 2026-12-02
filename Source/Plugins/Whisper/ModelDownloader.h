@@ -5,9 +5,12 @@
 // `.partial` staging + post-completion SHA-256 verification.
 // See docs/plans/shipped/whisper-dictation.md § Phase C / ModelDownloader.
 // Consent contract — Start() refuses unless WhisperConsentGate::CanDownloadModel
-// returns true (WhisperEnabled + fresh consent timestamp). Callers should
-// stamp `cfg.WhisperConsentTimestampSec = NowEpochSec()` and save the config
-// before calling Start; the banner + Preferences download buttons do so.
+// returns true (WhisperEnabled + fresh consent timestamp) for the TrackerConfig
+// the caller passes in. Start() never reads the config from disk: UI callers
+// stamp `cfg.WhisperConsentTimestampSec = NowEpochSec()` on their live config and
+// pass it straight in (the host persists the change later through its debounced
+// async save); a non-UI caller with no live config (the CLI command) passes
+// `ConfigManager::Load()` itself.
 // Threading — Start() spawns a single background thread via
 // IAppThreading::LaunchBackgroundTask; UI-thread callers poll `GetProgress()`
 // each frame for the progress bar. Cancel() flips the shared cancel atom
@@ -23,6 +26,7 @@
 #include <string>
 
 class IAppThreading; // narrow AppController threading facet — see Commands/IAppThreading.h
+struct TrackerConfig;
 
 namespace smatchet {
 namespace whisper {
@@ -62,14 +66,17 @@ class ModelDownloader {
     /// `<userData>/whisper`). Refuses on:
     ///   - empty / unknown `modelId` (not in ModelCatalog),
     ///   - already-running fetch (use Cancel() first),
-    ///   - failed consent check against the live TrackerConfig (caller is
-    ///     responsible for stamping WhisperConsentTimestampSec; see
-    ///     header preamble).
+    ///   - failed consent check against `cfg` (caller is responsible for
+    ///     stamping WhisperConsentTimestampSec on it; see header preamble).
+    /// Checks run in that order, and the consent check runs before any
+    /// filesystem access, so a refused call creates nothing on disk. `cfg`
+    /// is only read, and only for the duration of the call.
     /// Returns true when the worker was successfully dispatched; the
     /// caller polls GetProgress() each frame to drive the UI. Returns
     /// false on validation / consent failure, with the reason in
     /// `outError` (also surfaced through Progress::error after Start).
-    bool Start(IAppThreading& app, const std::string& modelId, const std::string& destDir, std::string& outError);
+    bool Start(IAppThreading& app, const TrackerConfig& cfg, const std::string& modelId, const std::string& destDir,
+               std::string& outError);
 
     /// Thread-safe snapshot of the worker's current state. Cheap; the UI
     /// polls every ~1 frame for the progress bar.

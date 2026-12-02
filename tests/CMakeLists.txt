@@ -2212,6 +2212,8 @@ if(SMATCHET_WITH_WHISPER)
         # Network-hardening (security audit LOW): host-pin + size-cap policy for the
         # model-download redirect path. Pure decision; no cpr / no I/O.
         Plugins/Whisper/ModelDownloadPolicy.test.cpp
+        # Issue #2577: Start decides consent from the passed config (no disk read) + button source guard.
+        Plugins/Whisper/ModelDownloaderConsent.test.cpp
         Core/WhisperConsentGate.test.cpp
         Core/WhisperModeRouter.test.cpp
         # Phase E — pure hotkey-descriptor parser.
@@ -2225,12 +2227,19 @@ if(SMATCHET_WITH_WHISPER)
         "${CMAKE_SOURCE_DIR}/Source/Plugins/Whisper/WavWriter.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Plugins/Whisper/ModelCatalog.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Plugins/Whisper/ModelDownloadPolicy.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Plugins/Whisper/ModelDownloader.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Plugins/Whisper/WhisperConsentGate.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Plugins/Whisper/HotkeyParse.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Plugins/Whisper/SilenceTrim.cpp"
     )
     target_include_directories(SmatchetTests PRIVATE
         "${CMAKE_SOURCE_DIR}/Source/Plugins/Whisper")
+    if(WIN32)
+        # ModelDownloader.cpp (compiled into this rig) hashes with BCrypt*.
+        target_link_libraries(SmatchetTests PRIVATE bcrypt)
+    endif()
+    target_compile_definitions(SmatchetTests PRIVATE
+        SMATCHET_WHISPER_SRC_DIR="${CMAKE_SOURCE_DIR}/Source/Plugins/Whisper")
 endif()
 
 target_include_directories(SmatchetTests PRIVATE

@@ -31,11 +31,11 @@ The consent check also moves ahead of `EnsureDirectoryExists`, so a refused call
 | `Source/Plugins/Whisper/ModelDownloader.h` | `ModelDownloader::Start` | add `const TrackerConfig&`; rewrite the consent-contract preamble |
 | `Source/Plugins/Whisper/ModelDownloader.cpp` | `ModelDownloader::Start` | drop `ConfigManager::Load()`; gate on `cfg`; consent check before `EnsureDirectoryExists` |
 | `Source/Plugins/Whisper/WhisperSetupBanner.cpp` | `DispatchDownload` | delete `ConfigManager::Save`; pass `cfg`; fix the comment |
-| `Source/Plugins/Whisper/WhisperPreferencesPage.cpp` | Download button handler | delete `ConfigManager::Save`; `MarkPrefsDirty(d)`; pass `d.cfg` |
+| `Source/Plugins/Whisper/WhisperPreferencesPage.cpp` | `MarkPrefsDirty` | delete `ConfigManager::Save`; `MarkPrefsDirty(d)`; pass `d.cfg` |
 | `Source/Plugins/Whisper/WhisperPlugin.cpp` | `BuildDownloadModelCommand` | `ConfigManager::Load()` in the handler, pass to `Start` |
-| `Source/Plugins/Whisper/AGENTS.md` | invariant "The plugin owns its own visibility test" | remove the exception, name the new contract and the test |
-| `tests/Plugins/Whisper/ModelDownloaderConsent.test.cpp` | new | gate tests + source guard (bucket A) |
-| `tests/CMakeLists.txt` | `SmatchetTests` Whisper block | add the test, `ModelDownloader.cpp`, `SMATCHET_WHISPER_SRC_DIR` define |
+| `Source/Plugins/Whisper/AGENTS.md` | `BannerOwnedDownloader` | remove the exception, name the new contract and the test |
+| `tests/Plugins/Whisper/ModelDownloaderConsent.test.cpp` | `CanDownloadModel` | gate tests + source guard (bucket A) |
+| `tests/CMakeLists.txt` | `SMATCHET_WITH_WHISPER` | add the test and `ModelDownloader.cpp`; link `bcrypt` on Windows (the downloader's SHA-256 uses BCrypt); `SMATCHET_WHISPER_SRC_DIR` define |
 
 ## Existing utilities reused
 
