@@ -60,7 +60,7 @@ N/A — the diff touches `Source/Plugins/Whisper/` and tests only, not `Source/C
 
 ## Risks / non-goals
 
-- The consent stamp reaches disk a debounce interval later than before. A crash inside that window loses only the stamp; the user clicks again. The gate reads the in-memory value, so a download is never refused for it. Accepted.
+- The banner's click used to save the whole config synchronously, so three values reached disk before the download started: the consent stamp, `WhisperEnabled = true` and the chosen `WhisperModel` (the Preferences button saved the stamp together with whatever the page had already changed). They now reach disk a debounce interval later, through the host's async save. A crash inside that window loses all of them: the user is back at the first-run banner (or the previous Preferences values) and clicks again. Recovery is that click, which re-stamps consent and re-applies `WhisperEnabled` and `WhisperModel`. The gate reads the in-memory value, so a download is never refused because of it, and `SetupCompleted` was never saved here (it flips only on a successful download). Accepted.
 - The CLI `whisper.download-model` reads the on-disk stamp, so right after a UI click it can see a stamp the debounced save has not written yet and refuse with "consent required". The 30 s freshness window is far longer than the debounce; accepted, same user-visible message as before for stale consent.
 - Non-goals: `EnsureDirectoryExists` on the UI thread; a Windows-only bucket-E click test (no seam for a real download, listed in the Whisper AGENTS.md); changing the consent window or error text.
 
