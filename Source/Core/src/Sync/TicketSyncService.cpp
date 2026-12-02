@@ -9,6 +9,7 @@
 #include "ISyncCache.h"
 #include "ITrackerIssueReader.h" // FetchIssuesForKeys + TrackerIssueFetchSummary (parent top-up)
 #include "Logger.h"
+#include "SmatchetLocalization.h" // the sync-complete toast text
 #include "StringUtil.h"
 #include "TimeNowPure.h"
 #include "TrackerError.h"                        // TrackerError is only forward-declared by TicketSyncService.h
@@ -721,8 +722,8 @@ void TicketSyncService::FinalizeStreamingSessionIfDone() {
         }
         deps_.RequestDeferredLiveTrackerBackendSuccessNotify();
 
-        std::string msg =
-            "Synchronized " + std::to_string(activeStreamingSync_.KeepIds.size()) + " issues successfully.";
+        const std::string msg = SmatchetLocalization::Format(
+            "toast.sync_complete_count", "Synchronized %zu issues successfully.", activeStreamingSync_.KeepIds.size());
         deps_.NotifySyncStatus("Sync Complete", msg, ITicketSyncDeps::SyncNotifyLevel::Success, 4000);
     }
 

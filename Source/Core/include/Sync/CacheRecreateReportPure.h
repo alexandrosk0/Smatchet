@@ -37,6 +37,36 @@ struct CacheRecreateOutcome {
     std::string QuarantinedPath;
 };
 
+/// The wording of the repair and recreate reports, with `{rows}`, `{tables}` and `{detail}` placeholders. The defaults
+/// are the English text (the `cache.recreate` command and the log use them); the toasts pass the localized strings
+/// from `Sync/CacheRecreateReportText.h`, so this header never reaches for a localization table.
+struct CacheRebuildReportStrings {
+    std::string RepairSucceeded = "Local database repaired: {rows} queued item(s) carried over; refreshing issues.";
+    std::string RepairIncomplete = "Could not read part of: {tables}.";
+    std::string RepairNotDone = "Local cache was not repaired: {detail}";
+    std::string RepairMovedAside = "The damaged local cache was moved aside, but the new database could not be set up: "
+                                   "{detail}";
+    std::string RecreateNotDone = "Local cache was not recreated: {detail}";
+    std::string RecreateWiped = "Local cache was wiped (cached issues and queued offline edits are gone) but the new "
+                                "database could not be set up: {detail} Run sync.full or restart to refill it.";
+};
+
+namespace cache_rebuild_report_detail {
+
+/// `text` with its first `token` replaced by `value`. A translation that dropped the token still shows the value, after
+/// the text, so an error detail or a count is never lost to a bad translation. Unlike the cache-notice `Expand` of
+/// Persistence/LocalCacheStatusPure.h, which leaves such a text as written, because here the value is the error.
+inline std::string Fill(const std::string& text, const char* token, const std::string& value) {
+    const std::string key(token);
+    const std::size_t at = text.find(key);
+    if (at == std::string::npos) {
+        return text + " " + value;
+    }
+    return text.substr(0, at) + value + text.substr(at + key.size());
+}
+
+} // namespace cache_rebuild_report_detail
+
 /// Why a recreate cannot start now ("" = it can): no database path is configured, the application is shutting
 /// down, another recreate is already running, or the cache is not open on its durable file (a session-only run has
 /// no file of its own to delete, and deleting the file the open just failed on could only lose more), or the open
@@ -85,35 +115,33 @@ inline std::string CacheRepairStartRefusal(bool dbPathEmpty, bool shuttingDown, 
 }
 
 /// The failure text of a repair that did not finish. `moved`: the damaged file was already moved aside.
-inline std::string DescribeCacheRepairFailure(bool moved, const std::string& detail) {
-    if (!moved) {
-        return "Local cache was not repaired: " + detail;
-    }
-    return "The damaged local cache was moved aside, but the new database could not be set up: " + detail;
+inline std::string DescribeCacheRepairFailure(bool moved, const std::string& detail,
+                                              const CacheRebuildReportStrings& strings = CacheRebuildReportStrings()) {
+    return cache_rebuild_report_detail::Fill(moved ? strings.RepairMovedAside : strings.RepairNotDone, "{detail}",
+                                             detail);
 }
 
 /// The success text of a repair: how much of the queue came across, and what did not.
-inline std::string DescribeCacheRepairSuccess(const CacheRecreateOutcome& outcome) {
-    std::string text = "Local database repaired: " + std::to_string(outcome.RecoveredRows) +
-                       " queued item(s) carried over; refreshing issues.";
+inline std::string DescribeCacheRepairSuccess(const CacheRecreateOutcome& outcome,
+                                              const CacheRebuildReportStrings& strings = CacheRebuildReportStrings()) {
+    std::string text =
+        cache_rebuild_report_detail::Fill(strings.RepairSucceeded, "{rows}", std::to_string(outcome.RecoveredRows));
     if (!outcome.IncompleteTables.empty()) {
-        text += " Could not read part of: ";
+        std::string tables;
         for (std::size_t i = 0; i < outcome.IncompleteTables.size(); ++i) {
-            text += (i == 0 ? "" : ", ") + outcome.IncompleteTables[i];
+            tables += (i == 0 ? "" : ", ") + outcome.IncompleteTables[i];
         }
-        text += ".";
+        text += " " + cache_rebuild_report_detail::Fill(strings.RepairIncomplete, "{tables}", tables);
     }
     return text;
 }
 
 /// `wiped`: whether any cache file was deleted before the failure. `detail`: the error text of the failed step.
-inline std::string DescribeCacheRecreateFailure(bool wiped, const std::string& detail) {
-    if (!wiped) {
-        return "Local cache was not recreated: " + detail;
-    }
-    return "Local cache was wiped (cached issues and queued offline edits are gone) but the new database could not "
-           "be set up: " +
-           detail + " Run sync.full or restart to refill it.";
+inline std::string
+DescribeCacheRecreateFailure(bool wiped, const std::string& detail,
+                             const CacheRebuildReportStrings& strings = CacheRebuildReportStrings()) {
+    return cache_rebuild_report_detail::Fill(wiped ? strings.RecreateWiped : strings.RecreateNotDone, "{detail}",
+                                             detail);
 }
 
 /// The failure text for a finished recreate; "" when it succeeded.

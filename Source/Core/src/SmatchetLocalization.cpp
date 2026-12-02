@@ -824,6 +824,88 @@ const TranslationEntry kEntries[] = {
      u8"La base de données locale était endommagée et a été reconstruite. {rows} élément(s) en file ont été "
      u8"récupéré(s), mais certaines modifications en file n'ont pas pu l'être. La copie endommagée est conservée "
      u8"dans {quarantined}."},
+    // #2591: the repair and recreate reports, with the rows, tables and detail placeholders the pure report builder
+    // fills. Each English column is the English default of the builder's strings, and a test pins the two equal.
+    {"toast.local_db_repaired", "Local database repaired: {rows} queued item(s) carried over; refreshing issues.",
+     u8"Base locale réparée : {rows} élément(s) en file reporté(s) ; actualisation des tickets."},
+    {"toast.local_db_repaired_incomplete", "Could not read part of: {tables}.",
+     u8"Impossible de lire une partie de : {tables}."},
+    {"toast.local_db_not_repaired", "Local cache was not repaired: {detail}",
+     u8"La base locale n'a pas été réparée : {detail}"},
+    {"toast.local_db_repair_moved_aside",
+     "The damaged local cache was moved aside, but the new database could not be set up: {detail}",
+     u8"La base locale endommagée a été mise de côté, mais la nouvelle base n'a pas pu être créée : {detail}"},
+    {"toast.local_db_not_recreated", "Local cache was not recreated: {detail}",
+     u8"La base locale n'a pas été recréée : {detail}"},
+    {"toast.local_db_wiped_not_set_up",
+     "Local cache was wiped (cached issues and queued offline edits are gone) but the new database could not be set "
+     "up: {detail} Run sync.full or restart to refill it.",
+     u8"La base locale a été effacée (les tickets en cache et les modifications hors ligne en file sont perdus), mais "
+     u8"la nouvelle base n'a pas pu être créée : {detail} Lancez sync.full ou redémarrez pour la remplir à nouveau."},
+    {"toast.local_db_recreated_leftover", "Local database recreated; refreshing issues. ",
+     u8"Base locale recréée ; actualisation des tickets. "},
+    // #2591: why a repair, recreate or reopen cannot start. The English is the literal the refusal returns (the start
+    // refusals of Sync/CacheRecreateReportPure.h and the reopen refusals of AppController). The toast renderer
+    // translates a message by its English source, so these rows are looked up by that text.
+    {"cache.refusal.no_path", "Local cache database path is not set.",
+     u8"Le chemin de la base de données du cache local n'est pas défini."},
+    {"cache.refusal.shutting_down", "Application is shutting down.", u8"L'application est en cours de fermeture."},
+    {"cache.refusal.already_recreating", "The local cache is already being recreated.",
+     u8"Le cache local est déjà en cours de recréation."},
+    {"cache.refusal.opening", "The local cache is still opening. Try again in a moment.",
+     u8"Le cache local est encore en cours d'ouverture. Réessayez dans un instant."},
+    {"cache.refusal.legacy_path",
+     "This session is using a cache file from an older location, so it cannot be recreated. Restart Smatchet to move "
+     "it to the current location first.",
+     u8"Cette session utilise un fichier de cache d'un ancien emplacement : il ne peut donc pas être recréé. "
+     u8"Redémarrez Smatchet pour d'abord le déplacer vers l'emplacement actuel."},
+    {"cache.refusal.not_open",
+     "The local cache is not open on its database file, so it cannot be recreated. Restart Smatchet after fixing the "
+     "cause.",
+     u8"Le cache local n'est pas ouvert sur son fichier de base de données : il ne peut donc pas être recréé. "
+     u8"Redémarrez Smatchet après avoir corrigé la cause."},
+    {"cache.refusal.no_damage", "No damage to the local cache has been reported, so there is nothing to repair.",
+     u8"Aucun dommage n'a été signalé pour le cache local : il n'y a rien à réparer."},
+    {"cache.refusal.already_open", "The local cache is already open.", u8"Le cache local est déjà ouvert."},
+    {"cache.refusal.busy", "The local cache is busy; try again in a moment.",
+     u8"Le cache local est occupé ; réessayez dans un instant."},
+    // #2591: the sync toast and the Preferences strings that stayed English under fr-FR.
+    {"toast.sync_complete_count", "Synchronized %zu issues successfully.", u8"%zu tickets synchronisés avec succès."},
+    {"prefs.save_hint.save_and_sync", "Changes here apply after Save & Sync.",
+     u8"Les modifications de cette section s'appliquent après « Enregistrer et synchroniser »."},
+    {"prefs.save_hint.autosave", "Changes save automatically.",
+     u8"Les modifications sont enregistrées automatiquement."},
+    {"prefs.save_hint.immediate", "Changes apply immediately.", u8"Les modifications s'appliquent immédiatement."},
+    {"prefs.save_hint.restart", "Changes take effect after restart.",
+     u8"Les modifications prennent effet après un redémarrage."},
+    {"prefs.save_hint.explicit_save", "Use this section's Save button to apply.",
+     u8"Utilisez le bouton « Enregistrer » de cette section pour appliquer."},
+    {"prefs.save_hint.annotate_detached", "Changes save via the Annotate section's own Save buttons.",
+     u8"Les modifications s'enregistrent avec les boutons « Enregistrer » de la section « Annoter »."},
+    {"prefs.search.hint", "Search settings...", u8"Rechercher dans les paramètres..."},
+    {"prefs.search.clear", "Clear search", u8"Effacer la recherche"},
+    // The slider's value format: SliderInt translates it by its English source, with the specifier guard.
+    {"prefs.compact_threshold_days_format", "%d days", u8"%d jours"},
+    // Preferences > General > Updates and Storage: widget labels and readouts translated by their English source.
+    {"prefs.updates.check_auto", "Check for updates automatically", u8"Rechercher automatiquement les mises à jour"},
+    {"prefs.updates.include_prerelease", "Include prerelease builds", u8"Inclure les préversions"},
+    {"prefs.updates.include_prerelease_tooltip",
+     "When enabled, startup and manual checks can target prerelease GitHub releases too.",
+     u8"Si cette option est activée, les vérifications au démarrage et manuelles peuvent aussi cibler les "
+     u8"préversions publiées sur GitHub."},
+    {"prefs.updates.check_now", "Check for Updates Now", u8"Rechercher les mises à jour maintenant"},
+    {"prefs.updates.checking", "(checking...)", u8"(vérification...)"},
+    {"prefs.updates.skipped_version", "Skipped version: %s", u8"Version ignorée : %s"},
+    {"prefs.updates.clear_skipped", "Clear skipped version", u8"Effacer la version ignorée"},
+    {"prefs.updates.release_repo", "GitHub release repo: %s", u8"Dépôt des versions GitHub : %s"},
+    {"prefs.storage.mode", "Storage mode", u8"Mode de stockage"},
+    {"prefs.storage.restart_unreal", "Restart Unreal Editor for the storage-mode change to take effect.",
+     u8"Redémarrez l'éditeur Unreal pour appliquer le changement de mode de stockage."},
+    {"prefs.storage.restart_now", "Restart Smatchet now", u8"Redémarrer Smatchet maintenant"},
+    {"prefs.storage.restart_note", "(spawns a new instance and exits this one)",
+     u8"(lance une nouvelle instance et ferme celle-ci)"},
+    {"prefs.storage.writable_dir", "Current writable directory: %s", u8"Dossier inscriptible actuel : %s"},
+    {"prefs.storage.marker_file", "Marker file: %s", u8"Fichier marqueur : %s"},
     {"prefs.whisper.test_internal_error", "the request could not be completed — check the API key and try again",
      u8"la requête n'a pas pu aboutir — vérifiez la clé API et réessayez"},
     {"bulk.create_failed_no_detail", "the Tracker rejected this row without details — check required fields and retry",

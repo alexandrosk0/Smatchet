@@ -35,17 +35,18 @@ namespace {
 const char* SaveHintForSemantics(SmatchetPrefsSchema::SaveSemantics save) {
     switch (save) {
     case SmatchetPrefsSchema::SaveSemantics::SaveAndSync:
-        return "Changes here apply after Save & Sync.";
+        return SmatchetLocalization::T("prefs.save_hint.save_and_sync", "Changes here apply after Save & Sync.");
     case SmatchetPrefsSchema::SaveSemantics::Autosave:
-        return "Changes save automatically.";
+        return SmatchetLocalization::T("prefs.save_hint.autosave", "Changes save automatically.");
     case SmatchetPrefsSchema::SaveSemantics::Immediate:
-        return "Changes apply immediately.";
+        return SmatchetLocalization::T("prefs.save_hint.immediate", "Changes apply immediately.");
     case SmatchetPrefsSchema::SaveSemantics::Restart:
-        return "Changes take effect after restart.";
+        return SmatchetLocalization::T("prefs.save_hint.restart", "Changes take effect after restart.");
     case SmatchetPrefsSchema::SaveSemantics::ExplicitSave:
-        return "Use this section's Save button to apply.";
+        return SmatchetLocalization::T("prefs.save_hint.explicit_save", "Use this section's Save button to apply.");
     case SmatchetPrefsSchema::SaveSemantics::AnnotateDetached:
-        return "Changes save via the Annotate section's own Save buttons.";
+        return SmatchetLocalization::T("prefs.save_hint.annotate_detached",
+                                       "Changes save via the Annotate section's own Save buttons.");
     }
     return "";
 }
