@@ -391,6 +391,48 @@ TEST_CASE("AppController cache repair: a corruption error offers the repair, whi
     CHECK_FALSE(app.TakeLocalCacheRepairNotice().empty());
 }
 
+TEST_CASE("AppController cache repair: a later plain recreate clears the repair's recovery record (#2592)") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db;
+    AppController app;
+    GridContextDepsAdapter adapter(app);
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    UseFakeBackends(app);
+    {
+        std::shared_ptr<LocalCacheManager> manager =
+            std::dynamic_pointer_cast<LocalCacheManager>(adapter.CacheShared());
+        REQUIRE(manager);
+        CHECK_THROWS(LocalCacheManagerTestAccess::ThrowFromTxn(*manager, SQLITE_CORRUPT));
+    } // the test lets go of the old cache: the repair waits for every holder
+
+    int doneCalls = 0;
+    smatchet::sync::CacheRecreateOutcome outcome;
+    const auto onDone = [&](const smatchet::sync::CacheRecreateOutcome& finished) {
+        ++doneCalls;
+        outcome = finished;
+    };
+    REQUIRE(app.StartRepairLocalCacheDatabase(onDone).has_value());
+    REQUIRE(PumpUntil(app, [&]() { return doneCalls > 0; }));
+    REQUIRE_MESSAGE(outcome.Ok, outcome.Error);
+    REQUIRE(outcome.Repaired);
+    const std::string quarantined = outcome.QuarantinedPath;
+    CHECK(app.GetLocalCacheStatus().LastRecovery.Rebuilt); // shown in Preferences after the repair
+
+    doneCalls = 0;
+    REQUIRE(app.StartRecreateLocalCacheDatabase(onDone).has_value());
+    REQUIRE(PumpUntil(app, [&]() { return doneCalls > 0; }));
+    REQUIRE_MESSAGE(outcome.Ok, outcome.Error);
+    CHECK_FALSE(outcome.Repaired);
+    const smatchet::persistence::LocalCacheStatus status = app.GetLocalCacheStatus();
+    CHECK_FALSE(status.LastRecovery.Rebuilt); // the recreated file has no recovery record
+    CHECK(status.LastRecovery.QuarantinedPath.empty());
+
+    std::remove(quarantined.c_str());
+    for (const char* sidecar : {"-wal", "-shm"}) {
+        std::remove((quarantined + sidecar).c_str());
+    }
+}
+
 TEST_CASE("AppController cache repair: a failure after the damaged file moved is retried and still keeps the queue") {
     smatchet_tests::OfflineQueueTestEnvGuard env;
     TempDb db;

@@ -10,6 +10,8 @@
 // The recreate runs on a worker behind a "recreating" gate (AppController::StartRecreateLocalCacheDatabase), so its
 // result arrives later as a CacheRecreateOutcome on the UI thread.
 
+#include "Persistence/LocalCacheStatusPure.h"
+
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -123,6 +125,38 @@ inline std::string DescribeCacheRecreateOutcome(const CacheRecreateOutcome& outc
     }
     return outcome.Repaired ? DescribeCacheRepairFailure(outcome.Wiped, outcome.Error)
                             : DescribeCacheRecreateFailure(outcome.Wiped, outcome.Error);
+}
+
+/// Brings the recovery record of `status` (the "was damaged and has been rebuilt" line in Preferences) up to date with
+/// a finished repair or recreate; returns whether `status` changed. A repair that finished records what it did, as a
+/// corrupt-file rebuild at startup does, and the record stays until something replaces it (it is also stored in the
+/// new file, so a later launch reads it back). A recreate that deleted the database clears it: the file the record
+/// described is gone and the new, empty one has none (#2592); that holds even when the new database could not be
+/// set up, since the next open starts from no file either. A recreate that deleted nothing, and a repair that did not
+/// finish, leave it as it was. `nowSec` stamps a repair's record.
+inline bool ApplyCacheRebuildToStatus(smatchet::persistence::LocalCacheStatus& status,
+                                      const CacheRecreateOutcome& outcome, std::int64_t nowSec) {
+    if (outcome.Repaired) {
+        if (!outcome.Ok) {
+            return false;
+        }
+        status.RepairSuggested = false;
+        smatchet::persistence::LocalCacheRecoveryReport& recovery = status.LastRecovery;
+        recovery = smatchet::persistence::LocalCacheRecoveryReport();
+        recovery.Rebuilt = true;
+        recovery.WhenSec = nowSec;
+        recovery.QuarantinedPath = outcome.QuarantinedPath;
+        recovery.Reason = "repair";
+        recovery.SalvageAttempted = true;
+        recovery.SalvagedRows = outcome.RecoveredRows;
+        recovery.IncompleteTables = outcome.IncompleteTables;
+        return true;
+    }
+    if (!outcome.Wiped) {
+        return false;
+    }
+    status.LastRecovery = smatchet::persistence::LocalCacheRecoveryReport();
+    return true;
 }
 
 } // namespace sync
