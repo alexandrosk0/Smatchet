@@ -137,7 +137,7 @@ N/A — single decision, owner. No slices.
 ## Open questions
 
 - Is the 18 / 14 text-proxy split accurate per file? Answered by a per-file audit (probe), only if the owner picks (d).
-- Should `BASELINE_FAN_IN` and the AGENTS.md row move from 70 to 71? Owner of the agent layer; informational only.
+- ~~Should `BASELINE_FAN_IN` and the AGENTS.md row move from 70 to 71?~~ Resolved: the constant is deleted and the row carries no number; the cap is the merge-base includer set (layer PR #30; tooling backlog `2026-11-29-fan-in-baseline-constant-drift.md`).
 - **Decision request for the owner**: accept the recommendation (do not reopen; option (a)), pick another listed option ((b), (c) or (d)), or reject this plan.
 
 ## Out of scope (flagged, not designed)
