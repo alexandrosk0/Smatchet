@@ -93,10 +93,47 @@ bool JiraFetchIssueCommentsPages(const std::string& base, const cpr::Header& hea
 struct JiraSearchPageOutcome {
     bool Stop = false;          // terminate the pagination loop after this page
     bool EndedCleanly = false;  // value to assign to syncEndedCleanly
-    bool HadFetchError = false; // when set, FetchError carries the message
+    bool HadFetchError = false; // when set, FetchError + Error carry the failure
     std::string FetchError;     // populated only when HadFetchError
+    TrackerError Error;         // the failure's kind, classified where it happened; Detail == FetchError
     std::string NextToken;      // next-page cursor; always empty when Stop
 };
+
+// The banner text for a search page whose body did not parse; the parser detail stays in the log.
+const char* const kJiraUnreadableSearchPage = "the Tracker returned an unreadable response (invalid JSON)";
+
+// Ends the page walk on a failure: the loop stops, the walk is not clean, and the failure keeps the
+// kind its producer gave it (a bad response body is Parse; a local cache failure is not a tracker one).
+JiraSearchPageOutcome FailJiraSearchPage(TrackerError error) {
+    JiraSearchPageOutcome outcome;
+    outcome.Stop = true;
+    outcome.EndedCleanly = false;
+    outcome.HadFetchError = true;
+    outcome.FetchError = error.Detail;
+    outcome.Error = std::move(error);
+    return outcome;
+}
+
+// Hands one mapped page to the caller's batch callback. The callback belongs to the caller, and the
+// sync's ends in the local SQLite cache write (TicketSyncService::QueueBatch), so a throw from it is a
+// local failure: it is reported here, apart from the response-parse catch in ProcessJiraSearchPage,
+// and never as "the Tracker returned an unreadable response" (#2590). The cache raises its own
+// corruption latch and Repair notice; this message only says the fetched rows were not stored.
+bool DeliverJiraSearchPage(int page, std::vector<CachedTicket>&& pageTickets, const JiraClient::BatchCallback& onBatch,
+                           JiraSearchPageOutcome& outcome) {
+    const std::size_t count = pageTickets.size();
+    try {
+        onBatch(std::move(pageTickets));
+    } catch (const std::exception& ex) {
+        LOG_ERROR("JiraClient: local cache write failed for page %d (%zu issues); the Tracker response was "
+                  "valid: %s",
+                  page, count, ex.what());
+        outcome = FailJiraSearchPage(TrackerErrorUnknown(
+            "the fetched issues could not be saved to the local database (a local cache error, not a Tracker one)"));
+        return false;
+    }
+    return true;
+}
 
 // Phase: parse one search-page body, map its issues onto `summary` + the batch callback, and
 // classify pagination. Reproduces the original inline per-page block exactly — including the
@@ -114,21 +151,13 @@ ProcessJiraSearchPage(int page, const std::string& responseText, const std::stri
         if (!parseErr.empty()) {
             LOG_ERROR("JiraClient: JSON parse error on page %d: %s | response excerpt: %s", page, parseErr.c_str(),
                       RedactHttpBodyForLog(lastResponseBody).c_str());
-            outcome.Stop = true;
-            outcome.EndedCleanly = false;
-            outcome.HadFetchError = true;
             // Parser detail stays in the log line above; the banner shows actionable text.
-            outcome.FetchError = "the Tracker returned an unreadable response (invalid JSON)";
-            return outcome;
+            return FailJiraSearchPage(TrackerErrorParse(kJiraUnreadableSearchPage));
         }
         if (!json.contains("issues")) {
             LOG_WARN("JiraClient: page %d response has no 'issues' key. Body (truncated):\n%s", page,
                      RedactHttpBodyForLog(responseText).c_str());
-            outcome.Stop = true;
-            outcome.EndedCleanly = false;
-            outcome.HadFetchError = true;
-            outcome.FetchError = "Jira search response missing 'issues' array.";
-            return outcome;
+            return FailJiraSearchPage(TrackerErrorParse("Jira search response missing 'issues' array."));
         }
 
         std::vector<CachedTicket> pageTickets;
@@ -155,8 +184,8 @@ ProcessJiraSearchPage(int page, const std::string& responseText, const std::stri
         summary.FetchedCount += added;
         LOG_INFO("JiraClient: fetched page %d with %zu issues (total=%zu).", page, added, summary.FetchedCount);
 
-        if (onBatch && added > 0) {
-            onBatch(std::move(pageTickets));
+        if (onBatch && added > 0 && !DeliverJiraSearchPage(page, std::move(pageTickets), onBatch, outcome)) {
+            return outcome;
         }
 
         const bool isLast = json.value("isLast", true);
@@ -178,12 +207,10 @@ ProcessJiraSearchPage(int page, const std::string& responseText, const std::stri
         }
         outcome.NextToken = std::move(newToken);
     } catch (const std::exception& ex) {
+        // Only the response parse + mapping can reach here: the batch callback has its own catch above.
         LOG_ERROR("JiraClient: JSON parse error on page %d: %s | response excerpt: %s", page, ex.what(),
                   RedactHttpBodyForLog(lastResponseBody).c_str());
-        outcome.Stop = true;
-        outcome.EndedCleanly = false;
-        outcome.HadFetchError = true;
-        outcome.FetchError = "the Tracker returned an unreadable response (invalid JSON)";
+        return FailJiraSearchPage(TrackerErrorParse(kJiraUnreadableSearchPage));
     }
     return outcome;
 }
@@ -397,9 +424,10 @@ JiraRunSearchPageLoop(const std::string& baseSearchUrl, const cpr::Header& heade
         JiraSearchPageOutcome outcome = ProcessJiraSearchPage(page, response.text, lastResponseBody, selectedFields,
                                                               fetchIssueComments, onBatch, shouldCancel, summary);
         if (outcome.HadFetchError) {
+            // The kind travels from the producer: a body-shape problem is Parse, a local cache write
+            // failure is not a tracker failure and must not be reported as one.
             summary.FetchError = std::move(outcome.FetchError);
-            // Every ProcessJiraSearchPage error producer is body-shape/parse class.
-            summary.Error = TrackerErrorParse(summary.FetchError);
+            summary.Error = std::move(outcome.Error);
         }
 
         // Guard result count to prevent memory exhaustion from massive result sets. The cap is a soft
