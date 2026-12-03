@@ -96,3 +96,69 @@ TEST_CASE("Repair outcome wording: a failure says whether the damaged file was a
     recreate.Error = "x";
     CHECK(DescribeCacheRecreateOutcome(recreate).find("was wiped") != std::string::npos);
 }
+
+TEST_CASE("ApplyCacheRebuildToStatus: a repair records what it did, a later recreate clears it (#2592)") {
+    smatchet::persistence::LocalCacheStatus status;
+    status.RepairSuggested = true;
+
+    CacheRecreateOutcome repair;
+    repair.Ok = true;
+    repair.Wiped = true;
+    repair.Repaired = true;
+    repair.RecoveredRows = 3;
+    repair.IncompleteTables.push_back("pending_actions");
+    repair.QuarantinedPath = "/data/cache.db.corrupt-1";
+    REQUIRE(ApplyCacheRebuildToStatus(status, repair, 1700000000));
+    CHECK_FALSE(status.RepairSuggested);
+    CHECK(status.LastRecovery.Rebuilt);
+    CHECK(status.LastRecovery.WhenSec == 1700000000);
+    CHECK(status.LastRecovery.QuarantinedPath == "/data/cache.db.corrupt-1");
+    CHECK(status.LastRecovery.Reason == "repair");
+    CHECK(status.LastRecovery.SalvageAttempted);
+    CHECK(status.LastRecovery.SalvagedRows == 3);
+    REQUIRE(status.LastRecovery.IncompleteTables.size() == 1u);
+    CHECK(status.LastRecovery.IncompleteTables[0] == "pending_actions");
+
+    // Repair alone keeps the record: a recreate that was refused or failed before it deleted anything changes nothing.
+    CacheRecreateOutcome untouched;
+    untouched.Error = "Could not delete cache.db: in use";
+    CHECK_FALSE(ApplyCacheRebuildToStatus(status, untouched, 1700000100));
+    CHECK(status.LastRecovery.Rebuilt);
+    CHECK(status.LastRecovery.QuarantinedPath == "/data/cache.db.corrupt-1");
+
+    // A plain recreate deletes the database the record described; the new, empty one has none.
+    CacheRecreateOutcome recreate;
+    recreate.Ok = true;
+    recreate.Wiped = true;
+    REQUIRE(ApplyCacheRebuildToStatus(status, recreate, 1700000200));
+    CHECK_FALSE(status.LastRecovery.Rebuilt);
+    CHECK(status.LastRecovery.QuarantinedPath.empty());
+    CHECK(status.LastRecovery.SalvagedRows == 0);
+    CHECK(status.LastRecovery.IncompleteTables.empty());
+}
+
+TEST_CASE("ApplyCacheRebuildToStatus: a recreate that wiped the file but failed after still clears; a failed repair "
+          "keeps the record") {
+    smatchet::persistence::LocalCacheStatus status;
+    status.LastRecovery.Rebuilt = true;
+    status.LastRecovery.QuarantinedPath = "/data/cache.db.corrupt-1";
+
+    CacheRecreateOutcome failedRepair;
+    failedRepair.Repaired = true;
+    failedRepair.Wiped = true;
+    failedRepair.Error = "Failed to open new database";
+    CHECK_FALSE(ApplyCacheRebuildToStatus(status, failedRepair, 1700000000));
+    CHECK(status.LastRecovery.QuarantinedPath == "/data/cache.db.corrupt-1");
+
+    CacheRecreateOutcome wipedThenFailed;
+    wipedThenFailed.Wiped = true;
+    wipedThenFailed.Error = "Failed to open new database";
+    REQUIRE(ApplyCacheRebuildToStatus(status, wipedThenFailed, 1700000000));
+    CHECK_FALSE(status.LastRecovery.Rebuilt);
+
+    // An outcome that deleted nothing reports no change.
+    smatchet::persistence::LocalCacheStatus fresh;
+    CacheRecreateOutcome untouched;
+    CHECK_FALSE(ApplyCacheRebuildToStatus(fresh, untouched, 1700000000));
+    CHECK_FALSE(fresh.LastRecovery.Rebuilt);
+}

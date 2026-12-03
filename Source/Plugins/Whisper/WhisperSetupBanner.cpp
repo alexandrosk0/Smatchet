@@ -116,11 +116,10 @@ bool DispatchDownload(IAppThreading& app, TrackerConfig& cfg, std::string& outEr
     // SetupCompleted only flips on successful download (the next-launch
     // banner-suppress contract). Persisting Enabled+Model early lets the
     // CLI commands see them; the banner stays visible until Complete.
-    // The synchronous Save is load-bearing: ModelDownloader::Start checks
-    // consent against ConfigManager::Load() (the disk copy), so the fresh
-    // consent timestamp must be on disk before Start runs below.
+    // ModelDownloader::Start checks consent against the config passed in, so the fresh timestamp
+    // needs no disk round trip; the caller reports the config change and the host persists it
+    // through the debounced async save (no sync Save on the UI thread).
     StampFreshConsent(cfg);
-    ConfigManager::Save(cfg);
 
     const std::string sharedDir = ConfigManager::GetPlatformSharedUserDataDirectory();
     if (sharedDir.empty()) {
@@ -133,7 +132,7 @@ bool DispatchDownload(IAppThreading& app, TrackerConfig& cfg, std::string& outEr
     }
     destDir += "whisper";
 
-    return OwnedDownloader().Start(app, modelId, destDir, outError);
+    return OwnedDownloader().Start(app, cfg, modelId, destDir, outError);
 }
 
 // Banner height by phase, scaled by the user's font zoom (clamped to >=1.0).

@@ -234,8 +234,8 @@ void ModelDownloader::Cancel() {
     }
 }
 
-bool ModelDownloader::Start(IAppThreading& app, const std::string& modelId, const std::string& destDir,
-                            std::string& outError) {
+bool ModelDownloader::Start(IAppThreading& app, const TrackerConfig& cfg, const std::string& modelId,
+                            const std::string& destDir, std::string& outError) {
     outError.clear();
     if (modelId.empty()) {
         outError = "model id is empty";
@@ -250,23 +250,26 @@ bool ModelDownloader::Start(IAppThreading& app, const std::string& modelId, cons
         outError = "model download is already running";
         return false;
     }
-    std::string ensureErr;
-    if (!EnsureDirectoryExists(destDir, ensureErr)) {
-        outError = ensureErr;
-        return false;
-    }
 
     // Consent gate — refuse unless the user clicked "Download + enable"
     // (or the equivalent Preferences button) within the freshness window.
     // The 30 s default matches the packet's "fresh consent" definition.
+    // Evaluated against the caller's config, never the disk copy: Start runs
+    // on the UI thread, where a config read would be synchronous file I/O.
+    // It runs before any filesystem access so a refusal leaves nothing behind.
     {
-        const TrackerConfig cfg = ConfigManager::Load();
         const std::int64_t now = smatchet::whisper::consent::NowEpochSec();
         if (!smatchet::whisper::consent::CanDownloadModel(cfg, now, 30)) {
             outError = "consent required: click 'Download + enable' in the Whisper banner or "
                        "Preferences first (stale consent timestamp)";
             return false;
         }
+    }
+
+    std::string ensureErr;
+    if (!EnsureDirectoryExists(destDir, ensureErr)) {
+        outError = ensureErr;
+        return false;
     }
 
     // Refresh progress snapshot under the lock.

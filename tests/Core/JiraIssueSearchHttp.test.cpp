@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -273,8 +274,41 @@ TEST_CASE("JiraClient::FetchIssuesStreamed — an unreadable page body surfaces 
     auto onBatch = [](std::vector<CachedTicket>&&) {};
     auto noCancel = []() { return false; };
     const TrackerIssueFetchSummary summary = client.FetchIssuesStreamed(onBatch, noCancel, &cfg, &views);
-    CHECK_FALSE(summary.FetchError.empty());
+    CHECK(summary.FetchError == "the Tracker returned an unreadable response (invalid JSON)");
+    CHECK(summary.Error.Kind == TrackerErrorKind::Parse);
     CHECK(summary.FetchedCount == 0);
+    CHECK_FALSE(summary.FullSyncCompleted);
+}
+
+TEST_CASE("JiraClient::FetchIssuesStreamed — a batch callback that throws is a local cache error, not invalid JSON") {
+    // #2590: the sync's batch callback ends in the SQLite cache write, so a damaged cache throws from it
+    // (e.g. "database disk image is malformed"). The Tracker's page was valid: the failure must not be
+    // reported as an unreadable Tracker response, and the walk stops at the page that could not be stored.
+    JiraCatalogHttpFixture fx;
+    auto pages = std::make_shared<int>(0);
+    ScriptPagedSearch(fx, 200, pages); // two pages: the second must never be requested
+    JiraClient client;
+    TrackerConfig cfg = fx.Config();
+    cfg.JqlQuery = "project = SMT";
+    const ViewsStore views;
+    int batches = 0;
+    auto onBatch = [&batches](std::vector<CachedTicket>&&) {
+        ++batches;
+        throw std::runtime_error("database disk image is malformed");
+    };
+    auto noCancel = []() { return false; };
+
+    const TrackerIssueFetchSummary summary = client.FetchIssuesStreamed(onBatch, noCancel, &cfg, &views);
+    CHECK(summary.FetchError.find("invalid JSON") == std::string::npos);
+    CHECK(summary.FetchError.find("Tracker returned") == std::string::npos);
+    CHECK(summary.FetchError.find("local database") != std::string::npos);
+    CHECK(summary.Error.Kind != TrackerErrorKind::Parse);
+    CHECK(summary.Error.Kind != TrackerErrorKind::None);
+    CHECK_FALSE(summary.Error.IsRetryable()); // not transport-shaped: no "Tracker unreachable" banner
+    CHECK(summary.Error.Detail == summary.FetchError);
+    CHECK_FALSE(summary.FullSyncCompleted);
+    CHECK(batches == 1);
+    CHECK(*pages == 1);
 }
 
 TEST_CASE("JiraClient::FetchIssueKeysForView — a clean 2-page walk is a complete snapshot, not a partial walk") {

@@ -181,11 +181,12 @@ void DrawWhisperModelPicker(IAppThreading& app, UiDrawSession& d) {
 
     ImGui::BeginDisabled(modelPresent || currentlyDownloading || modelDir.empty());
     if (ImGui::Button(SmatchetLocalization::T("whisper.preferences.downloadModel", "Download model"))) {
-        // Stamp fresh consent for the gate before the worker reads it.
+        // Stamp fresh consent on the live config and hand that config to Start (the gate reads it, not
+        // the disk copy). The debounced async save persists the stamp; no sync Save on the UI thread.
         d.cfg.WhisperConsentTimestampSec = smatchet::whisper::consent::NowEpochSec();
-        ConfigManager::Save(d.cfg);
+        MarkPrefsDirty(d);
         std::string err;
-        if (!dl.Start(app, d.cfg.WhisperModel, modelDir, err)) {
+        if (!dl.Start(app, d.cfg, d.cfg.WhisperModel, modelDir, err)) {
             LOG_WARN("Whisper preferences: download dispatch failed: %s", err.c_str());
         }
     }
