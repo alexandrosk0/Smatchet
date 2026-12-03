@@ -535,20 +535,15 @@ void AppController::FinishCacheRecreate_(
     if (leftViewHistory_ && (outcome.Ok || outcome.Wiped)) {
         leftViewHistory_->ResetForCacheRecreate(); // the rows on screen came from the file that is gone
     }
-    if (outcome.Ok && outcome.Repaired) {
-        // Preferences and the status line say what the repair did, as for a corrupt-file rebuild at startup.
+    {
+        // Preferences and the status line say what a repair did, as for a corrupt-file rebuild at startup; a recreate
+        // that deleted the database drops the record of an earlier repair with it (#2592).
         smatchet::persistence::LocalCacheStatus status = GetLocalCacheStatus();
-        status.RepairSuggested = false;
-        smatchet::persistence::LocalCacheRecoveryReport& recovery = status.LastRecovery;
-        recovery = smatchet::persistence::LocalCacheRecoveryReport();
-        recovery.Rebuilt = true;
-        recovery.WhenSec = static_cast<std::int64_t>(std::time(nullptr));
-        recovery.QuarantinedPath = outcome.QuarantinedPath;
-        recovery.Reason = "repair";
-        recovery.SalvageAttempted = true;
-        recovery.SalvagedRows = outcome.RecoveredRows;
-        recovery.IncompleteTables = outcome.IncompleteTables;
-        SetLocalCacheStatus_(status, false);
+        if (smatchet::sync::ApplyCacheRebuildToStatus(status, outcome, static_cast<std::int64_t>(std::time(nullptr)))) {
+            LOG_TRACE("cache.rebuild: recovery record %s",
+                      status.LastRecovery.Rebuilt ? "set by the repair" : "cleared");
+            SetLocalCacheStatus_(status, false);
+        }
     }
     if (outcome.Ok) {
         ClearLastTrackerTicketSyncWarning();
