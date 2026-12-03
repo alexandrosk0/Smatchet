@@ -115,7 +115,7 @@ N/A — the recommended option changes no code under `Source/Core/`. If the owne
   - The text proxy is wrong: some of the 18 do not reach a per-frame getter on a draw path, or some of the 14 do. A per-file audit would settle it.
   - CI perf evidence that one vtable lookup per frame on the inline getters is unmeasurable. The record treats that cost as forbidden on principle; data could justify relaxing it, but only the owner can relax a Pillar-1 rule.
 - **Risk: the earlier session recommendation is acted on without this plan.** Mitigation: this plan records the withdrawal.
-- **Risk: the documented baseline (70) disagrees with the live count (71).** Accepted: the audit treats the constant as informational; the merge-base ratchet is the enforcement and passes.
+- **Risk (at authoring time; resolved below by the constant's deletion): the documented baseline (70) disagrees with the live count (71).** Accepted: the audit treats the constant as informational; the merge-base ratchet is the enforcement and passes.
 - **Risk: a stale reference.** `SmatchetBulkFieldEditPopup.cpp`'s deviation says "a narrow IAppGrid facet per ADR-0020"; ADR-0020 is `0020-sync-cache-seam-include-not-link-purity.md` and no `IAppGrid` exists. Out of scope here; flagged below.
 - Save formats, backend leakage, Unreal vs standalone divergence, localization keys, MCP wire format, dual-target compile: no impact; no code changes.
 - **Non-goal**: virtualising any per-frame getter. Ruled out by the record and not proposed.
@@ -137,7 +137,7 @@ N/A — single decision, owner. No slices.
 ## Open questions
 
 - Is the 18 / 14 text-proxy split accurate per file? Answered by a per-file audit (probe), only if the owner picks (d).
-- Should `BASELINE_FAN_IN` and the AGENTS.md row move from 70 to 71? Owner of the agent layer; informational only.
+- ~~Should `BASELINE_FAN_IN` and the AGENTS.md row move from 70 to 71?~~ Resolved: the constant is deleted and the row carries no number; the cap is the merge-base includer set (layer PR #30; tooling backlog `2026-11-29-fan-in-baseline-constant-drift.md`).
 - **Decision request for the owner**: accept the recommendation (do not reopen; option (a)), pick another listed option ((b), (c) or (d)), or reject this plan.
 
 ## Out of scope (flagged, not designed)
