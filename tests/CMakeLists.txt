@@ -641,6 +641,9 @@ add_executable(SmatchetTests
     # user-facing-text-i18n-sweep — pin a sample of the keys added for literals that
     # previously bypassed the lookup (toasts, palette, toolbar editor, mobile shell).
     Core/I18nSweepLocalization.test.cpp
+    # #2591 - the local-database repair/recreate report strings, the sync toast and the Preferences > General
+    # strings that stayed English under fr-FR (Sync/CacheRecreateReportText.h; SmatchetLocalization.cpp linked below).
+    Core/CacheRebuildReportLocalization.test.cpp
     # localization-format-guard — the printf conversion-specifier guard (extracted
     # into the header-only smatchet::l10n unit) that stops a Locales/<lang>.json
     # override from smuggling extra/%n specifiers into vsnprintf (SECURITY_AUDIT #1).

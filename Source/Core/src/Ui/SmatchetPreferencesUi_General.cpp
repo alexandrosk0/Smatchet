@@ -36,6 +36,7 @@
 #include "Interfaces/IAppSync.h"
 #include "SmatchetHelpMarker.h"
 #include "Sync/CacheRecreateReportPure.h"
+#include "Sync/CacheRecreateReportText.h"
 #include "Ui/SmatchetStorageSnapshotPure.h"
 #include "Ui/TouchInputRouter.h"
 #include "SmatchetLocalization.h"
@@ -441,11 +442,11 @@ void DrawGeneralLocalDatabaseSection(IAppSync& sync, UiDrawSession& d) {
                                                     "opened: there is no file to recreate.")
               : borrowed  ? SmatchetLocalization::T("prefs.local_db.recreate_legacy",
                                                     "Unavailable while this session uses a cache file from an older "
-                                                     "location. Restart Smatchet to move it first.")
+                                                    "location. Restart Smatchet to move it first.")
                           : SmatchetLocalization::T("prefs.local_data.recreate_tooltip",
                                                     "Permanently delete the local cache file and downloaded "
-                                                     "attachment copies and icons, and start with an empty "
-                                                     "database."));
+                                                    "attachment copies and icons, and start with an empty "
+                                                    "database."));
     if (recreating) {
         ImGui::SameLine();
         ImGui::TextDisabled("%s", SmatchetLocalization::T("prefs.local_db.recreating", "Recreating the database..."));
@@ -476,7 +477,9 @@ void DrawGeneralLocalDatabaseSection(IAppSync& sync, UiDrawSession& d) {
                 SmatchetToastManager::Instance().Push(
                     std::string(SmatchetLocalization::T("toast.local_db_error_title", "Local database")),
                     started.error().empty() ? std::string(detail)
-                                            : smatchet::sync::DescribeCacheRecreateFailure(false, started.error()),
+                                            : smatchet::sync::DescribeCacheRecreateFailure(
+                                                  false, SmatchetLocalization::TranslateSource(started.error().c_str()),
+                                                  smatchet::sync::LocalizedCacheRebuildReportStrings()),
                     ToastType::Error, 6000);
             }
         }

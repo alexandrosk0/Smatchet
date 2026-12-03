@@ -24,6 +24,7 @@
 #include "OfflineQueueService.h"
 #include "Sync/PendingActionQueueService.h"
 #include "Sync/CacheRecreateReportPure.h"
+#include "Sync/CacheRecreateReportText.h"
 #include "TicketSyncService.h"
 
 #include <ghc/filesystem.hpp>
@@ -370,7 +371,8 @@ void StampRebuiltCacheMigrations(LocalCacheManager& fresh, const std::string& fo
 void ToastCacheRebuildOutcome(const smatchet::sync::CacheRecreateOutcome& outcome) {
     const std::string title = std::string(SmatchetLocalization::T("toast.local_db_error_title", "Local database"));
     if (outcome.Ok && outcome.Repaired) {
-        const std::string text = smatchet::sync::DescribeCacheRepairSuccess(outcome);
+        const std::string text =
+            smatchet::sync::DescribeCacheRepairSuccess(outcome, smatchet::sync::LocalizedCacheRebuildReportStrings());
         LOG_INFO("AppController: local cache repaired (%lld row(s) carried over, damaged file at %s).",
                  static_cast<long long>(outcome.RecoveredRows), outcome.QuarantinedPath.c_str());
         SmatchetToastManager::Instance().Push(
@@ -391,9 +393,10 @@ void ToastCacheRebuildOutcome(const smatchet::sync::CacheRecreateOutcome& outcom
                 SmatchetLocalization::T("toast.local_db_recreated", "Local database recreated; refreshing issues.")),
             ToastType::Success, 4000);
     } else {
-        const std::string detail = smatchet::sync::DescribeCacheRecreateOutcome(outcome);
-        LOG_WARN("AppController: local cache %s failed: %s", outcome.Repaired ? "repair" : "recreate", detail.c_str());
-        SmatchetToastManager::Instance().Push(title, detail, ToastType::Error, 6000);
+        LOG_WARN("AppController: local cache %s failed: %s", outcome.Repaired ? "repair" : "recreate",
+                 smatchet::sync::DescribeCacheRecreateOutcome(outcome).c_str()); // the log stays in English
+        SmatchetToastManager::Instance().Push(title, smatchet::sync::DescribeCacheRecreateOutcomeLocalized(outcome),
+                                              ToastType::Error, 6000);
     }
 }
 
