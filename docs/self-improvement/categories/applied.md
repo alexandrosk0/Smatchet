@@ -319,6 +319,7 @@ The failure needs other tasks queued ahead of the catalog install and a pass tha
 ## Concrete next action
 
 Once `batch28-grid-drafts` releases the file, include `../support/DrainDispatcher.h` there and call `smatchet_tests::DrainAll(app.mainThreadDispatcher)` in `SettleCatalogRestore`.
+
 # `IAppFields.h` / `IAppSync.h` Pillar-1 comments claim concrete-`AppController&` callers keep "static binding", which is wrong
 
 - **Category**: tooling
