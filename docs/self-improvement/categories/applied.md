@@ -335,3 +335,41 @@ The Pillar-1 notes in `Source/Core/include/Interfaces/IAppFields.h` and `IAppSyn
 ## Concrete next action
 
 - Correct both comments in the next C++-touching PR: state the accepted cost (one virtual call per getter per frame; header-inlined `GetAvailableFields` cannot inline unless devirtualized) and that concrete-type callers avoid depending on a facet header, not that dispatch is static. Do not edit the headers in a docs-only PR.
+
+# Field-icon render keeps its own InFlightClaim next to develop's LaunchClaim
+
+- **Category**: debt
+- **Priority**: P3
+- **Date**: 2026-11-28
+- **Status**: applied (2026-12-04; was: open)
+
+## What happened
+
+`Source/Core/src/Ui/SmatchetFieldIconRender.cpp` owns a file-local `InFlightClaim` (one atomic release on destruction or explicitly; covers a throwing launch, a dropped-unrun task and normal completion). develop later added `smatchet::LaunchClaim` (`Source/Core/include/LaunchClaim.h`) and `IAppThreading::LaunchBackgroundTask` now tells callers to own an in-flight latch through it. Both do the same job, so there are two primitives for one contract. The local one is correct (all four paths traced in review); it just predates the shared one.
+
+## Concrete next action
+
+Move `LaunchIconResolve` and the synchronous revalidate path to `LaunchClaim` (`TakeForRun` in the task body, `ReleaseIfUntaken` from the launch catch), keep the existing in-flight tests green, and delete `InFlightClaim`.
+
+## Resolution
+
+Applied 2026-12-04 (branch `fi-icon-launchclaim-clock`). `InFlightClaim` is deleted. `LaunchIconResolve` owns the in-flight mark through a `smatchet::LaunchClaim`: the task body calls `TakeForRun`, the launch catch calls `ReleaseIfUntaken`, and a task dropped unrun releases it when its last copy goes (a Trace line `FieldIcon: resolve '...' never ran; in-flight mark released`). Once taken, `ResolveIconOnWorker` holds a second claim that its failure, offline-skip and throw paths release on destruction and that the upload completion takes (and releases under a scope guard) or, dropped unrun, releases. The synchronous revalidate path uses a stack `LaunchClaim`. New test seam `SetIconTaskLauncherForTest`; headless doctests in `tests/Core/SmatchetFieldIconResolve.posix.test.cpp` (SmatchetCommandsTests) cover a dropped-unrun task and a throwing launch. Mutation-checked: removing the release from the unrun claim fails both cases.
+
+# The priority-icon negative memo and failure backoff cannot be tested across their five-minute window
+
+- **Category**: test
+- **Priority**: P3
+- **Date**: 2026-11-28
+- **Status**: applied (2026-12-04; was: open)
+
+## What happened
+
+`tests/ui/priority_icon_bad_bytes.test.cpp` covers the bad-bytes path of the grid priority icon (corrupt cache file removed, the cell falls back, one fetch per URL). The plan's row also asked for the negative memo expiring after a faked five minutes. `SmatchetFieldIconRender.cpp` reads `std::chrono::steady_clock` directly (`kIconFetchNegativeBackoff`, the memo's `NegativeAtMs`, the DR28 failure map), so a test cannot advance time and a real five-minute wait is not acceptable. The decision function `ShouldAttemptIconResolve` is covered with explicit timestamps; the wiring that feeds it the real clock is not.
+
+## Concrete next action
+
+Route the three clock reads through one `NowMs()` function with a test override (same shape as `SetIconFetchFnForTest`), then extend the bucket-E test: after the first failure, advance the fake clock past the window and assert exactly one more fetch.
+
+## Resolution
+
+Applied 2026-12-04 (branch `fi-icon-launchclaim-clock`). The failure map, `IconInBackoff` and the priority memo's `NegativeAtMs` now read one `NowMs()`, overridable through `SetIconClockForTest` (an atomic function pointer; production pays one atomic load). `tests/ui/priority_icon_bad_bytes.test.cpp` advances a fake clock past the window and asserts exactly one more fetch (bucket-E; not built in the Linux container, CI's lane is its proof). A headless twin, `Field icon: a failed fetch is retried exactly once after the five-minute backoff` in `tests/Core/SmatchetFieldIconResolve.posix.test.cpp`, drives the same path without ImGui. Mutation-checked: dropping the clock override, or making the backoff never expire, fails it.
