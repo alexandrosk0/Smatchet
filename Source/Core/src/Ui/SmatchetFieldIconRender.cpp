@@ -227,6 +227,19 @@ void ClearIconInFlight(const std::string& key) {
     IconInFlightSet().erase(key);
 }
 
+/// Releases `key`'s in-flight mark on scope exit. Allocation-free, so it can be built right after a successful
+/// TakeForRun() without a bad_alloc window in which the taken mark would leak.
+class InFlightReleaseGuard {
+  public:
+    explicit InFlightReleaseGuard(const std::string& key) noexcept : key_(key) {}
+    ~InFlightReleaseGuard() { ClearIconInFlight(key_); }
+    InFlightReleaseGuard(const InFlightReleaseGuard&) = delete;
+    InFlightReleaseGuard& operator=(const InFlightReleaseGuard&) = delete;
+
+  private:
+    const std::string& key_;
+};
+
 /// A claim whose unrun release clears `key`'s in-flight mark (a leaf lock only, as LaunchClaim requires).
 std::shared_ptr<smatchet::LaunchClaim> MakeInFlightClaim(const std::string& key) {
     return std::make_shared<smatchet::LaunchClaim>([key]() { ClearIconInFlight(key); });
@@ -413,7 +426,7 @@ void ResolveIconOnWorker(AppController& app, const std::string& key, const IconR
             return;
         }
         // Taken: this completion owns the mark, and the guard releases it on every way out, a throw included.
-        const smatchet::LaunchClaim release([key]() { ClearIconInFlight(key); });
+        const InFlightReleaseGuard release(key);
         const Result<SmatchetLoadedIconTexture> uploaded =
             SmatchetImageTextureCache::GetOrCreateFromRgba(key, icon->Rgba, icon->Width, icon->Height);
         if (uploaded.has_value()) {
