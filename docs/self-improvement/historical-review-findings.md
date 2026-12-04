@@ -11,7 +11,112 @@
 > auto-fixed. User-visible product defects should be elevated to GitHub Issues
 > (ADR-0014); the rest is tech-debt. Newest batch on top.
 
-## Batch 28 — #2368–#2492 (104-unit sweep, 2026-11-25) — 14 fixed, 77 open
+## Batch 29 — #2493–#2598 + late #2480, #2481, #2485, #2488, #2490 (84-unit sweep, 2026-12-04) — 3 fixed, 43 open
+
+Coverage: **84 PRs as 84 units — 75 reviewed (27 with findings, 48 clean), 5 with no review surface, 4 fully superseded, 0 errored, 0 died.** Net: **0 CRITICAL, 0 HIGH, 7 MEDIUM, 39 LOW** (46 findings, 8 `userVisible`). The 8 `userVisible` findings were filed as Issues #2600–#2607 (ADR-0014), each named on its row below. Three findings were drift in this ledger and are fixed by the PR that records the batch (F7, F8, F9); the other 43 are open. **The frontier is now #1–#2598 contiguous for PRs merged when the work-list was cut (2026-12-04, develop at `e05a33c4a`); the next sweep resumes from #2599, plus #2575, #2585 and #2589 (open below the frontier at the cut).**
+
+**Range.** Work-list computed by `historical-review-worklist.sh --range 2493 2620 --json` against the GitHub merged list: *{authoritative: 79, scraped: 79, missed: [], covered: 79, units: 79}*, plus the five PRs Batch 28 carried forward (#2480, #2481, #2485, #2488, #2490), all merged since. No merge-commit PRs, so no constituent expansion. The highest merged PR at the cut was #2598. Nine units had nothing to review: four submodule-pointer bumps with no surviving lines (#2495, #2522, #2538, #2596), one whose only surviving line is a `merge-snapshots.jsonl` data row (#2597), and four fully superseded (#2497, #2516, #2530, #2534).
+
+**Method.** The 75 remaining digests (`historical-review-survivors.sh <sha> --against origin/develop --context 3`) were split along file and hunk boundaries into 110 chunks of at most 70 KB. A three-stage workflow ran at five lanes against a worktree frozen at develop `e05a33c4a`: an opus review of each chunk, an opus adversarial verify of every finding against HEAD (confirm, adjust or refute), and a second skeptic on each HIGH (none this batch). 110 of 110 chunks returned (151 agents, about 15.0M tokens). Of 52 raw findings the verify stage refuted 6 and adjusted 5, leaving 46. The sweep prompt now states the tier-less plan-path convention (the Batch 28 blind spot), and no finding claimed a tier-less `docs/plans/<slug>.md` path was dead. Every `userVisible` finding and every MEDIUM was also read by hand at the baseline. Develop did not move during the run.
+
+> **Young-slice caveat.** As in Batch 28, the range spans merges 0 to 9 days old, so most digests show nearly every introduced line alive.
+
+**Headlines.** The cache-hardening work (#2546, #2547, #2565) carries most of the product findings: a durable write that publishes after a failed fsync (F18), a legacy import that can strand a locked cache's queued writes (F23), a config read on the UI thread after a save (F28), two LOW cue / text drifts (F20, F25), and a UI-thread join when the cache-open worker cannot start (F21). In the grid, a long rejected value reopens truncated and can be committed cut (F5), and a skipped one-row paste column is dropped silently (F12). One test has a use-after-free (F16). Most of the 35 internal LOWs are doc drift: stale line pins, plans still marked active after shipping, and backlog entries that no longer match the code.
+
+### Actionable set — every `userVisible` finding (8)
+
+Problem and fix, shortened. The full text of all 46 is in [`historical-review-findings-2026-08-16.jsonl`](historical-review-findings-2026-08-16.jsonl) (`batch: batch-29`, keyed by `pr` + `file` + `line`, with a `disposition` field and the verifier's evidence in `verify`). Plan citations here are tier-less (`docs/plans/<slug>.md`); the jsonl `file` keeps the `active/` or `shipped/` segment, so match a plan row on its slug.
+
+**MEDIUM (4)**
+- **F5 · #2494 (62dbf3d0) · `Source/Core/src/TicketFieldEditor.cpp:550`** · **userVisible** — a rejected cell value is seeded back into the 512-byte inline edit buffer with `snprintf` and no length check, and the truncation guard checks the live value, not the seeded one. A rejected value of 512 bytes or more (a long single-cell paste the tracker refused) reopens cut short, possibly mid UTF-8 sequence, and Enter or click-away commits the cut text. **Fix:** skip the seed when it does not fit, or record `RejectedValue` only when it fits. → **Issue #2600 (P2).**
+- **F18 · #2546 (1511cb5b) · `Source/Core/src/FileIo.cpp:217`** · **userVisible** — `FileIo` with `Durable` only logs a failed `fsync` / `FlushFileBuffers` and still renames the temp over the destination, breaking the header's "survives a crash" and "any failure leaves `path` as it was" contract. The secret-bearing config uses this path, so a failing disk can replace a good config with one that is not on disk. **Fix:** treat a data-sync failure as a write failure and keep the old file. → **Issue #2601 (P2).**
+- **F23 · #2547 (1313841d) · `Source/Core/src/Persistence/LocalCacheLocationMigration.cpp:628`** · **userVisible** — legacy cache import: when every readable candidate fails its copy as corrupt, the loop ends in `FinishUnreadable` and creates an empty target even when another candidate is only locked. The early path borrows the locked file in the same case, and the Persistence invariant says a locked file must never be treated as corrupt; once the empty target exists, that file's queued writes are never imported. **Fix:** borrow `probes.Busy.front()` before the final `FinishUnreadable`. → **Issue #2602 (P2).**
+- **F28 · #2565 (13bee612) · `Source/Core/src/AppController_LocalCacheDb.cpp:852`** · **userVisible** — `MaybeStartCacheRetentionSweep_` calls `ConfigManager::Load()` on the UI thread with a comment that it is served from cache, but a config save invalidates that cache, so the first due check after a save reads the config (and secrets) from disk on the UI thread. Once a day at most, so MEDIUM. **Fix:** load the config inside the worker. → **Issue #2603 (P2).**
+
+**LOW (4)**
+- F12 · #2525 (a5224f32) · `Source/Core/src/Ui/SmatchetGridBulkRequest.cpp:70` · **userVisible** — `ApplyColumns` drops the result of `QueueSingleCellFieldEdit`; a one-row paste column that becomes skipped while the bulk-confirm dialog is open (synced to the same value, row left the pane, field went read-only) is dropped with no toast. **Fix:** count the false returns and push `grid.bulk.cells_skipped`. → **Issue #2604 (P3).**
+- F20 · #2547 (1313841d) · `Source/Core/include/Sync/CacheRecreatingMessage.h:36` · **userVisible** — the session-only cache message tells the user to look under Preferences "Local data", a tab that is now Preferences > General > Local database. **Fix:** update the fallback text. → **Issue #2605 (P3).**
+- F21 · #2547 (1313841d) · `Source/Core/src/AppController_LocalCacheDb.cpp:473` · **userVisible** — adjusted: when the cache-open worker thread cannot be created, the catch joins the pane sync threads on the UI thread, against the function's own "the UI thread never joins them" contract. Only under thread-creation failure. **Fix:** hand the threads to an existing joiner. → **Issue #2606 (P3).**
+- F25 · #2547 (1313841d) · `Source/Core/src/Ui/SmatchetUI.cpp:604` · **userVisible** — the "Opening the local database" cue timer statics are never reset, so a Preferences Retry is timed from the startup open: shown at once after a fast startup, never after a slow one. **Fix:** reset them when the open ends. → **Issue #2607 (P3).**
+
+### Internal debt — MEDIUM (3)
+
+- F16 · #2539 (4569545b) · `tests/Core/EditMetaCacheConcurrent.test.cpp:134` — use-after-free in the edit-meta race test: `run` takes the body by `const&` and the thread captures it by reference, but `t4` passes a lambda literal, so the thread calls a destroyed temporary `std::function`. **Fix:** name the body or capture it by value.
+- F36 · #2573 (88816215) · `docs/plans/whisper-prefs-plugin-surface.md:429` — the Whisper banner's manual "Download + enable" residue says it is tracked in a debt entry that was retired; no live entry tracks it.
+- F39 · #2574 (1bf0b968) · `docs/plans/cache-hardening.md:727` — the shipped cache-hardening plan records three human-eyes checks (Recreate confirm text, cache notice / Retry visuals, Preferences repair row) as not run or waived, with no `categories/` follow-up, against `review-checklist.md` § Verification residue.
+
+### Internal debt — LOW (35), indexed by file
+
+All `userVisible: false`. One row per file; the problem and fix for each are in [`historical-review-findings-2026-08-16.jsonl`](historical-review-findings-2026-08-16.jsonl). F7, F8 and F9 (this ledger) are fixed by the PR that records the batch.
+
+- `.github/workflows/build-and-test.yml` — 1 LOW — #2554:2894 (F27)
+- `docs/CONTEXT.md` — 1 LOW — #2569:93 (F32)
+- `docs/guides/bulk-edit.md` — 1 LOW — #2488:76 (F2)
+- `docs/perf/MARKER_INVENTORY.md` — 1 LOW — #2573:19 (F34)
+- `docs/plans/bulk-edit-rows.md` — 1 LOW — #2523:142 (F11)
+- `docs/plans/refactor-quickwins-parser-lua-service.md` — 1 LOW — #2493:28 (F3)
+- `docs/plans/whisper-download-consent-live-config.md` — 1 LOW — #2588:5 (F45)
+- `docs/plans/cache-hardening-followups.md` — 1 LOW — #2584:7 (F42)
+- `docs/plans/cache-hardening.md` — 2 LOW — #2574:685 (F38), #2581:530 (F40)
+- `docs/plans/input-ux-w2-text-field.md` — 1 LOW — #2550:256 (F26)
+- `docs/plans/input-ux-w3-grid-spreadsheet.md` — 1 LOW — #2525:304 (F13)
+- `docs/plans/whisper-prefs-plugin-surface.md` — 1 LOW — #2573:403 (F35)
+- `docs/self-improvement/categories/applied.md` — 1 LOW — #2587:311 (F44)
+- `docs/self-improvement/categories/tooling/2026-11-29-fan-in-baseline-constant-drift.md` — 2 LOW — #2567:11 (F31), #2586:7 (F43)
+- `docs/self-improvement/historical-review-findings-2026-08-16.jsonl` — 1 LOW — #2498:550 (F7)
+- `docs/self-improvement/historical-review-findings.md` — 2 LOW — #2498:76 (F8), #2498:101 (F9)
+- `Source/Core/include/Interfaces/IAppSync.h` — 1 LOW — #2547:78 (F19)
+- `Source/Core/include/Sync/MonitorProbeConfigPure.h` — 1 LOW — #2535:26 (F15)
+- `Source/Core/src/Persistence/LocalCacheLocationMigration.cpp` — 1 LOW — #2547:309 (F22)
+- `Source/Core/src/Persistence/LocalCacheManager.cpp` — 2 LOW — #2547:218 (F24), #2566:326 (F30)
+- `Source/Core/src/SmatchetGridFieldEditPipeline.cpp` — 1 LOW — #2494:187 (F4)
+- `Source/Core/src/TicketFieldEditor_Worklog.cpp` — 1 LOW — #2519:891 (F10)
+- `Source/Core/src/Ui/SmatchetBulkFieldEditPopup.cpp` — 1 LOW — #2488:361 (F1)
+- `Source/Core/src/Ui/SmatchetViewsDashboardUi.cpp` — 1 LOW — #2545:74 (F17)
+- `tests/Commands/TicketCreateOffUiThread.posix.test.cpp` — 1 LOW — #2583:527 (F41)
+- `tests/Core/AppControllerCacheRetention.posix.test.cpp` — 1 LOW — #2565:111 (F29)
+- `tests/Core/PaneOwnedIdsPayloadPure.test.cpp` — 1 LOW — #2572:81 (F33)
+- `tests/Plugins/Whisper/ModelDownloaderConsent.test.cpp` — 1 LOW — #2588:128 (F46)
+- `tests/ui/grid_spreadsheet_keys.test.cpp` — 2 LOW — #2494:1055 (F6), #2525:1186 (F14)
+- `tests/ui/whisper_setup_banner.test.cpp` — 1 LOW — #2573:139 (F37)
+
+### Open list — one row per PR with an open finding
+
+**STILL OPEN (NOT DONE) — Batch 29, alive at develop `e05a33c4a` on 2026-12-04:**
+- **#2488** — F1, F2
+- **#2493** — F3
+- **#2494** — F4, F5, F6
+- **#2519** — F10
+- **#2523** — F11
+- **#2525** — F12, F13, F14
+- **#2535** — F15
+- **#2539** — F16
+- **#2545** — F17
+- **#2546** — F18
+- **#2547** — F19, F20, F21, F22, F23, F24, F25
+- **#2550** — F26
+- **#2554** — F27
+- **#2565** — F28, F29
+- **#2566** — F30
+- **#2567** — F31
+- **#2569** — F32
+- **#2572** — F33
+- **#2573** — F34, F35, F36, F37
+- **#2574** — F38, F39
+- **#2581** — F40
+- **#2583** — F41
+- **#2584** — F42
+- **#2586** — F43
+- **#2587** — F44
+- **#2588** — F45, F46
+
+**Clean (48, surviving lines read in full, no finding kept):** #2480, #2481, #2485, #2490, #2496, #2515, #2517, #2518, #2520, #2521, #2524, #2526, #2527, #2528, #2531, #2532, #2533, #2536, #2537, #2540, #2541, #2542, #2543, #2544, #2548, #2549, #2551, #2552, #2553, #2555, #2556, #2557, #2559, #2561, #2562, #2563, #2564, #2568, #2570, #2571, #2576, #2578, #2579, #2582, #2593, #2594, #2595, #2598.
+
+**No review surface (5):** #2495, #2522, #2538, #2596 — submodule pointer only; #2597 — data row only.
+
+**Fully superseded (4):** #2497, #2516, #2530, #2534.
+
+## Batch 28 — #2368–#2492 (104-unit sweep, 2026-11-25) — 17 fixed, 74 open
 
 Coverage: **104 PRs as 104 units — 85 reviewed (41 with findings, 44 clean), 19 with no review surface, 0 fully superseded, 0 errored, 0 died.** Net: **0 CRITICAL, 2 HIGH, 15 MEDIUM, 74 LOW** (91 findings, 17 `userVisible`). **Nothing is fixed here: this PR records the review, and all 91 are open.** One HIGH is already tracked as open Issue #2446; the other 16 `userVisible` findings were filed on 2026-11-26 as Issues #2499–#2514 (ADR-0014), each named on its row below. **The frontier is now #1–#2492 contiguous for PRs merged when the work-list was cut (2026-11-25, develop at `80d95d134`); the next sweep resumes from #2493, plus #2485, #2488 and #2490 (open at the cut, merged later the same day) and #2480 and #2481 (still open below the frontier).**
 
@@ -34,11 +139,11 @@ Problem and fix, shortened. The full problem and fix text of all 91 is in [`hist
 - **F67 · #2451 (55df9e63) · `Source/Core/src/Ui/SmatchetViewsDashboardUi.cpp:1259`** · **userVisible** — `switchActiveJiraSite` re-syncs only the focused pane, and no pane when the focused one is not on Jira. Any other synced Jira pane keeps the previous site's rows with no stale cue, and nothing re-arms its sync on the switch. `JiraClient` is stateless and reads the host from `ConfigManager::Load()` on every request, and no live-send path compares the pane's site key with the active site, so a write issued from that pane goes to the newly active site: a wrong-site mutation when the same issue key exists on both (a sandbox and production pair), a failed write otherwise. The shipped plan (`pane-picker-jira-sites.md`) records it as a known hazard, waived. **Fix:** on a switch re-arm every non-focused Jira context the way `StartRecreateLocalCacheDatabase` does, and hold a live send whose target backend key differs from the active site's. **Already tracked: open Issue #2446 (P1).**
 
 **MEDIUM (9)**
-- **F2 · #2370 (4c6be61a) · `Source/UnrealPlugins/SmatchetImGuiPlugin/Source/SmatchetImGuiPlugin/Private/SmatchetImGuiInputProcessor.cpp:74`** · **userVisible** — Unreal host: `GetSlateWindowsApplication()` `static_cast`s Slate's platform application to `FWindowsApplication*` with no type check. A plugin in the host project that replaces the platform application with a wrapper (Pixel Streaming does, through `OverridePlatformApplication`) makes `AddMessageHandler` / `RemoveMessageHandler` run on an object of another type: undefined behaviour. Detach also re-derives the application instead of using the one it registered with, so an override between startup and shutdown leaves the handler registered. **Fix:** cache the application pointer used to register and remove from that same object; do not register when it is not the native Windows application. → **Issue #2500 (P2).**
+- **F2 · #2370 (4c6be61a) · `Source/UnrealPlugins/SmatchetImGuiPlugin/Source/SmatchetImGuiPlugin/Private/SmatchetImGuiInputProcessor.cpp:74`** · **userVisible** — Unreal host: `GetSlateWindowsApplication()` `static_cast`s Slate's platform application to `FWindowsApplication*` with no type check. A plugin in the host project that replaces the platform application with a wrapper (Pixel Streaming does, through `OverridePlatformApplication`) makes `AddMessageHandler` / `RemoveMessageHandler` run on an object of another type: undefined behaviour. Detach also re-derives the application instead of using the one it registered with, so an override between startup and shutdown leaves the handler registered. **Fix:** cache the application pointer used to register and remove from that same object; do not register when it is not the native Windows application. → **Issue #2500 (P2).** **Fixed in #2541, Issue #2500 (reconcile 2026-12-04).**
 - **F5 · #2375 (ffbad7a9) · `Source/Core/src/AppController_CatalogAndFieldEdit.cpp:1232`** · **userVisible** — `AppController::FindFieldById` returns a raw `const TrackerField*` into `*cat.AvailableFields` and releases the lock on return. Under the copy-on-write catalog this PR introduced, a worker swap (`RefreshFieldCatalog`, a snapshot restore) frees the old vector when no other holder exists, so the pointer dangles. Callers dereference it with no snapshot held: `fields.get`, the ticket-mutation commands, `EditMetaCacheService::CanEditFieldImpl`. It is the use-after-free class the PR fixed for `GetAvailableFields`, left open on the sibling accessor. **Fix:** return an aliasing `std::shared_ptr<const TrackerField>` over the snapshot, as `OfflineQueueService::FindCatalogField` does, or copy the field out under the lock. → **Issue #2501 (P2).** **Fixed in #2523, Issue #2501 (reconcile 2026-11-28).**
 - **F21 · #2407 (fcafc4be) · `Source/Core/src/Sync/LeftViewReasonPure.cpp:155`** · **userVisible** — Left-view history, the changelog-unavailable fallback: `DiffRowFields` compares only keys present in both maps, and `LastKnownFieldsToJson` drops empty values. For a departure reloaded from storage, an empty-to-set change (the view is `assignee is EMPTY` and the issue gets assigned) reports "no compared field changed". The in-memory paths keep empty values and are not affected for an empty-to-set change. **Fix:** persist the empty values of the fields the query names, and treat a key that is empty in last-known and set in fresh as a change. → **Issue #2502 (P2).** **Fixed in #2519, Issue #2502 (reconcile 2026-11-28).**
 - **F45 · #2438 (8866a711) · `Source/Core/src/Ui/SmatchetPreferencesUi_Templates.cpp:456`** · **userVisible** — The comment-template Body editor in Preferences still calls the raw `SmatchetInput::InputTextMultilineStdString`. Esc while typing in it runs ImGui's own revert and throws away the whole edit, against the shared contract (the first Esc leaves the field and keeps the text); Title and ID in the same editor already use `SmatchetInput::Text`. **Fix:** use `SmatchetInput::Multiline` and keep the `.edited` check; add a case that Esc keeps the typed body. → **Issue #2503 (P2).** **Fixed in #2519, Issue #2503 (reconcile 2026-11-28).**
-- **F47 · #2439 (673a37ee) · `Source/Core/src/TicketFieldEditor_Modal.cpp:231`** · **userVisible** — The long-text draft scope is `IssueId|FieldId` with no backend key, unlike the comments surface (`CommentsDraftScope(app.FocusedCacheBackendKey(), issueId)`). With two sites that share an issue key, an unsaved edit kept for site A is restored into site B's editor, and Save writes site A's text to site B's issue. A "base changed" cue shows when the seeds differ, but the text is still restored. **Fix:** capture the owning backend key when the editor opens and put it in the scope. → **Issue #2504 (P2).**
+- **F47 · #2439 (673a37ee) · `Source/Core/src/TicketFieldEditor_Modal.cpp:231`** · **userVisible** — The long-text draft scope is `IssueId|FieldId` with no backend key, unlike the comments surface (`CommentsDraftScope(app.FocusedCacheBackendKey(), issueId)`). With two sites that share an issue key, an unsaved edit kept for site A is restored into site B's editor, and Save writes site A's text to site B's issue. A "base changed" cue shows when the seeds differ, but the text is still restored. **Fix:** capture the owning backend key when the editor opens and put it in the scope. → **Issue #2504 (P2).** **Fixed in #2552, Issue #2504 (reconcile 2026-12-04).**
 - **F48 · #2439 (673a37ee) · `Source/Core/src/TicketFieldEditor_Worklog.cpp:162`** · **userVisible** — Worklog drafts (time spent, description, remaining) are keyed by issue id alone. Opening the worklog dialog for the same issue key on another tracker restores the other tracker's kept entry, a submit logs that time against the wrong issue, and the erase on success also removes the other site's kept entry. **Fix:** scope the three worklog surfaces by backend key and issue id. → **Issue #2505 (P2).** **Fixed in #2519, Issue #2505 (reconcile 2026-11-28).**
 - **F55 · #2441 (3d1ff166) · `Source/Core/src/Tracker/TrackerFieldValueParseExplain.cpp:866`** · **userVisible** — `KeyFromUrl`'s last-resort loop takes the last path segment shaped like KEY-N on any host except Linear, and `ExtractIssueKey` feeds a pasted URL through it into the parent-field write. Pasting a non-issue link such as `https://wiki.acme.com/display/ENG/Release-2` into a parent field sends RELEASE-2 as the parent; if a project with that key exists, the parent changes with no warning. No test pins the generic fallback. **Fix:** run the generic segment scan only for known tracker hosts or path shapes; otherwise return empty so the "no key in this URL" message shows. → **Issue #2506 (P2).** **Fixed in #2519, Issue #2506 (reconcile 2026-11-28).**
 - **F63 · #2443 (8cf3bb91) · `Source/Core/src/Config/ConfigManager_Load.cpp:619`** · **userVisible** — `MigrateActionKeysV1` seeds the default rows for `preferences.search.focus`, `view.next` and `view.previous` when the user has no binding for that command, but never checks whether the user already bound that chord to another command. The dispatcher fires every match on a key press, so a user who had Ctrl+PageDown on something else gets both commands after the upgrade. The keybinding editor marks the conflict, but the migration adds it silently; the two sibling migrations use the same command-only guard. **Fix:** when an enabled binding already holds the chord, skip the row or seed it disabled, and log it; add a config-load test. → **Issue #2507 (P2).** **Fixed in #2519, Issue #2507 (reconcile 2026-11-28).**
@@ -50,12 +155,12 @@ Problem and fix, shortened. The full problem and fix text of all 91 is in [`hist
 - F52 · #2441 (3d1ff166) · `Source/Core/src/Tracker/JqlQueryValidatePure.cpp:165` · **userVisible** — in the field-value dialect (GitHub, Linear and Plane grid search) a trailing comma is a blocking dangling-operator error, so the plain text `is:open crash,` is refused; a trailing `!` or `~` is already exempt for the same reason. **Fix:** treat a trailing comma as plain text there. → **Issue #2511 (P3).** **Fixed in #2519, Issue #2511 (reconcile 2026-11-28).**
 - F54 · #2441 (3d1ff166) · `Source/Core/src/Tracker/TrackerFieldValueParseExplain.cpp:534` · **userVisible** — `TryParseNumericDate` accepts a 1-digit year, so `11/20/6`, or a half-typed `11/20/2` committed on Enter, reads as 2006 / 2002; the month-name path rejects the same input. **Fix:** reject a 1-digit and a 3-digit year group. → **Issue #2512 (P3).** **Fixed in #2519, Issue #2512 (reconcile 2026-11-28).**
 - F56 · #2441 (3d1ff166) · `Source/Core/src/Ui/SmatchetOfflineQueueUi.cpp:1626` · **userVisible** — `ScalarKindForField` treats a field as a sprint only when its id contains `sprint`; Jira's Sprint is a `customfield_…` id, so a Jira sprint conflict gets the generic hint and rejection text. **Fix:** look the field up in the catalog and use `IsSprintField`. → **Issue #2513 (P3).** **Fixed in #2519, Issue #2513 (reconcile 2026-11-28).**
-- F86 · #2483 (1c0d9d6e) · `Source/Core/src/Ui/SmatchetActiveProjectGridKeys.cpp:190` · **userVisible** — a pending key-edit request is overwritten, not extended. When the target column is clipped horizontally the cell draws one frame later, and a second keystroke in that frame replaces the seed, dropping the first typed character. **Fix:** append to the pending seed for the same cell. → **Issue #2514 (P3).**
+- F86 · #2483 (1c0d9d6e) · `Source/Core/src/Ui/SmatchetActiveProjectGridKeys.cpp:190` · **userVisible** — a pending key-edit request is overwritten, not extended. When the target column is clipped horizontally the cell draws one frame later, and a second keystroke in that frame replaces the seed, dropping the first typed character. **Fix:** append to the pending seed for the same cell. → **Issue #2514 (P3).** **Fixed in #2552, Issue #2514 (reconcile 2026-12-04).**
 
 ### Internal debt — MEDIUM (6)
 
 - F7 · #2385 (d0ea8c79) · `BUILD.md:264` — `BUILD.md` says every Windows ASan lane is ASan only; since #2415 the clang-cl lanes run ASan with fatal UBSan, so a reader triaging one would rule UBSan out. The same drift is at `BUILD.md:82` (F6) and `docs/CONTEXT.md:48` (F9).
-- F13 · #2385 (d0ea8c79) · `docs/plans/active/backlog-pr-roadmap.md:100` — a duplicate PR-14 row says the coverage threshold is still open at 65; the row above it, `project.config.json` and `coverage.yml` all say it shipped in #1854 at 70.
+- F13 · #2385 (d0ea8c79) · `docs/plans/backlog-pr-roadmap.md:100` — a duplicate PR-14 row says the coverage threshold is still open at 65; the row above it, `project.config.json` and `coverage.yml` all say it shipped in #1854 at 70.
 - F17 · #2392 (671aa9c8) · `scripts/dev/agent-eval-run.sh:363` — `parse_heading_findings` ignores heading level. A sub-heading under `## Verified clean` turns its citations into findings on a clean review, and a sub-heading under `## High` drops its bullets to zero findings.
 - F44 · #2437 (7c288e6e) · `tests/ui/mobile_views_confirm_modal.test.cpp:214` — the "Enter / Esc cancels: nothing is deleted" checks cannot fail. The target view id does not exist, so a wrong Delete pick and a Cancel end in the same state; only the NavId check pins anything.
 - F50 · #2440 (79baaa7a) · `scripts/dev/test-drag-keyboard-equivalent.sh:134` — latent fail-open: the drag-source `git grep` drops stderr and its exit status, and nothing sets a floor on the scanned count. Lowered from HIGH by the verifier: today the earlier guards catch a wrong root and the real tree scans 9 sources.
@@ -73,18 +178,18 @@ All `userVisible: false`. One row per file; the problem and fix for each are in 
 - `docs/CONTEXT.md` — 2 LOW — #2385:48 (F9), #2385:96 (F10)
 - `docs/guides/review-checklist.md` — 1 LOW — #2385:62 (F11)
 - `docs/perforce/AGENT_FLOWS.md` — 1 LOW — #2385:348 (F12)
-- `docs/plans/active/bulk-edit-rows.md` — 2 LOW — #2432:41 (F34), #2432:141 (F35)
-- `docs/plans/active/clang-cl-ubsan-lanes.md` — 2 LOW — #2400:5 (F19), #2415:83 (F31)
-- `docs/plans/active/delta-sync.md` — 1 LOW — #2372:114 (F3)
-- `docs/plans/active/dx12-backbuffer-readback-screenshot.md` — 1 LOW — #2389:41 (F16)
-- `docs/plans/active/input-ux-w3-attachments-drop-paste.md` — 3 LOW — #2466:14 (F78), #2466:22 (F79), #2466:392 (F80)
-- `docs/plans/active/input-ux-w3-description-templates.md` — 1 LOW — #2464:89 (F75)
-- `docs/plans/active/input-ux-w3-filter-without-jql.md` — 2 LOW — #2465:288 (F76), #2465:481 (F77)
+- `docs/plans/bulk-edit-rows.md` — 2 LOW — #2432:41 (F34), #2432:141 (F35)
+- `docs/plans/clang-cl-ubsan-lanes.md` — 2 LOW — #2400:5 (F19), #2415:83 (F31)
+- `docs/plans/delta-sync.md` — 1 LOW — #2372:114 (F3)
+- `docs/plans/dx12-backbuffer-readback-screenshot.md` — 1 LOW — #2389:41 (F16)
+- `docs/plans/input-ux-w3-attachments-drop-paste.md` — 3 LOW — #2466:14 (F78), #2466:22 (F79), #2466:392 (F80)
+- `docs/plans/input-ux-w3-description-templates.md` — 1 LOW — #2464:89 (F75)
+- `docs/plans/input-ux-w3-filter-without-jql.md` — 2 LOW — #2465:288 (F76), #2465:481 (F77)
 - `docs/plans/input-ux-w3-grid-spreadsheet.md` — 2 LOW — #2461:5 (F71, fixed), #2461:16 (F72)
-- `docs/plans/active/left-view-history-grid.md` — 3 LOW — #2407:5 (F23), #2407:35 (F24), #2407:73 (F25)
-- `docs/plans/active/llm-verifier-sidecar.md` — 1 LOW — #2385:23 (F14)
-- `docs/plans/shipped/input-ux-w2-action-keys.md` — 1 LOW — #2463:198 (F73)
-- `docs/plans/shipped/input-ux-w2-view-delete-undo.md` — 1 LOW — #2477:105 (F85)
+- `docs/plans/left-view-history-grid.md` — 3 LOW — #2407:5 (F23), #2407:35 (F24), #2407:73 (F25)
+- `docs/plans/llm-verifier-sidecar.md` — 1 LOW — #2385:23 (F14)
+- `docs/plans/input-ux-w2-action-keys.md` — 1 LOW — #2463:198 (F73)
+- `docs/plans/input-ux-w2-view-delete-undo.md` — 1 LOW — #2477:105 (F85)
 - `docs/self-improvement/categories/applied-2026-09.md` — 1 LOW — #2463:20 (F74)
 - `docs/self-improvement/categories/debt/2026-10-04-pane-display-value-resolution-uses-focused-backend.md` — 1 LOW — #2484:2 (F87)
 - `docs/self-improvement/categories/debt/2026-11-17-dropdown-recents-review-mediums-and-lows.md` — 1 LOW — #2447:18 (F64)
@@ -98,7 +203,7 @@ All `userVisible: false`. One row per file; the problem and fix for each are in 
 - `docs/STRUCTURE.md` — 1 LOW — #2433:41 (F40)
 - `scripts/dev/plan-ci-proof-check.sh` — 2 LOW — #2442:48 (F58), #2442:141 (F60)
 - `scripts/dev/test-drag-keyboard-equivalent.sh` — 1 LOW — #2440:111 (F49)
-- `Source/Core/src/IssueTransitionsCacheService.cpp` — 1 LOW — #2410:182 (F28)
+- `Source/Core/src/Persistence/IssueTransitionsCacheService.cpp` — 1 LOW — #2410:182 (F28)
 - `Source/Core/src/Tracker/TrackerDateTimePure.cpp` — 1 LOW — #2441:166 (F53)
 - `Source/Core/src/Tracker/TrackerFieldValueUtils.cpp` — 1 LOW — #2410:80 (F29)
 - `Source/Core/src/Ui/SmatchetLeftViewHistoryUi.cpp` — 1 LOW — #2407:156 (F22)
@@ -128,13 +233,20 @@ Checked against develop `218053ae`. `historical-review-ledger-reconcile.sh` cann
 - **Still open, cited file untouched.** The other 47 findings.
 - **Still unvalidatable here.** F2 (Issue #2500, one of the 47) needs an Unreal host build.
 
+### Reconcile (2026-12-04) — 17 fixed, 74 open
+
+Every one of the 77 findings still open after the 2026-11-28 reconcile was re-read against develop `e05a33c4a` by a workflow (one opus agent per group of eight, and an opus skeptic on every "fixed" claim). 74 are still open; the skeptic agreed with all three fixes.
+
+- **Fixed (3).** #2541 (`83c663008`) fixed F2 (Issue #2500): the pen tracker registers only on the native Windows application and detaches from that same object. #2552 (`aedb2d514`) fixed F47 (Issue #2504, long-text drafts now scoped by tracker site) and F86 (Issue #2514, the pending key-edit seed is extended, not replaced). All three Issues are closed as completed; each row's `disposition` in the jsonl now says `fixed: #<PR>`.
+- **Path moves.** #2569 moved `IssueTransitionsCacheService.cpp` under `Source/Core/src/Persistence/`; F28 (and the Batch 26 row for the same file) now cite the new path. Plan citations in this section are written tier-less (`docs/plans/<slug>.md`), per `process-rules.md` § Archive on revision; the jsonl `file` keeps the tier, so match a plan row on its slug.
+- **Still open (74).** F67 (Issue #2446, HIGH) is still open. The rest are unchanged at their cited lines or moved with the code.
+
 ### Open list — one row per PR with an open finding
 
 `historical-review-ledger-reconcile.sh` reads only a block whose header starts with `**STILL OPEN`, and probes the first `#PR` of each bullet for supersession. The 2026-10-23 Reconcile note's "the open list is empty" held up to Batch 27; this block is the live open list now. Drop a row when every finding it names is fixed or superseded.
 
-**STILL OPEN (NOT DONE) — Batch 28, alive at develop `218053ae` on 2026-11-28:**
+**STILL OPEN (NOT DONE) — Batch 28, alive at develop `e05a33c4a` on 2026-12-04:**
 - **#2368** — F1
-- **#2370** — F2
 - **#2372** — F3, F4
 - **#2385** — F6, F7, F8, F9, F10, F11, F12, F13, F14
 - **#2388** — F15
@@ -152,7 +264,6 @@ Checked against develop `218053ae`. `historical-review-ledger-reconcile.sh` cann
 - **#2433** — F39, F40, F41, F42, F43
 - **#2437** — F44
 - **#2438** — F46
-- **#2439** — F47
 - **#2440** — F49, F50, F51
 - **#2441** — F53, F57
 - **#2442** — F58, F59, F60, F61, F62
@@ -168,7 +279,6 @@ Checked against develop `218053ae`. `historical-review-ledger-reconcile.sh` cann
 - **#2473** — F82, F83
 - **#2476** — F84
 - **#2477** — F85
-- **#2483** — F86
 - **#2484** — F87
 - **#2486** — F89, F90
 - **#2491** — F91
@@ -303,7 +413,7 @@ The full problem, scenario and fix text for all 112 is in [`historical-review-fi
 - F60 · #2233 (af3de917) · `Source/Core/src/AppController_PaneContexts.cpp:776` · **userVisible** — the change-probe merge replaced a row without carrying lazy comment fields forward, so comments vanished until the next enrichment. The carry-forward now runs before the compare.
 - F64 · #2236 (f5e8a508) · `Source/Core/src/Ui/SmatchetPreferencesUi_Shell.cpp:233` · **userVisible** — the Save & Sync button had a hard-coded 140 px width and clipped its label at large fonts / HiDPI. The width is computed from the label.
 - F103 · #2243 (5c23c3f4) · `Source/Core/src/Ui/SmatchetStatusBarUi.cpp:275` · **userVisible** — the auto-hide status bar was brought to the display front every frame, over open popups and menus. It is raised only when no popup is open.
-- F96 · #2249 (e6a977b2) · `Source/Core/src/IssueTransitionsCacheService.cpp:172` · **userVisible** — `RememberLearned` dropped the whole learned transition set when one target equalled the from-status. Only flagged self-targets (`isGlobal`/`isLooped`) are dropped.
+- F96 · #2249 (e6a977b2) · `Source/Core/src/Persistence/IssueTransitionsCacheService.cpp:172` · **userVisible** — `RememberLearned` dropped the whole learned transition set when one target equalled the from-status. Only flagged self-targets (`isGlobal`/`isLooped`) are dropped.
 - F108 · #2250 (c6d50588) · `Source/Core/src/Ui/SmatchetGridColumnInteraction.cpp:101` · **userVisible** — ImGui 1.92 single-column auto-fit was overwritten by the width sync the same frame. The column being auto-fitted is skipped (`PendingSingleColumnAutoFit`).
 - F85 · #2257 (12228c29) · `Source/Core/src/Sync/PendingActionQueueService.cpp:362` · **userVisible** — a failed comment dedupe fetch flattened the error to Unknown, so a provably-unsent comment stayed `ambiguous`. The fetch keeps its kind (`StateAfterFailedDedupeCheck`).
 - F74 · #2259 (c68640f1) · `Source/Core/src/TicketFieldEditor_Worklog.cpp:167` · **userVisible** — an ambiguous worklog add reported plain success. It is flagged `NeedsReview` and shows a review toast (en + fr).
@@ -1115,6 +1225,9 @@ PRs or GitHub Issues per ADR-0014. Each item verified still-alive at
   #2488 and #2490 (open at the cut, merged later that day) and re-check
   #2480 / #2481 (still open).** Batches 26 and 27 recorded their frontiers
   (#2299, #2367) in their own headers only.
+  **2026-12-04 — frontier now #1–#2598 (Batch 29) for PRs merged when its
+  work-list was cut; the next sweep resumes from #2599 AND must re-check
+  #2575, #2585 and #2589 (open below the frontier at the cut).**
   Build the work-list with `historical-review-worklist.sh --json`: the
   object it emits carries the computed coverage triple alongside the units, and
   passing that whole object as the sweep workflow's `args` makes the workflow
