@@ -176,6 +176,14 @@ void AppController::Initialize(const std::string& dbPath, const std::string& bac
     InitCommands();
 }
 
+void AppController::InitializeAtConfiguredLogLevel(const TrackerConfig& cfg, const std::string& dbPath,
+                                                   const std::string& backendType) {
+    // The level first: InitConfig's path plan and the startup open log at Trace, and a level applied after Initialize
+    // (the UI applies the same value again once it has loaded its config) would miss them.
+    Logger::Instance().SetMinLevel(Logger::ParseLogLevelString(cfg.LogMinLevel, LogLevel::Info));
+    Initialize(dbPath, backendType);
+}
+
 void AppController::WireCoreServices() {
     // Construct the deps adapter eagerly so the owned services can capture an interface reference at
     // construction time. The adapter is owned by this AppController and outlives every service (per

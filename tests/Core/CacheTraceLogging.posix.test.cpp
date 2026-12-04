@@ -2,9 +2,12 @@
 // startup open and the RP-4 pane-owned restore write their `cache.open:` / `cache.paneowned:` lines, at Trace level;
 // at the default Info level none of them is written. Captured through the Logger's own in-memory ring
 // (GetEntriesSnapshot), the seam the in-app log viewer reads. Real headless AppController over temp-dir files.
+// The standalone bootstrap's entry (InitializeAtConfiguredLogLevel) is run through a full Initialize over a fake
+// backend, so the configured log_min_level must be in force before Initialize writes the cache path plan.
 
 #include <doctest/doctest.h>
 
+#include "../support/FakeTicketSyncDeps.h"
 #include "../support/OfflineQueueTestEnv.h"
 
 #include "AppController.h"
@@ -13,8 +16,13 @@
 #include "Logger.h"
 #include "Sync/PaneOwnedIdsPayloadPure.h"
 
+#include <stdlib.h> // setenv / unsetenv (POSIX)
+
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -156,6 +164,60 @@ TEST_CASE("cache trace: the cache path plan logs its inputs and outcome at Trace
     const std::vector<LogEntry> given = EntriesContaining("is used as given (memory or URI), no import candidates");
     CHECK(given.size() == 1u);
     CHECK(AllAtTrace(given));
+}
+
+/// Rewrites the test env's config with `log_min_level` set to `level` and returns what ConfigManager loads from it,
+/// with SMATCHET_LOG_LEVEL cleared for the load (it overrides the file) and put back afterwards.
+TrackerConfig LoadConfigWithLogMinLevel(const std::string& level) {
+    {
+        std::ofstream f(ConfigManager::GetUserDataDirectory() + "smatchet_config.json",
+                        std::ios::binary | std::ios::trunc);
+        f << "{\"read_only_mode\":false,\"log_min_level\":\"" << level << "\"}";
+    }
+    ConfigManager::InvalidateCache();
+    const char* envLevel = std::getenv("SMATCHET_LOG_LEVEL");
+    const std::string savedEnv = envLevel != nullptr ? envLevel : "";
+    const bool hadEnv = envLevel != nullptr;
+    ::unsetenv("SMATCHET_LOG_LEVEL");
+    TrackerConfig cfg = ConfigManager::Load();
+    if (hadEnv) {
+        ::setenv("SMATCHET_LOG_LEVEL", savedEnv.c_str(), 1);
+    }
+    return cfg;
+}
+
+/// A full headless Initialize through the standalone bootstrap's entry, over a fake backend and a temp-dir cache.
+void RunInitializeAtConfiguredLogLevel(const TrackerConfig& cfg, const std::string& dbPath) {
+    AppController app;
+    app.SetBackendFactory(std::make_unique<smatchet_tests::FakeTrackerBackendFactory>());
+    app.SetLegacyCacheImportEnabled(false);
+    app.InitializeAtConfiguredLogLevel(cfg, dbPath, "Jira");
+    REQUIRE(app.WaitForLocalCacheOpen(std::chrono::seconds(20)));
+}
+
+TEST_CASE("cache trace: log_min_level trace is applied before Initialize writes the cache path plan") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db("trace_init_level.sqlite");
+    const TrackerConfig cfg = LoadConfigWithLogMinLevel("trace");
+    const ScopedLogLevel level(LogLevel::Info); // the level a fresh process starts at
+    RunInitializeAtConfiguredLogLevel(cfg, db.Path);
+
+    CHECK(Logger::Instance().GetMinLevel() == LogLevel::Trace);
+    const std::vector<LogEntry> plan = EntriesContaining("cache.open: path plan: configured='");
+    REQUIRE(plan.size() == 1u);
+    CHECK(AllAtTrace(plan));
+    CHECK(EntriesContaining("cache.open: launching the startup open").size() == 1u);
+}
+
+TEST_CASE("cache trace: log_min_level info is applied before Initialize, so no path plan line is written") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db("trace_init_level_info.sqlite");
+    const TrackerConfig cfg = LoadConfigWithLogMinLevel("info");
+    const ScopedLogLevel level(LogLevel::Trace); // a stale Trace level the configured one must replace
+    RunInitializeAtConfiguredLogLevel(cfg, db.Path);
+
+    CHECK(Logger::Instance().GetMinLevel() == LogLevel::Info);
+    CHECK(EntriesContaining("cache.open: path plan:").empty());
 }
 
 TEST_CASE("cache trace: at Info level the cache path plan writes no Trace line") {
