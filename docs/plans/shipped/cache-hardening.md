@@ -1,9 +1,10 @@
 <!-- index-summary: umbrella — stable absolute SQLite cache path (retained across restarts), serialized cache connection, bounded/stale-safe lookup + editmeta + file/image caches, loss-free shutdown flush -->
 # Plan — Cache hardening and restart retention
+<!-- plan-date: 2026-11-27 -->
 
 > **Slug**: `cache-hardening` (matches this file's basename without `.md`).
 >
-> **Status**: `active` — umbrella over six workstreams (db-path · sqlite-concurrency · sqlite-retention-perf · editmeta · lookup-staleness · file-image-caches); no slice has started.
+> **Status**: `shipped` — umbrella over six workstreams (db-path · sqlite-concurrency · sqlite-retention-perf · editmeta · lookup-staleness · file-image-caches); every slice shipped (#2536–#2572, see § Implementation log).
 >
 > **Mandatory rules cross-link**: see `AGENTS.md` § Project rules § Plan location, § Plan-doc safety, § Plan revision after implementation, § Plan stress-test, § Plan template, § Plan-doc perf-gate section.
 
@@ -48,7 +49,7 @@ After this lands: the default cache lives at one absolute path under the user-da
 | L4 | `ForEachTicket` (unused, unsafe callback under the lock) | SQ-1 (delete) |
 | M3 | Unbounded cache growth | RP-5 (namespace sweep), RP-6 (incremental vacuum); in-namespace trim dropped |
 | M4 | Hot-path full-namespace reads | RP-1 (IN-list chunk reads, one `DeleteTickets`), RP-2 (saved-row overlay); seam part dropped |
-| K1 | Pane-owned id sets lost on restart | RP-4 (blocked on Q7) |
+| K1 | Pane-owned id sets lost on restart | RP-4 (Q7 approved, Q8 answered yes) |
 | K2 | Saves racing shutdown | EM-1 (`LaunchClaim`), RP-3 (tail flush), X2; "5 s flush drops" part dropped |
 | E1 | Per-type editmeta poisoned by one uneditable issue | EM-2 (project/type scope, representative-only) |
 | E2 | In-flight / failed fetch overwrites a loaded entry | EM-3 (generations; failures keep loaded entries) |
@@ -388,7 +389,7 @@ One split, SQ-1b. `LocalCacheManager.cpp` is **1,606 lines today**, already over
 - **L3 residuals** — a sleep/NTP jump longer than the lease, a mixed-version pair, a crash-left row within the lease (waits ≤ 120 s at default timeout), a recreate-timeout reopen (new token). `std::random_device` may be deterministic on old MinGW (mixed with `steady_clock` + `this`).
 - **SQLite too old for `RETURNING`** — the runtime check throws from the ctor → `SessionOnly` (DB-B degrade) instead of every enqueue failing later.
 - **Overlay cap (RP-2)** — > 64 saves during one read drops the oldest; the next refresh converges. Cross-namespace contamination ruled out by `{generation, key}` tags + `ClearSavedRows` at both bump sites (tested).
-- **Pane-owned restore (RP-4)** — a retired pane restores its last non-empty set after restart (in-session it renders empty); its persisted ids pin those rows in `CollectRetainedByOtherPanes` until it re-syncs or is erased. Needs owner confirmation (Q8).
+- **Pane-owned restore (RP-4)** — a retired pane restores its last non-empty set after restart (in-session it renders empty); its persisted ids pin those rows in `CollectRetainedByOtherPanes` until it re-syncs or is erased. **Q8 answered yes** by the user on 2026-11-28: accepted.
 - **Namespace sweep (RP-5) can delete offline data a user wants** — 90-day age, over-inclusive keep set, queue hold, `isKeyLive` before each chunk; a key going live mid-window loses at most one 500-id chunk (refetched). Queue tables never touched (byte-for-byte test).
 - **Legacy files never compacted (RP-6)** — freelist reuse stops growth at the high-water mark; disk space is not returned ("Compact cache" is a future plan).
 - **EM network volume** — Jira multi-project warm grows to ≤ min(P·T, 64) + 8 sequential fetches; one GET `/editmeta` per distinct focused Jira row (deduped, backed off). A representative result still stands in for a Done issue on the field-edit path; the 400 → refresh net (`FieldEditPipelineService.cpp:271-285`) is relied on. Upgrade purges legacy `editmeta_type` rows, so a user offline right after upgrade sees optimistic controls until the first warm (safe direction).
@@ -455,7 +456,7 @@ PR batching: one PR per slice below (each is one logical feature step; CodeRabbi
 - **RP-1** — chunked `GetTicketsByIds`; `ApplyIssueFetchPack` uses `GetAllTicketIds` + one `DeleteTickets`; `FakeSyncCache` `GetAllTicketsCallCount`. *Inventory*: `LocalCacheManager.cpp:587-610:GetTicketsByIds`, `:518-529:NULL→""`; `TicketSyncService.cpp:377:seam`, `:551:batched delete`, `:1360:GetAllTicketIds`. *Order*: after SQ-2 (X1). *PR*: RP PR1.
 - **RP-2** — overlay + `ReadPaneRosterFromCache_` + `ApplySavedRowToPane_` + perf-map rule. *Invariants*: overlay record only after the generation check under `activeTicketsMutex_`; `ClearSavedRows` at both bump sites; unchecked `RefreshLocalData()` (nullptr generation, `:454`) still protected by the tag match. *Inventory*: `AppController_CatalogAndFieldEdit.cpp:481:GetAllTickets`, `:490-503:refresh roster`, `:519:ClaimWholesale`, `:520:ActiveTickets move`, `:541:HadOwnedSet use`, `:580/597-614:PatchActiveTicketInPlace_`, `:613:Lua notify`, `:640-648:skip branch`, `:652:refresh call`; `AppController_PaneContexts.cpp:390-404:seed`, `:398:TryGet`. *Order*: after RP-1. *PR*: RP PR2.
 - **RP-3** — per X2. *Inventory*: `AppController.cpp:301:shuttingDown_`, `:310:JoinBackgroundTasks`, `:319:Logger flush`, `:352-367:silent refusal`, `:377:body skip`; `AppController.h:2048:ticketSaves_`, `:2053:catalogSnapshotIo_`; `android_main.cpp:739-760, 874-876:PersistSavedState`. *Order*: after EM-1. *PR*: RP PR3.
-- **RP-4** — pane-owned persistence (last non-empty set; Forget ignored; Erase and restore-skip delete), restore with a blocking gate (`paneOwnedRestoreMutex_`), `StaleDeleteRetentionReady`, MarkAll after recreate, `Persistence/AGENTS.md` edit. *Invariants*: the persisted set is the pane's **owned id set** (the ids its own syncs admitted, `PaneOwnedTicketIdStore`), **not** its **tracked set** (Tracker `CONTEXT.md`: the change monitor's in-memory `ActiveTickets` keys, never persisted); the tracked set stays session-only, and the RP-4 docs and code comments must not call the restored set "tracked". **Blocked on user approval (Q7)** — Persistence `AGENTS.md:14` says every lookup service loads once per backend through `LoadSavedRowsOnce`; `pane_owned_ids` loads across backends in a blocking one-shot, so the invariant line needs an explicit exception. X3. *Inventory*: `AppController.h:1511:paneOwnedTicketIds_`; `PaneOwnedTicketIdStore.h:39-104:Set/TryGet/Add/Drop`, `:178-182:mutex+map`; `AppController_PaneContexts.cpp:1062:CollectRetainedByOtherPanes`, `:1093:Set`, `:1103:Add`, `:1108:Drop`, `:1113:Forget`, `:1115:Erase`; `TicketSyncService.cpp:806-832:stale delete`. *Order*: after RP-2 and RP-3 (and DB-C per X3 if landed). *PR*: RP PR4.
+- **RP-4** — pane-owned persistence (last non-empty set; Forget ignored; Erase and restore-skip delete), restore with a blocking gate (`paneOwnedRestoreMutex_`), `StaleDeleteRetentionReady`, MarkAll after recreate, `Persistence/AGENTS.md` edit. *Invariants*: the persisted set is the pane's **owned id set** (the ids its own syncs admitted, `PaneOwnedTicketIdStore`), **not** its **tracked set** (Tracker `CONTEXT.md`: the change monitor's in-memory `ActiveTickets` keys, never persisted); the tracked set stays session-only, and the RP-4 docs and code comments must not call the restored set "tracked". **Q7 approved by the user on 2026-11-28** (was blocked on it) — Persistence `AGENTS.md:14` says every lookup service loads once per backend through `LoadSavedRowsOnce`; `pane_owned_ids` loads across backends in a blocking one-shot, so the invariant line needs an explicit exception. X3. *Inventory*: `AppController.h:1511:paneOwnedTicketIds_`; `PaneOwnedTicketIdStore.h:39-104:Set/TryGet/Add/Drop`, `:178-182:mutex+map`; `AppController_PaneContexts.cpp:1062:CollectRetainedByOtherPanes`, `:1093:Set`, `:1103:Add`, `:1108:Drop`, `:1113:Forget`, `:1115:Erase`; `TicketSyncService.cpp:806-832:stale delete`. *Order*: after RP-2 and RP-3 (and DB-C per X3 if landed). *PR*: RP PR4.
 - **RP-5** — retention sweep per contracts; X5. *Inventory*: `LocalCacheManager_CacheIdentity.cpp:22-23:kCacheTables`; `LocalCacheManager.cpp:385:InitLookupCacheSchema_ call`, `:943-963:HasCacheMetaFlag/SetCacheMetaFlag`; `AppController_PaneContexts.cpp:67-74:ResolvePaneCacheKey`, `:559:TickAllContexts`, `:996:LiveCacheBackendKeys`; `CacheBackendKeyPure.cpp:104-119:active-type key`. *Order*: after SQ-2. *PR*: RP PR5.
 - **RP-6** — `auto_vacuum=INCREMENTAL` on new files + `IncrementalVacuumStep` after a purge. *Inventory*: `LocalCacheManager.cpp:318-332:ApplyWalPragmas`. *Order*: after RP-5. *PR*: RP PR6.
 - **Schema**: new table `cache_namespace_seen(backend_key TEXT PRIMARY KEY, last_seen_at INTEGER NOT NULL)` (added to `kCacheTables`); new `lookup_cache` kind `pane_owned_ids`; `cache_meta` meta value (not a flag) `retention_sweep_last_at`; `auto_vacuum=INCREMENTAL` header on new files only. All additive.
@@ -506,7 +507,7 @@ Per `AGENTS.md` § Verification automation — zero manual steps.
 - **Bucket E (ImGui Test Engine, `cmake --build --preset ninja-ui-test-msvc`)**: new `tests/ui/local_cache_notice.test.cpp` (recovery toast + Preferences line; SessionOnly Retry enabled / Recreate disabled with tooltip; Opening cue after 250 ms; legacy banner after async open); `ai-chat-history-render` scenario shows no first-frame hydrate stall (SQ-0); `tests/ui/grid_pane_windows.test.cpp` `GridPanes_CellEditKeepsPaneScope` (RP-2); `tests/ui/offline_first.test.cpp` `UsersRoster_SavesInOrder` (EM-4, read through the LCM handle per `:993`); `tests/ui/bulk_field_edit.test.cpp:686` extended + comments `:399-400, :679-681` (EM-2); new `tests/ui/priority_icon_bad_bytes.test.cpp` (FI-5: one launch, bad file removed, fallback drawn, memo expiry after fake 5 min); new `tests/ui/image_texture_cache_eviction.test.cpp` (FI-1, only if the harness renderer honours `WantDestroy` — Q11; otherwise FI-1 stays bucket A).
 - **Bash-driver scenario / screenshot / sanitizer**: ASan/UBSan lanes run the new posix AppController tests and the teardown test; TSan subset gains `LocalCacheManagerConnectionSerialization`, `EditMetaCacheConcurrent`, the transitions TSan extension; perf scenarios per § Perf gates; SQ-2 grep check (`rg -n 'SQLite::Database&' Source/Core/src/Persistence | rg -v 'ConnGuard&'`) as a pre-push step; DB-C Pillar-2 scanner on the new worker markers.
 - **Build gate**: `cmake --build --preset ninja-iter-msvc --target SmatchetStandalone SmatchetCore_DX12` (dual-target) for every PR; additionally the Android NDK build for DB-B/RP-3/FI-1 (`android_main.cpp`), the Unreal plugin build for DB-B/FI-1/FI-2 (`SmatchetImGuiHost.cpp`, `SmatchetImGuiRenderBackend_WinDx12.cpp`), and the posix core lane for every `.posix.test.cpp`. Unreal packaged libs rebuilt after each Core PR.
-- **Doc validation (blocks plan-doc PRs — keep this bullet)**: the canonical `scripts/dev/test-docs.sh` suite green (it enumerates the doc-validation steps — anchors / agent-contract / plan-index / ref-integrity / portable-purity / md_lint; defer to the script). Also `bash agent-layer/agents/scripts/core/plan-doc-table-probe.sh docs/plans/active/cache-hardening.md` exits 0. A red doc-validation job blocks merge even though non-required.
+- **Doc validation (blocks plan-doc PRs — keep this bullet)**: the canonical `scripts/dev/test-docs.sh` suite green (it enumerates the doc-validation steps — anchors / agent-contract / plan-index / ref-integrity / portable-purity / md_lint; defer to the script). Also `bash agent-layer/agents/scripts/core/plan-doc-table-probe.sh docs/plans/cache-hardening.md` exits 0. A red doc-validation job blocks merge even though non-required.
 - **Plan stress-test — `grill-with-docs` (keep this bullet)**: stress-test this plan against the domain model (offline-first, Persistence invariants, Sync `sent at most once`) and sharpen terms before DB-A starts; record the outcome in § Deviations. Required — do not delete.
   - **Outcome (2026-11-27, non-interactive pass against `docs/CONTEXT.md`, Persistence `CONTEXT.md`, Tracker `CONTEXT.md`; every storage claim checked against code)**:
     - **Term fixed — cache state.** `LocalCacheState::Unavailable` is renamed **`SessionOnly`** throughout. The old name said the cache was unavailable while a `:memory:` session cache was in fact published and serving reads. It also collided with `DataFreshness::UnavailableNoCache` (`OfflineFirstPure.h:35`), which means nothing is shown. The state now uses the same word as `CacheEnqueueBlock::SessionOnly`. Canonical terms: **Opening** (the async open is running and the gate is up), **Ready** (the durable file is open), **SessionOnly** (the durable open failed and a `:memory:` session cache serves reads while durable enqueues are refused), **UsingLegacyPath** (a flag, not a state: the durable file is a legacy-location file this session).
@@ -523,21 +524,21 @@ Per `AGENTS.md` § Verification automation — zero manual steps.
 
 ## Open questions
 
-1. **Q1 (probe, DB owner)** — Is the macOS Finder/Dock CWD `/`? Diagnostic only; the fix does not depend on it.
+1. **Q1 (probe, DB owner)** — Is the macOS Finder/Dock CWD `/`? Diagnostic only; the fix does not depend on it. **Answered (2026-11-29):** yes. A non-sandboxed app launched by Finder, the Dock, Launchpad or `open` starts with its working directory set to `/`. A sandboxed app starts in its container root. A direct exec from a shell inherits the shell's working directory. Source: Apple DTS on the Developer Forums (threads 712522 and 67473); Apple calls this not API, and it was not tested on a Mac. This confirms the root cause, and the user-data-dir path fixes every launch path. The working-directory legacy candidate is then `/Smatchet_LocalCache.sqlite`, which is skipped harmlessly.
 2. **Q2 (user)** — After a successful import, rename the legacy file to `<name>.imported-<ts>` so an older build stops diverging silently, or leave it untouched (current default)?
 3. **Q3 (user)** — Should "Recreate database" salvage queued writes by default once DB-F lands?
-4. **Q4 (perf-gatekeeper / owner)** — Which `perf-scenario-map.json` key measures cold start for DB-C/DB-D?
+4. **Q4 (perf-gatekeeper / owner)** — Which `perf-scenario-map.json` key measures cold start for DB-C/DB-D? **Answered (2026-11-29):** none. No `perf-scenario-map.json` rule or registered scenario measures cold start. Every scenario starts over MCP once the app is up and drops its warmup frames, and `AppController_LocalCacheDb.cpp` maps to no rule (it falls back to `idle`). DB-C and DB-D shipped without a cold-start measurement. Closing this needs a launch-to-first-frame measurement and a map rule for `AppController_LocalCacheDb.cpp`.
 5. **Q5 — resolved (stress-test)**: `ExtractProjectFromQuery` is string parsing in every backend (`JiraClient.cpp:25-27` → `JqlProjectScope`; `GitHubClient.cpp:1093-1100` → `ExtractGitHubProjectAnchor`; `LinearClient.cpp:208-216` → `TranslateJqlToLinearFilter`; `PlaneIssueSearch.cpp:735-737` → `ExtractProjectFromPlaneQuery`), with no I/O, so it is safe in `FinishStartupCacheOpen_`. The DB-C implementer re-checks only if a new backend lands first.
 6. **Q6 — resolved (stress-test)**: `rg -l LoadSavedRowsOnce Source/Core` finds only `IssueTransitionsCacheService.cpp`, `EditMetaCacheService.cpp` and `ProjectComponentsCacheService.cpp` (plus `StoreLoadLatch.h` and the Persistence `AGENTS.md`). Those three are re-prompted in `FinishStartupCacheOpen_`; the users roster and `ProjectListLookup` load through their own paths (X3 already covers the roster seed).
-7. **Q7 (user — APPROVAL, blocks RP-4)** — Approve the Persistence `AGENTS.md` invariant change: `pane_owned_ids` is loaded across all backends by a blocking one-shot restore, an explicit exception to "every lookup_cache service loads once per backend through `LoadSavedRowsOnce`".
-8. **Q8 (pane-stale-delete-collision plan owner, see `docs/plans/pane-stale-delete-collision.md`)** — Is a retired pane showing its last-synced rows after a restart (vs empty in-session) acceptable?
+7. **Q7 (user — APPROVAL, blocks RP-4) — APPROVED by the user, 2026-11-28.** Approve the Persistence `AGENTS.md` invariant change: `pane_owned_ids` is loaded across all backends by a blocking one-shot restore, an explicit exception to "every lookup_cache service loads once per backend through `LoadSavedRowsOnce`".
+8. **Q8 (pane-stale-delete-collision plan owner, see `docs/plans/pane-stale-delete-collision.md`) — ANSWERED YES by the user, 2026-11-28.** Is a retired pane showing its last-synced rows after a restart (vs empty in-session) acceptable?
 9. **Q9 (user)** — Are 90 d (namespace age) and 24 h (sweep interval) right? Should the sweep delete legacy v1 ticket tables once the v2 copy flag is set (excluded until decided, because of the "retained on disk unused" invariant)?
 10. **Q10 (user)** — `lookup_live_max_age_sec` default 1800 s shared by transitions and components — should transitions get a longer one? Keep LS-7 (180-day learned-workflow retention) or keep forever? Should the bulk popup revalidate `fromLive` rows past max age (a UI change, out of scope here)?
 11. **Q11 (probe, Ui owner)** — Does the `tests/ui` harness run a renderer that honours `WantDestroy`? Decides whether the FI-1 bucket-E test exists.
 12. **Q12 (user)** — Should "Recreate local cache" purge the attachment and icon disk caches (recommended, FI-7 purge hunk), or should a separate "Clear downloaded attachments" button do it? Affects the confirm-dialog text.
 13. **Q13 (user)** — UI-thread Lua `get_ticket` returning nil for tickets not in an open view — acceptable, or add an async `get_ticket_async(cb)` for the UI state?
-14. **Q14 (probe, SQ owner)** — Does `BuiltinCommands_TicketMutations.cpp:589` (palette create) run on the UI thread? If yes it joins the measured Pillar-2 exception list. Does SQLiteCpp 3.3.1 expose `TransactionBehavior` for `BEGIN IMMEDIATE` read-then-write transactions? Which Windows CI workflow runs `SmatchetTests` (so the TempDbFile two-manager cases run there)?
-15. **Q15 (probe, EM owner)** — Does Jira editmeta return `fields: {}` for `jira.issue.editable=false` statuses and for users without Edit Issues? The design is safe either way. Should the 30-day ceiling and the 30-minute no-representative backoff be config keys (constants for now)?
+14. **Q14 (probe, SQ owner)** — Does `BuiltinCommands_TicketMutations.cpp:589` (palette create) run on the UI thread? If yes it joins the measured Pillar-2 exception list. Does SQLiteCpp 3.3.1 expose `TransactionBehavior` for `BEGIN IMMEDIATE` read-then-write transactions? Which Windows CI workflow runs `SmatchetTests` (so the TempDbFile two-manager cases run there)? **Answered (2026-11-29):** yes, and worse than assumed. The palette dispatch runs the `ticket.create` handler inline on the UI thread. `offline=true` does a synchronous SQLite insert there. `offline=false`, the default, calls `CreateIssueAsync(draft).get()`, which blocks the UI thread for the whole tracker round trip. This is a Pillar-2 bug, filed as GitHub Issue #2580. SQLiteCpp part: SQ-5 can use `SQLite::Transaction(db, TransactionBehavior::IMMEDIATE)` directly.
+15. **Q15 (probe, EM owner)** — Does Jira editmeta return `fields: {}` for `jira.issue.editable=false` statuses and for users without Edit Issues? The design is safe either way. Should the 30-day ceiling and the 30-minute no-representative backoff be config keys (constants for now)? **Answered (2026-11-29):** both cases return HTTP 200 `{"fields":{}}`, not an error: a status with `jira.issue.editable=false` (JRASERVER-63664; the Cloud v3 `overrideEditableFlag` exists because of it), and a user who can browse the issue but lacks Edit Issues. A user without Browse gets 404. Cloud and DC/Server behave the same. Confidence is medium, from Atlassian tracker and reference text read through search and a mirror. The shipped design handles both: an empty map stays per-issue and never narrows the scope, and a whole-project no-edit user hits the backoff. Keep the 30-day ceiling and the backoff as constants. Optional follow-up: skip the priority/components carve-out when an issue's own entry is an empty map.
 16. **Q16 (user)** — Skip production icon fetches while `IsTrackerOffline()` (a one-line change through the FI-5 fetch seam)?
 17. **Q17 (user — APPROVAL, blocks SQ-5)** — Approve the Sync `AGENTS.md:11` invariant rewording. Today it says "a row found `sending` on open … is `ambiguous`". SQ-5 makes it "a row found `sending` on open whose claim lease has expired (or that has no claim) is `ambiguous`; a live claim owned by another process is left alone and is not replayable". "Sent at most once" still holds, but the wording of the rule changes, so it needs the same approval as Q7.
 
@@ -558,28 +559,169 @@ Per `AGENTS.md` § Verification automation — zero manual steps.
 - **P4 describe persistence / P4PORT keying** — no action (see § Context, findings dropped).
 
 ## Implementation log
-*(populated post-ship per `AGENTS.md` § Plan revision after implementation — bullet per shipped commit: `<sha> · <one-line summary>`)*
+
+Merge order on `develop` (squash shas). Pre-merge branch shas for each slice are in the PR bodies.
+
+- `2b588d1e` · Plan: cache hardening and restart retention (#2534).
+- `fe9e56e5` · LS-1..LS-6: `KeyedLookupCache` admission (`FetchAdmission`, `TryBeginFetchIf`, `WasLive`, `IsCurrent`, `RetainIf`), `IEditMetaDeps::SteadyNow`; components revalidate past `lookup_live_max_age_sec`; transitions live only for their from-status; learned-edge tombstones; `transitions_live_cache_max` + `PruneLiveToActiveTickets`; an over-cap project list is never saved (#2536).
+- `afb9aaed` · LS-5 / X9 wiring: `PruneEditMetaCacheToActiveTickets` calls `PruneLiveToActiveTickets` (#2537).
+- `4569545b` · EM-1..EM-3: `LaunchClaim` (adopted by `SerialTaskQueue::Post` and `LoadSavedRowsOnce`); `(project, type)` editmeta scopes, representative-only promotion, `IssueEditMetaVariesPerIssue`, `editmeta_project_type` kind + legacy purge, 30-day ceiling, budgeted startup warm, queued scope saves; fetch generations (#2539).
+- `dc7efa42` · SQ-0, SQ-1: AI chat hydrate always on a worker, UI-thread Lua `get_ticket` reads the focused view's snapshot; `ForEachTicket` deleted, its tests ported to `GetAllTickets` (#2540).
+- `46d54b0f` · RP-3: shared 5 s pre-flag and 3 s tail shutdown flush, `FlushPendingCacheWrites` + Android `SAVE_STATE` hook, `SaveTicketThenRefresh_` shutdown skip, `SerialTaskQueue::PendingCount` / `RemainingUntil`; EM-2 shutdown wiring of `FlushScopeSaves`; EM-4: latest-wins user-roster queue `usersRosterIo_` + `FlushUsersRosterSaves`; standalone `LaunchClaim` / `EditMetaScopePure` test TUs (#2548).
+- `1511cb5b` · FI-1..FI-8: user-texture destroy state machine + `DropAllForContextTeardown` at the eight `DestroyContext` sites; DX12 SRV heaps 1024; `fileio::WriteFileAtomically` backing `AtomicWriteTextFile`; attachment cache on the primitive with orphan sweep and byte compare; worker-only field-icon disk cache with SHA-256 names and expiring negative memo; 7-day revalidation and size-capped prune; site/account attachment namespace, rebinding, purge on recreate; `attachment_tmp` + sweep, `luaFieldCache_` hysteresis sweep (#2546).
+- `6ebf083f` · LS-7: remembered workflow edges older than `learned_workflow_max_age_days` (180) are not restored; nothing is deleted (#2555).
+- `12caa3af` · RP-3 / EM-4 verification: zero-grid-re-read assertion in the tail flush (`SetLocalDataRefreshCounterForTest`), bucket-E `OfflineFirst/UsersRoster_SavesInOrder` (#2556).
+- `1695028c` · Related fix, Issue #2558: `EnsureSiteOrigin` adds the scheme to a scheme-less Jira domain before priority-icon URLs are built (#2559).
+- `1313841d` · DB-A..DB-E, SQ-1b..SQ-5: lexical path planner; pending-queue TU move; `ConnGuard` / `RunTxn_`; `SessionOnly` fallback + `CacheEnqueueBlock` refusals + startup notice; async open on the recreate worker with Retry; user-data-dir location + read-only legacy import; deferred read snapshots; `StepReturningId` + `exec()` counts + SQLite 3.35 check; queue salvage + recovery report; `sending` claim columns (#2547).
+- `36c23a45` · Related fix, security Issue #2560: strict origin parser, full scheme+host+port match, cleartext upgrade, no redirects on icon fetches (#2562).
+- `061a7d7a` · FI follow-up: bucket-E `image_texture_cache_eviction` (FI-1) and `priority_icon_bad_bytes` (FI-5); Q16 offline-gated icon fetch (`MakeOfflineGatedFetch`, `Skipped` outcome) (#2557).
+- `13bee612` · RP-1, RP-2, RP-5, RP-6: IN-list chunk reads + one chunked `DeleteTickets`; saved-row apply + refresh-gate overlay + owned-id roster read; 90-day namespace retention sweep (`cache_namespace_seen`); `auto_vacuum=INCREMENTAL` on new files + `IncrementalVacuumStep` (#2565).
+- `cd7d1310` · RP-4: pane owned id sets persisted as `pane_owned_ids`, restored once behind a blocking gate, `StaleDeleteRetentionReady` (#2572).
+- `1728eee0` · DB-F: corruption latch in `RunTxn_`, Repair worker (quarantine + salvage), Preferences repair row; the four deferred `AppControllerStartupCacheOpen` cases and bucket-E `local_cache_notice` (#2566).
 
 ## Deviations from plan
-*(populated post-ship — what changed, removed, or deferred relative to the original plan, with one-line rationale per item)*
+
+**Process and order**
+
+- **PR batching**: slices shipped in nine workstream PRs plus three follow-ups, not one PR per slice. Plan-locks (`input-ux-w3-filter-without-jql`, `batch28-grid-drafts`) held `tests/CMakeLists.txt`, `SmatchetLocalization.cpp`, `AppController.h` and `AppController_CatalogAndFieldEdit.cpp`, so the lock-free parts shipped first and the rest waited (#2536, #2539, #2540, #2547).
+- **Wave 1 order**: SQ-0 / SQ-1 merged ahead of DB-A, because they were the only lock-free slices (#2540). SQ-3 / SQ-4 landed after DB-D, and SQ-5 after DB-E. They do not depend on those slices (#2547).
+- **RP order**: RP-4 was dropped from #2565 and shipped alone after it, so RP-5 / RP-6 landed before RP-4 (#2565, #2572).
+- **Lock override**: only #2537 crossed a plan-lock (`batch28-grid-drafts`, user-approved `SMATCHET_ALLOW_UNLOCKED_PUSH=1`). Every other PR waited for the locks to be released (#2537).
+- **Review gate**: the user skipped CodeRabbit on every PR (labels). Bugbot, CI and the user-comment gates still applied (all PRs).
+- **Merge-snapshot ledger**: #2547 was merged over REST because GraphQL is blocked in cloud sessions, so it has no merge-snapshot ledger row (#2547).
+
+**DB — db-path**
+
+- **DB-C**: no thread-local draining flag. `WaitForLocalCacheOpen` must therefore not be called from inside a main-thread drain; only the CLI and a bucket-E seam call it (documented caveat). `BuiltinFacetCommands` was not changed (#2547).
+- **DB-C / X3 extended**: the left-view history, the AI chat history and the saved user roster were read once at boot, before the async open published the cache. All three are now re-run at publish. A whole-branch review found this (#2547).
+- **DB-C tests**: `AppControllerStartupCacheOpen.posix` had 10 cases. Four of the plan's cases and the bucket-E `local_cache_notice` test were deferred to #2566, because of the visual-validation exception and the lack of a verifier (#2547, #2566).
+- **DB-D beyond plan**: added security-review hardening. Only regular files owned by the user are eligible, with a 2 GiB cap. Copies holding triggers, views or virtual tables are rejected, and `trusted_schema=OFF` is set on every cache connection. Also added: a borrowed file opened with `RebuildCorruptFile=false`, a `Deferred` outcome, stale-lock reclaim by token, and a `link()` fallback for the no-replace publish (#2547).
+- **DB-D not done**: the storage-mode "copy" wording in Preferences, a Windows owner-SID check, the long-path prefix on the SQLite opens, a lock-age refresh for copies over 120 s, and the imported pending count in the notice. A legacy file that is busy at probe time is still borrowed without the trigger/view check (documented in code, Low). Bumping the bundled SQLite 3.43 is out of scope (#2547).
+- **DB-E**: a damaged file over 2 GiB, or one that is not a regular file, is not salvaged. The recovered count covers the three live queues only. `sqlite_sequence` is raised past the old file's ids (#2547).
+- **DB-F "sticky banner"**: shipped as a one-time error toast (20 s) plus a persistent "Repair local database" row and button in Preferences > General. The persistent cue sits where the repair is done (#2566).
+- **DB-F retry**: a repair that fails after the file has moved is retried once with `OpenOptions::SalvageFrom`, so queued rows are not stranded. The plan did not cover this failure (#2566).
+- **DB-F gaps**: the latch is raised only by writes through `RunTxn_`; a read that hits corruption does not raise it. Recreate still does not salvage (Q3 default) (#2566).
+- **New test seams**: `StartStartupCacheOpenForTest(dbPath, key, legacyCandidates)`, `SetLocalCacheStatusForTest(status, notify)`, `SetRepairFailAfterQuarantineForTest`, `OpenOptions::FailAfterQuarantineForTest`, `LocalCacheManagerTestAccess::ThrowFromTxn` (#2547, #2566).
+- **TU ceiling**: `AppController_LocalCacheDb.cpp` is over the advisory 1,200-line `tu-line-ceiling` (1,443 lines on develop after #2566), and `LocalCacheManager.cpp` is at 1,301. Neither was split. SQ-1b's target (about 1,050) did not hold after RP-1 / RP-5 (#2565, #2566).
+
+**SQ — sqlite-concurrency**
+
+- **SQ-0 wording**: a UI-thread `get_ticket` miss says "Ticket not loaded in the focused view", not "an open view". The snapshot is the focused pane's only (#2540).
+- **SQ-0 test gap**: the UI-thread `get_ticket` branch has no bucket-A test, because `LuaBindings.test.cpp` uses a fake host (#2540).
+- **SQ-2 grep check**: excludes `LocalCacheLocationMigration`, which works on its own connections (#2547).
+- **SQ-4**: the runtime SQLite version check skips `:memory:`, so a too-old SQLite still gets the session-only cache (#2547).
+- **SQ-5 interface change**: a new virtual `ISyncCache::TakeOverPendingActionClaim` was added, although the plan said there would be no virtual signature change. A state-only compare-and-set cannot take over an expired `sending` claim, so two processes could both win. `kMaxSendingClaimLeaseSec` lives in `PendingActionTypes.h` (#2547).
+- **SQ-5 known gap (backlog)**: an `ambiguous` comment is checked before it is claimed. Backlog: `categories/debt/2026-11-28-ambiguous-comment-check-before-claim.md`. "Own claim is replayed immediately" is not tested: by design, an older connection's own claim reads as foreign until its lease expires (#2547).
+- **Q17**: approved by the user via the orchestrator; the `Sync/AGENTS.md:11` rewording shipped (#2547).
+
+**RP — sqlite-retention-perf**
+
+- **RP-1**: `DeleteTickets` commits in 500-ticket transactions, not one transaction, so a large stale set does not hold the connection guard for its whole length (#2565).
+- **RP-2 key re-check**: the saved row is applied only when both the generation and the cache key still match. `ticketSaveSeq_` was removed with the skip branch. `admitId` has no production caller now (#2565).
+- **RP-2 test gaps**: the two `ClearSavedRows` sites are covered by pure gate tests only, and the bucket-E `GridPanes_CellEditKeepsPaneScope` test was not added (#2565).
+- **RP-3**: the "no refresh in the tail" assertion and the EM-4 bucket-E case were deferred from #2548 and delivered in #2556. The re-read check uses a counter seam, because the tail flush runs inside `~AppController` (#2548, #2556).
+- **RP-4 emptying a set**: a Set or Forget that empties the set saves the set it emptied. A Drop that empties it saves nothing, so dropped ids never come back (#2572).
+- **RP-4 backend key**: only the live backend key (the one the pane last synced under) is saved and restored. A pane that moved sites drops the old site's rows (#2572).
+- **RP-4 "defer"**: means the stale delete is skipped for that full sync and redone by the next one; nothing is held pending (#2572).
+- **RP-4 unreadable store**: if `lookup_cache` is permanently unreadable, stale deletes stay deferred (the safe direction) (#2572).
+- **RP-4 placement**: the AppController side is in the new TU `AppController_PaneOwnedPersist.cpp`, and the LCM methods are in `LocalCacheManager_Lookup.cpp` (#2572).
+- **RP-4 accepted Lows**: a genuinely empty pane re-saves its last set after each restart (the last-non-empty rule). The comment at `AppController_LocalCacheDb.cpp:1134` is stale for the open-timeout case (#2572).
+- **RP-5**: `RunCacheRetentionSweepOnWorker_` takes the tracker config, not a precomputed keep set, because reading saved panes is file I/O. New seam `MakeCacheRetentionCheckDueForTest`. Q9 was left at the plan defaults (90 d, 24 h, legacy v1 tables never deleted) (#2565).
+- **RP-6**: the vacuum step runs on every completed sweep, not only after a purge, so an interrupted vacuum resumes (#2565).
+- **Q7 / Q8**: approved and answered yes by the user. Recorded in the plan by #2572 (#2572).
+
+**EM — editmeta**
+
+- **EM-1 / EM-2 test files**: `EditMetaScopePure` is header-only; the plan's `.cpp` was dropped. Its tests and the `LaunchClaim` tests first lived in existing test files because `tests/CMakeLists.txt` was locked, and moved to standalone TUs in #2548 (#2539, #2548).
+- **EM-2 interim gap**: from #2539 to #2548, a queued scope save at quit was dropped. It failed safe, falling back to optimistic permissions (#2539, #2548).
+- **EM-2 design calls where the plan was silent**:
+  - A scope's project is `ExtractIssueKeyPrefix(id)`.
+  - An id with no project gets no scope on a varying backend.
+  - A non-varying backend keeps no per-issue entry after promotion.
+  - Refresh no longer pre-erases the entry.
+  - A refused or retired startup candidate does not count toward the 30-minute backoff.
+  - Scope saves coalesce latest-wins by a sequence number (#2539).
+- **EM-3 deferred Low**: doctest prints `{?}` for the atomic counter on a failing check (messages only) (#2539).
+- **EM-4 bucket-E**: the case reads the stored row through the `ILookupCache` handle (`LookupCacheShared()`), not the LCM handle (#2556).
+
+**LS — lookup-staleness**
+
+- **X9 wiring**: shipped separately in #2537, because of the `batch28-grid-drafts` lock. The live transitions map stayed unbounded between the two merges. #2537 carries `tests-out-of-band`: no test covers the call site. Backlog: `categories/test/2026-11-28-transitions-prune-hook-has-no-call-site-test.md` (#2536, #2537).
+- **LS-1**: `TryBeginFetch` no longer creates an empty entry when it refuses a new key. `RetainIf(now, keep)` keeps an empty failure record that is inside its backoff; the plan said "always erases", but erasing would let a prune restart a failing fetch. `LiveMaxAgeAdmission` is shared in `KeyedLookupCache.h` (#2536).
+- **LS open Lows (accepted)**: the transitions prune has no slack below the cap. An older, shorter project row can be served by the lifetime shortcut, but only when `LookupCacheTtlSec > 0` (#2536).
+- **LS-7**: uses a new `IsLookupRowRetained` (keeps unknown-age and future-dated rows) instead of `IsLookupRowFresh`. The decode lives in `DecodeStoredLearned` to stay under the DRY gate. Q10 was left at the plan defaults (keep LS-7, 180 days, one shared 1800 s max age) (#2555).
+
+**FI — file-image-caches**
+
+- **Bucket-E tests**: `priority_icon_bad_bytes` and `image_texture_cache_eviction` were deferred from #2546 to #2557. Q11 answered yes: the harness OpenGL3 backend honours `WantDestroy` (#2546, #2557).
+- **Memo-expiry case not covered (backlog)**: the negative memo and the DR28 backoff read `steady_clock` directly, so "memo expiry after fake 5 min" has no test. Backlog: `categories/test/2026-11-28-priority-icon-negative-memo-has-no-clock-seam.md` (#2557).
+- **Q16**: the user answered "yes, skip": icon fetches are skipped while offline. Deferred in #2546 and implemented in #2557. A skip records no backoff and no failure, and its mark clears the first time the tracker is online. The UI-thread half in `SmatchetFieldIconRender.cpp` has no automated test (#2557).
+- **X6**: holds by construction, with no code change. The FI-7 purges run inside `RecreateCacheFilesOnWorker_`, after `RemoveLocalCacheDbFiles`, and only past `StartRecreateLocalCacheDatabase`'s DB refusals (#2546, #2547, #2557).
+- **Q12**: left at the default; "Recreate database" purges the attachment and icon disk caches, and the confirm text says so (#2546).
+- **New helpers not in the plan**: `SrvHeapBudgetPure.h`, `FileTimeSeconds.h`, `ListRegularFiles.h`, `AttachmentUncachedStore.{h,cpp}`, `SmatchetFieldIconPrunePure.{h,cpp}`, `tests/support/ScopedTempDir.h`, and the seam `SetPriorityIconDomainForTest` (#2546, #2557).
+- **FI-1 residue**: `DropAllForContextTeardown` does not release attachment-preview thumbnails (pre-existing, not worsened) (#2546).
+- **FI-5**: an icon-cache file that only fails to open is kept and retried next session, not deleted (#2546).
+- **Config orphan temp sweep (backlog, debt)**: orphan `.part-<pid>-<n>` files in the `AtomicWriteTextFile` config directories are not swept. Backlog: `categories/debt/2026-11-28-config-atomic-write-orphan-temp-sweep.md` (#2546).
+- **InFlightClaim → LaunchClaim (backlog, debt)**: `InFlightClaim` in `SmatchetFieldIconRender.cpp` duplicates `LaunchClaim`. Backlog: `categories/debt/2026-11-28-field-icon-inflight-claim-vs-launchclaim.md` (#2546).
+- **Release note**: attachments and field icons cached by older builds are downloaded once more (#2546).
+
+**Open questions not answered**: Q2 (legacy file left untouched, the default) and Q13 (nil on a miss kept). Q1, Q4, Q14 and Q15 were answered after ship (2026-11-29, § Open questions). Q14 surfaced Issue #2580.
 
 ## Verification (actual)
-*(populated post-ship — what was actually tested + result, passed / failed / not-run)*
 
-## Archive (post-ship — DO IN THIS PR, never a follow-up)
-*The `git mv` is the step that reliably gets dropped (empirically ~62% of post-ship plans drifted stale-in-place). Bind it to the impl-log write: in the SAME PR that populates the three sections above —*
-1. *flip the § Status header to `shipped`,*
-2. *`git mv docs/plans/active/<slug>.md docs/plans/shipped/<slug>.md`,*
-   > **Keep the literal `<slug>` placeholder in this committed step — do NOT
-   > expand it to this plan's real filename.** Writing the actual basename here
-   > manufactures a `docs/plans/shipped/<name>.md` path that points at a file
-   > still living in `active/` (the move hasn't happened yet), which
-   > `test-plan-ref-integrity.sh` reports as a dangling self-reference. The gate
-   > carves out the *placeholder* form on the Archive `git mv` line; the
-   > expanded form defeats that carve-out. Run the literal command with your
-   > slug substituted at the shell — never bake the expansion into the file.
-3. *regen the index: `bash agents/scripts/core/test-plan-index.sh --fix`.*
+Test counts are as reported on each PR's head. "CI" means the item was not run locally and depends on CI's lanes for that head. The Windows/MSVC, Android NDK and Unreal builds ran only in CI; no PR built them locally.
 
-*No ref-sweep — references use the tier-less form `docs/plans/<slug>.md` (the gates resolve it against any tier; PR #890), so the move can't break them. Write new plan references tier-less.*
+**DB + SQ (#2540, #2547, #2566)**
 
-*(Delete this `## Archive` block as part of step 2 — once moved to `shipped/`, the file is reference material and the checklist has served its purpose.)*
+- #2540: Linux `ninja-test-linux` 1503/1503; `posix-core-check` 97/97; format, dup and function-size gates clean.
+- #2547 Linux and TSan: `ninja-test-linux` 1740/1740 (25515 assertions); `posix-core-check` 107/107; `ninja-tsan-linux` 1583/1583 with 0 TSan warnings.
+- #2547 mutation checks: each test fails without its fix (snapshot: 4170 torn reads without SQ-3; sequence salvage; left-view / roster reload; claim take-over).
+- #2547 CI fixes: the Windows lanes (MSVC, Coverage) failed once on `LocalCacheManagerOpenOptions` (an open `ifstream` during a rename); fixed in `a347e3a8` and green after. Bucket-E failed once on `AiChat/HistoryPersist_AppendRoundTripsThroughSqlite` (the row-id stamp); fixed in `df3c2579`.
+- #2547 other checks: DB-D security review on the legacy-import trust boundary, real findings fixed. Bench numbers (bucket B, SQ-2 acceptance) were not recorded.
+- #2547 not run: the chat-history re-read after Retry has no automated test. Bucket-E for the notice, Retry and Preferences lines was not run (visual-validation exception, no verifier).
+- #2566 Linux: `ninja-test-linux` 1766/1766 (26383 assertions); `posix-core-check` 114/114; `CacheRecreateReportPure` standalone, 30 assertions.
+- #2566 mutation checks: removing the latch call, or disabling quarantine, fails 3 of the 4 new manager tests (the fourth is the control); removing the `SalvageFrom` retry fails the injected-failure test.
+- #2566 merge with develop: review found a High and a Medium at the retention sweep × corruption latch seam; both fixed.
+- #2566 CI and waivers: bucket-E `local_cache_notice` was not compiled locally (CI). The visual check of the Preferences repair row was waived by the user ("merge 2566 without looking"). Not yet merged at the time of writing.
+
+**RP (#2548, #2556, #2565, #2572)**
+
+- #2548: `ninja-test-linux` 1543/1543; `ninja-tsan-linux` 1543/1543 ×5 under load, 0 warnings; `posix-core-check` 95/95.
+- #2556: mutation check (removing the `shuttingDown_` skip fails the zero-re-read assertion); `posix-core-check` 97/97; TSan ×4 clean. Bucket-E `UsersRoster_SavesInOrder` ran in CI only.
+- #2565: `ninja-test-linux` 1838/1838; `posix-core-check` 116/116; mutation check on the RP-3 skip still holds. Perf scenarios (`cell-edit-burst`, `idle`) were not run locally. Bucket-E `GridPanes_CellEditKeepsPaneScope` was not written.
+- #2572 tests: `posix-core-check` 137/137, including 21 pane-owned persistence cases; `SmatchetTsanTests` 1868/1868 (1 skipped), 0 TSan reports.
+- #2572 mutation checks: deferral gates, Erase delete, emptying-Drop branch, overtaken check, restore launch, seed gate, Opening re-check.
+- #2572 review: the gate review fixed a startup race (a worker could settle the restore on a cache published before its status); the fix is mutation-checked. Two Lows were accepted.
+
+**EM (#2539, #2548, #2556)**
+
+- #2539 Linux and TSan: `ninja-test-linux` 1509/1509 with mutation checks (staleness check, refused-candidate handling, offline early exit); full TSan 1509/1509 with 0 warnings, 18/18 runs under 6× load after the fake fix.
+- #2539 other runs: `posix-core-check` 91/91; a real-SQLite `LocalCacheManagerLookupPersist` legacy-purge run. The Jira / GitHub capability tests run only in the full rig (CI).
+- #2548 / #2556 (EM-4): bucket-A posix roster-order cases passed. The bucket-E roster case ran in CI only.
+
+**LS (#2536, #2537, #2555)**
+
+- #2536: `ninja-test-linux` 1454/1454; GCC 13 `-fsanitize=thread` 0 warnings (after a fake-counter fix); mutation checks (`!ticket.WasLive` guard, tombstone `continue`). The Windows-only `ConfigManager.test.cpp` default checks ran in CI only.
+- #2537: lint gate only. The TU cannot be compiled on Linux (no `cpr`), so CI was its first compile. `tests-out-of-band` label.
+- #2555: `ninja-test-linux` 1679/1679; mutation check (disabling the age skip fails 2 tests); GCC TSan 0 warnings.
+
+**FI (#2546, #2557)**
+
+- #2546: `ninja-test-linux` 1660/1660. `SmatchetImageTextureCacheTeardown` was built standalone under ASan/UBSan/LSan: 9/9. An MSVC C3493 failure in `FileIoAtomicWrite.test.cpp` was fixed in `48077b8`.
+- #2546 not run: the full `SmatchetTests` rig, the sol2 Lua TU and the cpr TU (syntax-checked against stubs only).
+- #2546 manual check: the PR asked for a manual check of the changed "Recreate database" confirm text and the attachment-preview texture release (visual-validation exception). There is no record of it: not-run.
+- #2557: `ninja-test-linux` 1694/1694, including 5 offline-gate cases. CI bucket-E (Mesa headless GL) on the prior head was 382/383; the one failure was the eviction test reading `PlatformIO.Textures`. It was fixed to read `ImGuiContext::UserTextures` before merge, and `priority_icon_bad_bytes` passed.
+
+**Related fixes (#2559, #2562)**
+
+- #2559: `SmatchetFieldIconRender_detail.test.cpp` 12 cases / 109 assertions; the relative-iconUrl cases fail on the pre-fix develop.
+- #2562: `ninja-test-linux` 1674/1674, with new parser-differential, port, protocol-relative and cleartext-upgrade cases.
+
+**Not run in any PR**
+
+- The perf PR-fast gate-check against baseline (Step 7) was not run locally.
+- The SQ-2 `[.bench]` numbers were not recorded.
+- cppcheck and clang-tidy did not run in any session (cppcheck not installed; clang-tidy too old for the repo `.clang-tidy`).
+- The Unreal packaged libs were not repackaged locally.
+
+**Manual residue**: the #2546 confirm-text and attachment-preview check (not-run), the #2547 notice / Retry / Preferences visuals (not-run; only the notice toasts are covered by #2566's bucket-E test), and the #2566 Preferences repair row (waived by the user).

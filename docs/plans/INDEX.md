@@ -249,7 +249,12 @@ The table below is **auto-generated** by `agents/scripts/core/test-plan-index.sh
 | [`input-ux-w2-view-delete-undo`](shipped/input-ux-w2-view-delete-undo.md) | 2026-11-23 | Plan — Input UX Wave 2 leftover: Undo on the view-delete toast |
 | [`input-ux-w2-create-drafts`](shipped/input-ux-w2-create-drafts.md) | 2026-11-24 | Plan — Input UX Wave 2 leftover: drafts for Quick Create, the new-issue row and the worklog Time remaining |
 | [`input-ux-w2-surface-leftovers`](shipped/input-ux-w2-surface-leftovers.md) | 2026-11-24 | Plan — Input UX Wave 2 leftover: the text-field and matcher surfaces the locks held back |
+| [`core-root-directory-layout-reopen`](shipped/core-root-directory-layout-reopen.md) | 2026-11-25 | Plan — Reopen: give the files at the Core root directories |
 | [`input-ux-w2-dictation-drain`](shipped/input-ux-w2-dictation-drain.md) | 2026-11-25 | Plan — Input UX Wave 2 leftover: one dictation reload drain, and a posted comment restored as a draft |
+| [`tu-layer-edge-ratchet-reopen`](shipped/tu-layer-edge-ratchet-reopen.md) | 2026-11-25 | Plan — Reopen: ratchet upward includes from translation units |
+| [`whisper-prefs-plugin-surface`](shipped/whisper-prefs-plugin-surface.md) | 2026-11-25 | Plan — Move the Whisper preferences page behind the plugin contract |
+| [`cache-hardening`](shipped/cache-hardening.md) | 2026-11-27 | umbrella — stable absolute SQLite cache path (retained across restarts), serialized cache connection, bounded/stale-safe lookup + editmeta + file/image caches, loss-free shutdown flush |
+| [`cache-hardening-followups`](shipped/cache-hardening-followups.md) | 2026-11-30 | cache-hardening follow-ups — priority-icon streaming cap + origin fuzzer + attack-surface entry, cold-start timing + perf map rule, off-UI-thread palette ticket.create (#2580), LocalCacheDb / LocalCacheManager TU splits, TRACE logging pass |
 <!-- END auto-plan-index -->
 
 ### Notes

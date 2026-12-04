@@ -16,6 +16,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -218,4 +219,92 @@ TEST_CASE("Erase matches the pane id exactly, never as a bare suffix") {
     std::vector<std::string> ids;
     REQUIRE(store.TryGet("Jira", "ab", ids)); // "b" must not match "ab"
     CHECK(ids == std::vector<std::string>{"A"});
+}
+
+// cache-hardening RP-4: the restart restore seeds only what the pane does not hold yet, and the persist drain reads a
+// pane's whole state across backend keys in one hold.
+TEST_CASE("SeedIfAbsent takes a saved set only for a pane with no entry under that key") {
+    PaneOwnedTicketIdStore store;
+    CHECK(store.SeedIfAbsent("jira", "p1", {"A-1", "A-2"}));
+    std::vector<std::string> got;
+    REQUIRE(store.TryGet("jira", "p1", got));
+    CHECK(Sorted(got) == std::vector<std::string>({"A-1", "A-2"}));
+
+    // A set synced this session is newer than the saved one and wins.
+    store.Set("jira", "p2", {"B-9"});
+    CHECK_FALSE(store.SeedIfAbsent("jira", "p2", {"B-1"}));
+    REQUIRE(store.TryGet("jira", "p2", got));
+    CHECK(got == std::vector<std::string>({"B-9"}));
+
+    // So does a retirement tombstone: a retired pane stays empty in-session.
+    store.Set("jira", "p3", {"C-1"});
+    store.Forget("p3");
+    CHECK_FALSE(store.SeedIfAbsent("jira", "p3", {"C-1"}));
+    REQUIRE(store.TryGet("jira", "p3", got));
+    CHECK(got.empty());
+
+    // Another backend key of the same pane is a separate entry; an empty pane id keys nothing.
+    CHECK(store.SeedIfAbsent("github", "p2", {"G-1"}));
+    CHECK_FALSE(store.SeedIfAbsent("jira", "", {"X-1"}));
+}
+
+TEST_CASE("SnapshotPane returns every backend key of one pane, tombstones included, and nothing of another") {
+    PaneOwnedTicketIdStore store;
+    store.Set("jira", "p1", {"A-1"});
+    store.Set("github", "p1", {"G-1", "G-2"});
+    store.Set("jira", "ap1", {"Z-1"}); // "p1" must not match "ap1"
+    store.Set("jira", "p2", {"B-1"});
+
+    std::map<std::string, std::vector<std::string>> snap = store.SnapshotPane("p1");
+    REQUIRE(snap.size() == 2u);
+    CHECK(snap["jira"] == std::vector<std::string>({"A-1"}));
+    CHECK(snap["github"] == std::vector<std::string>({"G-1", "G-2"}));
+
+    store.Forget("p1");
+    snap = store.SnapshotPane("p1");
+    REQUIRE(snap.size() == 2u);
+    CHECK(snap["jira"].empty());
+    CHECK(snap["github"].empty());
+
+    store.Erase("p1");
+    CHECK(store.SnapshotPane("p1").empty());
+    CHECK(store.SnapshotPane("").empty());
+    CHECK(store.SnapshotPane("ap1").size() == 1u);
+}
+
+TEST_CASE("Set and Forget hand over the non-empty set they empty, and only that; Drop never does") {
+    PaneOwnedTicketIdStore store;
+    std::vector<std::string> emptied;
+
+    store.Set("jira", "p1", {"A-1", "A-2"}, &emptied);
+    CHECK(emptied.empty()); // a non-empty Set empties nothing
+    store.Set("jira", "p1", {}, &emptied);
+    CHECK(emptied == std::vector<std::string>({"A-1", "A-2"}));
+    std::vector<std::string> got;
+    REQUIRE(store.TryGet("jira", "p1", got));
+    CHECK(got.empty()); // still present: an emptied set is a recorded empty set
+    emptied.clear();
+    store.Set("jira", "p1", {}, &emptied);
+    CHECK(emptied.empty()); // already empty: nothing to hand over
+
+    store.Set("jira", "p2", {"B-1", "B-2", "B-3"});
+    CHECK_FALSE(store.Drop("jira", "p2", {"B-2"})); // the set is not empty after it
+    REQUIRE(store.TryGet("jira", "p2", got));
+    CHECK(got == std::vector<std::string>({"B-1", "B-3"})); // order kept
+    CHECK(store.Drop("jira", "p2", {"B-3", "B-1", "B-9"})); // the ids the pane must stop claiming: nothing to keep
+    REQUIRE(store.TryGet("jira", "p2", got));
+    CHECK(got.empty());                               // still present: emptied by the drop, not forgotten
+    CHECK_FALSE(store.Drop("jira", "p2", {"B-1"}));   // already empty: this drop emptied nothing
+    CHECK_FALSE(store.Drop("jira", "absent", {"X"})); // no entry at all
+
+    store.Set("jira", "p3", {"C-1"});
+    store.Set("github", "p3", {"G-1"});
+    store.Set("linear", "p3", {});
+    std::map<std::string, std::vector<std::string>> forgotten;
+    store.Forget("p3", &forgotten);
+    REQUIRE(forgotten.size() == 2u); // the empty set under "linear" is not handed over
+    CHECK(forgotten["jira"] == std::vector<std::string>({"C-1"}));
+    CHECK(forgotten["github"] == std::vector<std::string>({"G-1"}));
+    REQUIRE(store.TryGet("jira", "p3", got));
+    CHECK(got.empty()); // tombstone
 }

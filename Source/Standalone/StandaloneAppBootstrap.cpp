@@ -33,6 +33,7 @@
 #include "SmatchetImageTextureCache.h"
 #include "SmatchetUI.h"
 #include "SmatchetUiSession.h"
+#include "StartupTimeline.h"
 #include "VsyncControl.h"
 
 #include "Logger.h"
@@ -432,6 +433,9 @@ bool InitAppAndPlugins(BootstrapContext& ctx, const TrackerConfig& cfg, const bo
 #endif
         // An explicit user-data directory is a sandbox: it never adopts a cache the user left at an older location.
         ctx.app->SetLegacyCacheImportEnabled(UserDataEnvOverride() == nullptr);
+        // The configured level (log_min_level / SMATCHET_LOG_LEVEL) before Initialize, so the cache path plan and the
+        // startup open are in a Trace log; the UI applies the same value again once it has loaded its config.
+        Logger::Instance().SetMinLevel(Logger::ParseLogLevelString(cfg.LogMinLevel, LogLevel::Info));
         ctx.app->Initialize(cfg.DbPath, cfg.TrackerType);
         ctx.pluginHost->OnStart(*ctx.app);
         return true;
@@ -640,6 +644,7 @@ void RunRenderLoop(BootstrapContext& ctx, const std::function<bool()>& shouldSto
     }
 
     const bool useDx12 = (ctx.renderer == StandaloneRenderer::Dx12);
+    bool firstFramePresented = false; // the cold-start mark is taken once, so later frames pay nothing
 
     while (!glfwWindowShouldClose(ctx.window)) {
         glfwPollEvents();
@@ -694,12 +699,14 @@ void RunRenderLoop(BootstrapContext& ctx, const std::function<bool()>& shouldSto
         // RunFrameLoop, and the mobile-texture-guard scenario forces its faults inside it.
         ImDrawData* drawData = ImGui::GetDrawData();
         smatchet::ui::GuardImGuiDynamicTextures(drawData);
+        bool presented = false; // a 0x0 DX12 frame skips Present and is not the first presented frame
         if (useDx12) {
             ctx.dx12->Resize(display_w, display_h);
             if (display_w > 0 && display_h > 0) {
                 ctx.dx12->BeginFrame(bg); // premultiplied clear inside, matching the GL path
                 ctx.dx12->RenderDrawData(drawData);
                 ctx.dx12->Present(smatchet::vsync::Enabled() ? 1 : 0);
+                presented = true;
             }
         } else {
             glViewport(0, 0, display_w, display_h);
@@ -707,6 +714,11 @@ void RunRenderLoop(BootstrapContext& ctx, const std::function<bool()>& shouldSto
             glClear(GL_COLOR_BUFFER_BIT);
             ImGui_ImplOpenGL3_RenderDrawData(drawData);
             glfwSwapBuffers(ctx.window);
+            presented = true;
+        }
+        if (presented && !firstFramePresented) {
+            firstFramePresented = true;
+            smatchet::StartupTimeline::Mark(smatchet::StartupMark::FirstFramePresented);
         }
         SmatchetApplyPendingWindowResize(ctx.window);
         SmatchetWritePendingScreenshot(ctx);

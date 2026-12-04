@@ -39,125 +39,6 @@ moved to `FindFieldSnapshotById`; `AppController::FindFieldById`, its `thread_lo
 Status: applied (2026-11-28; was: open)
 Last-reviewed: 2026-11-28
 
-# `postmortem-owed.sh`'s batched GraphQL fetch times out at the default window, and the failure reads as "last 20 merges clean"
-
-- **Category**: tooling
-- **Priority**: P1
-- **Date**: 2026-10-04
-- **Observed on**: PR #2286 (merged 2026-10-04T01:59:46Z past a red `Bucket-E UI tests (Mesa headless GL)`). PR #2280 (merged with `Plan-lock gate` red under `plan-lock-out-of-band`) was hidden by the same blind spot. Reproduced from worktree `gracious-kilby-73a454` at `c9479274d`, which is the `origin/develop` tip on 2026-10-04.
-- **Status**: open
-
-## What happened
-
-At SessionStart, `postmortem-owed.sh --list` printed `postmortem-owed: no gate escapes owed a postmortem (last 20 merges clean).` and the `--nudge` hook stayed silent. Both were wrong: #2286 had merged past a red check earlier the same day.
-
-Trigger 1+2 reads every merged PR's checks in a single batched call (the `gh pr list --state merged --limit "$FETCH_N" --json …statusCheckRollup` read into `ROWS` in `agent-layer/agents/scripts/core/postmortem-owed.sh`):
-
-```bash
-done < <(gh pr list --repo "$REPO" --base develop --state merged --limit "$FETCH_N" \
-            --json number,labels,mergedAt,mergeCommit,statusCheckRollup --jq "$JQ_ROWS" 2>/dev/null \
-            | tr -d '\r' || true)
-```
-
-`FETCH_N` defaults to `SCAN_N * 3` = 60 (the `FETCH_N=` assignment). Each develop PR now carries about 52 check runs, and at `--limit 60` the GraphQL query returns `HTTP 504: 504 Gateway Timeout (https://api.github.com/graphql)`. That reproduced 3 times out of 3 on 2026-10-04. `--limit 20`, `30` and `40` all succeed.
-
-`2>/dev/null` drops the error and `|| true` drops the exit code, so `ROWS` stays empty. With no rows, every trigger-1/2 check is skipped. The script then reaches the success branch (the `merges clean` echo) and reports the 20-merge window as clean, even though it read 0 merges.
-
-With the fetch inside the timeout, the same script on the same tree reports both owed escapes:
-
-```text
-$ POSTMORTEM_FETCH_N=30 bash agent-layer/agents/scripts/core/postmortem-owed.sh --list
-postmortem owed: PR #2280 — red-check: Plan-lock gate; override: plan-lock-out-of-band
-postmortem owed: PR #2286 — red-check: Bucket-E UI tests (Mesa headless GL)
-```
-
-## Why it matters
-
-This script is the post-merge safety net for every merge path that skips the poller (see the companion entry, [`2026-10-04-native-auto-merge-merges-past-a-red-non-required-check.md`](infra/2026-10-04-native-auto-merge-merges-past-a-red-non-required-check.md)). When it fails, it says "clean", which is the one output that tells the reader nothing needs doing. Its header calls the default modes advisory and fail-open when `gh` is missing. But a missing `gh` prints a "skipped (advisory)" notice (the two `skipped (advisory)` echoes near the top of the script). A failed fetch prints a clean bill of health instead. The silence grows as rollups grow, so every new check context added to develop moves the detector further past the timeout. Nothing in the window was ever going to be caught.
-
-## Concrete next action
-
-1. **Fail loud, not clean.** Keep the fetch's exit status and stderr. If the fetch fails, or returns zero rows when the window should contain merges, print `postmortem-owed: merged-PR fetch failed (<first stderr line>) — window NOT scanned`. Print it on stderr in `--list` and `--nudge`, and exit non-zero in `--blocking`. Never fall through to the "merges clean" line. The `merges clean` echo should only be reachable when `${#ROWS[@]} -gt 0`.
-2. **Fit the fetch under the timeout.** Page the window in chunks of at most 20, either with `gh api graphql --paginate` and `first: 20`, or with a loop of 20-PR `gh pr list --search "merged:<…"` calls. Alternatively, drop `statusCheckRollup` from the batch and read check runs per PR over REST (`commits/{sha}/check-runs`) only for the `SCAN_N` merges kept. Either way the cost scales with checks per PR, not the window size.
-3. **Bats regression.** Run with a stub `gh` on `PATH` that exits 1 with `HTTP 504` for `pr list`. Assert the output does **not** contain `merges clean` and does contain `NOT scanned`. Also assert `--blocking` exits non-zero.
-
-**Enumerator + replay**: the enumerator is the `gh pr list --state merged --limit $FETCH_N` row set (`ROWS`). Replayed on 2026-10-04 at the default `FETCH_N=60`, the call 504s and `ROWS` is empty, so action 1 prints `window NOT scanned` instead of `clean`. With action 2's 20-row chunks, the first chunk contains #2286 with `Bucket-E UI tests (Mesa headless GL)` as its curated red check, and it is flagged. That is the `POSTMORTEM_FETCH_N=30` output above.
-
-Triggered-follow-up: when=pr-count:base=develop;since=2026-10-04;n=10; action=re-run postmortem-owed.sh --list at the default window and confirm it either scans or says NOT scanned, never a false clean; baseline=HTTP 504 at --limit 60 (3/3) and a false "last 20 merges clean" hiding #2280 + #2286, 2026-10-04; fired=2026-10-18
-Follow-up check (2026-10-18): verified in code, live run not possible here. The 8 `fetch:` cases in the layer's `tests/bats/postmortem_owed.bats` pass: a 504 on every attempt, a non-transient failure and zero rows all print NOT scanned and never the clean line, and `--blocking` exits non-zero. A live `--list` in a cloud session had no gh auth and printed its advisory skip.
-  Resolution: applied 2026-10-05 (backlog-sweep-2026-10, PR #2296) — postmortem-owed.sh keeps the fetch's rc + first stderr line, retries a 5xx/timeout at a halved --limit (60→30→15), prints 'merged-PR fetch failed (…) — window NOT scanned' and exits 3 under --blocking; the clean line is reachable only when rows were read and reports the real count. Not done (optional): ≤20-per-page chunking, so a degraded retry scans fewer merges.
-  Status: applied (2026-10-04)
-
-- 2026-10-03 · deviation renewal (markers expiring 2026-12-31) · [debt] · P3 — the HTML and ADF Markdown engines each keep their own copy of the image-span and text-skip logic
-
-Details:
-md4c reports an image's alt text as ordinary text events between the image span's enter and leave
-callbacks, so both engines collect it instead of emitting it. `MarkdownToHtml.cpp` and
-`MarkdownToAdf.cpp` each repeat that logic:
-- the `MD_SPAN_IMG` enter (push the src, raise the depth, clear the alt buffer);
-- the leave tail (pop the src, clear the alt, lower the depth);
-- the text-callback preamble (skip NUL chars, skip and log once on raw HTML under `MD_FLAG_NOHTML`,
-  route text inside an image span into the alt buffer).
-
-`dup_audit.py` reports these as clones, exempted by three markers in `MarkdownToHtml.cpp`. The markers
-used to say that folding would couple two independent engines. It would not: both engines already
-share `MarkdownConvert_Internal.h`, which holds their builder structs and `MdAttrToString`.
-
-Concrete next action:
-In `MarkdownConvert_Internal.h`:
-- Add a `MdImageSpan` struct (depth, alt, src stack) and give both builders one in place of
-  `imgSpanDepth` / `imgAltBuf` / `imgAltAccum` / `imgSrcStack`.
-- Add inline helpers to enter an image span, pop its src, leave it, and absorb alt text, plus one for
-  the NUL/raw-HTML skip that takes the engine name for its debug log.
-
-Then move both engines onto the helpers and run the MarkdownConvert tests. Delete the three exemptions
-(`revisit=2027-08-31`).
-
-Applied 2026-10-03:
-- Both builders now derive from `MdEngineState` (code-block depth, `MdImageSpan`, raw-HTML log flag).
-- The engines call `EnterImageSpan` / `PopImageSrc` / `LeaveImageSpan`, `MdLinkHref` and
-  `ConsumeNonEmittedMdText`, all in `MarkdownConvert_Internal.h`. Text events also build their string
-  only after the line-break early returns.
-- The three dated exemptions are gone. One `revisit=never` marker remains for the md4c callback
-  skeleton (the end of the span switch and the start of the text callback), which both engines
-  implement in the same order.
-- A differential run of 16 image cases gives byte-identical HTML and ADF before and after. New
-  `MarkdownToHtml: images` goldens pin the correct cases.
-- The run also exposed three pre-existing alt-text bugs, filed as alexandrosk0/Smatchet#2284: empty
-  `<em></em>` before an image, double-escaped entities, and nested images.
-
-Status: applied
-Last-reviewed: 2026-10-03
-
-- 2026-10-03 · deviation renewal (markers expiring 2026-12-31) · [debt] · P3 — the AI provider clients each keep their own copy of the URL helpers and the chat messages build
-
-Details:
-`AnthropicClient.cpp`, `OllamaClient.cpp` and `OpenAiClient.cpp` each define the same anonymous-namespace
-`JoinUrl` and a `ResolveBaseUrl` that differs only in its default base URL; OpenAI's also trims a
-trailing `/v1`. Ollama and OpenAI also build the chat `messages` array the same way: an optional leading
-`{role: system}` entry, then one entry per `History` item. `dup_audit.py` reports these as clones,
-exempted by two markers in `OllamaClient.cpp` (`revisit=2027-05-31`). The same three files carry further
-grandfathered, unmarked clones in their reachability probes and streaming loops.
-
-The markers used to say that sharing these would couple independent provider adapters. It would not:
-the three clients already share `AiErrorRedact.h` (`smatchet::ai::pure`) and `AiWireIntrospect.h`, and
-the helpers are pure string and JSON work with no provider policy in them.
-
-The per-provider wire-introspection wrappers (`<Provider>BuildChatBodyJson` / `<Provider>ResolveChatUrl`)
-are not part of this. Each has to live in its own TU to reach that TU's anonymous-namespace builders, so
-their markers are `revisit=never`.
-
-Concrete next action:
-- Add a pure header next to `AiErrorRedact.h` with `JoinUrl(base, path)`,
-  `ResolveBaseUrlOr(cfg, defaultBase)` and `AppendChatMessages(json& messages, systemPrompt, history)`.
-- Move the three clients onto it, keeping OpenAI's `/v1` trim at its call site.
-- Cover the helpers with a bucket-A test, and keep the existing `ai.dump-request` wire tests green.
-- Delete the two `OllamaClient.cpp` exemptions.
-
-Resolution: applied 2026-10-06 (backlog-sweep-2026-10, PR #2296) — header-only Source/Core/include/AiWirePure.h (smatchet::ai::pure) holds JoinUrl (exactly one '/' between base and path), ResolveBaseUrlOr (trailing '/' trimmed; a configured malformed base never falls back to the default host), BuildChatMessages (system + history: Ollama, OpenAI) and BuildHistoryMessages (Anthropic); the three clients use it, OpenAI's /v1 trim stays at its call site, both OllamaClient duplication markers are gone. Request URLs are identical before/after across 55 base×endpoint cases except bases ending in '//', which now join correctly; wire bodies byte-identical. Covered by tests/Core/AiWirePure.test.cpp.
-Status: applied (2026-10-06; was: open)
-Last-reviewed: 2026-10-06
-
 # dup_audit delta gate false-flags a clone in UNCHANGED files (winnow boundary drift)
 
 **Category**: tooling · **Priority**: P2 · **Status**: applied (fixed in the N12 slice-3 PR)
@@ -283,7 +164,7 @@ Last-reviewed: 2026-11-27
 - **Category**: test
 - **Priority**: P2
 - **Date**: 2026-11-28
-- **Observed on**: the FI (file, icon and attachment caches) workstream of `docs/plans/active/cache-hardening.md`, FI-5 slice.
+- **Observed on**: the FI (file, icon and attachment caches) workstream of `docs/plans/cache-hardening.md`, FI-5 slice.
 - **Status**: applied (tests/ui/priority_icon_bad_bytes.test.cpp; memo expiry split into the negative-memo-has-no-clock-seam entry)
 
 ## What happened
@@ -295,6 +176,7 @@ The plan's Verification section lists a bucket-E test `tests/ui/priority_icon_ba
 ## Concrete next action
 
 Write the bucket-E test (or a rig doctest that drives `LaunchIconResolve` through the hook with a fake fetch and a fake clock), run it where the full rig builds, and give `SetIconFetchFnForTest` its first caller.
+
 # Shutdown tail flush: "no grid re-read" and the roster bucket-E test are not asserted
 
 - **Category**: test
@@ -305,7 +187,7 @@ Write the bucket-E test (or a rig doctest that drives `LaunchIconResolve` throug
 
 ## What happened
 
-`docs/plans/active/cache-hardening.md` § Verification asks for two checks the follow-up PR does not carry:
+`docs/plans/cache-hardening.md` § Verification asks for two checks the follow-up PR does not carry:
 
 1. `AppControllerShutdown.posix` should assert that the tail flush runs a stranded `UpdateTicket` save **without** a grid re-read. The `shuttingDown_` early return in `AppController::SaveTicketThenRefresh_` is exercised by the existing case `~AppController's tail flush saves an UpdateTicket posted after the shutdown flag` (the row reaches the file and nothing crashes), but nothing counts re-reads, so a regression that re-read at quit would not fail a test.
 2. EM-4's bucket-E case `UsersRoster_SavesInOrder` in `tests/ui/offline_first.test.cpp` is replaced by the bucket-A cases `~AppController leaves the newest user roster in the cache file and never an older one` and `AppController::FlushUsersRosterSaves waits for a queued roster save`, which pin the same order and flush contract without the ImGui rig.
@@ -316,6 +198,7 @@ Write the bucket-E test (or a rig doctest that drives `LaunchIconResolve` throug
 - Add `UsersRoster_SavesInOrder` to `tests/ui/offline_first.test.cpp` only if a roster-in-the-grid behaviour is found that the bucket-A cases cannot reach; otherwise close this half as covered.
 
 Resolution: applied 2026-11-28 (cache-hardening wave, follow-up PR to #2548). (1) `AppController::SetLocalDataRefreshCounterForTest` counts each grid re-read the cache refresh makes; `AppControllerShutdown.posix` now asserts `0` re-reads after the tail flush runs a stranded `UpdateTicket` save. Mutation-checked: with the `shuttingDown_` early return in `SaveTicketThenRefresh_` disabled the case fails (`1 == 0`). (2) Bucket-E case `OfflineFirst/UsersRoster_SavesInOrder` added to `tests/ui/offline_first.test.cpp` (twenty stale rosters then the fixture roster; the restored roster is the newest and no stale account appears). It does not build or run in the Linux container; CI's bucket-E lane is its proof.
+
 # The plan CI-proof gate reads the `_*.md` meta-files in `docs/plans/active/` as plans
 
 - **Category**: tooling
@@ -401,3 +284,36 @@ Have the host source the layer module instead of keeping its own copy. `plan-ci-
 Resolve `AGENT_LAYER_ROOT` the way the other host wrappers do, through `scripts/dev/project-config.sh`, and fail closed when the mount is missing. Keep the existing host bats cases for `plan-ci-proof-check.sh`. They become the cross-copy test, because they now run the layer's parser.
 
 Doing this also lets the `_*.md` fix in [`2026-11-25-plan-proof-gate-reads-plans-dir-meta-files-as-plans.md`](applied.md) land in one place.
+
+# Whisper model download checks consent against the disk copy of the config
+
+- **Category**: debt
+- **Priority**: P3
+- **Date**: 2026-11-29
+- **Status**: applied — superseded by GitHub Issue #2577 (a user-observable Pillar 2 violation lives in the Issue per ADR-0014; the concrete next action below is carried in the Issue body)
+
+## What happened
+
+`ModelDownloader::Start` (`Source/Plugins/Whisper/ModelDownloader.cpp`) decides whether the user consented by reading `ConfigManager::Load()`, which is the file on disk, not the live config. The banner's `DispatchDownload` and the Preferences page's Download button therefore each call `ConfigManager::Save(cfg)` synchronously from a button click, so the fresh consent timestamp is on disk before `Start` runs. That is synchronous file I/O on the UI thread (a Pillar 2 site), and the `ModelDownloader::Start` read is a second synchronous disk read.
+
+The `whisper-prefs-plugin-surface` plan moved both buttons into the plugin unchanged, and a review found that deleting the banner's Save breaks the download (consent is refused). The Save stays until `Start` takes the live config.
+
+## Concrete next action
+
+Give `ModelDownloader::Start` a `const TrackerConfig&` parameter and run `CanDownloadModel` against it instead of `ConfigManager::Load()`. Then delete both `ConfigManager::Save(cfg)` calls (the callers already report the config change, and the host persists it through `MarkPrefsDirty`), and update the comment in `ModelDownloader.h` that says the buttons save first. Cover it with a bucket-E test that clicks "Download + enable" against a fake downloader that only asserts `Start` was accepted.
+
+# `IAppFields.h` / `IAppSync.h` Pillar-1 comments claim concrete-`AppController&` callers keep "static binding", which is wrong
+
+- **Category**: tooling
+- **Priority**: P3
+- **Date**: 2026-11-29
+- **Observed on**: CodeRabbit review of PR #2567 (closing `docs/plans/deferred/ui-panels-iapp-facets-reopen.md`); verified against `Source/Core/include/AppController.h`.
+- **Status**: open
+
+## What happened
+
+The Pillar-1 notes in `Source/Core/include/Interfaces/IAppFields.h` and `IAppSync.h` say per-frame callers bound to the concrete `AppController&` "keep static binding". `AppController` is non-final and `GetAvailableFields`, `GetFieldCatalogError`, `GetLastTicketSyncWarning` and `GetLastTrackerConnectivityState` are declared `override`, so a call through the concrete type is still virtual unless the compiler devirtualizes it. The claim is wrong, and a reader may draw a wrong conclusion about call cost.
+
+## Concrete next action
+
+- Correct both comments in the next C++-touching PR: state the accepted cost (one virtual call per getter per frame; header-inlined `GetAvailableFields` cannot inline unless devirtualized) and that concrete-type callers avoid depending on a facet header, not that dispatch is static. Do not edit the headers in a docs-only PR.

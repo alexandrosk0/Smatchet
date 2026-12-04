@@ -36,6 +36,7 @@
 #include "Interfaces/IAppSync.h"
 #include "SmatchetHelpMarker.h"
 #include "Sync/CacheRecreateReportPure.h"
+#include "Sync/CacheRecreateReportText.h"
 #include "Ui/SmatchetStorageSnapshotPure.h"
 #include "Ui/TouchInputRouter.h"
 #include "SmatchetLocalization.h"
@@ -349,6 +350,35 @@ void DrawLocalCacheLocationLines(const smatchet::persistence::LocalCacheStatus& 
     }
 }
 
+// Shown only after a write reported corruption: the repair keeps the queued offline changes (Recreate does not).
+void DrawLocalCacheRepairRow(IAppSync& sync, const smatchet::persistence::LocalCacheStatus& cacheStatus) {
+    if (!cacheStatus.RepairSuggested) {
+        return;
+    }
+    ImGui::TextWrapped("%s", SmatchetLocalization::T(
+                                 "prefs.local_db.repair_suggested",
+                                 "A write to the local database reported damage. Repair moves the damaged file aside "
+                                 "and carries your queued offline changes over to a fresh database; cached issues are "
+                                 "fetched again."));
+    ImGui::BeginDisabled(sync.IsLocalCacheRecreating() || cacheStatus.UsingLegacyPath);
+    if (ImGui::Button(SmatchetLocalization::T("prefs.local_db.repair", "Repair local database"))) {
+        const VoidResult started = sync.StartRepairLocalCacheDatabase(nullptr);
+        if (!started.has_value()) {
+            SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.local_cache", "Local database"),
+                                                  started.error(), ToastType::Warning, 6000);
+        }
+    }
+    ImGui::EndDisabled();
+    ImGui::SetItemTooltip(
+        "%s", cacheStatus.UsingLegacyPath
+                  ? SmatchetLocalization::T("prefs.local_db.recreate_legacy",
+                                            "Unavailable while this session uses a cache file from an older "
+                                            "location. Restart Smatchet to move it first.")
+                  : SmatchetLocalization::T("prefs.local_db.repair_tooltip",
+                                            "Move the damaged database file aside (it is kept next to the database) "
+                                            "and start a fresh one with your queued changes."));
+}
+
 void DrawGeneralLocalDatabaseSection(IAppSync& sync, UiDrawSession& d) {
     if (!d.prefsFilter.ShowSetting("general.local_database.recreate")) {
         return;
@@ -395,6 +425,7 @@ void DrawGeneralLocalDatabaseSection(IAppSync& sync, UiDrawSession& d) {
         ImGui::SetItemTooltip("%s", SmatchetLocalization::T("prefs.local_db.retry_tooltip",
                                                             "Try the database file again without restarting."));
     }
+    DrawLocalCacheRepairRow(sync, cacheStatus);
     ImGui::Spacing();
     // The recreate runs on a worker behind a gate (IAppSync::StartRecreateLocalCacheDatabase); a second one cannot
     // start while it runs, and the cue says why the button is off.
@@ -411,11 +442,11 @@ void DrawGeneralLocalDatabaseSection(IAppSync& sync, UiDrawSession& d) {
                                                     "opened: there is no file to recreate.")
               : borrowed  ? SmatchetLocalization::T("prefs.local_db.recreate_legacy",
                                                     "Unavailable while this session uses a cache file from an older "
-                                                     "location. Restart Smatchet to move it first.")
+                                                    "location. Restart Smatchet to move it first.")
                           : SmatchetLocalization::T("prefs.local_data.recreate_tooltip",
                                                     "Permanently delete the local cache file and downloaded "
-                                                     "attachment copies and icons, and start with an empty "
-                                                     "database."));
+                                                    "attachment copies and icons, and start with an empty "
+                                                    "database."));
     if (recreating) {
         ImGui::SameLine();
         ImGui::TextDisabled("%s", SmatchetLocalization::T("prefs.local_db.recreating", "Recreating the database..."));
@@ -446,7 +477,9 @@ void DrawGeneralLocalDatabaseSection(IAppSync& sync, UiDrawSession& d) {
                 SmatchetToastManager::Instance().Push(
                     std::string(SmatchetLocalization::T("toast.local_db_error_title", "Local database")),
                     started.error().empty() ? std::string(detail)
-                                            : smatchet::sync::DescribeCacheRecreateFailure(false, started.error()),
+                                            : smatchet::sync::DescribeCacheRecreateFailure(
+                                                  false, SmatchetLocalization::TranslateSource(started.error().c_str()),
+                                                  smatchet::sync::LocalizedCacheRebuildReportStrings()),
                     ToastType::Error, 6000);
             }
         }

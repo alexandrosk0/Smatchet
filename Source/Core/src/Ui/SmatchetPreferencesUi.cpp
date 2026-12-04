@@ -69,26 +69,7 @@
 #include <thread>
 #include <vector>
 
-#if defined(SMATCHET_WITH_MCP)
-#include "PluginHost.h"
-#endif
-
-#if defined(SMATCHET_WITH_WHISPER)
-#include "HotkeyParse.h"
-#include "MainThreadDispatcher.h"
-#include "ModelCatalog.h"
-#include "ModelDownloader.h"
-#include "SmatchetWhisperSetupBanner.h"
-#include "ModelCatalog.h"
-#include "WavWriter.h"
-#include "WhisperApiClient.h"
-#include "WhisperLocal.h"
-#include "WindowsAudioCapture.h"
-#include "WhisperApiKeyResolve.h"
-#include "WhisperConsentGate.h"
-#include "WhisperPlugin.h"
-#include <cpr/cpr.h>
-#endif
+#include "PluginHost.h" // plugin preferences pages (DrawPreferencesPages) in every build
 
 namespace {
 
@@ -1594,7 +1575,7 @@ bool DrawPrefsSearchBoxInput(UiDrawSession& d) {
     }
     SmatchetInput::ClearSearchOnEscape(s_prefsSearchInputId, d.prefsSearchBuf);
     // The placeholder names the bound key, read live so a rebind shows on the next frame.
-    std::string hint = SmatchetLocalization::TranslateSource("Search settings...");
+    std::string hint = SmatchetLocalization::T("prefs.search.hint", "Search settings...");
     const std::string boundKey = BoundHotkeyDisplay(d.cfg.Keybindings.Bindings, "preferences.search.focus");
     if (!boundKey.empty()) {
         hint += " (" + boundKey + ")";
@@ -1641,6 +1622,20 @@ void DrawPrefsSearchReadout(UiDrawSession& d) {
     ImGui::TextDisabled("%s", readout);
 }
 
+/// SmatchetPrefsSchema category id for a category — the key a plugin's
+/// IPluginPreferencesPage::PreferencesCategoryId() matches against. Indexed by the enumerator value, so
+/// the table follows the enum's declaration order (pinned below).
+const char* PreferencesCategorySchemaId(PreferencesCategory category) {
+    static const char* const kIds[] = {"tracker",  "general", "appearance", "connections",
+                                       "ai_voice", "editing", "shortcuts",  "annotate"};
+    static_assert(static_cast<std::size_t>(PreferencesCategory::Tracker) == 0 &&
+                      static_cast<std::size_t>(PreferencesCategory::AiVoice) == 4 &&
+                      static_cast<std::size_t>(PreferencesCategory::Annotate) == 7,
+                  "kIds follows the PreferencesCategory declaration order");
+    const std::size_t index = static_cast<std::size_t>(category);
+    return index < sizeof(kIds) / sizeof(kIds[0]) ? kIds[index] : "";
+}
+
 } // namespace
 
 /// The right-pane body for the selected category. Runs inside the caller's
@@ -1661,13 +1656,11 @@ void SmatchetUI::drawPreferencesCategoryBody(AppController& app, UiDrawSession& 
         drawPreferencesConnectionsTab(app, d);
         break;
     case PreferencesCategory::AiVoice:
-        // Two features, one category: each half compiles out with its own flag, and the
-        // nav rail hides the category only when both are off.
+        // Two features, one category: the Assistant half compiles out with SMATCHET_WITH_AI, and
+        // the Whisper half arrives as a plugin page (drawn after this switch). The nav rail hides
+        // the category only when both features are off.
 #if defined(SMATCHET_WITH_AI)
         DrawAssistantPreferencesTab(app, d);
-#endif
-#if defined(SMATCHET_WITH_WHISPER)
-        DrawWhisperPreferencesTab(app, d);
 #endif
         break;
     case PreferencesCategory::Editing:
@@ -1684,6 +1677,11 @@ void SmatchetUI::drawPreferencesCategoryBody(AppController& app, UiDrawSession& 
     case PreferencesCategory::Annotate:
         drawPreferencesAnnotateTab(app, d);
         break;
+    }
+    // Plugin-contributed pages draw after the core sections of the selected category. A null host
+    // (no plugin host wired) means no plugin pages.
+    if (::PluginHost* ph = app.RuntimePluginHost()) {
+        ph->DrawPreferencesPages(app, d, PreferencesCategorySchemaId(d.preferencesCategory));
     }
 }
 

@@ -38,6 +38,7 @@ extern "C" void SmatchetRegisterAnnotatePrefsPersistFlowTests(ImGuiTestEngine* e
 extern "C" void SmatchetRegisterDataDependentWindowsSmokeTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterPlanDocViewerExternalOpenTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterNotificationCenterTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterLocalCacheNoticeTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterLeftViewHistoryTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterFuncSizeWindowRenderSmokeTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterFuncSizePreferencesTabsTests(ImGuiTestEngine* engine);
@@ -78,6 +79,10 @@ extern "C" void SmatchetRegisterGridSearchApplyTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterOfflineConflictModalPanesTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterOfflineFirstTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterFieldViewerModalTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterPluginSurfaceHostTests(ImGuiTestEngine* engine);
+#if defined(SMATCHET_WITH_WHISPER)
+extern "C" void SmatchetRegisterWhisperSetupBannerTests(ImGuiTestEngine* engine);
+#endif
 #if defined(SMATCHET_WITH_AI)
 extern "C" void SmatchetRegisterAiAssistantPanelDockSwapTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterAiChatPanelTests(ImGuiTestEngine* engine);
@@ -126,6 +131,7 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
     SmatchetRegisterDataDependentWindowsSmokeTests(engine);
     SmatchetRegisterPlanDocViewerExternalOpenTests(engine);
     SmatchetRegisterNotificationCenterTests(engine);
+    SmatchetRegisterLocalCacheNoticeTests(engine);
     SmatchetRegisterLeftViewHistoryTests(engine);
     SmatchetRegisterFuncSizeWindowRenderSmokeTests(engine);
     SmatchetRegisterFuncSizePreferencesTabsTests(engine);
@@ -165,6 +171,10 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
     SmatchetRegisterOfflineConflictModalPanesTests(engine);
     SmatchetRegisterOfflineFirstTests(engine);
     SmatchetRegisterFieldViewerModalTests(engine);
+    SmatchetRegisterPluginSurfaceHostTests(engine);
+#if defined(SMATCHET_WITH_WHISPER)
+    SmatchetRegisterWhisperSetupBannerTests(engine);
+#endif
     SmatchetRegisterGestureKeysTests(engine);
 #if defined(SMATCHET_WITH_AI)
     SmatchetRegisterAiAssistantPanelDockSwapTests(engine);

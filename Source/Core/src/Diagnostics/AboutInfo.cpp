@@ -11,6 +11,7 @@
 #include "Diagnostics/HostMachineInfo.h"
 #include "Logger.h"
 #if defined(SMATCHET_EMBEDDED_IN_UNREAL)
+// SMATCHET_DEVIATION(rule=no-ui-include-in-domain; reason=the Unreal-embedded build reaches the ImGui host C seam from this TU (the include sits under #if defined(SMATCHET_EMBEDDED_IN_UNREAL)); owner=diagnostics; revisit=2027-05-29)
 #include "Ui/SmatchetImGuiHostC.h"
 #endif
 

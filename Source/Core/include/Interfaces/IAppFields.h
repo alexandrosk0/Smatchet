@@ -19,9 +19,11 @@
 // was found in: the field stays readable while the handle is held, even after a worker swaps the catalog.
 //
 // Pillar-1 note: GetAvailableFields is header-inlined and has per-frame callers (SmatchetUI's
-// grid-frame catalog index, SmatchetGridHeaderUi's draft build), but every one of them binds a
-// concrete AppController& / AppController*, so those sites keep static binding; only calls made
-// through IAppFields& take the vtable slot, and there are none in a draw loop. This matches the
+// grid-frame catalog index, SmatchetGridHeaderUi's draft build). The accepted cost is one virtual
+// call per getter per frame: AppController is non-final, so a call through the concrete
+// AppController& / AppController* is also virtual unless the compiler devirtualizes it, and the
+// header-inlined body cannot inline into those callers unless it does. Those callers keep binding
+// the concrete type only so they do not depend on this facet header. This matches the
 // IAppTicketData::GetActiveTicketsSnapshot / IAppSync::GetFieldCatalogError trade-off, not the
 // inlined-hot-getter case the Pillar-1 exclusion protects.
 //

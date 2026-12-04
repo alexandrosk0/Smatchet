@@ -72,6 +72,21 @@ class IAppTicketMutations {
         outError.clear();
         return QueueCreateOffline(draft);
     }
+    /// Same, stamped with `backendKey`: the cache namespace the caller latched where the user acted
+    /// (`LatchPendingActionTarget().BackendKey`). Replay matches that key exactly, so a create queued from a worker
+    /// must not read the focused pane's namespace when the worker runs: focus may have moved to a pane on another
+    /// tracker by then. An empty key falls back to the focused pane's namespace at insert time. Default: ignores the
+    /// key (an implementer with a single namespace needs no override); AppController overrides it.
+    virtual std::int64_t QueueCreateOffline(const IssueDraft& draft, const std::string& backendKey,
+                                            std::string& outError) {
+        (void)backendKey;
+        return QueueCreateOffline(draft, outError);
+    }
+    /// Why the offline queue would refuse a create right now (read-only mode, no queue or cache yet, the cache
+    /// being opened or recreated), or empty when it would take one. Cheap in-memory reads only, safe on the UI
+    /// thread: a caller about to queue on a worker asks first, so a refusal known now is returned now rather than
+    /// after the worker runs. Not a promise: the insert can still refuse. Default: no known refusal.
+    virtual std::string OfflineCreateRefusal() const { return std::string(); }
     // CancelToken default mirrored on the AppController override too: concrete-typed callers
     // (AppController_LuaBindings, SmatchetNewIssueDraftUi) use the 1-arg form via static binding.
     virtual std::future<IssueCreateResult>

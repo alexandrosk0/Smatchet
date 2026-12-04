@@ -4,7 +4,9 @@
 #include "FileTimeSeconds.h"
 #include "ListRegularFiles.h"
 #include "Logger.h"
+#include "Privacy/TextRedaction.h"
 #include "SmatchetFieldIconRender_detail.h"
+#include "StringUtil.h"
 
 #include <ghc/filesystem.hpp>
 
@@ -15,6 +17,12 @@
 #include <vector>
 
 namespace SmatchetFieldIconDiskCache {
+
+std::string TextForLog(const std::string& text) {
+    return TruncateForLog(smatchet::privacy::RedactLogLine(text), kMaxLoggedTextBytes);
+}
+
+std::string UrlForLog(const std::string& url) { return TextForLog(url.substr(0, url.find('?'))); }
 
 namespace {
 
@@ -60,6 +68,20 @@ Result<DecodedIcon> SafeDecode(const DecodeFn& decode, const IconBytes& bytes) {
     } catch (const std::exception& ex) {
         return Result<DecodedIcon>::Err(std::string("decoder threw: ") + ex.what());
     }
+}
+
+const char* ReadStatusName(ReadStatus status) {
+    switch (status) {
+    case ReadStatus::Ok:
+        return "ok";
+    case ReadStatus::Missing:
+        return "missing";
+    case ReadStatus::TooLarge:
+        return "too large";
+    case ReadStatus::Failed:
+        return "unreadable";
+    }
+    return "unknown";
 }
 
 using smatchet::filetime::ToEpochSeconds;
@@ -136,11 +158,15 @@ IconResolveOutcome ResolveUrlIcon(const std::string& cacheDir, const std::string
                 outcome.Ok = true;
                 outcome.Icon = std::move(decoded.value());
                 outcome.Source = IconSource::Disk;
+                LOG_TRACE("FieldIconDiskCache: '%s' served from disk (%zu bytes, %dx%d)", UrlForLog(url).c_str(),
+                          cached.size(), outcome.Icon.Width, outcome.Icon.Height);
                 return outcome;
             }
             LOG_WARN("FieldIconDiskCache: cached icon '%s' does not decode (%s); removing it", cachePath.c_str(),
                      decoded.error().c_str());
         }
+        LOG_TRACE("FieldIconDiskCache: '%s' not usable from disk (%s); fetching", UrlForLog(url).c_str(),
+                  status == ReadStatus::Ok ? "empty or undecodable" : ReadStatusName(status));
         // Oversized, empty or undecodable: drop it so the fetch below can replace it. A file that merely could
         // not be opened (an antivirus scan or a viewer holding it) may be perfectly good, so it is left alone.
         // (A readable file that decoded has already returned, so Ok here means empty or undecodable.)
@@ -159,6 +185,8 @@ IconResolveOutcome ResolveUrlIcon(const std::string& cacheDir, const std::string
         fetched = Result<IconBytes>::Err(std::string("fetch threw: ") + ex.what());
     }
     if (!fetched.has_value()) {
+        LOG_TRACE("FieldIconDiskCache: fetch of '%s' did not deliver: %s", UrlForLog(url).c_str(),
+                  TextForLog(fetched.error()).c_str());
         IconResolveOutcome outcome = Failure(fetched.error());
         outcome.RemovedBadFile = removedBad;
         outcome.Skipped = fetched.error() == kFetchSkippedOffline;
@@ -166,6 +194,8 @@ IconResolveOutcome ResolveUrlIcon(const std::string& cacheDir, const std::string
     }
     const IconBytes& body = fetched.value();
     if (body.empty() || body.size() > kMaxIconFileBytes) {
+        LOG_TRACE("FieldIconDiskCache: fetch of '%s' returned %zu bytes (%s); not cached", UrlForLog(url).c_str(),
+                  body.size(), body.empty() ? "empty" : "over the cap");
         IconResolveOutcome outcome =
             Failure(body.empty() ? "Icon response was empty." : "Icon response is larger than the allowed size.");
         outcome.RemovedBadFile = removedBad;
@@ -173,10 +203,14 @@ IconResolveOutcome ResolveUrlIcon(const std::string& cacheDir, const std::string
     }
     Result<DecodedIcon> decoded = SafeDecode(decode, body);
     if (!decoded.has_value()) {
+        LOG_TRACE("FieldIconDiskCache: '%s' fetched (%zu bytes) but does not decode: %s; not cached",
+                  UrlForLog(url).c_str(), body.size(), decoded.error().c_str());
         IconResolveOutcome outcome = Failure(decoded.error());
         outcome.RemovedBadFile = removedBad;
         return outcome;
     }
+    LOG_TRACE("FieldIconDiskCache: '%s' fetched (%zu bytes, %dx%d); caching as '%s'", UrlForLog(url).c_str(),
+              body.size(), decoded.value().Width, decoded.value().Height, cachePath.c_str());
     // Cache only bytes that decode. A write failure costs the next launch a re-fetch, nothing more.
     smatchet::fileio::AtomicWriteOptions options;
     options.OwnerOnly = true;
@@ -217,15 +251,22 @@ RevalidateResult RevalidateUrlIcon(const std::string& cacheDir, const std::strin
         if (ec || !IsStale(ToEpochSeconds(modified), NowFileClockSeconds(), kRevalidateAfterSeconds)) {
             return RevalidateResult::Fresh; // no file to refresh, or it is recent
         }
+        LOG_TRACE("FieldIconDiskCache: '%s' is older than %lld s; revalidating", UrlForLog(url).c_str(),
+                  static_cast<long long>(kRevalidateAfterSeconds));
         Result<IconBytes> fetched = fetch(url);
         if (!fetched.has_value() && fetched.error() == kFetchSkippedOffline) {
             return RevalidateResult::Skipped; // offline: keep the old file, record nothing, ask again online
         }
         if (!fetched.has_value() || fetched.value().empty() || fetched.value().size() > kMaxIconFileBytes) {
+            LOG_TRACE("FieldIconDiskCache: revalidation of '%s' kept the old file: %s", UrlForLog(url).c_str(),
+                      fetched.has_value() ? "the response was empty or over the cap"
+                                          : TextForLog(fetched.error()).c_str());
             return RevalidateResult::Failed;
         }
         const IconBytes& body = fetched.value();
         if (!SafeDecode(decode, body).has_value()) {
+            LOG_TRACE("FieldIconDiskCache: revalidation of '%s' kept the old file: the new bytes do not decode",
+                      UrlForLog(url).c_str());
             return RevalidateResult::Failed;
         }
         smatchet::fileio::AtomicWriteOptions options;
@@ -236,6 +277,7 @@ RevalidateResult RevalidateUrlIcon(const std::string& cacheDir, const std::strin
             LOG_WARN("FieldIconDiskCache: could not refresh icon '%s': %s", cachePath.c_str(), writeError.c_str());
             return RevalidateResult::Failed;
         }
+        LOG_TRACE("FieldIconDiskCache: '%s' refreshed (%zu bytes)", UrlForLog(url).c_str(), body.size());
         return RevalidateResult::Refreshed;
     } catch (const std::exception& ex) {
         LOG_WARN("FieldIconDiskCache: revalidation failed: %s", ex.what());
@@ -259,6 +301,8 @@ std::size_t PruneCacheDir(const std::string& cacheDir, std::uint64_t capBytes, s
         }
         const std::vector<std::string> victims =
             SelectIconPruneVictims(files, capBytes, NowFileClockSeconds(), tempGraceSeconds);
+        LOG_TRACE("FieldIconDiskCache: prune of '%s': %zu file(s), %zu to remove (cap %llu bytes)", cacheDir.c_str(),
+                  files.size(), victims.size(), static_cast<unsigned long long>(capBytes));
         for (const std::string& name : victims) {
             std::error_code rmEc;
             if (fs::remove(fs::path(cacheDir) / name, rmEc) && !rmEc) {

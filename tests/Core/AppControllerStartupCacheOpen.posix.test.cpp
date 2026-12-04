@@ -313,3 +313,112 @@ TEST_CASE("startup cache open: the saved user roster is seeded once the cache is
     REQUIRE(app.GetAvailableUsers().size() == 1);
     CHECK(app.GetAvailableUsers()[0].DisplayName == "Ana");
 }
+
+TEST_CASE("startup cache open: a recreate refused while Opening can be started once the open ends, and runs once") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db("startup_refused_then_replayed.sqlite");
+    HeldLock lock(db.Path);
+    AppController app;
+    app.SetBackendFactory(std::make_unique<smatchet_tests::FakeTrackerBackendFactory>());
+    app.StartStartupCacheOpenForTest(db.Path, kKey);
+
+    int doneCalls = 0;
+    const auto onDone = [&doneCalls](const smatchet::sync::CacheRecreateOutcome&) { ++doneCalls; };
+    const VoidResult refused = app.StartRecreateLocalCacheDatabase(onDone);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().find("still opening") != std::string::npos);
+    CHECK(doneCalls == 0); // a refusal never calls back, and nothing is queued to run later by itself
+
+    lock.Release();
+    REQUIRE(app.WaitForLocalCacheOpen(std::chrono::seconds(20)));
+    CHECK(PumpUntil(app, []() { return false; }, 1) == false); // a second of frames: the refusal left nothing to fire
+    CHECK(doneCalls == 0);
+
+    REQUIRE(app.StartRecreateLocalCacheDatabase(onDone).has_value()); // the caller's retry
+    REQUIRE(PumpUntil(app, [&]() { return doneCalls > 0; }));
+    CHECK(PumpUntil(app, [&]() { return doneCalls > 1; }, 1) == false);
+    CHECK(doneCalls == 1);
+    CHECK_FALSE(app.IsLocalCacheRecreating());
+}
+
+TEST_CASE("startup cache open: the legacy-pending banner is produced by the open and read once after it") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db("startup_legacy_banner.sqlite");
+    {
+        // A file an older build left: a queued create already at its retry limit, and no one-time-drop flag yet.
+        LocalCacheManager seed(db.Path);
+        SQLite::Database raw(db.Path, SQLite::OPEN_READWRITE);
+        raw.exec("INSERT INTO pending_creates (payload, backend_key, attempts, created_at) "
+                 "VALUES ('{}', 'Jira@test#1', 1000, 0)");
+    }
+    AppController app;
+    app.StartStartupCacheOpenForTest(db.Path, kKey);
+    REQUIRE(app.WaitForLocalCacheOpen(std::chrono::seconds(20)));
+
+    const std::string banner = app.TakeLegacyPendingStartupBanner();
+    CHECK(banner.find("dropped 1 legacy") != std::string::npos);
+    CHECK(app.TakeLegacyPendingStartupBanner().empty()); // read once
+    const std::shared_ptr<ISyncCache> cache = GridContextDepsAdapter(app).CacheShared();
+    REQUIRE(cache);
+    CHECK(cache->LoadPendingCreates().empty()); // the row went with the drop
+}
+
+TEST_CASE("startup cache open: a recreate right after the open wipes the opened file and leaves a usable cache") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db("startup_then_recreate.sqlite");
+    AppController app;
+    app.SetBackendFactory(std::make_unique<smatchet_tests::FakeTrackerBackendFactory>());
+    app.StartStartupCacheOpenForTest(db.Path, kKey);
+    REQUIRE(app.WaitForLocalCacheOpen(std::chrono::seconds(20)));
+    {
+        const std::shared_ptr<ISyncCache> cache = GridContextDepsAdapter(app).CacheShared();
+        REQUIRE(cache);
+        REQUIRE(cache->EnqueuePendingCreate(kKey, "{}") > 0);
+    } // not held across the recreate: it waits for every holder to let go
+
+    int doneCalls = 0;
+    smatchet::sync::CacheRecreateOutcome outcome;
+    REQUIRE(app.StartRecreateLocalCacheDatabase([&](const smatchet::sync::CacheRecreateOutcome& finished) {
+                   ++doneCalls;
+                   outcome = finished;
+               })
+                .has_value());
+    REQUIRE(PumpUntil(app, [&]() { return doneCalls > 0; }));
+    CHECK(outcome.Ok);
+    CHECK(outcome.Wiped);
+    CHECK(app.GetLocalCacheStatus().State == LocalCacheState::Ready);
+    CHECK(app.LocalCacheEnqueueBlock() == CacheEnqueueBlock::None);
+    const std::shared_ptr<ISyncCache> fresh = GridContextDepsAdapter(app).CacheShared();
+    REQUIRE(fresh);
+    CHECK(fresh->LoadPendingCreates().empty()); // the queued row went with the file
+    CHECK(fresh->EnqueuePendingCreate(kKey, "{}") > 0);
+}
+
+TEST_CASE("startup cache open: a second retry while the first retry's worker is still joinable reaches Ready") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    const std::string dir = ConfigManager::GetUserDataDirectory() + "second_retry_dir/";
+    TempDb db("second_retry_dir/cache.sqlite");
+    db.Path = dir + "cache.sqlite";
+    AppController app;
+    app.SetBackendFactory(std::make_unique<smatchet_tests::FakeTrackerBackendFactory>());
+    app.StartStartupCacheOpenForTest(db.Path, kKey);
+    REQUIRE(app.WaitForLocalCacheOpen(std::chrono::seconds(20)));
+    REQUIRE(app.GetLocalCacheStatus().State == LocalCacheState::SessionOnly);
+
+    // The first retry still finds the directory missing: it ends session-only again, its worker finished but not
+    // joined (the next launch joins it).
+    REQUIRE(app.StartReopenLocalCache().has_value());
+    REQUIRE(app.WaitForLocalCacheOpen(std::chrono::seconds(20)));
+    CHECK(app.GetLocalCacheStatus().State == LocalCacheState::SessionOnly);
+
+    ghc::filesystem::create_directories(dir);
+    REQUIRE(app.StartReopenLocalCache().has_value()); // joins the finished worker before it starts its own
+    REQUIRE(app.WaitForLocalCacheOpen(std::chrono::seconds(20)));
+    CHECK(app.GetLocalCacheStatus().State == LocalCacheState::Ready);
+    CHECK(app.LocalCacheEnqueueBlock() == CacheEnqueueBlock::None);
+    const std::shared_ptr<ISyncCache> cache = GridContextDepsAdapter(app).CacheShared();
+    REQUIRE(cache);
+    CHECK(cache->EnqueuePendingCreate(kKey, "{}") > 0);
+    std::error_code ec;
+    ghc::filesystem::remove_all(dir, ec);
+}

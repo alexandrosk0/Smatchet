@@ -1,4 +1,4 @@
-// SmatchetWhisperSetupBanner — see header for design pointers.
+// WhisperSetupBanner — see header for design pointers.
 //
 // Renders an ImGui window pinned to the top of the main viewport. Three
 // collapsed-state heights:
@@ -7,12 +7,11 @@
 //   - 70 px  active download (progress bar + cancel).
 //
 // All strings flow through SmatchetLocalization::T so future locale work
-// only touches SmatchetLocalization.cpp. The TU is added to CORE_SOURCES
-// only when SMATCHET_WITH_WHISPER=ON (see root CMakeLists.txt) so call sites
-// can probe `cfg.WhisperSetupCompleted` without a per-call ifdef in
-// SmatchetUI.cpp.
+// only touches SmatchetLocalization.cpp. The TU belongs to SmatchetPlugin_Whisper,
+// which is built only when SMATCHET_WITH_WHISPER=ON; core draws it through the
+// IPluginMainWindowBanner capability (WhisperPlugin), not by name.
 
-#include "SmatchetWhisperSetupBanner.h"
+#include "WhisperSetupBanner.h"
 
 class IAppThreading; // fan-in Phase 6 T4: only named in signatures / the ModelDownloader::Start pass-through — fwd-decl
                      // suffices
@@ -107,11 +106,7 @@ const char* TranslatedDisplayName(const std::string& id, const char* fallback) {
 }
 
 void StampFreshConsent(TrackerConfig& cfg) {
-#if defined(SMATCHET_WITH_WHISPER)
     cfg.WhisperConsentTimestampSec = smatchet::whisper::consent::NowEpochSec();
-#else
-    (void)cfg;
-#endif
 }
 
 bool DispatchDownload(IAppThreading& app, TrackerConfig& cfg, std::string& outError) {
@@ -121,8 +116,10 @@ bool DispatchDownload(IAppThreading& app, TrackerConfig& cfg, std::string& outEr
     // SetupCompleted only flips on successful download (the next-launch
     // banner-suppress contract). Persisting Enabled+Model early lets the
     // CLI commands see them; the banner stays visible until Complete.
+    // ModelDownloader::Start checks consent against the config passed in, so the fresh timestamp
+    // needs no disk round trip; the caller reports the config change and the host persists it
+    // through the debounced async save (no sync Save on the UI thread).
     StampFreshConsent(cfg);
-    ConfigManager::Save(cfg);
 
     const std::string sharedDir = ConfigManager::GetPlatformSharedUserDataDirectory();
     if (sharedDir.empty()) {
@@ -135,7 +132,7 @@ bool DispatchDownload(IAppThreading& app, TrackerConfig& cfg, std::string& outEr
     }
     destDir += "whisper";
 
-    return OwnedDownloader().Start(app, modelId, destDir, outError);
+    return OwnedDownloader().Start(app, cfg, modelId, destDir, outError);
 }
 
 // Banner height by phase, scaled by the user's font zoom (clamped to >=1.0).
@@ -264,11 +261,6 @@ void RenderPromptBody(TrackerConfig& cfg, BannerState& s, bool& cfgChanged) {
 ModelDownloader& BannerOwnedDownloader() { return OwnedDownloader(); }
 
 bool Render(IAppThreading& app, TrackerConfig& cfg) {
-#if !defined(SMATCHET_WITH_WHISPER)
-    (void)app;
-    (void)cfg;
-    return false;
-#else
     BannerState& s = Bs();
 
     // Detect "Preferences re-run setup banner just flipped Completed false".
@@ -358,7 +350,6 @@ bool Render(IAppThreading& app, TrackerConfig& cfg) {
     ImGui::PopStyleVar(2);
     ImGui::PopStyleColor(4);
     return cfgChanged;
-#endif
 }
 
 } // namespace banner

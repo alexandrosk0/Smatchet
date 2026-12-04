@@ -58,4 +58,33 @@
   - `scripts/dev/pre-ship.sh`
   - `scripts/git-hooks/pre-commit`
 - **Notes**: batch28 follow-ups
+## In-flight locks (2 active)
+
+### `catalog-restore-drainall`
+
+- **Owner**: `claude-catalog-drain`
+- **Branch**: `claude/interesting-rosalind-774d25`
+- **Started**: 2026-12-02T03:13:52Z
+- **Write set** (3 paths):
+  - `tests/Core/AppControllerFieldCatalog.posix.test.cpp`
+  - `docs/self-improvement/categories/applied.md`
+  - `docs/self-improvement/categories/test/2026-11-28-catalog-restore-settle-single-drain.md`
+- **Notes**: SettleCatalogRestore single Drain -> DrainAll
+
+### `input-ux-w3-filter-s2`
+
+- **Owner**: `orchestrator`
+- **Branch**: `claude/w3-filter-without-jql-s2-eb8d04`
+- **Originating plan**: [`docs/plans/active/input-ux-w3-filter-without-jql.md`](../../../docs/plans/active/input-ux-w3-filter-without-jql.md)
+- **Started**: 2026-12-04T00:22:15Z
+- **Updated**: 2026-12-04T00:25:00Z
+- **Write set** (8 paths):
+  - `Source/Core/include/Sync/SyncSessionStats.h`
+  - `Source/Core/include/Sync/TicketSyncService.h`
+  - `Source/Core/src/Sync/TicketSyncService.cpp`
+  - `Source/Core/include/AppController.h`
+  - `Source/Core/src/AppController.cpp`
+  - `tests/Core/TicketSyncService.test.cpp`
+  - `docs/plans/active/input-ux-w3-filter-without-jql.md`
+  - `tests/support/FakeTrackerClient.h`
 

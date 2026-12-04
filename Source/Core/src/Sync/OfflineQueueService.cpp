@@ -468,9 +468,12 @@ std::int64_t OfflineQueueService::QueueCreateOffline(const IssueDraft& draft, co
     try {
         // Stamp the enqueuing context's backend namespace (multi-grid Slice 1c) — replay
         // strictly matches this key, so a create queued under Jira never replays against Plane.
-        const std::int64_t id =
-            cache->EnqueuePendingCreate(backendKey.empty() ? deps_.CacheBackendKey() : backendKey, payload);
-        LOG_INFO("OfflineQueueService: queued offline create id=%lld", static_cast<long long>(id));
+        const std::string stampKey = backendKey.empty() ? deps_.CacheBackendKey() : backendKey;
+        LOG_TRACE("OfflineQueueService::QueueCreateOffline: stamping namespace=%s (%s) project=%s", stampKey.c_str(),
+                  backendKey.empty() ? "focused pane at insert" : "latched by caller", draft.ProjectKey.c_str());
+        const std::int64_t id = cache->EnqueuePendingCreate(stampKey, payload);
+        LOG_INFO("OfflineQueueService: queued offline create id=%lld namespace=%s", static_cast<long long>(id),
+                 stampKey.c_str());
         BackendAuditTrail::AppendResult("offline_queue_create", "ui", std::string(), std::to_string(id), true,
                                         std::string(),
                                         nlohmann::json{{"pending_create_id", id}, {"draft", auditDraft}});
@@ -1083,7 +1086,6 @@ OfflineQueueService::EvaluateFieldEditConflict(const PendingFieldEditRecord& row
     // silently — a transient failure retries (until the cap, then asks); a permanent failure
     // (4xx, TrackerError::IsRetryable()==false) asks immediately.
     std::vector<CachedTicket> freshTickets;
-    std::string fetchErr;
     bool fetchOk = false;
     bool fetchErrTransient = false;
     try {
@@ -1095,19 +1097,16 @@ OfflineQueueService::EvaluateFieldEditConflict(const PendingFieldEditRecord& row
         if (fetchOk) {
             freshTickets = std::move(fetchResult.value());
         } else {
-            fetchErr = fetchResult.error().Detail;
             // N12 item 13: the backend's structured kind decides retryability — no text sniff.
             fetchErrTransient = fetchResult.error().IsRetryable();
         }
     } catch (const std::exception& ex) {
         fetchOk = false;
-        fetchErr = ex.what();
         fetchErrTransient = false; // a thrown re-fetch is a bug shape, not a transport signal
         LOG_WARN("TickOfflineFieldEdits: conflict re-fetch threw issue=%s field=%s err=%s", row.IssueKey.c_str(),
                  row.FieldId.c_str(), ex.what());
     } catch (...) {
         fetchOk = false;
-        fetchErr = "unknown exception";
         fetchErrTransient = false;
         LOG_WARN("TickOfflineFieldEdits: conflict re-fetch threw (unknown) issue=%s field=%s", row.IssueKey.c_str(),
                  row.FieldId.c_str());
@@ -1285,6 +1284,8 @@ void OfflineQueueService::ReplayOneFieldEdit(const PendingFieldEditRecord& row, 
                                              ITrackerIssueReader* reader, ITrackerIssueMutations* mutations,
                                              IOfflineQueueDeps& depsRef, FieldEditReplayTally& tally) {
     const int kMaxReplayAttempts = OfflineQueueReplayPolicy::kMaxReplayAttempts;
+    LOG_TRACE("cache.queue: field edit replay id=%lld issue=%s field=%s attempts=%d", static_cast<long long>(row.Id),
+              row.IssueKey.c_str(), row.FieldId.c_str(), row.Attempts);
     if (OfflineQueueReplayPolicy::ShouldArchive(row.Attempts)) {
         char detailBuf[384];
         std::snprintf(detailBuf, sizeof(detailBuf),
@@ -1425,6 +1426,8 @@ void OfflineQueueService::ReplayOneCreate(const PendingCreate& pc, ISyncCache* c
                                           const std::vector<TrackerField>& catalog, const std::string& backendKey,
                                           IOfflineQueueDeps& depsRef, CreateReplayTally& tally) {
     const int kMaxReplayAttempts = OfflineQueueReplayPolicy::kMaxReplayAttempts;
+    LOG_TRACE("cache.queue: create replay id=%lld key='%s' attempts=%d", static_cast<long long>(pc.Id),
+              backendKey.c_str(), pc.Attempts);
     const auto archivePending = [&](const std::string& reason, const std::string& terminalError) -> bool {
         return RunCreateCacheMutation(
             "archive_pending_create", pc.Id, [&]() { cache->ArchivePendingCreate(pc.Id, reason, terminalError); },

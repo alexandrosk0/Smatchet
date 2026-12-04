@@ -3,7 +3,7 @@
 
 // Shared in-app ImGuiKey capture widget + the toolbar/command-palette "Set
 // shortcut..." quick-bind popup for the rebindable keyboard-shortcut feature.
-// Generalises the Whisper push-to-talk rebind UX (SmatchetPreferencesUi_Whisper.cpp)
+// Generalises the Whisper push-to-talk rebind UX (Source/Plugins/Whisper/WhisperPreferencesPage.cpp)
 // but captures an ImGuiKey combo, not a Win32 VK — the in-app shortcuts dispatch on
 // ImGui input frames, the Whisper hotkey is an OS-global RegisterHotKey. See
 // docs/plans/shipped/keyboard-shortcuts-rebindable.md.
@@ -76,17 +76,16 @@ void ComputeKeybindingRowConflicts(const std::vector<Keybinding>& bindings,
 /// once per frame. On a commit / clear, Draw mutates `cfg.Keybindings` and returns
 /// true so the caller persists the config + marks the dispatch cache dirty.
 class QuickBindPopup {
-public:
+  public:
     /// Queue the popup to open on the next Draw, targeting the (commandId, argsJson)
     /// action with a human label for the header. Replaces any still-pending target.
-    void Open(const std::string& commandId, const std::string& displayName,
-              const std::string& argsJson);
+    void Open(const std::string& commandId, const std::string& displayName, const std::string& argsJson);
 
     /// Draw the modal when open/queued. Returns true on the single frame a binding
     /// changed (set or cleared); false otherwise.
     bool Draw(TrackerConfig& cfg);
 
-private:
+  private:
     bool pendingOpen_ = false;
     bool capturing_ = false;
     std::string commandId_;

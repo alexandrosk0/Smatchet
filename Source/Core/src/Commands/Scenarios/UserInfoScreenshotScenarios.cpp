@@ -116,7 +116,7 @@ void UserInfoScreenshotScenario::applyPinnedState() {
     // shell, which would skip the docked User Info window entirely (see header).
     g_ui.cfg.UiMode = UiMode::Desktop;
     // Suppress the first-run whisper dictation-consent banner: under the isolated
-    // empty config the consent is unanswered, so SmatchetWhisperSetupBanner pins a
+    // empty config the consent is unanswered, so the Whisper setup banner pins a
     // full-width banner at the top of the frame (unrelated to the window under
     // test). Marking setup "completed" makes the banner return early — the golden
     // captures the User Info window against a clean chrome, not the consent prompt.

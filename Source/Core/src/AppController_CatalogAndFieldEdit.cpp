@@ -481,6 +481,11 @@ void AppController::RefreshLocalDataCheckedImpl_(GridLiveContext& ctx, const std
         // UI-thread readers, Pillar 2); the generation re-check below is therefore the authoritative gate, taken
         // immediately before the swap-in.
         const std::string cacheKey = ctx.CacheBackendKeyCopy();
+        if (!IsOnUiThread()) {
+            // The blocking gate (RP-4): the owned id sets saved before the restart are in the store before the read
+            // below decides between the pane's own ids and the whole namespace. A worker only: it may read SQLite.
+            EnsurePaneOwnedIdsRestored_();
+        }
         // The namespace is shared by every pane (ADR-0018 decision 4), so a pane reads only the ids its own sync
         // recorded (and `admitId`, the row its caller just saved); only the ABSENCE of a recorded set is a cold
         // start where the whole namespace is the best seed (what the bootstrap refresh relies on). A recorded but
@@ -506,8 +511,11 @@ void AppController::RefreshLocalDataCheckedImpl_(GridLiveContext& ctx, const std
             }
             if (ctx.localRefreshGate_.ClaimWholesale(refreshTicket)) {
                 // A row saved after this read started is newer than the copy the read holds: put it back on top.
-                ctx.localRefreshGate_.OverlayNewerSavedRows(latestTickets, refreshTicket, ctx.backendGeneration_.load(),
-                                                            cacheKey);
+                const bool overlaid = ctx.localRefreshGate_.OverlayNewerSavedRows(
+                    latestTickets, refreshTicket, ctx.backendGeneration_.load(), cacheKey);
+                LOG_TRACE("cache.rows: refresh of pane '%s' applied: ticket=%llu rows=%zu owned_set=%d overlay=%d",
+                          ctx.PaneId.c_str(), static_cast<unsigned long long>(refreshTicket), latestTickets.size(),
+                          hasOwned ? 1 : 0, overlaid ? 1 : 0);
                 ctx.ActiveTickets = std::move(latestTickets);
                 ctx.activeTicketsPublished_ = std::make_shared<const std::vector<CachedTicket>>(ctx.ActiveTickets);
                 ctx.ActiveTicketsRevision.fetch_add(1); // in the lock: the apply drain's id map trusts the pair
@@ -651,12 +659,17 @@ void AppController::ApplySavedRowToPane_(GridLiveContext& ctx, std::uint64_t cap
     {
         std::lock_guard<std::mutex> lock(ctx.activeTicketsMutex_);
         if (ctx.backendGeneration_.load() != capturedGeneration) {
+            LOG_TRACE("cache.rows: saved row '%s' not applied to pane '%s': generation %llu moved to %llu",
+                      ticket.id.c_str(), ctx.PaneId.c_str(), static_cast<unsigned long long>(capturedGeneration),
+                      static_cast<unsigned long long>(ctx.backendGeneration_.load()));
             return; // the pane switched tracker or was retired since the save was queued
         }
         // A tracker swap bumps the generation first and sets the new cache key a moment later, so a save latched in
         // between holds the new generation with the old site's key: its row must not enter the new roster. (The key
         // mutex is a leaf lock.)
         if (ctx.CacheBackendKeyCopy() != capturedKey) {
+            LOG_TRACE("cache.rows: saved row '%s' not applied to pane '%s': the cache key changed from '%s'",
+                      ticket.id.c_str(), ctx.PaneId.c_str(), capturedKey.c_str());
             return;
         }
         // Taken inside the roster lock, after the save committed: a wholesale read that started earlier holds an
@@ -673,6 +686,8 @@ void AppController::ApplySavedRowToPane_(GridLiveContext& ctx, std::uint64_t cap
         ctx.activeTicketsPublished_ = std::make_shared<const std::vector<CachedTicket>>(ctx.ActiveTickets);
         ctx.ActiveTicketsRevision.fetch_add(1); // in the lock: the apply drain's id map trusts the pair
         ctx.localRefreshGate_.RecordSavedRow(ticketNo, capturedGeneration, capturedKey, ticket);
+        LOG_TRACE("cache.rows: saved row '%s' applied to pane '%s' (%s, ticket=%llu)", ticket.id.c_str(),
+                  ctx.PaneId.c_str(), appended ? "appended" : "replaced", static_cast<unsigned long long>(ticketNo));
     }
     // The row belongs to this pane for good: record it, or the next refresh (which reads the recorded ids) would
     // leave it out. A no-op on a pane with no recorded set yet, which reads the whole namespace anyway. Appended
@@ -692,7 +707,15 @@ AppController::PaneRosterReadResult AppController::ReadPaneRosterFromCache_(Loca
     PaneRosterReadResult result;
     std::vector<std::string> owned;
     result.HadOwnedSet = TryGetPaneOwnedTicketIds(cacheKey, paneId, owned);
-    switch (smatchet::DecidePaneRosterRead(result.HadOwnedSet, owned.empty(), !admitId.empty())) {
+    const smatchet::PaneRosterRead mode =
+        smatchet::DecidePaneRosterRead(result.HadOwnedSet, owned.empty(), !admitId.empty());
+    LOG_TRACE("cache.rows: roster read of pane '%s' key '%s': mode=%s owned=%zu admit=%d", paneId.c_str(),
+              cacheKey.c_str(),
+              mode == smatchet::PaneRosterRead::WholeNamespace
+                  ? "whole-namespace"
+                  : (mode == smatchet::PaneRosterRead::OwnedIds ? "owned-ids" : "nothing"),
+              owned.size(), admitId.empty() ? 0 : 1);
+    switch (mode) {
     case smatchet::PaneRosterRead::WholeNamespace:
         result.Rows = cache.GetAllTickets(cacheKey);
         break;

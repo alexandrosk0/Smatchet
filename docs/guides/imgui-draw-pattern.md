@@ -93,7 +93,7 @@ void FooUi::Draw(AppController& app, UiDrawSession& d) {
    `void`/`bool`. Keeps the draw body layout-only.
 6. **Section-file split when a `.cpp` exceeds ~1500 lines.** Precedent:
    `SmatchetViewsDashboardUi.cpp` + `SmatchetViewsDashboardUi_widgets.cpp`,
-   `SmatchetPreferencesUi_Whisper.cpp`, `SmatchetPreferencesUi_Assistant.cpp`.
+   `Source/Plugins/Whisper/WhisperPreferencesPage.cpp`, `SmatchetPreferencesUi_Assistant.cpp`.
    Naming: `<Owner>Ui_<Section>.cpp`.
 7. **Do NOT edit `docs/high-integrity/function-size-baseline.md` in a decomposition PR.**
    That file is an **informational snapshot, not the gate input** — the live gate is

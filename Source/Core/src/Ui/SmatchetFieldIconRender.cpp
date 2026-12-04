@@ -1,7 +1,9 @@
 #include "SmatchetFieldIconRender.h"
 
 #include "AppController.h"
+#include "CappedBodyAccumulator.h"
 #include "ConfigManager.h"
+#include "Logger.h"
 #include "TunableLimits.h"
 #include "SmatchetFieldIconDiskCache.h"
 #include "SmatchetFieldIconRender_detail.h"
@@ -34,6 +36,7 @@ namespace {
 // Pure resolution/parsing half — extracted to SmatchetFieldIconRender_detail.cpp (gap-map
 // Tier 5 `_detail` pattern) so the untrusted-input logic is doctest-covered without this
 // TU's cpr/ImGui/texture-cache closure.
+using SmatchetFieldIconRender::detail::DescribeIconUrlRefusal;
 using SmatchetFieldIconRender::detail::ParsePriorityJson;
 using SmatchetFieldIconRender::detail::ResolveJiraIconUrlReference;
 using SmatchetFieldIconRender::detail::ResolveSlugFallbackIconUrl;
@@ -78,22 +81,51 @@ std::string TryBundledPriorityPngPath(const std::string& slug) {
 SmatchetFieldIconDiskCache::FetchFn ProductionFetch() {
     return [](const std::string& url) -> Result<SmatchetFieldIconDiskCache::IconBytes> {
         using R = Result<SmatchetFieldIconDiskCache::IconBytes>;
+        constexpr std::size_t kCap = SmatchetFieldIconDiskCache::kMaxIconFileBytes;
+        const std::string shown = SmatchetFieldIconDiskCache::UrlForLog(url);
+        // The body streams into a capped accumulator: the write callback refuses the chunk that would cross the
+        // cap, which aborts the transfer, so a hostile tracker cannot make the worker buffer an unbounded body.
+        CappedBodyAccumulator body(kCap, 16u * 1024u);
+        cpr::WriteCallback writeCb{[&body](const std::string& data, intptr_t) { return body.Append(data); }};
+        LOG_TRACE("FieldIcon: GET '%s' (body cap %zu bytes)", shown.c_str(), kCap);
+        const auto started = std::chrono::steady_clock::now();
         // The tracker's own redirect and TLS policy. No redirects: the same-origin check ran on `url`, and a
         // redirect would carry the fetch to a host the check never saw (#2560); a 3xx is an ordinary failure
         // (fallback icon, backoff). The SSL options give it the same trust anchor as tracker traffic (Android CA).
         /* PILLAR2_WORKER_ONLY */ // est-latency: ~3000ms — runs only inside the worker launched by LaunchIconResolve.
-        cpr::Response r =
-            cpr::Get(cpr::Url{url}, cpr::Timeout{3000}, MakeTrackerRedirectPolicy(), MakeTrackerSslOptions());
+        const cpr::Response r =
+            cpr::Get(cpr::Url{url}, cpr::Timeout{3000}, MakeTrackerRedirectPolicy(), MakeTrackerSslOptions(), writeCb);
+        const long long elapsedMs = static_cast<long long>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count());
+        // Checked first: an abort by the cap surfaces as a cancelled request, which would hide why it stopped.
+        if (body.Exceeded()) {
+            LOG_TRACE("FieldIcon: GET '%s' aborted after %zu bytes: the body exceeds the %zu-byte cap (HTTP %ld, "
+                      "%lld ms)",
+                      shown.c_str(), body.Body().size(), kCap, static_cast<long>(r.status_code), elapsedMs);
+            return R::Err("Response too large.");
+        }
         if (r.error.code != cpr::ErrorCode::OK) {
+            LOG_TRACE("FieldIcon: GET '%s' failed after %lld ms: transport error %d (%s)", shown.c_str(), elapsedMs,
+                      static_cast<int>(r.error.code), SmatchetFieldIconDiskCache::TextForLog(r.error.message).c_str());
             return R::Err(r.error.message);
         }
         if (r.status_code < 200 || r.status_code >= 300) {
+            // A 3xx names where the tracker tried to send the fetch; its query is dropped like the URL's own.
+            const auto location = r.header.find("Location");
+            const std::string target =
+                location == r.header.end() ? std::string() : SmatchetFieldIconDiskCache::UrlForLog(location->second);
+            LOG_TRACE("FieldIcon: GET '%s' refused: HTTP %ld after %lld ms%s%s (redirects are not followed)",
+                      shown.c_str(), static_cast<long>(r.status_code), elapsedMs, target.empty() ? "" : ", Location ",
+                      target.c_str());
             return R::Err("HTTP status " + std::to_string(r.status_code));
         }
-        if (r.text.size() > SmatchetFieldIconDiskCache::kMaxIconFileBytes) {
-            return R::Err("Response too large.");
-        }
-        return R::Ok(SmatchetFieldIconDiskCache::IconBytes(r.text.begin(), r.text.end()));
+        const auto contentType = r.header.find("Content-Type");
+        const std::string shownType =
+            contentType == r.header.end() ? std::string() : SmatchetFieldIconDiskCache::TextForLog(contentType->second);
+        LOG_TRACE("FieldIcon: GET '%s' ok: HTTP %ld, %zu bytes, type '%s', %lld ms", shown.c_str(),
+                  static_cast<long>(r.status_code), body.Body().size(), shownType.c_str(), elapsedMs);
+        const std::string bytes = body.TakeBody();
+        return R::Ok(SmatchetFieldIconDiskCache::IconBytes(bytes.begin(), bytes.end()));
     };
 }
 
@@ -278,6 +310,8 @@ void PruneCacheDirOncePerSession(const std::string& cacheDir) {
     }
     const std::uint64_t capBytes =
         static_cast<std::uint64_t>(smatchet::limits::MiB(smatchet::limits::Get().FieldIconDiskCacheMaxMiB));
+    LOG_TRACE("FieldIcon: first resolve worker prunes the cache dir (cap %llu bytes)",
+              static_cast<unsigned long long>(capBytes));
     (void)SmatchetFieldIconDiskCache::PruneCacheDir(cacheDir, capBytes);
 }
 
@@ -325,6 +359,11 @@ void LaunchIconResolve(AppController& app, const std::string& key,
             } catch (const std::exception& ex) {
                 outcome.Ok = false;
                 outcome.Error = ex.what();
+            }
+            if (Logger::Instance().ShouldLog(LogLevel::Trace)) {
+                LOG_TRACE("FieldIcon: resolve '%s': ok=%d skipped=%d not_found=%d",
+                          key.substr(0, key.find('?')).c_str(), outcome.Ok ? 1 : 0, outcome.Skipped ? 1 : 0,
+                          outcome.NotFound ? 1 : 0);
             }
             if (!outcome.Ok && outcome.Skipped) {
                 // Not cached and the tracker is offline: no failure, no backoff. The mark keeps the UI thread
@@ -537,7 +576,14 @@ void RememberPriorityResolution(const std::string& rawValue, const std::string& 
     }
     auto& m = PriorityRawValueToCacheKey();
     if (m.size() >= PriorityResolveMemoCap()) {
+        LOG_TRACE("FieldIcon: priority memo cleared at its cap (%zu entries)", m.size());
         m.clear();
+    }
+    // Logged on a memo write only (a state change), never on the per-frame hit. The priority JSON and its label
+    // are field values and stay out; the cache key is shown without its query string.
+    if (Logger::Instance().ShouldLog(LogLevel::Trace)) {
+        LOG_TRACE("FieldIcon: priority memo positive -> '%s' (%zu entries)",
+                  cacheKey.substr(0, cacheKey.find('?')).c_str(), m.size() + 1);
     }
     PriorityResolveMemo entry;
     entry.CacheKey = cacheKey;
@@ -555,14 +601,44 @@ void RememberNegativePriorityResolution(const std::string& rawValue, const std::
         return;
     auto& m = PriorityRawValueToCacheKey();
     if (m.size() >= PriorityResolveMemoCap()) {
+        LOG_TRACE("FieldIcon: priority memo cleared at its cap (%zu entries)", m.size());
         m.clear();
     }
+    const auto previous = m.find(rawValue);
+    LOG_TRACE(
+        "FieldIcon: priority memo negative (offline=%d, %s; backoff %lld s)", offline ? 1 : 0,
+        previous == m.end() ? "new" : (previous->second.Negative ? "an expired negative renewed" : "was positive"),
+        static_cast<long long>(std::chrono::duration_cast<std::chrono::seconds>(kIconFetchNegativeBackoff).count()));
     PriorityResolveMemo entry;
     entry.Label = label;
     entry.Negative = true;
     entry.NegativeAtMs = SteadyMillis(std::chrono::steady_clock::now());
     entry.RecordedOffline = offline;
     m[rawValue] = entry;
+}
+
+/// Trace why the tracker's priority `iconUrl` was refused, once per (iconUrl, site) pair: the caller runs again
+/// every frame while a fallback candidate downloads, and one line per refused URL is enough to diagnose it.
+/// UI thread only (the set is unsynchronised); the caller checks the trace level first, so nothing is built
+/// while tracing is off.
+void TraceIconUrlRefusalOnce(const std::string& iconUrl, const std::string& domain) {
+    static std::unordered_set<std::string> traced;
+    constexpr std::size_t kMaxTraced = 256;
+    std::string key = domain;
+    key.push_back('\n');
+    key += iconUrl;
+    if (traced.find(key) != traced.end()) {
+        return;
+    }
+    if (traced.size() >= kMaxTraced) {
+        traced.clear();
+    }
+    traced.insert(std::move(key));
+    // Both strings are tracker- or user-supplied: sanitised and capped so a hostile iconUrl cannot forge a line.
+    LOG_TRACE("FieldIcon: priority iconUrl '%s' refused for site '%s': %s",
+              SmatchetFieldIconDiskCache::UrlForLog(iconUrl).c_str(),
+              SmatchetFieldIconDiskCache::TextForLog(domain).c_str(),
+              SmatchetFieldIconDiskCache::TextForLog(DescribeIconUrlRefusal(iconUrl, domain)).c_str());
 }
 
 /**
@@ -590,7 +666,11 @@ bool LoadPriorityIconWithFallbacks(AppController& app, const std::string& iconUr
         }
         candidates.push_back(s);
     };
-    pushUnique(ResolveJiraIconUrlReference(iconUrl, domain));
+    const std::string fromIconUrl = ResolveJiraIconUrlReference(iconUrl, domain);
+    if (fromIconUrl.empty() && !iconUrl.empty() && Logger::Instance().ShouldLog(LogLevel::Trace)) {
+        TraceIconUrlRefusalOnce(iconUrl, domain);
+    }
+    pushUnique(fromIconUrl);
     pushUnique(ResolveSlugFallbackIconUrl(slug, domain));
     pushUnique(TryBundledPriorityPngPath(slug));
     if (candidates.empty()) {
@@ -653,6 +733,11 @@ namespace SmatchetFieldIconRender {
 void SetPriorityIconDomainForTest(const std::string& domain) {
     std::lock_guard<std::mutex> lock(g_jiraDomainForPriorityIconsMutex);
     g_jiraDomainForPriorityIconsOverride = TrimCopyAsciiWhitespace(domain);
+}
+
+Result<SmatchetFieldIconDiskCache::IconBytes> ProductionFetchForTest(const std::string& url) {
+    /* PILLAR2_WORKER_ONLY */ // est-latency: ~3000ms — the production GET; tests call it off the UI thread.
+    return ProductionFetch()(url);
 }
 
 void SetIconFetchFnForTest(SmatchetFieldIconDiskCache::FetchFn fn) {

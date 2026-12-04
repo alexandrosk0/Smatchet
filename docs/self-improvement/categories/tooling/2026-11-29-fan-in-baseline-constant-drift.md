@@ -4,7 +4,7 @@
 - **Priority**: P3
 - **Date**: 2026-11-29
 - **Observed on**: closing `docs/plans/deferred/ui-panels-iapp-facets-reopen.md`; `appcontroller_fan_in_audit.py` on `origin/develop` @ `061a7d7`.
-- **Status**: open
+- **Status**: fix in review — layer PR alexandrosk0/the-unwilling-agentic-bunch#30 deletes `BASELINE_FAN_IN` (owner chose: derive the cap from the merge-base includer set, no hard-coded count). The `agent-layer` gitlink bump follows once that PR is squash-merged to the layer's develop (`scripts/dev/check-layer-pin.sh` requires a develop commit).
 
 ## What happened
 

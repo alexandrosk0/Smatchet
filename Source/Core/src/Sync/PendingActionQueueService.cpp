@@ -271,10 +271,15 @@ std::chrono::seconds PendingActionQueueService::RunReplayPass(ISyncCache& cache,
     ReplayTally tally;
     const std::int64_t nowSec = static_cast<std::int64_t>(std::time(nullptr));
     const std::int64_t leaseSec = ClaimLeaseSec();
+    LOG_TRACE("cache.queue: action replay pass: %zu row(s) loaded, key='%s', lease=%lld s", rows.size(),
+              backendKey.c_str(), static_cast<long long>(leaseSec));
     for (const PendingActionRecord& row : rows) {
         if (!IsReplayable(row, backendKey, nowSec, leaseSec)) {
             continue;
         }
+        LOG_TRACE("cache.queue: action replay id=%lld kind=%s issue=%s state=%s attempts=%d",
+                  static_cast<long long>(row.Id), row.Kind.c_str(), row.IssueKey.c_str(), row.State.c_str(),
+                  row.Attempts);
         ReplayOne(cache, collab, cfg, row, tally);
         if (tally.TransportDown) {
             break; // the tracker is unreachable: leave the rest untouched instead of spending their attempts
@@ -329,6 +334,8 @@ void PendingActionQueueService::ReplayOne(ISyncCache& cache, ITrackerCollaborati
     const bool maybeSent = row.State == PendingActionState::kAmbiguous || row.State == PendingActionState::kSending;
     if (maybeSent && kind == PendingActionKind::WorklogAdd) {
         // A worklog cannot be matched reliably on the tracker, so it is never resent blind.
+        LOG_TRACE("cache.queue: action id=%lld is ambiguous (%s): a worklog goes to review",
+                  static_cast<long long>(row.Id), row.State.c_str());
         try {
             cache.UpdatePendingAction(row.Id, PendingActionState::kNeedsReview, row.Attempts,
                                       "Sent, but the response was lost. Check the issue before sending it again.");
@@ -362,7 +369,10 @@ void PendingActionQueueService::ReplayOne(ISyncCache& cache, ITrackerCollaborati
                  static_cast<long long>(row.Id));
         return;
     }
+    LOG_TRACE("cache.queue: action id=%lld claimed (%s); sending", static_cast<long long>(row.Id),
+              alreadyClaimed ? "expired claim taken over" : "claimed now");
     const TrackerError err = Dispatch(collab, cfg, kind, row.IssueKey, row.PayloadJson);
+    LOG_TRACE("cache.queue: action id=%lld send %s", static_cast<long long>(row.Id), err.IsOk() ? "ok" : "failed");
     BackendAuditTrail::AppendResult("offline_replay_action", "offline_action_replay", row.IssueKey,
                                     std::to_string(row.Id), err.IsOk(), err.Detail, AuditExtra(row));
     if (!err.IsOk()) {
@@ -391,10 +401,16 @@ bool PendingActionQueueService::ResolveAmbiguousComment(ISyncCache& cache, ITrac
         // Unknown whether it landed, so it is not resent now. A failed check is not the tracker rejecting
         // the comment, so it stays ambiguous unless the check proves it can never be resolved.
         const TrackerError& err = fetched.error();
+        LOG_TRACE("cache.queue: ambiguous comment id=%lld: the tracker check failed; left for a later pass",
+                  static_cast<long long>(row.Id));
         RecordFailure(cache, row, err, pendingaction::StateAfterFailedDedupeCheck(err), tally);
         return true;
     }
-    if (!pendingaction::CommentAlreadyPosted(fetched.value(), body, queuedAt)) {
+    const bool alreadyPosted = pendingaction::CommentAlreadyPosted(fetched.value(), body, queuedAt);
+    LOG_TRACE("cache.queue: ambiguous comment id=%lld on %s: %s among %zu tracker comment(s)",
+              static_cast<long long>(row.Id), row.IssueKey.c_str(), alreadyPosted ? "found" : "not found",
+              fetched.value().size());
+    if (!alreadyPosted) {
         return false;
     }
     try {

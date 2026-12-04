@@ -238,12 +238,17 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         # owned-ids read decision (cache-hardening RP-2), so the Linux lane runs them.
         Core/ActiveRowMerge.test.cpp
         Core/TicketRosterFilterPure.test.cpp
+        # Each pane's owned id set across restarts (RP-4): the store's restore seam and the saved payload codec, both
+        # header-only.
+        Core/PaneOwnedTicketIdStore.test.cpp
+        Core/PaneOwnedIdsPayloadPure.test.cpp
         Core/LocalCacheIdentityRekey.test.cpp
         # ISyncCache dual-impl contract (real LocalCacheManager + FakeSyncCache), incl. the pending-action
         # queue — runs here too so the Linux lane covers the real SQLite half.
         Core/SyncCacheContract.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_Lookup.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_Tickets.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_LeftViewHistory.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_PendingActions.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_PendingQueues.cpp"
@@ -307,7 +312,7 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         Core/EditMetaCacheService.test.cpp
         Core/EditMetaScopePure.test.cpp
         Core/EditMetaCacheConcurrent.test.cpp
-        "${CMAKE_SOURCE_DIR}/Source/Core/src/EditMetaCacheService.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/EditMetaCacheService.cpp"
         # --- FieldEditPipelineService (AppController god-object decomposition Phase 2): the
         #     field-edit network pipeline. Holds NO long-lived mutex (call-frame-scoped ctx), so
         #     it is TSan-neutral, but its .cpp calls EditMetaCacheService (above) on the same
@@ -316,18 +321,18 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         #     FakeFieldEditDeps / FakeEditMetaDeps / FakeTrackerClient).
         Core/FieldEditPipelineService.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/FieldEditPipelineService.cpp"
-        "${CMAKE_SOURCE_DIR}/Source/Core/src/IssueTransitionsCacheService.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/IssueTransitionsCacheService.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/LearnedWorkflowPure.cpp"
         # Offline lookups (offline-first S11): EditMetaCacheService saves per-type permissions
         # (LookupPayloadsPure); the component cache service + its option codec; the saved project
         # list behind the project picker (S12).
-        "${CMAKE_SOURCE_DIR}/Source/Core/src/LookupPayloadsPure.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LookupPayloadsPure.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/FieldOptionsJsonPure.cpp"
-        "${CMAKE_SOURCE_DIR}/Source/Core/src/ProjectComponentsCacheService.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/ProjectComponentsCacheService.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/ProjectListLookup.cpp"
         # The attachment disk cache (offline-first S13): its pure rules and the file store.
-        "${CMAKE_SOURCE_DIR}/Source/Core/src/AttachmentCachePure.cpp"
-        "${CMAKE_SOURCE_DIR}/Source/Core/src/AttachmentDiskCache.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/AttachmentCachePure.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/AttachmentDiskCache.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/AttachmentUncachedStore.cpp"
         # --- ConnectivityMonitorService (AppController god-object decomposition Phase 3): the
         #     tracker connectivity-probe FSM. UI-thread-only by contract (no mutex) but it owns the
@@ -432,6 +437,9 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         Core/AttachmentCachePure.test.cpp
         Core/AttachmentDiskCache.test.cpp
         Core/CappedBodyAccumulator.test.cpp
+        # The cold-start timeline marks (set once, ordered spans, missing marks); a cross-thread race case runs here.
+        Core/StartupTimeline.test.cpp
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/StartupTimeline.cpp"
         # The reader's default change / membership fetches keep the backend's error kind (S13).
         Core/TrackerIssueReaderDefaults.test.cpp
         # ITrackerIssueMutations::UpdateField's default body (header-only interface, local fake).
@@ -633,6 +641,9 @@ add_executable(SmatchetTests
     # user-facing-text-i18n-sweep — pin a sample of the keys added for literals that
     # previously bypassed the lookup (toasts, palette, toolbar editor, mobile shell).
     Core/I18nSweepLocalization.test.cpp
+    # #2591 - the local-database repair/recreate report strings, the sync toast and the Preferences > General
+    # strings that stayed English under fr-FR (Sync/CacheRecreateReportText.h; SmatchetLocalization.cpp linked below).
+    Core/CacheRebuildReportLocalization.test.cpp
     # localization-format-guard — the printf conversion-specifier guard (extracted
     # into the header-only smatchet::l10n unit) that stops a Locales/<lang>.json
     # override from smuggling extra/%n specifiers into vsnprintf (SECURITY_AUDIT #1).
@@ -666,6 +677,9 @@ add_executable(SmatchetTests
     # backend key, atomic single-id admit). Header-only
     # (Source/Core/include/Sync/PaneOwnedTicketIdStore.h); no production .cpp to link.
     Core/PaneOwnedTicketIdStore.test.cpp
+    # cache-hardening RP-4 — the saved owned id set's payload codec (strict shape, 4 MiB cap). Header-only
+    # (Source/Core/include/Sync/PaneOwnedIdsPayloadPure.h).
+    Core/PaneOwnedIdsPayloadPure.test.cpp
     # issue #1457 — gridContexts_ map-structure race (worker snapshot-find vs UI
     # retire-erase / emplace). Seam-level fixture; header-only, also in SmatchetTsanTests.
     Core/GridContextsMapRace1457.test.cpp
@@ -1406,6 +1420,9 @@ add_executable(SmatchetTests
     # filter-before-tail, and the redacted-at-ingest property the command relies on —
     # are covered here so the required Windows lane carries them too.
     Core/LogTailSelect.test.cpp
+    # docs/plans/whisper-prefs-plugin-surface.md S1 — IPlugin capability query + page ordering.
+    # Header-only (PluginHost.cpp needs AppController and is not linked into this rig).
+    Core/PluginCapabilities.test.cpp
     # docs/plans/shipped/about-dialog-help-menu.md Slice 3 — Help > About pure data
     # layer. AboutInfo.cpp takes no AppController (version/repo arrive as strings),
     # so the rig links it without cpr/SQLite; it does pull HostMachineInfo.cpp (the
@@ -1493,6 +1510,8 @@ add_executable(SmatchetTests
     Core/AttachmentUncachedStore.test.cpp
     Core/AttachmentDiskCache.test.cpp
     Core/CappedBodyAccumulator.test.cpp
+    Core/StartupTimeline.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/StartupTimeline.cpp"
     Core/TrackerIssueReaderDefaults.test.cpp
     Core/TrackerIssueMutationsDefaults.test.cpp
     # error-message-quality-pass — pure Jira error-body extractor (errorMessages[]/errors{}
@@ -1685,6 +1704,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/AdfToMarkdown.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_Lookup.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_Tickets.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_LeftViewHistory.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_PendingActions.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_PendingQueues.cpp"
@@ -1719,21 +1739,21 @@ add_executable(SmatchetTests
     # GridLiveContext / ConfigManager / TrackerFieldValueUtils / TrackerFieldValueParser /
     # ProjectResolver (ExtractIssueKeyPrefix) — all already linked into this target. cpr/ImGui/
     # SQLite-free; Core/EditMetaCacheService.test.cpp drives it via header-only fakes.
-    "${CMAKE_SOURCE_DIR}/Source/Core/src/EditMetaCacheService.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/EditMetaCacheService.cpp"
     # FieldEditPipelineService (AppController god-object decomposition Phase 2). Pulls
     # EditMetaCacheService (above) + the audit pair (BackendAuditTrail / FieldEditAuditSource,
     # already linked above for OfflineQueueService) + ConfigManager + TrackerFieldValueUtils /
     # TrackerFieldSchema — all already in this target. cpr/ImGui/SQLite-free;
     # Core/FieldEditPipelineService.test.cpp drives it via header-only fakes.
     "${CMAKE_SOURCE_DIR}/Source/Core/src/FieldEditPipelineService.cpp"
-    "${CMAKE_SOURCE_DIR}/Source/Core/src/IssueTransitionsCacheService.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/IssueTransitionsCacheService.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/LearnedWorkflowPure.cpp"
     # Offline lookups (offline-first S11): the lookup payload codecs (EditMetaCacheService, the
     # component cache, FieldCatalogCache's option codec) + the per-project component cache service;
     # the saved project list behind the project picker (S12).
-    "${CMAKE_SOURCE_DIR}/Source/Core/src/LookupPayloadsPure.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LookupPayloadsPure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/FieldOptionsJsonPure.cpp"
-    "${CMAKE_SOURCE_DIR}/Source/Core/src/ProjectComponentsCacheService.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/ProjectComponentsCacheService.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/ProjectListLookup.cpp"
     # ConnectivityMonitorService (AppController god-object decomposition Phase 3). Pulls
     # ConfigManager + ITrackerConnectivity (header-only) + RedactHttpBodyForLog / ResolveSslConfig
@@ -1746,8 +1766,8 @@ add_executable(SmatchetTests
     # cpr dependency is why this TU is linked ONLY into this cpr-linked rig (not the TSan / pure-sync
     # rigs); Core/AttachmentAppUpdateService.test.cpp drives it via the header-only fake.
     "${CMAKE_SOURCE_DIR}/Source/Core/src/AttachmentAppUpdateService.cpp"
-    "${CMAKE_SOURCE_DIR}/Source/Core/src/AttachmentCachePure.cpp"
-    "${CMAKE_SOURCE_DIR}/Source/Core/src/AttachmentDiskCache.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/AttachmentCachePure.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/AttachmentDiskCache.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/AttachmentUncachedStore.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerHttpUtils.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerHttpPure.cpp"
@@ -2195,6 +2215,8 @@ if(SMATCHET_WITH_WHISPER)
         # Network-hardening (security audit LOW): host-pin + size-cap policy for the
         # model-download redirect path. Pure decision; no cpr / no I/O.
         Plugins/Whisper/ModelDownloadPolicy.test.cpp
+        # Issue #2577: Start decides consent from the passed config (no disk read) + button source guard.
+        Plugins/Whisper/ModelDownloaderConsent.test.cpp
         Core/WhisperConsentGate.test.cpp
         Core/WhisperModeRouter.test.cpp
         # Phase E — pure hotkey-descriptor parser.
@@ -2208,12 +2230,19 @@ if(SMATCHET_WITH_WHISPER)
         "${CMAKE_SOURCE_DIR}/Source/Plugins/Whisper/WavWriter.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Plugins/Whisper/ModelCatalog.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Plugins/Whisper/ModelDownloadPolicy.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Plugins/Whisper/ModelDownloader.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Plugins/Whisper/WhisperConsentGate.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Plugins/Whisper/HotkeyParse.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Plugins/Whisper/SilenceTrim.cpp"
     )
     target_include_directories(SmatchetTests PRIVATE
         "${CMAKE_SOURCE_DIR}/Source/Plugins/Whisper")
+    if(WIN32)
+        # ModelDownloader.cpp (compiled into this rig) hashes with BCrypt*.
+        target_link_libraries(SmatchetTests PRIVATE bcrypt)
+    endif()
+    target_compile_definitions(SmatchetTests PRIVATE
+        SMATCHET_WHISPER_SRC_DIR="${CMAKE_SOURCE_DIR}/Source/Plugins/Whisper")
 endif()
 
 target_include_directories(SmatchetTests PRIVATE
@@ -2543,18 +2572,29 @@ set_tests_properties(android_openssl_failfast_no_base PROPERTIES
 if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
     add_executable(SmatchetCommandsTests
         Commands/BuiltinCommandsDispatch.test.cpp
+        # ticket.create from the palette runs the create / offline queue on a worker and toasts the outcome (#2580).
+        Commands/TicketCreateOffUiThread.posix.test.cpp
         Core/AppControllerFieldCatalog.posix.test.cpp
         # File-backed by design (named in .coderabbit.yaml's test rules): the cache recreate deletes and reopens
         # the database file, so this TU opens a real file inside the test env's temp directory.
         Core/AppControllerCacheRecreate.posix.test.cpp
         # The startup cache open on a worker: Opening gate, session-only degrade, retry, abort on destruction.
         Core/AppControllerStartupCacheOpen.posix.test.cpp
+        # The cold-start timeline marks from the launch cache open, and the registered cold-start scenario's rows.
+        Core/ColdStartTimeline.posix.test.cpp
         # ~AppController joins tasks launched while shutdown begins (#2308): a stress over the real controller.
         Core/AppControllerShutdown.posix.test.cpp
         # A pane's roster read (owned ids only) and the in-memory apply of a saved row (cache-hardening RP-2).
         Core/AppControllerPaneRoster.posix.test.cpp
         # The daily namespace retention sweep as the controller runs it: due, owned file only, queue-safe (RP-5).
         Core/AppControllerCacheRetention.posix.test.cpp
+        # Each pane's owned id set saved and restored across a restart, and the stale-delete hold (RP-4).
+        Core/AppControllerPaneOwnedPersist.posix.test.cpp
+        # The cache Trace log: the startup open and the pane-owned restore write their Trace lines, none at Info.
+        Core/CacheTraceLogging.posix.test.cpp
+        # The production field-icon fetch over a real cpr GET against a loopback server: the streaming body cap
+        # stops an oversized transfer, and no redirect is followed (the attack-surface icon-fetch entry).
+        Core/SmatchetFieldIconFetch.posix.test.cpp
     )
     target_include_directories(SmatchetCommandsTests PRIVATE
         "${CMAKE_SOURCE_DIR}/Source/Core/include"

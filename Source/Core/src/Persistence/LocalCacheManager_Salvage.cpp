@@ -186,9 +186,11 @@ bool CopyTable(const LocalCacheManager::ConnGuard& guard, SQLite::Database& db, 
             db.exec("RELEASE salvage_copy");
             copied += rows;
             return true;
-        } catch (const SQLite::Exception&) {
+        } catch (const SQLite::Exception& bulk) {
             db.exec("ROLLBACK TO salvage_copy");
             db.exec("RELEASE salvage_copy");
+            LOG_TRACE("cache.db: salvage of %s: the bulk copy failed (%s); copying row by row", table.c_str(),
+                      bulk.what());
         }
         return CopyRowsOneByOne(guard, db, table, columns, copied);
     } catch (const SQLite::Exception& ex) {
@@ -322,6 +324,8 @@ void CopyAllSalvageTables(const LocalCacheManager::ConnGuard& guard, SQLite::Dat
         }
         std::int64_t rows = 0;
         const bool whole = CopyTable(guard, db, kSalvageTables[i], rows);
+        LOG_TRACE("cache.db: salvage table %s: %lld row(s) copied, %s", kSalvageTables[i], static_cast<long long>(rows),
+                  whole ? "complete" : "incomplete");
         attempted = i + 1; // tables copied so far stay committed, whatever fails after them
         if (!whole) {
             incomplete.push_back(kSalvageTables[i]);
@@ -338,7 +342,8 @@ void CopyAllSalvageTables(const LocalCacheManager::ConnGuard& guard, SQLite::Dat
             db, "UPDATE pending_actions SET state = ?, claimed_by = '', claimed_at = 0 WHERE state = ?");
         ambiguous.bind(1, PendingActionState::kAmbiguous);
         ambiguous.bind(2, PendingActionState::kSending);
-        ambiguous.exec();
+        const int madeAmbiguous = ambiguous.exec();
+        LOG_TRACE("cache.db: salvage fix-ups done: %d sending action(s) marked ambiguous", madeAmbiguous);
     } catch (const SQLite::Exception& ex) {
         // The rows are in, but their ids may repeat a dead row's original id and a `sending` row still carries the
         // damaged file's claim: say so, naming the queues it touches, instead of reporting a clean salvage.
@@ -387,6 +392,8 @@ void LocalCacheManager::SalvageFromQuarantine_(const ConnGuard& guard, const std
         }
         const bool hadWal = IsSalvageableFile(quarantinedWal) && CopyQuietly(quarantinedWal, salvagePath + "-wal");
         attached = AttachSalvageCopy(guard, *db, salvagePath, hadWal);
+        LOG_TRACE("cache.db: salvage from '%s': working copy made (wal=%d), attached=%d", quarantinedMain.c_str(),
+                  hadWal ? 1 : 0, attached ? 1 : 0);
         if (!attached) {
             throw std::runtime_error("the damaged file could not be opened");
         }

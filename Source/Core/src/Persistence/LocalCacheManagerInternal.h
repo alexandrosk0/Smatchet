@@ -31,6 +31,12 @@ static_assert(SQLITE_VERSION_NUMBER >= kMinSqliteVersionNumber, "LocalCacheManag
 /// SQLite hands back BUSY.
 constexpr long long kWriteRetryBudgetMs = 500;
 
+/// Milliseconds since `start` on the steady clock, for the `cache.db:` / `cache.retention:` trace lines.
+inline long long MsSince(std::chrono::steady_clock::time_point start) {
+    return static_cast<long long>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count());
+}
+
 /// Holds a transaction body's result across attempts. A void body has nothing to hold.
 template <typename R> struct TxnSlot {
     R value = R();
@@ -137,6 +143,10 @@ auto LocalCacheManager::RunTxn_(const char* op, Body&& body) -> decltype(body(st
             SQLite::Transaction transaction(db);
             slot.Run([&]() -> Result { return body(guard, db); });
             transaction.commit();
+            if (attempt > 0) {
+                LOG_TRACE("cache.db: %s committed on attempt %d after %lld ms of busy retries", op, attempt + 1,
+                          lcm_detail::MsSince(started));
+            }
             return slot.Take();
         } catch (const SQLite::Exception& ex) {
             const long long elapsedMs = static_cast<long long>(
@@ -145,6 +155,8 @@ auto LocalCacheManager::RunTxn_(const char* op, Body&& body) -> decltype(body(st
             if (smatchet::ShouldRetryBusyWrite(ex.getErrorCode(), attempt, kMaxWriteAttempts, elapsedMs,
                                                lcm_detail::kWriteRetryBudgetMs)) {
                 const int backoffMs = smatchet::BusyRetryBackoffMs(attempt);
+                LOG_TRACE("cache.db: %s busy (code %d) on attempt %d; backing off %d ms", op, ex.getErrorCode(),
+                          attempt + 1, backoffMs);
                 LOG_WARN("LocalCacheManager::%s contended (%s); retry %d/%d after %d ms (%lld/%lld ms of budget "
                          "spent)",
                          op, ex.what(), attempt + 2, kMaxWriteAttempts, backoffMs, elapsedMs,
@@ -153,6 +165,7 @@ auto LocalCacheManager::RunTxn_(const char* op, Body&& body) -> decltype(body(st
                 continue;
             }
             LOG_ERROR("LocalCacheManager::%s failed after %lld ms err=%s", op, elapsedMs, ex.what());
+            NoteIfCorruption_(op, ex);
             throw;
         }
     }

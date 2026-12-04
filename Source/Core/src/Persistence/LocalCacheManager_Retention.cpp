@@ -135,10 +135,13 @@ LocalCacheManager::PurgeCacheNamespace(const std::string& key, std::size_t chunk
             // Asked outside the connection guard: the callbacks take AppController locks, which are never held
             // together with it.
             if (shouldStop && shouldStop()) {
+                LOG_TRACE("cache.retention: purge of '%s' stopped: stop requested (%zu tickets deleted so far)",
+                          key.c_str(), result.TicketsDeleted);
                 result.Stopped = CachePurgeStop::Requested;
                 return result;
             }
             if (isKeyLive && isKeyLive(key)) {
+                LOG_TRACE("cache.retention: purge of '%s' stopped: a pane uses the key again", key.c_str());
                 result.Stopped = CachePurgeStop::KeyLive;
                 return result;
             }
@@ -189,6 +192,8 @@ LocalCacheManager::PurgeCacheNamespace(const std::string& key, std::size_t chunk
                 });
             result.TicketsDeleted += chunk.Tickets;
             result.OtherRowsDeleted += chunk.Other;
+            LOG_TRACE("cache.retention: purge chunk of '%s': tickets=%zu other=%zu queued=%d done=%d", key.c_str(),
+                      chunk.Tickets, chunk.Other, chunk.Queued ? 1 : 0, chunk.Done ? 1 : 0);
             if (chunk.Queued) {
                 result.Stopped = CachePurgeStop::QueuedRows;
                 return result;
@@ -244,20 +249,28 @@ std::size_t LocalCacheManager::IncrementalVacuumStep(const std::function<bool()>
             const ConnGuard guard(*this, "IncrementalVacuumStep");
             SQLite::Database& db = conn(guard);
             // 2 = incremental. Any other mode (none, full) has nothing to give back in steps.
-            if (db.execAndGet("PRAGMA auto_vacuum").getInt() != 2) {
+            const int vacuumMode = db.execAndGet("PRAGMA auto_vacuum").getInt();
+            if (vacuumMode != 2) {
+                LOG_TRACE("cache.retention: vacuum skipped: auto_vacuum=%d (not incremental)", vacuumMode);
                 return freed;
             }
             const int before = db.execAndGet("PRAGMA freelist_count").getInt();
             if (before <= 0) {
+                LOG_TRACE("cache.retention: vacuum done: no free pages left (%zu freed)", freed);
                 return freed;
             }
             db.exec("PRAGMA incremental_vacuum(" + std::to_string(kPagesPerStep) + ")");
             const int after = db.execAndGet("PRAGMA freelist_count").getInt();
+            LOG_TRACE("cache.retention: vacuum step: free pages %d -> %d", before, after);
             if (after >= before) {
                 return freed; // no progress (a reader holds the pages): try again at the next sweep
             }
             freed += static_cast<std::size_t>(before - after);
         }
+    } catch (const SQLite::Exception& ex) {
+        NoteIfCorruption_("IncrementalVacuumStep", ex); // a vacuum that finds damage offers the repair like any write
+        LOG_WARN("LocalCacheManager::IncrementalVacuumStep stopped: %s", ex.what());
+        return freed;
     } catch (const std::exception& ex) {
         LOG_WARN("LocalCacheManager::IncrementalVacuumStep stopped: %s", ex.what());
         return freed;
