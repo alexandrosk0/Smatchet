@@ -194,7 +194,7 @@ W1 and W3 add TRACE lines to their own new code in PR 1, under the § Interface 
 - **W2 coverage**: `ticket-mutations` and `SmatchetFieldIconRender*.cpp` were also mapped (the plan probe found them mapped to nothing). `cold-start` waits until `--maxFrames` when the launch open degrades to session-only, so a failed open never reports a cache-open time.
 - **W5 scope**: `KeyedLookupCache.h` internals are not traced, because its admission runs every frame; the services trace admission instead. Enqueue of creates and field edits keeps its existing INFO "queued … id=" lines. Backend keys like `Jira@host#hash` can be redacted by `RedactLogLine` at ingestion, which is unchanged (a user decision).
 - **W5 bootstrap**: `StandaloneAppBootstrap` now applies `cfg.LogMinLevel` before `AppController::Initialize`. Before this, startup lines could never reach a Trace log. This is logging-only.
-- **Open questions**: Q-A, `cold-start` is map-only and not in `perf-pr-fast-set.json`, with no baseline yet (left to the user). Q-B, yes (loopback rig). Q-C, confirmed (the restore stays unsettled after a 30 s open timeout). Q-D, config only.
+- **Open questions**: Q-A, the user added `cold-start` to `perf-pr-fast-set.json` (2026-12-04), report-only until a calibrated per-scenario policy exists. Q-B, yes (loopback rig). Q-C, confirmed (the restore stays unsettled after a 30 s open timeout). Q-D, config only.
 
 ## Verification (actual)
 - PR 1 (#2583): SmatchetCommandsTests 161/161 and SmatchetTsanTests 1878/1878 (1 skipped). Mutation checks: reverting to UI-thread `.get()` fails the #2580 test, and an always-continue write callback fails the cap test. `fuzz_icon_origin` ran 61 s, 3.47M execs, no crash. CI 39/39 green.
