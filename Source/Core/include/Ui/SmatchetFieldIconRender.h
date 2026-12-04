@@ -4,6 +4,7 @@
 #include "SmatchetImageTextureCache.h"
 
 #include <cstddef>
+#include <functional>
 #include <string>
 
 class AppController;
@@ -46,6 +47,16 @@ bool TryGetInlineFieldIconTexture(const AppController& app, const TrackerField& 
  * GET). Pass an empty function to restore the production fetch. Thread-safe.
  */
 void SetIconFetchFnForTest(SmatchetFieldIconDiskCache::FetchFn fn);
+
+using IconClockFn = long long (*)();
+/// Test seam: the millisecond clock the DR28 backoff and the priority negative memo read (production: steady_clock).
+/// nullptr restores it. Thread-safe; `clock` is called from any thread.
+void SetIconClockForTest(IconClockFn clock);
+
+using IconTaskLauncherFn = void (*)(std::function<void()> task);
+/// Test seam: how icon resolve tasks launch (production: LaunchBackgroundTask), so a test can drop a task unrun,
+/// throw, or run it inline. nullptr restores it. Thread-safe.
+void SetIconTaskLauncherForTest(IconTaskLauncherFn launcher);
 
 /**
  * Test seam: the production fetch itself (one capped, no-redirect cpr GET of `url`), without the offline gate or
