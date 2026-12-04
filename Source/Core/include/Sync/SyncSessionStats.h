@@ -45,7 +45,25 @@ struct SyncSessionStats {
     bool Completed = false;
     /// Non-empty when the session ended with a fetch error.
     std::string Error;
+    /// The error is a transport-style one (the tracker was unreachable), not the tracker's answer to the query.
+    bool ErrorTransient = false;
+    /// The worker left neither a result nor an error of its own, and `Error` holds the fixed
+    /// "cancelled or superseded" text. A worker exception keeps its own error and is not cancelled.
+    bool Cancelled = false;
+    /// The view the session fetched ("" when it had none) and the query it sent, as the session started them.
+    std::string ViewId;
+    std::string Query;
 };
+
+/// Completes the record of a session whose worker never reached its result seam (an exception or an early
+/// return): the mode is "full", and with no error of the worker's own the session counts as cancelled.
+inline void NoteSessionEndedWithoutResult(SyncSessionStats& stats) {
+    stats.Mode = "full";
+    if (stats.Error.empty()) {
+        stats.Error = "cancelled or superseded before a result";
+        stats.Cancelled = true;
+    }
+}
 
 } // namespace sync
 } // namespace smatchet
