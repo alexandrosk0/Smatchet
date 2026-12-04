@@ -3,6 +3,7 @@
 #include "AppController.h"
 #include "CappedBodyAccumulator.h"
 #include "ConfigManager.h"
+#include "LaunchClaim.h"
 #include "Logger.h"
 #include "TunableLimits.h"
 #include "SmatchetFieldIconDiskCache.h"
@@ -199,8 +200,8 @@ SmatchetFieldIconDiskCache::FetchFn CurrentIconFetchFn() {
 }
 
 // In-flight resolve set, keyed by the texture-cache key ("url:" + url, "file:" + path). A key is marked
-// BEFORE its worker is launched and released exactly once by InFlightClaim, whichever way the work ends
-// (completed, failed, launch threw, or the task was dropped unrun at shutdown). UI-thread reads and
+// BEFORE its worker is launched and released exactly once through a smatchet::LaunchClaim, whichever way the
+// work ends (completed, failed, launch threw, or the task was dropped unrun at shutdown). UI-thread reads and
 // worker writes go through the mutex.
 std::mutex& IconInFlightMutex() {
     static std::mutex m;
@@ -226,64 +227,92 @@ void ClearIconInFlight(const std::string& key) {
     IconInFlightSet().erase(key);
 }
 
-/// Releases a key's in-flight mark once. Held by shared_ptr from the worker and from its completion, so the
-/// mark clears when the last holder goes away even if neither ever ran.
-class InFlightClaim {
+/// Releases `key`'s in-flight mark on scope exit. Allocation-free, so it can be built right after a successful
+/// TakeForRun() without a bad_alloc window in which the taken mark would leak.
+class InFlightReleaseGuard {
   public:
-    explicit InFlightClaim(std::string key) : key_(std::move(key)) {}
-    ~InFlightClaim() { Release(); }
-    InFlightClaim(const InFlightClaim&) = delete;
-    InFlightClaim& operator=(const InFlightClaim&) = delete;
-    void Release() {
-        if (!released_.exchange(true)) {
-            ClearIconInFlight(key_);
-        }
-    }
+    explicit InFlightReleaseGuard(const std::string& key) noexcept : key_(key) {}
+    ~InFlightReleaseGuard() { ClearIconInFlight(key_); }
+    InFlightReleaseGuard(const InFlightReleaseGuard&) = delete;
+    InFlightReleaseGuard& operator=(const InFlightReleaseGuard&) = delete;
 
   private:
-    const std::string key_;
-    std::atomic<bool> released_{false};
+    const std::string& key_;
 };
 
+/// A claim whose unrun release clears `key`'s in-flight mark (a leaf lock only, as LaunchClaim requires).
+std::shared_ptr<smatchet::LaunchClaim> MakeInFlightClaim(const std::string& key) {
+    return std::make_shared<smatchet::LaunchClaim>([key]() { ClearIconInFlight(key); });
+}
+
+// How icon work reaches a worker: AppController::LaunchBackgroundTask, unless a test installed its own launcher
+// (to drop, throw or run the task inline). One atomic load per launch.
+std::atomic<SmatchetFieldIconRender::IconTaskLauncherFn>& IconTaskLauncherOverride() {
+    static std::atomic<SmatchetFieldIconRender::IconTaskLauncherFn> launcher(nullptr);
+    return launcher;
+}
+void LaunchIconTask(AppController& app, std::function<void()> task) {
+    const SmatchetFieldIconRender::IconTaskLauncherFn launcher =
+        IconTaskLauncherOverride().load(std::memory_order_acquire);
+    if (launcher != nullptr) {
+        launcher(std::move(task));
+        return;
+    }
+    app.LaunchBackgroundTask(std::move(task));
+}
+
+// The one clock the DR28 backoff, the failure map and the priority memo read: steady-clock milliseconds, or a
+// test's fake clock. Production pays one atomic load on top of steady_clock::now().
+std::atomic<SmatchetFieldIconRender::IconClockFn>& IconClockOverride() {
+    static std::atomic<SmatchetFieldIconRender::IconClockFn> clock(nullptr);
+    return clock;
+}
+long long NowMs() {
+    const SmatchetFieldIconRender::IconClockFn fake = IconClockOverride().load(std::memory_order_acquire);
+    if (fake != nullptr) {
+        return fake();
+    }
+    return static_cast<long long>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+            .count());
+}
+
 // DR28 — negative resolve cache with time-based backoff, keyed by texture-cache key. A worker whose fetch,
-// read or decode fails records the steady-clock time of failure here (the map is mutex-guarded); LoadOrFetchUrlImage
+// read or decode fails records the time of failure (NowMs) here (the map is mutex-guarded); LoadOrFetchUrlImage
 // consults it before deferring another (up to 3s) cpr GET so an unresolvable icon URL backs off instead of re-fetching
 // (and the grid cell re-parsing JSON) every single frame for the whole session. Keyed by texture-cache key; capped
 // (limits::Get().FieldIconFetchNegativeMax, default 256) so a tracker returning many distinct bad URLs cannot grow it
 // without bound.
 constexpr auto kIconFetchNegativeBackoff = std::chrono::minutes(5);
+constexpr long long kIconFetchNegativeBackoffMs =
+    std::chrono::duration_cast<std::chrono::milliseconds>(kIconFetchNegativeBackoff).count();
 
 std::mutex& IconNegativeMutex() {
     static std::mutex m;
     return m;
 }
-std::unordered_map<std::string, std::chrono::steady_clock::time_point>& IconNegativeMap() {
-    static std::unordered_map<std::string, std::chrono::steady_clock::time_point> m;
+/// Key -> NowMs() of its last failure.
+std::unordered_map<std::string, long long>& IconNegativeMap() {
+    static std::unordered_map<std::string, long long> m;
     return m;
-}
-
-long long SteadyMillis(std::chrono::steady_clock::time_point tp) {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(tp.time_since_epoch()).count();
 }
 
 // True when `key` failed to resolve recently enough to still be inside the backoff window.
 bool IconInBackoff(const std::string& key) {
-    const auto now = std::chrono::steady_clock::now();
-    const long long backoffMs =
-        std::chrono::duration_cast<std::chrono::milliseconds>(kIconFetchNegativeBackoff).count();
+    const long long now = NowMs();
     std::lock_guard<std::mutex> lock(IconNegativeMutex());
     const auto& m = IconNegativeMap();
     const auto it = m.find(key);
     const bool have = it != m.end();
-    const long long lastMs = have ? SteadyMillis(it->second) : 0;
-    return !SmatchetFieldIconRender::ShouldAttemptIconResolve(have, lastMs, SteadyMillis(now), backoffMs);
+    const long long lastMs = have ? it->second : 0;
+    return !SmatchetFieldIconRender::ShouldAttemptIconResolve(have, lastMs, now, kIconFetchNegativeBackoffMs);
 }
 
 void RecordIconFailure(const std::string& key) {
     if (key.empty()) {
         return;
     }
-    const auto now = std::chrono::steady_clock::now();
+    const long long now = NowMs();
     std::lock_guard<std::mutex> lock(IconNegativeMutex());
     auto& m = IconNegativeMap();
     if (m.size() >= static_cast<size_t>(smatchet::limits::Get().FieldIconFetchNegativeMax)) {
@@ -323,7 +352,9 @@ void RevalidateIconOnWorker(const std::string& url) {
     if (IconInBackoff(key) || !MarkIconInFlight(key)) {
         return;
     }
-    const InFlightClaim claim(key);
+    // Synchronous: nothing is launched, so no body takes the claim and its destruction releases the mark on
+    // every way out of this function, a throw included.
+    const smatchet::LaunchClaim claim([key]() { ClearIconInFlight(key); });
     std::string cacheDir;
     std::string error;
     if (!SmatchetFieldIconDiskCache::EnsureCacheDir(ConfigManager::GetUserDataDirectory(), cacheDir, error)) {
@@ -338,87 +369,120 @@ void RevalidateIconOnWorker(const std::string& url) {
     }
 }
 
+using IconResolveFn = std::function<SmatchetFieldIconDiskCache::IconResolveOutcome()>;
+using IconAfterShownFn = std::function<void(const SmatchetFieldIconDiskCache::IconResolveOutcome&)>;
+
+/// The worker half of LaunchIconResolve, run once the task has taken its launch claim. `owner` releases the key's
+/// in-flight mark when its last holder goes away untaken, so every way out of this function (offline skip,
+/// failure, a throw) releases it, after the outcome is recorded. A success hands `owner` to the completion: the
+/// completion takes it and releases the mark after the upload, or, dropped unrun, its destruction releases it.
+void ResolveIconOnWorker(AppController& app, const std::string& key, const IconResolveFn& resolve,
+                         const IconAfterShownFn& afterShown) {
+    std::shared_ptr<smatchet::LaunchClaim> owner;
+    try {
+        owner = MakeInFlightClaim(key);
+    } catch (...) {
+        ClearIconInFlight(key); // the body took the launch claim, so the mark is ours to release
+        throw;
+    }
+    SmatchetFieldIconDiskCache::IconResolveOutcome outcome;
+    try {
+        outcome = resolve();
+    } catch (const std::exception& ex) {
+        outcome.Ok = false;
+        outcome.Error = ex.what();
+    }
+    if (Logger::Instance().ShouldLog(LogLevel::Trace)) {
+        LOG_TRACE("FieldIcon: resolve '%s': ok=%d skipped=%d not_found=%d", key.substr(0, key.find('?')).c_str(),
+                  outcome.Ok ? 1 : 0, outcome.Skipped ? 1 : 0, outcome.NotFound ? 1 : 0);
+    }
+    if (!outcome.Ok && outcome.Skipped) {
+        // Not cached and the tracker is offline: no failure, no backoff. The mark keeps the UI thread
+        // from relaunching this key every frame until the tracker is back.
+        LOG_DEBUG("FieldIcon: '%s' not cached and the tracker is offline; fetch skipped",
+                  key.substr(0, key.find('?')).c_str());
+        MarkOfflineSkipped(key);
+        return;
+    }
+    if (!outcome.Ok) {
+        // The key may carry a signed query string: log only the part before it. An optional bundled
+        // icon that is simply absent is expected, so it is not a warning.
+        const std::string shown = key.substr(0, key.find('?'));
+        if (outcome.NotFound) {
+            LOG_DEBUG("FieldIcon: '%s' not found: %s", shown.c_str(), outcome.Error.c_str());
+        } else {
+            LOG_WARN("FieldIcon: could not resolve '%s': %s", shown.c_str(), outcome.Error.c_str());
+        }
+        RecordIconFailure(key);
+        return;
+    }
+    // The pixels move to the UI thread; keep what `afterShown` needs (the source) before they go.
+    SmatchetFieldIconDiskCache::IconResolveOutcome shown;
+    shown.Ok = true;
+    shown.Source = outcome.Source;
+    const std::shared_ptr<DecodedIcon> icon = std::make_shared<DecodedIcon>(std::move(outcome.Icon));
+    app.mainThreadDispatcher.PostCompletionToMainThread([key, icon, owner]() {
+        if (!owner->TakeForRun()) {
+            return;
+        }
+        // Taken: this completion owns the mark, and the guard releases it on every way out, a throw included.
+        const InFlightReleaseGuard release(key);
+        const Result<SmatchetLoadedIconTexture> uploaded =
+            SmatchetImageTextureCache::GetOrCreateFromRgba(key, icon->Rgba, icon->Width, icon->Height);
+        if (uploaded.has_value()) {
+            ClearIconFailure(key);
+        } else {
+            LOG_WARN("FieldIcon: texture upload failed for '%s': %s", key.substr(0, key.find('?')).c_str(),
+                     uploaded.error().c_str());
+            RecordIconFailure(key);
+        }
+    });
+    // Housekeeping runs after the icon is on its way, so it never delays the first draw.
+    if (afterShown) {
+        try {
+            afterShown(shown);
+        } catch (const std::exception& ex) {
+            LOG_WARN("FieldIcon: follow-up for '%s' failed: %s", key.substr(0, key.find('?')).c_str(), ex.what());
+        }
+    }
+}
+
 /// Runs `resolve` on a worker and uploads the decoded pixels on the UI thread. UI thread only.
 /// The caller has already checked the texture cache, the backoff and the in-flight set. The key is marked
-/// in flight BEFORE the launch and released exactly once by InFlightClaim: after the upload, after a failed
-/// resolve, if the launch throws, or if the task is destroyed unrun at shutdown. A failure is recorded in
-/// the backoff map; a success posts exactly one completion (non-droppable, so the mark always clears).
-void LaunchIconResolve(AppController& app, const std::string& key,
-                       std::function<SmatchetFieldIconDiskCache::IconResolveOutcome()> resolve,
-                       std::function<void(const SmatchetFieldIconDiskCache::IconResolveOutcome&)> afterShown =
-                           std::function<void(const SmatchetFieldIconDiskCache::IconResolveOutcome&)>()) {
+/// in flight BEFORE the launch and released exactly once through LaunchClaim: the task body takes the claim
+/// (ResolveIconOnWorker then owns the mark until the upload or a failed resolve); a throwing launch releases it
+/// from the catch; a task destroyed unrun (shutdown) releases it when the last copy goes. A failure is recorded
+/// in the backoff map; a success posts exactly one completion.
+void LaunchIconResolve(AppController& app, const std::string& key, IconResolveFn resolve,
+                       IconAfterShownFn afterShown = IconAfterShownFn()) {
     if (!MarkIconInFlight(key)) {
         return; // another call won the race; its worker will warm the cache
     }
-    const std::shared_ptr<InFlightClaim> claim = std::make_shared<InFlightClaim>(key);
+    std::shared_ptr<smatchet::LaunchClaim> claim;
     try {
-        app.LaunchBackgroundTask([&app, key, resolve, afterShown, claim]() {
-            SmatchetFieldIconDiskCache::IconResolveOutcome outcome;
-            try {
-                outcome = resolve();
-            } catch (const std::exception& ex) {
-                outcome.Ok = false;
-                outcome.Error = ex.what();
-            }
+        claim = std::make_shared<smatchet::LaunchClaim>([key]() {
+            // No body took the claim: the launch threw, or the task was dropped unrun (shutdown).
             if (Logger::Instance().ShouldLog(LogLevel::Trace)) {
-                LOG_TRACE("FieldIcon: resolve '%s': ok=%d skipped=%d not_found=%d",
-                          key.substr(0, key.find('?')).c_str(), outcome.Ok ? 1 : 0, outcome.Skipped ? 1 : 0,
-                          outcome.NotFound ? 1 : 0);
-            }
-            if (!outcome.Ok && outcome.Skipped) {
-                // Not cached and the tracker is offline: no failure, no backoff. The mark keeps the UI thread
-                // from relaunching this key every frame until the tracker is back.
-                LOG_DEBUG("FieldIcon: '%s' not cached and the tracker is offline; fetch skipped",
+                LOG_TRACE("FieldIcon: resolve '%s' never ran; in-flight mark released",
                           key.substr(0, key.find('?')).c_str());
-                MarkOfflineSkipped(key);
-                claim->Release();
+            }
+            ClearIconInFlight(key);
+        });
+        LaunchIconTask(app, [&app, key, resolve, afterShown, claim]() {
+            if (!claim->TakeForRun()) {
                 return;
             }
-            if (!outcome.Ok) {
-                // The key may carry a signed query string: log only the part before it. An optional bundled
-                // icon that is simply absent is expected, so it is not a warning.
-                const std::string shown = key.substr(0, key.find('?'));
-                if (outcome.NotFound) {
-                    LOG_DEBUG("FieldIcon: '%s' not found: %s", shown.c_str(), outcome.Error.c_str());
-                } else {
-                    LOG_WARN("FieldIcon: could not resolve '%s': %s", shown.c_str(), outcome.Error.c_str());
-                }
-                RecordIconFailure(key);
-                claim->Release();
-                return;
-            }
-            // The pixels move to the UI thread; keep what `afterShown` needs (the source) before they go.
-            SmatchetFieldIconDiskCache::IconResolveOutcome shown;
-            shown.Ok = true;
-            shown.Source = outcome.Source;
-            const std::shared_ptr<DecodedIcon> icon = std::make_shared<DecodedIcon>(std::move(outcome.Icon));
-            app.mainThreadDispatcher.PostCompletionToMainThread([key, icon, claim]() {
-                const Result<SmatchetLoadedIconTexture> uploaded =
-                    SmatchetImageTextureCache::GetOrCreateFromRgba(key, icon->Rgba, icon->Width, icon->Height);
-                if (uploaded.has_value()) {
-                    ClearIconFailure(key);
-                } else {
-                    LOG_WARN("FieldIcon: texture upload failed for '%s': %s", key.substr(0, key.find('?')).c_str(),
-                             uploaded.error().c_str());
-                    RecordIconFailure(key);
-                }
-                claim->Release();
-            });
-            // Housekeeping runs after the icon is on its way, so it never delays the first draw.
-            if (afterShown) {
-                try {
-                    afterShown(shown);
-                } catch (const std::exception& ex) {
-                    LOG_WARN("FieldIcon: follow-up for '%s' failed: %s", key.substr(0, key.find('?')).c_str(),
-                             ex.what());
-                }
-            }
+            ResolveIconOnWorker(app, key, resolve, afterShown);
         });
     } catch (const std::exception& ex) {
         LOG_WARN("FieldIcon: could not start the resolve worker for '%s': %s", key.substr(0, key.find('?')).c_str(),
                  ex.what());
         RecordIconFailure(key);
-        claim->Release();
+        if (claim) {
+            claim->ReleaseIfUntaken();
+        } else {
+            ClearIconInFlight(key);
+        }
     }
 }
 
@@ -544,7 +608,7 @@ struct PriorityResolveMemo {
     std::string CacheKey;         ///< Texture-cache key (empty iff Negative).
     std::string Label;            ///< Parsed friendly name; preserves tooltip text on the fast path.
     bool Negative = false;        ///< True when the load failed and we want to suppress future retries.
-    long long NegativeAtMs = 0;   ///< Steady-clock ms the negative was recorded; it expires on the DR28 window.
+    long long NegativeAtMs = 0;   ///< NowMs() when the negative was recorded; it expires on the DR28 window.
     bool RecordedOffline = false; ///< Recorded while the tracker was offline: it ends when the tracker is back.
 };
 
@@ -560,10 +624,8 @@ bool NegativeMemoActive(const PriorityResolveMemo& memo, const AppController& ap
     if (memo.RecordedOffline && !app.IsTrackerOffline()) {
         return false;
     }
-    const long long backoffMs =
-        std::chrono::duration_cast<std::chrono::milliseconds>(kIconFetchNegativeBackoff).count();
-    return !SmatchetFieldIconRender::ShouldAttemptIconResolve(
-        true, memo.NegativeAtMs, SteadyMillis(std::chrono::steady_clock::now()), backoffMs);
+    return !SmatchetFieldIconRender::ShouldAttemptIconResolve(true, memo.NegativeAtMs, NowMs(),
+                                                              kIconFetchNegativeBackoffMs);
 }
 std::unordered_map<std::string, PriorityResolveMemo>& PriorityRawValueToCacheKey() {
     static std::unordered_map<std::string, PriorityResolveMemo> m;
@@ -612,7 +674,7 @@ void RememberNegativePriorityResolution(const std::string& rawValue, const std::
     PriorityResolveMemo entry;
     entry.Label = label;
     entry.Negative = true;
-    entry.NegativeAtMs = SteadyMillis(std::chrono::steady_clock::now());
+    entry.NegativeAtMs = NowMs();
     entry.RecordedOffline = offline;
     m[rawValue] = entry;
 }
@@ -743,6 +805,12 @@ Result<SmatchetFieldIconDiskCache::IconBytes> ProductionFetchForTest(const std::
 void SetIconFetchFnForTest(SmatchetFieldIconDiskCache::FetchFn fn) {
     std::lock_guard<std::mutex> lock(IconFetchFnMutex());
     IconFetchFnSlot() = fn ? std::move(fn) : GatedProductionFetch();
+}
+
+void SetIconClockForTest(IconClockFn clock) { IconClockOverride().store(clock, std::memory_order_release); }
+
+void SetIconTaskLauncherForTest(IconTaskLauncherFn launcher) {
+    IconTaskLauncherOverride().store(launcher, std::memory_order_release);
 }
 
 std::size_t PurgeDiskCache() {

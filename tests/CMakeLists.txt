@@ -495,6 +495,9 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         "${CMAKE_SOURCE_DIR}/Source/Core/src/CompactDateFormatPure.cpp"
         # ConfigSaveConcurrency closure: ConfigSaveWorker (ConfigManager.cpp already linked).
         "${CMAKE_SOURCE_DIR}/Source/Core/src/ConfigSaveWorker.cpp"
+        # The orphaned config temp sweep the worker runs at start, and its suite (real files in a temp dir).
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigTempSweep.cpp"
+        Core/ConfigTempSweep.test.cpp
         # Recent-picks store (ImGui-free; hands its saves to ConfigSaveWorker above). In this rig
         # because it is the mutation-smoke oracle: the RECENTS-01-cap mutant is killed here.
         Core/RecentSelections.test.cpp
@@ -1205,6 +1208,8 @@ add_executable(SmatchetTests
     # FI-3 — WriteFileAtomically / FileContentEquals / IsTempSiblingOf (FileIo.cpp linked below); also in
     # the Linux subset.
     Core/FileIoAtomicWrite.test.cpp
+    # The startup sweep of orphaned config temp siblings (Config/ConfigTempSweep.cpp linked below).
+    Core/ConfigTempSweep.test.cpp
     # security backlog 2026-05-17 — pure CR/LF/NUL strip for header-bound config fields
     # (SanitizeConfigStringValue, defined in ConfigManager_PathUtils.cpp linked below). No extra .cpp.
     Core/ConfigStringSanitize.test.cpp
@@ -1732,6 +1737,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Views.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ToolbarConfig.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/ConfigSaveWorker.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigTempSweep.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/RecentSelections.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/SmatchetTheme.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/TicketSyncService.cpp"
@@ -2595,6 +2601,9 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         # The production field-icon fetch over a real cpr GET against a loopback server: the streaming body cap
         # stops an oversized transfer, and no redirect is followed (the attack-surface icon-fetch entry).
         Core/SmatchetFieldIconFetch.posix.test.cpp
+        # The field-icon resolve orchestration through the grid entry point with the fetch, clock and launcher
+        # seams: a dropped or throwing launch releases its in-flight key, and the backoff expires on a fake clock.
+        Core/SmatchetFieldIconResolve.posix.test.cpp
     )
     target_include_directories(SmatchetCommandsTests PRIVATE
         "${CMAKE_SOURCE_DIR}/Source/Core/include"

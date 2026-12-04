@@ -45,6 +45,7 @@ This is a **strict lint zone** (`agent-layer/docs/agent-rules/cpp-rules.md` § T
 | `cache.editmeta:` | Saved scopes restored, each fetch (generation, scope, promote, save, superseded), the type warm, its budget and the no-representative back-off. |
 | `cache.queue:` | The offline queues: an action enqueued, claimed (or a claim taken over), sent, made `ambiguous` on open (the salvage fix-up is under `cache.db:`), the ambiguous-comment check, and each create and field-edit replay. |
 | `cache.attach:` | The attachment disk cache: hit, miss and why, store, prune (scanned, stale temps, evicted) and purge, by entry key. |
+| `cache.configtemp:` | The startup sweep of orphaned config temp siblings (`Config/ConfigTempSweep.cpp`, run once when the config-save worker starts): entries scanned, orphans found and removed with their names, the grace age, and why a sweep was skipped. |
 | `cache.texture:` | The image texture cache: LRU evictions, destroy-tick frees, the context-teardown release. |
 | `cache.shutdown:` | The shutdown flush: pending tasks per queue, the time each phase took, `FlushPendingCacheWrites`. |
 | `FieldIcon` | The field-icon fetch (`FieldIcon: GET ...`), resolve outcome, offline skip, priority memo writes and clears, and the disk cache (`FieldIconDiskCache:` served, fetched, revalidated, pruned). |
