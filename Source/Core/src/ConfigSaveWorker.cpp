@@ -1,5 +1,6 @@
 #include "ConfigSaveWorker.h"
 
+#include "Config/ConfigTempSweep.h"         // startup sweep of orphaned config temps
 #include "Config/TrackerConfigSaveQueue.h"  // pending-snapshot take-one hook (#2191)
 #include "Config/TrackerConfigSaveRepair.h" // persisted-field repair hooks (#2047)
 #include "Logger.h"
@@ -149,8 +150,20 @@ void DrainOnce(WorkerState& s) {
     }
 }
 
+void SweepOrphanedConfigTemps() {
+    /* PILLAR2_WORKER_ONLY */ // est-latency: ~1ms - one directory listing of the config folder, at worker start.
+    try {
+        (void)smatchet::config_temp_sweep::SweepConfigFolder();
+    } catch (...) { // catch-all-ok: logged; a worker-thread throw must not terminate the process.
+        LOG_WARN("config_save: the orphaned config temp sweep failed");
+    }
+}
+
 void WorkerLoop() {
     auto& s = State();
+    // Once per Start, before the first write: a crash can leave an owner-only copy of the config content (which can
+    // hold secrets) in a temp sibling, and nothing else removes it. The grace age keeps another instance's live temp.
+    SweepOrphanedConfigTemps();
     for (;;) {
         {
             std::unique_lock<std::mutex> lk(s.mtx);
