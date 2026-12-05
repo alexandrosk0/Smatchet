@@ -34,6 +34,63 @@
 
 <!-- Latest first. Append new entries at the top. -->
 
+## 2026-12-05 · PR #2569, #2575, #2576, #2578, #2581, #2582, #2583, #2584, #2586, #2587, #2588, #2593, #2594, #2599, #2610, #2612, #2613, #2616, #2618, #2619, #2621 · override: `cr-out-of-band` on all twenty-one (with `cr-disposition:cr-auto-review-disabled`), plus `bugbot-out-of-band` on seven and `tests-out-of-band` on #2569
+
+### What escaped
+Twenty-one PRs merged to `develop` between 2026-11-29 and 2026-12-05 with the CodeRabbit gate waived and had no postmortem entry. CodeRabbit reviewed five of them, each on an earlier commit than the one merged. No review by it is recorded on the other sixteen.
+
+| PR | change | merged (UTC) | head | files / C++, lines | `cr-out-of-band` added | CodeRabbit's first comment | trigger comments | `adversarial-code-review:` line |
+|---|---|---|---|---|---|---|---|---|
+| #2581 | plan answers recorded | 11-29 15:53:39 | `e3e8ee7d6` | 1 / 0, +5/-5 | 11-29 15:37:50 | 11-29 15:37:56 | none | `n/a`, docs only |
+| #2569 | six cache-service files moved to `src/Persistence/` | 11-29 16:07:44 | `18e91558a` | 13 / 6, +52/-47 | 11-29 15:34:30 | 11-28 23:54:56 | 11-28 23:54:54, 11-29 14:06:47 | 2 findings: 1 Medium fixed, 1 Low skipped; pinned to `13c98e7`, not the merged head |
+| #2578 | Whisper plan stress-test notes | 11-29 16:29:45 | `bc57e43af` | 7 / 0, +56/-20 | 11-29 15:34:28 | 11-29 14:22:25 | 11-29 14:22:23, 11-29 15:14:53 | `n/a`, docs only |
+| #2576 | `agent-layer` pin bump and `develop` merge | 11-29 17:43:52 | `dc19c380b` | 6 / 2, +29/-28 | 11-29 15:34:27 | 11-29 12:01:19 | 11-29 12:01:16, 12:08:37, 13:04:41, 15:23:21 | `n/a`, merge of `develop` and a pin bump |
+| #2582 | dead stores and unused declarations removed | 11-30 03:26:24 | `1a76ed221` | 7 / 7, +58/-10 | 11-29 18:03:19 | 11-29 18:03:25 | none | 2 Medium, fixed; re-review 0 findings |
+| #2583 | cache-hardening follow-ups 1 | 11-30 05:41:29 | `3264ddf5e` | 47 / 21, +2785/-1168 | 11-30 04:49:03 | 11-30 04:49:10 | none | 1 Low, accepted |
+| #2584 | cache-hardening follow-ups 2 | 11-30 07:42:57 | `e8959786e` | 43 / 36, +1323/-45 | 11-30 06:34:20 | 11-30 06:34:26 | none | 2 Low, accepted |
+| #2588 | Whisper download consent reads the live config | 12-02 13:39:44 | `ff2fca977` | 9 / 6, +334/-25 | 12-02 12:52:36 | 12-02 02:16:57 | 12-02 03:44:38 | `n/a` for the docs-only follow-up commit; the C++ was reviewed at an earlier head |
+| #2586 | fan-in plan line reworded | 12-03 13:16:54 | `28a411026` | 2 / 0, +3/-3 | 12-02 02:27:19 | 12-02 02:04:13 | 12-02 02:07:17 | `n/a`, docs only |
+| #2594 | Jira sync cache-write failure reported as a local error | 12-03 16:26:58 | `1ac89d8ae` | 2 / 2, +82/-20 | 12-02 15:53:12 | 12-02 15:41:42 | none | 3 Low, waived |
+| #2587 | `IAppFields.h` dispatch comment corrected | 12-03 16:27:02 | `58ecc8186` | 4 / 1, +158/-137 | 12-03 13:35:56 | 12-02 02:06:46 | none | `n/a`, comment-only C++ and docs |
+| #2593 | recovery record cleared on Recreate | 12-03 16:27:11 | `e31980ef2` | 5 / 4, +151/-14 | 12-02 15:53:15 | 12-02 15:26:50 | none | 4 Low: 1 applied, 3 deferred |
+| #2575 | plan-lock mirror regeneration | 12-04 17:25:24 | `562b76430` | 1 / 0, +23/-56 | 12-04 16:40:58 | 11-29 08:09:12 | none | `n/a`, generated file |
+| #2610 | cold-start added to the PR-fast scenario set | 12-04 17:42:40 | `b7674e636` | 4 / 0, +7/-6 | 12-04 16:48:34 | 12-04 16:48:39 | none | `n/a`, no C++ |
+| #2612 | icon-resolve launch claim and related backlog | 12-04 19:12:55 | `fe2318ab3` | 14 / 8, +815/-151 | 12-04 18:14:13 | 12-04 18:14:19 | none | 3 Low accepted; 1 Medium and 1 Low fixed |
+| #2599 | per-pane session stats name their view | 12-05 06:27:34 | `e4d87eec7` | 8 / 7, +200/-9 | 12-04 17:04:34 | 12-04 05:29:12 | none | 5 findings: 2 Medium fixed, 1 Low open |
+| #2613 | standalone log level pinned before `Initialize` | 12-05 09:39:10 | `1f33f9ec7` | 12 / 8, +281/-120 | 12-04 19:49:42 | 12-04 19:49:46 | none | 2 Low, kept |
+| #2618 | grid search box explains its query | 12-05 15:49:26 | `7e0219108` | 12 / 9, +749/-35 | 12-05 09:40:15 | 12-05 09:34:17 | none | 6 findings: 2 Medium and 1 Low fixed, 3 Low left or noted |
+| #2616 | bucket-E UI drivers fail closed on a bad `ui_test.r` | 12-05 16:24:10 | `8160f3ef3` | 41 / 0, +417/-28 | 12-05 12:02:16 | 12-05 06:46:05 | 12-05 08:06:21, 09:12:46 | 0 findings, no fresh review on the merged head |
+| #2619 | dialog-scope options documented | 12-05 16:24:37 | `0043944c4` | 5 / 0, +6/-10 | 12-05 15:53:13 | 12-05 15:53:13 | none | `n/a`, docs only |
+| #2621 | seed-flag backlink and a new backlog entry | 12-05 16:41:34 | `ef4082826` | 2 / 0, +35/-1 | 12-05 16:03:47 | 12-05 16:01:19 | none | `n/a`, docs only |
+
+Years are 2026. Unless the last column says otherwise, the verdict line is pinned to the merged head. #2569, #2576, #2584, #2587, #2610 and #2616 also carry an `independent-review:` line. `Plan-lock gate` is `success` on all twenty-one.
+
+CodeRabbit reviewed #2576, #2578, #2586, #2588 and #2616 after a manual trigger. Four of those reviews left one Minor inline finding each; all four threads were answered and resolved, two with a fix. Every review was on an earlier commit than the merged head. On #2569 two triggers produced no review.
+
+`bugbot-out-of-band` went on #2581, #2582, #2583, #2584, #2610, #2612 and #2613 in the same second as `cr-out-of-band`. Cursor posted `Bugbot couldn't run - usage limit reached` on twenty of the twenty-one; it posted nothing on #2619.
+
+On #2569 the `Test-delta gate` failed at 14:06:59 with `moves a file between what the build compiles`: the six files moved by `git mv` with no line changed, and `tests/CMakeLists.txt` names them, so the gate refuses its test-light exemption by design. `tests-out-of-band` went on at 14:07:24 and the gate re-ran green. The PR body records 1770 TSan cases passing, including the 56 for the moved files.
+
+This change also adds merge-snapshot rows that `develop` lacked: the `GATES_PASSED` / `orchestrator-automerge` rows the merge actor saved for #2575, #2589 and #2609; a `GATES_PASSED` / `orchestrator` row for #2618, the verdict its poller merged on; and `BACKFILLED` / `git-janitor` rows for #2615, #2616, #2619, #2621, #2622, #2623 and #2626, each written within ADR-0017's 6-hour backfill cap. The other merges without a row (#2569, #2576, #2578, #2579, #2581, #2582, #2583, #2584, #2586, #2587, #2588, #2593, #2594, #2596, #2597, #2598, #2599, #2610, #2611, #2612, #2613, #2617) are older than that cap and stay holes. The backfills shipped in #2564, #2570 and #2579 included rows older than that cap.
+
+### Root cause
+The repository has fewer than 10 stars, so CodeRabbit reviews only on a manual trigger. On fifteen of the twenty-one no trigger was posted. On eight of them the waiver label went on within seven seconds before CodeRabbit's first comment. Where CodeRabbit did review, later commits left the review behind the merged head. How the labels were approved was not read.
+
+`postmortem-owed.sh --list` listed only #2618 for this window. Its merged-PR fetch hit GitHub 502 and 504 errors and fell back to the last 15 merges, and it reads the waiver-greened `CR findings` status as proof the label waived nothing.
+
+Provenance: merge metadata, labels, comments, reviews, review threads, check results and PR bodies were read from the GitHub API on 2026-12-05; the scripts were read and run at `agent-layer` `09e552f`.
+
+### Preventing gate
+None new for the CodeRabbit waivers: they are the known no-automatic-review shape, which the existing P1 entry covers. For the detector, the P2 entry filed on 2026-11-29 covers it. #2569's `tests-out-of-band`: none — override legitimate (a pure move the gate deliberately leaves to a human, with the moved files' tests passing).
+
+### Eval case
+None. Review availability, a pure file move and ledger bookkeeping are not something a code reviewer scores, and no defect is known to have shipped under these labels.
+
+### Filed as
+- [`categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md`](categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md) (existing, P1; **Observed on** updated)
+- [`categories/tooling/2026-11-29-postmortem-owed-drops-a-waiver-that-greened-its-own-gate.md`](categories/tooling/2026-11-29-postmortem-owed-drops-a-waiver-that-greened-its-own-gate.md) (existing, P2; **Observed on** updated)
+- [`categories/tooling/2026-11-26-merge-snapshot-rows-stay-uncommitted-in-the-merging-worktree.md`](categories/tooling/2026-11-26-merge-snapshot-rows-stay-uncommitted-in-the-merging-worktree.md) (existing, P2; **Observed on** updated)
+
 ## 2026-11-29 · PR #2561, #2563, #2566, #2567, #2571, #2572, #2574 · override: `cr-out-of-band` on all seven (with a `cr-disposition:` label), plus `bugbot-out-of-band` on #2572 and #2574
 
 ### What escaped
