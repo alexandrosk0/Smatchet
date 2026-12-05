@@ -486,7 +486,8 @@ Per `AGENTS.md` § Verification automation: zero manual steps.
 
 - S1 · the clause editor (`query_facets`, `Tracker/QueryFacetClausesPure`) and the parse messages `QueryRejectedByTracker` / `QueryClausesDropped` with their French rows.
 - df2d52709 (S4, #2545) · the query autocomplete shell takes a second host: row source (preset, engine, none), `CommitOnPick`, popup options and rectangle, the two reset helpers, the `TextBuf` callback pass-through, and the offline pause of the Views editor's user search.
-- S2 · each sync session records whether its error was transient, whether it was cancelled, and the view and query it fetched; `AppController::GetPaneLastSyncSessionStats` and `GetPaneAvailableUsers` read them per pane.
+- 32fd602ca (S2, #2599) · each sync session records whether its error was transient, whether it was cancelled, and the view and query it fetched; `AppController::GetPaneLastSyncSessionStats` and `GetPaneAvailableUsers` read them per pane.
+- S3 · the line under the search box: the query's problem before Enter (blocking, unknown field, the part a GitHub or Linear pane will ignore) and the tracker's refusal of the last applied query, read from the pane's own sync stats; the Enter refusal toast is gone; `GridSearchBackend::Linear`.
 
 ## Deviations from plan
 *(populated post-ship — what changed, removed, or deferred relative to the original plan, with one-line rationale per item)*
@@ -522,6 +523,21 @@ S2:
 - The accessors are defined in `AppController.cpp` beside `GetLastSyncSessionStats`; `GetPaneAvailableUsers` returns a static empty list for a pane with no context.
 - `tests/support/FakeTrackerClient.h` gains `SetFetchIssuesThrows` for the worker-exception case; it joined the slice's plan-lock.
 
+S3:
+
+- References re-checked against the tree: the validate-and-refuse block is at `SmatchetGridSearchUi.cpp:102-116` and the rewrite at `:128-131`; in `SmatchetGridHeaderUi.cpp` the box starts at `:288`, the glyph and tooltip are at `:292-296` and the Esc clear at `:310`. The code at each was as described.
+- Item 13 changes nothing: the Views dashboard's apply still reads `gridsearch.query_refused` (`SmatchetViewsDashboardUi.cpp:553`), so the key stays.
+- The dialect choice and the "will ignore" note are the pure `GridSearchQueryProblem` in `GridSearchBoxPure.h`, and the re-validation key is `GridSearchValidationStale`; both are bucket-A tested. `ValidateGridSearchQuery` (`SmatchetGridSearchUi.cpp`, declared in `SmatchetGridUiSupport.h`, which joined the slice's plan-lock, as did the backlog entry below) only adds the pane's catalog, and the box and the Enter path both call it.
+- The memo keeps no classified kind: the box already classifies its text every frame for the glyph, and only text that reads as a query is validated.
+- The view a refusal belongs to is the watch's own `ViewId`, which outlives the answer; no separate field. A box emptied by Esc or Clear also drops the refusal, since that clear is not an `InputText` edit.
+- The watch is polled while the pane's header draws, focused or not; a pane in a hidden dock tab reads its answer when it is shown again.
+- The bucket-E "OR on a GitHub pane" case is bucket A (`GridSearchQueryProblem` on GitHub, Linear, Plane and Jira): the UI harness has only the Jira fixture backend, and a pane's backend follows the app's tracker type. Backlog: `docs/self-improvement/categories/test/2026-12-05-bucket-e-has-no-github-or-linear-grid-pane.md`.
+- The `TolerantParse` case is registered from `tests/ui/grid_search_apply.test.cpp`, beside the live-grid helpers it needs; `tests/ui/tolerant_parse_inline_error.test.cpp` is unchanged.
+- A cancelled session does not resolve the watch, where the § Interface contracts comment has it resolve to nothing: an Enter on the same query while its session is in flight cancels that session and parks a new one, and the parked one carries the tracker's answer.
+- When a search commit replays on the first frame of a focus switch, `applyQueryToPaneView` still kicks the sync on the focused context (older than this slice), so that session is not the target pane's and its watch stays armed, costing one stats copy every 250 ms, until the next edit, apply or view switch.
+- `GetPaneAvailableFields` falls back to the focused catalog until the pane's own has loaded, and the validation memo is keyed on the pane's catalog revision, so the box may keep an unknown-field warning from that fallback until its own catalog loads. The warning never blocks.
+- "Not the focused pane at Enter": an Enter on the first frame of a focus switch cannot be timed from the test engine. The case applies the query in the primary pane, moves focus to a second pane, and checks that the refusal is read and drawn for the primary pane while it is not focused, and never for the second.
+
 ## Verification (actual)
 *(populated post-ship — what was actually tested + result, passed / failed / not-run)*
 
@@ -542,6 +558,13 @@ S2:
 
 - Bucket A: `TicketSyncService.test.cpp`, 165 cases with the three new ones (view and query, transient and refused errors, a worker exception that is not cancelled, the pure empty-result helper), passed. Full `ctest` on `ninja-test-msvc`: 7 of 7. Dual-target build (`SmatchetStandalone`, `SmatchetCore_DX12`): passed.
 - Bucket E and the perf gate: not run; S2 adds no draw code and no per-frame work (two map lookups, called by S3 at most every 250 ms).
+
+S3:
+
+- Bucket A: `GridSearchBoxPure.test.cpp` (line priority, each backend's query problem with the GitHub and Linear "will ignore" note, the re-validation key, the watch: refusal, clean, transient, a cancelled session that keeps it waiting, stale request id, another view, another query, no session, not armed) and `GridSearchInputClassifier.test.cpp` (the Linear key and query cases), 29 cases, passed. Full `ctest` on `ninja-test-msvc`: 7 of 7. Dual-target build (`SmatchetStandalone`, `SmatchetCore_DX12`): passed.
+- Bucket E on `ninja-ui-test-msvc`: `GridSearch` 9/9 (the new tracker-refusal case and the two-pane unfocused case), `TolerantParse` 7/7 (the new unbalanced-query case), `ViewsEditorHeader` 4/4, `ViewsFieldSelection` 2/2, `GridPanes` 4/4.
+- Doc validation (`scripts/dev/test-docs.sh`): 20/20.
+- Perf gate: not run locally. `perf-run.sh priority-grid-scroll` hung on this machine twice (its `scenario.run --spawn` child never finished; an older build's child hung the same way), and `side-by-side-2-grid` has no `.dev` baseline. The PR's blocking Perf PR-fast check runs both scenarios.
 
 ## Archive (post-ship — DO IN THIS PR, never a follow-up)
 *The `git mv` is the step that reliably gets dropped. Bind it to the impl-log write: in the SAME PR that populates the three sections above —*

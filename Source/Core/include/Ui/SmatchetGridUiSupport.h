@@ -68,6 +68,13 @@ bool GridSearchFiltersRows(const GridPane& pane);
 /// "match everything"). Defined in SmatchetGridSearchUi.cpp.
 std::string GridSearchRowFilterText(const GridPane& pane);
 
+/// What the line under `pane`'s search box says about `input` read as a query: a structural fault (blocking), an
+/// unknown field (Jira, against the pane's own catalog), or the part of the query a GitHub or Linear pane's
+/// translator will ignore (QueryClausesDropped); a message with ParseMessageId::None when there is nothing to say.
+/// Reads the pane's backend and catalog, never the focused pane's. Defined in SmatchetGridSearchUi.cpp.
+TrackerParseExplain::ParseMessage ValidateGridSearchQuery(const AppController& app, const GridPane& pane,
+                                                          const std::string& input);
+
 std::string GetCellRawForCopy(const CachedTicket& ticket, const TicketGridColumn& column,
                               const TrackerField* fieldMeta);
 
