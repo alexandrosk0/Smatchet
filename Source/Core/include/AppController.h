@@ -233,6 +233,12 @@ class AppController : public IAppThreading,
     TrackerReachabilityProbeResult ProbeTrackerCredentials(const TrackerConfig& probeCfg);
 
     void Initialize(const std::string& dbPath, const std::string& backendType);
+    /// Initialize at the configured log level: applies `cfg.LogMinLevel` (log_min_level / SMATCHET_LOG_LEVEL, Info
+    /// when unparseable) to the Logger first, so Initialize's own startup lines are written when that level asks for
+    /// them (at Trace, the `cache.open:` path plan and the startup open). The standalone bootstrap's entry; a host
+    /// that sets its level elsewhere calls Initialize directly.
+    void InitializeAtConfiguredLogLevel(const TrackerConfig& cfg, const std::string& dbPath,
+                                        const std::string& backendType);
 
   private:
     // Initialize() phase helpers (decompose-top-20-monoliths). Each is a private
