@@ -52,8 +52,9 @@ class StdoutToFile {
         const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
         path_ =
             (fs::temp_directory_path(ec) / ("smatchet-cli-envelope-emit-" + std::to_string(stamp) + ".txt")).string();
-        // freopen starts a fresh stream, so the setvbuf that follows is the first operation on it.
-        active_ = saved_ >= 0 && std::freopen(path_.c_str(), "w", stdout) != nullptr &&
+        // Binary mode so MSVC does not widen "\n" to "\r\n" and the byte comparisons hold. freopen
+        // starts a fresh stream, so the setvbuf that follows is the first operation on it.
+        active_ = saved_ >= 0 && std::freopen(path_.c_str(), "wb", stdout) != nullptr &&
                   std::setvbuf(stdout, nullptr, _IOFBF, 1 << 16) == 0;
     }
     ~StdoutToFile() {

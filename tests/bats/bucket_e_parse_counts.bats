@@ -216,6 +216,15 @@ $PASS_ENVELOPE" ""
     [ "$OUT" = "395 1" ]
 }
 
+@test "a parent error envelope (timeout) blocks the child-log fallback" {
+    write_childlog "[ui_test] Tests Result: OK (396/396 passed)"
+    parse "$SPAWN_LINES
+{\"command\":\"ui_test.run\",\"error\":{\"code\":\"timeout\"},\"ok\":false}" "$CHILDLOG"
+    [ "$RC" -eq 2 ]
+    [ -z "$OUT" ]
+    [[ "$ERR" == *"error envelope"* ]]
+}
+
 @test "an envelope that lacks data.passed falls through to the child log" {
     write_childlog "[ui_test] Tests Result: OK (396/396 passed)"
     parse '{"command":"ui_test.run","data":{"failed":0},"ok":true}' "$CHILDLOG"

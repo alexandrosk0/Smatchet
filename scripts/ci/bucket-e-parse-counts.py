@@ -26,7 +26,9 @@ Sources, in order:
      line (Source/Core/src/Commands/Scenarios/UiTestOutcomeFormat.cpp). A `::warning::` is printed
      so the missing envelope stays visible in the run. Accepted only when the line is internally
      consistent AND positive: `OK` needs P == T > 0, `Errors` needs P < T. `OK (0/0 passed)` and a
-     contradictory line are never a pass.
+     contradictory line are never a pass. The fallback is not used at all when the parent printed an
+     error envelope (`"ok":false`); the parent's exit status is deliberately NOT consulted, because a
+     parent that died in teardown after the suite finished is exactly the case it recovers.
 
 Python 3, standard library only.
 """
@@ -39,6 +41,9 @@ import sys
 
 # nlohmann::json sorts keys, so the envelope starts with "command", then "data", then "ok".
 ENVELOPE_MARKER = '{"command":"ui_test.run"'
+# A parent-printed error envelope (`{"ok":false,...}`: timeout, child-died, handler-error) means the
+# parent itself reported that the run failed; the child log must not override that.
+PARENT_ERROR_RE = re.compile(r'\{[^\n]*"ok"\s*:\s*false')
 TESTS_RESULT_RE = re.compile(r"\[ui_test\] Tests Result: (OK|Errors) \((\d+)/(\d+) passed\)")
 # A real child log is a few hundred KiB; refuse to slurp anything absurd into memory.
 MAX_CHILDLOG_BYTES = 64 * 1024 * 1024
@@ -113,7 +118,8 @@ def main(argv):
         emit_counts(*counts)
         return 0
 
-    log_text = read_childlog(args.childlog)
+    parent_failed = PARENT_ERROR_RE.search(parent_output) is not None
+    log_text = None if parent_failed else read_childlog(args.childlog)
     recovered = counts_from_childlog(log_text) if log_text is not None else None
     if recovered is not None:
         passed, failed, line = recovered
@@ -128,7 +134,12 @@ def main(argv):
     sys.stderr.write(
         "[bucket-e-parse] source=none: no ui_test.run envelope in the parent output (%d bytes captured) "
         "and no usable 'Tests Result' line in the child log (%s)\n"
-        % (len(parent_output), "log not found" if log_text is None else "no consistent result line")
+        % (
+            len(parent_output),
+            "the parent printed an error envelope; child log not consulted"
+            if parent_failed
+            else "log not found" if log_text is None else "no consistent result line",
+        )
     )
     return 2
 

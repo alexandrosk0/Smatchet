@@ -61,7 +61,7 @@ constexpr int kExitTransport = 7;
 constexpr int kExitTimeout = 8;
 // 9 (dry-run-unsupported) is reachable once dry-run lands.
 
-// -------- pure arg / JSON / env / emit helpers (defined in CliArgs.cpp) ---------------
+// -------- pure arg / JSON / env / emit helpers (defined in CliArgs.cpp and CliEnvelope.cpp) ---------------
 // Defaults are declared here (visible to every caller); the definitions omit them.
 bool SafeBool(const nlohmann::json& j, const char* key, bool fallback);
 std::string SafeString(const nlohmann::json& j, const char* key, const std::string& fallback = {});
