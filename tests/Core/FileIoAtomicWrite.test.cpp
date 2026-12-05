@@ -172,7 +172,7 @@ TEST_SUITE("FileIoAtomicWrite") {
         ::umask(oldMask);
         REQUIRE(secretOk);
         REQUIRE(sharedOk);
-        struct stat st {};
+        struct stat st{};
         REQUIRE(::stat(secret.c_str(), &st) == 0);
         CHECK((st.st_mode & 0777) == (S_IRUSR | S_IWUSR));
         REQUIRE(::stat(shared.c_str(), &st) == 0);
@@ -185,7 +185,7 @@ TEST_SUITE("FileIoAtomicWrite") {
         REQUIRE(Write(path, "old"));
         REQUIRE(::chmod(path.c_str(), 0644) == 0);
         REQUIRE(Write(path, "new"));
-        struct stat st {};
+        struct stat st{};
         REQUIRE(::stat(path.c_str(), &st) == 0);
         CHECK((st.st_mode & 0777) == (S_IRUSR | S_IWUSR));
     }
@@ -215,7 +215,7 @@ TEST_SUITE("FileIoAtomicWrite") {
         CHECK(ReadAll(path) == "SECRET");
         CHECK(ReadAll(decoy) == "decoy-contents");
         for (std::size_t i = 0; i < planted.size(); ++i) {
-            struct stat st {};
+            struct stat st{};
             CHECK(::lstat(planted[i].c_str(), &st) == 0); // the planted links are left alone
             CHECK(S_ISLNK(st.st_mode));
         }
