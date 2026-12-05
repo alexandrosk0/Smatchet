@@ -210,13 +210,15 @@ TEST_CASE("ResolveQueryRejectWatch: any other session leaves the watch armed") {
 namespace {
 
 std::vector<TrackerField> JiraFields() {
-    std::vector<TrackerField> fields(3);
+    std::vector<TrackerField> fields(4);
     fields[0].Id = "status";
     fields[0].Name = "Status";
     fields[1].Id = "assignee";
     fields[1].Name = "Assignee";
     fields[2].Id = "customfield_10020";
     fields[2].Name = "Sprint";
+    fields[3].Id = "fixVersions";
+    fields[3].Name = "Fix Version";
     return fields;
 }
 
@@ -258,13 +260,21 @@ TEST_CASE("SuggestModeFor: a Jira pane gets the engine only for text that reads 
     CHECK(Mode("status not in ", jira, &fields) == GridSearchSuggestMode::Query);
     CHECK(Mode("assignee is not ", jira, &fields) == GridSearchSuggestMode::Query);
     CHECK(Mode("assignee was ", jira, &fields) == GridSearchSuggestMode::Query);
+    // A value being typed after them keeps the list.
+    CHECK(Mode("status in (Do", jira, &fields) == GridSearchSuggestMode::Query);
+    CHECK(Mode("assignee is jo", jira, &fields) == GridSearchSuggestMode::Query);
+    CHECK(Mode("assignee is jo sm", jira, &fields) == GridSearchSuggestMode::Off); // a second word is a title
+    // A field name with a space, quoted or not.
+    CHECK(Mode("\"Fix Version\" in (", jira, &fields) == GridSearchSuggestMode::Query);
+    CHECK(Mode("fix version in (1.", jira, &fields) == GridSearchSuggestMode::Query);
+    CHECK(Mode("fixVersions in (", jira, &fields) == GridSearchSuggestMode::Query);
     // A title word: no list.
     CHECK(Mode("login", jira, &fields) == GridSearchSuggestMode::Off);
     CHECK(Mode("login page is ", jira, &fields) == GridSearchSuggestMode::Off); // "page" is no field
     CHECK(Mode("status page broken", jira, &fields) == GridSearchSuggestMode::Off);
     // The operator test reads the text before the caret only.
-    CHECK(Mode("assignee is x", jira, &fields, 12) == GridSearchSuggestMode::Query);
-    CHECK(Mode("assignee is x", jira, &fields) == GridSearchSuggestMode::Off);
+    CHECK(Mode("assignee is x y", jira, &fields, 12) == GridSearchSuggestMode::Query);
+    CHECK(Mode("assignee is x y", jira, &fields) == GridSearchSuggestMode::Off);
     // No catalog yet: never the engine.
     CHECK(Mode("status = Done", jira, nullptr) == GridSearchSuggestMode::Off);
 }

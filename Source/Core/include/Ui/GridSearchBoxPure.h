@@ -143,13 +143,23 @@ inline std::vector<std::string> Words(const std::string& text) {
     return out;
 }
 
-/// True when the text before the caret ends with a field name and a word operator, the caret past it (`status in `,
-/// `status in (`, `assignee is not `), so the next word is a value. The symbol operators already make the text a query.
+/// Longest field name, in words, the operator check reads before a word operator ("Fix Version", "Story point
+/// estimate").
+constexpr std::size_t kMaxFieldNameWords = 3;
+
+/// True when the text before the caret is a field name, a word operator, and then at most one value word being typed
+/// (`status in `, `status in (Do`, `assignee is not `, `"Fix Version" in (`), so the list offers values. The field
+/// name may hold spaces, quoted or not, up to kMaxFieldNameWords words. The symbol operators already make the text a
+/// query; a title with no field before its operator never gets a list.
 inline bool CaretFollowsFieldAndOperator(const std::string& beforeCaret, const std::vector<TrackerField>& fields) {
-    if (beforeCaret.empty() || IsWordChar(beforeCaret.back())) { // the caret is past the operator, not in it
+    std::size_t end = beforeCaret.size();
+    while (end > 0 && IsWordChar(beforeCaret[end - 1])) { // the value being typed, if any
+        --end;
+    }
+    if (end == 0) {
         return false;
     }
-    const std::vector<std::string> words = Words(beforeCaret);
+    const std::vector<std::string> words = Words(beforeCaret.substr(0, end));
     if (words.size() < 2) {
         return false;
     }
@@ -164,15 +174,23 @@ inline bool CaretFollowsFieldAndOperator(const std::string& beforeCaret, const s
     if (opWords == 0 || words.size() < opWords + 1) {
         return false;
     }
-    return NamesField(words[words.size() - 1 - opWords], fields, false);
+    const std::size_t fieldEnd = words.size() - opWords;
+    std::string name;
+    for (std::size_t n = 1; n <= kMaxFieldNameWords && n <= fieldEnd; ++n) {
+        name = n == 1 ? words[fieldEnd - 1] : words[fieldEnd - n] + " " + name;
+        if (NamesField(name, fields, false)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 } // namespace detail
 
 /// The list for the box's `text` with the caret at byte `cursor`, on a pane of `b`. `fields` is the pane's field
 /// catalog and may be null (never Query then). Query needs a Jira pane and text that reads as a query: it already
-/// classifies as one, the caret follows a field and a word operator, or the whole text is one word of two or more
-/// letters that starts a field name. Pure.
+/// classifies as one, the caret follows a field and a word operator (or a value being typed after them), or the whole
+/// text is one word of two or more letters that starts a field name. Pure.
 inline GridSearchSuggestMode SuggestModeFor(const char* text, int cursor, GridSearchBackend b,
                                             const std::vector<TrackerField>* fields) {
     const std::string raw = text != nullptr ? std::string(text) : std::string();

@@ -29,8 +29,9 @@ constexpr std::size_t kMaxKeyBytes = 256;
 extern const char* const kQueryScopeFieldId;
 /// Queries kept per query scope.
 constexpr std::size_t kMaxPerQueryScope = 10;
-/// Longest query stored, in bytes (the grid search box's buffer).
-constexpr std::size_t kMaxQueryBytes = 512;
+/// Longest query stored, in bytes: what the 512-byte buffers of the grid search box and the Views editor hold with
+/// their terminator, so a recent query is always applied whole.
+constexpr std::size_t kMaxQueryBytes = 511;
 
 /// The store itself: plain data, no locking, no I/O. Unit-tested in tests/Core/RecentSelections.test.cpp.
 class RecentSelectionStore {

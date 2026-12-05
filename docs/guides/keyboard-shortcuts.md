@@ -294,8 +294,9 @@ typed slash; `Ctrl+F` works from anywhere.
 While the search box has the caret it can show a list under it. An empty box lists
 the recent queries applied from a search box on that tracker. On a Jira pane, text
 that reads as a query lists field names, operators and values, as the Views editor's
-query field does. Plain title words get no list. No row is highlighted until you press
-a key:
+query field does. Plain title words get no list, unless the text is one word that
+starts a field name: `sta` offers `status`, and Enter still searches titles for it.
+No row is highlighted until you press a key:
 
 | Keys | Action |
 |---|---|

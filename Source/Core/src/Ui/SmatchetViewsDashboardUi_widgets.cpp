@@ -358,6 +358,10 @@ void DrawJqlQueryEditorEmbedded(AppController& app, UiDrawSession& d, JqlEditorS
     const bool jqlInputHot = ImGui::IsItemActive() || ImGui::IsItemFocused();
     if (ImGui::IsItemActivated()) {
         RefillViewQueryRecents(app, d);
+    } else if (!ImGui::IsItemActive()) {
+        // Without the caret the list is dropped, so the next activation frame (read before the refill) never shows
+        // another tracker's recents.
+        d.viewJqlRecentsBuild.Items.clear();
     }
     const ImVec2 jqlFieldRectMin = ImGui::GetItemRectMin();
     const ImVec2 jqlFieldRectSize = ImGui::GetItemRectSize();

@@ -191,11 +191,11 @@ TEST_CASE("shared store: a test scope starts empty and puts the earlier picks ba
     smatchet::recents::ResetSharedForTests();
 }
 
-TEST_CASE("query scope: keeps 10 queries of up to 512 bytes, other scopes stay at 5 of 256") {
+TEST_CASE("query scope: keeps 10 queries of up to 511 bytes, other scopes stay at 5 of 256") {
     using smatchet::recents::kMaxPerQueryScope;
     using smatchet::recents::kMaxQueryBytes;
     REQUIRE(kMaxPerQueryScope == 10);
-    REQUIRE(kMaxQueryBytes == 512);
+    REQUIRE(kMaxQueryBytes == 511); // a 512-byte box holds 511 bytes and the terminator
     const std::string queryScope = smatchet::recents::MakeScopeKey("jira:acme", smatchet::recents::kQueryScopeFieldId);
     RecentSelectionStore store;
     for (int i = 0; i < 12; ++i) {
