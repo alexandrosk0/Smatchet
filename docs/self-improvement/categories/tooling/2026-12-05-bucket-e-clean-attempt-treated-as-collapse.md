@@ -4,7 +4,7 @@
 - **Priority**: P2
 - **Date**: 2026-12-05
 - **Observed on**: PR #2596, run 47114232479, job attempt 1 (job 144305139161), head `e7f5f23a0c38`.
-- **Status**: open
+- **Status**: open (mitigated in the fix PR; root cause unconfirmed. Do NOT archive to `applied.md` until a CI run proves the fix, see Still open)
 
 ## What happened
 
@@ -12,13 +12,29 @@ In-step attempt 1 of the `Bucket-E UI tests (Mesa headless GL)` run step ran the
 
 That false collapse is what causes the retry at all. The retry is where the shared-profile hazard fires (fixed in #2615 by a fresh per-attempt `SMATCHET_USER_DATA`), but each false collapse still costs a full extra attempt (about 4.5 minutes of a 45-minute job cap) and can turn one clean pass into a failure on the retry.
 
-Unknown: why the parent printed no envelope. Candidates (none checked): the `app.quit` POST racing the result write, the 30 s ready/quit waits in the spawn path, or output interleaving between the parent and the child log capture.
+## Evidence (job log 144305139161, read back in the fix PR)
+
+- Attempt 1 parent output: `launching ephemeral instance`, `child stdout/stderr -> <path>`, `waiting for MCP ready`, `scenario running`, `sending app.quit ...`, then nothing. No envelope, no `terminate` / `handler-error` line.
+- Attempt 2 parent output: the same five lines, then the single-line `{"command":"ui_test.run","data":{...},"ok":true}` AFTER `sending app.quit ...`. The envelope reaches the captured output only at process exit.
+- Why: `EmitEnvelope` wrote with `fprintf(stdout)` and never flushed, while every `[spawn]` line goes to stderr. Under `out="$(... 2>&1)"` stdout is fully buffered, so the envelope sat in the stdio buffer until exit. `SpawnAndRun` printed `sending app.quit` only after `SpawnAndRunHandleAsync` returned `kExitOk`, which is after the envelope was formatted and `fprintf`ed. So in attempt 1 the envelope existed in the parent's buffer and never reached the pipe.
+- The `std::terminate` handler (`CliTerminateHandler`) exits with `_Exit(4)`, which does not flush stdio, but it also prints a handler-error line to stderr first; attempt 1 shows none, so that path is not what happened there.
+- The inline parser took the span from the FIRST `{` to the LAST `}` of the whole captured output, so any JSON error object or `}` around the envelope would also have failed `json.loads`. Not observed in the real output (its non-envelope lines hold no braces); closed anyway.
+
+## Fixed in the fix PR
+
+- Parent: `EmitEnvelope` flushes stdout once after every branch (moved with the `Safe*` readers into `Source/Standalone/CliEnvelope.cpp` so `tests/Core/CliEnvelopeEmit.test.cpp` can pin it without linking `CliArgs.cpp`). Error envelopes go to unbuffered stderr and need nothing.
+- Lane: counts are read by `scripts/ci/bucket-e-parse-counts.py` (tests: `tests/bats/bucket_e_parse_counts.bats`). It finds the envelope by its `{"command":"ui_test.run"` marker; with no envelope it falls back to the child log's last `[ui_test] Tests Result: OK|Errors (P/T passed)` line and prints a `::warning::` so the miss stays visible. `OK (0/0)`, contradictory lines, no log and no result line stay `status=broken`.
+- Diagnostics: each attempt logs `parent rc=<n> captured_bytes=<n>`.
+
+## Still open
+
+- Root cause of attempt 1 is UNCONFIRMED. A flush that was missing explains why an envelope could be lost, but not what stopped the parent from flushing it at exit. The parent exit status was never logged. Next miss: read `bucket-E: attempt N/3 parent rc=...` plus the `::warning::` line. A non-zero rc (e.g. an access-violation code) means the parent died in teardown after `app.quit`; `rc=0` with captured bytes but no envelope points elsewhere (the result-file race, the 30 s waits, interleaving).
+- Prove the fix: a CI run in which a parse miss occurs and is recovered (or no longer occurs over several runs). Then archive this entry.
+- Not checked, same hazard: the `Bucket-E Jira fixture-backend` (`bucket-e-jira-fixture-mesa-gl`) and bucket-C steps have their own retry loops and may share one profile across attempts; other steps parse a `ui_test`/scenario envelope with the same greedy `re.search(r'\{.*\}', ...)` (`test-theme-roundtrip.sh`, `test-lua-error-log.sh`, `test-screenshot-diff.sh`, the mobile-texture-guard step).
 
 ## Concrete next action
 
-- Reproduce or find the cause in the spawn parent (`CliSpawn.cpp`, the `app.quit` and result path) from a run that shows the miss; the failing job's parent output is in the run log.
-- Make the lane accept an attempt whose child log reports a full pass (`Tests Result: OK (N/N passed)`) even when the envelope is missing, or fail it with a message that names the real cause. Keep the broken-harness teeth: a run with no child log and no envelope must stay `broken`.
-- Same hazard, not checked: the `Bucket-E Jira fixture-backend` and bucket-C steps have their own retry loops and may share one profile across attempts.
+- When a run shows the `::warning::bucket-E: no ui_test.run envelope` line, read that attempt's `parent rc=` line and settle the root cause (see Still open); until then keep this entry open.
 
 ## Open items from #2615
 
