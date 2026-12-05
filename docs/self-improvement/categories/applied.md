@@ -445,3 +445,27 @@ Applied 2026-12-04. The two calls moved into `AppController::InitializeAtConfigu
 Cache the presence check per model directory and refresh it when a download completes or the page opens, so the draw reads a bool. Cover it with a bucket-E test that a download completing flips the shown state.
 
 Applied 2026-12-05 (branch `claude/whisper-model-presence-cache`). `DrawWhisperModelPicker` reads `ModelPresenceCache`, a snapshot refreshed by one background task at a time (2 s TTL; immediate on a directory change, a selected-model change or a downloader state transition; unsettled again after the page was closed longer than the TTL). The Download button stays disabled until the snapshot is settled and covers the selected model, because `ModelDownloader::Start` does not refuse an existing model. Bucket-A doctests in `tests/Plugins/Whisper/ModelPresenceCache.test.cpp` pin the logic, the launch and post release paths, and a source guard that the draw function no longer calls `IsModelPresent`.
+
+# The subagent-eval real-mode parser turns every `file:line` citation into an info finding, so three objective dimensions carry no signal
+
+- **Category**: tooling
+- **Priority**: P2
+- **Date**: 2026-11-04
+- **Observed on**: the code-review eval of the pre-#18 prompt against the thinned one (the-unwilling-agentic-bunch#18 → Smatchet#2385), run with `scripts/dev/agent-eval-run.sh --harness=claude-print`.
+- **Status**: applied (2026-12-05; was: open) — `scripts/dev/agent-eval-run.sh` real mode parses one finding per bullet under the code-review severity headings (severity from the heading, first `file:line` as location), skips the evidence sections, falls back to the citation scan only without a severity heading, and records `runMeta.parserByTrial`; paired bats cases in `tests/bats/agent_eval_run.bats` (PR #2392). The code-review case packets request that format, guarded by a bats case (PR #2408)
+
+## What happened
+
+`parse_findings` in `scripts/dev/agent-eval-run.sh` (the real-mode branch of the embedded assembler) appends one finding for every output line that matches the `file:line` citation regex. Each one gets `severity: "info"` and the line text as its summary. A review that cites ten lines of evidence for one bug therefore yields ten info findings, and a `## Verified clean` section that cites the code it cleared yields more. The result:
+
+- `severity_enum` passes for any output with at least one citation, because `info` is always a valid severity (it scores 0 only when nothing is cited);
+- `cited_file_line` measures only whether the review cites anything;
+- `finding_count` counts citation lines, not findings.
+
+In that eval the three dimensions scored the same for the prompt that missed the High finding in 5/5 trials and the one that caught it in 5/5. The judge-scored `correctness` dimension and a blind grading pass carried the whole result.
+
+## Concrete next action
+
+Parse findings from the agent's own output contract instead of from citations: take the bullets under each severity heading of the punch list (the `## Critical`, `## High`, `## Medium` and `## Low / Nits` headings that `agent-layer/agents/core/code-review.md` output format defines), with the severity from the heading and the first `file:line` in the bullet as its location. Skip `## Verified clean`. Fall back to the current citation scan only when no severity heading is found, and record which parser ran in `runMeta`. Add a case to `tests/bats/agent_eval_run.bats`: a two-finding review with extra evidence citations must parse to exactly two findings with their headings' severities.
+
+Applied 2026-12-05. #2392 parses real-mode findings from the code-review severity headings (one finding per bullet, severity from the heading, first `file:line` as location), skips the contract evidence sections in both parsers, keeps the citation scan only as the no-severity-heading fallback, and records `runMeta.parserByTrial`; paired true-positive and zero-finding bats cases in `tests/bats/agent_eval_run.bats`, including a scorer integration test on `cr-recentlru-false-positive`. #2408 made the four code-review case packets request that format, with a bats guard on the six headings, and the-unwilling-agentic-bunch#22 documents the packet requirement in `subagent-eval.md` § Adding a case. Still open, outside this entry: the live smoke capture `docs/agent-eval/calibration/code-review/cr-dpapi-secret-loss.smoke.json` predates the new packets and needs a live re-record off-CI.
