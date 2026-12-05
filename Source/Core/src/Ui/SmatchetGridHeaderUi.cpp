@@ -1,6 +1,7 @@
 #include "SmatchetGridUiSupport.h"
 #include "SmatchetGridHeaderUi_detail.h"
 
+#include "Ui/GridSearchBoxPure.h"
 #include "Ui/GridSearchInputClassifier.h"
 
 #include "AppController.h"
@@ -18,6 +19,7 @@
 #include "SmatchetLocalization.h"
 #include "Ui/PaneBackendTargetsPure.h"
 #include "Ui/SmatchetIconButtons.h"
+#include "Ui/SmatchetInlineError.h"
 #include "Ui/SmatchetInput.h"
 #include "Ui/SmatchetViewSwitchTooltip.h"
 #include "SmatchetImGuiFonts.h"
@@ -280,19 +282,93 @@ const char* GridSearchModeTooltip(smatchet::gridsearch::GridSearchInputKind kind
     }
 }
 
+// Drops the tracker's answer to the box's last apply and stops waiting for it: the next edit and a view switch
+// make it describe a query that is no longer there.
+void ClearGridSearchRejection(GridPane& pane) {
+    pane.gridSearchRejection = TrackerParseExplain::ParseMessage();
+    pane.gridSearchRejectWatch.Armed = false;
+}
+
+// Re-validates the box's text only when it, the pane's backend or its field catalog changed since the last check.
+// A steady-state frame compares three keys and runs nothing. Only text that reads as a query is validated: plain
+// words and a key never reach the tracker as a query.
+void RefreshGridSearchValidation(const AppController& app, GridPane& pane,
+                                 smatchet::gridsearch::GridSearchInputKind kind) {
+    namespace gs = smatchet::gridsearch;
+    if (pane.gridSearchBuf[0] == '\0') {
+        // An empty box (every unfocused pane, most of the time) costs no catalog read and no validation.
+        if (!pane.gridSearchCheckedText.empty() || pane.gridSearchTyped.IsError()) {
+            pane.gridSearchCheckedText.clear();
+            pane.gridSearchTyped = TrackerParseExplain::ParseMessage();
+        }
+        return;
+    }
+    const std::uint64_t catalogRev = app.GetPaneFieldCatalogRevision(pane.id);
+    if (!gs::GridSearchValidationStale(pane.gridSearchBuf, pane.gridSearchCheckedText, pane.backendKey,
+                                       pane.gridSearchCheckedBackend, catalogRev, pane.gridSearchCheckedCatalogRev)) {
+        return;
+    }
+    pane.gridSearchCheckedText.assign(pane.gridSearchBuf);
+    pane.gridSearchCheckedBackend = pane.backendKey;
+    pane.gridSearchCheckedCatalogRev = catalogRev;
+    pane.gridSearchTyped = kind == gs::GridSearchInputKind::Jql
+                               ? ValidateGridSearchQuery(app, pane, TrimCopyAsciiWhitespace(pane.gridSearchCheckedText))
+                               : TrackerParseExplain::ParseMessage();
+}
+
+// Reads the tracker's answer to the box's last apply from this pane's own sync stats, at most every 250 ms and
+// whether or not the pane is focused (each pane counts its own request ids, so the focused pane's stats would be
+// another tracker's answer). A view switch drops a pending or shown answer: it was about another view's query; so
+// does a box emptied by Esc or Clear.
+void PollGridSearchRejectWatch(const AppController& app, GridPane& pane) {
+    namespace gs = smatchet::gridsearch;
+    gs::QueryRejectWatch& watch = pane.gridSearchRejectWatch;
+    if ((watch.Armed || pane.gridSearchRejection.IsError()) &&
+        (watch.ViewId != pane.viewId || pane.gridSearchBuf[0] == '\0')) {
+        ClearGridSearchRejection(pane);
+        return;
+    }
+    if (!watch.Armed) {
+        return;
+    }
+    const double now = ImGui::GetTime();
+    if (now < watch.NextPollAt) {
+        return;
+    }
+    watch.NextPollAt = now + 0.25;
+    bool resolved = false;
+    const TrackerParseExplain::ParseMessage answer =
+        gs::ResolveQueryRejectWatch(watch, app.GetPaneLastSyncSessionStats(pane.id), resolved);
+    if (resolved) {
+        pane.gridSearchRejection = answer;
+    }
+}
+
 // The pane's ONE search input. It carries the whole input range the removed global omnibox
 // used to: plain words filter the loaded rows as they are typed (GridSearchRowFilterText gates
 // that on the same classification), while a bare issue key or a structured query commits on
 // Enter. The Enter is only LATCHED here — drawGridPaneWindows replays it after the pane loop,
 // because a query apply re-runs the view and must not fire mid-table-submit.
-void DrawGridSearchBox(UiDrawSession& d, GridPane& pane) {
+//
+// Under the box, one line says what is wrong with the query before Enter (a blocking fault, an unknown field, a
+// part a GitHub or Linear pane will ignore), or what the tracker said about the last one applied from here. The
+// line is an overlay: it takes no layout room and may cover the start of whatever is drawn under the box.
+void DrawGridSearchBox(const AppController& app, UiDrawSession& d, GridPane& pane) {
     namespace gs = smatchet::gridsearch;
     const gs::GridSearchInputKind kind =
         gs::ClassifyGridSearchInput(pane.gridSearchBuf, gs::GridSearchBackendFromKey(pane.backendKey));
+    RefreshGridSearchValidation(app, pane, kind);
+    PollGridSearchRejectWatch(app, pane);
+    const gs::GridSearchLine line = gs::PickGridSearchLine(pane.gridSearchTyped, pane.gridSearchRejection, false);
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(GridSearchModeGlyph(kind)); // falls back to text if the FA glyph is absent
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("%s", GridSearchModeTooltip(kind));
+        if (line.Msg.IsError()) {
+            ImGui::SetTooltip("%s\n%s", GridSearchModeTooltip(kind),
+                              TrackerParseExplain::DescribeParseMessage(line.Msg).c_str());
+        } else {
+            ImGui::SetTooltip("%s", GridSearchModeTooltip(kind));
+        }
     }
     ImGui::SameLine();
     // grid.search.focus (Ctrl+F or /) asked for the caret here: bring this pane forward and focus
@@ -321,10 +397,17 @@ void DrawGridSearchBox(UiDrawSession& d, GridPane& pane) {
         d.paneDeferredSearchText.assign(pane.gridSearchBuf);
     }
     pane.gridSearchInputId = ImGui::GetItemID();
+    if (ImGui::IsItemEdited()) {
+        ClearGridSearchRejection(pane); // the answer was about the text that was there
+    }
+    if (line.Msg.IsError()) {
+        smatchet::ui::DrawInlineParseErrorBelowRect(line.Msg, ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+    }
     if (pane.gridSearchBuf[0] != '\0') {
         ImGui::SameLine();
         if (ImGui::Button("Clear")) {
             pane.gridSearchBuf[0] = '\0';
+            ClearGridSearchRejection(pane);
         }
     }
 }
@@ -422,7 +505,7 @@ void DrawHeaderViewToolbar(AppController& app, UiDrawSession& d, ViewDefinition*
 
     // Search box — per-pane (Slice 2): each pane window searches alone.
     ImGui::SameLine(0, 30.0f);
-    DrawGridSearchBox(d, pane);
+    DrawGridSearchBox(app, d, pane);
 
     // Modern Sort By Popup UX
     if (activeViewForGrid) {

@@ -86,6 +86,8 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         Core/DialogKeysPure.test.cpp
         # The grid search box's mode decision (header-only; reuses ExtractIssueKeyPrefix and the key parsers).
         Core/GridSearchInputClassifier.test.cpp
+        # The line under the grid search box: which message shows, and the tracker-refusal watch (header-only).
+        Core/GridSearchBoxPure.test.cpp
         # Preferences save: trim + site-URL normalisation (the helpers are inline in a private header).
         Core/PreferencesCredentialTrim.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldValueParseExplain.cpp"
@@ -1410,6 +1412,9 @@ add_executable(SmatchetTests
     # + ParseGitHubIssueKey (GitHubClientHelpers.cpp) — both already linked above,
     # so no new production TU.
     Core/GridSearchInputClassifier.test.cpp
+    # The line under the grid search box (header-only Ui/GridSearchBoxPure.h): line priority, the re-validation
+    # key and the tracker-refusal watch. IsBlockingQueryError comes from JqlQueryValidatePure.cpp, linked above.
+    Core/GridSearchBoxPure.test.cpp
     # docs/plans/shipped/log-a-bug-github.md Slice 2 — pure half of the bug-report
     # service (target/PAT resolution + markdown body) + redaction + censor. The
     # heavy half (BugReportService.cpp: cpr/host/AppController) is NOT linked here.

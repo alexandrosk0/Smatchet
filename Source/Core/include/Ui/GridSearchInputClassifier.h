@@ -40,14 +40,15 @@ namespace gridsearch {
 /// opens a browser tab).
 enum class GridSearchInputKind { Jql, TicketKey, TitleSearch };
 
-/// Which backend the pane is bound to. Mirrors the three shipped backends
-/// (DefaultTrackerBackendFactory); only TicketKey detection branches on it. Unknown
-/// / empty keys default to Jira to match the factory's Jira-default.
-enum class GridSearchBackend { Jira, Plane, GitHub };
+/// Which backend the pane is bound to. Mirrors the shipped backends
+/// (DefaultTrackerBackendFactory); ticket-key detection, the query dialect and the
+/// Jira-only account-id rewrite branch on it. Unknown / empty keys default to Jira to
+/// match the factory's Jira-default.
+enum class GridSearchBackend { Jira, Plane, GitHub, Linear };
 
 /// Map a `GridPane::backendKey` (ConfigManager::NormalizeViewsBackendKey output:
-/// "Jira" / "Plane" / "GitHub") to the enum, case-insensitively. Unknown / empty
-/// → Jira (matches DefaultTrackerBackendFactory's fallback so a stale key still
+/// "Jira" / "Plane" / "GitHub" / "Linear") to the enum, case-insensitively. Unknown /
+/// empty → Jira (matches DefaultTrackerBackendFactory's fallback so a stale key still
 /// classifies sensibly). Pure.
 inline GridSearchBackend GridSearchBackendFromKey(const std::string& backendKey) {
     const std::string lower = ToLowerAsciiCopy(backendKey);
@@ -57,11 +58,15 @@ inline GridSearchBackend GridSearchBackendFromKey(const std::string& backendKey)
     if (lower == "github") {
         return GridSearchBackend::GitHub;
     }
+    if (lower == "linear") {
+        return GridSearchBackend::Linear;
+    }
     return GridSearchBackend::Jira;
 }
 
 /// True when `input` is a bare, whole-string issue key for `backend`. Reuses the
-/// backend's own validator (no re-implementation): Jira via ExtractIssueKeyPrefix
+/// backend's own validator (no re-implementation): Jira and Linear (the same `TEAM-123`
+/// shape) via ExtractIssueKeyPrefix
 /// (which enforces `^[A-Za-z][A-Za-z0-9_]*-[0-9]+$` and keeps UUIDs out), GitHub
 /// via ParseGitHubIssueKey (strict `owner/repo#N`). Plane has no typeable key
 /// shape → always false. A multi-token query like "PROJ-123 AND status = Open"
@@ -70,6 +75,7 @@ inline GridSearchBackend GridSearchBackendFromKey(const std::string& backendKey)
 inline bool LooksLikeTicketKey(const std::string& input, GridSearchBackend backend) {
     switch (backend) {
     case GridSearchBackend::Jira:
+    case GridSearchBackend::Linear:
         return !smatchet::ExtractIssueKeyPrefix(input).empty();
     case GridSearchBackend::GitHub: {
         smatchet::github::ParsedIssueKey parsed;

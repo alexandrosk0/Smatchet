@@ -1,0 +1,207 @@
+#include <doctest/doctest.h>
+
+#include "Ui/GridSearchBoxPure.h"
+
+#include <string>
+
+using smatchet::gridsearch::GridSearchBackend;
+using smatchet::gridsearch::GridSearchLine;
+using smatchet::gridsearch::GridSearchLineKind;
+using smatchet::gridsearch::GridSearchQueryProblem;
+using smatchet::gridsearch::GridSearchValidationStale;
+using smatchet::gridsearch::PickGridSearchLine;
+using smatchet::gridsearch::QueryRejectWatch;
+using smatchet::gridsearch::ResolveQueryRejectWatch;
+using smatchet::sync::SyncSessionStats;
+using TrackerParseExplain::MakeParseMessage;
+using TrackerParseExplain::ParseMessage;
+using TrackerParseExplain::ParseMessageId;
+
+namespace {
+
+ParseMessage Blocking() { return MakeParseMessage(ParseMessageId::QueryUnbalancedOpen, "", 7, 1); }
+ParseMessage UnknownField() { return MakeParseMessage(ParseMessageId::QueryUnknownField, "sprintt", 0, 7); }
+ParseMessage Dropped() { return MakeParseMessage(ParseMessageId::QueryClausesDropped, "OR is not supported", 0, 0); }
+ParseMessage Rejected() {
+    return MakeParseMessage(ParseMessageId::QueryRejectedByTracker, "Field 'sprintt' does not exist", 0, 0);
+}
+
+QueryRejectWatch ArmedWatch() {
+    QueryRejectWatch w;
+    w.Armed = true;
+    w.BaselineRequestId = 4;
+    w.ViewId = "view-1";
+    w.Query = "status = Open";
+    return w;
+}
+
+SyncSessionStats FinishedSession(std::uint64_t requestId) {
+    SyncSessionStats s;
+    s.Valid = true;
+    s.RequestId = requestId;
+    s.Mode = "full";
+    s.ViewId = "view-1";
+    s.Query = "status = Open";
+    return s;
+}
+
+} // namespace
+
+TEST_CASE("PickGridSearchLine: blocking error > tracker rejection > warning > hint") {
+    const ParseMessage none;
+    CHECK(PickGridSearchLine(none, none, false).Kind == GridSearchLineKind::None);
+    CHECK_FALSE(PickGridSearchLine(none, none, false).Msg.IsError());
+
+    const GridSearchLine blocking = PickGridSearchLine(Blocking(), Rejected(), true);
+    CHECK(blocking.Kind == GridSearchLineKind::BlockingError);
+    CHECK(blocking.Msg.Id == ParseMessageId::QueryUnbalancedOpen);
+
+    const GridSearchLine rejection = PickGridSearchLine(UnknownField(), Rejected(), true);
+    CHECK(rejection.Kind == GridSearchLineKind::TrackerRejection);
+    CHECK(rejection.Msg.Id == ParseMessageId::QueryRejectedByTracker);
+    CHECK(rejection.Msg.Arg == "Field 'sprintt' does not exist");
+
+    // An unknown field is the tracker's call (the catalog may be stale): a warning, not a block.
+    CHECK(PickGridSearchLine(UnknownField(), none, true).Kind == GridSearchLineKind::Warning);
+    const GridSearchLine dropped = PickGridSearchLine(Dropped(), none, false);
+    CHECK(dropped.Kind == GridSearchLineKind::Warning);
+    CHECK(dropped.Msg.Id == ParseMessageId::QueryClausesDropped);
+
+    const GridSearchLine hint = PickGridSearchLine(none, none, true);
+    CHECK(hint.Kind == GridSearchLineKind::Hint);
+    CHECK_FALSE(hint.Msg.IsError());
+}
+
+TEST_CASE("GridSearchQueryProblem: each backend's dialect, and what a subset tracker will ignore") {
+    // A structural fault blocks on every backend.
+    const ParseMessage open = GridSearchQueryProblem("(status = Open", GridSearchBackend::Jira, nullptr);
+    CHECK(open.Id == ParseMessageId::QueryUnbalancedOpen);
+    CHECK(JqlQueryValidate::IsBlockingQueryError(open));
+    CHECK(GridSearchQueryProblem("(status = \"Open\"", GridSearchBackend::GitHub, nullptr).Id ==
+          ParseMessageId::QueryUnbalancedOpen);
+    CHECK(GridSearchQueryProblem("(status = \"Open\"", GridSearchBackend::Linear, nullptr).Id ==
+          ParseMessageId::QueryUnbalancedOpen);
+
+    // An OR on a GitHub pane is said before Enter, as a warning that does not block.
+    const ParseMessage githubOr =
+        GridSearchQueryProblem("status = \"Open\" OR status = \"Closed\"", GridSearchBackend::GitHub, nullptr);
+    CHECK(githubOr.Id == ParseMessageId::QueryClausesDropped);
+    CHECK_FALSE(githubOr.Arg.empty());
+    CHECK_FALSE(JqlQueryValidate::IsBlockingQueryError(githubOr));
+    CHECK_FALSE(GridSearchQueryProblem("status = \"Open\"", GridSearchBackend::GitHub, nullptr).IsError());
+
+    // Linear: JQL structure, no Jira field names (team is Linear's), and its translator's own warning.
+    CHECK_FALSE(GridSearchQueryProblem("team = \"Core\"", GridSearchBackend::Linear, nullptr).IsError());
+    CHECK(GridSearchQueryProblem("status = \"Open\" OR status = \"Done\"", GridSearchBackend::Linear, nullptr).Id ==
+          ParseMessageId::QueryClausesDropped);
+
+    // Jira runs every clause: an OR is not a warning there. Plane is field:value structure only.
+    CHECK_FALSE(GridSearchQueryProblem("status = Open OR status = Done", GridSearchBackend::Jira, nullptr).IsError());
+    CHECK_FALSE(GridSearchQueryProblem("state:done", GridSearchBackend::Plane, nullptr).IsError());
+}
+
+TEST_CASE("GridSearchValidationStale: unchanged text is validated again when what it was checked against moves") {
+    CHECK_FALSE(GridSearchValidationStale("status = Open", "status = Open", "Jira", "Jira", 3, 3));
+    CHECK(GridSearchValidationStale("status = Ope", "status = Open", "Jira", "Jira", 3, 3));
+    // The pane moved to another backend under the same text: another dialect reads it.
+    CHECK(GridSearchValidationStale("status = Open", "status = Open", "GitHub", "Jira", 3, 3));
+    // The catalog loaded or refreshed: an unknown field may now be known, or the other way round.
+    CHECK(GridSearchValidationStale("status = Open", "status = Open", "Jira", "Jira", 4, 3));
+}
+
+TEST_CASE("ResolveQueryRejectWatch: a refusal of this view's query resolves the watch") {
+    QueryRejectWatch w = ArmedWatch();
+    SyncSessionStats s = FinishedSession(5);
+    s.Error = "Field 'sprintt' does not exist";
+    bool resolved = false;
+    const ParseMessage msg = ResolveQueryRejectWatch(w, s, resolved);
+    CHECK(resolved);
+    CHECK_FALSE(w.Armed);
+    CHECK(msg.Id == ParseMessageId::QueryRejectedByTracker);
+    CHECK(msg.Arg == "Field 'sprintt' does not exist");
+}
+
+TEST_CASE("ResolveQueryRejectWatch: a clean session resolves with nothing to show") {
+    QueryRejectWatch w = ArmedWatch();
+    bool resolved = false;
+    const ParseMessage msg = ResolveQueryRejectWatch(w, FinishedSession(5), resolved);
+    CHECK(resolved);
+    CHECK_FALSE(w.Armed);
+    CHECK_FALSE(msg.IsError());
+}
+
+TEST_CASE("ResolveQueryRejectWatch: an outage is never the tracker's refusal") {
+    SUBCASE("transient error") {
+        QueryRejectWatch w = ArmedWatch();
+        SyncSessionStats s = FinishedSession(5);
+        s.Error = "Could not reach the tracker";
+        s.ErrorTransient = true;
+        bool resolved = false;
+        CHECK_FALSE(ResolveQueryRejectWatch(w, s, resolved).IsError());
+        CHECK(resolved);
+        CHECK_FALSE(w.Armed);
+    }
+}
+
+TEST_CASE("ResolveQueryRejectWatch: a cancelled session of the same query keeps waiting for the next one") {
+    // Enter on the same query while its session is in flight cancels that session and parks a new one.
+    QueryRejectWatch w = ArmedWatch();
+    SyncSessionStats cancelled = FinishedSession(5);
+    smatchet::sync::NoteSessionEndedWithoutResult(cancelled);
+    REQUIRE(cancelled.Cancelled);
+    bool resolved = true;
+    CHECK_FALSE(ResolveQueryRejectWatch(w, cancelled, resolved).IsError());
+    CHECK_FALSE(resolved);
+    CHECK(w.Armed);
+
+    SyncSessionStats refused = FinishedSession(6);
+    refused.Error = "Field 'sprintt' does not exist";
+    const ParseMessage msg = ResolveQueryRejectWatch(w, refused, resolved);
+    CHECK(resolved);
+    CHECK_FALSE(w.Armed);
+    CHECK(msg.Id == ParseMessageId::QueryRejectedByTracker);
+}
+
+TEST_CASE("ResolveQueryRejectWatch: any other session leaves the watch armed") {
+    bool resolved = true;
+    SUBCASE("stale request id (the session before the apply)") {
+        QueryRejectWatch w = ArmedWatch();
+        SyncSessionStats s = FinishedSession(4);
+        s.Error = "old error";
+        CHECK_FALSE(ResolveQueryRejectWatch(w, s, resolved).IsError());
+        CHECK_FALSE(resolved);
+        CHECK(w.Armed);
+    }
+    SUBCASE("another view's session") {
+        QueryRejectWatch w = ArmedWatch();
+        SyncSessionStats s = FinishedSession(6);
+        s.ViewId = "view-2";
+        s.Error = "rejected";
+        CHECK_FALSE(ResolveQueryRejectWatch(w, s, resolved).IsError());
+        CHECK_FALSE(resolved);
+        CHECK(w.Armed);
+    }
+    SUBCASE("another query's session (an older apply finishing late)") {
+        QueryRejectWatch w = ArmedWatch();
+        SyncSessionStats s = FinishedSession(6);
+        s.Query = "status = Done";
+        s.Error = "rejected";
+        CHECK_FALSE(ResolveQueryRejectWatch(w, s, resolved).IsError());
+        CHECK_FALSE(resolved);
+        CHECK(w.Armed);
+    }
+    SUBCASE("no session recorded yet") {
+        QueryRejectWatch w = ArmedWatch();
+        CHECK_FALSE(ResolveQueryRejectWatch(w, SyncSessionStats(), resolved).IsError());
+        CHECK_FALSE(resolved);
+        CHECK(w.Armed);
+    }
+    SUBCASE("a watch that is not armed") {
+        QueryRejectWatch w = ArmedWatch();
+        w.Armed = false;
+        SyncSessionStats s = FinishedSession(5);
+        s.Error = "rejected";
+        CHECK_FALSE(ResolveQueryRejectWatch(w, s, resolved).IsError());
+        CHECK_FALSE(resolved);
+    }
+}

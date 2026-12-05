@@ -20,6 +20,12 @@
 //   4. TitleSearch goes through the shared matcher (docs/plans/input-ux-w2-one-matcher.md): the
 //      words match in any order and any case, and when no row holds them as written the titles
 //      that hold their letters in order are shown instead.
+//   5. The line under the box (docs/plans/input-ux-w3-filter-without-jql.md S3): a query with an
+//      unbalanced parenthesis is explained under the box and Enter leaves the view's query alone
+//      (registered in the TolerantParse group); a query the tracker refuses has the tracker's text
+//      under the box, an edit clears it, and the refusal stays under the pane it was applied in
+//      after focus moves to another pane. The refusal is scripted on the live fake client
+//      (FakeTrackerClient::SetFetchIssuesError, a non-transient InvalidRequest).
 //
 // HOW IT REACHES PRODUCTION — there is no standalone widget to instantiate; instead it
 // drives the LIVE box the booted app already renders, observing the result through the live
@@ -37,9 +43,13 @@
 
 #include "AppController.h"
 #include "Commands/Scenarios/UiTestScenario.h" // SmatchetActiveUiTestAppController
+#include "FakeTrackerClient.h"                 // SetFetchIssuesError: the tracker refuses the next fetch
 #include "GridPane.h"                          // GridPane, CachedTicket, gridSearchBuf, gridState
-#include "SmatchetGridUiSupport.h"             // GridSearchFiltersRows
-#include "SmatchetUiSession.h"                 // UiDrawSession, focusedPane(), cfg
+#include "ITrackerBackend.h"
+#include "SmatchetGridUiSupport.h" // GridSearchFiltersRows
+#include "SmatchetUiSession.h"     // UiDrawSession, focusedPane(), cfg
+#include "Tracker/TrackerFieldValueParseExplain.h"
+#include "Ui/SmatchetInlineError.h" // InlineErrorTextForTests: the line under the box
 
 #include "imgui.h"
 #include "imgui_internal.h" // ImGuiWindow, FindWindowByName
@@ -341,6 +351,191 @@ void RegisterTitleSearchUsesTheSharedMatcher(ImGuiTestEngine* engine) {
     };
 }
 
+// Case 5 — a query that cannot be sent: the reason is under the box while it is typed, and Enter leaves the
+// view's query alone (no toast: the line already says why).
+void RegisterUnbalancedQueryExplainedEnterKeepsViewQuery(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "TolerantParse", "GridSearch_UnbalancedQueryExplained_EnterKeepsViewQuery");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = PrepareGridSearch(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        smatchet::ui::ResetInlineErrorForTests();
+        const char* kQuery = "(status = Open";
+        ReplaceGridSearch(ctx, kQuery);
+        IM_CHECK_STR_EQ_NO_RET(g_ui.focusedPane().gridSearchBuf, kQuery);
+        const bool explained = YieldUntil(ctx, [] {
+            const TrackerParseExplain::ParseMessage& typed = g_ui.focusedPane().gridSearchTyped;
+            return typed.Id == TrackerParseExplain::ParseMessageId::QueryUnbalancedOpen &&
+                   smatchet::ui::InlineErrorTextForTests() == TrackerParseExplain::DescribeParseMessage(typed);
+        });
+        IM_CHECK_NO_RET(explained);
+
+        // A sentinel only the production apply could overwrite: Enter must leave it in place.
+        const std::string queryBefore = g_ui.cfg.JqlQuery;
+        g_ui.cfg.JqlQuery = "zqx-sentinel-query";
+        ctx->KeyPress(ImGuiKey_Enter);
+        for (int i = 0; i < 5; ++i) {
+            ctx->Yield();
+        }
+        IM_CHECK_STR_EQ_NO_RET(g_ui.cfg.JqlQuery.c_str(), "zqx-sentinel-query");
+        IM_CHECK_STR_EQ_NO_RET(g_ui.focusedPane().gridSearchBuf, kQuery); // the text stays, to be fixed
+        g_ui.cfg.JqlQuery = queryBefore;
+
+        ReplaceGridSearch(ctx, ""); // teardown
+        g_ui.focusedPane().gridSearchBuf[0] = '\0';
+        smatchet::ui::ResetInlineErrorForTests();
+    };
+}
+
+const char* kRefusalReason = "Field 'zqxrefused' does not exist or you do not have permission to view it.";
+
+// Scripts the next fetches of `app`'s focused backend to fail as Jira refuses a query. Returns the client so the
+// caller can restore it, or null (after a failed check) when the backend is not the fixture's fake.
+smatchet_tests::FakeTrackerClient* ScriptRefusal(AppController* app, std::shared_ptr<ITrackerBackend>& hold) {
+    hold = app->BackendShared();
+    auto* fake = dynamic_cast<smatchet_tests::FakeTrackerClient*>(hold.get());
+    IM_CHECK_NO_RET(fake != nullptr);
+    if (fake != nullptr) {
+        fake->SetFetchIssuesError(TrackerErrorInvalidRequest(kRefusalReason, 400));
+    }
+    return fake;
+}
+
+// Serves `rows` again (the fixture's own rows) and re-syncs, so sibling tests start from a loaded grid.
+void RestoreFetches(ImGuiTestContext* ctx, AppController* app, smatchet_tests::FakeTrackerClient* fake,
+                    const std::vector<CachedTicket>& rows) {
+    fake->SetFetchIssuesResult(rows, /*fullSyncCompleted=*/true);
+    app->SyncWithBackend();
+    IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return !app->IsSyncPendingOrActive(); }));
+}
+
+bool RefusalShownOn(const GridPane& pane) {
+    return pane.gridSearchRejection.Id == TrackerParseExplain::ParseMessageId::QueryRejectedByTracker &&
+           pane.gridSearchRejection.Arg == kRefusalReason;
+}
+
+// Case 6 — the tracker refuses an applied query: its text is under the box, and the next edit clears it.
+void RegisterTrackerRefusalShownUnderBox(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSearch", "Jql_TrackerRefusalShownUnderBox_EditClearsIt");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = PrepareGridSearch(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        const std::vector<CachedTicket> rows = app->GetActiveTickets();
+        std::shared_ptr<ITrackerBackend> hold;
+        smatchet_tests::FakeTrackerClient* fake = ScriptRefusal(app, hold);
+        if (fake == nullptr) {
+            return;
+        }
+        smatchet::ui::ResetInlineErrorForTests();
+        const char* kQuery = "summary ~ zqxrefused";
+        ReplaceGridSearch(ctx, kQuery);
+        ctx->KeyPress(ImGuiKey_Enter);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return g_ui.cfg.JqlQuery == kQuery; })); // the apply went through
+        const bool refused = YieldUntil(ctx, [] { return RefusalShownOn(g_ui.focusedPane()); }, 1200);
+        IM_CHECK_NO_RET(refused);
+        if (refused) {
+            const std::string expected =
+                TrackerParseExplain::DescribeParseMessage(g_ui.focusedPane().gridSearchRejection);
+            IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return smatchet::ui::InlineErrorTextForTests() == expected; }));
+            IM_CHECK_NO_RET(expected.find(kRefusalReason) != std::string::npos); // the tracker's own words
+        }
+
+        // The answer was about the text that was there: an edit drops it (Enter left the box, so click back in).
+        ReplaceGridSearch(ctx, "summary ~ zqxrefused2");
+        IM_CHECK_STR_EQ_NO_RET(g_ui.focusedPane().gridSearchBuf, "summary ~ zqxrefused2");
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.focusedPane().gridSearchRejection.IsError(); }));
+
+        ReplaceGridSearch(ctx, ""); // teardown
+        g_ui.focusedPane().gridSearchBuf[0] = '\0';
+        RestoreFetches(ctx, app, fake, rows);
+        smatchet::ui::ResetInlineErrorForTests();
+    };
+}
+
+// Case 7 — the refusal belongs to the pane it was applied in: it is read from that pane's own sync stats, keeps
+// showing under that pane's box after focus moves to a second pane, and never shows under the second pane's.
+void RegisterTrackerRefusalStaysOnItsPane(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSearch", "Jql_TrackerRefusalStaysOnItsPane_WhenUnfocused");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = PrepareGridSearch(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        IM_CHECK_NO_RET(g_ui.gridPanes.size() == 1);
+        if (g_ui.gridPanes.size() != 1) {
+            return;
+        }
+        const std::string primaryId = g_ui.gridPanes.front().id;
+        const std::vector<CachedTicket> rows = app->GetActiveTickets();
+        std::shared_ptr<ITrackerBackend> hold; // the primary pane's client; the second pane gets a fresh one
+        smatchet_tests::FakeTrackerClient* fake = ScriptRefusal(app, hold);
+        if (fake == nullptr) {
+            return;
+        }
+
+        // A second pane beside the primary, so both headers draw in the same frame. The first-run Whisper banner
+        // would float over the header row and take the "+" click.
+        g_ui.cfg.WhisperSetupCompleted = true;
+        ctx->SetRef(kPrimaryWindow);
+        ctx->ItemClick("+##PaneAdd");
+        const bool paneAdded = YieldUntil(ctx, [] { return g_ui.gridPanes.size() == 2; }) &&
+                               YieldUntil(ctx, [] { return !g_ui.gridPanes[1].cachedWindowName.empty(); });
+        IM_CHECK_NO_RET(paneAdded);
+        if (!paneAdded) {
+            RestoreFetches(ctx, app, fake, rows);
+            return;
+        }
+        const std::string paneTwoId = g_ui.gridPanes[1].id;
+        const std::string paneTwoRef = std::string("//") + g_ui.gridPanes[1].cachedWindowName;
+        ctx->DockInto(paneTwoRef.c_str(), (std::string("//") + kPrimaryWindow).c_str(), ImGuiDir_Right);
+        const bool bothVisible =
+            YieldUntil(ctx, [&] { return WindowIsLive(kPrimaryWindow) && WindowIsLive(paneTwoRef.c_str() + 2); });
+        IM_CHECK_NO_RET(bothVisible);
+
+        if (bothVisible) {
+            smatchet::ui::ResetInlineErrorForTests();
+            const char* kQuery = "summary ~ zqxrefused";
+            ReplaceGridSearch(ctx, kQuery); // the click moves focus to the primary pane
+            ctx->KeyPress(ImGuiKey_Enter);
+            IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return g_ui.cfg.JqlQuery == kQuery; }));
+            // Focus moves to the second pane before the answer is read.
+            ctx->WindowFocus(paneTwoRef.c_str());
+            IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return g_ui.focusedPaneId == paneTwoId; }));
+            const bool refused = YieldUntil(
+                ctx,
+                [&] {
+                    const GridPane* primary = FindGridPaneById(g_ui.gridPanes, primaryId);
+                    return primary != nullptr && RefusalShownOn(*primary);
+                },
+                1200);
+            IM_CHECK_NO_RET(refused);
+            if (refused) {
+                const GridPane* primary = FindGridPaneById(g_ui.gridPanes, primaryId);
+                const std::string expected = TrackerParseExplain::DescribeParseMessage(primary->gridSearchRejection);
+                IM_CHECK_NO_RET(g_ui.focusedPaneId == paneTwoId); // read while the primary pane is not the focused one
+                IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return smatchet::ui::InlineErrorTextForTests() == expected; }));
+            }
+            const GridPane* paneTwo = FindGridPaneById(g_ui.gridPanes, paneTwoId);
+            IM_CHECK_NO_RET(paneTwo != nullptr && !paneTwo->gridSearchRejection.IsError() &&
+                            !paneTwo->gridSearchRejectWatch.Armed);
+        }
+
+        // Teardown: close the second pane, empty the primary box, serve the fixture rows again.
+        if (GridPane* paneTwo = FindGridPaneById(g_ui.gridPanes, paneTwoId)) {
+            paneTwo->open = false;
+        }
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.gridPanes.size() == 1; }));
+        if (GridPane* primary = FindGridPaneById(g_ui.gridPanes, primaryId)) {
+            primary->gridSearchBuf[0] = '\0';
+        }
+        RestoreFetches(ctx, app, fake, rows);
+        smatchet::ui::ResetInlineErrorForTests();
+    };
+}
+
 } // namespace
 
 // Registration entry point — called once from SmatchetRegisterAllUiTests (ui_tests_registry.cpp)
@@ -350,6 +545,9 @@ extern "C" void SmatchetRegisterGridSearchApplyTests(ImGuiTestEngine* engine) {
     RegisterJqlReplacesViewQuery(engine);
     RegisterTicketKeyJumpsToLoadedRow(engine);
     RegisterTitleSearchUsesTheSharedMatcher(engine);
+    RegisterUnbalancedQueryExplainedEnterKeepsViewQuery(engine);
+    RegisterTrackerRefusalShownUnderBox(engine);
+    RegisterTrackerRefusalStaysOnItsPane(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

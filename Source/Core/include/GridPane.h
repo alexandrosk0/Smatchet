@@ -18,6 +18,7 @@
 #include "CachedTicketTypes.h"
 #include "SpreadsheetState.h"
 #include "TicketGridModel.h"
+#include "Ui/GridSearchBoxPure.h"
 
 #include <chrono>
 #include <cstddef>
@@ -79,6 +80,19 @@ struct GridPane {
     /// unsigned so this header stays free of ImGui). Lets the next frame tell whether an Esc was
     /// aimed at this box before the box draws.
     unsigned int gridSearchInputId = 0;
+    /// The search box's validation memo: the text last validated, with what that validation read (the pane's backend
+    /// key and its field-catalog revision), and its verdict. Re-validated only when one of the three changes
+    /// (GridSearchValidationStale), never once a frame.
+    std::string gridSearchCheckedText;
+    std::string gridSearchCheckedBackend;
+    std::uint64_t gridSearchCheckedCatalogRev = 0;
+    TrackerParseExplain::ParseMessage gridSearchTyped;
+    /// The tracker's refusal of the last query applied from the box (QueryRejectedByTracker), shown under it until
+    /// the next edit, the next apply or a view switch; and the watch that waits for that answer in the pane's own
+    /// sync stats.
+    TrackerParseExplain::ParseMessage gridSearchRejection;
+    /// Its ViewId outlives the answer, so a view switch can clear the rejection it left.
+    smatchet::gridsearch::QueryRejectWatch gridSearchRejectWatch;
     /// RAW box text the cached projection was built from — raw, not the effective filter, so
     /// a classification flip alone still invalidates it.
     char lastSearchBuf[kGridSearchBufSize] = {};
