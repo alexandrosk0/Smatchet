@@ -4,7 +4,7 @@
 - **Priority**: P2
 - **Date**: 2026-11-17
 - **Observed on**: PR #2440, `Bucket-E UI tests (Mesa headless GL)`, workflow run 44003734158, head `4adb75f`. First attempt 249 of 251; a re-run of the failed job on the same head passed. The previous head, `933b940`, has the same code and passed 251 of 251.
-- **Status**: fix in review (branch `claude/bucket-e-splitter-flake-fix`); archive once Bucket-E shows no recurrence over the following runs (see § Diagnosis 2026-12-05)
+- **Status**: fix merged in #2615; archive after a Bucket-E run shows an in-step retry passing and no recurrence (see § Diagnosis 2026-12-05 and `2026-12-05-bucket-e-clean-attempt-treated-as-collapse`)
 - **Recurred**: 2026-12-04, PR #2596 (see § Recurrence 2026-12-04). Priority raised P3 to P2: the case has now failed on code-identical heads in at least three separate runs (#2440, develop run 44917896468 via the retry-profile entry, #2596), each costing a manual re-run of a blocking lane.
 
 ## What happened
