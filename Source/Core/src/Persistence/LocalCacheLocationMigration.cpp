@@ -552,6 +552,20 @@ LegacyCacheImportResult FinishUnreadable(const std::string& target, const char* 
     return result;
 }
 
+/// No readable legacy file could be used. A file that is only locked may hold queued writes, so it is borrowed for this
+/// session instead of creating the empty target: once the target exists no later start imports anything, and its
+/// queue would be stranded. Only when nothing is locked is every file truly corrupt.
+LegacyCacheImportResult FinishWithoutUsableCopy(const std::string& target, const ProbeSet& probes, const char* busyWhy,
+                                                const char* corruptWhy) {
+    if (!probes.Busy.empty()) {
+        // Its probe stopped at the lock before the schema check could run; the open of a borrowed file never
+        // rebuilds it, and a file that turns out to hold triggers or views is a risk only a user-owned file can
+        // pose here.
+        return UseLegacy(probes.Busy.front(), busyWhy);
+    }
+    return FinishUnreadable(target, corruptWhy);
+}
+
 /// Pick, copy, verify and publish, under the init-lock.
 LegacyCacheImportResult ImportWithProbes(const std::string& target, const ProbeSet& probes,
                                          const LegacyCacheImportOptions& options) {
@@ -573,13 +587,8 @@ LegacyCacheImportResult ImportWithProbes(const std::string& target, const ProbeS
         return result;
     }
     if (probes.Readable.empty()) {
-        if (!probes.Busy.empty()) {
-            // Its probe stopped at the lock before the schema check could run; the open of a borrowed file never
-            // rebuilds it, and a file that turns out to hold triggers or views is a risk only a user-owned file can
-            // pose here.
-            return UseLegacy(probes.Busy.front(), "every legacy cache is locked by another process");
-        }
-        return FinishUnreadable(target, "every legacy cache is corrupt");
+        return FinishWithoutUsableCopy(target, probes, "every legacy cache is locked by another process",
+                                       "every legacy cache is corrupt");
     }
 
     const std::string tmpBase = target + ".import-" + std::to_string(static_cast<long long>(std::time(nullptr))) + "-" +
@@ -625,7 +634,8 @@ LegacyCacheImportResult ImportWithProbes(const std::string& target, const ProbeS
         LOG_INFO("LocalCacheLocationMigration: imported '%s' into '%s'", best.Path.c_str(), target.c_str());
         return result;
     }
-    return FinishUnreadable(target, "every legacy cache failed its copy");
+    return FinishWithoutUsableCopy(target, probes, "every readable legacy cache failed its copy; the others are locked",
+                                   "every legacy cache failed its copy");
 }
 
 /// Steps 4-7 under the init-lock, then the report of every other candidate the user should hear about: readable ones
