@@ -15,13 +15,6 @@
 #include <fstream>
 #include <string>
 
-#if defined(_WIN32)
-#include <direct.h>
-#else
-#include <sys/stat.h>
-#include <unistd.h>
-#endif
-
 TEST_CASE("ConfigManager::SetUserDataDirectory normalizes backslashes and trailing separator") {
     // Backslashes are converted to forward slashes; missing trailing slash is appended.
     ConfigManager::SetUserDataDirectory("C:\\Users\\dev\\AppData\\Smatchet");
@@ -161,33 +154,12 @@ TEST_CASE("ConfigManager fresh-install defaults: ReadOnlyMode=true when no confi
     // Hostile fresh-install scenario — point ConfigManager at an empty directory with no
     // smatchet_config.json, then Load(). The "first-launch protection" should kick in:
     // ReadOnlyMode flips to true even though TrackerConfig's struct default is false.
-    const char* envTmp = nullptr;
-#if defined(_WIN32)
-    envTmp = std::getenv("TEMP");
-    if (!envTmp)
-        envTmp = std::getenv("TMP");
-    if (!envTmp)
-        envTmp = "C:\\Windows\\Temp";
-    const char sep = '\\';
-#else
-    envTmp = std::getenv("TMPDIR");
-    if (!envTmp)
-        envTmp = "/tmp";
-    const char sep = '/';
-#endif
-    std::string emptyDir = std::string(envTmp) + sep + "smatchet_freshinstall_test";
-#if defined(_WIN32)
-    ::_mkdir(emptyDir.c_str());
-#else
-    ::mkdir(emptyDir.c_str(), 0755);
-#endif
-    if (emptyDir.back() != sep)
-        emptyDir.push_back(sep);
-
-    ConfigManager::SetUserDataDirectory(emptyDir);
+    // The guard's private dir is removed with its contents when the case ends; its seeded
+    // config is deleted first so the directory starts empty.
+    smatchet_tests::TestEnvGuard env;
+    const std::string cfgPath = env.DirWithSep() + "smatchet_config.json";
+    REQUIRE(std::remove(cfgPath.c_str()) == 0);
     ConfigManager::InvalidateCache();
-    // Ensure no leftover config from a previous run.
-    std::remove((emptyDir + "smatchet_config.json").c_str());
 
     const TrackerConfig cfg = ConfigManager::Load();
     CHECK(cfg.ReadOnlyMode == true);
@@ -195,7 +167,6 @@ TEST_CASE("ConfigManager fresh-install defaults: ReadOnlyMode=true when no confi
     CHECK(cfg.ShowPreferencesWindow == true);
 
     // With a config file present (read_only_mode explicitly false), the override is gone.
-    const std::string cfgPath = emptyDir + "smatchet_config.json";
     {
         std::ofstream f(cfgPath, std::ios::binary | std::ios::trunc);
         f << "{\"read_only_mode\":false}";
@@ -203,16 +174,6 @@ TEST_CASE("ConfigManager fresh-install defaults: ReadOnlyMode=true when no confi
     ConfigManager::InvalidateCache();
     const TrackerConfig cfgWithFile = ConfigManager::Load();
     CHECK(cfgWithFile.ReadOnlyMode == false);
-
-    // Tidy up.
-    std::remove(cfgPath.c_str());
-    ConfigManager::SetUserDataDirectory("");
-    ConfigManager::InvalidateCache();
-#if defined(_WIN32)
-    ::_rmdir(emptyDir.c_str());
-#else
-    ::rmdir(emptyDir.c_str());
-#endif
 }
 
 TEST_CASE("ConfigManager SMATCHET_DB_PATH env var overrides db_path on Load") {

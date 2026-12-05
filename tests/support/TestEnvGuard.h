@@ -18,31 +18,35 @@
 //     TEST_CASE("something") {
 //         smatchet_tests::TestEnvGuard env;     // dir created + ConfigManager redirected
 //         // ... exercise code that calls ConfigManager::GetConfigPath() etc.
-//     }                                          // dir + config removed on ~TestEnvGuard
+//     }                                          // dir and everything in it removed on ~TestEnvGuard
 //
 // Header-only so the test target picks it up via `target_include_directories(...
-// tests/support)`. C++14-compliant — no external deps beyond stdlib + ConfigManager.h.
+// tests/support)`. C++14-compliant; needs ConfigManager, BackendAuditTrail and ghc::filesystem, which every
+// test binary that includes it links.
 
 #ifndef SMATCHET_TESTS_SUPPORT_TEST_ENV_GUARD_H
 #define SMATCHET_TESTS_SUPPORT_TEST_ENV_GUARD_H
 
+#include "BackendAuditTrail.h"
 #include "ConfigManager.h"
+
+#include <ghc/filesystem.hpp>
 
 #include <atomic>
 #include <cerrno>
 #include <chrono>
-#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 
 #if defined(_WIN32)
 #include <direct.h>
 #include <process.h> // ::_getpid
 #else
 #include <sys/stat.h> // ::mkdir
-#include <unistd.h>   // ::rmdir, ::getpid
+#include <unistd.h>   // ::getpid
 #endif
 
 namespace smatchet_tests {
@@ -102,17 +106,22 @@ class TestEnvGuard {
     }
 
     ~TestEnvGuard() {
-        // Best-effort cleanup. Order matters: clear the cache first so any subsequent
-        // ConfigManager::Load() in the next case re-reads from disk rather than returning
-        // our values.
-        std::remove((dirWithSep_ + "smatchet_config.json").c_str());
+        // The audit writer is async. Drain it while the dir is still current so queued lines land here, not in the
+        // working directory; reset the dir and the config cache so the next case re-reads from disk; drain again
+        // for a line that was in flight across the reset. A write during remove_all would recreate a file and fail
+        // the final directory removal.
+        (void)BackendAuditTrail::WaitForPendingWrites(std::chrono::seconds(5));
         ConfigManager::SetUserDataDirectory("");
         ConfigManager::InvalidateCache();
-#if defined(_WIN32)
-        ::_rmdir(dir_.c_str());
-#else
-        ::rmdir(dir_.c_str());
-#endif
+        (void)BackendAuditTrail::WaitForPendingWrites(std::chrono::seconds(5));
+        // Recursive: a case that runs the real persistence paths leaves more than the config behind (the
+        // never-deleted `<file>.lock` sidecars, audit, views, panes, attachment caches), and an empty-only rmdir
+        // then kept the whole dir in TMPDIR for good. Errors are ignored so cleanup never masks the test's own
+        // result and a destructor never throws.
+        if (!dir_.empty()) {
+            std::error_code ec;
+            ghc::filesystem::remove_all(dir_, ec);
+        }
     }
 
     TestEnvGuard(const TestEnvGuard&) = delete;

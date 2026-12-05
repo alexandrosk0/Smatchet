@@ -1859,6 +1859,9 @@ TrackerRoster MakeRoster(const std::vector<std::pair<std::string, std::string>>&
 
 // A service wired to a fake backend that supports rosters, with a Jira-keyed cache the tests can seed.
 struct DeltaRig {
+    // First member, so it outlives the service's join in ~DeltaRig: a sync started without views reads (and, when
+    // there are none, seeds) the views file on its worker, which must land in a private dir, not the working dir.
+    smatchet_tests::TestEnvGuard env;
     FakeTicketSyncDeps deps;
     FakeTrackerClient* fake = static_cast<FakeTrackerClient*>(deps.BackendImpl.get());
     TicketSyncService svc{deps};
