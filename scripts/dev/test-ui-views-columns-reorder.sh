@@ -43,6 +43,9 @@ evaluate_ui_json() {
         echo "Passed: 0  Failed: 1"
         return 1
     fi
+    # Both counts must be plain integers (null / string / negative would make the numeric
+    # compare below error out inside an `if` and fall through to a green exit).
+    ui_test_require_counts "$passed" "$failed" || return 1
     # #77 zero-test guard: the substring FILTER matching ZERO registered tests
     # yields passed=0 failed=0. Without this a vanished/renamed suite passes green.
     if [ "$passed" -eq 0 ] && [ "$failed" -eq 0 ]; then
@@ -70,7 +73,11 @@ run_selftest() {
         echo "test-ui-views-columns-reorder --selftest: FAIL — a failing run passed" >&2
         return 1
     fi
-    echo "test-ui-views-columns-reorder --selftest: PASS — zero-test guard fires; healthy passes; failures fail."
+    if evaluate_ui_json '{"data":{"passed":null,"failed":0,"log":"ok"}}' >/dev/null 2>&1; then
+        echo "test-ui-views-columns-reorder --selftest: FAIL — a null passed count passed" >&2
+        return 1
+    fi
+    echo "test-ui-views-columns-reorder --selftest: PASS — zero-test guard fires; healthy passes; failures and non-integer counts fail."
     return 0
 }
 

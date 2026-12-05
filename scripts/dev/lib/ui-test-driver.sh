@@ -66,6 +66,22 @@
 #       True when the last ui_test_capture hit its timeout (exit 124, or 137
 #       after the -k KILL) — callers report it as a FAILED row.
 #
+#   ui_test_require_int <name> <value>
+#       Returns 0 only when <value> is a canonical non-negative integer: digits
+#       only (no empty, sign, space, `None`/`null`, decimal point), no leading
+#       zero (`03`), at most 9 digits (so shell arithmetic can never overflow).
+#       Otherwise prints `<driver>: FAIL - <name> is not a non-negative integer
+#       (got ...)` to stderr and returns 1.
+#   ui_test_require_counts <passed> <failed>
+#       The guard every ui_test.run driver calls on the parsed envelope counts,
+#       right after its own "could not parse" check and BEFORE any numeric
+#       compare: a missing or non-integer field is a FAILED run, never a pass
+#       (`[ "None" -eq 0 ]` errors inside an `if`, falls through, and exits 0 —
+#       tooling 2026-11-29-ui-test-drivers-do-not-guard-counts-as-integers).
+#       On a bad count it prints the reason to stderr and `Passed: 0  Failed: 1`
+#       to stdout and returns 1; the driver does `|| exit 1`. tests/bats/
+#       ui_driver_filters.bats holds every driver to calling it.
+#
 # A driver whose run cannot use the throwaway profile carries a one-line
 # `# ui-test-home: opt-out — <reason>` comment instead of the isolate call;
 # tests/bats/ui_driver_filters.bats holds every driver to one or the other.
@@ -194,3 +210,25 @@ ui_test_capture() {
 }
 
 ui_test_timed_out() { [ "${UI_TEST_RC:-0}" -eq 124 ] || [ "${UI_TEST_RC:-0}" -eq 137 ]; }
+
+ui_test_require_int() {
+    local name="$1" value="${2-}" ok=1
+    case "$value" in
+        '' | *[!0-9]*) ok=0 ;;
+        0?*) ok=0 ;;
+    esac
+    [ "${#value}" -le 9 ] || ok=0
+    if [ "$ok" -eq 0 ]; then
+        printf '%s: FAIL - %s is not a non-negative integer (got %q).\n' "$(_ui_test_tag)" "$name" "$value" >&2
+        return 1
+    fi
+    return 0
+}
+
+ui_test_require_counts() {
+    if ui_test_require_int passed "${1-}" && ui_test_require_int failed "${2-}"; then
+        return 0
+    fi
+    echo "Passed: 0  Failed: 1"
+    return 1
+}

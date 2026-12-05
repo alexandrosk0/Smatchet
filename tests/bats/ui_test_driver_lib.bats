@@ -576,3 +576,104 @@ EOF
     [ "$n" -ge 10 ]
     [ "$bad" -eq 0 ]
 }
+
+# ===========================================================================
+# ui_test_require_int / ui_test_require_counts: a missing or non-integer count is a failure
+# ===========================================================================
+# tooling 2026-11-29-ui-test-drivers-do-not-guard-counts-as-integers.
+
+# _req_int <value> — run the helper in a fresh shell so a value with spaces / newlines is passed verbatim.
+_req_int() {
+    run bash -c '. "$1"; ui_test_require_int passed "$2"' _ "$LIB" "$1"
+}
+
+@test "require_int accepts canonical non-negative integers" {
+    local v
+    for v in 0 3 42 123456789; do
+        _req_int "$v"
+        [ "$status" -eq 0 ] || { echo "rejected '$v': $output"; false; }
+    done
+}
+
+@test "require_int rejects empty, null, None, text, sign, decimal, leading zero, whitespace, newline and overflow-length values" {
+    local v
+    local bad=("" null None "?" abc "-1" "+3" "3.0" "03" "00" " 3" "3 " "1 2" "0x10" "1234567890" "123456789012345678901234567890"
+        $'3\n' $'\n3' '{"a":1}' 'Traceback (most recent call last)')
+    for v in "${bad[@]}"; do
+        _req_int "$v"
+        [ "$status" -eq 1 ] || { echo "accepted '$v'"; false; }
+        [[ "$output" == *"passed is not a non-negative integer"* ]] || { echo "no reason for '$v': $output"; false; }
+    done
+}
+
+@test "require_int prefixes the driver tag and names the field" {
+    run bash -c '. "$1"; ui_test_require_int failed null' my-driver.sh "$LIB"
+    [ "$status" -eq 1 ]
+    [[ "$output" == "my-driver: FAIL - failed is not a non-negative integer (got null)."* ]]
+}
+
+@test "require_counts passes valid counts silently and fails closed with the Passed/Failed row otherwise" {
+    run bash -c '. "$1"; ui_test_require_counts 5 0' _ "$LIB"
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+    local pair
+    for pair in "None 0" "5 None" "'' 0" "0 ''" "abc 0" "0 -1" "3 03"; do
+        eval "set -- $pair"
+        run bash -c '. "$1"; ui_test_require_counts "$2" "$3"' _ "$LIB" "$1" "$2"
+        [ "$status" -eq 1 ] || { echo "accepted: $pair"; false; }
+        [[ "$output" == *"Passed: 0  Failed: 1"* ]] || { echo "no row for $pair: $output"; false; }
+    done
+    run bash -c '. "$1"; ui_test_require_counts' _ "$LIB"
+    [ "$status" -eq 1 ]
+}
+
+# _env_stub <path> <envelope-json> — a stub exe that prints the given ui_test.run envelope.
+_env_stub() {
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" '"'"'%s'"'"'\n' "$2" > "$1"
+    chmod +x "$1"
+}
+
+@test "a migrated driver exits 1 on a null / string / negative / missing count, and 0 on a good one" {
+    PYTHON="$(_py)" || skip "no working python"
+    export PYTHON
+    cd "$REPO_ROOT"
+    local env rc want
+    local cases=(
+        '{"data":{"passed":5,"failed":0}}|0'
+        '{"data":{"passed":5,"failed":1}}|1'
+        '{"data":{"passed":null,"failed":0}}|1'
+        '{"data":{"passed":"x","failed":0}}|1'
+        '{"data":{"passed":-1,"failed":0}}|1'
+        '{"data":{"passed":true,"failed":0}}|1'
+        '{"data":{"passed":3.5,"failed":0}}|1'
+        '{"data":{"passed":1e3,"failed":0}}|1'
+        '{"data":{"passed":5,"failed":false}}|1'
+        '{"data":{"passed":{"error":"boom"},"failed":0}}|1'
+        '{"data":{"passed":0,"failed":0}}|1'
+    )
+    for c in "${cases[@]}"; do
+        env="${c%|*}"
+        want="${c##*|}"
+        _env_stub "$FIX/stub" "$env"
+        rc=0
+        CI="" SMATCHET_EXE="$FIX/stub" SMATCHET_TEST_PORT=0 bash scripts/dev/test-ui-ai-prefs-autosave-flow.sh \
+            > "$FIX/out" 2>&1 < /dev/null || rc=$?
+        [ "$rc" -eq "$want" ] || { echo "envelope $env: exit $rc, wanted $want"; cat "$FIX/out"; false; }
+    done
+}
+
+@test "the older test-callstack-tooltip-hover.sh driver also fails closed on a non-integer count" {
+    PYTHON="$(_py)" || skip "no working python"
+    export PYTHON
+    cd "$REPO_ROOT"
+    local env rc want c
+    for c in '{"data":{"passed":5,"failed":0}}|0' '{"data":{"passed":null,"failed":0}}|1' '{"data":{"passed":-1,"failed":0}}|1' '{"data":{"passed":5,"failed":"x"}}|1'; do
+        env="${c%|*}"
+        want="${c##*|}"
+        _env_stub "$FIX/stub" "$env"
+        rc=0
+        CI="" SMATCHET_EXE="$FIX/stub" SMATCHET_TEST_PORT=0 bash scripts/dev/test-callstack-tooltip-hover.sh \
+            > "$FIX/out" 2>&1 < /dev/null || rc=$?
+        [ "$rc" -eq "$want" ] || { echo "envelope $env: exit $rc, wanted $want"; cat "$FIX/out"; false; }
+    done
+}

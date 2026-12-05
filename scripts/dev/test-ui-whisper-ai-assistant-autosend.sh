@@ -75,6 +75,10 @@ if [ "$PASSED" = "?" ] || [ "$FAILED" = "?" ]; then
     exit 1
 fi
 
+# Both counts must be plain integers: a null / string / negative count would make the
+# numeric compares below error out and fall through to exit 0 (fail-open).
+ui_test_require_counts "$PASSED" "$FAILED" || exit 1
+
 # The filter expects both variants to register (compile-time gated on
 # SMATCHET_WITH_WHISPER + SMATCHET_WITH_AI). If passed=0 we have a registration
 # issue — surface as skip rather than fail so an OFF build doesn't poison

@@ -18,6 +18,11 @@ TEST_PORT="${SMATCHET_TEST_PORT:-58734}"
 # "CallstackTooltipHover" matches all three registered variants.
 FILTER="${UI_TEST_FILTER:-CallstackTooltipHover}"
 
+# Shared bucket-E helpers: ui_test_require_counts (sourced only for the count guard — this older
+# twin of test-ui-callstack-tooltip-hover.sh still runs without the staleness / profile preamble).
+# shellcheck source=scripts/dev/lib/ui-test-driver.sh
+. "$(dirname "$0")/lib/ui-test-driver.sh"
+
 if [ ! -f "$EXE" ]; then
     echo "FAIL: $EXE not found. Build with: cmake --build --preset ninja-ui-test-msvc --target SmatchetStandalone" >&2
     exit 2
@@ -53,6 +58,10 @@ if [ "$PASSED" = "?" ] || [ "$FAILED" = "?" ]; then
     echo "Passed: 0  Failed: 1"
     exit 1
 fi
+
+# Both counts must be plain integers: a null / string / negative count would make the
+# numeric compares below error out and fall through to exit 0 (fail-open).
+ui_test_require_counts "$PASSED" "$FAILED" || exit 1
 
 echo "Passed: $PASSED  Failed: $FAILED"
 # Zero-run floor (fail-open shape Z): a run that produces ZERO results leaves

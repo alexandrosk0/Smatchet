@@ -389,6 +389,26 @@ Applied 2026-12-04 (branch `fi-icon-launchclaim-clock`). The failure map, `IconI
 
 Add a startup sweep of the config folder using `fileio::IsTempSiblingOf` for each config file name, with a grace age so a concurrent writer's live temp is never removed.
 
+# No `test-ui-*.sh` driver checks that the ui_test.run counts are integers
+
+- **Category**: tooling
+- **Priority**: P3
+- **Date**: 2026-11-29
+- **Observed on**: independent review of `scripts/dev/test-ui-whisper-setup-banner.sh` (PR #2573), which was derived from `test-ui-ai-prefs-autosave-flow.sh`.
+- **Status**: applied (2026-12-05; was: open) — `ui_test_require_int` / `ui_test_require_counts` in `scripts/dev/lib/ui-test-driver.sh`, called by every `ui_test.run` driver before any numeric compare; bats ratchet in `tests/bats/ui_driver_filters.bats` (PR #2616)
+
+## What happened
+
+The drivers parse `passed` and `failed` from the `ui_test.run` envelope and compare them with `[ ... -eq 0 ]`. A `null` or string count makes that test error out inside an `if`, which falls through to exit 0, so a broken envelope passes. The new banner driver now rejects non-integer counts; its template and the sibling drivers (about two dozen share the shape) do not. They also capture the exe output with a plain `$(...)`, which can hang if a `--spawn` child holds the pipe open, where `ui_test_capture` avoids that.
+
+## Concrete next action
+
+Move the integer guard (and the `ui_test_capture` capture) into `scripts/dev/lib/ui-test-driver.sh` as one helper, then switch the drivers to it. Cover it with a bats case that feeds a stub envelope with `null`, `"x"` and `-1` counts.
+
+## Resolution
+
+PR #2616. `scripts/dev/lib/ui-test-driver.sh` gained `ui_test_require_int` (canonical non-negative integer, at most 9 digits) and `ui_test_require_counts` (prints `Passed: 0  Failed: 1` and returns 1 on a bad count). Every driver that parses the `ui_test.run` envelope, including the older `scripts/dev/test-callstack-tooltip-hover.sh` twin, calls it before any numeric compare, so a null / string / negative / missing count is a FAILED run. `tests/bats/ui_driver_filters.bats` holds every exe-launching `scripts/dev/test-*.sh` to the guard. The `ui_test_capture` half of this entry was deliberately left out and moved to `2026-12-05-ui-test-drivers-capture-exe-output-with-plain-command-substitution.md`.
+
 # The standalone bootstrap's log level before Initialize has no test
 
 - **Category**: test
