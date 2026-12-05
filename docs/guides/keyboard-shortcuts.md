@@ -101,7 +101,7 @@ bindings still load.
 Once a command has a binding, its combo surfaces automatically at every place
 that command appears:
 
-- **Menu items** show the combo on the right (View, Tools, Help menus, etc.).
+- **Menu items** show the combo on the right (View, Windows, Tools, Help menus, etc.).
 - **Toolbar buttons** show it in their hover tooltip.
 - **Command-palette rows** show it on the right of the row.
 
@@ -188,7 +188,7 @@ Dragging a side bar or the bottom panel into the edge of the window shows "relea
 Log work opens with the caret in **Time spent**, Comments opened from a cell with the
 caret in the comment box, and the long-text editor with the caret in the text (when it
 opens in Preview, the caret goes there once the editor pane is shown).
-Asking for the Assistant (`Ctrl+Shift+A`, **View → Assistant**, or revealing its side bar)
+Asking for the Assistant (`Ctrl+Shift+A`, **Windows → Assistant**, or revealing its side bar)
 puts the caret in the message box. A panel that was already open when the app started
 leaves the keyboard where it is.
 

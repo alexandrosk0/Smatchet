@@ -15,7 +15,7 @@ constexpr char kDefaultDbPath[] = "Smatchet_LocalCache.sqlite";
 constexpr char kDefaultBackendType[] = "Jira";
 
 // UI font size (points). Single source of truth for the default + the legible clamp range so the
-// config default, the load-time clamp, the ui.zoom.* command clamp, and the View > Appearance
+// config default, the load-time clamp, the ui.zoom.* command clamp, and the View
 // menu enable-gates can't drift apart. Default 16 matches the legacy hardcoded value.
 constexpr int kFontSizeDefaultPt = 16;
 constexpr int kFontSizeMinPt = 8;
