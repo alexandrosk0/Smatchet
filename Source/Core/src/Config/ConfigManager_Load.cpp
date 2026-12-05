@@ -274,8 +274,9 @@ void MigrateBugReportHotkeyToKeybindings(const nlohmann::json& j, TrackerConfig&
     }
     // Only fold the legacy pair forward when it actually diverged from the seeded default. A fresh
     // profile (no config file) skips this migration entirely — LoadListFields runs only when the
-    // loaded JSON is non-empty — so the flag stays false; a user who then rebinds
-    // "app.bug_report.open" via the editor and saves would, on the NEXT load, have that
+    // loaded JSON is non-empty (LoadImpl marks the flag applied for that case, see
+    // MarkKeybindingMigrationsAppliedForFreshProfile). A non-empty config can still lack the flag, and a
+    // user who rebinds "app.bug_report.open" via the editor and saves would, on the NEXT load, have that
     // customization clobbered here by the default legacy hotkey. Guarding on legacy-customized
     // keeps the rebind intact while still carrying a genuinely customized / disabled legacy hotkey
     // forward exactly once. ("Ctrl+Shift+B" mirrors the BugReportHotkey default in ConfigManager.h
@@ -701,6 +702,25 @@ void MigrateActionKeysV1(const nlohmann::json& j, TrackerConfig& cfg) {
                  "(migrated_action_keys_v1)",
                  seeded);
     }
+    cfg.MigratedActionKeysV1 = true;
+}
+
+// A profile with no config JSON starts from TrackerConfig's own defaults, which already hold every row
+// and alias the one-shot keybinding migrations above would add. Those migrations run in LoadListFields,
+// and LoadImpl reaches it only for a non-empty JSON, so without this pass their flags are first saved as
+// false and the next launch (which now has a file) re-seeds a row the user cleared in the first session.
+// Marking them applied makes a fresh profile behave like an upgraded one after the migrations ran.
+// MigratedInheritIssueTypeV1 is left alone: that migration edits list data, not keybinding rows.
+void MarkKeybindingMigrationsAppliedForFreshProfile(TrackerConfig& cfg) {
+    cfg.MigratedBugReportHotkeyV1 = true;
+    cfg.MigratedMenuShortcutsV1 = true;
+    cfg.MigratedMenuShortcutsV2 = true;
+    cfg.MigratedQuickCreateHotkeyV1 = true;
+    cfg.MigratedGestureKeysV1 = true;
+    cfg.MigratedGridSearchFocusHotkeyV1 = true;
+    cfg.MigratedMultiHotkeyZoomV1 = true;
+    cfg.MigratedMultiHotkeyZoomV2 = true;
+    cfg.MigratedMultiHotkeyZoomV3 = true;
     cfg.MigratedActionKeysV1 = true;
 }
 
@@ -1159,6 +1179,8 @@ TrackerConfig LoadImpl(const ConfigManager::CliOverrides& cli, bool forWriteLock
         loadGroup("list fields", [&] { LoadListFields(j, cfg); });
         loadGroup("lua consent fields", [&] { LoadLuaConsentFields(j, cfg); });
         loadGroup("jira backend extras", [&] { LoadJiraBackendExtras(j, cfg, migrate); });
+    } else {
+        MarkKeybindingMigrationsAppliedForFreshProfile(cfg);
     }
 
     // Hydrate extras into [0]+[1+] before the legacy-secret migration Save. LoadJiraBackendExtras

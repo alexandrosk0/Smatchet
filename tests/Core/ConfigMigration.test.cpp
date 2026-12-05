@@ -957,6 +957,56 @@ TEST_CASE("ConfigMigration gesture keys: flag set on disk skips the seed (cleare
     CHECK(cfg.Keybindings.FindBindingIndex("ui.list.remove", "{}") < 0); // not resurrected
 }
 
+// --- Fresh profile: the keybinding seed flags are set on the first load (#2460) ---
+//
+// A profile with no config JSON never reaches LoadListFields, where the one-shot seeds run, and it already
+// holds every default row. The flags used to be first saved as false, so a seeded row the user cleared in the
+// first session came back on the next launch (that launch has a file, so the seeds ran and found the row missing).
+
+TEST_CASE("ConfigMigration fresh profile: marks every keybinding seed applied on the first load") {
+    smatchet_tests::TestEnvGuard env;
+    WriteConfigRaw(env, ""); // no config JSON: the fresh-profile path
+
+    const TrackerConfig cfg = ConfigManager::Load();
+
+    CHECK(cfg.MigratedBugReportHotkeyV1 == true);
+    CHECK(cfg.MigratedMenuShortcutsV1 == true);
+    CHECK(cfg.MigratedMenuShortcutsV2 == true);
+    CHECK(cfg.MigratedQuickCreateHotkeyV1 == true);
+    CHECK(cfg.MigratedGestureKeysV1 == true);
+    CHECK(cfg.MigratedGridSearchFocusHotkeyV1 == true);
+    CHECK(cfg.MigratedMultiHotkeyZoomV1 == true);
+    CHECK(cfg.MigratedMultiHotkeyZoomV2 == true);
+    CHECK(cfg.MigratedMultiHotkeyZoomV3 == true);
+    CHECK(cfg.MigratedActionKeysV1 == true);
+    // The rows the seeds would add are already there, so marking the flags loses nothing.
+    CHECK(cfg.Keybindings.FindBindingIndex("ui.list.remove", "{}") >= 0);
+    CHECK(cfg.Keybindings.FindBindingIndex("view.next", "{}") >= 0);
+}
+
+TEST_CASE("ConfigMigration fresh profile: a seeded binding cleared in the first session stays cleared") {
+    smatchet_tests::TestEnvGuard env;
+    WriteConfigRaw(env, "");
+
+    // One row from each seed that copies rows out of Defaults(): gesture, quick-create, grid search, action keys.
+    const char* const kClearedIds[] = {"ui.list.remove", "issue.quick_create.open", "grid.search.focus", "view.next"};
+
+    TrackerConfig first = ConfigManager::Load();
+    for (const char* id : kClearedIds) {
+        REQUIRE_MESSAGE(first.Keybindings.RemoveBinding(id, "{}"), id);
+    }
+    ConfigManager::Save(first);
+    ConfigManager::InvalidateCache();
+
+    // The second launch has a file: the seeds ran here before the fix and put the rows back.
+    const TrackerConfig second = ConfigManager::Load();
+    for (const char* id : kClearedIds) {
+        CHECK_MESSAGE(second.Keybindings.FindBindingIndex(id, "{}") < 0, id);
+    }
+    // A row the user did not touch is still there.
+    CHECK(second.Keybindings.FindBindingIndex("ui.list.move_up", "{}") >= 0);
+}
+
 // --- Grid search focus keybinding (migrated_grid_search_focus_hotkey_v1) ---
 //
 // grid.search.focus (input UX audit #60) arrived after configs with a saved keybindings block
