@@ -20,6 +20,7 @@
 #include "Ui/PaneBackendTargetsPure.h"
 #include "Ui/SmatchetIconButtons.h"
 #include "Ui/SmatchetInlineError.h"
+#include "Ui/SmatchetAutocompleteUi.h"
 #include "Ui/SmatchetInput.h"
 #include "Ui/SmatchetViewSwitchTooltip.h"
 #include "SmatchetImGuiFonts.h"
@@ -344,22 +345,98 @@ void PollGridSearchRejectWatch(const AppController& app, GridPane& pane) {
     }
 }
 
-// The pane's ONE search input. It carries the whole input range the removed global omnibox
-// used to: plain words filter the loaded rows as they are typed (GridSearchRowFilterText gates
-// that on the same classification), while a bare issue key or a structured query commits on
-// Enter. The Enter is only LATCHED here — drawGridPaneWindows replays it after the pane loop,
-// because a query apply re-runs the view and must not fire mid-table-submit.
-//
-// Under the box, one line says what is wrong with the query before Enter (a blocking fault, an unknown field, a
-// part a GitHub or Linear pane will ignore), or what the tracker said about the last one applied from here. The
-// line is an overlay: it takes no layout room and may cover the start of whatever is drawn under the box.
-void DrawGridSearchBox(const AppController& app, UiDrawSession& d, GridPane& pane) {
+// The box holding the caret owns the session's one suggestion state. A new owner (another pane's box, or this pane
+// after it moved to another tracker instance) clears it field by field and never replaces it: a running future is
+// left to finish, and its answer is dropped. The recents rows are read again for the new owner.
+void ClaimGridSearchAcp(const AppController& app, UiDrawSession& d, const GridPane& pane) {
+    const std::string cacheKey = app.PaneCacheBackendKey(pane.id);
+    if (d.gridSearchAcpPaneId == pane.id && d.gridSearchAcpCacheKey == cacheKey) {
+        return;
+    }
+    TrackerQueryAcp_ResetForNewOwner(d.gridSearchAcp);
+    d.gridSearchAcpPaneId = pane.id;
+    d.gridSearchAcpCacheKey = cacheKey;
+    d.gridSearchRecentsBuild = QuerySuggestBuild();
+}
+
+// The rows an empty box lists: this tracker's recent queries, newest first. A pick replaces the whole text and
+// applies it. Read when the box gains the caret, so the store is not read once a frame.
+void RefillGridSearchRecents(const AppController& app, UiDrawSession& d, const GridPane& pane) {
+    QuerySuggestBuild build;
+    build.ReplaceStart = 0;
+    build.ReplaceEnd = 0;
+    const std::string scope =
+        smatchet::recents::MakeScopeKey(app.PaneCacheBackendKey(pane.id), smatchet::recents::kQueryScopeFieldId);
+    for (const std::string& q : smatchet::recents::SharedGet(scope)) {
+        QuerySuggestion row;
+        row.Label = q;
+        row.Insert = q;
+        row.CommitOnPick = true;
+        build.Items.push_back(std::move(row));
+    }
+    d.gridSearchRecentsBuild = std::move(build);
+}
+
+// Esc while this box's list shows closes the list and keeps the caret and the text. The key is locked away from
+// every other reader for this frame, so ImGui neither reverts the edit nor leaves the field; the lock also hides the
+// press from the shell, so the list is dismissed here. With no list showing, Esc clears the box as before.
+void HandleGridSearchEscape(UiDrawSession& d, GridPane& pane, bool ownsAcp) {
+    JqlEditorState& acp = d.gridSearchAcp;
+    const bool listShowing = ownsAcp && acp.jqlAcpPopupMax.y > acp.jqlAcpPopupMin.y;
+    if (listShowing && pane.gridSearchInputId != 0 && ImGui::GetActiveID() == pane.gridSearchInputId &&
+        ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        ImGui::SetKeyOwner(ImGuiKey_Escape, ImGui::GetID("##GridFilterListEsc"), ImGuiInputFlags_LockThisFrame);
+        acp.jqlAcpListDismissed = true;
+        acp.jqlAcpListSelected = -1;
+        return;
+    }
+    SmatchetInput::ClearSearchOnEscape(pane.gridSearchInputId, pane.gridSearchBuf);
+}
+
+// Draws the suggestion list under the box when it has rows (or a pending user search in query mode), and returns
+// whether it is showing. `modeNow` is the mode for the text after this frame's keystrokes: when it differs from the
+// mode the rows were built for, the rows are a frame stale and nothing is drawn.
+bool DrawGridSearchSuggestions(const AppController& app, UiDrawSession& d, const QuerySuggestBuild& build,
+                               const QuerySuggestMeta& meta, smatchet::gridsearch::GridSearchSuggestMode built,
+                               smatchet::gridsearch::GridSearchSuggestMode modeNow, TrackerQuerySuggestKind kind,
+                               const ImVec2& rectMin, const ImVec2& rectSize, bool boxHot) {
     namespace gs = smatchet::gridsearch;
-    const gs::GridSearchInputKind kind =
-        gs::ClassifyGridSearchInput(pane.gridSearchBuf, gs::GridSearchBackendFromKey(pane.backendKey));
-    RefreshGridSearchValidation(app, pane, kind);
-    PollGridSearchRejectWatch(app, pane);
-    const gs::GridSearchLine line = gs::PickGridSearchLine(pane.gridSearchTyped, pane.gridSearchRejection, false);
+    JqlEditorState& acp = d.gridSearchAcp;
+    TrackerQueryAcp_TickDebouncedUserSearch(app, acp, meta, kind, app.IsTrackerOffline());
+    if (!boxHot || acp.jqlAcpListDismissed || built != modeNow || modeNow == gs::GridSearchSuggestMode::Off) {
+        return false;
+    }
+    std::vector<QuerySuggestion> merged = build.Items;
+    const bool query = modeNow == gs::GridSearchSuggestMode::Query;
+    if (query) {
+        for (const QuerySuggestion& a : acp.jqlAcpAsyncUserItems) {
+            const bool seen = std::any_of(merged.begin(), merged.end(),
+                                          [&a](const QuerySuggestion& s) { return s.Insert == a.Insert; });
+            if (!seen) {
+                merged.push_back(a);
+            }
+        }
+    }
+    const bool waitingUser = query && meta.UserValueToken && meta.UserSearchPrefix.size() >= 2 &&
+                             acp.jqlAcpUserSearchFireAt > 0.0 && ImGui::GetTime() < acp.jqlAcpUserSearchFireAt;
+    const bool footer = query && (waitingUser || acp.jqlAcpUserSearchPaused ||
+                                  (!acp.jqlAcpAsyncUserError.empty() && meta.UserValueToken));
+    if (merged.empty() && !footer) {
+        return false;
+    }
+    TrackerQueryAcpPopupOptions popup;
+    popup.kind = kind;
+    popup.hoverSelects = false; // a bare Enter keeps the box's own route; only Down picks a row for Enter
+    if (!query) {
+        popup.header = SmatchetLocalization::T("gridsearch.recent_queries", "Recent queries");
+    }
+    TrackerQueryAcp_DrawPopup(acp, rectMin, rectSize, build, merged, popup);
+    return acp.jqlAcpPopupMax.y > acp.jqlAcpPopupMin.y;
+}
+
+// The funnel glyph before the box: the mode the text reads as, with the line's message in its tooltip.
+void DrawGridSearchModeGlyph(smatchet::gridsearch::GridSearchInputKind kind,
+                             const smatchet::gridsearch::GridSearchLine& line) {
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(GridSearchModeGlyph(kind)); // falls back to text if the FA glyph is absent
     if (ImGui::IsItemHovered()) {
@@ -371,10 +448,19 @@ void DrawGridSearchBox(const AppController& app, UiDrawSession& d, GridPane& pan
         }
     }
     ImGui::SameLine();
-    // grid.search.focus (Ctrl+F or /) asked for the caret here: bring this pane forward and focus
-    // the box this frame. The request is consumed either way, but only honoured while no popup is
-    // open: SetWindowFocus() runs ClosePopupsOverWindow, so focusing the grid would close the
-    // bulk-edit dialog, an open FilterDropdown or a "Discard draft?" prompt along with its picks.
+}
+
+// grid.search.focus (Ctrl+F or /) asked for the caret here, or a pick from this box's list wants it back: bring
+// this pane forward and focus the box this frame. A focus request is consumed either way, but only honoured while
+// no popup is open: SetWindowFocus() runs ClosePopupsOverWindow, so focusing the grid would close the bulk-edit
+// dialog, an open FilterDropdown or a "Discard draft?" prompt along with its picks. A pick's request is honoured
+// only by the box it came from.
+void TakeGridSearchFocusRequests(UiDrawSession& d, GridPane& pane, bool ownsAcp) {
+    if (ownsAcp && d.gridSearchAcp.jqlAcpWantsJqlInputFocus) {
+        d.gridSearchAcp.jqlAcpWantsJqlInputFocus = false;
+        ImGui::SetKeyboardFocusHere();
+        return;
+    }
     if (pane.gridSearchFocusFramesLeft > 0) {
         pane.gridSearchFocusFramesLeft = 0;
         if (!ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) {
@@ -382,26 +468,123 @@ void DrawGridSearchBox(const AppController& app, UiDrawSession& d, GridPane& pan
             ImGui::SetKeyboardFocusHere();
         }
     }
-    // Esc in the box clears the search and leaves the box: the shared helper the settings search uses.
-    SmatchetInput::ClearSearchOnEscape(pane.gridSearchInputId, pane.gridSearchBuf);
+}
+
+// The pane's ONE search input. It carries the whole input range the removed global omnibox
+// used to: plain words filter the loaded rows as they are typed (GridSearchRowFilterText gates
+// that on the same classification), while a bare issue key or a structured query commits on
+// Enter. The Enter is only LATCHED here — drawGridPaneWindows replays it after the pane loop,
+// because a query apply re-runs the view and must not fire mid-table-submit.
+//
+// While it holds the caret the box offers a list (GridSearchBoxPure.h SuggestModeFor): this tracker's recent
+// queries when it is empty, the Jira suggestion engine when a Jira pane's text reads as a query, nothing for a title
+// search. No row is highlighted until Down, and pointing at a row does not select it, so a bare Enter keeps the
+// box's route; Enter and Tab accept a highlighted row only.
+//
+// Under the box, one line says what is wrong with the query before Enter (a blocking fault, an unknown field, a
+// part a GitHub or Linear pane will ignore), or what the tracker said about the last one applied from here. The
+// line is an overlay: it takes no layout room and may cover the start of whatever is drawn under the box. While the
+// list is open the line moves under the list.
+void DrawGridSearchBox(const AppController& app, UiDrawSession& d, GridPane& pane) {
+    namespace gs = smatchet::gridsearch;
+    const gs::GridSearchBackend backend = gs::GridSearchBackendFromKey(pane.backendKey);
+    const gs::GridSearchInputKind kind = gs::ClassifyGridSearchInput(pane.gridSearchBuf, backend);
+    RefreshGridSearchValidation(app, pane, kind);
+    PollGridSearchRejectWatch(app, pane);
+    const gs::GridSearchLine line = gs::PickGridSearchLine(pane.gridSearchTyped, pane.gridSearchRejection, false);
+    DrawGridSearchModeGlyph(kind, line);
+
+    const bool boxWasActive = pane.gridSearchInputId != 0 && ImGui::GetActiveID() == pane.gridSearchInputId;
+    if (boxWasActive) {
+        ClaimGridSearchAcp(app, d, pane);
+    }
+    const bool ownsAcp = d.gridSearchAcpPaneId == pane.id;
+    TakeGridSearchFocusRequests(d, pane, ownsAcp);
+    HandleGridSearchEscape(d, pane, ownsAcp);
+
+    // Only the box that owns the suggestion state and already held the caret builds a list, so every other pane's
+    // box (and an idle owner) reads no catalog and runs no mode test on its frame. The catalog snapshot outlives the
+    // box: the input callback reads it.
+    const bool drivesList = ownsAcp && boxWasActive;
+    const std::shared_ptr<const std::vector<TrackerField>> fields =
+        drivesList && backend == gs::GridSearchBackend::Jira ? app.GetPaneAvailableFields(pane.id) : nullptr;
+    static const std::vector<TrackerField> kNoFields;
+    const gs::GridSearchSuggestMode mode =
+        drivesList ? gs::SuggestModeFor(pane.gridSearchBuf, d.gridSearchAcp.jqlAcpLastCursor, backend, fields.get())
+                   : gs::GridSearchSuggestMode::Off;
+    QuerySuggestBuild build;
+    QuerySuggestMeta meta;
+    TrackerQueryAcpCallbackUserData cb{};
+    cb.session = &d;
+    cb.editor = &d.gridSearchAcp;
+    cb.fields = fields ? fields.get() : &kNoFields;
+    cb.users = &app.GetPaneAvailableUsers(pane.id);
+    cb.suggestBuild = &build;
+    cb.meta = &meta;
+    cb.kind = backend == gs::GridSearchBackend::Jira ? TrackerQuerySuggestKind::JiraJql
+                                                     : TrackerQuerySuggestKind::PlaneFilter;
+    cb.runEngine = mode == gs::GridSearchSuggestMode::Query;
+    cb.presetBuild = mode == gs::GridSearchSuggestMode::Recents ? &d.gridSearchRecentsBuild : nullptr;
+
     ImGui::SetNextItemWidth(260.0f);
-    // The placeholder distinguishes this ISSUE-search box from the command-search entry points
-    // (menu-bar box / Ctrl+Shift+P palette) and names the key that jumps here. The ##GridFilter
-    // id is unchanged: it is the grid-rendered probe several UI tests key on.
-    if (ImGui::InputTextWithHint(
-            "##GridFilter",
-            SmatchetLocalization::T("gridsearch.hint_keys", "Search issues: key, query, or title text (Ctrl+F)"),
-            pane.gridSearchBuf, sizeof(pane.gridSearchBuf), ImGuiInputTextFlags_EnterReturnsTrue)) {
+    SmatchetInput::TextOptions opts;
+    // The placeholder distinguishes this ISSUE-search box from the command-search entry points (menu-bar box /
+    // Ctrl+Shift+P palette), shows a query, and names the key that jumps here. The ##GridFilter id is unchanged: it
+    // is the grid-rendered probe several UI tests key on.
+    opts.hint = "Search issues: key, query (status = Done), or title text (Ctrl+F)";
+    if (ownsAcp) {
+        // Only the owner's box drives the shared state; another pane's box gets it once it holds the caret.
+        opts.flags = ImGuiInputTextFlags_CallbackAlways | ImGuiInputTextFlags_CallbackHistory;
+        opts.callback = &TrackerQueryAcp_InputTextCallback;
+        opts.callbackUserData = &cb;
+    }
+    const SmatchetInput::TextResult r =
+        SmatchetInput::TextBuf("##GridFilter", pane.gridSearchBuf, sizeof(pane.gridSearchBuf), opts);
+    pane.gridSearchInputId = ImGui::GetItemID();
+    // The list follows the caret: a box that only keeps nav focus after Esc or Enter shows none, and its next
+    // activation starts with the list undismissed.
+    const bool boxHot = ImGui::IsItemActive();
+    const ImVec2 rectMin = ImGui::GetItemRectMin();
+    const ImVec2 rectMax = ImGui::GetItemRectMax();
+    if (ImGui::IsItemActivated()) {
+        ClaimGridSearchAcp(app, d, pane);
+        RefillGridSearchRecents(app, d, pane);
+        d.gridSearchAcp.jqlAcpListSelected = -1; // a new caret starts with no row highlighted
+        // The list rect of the last time this box drove it is stale; Esc reads it before the list draws again.
+        d.gridSearchAcp.jqlAcpPopupMin = ImVec2(0, 0);
+        d.gridSearchAcp.jqlAcpPopupMax = ImVec2(0, 0);
+    }
+    if (r.edited) {
+        ClearGridSearchRejection(pane); // the answer was about the text that was there
+    }
+    // Enter on a highlighted row picks it; only an Enter the shell passed on applies the box.
+    bool commit = false;
+    if (ownsAcp) {
+        commit = d.gridSearchAcp.jqlWantsApplyFromEnter;
+        d.gridSearchAcp.jqlWantsApplyFromEnter = false;
+        if (!boxHot) {
+            d.gridSearchAcp.jqlAcpListDismissed = false;
+        }
+    } else {
+        commit = r.enterCommitted;
+    }
+    if (commit) {
         d.paneDeferredActionPaneId = pane.id;
         d.paneDeferredActionKind = UiDrawSession::PaneDeferredActionKind::GridSearchCommit;
         d.paneDeferredSearchText.assign(pane.gridSearchBuf);
     }
-    pane.gridSearchInputId = ImGui::GetItemID();
-    if (ImGui::IsItemEdited()) {
-        ClearGridSearchRejection(pane); // the answer was about the text that was there
+
+    bool listShowing = false;
+    if (drivesList) {
+        const gs::GridSearchSuggestMode modeNow =
+            gs::SuggestModeFor(pane.gridSearchBuf, d.gridSearchAcp.jqlAcpLastCursor, backend, fields.get());
+        listShowing = DrawGridSearchSuggestions(app, d, build, meta, mode, modeNow, cb.kind, rectMin,
+                                                ImVec2(rectMax.x - rectMin.x, rectMax.y - rectMin.y), boxHot);
     }
     if (line.Msg.IsError()) {
-        smatchet::ui::DrawInlineParseErrorBelowRect(line.Msg, ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+        const JqlEditorState& acp = d.gridSearchAcp;
+        smatchet::ui::DrawInlineParseErrorBelowRect(line.Msg, listShowing ? acp.jqlAcpPopupMin : rectMin,
+                                                    listShowing ? acp.jqlAcpPopupMax : rectMax);
     }
     if (pane.gridSearchBuf[0] != '\0') {
         ImGui::SameLine();

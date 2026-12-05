@@ -24,12 +24,20 @@ constexpr std::size_t kMaxPerScope = 5;
 constexpr std::size_t kMaxScopes = 128;
 /// Longest id or scope key stored, in bytes. Longer values are not recorded.
 constexpr std::size_t kMaxKeyBytes = 256;
+/// The field id of a query scope: MakeScopeKey(<backend cache key>, kQueryScopeFieldId) holds the queries applied
+/// from the grid search box. A query scope keeps more and longer entries than a picker scope.
+extern const char* const kQueryScopeFieldId;
+/// Queries kept per query scope.
+constexpr std::size_t kMaxPerQueryScope = 10;
+/// Longest query stored, in bytes (the grid search box's buffer).
+constexpr std::size_t kMaxQueryBytes = 512;
 
 /// The store itself: plain data, no locking, no I/O. Unit-tested in tests/Core/RecentSelections.test.cpp.
 class RecentSelectionStore {
   public:
-    /// Puts `id` first in `scope`'s list (moving it there if already present) and trims the list to
-    /// kMaxPerScope. Returns true if the stored state changed. An empty or over-long scope or id is ignored.
+    /// Puts `id` first in `scope`'s list (moving it there if already present) and trims the list to its cap
+    /// (kMaxPerScope, or kMaxPerQueryScope for a query scope). Returns true if the stored state changed. An empty
+    /// or over-long scope or id is ignored (a query scope takes ids up to kMaxQueryBytes).
     bool Record(const std::string& scope, const std::string& id);
 
     /// `scope`'s ids, newest first; empty when the scope is unknown.
