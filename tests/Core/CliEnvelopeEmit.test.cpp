@@ -40,13 +40,16 @@ namespace {
 
 namespace fs = ghc::filesystem;
 
-/// Redirects stdout into a fully buffered temporary file for its lifetime and restores the
-/// original descriptor on destruction. ReadWithoutFlushing() reads what has reached the file so far.
+/// Redirects stdout into a fully buffered temporary file. Finish() reads what has reached the file
+/// so far (no flush of our own) and then restores stdout, so every doctest assertion runs against
+/// the returned string with the console reporter pointing at the real stdout again; a failing CHECK
+/// is therefore printed, not swallowed by the capture file. The destructor restores too.
 class StdoutToFile {
   public:
     StdoutToFile() {
         std::fflush(stdout);
-        saved_ = SMATCHET_TEST_DUP(SMATCHET_TEST_FILENO(stdout));
+        fd_ = SMATCHET_TEST_FILENO(stdout);
+        saved_ = SMATCHET_TEST_DUP(fd_);
         std::error_code ec;
         // A unique name per capture: concurrently running rig processes must not share the file.
         const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
@@ -54,14 +57,13 @@ class StdoutToFile {
             (fs::temp_directory_path(ec) / ("smatchet-cli-envelope-emit-" + std::to_string(stamp) + ".txt")).string();
         // Binary mode so MSVC does not widen "\n" to "\r\n" and the byte comparisons hold. freopen
         // starts a fresh stream, so the setvbuf that follows is the first operation on it.
-        active_ = saved_ >= 0 && std::freopen(path_.c_str(), "wb", stdout) != nullptr &&
-                  std::setvbuf(stdout, nullptr, _IOFBF, 1 << 16) == 0;
+        redirected_ = saved_ >= 0 && std::freopen(path_.c_str(), "wb", stdout) != nullptr;
+        active_ = redirected_ && std::setvbuf(stdout, nullptr, _IOFBF, 1 << 16) == 0;
+        if (!active_)
+            Restore(); // so the REQUIRE(Active()) that follows can report on the real stdout
     }
     ~StdoutToFile() {
-        if (active_) {
-            std::fflush(stdout);
-            SMATCHET_TEST_DUP2(saved_, SMATCHET_TEST_FILENO(stdout));
-        }
+        Restore();
         if (saved_ >= 0)
             SMATCHET_TEST_CLOSE(saved_);
         std::error_code ec;
@@ -72,14 +74,29 @@ class StdoutToFile {
 
     bool Active() const { return active_; }
 
-    std::string ReadWithoutFlushing() const {
+    /// What reached the file before any flush of ours, then stdout is restored.
+    std::string Finish() {
         std::ifstream in(path_, std::ios::binary);
-        return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        Restore();
+        return content;
     }
 
   private:
+    // Keyed off "freopen was attempted and took effect", not off every step having succeeded.
+    void Restore() {
+        if (!redirected_ || restored_)
+            return;
+        restored_ = true;
+        std::fflush(stdout);
+        SMATCHET_TEST_DUP2(saved_, fd_);
+    }
+
+    int fd_ = -1;
     int saved_ = -1;
+    bool redirected_ = false;
     bool active_ = false;
+    bool restored_ = false;
     std::string path_;
 };
 
@@ -101,7 +118,8 @@ TEST_CASE("test rig: a plain fprintf to the redirected stdout stays buffered") {
     StdoutToFile capture;
     REQUIRE(capture.Active());
     std::fprintf(stdout, "pending\n");
-    CHECK(capture.ReadWithoutFlushing().empty());
+    const std::string got = capture.Finish();
+    CHECK(got.empty());
 }
 
 TEST_CASE("EmitEnvelope flushes the full envelope before returning") {
@@ -109,7 +127,8 @@ TEST_CASE("EmitEnvelope flushes the full envelope before returning") {
     REQUIRE(capture.Active());
     const nlohmann::json env = UiTestEnvelope();
     EmitEnvelope(env, /*pretty=*/false, /*quiet=*/false);
-    CHECK(capture.ReadWithoutFlushing() == env.dump() + "\n");
+    const std::string got = capture.Finish();
+    CHECK(got == env.dump() + "\n");
 }
 
 TEST_CASE("EmitEnvelope flushes the pretty envelope before returning") {
@@ -117,7 +136,8 @@ TEST_CASE("EmitEnvelope flushes the pretty envelope before returning") {
     REQUIRE(capture.Active());
     const nlohmann::json env = UiTestEnvelope();
     EmitEnvelope(env, /*pretty=*/true, /*quiet=*/false);
-    CHECK(capture.ReadWithoutFlushing() == env.dump(2) + "\n");
+    const std::string got = capture.Finish();
+    CHECK(got == env.dump(2) + "\n");
 }
 
 TEST_CASE("EmitEnvelope flushes quiet-mode output before returning") {
@@ -128,7 +148,8 @@ TEST_CASE("EmitEnvelope flushes quiet-mode output before returning") {
         env["ok"] = true;
         env["data"] = {{"items", {"alpha", {{"id", "beta"}}}}};
         EmitEnvelope(env, false, /*quiet=*/true);
-        CHECK(capture.ReadWithoutFlushing() == "alpha\nbeta\n");
+        const std::string got = capture.Finish();
+        CHECK(got == "alpha\nbeta\n");
     }
     SUBCASE("object data") {
         StdoutToFile capture;
@@ -137,7 +158,8 @@ TEST_CASE("EmitEnvelope flushes quiet-mode output before returning") {
         env["ok"] = true;
         env["data"] = {{"passed", 3}};
         EmitEnvelope(env, false, true);
-        CHECK(capture.ReadWithoutFlushing() == "{\"passed\":3}\n");
+        const std::string got = capture.Finish();
+        CHECK(got == "{\"passed\":3}\n");
     }
 }
 
@@ -147,5 +169,6 @@ TEST_CASE("EmitEnvelope writes nothing for a failed envelope in quiet mode") {
     nlohmann::json env;
     env["ok"] = false;
     EmitEnvelope(env, false, true);
-    CHECK(capture.ReadWithoutFlushing().empty());
+    const std::string got = capture.Finish();
+    CHECK(got.empty());
 }

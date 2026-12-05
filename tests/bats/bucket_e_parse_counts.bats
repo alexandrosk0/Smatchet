@@ -287,8 +287,16 @@ $FAIL_ENVELOPE
 
 @test "build-and-test.yml reads counts through the helper, not an inline python -c" {
     local wf="$REPO_ROOT/.github/workflows/build-and-test.yml"
-    grep -q 'scripts/ci/bucket-e-parse-counts.py' "$wf"
-    ! grep -qF "d=(json.loads(m.group(0)).get('data',{}) if m else {})" "$wf"
+    # Pin the real call site: the helper is invoked with the attempt's child log, or the fallback
+    # is dead on CI while every other test here stays green.
+    local call
+    call="$(grep -F 'scripts/ci/bucket-e-parse-counts.py' "$wf" | grep -F -- '--childlog "$attempt_childlog"' || true)"
+    [ -n "$call" ]
+    # The old inline parser must be gone. (A leading `!` is ignored by set -e, so test explicitly.)
+    if grep -qF "d=(json.loads(m.group(0)).get('data',{}) if m else {})" "$wf"; then
+        echo "the inline first-{ .. last-} parser is back in build-and-test.yml" >&2
+        false
+    fi
     # Per-attempt diagnostics: the parent's exit status is logged.
     grep -q 'parent rc=\${rc}' "$wf"
     # A parse miss stays the broken class.
