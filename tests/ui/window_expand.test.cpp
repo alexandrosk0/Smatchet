@@ -685,9 +685,13 @@ bool DragSplitter(ImGuiTestContext* ctx, ImGuiID splitId, float delta) {
         ctx->Yield();
     }
     ctx->MouseUp(0);
-    // Wait on the observable state, not a frame count: the node resizes a variable number of
-    // frames after the release (more under software GL). A splitter that legitimately
-    // refuses to move never changes, so this wait is bounded and its timeout is not an error.
+    // Wait on observable state, not a frame count. The node usually already resized during
+    // the stepped drag above, so this returns at once on a successful drag; it only waits
+    // when the resize lags the release. A splitter that legitimately refuses to move never
+    // changes, so the wait is bounded and its timeout is not an error. The settle wait that
+    // follows can itself pass one frame after the release if no resize has begun; the size
+    // is read after both, and a late resize would show as an unmoved drag, which the sweep
+    // counts in both directions rather than asserting per drag.
     (void)YieldUntil(
         ctx,
         [&] {
@@ -729,12 +733,13 @@ bool StillDocked(const char* title, unsigned int dockId) {
     return win != nullptr && win->DockNode != nullptr && static_cast<unsigned int>(win->DockNode->ID) == dockId;
 }
 
-// Docked in `dockId`, visible, and its node has a real size: the state a splitter grab needs.
+// Docked in `dockId` and its node has a real size: the state a splitter grab needs. No
+// `Active` requirement: whether a docked window outside the selected tab counts as active
+// is unverified, and a wait that never holds would burn its whole bound.
 bool DockLayoutReady(const char* title, unsigned int dockId) {
     const ImGuiWindow* win = ImGui::FindWindowByName(title);
-    return win != nullptr && win->Active && win->DockNode != nullptr &&
-           static_cast<unsigned int>(win->DockNode->ID) == dockId && win->DockNode->Size.x > 0.0f &&
-           win->DockNode->Size.y > 0.0f;
+    return win != nullptr && win->DockNode != nullptr && static_cast<unsigned int>(win->DockNode->ID) == dockId &&
+           win->DockNode->Size.x > 0.0f && win->DockNode->Size.y > 0.0f;
 }
 
 // Drags every splitter around `title`'s node. Returns false if the window is not
@@ -769,9 +774,13 @@ bool SweepSplittersAround(ImGuiTestContext* ctx, const char* title, const char* 
         // (a profile or layout this boot inherited) refuses `delta` but takes `-delta`, and
         // that must not read as "every grab missed".
         anyMoved = anyMoved || moved || movedBack;
-        if (moved && !movedBack) {
-            LOG_WARN("SplitterDrag[%s]: '%s' split=%08X did not restore — later phases start from a drifted layout",
-                     phase, title, static_cast<unsigned int>(splits[i]));
+        if (moved != movedBack) {
+            // moved && !movedBack: the restore was refused. !moved && movedBack: the forward
+            // drag was refused and the "restore" displaced the splitter by -delta instead.
+            // Either way the layout no longer matches where this split started.
+            LOG_WARN("SplitterDrag[%s]: '%s' split=%08X forward moved=%d, restore moved=%d — later phases start "
+                     "from a drifted layout",
+                     phase, title, static_cast<unsigned int>(splits[i]), moved ? 1 : 0, movedBack ? 1 : 0);
         }
         IM_CHECK_NO_RET(StillDocked(title, dockId));
     }

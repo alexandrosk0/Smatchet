@@ -29,7 +29,7 @@ A first-attempt failure on a code-identical head makes the lane's per-test verdi
 
 Hypotheses (not observed):
 
-- Frame-count dependence under Mesa llvmpipe: after the drag and minimize steps the case waits a fixed number of frames, `ctx->Yield(3)` after `MouseUp` (`tests/ui/window_expand.test.cpp:623`) and `ctx->Yield(4)` after the minimize (`:715`), before reading the dock node, while the expand and minimize waits themselves use bounded `YieldUntil`.
+- Frame-count dependence under Mesa llvmpipe: after the drag and minimize steps the case waits a fixed number of frames, `ctx->Yield(3)` after `MouseUp` and `ctx->Yield(4)` after the minimize (both in `tests/ui/window_expand.test.cpp`, replaced on the fix branch), before reading the dock node, while the expand and minimize waits themselves use bounded `YieldUntil`.
 - Ordering or state dependence on minimize/restore, or on a profile left by an earlier attempt: `2026-11-18-bucket-e-retry-reuses-profile` records this case failing after a killed attempt, and `.github/workflows/build-and-test.yml` has no `SMATCHET_USER_DATA` per-attempt profile (grep 2026-12-04), so the retry-profile entry's cause is not fixed as far as that grep shows (unverified in a run).
 
 ## Diagnosis 2026-12-05
@@ -40,16 +40,21 @@ Read from the Actions logs of PR #2596 (run 47114232479, head `e7f5f23a0c38`; jo
 - The "attempts" are the workflow's in-step retry loop. In-step attempt 1 ran the whole suite (child log `396/396 passed`) but the parent logged "transient collapse on attempt 1/3, retrying" (no parsable JSON envelope). In-step attempt 2 then failed 395/396. In the job-attempt-2 run, in-step attempt 1 was accepted at 396/396.
 - The retry loop gave attempt 2 the profile attempt 1 persisted (no per-attempt `SMATCHET_USER_DATA`): the same mechanism as `../infra/2026-11-18-bucket-e-retry-reuses-profile.md`. The sweeps in the failing run had a different split count from the passing run.
 
+Scope of the evidence: `anyMoved` was observed failing on in-step retries (#2596, develop run 44917896468). #2440 failed different assertions (`swept`, `win->DockNode != nullptr`) on what may have been a first attempt, and whether that run was an in-step or a job attempt is unverified, so the profile mechanism may not explain it.
+
 Fix on the branch: a fresh `SMATCHET_USER_DATA`/`SMATCHET_DB_PATH` per in-step attempt; the splitter case waits on settled dock geometry and the observed node resize (bounded `YieldUntil`) instead of `Yield(3)`/`Yield(4)`, and counts either drag direction toward `anyMoved`. Not reproducible locally (Windows lane, software GL, ImGui test engine), so confirmation is CI evidence: a Bucket-E run where an in-step retry happens and the case passes, and no recurrence over subsequent runs.
 
 Remaining (not fixed here): a fully successful attempt is treated as a collapse when the parent prints no JSON envelope (child log says 396/396, parent says collapse), which is what triggers the retry at all. Find why the `--spawn` parent loses the envelope after `app.quit` and make the lane accept a child log that reports a full pass, or fail with a clear reason.
 
 ## Concrete next action
 
-- On the next occurrence, capture the child log (which assertion, and the `SplitterDrag[...]` `moved=` and `docked=` lines) before re-running; add the failing assertion to this entry.
-- Replace the two fixed `Yield` counts with bounded `YieldUntil` on the state they wait for (the dock node's size settled, the window back in its node), so the case waits on state instead of time.
-- Land the per-attempt profile from `2026-11-18-bucket-e-retry-reuses-profile` and re-measure.
-- Count recurrences: if either case fails again on a head that did not touch docking, give the two cases the same headless precondition skip `reset_layout_docking.test.cpp` uses (a logged skip when no dock node is realised), or make them wait on dock realisation with a bounded `YieldUntil`.
-- Do not widen the skip beyond the dock-node precondition: the cases still guard real regressions on a real-GL run.
+Done on the fix branch (confirm with CI evidence, then archive): the per-attempt profile, and the two fixed `Yield` counts replaced by bounded `YieldUntil` waits. The failed attempt's `imgui.ini` is now uploaded with the child log, so a recurrence can be checked against profile state.
 
-Last-reviewed: 2026-12-04
+Still open:
+
+- On the next occurrence, capture the child log and the `imgui-attempt-N.ini` artifact (which assertion, the `SplitterDrag[...]` `moved=` and `docked=` lines) before re-running; add the failing assertion here.
+- Find why the `--spawn` parent loses its JSON envelope on a fully passing attempt (see § Diagnosis).
+- `bucket-e-jira-fixture-mesa-gl` and bucket-C have their own retry loops and were not checked for the same shared-profile hazard (unverified).
+- If a case still fails on a head that did not touch docking after this lands, give the two cases the same headless precondition skip `reset_layout_docking.test.cpp` uses (a logged skip when no dock node is realised). Do not widen it beyond the dock-node precondition: the cases still guard real regressions on a real-GL run.
+
+Last-reviewed: 2026-12-05
