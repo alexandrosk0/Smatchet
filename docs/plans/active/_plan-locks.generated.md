@@ -8,57 +8,31 @@
 >
 > **When was this last regenerated?** Run `git log -1 --format=%cI docs/plans/active/_plan-locks.generated.md`.
 
-## In-flight locks (2 active)
-
-### `catalog-restore-drainall`
-
-- **Owner**: `claude-catalog-drain`
-- **Branch**: `claude/interesting-rosalind-774d25`
-- **Started**: 2026-12-02T03:13:52Z
-- **Write set** (3 paths):
-  - `tests/Core/AppControllerFieldCatalog.posix.test.cpp`
-  - `docs/self-improvement/categories/applied.md`
-  - `docs/self-improvement/categories/test/2026-11-28-catalog-restore-settle-single-drain.md`
-- **Notes**: SettleCatalogRestore single Drain -> DrainAll
-
-### `input-ux-w3-filter-s2`
-
-- **Owner**: `orchestrator`
-- **Branch**: `claude/w3-filter-without-jql-s2-eb8d04`
-- **Originating plan**: [`docs/plans/active/input-ux-w3-filter-without-jql.md`](../../../docs/plans/active/input-ux-w3-filter-without-jql.md)
-- **Started**: 2026-12-04T00:22:15Z
-- **Updated**: 2026-12-04T00:25:00Z
-- **Write set** (8 paths):
-  - `Source/Core/include/Sync/SyncSessionStats.h`
-  - `Source/Core/include/Sync/TicketSyncService.h`
-  - `Source/Core/src/Sync/TicketSyncService.cpp`
-  - `Source/Core/include/AppController.h`
-  - `Source/Core/src/AppController.cpp`
-  - `tests/Core/TicketSyncService.test.cpp`
-  - `docs/plans/active/input-ux-w3-filter-without-jql.md`
-  - `tests/support/FakeTrackerClient.h`
 ## In-flight locks (1 active)
 
-### `input-ux-w3-filter-s3`
+### `input-ux-w3-filter-s5`
 
 - **Owner**: `orchestrator`
-- **Branch**: `claude/w3-filter-without-jql-s3-eb8d04`
+- **Branch**: `claude/w3-filter-without-jql-s5-3c71a0`
 - **Originating plan**: [`docs/plans/active/input-ux-w3-filter-without-jql.md`](../../../docs/plans/active/input-ux-w3-filter-without-jql.md)
-- **Started**: 2026-12-05T08:07:08Z
-- **Updated**: 2026-12-05T08:26:31Z
-- **Write set** (14 paths):
-  - `Source/Core/include/Ui/GridSearchInputClassifier.h`
+- **Started**: 2026-12-05T15:58:47Z
+- **Write set** (18 paths):
   - `Source/Core/include/Ui/GridSearchBoxPure.h`
-  - `Source/Core/include/GridPane.h`
   - `Source/Core/src/Ui/SmatchetGridHeaderUi.cpp`
+  - `Source/Core/include/Ui/SmatchetUiSession.h`
+  - `Source/Core/src/Ui/SmatchetUI_Layout.cpp`
   - `Source/Core/src/Ui/SmatchetGridSearchUi.cpp`
+  - `Source/Core/include/RecentSelections.h`
+  - `Source/Core/src/RecentSelections.cpp`
+  - `Source/Core/src/Ui/SmatchetViewsDashboardUi_widgets.cpp`
   - `Source/Core/src/SmatchetLocalization.cpp`
+  - `docs/guides/keyboard-shortcuts.md`
   - `tests/Core/GridSearchBoxPure.test.cpp`
-  - `tests/Core/GridSearchInputClassifier.test.cpp`
-  - `tests/CMakeLists.txt`
-  - `tests/ui/tolerant_parse_inline_error.test.cpp`
+  - `tests/Core/RecentSelections.test.cpp`
   - `tests/ui/grid_search_apply.test.cpp`
-  - `docs/plans/active/input-ux-w3-filter-without-jql.md`
-  - `docs/self-improvement/categories/test/2026-12-05-bucket-e-has-no-github-or-linear-grid-pane.md`
+  - `tests/CMakeLists.txt`
+  - `Source/Core/src/Ui/SmatchetGridPaneWindows.cpp`
+  - `Source/Core/include/GridPane.h`
   - `Source/Core/include/Ui/SmatchetGridUiSupport.h`
+  - `docs/plans/active/input-ux-w3-filter-without-jql.md`
 
