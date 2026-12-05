@@ -15,11 +15,14 @@
 #include "BackendAuditTrail.h"
 #include "ConfigManager.h"
 
+#include <ghc/filesystem.hpp>
+
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <string>
+#include <system_error>
 
 #if defined(_WIN32)
 #include <direct.h>
@@ -68,11 +71,21 @@ class OfflineQueueTestEnvGuard {
         ConfigManager::InvalidateCache();
     }
     ~OfflineQueueTestEnvGuard() {
-        std::remove(BackendAuditTrail::GetAuditFilePath().c_str());
-        std::remove((dirWithSep_ + "smatchet_config.json").c_str());
+        // The audit writer is async. Drain it while the dir is still current so queued lines land here, not
+        // in the working directory; reset the dir; drain again for the one line that may have been in flight
+        // across the reset. A write during remove_all would recreate the audit file, fail the final rmdir
+        // and keep the dir in TMPDIR for good.
+        (void)BackendAuditTrail::WaitForPendingWrites(std::chrono::seconds(5));
         ConfigManager::SetUserDataDirectory("");
         ConfigManager::InvalidateCache();
-        std::remove(dir_.c_str());
+        (void)BackendAuditTrail::WaitForPendingWrites(std::chrono::seconds(5));
+        // Recursive: a test that runs ConfigManager::Load/Initialize leaves more than the config behind (e.g.
+        // smatchet_config.json.lock), and an empty-only remove then kept the whole dir in TMPDIR for good.
+        // Errors are ignored so cleanup never masks the test's own failure.
+        if (!dir_.empty()) {
+            std::error_code ec;
+            ghc::filesystem::remove_all(dir_, ec);
+        }
     }
     OfflineQueueTestEnvGuard(const OfflineQueueTestEnvGuard&) = delete;
     OfflineQueueTestEnvGuard& operator=(const OfflineQueueTestEnvGuard&) = delete;
