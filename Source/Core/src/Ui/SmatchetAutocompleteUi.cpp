@@ -390,6 +390,9 @@ void TrackerQueryAcp_DrawPopup(JqlEditorState& st, const ImVec2& fieldRectMin, c
                      ImGuiWindowFlags_AlwaysAutoResize);
 
     constexpr float kListMaxPx = 200.0f;
+    if (opts.header != nullptr && showList) {
+        ImGui::TextDisabled("%s", opts.header);
+    }
     ImGui::BeginChild("##TrackerQueryAcpScroll", ImVec2(0, kListMaxPx), true);
     const int n = static_cast<int>(mergedItems.size());
     const ImVec2 mouseDelta = ImGui::GetIO().MouseDelta;
