@@ -118,6 +118,10 @@ if [ "$PASSED" = "?" ] || [ "$FAILED" = "?" ]; then
     exit 1
 fi
 
+# Both counts must be plain integers: a null / string / negative count would make the
+# numeric compares below error out and fall through to exit 0 (fail-open).
+ui_test_require_counts "$PASSED" "$FAILED" || exit 1
+
 # Zero-match guard (fail-closed): a renamed/dropped registration or a filter
 # typo makes ui_test.run match 0 tests and report passed=0 failed=0. Without
 # this a 0-test run exits green with ZERO coverage. Mirrors

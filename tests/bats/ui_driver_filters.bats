@@ -218,6 +218,24 @@ RATCHET_PENDING=()
 # _noncomment <file> — the file minus whole-line comments.
 _noncomment() { grep -vE '^[[:space:]]*#' "$1" || true; }
 
+# driver_count_problems <name> <body> — a driver that launches the exe must run the parsed
+# ui_test.run counts through ui_test_require_counts before any arithmetic compare of them
+# (tooling 2026-11-29-ui-test-drivers-do-not-guard-counts-as-integers: a null / string count
+# makes `[ x -eq 0 ]` error inside an `if` and fall through to exit 0).
+driver_count_problems() {
+    local name="$1" body="$2" guard first
+    guard="$(grep -nE '^[[:space:]]*ui_test_require_counts[[:space:]]' <<<"$body" | head -n 1 | cut -d: -f1 || true)"
+    if [ -z "$guard" ]; then
+        echo "NO-COUNT-GUARD: $name launches the exe but never calls ui_test_require_counts on the parsed passed/failed counts"
+        return 0
+    fi
+    # shellcheck disable=SC2016 # the literal text "$PASSED" is the pattern
+    first="$(grep -nEi '(\[|\[\[)[[:space:]]+"?\$\{?(PASSED|FAILED|TESTED)\}?"?[[:space:]]+-(eq|ne|gt|ge|lt|le)[[:space:]]|\(\([^)]*(PASSED|FAILED|TESTED)' <<<"$body" | head -n 1 | cut -d: -f1 || true)"
+    if [ -n "$first" ] && [ "$first" -lt "$guard" ]; then
+        echo "RAW-COUNT-COMPARE: $name compares a ui_test.run count numerically (line $first of its code) before ui_test_require_counts (line $guard)"
+    fi
+}
+
 # driver_preamble_problems <driver> — one line per missing piece; empty = compliant.
 driver_preamble_problems() {
     local d="$1" name body
@@ -229,6 +247,7 @@ driver_preamble_problems() {
             || echo "NO-HELPER: $name launches the exe but does not source scripts/dev/lib/ui-test-driver.sh"
         grep -qE '^[[:space:]]*ui_test_require_fresh_exe[[:space:]]' <<<"$body" \
             || echo "NO-STALE-GUARD: $name launches the exe without ui_test_require_fresh_exe"
+        driver_count_problems "$name" "$body"
     fi
     if ! grep -qE '^[[:space:]]*ui_test_isolate_home([[:space:]]|$)' <<<"$body" \
         && ! grep -qE '^[[:space:]]*# ui-test-home: opt-out — .{20,}' "$d"; then
@@ -282,6 +301,8 @@ L_SRC='. "$(dirname "$0")/lib/ui-test-driver.sh"'
 # shellcheck disable=SC2016
 L_STALE='ui_test_require_fresh_exe "$EXE" || exit 2'
 # shellcheck disable=SC2016
+L_COUNTS='ui_test_require_counts "$PASSED" "$FAILED" || exit 1'
+# shellcheck disable=SC2016
 L_RUN='RAW="$("$EXE" cmd ui_test.run)"'
 
 @test "the preamble ratchet reds on a driver that skips the helper, the stale guard, or the isolation" {
@@ -300,9 +321,9 @@ L_RUN='RAW="$("$EXE" cmd ui_test.run)"'
 }
 
 @test "the preamble ratchet passes a migrated driver, a reasoned opt-out and an exe-less wrapper" {
-    _mk_raw_driver "$FIX/dev/test-ui-good.sh" "$L_SRC" "$L_STALE" 'ui_test_isolate_home' "$L_RUN"
+    _mk_raw_driver "$FIX/dev/test-ui-good.sh" "$L_SRC" "$L_STALE" 'ui_test_isolate_home' "$L_RUN" "$L_COUNTS"
     _mk_raw_driver "$FIX/dev/test-ui-optout.sh" "source ${L_SRC#. }" "$L_STALE" \
-        '# ui-test-home: opt-out — needs the real profile for a reason spelled out here' "$L_RUN"
+        '# ui-test-home: opt-out — needs the real profile for a reason spelled out here' "$L_RUN" "$L_COUNTS"
     _mk_raw_driver "$FIX/dev/test-ui-wrapper.sh" \
         '# ui-test-home: opt-out — launches no exe; the exec-ed driver isolates the profile' 'exec bash other.sh'
     run check_driver_preambles "$FIX/dev"
@@ -318,4 +339,30 @@ L_RUN='RAW="$("$EXE" cmd ui_test.run)"'
     grep -q "NO-HELPER: test-ui-commented.sh" <<<"$output"
     grep -q "NO-STALE-GUARD: test-ui-commented.sh" <<<"$output"
     grep -q "NO-ISOLATION: test-ui-commented.sh" <<<"$output"
+}
+
+@test "the count ratchet reds on a driver with no ui_test_require_counts, or a numeric compare ahead of it" {
+    # shellcheck disable=SC2016
+    _mk_raw_driver "$FIX/dev/test-ui-noguard.sh" "$L_SRC" "$L_STALE" 'ui_test_isolate_home' "$L_RUN"
+    # shellcheck disable=SC2016
+    _mk_raw_driver "$FIX/dev/test-ui-early.sh" "$L_SRC" "$L_STALE" 'ui_test_isolate_home' "$L_RUN" \
+        'if [ "$PASSED" -eq 0 ] && [ "$FAILED" -eq 0 ]; then exit 1; fi' "$L_COUNTS"
+    # shellcheck disable=SC2016
+    _mk_raw_driver "$FIX/dev/test-ui-commented-guard.sh" "$L_SRC" "$L_STALE" 'ui_test_isolate_home' "$L_RUN" "# $L_COUNTS"
+    run check_driver_preambles "$FIX/dev"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    grep -q "NO-COUNT-GUARD: test-ui-noguard.sh" <<<"$output"
+    grep -q "RAW-COUNT-COMPARE: test-ui-early.sh" <<<"$output"
+    grep -q "NO-COUNT-GUARD: test-ui-commented-guard.sh" <<<"$output"
+}
+
+@test "the count ratchet passes a guarded driver whose later compares are numeric" {
+    # shellcheck disable=SC2016
+    _mk_raw_driver "$FIX/dev/test-ui-guarded.sh" "$L_SRC" "$L_STALE" 'ui_test_isolate_home' "$L_RUN" \
+        'if [ "$PASSED" = "?" ]; then exit 1; fi' "$L_COUNTS" \
+        'if [ "$PASSED" -eq 0 ] && [ "$FAILED" -eq 0 ]; then exit 1; fi'
+    run check_driver_preambles "$FIX/dev"
+    echo "$output"
+    [ "$status" -eq 0 ]
 }
