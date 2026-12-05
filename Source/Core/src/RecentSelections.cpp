@@ -14,15 +14,38 @@ namespace smatchet {
 namespace recents {
 
 const char* const kConfigJsonKey = "recent_selections";
+const char* const kQueryScopeFieldId = "query.grid";
 
 namespace {
 
 bool IsStorableKey(const std::string& s) { return !s.empty() && s.size() <= kMaxKeyBytes; }
 
+// How many ids a scope keeps and how long each may be. Record and FromJson both apply it, so a list read from
+// the file is held to the same caps as one recorded here.
+struct ScopeLimits {
+    std::size_t MaxIds = kMaxPerScope;
+    std::size_t MaxIdBytes = kMaxKeyBytes;
+};
+
+ScopeLimits LimitsForScope(const std::string& scope) {
+    static const std::string suffix = std::string("|") + kQueryScopeFieldId;
+    ScopeLimits limits;
+    if (scope.size() > suffix.size() && scope.compare(scope.size() - suffix.size(), suffix.size(), suffix) == 0) {
+        limits.MaxIds = kMaxPerQueryScope;
+        limits.MaxIdBytes = kMaxQueryBytes;
+    }
+    return limits;
+}
+
+bool IsStorableId(const std::string& id, const ScopeLimits& limits) {
+    return !id.empty() && id.size() <= limits.MaxIdBytes;
+}
+
 } // namespace
 
 bool RecentSelectionStore::Record(const std::string& scope, const std::string& id) {
-    if (!IsStorableKey(scope) || !IsStorableKey(id)) {
+    const ScopeLimits limits = LimitsForScope(scope);
+    if (!IsStorableKey(scope) || !IsStorableId(id, limits)) {
         return false;
     }
     auto scopeIt = std::find_if(scopes_.begin(), scopes_.end(), [&scope](const Scope& s) { return s.Key == scope; });
@@ -45,8 +68,8 @@ bool RecentSelectionStore::Record(const std::string& scope, const std::string& i
         std::rotate(ids.begin(), idIt, idIt + 1); // promote
         changed = true;
     }
-    if (ids.size() > kMaxPerScope) {
-        ids.resize(kMaxPerScope);
+    if (ids.size() > limits.MaxIds) {
+        ids.resize(limits.MaxIds);
     }
     if (scopes_.size() > kMaxScopes) {
         scopes_.resize(kMaxScopes);
@@ -97,15 +120,16 @@ void RecentSelectionStore::FromJson(const nlohmann::json& j) {
             std::any_of(scopes_.begin(), scopes_.end(), [&scope](const Scope& s) { return s.Key == scope.Key; })) {
             continue;
         }
+        const ScopeLimits limits = LimitsForScope(scope.Key);
         for (const nlohmann::json& idJson : *idsIt) {
-            if (scope.Ids.size() >= kMaxPerScope) {
+            if (scope.Ids.size() >= limits.MaxIds) {
                 break;
             }
             if (!idJson.is_string()) {
                 continue;
             }
             std::string id = idJson.get<std::string>();
-            if (IsStorableKey(id) && std::find(scope.Ids.begin(), scope.Ids.end(), id) == scope.Ids.end()) {
+            if (IsStorableId(id, limits) && std::find(scope.Ids.begin(), scope.Ids.end(), id) == scope.Ids.end()) {
                 scope.Ids.push_back(std::move(id));
             }
         }

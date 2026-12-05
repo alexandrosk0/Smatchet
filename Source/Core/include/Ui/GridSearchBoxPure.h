@@ -18,6 +18,7 @@
 #include "Tracker/TrackerFieldValueParseExplain.h"
 #include "Ui/GridSearchInputClassifier.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -86,6 +87,133 @@ inline bool GridSearchValidationStale(const char* text, const std::string& check
                                       const std::string& checkedBackendKey, std::uint64_t catalogRevision,
                                       std::uint64_t checkedCatalogRevision) {
     return checkedText != text || checkedBackendKey != backendKey || checkedCatalogRevision != catalogRevision;
+}
+
+/// Which list the box offers while it holds the caret. Recents: the box is empty, on any tracker, and the list
+/// holds the recent queries. Query: a Jira pane whose text reads as a query, and the list comes from the Jira
+/// suggestion engine. Off: no list, so a title search never gets one.
+enum class GridSearchSuggestMode : unsigned char { Off, Recents, Query };
+
+namespace detail {
+
+inline bool IsAsciiLetter(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
+
+inline bool IsWordChar(char c) {
+    return IsAsciiLetter(c) || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '[' || c == ']';
+}
+
+inline char LowerAscii(char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; }
+
+/// True when `word` equals `name` (or starts it, when `prefix`), ignoring ASCII case. No allocation: the box calls
+/// this for each field of the catalog.
+inline bool MatchesIgnoringCase(const std::string& word, const std::string& name, bool prefix) {
+    if (word.size() > name.size() || (!prefix && word.size() != name.size())) {
+        return false;
+    }
+    for (std::size_t i = 0; i < word.size(); ++i) {
+        if (LowerAscii(word[i]) != LowerAscii(name[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// True when `word` names a field in `fields` (its name or its id), ignoring case. A prefix match when `prefix`.
+inline bool NamesField(const std::string& word, const std::vector<TrackerField>& fields, bool prefix) {
+    return std::any_of(fields.begin(), fields.end(), [&word, prefix](const TrackerField& f) {
+        return MatchesIgnoringCase(word, f.Name, prefix) || MatchesIgnoringCase(word, f.Id, prefix);
+    });
+}
+
+/// Splits `text` into its words (runs of word characters), in order.
+inline std::vector<std::string> Words(const std::string& text) {
+    std::vector<std::string> out;
+    std::string cur;
+    for (const char c : text) {
+        if (IsWordChar(c)) {
+            cur.push_back(c);
+        } else if (!cur.empty()) {
+            out.push_back(cur);
+            cur.clear();
+        }
+    }
+    if (!cur.empty()) {
+        out.push_back(cur);
+    }
+    return out;
+}
+
+/// Longest field name, in words, the operator check reads before a word operator ("Fix Version", "Story point
+/// estimate").
+constexpr std::size_t kMaxFieldNameWords = 3;
+
+/// True when the text before the caret is a field name, a word operator, and then at most one value word being typed
+/// (`status in `, `status in (Do`, `assignee is not `, `"Fix Version" in (`), so the list offers values. The field
+/// name may hold spaces, quoted or not, up to kMaxFieldNameWords words. The symbol operators already make the text a
+/// query; a title with no field before its operator never gets a list.
+inline bool CaretFollowsFieldAndOperator(const std::string& beforeCaret, const std::vector<TrackerField>& fields) {
+    std::size_t end = beforeCaret.size();
+    while (end > 0 && IsWordChar(beforeCaret[end - 1])) { // the value being typed, if any
+        --end;
+    }
+    if (end == 0) {
+        return false;
+    }
+    const std::vector<std::string> words = Words(beforeCaret.substr(0, end));
+    if (words.size() < 2) {
+        return false;
+    }
+    std::size_t opWords = 0;
+    const std::string last = ToLowerAsciiCopy(words.back());
+    const std::string prev = ToLowerAsciiCopy(words[words.size() - 2]);
+    if (last == "in" || last == "is" || last == "was") {
+        opWords = (prev == "not" || prev == "was") && last == "in" ? 2 : 1;
+    } else if (last == "not" && (prev == "is" || prev == "was")) {
+        opWords = 2;
+    }
+    if (opWords == 0 || words.size() < opWords + 1) {
+        return false;
+    }
+    const std::size_t fieldEnd = words.size() - opWords;
+    std::string name;
+    for (std::size_t n = 1; n <= kMaxFieldNameWords && n <= fieldEnd; ++n) {
+        name = n == 1 ? words[fieldEnd - 1] : words[fieldEnd - n] + " " + name;
+        if (NamesField(name, fields, false)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace detail
+
+/// The list for the box's `text` with the caret at byte `cursor`, on a pane of `b`. `fields` is the pane's field
+/// catalog and may be null (never Query then). Query needs a Jira pane and text that reads as a query: it already
+/// classifies as one, the caret follows a field and a word operator (or a value being typed after them), or the whole
+/// text is one word of two or more letters that starts a field name. Pure.
+inline GridSearchSuggestMode SuggestModeFor(const char* text, int cursor, GridSearchBackend b,
+                                            const std::vector<TrackerField>* fields) {
+    const std::string raw = text != nullptr ? std::string(text) : std::string();
+    const std::string trimmed = TrimCopyAsciiWhitespace(raw);
+    if (trimmed.empty()) {
+        return GridSearchSuggestMode::Recents;
+    }
+    if (b != GridSearchBackend::Jira || fields == nullptr) {
+        return GridSearchSuggestMode::Off;
+    }
+    if (ClassifyGridSearchInput(raw, b) == GridSearchInputKind::Jql) {
+        return GridSearchSuggestMode::Query;
+    }
+    const std::size_t caret = cursor < 0 ? 0 : (std::min)(static_cast<std::size_t>(cursor), raw.size());
+    if (detail::CaretFollowsFieldAndOperator(raw.substr(0, caret), *fields)) {
+        return GridSearchSuggestMode::Query;
+    }
+    const bool oneWordOfLetters =
+        trimmed.size() >= 2 && std::all_of(trimmed.begin(), trimmed.end(), detail::IsAsciiLetter);
+    if (oneWordOfLetters && detail::NamesField(trimmed, *fields, true)) {
+        return GridSearchSuggestMode::Query;
+    }
+    return GridSearchSuggestMode::Off;
 }
 
 /// Waits for the tracker's answer to one applied query. Armed when the apply succeeds; `BaselineRequestId` is
