@@ -384,7 +384,7 @@ void RegisterPanelResizeKeys(ImGuiTestEngine* engine) {
         }
         if (panel == nullptr && ImGui::DockBuilderGetNode(SmatchetDockNodeIds::kBottomPanel) == nullptr) {
             // An earlier docking case in the full suite can leave a layout without the canonical bottom node, and
-            // Expand has nothing to open then. Rebuild the default layout (as View > Reset Layout does) and open
+            // Expand has nothing to open then. Rebuild the default layout (as Windows > Reset Layout does) and open
             // the panel again. The healed default layout is kept: an ini restore would only half undo the reset
             // (it also resets show-flags and panel state), and later cases are better off on the default layout.
             ctx->LogInfo("no bottom dock node: resetting the layout to the default");

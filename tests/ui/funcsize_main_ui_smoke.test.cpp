@@ -11,19 +11,19 @@
 // Targets covered here:
 //   1. SmatchetUI::drawMainMenuBar (SmatchetUI_MainMenu.cpp, ~504L) — the main
 //      menu bar, drawn EVERY frame (not a toggle window). Coverage is the tick:
-//      we boot, confirm the "View" menu resolves in the "##MainMenuBar" window,
-//      and open it (MenuClick) so its submenu bodies submit. ZenMode defaults
-//      off, so the bar draws every frame.
+//      we boot, confirm the "View" and "Windows" menus resolve in the
+//      "##MainMenuBar" window, and open each (MenuClick) so its body submits.
+//      ZenMode defaults off, so the bar draws every frame.
 //   2. SmatchetUI::Draw (SmatchetUI.cpp, ~608L) — the root UI draw, runs every
 //      frame. Booting the app under UiTestScenario AND finding the main menu bar
 //      live already proves Draw ticked end-to-end (drawMainMenuBar is called
 //      from inside Draw). This is folded into the menu-bar test — one combined
 //      "main UI smoke" test rather than two redundant boots.
 //   3. SmatchetToolbarUi::RenderEditor (SmatchetToolbarUi.cpp, ~288L) — the
-//      toolbar EDITOR (a BeginPopupModal). Opened via the View-menu item
-//      "Customize Toolbar..." which calls toolbar_.OpenEditor() — the exact
-//      production path. Driving the menu item exercises drawMainMenuBar AND
-//      RenderEditor in one flow. The editor renders config-backed widgets only
+//      toolbar EDITOR (a BeginPopupModal). Opened via the toolbar's right-click
+//      "Customize Toolbar..." item, a production path that requests the editor
+//      the same way the Windows-menu item does and stays reachable while the
+//      first-launch gate disables that menu. The editor renders config-backed widgets only
 //      (it lists app.Commands().All(), valid at boot) — ZERO project/ticket
 //      backend, so it is green.
 //   4. SmatchetUI::drawBulkImportWindow (SmatchetBulkTicketsUi.cpp, ~399L) — a
@@ -76,11 +76,13 @@ bool WindowIsLive(const char* title) {
 // drawMainMenuBar (SmatchetUI_MainMenu.cpp) is called from SmatchetUI::Draw
 // (SmatchetUI.cpp) every frame. The main menu bar lives in ImGui's reserved
 // "##MainMenuBar" window. We assert that window is live (proving Draw +
-// drawMainMenuBar both ran), then MenuClick the "View" menu so its submenu
-// body submits its MenuItems — exercising the menu-bar draw path past the
-// top-level BeginMenu into a nested body.
+// drawMainMenuBar both ran), then MenuClick the "View" and "Windows" menus so
+// each body submits its MenuItems — exercising the menu-bar draw path past the
+// top-level BeginMenu into a nested body. Each menu is checked for an item only it
+// holds, and no "Appearance" submenu may come back: a path lookup alone would still
+// pass if the two menus swapped contents.
 void RegisterMainMenuBarRenderSmoke(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "FuncSizeMainUi", "MainMenuBar_RendersAndOpensViewMenu");
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "FuncSizeMainUi", "MainMenuBar_RendersAndOpensViewAndWindowsMenus");
     t->TestFunc = [](ImGuiTestContext* ctx) {
         const AppController* app = SmatchetActiveUiTestAppController();
         if (app == nullptr) {
@@ -95,12 +97,58 @@ void RegisterMainMenuBarRenderSmoke(ImGuiTestEngine* engine) {
         IM_CHECK_NO_RET(barLive);
 
         if (barLive) {
-            // Open the View menu so drawMainMenuBar's nested BeginMenu("View")
-            // body submits. MenuClick resolves the absolute path into the main
-            // menu bar window. A missing menu or an in-draw IM_ASSERT fails here.
+            // An earlier test in the same run can leave this flag false, and the first-launch
+            // gate then disables both menus, so a click would open nothing.
+            struct ReachableRestore {
+                bool Previous;
+                ~ReachableRestore() { g_ui.cfg.BackendHasBeenReachable = Previous; }
+            } restoreReachable{g_ui.cfg.BackendHasBeenReachable};
+            g_ui.cfg.BackendHasBeenReachable = true;
+            ctx->Yield();
+
+            // View sits before Windows, and Appearance is no longer a top-level or nested menu.
+            const ImGuiTestItemInfo viewMenu = ctx->ItemInfo("//##MainMenuBar/##MenuBar/View");
+            const ImGuiTestItemInfo windowsMenu = ctx->ItemInfo("//##MainMenuBar/##MenuBar/Windows");
+            IM_CHECK_NO_RET(viewMenu.ID != 0 && windowsMenu.ID != 0);
+            IM_CHECK_NO_RET(viewMenu.RectFull.Max.x <= windowsMenu.RectFull.Min.x);
+            IM_CHECK_NO_RET(!ctx->ItemExists("//##MainMenuBar/##MenuBar/Appearance"));
+
+            // Open each menu so drawMainMenuBar's nested BeginMenu body submits.
+            // MenuClick resolves the absolute path into the main menu bar window;
+            // a missing menu or an in-draw IM_ASSERT fails here. The open menu's popup
+            // holds focus, so $FOCUSED resolves its items.
             ctx->MenuClick("//##MainMenuBar/View");
             ctx->Yield();
-            // Close the menu so subsequent tests start from a clean state.
+            IM_CHECK_NO_RET(ctx->ItemExists("//$FOCUSED/Zen Mode"));
+            IM_CHECK_NO_RET(ctx->ItemExists("//$FOCUSED/Zoom In"));
+            IM_CHECK_NO_RET(!ctx->ItemExists("//$FOCUSED/Open View..."));
+            IM_CHECK_NO_RET(!ctx->ItemExists("//$FOCUSED/Appearance"));
+            ctx->KeyPress(ImGuiKey_Escape);
+            ctx->Yield();
+
+            ctx->MenuClick("//##MainMenuBar/Windows");
+            ctx->Yield();
+            IM_CHECK_NO_RET(ctx->ItemExists("//$FOCUSED/Open View..."));
+            IM_CHECK_NO_RET(ctx->ItemExists("//$FOCUSED/Reset Layout"));
+            IM_CHECK_NO_RET(!ctx->ItemExists("//$FOCUSED/Zen Mode"));
+            IM_CHECK_NO_RET(!ctx->ItemExists("//$FOCUSED/Appearance"));
+            ctx->KeyPress(ImGuiKey_Escape);
+            ctx->Yield();
+
+            // One item from each menu, driven by its menu path, still does its job.
+            const int fontSizeBefore = g_ui.cfg.FontSizePt;
+            ctx->MenuClick("//##MainMenuBar/View/Zoom In");
+            IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return g_ui.cfg.FontSizePt > fontSizeBefore; }));
+            ctx->MenuClick("//##MainMenuBar/View/Zoom Out");
+            IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return g_ui.cfg.FontSizePt == fontSizeBefore; }));
+
+            const bool logWasOpen = g_ui.showLogWindow;
+            g_ui.showLogWindow = false;
+            ctx->Yield();
+            ctx->MenuClick("//##MainMenuBar/Windows/Log");
+            IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return g_ui.showLogWindow; }));
+            g_ui.showLogWindow = logWasOpen;
+            // Close any menu so subsequent tests start from a clean state.
             ctx->KeyPress(ImGuiKey_Escape);
             ctx->Yield();
         }
@@ -110,8 +158,8 @@ void RegisterMainMenuBarRenderSmoke(ImGuiTestEngine* engine) {
 // --- Toolbar editor (Customize Toolbar...) -------------------------------
 // SmatchetToolbarUi::RenderEditor (SmatchetToolbarUi.cpp) is a BeginPopupModal
 // that renders only once toolbar_.OpenEditor() has set requestEditorOpen_. The
-// production trigger is the View-menu item "Customize Toolbar..." — clicking it
-// exercises drawMainMenuBar AND RenderEditor in one flow. The modal title is
+// test opens it from the toolbar's right-click "Customize Toolbar..." item (the
+// Windows menu carries the same item). The modal title is
 // "Customize Toolbar###SmatchetToolbarEditor" (the "###" stable-ID suffix built by
 // SmatchetLocalization::WindowTitle so the popup ID survives title translation);
 // once live, the editor submits its
@@ -151,10 +199,9 @@ bool OpenToolbarEditor(ImGuiTestContext* ctx) {
     CloseToolbarEditor(ctx);
 
     // Open the editor via the toolbar's right-click context menu, which has
-    // a stable-text "Customize Toolbar..." item (the View-menu path can't be
-    // kept latched open across the headless engine's multi-frame menu
-    // navigation in this app; the toolbar's own ImGui::Button is glyph-
-    // labelled with a non-deterministic id). Right-click the toolbar window's
+    // a stable-text "Customize Toolbar..." item that stays reachable while the
+    // first-launch gate disables the Windows menu (the toolbar's own
+    // ImGui::Button is glyph-labelled with a non-deterministic id). Right-click the toolbar window's
     // void area to open "##ToolbarCtx" (BeginPopupContextWindow), then click
     // the leaf — both production code paths that set requestEditorOpen_.
     ctx->MouseMove("//##SmatchetToolbar");

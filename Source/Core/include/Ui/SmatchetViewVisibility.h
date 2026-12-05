@@ -2,7 +2,7 @@
 
 struct TrackerConfig;
 
-/// Slot tag for the three dockspace-node panels controlled by the View > Appearance toggles.
+/// Slot tag for the three dockspace-node panels controlled by the View menu toggles.
 enum class ViewSlot {
     PrimarySideBar,
     SecondarySideBar,

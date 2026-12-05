@@ -11,6 +11,7 @@
 #include "AppController.h"
 #include "Config/CacheBackendKeyPure.h"
 #include "ConfigManager.h"
+#include "../../Source/Core/src/Config/ConfigManager_Internal.h" // the config cache flag (#2603)
 #include "GridContextDepsAdapter.h"
 #include "LocalCacheManager.h"
 #include "Persistence/CacheRetentionPolicyPure.h"
@@ -20,6 +21,7 @@
 #include <cstdio>
 #include <sqlite3.h>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -110,6 +112,36 @@ TEST_CASE("cache retention: the sweep runs at most once a day") {
     rig.App.TickAllContexts();
     std::this_thread::sleep_for(std::chrono::milliseconds(400));
     CHECK(rig.Tickets("Unused@x") == 2); // the last run was an hour ago: nothing is due
+}
+
+bool ConfigCacheWarm() {
+    std::lock_guard<std::mutex> lock(smatchet::config_detail::GetCacheMutexRef());
+    return smatchet::config_detail::GetHasCachedConfigRef();
+}
+
+TEST_CASE("cache retention: the check never loads the configuration on the UI thread (#2603)") {
+    // A config save leaves the configuration cache cold, so a load on the frame would read the disk and the secret
+    // store. The worker reads it, and only once the sweep is due.
+    Rig rig;
+    rig.Cache->SetCacheMetaValue("retention_sweep_last_at", std::to_string(TimeNowPure::NowUnixSeconds() - 3600));
+    std::this_thread::sleep_for(std::chrono::milliseconds(200)); // the rig's own startup work settles first
+    ConfigManager::InvalidateCache();
+    REQUIRE_FALSE(ConfigCacheWarm());
+    rig.App.MakeCacheRetentionCheckDueForTest();
+    rig.App.TickAllContexts();
+    CHECK_FALSE(ConfigCacheWarm()); // the check started the worker without a load on this thread
+    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    CHECK_FALSE(ConfigCacheWarm()); // not due: the worker returned before it needed the configuration
+    CHECK(rig.Tickets("Unused@x") == 2);
+
+    // Due: the worker loads the configuration itself, and the sweep still keeps what it reaches.
+    rig.Cache->SetCacheMetaValue("retention_sweep_last_at", "0");
+    ConfigManager::InvalidateCache();
+    rig.App.MakeCacheRetentionCheckDueForTest();
+    rig.App.TickAllContexts();
+    REQUIRE(WaitUntil([&]() { return rig.Tickets("Unused@x") == 0; }));
+    CHECK(rig.Tickets("Held@x") == 2);
+    CHECK(rig.Tickets("Recent@x") == 2);
 }
 
 TEST_CASE("cache retention: a memory-only session cache and a borrowed older file are never swept") {

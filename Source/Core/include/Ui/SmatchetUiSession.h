@@ -573,7 +573,7 @@ struct UiDrawSession {
     /// One-frame focus latch for the Bulk Export window. See `requestPreferencesFocus`.
     bool requestBulkExportFocus = false;
     bool showAuditTrail = false;
-    /// Plan-doc viewer window. Toggled from View → Plan docs and via
+    /// Plan-doc viewer window. Toggled from Windows → Plan Docs and via
     /// `view.toggle.plan_doc_viewer`. Read-only markdown viewer backed by
     /// SmatchetPlanDocViewerUi over docs/design/*.md + docs/adr/*.md, plus
     /// externally opened files (drag-and-drop / "Open..." dialog).
@@ -613,7 +613,7 @@ struct UiDrawSession {
     bool showLogWindow = true;
     /// One-frame focus latch for the Log window. See `requestPreferencesFocus`.
     bool requestLogFocus = false;
-    /** Notification Center (toast-history log, ticket-change-monitor S3). Opened by the View
+    /** Notification Center (toast-history log, ticket-change-monitor S3). Opened by the Windows
      *  menu, the `notifications` command, or a transient toast click (consumed in
      *  SmatchetUI::Draw via SmatchetToastManager::ConsumeOpenCenterRequest); closed via the X. */
     bool showNotificationCenterWindow = false;

@@ -8,88 +8,27 @@
 
 #include "BackendAuditTrail.h"
 #include "ConfigManager.h"
+#include "TestEnvGuard.h"
 
 #include <doctest/doctest.h>
+#include <ghc/filesystem.hpp>
 
 #include <algorithm>
 #include <chrono>
-#include <cstdio>
-#include <cstdlib>
+#include <cstddef>
 #include <fstream>
 #include <string>
+#include <system_error>
 #include <thread>
-
-#if defined(_WIN32)
-#include <direct.h>
-#include <io.h>
-#else
-#include <sys/stat.h>
-#include <unistd.h>
-#endif
 
 using namespace BackendAuditTrail;
 
 namespace {
 
-bool MakeDir(const std::string& path) {
-#if defined(_WIN32)
-    return ::_mkdir(path.c_str()) == 0 || errno == EEXIST;
-#else
-    return ::mkdir(path.c_str(), 0755) == 0 || errno == EEXIST;
-#endif
-}
-
-void RemoveFileIfExists(const std::string& path) { std::remove(path.c_str()); }
-
-/// Per-test scoped temp directory. Sets ConfigManager's user-data dir to this path so the
-/// audit writer routes there. Removes the audit files on destruction. **Process-wide** — only
-/// one fixture should be live at a time (doctest's single-threaded runner enforces this).
-class AuditDirGuard {
-  public:
-    AuditDirGuard() {
-        // Build a unique directory under the platform temp area.
-        const char* envTmp = nullptr;
-#if defined(_WIN32)
-        envTmp = std::getenv("TEMP");
-        if (!envTmp)
-            envTmp = std::getenv("TMP");
-        if (!envTmp)
-            envTmp = "C:\\Windows\\Temp";
-        const char sep = '\\';
-#else
-        envTmp = std::getenv("TMPDIR");
-        if (!envTmp)
-            envTmp = "/tmp";
-        const char sep = '/';
-#endif
-        const auto unique =
-            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
-                .count();
-        dir_ = std::string(envTmp) + sep + "smatchet_audit_test_" + std::to_string(unique);
-        MakeDir(dir_);
-
-        // ConfigManager normalises trailing separator — pass with trailing slash to match.
-        std::string dirWithSep = dir_;
-        if (dirWithSep.back() != sep)
-            dirWithSep.push_back(sep);
-        ConfigManager::SetUserDataDirectory(dirWithSep);
-    }
-
-    ~AuditDirGuard() {
-        // Best-effort cleanup. The async writer may still be flushing; remove what we can.
-        RemoveFileIfExists(GetAuditFilePath());
-        // Reset user-data dir to empty so the next fixture starts clean.
-        ConfigManager::SetUserDataDirectory("");
-        std::remove(dir_.c_str()); // rmdir for empty dir; non-fatal if non-empty
-    }
-
-    AuditDirGuard(const AuditDirGuard&) = delete;
-    AuditDirGuard& operator=(const AuditDirGuard&) = delete;
-    const std::string& Dir() const { return dir_; }
-
-  private:
-    std::string dir_;
-};
+/// Per-test scoped temp directory with ConfigManager's user-data dir pointed at it, so the audit writer routes
+/// there; drained and removed on destruction. **Process-wide**: guards nest (the runtime-dir-change case holds two)
+/// but never run concurrently, which doctest's single-threaded runner guarantees.
+using AuditDirGuard = smatchet_tests::TestEnvGuard;
 
 /// Wait for the async audit writer to flush at least `expected_min` lines that contain
 /// `operationId` to the audit file at `path`. Operation-id filtering scopes the wait to events
@@ -285,4 +224,26 @@ TEST_CASE("BackendAuditTrail: writer follows ConfigManager user-data dir change 
 
     CHECK(WaitForOperationLinesAt(pathA, opIdB, 1, 200) == 0);
     CHECK(WaitForOperationLinesAt(pathB, opIdA, 1, 200) == 0);
+}
+
+// The shared test guard owns its whole directory: audit lines still queued on the async writer, the `.lock`
+// sidecars the file writers never delete, and anything a case nests under it. An empty-only rmdir used to keep
+// every such directory in TMPDIR for good, one per guarded case per run.
+TEST_CASE("TestEnvGuard: destruction drains queued audit lines and removes the whole directory") {
+    std::string dir;
+    {
+        AuditDirGuard guard;
+        dir = guard.Dir();
+        // Queued but not waited for: the guard's destructor must drain them before it removes the directory.
+        const std::string opId = MakeOperationId("guard-cleanup");
+        AppendBegin("create_issue", "test", "ABC-1", opId, nlohmann::json::object());
+        AppendResult("create_issue", "test", "ABC-1", opId, true, "", nlohmann::json::object());
+        std::error_code ec;
+        REQUIRE(ghc::filesystem::create_directories(ghc::filesystem::path(dir) / "nested" / "deeper", ec));
+        std::ofstream(guard.DirWithSep() + "nested/deeper/file.txt") << "x";
+        std::ofstream(guard.DirWithSep() + "smatchet_views.json.lock").flush();
+    }
+    std::error_code ec;
+    CHECK_FALSE(ghc::filesystem::exists(dir, ec));
+    CHECK(ConfigManager::GetUserDataDirectory().empty());
 }

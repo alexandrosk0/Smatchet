@@ -9,6 +9,7 @@
 // confinement base. Header-only; no extra .cpp source on the rig line.
 
 #include "Commands/PathConfinement.h"
+#include "ScopedTempDir.h"
 
 #include <doctest/doctest.h>
 
@@ -23,13 +24,11 @@ namespace fs = ghc::filesystem;
 using smatchet::cmd::ConfinePathUnderBase;
 using smatchet::cmd::ConfinePathUnderSubdir;
 
-// A scratch directory under the system temp dir, wiped at construction so a prior
-// run's leftovers can't mask a regression. The fixed name is fine for a single
-// doctest process (Date/random helpers are intentionally avoided).
-fs::path MakeScratchBase(const char* name) {
-    fs::path base = fs::temp_directory_path() / "smatchet-confine-test" / name;
+// A named scratch directory inside the case's private ScopedTempDir, which removes it (symlinks included, never
+// followed) when the case ends — a fixed shared name used to outlive every run in the system temp dir.
+fs::path MakeScratchBase(const smatchet_tests::ScopedTempDir& root, const char* name) {
+    fs::path base = fs::path(root.Path()) / name;
     std::error_code ec;
-    fs::remove_all(base, ec);
     fs::create_directories(base, ec);
     return base;
 }
@@ -48,7 +47,8 @@ bool ContainedUnder(const std::string& resolved, const fs::path& base) {
 } // namespace
 
 TEST_CASE("PathConfinement · ConfinePathUnderBase rejects traversal and accepts a relative path") {
-    const fs::path base = MakeScratchBase("base");
+    const smatchet_tests::ScopedTempDir scratch("smatchet_confine_test_");
+    const fs::path base = MakeScratchBase(scratch, "base");
     std::string resolved, err;
 
     SUBCASE("empty candidate is rejected") {
@@ -71,7 +71,8 @@ TEST_CASE("PathConfinement · ConfinePathUnderBase rejects traversal and accepts
 }
 
 TEST_CASE("PathConfinement · ConfinePathUnderSubdir creates and confines under the subdir") {
-    const fs::path base = MakeScratchBase("subbase");
+    const smatchet_tests::ScopedTempDir scratch("smatchet_confine_test_");
+    const fs::path base = MakeScratchBase(scratch, "subbase");
     std::string resolved, err;
     REQUIRE(ConfinePathUnderSubdir(base.string(), "perf", "snapshot.json", resolved, err));
     CHECK(err.empty());
@@ -85,7 +86,8 @@ TEST_CASE("PathConfinement · ConfinePathUnderSubdir creates and confines under 
 }
 
 TEST_CASE("PathConfinement · ConfinePathUnderSubdir validates the subdir argument") {
-    const fs::path base = MakeScratchBase("subdirval");
+    const smatchet_tests::ScopedTempDir scratch("smatchet_confine_test_");
+    const fs::path base = MakeScratchBase(scratch, "subdirval");
     std::string resolved, err;
 
     SUBCASE("empty subdir is rejected") {
@@ -104,8 +106,9 @@ TEST_CASE("PathConfinement · ConfinePathUnderSubdir validates the subdir argume
 }
 
 TEST_CASE("PathConfinement · ConfinePathUnderSubdir rejects a symlinked subdir (escape regression)") {
-    const fs::path base = MakeScratchBase("symbase");
-    const fs::path outside = MakeScratchBase("outside");
+    const smatchet_tests::ScopedTempDir scratch("smatchet_confine_test_");
+    const fs::path base = MakeScratchBase(scratch, "symbase");
+    const fs::path outside = MakeScratchBase(scratch, "outside");
     std::error_code ec;
     // <base>/whisper-import -> <outside>. If the platform refuses symlink creation
     // (an unprivileged Windows runner), skip — POSIX CI still exercises the reject.

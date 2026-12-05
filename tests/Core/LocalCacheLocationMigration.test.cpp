@@ -75,6 +75,32 @@ bool Exists(const std::string& path) {
     return fs::exists(path, ec);
 }
 
+/// A cache file the import probe reads cleanly (its schema and queue tables are intact) but whose copy fails
+/// quick_check: the root page of an extra table is overwritten with a byte no b-tree page starts with.
+void MakeDamagedOnCopyDb(const std::string& path) {
+    MakeLegacyDb(path, 0, 1);
+    int rootPage = 0;
+    int pageSize = 0;
+    {
+        SQLite::Database db(path, SQLite::OPEN_READWRITE);
+        db.exec("CREATE TABLE padding (v BLOB)");
+        db.exec("INSERT INTO padding VALUES (zeroblob(64))");
+        SQLite::Statement root(db, "SELECT rootpage FROM sqlite_master WHERE name = 'padding'");
+        REQUIRE(root.executeStep());
+        rootPage = root.getColumn(0).getInt();
+        SQLite::Statement size(db, "PRAGMA page_size");
+        REQUIRE(size.executeStep());
+        pageSize = size.getColumn(0).getInt();
+    }
+    REQUIRE(rootPage > 1);
+    std::fstream f(path.c_str(), std::ios::in | std::ios::out | std::ios::binary);
+    REQUIRE(f.is_open());
+    f.seekp(static_cast<std::streamoff>(rootPage - 1) * pageSize);
+    const char notABtreePage = 0x01;
+    f.write(&notABtreePage, 1);
+    REQUIRE(f.good());
+}
+
 std::vector<std::string> Leftovers(const TempDir& dir, const std::string& targetName) {
     std::vector<std::string> names;
     for (fs::directory_iterator it(dir.Path); it != fs::directory_iterator(); ++it) {
@@ -346,6 +372,36 @@ TEST_CASE("import: a copy holding a trigger, a view or a virtual table is not im
     CHECK(r.Kind == LegacyCacheImportKind::LegacyUnreadable); // treated like a damaged file: start fresh
     CHECK(CountIn(target, "sqlite_master") == 0);             // the target is an empty file, not the implant
     CHECK(Leftovers(dir, "cache.sqlite").empty());
+}
+
+TEST_CASE("import: a locked legacy file is used in place when every readable one fails its copy (#2602)") {
+    // A readable file that fails its copy (it probes clean but fails quick_check) next to a locked one with queued
+    // writes. Creating the empty target would strand the locked file's queue for good (no later start imports
+    // anything), so the locked file is borrowed for this session and the target is left for the next start.
+    TempDir dir;
+    const std::string damaged = dir.File("damaged.sqlite");
+    MakeDamagedOnCopyDb(damaged);
+    const std::string locked = dir.File("locked.sqlite");
+    MakeLegacyDb(locked, 2, 0);
+    SQLite::Database holder(locked, SQLite::OPEN_READWRITE);
+    holder.exec("BEGIN EXCLUSIVE");
+    LegacyCacheImportOptions options;
+    options.BusyBudgetMs = 50;
+    const std::string target = dir.File("cache.sqlite");
+
+    const LegacyCacheImportResult r = ImportLegacyLocalCacheIfNeeded(target, {damaged, locked}, options);
+    CHECK(r.Kind == LegacyCacheImportKind::UseLegacyThisSession);
+    CHECK(r.OpenPath == locked);
+    CHECK(r.LegacyPath == locked);
+    CHECK_FALSE(Exists(target)); // the next start imports again, the locked file's queue included
+    CHECK(Leftovers(dir, "cache.sqlite").empty());
+    holder.exec("ROLLBACK");
+
+    // Once the lock is gone the next start imports the queued writes.
+    const LegacyCacheImportResult next = ImportLegacyLocalCacheIfNeeded(target, {damaged, locked}, options);
+    CHECK(next.Kind == LegacyCacheImportKind::Imported);
+    CHECK(next.LegacyPath == locked);
+    CHECK(CountIn(target, "pending_creates") == 2);
 }
 
 TEST_CASE("import: a candidate larger than the cap is ignored and listed") {

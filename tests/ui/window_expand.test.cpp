@@ -40,7 +40,7 @@
 #include "imgui_te_engine.h"
 
 // g_ui — the shared bag of UI-thread visibility flags, flipped by
-// ViewToggleCommands.cpp for the same windows the View menu opens.
+// ViewToggleCommands.cpp for the same windows the Windows menu opens.
 extern UiDrawSession g_ui;
 
 namespace {
@@ -174,7 +174,7 @@ int DisplayIndex(const char* title) {
     return -1;
 }
 
-// Opens a docked top-level window the way the View menu does: flip the
+// Opens a docked top-level window the way the Windows menu does: flip the
 // visibility flag and re-arm the focus request every frame until the tab
 // activates (an inactive dock tab's Begin() returns false, so the window never
 // becomes live). Returns false if it never came up.
@@ -344,7 +344,7 @@ void RegisterClosedWhileExpandedSelfHeals(ImGuiTestEngine* engine) {
         SmatchetWindowExpand::ToggleWindow(g_ui, kLogWindow);
         IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return CoversWorkArea(kLogWindow); }));
 
-        // Close it while expanded (the tab X / View menu path). The window stops
+        // Close it while expanded (the tab X / Windows menu path). The window stops
         // submitting, so nothing may stay pinned to it.
         g_ui.showLogWindow = false;
         const bool healed = YieldUntil(ctx, [&] { return g_ui.windowExpand.ExpandedId == 0u; }, 30);

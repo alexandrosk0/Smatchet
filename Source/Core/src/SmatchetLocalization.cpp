@@ -101,6 +101,11 @@ const TranslationEntry kEntries[] = {
     {"menu.read_only_mode", "Read-Only Mode", u8"Mode lecture seule"},
     {"menu.preferences", "Preferences...", u8"Préférences..."},
     {"menu.performance", "Performance...", u8"Performances..."},
+    // Top-level menu. "View" is also the Assistant's active-view context checkbox, which means
+    // something else in French, so that label resolves by its own key below (first entry wins
+    // the English reverse lookup).
+    {"menu.view", "View", u8"Affichage"},
+    {"ai.context_block.view", "View", u8"Vue"},
     {"menu.windows", "Windows", u8"Fenêtres"},
     {"menu.open_views", "Open Views...", u8"Ouvrir les vues..."},
     {"menu.annotate_analysis", "Annotate...", u8"Annoter..."},
@@ -1613,20 +1618,25 @@ const TranslationEntry kEntries[] = {
     {"statusbar.rows_many", "%d rows", u8"%d lignes"},
     {"statusbar.rows_filtered_one", "%d of %d row", u8"%d sur %d ligne"},
     {"statusbar.rows_filtered_many", "%d of %d rows", u8"%d sur %d lignes"},
+    {"statusbar.tip_no_rows",
+     "UI font size and active theme — change them in the View menu.\n"
+     "Frame-rate metrics live in the Performance window.",
+     u8"Taille de police de l'interface et thème actif — modifiez-les dans le menu Affichage.\n"
+     u8"Les mesures de fréquence d'images se trouvent dans la fenêtre Performances."},
     {"statusbar.rows_tip_filtered",
      "Rows the focused grid shows after its search, filter or hidden parents, of the grid's rows.\n"
-     "UI font size and active theme — change them under View > Appearance.\n"
+     "UI font size and active theme — change them in the View menu.\n"
      "Frame-rate metrics live in the Performance window.",
      u8"Lignes affichées par la grille active après sa recherche, son filtre ou ses parents masqués, "
      u8"sur les lignes de la grille.\n"
-     u8"Taille de police de l'interface et thème actif — modifiez-les dans Affichage > Apparence.\n"
+     u8"Taille de police de l'interface et thème actif — modifiez-les dans le menu Affichage.\n"
      u8"Les mesures de fréquence d'images se trouvent dans la fenêtre Performances."},
     {"statusbar.rows_tip_loaded",
      "Loaded rows in the focused grid; nothing is narrowing them.\n"
-     "UI font size and active theme — change them under View > Appearance.\n"
+     "UI font size and active theme — change them in the View menu.\n"
      "Frame-rate metrics live in the Performance window.",
      u8"Lignes chargées dans la grille active ; rien ne les restreint.\n"
-     u8"Taille de police de l'interface et thème actif — modifiez-les dans Affichage > Apparence.\n"
+     u8"Taille de police de l'interface et thème actif — modifiez-les dans le menu Affichage.\n"
      u8"Les mesures de fréquence d'images se trouvent dans la fenêtre Performances."},
     {"statusbar.conn.online.tip", "Connected and authenticated to the tracker backend.",
      u8"Connecté et authentifié auprès du backend de suivi."},

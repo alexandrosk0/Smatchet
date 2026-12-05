@@ -91,7 +91,7 @@ bool s_inputCharBufSeeded = false;
 // truncation toast. Single-threaded UI-thread access — no atomic needed.
 std::size_t s_inputTruncatedDroppedBytes = 0;
 
-// Frame on which the user last asked for the panel (shortcut, View menu, side-bar reveal); -1 when
+// Frame on which the user last asked for the panel (shortcut, Windows menu, side-bar reveal); -1 when
 // there is no request. The caret goes into the message box once from it. A panel that is merely
 // restored open at startup never sets it, so it does not take the keyboard from the grid.
 int s_caretRequestFrame = -1;
@@ -875,7 +875,8 @@ void DrawContextBlockCheckboxes(UiDrawSession& d) {
     ImGui::SameLine();
     draw("Ticket##AiCtxTicket", d.cfg.AssistantContextBlockActiveTicket);
     ImGui::SameLine();
-    draw("View##AiCtxView", d.cfg.AssistantContextBlockActiveView);
+    draw(SmatchetLocalization::Label("ai.context_block.view", "View", "AiCtxView"),
+         d.cfg.AssistantContextBlockActiveView);
     ImGui::SameLine();
     draw("Audit##AiCtxAudit", d.cfg.AssistantContextBlockAuditTrail);
     if (dirty) {
@@ -1479,7 +1480,7 @@ void DrawAssistantHeaderRow(AppController& app, UiDrawSession& d) {
             d.assistantPendingSideSwap = true;
             // Moving to the right side bar slot requires the slot to actually be
             // visible; otherwise the dock node may be empty and the new tab has
-            // nowhere to land. Mirror the existing View-menu toggle pattern so
+            // nowhere to land. Mirror the View menu's side-bar toggle pattern so
             // users don't get a vanishing panel.
             if (d.cfg.AssistantPanelOnSecondarySide && !d.cfg.ShowSecondarySideBar) {
                 d.cfg.ShowSecondarySideBar = true;
@@ -1820,7 +1821,7 @@ void SmatchetDrawAiAssistantPanel(AppController& app, UiDrawSession& d, const Vi
     if (!embedded) {
         ImGui::End();
 
-        // Persist toggle changes (close X click, View-menu toggle externally) on the same
+        // Persist toggle changes (close X click, Windows-menu toggle externally) on the same
         // tick so the open/closed state survives an app crash mid-frame.
         PersistOpenStateImmediate(d);
     }
