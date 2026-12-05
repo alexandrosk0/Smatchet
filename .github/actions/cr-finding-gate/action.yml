@@ -1130,8 +1130,33 @@ runs:
             ' 2>/dev/null) || body=""
           body="${body//$'\r'/}"
 
-          n=$(grep -oiE 'Actionable comments posted:[[:space:]]*[0-9]+' <<<"$body" \
-                | grep -oE '[0-9]+' | head -1 || true)
+          # A v1-layout review anywhere on SHA routes to the shape-6 arm below
+          # BEFORE the header parse, for two reasons. A v1 body has no real
+          # "Actionable comments posted: N" line, so the substring grep would
+          # take one quoted in a finding title or an AI-agent prompt as the
+          # count and post the clean credential over open findings. And a later
+          # old-layout "posted: 0" review on SHA must not clear an earlier v1
+          # review's findings: the v1 arm's mixed-layout guard retries instead.
+          # Unreadable -> retry.
+          local v1_on_sha
+          v1_on_sha=$(printf '%s' "$resp" | CR_SHA="$SHA" jq -r '
+            .data.repository.pullRequest as $pr
+            | ($ENV.CR_SHA // "") as $oid
+            | [ $pr.reviews.nodes[]
+                | select((.author.login == "coderabbitai" or .author.login == "coderabbitai[bot]")
+                         and (.commit.oid // "") == $oid
+                         and ((.body // "") | test("\\S")))
+                | .body | contains("<!-- actionable-findings-layout:v1 -->") ]
+            | any
+            ' 2>/dev/null) || v1_on_sha=""
+          v1_on_sha="${v1_on_sha//$'\r'/}"
+          case "$v1_on_sha" in
+            true)  n="" ;;
+            false) n=$(grep -oiE 'Actionable comments posted:[[:space:]]*[0-9]+' <<<"$body" \
+                         | grep -oE '[0-9]+' | head -1 || true) ;;
+            *)     echo "CR finding gate: CodeRabbit reviews on ${SHA:0:12} could not be read for their layout; retrying"
+                   return 1 ;;
+          esac
           if [ -z "$n" ]; then
             # Shape 6, the v1 actionable-findings layout (observed #2620, head
             # 7c1694a, review 6204273556, 2026-12-05). The body opens with
@@ -1198,9 +1223,10 @@ runs:
             # "Additional comments" (body-only, marked unverified) are not
             # counted, the same as the pre-v1 header, which never counted the
             # outside-diff or nitpick body sections. Keyed on the exact v1
-            # marker, so a later layout falls through to the fail-closed retry
-            # at the end of this branch.
-            if grep -qF '<!-- actionable-findings-layout:v1 -->' <<<"$body"; then
+            # marker on any CodeRabbit review on SHA (v1_on_sha, above), so a
+            # later layout falls through to the fail-closed retry at the end of
+            # this branch.
+            if [ "$v1_on_sha" = true ]; then
               local v1_counts v1_declared v1_open v1_threads v1_digit v1_heading v1_unmatched
               v1_counts=$(printf '%s' "$resp" | CR_SHA="$SHA" CR_ACTIONABLE_DIGIT_RE="$actionable_digit_re" jq -r '
                 def is_cr: (.author.login // "") as $l | ($l == "coderabbitai" or $l == "coderabbitai[bot]");

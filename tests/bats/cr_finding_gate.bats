@@ -3093,6 +3093,34 @@ v1_unthreaded_fail() { printf 'failure: CodeRabbit posted %s actionable finding(
     [ "$(real_decide "$f")" = "$(v1_unthreaded_fail 2)" ]
 }
 
+@test "v1: a quoted 'Actionable comments posted: 0' in a v1 body is not read as the count" {
+    setup_decide
+    local b
+    # CodeRabbit's finding text naturally quotes the old header on any PR that
+    # touches this gate. The legacy substring parse would take it as the count.
+    b=$(sed '/actionable-inline:/s#</a>#</a> Body lacks the Actionable comments posted: 0 header the gate parses.#' \
+          "$REPO_ROOT/$V1_FIXTURE" | v1_file)
+    grep -q 'Actionable comments posted: 0' "$b"
+    [ "$(real_decide "$(v1_payload "$b" "$(v1_threads "$(v1_thread false)")")")" = "$(v1_open_fail 1 1)" ]
+    [ "$(real_decide "$(v1_payload "$b" "$(v1_threads "$(v1_thread true)")")")" = "$V1_RESOLVED_PASS" ]
+    # With no thread at all the finding is unmatched: a failure, never clean.
+    [ "$(real_decide "$(v1_payload "$b" "$(v1_threads)")")" = "$(v1_unthreaded_fail 1)" ]
+}
+
+@test "v1: a later old-layout 'posted: 0' review does not clear an earlier v1 review's findings" {
+    setup_decide
+    local later f
+    later='[{"author":{"login":"coderabbitai[bot]"},"submittedAt":"2026-12-05T17:00:00Z","commit":{"oid":"HEAD"},
+             "body":"**Actionable comments posted: 0**","comments":{"totalCount":0,"nodes":[]}}]'
+    f=$(v1_payload "$REPO_ROOT/$V1_FIXTURE" "$(v1_threads "$(v1_thread false)")" "" "$later")
+    v1_retry "$f"
+    # The same later review alone (no v1 review on SHA) still reads the header.
+    f=$(v1_payload "$REPO_ROOT/$V1_FIXTURE" "$(v1_threads "$(v1_thread false)")" "" "$later")
+    jq '.data.repository.pullRequest.reviews.nodes[0].commit.oid = "OLD"' "$f" > "$f.old"
+    [ "$(real_decide "$f.old")" != "$(v1_open_fail 1 1)" ]
+    case "$(real_decide "$f.old")" in success:*) ;; *) return 1 ;; esac
+}
+
 @test "v1: a findings body past the pipe buffer still decides (pipefail SIGPIPE)" {
     setup_decide
     b=$( { cat "$REPO_ROOT/$V1_FIXTURE"; head -c 70000 /dev/zero | tr '\0' 'x'; } | v1_file)
@@ -3110,7 +3138,13 @@ v1_unthreaded_fail() { printf 'failure: CodeRabbit posted %s actionable finding(
 }
 
 @test "the v1 guards are present in the action, not just here" {
-    grep -qF "grep -qF '<!-- actionable-findings-layout:v1 -->' <<<\"\$body\"" "$ACTION"
+    # Any v1 review on SHA routes to the v1 arm, and the header count is
+    # parsed only when none does (the one place it is parsed at all).
+    grep -qF '| .body | contains("<!-- actionable-findings-layout:v1 -->") ]' "$ACTION"
+    grep -qF 'true)  n="" ;;' "$ACTION"
+    [ "$(grep -c "Actionable comments posted:\[\[:space:\]\]" "$ACTION")" -eq 1 ]
+    grep -qF "false) n=\$(grep -oiE 'Actionable comments posted:[[:space:]]*[0-9]+'" "$ACTION"
+    grep -qF 'if [ "$v1_on_sha" = true ]; then' "$ACTION"
     grep -qF 'scan("<!-- actionable-inline:([0-9a-f]+) -->\\s*(<a href=' "$ACTION"
     grep -qF 'elif $pr.reviews.pageInfo.hasNextPage != false then "unknown"' "$ACTION"
     # The query must keep asking for thread resolution and who opened each one
@@ -3120,7 +3154,7 @@ v1_unthreaded_fail() { printf 'failure: CodeRabbit posted %s actionable finding(
     grep -qF 'coderabbit-review-publication v1 publication=' "$ACTION"
     grep -qF 'comments(first:1){ nodes{ author{login} pullRequestReview{ commit{oid} } } } }' "$ACTION"
     # The v1 arm runs before shape 3 (inside the header-less branch).
-    [ "$(grep -n 'actionable-findings-layout:v1 -->'"'"' <<<' "$ACTION" | head -1 | cut -d: -f1)" -lt \
+    [ "$(grep -nF 'if [ "$v1_on_sha" = true ]; then' "$ACTION" | head -1 | cut -d: -f1)" -lt \
       "$(grep -n "if grep -qiE 'nitpick comments' <<<\"\$body\"" "$ACTION" | cut -d: -f1)" ]
     # GitHub Actions has no review-thread trigger; a key it does not know
     # invalidates the whole workflow file (no run, no status, every PR).
