@@ -158,34 +158,105 @@ nlohmann::json RedactJsonWithKey(const std::string& key, const nlohmann::json& v
 
 } // namespace
 
-std::string GetAuditFilePath() {
-    const std::string& base = ConfigManager::GetUserDataDirectory();
-    if (base.empty()) {
-        return "smatchet_backend_audit.jsonl";
-    }
-    return base + "smatchet_backend_audit.jsonl";
-}
-
-// Used by the writer thread when the primary audit file can't be opened (locked by
-// AV / permissions / read-only mount). Same directory so existing collectors that
-// rsync the audit dir pick the fallback up alongside the primary.
-static std::string GetAuditFallbackPath() {
-    const std::string& base = ConfigManager::GetUserDataDirectory();
-    if (base.empty()) {
-        return "smatchet_backend_audit_fallback.jsonl";
-    }
-    return base + "smatchet_backend_audit_fallback.jsonl";
-}
+std::string GetAuditFilePath() { return ConfigManager::GetUserDataDirectory() + "smatchet_backend_audit.jsonl"; }
 
 // Async file writer — decouples AppendEvent from disk I/O so tracker mutations
 // are not stalled by slow storage (§4.4). Bounded queue drops oldest on overflow.
-// Placed after GetAuditFilePath so the thread lambda can call it without a forward decl.
 static constexpr std::size_t kWriterQueueMax = 512;
+
+// Appends one serialised line to the audit file (or its fallback). Runs on the writer thread only.
+static void WriteAuditLine(const std::string& line) {
+    try {
+        // Re-resolved per event (a string concat, no syscall) so a SetUserDataDirectory change at runtime
+        // routes later lines to the new directory. Both paths come from ONE read of the base: the fallback
+        // (used when the primary can't be opened: AV lock, permissions, read-only mount) must sit beside
+        // the primary so collectors that rsync the audit dir pick it up, and a directory switch between
+        // two reads would put it in the working directory instead.
+        const std::string base = ConfigManager::GetUserDataDirectory();
+        const std::string path = base + "smatchet_backend_audit.jsonl";
+        const std::string fallbackPath = base + "smatchet_backend_audit_fallback.jsonl";
+        // The file is also read by ReadRecentEvents under AuditMutex(); take the
+        // same mutex around our append so the reader cannot observe a half-flushed
+        // line (the reader's JSON parser silently swallows partial JSON, so the
+        // race would otherwise lose audit events with zero observability).
+        std::lock_guard<std::mutex> lock(AuditMutex());
+        // Cross-PROCESS guard (BACKLOG_CODE_REVIEW.md C5). AuditMutex() only
+        // serialises this process; a second Smatchet instance pointed at the same
+        // user-data directory appends to the same file, and ofstream append is not
+        // an atomic cross-process operation. On Win32 it is seek-to-end-then-write,
+        // so two instances can land on the same offset; on POSIX a line larger than
+        // the stream buffer is split across several write() calls another process
+        // can interleave between. The `<path>.lock` sidecar serialises the whole
+        // open-write-close below against other instances. Deliberately the LOCK and
+        // not ConfigManager::AtomicWriteTextFile: this is an append to a growing
+        // JSONL log, and whole-file atomic replace would mean re-reading and
+        // rewriting the entire audit trail for every single event. Best-effort by
+        // contract — a failed acquisition logs and proceeds, as it does for the
+        // config writers.
+        smatchet::fileio::ScopedFileLock fileLock(path);
+        std::ofstream file(path, std::ios::app | std::ios::binary);
+        bool wroteToFallback = false;
+        if (!file.is_open()) {
+            // First-failure log on the primary goes via the Logger ring (NOT the audit
+            // trail, to avoid log-on-log loops). Rate-limited to once-per-process.
+            static std::atomic<bool> warnedAuditFileOpen{false};
+            if (!warnedAuditFileOpen.exchange(true)) {
+                LOG_ERROR("BackendAuditTrail: failed to open audit file '%s' for append; "
+                          "attempting fallback path '%s'",
+                          path.c_str(), fallbackPath.c_str());
+            }
+            // Try the fallback file. ReadRecentEvents only reads the primary, so the
+            // fallback contents will not appear in the in-app audit viewer — but they
+            // are still on disk for post-mortem analysis, which is the whole point.
+            // Separate sidecar for the separate file. Always acquired AFTER the
+            // primary's, so the two-lock order is fixed and cannot deadlock.
+            smatchet::fileio::ScopedFileLock fallbackLock(fallbackPath);
+            std::ofstream fb(fallbackPath, std::ios::app | std::ios::binary);
+            if (fb.is_open()) {
+                fb << line << '\n';
+                wroteToFallback = true;
+                if (!fb.good()) {
+                    static std::atomic<bool> warnedFallbackWrite{false};
+                    if (!warnedFallbackWrite.exchange(true)) {
+                        LOG_ERROR("BackendAuditTrail: write failed for audit fallback "
+                                  "(path '%s')",
+                                  fallbackPath.c_str());
+                    }
+                }
+            } else {
+                // Both primary and fallback are unwritable: count the loss and surface
+                // it at log-spaced multiples so a persistent failure stays visible
+                // without spamming.
+                static std::atomic<std::uint64_t> droppedSincePrimaryFailed{0};
+                const std::uint64_t n = droppedSincePrimaryFailed.fetch_add(1) + 1;
+                if (n == 1 || n == 10 || n == 100 || n == 1000 || n == 10000) {
+                    LOG_ERROR("BackendAuditTrail: %llu audit event(s) dropped — neither "
+                              "primary ('%s') nor fallback ('%s') could be opened",
+                              static_cast<unsigned long long>(n), path.c_str(), fallbackPath.c_str());
+                }
+                return;
+            }
+        }
+        if (!wroteToFallback) {
+            file << line << '\n';
+            if (!file.good()) {
+                static std::atomic<bool> warnedAuditFileWrite{false};
+                if (!warnedAuditFileWrite.exchange(true)) {
+                    LOG_ERROR("BackendAuditTrail: write failed for audit line (path '%s')", path.c_str());
+                }
+            }
+        }
+    } catch (...) {
+        LOG_DEBUG("BackendAuditTrail: worker iteration failed: unknown exception");
+    }
+}
 
 struct AuditWriter {
     std::mutex mutex;
     std::condition_variable cv;
+    std::condition_variable idleCv; // signalled when a line has been written
     std::deque<std::string> queue;
+    bool busy = false; // a popped line is being written; guarded by `mutex`
     std::atomic<bool> running{true};
     std::thread thread;
 
@@ -202,88 +273,14 @@ struct AuditWriter {
                         continue;
                     line = std::move(queue.front());
                     queue.pop_front();
+                    busy = true;
                 }
-                try {
-                    // Re-resolve per-event so ConfigManager::SetUserDataDirectory changes at
-                    // runtime (per-test fixture redirection, user changing config dir from the UI)
-                    // route subsequent audit lines to the new path. GetAuditFilePath() is a cheap
-                    // string concat — no syscall — so the cost per event is negligible.
-                    const std::string path = GetAuditFilePath();
-                    const std::string fallbackPath = GetAuditFallbackPath();
-                    // The file is also read by ReadRecentEvents under AuditMutex(); take the
-                    // same mutex around our append so the reader cannot observe a half-flushed
-                    // line (the reader's JSON parser silently swallows partial JSON, so the
-                    // race would otherwise lose audit events with zero observability).
-                    std::lock_guard<std::mutex> lock(AuditMutex());
-                    // Cross-PROCESS guard (BACKLOG_CODE_REVIEW.md C5). AuditMutex() only
-                    // serialises this process; a second Smatchet instance pointed at the same
-                    // user-data directory appends to the same file, and ofstream append is not
-                    // an atomic cross-process operation. On Win32 it is seek-to-end-then-write,
-                    // so two instances can land on the same offset; on POSIX a line larger than
-                    // the stream buffer is split across several write() calls another process
-                    // can interleave between. The `<path>.lock` sidecar serialises the whole
-                    // open-write-close below against other instances. Deliberately the LOCK and
-                    // not ConfigManager::AtomicWriteTextFile: this is an append to a growing
-                    // JSONL log, and whole-file atomic replace would mean re-reading and
-                    // rewriting the entire audit trail for every single event. Best-effort by
-                    // contract — a failed acquisition logs and proceeds, as it does for the
-                    // config writers.
-                    smatchet::fileio::ScopedFileLock fileLock(path);
-                    std::ofstream file(path, std::ios::app | std::ios::binary);
-                    bool wroteToFallback = false;
-                    if (!file.is_open()) {
-                        // First-failure log on the primary goes via the Logger ring (NOT the audit
-                        // trail, to avoid log-on-log loops). Rate-limited to once-per-process.
-                        static std::atomic<bool> warnedAuditFileOpen{false};
-                        if (!warnedAuditFileOpen.exchange(true)) {
-                            LOG_ERROR("BackendAuditTrail: failed to open audit file '%s' for append; "
-                                      "attempting fallback path '%s'",
-                                      path.c_str(), fallbackPath.c_str());
-                        }
-                        // Try the fallback file. ReadRecentEvents only reads the primary, so the
-                        // fallback contents will not appear in the in-app audit viewer — but they
-                        // are still on disk for post-mortem analysis, which is the whole point.
-                        // Separate sidecar for the separate file. Always acquired AFTER the
-                        // primary's, so the two-lock order is fixed and cannot deadlock.
-                        smatchet::fileio::ScopedFileLock fallbackLock(fallbackPath);
-                        std::ofstream fb(fallbackPath, std::ios::app | std::ios::binary);
-                        if (fb.is_open()) {
-                            fb << line << '\n';
-                            wroteToFallback = true;
-                            if (!fb.good()) {
-                                static std::atomic<bool> warnedFallbackWrite{false};
-                                if (!warnedFallbackWrite.exchange(true)) {
-                                    LOG_ERROR("BackendAuditTrail: write failed for audit fallback "
-                                              "(path '%s')",
-                                              fallbackPath.c_str());
-                                }
-                            }
-                        } else {
-                            // Both primary and fallback are unwritable: count the loss and surface
-                            // it at log-spaced multiples so a persistent failure stays visible
-                            // without spamming.
-                            static std::atomic<std::uint64_t> droppedSincePrimaryFailed{0};
-                            const std::uint64_t n = droppedSincePrimaryFailed.fetch_add(1) + 1;
-                            if (n == 1 || n == 10 || n == 100 || n == 1000 || n == 10000) {
-                                LOG_ERROR("BackendAuditTrail: %llu audit event(s) dropped — neither "
-                                          "primary ('%s') nor fallback ('%s') could be opened",
-                                          static_cast<unsigned long long>(n), path.c_str(), fallbackPath.c_str());
-                            }
-                            continue;
-                        }
-                    }
-                    if (!wroteToFallback) {
-                        file << line << '\n';
-                        if (!file.good()) {
-                            static std::atomic<bool> warnedAuditFileWrite{false};
-                            if (!warnedAuditFileWrite.exchange(true)) {
-                                LOG_ERROR("BackendAuditTrail: write failed for audit line (path '%s')", path.c_str());
-                            }
-                        }
-                    }
-                } catch (...) {
-                    LOG_DEBUG("BackendAuditTrail: worker iteration failed: unknown exception");
+                WriteAuditLine(line);
+                {
+                    std::lock_guard<std::mutex> lk(mutex);
+                    busy = false;
                 }
+                idleCv.notify_all();
             }
         });
     }
@@ -306,12 +303,19 @@ struct AuditWriter {
         queue.push_back(std::move(line));
         cv.notify_one();
     }
+
+    bool WaitIdle(std::chrono::milliseconds timeout) {
+        std::unique_lock<std::mutex> lk(mutex);
+        return idleCv.wait_for(lk, timeout, [this] { return queue.empty() && !busy; });
+    }
 };
 
 AuditWriter& Writer() {
     static AuditWriter w;
     return w;
 }
+
+bool WaitForPendingWrites(std::chrono::milliseconds timeout) { return Writer().WaitIdle(timeout); }
 
 std::string MakeOperationId(const std::string& prefix) {
     static std::atomic<unsigned long long> counter{0};
