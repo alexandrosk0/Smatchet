@@ -377,7 +377,8 @@ class TicketSyncService {
 
     /// Phase 4a: fold the worker's record, the session clock and the traffic delta into
     /// `lastStats_` and log it once. UI thread, once per session, before the stale-delete seeding.
-    void RecordSessionStats(const std::string& fetchError, bool fullSyncCompleted);
+    /// `fetchErrorTransient` is the worker's classification of `fetchError`, read beside it under QueueMutex.
+    void RecordSessionStats(const std::string& fetchError, bool fetchErrorTransient, bool fullSyncCompleted);
 
     /// Phase 4c: converge this pane's in-memory roster onto exactly the ids its OWN query returned
     /// this session, then publish that set through `ITicketSyncDeps::PublishOwnedTicketIds` so a
@@ -436,6 +437,9 @@ class TicketSyncService {
     std::shared_ptr<const ViewsStore> sessionViews_;
     std::string sessionViewId_;
     std::string sessionViewName_;
+    /// The query the current session sent: the config's `JqlQuery`, which callers set from the view's query before
+    /// a sync. Latched in StartStreamingSync and copied into the session's stats; UI thread.
+    std::string sessionQuery_;
     /// Rows the session's convergence removed from the pane, consumed by PublishViewListing; UI thread.
     std::vector<CachedTicket> convergedOutRows_;
     /// Versions of the cached rows as of the session start; worker-thread only (written before the first
