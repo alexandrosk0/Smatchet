@@ -9,6 +9,7 @@
 // the mutation comment/worklog paths flagged in backend-impl-coverage-recovery.
 
 #include "JiraCatalogHttpFixture.h"
+#include "TestEnvGuard.h"
 #include "Tracker/JiraClient.h"
 
 #include <doctest/doctest.h>
@@ -20,9 +21,13 @@ namespace {
 const char* const kCommentPath = "/rest/api/3/issue/SMT-1/comment";
 const char* const kWorklogPath = "/rest/api/3/issue/SMT-1/worklog";
 
+// Every case writes BackendAuditTrail begin/result lines; the guard gives them a private user-data dir (drained and
+// removed afterwards) instead of the process working directory.
+using AuditEnv = smatchet_tests::TestEnvGuard;
+
 } // namespace
 
-TEST_CASE("JiraClient::AddIssueCommentPlain — 201 is Ok and posts to the comment endpoint") {
+TEST_CASE_FIXTURE(AuditEnv, "JiraClient::AddIssueCommentPlain — 201 is Ok and posts to the comment endpoint") {
     JiraCatalogHttpFixture fx;
     fx.ScriptStatus(kCommentPath, 201, "POST");
     JiraClient client;
@@ -31,7 +36,7 @@ TEST_CASE("JiraClient::AddIssueCommentPlain — 201 is Ok and posts to the comme
     CHECK(fx.RequestCount(kCommentPath) == 1);
 }
 
-TEST_CASE("JiraClient::AddIssueCommentPlain — empty issue key is InvalidRequest, no HTTP") {
+TEST_CASE_FIXTURE(AuditEnv, "JiraClient::AddIssueCommentPlain — empty issue key is InvalidRequest, no HTTP") {
     JiraCatalogHttpFixture fx;
     JiraClient client;
     const TrackerError err = client.AddIssueCommentPlain(fx.Config(), "", "text");
@@ -40,7 +45,7 @@ TEST_CASE("JiraClient::AddIssueCommentPlain — empty issue key is InvalidReques
     CHECK(fx.RequestCount(kCommentPath) == 0);
 }
 
-TEST_CASE("JiraClient::AddIssueCommentPlain — missing credentials is an auth error") {
+TEST_CASE_FIXTURE(AuditEnv, "JiraClient::AddIssueCommentPlain — missing credentials is an auth error") {
     TrackerConfig cfg;
     cfg.TrackerType = "Jira"; // Domain + ApiToken empty.
     JiraClient client;
@@ -49,7 +54,7 @@ TEST_CASE("JiraClient::AddIssueCommentPlain — missing credentials is an auth e
     CHECK(err.Kind == TrackerErrorKind::Auth);
 }
 
-TEST_CASE("JiraClient::AddIssueCommentPlain — a 400 classifies as InvalidRequest (non-retryable)") {
+TEST_CASE_FIXTURE(AuditEnv, "JiraClient::AddIssueCommentPlain — a 400 classifies as InvalidRequest (non-retryable)") {
     JiraCatalogHttpFixture fx;
     fx.ScriptStatus(kCommentPath, 400, "POST");
     JiraClient client;
@@ -59,7 +64,7 @@ TEST_CASE("JiraClient::AddIssueCommentPlain — a 400 classifies as InvalidReque
     CHECK_FALSE(err.IsRetryable());
 }
 
-TEST_CASE("JiraClient::AddIssueCommentPlain — a 503 classifies as ServerError (retryable)") {
+TEST_CASE_FIXTURE(AuditEnv, "JiraClient::AddIssueCommentPlain — a 503 classifies as ServerError (retryable)") {
     JiraCatalogHttpFixture fx;
     fx.ScriptStatus(kCommentPath, 503, "POST");
     JiraClient client;
@@ -69,7 +74,7 @@ TEST_CASE("JiraClient::AddIssueCommentPlain — a 503 classifies as ServerError 
     CHECK(err.IsRetryable());
 }
 
-TEST_CASE("JiraClient::AddWorklog — 201 is Ok and posts to the worklog endpoint") {
+TEST_CASE_FIXTURE(AuditEnv, "JiraClient::AddWorklog — 201 is Ok and posts to the worklog endpoint") {
     JiraCatalogHttpFixture fx;
     fx.ScriptStatus(kWorklogPath, 201, "POST");
     JiraClient client;
@@ -79,7 +84,7 @@ TEST_CASE("JiraClient::AddWorklog — 201 is Ok and posts to the worklog endpoin
     CHECK(fx.RequestCount(kWorklogPath) == 1);
 }
 
-TEST_CASE("JiraClient::AddWorklog — the 'new' adjust-estimate branch still posts and succeeds") {
+TEST_CASE_FIXTURE(AuditEnv, "JiraClient::AddWorklog — the 'new' adjust-estimate branch still posts and succeeds") {
     JiraCatalogHttpFixture fx;
     fx.ScriptStatus(kWorklogPath, 200, "POST");
     JiraClient client;
@@ -90,7 +95,7 @@ TEST_CASE("JiraClient::AddWorklog — the 'new' adjust-estimate branch still pos
     CHECK(fx.RequestCount(kWorklogPath) == 1);
 }
 
-TEST_CASE("JiraClient::AddWorklog — empty issue key is InvalidRequest, no HTTP") {
+TEST_CASE_FIXTURE(AuditEnv, "JiraClient::AddWorklog — empty issue key is InvalidRequest, no HTTP") {
     JiraCatalogHttpFixture fx;
     JiraClient client;
     const TrackerError err = client.AddWorklog(fx.Config(), "", "1h", "", "", "", "2026-06-01T09:00:00.000+0000");
@@ -99,7 +104,7 @@ TEST_CASE("JiraClient::AddWorklog — empty issue key is InvalidRequest, no HTTP
     CHECK(fx.RequestCount(kWorklogPath) == 0);
 }
 
-TEST_CASE("JiraClient::AddWorklog — a 500 classifies as ServerError (retryable)") {
+TEST_CASE_FIXTURE(AuditEnv, "JiraClient::AddWorklog — a 500 classifies as ServerError (retryable)") {
     JiraCatalogHttpFixture fx;
     fx.ScriptStatus(kWorklogPath, 500, "POST");
     JiraClient client;

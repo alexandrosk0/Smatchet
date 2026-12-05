@@ -168,20 +168,20 @@ VoidResult AppController::StartCacheRebuild_(bool repair,
     const std::shared_ptr<std::vector<std::thread>> syncThreads = QuiescePaneSyncsForCacheGate_(services);
     const std::string focusedCacheKey = focusedContext().CacheBackendKeyCopy();
     try {
-        cacheRecreateWorker_ = std::thread([this, syncThreads, focusedCacheKey, repair, onDone]() {
+        cacheRecreateWorker_ = StartCacheGateThread_([this, syncThreads, focusedCacheKey, repair, onDone]() {
             RunCacheRecreateWorker_(syncThreads, focusedCacheKey, repair, onDone);
         });
     } catch (const std::exception& ex) {
-        // No worker could start: undo the gate. Joining here is the last resort (the threads were cancelled).
-        for (std::thread& t : *syncThreads) {
-            if (t.joinable()) {
-                t.join();
+        // No worker could start: undo the gate, but only once the sync threads handed out above are joined off the
+        // UI thread (a request on the wire runs to its own timeout). The services are looked up again then: a pane
+        // can close while the gate is parked.
+        LOG_TRACE("cache.rebuild: %s worker start failed: undoing the gate", repair ? "repair" : "recreate");
+        ParkCacheGateSyncThreads_(syncThreads, [this]() {
+            for (TicketSyncService* svc : CollectPaneSyncServices_()) {
+                svc->EndCacheTeardown();
             }
-        }
-        for (TicketSyncService* svc : services) {
-            svc->EndCacheTeardown();
-        }
-        cacheRecreating_.store(false);
+            cacheRecreating_.store(false);
+        });
         return VoidResult::Err(
             std::string(repair ? "Could not start the cache repair: " : "Could not start the cache recreate: ") +
             ex.what());
@@ -195,6 +195,93 @@ void AppController::JoinCacheRecreateWorker_() {
     cacheRecreateAbort_.store(true);
     if (cacheRecreateWorker_.joinable()) {
         cacheRecreateWorker_.join();
+    }
+    // Shutdown: the services were cancelled when the gate parked, so these waits are the same in-flight request
+    // CancelAndJoinAllPaneStreamingSyncs would wait on next. The parked Finish is dropped (nothing publishes now).
+    if (cacheGateJoiner_.joinable()) {
+        cacheGateJoiner_.join();
+    }
+    if (parkedCacheGate_ && parkedCacheGate_->SyncThreads) {
+        for (std::thread& t : *parkedCacheGate_->SyncThreads) {
+            if (t.joinable()) {
+                t.join();
+            }
+        }
+    }
+    parkedCacheGate_.reset();
+}
+
+std::thread AppController::StartCacheGateThread_(std::function<void()> body) {
+    if (failCacheGateThreadStartsForTest_ > 0) {
+        --failCacheGateThreadStartsForTest_;
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again),
+                                "cache gate thread start failed (test seam)");
+    }
+    return std::thread(std::move(body));
+}
+
+void AppController::ParkCacheGateSyncThreads_(std::shared_ptr<std::vector<std::thread>> syncThreads,
+                                              std::function<void()> finish) {
+    // UI thread.
+    std::size_t pending = 0;
+    if (syncThreads) {
+        for (const std::thread& t : *syncThreads) {
+            pending += t.joinable() ? 1U : 0U;
+        }
+    }
+    if (pending == 0) {
+        LOG_TRACE("cache.gate: no pane sync worker to wait for: finishing now");
+        finish();
+        return;
+    }
+    // A gate is only ever parked behind a raised cacheRecreating_, and every launch is refused or gated while it is
+    // up, so a second park cannot replace a first one.
+    parkedCacheGate_ = std::make_unique<ParkedCacheGate>();
+    parkedCacheGate_->SyncThreads = std::move(syncThreads);
+    parkedCacheGate_->Finish = std::move(finish);
+    LOG_TRACE("cache.gate: parked until %zu pane sync worker(s) stop; the gate stays up", pending);
+    if (!TryStartCacheGateJoiner_()) {
+        LOG_WARN("AppController: the cache gate joiner could not start; retrying every frame until it does");
+    }
+}
+
+bool AppController::TryStartCacheGateJoiner_() {
+    // UI thread, with a parked gate whose joiner has not started.
+    parkedCacheGateRetryAt_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
+    if (cacheGateJoiner_.joinable()) {
+        cacheGateJoiner_.join(); // the previous joiner posted its Finish as its last step: an instant join
+    }
+    const std::shared_ptr<std::vector<std::thread>> threads = parkedCacheGate_->SyncThreads;
+    const std::function<void()> finish = parkedCacheGate_->Finish;
+    try {
+        cacheGateJoiner_ = StartCacheGateThread_([this, threads, finish]() {
+            for (std::thread& t : *threads) {
+                if (t.joinable()) {
+                    t.join();
+                }
+            }
+            threads->clear();
+            LOG_TRACE("cache.gate: the parked pane sync workers stopped: finishing on the UI thread");
+            mainThreadDispatcher.PostCompletionToMainThread([finish]() { finish(); });
+        });
+    } catch (const std::exception& ex) {
+        LOG_TRACE("cache.gate: joiner start failed (%s); retrying", ex.what());
+        return false;
+    }
+    parkedCacheGate_.reset(); // the joiner owns the threads now; the park is over
+    return true;
+}
+
+void AppController::TickParkedCacheGate_() {
+    // UI thread, once per frame.
+    if (!parkedCacheGate_ || shuttingDown_.load()) {
+        return;
+    }
+    if (std::chrono::steady_clock::now() < parkedCacheGateRetryAt_) {
+        return;
+    }
+    if (TryStartCacheGateJoiner_()) {
+        LOG_INFO("AppController: the cache gate joiner started after an earlier thread start failure");
     }
 }
 
