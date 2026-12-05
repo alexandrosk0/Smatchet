@@ -38,6 +38,7 @@
 #include <functional>
 #include <future>
 #include <iterator>
+#include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -226,6 +227,9 @@ class FakeTrackerClient : public ITrackerBackend,
         TrackerIssueFetchSummary summary;
         for (int page = 0; page < slowStreamedPageCount_; ++page) {
             ++slowStreamedPagesStarted_;
+            if (slowPageStartedCounter_) {
+                ++*slowPageStartedCounter_;
+            }
             std::this_thread::sleep_for(slowStreamedPageDelay_);
             if (shouldCancel && shouldCancel()) {
                 break;
@@ -923,6 +927,10 @@ class FakeTrackerClient : public ITrackerBackend,
     /// Pages the slow model has STARTED (each one an uncancellable in-flight request). Read from
     /// the test thread while the sync worker increments it, hence atomic.
     int SlowStreamedPagesStarted() const { return slowStreamedPagesStarted_.load(); }
+    /// Also counts each slow page started into `counter`, for a test that only owns the factory, not the client.
+    void SetOnSlowPageStarted(std::shared_ptr<std::atomic<int>> counter) {
+        slowPageStartedCounter_ = std::move(counter);
+    }
 
     /// Script the static-fallback fetch failure with a realistic kind
     /// (retire-transport-error-text item 12); Detail doubles as the string error.
@@ -1194,6 +1202,7 @@ class FakeTrackerClient : public ITrackerBackend,
     int slowStreamedPageCount_ = 0;
     std::chrono::milliseconds slowStreamedPageDelay_{0};
     std::atomic<int> slowStreamedPagesStarted_{0};
+    std::shared_ptr<std::atomic<int>> slowPageStartedCounter_; // set before the sync starts; read by its worker
 
     // FetchIssuesForKeys
     bool fetchIssuesForKeysOk_ = true;

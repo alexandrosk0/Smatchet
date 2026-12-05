@@ -3,7 +3,7 @@
 
 // view.toggle.<id> command group — one entry per side-bar View / Panel.
 // Each command flips the matching `g_ui.show*` bool and replays the same
-// focus side-effects the inline View menu items in SmatchetUI::drawMainMenuBar
+// focus side-effects the inline Windows menu items in SmatchetUI::drawMainMenuBar
 // apply. Registered from RegisterBuiltinCommands so a single entry point still
 // owns the cross-cutting catalogue. Idempotent on repeat calls.
 

@@ -389,7 +389,7 @@ struct TrackerConfig {
     // Views editor: split between Available (left) and Selected (right) panes inside the Fields tab.
     float ViewsFieldsSplitRatio = 0.5f;
 
-    // VS Code shell: dockspace node visibility (View > Appearance toggles + shortcuts).
+    // VS Code shell: dockspace node visibility (View menu toggles + shortcuts).
     bool ShowPrimarySideBar = true;
     bool ShowSecondarySideBar = false;
     bool ShowPanel = true;
@@ -579,10 +579,10 @@ struct TrackerConfig {
 
     // Font setting
     std::string SelectedFontName = "Segoe UI";
-    // Font size in points, used by View > Appearance > Zoom In/Out/Reset.
+    // Font size in points, used by View > Zoom In/Out/Reset.
     // Default + clamp range come from SmatchetDefaults::kFontSize*Pt (single source of truth).
     int FontSizePt = SmatchetDefaults::kFontSizeDefaultPt;
-    // Active ImGui style palette, applied per-frame from View > Appearance > Theme.
+    // Active ImGui style palette, applied per-frame from View > Theme.
     // Fresh installs land on the bright ImGui-built-in dark palette. Existing users keep
     // whatever theme they previously persisted — ConfigManager::Load overwrites this default
     // with the string from disk, so a config with `"theme": "smatchet_dark"` round-trips

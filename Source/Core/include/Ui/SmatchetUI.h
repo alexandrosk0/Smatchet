@@ -266,8 +266,8 @@ class SmatchetUI {
     void drawMenuBarEditMenu(MainMenuDrawCtx& ctx);
     void drawMenuBarSelectionMenu(MainMenuDrawCtx& ctx);
     void drawMenuBarViewMenu(MainMenuDrawCtx& ctx);
-    void drawMenuBarViewWindowToggles(MainMenuDrawCtx& ctx);
-    void drawMenuBarAppearanceMenu(MainMenuDrawCtx& ctx);
+    void drawMenuBarWindowsMenu(MainMenuDrawCtx& ctx);
+    void drawMenuBarWindowToggles(MainMenuDrawCtx& ctx);
 #if defined(SMATCHET_WITH_LUA_AUTOMATION)
     void drawMenuBarRunMenu(MainMenuDrawCtx& ctx);
 #endif
@@ -280,11 +280,11 @@ class SmatchetUI {
 #ifdef SMATCHET_EMBEDDED_IN_UNREAL
     void drawMenuBarUnrealCloseButton(MainMenuDrawCtx& ctx);
 #endif
-    // drawMenuBarAppearanceMenu sub-sections (function-size-compliance). Each runs inside the
-    // active Appearance BeginMenu scope; the theme/density/font helper opens and closes its own
+    // drawMenuBarViewMenu sub-sections (function-size-compliance). Each runs inside the
+    // active View BeginMenu scope; the theme/density/font helper opens and closes its own
     // nested BeginMenu/EndMenu pairs, matching the pre-decomposition order verbatim.
-    void drawAppearanceThemeDensityFont(MainMenuDrawCtx& ctx);
-    void drawAppearancePanelPosition(MainMenuDrawCtx& ctx);
+    void drawViewMenuThemeDensityFont(MainMenuDrawCtx& ctx);
+    void drawViewMenuPanelPosition(MainMenuDrawCtx& ctx);
     // Guard rail for layout-destroying appearance changes (Panel Position / side-bar swap,
     // which currently apply via a full layout reset): the menu item latches the request,
     // the confirm modal (drawn after EndMainMenuBar) applies or discards it. A persisted

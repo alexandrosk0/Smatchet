@@ -59,7 +59,7 @@
 
 // g_ui — the shared bag of UI-thread state. The active-project grid reads its
 // requestActiveProjectFocus latch to bring the docked window forward, exactly
-// like the View menu does.
+// like the Windows menu does.
 extern UiDrawSession g_ui;
 
 namespace {
@@ -132,7 +132,7 @@ static void RegisterActiveProjectGridRendersToolbar(ImGuiTestEngine* engine) {
         // The active-project window is drawn unconditionally every frame (no
         // visibility flag), but it docks alongside Views & Queries, so it can
         // come up as an inactive tab where Begin() returns false. Re-arm the
-        // focus latch each frame until it activates — same recipe the View menu
+        // focus latch each frame until it activates — same recipe the Windows menu
         // uses to bring a docked panel forward.
         const char* kWindowTitle = "Smatchet - Active Project";
         ctx->SetRef(kWindowTitle);

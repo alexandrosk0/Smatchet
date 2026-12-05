@@ -124,6 +124,42 @@ TEST_CASE("i18n-sweep quick-create popup keys resolve to French under fr-FR") {
     }
 }
 
+TEST_CASE("View and Windows menu labels translate by English source under fr-FR") {
+    LanguageResetGuard restore;
+    SmatchetLocalization::SetLanguage("fr-FR");
+
+    // BeginMenu resolves by English reverse lookup, so the label IS the key.
+    CHECK(std::string(SmatchetLocalization::TranslateSource("View")) == u8"Affichage");
+    CHECK(std::string(SmatchetLocalization::TranslateSource("Windows")) == u8"Fenêtres");
+    // The Assistant's active-view checkbox shares the English word but not the meaning. It
+    // resolves by key, and must not inherit the menu's reverse-lookup translation.
+    CHECK(std::string(SmatchetLocalization::T("ai.context_block.view", kSentinel)) == u8"Vue");
+    // The Checkbox wrapper runs its label through LabelFromSource again; that pass must keep it.
+    const char* const checkboxLabel = SmatchetLocalization::Label("ai.context_block.view", "View", "AiCtxView");
+    CHECK(std::string(SmatchetLocalization::LabelFromSource(checkboxLabel)) == u8"Vue##AiCtxView");
+}
+
+TEST_CASE("status bar tooltips point at the View menu under fr-FR") {
+    LanguageResetGuard restore;
+    const char* const sources[] = {
+        "UI font size and active theme — change them in the View menu.\n"
+        "Frame-rate metrics live in the Performance window.",
+        "Loaded rows in the focused grid; nothing is narrowing them.\n"
+        "UI font size and active theme — change them in the View menu.\n"
+        "Frame-rate metrics live in the Performance window.",
+        "Rows the focused grid shows after its search, filter or hidden parents, of the grid's rows.\n"
+        "UI font size and active theme — change them in the View menu.\n"
+        "Frame-rate metrics live in the Performance window.",
+    };
+
+    SmatchetLocalization::SetLanguage("fr-FR");
+    for (const char* source : sources) {
+        const std::string french = SmatchetLocalization::TranslateSource(source);
+        CHECK(french.find(u8"dans le menu Affichage") != std::string::npos);
+        CHECK(french.find(u8"Apparence") == std::string::npos);
+    }
+}
+
 TEST_CASE("preferences nav rail categories translate by English source under fr-FR") {
     LanguageResetGuard restore;
     SmatchetLocalization::SetLanguage("fr-FR");

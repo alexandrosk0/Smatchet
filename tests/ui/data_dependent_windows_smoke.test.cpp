@@ -111,6 +111,7 @@
 #include "TicketGridModel.h"             // TicketGridColumn — the draft-row keys host table (case 7b)
 #include "Tracker/IssueCreatePipeline.h" // IssueCreateResult — a finished create handed to the draft row
 #include "Ui/SmatchetGridUiSupport.h"    // RenderNewIssueDraftRow
+#include "Ui/SmatchetSubmitKeys.h"       // KeyHintDrawnForTest
 
 #include "imgui.h"
 #include "imgui_internal.h" // ImGuiWindow, FindWindowByName — proven real-window probe
@@ -195,7 +196,7 @@ bool UiTestWithLocalCache() {
 //                 uses the full buffer; for windows with "###id" only the suffix
 //                 matters for FindWindowByName).
 // `childItemRef` — bare item label (resolved relative to SetRef(windowTitle)).
-void RunWindowRenderSmoke(ImGuiTestContext* ctx, bool UiDrawSession::* openFlag, bool UiDrawSession::* focusFlag,
+void RunWindowRenderSmoke(ImGuiTestContext* ctx, bool UiDrawSession::*openFlag, bool UiDrawSession::*focusFlag,
                           const char* windowTitle, const char* childItemRef) {
     const AppController* app = SmatchetActiveUiTestAppController();
     if (app == nullptr) {
@@ -1267,6 +1268,22 @@ void RegisterQuickCreateEscKeys(ImGuiTestEngine* engine) {
     };
 }
 
+// The Create button prints the key that submits (INPUT_UX_AUDIT.md § 4.4, finding #59), like every other submit button.
+void RegisterQuickCreateCreateNamesItsKey(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DataDependentWindowsSmoke", "QuickCreate_CreateNamesItsKey");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        g_ui.quickCreateArgSummary.clear();
+        g_ui.quickCreateArgDescription.clear();
+        EraseQuickCreateDraftForTest();
+        IM_CHECK_NO_RET(OpenQuickCreateWithCaret(ctx));
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(smatchet::ui::KeyHintDrawnForTest("Create").c_str(), "Ctrl+Enter");
+        g_ui.showQuickCreateIssue = false;
+        EraseQuickCreateDraftForTest();
+        ctx->Yield();
+    };
+}
+
 // A window that is on screen and is neither the quick-create popup nor one of its popups.
 ImGuiWindow* UnrelatedLiveWindow(ImGuiWindow* quickCreate) {
     for (ImGuiWindow* w : GImGui->Windows) {
@@ -1491,6 +1508,7 @@ extern "C" void SmatchetRegisterDataDependentWindowsSmokeTests(ImGuiTestEngine* 
     RegisterNewIssueDraftRowKeptDraftSettled(engine);
     RegisterGridSearchFocusKeys(engine);
     RegisterQuickCreateEscKeys(engine);
+    RegisterQuickCreateCreateNamesItsKey(engine);
     RegisterQuickCreateDraftKept(engine);
     RegisterQuickCreateDraftArgsAndMaybeCreated(engine);
     RegisterQuickCreateCallerTextReplacesKeptDraft(engine);

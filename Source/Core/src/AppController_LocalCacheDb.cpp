@@ -451,7 +451,7 @@ void AppController::LaunchStartupCacheOpen_(StartupCacheOpenRequest request) {
     const std::shared_ptr<std::vector<std::thread>> syncThreads = QuiescePaneSyncsForCacheGate_(services);
     const bool isReopen = request.IsReopen;
     try {
-        cacheRecreateWorker_ = std::thread([this, syncThreads, isReopen, request]() {
+        cacheRecreateWorker_ = StartCacheGateThread_([this, syncThreads, isReopen, request]() {
             for (std::thread& t : *syncThreads) {
                 if (t.joinable()) {
                     t.join();
@@ -470,11 +470,6 @@ void AppController::LaunchStartupCacheOpen_(StartupCacheOpenRequest request) {
     } catch (const std::exception& ex) {
         LOG_ERROR("AppController: the cache open worker could not start (%s); using a session-only cache", ex.what());
         LOG_TRACE("cache.open: session-only reason=worker-start-failed");
-        for (std::thread& t : *syncThreads) {
-            if (t.joinable()) {
-                t.join();
-            }
-        }
         StartupCacheOpenOutcome outcome;
         outcome.OpenedPath = request.TargetPath;
         outcome.Error = ex.what();
@@ -484,7 +479,12 @@ void AppController::LaunchStartupCacheOpen_(StartupCacheOpenRequest request) {
         } catch (const std::exception& memEx) {
             LOG_ERROR("AppController: the session-only cache could not be opened either: %s", memEx.what());
         }
-        FinishStartupCacheOpen_(std::move(outcome), isReopen);
+        // Published once the sync threads handed out above are joined off the UI thread: FinishStartupCacheOpen_
+        // ends each service's teardown, which needs its old worker gone.
+        const std::shared_ptr<StartupCacheOpenOutcome> parked =
+            std::make_shared<StartupCacheOpenOutcome>(std::move(outcome));
+        ParkCacheGateSyncThreads_(
+            syncThreads, [this, parked, isReopen]() { FinishStartupCacheOpen_(std::move(*parked), isReopen); });
     }
 }
 
@@ -849,8 +849,8 @@ void AppController::MaybeStartCacheRetentionSweep_() {
     LOG_TRACE("cache.retention: check due: starting the sweep worker");
     retentionSweepRunning_.store(true);
     const std::weak_ptr<LocalCacheManager> weakCache = cache;
-    // The configuration is read on the worker, and only once the sweep is due: a config save empties
-    // ConfigManager's cache, so a Load here could read the files (and the keyring) on the UI thread.
+    // The configuration is read by the worker, and only once the sweep is due: its cache is cold after any save, so a
+    // read here could go to disk and the secret store on the UI thread.
     try {
         LaunchBackgroundTask([this, weakCache]() { RunCacheRetentionSweepOnWorker_(weakCache); });
     } catch (const std::exception& ex) {
@@ -887,7 +887,7 @@ void AppController::RunCacheRetentionSweepOnWorker_(const std::weak_ptr<LocalCac
 
         // The keys still in use: what the configuration reaches (every tracker, the saved panes' trackers) and
         // what a live pane context holds.
-        const TrackerConfig cfg = ConfigManager::Load();
+        const TrackerConfig cfg = ConfigManager::Load(); // may read the disk and the secret store: a worker only
         std::vector<std::string> paneKeys;
         const PersistentPanesFile panes = ConfigManager::LoadPanesFromDisk();
         for (std::size_t i = 0; i < panes.Panes.size(); ++i) {

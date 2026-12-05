@@ -11,12 +11,11 @@
 #include "AppController.h"
 #include "Config/CacheBackendKeyPure.h"
 #include "ConfigManager.h"
+#include "../../Source/Core/src/Config/ConfigManager_Internal.h" // the config cache flag (#2603)
 #include "GridContextDepsAdapter.h"
 #include "LocalCacheManager.h"
 #include "Persistence/CacheRetentionPolicyPure.h"
 #include "TimeNowPure.h"
-// Not on this target's include path: the config cache flag, to see whether a frame read the configuration.
-#include "../../Source/Core/src/Config/ConfigManager_Internal.h"
 
 #include <chrono>
 #include <cstdio>
@@ -93,11 +92,6 @@ smatchet::persistence::LocalCacheStatus Status(smatchet::persistence::LocalCache
     return s;
 }
 
-bool ConfigCacheWarm() {
-    std::lock_guard<std::mutex> lock(smatchet::config_detail::GetCacheMutexRef());
-    return smatchet::config_detail::GetHasCachedConfigRef();
-}
-
 } // namespace
 
 TEST_CASE("cache retention: a due sweep removes the namespace unused for 90 days and keeps the rest") {
@@ -118,6 +112,36 @@ TEST_CASE("cache retention: the sweep runs at most once a day") {
     rig.App.TickAllContexts();
     std::this_thread::sleep_for(std::chrono::milliseconds(400));
     CHECK(rig.Tickets("Unused@x") == 2); // the last run was an hour ago: nothing is due
+}
+
+bool ConfigCacheWarm() {
+    std::lock_guard<std::mutex> lock(smatchet::config_detail::GetCacheMutexRef());
+    return smatchet::config_detail::GetHasCachedConfigRef();
+}
+
+TEST_CASE("cache retention: the check never loads the configuration on the UI thread (#2603)") {
+    // A config save leaves the configuration cache cold, so a load on the frame would read the disk and the secret
+    // store. The worker reads it, and only once the sweep is due.
+    Rig rig;
+    rig.Cache->SetCacheMetaValue("retention_sweep_last_at", std::to_string(TimeNowPure::NowUnixSeconds() - 3600));
+    std::this_thread::sleep_for(std::chrono::milliseconds(200)); // the rig's own startup work settles first
+    ConfigManager::InvalidateCache();
+    REQUIRE_FALSE(ConfigCacheWarm());
+    rig.App.MakeCacheRetentionCheckDueForTest();
+    rig.App.TickAllContexts();
+    CHECK_FALSE(ConfigCacheWarm()); // the check started the worker without a load on this thread
+    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    CHECK_FALSE(ConfigCacheWarm()); // not due: the worker returned before it needed the configuration
+    CHECK(rig.Tickets("Unused@x") == 2);
+
+    // Due: the worker loads the configuration itself, and the sweep still keeps what it reaches.
+    rig.Cache->SetCacheMetaValue("retention_sweep_last_at", "0");
+    ConfigManager::InvalidateCache();
+    rig.App.MakeCacheRetentionCheckDueForTest();
+    rig.App.TickAllContexts();
+    REQUIRE(WaitUntil([&]() { return rig.Tickets("Unused@x") == 0; }));
+    CHECK(rig.Tickets("Held@x") == 2);
+    CHECK(rig.Tickets("Recent@x") == 2);
 }
 
 TEST_CASE("cache retention: a memory-only session cache and a borrowed older file are never swept") {
@@ -205,20 +229,4 @@ TEST_CASE("cache retention: free pages left by an earlier sweep are handed back 
     rig.App.TickAllContexts();
     REQUIRE(WaitUntil([&]() { return rig.SweepRecorded(); }));
     CHECK(freePages() == 0);
-}
-
-TEST_CASE("cache retention: the frame that starts the sweep never reads the configuration (#2603)") {
-    Rig rig;
-    // Not due by the stored last run: the worker returns before it needs the configuration.
-    rig.Cache->SetCacheMetaValue("retention_sweep_last_at", std::to_string(TimeNowPure::NowUnixSeconds() - 3600));
-    // A config save empties ConfigManager's cache, so a Load on the UI thread would read the files again.
-    ConfigManager::InvalidateCache();
-    rig.App.TickAllContexts(); // control: a frame with no check due reads nothing
-    REQUIRE_FALSE(ConfigCacheWarm());
-    rig.App.MakeCacheRetentionCheckDueForTest();
-    rig.App.TickAllContexts();
-    CHECK_FALSE(ConfigCacheWarm()); // the check itself did not load the configuration on this thread
-    std::this_thread::sleep_for(std::chrono::milliseconds(400));
-    CHECK_FALSE(ConfigCacheWarm()); // nor did the worker, which found the sweep not due
-    CHECK(rig.Tickets("Unused@x") == 2);
 }

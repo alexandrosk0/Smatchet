@@ -22,7 +22,7 @@
 
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
-#include "ConfigManager.h"
+#include "TestEnvGuard.h"
 
 #include <nlohmann/json.hpp>
 
@@ -125,8 +125,9 @@ class NullScenarioHost : public IAppScenarioHost {
 } // namespace
 
 TEST_CASE("ScenarioRunner::Start tears the outgoing scenario down (OnCancel + join) before replacing it") {
-    // Keep Start's default outPath resolution off the real user-data dir.
-    ConfigManager::SetUserDataDirectory("scenario_runner_dr7_tmp");
+    // Keep Start's default outPath resolution off the real user-data dir: a private temp dir, restored and removed
+    // when the case ends (a relative dir here used to land in the working directory and stay set for later cases).
+    smatchet_tests::TestEnvGuard env;
 
     ScenarioRunner runner;
 

@@ -2,30 +2,20 @@
 // docs/plans/shipped/log-a-bug-github.md § Phase 2.
 
 #include "CrashSink.h"
+#include "ScopedTempDir.h"
 
 #include <doctest/doctest.h>
 #include <ghc/filesystem.hpp>
 
-#include <cstdint>
-#include <ctime>
 #include <fstream>
 #include <string>
 
 namespace fs = ghc::filesystem;
 using namespace smatchet::diagnostics;
 
-namespace {
-std::string MakeTempDir() {
-    const fs::path dir = fs::temp_directory_path() / ("smatchet_crashsink_" + std::to_string(::time(nullptr)) + "_" +
-                                                      std::to_string(reinterpret_cast<std::uintptr_t>(&dir)));
-    std::error_code ec;
-    fs::create_directories(dir, ec);
-    return dir.string();
-}
-} // namespace
-
 TEST_CASE("CrashSink — no marker means nothing pending") {
-    const std::string dir = MakeTempDir();
+    const smatchet_tests::ScopedTempDir tmp("smatchet_crashsink_");
+    const std::string& dir = tmp.Path();
     CrashSinkInit(dir);
     CHECK_FALSE(CrashSinkHasPending());
     const CrashInfo none = CrashSinkConsume();
@@ -33,7 +23,8 @@ TEST_CASE("CrashSink — no marker means nothing pending") {
 }
 
 TEST_CASE("CrashSink — write marker -> pending -> consume -> cleared") {
-    const std::string dir = MakeTempDir();
+    const smatchet_tests::ScopedTempDir tmp("smatchet_crashsink_");
+    const std::string& dir = tmp.Path();
     CrashSinkInit(dir);
     CrashSinkBreadcrumb("editing grid");
 
@@ -51,7 +42,8 @@ TEST_CASE("CrashSink — write marker -> pending -> consume -> cleared") {
 }
 
 TEST_CASE("CrashSink — log-tail: stashes the crashed session's log path across launches") {
-    const std::string dir = MakeTempDir();
+    const smatchet_tests::ScopedTempDir tmp("smatchet_crashsink_");
+    const std::string& dir = tmp.Path();
     // Write a fake "crashed session" log next to the crash dir.
     const std::string logPath = (fs::path(dir) / "session.log").string();
     {
@@ -74,7 +66,8 @@ TEST_CASE("CrashSink — log-tail: stashes the crashed session's log path across
 }
 
 TEST_CASE("CrashSink — append-breadcrumb-line keeps the activity breadcrumb and adds the terminate reason") {
-    const std::string dir = MakeTempDir();
+    const smatchet_tests::ScopedTempDir tmp("smatchet_crashsink_");
+    const std::string& dir = tmp.Path();
     CrashSinkInit(dir);
     CrashSinkBreadcrumb("editing grid");
 
@@ -89,7 +82,8 @@ TEST_CASE("CrashSink — append-breadcrumb-line keeps the activity breadcrumb an
 }
 
 TEST_CASE("CrashSink — append-breadcrumb-line tolerates null prefix/text") {
-    const std::string dir = MakeTempDir();
+    const smatchet_tests::ScopedTempDir tmp("smatchet_crashsink_");
+    const std::string& dir = tmp.Path();
     CrashSinkInit(dir);
     CrashSinkBreadcrumb("idle");
     CrashSinkAppendBreadcrumbLine(nullptr, "only text");
@@ -101,7 +95,8 @@ TEST_CASE("CrashSink — append-breadcrumb-line tolerates null prefix/text") {
 }
 
 TEST_CASE("CrashSink — marker first-write-wins: a later overwrite cannot clobber the root reason") {
-    const std::string dir = MakeTempDir();
+    const smatchet_tests::ScopedTempDir tmp("smatchet_crashsink_");
+    const std::string& dir = tmp.Path();
     CrashSinkInit(dir);
     // A single crash that fires two handlers: the frame-loop SEH filter records the root
     // reason, then the std::exit() it triggers used to overwrite the marker with the less-
@@ -121,7 +116,8 @@ TEST_CASE("CrashSink — marker first-write-wins: a later overwrite cannot clobb
 }
 
 TEST_CASE("CrashSink — pending dump path is non-empty after Init") {
-    const std::string dir = MakeTempDir();
+    const smatchet_tests::ScopedTempDir tmp("smatchet_crashsink_");
+    const std::string& dir = tmp.Path();
     CrashSinkInit(dir);
     const char* p = CrashSinkPendingDumpPath();
     REQUIRE(p != nullptr);
