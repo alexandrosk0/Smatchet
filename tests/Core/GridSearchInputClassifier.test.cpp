@@ -21,6 +21,8 @@ TEST_CASE("GridSearchBackendFromKey: case-insensitive map, unknown defaults to J
     CHECK(GridSearchBackendFromKey("PLANE") == GridSearchBackend::Plane);
     CHECK(GridSearchBackendFromKey("GitHub") == GridSearchBackend::GitHub);
     CHECK(GridSearchBackendFromKey("github") == GridSearchBackend::GitHub);
+    CHECK(GridSearchBackendFromKey("Linear") == GridSearchBackend::Linear);
+    CHECK(GridSearchBackendFromKey("LINEAR") == GridSearchBackend::Linear);
     // Unknown / empty / stale → Jira (matches DefaultTrackerBackendFactory fallback).
     CHECK(GridSearchBackendFromKey("") == GridSearchBackend::Jira);
     CHECK(GridSearchBackendFromKey("Gitlab") == GridSearchBackend::Jira);
@@ -135,6 +137,18 @@ TEST_CASE("ClassifyGridSearchInput: Plane never produces TicketKey") {
     CHECK(ClassifyGridSearchInput("PROJ-123", GridSearchBackend::Plane) == GridSearchInputKind::TitleSearch);
     CHECK(ClassifyGridSearchInput("state:done", GridSearchBackend::Plane) == GridSearchInputKind::Jql);
     CHECK(ClassifyGridSearchInput("payment page", GridSearchBackend::Plane) == GridSearchInputKind::TitleSearch);
+}
+
+TEST_CASE("ClassifyGridSearchInput: Linear keys and queries read like Jira's") {
+    // Linear issue keys share Jira's TEAM-123 shape, so a bare key still jumps.
+    CHECK(LooksLikeTicketKey("ENG-42", GridSearchBackend::Linear));
+    CHECK(LooksLikeTicketKey("eng-42", GridSearchBackend::Linear));
+    CHECK_FALSE(LooksLikeTicketKey("owner/repo#42", GridSearchBackend::Linear));
+    CHECK_FALSE(LooksLikeTicketKey("ENG-42 AND status = Done", GridSearchBackend::Linear));
+    CHECK(ClassifyGridSearchInput("ENG-42", GridSearchBackend::Linear) == GridSearchInputKind::TicketKey);
+    CHECK(ClassifyGridSearchInput("status = \"In Progress\"", GridSearchBackend::Linear) == GridSearchInputKind::Jql);
+    CHECK(ClassifyGridSearchInput("team IN (Core, Web)", GridSearchBackend::Linear) == GridSearchInputKind::Jql);
+    CHECK(ClassifyGridSearchInput("onboarding flow", GridSearchBackend::Linear) == GridSearchInputKind::TitleSearch);
 }
 
 TEST_CASE("AppliesAsRowFilter: everything but a structured query filters the loaded rows") {

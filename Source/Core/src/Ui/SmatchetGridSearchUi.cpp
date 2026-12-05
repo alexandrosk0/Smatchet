@@ -14,6 +14,7 @@
 #include "SmatchetViewsDashboardUi_detail.h"
 #include "SmatchetLocalization.h" // T() for the toast copy (no widget in this TU)
 #include "StringUtil.h"           // TrimCopyAsciiWhitespace
+#include "Ui/GridSearchBoxPure.h" // GridSearchQueryProblem; QueryRejectWatch, armed on a successful apply
 
 #include <memory>
 #include <string>
@@ -76,6 +77,16 @@ std::string GridSearchRowFilterText(const GridPane& pane) {
     return gs::TicketKeyFromSearchInput(pane.gridSearchBuf, gs::GridSearchBackendFromKey(pane.backendKey));
 }
 
+TrackerParseExplain::ParseMessage ValidateGridSearchQuery(const AppController& app, const GridPane& pane,
+                                                          const std::string& input) {
+    const gs::GridSearchBackend backend = gs::GridSearchBackendFromKey(pane.backendKey);
+    // Only a Jira pane reads a catalog, through the per-pane accessor (which falls back to the focused catalog
+    // until the pane's own has loaded). An unknown field is only a warning, so a borrowed catalog never blocks.
+    const std::shared_ptr<const std::vector<TrackerField>> catalog =
+        backend == gs::GridSearchBackend::Jira ? app.GetPaneAvailableFields(pane.id) : nullptr;
+    return gs::GridSearchQueryProblem(input, backend, catalog.get());
+}
+
 // Routes a committed search-box Enter against `target` per GridSearchInputClassifier. Trims
 // once, then dispatches on the classified kind: TicketKey jumps the pane, TitleSearch is
 // already live (the box IS the filter — the text it holds is being matched against the rows
@@ -99,39 +110,47 @@ void SmatchetUI::applyGridSearchEnter(AppController& app, UiDrawSession& d, Grid
     default:
         break;
     }
-    // A query that cannot be sent is refused here, with the reason, instead of replacing the view's query and
-    // leaving the grid empty (#63). Only a structural fault blocks: a field this catalog does not list is the
-    // tracker's call, since the catalog may be stale.
-    const std::shared_ptr<const std::vector<TrackerField>> catalog =
-        backend == gs::GridSearchBackend::Jira ? app.GetAvailableFields() : nullptr;
-    const TrackerParseExplain::ParseMessage problem = JqlQueryValidate::ValidateQuery(
-        input,
-        backend == gs::GridSearchBackend::Jira ? JqlQueryValidate::QueryDialect::Jql
-                                               : JqlQueryValidate::QueryDialect::FieldValue,
-        catalog.get());
-    if (JqlQueryValidate::IsBlockingQueryError(problem)) {
-        SmatchetToastManager::Instance().Push(SmatchetLocalization::T("gridsearch.query_refused", "Query not applied"),
-                                              TrackerParseExplain::DescribeParseMessage(problem), ToastType::Warning);
+    // A query that cannot be sent is refused here instead of replacing the view's query and leaving the grid empty
+    // (#63). The reason is already on the line under the box, so the refusal adds no toast. Only a structural
+    // fault blocks: a field this catalog does not list is the tracker's call, since the catalog may be stale.
+    if (JqlQueryValidate::IsBlockingQueryError(ValidateGridSearchQuery(app, target, input))) {
         return;
     }
     // The box holds display names on Jira — apply the id-canonical form so the view of record
     // and the backend both see accountIds. Gate on the PANE's backend (the search box is
-    // per-pane; d.cfg.TrackerType may describe a different pane's backend).
+    // per-pane; d.cfg.TrackerType may describe a different pane's backend). Linear and GitHub
+    // take names and logins as typed, so only a Jira pane is rewritten.
     //
-    // Resolve against the app-owned catalog ALONE, via the pure mapper rather than the
+    // Resolve against the PANE's catalog and roster ALONE, via the pure mapper rather than the
     // TrackerQueryAcp_ wrapper: that wrapper folds in a JqlEditorState's retained
     // search-resolved users, and the only editor left to borrow is the dashboard's, whose
     // list is never cleared on a view load. Names it resolved for another pane's backend
     // could map this pane's query to a stale account. The search box has no autocomplete and
     // so resolves no users of its own, making that list pure contamination with nothing to
-    // gain — the catalog is exactly what this pane knows.
-    const std::string query = backend == gs::GridSearchBackend::Jira
-                                  ? jql_user_display::RenderQueryWithAccountIds(input, *app.GetAvailableFields(),
-                                                                                app.GetAvailableUsers(), nullptr)
-                                  : input;
+    // gain. The focused-pane accessors are not used either: this commit can replay on the
+    // first frame of a focus switch, while the previous pane is still the focused one.
+    std::string query = input;
+    if (backend == gs::GridSearchBackend::Jira) {
+        static const std::vector<TrackerField> kNoFields;
+        const std::shared_ptr<const std::vector<TrackerField>> paneFields = app.GetPaneAvailableFields(target.id);
+        query = jql_user_display::RenderQueryWithAccountIds(input, paneFields ? *paneFields : kNoFields,
+                                                            app.GetPaneAvailableUsers(target.id), nullptr);
+    }
+    // A new apply replaces whatever the tracker said about the last one.
+    target.gridSearchRejection = TrackerParseExplain::ParseMessage();
+    target.gridSearchRejectWatch = gs::QueryRejectWatch();
     switch (applyQueryToPaneView(app, d, target, query)) {
-    case ApplyQueryResult::Ok:
-        break; // happy path — the grid re-runs; no toast needed.
+    case ApplyQueryResult::Ok: {
+        // The grid re-runs with no toast. Wait for the tracker's answer in this pane's own sync stats: only a
+        // session newer than the last finished one, for this view and this query, can say it was refused.
+        gs::QueryRejectWatch& watch = target.gridSearchRejectWatch;
+        watch.Armed = true;
+        watch.BaselineRequestId = app.GetPaneLastSyncSessionStats(target.id).RequestId;
+        watch.ViewId = target.viewId;
+        watch.Query = query;
+        watch.NextPollAt = 0;
+        break;
+    }
     case ApplyQueryResult::ViewUnavailable:
         SmatchetToastManager::Instance().Push(
             SmatchetLocalization::T("toast.search", "Search"),
