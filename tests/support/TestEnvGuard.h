@@ -30,6 +30,11 @@
 #include "BackendAuditTrail.h"
 #include "ConfigManager.h"
 
+// ghc/filesystem.hpp includes <windows.h> on Windows; without NOMINMAX its min/max macros break every later
+// `std::numeric_limits<T>::max()` / `time_point::max()` in the including TU (MSVC C2589).
+#if defined(_WIN32) && !defined(NOMINMAX)
+#define NOMINMAX
+#endif
 #include <ghc/filesystem.hpp>
 
 #include <atomic>
