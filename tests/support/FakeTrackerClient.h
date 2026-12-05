@@ -186,6 +186,9 @@ class FakeTrackerClient : public ITrackerBackend,
             return {};
         }
         ++fetchIssuesCalls_;
+        if (fetchIssuesThrows_) {
+            throw std::runtime_error("scripted fetch throw");
+        }
         if (!fetchQueue_.empty()) {
             ScriptedFetchResult r = std::move(fetchQueue_.front());
             fetchQueue_.pop_front();
@@ -928,6 +931,9 @@ class FakeTrackerClient : public ITrackerBackend,
         fetchErrorStructured_ = std::move(error);
         fetchFullSyncCompleted_ = false;
     }
+    /// FetchIssues throws std::runtime_error("scripted fetch throw"): the sync worker's exception path.
+    /// Set before the sync starts (the worker reads it unguarded).
+    void SetFetchIssuesThrows(bool throws) { fetchIssuesThrows_ = throws; }
 
     // Enqueue a sequenced fetch result consumed FIFO; once the queue is drained FetchIssues
     // falls back to the static SetFetchIssuesResult values. Lets fixture-backed scenarios
@@ -1306,6 +1312,7 @@ class FakeTrackerClient : public ITrackerBackend,
     std::unordered_map<std::string, std::vector<TrackerFieldOption>> issueTransitionsByIssueId_;
     TrackerError issueTransitionsError_;
     bool issueTransitionsThrows_ = false;
+    bool fetchIssuesThrows_ = false;
     bool supportsIssueTransitions_ = false;
     bool editMetaVariesPerIssue_ = true;
     std::atomic<std::size_t> fetchIssueTransitionsCalls_{0}; // workers fetch concurrently in the TSan cases

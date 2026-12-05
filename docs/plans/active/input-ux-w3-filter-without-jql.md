@@ -485,6 +485,8 @@ Per `AGENTS.md` § Verification automation: zero manual steps.
 *(populated post-ship per `AGENTS.md` § Plan revision after implementation — bullet per shipped commit: `<sha> · <one-line summary>`)*
 
 - S1 · the clause editor (`query_facets`, `Tracker/QueryFacetClausesPure`) and the parse messages `QueryRejectedByTracker` / `QueryClausesDropped` with their French rows.
+- df2d52709 (S4, #2545) · the query autocomplete shell takes a second host: row source (preset, engine, none), `CommitOnPick`, popup options and rectangle, the two reset helpers, the `TextBuf` callback pass-through, and the offline pause of the Views editor's user search.
+- S2 · each sync session records whether its error was transient, whether it was cancelled, and the view and query it fetched; `AppController::GetPaneLastSyncSessionStats` and `GetPaneAvailableUsers` read them per pane.
 
 ## Deviations from plan
 *(populated post-ship — what changed, removed, or deferred relative to the original plan, with one-line rationale per item)*
@@ -504,6 +506,22 @@ S1:
 - `DescribeParseMessage` drops the final stop of the tracker's text, so the sentence does not end in two.
 - References re-checked against the tree before S1: the S1 inline inventory matches.
 
+S4:
+
+- Two reset functions instead of one. The Views editor's view load calls `TrackerQueryAcp_ResetForNewText` (the old field-by-field clear), so names learned from a user search survive a view switch as before; item 18 named `TrackerQueryAcp_ResetForNewOwner`, which is the full reset, for S5's owner change.
+- A new `JqlEditorState::jqlIdResolveDiscard`: the owner reset drops an in-flight account-id lookup without clearing its latch, so no running future is touched.
+- `TrackerQueryAcp_DrawPopup` and `TrackerQueryAcp_TickDebouncedUserSearch` take no `UiDrawSession` (§ Plumbing still shows `d` in the popup call); the tick clears the popup rectangle each frame and the draw records it. A host calls the tick, then the popup, and counts `jqlAcpUserSearchPaused` in its open condition.
+- The offline cue reuses the `collab_list.offline` string ("The tracker is offline."), so the slice adds no localization row. A search that failed during the outage is re-armed and sent once the tracker is back.
+- `ResolveAcpPick`, `ResolveUserSearchFireAt` and `ResolveUserSearchStep` are pure helpers in `SmatchetAutocompleteUi_detail`, so the pick and the offline hold are unit-tested.
+
+S2:
+
+- References re-checked against the tree: every S2 line had moved (`FinalizeStreamingSessionIfDone` at `TicketSyncService.cpp:675`, the call at `:746`, `RecordSessionStats` at `:784` with the substituted text at `:797-801`, `StartStreamingSync` at `:1209`, the reset at `:1255`, the overwrite at `:1413`; `AppController.h` `GetAvailableUsers` at `:955`, `GetLastSyncSessionStats` at `:962`, `GetPaneAvailableFields` at `:1829`). The code at each was as described.
+- The empty-result branch is the pure `smatchet::sync::NoteSessionEndedWithoutResult` in `SyncSessionStats.h`, tested directly. Through the service it is not reached today: a cancel always also supersedes the session, and the next tick discards a superseded session without recording stats.
+- `Query` is the config's `JqlQuery`, the text the Jira, GitHub and Linear clients send; callers copy the view's query into it before a sync, so it equals the view's query as applied.
+- The accessors are defined in `AppController.cpp` beside `GetLastSyncSessionStats`; `GetPaneAvailableUsers` returns a static empty list for a pane with no context.
+- `tests/support/FakeTrackerClient.h` gains `SetFetchIssuesThrows` for the worker-exception case; it joined the slice's plan-lock.
+
 ## Verification (actual)
 *(populated post-ship — what was actually tested + result, passed / failed / not-run)*
 
@@ -512,6 +530,18 @@ S1:
 - Bucket A: `QueryFacetClausesPure.test.cpp` and `TrackerFieldValueParseExplain.test.cpp`, 51 cases, passed (`ninja-test-msvc`).
 - Full `ctest` on `ninja-test-msvc`: 7 of 7 passed. Dual-target build (`SmatchetStandalone`, `SmatchetCore_DX12`, `ninja-iter-msvc`): passed.
 - Bucket E and the perf gate: not run; S1 draws nothing and adds no call from the UI.
+
+S4:
+
+- Bucket A: `AutocompleteListNav.test.cpp`, 18 cases (the pick and the user-search step), passed. Full `ctest` on `ninja-test-msvc`: 7 of 7. Dual-target build: passed.
+- Bucket E on `ninja-ui-test-msvc`: `GridSearch` 6/6, `ViewsEditorHeader` 4/4, `ViewsFieldSelection` 2/2 (one `GridSearch` driver run failed to read its JSON while the child log showed 6/6; the rerun passed).
+- Not covered by a UI test yet: the preset rows, engine-off mode, hover-off picking and the offline footer have no caller in S4; S5's bucket-E cases cover them.
+- CI on #2545: one Coverage run failed on a `MainThreadDispatcherDrain` timing flake outside the slice (fixed in #2551); the rerun passed.
+
+S2:
+
+- Bucket A: `TicketSyncService.test.cpp`, 165 cases with the three new ones (view and query, transient and refused errors, a worker exception that is not cancelled, the pure empty-result helper), passed. Full `ctest` on `ninja-test-msvc`: 7 of 7. Dual-target build (`SmatchetStandalone`, `SmatchetCore_DX12`): passed.
+- Bucket E and the perf gate: not run; S2 adds no draw code and no per-frame work (two map lookups, called by S3 at most every 250 ms).
 
 ## Archive (post-ship — DO IN THIS PR, never a follow-up)
 *The `git mv` is the step that reliably gets dropped. Bind it to the impl-log write: in the SAME PR that populates the three sections above —*
