@@ -6,11 +6,13 @@
 // clang-format on
 #include "GridPane.h"
 #include "GridSearchInputClassifier.h"
+#include "RecentSelections.h"             // the box records an applied query for its recents list
 #include "Tracker/JqlQueryValidatePure.h" // a malformed query is refused with its reason (#63)
 #include "Tracker/JqlUserDisplayPure.h"   // RenderQueryWithAccountIds (Jira name→accountId)
 #include "SmatchetGridUiSupport.h"
 #include "SmatchetToast.h"
 #include "SmatchetUiSession.h"
+#include "Ui/SmatchetAutocompleteUi.h" // TrackerQueryAcp_QueryWithAccountIds over the box's suggestion state
 #include "SmatchetViewsDashboardUi_detail.h"
 #include "SmatchetLocalization.h" // T() for the toast copy (no widget in this TU)
 #include "StringUtil.h"           // TrimCopyAsciiWhitespace
@@ -121,20 +123,21 @@ void SmatchetUI::applyGridSearchEnter(AppController& app, UiDrawSession& d, Grid
     // per-pane; d.cfg.TrackerType may describe a different pane's backend). Linear and GitHub
     // take names and logins as typed, so only a Jira pane is rewritten.
     //
-    // Resolve against the PANE's catalog and roster ALONE, via the pure mapper rather than the
-    // TrackerQueryAcp_ wrapper: that wrapper folds in a JqlEditorState's retained
-    // search-resolved users, and the only editor left to borrow is the dashboard's, whose
-    // list is never cleared on a view load. Names it resolved for another pane's backend
-    // could map this pane's query to a stale account. The search box has no autocomplete and
-    // so resolves no users of its own, making that list pure contamination with nothing to
-    // gain. The focused-pane accessors are not used either: this commit can replay on the
-    // first frame of a focus switch, while the previous pane is still the focused one.
+    // Resolve against the PANE's catalog and roster, never the focused-pane accessors: this commit
+    // can replay on the first frame of a focus switch, while the previous pane is still the focused
+    // one. When this pane's box owns the shared suggestion state, the names its user search resolved
+    // count too (a name picked from a search row maps back to its id); that state is cleared whenever
+    // another pane takes it, so it never holds names from another tracker. Otherwise the pure mapper
+    // reads the catalog and roster alone.
     std::string query = input;
     if (backend == gs::GridSearchBackend::Jira) {
         static const std::vector<TrackerField> kNoFields;
         const std::shared_ptr<const std::vector<TrackerField>> paneFields = app.GetPaneAvailableFields(target.id);
-        query = jql_user_display::RenderQueryWithAccountIds(input, paneFields ? *paneFields : kNoFields,
-                                                            app.GetPaneAvailableUsers(target.id), nullptr);
+        const std::vector<TrackerField>& fields = paneFields ? *paneFields : kNoFields;
+        const std::vector<TrackerUser>& users = app.GetPaneAvailableUsers(target.id);
+        query = d.gridSearchAcpPaneId == target.id
+                    ? TrackerQueryAcp_QueryWithAccountIds(fields, users, d.gridSearchAcp, input)
+                    : jql_user_display::RenderQueryWithAccountIds(input, fields, users, nullptr);
     }
     // A new apply replaces whatever the tracker said about the last one.
     target.gridSearchRejection = TrackerParseExplain::ParseMessage();
@@ -149,6 +152,11 @@ void SmatchetUI::applyGridSearchEnter(AppController& app, UiDrawSession& d, Grid
         watch.ViewId = target.viewId;
         watch.Query = query;
         watch.NextPollAt = 0;
+        // The box lists this tracker's recent queries while it is empty: record what the user typed, not the
+        // id-canonical form. The config-save worker writes it; the frame never waits.
+        smatchet::recents::RecordAndPersist(
+            smatchet::recents::MakeScopeKey(app.PaneCacheBackendKey(target.id), smatchet::recents::kQueryScopeFieldId),
+            input);
         break;
     }
     case ApplyQueryResult::ViewUnavailable:

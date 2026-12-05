@@ -915,9 +915,26 @@ struct UiDrawSession {
     /// direction: buffer -> viewDraft.Jql on an edit frame (via
     /// TrackerQueryAcp_CanonicalQueryForApply), viewDraft.Jql -> buffer only on draft
     /// load/discard or when a rebase adopts a query saved elsewhere (SyncViewsEditorDraft). The grid
-    /// header's per-pane search box keeps its text in GridPane::gridSearchBuf instead — a
-    /// plain input, so no second editor instance.
+    /// header's per-pane search box keeps its text in GridPane::gridSearchBuf and its suggestion
+    /// state in gridSearchAcp below.
     JqlEditorState viewJqlEditor;
+    /// The recent queries the Views editor lists while its query is empty (the grid box's list for the
+    /// focused pane's tracker). Read when the editor gains the caret; a pick fills the editor and does
+    /// not apply, because Enter there saves the view.
+    QuerySuggestBuild viewJqlRecentsBuild;
+    /// The grid search box's suggestion state, one for every pane's box: only the box holding the
+    /// caret uses it. It cannot live on GridPane, which is copied by value, because it owns two
+    /// futures. When another pane's box takes it, or the owning pane moves to another tracker
+    /// instance, it is cleared with TrackerQueryAcp_ResetForNewOwner and never replaced: destroying
+    /// a running future would block the UI thread. Its `buf` mirrors the owning box's text (the
+    /// shell writes it); the text itself stays in GridPane::gridSearchBuf.
+    JqlEditorState gridSearchAcp;
+    /// The pane whose box owns gridSearchAcp, and that pane's backend cache key when it took it.
+    std::string gridSearchAcpPaneId;
+    std::string gridSearchAcpCacheKey;
+    /// The recent-query rows an empty box lists: refilled when a box gains the caret, so the
+    /// recents store is read once per focus, not once per frame.
+    QuerySuggestBuild gridSearchRecentsBuild;
 
     /// The Views editor's editing draft: a copy of the view open in the dashboard/mobile editor,
     /// keyed by `viewDraftId`. The editor edits three things through it — Name, Jql, and the

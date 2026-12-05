@@ -3,6 +3,7 @@
 #include "Ui/GridSearchBoxPure.h"
 
 #include <string>
+#include <vector>
 
 using smatchet::gridsearch::GridSearchBackend;
 using smatchet::gridsearch::GridSearchLine;
@@ -203,5 +204,76 @@ TEST_CASE("ResolveQueryRejectWatch: any other session leaves the watch armed") {
         s.Error = "rejected";
         CHECK_FALSE(ResolveQueryRejectWatch(w, s, resolved).IsError());
         CHECK_FALSE(resolved);
+    }
+}
+
+namespace {
+
+std::vector<TrackerField> JiraFields() {
+    std::vector<TrackerField> fields(3);
+    fields[0].Id = "status";
+    fields[0].Name = "Status";
+    fields[1].Id = "assignee";
+    fields[1].Name = "Assignee";
+    fields[2].Id = "customfield_10020";
+    fields[2].Name = "Sprint";
+    return fields;
+}
+
+smatchet::gridsearch::GridSearchSuggestMode Mode(const char* text, GridSearchBackend b,
+                                                 const std::vector<TrackerField>* fields, int cursor = -1) {
+    const int caret = cursor < 0 ? static_cast<int>(std::string(text).size()) : cursor;
+    return smatchet::gridsearch::SuggestModeFor(text, caret, b, fields);
+}
+
+} // namespace
+
+TEST_CASE("SuggestModeFor: an empty box lists recent queries on every tracker") {
+    using smatchet::gridsearch::GridSearchSuggestMode;
+    const std::vector<TrackerField> fields = JiraFields();
+    for (GridSearchBackend b :
+         {GridSearchBackend::Jira, GridSearchBackend::Plane, GridSearchBackend::GitHub, GridSearchBackend::Linear}) {
+        CHECK(Mode("", b, &fields) == GridSearchSuggestMode::Recents);
+        CHECK(Mode("   ", b, nullptr) == GridSearchSuggestMode::Recents);
+    }
+    CHECK(smatchet::gridsearch::SuggestModeFor(nullptr, 0, GridSearchBackend::Jira, &fields) ==
+          GridSearchSuggestMode::Recents);
+}
+
+TEST_CASE("SuggestModeFor: a Jira pane gets the engine only for text that reads as a query") {
+    using smatchet::gridsearch::GridSearchSuggestMode;
+    const std::vector<TrackerField> fields = JiraFields();
+    const GridSearchBackend jira = GridSearchBackend::Jira;
+    // A query.
+    CHECK(Mode("status = Done", jira, &fields) == GridSearchSuggestMode::Query);
+    CHECK(Mode("status in (", jira, &fields) == GridSearchSuggestMode::Query);
+    CHECK(Mode("status in", jira, &fields) == GridSearchSuggestMode::Off); // the caret is still in the word
+    // One word of two or more letters that starts a field name, by name or id, in any case.
+    CHECK(Mode("sta", jira, &fields) == GridSearchSuggestMode::Query);
+    CHECK(Mode("SPR", jira, &fields) == GridSearchSuggestMode::Query);
+    CHECK(Mode("customfield_1", jira, &fields) == GridSearchSuggestMode::Off); // letters only
+    CHECK(Mode("s", jira, &fields) == GridSearchSuggestMode::Off);
+    // A field and a word operator before the caret.
+    CHECK(Mode("assignee is ", jira, &fields) == GridSearchSuggestMode::Query);
+    CHECK(Mode("status not in ", jira, &fields) == GridSearchSuggestMode::Query);
+    CHECK(Mode("assignee is not ", jira, &fields) == GridSearchSuggestMode::Query);
+    CHECK(Mode("assignee was ", jira, &fields) == GridSearchSuggestMode::Query);
+    // A title word: no list.
+    CHECK(Mode("login", jira, &fields) == GridSearchSuggestMode::Off);
+    CHECK(Mode("login page is ", jira, &fields) == GridSearchSuggestMode::Off); // "page" is no field
+    CHECK(Mode("status page broken", jira, &fields) == GridSearchSuggestMode::Off);
+    // The operator test reads the text before the caret only.
+    CHECK(Mode("assignee is x", jira, &fields, 12) == GridSearchSuggestMode::Query);
+    CHECK(Mode("assignee is x", jira, &fields) == GridSearchSuggestMode::Off);
+    // No catalog yet: never the engine.
+    CHECK(Mode("status = Done", jira, nullptr) == GridSearchSuggestMode::Off);
+}
+
+TEST_CASE("SuggestModeFor: a pane other than Jira gets no engine list") {
+    using smatchet::gridsearch::GridSearchSuggestMode;
+    const std::vector<TrackerField> fields = JiraFields();
+    for (GridSearchBackend b : {GridSearchBackend::Plane, GridSearchBackend::GitHub, GridSearchBackend::Linear}) {
+        CHECK(Mode("status = Done", b, &fields) == GridSearchSuggestMode::Off);
+        CHECK(Mode("sta", b, &fields) == GridSearchSuggestMode::Off);
     }
 }
