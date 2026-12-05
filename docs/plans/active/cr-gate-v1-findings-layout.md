@@ -59,11 +59,15 @@ The verdict:
   pre-v1 "N > 0" verdict. A finding never posted inline cannot be shown
   resolved.
 - **declared 0, open 0 → success**, worded as the clean pass, which is a
-  carry-forward credential. This holds only when SHA has no CodeRabbit thread at
-  all and no line pairs "actionable" with a digit. A thread with nothing declared
-  means findings this gate can no longer count, so that case retries. The
-  `## Actionable comments` heading alone does not block the pass, because in
-  #2620 the body-only "Additional comments" block sits under it.
+  carry-forward credential. Three conditions must hold:
+  - SHA has no CodeRabbit thread at all. A thread with nothing declared means
+    findings this gate can no longer count, so that case retries.
+  - No line pairs "actionable" with a digit.
+  - The `## Actionable comments` section holds only the body-only "Additional
+    comments" block. #2620 shows that block can sit under the heading, so the
+    heading alone does not block the pass. Any other visible line or top-level
+    `<details>` summary in the section is a finding in a shape this gate cannot
+    count, so that case retries.
 - **Unreadable → retry**, which ends PENDING. This covers a review or thread page
   that overflows, a thread with no readable resolution or first comment, and a
   non-v1 CodeRabbit body beside a v1 one on SHA.
@@ -133,7 +137,9 @@ N/A: no `Source/Core/` file is touched.
 - **Markers renamed → fail closed.** The badge count still counts. If both drift
   and a CodeRabbit thread exists, the arm retries. Open threads always fail.
 - **Overflow:** a `reviewThreads(first:100)` or `reviews(first:100)` overflow
-  retries (PENDING), never a guess.
+  retries (PENDING), never a guess. A PR past 100 reviews or threads stays
+  PENDING for good; the `cr-out-of-band` waiver is the exit, as for any
+  unsettled head. Paging was left out.
 - **Non-goal: `agent-layer/agents/scripts/core/merge-gates.sh`.** It gates on
   unresolved CodeRabbit threads (`$cropen`) independently of the body count, so a
   v1 review neither wedges it nor passes open findings there. A STALE v1 review
@@ -170,7 +176,8 @@ N/A: a single slice, the CI gate (`.github/`), owned by this session.
   against `merge-gates.sh` (`$cropen`, H16) and the gate's shape-3/4/5 history.
   An independent code review removed two wrong premises from the first draft:
   that a `pull_request_review_thread` trigger exists, and that CodeRabbit's
-  same-SHA check SUCCESS is an accept signal.
+  same-SHA check SUCCESS is an accept signal. A second review added the
+  Actionable-section guard on the clean pass.
 - **Manual residue**: none.
 
 ## Open questions

@@ -1177,11 +1177,16 @@ runs:
             #   - declared 0, open 0 -> success in the clean wording (a
             #     carry-forward credential), but only when no CodeRabbit thread
             #     on SHA exists at all (one with nothing declared means findings
-            #     this gate can no longer count) and no line pairs "actionable"
-            #     with a digit (a drifted count line). The `## Actionable
-            #     comments` heading alone does not block it: in #2620 the
-            #     body-only "Additional comments" block sits under it too.
-            #   - unreadable -> retry: a review or thread page that overflowed,
+            #     this gate can no longer count), no line pairs "actionable"
+            #     with a digit (a drifted count line), and the `## Actionable
+            #     comments` section, up to the next `---` or `## `, holds only
+            #     the body-only "Additional comments" block (#2620 puts it
+            #     there): any other visible line at the section's top level, or
+            #     any other top-level <details> summary, is a finding listed in
+            #     a shape this gate cannot count. The heading alone is fine.
+            #   - unreadable -> retry: a review or thread page that overflowed
+            #     (a PR past 100 reviews or threads stays PENDING for good; the
+            #     cr-out-of-band waiver is the exit, as for any unsettled head),
             #     a thread with no readable resolution or first comment, or a
             #     non-v1 CodeRabbit body beside a v1 one on SHA (two layouts on
             #     one commit; the v1 counts would not cover the other body).
@@ -1191,7 +1196,7 @@ runs:
             # marker, so a later layout falls through to the fail-closed retry
             # at the end of this branch.
             if grep -qF '<!-- actionable-findings-layout:v1 -->' <<<"$body"; then
-              local v1_counts v1_declared v1_open v1_threads v1_digit
+              local v1_counts v1_declared v1_open v1_threads v1_digit v1_section
               v1_counts=$(printf '%s' "$resp" | CR_SHA="$SHA" CR_ACTIONABLE_DIGIT_RE="$actionable_digit_re" jq -r '
                 def is_cr: (.author.login // "") as $l | ($l == "coderabbitai" or $l == "coderabbitai[bot]");
                 .data.repository.pullRequest as $pr
@@ -1205,7 +1210,24 @@ runs:
                       b: ([ scan("review-finding-badges[^\n]*</sub>\\s*([0-9]+)\\s*</summary>") | .[0] | tonumber ] | add // 0),
                       d: ([ split("\n")[]
                             | select(test($ENV.CR_ACTIONABLE_DIGIT_RE; "i")
-                                     and (test("actionable-(inline|findings-layout):") | not)) ] | length > 0)
+                                     and (test("actionable-(inline|findings-layout):") | not)) ] | length > 0),
+                      s: (split("\n") as $ls
+                          | ([ $ls | to_entries[] | select(.value | test("^##[ \t]*Actionable comments"; "i")) | .key ] | first) as $h
+                          | if $h == null then false
+                            else $ls[($h + 1):] as $rest
+                              | ([ $rest | to_entries[] | select(.value | test("^(---[ \t]*|##[ \t].*)$")) | .key ] | first // ($rest | length)) as $end
+                              | reduce $rest[:$end][] as $l ({d: 0, bad: false};
+                                  ([ $l | scan("<details[ >]") ] | length) as $o
+                                  | ([ $l | scan("</details>") ] | length) as $c
+                                  | (.d + $o) as $dn
+                                  | .bad = (.bad
+                                            or ((.d == 0) and ($o == 0)
+                                                and ($l | test("\\S")) and ($l | test("^\\s*<!--.*-->\\s*$") | not))
+                                            or (($dn == 1) and ($l | test("<summary"))
+                                                and ($l | test("Additional comments") | not)))
+                                  | .d = ($dn - $c))
+                              | .bad
+                            end)
                     } ] as $per
                 | $pr.reviewThreads as $t
                 | if ($v1 | length) == 0 or ($v1 | length) != ($bodies | length) then "mixed"
@@ -1222,18 +1244,18 @@ runs:
                                         and (.isResolved | not)) ] as $orphan
                     | ([ $per[].m[] ] | unique | length) as $nm
                     | ([ $per[].b ] | max // 0) as $nb
-                    | "\([$nm, $nb] | max) \(([ $mine[] | select(.isResolved | not) ] | length) + ($orphan | length)) \($mine | length) \(if any($per[]; .d) then 1 else 0 end)"
+                    | "\([$nm, $nb] | max) \(([ $mine[] | select(.isResolved | not) ] | length) + ($orphan | length)) \($mine | length) \(if any($per[]; .d) then 1 else 0 end) \(if any($per[]; .s) then 1 else 0 end)"
                   end
                 ' 2>/dev/null) || v1_counts=unknown
               v1_counts="${v1_counts//$'\r'/}"
-              v1_declared="" v1_open="" v1_threads="" v1_digit=""
-              read -r v1_declared v1_open v1_threads v1_digit <<<"$v1_counts"
+              v1_declared="" v1_open="" v1_threads="" v1_digit="" v1_section=""
+              read -r v1_declared v1_open v1_threads v1_digit v1_section <<<"$v1_counts"
               if [ "$v1_counts" = mixed ]; then
                 echo "CR finding gate: a v1-layout review on ${SHA:0:12} sits beside a CodeRabbit review in another layout; not settled"
                 return 1
               fi
               if ! [[ "$v1_declared" =~ ^[0-9]+$ && "$v1_open" =~ ^[0-9]+$ && "$v1_threads" =~ ^[0-9]+$ \
-                      && "$v1_digit" =~ ^[01]$ ]]; then
+                      && "$v1_digit" =~ ^[01]$ && "$v1_section" =~ ^[01]$ ]]; then
                 echo "CR finding gate: v1-layout review on ${SHA:0:12}, but its reviews or review threads could not be read in full; retrying"
                 return 1
               fi
@@ -1246,10 +1268,10 @@ runs:
                 fi
                 post failure "CodeRabbit posted ${v1_declared} actionable finding(s) on current head (v1 layout; not every finding has a CodeRabbit thread to resolve)"; exit 0
               fi
-              if [ "$v1_threads" -eq 0 ] && [ "$v1_digit" = 0 ]; then
+              if [ "$v1_threads" -eq 0 ] && [ "$v1_digit" = 0 ] && [ "$v1_section" = 0 ]; then
                 post success "CodeRabbit: 0 actionable findings on current head (v1 layout)"; exit 0
               fi
-              echo "CR finding gate: v1-layout review on ${SHA:0:12} declares no finding but shows a CodeRabbit thread or a count line; not settled"
+              echo "CR finding gate: v1-layout review on ${SHA:0:12} declares no finding but shows a CodeRabbit thread, a count line or an Actionable-section entry; not settled"
               return 1
             fi
             # Shape 3 (2026-08-12 entry, observed #2002 round 12): a clean pass

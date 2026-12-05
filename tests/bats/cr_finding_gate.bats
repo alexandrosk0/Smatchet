@@ -2845,6 +2845,15 @@ v1_clean_body() {
     awk '/^## Actionable comments/{skip=1; next} skip && /^<\/details>$/{skip=0; next} !skip' \
         "$REPO_ROOT/$V1_FIXTURE"
 }
+# v1_section_body <line ...>: the #2620 body with the Major block under the
+#   heading replaced by the given lines (none -> the heading over "Additional
+#   comments" only, the shape a clean v1 review may keep).
+v1_section_body() {
+    awk -v extra="$(printf '%s\n' "$@")" '
+        /^## Actionable comments/ { print; if (extra != "") printf "\n%s\n", extra; skip = 1; next }
+        skip && /^<\/details>$/   { skip = 0; next }
+        !skip' "$REPO_ROOT/$V1_FIXTURE"
+}
 v1_two_findings_body() {
     sed -e 's#^\(<li><!-- actionable-inline:\)[0-9a-f]*\( -->.*</li>\)$#&\n\1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\2#' \
         -e 's#\(alt="Major" src="[^"]*" /></picture></sub>\) 1</summary>#\1 2</summary>#' \
@@ -2952,7 +2961,9 @@ v1_unthreaded_fail() { printf 'failure: CodeRabbit posted %s actionable finding(
     [ "$(real_decide "$(v1_payload "$b" "$(v1_threads "$(v1_thread false alexandrosk0)" "$(v1_thread true coderabbitai OLD)")")")" = "$V1_CLEAN_PASS" ]
     # The heading alone does not block it: in #2620 the body-only "Additional
     # comments" block sits under it, so a clean v1 review may keep it.
-    b=$( { printf '## Actionable comments\n\n'; v1_clean_body; } | v1_file)
+    b=$(v1_section_body | v1_file)
+    grep -qx '## Actionable comments' "$b"
+    ! grep -q 'review-finding-badges\|actionable-inline:' "$b" || false
     [ "$(real_decide "$(v1_payload "$b" "$(v1_threads)")")" = "$V1_CLEAN_PASS" ]
 }
 
@@ -2986,6 +2997,12 @@ v1_unthreaded_fail() { printf 'failure: CodeRabbit posted %s actionable finding(
     v1_retry "$(v1_payload "$b" "$(v1_threads "$(v1_thread true)")")"
     # A count line in some new wording, with no marker.
     b=$( { v1_clean_body; printf '\n**Actionable comments: 2**\n'; } | v1_file)
+    v1_retry "$(v1_payload "$b" "$(v1_threads)")"
+    # Body-only findings listed under the heading in a shape with no marker,
+    # no badge and no thread: a severity <details> of its own, or a plain line.
+    b=$(v1_section_body '<details>' '<summary>Major (1)</summary>' 'Fix the thing.' '</details>' | v1_file)
+    v1_retry "$(v1_payload "$b" "$(v1_threads)")"
+    b=$(v1_section_body '1. Major: fix the thing' | v1_file)
     v1_retry "$(v1_payload "$b" "$(v1_threads)")"
 }
 
