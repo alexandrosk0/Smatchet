@@ -50,27 +50,34 @@ The verdict:
 - **open > 0 → failure.** The description tells the author to re-run the gate
   after resolving. GitHub Actions has no review-thread trigger, so resolving a
   thread re-runs nothing by itself.
-- **declared > 0, open 0 → success**, provided every declared finding has a
-  CodeRabbit thread on SHA. "Open" means unresolved, which is the same rule as
-  `merge-gates.sh` (`$cropen`) and branch protection's conversation resolution.
-  The pass is not worded as a clean review, so the merge-only carry-forward
-  never takes it as a credential.
-- **declared > 0 with fewer CodeRabbit threads than findings → failure**, the
-  pre-v1 "N > 0" verdict. A finding never posted inline cannot be shown
-  resolved.
-- **declared 0, open 0 → success**, worded as the clean pass, which is a
-  carry-forward credential. Three conditions must hold:
-  - SHA has no CodeRabbit thread at all. A thread with nothing declared means
-    findings this gate can no longer count, so that case retries.
-  - No line pairs "actionable" with a digit.
-  - The `## Actionable comments` section holds only the body-only "Additional
-    comments" block. #2620 shows that block can sit under the heading, so the
-    heading alone does not block the pass. Any other visible line or top-level
-    `<details>` summary in the section is a finding in a shape this gate cannot
-    count, so that case retries.
-- **Unreadable → retry**, which ends PENDING. This covers a review or thread page
-  that overflows, a thread with no readable resolution or first comment, and a
-  non-v1 CodeRabbit body beside a v1 one on SHA.
+- **declared > 0, open 0, every finding matched → success.** Each declared
+  finding is matched to a CodeRabbit thread on SHA at the file and end line its
+  `actionable-inline` link names. The match is per location and by count, so two
+  findings on one line need two threads there. "Open" means unresolved, which is
+  the same rule as `merge-gates.sh` (`$cropen`) and branch protection's
+  conversation resolution. The pass is not worded as a clean review, so the
+  merge-only carry-forward never takes it as a credential.
+- **declared > 0 with an unmatched finding → failure**, the pre-v1 "N > 0"
+  verdict. A finding with no thread at its location cannot be shown resolved.
+  This covers badge counts above the markers and links that name no location.
+- **declared 0 → success**, worded as the clean pass, which is a carry-forward
+  credential. It needs all three of these:
+  - no CodeRabbit thread on SHA;
+  - no line pairing "actionable" with a digit;
+  - no `## Actionable comments` heading anywhere in the body.
+
+  A heading with nothing counted under it is a layout this gate cannot read, and
+  parsing the HTML beneath it would be a guess. No clean v1 body has been seen
+  yet. If CodeRabbit keeps the heading on one, the gate stays PENDING and needs a
+  captured fixture, not a looser rule. Any other declared-0 shape retries.
+- **Retry**, which ends PENDING, covers:
+  - a review or thread page that overflows;
+  - a thread with no readable resolution or first comment;
+  - a non-v1 CodeRabbit body beside a v1 one on SHA;
+  - a review still being published. The trailer
+    `coderabbit-review-publication v1 publication=<id> … batch=<i>/<n>` splits
+    one review across n review objects, and the gate waits until all n are on
+    SHA.
 
 The safe direction holds throughout: on any doubt the arm fails closed to retry
 or failure, never to a false green.
@@ -88,7 +95,7 @@ flag keys on.
 ## Files to modify
 
 1. `.github/actions/cr-finding-gate/action.yml`:
-   - the GraphQL `q` gains `reviewThreads(first:100){ pageInfo{ hasNextPage } nodes{ isResolved comments(first:1){ nodes{ author{login} pullRequestReview{ commit{oid} } } } } }`;
+   - the GraphQL `q` gains `reviewThreads(first:100){ pageInfo{ hasNextPage } nodes{ isResolved path line originalLine comments(first:1){ nodes{ author{login} pullRequestReview{ commit{oid} } } } } }`;
    - decide() gains the v1 arm (the `v1_counts` jq program plus the verdict)
      ahead of shape 3;
    - `cr_ctx` / `cr_desc` are hoisted above the `n_reviews -eq 0` branch (the
@@ -176,8 +183,13 @@ N/A: a single slice, the CI gate (`.github/`), owned by this session.
   against `merge-gates.sh` (`$cropen`, H16) and the gate's shape-3/4/5 history.
   An independent code review removed two wrong premises from the first draft:
   that a `pull_request_review_thread` trigger exists, and that CodeRabbit's
-  same-SHA check SUCCESS is an accept signal. A second review added the
-  Actionable-section guard on the clean pass.
+  same-SHA check SUCCESS is an accept signal. Later reviews brought four more
+  changes:
+  - matching each finding to its own thread by file and line, not by count;
+  - the batch-publication wait;
+  - the strict no-heading rule for the clean pass, which replaced an HTML-depth
+    parser that had holes;
+  - a guard against a null first comment.
 - **Manual residue**: none.
 
 ## Open questions
