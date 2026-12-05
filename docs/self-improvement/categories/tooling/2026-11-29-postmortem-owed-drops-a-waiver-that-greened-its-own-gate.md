@@ -3,7 +3,7 @@
 - **Category**: tooling
 - **Priority**: P2
 - **Date**: 2026-11-29
-- **Observed on**: PR #2561, #2563, #2566, #2567, #2571, #2572 and #2574, in the 2026-11-29 entry in [`postmortems.md`](../../postmortems.md).
+- **Observed on**: PR #2561, #2563, #2566, #2567, #2571, #2572 and #2574, in the 2026-11-29 entry in [`postmortems.md`](../../postmortems.md). Again on 2026-12-05: `postmortem-owed.sh --list` named only #2618 of the twenty-one waived merges in the 2026-12-05 entry in [`postmortems.md`](../../postmortems.md), including #2616, #2619 and #2621, which have rows carrying `cr-out-of-band`.
 - **Status**: open
 
 ## What happened
