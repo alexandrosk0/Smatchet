@@ -23,6 +23,7 @@
 #include "SmatchetUiSession.h"
 #include "SmatchetWindowExpand.h"
 #include "StringUtil.h"
+#include "Ui/SmatchetSubmitKeys.h"
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -497,9 +498,11 @@ void DrawActions(AppController& app, UiDrawSession& d, const QuickCreateKeys& ke
     if (!canSubmit) {
         ImGui::BeginDisabled();
     }
+    // The button names the key that does the same (Ctrl+Enter, read in ReadQuickCreateKeys above).
     const bool submitClicked =
-        ImGui::Button(d.quickCreateInFlight ? SmatchetLocalization::T("quickcreate.creating", "Creating…")
-                                            : SmatchetLocalization::T("common.create", "Create"));
+        smatchet::ui::KeyHintButton(d.quickCreateInFlight ? SmatchetLocalization::T("quickcreate.creating", "Creating…")
+                                                          : SmatchetLocalization::T("common.create", "Create"),
+                                    smatchet::ui::CtrlEnterKeyName());
     if (!canSubmit) {
         ImGui::EndDisabled();
     }
