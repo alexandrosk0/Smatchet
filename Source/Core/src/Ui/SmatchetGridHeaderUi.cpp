@@ -434,6 +434,12 @@ bool DrawGridSearchSuggestions(const AppController& app, UiDrawSession& d, const
     return acp.jqlAcpPopupMax.y > acp.jqlAcpPopupMin.y;
 }
 
+// The line under the box while the rows shown are only close matches of the typed words.
+const char* GridSearchCloseMatchesText() {
+    return SmatchetLocalization::T("gridsearch.close_matches",
+                                   "No title has every word as typed: showing close matches");
+}
+
 // The funnel glyph before the box: the mode the text reads as, with the line's message in its tooltip.
 void DrawGridSearchModeGlyph(smatchet::gridsearch::GridSearchInputKind kind,
                              const smatchet::gridsearch::GridSearchLine& line) {
@@ -443,6 +449,8 @@ void DrawGridSearchModeGlyph(smatchet::gridsearch::GridSearchInputKind kind,
         if (line.Msg.IsError()) {
             ImGui::SetTooltip("%s\n%s", GridSearchModeTooltip(kind),
                               TrackerParseExplain::DescribeParseMessage(line.Msg).c_str());
+        } else if (line.Kind == smatchet::gridsearch::GridSearchLineKind::Hint) {
+            ImGui::SetTooltip("%s\n%s", GridSearchModeTooltip(kind), GridSearchCloseMatchesText());
         } else {
             ImGui::SetTooltip("%s", GridSearchModeTooltip(kind));
         }
@@ -482,16 +490,22 @@ void TakeGridSearchFocusRequests(UiDrawSession& d, GridPane& pane, bool ownsAcp)
 // box's route; Enter and Tab accept a highlighted row only.
 //
 // Under the box, one line says what is wrong with the query before Enter (a blocking fault, an unknown field, a
-// part a GitHub or Linear pane will ignore), or what the tracker said about the last one applied from here. The
-// line is an overlay: it takes no layout room and may cover the start of whatever is drawn under the box. While the
-// list is open the line moves under the list.
+// part a GitHub or Linear pane will ignore), what the tracker said about the last one applied from here, or that the
+// rows shown are only close matches of a title search (no row held every word as typed). The line is an overlay: it
+// takes no layout room and may cover the start of whatever is drawn under the box. While the list is open the line
+// moves under the list.
 void DrawGridSearchBox(const AppController& app, UiDrawSession& d, GridPane& pane) {
     namespace gs = smatchet::gridsearch;
     const gs::GridSearchBackend backend = gs::GridSearchBackendFromKey(pane.backendKey);
     const gs::GridSearchInputKind kind = gs::ClassifyGridSearchInput(pane.gridSearchBuf, backend);
     RefreshGridSearchValidation(app, pane, kind);
     PollGridSearchRejectWatch(app, pane);
-    const gs::GridSearchLine line = gs::PickGridSearchLine(pane.gridSearchTyped, pane.gridSearchRejection, false);
+    // The projection that sets the flag runs after the header, and is debounced while a sync streams: read it only
+    // while the text still filters rows, so the hint never outlives a cleared box or a query typed over it.
+    const bool closeMatches =
+        pane.gridFilterCloseMatches && pane.gridSearchBuf[0] != '\0' && gs::AppliesAsRowFilter(kind);
+    const gs::GridSearchLine line =
+        gs::PickGridSearchLine(pane.gridSearchTyped, pane.gridSearchRejection, closeMatches);
     DrawGridSearchModeGlyph(kind, line);
 
     const bool boxWasActive = pane.gridSearchInputId != 0 && ImGui::GetActiveID() == pane.gridSearchInputId;
@@ -581,10 +595,13 @@ void DrawGridSearchBox(const AppController& app, UiDrawSession& d, GridPane& pan
         listShowing = DrawGridSearchSuggestions(app, d, build, meta, mode, modeNow, cb.kind, rectMin,
                                                 ImVec2(rectMax.x - rectMin.x, rectMax.y - rectMin.y), boxHot);
     }
+    const JqlEditorState& acp = d.gridSearchAcp;
+    const ImVec2 lineMin = listShowing ? acp.jqlAcpPopupMin : rectMin;
+    const ImVec2 lineMax = listShowing ? acp.jqlAcpPopupMax : rectMax;
     if (line.Msg.IsError()) {
-        const JqlEditorState& acp = d.gridSearchAcp;
-        smatchet::ui::DrawInlineParseErrorBelowRect(line.Msg, listShowing ? acp.jqlAcpPopupMin : rectMin,
-                                                    listShowing ? acp.jqlAcpPopupMax : rectMax);
+        smatchet::ui::DrawInlineParseErrorBelowRect(line.Msg, lineMin, lineMax);
+    } else if (line.Kind == gs::GridSearchLineKind::Hint) {
+        smatchet::ui::DrawInlineParseHintBelowRect(GridSearchCloseMatchesText(), lineMin, lineMax);
     }
     if (pane.gridSearchBuf[0] != '\0') {
         ImGui::SameLine();
