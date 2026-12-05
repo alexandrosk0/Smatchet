@@ -734,23 +734,23 @@ const TranslationEntry kEntries[] = {
      u8"la requête n'a pas pu aboutir — vérifiez l'URL du point d'accès et réessayez"},
     {"fieldedit.cache_unavailable",
      "Local cache is unavailable, so this edit cannot be applied. Restart Smatchet or check Settings -> Preferences "
-     "-> Local data.",
+     "-> General -> Local database.",
      u8"Le cache local est indisponible ; cette modification ne peut pas être appliquée. Redémarrez Smatchet ou "
-     u8"vérifiez Paramètres -> Préférences -> Données locales."},
+     u8"vérifiez Paramètres -> Préférences -> Général -> Base de données locale."},
     {"offline.cache_recreating",
      "The local database is being recreated, so this cannot be queued offline right now. Retry in a moment.",
      u8"La base de données locale est en cours de recréation : cela ne peut pas être mis en file hors ligne "
      u8"pour l'instant. Réessayez dans un instant."},
     {"offline.cache_unavailable",
      "Local cache is unavailable, so this edit cannot be queued offline. Restart Smatchet or check Settings -> "
-     "Preferences -> Local data.",
+     "Preferences -> General -> Local database.",
      u8"Le cache local est indisponible ; cette modification ne peut pas être mise en file hors ligne. Redémarrez "
-     u8"Smatchet ou vérifiez Paramètres -> Préférences -> Données locales."},
+     u8"Smatchet ou vérifiez Paramètres -> Préférences -> Général -> Base de données locale."},
     {"offline.cache_session_only",
      "The local database could not be opened, so this cannot be queued offline. Restart Smatchet or check Settings "
-     "-> Preferences -> Local data.",
+     "-> Preferences -> General -> Local database.",
      u8"La base de données locale n'a pas pu être ouverte : cela ne peut pas être mis en file hors ligne. Redémarrez "
-     u8"Smatchet ou vérifiez Paramètres -> Préférences -> Données locales."},
+     u8"Smatchet ou vérifiez Paramètres -> Préférences -> Général -> Base de données locale."},
     {"offline.cache_opening",
      "The local database is still opening, so this cannot be queued offline right now. Retry in a moment.",
      u8"La base de données locale est encore en cours d'ouverture : cela ne peut pas être mis en file hors ligne "

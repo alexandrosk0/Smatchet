@@ -408,6 +408,9 @@ class AppController : public IAppThreading,
     /// production caller.
     void StartStartupCacheOpenForTest(const std::string& dbPath, const std::string& cacheKey,
                                       const std::vector<std::string>& legacyCandidates = std::vector<std::string>());
+    /// TEST SEAM (headless AppController tests): the next `count` starts of the cache open worker fail as a thread that
+    /// cannot be created does. No production caller.
+    void FailCacheOpenWorkerStartsForTest(int count) { failCacheOpenWorkerStartsForTest_ = count; }
     /// TEST SEAM (headless AppController tests, bucket-E): publishes `status` as the cache's status; `notify` arms the
     /// one-shot startup notice for it. No production caller.
     void SetLocalCacheStatusForTest(const smatchet::persistence::LocalCacheStatus& status, bool notify = false) {
@@ -2465,9 +2468,25 @@ class AppController : public IAppThreading,
         std::vector<std::pair<std::string, std::string>> PlaneViewsToCheck;
     };
     /// UI thread: raises the gate, sets the state to Opening and starts the open on `cacheRecreateWorker_`; the
-    /// completion is posted to the UI thread (FinishStartupCacheOpen_). A worker that cannot start degrades to a
-    /// memory-only cache at once.
+    /// completion is posted to the UI thread (FinishStartupCacheOpen_). A worker that cannot start leaves the launch
+    /// deferred, gate up, for RetryDeferredCacheOpenLaunch_.
     void LaunchStartupCacheOpen_(StartupCacheOpenRequest request);
+    /// UI thread: starts the open worker, which joins `syncThreads` (the pane sync threads handed out at the gate)
+    /// before it opens anything. When the thread cannot be created, the request and the threads are kept in
+    /// `deferredCacheOpenLaunch_` and false is returned: the UI thread never joins them (#2606), and the gate stays up,
+    /// since lifting it restarts syncs on services whose old workers are still running.
+    bool StartCacheOpenWorker_(StartupCacheOpenRequest request, std::shared_ptr<std::vector<std::thread>> syncThreads,
+                               bool isRetry);
+    /// UI thread, every frame (TickAllContexts) and in WaitForLocalCacheOpen: tries a deferred open launch again.
+    void RetryDeferredCacheOpenLaunch_();
+    /// An open launch whose worker could not start, waiting for the next try. ~AppController joins its threads when it
+    /// comes first.
+    struct DeferredCacheOpenLaunch {
+        StartupCacheOpenRequest Request;
+        std::shared_ptr<std::vector<std::thread>> SyncThreads;
+    };
+    std::unique_ptr<DeferredCacheOpenLaunch> deferredCacheOpenLaunch_; ///< UI thread only
+    int failCacheOpenWorkerStartsForTest_ = 0; ///< FailCacheOpenWorkerStartsForTest's count; UI thread only
     /// Worker: copies the best older cache file to `target` when it does not exist yet, recording the result on
     /// `outcome`; returns the path to open (the older file itself when it could not be copied just now).
     static std::string ImportLegacyCacheForOpen_(const std::string& target, const std::vector<std::string>& candidates,

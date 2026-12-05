@@ -33,7 +33,8 @@ inline std::string CacheEnqueueBlockedMessage(persistence::CacheEnqueueBlock blo
     case persistence::CacheEnqueueBlock::SessionOnly:
         return SmatchetLocalization::T("offline.cache_session_only",
                                        "The local database could not be opened, so this cannot be queued offline. "
-                                       "Restart Smatchet or check Settings -> Preferences -> Local data.");
+                                       "Restart Smatchet or check Settings -> Preferences -> General -> Local "
+                                       "database.");
     case persistence::CacheEnqueueBlock::None:
         break;
     }

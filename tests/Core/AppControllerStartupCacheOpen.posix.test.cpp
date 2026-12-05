@@ -422,3 +422,37 @@ TEST_CASE("startup cache open: a second retry while the first retry's worker is 
     std::error_code ec;
     ghc::filesystem::remove_all(dir, ec);
 }
+
+TEST_CASE("startup cache open: a worker that cannot start keeps the gate up and the open starts on a later try") {
+    // #2606: a failed thread start used to join the handed-out pane sync threads on the UI thread and publish a
+    // session-only cache at once. The launch now waits, gate up and state Opening, and the next try starts the worker
+    // (which joins those threads itself).
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db("startup_open_deferred.sqlite");
+    AppController app;
+    app.FailCacheOpenWorkerStartsForTest(2); // the launch and the first retry fail; the second retry starts
+    app.StartStartupCacheOpenForTest(db.Path, kKey);
+
+    CHECK(app.IsLocalCacheOpening());
+    CHECK(app.GetLocalCacheStatus().State == LocalCacheState::Opening);
+    CHECK(app.LocalCacheEnqueueBlock() == CacheEnqueueBlock::Opening);
+    CHECK(app.IsLocalCacheRecreating());              // the gate is still up: no pane sync restarts meanwhile
+    CHECK(app.TakeLocalCacheStartupNotice().empty()); // no session-only notice
+
+    REQUIRE(app.WaitForLocalCacheOpen(std::chrono::seconds(20))); // pumps the retries, as the frame loop does
+    CHECK(app.GetLocalCacheStatus().State == LocalCacheState::Ready);
+    CHECK(app.LocalCacheEnqueueBlock() == CacheEnqueueBlock::None);
+    CHECK_FALSE(app.IsLocalCacheRecreating());
+}
+
+TEST_CASE("startup cache open: a controller destroyed while a launch waits for its worker tears down cleanly") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db("startup_open_deferred_teardown.sqlite");
+    {
+        AppController app;
+        app.FailCacheOpenWorkerStartsForTest(1);
+        app.StartStartupCacheOpenForTest(db.Path, kKey);
+        CHECK(app.IsLocalCacheOpening()); // destroyed with the launch still deferred
+    }
+    CHECK(true);
+}

@@ -196,6 +196,15 @@ void AppController::JoinCacheRecreateWorker_() {
     if (cacheRecreateWorker_.joinable()) {
         cacheRecreateWorker_.join();
     }
+    // A cache open whose worker never started still holds the pane sync threads handed out at its gate.
+    if (deferredCacheOpenLaunch_ && deferredCacheOpenLaunch_->SyncThreads) {
+        for (std::thread& t : *deferredCacheOpenLaunch_->SyncThreads) {
+            if (t.joinable()) {
+                t.join();
+            }
+        }
+    }
+    deferredCacheOpenLaunch_.reset();
 }
 
 std::vector<TicketSyncService*> AppController::CollectPaneSyncServices_() {
