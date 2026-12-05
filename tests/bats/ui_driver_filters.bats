@@ -224,13 +224,13 @@ _noncomment() { grep -vE '^[[:space:]]*#' "$1" || true; }
 # makes `[ x -eq 0 ]` error inside an `if` and fall through to exit 0).
 driver_count_problems() {
     local name="$1" body="$2" guard first
-    guard="$(grep -nE '^[[:space:]]*ui_test_require_counts[[:space:]]' <<<"$body" | head -n 1 | cut -d: -f1 || true)"
+    guard="$(grep -nE '^[[:space:]]*ui_test_require_counts[[:space:]].*\|\|[[:space:]]*(exit|return)[[:space:]]+[1-9]' <<<"$body" | head -n 1 | cut -d: -f1 || true)"
     if [ -z "$guard" ]; then
-        echo "NO-COUNT-GUARD: $name launches the exe but never calls ui_test_require_counts on the parsed passed/failed counts"
+        echo "NO-COUNT-GUARD: $name launches the exe but never calls ui_test_require_counts \"$PASSED\" \"$FAILED\" || exit 1 (a bare call falls through inside an if / without set -e)"
         return 0
     fi
     # shellcheck disable=SC2016 # the literal text "$PASSED" is the pattern
-    first="$(grep -nEi '(\[|\[\[)[[:space:]]+"?\$\{?(PASSED|FAILED|TESTED)\}?"?[[:space:]]+-(eq|ne|gt|ge|lt|le)[[:space:]]|\(\([^)]*(PASSED|FAILED|TESTED)' <<<"$body" | head -n 1 | cut -d: -f1 || true)"
+    first="$(grep -nEi '(\[|\[\[|test)[[:space:]]+"?\$\{?(PASSED|FAILED|TESTED)[^}" ]*\}?"?[[:space:]]+-(eq|ne|gt|ge|lt|le)[[:space:]]|-(eq|ne|gt|ge|lt|le)[[:space:]]+"?\$\{?(PASSED|FAILED|TESTED)\b|\(\([^)]*(PASSED|FAILED|TESTED)' <<<"$body" | head -n 1 | cut -d: -f1 || true)"
     if [ -n "$first" ] && [ "$first" -lt "$guard" ]; then
         echo "RAW-COUNT-COMPARE: $name compares a ui_test.run count numerically (line $first of its code) before ui_test_require_counts (line $guard)"
     fi
@@ -355,6 +355,24 @@ L_RUN='RAW="$("$EXE" cmd ui_test.run)"'
     grep -q "NO-COUNT-GUARD: test-ui-noguard.sh" <<<"$output"
     grep -q "RAW-COUNT-COMPARE: test-ui-early.sh" <<<"$output"
     grep -q "NO-COUNT-GUARD: test-ui-commented-guard.sh" <<<"$output"
+}
+
+@test "the count ratchet reds on a bare guard call, a reversed compare and a :- default compare ahead of it" {
+    # shellcheck disable=SC2016
+    _mk_raw_driver "$FIX/dev/test-ui-bare-call.sh" "$L_SRC" "$L_STALE" 'ui_test_isolate_home' "$L_RUN" \
+        'ui_test_require_counts "$PASSED" "$FAILED"'
+    # shellcheck disable=SC2016
+    _mk_raw_driver "$FIX/dev/test-ui-reversed.sh" "$L_SRC" "$L_STALE" 'ui_test_isolate_home' "$L_RUN" \
+        'if [ 0 -eq "$PASSED" ]; then exit 1; fi' "$L_COUNTS"
+    # shellcheck disable=SC2016
+    _mk_raw_driver "$FIX/dev/test-ui-default.sh" "$L_SRC" "$L_STALE" 'ui_test_isolate_home' "$L_RUN" \
+        'if [ "${PASSED:-0}" -eq 0 ]; then exit 1; fi' "$L_COUNTS"
+    run check_driver_preambles "$FIX/dev"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    grep -q "NO-COUNT-GUARD: test-ui-bare-call.sh" <<<"$output"
+    grep -q "RAW-COUNT-COMPARE: test-ui-reversed.sh" <<<"$output"
+    grep -q "RAW-COUNT-COMPARE: test-ui-default.sh" <<<"$output"
 }
 
 @test "the count ratchet passes a guarded driver whose later compares are numeric" {

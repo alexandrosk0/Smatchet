@@ -606,10 +606,10 @@ _req_int() {
     done
 }
 
-@test "require_int names the driver and the field on stderr" {
+@test "require_int prefixes the driver tag and names the field" {
     run bash -c '. "$1"; ui_test_require_int failed null' my-driver.sh "$LIB"
     [ "$status" -eq 1 ]
-    [[ "$output" == *"FAIL - failed is not a non-negative integer (got null)"* ]]
+    [[ "$output" == "my-driver: FAIL - failed is not a non-negative integer (got null)."* ]]
 }
 
 @test "require_counts passes valid counts silently and fails closed with the Passed/Failed row otherwise" {
@@ -646,6 +646,10 @@ _env_stub() {
         '{"data":{"passed":-1,"failed":0}}|1'
         '{"data":{"passed":5,"failed":null}}|1'
         '{"data":{"passed":5}}|1'
+        '{"data":{"passed":true,"failed":0}}|1'
+        '{"data":{"passed":3.5,"failed":0}}|1'
+        '{"data":{"passed":1e3,"failed":0}}|1'
+        '{"data":{"passed":5,"failed":false}}|1'
         '{"data":{"passed":{"error":"boom"},"failed":0}}|1'
         '{"data":{"passed":0,"failed":0}}|1'
     )
