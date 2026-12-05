@@ -1450,10 +1450,14 @@ jobs:
           # fail the step on a missing log — the lane-integrity step owns the teeth.
           # The arrow glyph is unicode; match the stable literal "child stdout/stderr"
           # prefix and take the tail of the line.
+          # Sets attempt_childlog to the log's path ("" when there is none) for the count
+          # parser's fallback below.
           capture_childlog() {
             local out_text="$1" childlog
-            childlog="$(printf '%s\n' "$out_text" | grep -a 'child stdout/stderr' | tail -1 | sed 's/.*child stdout\/stderr[^A-Za-z]*//' || true)"
+            attempt_childlog=""
+            childlog="$(printf '%s\n' "$out_text" | grep -a 'child stdout/stderr' | tail -1 | sed 's/.*child stdout\/stderr[^A-Za-z]*//' | tr -d '\r' || true)"
             if [ -n "$childlog" ] && [ -f "$childlog" ]; then
+              attempt_childlog="$childlog"
               cp "$childlog" "${{ github.workspace }}/build/tmp/bucket-e-childlog/spawn-child.log"
               echo "===== bucket-E spawned-child log (per-test ImGui Test Engine failure reasons) ====="
               cat "$childlog"
@@ -1525,14 +1529,21 @@ jobs:
             # Stage THIS attempt's child log (overwrites prior attempts; the last
             # attempt's diagnostic is the one uploaded).
             capture_childlog "$out"
-            # Parse the ui_test.run JSON envelope's data.{passed,failed}. The advisory
-            # exit code itself is unreliable (a zero-pass run can still return 0), so
-            # the signal comes from the counts. A JSON-envelope MISS (no '{...}' in the
-            # output, or absent data.passed/data.failed) exits non-zero so we can tell
-            # a real "0 0" run apart from a parse miss — defaulting to 0 here would let
-            # malformed output sail past the broken guard (Passed==0 && Failed>0 never
-            # fires when both are 0-from-parse-miss).
-            parsed="$(printf '%s' "$out" | python -c "import sys,json,re; t=sys.stdin.read(); m=re.search(r'\{.*\}',t,re.S); d=(json.loads(m.group(0)).get('data',{}) if m else {}); sys.exit(2) if ('passed' not in d or 'failed' not in d) else print(d['passed'], d['failed'])" 2>/dev/null || true)"
+            # Per-attempt diagnostics, so a missing envelope can be classified from the log
+            # alone: the parent's exit status (a crash or kill during teardown shows up as a
+            # non-zero rc, a clean exit that printed nothing as rc=0) and how much it printed.
+            # Output is merged stdout+stderr, so the byte count includes the [spawn] lines.
+            echo "bucket-E: attempt ${attempt}/${attempts} parent rc=${rc} captured_bytes=$(printf '%s' "$out" | wc -c | tr -d ' ')"
+            # Read the pass/fail counts (scripts/ci/bucket-e-parse-counts.py): the single
+            # ui_test.run JSON envelope line, else the spawned child's own
+            # `Tests Result: OK|Errors (P/T passed)` line with a ::warning::. The advisory exit
+            # code itself is unreliable (a zero-pass run can still return 0), so the signal comes
+            # from the counts. No usable counts at all (the helper exits non-zero) leaves
+            # `parsed` empty so we can tell a parse miss apart from a real "0 0" run — defaulting
+            # to 0 here would let malformed output sail past the broken guard (Passed==0 &&
+            # Failed>0 never fires when both are 0-from-parse-miss).
+            parsed="$(printf '%s' "$out" | python "${{ github.workspace }}/scripts/ci/bucket-e-parse-counts.py" --childlog "$attempt_childlog" || true)"
+            parsed="${parsed//$'\r'/}"
             if [ -z "$parsed" ]; then
               # Parse miss / malformed output / absent results — collapse, fail-closed.
               status=broken; passed=0; failed=1
