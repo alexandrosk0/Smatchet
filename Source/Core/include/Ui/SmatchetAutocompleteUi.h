@@ -41,6 +41,8 @@ struct TrackerQueryAcpPopupOptions {
     TrackerQuerySuggestKind kind = TrackerQuerySuggestKind::JiraJql;
     /** Off: pointing at a row only highlights it, so Enter / Tab never accept it; a click still picks. */
     bool hoverSelects = true;
+    /** A line drawn above the rows (already translated), or null for none. */
+    const char* header = nullptr;
 };
 
 /** ImGui InputText callback: suggestions, arrows, Enter/Tab/Esc, caret restore. */

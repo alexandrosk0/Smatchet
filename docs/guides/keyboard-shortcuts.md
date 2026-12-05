@@ -289,8 +289,24 @@ window. Where a dialog's row in the tables above differs, the row describes what
 | Search issues (focused grid pane) | `Ctrl+F`, `/` | `grid.search.focus` |
 
 `/` on its own does nothing while you are typing in a field, so it never takes a
-typed slash; `Ctrl+F` works from anywhere. In the search box, **Esc** clears the
-search and leaves the box.
+typed slash; `Ctrl+F` works from anywhere.
+
+While the search box has the caret it can show a list under it. An empty box lists
+the recent queries applied from a search box on that tracker. On a Jira pane, text
+that reads as a query lists field names, operators and values, as the Views editor's
+query field does. Plain title words get no list, unless the text is one word that
+starts a field name: `sta` offers `status`, and Enter still searches titles for it.
+No row is highlighted until you press a key:
+
+| Keys | Action |
+|---|---|
+| `Down` / `Up` | Highlight the next / previous row |
+| `Enter` | With a row highlighted, take it (a recent query is applied at once); with none, run the box as typed (filter titles, open a key, or apply a query) |
+| `Tab` | Take the highlighted row; with none, move on |
+| `Esc` | Close the list and keep the text; with no list showing, clear the search and leave the box |
+
+The Views editor's query field lists the same recent queries while it is empty; picking
+one fills the field without saving the view.
 
 ## Grid cell cursor
 
