@@ -644,8 +644,6 @@ _env_stub() {
         '{"data":{"passed":null,"failed":0}}|1'
         '{"data":{"passed":"x","failed":0}}|1'
         '{"data":{"passed":-1,"failed":0}}|1'
-        '{"data":{"passed":5,"failed":null}}|1'
-        '{"data":{"passed":5}}|1'
         '{"data":{"passed":true,"failed":0}}|1'
         '{"data":{"passed":3.5,"failed":0}}|1'
         '{"data":{"passed":1e3,"failed":0}}|1'
@@ -659,6 +657,22 @@ _env_stub() {
         _env_stub "$FIX/stub" "$env"
         rc=0
         CI="" SMATCHET_EXE="$FIX/stub" SMATCHET_TEST_PORT=0 bash scripts/dev/test-ui-ai-prefs-autosave-flow.sh \
+            > "$FIX/out" 2>&1 < /dev/null || rc=$?
+        [ "$rc" -eq "$want" ] || { echo "envelope $env: exit $rc, wanted $want"; cat "$FIX/out"; false; }
+    done
+}
+
+@test "the older test-callstack-tooltip-hover.sh driver also fails closed on a non-integer count" {
+    PYTHON="$(_py)" || skip "no working python"
+    export PYTHON
+    cd "$REPO_ROOT"
+    local env rc want c
+    for c in '{"data":{"passed":5,"failed":0}}|0' '{"data":{"passed":null,"failed":0}}|1' '{"data":{"passed":-1,"failed":0}}|1' '{"data":{"passed":5,"failed":"x"}}|1'; do
+        env="${c%|*}"
+        want="${c##*|}"
+        _env_stub "$FIX/stub" "$env"
+        rc=0
+        CI="" SMATCHET_EXE="$FIX/stub" SMATCHET_TEST_PORT=0 bash scripts/dev/test-callstack-tooltip-hover.sh \
             > "$FIX/out" 2>&1 < /dev/null || rc=$?
         [ "$rc" -eq "$want" ] || { echo "envelope $env: exit $rc, wanted $want"; cat "$FIX/out"; false; }
     done

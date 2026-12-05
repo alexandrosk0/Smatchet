@@ -224,9 +224,12 @@ _noncomment() { grep -vE '^[[:space:]]*#' "$1" || true; }
 # makes `[ x -eq 0 ]` error inside an `if` and fall through to exit 0).
 driver_count_problems() {
     local name="$1" body="$2" guard first
-    guard="$(grep -nE '^[[:space:]]*ui_test_require_counts[[:space:]].*\|\|[[:space:]]*(exit|return)[[:space:]]+[1-9]' <<<"$body" | head -n 1 | cut -d: -f1 || true)"
+    # The guard must name the PASSED and FAILED counts (any case: evaluate_ui_json uses lowercase) and
+    # fail the driver with `|| exit N` / `|| return N`; a bare call or other args fall through.
+    # shellcheck disable=SC2016 # the literal text "$PASSED" is the pattern
+    guard="$(grep -nEi '^[[:space:]]*ui_test_require_counts[[:space:]]+"\$\{?passed\}?"[[:space:]]+"\$\{?failed\}?"[[:space:]]*\|\|[[:space:]]*(exit|return)[[:space:]]+[1-9]' <<<"$body" | head -n 1 | cut -d: -f1 || true)"
     if [ -z "$guard" ]; then
-        echo "NO-COUNT-GUARD: $name launches the exe but never calls ui_test_require_counts \"$PASSED\" \"$FAILED\" || exit 1 (a bare call falls through inside an if / without set -e)"
+        echo "NO-COUNT-GUARD: $name launches the exe but never calls 'ui_test_require_counts \"\$PASSED\" \"\$FAILED\" || exit 1' (a bare call, other arguments or a dead branch fall through)"
         return 0
     fi
     # shellcheck disable=SC2016 # the literal text "$PASSED" is the pattern
@@ -373,6 +376,32 @@ L_RUN='RAW="$("$EXE" cmd ui_test.run)"'
     grep -q "NO-COUNT-GUARD: test-ui-bare-call.sh" <<<"$output"
     grep -q "RAW-COUNT-COMPARE: test-ui-reversed.sh" <<<"$output"
     grep -q "RAW-COUNT-COMPARE: test-ui-default.sh" <<<"$output"
+}
+
+@test "the count ratchet reds on a guard that names the wrong variables" {
+    # shellcheck disable=SC2016
+    _mk_raw_driver "$FIX/dev/test-ui-wrongargs.sh" "$L_SRC" "$L_STALE" 'ui_test_isolate_home' "$L_RUN" \
+        'ui_test_require_counts "$TESTED" "$TESTED" || exit 1'
+    run check_driver_preambles "$FIX/dev"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    grep -q "NO-COUNT-GUARD: test-ui-wrongargs.sh" <<<"$output"
+}
+
+@test "every script under scripts/dev that launches ui_test.run guards its counts, whatever its name" {
+    local f body problems="" n=0
+    for f in "$DEV"/test-*.sh; do
+        body="$(_noncomment "$f")"
+        # shellcheck disable=SC2016 # the literal text "$EXE" marks a script that launches the exe
+        grep -qF '"$EXE"' <<<"$body" || continue
+        grep -qF 'ui_test.run' <<<"$body" || continue
+        n=$((n + 1))
+        problems+="$(driver_count_problems "$(basename "$f")" "$body")"
+    done
+    echo "checked $n script(s)"
+    echo "$problems"
+    [ "$n" -ge 30 ]
+    [ -z "$problems" ]
 }
 
 @test "the count ratchet passes a guarded driver whose later compares are numeric" {
