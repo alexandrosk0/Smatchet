@@ -1,4 +1,4 @@
-# The `ui_test_require_counts` ratchet accepts a guard that never executes
+# The UI-driver count-guard ratchet accepts a guard that never executes (dead-branch guard)
 
 - **Category**: tooling
 - **Priority**: P3
