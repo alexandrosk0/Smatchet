@@ -408,3 +408,20 @@ Move the integer guard (and the `ui_test_capture` capture) into `scripts/dev/lib
 ## Resolution
 
 PR #2616. `scripts/dev/lib/ui-test-driver.sh` gained `ui_test_require_int` (canonical non-negative integer, at most 9 digits) and `ui_test_require_counts` (prints `Passed: 0  Failed: 1` and returns 1 on a bad count). Every driver that parses the `ui_test.run` envelope, including the older `scripts/dev/test-callstack-tooltip-hover.sh` twin, calls it before any numeric compare, so a null / string / negative / missing count is a FAILED run. `tests/bats/ui_driver_filters.bats` holds every exe-launching `scripts/dev/test-*.sh` to the guard. The `ui_test_capture` half of this entry was deliberately left out and moved to `2026-12-05-ui-test-drivers-capture-exe-output-with-plain-command-substitution.md`.
+# The Whisper Preferences page stats the model files on every frame
+
+- **Category**: debt
+- **Priority**: P3
+- **Date**: 2026-11-29
+- **Observed on**: independent branch review of PR #2573 (`whisper-prefs-plugin-surface`); the code moved unchanged from `SmatchetPreferencesUi_Whisper.cpp`.
+- **Status**: applied
+
+## What happened
+
+`DrawWhisperModelPicker` in `Source/Plugins/Whisper/WhisperPreferencesPage.cpp` calls `IsModelPresent` once per catalog entry plus once more, every frame the AI & Voice page is open. Each call is a filesystem stat on the UI thread, a Pillar 2 site. The page has no cache for the answer.
+
+## Concrete next action
+
+Cache the presence check per model directory and refresh it when a download completes or the page opens, so the draw reads a bool. Cover it with a bucket-E test that a download completing flips the shown state.
+
+Applied 2026-12-05 (branch `claude/whisper-model-presence-cache`). `DrawWhisperModelPicker` reads `ModelPresenceCache`, a snapshot refreshed by one background task at a time (2 s TTL; immediate on a directory change, a selected-model change or a downloader state transition; unsettled again after the page was closed longer than the TTL). The Download button stays disabled until the snapshot is settled and covers the selected model, because `ModelDownloader::Start` does not refuse an existing model. Bucket-A doctests in `tests/Plugins/Whisper/ModelPresenceCache.test.cpp` pin the logic, the launch and post release paths, and a source guard that the draw function no longer calls `IsModelPresent`.
