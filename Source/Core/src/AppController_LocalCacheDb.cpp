@@ -232,7 +232,6 @@ bool AppController::WaitForLocalCacheOpen(std::chrono::milliseconds timeout) {
         if (std::chrono::steady_clock::now() >= deadline) {
             return false;
         }
-        RetryDeferredCacheOpenLaunch_(); // no frame loop here to retry a launch whose worker could not start
         DrainMainThreadOnce();
         if (IsLocalCacheOpening()) {
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
@@ -450,18 +449,8 @@ void AppController::LaunchStartupCacheOpen_(StartupCacheOpenRequest request) {
     cacheRecreateAbort_.store(false);
     std::vector<TicketSyncService*> services;
     const std::shared_ptr<std::vector<std::thread>> syncThreads = QuiescePaneSyncsForCacheGate_(services);
-    (void)StartCacheOpenWorker_(std::move(request), syncThreads, false);
-}
-
-bool AppController::StartCacheOpenWorker_(StartupCacheOpenRequest request,
-                                          std::shared_ptr<std::vector<std::thread>> syncThreads, bool isRetry) {
     const bool isReopen = request.IsReopen;
     try {
-        if (failCacheOpenWorkerStartsForTest_ > 0) {
-            --failCacheOpenWorkerStartsForTest_;
-            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again),
-                                    "test: the cache open worker could not start");
-        }
         cacheRecreateWorker_ = std::thread([this, syncThreads, isReopen, request]() {
             for (std::thread& t : *syncThreads) {
                 if (t.joinable()) {
@@ -479,36 +468,24 @@ bool AppController::StartCacheOpenWorker_(StartupCacheOpenRequest request,
                 [this, outcome, isReopen]() { FinishStartupCacheOpen_(outcome, isReopen); });
         });
     } catch (const std::exception& ex) {
-        // The pane sync threads handed out at the gate are not joined here (the UI thread never joins them) and the
-        // gate stays up (lifting it would restart syncs on services whose old workers are still running): the launch
-        // waits for the next frame's try. State stays Opening, so enqueues are refused with "still opening".
-        if (isRetry) {
-            LOG_TRACE("cache.open: worker start failed again (%s); retrying next frame", ex.what());
-        } else {
-            LOG_ERROR("AppController: the cache open worker could not start (%s); retrying next frame", ex.what());
+        LOG_ERROR("AppController: the cache open worker could not start (%s); using a session-only cache", ex.what());
+        LOG_TRACE("cache.open: session-only reason=worker-start-failed");
+        for (std::thread& t : *syncThreads) {
+            if (t.joinable()) {
+                t.join();
+            }
         }
-        std::unique_ptr<DeferredCacheOpenLaunch> deferred = std::make_unique<DeferredCacheOpenLaunch>();
-        deferred->Request = std::move(request);
-        deferred->SyncThreads = std::move(syncThreads);
-        deferredCacheOpenLaunch_ = std::move(deferred);
-        return false;
+        StartupCacheOpenOutcome outcome;
+        outcome.OpenedPath = request.TargetPath;
+        outcome.Error = ex.what();
+        outcome.SessionOnly = true;
+        try {
+            outcome.OpenedCache = std::make_shared<LocalCacheManager>(":memory:"); // no file I/O: fine on this thread
+        } catch (const std::exception& memEx) {
+            LOG_ERROR("AppController: the session-only cache could not be opened either: %s", memEx.what());
+        }
+        FinishStartupCacheOpen_(std::move(outcome), isReopen);
     }
-    if (isRetry) {
-        LOG_INFO("AppController: the cache open worker started on a retry.");
-    }
-    return true;
-}
-
-void AppController::RetryDeferredCacheOpenLaunch_() {
-    // UI thread. Shutdown leaves the launch to ~AppController, which joins its threads.
-    if (!deferredCacheOpenLaunch_ || shuttingDown_.load()) {
-        return;
-    }
-    const std::unique_ptr<DeferredCacheOpenLaunch> launch = std::move(deferredCacheOpenLaunch_);
-    if (cacheRecreateWorker_.joinable()) {
-        cacheRecreateWorker_.join(); // never running here: the gate kept every other start out since the launch
-    }
-    (void)StartCacheOpenWorker_(std::move(launch->Request), std::move(launch->SyncThreads), true);
 }
 
 void AppController::FinishStartupCacheOpen_(StartupCacheOpenOutcome outcome, bool isReopen) {

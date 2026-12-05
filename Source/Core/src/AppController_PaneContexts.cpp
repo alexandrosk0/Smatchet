@@ -590,7 +590,6 @@ void AppController::TickAllContexts() {
     }
     retireExpiredHiddenContexts_(start);
     evictHiddenPanesOverCap_();
-    RetryDeferredCacheOpenLaunch_();
     MaybeStartCacheRetentionSweep_();
 }
 
