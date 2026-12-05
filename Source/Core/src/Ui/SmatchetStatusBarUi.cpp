@@ -211,7 +211,7 @@ static void DrawStatusBarContents(AppController& app, const UiDrawSession& d) {
     }
 
     // Right side — row count + font size + theme name. FPS is a developer metric and lives in the
-    // Performance window (View > Performance), not the always-on status bar.
+    // Performance window (Windows > Performance), not the always-on status bar.
 
     // Build the complete right-side text first so we can right-align it as one unit.
     char rightBuf[128];
@@ -242,14 +242,14 @@ static void DrawStatusBarContents(AppController& app, const UiDrawSession& d) {
         if (rows.Filtered()) {
             ImGui::SetTooltip("Rows the focused grid shows after its search, filter or hidden parents, "
                               "of the grid's rows.\n"
-                              "UI font size and active theme — change them under View > Appearance.\n"
+                              "UI font size and active theme — change them in the View menu.\n"
                               "Frame-rate metrics live in the Performance window.");
         } else if (rows.show) {
             ImGui::SetTooltip("Loaded rows in the focused grid; nothing is narrowing them.\n"
-                              "UI font size and active theme — change them under View > Appearance.\n"
+                              "UI font size and active theme — change them in the View menu.\n"
                               "Frame-rate metrics live in the Performance window.");
         } else {
-            ImGui::SetTooltip("UI font size and active theme — change them under View > Appearance.\n"
+            ImGui::SetTooltip("UI font size and active theme — change them in the View menu.\n"
                               "Frame-rate metrics live in the Performance window.");
         }
     }

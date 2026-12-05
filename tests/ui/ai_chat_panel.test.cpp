@@ -609,7 +609,7 @@ void RegisterClearConversationCtrlZInMessageBox(ImGuiTestEngine* engine) {
     };
 }
 
-// Asking for the panel (the shortcut and the View menu both set requestAssistantFocus) puts the
+// Asking for the panel (the shortcut and the Windows menu both set requestAssistantFocus) puts the
 // caret in the message box, so the next key typed lands there.
 void RegisterOpenRequestPutsCaretInInput(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "OpenRequest_PutsCaretInInput");
