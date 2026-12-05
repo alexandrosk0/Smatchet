@@ -64,6 +64,10 @@ ImGuiID ToggleIdSeededBy(ImGuiID seed) { return ImHashStr(kToggleLabel, 0, seed)
 // rects, and a re-docked window's size is the node's, not the replayed float.
 const float kRectEpsilon = 1.5f;
 
+// Upper bound, in frames, on each wait for a dock layout to settle. Waits end as soon as
+// their condition holds; the bound only caps a splitter that legitimately never moves.
+const int kSettleFrames = 20;
+
 template <typename Pred> bool YieldUntil(ImGuiTestContext* ctx, Pred pred, int maxFrames = 300) {
     for (int i = 0; i < maxFrames; ++i) {
         ctx->Yield();
@@ -174,7 +178,7 @@ int DisplayIndex(const char* title) {
 // visibility flag and re-arm the focus request every frame until the tab
 // activates (an inactive dock tab's Begin() returns false, so the window never
 // becomes live). Returns false if it never came up.
-bool OpenWindow(ImGuiTestContext* ctx, bool UiDrawSession::* openFlag, bool UiDrawSession::* focusFlag,
+bool OpenWindow(ImGuiTestContext* ctx, bool UiDrawSession::*openFlag, bool UiDrawSession::*focusFlag,
                 const char* title) {
     g_ui.*openFlag = true;
     return YieldUntil(ctx, [&] {
@@ -580,9 +584,70 @@ void CollectSplitAncestors(const ImGuiDockNode* node, ImVector<ImGuiID>& out) {
     }
 }
 
+// Position and size of both children of a split node: what a splitter grab is computed
+// from. Zero-initialised and `valid == false` when the split or a child is gone.
+struct SplitGeometry {
+    float values[8];
+    bool valid;
+};
+
+SplitGeometry ReadSplitGeometry(ImGuiID splitId) {
+    SplitGeometry geometry = {};
+    const ImGuiDockNode* split = ImGui::DockBuilderGetNode(splitId);
+    if (split == nullptr || split->ChildNodes[0] == nullptr || split->ChildNodes[1] == nullptr) {
+        return geometry;
+    }
+    for (int child = 0; child < 2; ++child) {
+        const ImGuiDockNode* node = split->ChildNodes[child];
+        geometry.values[child * 4 + 0] = node->Pos.x;
+        geometry.values[child * 4 + 1] = node->Pos.y;
+        geometry.values[child * 4 + 2] = node->Size.x;
+        geometry.values[child * 4 + 3] = node->Size.y;
+    }
+    geometry.valid = true;
+    return geometry;
+}
+
+bool SameSplitGeometry(const SplitGeometry& lhs, const SplitGeometry& rhs) {
+    if (!lhs.valid || !rhs.valid) {
+        return false;
+    }
+    for (int i = 0; i < 8; ++i) {
+        if (ImFabs(lhs.values[i] - rhs.values[i]) > 0.01f) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Waits (bounded) until the split's layout is unchanged between two consecutive frames.
+// A splitter grab is computed from the children's rects, so grabbing while a dock node is
+// still being laid out (first frames after a restore or a minimize) aims at a stale gap.
+bool WaitSplitSettled(ImGuiTestContext* ctx, ImGuiID splitId, int maxFrames) {
+    SplitGeometry previous = ReadSplitGeometry(splitId);
+    return YieldUntil(
+        ctx,
+        [&] {
+            const SplitGeometry current = ReadSplitGeometry(splitId);
+            const bool same = SameSplitGeometry(previous, current);
+            previous = current;
+            return same;
+        },
+        maxFrames);
+}
+
+float NodeSizeAlong(const ImGuiDockNode* node, ImGuiAxis axis) {
+    return (axis == ImGuiAxis_X) ? node->Size.x : node->Size.y;
+}
+
 // Drags `splitId`'s splitter by `delta` pixels along its axis. False when the node
 // is gone or its geometry gives nothing grabbable (degenerate / zero-sized children).
 bool DragSplitter(ImGuiTestContext* ctx, ImGuiID splitId, float delta) {
+    if (ImGui::DockBuilderGetNode(splitId) == nullptr) {
+        return false;
+    }
+    // Aim at settled geometry, not at whatever frame the previous step happened to leave.
+    (void)WaitSplitSettled(ctx, splitId, kSettleFrames);
     const ImGuiDockNode* split = ImGui::DockBuilderGetNode(splitId);
     if (split == nullptr) {
         return false;
@@ -610,7 +675,7 @@ bool DragSplitter(ImGuiTestContext* ctx, ImGuiID splitId, float delta) {
     const float across = acrossMin + acrossSize * 0.5f;
     const ImVec2 grab = (axis == ImGuiAxis_X) ? ImVec2(along, across) : ImVec2(across, along);
 
-    const float sizeBefore = (axis == ImGuiAxis_X) ? first->Size.x : first->Size.y;
+    const float sizeBefore = NodeSizeAlong(first, axis);
     ctx->MouseMoveToPos(grab);
     ctx->MouseDown(0);
     // Several steps: a single jump can land outside the splitter's grab logic.
@@ -620,13 +685,27 @@ bool DragSplitter(ImGuiTestContext* ctx, ImGuiID splitId, float delta) {
         ctx->Yield();
     }
     ctx->MouseUp(0);
-    ctx->Yield(3);
+    // Wait on observable state, not a frame count. The node usually already resized during
+    // the stepped drag above, so this returns at once on a successful drag; it only waits
+    // when the resize lags the release. A splitter that legitimately refuses to move never
+    // changes, so the wait is bounded and its timeout is not an error. The settle wait that
+    // follows can itself pass one frame after the release if no resize has begun; the size
+    // is read after both, and a late resize would show as an unmoved drag, which the sweep
+    // counts in both directions rather than asserting per drag.
+    (void)YieldUntil(
+        ctx,
+        [&] {
+            const ImGuiDockNode* node = ImGui::DockBuilderGetNode(firstId);
+            return node == nullptr || ImFabs(NodeSizeAlong(node, axis) - sizeBefore) > kRectEpsilon;
+        },
+        kSettleFrames);
+    (void)WaitSplitSettled(ctx, splitId, kSettleFrames);
     // Re-resolved: `first` may have been freed by a docking mutation during the yields.
     const ImGuiDockNode* firstAfter = ImGui::DockBuilderGetNode(firstId);
     if (firstAfter == nullptr) {
         return false;
     }
-    const float sizeAfter = (axis == ImGuiAxis_X) ? firstAfter->Size.x : firstAfter->Size.y;
+    const float sizeAfter = NodeSizeAlong(firstAfter, axis);
     // A drag that moved nothing proves nothing — say so rather than passing.
     LOG_INFO("SplitterDrag: axis=%d grab=(%.1f,%.1f) delta=%.1f size %.1f -> %.1f", static_cast<int>(axis), grab.x,
              grab.y, delta, sizeBefore, sizeAfter);
@@ -654,6 +733,15 @@ bool StillDocked(const char* title, unsigned int dockId) {
     return win != nullptr && win->DockNode != nullptr && static_cast<unsigned int>(win->DockNode->ID) == dockId;
 }
 
+// Docked in `dockId` and its node has a real size: the state a splitter grab needs. No
+// `Active` requirement: whether a docked window outside the selected tab counts as active
+// is unverified, and a wait that never holds would burn its whole bound.
+bool DockLayoutReady(const char* title, unsigned int dockId) {
+    const ImGuiWindow* win = ImGui::FindWindowByName(title);
+    return win != nullptr && win->DockNode != nullptr && static_cast<unsigned int>(win->DockNode->ID) == dockId &&
+           win->DockNode->Size.x > 0.0f && win->DockNode->Size.y > 0.0f;
+}
+
 // Drags every splitter around `title`'s node. Returns false if the window is not
 // docked (nothing to prove); otherwise asserts it is still in its node after each
 // drag. `phase` only names the run in the log.
@@ -673,7 +761,6 @@ bool SweepSplittersAround(ImGuiTestContext* ctx, const char* title, const char* 
     bool anyMoved = false;
     for (int i = 0; i < splits.Size; ++i) {
         const bool moved = DragSplitter(ctx, splits[i], delta);
-        anyMoved = anyMoved || moved;
         const bool docked = StillDocked(title, dockId);
         LOG_INFO("SplitterDrag[%s]: '%s' node=%08X split=%08X moved=%d docked=%d", phase, title, dockId,
                  static_cast<unsigned int>(splits[i]), moved ? 1 : 0, docked ? 1 : 0);
@@ -682,9 +769,18 @@ bool SweepSplittersAround(ImGuiTestContext* ctx, const char* title, const char* 
         // forward drag may have pushed a sibling to its minimum, which legitimately
         // refuses the reverse. Logged so a silently un-restored layout is diagnosable
         // when a later phase in this sweep starts from an unexpected geometry.
-        if (!DragSplitter(ctx, splits[i], -delta)) {
-            LOG_WARN("SplitterDrag[%s]: '%s' split=%08X did not restore — later phases start from a drifted layout",
-                     phase, title, static_cast<unsigned int>(splits[i]));
+        const bool movedBack = DragSplitter(ctx, splits[i], -delta);
+        // Either direction proves the grab landed: a splitter parked at a child's minimum
+        // (a profile or layout this boot inherited) refuses `delta` but takes `-delta`, and
+        // that must not read as "every grab missed".
+        anyMoved = anyMoved || moved || movedBack;
+        if (moved != movedBack) {
+            // moved && !movedBack: the restore was refused. !moved && movedBack: the forward
+            // drag was refused and the "restore" displaced the splitter by -delta instead.
+            // Either way the layout no longer matches where this split started.
+            LOG_WARN("SplitterDrag[%s]: '%s' split=%08X forward moved=%d, restore moved=%d — later phases start "
+                     "from a drifted layout",
+                     phase, title, static_cast<unsigned int>(splits[i]), moved ? 1 : 0, movedBack ? 1 : 0);
         }
         IM_CHECK_NO_RET(StillDocked(title, dockId));
     }
@@ -712,7 +808,9 @@ void RunSplitterCase(ImGuiTestContext* ctx, const char* title, bool splitTreeReq
     IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return CoversWorkArea(title); }));
     SmatchetWindowExpand::ToggleWindow(g_ui, title);
     IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return !FootprintCoversWorkArea(title); }));
-    ctx->Yield(4);
+    // Wait for the restored window to be back in a laid-out node rather than a frame count;
+    // the node-id check below reports a window that never returns.
+    (void)YieldUntil(ctx, [&] { return dockBefore == 0u || DockLayoutReady(title, dockBefore); }, 120);
     // Same NODE, not merely the same place. Rebuilding an equivalent slot mints a
     // fresh auto-generated id (DockBuilderSplitNode returns a child id, never the
     // caller's), which leaves the canonical layout constant dead for every other

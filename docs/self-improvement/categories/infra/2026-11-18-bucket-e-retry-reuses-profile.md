@@ -4,7 +4,7 @@
 - **Priority**: P2
 - **Date**: 2026-11-18
 - **Observed on**: PR #2439 (input UX drafts and undo), bucket-E run 43947572618 and its re-runs.
-- **Status**: open
+- **Status**: fix in review (branch `claude/bucket-e-splitter-flake-fix`: fresh `SMATCHET_USER_DATA` and `SMATCHET_DB_PATH` per attempt); the deadline-warning half of the next action is not done; archive once CI confirms
 
 ## What happened
 
