@@ -743,7 +743,7 @@ void TicketSyncService::FinalizeStreamingSessionIfDone() {
     NoteFullSyncEmptiness(fullSyncCompleted, keptThisSession == 0);
 
     mergeIndex_.Release();
-    RecordSessionStats(fetchError, fullSyncCompleted);
+    RecordSessionStats(fetchError, fetchErrorTransient, fullSyncCompleted);
     SeedStaleDeletionForSession(fullSyncCompleted, keptThisSession);
     ConvergeActiveTicketsToSessionKeepSet(fullSyncCompleted, keptThisSession);
     PublishViewListing(fullSyncCompleted);
@@ -781,7 +781,8 @@ smatchet::sync::SyncSessionStats TicketSyncService::LastSessionStats() const {
     return lastStats_;
 }
 
-void TicketSyncService::RecordSessionStats(const std::string& fetchError, bool fullSyncCompleted) {
+void TicketSyncService::RecordSessionStats(const std::string& fetchError, bool fetchErrorTransient,
+                                           bool fullSyncCompleted) {
     smatchet::sync::SyncSessionStats stats;
     {
         std::lock_guard<std::mutex> qLock(activeStreamingSync_.QueueMutex);
@@ -793,13 +794,14 @@ void TicketSyncService::RecordSessionStats(const std::string& fetchError, bool f
     if (stats.RequestId == 0) {
         stats.RequestId = activeStreamingSync_.RequestId.load();
     }
-    std::string recordedError = fetchError;
+    stats.Error = fetchError;
+    stats.ErrorTransient = !fetchError.empty() && fetchErrorTransient;
     if (stats.Mode.empty()) {
-        stats.Mode = "full"; // the worker never reached its result seam (exception / early return)
-        if (recordedError.empty()) {
-            recordedError = "cancelled or superseded before a result";
-        }
+        smatchet::sync::NoteSessionEndedWithoutResult(stats); // exception / early return: no result seam reached
     }
+    // Session members, not worker fields: WorkerStats is reset at session start and replaced by the worker's result.
+    stats.ViewId = sessionViewId_;
+    stats.Query = sessionQuery_;
     stats.Requests = end.Requests >= start.Requests ? end.Requests - start.Requests : 0;
     stats.UploadBytes = end.UploadBytes >= start.UploadBytes ? end.UploadBytes - start.UploadBytes : 0;
     stats.DownloadBytes = end.DownloadBytes >= start.DownloadBytes ? end.DownloadBytes - start.DownloadBytes : 0;
@@ -808,7 +810,6 @@ void TicketSyncService::RecordSessionStats(const std::string& fetchError, bool f
                                    std::chrono::steady_clock::now() - activeStreamingSync_.SessionStartedAt)
                                    .count());
     stats.Completed = fullSyncCompleted;
-    stats.Error = recordedError;
     LOG_INFO("TicketSyncService: sync stats req=%llu mode=%s roster=%zu bodies=%zu unchanged=%zu requests=%llu "
              "down=%llu up=%llu durationMs=%lld completed=%d fallback='%s' err='%s'",
              static_cast<unsigned long long>(stats.RequestId), stats.Mode.c_str(), stats.RosterSize,
@@ -1227,6 +1228,7 @@ void TicketSyncService::StartStreamingSync(const TrackerConfig& cfgCopy, const V
     const ViewDefinition* sessionView = ConfigManager::FindActiveViewOrFirst(viewsCopy.Views, viewsCopy.ActiveViewId);
     sessionViewId_ = sessionView != nullptr ? sessionView->Id : std::string();
     sessionViewName_ = sessionView != nullptr ? sessionView->Name : std::string();
+    sessionQuery_ = cfgCopy.JqlQuery;
     convergedOutRows_.clear();
     mergeIndex_.Release(); // a new session builds its map once, from the roster as it is then
     if (mode == smatchet::sync::SyncMode::Full) {

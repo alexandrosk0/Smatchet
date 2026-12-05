@@ -68,6 +68,37 @@ std::size_t WaitForAuditLines(const std::string& needle, std::size_t expectedMin
     return matches;
 }
 
+std::size_t CountProbeAuditLines() {
+    std::ifstream f(BackendAuditTrail::GetAuditFilePath(), std::ios::binary);
+    std::size_t n = 0;
+    std::string line;
+    while (std::getline(f, line)) {
+        if (line.find("audit_drain_probe") != std::string::npos)
+            ++n;
+    }
+    return n;
+}
+
+void AppendProbeEvents(int count) {
+    for (int i = 0; i < count; ++i) {
+        BackendAuditTrail::AuditEvent ev;
+        ev.Action = "audit_drain_probe";
+        ev.IssueKey = "PROJ-" + std::to_string(i);
+        ev.Success = true;
+        BackendAuditTrail::AppendEvent(ev);
+    }
+}
+
+bool PathExists(const std::string& path) {
+#if defined(_WIN32)
+    struct _stat st;
+    return ::_stat(path.c_str(), &st) == 0;
+#else
+    struct stat st;
+    return ::stat(path.c_str(), &st) == 0;
+#endif
+}
+
 TrackerField MakeField(const std::string& id, TrackerFieldFamily family = TrackerFieldFamily::Text) {
     TrackerField f;
     f.Id = id;
@@ -1467,4 +1498,31 @@ TEST_CASE("RunLegacyProjectSweepOn recovers a queued create's project from its p
     CHECK(deps.CacheImpl->HasCacheMetaFlag("legacy_project_swept_v1"));
 
     CHECK_FALSE(svc.RunLegacyProjectSweepOn(*deps.CacheImpl, "Jira")); // flagged: nothing to do the second time
+}
+
+TEST_CASE("BackendAuditTrail::WaitForPendingWrites returns once every posted line is on disk") {
+    OfflineQueueTestEnvGuard env;
+    AppendProbeEvents(40);
+    REQUIRE(BackendAuditTrail::WaitForPendingWrites(std::chrono::seconds(5)));
+    // No polling: the drain itself guarantees the lines are written.
+    CHECK(CountProbeAuditLines() == 40u);
+    // An idle writer answers at once.
+    CHECK(BackendAuditTrail::WaitForPendingWrites(std::chrono::milliseconds(0)));
+}
+
+TEST_CASE("OfflineQueueTestEnvGuard removes its temp dir even with audit writes still queued") {
+    std::string dir;
+    const std::size_t cwdProbesBefore = CountProbeAuditLines(); // user-data dir is "" here: the cwd file
+    {
+        OfflineQueueTestEnvGuard env;
+        dir = ConfigManager::GetUserDataDirectory();
+        REQUIRE_FALSE(dir.empty());
+        AppendProbeEvents(200); // still queued when the guard is destroyed
+    }
+    if (dir.back() == '/' || dir.back() == '\\')
+        dir.pop_back();
+    CHECK_FALSE(PathExists(dir));
+    // The queued lines were written inside the temp dir, never redirected to the working directory.
+    REQUIRE(BackendAuditTrail::WaitForPendingWrites(std::chrono::seconds(5)));
+    CHECK(CountProbeAuditLines() == cwdProbesBefore);
 }

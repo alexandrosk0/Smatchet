@@ -435,8 +435,7 @@ bool InitAppAndPlugins(BootstrapContext& ctx, const TrackerConfig& cfg, const bo
         ctx.app->SetLegacyCacheImportEnabled(UserDataEnvOverride() == nullptr);
         // The configured level (log_min_level / SMATCHET_LOG_LEVEL) before Initialize, so the cache path plan and the
         // startup open are in a Trace log; the UI applies the same value again once it has loaded its config.
-        Logger::Instance().SetMinLevel(Logger::ParseLogLevelString(cfg.LogMinLevel, LogLevel::Info));
-        ctx.app->Initialize(cfg.DbPath, cfg.TrackerType);
+        ctx.app->InitializeAtConfiguredLogLevel(cfg, cfg.DbPath, cfg.TrackerType);
         ctx.pluginHost->OnStart(*ctx.app);
         return true;
     } catch (const std::exception& ex) {

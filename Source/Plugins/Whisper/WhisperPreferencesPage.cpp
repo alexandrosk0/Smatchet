@@ -17,6 +17,7 @@
 #include "Logger.h"
 #include "ModelCatalog.h"
 #include "ModelDownloader.h"
+#include "ModelPresenceCache.h"
 #include "SmatchetHelpMarker.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetToast.h"
@@ -124,6 +125,30 @@ void SeedDefaultWhisperModel(UiDrawSession& d, const std::vector<smatchet::whisp
     }
 }
 
+// How long a presence answer is trusted before a background re-probe. Bounds how long a model deleted
+// outside the app keeps its "(installed)" label; explicit invalidation (download transitions, directory
+// or model change) refreshes sooner.
+constexpr std::chrono::seconds kModelPresenceTtl{2};
+
+// One cache for the page: the draw reads its snapshot, the stats run on a background task.
+smatchet::whisper::ModelPresenceCache& ModelPresence() {
+    static smatchet::whisper::ModelPresenceCache cache(&smatchet::whisper::catalog::IsModelPresent, kModelPresenceTtl);
+    return cache;
+}
+
+const std::vector<std::string>& CatalogModelIds() {
+    static const std::vector<std::string> ids = []() {
+        std::vector<std::string> out;
+        const auto& catalog = smatchet::whisper::catalog::All();
+        out.reserve(catalog.size());
+        for (std::size_t i = 0; i < catalog.size(); ++i) {
+            out.push_back(catalog[i].Id);
+        }
+        return out;
+    }();
+    return ids;
+}
+
 void DrawWhisperModelPicker(IAppThreading& app, UiDrawSession& d) {
     // Model picker + download button.
     const std::string sharedDir = ConfigManager::GetPlatformSharedUserDataDirectory();
@@ -137,6 +162,11 @@ void DrawWhisperModelPicker(IAppThreading& app, UiDrawSession& d) {
     }
     const auto& catalog = smatchet::whisper::catalog::All();
     SeedDefaultWhisperModel(d, catalog);
+    // The draw below reads the cached presence snapshot only: no filesystem stat on the UI thread.
+    smatchet::whisper::ModelDownloader& dl = smatchet::whisper::banner::BannerOwnedDownloader();
+    const auto prog = dl.GetProgress();
+    smatchet::whisper::ModelPresenceCache& presence = ModelPresence();
+    presence.Poll(app, modelDir, d.cfg.WhisperModel, CatalogModelIds(), prog.state);
     int selIdx = 1; // default Recommended
     const auto selectedModelIt =
         std::find_if(catalog.begin(), catalog.end(),
@@ -149,7 +179,7 @@ void DrawWhisperModelPicker(IAppThreading& app, UiDrawSession& d) {
     labelStorage.reserve(catalog.size());
     for (std::size_t i = 0; i < catalog.size(); ++i) {
         std::string lbl = catalog[i].DisplayName + " (" + catalog[i].Id + ")";
-        if (smatchet::whisper::catalog::IsModelPresent(catalog[i].Id, modelDir)) {
+        if (presence.IsPresent(catalog[i].Id)) {
             lbl += " ";
             lbl += SmatchetLocalization::T("whisper.preferences.modelPresent", "(installed)");
         }
@@ -173,13 +203,14 @@ void DrawWhisperModelPicker(IAppThreading& app, UiDrawSession& d) {
         return;
     }
 
-    smatchet::whisper::ModelDownloader& dl = smatchet::whisper::banner::BannerOwnedDownloader();
-    const auto prog = dl.GetProgress();
     const bool currentlyDownloading = (prog.state == smatchet::whisper::ModelDownloader::State::Downloading) ||
                                       (prog.state == smatchet::whisper::ModelDownloader::State::Verifying);
-    const bool modelPresent = smatchet::whisper::catalog::IsModelPresent(d.cfg.WhisperModel, modelDir);
+    const bool modelPresent = presence.IsPresent(d.cfg.WhisperModel);
 
-    ImGui::BeginDisabled(modelPresent || currentlyDownloading || modelDir.empty());
+    // Start does not refuse a model that already exists, so keep the button off until the first probe
+    // result (and each result after an invalidation) says whether the selected model is on disk.
+    ImGui::BeginDisabled(modelPresent || currentlyDownloading || modelDir.empty() || !presence.IsSettled() ||
+                         !presence.IsKnown(d.cfg.WhisperModel));
     if (ImGui::Button(SmatchetLocalization::T("whisper.preferences.downloadModel", "Download model"))) {
         // Stamp fresh consent on the live config and hand that config to Start (the gate reads it, not
         // the disk copy). The debounced async save persists the stamp; no sync Save on the UI thread.

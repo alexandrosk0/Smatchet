@@ -16,6 +16,7 @@ add_library(SmatchetPlugin_Whisper STATIC
     # Phase C — local backend wrapper, model catalog, downloader, consent gate.
     WhisperLocal.cpp
     ModelCatalog.cpp
+    ModelPresenceCache.cpp
     ModelDownloader.cpp
     ModelDownloadPolicy.cpp
     WhisperConsentGate.cpp

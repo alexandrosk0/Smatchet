@@ -233,6 +233,12 @@ class AppController : public IAppThreading,
     TrackerReachabilityProbeResult ProbeTrackerCredentials(const TrackerConfig& probeCfg);
 
     void Initialize(const std::string& dbPath, const std::string& backendType);
+    /// Initialize at the configured log level: applies `cfg.LogMinLevel` (log_min_level / SMATCHET_LOG_LEVEL, Info
+    /// when unparseable) to the Logger first, so Initialize's own startup lines are written when that level asks for
+    /// them (at Trace, the `cache.open:` path plan and the startup open). The standalone bootstrap's entry; a host
+    /// that sets its level elsewhere calls Initialize directly.
+    void InitializeAtConfiguredLogLevel(const TrackerConfig& cfg, const std::string& dbPath,
+                                        const std::string& backendType);
 
   private:
     // Initialize() phase helpers (decompose-top-20-monoliths). Each is a private
@@ -1832,6 +1838,14 @@ class AppController : public IAppThreading,
     /// never pairs that index with another catalog's project (e.g. a re-created context at the same revision).
     std::shared_ptr<const std::vector<TrackerField>> GetPaneAvailableFields(const std::string& paneId,
                                                                             std::string& outProjectKey) const;
+    /// The pane context's own user roster; an empty list when the pane has no live context. GetAvailableUsers
+    /// answers for the focused pane only. UI thread; do not hold the reference across frames (a hidden pane's
+    /// context can be retired).
+    const std::vector<TrackerUser>& GetPaneAvailableUsers(const std::string& paneId) const;
+    /// The pane context's own last finished sync session; an invalid record when the pane has no live context.
+    /// Each pane's sync service counts its own request ids, so a pane reads its own stats here, never through
+    /// the focused-pane GetLastSyncSessionStats. UI thread.
+    smatchet::sync::SyncSessionStats GetPaneLastSyncSessionStats(const std::string& paneId) const;
     /// The pane's own catalog and its catalog fetch, for the grid's read-only cue (UI thread).
     struct PaneCatalogFetchStatus {
         bool OwnCatalogPopulated = false; ///< loaded or restored (IsPaneFieldCatalogPopulated)

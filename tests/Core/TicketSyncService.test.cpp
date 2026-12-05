@@ -1687,6 +1687,114 @@ TEST_CASE("TicketSyncService records what a finished session cost") {
     svc.CancelAndJoinActiveStreamingSync();
 }
 
+namespace {
+/// Runs one sync of `views` / `cfg` and returns the stats of exactly that session.
+smatchet::sync::SyncSessionStats SyncAndReadStats(TicketSyncService& svc, TrackerConfig& cfg, ViewsStore& views) {
+    svc.SyncWithBackend(&cfg, &views);
+    REQUIRE(SpinUntil(svc, [&]() {
+        return !svc.IsActive() && svc.LastSessionStats().Valid &&
+               svc.LastSessionStats().RequestId == svc.SessionEpoch();
+    }));
+    return svc.LastSessionStats();
+}
+} // namespace
+
+TEST_CASE("TicketSyncService stats name the session's view and query and classify its error") {
+    FakeTicketSyncDeps deps;
+    auto* fake = static_cast<FakeTrackerClient*>(deps.BackendImpl.get());
+    fake->SetFetchIssuesResult({MakeTicket("ABC-1")}, /*fullSyncCompleted=*/true);
+
+    TicketSyncService svc(deps);
+    // Callers copy the view's query into the config before a sync; the backends send the config's.
+    TrackerConfig cfg;
+    cfg.TrackerType = "fake";
+    cfg.JqlQuery = "project = ABC";
+    ViewsStore views;
+    ViewDefinition view;
+    view.Id = "view-a";
+    view.Jql = "project = ABC";
+    views.Views.push_back(view);
+    views.ActiveViewId = "view-a";
+
+    smatchet::sync::SyncSessionStats stats = SyncAndReadStats(svc, cfg, views);
+    CHECK(stats.ViewId == "view-a");
+    CHECK(stats.Query == "project = ABC");
+    CHECK(stats.Error.empty());
+    CHECK_FALSE(stats.ErrorTransient);
+    CHECK_FALSE(stats.Cancelled);
+
+    // A new query in another view is the one recorded.
+    view.Id = "view-b";
+    view.Jql = "status = Done";
+    views.Views.push_back(view);
+    views.ActiveViewId = "view-b";
+    cfg.JqlQuery = "status = Done";
+    stats = SyncAndReadStats(svc, cfg, views);
+    CHECK(stats.ViewId == "view-b");
+    CHECK(stats.Query == "status = Done");
+
+    // The tracker unreachable: an error, but transient, so not the tracker's answer to the query.
+    fake->SetFetchIssuesError(TrackerErrorTransport("HTTP 0"));
+    stats = SyncAndReadStats(svc, cfg, views);
+    CHECK_FALSE(stats.Error.empty());
+    CHECK(stats.ErrorTransient);
+    CHECK_FALSE(stats.Cancelled);
+    CHECK(stats.Mode == "full");
+    CHECK(stats.Query == "status = Done");
+
+    // The tracker refused the query: a non-transient error, not cancelled.
+    fake->SetFetchIssuesError(TrackerErrorInvalidRequest("Field 'nosuch' does not exist", 400));
+    stats = SyncAndReadStats(svc, cfg, views);
+    CHECK(stats.Error.find("nosuch") != std::string::npos);
+    CHECK_FALSE(stats.ErrorTransient);
+    CHECK_FALSE(stats.Cancelled);
+    CHECK(stats.Mode == "full");
+
+    svc.CancelAndJoinActiveStreamingSync();
+}
+
+TEST_CASE("TicketSyncService stats: a worker exception is an error, not a cancelled session") {
+    FakeTicketSyncDeps deps;
+    auto* fake = static_cast<FakeTrackerClient*>(deps.BackendImpl.get());
+    fake->SetFetchIssuesThrows(true);
+
+    TicketSyncService svc(deps);
+    TrackerConfig cfg;
+    cfg.TrackerType = "fake";
+    cfg.JqlQuery = "project = ABC";
+    ViewsStore views;
+    ViewDefinition view;
+    view.Id = "view-a";
+    view.Jql = "project = ABC";
+    views.Views.push_back(view);
+    views.ActiveViewId = "view-a";
+
+    const smatchet::sync::SyncSessionStats stats = SyncAndReadStats(svc, cfg, views);
+    CHECK(stats.Mode == "full");
+    CHECK(stats.Error.find("scripted fetch throw") != std::string::npos);
+    CHECK_FALSE(stats.ErrorTransient);
+    CHECK_FALSE(stats.Cancelled);
+    CHECK(stats.ViewId == "view-a");
+    CHECK(stats.Query == "project = ABC");
+
+    svc.CancelAndJoinActiveStreamingSync();
+}
+
+TEST_CASE("NoteSessionEndedWithoutResult marks only an error-free session cancelled") {
+    smatchet::sync::SyncSessionStats noResult;
+    smatchet::sync::NoteSessionEndedWithoutResult(noResult);
+    CHECK(noResult.Mode == "full");
+    CHECK(noResult.Error == "cancelled or superseded before a result");
+    CHECK(noResult.Cancelled);
+
+    smatchet::sync::SyncSessionStats threw;
+    threw.Error = "Sync failed with exception: boom";
+    smatchet::sync::NoteSessionEndedWithoutResult(threw);
+    CHECK(threw.Mode == "full");
+    CHECK(threw.Error == "Sync failed with exception: boom");
+    CHECK_FALSE(threw.Cancelled);
+}
+
 // --- delta-sync Phase 2: every path that saves a synced row also saves the tracker version ---
 
 TEST_CASE("TicketSyncService stores the tracker version beside each streamed and applied row") {

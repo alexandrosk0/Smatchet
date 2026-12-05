@@ -37,4 +37,28 @@
   - `tests/Core/TicketSyncService.test.cpp`
   - `docs/plans/active/input-ux-w3-filter-without-jql.md`
   - `tests/support/FakeTrackerClient.h`
+## In-flight locks (1 active)
+
+### `input-ux-w3-filter-s3`
+
+- **Owner**: `orchestrator`
+- **Branch**: `claude/w3-filter-without-jql-s3-eb8d04`
+- **Originating plan**: [`docs/plans/active/input-ux-w3-filter-without-jql.md`](../../../docs/plans/active/input-ux-w3-filter-without-jql.md)
+- **Started**: 2026-12-05T08:07:08Z
+- **Updated**: 2026-12-05T08:26:31Z
+- **Write set** (14 paths):
+  - `Source/Core/include/Ui/GridSearchInputClassifier.h`
+  - `Source/Core/include/Ui/GridSearchBoxPure.h`
+  - `Source/Core/include/GridPane.h`
+  - `Source/Core/src/Ui/SmatchetGridHeaderUi.cpp`
+  - `Source/Core/src/Ui/SmatchetGridSearchUi.cpp`
+  - `Source/Core/src/SmatchetLocalization.cpp`
+  - `tests/Core/GridSearchBoxPure.test.cpp`
+  - `tests/Core/GridSearchInputClassifier.test.cpp`
+  - `tests/CMakeLists.txt`
+  - `tests/ui/tolerant_parse_inline_error.test.cpp`
+  - `tests/ui/grid_search_apply.test.cpp`
+  - `docs/plans/active/input-ux-w3-filter-without-jql.md`
+  - `docs/self-improvement/categories/test/2026-12-05-bucket-e-has-no-github-or-linear-grid-pane.md`
+  - `Source/Core/include/Ui/SmatchetGridUiSupport.h`
 

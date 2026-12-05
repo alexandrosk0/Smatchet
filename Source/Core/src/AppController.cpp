@@ -620,6 +620,20 @@ smatchet::sync::SyncSessionStats AppController::GetLastSyncSessionStats() const 
     return smatchet::sync::SyncSessionStats();
 }
 
+smatchet::sync::SyncSessionStats AppController::GetPaneLastSyncSessionStats(const std::string& paneId) const {
+    std::map<std::string, std::unique_ptr<GridLiveContext>>::const_iterator it = gridContexts_.find(paneId);
+    if (it != gridContexts_.end() && it->second->ticketSync_) {
+        return it->second->ticketSync_->LastSessionStats();
+    }
+    return smatchet::sync::SyncSessionStats();
+}
+
+const std::vector<TrackerUser>& AppController::GetPaneAvailableUsers(const std::string& paneId) const {
+    static const std::vector<TrackerUser> kNoUsers;
+    std::map<std::string, std::unique_ptr<GridLiveContext>>::const_iterator it = gridContexts_.find(paneId);
+    return it != gridContexts_.end() ? it->second->fieldCatalog.AvailableUsers : kNoUsers;
+}
+
 void AppController::SyncWithBackendMode(const TrackerConfig* configOverride, const ViewsStore* viewsOverride,
                                         smatchet::sync::SyncMode mode) {
     if (focusedContext().ticketSync_) {

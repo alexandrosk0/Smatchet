@@ -5,6 +5,7 @@
 
 #include <doctest/doctest.h>
 
+#include "../support/DrainDispatcher.h"
 #include "../support/FakeNetworkSwitch.h"
 #include "../support/FakeTrackerClient.h"
 #include "../support/OfflineQueueTestEnv.h"
@@ -98,10 +99,11 @@ bool SnapshotHasField(AppController& app, const TrackerConfig& cfg, const std::s
 }
 
 /// A UI-thread SetFieldCatalog failure with nothing in memory reads the saved catalog on a worker and installs it
-/// from the main-thread queue: wait for the read, then run the install.
+/// from the main-thread queue: wait for the read, then run the install. One Drain() stops at its time budget and
+/// defers the tail, so drain until the queue is empty.
 void SettleCatalogRestore(AppController& app) {
     REQUIRE(app.FlushFieldCatalogSnapshotIo());
-    app.mainThreadDispatcher.Drain();
+    smatchet_tests::DrainAll(app.mainThreadDispatcher);
 }
 
 /// The grid's catalog apply as production runs it: latch the focused pane as the fetch starts, then apply the

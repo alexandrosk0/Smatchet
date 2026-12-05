@@ -93,7 +93,7 @@
         "Source/Core/include/StartupTimeline.h"
       ],
       "scenarios": ["cold-start", "idle"],
-      "note": "cold-start reports launch_to_first_frame_ms, launch_to_cache_publish_ms and cache_open_ms from the StartupTimeline marks; it is only a cold start under --spawn (a fresh process), which perf-run.sh always uses. idle covers the steady-state frame after the open. cold-start is map-only, not in perf-pr-fast-set.json, until it has a baseline."
+      "note": "cold-start reports launch_to_first_frame_ms, launch_to_cache_publish_ms and cache_open_ms from the StartupTimeline marks; it is only a cold start under --spawn (a fresh process), which perf-run.sh always uses. idle covers the steady-state frame after the open. cold-start is also in perf-pr-fast-set.json (report-only until a per-scenario policy is calibrated from its baseline)."
     },
     {
       "area": "ticket mutation commands (palette ticket.create, set_field_bulk and the single-ticket mutators)",
