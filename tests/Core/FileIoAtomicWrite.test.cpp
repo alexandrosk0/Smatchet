@@ -29,6 +29,7 @@ namespace fs = ghc::filesystem;
 using smatchet::fileio::AtomicWriteOptions;
 using smatchet::fileio::FileContentEquals;
 using smatchet::fileio::IsTempSiblingOf;
+using smatchet::fileio::SetDataSyncFailureForTest;
 using smatchet::fileio::UniqueTempSuffix;
 using smatchet::fileio::WriteFileAtomically;
 using smatchet_tests::ScopedTempDir;
@@ -49,6 +50,14 @@ std::vector<std::string> ListNames(const std::string& dir) {
     std::sort(names.begin(), names.end());
     return names;
 }
+
+// Turns the injected data-sync failure on for one scope and always back off.
+struct ScopedDataSyncFailure {
+    ScopedDataSyncFailure() { SetDataSyncFailureForTest(true); }
+    ~ScopedDataSyncFailure() { SetDataSyncFailureForTest(false); }
+    ScopedDataSyncFailure(const ScopedDataSyncFailure&) = delete;
+    ScopedDataSyncFailure& operator=(const ScopedDataSyncFailure&) = delete;
+};
 
 bool Write(const std::string& path, const std::string& bytes, const AtomicWriteOptions& opt = AtomicWriteOptions()) {
     std::string err;
@@ -120,6 +129,34 @@ TEST_SUITE("FileIoAtomicWrite") {
         CHECK_FALSE(err.empty());
         CHECK(ListNames(dir.Path()) == std::vector<std::string>{"occupied"});
         CHECK(fs::is_directory(target));
+    }
+
+    TEST_CASE("a Durable write whose data sync fails keeps the old file and leaves no temp") {
+        ScopedTempDir dir;
+        const std::string path = dir.File("config.json");
+        REQUIRE(Write(path, "known-good"));
+        AtomicWriteOptions durable;
+        durable.Durable = true;
+        std::string err;
+        {
+            ScopedDataSyncFailure failSync;
+            CHECK_FALSE(WriteFileAtomically(path, "new-bytes", 9, durable, err));
+        }
+        CHECK_FALSE(err.empty());
+        CHECK(ReadAll(path) == "known-good");
+        CHECK(ListNames(dir.Path()) == std::vector<std::string>{"config.json"});
+    }
+
+    TEST_CASE("the injected data-sync failure does not touch a non-Durable write") {
+        ScopedTempDir dir;
+        const std::string path = dir.File("cache.bin");
+        bool ok = false;
+        {
+            ScopedDataSyncFailure failSync;
+            ok = Write(path, "cached");
+        }
+        CHECK(ok);
+        CHECK(ReadAll(path) == "cached");
     }
 
 #if !defined(_WIN32)

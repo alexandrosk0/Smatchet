@@ -15,11 +15,14 @@
 #include "LocalCacheManager.h"
 #include "Persistence/CacheRetentionPolicyPure.h"
 #include "TimeNowPure.h"
+// Not on this target's include path: the config cache flag, to see whether a frame read the configuration.
+#include "../../Source/Core/src/Config/ConfigManager_Internal.h"
 
 #include <chrono>
 #include <cstdio>
 #include <sqlite3.h>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -88,6 +91,11 @@ smatchet::persistence::LocalCacheStatus Status(smatchet::persistence::LocalCache
     s.State = state;
     s.UsingLegacyPath = legacy;
     return s;
+}
+
+bool ConfigCacheWarm() {
+    std::lock_guard<std::mutex> lock(smatchet::config_detail::GetCacheMutexRef());
+    return smatchet::config_detail::GetHasCachedConfigRef();
 }
 
 } // namespace
@@ -197,4 +205,20 @@ TEST_CASE("cache retention: free pages left by an earlier sweep are handed back 
     rig.App.TickAllContexts();
     REQUIRE(WaitUntil([&]() { return rig.SweepRecorded(); }));
     CHECK(freePages() == 0);
+}
+
+TEST_CASE("cache retention: the frame that starts the sweep never reads the configuration (#2603)") {
+    Rig rig;
+    // Not due by the stored last run: the worker returns before it needs the configuration.
+    rig.Cache->SetCacheMetaValue("retention_sweep_last_at", std::to_string(TimeNowPure::NowUnixSeconds() - 3600));
+    // A config save empties ConfigManager's cache, so a Load on the UI thread would read the files again.
+    ConfigManager::InvalidateCache();
+    rig.App.TickAllContexts(); // control: a frame with no check due reads nothing
+    REQUIRE_FALSE(ConfigCacheWarm());
+    rig.App.MakeCacheRetentionCheckDueForTest();
+    rig.App.TickAllContexts();
+    CHECK_FALSE(ConfigCacheWarm()); // the check itself did not load the configuration on this thread
+    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    CHECK_FALSE(ConfigCacheWarm()); // nor did the worker, which found the sweep not due
+    CHECK(rig.Tickets("Unused@x") == 2);
 }

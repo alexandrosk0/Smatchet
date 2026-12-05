@@ -849,17 +849,17 @@ void AppController::MaybeStartCacheRetentionSweep_() {
     LOG_TRACE("cache.retention: check due: starting the sweep worker");
     retentionSweepRunning_.store(true);
     const std::weak_ptr<LocalCacheManager> weakCache = cache;
-    const TrackerConfig cfg = ConfigManager::Load(); // served from its cache: no I/O on the UI thread
+    // The configuration is read on the worker, and only once the sweep is due: a config save empties
+    // ConfigManager's cache, so a Load here could read the files (and the keyring) on the UI thread.
     try {
-        LaunchBackgroundTask([this, weakCache, cfg]() { RunCacheRetentionSweepOnWorker_(weakCache, cfg); });
+        LaunchBackgroundTask([this, weakCache]() { RunCacheRetentionSweepOnWorker_(weakCache); });
     } catch (const std::exception& ex) {
         retentionSweepRunning_.store(false);
         LOG_WARN("AppController: the cache retention sweep did not start: %s", ex.what());
     }
 }
 
-void AppController::RunCacheRetentionSweepOnWorker_(const std::weak_ptr<LocalCacheManager>& weakCache,
-                                                    const TrackerConfig& cfg) {
+void AppController::RunCacheRetentionSweepOnWorker_(const std::weak_ptr<LocalCacheManager>& weakCache) {
     /* PILLAR2_WORKER_ONLY */ // est-latency: ~50 ms scan, then ~5 ms per 500-ticket purge chunk
     struct ClearOnExit {
         std::atomic<bool>& Flag;
@@ -887,6 +887,7 @@ void AppController::RunCacheRetentionSweepOnWorker_(const std::weak_ptr<LocalCac
 
         // The keys still in use: what the configuration reaches (every tracker, the saved panes' trackers) and
         // what a live pane context holds.
+        const TrackerConfig cfg = ConfigManager::Load();
         std::vector<std::string> paneKeys;
         const PersistentPanesFile panes = ConfigManager::LoadPanesFromDisk();
         for (std::size_t i = 0; i < panes.Panes.size(); ++i) {

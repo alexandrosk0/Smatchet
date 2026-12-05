@@ -37,10 +37,16 @@ struct AtomicWriteOptions {
     // directory's ACL applies).
     bool OwnerOnly = true;
     // fsync the file before the rename and the parent directory after it (POSIX), FlushFileBuffers and a
-    // write-through move (Windows), so a published file survives a crash or power loss. Costs a few
-    // milliseconds; leave off for a cache entry that can simply be fetched again.
+    // write-through move (Windows), so a published file survives a crash or power loss. A failed file data
+    // sync fails the write (temp removed, `path` left as it was); the parent-directory sync is best-effort.
+    // Costs a few milliseconds; leave off for a cache entry that can simply be fetched again.
     bool Durable = false;
 };
+
+// Test-only seam: while `fail` is set, every Durable write's file data sync (fsync / FlushFileBuffers)
+// reports failure without calling the OS, so tests can pin the failure path. Process-wide; production
+// code never calls it. Reset it to false when the test ends.
+void SetDataSyncFailureForTest(bool fail);
 
 // A fresh sibling suffix of the form ".part-<pid>-<counter>" (digits only), unique within the process
 // and, through the pid, across concurrent processes. Safe from any thread.

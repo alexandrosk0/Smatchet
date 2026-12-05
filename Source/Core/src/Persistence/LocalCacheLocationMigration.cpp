@@ -625,6 +625,10 @@ LegacyCacheImportResult ImportWithProbes(const std::string& target, const ProbeS
         LOG_INFO("LocalCacheLocationMigration: imported '%s' into '%s'", best.Path.c_str(), target.c_str());
         return result;
     }
+    if (!probes.Busy.empty()) {
+        // A locked file is not a corrupt one: creating the empty target now would strand its queued writes for good.
+        return UseLegacy(probes.Busy.front(), "every readable legacy cache failed its copy; the others are locked");
+    }
     return FinishUnreadable(target, "every legacy cache failed its copy");
 }
 

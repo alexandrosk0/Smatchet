@@ -60,6 +60,8 @@ constexpr const char* kTempMarker = ".part-";
 constexpr int kMaxTempCollisions = 8;
 // Chunk size for streaming compares; large enough to amortise syscalls, small enough to allocate per call.
 constexpr std::size_t kCompareChunkBytes = 64 * 1024;
+// Test seam (SetDataSyncFailureForTest): when set, the Durable data sync reports failure without calling the OS.
+std::atomic<bool> g_failDataSyncForTest(false);
 
 std::uint64_t CurrentProcessId() {
 #if defined(_WIN32)
@@ -101,6 +103,15 @@ bool WriteAllHandle(HANDLE h, const char* data, std::size_t size) {
     return true;
 }
 
+// FlushFileBuffers behind the test seam; on failure GetLastError() carries the reason.
+bool FlushFileData(HANDLE h) {
+    if (g_failDataSyncForTest.load(std::memory_order_relaxed)) {
+        SetLastError(ERROR_WRITE_FAULT);
+        return false;
+    }
+    return FlushFileBuffers(h) != 0;
+}
+
 bool WriteFileAtomicallyImpl(const std::string& path, const void* data, std::size_t size,
                              const AtomicWriteOptions& options, std::string& errOut) {
     const std::wstring wDst = Utf8ToWide(path);
@@ -132,9 +143,10 @@ bool WriteFileAtomicallyImpl(const std::string& path, const void* data, std::siz
     bool ok = WriteAllHandle(h, static_cast<const char*>(data), size);
     if (!ok) {
         errOut = Win32ErrorText("WriteFile");
-    } else if (options.Durable && !FlushFileBuffers(h)) {
-        LOG_WARN("FileIo: FlushFileBuffers on '%s' failed err=%lu", tmp.c_str(),
-                 static_cast<unsigned long>(GetLastError()));
+    } else if (options.Durable && !FlushFileData(h)) {
+        // A Durable publish must not replace the old file with bytes that may not be on disk.
+        ok = false;
+        errOut = Win32ErrorText("FlushFileBuffers");
     }
     if (!CloseHandle(h) && ok) {
         ok = false;
@@ -169,6 +181,19 @@ bool WriteAllFd(int fd, const char* data, std::size_t size, int& errnoOut) {
         }
         data += n;
         size -= static_cast<std::size_t>(n);
+    }
+    return true;
+}
+
+// fsync behind the test seam; on failure `errnoOut` carries the reason.
+bool SyncFileData(int fd, int& errnoOut) {
+    if (g_failDataSyncForTest.load(std::memory_order_relaxed)) {
+        errnoOut = EIO;
+        return false;
+    }
+    if (::fsync(fd) != 0) {
+        errnoOut = errno;
+        return false;
     }
     return true;
 }
@@ -214,16 +239,18 @@ bool WriteFileAtomicallyImpl(const std::string& path, const void* data, std::siz
     }
     int writeErrno = 0;
     const bool writeOk = WriteAllFd(fd, static_cast<const char*>(data), size, writeErrno);
-    if (writeOk && options.Durable && ::fsync(fd) != 0) {
-        LOG_WARN("FileIo: fsync on '%s' failed errno=%d", tmp.c_str(), errno);
-    }
+    // A Durable publish must not replace the old file with bytes that may not be on disk, so a failed
+    // data sync fails the write like a failed write does.
+    int syncErrno = 0;
+    const bool syncOk = !writeOk || !options.Durable || SyncFileData(fd, syncErrno);
     const int closeRc = ::close(fd);
     const int closeErrno = errno;
-    if (!writeOk || closeRc != 0) {
+    if (!writeOk || !syncOk || closeRc != 0) {
         // Remove the temp before building the message: a bad_alloc there must not strand it.
         ::unlink(tmp.c_str());
-        errOut = !writeOk ? ("write failed, errno=" + std::to_string(writeErrno))
-                          : ("close failed, errno=" + std::to_string(closeErrno));
+        errOut = !writeOk  ? ("write failed, errno=" + std::to_string(writeErrno))
+                 : !syncOk ? ("fsync failed, errno=" + std::to_string(syncErrno))
+                           : ("close failed, errno=" + std::to_string(closeErrno));
         return false;
     }
     if (std::rename(tmp.c_str(), path.c_str()) != 0) {
@@ -242,6 +269,8 @@ bool WriteFileAtomicallyImpl(const std::string& path, const void* data, std::siz
 #endif
 
 } // namespace
+
+void SetDataSyncFailureForTest(bool fail) { g_failDataSyncForTest.store(fail, std::memory_order_relaxed); }
 
 std::string UniqueTempSuffix() {
     static std::atomic<std::uint64_t> counter(0);

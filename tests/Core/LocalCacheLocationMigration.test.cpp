@@ -288,6 +288,56 @@ TEST_CASE("import: a legacy file another process holds locked is used in place, 
     holder.exec("ROLLBACK");
 }
 
+TEST_CASE("import: a readable file that fails its copy as corrupt borrows a locked one, never creates the target") {
+    TempDir dir;
+    const std::string target = dir.File("cache.sqlite");
+    // Readable at probe time (its schema and queue tables are intact), but a page of a table the probe never reads is
+    // garbage, so the copy fails its quick_check.
+    const std::string damaged = dir.File("damaged.sqlite");
+    int junkRoot = 0;
+    int pageSize = 0;
+    {
+        SQLite::Database db(damaged, SQLite::OPEN_READWRITE | SQLite::OPEN_CREATE);
+        db.exec("PRAGMA page_size = 4096");
+        db.exec("CREATE TABLE pending_creates (id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT NOT NULL)");
+        db.exec("INSERT INTO pending_creates (payload) VALUES ('{}')");
+        db.exec("CREATE TABLE junk (id INTEGER PRIMARY KEY, blob BLOB)");
+        for (int i = 0; i < 20; ++i) {
+            db.exec("INSERT INTO junk (blob) VALUES (randomblob(3000))");
+        }
+        SQLite::Statement root(db, "SELECT rootpage FROM sqlite_master WHERE name = 'junk'");
+        REQUIRE(root.executeStep());
+        junkRoot = root.getColumn(0).getInt();
+        SQLite::Statement size(db, "PRAGMA page_size");
+        REQUIRE(size.executeStep());
+        pageSize = size.getColumn(0).getInt();
+    }
+    REQUIRE(junkRoot > 1);
+    {
+        std::fstream f(damaged.c_str(), std::ios::binary | std::ios::in | std::ios::out);
+        REQUIRE(f.good());
+        f.seekp(static_cast<std::streamoff>(junkRoot - 1) * pageSize);
+        const std::string garbage(static_cast<std::size_t>(pageSize), 'x');
+        f.write(garbage.data(), static_cast<std::streamsize>(garbage.size()));
+    }
+    REQUIRE(ProbeLegacyCandidate(damaged, 50, nullptr).Error.empty());
+
+    const std::string locked = dir.File("locked.sqlite");
+    MakeLegacyDb(locked, 2, 0);
+    SQLite::Database holder(locked, SQLite::OPEN_READWRITE);
+    holder.exec("BEGIN EXCLUSIVE");
+    LegacyCacheImportOptions options;
+    options.BusyBudgetMs = 50;
+
+    const LegacyCacheImportResult r = ImportLegacyLocalCacheIfNeeded(target, {damaged, locked}, options);
+    CHECK(r.Kind == LegacyCacheImportKind::UseLegacyThisSession);
+    CHECK(r.OpenPath == locked);
+    CHECK(r.LegacyPath == locked);
+    CHECK_FALSE(Exists(target)); // its queued writes are not stranded behind an empty target
+    CHECK(Leftovers(dir, "cache.sqlite").empty());
+    holder.exec("ROLLBACK");
+}
+
 TEST_CASE("import: the target's directory is created, and an abort ends the import at once") {
     TempDir dir;
     const std::string legacy = dir.File("legacy.sqlite");

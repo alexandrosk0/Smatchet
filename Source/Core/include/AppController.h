@@ -2484,8 +2484,8 @@ class AppController : public IAppThreading,
     /// UI thread: delays the first check after a cache publish.
     void SeedCacheRetentionSchedule_();
     /// Worker: stamps the namespaces still in use and purges those unused for the retention age (queue tables never
-    /// touched); `cfg` names the trackers the configuration still reaches.
-    void RunCacheRetentionSweepOnWorker_(const std::weak_ptr<LocalCacheManager>& weakCache, const TrackerConfig& cfg);
+    /// touched). Reads the configuration (the trackers it still reaches) here, only once the sweep is due.
+    void RunCacheRetentionSweepOnWorker_(const std::weak_ptr<LocalCacheManager>& weakCache);
     /// UI thread only. Never due until a cache publish seeds it (SeedCacheRetentionSchedule_).
     std::chrono::steady_clock::time_point nextRetentionCheckAt_ = std::chrono::steady_clock::time_point::max();
     std::atomic<bool> retentionSweepRunning_{false};
