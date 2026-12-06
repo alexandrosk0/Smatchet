@@ -320,12 +320,13 @@ void RefreshGridSearchValidation(const AppController& app, GridPane& pane,
 // Reads the tracker's answer to the box's last apply from this pane's own sync stats, at most every 250 ms and
 // whether or not the pane is focused (each pane counts its own request ids, so the focused pane's stats would be
 // another tracker's answer). A view switch drops a pending or shown answer: it was about another view's query; so
-// does a box emptied by Esc or Clear.
+// does a box emptied by Esc or Clear. A chip apply (`Typed` false) leaves the box empty by design, so its answer is
+// kept until the next apply or a view switch.
 void PollGridSearchRejectWatch(const AppController& app, GridPane& pane) {
     namespace gs = smatchet::gridsearch;
     gs::QueryRejectWatch& watch = pane.gridSearchRejectWatch;
     if ((watch.Armed || pane.gridSearchRejection.IsError()) &&
-        (watch.ViewId != pane.viewId || pane.gridSearchBuf[0] == '\0')) {
+        gs::RejectWatchIsStale(watch, pane.viewId, pane.gridSearchBuf[0] == '\0')) {
         ClearGridSearchRejection(pane);
         return;
     }
@@ -990,7 +991,7 @@ void DrawHeaderRightChips(AppController& app, UiDrawSession& d, ViewDefinition* 
                                   d.cfg.McpAuthToken.empty() ? "loopback only (no token)."
                                                              : "X-Smatchet-Token required.");
             } else {
-                ImGui::SetTooltip("MCP server is disabled. Enable it under Settings → Preferences → Integrations.");
+                ImGui::SetTooltip("MCP server is disabled. Enable it under Preferences → Connections → MCP server.");
             }
         }
     }

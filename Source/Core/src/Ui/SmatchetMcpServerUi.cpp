@@ -264,7 +264,7 @@ void SmatchetDrawMcpServerPanel(const AppController& app, const TrackerConfig& c
         }
     }
 
-    ImGui::TextDisabled("Edit MCP fields in Preferences → Integrations.");
+    ImGui::TextDisabled("Edit MCP fields in Preferences → Connections → MCP server.");
 }
 
 void SmatchetDrawMcpServerWindow(const AppController& app, UiDrawSession& d) {

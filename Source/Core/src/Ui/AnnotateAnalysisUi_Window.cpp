@@ -184,10 +184,10 @@ void DrawCallstackViewToggle(AnnotateDrawCtx& ctx, bool streamlinedHide) {
 void DrawCallstackProcessControls(AnnotateDrawCtx& ctx) {
     const AnnotateUiThemeColors& theme = ctx.Theme;
     ImGui::Spacing();
-    ImGui::TextDisabled("Annotate options: Settings → Preferences → Annotate.");
+    ImGui::TextDisabled("Annotate options: Preferences → Annotate.");
     ImGui::SameLine();
-    SmatchetHelpMarker::RenderText("Max frames, ignore list, P4 tools, and Jira callstack source are configured "
-                                   "under Settings → Preferences → Annotate.");
+    SmatchetHelpMarker::RenderText("Max frames, ignore list and Jira callstack source are configured under "
+                                   "Preferences → Annotate; P4 tools under Preferences → Connections → Perforce.");
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("Before changelist");
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {

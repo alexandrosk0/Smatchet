@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdarg>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -1088,8 +1089,8 @@ const TranslationEntry kEntries[] = {
     {"mcp.select_copy", "Select text below and use Ctrl+C to copy.",
      u8"Sélectionnez le texte ci-dessous et utilisez Ctrl+C pour copier."},
     {"mcp.recent_actions", "Recent actions", u8"Actions récentes"},
-    {"mcp.edit_prefs", "Edit MCP fields in Preferences → Integrations.",
-     u8"Modifiez les champs MCP dans Préférences → Intégrations."},
+    {"mcp.edit_prefs", "Edit MCP fields in Preferences → Connections → MCP server.",
+     u8"Modifiez les champs MCP dans Préférences → Connexions → Serveur MCP."},
 
     {"lua.clear", "Clear", u8"Effacer"},
     {"lua.copy_clipboard", "Copy to Clipboard", u8"Copier dans le presse-papiers"},
@@ -2294,11 +2295,24 @@ std::string NormalizeLanguageCode(const std::string& code) {
     return "en-US";
 }
 
+namespace {
+std::uint64_t& LanguageGenerationRef() {
+    static std::uint64_t generation = 0; // guarded by LocalizationMutex()
+    return generation;
+}
+} // namespace
+
 void SetLanguage(const std::string& code) {
     const std::string normalized = NormalizeLanguageCode(code);
     std::lock_guard<std::mutex> lock(LocalizationMutex());
     CurrentLanguageRef() = normalized;
+    ++LanguageGenerationRef();
     LoadOverridesLocked(normalized);
+}
+
+std::uint64_t LanguageGeneration() {
+    std::lock_guard<std::mutex> lock(LocalizationMutex());
+    return LanguageGenerationRef();
 }
 
 const char* T(const char* key, const char* englishFallback) {

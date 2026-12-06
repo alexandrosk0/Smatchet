@@ -58,19 +58,32 @@ void ToastReadOnly() {
               ToastType::Warning);
 }
 
+// `alreadyReported` is how many one-row columns the pre-flight skipped and the user was already told about (the
+// cells-skipped toast or the confirm dialog's count); they are refused again here and must not be reported twice.
 void ApplyColumns(AppController& app, UiDrawSession& d, const std::string& paneId,
-                  const std::vector<BulkColumnWrite>& columns, bool readOnlyMode) {
+                  const std::vector<BulkColumnWrite>& columns, int alreadyReported, bool readOnlyMode) {
     if (readOnlyMode) {
         ToastReadOnly();
         return;
     }
+    // A one-row column is also skipped at queue time when its cell changed since the pre-flight (the ticket synced to
+    // the same value, the row left the pane, the field became read-only). No job summary covers it, so report the
+    // refusals beyond those the pre-flight already reported.
+    int refused = 0;
     for (const BulkColumnWrite& column : columns) {
         if (column.Rows.size() == 1) {
             // One cell is an ordinary edit: the single-cell toast and history entry, not a job of one row.
-            QueueSingleCellFieldEdit(app, d, paneId, column.Field, column.Rows.front(), readOnlyMode);
+            if (!QueueSingleCellFieldEdit(app, d, paneId, column.Field, column.Rows.front(), readOnlyMode)) {
+                ++refused;
+            }
         } else {
             StartBulkFieldEdit(app, d, paneId, column.Field, column.Rows, readOnlyMode);
         }
+    }
+    const int newlySkipped = refused - alreadyReported;
+    if (newlySkipped > 0) {
+        ToastBulk(SmatchetLocalization::Format("grid.bulk.cells_skipped", "%d cells were skipped.", newlySkipped),
+                  ToastType::Warning);
     }
 }
 
@@ -117,7 +130,7 @@ void DrawGridBulkConfirm(AppController& app, UiDrawSession& d, const GridPane& p
     if (pick == smatchet::dialogkeys::ConfirmPick::Primary) {
         const PendingBulkConfirm accepted = std::move(pending);
         pending = PendingBulkConfirm();
-        ApplyColumns(app, d, accepted.PaneId, accepted.Columns, readOnlyMode);
+        ApplyColumns(app, d, accepted.PaneId, accepted.Columns, accepted.SingleCellSkipped, readOnlyMode);
     } else if (pick == smatchet::dialogkeys::ConfirmPick::Cancel) {
         pending = PendingBulkConfirm();
     }
@@ -148,6 +161,7 @@ void RequestBulkFieldEdit(AppController& app, UiDrawSession& d, const std::strin
         pending.Columns = std::move(columns);
         pending.ToWrite = preview.ToWrite;
         pending.Skipped = allSkipped;
+        pending.SingleCellSkipped = preview.SingleCellSkipped;
         d.pendingBulkConfirm = std::move(pending);
         return;
     }
@@ -156,7 +170,7 @@ void RequestBulkFieldEdit(AppController& app, UiDrawSession& d, const std::strin
         ToastBulk(SmatchetLocalization::Format("grid.bulk.cells_skipped", "%d cells were skipped.", unreported),
                   ToastType::Warning);
     }
-    ApplyColumns(app, d, paneId, columns, readOnlyMode);
+    ApplyColumns(app, d, paneId, columns, preview.SingleCellSkipped, readOnlyMode);
 }
 
 void DrawGridBulkDialogs(AppController& app, UiDrawSession& d, GridPane& pane, bool readOnlyMode) {

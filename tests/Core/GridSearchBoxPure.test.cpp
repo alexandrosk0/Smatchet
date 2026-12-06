@@ -260,6 +260,10 @@ TEST_CASE("SuggestModeFor: a Jira pane gets the engine only for text that reads 
     CHECK(Mode("status not in ", jira, &fields) == GridSearchSuggestMode::Query);
     CHECK(Mode("assignee is not ", jira, &fields) == GridSearchSuggestMode::Query);
     CHECK(Mode("assignee was ", jira, &fields) == GridSearchSuggestMode::Query);
+    // The three-word "was not in" reads its field before it, and the list offers values after it.
+    CHECK(Mode("status was not in ", jira, &fields) == GridSearchSuggestMode::Query);
+    CHECK(Mode("status was not in (Do", jira, &fields) == GridSearchSuggestMode::Query);
+    CHECK(Mode("was not in ", jira, &fields) == GridSearchSuggestMode::Off); // no field before it
     // A value being typed after them keeps the list.
     CHECK(Mode("status in (Do", jira, &fields) == GridSearchSuggestMode::Query);
     CHECK(Mode("assignee is jo", jira, &fields) == GridSearchSuggestMode::Query);
@@ -286,4 +290,18 @@ TEST_CASE("SuggestModeFor: a pane other than Jira gets no engine list") {
         CHECK(Mode("status = Done", b, &fields) == GridSearchSuggestMode::Off);
         CHECK(Mode("sta", b, &fields) == GridSearchSuggestMode::Off);
     }
+}
+
+TEST_CASE("RejectWatchIsStale: a typed answer ends with its box, a chip answer only with its view") {
+    using smatchet::gridsearch::QueryRejectWatch;
+    using smatchet::gridsearch::RejectWatchIsStale;
+    QueryRejectWatch typed;
+    typed.ViewId = "v1";
+    CHECK(RejectWatchIsStale(typed, "v2", false)); // another view
+    CHECK(RejectWatchIsStale(typed, "v1", true));  // the typed box was emptied
+    CHECK_FALSE(RejectWatchIsStale(typed, "v1", false));
+    QueryRejectWatch chip = typed;
+    chip.Typed = false;
+    CHECK(RejectWatchIsStale(chip, "v2", false));
+    CHECK_FALSE(RejectWatchIsStale(chip, "v1", true)); // the chip apply left the box empty by design
 }

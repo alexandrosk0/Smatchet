@@ -329,6 +329,22 @@ GridLiveContext* AppController::EnsurePaneContextLive(const std::string& paneId,
     return it->second.get();
 }
 
+void AppController::RearmJiraPaneSyncsAfterSiteSwitch() {
+    GridLiveContext* const focused = &focusedContext();
+    for (std::map<std::string, std::unique_ptr<GridLiveContext>>::iterator it = gridContexts_.begin();
+         it != gridContexts_.end(); ++it) {
+        GridLiveContext* const ctx = it->second.get();
+        if (ctx == nullptr ||
+            !smatchet::ShouldRearmPaneAfterJiraSiteSwitch(
+                ctx == focused, smatchet::cache_keys::CacheBackendKeyKind(ctx->CacheBackendKeyCopy()))) {
+            continue;
+        }
+        ctx->initialSyncKicked = false;
+        ctx->lastSyncedJql.clear(); // cleared with the latch (GridLiveContext.h discipline)
+        ctx->syncRetryAfter = std::chrono::steady_clock::time_point();
+    }
+}
+
 void AppController::EnsurePaneLiveSyncStarted(const std::string& paneId, const TrackerConfig& paneCfg,
                                               const std::string& viewId) {
     std::map<std::string, std::unique_ptr<GridLiveContext>>::iterator it = gridContexts_.find(paneId);

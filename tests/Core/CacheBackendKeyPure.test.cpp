@@ -4,6 +4,7 @@
 
 #include "CacheBackendKeyPure.h"
 #include "JiraBackendInstancesPure.h"
+#include "PaneSyncKickPolicy.h"
 
 #include <doctest/doctest.h>
 
@@ -247,4 +248,16 @@ TEST_CASE("ConfiguredCacheBackendKeys is the over-inclusive set of keys the conf
         CHECK(std::count(keys.begin(), keys.end(), k) == 1); // no duplicates
     }
     CHECK(ConfiguredCacheBackendKeys(cfg, {}).size() >= 1u);
+}
+
+TEST_CASE("Jira site switch: every other Jira pane is re-armed, whatever site its key names (#2446)") {
+    using smatchet::ShouldRearmPaneAfterJiraSiteSwitch;
+    // A live Jira pane's key names its site and account: its kind is still "Jira".
+    CHECK(ShouldRearmPaneAfterJiraSiteSwitch(false, CacheBackendKeyKind("Jira@acme.atlassian.net#0123abcd")));
+    CHECK(ShouldRearmPaneAfterJiraSiteSwitch(false, CacheBackendKeyKind("Jira:acme.atlassian.net")));
+    CHECK(ShouldRearmPaneAfterJiraSiteSwitch(false, CacheBackendKeyKind("Jira")));
+    // The focused pane is re-synced by the caller; other trackers do not depend on the Jira site.
+    CHECK_FALSE(ShouldRearmPaneAfterJiraSiteSwitch(true, CacheBackendKeyKind("Jira@acme.atlassian.net#0123abcd")));
+    CHECK_FALSE(ShouldRearmPaneAfterJiraSiteSwitch(false, CacheBackendKeyKind("Plane")));
+    CHECK_FALSE(ShouldRearmPaneAfterJiraSiteSwitch(false, CacheBackendKeyKind("")));
 }

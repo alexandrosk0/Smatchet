@@ -198,3 +198,12 @@ TEST_CASE("touch-popup policy: tap-away after changing -> no PUT, closes") {
     CHECK_FALSE(ShouldCommitTouchPopupEdit(save, valueChanged));
     CHECK(ShouldCloseTouchPopupEdit(save, cancel, tapAway, back));
 }
+
+TEST_CASE("rejected value: seeded only when it fits the inline buffer whole") {
+    using TicketFieldEditorCommitPolicyPure::RejectedValueFitsEditBuffer;
+    CHECK(RejectedValueFitsEditBuffer(0, 512));
+    CHECK(RejectedValueFitsEditBuffer(511, 512)); // the NUL terminator fits in the last byte
+    CHECK_FALSE(RejectedValueFitsEditBuffer(512, 512));
+    CHECK_FALSE(RejectedValueFitsEditBuffer(600, 512));
+    CHECK_FALSE(RejectedValueFitsEditBuffer(0, 0));
+}

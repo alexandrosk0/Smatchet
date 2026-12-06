@@ -250,7 +250,7 @@ void JiraDiagnoseZeroIssueResult(const TrackerConfig& cfg, const std::string& ba
     } else {
         LOG_WARN("JiraClient: API returned 0 issues and /myself was not authenticated (HTTP %d). "
                  "This usually means the app sent invalid credentials (often a truncated API token). "
-                 "Re-open Settings → Preferences → Jira and paste the full API token.",
+                 "Re-open Preferences → Tracker → Backend & credentials and paste the full API token.",
                  myselfResp.status_code);
     }
 }
@@ -314,14 +314,16 @@ std::string LogAndBuildPageFetchError(int page, const cpr::Response& response) {
               static_cast<int>(response.error.code));
     if (response.status_code == 401 || response.status_code == 403 ||
         (response.text.find("authenticated") != std::string::npos)) {
-        LOG_WARN("JiraClient: login failed. Check Email and API token under Settings → Preferences → Jira.");
+        LOG_WARN(
+            "JiraClient: login failed. Check Email and API token under Preferences → Tracker → Backend & credentials.");
     }
     LOG_DEBUG("JiraClient: response error message: %s", response.error.message.c_str());
     std::string msg = "HTTP " + std::to_string(response.status_code);
     // Promote the auth hint into the user-facing summary — it was log-only, leaving the
     // banner a bare status code with no next step on the most common failure.
     if (response.status_code == 401 || response.status_code == 403) {
-        msg += " — authentication failed. Check Email and API token under Settings → Preferences → Jira.";
+        msg +=
+            " — authentication failed. Check Email and API token under Preferences → Tracker → Backend & credentials.";
     } else if (!response.error.message.empty()) {
         msg += std::string(" ") + response.error.message;
     }

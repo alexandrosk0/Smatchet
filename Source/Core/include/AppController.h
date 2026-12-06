@@ -1787,6 +1787,10 @@ class AppController : public IAppThreading,
     /// (Pillar 2 — no disk I/O on the UI thread), then hops back via mainThreadDispatcher
     /// to start the sync on the pane's own TicketSyncService.
     void EnsurePaneLiveSyncStarted(const std::string& paneId, const TrackerConfig& paneCfg, const std::string& viewId);
+    /// UI thread. After the global Jira site changed, re-arms the first-sync latch of every Jira pane other than the
+    /// focused one, so each re-syncs against the new site on the next frame. Its rows and its writes (which read the
+    /// global config) then name the same site. The focused pane is re-synced by the caller's SyncWithBackend.
+    void RearmJiraPaneSyncsAfterSiteSwitch();
     /// UI thread. True when `paneId` has a live GridLiveContext whose own first sync was
     /// already kicked (EnsurePaneLiveSyncStarted latch). Consumed by the pane-focus-switch
     /// path: a sync-live pane's data is already fresh from its OWN context, so adopting its

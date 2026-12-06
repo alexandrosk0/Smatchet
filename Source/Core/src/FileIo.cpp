@@ -133,8 +133,18 @@ bool WriteFileAtomicallyImpl(const std::string& path, const void* data, std::siz
     if (!ok) {
         errOut = Win32ErrorText("WriteFile");
     } else if (options.Durable && !FlushFileBuffers(h)) {
-        LOG_WARN("FileIo: FlushFileBuffers on '%s' failed err=%lu", tmp.c_str(),
-                 static_cast<unsigned long>(GetLastError()));
+        const DWORD flushErr = GetLastError();
+        if (flushErr == ERROR_INVALID_FUNCTION || flushErr == ERROR_NOT_SUPPORTED) {
+            // A filesystem with no data sync at all: the write is as durable as that filesystem gets, so it saves.
+            LOG_WARN("FileIo: FlushFileBuffers on '%s' unsupported err=%lu; saving without it", tmp.c_str(),
+                     static_cast<unsigned long>(flushErr));
+        } else {
+            // The data may not be on disk: the prior file must stay, so the write fails (#2601).
+            LOG_WARN("FileIo: FlushFileBuffers on '%s' failed err=%lu", tmp.c_str(),
+                     static_cast<unsigned long>(flushErr));
+            ok = false;
+            errOut = "FlushFileBuffers failed, err=" + std::to_string(static_cast<unsigned long>(flushErr));
+        }
     }
     if (!CloseHandle(h) && ok) {
         ok = false;
@@ -213,17 +223,31 @@ bool WriteFileAtomicallyImpl(const std::string& path, const void* data, std::siz
         LOG_WARN("FileIo: fchmod 0600 on '%s' failed errno=%d; file may be group/world-readable", tmp.c_str(), errno);
     }
     int writeErrno = 0;
-    const bool writeOk = WriteAllFd(fd, static_cast<const char*>(data), size, writeErrno);
+    bool writeOk = WriteAllFd(fd, static_cast<const char*>(data), size, writeErrno);
+    int syncErrno = 0; // a data sync that failed on a filesystem that does support one
     if (writeOk && options.Durable && ::fsync(fd) != 0) {
-        LOG_WARN("FileIo: fsync on '%s' failed errno=%d", tmp.c_str(), errno);
+        const int fsyncErr = errno;
+        if (fsyncErr == EINVAL || fsyncErr == ENOTSUP) {
+            // A filesystem with no data sync at all: the write is as durable as that filesystem gets, so it saves.
+            LOG_WARN("FileIo: fsync on '%s' unsupported errno=%d; saving without it", tmp.c_str(), fsyncErr);
+        } else {
+            // The data may not be on disk: the prior file must stay, so the write fails (#2601).
+            LOG_WARN("FileIo: fsync on '%s' failed errno=%d", tmp.c_str(), fsyncErr);
+            writeOk = false;
+            syncErrno = fsyncErr;
+        }
     }
     const int closeRc = ::close(fd);
     const int closeErrno = errno;
     if (!writeOk || closeRc != 0) {
         // Remove the temp before building the message: a bad_alloc there must not strand it.
         ::unlink(tmp.c_str());
-        errOut = !writeOk ? ("write failed, errno=" + std::to_string(writeErrno))
-                          : ("close failed, errno=" + std::to_string(closeErrno));
+        if (syncErrno != 0) {
+            errOut = "fsync failed, errno=" + std::to_string(syncErrno);
+        } else {
+            errOut = !writeOk ? ("write failed, errno=" + std::to_string(writeErrno))
+                              : ("close failed, errno=" + std::to_string(closeErrno));
+        }
         return false;
     }
     if (std::rename(tmp.c_str(), path.c_str()) != 0) {

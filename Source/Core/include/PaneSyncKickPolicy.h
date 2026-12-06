@@ -14,6 +14,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <string>
 
 namespace smatchet {
 
@@ -22,6 +23,13 @@ namespace smatchet {
 inline bool ShouldKickInitialSync(std::chrono::steady_clock::time_point now, bool initialSyncKicked,
                                   std::chrono::steady_clock::time_point syncRetryAfter) {
     return !initialSyncKicked && now >= syncRetryAfter;
+}
+
+/// True when a global Jira site switch must re-arm this pane's first-sync latch: a pane other than the focused one
+/// (the caller re-syncs that one) whose cache key is of kind "Jira" (CacheBackendKeyKind; a pane's key names its site,
+/// "Jira@<host>#<account>", so it is never compared to the bare kind).
+inline bool ShouldRearmPaneAfterJiraSiteSwitch(bool isFocused, const std::string& cacheKeyKind) {
+    return !isFocused && cacheKeyKind == "Jira";
 }
 
 /// True when a kick captured against `capturedGeneration` may still apply: the context is

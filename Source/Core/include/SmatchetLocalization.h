@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -13,6 +14,9 @@ struct LanguageInfo {
 const std::vector<LanguageInfo>& AvailableLanguages();
 std::string NormalizeLanguageCode(const std::string& code);
 void SetLanguage(const std::string& code);
+/// A counter that SetLanguage advances. Callers that memoize localized text compare it to rebuild on a switch.
+/// Returned by value under LocalizationMutex(), like every accessor in this file.
+std::uint64_t LanguageGeneration();
 // No GetLanguage() accessor by design: the language string is mutated by SetLanguage under
 // LocalizationMutex(), so a `const std::string&` getter would hand callers a reference into
 // mutex-protected state and race with the next SetLanguage. The previous one did exactly that and

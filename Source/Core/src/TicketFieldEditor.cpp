@@ -547,7 +547,12 @@ void SeedFromRejectedValue(const CachedTicket& ticket, const TrackerField& field
         state.EditInitialValue != std::string(state.EditBuffer)) {
         return;
     }
-    std::snprintf(state.EditBuffer, sizeof(state.EditBuffer), "%s", state.CellRejectedValue->c_str());
+    // A value that does not fit is not seeded: the editor keeps the live value (so nothing truncated can commit) and
+    // still shows the tracker's reason under it.
+    if (TicketFieldEditorCommitPolicyPure::RejectedValueFitsEditBuffer(state.CellRejectedValue->size(),
+                                                                       sizeof(state.EditBuffer))) {
+        std::snprintf(state.EditBuffer, sizeof(state.EditBuffer), "%s", state.CellRejectedValue->c_str());
+    }
     state.EditRejectedMessage = state.CellRejectedMessage != nullptr ? *state.CellRejectedMessage : std::string();
     state.EditRejectedIssueId = ticket.id;
     state.EditRejectedFieldId = field.Id;

@@ -50,6 +50,13 @@ inline bool InlineEditLoadedTruncated(std::size_t originalValueSize, std::size_t
     return bufferCapacity > 0 && originalValueSize >= bufferCapacity;
 }
 
+// A rejected value may be seeded into the editor only when it fits the buffer whole: the same bound as
+// InlineEditLoadedTruncated, read on the seed side. A longer value would be cut short on reopen and the cut tail
+// dropped on commit.
+inline bool RejectedValueFitsEditBuffer(std::size_t rejectedValueSize, std::size_t bufferCapacity) {
+    return bufferCapacity > 0 && rejectedValueSize < bufferCapacity;
+}
+
 // True if the inline edit SESSION should end this frame (the caller commits via
 // ShouldCommitInlineFieldEdit when applicable, otherwise just clears the edit state). Escape
 // cancels; Enter / IME submit and focus-loss end the session whether or not a PUT fires — so

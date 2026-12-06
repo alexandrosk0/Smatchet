@@ -146,26 +146,26 @@ struct TrackerConfig {
     // Jira field keys to extract and cache (e.g. customfield_12345, duedate).
     std::vector<std::string> SelectedFields;
     // When true, show tooltips on hover when grid field text overflows (clipped or multiline).
-    // Exposed in UI as Settings -> Preferences -> Appearance.
+    // Exposed in Preferences -> Editing -> Grid behaviour.
     bool EnableFieldOverflowTooltips = true;
     // When true (default), single click on a grid cell starts editing. False requires double-click.
-    // Exposed in Settings -> Preferences -> Appearance.
+    // Exposed in Preferences -> Editing -> Grid behaviour.
     bool SingleClickToEditGridCells = true;
     // When true (default), hovering any cell in a grid row tints the whole row so it's easy to
     // tell which row an ID/field belongs to. False restores the old per-cell hover highlight only.
-    // Exposed in Settings -> Preferences -> Appearance.
+    // Exposed in Preferences -> Editing -> Grid behaviour.
     bool HighlightGridRowOnHover = true;
     // When true (default), each sync also fetches the parent issues that the streamed rows
     // reference but the view's query did not return (multi-hop, up to 16 levels) and the
     // children of the streamed rows, so the story-group tree is complete. Off skips both
     // top-ups: missing parents stay absent, their children render as top-level rows, and
-    // descendants the query did not match are not loaded. Exposed in Settings -> Preferences ->
+    // descendants the query did not match are not loaded. Exposed in Preferences ->
     // Editing -> Grid behaviour.
     bool LoadParentIssues = true;
     // Delta reload (docs/plans/active/delta-sync.md): when true (default) a refresh lists the view's tickets
     // with their last-updated stamps and downloads only the ones that changed; the rest come from the local
-    // cache. Off restores the full re-download on every refresh (the kill switch). Exposed in Settings ->
-    // Preferences -> Editing -> Grid behaviour.
+    // cache. Off restores the full re-download on every refresh (the kill switch). Exposed in Preferences ->
+    // Editing -> Grid behaviour.
     bool DeltaSyncEnabled = true;
     // A cached ticket older than this many seconds is downloaded again even when its stamp is unchanged:
     // values copied from OTHER issues (parent summary, link status, sprint, display names) change without
@@ -181,7 +181,7 @@ struct TrackerConfig {
     int LookupCacheTtlSec = 0;
     // When true, the long-text edit modal opens in Preview mode; when false (default) it opens in
     // Edit mode. Either way Ctrl+P still cycles Edit/Split/Preview at runtime.
-    // Exposed in Settings -> Preferences -> Grid.
+    // Exposed in Preferences -> Editing -> Grid behaviour.
     bool DefaultLongTextEditorPreview = false;
     // When true, tracker-changing actions are disabled. Defaults on only for first launch with no setup config.
     bool ReadOnlyMode = false;
@@ -189,7 +189,7 @@ struct TrackerConfig {
     // Until then, the main UI is locked to Preferences -> Tracker so the user can finish setup.
     bool BackendHasBeenReachable = false;
     // Wheel ticks at top/bottom before vertical wheel reroutes to horizontal grid scroll.
-    // Exposed in UI as Settings -> Preferences -> Appearance.
+    // Exposed in Preferences -> Editing -> Grid behaviour.
     int GridEndWheelSwallowsBeforeHorizontal = 15;
     // Main window state restored at launch. X/Y == -1 means "unset; use OS default centring".
     int WindowX = -1;
@@ -210,7 +210,7 @@ struct TrackerConfig {
     // tickets_v2 — re-showing re-seeds). Visible/focused panes are never evicted. 0/negative falls
     // back to the default (4).
     int HiddenPaneResidentCap = 4;
-    // Restores Settings -> Preferences window visibility on launch.
+    // Restores Preferences window visibility on launch.
     bool ShowPreferencesWindow = false;
     // Restores Workspace -> Views & Queries window visibility on launch.
     bool ShowViewsDashboardWindow = true;
