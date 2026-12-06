@@ -30,8 +30,8 @@
 - **Branch**: `claude/w3-filter-without-jql-s6`
 - **Originating plan**: `docs/plans/shipped/input-ux-w3-filter-without-jql.md` (not on this branch yet)
 - **Started**: 2026-12-06T01:32:12Z
-- **Updated**: 2026-12-06T02:47:46Z
-- **Write set** (24 paths):
+- **Updated**: 2026-12-06T05:15:10Z
+- **Write set** (25 paths):
   - `Source/Core/src/Ui/SmatchetGridHeaderUi.cpp`
   - `Source/Core/include/GridPane.h`
   - `Source/Core/include/Ui/SmatchetUiSession.h`
@@ -56,4 +56,5 @@
   - `tests/CMakeLists.txt`
   - `tests/ui/ui_tests_registry.cpp`
   - `docs/self-improvement/categories/test/2026-12-05-bucket-e-has-no-github-or-linear-grid-pane.md`
+  - `tests/ui/grid_header_drag.test.cpp`
 
