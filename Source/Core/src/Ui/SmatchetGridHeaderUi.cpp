@@ -1059,5 +1059,9 @@ void DrawGridHeaderToolbar(AppController& app, UiDrawSession& d, ViewDefinition*
 
     DrawHeaderRightChips(app, d, activeViewForGrid, tickets, readOnlyMode, nowChip, chips);
 
+    // The facet chips are their own row, so the toolbar above keeps its layout; the line under the search box is an
+    // overlay and may cover the row's start while it shows.
+    DrawGridFacetChips(app, d, d.pane(), activeViewForGrid);
+
     ImGui::Separator();
 }

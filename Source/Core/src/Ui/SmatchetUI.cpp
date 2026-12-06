@@ -1425,6 +1425,7 @@ void SmatchetUI::userInfoAddToQuery(AppController& app, UiDrawSession& d, const 
             ToastType::Warning);
         break;
     case ApplyQueryResult::UpdateFailed:
+    case ApplyQueryResult::SourceChanged: // unreachable: no expected query is passed
         break;
     }
 }

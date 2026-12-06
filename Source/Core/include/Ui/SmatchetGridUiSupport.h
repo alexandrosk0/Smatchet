@@ -143,6 +143,11 @@ void DrawGridHeaderToolbar(AppController& app, UiDrawSession& d, ViewDefinition*
                            bool readOnlyMode, Views& viewState, const TrackerConnectivityBannerForUi& trackerBanner,
                            bool embedded);
 
+/// The facet chip row under the toolbar: one chip per condition of `pane`'s own view query, with "+ Filter". A chip
+/// edit is latched as PaneDeferredActionKind::GridFacetApply, never applied here. `activeViewForGrid` is the focused
+/// view; it is read only when it is the pane's own. Defined in SmatchetGridFacetChipsUi.cpp.
+void DrawGridFacetChips(AppController& app, UiDrawSession& d, GridPane& pane, const ViewDefinition* activeViewForGrid);
+
 /// Enqueue half of the grid field-edit pipeline — called once per visible PANE per
 /// frame; folds the pane's freshly committed edits into the session queue
 /// (latest-per-cell). No dispatch / chip decay (review MEDIUM-1 split). Each edit should
