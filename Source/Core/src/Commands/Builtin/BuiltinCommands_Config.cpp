@@ -252,7 +252,10 @@ CommandResult RunConfigSet(const nlohmann::json& args, const CommandContext& ctx
     }
     if (!written) {
         return CommandResult::Failure(ErrorCode::HandlerError,
-                                      "config.set: the settings file could not be written (see the log)");
+                                      key == "vsync"
+                                          ? "config.set: applied live, but the settings file could not be "
+                                            "written (see the log)"
+                                          : "config.set: the settings file could not be written (see the log)");
     }
     nlohmann::json out;
     out["key"] = key;

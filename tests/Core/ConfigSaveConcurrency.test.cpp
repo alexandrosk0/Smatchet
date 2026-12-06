@@ -26,6 +26,7 @@
 #include <atomic>
 #include <chrono>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -835,4 +836,25 @@ TEST_CASE("a failed synchronous Save or Update is handed to the worker and retri
             return c.ReadOnlyMode && c.Domain == "before";
         }));
     }
+}
+
+TEST_CASE("an Update that throws still keeps the failed queued snapshot (#2641)") {
+    smatchet_tests::TestEnvGuard env;
+    FastRetryScope fastRetry;
+    SeedDomain("before");
+    StopWorkerOnExit stopWorker;
+    smatchet::config_save::Start();
+
+    DataSyncFaultScope fault;
+    TrackerConfig edited;
+    edited.TrackerType = "Jira";
+    edited.Domain = "queued";
+    smatchet::config_save::EnqueueTrackerConfig(edited);
+    REQUIRE(WaitForWriteFailureNotice());
+
+    // Update's own work throws after it took the failed snapshot. (Save's throw path has no test input:
+    // its write sanitizes the strings a bad value would need, so nothing in a TrackerConfig makes it throw.)
+    CHECK_THROWS(ConfigManager::Update([](TrackerConfig&) { throw std::runtime_error("mutate failed"); }));
+    fault.Clear();
+    CHECK(WaitForConfigOnDisk([]() { return ConfigManager::Load().Domain == "queued"; }));
 }

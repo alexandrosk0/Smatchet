@@ -395,7 +395,7 @@ void ConfigManager::Save(const TrackerConfig& configIn) {
     std::lock_guard<std::mutex> rmwLock(GetConfigRmwMutexRef());
     TrackerConfig failedPending;
     const bool pendingFailed = DrainPendingTrackerLocked(failedPending);
-    // A failed queued snapshot needs no hand-back on either branch: `configIn` is the newer whole
+    // A failed queued snapshot needs no hand-back on either non-throwing branch: `configIn` is the newer whole
     // image of the same live object (see the header), so it supersedes the snapshot when it lands,
     // and it is what goes back to the worker when it does not.
     bool ok = false;
