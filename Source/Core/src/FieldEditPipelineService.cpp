@@ -485,7 +485,8 @@ VoidResult FieldEditPipelineService::ApplyFieldEditResult(const PendingActionTar
     if (!deps_.HasCache()) {
         return VoidResult::Err(SmatchetLocalization::T(
             "fieldedit.cache_unavailable", "Local cache is unavailable, so this edit cannot be applied. Restart "
-                                           "Smatchet or check Settings -> Preferences -> General -> Local database."));
+                                           "Smatchet or check Preferences -> General -> Local "
+                                           "database."));
     }
     if (issueId.empty()) {
         return VoidResult::Err("Issue id is empty.");

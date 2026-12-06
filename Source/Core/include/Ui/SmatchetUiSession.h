@@ -1087,7 +1087,14 @@ struct UiDrawSession {
     bool gridPaneFocusReassigned = false;
     /// Kinds for the one-frame deferred pane action latch below (multi-grid Slice 3,
     /// plan item 19 — extends Slice 2's refresh-only latch, review MEDIUM-2).
-    enum class PaneDeferredActionKind { None, RefreshView, RefreshViewFull, NewIssueDraft, GridSearchCommit };
+    enum class PaneDeferredActionKind {
+        None,
+        RefreshView,
+        RefreshViewFull,
+        NewIssueDraft,
+        GridSearchCommit,
+        GridFacetApply,
+    };
     /// One-frame deferred toolbar action from a not-yet-focused pane ({paneId, kind}):
     /// acting on the click frame would target the still-focused pane's live context /
     /// active view. The host consumes this AFTER applying the focus/view switch;
@@ -1098,6 +1105,36 @@ struct UiDrawSession {
     /// Carried rather than re-read from the pane at consume time so a keystroke landing in
     /// the same frame cannot alter what the user committed.
     std::string paneDeferredSearchText;
+    /// Payload for GridFacetApply (a facet chip edit; paneDeferredSearchText holds the new query): the query the
+    /// chip was computed from and the id of the view it was read from. The replay drops the edit unless the pane
+    /// still shows that view and the live view still holds that query.
+    std::string paneDeferredFacetSource;
+    std::string paneDeferredFacetViewId;
+    /// Frames a GridFacetApply has waited for its pane's focus switch to be adopted (the drain holds it a few).
+    int paneDeferredFacetWaitFrames = 0;
+    /// The facet picker open in a grid pane's chip row (SmatchetGridFacetChipsUi.cpp). One popup is open at a time,
+    /// so one picker serves every pane. Built once when the popup opens: the chip it edits (-1 = a new condition from
+    /// "+ Filter"), the view and query it was read from, and the options. A tick-box list applies when it closes.
+    struct GridFacetPicker {
+        bool Open = false;
+        bool Multi = false;
+        bool Dirty = false; ///< a tick-box list was changed since it opened
+        bool Negated = false;
+        int ChipIndex = -1;
+        int Dialect = 0; ///< query_facets::FacetDialect the pane's query was read in
+        std::string PaneId;
+        std::string FieldId;
+        std::string Source;
+        std::string ViewId;
+        std::string RecentsScope;
+        std::string Title;
+        std::vector<std::string> Original; ///< the values the edited chip held, in its order
+        std::vector<std::string> Ids;
+        std::vector<std::string> Labels;
+        std::vector<std::string> Reasons; ///< why an option is disabled; empty = it can be picked
+        std::vector<char> Checked;
+    };
+    GridFacetPicker gridFacetPicker;
     std::string focusedPaneId;
     /// ticket-change-monitor: one-shot "scroll this ticket into view" latch. Set by
     /// FocusTicketInGrid (a Notification Center row click) alongside a focus reassignment to the

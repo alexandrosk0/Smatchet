@@ -86,6 +86,8 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         Core/DialogKeysPure.test.cpp
         # The grid search box's mode decision (header-only; reuses ExtractIssueKeyPrefix and the key parsers).
         Core/GridSearchInputClassifier.test.cpp
+        # The facet chips' decisions (header-only Ui/GridFacetChipsPure.h).
+        Core/GridFacetChipsPure.test.cpp
         # The line under the grid search box: which message shows, and the tracker-refusal watch (header-only).
         Core/GridSearchBoxPure.test.cpp
         # Preferences save: trim + site-URL normalisation (the helpers are inline in a private header).
@@ -1412,6 +1414,8 @@ add_executable(SmatchetTests
     # + ParseGitHubIssueKey (GitHubClientHelpers.cpp) — both already linked above,
     # so no new production TU.
     Core/GridSearchInputClassifier.test.cpp
+    # The facet chips' decisions (header-only Ui/GridFacetChipsPure.h; QueryFacetClausesPure.cpp is listed below).
+    Core/GridFacetChipsPure.test.cpp
     # The line under the grid search box (header-only Ui/GridSearchBoxPure.h): line priority, the re-validation
     # key and the tracker-refusal watch. IsBlockingQueryError comes from JqlQueryValidatePure.cpp, linked above.
     Core/GridSearchBoxPure.test.cpp

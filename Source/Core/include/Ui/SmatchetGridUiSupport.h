@@ -9,6 +9,7 @@
 #include "TrackerFieldSchema.h"
 
 #include <cstdint>
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
@@ -142,6 +143,30 @@ void DrawGridHeaderToolbar(AppController& app, UiDrawSession& d, ViewDefinition*
                            const std::vector<TicketGridColumn>& columns, const std::vector<CachedTicket>& tickets,
                            bool readOnlyMode, Views& viewState, const TrackerConnectivityBannerForUi& trackerBanner,
                            bool embedded);
+
+/// What the facet chip row reads from the app for one pane. The toolbar (SmatchetGridHeaderUi.cpp) adapts
+/// AppController to it, so the chip row's TU does not include AppController.h.
+class GridFacetPaneSource {
+  public:
+    /// The pane's resolved-view snapshot (the query its rows were fetched with), or null.
+    virtual std::shared_ptr<const ViewDefinition> ResolvedView(const std::string& paneId) const = 0;
+    /// The pane's saved user roster.
+    virtual const std::vector<TrackerUser>& Roster(const std::string& paneId) const = 0;
+    /// The pane's field catalog, or null.
+    virtual std::shared_ptr<const std::vector<TrackerField>> Catalog(const std::string& paneId) const = 0;
+    /// The pane's cache backend key (tracker, site and account).
+    virtual std::string CacheBackendKey(const std::string& paneId) const = 0;
+    virtual bool TrackerOffline() const = 0;
+
+  protected:
+    ~GridFacetPaneSource() = default;
+};
+
+/// The facet chip row under the toolbar: one chip per condition of `pane`'s own view query, with "+ Filter". A chip
+/// edit is latched as PaneDeferredActionKind::GridFacetApply, never applied here. `activeViewForGrid` is the focused
+/// view; it is read only when it is the pane's own. Defined in SmatchetGridFacetChipsUi.cpp.
+void DrawGridFacetChips(const GridFacetPaneSource& src, UiDrawSession& d, GridPane& pane,
+                        const ViewDefinition* activeViewForGrid);
 
 /// Enqueue half of the grid field-edit pipeline — called once per visible PANE per
 /// frame; folds the pane's freshly committed edits into the session queue

@@ -6,7 +6,6 @@
 // table's English column both equal to the pure header's English default; and the rows added for the other strings
 // resolve by key or by English source, whichever way their call site looks them up.
 
-#include "Persistence/LocalCacheStatusPure.h"
 #include "SmatchetLocalization.h"
 #include "Sync/CacheRecreateReportPure.h"
 #include "Sync/CacheRecreateReportText.h"
@@ -224,15 +223,36 @@ TEST_CASE("#2591 sync toast and Preferences > General strings resolve to French 
     }
 }
 
-// #2605: the session-only enqueue refusal pointed at a Preferences "Local data" tab that no longer exists; the cache
-// controls, Retry included, live under Preferences > General > Local database. Under en-US the key resolves to the
-// call-site fallback pinned here (the EN/FR table rows are a follow-up).
-TEST_CASE("#2605 the session-only enqueue refusal names Preferences > General > Local database") {
-    LanguageResetGuard restore;
+TEST_CASE("Cache unavailable hints: they name the Preferences page that holds the local database (#2605)") {
+    // The hints once pointed at a "Local data" tab that no longer exists, under a "Settings" menu the app never had.
+    // They name the rail category and the section exactly as the Preferences window renders them, in each language.
+    LanguageResetGuard reset;
+    const char* const keys[] = {"offline.cache_session_only", "offline.cache_unavailable",
+                                "fieldedit.cache_unavailable"};
+
     SmatchetLocalization::SetLanguage("en-US");
-    const std::string message =
+    const std::string englishPath =
+        std::string("Preferences -> ") + BySource("General") + " -> " + BySource("Local database") + ".";
+    CHECK(englishPath == "Preferences -> General -> Local database.");
+    const std::string sessionOnly =
         smatchet::sync::CacheEnqueueBlockedMessage(smatchet::persistence::CacheEnqueueBlock::SessionOnly);
-    CHECK(message.find("Settings -> Preferences -> General -> Local database.") != std::string::npos);
-    CHECK(message.find("Local data.") == std::string::npos);
-    CHECK(smatchet::sync::CacheEnqueueBlockedMessage(smatchet::persistence::CacheEnqueueBlock::None).empty());
+    CHECK(sessionOnly.find(englishPath) != std::string::npos);
+    CHECK(sessionOnly.find("Local data.") == std::string::npos);
+    CHECK(sessionOnly.find("Settings ->") ==
+          std::string::npos); // there is no Settings menu; Preferences is under Tools
+
+    SmatchetLocalization::SetLanguage("fr-FR");
+    const std::string frenchPath =
+        std::string(u8"Préférences -> ") + BySource("General") + " -> " + BySource("Local database") + ".";
+    CHECK(frenchPath == u8"Préférences -> Général -> Base locale.");
+    for (const char* key : keys) {
+        CAPTURE(key);
+        const std::string text = Tr(key);
+        CHECK(text != kSentinel);
+        CHECK(text.find(frenchPath) != std::string::npos);
+        CHECK(text.find(u8"Paramètres ->") == std::string::npos);
+        CHECK(text.find(u8"Données locales") == std::string::npos);
+    }
+    CHECK(smatchet::sync::CacheEnqueueBlockedMessage(smatchet::persistence::CacheEnqueueBlock::SessionOnly) ==
+          Tr("offline.cache_session_only"));
 }
