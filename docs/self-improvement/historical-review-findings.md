@@ -11,6 +11,55 @@
 > auto-fixed. User-visible product defects should be elevated to GitHub Issues
 > (ADR-0014); the rest is tech-debt. Newest batch on top.
 
+## Batch 30 — #2599–#2639 + late #2575, #2589 (31-unit sweep, 2026-12-06) — 0 fixed, 8 open
+
+Coverage: **31 PRs as 31 units — 24 reviewed (6 with findings, 18 clean), 7 with no review surface, 0 fully superseded, 0 errored, 0 died.** Net: **0 CRITICAL, 0 HIGH, 1 MEDIUM, 7 LOW** (8 findings, 4 `userVisible`). The 4 `userVisible` findings were filed as Issues #2649–#2652 (ADR-0014), each named on its row below. **The frontier is now #1–#2639 contiguous for PRs merged when the work-list was cut (2026-12-06, develop at `770d14e4e`); the next sweep resumes from #2640, plus #2585, #2627, #2631 and #2635 (open below the frontier at the cut).**
+
+**Range.** Work-list computed by `historical-review-worklist.sh --range 2599 2640 --json` against the GitHub merged list: *{authoritative: 29, scraped: 29, missed: [], covered: 29, units: 29}*, plus two of the three PRs Batch 29 carried forward: #2575 and #2589, both merged since. #2585 (a github-actions bump) is still open and carries forward again. No merge-commit PRs, so no constituent expansion. The highest merged PR at the cut was #2639. Seven units had nothing to review: three whose only surviving lines are rows of the generated `_plan-locks.generated.md` table (#2575, #2614, #2632) and four whose only surviving lines are `merge-snapshots.jsonl` data rows (#2609, #2634, #2637, #2638).
+
+**Method.** The 24 remaining digests (`historical-review-survivors.sh --pr <N> --against origin/develop --context 3`) were split along file and hunk boundaries into 27 chunks (#2608 into three, #2639 into two; one #2608 chunk is a single 80 KB hunk). A three-stage workflow ran at five live agents against a worktree at develop `770d14e4e`: an opus review of each chunk, an opus adversarial verify of every finding against HEAD (confirm, adjust or refute), and two more skeptics on each CRITICAL or HIGH (none this batch). 27 of 27 chunks returned (35 agents, about 2.8M tokens). Of 8 raw findings the verify stage refuted none and adjusted one (F8: wording only). F1 and F4 were also read by hand at the baseline. During the run develop moved by one merge, #2644, a `merge-snapshots.jsonl` row that touches no cited file.
+
+> **Young-slice caveat.** The range spans merges 0 to 2 days old, so nearly every introduced line is alive.
+
+**Headlines.** The W3 filter work (#2618, #2629, #2636, #2639) carries all four product findings: a facet chip applied from an empty search box never shows the tracker's refusal, because the empty box drops the reject watch the chip just armed (F1); no value suggestions after `was not in` (F4); chip labels that keep the old language after a language switch (F6); and a picker that scans every loaded row with a linear duplicate check on the UI thread (F7). The internal LOWs are a stale backlog entry for a flake already fixed (F2), a log line and leaf doc that say "every frame" for a 250 ms retry (F3), and two small per-frame string allocations in grid header draw code (F5, F8).
+
+### Actionable set — every `userVisible` finding (4)
+
+Problem and fix, shortened. The full text of all 8 is in [`historical-review-findings-2026-08-16.jsonl`](historical-review-findings-2026-08-16.jsonl) (`batch: batch-30`, keyed by `pr` + `file` + `line`, with a `disposition` field and the verifier's evidence in `verify`).
+
+**MEDIUM (1)**
+- **F1 · #2618 (5b19cc6d) · `Source/Core/src/Ui/SmatchetGridHeaderUi.cpp:328`** · **userVisible** — `PollGridSearchRejectWatch` drops an armed reject watch whenever the search box is empty. Facet chips never write the box, yet `applyGridFacetEdit` arms the watch after a chip apply, so the next frame disarms it and a chip query the tracker refuses shows no reason. **Fix:** clear on an empty box only when Esc or Clear emptied it (or only for typed watches); add a test for a refused chip apply. → **Issue #2649 (P2).**
+
+**LOW (3)**
+- F4 · #2629 (60f33d00) · `Source/Core/include/Ui/GridSearchBoxPure.h:170` · **userVisible** — `CaretFollowsFieldAndOperator` knows at most two operator words, so after `status was not in ` it looks for a field named `was` / `status was` and offers no value list. **Fix:** treat `was not in` as three operator words; add a doctest. → **Issue #2650 (P3).**
+- F6 · #2639 (770d14e4) · `Source/Core/src/Ui/SmatchetGridFacetChipsUi.cpp:155` · **userVisible** — the facet memo key (view, query, backend, roster size) ignores the language, but the memoized chip labels are localized, so a language switch leaves them in the old language. **Fix:** add a localization generation to the key, or format the localized parts at draw time. → **Issue #2651 (P3).**
+- F7 · #2639 (770d14e4) · `Source/Core/include/Ui/GridFacetChipsPure.h:238` · **userVisible** — `AppendCellValues` dedups with a linear `std::find`, called once per loaded row when a picker opens, on the UI thread: O(rows × distinct values). **Fix:** dedup with an `unordered_set` beside the ordered list. → **Issue #2652 (P3).**
+
+### Internal debt — LOW (4), indexed by file
+
+All `userVisible: false`. One row per file; the problem and fix for each are in [`historical-review-findings-2026-08-16.jsonl`](historical-review-findings-2026-08-16.jsonl).
+
+- `docs/self-improvement/categories/tooling/2026-12-05-coverage-config-save-stop-drain-flake.md` — 1 LOW — #2621:7 (F2)
+- `Source/Core/src/AppController_LocalCacheRebuild.cpp` — 1 LOW — #2628:244 (F3)
+- `Source/Core/src/Ui/SmatchetGridHeaderUi.cpp` — 1 LOW — #2636:604 (F5)
+- `Source/Core/src/Ui/SmatchetGridFacetChipsUi.cpp` — 1 LOW — #2639:498 (F8)
+
+### Open list — one row per PR with an open finding
+
+**STILL OPEN (NOT DONE) — Batch 30, alive at develop `770d14e4e` on 2026-12-06:**
+- **#2618** — F1
+- **#2621** — F2
+- **#2628** — F3
+- **#2629** — F4
+- **#2636** — F5
+- **#2639** — F6, F7, F8
+
+**Clean (18, surviving lines read in full, no finding kept):** #2589, #2599, #2608, #2610, #2611, #2612, #2613, #2615, #2616, #2617, #2619, #2620, #2622, #2623, #2624, #2625, #2626, #2630.
+
+**No review surface (7):** #2575, #2614, #2632 — generated plan-lock table rows only; #2609, #2634, #2637, #2638 — data rows only.
+
+**Fully superseded (0).**
+
 ## Batch 29 — #2493–#2598 + late #2480, #2481, #2485, #2488, #2490 (84-unit sweep, 2026-12-04) — 7 fixed, 39 open
 
 Coverage: **84 PRs as 84 units — 75 reviewed (27 with findings, 48 clean), 5 with no review surface, 4 fully superseded, 0 errored, 0 died.** Net: **0 CRITICAL, 0 HIGH, 7 MEDIUM, 39 LOW** (46 findings, 8 `userVisible`). The 8 `userVisible` findings were filed as Issues #2600–#2607 (ADR-0014), each named on its row below. Three findings were drift in this ledger and are fixed by the PR that records the batch (F7, F8, F9); the other 43 are open. **The frontier is now #1–#2598 contiguous for PRs merged when the work-list was cut (2026-12-04, develop at `e05a33c4a`); the next sweep resumes from #2599, plus #2575, #2585 and #2589 (open below the frontier at the cut).**
@@ -1241,6 +1290,9 @@ PRs or GitHub Issues per ADR-0014. Each item verified still-alive at
   **2026-12-04 — frontier now #1–#2598 (Batch 29) for PRs merged when its
   work-list was cut; the next sweep resumes from #2599 AND must re-check
   #2575, #2585 and #2589 (open below the frontier at the cut).**
+  **2026-12-06 — frontier now #1–#2639 (Batch 30) for PRs merged when its
+  work-list was cut; the next sweep resumes from #2640 AND must re-check
+  #2585, #2627, #2631 and #2635 (open below the frontier at the cut).**
   Build the work-list with `historical-review-worklist.sh --json`: the
   object it emits carries the computed coverage triple alongside the units, and
   passing that whole object as the sweep workflow's `args` makes the workflow
