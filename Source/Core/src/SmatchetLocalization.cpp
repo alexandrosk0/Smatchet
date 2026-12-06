@@ -573,13 +573,13 @@ const TranslationEntry kEntries[] = {
      u8"Cet onglet possède ses propres boutons Save settings et Reload settings."},
     {"prefs.footer.save_sync.help",
      "Save & Sync writes the Tracker tab (and optional Integrations tab when enabled in this build) to "
-     "disk and refreshes the tracker connection. Assistant, Whisper, Local data, Appearance, and template "
+     "disk and refreshes the tracker connection. Assistant, Whisper, Local database, Appearance, and template "
      "settings save automatically when changed. MCP runtime status: Automation -> Agent Bridge (MCP)... "
      "Log level and verbose logging: Inspect -> Runtime Log. The Annotate Analysis tab has its own Save "
      "settings and Reload settings buttons.",
      u8"Enregistrer & synchroniser écrit l'onglet Tracker (et l'onglet Integrations si activé dans "
      u8"cette version) sur le disque et actualise la connexion au tracker. Les réglages Assistant, "
-     u8"Whisper, Données locales, Apparence et modèles s'enregistrent automatiquement dès "
+     u8"Whisper, Base locale, Apparence et modèles s'enregistrent automatiquement dès "
      u8"modification. État d'exécution MCP : Automation -> Agent Bridge (MCP)... Niveau de "
      u8"journalisation et journaux détaillés : Inspect -> Runtime Log. L'onglet Annotate Analysis "
      u8"possède ses propres boutons Save settings et Reload settings."},
@@ -738,24 +738,24 @@ const TranslationEntry kEntries[] = {
     {"prefs.assistant.test_internal_error", "the request could not be completed — check the endpoint URL and try again",
      u8"la requête n'a pas pu aboutir — vérifiez l'URL du point d'accès et réessayez"},
     {"fieldedit.cache_unavailable",
-     "Local cache is unavailable, so this edit cannot be applied. Restart Smatchet or check Settings -> Preferences "
-     "-> Local data.",
+     "Local cache is unavailable, so this edit cannot be applied. Restart Smatchet or check Preferences "
+     "-> General -> Local database.",
      u8"Le cache local est indisponible ; cette modification ne peut pas être appliquée. Redémarrez Smatchet ou "
-     u8"vérifiez Paramètres -> Préférences -> Données locales."},
+     u8"vérifiez Préférences -> Général -> Base locale."},
     {"offline.cache_recreating",
      "The local database is being recreated, so this cannot be queued offline right now. Retry in a moment.",
      u8"La base de données locale est en cours de recréation : cela ne peut pas être mis en file hors ligne "
      u8"pour l'instant. Réessayez dans un instant."},
     {"offline.cache_unavailable",
-     "Local cache is unavailable, so this edit cannot be queued offline. Restart Smatchet or check Settings -> "
-     "Preferences -> Local data.",
+     "Local cache is unavailable, so this edit cannot be queued offline. Restart Smatchet or check Preferences -> "
+     "General -> Local database.",
      u8"Le cache local est indisponible ; cette modification ne peut pas être mise en file hors ligne. Redémarrez "
-     u8"Smatchet ou vérifiez Paramètres -> Préférences -> Données locales."},
+     u8"Smatchet ou vérifiez Préférences -> Général -> Base locale."},
     {"offline.cache_session_only",
-     "The local database could not be opened, so this cannot be queued offline. Restart Smatchet or check Settings "
-     "-> Preferences -> Local data.",
+     "The local database could not be opened, so this cannot be queued offline. Restart Smatchet or check Preferences "
+     "-> General -> Local database.",
      u8"La base de données locale n'a pas pu être ouverte : cela ne peut pas être mis en file hors ligne. Redémarrez "
-     u8"Smatchet ou vérifiez Paramètres -> Préférences -> Données locales."},
+     u8"Smatchet ou vérifiez Préférences -> Général -> Base locale."},
     {"offline.cache_opening",
      "The local database is still opening, so this cannot be queued offline right now. Retry in a moment.",
      u8"La base de données locale est encore en cours d'ouverture : cela ne peut pas être mis en file hors ligne "
@@ -1406,6 +1406,49 @@ const TranslationEntry kEntries[] = {
      u8"Aucun titre ne contient tous les mots tels que saisis : correspondances proches affichées"},
     {"gridsearch.hint_keys", "Search issues: key, query (status = Done), or title text (Ctrl+F)",
      u8"Rechercher des tickets : clé, requête (status = Done) ou texte du titre (Ctrl+F)"},
+    {"gridfacet.field.status", "Status", u8"Statut"},
+    {"gridfacet.field.assignee", "Assignee", u8"Responsable"},
+    {"gridfacet.field.labels", "Labels", u8"Étiquettes"},
+    {"gridfacet.field.priority", "Priority", u8"Priorité"},
+    {"gridfacet.field.issuetype", "Type", u8"Type"},
+    {"gridfacet.field.component", "Component", u8"Composant"},
+    {"gridfacet.field.fixversion", "Fix version", u8"Version corrective"},
+    {"gridfacet.field.resolution", "Resolution", u8"Résolution"},
+    {"gridfacet.field.reporter", "Reporter", u8"Rapporteur"},
+    {"gridfacet.field.project", "Project", u8"Projet"},
+    {"gridfacet.field.team", "Team", u8"Équipe"},
+    {"gridfacet.chip", "%s: %s", u8"%s : %s"},
+    {"gridfacet.chip_not", "%s is not: %s", u8"%s n'est pas : %s"},
+    {"gridfacet.me_short", "me", u8"moi"},
+    {"gridfacet.me", "Me (the signed-in user)", u8"Moi (l'utilisateur connecté)"},
+    {"gridfacet.add", "+ Filter", u8"+ Filtre"},
+    {"gridfacet.add_tooltip", "Add a condition to this view's query",
+     u8"Ajouter une condition à la requête de cette vue"},
+    {"gridfacet.remove", "Remove this condition (Delete)", u8"Retirer cette condition (Suppr)"},
+    {"gridfacet.custom_query", "Custom query", u8"Requête personnalisée"},
+    {"gridfacet.one_more", "1 more condition", u8"1 autre condition"},
+    {"gridfacet.n_more", "%d more conditions", u8"%d autres conditions"},
+    {"gridfacet.ignored_short", "Partly ignored", u8"En partie ignorée"},
+    {"gridfacet.ignored", "This tracker will ignore part of the query: %s",
+     u8"Ce tracker ignorera une partie de la requête : %s"},
+    {"gridfacet.locked", "This query already has a condition on this field that the chips cannot edit",
+     u8"Cette requête contient déjà sur ce champ une condition que les filtres ne peuvent pas modifier"},
+    {"gridfacet.value_unsupported",
+     "This tracker cannot read this value in a filter (a double quote, or a comma in a list)",
+     u8"Ce tracker ne peut pas lire cette valeur dans un filtre (un guillemet, ou une virgule dans une liste)"},
+    {"gridfacet.clear_all", "Clear all", u8"Tout effacer"},
+    {"gridfacet.no_saved_values", "No saved values while the tracker is offline.",
+     u8"Aucune valeur enregistrée tant que le tracker est hors ligne."},
+    {"gridfacet.block.plane", "A Plane view query filters by issue key only, so it takes no filter conditions.",
+     u8"Une requête de vue Plane ne filtre que par clé de ticket : elle n'accepte pas de condition de filtre."},
+    {"gridfacet.block.no_view", "This pane's view is not loaded yet.",
+     u8"La vue de ce volet n'est pas encore chargée."},
+    {"gridfacet.block.custom",
+     "This tracker would drop the parentheses a new condition needs around this query. Edit it in the search box.",
+     u8"Ce tracker supprimerait les parenthèses qu'une nouvelle condition exige autour de cette requête. "
+     u8"Modifiez-la dans la zone de recherche."},
+    {"gridfacet.source_changed", "The view changed. Pick the filter again.",
+     u8"La vue a changé. Choisissez à nouveau le filtre."},
 
     // UX critique pass 2 (UX_DESIGN_CRITIQUE.md §8) — confirmation guards, probe verdicts,
     // and feedback strings added by the pass-2 implementation.

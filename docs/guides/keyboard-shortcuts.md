@@ -308,6 +308,25 @@ No row is highlighted until you press a key:
 The Views editor's query field lists the same recent queries while it is empty; picking
 one fills the field without saving the view.
 
+### Filter chips
+
+Under a Jira, GitHub or Linear pane's toolbar, each condition of the pane's view
+query (status, assignee, labels and a few more fields) is a chip. Changing a chip
+changes the view's query as an unsaved edit, which the Save / Discard strip keeps or
+drops, like a query typed in the search box. **+ Filter** adds a condition. It has no
+default key; bind `grid.search.add_filter` in the keybindings editor, or run it from
+the command palette.
+
+| Keys | Action |
+|---|---|
+| `Enter` / `Space` on a chip | Open its value list |
+| `Delete` on a chip | Remove the condition |
+| `Enter` / `Space` on **+ Filter** | Open the field list |
+
+In a value list, a field that takes several values shows tick boxes: tick them, then
+close the list (`Esc` or a click outside) to apply. A single-value list applies the row
+you pick. A Plane pane has no chips, because a Plane view query filters by issue key only.
+
 ## Grid cell cursor
 
 The ticket grid keeps one **active cell**, drawn with a focus ring. Click a cell to make it the active one, or click a row's ID cell to select the row. With **Single-click to edit grid cells** on (the default) a click on an editable cell also opens its editor when you release over the same cell; with it off a double-click opens it. Dragging from one cell to another selects a range and opens no editor. With the grid focused and no text box in use:
