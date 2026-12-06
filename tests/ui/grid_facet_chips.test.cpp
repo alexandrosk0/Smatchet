@@ -335,7 +335,7 @@ void RegisterAddFilterCommandOpensMenu(ImGuiTestEngine* engine) {
     };
 }
 
-const char* kRefusalReason = "Field 'zqxchiprefused' does not exist or you do not have permission to view it.";
+const char* const kRefusalReason = "Field 'zqxchiprefused' does not exist or you do not have permission to view it.";
 
 bool RefusalShownOn(const GridPane& pane) {
     return pane.gridSearchRejection.Id == TrackerParseExplain::ParseMessageId::QueryRejectedByTracker &&
