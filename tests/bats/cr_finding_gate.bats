@@ -2791,3 +2791,392 @@ resolve_pr() {
     d="${d//\$\{mcf_carried:0:12\}/0123456789ab}"
     [ "${#d}" -le 140 ]
 }
+
+# ----------------------------------------------------------------------------
+# Shape 6: CodeRabbit's v1 actionable-findings layout (#2620, head 7c1694a,
+# review 6204273556, 2026-12-05). The body opens with
+# `<!-- actionable-findings-layout:v1 -->`, lists findings under
+# `## Actionable comments` as `<!-- actionable-inline:<hash> -->` links, and has
+# no "Actionable comments posted: N" line. Shapes 3 and 4 refused it, so every
+# v1 review parked the gate on PENDING. decide() now counts the findings the
+# bodies declare and the CodeRabbit threads on SHA left unresolved. The fixture
+# is that review's body verbatim; the rest of each payload is built here.
+# ----------------------------------------------------------------------------
+
+V1_FIXTURE="tests/fixtures/github/cr_review_v1_layout_pr2620.txt"
+
+# v1_thread <isResolved> [author] [review-commit] [path] [line] -> one
+#   reviewThreads node. The location defaults to the #2620 finding's own
+#   (Source/Core/src/SmatchetLocalization.cpp, line 107), which its body links.
+v1_thread() {
+    printf '{"isResolved":%s,"path":"%s","line":%s,"originalLine":%s,"comments":{"nodes":[{"author":{"login":"%s"},"pullRequestReview":{"commit":{"oid":"%s"}}}]}}' \
+        "$1" "${4:-Source/Core/src/SmatchetLocalization.cpp}" "${5:-107}" "${5:-107}" "${2:-coderabbitai}" "${3:-HEAD}"
+}
+
+# v1_threads [node-json ...] -> a complete one-page reviewThreads object.
+v1_threads() {
+    local IFS=,
+    printf '{"pageInfo":{"hasNextPage":false},"nodes":[%s]}' "$*"
+}
+
+# v1_payload <body-file> <reviewThreads-json|omit> [rollup-nodes-json] [extra-reviews-json] [headRefOid]
+#   -> fixture path. Default rollup: CodeRabbit's check-run finished SUCCESS
+#   ("Finished"), the shape #2620 showed. The v1 review is authored as GraphQL
+#   reports it ("coderabbitai"); "omit" drops reviewThreads entirely.
+v1_payload() {
+    local f="$BATS_TEST_TMPDIR/resp.$RANDOM.json"
+    jq -n --rawfile body "$1" --arg thr "$2" \
+          --argjson roll "${3:-[$(cr_run COMPLETED SUCCESS Finished)]}" \
+          --argjson extra "${4:-[]}" --arg head "${5:-HEAD}" '
+      {data:{repository:{pullRequest:({
+        headRefOid:$head,
+        reviews:{pageInfo:{hasNextPage:false},
+                 nodes:([{author:{login:"coderabbitai"},state:"COMMENTED",
+                          submittedAt:"2026-12-05T16:09:14Z",commit:{oid:"HEAD"},body:$body,
+                          comments:{totalCount:1,nodes:[{replyTo:null}]}}] + $extra)},
+        commits:{nodes:[{commit:{statusCheckRollup:{contexts:{nodes:$roll}}}}]}}
+        + (if $thr == "omit" then {} else {reviewThreads:($thr|fromjson)} end))}}}' > "$f"
+    printf '%s' "$f"
+}
+
+# Body variants, all derived from the real #2620 body.
+#   v1_clean_body: the Actionable section removed (heading + the badge block),
+#     every other section kept, including "Additional comments".
+#   v1_two_findings_body: a second finding in the Major block, badge count 2.
+v1_clean_body() {
+    awk '/^## Actionable comments/{skip=1; next} skip && /^<\/details>$/{skip=0; next} !skip' \
+        "$REPO_ROOT/$V1_FIXTURE"
+}
+# v1_section_body <line ...>: the #2620 body with the Major block under the
+#   heading replaced by the given lines (none -> the heading over "Additional
+#   comments" only, the shape a clean v1 review may keep).
+v1_section_body() {
+    awk -v extra="$(printf '%s\n' "$@")" '
+        /^## Actionable comments/ { print; if (extra != "") printf "\n%s\n", extra; skip = 1; next }
+        skip && /^<\/details>$/   { skip = 0; next }
+        !skip' "$REPO_ROOT/$V1_FIXTURE"
+}
+v1_two_findings_body() {
+    sed -e 's#^\(<li><!-- actionable-inline:\)[0-9a-f]*\( -->.*</li>\)$#&\n\1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\2#' \
+        -e 's#\(alt="Major" src="[^"]*" /></picture></sub>\) 1</summary>#\1 2</summary>#' \
+        "$REPO_ROOT/$V1_FIXTURE"
+}
+v1_file() { local f="$BATS_TEST_TMPDIR/body.$RANDOM.txt"; cat > "$f"; printf '%s' "$f"; }
+
+# v1_retry <fixture> — decide() returned non-terminal. The v1 arm logs why on
+# its retry paths, so the marker is the LAST line; anything posted (a terminal
+# verdict) would end the run before it.
+v1_retry() {
+    local out
+    out="$(real_decide "$1")"
+    echo "decide: $out" >&2
+    [ "$(printf '%s\n' "$out" | tail -n 1)" = retry ]
+    ! printf '%s\n' "$out" | grep -qE '^(success|failure|pending|error): ' || false
+}
+
+V1_RESOLVED_PASS="success: CodeRabbit (v1 layout): 1 actionable finding(s), every CodeRabbit thread on this commit resolved"
+V1_CLEAN_PASS="success: CodeRabbit: 0 actionable findings on current head (v1 layout)"
+v1_open_fail() { printf 'failure: CodeRabbit (v1 layout): %s unresolved CR thread(s), %s actionable finding(s) posted; resolve, then re-run this gate' "$1" "$2"; }
+v1_unthreaded_fail() { printf 'failure: CodeRabbit posted %s actionable finding(s) on current head (v1 layout; not every finding has a CodeRabbit thread to resolve)' "$1"; }
+
+@test "v1 fixture: the #2620 body is the layout this arm keys on (non-vacuity)" {
+    f="$REPO_ROOT/$V1_FIXTURE"
+    grep -qxF '<!-- actionable-findings-layout:v1 -->' "$f"
+    grep -qx '## Actionable comments' "$f"
+    [ "$(grep -c '<!-- actionable-inline:[0-9a-f]* -->' "$f")" -eq 1 ]
+    ! grep -qi 'Actionable comments posted' "$f" || false
+    # Shapes 3 and 4 refuse it (the wedge): findings vocabulary, no nitpicks.
+    grep -qiE "$INCR_FINDINGS_RE" "$f"
+    ! grep -qi 'nitpick comments' "$f" || false
+    # The derived bodies really are what their names say.
+    ! v1_clean_body | grep -q 'actionable-inline:' || false
+    ! v1_clean_body | grep -q '^## Actionable comments' || false
+    ! v1_clean_body | grep -q 'review-finding-badges' || false
+    v1_clean_body | grep -qxF '<!-- actionable-findings-layout:v1 -->'
+    v1_clean_body | grep -q 'Additional comments: 1'
+    [ "$(v1_two_findings_body | grep -c '<!-- actionable-inline:')" -eq 2 ]
+    v1_two_findings_body | grep -q 'alt="Major".* 2</summary>'
+}
+
+@test "v1: the #2620 review with its thread resolved passes (not as a clean credential)" {
+    setup_decide
+    f=$(v1_payload "$REPO_ROOT/$V1_FIXTURE" "$(v1_threads "$(v1_thread true)")")
+    [ "$(real_decide "$f")" = "$V1_RESOLVED_PASS" ]
+}
+
+@test "v1: the #2620 review with its thread still open fails, naming the re-run" {
+    setup_decide
+    f=$(v1_payload "$REPO_ROOT/$V1_FIXTURE" "$(v1_threads "$(v1_thread false)")")
+    [ "$(real_decide "$f")" = "$(v1_open_fail 1 1)" ]
+    # The coderabbitai[bot] spelling of the author is CodeRabbit too.
+    f=$(v1_payload "$REPO_ROOT/$V1_FIXTURE" "$(v1_threads "$(v1_thread false 'coderabbitai[bot]')")")
+    [ "$(real_decide "$f")" = "$(v1_open_fail 1 1)" ]
+}
+
+@test "v1: the verdict is about SHA's threads, not CodeRabbit's check on the live head" {
+    setup_decide
+    local thr open
+    thr="$(v1_threads "$(v1_thread true)")"
+    open="$(v1_threads "$(v1_thread false)")"
+    # CodeRabbit's check ends SUCCESS in the same run that posts findings, so
+    # it is no accept signal: neither a failed / missing check nor a moved head
+    # changes a verdict that rests on SHA's own threads.
+    [ "$(real_decide "$(v1_payload "$REPO_ROOT/$V1_FIXTURE" "$thr" "[$(cr_run COMPLETED FAILURE Failed)]")")" = "$V1_RESOLVED_PASS" ]
+    [ "$(real_decide "$(v1_payload "$REPO_ROOT/$V1_FIXTURE" "$thr" '[]' '[]' OTHER)")" = "$V1_RESOLVED_PASS" ]
+    [ "$(real_decide "$(v1_payload "$REPO_ROOT/$V1_FIXTURE" "$open" "[$(cr_run COMPLETED SUCCESS Finished)]")")" = "$(v1_open_fail 1 1)" ]
+    [ "$(real_decide "$(v1_payload "$REPO_ROOT/$V1_FIXTURE" "$open" '[]' '[]' OTHER)")" = "$(v1_open_fail 1 1)" ]
+}
+
+@test "v1: more declared findings than CodeRabbit threads on SHA fails (a finding never posted inline)" {
+    setup_decide
+    b=$(v1_two_findings_body | v1_file)
+    f=$(v1_payload "$b" "$(v1_threads "$(v1_thread true)")")
+    [ "$(real_decide "$f")" = "$(v1_unthreaded_fail 2)" ]
+    # A resolved CodeRabbit thread on an OLD commit or a human's thread does
+    # not stand in for the missing one.
+    f=$(v1_payload "$b" "$(v1_threads "$(v1_thread true)" "$(v1_thread true coderabbitai OLD)" "$(v1_thread true alexandrosk0)")")
+    [ "$(real_decide "$f")" = "$(v1_unthreaded_fail 2)" ]
+    # Both posted inline and both resolved: the pass, counting 2.
+    f=$(v1_payload "$b" "$(v1_threads "$(v1_thread true)" "$(v1_thread true)")")
+    [ "$(real_decide "$f")" = "success: CodeRabbit (v1 layout): 2 actionable finding(s), every CodeRabbit thread on this commit resolved" ]
+    # One of the two still open.
+    f=$(v1_payload "$b" "$(v1_threads "$(v1_thread true)" "$(v1_thread false)")")
+    [ "$(real_decide "$f")" = "$(v1_open_fail 1 2)" ]
+}
+
+@test "v1: the badge count still counts when the per-finding markers are gone" {
+    setup_decide
+    # A drifted marker name must not lower the count: the Major badge says 1.
+    b=$(sed 's/actionable-inline:/finding-inline:/g' "$REPO_ROOT/$V1_FIXTURE" | v1_file)
+    ! grep -q 'actionable-inline:' "$b" || false
+    [ "$(real_decide "$(v1_payload "$b" "$(v1_threads "$(v1_thread false)")")")" = "$(v1_open_fail 1 1)" ]
+    [ "$(real_decide "$(v1_payload "$b" "$(v1_threads)")")" = "$(v1_unthreaded_fail 1)" ]
+}
+
+@test "v1: a clean v1 review passes in the clean wording the carry-forward accepts" {
+    setup_decide
+    b=$(v1_clean_body | v1_file)
+    [ "$(real_decide "$(v1_payload "$b" "$(v1_threads)")")" = "$V1_CLEAN_PASS" ]
+    [ "$(real_decide "$(v1_payload "$b" "$(v1_threads)" '[]')")" = "$V1_CLEAN_PASS" ]
+    # A human's open thread and a resolved CodeRabbit thread on an OLD commit
+    # are not CodeRabbit threads on SHA.
+    [ "$(real_decide "$(v1_payload "$b" "$(v1_threads "$(v1_thread false alexandrosk0)" "$(v1_thread true coderabbitai OLD)")")")" = "$V1_CLEAN_PASS" ]
+}
+
+@test "v1: the carry-forward takes the clean pass as a credential, never the resolved pass" {
+    re='^(CodeRabbit: 0 actionable findings|CodeRabbit clean (incremental )?review|Merge-only head: )'
+    grep -qF "$re" "$ACTION"
+    [ "${V1_CLEAN_PASS#success: }" != "$V1_CLEAN_PASS" ]
+    [ "${V1_RESOLVED_PASS#success: }" != "$V1_RESOLVED_PASS" ]
+    grep -qE "$re" <<<"${V1_CLEAN_PASS#success: }"
+    ! grep -qE "$re" <<<"${V1_RESOLVED_PASS#success: }" || false
+    # Every v1 failure keeps the "actionable finding" wording the carry-
+    # forward's findings flag keys on, including the 0-declared one.
+    grep -qF 'actionable finding' <<<"$(v1_open_fail 1 0)"
+    grep -qF 'actionable finding' <<<"$(v1_unthreaded_fail 1)"
+}
+
+@test "v1: an open CodeRabbit thread on SHA fails even a clean-bodied review" {
+    setup_decide
+    b=$(v1_clean_body | v1_file)
+    f=$(v1_payload "$b" "$(v1_threads "$(v1_thread true)" "$(v1_thread false)")")
+    [ "$(real_decide "$f")" = "$(v1_open_fail 1 0)" ]
+}
+
+@test "v1: findings this gate can no longer count stay unsettled, never clean" {
+    setup_decide
+    # The heading with nothing counted under it, even over only the body-only
+    # "Additional comments" block: no clean v1 body has been seen, so the gate
+    # does not guess at the HTML beneath the heading.
+    b=$(v1_section_body | v1_file)
+    grep -qx '## Actionable comments' "$b"
+    ! grep -q 'review-finding-badges\|actionable-inline:' "$b" || false
+    v1_retry "$(v1_payload "$b" "$(v1_threads)")"
+    # Unbalanced tags under the heading change nothing.
+    b=$(v1_section_body '<details>' '</details></details>' '1. Major: fix the thing' | v1_file)
+    v1_retry "$(v1_payload "$b" "$(v1_threads)")"
+    # Markers and badges both renamed, the finding posted inline and resolved:
+    # nothing declared, yet a CodeRabbit thread exists on SHA.
+    b=$(sed -e 's/actionable-inline:/finding-inline:/g' -e 's/review-finding-badges/review-badges/g' \
+            "$REPO_ROOT/$V1_FIXTURE" | v1_file)
+    ! grep -q 'review-finding-badges' "$b" || false
+    v1_retry "$(v1_payload "$b" "$(v1_threads "$(v1_thread true)")")"
+    # A count line in some new wording, with no marker.
+    b=$( { v1_clean_body; printf '\n**Actionable comments: 2**\n'; } | v1_file)
+    v1_retry "$(v1_payload "$b" "$(v1_threads)")"
+    # Body-only findings listed under the heading in a shape with no marker,
+    # no badge and no thread: a severity <details> of its own, or a plain line.
+    b=$(v1_section_body '<details>' '<summary>Major (1)</summary>' 'Fix the thing.' '</details>' | v1_file)
+    v1_retry "$(v1_payload "$b" "$(v1_threads)")"
+    b=$(v1_section_body '1. Major: fix the thing' | v1_file)
+    v1_retry "$(v1_payload "$b" "$(v1_threads)")"
+}
+
+@test "v1: review or thread data that cannot be read in full fails closed (retry)" {
+    setup_decide
+    local b=$REPO_ROOT/$V1_FIXTURE
+    v1_retry "$(v1_payload "$b" omit)"
+    v1_retry "$(v1_payload "$b" '{"pageInfo":{"hasNextPage":true},"nodes":[]}')"
+    v1_retry "$(v1_payload "$b" '{"nodes":[]}')"
+    v1_retry "$(v1_payload "$b" "$(v1_threads '{"isResolved":null,"comments":{"nodes":[{"author":{"login":"coderabbitai"},"pullRequestReview":{"commit":{"oid":"HEAD"}}}]}}')")"
+    v1_retry "$(v1_payload "$b" "$(v1_threads '{"isResolved":true,"comments":{"nodes":[]}}')")"
+    v1_retry "$(v1_payload "$b" "$(v1_threads '{"isResolved":true}')")"
+    v1_retry "$(v1_payload "$b" "$(v1_threads '{"isResolved":false,"comments":{"nodes":[null]}}')")"
+    # More review nodes than one page: a later v1 body could be unseen.
+    f=$(v1_payload "$b" "$(v1_threads "$(v1_thread true)")")
+    jq '.data.repository.pullRequest.reviews.pageInfo.hasNextPage = true' "$f" > "$f.2"
+    v1_retry "$f.2"
+    jq 'del(.data.repository.pullRequest.reviews.pageInfo)' "$f" > "$f.3"
+    v1_retry "$f.3"
+}
+
+@test "v1: each finding needs its own thread, at the file and line its link names" {
+    setup_decide
+    # A resolved CodeRabbit thread on SHA at another line, or in another file,
+    # is not the finding's thread.
+    f=$(v1_payload "$REPO_ROOT/$V1_FIXTURE" "$(v1_threads "$(v1_thread true coderabbitai HEAD Source/Core/src/SmatchetLocalization.cpp 108)")")
+    [ "$(real_decide "$f")" = "$(v1_unthreaded_fail 1)" ]
+    f=$(v1_payload "$REPO_ROOT/$V1_FIXTURE" "$(v1_threads "$(v1_thread true coderabbitai HEAD Source/Core/src/Other.cpp 107)")")
+    [ "$(real_decide "$f")" = "$(v1_unthreaded_fail 1)" ]
+    # A finding whose link names no location can never be matched.
+    b=$(sed 's#\(<!-- actionable-inline:[0-9a-f]* -->\)<a href="[^"]*">#\1<a>#' "$REPO_ROOT/$V1_FIXTURE" | v1_file)
+    ! grep -q 'actionable-inline:[0-9a-f]* --><a href=' "$b" || false
+    [ "$(real_decide "$(v1_payload "$b" "$(v1_threads "$(v1_thread true)")")")" = "$(v1_unthreaded_fail 1)" ]
+    # A multi-line link (#L139-L141) matches the thread's end line.
+    b=$(sed 's@SmatchetLocalization.cpp#L107-L107@SmatchetLocalization.cpp#L105-L107@' "$REPO_ROOT/$V1_FIXTURE" | v1_file)
+    grep -q '#L105-L107' "$b"
+    [ "$(real_decide "$(v1_payload "$b" "$(v1_threads "$(v1_thread true)")")")" = "$V1_RESOLVED_PASS" ]
+}
+
+@test "v1: a review still being published in batches stays unsettled" {
+    setup_decide
+    local b1 b2 earlier
+    b1=$(sed 's#batch=1/1#batch=1/2#' "$REPO_ROOT/$V1_FIXTURE" | v1_file)
+    grep -q 'batch=1/2' "$b1"
+    v1_retry "$(v1_payload "$b1" "$(v1_threads "$(v1_thread true)")")"
+    # Batch 2 of 2 on SHA as well: the publication is complete.
+    b2=$(v1_clean_body | sed 's#batch=1/1#batch=2/2#' | v1_file)
+    earlier=$(jq -n --rawfile body "$b2" \
+        '[{author:{login:"coderabbitai"},submittedAt:"2026-12-05T16:09:20Z",commit:{oid:"HEAD"},body:$body,
+           comments:{totalCount:0,nodes:[]}}]')
+    [ "$(real_decide "$(v1_payload "$b1" "$(v1_threads "$(v1_thread true)")" "" "$earlier")")" = "$V1_RESOLVED_PASS" ]
+}
+
+@test "v1: a CodeRabbit thread with no readable review commit counts as open, not a wedge" {
+    setup_decide
+    local orphan_open orphan_done
+    orphan_open='{"isResolved":false,"comments":{"nodes":[{"author":{"login":"coderabbitai"},"pullRequestReview":null}]}}'
+    orphan_done='{"isResolved":true,"comments":{"nodes":[{"author":{"login":"coderabbitai"},"pullRequestReview":{"commit":null}}]}}'
+    [ "$(real_decide "$(v1_payload "$REPO_ROOT/$V1_FIXTURE" "$(v1_threads "$(v1_thread true)" "$orphan_open")")")" = "$(v1_open_fail 1 1)" ]
+    [ "$(real_decide "$(v1_payload "$REPO_ROOT/$V1_FIXTURE" "$(v1_threads "$(v1_thread true)" "$orphan_done")")")" = "$V1_RESOLVED_PASS" ]
+}
+
+@test "v1: a CodeRabbit review in another layout on the same commit keeps it unsettled" {
+    setup_decide
+    local extra
+    extra='[{"author":{"login":"coderabbitai[bot]"},"submittedAt":"2026-12-05T15:00:00Z","commit":{"oid":"HEAD"},
+             "body":"Some review body without the v1 marker","comments":{"totalCount":0,"nodes":[]}}]'
+    v1_retry "$(v1_payload "$REPO_ROOT/$V1_FIXTURE" "$(v1_threads "$(v1_thread true)")" "" "$extra")"
+    # The same review on an OLD commit is not on SHA: no effect.
+    f=$(v1_payload "$REPO_ROOT/$V1_FIXTURE" "$(v1_threads "$(v1_thread true)")" "" "${extra/\"oid\":\"HEAD\"/\"oid\":\"OLD\"}")
+    [ "$(real_decide "$f")" = "$V1_RESOLVED_PASS" ]
+}
+
+@test "v1: an earlier v1 review's findings on the same commit still count (no laundering)" {
+    setup_decide
+    local earlier
+    earlier=$(jq -n --rawfile body "$(v1_two_findings_body | v1_file)" \
+        '[{author:{login:"coderabbitai"},submittedAt:"2026-12-05T15:00:00Z",commit:{oid:"HEAD"},body:$body,
+           comments:{totalCount:2,nodes:[{replyTo:null},{replyTo:null}]}}]')
+    # Latest review is clean; the earlier one declared 2 and only 1 thread exists.
+    f=$(v1_payload "$(v1_clean_body | v1_file)" "$(v1_threads "$(v1_thread true)")" "" "$earlier")
+    [ "$(real_decide "$f")" = "$(v1_unthreaded_fail 2)" ]
+}
+
+@test "v1: a quoted 'Actionable comments posted: 0' in a v1 body is not read as the count" {
+    setup_decide
+    local b
+    # CodeRabbit's finding text naturally quotes the old header on any PR that
+    # touches this gate. The legacy substring parse would take it as the count.
+    b=$(sed '/actionable-inline:/s#</a>#</a> Body lacks the Actionable comments posted: 0 header the gate parses.#' \
+          "$REPO_ROOT/$V1_FIXTURE" | v1_file)
+    grep -q 'Actionable comments posted: 0' "$b"
+    [ "$(real_decide "$(v1_payload "$b" "$(v1_threads "$(v1_thread false)")")")" = "$(v1_open_fail 1 1)" ]
+    [ "$(real_decide "$(v1_payload "$b" "$(v1_threads "$(v1_thread true)")")")" = "$V1_RESOLVED_PASS" ]
+    # With no thread at all the finding is unmatched: a failure, never clean.
+    [ "$(real_decide "$(v1_payload "$b" "$(v1_threads)")")" = "$(v1_unthreaded_fail 1)" ]
+}
+
+@test "v1: a later layout's markers stay unsettled, never handed to the header parse" {
+    setup_decide
+    local b
+    # The next layout bump with a quoted header and an open thread: the
+    # substring parse would read "posted: 0" and post the clean credential.
+    b=$(sed -e 's#actionable-findings-layout:v1#actionable-findings-layout:v2#' \
+            -e '/actionable-inline:/s#</a>#</a> Body lacks the Actionable comments posted: 0 header the gate parses.#' \
+          "$REPO_ROOT/$V1_FIXTURE" | v1_file)
+    ! grep -q 'actionable-findings-layout:v1' "$b"
+    grep -q 'Actionable comments posted: 0' "$b"
+    v1_retry "$(v1_payload "$b" "$(v1_threads "$(v1_thread false)")")"
+    # Only the inline markers left (layout marker renamed away): still unsettled.
+    b=$(sed -e 's#<!-- actionable-findings-layout:v1 -->##' \
+            -e '/actionable-inline:/s#</a>#</a> Actionable comments posted: 0#' \
+          "$REPO_ROOT/$V1_FIXTURE" | v1_file)
+    v1_retry "$(v1_payload "$b" "$(v1_threads "$(v1_thread false)")")"
+}
+
+@test "v1: a later old-layout 'posted: 0' review does not clear an earlier v1 review's findings" {
+    setup_decide
+    local later f
+    later='[{"author":{"login":"coderabbitai[bot]"},"submittedAt":"2026-12-05T17:00:00Z","commit":{"oid":"HEAD"},
+             "body":"**Actionable comments posted: 0**","comments":{"totalCount":0,"nodes":[]}}]'
+    f=$(v1_payload "$REPO_ROOT/$V1_FIXTURE" "$(v1_threads "$(v1_thread false)")" "" "$later")
+    v1_retry "$f"
+    # The same later review alone (no v1 review on SHA) still reads the header.
+    f=$(v1_payload "$REPO_ROOT/$V1_FIXTURE" "$(v1_threads "$(v1_thread false)")" "" "$later")
+    jq '.data.repository.pullRequest.reviews.nodes[0].commit.oid = "OLD"' "$f" > "$f.old"
+    [ "$(real_decide "$f.old")" != "$(v1_open_fail 1 1)" ]
+    case "$(real_decide "$f.old")" in success:*) ;; *) return 1 ;; esac
+}
+
+@test "v1: a findings body past the pipe buffer still decides (pipefail SIGPIPE)" {
+    setup_decide
+    b=$( { cat "$REPO_ROOT/$V1_FIXTURE"; head -c 70000 /dev/zero | tr '\0' 'x'; } | v1_file)
+    [ "$(real_decide "$(v1_payload "$b" "$(v1_threads "$(v1_thread false)")")")" = "$(v1_open_fail 1 1)" ]
+}
+
+@test "v1: every verdict description fits GitHub's 140-char limit at three-digit counts" {
+    local n=0
+    while IFS= read -r d; do
+        n=$((n + 1))
+        d="${d//\$\{v1_open\}/999}"; d="${d//\$\{v1_declared\}/999}"
+        [ "${#d}" -le 140 ] || { echo "too long (${#d}): $d" >&2; return 1; }
+    done < <(sed -n 's/^ *post [a-z]* "\(CodeRabbit[^"]*v1 layout[^"]*\)".*$/\1/p' "$ACTION")
+    [ "$n" -eq 4 ]
+}
+
+@test "the v1 guards are present in the action, not just here" {
+    # Any v1 review on SHA routes to the v1 arm, and the header count is
+    # parsed only when none does (the one place it is parsed at all).
+    grep -qF '| if any($b[]; contains("<!-- actionable-findings-layout:v1 -->")) then "true"' "$ACTION"
+    grep -qF 'elif any($b[]; test("actionable-findings-layout:|actionable-inline:"; "i")) then "other"' "$ACTION"
+    grep -qF 'true)  n="" ;;' "$ACTION"
+    grep -qF 'other) echo "CR finding gate: a CodeRabbit review on ${SHA:0:12} uses a findings layout this gate cannot read; not settled"' "$ACTION"
+    [ "$(grep -c "Actionable comments posted:\[\[:space:\]\]" "$ACTION")" -eq 1 ]
+    grep -qF "false) n=\$(grep -oiE 'Actionable comments posted:[[:space:]]*[0-9]+'" "$ACTION"
+    grep -qF 'if [ "$v1_on_sha" = true ]; then' "$ACTION"
+    grep -qF 'scan("<!-- actionable-inline:([0-9a-f]+) -->\\s*(<a href=' "$ACTION"
+    grep -qF 'elif $pr.reviews.pageInfo.hasNextPage != false then "unknown"' "$ACTION"
+    # The query must keep asking for thread resolution and who opened each one
+    # from which review, or the arm can only ever retry.
+    grep -qF 'reviewThreads(first:100){' "$ACTION"
+    grep -qF 'nodes{ isResolved path line originalLine' "$ACTION"
+    grep -qF 'coderabbit-review-publication v1 publication=' "$ACTION"
+    grep -qF 'comments(first:1){ nodes{ author{login} pullRequestReview{ commit{oid} } } } }' "$ACTION"
+    # The v1 arm runs before shape 3 (inside the header-less branch).
+    [ "$(grep -nF 'if [ "$v1_on_sha" = true ]; then' "$ACTION" | head -1 | cut -d: -f1)" -lt \
+      "$(grep -n "if grep -qiE 'nitpick comments' <<<\"\$body\"" "$ACTION" | cut -d: -f1)" ]
+    # GitHub Actions has no review-thread trigger; a key it does not know
+    # invalidates the whole workflow file (no run, no status, every PR).
+    ! grep -q 'pull_request_review_thread' "$WF" || false
+}
