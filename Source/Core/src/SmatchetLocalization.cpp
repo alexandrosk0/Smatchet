@@ -573,13 +573,13 @@ const TranslationEntry kEntries[] = {
      u8"Cet onglet possède ses propres boutons Save settings et Reload settings."},
     {"prefs.footer.save_sync.help",
      "Save & Sync writes the Tracker tab (and optional Integrations tab when enabled in this build) to "
-     "disk and refreshes the tracker connection. Assistant, Whisper, Local data, Appearance, and template "
+     "disk and refreshes the tracker connection. Assistant, Whisper, Local database, Appearance, and template "
      "settings save automatically when changed. MCP runtime status: Automation -> Agent Bridge (MCP)... "
      "Log level and verbose logging: Inspect -> Runtime Log. The Annotate Analysis tab has its own Save "
      "settings and Reload settings buttons.",
      u8"Enregistrer & synchroniser écrit l'onglet Tracker (et l'onglet Integrations si activé dans "
      u8"cette version) sur le disque et actualise la connexion au tracker. Les réglages Assistant, "
-     u8"Whisper, Données locales, Apparence et modèles s'enregistrent automatiquement dès "
+     u8"Whisper, Base locale, Apparence et modèles s'enregistrent automatiquement dès "
      u8"modification. État d'exécution MCP : Automation -> Agent Bridge (MCP)... Niveau de "
      u8"journalisation et journaux détaillés : Inspect -> Runtime Log. L'onglet Annotate Analysis "
      u8"possède ses propres boutons Save settings et Reload settings."},
@@ -738,24 +738,24 @@ const TranslationEntry kEntries[] = {
     {"prefs.assistant.test_internal_error", "the request could not be completed — check the endpoint URL and try again",
      u8"la requête n'a pas pu aboutir — vérifiez l'URL du point d'accès et réessayez"},
     {"fieldedit.cache_unavailable",
-     "Local cache is unavailable, so this edit cannot be applied. Restart Smatchet or check Settings -> Preferences "
-     "-> Local data.",
+     "Local cache is unavailable, so this edit cannot be applied. Restart Smatchet or check Preferences "
+     "-> General -> Local database.",
      u8"Le cache local est indisponible ; cette modification ne peut pas être appliquée. Redémarrez Smatchet ou "
-     u8"vérifiez Paramètres -> Préférences -> Données locales."},
+     u8"vérifiez Préférences -> Général -> Base locale."},
     {"offline.cache_recreating",
      "The local database is being recreated, so this cannot be queued offline right now. Retry in a moment.",
      u8"La base de données locale est en cours de recréation : cela ne peut pas être mis en file hors ligne "
      u8"pour l'instant. Réessayez dans un instant."},
     {"offline.cache_unavailable",
-     "Local cache is unavailable, so this edit cannot be queued offline. Restart Smatchet or check Settings -> "
-     "Preferences -> Local data.",
+     "Local cache is unavailable, so this edit cannot be queued offline. Restart Smatchet or check Preferences -> "
+     "General -> Local database.",
      u8"Le cache local est indisponible ; cette modification ne peut pas être mise en file hors ligne. Redémarrez "
-     u8"Smatchet ou vérifiez Paramètres -> Préférences -> Données locales."},
+     u8"Smatchet ou vérifiez Préférences -> Général -> Base locale."},
     {"offline.cache_session_only",
-     "The local database could not be opened, so this cannot be queued offline. Restart Smatchet or check Settings "
-     "-> Preferences -> Local data.",
+     "The local database could not be opened, so this cannot be queued offline. Restart Smatchet or check Preferences "
+     "-> General -> Local database.",
      u8"La base de données locale n'a pas pu être ouverte : cela ne peut pas être mis en file hors ligne. Redémarrez "
-     u8"Smatchet ou vérifiez Paramètres -> Préférences -> Données locales."},
+     u8"Smatchet ou vérifiez Préférences -> Général -> Base locale."},
     {"offline.cache_opening",
      "The local database is still opening, so this cannot be queued offline right now. Retry in a moment.",
      u8"La base de données locale est encore en cours d'ouverture : cela ne peut pas être mis en file hors ligne "
