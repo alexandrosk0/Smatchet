@@ -1025,6 +1025,27 @@ void DrawHeaderRightChips(AppController& app, UiDrawSession& d, ViewDefinition* 
         ImGui::PopStyleColor(3);
     }
 }
+
+// The chip row's view of the app (SmatchetGridUiSupport.h): forwards each read to AppController.
+class AppFacetPaneSource final : public GridFacetPaneSource {
+  public:
+    explicit AppFacetPaneSource(const AppController& app) : app_(app) {}
+    std::shared_ptr<const ViewDefinition> ResolvedView(const std::string& paneId) const override {
+        return app_.GetPaneResolvedView(paneId);
+    }
+    const std::vector<TrackerUser>& Roster(const std::string& paneId) const override {
+        return app_.GetPaneAvailableUsers(paneId);
+    }
+    std::shared_ptr<const std::vector<TrackerField>> Catalog(const std::string& paneId) const override {
+        return app_.GetPaneAvailableFields(paneId);
+    }
+    std::string CacheBackendKey(const std::string& paneId) const override { return app_.PaneCacheBackendKey(paneId); }
+    bool TrackerOffline() const override { return app_.IsTrackerOffline(); }
+
+  private:
+    const AppController& app_;
+};
+
 } // namespace
 
 void DrawGridHeaderToolbar(AppController& app, UiDrawSession& d, ViewDefinition*& activeViewForGrid,
@@ -1061,7 +1082,7 @@ void DrawGridHeaderToolbar(AppController& app, UiDrawSession& d, ViewDefinition*
 
     // The facet chips are their own row, so the toolbar above keeps its layout; the line under the search box is an
     // overlay and may cover the row's start while it shows.
-    DrawGridFacetChips(app, d, d.pane(), activeViewForGrid);
+    DrawGridFacetChips(AppFacetPaneSource(app), d, d.pane(), activeViewForGrid);
 
     ImGui::Separator();
 }

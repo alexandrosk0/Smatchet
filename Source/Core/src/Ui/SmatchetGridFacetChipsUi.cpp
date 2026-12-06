@@ -1,11 +1,11 @@
 // The facet chip row under a grid pane's toolbar (docs/plans/input-ux-w3-filter-without-jql.md S6). Each chip is one
-// condition of the pane's own view query (status, assignee, labels, ...): a click opens a value picker, the cross
-// removes it, and "+ Filter" adds one. A chip never writes the view itself: it computes the new query with the pure
-// clause editor (query_facets, through Ui/GridFacetChipsPure.h) and latches it as PaneDeferredActionKind::
-// GridFacetApply with the view id and the query it was computed from. The pane host replays it after the pane loop
-// (applyGridFacetEdit), as an unsaved edit through applyQueryToPaneView, so the Save / Discard strip decides it like a
-// query typed in the search box. The box's own text is never touched, so a title search still narrows the rows the
-// chips fetched.
+// condition of the pane's own view query: status, assignee, labels and so on. A click opens a value picker, the
+// cross removes the chip, and "+ Filter" adds one. A chip never writes the view itself. It computes the new query
+// with the pure clause editor of query_facets, through Ui/GridFacetChipsPure.h, and latches it as
+// PaneDeferredActionKind::GridFacetApply with the view id and the query it was computed from. The pane host replays
+// it after the pane loop (applyGridFacetEdit), as an unsaved edit through applyQueryToPaneView, so the Save /
+// Discard strip decides it like a query typed in the search box. The box's own text is never touched, so a title
+// search still narrows the rows the chips fetched.
 //
 // The chips read the pane's OWN view: the focused view only when it is this pane's (the header's
 // headerViewIsPanesOwn test), else the pane's resolved-view snapshot; never another pane's view standing in. The
@@ -15,7 +15,6 @@
 
 #include "SmatchetGridUiSupport.h"
 
-#include "AppController.h"
 #include "DataFreshnessCue.h"
 #include "FilterDropdown.h"
 #include "GridPane.h"
@@ -34,6 +33,8 @@
 #include "imgui.h"
 
 #include <algorithm>
+#include <cctype>
+#include <cstddef>
 #include <memory>
 #include <string>
 #include <vector>
@@ -46,52 +47,35 @@ namespace gf = smatchet::gridfacets;
 constexpr const char* kFacetMenuPopup = "##grid_facet_menu";
 constexpr const char* kFacetPickerPopup = "##grid_facet_picker";
 
+// The fields a chip can be on, and their English names; the localization key is "gridfacet.field." + the id in
+// lower case.
+const char* const kFacetFieldIds[] = {"status",     "assignee",   "labels",   "priority", "issuetype", "component",
+                                      "fixVersion", "resolution", "reporter", "project",  "team"};
+const char* const kFacetFieldEnglish[] = {"Status",      "Assignee",   "Labels",   "Priority", "Type", "Component",
+                                          "Fix version", "Resolution", "Reporter", "Project",  "Team"};
+static_assert(sizeof(kFacetFieldIds) == sizeof(kFacetFieldEnglish), "one English name per field id");
+
 const char* FacetFieldLabel(const std::string& fieldId) {
-    if (fieldId == "status") {
-        return SmatchetLocalization::T("gridfacet.field.status", "Status");
-    }
-    if (fieldId == "assignee") {
-        return SmatchetLocalization::T("gridfacet.field.assignee", "Assignee");
-    }
-    if (fieldId == "labels") {
-        return SmatchetLocalization::T("gridfacet.field.labels", "Labels");
-    }
-    if (fieldId == "priority") {
-        return SmatchetLocalization::T("gridfacet.field.priority", "Priority");
-    }
-    if (fieldId == "issuetype") {
-        return SmatchetLocalization::T("gridfacet.field.issuetype", "Type");
-    }
-    if (fieldId == "component") {
-        return SmatchetLocalization::T("gridfacet.field.component", "Component");
-    }
-    if (fieldId == "fixVersion") {
-        return SmatchetLocalization::T("gridfacet.field.fixversion", "Fix version");
-    }
-    if (fieldId == "resolution") {
-        return SmatchetLocalization::T("gridfacet.field.resolution", "Resolution");
-    }
-    if (fieldId == "reporter") {
-        return SmatchetLocalization::T("gridfacet.field.reporter", "Reporter");
-    }
-    if (fieldId == "project") {
-        return SmatchetLocalization::T("gridfacet.field.project", "Project");
-    }
-    if (fieldId == "team") {
-        return SmatchetLocalization::T("gridfacet.field.team", "Team");
+    for (std::size_t i = 0; i < sizeof(kFacetFieldIds) / sizeof(kFacetFieldIds[0]); ++i) {
+        if (fieldId == kFacetFieldIds[i]) {
+            std::string key = std::string("gridfacet.field.") + kFacetFieldIds[i];
+            std::transform(key.begin(), key.end(), key.begin(),
+                           [](char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); });
+            return SmatchetLocalization::T(key.c_str(), kFacetFieldEnglish[i]);
+        }
     }
     return fieldId.c_str();
 }
 
 // The pane's own view, or null. The focused view counts only when it is this pane's; otherwise the pane's resolved
 // snapshot (the query its rows were fetched with), held in `hold` for the frame.
-const ViewDefinition* PaneOwnView(const AppController& app, const GridPane& pane,
+const ViewDefinition* PaneOwnView(const GridFacetPaneSource& src, const GridPane& pane,
                                   const ViewDefinition* activeViewForGrid,
                                   std::shared_ptr<const ViewDefinition>& hold) {
     if (activeViewForGrid != nullptr && activeViewForGrid->Id == pane.viewId) {
         return activeViewForGrid;
     }
-    hold = app.GetPaneResolvedView(pane.id);
+    hold = src.ResolvedView(pane.id);
     return hold && hold->Id == pane.viewId ? hold.get() : nullptr;
 }
 
@@ -165,9 +149,9 @@ std::string OtherConditionsLabel(const qf::FacetParse& p) {
 }
 
 // Re-reads the pane's view query only when the view, its query, the pane's backend or the roster changed.
-void RefreshFacetMemo(const AppController& app, GridPane& pane, const ViewDefinition& view, bool hasDialect,
+void RefreshFacetMemo(const GridFacetPaneSource& src, GridPane& pane, const ViewDefinition& view, bool hasDialect,
                       qf::FacetDialect dialect) {
-    const std::vector<TrackerUser>& roster = app.GetPaneAvailableUsers(pane.id);
+    const std::vector<TrackerUser>& roster = src.Roster(pane.id);
     if (pane.facetParsed && pane.facetViewId == view.Id && pane.facetSource == view.Jql &&
         pane.facetBackend == pane.backendKey && pane.facetRosterSize == roster.size()) {
         return;
@@ -215,10 +199,10 @@ const TrackerField* FindCatalogField(const std::vector<TrackerField>* fields, co
 }
 
 // The values a non-person field's picker lists: the field's fixed names, the pane's catalog, then the loaded rows.
-std::vector<std::string> CandidateValues(const AppController& app, const GridPane& pane, qf::FacetDialect dialect,
+std::vector<std::string> CandidateValues(const GridFacetPaneSource& src, const GridPane& pane, qf::FacetDialect dialect,
                                          const std::string& fieldId) {
     std::vector<std::string> out = gf::FixedPickerValues(dialect, fieldId);
-    const std::shared_ptr<const std::vector<TrackerField>> catalog = app.GetPaneAvailableFields(pane.id);
+    const std::shared_ptr<const std::vector<TrackerField>> catalog = src.Catalog(pane.id);
     if (const TrackerField* f = FindCatalogField(catalog.get(), fieldId)) {
         for (const TrackerFieldOption& o : f->AllowedValueOptions) {
             gf::AppendCellValues(o.Value, out);
@@ -258,8 +242,8 @@ void AddPickerOption(UiDrawSession::GridFacetPicker& pk, qf::FacetDialect dialec
 
 // Opens the picker for chip `chipIndex` (or a new condition on `fieldId` when it is negative), built once from the
 // pane's own lists. Nothing here sends a request.
-void BuildFacetPicker(const AppController& app, UiDrawSession& d, const GridPane& pane, const ViewDefinition& view,
-                      qf::FacetDialect dialect, int chipIndex, const std::string& fieldId) {
+void BuildFacetPicker(const GridFacetPaneSource& src, UiDrawSession& d, const GridPane& pane,
+                      const ViewDefinition& view, qf::FacetDialect dialect, int chipIndex, const std::string& fieldId) {
     UiDrawSession::GridFacetPicker& pk = d.gridFacetPicker;
     pk = UiDrawSession::GridFacetPicker();
     pk.Open = true;
@@ -270,7 +254,7 @@ void BuildFacetPicker(const AppController& app, UiDrawSession& d, const GridPane
     pk.Source = view.Jql;
     pk.ViewId = view.Id;
     pk.Multi = gf::PickerIsMulti(dialect, fieldId);
-    pk.RecentsScope = smatchet::recents::MakeScopeKey(app.PaneCacheBackendKey(pane.id), fieldId);
+    pk.RecentsScope = smatchet::recents::MakeScopeKey(src.CacheBackendKey(pane.id), fieldId);
     pk.Title = FacetFieldLabel(fieldId);
     std::vector<std::string> current;
     if (chipIndex >= 0 && static_cast<std::size_t>(chipIndex) < pane.facetParse.Clauses.size()) {
@@ -285,21 +269,20 @@ void BuildFacetPicker(const AppController& app, UiDrawSession& d, const GridPane
     if (gf::IsUserField(fieldId)) {
         AddPickerOption(pk, dialect, gf::kCurrentUserValue,
                         SmatchetLocalization::T("gridfacet.me", "Me (the signed-in user)"), current);
-        for (const TrackerUser& u : app.GetPaneAvailableUsers(pane.id)) {
+        for (const TrackerUser& u : src.Roster(pane.id)) {
             const std::string value = gf::UserQueryValue(dialect, u.AccountId, u.DisplayName);
             if (u.Active && !value.empty()) {
                 AddPickerOption(pk, dialect, value, u.DisplayName.empty() ? value : u.DisplayName, current);
             }
         }
     } else {
-        for (const std::string& v : CandidateValues(app, pane, dialect, fieldId)) {
+        for (const std::string& v : CandidateValues(src, pane, dialect, fieldId)) {
             AddPickerOption(pk, dialect, v, v, current);
         }
     }
     // A value the chip holds stays listed (ticked) even when no list names it, so editing never drops it unseen.
     for (const std::string& v : current) {
-        AddPickerOption(pk, dialect, v, ChipValueLabel(dialect, fieldId, v, app.GetPaneAvailableUsers(pane.id)),
-                        current);
+        AddPickerOption(pk, dialect, v, ChipValueLabel(dialect, fieldId, v, src.Roster(pane.id)), current);
     }
 }
 
@@ -330,7 +313,7 @@ void ApplyFacetPicker(UiDrawSession& d, const GridPane& pane, std::vector<std::s
     LatchFacetApply(d, pane, gf::QueryAfterPick(pk.Source, dialect, parse, pk.ChipIndex, clause), pk.Source, pk.ViewId);
 }
 
-void DrawFacetPicker(const AppController& app, UiDrawSession& d, const GridPane& pane) {
+void DrawFacetPicker(const GridFacetPaneSource& src, UiDrawSession& d, const GridPane& pane) {
     UiDrawSession::GridFacetPicker& pk = d.gridFacetPicker;
     const bool mine = pk.Open && pk.PaneId == pane.id;
     if (!ImGui::BeginPopup(kFacetPickerPopup)) {
@@ -355,7 +338,7 @@ void DrawFacetPicker(const AppController& app, UiDrawSession& d, const GridPane&
         return;
     }
     ImGui::TextDisabled("%s", pk.Title.c_str());
-    const bool offline = app.IsTrackerOffline();
+    const bool offline = src.TrackerOffline();
     if (offline) {
         DataFreshnessCue::Draw(smatchet::offline::DataFreshness::CachedOffline);
     }
@@ -477,14 +460,15 @@ void DrawOtherConditionsChip(const GridPane& pane) {
 
 } // namespace
 
-void DrawGridFacetChips(AppController& app, UiDrawSession& d, GridPane& pane, const ViewDefinition* activeViewForGrid) {
+void DrawGridFacetChips(const GridFacetPaneSource& src, UiDrawSession& d, GridPane& pane,
+                        const ViewDefinition* activeViewForGrid) {
     qf::FacetDialect dialect = qf::FacetDialect::Jql;
     const bool hasDialect =
         gf::DialectForBackend(smatchet::gridsearch::GridSearchBackendFromKey(pane.backendKey), dialect);
     std::shared_ptr<const ViewDefinition> hold;
-    const ViewDefinition* view = PaneOwnView(app, pane, activeViewForGrid, hold);
+    const ViewDefinition* view = PaneOwnView(src, pane, activeViewForGrid, hold);
     if (view != nullptr) {
-        RefreshFacetMemo(app, pane, *view, hasDialect, dialect);
+        RefreshFacetMemo(src, pane, *view, hasDialect, dialect);
     }
     static const qf::FacetParse kNoParse;
     static const std::string kNoQuery;
@@ -534,7 +518,7 @@ void DrawGridFacetChips(AppController& app, UiDrawSession& d, GridPane& pane, co
 
     // The open picker's close is read first, so a tick-box list closed by this frame's click is applied before a
     // click on another chip or menu row replaces it.
-    DrawFacetPicker(app, d, pane);
+    DrawFacetPicker(src, d, pane);
     std::string pickField;
     int pickChip = -1;
     if (view != nullptr && hasDialect) {
@@ -544,7 +528,7 @@ void DrawGridFacetChips(AppController& app, UiDrawSession& d, GridPane& pane, co
             pickChip = openChip;
         }
         if (!pickField.empty()) {
-            BuildFacetPicker(app, d, pane, *view, dialect, pickChip, pickField);
+            BuildFacetPicker(src, d, pane, *view, dialect, pickChip, pickField);
             ImGui::OpenPopup(kFacetPickerPopup);
         }
         if (removeChip >= 0) {
