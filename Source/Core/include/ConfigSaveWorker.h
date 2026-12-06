@@ -27,8 +27,13 @@ void Start();
 /// a caller that keeps enqueuing), leaving at most one more pass of at most one write per kind. A
 /// stop slower than 250 ms is logged with `LOG_WARN`. Idempotent — safe when not running, and a
 /// second `Stop()` while one is draining returns at once; `Start()` is refused until `Stop()`
-/// returns. After return, `Enqueue*` save synchronously on the caller.
+/// returns. After return, `Enqueue*` save synchronously on the caller. A synchronous save made
+/// while a `Stop()` is still in progress waits for the worker to exit, so it is written after
+/// anything older the worker still holds.
 void Stop();
+
+/// Test seam: true from a Stop()'s entry until it has joined the worker.
+bool StoppingForTest();
 
 /// Enqueue the latest `TrackerConfig` snapshot (coalesced; only the most recent is written when the
 /// worker wakes). If the worker isn't running (tests / CLI / pre-init / post-shutdown), saves

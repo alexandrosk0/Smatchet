@@ -27,7 +27,11 @@ namespace {
 // intake still OPEN, so a concurrent Enqueue* coalesces latest-wins into its slot instead of saving
 // synchronously beside an older snapshot of the same kind that the worker would then write over it.
 // Once the slots are empty it closes the intake (`running = false`, from then on Enqueue* saves on
-// its caller) and joins, so what is left is the pass already in flight. The wait is bounded by work,
+// its caller) and joins, so what is left is the pass already in flight. The worker also closes the
+// intake itself, under the same lock as its last empty-slots check, before it exits: an enqueue
+// after that check can never land in a slot nobody will drain. A synchronous save made while a
+// Stop() is in progress waits for the worker to exit first (WaitForStoppingWorkerToExit), so it is
+// written after any older snapshot the worker still holds, never before it. The wait is bounded by work,
 // not by a clock: at most the pass in flight plus one pass over the slots, one write per kind.
 // kStopCloseIntakeAfter only stops a caller that keeps enqueuing from holding the intake open; it
 // closes the intake and the worker still writes what is queued. Joining (never detaching) is the
@@ -48,6 +52,11 @@ struct WorkerState {
     // remove the new worker's hook.
     bool stopping = false;
     std::atomic<bool> shouldStop{false};
+    // Set by the worker, under mtx, as it exits; reset by Start(). exitCv is notified then and when a
+    // Stop() finishes. The worker keeps `cv` to itself.
+    bool workerExited = false;
+    std::condition_variable exitCv;
+    std::thread::id workerId;
 
     // Coalescing slots: at most one pending snapshot per config-kind; latest wins.
     bool trackerDirty = false;
@@ -180,6 +189,11 @@ void WorkerLoop() {
             std::unique_lock<std::mutex> lk(s.mtx);
             s.cv.wait(lk, [&s]() { return s.shouldStop.load(std::memory_order_acquire) || HasPendingLocked(s); });
             if (s.shouldStop.load(std::memory_order_acquire) && !HasPendingLocked(s)) {
+                // Close the intake under the same lock as this check: an Enqueue* after it saves on
+                // its caller instead of filling a slot that nothing would drain.
+                s.running = false;
+                s.workerExited = true;
+                s.exitCv.notify_all();
                 return;
             }
         }
@@ -202,8 +216,16 @@ void Start() {
     }
     s.shouldStop.store(false, std::memory_order_release);
     s.running = true;
+    s.workerExited = false;
     smatchet::config_save_queue::SetTakePendingHook(&TakePendingTracker);
     s.thread = std::thread(WorkerLoop);
+    s.workerId = s.thread.get_id();
+}
+
+bool StoppingForTest() {
+    auto& s = State();
+    std::lock_guard<std::mutex> lk(s.mtx);
+    return s.stopping;
 }
 
 void Stop() {
@@ -255,6 +277,7 @@ void Stop() {
         std::lock_guard<std::mutex> lk(s.mtx);
         s.stopping = false;
     }
+    s.exitCv.notify_all();
 
     const long long waitedMs = static_cast<long long>(
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count());
@@ -263,6 +286,20 @@ void Stop() {
                  intakeClosedByCap ? " (closed the intake early: a caller kept enqueuing)" : "");
     }
 }
+
+namespace {
+// A synchronous fallback save made while a Stop() is in progress: the intake is closed but the worker
+// may still be writing a snapshot it already took (the 2 s cap, or its last pass). Wait for it to
+// exit so this newer write lands after that older one. Bounded by the worker's remaining work. The
+// worker thread itself never waits here.
+void WaitForStoppingWorkerToExit(WorkerState& s) {
+    std::unique_lock<std::mutex> lk(s.mtx);
+    if (std::this_thread::get_id() == s.workerId) {
+        return;
+    }
+    s.exitCv.wait(lk, [&s]() { return !s.stopping || s.workerExited; });
+}
+} // namespace
 
 void EnqueueTrackerConfig(const TrackerConfig& cfg) {
     auto& s = State();
@@ -285,8 +322,9 @@ void EnqueueTrackerConfig(const TrackerConfig& cfg) {
         s.cv.notify_one();
         return;
     }
-    // Worker not running — save synchronously so the write is never lost. RMW-serialized, so safe
-    // even if it races the worker on another path.
+    // Worker not running — save synchronously so the write is never lost, after a stopping worker's
+    // last write (WaitForStoppingWorkerToExit).
+    WaitForStoppingWorkerToExit(s);
     try {
         ConfigManager::Save(outgoing);
     } catch (...) { // catch-all-ok: Save logs; never propagate from a fire-and-forget save.
@@ -308,6 +346,7 @@ void EnqueueAnnotateConfig(const AnnotateAnalysisConfig& cfg) {
         s.cv.notify_one();
         return;
     }
+    WaitForStoppingWorkerToExit(s);
     try {
         ConfigManager::SaveAnnotateAnalysis(cfg);
     } catch (...) { // catch-all-ok: see above.
@@ -331,6 +370,7 @@ void EnqueuePersistentViews(const PersistentViewsFile& disk) {
     }
     // Worker not running (tests / CLI / pre-init / post-shutdown) — do the read-modify-write on
     // the caller so the views write is never lost.
+    WaitForStoppingWorkerToExit(s);
     try {
         WritePersistentViews(disk);
     } catch (...) { // catch-all-ok: see above.
@@ -351,6 +391,7 @@ void EnqueueConfigJsonKey(const std::string& key, const nlohmann::json& value) {
         s.cv.notify_one();
         return;
     }
+    WaitForStoppingWorkerToExit(s);
     try {
         std::map<std::string, nlohmann::json> one;
         one[key] = value;
