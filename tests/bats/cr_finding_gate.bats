@@ -3137,6 +3137,17 @@ v1_unthreaded_fail() { printf 'failure: CodeRabbit posted %s actionable finding(
     v1_retry "$(v1_payload "$b" "$(v1_threads "$(v1_thread true)")")"
 }
 
+@test "v1: a finding title quoting a layout token without its comment delimiters does not wedge" {
+    setup_decide
+    local b
+    # A review of this gate's own marker logic carries such titles as link text.
+    b=$(sed '/actionable-inline:/s#</a>#</a> Reject actionable-findings-layout:v2 and actionable-inline: tokens#' \
+          "$REPO_ROOT/$V1_FIXTURE" | v1_file)
+    grep -q 'Reject actionable-findings-layout:v2' "$b"
+    [ "$(real_decide "$(v1_payload "$b" "$(v1_threads "$(v1_thread true)")")")" = "$V1_RESOLVED_PASS" ]
+    [ "$(real_decide "$(v1_payload "$b" "$(v1_threads "$(v1_thread false)")")")" = "$(v1_open_fail 1 1)" ]
+}
+
 @test "v1: an unresolved thread whose first-comment author is unreadable retries, not dropped" {
     setup_decide
     local nullauth gone
@@ -3183,11 +3194,13 @@ v1_unthreaded_fail() { printf 'failure: CodeRabbit posted %s actionable finding(
 @test "the v1 guards are present in the action, not just here" {
     # Any v1 review on SHA routes to the v1 arm, and the header count is
     # parsed only when none does (the one place it is parsed at all).
-    grep -qF '| if any($b[]; gsub("<!-- actionable-findings-layout:v1 -->"; "") | test("actionable-findings-layout:"; "i")) then "other"' "$ACTION"
+    grep -qF '| if any($b[]; gsub("<!-- actionable-findings-layout:v1 -->"; "") | test("<!--\\s*actionable-findings-layout:"; "i")) then "other"' "$ACTION"
     grep -qF 'elif any($b[]; contains("<!-- actionable-findings-layout:v1 -->")) then "true"' "$ACTION"
-    grep -qF 'elif any($b[]; test("actionable-inline:"; "i")) then "other"' "$ACTION"
-    # An unresolved thread with no readable first-comment author retries.
-    grep -qF 'and ((.comments.nodes[0].author.login // "") == ""))) then "unknown"' "$ACTION"
+    grep -qF 'elif any($b[]; test("<!--\\s*actionable-inline:"; "i")) then "other"' "$ACTION"
+    # An unresolved thread with no readable first-comment author retries, with
+    # a message that names the cause.
+    grep -qF 'and ((.comments.nodes[0].author.login // "") == "")) then "unauthored"' "$ACTION"
+    grep -qF 'unauthored)' "$ACTION"
     grep -qF 'true)  n="" ;;' "$ACTION"
     grep -qF 'other) echo "CR finding gate: a CodeRabbit review on ${SHA:0:12} uses a findings layout this gate cannot read; not settled"' "$ACTION"
     [ "$(grep -c "Actionable comments posted:\[\[:space:\]\]" "$ACTION")" -eq 1 ]

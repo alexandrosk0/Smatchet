@@ -1143,7 +1143,10 @@ runs:
           # same quoted header, so it retries rather than falling to the parse.
           # The other-version check runs FIRST and on the body with the v1
           # marker removed, so a body carrying both v1 and v2 markers is
-          # "other" too and never reaches the v1 arm. Unreadable -> retry.
+          # "other" too and never reaches the v1 arm. Only the HTML-comment
+          # form counts: a finding title is free text in a v1 body, and one
+          # that merely names a marker token must not wedge the gate.
+          # Unreadable -> retry.
           local v1_on_sha
           v1_on_sha=$(printf '%s' "$resp" | CR_SHA="$SHA" jq -r '
             .data.repository.pullRequest as $pr
@@ -1153,9 +1156,9 @@ runs:
                          and (.commit.oid // "") == $oid
                          and ((.body // "") | test("\\S")))
                 | .body ] as $b
-            | if any($b[]; gsub("<!-- actionable-findings-layout:v1 -->"; "") | test("actionable-findings-layout:"; "i")) then "other"
+            | if any($b[]; gsub("<!-- actionable-findings-layout:v1 -->"; "") | test("<!--\\s*actionable-findings-layout:"; "i")) then "other"
               elif any($b[]; contains("<!-- actionable-findings-layout:v1 -->")) then "true"
-              elif any($b[]; test("actionable-inline:"; "i")) then "other"
+              elif any($b[]; test("<!--\\s*actionable-inline:"; "i")) then "other"
               else "false" end
             ' 2>/dev/null) || v1_on_sha=""
           v1_on_sha="${v1_on_sha//$'\r'/}"
@@ -1269,9 +1272,9 @@ runs:
                   elif any($t.nodes[]; (.isResolved | type) != "boolean"
                                        or ((.comments.nodes // null) | type) != "array"
                                        or (.comments.nodes | length) == 0
-                                       or (.comments.nodes[0] | type) != "object"
-                                       or ((.isResolved | not)
-                                           and ((.comments.nodes[0].author.login // "") == ""))) then "unknown"
+                                       or (.comments.nodes[0] | type) != "object") then "unknown"
+                  elif any($t.nodes[]; (.isResolved | not)
+                                       and ((.comments.nodes[0].author.login // "") == "")) then "unauthored"
                   else
                     [ $t.nodes[] | select(.comments.nodes[0] | is_cr) ] as $crt
                     | [ $crt[] | select((.comments.nodes[0].pullRequestReview.commit.oid // "") == $oid) ] as $mine
@@ -1293,6 +1296,9 @@ runs:
               v1_declared="" v1_open="" v1_threads="" v1_digit="" v1_heading="" v1_unmatched=""
               read -r v1_declared v1_open v1_threads v1_digit v1_heading v1_unmatched <<<"$v1_counts"
               case "$v1_counts" in
+                unauthored)
+                  echo "CR finding gate: an unresolved review thread on ${SHA:0:12} has no readable first-comment author (a deleted account?); resolve it, then re-run this gate"
+                  return 1 ;;
                 mixed)
                   echo "CR finding gate: a v1-layout review on ${SHA:0:12} sits beside a CodeRabbit review in another layout; not settled"
                   return 1 ;;
