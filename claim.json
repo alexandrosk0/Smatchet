@@ -1,0 +1,1 @@
+{"branch":"claude/fix-2649-reject-watch","notes":"Fixes #2649","originating_plan":"","owner":"orchestrator","schema":"smatchet-plan-lock/1","slug":"fix-2649-chip-reject-watch","started":"2026-12-06T17:09:12Z","updated":"2026-12-06T17:09:12Z","write_set":["Source/Core/src/Ui/SmatchetGridHeaderUi.cpp","tests/ui/grid_facet_chips.test.cpp"]}
