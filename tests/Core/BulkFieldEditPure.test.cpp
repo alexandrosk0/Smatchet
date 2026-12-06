@@ -529,3 +529,14 @@ TEST_CASE("GridRectSelection::Remap keeps the Shift anchor row on its issue") {
     sel.ClearAll();
     CHECK(sel.PrimaryIssueId.empty());
 }
+
+TEST_CASE("CountUnreportedRefusals: a refusal is reported once, compared cell by cell") {
+    using smatchet::grid::bulk::CountUnreportedRefusals;
+    // Pre-flight skipped column 0 (reported); at Apply column 0 is refused again: nothing new to report.
+    CHECK(CountUnreportedRefusals({1, 0, 0}, {1, 0, 0}) == 0);
+    // Column 0 became writable, columns 1 and 2 are now refused: two new refusals, not 2 - 1.
+    CHECK(CountUnreportedRefusals({0, 1, 1}, {1, 0, 0}) == 2);
+    // No pre-flight report at all (or a shorter mask): every refusal is new.
+    CHECK(CountUnreportedRefusals({1, 1}, {}) == 2);
+    CHECK(CountUnreportedRefusals({0, 0}, {0, 0}) == 0);
+}

@@ -25,11 +25,27 @@ inline bool ShouldKickInitialSync(std::chrono::steady_clock::time_point now, boo
     return !initialSyncKicked && now >= syncRetryAfter;
 }
 
-/// True when a global Jira site switch must re-arm this pane's first-sync latch: a pane other than the focused one
-/// (the caller re-syncs that one) whose cache key is of kind "Jira" (CacheBackendKeyKind; a pane's key names its site,
-/// "Jira@<host>#<account>", so it is never compared to the bare kind).
-inline bool ShouldRearmPaneAfterJiraSiteSwitch(bool isFocused, const std::string& cacheKeyKind) {
-    return !isFocused && cacheKeyKind == "Jira";
+/// True when a global Jira site switch must re-sync this pane on the new site: a pane other than the focused one (the
+/// caller re-syncs that one) whose cache key is of kind "Jira" (`paneKeyKind`, from CacheBackendKeyKind: a pane's key
+/// names its site, "Jira@<host>#<account>", so it is never compared to the bare kind). Every such pane is re-armed,
+/// even one whose key already names the new site: its key is stamped only when a kick lands, so during A -> B -> A a
+/// pane still stamped A may have a B kick in flight, and only the re-arm's epoch advance drops that kick.
+inline bool ShouldRearmPaneAfterJiraSiteSwitch(bool isFocused, const std::string& paneKeyKind) {
+    return !isFocused && paneKeyKind == "Jira";
+}
+
+/// True when a re-armed pane's in-memory field catalog must be reset: its stamped key (`paneKey`) names another site
+/// than `newSiteKey`. A pane already stamped with the new site keeps its catalog; no catalog for another site can be
+/// loaded or in flight for it, since a pane fetches its catalog only after a kick lands and stamps its key.
+inline bool PaneCatalogNeedsSiteReset(const std::string& paneKey, const std::string& newSiteKey) {
+    return paneKey != newSiteKey;
+}
+
+/// True when a sync kick captured at `capturedEpoch` is still the pane's latest request. A site-switch re-arm advances
+/// the pane's epoch, so a kick prepared for an earlier site (A -> B -> A before it lands) is dropped instead of
+/// landing after the newer one: the backend generation alone does not catch it when the newer kick swapped nothing.
+inline bool PaneSyncKickEpochCurrent(std::uint64_t capturedEpoch, std::uint64_t currentEpoch) {
+    return capturedEpoch == currentEpoch;
 }
 
 /// True when a kick captured against `capturedGeneration` may still apply: the context is

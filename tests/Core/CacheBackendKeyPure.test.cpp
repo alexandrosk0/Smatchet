@@ -9,6 +9,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <string>
 #include <utility>
 #include <vector>
@@ -250,14 +251,33 @@ TEST_CASE("ConfiguredCacheBackendKeys is the over-inclusive set of keys the conf
     CHECK(ConfiguredCacheBackendKeys(cfg, {}).size() >= 1u);
 }
 
-TEST_CASE("Jira site switch: every other Jira pane is re-armed, whatever site its key names (#2446)") {
+TEST_CASE(
+    "Jira site switch: every other Jira pane is re-armed; only a pane on another site loses its catalog (#2446)") {
+    using smatchet::PaneCatalogNeedsSiteReset;
     using smatchet::ShouldRearmPaneAfterJiraSiteSwitch;
+    const std::string siteA = "Jira@a.atlassian.net#0123abcd";
+    const std::string siteB = "Jira@b.atlassian.net#0123abcd";
     // A live Jira pane's key names its site and account: its kind is still "Jira".
-    CHECK(ShouldRearmPaneAfterJiraSiteSwitch(false, CacheBackendKeyKind("Jira@acme.atlassian.net#0123abcd")));
-    CHECK(ShouldRearmPaneAfterJiraSiteSwitch(false, CacheBackendKeyKind("Jira:acme.atlassian.net")));
+    CHECK(ShouldRearmPaneAfterJiraSiteSwitch(false, CacheBackendKeyKind(siteA)));
+    CHECK(ShouldRearmPaneAfterJiraSiteSwitch(false, CacheBackendKeyKind("Jira:a.atlassian.net")));
     CHECK(ShouldRearmPaneAfterJiraSiteSwitch(false, CacheBackendKeyKind("Jira")));
-    // The focused pane is re-synced by the caller; other trackers do not depend on the Jira site.
-    CHECK_FALSE(ShouldRearmPaneAfterJiraSiteSwitch(true, CacheBackendKeyKind("Jira@acme.atlassian.net#0123abcd")));
+    // A pane already stamped with the new site is still re-armed (a kick for another site may be in flight)...
+    CHECK(ShouldRearmPaneAfterJiraSiteSwitch(false, CacheBackendKeyKind(siteB)));
+    // ...but keeps its catalog; a pane stamped with the old site has its catalog reset.
+    CHECK_FALSE(PaneCatalogNeedsSiteReset(siteB, siteB));
+    CHECK(PaneCatalogNeedsSiteReset(siteA, siteB));
+    // The focused pane is reset by the caller; other trackers do not depend on the Jira site.
+    CHECK_FALSE(ShouldRearmPaneAfterJiraSiteSwitch(true, CacheBackendKeyKind(siteA)));
     CHECK_FALSE(ShouldRearmPaneAfterJiraSiteSwitch(false, CacheBackendKeyKind("Plane")));
     CHECK_FALSE(ShouldRearmPaneAfterJiraSiteSwitch(false, CacheBackendKeyKind("")));
+}
+
+TEST_CASE("Jira site switch: a kick prepared before a re-arm is superseded (A -> B -> A)") {
+    using smatchet::PaneSyncKickEpochCurrent;
+    std::uint64_t epoch = 0;
+    const std::uint64_t kickForB = ++epoch;                 // switch A -> B re-arms, then the B kick captures the epoch
+    const std::uint64_t kickForA = ++epoch;                 // switch B -> A re-arms before the B kick lands
+    CHECK_FALSE(PaneSyncKickEpochCurrent(kickForB, epoch)); // the stale B kick is dropped, whichever lands first
+    CHECK(PaneSyncKickEpochCurrent(kickForA, epoch));
+    CHECK(PaneSyncKickEpochCurrent(0, 0)); // no switch at all: every kick applies as before
 }

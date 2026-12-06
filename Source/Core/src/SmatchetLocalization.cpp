@@ -1105,6 +1105,13 @@ const TranslationEntry kEntries[] = {
     {"annotate.loading_cl", "Loading CL info…", u8"Chargement des infos CL…"},
     {"annotate.no_describe", "(no describe details)", u8"(aucun détail describe)"},
     {"annotate.max_frames", "Max frames", u8"Nombre max de frames"},
+    {"annotate.options_hint", "Annotate options: Preferences → Annotate.",
+     u8"Options d’annotation : Préférences → Annoter."},
+    {"annotate.options_help",
+     "Max frames, ignore list and Jira callstack source are configured under Preferences → Annotate; P4 tools under "
+     "Preferences → Connections → Perforce.",
+     u8"Le nombre max de frames, la liste d’exclusion et la source des callstacks Jira se règlent dans Préférences → "
+     u8"Annoter ; les outils P4 dans Préférences → Connexions → Perforce."},
     {"annotate.p4_executable", "P4 executable", u8"Exécutable P4"},
     {"annotate.p4vc_executable", "p4vc executable", u8"Exécutable p4vc"},
     {"annotate.timelapse_cmd", "Timelapse cmd (optional)", u8"Commande Timelapse (facultative)"},

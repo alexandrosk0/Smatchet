@@ -13,6 +13,7 @@
 #include "Tracker/TrackerFieldSchema.h"
 #include "Ui/ToastHistoryPure.h" // ToastType
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -91,6 +92,21 @@ BulkFieldKind ClassifyBulkField(const TrackerField& field);
 bool IsMultiValueKind(BulkFieldKind kind);
 
 BulkSummary Summarize(const BulkFieldEditJob& job);
+
+/// How many cells refused at queue time the user has not been told about yet. Both masks hold one entry per column
+/// write (nonzero = refused now / skipped and reported by the pre-flight); a shorter `reportedAt` reports nothing for
+/// the missing columns. Compared cell by cell, never by total: a cell the pre-flight skipped that became writable must
+/// not hide a new refusal of another cell.
+inline int CountUnreportedRefusals(const std::vector<char>& refusedAt, const std::vector<char>& reportedAt) {
+    int count = 0;
+    for (std::size_t i = 0; i < refusedAt.size(); ++i) {
+        const bool reported = i < reportedAt.size() && reportedAt[i] != 0;
+        if (refusedAt[i] != 0 && !reported) {
+            ++count;
+        }
+    }
+    return count;
+}
 
 /// "3 saved, 1 queued, 2 failed, 1 skipped" (zero parts omitted, localized) and the toast severity for the same
 /// counts; shared by the grid's summary toast and the ticket.set_field_bulk worker's toast.
