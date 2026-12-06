@@ -31,8 +31,12 @@ a v1 review with N > 0 open findings posts failure.
 ## Approach
 
 A new arm in decide() handles the v1 layout. It runs first in the header-less
-branch, and only when the latest on-SHA review body carries the exact
-`actionable-findings-layout:v1` marker.
+branch, whenever any non-blank CodeRabbit review on SHA carries the exact
+`actionable-findings-layout:v1` marker. That check runs before the
+`Actionable comments posted: N` header is parsed. A v1 body has no real
+header, so a parse that ran first would take one quoted in a finding's text as
+the count. A later old-layout review on SHA also cannot clear an earlier v1
+review this way: the arm's mixed-layout guard retries.
 
 The arm works from two counts:
 
@@ -172,6 +176,8 @@ N/A: a single slice, the CI gate (`.github/`), owned by this session.
   - mixed layouts → retry;
   - an earlier same-SHA review is not laundered;
   - a body over 64 KB;
+  - a quoted `Actionable comments posted: 0` inside a v1 body is not the count;
+  - a later old-layout `posted: 0` review on SHA → retry, not clean;
   - descriptions ≤ 140 chars;
   - guard-present asserts.
 - **Live**: the real decide() against #2620's live GraphQL response passes.
@@ -189,7 +195,10 @@ N/A: a single slice, the CI gate (`.github/`), owned by this session.
   - the batch-publication wait;
   - the strict no-heading rule for the clean pass, which replaced an HTML-depth
     parser that had holes;
-  - a guard against a null first comment.
+  - a guard against a null first comment;
+  - routing any v1 review on SHA past the header parse. A review found two
+    clean-credential bypasses: a quoted `Actionable comments posted: 0` in a
+    v1 finding, and a later old-layout `posted: 0` review on the same SHA.
 - **Manual residue**: none.
 
 ## Open questions

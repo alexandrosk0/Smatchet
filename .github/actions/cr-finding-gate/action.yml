@@ -1137,7 +1137,10 @@ runs:
           # count and post the clean credential over open findings. And a later
           # old-layout "posted: 0" review on SHA must not clear an earlier v1
           # review's findings: the v1 arm's mixed-layout guard retries instead.
-          # Unreadable -> retry.
+          # A findings-layout or actionable-inline marker of any other version
+          # ("other") is a layout this gate cannot read and would hand the
+          # substring parse the same quoted header, so it retries rather than
+          # falling to the parse. Unreadable -> retry.
           local v1_on_sha
           v1_on_sha=$(printf '%s' "$resp" | CR_SHA="$SHA" jq -r '
             .data.repository.pullRequest as $pr
@@ -1146,14 +1149,18 @@ runs:
                 | select((.author.login == "coderabbitai" or .author.login == "coderabbitai[bot]")
                          and (.commit.oid // "") == $oid
                          and ((.body // "") | test("\\S")))
-                | .body | contains("<!-- actionable-findings-layout:v1 -->") ]
-            | any
+                | .body ] as $b
+            | if any($b[]; contains("<!-- actionable-findings-layout:v1 -->")) then "true"
+              elif any($b[]; test("actionable-findings-layout:|actionable-inline:"; "i")) then "other"
+              else "false" end
             ' 2>/dev/null) || v1_on_sha=""
           v1_on_sha="${v1_on_sha//$'\r'/}"
           case "$v1_on_sha" in
             true)  n="" ;;
             false) n=$(grep -oiE 'Actionable comments posted:[[:space:]]*[0-9]+' <<<"$body" \
                          | grep -oE '[0-9]+' | head -1 || true) ;;
+            other) echo "CR finding gate: a CodeRabbit review on ${SHA:0:12} uses a findings layout this gate cannot read; not settled"
+                   return 1 ;;
             *)     echo "CR finding gate: CodeRabbit reviews on ${SHA:0:12} could not be read for their layout; retrying"
                    return 1 ;;
           esac
@@ -1223,9 +1230,8 @@ runs:
             # "Additional comments" (body-only, marked unverified) are not
             # counted, the same as the pre-v1 header, which never counted the
             # outside-diff or nitpick body sections. Keyed on the exact v1
-            # marker on any CodeRabbit review on SHA (v1_on_sha, above), so a
-            # later layout falls through to the fail-closed retry at the end of
-            # this branch.
+            # marker on any CodeRabbit review on SHA (v1_on_sha, above); a
+            # later layout's marker retries there, before any count is parsed.
             if [ "$v1_on_sha" = true ]; then
               local v1_counts v1_declared v1_open v1_threads v1_digit v1_heading v1_unmatched
               v1_counts=$(printf '%s' "$resp" | CR_SHA="$SHA" CR_ACTIONABLE_DIGIT_RE="$actionable_digit_re" jq -r '

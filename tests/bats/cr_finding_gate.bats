@@ -3107,6 +3107,24 @@ v1_unthreaded_fail() { printf 'failure: CodeRabbit posted %s actionable finding(
     [ "$(real_decide "$(v1_payload "$b" "$(v1_threads)")")" = "$(v1_unthreaded_fail 1)" ]
 }
 
+@test "v1: a later layout's markers stay unsettled, never handed to the header parse" {
+    setup_decide
+    local b
+    # The next layout bump with a quoted header and an open thread: the
+    # substring parse would read "posted: 0" and post the clean credential.
+    b=$(sed -e 's#actionable-findings-layout:v1#actionable-findings-layout:v2#' \
+            -e '/actionable-inline:/s#</a>#</a> Body lacks the Actionable comments posted: 0 header the gate parses.#' \
+          "$REPO_ROOT/$V1_FIXTURE" | v1_file)
+    ! grep -q 'actionable-findings-layout:v1' "$b"
+    grep -q 'Actionable comments posted: 0' "$b"
+    v1_retry "$(v1_payload "$b" "$(v1_threads "$(v1_thread false)")")"
+    # Only the inline markers left (layout marker renamed away): still unsettled.
+    b=$(sed -e 's#<!-- actionable-findings-layout:v1 -->##' \
+            -e '/actionable-inline:/s#</a>#</a> Actionable comments posted: 0#' \
+          "$REPO_ROOT/$V1_FIXTURE" | v1_file)
+    v1_retry "$(v1_payload "$b" "$(v1_threads "$(v1_thread false)")")"
+}
+
 @test "v1: a later old-layout 'posted: 0' review does not clear an earlier v1 review's findings" {
     setup_decide
     local later f
@@ -3140,8 +3158,10 @@ v1_unthreaded_fail() { printf 'failure: CodeRabbit posted %s actionable finding(
 @test "the v1 guards are present in the action, not just here" {
     # Any v1 review on SHA routes to the v1 arm, and the header count is
     # parsed only when none does (the one place it is parsed at all).
-    grep -qF '| .body | contains("<!-- actionable-findings-layout:v1 -->") ]' "$ACTION"
+    grep -qF '| if any($b[]; contains("<!-- actionable-findings-layout:v1 -->")) then "true"' "$ACTION"
+    grep -qF 'elif any($b[]; test("actionable-findings-layout:|actionable-inline:"; "i")) then "other"' "$ACTION"
     grep -qF 'true)  n="" ;;' "$ACTION"
+    grep -qF 'other) echo "CR finding gate: a CodeRabbit review on ${SHA:0:12} uses a findings layout this gate cannot read; not settled"' "$ACTION"
     [ "$(grep -c "Actionable comments posted:\[\[:space:\]\]" "$ACTION")" -eq 1 ]
     grep -qF "false) n=\$(grep -oiE 'Actionable comments posted:[[:space:]]*[0-9]+'" "$ACTION"
     grep -qF 'if [ "$v1_on_sha" = true ]; then' "$ACTION"
