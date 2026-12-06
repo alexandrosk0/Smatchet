@@ -78,8 +78,8 @@ inline bool ShouldEndInlineEdit(bool escapePressed, bool explicitSubmit, bool de
 //   dragging     - ImGui::IsMouseDragging(0): held + moved past the drag threshold = scroll.
 // Desktop never calls this — it keeps its own click/double-click expression inline so its codegen
 // stays byte-identical; this models ONLY the new touch branch.
-inline bool ShouldOpenCellEditorByLongPress(bool cellHovered, bool primaryDown, float heldSeconds,
-                                            bool dragging, float longPressThresholdSeconds) {
+inline bool ShouldOpenCellEditorByLongPress(bool cellHovered, bool primaryDown, float heldSeconds, bool dragging,
+                                            float longPressThresholdSeconds) {
     return cellHovered && primaryDown && heldSeconds >= longPressThresholdSeconds && !dragging;
 }
 
@@ -102,8 +102,7 @@ inline bool ShouldCommitTouchPopupEdit(bool savePressed, bool valueChanged) {
 // all dismiss the popup; the caller PUTs via ShouldCommitTouchPopupEdit only when Save fired on a
 // real change, otherwise it closes with no mutation. Mirrors ShouldEndInlineEdit for popups: the
 // session always ends on any of these so the editor never sticks open after a Back / tap-away.
-inline bool ShouldCloseTouchPopupEdit(bool savePressed, bool cancelPressed, bool dismissedByTapAway,
-                                      bool backPressed) {
+inline bool ShouldCloseTouchPopupEdit(bool savePressed, bool cancelPressed, bool dismissedByTapAway, bool backPressed) {
     return savePressed || cancelPressed || dismissedByTapAway || backPressed;
 }
 
