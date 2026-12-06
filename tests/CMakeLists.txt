@@ -347,6 +347,10 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         #     FakeConnectivityDeps / FakeTrackerClient).
         Core/ConnectivityMonitorService.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/ConnectivityMonitorService.cpp"
+        # LuaScriptLibraryService (AppController decomposition): the sol-free Lua script-file + consent
+        # cluster behind ILuaScriptLibraryDeps, driven by a header-only fake against an isolated config.
+        Core/LuaScriptLibraryService.test.cpp
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/LuaScriptLibraryService.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/ProjectResolver.cpp"
         # ConfigManager closure (split across 4 TUs). TicketSyncService calls
         # ConfigManager::Load / LoadViewsOrBootstrap / NormalizeViewsBackendKey, which
@@ -944,9 +948,10 @@ add_executable(SmatchetTests
     # script consent gate. No production TU to link.
     Core/Sha256.test.cpp
     # Lua script consent gate — pure decision core (LuaScriptConsent.h): fingerprint +
-    # approve/block + kill-switch. Header-only; the AppController-side I/O + wiring is exercised
-    # by the Windows build, not this doctest rig.
+    # approve/block + kill-switch. Header-only; the I/O around it is LuaScriptLibraryService (next).
     Core/LuaScriptConsent.test.cpp
+    # LuaScriptLibraryService: the consent gate's AppController-side I/O, now behind ILuaScriptLibraryDeps.
+    Core/LuaScriptLibraryService.test.cpp
     # --- Test-coverage backlog installment: previously-untested pure Core TUs -----------------
     # NavigationHistory — back/forward JQL stack (dedup, forward-truncate, 200-entry cap).
     Core/NavigationHistory.test.cpp
@@ -1790,6 +1795,8 @@ add_executable(SmatchetTests
     # (TrackerHttpPure.cpp / TrackerHttpUtils.cpp, both already linked into this target). cpr/ImGui/
     # SQLite-free; Core/ConnectivityMonitorService.test.cpp drives it via header-only fakes.
     "${CMAKE_SOURCE_DIR}/Source/Core/src/ConnectivityMonitorService.cpp"
+    # LuaScriptLibraryService (AppController decomposition): ConfigManager + LuaScriptConsent (header-only).
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/LuaScriptLibraryService.cpp"
     # AttachmentAppUpdateService (AppController god-object decomposition Phase 4). Pulls <cpr/cpr.h>
     # (attachment download + GitHub update query) + ConfigManager + BuildTrackerBasicAuthHeader
     # (TrackerHttpUtils.cpp, linked just below) + AttachmentMimeUtils (header-only) + nlohmann. The

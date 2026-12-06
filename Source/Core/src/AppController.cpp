@@ -178,6 +178,9 @@ AppController::AppController()
     focusedContextPtr_ = gridContexts_.find(kDefaultPaneId)->second.get();
 }
 
+// Never null: impl_ is built in the ctor init list, before any plugin OnEarlyInit or Initialize call (#2144).
+LuaScriptLibraryService& AppController::luaScriptLibrary() const { return impl_->luaScriptLibrary_; }
+
 // Sol-free accessor to the Lua binding host. AppController::Impl implements ILuaBindingHost in
 // the Lua build; returns nullptr in the no-Lua build (Impl has no such base there). Keeps sol2
 // out of AppController.h — hardening #19c. (ILuaBindingHost is complete here via AppControllerImpl.h.)

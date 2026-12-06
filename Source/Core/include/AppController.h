@@ -157,6 +157,7 @@ class ConnectivityMonitorService;
 class AttachmentAppUpdateService;
 class IssueTransitionsCacheService;
 class LuaAutomationHost;
+class LuaScriptLibraryService;
 class ProjectComponentsCacheService;
 struct TrackerActivityEntry;
 struct TrackerActivityProgress;
@@ -2157,8 +2158,12 @@ class AppController : public IAppThreading,
     /// plugin `OnEarlyInit` runs BEFORE `Initialize` (#2144): hosts configure the runtime asset
     /// directory during bootstrap, so the root is knowable there even though the member is not
     /// assigned yet. Returns empty — never a cwd-relative path — when no asset directory is
-    /// configured, keeping resolution and enumeration fail-closed.
+    /// configured, keeping resolution and enumeration fail-closed. Delegates to LuaScriptLibraryService.
     std::string LuaScriptsRootDirectory() const;
+
+    /// The Lua script-file + consent service. Owned by Impl and built in the ctor, so it is live for the
+    /// pre-Initialize plugin OnEarlyInit callers (#2144). Defined in AppController.cpp, where Impl is complete.
+    LuaScriptLibraryService& luaScriptLibrary() const;
 
     /// Prefetch `issueKeys` from one latched backend into its cache namespace (not the focused pane's):
     /// e.g. a re-read after a write sent to a PendingActionTarget. Skips keys already in flight, and keys

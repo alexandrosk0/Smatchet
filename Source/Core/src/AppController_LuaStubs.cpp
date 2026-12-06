@@ -15,7 +15,8 @@
 
 void AppController::InitLua() {}
 
-// `ListLuaScriptFiles` is defined unconditionally in AppController.cpp; do NOT redeclare it
+// `ListLuaScriptFiles` is defined unconditionally (AppController_LuaScriptFiles.cpp delegates to
+// LuaScriptLibraryService.cpp); do NOT redeclare it
 // here or the linker reports a multiple-definition error in the no-Lua build (pre-existing
 // quirk; the Scripts/ enumeration does not actually depend on Lua being compiled in).
 
