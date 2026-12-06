@@ -838,7 +838,7 @@ TEST_CASE("a failed synchronous Save or Update is handed to the worker and retri
     }
 }
 
-TEST_CASE("an Update that throws still keeps the failed queued snapshot (#2641)") {
+TEST_CASE("a Save or Update that throws still keeps the failed queued snapshot (#2641)") {
     smatchet_tests::TestEnvGuard env;
     FastRetryScope fastRetry;
     SeedDomain("before");
@@ -852,9 +852,16 @@ TEST_CASE("an Update that throws still keeps the failed queued snapshot (#2641)"
     smatchet::config_save::EnqueueTrackerConfig(edited);
     REQUIRE(WaitForWriteFailureNotice());
 
-    // Update's own work throws after it took the failed snapshot. (Save's throw path has no test input:
-    // its write sanitizes the strings a bad value would need, so nothing in a TrackerConfig makes it throw.)
-    CHECK_THROWS(ConfigManager::Update([](TrackerConfig&) { throw std::runtime_error("mutate failed"); }));
+    SUBCASE("Update") {
+        // Its own work throws after it took the failed snapshot.
+        CHECK_THROWS(ConfigManager::Update([](TrackerConfig&) { throw std::runtime_error("mutate failed"); }));
+    }
+    SUBCASE("Save") {
+        // Its own image cannot be serialized: a value that is not valid UTF-8 fails the dump.
+        TrackerConfig bad = edited;
+        bad.MobileHomePage = std::string("\xff\xfe");
+        CHECK_THROWS(ConfigManager::Save(bad));
+    }
     fault.Clear();
     CHECK(WaitForConfigOnDisk([]() { return ConfigManager::Load().Domain == "queued"; }));
 }
