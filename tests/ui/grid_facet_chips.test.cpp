@@ -12,6 +12,7 @@
 //   3. + Filter on an OR query wraps it, and the added condition is a chip that can be removed.
 //   4. A pick on the second of two status chips changes the second clause only.
 //   5. grid.search.add_filter opens the menu.
+//   6. A chip applied from an empty search box shows the tracker's refusal under the box, and Esc clears it.
 //
 // The GitHub, Linear and Plane cases (a GitHub `is:closed` opening its chip, a locked field, the single-select label
 // picker, a disabled + Filter on Plane) need a pane on those trackers, which the harness cannot make
@@ -24,9 +25,13 @@
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
 #include "Commands/Scenarios/UiTestScenario.h" // SmatchetActiveUiTestAppController
+#include "FakeTrackerClient.h"                 // SetFetchIssuesError: the tracker refuses the chip's query
 #include "GridPane.h"
+#include "ITrackerBackend.h"
 #include "SmatchetUiSession.h" // UiDrawSession, focusedPane(), the deferred-action latch
 #include "Tracker/QueryFacetClausesPure.h"
+#include "Tracker/TrackerFieldValueParseExplain.h"
+#include "Ui/SmatchetInlineError.h" // InlineErrorTextForTests: the line under the box
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -36,6 +41,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <future>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -329,6 +335,70 @@ void RegisterAddFilterCommandOpensMenu(ImGuiTestEngine* engine) {
     };
 }
 
+const char* kRefusalReason = "Field 'zqxchiprefused' does not exist or you do not have permission to view it.";
+
+bool RefusalShownOn(const GridPane& pane) {
+    return pane.gridSearchRejection.Id == TrackerParseExplain::ParseMessageId::QueryRejectedByTracker &&
+           pane.gridSearchRejection.Arg == kRefusalReason;
+}
+
+// A chip applied from an empty search box arms the same reject watch as a typed apply: the tracker's refusal shows
+// under the box even though the box stays empty, and Esc in the box clears it.
+void RegisterChipRefusalShownFromEmptyBox(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridFacetChips", "ChipFromEmptyBox_TrackerRefusalShown_EscClears");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = PrepareChips(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        const std::vector<CachedTicket> rows = app->GetActiveTickets();
+        std::shared_ptr<ITrackerBackend> hold = app->BackendShared();
+        auto* fake = dynamic_cast<smatchet_tests::FakeTrackerClient*>(hold.get());
+        IM_CHECK_NO_RET(fake != nullptr);
+        if (fake == nullptr) {
+            return;
+        }
+        const std::string base = PaneQuery();
+        const std::string viewId = g_ui.focusedPane().viewId;
+        g_ui.focusedPane().gridSearchBuf[0] = '\0';
+        fake->SetFetchIssuesError(TrackerErrorInvalidRequest(kRefusalReason, 400));
+        smatchet::ui::ResetInlineErrorForTests();
+
+        const std::string withChip = WithClause(base, "status", "Open");
+        Latch(withChip, base, viewId);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return PaneQuery() == withChip; })); // the chip apply went through
+        IM_CHECK_NO_RET(g_ui.focusedPane().gridSearchBuf[0] == '\0');              // and left the box empty
+        const bool refused = YieldUntil(ctx, [] { return RefusalShownOn(g_ui.focusedPane()); }, 1200);
+        IM_CHECK_NO_RET(refused);
+        if (refused) { // the line is drawn under the empty box, in the tracker's own words
+            const std::string expected =
+                TrackerParseExplain::DescribeParseMessage(g_ui.focusedPane().gridSearchRejection);
+            IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return smatchet::ui::InlineErrorTextForTests() == expected; }));
+            IM_CHECK_NO_RET(expected.find(kRefusalReason) != std::string::npos);
+        }
+
+        // Esc in the box drops the answer (a first Esc may only close the recents list the empty box shows).
+        ctx->SetRef(kPrimaryWindow);
+        ctx->ItemInput("##GridFilter");
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield();
+        if (g_ui.focusedPane().gridSearchRejection.IsError()) {
+            ctx->KeyPress(ImGuiKey_Escape);
+        }
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.focusedPane().gridSearchRejection.IsError(); }));
+
+        // Teardown: the fixture's rows again (set while no sync runs: the worker reads them unguarded), and the view's
+        // query as it was.
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return !app->IsSyncPendingOrActive(); }));
+        fake->SetFetchIssuesResult(rows, /*fullSyncCompleted=*/true);
+        Latch(base, PaneQuery(), viewId);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return PaneQuery() == base; }));
+        app->SyncWithBackend();
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return !app->IsSyncPendingOrActive(); }));
+        smatchet::ui::ResetInlineErrorForTests();
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterGridFacetChipsTests(ImGuiTestEngine* engine) {
@@ -337,6 +407,7 @@ extern "C" void SmatchetRegisterGridFacetChipsTests(ImGuiTestEngine* engine) {
     RegisterOrQueryWrapsAndChipRemoves(engine);
     RegisterSecondOfTwoChipsEdited(engine);
     RegisterAddFilterCommandOpensMenu(engine);
+    RegisterChipRefusalShownFromEmptyBox(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

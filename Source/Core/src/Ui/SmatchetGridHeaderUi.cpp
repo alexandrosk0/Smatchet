@@ -283,8 +283,8 @@ const char* GridSearchModeTooltip(smatchet::gridsearch::GridSearchInputKind kind
     }
 }
 
-// Drops the tracker's answer to the box's last apply and stops waiting for it: the next edit and a view switch
-// make it describe a query that is no longer there.
+// Drops the tracker's answer to the box's last apply and stops waiting for it: an edit, Esc, Clear, a view switch or
+// another change of the view's query make it describe a query that is no longer there.
 void ClearGridSearchRejection(GridPane& pane) {
     pane.gridSearchRejection = TrackerParseExplain::ParseMessage();
     pane.gridSearchRejectWatch.Armed = false;
@@ -319,13 +319,18 @@ void RefreshGridSearchValidation(const AppController& app, GridPane& pane,
 
 // Reads the tracker's answer to the box's last apply from this pane's own sync stats, at most every 250 ms and
 // whether or not the pane is focused (each pane counts its own request ids, so the focused pane's stats would be
-// another tracker's answer). A view switch drops a pending or shown answer: it was about another view's query; so
-// does a box emptied by Esc or Clear.
+// another tracker's answer). A view switch drops a pending or shown answer: it was about another view's query. So
+// does any other change of the view's query once the answer shows (a Discard, the Views editor, User Info's "add to
+// query"), read from the chip row's memo of the pane's own view; a pending answer is left alone, because that memo
+// catches up with an apply only when the chip row next draws. An empty box is no reason to drop it, because a facet
+// chip applies from an empty box and arms this same watch; Esc, Clear and an edit drop the answer where they change
+// the box.
 void PollGridSearchRejectWatch(const AppController& app, GridPane& pane) {
     namespace gs = smatchet::gridsearch;
     gs::QueryRejectWatch& watch = pane.gridSearchRejectWatch;
-    if ((watch.Armed || pane.gridSearchRejection.IsError()) &&
-        (watch.ViewId != pane.viewId || pane.gridSearchBuf[0] == '\0')) {
+    const bool shownForOldQuery = !watch.Armed && pane.gridSearchRejection.IsError() && pane.facetParsed &&
+                                  pane.facetViewId == watch.ViewId && pane.facetSource != watch.Query;
+    if (((watch.Armed || pane.gridSearchRejection.IsError()) && watch.ViewId != pane.viewId) || shownForOldQuery) {
         ClearGridSearchRejection(pane);
         return;
     }
@@ -379,7 +384,8 @@ void RefillGridSearchRecents(const AppController& app, UiDrawSession& d, const G
 
 // Esc while this box's list shows closes the list and keeps the caret and the text. The key is locked away from
 // every other reader for this frame, so ImGui neither reverts the edit nor leaves the field; the lock also hides the
-// press from the shell, so the list is dismissed here. With no list showing, Esc clears the box as before.
+// press from the shell, so the list is dismissed here. With no list showing, Esc clears the box as before, and with
+// it the tracker's answer to the box's last apply.
 void HandleGridSearchEscape(UiDrawSession& d, GridPane& pane, bool ownsAcp) {
     JqlEditorState& acp = d.gridSearchAcp;
     const bool listShowing = ownsAcp && acp.jqlAcpPopupMax.y > acp.jqlAcpPopupMin.y;
@@ -390,7 +396,9 @@ void HandleGridSearchEscape(UiDrawSession& d, GridPane& pane, bool ownsAcp) {
         acp.jqlAcpListSelected = -1;
         return;
     }
-    SmatchetInput::ClearSearchOnEscape(pane.gridSearchInputId, pane.gridSearchBuf);
+    if (SmatchetInput::ClearSearchOnEscape(pane.gridSearchInputId, pane.gridSearchBuf)) {
+        ClearGridSearchRejection(pane); // the answer was about the text Esc just cleared
+    }
 }
 
 // Draws the suggestion list under the box when it has rows (or a pending user search in query mode), and returns
