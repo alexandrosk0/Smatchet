@@ -48,6 +48,7 @@
 #include "ITrackerBackend.h"
 #include "RecentSelections.h"      // the recent-queries list, inside a test scope
 #include "SmatchetGridUiSupport.h" // GridSearchFiltersRows
+#include "SmatchetLocalization.h"  // the close-matches line, in the test's language
 #include "SmatchetUiSession.h"     // UiDrawSession, focusedPane(), cfg
 #include "Tracker/TrackerFieldValueParseExplain.h"
 #include "Ui/SmatchetInlineError.h" // InlineErrorTextForTests: the line under the box
@@ -704,6 +705,55 @@ void RegisterEmptyBoxListsRecentQueries(ImGuiTestEngine* engine) {
     };
 }
 
+// Case 11 — the close-matches hint: the line under the box says so only while the rows shown came from the
+// letters-in-order fallback, not for words a title holds as typed, and not when the fallback found nothing either.
+void RegisterCloseMatchesHint(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSearch", "TitleSearch_CloseMatchesHintOnlyWhenFallbackMatched");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = PrepareGridSearch(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        const bool loaded = YieldUntil(ctx, [] { return VisibleKeysAre({"SMAT-1", "SMAT-2"}); });
+        IM_CHECK_NO_RET(loaded);
+        if (!loaded) {
+            return;
+        }
+        smatchet::ui::ResetInlineErrorForTests();
+        const auto hintShown = [] { return smatchet::ui::InlineErrorKindForTests() == "hint"; };
+
+        // A word both titles hold as typed: no hint.
+        ReplaceGridSearch(ctx, "deterministic");
+        IM_CHECK(YieldUntil(ctx, [] { return VisibleKeysAre({"SMAT-1", "SMAT-2"}); }));
+        IM_CHECK(!g_ui.focusedPane().gridFilterCloseMatches); // the flag is the assertion; nothing was drawn yet
+
+        // Only the letters in order match: SMAT-2 shows, and the line says these are close matches.
+        ReplaceGridSearch(ctx, "scnd dtrm");
+        IM_CHECK(YieldUntil(ctx, [] { return VisibleKeysAre({"SMAT-2"}); }));
+        IM_CHECK(g_ui.focusedPane().gridFilterCloseMatches);
+        IM_CHECK(YieldUntil(ctx, hintShown));
+        IM_CHECK_STR_EQ(smatchet::ui::InlineErrorTextForTests().c_str(),
+                        SmatchetLocalization::T("gridsearch.close_matches",
+                                                "No title has every word as typed: showing close matches"));
+
+        // Clearing the box takes the hint with it.
+        ReplaceGridSearch(ctx, "");
+        IM_CHECK(YieldUntil(ctx, [&] { return !hintShown(); }));
+        IM_CHECK(YieldUntil(ctx, [] { return VisibleKeysAre({"SMAT-1", "SMAT-2"}); }));
+
+        // Nothing matches either way: no rows, and no hint about close matches.
+        ReplaceGridSearch(ctx, "zqxgrid");
+        IM_CHECK(YieldUntil(ctx, [] { return FocusedVisibleKeys().empty(); }));
+        IM_CHECK(!g_ui.focusedPane().gridFilterCloseMatches);
+        IM_CHECK(YieldUntil(ctx, [&] { return !hintShown(); }));
+
+        ReplaceGridSearch(ctx, ""); // teardown: leave the box clean for siblings
+        g_ui.focusedPane().gridSearchBuf[0] = '\0';
+        IM_CHECK(YieldUntil(ctx, [] { return VisibleKeysAre({"SMAT-1", "SMAT-2"}); }));
+        IM_CHECK(!g_ui.focusedPane().gridFilterCloseMatches);
+    };
+}
+
 // Registration entry point — called once from SmatchetRegisterAllUiTests (ui_tests_registry.cpp)
 // to enroll the grid-search apply-path tests into the engine.
 extern "C" void SmatchetRegisterGridSearchApplyTests(ImGuiTestEngine* engine) {
@@ -717,6 +767,7 @@ extern "C" void SmatchetRegisterGridSearchApplyTests(ImGuiTestEngine* engine) {
     RegisterFieldPrefixOffersFieldEnterFiltersTitles(engine);
     RegisterEscClosesListThenClears(engine);
     RegisterEmptyBoxListsRecentQueries(engine);
+    RegisterCloseMatchesHint(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

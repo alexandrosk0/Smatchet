@@ -488,7 +488,8 @@ Per `AGENTS.md` § Verification automation: zero manual steps.
 - df2d52709 (S4, #2545) · the query autocomplete shell takes a second host: row source (preset, engine, none), `CommitOnPick`, popup options and rectangle, the two reset helpers, the `TextBuf` callback pass-through, and the offline pause of the Views editor's user search.
 - 32fd602ca (S2, #2599) · each sync session records whether its error was transient, whether it was cancelled, and the view and query it fetched; `AppController::GetPaneLastSyncSessionStats` and `GetPaneAvailableUsers` read them per pane.
 - 5b19cc6de (S3, #2618) · the line under the search box: the query's problem before Enter (blocking, unknown field, the part a GitHub or Linear pane will ignore) and the tracker's refusal of the last applied query, read from the pane's own sync stats; the Enter refusal toast is gone; `GridSearchBackend::Linear`.
-- S5 · suggestions and recent queries in the grid search box: the box hosts the autocomplete shell through `TextBuf`, one session-level `gridSearchAcp` owned by the box with the caret, `SuggestModeFor` (recents, Jira query, off), the Esc rule, a "Recent queries" header, the recents store's query scope (10 of 512 bytes), and the Views editor listing the same recents while empty.
+- 60f33d00e (S5, #2629) · suggestions and recent queries in the grid search box: the box hosts the autocomplete shell through `TextBuf`, one session-level `gridSearchAcp` owned by the box with the caret, `SuggestModeFor` (recents, Jira query, off), the Esc rule, a "Recent queries" header, the recents store's query scope (10 of up to 511 bytes), and the Views editor listing the same recents while empty.
+- S7 · the close-matches hint: `ApplyGridFilterProjection` sets `GridPane::gridFilterCloseMatches` when only the letters-in-order fallback kept rows, and the box shows "No title has every word as typed: showing close matches" through `PickGridSearchLine` (lowest priority) under the box and in the funnel glyph's tooltip; the one-matcher debt entry's close-matches item is struck.
 
 ## Deviations from plan
 *(populated post-ship — what changed, removed, or deferred relative to the original plan, with one-line rationale per item)*
@@ -557,6 +558,14 @@ S5:
 - CodeRabbit review: the operator check also reads a value being typed after the operator (`status in (Do`) and a field name of up to three words, quoted or not (`"Fix Version" in (`). A recent query keeps at most 511 bytes, what the 512-byte boxes hold with their terminator. The Views editor drops its recents list whenever its field lacks the caret, so an activation frame never shows another tracker's. The box's placeholder stays a literal: `SmatchetInput` translates a hint from its English source text.
 - The fixture backend's field catalog is empty, so the field-prefix cases seed one `status` field through `FakeTrackerClient::SetFieldCatalogResult` and put the empty catalog back.
 
+S7:
+
+- Reference re-check: `ApplyGridFilterProjection` is at `SmatchetActiveProjectGridTable.cpp:253` (plan: `:252`). #2452 has merged, and no plan-lock holds the table file (the only live lock covers `.github/actions/cr-finding-gate/`), so the sibling-plan order is met.
+- S7 ships before S6, by agreement with the coordinating session: S7 does not touch the facet chips, and the two slices share only `SmatchetGridHeaderUi.cpp`, edited in turn. The plan stays in `active/` until the last slice (S6) archives it.
+- The flag lives on `GridPane.h` (`gridFilterCloseMatches`), as the one-matcher debt entry named; items 33-36 did not list the header. It is set only when the fallback kept a row, so a fallback that finds nothing shows no hint.
+- The funnel glyph's tooltip repeats the hint, as it repeats the other messages.
+- Review: the welcome, loading and error states, which skip the projection and clear its rows, clear the flag with them. The box reads the flag only while its text is non-empty and filters rows, because the projection runs after the header and is debounced while a sync streams; the hint never outlives a cleared box or a query typed over it (a ticket key still filters rows, so its hint follows the next rebuild).
+
 ## Verification (actual)
 *(populated post-ship — what was actually tested + result, passed / failed / not-run)*
 
@@ -591,6 +600,12 @@ S5:
 - Bucket E on `ninja-ui-test-msvc`: `GridSearch` 12/12 (three new: a field prefix offers the field and a bare Enter still filters titles, Down + Enter takes the row and keeps the caret; Esc closes the list and keeps the text, a second Esc clears the box; an applied query is listed by the empty box and Down + Enter applies it again), `TolerantParse` 7/7, `ViewsEditorHeader` 4/4, `ViewsFieldSelection` 2/2, `GridPanes` 4/4.
 - Doc validation (`scripts/dev/test-docs.sh`): 20/20.
 - Perf gate: not run locally (the `perf-run.sh` spawn hang noted under S3); Perf PR-fast covers it in CI. The box's steady frame adds one `SuggestModeFor` call and, only for the box with the caret, the shell's per-frame build, which is what the Views editor pays.
+
+S7:
+
+- Bucket A: the grid-search, title-filter and matcher files (`GridSearchBoxPure`, `GridSearchInputClassifier`, `TicketGridFilterPure` with the matcher cases), 71 cases, passed; `PickGridSearchLine`'s close-matches priority was already covered in S3. Dual-target build (`SmatchetStandalone`, `SmatchetCore_DX12`): passed.
+- Bucket E on `ninja-ui-test-msvc`: `GridSearch` 13/13, with the new case: a word both titles hold shows no hint; letters in order (`scnd dtrm`) show SMAT-2, set the flag and draw the hint; a word that matches neither way shows no rows and no hint; clearing the box removes the hint. `TolerantParse` 7/7, `GridPanes` 4/4.
+- Perf gate: not run locally (the `perf-run.sh` spawn hang noted under S3); Perf PR-fast covers it in CI. The projection sets one `bool` where the fallback already runs; the box reads it once a frame.
 
 ## Archive (post-ship — DO IN THIS PR, never a follow-up)
 *The `git mv` is the step that reliably gets dropped. Bind it to the impl-log write: in the SAME PR that populates the three sections above —*

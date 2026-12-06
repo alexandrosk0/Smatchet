@@ -1402,6 +1402,8 @@ const TranslationEntry kEntries[] = {
     {"draft.cancel_tooltip", "Discard the draft (Esc in any field)",
      u8"Abandonner le brouillon (Échap dans n'importe quel champ)"},
     {"gridsearch.recent_queries", "Recent queries", u8"Requêtes récentes"},
+    {"gridsearch.close_matches", "No title has every word as typed: showing close matches",
+     u8"Aucun titre ne contient tous les mots tels que saisis : correspondances proches affichées"},
     {"gridsearch.hint_keys", "Search issues: key, query (status = Done), or title text (Ctrl+F)",
      u8"Rechercher des tickets : clé, requête (status = Done) ou texte du titre (Ctrl+F)"},
 
