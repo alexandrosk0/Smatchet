@@ -1746,6 +1746,18 @@ const TranslationEntry kEntries[] = {
     {"cmdpalette.run_failed", "Could not run: %s", u8"Exécution impossible : %s"},
     {"cmdpalette.run_failed_unknown", "The command failed without an error message.",
      u8"La commande a échoué sans message d'erreur."},
+    {"cmdpalette.destructive_blocked", "This command is destructive: press Shift+Enter, or Shift+click it, to run it.",
+     u8"Cette commande est destructive : appuyez sur Maj+Entrée, ou Maj+clic, pour l'exécuter."},
+    {"cmdpalette.footer_hint_empty", "Esc to close · change the search to see commands",
+     u8"Échap pour fermer · modifiez la recherche pour voir des commandes"},
+    {"cmdpalette.no_match", "No command matches \"%s\".", u8"Aucune commande ne correspond à « %s »."},
+    {"cmdpalette.show_all", "Search all commands", u8"Rechercher dans toutes les commandes"},
+    {"cmdpalette.recent", "Recent", u8"Récentes"},
+    {"cmdpalette.all_commands", "All commands", u8"Toutes les commandes"},
+    {"cmdpalette.arg_pick", "Pick a value", u8"Choisissez une valeur"},
+    {"cmdpalette.arg_none", "(none)", u8"(aucune)"},
+    {"cmdpalette.fill_in", "Fill in: %s", u8"À renseigner : %s"},
+    {"cmdpalette.back", "Back", u8"Retour"},
 
     // Selectable text-run context menu ("Copy" reuses common.copy via the source map).
     {"selectable.select_all", "Select all", u8"Tout sélectionner"},
