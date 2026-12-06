@@ -321,11 +321,11 @@ void RefreshGridSearchValidation(const AppController& app, GridPane& pane,
 // whether or not the pane is focused (each pane counts its own request ids, so the focused pane's stats would be
 // another tracker's answer). A view switch drops a pending or shown answer: it was about another view's query. So
 // does any other change of the view's query once the answer shows (a Discard, the Views editor, User Info's "add to
-// query"), read from the chip row's memo of the pane's own view when that memo came from the live (focused) view, not
-// the kick-time snapshot an unfocused pane reads, which keeps the saved query through an unsaved apply; a pending
-// answer is left alone, because that memo catches up with an apply only when the chip row next draws. An empty box is
-// no reason to drop it, because a facet chip applies from an empty box and arms this same watch; Esc, Clear and an edit
-// drop the answer where they change the box.
+// query"), read from the chip row's memo of the pane's own view when that memo came from the live views store, not
+// the kick-time snapshot a pane on another tracker reads, which keeps the saved query through an unsaved apply; a
+// pending answer is left alone, because that memo catches up with an apply only when the chip row next draws. An empty
+// box is no reason to drop it, because a facet chip applies from an empty box and arms this same watch; Esc, Clear and
+// an edit drop the answer where they change the box.
 void PollGridSearchRejectWatch(const AppController& app, GridPane& pane) {
     namespace gs = smatchet::gridsearch;
     gs::QueryRejectWatch& watch = pane.gridSearchRejectWatch;

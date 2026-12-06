@@ -113,9 +113,9 @@ struct GridPane {
     /// row parses nothing per frame. `facetChipText` holds one button label per facetParse.Clauses entry (with its
     /// "###" id), `facetOtherText` the tooltip of the "more conditions" or "Custom query" chip.
     bool facetParsed = false;
-    /// True when the last chip-row draw read the memo from the focused (live) view, false when it read the pane's
-    /// kick-time resolved snapshot, which keeps the saved query through an unsaved apply and so is no sign that the
-    /// view's query changed.
+    /// True when the last chip-row draw read the memo from the live views store (the focused view, or a pane on the
+    /// same tracker), false when it read the pane's kick-time resolved snapshot, which keeps the saved query through an
+    /// unsaved apply and so is no sign that the view's query changed.
     bool facetFromLiveView = false;
     std::string facetSource;
     std::string facetViewId;

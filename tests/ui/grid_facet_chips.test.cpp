@@ -13,6 +13,7 @@
 //   4. A pick on the second of two status chips changes the second clause only.
 //   5. grid.search.add_filter opens the menu.
 //   6. A chip applied from an empty search box shows the tracker's refusal under the box, and Esc clears it.
+//   7. A shown refusal goes when the unsaved-query strip's Discard puts the saved query back.
 //
 // The GitHub, Linear and Plane cases (a GitHub `is:closed` opening its chip, a locked field, the single-select label
 // picker, a disabled + Filter on Plane) need a pane on those trackers, which the harness cannot make
@@ -39,6 +40,7 @@
 #include "imgui_te_engine.h"
 
 #include <chrono>
+#include <cstring>
 #include <cstdlib>
 #include <future>
 #include <memory>
@@ -342,6 +344,53 @@ bool RefusalShownOn(const GridPane& pane) {
            pane.gridSearchRejection.Arg == kRefusalReason;
 }
 
+// The fixture's backend as the scripted fake, or null (checked).
+smatchet_tests::FakeTrackerClient* FakeBackend(AppController& app, std::shared_ptr<ITrackerBackend>& hold) {
+    hold = app.BackendShared();
+    auto* fake = dynamic_cast<smatchet_tests::FakeTrackerClient*>(hold.get());
+    IM_CHECK_NO_RET(fake != nullptr);
+    return fake;
+}
+
+// Applies a status chip from an empty box with the tracker scripted to refuse it, and waits for the refusal to show
+// under the still-empty box in the tracker's own words. Returns whether it showed.
+bool ShowChipRefusal(ImGuiTestContext* ctx, smatchet_tests::FakeTrackerClient& fake, const std::string& base,
+                     const std::string& viewId) {
+    g_ui.focusedPane().gridSearchBuf[0] = '\0';
+    fake.SetFetchIssuesError(TrackerErrorInvalidRequest(kRefusalReason, 400));
+    smatchet::ui::ResetInlineErrorForTests();
+
+    const std::string withChip = WithClause(base, "status", "Open");
+    Latch(withChip, base, viewId);
+    IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return PaneQuery() == withChip; })); // the chip apply went through
+    IM_CHECK_NO_RET(g_ui.focusedPane().gridSearchBuf[0] == '\0');              // and left the box empty
+    const bool refused = YieldUntil(ctx, [] { return RefusalShownOn(g_ui.focusedPane()); }, 1200);
+    IM_CHECK_NO_RET(refused);
+    if (refused) { // the line is drawn under the empty box, in the tracker's own words
+        const std::string expected = TrackerParseExplain::DescribeParseMessage(g_ui.focusedPane().gridSearchRejection);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return smatchet::ui::InlineErrorTextForTests() == expected; }));
+        IM_CHECK_NO_RET(expected.find(kRefusalReason) != std::string::npos);
+    }
+    return refused;
+}
+
+// Teardown: the fixture's rows again (set while no sync runs: the worker reads them unguarded), and the view's query
+// as it was.
+void RestoreAfterRefusal(ImGuiTestContext* ctx, AppController& app, smatchet_tests::FakeTrackerClient& fake,
+                         const std::vector<CachedTicket>& rows, const std::string& base, const std::string& viewId) {
+    IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return !app.IsSyncPendingOrActive(); }));
+    fake.SetFetchIssuesResult(rows, /*fullSyncCompleted=*/true);
+    if (PaneQuery() != base) {
+        Latch(base, PaneQuery(), viewId);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return PaneQuery() == base; }));
+    }
+    app.SyncWithBackend();
+    IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return !app.IsSyncPendingOrActive(); }));
+    g_ui.viewsDirty = false;
+    g_ui.viewsHasOriginalSnapshot = false;
+    smatchet::ui::ResetInlineErrorForTests();
+}
+
 // A chip applied from an empty search box arms the same reject watch as a typed apply: the tracker's refusal shows
 // under the box even though the box stays empty, and Esc in the box clears it.
 void RegisterChipRefusalShownFromEmptyBox(ImGuiTestEngine* engine) {
@@ -352,30 +401,14 @@ void RegisterChipRefusalShownFromEmptyBox(ImGuiTestEngine* engine) {
             return;
         }
         const std::vector<CachedTicket> rows = app->GetActiveTickets();
-        std::shared_ptr<ITrackerBackend> hold = app->BackendShared();
-        auto* fake = dynamic_cast<smatchet_tests::FakeTrackerClient*>(hold.get());
-        IM_CHECK_NO_RET(fake != nullptr);
+        std::shared_ptr<ITrackerBackend> hold;
+        smatchet_tests::FakeTrackerClient* fake = FakeBackend(*app, hold);
         if (fake == nullptr) {
             return;
         }
         const std::string base = PaneQuery();
         const std::string viewId = g_ui.focusedPane().viewId;
-        g_ui.focusedPane().gridSearchBuf[0] = '\0';
-        fake->SetFetchIssuesError(TrackerErrorInvalidRequest(kRefusalReason, 400));
-        smatchet::ui::ResetInlineErrorForTests();
-
-        const std::string withChip = WithClause(base, "status", "Open");
-        Latch(withChip, base, viewId);
-        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return PaneQuery() == withChip; })); // the chip apply went through
-        IM_CHECK_NO_RET(g_ui.focusedPane().gridSearchBuf[0] == '\0');              // and left the box empty
-        const bool refused = YieldUntil(ctx, [] { return RefusalShownOn(g_ui.focusedPane()); }, 1200);
-        IM_CHECK_NO_RET(refused);
-        if (refused) { // the line is drawn under the empty box, in the tracker's own words
-            const std::string expected =
-                TrackerParseExplain::DescribeParseMessage(g_ui.focusedPane().gridSearchRejection);
-            IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return smatchet::ui::InlineErrorTextForTests() == expected; }));
-            IM_CHECK_NO_RET(expected.find(kRefusalReason) != std::string::npos);
-        }
+        ShowChipRefusal(ctx, *fake, base, viewId);
 
         // Esc in the box drops the answer (a first Esc may only close the recents list the empty box shows).
         ctx->SetRef(kPrimaryWindow);
@@ -386,16 +419,55 @@ void RegisterChipRefusalShownFromEmptyBox(ImGuiTestEngine* engine) {
             ctx->KeyPress(ImGuiKey_Escape);
         }
         IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.focusedPane().gridSearchRejection.IsError(); }));
+        RestoreAfterRefusal(ctx, *app, *fake, rows, base, viewId);
+    };
+}
 
-        // Teardown: the fixture's rows again (set while no sync runs: the worker reads them unguarded), and the view's
-        // query as it was.
-        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return !app->IsSyncPendingOrActive(); }));
-        fake->SetFetchIssuesResult(rows, /*fullSyncCompleted=*/true);
-        Latch(base, PaneQuery(), viewId);
-        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return PaneQuery() == base; }));
-        app->SyncWithBackend();
-        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return !app->IsSyncPendingOrActive(); }));
-        smatchet::ui::ResetInlineErrorForTests();
+// The unsaved-query strip is a child window of the pane's own window, named "<pane window>/##UnsavedQueryStrip_<id>".
+ImGuiWindow* FindUnsavedQueryStrip(const std::string& paneWindow) {
+    const std::string prefix = paneWindow + "/##UnsavedQueryStrip";
+    const ImGuiContext& g = *GImGui;
+    for (int i = 0; i < g.Windows.Size; ++i) {
+        ImGuiWindow* w = g.Windows[i];
+        if (w != nullptr && w->Name != nullptr && w->Active &&
+            std::strncmp(w->Name, prefix.c_str(), prefix.size()) == 0) {
+            return w;
+        }
+    }
+    return nullptr;
+}
+
+// A shown refusal is about the query the chip applied; the unsaved-query strip's Discard puts the saved query back,
+// so the refusal goes with it even though the search box was never touched.
+void RegisterChipRefusalDroppedByDiscard(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridFacetChips", "ChipRefusalShown_StripDiscardClears");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = PrepareChips(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        const std::vector<CachedTicket> rows = app->GetActiveTickets();
+        std::shared_ptr<ITrackerBackend> hold;
+        smatchet_tests::FakeTrackerClient* fake = FakeBackend(*app, hold);
+        if (fake == nullptr) {
+            return;
+        }
+        const std::string base = PaneQuery();
+        const std::string viewId = g_ui.focusedPane().viewId;
+        g_ui.viewsDirty = false; // the strip's Discard restores the query the chip apply snapshots, not an older one
+        g_ui.viewsHasOriginalSnapshot = false;
+        if (ShowChipRefusal(ctx, *fake, base, viewId)) {
+            IM_CHECK_NO_RET(g_ui.viewsDirty); // the chip apply raised the Save / Discard strip
+            ImGuiWindow* strip = FindUnsavedQueryStrip(g_ui.focusedPane().cachedWindowName);
+            IM_CHECK_NO_RET(strip != nullptr);
+            if (strip != nullptr) {
+                ctx->SetRef(strip->ID);
+                ctx->ItemClick("Discard");
+            }
+            IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return PaneQuery() == base; }));
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.focusedPane().gridSearchRejection.IsError(); }));
+        }
+        RestoreAfterRefusal(ctx, *app, *fake, rows, base, viewId);
     };
 }
 
@@ -408,6 +480,7 @@ extern "C" void SmatchetRegisterGridFacetChipsTests(ImGuiTestEngine* engine) {
     RegisterSecondOfTwoChipsEdited(engine);
     RegisterAddFilterCommandOpensMenu(engine);
     RegisterChipRefusalShownFromEmptyBox(engine);
+    RegisterChipRefusalDroppedByDiscard(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS
