@@ -955,7 +955,32 @@ void SmatchetToolbarUi::DrawEditorFooter(AppController& app, EditorCtx& ctx, Tra
     }
     ImGui::SameLine();
     if (ImGui::Button(SmatchetLocalization::T("common.cancel", "Cancel"), ImVec2(90.0f, 0.0f))) {
-        ImGui::CloseCurrentPopup();
+        if (editorUnchanged_) {
+            ImGui::CloseCurrentPopup();
+        } else {
+            discardAskPending_ = true;
+        }
+    }
+}
+
+// "Discard changes?" over the editor: Discard (red) closes the editor and drops the edits, Keep (the
+// keyboard's default, and Esc) goes back to them. Drawn inside the editor's popup so it stacks above it.
+void SmatchetToolbarUi::DrawEditorDiscardQuestion() {
+    const char* popupId =
+        SmatchetLocalization::WindowTitle("toolbar.editor.discard_title", "Discard changes?", "SmatchetToolbarDiscard");
+    if (discardAskPending_) {
+        discardAskPending_ = false;
+        ImGui::OpenPopup(popupId);
+    }
+    // SMATCHET_DEVIATION(rule=duplication; reason=a second call site of the shared smatchet::ui::DiscardQuestion (the long-text editor's is the other), differing only in its strings and what follows the pick; owner=ui; revisit=2027-06-30)
+    const smatchet::dialogkeys::ConfirmPick pick = smatchet::ui::DiscardQuestion(
+        discardDialog_, popupId,
+        SmatchetLocalization::T("toolbar.editor.discard_body",
+                                "Close the editor and drop the changes made to the toolbar?"),
+        SmatchetLocalization::T("common.discard", "Discard"),
+        SmatchetLocalization::T("common.keep_editing", "Keep editing"));
+    if (pick == smatchet::dialogkeys::ConfirmPick::Primary) {
+        ImGui::CloseCurrentPopup(); // the editor itself; nothing was written, so its edits are dropped
     }
 }
 
@@ -971,11 +996,16 @@ void SmatchetToolbarUi::RenderEditor(AppController& app, TrackerConfig& cfg) {
         editBuf_.Visible == editorOpenedGlobal_.Visible &&
         smatchet::toolbar_editor::SameToolbarButtons(editBuf_.Buttons, editorOpenedGlobal_.Buttons) &&
         smatchet::toolbar_editor::SameToolbarButtons(trackerEditBuf_, editorOpenedTracker_);
+    editorUnchanged_ = unchanged;
     const smatchet::ui::DialogKeys keys = smatchet::ui::DialogReadKeys(editorDialog_, unchanged);
-    // With an edit made, Esc only leaves a field: a reorder, a delete or an icon pick is not thrown away on
-    // one key, with no prompt. Cancel discards. (No ask-first prompt yet: a backlog item of the dialog contract.)
-    if (keys.Esc == smatchet::dialogkeys::EscapeAction::Cancel && unchanged) {
-        ImGui::CloseCurrentPopup();
+    // With an edit made, Esc first leaves a field; with no field to leave it asks before a reorder, a delete
+    // or an icon pick is thrown away, the way Cancel does.
+    if (keys.Esc == smatchet::dialogkeys::EscapeAction::Cancel) {
+        if (unchanged) {
+            ImGui::CloseCurrentPopup();
+        } else {
+            discardAskPending_ = true;
+        }
     }
 
     EditorCtx ctx = DrawEditorScopeSelector();
@@ -985,5 +1015,6 @@ void SmatchetToolbarUi::RenderEditor(AppController& app, TrackerConfig& cfg) {
     ImGui::SameLine();
     DrawEditorFieldEditor(ctx);
     DrawEditorFooter(app, ctx, cfg);
+    DrawEditorDiscardQuestion();
     smatchet::ui::EndDialog(editorDialog_);
 }
