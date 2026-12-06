@@ -161,15 +161,17 @@ TEST_CASE("config_save worker persists both config kinds and joins on Stop") {
 
 namespace {
 // Holds the worker's first tracker write until Release() (or a 10 s safety limit, so a failed case
-// cannot hang the suite), so a test can queue snapshots behind a write that is still in flight. The repair hook runs
-// inside WriteTrackerConfigLocked on the worker, with the config RMW lock held, so sleeping there is exactly "another
-// config write is slow" (a slow disk, an antivirus scan, a DPAPI call). THIS HOOK BREAKS THE HOOK CONTRACT ON PURPOSE:
-// TrackerConfigSaveRepair.h says a repair hook must not block. Only this test rig may sleep in one; never copy the
-// pattern into product code. Calls on the test thread (the enqueue-time repair in EnqueueTrackerConfig) are skipped.
+// cannot hang the suite; hitting the limit sets `expired`, which every case checks as a failure), so a test can queue
+// snapshots behind a write that is still in flight. The repair hook runs inside WriteTrackerConfigLocked on the worker,
+// with the config RMW lock held, so sleeping there is exactly "another config write is slow" (a slow disk, an antivirus
+// scan, a DPAPI call). THIS HOOK BREAKS THE HOOK CONTRACT ON PURPOSE: TrackerConfigSaveRepair.h says a repair hook must
+// not block. Only this test rig may sleep in one; never copy the pattern into product code. Calls on the test thread
+// (the enqueue-time repair in EnqueueTrackerConfig) are skipped.
 struct SlowFirstWorkerTrackerWrite {
     std::atomic<bool> armed{false};
     std::atomic<bool> entered{false};
     std::atomic<bool> released{false};
+    std::atomic<bool> expired{false};
     int token = 0;
 
     SlowFirstWorkerTrackerWrite() {
@@ -180,7 +182,11 @@ struct SlowFirstWorkerTrackerWrite {
             }
             entered.store(true);
             const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-            while (!released.load() && std::chrono::steady_clock::now() < limit) {
+            while (!released.load()) {
+                if (std::chrono::steady_clock::now() >= limit) {
+                    expired.store(true); // the case never released the write: a test failure, not a pass
+                    return;
+                }
                 std::this_thread::sleep_for(std::chrono::milliseconds(1)); // breaks "must not block"
             }
         });
@@ -231,6 +237,7 @@ TEST_CASE("Stop() writes every snapshot queued behind a slow in-flight write (Is
     slow.Release();
     stopper.join();
     REQUIRE(stopStarted);
+    REQUIRE_FALSE(slow.expired.load());
     ConfigManager::InvalidateCache();
     CHECK(ConfigManager::Load().Domain == "queued-newer");
     CHECK(ConfigManager::LoadAnnotateAnalysis().ChangelistCacheMaxEntries == 256);
@@ -265,20 +272,26 @@ TEST_CASE("an enqueue made while Stop() drains wins over the older queued snapsh
     const bool stopStarted = WaitForConfigOnDisk([]() { return smatchet::config_save::StoppingForTest(); });
     // On its own thread: if this thread stalled past the 2 s cap, the enqueue would take the fallback
     // and wait for the worker, which only Release() below frees.
-    std::thread enqueuer([stopStarted]() {
+    std::atomic<bool> enqueued{false};
+    std::thread enqueuer([stopStarted, &enqueued]() {
         if (!stopStarted) {
             return;
         }
         PersistentViewsFile newer;
         newer.Version = 2;
         newer.Backends["Jira"].ActiveViewId = "newer";
-        smatchet::config_save::EnqueuePersistentViews(newer);
+        smatchet::config_save::EnqueuePersistentViews(newer); // coalesces into the slot and returns
+        enqueued.store(true);
     });
-    std::this_thread::sleep_for(std::chrono::milliseconds(200)); // let the enqueue reach the slot
+    // Release only once the enqueue has returned, so it provably ran while the write was held.
+    const bool enqueueDone =
+        stopStarted && WaitForConfigOnDisk([&]() { return enqueued.load() || slow.expired.load(); }) && enqueued.load();
     slow.Release();
     enqueuer.join();
     stopper.join();
     REQUIRE(stopStarted);
+    REQUIRE(enqueueDone);
+    REQUIRE_FALSE(slow.expired.load());
 
     const PersistentViewsFile onDisk = ConfigManager::LoadPersistentViewsFromDisk();
     REQUIRE(onDisk.Backends.count("Jira") == 1);
@@ -321,11 +334,17 @@ TEST_CASE("a save made after Stop() closed the intake early is written after the
         newer.Backends["Jira"].ActiveViewId = "newer";
         smatchet::config_save::EnqueuePersistentViews(newer);
     });
-    std::this_thread::sleep_for(std::chrono::milliseconds(200)); // let `late` reach its save
+    // Release only once `late` is waiting for the worker, so its save provably took that path.
+    const bool lateWaiting = WaitForConfigOnDisk([&slow]() {
+                                 return slow.expired.load() || smatchet::config_save::FallbackWaitersForTest() == 1;
+                             }) &&
+                             !slow.expired.load();
     slow.Release();
     late.join();
     stopper.join();
     REQUIRE(stopStarted);
+    REQUIRE(lateWaiting);
+    REQUIRE_FALSE(slow.expired.load());
 
     const PersistentViewsFile onDisk = ConfigManager::LoadPersistentViewsFromDisk();
     REQUIRE(onDisk.Backends.count("Jira") == 1);

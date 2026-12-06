@@ -35,6 +35,10 @@ void Stop();
 /// Test seam: true from a Stop()'s entry until it has joined the worker.
 bool StoppingForTest();
 
+/// Test seam: how many `Enqueue*` callers are waiting for a stopping worker to exit before their
+/// synchronous save.
+int FallbackWaitersForTest();
+
 /// Enqueue the latest `TrackerConfig` snapshot (coalesced; only the most recent is written when the
 /// worker wakes). If the worker isn't running (tests / CLI / pre-init / post-shutdown), saves
 /// synchronously on the caller so the write is never lost.

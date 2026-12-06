@@ -57,6 +57,7 @@ struct WorkerState {
     bool workerExited = false;
     std::condition_variable exitCv;
     std::thread::id workerId;
+    int fallbackWaiters = 0; // callers blocked in WaitForStoppingWorkerToExit (test seam)
 
     // Coalescing slots: at most one pending snapshot per config-kind; latest wins.
     bool trackerDirty = false;
@@ -228,6 +229,12 @@ bool StoppingForTest() {
     return s.stopping;
 }
 
+int FallbackWaitersForTest() {
+    auto& s = State();
+    std::lock_guard<std::mutex> lk(s.mtx);
+    return s.fallbackWaiters;
+}
+
 void Stop() {
     auto& s = State();
     {
@@ -297,7 +304,10 @@ void WaitForStoppingWorkerToExit(WorkerState& s) {
     if (std::this_thread::get_id() == s.workerId) {
         return;
     }
+    // Keep the ++/-- pair around the wait together: no early return or timeout may sit between them.
+    ++s.fallbackWaiters;
     s.exitCv.wait(lk, [&s]() { return !s.stopping || s.workerExited; });
+    --s.fallbackWaiters;
 }
 } // namespace
 
