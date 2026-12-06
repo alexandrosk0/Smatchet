@@ -33,7 +33,9 @@ using smatchet::fileio::FileContentEquals;
 using smatchet::fileio::IsDataSyncUnsupportedErrno;
 using smatchet::fileio::IsDataSyncUnsupportedWin32Error;
 using smatchet::fileio::IsTempSiblingOf;
+using smatchet::fileio::PublishMoveFlags;
 using smatchet::fileio::SetDataSyncFaultForTest;
+using smatchet::fileio::ShouldRetryMoveWithoutWriteThrough;
 using smatchet::fileio::UniqueTempSuffix;
 using smatchet::fileio::WriteFileAtomically;
 using smatchet_tests::ScopedTempDir;
@@ -188,6 +190,21 @@ TEST_SUITE("FileIoAtomicWrite") {
         CHECK_FALSE(IsDataSyncUnsupportedWin32Error(0ul));
         CHECK_FALSE(IsDataSyncUnsupportedWin32Error(29ul));  // ERROR_WRITE_FAULT
         CHECK_FALSE(IsDataSyncUnsupportedWin32Error(112ul)); // ERROR_DISK_FULL
+    }
+
+    TEST_CASE("Windows publish move: write-through only when the flush was real, retry only after asking for it") {
+        const unsigned long kReplace = 1ul;      // MOVEFILE_REPLACE_EXISTING
+        const unsigned long kWriteThrough = 8ul; // MOVEFILE_WRITE_THROUGH
+        CHECK(PublishMoveFlags(true, false) == (kReplace | kWriteThrough));
+        CHECK(PublishMoveFlags(true, true) == kReplace);
+        CHECK(PublishMoveFlags(false, false) == kReplace);
+        CHECK(PublishMoveFlags(false, true) == kReplace);
+
+        CHECK(ShouldRetryMoveWithoutWriteThrough(kReplace | kWriteThrough, 1ul));       // ERROR_INVALID_FUNCTION
+        CHECK(ShouldRetryMoveWithoutWriteThrough(kReplace | kWriteThrough, 50ul));      // ERROR_NOT_SUPPORTED
+        CHECK_FALSE(ShouldRetryMoveWithoutWriteThrough(kReplace | kWriteThrough, 5ul)); // ERROR_ACCESS_DENIED
+        CHECK_FALSE(ShouldRetryMoveWithoutWriteThrough(kReplace, 1ul));
+        CHECK_FALSE(ShouldRetryMoveWithoutWriteThrough(kReplace, 50ul));
     }
 
     TEST_CASE("the injected data-sync failure does not touch a non-Durable write") {

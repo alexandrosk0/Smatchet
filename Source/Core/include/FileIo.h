@@ -55,6 +55,13 @@ bool IsDataSyncUnsupportedErrno(int err);
 // ERROR_NOT_SUPPORTED (50). Takes the raw code so it is testable on every platform.
 bool IsDataSyncUnsupportedWin32Error(unsigned long err);
 
+// Windows MoveFileExW flags that publish a temp file: MOVEFILE_REPLACE_EXISTING (1), plus MOVEFILE_WRITE_THROUGH
+// (8) for a Durable write whose flush did not report "unsupported". Raw values so it is testable on every platform.
+unsigned long PublishMoveFlags(bool durable, bool flushUnsupported);
+// True when a failed publish move should be tried again without write-through: write-through was requested and
+// the move's error is IsDataSyncUnsupportedWin32Error.
+bool ShouldRetryMoveWithoutWriteThrough(unsigned long moveFlags, unsigned long moveErr);
+
 // Test-only seam: what every Durable write's file data sync (fsync / FlushFileBuffers) reports instead of
 // calling the OS. IoError is a real failure (POSIX EIO, Windows ERROR_WRITE_FAULT); Unsupported is a
 // filesystem without the sync (POSIX ENOTSUP, Windows ERROR_INVALID_FUNCTION). Process-wide; production

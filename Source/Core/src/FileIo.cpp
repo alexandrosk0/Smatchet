@@ -119,8 +119,10 @@ bool WriteAllHandle(HANDLE h, const char* data, std::size_t size) {
 }
 
 // FlushFileBuffers behind the test seam; on failure GetLastError() carries the reason. A handle whose
-// filesystem has no flush (IsDataSyncUnsupportedWin32Error) counts as flushed: no write there can be durable.
-bool FlushFileData(HANDLE h) {
+// filesystem has no flush (IsDataSyncUnsupportedWin32Error) counts as flushed, with `unsupportedOut` set:
+// no write there can be durable, so the caller also skips the write-through move.
+bool FlushFileData(HANDLE h, bool& unsupportedOut) {
+    unsupportedOut = false;
     const DataSyncFaultForTest fault = InjectedDataSyncFault();
     bool ok = false;
     if (fault == DataSyncFaultForTest::IoError) {
@@ -134,6 +136,7 @@ bool FlushFileData(HANDLE h) {
         const DWORD err = GetLastError();
         if (IsDataSyncUnsupportedWin32Error(err)) {
             WarnDataSyncUnsupportedOnce(static_cast<unsigned long>(err));
+            unsupportedOut = true;
             return true;
         }
     }
@@ -169,9 +172,10 @@ bool WriteFileAtomicallyImpl(const std::string& path, const void* data, std::siz
         return false;
     }
     bool ok = WriteAllHandle(h, static_cast<const char*>(data), size);
+    bool flushUnsupported = false;
     if (!ok) {
         errOut = Win32ErrorText("WriteFile");
-    } else if (options.Durable && !FlushFileData(h)) {
+    } else if (options.Durable && !FlushFileData(h, flushUnsupported)) {
         // A Durable publish must not replace the old file with bytes that may not be on disk.
         ok = false;
         errOut = Win32ErrorText("FlushFileBuffers");
@@ -184,14 +188,13 @@ bool WriteFileAtomicallyImpl(const std::string& path, const void* data, std::siz
         DeleteFileW(wTmp.c_str());
         return false;
     }
-    DWORD flags = MOVEFILE_REPLACE_EXISTING;
-    if (options.Durable) {
-        flags |= MOVEFILE_WRITE_THROUGH;
-    }
+    const DWORD flags = static_cast<DWORD>(PublishMoveFlags(options.Durable, flushUnsupported));
     bool moved = MoveFileExW(wTmp.c_str(), wDst.c_str(), flags) != 0;
-    if (!moved && options.Durable && IsDataSyncUnsupportedWin32Error(GetLastError())) {
-        // A volume that cannot flush may refuse the write-through move the same way; publish without it.
-        WarnDataSyncUnsupportedOnce(static_cast<unsigned long>(GetLastError()));
+    const DWORD moveErr = moved ? 0 : GetLastError();
+    if (!moved && ShouldRetryMoveWithoutWriteThrough(flags, moveErr)) {
+        // A volume whose flush succeeded can still refuse the write-through move as unsupported. The data is
+        // already flushed and write-through only guards the rename itself, so publish without it.
+        WarnDataSyncUnsupportedOnce(static_cast<unsigned long>(moveErr));
         moved = MoveFileExW(wTmp.c_str(), wDst.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
     }
     if (!moved) {
@@ -326,8 +329,18 @@ bool IsDataSyncUnsupportedWin32Error(unsigned long err) {
     return err == 1ul || err == 50ul;
 }
 
+unsigned long PublishMoveFlags(bool durable, bool flushUnsupported) {
+    // MOVEFILE_REPLACE_EXISTING and MOVEFILE_WRITE_THROUGH, spelled as numbers so this builds without <windows.h>.
+    return (durable && !flushUnsupported) ? (1ul | 8ul) : 1ul;
+}
+
+bool ShouldRetryMoveWithoutWriteThrough(unsigned long moveFlags, unsigned long moveErr) {
+    return (moveFlags & 8ul) != 0 && IsDataSyncUnsupportedWin32Error(moveErr);
+}
+
 #if defined(_WIN32)
 static_assert(ERROR_INVALID_FUNCTION == 1 && ERROR_NOT_SUPPORTED == 50, "Win32 error codes changed");
+static_assert(MOVEFILE_REPLACE_EXISTING == 1 && MOVEFILE_WRITE_THROUGH == 8, "MoveFileExW flags changed");
 #endif
 
 void SetDataSyncFaultForTest(DataSyncFaultForTest fault) {
