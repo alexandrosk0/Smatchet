@@ -6,9 +6,11 @@
 // table's English column both equal to the pure header's English default; and the rows added for the other strings
 // resolve by key or by English source, whichever way their call site looks them up.
 
+#include "Persistence/LocalCacheStatusPure.h"
 #include "SmatchetLocalization.h"
 #include "Sync/CacheRecreateReportPure.h"
 #include "Sync/CacheRecreateReportText.h"
+#include "Sync/CacheRecreatingMessage.h"
 
 #include <doctest/doctest.h>
 
@@ -220,4 +222,17 @@ TEST_CASE("#2591 sync toast and Preferences > General strings resolve to French 
         CHECK(std::string(SmatchetLocalization::TranslateSourceAsFormat("Marker file: %s")) ==
               u8"Fichier marqueur : %s");
     }
+}
+
+// #2605: the session-only enqueue refusal pointed at a Preferences "Local data" tab that no longer exists; the cache
+// controls, Retry included, live under Preferences > General > Local database. Under en-US the key resolves to the
+// call-site fallback pinned here (the EN/FR table rows are a follow-up).
+TEST_CASE("#2605 the session-only enqueue refusal names Preferences > General > Local database") {
+    LanguageResetGuard restore;
+    SmatchetLocalization::SetLanguage("en-US");
+    const std::string message =
+        smatchet::sync::CacheEnqueueBlockedMessage(smatchet::persistence::CacheEnqueueBlock::SessionOnly);
+    CHECK(message.find("Settings -> Preferences -> General -> Local database.") != std::string::npos);
+    CHECK(message.find("Local data.") == std::string::npos);
+    CHECK(smatchet::sync::CacheEnqueueBlockedMessage(smatchet::persistence::CacheEnqueueBlock::None).empty());
 }
