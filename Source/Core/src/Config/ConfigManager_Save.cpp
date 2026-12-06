@@ -394,11 +394,22 @@ void ConfigManager::Save(const TrackerConfig& configIn) {
     // WriteConfigJson holds internally — no recursive-lock deadlock.
     std::lock_guard<std::mutex> rmwLock(GetConfigRmwMutexRef());
     TrackerConfig failedPending;
-    (void)DrainPendingTrackerLocked(failedPending);
+    const bool pendingFailed = DrainPendingTrackerLocked(failedPending);
     // A failed queued snapshot needs no hand-back on either branch: `configIn` is the newer whole
     // image of the same live object (see the header), so it supersedes the snapshot when it lands,
     // and it is what goes back to the worker when it does not.
-    if (!WriteTrackerConfigLocked(configIn)) {
+    bool ok = false;
+    try {
+        ok = WriteTrackerConfigLocked(configIn);
+    } catch (...) { // catch-all-ok: rethrown; only keeps the failed queued snapshot on the way out.
+        // `configIn` itself cannot be serialized, so it is no retry candidate; the snapshot it would
+        // have superseded is (#2641).
+        if (pendingFailed) {
+            smatchet::config_save_queue::RequeueFailed(failedPending, /*newChange=*/false);
+        }
+        throw;
+    }
+    if (!ok) {
         smatchet::config_save_queue::RequeueFailed(configIn, /*newChange=*/true);
     }
 }
@@ -489,9 +500,19 @@ TrackerConfig ConfigManager::Update(const std::function<void(TrackerConfig&)>& m
     // top — the same revert #2191 is about, with the two writers swapped.
     TrackerConfig failedPending;
     const bool pendingFailed = DrainPendingTrackerLocked(failedPending);
-    TrackerConfig cfg = smatchet::config_detail::LoadTrackerConfigForUpdate();
-    mutate(cfg);
-    const bool ok = WriteTrackerConfigLocked(cfg);
+    TrackerConfig cfg;
+    bool ok = false;
+    try {
+        cfg = smatchet::config_detail::LoadTrackerConfigForUpdate();
+        mutate(cfg);
+        ok = WriteTrackerConfigLocked(cfg);
+    } catch (...) { // catch-all-ok: rethrown; only keeps the failed queued snapshot on the way out.
+        // This call failed on its own; the user's queued change must not go with it (#2641).
+        if (pendingFailed) {
+            smatchet::config_save_queue::RequeueFailed(failedPending, /*newChange=*/false);
+        }
+        throw;
+    }
     if (pendingFailed) {
         // The snapshot never landed, so `cfg` (read from disk) lacks it. Queue it back with this
         // mutation applied (`mutate` is plain field assignment, see the header), so its later write

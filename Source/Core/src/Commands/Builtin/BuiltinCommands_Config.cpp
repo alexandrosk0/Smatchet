@@ -242,15 +242,17 @@ CommandResult RunConfigSet(const nlohmann::json& args, const CommandContext& ctx
         return CommandResult::Success({{"wouldDo", {{"cmdKey", key}, {"jsonKey", found->json}, {"value", val}}}});
     }
     // Locked read-modify-write (also invalidates the Load() cache so the next call sees the value).
-    if (!ConfigManager::UpdateConfigJson([&](nlohmann::json& cfgJson) { cfgJson[found->json] = val; })) {
-        return CommandResult::Failure(ErrorCode::HandlerError,
-                                      "config.set: the settings file could not be written (see the log)");
-    }
+    const bool written = ConfigManager::UpdateConfigJson([&](nlohmann::json& cfgJson) { cfgJson[found->json] = val; });
     // Live apply: a running instance flips its swapchain on the next frame —
-    // the file write above covers the next launch.
+    // the file write above covers the next launch. Applied even when the write failed, as before #2641:
+    // the failure below is about persistence only.
     if (key == "vsync") {
         smatchet::vsync::SetEnabled(val.get<bool>());
         LOG_DEBUG("config.set vsync — live hub set to %s", val.get<bool>() ? "enabled" : "disabled");
+    }
+    if (!written) {
+        return CommandResult::Failure(ErrorCode::HandlerError,
+                                      "config.set: the settings file could not be written (see the log)");
     }
     nlohmann::json out;
     out["key"] = key;

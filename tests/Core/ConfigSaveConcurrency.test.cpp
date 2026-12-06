@@ -807,3 +807,32 @@ TEST_CASE("a raw write that throws still writes the queued settings snapshot it 
     ConfigManager::InvalidateCache();
     CHECK_FALSE(ConfigManager::LoadMergedConfigJson().contains("test_issue_2641_bad_utf8"));
 }
+
+TEST_CASE("a failed synchronous Save or Update is handed to the worker and retried (#2641)") {
+    smatchet_tests::TestEnvGuard env;
+    FastRetryScope fastRetry;
+    SeedDomain("before");
+    StopWorkerOnExit stopWorker;
+    smatchet::config_save::Start();
+
+    SUBCASE("Save") {
+        DataSyncFaultScope fault;
+        TrackerConfig edited;
+        edited.TrackerType = "Jira";
+        edited.Domain = "saved";
+        ConfigManager::Save(edited); // nothing queued; its own write fails
+        CHECK(ConfigManager::TakeConfigWriteFailureNotice());
+        fault.Clear();
+        CHECK(WaitForConfigOnDisk([]() { return ConfigManager::Load().Domain == "saved"; }));
+    }
+    SUBCASE("Update") {
+        DataSyncFaultScope fault;
+        ConfigManager::Update([](TrackerConfig& cfg) { cfg.ReadOnlyMode = true; }); // nothing queued; fails
+        CHECK(ConfigManager::TakeConfigWriteFailureNotice());
+        fault.Clear();
+        CHECK(WaitForConfigOnDisk([]() {
+            const TrackerConfig c = ConfigManager::Load();
+            return c.ReadOnlyMode && c.Domain == "before";
+        }));
+    }
+}

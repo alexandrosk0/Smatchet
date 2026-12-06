@@ -33,12 +33,13 @@ constexpr std::chrono::milliseconds kStopDrainBudget{250};
 
 // #2641 retry policy for a failed write. A tracker snapshot or raw-key batch whose write failed goes
 // back into its slot (unless something newer was enqueued meanwhile: latest wins) and is retried
-// after a backoff of base, 4 x base, 16 x base (a new enqueue of any kind is written at once, and
-// takes whatever is waiting with it). After kMaxWriteRetries failed retries it is PARKED:
-// kept in the slot but no longer retried on a timer. A parked snapshot is still written by the next
-// enqueue of its kind (which replaces it), by any synchronous ConfigManager::Save / Update /
-// UpdateConfigJson (which drain the slot first), and by Stop()'s last pass. The UI shows the failure
-// through ConfigManager::TakeConfigWriteFailureNotice, so it is never log-only.
+// after a backoff of base, 4 x base, 16 x base. A new enqueue of any kind is written at once and
+// takes whatever is waiting with it. A pass that also writes raw keys folds a waiting tracker
+// snapshot into that write, so a failing disk can spend two attempts per pass. After
+// kMaxWriteRetries failed retries the content is PARKED: kept in the slot, no longer retried on a
+// timer. Parked content is still written by the next enqueue of its kind, by any synchronous
+// settings save (they drain the slot first) and by the last pass at Stop. The UI shows the failure
+// through the ConfigManager write-failure notice, so it is never log-only.
 constexpr int kMaxWriteRetries = 3;
 constexpr std::chrono::milliseconds kDefaultRetryBaseDelay{1000};
 std::atomic<long long> g_retryBaseDelayMs{kDefaultRetryBaseDelay.count()};
@@ -241,8 +242,11 @@ void DrainOnce(WorkerState& s) {
     // comes back through RequeueFailedTracker before this returns (#2641).
     try {
         ConfigManager::FlushPendingTrackerSave();
-    } catch (...) { // catch-all-ok: Save logs its own diagnostics; a worker-thread throw must not
-                    // terminate the process.
+    } catch (const std::exception& ex) {
+        // A throw (the snapshot itself cannot be serialized) is not retried: it would fail the same way.
+        LOG_ERROR("config_save: writing the queued settings snapshot failed and it is dropped: %s", ex.what());
+    } catch (...) { // catch-all-ok: logged; a worker-thread throw must not terminate the process.
+        LOG_ERROR("config_save: writing the queued settings snapshot failed and it is dropped");
     }
     {
         std::lock_guard<std::mutex> lk(s.mtx);
