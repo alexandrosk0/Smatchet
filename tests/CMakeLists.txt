@@ -650,7 +650,7 @@ add_executable(SmatchetTests
     # strings that stayed English under fr-FR (Sync/CacheRecreateReportText.h; SmatchetLocalization.cpp linked below).
     Core/CacheRebuildReportLocalization.test.cpp
     # #2605 - the session-only enqueue refusal and the "cache unavailable" failures point at Preferences > General >
-    # Local database (the "Local data" tab is gone), in English and French (Sync/CacheRecreatingMessage.h).
+    # Local database (the "Local data" tab is gone): the en-US hint (Sync/CacheRecreatingMessage.h).
     Core/CacheEnqueueBlockedMessage.test.cpp
     # localization-format-guard — the printf conversion-specifier guard (extracted
     # into the header-only smatchet::l10n unit) that stops a Locales/<lang>.json
