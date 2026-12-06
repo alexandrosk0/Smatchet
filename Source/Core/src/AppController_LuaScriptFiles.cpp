@@ -282,9 +282,10 @@ bool AppController::IsLuaScriptConsented(const std::string& resolvedPath, bool i
         return true;
     }
 
-    outReason = "Lua script is not approved — review it, then approve it before it can run "
-                "(command: lua.approve-script, or disable the gate in Preferences). Path: " +
-                resolvedPath;
+    outReason =
+        "Lua script is not approved — review it, then approve it before it can run "
+        "(command: lua.approve-script, or set lua_script_consent_enforced to false in smatchet_config.json). Path: " +
+        resolvedPath;
     LOG_WARN("Lua consent: blocked unapproved script path=%s", resolvedPath.c_str());
     if (interactive) {
         scriptingWindowOpenRequested_.store(true);

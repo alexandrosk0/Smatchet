@@ -123,7 +123,7 @@ struct TrackerConfig {
     // key (NOT a GitHub credential; rate-limited + rotatable server-side), safe
     // to bundle. See tools/bug-report-relay/.
     // Seeded with the project relay so a FRESH INSTALL can submit bug/crash
-    // reports with zero setup; clear the URL in Preferences (or the config) to
+    // reports with zero setup; clear bugreport_relay_url in smatchet_config.json to
     // disable relay mode and fall through to the direct owner/repo/PAT path.
     std::string BugReportRelayUrl = SmatchetDefaults::kDefaultBugReportRelayUrl;
     std::string BugReportRelayKey = SmatchetDefaults::kDefaultBugReportRelayKey;
@@ -146,26 +146,26 @@ struct TrackerConfig {
     // Jira field keys to extract and cache (e.g. customfield_12345, duedate).
     std::vector<std::string> SelectedFields;
     // When true, show tooltips on hover when grid field text overflows (clipped or multiline).
-    // Exposed in UI as Settings -> Preferences -> Appearance.
+    // Exposed in Preferences -> Editing -> Grid behaviour.
     bool EnableFieldOverflowTooltips = true;
     // When true (default), single click on a grid cell starts editing. False requires double-click.
-    // Exposed in Settings -> Preferences -> Appearance.
+    // Exposed in Preferences -> Editing -> Grid behaviour.
     bool SingleClickToEditGridCells = true;
     // When true (default), hovering any cell in a grid row tints the whole row so it's easy to
     // tell which row an ID/field belongs to. False restores the old per-cell hover highlight only.
-    // Exposed in Settings -> Preferences -> Appearance.
+    // Exposed in Preferences -> Editing -> Grid behaviour.
     bool HighlightGridRowOnHover = true;
     // When true (default), each sync also fetches the parent issues that the streamed rows
     // reference but the view's query did not return (multi-hop, up to 16 levels) and the
     // children of the streamed rows, so the story-group tree is complete. Off skips both
     // top-ups: missing parents stay absent, their children render as top-level rows, and
-    // descendants the query did not match are not loaded. Exposed in Settings -> Preferences ->
-    // Editing -> Grid behaviour.
+    // descendants the query did not match are not loaded. Exposed in Preferences -> Editing ->
+    // Grid behaviour.
     bool LoadParentIssues = true;
     // Delta reload (docs/plans/active/delta-sync.md): when true (default) a refresh lists the view's tickets
     // with their last-updated stamps and downloads only the ones that changed; the rest come from the local
-    // cache. Off restores the full re-download on every refresh (the kill switch). Exposed in Settings ->
-    // Preferences -> Editing -> Grid behaviour.
+    // cache. Off restores the full re-download on every refresh (the kill switch). Exposed in Preferences ->
+    // Editing -> Grid behaviour.
     bool DeltaSyncEnabled = true;
     // A cached ticket older than this many seconds is downloaded again even when its stamp is unchanged:
     // values copied from OTHER issues (parent summary, link status, sprint, display names) change without
@@ -181,7 +181,7 @@ struct TrackerConfig {
     int LookupCacheTtlSec = 0;
     // When true, the long-text edit modal opens in Preview mode; when false (default) it opens in
     // Edit mode. Either way Ctrl+P still cycles Edit/Split/Preview at runtime.
-    // Exposed in Settings -> Preferences -> Grid.
+    // Exposed in Preferences -> Editing -> Grid behaviour.
     bool DefaultLongTextEditorPreview = false;
     // When true, tracker-changing actions are disabled. Defaults on only for first launch with no setup config.
     bool ReadOnlyMode = false;
@@ -189,7 +189,7 @@ struct TrackerConfig {
     // Until then, the main UI is locked to Preferences -> Tracker so the user can finish setup.
     bool BackendHasBeenReachable = false;
     // Wheel ticks at top/bottom before vertical wheel reroutes to horizontal grid scroll.
-    // Exposed in UI as Settings -> Preferences -> Appearance.
+    // Exposed in Preferences -> Editing -> Grid behaviour.
     int GridEndWheelSwallowsBeforeHorizontal = 15;
     // Main window state restored at launch. X/Y == -1 means "unset; use OS default centring".
     int WindowX = -1;
@@ -210,7 +210,7 @@ struct TrackerConfig {
     // tickets_v2 — re-showing re-seeds). Visible/focused panes are never evicted. 0/negative falls
     // back to the default (4).
     int HiddenPaneResidentCap = 4;
-    // Restores Settings -> Preferences window visibility on launch.
+    // Restores Tools -> Preferences window visibility on launch.
     bool ShowPreferencesWindow = false;
     // Restores Workspace -> Views & Queries window visibility on launch.
     bool ShowViewsDashboardWindow = true;
@@ -482,7 +482,7 @@ struct TrackerConfig {
     bool AssistantContextBlockActiveView = true;
     // Default OFF: audit-trail blocks ship assignee emails, freeform comments, and custom-field
     // values via BackendAuditTrail::ReadRecentEvents to the configured AI provider. New users
-    // opt-in explicitly via the Preferences > Assistant > Context tab. First-send consent modal
+    // opt-in explicitly via the Audit context chip in the AI assistant window. First-send consent modal
     // (per docs/self-improvement/categories/security.md 2026-05-17 P1) tracked separately.
     bool AssistantContextBlockAuditTrail = false;
     // First-send outbound-context consent latch (security.md 2026-05-17 P2). Default false so
@@ -497,8 +497,8 @@ struct TrackerConfig {
     /// shipped config-schema bump for this feature happens when Phase 7 lands, not on
     /// every intermediate edit. (Phase 3 of ai-chat-claude-desktop-parity.)
     int AssistantHistoryMaxRows = 500;
-    // When true, the Preferences "Save changes" button runs a live ProbeReachability
-    // probe before committing the Assistant tab buffers. Static validation
+    // When true, the Save button in Preferences > AI & Voice > Assistant runs a live
+    // ProbeReachability probe before committing the Assistant section buffers. Static validation
     // (`AiPrefsValidator`) must still pass first; the probe is the live network /
     // auth check on top. Default on — surfaces credential mistakes at Save time
     // rather than at first-message time. Uncheck to commit offline-entered
@@ -508,7 +508,7 @@ struct TrackerConfig {
     // OpenAi / Anthropic requests are pinned to their canonical host
     // (api.openai.com / api.anthropic.com) and plain http:// to a non-loopback host
     // is rejected — a config-write attacker cannot silently repoint the key-bearing
-    // POST. Enabling either (via the Preferences Assistant tab, behind a one-time
+    // POST. Enabling either (via Preferences > AI & Voice > Assistant, behind a one-time
     // consent modal) opts that provider into arbitrary hosts + cleartext http for
     // legitimate proxy / gateway setups (Azure OpenAI, LiteLLM, openrouter). A
     // pre-feature config that already carries a non-canonical AiBaseUrl is

@@ -651,6 +651,9 @@ add_executable(SmatchetTests
     # #2591 - the local-database repair/recreate report strings, the sync toast and the Preferences > General
     # strings that stayed English under fr-FR (Sync/CacheRecreateReportText.h; SmatchetLocalization.cpp linked below).
     Core/CacheRebuildReportLocalization.test.cpp
+    # #2633 - every "Preferences > Category > Section" path in a Source/ string literal names a page the
+    # Preferences window renders (reads Ui/PreferencesSchema.cpp as text; SMATCHET_TESTS_REPO_ROOT below).
+    Core/PreferencesPathHints.test.cpp
     # localization-format-guard — the printf conversion-specifier guard (extracted
     # into the header-only smatchet::l10n unit) that stops a Locales/<lang>.json
     # override from smuggling extra/%n specifiers into vsnprintf (SECURITY_AUDIT #1).

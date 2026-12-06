@@ -37,7 +37,8 @@ namespace {
 // GitHub REST search API hard limit. Surface a Warning when reached.
 constexpr int kGitHubPerPage = smatchet::search_guards::kPageSize;
 
-const char* const kPatMissingError = "GitHub PAT not configured (set Preferences > Tracker > GitHub PAT)";
+const char* const kPatMissingError =
+    "GitHub PAT not configured (set Preferences > Tracker > Backend & credentials > Personal Access Token)";
 
 } // namespace
 

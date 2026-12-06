@@ -142,9 +142,9 @@ void DrawCallstackViewToggle(AnnotateDrawCtx& ctx, bool streamlinedHide) {
     ImGui::Text("Callstack Frames: %zu", ctx.NRow);
     const ImGuiStyle& stBtn = ImGui::GetStyle();
     const float padH = stBtn.FramePadding.x * 2.f;
-    const float callstackViewBtnW = (std::max)(ImGui::CalcTextSize("Show Raw Text").x + padH,
-                                               (std::max)(ImGui::CalcTextSize("Show Table").x + padH,
-                                                          ImGui::CalcTextSize("Show raw callstack…").x + padH));
+    const float callstackViewBtnW = (std::max)(
+        ImGui::CalcTextSize("Show Raw Text").x + padH,
+        (std::max)(ImGui::CalcTextSize("Show Table").x + padH, ImGui::CalcTextSize("Show raw callstack…").x + padH));
     if (!streamlinedHide) {
         ImGui::SameLine();
         PushAnnotateLinkButtonColors(theme);
@@ -184,10 +184,11 @@ void DrawCallstackViewToggle(AnnotateDrawCtx& ctx, bool streamlinedHide) {
 void DrawCallstackProcessControls(AnnotateDrawCtx& ctx) {
     const AnnotateUiThemeColors& theme = ctx.Theme;
     ImGui::Spacing();
-    ImGui::TextDisabled("Annotate options: Settings → Preferences → Annotate.");
+    ImGui::TextDisabled("Annotate options: Preferences → Annotate.");
     ImGui::SameLine();
-    SmatchetHelpMarker::RenderText("Max frames, ignore list, P4 tools, and Jira callstack source are configured "
-                                   "under Settings → Preferences → Annotate.");
+    SmatchetHelpMarker::RenderText("Max frames and the ignore list are under Preferences → Annotate → Analysis, the "
+                                   "callstack source field under Preferences → Annotate → Tracker field mapping, and "
+                                   "the P4 tools under Preferences → Connections → Perforce.");
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("Before changelist");
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
@@ -901,7 +902,7 @@ void DrawAssignIssueAction(AnnotateDrawCtx& ctx, bool readOnlyMode, bool commitI
         } else if (!f) {
             LOG_ERROR("Annotate UI: assignee field not in catalog.");
             State().lastUiStatus = "Error: the assignee field isn't in the loaded field catalog - refresh the catalog "
-                                   "(Preferences > Tracker > Save & Sync) and retry.";
+                                   "(Save & Sync in Preferences > Tracker) and retry.";
         } else {
             // Pillar 2 — finding #7: the assign blocks on the network, so it runs off the UI thread, bound
             // to the pane latched here (#2260) and queued offline like any field edit (Quality Pillar 6).
@@ -999,7 +1000,7 @@ void DrawAssignAndContextAction(AnnotateDrawCtx& ctx, bool readOnlyMode, bool co
         const std::shared_ptr<const TrackerField> f = app.FindFieldSnapshotById("assignee");
         if (!f) {
             State().lastUiStatus = "Error: the assignee field isn't in the loaded field catalog - refresh the catalog "
-                                   "(Preferences > Tracker > Save & Sync) and retry.";
+                                   "(Save & Sync in Preferences > Tracker) and retry.";
         } else {
             // One worker runs the assign and then the comment (Pillar 2), so the user clicks once. Both go
             // to the pane latched here (#2260), and each is queued offline when the tracker is unreachable
