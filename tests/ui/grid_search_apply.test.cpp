@@ -46,7 +46,9 @@
 #include "FakeTrackerClient.h"                 // SetFetchIssuesError: the tracker refuses the next fetch
 #include "GridPane.h"                          // GridPane, CachedTicket, gridSearchBuf, gridState
 #include "ITrackerBackend.h"
+#include "RecentSelections.h"      // the recent-queries list, inside a test scope
 #include "SmatchetGridUiSupport.h" // GridSearchFiltersRows
+#include "SmatchetLocalization.h"  // the close-matches line, in the test's language
 #include "SmatchetUiSession.h"     // UiDrawSession, focusedPane(), cfg
 #include "Tracker/TrackerFieldValueParseExplain.h"
 #include "Ui/SmatchetInlineError.h" // InlineErrorTextForTests: the line under the box
@@ -538,6 +540,220 @@ void RegisterTrackerRefusalStaysOnItsPane(ImGuiTestEngine* engine) {
 
 } // namespace
 
+// The box's suggestion list is drawn this frame (its popup recorded a rectangle).
+bool GridSearchListShowing() {
+    const JqlEditorState& acp = g_ui.gridSearchAcp;
+    return acp.jqlAcpPopupMax.y > acp.jqlAcpPopupMin.y;
+}
+
+bool GridSearchBoxActive() {
+    const GridPane& pane = g_ui.focusedPane();
+    return pane.gridSearchInputId != 0 && ImGui::GetActiveID() == pane.gridSearchInputId;
+}
+
+bool PaneCatalogHasStatus(const AppController* app) {
+    const std::shared_ptr<const std::vector<TrackerField>> fields = app->GetPaneAvailableFields(g_ui.focusedPane().id);
+    return fields &&
+           std::any_of(fields->begin(), fields->end(), [](const TrackerField& f) { return f.Id == "status"; });
+}
+
+// Gives the fixture's backend a field catalog holding `status` (the fixture's own is empty) and reloads it, so the
+// Jira suggestion engine has a field to offer. Returns the client to restore, or null after a failed check.
+smatchet_tests::FakeTrackerClient* SeedStatusField(ImGuiTestContext* ctx, AppController* app,
+                                                   std::shared_ptr<ITrackerBackend>& hold) {
+    hold = app->BackendShared();
+    auto* fake = dynamic_cast<smatchet_tests::FakeTrackerClient*>(hold.get());
+    IM_CHECK_NO_RET(fake != nullptr);
+    if (fake == nullptr) {
+        return nullptr;
+    }
+    TrackerFieldCatalogResult catalog;
+    TrackerField status;
+    status.Id = "status";
+    status.Name = "Status";
+    status.Family = TrackerFieldFamily::Status;
+    catalog.Fields.push_back(status);
+    fake->SetFieldCatalogResult(catalog);
+    YieldUntil(ctx, [] { return !g_ui.fieldCatalogLoading; });
+    g_ui.triggerCatalogRefetch = true;
+    const bool loaded = YieldUntil(ctx, [app] { return PaneCatalogHasStatus(app); }, 600);
+    IM_CHECK_NO_RET(loaded);
+    if (!loaded) {
+        fake->SetFieldCatalogResult(TrackerFieldCatalogResult()); // never leave the seeded catalog for siblings
+        return nullptr;
+    }
+    return fake;
+}
+
+// Puts the fixture's empty catalog back, so sibling tests see the catalog they were written against.
+void RestoreEmptyCatalog(ImGuiTestContext* ctx, AppController* app, smatchet_tests::FakeTrackerClient* fake) {
+    fake->SetFieldCatalogResult(TrackerFieldCatalogResult());
+    YieldUntil(ctx, [] { return !g_ui.fieldCatalogLoading; });
+    g_ui.triggerCatalogRefetch = true;
+    IM_CHECK_NO_RET(YieldUntil(ctx, [app] { return !PaneCatalogHasStatus(app); }, 600));
+}
+
+// Case 8 — a field prefix offers the field, and a bare Enter still runs the box as typed: no row is highlighted
+// until Down, so "sta" + Enter filters titles. Down + Enter takes the row and keeps the caret in this box.
+void RegisterFieldPrefixOffersFieldEnterFiltersTitles(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSearch", "Suggest_FieldPrefixOffersField_EnterStillFiltersTitles");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = PrepareGridSearch(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        std::shared_ptr<ITrackerBackend> hold;
+        smatchet_tests::FakeTrackerClient* fake = SeedStatusField(ctx, app, hold);
+        if (fake == nullptr) {
+            return;
+        }
+        const std::string queryBefore = g_ui.cfg.JqlQuery;
+        ReplaceGridSearch(ctx, "sta");
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return GridSearchListShowing(); })); // the engine offers a row
+        IM_CHECK_NO_RET(g_ui.gridSearchAcpPaneId == g_ui.focusedPane().id);
+        IM_CHECK_NO_RET(g_ui.gridSearchAcp.jqlAcpListSelected == -1); // nothing highlighted yet
+
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield();
+        ctx->Yield();
+        IM_CHECK_STR_EQ_NO_RET(g_ui.focusedPane().gridSearchBuf, "sta"); // no row was taken
+        IM_CHECK_NO_RET(g_ui.cfg.JqlQuery == queryBefore);               // and no query was applied
+        IM_CHECK_NO_RET(GridSearchFiltersRows(g_ui.focusedPane()));      // the title filter runs
+
+        ReplaceGridSearch(ctx, "sta");
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return GridSearchListShowing(); }));
+        ctx->KeyPress(ImGuiKey_DownArrow);
+        ctx->KeyPress(ImGuiKey_Enter);
+        const bool taken =
+            YieldUntil(ctx, [] { return std::string(g_ui.focusedPane().gridSearchBuf).compare(0, 6, "status") == 0; });
+        IM_CHECK_NO_RET(taken);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return GridSearchBoxActive(); })); // the caret came back to this box
+        IM_CHECK_NO_RET(g_ui.cfg.JqlQuery == queryBefore); // a field row fills the box, it applies nothing
+
+        ReplaceGridSearch(ctx, ""); // teardown
+        g_ui.focusedPane().gridSearchBuf[0] = '\0';
+        RestoreEmptyCatalog(ctx, app, fake);
+    };
+}
+
+// Case 9 — Esc while the list shows closes it and keeps the text and the caret; a second Esc clears the box.
+void RegisterEscClosesListThenClears(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSearch", "Suggest_EscClosesListKeepsText_SecondEscClears");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = PrepareGridSearch(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        std::shared_ptr<ITrackerBackend> hold;
+        smatchet_tests::FakeTrackerClient* fake = SeedStatusField(ctx, app, hold);
+        if (fake == nullptr) {
+            return;
+        }
+        ReplaceGridSearch(ctx, "sta");
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return GridSearchListShowing(); }));
+
+        ctx->KeyPress(ImGuiKey_Escape);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !GridSearchListShowing(); }));
+        IM_CHECK_STR_EQ_NO_RET(g_ui.focusedPane().gridSearchBuf, "sta");
+        IM_CHECK_NO_RET(GridSearchBoxActive());
+
+        ctx->KeyPress(ImGuiKey_Escape);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.focusedPane().gridSearchBuf[0] == '\0'; }));
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !GridSearchBoxActive(); }));
+
+        g_ui.focusedPane().gridSearchBuf[0] = '\0'; // teardown
+        RestoreEmptyCatalog(ctx, app, fake);
+    };
+}
+
+// Case 10 — an applied query joins the tracker's recent queries; the empty box lists it, and Down + Enter applies
+// it again. Runs inside a recents test scope, so the user's own list is never read or written.
+void RegisterEmptyBoxListsRecentQueries(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSearch", "Suggest_EmptyBoxListsRecentQueries_DownEnterApplies");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = PrepareGridSearch(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        smatchet::recents::BeginSharedTestScope();
+        const char* kQuery = "summary ~ zqxrecent";
+        ReplaceGridSearch(ctx, kQuery);
+        ctx->KeyPress(ImGuiKey_Enter);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return g_ui.cfg.JqlQuery == kQuery; }));
+        const std::string scope = smatchet::recents::MakeScopeKey(app->PaneCacheBackendKey(g_ui.focusedPane().id),
+                                                                  smatchet::recents::kQueryScopeFieldId);
+        const std::vector<std::string> recent = smatchet::recents::SharedGet(scope);
+        IM_CHECK_NO_RET(!recent.empty() && recent.front() == kQuery); // recorded as typed
+
+        ReplaceGridSearch(ctx, ""); // an empty box with the caret lists the recent queries
+        const bool listed = YieldUntil(ctx, [&] {
+            const std::vector<QuerySuggestion>& rows = g_ui.gridSearchRecentsBuild.Items;
+            return GridSearchListShowing() && !rows.empty() && rows.front().Insert == kQuery &&
+                   rows.front().CommitOnPick;
+        });
+        IM_CHECK_NO_RET(listed);
+
+        g_ui.cfg.JqlQuery.clear(); // only the pick can put the query back
+        ctx->KeyPress(ImGuiKey_DownArrow);
+        ctx->KeyPress(ImGuiKey_Enter);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return g_ui.cfg.JqlQuery == kQuery; }));
+        IM_CHECK_STR_EQ_NO_RET(g_ui.focusedPane().gridSearchBuf, kQuery);
+
+        ReplaceGridSearch(ctx, ""); // teardown
+        g_ui.focusedPane().gridSearchBuf[0] = '\0';
+        smatchet::recents::EndSharedTestScope();
+    };
+}
+
+// Case 11 — the close-matches hint: the line under the box says so only while the rows shown came from the
+// letters-in-order fallback, not for words a title holds as typed, and not when the fallback found nothing either.
+void RegisterCloseMatchesHint(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSearch", "TitleSearch_CloseMatchesHintOnlyWhenFallbackMatched");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = PrepareGridSearch(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        const bool loaded = YieldUntil(ctx, [] { return VisibleKeysAre({"SMAT-1", "SMAT-2"}); });
+        IM_CHECK_NO_RET(loaded);
+        if (!loaded) {
+            return;
+        }
+        smatchet::ui::ResetInlineErrorForTests();
+        const auto hintShown = [] { return smatchet::ui::InlineErrorKindForTests() == "hint"; };
+
+        // A word both titles hold as typed: no hint.
+        ReplaceGridSearch(ctx, "deterministic");
+        IM_CHECK(YieldUntil(ctx, [] { return VisibleKeysAre({"SMAT-1", "SMAT-2"}); }));
+        IM_CHECK(!g_ui.focusedPane().gridFilterCloseMatches); // the flag is the assertion; nothing was drawn yet
+
+        // Only the letters in order match: SMAT-2 shows, and the line says these are close matches.
+        ReplaceGridSearch(ctx, "scnd dtrm");
+        IM_CHECK(YieldUntil(ctx, [] { return VisibleKeysAre({"SMAT-2"}); }));
+        IM_CHECK(g_ui.focusedPane().gridFilterCloseMatches);
+        IM_CHECK(YieldUntil(ctx, hintShown));
+        IM_CHECK_STR_EQ(smatchet::ui::InlineErrorTextForTests().c_str(),
+                        SmatchetLocalization::T("gridsearch.close_matches",
+                                                "No title has every word as typed: showing close matches"));
+
+        // Clearing the box takes the hint with it.
+        ReplaceGridSearch(ctx, "");
+        IM_CHECK(YieldUntil(ctx, [&] { return !hintShown(); }));
+        IM_CHECK(YieldUntil(ctx, [] { return VisibleKeysAre({"SMAT-1", "SMAT-2"}); }));
+
+        // Nothing matches either way: no rows, and no hint about close matches.
+        ReplaceGridSearch(ctx, "zqxgrid");
+        IM_CHECK(YieldUntil(ctx, [] { return FocusedVisibleKeys().empty(); }));
+        IM_CHECK(!g_ui.focusedPane().gridFilterCloseMatches);
+        IM_CHECK(YieldUntil(ctx, [&] { return !hintShown(); }));
+
+        ReplaceGridSearch(ctx, ""); // teardown: leave the box clean for siblings
+        g_ui.focusedPane().gridSearchBuf[0] = '\0';
+        IM_CHECK(YieldUntil(ctx, [] { return VisibleKeysAre({"SMAT-1", "SMAT-2"}); }));
+        IM_CHECK(!g_ui.focusedPane().gridFilterCloseMatches);
+    };
+}
+
 // Registration entry point — called once from SmatchetRegisterAllUiTests (ui_tests_registry.cpp)
 // to enroll the grid-search apply-path tests into the engine.
 extern "C" void SmatchetRegisterGridSearchApplyTests(ImGuiTestEngine* engine) {
@@ -548,6 +764,10 @@ extern "C" void SmatchetRegisterGridSearchApplyTests(ImGuiTestEngine* engine) {
     RegisterUnbalancedQueryExplainedEnterKeepsViewQuery(engine);
     RegisterTrackerRefusalShownUnderBox(engine);
     RegisterTrackerRefusalStaysOnItsPane(engine);
+    RegisterFieldPrefixOffersFieldEnterFiltersTitles(engine);
+    RegisterEscClosesListThenClears(engine);
+    RegisterEmptyBoxListsRecentQueries(engine);
+    RegisterCloseMatchesHint(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

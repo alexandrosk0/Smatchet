@@ -1401,8 +1401,11 @@ const TranslationEntry kEntries[] = {
      u8"Créer le ticket (Ctrl+Entrée dans n'importe quel champ)"},
     {"draft.cancel_tooltip", "Discard the draft (Esc in any field)",
      u8"Abandonner le brouillon (Échap dans n'importe quel champ)"},
-    {"gridsearch.hint_keys", "Search issues: key, query, or title text (Ctrl+F)",
-     u8"Rechercher des tickets : clé, requête ou texte du titre (Ctrl+F)"},
+    {"gridsearch.recent_queries", "Recent queries", u8"Requêtes récentes"},
+    {"gridsearch.close_matches", "No title has every word as typed: showing close matches",
+     u8"Aucun titre ne contient tous les mots tels que saisis : correspondances proches affichées"},
+    {"gridsearch.hint_keys", "Search issues: key, query (status = Done), or title text (Ctrl+F)",
+     u8"Rechercher des tickets : clé, requête (status = Done) ou texte du titre (Ctrl+F)"},
 
     // UX critique pass 2 (UX_DESIGN_CRITIQUE.md §8) — confirmation guards, probe verdicts,
     // and feedback strings added by the pass-2 implementation.
