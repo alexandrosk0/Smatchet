@@ -18,7 +18,7 @@ The sort path (`Source/Core/src/TicketGridDurationSortPure.cpp:98-103`) treats *
 
 The consequence is a **wrong ordering in the live grid**: `2.5h` (18002) sorts *above* `3h` (10800), which sorts above `2h30m` (9000) — three renderings of overlapping durations in the wrong relative order. `CompareTimeTrackingValues` is wired into the real comparator at `Source/Core/src/TicketGridSortPure.cpp:140` for every field in `kTimeTrackingFieldIds`.
 
-The edit path takes the opposite branch — `Source/Core/src/Tracker/TrackerFieldValueParser.cpp:815` hits `else break`, so `1.5h` yields `0`. That one is *caught*: `HandleWorklogSave` rejects `sVal <= 0` with "Invalid Time spent format", and the field hint says `2w 4d 6h 45m`. So the edit path fails safe; only the sort path silently lies.
+The edit path takes the opposite branch — `Source/Core/src/Tracker/TrackerFieldValueParser_Duration.cpp:83` (`ParseWorkDurationToSeconds`'s unit switch) hits `else break`, so `1.5h` yields `0`. That one is *caught*: `HandleWorklogSave` rejects `sVal <= 0` with "Invalid Time spent format", and the field hint says `2w 4d 6h 45m`. So the edit path fails safe; only the sort path silently lies.
 
 Both behaviours are **pinned as intended by tests** — `tests/Core/TicketGridDurationSortPure.test.cpp:40` asserts `== 2 + 5 * 3600`, `tests/Core/TrackerFieldValueParser.test.cpp:44` asserts `== 0` — with no comment acknowledging that the two disagree.
 
@@ -55,7 +55,7 @@ The infinite-loop guard is preserved structurally rather than by the add-one-sec
    > **Grep before naming**: confirm no existing `Duration*Pure` TU already owns this — `TicketGridDurationSortPure` and `TicketFieldEditorDurationPopupPure` both exist and neither is the right home (one is a comparator, one is popup focus logic).
 2. `Source/Core/src/DurationParsePure.cpp` (NEW) — the implementation: trim, whole-integer fast path, then unit-by-unit scan with decimal support and unconditional `pos` advance. Carries the saturation logic (see reuse below).
 3. `Source/Core/src/TicketGridDurationSortPure.cpp:121-141` (MOD) — `ParseDurationToSecondsForSort` becomes a thin adapter over the shared parser mapping `Unparseable` → sentinel; `CompareTimeTrackingValues` keeps its signature so `TicketGridSortPure.cpp:140` is untouched.
-4. `Source/Core/src/Tracker/TrackerFieldValueParser.cpp:750-827` (MOD) — `ParseWorkDurationToSeconds` becomes a thin adapter mapping `Unparseable`/`Empty` → `0`, preserving its current contract for every caller.
+4. `Source/Core/src/Tracker/TrackerFieldValueParser_Duration.cpp` (MOD) — `ParseWorkDurationToSeconds` becomes a thin adapter mapping `Unparseable`/`Empty` → `0`, preserving its current contract for every caller.
 5. `tests/Core/DurationParsePure.test.cpp` (NEW) — the behavioural spec: decimals, multi-unit, saturation, three-way outcome classification, and the **cross-path agreement property**, correctly scoped: *for every fixture the parser classifies `Parsed`, the sort and edit adapters derive the **same seconds***. It cannot be "every fixture" — the adapters deliberately diverge on `Unparseable` (sentinel vs. validation error) and on sign (sort orders `-60`; edit rejects it at the `sVal <= 0` policy check). Agreement is a property of the shared **parse**, not of the adapters' policies, and the test must say so or it will be unsatisfiable by construction.
 6. `tests/Core/TicketGridDurationSortPure.test.cpp:40,43-47` (MOD) — re-pin the changed expectations. `"2.5h"` becomes `9000`. The garbage cases (`"a b c" == 3`, `"..." == 3`, `"~" == 1`, `"(2h)" == 1 + 2*3600 + 1`) change to the sentinel; **each re-pinned line gets a comment naming why**, so the next reader does not read the new numbers as arbitrary.
 7. `tests/Core/TrackerFieldValueParser.test.cpp:44` (MOD) — `"1.5h"` moves from `0` to `5400`. Note this *widens* what the worklog dialog accepts; that is the intended product change.
@@ -67,9 +67,9 @@ The infinite-loop guard is preserved structurally rather than by the add-one-sec
 
 - `SaturatingAccumulateDuration` — `Source/Core/src/TicketGridDurationSortPure.cpp:16` — the overflow-safe accumulator (`CPP_CODE_AUDIT.md #19`); **move** it into the shared TU rather than re-rolling. It already handles the hostile-magnitude case the fuzz lane exercises.
 - `kMaxDurationSeconds` — `TicketGridDurationSortPure.cpp:14` — the saturation ceiling; moves with the accumulator.
-- `kMaxDurationUnits` / `kMaxTotalSeconds` — `TrackerFieldValueParser.cpp:799,821` — the *edit* path's independently-chosen ceilings. Reconcile to one pair in the shared TU; note they currently differ (`1e9` units / `1e15` s vs `LLONG_MAX/2`), so picking one is a real decision, not a merge.
+- `kMaxDurationUnits` / `kMaxTotalSeconds` — `TrackerFieldValueParser_Duration.cpp` (`ParseWorkDurationToSeconds`) — the *edit* path's independently-chosen ceilings. Reconcile to one pair in the shared TU; note they currently differ (`1e9` units / `1e15` s vs `LLONG_MAX/2`), so picking one is a real decision, not a merge.
 - `TrimCopyAsciiWhitespace` — `Source/Core/include/StringUtil.h:9` — replaces the local `TrimSpacesTabs` (`TicketGridDurationSortPure.cpp:29`). Note the two differ: the local one trims only space/tab, the shared one also trims `\n`/`\r`. Confirm the widening is harmless for tracker-supplied values before substituting.
-- `FormatWorkDurationFromSeconds` — `Source/Core/src/Tracker/TrackerFieldValueParser.cpp` — the inverse; the existing round-trip test (`TrackerFieldValueParser.test.cpp:76`) must stay green and is the best regression signal.
+- `FormatWorkDurationFromSeconds` — `Source/Core/src/Tracker/TrackerFieldValueParser_Duration.cpp` — the inverse; the existing round-trip test (`TrackerFieldValueParser.test.cpp:76`) must stay green and is the best regression signal.
 
 ## Extraction sizing (when this plan EXTRACTS or SPLITS code/docs)
 
@@ -77,7 +77,7 @@ Extracts the parse core out of two TUs into one shared pure TU.
 
 - **EXTRACT → `DurationParsePure.cpp`**: the scan loop, unit table, saturation accumulator, trim (~90 lines net, deduplicated from ~140 across the two sources).
 - **STAYS in `TicketGridDurationSortPure.cpp`**: `CompareTimeTrackingValues` + the sentinel-ordering policy (~25 lines).
-- **STAYS in `TrackerFieldValueParser.cpp`**: the `0`-on-failure adapter (~8 lines) and every unrelated field-parsing function.
+- **STAYS in `TrackerFieldValueParser_Duration.cpp`** (the duration companion TU of the parser split): the `0`-on-failure adapter (~8 lines). Every unrelated field-parsing function stays in its own parser companion TU.
 
 Both sources net-shrink; neither is near a cap today, so this is a correctness-driven extraction rather than a size-driven one.
 

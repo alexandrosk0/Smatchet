@@ -399,7 +399,7 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         # TrackerFieldValueParser.cpp and its _Options / _CommentsAdf / _Changelog / _Duration
         # companion TUs, which in turn call TrackerFieldValueUtils helpers
         # (option-resolve + duration/comment template load via ConfigManager, already linked).
-        # Both TUs are cpr/ImGui/GL-free (includes: parser.h + Utils.h + Logger + StringUtil +
+        # All these TUs (and the private _detail.h) are cpr/ImGui/GL-free (includes: parser.h + Utils.h + Logger + StringUtil +
         # ConfigManager + std only).
         # The parser's own suites (the split pins): ImGui-free, closure linked here.
         Core/TrackerFieldValueParser.test.cpp

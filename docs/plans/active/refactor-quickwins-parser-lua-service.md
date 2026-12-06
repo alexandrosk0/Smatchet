@@ -122,17 +122,17 @@ Replace re-inlined helper copies with calls to the canonical header helper (base
 
 Partially implemented in the 2026-12-06 debt sweep (branch `claude/relaxed-albattani-qm98bx`); the plan stays `active` for the items under § Deviations.
 
-- Commit 3 (parser split + probe table): `TrackerFieldValueParser.cpp` (1,101 → 326 lines) + `_Options` / `_CommentsAdf` / `_Changelog` / `_Duration` companion TUs + private `TrackerFieldValueParser_detail.h`; `NormalizeTrackerObjectValue` now walks an ordered first-match-wins `ObjectProbe` table. Bodies moved byte-for-byte by line-range slice.
-- Commit 2, sanitizer half: `SaveScalarFields` calls the single `SanitizeHeaderBoundConfigKeys` list instead of three hand-written per-field overwrites; new doctest.
-- Commit 1, StringUtil clones: `IssueDraft.cpp` `TrimForDiff` and `FormatWorkDurationFromSeconds` (now in `_Duration.cpp`) call `TrimCopyAsciiWhitespace`.
+- `b95ec9b5` · Commit 3 (parser split + probe table): `TrackerFieldValueParser.cpp` (1,023 → 323 lines at `b95ec9b5`; § Context's 1,101 predates develop `176bc59b`) + `_Options` / `_CommentsAdf` / `_Changelog` / `_Duration` companion TUs + private `TrackerFieldValueParser_detail.h`; `NormalizeTrackerObjectValue` now walks an ordered first-match-wins `ObjectProbe` table. Bodies were moved by line-range slice; the exceptions are the declared edits (the probe table split the inline `if` blocks into functions, `FormatWorkDurationFromSeconds` uses `TrimCopyAsciiWhitespace`, and the changelog author / parent-ref summary reads reuse `ParseCommentAuthor` / `JsonGetStringIfString` so the split creates no cross-file clone). Behaviour is unchanged.
+- `b95ec9b5` · Commit 2, sanitizer half: `SaveScalarFields` calls the single `SanitizeHeaderBoundConfigKeys` list instead of three hand-written per-field overwrites; new doctest.
+- `b95ec9b5` · Commit 1, StringUtil clones: `IssueDraft.cpp` `TrimForDiff` and `FormatWorkDurationFromSeconds` (now in `_Duration.cpp`) call `TrimCopyAsciiWhitespace`.
 
 ## Deviations from plan
 *(populated post-ship — what changed, removed, or deferred relative to the original plan, with one-line rationale per item)*
 
 - **Commit 1, `TrackerError.h` clones — stale premise, not changed.** The baseline pairs `TrackerError.h:175-177` with `Command.cpp`, `CodeColorView.cpp` and `HotkeyParse.cpp` are not re-inlined helpers: they are separate enum-to-string `switch` statements (`ErrorCode`, `CodeLang`, virtual keys) that tokenize alike. There is no helper to call.
 - **Commit 1, `TicketGridModel.cpp:97` — stale baseline line**, no trim code at that site any more.
-- **Commit 1, `SmatchetTheme` X-macro — deferred.** `SmatchetTheme.cpp` is on the visual-validation exception list and ImGui-linked, so it is not buildable in the Linux container; it needs a user eye-check per `AGENTS.md`.
-- **Commit 2, `SetMcpPluginFactory` — deferred.** The `#if SMATCHET_WITH_MCP` path of `PluginHost.cpp` compiles in no preset this container can build, the factory must be wired at the Standalone, DX12 and Android hosts, and ADR-0002 governs the link graph. Tracked in the debt register.
+- **Commit 1, `SmatchetTheme` X-macro — deferred.** `SmatchetTheme.cpp` is on the visual-validation exception list, so a change there pauses for a user eye-check per `AGENTS.md`; not attempted in this sweep.
+- **Commit 2, `SetMcpPluginFactory` — deferred.** Neither Linux preset builds the `#if SMATCHET_WITH_MCP` path of `PluginHost.cpp` (a hand-configured Linux full-app build can, per `docs/plans/shipped/whisper-prefs-plugin-surface.md`); the factory must be wired at the Standalone and DX12 hosts (Android registers no `McpPlugin`), the DX12 host is Windows-only, and ADR-0002 governs the link graph. Tracked in the debt register.
 - **Commit 2, sanitizer — narrower than written.** The shared list is the JSON-key list `SanitizeHeaderBoundConfigKeys` already owned (six keys); Save now consumes it. The use-site strips (`BuildClientConfig`) operate on typed `TrackerConfig` members, so they were not folded into it.
 - **Commit 3, table scope:** all seven object probes (including the account / display-name / cascading / value / name shapes that were inline `if` blocks) are table rows, not only the two `bool& handled` functions; order is unchanged.
 - **Commit 4, `LuaScriptLibraryService` — not started.** Needs `AppController.h` edits compile-checked via `posix-core-check`; see the debt register's `AppController` note.

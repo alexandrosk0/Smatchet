@@ -367,7 +367,7 @@ Triggered-follow-up: when=pr-count:base=develop;since=2026-09-07;n=20; action=re
   stale-purge to delete already-cached parents; (3) consider a per-key retry/skip in `FetchIssuesForKeys`
   instead of all-or-nothing, tracked separately per backend if it's a bigger change.
   Status: applied (fixed; re-verified against origin/develop 2026-12-06). (2) A walk that fails or hits its hop cap now clears `FullSyncCompleted` (`MarkHierarchyWalkIncomplete`, `TicketSyncService.cpp`), so parents cached by an earlier complete walk are kept, not stale-purged. (3) Keyed fetches go through `FetchKeysIsolatingRefusals` (`Sync/RefusalIsolatingFetchPure.h`), which splits a refused batch to name the bad keys and keep the rest. (1) The walk is bounded by `kMaxParentFetchHops` (16); parents reach only Jira (the one backend whose rows carry `parent`), which chunks keys at 40 per request with a cancel check between chunks.
-  Last-reviewed: 2026-09-07
+  Last-reviewed: 2026-12-06
 
 - 2026-09-07 · code-review · [debt] · P2 — parent-issue keyed fetch has no cancel token, can block the UI thread on shutdown / backend switch
 
@@ -387,4 +387,4 @@ Triggered-follow-up: when=pr-count:base=develop;since=2026-09-07;n=20; action=re
   already does, checking it between request chunks. Enumerator to walk: every `FetchIssuesForKeys` override
   under `Source/Core/src/Tracker/*IssueSearch.cpp` implementing `ITrackerIssueReader`.
   Status: applied (fixed; re-verified against origin/develop 2026-12-06). `ITrackerIssueReader::FetchIssuesForKeysCancellable` takes a cancel callback, and the parent walk passes one per hop (cancelled or superseded request id). `JiraClient` overrides it and polls the token inside the HTTP retry/backoff window and between 40-key chunks. GitHub, Plane and Linear keep the forwarding default: none maps a `parent` field, so the parent walk never reaches them, and Plane and Linear fetch keys in one batched request.
-  Last-reviewed: 2026-09-07
+  Last-reviewed: 2026-12-06
