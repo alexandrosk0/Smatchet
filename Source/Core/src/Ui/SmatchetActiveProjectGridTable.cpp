@@ -255,6 +255,7 @@ static void ApplyGridFilterProjection(GridPane& pane, const std::vector<CachedTi
                                       const TrackerFieldCatalogIndex& catalogIndex) {
     pane.filteredIndices.clear();
     ++pane.filteredRowsRevision;
+    pane.gridFilterCloseMatches = false;
     const std::string filter = GridSearchRowFilterText(pane);
     const bool filterActive = !filter.empty();
     // Split and lowercase the words once here, not once per ticket.
@@ -290,6 +291,7 @@ static void ApplyGridFilterProjection(GridPane& pane, const std::vector<CachedTi
             if (idx < tickets.size() && !isPresentParent(idx) &&
                 TicketTitleMatchesGridFilterFuzzy(tickets[idx], query, scratch)) {
                 keep[idx] = 1;
+                pane.gridFilterCloseMatches = true; // the box says these are close matches
             }
         }
     }
@@ -839,9 +841,11 @@ void SmatchetUI::drawActiveProjectTable(ActiveProjectDrawCtx& ctx) {
     // The replacing states skip drawActiveProjectGridRows — the frame-by-frame pruner of
     // stale filteredIndices (indices into a previous, larger snapshot) and the dependent
     // rect selection — so prune here too, or chrome reading them (menu Copy enablement,
-    // Ctrl+C in the rect-sel key handler) sees ghosts of the previous snapshot's rows.
+    // Ctrl+C in the rect-sel key handler) sees ghosts of the previous snapshot's rows. The
+    // search box's close-matches hint describes those rows, so it goes with them.
     if (!d.cfg.BackendHasBeenReachable) {
         ctx.pane.filteredIndices.clear();
+        ctx.pane.gridFilterCloseMatches = false;
         ctx.pane.gridState.RectSel.ClearAll();
         DrawGridWelcomeState(ctx);
         return;
@@ -856,6 +860,7 @@ void SmatchetUI::drawActiveProjectTable(ActiveProjectDrawCtx& ctx) {
             d.connectivityRecoveryTicketFetchLoading || !d.initialTicketSyncStarted || paneFirstFetchLoading;
         if (syncLoading || ctx.trackerBanner.Kind == TrackerConnectivityBannerForUi::Level::Error) {
             ctx.pane.filteredIndices.clear();
+            ctx.pane.gridFilterCloseMatches = false;
             ctx.pane.gridState.RectSel.ClearAll();
             if (syncLoading) {
                 DrawGridLoadingState();

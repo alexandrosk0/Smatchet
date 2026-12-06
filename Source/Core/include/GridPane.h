@@ -104,6 +104,9 @@ struct GridPane {
     /// revision its selection and active cell were last expressed in, because a search that narrows the rows changes
     /// the shown order without touching the sort signature.
     std::uint64_t filteredRowsRevision = 0;
+    /// True when the last projection showed rows only through the title search's letters-in-order fallback (no row
+    /// held every word as typed). The search box then says it is showing close matches.
+    bool gridFilterCloseMatches = false;
     /// Parent-issue hierarchy projection (populated only when the view's StoryGroupSort is on;
     /// empty otherwise so the row draw stays branch-free on the common path).
     std::vector<int> cachedDepths;                   ///< indexed by ticket index → nesting depth
