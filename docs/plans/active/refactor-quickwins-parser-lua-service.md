@@ -120,11 +120,30 @@ Replace re-inlined helper copies with calls to the canonical header helper (base
 ## Implementation log
 *(populated post-ship per `AGENTS.md` § Plan revision after implementation — bullet per shipped commit: `<sha> · <one-line summary>`)*
 
+Partially implemented in the 2026-12-06 debt sweep (branch `claude/relaxed-albattani-qm98bx`); the plan stays `active` for the items under § Deviations.
+
+- Commit 3 (parser split + probe table): `TrackerFieldValueParser.cpp` (1,101 → 326 lines) + `_Options` / `_CommentsAdf` / `_Changelog` / `_Duration` companion TUs + private `TrackerFieldValueParser_detail.h`; `NormalizeTrackerObjectValue` now walks an ordered first-match-wins `ObjectProbe` table. Bodies moved byte-for-byte by line-range slice.
+- Commit 2, sanitizer half: `SaveScalarFields` calls the single `SanitizeHeaderBoundConfigKeys` list instead of three hand-written per-field overwrites; new doctest.
+- Commit 1, StringUtil clones: `IssueDraft.cpp` `TrimForDiff` and `FormatWorkDurationFromSeconds` (now in `_Duration.cpp`) call `TrimCopyAsciiWhitespace`.
+
 ## Deviations from plan
 *(populated post-ship — what changed, removed, or deferred relative to the original plan, with one-line rationale per item)*
 
+- **Commit 1, `TrackerError.h` clones — stale premise, not changed.** The baseline pairs `TrackerError.h:175-177` with `Command.cpp`, `CodeColorView.cpp` and `HotkeyParse.cpp` are not re-inlined helpers: they are separate enum-to-string `switch` statements (`ErrorCode`, `CodeLang`, virtual keys) that tokenize alike. There is no helper to call.
+- **Commit 1, `TicketGridModel.cpp:97` — stale baseline line**, no trim code at that site any more.
+- **Commit 1, `SmatchetTheme` X-macro — deferred.** `SmatchetTheme.cpp` is on the visual-validation exception list and ImGui-linked, so it is not buildable in the Linux container; it needs a user eye-check per `AGENTS.md`.
+- **Commit 2, `SetMcpPluginFactory` — deferred.** The `#if SMATCHET_WITH_MCP` path of `PluginHost.cpp` compiles in no preset this container can build, the factory must be wired at the Standalone, DX12 and Android hosts, and ADR-0002 governs the link graph. Tracked in the debt register.
+- **Commit 2, sanitizer — narrower than written.** The shared list is the JSON-key list `SanitizeHeaderBoundConfigKeys` already owned (six keys); Save now consumes it. The use-site strips (`BuildClientConfig`) operate on typed `TrackerConfig` members, so they were not folded into it.
+- **Commit 3, table scope:** all seven object probes (including the account / display-name / cascading / value / name shapes that were inline `if` blocks) are table rows, not only the two `bool& handled` functions; order is unchanged.
+- **Commit 4, `LuaScriptLibraryService` — not started.** Needs `AppController.h` edits compile-checked via `posix-core-check`; see the debt register's `AppController` note.
+- **Tests added to the Linux subset:** `TrackerFieldValueParser.test.cpp`, `.extended.test.cpp` and `ConfigStringSanitize.test.cpp`, so the pins for this work run in the Linux container.
+
 ## Verification (actual)
 *(populated post-ship — what was actually tested + result, passed / failed / not-run)*
+
+- **Passed** — `cmake --preset ninja-test-linux` + `cmake --build --preset ninja-test-linux` (Linux clang, warnings-as-errors) and `build/ninja-test-linux/tests/SmatchetTsanTests`: 1,996 test cases / 22,818 assertions, 0 failures, including the two parser suites and the new `SaveScalarFields` case.
+- **Passed** — `bash agent-layer/agents/scripts/project/test-lint-rules.sh --diff origin/develop` (one pre-existing WARN, `ConfigManager_PathUtils.cpp:725`, not in this diff) and `dup_audit.py --diff origin/develop` (exit 0, no new clone).
+- **Not run** — MSVC/Windows presets, the ImGui bucket-E rig, `SmatchetStandalone` / `SmatchetCore_DX12` dual-target build, the sanitizer lanes, the perf PR-fast gate and the theme bash drivers (none can run in the Linux container). The changed files here are ImGui-free and compile in the subset; the DX12 target compiles the same sources through the Core `GLOB_RECURSE`.
 
 ## Archive (post-ship — DO IN THIS PR, never a follow-up)
 *The `git mv` is the step that reliably gets dropped (empirically ~62% of post-ship plans drifted stale-in-place). Bind it to the impl-log write: in the SAME PR that populates the three sections above —*

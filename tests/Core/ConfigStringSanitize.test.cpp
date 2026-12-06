@@ -148,8 +148,8 @@ TEST_CASE("SanitizeHeaderBoundConfigKeys: absent keys not created, non-string/no
 
 TEST_CASE("SaveScalarFields: every header-bound URL member is sanitized at persist time") {
     // The persist-time pass and the WriteConfigJson pass share ONE key list, so a CR/LF/NUL-laden value
-    // in any header-bound member (including the DeepSeek URL, which the original per-field overwrite
-    // missed) must come out of SaveScalarFields clean.
+    // in any header-bound member must come out of SaveScalarFields clean. The three AI URLs were already
+    // overwritten per field; domain / plane_url / plane_workspace_slug are the keys newly covered here.
     const std::string payload =
         std::string("https://h.example") + "\r\n" + "X-Injected: 1" + std::string(1, '\0') + "tail";
     const std::string clean = "https://h.exampleX-Injected: 1tail";

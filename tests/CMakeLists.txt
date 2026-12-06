@@ -396,7 +396,8 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         # JiraIssueMappingPure fans into the field-value parser: it calls
         # JsonGetStringIfString / ParseComments / ParseChangelog / NormalizeTrackerFieldValue
         # / FormatWorkDurationFromSeconds / FormatTrackerTimetrackingDisplay — all defined in
-        # TrackerFieldValueParser.cpp, which in turn calls TrackerFieldValueUtils helpers
+        # TrackerFieldValueParser.cpp and its _Options / _CommentsAdf / _Changelog / _Duration
+        # companion TUs, which in turn call TrackerFieldValueUtils helpers
         # (option-resolve + duration/comment template load via ConfigManager, already linked).
         # Both TUs are cpr/ImGui/GL-free (includes: parser.h + Utils.h + Logger + StringUtil +
         # ConfigManager + std only).
@@ -1504,7 +1505,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubCommentMappingPure.cpp"
     # issue-comments PR-B — pure Jira comment-node array → TrackerIssueComment
     # mapping, split out of JiraIssueSearch.cpp (which pulls cpr). Reuses
-    # ParseCommentAuthor / AdfBodyToPlainText (TrackerFieldValueParser.cpp) +
+    # ParseCommentAuthor / AdfBodyToPlainText (TrackerFieldValueParser_CommentsAdf.cpp) +
     # ParseIso8601ToUnixSec (GitHubClientHelpers.cpp) + MarkdownConvert::AdfToMarkdown
     # (MarkdownConvert.cpp, the ADF body → Markdown) — all linked elsewhere in this target.
     Core/JiraCommentMappingPure.test.cpp
@@ -1661,7 +1662,7 @@ add_executable(SmatchetTests
     # per-frame marker-file stat + parse). Header-only pure helper, no production .cpp to link.
     Core/SmatchetStorageSnapshotPure.test.cpp
     # Issue #2043 — worklog Save validation + in-flight duplicate-submit gate (the pure half of
-    # the now-async HandleWorklogSave). Links the already-listed TrackerFieldValueParser.cpp +
+    # the now-async HandleWorklogSave). Links the already-listed TrackerFieldValueParser_Duration.cpp +
     # CompactDateFormat.cpp that ParseWorkDurationToSeconds / TryParseJiraDateTime live in.
     Core/SmatchetWorklogSubmitPure.test.cpp
     # Input UX 4.1 slice 3 — the caret return after a dialog or the palette closes (Ui/DialogKeysPure.h).
