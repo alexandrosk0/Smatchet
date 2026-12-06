@@ -39,14 +39,28 @@ struct AtomicWriteOptions {
     // fsync the file before the rename and the parent directory after it (POSIX), FlushFileBuffers and a
     // write-through move (Windows), so a published file survives a crash or power loss. A failed file data
     // sync fails the write (temp removed, `path` left as it was); the parent-directory sync is best-effort.
+    // A filesystem that does not support the data sync at all (IsDataSyncUnsupportedErrno /
+    // IsDataSyncUnsupportedWin32Error) cannot give durability to any write, so the write publishes without
+    // it (Windows: also without the write-through move) and logs one warning per process instead of failing
+    // every save.
     // Costs a few milliseconds; leave off for a cache entry that can simply be fetched again.
     bool Durable = false;
 };
 
-// Test-only seam: while `fail` is set, every Durable write's file data sync (fsync / FlushFileBuffers)
-// reports failure without calling the OS, so tests can pin the failure path. Process-wide; production
-// code never calls it. Reset it to false when the test ends.
-void SetDataSyncFailureForTest(bool fail);
+// True when a failed POSIX fsync's errno means the filesystem has no data sync (EINVAL / ENOTSUP /
+// EOPNOTSUPP) rather than that the sync failed. The fd is always a regular file or directory this module
+// opened, never a pipe or socket, so EINVAL means "not supported" here.
+bool IsDataSyncUnsupportedErrno(int err);
+// Windows twin for FlushFileBuffers / a write-through MoveFileExW: ERROR_INVALID_FUNCTION (1) or
+// ERROR_NOT_SUPPORTED (50). Takes the raw code so it is testable on every platform.
+bool IsDataSyncUnsupportedWin32Error(unsigned long err);
+
+// Test-only seam: what every Durable write's file data sync (fsync / FlushFileBuffers) reports instead of
+// calling the OS. IoError is a real failure (POSIX EIO, Windows ERROR_WRITE_FAULT); Unsupported is a
+// filesystem without the sync (POSIX ENOTSUP, Windows ERROR_INVALID_FUNCTION). Process-wide; production
+// code never calls it. Reset it to None when the test ends.
+enum class DataSyncFaultForTest { None, IoError, Unsupported };
+void SetDataSyncFaultForTest(DataSyncFaultForTest fault);
 
 // A fresh sibling suffix of the form ".part-<pid>-<counter>" (digits only), unique within the process
 // and, through the pid, across concurrent processes. Safe from any thread.
