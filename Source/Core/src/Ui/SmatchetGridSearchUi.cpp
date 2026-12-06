@@ -60,10 +60,9 @@ void GridSearchJumpToTicket(AppController& app, UiDrawSession& d, GridPane& targ
 
 // After a successful apply, wait for the tracker's answer in this pane's own sync stats: only a session newer than
 // the last finished one, for this view and this query, can say it was refused.
-void ArmGridSearchRejectWatch(const AppController& app, GridPane& target, const std::string& query, bool typed) {
+void ArmGridSearchRejectWatch(const AppController& app, GridPane& target, const std::string& query) {
     gs::QueryRejectWatch& watch = target.gridSearchRejectWatch;
     watch.Armed = true;
-    watch.Typed = typed;
     watch.BaselineRequestId = app.GetPaneLastSyncSessionStats(target.id).RequestId;
     watch.ViewId = target.viewId;
     watch.Query = query;
@@ -164,7 +163,7 @@ void SmatchetUI::applyGridSearchEnter(AppController& app, UiDrawSession& d, Grid
     switch (applyQueryToPaneView(app, d, target, query)) {
     case ApplyQueryResult::Ok: {
         // The grid re-runs with no toast; the line under the box shows the tracker's answer.
-        ArmGridSearchRejectWatch(app, target, query, true);
+        ArmGridSearchRejectWatch(app, target, query);
         // The box lists this tracker's recent queries while it is empty: record what the user typed, not the
         // id-canonical form. The config-save worker writes it; the frame never waits.
         smatchet::recents::RecordAndPersist(
@@ -201,7 +200,7 @@ void SmatchetUI::applyGridFacetEdit(AppController& app, UiDrawSession& d, GridPa
     case ApplyQueryResult::Ok:
         // A new apply replaces whatever the tracker said about the last one.
         target.gridSearchRejection = TrackerParseExplain::ParseMessage();
-        ArmGridSearchRejectWatch(app, target, query, false);
+        ArmGridSearchRejectWatch(app, target, query);
         break;
     case ApplyQueryResult::SourceChanged:
         SmatchetToastManager::Instance().Push(

@@ -228,20 +228,11 @@ inline GridSearchSuggestMode SuggestModeFor(const char* text, int cursor, GridSe
 /// `NextPollAt` is the host's clock (seconds) before which it does not look again.
 struct QueryRejectWatch {
     bool Armed = false;
-    /// True when the answer is for the query the box holds (a typed apply). A chip apply leaves the box empty, so its
-    /// answer must outlive the empty box; the poll clears a typed answer when the box is emptied.
-    bool Typed = true;
     std::uint64_t BaselineRequestId = 0;
     std::string ViewId;
     std::string Query;
     double NextPollAt = 0;
 };
-
-/// True when a pending or shown answer no longer describes the pane: it was for another view, or it was for the typed
-/// box and the box has been emptied (Esc, Clear). A chip apply's answer (`Typed` false) survives an empty box.
-inline bool RejectWatchIsStale(const QueryRejectWatch& w, const std::string& paneViewId, bool boxEmpty) {
-    return w.ViewId != paneViewId || (w.Typed && boxEmpty);
-}
 
 /// Resolves only on a finished session newer than the baseline whose ViewId and Query equal the watch's (any
 /// other session leaves it armed). A cancelled session is not an answer either: applying the same query while its

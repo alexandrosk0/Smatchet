@@ -291,17 +291,3 @@ TEST_CASE("SuggestModeFor: a pane other than Jira gets no engine list") {
         CHECK(Mode("sta", b, &fields) == GridSearchSuggestMode::Off);
     }
 }
-
-TEST_CASE("RejectWatchIsStale: a typed answer ends with its box, a chip answer only with its view") {
-    using smatchet::gridsearch::QueryRejectWatch;
-    using smatchet::gridsearch::RejectWatchIsStale;
-    QueryRejectWatch typed;
-    typed.ViewId = "v1";
-    CHECK(RejectWatchIsStale(typed, "v2", false)); // another view
-    CHECK(RejectWatchIsStale(typed, "v1", true));  // the typed box was emptied
-    CHECK_FALSE(RejectWatchIsStale(typed, "v1", false));
-    QueryRejectWatch chip = typed;
-    chip.Typed = false;
-    CHECK(RejectWatchIsStale(chip, "v2", false));
-    CHECK_FALSE(RejectWatchIsStale(chip, "v1", true)); // the chip apply left the box empty by design
-}
