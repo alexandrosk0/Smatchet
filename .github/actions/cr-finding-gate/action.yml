@@ -1137,10 +1137,13 @@ runs:
           # count and post the clean credential over open findings. And a later
           # old-layout "posted: 0" review on SHA must not clear an earlier v1
           # review's findings: the v1 arm's mixed-layout guard retries instead.
-          # A findings-layout or actionable-inline marker of any other version
-          # ("other") is a layout this gate cannot read and would hand the
-          # substring parse the same quoted header, so it retries rather than
-          # falling to the parse. Unreadable -> retry.
+          # A findings-layout marker of any other version, or an
+          # actionable-inline marker with no layout marker ("other"), is a
+          # layout this gate cannot read and would hand the substring parse the
+          # same quoted header, so it retries rather than falling to the parse.
+          # The other-version check runs FIRST and on the body with the v1
+          # marker removed, so a body carrying both v1 and v2 markers is
+          # "other" too and never reaches the v1 arm. Unreadable -> retry.
           local v1_on_sha
           v1_on_sha=$(printf '%s' "$resp" | CR_SHA="$SHA" jq -r '
             .data.repository.pullRequest as $pr
@@ -1150,8 +1153,9 @@ runs:
                          and (.commit.oid // "") == $oid
                          and ((.body // "") | test("\\S")))
                 | .body ] as $b
-            | if any($b[]; contains("<!-- actionable-findings-layout:v1 -->")) then "true"
-              elif any($b[]; test("actionable-findings-layout:|actionable-inline:"; "i")) then "other"
+            | if any($b[]; gsub("<!-- actionable-findings-layout:v1 -->"; "") | test("actionable-findings-layout:"; "i")) then "other"
+              elif any($b[]; contains("<!-- actionable-findings-layout:v1 -->")) then "true"
+              elif any($b[]; test("actionable-inline:"; "i")) then "other"
               else "false" end
             ' 2>/dev/null) || v1_on_sha=""
           v1_on_sha="${v1_on_sha//$'\r'/}"
@@ -1221,7 +1225,9 @@ runs:
             #   - retry: a review or thread page that overflowed (a PR past 100
             #     reviews or threads stays PENDING for good; the cr-out-of-band
             #     waiver is the exit, as for any unsettled head), a thread with
-            #     no readable resolution or first comment, a non-v1 CodeRabbit
+            #     no readable resolution or first comment (or, while
+            #     unresolved, first-comment author: a deleted account reads
+            #     null, and dropping it would shrink the open count), a non-v1 CodeRabbit
             #     body beside a v1 one on SHA (two layouts on one commit), or a
             #     publication still being posted: the trailer
             #     `coderabbit-review-publication v1 publication=<id> ...
@@ -1263,7 +1269,9 @@ runs:
                   elif any($t.nodes[]; (.isResolved | type) != "boolean"
                                        or ((.comments.nodes // null) | type) != "array"
                                        or (.comments.nodes | length) == 0
-                                       or (.comments.nodes[0] | type) != "object") then "unknown"
+                                       or (.comments.nodes[0] | type) != "object"
+                                       or ((.isResolved | not)
+                                           and ((.comments.nodes[0].author.login // "") == ""))) then "unknown"
                   else
                     [ $t.nodes[] | select(.comments.nodes[0] | is_cr) ] as $crt
                     | [ $crt[] | select((.comments.nodes[0].pullRequestReview.commit.oid // "") == $oid) ] as $mine

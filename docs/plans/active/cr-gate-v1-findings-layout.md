@@ -36,7 +36,9 @@ branch, whenever any non-blank CodeRabbit review on SHA carries the exact
 `Actionable comments posted: N` header is parsed. A v1 body has no real
 header, so a parse that ran first would take one quoted in a finding's text as
 the count. A later old-layout review on SHA also cannot clear an earlier v1
-review this way: the arm's mixed-layout guard retries.
+review this way: the arm's mixed-layout guard retries. A marker of any other
+layout version retries first, even beside a v1 marker in the same body, and so
+does an `actionable-inline:` marker with no layout marker.
 
 The arm works from two counts:
 
@@ -76,7 +78,9 @@ The verdict:
   captured fixture, not a looser rule. Any other declared-0 shape retries.
 - **Retry**, which ends PENDING, covers:
   - a review or thread page that overflows;
-  - a thread with no readable resolution or first comment;
+  - a thread with no readable resolution or first comment, or an unresolved
+    one whose first-comment author is null (a deleted account; dropping it
+    would shrink the open count);
   - a non-v1 CodeRabbit body beside a v1 one on SHA;
   - a review still being published. The trailer
     `coderabbit-review-publication v1 publication=<id> … batch=<i>/<n>` splits
@@ -168,7 +172,8 @@ N/A: a single slice, the CI gate (`.github/`), owned by this session.
   - the verdict is independent of CodeRabbit's check and of a moved head;
   - declared 2 with one thread → failure;
   - markers drifted but the badge counted;
-  - clean, including the heading over "Additional comments" → clean pass;
+  - clean, with no `## Actionable comments` heading → clean pass; the heading
+    with nothing counted under it → retry;
   - an open CodeRabbit thread under a clean body → failure;
   - uncountable drift → retry;
   - an overflowing or unreadable page → retry;
@@ -224,4 +229,4 @@ None.
 ## Archive (post-ship — DO IN THIS PR, never a follow-up)
 1. *flip the § Status header to `shipped`,*
 2. *`git mv docs/plans/active/<slug>.md docs/plans/shipped/<slug>.md`,*
-3. *regen the index: `bash agents/scripts/core/test-plan-index.sh --fix`.*
+3. *regen the index: `bash agent-layer/agents/scripts/core/test-plan-index.sh --fix`.*

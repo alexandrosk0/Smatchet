@@ -3125,6 +3125,31 @@ v1_unthreaded_fail() { printf 'failure: CodeRabbit posted %s actionable finding(
     v1_retry "$(v1_payload "$b" "$(v1_threads "$(v1_thread false)")")"
 }
 
+@test "v1: a body carrying the v1 marker AND another layout's marker is unsettled" {
+    setup_decide
+    local b
+    b=$(sed 's#<!-- actionable-findings-layout:v1 -->#& <!-- actionable-findings-layout:v2 -->#' "$REPO_ROOT/$V1_FIXTURE" | v1_file)
+    grep -q 'actionable-findings-layout:v2' "$b"
+    grep -q 'actionable-findings-layout:v1' "$b"
+    # The fixture's thread is resolved: the ordinary v1-only body passes ...
+    [ "$(real_decide "$(v1_payload "$REPO_ROOT/$V1_FIXTURE" "$(v1_threads "$(v1_thread true)")")")" = "$V1_RESOLVED_PASS" ]
+    # ... and adding the other layout's marker turns that into a retry.
+    v1_retry "$(v1_payload "$b" "$(v1_threads "$(v1_thread true)")")"
+}
+
+@test "v1: an unresolved thread whose first-comment author is unreadable retries, not dropped" {
+    setup_decide
+    local nullauth gone
+    nullauth='{"isResolved":false,"path":"x","line":1,"originalLine":1,"comments":{"nodes":[{"author":null,"pullRequestReview":{"commit":{"oid":"HEAD"}}}]}}'
+    gone='{"isResolved":false,"path":"x","line":1,"originalLine":1,"comments":{"nodes":[{"author":{"login":null},"pullRequestReview":{"commit":{"oid":"HEAD"}}}]}}'
+    # Resolved finding + a deleted-account thread still open: never clean.
+    v1_retry "$(v1_payload "$REPO_ROOT/$V1_FIXTURE" "$(v1_threads "$(v1_thread true)" "$nullauth")")"
+    v1_retry "$(v1_payload "$REPO_ROOT/$V1_FIXTURE" "$(v1_threads "$(v1_thread true)" "$gone")")"
+    # A RESOLVED thread with a null author is harmless: it is not open either way.
+    local resolved_null="${nullauth/\"isResolved\":false/\"isResolved\":true}"
+    [ "$(real_decide "$(v1_payload "$REPO_ROOT/$V1_FIXTURE" "$(v1_threads "$(v1_thread true)" "$resolved_null")")")" = "$V1_RESOLVED_PASS" ]
+}
+
 @test "v1: a later old-layout 'posted: 0' review does not clear an earlier v1 review's findings" {
     setup_decide
     local later f
@@ -3158,8 +3183,11 @@ v1_unthreaded_fail() { printf 'failure: CodeRabbit posted %s actionable finding(
 @test "the v1 guards are present in the action, not just here" {
     # Any v1 review on SHA routes to the v1 arm, and the header count is
     # parsed only when none does (the one place it is parsed at all).
-    grep -qF '| if any($b[]; contains("<!-- actionable-findings-layout:v1 -->")) then "true"' "$ACTION"
-    grep -qF 'elif any($b[]; test("actionable-findings-layout:|actionable-inline:"; "i")) then "other"' "$ACTION"
+    grep -qF '| if any($b[]; gsub("<!-- actionable-findings-layout:v1 -->"; "") | test("actionable-findings-layout:"; "i")) then "other"' "$ACTION"
+    grep -qF 'elif any($b[]; contains("<!-- actionable-findings-layout:v1 -->")) then "true"' "$ACTION"
+    grep -qF 'elif any($b[]; test("actionable-inline:"; "i")) then "other"' "$ACTION"
+    # An unresolved thread with no readable first-comment author retries.
+    grep -qF 'and ((.comments.nodes[0].author.login // "") == ""))) then "unknown"' "$ACTION"
     grep -qF 'true)  n="" ;;' "$ACTION"
     grep -qF 'other) echo "CR finding gate: a CodeRabbit review on ${SHA:0:12} uses a findings layout this gate cannot read; not settled"' "$ACTION"
     [ "$(grep -c "Actionable comments posted:\[\[:space:\]\]" "$ACTION")" -eq 1 ]
