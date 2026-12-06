@@ -89,7 +89,9 @@ void SanitizeHeaderBoundConfigKeys(nlohmann::json& j) {
     if (!j.is_object()) {
         return;
     }
-    // The persisted JSON keys whose value is spliced into an outbound HTTP request URL or header.
+    // The persisted JSON keys whose value is spliced into an outbound HTTP request URL or header. This is the
+    // single list: ConfigManager::SaveScalarFields (persist time) and WriteConfigJson (every writer) both
+    // call this function, so adding a provider's URL key here covers both.
     // Keep in sync with the URL/header sinks: domain + plane_url -> tracker request URLs
     // (NormalizeBaseUrl in JiraClient / PlaneClient); plane_workspace_slug -> concatenated raw into
     // every Plane workspace request path (".../api/v1/workspaces/<slug>/projects/..." across

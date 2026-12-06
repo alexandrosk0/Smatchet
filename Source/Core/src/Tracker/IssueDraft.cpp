@@ -4,6 +4,7 @@
 #include "Logger.h"
 #include "NewIssueInheritDefaults.h"
 #include "Tracker/ParentHierarchyPure.h"
+#include "StringUtil.h"
 
 #include <nlohmann/json.hpp>
 
@@ -317,15 +318,7 @@ std::string ScrubFreshCreatePayload(const std::string& payload, std::string& out
 
 namespace {
 
-std::string TrimForDiff(const std::string& s) {
-    size_t a = 0;
-    size_t b = s.size();
-    while (a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n'))
-        ++a;
-    while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n'))
-        --b;
-    return s.substr(a, b - a);
-}
+std::string TrimForDiff(const std::string& s) { return TrimCopyAsciiWhitespace(s); }
 
 /** Draft field ids we never want to show in the diff (caller-owned / server-managed). */
 bool IsDiffSkippedFieldId(const std::string& fieldId) {

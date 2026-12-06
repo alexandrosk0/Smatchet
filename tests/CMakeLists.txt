@@ -353,6 +353,9 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         # reach across the split — link the TUs that own those symbols + ToolbarConfig
         # (ConfigManager.cpp references ToolbarConfig::). All headless-Linux-clean
         # (wincrypt is _WIN32-guarded; whisper/lua feature guards have OFF branches).
+        # Header-bound config strings: CR/LF/NUL strip, shared by Save and WriteConfigJson (pure; ConfigManager
+        # closure is linked here), so the persist-time coverage test runs on the Linux subset too.
+        Core/ConfigStringSanitize.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager.cpp"
         # ConfigManager god-file split (god-file-splits plan): Save/Load/Secret bodies delegate
         # across these companion TUs via config_detail (the spine holds the field tables).
@@ -397,7 +400,14 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         # (option-resolve + duration/comment template load via ConfigManager, already linked).
         # Both TUs are cpr/ImGui/GL-free (includes: parser.h + Utils.h + Logger + StringUtil +
         # ConfigManager + std only).
+        # The parser's own suites (the split pins): ImGui-free, closure linked here.
+        Core/TrackerFieldValueParser.test.cpp
+        Core/TrackerFieldValueParser.extended.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldValueParser.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldValueParser_Options.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldValueParser_CommentsAdf.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldValueParser_Changelog.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldValueParser_Duration.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldValueUtils.cpp"
         # ParseComments now delegates through the shared Comments-tooltip pipeline:
         # MapJiraIssueComments (JiraCommentMappingPure, which needs ParseIso8601ToUnixSec
@@ -1699,6 +1709,10 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/JqlProjectScope.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/TextMerge.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldValueParser.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldValueParser_Options.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldValueParser_CommentsAdf.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldValueParser_Changelog.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldValueParser_Duration.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldValueUtils.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/IssueDraft.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/IssueCreatePipeline.cpp"
