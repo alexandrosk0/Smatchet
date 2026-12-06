@@ -25,6 +25,7 @@ using smatchet::cache_keys::TrackerCacheBackendKey;
 using smatchet::jira_backends::AddExtra;
 using smatchet::jira_backends::ApplyActiveLiveFields;
 using smatchet::jira_backends::EnsureHydrated;
+using smatchet::jira_backends::ReplaceExtras;
 using smatchet::jira_backends::SelectActive;
 
 namespace {
@@ -208,6 +209,26 @@ TEST_CASE("IsOffActiveJiraSite: a Jira pane on another site or account must sync
     CHECK_FALSE(IsOffActiveJiraSite("Plane@api.plane.so/ws", active));
     CHECK_FALSE(IsOffActiveJiraSite("GitHub@github.com/o/r", active));
     CHECK_FALSE(IsOffActiveJiraSite("", active)); // a context that never synced
+}
+
+TEST_CASE(
+    "Removing the active extra Jira site in Preferences moves the active site key, so its panes sync again (#2446)") {
+    TrackerConfig cfg = JiraConfig("first.atlassian.net", "a@example.com");
+    JiraBackendInstance extra;
+    extra.Domain = "second.atlassian.net";
+    REQUIRE(AddExtra(cfg, extra));
+    REQUIRE(SelectActive(cfg, "second.atlassian.net"));
+    const std::string removedSite = ActiveJiraSiteCacheKey(cfg);
+    // Preferences Save & Sync submits the remaining extra rows: none, the active one was deleted.
+    const std::vector<JiraBackendInstance> noExtras;
+    const std::vector<std::string> noPreviousHosts;
+    ReplaceExtras(cfg, noExtras, &noPreviousHosts);
+    ApplyActiveLiveFields(cfg);
+    const std::string firstSite = std::string("Jira@first.atlassian.net#") + kHashA;
+    CHECK(ActiveJiraSiteCacheKey(cfg) == firstSite);
+    CHECK(ActiveJiraSiteCacheKey(cfg) != removedSite);
+    CHECK(IsOffActiveJiraSite(removedSite, ActiveJiraSiteCacheKey(cfg)));
+    CHECK_FALSE(IsOffActiveJiraSite(firstSite, ActiveJiraSiteCacheKey(cfg)));
 }
 
 TEST_CASE("JiraSiteCacheKey keys the Jira site and account whatever tracker is active") {
