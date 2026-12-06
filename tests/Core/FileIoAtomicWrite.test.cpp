@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <cstdint>
 #include <fstream>
 #include <iterator>
@@ -27,8 +28,12 @@
 
 namespace fs = ghc::filesystem;
 using smatchet::fileio::AtomicWriteOptions;
+using smatchet::fileio::DataSyncFaultForTest;
 using smatchet::fileio::FileContentEquals;
+using smatchet::fileio::IsDataSyncUnsupportedErrno;
+using smatchet::fileio::IsDataSyncUnsupportedWin32Error;
 using smatchet::fileio::IsTempSiblingOf;
+using smatchet::fileio::SetDataSyncFaultForTest;
 using smatchet::fileio::UniqueTempSuffix;
 using smatchet::fileio::WriteFileAtomically;
 using smatchet_tests::ScopedTempDir;
@@ -49,6 +54,16 @@ std::vector<std::string> ListNames(const std::string& dir) {
     std::sort(names.begin(), names.end());
     return names;
 }
+
+// Injects a data-sync fault for one scope and always turns it back off.
+struct ScopedDataSyncFault {
+    explicit ScopedDataSyncFault(DataSyncFaultForTest fault = DataSyncFaultForTest::IoError) {
+        SetDataSyncFaultForTest(fault);
+    }
+    ~ScopedDataSyncFault() { SetDataSyncFaultForTest(DataSyncFaultForTest::None); }
+    ScopedDataSyncFault(const ScopedDataSyncFault&) = delete;
+    ScopedDataSyncFault& operator=(const ScopedDataSyncFault&) = delete;
+};
 
 bool Write(const std::string& path, const std::string& bytes, const AtomicWriteOptions& opt = AtomicWriteOptions()) {
     std::string err;
@@ -122,6 +137,71 @@ TEST_SUITE("FileIoAtomicWrite") {
         CHECK(fs::is_directory(target));
     }
 
+    TEST_CASE("a Durable write whose data sync fails keeps the old file and leaves no temp") {
+        ScopedTempDir dir;
+        const std::string path = dir.File("config.json");
+        REQUIRE(Write(path, "known-good"));
+        AtomicWriteOptions durable;
+        durable.Durable = true;
+        std::string err;
+        {
+            ScopedDataSyncFault failSync;
+            CHECK_FALSE(WriteFileAtomically(path, "new-bytes", 9, durable, err));
+        }
+        CHECK_FALSE(err.empty());
+        CHECK(ReadAll(path) == "known-good");
+        CHECK(ListNames(dir.Path()) == std::vector<std::string>{"config.json"});
+    }
+
+    TEST_CASE("a Durable write on a filesystem without data sync still publishes") {
+        ScopedTempDir dir;
+        const std::string path = dir.File("config.json");
+        REQUIRE(Write(path, "known-good"));
+        AtomicWriteOptions durable;
+        durable.Durable = true;
+        std::string err;
+        bool firstOk = false;
+        bool secondOk = false;
+        {
+            ScopedDataSyncFault noSync(DataSyncFaultForTest::Unsupported);
+            firstOk = WriteFileAtomically(path, "new-bytes", 9, durable, err);
+            // The once-per-process warning latch must never change the result of a later write.
+            secondOk = WriteFileAtomically(path, "newer", 5, durable, err);
+        }
+        CHECK(firstOk);
+        CHECK(secondOk);
+        CHECK(err.empty());
+        CHECK(ReadAll(path) == "newer");
+        CHECK(ListNames(dir.Path()) == std::vector<std::string>{"config.json"});
+    }
+
+    TEST_CASE("data-sync errors: only 'no sync on this filesystem' codes count as unsupported") {
+        CHECK(IsDataSyncUnsupportedErrno(EINVAL));
+        CHECK(IsDataSyncUnsupportedErrno(ENOTSUP));
+        CHECK(IsDataSyncUnsupportedErrno(EOPNOTSUPP));
+        CHECK_FALSE(IsDataSyncUnsupportedErrno(0));
+        CHECK_FALSE(IsDataSyncUnsupportedErrno(EIO));
+        CHECK_FALSE(IsDataSyncUnsupportedErrno(ENOSPC));
+        CHECK_FALSE(IsDataSyncUnsupportedErrno(EBADF));
+        CHECK(IsDataSyncUnsupportedWin32Error(1ul));  // ERROR_INVALID_FUNCTION
+        CHECK(IsDataSyncUnsupportedWin32Error(50ul)); // ERROR_NOT_SUPPORTED
+        CHECK_FALSE(IsDataSyncUnsupportedWin32Error(0ul));
+        CHECK_FALSE(IsDataSyncUnsupportedWin32Error(29ul));  // ERROR_WRITE_FAULT
+        CHECK_FALSE(IsDataSyncUnsupportedWin32Error(112ul)); // ERROR_DISK_FULL
+    }
+
+    TEST_CASE("the injected data-sync failure does not touch a non-Durable write") {
+        ScopedTempDir dir;
+        const std::string path = dir.File("cache.bin");
+        bool ok = false;
+        {
+            ScopedDataSyncFault failSync;
+            ok = Write(path, "cached");
+        }
+        CHECK(ok);
+        CHECK(ReadAll(path) == "cached");
+    }
+
 #if !defined(_WIN32)
     TEST_CASE("POSIX: owner-only by default, umask-governed when OwnerOnly is off") {
         ScopedTempDir dir;
@@ -135,7 +215,7 @@ TEST_SUITE("FileIoAtomicWrite") {
         ::umask(oldMask);
         REQUIRE(secretOk);
         REQUIRE(sharedOk);
-        struct stat st {};
+        struct stat st{};
         REQUIRE(::stat(secret.c_str(), &st) == 0);
         CHECK((st.st_mode & 0777) == (S_IRUSR | S_IWUSR));
         REQUIRE(::stat(shared.c_str(), &st) == 0);
@@ -148,7 +228,7 @@ TEST_SUITE("FileIoAtomicWrite") {
         REQUIRE(Write(path, "old"));
         REQUIRE(::chmod(path.c_str(), 0644) == 0);
         REQUIRE(Write(path, "new"));
-        struct stat st {};
+        struct stat st{};
         REQUIRE(::stat(path.c_str(), &st) == 0);
         CHECK((st.st_mode & 0777) == (S_IRUSR | S_IWUSR));
     }
@@ -178,7 +258,7 @@ TEST_SUITE("FileIoAtomicWrite") {
         CHECK(ReadAll(path) == "SECRET");
         CHECK(ReadAll(decoy) == "decoy-contents");
         for (std::size_t i = 0; i < planted.size(); ++i) {
-            struct stat st {};
+            struct stat st{};
             CHECK(::lstat(planted[i].c_str(), &st) == 0); // the planted links are left alone
             CHECK(S_ISLNK(st.st_mode));
         }
