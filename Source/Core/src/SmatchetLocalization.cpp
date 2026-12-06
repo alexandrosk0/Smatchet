@@ -730,6 +730,11 @@ const TranslationEntry kEntries[] = {
      "Save to rewrite it.",
      u8"Votre fichier de paramètres (%s) n'a pas pu être lu ; les valeurs par défaut sont utilisées. Corrigez le "
      u8"fichier, ou ouvrez les Préférences et enregistrez pour le réécrire."},
+    {"config.write_failed",
+     "Some settings could not be saved to disk (see the log). If this persists, check free disk space and that the "
+     "settings files are not locked.",
+     u8"Certains paramètres n'ont pas pu être enregistrés sur le disque (voir le journal). Si le problème "
+     u8"persiste, vérifiez l'espace disque libre et que les fichiers de paramètres ne sont pas verrouillés."},
     {"updates.check_failed",
      "Update check failed — check your network connection and try again. You can also download releases from the "
      "GitHub page.",

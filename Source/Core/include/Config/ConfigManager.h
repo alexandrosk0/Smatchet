@@ -921,12 +921,21 @@ class ConfigManager {
     static std::string TakeStartupConfigWarning();
     static nlohmann::json LoadMergedConfigJson();
     static std::string NormalizeUiLanguageCode(const std::string& code);
-    static void WriteConfigJson(const nlohmann::json& j);
+    /// Atomically replace the config file with `j`. Returns false when the write failed (the file on
+    /// disk is left as it was); a failure is logged and raises the one-per-episode notice that
+    /// `TakeConfigWriteFailureNotice` hands to the UI (#2641).
+    static bool WriteConfigJson(const nlohmann::json& j);
     /// Read-modify-write of individual keys in the raw config JSON, under the config write lock:
     /// flush any queued worker snapshot, re-read the merged JSON, apply `mutate`, write it back and
     /// invalidate the Load() cache. Use this instead of LoadMergedConfigJson + WriteConfigJson, which
     /// is unsequenced against the other writers and can revert a snapshot that lands in between.
-    static void UpdateConfigJson(const std::function<void(nlohmann::json&)>& mutate);
+    /// Returns false when this call's own write failed (#2641).
+    static bool UpdateConfigJson(const std::function<void(nlohmann::json&)>& mutate);
+
+    /// True once per failure episode: the first config write that fails after a successful one (or
+    /// since start) raises it, and taking it lowers it. Lock-free; safe to poll from the UI thread
+    /// every frame. The UI turns it into a visible cue, so a failed save is never log-only (#2641).
+    static bool TakeConfigWriteFailureNotice();
 
     /// Invalidate the in-process Load() cache so the next call re-reads from disk.
     /// Call after WriteConfigJson() to ensure the change is visible without restarting.
@@ -948,7 +957,11 @@ class ConfigManager {
     /// between its read and its write, which the `Load()`-modify-`Save()` shape it replaces could
     /// (#2191). `mutate` runs with the write lock held: keep it to plain field assignment, and
     /// never call back into `ConfigManager` from it or it will deadlock. An empty `mutate` writes
-    /// nothing and just returns the current config.
+    /// nothing and just returns the current config. `mutate` may run TWICE, on two images: when a
+    /// queued snapshot's write failed, it is also applied to that snapshot before it goes back to
+    /// the config-save worker (#2641), so it must be a pure function of its argument. When this
+    /// call's own write fails, the mutated image goes to the worker to retry. With a failed queued
+    /// snapshot, the returned image is that snapshot with `mutate` applied (what will be written).
     static TrackerConfig Update(const std::function<void(TrackerConfig&)>& mutate);
 
     /// Write the config-save worker's queued `TrackerConfig` snapshot, if any, right now. Used by

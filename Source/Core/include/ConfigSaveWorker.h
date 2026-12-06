@@ -3,6 +3,7 @@
 
 #include "Config/ConfigManager.h" // TrackerConfig, AnnotateAnalysisConfig
 
+#include <chrono>
 #include <string>
 
 /// Single-thread coalescing config-save worker.
@@ -15,6 +16,16 @@
 /// before the `ConfigManager` statics tear down at process exit. After `Stop()`, `Enqueue*` falls
 /// back to a synchronous save so a write is never lost. No `MainThreadDispatcher` — config saves
 /// carry no post-save UI callback (unlike `SmatchetChatPersistWorker`).
+///
+/// A failed write (#2641) is never dropped silently. A tracker snapshot or raw-key batch whose write
+/// fails goes back into its slot (unless something newer was enqueued meanwhile: latest wins) and is
+/// retried up to 3 times with a growing backoff (1 s, 4 s, 16 s); after that it stays queued, PARKED,
+/// and the next enqueue, synchronous save or `Stop()` writes it. A raw-key batch whose write THREW
+/// (a bad value, not the disk) is dropped and logged. Any failed write of the settings or views file
+/// also raises `ConfigManager::TakeConfigWriteFailureNotice`, which the UI shows as a toast. The
+/// tracker hand-back runs inside the config write lock (Config/TrackerConfigSaveQueue.h), so the retry
+/// can never land after a newer write (#2191). Annotate and views snapshots are not retried yet: their
+/// failure is shown, not kept.
 namespace smatchet {
 namespace config_save {
 
@@ -48,6 +59,10 @@ void EnqueuePersistentViews(const PersistentViewsFile& disk);
 /// through `ConfigManager::UpdateConfigJson`, so a frame-thread caller (a splitter drag) never waits
 /// on the config write lock or the disk. Same not-running fallback as the other kinds.
 void EnqueueConfigJsonKey(const std::string& key, const nlohmann::json& value);
+
+/// Test-only: the base retry backoff after a failed write (default 1000 ms; later retries wait 4x and
+/// 16x it). Pass 0 ms to restore the default. Production code never calls it.
+void SetRetryBaseDelayForTest(std::chrono::milliseconds base);
 
 // Persisted-field repair hooks (#2047) live in the Config layer, beside the writer they guard:
 // see Config/TrackerConfigSaveRepair.h. `EnqueueTrackerConfig` applies them to the snapshot as it

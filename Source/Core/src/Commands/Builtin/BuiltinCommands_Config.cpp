@@ -242,7 +242,10 @@ CommandResult RunConfigSet(const nlohmann::json& args, const CommandContext& ctx
         return CommandResult::Success({{"wouldDo", {{"cmdKey", key}, {"jsonKey", found->json}, {"value", val}}}});
     }
     // Locked read-modify-write (also invalidates the Load() cache so the next call sees the value).
-    ConfigManager::UpdateConfigJson([&](nlohmann::json& cfgJson) { cfgJson[found->json] = val; });
+    if (!ConfigManager::UpdateConfigJson([&](nlohmann::json& cfgJson) { cfgJson[found->json] = val; })) {
+        return CommandResult::Failure(ErrorCode::HandlerError,
+                                      "config.set: the settings file could not be written (see the log)");
+    }
     // Live apply: a running instance flips its swapchain on the next frame —
     // the file write above covers the next launch.
     if (key == "vsync") {
@@ -311,8 +314,11 @@ CommandResult RunTicketsMonitor(const nlohmann::json& args, const CommandContext
             {{"wouldDo", {{"key", "ticket_change_monitor_enabled"}, {"value", decision.EnabledValue}}}});
     }
 
-    ConfigManager::UpdateConfigJson(
-        [&](nlohmann::json& cfgJson) { cfgJson["ticket_change_monitor_enabled"] = decision.EnabledValue; });
+    if (!ConfigManager::UpdateConfigJson(
+            [&](nlohmann::json& cfgJson) { cfgJson["ticket_change_monitor_enabled"] = decision.EnabledValue; })) {
+        return CommandResult::Failure(ErrorCode::HandlerError,
+                                      "tickets.monitor: the settings file could not be written (see the log)");
+    }
     LOG_DEBUG("tickets.monitor — change monitor %s", decision.EnabledValue ? "enabled" : "disabled");
 
     nlohmann::json out;
