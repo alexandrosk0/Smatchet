@@ -159,6 +159,23 @@ void RegisterUiInteractionCommands(CommandRegistry& reg, IMainThreadPoster& post
         c.AsyncSafe = true;
         reg.Register(std::move(c));
     }
+    {
+        Command c = MakeCommand("grid.search.add_filter",
+                                "Open the focused grid pane's + Filter menu, which adds a condition (status, "
+                                "assignee, label, ...) to the pane's view query.",
+                                [&poster](const nlohmann::json& /*args*/, const CommandContext& /*ctx*/) {
+                                    return RunOnUiThreadAsCommandResult(poster, []() {
+                                        // Opened by the pane's chip row on its next draw; expires after a few frames
+                                        // when the pane cannot take a condition (a Plane pane, no view loaded).
+                                        g_ui.focusedPane().gridFacetMenuFramesLeft = 3;
+                                        return CommandResult::Success({{"requested", true}});
+                                    });
+                                });
+        c.Destructive = false;
+        c.Idempotent = true; // a second request before the next frame opens the same menu
+        c.AsyncSafe = true;
+        reg.Register(std::move(c));
+    }
 }
 
 } // namespace cmd

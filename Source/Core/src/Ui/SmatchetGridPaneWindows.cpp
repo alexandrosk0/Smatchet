@@ -250,15 +250,32 @@ void SmatchetUI::drainPaneDeferredActions(AppController& app, UiDrawSession& d) 
         // kinds keep the stricter guard: they read the ACTIVE VIEW, which only the adopted
         // switch updates, whereas a search commit is fully pane-scoped (it takes its target
         // pane by reference, and the query path activates that pane's own view itself).
+        // A facet chip edit is pane-scoped the same way: it carries the view and the query it was computed from,
+        // and applyGridFacetEdit activates that pane's view itself and drops the edit when either has changed. It
+        // waits (a few frames at most) for the focus adoption to land: a one-click edit (a chip's cross) on an
+        // unfocused pane of another backend would otherwise look for that pane's view in the still-focused
+        // backend's view store and be refused.
         const bool isSearchCommit = d.paneDeferredActionKind == UiDrawSession::PaneDeferredActionKind::GridSearchCommit;
-        const bool paneHasFocus = d.paneDeferredActionPaneId == d.focusedPaneId ||
-                                  (isSearchCommit && d.paneDeferredActionPaneId == d.paneWindowFocusedThisFrame);
+        const bool isFacetApply = d.paneDeferredActionKind == UiDrawSession::PaneDeferredActionKind::GridFacetApply;
+        const bool paneScoped = isSearchCommit || isFacetApply;
+        const bool adopted = d.paneDeferredActionPaneId == d.focusedPaneId;
+        const bool paneHasFocus = adopted || (paneScoped && d.paneDeferredActionPaneId == d.paneWindowFocusedThisFrame);
+        constexpr int kFacetFocusWaitFrames = 8;
+        if (isFacetApply && paneHasFocus && !adopted && d.paneDeferredFacetWaitFrames < kFacetFocusWaitFrames) {
+            ++d.paneDeferredFacetWaitFrames;
+            return;
+        }
         if (paneHasFocus) {
             // The search-box commit runs OUTSIDE the active-view guard below: a ticket-key jump
             // needs no view at all, and a query apply reports its own "no active view" toast.
             if (isSearchCommit) {
                 if (GridPane* target = FindGridPaneById(d.gridPanes, d.paneDeferredActionPaneId)) {
                     applyGridSearchEnter(app, d, *target, d.paneDeferredSearchText);
+                }
+            } else if (isFacetApply) {
+                if (GridPane* target = FindGridPaneById(d.gridPanes, d.paneDeferredActionPaneId)) {
+                    applyGridFacetEdit(app, d, *target, d.paneDeferredSearchText, d.paneDeferredFacetSource,
+                                       d.paneDeferredFacetViewId);
                 }
             } else if (const ViewDefinition* active = ViewState.GetActiveView()) {
                 if (d.paneDeferredActionKind == UiDrawSession::PaneDeferredActionKind::RefreshView ||
@@ -281,6 +298,9 @@ void SmatchetUI::drainPaneDeferredActions(AppController& app, UiDrawSession& d) 
         d.paneDeferredActionPaneId.clear();
         d.paneDeferredActionKind = UiDrawSession::PaneDeferredActionKind::None;
         d.paneDeferredSearchText.clear();
+        d.paneDeferredFacetSource.clear();
+        d.paneDeferredFacetViewId.clear();
+        d.paneDeferredFacetWaitFrames = 0;
     }
 }
 
