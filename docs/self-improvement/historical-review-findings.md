@@ -11,7 +11,7 @@
 > auto-fixed. User-visible product defects should be elevated to GitHub Issues
 > (ADR-0014); the rest is tech-debt. Newest batch on top.
 
-## Batch 29 — #2493–#2598 + late #2480, #2481, #2485, #2488, #2490 (84-unit sweep, 2026-12-04) — 3 fixed, 43 open
+## Batch 29 — #2493–#2598 + late #2480, #2481, #2485, #2488, #2490 (84-unit sweep, 2026-12-04) — 7 fixed, 39 open
 
 Coverage: **84 PRs as 84 units — 75 reviewed (27 with findings, 48 clean), 5 with no review surface, 4 fully superseded, 0 errored, 0 died.** Net: **0 CRITICAL, 0 HIGH, 7 MEDIUM, 39 LOW** (46 findings, 8 `userVisible`). The 8 `userVisible` findings were filed as Issues #2600–#2607 (ADR-0014), each named on its row below. Three findings were drift in this ledger and are fixed by the PR that records the batch (F7, F8, F9); the other 43 are open. **The frontier is now #1–#2598 contiguous for PRs merged when the work-list was cut (2026-12-04, develop at `e05a33c4a`); the next sweep resumes from #2599, plus #2575, #2585 and #2589 (open below the frontier at the cut).**
 
@@ -30,13 +30,13 @@ Problem and fix, shortened. The full text of all 46 is in [`historical-review-fi
 **MEDIUM (4)**
 - **F5 · #2494 (62dbf3d0) · `Source/Core/src/TicketFieldEditor.cpp:550`** · **userVisible** — a rejected cell value is seeded back into the 512-byte inline edit buffer with `snprintf` and no length check, and the truncation guard checks the live value, not the seeded one. A rejected value of 512 bytes or more (a long single-cell paste the tracker refused) reopens cut short, possibly mid UTF-8 sequence, and Enter or click-away commits the cut text. **Fix:** skip the seed when it does not fit, or record `RejectedValue` only when it fits. → **Issue #2600 (P2).**
 - **F18 · #2546 (1511cb5b) · `Source/Core/src/FileIo.cpp:217`** · **userVisible** — `FileIo` with `Durable` only logs a failed `fsync` / `FlushFileBuffers` and still renames the temp over the destination, breaking the header's "survives a crash" and "any failure leaves `path` as it was" contract. The secret-bearing config uses this path, so a failing disk can replace a good config with one that is not on disk. **Fix:** treat a data-sync failure as a write failure and keep the old file. → **Issue #2601 (P2).**
-- **F23 · #2547 (1313841d) · `Source/Core/src/Persistence/LocalCacheLocationMigration.cpp:628`** · **userVisible** — legacy cache import: when every readable candidate fails its copy as corrupt, the loop ends in `FinishUnreadable` and creates an empty target even when another candidate is only locked. The early path borrows the locked file in the same case, and the Persistence invariant says a locked file must never be treated as corrupt; once the empty target exists, that file's queued writes are never imported. **Fix:** borrow `probes.Busy.front()` before the final `FinishUnreadable`. → **Issue #2602 (P2).**
-- **F28 · #2565 (13bee612) · `Source/Core/src/AppController_LocalCacheDb.cpp:852`** · **userVisible** — `MaybeStartCacheRetentionSweep_` calls `ConfigManager::Load()` on the UI thread with a comment that it is served from cache, but a config save invalidates that cache, so the first due check after a save reads the config (and secrets) from disk on the UI thread. Once a day at most, so MEDIUM. **Fix:** load the config inside the worker. → **Issue #2603 (P2).**
+- **F23 · #2547 (1313841d) · `Source/Core/src/Persistence/LocalCacheLocationMigration.cpp:628`** · **userVisible** — legacy cache import: when every readable candidate fails its copy as corrupt, the loop ends in `FinishUnreadable` and creates an empty target even when another candidate is only locked. The early path borrows the locked file in the same case, and the Persistence invariant says a locked file must never be treated as corrupt; once the empty target exists, that file's queued writes are never imported. **Fix:** borrow `probes.Busy.front()` before the final `FinishUnreadable`. → **Issue #2602 (P2).** **Fixed by #2628 (`b1a4cd670`), #2602 closed; reconcile 2026-12-06.**
+- **F28 · #2565 (13bee612) · `Source/Core/src/AppController_LocalCacheDb.cpp:852`** · **userVisible** — `MaybeStartCacheRetentionSweep_` calls `ConfigManager::Load()` on the UI thread with a comment that it is served from cache, but a config save invalidates that cache, so the first due check after a save reads the config (and secrets) from disk on the UI thread. Once a day at most, so MEDIUM. **Fix:** load the config inside the worker. → **Issue #2603 (P2).** **Fixed by #2628 (`b1a4cd670`), #2603 closed; reconcile 2026-12-06.**
 
 **LOW (4)**
 - F12 · #2525 (a5224f32) · `Source/Core/src/Ui/SmatchetGridBulkRequest.cpp:70` · **userVisible** — `ApplyColumns` drops the result of `QueueSingleCellFieldEdit`; a one-row paste column that becomes skipped while the bulk-confirm dialog is open (synced to the same value, row left the pane, field went read-only) is dropped with no toast. **Fix:** count the false returns and push `grid.bulk.cells_skipped`. → **Issue #2604 (P3).**
 - F20 · #2547 (1313841d) · `Source/Core/include/Sync/CacheRecreatingMessage.h:36` · **userVisible** — the session-only cache message tells the user to look under Preferences "Local data", a tab that is now Preferences > General > Local database. **Fix:** update the fallback text. → **Issue #2605 (P3).**
-- F21 · #2547 (1313841d) · `Source/Core/src/AppController_LocalCacheDb.cpp:473` · **userVisible** — adjusted: when the cache-open worker thread cannot be created, the catch joins the pane sync threads on the UI thread, against the function's own "the UI thread never joins them" contract. Only under thread-creation failure. **Fix:** hand the threads to an existing joiner. → **Issue #2606 (P3).**
+- F21 · #2547 (1313841d) · `Source/Core/src/AppController_LocalCacheDb.cpp:473` · **userVisible** — adjusted: when the cache-open worker thread cannot be created, the catch joins the pane sync threads on the UI thread, against the function's own "the UI thread never joins them" contract. Only under thread-creation failure. **Fix:** hand the threads to an existing joiner. → **Issue #2606 (P3).** **Fixed by #2628 (`b1a4cd670`), #2606 closed; reconcile 2026-12-06.**
 - F25 · #2547 (1313841d) · `Source/Core/src/Ui/SmatchetUI.cpp:604` · **userVisible** — the "Opening the local database" cue timer statics are never reset, so a Preferences Retry is timed from the startup open: shown at once after a fast startup, never after a slow one. **Fix:** reset them when the open ends. → **Issue #2607 (P3).**
 
 ### Internal debt — MEDIUM (3)
@@ -72,7 +72,7 @@ All `userVisible: false`. One row per file; the problem and fix for each are in 
 - `Source/Core/src/SmatchetGridFieldEditPipeline.cpp` — 1 LOW — #2494:187 (F4)
 - `Source/Core/src/TicketFieldEditor_Worklog.cpp` — 1 LOW — #2519:891 (F10)
 - `Source/Core/src/Ui/SmatchetBulkFieldEditPopup.cpp` — 1 LOW — #2488:361 (F1)
-- `Source/Core/src/Ui/SmatchetViewsDashboardUi.cpp` — 1 LOW — #2545:74 (F17)
+- `Source/Core/src/Ui/SmatchetViewsDashboardUi.cpp` — 1 LOW — #2545:74 (F17, fixed by #2599)
 - `tests/Commands/TicketCreateOffUiThread.posix.test.cpp` — 1 LOW — #2583:527 (F41)
 - `tests/Core/AppControllerCacheRetention.posix.test.cpp` — 1 LOW — #2565:111 (F29)
 - `tests/Core/PaneOwnedIdsPayloadPure.test.cpp` — 1 LOW — #2572:81 (F33)
@@ -80,9 +80,16 @@ All `userVisible: false`. One row per file; the problem and fix for each are in 
 - `tests/ui/grid_spreadsheet_keys.test.cpp` — 2 LOW — #2494:1055 (F6), #2525:1186 (F14)
 - `tests/ui/whisper_setup_banner.test.cpp` — 1 LOW — #2573:139 (F37)
 
+### Reconcile (2026-12-06) — 7 fixed, 39 open
+
+All 43 open Batch 29 findings were re-read against develop `770d14e4e` by a workflow (one opus agent per PR, an opus skeptic on every "fixed" claim). `historical-review-ledger-reconcile.sh --reconcile` flags no row as superseded; every row carries only its usual closed-issue / develop-mention hint, which the workflow checked by hand.
+
+- **Fixed (4).** #2628 (`b1a4cd670`) fixed F21 (Issue #2606: the catch parks the sync threads through `ParkCacheGateSyncThreads_` instead of joining them on the UI thread), F23 (Issue #2602: `FinishWithoutUsableCopy` borrows a locked candidate before creating an empty target) and F28 (Issue #2603: the retention config is read on the worker, after the due check). #2599 (`32fd602ca`) fixed F17: the W3 filter plan records the `ResetForNewText` call under Deviations. The skeptic upheld all four, and F21, F23 and F28 were also read by hand at `770d14e4e`.
+- **Still open (39).** F5 and F18 (Issues #2600, #2601) are in open PR #2631; F12 (Issue #2604) is in open PR #2642; F20 and F25 (Issues #2605, #2607) are not yet fixed on develop. The rest are unchanged at their cited lines or moved with the code.
+
 ### Open list — one row per PR with an open finding
 
-**STILL OPEN (NOT DONE) — Batch 29, alive at develop `e05a33c4a` on 2026-12-04:**
+**STILL OPEN (NOT DONE) — Batch 29, alive at develop `770d14e4e` on 2026-12-06:**
 - **#2488** — F1, F2
 - **#2493** — F3
 - **#2494** — F4, F5, F6
@@ -91,12 +98,11 @@ All `userVisible: false`. One row per file; the problem and fix for each are in 
 - **#2525** — F12, F13, F14
 - **#2535** — F15
 - **#2539** — F16
-- **#2545** — F17
 - **#2546** — F18
-- **#2547** — F19, F20, F21, F22, F23, F24, F25
+- **#2547** — F19, F20, F22, F24, F25
 - **#2550** — F26
 - **#2554** — F27
-- **#2565** — F28, F29
+- **#2565** — F29
 - **#2566** — F30
 - **#2567** — F31
 - **#2569** — F32
@@ -116,7 +122,7 @@ All `userVisible: false`. One row per file; the problem and fix for each are in 
 
 **Fully superseded (4):** #2497, #2516, #2530, #2534.
 
-## Batch 28 — #2368–#2492 (104-unit sweep, 2026-11-25) — 17 fixed, 74 open
+## Batch 28 — #2368–#2492 (104-unit sweep, 2026-11-25) — 18 fixed, 73 open
 
 Coverage: **104 PRs as 104 units — 85 reviewed (41 with findings, 44 clean), 19 with no review surface, 0 fully superseded, 0 errored, 0 died.** Net: **0 CRITICAL, 2 HIGH, 15 MEDIUM, 74 LOW** (91 findings, 17 `userVisible`). **Nothing is fixed here: this PR records the review, and all 91 are open.** One HIGH is already tracked as open Issue #2446; the other 16 `userVisible` findings were filed on 2026-11-26 as Issues #2499–#2514 (ADR-0014), each named on its row below. **The frontier is now #1–#2492 contiguous for PRs merged when the work-list was cut (2026-11-25, develop at `80d95d134`); the next sweep resumes from #2493, plus #2485, #2488 and #2490 (open at the cut, merged later the same day) and #2480 and #2481 (still open below the frontier).**
 
@@ -188,7 +194,7 @@ All `userVisible: false`. One row per file; the problem and fix for each are in 
 - `docs/plans/input-ux-w3-grid-spreadsheet.md` — 2 LOW — #2461:5 (F71, fixed), #2461:16 (F72)
 - `docs/plans/left-view-history-grid.md` — 3 LOW — #2407:5 (F23), #2407:35 (F24), #2407:73 (F25)
 - `docs/plans/llm-verifier-sidecar.md` — 1 LOW — #2385:23 (F14)
-- `docs/plans/input-ux-w2-action-keys.md` — 1 LOW — #2463:198 (F73)
+- `docs/plans/input-ux-w2-action-keys.md` — 1 LOW — #2463:198 (F73, partly fixed by #2625)
 - `docs/plans/input-ux-w2-view-delete-undo.md` — 1 LOW — #2477:105 (F85)
 - `docs/self-improvement/categories/applied-2026-09.md` — 1 LOW — #2463:20 (F74)
 - `docs/self-improvement/categories/debt/2026-10-04-pane-display-value-resolution-uses-focused-backend.md` — 1 LOW — #2484:2 (F87)
@@ -197,7 +203,7 @@ All `userVisible: false`. One row per file; the problem and fix for each are in 
 - `docs/self-improvement/categories/debt/2026-11-22-drafts-undo-deferred.md` — 1 LOW — #2486:20 (F89)
 - `docs/self-improvement/categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md` — 1 LOW — #2388:130 (F15)
 - `docs/self-improvement/categories/process/2026-09-12-plan-lock-out-of-band-waives-the-whole-gate-with-no-disposition-trail.md` — 1 LOW — #2372:60 (F4)
-- `docs/self-improvement/categories/tooling/2026-11-04-agent-eval-real-parser-counts-citations.md` — 1 LOW — #2393:7 (F18)
+- `docs/self-improvement/categories/tooling/2026-11-04-agent-eval-real-parser-counts-citations.md` — 1 LOW — #2393:7 (F18, fixed by #2626)
 - `docs/self-improvement/categories/tooling/2026-11-20-postmortem-owed-flags-an-override-whose-gate-passed-on-the-merged-head.md` — 1 LOW — #2457:33 (F70)
 - `docs/self-improvement/postmortems.md` — 2 LOW — #2424:342 (F33), #2491:48 (F91)
 - `docs/STRUCTURE.md` — 1 LOW — #2433:41 (F40)
@@ -241,18 +247,25 @@ Every one of the 77 findings still open after the 2026-11-28 reconcile was re-re
 - **Path moves.** #2569 moved `IssueTransitionsCacheService.cpp` under `Source/Core/src/Persistence/`; F28 (and the Batch 26 row for the same file) now cite the new path. Plan citations in this section are written tier-less (`docs/plans/<slug>.md`), per `process-rules.md` § Archive on revision; the jsonl `file` keeps the tier, so match a plan row on its slug.
 - **Still open (74).** F67 (Issue #2446, HIGH) is still open. The rest are unchanged at their cited lines or moved with the code.
 
+### Reconcile (2026-12-06) — 18 fixed, 73 open
+
+The 74 open findings were re-read against develop `770d14e4e` by the same workflow as Batch 29's reconcile.
+
+- **Fixed (1).** #2626 (`caf0e6efa`) fixed F18: the agent-eval real-parser entry is archived to `categories/applied.md` with status applied. The skeptic upheld it, and the entry is gone from `categories/tooling/` at `770d14e4e`.
+- **Partly fixed (1, still open).** F73: #2625 (`b525e51d0`) shipped the Quick-create hint, and the debt entry now says two items are left. The shipped plan `docs/plans/input-ux-w2-action-keys.md:198` still says the quick-create hint and the fr-FR rows are the only items left; it should name the fr-FR rows and the shortcut-guide row.
+- **Still open (73).** F67 (Issue #2446, HIGH) is still open. The rest are unchanged at their cited lines or moved with the code.
+
 ### Open list — one row per PR with an open finding
 
 `historical-review-ledger-reconcile.sh` reads only a block whose header starts with `**STILL OPEN`, and probes the first `#PR` of each bullet for supersession. The 2026-10-23 Reconcile note's "the open list is empty" held up to Batch 27; this block is the live open list now. Drop a row when every finding it names is fixed or superseded.
 
-**STILL OPEN (NOT DONE) — Batch 28, alive at develop `e05a33c4a` on 2026-12-04:**
+**STILL OPEN (NOT DONE) — Batch 28, alive at develop `770d14e4e` on 2026-12-06:**
 - **#2368** — F1
 - **#2372** — F3, F4
 - **#2385** — F6, F7, F8, F9, F10, F11, F12, F13, F14
 - **#2388** — F15
 - **#2389** — F16
 - **#2392** — F17
-- **#2393** — F18
 - **#2400** — F19
 - **#2407** — F22, F23, F24, F25, F26
 - **#2408** — F27
