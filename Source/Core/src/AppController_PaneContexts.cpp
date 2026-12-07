@@ -568,9 +568,9 @@ bool AppController::resyncPaneForActiveJiraSite_(GridLiveContext& ctx, const std
                                                  bool skipFocused) {
     using smatchet::cache_keys::IsOffActiveJiraSite;
     const bool offSite = IsOffActiveJiraSite(ctx.CacheBackendKeyCopy(), activeKey);
-    // The pane's stamp moves only when a sync installs a backend, so a kick (or a sync queued behind a running one)
-    // for another site is caught by the site its kick named: a fresh pane with no stamp yet, or A -> B -> A while
-    // the pane still runs A with B's sync queued.
+    // The pane's stamp moves only when a sync installs a backend. A sync requested for another site is therefore
+    // caught by the site it named, as with a fresh pane that has no stamp yet, or a switch from A to B and back while
+    // the pane still runs A with the B sync queued.
     const bool kickOffSite = IsOffActiveJiraSite(ctx.lastKickSiteKey, activeKey);
     if (!isFocused) {
         // The focused pane's catalog is the global one, which its own site-switch path resets and re-fetches.
