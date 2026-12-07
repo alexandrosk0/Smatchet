@@ -206,9 +206,6 @@ struct PendingBulkConfirm {
     std::vector<smatchet::grid::bulk::BulkColumnWrite> Columns;
     int ToWrite = 0; ///< cells that will be written, as of the request
     int Skipped = 0; ///< cells that will be left alone, as of the request
-    /// Per column of Columns, nonzero when it is a one-row column the pre-flight already skipped (counted in Skipped):
-    /// Apply reports only the refusals of other cells (CountUnreportedRefusals).
-    std::vector<char> SingleCellSkippedAt;
     smatchet::ui::DialogScopeState Scope;
 };
 

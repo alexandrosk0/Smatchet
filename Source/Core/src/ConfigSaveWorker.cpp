@@ -23,20 +23,41 @@ namespace smatchet {
 namespace config_save {
 namespace {
 
-// Stop() drain window: bounds how long we wait for *queued* (not-yet-started) writes before
-// joining (mirrors SmatchetChatPersistWorker's stop budget). The subsequent join() still waits for
-// an in-flight write to finish — by design: a tiny atomic temp-then-rename completes in ms, and
-// joining (vs detaching) is the Pillar-3-safe choice, since a detached thread writing config as the
-// process tears down would be a use-after-free risk against the ConfigManager statics. So we accept a
-// bounded-in-practice (not hard-capped) join over a real shutdown-race. Config writes are tiny.
-constexpr std::chrono::milliseconds kStopDrainBudget{250};
+// Stop() never drops a queued snapshot (#2529). It waits for the worker to empty the slots with the
+// intake still OPEN, so a concurrent Enqueue* coalesces latest-wins into its slot instead of saving
+// synchronously beside an older snapshot of the same kind that the worker would then write over it.
+// Once the slots are empty it closes the intake (`running = false`, from then on Enqueue* saves on
+// its caller) and joins, so what is left is the pass already in flight. The worker also closes the
+// intake itself, under the same lock as its last empty-slots check, before it exits: an enqueue
+// after that check can never land in a slot nobody will drain. A synchronous save made while a
+// Stop() is in progress waits for the worker to exit first (WaitForStoppingWorkerToExit), so it is
+// written after any older snapshot the worker still holds, never before it. The wait is bounded by work,
+// not by a clock: at most the pass in flight plus one pass over the slots, one write per kind.
+// kStopCloseIntakeAfter only stops a caller that keeps enqueuing from holding the intake open; it
+// closes the intake and the worker still writes what is queued. Joining (never detaching) is the
+// Pillar-3 choice: a detached thread writing config while the process tears down would race the
+// ConfigManager statics. A stop slower than kStopSlowWarn is logged, so a slow disk, antivirus scan
+// or DPAPI call at shutdown can be attributed.
+constexpr std::chrono::milliseconds kStopSlowWarn{250};
+constexpr std::chrono::milliseconds kStopCloseIntakeAfter{2000};
 
 struct WorkerState {
     std::mutex mtx;
     std::condition_variable cv;
     std::thread thread;
     bool running = false;
+    // True from Stop() entry until its join has finished and the take-pending hook is uninstalled.
+    // Start() refuses while it is set: resetting shouldStop under a stopping worker would leave that
+    // worker running (the join would never return), and Stop()'s trailing hook uninstall would
+    // remove the new worker's hook.
+    bool stopping = false;
     std::atomic<bool> shouldStop{false};
+    // Set by the worker, under mtx, as it exits; reset by Start(). exitCv is notified then and when a
+    // Stop() finishes. The worker keeps `cv` to itself.
+    bool workerExited = false;
+    std::condition_variable exitCv;
+    std::thread::id workerId;
+    int fallbackWaiters = 0; // callers blocked in WaitForStoppingWorkerToExit (test seam)
 
     // Coalescing slots: at most one pending snapshot per config-kind; latest wins.
     bool trackerDirty = false;
@@ -169,6 +190,11 @@ void WorkerLoop() {
             std::unique_lock<std::mutex> lk(s.mtx);
             s.cv.wait(lk, [&s]() { return s.shouldStop.load(std::memory_order_acquire) || HasPendingLocked(s); });
             if (s.shouldStop.load(std::memory_order_acquire) && !HasPendingLocked(s)) {
+                // Close the intake under the same lock as this check: an Enqueue* after it saves on
+                // its caller instead of filling a slot that nothing would drain.
+                s.running = false;
+                s.workerExited = true;
+                s.exitCv.notify_all();
                 return;
             }
         }
@@ -185,59 +211,105 @@ void Start() {
         LOG_DEBUG("config_save: Start() ignored — worker already running");
         return;
     }
+    if (s.stopping) {
+        LOG_WARN("config_save: Start() ignored — the worker is still stopping");
+        return;
+    }
     s.shouldStop.store(false, std::memory_order_release);
     s.running = true;
+    s.workerExited = false;
     smatchet::config_save_queue::SetTakePendingHook(&TakePendingTracker);
     s.thread = std::thread(WorkerLoop);
+    s.workerId = s.thread.get_id();
+}
+
+bool StoppingForTest() {
+    auto& s = State();
+    std::lock_guard<std::mutex> lk(s.mtx);
+    return s.stopping;
+}
+
+int FallbackWaitersForTest() {
+    auto& s = State();
+    std::lock_guard<std::mutex> lk(s.mtx);
+    return s.fallbackWaiters;
 }
 
 void Stop() {
     auto& s = State();
-    std::thread workerToJoin;
     {
         std::lock_guard<std::mutex> lk(s.mtx);
-        if (!s.running) {
-            return;
+        if (!s.running || s.stopping) {
+            return; // not running, or another Stop() is already draining
         }
+        s.stopping = true;
         s.shouldStop.store(true, std::memory_order_release);
     }
     s.cv.notify_all();
 
-    // Best-effort drain within budget. Poll-sleep rather than condvar-wait so the worker thread
-    // retains exclusive control over the slots during drain.
-    const auto deadline = std::chrono::steady_clock::now() + kStopDrainBudget;
+    // Wait, intake open, until the worker has taken every slot (see kStopSlowWarn). Poll-sleep
+    // rather than condvar-wait so the worker keeps the condvar to itself.
+    const auto start = std::chrono::steady_clock::now();
+    bool intakeClosedByCap = false;
     for (;;) {
         bool pending = false;
         {
             std::lock_guard<std::mutex> lk(s.mtx);
             pending = HasPendingLocked(s);
         }
-        if (!pending || std::chrono::steady_clock::now() >= deadline) {
+        if (!pending) {
+            break;
+        }
+        if (std::chrono::steady_clock::now() - start >= kStopCloseIntakeAfter) {
+            intakeClosedByCap = true;
             break;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
 
+    std::thread workerToJoin;
     {
         std::lock_guard<std::mutex> lk(s.mtx);
-        if (HasPendingLocked(s)) {
-            LOG_WARN("config_save: drain budget exhausted; dropping pending config write(s)");
-            s.trackerDirty = false;
-            s.annotateDirty = false;
-            s.viewsDirty = false;
-            s.rawKeysPending.clear();
-        }
         workerToJoin = std::move(s.thread);
-        s.running = false;
+        s.running = false; // close the intake; the worker writes anything still queued before it exits
     }
-    s.cv.notify_all(); // wake the loop so it observes shouldStop && !pending and returns
+    s.cv.notify_all();
     if (workerToJoin.joinable()) {
         workerToJoin.join();
     }
-    // Uninstall last: while the thread was still joining, a concurrent ConfigManager::Save draining
-    // the slot was the one thing that could still rescue a queued snapshot.
+    // Uninstall after the join: while the worker was finishing, a concurrent ConfigManager::Save had
+    // to drain the tracker slot first, in order (#2191).
     smatchet::config_save_queue::SetTakePendingHook(nullptr);
+    {
+        std::lock_guard<std::mutex> lk(s.mtx);
+        s.stopping = false;
+    }
+    s.exitCv.notify_all();
+
+    const long long waitedMs = static_cast<long long>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count());
+    if (waitedMs > kStopSlowWarn.count()) {
+        LOG_WARN("config_save: shutdown waited %lld ms for queued config writes to finish%s", waitedMs,
+                 intakeClosedByCap ? " (closed the intake early: a caller kept enqueuing)" : "");
+    }
 }
+
+namespace {
+// A synchronous fallback save made while a Stop() is in progress: the intake is closed but the worker
+// may still be writing a snapshot it already took (the 2 s cap, or its last pass). Wait for it to
+// exit so this newer write lands after that older one. Bounded by the worker's remaining work. The
+// worker thread itself never waits here.
+void WaitForStoppingWorkerToExit(WorkerState& s) {
+    std::unique_lock<std::mutex> lk(s.mtx);
+    if (std::this_thread::get_id() == s.workerId) {
+        return;
+    }
+    // Keep the ++/-- pair around the wait together: no early return or timeout may sit between them.
+    ++s.fallbackWaiters;
+    s.exitCv.wait(lk, [&s]() { return !s.stopping || s.workerExited; });
+    --s.fallbackWaiters;
+}
+} // namespace
 
 void EnqueueTrackerConfig(const TrackerConfig& cfg) {
     auto& s = State();
@@ -260,8 +332,9 @@ void EnqueueTrackerConfig(const TrackerConfig& cfg) {
         s.cv.notify_one();
         return;
     }
-    // Worker not running — save synchronously so the write is never lost. RMW-serialized, so safe
-    // even if it races the worker on another path.
+    // Worker not running — save synchronously so the write is never lost, after a stopping worker's
+    // last write (WaitForStoppingWorkerToExit).
+    WaitForStoppingWorkerToExit(s);
     try {
         ConfigManager::Save(outgoing);
     } catch (...) { // catch-all-ok: Save logs; never propagate from a fire-and-forget save.
@@ -283,6 +356,7 @@ void EnqueueAnnotateConfig(const AnnotateAnalysisConfig& cfg) {
         s.cv.notify_one();
         return;
     }
+    WaitForStoppingWorkerToExit(s);
     try {
         ConfigManager::SaveAnnotateAnalysis(cfg);
     } catch (...) { // catch-all-ok: see above.
@@ -306,6 +380,7 @@ void EnqueuePersistentViews(const PersistentViewsFile& disk) {
     }
     // Worker not running (tests / CLI / pre-init / post-shutdown) — do the read-modify-write on
     // the caller so the views write is never lost.
+    WaitForStoppingWorkerToExit(s);
     try {
         WritePersistentViews(disk);
     } catch (...) { // catch-all-ok: see above.
@@ -326,6 +401,7 @@ void EnqueueConfigJsonKey(const std::string& key, const nlohmann::json& value) {
         s.cv.notify_one();
         return;
     }
+    WaitForStoppingWorkerToExit(s);
     try {
         std::map<std::string, nlohmann::json> one;
         one[key] = value;

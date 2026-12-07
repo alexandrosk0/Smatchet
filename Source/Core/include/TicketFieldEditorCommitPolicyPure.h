@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstring>
 
 // Pure commit-vs-cancel policy for the inline cell text editor (RenderTextInlineEdit in
 // TicketFieldEditor.cpp), split out so both platform branches are unit-testable on the desktop
@@ -50,11 +51,20 @@ inline bool InlineEditLoadedTruncated(std::size_t originalValueSize, std::size_t
     return bufferCapacity > 0 && originalValueSize >= bufferCapacity;
 }
 
-// A rejected value may be seeded into the editor only when it fits the buffer whole: the same bound as
-// InlineEditLoadedTruncated, read on the seed side. A longer value would be cut short on reopen and the cut tail
-// dropped on commit.
-inline bool RejectedValueFitsEditBuffer(std::size_t rejectedValueSize, std::size_t bufferCapacity) {
-    return bufferCapacity > 0 && rejectedValueSize < bufferCapacity;
+// #2600 — a rejected value the user typed is reseeded into the inline editor's fixed buffer only when
+// it fits whole (size < capacity, one byte is the NUL). A longer one is never seeded cut short: a
+// truncated seed differs from the edit's start value, so Enter / click-away would commit it and
+// silently drop the tail of what the user entered (possibly mid-UTF-8 sequence). Returns true and
+// copies the value (NUL-terminated) when it fits; returns false and leaves `buffer` untouched
+// otherwise, so the editor keeps the live value. Pure — unit-testable without ImGui.
+inline bool SeedRejectedValueIfFits(const char* value, std::size_t valueSize, char* buffer,
+                                    std::size_t bufferCapacity) {
+    if (value == nullptr || buffer == nullptr || valueSize >= bufferCapacity) {
+        return false;
+    }
+    std::memcpy(buffer, value, valueSize);
+    buffer[valueSize] = '\0';
+    return true;
 }
 
 // True if the inline edit SESSION should end this frame (the caller commits via

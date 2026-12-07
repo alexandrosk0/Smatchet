@@ -10,6 +10,7 @@
 #include "Logger.h"
 
 #include <atomic>
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -28,7 +29,6 @@
 
 #include <cstddef>
 #else
-#include <cerrno>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -60,6 +60,23 @@ constexpr const char* kTempMarker = ".part-";
 constexpr int kMaxTempCollisions = 8;
 // Chunk size for streaming compares; large enough to amortise syscalls, small enough to allocate per call.
 constexpr std::size_t kCompareChunkBytes = 64 * 1024;
+// Test seam (SetDataSyncFaultForTest): when not None, the Durable data sync reports that fault without
+// calling the OS.
+std::atomic<int> g_dataSyncFaultForTest(static_cast<int>(DataSyncFaultForTest::None));
+// One warning per process for a filesystem without data sync; config saves are frequent.
+std::atomic<bool> g_warnedDataSyncUnsupported(false);
+
+DataSyncFaultForTest InjectedDataSyncFault() {
+    return static_cast<DataSyncFaultForTest>(g_dataSyncFaultForTest.load(std::memory_order_relaxed));
+}
+
+void WarnDataSyncUnsupportedOnce(unsigned long code) {
+    if (!g_warnedDataSyncUnsupported.exchange(true, std::memory_order_relaxed)) {
+        LOG_WARN("FileIo: this filesystem does not support data sync / write-through (code=%lu); durable writes "
+                 "publish without it",
+                 code);
+    }
+}
 
 std::uint64_t CurrentProcessId() {
 #if defined(_WIN32)
@@ -101,6 +118,31 @@ bool WriteAllHandle(HANDLE h, const char* data, std::size_t size) {
     return true;
 }
 
+// FlushFileBuffers behind the test seam; on failure GetLastError() carries the reason. A handle whose
+// filesystem has no flush (IsDataSyncUnsupportedWin32Error) counts as flushed, with `unsupportedOut` set:
+// no write there can be durable, so the caller also skips the write-through move.
+bool FlushFileData(HANDLE h, bool& unsupportedOut) {
+    unsupportedOut = false;
+    const DataSyncFaultForTest fault = InjectedDataSyncFault();
+    bool ok = false;
+    if (fault == DataSyncFaultForTest::IoError) {
+        SetLastError(ERROR_WRITE_FAULT);
+    } else if (fault == DataSyncFaultForTest::Unsupported) {
+        SetLastError(ERROR_INVALID_FUNCTION);
+    } else {
+        ok = FlushFileBuffers(h) != 0;
+    }
+    if (!ok) {
+        const DWORD err = GetLastError();
+        if (IsDataSyncUnsupportedWin32Error(err)) {
+            WarnDataSyncUnsupportedOnce(static_cast<unsigned long>(err));
+            unsupportedOut = true;
+            return true;
+        }
+    }
+    return ok;
+}
+
 bool WriteFileAtomicallyImpl(const std::string& path, const void* data, std::size_t size,
                              const AtomicWriteOptions& options, std::string& errOut) {
     const std::wstring wDst = Utf8ToWide(path);
@@ -130,21 +172,13 @@ bool WriteFileAtomicallyImpl(const std::string& path, const void* data, std::siz
         return false;
     }
     bool ok = WriteAllHandle(h, static_cast<const char*>(data), size);
+    bool flushUnsupported = false;
     if (!ok) {
         errOut = Win32ErrorText("WriteFile");
-    } else if (options.Durable && !FlushFileBuffers(h)) {
-        const DWORD flushErr = GetLastError();
-        if (flushErr == ERROR_INVALID_FUNCTION || flushErr == ERROR_NOT_SUPPORTED) {
-            // A filesystem with no data sync at all: the write is as durable as that filesystem gets, so it saves.
-            LOG_WARN("FileIo: FlushFileBuffers on '%s' unsupported err=%lu; saving without it", tmp.c_str(),
-                     static_cast<unsigned long>(flushErr));
-        } else {
-            // The data may not be on disk: the prior file must stay, so the write fails (#2601).
-            LOG_WARN("FileIo: FlushFileBuffers on '%s' failed err=%lu", tmp.c_str(),
-                     static_cast<unsigned long>(flushErr));
-            ok = false;
-            errOut = "FlushFileBuffers failed, err=" + std::to_string(static_cast<unsigned long>(flushErr));
-        }
+    } else if (options.Durable && !FlushFileData(h, flushUnsupported)) {
+        // A Durable publish must not replace the old file with bytes that may not be on disk.
+        ok = false;
+        errOut = Win32ErrorText("FlushFileBuffers");
     }
     if (!CloseHandle(h) && ok) {
         ok = false;
@@ -154,11 +188,16 @@ bool WriteFileAtomicallyImpl(const std::string& path, const void* data, std::siz
         DeleteFileW(wTmp.c_str());
         return false;
     }
-    DWORD flags = MOVEFILE_REPLACE_EXISTING;
-    if (options.Durable) {
-        flags |= MOVEFILE_WRITE_THROUGH;
+    const DWORD flags = static_cast<DWORD>(PublishMoveFlags(options.Durable, flushUnsupported));
+    bool moved = MoveFileExW(wTmp.c_str(), wDst.c_str(), flags) != 0;
+    const DWORD moveErr = moved ? 0 : GetLastError();
+    if (!moved && ShouldRetryMoveWithoutWriteThrough(flags, moveErr)) {
+        // A volume whose flush succeeded can still refuse the write-through move as unsupported. The data is
+        // already flushed and write-through only guards the rename itself, so publish without it.
+        WarnDataSyncUnsupportedOnce(static_cast<unsigned long>(moveErr));
+        moved = MoveFileExW(wTmp.c_str(), wDst.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
     }
-    if (!MoveFileExW(wTmp.c_str(), wDst.c_str(), flags)) {
+    if (!moved) {
         errOut = Win32ErrorText("MoveFileExW");
         DeleteFileW(wTmp.c_str());
         return false;
@@ -183,6 +222,29 @@ bool WriteAllFd(int fd, const char* data, std::size_t size, int& errnoOut) {
     return true;
 }
 
+// fsync behind the test seam; on failure `errnoOut` carries the reason. A filesystem without fsync
+// (IsDataSyncUnsupportedErrno) counts as synced: no write there can be durable.
+bool SyncFileData(int fd, int& errnoOut) {
+    const DataSyncFaultForTest fault = InjectedDataSyncFault();
+    int err = 0;
+    if (fault == DataSyncFaultForTest::IoError) {
+        err = EIO;
+    } else if (fault == DataSyncFaultForTest::Unsupported) {
+        err = ENOTSUP;
+    } else if (::fsync(fd) != 0) {
+        err = errno;
+    }
+    if (err == 0) {
+        return true;
+    }
+    if (IsDataSyncUnsupportedErrno(err)) {
+        WarnDataSyncUnsupportedOnce(static_cast<unsigned long>(err));
+        return true;
+    }
+    errnoOut = err;
+    return false;
+}
+
 void SyncParentDirectory(const std::string& path) {
     const std::string::size_type slash = path.find_last_of('/');
     const std::string dir = (slash == std::string::npos) ? std::string(".")
@@ -194,7 +256,12 @@ void SyncParentDirectory(const std::string& path) {
         return;
     }
     if (::fsync(dfd) != 0) {
-        LOG_WARN("FileIo: fsync on parent dir '%s' failed errno=%d", dir.c_str(), errno);
+        const int err = errno;
+        if (IsDataSyncUnsupportedErrno(err)) {
+            WarnDataSyncUnsupportedOnce(static_cast<unsigned long>(err));
+        } else {
+            LOG_WARN("FileIo: fsync on parent dir '%s' failed errno=%d", dir.c_str(), err);
+        }
     }
     ::close(dfd);
 }
@@ -223,31 +290,19 @@ bool WriteFileAtomicallyImpl(const std::string& path, const void* data, std::siz
         LOG_WARN("FileIo: fchmod 0600 on '%s' failed errno=%d; file may be group/world-readable", tmp.c_str(), errno);
     }
     int writeErrno = 0;
-    bool writeOk = WriteAllFd(fd, static_cast<const char*>(data), size, writeErrno);
-    int syncErrno = 0; // a data sync that failed on a filesystem that does support one
-    if (writeOk && options.Durable && ::fsync(fd) != 0) {
-        const int fsyncErr = errno;
-        if (fsyncErr == EINVAL || fsyncErr == ENOTSUP) {
-            // A filesystem with no data sync at all: the write is as durable as that filesystem gets, so it saves.
-            LOG_WARN("FileIo: fsync on '%s' unsupported errno=%d; saving without it", tmp.c_str(), fsyncErr);
-        } else {
-            // The data may not be on disk: the prior file must stay, so the write fails (#2601).
-            LOG_WARN("FileIo: fsync on '%s' failed errno=%d", tmp.c_str(), fsyncErr);
-            writeOk = false;
-            syncErrno = fsyncErr;
-        }
-    }
+    const bool writeOk = WriteAllFd(fd, static_cast<const char*>(data), size, writeErrno);
+    // A Durable publish must not replace the old file with bytes that may not be on disk, so a failed
+    // data sync fails the write like a failed write does.
+    int syncErrno = 0;
+    const bool syncOk = !writeOk || !options.Durable || SyncFileData(fd, syncErrno);
     const int closeRc = ::close(fd);
     const int closeErrno = errno;
-    if (!writeOk || closeRc != 0) {
+    if (!writeOk || !syncOk || closeRc != 0) {
         // Remove the temp before building the message: a bad_alloc there must not strand it.
         ::unlink(tmp.c_str());
-        if (syncErrno != 0) {
-            errOut = "fsync failed, errno=" + std::to_string(syncErrno);
-        } else {
-            errOut = !writeOk ? ("write failed, errno=" + std::to_string(writeErrno))
-                              : ("close failed, errno=" + std::to_string(closeErrno));
-        }
+        errOut = !writeOk  ? ("write failed, errno=" + std::to_string(writeErrno))
+                 : !syncOk ? ("fsync failed, errno=" + std::to_string(syncErrno))
+                           : ("close failed, errno=" + std::to_string(closeErrno));
         return false;
     }
     if (std::rename(tmp.c_str(), path.c_str()) != 0) {
@@ -266,6 +321,31 @@ bool WriteFileAtomicallyImpl(const std::string& path, const void* data, std::siz
 #endif
 
 } // namespace
+
+bool IsDataSyncUnsupportedErrno(int err) { return err == EINVAL || err == ENOTSUP || err == EOPNOTSUPP; }
+
+bool IsDataSyncUnsupportedWin32Error(unsigned long err) {
+    // ERROR_INVALID_FUNCTION and ERROR_NOT_SUPPORTED, spelled as numbers so this builds without <windows.h>.
+    return err == 1ul || err == 50ul;
+}
+
+unsigned long PublishMoveFlags(bool durable, bool flushUnsupported) {
+    // MOVEFILE_REPLACE_EXISTING and MOVEFILE_WRITE_THROUGH, spelled as numbers so this builds without <windows.h>.
+    return (durable && !flushUnsupported) ? (1ul | 8ul) : 1ul;
+}
+
+bool ShouldRetryMoveWithoutWriteThrough(unsigned long moveFlags, unsigned long moveErr) {
+    return (moveFlags & 8ul) != 0 && IsDataSyncUnsupportedWin32Error(moveErr);
+}
+
+#if defined(_WIN32)
+static_assert(ERROR_INVALID_FUNCTION == 1 && ERROR_NOT_SUPPORTED == 50, "Win32 error codes changed");
+static_assert(MOVEFILE_REPLACE_EXISTING == 1 && MOVEFILE_WRITE_THROUGH == 8, "MoveFileExW flags changed");
+#endif
+
+void SetDataSyncFaultForTest(DataSyncFaultForTest fault) {
+    g_dataSyncFaultForTest.store(static_cast<int>(fault), std::memory_order_relaxed);
+}
 
 std::string UniqueTempSuffix() {
     static std::atomic<std::uint64_t> counter(0);

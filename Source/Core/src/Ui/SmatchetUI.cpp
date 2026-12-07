@@ -1655,8 +1655,8 @@ void SmatchetUI::drawEndOfFramePersistence(UiDrawSession& d) {
         // but the write itself still ran on the frame thread. Hand the snapshot to the config-save
         // worker instead — it coalesces again (latest-wins) and does the whole-file replace
         // off-thread. The teardown drain (DrainUiDrawSessionFuturesBeforeAppTeardown) enqueues
-        // through the same slot, so the newest snapshot wins. At exit, Stop()'s drain is bounded: a
-        // snapshot still queued when its budget runs out is dropped (Issue #2529).
+        // through the same slot, so the newest snapshot wins. At exit, Stop() writes the queued
+        // snapshot before it joins.
         smatchet::config_save::EnqueueTrackerConfig(g_ui.cfg);
         g_ui.prefsDirty = false;
     }

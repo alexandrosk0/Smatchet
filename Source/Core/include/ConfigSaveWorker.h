@@ -11,19 +11,33 @@
 /// config writes: the latest snapshot **per config-kind** wins (intermediate edits are dropped),
 /// and each write goes through the atomic-RMW `ConfigManager::Save` / `SaveAnnotateAnalysis`
 /// (serialized by `GetConfigRmwMutexRef`, so it can never lose-update against another writer).
-/// Lifecycle: `Start()` once at `AppController` init; `Stop()` (flush-pending-then-join, bounded)
-/// before the `ConfigManager` statics tear down at process exit. After `Stop()`, `Enqueue*` falls
-/// back to a synchronous save so a write is never lost. No `MainThreadDispatcher` — config saves
-/// carry no post-save UI callback (unlike `SmatchetChatPersistWorker`).
+/// Lifecycle: `Start()` once at `AppController` init; `Stop()` (write every queued snapshot, then
+/// join; nothing is dropped) before the `ConfigManager` statics tear down at process exit. After
+/// `Stop()`, `Enqueue*` falls back to a synchronous save so a write is never lost. No `MainThreadDispatcher` — config
+/// saves carry no post-save UI callback (unlike `SmatchetChatPersistWorker`).
 namespace smatchet {
 namespace config_save {
 
 /// Start the worker. Idempotent — a second `Start()` while running is logged + ignored.
 void Start();
 
-/// Flush pending writes within a bounded budget, then join the thread. Idempotent — safe when not
-/// running. After return, `Enqueue*` save synchronously on the caller.
+/// Let the worker finish the write in flight and write every queued snapshot (latest per kind),
+/// then join the thread. Nothing queued is dropped. The intake stays open while the slots drain,
+/// so a concurrent `Enqueue*` still coalesces; it closes once the slots are empty (or after 2 s of
+/// a caller that keeps enqueuing), leaving at most one more pass of at most one write per kind. A
+/// stop slower than 250 ms is logged with `LOG_WARN`. Idempotent — safe when not running, and a
+/// second `Stop()` while one is draining returns at once; `Start()` is refused until `Stop()`
+/// returns. After return, `Enqueue*` save synchronously on the caller. A synchronous save made
+/// while a `Stop()` is still in progress waits for the worker to exit, so it is written after
+/// anything older the worker still holds.
 void Stop();
+
+/// Test seam: true from a Stop()'s entry until it has joined the worker.
+bool StoppingForTest();
+
+/// Test seam: how many `Enqueue*` callers are waiting for a stopping worker to exit before their
+/// synchronous save.
+int FallbackWaitersForTest();
 
 /// Enqueue the latest `TrackerConfig` snapshot (coalesced; only the most recent is written when the
 /// worker wakes). If the worker isn't running (tests / CLI / pre-init / post-shutdown), saves

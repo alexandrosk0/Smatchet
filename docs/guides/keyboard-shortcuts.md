@@ -158,12 +158,16 @@ focus:
 | Merge-conflict resolver | `Ctrl+Enter` | Save (a text conflict: only once every `<<<<<<<` marker is gone) |
 | Merge-conflict resolver | `Esc` | Leave the field, keeping the text. With nothing typed, close. `Esc` never discards a typed resolution: use **Cancel** |
 | Merge-conflict resolver | `Alt+M` / `Alt+T` | **Use Mine** / **Use Theirs** |
+| New issue row | `Enter` in **Summary**, or `Ctrl+Enter` in any field | Create the issue (needs a project; without one the row says so) |
+| New issue row | `Esc` in a field | With nothing typed, close the row; with text typed, leave the field and ask before discarding. A field marked missing loses its mark as soon as it holds a value |
+| Quick Create | `Enter` in **Summary**, or `Ctrl+Enter` | Create the issue. With no summary or no project, the popup says which is missing (so does the disabled **Create** button on hover) |
+| Quick Create | `Esc` | Close at once when nothing is typed; otherwise ask before discarding |
 | Report a bug | `Ctrl+Enter` | Submit |
 | Annotate | `Ctrl+Enter` in the callstack box | Process |
 | Scripts & Actions | `Ctrl+Enter` or `F5` | Run the open script (the row's **Run** / **Run on selected** button) |
 | Dictation overlay | `Esc` while recording | Cancel: the clip is dropped, nothing is transcribed or typed |
 | Customize Toolbar | `Ctrl+Enter` | Save |
-| Customize Toolbar | `Esc` | Cancel, when nothing is changed. With an edit made (a field, a move or a removal), `Esc` only leaves the field, and with no field to leave it does nothing: **Cancel** discards the edits |
+| Customize Toolbar | `Esc` | Cancel, when nothing is changed. With an edit made (a field, a move or a removal), the first `Esc` only leaves the field; with no field to leave, `Esc` (like **Cancel**) asks "Discard changes?", where `Esc` keeps the edits |
 | Save view as new | `Enter` in the name, or `Ctrl+Enter` | Save |
 | Save view as new | `Esc` | Cancel. With a name of your own typed and the caret in it, the first `Esc` only leaves the field |
 
@@ -177,7 +181,8 @@ Assistant message box and a typed merge resolution), so a restart or a crash doe
 lose it. Sending, saving or choosing **Discard** erases it.
 
 A confirmed action can be taken back from its notification for a few seconds: clearing
-the Assistant conversation. The notification has an **Undo**
+the Assistant conversation, deleting a view, or discarding a conflicted edit in the
+offline queue. The notification has an **Undo**
 button, and `Ctrl+Z` does the same while no text field has the caret and no dialog is
 open. Dismissing the notification, or letting it go, makes the action final. Clear is
 unavailable while a reply is coming in.

@@ -7,8 +7,8 @@
 // WriteConfigJson holds internally).
 //
 // Item 2 (coalescing worker): smatchet::config_save Start/Enqueue*/Stop runs writes on a
-// single background thread, coalescing per kind; Stop() joins after a best-effort,
-// budget-bounded drain, so a test that needs a queued write on disk waits for it first.
+// single background thread, coalescing per kind; Stop() writes every queued snapshot, then
+// joins (nothing is dropped, Issue #2529).
 //
 // Driven through TestEnvGuard which redirects ConfigManager at a private temp config dir.
 
@@ -30,9 +30,9 @@
 #include <vector>
 
 namespace {
-// Stop()'s drain is best-effort: it waits at most kStopDrainBudget (ConfigSaveWorker.cpp), counted
-// from Stop() entry and including a write already in flight, then drops what is still queued. A
-// test that needs a queued write on disk waits for it here instead of relying on Stop().
+// Polls `probe` (re-reading the config each time) until it holds or 30 s pass. Stop() itself writes
+// every queued snapshot; the cases below that wait before Stop() do so to check the worker writes
+// without being stopped, and the #2529 cases use it as a plain poll.
 template <class Probe> bool WaitForConfigOnDisk(Probe probe) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     for (;;) {
@@ -140,8 +140,7 @@ TEST_CASE("config_save worker persists both config kinds and joins on Stop") {
     ac.ChangelistCacheMaxEntries = 256;
     smatchet::config_save::EnqueueAnnotateConfig(ac);
 
-    // Wait for the worker to land both writes: Stop()'s drain is bounded, and under coverage
-    // instrumentation one tracker write can outlast the whole budget.
+    // Wait for the worker to land both writes on its own, without a Stop() to flush them.
     REQUIRE(WaitForConfigOnDisk([]() {
         return ConfigManager::Load().TrackerType == "Plane" &&
                ConfigManager::LoadAnnotateAnalysis().ChangelistCacheMaxEntries == 256;
@@ -160,6 +159,198 @@ TEST_CASE("config_save worker persists both config kinds and joins on Stop") {
     CHECK(ConfigManager::LoadAnnotateAnalysis().ChangelistCacheMaxEntries == 1024);
 }
 
+namespace {
+// Holds the worker's first tracker write until Release() (or a 10 s safety limit, so a failed case
+// cannot hang the suite; hitting the limit sets `expired`, which every case checks as a failure), so a test can queue
+// snapshots behind a write that is still in flight. The repair hook runs inside WriteTrackerConfigLocked on the worker,
+// with the config RMW lock held, so sleeping there is exactly "another config write is slow" (a slow disk, an antivirus
+// scan, a DPAPI call). THIS HOOK BREAKS THE HOOK CONTRACT ON PURPOSE: TrackerConfigSaveRepair.h says a repair hook must
+// not block. Only this test rig may sleep in one; never copy the pattern into product code. Calls on the test thread
+// (the enqueue-time repair in EnqueueTrackerConfig) are skipped.
+struct SlowFirstWorkerTrackerWrite {
+    std::atomic<bool> armed{false};
+    std::atomic<bool> entered{false};
+    std::atomic<bool> released{false};
+    std::atomic<bool> expired{false};
+    int token = 0;
+
+    SlowFirstWorkerTrackerWrite() {
+        const std::thread::id testThread = std::this_thread::get_id();
+        token = smatchet::config_repair::RegisterTrackerConfigRepair([this, testThread](TrackerConfig&) {
+            if (std::this_thread::get_id() == testThread || !armed.exchange(false)) {
+                return;
+            }
+            entered.store(true);
+            const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            while (!released.load()) {
+                if (std::chrono::steady_clock::now() >= limit) {
+                    expired.store(true); // the case never released the write: a test failure, not a pass
+                    return;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(1)); // breaks "must not block"
+            }
+        });
+        armed.store(true);
+    }
+    void Release() { released.store(true); }
+    ~SlowFirstWorkerTrackerWrite() {
+        Release();
+        smatchet::config_repair::UnregisterTrackerConfigRepair(token);
+    }
+    SlowFirstWorkerTrackerWrite(const SlowFirstWorkerTrackerWrite&) = delete;
+    SlowFirstWorkerTrackerWrite& operator=(const SlowFirstWorkerTrackerWrite&) = delete;
+};
+} // namespace
+
+// Issue #2529: Stop() used to give queued snapshots 250 ms counted from its own entry (a write
+// already in flight included) and then drop whatever was still queued. A slow in-flight write now
+// only makes Stop() slower; every queued snapshot still reaches the disk.
+TEST_CASE("Stop() writes every snapshot queued behind a slow in-flight write (Issue #2529)") {
+    smatchet_tests::TestEnvGuard env;
+    // Declared before the stop guard, so the worker is joined before the hook is unregistered.
+    SlowFirstWorkerTrackerWrite slow;
+
+    smatchet::config_save::Start();
+    StopWorkerOnExit stopGuard;
+    TrackerConfig first;
+    first.TrackerType = "Jira";
+    first.Domain = "in-flight";
+    smatchet::config_save::EnqueueTrackerConfig(first);
+    REQUIRE(WaitForConfigOnDisk([&slow]() { return slow.entered.load(); })); // the worker is mid-write
+
+    TrackerConfig newer;
+    newer.TrackerType = "Jira";
+    newer.Domain = "queued-newer";
+    smatchet::config_save::EnqueueTrackerConfig(newer); // queued behind the slow write
+    AnnotateAnalysisConfig ac;
+    ac.ChangelistCacheMaxEntries = 256; // the default is 512
+    smatchet::config_save::EnqueueAnnotateConfig(ac);
+    smatchet::config_save::EnqueueConfigJsonKey("issue2529_probe", 7);
+
+    // No wait for the disk first: Stop() itself must not drop anything. Hold the in-flight write
+    // until Stop() has been waiting well past the old 250 ms budget, then let it go.
+    std::thread stopper([]() { smatchet::config_save::Stop(); });
+    const bool stopStarted = WaitForConfigOnDisk([]() { return smatchet::config_save::StoppingForTest(); });
+    if (stopStarted) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    }
+    slow.Release();
+    stopper.join();
+    REQUIRE(stopStarted);
+    REQUIRE_FALSE(slow.expired.load());
+    ConfigManager::InvalidateCache();
+    CHECK(ConfigManager::Load().Domain == "queued-newer");
+    CHECK(ConfigManager::LoadAnnotateAnalysis().ChangelistCacheMaxEntries == 256);
+    CHECK(ConfigManager::LoadMergedConfigJson().value("issue2529_probe", 0) == 7);
+}
+
+// Issue #2529, the intake: while Stop() waits for the slots to drain, an Enqueue* from another
+// thread must still coalesce into its slot (latest wins). If Stop() closed the intake at entry, that
+// enqueue would save synchronously and the worker would then write the older snapshot still in the
+// slot over it. The views kind makes that revert deterministic: its synchronous write takes no
+// config RMW lock, so it lands while the worker is still stalled inside the tracker write, and the
+// worker's next pass then writes the older image.
+TEST_CASE("an enqueue made while Stop() drains wins over the older queued snapshot (Issue #2529)") {
+    smatchet_tests::TestEnvGuard env;
+    SlowFirstWorkerTrackerWrite slow;
+
+    smatchet::config_save::Start();
+    StopWorkerOnExit stopGuard;
+    TrackerConfig first;
+    first.TrackerType = "Jira";
+    first.Domain = "in-flight";
+    smatchet::config_save::EnqueueTrackerConfig(first);
+    REQUIRE(WaitForConfigOnDisk([&slow]() { return slow.entered.load(); })); // the worker is mid-write
+
+    PersistentViewsFile older;
+    older.Version = 2;
+    older.Backends["Jira"].ActiveViewId = "older";
+    smatchet::config_save::EnqueuePersistentViews(older); // queued behind the slow write
+
+    std::thread stopper([]() { smatchet::config_save::Stop(); });
+    // The worker stays held until Release(), so Stop() is still waiting on the queued views here.
+    const bool stopStarted = WaitForConfigOnDisk([]() { return smatchet::config_save::StoppingForTest(); });
+    // On its own thread: if this thread stalled past the 2 s cap, the enqueue would take the fallback
+    // and wait for the worker, which only Release() below frees.
+    std::atomic<bool> enqueued{false};
+    std::thread enqueuer([stopStarted, &enqueued]() {
+        if (!stopStarted) {
+            return;
+        }
+        PersistentViewsFile newer;
+        newer.Version = 2;
+        newer.Backends["Jira"].ActiveViewId = "newer";
+        smatchet::config_save::EnqueuePersistentViews(newer); // coalesces into the slot and returns
+        enqueued.store(true);
+    });
+    // Release only once the enqueue has returned, so it provably ran while the write was held.
+    const bool enqueueDone =
+        stopStarted && WaitForConfigOnDisk([&]() { return enqueued.load() || slow.expired.load(); }) && enqueued.load();
+    slow.Release();
+    enqueuer.join();
+    stopper.join();
+    REQUIRE(stopStarted);
+    REQUIRE(enqueueDone);
+    REQUIRE_FALSE(slow.expired.load());
+
+    const PersistentViewsFile onDisk = ConfigManager::LoadPersistentViewsFromDisk();
+    REQUIRE(onDisk.Backends.count("Jira") == 1);
+    CHECK(onDisk.Backends.at("Jira").ActiveViewId == "newer");
+    ConfigManager::InvalidateCache();
+    CHECK(ConfigManager::Load().Domain == "in-flight");
+}
+
+// Issue #2529, the 2 s cap: a caller that enqueues after Stop() has closed the intake early saves on
+// its own thread, while the worker still holds an older snapshot of the same kind. That synchronous
+// save must wait for the worker, or the worker's later write of the older image reverts it.
+// The held tracker write keeps only the config RMW mutex, and the views path takes only the IO
+// mutex, so without the fix the late save lands at once and the worker then writes the older views
+// over it (this case failed 3 of 3 runs against that code).
+TEST_CASE("a save made after Stop() closed the intake early is written after the worker's older one") {
+    smatchet_tests::TestEnvGuard env;
+    SlowFirstWorkerTrackerWrite slow;
+
+    smatchet::config_save::Start();
+    StopWorkerOnExit stopGuard;
+    TrackerConfig first;
+    first.TrackerType = "Jira";
+    first.Domain = "in-flight";
+    smatchet::config_save::EnqueueTrackerConfig(first);
+    REQUIRE(WaitForConfigOnDisk([&slow]() { return slow.entered.load(); })); // the worker is mid-write
+
+    PersistentViewsFile older;
+    older.Version = 2;
+    older.Backends["Jira"].ActiveViewId = "older";
+    smatchet::config_save::EnqueuePersistentViews(older); // queued behind the held write
+
+    std::thread stopper([]() { smatchet::config_save::Stop(); });
+    const bool stopStarted = WaitForConfigOnDisk([]() { return smatchet::config_save::StoppingForTest(); });
+    // Past the 2 s cap the intake is closed with the older views still queued.
+    std::this_thread::sleep_for(std::chrono::milliseconds(2300));
+    // The enqueue below runs on its own thread: it may wait for the worker, which waits for Release().
+    std::thread late([]() {
+        PersistentViewsFile newer;
+        newer.Version = 2;
+        newer.Backends["Jira"].ActiveViewId = "newer";
+        smatchet::config_save::EnqueuePersistentViews(newer);
+    });
+    // Release only once `late` is waiting for the worker, so its save provably took that path.
+    const bool lateWaiting = WaitForConfigOnDisk([&slow]() {
+                                 return slow.expired.load() || smatchet::config_save::FallbackWaitersForTest() == 1;
+                             }) &&
+                             !slow.expired.load();
+    slow.Release();
+    late.join();
+    stopper.join();
+    REQUIRE(stopStarted);
+    REQUIRE(lateWaiting);
+    REQUIRE_FALSE(slow.expired.load());
+
+    const PersistentViewsFile onDisk = ConfigManager::LoadPersistentViewsFromDisk();
+    REQUIRE(onDisk.Backends.count("Jira") == 1);
+    CHECK(onDisk.Backends.at("Jira").ActiveViewId == "newer");
+}
+
 // The raw config-JSON key slot: a frame-thread caller (the Lua splitter drag) queues a key the
 // TrackerConfig image does not model; the worker writes it through UpdateConfigJson. The latest
 // value per key wins, other keys in the file survive, and after Stop the write is synchronous.
@@ -174,7 +365,7 @@ TEST_CASE("config_save worker writes queued raw config keys, latest value per ke
     smatchet::config_save::EnqueueConfigJsonKey("lua_scripts_panel_height_px", 120.0);
     smatchet::config_save::EnqueueConfigJsonKey("lua_scripts_panel_height_px", 240.0);
     smatchet::config_save::EnqueueConfigJsonKey("selftest_raw_key", "kept");
-    // Wait for the keys on disk before Stop(): its drain is bounded and drops what is still queued.
+    // Wait for the worker to write the keys on its own, before Stop().
     REQUIRE(WaitForConfigOnDisk([]() {
         const nlohmann::json j = ConfigManager::LoadMergedConfigJson();
         return j.value("lua_scripts_panel_height_px", 0.0) == 240.0 &&
@@ -226,8 +417,7 @@ TEST_CASE("config_save worker persists the views file and keeps the out-of-band 
     snapshot.Backends["Jira"].Views.push_back(v);
     smatchet::config_save::EnqueuePersistentViews(snapshot);
 
-    // Wait for the worker to write the views file before Stop(): its drain is bounded and drops what
-    // is still queued.
+    // Wait for the worker to write the views file on its own, before Stop().
     REQUIRE(WaitForConfigOnDisk([]() {
         const PersistentViewsFile f = ConfigManager::LoadPersistentViewsFromDisk();
         return f.Backends.count("Jira") == 1 && f.Backends.at("Jira").ActiveViewId == "worker-view";
