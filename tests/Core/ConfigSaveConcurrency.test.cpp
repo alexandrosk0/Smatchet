@@ -904,6 +904,39 @@ TEST_CASE("a parked snapshot (retries spent) is still written by Stop() (#2641)"
     CHECK(DomainOnDisk() == "parked");
 }
 
+TEST_CASE("Stop() returns while the disk is still failing: a failed last pass is dropped, not retried (#2641)") {
+    smatchet_tests::TestEnvGuard env;
+    FastRetryScope fastRetry;
+    SeedDomain("before");
+    StopWorkerOnExit stopWorker;
+    smatchet::config_save::Start();
+
+    DataSyncFaultScope fault;
+    TrackerConfig edited;
+    edited.TrackerType = "Jira";
+    edited.Domain = "never-written";
+    smatchet::config_save::EnqueueTrackerConfig(edited);
+    smatchet::config_save::EnqueueConfigJsonKey("test_issue_2641_stop_key", nlohmann::json(3));
+    REQUIRE(WaitForWriteFailureNotice());
+    // Retries spent (20 / 80 / 320 ms): both slots are parked when Stop() starts.
+    std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+
+    const auto stopStart = std::chrono::steady_clock::now();
+    smatchet::config_save::Stop(); // the last pass fails too; its hand-back must not refill a slot
+    const auto stopTook = std::chrono::steady_clock::now() - stopStart;
+    // Under the 2 s intake cap: a hand-back that refilled a slot would hold Stop() open until the cap.
+    CHECK(stopTook < std::chrono::milliseconds(1500));
+    CHECK_FALSE(smatchet::config_save::StoppingForTest());
+
+    // The slots were left empty: a restarted worker on a healthy disk has nothing old to write.
+    fault.Clear();
+    smatchet::config_save::Start();
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK(DomainOnDisk() == "before");
+    ConfigManager::InvalidateCache();
+    CHECK_FALSE(ConfigManager::LoadMergedConfigJson().contains("test_issue_2641_stop_key"));
+}
+
 TEST_CASE("Update folds its mutation into a failed queued snapshot it hands back (#2641)") {
     smatchet_tests::TestEnvGuard env;
     FastRetryScope fastRetry;
