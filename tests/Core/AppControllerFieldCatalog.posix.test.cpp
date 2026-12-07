@@ -2197,3 +2197,99 @@ TEST_CASE("Startup restore: a Plane catalog is installed as saved, with no fixup
     REQUIRE(timespent != nullptr);
     CHECK_FALSE(timespent->ReadOnly);
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// A global Jira site switch (#2446) re-arms every non-focused Jira pane
+// (AppController::RearmJiraPaneSyncsAfterSiteSwitch) so its rows and writes name the same site. These cases pin the
+// races around that re-arm.
+
+namespace {
+
+TrackerConfig SiteBConfig() {
+    TrackerConfig cfg = PaneConfig();
+    cfg.Domain = "https://site-b.example.atlassian.net";
+    return cfg;
+}
+
+} // namespace
+
+TEST_CASE("Jira site switch: the old site's catalog result in flight neither lands nor re-fetches") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    smatchet_tests::ScopedFakeNetworkReset net;
+    PaneRig rig;
+    rig.Script->Gate.store(true); // hold site A's catalog fetch mid-flight
+    rig.StartPaneSync();
+    REQUIRE(PumpUntil(rig.App, [&]() { return rig.Script->Entered.load(); }));
+    REQUIRE(rig.App.GetPaneCatalogFetchStatus(kPaneId).InFlight);
+    const std::string siteBKey = smatchet::cache_keys::TrackerCacheBackendKey(SiteBConfig());
+    REQUIRE(rig.Pane->CacheBackendKeyCopy() != siteBKey);
+
+    rig.App.RearmJiraPaneSyncsAfterSiteSwitch(siteBKey);
+    rig.Script->Release.store(true); // site A's result lands after the reset
+    REQUIRE(PumpUntil(rig.App, [&]() { return !rig.App.GetPaneCatalogFetchStatus(kPaneId).InFlight; }));
+
+    // Superseded at the sequence check: no re-fetch with the stored site-A request, so site A's catalog cannot come
+    // back and later answer for site B (the catalog-coverage check ignores the site).
+    CHECK(rig.Script->Fetches.load() == 1);
+    CHECK_FALSE(rig.App.IsPaneFieldCatalogPopulated(kPaneId));
+    const AppController::PaneCatalogFetchStatus status = rig.App.GetPaneCatalogFetchStatus(kPaneId);
+    CHECK_FALSE(status.Failed);
+    CHECK_FALSE(status.CanRetry);                 // no stored request until the new site's kick stores one
+    CHECK_FALSE(rig.App.IsPaneSyncLive(kPaneId)); // re-armed: the next frame kicks it on site B
+}
+
+TEST_CASE("Jira site switch: a first kick in flight for a pane with no site key yet is superseded") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    smatchet_tests::ScopedFakeNetworkReset net;
+    PaneRig rig;
+    const char* const freshPane = "pane-fresh";
+    GridLiveContext* fresh = rig.App.EnsurePaneContextLive(freshPane, std::string());
+    REQUIRE(fresh != nullptr);
+    REQUIRE(fresh->CacheBackendKeyCopy().empty());                             // stamped only when its first sync lands
+    rig.App.EnsurePaneLiveSyncStarted(freshPane, PaneConfig(), std::string()); // prepared with site A
+    REQUIRE(rig.App.IsPaneSyncLive(freshPane));
+
+    rig.App.RearmJiraPaneSyncsAfterSiteSwitch(smatchet::cache_keys::TrackerCacheBackendKey(SiteBConfig()));
+    CHECK_FALSE(rig.App.IsPaneSyncLive(freshPane)); // re-armed even with no key
+
+    // The site-A kick's main-thread apply lands now and must be dropped: no site-A backend swap stamps its key, and the
+    // latch stays re-armed for the site-B kick of the next frame.
+    const auto settle = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    REQUIRE(PumpUntil(rig.App, [&]() { return std::chrono::steady_clock::now() > settle; }));
+    CHECK(fresh->CacheBackendKeyCopy().empty());
+    CHECK_FALSE(rig.App.IsPaneSyncLive(freshPane));
+}
+
+TEST_CASE("Jira site switch: a catalog fetch for the new site waits until that site's backend is installed") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    smatchet_tests::ScopedFakeNetworkReset net;
+    PaneRig rig;
+    rig.StartPaneSync();
+    REQUIRE(PumpUntil(rig.App, [&]() { return rig.App.IsPaneFieldCatalogPopulated(kPaneId); }));
+    const TrackerConfig siteB = SiteBConfig();
+    const std::string siteBKey = smatchet::cache_keys::TrackerCacheBackendKey(siteB);
+    rig.App.RearmJiraPaneSyncsAfterSiteSwitch(siteBKey);
+    const int fetchesBefore = rig.Script->Fetches.load();
+
+    // Site B's kick runs while the pane still runs site A (its B sync is queued behind a running one): the catalog
+    // request parks instead of asking site A.
+    rig.App.KickPaneCatalogFetchForTest(kPaneId, siteB, std::string());
+    AppController::PaneCatalogFetchStatus status = rig.App.GetPaneCatalogFetchStatus(kPaneId);
+    CHECK(status.AwaitingBackend);
+    CHECK_FALSE(status.InFlight);
+    CHECK_FALSE(status.Failed);
+    CHECK(rig.Script->Fetches.load() == fetchesBefore);
+
+    // Site B's backend is installed (its sync stamps the key); Retry starts the parked fetch even if its resume
+    // already ran, so a parked request never blocks the pane's only manual recovery.
+    rig.Pane->SetCacheBackendKey(siteBKey);
+    rig.App.RetryPaneFieldCatalog(kPaneId);
+    REQUIRE(PumpUntil(rig.App, [&]() {
+        return rig.Script->Fetches.load() > fetchesBefore && !rig.App.GetPaneCatalogFetchStatus(kPaneId).InFlight;
+    }));
+    status = rig.App.GetPaneCatalogFetchStatus(kPaneId);
+    CHECK_FALSE(status.AwaitingBackend);
+    CHECK_FALSE(status.Failed);
+    CHECK(rig.App.IsPaneFieldCatalogPopulated(kPaneId));
+    CHECK(rig.Script->Fetches.load() == fetchesBefore + 1);
+}
