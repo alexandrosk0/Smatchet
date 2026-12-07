@@ -525,6 +525,11 @@ class AppController : public IAppThreading,
         std::function<void(const std::string& paneId, const std::vector<CachedTicket>& seed)> hook) {
         paneSeedReadForTest_ = std::move(hook);
     }
+    /// Runs on the UI thread when a pane sync kick's main-thread apply starts, before it decides whether the kick still
+    /// applies; the apply has finished once the dispatcher drain that ran it returns. Set before the kick.
+    void SetPaneKickApplyHookForTest(std::function<void(const std::string& paneId)> hook) {
+        paneKickApplyForTest_ = std::move(hook);
+    }
 
 #if defined(SMATCHET_WITH_AI)
     /// Phase 3 of ai-chat-claude-desktop-parity. Thin pass-through to
@@ -1697,6 +1702,8 @@ class AppController : public IAppThreading,
     std::shared_ptr<std::atomic<std::uint32_t>> paneOwnedRestoreLaunchCounterForTest_;
     /// SetPaneSeedReadHookForTest; empty in production.
     std::function<void(const std::string& paneId, const std::vector<CachedTicket>& seed)> paneSeedReadForTest_;
+    /// SetPaneKickApplyHookForTest; empty in production.
+    std::function<void(const std::string& paneId)> paneKickApplyForTest_;
     /// Shared body of the RefreshLocalData paths (issue #1081): null = unchecked UI-thread
     /// refresh; non-null = drop the replace (under ctx.activeTicketsMutex_) when ctx's
     /// backendGeneration_ no longer matches the captured value. `ctx` MUST be the context the

@@ -2245,7 +2245,13 @@ TEST_CASE("Jira site switch: a first kick in flight for a pane with no site key 
     const char* const freshPane = "pane-fresh";
     GridLiveContext* fresh = rig.App.EnsurePaneContextLive(freshPane, std::string());
     REQUIRE(fresh != nullptr);
-    REQUIRE(fresh->CacheBackendKeyCopy().empty());                             // stamped only when its first sync lands
+    REQUIRE(fresh->CacheBackendKeyCopy().empty()); // stamped only when its first sync lands
+    bool kickApplied = false;
+    rig.App.SetPaneKickApplyHookForTest([&kickApplied, freshPane](const std::string& paneId) {
+        if (paneId == freshPane) {
+            kickApplied = true; // runs on the UI thread, which is the test thread here
+        }
+    });
     rig.App.EnsurePaneLiveSyncStarted(freshPane, PaneConfig(), std::string()); // prepared with site A
     REQUIRE(rig.App.IsPaneSyncLive(freshPane));
 
@@ -2254,8 +2260,7 @@ TEST_CASE("Jira site switch: a first kick in flight for a pane with no site key 
 
     // The site-A kick's main-thread apply lands now and must be dropped: no site-A backend swap stamps its key, and the
     // latch stays re-armed for the site-B kick of the next frame.
-    const auto settle = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
-    REQUIRE(PumpUntil(rig.App, [&]() { return std::chrono::steady_clock::now() > settle; }));
+    REQUIRE(PumpUntil(rig.App, [&]() { return kickApplied; })); // the drain that ran the apply has returned
     CHECK(fresh->CacheBackendKeyCopy().empty());
     CHECK_FALSE(rig.App.IsPaneSyncLive(freshPane));
 }

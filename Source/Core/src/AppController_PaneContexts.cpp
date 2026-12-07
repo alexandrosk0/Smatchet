@@ -470,6 +470,9 @@ void AppController::applyPaneSyncKickOnMainThread_(const std::string& paneId, Tr
                                                    const ViewsStore& views, const std::string& viewId,
                                                    std::uint64_t capturedGeneration, std::uint64_t capturedKickEpoch,
                                                    std::vector<CachedTicket> seedTickets) {
+    if (paneKickApplyForTest_) {
+        paneKickApplyForTest_(paneId);
+    }
     // UI thread: the context may have been retired while the load ran — find() guards.
     std::map<std::string, std::unique_ptr<GridLiveContext>>::iterator ctxIt = gridContexts_.find(paneId);
     // A Jira site switch re-armed the pane after this kick was prepared: the kick carries the previous site's
@@ -535,9 +538,14 @@ void AppController::applyPaneSyncKickOnMainThread_(const std::string& paneId, Tr
     // count — DrainPendingStreamingBatches updates-or-pushes per id) and the empty-fetch
     // guard never wipes these rows before a real refresh confirms. Only seed an empty
     // ActiveTickets (a fresh / re-shown husk) so we never clobber rows already applied.
+    // The seed is the kick's site's saved rows: publish it only when that site's backend is installed. A sync queued
+    // behind the previous site's running session (a Jira site switch) leaves the old backend in place; that sync's
+    // fetch fills the grid with the new site's rows once it starts.
     if (!seedTickets.empty()) {
         std::map<std::string, std::unique_ptr<GridLiveContext>>::iterator seedIt = gridContexts_.find(paneId);
-        if (seedIt != gridContexts_.end()) {
+        if (seedIt != gridContexts_.end() &&
+            smatchet::PaneSeedMatchesInstalledSite(seedIt->second->CacheBackendKeyCopy(),
+                                                   smatchet::cache_keys::TrackerCacheBackendKey(cfgCopy))) {
             GridLiveContext& ctx = *seedIt->second;
             std::lock_guard<std::mutex> lock(ctx.activeTicketsMutex_);
             if (ctx.ActiveTickets.empty()) {

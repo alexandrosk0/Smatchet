@@ -297,6 +297,15 @@ TEST_CASE("Jira site switch: a pane catalog fetch waits while the pane still run
     CHECK_FALSE(PaneCatalogKickMustPark(siteA, ""));
 }
 
+TEST_CASE("Jira site switch: a pane's cache seed is published only under the site it was read for") {
+    using smatchet::PaneSeedMatchesInstalledSite;
+    const std::string siteA = "Jira@a.atlassian.net#0123abcd";
+    const std::string siteB = "Jira@b.atlassian.net#0123abcd";
+    CHECK_FALSE(PaneSeedMatchesInstalledSite(siteA, siteB)); // B's sync still queued behind A's session
+    CHECK(PaneSeedMatchesInstalledSite(siteB, siteB));
+    CHECK(PaneSeedMatchesInstalledSite("", siteB)); // a fresh pane: its first sync installs the seed's site
+}
+
 TEST_CASE("Jira site switch: a catalog request for another site is superseded even when the stamp matches") {
     using smatchet::PaneCatalogRequestForOtherSite;
     const std::string siteA = "Jira@a.atlassian.net#0123abcd";

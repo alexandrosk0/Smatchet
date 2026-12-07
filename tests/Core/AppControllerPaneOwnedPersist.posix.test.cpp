@@ -774,3 +774,54 @@ TEST_CASE("pane-owned persistence: a cache published while the state still reads
     CHECK(Owned(app, kJira, "pane-1", present) == Ids({"A-1"}));
     CHECK(app.PaneOwnedStaleDeleteReadyForTest());
 }
+
+TEST_CASE("Jira site switch: a kick whose sync waits behind the old site's session does not publish its seed") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db;
+    TrackerConfig siteA = ConfigManager::Load();
+    siteA.TrackerType = "Jira";
+    siteA.Domain = "https://site-a.example.atlassian.net";
+    TrackerConfig siteB = siteA;
+    siteB.Domain = "https://site-b.example.atlassian.net";
+    const std::string keyA = smatchet::cache_keys::TrackerCacheBackendKey(siteA);
+    const std::string keyB = smatchet::cache_keys::TrackerCacheBackendKey(siteB);
+    REQUIRE(keyA != keyB);
+    {
+        LocalCacheManager seed(db.Path);
+        seed.SaveTickets(keyB, {Row("B-1")}); // site B's saved rows for this pane; site A has none
+    }
+    SeedSavedSet(db.Path, keyB, "pane-9", {"B-1"});
+    AppController app;
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    app.SetBackendFactory(std::make_unique<smatchet_tests::FakeTrackerBackendFactory>());
+    GridLiveContext* pane = app.EnsurePaneContextLive("pane-9", "Jira");
+    REQUIRE(pane != nullptr);
+    int applies = 0;
+    app.SetPaneKickApplyHookForTest([&applies](const std::string& paneId) {
+        if (paneId == "pane-9") {
+            ++applies; // runs on the UI thread, which is the test thread here
+        }
+    });
+    std::atomic<bool> siteBSeedRead{false};
+    app.SetPaneSeedReadHookForTest([&siteBSeedRead](const std::string& paneId, const std::vector<CachedTicket>& seed) {
+        if (paneId == "pane-9" && !seed.empty()) {
+            siteBSeedRead.store(true); // only site B has saved rows
+        }
+    });
+
+    app.EnsurePaneLiveSyncStarted("pane-9", siteA, std::string());
+    REQUIRE(PumpUntil(app, [&]() { return applies == 1; }));
+    REQUIRE(pane->CacheBackendKeyCopy() == keyA);
+
+    // The switch to site B re-arms the pane; B's kick reads B's saved rows, but A's session is still running, so
+    // B's sync only queues and A's backend stays installed.
+    app.RearmJiraPaneSyncsAfterSiteSwitch(keyB);
+    app.EnsurePaneLiveSyncStarted("pane-9", siteB, std::string());
+    REQUIRE(PumpUntil(app, [&]() { return applies == 2; }));
+    REQUIRE(siteBSeedRead.load());
+    REQUIRE(pane->CacheBackendKeyCopy() == keyA);
+    const std::shared_ptr<const std::vector<CachedTicket>> rows = app.GetPaneTicketsSnapshot("pane-9");
+    const bool siteBRowShown =
+        rows && std::any_of(rows->begin(), rows->end(), [](const CachedTicket& t) { return t.id == "B-1"; });
+    CHECK_FALSE(siteBRowShown); // never site B's rows under site A's backend
+}
