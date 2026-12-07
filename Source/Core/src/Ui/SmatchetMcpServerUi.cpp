@@ -9,6 +9,7 @@
 #include "PluginHost.h"
 #include "McpServerInfoTextPure.h"
 #include "SmatchetDockNodeIds.h"
+#include "SmatchetLocalization.h"
 #include "SmatchetUiSession.h"
 #include "SmatchetWindowExpand.h"
 #include "Ui/GestureKeys.h"
@@ -264,7 +265,8 @@ void SmatchetDrawMcpServerPanel(const AppController& app, const TrackerConfig& c
         }
     }
 
-    ImGui::TextDisabled("Edit MCP fields in Preferences → Connections → MCP server.");
+    ImGui::TextDisabled(
+        "%s", SmatchetLocalization::T("mcp.edit_prefs", "Edit MCP fields in Preferences → Connections → MCP server."));
 }
 
 void SmatchetDrawMcpServerWindow(const AppController& app, UiDrawSession& d) {
