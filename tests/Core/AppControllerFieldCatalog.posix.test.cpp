@@ -2293,3 +2293,34 @@ TEST_CASE("Jira site switch: a catalog fetch for the new site waits until that s
     CHECK(rig.App.IsPaneFieldCatalogPopulated(kPaneId));
     CHECK(rig.Script->Fetches.load() == fetchesBefore + 1);
 }
+
+TEST_CASE("Jira site switch: A -> B -> A drops a site-B catalog request parked while the pane still ran site A") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    smatchet_tests::ScopedFakeNetworkReset net;
+    PaneRig rig;
+    rig.StartPaneSync(); // in this rig the session never finalizes: it stands in for a sync still running
+    REQUIRE(PumpUntil(rig.App, [&]() { return rig.App.IsPaneFieldCatalogPopulated(kPaneId); }));
+    const std::string siteAKey = rig.Pane->CacheBackendKeyCopy();
+    const TrackerConfig siteB = SiteBConfig();
+    const std::string siteBKey = smatchet::cache_keys::TrackerCacheBackendKey(siteB);
+    REQUIRE(siteAKey == smatchet::cache_keys::TrackerCacheBackendKey(PaneConfig()));
+    const int fetchesBefore = rig.Script->Fetches.load();
+
+    rig.App.RearmJiraPaneSyncsAfterSiteSwitch(siteBKey);                // A -> B
+    rig.App.KickPaneCatalogFetchForTest(kPaneId, siteB, std::string()); // B's kick: the pane still runs A, so it parks
+    REQUIRE(rig.App.GetPaneCatalogFetchStatus(kPaneId).AwaitingBackend);
+    rig.App.RearmJiraPaneSyncsAfterSiteSwitch(
+        siteAKey); // B -> A before B's backend is installed; the stamp still reads A
+
+    // The parked site-B request is gone, so installing B's backend (the deferred B sync starting) resumes nothing.
+    AppController::PaneCatalogFetchStatus status = rig.App.GetPaneCatalogFetchStatus(kPaneId);
+    CHECK_FALSE(status.AwaitingBackend);
+    CHECK_FALSE(status.CanRetry);
+    rig.Pane->SetCacheBackendKey(siteBKey);
+    rig.App.RetryPaneFieldCatalog(kPaneId);
+    const auto settle = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+    REQUIRE(PumpUntil(rig.App, [&]() { return std::chrono::steady_clock::now() > settle; }));
+    status = rig.App.GetPaneCatalogFetchStatus(kPaneId);
+    CHECK_FALSE(status.InFlight);
+    CHECK(rig.Script->Fetches.load() == fetchesBefore); // site B's catalog was never fetched for this pane
+}

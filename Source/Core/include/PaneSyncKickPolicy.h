@@ -46,6 +46,17 @@ inline bool PaneCatalogNeedsSiteReset(const std::string& paneKey, const std::str
     return !paneKey.empty() && paneKey != newSiteKey;
 }
 
+/// True when a re-armed pane's catalog request must be superseded although its stamp may already name the new site:
+/// the stored request (`storedRequestKey`) or the fetch in flight (`inFlightKey`) is for another site than
+/// `newSiteKey`. During A -> B -> A with the pane's session still running, the stamp still reads A while a parked
+/// site-B request waits for B's backend; left alone it would install B's catalog on a pane that ends up on A. An
+/// empty key names no request.
+inline bool PaneCatalogRequestForOtherSite(const std::string& storedRequestKey, const std::string& inFlightKey,
+                                           const std::string& newSiteKey) {
+    return (!storedRequestKey.empty() && storedRequestKey != newSiteKey) ||
+           (!inFlightKey.empty() && inFlightKey != newSiteKey);
+}
+
 /// True when a pane catalog fetch for `requestKey` (TrackerCacheBackendKey of the request's configuration) must wait
 /// instead of starting: the pane's installed backend still serves another site (`installedKey`, the pane's stamped
 /// key), because the sync that moves it to the requested site is queued behind a running one. A fetch started now

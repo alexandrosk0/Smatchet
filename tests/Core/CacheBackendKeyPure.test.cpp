@@ -296,3 +296,13 @@ TEST_CASE("Jira site switch: a pane catalog fetch waits while the pane still run
     CHECK_FALSE(PaneCatalogKickMustPark("", siteB));    // no key stamped yet: the first fetch starts as before
     CHECK_FALSE(PaneCatalogKickMustPark(siteA, ""));
 }
+
+TEST_CASE("Jira site switch: a catalog request for another site is superseded even when the stamp matches") {
+    using smatchet::PaneCatalogRequestForOtherSite;
+    const std::string siteA = "Jira@a.atlassian.net#0123abcd";
+    const std::string siteB = "Jira@b.atlassian.net#0123abcd";
+    CHECK(PaneCatalogRequestForOtherSite(siteB, "", siteA)); // a parked site-B request on a pane switching back to A
+    CHECK(PaneCatalogRequestForOtherSite("", siteB, siteA)); // a site-B fetch in flight
+    CHECK_FALSE(PaneCatalogRequestForOtherSite(siteA, siteA, siteA));
+    CHECK_FALSE(PaneCatalogRequestForOtherSite("", "", siteA)); // no request at all
+}

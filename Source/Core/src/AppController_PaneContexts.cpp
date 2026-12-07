@@ -343,17 +343,25 @@ void AppController::RearmJiraPaneSyncsAfterSiteSwitch(const std::string& newSite
                 ctx == focused, smatchet::cache_keys::CacheBackendKeyKind(paneKey), paneKey)) {
             continue;
         }
-        if (smatchet::PaneCatalogNeedsSiteReset(paneKey, newSiteKey)) {
+        GridLiveContext::PaneCatalogFetchState& fetch = ctx->paneCatalogFetch;
+        const bool catalogForOtherSite = smatchet::PaneCatalogNeedsSiteReset(paneKey, newSiteKey);
+        const std::string storedRequestKey =
+            fetch.Config != nullptr ? smatchet::cache_keys::TrackerCacheBackendKey(*fetch.Config) : std::string();
+        const std::string inFlightKey = fetch.InFlight ? fetch.InFlightSiteKey : std::string();
+        if (catalogForOtherSite) {
             // The previous site's catalog must not answer for the new one: an unscoped view would otherwise keep it
             // as "loaded" and skip the new site's fetch. The same reset the focused pane gets on a site switch
             // (ClearFieldCatalogInMemory); the saved snapshot stays and restores the new site's catalog (Pillar 6).
             smatchet::catalogops::ClearCatalogInMemoryInto(ctx->fieldCatalog, /*clearUsers=*/true);
-            // Supersede the old site's catalog request too: a result still in flight is then dropped at the
-            // sequence check instead of re-fetching with the stored old-site request, which would repopulate the
-            // catalog this just cleared. The slot (InFlight, FetchToken) is left for that result to release; with no
-            // stored request, Retry waits for the new site's kick to store one.
+        }
+        if (catalogForOtherSite ||
+            smatchet::PaneCatalogRequestForOtherSite(storedRequestKey, inFlightKey, newSiteKey)) {
+            // Supersede the other site's catalog request too: a result still in flight is then dropped at the
+            // sequence check instead of re-fetching with the stored request (which would repopulate the catalog
+            // with that site's fields), and a request parked for that site is never resumed. The slot (InFlight,
+            // FetchToken) is left for the in-flight result to release; with no stored request, Retry waits for the
+            // new site's kick to store one.
             ctx->fieldCatalog.PaneCatalogFetchSeq.fetch_add(1);
-            GridLiveContext::PaneCatalogFetchState& fetch = ctx->paneCatalogFetch;
             fetch.Config.reset();
             fetch.ProjectKey.clear();
             fetch.AwaitingBackend = false;
