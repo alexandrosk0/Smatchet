@@ -52,7 +52,8 @@ inline std::string BuildMcpServerInfoText(const TrackerConfig& cfgOnDisk, const 
     info += "\nRuntime (this process)\n";
     if (status == nullptr) {
         info += "No runtime plugin host is registered. Saving MCP under Preferences → Connections → MCP server may "
-                "require a full app restart in this host.\n";
+                "require a full "
+                "app restart in this host.\n";
         return info;
     }
 

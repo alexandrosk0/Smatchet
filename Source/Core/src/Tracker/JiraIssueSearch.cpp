@@ -314,16 +314,16 @@ std::string LogAndBuildPageFetchError(int page, const cpr::Response& response) {
               static_cast<int>(response.error.code));
     if (response.status_code == 401 || response.status_code == 403 ||
         (response.text.find("authenticated") != std::string::npos)) {
-        LOG_WARN(
-            "JiraClient: login failed. Check Email and API token under Preferences → Tracker → Backend & credentials.");
+        LOG_WARN("JiraClient: login failed. Check Email and API Token under Preferences → Tracker → Backend & "
+                 "credentials.");
     }
     LOG_DEBUG("JiraClient: response error message: %s", response.error.message.c_str());
     std::string msg = "HTTP " + std::to_string(response.status_code);
     // Promote the auth hint into the user-facing summary — it was log-only, leaving the
     // banner a bare status code with no next step on the most common failure.
     if (response.status_code == 401 || response.status_code == 403) {
-        msg +=
-            " — authentication failed. Check Email and API token under Preferences → Tracker → Backend & credentials.";
+        msg += " — authentication failed. Check Email and API Token under Preferences → Tracker → Backend & "
+               "credentials.";
     } else if (!response.error.message.empty()) {
         msg += std::string(" ") + response.error.message;
     }

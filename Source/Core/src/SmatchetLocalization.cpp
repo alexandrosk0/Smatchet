@@ -891,8 +891,8 @@ const TranslationEntry kEntries[] = {
      u8"Les modifications prennent effet après un redémarrage."},
     {"prefs.save_hint.explicit_save", "Use this section's Save button to apply.",
      u8"Utilisez le bouton « Enregistrer » de cette section pour appliquer."},
-    {"prefs.save_hint.annotate_detached", "Changes save via the Annotate section's own Save buttons.",
-     u8"Les modifications s'enregistrent avec les boutons « Enregistrer » de la section « Annoter »."},
+    {"prefs.save_hint.annotate_detached", "Changes save when you finish editing a field.",
+     u8"Les modifications s'enregistrent dès que vous terminez la saisie d'un champ."},
     {"prefs.search.hint", "Search settings...", u8"Rechercher dans les paramètres..."},
     {"prefs.search.clear", "Clear search", u8"Effacer la recherche"},
     // The slider's value format: SliderInt translates it by its English source, with the specifier guard.
@@ -1096,8 +1096,6 @@ const TranslationEntry kEntries[] = {
     {"mcp.recent_actions", "Recent actions", u8"Actions récentes"},
     {"mcp.edit_prefs", "Edit MCP fields in Preferences → Connections → MCP server.",
      u8"Modifiez les champs MCP dans Préférences → Connexions → Serveur MCP."},
-    {"mcp.chip_disabled_tooltip", "MCP server is disabled. Enable it under Preferences → Connections → MCP server.",
-     u8"Le serveur MCP est désactivé. Activez-le dans Préférences → Connexions → Serveur MCP."},
 
     {"lua.clear", "Clear", u8"Effacer"},
     {"lua.copy_clipboard", "Copy to Clipboard", u8"Copier dans le presse-papiers"},
@@ -1112,13 +1110,6 @@ const TranslationEntry kEntries[] = {
     {"annotate.loading_cl", "Loading CL info…", u8"Chargement des infos CL…"},
     {"annotate.no_describe", "(no describe details)", u8"(aucun détail describe)"},
     {"annotate.max_frames", "Max frames", u8"Nombre max de frames"},
-    {"annotate.options_hint", "Annotate options: Preferences → Annotate.",
-     u8"Options d’annotation : Préférences → Annoter."},
-    {"annotate.options_help",
-     "Max frames, ignore list and Jira callstack source are configured under Preferences → Annotate; P4 tools under "
-     "Preferences → Connections → Perforce.",
-     u8"Le nombre max de frames, la liste d’exclusion et la source des callstacks Jira se règlent dans Préférences → "
-     u8"Annoter ; les outils P4 dans Préférences → Connexions → Perforce."},
     {"annotate.p4_executable", "P4 executable", u8"Exécutable P4"},
     {"annotate.p4vc_executable", "p4vc executable", u8"Exécutable p4vc"},
     {"annotate.timelapse_cmd", "Timelapse cmd (optional)", u8"Commande Timelapse (facultative)"},
@@ -1608,17 +1599,17 @@ const TranslationEntry kEntries[] = {
     {"prefs.search.showing", "showing", u8"affichage"},
     {"prefs.search.no_match", "No settings match.", u8"Aucun paramètre ne correspond."},
     {"prefs.tracker.close_guard.body",
-     "The Tracker tab has unsaved edits. Save & Sync applies them; closing without saving discards them.",
-     u8"L'onglet Suivi contient des modifications non enregistrées. Save & Sync les applique ; fermer sans "
+     "The Tracker settings have unsaved edits. Save & Sync applies them; closing without saving discards them.",
+     u8"Les réglages de Suivi contiennent des modifications non enregistrées. Save & Sync les applique ; fermer sans "
      u8"enregistrer les abandonne."},
     {"prefs.mcp.close_guard.body",
      "The MCP section has unsaved edits. Save & Sync applies them; closing without saving discards them.",
      u8"La section MCP contient des modifications non enregistrées. Save & Sync les applique ; fermer sans "
      u8"enregistrer les abandonne."},
     {"prefs.close_guard.body",
-     "The Tracker tab and the MCP section have unsaved edits. Save & Sync applies them; closing without saving "
-     "discards them.",
-     u8"L'onglet Suivi et la section MCP contiennent des modifications non enregistrées. Save & Sync les "
+     "The Tracker settings and the MCP section have unsaved edits. Save & Sync applies them; closing without "
+     "saving discards them.",
+     u8"Les réglages de Suivi et la section MCP contiennent des modifications non enregistrées. Save & Sync les "
      u8"applique ; fermer sans enregistrer les abandonne."},
     {"prefs.assistant.close_guard.body",
      "The Assistant settings have unsaved edits. Save & Sync applies them; closing without saving discards them.",
@@ -1655,10 +1646,10 @@ const TranslationEntry kEntries[] = {
     {"keybindings.editor.needs_modifier", "Include Ctrl, Alt, or Win (Shift alone types text) - or an F-key alone.",
      u8"Incluez Ctrl, Alt ou Win (Maj seul saisit du texte) - ou une touche F seule."},
     {"keybindings.editor.resetConfirm",
-     "Replace all %d shortcuts with the defaults? Custom bindings are lost immediately (this tab saves "
+     "Replace all %d shortcuts with the defaults? Custom bindings are lost immediately (shortcuts save "
      "automatically).",
      u8"Remplacer les %d raccourcis par les valeurs par défaut ? Les raccourcis personnalisés sont perdus "
-     u8"immédiatement (cet onglet enregistre automatiquement)."},
+     u8"immédiatement (les raccourcis s'enregistrent automatiquement)."},
     {"keybindings.editor.resetConfirmYes", "Reset to defaults", u8"Rétablir les valeurs par défaut"},
     {"keybindings.editor.resetConfirmNo", "Keep my shortcuts", u8"Conserver mes raccourcis"},
     {"layoutReset.confirm.generic", "This appearance change resets the window layout.",

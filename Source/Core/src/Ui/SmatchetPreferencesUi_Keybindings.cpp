@@ -193,7 +193,7 @@ bool DrawResetDefaultsConfirm(UiDrawSession& d, std::string& capturingKey) {
         ImGui::TextWrapped(
             "%s", SmatchetLocalization::Format("keybindings.editor.resetConfirm",
                                                "Replace all %d shortcuts with the defaults? Custom bindings are "
-                                               "lost immediately (this tab saves automatically).",
+                                               "lost immediately (shortcuts save automatically).",
                                                static_cast<int>(d.cfg.Keybindings.Bindings.size())));
         ImGui::Spacing();
         const smatchet::ui::ConfirmFooterSpec spec = smatchet::ui::DestructiveFooter(
