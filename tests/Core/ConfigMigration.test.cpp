@@ -20,6 +20,7 @@
 #include "ConfigManager.h"
 
 #include <doctest/doctest.h>
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cstdio>
@@ -979,6 +980,7 @@ TEST_CASE("ConfigMigration fresh profile: marks every keybinding seed applied on
     CHECK(cfg.MigratedMultiHotkeyZoomV2 == true);
     CHECK(cfg.MigratedMultiHotkeyZoomV3 == true);
     CHECK(cfg.MigratedActionKeysV1 == true);
+    CHECK(cfg.RepairedMigratedChordCollisionsV1 == true); // nothing ran before the flags, so nothing to repair
     // The rows the seeds would add are already there, so marking the flags loses nothing.
     CHECK(cfg.Keybindings.FindBindingIndex("ui.list.remove", "{}") >= 0);
     CHECK(cfg.Keybindings.FindBindingIndex("view.next", "{}") >= 0);
@@ -1353,4 +1355,262 @@ TEST_CASE("ConfigMigration zoom default-family: flag set on disk skips the appen
     const int zi = cfg.Keybindings.FindBindingIndex("ui.zoom.in", "{}");
     REQUIRE(zi >= 0);
     CHECK(cfg.Keybindings.Bindings[static_cast<std::size_t>(zi)].Hotkeys.size() == 1);
+}
+
+// repaired_migrated_chord_collisions_v1: configs whose seed / widen migrations ran before they
+// skipped held chords (#2507) can hold one chord on two enabled commands. Every fixture below writes
+// the shape such a build saved, with the relevant migrated_* flag already true, so the fixed
+// migrations skip and only the repair can change the table.
+
+namespace {
+std::vector<std::string> HotkeysOf(const KeybindingsConfig& kb, const char* commandId, const char* argsJson) {
+    const int idx = kb.FindBindingIndex(commandId, argsJson);
+    return idx >= 0 ? kb.Bindings[static_cast<std::size_t>(idx)].Hotkeys : std::vector<std::string>{"<missing>"};
+}
+} // namespace
+
+TEST_CASE("ConfigMigration chord repair: an action-keys seed on a chord the user gave another command is removed") {
+    smatchet_tests::TestEnvGuard env;
+    WriteConfigRaw(env, R"json({"tracker_type":"Jira","migrated_action_keys_v1":true,"keybindings":{"bindings":[
+        {"command_id":"view.sidebar.primary","hotkey":"Ctrl+PageDown","args_json":"{\"action\":\"toggle\"}","enabled":true},
+        {"command_id":"view.next","hotkey":"Ctrl+PageDown","args_json":"{}","enabled":true},
+        {"command_id":"view.previous","hotkey":"Ctrl+PageUp","args_json":"{}","enabled":true}
+    ]}})json");
+
+    const TrackerConfig cfg = ConfigManager::Load();
+
+    CHECK(cfg.RepairedMigratedChordCollisionsV1 == true);
+    CHECK(CountEnabledWithHotkey(cfg.Keybindings, "Ctrl+PageDown") == 1);
+    CHECK(HotkeysOf(cfg.Keybindings, "view.sidebar.primary", "{\"action\":\"toggle\"}") ==
+          std::vector<std::string>{"Ctrl+PageDown"});
+    CHECK(cfg.Keybindings.FindBindingIndex("view.next", "{}") < 0); // left with no combo, so erased
+    CHECK(HotkeysOf(cfg.Keybindings, "view.previous", "{}") == std::vector<std::string>{"Ctrl+PageUp"});
+}
+
+TEST_CASE("ConfigMigration chord repair: a zoom alias another command holds is removed, the others stay") {
+    smatchet_tests::TestEnvGuard env;
+    WriteConfigRaw(env, R"json({"tracker_type":"Jira","migrated_menu_shortcuts_v1":true,
+        "migrated_multi_hotkey_zoom_v1":true,"migrated_multi_hotkey_zoom_v2":true,"migrated_multi_hotkey_zoom_v3":true,
+        "keybindings":{"bindings":[
+        {"command_id":"ui.zoom.in","hotkeys":["Ctrl+=","Ctrl+Shift+=","Ctrl+NumAdd","Ctrl+MouseWheelUp"],"args_json":"{}","enabled":true},
+        {"command_id":"view.sidebar.primary","hotkey":"Ctrl+NumAdd","args_json":"{\"action\":\"toggle\"}","enabled":true}
+    ]}})json");
+
+    const TrackerConfig cfg = ConfigManager::Load();
+
+    CHECK(HotkeysOf(cfg.Keybindings, "ui.zoom.in", "{}") ==
+          std::vector<std::string>{"Ctrl+=", "Ctrl+Shift+=", "Ctrl+MouseWheelUp"});
+    CHECK(CountEnabledWithHotkey(cfg.Keybindings, "Ctrl+NumAdd") == 1);
+    CHECK(HotkeysOf(cfg.Keybindings, "view.sidebar.primary", "{\"action\":\"toggle\"}") ==
+          std::vector<std::string>{"Ctrl+NumAdd"});
+}
+
+TEST_CASE("ConfigMigration chord repair: the quick-create seed yields to the user's legacy bug-report key") {
+    smatchet_tests::TestEnvGuard env;
+    WriteConfigRaw(env, R"json({"tracker_type":"Jira","migrated_bugreport_hotkey_v1":true,
+        "migrated_quick_create_hotkey_v1":true,"keybindings":{"bindings":[
+        {"command_id":"app.bug_report.open","hotkey":"Ctrl+Shift+T","args_json":"{}","enabled":true},
+        {"command_id":"issue.quick_create.open","hotkey":"Ctrl+Shift+T","args_json":"{}","enabled":true}
+    ]}})json");
+
+    const TrackerConfig cfg = ConfigManager::Load();
+
+    CHECK(cfg.Keybindings.FindBindingIndex("issue.quick_create.open", "{}") < 0);
+    CHECK(HotkeysOf(cfg.Keybindings, "app.bug_report.open", "{}") == std::vector<std::string>{"Ctrl+Shift+T"});
+}
+
+// The bug-report fold runs on this same load (its flag is still false on disk) and lands on a
+// quick-create row an earlier build seeded. The repair runs after every migration, so it sees it.
+TEST_CASE("ConfigMigration chord repair: a same-load bug-report fold onto an earlier seed is repaired") {
+    smatchet_tests::TestEnvGuard env;
+    WriteConfigRaw(env, R"json({"tracker_type":"Jira","bugreport_hotkey":"Ctrl+Shift+T",
+        "migrated_quick_create_hotkey_v1":true,"keybindings":{"bindings":[
+        {"command_id":"issue.quick_create.open","hotkey":"Ctrl+Shift+T","args_json":"{}","enabled":true}
+    ]}})json");
+
+    const TrackerConfig cfg = ConfigManager::Load();
+
+    CHECK(cfg.MigratedBugReportHotkeyV1 == true);
+    CHECK(HotkeysOf(cfg.Keybindings, "app.bug_report.open", "{}") == std::vector<std::string>{"Ctrl+Shift+T"});
+    CHECK(cfg.Keybindings.FindBindingIndex("issue.quick_create.open", "{}") < 0);
+}
+
+TEST_CASE("ConfigMigration chord repair: Ctrl+O on Open Project View yields to a custom Ctrl+O") {
+    smatchet_tests::TestEnvGuard env;
+    WriteConfigRaw(env, R"json({"tracker_type":"Jira","migrated_menu_shortcuts_v1":true,"keybindings":{"bindings":[
+        {"command_id":"ui.command_palette","hotkey":"Ctrl+O","args_json":"{}","enabled":true},
+        {"command_id":"view.toggle.views_dashboard","hotkey":"Ctrl+O","args_json":"{\"action\":\"show\",\"via\":\"open_project_view\"}","enabled":true},
+        {"command_id":"view.toggle.views_dashboard","hotkey":"Ctrl+Shift+E","args_json":"{\"action\":\"show\"}","enabled":true}
+    ]}})json");
+
+    const TrackerConfig cfg = ConfigManager::Load();
+
+    CHECK(cfg.Keybindings.FindBindingIndex("view.toggle.views_dashboard",
+                                           "{\"action\":\"show\",\"via\":\"open_project_view\"}") < 0);
+    CHECK(HotkeysOf(cfg.Keybindings, "view.toggle.views_dashboard", "{\"action\":\"show\"}") ==
+          std::vector<std::string>{"Ctrl+Shift+E"});
+    CHECK(HotkeysOf(cfg.Keybindings, "ui.command_palette", "{}") == std::vector<std::string>{"Ctrl+O"});
+}
+
+// The product decision, pinned: the data cannot tell a seeded collision from a double binding the
+// user made by hand after the seed (here: giving the log panel "/" while the seeded search row
+// still held it). Both are resolved the same way: the non-default holder keeps the chord.
+TEST_CASE("ConfigMigration chord repair: a deliberate double binding made after the seed is resolved the same way") {
+    smatchet_tests::TestEnvGuard env;
+    WriteConfigRaw(env,
+                   R"json({"tracker_type":"Jira","migrated_grid_search_focus_hotkey_v1":true,"keybindings":{"bindings":[
+        {"command_id":"grid.search.focus","hotkeys":["Ctrl+F","/"],"args_json":"{}","enabled":true},
+        {"command_id":"view.toggle.log","hotkeys":["Ctrl+Shift+U","/"],"args_json":"{\"action\":\"show\"}","enabled":true}
+    ]}})json");
+
+    const TrackerConfig cfg = ConfigManager::Load();
+
+    CHECK(HotkeysOf(cfg.Keybindings, "grid.search.focus", "{}") == std::vector<std::string>{"Ctrl+F"});
+    CHECK(HotkeysOf(cfg.Keybindings, "view.toggle.log", "{\"action\":\"show\"}") ==
+          std::vector<std::string>{"Ctrl+Shift+U", "/"});
+}
+
+// Guards: shapes the repair must leave alone. Each also checks the pass ran (the repaired flag).
+
+TEST_CASE("ConfigMigration chord repair: a conflict between two non-default chords is left alone") {
+    smatchet_tests::TestEnvGuard env;
+    WriteConfigRaw(env, R"json({"tracker_type":"Jira","migrated_action_keys_v1":true,"keybindings":{"bindings":[
+        {"command_id":"view.next","hotkey":"Ctrl+Alt+N","args_json":"{}","enabled":true},
+        {"command_id":"view.sidebar.primary","hotkey":"Ctrl+Alt+N","args_json":"{\"action\":\"toggle\"}","enabled":true}
+    ]}})json");
+
+    const TrackerConfig cfg = ConfigManager::Load();
+
+    CHECK(cfg.RepairedMigratedChordCollisionsV1 == true);
+    CHECK(CountEnabledWithHotkey(cfg.Keybindings, "Ctrl+Alt+N") == 2);
+}
+
+TEST_CASE("ConfigMigration chord repair: a disabled row on the chord does not trigger a removal") {
+    smatchet_tests::TestEnvGuard env;
+    WriteConfigRaw(env, R"json({"tracker_type":"Jira","migrated_action_keys_v1":true,"keybindings":{"bindings":[
+        {"command_id":"view.sidebar.primary","hotkey":"Ctrl+PageDown","args_json":"{\"action\":\"toggle\"}","enabled":false},
+        {"command_id":"view.next","hotkey":"Ctrl+PageDown","args_json":"{}","enabled":true}
+    ]}})json");
+
+    const TrackerConfig cfg = ConfigManager::Load();
+
+    CHECK(cfg.RepairedMigratedChordCollisionsV1 == true);
+    CHECK(HotkeysOf(cfg.Keybindings, "view.next", "{}") == std::vector<std::string>{"Ctrl+PageDown"});
+}
+
+// The mirror of the attribution rule: the eligible row holds the chord as a NON-default (the user
+// moved view.next to Ctrl+B), and the other row holds it as its own default. Neither copy is a seed.
+TEST_CASE("ConfigMigration chord repair: an eligible row holding the chord as a non-default is left alone") {
+    smatchet_tests::TestEnvGuard env;
+    WriteConfigRaw(env, R"json({"tracker_type":"Jira","migrated_action_keys_v1":true,"keybindings":{"bindings":[
+        {"command_id":"view.sidebar.primary","hotkey":"Ctrl+B","args_json":"{\"action\":\"toggle\"}","enabled":true},
+        {"command_id":"view.next","hotkey":"Ctrl+B","args_json":"{}","enabled":true}
+    ]}})json");
+
+    const TrackerConfig cfg = ConfigManager::Load();
+
+    CHECK(cfg.RepairedMigratedChordCollisionsV1 == true);
+    CHECK(CountEnabledWithHotkey(cfg.Keybindings, "Ctrl+B") == 2);
+    CHECK(HotkeysOf(cfg.Keybindings, "view.next", "{}") == std::vector<std::string>{"Ctrl+B"});
+}
+
+TEST_CASE("ConfigMigration chord repair: the repaired flag set on disk skips the repair") {
+    smatchet_tests::TestEnvGuard env;
+    WriteConfigRaw(env, R"json({"tracker_type":"Jira","migrated_action_keys_v1":true,
+        "repaired_migrated_chord_collisions_v1":true,"keybindings":{"bindings":[
+        {"command_id":"view.sidebar.primary","hotkey":"Ctrl+PageDown","args_json":"{\"action\":\"toggle\"}","enabled":true},
+        {"command_id":"view.next","hotkey":"Ctrl+PageDown","args_json":"{}","enabled":true}
+    ]}})json");
+
+    const TrackerConfig cfg = ConfigManager::Load();
+
+    CHECK(cfg.RepairedMigratedChordCollisionsV1 == true);
+    CHECK(CountEnabledWithHotkey(cfg.Keybindings, "Ctrl+PageDown") == 2);
+}
+
+TEST_CASE("ConfigMigration chord repair: no migrated flag on disk means nothing is eligible") {
+    smatchet_tests::TestEnvGuard env;
+    WriteConfigRaw(env, R"json({"tracker_type":"Jira","keybindings":{"bindings":[
+        {"command_id":"view.sidebar.primary","hotkey":"Ctrl+PageDown","args_json":"{\"action\":\"toggle\"}","enabled":true},
+        {"command_id":"view.next","hotkey":"Ctrl+PageDown","args_json":"{}","enabled":true}
+    ]}})json");
+
+    const TrackerConfig cfg = ConfigManager::Load();
+
+    CHECK(cfg.RepairedMigratedChordCollisionsV1 == true);
+    CHECK(CountEnabledWithHotkey(cfg.Keybindings, "Ctrl+PageDown") == 2);
+}
+
+TEST_CASE("ConfigMigration chord repair: a zoom row already empty on disk is not erased") {
+    smatchet_tests::TestEnvGuard env;
+    WriteConfigRaw(env, R"json({"tracker_type":"Jira","migrated_menu_shortcuts_v1":true,
+        "migrated_multi_hotkey_zoom_v1":true,"migrated_multi_hotkey_zoom_v2":true,"migrated_multi_hotkey_zoom_v3":true,
+        "keybindings":{"bindings":[
+        {"command_id":"ui.zoom.in","hotkeys":[],"hotkey":"","args_json":"{}","enabled":true},
+        {"command_id":"view.sidebar.primary","hotkey":"Ctrl+=","args_json":"{\"action\":\"toggle\"}","enabled":true}
+    ]}})json");
+
+    const TrackerConfig cfg = ConfigManager::Load();
+
+    CHECK(cfg.RepairedMigratedChordCollisionsV1 == true);
+    CHECK(HotkeysOf(cfg.Keybindings, "ui.zoom.in", "{}").empty());
+}
+
+// Until something saves, the repaired flag is not on disk, so every load repairs the same on-disk
+// table again; each run must give the same table. After a save the flag is persisted and the saved
+// (repaired) table round-trips unchanged.
+TEST_CASE("ConfigMigration chord repair: re-running on an unsaved config and after a save gives the same table") {
+    smatchet_tests::TestEnvGuard env;
+    WriteConfigRaw(env, R"json({"tracker_type":"Jira","migrated_menu_shortcuts_v1":true,
+        "migrated_multi_hotkey_zoom_v1":true,"migrated_multi_hotkey_zoom_v2":true,"migrated_multi_hotkey_zoom_v3":true,
+        "migrated_action_keys_v1":true,"keybindings":{"bindings":[
+        {"command_id":"ui.zoom.in","hotkeys":["Ctrl+=","Ctrl+Shift+=","Ctrl+NumAdd","Ctrl+MouseWheelUp"],"args_json":"{}","enabled":true},
+        {"command_id":"view.sidebar.primary","hotkeys":["Ctrl+NumAdd","Ctrl+PageDown"],"args_json":"{\"action\":\"toggle\"}","enabled":true},
+        {"command_id":"view.next","hotkey":"Ctrl+PageDown","args_json":"{}","enabled":true}
+    ]}})json");
+
+    const TrackerConfig first = ConfigManager::Load();
+    ConfigManager::InvalidateCache();
+    const TrackerConfig again = ConfigManager::Load(); // nothing saved in between
+    CHECK_FALSE(ConfigManager::LoadMergedConfigJson().contains("repaired_migrated_chord_collisions_v1"));
+
+    REQUIRE(first.Keybindings.Bindings.size() == again.Keybindings.Bindings.size());
+    for (std::size_t i = 0; i < first.Keybindings.Bindings.size(); ++i) {
+        CHECK(first.Keybindings.Bindings[i].CommandId == again.Keybindings.Bindings[i].CommandId);
+        CHECK(first.Keybindings.Bindings[i].Hotkeys == again.Keybindings.Bindings[i].Hotkeys);
+    }
+    CHECK(HotkeysOf(first.Keybindings, "ui.zoom.in", "{}") ==
+          std::vector<std::string>{"Ctrl+=", "Ctrl+Shift+=", "Ctrl+MouseWheelUp"});
+    CHECK(first.Keybindings.FindBindingIndex("view.next", "{}") < 0);
+
+    ConfigManager::Save(first);
+    ConfigManager::InvalidateCache();
+    CHECK(ConfigManager::LoadMergedConfigJson().value("repaired_migrated_chord_collisions_v1", false) == true);
+    const TrackerConfig saved = ConfigManager::Load();
+    CHECK(saved.RepairedMigratedChordCollisionsV1 == true);
+    REQUIRE(saved.Keybindings.Bindings.size() == first.Keybindings.Bindings.size());
+    for (std::size_t i = 0; i < first.Keybindings.Bindings.size(); ++i) {
+        CHECK(first.Keybindings.Bindings[i].CommandId == saved.Keybindings.Bindings[i].CommandId);
+        CHECK(first.Keybindings.Bindings[i].Hotkeys == saved.Keybindings.Bindings[i].Hotkeys);
+    }
+}
+
+// A fresh profile saves every seed flag true (#2460), so without the repaired flag also set the next load
+// would treat the user's own double binding as an old migration's collision and strip the default chord.
+TEST_CASE("ConfigMigration chord repair: a fresh profile's own double binding is left alone") {
+    smatchet_tests::TestEnvGuard env;
+    WriteConfigRaw(env, "");
+
+    TrackerConfig first = ConfigManager::Load();
+    REQUIRE(HotkeysOf(first.Keybindings, "view.next", "{}") == std::vector<std::string>{"Ctrl+PageDown"});
+    Keybinding mine;
+    mine.CommandId = "view.toggle.performance";
+    mine.Hotkeys = {"Ctrl+PageDown"};
+    first.Keybindings.Bindings.push_back(mine);
+    ConfigManager::Save(first);
+    ConfigManager::InvalidateCache();
+
+    const TrackerConfig second = ConfigManager::Load();
+    CHECK(HotkeysOf(second.Keybindings, "view.next", "{}") == std::vector<std::string>{"Ctrl+PageDown"});
+    CHECK(HotkeysOf(second.Keybindings, "view.toggle.performance", "{}") == std::vector<std::string>{"Ctrl+PageDown"});
 }

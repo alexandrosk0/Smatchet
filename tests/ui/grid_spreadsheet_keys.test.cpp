@@ -27,7 +27,8 @@
 //      Ctrl+Z gives each row its own value back. Ctrl+V pastes one value onto the active cell, a block from the active
 //      cell (each cell read as its own field: an option name becomes its id, a name not in the list is skipped), and
 //      one value over every cell of a range. Ctrl+D fills the top row of the range down. A write of more than 10
-//      cells sends nothing until the confirm dialog's Apply.
+//      cells sends nothing until the confirm dialog's Apply; a one-row column skipped while the dialog is up is
+//      reported by a "cells were skipped" toast on Apply (#2604).
 //
 // Needs the grid-spreadsheet fixture (60 issues) named by SMATCHET_TEST_JIRA_BACKEND_FIXTURE;
 // scripts/dev/test-ui-grid-spreadsheet.sh sets it and the GridSpreadsheet filter. Skips cleanly without it.
@@ -1253,6 +1254,74 @@ static void RegisterBulkConfirm(ImGuiTestEngine* engine) {
     };
 }
 
+static std::size_t CountToasts(const std::string& title, const std::string& message, ToastType type) {
+    std::size_t count = 0;
+    for (const ToastHistoryEntry& entry : SmatchetToastManager::Instance().History()) {
+        if (entry.Title == title && entry.Message == message && entry.Type == type) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+// GridSpreadsheet/Bulk_OneRowColumnSkippedWhileParkedIsToasted (#2604): a paste whose priority column is one row is
+// parked on the confirm; the row leaves the pane before Apply, so that cell is skipped. A one-row column is queued as a
+// single edit, with no job summary toast, so Apply itself says a cell was skipped.
+static void RegisterBulkConfirmSingleCellSkip(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Bulk_OneRowColumnSkippedWhileParkedIsToasted");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = nullptr;
+        if (!PrepareGrid(ctx, &app)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        ctx->SetRef(kGridWindow);
+        SmatchetToastManager::Instance().DismissAllLive();
+        SPREADSHEET_REQUIRE(ColumnOf("priority") == 3); // ID, summary, status, priority
+        const ImGuiTable* table = GridTable();
+        SPREADSHEET_REQUIRE(table != nullptr);
+        ImGui::SetScrollY(table->InnerWindow, 0.0f);
+        ctx->Yield(10);
+        constexpr int kRows = 11;
+        SPREADSHEET_REQUIRE(ActivateSummaryCell(ctx, 0));
+        const std::vector<std::string> ids = IdsFrom(0, kRows);
+        const std::string priority = ValueOf(*app, ids[0], "priority");
+        const char* const pasted = (priority == "Low" || priority == "4") ? "High" : "Low";
+
+        // Eleven summaries, a skipped status, and one priority: twelve cells, so the write waits for Apply.
+        std::string clip = std::string("Parked eleven\tignored\t") + pasted + "\n";
+        for (int row = 1; row < kRows; ++row) {
+            clip += "Parked eleven\n";
+        }
+        ImGui::SetClipboardText(clip.c_str());
+        ctx->KeyPress(ImGuiKey_V | ImGuiMod_Ctrl);
+        SPREADSHEET_REQUIRE(StepUntil(ctx, 60, [] { return g_ui.pendingBulkConfirm.Active; }));
+        smatchet::grid::bulk::BulkRowInput* single = nullptr;
+        for (smatchet::grid::bulk::BulkColumnWrite& column : g_ui.pendingBulkConfirm.Columns) {
+            if (column.Rows.size() == 1) {
+                single = &column.Rows.front();
+            }
+        }
+        SPREADSHEET_REQUIRE(single != nullptr);
+        single->IssueId = "NO-SUCH-ISSUE-2604"; // the row left the pane while the dialog was up
+
+        const std::string title = SmatchetLocalization::T("grid.bulk.toast_title", "Bulk edit");
+        const std::string skippedOne =
+            SmatchetLocalization::Format("grid.bulk.cells_skipped", "%d cells were skipped.", 1);
+        SmatchetToastManager::Instance().ClearHistory(); // counts from here: the bounded history drops old entries
+        const std::size_t before = CountToasts(title, skippedOne, ToastType::Warning);
+        const std::string applyRef = ConfirmButtonRef("grid.bulk.apply", "Apply", "kbd_bulk_apply");
+        SPREADSHEET_REQUIRE(ctx->ItemInfo(applyRef.c_str(), ImGuiTestOpFlags_NoError).ID != 0);
+        ctx->ItemClick(applyRef.c_str());
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(!g_ui.pendingBulkConfirm.Active);
+        IM_CHECK_NO_RET(CountToasts(title, skippedOne, ToastType::Warning) == before + 1);
+        IM_CHECK_NO_RET(StepUntil(ctx, 1500, [&] { return AllSummariesAre(*app, ids, "Parked eleven"); }));
+        IM_CHECK_NO_RET(ValueOf(*app, ids[0], "priority") == priority); // the skipped cell was not written
+        SmatchetToastManager::Instance().DismissAllLive();
+    };
+}
+
 extern "C" void SmatchetRegisterGridSpreadsheetKeysTests(ImGuiTestEngine* engine) {
     RegisterArrowKeys(engine);
     RegisterScrollIntoView(engine);
@@ -1271,6 +1340,7 @@ extern "C" void SmatchetRegisterGridSpreadsheetKeysTests(ImGuiTestEngine* engine
     RegisterPaste(engine);
     RegisterFillDown(engine);
     RegisterBulkConfirm(engine);
+    RegisterBulkConfirmSingleCellSkip(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

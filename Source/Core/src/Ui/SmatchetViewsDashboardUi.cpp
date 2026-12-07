@@ -1249,6 +1249,9 @@ bool SmatchetUI::switchActiveJiraSite(AppController& app, UiDrawSession& d, cons
         d.triggerCatalogRefetch = true;
         app.SyncWithBackend(&d.cfg, &ViewState.GetStore());
     }
+    // Every other Jira pane still holds the previous site's rows, while its writes would now reach this site (the
+    // Jira client reads the saved configuration per request): sync each of them again on this site (#2446).
+    app.ResyncPanesOffActiveJiraSite(d.cfg, resyncFocused);
     return true;
 }
 

@@ -29,7 +29,6 @@ const char* const kConfirmId = "##grid_keyboard_bulk_confirm";
 struct WritePreview {
     int ToWrite = 0;
     int Skipped = 0;
-    int SingleCellSkipped = 0; ///< skips of the one-row columns, which have no job summary toast to report them
 };
 
 // The pre-flight of every column against the pane's tickets as they are now. Memory only.
@@ -42,9 +41,6 @@ WritePreview PreviewColumns(AppController& app, const std::string& paneId,
         const smatchet::grid::bulk::BulkSummary summary = smatchet::grid::bulk::Summarize(job);
         preview.ToWrite += summary.Remaining;
         preview.Skipped += summary.Skipped;
-        if (column.Rows.size() == 1) {
-            preview.SingleCellSkipped += summary.Skipped;
-        }
     }
     return preview;
 }
@@ -58,20 +54,33 @@ void ToastReadOnly() {
               ToastType::Warning);
 }
 
-void ApplyColumns(AppController& app, UiDrawSession& d, const std::string& paneId,
-                  const std::vector<BulkColumnWrite>& columns, bool readOnlyMode) {
+void ToastCellsSkipped(int skipped) {
+    if (skipped > 0) {
+        ToastBulk(SmatchetLocalization::Format("grid.bulk.cells_skipped", "%d cells were skipped.", skipped),
+                  ToastType::Warning);
+    }
+}
+
+// Queues every column and returns how many one-row columns were skipped as they were queued. A one-row column has no
+// job summary toast, so the caller reports these.
+int ApplyColumns(AppController& app, UiDrawSession& d, const std::string& paneId,
+                 const std::vector<BulkColumnWrite>& columns, bool readOnlyMode) {
     if (readOnlyMode) {
         ToastReadOnly();
-        return;
+        return 0;
     }
+    int singleCellSkipped = 0;
     for (const BulkColumnWrite& column : columns) {
         if (column.Rows.size() == 1) {
             // One cell is an ordinary edit: the single-cell toast and history entry, not a job of one row.
-            QueueSingleCellFieldEdit(app, d, paneId, column.Field, column.Rows.front(), readOnlyMode);
+            if (!QueueSingleCellFieldEdit(app, d, paneId, column.Field, column.Rows.front(), readOnlyMode)) {
+                ++singleCellSkipped;
+            }
         } else {
             StartBulkFieldEdit(app, d, paneId, column.Field, column.Rows, readOnlyMode);
         }
     }
+    return singleCellSkipped;
 }
 
 std::string ConfirmText(const PendingBulkConfirm& pending) {
@@ -117,7 +126,9 @@ void DrawGridBulkConfirm(AppController& app, UiDrawSession& d, const GridPane& p
     if (pick == smatchet::dialogkeys::ConfirmPick::Primary) {
         const PendingBulkConfirm accepted = std::move(pending);
         pending = PendingBulkConfirm();
-        ApplyColumns(app, d, accepted.PaneId, accepted.Columns, readOnlyMode);
+        // A one-row column can have become skipped while the dialog was up (#2604): say so, as a bulk job's summary
+        // toast does for its own rows.
+        ToastCellsSkipped(ApplyColumns(app, d, accepted.PaneId, accepted.Columns, readOnlyMode));
     } else if (pick == smatchet::dialogkeys::ConfirmPick::Cancel) {
         pending = PendingBulkConfirm();
     }
@@ -151,12 +162,8 @@ void RequestBulkFieldEdit(AppController& app, UiDrawSession& d, const std::strin
         d.pendingBulkConfirm = std::move(pending);
         return;
     }
-    const int unreported = skipped + preview.SingleCellSkipped;
-    if (unreported > 0) {
-        ToastBulk(SmatchetLocalization::Format("grid.bulk.cells_skipped", "%d cells were skipped.", unreported),
-                  ToastType::Warning);
-    }
-    ApplyColumns(app, d, paneId, columns, readOnlyMode);
+    // The skips of the paste itself and of the one-row columns (counted as they are queued) have no job summary toast.
+    ToastCellsSkipped(skipped + ApplyColumns(app, d, paneId, columns, readOnlyMode));
 }
 
 void DrawGridBulkDialogs(AppController& app, UiDrawSession& d, GridPane& pane, bool readOnlyMode) {

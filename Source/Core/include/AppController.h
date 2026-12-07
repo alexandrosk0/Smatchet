@@ -1806,6 +1806,13 @@ class AppController : public IAppThreading,
     /// path: a sync-live pane's data is already fresh from its OWN context, so adopting its
     /// view on focus must not kick a redundant SyncWithBackend (Slice-3 follow-up).
     bool IsPaneSyncLive(const std::string& paneId) const;
+    /// UI thread. After the active Jira site switched to the one `cfg` names (#2446): re-arm the first-sync latch of
+    /// every pane context still on another Jira site or account, so the frame loop syncs it again on the active site.
+    /// The Jira client sends every request to the active site, so until it does such a pane shows one site's rows
+    /// while its writes reach the other. The sync's backend swap replaces its rows with the active site's cached ones;
+    /// nothing is cleared here. The focused context is left out when `skipFocused` (the caller syncs it itself); a
+    /// hidden pane syncs when it is shown. Returns how many contexts were re-armed.
+    std::size_t ResyncPanesOffActiveJiraSite(const TrackerConfig& cfg, bool skipFocused);
     /// UI thread. The JQL the pane context's most-recent kicked sync used (empty when the
     /// pane has no live context or its sync failed — the session-end deps hook clears it).
     /// The focus-switch path compares it against the adopted view's saved JQL: a mismatch

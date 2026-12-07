@@ -712,25 +712,16 @@ bool LongTextHasUnsavedEdit() {
 // confirm has had the keyboard for a frame). Returns true when the user chose to discard.
 bool DrawLongTextDiscardConfirm() {
     static smatchet::ui::DialogScopeState s_discardDialog;
-    bool discard = false;
-    if (smatchet::ui::BeginDialog(s_discardDialog, kLongTextDiscardPopupId, nullptr,
-                                  ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::TextUnformatted(SmatchetLocalization::T("longtext.discard_confirm.body",
-                                                       "You have unsaved changes in this field. Discard them?"));
-        ImGui::Spacing();
-        const smatchet::dialogkeys::ConfirmPick pick = smatchet::ui::ConfirmFooter(
-            s_discardDialog, smatchet::ui::DestructiveFooter(
-                                 SmatchetLocalization::T("longtext.discard_confirm.discard", "Discard changes"),
-                                 SmatchetLocalization::T("longtext.discard_confirm.keep", "Keep editing")));
-        if (pick == smatchet::dialogkeys::ConfirmPick::Primary) {
-            discard = true;
-            ImGui::CloseCurrentPopup();
-        } else if (pick == smatchet::dialogkeys::ConfirmPick::Cancel) {
-            s_ActiveLongTextState.FocusEditorPending = true; // ConfirmFooter closed the confirm
-        }
-        smatchet::ui::EndDialog(s_discardDialog);
+    const smatchet::dialogkeys::ConfirmPick pick =
+        smatchet::ui::DiscardQuestion(s_discardDialog, kLongTextDiscardPopupId,
+                                      SmatchetLocalization::T("longtext.discard_confirm.body",
+                                                              "You have unsaved changes in this field. Discard them?"),
+                                      SmatchetLocalization::T("longtext.discard_confirm.discard", "Discard changes"),
+                                      SmatchetLocalization::T("longtext.discard_confirm.keep", "Keep editing"));
+    if (pick == smatchet::dialogkeys::ConfirmPick::Cancel) {
+        s_ActiveLongTextState.FocusEditorPending = true; // ConfirmFooter closed the confirm
     }
-    return discard;
+    return pick == smatchet::dialogkeys::ConfirmPick::Primary;
 }
 
 // Draws the footer hint, the formatting-loss acknowledgement gate, Save / Cancel buttons, and the
