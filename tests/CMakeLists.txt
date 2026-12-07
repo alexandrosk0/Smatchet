@@ -654,6 +654,9 @@ add_executable(SmatchetTests
     # #2633 - every "Preferences > Category > Section" path in a Source/ string literal names a page the
     # Preferences window renders (reads Ui/PreferencesSchema.cpp as text; SMATCHET_TESTS_REPO_ROOT below).
     Core/PreferencesPathHints.test.cpp
+    # #2671 - no u8 literal in Source/ holds a \x or octal escape >= 0x80 (MSVC re-encodes it as a code point); the
+    # French recording labels are the exact bytes. Shares tests/_helpers/source_literal_scan.h with the test above.
+    Core/U8HexEscapeGuard.test.cpp
     # localization-format-guard — the printf conversion-specifier guard (extracted
     # into the header-only smatchet::l10n unit) that stops a Locales/<lang>.json
     # override from smuggling extra/%n specifiers into vsnprintf (SECURITY_AUDIT #1).
