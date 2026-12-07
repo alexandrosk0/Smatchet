@@ -467,6 +467,7 @@ void DrawGridFacetChips(const GridFacetPaneSource& src, UiDrawSession& d, GridPa
         gf::DialectForBackend(smatchet::gridsearch::GridSearchBackendFromKey(pane.backendKey), dialect);
     std::shared_ptr<const ViewDefinition> hold;
     const ViewDefinition* view = PaneOwnView(src, pane, activeViewForGrid, hold);
+    pane.facetFromLiveView = view != nullptr && view == activeViewForGrid;
     if (view != nullptr) {
         RefreshFacetMemo(src, pane, *view, hasDialect, dialect);
     }
