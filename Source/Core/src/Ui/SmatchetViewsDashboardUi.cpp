@@ -6,7 +6,6 @@
 #include "AppController.h"
 #include "Views.h"
 #include "ViewColumnsPure.h"
-#include "CacheBackendKeyPure.h"
 #include "ConfigManager.h"
 #include "ConfigSaveWorker.h"
 #include "DataFreshnessCue.h"
@@ -1237,9 +1236,6 @@ bool SmatchetUI::switchActiveJiraSite(AppController& app, UiDrawSession& d, cons
     // leaves that cache on the previous origin until the worker drains, so sync
     // would talk to the old host. Blocking Save matches persist-before-sync.
     ConfigManager::Save(d.cfg);
-    // The other Jira panes still show the previous site's rows while their writes already go to the new one: each
-    // re-syncs on the new site (#2446). The focused pane is handled below.
-    app.RearmJiraPaneSyncsAfterSiteSwitch(smatchet::cache_keys::TrackerCacheBackendKey(d.cfg));
     if (resyncFocused) {
         // The catalog belongs to the focused pane: refetch only when that pane is on Jira.
         d.triggerCatalogRefetch = true;

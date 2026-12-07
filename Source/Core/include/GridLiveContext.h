@@ -227,11 +227,6 @@ struct GridLiveContext {
     /// UI thread only — same single-thread discipline as initialSyncKicked. Same 30 s as the
     /// lookup backoff (smatchet::offline::kLookupRetryAfterSeconds).
     std::chrono::steady_clock::time_point syncRetryAfter{};
-    /// Sync-kick epoch (UI thread only, same discipline as initialSyncKicked). Advanced by
-    /// AppController::RearmJiraPaneSyncsAfterSiteSwitch; EnsurePaneLiveSyncStarted captures it and the kick's
-    /// main-thread apply drops a kick whose epoch was superseded (PaneSyncKickEpochCurrent), so a kick prepared for
-    /// an earlier Jira site never lands after the newer one.
-    std::uint64_t syncKickEpoch = 0;
     /// JQL the most-recent kicked sync for this context used (UI thread only — written by
     /// the EnsurePaneLiveSyncStarted main-thread post and AppController::RecordPaneSyncKick,
     /// cleared by the session-end deps hook on fetch error; same single-thread discipline
