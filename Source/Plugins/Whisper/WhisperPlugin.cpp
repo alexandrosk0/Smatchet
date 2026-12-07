@@ -883,7 +883,8 @@ void RunHotkeyPress_Worker(WhisperPlugin::PhaseEState* state) {
     }
     const TrackerConfig cfg = ConfigManager::Load();
     if (!smatchet::whisper::consent::CanCaptureMic(cfg)) {
-        LOG_WARN("Whisper hotkey: consent gate denied capture — Preferences->Whisper not enabled");
+        LOG_WARN(
+            "Whisper hotkey: consent gate denied capture — Preferences > AI & Voice > Voice dictation not enabled");
         if (fb::ConsentOffNoticeDue(cfg.WhisperEnabled, smatchet::whisper::IsThisProcessForeground())) {
             PostDictationFailure(state->app, fb::DictationFailure::ConsentOff);
         }

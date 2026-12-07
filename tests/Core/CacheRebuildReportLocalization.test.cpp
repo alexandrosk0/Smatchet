@@ -189,7 +189,7 @@ TEST_CASE("#2591 sync toast and Preferences > General strings resolve to French 
         CHECK(Tr("prefs.save_hint.explicit_save") ==
               u8"Utilisez le bouton « Enregistrer » de cette section pour appliquer.");
         CHECK(Tr("prefs.save_hint.annotate_detached") ==
-              u8"Les modifications s'enregistrent avec les boutons « Enregistrer » de la section « Annoter ».");
+              u8"Les modifications s'enregistrent dès que vous terminez la saisie d'un champ.");
     }
 
     SUBCASE("settings search box") {

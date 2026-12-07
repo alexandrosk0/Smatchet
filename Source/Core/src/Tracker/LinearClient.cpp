@@ -30,7 +30,8 @@ using smatchet::linear::BuildLinearHeaders;
 
 namespace {
 
-const char* const kApiKeyMissingError = "Linear API key not configured (set Preferences > Tracker > Linear API key)";
+const char* const kApiKeyMissingError =
+    "Linear API key not configured (set Preferences > Tracker > Backend & credentials > API Key)";
 
 // Fixed Linear priority scale (Int 0–4). Stable IDs; the field catalog reuses
 // these for the read-only priority column (plan § Approach: priority is the
@@ -510,7 +511,8 @@ Result<TrackerFieldCatalogResult, TrackerError> LinearClient::FetchFieldCatalog(
     }
     if (teamId.empty()) {
         return CatalogResult::Err(TrackerErrorInvalidRequest(
-            "LinearClient::FetchFieldCatalog: no Linear team configured (set Preferences > Tracker > Linear team)"));
+            "LinearClient::FetchFieldCatalog: no Linear team configured (set Preferences > Tracker > Backend & "
+            "credentials > Team Key, or Team)"));
     }
 
     const char* const kCatalogQuery =
