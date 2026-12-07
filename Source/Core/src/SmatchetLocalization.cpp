@@ -1096,6 +1096,8 @@ const TranslationEntry kEntries[] = {
     {"mcp.recent_actions", "Recent actions", u8"Actions récentes"},
     {"mcp.edit_prefs", "Edit MCP fields in Preferences → Connections → MCP server.",
      u8"Modifiez les champs MCP dans Préférences → Connexions → Serveur MCP."},
+    {"mcp.chip_disabled_tooltip", "MCP server is disabled. Enable it under Preferences → Connections → MCP server.",
+     u8"Le serveur MCP est désactivé. Activez-le dans Préférences → Connexions → Serveur MCP."},
 
     {"lua.clear", "Clear", u8"Effacer"},
     {"lua.copy_clipboard", "Copy to Clipboard", u8"Copier dans le presse-papiers"},
