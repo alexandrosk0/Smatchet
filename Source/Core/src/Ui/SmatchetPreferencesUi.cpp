@@ -25,6 +25,7 @@
 #endif
 
 #include "AppController.h"
+#include "Config/CacheBackendKeyPure.h"
 #include "ConfigManager.h"
 #include "JiraBackendInstancesPure.h"
 #include "EmailMaskForLog.h"
@@ -1443,8 +1444,10 @@ template <std::size_t N> void ApplyInheritFieldsBuf(char (&buf)[N], std::vector<
 
 void SmatchetUI::onPreferencesSaveAndSync(AppController& app, UiDrawSession& d) {
     const std::size_t submittedExtras = d.extraJiraRows.size();
+    const std::string previousJiraSiteKey = smatchet::cache_keys::ActiveJiraSiteCacheKey(d.cfg);
     CopyTrackerBuffersToConfig(d, d.cfg);
     smatchet::jira_backends::ApplyActiveLiveFields(d.cfg);
+    const bool jiraSiteChanged = smatchet::cache_keys::ActiveJiraSiteCacheKey(d.cfg) != previousJiraSiteKey;
     const std::size_t acceptedExtras = d.cfg.JiraBackends.size() > 0 ? d.cfg.JiraBackends.size() - 1 : 0;
     const std::string firstDomain = d.cfg.JiraBackends.empty() ? d.cfg.Domain : d.cfg.JiraBackends[0].Domain;
     const std::string firstEmail = d.cfg.JiraBackends.empty() ? d.cfg.Email : d.cfg.JiraBackends[0].Email;
@@ -1535,7 +1538,18 @@ void SmatchetUI::onPreferencesSaveAndSync(AppController& app, UiDrawSession& d) 
             d.cfg.SelectedFields = activeView->Fields;
         }
     }
+    if (jiraSiteChanged) {
+        // Removing the active extra site, or editing the active site's host or account, moves the active Jira site.
+        // The Jira client reads the saved configuration per request, so persist before any pane syncs (the debounced
+        // save would leave writes on the previous site for a while), as switchActiveJiraSite does (#2446).
+        LOG_INFO("Preferences: active Jira site changed on save; saving now and syncing every pane on it (#2446)");
+        ConfigManager::Save(d.cfg);
+    }
     app.SyncWithBackend(&d.cfg, &ViewState.GetStore());
+    if (jiraSiteChanged) {
+        // The focused pane was just synced; every other Jira pane still on the previous site syncs again on this one.
+        app.ResyncPanesOffActiveJiraSite(d.cfg, /*skipFocused=*/true);
+    }
 }
 
 namespace {

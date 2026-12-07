@@ -2596,6 +2596,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         # ticket.create from the palette runs the create / offline queue on a worker and toasts the outcome (#2580).
         Commands/TicketCreateOffUiThread.posix.test.cpp
         Core/AppControllerFieldCatalog.posix.test.cpp
+        # A Jira site switch re-arms every pane still on the previous Jira site to sync on the new one (#2446).
+        Core/AppControllerJiraSiteSwitch.posix.test.cpp
         # File-backed by design (named in .coderabbit.yaml's test rules): the cache recreate deletes and reopens
         # the database file, so this TU opens a real file inside the test env's temp directory.
         Core/AppControllerCacheRecreate.posix.test.cpp
