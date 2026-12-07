@@ -115,8 +115,7 @@ std::string TrackerCacheBackendKey(const TrackerConfig& cfg) {
     if (kind != "Jira") {
         return kind;
     }
-    const std::string domain = LiveJiraDomain(cfg);
-    return JiraKey(domain, JiraAccountEmail(cfg, domain));
+    return ActiveJiraSiteCacheKey(cfg);
 }
 
 std::string JiraSiteCacheKey(const TrackerConfig& cfg, const std::string& domain) {
@@ -198,6 +197,15 @@ std::string DescribeCacheBackendKey(const std::string& key) {
 
 bool IsHeldCacheKey(const std::string& rowKey, const std::vector<std::string>& liveKeys) {
     return rowKey.empty() || std::find(liveKeys.begin(), liveKeys.end(), rowKey) == liveKeys.end();
+}
+
+std::string ActiveJiraSiteCacheKey(const TrackerConfig& cfg) {
+    const std::string domain = LiveJiraDomain(cfg);
+    return JiraKey(domain, JiraAccountEmail(cfg, domain));
+}
+
+bool IsOffActiveJiraSite(const std::string& paneKey, const std::string& activeJiraKey) {
+    return !paneKey.empty() && CacheBackendKeyKind(paneKey) == "Jira" && paneKey != activeJiraKey;
 }
 
 } // namespace cache_keys
