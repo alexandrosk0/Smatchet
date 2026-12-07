@@ -12,18 +12,23 @@
 
 #include "SmatchetLocalization.h"
 
+#include "source_literal_scan.h"
+
 #include <doctest/doctest.h>
 #include <ghc/filesystem.hpp>
 
 #include <cstddef>
-#include <fstream>
 #include <initializer_list>
 #include <regex>
-#include <sstream>
 #include <string>
 #include <vector>
 
 namespace fs = ghc::filesystem;
+
+using source_literal_scan::ExtractLiterals;
+using source_literal_scan::ForEachSourceFile;
+using source_literal_scan::Literal;
+using source_literal_scan::ReadFile;
 
 namespace {
 
@@ -52,13 +57,6 @@ const char* const kRootEn = "Preferences";
 const char* const kRootFr = "Pr\xC3\xA9"
                             "f\xC3\xA9rences";
 const char* const kArrow = "\xE2\x86\x92";
-
-std::string ReadFile(const fs::path& path) {
-    std::ifstream in(path.string(), std::ios::binary);
-    std::ostringstream ss;
-    ss << in.rdbuf();
-    return ss.str();
-}
 
 fs::path RepoRoot() { return fs::path(SMATCHET_TESTS_REPO_ROOT); }
 
@@ -247,132 +245,6 @@ std::vector<std::string> CheckText(const PrefsTree& tree, const std::string& s) 
     return CheckText(tree, s, unused);
 }
 
-struct Literal {
-    std::string Text;
-    int Line = 0;
-};
-
-bool IsHexDigit(char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
-
-bool IsIdentChar(char c) {
-    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
-}
-
-// The string literals of a C++ source, adjacent literals joined, comments and char literals skipped. Raw strings are
-// read to their closing delimiter. A digit separator (1'000) is not a char literal, and a char literal never spans a
-// line. Escapes stay as written, which is enough for the paths checked here.
-std::vector<Literal> ExtractLiterals(const std::string& src) {
-    std::vector<Literal> out;
-    int line = 1;
-    bool joinable = false; // only whitespace since the last literal closed
-    std::size_t i = 0;
-    const std::size_t n = src.size();
-    const auto append = [&out, &joinable](const std::string& body, int startLine) {
-        if (joinable && !out.empty()) {
-            out.back().Text += body;
-        } else {
-            out.push_back(Literal{body, startLine});
-        }
-        joinable = true;
-    };
-    while (i < n) {
-        const char c = src[i];
-        if (c == '\n') {
-            ++line;
-            ++i;
-            continue;
-        }
-        if (c == ' ' || c == '\t' || c == '\r') {
-            ++i;
-            continue;
-        }
-        if (c == '/' && i + 1 < n && src[i + 1] == '/') {
-            while (i < n && src[i] != '\n') {
-                ++i;
-            }
-            continue;
-        }
-        if (c == '/' && i + 1 < n && src[i + 1] == '*') {
-            i += 2;
-            while (i + 1 < n && !(src[i] == '*' && src[i + 1] == '/')) {
-                line += src[i] == '\n' ? 1 : 0;
-                ++i;
-            }
-            i += 2;
-            continue;
-        }
-        if (c == '\'') {
-            if (i > 0 && IsHexDigit(src[i - 1]) && i + 1 < n && IsHexDigit(src[i + 1])) {
-                ++i; // digit separator
-                continue;
-            }
-            ++i;
-            while (i < n && src[i] != '\'' && src[i] != '\n') {
-                i += src[i] == '\\' ? 2 : 1;
-            }
-            if (i < n && src[i] == '\'') {
-                ++i;
-            }
-            joinable = false;
-            continue;
-        }
-        if (c == 'R' && i + 1 < n && src[i + 1] == '"' &&
-            (i == 0 || !IsIdentChar(src[i - 1]) || src[i - 1] == '8' || src[i - 1] == 'u' || src[i - 1] == 'U' ||
-             src[i - 1] == 'L')) {
-            const std::size_t open = src.find('(', i + 2);
-            if (open == std::string::npos) {
-                break;
-            }
-            const std::string close = ")" + src.substr(i + 2, open - i - 2) + "\"";
-            const std::size_t end = src.find(close, open + 1);
-            if (end == std::string::npos) {
-                break;
-            }
-            const std::string body = src.substr(open + 1, end - open - 1);
-            const int startLine = line;
-            for (char ch : body) {
-                line += ch == '\n' ? 1 : 0;
-            }
-            append(body, startLine);
-            i = end + close.size();
-            continue;
-        }
-        if (c == '"') {
-            std::string body;
-            const int startLine = line;
-            ++i;
-            while (i < n && src[i] != '"' && src[i] != '\n') {
-                if (src[i] == '\\' && i + 1 < n) {
-                    if (src[i + 1] == '\n') {
-                        ++line; // line continuation: neither character is part of the text
-                    } else {
-                        body += src[i];
-                        body += src[i + 1];
-                    }
-                    i += 2;
-                    continue;
-                }
-                body += src[i];
-                ++i;
-            }
-            if (i < n && src[i] == '"') {
-                ++i;
-            }
-            append(body, startLine);
-            continue;
-        }
-        // A u8 / L / u / U prefix directly before a quote keeps the join open.
-        if ((c == 'u' || c == 'U' || c == 'L' || c == '8') && i + 1 < n &&
-            (src[i + 1] == '"' || src[i + 1] == '8' || src[i + 1] == 'R')) {
-            ++i;
-            continue;
-        }
-        joinable = false;
-        ++i;
-    }
-    return out;
-}
-
 } // namespace
 
 TEST_CASE("Preferences path hints: the checker accepts real paths and rejects stale ones") {
@@ -445,25 +317,14 @@ TEST_CASE("Preferences path hints: every path in Source/ names a real Preference
 
     std::size_t checkedPaths = 0;
     std::vector<std::string> failures;
-    for (fs::recursive_directory_iterator it(source), end; it != end; ++it) {
-        const fs::path& p = it->path();
-        if (it->is_directory()) {
-            if (p.filename() == "ThirdParty") {
-                it.disable_recursion_pending();
-            }
-            continue;
-        }
-        const std::string ext = p.extension().string();
-        if (ext != ".cpp" && ext != ".h" && ext != ".hpp" && ext != ".inl") {
-            continue;
-        }
+    ForEachSourceFile(source, [&](const fs::path& p) {
         for (const Literal& lit : ExtractLiterals(ReadFile(p))) {
             for (const std::string& problem : CheckText(tree, lit.Text, checkedPaths)) {
                 failures.push_back(fs::relative(p, RepoRoot()).generic_string() + ":" + std::to_string(lit.Line) +
                                    ": " + problem);
             }
         }
-    }
+    });
 
     // The scan must actually reach the tree: dozens of hints spell out a Preferences path.
     MESSAGE("Preferences paths checked: " << checkedPaths);
