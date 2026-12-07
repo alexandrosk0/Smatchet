@@ -815,7 +815,7 @@ TEST_CASE("Jira site switch: a kick whose sync waits behind the old site's sessi
 
     // The switch to site B re-arms the pane; B's kick reads B's saved rows, but A's session is still running, so
     // B's sync only queues and A's backend stays installed.
-    app.RearmJiraPaneSyncsAfterSiteSwitch(keyB);
+    app.ResyncPanesOffActiveJiraSite(siteB, /*skipFocused=*/true);
     app.EnsurePaneLiveSyncStarted("pane-9", siteB, std::string());
     REQUIRE(PumpUntil(app, [&]() { return applies == 2; }));
     REQUIRE(siteBSeedRead.load());

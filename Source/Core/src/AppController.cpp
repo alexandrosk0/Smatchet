@@ -609,6 +609,7 @@ void AppController::TickStreamingApply() {
 
 void AppController::SyncWithBackend(const TrackerConfig* configOverride, const ViewsStore* viewsOverride) {
     if (focusedContext().ticketSync_) {
+        noteRequestedSyncSite_(focusedContext(), configOverride);
         focusedContext().ticketSync_->SyncWithBackend(configOverride, viewsOverride);
     }
 }
@@ -637,6 +638,7 @@ const std::vector<TrackerUser>& AppController::GetPaneAvailableUsers(const std::
 void AppController::SyncWithBackendMode(const TrackerConfig* configOverride, const ViewsStore* viewsOverride,
                                         smatchet::sync::SyncMode mode) {
     if (focusedContext().ticketSync_) {
+        noteRequestedSyncSite_(focusedContext(), configOverride);
         focusedContext().ticketSync_->SyncWithBackend(configOverride, viewsOverride, mode);
     }
 }

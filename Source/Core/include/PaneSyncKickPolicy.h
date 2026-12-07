@@ -25,38 +25,6 @@ inline bool ShouldKickInitialSync(std::chrono::steady_clock::time_point now, boo
     return !initialSyncKicked && now >= syncRetryAfter;
 }
 
-/// True when a global Jira site switch must re-sync this pane on the new site: a pane other than the focused one (the
-/// caller re-syncs that one) whose cache key is of kind "Jira" (`paneKeyKind`, from CacheBackendKeyKind: a pane's key
-/// names its site, "Jira@<host>#<account>", so it is never compared to the bare kind). Every such pane is re-armed,
-/// even one whose key already names the new site: its key is stamped only when a kick lands, so during A -> B -> A a
-/// pane still stamped A may have a B kick in flight, and only the re-arm's epoch advance drops that kick.
-///
-/// A pane whose key is still empty (`paneKey`, stamped only when its first sync lands) is re-armed too: its first kick
-/// may be in flight with the previous site's configuration. Re-arming a pane of another tracker costs one extra sync.
-inline bool ShouldRearmPaneAfterJiraSiteSwitch(bool isFocused, const std::string& paneKeyKind,
-                                               const std::string& paneKey) {
-    return !isFocused && (paneKeyKind == "Jira" || paneKey.empty());
-}
-
-/// True when a re-armed pane's in-memory field catalog must be reset: its stamped key (`paneKey`) names another site
-/// than `newSiteKey`. A pane already stamped with the new site keeps its catalog; no catalog for another site can be
-/// loaded or in flight for it, since a pane fetches its catalog only after a kick lands and stamps its key.
-/// A pane with no stamped key yet has no catalog to reset.
-inline bool PaneCatalogNeedsSiteReset(const std::string& paneKey, const std::string& newSiteKey) {
-    return !paneKey.empty() && paneKey != newSiteKey;
-}
-
-/// True when a re-armed pane's catalog request must be superseded although its stamp may already name the new site:
-/// the stored request (`storedRequestKey`) or the fetch in flight (`inFlightKey`) is for another site than
-/// `newSiteKey`. During A -> B -> A with the pane's session still running, the stamp still reads A while a parked
-/// site-B request waits for B's backend; left alone it would install B's catalog on a pane that ends up on A. An
-/// empty key names no request.
-inline bool PaneCatalogRequestForOtherSite(const std::string& storedRequestKey, const std::string& inFlightKey,
-                                           const std::string& newSiteKey) {
-    return (!storedRequestKey.empty() && storedRequestKey != newSiteKey) ||
-           (!inFlightKey.empty() && inFlightKey != newSiteKey);
-}
-
 /// True when a pane catalog fetch for `requestKey` (TrackerCacheBackendKey of the request's configuration) must wait
 /// instead of starting: the pane's installed backend still serves another site (`installedKey`, the pane's stamped
 /// key), because the sync that moves it to the requested site is queued behind a running one. A fetch started now

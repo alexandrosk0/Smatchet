@@ -302,32 +302,6 @@ TEST_CASE("ConfiguredCacheBackendKeys is the over-inclusive set of keys the conf
     CHECK(ConfiguredCacheBackendKeys(cfg, {}).size() >= 1u);
 }
 
-TEST_CASE(
-    "Jira site switch: every other Jira pane is re-armed; only a pane on another site loses its catalog (#2446)") {
-    using smatchet::PaneCatalogNeedsSiteReset;
-    using smatchet::ShouldRearmPaneAfterJiraSiteSwitch;
-    const std::string siteA = "Jira@a.atlassian.net#0123abcd";
-    const std::string siteB = "Jira@b.atlassian.net#0123abcd";
-    // A live Jira pane's key names its site and account: its kind is still "Jira".
-    CHECK(ShouldRearmPaneAfterJiraSiteSwitch(false, CacheBackendKeyKind(siteA), siteA));
-    CHECK(
-        ShouldRearmPaneAfterJiraSiteSwitch(false, CacheBackendKeyKind("Jira:a.atlassian.net"), "Jira:a.atlassian.net"));
-    CHECK(ShouldRearmPaneAfterJiraSiteSwitch(false, CacheBackendKeyKind("Jira"), "Jira"));
-    // A pane already stamped with the new site is still re-armed (a kick for another site may be in flight)...
-    CHECK(ShouldRearmPaneAfterJiraSiteSwitch(false, CacheBackendKeyKind(siteB), siteB));
-    // ...but keeps its catalog; a pane stamped with the old site has its catalog reset.
-    CHECK_FALSE(PaneCatalogNeedsSiteReset(siteB, siteB));
-    CHECK(PaneCatalogNeedsSiteReset(siteA, siteB));
-    // The focused pane is reset by the caller; other trackers do not depend on the Jira site.
-    CHECK_FALSE(ShouldRearmPaneAfterJiraSiteSwitch(true, CacheBackendKeyKind(siteA), siteA));
-    CHECK_FALSE(ShouldRearmPaneAfterJiraSiteSwitch(false, CacheBackendKeyKind("Plane"), "Plane"));
-    // A pane whose key is not stamped yet may have a first kick in flight with the previous site: re-armed too.
-    CHECK(ShouldRearmPaneAfterJiraSiteSwitch(false, CacheBackendKeyKind(""), ""));
-    CHECK_FALSE(ShouldRearmPaneAfterJiraSiteSwitch(true, CacheBackendKeyKind(""), ""));
-    // ...and has no catalog to reset.
-    CHECK_FALSE(PaneCatalogNeedsSiteReset("", siteB));
-}
-
 TEST_CASE("Jira site switch: a kick prepared before a re-arm is superseded (A -> B -> A)") {
     using smatchet::PaneSyncKickEpochCurrent;
     std::uint64_t epoch = 0;
@@ -357,12 +331,12 @@ TEST_CASE("Jira site switch: a pane's cache seed is published only under the sit
     CHECK(PaneSeedMatchesInstalledSite("", siteB)); // a fresh pane: its first sync installs the seed's site
 }
 
-TEST_CASE("Jira site switch: a catalog request for another site is superseded even when the stamp matches") {
-    using smatchet::PaneCatalogRequestForOtherSite;
+TEST_CASE("Jira site switch: a catalog request or kick key for another Jira site counts as off the active site") {
+    using smatchet::cache_keys::IsOffActiveJiraSite;
     const std::string siteA = "Jira@a.atlassian.net#0123abcd";
     const std::string siteB = "Jira@b.atlassian.net#0123abcd";
-    CHECK(PaneCatalogRequestForOtherSite(siteB, "", siteA)); // a parked site-B request on a pane switching back to A
-    CHECK(PaneCatalogRequestForOtherSite("", siteB, siteA)); // a site-B fetch in flight
-    CHECK_FALSE(PaneCatalogRequestForOtherSite(siteA, siteA, siteA));
-    CHECK_FALSE(PaneCatalogRequestForOtherSite("", "", siteA)); // no request at all
+    CHECK(IsOffActiveJiraSite(siteB, siteA)); // a parked or in-flight site-B request on a pane switching back to A
+    CHECK_FALSE(IsOffActiveJiraSite(siteA, siteA));
+    CHECK_FALSE(IsOffActiveJiraSite("", siteA));      // no request, or no kick yet
+    CHECK_FALSE(IsOffActiveJiraSite("Plane", siteA)); // another tracker's request is never superseded
 }
