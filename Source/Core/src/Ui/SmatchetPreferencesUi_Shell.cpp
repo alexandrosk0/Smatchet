@@ -46,7 +46,7 @@ const char* SaveHintForSemantics(SmatchetPrefsSchema::SaveSemantics save) {
         return SmatchetLocalization::T("prefs.save_hint.explicit_save", "Use this section's Save button to apply.");
     case SmatchetPrefsSchema::SaveSemantics::AnnotateDetached:
         return SmatchetLocalization::T("prefs.save_hint.annotate_detached",
-                                       "Changes save via the Annotate section's own Save buttons.");
+                                       "Changes save when you finish editing a field.");
     }
     return "";
 }

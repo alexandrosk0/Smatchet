@@ -99,8 +99,8 @@ Result<nlohmann::json, TrackerError> BuildIssueUpdateInput(const TrackerField& f
         } else if (MapPriorityValueToInt(first, priorityInt)) {
             input["priority"] = priorityInt;
         } else {
-            return Result<nlohmann::json, TrackerError>::Err(TrackerErrorInvalidRequest(
-                std::string("LinearClient: unrecognised priority value '") + first + "'"));
+            return Result<nlohmann::json, TrackerError>::Err(
+                TrackerErrorInvalidRequest(std::string("LinearClient: unrecognised priority value '") + first + "'"));
         }
     } else if (id == "project") {
         if (first.empty()) {
@@ -109,8 +109,8 @@ Result<nlohmann::json, TrackerError> BuildIssueUpdateInput(const TrackerField& f
             input["projectId"] = ResolveOptionUuid(field, first);
         }
     } else {
-        return Result<nlohmann::json, TrackerError>::Err(TrackerErrorInvalidRequest(
-            std::string("LinearClient: field '") + id + "' is not editable on Linear"));
+        return Result<nlohmann::json, TrackerError>::Err(
+            TrackerErrorInvalidRequest(std::string("LinearClient: field '") + id + "' is not editable on Linear"));
     }
     return Result<nlohmann::json, TrackerError>::Ok(std::move(input));
 }
@@ -136,13 +136,12 @@ nlohmann::json BuildLabelIdsFromCsv(const std::string& labelsCsv, const TrackerF
     return labelIds;
 }
 
-Result<nlohmann::json, TrackerError> BuildIssueCreateInput(const IssueDraft& draft,
-                                                           const std::vector<TrackerField>& catalog,
-                                                           const std::string& teamId) {
+Result<nlohmann::json, TrackerError>
+BuildIssueCreateInput(const IssueDraft& draft, const std::vector<TrackerField>& catalog, const std::string& teamId) {
     using PayloadResult = Result<nlohmann::json, TrackerError>;
     if (teamId.empty()) {
-        return PayloadResult::Err(TrackerErrorInvalidRequest(
-            "Linear issue create requires a configured Team (set Preferences > Tracker > Linear team)"));
+        return PayloadResult::Err(TrackerErrorInvalidRequest("Linear issue create requires a configured Team (set "
+                                                             "Preferences > Tracker > Backend & credentials > Team)"));
     }
 
     auto fieldOr = [&draft](const char* key) -> std::string {

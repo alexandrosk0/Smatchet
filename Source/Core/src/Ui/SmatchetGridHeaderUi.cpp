@@ -1000,7 +1000,7 @@ void DrawHeaderRightChips(AppController& app, UiDrawSession& d, ViewDefinition* 
                                   d.cfg.McpAuthToken.empty() ? "loopback only (no token)."
                                                              : "X-Smatchet-Token required.");
             } else {
-                ImGui::SetTooltip("MCP server is disabled. Enable it under Settings → Preferences → Integrations.");
+                ImGui::SetTooltip("MCP server is disabled. Enable it under Preferences → Connections → MCP server.");
             }
         }
     }

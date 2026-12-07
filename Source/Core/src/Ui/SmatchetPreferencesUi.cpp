@@ -1199,8 +1199,8 @@ const char* PrefsCloseGuardBodyText(SmatchetPreferencesUiDetail::PrefsCloseGuard
             "The MCP section has unsaved edits. Save & Sync applies them; closing without saving discards them.");
     case PrefsCloseGuardKind::TrackerAndMcp:
         return SmatchetLocalization::T("prefs.close_guard.body",
-                                       "The Tracker tab and the MCP section have unsaved edits. Save & Sync applies "
-                                       "them; closing without saving discards them.");
+                                       "The Tracker settings and the MCP section have unsaved edits. Save & Sync "
+                                       "applies them; closing without saving discards them.");
     case PrefsCloseGuardKind::Assistant:
         return SmatchetLocalization::T("prefs.assistant.close_guard.body",
                                        "The Assistant settings have unsaved edits. Save & Sync applies them; closing "
@@ -1214,7 +1214,7 @@ const char* PrefsCloseGuardBodyText(SmatchetPreferencesUiDetail::PrefsCloseGuard
     }
     return SmatchetLocalization::T(
         "prefs.tracker.close_guard.body",
-        "The Tracker tab has unsaved edits. Save & Sync applies them; closing without saving discards them.");
+        "The Tracker settings have unsaved edits. Save & Sync applies them; closing without saving discards them.");
 }
 
 // Window-level save, shared by the guard modal and the Ctrl+S shortcut: the Save & Sync button's
@@ -1383,7 +1383,7 @@ void DrawMcpSectionBody(AppController& app, UiDrawSession& d) {
             MarkPrefsDirty(d);
             LOG_INFO("Preferences: MCP settings saved (McpEnabled=%d port=%d)", static_cast<int>(d.cfg.McpEnabled),
                      d.cfg.McpPort);
-            app.AppendMcpActivity("MCP: Integrations saved settings to disk; syncing plugin host.");
+            app.AppendMcpActivity("MCP: settings saved to disk; syncing plugin host.");
             ::PluginHost* ph = app.RuntimePluginHost();
             if (ph != nullptr) {
                 ph->SyncMcpPluginWithConfig(app, d.cfg);
