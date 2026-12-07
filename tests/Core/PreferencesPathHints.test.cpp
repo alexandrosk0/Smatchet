@@ -389,10 +389,10 @@ TEST_CASE("Preferences path hints: the checker accepts real paths and rejects st
     CHECK(CheckText(tree, "Open Preferences, under Shortcuts.").empty());
     CHECK(CheckText(tree, "Open Preferences > %s to fix it.").empty());
     CHECK(CheckText(tree, "Open Windows Settings > Privacy > Microphone.").empty());
-    CHECK(CheckText(tree, u8"v\xC3\xA9rifiez Pr\xC3\xA9"
+    CHECK(CheckText(tree, "v\xC3\xA9rifiez Pr\xC3\xA9"
                           "f\xC3\xA9rences -> G\xC3\xA9n\xC3\xA9ral -> Base locale.")
               .empty());
-    CHECK(CheckText(tree, u8"dans Pr\xC3\xA9"
+    CHECK(CheckText(tree, "dans Pr\xC3\xA9"
                           "f\xC3\xA9rences > Connexions > Perforce.")
               .empty());
 
@@ -406,10 +406,10 @@ TEST_CASE("Preferences path hints: the checker accepts real paths and rejects st
     CHECK(CheckText(tree, "check Preferences > Generalities.").size() == 1);
     CHECK(CheckText(tree, "check Preferences\xC2\xA0> Integrations.").size() == 1);
     // A French path that keeps an English page name is the drift an untranslated hint shows.
-    CHECK(CheckText(tree, u8"dans Pr\xC3\xA9"
+    CHECK(CheckText(tree, "dans Pr\xC3\xA9"
                           "f\xC3\xA9rences > Connections > Perforce.")
               .size() == 1);
-    CHECK(CheckText(tree, u8"Modifiez-les dans Pr\xC3\xA9"
+    CHECK(CheckText(tree, "Modifiez-les dans Pr\xC3\xA9"
                           "f\xC3\xA9rences \xE2\x86\x92 Int\xC3\xA9grations.")
               .size() == 1);
 }
