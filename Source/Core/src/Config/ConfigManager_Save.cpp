@@ -339,6 +339,7 @@ nlohmann::json BuildTrackerConfigJsonLocked(const TrackerConfig& configIn) {
     j["migrated_multi_hotkey_zoom_v1"] = config.MigratedMultiHotkeyZoomV1;
     j["migrated_multi_hotkey_zoom_v2"] = config.MigratedMultiHotkeyZoomV2;
     j["migrated_multi_hotkey_zoom_v3"] = config.MigratedMultiHotkeyZoomV3;
+    j["repaired_migrated_chord_collisions_v1"] = config.RepairedMigratedChordCollisionsV1;
     j["annotate_comment_templates"] = config.AnnotateCommentTemplates;
     j["duration_suggestions"] = config.DurationSuggestions;
     j["worklog_comment_templates"] = config.WorkLogCommentTemplates;

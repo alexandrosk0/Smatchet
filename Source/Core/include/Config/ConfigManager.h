@@ -356,6 +356,12 @@ struct TrackerConfig {
     // appends the missing Defaults() aliases to a row that holds only the legacy
     // primary. Any other row (trimmed, custom, cleared, missing) stays untouched.
     bool MigratedMultiHotkeyZoomV3 = false;
+    // One-time repair flag: in a config whose seed / widen migrations ran before they skipped a
+    // chord another command already held, takes a seeded default chord off the seeded row when
+    // another command holds it as a non-default (user) chord, erasing a row left with no combo
+    // (RepairSeededChordCollisions, KeybindingsConfig.h). Only flags already true on disk make a
+    // command eligible.
+    bool RepairedMigratedChordCollisionsV1 = false;
 
     // --- Quick-create issue popup: engine-context prefill toggles ---
     // Which host-engine snapshot fields (pushed by the Unreal plugin) are folded into the

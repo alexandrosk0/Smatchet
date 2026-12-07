@@ -405,9 +405,9 @@ void DrainUiDrawSessionFuturesBeforeAppTeardown(AppController& app) {
         // coalescing slot, and a direct Save here could be overwritten by an older snapshot still
         // pending in that slot. Enqueue replaces the slot with this newest snapshot instead, and
         // falls back to a synchronous save when the worker is already stopped (as it is when
-        // ~AppController reaches this drain). config_save::Stop does not guarantee a flush: it
-        // makes a best-effort, budget-bounded drain before joining, and a write still queued when
-        // the budget runs out is dropped.
+        // ~AppController reaches this drain). config_save::Stop writes every queued snapshot
+        // before it joins, so this enqueue only catches a mutation still inside its 100 ms
+        // debounce window.
         smatchet::config_save::EnqueueTrackerConfig(d.cfg);
         d.prefsDirty = false;
     }

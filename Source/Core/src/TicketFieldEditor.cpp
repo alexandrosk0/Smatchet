@@ -540,14 +540,20 @@ bool InlineEditTabPressed(bool editJustStarted) {
 
 // The last save of this cell was rejected: the editor opens on the value the user typed, with the tracker's message
 // under it, so the value is fixed rather than retyped (#31). A typed character that opened the editor (type-to-edit)
-// is the user's newer input and is kept.
+// is the user's newer input and is kept. A rejected value too long for the inline buffer is not seeded cut short
+// (committing it would drop the end of the text, #2600): the editor keeps the live value and still shows the message.
 void SeedFromRejectedValue(const CachedTicket& ticket, const TrackerField& field, SpreadsheetState& state,
                            bool editJustStarted) {
     if (!editJustStarted || state.CellRejectedValue == nullptr ||
         state.EditInitialValue != std::string(state.EditBuffer)) {
         return;
     }
-    std::snprintf(state.EditBuffer, sizeof(state.EditBuffer), "%s", state.CellRejectedValue->c_str());
+    const std::string& rejected = *state.CellRejectedValue;
+    if (!TicketFieldEditorCommitPolicyPure::SeedRejectedValueIfFits(rejected.data(), rejected.size(), state.EditBuffer,
+                                                                    sizeof(state.EditBuffer))) {
+        LOG_DEBUG("Rejected value for field %s (%zu bytes) exceeds the inline editor buffer; keeping the live value",
+                  field.Id.c_str(), rejected.size());
+    }
     state.EditRejectedMessage = state.CellRejectedMessage != nullptr ? *state.CellRejectedMessage : std::string();
     state.EditRejectedIssueId = ticket.id;
     state.EditRejectedFieldId = field.Id;

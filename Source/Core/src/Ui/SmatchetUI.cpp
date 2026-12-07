@@ -1660,10 +1660,10 @@ void SmatchetUI::drawEndOfFramePersistence(UiDrawSession& d) {
         // but the write itself still ran on the frame thread. Hand the snapshot to the config-save
         // worker instead — it coalesces again (latest-wins) and does the whole-file replace
         // off-thread. The teardown drain (DrainUiDrawSessionFuturesBeforeAppTeardown) enqueues
-        // through the same slot, so the newest snapshot wins. At exit, Stop()'s drain is bounded: a
-        // snapshot still queued when its budget runs out is dropped (Issue #2529). Clearing the dirty
-        // flag here is safe: a write that fails goes back into the worker's slot and is retried there,
-        // and the failure raises a toast (Issue #2641, ConfigSaveWorker.h).
+        // through the same slot, so the newest snapshot wins. At exit, Stop() writes the queued
+        // snapshot before it joins. Clearing the dirty flag here is safe: a write that fails goes back
+        // into the worker's slot and is retried there, and the failure raises a toast (Issue #2641,
+        // ConfigSaveWorker.h).
         smatchet::config_save::EnqueueTrackerConfig(g_ui.cfg);
         g_ui.prefsDirty = false;
     }

@@ -599,7 +599,7 @@ VoidResult ConfigManager::SetStoragePreference(const std::string& runtimeAssetDi
     }
     file << (pref == StoragePreference::Portable ? "portable" : "shared") << '\n'
          << "# Smatchet storage-mode marker. Authoritative across launches. Change via\n"
-         << "# Preferences -> Local data, or by editing the first non-comment line.\n";
+         << "# Preferences -> General -> Storage, or by editing the first non-comment line.\n";
     file.flush();
     if (file.fail()) {
         return VoidResult::Err("Marker write failed (flush): " + path);

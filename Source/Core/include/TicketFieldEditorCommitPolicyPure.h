@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstring>
 
 // Pure commit-vs-cancel policy for the inline cell text editor (RenderTextInlineEdit in
 // TicketFieldEditor.cpp), split out so both platform branches are unit-testable on the desktop
@@ -50,6 +51,22 @@ inline bool InlineEditLoadedTruncated(std::size_t originalValueSize, std::size_t
     return bufferCapacity > 0 && originalValueSize >= bufferCapacity;
 }
 
+// #2600 — a rejected value the user typed is reseeded into the inline editor's fixed buffer only when
+// it fits whole (size < capacity, one byte is the NUL). A longer one is never seeded cut short: a
+// truncated seed differs from the edit's start value, so Enter / click-away would commit it and
+// silently drop the tail of what the user entered (possibly mid-UTF-8 sequence). Returns true and
+// copies the value (NUL-terminated) when it fits; returns false and leaves `buffer` untouched
+// otherwise, so the editor keeps the live value. Pure — unit-testable without ImGui.
+inline bool SeedRejectedValueIfFits(const char* value, std::size_t valueSize, char* buffer,
+                                    std::size_t bufferCapacity) {
+    if (value == nullptr || buffer == nullptr || valueSize >= bufferCapacity) {
+        return false;
+    }
+    std::memcpy(buffer, value, valueSize);
+    buffer[valueSize] = '\0';
+    return true;
+}
+
 // True if the inline edit SESSION should end this frame (the caller commits via
 // ShouldCommitInlineFieldEdit when applicable, otherwise just clears the edit state). Escape
 // cancels; Enter / IME submit and focus-loss end the session whether or not a PUT fires — so
@@ -71,8 +88,8 @@ inline bool ShouldEndInlineEdit(bool escapePressed, bool explicitSubmit, bool de
 //   dragging     - ImGui::IsMouseDragging(0): held + moved past the drag threshold = scroll.
 // Desktop never calls this — it keeps its own click/double-click expression inline so its codegen
 // stays byte-identical; this models ONLY the new touch branch.
-inline bool ShouldOpenCellEditorByLongPress(bool cellHovered, bool primaryDown, float heldSeconds,
-                                            bool dragging, float longPressThresholdSeconds) {
+inline bool ShouldOpenCellEditorByLongPress(bool cellHovered, bool primaryDown, float heldSeconds, bool dragging,
+                                            float longPressThresholdSeconds) {
     return cellHovered && primaryDown && heldSeconds >= longPressThresholdSeconds && !dragging;
 }
 
@@ -95,8 +112,7 @@ inline bool ShouldCommitTouchPopupEdit(bool savePressed, bool valueChanged) {
 // all dismiss the popup; the caller PUTs via ShouldCommitTouchPopupEdit only when Save fired on a
 // real change, otherwise it closes with no mutation. Mirrors ShouldEndInlineEdit for popups: the
 // session always ends on any of these so the editor never sticks open after a Back / tap-away.
-inline bool ShouldCloseTouchPopupEdit(bool savePressed, bool cancelPressed, bool dismissedByTapAway,
-                                      bool backPressed) {
+inline bool ShouldCloseTouchPopupEdit(bool savePressed, bool cancelPressed, bool dismissedByTapAway, bool backPressed) {
     return savePressed || cancelPressed || dismissedByTapAway || backPressed;
 }
 

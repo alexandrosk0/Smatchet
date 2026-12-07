@@ -1278,7 +1278,7 @@ static ConflictModalCtx ParseConflictModalCtx(const std::string& json) {
             struct TextMember {
                 const char* Key;
                 const char* Fallback;
-                std::string ConflictModalCtx::*Member;
+                std::string ConflictModalCtx::* Member;
             };
             static const TextMember kMembers[] = {
                 {"kind", "text", &ConflictModalCtx::Kind},        {"mine", "", &ConflictModalCtx::Mine},
@@ -1306,6 +1306,7 @@ static smatchet::ui::DialogScopeState g_conflictDialog; // the dialog scope's me
 static bool g_conflictEscUnsavedHint = false;           // Esc was pressed around a resolution that is not saved
 static std::string g_conflictSeed;                      // the resolved field as opened: the "nothing typed" baseline
 static bool g_conflictDraftRestored = false;            // the field opened with a resolution kept from a Cancel
+static bool g_conflictPopupWasOpen = false;             // the resolver's popup was open at the end of the last draw
 
 // A resolution that was typed and then cancelled, kept so that Cancel does not lose a hand merge. It lives
 // in the draft store (DraftStore.h, surface "offline.conflict", scope = the queue id), so it also survives
@@ -1409,18 +1410,29 @@ static void DiscardConflictEditWithUndo(AppController& app, UiDrawSession& d) {
         [appPtr, dp, id]() { SettleHeldConflictDiscard(*appPtr, *dp, id); });
 }
 
-// Cancel, Close, and Esc with nothing typed: close the resolver. The edit stays queued. A resolution that
-// was typed is kept for the next time this conflict is opened, and the panel says so.
-static void CancelConflictModal(UiDrawSession& d) {
+// The resolver closes without a resolve: a resolution that was typed is kept for the next time this conflict
+// is opened, and the panel says so. The edit stays queued.
+static void KeepTypedAndResetConflict(UiDrawSession& d) {
     const bool kept = KeepConflictDraft(d);
     d.conflictResolveBuf.clear();
     ResetConflictKeyboardState();
-    ImGui::CloseCurrentPopup();
     if (kept) {
         ArmOfflineQueuePanelStatus(d, SmatchetLocalization::T("offline.conflict.draft_saved",
                                                               "What you typed is saved, also if Smatchet closes. "
                                                               "Open the conflict again to go on with it."));
     }
+}
+
+// Cancel, Close, and Esc with nothing typed: close the resolver.
+static void CancelConflictModal(UiDrawSession& d) {
+    ImGui::CloseCurrentPopup();
+    KeepTypedAndResetConflict(d);
+}
+
+// True while the resolver's popup is open, also on a frame it is not drawn. The id goes through the same
+// title transform as OpenPopup / BeginPopupModal (SmatchetLocalizedImGui.h), so it matches in every locale.
+static bool ConflictResolverPopupOpen() {
+    return ImGui::IsPopupOpen(SmatchetLocalization::WindowTitleFromSource("ResolveMergeConflict"));
 }
 
 // The hint after an Esc around a typed resolution makes the same promise as the Cancel message: Cancel keeps the
@@ -1869,6 +1881,7 @@ static void DrawOfflineConflictModal(OfflineDrawCtx& octx) {
         RestoreConflictDraft(d);
     }
 
+    const bool wasOpen = g_conflictPopupWasOpen;
     if (smatchet::ui::BeginDialog(g_conflictDialog, "ResolveMergeConflict", nullptr,
                                   ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings)) {
         const ConflictModalCtx cc = ParseConflictModalCtx(d.conflictContextJson);
@@ -1896,9 +1909,21 @@ static void DrawOfflineConflictModal(OfflineDrawCtx& octx) {
             ImGui::TextWrapped("%s", ConflictEscUnsavedHintText());
         }
         smatchet::ui::EndDialog(g_conflictDialog);
-    } else {
-        if (!d.conflictResolveBuf.empty() && d.conflictResolveDbId == 0) {
+        g_conflictPopupWasOpen = true;
+        return;
+    }
+    // Not drawn: closed, or open but skipped this frame (a minimized viewport), which is not a close.
+    const bool openNow = ConflictResolverPopupOpen();
+    g_conflictPopupWasOpen = openNow;
+    if (!d.conflictResolveBuf.empty()) {
+        if (d.conflictResolveDbId == 0) {
             d.conflictResolveBuf.clear();
+        } else if (wasOpen && !openNow) {
+            // Closed by neither Cancel nor a resolve (both empty the field): another window took the focus.
+            // FocusWindow / SetWindowFocus close every popup above that window (MCP pane.focus, a click the
+            // test engine aims through a toast). Keep what was typed, as Cancel does, once, on the frame after
+            // the close.
+            KeepTypedAndResetConflict(d);
         }
     }
 }

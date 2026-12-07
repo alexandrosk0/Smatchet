@@ -424,7 +424,7 @@ void SmatchetImGuiHost::SetRendererNumSrvDescriptors(int numSrvDescriptors) {
 #if defined(_WIN32)
 // Resolve the runtime asset + user-data directories from the DB path on first init. Plugin defaults
 // to the Portable per-Unreal-project preference to preserve historical config-file behaviour. The
-// user can opt into Shared mode via Preferences then Local data.
+// user can opt into Shared mode via Preferences then General then Storage.
 void SmatchetImGuiHost::initResolveStorageDirs(const InitOptions& options) {
     if (ConfigManager::GetFilesBaseDirectory().empty()) {
         const std::string baseFromDbPath = SmatchetDirectoryFromFilePath(options.DbPath);

@@ -108,6 +108,22 @@ DialogKeys DialogReadKeys(DialogScopeState& s, bool nothingTyped, bool readSubmi
     return keys;
 }
 
+dialogkeys::ConfirmPick DiscardQuestion(DialogScopeState& s, const char* popupId, const char* body,
+                                        const char* discardLabel, const char* keepLabel) {
+    dialogkeys::ConfirmPick pick = dialogkeys::ConfirmPick::None;
+    if (!BeginDialog(s, popupId, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        return pick;
+    }
+    ImGui::TextUnformatted(body);
+    ImGui::Spacing();
+    pick = ConfirmFooter(s, DestructiveFooter(discardLabel, keepLabel));
+    if (pick == dialogkeys::ConfirmPick::Primary) {
+        ImGui::CloseCurrentPopup();
+    }
+    EndDialog(s);
+    return pick;
+}
+
 dialogkeys::ConfirmPick ConfirmFooter(DialogScopeState& s, const ConfirmFooterSpec& spec) {
     using dialogkeys::ConfirmDefault;
     using dialogkeys::ConfirmPick;

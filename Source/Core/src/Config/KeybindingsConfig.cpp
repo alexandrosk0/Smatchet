@@ -10,6 +10,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <initializer_list>
 
@@ -335,4 +336,96 @@ KeybindingsConfig KeybindingsConfig::Defaults() {
     c.Bindings.push_back(MakeBinding("Ctrl+PageDown", "view.next", "{}"));
     c.Bindings.push_back(MakeBinding("Ctrl+PageUp", "view.previous", "{}"));
     return c;
+}
+
+namespace {
+
+bool SameIdentity(const Keybinding& a, const Keybinding& b) {
+    return a.CommandId == b.CommandId && a.ArgsJson == b.ArgsJson;
+}
+
+// Index of an enabled row of another identity than kb.Bindings[self] that holds `hotkey` as a combo
+// its own default row does not carry, or -1. A holder whose default row carries the chord cannot
+// be told apart from a seed, so it never counts.
+int FindNonDefaultHolder(const KeybindingsConfig& kb, std::size_t self, const KeybindingsConfig& defaults,
+                         const std::string& hotkey) {
+    const Keybinding& row = kb.Bindings[self];
+    for (std::size_t j = 0; j < kb.Bindings.size(); ++j) {
+        const Keybinding& other = kb.Bindings[j];
+        if (j == self || !other.Enabled || SameIdentity(other, row) || !other.HasHotkey(hotkey)) {
+            continue;
+        }
+        const int dj = defaults.FindBindingIndex(other.CommandId, other.ArgsJson);
+        if (dj >= 0 && defaults.Bindings[static_cast<std::size_t>(dj)].HasHotkey(hotkey)) {
+            continue;
+        }
+        return static_cast<int>(j);
+    }
+    return -1;
+}
+
+// Removes from kb.Bindings[i] each of its default combos that a non-default holder also has.
+// Never changes the size of kb.Bindings. Returns the number of combos removed.
+int RepairRowCollisions(KeybindingsConfig& kb, std::size_t i, const KeybindingsConfig& defaults,
+                        std::vector<KeybindingChordRemoval>* outRemovals) {
+    const int di = defaults.FindBindingIndex(kb.Bindings[i].CommandId, kb.Bindings[i].ArgsJson);
+    if (di < 0) {
+        return 0;
+    }
+    const Keybinding& def = defaults.Bindings[static_cast<std::size_t>(di)];
+    const std::vector<std::string> combos = kb.Bindings[i].Hotkeys; // copy: the loop removes from the row
+    int removed = 0;
+    for (const std::string& hotkey : combos) {
+        if (!def.HasHotkey(hotkey)) {
+            continue; // a combo the user gave this row: theirs to keep
+        }
+        const int holder = FindNonDefaultHolder(kb, i, defaults, hotkey);
+        if (holder < 0 || !kb.Bindings[i].RemoveHotkey(hotkey)) {
+            continue;
+        }
+        ++removed;
+        if (outRemovals != nullptr) {
+            KeybindingChordRemoval r;
+            r.Hotkey = hotkey;
+            r.CommandId = kb.Bindings[i].CommandId;
+            r.ArgsJson = kb.Bindings[i].ArgsJson;
+            r.HolderCommandId = kb.Bindings[static_cast<std::size_t>(holder)].CommandId;
+            outRemovals->push_back(r);
+        }
+    }
+    return removed;
+}
+
+} // namespace
+
+int RepairSeededChordCollisions(KeybindingsConfig& kb, const KeybindingsConfig& defaults,
+                                const std::vector<std::string>& eligibleCommandIds,
+                                std::vector<KeybindingChordRemoval>* outRemovals) {
+    int removed = 0;
+    std::vector<bool> emptied(kb.Bindings.size(), false);
+    for (std::size_t i = 0; i < kb.Bindings.size(); ++i) {
+        const Keybinding& row = kb.Bindings[i];
+        if (!row.Enabled || row.Hotkeys.empty() ||
+            std::find(eligibleCommandIds.begin(), eligibleCommandIds.end(), row.CommandId) ==
+                eligibleCommandIds.end()) {
+            continue;
+        }
+        const std::size_t firstRemoval = outRemovals != nullptr ? outRemovals->size() : 0U;
+        const int n = RepairRowCollisions(kb, i, defaults, outRemovals);
+        removed += n;
+        if (n > 0 && kb.Bindings[i].Hotkeys.empty()) {
+            emptied[i] = true;
+            if (outRemovals != nullptr) {
+                for (std::size_t k = firstRemoval; k < outRemovals->size(); ++k) {
+                    (*outRemovals)[k].RowErased = true;
+                }
+            }
+        }
+    }
+    for (std::size_t i = kb.Bindings.size(); i-- > 0;) {
+        if (emptied[i]) {
+            kb.Bindings.erase(kb.Bindings.begin() + static_cast<std::ptrdiff_t>(i));
+        }
+    }
+    return removed;
 }
