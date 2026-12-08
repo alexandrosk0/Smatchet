@@ -186,7 +186,7 @@ Result<ProjectV2Catalog, std::string> ParseProjectV2Catalog(const nlohmann::json
     const nlohmann::json* project = FindProjectNode(body);
     if (project == nullptr) {
         return CatalogResult::Err("GitHub project not found for the configured owner + project number "
-                                  "(check Preferences > Tracker > GitHub Project number)");
+                                  "(check Preferences > Tracker > Backend & credentials > Project number)");
     }
     ProjectV2Catalog out;
     out.ProjectNodeId = JsonStringOr(*project, "id");

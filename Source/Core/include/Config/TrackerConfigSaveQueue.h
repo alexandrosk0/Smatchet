@@ -42,6 +42,36 @@ void SetTakePendingHook(TakePendingFn fn);
 /// Take the queued snapshot through the installed hook. False when no hook is installed.
 bool TakePending(TrackerConfig& out);
 
+// A snapshot whose write FAILED (#2641). Taking it emptied the slot, so without this the change was
+// gone: the UI had already cleared its dirty flag at enqueue. The Config layer hands the snapshot
+// back through this hook, still holding the read-modify-write lock, which is what keeps #2191
+// closed: the snapshot goes back to "queued" in the same critical section that took it, so no other
+// writer can run in between and the next one drains it first, exactly as if it had never been taken.
+//
+// When a snapshot is handed back (the policy, ConfigManager_Save.cpp):
+//   - the worker's own flush: the failed snapshot.
+//   - `Save(S2)`: S2 is the newer whole image of the same live object, so a failed queued snapshot is
+//     dropped when S2 lands, and S2 itself is handed back when S2's own write fails.
+//   - `Update`: the failed snapshot with the update's mutation applied, so its later write carries
+//     both; with nothing queued, its own image when its own write fails.
+//   - `UpdateConfigJson`: writes the snapshot and its own keys as ONE image, and hands the snapshot
+//     back only when that single write fails, so a retry can never revert a key it set.
+//   - the secret migration: the failed snapshot.
+// The worker keeps it only if no newer snapshot was enqueued meanwhile (latest wins), and retries it
+// a bounded number of times (ConfigSaveWorker.cpp). `newChange` is true when the image carries a
+// change the slot's snapshot did not (Save's own image, Update's mutation): it gets a fresh budget.
+//
+// Called with the config read-modify-write lock HELD: an implementation may take only its own short
+// slot mutex and must never call back into `ConfigManager`.
+using RequeueFailedFn = void (*)(const TrackerConfig& failed, bool newChange);
+
+/// Install (non-null) or clear (null) the requeue hook; installed and cleared with the take hook.
+void SetRequeueFailedHook(RequeueFailedFn fn);
+
+/// Hand a snapshot whose write failed back to the worker. A no-op when no hook is installed (no
+/// worker: the write was synchronous and the visible failure cue is all there is).
+void RequeueFailed(const TrackerConfig& failed, bool newChange);
+
 } // namespace config_save_queue
 } // namespace smatchet
 

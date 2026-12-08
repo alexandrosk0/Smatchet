@@ -18,6 +18,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cerrno>
 #include <cstdio>
@@ -136,7 +137,7 @@ bool EnsureDirectoryExists(const std::string& path) {
     }
     return GetLastError() == ERROR_ALREADY_EXISTS;
 #else
-    struct stat st {};
+    struct stat st{};
     if (::stat(path.c_str(), &st) == 0) {
         return S_ISDIR(st.st_mode) != 0;
     }
@@ -206,7 +207,7 @@ bool FileExists(const std::string& path) {
     const DWORD attrs = GetFileAttributesW(wPath.c_str());
     return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
 #else
-    struct stat st {};
+    struct stat st{};
     return ::stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode) != 0;
 #endif
 }
@@ -598,7 +599,7 @@ VoidResult ConfigManager::SetStoragePreference(const std::string& runtimeAssetDi
     }
     file << (pref == StoragePreference::Portable ? "portable" : "shared") << '\n'
          << "# Smatchet storage-mode marker. Authoritative across launches. Change via\n"
-         << "# Preferences -> Local data, or by editing the first non-comment line.\n";
+         << "# Preferences -> General -> Storage, or by editing the first non-comment line.\n";
     file.flush();
     if (file.fail()) {
         return VoidResult::Err("Marker write failed (flush): " + path);
@@ -780,7 +781,44 @@ std::string ConfigManager::NormalizeUiLanguageCode(const std::string& code) {
     return "en-US";
 }
 
-void ConfigManager::WriteConfigJson(const nlohmann::json& j) {
+namespace {
+
+// #2641: a failed config write used to be visible only as a LOG_ERROR line. `episodeOpen` is up from
+// the first failed write until the next successful one; `noticePending` is raised once per episode
+// and lowered by the UI's take, so a disk that keeps failing yields one cue, not one per retry.
+std::atomic<bool>& ConfigWriteFailureEpisodeOpenRef() {
+    static std::atomic<bool> open{false};
+    return open;
+}
+
+std::atomic<bool>& ConfigWriteFailureNoticePendingRef() {
+    static std::atomic<bool> pending{false};
+    return pending;
+}
+
+} // namespace
+
+namespace smatchet {
+namespace config_detail {
+
+void NoteConfigWriteOutcome(bool ok) {
+    if (ok) {
+        ConfigWriteFailureEpisodeOpenRef().store(false, std::memory_order_release);
+        return;
+    }
+    if (!ConfigWriteFailureEpisodeOpenRef().exchange(true, std::memory_order_acq_rel)) {
+        ConfigWriteFailureNoticePendingRef().store(true, std::memory_order_release);
+    }
+}
+
+} // namespace config_detail
+} // namespace smatchet
+
+bool ConfigManager::TakeConfigWriteFailureNotice() {
+    return ConfigWriteFailureNoticePendingRef().exchange(false, std::memory_order_acq_rel);
+}
+
+bool ConfigManager::WriteConfigJson(const nlohmann::json& j) {
     // Pillar-2 gate (close-gate-gaps Slice 1a): the central config-write chokepoint — every
     // ConfigManager::Save* funnels here. Blocking (lock + ScopedFileLock + atomic disk write),
     // so it must never run on the UI render thread (#565/#732). Warn-only for now; hardens to a
@@ -796,9 +834,12 @@ void ConfigManager::WriteConfigJson(const nlohmann::json& j) {
     nlohmann::json sanitized = j;
     smatchet::config_detail::SanitizeHeaderBoundConfigKeys(sanitized);
     const std::string content = sanitized.dump(4);
-    if (!AtomicWriteTextFile(path, content)) {
+    const bool ok = AtomicWriteTextFile(path, content);
+    if (!ok) {
         LOG_ERROR("ConfigManager: atomic write failed for '%s'", path.c_str());
     }
+    smatchet::config_detail::NoteConfigWriteOutcome(ok);
+    return ok;
 }
 
 void ConfigManager::InvalidateCache() {

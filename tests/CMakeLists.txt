@@ -651,6 +651,12 @@ add_executable(SmatchetTests
     # #2591 - the local-database repair/recreate report strings, the sync toast and the Preferences > General
     # strings that stayed English under fr-FR (Sync/CacheRecreateReportText.h; SmatchetLocalization.cpp linked below).
     Core/CacheRebuildReportLocalization.test.cpp
+    # #2633 - every "Preferences > Category > Section" path in a Source/ string literal names a page the
+    # Preferences window renders (reads Ui/PreferencesSchema.cpp as text; SMATCHET_TESTS_REPO_ROOT below).
+    Core/PreferencesPathHints.test.cpp
+    # #2671 - no u8 literal in Source/ holds a \x or octal escape >= 0x80 (MSVC re-encodes it as a code point); the
+    # French recording labels are the exact bytes. Shares tests/_helpers/source_literal_scan.h with the test above.
+    Core/U8HexEscapeGuard.test.cpp
     # localization-format-guard — the printf conversion-specifier guard (extracted
     # into the header-only smatchet::l10n unit) that stops a Locales/<lang>.json
     # override from smuggling extra/%n specifiers into vsnprintf (SECURITY_AUDIT #1).
@@ -1286,6 +1292,8 @@ add_executable(SmatchetTests
     Core/AiLuaPromptRateLimit.test.cpp
     Core/CliArgCoercion.test.cpp
     Core/CliExitCodes.test.cpp
+    # EmitEnvelope flushes stdout before returning (the Bucket-E lane read an unflushed, lost envelope as a collapse).
+    Core/CliEnvelopeEmit.test.cpp
     # Source-aware destructive guard (security audit 2026-06-13 #2/#3). Pure
     # trust predicate RequiresExplicitConfirm + IsAutomationSource live inline in
     # Source/Core/include/Commands/Command.h — no extra .cpp linked (the registry
@@ -1945,6 +1953,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/AiPrefsValidator.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Standalone/CliArgCoercion.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Standalone/CliExitCodes.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Standalone/CliEnvelope.cpp"
     # Natural-order key/issuekey sort — exercises CompareIssueKeyNatural
     # (inline in StringUtil.h) which CompareFieldValuesForSort dispatches to.
     Core/TicketGridModelKeySort.test.cpp
@@ -2593,6 +2602,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         # ticket.create from the palette runs the create / offline queue on a worker and toasts the outcome (#2580).
         Commands/TicketCreateOffUiThread.posix.test.cpp
         Core/AppControllerFieldCatalog.posix.test.cpp
+        # A Jira site switch re-arms every pane still on the previous Jira site to sync on the new one (#2446).
+        Core/AppControllerJiraSiteSwitch.posix.test.cpp
         # File-backed by design (named in .coderabbit.yaml's test rules): the cache recreate deletes and reopens
         # the database file, so this TU opens a real file inside the test env's temp directory.
         Core/AppControllerCacheRecreate.posix.test.cpp

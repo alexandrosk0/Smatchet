@@ -30,6 +30,11 @@ const TranslationEntry kEntries[] = {
     {"common.save", "Save", u8"Enregistrer"},
     {"common.save_sync", "Save & Sync", u8"Enregistrer et synchroniser"},
     {"common.cancel", "Cancel", u8"Annuler"},
+    {"common.discard", "Discard", u8"Abandonner"},
+    {"common.keep_editing", "Keep editing", u8"Continuer la saisie"},
+    {"toolbar.editor.discard_title", "Discard changes?", u8"Abandonner les modifications ?"},
+    {"toolbar.editor.discard_body", "Close the editor and drop the changes made to the toolbar?",
+     u8"Fermer l'éditeur et abandonner les modifications de la barre d'outils ?"},
     {"common.close", "Close", u8"Fermer"},
     {"common.clear", "Clear", u8"Effacer"},
     {"common.apply", "Apply", u8"Appliquer"},
@@ -573,13 +578,13 @@ const TranslationEntry kEntries[] = {
      u8"Cet onglet possède ses propres boutons Save settings et Reload settings."},
     {"prefs.footer.save_sync.help",
      "Save & Sync writes the Tracker tab (and optional Integrations tab when enabled in this build) to "
-     "disk and refreshes the tracker connection. Assistant, Whisper, Local data, Appearance, and template "
+     "disk and refreshes the tracker connection. Assistant, Whisper, Local database, Appearance, and template "
      "settings save automatically when changed. MCP runtime status: Automation -> Agent Bridge (MCP)... "
      "Log level and verbose logging: Inspect -> Runtime Log. The Annotate Analysis tab has its own Save "
      "settings and Reload settings buttons.",
      u8"Enregistrer & synchroniser écrit l'onglet Tracker (et l'onglet Integrations si activé dans "
      u8"cette version) sur le disque et actualise la connexion au tracker. Les réglages Assistant, "
-     u8"Whisper, Données locales, Apparence et modèles s'enregistrent automatiquement dès "
+     u8"Whisper, Base locale, Apparence et modèles s'enregistrent automatiquement dès "
      u8"modification. État d'exécution MCP : Automation -> Agent Bridge (MCP)... Niveau de "
      u8"journalisation et journaux détaillés : Inspect -> Runtime Log. L'onglet Annotate Analysis "
      u8"possède ses propres boutons Save settings et Reload settings."},
@@ -730,6 +735,11 @@ const TranslationEntry kEntries[] = {
      "Save to rewrite it.",
      u8"Votre fichier de paramètres (%s) n'a pas pu être lu ; les valeurs par défaut sont utilisées. Corrigez le "
      u8"fichier, ou ouvrez les Préférences et enregistrez pour le réécrire."},
+    {"config.write_failed",
+     "Some settings could not be saved to disk (see the log). If this persists, check free disk space and that the "
+     "settings files are not locked.",
+     u8"Certains paramètres n'ont pas pu être enregistrés sur le disque (voir le journal). Si le problème "
+     u8"persiste, vérifiez l'espace disque libre et que les fichiers de paramètres ne sont pas verrouillés."},
     {"updates.check_failed",
      "Update check failed — check your network connection and try again. You can also download releases from the "
      "GitHub page.",
@@ -738,24 +748,24 @@ const TranslationEntry kEntries[] = {
     {"prefs.assistant.test_internal_error", "the request could not be completed — check the endpoint URL and try again",
      u8"la requête n'a pas pu aboutir — vérifiez l'URL du point d'accès et réessayez"},
     {"fieldedit.cache_unavailable",
-     "Local cache is unavailable, so this edit cannot be applied. Restart Smatchet or check Settings -> Preferences "
-     "-> Local data.",
+     "Local cache is unavailable, so this edit cannot be applied. Restart Smatchet or check Preferences "
+     "-> General -> Local database.",
      u8"Le cache local est indisponible ; cette modification ne peut pas être appliquée. Redémarrez Smatchet ou "
-     u8"vérifiez Paramètres -> Préférences -> Données locales."},
+     u8"vérifiez Préférences -> Général -> Base locale."},
     {"offline.cache_recreating",
      "The local database is being recreated, so this cannot be queued offline right now. Retry in a moment.",
      u8"La base de données locale est en cours de recréation : cela ne peut pas être mis en file hors ligne "
      u8"pour l'instant. Réessayez dans un instant."},
     {"offline.cache_unavailable",
-     "Local cache is unavailable, so this edit cannot be queued offline. Restart Smatchet or check Settings -> "
-     "Preferences -> Local data.",
+     "Local cache is unavailable, so this edit cannot be queued offline. Restart Smatchet or check Preferences -> "
+     "General -> Local database.",
      u8"Le cache local est indisponible ; cette modification ne peut pas être mise en file hors ligne. Redémarrez "
-     u8"Smatchet ou vérifiez Paramètres -> Préférences -> Données locales."},
+     u8"Smatchet ou vérifiez Préférences -> Général -> Base locale."},
     {"offline.cache_session_only",
-     "The local database could not be opened, so this cannot be queued offline. Restart Smatchet or check Settings "
-     "-> Preferences -> Local data.",
+     "The local database could not be opened, so this cannot be queued offline. Restart Smatchet or check Preferences "
+     "-> General -> Local database.",
      u8"La base de données locale n'a pas pu être ouverte : cela ne peut pas être mis en file hors ligne. Redémarrez "
-     u8"Smatchet ou vérifiez Paramètres -> Préférences -> Données locales."},
+     u8"Smatchet ou vérifiez Préférences -> Général -> Base locale."},
     {"offline.cache_opening",
      "The local database is still opening, so this cannot be queued offline right now. Retry in a moment.",
      u8"La base de données locale est encore en cours d'ouverture : cela ne peut pas être mis en file hors ligne "
@@ -885,8 +895,8 @@ const TranslationEntry kEntries[] = {
      u8"Les modifications prennent effet après un redémarrage."},
     {"prefs.save_hint.explicit_save", "Use this section's Save button to apply.",
      u8"Utilisez le bouton « Enregistrer » de cette section pour appliquer."},
-    {"prefs.save_hint.annotate_detached", "Changes save via the Annotate section's own Save buttons.",
-     u8"Les modifications s'enregistrent avec les boutons « Enregistrer » de la section « Annoter »."},
+    {"prefs.save_hint.annotate_detached", "Changes save when you finish editing a field.",
+     u8"Les modifications s'enregistrent dès que vous terminez la saisie d'un champ."},
     {"prefs.search.hint", "Search settings...", u8"Rechercher dans les paramètres..."},
     {"prefs.search.clear", "Clear search", u8"Effacer la recherche"},
     // The slider's value format: SliderInt translates it by its English source, with the specifier guard.
@@ -1098,8 +1108,8 @@ const TranslationEntry kEntries[] = {
     {"mcp.select_copy", "Select text below and use Ctrl+C to copy.",
      u8"Sélectionnez le texte ci-dessous et utilisez Ctrl+C pour copier."},
     {"mcp.recent_actions", "Recent actions", u8"Actions récentes"},
-    {"mcp.edit_prefs", "Edit MCP fields in Preferences → Integrations.",
-     u8"Modifiez les champs MCP dans Préférences → Intégrations."},
+    {"mcp.edit_prefs", "Edit MCP fields in Preferences → Connections → MCP server.",
+     u8"Modifiez les champs MCP dans Préférences → Connexions → Serveur MCP."},
 
     {"lua.clear", "Clear", u8"Effacer"},
     {"lua.copy_clipboard", "Copy to Clipboard", u8"Copier dans le presse-papiers"},
@@ -1243,11 +1253,11 @@ const TranslationEntry kEntries[] = {
      u8"Cette combinaison est réservée par le système d'exploitation"},
     {"whisper.preferences.hotkeyErrorParse", "Could not parse the captured key combo",
      u8"Impossible d'analyser la combinaison capturée"},
-    {"whisper.statusBar.recording", "\xE2\x97\x8F REC", u8"\xE2\x97\x8F REC"},
+    {"whisper.statusBar.recording", "\xE2\x97\x8F REC", "\xE2\x97\x8F REC"},
     {"whisper.statusBar.recordingTooltip",
      "Recording for dictation — release hotkey to transcribe; press Esc to cancel",
      u8"Enregistrement de dictée — relâchez la touche pour transcrire ; Échap pour annuler"},
-    {"whisper.overlay.recordingLabel", "\xE2\x97\x8F REC", u8"\xE2\x97\x8F REC"},
+    {"whisper.overlay.recordingLabel", "\xE2\x97\x8F REC", "\xE2\x97\x8F REC"},
     {"whisper.overlay.holdHint", "hold hotkey", u8"maintenez la touche"},
     {"whisper.overlay.cancelButton", "Cancel (Esc)", u8"Annuler (Échap)"},
     {"whisper.preferences.apiKey", "OpenAI API key (cloud mode)", u8"Clé API OpenAI (mode cloud)"},
@@ -1406,6 +1416,9 @@ const TranslationEntry kEntries[] = {
     {"quickcreate.discard", "Discard", u8"Abandonner"},
     {"quickcreate.needs_summary_and_project", "Type a summary and pick a project to create the issue.",
      u8"Saisissez un résumé et choisissez un projet pour créer le ticket."},
+    {"quickcreate.needs_summary", "Type a summary to create the issue.", u8"Saisissez un résumé pour créer le ticket."},
+    {"quickcreate.needs_project", "Pick a project to create the issue.",
+     u8"Choisissez un projet pour créer le ticket."},
     {"quickcreate.keep_editing", "Keep editing", u8"Continuer la saisie"},
     {"draft.create_tooltip", "Create the issue (Ctrl+Enter in any field)",
      u8"Créer le ticket (Ctrl+Entrée dans n'importe quel champ)"},
@@ -1600,17 +1613,17 @@ const TranslationEntry kEntries[] = {
     {"prefs.search.showing", "showing", u8"affichage"},
     {"prefs.search.no_match", "No settings match.", u8"Aucun paramètre ne correspond."},
     {"prefs.tracker.close_guard.body",
-     "The Tracker tab has unsaved edits. Save & Sync applies them; closing without saving discards them.",
-     u8"L'onglet Suivi contient des modifications non enregistrées. Save & Sync les applique ; fermer sans "
+     "The Tracker settings have unsaved edits. Save & Sync applies them; closing without saving discards them.",
+     u8"Les réglages de Suivi contiennent des modifications non enregistrées. Save & Sync les applique ; fermer sans "
      u8"enregistrer les abandonne."},
     {"prefs.mcp.close_guard.body",
      "The MCP section has unsaved edits. Save & Sync applies them; closing without saving discards them.",
      u8"La section MCP contient des modifications non enregistrées. Save & Sync les applique ; fermer sans "
      u8"enregistrer les abandonne."},
     {"prefs.close_guard.body",
-     "The Tracker tab and the MCP section have unsaved edits. Save & Sync applies them; closing without saving "
-     "discards them.",
-     u8"L'onglet Suivi et la section MCP contiennent des modifications non enregistrées. Save & Sync les "
+     "The Tracker settings and the MCP section have unsaved edits. Save & Sync applies them; closing without "
+     "saving discards them.",
+     u8"Les réglages de Suivi et la section MCP contiennent des modifications non enregistrées. Save & Sync les "
      u8"applique ; fermer sans enregistrer les abandonne."},
     {"prefs.assistant.close_guard.body",
      "The Assistant settings have unsaved edits. Save & Sync applies them; closing without saving discards them.",
@@ -1647,10 +1660,10 @@ const TranslationEntry kEntries[] = {
     {"keybindings.editor.needs_modifier", "Include Ctrl, Alt, or Win (Shift alone types text) - or an F-key alone.",
      u8"Incluez Ctrl, Alt ou Win (Maj seul saisit du texte) - ou une touche F seule."},
     {"keybindings.editor.resetConfirm",
-     "Replace all %d shortcuts with the defaults? Custom bindings are lost immediately (this tab saves "
+     "Replace all %d shortcuts with the defaults? Custom bindings are lost immediately (shortcuts save "
      "automatically).",
      u8"Remplacer les %d raccourcis par les valeurs par défaut ? Les raccourcis personnalisés sont perdus "
-     u8"immédiatement (cet onglet enregistre automatiquement)."},
+     u8"immédiatement (les raccourcis s'enregistrent automatiquement)."},
     {"keybindings.editor.resetConfirmYes", "Reset to defaults", u8"Rétablir les valeurs par défaut"},
     {"keybindings.editor.resetConfirmNo", "Keep my shortcuts", u8"Conserver mes raccourcis"},
     {"layoutReset.confirm.generic", "This appearance change resets the window layout.",

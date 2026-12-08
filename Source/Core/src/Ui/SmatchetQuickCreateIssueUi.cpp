@@ -49,6 +49,21 @@ std::string BufText(const std::vector<char>& buf) {
     return buf.empty() ? std::string() : std::string(buf.data());
 }
 
+// What Create waits for, naming only what is still missing: the disabled button's tooltip and the
+// message a Ctrl+Enter or Enter that cannot create yet leaves in the popup.
+const char* QuickCreateMissingReason(const UiDrawSession& d) {
+    const bool noSummary = BufText(d.quickCreateSummaryBuf).empty();
+    const bool noProject = d.quickCreateDraft.ProjectKey.empty();
+    if (noSummary && noProject) {
+        return SmatchetLocalization::T("quickcreate.needs_summary_and_project",
+                                       "Type a summary and pick a project to create the issue.");
+    }
+    if (noSummary) {
+        return SmatchetLocalization::T("quickcreate.needs_summary", "Type a summary to create the issue.");
+    }
+    return SmatchetLocalization::T("quickcreate.needs_project", "Pick a project to create the issue.");
+}
+
 void AssignBuf(std::vector<char>& buf, std::size_t cap, const std::string& text) {
     buf.assign(cap, '\0');
     if (!text.empty()) {
@@ -505,6 +520,10 @@ void DrawActions(AppController& app, UiDrawSession& d, const QuickCreateKeys& ke
                                     smatchet::ui::CtrlEnterKeyName());
     if (!canSubmit) {
         ImGui::EndDisabled();
+        // A disabled Create says what it is waiting for (INPUT_UX_AUDIT.md #58).
+        if (!d.quickCreateInFlight && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip("%s", QuickCreateMissingReason(d));
+        }
     }
     ImGui::SameLine();
     const bool cancelClicked = ImGui::Button(SmatchetLocalization::T("common.cancel", "Cancel"));
@@ -529,8 +548,7 @@ void DrawActions(AppController& app, UiDrawSession& d, const QuickCreateKeys& ke
     if (submitClicked || (canSubmit && (keys.Submit || summaryEnter))) {
         OnSubmit(app, d);
     } else if (!d.quickCreateInFlight && (keys.Submit || summaryEnter)) {
-        d.quickCreateError = SmatchetLocalization::T("quickcreate.needs_summary_and_project",
-                                                     "Type a summary and pick a project to create the issue.");
+        d.quickCreateError = QuickCreateMissingReason(d);
     }
     // Cancel and Esc close an empty popup at once and ask first when something is typed.
     if (!d.quickCreateInFlight && (cancelClicked || keys.Escape)) {

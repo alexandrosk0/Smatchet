@@ -37,10 +37,10 @@ focus (#3) and the suggestion popup (#10): no open PR touches their files.
 (`docs/plans/shipped/input-ux-w2-surface-leftovers.md`); their bullets are gone. `SmatchetUiSession.h` is held by
 the `bulk-status-allowed-transitions` plan-lock and `tests/CMakeLists.txt`, `tests/ui/CMakeLists.txt` and
 `tests/ui/ui_tests_registry.cpp` by `input-ux-w3-grid-s2`, so the test moves and the session buffers still wait;
-the grid inline edit (#36) is Wave 3's (`input-ux-w3-grid-spreadsheet` S3). When `SmatchetUiSession.h` is
+the grid inline edit (#36) stays here: Wave 3 (`docs/plans/shipped/input-ux-w3-grid-spreadsheet.md`) left it out. When `SmatchetUiSession.h` is
 free, also move the view-rename start latch (`s_titleWasEditing`, a static in `drawViewsEditorHeader`) onto
 `UiDrawSession` beside `viewsTitleEditing` and reset both in `LoadBuffersFromView` (CodeRabbit nitpick on the
 lock-deferrals PR #2463).
 
 Status: open
-Last-reviewed: 2026-11-24
+Last-reviewed: 2026-12-06

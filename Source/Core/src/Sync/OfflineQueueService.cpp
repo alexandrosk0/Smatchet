@@ -658,8 +658,8 @@ std::int64_t OfflineQueueService::QueueFieldEditOffline(const std::string& issue
                        ? smatchet::sync::CacheEnqueueBlockedMessage(late)
                        : SmatchetLocalization::T("offline.cache_unavailable",
                                                  "Local cache is unavailable, so this edit cannot be queued "
-                                                 "offline. Restart Smatchet or check Settings -> Preferences -> "
-                                                 "Local data.");
+                                                 "offline. Restart Smatchet or check Preferences -> "
+                                                 "General -> Local database.");
         return 0;
     }
     if (issueKey.empty() || fieldId.empty() || fieldsPayloadJson.empty()) {

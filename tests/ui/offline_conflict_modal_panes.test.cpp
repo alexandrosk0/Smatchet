@@ -26,7 +26,8 @@
 // pending field edit (QueueFieldEditOffline — a pure local-SQLite write, needs the
 // SMATCHET_UITEST_WITH_LOCAL_CACHE=1 cache) so total>0 forces the panel body — and
 // thus DrawOfflineConflictModal — to run every frame. When either gate is absent the
-// test SKIPS with a log rather than asserting on an unreachable modal.
+// test SKIPS with a log rather than asserting on an unreachable modal, except that a run
+// with SMATCHET_UITEST_REQUIRE_LOCAL_CACHE=1 (the group's driver) FAILS without the cache.
 //
 // KEYBOARD cases (same host, same gates): the caret starts in the resolved field, Enter
 // (value) / Ctrl+Enter (text, once the markers are gone) save, Esc never throws typed
@@ -136,6 +137,13 @@ AppController* EnterConflictHost(ImGuiTestContext* ctx) {
         return nullptr;
     }
     if (!EnvSet("SMATCHET_UITEST_WITH_LOCAL_CACHE")) {
+        // The group's driver (test-ui-offline-conflict-modal.sh) says the cache is required: a run that
+        // lost the opt-in fails, rather than passing with every case skipped.
+        if (EnvSet("SMATCHET_UITEST_REQUIRE_LOCAL_CACHE")) {
+            IM_ERRORF("required gate missing: SMATCHET_UITEST_REQUIRE_LOCAL_CACHE is set but "
+                      "SMATCHET_UITEST_WITH_LOCAL_CACHE is not, so no case can reach the resolver");
+            return nullptr;
+        }
         ctx->LogInfo("SKIP: SMATCHET_UITEST_WITH_LOCAL_CACHE not set — no live local cache, so "
                      "QueueFieldEditOffline cannot persist a pending edit and the panel stays on its "
                      "total==0 early-return path (no modal call site).");
@@ -289,6 +297,10 @@ void RunKeyboardCase(ImGuiTestContext* ctx, KeyboardCaseBody body) {
     if (c.EditId <= 0) {
         return;
     }
+    // A toast left by start-up or an earlier case can sit over the resolver's buttons. The test engine then
+    // focuses the toast to move it out of the way, and that focus change closes the resolver.
+    SmatchetToastManager::Instance().DismissAllLive();
+    ctx->Yield();
     // A case that cancels around typed text leaves that text kept for its queue id, and the next
     // case can be given the same id: each case starts with nothing kept.
     SmatchetOfflineConflictDraftsClearForTest();
@@ -621,6 +633,77 @@ void CaseKeptTextNotPutIntoChangedConflict(ImGuiTestContext* ctx, const Keyboard
     IM_CHECK_NO_RET(ResolvedText().find("\nc\n") != std::string::npos);
 }
 
+// Types into the open text resolver, runs `closeFromOutside`, and checks that the resolver closed and that
+// opening the conflict again brings back what was typed. False (checked) when a step did not happen.
+template <typename CloseFn>
+bool TypedTextSurvivesOutsideClose(ImGuiTestContext* ctx, const KeyboardCase& c, const char* chars, const char* leg,
+                                   CloseFn closeFromOutside) {
+    ctx->SetRef(kModalTitle);
+    ctx->KeyChars(chars);
+    ctx->Yield(2);
+    const std::string typed = ResolvedText();
+    IM_CHECK_NO_RET(typed.find(chars) != std::string::npos);
+    g_ui.offlineQueuePanelStatus.clear();
+    closeFromOutside();
+    const bool closed = YieldUntil(ctx, [] { return !WindowIsLive(kModalTitle); }, 30);
+    if (!closed) {
+        ctx->LogError("%s: the focus change did not close the resolver", leg);
+    }
+    IM_CHECK_NO_RET(closed);
+    if (!closed) {
+        return false;
+    }
+    ctx->Yield(2);
+    // The panel says the text is kept, as it does after Cancel.
+    IM_CHECK_NO_RET(g_ui.offlineQueuePanelStatus.find("also if Smatchet closes") != std::string::npos);
+    if (!OpenWithCaretIn(ctx, kTextJson, c.EditId, kTextField)) {
+        return false;
+    }
+    const bool restored = SmatchetOfflineConflictDraftRestoredForTest();
+    if (!restored) {
+        ctx->LogError("%s: reopened without the typed text (field holds '%s')", leg, ResolvedText().c_str());
+    }
+    IM_CHECK_NO_RET(restored);
+    // A plain check: the STR_EQ macro has a bare `return` this bool function cannot take.
+    const bool same = ResolvedText() == typed;
+    if (!same) {
+        ctx->LogError("%s: reopened with '%s', typed '%s'", leg, ResolvedText().c_str(), typed.c_str());
+    }
+    IM_CHECK_NO_RET(same);
+    return restored && same;
+}
+
+// The resolver closed by another window taking the focus keeps what was typed, as Cancel does. Leg (a) is the
+// test engine's own WindowFocus, the path that closed it in CI under a toast; leg (b) is the pane-focus request
+// the MCP pane.focus / pane.next / pane.prev commands make (SetWindowFocus in the grid pane window).
+void CaseTextClosedFromOutsideKeepsWhatWasTyped(ImGuiTestContext* ctx, const KeyboardCase& c) {
+    if (!OpenWithCaretIn(ctx, kTextJson, c.EditId, kTextField)) {
+        return;
+    }
+    const bool legA = TypedTextSurvivesOutsideClose(ctx, c, "X", "WindowFocus", [ctx] {
+        ctx->WindowFocus("//Smatchet - Active Project", ImGuiTestOpFlags_NoError);
+    });
+    if (!legA) {
+        return;
+    }
+
+    // The request is honoured only by the focused pane: say so if it is not, rather than time out.
+    bool hostPaneFocused = false;
+    for (const GridPane& pane : g_ui.gridPanes) {
+        hostPaneFocused = hostPaneFocused || (pane.id == "main" && pane.focused);
+    }
+    if (!hostPaneFocused) {
+        ctx->LogError("pane.focus leg: the main grid pane is not the focused pane (focusedPaneId '%s')",
+                      g_ui.focusedPaneId.c_str());
+    }
+    IM_CHECK_NO_RET(hostPaneFocused);
+    if (!hostPaneFocused) {
+        return;
+    }
+    TypedTextSurvivesOutsideClose(ctx, c, "Y", "pane.focus", [] { g_ui.requestActiveProjectFocus = true; });
+    IM_CHECK_NO_RET(!g_ui.requestActiveProjectFocus); // the pane took the request
+}
+
 // Nothing typed: one Esc closes, although the caret starts in the field.
 void CaseUntouchedEscCloses(ImGuiTestContext* ctx, const KeyboardCase& c) {
     if (!OpenWithCaretIn(ctx, kScalarJson, c.EditId, kScalarField)) {
@@ -702,13 +785,107 @@ void CaseRowEnterOpensResolver(ImGuiTestContext* ctx, const KeyboardCase& c) {
     IM_CHECK_NO_RET(ImGui::GetFocusID() == rowId);
 }
 
+const char* WindowName(const ImGuiWindow* w) { return w != nullptr ? w->Name : "<none>"; }
+
+void LogWindowGeometry(ImGuiTestContext* ctx, const char* tag, const char* role, const ImGuiWindow* w) {
+    if (w == nullptr) {
+        ctx->LogInfo("row-diag %s: %s window <none>", tag, role);
+        return;
+    }
+    ctx->LogInfo("row-diag %s: %s '%s' pos (%.1f,%.1f) size (%.1f,%.1f) outerClipped (%.1f,%.1f)-(%.1f,%.1f) "
+                 "clip (%.1f,%.1f)-(%.1f,%.1f) innerClip (%.1f,%.1f)-(%.1f,%.1f) scroll (%.1f,%.1f) max "
+                 "(%.1f,%.1f) wasActive %d hidden %d noMouse %d viewport 0x%08X",
+                 tag, role, w->Name, w->Pos.x, w->Pos.y, w->Size.x, w->Size.y, w->OuterRectClipped.Min.x,
+                 w->OuterRectClipped.Min.y, w->OuterRectClipped.Max.x, w->OuterRectClipped.Max.y, w->ClipRect.Min.x,
+                 w->ClipRect.Min.y, w->ClipRect.Max.x, w->ClipRect.Max.y, w->InnerClipRect.Min.x,
+                 w->InnerClipRect.Min.y, w->InnerClipRect.Max.x, w->InnerClipRect.Max.y, w->Scroll.x, w->Scroll.y,
+                 w->ScrollMax.x, w->ScrollMax.y, w->WasActive ? 1 : 0, w->Hidden ? 1 : 0,
+                 (w->Flags & ImGuiWindowFlags_NoMouseInputs) != 0 ? 1 : 0,
+                 w->Viewport != nullptr ? static_cast<unsigned>(w->Viewport->ID) : 0u);
+}
+
+// The reason ImGui's hover search (FindHoveredWindowEx) passes over `w`, or "" when it would take it.
+const char* HoverSkipReason(const ImGuiContext& g, const ImGuiWindow* w) {
+    if (!w->WasActive) {
+        return "not active";
+    }
+    if (w->Hidden) {
+        return "hidden";
+    }
+    if ((w->Flags & ImGuiWindowFlags_NoMouseInputs) != 0) {
+        return "no mouse inputs";
+    }
+    if (w->Viewport != g.MouseViewport) {
+        return "other viewport";
+    }
+    return "";
+}
+
+// Why the mouse does or does not reach the row where the test engine aims (the centre of its clipped rect):
+// the row, its window and the host, then, top to bottom, every window whose clipped rect holds the aim point
+// with the reason the hover search passes over it. Returns the window that search would pick there (the
+// moving window first, as ImGui does).
+const ImGuiWindow* LogRowHoverDiagnostics(ImGuiTestContext* ctx, const char* ref, const char* tag) {
+    const ImGuiContext& g = *ImGui::GetCurrentContext();
+    const ImGuiTestItemInfo info = ctx->ItemInfo(ref, ImGuiTestOpFlags_NoError);
+    const ImVec2 aim = info.RectClipped.GetCenter();
+    const ImGuiViewport* mainVp = ImGui::GetMainViewport();
+    ctx->LogInfo("row-diag %s: item 0x%08X full (%.1f,%.1f)-(%.1f,%.1f) clipped (%.1f,%.1f)-(%.1f,%.1f) aim "
+                 "(%.1f,%.1f) main viewport (%.0fx%.0f) mouse viewport 0x%08X",
+                 tag, info.ID, info.RectFull.Min.x, info.RectFull.Min.y, info.RectFull.Max.x, info.RectFull.Max.y,
+                 info.RectClipped.Min.x, info.RectClipped.Min.y, info.RectClipped.Max.x, info.RectClipped.Max.y, aim.x,
+                 aim.y, mainVp->Size.x, mainVp->Size.y,
+                 g.MouseViewport != nullptr ? static_cast<unsigned>(g.MouseViewport->ID) : 0u);
+    LogWindowGeometry(ctx, tag, "row window", info.Window);
+    LogWindowGeometry(ctx, tag, "host", ImGui::FindWindowByName(kHostTitle));
+    ctx->LogInfo("row-diag %s: activeId 0x%08X in '%s' nav '%s' hovered '%s' moving '%s' popups %d toasts %d", tag,
+                 g.ActiveId, WindowName(g.ActiveIdWindow), WindowName(g.NavWindow), WindowName(g.HoveredWindow),
+                 WindowName(g.MovingWindow), g.OpenPopupStack.Size,
+                 static_cast<int>(SmatchetToastManager::Instance().LiveCount()));
+
+    const ImGuiWindow* picked = nullptr;
+    if (g.MovingWindow != nullptr && (g.MovingWindow->Flags & ImGuiWindowFlags_NoMouseInputs) == 0) {
+        picked = g.MovingWindow;
+    }
+    const ImVec2 pad(ImMax(g.Style.TouchExtraPadding.x, g.Style.WindowBorderHoverPadding),
+                     ImMax(g.Style.TouchExtraPadding.y, g.Style.WindowBorderHoverPadding));
+    int listed = 0;
+    for (int i = g.Windows.Size - 1; i >= 0 && listed < 12; --i) {
+        const ImGuiWindow* w = g.Windows[i];
+        if (!w->OuterRectClipped.ContainsWithPad(aim, pad)) {
+            continue;
+        }
+        const char* skip = HoverSkipReason(g, w);
+        ++listed;
+        ctx->LogInfo("row-diag %s: under aim [%d] '%s'%s%s", tag, i, w->Name, skip[0] != '\0' ? " skipped: " : "",
+                     skip);
+        if (picked == nullptr && skip[0] == '\0') {
+            picked = w;
+        }
+    }
+    ctx->LogInfo("row-diag %s: hover search picks '%s'; the engine's FindHoveredWindowAtPos says '%s'", tag,
+                 WindowName(picked), WindowName(ctx->FindHoveredWindowAtPos(aim)));
+    return picked;
+}
+
 // A single click and Space only place the cursor on the row, as before.
 void CaseRowClickAndSpaceDoNotOpen(ImGuiTestContext* ctx, const KeyboardCase& c) {
     const char* rowRef = MarkConflictAndFindRow(ctx, c);
     if (rowRef == nullptr) {
         return;
     }
+    // Under Mesa in CI this click has hovered the host window instead of the row's table window. These lines
+    // name the window the hover search picks at the aim point, and why the row's own window was passed over.
+    const ImGuiWindow* rowWindow = ctx->ItemInfo(rowRef).Window;
+    const ImGuiWindow* picked = LogRowHoverDiagnostics(ctx, rowRef, "before click");
+    if (picked != rowWindow) {
+        ctx->LogWarning("row-diag: before the click the aim point is over '%s', not the row's window '%s'",
+                        WindowName(picked), WindowName(rowWindow));
+    }
     ctx->ItemClick(rowRef);
+    if (ctx->IsError()) {
+        LogRowHoverDiagnostics(ctx, rowRef, "after failed click");
+    }
     ctx->Yield(5);
     IM_CHECK_NO_RET(!WindowIsLive(kModalTitle));
 
@@ -864,6 +1041,7 @@ extern "C" void SmatchetRegisterOfflineConflictModalPanesTests(ImGuiTestEngine* 
     RegisterKeyboardCase(engine, "Text_EscAfterClickIntoReadOnlyPane", CaseTextEscAfterClickIntoReadOnlyPane);
     RegisterKeyboardCase(engine, "Text_CancelKeepsWhatWasTyped", CaseTextCancelKeepsWhatWasTyped);
     RegisterKeyboardCase(engine, "Text_KeptTextNotPutIntoChangedConflict", CaseKeptTextNotPutIntoChangedConflict);
+    RegisterKeyboardCase(engine, "Text_ClosedFromOutsideKeepsWhatWasTyped", CaseTextClosedFromOutsideKeepsWhatWasTyped);
     RegisterKeyboardCase(engine, "Untouched_EscCloses", CaseUntouchedEscCloses);
     RegisterKeyboardCase(engine, "Unverified_EscCloses", CaseUnverifiedEscCloses);
     RegisterKeyboardCase(engine, "ConflictRow_EnterOpensResolver", CaseRowEnterOpensResolver);

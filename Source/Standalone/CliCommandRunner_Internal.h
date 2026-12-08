@@ -2,7 +2,7 @@
 #define SMATCHET_TARGET_STANDALONE_CLI_COMMAND_RUNNER_INTERNAL_H
 
 // Implementation-detail header shared by the CliCommandRunner spine and its companion
-// stage TUs (`CliArgs.cpp`, `CliSpawn.cpp`, `CliDispatch.cpp`, `CliHelpAndAttach.cpp`).
+// stage TUs (`CliArgs.cpp`, `CliEnvelope.cpp`, `CliSpawn.cpp`, `CliDispatch.cpp`, `CliHelpAndAttach.cpp`).
 // Part of the god-file-splits partition of the former single `CliCommandRunner.cpp`:
 // each stage TU is a byte-identical body move; helpers used across the new TU boundary
 // were promoted from the old anonymous namespace into `smatchet::cli::detail` and are
@@ -11,7 +11,8 @@
 // public header; the public entry points stay in `CliCommandRunner.h`.
 //
 // Defining TU per group:
-//   * pure arg/JSON/env/emit helpers (unguarded)      -> CliArgs.cpp
+//   * pure arg/env helpers (unguarded)                -> CliArgs.cpp
+//   * JSON readers (Safe*) + envelope emitters        -> CliEnvelope.cpp
 //   * MCP-only spawn primitives                        -> CliSpawn.cpp
 //   * MCP-only SpawnAndRun orchestration + extract     -> CliDispatch.cpp
 //   * MCP-only RunCmdAttach phase helpers              -> CliHelpAndAttach.cpp
@@ -61,7 +62,7 @@ constexpr int kExitTransport = 7;
 constexpr int kExitTimeout = 8;
 // 9 (dry-run-unsupported) is reachable once dry-run lands.
 
-// -------- pure arg / JSON / env / emit helpers (defined in CliArgs.cpp) ---------------
+// -------- pure arg / JSON / env / emit helpers (defined in CliArgs.cpp and CliEnvelope.cpp) ---------------
 // Defaults are declared here (visible to every caller); the definitions omit them.
 bool SafeBool(const nlohmann::json& j, const char* key, bool fallback);
 std::string SafeString(const nlohmann::json& j, const char* key, const std::string& fallback = {});

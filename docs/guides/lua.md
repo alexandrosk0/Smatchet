@@ -106,7 +106,7 @@ Smatchet acts as a Model Context Protocol (MCP) server. You can use Lua to defin
 | Function | Description |
 | :--- | :--- |
 | `mcp.register_tool(schema_table, fn)` | Registers an MCP Tool. `schema_table` must contain `name`, `description`, and either `parameters` (as a Lua table) or `parameters_json` (as a JSON string). `fn` receives the arguments as a Lua table and must return a string (or a table which will be JSON-encoded). |
-| Built-in MCP `run_lua` tool | Optional core MCP tool (enabled in Preferences -> Integrations) that can execute a snippet or a script file under `Scripts/` with optional `args`. Uses the same sandbox and instruction-limit guard as other one-shot Lua entry points. |
+| Built-in MCP `run_lua` tool | Optional core MCP tool (enabled in Preferences -> Connections -> MCP server) that can execute a snippet or a script file under `Scripts/` with optional `args`. Uses the same sandbox and instruction-limit guard as other one-shot Lua entry points. |
 
 ### `ai` Module
 

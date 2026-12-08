@@ -40,6 +40,10 @@
 
 namespace {
 
+// The banner a Create with empty required fields raises; ClearMissingMark keeps it in step as they fill.
+constexpr char kMissingRequiredBanner[] = "Missing required fields: ";
+constexpr std::size_t kMissingRequiredBannerLen = sizeof(kMissingRequiredBanner) - 1U;
+
 // Id of the draft text input (summary, description, other free-text fields) that last held the
 // caret. Item ids are stable across frames, so the key reader can tell before the row draws
 // whether the active item is one of this row's text fields.
@@ -376,12 +380,36 @@ void TrySubmitNewIssueDraft(AppController& app, UiDrawSession& d) {
         d.gridEditSuccess.clear();
         std::vector<std::string> names =
             IssueDraftHelpers::MapFieldIdsToNames(d.newIssueMissingFieldIds, *app.GetAvailableFields());
-        d.gridEditError = "Missing required fields: " + JoinStrings(names, ", ");
+        d.gridEditError = std::string(kMissingRequiredBanner) + JoinStrings(names, ", ");
     } else {
         // Unreachable tracker: the create worker saves the draft to the offline queue (Quality Pillar 6).
         d.newIssueCreateFuture = app.CreateOrQueueIssueAsync(d.newIssueDraft);
         d.newIssueCreateInFlight = true;
     }
+}
+
+// A field the last Create flagged as missing now holds a value: drop its red mark and
+// "(required)" line, and shrink the "Missing required fields" banner to the fields still empty
+// (or clear it). The banner a tracker refusal raised is left alone: only the next Create can
+// say whether the tracker accepts the draft now.
+void ClearMissingMark(const AppController& app, UiDrawSession& d, const std::string& fieldId) {
+    std::vector<std::string>& missing = d.newIssueMissingFieldIds;
+    const auto before = missing.size();
+    missing.erase(std::remove_if(missing.begin(), missing.end(),
+                                 [&fieldId](const std::string& id) {
+                                     return id == fieldId || (fieldId == "parent" && id == "__parent__");
+                                 }),
+                  missing.end());
+    if (missing.size() == before ||
+        d.gridEditError.compare(0, kMissingRequiredBannerLen, kMissingRequiredBanner) != 0) {
+        return;
+    }
+    if (missing.empty()) {
+        d.gridEditError.clear();
+        return;
+    }
+    const std::vector<std::string> names = IssueDraftHelpers::MapFieldIdsToNames(missing, *app.GetAvailableFields());
+    d.gridEditError = std::string(kMissingRequiredBanner) + JoinStrings(names, ", ");
 }
 
 std::vector<char>& EnsureDraftEditBuf(UiDrawSession& d, const std::string& fieldId, const std::string& seed,
@@ -763,6 +791,7 @@ void DrawDraftOptionCombo(const AppController& app, UiDrawSession& d, const Trac
             // Store option id (e.g. accountId for users) so create payload matches grid edits.
             d.newIssueDraft.FieldValues[fieldId] = ev.Id;
         }
+        ClearMissingMark(app, d, fieldId);
     }
     ImGui::EndCombo();
 }
@@ -784,6 +813,9 @@ void DrawDraftTextFieldInput(AppController& app, UiDrawSession& d, const std::st
             d.newIssueQueueFallbackError.clear();
             d.newIssueDraft.FieldValues[fieldId] = std::string(buf.data());
             s_rowDraftDirty = true;
+            if (!TrimCopy(std::string(buf.data())).empty()) {
+                ClearMissingMark(app, d, fieldId);
+            }
         }
         if (ImGui::IsItemActive()) {
             s_draftTextActiveId = ImGui::GetItemID();
@@ -808,6 +840,10 @@ void DrawDraftTextFieldInput(AppController& app, UiDrawSession& d, const std::st
     const bool submitted = ImGui::InputText("##input", buf.data(), buf.size(), textFlags);
     if (ImGui::IsItemEdited()) {
         s_rowDraftDirty = true;
+        // The text reaches FieldValues only on Enter or Create, so the mark is cleared from the buffer here.
+        if (!TrimCopy(std::string(buf.data())).empty()) {
+            ClearMissingMark(app, d, fieldId);
+        }
     }
     if (ImGui::IsItemActive()) {
         s_draftTextActiveId = ImGui::GetItemID();
@@ -816,6 +852,11 @@ void DrawDraftTextFieldInput(AppController& app, UiDrawSession& d, const std::st
         d.newIssueQueueFallbackVisible = false;
         d.newIssueQueueFallbackError.clear();
         d.newIssueDraft.FieldValues[fieldId] = std::string(buf.data());
+    }
+    if (submitted && isSummary && !d.newIssueCreateInFlight && d.newIssueDraft.ProjectKey.empty()) {
+        // Enter cannot create without a project: say so, the way Ctrl+Enter does.
+        d.gridEditSuccess.clear();
+        d.gridEditError = SmatchetLocalization::T("draft.project.submit_disabled_tooltip", "Pick a project");
     }
     if (submitted && isSummary && !d.newIssueCreateInFlight && !d.newIssueDraft.ProjectKey.empty()) {
         const std::string trimmed = TrimCopy(std::string(buf.data()));
@@ -879,6 +920,9 @@ void DrawDraftFieldColumnCell(AppController& app, UiDrawSession& d, const std::v
             d.newIssueDraft.FieldValues[fieldId] = sel;
             d.newIssueQueueFallbackVisible = false;
             d.newIssueQueueFallbackError.clear();
+            if (!sel.empty()) {
+                ClearMissingMark(app, d, fieldId);
+            }
         }
         ImGui::PopID();
         if (isMissing) {
