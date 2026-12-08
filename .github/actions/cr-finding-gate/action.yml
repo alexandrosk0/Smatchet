@@ -780,7 +780,10 @@ runs:
         # "CodeRabbit" StatusContext so a skipped review (no review node) can
         # still be resolved. Each review's inline comments (replyTo marks a
         # thread reply) feed the shape-4 guard in decide(): a clean incremental
-        # pass must have posted no new inline comment on the head.
+        # pass must have posted no new inline comment on the head. The review
+        # threads (resolution, file and line, who opened each one and from which
+        # review) feed the v1-layout arm: each declared finding is matched to a
+        # CodeRabbit thread on SHA at its location, and unresolved ones block.
         q='query($owner:String!,$repo:String!,$pr:Int!){
           repository(owner:$owner,name:$repo){
             pullRequest(number:$pr){
@@ -789,6 +792,11 @@ runs:
                 pageInfo{ hasNextPage }
                 nodes{ author{login} state submittedAt commit{oid} body
                        comments(first:100){ totalCount nodes{ replyTo{ id } } } }
+              }
+              reviewThreads(first:100){
+                pageInfo{ hasNextPage }
+                nodes{ isResolved path line originalLine
+                       comments(first:1){ nodes{ author{login} pullRequestReview{ commit{oid} } } } }
               }
               commits(last:1){
                 nodes{ commit{ statusCheckRollup{ contexts(first:100){
@@ -888,6 +896,62 @@ runs:
           fi
           head_moved=false
 
+          # CodeRabbit's own signal on the head rollup, read once: the
+          # no-review-node arms below and the v1-layout resolved pass both use
+          # it. Both describe the rollup of `commits(last:1)`, i.e. the live
+          # head, so a caller must check live_oid == SHA before trusting them
+          # for SHA (the no-review-node arms are only reached when it is).
+          #
+          # CodeRabbit now reports as a CheckRun named "CodeRabbit" instead of
+          # the StatusContext (observed 2026-11-01 on #2372/#2375/#2376/#2378:
+          # conclusion SUCCESS, title "Finished", and no StatusContext at all).
+          # Reading only the StatusContext saw ABSENT on every head and left
+          # the gate PENDING until "All checks green" timed out red. With no
+          # StatusContext, the newest CodeRabbit CheckRun decides: COMPLETED +
+          # SUCCESS reads SUCCESS, COMPLETED + FAILURE reads FAILURE, and
+          # COMPLETED + SKIPPED reads SKIPPED, which is rewritten below into the
+          # manual-review shape. A skipped run reviewed nothing (#2371,
+          # #2372: every step "Skipped", no reason), so it must take the same
+          # terminal manual-review arm as the old OSS status, which names the
+          # human move, rather than retry into an unbounded PENDING: nothing
+          # re-runs this gate when a CheckRun changes. Every other shape (in
+          # progress, NEUTRAL, CANCELLED, ...) reads PENDING. The newest run is
+          # the highest databaseId: startedAt is null on a queued run, which
+          # would sort a newer run below an older SUCCESS. Only a run from
+          # the coderabbitai app counts: any workflow job can be named
+          # "CodeRabbit", and that must not pass this gate.
+          cr_ctx=$(printf '%s' "$resp" | jq -r '
+            [ .data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[]? ] as $n
+            | ([ $n[] | select(.__typename == "StatusContext" and .context == "CodeRabbit") | .state ] | .[0]) as $sc
+            | if $sc != null then $sc
+              else ([ $n[] | select(.__typename == "CheckRun" and .name == "CodeRabbit"
+                                    and (.checkSuite.app.slug // "") == "coderabbitai") ]
+                    | sort_by(.databaseId // 0) | last) as $run
+              | if $run == null then "ABSENT"
+                elif ($run.status // "") != "COMPLETED" then "PENDING"
+                elif $run.conclusion == "SUCCESS" then "SUCCESS"
+                elif $run.conclusion == "SKIPPED" then "SKIPPED"
+                elif $run.conclusion == "FAILURE" then "FAILURE"
+                else "PENDING" end
+              end
+            ' 2>/dev/null) || cr_ctx="ABSENT"
+          cr_ctx="${cr_ctx//[^A-Z]/}"
+
+          # A CheckRun carries its wording in .title (e.g. "Finished"). The
+          # rate-limited run seen so far is NEUTRAL, which cr_ctx already reads
+          # as PENDING, so the title only matters to the rate-limit guard if
+          # CodeRabbit ever pairs that title with SUCCESS.
+          cr_desc=$(printf '%s' "$resp" | jq -r '
+            [ .data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[]? ] as $n
+            | ([ $n[] | select(.__typename == "StatusContext" and .context == "CodeRabbit")
+                 | (.description // "") ] | .[0]) as $sd
+            | if $sd != null then $sd
+              else ([ $n[] | select(.__typename == "CheckRun" and .name == "CodeRabbit"
+                                    and (.checkSuite.app.slug // "") == "coderabbitai") ]
+                    | sort_by(.databaseId // 0) | last | (.title // "")) // ""
+              end
+            ' 2>/dev/null) || cr_desc=""
+
           if [ "$n_reviews" -eq 0 ]; then
             # A terminal "Review skipped … path filters" case (every changed file
             # path-excluded by .coderabbit.yaml) is handled UP FRONT for the only
@@ -912,43 +976,9 @@ runs:
             # The SUCCESS->pass shortcut is reached ONLY with no review node; a
             # review WITH findings is caught by the n>0 branch (CR's chill
             # profile keeps its StatusContext green even with findings, so we
-            # never lean on it to detect findings).
+            # never lean on it to detect findings). cr_ctx and cr_desc are read
+            # above, before this branch.
             #
-            # CodeRabbit now reports as a CheckRun named "CodeRabbit" instead of
-            # the StatusContext (observed 2026-11-01 on #2372/#2375/#2376/#2378:
-            # conclusion SUCCESS, title "Finished", and no StatusContext at all).
-            # Reading only the StatusContext saw ABSENT on every head and left
-            # the gate PENDING until "All checks green" timed out red. With no
-            # StatusContext, the newest CodeRabbit CheckRun decides: COMPLETED +
-            # SUCCESS reads SUCCESS, COMPLETED + FAILURE reads FAILURE, and
-            # COMPLETED + SKIPPED reads SKIPPED, which is rewritten below into the
-            # manual-review shape. A skipped run reviewed nothing (#2371,
-            # #2372: every step "Skipped", no reason), so it must take the same
-            # terminal manual-review arm as the old OSS status, which names the
-            # human move, rather than retry into an unbounded PENDING: nothing
-            # re-runs this gate when a CheckRun changes. Every other shape (in
-            # progress, NEUTRAL, CANCELLED, ...) reads PENDING. The newest run is
-            # the highest databaseId: startedAt is null on a queued run, which
-            # would sort a newer run below an older SUCCESS. Only a run from
-            # the coderabbitai app counts: any workflow job can be named
-            # "CodeRabbit", and that must not pass this gate.
-            cr_ctx=$(printf '%s' "$resp" | jq -r '
-              [ .data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[]? ] as $n
-              | ([ $n[] | select(.__typename == "StatusContext" and .context == "CodeRabbit") | .state ] | .[0]) as $sc
-              | if $sc != null then $sc
-                else ([ $n[] | select(.__typename == "CheckRun" and .name == "CodeRabbit"
-                                      and (.checkSuite.app.slug // "") == "coderabbitai") ]
-                      | sort_by(.databaseId // 0) | last) as $run
-                | if $run == null then "ABSENT"
-                  elif ($run.status // "") != "COMPLETED" then "PENDING"
-                  elif $run.conclusion == "SUCCESS" then "SUCCESS"
-                  elif $run.conclusion == "SKIPPED" then "SKIPPED"
-                  elif $run.conclusion == "FAILURE" then "FAILURE"
-                  else "PENDING" end
-                end
-              ' 2>/dev/null) || cr_ctx="ABSENT"
-            cr_ctx="${cr_ctx//[^A-Z]/}"
-
             # SUCCESS alone is NOT proof a review happened. When CodeRabbit is
             # rate limited it posts state=SUCCESS with description "Review rate
             # limited" — a review that never ran, published as a green (observed
@@ -967,20 +997,7 @@ runs:
             # (#536, #1718, #1724, #1954), so an unrecognised description must
             # keep its existing pass behaviour instead of hanging every PR. CR
             # itself recorded this rule as a repo learning on 2026-08-11.
-            # A CheckRun carries its wording in .title (e.g. "Finished"). The
-            # rate-limited run seen so far is NEUTRAL, which cr_ctx already reads
-            # as PENDING, so the title only matters to the rate-limit guard if
-            # CodeRabbit ever pairs that title with SUCCESS.
-            cr_desc=$(printf '%s' "$resp" | jq -r '
-              [ .data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[]? ] as $n
-              | ([ $n[] | select(.__typename == "StatusContext" and .context == "CodeRabbit")
-                   | (.description // "") ] | .[0]) as $sd
-              | if $sd != null then $sd
-                else ([ $n[] | select(.__typename == "CheckRun" and .name == "CodeRabbit"
-                                      and (.checkSuite.app.slug // "") == "coderabbitai") ]
-                      | sort_by(.databaseId // 0) | last | (.title // "")) // ""
-                end
-              ' 2>/dev/null) || cr_desc=""
+            #
             # A skipped CheckRun takes the manual-review arm below. The rewrite is
             # keyed on cr_ctx alone, so a failed cr_desc parse cannot turn a
             # skipped run into the SUCCESS pass.
@@ -1113,9 +1130,202 @@ runs:
             ' 2>/dev/null) || body=""
           body="${body//$'\r'/}"
 
-          n=$(grep -oiE 'Actionable comments posted:[[:space:]]*[0-9]+' <<<"$body" \
-                | grep -oE '[0-9]+' | head -1 || true)
+          # A v1-layout review anywhere on SHA routes to the shape-6 arm below
+          # BEFORE the header parse, for two reasons. A v1 body has no real
+          # "Actionable comments posted: N" line, so the substring grep would
+          # take one quoted in a finding title or an AI-agent prompt as the
+          # count and post the clean credential over open findings. And a later
+          # old-layout "posted: 0" review on SHA must not clear an earlier v1
+          # review's findings: the v1 arm's mixed-layout guard retries instead.
+          # A findings-layout marker of any other version, or an
+          # actionable-inline marker with no layout marker ("other"), is a
+          # layout this gate cannot read and would hand the substring parse the
+          # same quoted header, so it retries rather than falling to the parse.
+          # The other-version check runs FIRST and on the body with the v1
+          # marker removed, so a body carrying both v1 and v2 markers is
+          # "other" too and never reaches the v1 arm. Only the HTML-comment
+          # form counts: a finding title is free text in a v1 body, and one
+          # that merely names a marker token must not wedge the gate.
+          # Unreadable -> retry.
+          local v1_on_sha
+          v1_on_sha=$(printf '%s' "$resp" | CR_SHA="$SHA" jq -r '
+            .data.repository.pullRequest as $pr
+            | ($ENV.CR_SHA // "") as $oid
+            | [ $pr.reviews.nodes[]
+                | select((.author.login == "coderabbitai" or .author.login == "coderabbitai[bot]")
+                         and (.commit.oid // "") == $oid
+                         and ((.body // "") | test("\\S")))
+                | .body ] as $b
+            | if any($b[]; gsub("<!-- actionable-findings-layout:v1 -->"; "") | test("<!--\\s*actionable-findings-layout:"; "i")) then "other"
+              elif any($b[]; contains("<!-- actionable-findings-layout:v1 -->")) then "true"
+              elif any($b[]; test("<!--\\s*actionable-inline:"; "i")) then "other"
+              else "false" end
+            ' 2>/dev/null) || v1_on_sha=""
+          v1_on_sha="${v1_on_sha//$'\r'/}"
+          case "$v1_on_sha" in
+            true)  n="" ;;
+            false) n=$(grep -oiE 'Actionable comments posted:[[:space:]]*[0-9]+' <<<"$body" \
+                         | grep -oE '[0-9]+' | head -1 || true) ;;
+            other) echo "CR finding gate: a CodeRabbit review on ${SHA:0:12} uses a findings layout this gate cannot read; not settled"
+                   return 1 ;;
+            *)     echo "CR finding gate: CodeRabbit reviews on ${SHA:0:12} could not be read for their layout; retrying"
+                   return 1 ;;
+          esac
           if [ -z "$n" ]; then
+            # Shape 6, the v1 actionable-findings layout (observed #2620, head
+            # 7c1694a, review 6204273556, 2026-12-05). The body opens with
+            # `<!-- actionable-findings-layout:v1 -->` and lists findings under
+            # an `## Actionable comments` heading: one <details> per severity
+            # badge, whose <summary> ends in that badge's count, and per finding
+            # an `<li><!-- actionable-inline:<hash> --><a href=".../blob/<sha>/
+            # <path>#L<a>-L<b>">` link to the inline comment it posted. There is
+            # no "Actionable comments posted: N" line, and the body carries
+            # findings vocabulary (cr-comment:v1, "Inline comments:", the autofix
+            # checkbox), so shapes 3 and 4 both refused it: every v1 review
+            # parked the gate on PENDING until a human applied the waiver.
+            #
+            # Every CodeRabbit review on SHA is read, not only the latest, so a
+            # later review cannot launder an earlier one's findings:
+            #   - declared: the distinct actionable-inline markers, each with
+            #     the file and end line its link names; a review whose badge
+            #     counts sum higher than its markers adds the excess as findings
+            #     with no location (a marker CR stops writing must not lower the
+            #     count, and such a finding can never be matched below);
+            #   - open: CodeRabbit-opened review threads (first comment is
+            #     CodeRabbit's, from a review on SHA) that are still unresolved,
+            #     plus unresolved CodeRabbit threads whose review commit cannot
+            #     be read (they might be on SHA; counting them open beats
+            #     wedging every later review on retry). Not narrowed to the
+            #     declared findings: an unresolved CR thread on SHA blocks
+            #     whatever it is (branch protection's resolution rule does too);
+            #   - unmatched: declared findings with no CodeRabbit thread on SHA
+            #     at their file and line. Matched per location by count, so two
+            #     findings on one line need two threads there.
+            # Verdicts, safe direction first:
+            #   - open > 0 -> failure. Resolving a thread fires no event this
+            #     workflow can run on (GitHub Actions has no thread trigger), so
+            #     the description says to re-run the gate after resolving.
+            #   - declared > 0, open 0, unmatched 0 -> success: every finding's
+            #     own thread is resolved. "Open" means unresolved, the rule
+            #     merge-gates.sh applies ($cropen) and branch protection's
+            #     conversation resolution; who resolved it is not checked (a
+            #     human resolving with a reply, as on #2620, is a disposition).
+            #     CodeRabbit's own check on SHA is NOT an accept signal: it ends
+            #     SUCCESS in the run that posted the findings. The pass is NOT
+            #     worded as a clean review, so the merge-only carry-forward never
+            #     takes it as a credential.
+            #   - declared > 0, unmatched > 0 -> failure, the pre-v1 "N > 0"
+            #     verdict: a finding with no thread cannot be shown resolved.
+            #   - declared 0 -> success in the clean wording (a carry-forward
+            #     credential) only with no CodeRabbit thread on SHA, no line
+            #     pairing "actionable" with a digit, and no `## Actionable
+            #     comments` heading anywhere: a heading with nothing counted
+            #     under it is a layout this gate cannot read (and parsing the
+            #     HTML beneath it is a guess). No clean v1 body has been seen
+            #     yet; if CodeRabbit keeps the heading on one, this retries into
+            #     PENDING and wants a captured fixture, not a looser rule.
+            #     Anything else retries.
+            #   - retry: a review or thread page that overflowed (a PR past 100
+            #     reviews or threads stays PENDING for good; the cr-out-of-band
+            #     waiver is the exit, as for any unsettled head), a thread with
+            #     no readable resolution or first comment (or, while
+            #     unresolved, first-comment author: a deleted account reads
+            #     null, and dropping it would shrink the open count), a non-v1 CodeRabbit
+            #     body beside a v1 one on SHA (two layouts on one commit), or a
+            #     publication still being posted: the trailer
+            #     `coderabbit-review-publication v1 publication=<id> ...
+            #     batch=<i>/<n>` splits one review across n review objects, and
+            #     until all n are on SHA the rest of its findings are unseen.
+            # "Additional comments" (body-only, marked unverified) are not
+            # counted, the same as the pre-v1 header, which never counted the
+            # outside-diff or nitpick body sections. Keyed on the exact v1
+            # marker on any CodeRabbit review on SHA (v1_on_sha, above); a
+            # later layout's marker retries there, before any count is parsed.
+            if [ "$v1_on_sha" = true ]; then
+              local v1_counts v1_declared v1_open v1_threads v1_digit v1_heading v1_unmatched
+              v1_counts=$(printf '%s' "$resp" | CR_SHA="$SHA" CR_ACTIONABLE_DIGIT_RE="$actionable_digit_re" jq -r '
+                def is_cr: (.author.login // "") as $l | ($l == "coderabbitai" or $l == "coderabbitai[bot]");
+                .data.repository.pullRequest as $pr
+                | ($ENV.CR_SHA // "") as $oid
+                | [ $pr.reviews.nodes[]
+                    | select(is_cr and (.commit.oid // "") == $oid and ((.body // "") | test("\\S")))
+                    | .body ] as $bodies
+                | [ $bodies[] | select(contains("<!-- actionable-findings-layout:v1 -->")) ] as $v1
+                | [ $v1[] | {
+                      f: [ scan("<!-- actionable-inline:([0-9a-f]+) -->\\s*(<a href=\"[^\"]*/blob/[0-9a-f]+/([^\"#]+)#L([0-9]+)(-L([0-9]+))?\")?")
+                           | { h: .[0], k: (if .[2] == null then null else "\(.[2])#\(.[5] // .[3])" end) } ],
+                      b: ([ scan("review-finding-badges[^\n]*</sub>\\s*([0-9]+)\\s*</summary>") | .[0] | tonumber ] | add // 0),
+                      d: ([ split("\n")[]
+                            | select(test($ENV.CR_ACTIONABLE_DIGIT_RE; "i")
+                                     and (test("actionable-(inline|findings-layout):") | not)) ] | length > 0),
+                      h: test("(^|\n)[ \t]*##[ \t]*Actionable comments"; "i"),
+                      p: [ scan("coderabbit-review-publication v1 publication=([^ >]+)[^>]*?batch=([0-9]+)/([0-9]+)")
+                           | { id: .[0], i: (.[1] | tonumber), n: (.[2] | tonumber) } ]
+                    } ] as $per
+                | $pr.reviewThreads as $t
+                | if ($v1 | length) == 0 or ($v1 | length) != ($bodies | length) then "mixed"
+                  elif ([ $per[].p[] ] | group_by(.id)
+                        | any(.[]; (map(.i) | unique) != [ range(1; (.[0].n) + 1) ])) then "partial"
+                  elif $pr.reviews.pageInfo.hasNextPage != false then "unknown"
+                  elif ($t | type) != "object" or $t.pageInfo.hasNextPage != false
+                       or ($t.nodes | type) != "array" then "unknown"
+                  elif any($t.nodes[]; (.isResolved | type) != "boolean"
+                                       or ((.comments.nodes // null) | type) != "array"
+                                       or (.comments.nodes | length) == 0
+                                       or (.comments.nodes[0] | type) != "object") then "unknown"
+                  elif any($t.nodes[]; (.isResolved | not)
+                                       and ((.comments.nodes[0].author.login // "") == "")) then "unauthored"
+                  else
+                    [ $t.nodes[] | select(.comments.nodes[0] | is_cr) ] as $crt
+                    | [ $crt[] | select((.comments.nodes[0].pullRequestReview.commit.oid // "") == $oid) ] as $mine
+                    | [ $crt[] | select((.comments.nodes[0].pullRequestReview.commit.oid // "") == ""
+                                        and (.isResolved | not)) ] as $orphan
+                    | ([ $per[].f[] ] | unique_by(.h)) as $marks
+                    | ([ $per[] | ((.b - (.f | length)) | if . > 0 then . else 0 end) ] | max // 0) as $extra
+                    | [ $mine[] | ((.path // "") as $p | ((.originalLine // .line) | tostring) as $l
+                                   | [ "\($p)#\($l)", "\($p | split("/") | map(@uri) | join("/"))#\($l)" ] | unique) ] as $tkeys
+                    | ([ $marks | group_by(.k)[]
+                         | (.[0].k) as $k | length as $want
+                         | if $k == null then $want
+                           else ([ $tkeys[] | select(any(.[]; . == $k)) ] | length) as $have
+                                | (if $want > $have then $want - $have else 0 end) end ] | add // 0) as $unm
+                    | "\(($marks | length) + $extra) \(([ $mine[] | select(.isResolved | not) ] | length) + ($orphan | length)) \($mine | length) \(if any($per[]; .d) then 1 else 0 end) \(if any($per[]; .h) then 1 else 0 end) \($unm + $extra)"
+                  end
+                ' 2>/dev/null) || v1_counts=unknown
+              v1_counts="${v1_counts//$'\r'/}"
+              v1_declared="" v1_open="" v1_threads="" v1_digit="" v1_heading="" v1_unmatched=""
+              read -r v1_declared v1_open v1_threads v1_digit v1_heading v1_unmatched <<<"$v1_counts"
+              case "$v1_counts" in
+                unauthored)
+                  echo "CR finding gate: an unresolved review thread on ${SHA:0:12} has no readable first-comment author (a deleted account?); resolve it, then re-run this gate"
+                  return 1 ;;
+                mixed)
+                  echo "CR finding gate: a v1-layout review on ${SHA:0:12} sits beside a CodeRabbit review in another layout; not settled"
+                  return 1 ;;
+                partial)
+                  echo "CR finding gate: a CodeRabbit v1 review on ${SHA:0:12} is still being published in batches; waiting for the rest"
+                  return 1 ;;
+              esac
+              if ! [[ "$v1_declared" =~ ^[0-9]+$ && "$v1_open" =~ ^[0-9]+$ && "$v1_threads" =~ ^[0-9]+$ \
+                      && "$v1_digit" =~ ^[01]$ && "$v1_heading" =~ ^[01]$ && "$v1_unmatched" =~ ^[0-9]+$ ]]; then
+                echo "CR finding gate: v1-layout review on ${SHA:0:12}, but its reviews or review threads could not be read in full; retrying"
+                return 1
+              fi
+              if [ "$v1_open" -gt 0 ]; then
+                post failure "CodeRabbit (v1 layout): ${v1_open} unresolved CR thread(s), ${v1_declared} actionable finding(s) posted; resolve, then re-run this gate"; exit 0
+              fi
+              if [ "$v1_declared" -gt 0 ]; then
+                if [ "$v1_unmatched" -eq 0 ]; then
+                  post success "CodeRabbit (v1 layout): ${v1_declared} actionable finding(s), every CodeRabbit thread on this commit resolved"; exit 0
+                fi
+                post failure "CodeRabbit posted ${v1_declared} actionable finding(s) on current head (v1 layout; not every finding has a CodeRabbit thread to resolve)"; exit 0
+              fi
+              if [ "$v1_threads" -eq 0 ] && [ "$v1_digit" = 0 ] && [ "$v1_heading" = 0 ]; then
+                post success "CodeRabbit: 0 actionable findings on current head (v1 layout)"; exit 0
+              fi
+              echo "CR finding gate: v1-layout review on ${SHA:0:12} declares no finding but shows a CodeRabbit thread, a count line or an Actionable heading; not settled"
+              return 1
+            fi
             # Shape 3 (2026-08-12 entry, observed #2002 round 12): a clean pass
             # that carries only nitpicks omits the "Actionable comments posted:
             # N" header from the review body entirely, while a review WITH
