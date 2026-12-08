@@ -1292,6 +1292,8 @@ add_executable(SmatchetTests
     Core/AiLuaPromptRateLimit.test.cpp
     Core/CliArgCoercion.test.cpp
     Core/CliExitCodes.test.cpp
+    # EmitEnvelope flushes stdout before returning (the Bucket-E lane read an unflushed, lost envelope as a collapse).
+    Core/CliEnvelopeEmit.test.cpp
     # Source-aware destructive guard (security audit 2026-06-13 #2/#3). Pure
     # trust predicate RequiresExplicitConfirm + IsAutomationSource live inline in
     # Source/Core/include/Commands/Command.h — no extra .cpp linked (the registry
@@ -1951,6 +1953,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/AiPrefsValidator.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Standalone/CliArgCoercion.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Standalone/CliExitCodes.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Standalone/CliEnvelope.cpp"
     # Natural-order key/issuekey sort — exercises CompareIssueKeyNatural
     # (inline in StringUtil.h) which CompareFieldValuesForSort dispatches to.
     Core/TicketGridModelKeySort.test.cpp
