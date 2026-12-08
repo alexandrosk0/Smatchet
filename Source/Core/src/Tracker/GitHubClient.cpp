@@ -55,7 +55,8 @@ const char* const kPrBaseLabel = "PR Base Branch";
 const char* const kPrMergeableLabel = "PR Mergeable";
 const char* const kPrDraftLabel = "PR Draft";
 
-const char* const kPatMissingError = "GitHub PAT not configured (set Preferences > Tracker > GitHub PAT)";
+const char* const kPatMissingError =
+    "GitHub PAT not configured (set Preferences > Tracker > Backend & credentials > Personal Access Token)";
 
 // True when the config anchors a Projects v2 board (owner + project number + PAT all
 // present) — the gate for every projects-v2 code path
@@ -921,7 +922,8 @@ TrackerError GitHubClient::UpdateIssueFields(const std::string& issueId, const n
         const TrackerConfig cfg = ConfigManager::Load();
         if (!ProjectV2Configured(cfg, auth)) {
             return fail(TrackerErrorInvalidRequest(
-                "GitHub project fields need Preferences > Tracker > GitHub owner + project number configured"));
+                "GitHub project fields need Owner and Project number set under Preferences > Tracker > Backend & "
+                "credentials"));
         }
         auto catalog = EnsureProjectV2Catalog(auth, cfg.GitHubOwner, cfg.GitHubProjectNumber);
         if (!catalog) {

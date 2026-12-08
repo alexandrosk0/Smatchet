@@ -83,7 +83,8 @@ ResolvedBugTarget ResolveBugReportTarget(const TrackerConfig& cfg, const std::st
     }
 
     if (cfg.BugReportGitHubOwner.empty() || cfg.BugReportGitHubRepo.empty()) {
-        out.Error = "Bug-report dev repo is not configured (set Preferences > Bug Report > owner/repo).";
+        out.Error = "Bug-report dev repo is not configured (set bugreport_github_owner and bugreport_github_repo, or "
+                    "bugreport_relay_url, in smatchet_config.json; the Preferences window has no bug-report page).";
         return out;
     }
     out.Owner = cfg.BugReportGitHubOwner;

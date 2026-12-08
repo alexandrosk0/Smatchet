@@ -420,6 +420,11 @@ class AppController : public IAppThreading,
     /// TEST SEAM (headless AppController tests): the next `TickAllContexts` checks the cache retention sweep at once
     /// instead of after the startup delay. No production caller.
     void MakeCacheRetentionCheckDueForTest() { nextRetentionCheckAt_ = std::chrono::steady_clock::now(); }
+    /// The next `count` cache-gate thread starts (the open or recreate worker, the parked-gate joiner) throw
+    /// std::system_error as an exhausted thread pool would. UI thread.
+    void FailCacheGateThreadStartsForTest(int count) { failCacheGateThreadStartsForTest_ = count; }
+    /// True while a gate whose worker could not start waits for its sync threads to be joined.
+    bool IsCacheGateParkedForTest() const { return parkedCacheGate_ != nullptr; }
     /// Before `Initialize`: false stops the one-time copy of a cache file left at an older location (an explicit
     /// `SMATCHET_USER_DATA` directory is a sandbox, not a place to adopt the user's real cache from).
     void SetLegacyCacheImportEnabled(bool enabled) { legacyCacheImportEnabled_ = enabled; }
@@ -1787,6 +1792,13 @@ class AppController : public IAppThreading,
     /// path: a sync-live pane's data is already fresh from its OWN context, so adopting its
     /// view on focus must not kick a redundant SyncWithBackend (Slice-3 follow-up).
     bool IsPaneSyncLive(const std::string& paneId) const;
+    /// UI thread. After the active Jira site switched to the one `cfg` names (#2446): re-arm the first-sync latch of
+    /// every pane context still on another Jira site or account, so the frame loop syncs it again on the active site.
+    /// The Jira client sends every request to the active site, so until it does such a pane shows one site's rows
+    /// while its writes reach the other. The sync's backend swap replaces its rows with the active site's cached ones;
+    /// nothing is cleared here. The focused context is left out when `skipFocused` (the caller syncs it itself); a
+    /// hidden pane syncs when it is shown. Returns how many contexts were re-armed.
+    std::size_t ResyncPanesOffActiveJiraSite(const TrackerConfig& cfg, bool skipFocused);
     /// UI thread. The JQL the pane context's most-recent kicked sync used (empty when the
     /// pane has no live context or its sync failed — the session-end deps hook clears it).
     /// The focus-switch path compares it against the adopted view's saved JQL: a mismatch
@@ -2419,6 +2431,30 @@ class AppController : public IAppThreading,
     std::atomic<long long> cacheRecreateHolderWaitMs_{5000}; ///< ReleaseWithdrawnCache_'s bounded waits (test seam)
     std::thread cacheRecreateWorker_;                        ///< joined by the next Start and by ~AppController
 
+    /// A cache gate whose worker could not start keeps the pane sync threads it took over here: the UI thread never
+    /// joins them (a request on the wire runs to its own timeout), and the gate stays up until a joiner has (each
+    /// service's EndCacheTeardown needs its old worker gone). `Finish` then runs on the UI thread. UI thread only.
+    struct ParkedCacheGate {
+        std::shared_ptr<std::vector<std::thread>> SyncThreads;
+        std::function<void()> Finish;
+    };
+    std::unique_ptr<ParkedCacheGate> parkedCacheGate_;
+    std::chrono::steady_clock::time_point parkedCacheGateRetryAt_; ///< the next joiner start attempt (UI thread)
+    /// Joins a parked gate's sync threads, then posts its `Finish`; joined by the next park, by
+    /// TickParkedCacheGate_ and by ~AppController.
+    std::thread cacheGateJoiner_;
+    int failCacheGateThreadStartsForTest_ = 0; ///< test seam: the next N gate thread starts throw (UI thread)
+    /// Starts a cache-gate worker or joiner; throws std::system_error when no thread can be created (or the test seam
+    /// says so).
+    std::thread StartCacheGateThread_(std::function<void()> body);
+    /// UI thread, from a gate whose worker could not start: runs `finish` now when no handed-out sync thread is still
+    /// joinable, otherwise parks both and starts a joiner (TickParkedCacheGate_ retries a start that fails again).
+    void ParkCacheGateSyncThreads_(std::shared_ptr<std::vector<std::thread>> syncThreads, std::function<void()> finish);
+    /// UI thread, once per frame: one null check unless a gate is parked.
+    void TickParkedCacheGate_();
+    /// Starts the joiner for the parked gate; false (and the gate stays parked) when it cannot start yet.
+    bool TryStartCacheGateJoiner_();
+
     std::string localCacheDbPath_;
     bool legacyCacheImportEnabled_ = true;           ///< set before Initialize; UI thread
     std::vector<std::string> legacyCacheCandidates_; ///< the planner's older locations; written once in InitConfig
@@ -2466,7 +2502,7 @@ class AppController : public IAppThreading,
     };
     /// UI thread: raises the gate, sets the state to Opening and starts the open on `cacheRecreateWorker_`; the
     /// completion is posted to the UI thread (FinishStartupCacheOpen_). A worker that cannot start degrades to a
-    /// memory-only cache at once.
+    /// memory-only cache, published once the pane sync threads it took over are joined off the UI thread.
     void LaunchStartupCacheOpen_(StartupCacheOpenRequest request);
     /// Worker: copies the best older cache file to `target` when it does not exist yet, recording the result on
     /// `outcome`; returns the path to open (the older file itself when it could not be copied just now).
@@ -2484,8 +2520,9 @@ class AppController : public IAppThreading,
     /// UI thread: delays the first check after a cache publish.
     void SeedCacheRetentionSchedule_();
     /// Worker: stamps the namespaces still in use and purges those unused for the retention age (queue tables never
-    /// touched); `cfg` names the trackers the configuration still reaches.
-    void RunCacheRetentionSweepOnWorker_(const std::weak_ptr<LocalCacheManager>& weakCache, const TrackerConfig& cfg);
+    /// touched). Once the sweep is due it reads the configuration and the saved panes itself, for the trackers they
+    /// still reach: the UI thread never loads the configuration for it.
+    void RunCacheRetentionSweepOnWorker_(const std::weak_ptr<LocalCacheManager>& weakCache);
     /// UI thread only. Never due until a cache publish seeds it (SeedCacheRetentionSchedule_).
     std::chrono::steady_clock::time_point nextRetentionCheckAt_ = std::chrono::steady_clock::time_point::max();
     std::atomic<bool> retentionSweepRunning_{false};

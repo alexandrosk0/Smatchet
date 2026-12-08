@@ -18,6 +18,7 @@
 #include "CachedTicketTypes.h"
 #include "SpreadsheetState.h"
 #include "TicketGridModel.h"
+#include "Tracker/QueryFacetClausesPure.h"
 #include "Ui/GridSearchBoxPure.h"
 
 #include <chrono>
@@ -104,6 +105,28 @@ struct GridPane {
     /// revision its selection and active cell were last expressed in, because a search that narrows the rows changes
     /// the shown order without touching the sort signature.
     std::uint64_t filteredRowsRevision = 0;
+    /// True when the last projection showed rows only through the title search's letters-in-order fallback (no row
+    /// held every word as typed). The search box then says it is showing close matches.
+    bool gridFilterCloseMatches = false;
+    /// The facet chips' parse of this pane's own view query (SmatchetGridFacetChipsUi.cpp), redone only when that
+    /// view's id, its query, the pane's backend (which decides the dialect) or the roster size changes, so the chip
+    /// row parses nothing per frame. `facetChipText` holds one button label per facetParse.Clauses entry (with its
+    /// "###" id), `facetOtherText` the tooltip of the "more conditions" or "Custom query" chip.
+    bool facetParsed = false;
+    /// True when the last chip-row draw read the memo from the live views store (the focused view, or a pane on the
+    /// same tracker), false when it read the pane's kick-time resolved snapshot, which keeps the saved query through an
+    /// unsaved apply and so is no sign that the view's query changed.
+    bool facetFromLiveView = false;
+    std::string facetSource;
+    std::string facetViewId;
+    std::string facetBackend;
+    std::size_t facetRosterSize = 0;
+    query_facets::FacetParse facetParse;
+    std::vector<std::string> facetChipText;
+    std::string facetOtherText;
+    std::string facetOtherLabel; ///< that chip's button label, with its "###" id
+    /// Frames left to open this pane's "+ Filter" menu (the grid.search.add_filter command); consumed by the chip row.
+    int gridFacetMenuFramesLeft = 0;
     /// Parent-issue hierarchy projection (populated only when the view's StoryGroupSort is on;
     /// empty otherwise so the row draw stays branch-free on the common path).
     std::vector<int> cachedDepths;                   ///< indexed by ticket index → nesting depth

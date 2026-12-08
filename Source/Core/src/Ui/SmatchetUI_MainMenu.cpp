@@ -160,6 +160,7 @@ void SmatchetUI::drawMainMenuBar(AppController& app, UiDrawSession& d) {
     drawMenuBarEditMenu(ctx);
     drawMenuBarSelectionMenu(ctx);
     drawMenuBarViewMenu(ctx);
+    drawMenuBarWindowsMenu(ctx);
 #if defined(SMATCHET_WITH_LUA_AUTOMATION)
     drawMenuBarRunMenu(ctx);
 #endif
@@ -201,7 +202,7 @@ void SmatchetUI::drawMainMenuBar(AppController& app, UiDrawSession& d) {
         ImGui::PopStyleColor();
     }
     ImGui::EndMainMenuBar();
-    // The layout-reset confirm modal latched by the Appearance items above is drawn from
+    // The layout-reset confirm modal latched by the View items above is drawn from
     // drawGlobalOverlays, NOT here: this menu-bar path is skipped in Zen mode (and in the
     // mobile shell), and a modal left in ImGui's popup stack without being submitted
     // blocks all mouse input invisibly (the Ctrl+M,Z chord can flip Zen mid-confirm).
@@ -339,9 +340,9 @@ void SmatchetUI::drawMenuBarSelectionMenu(MainMenuDrawCtx& ctx) {
     }
 }
 
-// Theme / Density / Font nested submenus inside Appearance. Each opens and closes its own
-// BeginMenu/EndMenu pair; runs inside the active Appearance scope (no scope of its own).
-void SmatchetUI::drawAppearanceThemeDensityFont(MainMenuDrawCtx& ctx) {
+// Theme / Density / Font nested submenus inside View. Each opens and closes its own
+// BeginMenu/EndMenu pair; runs inside the active View scope (no scope of its own).
+void SmatchetUI::drawViewMenuThemeDensityFont(MainMenuDrawCtx& ctx) {
     UiDrawSession& d = ctx.d;
     if (ImGui::BeginMenu("Theme")) {
         struct ThemeEntry {
@@ -414,12 +415,12 @@ void SmatchetUI::drawAppearanceThemeDensityFont(MainMenuDrawCtx& ctx) {
     }
 }
 
-// Panel Position nested submenu inside Appearance. Owns its own BeginMenu/EndMenu pair; runs
-// inside the active Appearance scope. Both entries (and the side-bar swap) currently apply
+// Panel Position nested submenu inside View. Owns its own BeginMenu/EndMenu pair; runs
+// inside the active View scope. Both entries (and the side-bar swap) currently apply
 // by resetting the whole window layout (dock rebuild is complex and fragile), which would
 // silently destroy a user-arranged layout — so the change is latched and confirmed via the
 // modal in drawLayoutResetConfirmModal before anything is destroyed.
-void SmatchetUI::drawAppearancePanelPosition(MainMenuDrawCtx& ctx) {
+void SmatchetUI::drawViewMenuPanelPosition(MainMenuDrawCtx& ctx) {
     UiDrawSession& d = ctx.d;
     if (ImGui::BeginMenu("Panel Position")) {
         if (ImGui::MenuItem("Bottom", nullptr, d.cfg.PanelDockSide == TrackerConfig::PanelPosition::Bottom)) {
@@ -534,11 +535,11 @@ void SmatchetUI::drawLayoutResetConfirmModal(UiDrawSession& d) {
     }
 }
 
-// View > Appearance submenu (themes, density, font, panel position, zoom, panel toggles).
+// View menu (themes, density, font, panel position, zoom, panel toggles).
 // Owns its own BeginMenu/EndMenu pair; nested theme/density/font/panel submenus own theirs.
-void SmatchetUI::drawMenuBarAppearanceMenu(MainMenuDrawCtx& ctx) {
+void SmatchetUI::drawMenuBarViewMenu(MainMenuDrawCtx& ctx) {
     UiDrawSession& d = ctx.d;
-    if (!ImGui::BeginMenu("Appearance")) {
+    if (!ImGui::BeginMenu("View")) {
         return;
     }
 #ifndef SMATCHET_EMBEDDED_IN_UNREAL
@@ -550,9 +551,9 @@ void SmatchetUI::drawMenuBarAppearanceMenu(MainMenuDrawCtx& ctx) {
         d.cfg.ZenMode = !d.cfg.ZenMode;
     }
     ImGui::Separator();
-    drawAppearanceThemeDensityFont(ctx);
+    drawViewMenuThemeDensityFont(ctx);
     ImGui::Separator();
-    drawAppearancePanelPosition(ctx);
+    drawViewMenuPanelPosition(ctx);
     {
         const char* swapLabel =
             d.cfg.PrimarySideBarOnRight ? "Move Primary Side Bar Left" : "Move Primary Side Bar Right";
@@ -647,13 +648,13 @@ void SmatchetUI::drawMenuBarAppearanceMenu(MainMenuDrawCtx& ctx) {
     ImGui::EndMenu();
 }
 
-// View menu — palette, toolbar, the Appearance submenu, window toggles, Recently Used
-// Views, and Reset Layout. Owns its own begin-menu and end-menu calls; delegates the
-// Appearance submenu and the window-toggle block to sub-helpers.
-void SmatchetUI::drawMenuBarViewMenu(MainMenuDrawCtx& ctx) {
+// Windows menu — palette, toolbar, window toggles, Recently Used Views, and Reset Layout.
+// Owns its own begin-menu and end-menu calls; delegates the window-toggle block to a
+// sub-helper.
+void SmatchetUI::drawMenuBarWindowsMenu(MainMenuDrawCtx& ctx) {
     AppController& app = ctx.app;
     UiDrawSession& d = ctx.d;
-    if (!ImGui::BeginMenu("View")) {
+    if (!ImGui::BeginMenu("Windows")) {
         return;
     }
     if (ImGui::MenuItem("Command Palette...", MenuShortcut(ctx, "ui.command_palette", "Ctrl+Shift+P").c_str())) {
@@ -670,9 +671,7 @@ void SmatchetUI::drawMenuBarViewMenu(MainMenuDrawCtx& ctx) {
     if (ImGui::MenuItem("Customize Toolbar...")) {
         toolbar_.OpenEditor();
     }
-    ImGui::Separator();
-    drawMenuBarAppearanceMenu(ctx);
-    drawMenuBarViewWindowToggles(ctx);
+    drawMenuBarWindowToggles(ctx);
     ImGui::Separator();
     // Recently Used Views submenu: lists the last 5 toggled view ids, oldest first.
     if (ImGui::BeginMenu("Recently Used Views")) {
@@ -710,14 +709,14 @@ void SmatchetUI::drawMenuBarViewMenu(MainMenuDrawCtx& ctx) {
     ImGui::EndMenu();
 }
 
-// Window-visibility toggle MenuItems inside the View menu (Views Dashboard through the
-// optional Scripts & Actions entry). Split out of drawMenuBarViewMenu to keep both under the
-// branch cap; runs inside the active View BeginMenu scope (no Begin/End pair of its own).
+// Window-visibility toggle MenuItems inside the Windows menu (Views Dashboard through the
+// optional Scripts & Actions entry). Split out of drawMenuBarWindowsMenu to keep both under the
+// branch cap; runs inside the active Windows BeginMenu scope (no Begin/End pair of its own).
 // Grouped by intent (Workspace / Diagnostics / Data / System) so the 13 toggles read as
 // four small clusters instead of one undifferentiated list. recentViews_.Touch ids are the
 // REGISTERED command ids (underscore scheme) — they are dispatched verbatim from the
 // Recently Used Views submenu, so a drifting id silently broke that menu.
-void SmatchetUI::drawMenuBarViewWindowToggles(MainMenuDrawCtx& ctx) {
+void SmatchetUI::drawMenuBarWindowToggles(MainMenuDrawCtx& ctx) {
     UiDrawSession& d = ctx.d;
     ImGui::SeparatorText("Workspace");
     if (ImGui::MenuItem(

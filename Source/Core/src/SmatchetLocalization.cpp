@@ -30,6 +30,11 @@ const TranslationEntry kEntries[] = {
     {"common.save", "Save", u8"Enregistrer"},
     {"common.save_sync", "Save & Sync", u8"Enregistrer et synchroniser"},
     {"common.cancel", "Cancel", u8"Annuler"},
+    {"common.discard", "Discard", u8"Abandonner"},
+    {"common.keep_editing", "Keep editing", u8"Continuer la saisie"},
+    {"toolbar.editor.discard_title", "Discard changes?", u8"Abandonner les modifications ?"},
+    {"toolbar.editor.discard_body", "Close the editor and drop the changes made to the toolbar?",
+     u8"Fermer l'éditeur et abandonner les modifications de la barre d'outils ?"},
     {"common.close", "Close", u8"Fermer"},
     {"common.clear", "Clear", u8"Effacer"},
     {"common.apply", "Apply", u8"Appliquer"},
@@ -101,6 +106,11 @@ const TranslationEntry kEntries[] = {
     {"menu.read_only_mode", "Read-Only Mode", u8"Mode lecture seule"},
     {"menu.preferences", "Preferences...", u8"Préférences..."},
     {"menu.performance", "Performance...", u8"Performances..."},
+    // Top-level menu. "View" is also the Assistant's active-view context checkbox, which means
+    // something else in French, so that label resolves by its own key below (first entry wins
+    // the English reverse lookup).
+    {"menu.view", "View", u8"Affichage"},
+    {"ai.context_block.view", "View", u8"Vue"},
     {"menu.windows", "Windows", u8"Fenêtres"},
     {"menu.open_views", "Open Views...", u8"Ouvrir les vues..."},
     {"menu.annotate_analysis", "Annotate...", u8"Annoter..."},
@@ -568,13 +578,13 @@ const TranslationEntry kEntries[] = {
      u8"Cet onglet possède ses propres boutons Save settings et Reload settings."},
     {"prefs.footer.save_sync.help",
      "Save & Sync writes the Tracker tab (and optional Integrations tab when enabled in this build) to "
-     "disk and refreshes the tracker connection. Assistant, Whisper, Local data, Appearance, and template "
+     "disk and refreshes the tracker connection. Assistant, Whisper, Local database, Appearance, and template "
      "settings save automatically when changed. MCP runtime status: Automation -> Agent Bridge (MCP)... "
      "Log level and verbose logging: Inspect -> Runtime Log. The Annotate Analysis tab has its own Save "
      "settings and Reload settings buttons.",
      u8"Enregistrer & synchroniser écrit l'onglet Tracker (et l'onglet Integrations si activé dans "
      u8"cette version) sur le disque et actualise la connexion au tracker. Les réglages Assistant, "
-     u8"Whisper, Données locales, Apparence et modèles s'enregistrent automatiquement dès "
+     u8"Whisper, Base locale, Apparence et modèles s'enregistrent automatiquement dès "
      u8"modification. État d'exécution MCP : Automation -> Agent Bridge (MCP)... Niveau de "
      u8"journalisation et journaux détaillés : Inspect -> Runtime Log. L'onglet Annotate Analysis "
      u8"possède ses propres boutons Save settings et Reload settings."},
@@ -725,6 +735,11 @@ const TranslationEntry kEntries[] = {
      "Save to rewrite it.",
      u8"Votre fichier de paramètres (%s) n'a pas pu être lu ; les valeurs par défaut sont utilisées. Corrigez le "
      u8"fichier, ou ouvrez les Préférences et enregistrez pour le réécrire."},
+    {"config.write_failed",
+     "Some settings could not be saved to disk (see the log). If this persists, check free disk space and that the "
+     "settings files are not locked.",
+     u8"Certains paramètres n'ont pas pu être enregistrés sur le disque (voir le journal). Si le problème "
+     u8"persiste, vérifiez l'espace disque libre et que les fichiers de paramètres ne sont pas verrouillés."},
     {"updates.check_failed",
      "Update check failed — check your network connection and try again. You can also download releases from the "
      "GitHub page.",
@@ -733,24 +748,24 @@ const TranslationEntry kEntries[] = {
     {"prefs.assistant.test_internal_error", "the request could not be completed — check the endpoint URL and try again",
      u8"la requête n'a pas pu aboutir — vérifiez l'URL du point d'accès et réessayez"},
     {"fieldedit.cache_unavailable",
-     "Local cache is unavailable, so this edit cannot be applied. Restart Smatchet or check Settings -> Preferences "
-     "-> Local data.",
+     "Local cache is unavailable, so this edit cannot be applied. Restart Smatchet or check Preferences "
+     "-> General -> Local database.",
      u8"Le cache local est indisponible ; cette modification ne peut pas être appliquée. Redémarrez Smatchet ou "
-     u8"vérifiez Paramètres -> Préférences -> Données locales."},
+     u8"vérifiez Préférences -> Général -> Base locale."},
     {"offline.cache_recreating",
      "The local database is being recreated, so this cannot be queued offline right now. Retry in a moment.",
      u8"La base de données locale est en cours de recréation : cela ne peut pas être mis en file hors ligne "
      u8"pour l'instant. Réessayez dans un instant."},
     {"offline.cache_unavailable",
-     "Local cache is unavailable, so this edit cannot be queued offline. Restart Smatchet or check Settings -> "
-     "Preferences -> Local data.",
+     "Local cache is unavailable, so this edit cannot be queued offline. Restart Smatchet or check Preferences -> "
+     "General -> Local database.",
      u8"Le cache local est indisponible ; cette modification ne peut pas être mise en file hors ligne. Redémarrez "
-     u8"Smatchet ou vérifiez Paramètres -> Préférences -> Données locales."},
+     u8"Smatchet ou vérifiez Préférences -> Général -> Base locale."},
     {"offline.cache_session_only",
-     "The local database could not be opened, so this cannot be queued offline. Restart Smatchet or check Settings "
-     "-> Preferences -> Local data.",
+     "The local database could not be opened, so this cannot be queued offline. Restart Smatchet or check Preferences "
+     "-> General -> Local database.",
      u8"La base de données locale n'a pas pu être ouverte : cela ne peut pas être mis en file hors ligne. Redémarrez "
-     u8"Smatchet ou vérifiez Paramètres -> Préférences -> Données locales."},
+     u8"Smatchet ou vérifiez Préférences -> Général -> Base locale."},
     {"offline.cache_opening",
      "The local database is still opening, so this cannot be queued offline right now. Retry in a moment.",
      u8"La base de données locale est encore en cours d'ouverture : cela ne peut pas être mis en file hors ligne "
@@ -880,8 +895,8 @@ const TranslationEntry kEntries[] = {
      u8"Les modifications prennent effet après un redémarrage."},
     {"prefs.save_hint.explicit_save", "Use this section's Save button to apply.",
      u8"Utilisez le bouton « Enregistrer » de cette section pour appliquer."},
-    {"prefs.save_hint.annotate_detached", "Changes save via the Annotate section's own Save buttons.",
-     u8"Les modifications s'enregistrent avec les boutons « Enregistrer » de la section « Annoter »."},
+    {"prefs.save_hint.annotate_detached", "Changes save when you finish editing a field.",
+     u8"Les modifications s'enregistrent dès que vous terminez la saisie d'un champ."},
     {"prefs.search.hint", "Search settings...", u8"Rechercher dans les paramètres..."},
     {"prefs.search.clear", "Clear search", u8"Effacer la recherche"},
     // The slider's value format: SliderInt translates it by its English source, with the specifier guard.
@@ -1083,8 +1098,8 @@ const TranslationEntry kEntries[] = {
     {"mcp.select_copy", "Select text below and use Ctrl+C to copy.",
      u8"Sélectionnez le texte ci-dessous et utilisez Ctrl+C pour copier."},
     {"mcp.recent_actions", "Recent actions", u8"Actions récentes"},
-    {"mcp.edit_prefs", "Edit MCP fields in Preferences → Integrations.",
-     u8"Modifiez les champs MCP dans Préférences → Intégrations."},
+    {"mcp.edit_prefs", "Edit MCP fields in Preferences → Connections → MCP server.",
+     u8"Modifiez les champs MCP dans Préférences → Connexions → Serveur MCP."},
 
     {"lua.clear", "Clear", u8"Effacer"},
     {"lua.copy_clipboard", "Copy to Clipboard", u8"Copier dans le presse-papiers"},
@@ -1228,11 +1243,11 @@ const TranslationEntry kEntries[] = {
      u8"Cette combinaison est réservée par le système d'exploitation"},
     {"whisper.preferences.hotkeyErrorParse", "Could not parse the captured key combo",
      u8"Impossible d'analyser la combinaison capturée"},
-    {"whisper.statusBar.recording", "\xE2\x97\x8F REC", u8"\xE2\x97\x8F REC"},
+    {"whisper.statusBar.recording", "\xE2\x97\x8F REC", "\xE2\x97\x8F REC"},
     {"whisper.statusBar.recordingTooltip",
      "Recording for dictation — release hotkey to transcribe; press Esc to cancel",
      u8"Enregistrement de dictée — relâchez la touche pour transcrire ; Échap pour annuler"},
-    {"whisper.overlay.recordingLabel", "\xE2\x97\x8F REC", u8"\xE2\x97\x8F REC"},
+    {"whisper.overlay.recordingLabel", "\xE2\x97\x8F REC", "\xE2\x97\x8F REC"},
     {"whisper.overlay.holdHint", "hold hotkey", u8"maintenez la touche"},
     {"whisper.overlay.cancelButton", "Cancel (Esc)", u8"Annuler (Échap)"},
     {"whisper.preferences.apiKey", "OpenAI API key (cloud mode)", u8"Clé API OpenAI (mode cloud)"},
@@ -1391,13 +1406,62 @@ const TranslationEntry kEntries[] = {
     {"quickcreate.discard", "Discard", u8"Abandonner"},
     {"quickcreate.needs_summary_and_project", "Type a summary and pick a project to create the issue.",
      u8"Saisissez un résumé et choisissez un projet pour créer le ticket."},
+    {"quickcreate.needs_summary", "Type a summary to create the issue.", u8"Saisissez un résumé pour créer le ticket."},
+    {"quickcreate.needs_project", "Pick a project to create the issue.",
+     u8"Choisissez un projet pour créer le ticket."},
     {"quickcreate.keep_editing", "Keep editing", u8"Continuer la saisie"},
     {"draft.create_tooltip", "Create the issue (Ctrl+Enter in any field)",
      u8"Créer le ticket (Ctrl+Entrée dans n'importe quel champ)"},
     {"draft.cancel_tooltip", "Discard the draft (Esc in any field)",
      u8"Abandonner le brouillon (Échap dans n'importe quel champ)"},
-    {"gridsearch.hint_keys", "Search issues: key, query, or title text (Ctrl+F)",
-     u8"Rechercher des tickets : clé, requête ou texte du titre (Ctrl+F)"},
+    {"gridsearch.recent_queries", "Recent queries", u8"Requêtes récentes"},
+    {"gridsearch.close_matches", "No title has every word as typed: showing close matches",
+     u8"Aucun titre ne contient tous les mots tels que saisis : correspondances proches affichées"},
+    {"gridsearch.hint_keys", "Search issues: key, query (status = Done), or title text (Ctrl+F)",
+     u8"Rechercher des tickets : clé, requête (status = Done) ou texte du titre (Ctrl+F)"},
+    {"gridfacet.field.status", "Status", u8"Statut"},
+    {"gridfacet.field.assignee", "Assignee", u8"Responsable"},
+    {"gridfacet.field.labels", "Labels", u8"Étiquettes"},
+    {"gridfacet.field.priority", "Priority", u8"Priorité"},
+    {"gridfacet.field.issuetype", "Type", u8"Type"},
+    {"gridfacet.field.component", "Component", u8"Composant"},
+    {"gridfacet.field.fixversion", "Fix version", u8"Version corrective"},
+    {"gridfacet.field.resolution", "Resolution", u8"Résolution"},
+    {"gridfacet.field.reporter", "Reporter", u8"Rapporteur"},
+    {"gridfacet.field.project", "Project", u8"Projet"},
+    {"gridfacet.field.team", "Team", u8"Équipe"},
+    {"gridfacet.chip", "%s: %s", u8"%s : %s"},
+    {"gridfacet.chip_not", "%s is not: %s", u8"%s n'est pas : %s"},
+    {"gridfacet.me_short", "me", u8"moi"},
+    {"gridfacet.me", "Me (the signed-in user)", u8"Moi (l'utilisateur connecté)"},
+    {"gridfacet.add", "+ Filter", u8"+ Filtre"},
+    {"gridfacet.add_tooltip", "Add a condition to this view's query",
+     u8"Ajouter une condition à la requête de cette vue"},
+    {"gridfacet.remove", "Remove this condition (Delete)", u8"Retirer cette condition (Suppr)"},
+    {"gridfacet.custom_query", "Custom query", u8"Requête personnalisée"},
+    {"gridfacet.one_more", "1 more condition", u8"1 autre condition"},
+    {"gridfacet.n_more", "%d more conditions", u8"%d autres conditions"},
+    {"gridfacet.ignored_short", "Partly ignored", u8"En partie ignorée"},
+    {"gridfacet.ignored", "This tracker will ignore part of the query: %s",
+     u8"Ce tracker ignorera une partie de la requête : %s"},
+    {"gridfacet.locked", "This query already has a condition on this field that the chips cannot edit",
+     u8"Cette requête contient déjà sur ce champ une condition que les filtres ne peuvent pas modifier"},
+    {"gridfacet.value_unsupported",
+     "This tracker cannot read this value in a filter (a double quote, or a comma in a list)",
+     u8"Ce tracker ne peut pas lire cette valeur dans un filtre (un guillemet, ou une virgule dans une liste)"},
+    {"gridfacet.clear_all", "Clear all", u8"Tout effacer"},
+    {"gridfacet.no_saved_values", "No saved values while the tracker is offline.",
+     u8"Aucune valeur enregistrée tant que le tracker est hors ligne."},
+    {"gridfacet.block.plane", "A Plane view query filters by issue key only, so it takes no filter conditions.",
+     u8"Une requête de vue Plane ne filtre que par clé de ticket : elle n'accepte pas de condition de filtre."},
+    {"gridfacet.block.no_view", "This pane's view is not loaded yet.",
+     u8"La vue de ce volet n'est pas encore chargée."},
+    {"gridfacet.block.custom",
+     "This tracker would drop the parentheses a new condition needs around this query. Edit it in the search box.",
+     u8"Ce tracker supprimerait les parenthèses qu'une nouvelle condition exige autour de cette requête. "
+     u8"Modifiez-la dans la zone de recherche."},
+    {"gridfacet.source_changed", "The view changed. Pick the filter again.",
+     u8"La vue a changé. Choisissez à nouveau le filtre."},
 
     // UX critique pass 2 (UX_DESIGN_CRITIQUE.md §8) — confirmation guards, probe verdicts,
     // and feedback strings added by the pass-2 implementation.
@@ -1539,17 +1603,17 @@ const TranslationEntry kEntries[] = {
     {"prefs.search.showing", "showing", u8"affichage"},
     {"prefs.search.no_match", "No settings match.", u8"Aucun paramètre ne correspond."},
     {"prefs.tracker.close_guard.body",
-     "The Tracker tab has unsaved edits. Save & Sync applies them; closing without saving discards them.",
-     u8"L'onglet Suivi contient des modifications non enregistrées. Save & Sync les applique ; fermer sans "
+     "The Tracker settings have unsaved edits. Save & Sync applies them; closing without saving discards them.",
+     u8"Les réglages de Suivi contiennent des modifications non enregistrées. Save & Sync les applique ; fermer sans "
      u8"enregistrer les abandonne."},
     {"prefs.mcp.close_guard.body",
      "The MCP section has unsaved edits. Save & Sync applies them; closing without saving discards them.",
      u8"La section MCP contient des modifications non enregistrées. Save & Sync les applique ; fermer sans "
      u8"enregistrer les abandonne."},
     {"prefs.close_guard.body",
-     "The Tracker tab and the MCP section have unsaved edits. Save & Sync applies them; closing without saving "
-     "discards them.",
-     u8"L'onglet Suivi et la section MCP contiennent des modifications non enregistrées. Save & Sync les "
+     "The Tracker settings and the MCP section have unsaved edits. Save & Sync applies them; closing without "
+     "saving discards them.",
+     u8"Les réglages de Suivi et la section MCP contiennent des modifications non enregistrées. Save & Sync les "
      u8"applique ; fermer sans enregistrer les abandonne."},
     {"prefs.assistant.close_guard.body",
      "The Assistant settings have unsaved edits. Save & Sync applies them; closing without saving discards them.",
@@ -1586,10 +1650,10 @@ const TranslationEntry kEntries[] = {
     {"keybindings.editor.needs_modifier", "Include Ctrl, Alt, or Win (Shift alone types text) - or an F-key alone.",
      u8"Incluez Ctrl, Alt ou Win (Maj seul saisit du texte) - ou une touche F seule."},
     {"keybindings.editor.resetConfirm",
-     "Replace all %d shortcuts with the defaults? Custom bindings are lost immediately (this tab saves "
+     "Replace all %d shortcuts with the defaults? Custom bindings are lost immediately (shortcuts save "
      "automatically).",
      u8"Remplacer les %d raccourcis par les valeurs par défaut ? Les raccourcis personnalisés sont perdus "
-     u8"immédiatement (cet onglet enregistre automatiquement)."},
+     u8"immédiatement (les raccourcis s'enregistrent automatiquement)."},
     {"keybindings.editor.resetConfirmYes", "Reset to defaults", u8"Rétablir les valeurs par défaut"},
     {"keybindings.editor.resetConfirmNo", "Keep my shortcuts", u8"Conserver mes raccourcis"},
     {"layoutReset.confirm.generic", "This appearance change resets the window layout.",
@@ -1613,20 +1677,25 @@ const TranslationEntry kEntries[] = {
     {"statusbar.rows_many", "%d rows", u8"%d lignes"},
     {"statusbar.rows_filtered_one", "%d of %d row", u8"%d sur %d ligne"},
     {"statusbar.rows_filtered_many", "%d of %d rows", u8"%d sur %d lignes"},
+    {"statusbar.tip_no_rows",
+     "UI font size and active theme — change them in the View menu.\n"
+     "Frame-rate metrics live in the Performance window.",
+     u8"Taille de police de l'interface et thème actif — modifiez-les dans le menu Affichage.\n"
+     u8"Les mesures de fréquence d'images se trouvent dans la fenêtre Performances."},
     {"statusbar.rows_tip_filtered",
      "Rows the focused grid shows after its search, filter or hidden parents, of the grid's rows.\n"
-     "UI font size and active theme — change them under View > Appearance.\n"
+     "UI font size and active theme — change them in the View menu.\n"
      "Frame-rate metrics live in the Performance window.",
      u8"Lignes affichées par la grille active après sa recherche, son filtre ou ses parents masqués, "
      u8"sur les lignes de la grille.\n"
-     u8"Taille de police de l'interface et thème actif — modifiez-les dans Affichage > Apparence.\n"
+     u8"Taille de police de l'interface et thème actif — modifiez-les dans le menu Affichage.\n"
      u8"Les mesures de fréquence d'images se trouvent dans la fenêtre Performances."},
     {"statusbar.rows_tip_loaded",
      "Loaded rows in the focused grid; nothing is narrowing them.\n"
-     "UI font size and active theme — change them under View > Appearance.\n"
+     "UI font size and active theme — change them in the View menu.\n"
      "Frame-rate metrics live in the Performance window.",
      u8"Lignes chargées dans la grille active ; rien ne les restreint.\n"
-     u8"Taille de police de l'interface et thème actif — modifiez-les dans Affichage > Apparence.\n"
+     u8"Taille de police de l'interface et thème actif — modifiez-les dans le menu Affichage.\n"
      u8"Les mesures de fréquence d'images se trouvent dans la fenêtre Performances."},
     {"statusbar.conn.online.tip", "Connected and authenticated to the tracker backend.",
      u8"Connecté et authentifié auprès du backend de suivi."},

@@ -14,7 +14,8 @@
 //   - About: the keyboard starts on Close, Esc closes.
 //   - Update Available: the keyboard starts on Later, so Enter installs and skips nothing; Esc is Later.
 //   - Customize Toolbar: Add command puts the caret in the command filter; with an edit made Esc only
-//     leaves the field and never discards the edit (Cancel does); untouched, Esc closes and Ctrl+Enter saves.
+//     leaves the field, and Esc with no field to leave or Cancel asks "Discard changes?" first (#121);
+//     untouched, Esc closes and Ctrl+Enter saves.
 //
 // The caret-return harness draws its own host window with a field and its own modal through BeginDialog,
 // so it does not depend on which app window holds a text field; ServiceDialogFocusReturn runs from the
@@ -268,6 +269,7 @@ void CheckPaletteGivesCaretBack(ImGuiTestContext* ctx) {
 const char* kAboutTitle = "About Smatchet";
 const char* kUpdateTitle = "Update Available###AppUpdateAvailable";
 const char* kToolbarTitle = "Customize Toolbar###SmatchetToolbarEditor";
+const char* kToolbarDiscardTitle = "Discard changes?###SmatchetToolbarDiscard";
 
 void CheckAboutKeys(ImGuiTestContext* ctx) {
     g_ui.appUpdateModalOpen = false;
@@ -328,7 +330,7 @@ bool DesktopToolbarShown(ImGuiTestContext* ctx) {
 
 bool OpenToolbarEditor(ImGuiTestContext* ctx) {
     g_ui.appUpdateModalOpen = false;
-    // The toolbar's own context menu: the View menu does not stay open across the engine's menu navigation.
+    // The toolbar's own context menu: it stays reachable while the first-launch gate disables the Windows menu.
     ctx->MouseMove("//##SmatchetToolbar");
     ctx->MouseClick(ImGuiMouseButton_Right);
     ctx->ItemClick("//$FOCUSED/Customize Toolbar...");
@@ -365,17 +367,27 @@ void CheckToolbarEditorKeys(ImGuiTestContext* ctx) {
     const ImGuiInputTextState& state = GImGui->InputTextState;
     IM_CHECK(state.ID != 0);
 
-    // An edit was made, so Esc only leaves the field, and a second Esc does not throw the edit away; Cancel
-    // does, and nothing is saved.
+    // An edit was made, so Esc only leaves the field, and a second Esc asks before throwing the edit away
+    // (#121); Esc on the question keeps the edit. Cancel asks too, and Discard closes with nothing saved.
     ctx->KeyPress(ImGuiKey_Escape);
     ctx->Yield(2);
     IM_CHECK(WindowIsLive(kToolbarTitle));
     IM_CHECK(!CaretInToolbarEditor());
     ctx->KeyPress(ImGuiKey_Escape);
+    IM_CHECK(YieldUntil(ctx, [] { return WindowIsLive(kToolbarDiscardTitle); }, 10));
+    IM_CHECK(WindowIsLive(kToolbarTitle));
+    ctx->Yield(2); // the question reads Esc once it has had the keyboard
+    ctx->KeyPress(ImGuiKey_Escape);
+    IM_CHECK(YieldUntil(ctx, [] { return !WindowIsLive(kToolbarDiscardTitle); }, 10));
     ctx->Yield(4);
     IM_CHECK(WindowIsLive(kToolbarTitle));
+    IM_CHECK(!WindowIsLive(kToolbarDiscardTitle));
     ctx->SetRef(kToolbarTitle);
     ctx->ItemClick("**/Cancel");
+    IM_CHECK(YieldUntil(ctx, [] { return WindowIsLive(kToolbarDiscardTitle); }, 10));
+    IM_CHECK(WindowIsLive(kToolbarTitle));
+    ctx->SetRef(kToolbarDiscardTitle);
+    ctx->ItemClick("**/Discard");
     IM_CHECK(YieldUntil(ctx, [] { return !WindowIsLive(kToolbarTitle); }, 30));
     IM_CHECK_EQ(g_ui.cfg.Toolbar.Buttons.size(), buttonsBefore);
 

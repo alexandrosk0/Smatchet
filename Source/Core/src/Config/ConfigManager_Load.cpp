@@ -25,6 +25,7 @@
 #include <iterator>
 #include <mutex>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 using smatchet::config_detail::GetCachedConfigRef;
@@ -261,6 +262,53 @@ void LoadInheritFieldIds(const nlohmann::json& j, const char* key, std::vector<s
     }
 }
 
+// The command ids each keybinding seed / widen migration adds default combos to. The migrations
+// below and the collision repair (RepairMigratedChordCollisionsV1) read the same lists, so the repair
+// cannot miss a command a migration seeds.
+const char* const kMenuShortcutV1Ids[] = {"ui.zoom.in",
+                                          "ui.zoom.out",
+                                          "ui.zoom.reset",
+                                          "ui.open_view",
+                                          "grid.clear_selection",
+                                          "view.toggle.views_dashboard",
+                                          "view.toggle.log",
+                                          "view.toggle.backend_audit",
+                                          "view.toggle.source_annotate"};
+const char* const kMenuShortcutV2Ids[] = {"view.toggle.notifications"};
+const char* const kQuickCreateIds[] = {"issue.quick_create.open"};
+const char* const kGestureIds[] = {"ui.list.move_up",    "ui.list.move_down", "ui.list.remove",   "ui.splitter.grow",
+                                   "ui.splitter.shrink", "view.panel.grow",   "view.panel.shrink"};
+const char* const kGridSearchFocusIds[] = {"grid.search.focus"};
+const char* const kZoomIds[] = {"ui.zoom.in", "ui.zoom.out", "ui.zoom.reset"};
+const char* const kActionKeyIds[] = {"preferences.search.focus", "view.next", "view.previous"};
+
+struct SeededCommandIds {
+    const char* flagKey;
+    const char* const* ids;
+    std::size_t count;
+};
+
+const SeededCommandIds kSeededCommandIds[] = {
+    {"migrated_menu_shortcuts_v1", kMenuShortcutV1Ids, std::extent<decltype(kMenuShortcutV1Ids)>::value},
+    {"migrated_menu_shortcuts_v2", kMenuShortcutV2Ids, std::extent<decltype(kMenuShortcutV2Ids)>::value},
+    {"migrated_quick_create_hotkey_v1", kQuickCreateIds, std::extent<decltype(kQuickCreateIds)>::value},
+    {"migrated_gesture_keys_v1", kGestureIds, std::extent<decltype(kGestureIds)>::value},
+    {"migrated_grid_search_focus_hotkey_v1", kGridSearchFocusIds, std::extent<decltype(kGridSearchFocusIds)>::value},
+    {"migrated_multi_hotkey_zoom_v1", kZoomIds, std::extent<decltype(kZoomIds)>::value},
+    {"migrated_multi_hotkey_zoom_v2", kZoomIds, std::extent<decltype(kZoomIds)>::value},
+    {"migrated_multi_hotkey_zoom_v3", kZoomIds, std::extent<decltype(kZoomIds)>::value},
+    {"migrated_action_keys_v1", kActionKeyIds, std::extent<decltype(kActionKeyIds)>::value},
+};
+
+bool IsSeededId(const char* const* ids, std::size_t count, const std::string& commandId) {
+    for (std::size_t i = 0; i < count; ++i) {
+        if (commandId == ids[i]) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // One-shot migration: fold the legacy BugReportHotkey / BugReportHotkeyEnabled pair into the
 // keybinding registry ("app.bug_report.open"). The registry became authoritative for the
 // bug-report shortcut when it became rebindable, but Defaults() seeded "Ctrl+Shift+B" regardless of
@@ -363,25 +411,11 @@ void MigrateMenuShortcutKeybindingsV1(const nlohmann::json& j, TrackerConfig& cf
     if (cfg.MigratedMenuShortcutsV1) {
         return;
     }
-    static const char* const kNewCommandIds[] = {"ui.zoom.in",
-                                                 "ui.zoom.out",
-                                                 "ui.zoom.reset",
-                                                 "ui.open_view",
-                                                 "grid.clear_selection",
-                                                 "view.toggle.views_dashboard",
-                                                 "view.toggle.log",
-                                                 "view.toggle.backend_audit",
-                                                 "view.toggle.source_annotate"};
     const KeybindingsConfig defaults = KeybindingsConfig::Defaults();
     int seeded = 0;
     for (const Keybinding& def : defaults.Bindings) {
-        bool isNew = false;
-        for (const char* id : kNewCommandIds) {
-            if (def.CommandId == id) {
-                isNew = true;
-                break;
-            }
-        }
+        const bool isNew =
+            IsSeededId(kMenuShortcutV1Ids, std::extent<decltype(kMenuShortcutV1Ids)>::value, def.CommandId);
         if (isNew && cfg.Keybindings.FindBindingIndex(def.CommandId, def.ArgsJson) < 0 &&
             SeedDefaultRowSkippingHeldChords(cfg.Keybindings, def, "migrated_menu_shortcuts_v1")) {
             ++seeded;
@@ -464,19 +498,10 @@ void MigrateGestureKeybindingsV1(const nlohmann::json& j, TrackerConfig& cfg) {
     if (cfg.MigratedGestureKeysV1) {
         return;
     }
-    static const char* const kGestureCommandIds[] = {"ui.list.move_up",  "ui.list.move_down",  "ui.list.remove",
-                                                     "ui.splitter.grow", "ui.splitter.shrink", "view.panel.grow",
-                                                     "view.panel.shrink"};
     const KeybindingsConfig defaults = KeybindingsConfig::Defaults();
     int seeded = 0;
     for (const Keybinding& def : defaults.Bindings) {
-        bool isGesture = false;
-        for (const char* id : kGestureCommandIds) {
-            if (def.CommandId == id) {
-                isGesture = true;
-                break;
-            }
-        }
+        const bool isGesture = IsSeededId(kGestureIds, std::extent<decltype(kGestureIds)>::value, def.CommandId);
         if (isGesture && cfg.Keybindings.FindBindingIndex(def.CommandId, def.ArgsJson) < 0 &&
             SeedDefaultRowSkippingHeldChords(cfg.Keybindings, def, "migrated_gesture_keys_v1")) {
             ++seeded;
@@ -645,10 +670,9 @@ void MigrateZoomHotkeyAliasesV3(const nlohmann::json& j, TrackerConfig& cfg) {
     if (cfg.MigratedMultiHotkeyZoomV3) {
         return;
     }
-    static const char* const kZoomCmds[] = {"ui.zoom.in", "ui.zoom.out", "ui.zoom.reset"};
     const KeybindingsConfig defaults = KeybindingsConfig::Defaults();
     int appended = 0;
-    for (const char* commandId : kZoomCmds) {
+    for (const char* commandId : kZoomIds) {
         const int idx = cfg.Keybindings.FindBindingIndex(commandId, "{}");
         const int di = defaults.FindBindingIndex(commandId, "{}");
         if (idx < 0 || di < 0) {
@@ -687,7 +711,7 @@ void MigrateActionKeysV1(const nlohmann::json& j, TrackerConfig& cfg) {
     }
     const KeybindingsConfig defaults = KeybindingsConfig::Defaults();
     int seeded = 0;
-    for (const char* commandId : {"preferences.search.focus", "view.next", "view.previous"}) {
+    for (const char* commandId : kActionKeyIds) {
         const int di = defaults.FindBindingIndex(commandId, "{}");
         if (di < 0 || cfg.Keybindings.FindBindingIndex(commandId, "{}") >= 0) {
             continue;
@@ -722,6 +746,51 @@ void MarkKeybindingMigrationsAppliedForFreshProfile(TrackerConfig& cfg) {
     cfg.MigratedMultiHotkeyZoomV2 = true;
     cfg.MigratedMultiHotkeyZoomV3 = true;
     cfg.MigratedActionKeysV1 = true;
+    // Nothing ran before these flags, so there is no collision for RepairMigratedChordCollisionsV1 to undo.
+    cfg.RepairedMigratedChordCollisionsV1 = true;
+}
+
+// One-time repair (repaired_migrated_chord_collisions_v1) for configs that ran the seed / widen
+// migrations above before they skipped a chord another command already held: such a config can hold
+// one chord on two enabled commands, and dispatch fires both. For the command ids of every flag that
+// was ALREADY true on disk, RepairSeededChordCollisions takes a seeded default chord off the seeded
+// row when another command holds it as a non-default (user) chord, and erases a row it leaves with no
+// combo. Each removal is logged; there is no UI notice.
+// The gate must read the flags from `j` (what an earlier build ran), never cfg.Migrated*: the
+// migrations above set those true on this load. Running after them is deliberate: a row they seed on
+// this load skips held chords so it cannot collide, and a same-load bug-report fold that lands on an
+// earlier seed is still caught. Scope: a profile created on a build that has this repair is never
+// repaired. Its first load skips LoadListFields (empty JSON), and
+// MarkKeybindingMigrationsAppliedForFreshProfile marks this repair applied along with the migrations.
+// Like every migration flag here, the repaired flag persists only when the config is next saved.
+// Until then each load runs the repair again on the same on-disk table and gets the same result.
+void RepairMigratedChordCollisionsV1(const nlohmann::json& j, TrackerConfig& cfg) {
+    cfg.RepairedMigratedChordCollisionsV1 = j.value("repaired_migrated_chord_collisions_v1", false);
+    if (cfg.RepairedMigratedChordCollisionsV1) {
+        return;
+    }
+    std::vector<std::string> eligible;
+    for (const SeededCommandIds& seeded : kSeededCommandIds) {
+        if (!j.value(seeded.flagKey, false)) {
+            continue;
+        }
+        for (std::size_t i = 0; i < seeded.count; ++i) {
+            if (std::find(eligible.begin(), eligible.end(), seeded.ids[i]) == eligible.end()) {
+                eligible.push_back(seeded.ids[i]);
+            }
+        }
+    }
+    if (!eligible.empty()) {
+        std::vector<KeybindingChordRemoval> removals;
+        RepairSeededChordCollisions(cfg.Keybindings, KeybindingsConfig::Defaults(), eligible, &removals);
+        for (const KeybindingChordRemoval& r : removals) {
+            LOG_INFO("ConfigManager: removed %s from \"%s\" %s: \"%s\" also holds it%s "
+                     "(repaired_migrated_chord_collisions_v1)",
+                     r.Hotkey.c_str(), r.CommandId.c_str(), r.ArgsJson.c_str(), r.HolderCommandId.c_str(),
+                     r.RowErased ? "; the row had no other shortcut and was removed" : "");
+        }
+    }
+    cfg.RepairedMigratedChordCollisionsV1 = true;
 }
 
 // First-run Lua script consent gate. Hand-parsed (path + sha-256 objects) so the pure
@@ -864,6 +933,8 @@ void LoadListFields(const nlohmann::json& j, TrackerConfig& cfg) {
     MigrateZoomHotkeyAliasesV3(j, cfg);
     // After the zoom passes, which only touch zoom rows; seeds whole rows copied from Defaults().
     MigrateActionKeysV1(j, cfg);
+    // Last, after every seed and widening (see the function for why).
+    RepairMigratedChordCollisionsV1(j, cfg);
 }
 
 // Route SMATCHET_TRACKER_TOKEN / SMATCHET_TRACKER_BASE_URL to the active backend's

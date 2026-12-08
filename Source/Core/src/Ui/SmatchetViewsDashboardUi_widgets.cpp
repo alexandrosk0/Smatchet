@@ -289,6 +289,24 @@ void DrawJqlProjectPill(AppController& app, UiDrawSession& d) {
         ImGui::EndPopup();
     }
 }
+
+// The rows an empty Views editor lists: the recent queries of the focused pane's tracker, newest first. A row fills
+// the editor (the buffer is empty, so the insert spans nothing) and does not apply.
+void RefillViewQueryRecents(const AppController& app, UiDrawSession& d) {
+    QuerySuggestBuild build;
+    build.ReplaceStart = 0;
+    build.ReplaceEnd = 0;
+    const std::string scope =
+        smatchet::recents::MakeScopeKey(app.FocusedCacheBackendKey(), smatchet::recents::kQueryScopeFieldId);
+    for (const std::string& q : smatchet::recents::SharedGet(scope)) {
+        QuerySuggestion row;
+        row.Label = q;
+        row.Insert = q;
+        build.Items.push_back(std::move(row));
+    }
+    d.viewJqlRecentsBuild = std::move(build);
+}
+
 } // namespace
 
 void DrawJqlQueryEditorEmbedded(AppController& app, UiDrawSession& d, JqlEditorState& st, bool drawProjectPill,
@@ -310,6 +328,12 @@ void DrawJqlQueryEditorEmbedded(AppController& app, UiDrawSession& d, JqlEditorS
     jqlCb.meta = &jqlMeta;
     jqlCb.kind = smatchet::tracker::IsPlaneBackendType(d.cfg.TrackerType) ? TrackerQuerySuggestKind::PlaneFilter
                                                                           : TrackerQuerySuggestKind::JiraJql;
+    // An empty editor lists the recent queries of the focused pane's tracker, the ones its grid box applied. A pick
+    // fills the editor and does not apply: Enter here saves the view. With no recent query, the engine's rows show.
+    const bool listRecents = st.buf[0] == '\0' && !d.viewJqlRecentsBuild.Items.empty();
+    if (listRecents) {
+        jqlCb.presetBuild = &d.viewJqlRecentsBuild;
+    }
 
     if (st.jqlAcpWantsJqlInputFocus) {
         ImGui::SetKeyboardFocusHere(0);
@@ -332,6 +356,13 @@ void DrawJqlQueryEditorEmbedded(AppController& app, UiDrawSession& d, JqlEditorS
                          &TrackerQueryAcp_InputTextCallback, &jqlCb);
     }
     const bool jqlInputHot = ImGui::IsItemActive() || ImGui::IsItemFocused();
+    if (ImGui::IsItemActivated()) {
+        RefillViewQueryRecents(app, d);
+    } else if (!ImGui::IsItemActive()) {
+        // Without the caret the list is dropped, so the next activation frame (read before the refill) never shows
+        // another tracker's recents.
+        d.viewJqlRecentsBuild.Items.clear();
+    }
     const ImVec2 jqlFieldRectMin = ImGui::GetItemRectMin();
     const ImVec2 jqlFieldRectSize = ImGui::GetItemRectSize();
     if (!jqlInputHot) {
@@ -381,6 +412,9 @@ void DrawJqlQueryEditorEmbedded(AppController& app, UiDrawSession& d, JqlEditorS
     if (jqlAcpOpen) {
         TrackerQueryAcpPopupOptions popupOptions;
         popupOptions.kind = jqlCb.kind;
+        if (listRecents) {
+            popupOptions.header = SmatchetLocalization::T("gridsearch.recent_queries", "Recent queries");
+        }
         TrackerQueryAcp_DrawPopup(st, jqlFieldRectMin, jqlFieldRectSize, jqlSuggestBuild, merged, popupOptions);
     }
     TrackerQueryAcp_FlushPendingReplace(st);

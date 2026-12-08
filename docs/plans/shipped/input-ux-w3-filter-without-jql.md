@@ -1,8 +1,9 @@
 # Plan — input UX Wave 3: filter without JQL
+<!-- plan-date: 2026-11-21 -->
 
 > **Slug**: `input-ux-w3-filter-without-jql` (matches this file's basename without `.md`).
 >
-> **Status**: `active` — plan only; drives seven PRs (S1 → S7) against `develop`. No plan-lock is claimed yet: each slice claims `refs/locks/input-ux-w3-filter-without-jql` from its own write set when its implementation starts (`bash agent-layer/agents/scripts/core/lock-claim.sh`).
+> **Status**: `shipped` — seven PRs (S1 → S7) against `develop`; S6, the last, archives this plan.
 >
 > **Mandatory rules cross-link**: see `AGENTS.md` § Project rules § Plan location, § Plan-doc safety, § Plan revision after implementation, § Plan stress-test, § Plan template, § Plan-doc perf-gate section.
 
@@ -487,7 +488,10 @@ Per `AGENTS.md` § Verification automation: zero manual steps.
 - S1 · the clause editor (`query_facets`, `Tracker/QueryFacetClausesPure`) and the parse messages `QueryRejectedByTracker` / `QueryClausesDropped` with their French rows.
 - df2d52709 (S4, #2545) · the query autocomplete shell takes a second host: row source (preset, engine, none), `CommitOnPick`, popup options and rectangle, the two reset helpers, the `TextBuf` callback pass-through, and the offline pause of the Views editor's user search.
 - 32fd602ca (S2, #2599) · each sync session records whether its error was transient, whether it was cancelled, and the view and query it fetched; `AppController::GetPaneLastSyncSessionStats` and `GetPaneAvailableUsers` read them per pane.
-- S3 · the line under the search box: the query's problem before Enter (blocking, unknown field, the part a GitHub or Linear pane will ignore) and the tracker's refusal of the last applied query, read from the pane's own sync stats; the Enter refusal toast is gone; `GridSearchBackend::Linear`.
+- 5b19cc6de (S3, #2618) · the line under the search box: the query's problem before Enter (blocking, unknown field, the part a GitHub or Linear pane will ignore) and the tracker's refusal of the last applied query, read from the pane's own sync stats; the Enter refusal toast is gone; `GridSearchBackend::Linear`.
+- 60f33d00e (S5, #2629) · suggestions and recent queries in the grid search box: the box hosts the autocomplete shell through `TextBuf`, one session-level `gridSearchAcp` owned by the box with the caret, `SuggestModeFor` (recents, Jira query, off), the Esc rule, a "Recent queries" header, the recents store's query scope (10 of up to 511 bytes), and the Views editor listing the same recents while empty.
+- S6 · the facet chip row: one chip per condition of the pane's own view query, a value picker per chip, a remove cross (and Delete), "+ Filter" with its field menu, the read-only "more conditions" / "Custom query" chip, the `GridFacetApply` latch replayed by `applyGridFacetEdit` through `applyQueryToPaneView`'s new expected-source guard (`ApplyQueryResult::SourceChanged`), and `grid.search.add_filter`.
+- S7 · the close-matches hint: `ApplyGridFilterProjection` sets `GridPane::gridFilterCloseMatches` when only the letters-in-order fallback kept rows, and the box shows "No title has every word as typed: showing close matches" through `PickGridSearchLine` (lowest priority) under the box and in the funnel glyph's tooltip; the one-matcher debt entry's close-matches item is struck.
 
 ## Deviations from plan
 *(populated post-ship — what changed, removed, or deferred relative to the original plan, with one-line rationale per item)*
@@ -538,6 +542,47 @@ S3:
 - `GetPaneAvailableFields` falls back to the focused catalog until the pane's own has loaded, and the validation memo is keyed on the pane's catalog revision, so the box may keep an unknown-field warning from that fallback until its own catalog loads. The warning never blocks.
 - "Not the focused pane at Enter": an Enter on the first frame of a focus switch cannot be timed from the test engine. The case applies the query in the primary pane, moves focus to a second pane, and checks that the refusal is read and drawn for the primary pane while it is not focused, and never for the second.
 
+
+S5:
+
+- References re-checked against the tree: the box is `DrawGridSearchBox` at `SmatchetGridHeaderUi.cpp:356-413` (after S3), the replay at `SmatchetGridPaneWindows.cpp:261`, `JqlEditorState` at `SmatchetUiSession.h:305` with its futures at `:355` and `:370`, `PaneDeferredActionKind` at `:1073`, and the caps at `RecentSelections.h:22-26`.
+- Esc while the list shows takes the key from the box for that frame (`ImGui::SetKeyOwner(…, ImGuiInputFlags_LockThisFrame)`) instead of skipping the clear and re-arming `gridSearchFocusFramesLeft`: ImGui reverts an active field's text on Esc and drops the caret, so the re-arm would have lost the edit and selected the whole text. The lock also hides the press from the shell's own Esc check, so the box marks the list dismissed itself.
+- The popup gains an optional `header` (`TrackerQueryAcpPopupOptions::header`), which draws "Recent queries" above the recents rows. `SmatchetAutocompleteUi.{h,cpp}` joined the slice's plan-lock for it.
+- The box attaches the shell's callback only once it owns `gridSearchAcp`: ownership is taken when the box is active at the start of a frame or is activated, so the first frame of a new caret has no list. Until then a bare Enter comes from `TextResult::enterCommitted`.
+- `SuggestModeFor` reads field names from the pane's catalog (name or id, any case), the same source the Jira engine offers fields from; a word operator after a field (`in`, `is`, `is not`, `not in`, `was`, `was not`, `was in`) counts as "a field and an operator".
+- When this frame's keystroke moves the text into another mode, the rows built for the old mode are not drawn (one frame later the new mode's rows are).
+- The Views editor lists recents only while its query is empty and the list is not empty, so an empty editor with no recent query still shows the engine's field list. Its recents are those of the focused pane's tracker (`FocusedCacheBackendKey`) and are read when the editor gains the caret (`UiDrawSession::viewJqlRecentsBuild`).
+- The shortcuts guide documents the list keys in § the grid search shortcut, beside the Esc rule it replaces.
+- Bucket E covers the Jira cases only. "Enter applies a query on a GitHub pane" and "an empty box lists recents on a GitHub pane" need a GitHub pane, which the UI harness cannot make (the backlog entry `docs/self-improvement/categories/test/2026-12-05-bucket-e-has-no-github-or-linear-grid-pane.md` from S3); bucket A covers `SuggestModeFor` on every backend. The pick-returns-the-caret case uses one pane: the owner check (`gridSearchAcpPaneId`) is what decides which box takes it. "No user search is sent offline" is S4's pure `ResolveUserSearchStep`, which this slice calls unchanged. Recents across a store reload are bucket A (`FromJson` re-applies the query caps).
+- Only the box that owns `gridSearchAcp` and held the caret at the start of the frame reads the catalog and picks a mode; every other pane's box does neither. `SuggestModeFor` compares field names without allocating.
+- The user search behind the Jira rows goes through `AppController::SearchUsersByQueryTyped`, which asks the focused pane's tracker. The box with the caret is in the focused pane (the search waits 0.22 s after a keystroke), so it is the owner's tracker in practice; a pane-scoped search is not built. Backlog: `docs/self-improvement/categories/debt/2026-12-05-query-autocomplete-user-search-uses-focused-tracker.md`.
+- A query is recorded as recent when `applyQueryToPaneView` returns `Ok`, before the tracker answers, so a query the tracker then refuses stays in the list (its refusal shows under the box when it is applied again). The recents store has no remove.
+- CodeRabbit review: the operator check also reads a value being typed after the operator (`status in (Do`) and a field name of up to three words, quoted or not (`"Fix Version" in (`). A recent query keeps at most 511 bytes, what the 512-byte boxes hold with their terminator. The Views editor drops its recents list whenever its field lacks the caret, so an activation frame never shows another tracker's. The box's placeholder stays a literal: `SmatchetInput` translates a hint from its English source text.
+- The fixture backend's field catalog is empty, so the field-prefix cases seed one `status` field through `FakeTrackerClient::SetFieldCatalogResult` and put the empty catalog back.
+
+S7:
+
+- Reference re-check: `ApplyGridFilterProjection` is at `SmatchetActiveProjectGridTable.cpp:253` (plan: `:252`). #2452 has merged, and no plan-lock holds the table file (the only live lock covers `.github/actions/cr-finding-gate/`), so the sibling-plan order is met.
+- S7 ships before S6, by agreement with the coordinating session: S7 does not touch the facet chips, and the two slices share only `SmatchetGridHeaderUi.cpp`, edited in turn. The plan stays in `active/` until the last slice (S6) archives it.
+- The flag lives on `GridPane.h` (`gridFilterCloseMatches`), as the one-matcher debt entry named; items 33-36 did not list the header. It is set only when the fallback kept a row, so a fallback that finds nothing shows no hint.
+- The funnel glyph's tooltip repeats the hint, as it repeats the other messages.
+- Review: the welcome, loading and error states, which skip the projection and clear its rows, clear the flag with them. The box reads the flag only while its text is non-empty and filters rows, because the projection runs after the header and is debounced while a sync streams; the hint never outlives a cleared box or a query typed over it (a ticket key still filters rows, so its hint follows the next rebuild).
+
+S6:
+
+- References re-checked against the tree: `applyQueryToPaneView` is at `SmatchetGridSearchUi.cpp:187-219` (plan: `:160-192`), `headerViewIsPanesOwn` at `SmatchetGridHeaderUi.cpp:641` (plan: `:347-357`), the Ui leaf's gesture list at `AGENTS.md:68` and the fallback-resolved-object rule at `:80` (plan: `:66`, `:78`), `grid.search.focus` at `BuiltinCommands_Ui.cpp:147`, and `DrawBody` / `TickBoxes` at `FilterDropdown.h:80-91` (plan: `:71-81`). The code at each was as described.
+- The chip row is its own TU, `SmatchetGridFacetChipsUi.cpp`, not part of `SmatchetGridHeaderUi.cpp`: the header TU was already 1,063 lines after S7 (#2636; § Extraction sizing expected 776 plus about 250 over all slices), and the row's 530 lines would have taken it past the 1,200-line advisory ceiling. The header calls `DrawGridFacetChips`, declared in `SmatchetGridUiSupport.h`, with an adapter for the small `GridFacetPaneSource` interface declared beside it (the pane's resolved view, roster, catalog, cache backend key and the offline state), so the new TU does not include `AppController.h` (the fan-in ratchet). The row's decisions are the pure, header-only `Ui/GridFacetChipsPure.h` (dialect per backend, why + Filter is disabled, what a field pick in + Filter opens, the clause a pick writes, which values a picker lists), tested in `tests/Core/GridFacetChipsPure.test.cpp`. These files, `tests/CMakeLists.txt` and `tests/ui/ui_tests_registry.cpp` joined the slice's plan-lock.
+- The facet memo is keyed on the pane's backend key, which decides the dialect, instead of a stored dialect, and also on the roster's size, so a Jira assignee chip shows the person's name once the roster loads. It also keeps each chip's label and the read-only chip's tooltip, so a steady frame formats nothing.
+- The replay is a new `SmatchetUI::applyGridFacetEdit` (`SmatchetGridSearchUi.cpp`): the view-id check, then `applyQueryToPaneView` with the expected source; on `Ok` it arms the tracker-answer watch, as a typed query does (`ArmGridSearchRejectWatch`, shared with `applyGridSearchEnter`). Like the search commit, the replay accepts this frame's window focus (`paneWindowFocusedThisFrame`), but it waits up to eight frames for the focus switch to be adopted first: a one-click edit (a chip's cross) on an unfocused pane of another backend would otherwise look for that pane's view in the still-focused backend's view store and be refused. The expected-source check runs after `applyQueryToPaneView` activates the pane's view, so a refused edit may leave that view active; it is the view the pane already shows.
+- Picker values: people from the pane's roster, after a "Me" row that writes `currentUser()`; every other field from its fixed names (GitHub status Open and Closed, Linear priority's five), then the pane's catalog, then the values of the loaded rows (the plan named the rows for labels only; the Jira fixture's catalog has no status list). A value the tracker would not apply as written is left out (`PickerValueWritable`, which asks `AddFacetClause`); one `ValueSupported` refuses is drawn disabled with the reason; a value the chip already holds is always listed, ticked.
+- A tick-box picker applies when it closes by any route, Esc included, because the shared dropdown body closes its popup on Esc. Unticking every value of a chip removes it.
+- "+ Filter" is a small, enabled button on an empty query; it is disabled only on a Plane pane, without the pane's own view, and for a GitHub or Linear query the chips cannot read. A `grid.search.add_filter` request that cannot open the menu expires after three frames.
+- The read-only chip reads "1 more condition" or "N more conditions" (chippable query) and "Custom query" (not chippable); a chippable GitHub or Linear query whose only problem is a part the tracker ignores shows "Partly ignored".
+- Menu rows, chips and buttons carry ids that do not depend on the language (`###status`, `###facet_add`, `###facet_chip`, `###facet_remove`), so a translated label keeps its ImGui id and the bucket-E refs.
+- Review items left as they are: the chip memo is not keyed on the UI language (a language switch relabels the chips at the next query, backend or roster change); a `grid.search.add_filter` request while the pane is hidden expires unseen after three frames; the command reports `requested` without knowing whether the menu can open (the same contract as `grid.search.focus`).
+- `docs/guides/cli.md` is unchanged: it lists no `grid.*` command. `docs/guides/keyboard-shortcuts.md` gains § Filter chips.
+- Bucket E covers the Jira pane only. The GitHub, Linear and Plane cases (`is:closed` opening the status chip, a locked field, the single-select label picker, a disabled + Filter on Plane, the dialect following the pane's backend) are bucket A in `GridFacetChipsPure.test.cpp`, for the reason in the S3 backlog entry `docs/self-improvement/categories/test/2026-12-05-bucket-e-has-no-github-or-linear-grid-pane.md`; the same entry covers "two panes on different trackers". The Discard and other-view cases latch the edit directly with a stale query or another view id: a Discard cannot be timed between a chip's latch and its replay in the same frame.
+
 ## Verification (actual)
 *(populated post-ship — what was actually tested + result, passed / failed / not-run)*
 
@@ -566,12 +611,22 @@ S3:
 - Doc validation (`scripts/dev/test-docs.sh`): 20/20.
 - Perf gate: not run locally. `perf-run.sh priority-grid-scroll` hung on this machine twice (its `scenario.run --spawn` child never finished; an older build's child hung the same way), and `side-by-side-2-grid` has no `.dev` baseline. The PR's blocking Perf PR-fast check runs both scenarios.
 
-## Archive (post-ship — DO IN THIS PR, never a follow-up)
-*The `git mv` is the step that reliably gets dropped. Bind it to the impl-log write: in the SAME PR that populates the three sections above —*
-1. *flip the § Status header to `shipped`,*
-2. *`git mv docs/plans/active/<slug>.md docs/plans/shipped/<slug>.md`,*
-3. *regen the index: `bash agent-layer/agents/scripts/core/test-plan-index.sh --fix`.*
+S5:
 
-*No ref-sweep — references use the tier-less form `docs/plans/<slug>.md`, so the move can't break them.*
+- Bucket A: `GridSearchBoxPure.test.cpp` (`SuggestModeFor`: an empty box on every backend, a query, a field prefix by name or id, a field and a word operator before the caret, title words, no catalog, every non-Jira backend) and `RecentSelections.test.cpp` (a query scope keeps 10 of up to 512 bytes, a picker scope still 5 of 256, `FromJson` re-applies the query caps), with the classifier and list-nav files: 66 cases, passed. Full `ctest` on `ninja-test-msvc`: 7 of 7. Dual-target build: passed.
+- Bucket E on `ninja-ui-test-msvc`: `GridSearch` 12/12 (three new: a field prefix offers the field and a bare Enter still filters titles, Down + Enter takes the row and keeps the caret; Esc closes the list and keeps the text, a second Esc clears the box; an applied query is listed by the empty box and Down + Enter applies it again), `TolerantParse` 7/7, `ViewsEditorHeader` 4/4, `ViewsFieldSelection` 2/2, `GridPanes` 4/4.
+- Doc validation (`scripts/dev/test-docs.sh`): 20/20.
+- Perf gate: not run locally (the `perf-run.sh` spawn hang noted under S3); Perf PR-fast covers it in CI. The box's steady frame adds one `SuggestModeFor` call and, only for the box with the caret, the shell's per-frame build, which is what the Views editor pays.
 
-*(Delete this `## Archive` block as part of step 2 — once moved to `shipped/`, the file is reference material and the checklist has served its purpose.)*
+S7:
+
+- Bucket A: the grid-search, title-filter and matcher files (`GridSearchBoxPure`, `GridSearchInputClassifier`, `TicketGridFilterPure` with the matcher cases), 71 cases, passed; `PickGridSearchLine`'s close-matches priority was already covered in S3. Dual-target build (`SmatchetStandalone`, `SmatchetCore_DX12`): passed.
+- Bucket E on `ninja-ui-test-msvc`: `GridSearch` 13/13, with the new case: a word both titles hold shows no hint; letters in order (`scnd dtrm`) show SMAT-2, set the flag and draw the hint; a word that matches neither way shows no rows and no hint; clearing the box removes the hint. `TolerantParse` 7/7, `GridPanes` 4/4.
+- Perf gate: not run locally (the `perf-run.sh` spawn hang noted under S3); Perf PR-fast covers it in CI. The projection sets one `bool` where the fallback already runs; the box reads it once a frame.
+
+S6:
+
+- Bucket A: `GridFacetChipsPure.test.cpp`, 11 cases (the dialect per backend, why + Filter is disabled, what a field pick opens on each tracker, GitHub `is:closed` opening the status chip, a locked field, the clause a pick writes, a pick on a chip, the picker's values and the Linear user value, the chip label), with the facet and grid-search files: 50 cases, passed. Full `ctest` on `ninja-test-msvc`: 7 of 7. Dual-target build (`ninja-iter-msvc`): passed.
+- Bucket E on `ninja-ui-test-msvc`: `GridFacetChips` 5/5 (+ Filter → Status → Open rewrites the query and raises the strip, the cross restores it; a stale or other-view edit is dropped and a second unsaved edit is applied; + Filter on an OR query wraps it and the added chip removes; a pick on the second of two status chips changes that clause only; `grid.search.add_filter` opens the menu), `GridSearch` 13/13, `TolerantParse` 7/7, `GridPanes` 4/4, `ViewsEditorHeader` 4/4.
+- Perf gate: not run locally. `perf-run.sh priority-grid-scroll` and `side-by-side-2-grid` both failed with `scenario.run --spawn` answered "MCP server returned HTTP 401" while two other Smatchet instances were running on this machine (and `side-by-side-2-grid` has no `.dev` baseline); Perf PR-fast runs both in CI. The row's steady frame compares the view id, query, backend key and roster size with the memo and draws the cached labels; it parses and formats only when one of them changes.
+- Doc validation and the lint gates (`test-lint-rules.sh --diff origin/develop`): passed, with three advisory warnings (the `tu-line-ceiling` on a touched grandfathered TU, `RegisterUiInteractionCommands` at 115 lines on the soft tier, `SmatchetUI.h` comment ratio unchanged at 54%).

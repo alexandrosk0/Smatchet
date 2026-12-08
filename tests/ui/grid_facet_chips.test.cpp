@@ -1,0 +1,486 @@
+// grid_facet_chips.test.cpp — bucket-E (ImGui Test Engine) coverage for the facet chip row under a grid pane's
+// toolbar (docs/plans/input-ux-w3-filter-without-jql.md S6). It drives the LIVE row the booted app draws in the
+// focused pane: "+ Filter", its field menu, the shared dropdown picker and a chip's remove cross, and observes the
+// pane's own view query through the chip row's memo (GridPane::facetSource, re-read from the live view each frame).
+//
+// WHAT THIS LOCKS IN, on the deterministic Jira fixture (SMATCHET_TEST_JIRA_BACKEND_FIXTURE → SMAT-1 "In Progress",
+// SMAT-2 "Open"):
+//   1. + Filter → Status → "Open" adds `status = "Open"` to the view's query as an unsaved edit (the strip is raised),
+//      and the chip's cross removes it again.
+//   2. A chip edit latched from a query the view no longer holds, or for another view, is dropped; a second edit made
+//      while the first is still unsaved is applied.
+//   3. + Filter on an OR query wraps it, and the added condition is a chip that can be removed.
+//   4. A pick on the second of two status chips changes the second clause only.
+//   5. grid.search.add_filter opens the menu.
+//   6. A chip applied from an empty search box shows the tracker's refusal under the box, and Esc clears it.
+//   7. A shown refusal goes when the unsaved-query strip's Discard puts the saved query back.
+//
+// The GitHub, Linear and Plane cases (a GitHub `is:closed` opening its chip, a locked field, the single-select label
+// picker, a disabled + Filter on Plane) need a pane on those trackers, which the harness cannot make
+// (docs/self-improvement/categories/test/2026-12-05-bucket-e-has-no-github-or-linear-grid-pane.md); the same
+// decisions are pinned in bucket A (tests/Core/GridFacetChipsPure.test.cpp).
+
+#if defined(SMATCHET_BUILD_UI_TESTS)
+
+#include "AppController.h"
+#include "Commands/Command.h"
+#include "Commands/CommandRegistry.h"
+#include "Commands/Scenarios/UiTestScenario.h" // SmatchetActiveUiTestAppController
+#include "FakeTrackerClient.h"                 // SetFetchIssuesError: the tracker refuses the chip's query
+#include "GridPane.h"
+#include "ITrackerBackend.h"
+#include "SmatchetUiSession.h" // UiDrawSession, focusedPane(), the deferred-action latch
+#include "Tracker/QueryFacetClausesPure.h"
+#include "Tracker/TrackerFieldValueParseExplain.h"
+#include "Ui/SmatchetInlineError.h" // InlineErrorTextForTests: the line under the box
+
+#include "imgui.h"
+#include "imgui_internal.h"
+#include "imgui_te_context.h"
+#include "imgui_te_engine.h"
+
+#include <chrono>
+#include <cstring>
+#include <cstdlib>
+#include <future>
+#include <memory>
+#include <string>
+#include <vector>
+
+extern UiDrawSession g_ui;
+
+namespace {
+
+namespace qf = query_facets;
+
+const char* kPrimaryWindow = "Smatchet - Active Project";
+
+template <typename Pred> bool YieldUntil(ImGuiTestContext* ctx, Pred pred, int maxFrames = 300) {
+    for (int i = 0; i < maxFrames; ++i) {
+        ctx->Yield();
+        if (pred()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool FixtureEnvSet() {
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4996) // getenv: cross-platform — _dupenv_s is MSVC-only
+#endif
+    const bool set = std::getenv("SMATCHET_TEST_JIRA_BACKEND_FIXTURE") != nullptr;
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+    return set;
+}
+
+// Fixture gate, app gate, sync, the primary pane focused and its chip row drawn. Returns nullptr after a logged
+// skip or a failed check.
+AppController* PrepareChips(ImGuiTestContext* ctx) {
+    if (!FixtureEnvSet()) {
+        ctx->LogInfo("SKIP: SMATCHET_TEST_JIRA_BACKEND_FIXTURE not set — fixture backend absent");
+        return nullptr;
+    }
+    AppController* app = SmatchetActiveUiTestAppController();
+    if (app == nullptr) {
+        ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+        return nullptr;
+    }
+    app->SyncWithBackend();
+    const bool synced = YieldUntil(ctx, [&] { return !app->IsSyncPendingOrActive(); });
+    IM_CHECK_NO_RET(synced);
+    const bool haveTickets = synced && !app->GetActiveTickets().empty();
+    IM_CHECK_NO_RET(haveTickets);
+    if (!haveTickets) {
+        return nullptr;
+    }
+    const bool live = YieldUntil(ctx, [&] {
+        g_ui.requestActiveProjectFocus = true;
+        const ImGuiWindow* win = ImGui::FindWindowByName(kPrimaryWindow);
+        return win != nullptr && win->Active && g_ui.gridPanesLoaded && g_ui.focusedPane().facetParsed;
+    });
+    IM_CHECK_NO_RET(live);
+    if (!live) {
+        return nullptr;
+    }
+    ctx->SetRef(kPrimaryWindow);
+    const bool rowLive = YieldUntil(ctx, [ctx] { return ctx->ItemExists("facet_row/###facet_add"); });
+    IM_CHECK_NO_RET(rowLive);
+    return rowLive ? app : nullptr;
+}
+
+// The pane's own view query, as the chip row read it this frame.
+const std::string& PaneQuery() { return g_ui.focusedPane().facetSource; }
+
+std::string WithClause(const std::string& query, const char* field, const char* value) {
+    qf::FacetClause c;
+    c.FieldId = field;
+    c.Values.push_back(value);
+    return qf::AddFacetClause(query, qf::FacetDialect::Jql, c);
+}
+
+// Index of the first chip on `field`, or -1.
+int ChipIndex(const char* field, int nth = 0) {
+    const std::vector<qf::FacetClause>& chips = g_ui.focusedPane().facetParse.Clauses;
+    for (std::size_t i = 0; i < chips.size(); ++i) {
+        if (chips[i].FieldId == field && nth-- == 0) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
+// Applies `query` to the pane's view through the search box, as the user would type it.
+bool ApplyTypedQuery(ImGuiTestContext* ctx, const char* query) {
+    g_ui.focusedPane().gridSearchBuf[0] = '\0';
+    ctx->SetRef(kPrimaryWindow);
+    ctx->ItemInput("##GridFilter");
+    ctx->KeyChars(query);
+    ctx->KeyPress(ImGuiKey_Enter);
+    const bool applied = YieldUntil(ctx, [query] { return PaneQuery() == query; });
+    g_ui.focusedPane().gridSearchBuf[0] = '\0';
+    ctx->Yield();
+    return applied;
+}
+
+// In the open picker: types `value` into its filter, toggles (or picks) the highlighted row, and closes the list.
+void PickInOpenPicker(ImGuiTestContext* ctx, const char* value) {
+    ctx->Yield();
+    ctx->KeyChars(value);
+    ctx->Yield();
+    ctx->KeyPress(ImGuiKey_Enter);
+    ctx->Yield();
+    if (ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) {
+        ctx->KeyPress(ImGuiKey_Escape); // a tick-box list applies when it closes
+    }
+    ctx->Yield();
+}
+
+// + Filter → the field `fieldId` (menu items carry the field id, not the localized label), then `value` in its picker.
+void AddFilter(ImGuiTestContext* ctx, const char* fieldId, const char* value) {
+    ctx->SetRef(kPrimaryWindow);
+    ctx->ItemClick("facet_row/###facet_add");
+    ctx->Yield();
+    ctx->ItemClick((std::string("//$FOCUSED/###") + fieldId).c_str());
+    PickInOpenPicker(ctx, value);
+}
+
+void RemoveChip(ImGuiTestContext* ctx, int index) {
+    ctx->SetRef(kPrimaryWindow);
+    ctx->ItemClick((std::string("facet_row/$$") + std::to_string(index) + "/###facet_remove").c_str());
+}
+
+void Latch(const std::string& newQuery, const std::string& source, const std::string& viewId) {
+    GridPane& pane = g_ui.focusedPane();
+    g_ui.paneDeferredActionPaneId = pane.id;
+    g_ui.paneDeferredActionKind = UiDrawSession::PaneDeferredActionKind::GridFacetApply;
+    g_ui.paneDeferredSearchText = newQuery;
+    g_ui.paneDeferredFacetSource = source;
+    g_ui.paneDeferredFacetViewId = viewId;
+}
+
+void RegisterAddAndRemoveStatusChip(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridFacetChips", "Status_AddRewritesQueryRaisesStrip_RemoveRestores");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (PrepareChips(ctx) == nullptr) {
+            return;
+        }
+        // Starts from a status-free query, so a status clause another test left behind cannot hide the add.
+        const std::string original = PaneQuery();
+        const char* kBase = "priority = \"High\"";
+        IM_CHECK_NO_RET(ApplyTypedQuery(ctx, kBase));
+        const std::string base = kBase;
+        const std::string want = WithClause(base, "status", "Open");
+        IM_CHECK_NO_RET(want != base);
+        g_ui.viewsDirty = false;
+
+        AddFilter(ctx, "status", "Open");
+        const bool added = YieldUntil(ctx, [&] { return PaneQuery() == want; });
+        IM_CHECK_NO_RET(added);
+        IM_CHECK_NO_RET(g_ui.viewsDirty); // an unsaved edit: the Save / Discard strip decides it
+        const int chip = ChipIndex("status");
+        IM_CHECK_NO_RET(chip >= 0);
+        if (chip < 0) {
+            return;
+        }
+
+        RemoveChip(ctx, chip);
+        const bool restored = YieldUntil(ctx, [&] { return PaneQuery() == base; });
+        IM_CHECK_NO_RET(restored);
+
+        Latch(original, PaneQuery(), g_ui.focusedPane().viewId); // teardown
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return PaneQuery() == original; }));
+    };
+}
+
+void RegisterStaleEditDroppedSecondEditApplied(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridFacetChips", "StaleEditDropped_SecondUnsavedEditApplied");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (PrepareChips(ctx) == nullptr) {
+            return;
+        }
+        const std::string base = PaneQuery();
+        const std::string viewId = g_ui.focusedPane().viewId;
+
+        // Computed from a query the view no longer holds (a Discard, a sync or another apply came in between).
+        Latch(WithClause("project = OTHER", "status", "Open"), "project = OTHER", viewId);
+        for (int i = 0; i < 5; ++i) {
+            ctx->Yield();
+        }
+        IM_CHECK_NO_RET(PaneQuery() == base);
+        // Computed on another view that happens to hold the same query.
+        Latch(WithClause(base, "status", "Open"), base, viewId + "-other");
+        for (int i = 0; i < 5; ++i) {
+            ctx->Yield();
+        }
+        IM_CHECK_NO_RET(PaneQuery() == base);
+
+        // Two edits in a row, the second computed from the first while it is still unsaved: both land.
+        const std::string first = WithClause(base, "status", "Open");
+        Latch(first, base, viewId);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return PaneQuery() == first; }));
+        const std::string second = WithClause(first, "priority", "High");
+        Latch(second, first, viewId);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return PaneQuery() == second; }));
+
+        // Teardown: the view's query as it was.
+        Latch(base, second, viewId);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return PaneQuery() == base; }));
+    };
+}
+
+void RegisterOrQueryWrapsAndChipRemoves(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridFacetChips", "OrQuery_AddWrapsIt_AddedChipRemoves");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (PrepareChips(ctx) == nullptr) {
+            return;
+        }
+        const std::string base = PaneQuery();
+        const char* kOr = "status = \"Open\" OR status = \"In Progress\"";
+        IM_CHECK_NO_RET(ApplyTypedQuery(ctx, kOr));
+        IM_CHECK_NO_RET(!g_ui.focusedPane().facetParse.Chippable); // the chip row shows "Custom query"
+
+        AddFilter(ctx, "priority", "High");
+        const std::string want = std::string("(") + kOr + ") AND priority = \"High\"";
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return PaneQuery() == want; }));
+        const int chip = ChipIndex("priority");
+        IM_CHECK_NO_RET(chip >= 0);
+        if (chip >= 0) {
+            RemoveChip(ctx, chip);
+            const std::string grouped = std::string("(") + kOr + ")";
+            IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return PaneQuery() == grouped; }));
+        }
+
+        Latch(base, PaneQuery(), g_ui.focusedPane().viewId); // teardown
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return PaneQuery() == base; }));
+    };
+}
+
+void RegisterSecondOfTwoChipsEdited(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridFacetChips", "PickOnSecondOfTwoStatusChips_ChangesSecondOnly");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (PrepareChips(ctx) == nullptr) {
+            return;
+        }
+        const std::string base = PaneQuery();
+        IM_CHECK_NO_RET(ApplyTypedQuery(ctx, "status = \"Open\" AND status = \"In Progress\""));
+        const int second = ChipIndex("status", 1);
+        IM_CHECK_NO_RET(second == 1);
+        if (second != 1) {
+            return;
+        }
+        ctx->SetRef(kPrimaryWindow);
+        ctx->ItemClick("facet_row/$$1/###facet_chip");
+        PickInOpenPicker(ctx, "Open"); // ticks Open beside the In Progress the chip holds
+
+        const bool changed = YieldUntil(ctx, [] {
+            const std::vector<qf::FacetClause>& chips = g_ui.focusedPane().facetParse.Clauses;
+            return chips.size() == 2 && chips[1].Values.size() == 2;
+        });
+        IM_CHECK_NO_RET(changed);
+        const std::vector<qf::FacetClause>& chips = g_ui.focusedPane().facetParse.Clauses;
+        if (chips.size() == 2) {
+            IM_CHECK_NO_RET(chips[0].Values == std::vector<std::string>{"Open"});
+            IM_CHECK_NO_RET(chips[0].Op == qf::FacetOp::Eq);
+        }
+
+        Latch(base, PaneQuery(), g_ui.focusedPane().viewId); // teardown
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return PaneQuery() == base; }));
+    };
+}
+
+void RegisterAddFilterCommandOpensMenu(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridFacetChips", "AddFilterCommand_OpensTheMenu");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = PrepareChips(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        // The handler hops to the UI thread and blocks on it, so it runs on a worker while frames keep stepping.
+        std::future<smatchet::cmd::CommandResult> pending = std::async(std::launch::async, [app] {
+            smatchet::cmd::CommandContext cmdCtx;
+            cmdCtx.Threading = app;
+            return app->Commands().Dispatch("grid.search.add_filter", nlohmann::json::object(), cmdCtx);
+        });
+        while (pending.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
+            ctx->Yield();
+        }
+        IM_CHECK_NO_RET(pending.get().Ok);
+        const bool open = YieldUntil(ctx, [ctx] { return ctx->ItemExists("//$FOCUSED/###status"); });
+        IM_CHECK_NO_RET(open);
+        IM_CHECK_NO_RET(g_ui.focusedPane().gridFacetMenuFramesLeft == 0);
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield();
+    };
+}
+
+const char* const kRefusalReason = "Field 'zqxchiprefused' does not exist or you do not have permission to view it.";
+
+bool RefusalShownOn(const GridPane& pane) {
+    return pane.gridSearchRejection.Id == TrackerParseExplain::ParseMessageId::QueryRejectedByTracker &&
+           pane.gridSearchRejection.Arg == kRefusalReason;
+}
+
+// The fixture's backend as the scripted fake, or null (checked).
+smatchet_tests::FakeTrackerClient* FakeBackend(AppController& app, std::shared_ptr<ITrackerBackend>& hold) {
+    hold = app.BackendShared();
+    auto* fake = dynamic_cast<smatchet_tests::FakeTrackerClient*>(hold.get());
+    IM_CHECK_NO_RET(fake != nullptr);
+    return fake;
+}
+
+// Applies a status chip from an empty box with the tracker scripted to refuse it, and waits for the refusal to show
+// under the still-empty box in the tracker's own words. Returns whether it showed.
+bool ShowChipRefusal(ImGuiTestContext* ctx, smatchet_tests::FakeTrackerClient& fake, const std::string& base,
+                     const std::string& viewId) {
+    g_ui.focusedPane().gridSearchBuf[0] = '\0';
+    fake.SetFetchIssuesError(TrackerErrorInvalidRequest(kRefusalReason, 400));
+    smatchet::ui::ResetInlineErrorForTests();
+
+    const std::string withChip = WithClause(base, "status", "Open");
+    Latch(withChip, base, viewId);
+    IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return PaneQuery() == withChip; })); // the chip apply went through
+    IM_CHECK_NO_RET(g_ui.focusedPane().gridSearchBuf[0] == '\0');              // and left the box empty
+    const bool refused = YieldUntil(ctx, [] { return RefusalShownOn(g_ui.focusedPane()); }, 1200);
+    IM_CHECK_NO_RET(refused);
+    if (refused) { // the line is drawn under the empty box, in the tracker's own words
+        const std::string expected = TrackerParseExplain::DescribeParseMessage(g_ui.focusedPane().gridSearchRejection);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return smatchet::ui::InlineErrorTextForTests() == expected; }));
+        IM_CHECK_NO_RET(expected.find(kRefusalReason) != std::string::npos);
+    }
+    return refused;
+}
+
+// Teardown: the fixture's rows again (set while no sync runs: the worker reads them unguarded), and the view's query
+// as it was.
+void RestoreAfterRefusal(ImGuiTestContext* ctx, AppController& app, smatchet_tests::FakeTrackerClient& fake,
+                         const std::vector<CachedTicket>& rows, const std::string& base, const std::string& viewId) {
+    IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return !app.IsSyncPendingOrActive(); }));
+    fake.SetFetchIssuesResult(rows, /*fullSyncCompleted=*/true);
+    if (PaneQuery() != base) {
+        Latch(base, PaneQuery(), viewId);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return PaneQuery() == base; }));
+    }
+    app.SyncWithBackend();
+    IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return !app.IsSyncPendingOrActive(); }));
+    g_ui.viewsDirty = false;
+    g_ui.viewsHasOriginalSnapshot = false;
+    smatchet::ui::ResetInlineErrorForTests();
+}
+
+// A chip applied from an empty search box arms the same reject watch as a typed apply: the tracker's refusal shows
+// under the box even though the box stays empty, and Esc in the box clears it.
+void RegisterChipRefusalShownFromEmptyBox(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridFacetChips", "ChipFromEmptyBox_TrackerRefusalShown_EscClears");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = PrepareChips(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        const std::vector<CachedTicket> rows = app->GetActiveTickets();
+        std::shared_ptr<ITrackerBackend> hold;
+        smatchet_tests::FakeTrackerClient* fake = FakeBackend(*app, hold);
+        if (fake == nullptr) {
+            return;
+        }
+        const std::string base = PaneQuery();
+        const std::string viewId = g_ui.focusedPane().viewId;
+        ShowChipRefusal(ctx, *fake, base, viewId);
+
+        // Esc in the box drops the answer (a first Esc may only close the recents list the empty box shows).
+        ctx->SetRef(kPrimaryWindow);
+        ctx->ItemInput("##GridFilter");
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield();
+        if (g_ui.focusedPane().gridSearchRejection.IsError()) {
+            ctx->KeyPress(ImGuiKey_Escape);
+        }
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.focusedPane().gridSearchRejection.IsError(); }));
+        RestoreAfterRefusal(ctx, *app, *fake, rows, base, viewId);
+    };
+}
+
+// The unsaved-query strip is a child window of the pane's own window, named "<pane window>/##UnsavedQueryStrip_<id>".
+ImGuiWindow* FindUnsavedQueryStrip(const std::string& paneWindow) {
+    const std::string prefix = paneWindow + "/##UnsavedQueryStrip";
+    const ImGuiContext& g = *GImGui;
+    for (int i = 0; i < g.Windows.Size; ++i) {
+        ImGuiWindow* w = g.Windows[i];
+        if (w != nullptr && w->Name != nullptr && w->Active &&
+            std::strncmp(w->Name, prefix.c_str(), prefix.size()) == 0) {
+            return w;
+        }
+    }
+    return nullptr;
+}
+
+// A shown refusal is about the query the chip applied; the unsaved-query strip's Discard puts the saved query back,
+// so the refusal goes with it even though the search box was never touched.
+void RegisterChipRefusalDroppedByDiscard(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridFacetChips", "ChipRefusalShown_StripDiscardClears");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = PrepareChips(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        const std::vector<CachedTicket> rows = app->GetActiveTickets();
+        std::shared_ptr<ITrackerBackend> hold;
+        smatchet_tests::FakeTrackerClient* fake = FakeBackend(*app, hold);
+        if (fake == nullptr) {
+            return;
+        }
+        const std::string base = PaneQuery();
+        const std::string viewId = g_ui.focusedPane().viewId;
+        g_ui.viewsDirty = false; // the strip's Discard restores the query the chip apply snapshots, not an older one
+        g_ui.viewsHasOriginalSnapshot = false;
+        if (ShowChipRefusal(ctx, *fake, base, viewId)) {
+            IM_CHECK_NO_RET(g_ui.viewsDirty); // the chip apply raised the Save / Discard strip
+            ImGuiWindow* strip = FindUnsavedQueryStrip(g_ui.focusedPane().cachedWindowName);
+            IM_CHECK_NO_RET(strip != nullptr);
+            if (strip != nullptr) {
+                ctx->SetRef(strip->ID);
+                ctx->ItemClick("Discard");
+            }
+            IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return PaneQuery() == base; }));
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.focusedPane().gridSearchRejection.IsError(); }));
+        }
+        RestoreAfterRefusal(ctx, *app, *fake, rows, base, viewId);
+    };
+}
+
+} // namespace
+
+extern "C" void SmatchetRegisterGridFacetChipsTests(ImGuiTestEngine* engine) {
+    RegisterAddAndRemoveStatusChip(engine);
+    RegisterStaleEditDroppedSecondEditApplied(engine);
+    RegisterOrQueryWrapsAndChipRemoves(engine);
+    RegisterSecondOfTwoChipsEdited(engine);
+    RegisterAddFilterCommandOpensMenu(engine);
+    RegisterChipRefusalShownFromEmptyBox(engine);
+    RegisterChipRefusalDroppedByDiscard(engine);
+}
+
+#endif // SMATCHET_BUILD_UI_TESTS

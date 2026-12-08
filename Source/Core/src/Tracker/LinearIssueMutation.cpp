@@ -38,7 +38,8 @@ using smatchet::linear::BuildLinearHeaders;
 
 namespace {
 
-const char* const kApiKeyMissingError = "Linear API key not configured (set Preferences > Tracker > Linear API key)";
+const char* const kApiKeyMissingError =
+    "Linear API key not configured (set Preferences > Tracker > Backend & credentials > API Key)";
 
 // POST one GraphQL document + variables and return the parsed body. On any
 // transport / HTTP / GraphQL-errors[] / success==false failure, `outError` is set

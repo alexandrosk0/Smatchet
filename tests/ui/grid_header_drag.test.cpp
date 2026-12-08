@@ -36,6 +36,7 @@
 #include "SmatchetGridUiSupport.h" // ComputeGridSortSignature
 #include "SmatchetLocalization.h"
 #include "SmatchetUiSession.h"
+#include "Ui/SmatchetToast.h" // DismissAllLive: a toast must not sit over the header menu
 #include "ViewColumnsPure.h"
 #include "ui_test_skip.h"
 
@@ -618,6 +619,10 @@ void CheckRemovalStaysInClickedPane(ImGuiTestContext* ctx, AppController* app, c
         return;
     }
     ctx->Yield(10); // the docked pane's layout settles
+    // A toast over the popup's items swallows the click (the test engine cannot move its hit window), and where the
+    // popup opens follows the header's height, which the facet chip row raised.
+    SmatchetToastManager::Instance().DismissAllLive();
+    ctx->Yield(2);
     const std::vector<std::string> mainKeys = DrawnKeys();
     const std::vector<std::string> paneTwoKeys = FindGridPaneById(g_ui.gridPanes, paneTwoId)->lastDrawnColumnKeys;
     IM_CHECK_NO_RET(paneTwoKeys.size() >= 3);

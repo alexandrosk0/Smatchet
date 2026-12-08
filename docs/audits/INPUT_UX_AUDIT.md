@@ -118,7 +118,7 @@ Each item is one helper or convention. Building it once closes the findings list
 - **Build:** A rule in the keyboard contract: every drag gesture has a command with a rebindable key, and every popup list is navigable with arrows and Enter. A check that lists drag sources without a matching command.
 - **Model in the tree:** Side bars and the bottom panel have rebindable toggles. The toolbar context menu offers Move Left and Move Right.
 - **Closes:** #12, #18, #29, #30, #44, #71, **#108**, #119, #122, #130, #138
-- **Status:** the rule is in § 3 and `scripts/dev/test-drag-keyboard-equivalent.sh` enforces it. Shipped in `docs/plans/input-ux-w2-gesture-keys.md`: the `ui.list.*`, `ui.splitter.*` and `view.panel.grow` / `shrink` commands, the toolbar list keys (#122), the calendar keys and quick picks (#44), the path-remap flow (#130), read-only text select-all from the keyboard (#12), and panel resize (#138, panels). #108 and half of #18 shipped in Wave 1. Waiting on the open plans that hold the files: grid column move / resize (#138, columns), the sort-rule list (#71), the filter + list popups (#119) and the palette outside click (#18). #29 and #30 stay with Wave 3.
+- **Status:** the rule is in § 3 and `scripts/dev/test-drag-keyboard-equivalent.sh` enforces it. Shipped in `docs/plans/shipped/input-ux-w2-gesture-keys.md`: the `ui.list.*`, `ui.splitter.*` and `view.panel.grow` / `shrink` commands, the toolbar list keys (#122), the calendar keys and quick picks (#44), the path-remap flow (#130), read-only text select-all from the keyboard (#12), and panel resize (#138, panels). #108 and half of #18 shipped in Wave 1; #29 and #30 shipped with the Wave 3 grid (`docs/plans/shipped/input-ux-w3-grid-spreadsheet.md`). Still open, each a bullet in `docs/self-improvement/categories/debt/2026-11-22-gesture-keys-deferred.md` (no plan holds their files any more): grid column move / resize (#138, columns), the sort-rule list (#71), the filter + list popups (#119) and the palette outside click (#18).
 
 ### 4.7 One matcher (closes 7, 2 high)
 
@@ -167,9 +167,9 @@ Build the dialog helper (4.1) and the field helper (4.2) first, since they close
 Large items that change how a surface works. Each wants its own plan.
 
 - Grid as a spreadsheet: active cell, type-to-edit, Enter-down and Tab-right, cell ranges, paste, bulk apply, undo (**#26**, **#27**, **#28**, #29, #30). Plan: `docs/plans/shipped/input-ux-w3-grid-spreadsheet.md`, four slices, all shipped. **Slice 1 shipped:** the active cell, the arrow / Home / End / Page keys, a click that selects without editing, Shift+click / Shift+arrow ranges, and rows, ranges and the active cell kept by issue id across a sync, re-sort or filter (#30, #32, and the navigation half of #29). **Slice 2 shipped:** F2, Enter and type-to-edit open the active cell's editor (a dropdown cell opens its popup), and Enter / Shift+Enter / Tab / Shift+Tab save and move the active cell over editable cells, with no editor opened on the neighbour (#26, and the editing half of #29). **Slice 3 shipped:** Ctrl+Z and the "saved" toast's Undo put a saved grid edit back (one bulk set undoes row by row), the rejected text comes back in the editor with the tracker's message under it, and the noisy per-edit toast is now the one undoable toast (#28 undo, #31, #33, #34). **Slice 4 shipped:** Ctrl+V pastes one value onto the active cell or over a range and a copied block from the active cell, Ctrl+D fills the top row of a range down, and Ctrl+Enter in an editor writes its value to the column of every selected row; all three go through the bulk write (skips counted, one undo per column, a confirm above 10 cells) (#27 rest, #28 paste).
-- Filter without JQL: suggestions and facet chips in the grid search box, inline query errors (**#61**, **#63**, #68).
-- Attachments by drop and paste on drafts and comments (#54, **#137**).
-- Templates, preview and mentions in descriptions (#55).
+- Filter without JQL: suggestions and facet chips in the grid search box, inline query errors (**#61**, **#63**, #68). Plan: `docs/plans/shipped/input-ux-w3-filter-without-jql.md`, all slices shipped.
+- Attachments by drop and paste on drafts and comments (#54, **#137**). Plan: `docs/plans/active/input-ux-w3-attachments-drop-paste.md`, no slice shipped yet.
+- Templates, preview and mentions in descriptions (#55). Plan: `docs/plans/active/input-ux-w3-description-templates.md`, no slice shipped yet.
 
 ---
 
@@ -1532,3 +1532,86 @@ File drop is handled by a single GLFW drop callback, registered at Source/Standa
 - `file:line` references were confirmed against the tree at the branch head on the report date and will drift.
 - The mobile shell and the Unreal-embedded input path were only read where they share code with the desktop client.
 - Call-site counts quoted in findings are approximate.
+
+## 9. Status
+
+Re-derived on 2026-12-06 against `origin/develop` 1c877f693 by reading the code for every finding (not the plan text alone), and updated as later PRs land. **Done** = the change the finding asks for is in the code; **Partly** = some of it is; **Open** = the friction is still there. Every finding not done names the plan or debt entry that owns the rest; the findings no plan or entry covered are collected, with what is missing, in `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md`.
+
+| | Done | Partly | Open |
+|---|---:|---:|---:|
+| All 142 findings | 74 | 24 | 44 |
+
+Not done yet, by owner:
+
+| # | Status | Owner |
+|---|---|---|
+| #1 | Partly | `docs/self-improvement/categories/debt/2026-11-16-text-field-migration-blocked-surfaces.md` |
+| #2 | Partly | `docs/self-improvement/categories/debt/2026-11-16-text-field-migration-blocked-surfaces.md` and `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #9 | Partly | `docs/self-improvement/categories/debt/2026-11-16-text-field-migration-blocked-surfaces.md` |
+| #10 | Partly | `docs/self-improvement/categories/debt/2026-11-16-text-field-migration-blocked-surfaces.md` |
+| #11 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #17 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #18 | Partly | `docs/self-improvement/categories/debt/2026-11-22-gesture-keys-deferred.md` |
+| #19 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #21 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #22 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #23 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #25 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #34 | Partly | `docs/plans/active/bulk-edit-rows.md` and `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #35 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #36 | Open | `docs/self-improvement/categories/debt/2026-11-16-text-field-migration-blocked-surfaces.md` |
+| #42 | Partly | `docs/self-improvement/categories/debt/2026-11-19-one-matcher-deferred.md` |
+| #44 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #46 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #47 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #52 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #54 | Open | `docs/plans/active/input-ux-w3-attachments-drop-paste.md` |
+| #55 | Open | `docs/plans/active/input-ux-w3-description-templates.md` |
+| #57 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #64 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #65 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #70 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #71 | Open | `docs/self-improvement/categories/debt/2026-11-22-gesture-keys-deferred.md` |
+| #75 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #76 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #77 | Open | `docs/self-improvement/categories/debt/2026-11-22-dialog-contract-deferred.md` |
+| #78 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #81 | Open | `docs/self-improvement/categories/debt/2026-11-22-dialog-contract-deferred.md` |
+| #82 | Partly | `docs/self-improvement/categories/debt/2026-11-22-tolerant-parsing-deferred.md` |
+| #83 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #84 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #85 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #90 | Partly | `docs/self-improvement/categories/debt/2026-11-22-drafts-undo-deferred.md` and `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #91 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #93 | Open | `docs/self-improvement/categories/debt/2026-11-22-dialog-contract-deferred.md` |
+| #94 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #95 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #100 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #101 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #102 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #103 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #104 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #105 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #106 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #107 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #112 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #113 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #114 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #119 | Open | `docs/self-improvement/categories/debt/2026-11-22-gesture-keys-deferred.md` |
+| #122 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #123 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #124 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #126 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #128 | Partly | `docs/self-improvement/categories/debt/2026-11-22-tolerant-parsing-deferred.md` |
+| #129 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #130 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #133 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #134 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #135 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #137 | Open | `docs/plans/active/input-ux-w3-attachments-drop-paste.md` |
+| #138 | Partly | `docs/self-improvement/categories/debt/2026-11-22-gesture-keys-deferred.md` |
+| #139 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #140 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #142 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+
+Closed on 2026-12-06 by the clean-up PR: #53 (a filled field loses its missing mark and the banner shrinks to the fields still empty), #58 (Quick Create says which of summary and project is missing, on the disabled button and on a blocked key), #59 (shortcut-guide rows for the new issue row and Quick Create), #121 (the toolbar editor asks before discarding edits).

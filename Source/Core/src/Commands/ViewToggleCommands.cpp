@@ -1,5 +1,5 @@
 // view.toggle.<id> commands — flip side-bar / panel visibility flags on the
-// shared UiDrawSession. Mirrors the inline View menu items in
+// shared UiDrawSession. Mirrors the inline Windows menu items in
 // SmatchetUI::drawMainMenuBar so the Command Palette, CLI, Lua, and MCP can
 // open / close panels from any surface.
 // The handlers mutate `g_ui` which is owned by the UI thread; every handler
@@ -28,7 +28,7 @@ namespace cmd {
 namespace {
 
 // `action`: "show" forces open, "hide" forces closed, anything else (default
-// "toggle") flips. `onOpen` fires on any open (matches the inline View-menu focus
+// "toggle") flips. `onOpen` fires on any open (matches the inline Windows-menu focus
 // side-effects). `focusLatch`, when set, is raised ONLY on action=="show" — so a
 // plain menu/palette toggle does not steal window focus, while an explicit reveal
 // shortcut (Ctrl+Shift+F etc.) does. This keeps the pre-migration behavior exact.
@@ -83,7 +83,7 @@ void RegisterToggle(CommandRegistry& reg, IMainThreadPoster& app, const char* na
     reg.Register(std::move(c));
 }
 
-// --- Focus side-effects matching the inline View menu handlers -------------
+// --- Focus side-effects matching the inline Windows menu handlers -------------
 
 void OnOpenViewsDashboard(UiDrawSession& d) { d.requestViewsDashboardFocus = true; }
 

@@ -6,11 +6,13 @@
 // clang-format on
 #include "GridPane.h"
 #include "GridSearchInputClassifier.h"
+#include "RecentSelections.h"             // the box records an applied query for its recents list
 #include "Tracker/JqlQueryValidatePure.h" // a malformed query is refused with its reason (#63)
 #include "Tracker/JqlUserDisplayPure.h"   // RenderQueryWithAccountIds (Jira name→accountId)
 #include "SmatchetGridUiSupport.h"
 #include "SmatchetToast.h"
 #include "SmatchetUiSession.h"
+#include "Ui/SmatchetAutocompleteUi.h" // TrackerQueryAcp_QueryWithAccountIds over the box's suggestion state
 #include "SmatchetViewsDashboardUi_detail.h"
 #include "SmatchetLocalization.h" // T() for the toast copy (no widget in this TU)
 #include "StringUtil.h"           // TrimCopyAsciiWhitespace
@@ -54,6 +56,24 @@ void GridSearchJumpToTicket(AppController& app, UiDrawSession& d, GridPane& targ
         }
     }
     app.OpenUrl(app.BuildIssueBrowseUrl(d.cfg, key));
+}
+
+// After a successful apply, wait for the tracker's answer in this pane's own sync stats: only a session newer than
+// the last finished one, for this view and this query, can say it was refused.
+void ArmGridSearchRejectWatch(const AppController& app, GridPane& target, const std::string& query) {
+    gs::QueryRejectWatch& watch = target.gridSearchRejectWatch;
+    watch.Armed = true;
+    watch.BaselineRequestId = app.GetPaneLastSyncSessionStats(target.id).RequestId;
+    watch.ViewId = target.viewId;
+    watch.Query = query;
+    watch.NextPollAt = 0;
+}
+
+void PushViewUnavailableToast() {
+    SmatchetToastManager::Instance().Push(
+        SmatchetLocalization::T("toast.search", "Search"),
+        SmatchetLocalization::T("gridsearch.no_active_view", "No active view to search — open a grid pane first."),
+        ToastType::Warning);
 }
 
 } // namespace
@@ -121,46 +141,77 @@ void SmatchetUI::applyGridSearchEnter(AppController& app, UiDrawSession& d, Grid
     // per-pane; d.cfg.TrackerType may describe a different pane's backend). Linear and GitHub
     // take names and logins as typed, so only a Jira pane is rewritten.
     //
-    // Resolve against the PANE's catalog and roster ALONE, via the pure mapper rather than the
-    // TrackerQueryAcp_ wrapper: that wrapper folds in a JqlEditorState's retained
-    // search-resolved users, and the only editor left to borrow is the dashboard's, whose
-    // list is never cleared on a view load. Names it resolved for another pane's backend
-    // could map this pane's query to a stale account. The search box has no autocomplete and
-    // so resolves no users of its own, making that list pure contamination with nothing to
-    // gain. The focused-pane accessors are not used either: this commit can replay on the
-    // first frame of a focus switch, while the previous pane is still the focused one.
+    // Resolve against the PANE's catalog and roster, never the focused-pane accessors: this commit
+    // can replay on the first frame of a focus switch, while the previous pane is still the focused
+    // one. When this pane's box owns the shared suggestion state, the names its user search resolved
+    // count too (a name picked from a search row maps back to its id); that state is cleared whenever
+    // another pane takes it, so it never holds names from another tracker. Otherwise the pure mapper
+    // reads the catalog and roster alone.
     std::string query = input;
     if (backend == gs::GridSearchBackend::Jira) {
         static const std::vector<TrackerField> kNoFields;
         const std::shared_ptr<const std::vector<TrackerField>> paneFields = app.GetPaneAvailableFields(target.id);
-        query = jql_user_display::RenderQueryWithAccountIds(input, paneFields ? *paneFields : kNoFields,
-                                                            app.GetPaneAvailableUsers(target.id), nullptr);
+        const std::vector<TrackerField>& fields = paneFields ? *paneFields : kNoFields;
+        const std::vector<TrackerUser>& users = app.GetPaneAvailableUsers(target.id);
+        query = d.gridSearchAcpPaneId == target.id
+                    ? TrackerQueryAcp_QueryWithAccountIds(fields, users, d.gridSearchAcp, input)
+                    : jql_user_display::RenderQueryWithAccountIds(input, fields, users, nullptr);
     }
     // A new apply replaces whatever the tracker said about the last one.
     target.gridSearchRejection = TrackerParseExplain::ParseMessage();
     target.gridSearchRejectWatch = gs::QueryRejectWatch();
     switch (applyQueryToPaneView(app, d, target, query)) {
     case ApplyQueryResult::Ok: {
-        // The grid re-runs with no toast. Wait for the tracker's answer in this pane's own sync stats: only a
-        // session newer than the last finished one, for this view and this query, can say it was refused.
-        gs::QueryRejectWatch& watch = target.gridSearchRejectWatch;
-        watch.Armed = true;
-        watch.BaselineRequestId = app.GetPaneLastSyncSessionStats(target.id).RequestId;
-        watch.ViewId = target.viewId;
-        watch.Query = query;
-        watch.NextPollAt = 0;
+        // The grid re-runs with no toast; the line under the box shows the tracker's answer.
+        ArmGridSearchRejectWatch(app, target, query);
+        // The box lists this tracker's recent queries while it is empty: record what the user typed, not the
+        // id-canonical form. The config-save worker writes it; the frame never waits.
+        smatchet::recents::RecordAndPersist(
+            smatchet::recents::MakeScopeKey(app.PaneCacheBackendKey(target.id), smatchet::recents::kQueryScopeFieldId),
+            input);
         break;
     }
     case ApplyQueryResult::ViewUnavailable:
-        SmatchetToastManager::Instance().Push(
-            SmatchetLocalization::T("toast.search", "Search"),
-            SmatchetLocalization::T("gridsearch.no_active_view", "No active view to search — open a grid pane first."),
-            ToastType::Warning);
+        PushViewUnavailableToast();
         break;
     case ApplyQueryResult::UpdateFailed:
         SmatchetToastManager::Instance().Push(
             SmatchetLocalization::T("toast.search", "Search"),
             SmatchetLocalization::T("gridsearch.apply_failed", "Could not apply the query."), ToastType::Warning);
+        break;
+    case ApplyQueryResult::SourceChanged:
+        break; // unreachable: no expected query is passed
+    }
+}
+
+// A facet chip edit, replayed after the pane loop like the search commit. The edit was computed from one view's query
+// at one moment; a Discard, a sync, another apply or a switch to another view (even one holding the same query) may
+// have replaced it under the open popup, and such an edit is dropped with one toast instead of being written over
+// what the user now sees. The view check is here; the query check is inside applyQueryToPaneView, against the live
+// view it is about to write (never the pane's resolved-view snapshot, which keeps the saved query through an unsaved
+// apply). A chip change is not recorded as a recent query: the list holds only what was typed.
+void SmatchetUI::applyGridFacetEdit(AppController& app, UiDrawSession& d, GridPane& target, const std::string& query,
+                                    const std::string& source, const std::string& viewId) {
+    ApplyQueryResult result = ApplyQueryResult::SourceChanged;
+    if (target.viewId == viewId) {
+        result = applyQueryToPaneView(app, d, target, query, &source);
+    }
+    switch (result) {
+    case ApplyQueryResult::Ok:
+        // A new apply replaces whatever the tracker said about the last one.
+        target.gridSearchRejection = TrackerParseExplain::ParseMessage();
+        ArmGridSearchRejectWatch(app, target, query);
+        break;
+    case ApplyQueryResult::SourceChanged:
+        SmatchetToastManager::Instance().Push(
+            SmatchetLocalization::T("toast.search", "Search"),
+            SmatchetLocalization::T("gridfacet.source_changed", "The view changed. Pick the filter again."),
+            ToastType::Warning);
+        break;
+    case ApplyQueryResult::ViewUnavailable:
+        PushViewUnavailableToast();
+        break;
+    case ApplyQueryResult::UpdateFailed:
         break;
     }
 }
@@ -169,7 +220,8 @@ void SmatchetUI::applyGridSearchEnter(AppController& app, UiDrawSession& d, Grid
 // that view's identity first (without a network re-fetch — SyncWithCurrentView below kicks
 // the sync) when it isn't already the active view. Mirrors the applied query into
 // d.cfg.JqlQuery and the dashboard JQL editor buffer so every surface stays in lock-step.
-// Shared core of userInfoAddToQuery (User-Info "add to query") and the search box's Enter.
+// Shared core of userInfoAddToQuery (User-Info "add to query"), the search box's Enter and
+// the facet chips (applyGridFacetEdit, which passes the query its edit was computed from).
 //
 // UX critique P2-H1: this used to call ViewState.UpdateActive (which Save()s to disk
 // immediately) — a throwaway search durably rewrote the saved view's query of record with
@@ -177,7 +229,8 @@ void SmatchetUI::applyGridSearchEnter(AppController& app, UiDrawSession& d, Grid
 // column/sort edits: snapshot the pre-edit view, mutate in memory, raise the "Unsaved
 // layout changes" strip (Save / Save as new... / Discard decides durability).
 SmatchetUI::ApplyQueryResult SmatchetUI::applyQueryToPaneView(AppController& app, UiDrawSession& d, GridPane& target,
-                                                              const std::string& query) {
+                                                              const std::string& query,
+                                                              const std::string* expectedQuery) {
     const ViewDefinition* active = ViewState.GetActiveView();
     if (active == nullptr || active->Id != target.viewId) {
         viewsActivateView(app, d, target.viewId, /*kickSync=*/false);
@@ -191,6 +244,11 @@ SmatchetUI::ApplyQueryResult SmatchetUI::applyQueryToPaneView(AppController& app
     ViewDefinition* mutableActive = ViewState.GetActiveViewMutable();
     if (mutableActive == nullptr || mutableActive->Id != target.viewId) {
         return ApplyQueryResult::ViewUnavailable;
+    }
+    // Checked after the activation above, so a refused edit may still have switched the active view to the
+    // pane's own view. That is the view the pane already shows, so nothing the user sees changes.
+    if (expectedQuery != nullptr && mutableActive->Jql != *expectedQuery) {
+        return ApplyQueryResult::SourceChanged;
     }
     // Snapshot BEFORE the mutation so the strip's Discard can restore the saved query.
     SmatchetViewsDashboardUiDetail::SnapshotActiveViewIfNeeded(d, *mutableActive);

@@ -8,12 +8,14 @@
 #include <doctest/doctest.h>
 
 #include "../support/FakeTicketSyncDeps.h"
+#include "../support/FakeTrackerClient.h"
 #include "../support/OfflineQueueTestEnv.h"
 
 #include "AppController.h"
 #include "ConfigManager.h"
 #include "GridLiveContext.h"
 #include "GridContextDepsAdapter.h"
+#include "ITrackerBackendFactory.h"
 #include "LocalCacheManager.h"
 #include "../support/LocalCacheManagerTestAccess.h"
 #include "Persistence/ISyncCache.h"
@@ -501,4 +503,135 @@ TEST_CASE("AppController cache repair: refused for a session-only cache and for 
     CHECK(sessionOnly.error().find("not open on its database file") != std::string::npos);
     CHECK_FALSE(app.IsLocalCacheRecreating());
     CHECK(manager->CorruptionSuspected()); // nothing touched the file or the cache object
+}
+
+namespace {
+
+/// Every backend it creates is in a request that ignores cancellation for `PageDelay` per page (a real HTTP call runs
+/// to its own timeout), so a cache gate has a sync thread to hand over that will not stop at once.
+class InFlightBackendFactory : public ITrackerBackendFactory {
+  public:
+    explicit InFlightBackendFactory(std::chrono::milliseconds pageDelay) : PageDelay(pageDelay) {}
+    std::unique_ptr<ITrackerBackend> Create(const std::string& /*trackerType*/, const TrackerConfig& /*cfg*/) override {
+        std::unique_ptr<smatchet_tests::FakeTrackerClient> fake = std::make_unique<smatchet_tests::FakeTrackerClient>();
+        fake->SetSlowStreamedPages(/*pageCount=*/30, PageDelay);
+        fake->SetOnSlowPageStarted(PagesStarted);
+        return std::unique_ptr<ITrackerBackend>(std::move(fake));
+    }
+    const std::chrono::milliseconds PageDelay;
+    const std::shared_ptr<std::atomic<int>> PagesStarted = std::make_shared<std::atomic<int>>(0);
+};
+
+/// A pane whose sync is in flight in a request from InFlightBackendFactory.
+GridLiveContext* StartInFlightPaneSync(AppController& app, const InFlightBackendFactory& factory, const char* paneId) {
+    GridLiveContext* const pane = app.EnsurePaneContextLive(paneId, "Jira");
+    REQUIRE(pane != nullptr);
+    REQUIRE(pane->ticketSync_ != nullptr);
+    pane->ticketSync_->SyncWithBackend(nullptr, nullptr, smatchet::sync::SyncMode::Full);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (factory.PagesStarted->load() < 1 && std::chrono::steady_clock::now() < deadline) {
+        app.mainThreadDispatcher.Drain();
+        pane->ticketSync_->TickStreamingApply();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    REQUIRE(factory.PagesStarted->load() >= 1);
+    return pane;
+}
+
+/// The frame loop: ticks the controller (the parked-gate joiner retry) and drains its posts until `done`.
+template <typename Pred> bool TickUntil(AppController& app, Pred done) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (!done()) {
+        if (std::chrono::steady_clock::now() > deadline) {
+            return false;
+        }
+        app.TickAllContexts();
+        app.mainThreadDispatcher.Drain();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return true;
+}
+
+constexpr std::chrono::milliseconds kInFlightPage(1500);
+
+} // namespace
+
+TEST_CASE("AppController cache recreate: a worker that cannot start never joins pane syncs on the UI thread (#2606)") {
+    // No thread could be created (resource exhaustion). The UI thread must not wait for a sync request on the wire:
+    // the gate stays up, a joiner started on a later frame waits for it, and only then is the gate undone.
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db;
+    AppController app;
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    std::unique_ptr<InFlightBackendFactory> owned = std::make_unique<InFlightBackendFactory>(kInFlightPage);
+    const InFlightBackendFactory& factory = *owned;
+    app.SetBackendFactory(std::move(owned));
+    GridLiveContext* const pane = StartInFlightPaneSync(app, factory, "pane-in-flight");
+
+    app.FailCacheGateThreadStartsForTest(2); // the recreate worker, then the first joiner attempt
+    const auto start = std::chrono::steady_clock::now();
+    const VoidResult r = app.StartRecreateLocalCacheDatabase(nullptr);
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    REQUIRE_FALSE(r.has_value());
+    CHECK(r.error().find("Could not start the cache recreate") != std::string::npos);
+    CHECK(elapsed < kInFlightPage / 2); // returned without waiting for the request on the wire
+    CHECK(app.IsCacheGateParkedForTest());
+    CHECK(app.IsLocalCacheRecreating());               // the gate stays up until the old worker is gone
+    CHECK(pane->ticketSync_->IsCacheTeardownActive()); // so no new sync starts beside it
+
+    REQUIRE(TickUntil(app, [&]() { return !app.IsLocalCacheRecreating(); }));
+    CHECK_FALSE(app.IsCacheGateParkedForTest());
+    CHECK_FALSE(pane->ticketSync_->IsCacheTeardownActive());
+    CHECK(app.GetLocalCacheStatus().State == smatchet::persistence::LocalCacheState::Ready); // nothing was replaced
+}
+
+TEST_CASE("AppController cache reopen: a Retry whose worker cannot start publishes session-only once syncs stop") {
+    // The Retry of a session-only start, with no thread to open the file on: the memory-only cache is published
+    // again, but only after the pane sync it took over has stopped, and never by a join on the UI thread (#2606).
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    const std::string missingDir = ConfigManager::GetUserDataDirectory() + "no_such_dir_for_reopen/";
+    AppController app;
+    std::unique_ptr<InFlightBackendFactory> owned = std::make_unique<InFlightBackendFactory>(kInFlightPage);
+    const InFlightBackendFactory& factory = *owned;
+    app.SetBackendFactory(std::move(owned));
+    app.StartStartupCacheOpenForTest(missingDir + "cache.sqlite", "Jira@test#1");
+    REQUIRE(app.WaitForLocalCacheOpen(std::chrono::seconds(20)));
+    REQUIRE(app.GetLocalCacheStatus().State == smatchet::persistence::LocalCacheState::SessionOnly);
+    (void)app.TakeLocalCacheStartupNotice();
+    GridLiveContext* const pane = StartInFlightPaneSync(app, factory, "pane-in-flight");
+
+    app.FailCacheGateThreadStartsForTest(2); // the open worker, then the first joiner attempt
+    const auto start = std::chrono::steady_clock::now();
+    REQUIRE(app.StartReopenLocalCache().has_value());
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    CHECK(elapsed < kInFlightPage / 2);
+    CHECK(app.IsCacheGateParkedForTest());
+    CHECK(app.IsLocalCacheOpening()); // still Opening: nothing is published beside the running sync
+    CHECK(pane->ticketSync_->IsCacheTeardownActive());
+    const VoidResult again = app.StartReopenLocalCache();
+    CHECK_FALSE(again.has_value()); // the gate refuses a second Retry meanwhile
+
+    REQUIRE(TickUntil(app, [&]() { return !app.IsLocalCacheOpening(); }));
+    CHECK(app.GetLocalCacheStatus().State == smatchet::persistence::LocalCacheState::SessionOnly);
+    CHECK_FALSE(app.IsLocalCacheRecreating());
+    CHECK_FALSE(app.IsCacheGateParkedForTest());
+    CHECK_FALSE(pane->ticketSync_->IsCacheTeardownActive());
+}
+
+TEST_CASE("AppController cache recreate: shutting down with a parked gate joins its sync threads, no crash") {
+    // ~AppController joins what a parked gate holds (a joinable std::thread destroyed would call std::terminate).
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db;
+    {
+        AppController app;
+        REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+        std::unique_ptr<InFlightBackendFactory> owned =
+            std::make_unique<InFlightBackendFactory>(std::chrono::milliseconds(300));
+        const InFlightBackendFactory& factory = *owned;
+        app.SetBackendFactory(std::move(owned));
+        (void)StartInFlightPaneSync(app, factory, "pane-in-flight");
+        app.FailCacheGateThreadStartsForTest(2);
+        REQUIRE_FALSE(app.StartRecreateLocalCacheDatabase(nullptr).has_value());
+        REQUIRE(app.IsCacheGateParkedForTest());
+    } // a hang or std::terminate here fails the test: the destructor joins the parked threads
 }

@@ -515,6 +515,34 @@ bool AppController::IsPaneSyncLive(const std::string& paneId) const {
     return it != gridContexts_.end() && it->second->initialSyncKicked;
 }
 
+std::size_t AppController::ResyncPanesOffActiveJiraSite(const TrackerConfig& cfg, bool skipFocused) {
+    const std::string activeKey = smatchet::cache_keys::ActiveJiraSiteCacheKey(cfg);
+    const GridLiveContext* const focused = skipFocused ? &focusedContext() : nullptr;
+    std::size_t rearmed = 0;
+    for (std::map<std::string, std::unique_ptr<GridLiveContext>>::iterator it = gridContexts_.begin();
+         it != gridContexts_.end(); ++it) {
+        if (!it->second || it->second.get() == focused) {
+            continue;
+        }
+        GridLiveContext& ctx = *it->second;
+        const std::string paneKey = ctx.CacheBackendKeyCopy();
+        if (!smatchet::cache_keys::IsOffActiveJiraSite(paneKey, activeKey)) {
+            continue;
+        }
+        // Re-armed like a dropped kick (UI thread, the latch's only thread): a visible pane runs
+        // EnsurePaneLiveSyncStarted each frame and kicks next frame with the configuration that now names the active
+        // site. The retry window is cleared too: it was opened for the other site's failures.
+        ctx.initialSyncKicked = false;
+        ctx.lastSyncedJql.clear(); // cleared with the latch (GridLiveContext.h discipline)
+        ctx.syncRetryAfter = std::chrono::steady_clock::time_point();
+        ++rearmed;
+        LOG_INFO("AppController::ResyncPanesOffActiveJiraSite pane='%s' was on '%s'; it syncs again on '%s' (#2446)",
+                 it->first.c_str(), smatchet::cache_keys::DescribeCacheBackendKey(paneKey).c_str(),
+                 smatchet::cache_keys::DescribeCacheBackendKey(activeKey).c_str());
+    }
+    return rearmed;
+}
+
 std::string AppController::GetPaneLastSyncedJql(const std::string& paneId) const {
     std::map<std::string, std::unique_ptr<GridLiveContext>>::const_iterator it = gridContexts_.find(paneId);
     return (it == gridContexts_.end()) ? std::string() : it->second->lastSyncedJql;
@@ -590,6 +618,7 @@ void AppController::TickAllContexts() {
     }
     retireExpiredHiddenContexts_(start);
     evictHiddenPanesOverCap_();
+    TickParkedCacheGate_();
     MaybeStartCacheRetentionSweep_();
 }
 

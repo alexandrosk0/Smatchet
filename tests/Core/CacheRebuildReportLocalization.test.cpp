@@ -9,6 +9,7 @@
 #include "SmatchetLocalization.h"
 #include "Sync/CacheRecreateReportPure.h"
 #include "Sync/CacheRecreateReportText.h"
+#include "Sync/CacheRecreatingMessage.h"
 
 #include <doctest/doctest.h>
 
@@ -188,7 +189,7 @@ TEST_CASE("#2591 sync toast and Preferences > General strings resolve to French 
         CHECK(Tr("prefs.save_hint.explicit_save") ==
               u8"Utilisez le bouton « Enregistrer » de cette section pour appliquer.");
         CHECK(Tr("prefs.save_hint.annotate_detached") ==
-              u8"Les modifications s'enregistrent avec les boutons « Enregistrer » de la section « Annoter ».");
+              u8"Les modifications s'enregistrent dès que vous terminez la saisie d'un champ.");
     }
 
     SUBCASE("settings search box") {
@@ -220,4 +221,38 @@ TEST_CASE("#2591 sync toast and Preferences > General strings resolve to French 
         CHECK(std::string(SmatchetLocalization::TranslateSourceAsFormat("Marker file: %s")) ==
               u8"Fichier marqueur : %s");
     }
+}
+
+TEST_CASE("Cache unavailable hints: they name the Preferences page that holds the local database (#2605)") {
+    // The hints once pointed at a "Local data" tab that no longer exists, under a "Settings" menu the app never had.
+    // They name the rail category and the section exactly as the Preferences window renders them, in each language.
+    LanguageResetGuard reset;
+    const char* const keys[] = {"offline.cache_session_only", "offline.cache_unavailable",
+                                "fieldedit.cache_unavailable"};
+
+    SmatchetLocalization::SetLanguage("en-US");
+    const std::string englishPath =
+        std::string("Preferences -> ") + BySource("General") + " -> " + BySource("Local database") + ".";
+    CHECK(englishPath == "Preferences -> General -> Local database.");
+    const std::string sessionOnly =
+        smatchet::sync::CacheEnqueueBlockedMessage(smatchet::persistence::CacheEnqueueBlock::SessionOnly);
+    CHECK(sessionOnly.find(englishPath) != std::string::npos);
+    CHECK(sessionOnly.find("Local data.") == std::string::npos);
+    CHECK(sessionOnly.find("Settings ->") ==
+          std::string::npos); // there is no Settings menu; Preferences is under Tools
+
+    SmatchetLocalization::SetLanguage("fr-FR");
+    const std::string frenchPath =
+        std::string(u8"Préférences -> ") + BySource("General") + " -> " + BySource("Local database") + ".";
+    CHECK(frenchPath == u8"Préférences -> Général -> Base locale.");
+    for (const char* key : keys) {
+        CAPTURE(key);
+        const std::string text = Tr(key);
+        CHECK(text != kSentinel);
+        CHECK(text.find(frenchPath) != std::string::npos);
+        CHECK(text.find(u8"Paramètres ->") == std::string::npos);
+        CHECK(text.find(u8"Données locales") == std::string::npos);
+    }
+    CHECK(smatchet::sync::CacheEnqueueBlockedMessage(smatchet::persistence::CacheEnqueueBlock::SessionOnly) ==
+          Tr("offline.cache_session_only"));
 }

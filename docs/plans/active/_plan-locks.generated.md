@@ -8,31 +8,53 @@
 >
 > **When was this last regenerated?** Run `git log -1 --format=%cI docs/plans/active/_plan-locks.generated.md`.
 
-## In-flight locks (1 active)
+## In-flight locks (2 active)
 
-### `input-ux-w3-filter-s5`
+### `cr-gate-v1-findings-layout`
+
+- **Owner**: `claude-session`
+- **Branch**: `claude/hopeful-williams-749d31`
+- **Originating plan**: `docs/plans/cr-gate-v1-findings-layout.md` (not on this branch yet)
+- **Started**: 2026-12-05T20:47:46Z
+- **Updated**: 2026-12-05T20:54:28Z
+- **Write set** (5 paths):
+  - `.github/actions/cr-finding-gate/action.yml`
+  - `.github/workflows/cr-finding-gate.yml`
+  - `tests/bats/cr_finding_gate.bats`
+  - `tests/fixtures/github/cr_review_v1_layout_pr2620.txt`
+  - `docs/plans/active/cr-gate-v1-findings-layout.md`
+
+### `input-ux-w3-filter-s6`
 
 - **Owner**: `orchestrator`
-- **Branch**: `claude/w3-filter-without-jql-s5-3c71a0`
-- **Originating plan**: [`docs/plans/active/input-ux-w3-filter-without-jql.md`](../../../docs/plans/active/input-ux-w3-filter-without-jql.md)
-- **Started**: 2026-12-05T15:58:47Z
-- **Write set** (18 paths):
-  - `Source/Core/include/Ui/GridSearchBoxPure.h`
+- **Branch**: `claude/w3-filter-without-jql-s6`
+- **Originating plan**: `docs/plans/shipped/input-ux-w3-filter-without-jql.md` (not on this branch yet)
+- **Started**: 2026-12-06T01:32:12Z
+- **Updated**: 2026-12-06T05:15:10Z
+- **Write set** (25 paths):
   - `Source/Core/src/Ui/SmatchetGridHeaderUi.cpp`
+  - `Source/Core/include/GridPane.h`
   - `Source/Core/include/Ui/SmatchetUiSession.h`
-  - `Source/Core/src/Ui/SmatchetUI_Layout.cpp`
+  - `Source/Core/src/Ui/SmatchetGridPaneWindows.cpp`
+  - `Source/Core/include/Ui/SmatchetUI.h`
   - `Source/Core/src/Ui/SmatchetGridSearchUi.cpp`
-  - `Source/Core/include/RecentSelections.h`
-  - `Source/Core/src/RecentSelections.cpp`
-  - `Source/Core/src/Ui/SmatchetViewsDashboardUi_widgets.cpp`
+  - `Source/Core/src/Ui/SmatchetUI.cpp`
+  - `Source/Core/src/Ui/AGENTS.md`
+  - `Source/Core/src/Commands/Builtin/BuiltinCommands_Ui.cpp`
   - `Source/Core/src/SmatchetLocalization.cpp`
   - `docs/guides/keyboard-shortcuts.md`
-  - `tests/Core/GridSearchBoxPure.test.cpp`
-  - `tests/Core/RecentSelections.test.cpp`
-  - `tests/ui/grid_search_apply.test.cpp`
-  - `tests/CMakeLists.txt`
-  - `Source/Core/src/Ui/SmatchetGridPaneWindows.cpp`
-  - `Source/Core/include/GridPane.h`
-  - `Source/Core/include/Ui/SmatchetGridUiSupport.h`
+  - `docs/guides/cli.md`
+  - `tests/ui/grid_facet_chips.test.cpp`
+  - `tests/ui/CMakeLists.txt`
   - `docs/plans/active/input-ux-w3-filter-without-jql.md`
+  - `docs/plans/shipped/input-ux-w3-filter-without-jql.md`
+  - `docs/plans/INDEX.md`
+  - `Source/Core/include/Ui/SmatchetGridUiSupport.h`
+  - `Source/Core/src/Ui/SmatchetGridFacetChipsUi.cpp`
+  - `Source/Core/include/Ui/GridFacetChipsPure.h`
+  - `tests/Core/GridFacetChipsPure.test.cpp`
+  - `tests/CMakeLists.txt`
+  - `tests/ui/ui_tests_registry.cpp`
+  - `docs/self-improvement/categories/test/2026-12-05-bucket-e-has-no-github-or-linear-grid-pane.md`
+  - `tests/ui/grid_header_drag.test.cpp`
 

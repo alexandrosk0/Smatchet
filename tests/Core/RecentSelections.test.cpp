@@ -190,3 +190,62 @@ TEST_CASE("shared store: a test scope starts empty and puts the earlier picks ba
     CHECK(smatchet::recents::SharedGet("t|field") == Ids{"kept"});
     smatchet::recents::ResetSharedForTests();
 }
+
+TEST_CASE("query scope: keeps 10 queries of up to 511 bytes, other scopes stay at 5 of 256") {
+    using smatchet::recents::kMaxPerQueryScope;
+    using smatchet::recents::kMaxQueryBytes;
+    REQUIRE(kMaxPerQueryScope == 10);
+    REQUIRE(kMaxQueryBytes == 511); // a 512-byte box holds 511 bytes and the terminator
+    const std::string queryScope = smatchet::recents::MakeScopeKey("jira:acme", smatchet::recents::kQueryScopeFieldId);
+    RecentSelectionStore store;
+    for (int i = 0; i < 12; ++i) {
+        store.Record(queryScope, "status = S" + std::to_string(i));
+    }
+    const Ids queries = store.Get(queryScope);
+    REQUIRE(queries.size() == kMaxPerQueryScope);
+    CHECK(queries.front() == "status = S11");
+    CHECK(queries.back() == "status = S2");
+
+    // A long query fits in a query scope and not in a picker scope.
+    const std::string longQuery(400, 'q');
+    CHECK(store.Record(queryScope, longQuery));
+    CHECK_FALSE(store.Record(queryScope, std::string(kMaxQueryBytes + 1, 'q')));
+    CHECK(store.Record(queryScope, std::string(kMaxQueryBytes, 'q')));
+    CHECK_FALSE(store.Record("jira:acme|status", longQuery));
+
+    // A picker scope still keeps 5.
+    for (int i = 0; i < 7; ++i) {
+        store.Record("jira:acme|status", "s" + std::to_string(i));
+    }
+    CHECK(store.Get("jira:acme|status").size() == kMaxPerScope);
+
+    // A scope whose field only ends in the query id's letters is not a query scope.
+    for (int i = 0; i < 7; ++i) {
+        store.Record("jira:acme|notquery.grid", "s" + std::to_string(i));
+    }
+    CHECK(store.Get("jira:acme|notquery.grid").size() == kMaxPerScope);
+}
+
+TEST_CASE("query scope: FromJson re-applies the query caps") {
+    const std::string queryScope = smatchet::recents::MakeScopeKey("gh:repo", smatchet::recents::kQueryScopeFieldId);
+    nlohmann::json ids = nlohmann::json::array();
+    for (int i = 0; i < 14; ++i) {
+        ids.push_back("q" + std::to_string(i));
+    }
+    ids.push_back(std::string(smatchet::recents::kMaxQueryBytes + 1, 'x'));
+    nlohmann::json picker = nlohmann::json::array();
+    for (int i = 0; i < 9; ++i) {
+        picker.push_back("p" + std::to_string(i));
+    }
+    nlohmann::json j = nlohmann::json::array();
+    j.push_back({{"scope", queryScope}, {"ids", ids}});
+    j.push_back({{"scope", "gh:repo|labels"}, {"ids", picker}});
+
+    RecentSelectionStore store;
+    store.FromJson(j);
+    const Ids queries = store.Get(queryScope);
+    REQUIRE(queries.size() == smatchet::recents::kMaxPerQueryScope);
+    CHECK(queries.front() == "q0");
+    CHECK(queries.back() == "q9");
+    CHECK(store.Get("gh:repo|labels").size() == kMaxPerScope);
+}

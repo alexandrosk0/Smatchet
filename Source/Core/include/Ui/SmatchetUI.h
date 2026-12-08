@@ -266,8 +266,8 @@ class SmatchetUI {
     void drawMenuBarEditMenu(MainMenuDrawCtx& ctx);
     void drawMenuBarSelectionMenu(MainMenuDrawCtx& ctx);
     void drawMenuBarViewMenu(MainMenuDrawCtx& ctx);
-    void drawMenuBarViewWindowToggles(MainMenuDrawCtx& ctx);
-    void drawMenuBarAppearanceMenu(MainMenuDrawCtx& ctx);
+    void drawMenuBarWindowsMenu(MainMenuDrawCtx& ctx);
+    void drawMenuBarWindowToggles(MainMenuDrawCtx& ctx);
 #if defined(SMATCHET_WITH_LUA_AUTOMATION)
     void drawMenuBarRunMenu(MainMenuDrawCtx& ctx);
 #endif
@@ -280,11 +280,11 @@ class SmatchetUI {
 #ifdef SMATCHET_EMBEDDED_IN_UNREAL
     void drawMenuBarUnrealCloseButton(MainMenuDrawCtx& ctx);
 #endif
-    // drawMenuBarAppearanceMenu sub-sections (function-size-compliance). Each runs inside the
-    // active Appearance BeginMenu scope; the theme/density/font helper opens and closes its own
+    // drawMenuBarViewMenu sub-sections (function-size-compliance). Each runs inside the
+    // active View BeginMenu scope; the theme/density/font helper opens and closes its own
     // nested BeginMenu/EndMenu pairs, matching the pre-decomposition order verbatim.
-    void drawAppearanceThemeDensityFont(MainMenuDrawCtx& ctx);
-    void drawAppearancePanelPosition(MainMenuDrawCtx& ctx);
+    void drawViewMenuThemeDensityFont(MainMenuDrawCtx& ctx);
+    void drawViewMenuPanelPosition(MainMenuDrawCtx& ctx);
     // Guard rail for layout-destroying appearance changes (Panel Position / side-bar swap,
     // which currently apply via a full layout reset): the menu item latches the request,
     // the confirm modal (drawn after EndMainMenuBar) applies or discards it. A persisted
@@ -485,13 +485,21 @@ class SmatchetUI {
     void userInfoAddToQuery(AppController& app, UiDrawSession& d, const std::string& sourcePaneId,
                             const std::string& issueKey);
     /// Outcome of applyQueryToPaneView — each caller maps the variants to its own toast copy.
-    enum class ApplyQueryResult { Ok, ViewUnavailable, UpdateFailed };
+    /// SourceChanged: the caller passed the query its edit was computed from, and the live view no longer holds it.
+    enum class ApplyQueryResult { Ok, ViewUnavailable, UpdateFailed, SourceChanged };
     /// Replaces the view owned by `target` with `query` and re-runs it, adopting that view's
     /// identity first if it isn't the active one. Mirrors the applied query into d.cfg.JqlQuery
-    /// and the dashboard JQL editor buffer. Shared core of userInfoAddToQuery + the grid
-    /// header's search box.
+    /// and the dashboard JQL editor buffer. Shared core of userInfoAddToQuery, the grid
+    /// header's search box and its facet chips. With `expectedQuery`, nothing is written unless
+    /// the live view still holds that query (a chip edit computed from a query a Discard, a sync
+    /// or another apply has since replaced is dropped).
     ApplyQueryResult applyQueryToPaneView(AppController& app, UiDrawSession& d, GridPane& target,
-                                          const std::string& query);
+                                          const std::string& query, const std::string* expectedQuery = nullptr);
+    /// Replays a latched facet chip edit (PaneDeferredActionKind::GridFacetApply) on `target`: applies `query` as an
+    /// unsaved edit only while the pane still shows view `viewId` and that view still holds `source`, else raises one
+    /// Warning toast. A successful apply waits for the tracker's answer like a typed query.
+    void applyGridFacetEdit(AppController& app, UiDrawSession& d, GridPane& target, const std::string& query,
+                            const std::string& source, const std::string& viewId);
     /// Routes a committed search-box Enter against `target` per GridSearchInputClassifier:
     /// a bare ticket key jumps the pane (SetActiveIssue if the row is already loaded, else
     /// opens the browse URL); a structured query drives applyQueryToPaneView; plain words are

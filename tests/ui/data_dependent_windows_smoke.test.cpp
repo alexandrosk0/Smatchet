@@ -111,6 +111,7 @@
 #include "TicketGridModel.h"             // TicketGridColumn — the draft-row keys host table (case 7b)
 #include "Tracker/IssueCreatePipeline.h" // IssueCreateResult — a finished create handed to the draft row
 #include "Ui/SmatchetGridUiSupport.h"    // RenderNewIssueDraftRow
+#include "Ui/SmatchetSubmitKeys.h"       // KeyHintDrawnForTest
 
 #include "imgui.h"
 #include "imgui_internal.h" // ImGuiWindow, FindWindowByName — proven real-window probe
@@ -728,6 +729,74 @@ void RegisterNewIssueDraftRowKeys(ImGuiTestEngine* engine) {
     };
 }
 
+// Audit #53: a field a Create flagged as missing loses its mark as soon as it holds a value, and the
+// "Missing required fields" banner shrinks to the fields still empty, then goes. A banner the tracker
+// raised is left for the next Create to settle.
+void RegisterNewIssueDraftRowMissingMarksClear(ImGuiTestEngine* engine) {
+    ImGuiTest* t =
+        IM_REGISTER_TEST(engine, "DataDependentWindowsSmoke", "NewIssueDraftRow_MissingMarksClearWhenFilled");
+    t->GuiFunc = DrawDraftRowHost;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!FixtureEnvSet()) {
+            ctx->LogInfo("SKIP: SMATCHET_TEST_JIRA_BACKEND_FIXTURE not set — keep the draft off a live backend");
+            return;
+        }
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        s_drawDraftRowHost = true;
+        ctx->Yield(2);
+        ctx->WindowFocus("Draft row keys host");
+
+        // What a Create with an empty summary and environment leaves behind.
+        IM_CHECK_NO_RET(OpenDraftWithCaretInSummary(ctx, "SMAT"));
+        g_ui.newIssueMissingFieldIds = {"summary", "environment"};
+        g_ui.gridEditError = "Missing required fields: Summary, Environment";
+        ctx->KeyChars("Filled");
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(g_ui.newIssueMissingFieldIds.size() == 1U);
+        IM_CHECK_NO_RET(!g_ui.newIssueMissingFieldIds.empty() && g_ui.newIssueMissingFieldIds[0] == "environment");
+        IM_CHECK_NO_RET(g_ui.gridEditError.rfind("Missing required fields: ", 0) == 0);
+        IM_CHECK_NO_RET(g_ui.gridEditError.find("Summary") == std::string::npos);
+
+        ctx->KeyPress(ImGuiKey_Tab); // summary -> description
+        ctx->KeyPress(ImGuiKey_Tab); // description -> environment
+        ctx->KeyChars("Windows 11");
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(g_ui.newIssueMissingFieldIds.empty());
+        IM_CHECK_STR_EQ_NO_RET(g_ui.gridEditError.c_str(), "");
+        IM_CHECK_NO_RET(g_ui.newIssueDraftActive);
+        IM_CHECK_NO_RET(!g_ui.newIssueCreateInFlight);
+
+        // A tracker refusal names its own cause: filling the field drops the mark, not that banner.
+        // The environment field still has the caret: take it out, or the wait below sees it as the summary's.
+        DeactivateFieldForTest(ctx);
+        IM_CHECK_NO_RET(OpenDraftWithCaretInSummary(ctx, "SMAT"));
+        IM_CHECK_STR_EQ_NO_RET(DraftEditBufText("summary").c_str(), "");
+        g_ui.newIssueMissingFieldIds = {"summary"};
+        g_ui.gridEditError = "Create issue failed: Summary is required.";
+        ctx->KeyChars("Filled");
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(g_ui.newIssueMissingFieldIds.empty());
+        IM_CHECK_STR_EQ_NO_RET(g_ui.gridEditError.c_str(), "Create issue failed: Summary is required.");
+
+        // Enter in Summary with no project sends nothing and says why, like Ctrl+Enter.
+        DeactivateFieldForTest(ctx);
+        IM_CHECK_NO_RET(OpenDraftWithCaretInSummary(ctx, ""));
+        ctx->KeyChars("No project");
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(g_ui.newIssueDraftActive);
+        IM_CHECK_NO_RET(!g_ui.newIssueCreateInFlight);
+        IM_CHECK_STR_EQ_NO_RET(g_ui.gridEditError.c_str(), "Pick a project");
+
+        ClearNewIssueDraftForTest();
+        s_drawDraftRowHost = false;
+        ctx->Yield();
+    };
+}
+
 // The text the draft store keeps for (surface, scope); empty when none.
 std::string KeptDraftText(const char* surface, const char* scope) {
     smatchet::drafts::DraftEntry kept;
@@ -1267,6 +1336,67 @@ void RegisterQuickCreateEscKeys(ImGuiTestEngine* engine) {
     };
 }
 
+// The Create button prints the key that submits (INPUT_UX_AUDIT.md § 4.4, finding #59), like every other submit button.
+void RegisterQuickCreateCreateNamesItsKey(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DataDependentWindowsSmoke", "QuickCreate_CreateNamesItsKey");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        g_ui.quickCreateArgSummary.clear();
+        g_ui.quickCreateArgDescription.clear();
+        EraseQuickCreateDraftForTest();
+        IM_CHECK_NO_RET(OpenQuickCreateWithCaret(ctx));
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(smatchet::ui::KeyHintDrawnForTest("Create").c_str(), "Ctrl+Enter");
+        g_ui.showQuickCreateIssue = false;
+        EraseQuickCreateDraftForTest();
+        ctx->Yield();
+    };
+}
+
+// Audit #58: Create that cannot run yet names only what is missing (the disabled button's tooltip
+// and a Ctrl+Enter share the text): the summary, the project, or both.
+void RegisterQuickCreateSaysWhatIsMissing(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DataDependentWindowsSmoke", "QuickCreate_SaysWhatIsMissing");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        g_ui.quickCreateArgSummary.clear();
+        g_ui.quickCreateArgDescription.clear();
+        EraseQuickCreateDraftForTest();
+        IM_CHECK_NO_RET(OpenQuickCreateWithCaret(ctx));
+        const std::string savedProject = g_ui.quickCreateDraft.ProjectKey;
+
+        g_ui.quickCreateDraft.ProjectKey = "SMAT";
+        g_ui.quickCreateError.clear();
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(!g_ui.quickCreateInFlight);
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateError.c_str(), "Type a summary to create the issue.");
+
+        g_ui.quickCreateDraft.ProjectKey.clear();
+        g_ui.quickCreateError.clear();
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateError.c_str(), "Type a summary and pick a project to create the issue.");
+
+        // Ctrl+Enter took the caret out of the summary; put it back to type one.
+        ctx->SetRef("Quick Create Issue");
+        ctx->ItemClick("##quickcreate_summary");
+        ctx->KeyChars("Has a title");
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(QuickCreateSummaryText().c_str(), "Has a title");
+        g_ui.quickCreateDraft.ProjectKey.clear();
+        g_ui.quickCreateError.clear();
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(!g_ui.quickCreateInFlight);
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateError.c_str(), "Pick a project to create the issue.");
+
+        g_ui.quickCreateDraft.ProjectKey = savedProject;
+        g_ui.quickCreateError.clear();
+        g_ui.showQuickCreateIssue = false;
+        EraseQuickCreateDraftForTest();
+        ctx->Yield();
+    };
+}
+
 // A window that is on screen and is neither the quick-create popup nor one of its popups.
 ImGuiWindow* UnrelatedLiveWindow(ImGuiWindow* quickCreate) {
     for (ImGuiWindow* w : GImGui->Windows) {
@@ -1487,10 +1617,13 @@ extern "C" void SmatchetRegisterDataDependentWindowsSmokeTests(ImGuiTestEngine* 
     RegisterAttachmentPreviewWindowRenderSmoke(engine);
     RegisterNewIssueDraftRowRenderSmoke(engine);
     RegisterNewIssueDraftRowKeys(engine);
+    RegisterNewIssueDraftRowMissingMarksClear(engine);
     RegisterNewIssueDraftRowDraftKept(engine);
     RegisterNewIssueDraftRowKeptDraftSettled(engine);
     RegisterGridSearchFocusKeys(engine);
     RegisterQuickCreateEscKeys(engine);
+    RegisterQuickCreateCreateNamesItsKey(engine);
+    RegisterQuickCreateSaysWhatIsMissing(engine);
     RegisterQuickCreateDraftKept(engine);
     RegisterQuickCreateDraftArgsAndMaybeCreated(engine);
     RegisterQuickCreateCallerTextReplacesKeptDraft(engine);
