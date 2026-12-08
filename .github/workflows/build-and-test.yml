@@ -1341,16 +1341,19 @@ jobs:
     name: Bucket-E UI tests (Mesa headless GL)
     needs: windows-msvc
     runs-on: windows-2022
-    # 30 -> 45: build (~9.6m warm, ~12.5m cold on run 44917896468) + the retry-on-collapse test step (attempts=3, each
-    # up to ~235 s typical, <= ~395 s worst case, capped by `timeout 420`: the 300 s --timeout deadline plus the spawn's
+    # 30 -> 45 -> 50: build (~9.6m warm, ~12.5m cold on run 44917896468; 11.6m and 15.4m on runs
+    # 48128395802 / 48126334405) + the retry-on-collapse test step (attempts=3, each
+    # up to ~310 s typical, <= ~500 s worst case, capped by `timeout 520`: the 400 s --timeout deadline plus the spawn's
     # ready/dispatch/quit bounds) can exceed 30m on a slow runner — on develop run
     # 28289436753 the ui_test.run step ran 20.1m on top of the ~9.6m build and hit
-    # the 30-min cap (cancelled). 45m lets all 3 retry attempts complete on the
-    # software-GL slow path; stays under the ~45-50 ceiling. Coverage unchanged.
+    # the 30-min cap (cancelled). A timeout is retried like a collapse, so three
+    # worst-case attempts (~26m) on a ~17m pre-test path came to ~44m against 45:
+    # 50m lets all 3 retry attempts complete on the software-GL slow path, at the
+    # ~45-50 ceiling. Coverage unchanged.
     # No job-level continue-on-error (all-gates-blocking flip): infra steps
     # (checkout / build / Mesa install / lane-integrity) red the check for real.
     # The RUN step below keeps its step-level mask BY DESIGN — see its comment.
-    timeout-minutes: 45
+    timeout-minutes: 50
 
     steps:
       - name: Checkout
@@ -1495,14 +1498,20 @@ jobs:
             # keeps ~33% headroom over ~225 s on the PR runners, ~20% on that
             # slower develop runner (it reached ~315 of 338 tests in 230 s, so it
             # needs ~245 s).
+            # The suite then grew to 422 tests, whose whole attempt took ~286 s of
+            # parent wall-clock on a PR run (48128395802); 425 tests exceeded the
+            # 300 s deadline (~310 s parent wall-clock) on all three attempts of run
+            # 48126334405, each with 425/425 passed in the child log but
+            # {"code":"timeout"} from the parent. --timeout=400000 keeps ~30%
+            # headroom over that.
             # --frames stays 5400: it is inert for ui_test.run once --timeout is set (it only
             # feeds the "[spawn] scenario running" log line); --timeout alone bounds the suite.
-            # The outer `timeout` is 420: worst case for one attempt is the deadline plus
-            # the spawn's ready wait (30 s), dispatch (32 s) and quit POST (32 s), ~395 s,
+            # The outer `timeout` is 520: worst case for one attempt is the deadline plus
+            # the spawn's ready wait (30 s), dispatch (32 s) and quit POST (32 s), ~500 s,
             # plus a few seconds of probe slack (attach probe, ready-probe overshoot).
             # The outer `timeout` stays above that deadline so the harness, not
             # coreutils, reports the failure.
-            echo "bucket-E: attempt ${attempt}/${attempts} — ui_test.run --all --frames=5400 --timeout=300000 --spawn --yes"
+            echo "bucket-E: attempt ${attempt}/${attempts} — ui_test.run --all --frames=5400 --timeout=400000 --spawn --yes"
             # A fresh profile per attempt: a finished or killed attempt persists its dock
             # layout (imgui.ini), config and SQLite cache, and the next attempt would boot
             # on that instead of a first-launch layout (WindowExpand/SplitterDrag... failed
@@ -1514,7 +1523,7 @@ jobs:
             attempt_home_native="$(cygpath -m "$attempt_home" 2>/dev/null || printf '%s' "$attempt_home")"
             set +e
             out="$(SMATCHET_USER_DATA="$attempt_home_native" SMATCHET_DB_PATH="$attempt_home_native/Smatchet_LocalCache.sqlite" \
-              timeout 420 ./Smatchet.exe cmd ui_test.run --all --frames=5400 --timeout=300000 --spawn --yes 2>&1)"
+              timeout 520 ./Smatchet.exe cmd ui_test.run --all --frames=5400 --timeout=400000 --spawn --yes 2>&1)"
             rc=$?
             set -e
             # The parent has returned, so any surviving Smatchet.exe is this attempt's
