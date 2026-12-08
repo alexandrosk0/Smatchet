@@ -171,6 +171,24 @@ function(smatchet_patch_cpr_after_fetch cpr_source_dir)
             message(STATUS "Patched cpr include/cpr/body.h (streamoff / resize / read).")
         endif()
     endif()
+    # cpr 1.9.2 callback.h names intptr_t but includes neither <cstdint> nor a header that brings it in. Toolchains
+    # that stop including it transitively (the Clang ASan monkey lane, the posix-core-check lane) fail with
+    # "unknown type name 'intptr_t'" (#2453). Add the include once; the guard keeps repeated configures from
+    # stacking it.
+    set(_cpr_callback_h "${cpr_source_dir}/include/cpr/callback.h")
+    if(EXISTS "${_cpr_callback_h}")
+        file(READ "${_cpr_callback_h}" _cpr_callback_h_contents)
+        string(FIND "${_cpr_callback_h_contents}" "#include <cstdint>" _cpr_has_cstdint)
+        if(_cpr_has_cstdint EQUAL -1)
+            set(_cpr_callback_h_patched "${_cpr_callback_h_contents}")
+            smatchet_patch_or_die(_cpr_callback_h_patched
+                "#include <functional>"
+                "#include <cstdint>\n#include <functional>"
+                "cpr callback.h intptr_t include")
+            file(WRITE "${_cpr_callback_h}" "${_cpr_callback_h_patched}")
+            message(STATUS "Patched cpr include/cpr/callback.h (intptr_t needs <cstdint>).")
+        endif()
+    endif()
 endfunction()
 
 function(smatchet_prepare_sqlitecpp)

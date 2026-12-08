@@ -148,15 +148,18 @@ std::string OtherConditionsLabel(const qf::FacetParse& p) {
     return SmatchetLocalization::T("gridfacet.ignored_short", "Partly ignored");
 }
 
-// Re-reads the pane's view query only when the view, its query, the pane's backend or the roster changed.
+// Re-reads the pane's view query only when the view, its query, the pane's backend, the roster or the language changed.
 void RefreshFacetMemo(const GridFacetPaneSource& src, GridPane& pane, const ViewDefinition& view, bool hasDialect,
                       qf::FacetDialect dialect) {
     const std::vector<TrackerUser>& roster = src.Roster(pane.id);
+    const std::uint64_t languageGeneration = SmatchetLocalization::LanguageGeneration();
     if (pane.facetParsed && pane.facetViewId == view.Id && pane.facetSource == view.Jql &&
-        pane.facetBackend == pane.backendKey && pane.facetRosterSize == roster.size()) {
+        pane.facetBackend == pane.backendKey && pane.facetRosterSize == roster.size() &&
+        pane.facetLanguageGeneration == languageGeneration) {
         return;
     }
     pane.facetParsed = true;
+    pane.facetLanguageGeneration = languageGeneration;
     pane.facetViewId = view.Id;
     pane.facetSource = view.Jql;
     pane.facetBackend = pane.backendKey;
@@ -202,19 +205,21 @@ const TrackerField* FindCatalogField(const std::vector<TrackerField>* fields, co
 std::vector<std::string> CandidateValues(const GridFacetPaneSource& src, const GridPane& pane, qf::FacetDialect dialect,
                                          const std::string& fieldId) {
     std::vector<std::string> out = gf::FixedPickerValues(dialect, fieldId);
+    // One set for the whole scan: a pane with many loaded rows dedupes each value in O(1), not against `out`.
+    std::unordered_set<std::string> seen(out.begin(), out.end());
     const std::shared_ptr<const std::vector<TrackerField>> catalog = src.Catalog(pane.id);
     if (const TrackerField* f = FindCatalogField(catalog.get(), fieldId)) {
         for (const TrackerFieldOption& o : f->AllowedValueOptions) {
-            gf::AppendCellValues(o.Value, out);
+            gf::AppendCellValues(o.Value, out, seen);
         }
         for (const std::string& v : f->AllowedValues) {
-            gf::AppendCellValues(v, out);
+            gf::AppendCellValues(v, out, seen);
         }
     }
     if (pane.ticketsSnapshot) {
         const std::string rowKey = gf::RowFieldKey(fieldId);
         for (const CachedTicket& t : *pane.ticketsSnapshot) {
-            gf::AppendCellValues(t.GetFieldValueRef(rowKey), out);
+            gf::AppendCellValues(t.GetFieldValueRef(rowKey), out, seen);
         }
     }
     return out;

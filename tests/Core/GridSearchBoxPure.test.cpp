@@ -260,6 +260,22 @@ TEST_CASE("SuggestModeFor: a Jira pane gets the engine only for text that reads 
     CHECK(Mode("status not in ", jira, &fields) == GridSearchSuggestMode::Query);
     CHECK(Mode("assignee is not ", jira, &fields) == GridSearchSuggestMode::Query);
     CHECK(Mode("assignee was ", jira, &fields) == GridSearchSuggestMode::Query);
+    // The three-word "was not in" reads its field before it, and the list offers values after it.
+    CHECK(Mode("status was not in ", jira, &fields) == GridSearchSuggestMode::Query);
+    CHECK(Mode("status was not in (Do", jira, &fields) == GridSearchSuggestMode::Query);
+    CHECK(Mode("was not in ", jira, &fields) == GridSearchSuggestMode::Off); // no field before it
+    {
+        // A field whose name ends in "was" keeps its list after "not in": the two-word reading is tried too.
+        std::vector<TrackerField> withWas = fields;
+        withWas.push_back(TrackerField());
+        withWas.back().Id = "customfield_20001";
+        withWas.back().Name = "Last was";
+        CHECK(Mode("\"Last was\" not in (", jira, &withWas) == GridSearchSuggestMode::Query);
+        CHECK(Mode("Last was not in ", jira, &withWas) == GridSearchSuggestMode::Query);
+        CHECK(Mode("status was not in ", jira, &withWas) == GridSearchSuggestMode::Query);
+        CHECK(Mode("Last was in (", jira, &withWas) == GridSearchSuggestMode::Query); // "in" after "Last was"
+        CHECK(Mode("status was in ", jira, &withWas) == GridSearchSuggestMode::Query);
+    }
     // A value being typed after them keeps the list.
     CHECK(Mode("status in (Do", jira, &fields) == GridSearchSuggestMode::Query);
     CHECK(Mode("assignee is jo", jira, &fields) == GridSearchSuggestMode::Query);

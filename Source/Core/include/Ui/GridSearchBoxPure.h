@@ -147,6 +147,20 @@ inline std::vector<std::string> Words(const std::string& text) {
 /// estimate").
 constexpr std::size_t kMaxFieldNameWords = 3;
 
+/// True when the words ending just before index `fieldEnd` name a field: the last one, two or up to
+/// kMaxFieldNameWords of them.
+inline bool FieldNameEndsAt(const std::vector<std::string>& words, std::size_t fieldEnd,
+                            const std::vector<TrackerField>& fields) {
+    std::string name;
+    for (std::size_t n = 1; n <= kMaxFieldNameWords && n <= fieldEnd; ++n) {
+        name = n == 1 ? words[fieldEnd - 1] : words[fieldEnd - n] + " " + name;
+        if (NamesField(name, fields, false)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /// True when the text before the caret is a field name, a word operator, and then at most one value word being typed
 /// (`status in `, `status in (Do`, `assignee is not `, `"Fix Version" in (`), so the list offers values. The field
 /// name may hold spaces, quoted or not, up to kMaxFieldNameWords words. The symbol operators already make the text a
@@ -163,22 +177,26 @@ inline bool CaretFollowsFieldAndOperator(const std::string& beforeCaret, const s
     if (words.size() < 2) {
         return false;
     }
+    // The operator's width in words. An "in" operator also reads one word narrower when the wider reading names no
+    // field ("not in", "in" are operators too): "x was not in" is "was not in" after "x", or "not in" after a field
+    // whose name ends in "was"; "x was in" is "was in" after "x", or "in" after "x was".
     std::size_t opWords = 0;
     const std::string last = ToLowerAsciiCopy(words.back());
     const std::string prev = ToLowerAsciiCopy(words[words.size() - 2]);
     if (last == "in" || last == "is" || last == "was") {
-        opWords = (prev == "not" || prev == "was") && last == "in" ? 2 : 1;
+        const bool wasNotIn =
+            last == "in" && prev == "not" && words.size() >= 3 && ToLowerAsciiCopy(words[words.size() - 3]) == "was";
+        if (wasNotIn) {
+            opWords = 3;
+        } else {
+            opWords = (prev == "not" || prev == "was") && last == "in" ? 2 : 1;
+        }
     } else if (last == "not" && (prev == "is" || prev == "was")) {
         opWords = 2;
     }
-    if (opWords == 0 || words.size() < opWords + 1) {
-        return false;
-    }
-    const std::size_t fieldEnd = words.size() - opWords;
-    std::string name;
-    for (std::size_t n = 1; n <= kMaxFieldNameWords && n <= fieldEnd; ++n) {
-        name = n == 1 ? words[fieldEnd - 1] : words[fieldEnd - n] + " " + name;
-        if (NamesField(name, fields, false)) {
+    const std::size_t altOpWords = last == "in" && opWords >= 2 ? opWords - 1 : 0;
+    for (const std::size_t width : {opWords, altOpWords}) {
+        if (width != 0 && words.size() >= width + 1 && FieldNameEndsAt(words, words.size() - width, fields)) {
             return true;
         }
     }

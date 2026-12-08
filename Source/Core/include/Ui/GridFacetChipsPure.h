@@ -11,6 +11,8 @@
 #include <algorithm>
 #include <cstddef>
 #include <string>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace smatchet {
@@ -218,7 +220,9 @@ inline std::string RowFieldKey(const std::string& fieldId) {
 }
 
 /// Appends each comma-separated, trimmed part of a row's cell text to `out` once (a labels cell holds several).
-inline void AppendCellValues(const std::string& cell, std::vector<std::string>& out) {
+/// `seen` holds every value already in `out`; it is kept by the caller so a scan over many rows stays O(1) per value.
+inline void AppendCellValues(const std::string& cell, std::vector<std::string>& out,
+                             std::unordered_set<std::string>& seen) {
     std::size_t start = 0;
     while (start <= cell.size()) {
         std::size_t end = cell.find(',', start);
@@ -234,13 +238,19 @@ inline void AppendCellValues(const std::string& cell, std::vector<std::string>& 
             --b;
         }
         if (b > a) {
-            const std::string v = cell.substr(a, b - a);
-            if (std::find(out.begin(), out.end(), v) == out.end()) {
-                out.push_back(v);
+            std::string v = cell.substr(a, b - a);
+            if (seen.insert(v).second) {
+                out.push_back(std::move(v));
             }
         }
         start = end + 1;
     }
+}
+
+/// The one-set form of AppendCellValues for a caller that appends a single cell.
+inline void AppendCellValues(const std::string& cell, std::vector<std::string>& out) {
+    std::unordered_set<std::string> seen(out.begin(), out.end());
+    AppendCellValues(cell, out, seen);
 }
 
 /// The values a chip shows, joined: "Open, Done"; past `maxShown`, "Open, Done +3". `me` stands for currentUser().

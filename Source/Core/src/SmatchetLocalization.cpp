@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdarg>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -2329,11 +2330,24 @@ std::string NormalizeLanguageCode(const std::string& code) {
     return "en-US";
 }
 
+namespace {
+std::uint64_t& LanguageGenerationRef() {
+    static std::uint64_t generation = 0; // guarded by LocalizationMutex()
+    return generation;
+}
+} // namespace
+
 void SetLanguage(const std::string& code) {
     const std::string normalized = NormalizeLanguageCode(code);
     std::lock_guard<std::mutex> lock(LocalizationMutex());
     CurrentLanguageRef() = normalized;
+    ++LanguageGenerationRef();
     LoadOverridesLocked(normalized);
+}
+
+std::uint64_t LanguageGeneration() {
+    std::lock_guard<std::mutex> lock(LocalizationMutex());
+    return LanguageGenerationRef();
 }
 
 const char* T(const char* key, const char* englishFallback) {

@@ -121,6 +121,8 @@ struct GridPane {
     std::string facetViewId;
     std::string facetBackend;
     std::size_t facetRosterSize = 0;
+    /// SmatchetLocalization::LanguageGeneration() the chip text was built under: a language switch re-builds it.
+    std::uint64_t facetLanguageGeneration = 0;
     query_facets::FacetParse facetParse;
     std::vector<std::string> facetChipText;
     std::string facetOtherText;
