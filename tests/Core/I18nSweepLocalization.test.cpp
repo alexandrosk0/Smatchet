@@ -179,3 +179,25 @@ TEST_CASE("preferences nav rail categories translate by English source under fr-
     CHECK(std::string(SmatchetLocalization::TranslateSource("Shortcuts")) == u8"Raccourcis");
     CHECK(std::string(SmatchetLocalization::TranslateSource("Annotate")) == u8"Annoter");
 }
+
+TEST_CASE("input-ux wave 2 key names and tooltips resolve to French under fr-FR") {
+    LanguageResetGuard restore;
+    SmatchetLocalization::SetLanguage("fr-FR");
+
+    SUBCASE("submit keys") {
+        CHECK(std::string(SmatchetLocalization::T("keys.ctrl_enter", kSentinel)) == u8"Ctrl+Entrée");
+        CHECK(std::string(SmatchetLocalization::T("annotate.callstack_placeholder", kSentinel)) ==
+              u8"Collez une pile d'appels, puis appuyez sur Ctrl+Entrée pour la traiter");
+        CHECK(std::string(SmatchetLocalization::T("worklog.desc_placeholder", kSentinel)) ==
+              u8"Sur quoi avez-vous travaillé ? (facultatif)");
+    }
+
+    SUBCASE("view-switch tooltips") {
+        CHECK(std::string(SmatchetLocalization::T("views.sidebar_search_tooltip", kSentinel)) ==
+              u8"Entrée ouvre la première vue de la liste.");
+        CHECK(std::string(SmatchetLocalization::T("views.next_view_key", kSentinel)) == u8"Vue suivante :");
+        CHECK(std::string(SmatchetLocalization::T("views.previous_view_key", kSentinel)) == u8"Vue précédente :");
+        CHECK(std::string(SmatchetLocalization::T("grid.view_selector.tooltip", kSentinel)) ==
+              u8"Changer la vue active de la grille");
+    }
+}
