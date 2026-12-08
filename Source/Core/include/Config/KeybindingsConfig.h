@@ -118,4 +118,37 @@ std::string BoundHotkeyDisplayForArgs(const std::vector<Keybinding>& bindings, c
 std::string BoundHotkeyDisplayAll(const std::vector<Keybinding>& bindings, const std::string& commandId,
                                   const std::string& argsJson, const char* sep = " / ");
 
+/** One combo RepairSeededChordCollisions took off a row. */
+struct KeybindingChordRemoval {
+    std::string Hotkey;          // the combo removed
+    std::string CommandId;       // the row it was removed from
+    std::string ArgsJson;        // that row's args
+    std::string HolderCommandId; // the command that keeps it
+    bool RowErased = false;      // the row had no combo left and was erased
+};
+
+/** Repair for tables written by the keybinding seed / widen migrations before they skipped a
+    chord another command already held: those passes could put one of a row's DEFAULT combos on
+    it while another enabled command held the same chord, so one key press ran both.
+
+    For every enabled row whose CommandId is in `eligibleCommandIds` and whose (CommandId, ArgsJson)
+    has a row in `defaults`, a combo is removed when it is one of that default row's combos AND an
+    enabled row of another (CommandId, ArgsJson) holds it as a NON-default combo (not one of that
+    row's own defaults, or it has no default row). The non-default holder is taken to be the user's
+    choice: it keeps the chord and is never changed, and no row is disabled. A deliberate double
+    binding the user made after the seed has the same shape and is resolved the same way. Two rows
+    holding the chord as their own defaults (which Defaults() never does) or as non-defaults (a
+    user-vs-user conflict) are left alone. A row this call empties is erased; a row that was already
+    empty is kept (an empty row is a deliberate "cleared").
+
+    This removes only the colliding combos; it does not reproduce what the fixed migrations would
+    have seeded (a zoom row keeps aliases a fixed widening would have skipped). Combos compare as
+    exact strings (the HasHotkey contract), so a hand-edited non-canonical spelling of the same
+    chord ("Ctrl++" for "Ctrl+Shift+=") is not seen as a collision; dispatch parses both and still
+    fires both rows. Pure, no ImGui. Running it again on its own output removes nothing. Returns the
+    number of combos removed; each removal is appended to `outRemovals` when it is non-null. */
+int RepairSeededChordCollisions(KeybindingsConfig& kb, const KeybindingsConfig& defaults,
+                                const std::vector<std::string>& eligibleCommandIds,
+                                std::vector<KeybindingChordRemoval>* outRemovals);
+
 #endif // SMATCHET_CONFIG_KEYBINDINGS_CONFIG_H

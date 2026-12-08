@@ -230,8 +230,8 @@ AppController::~AppController() {
     smatchet::ai::chat_persist::Stop();
 #endif
 
-    // Stop the coalescing config-save worker: a bounded, best-effort drain (a write still queued when the
-    // budget runs out is dropped, Issue #2529), then join. Not AI-gated. After this, a config save falls
+    // Stop the coalescing config-save worker: it writes every queued snapshot (nothing is dropped,
+    // Issue #2529), then joins; a slow stop is logged. Not AI-gated. After this, a config save falls
     // back to a synchronous write on the caller.
     smatchet::config_save::Stop();
 

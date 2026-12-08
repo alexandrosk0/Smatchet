@@ -51,7 +51,8 @@ inline std::string BuildMcpServerInfoText(const TrackerConfig& cfgOnDisk, const 
 
     info += "\nRuntime (this process)\n";
     if (status == nullptr) {
-        info += "No runtime plugin host is registered. Saving MCP under Preferences → Integrations may require a full "
+        info += "No runtime plugin host is registered. Saving MCP under Preferences → Connections → MCP server may "
+                "require a full "
                 "app restart in this host.\n";
         return info;
     }
@@ -73,7 +74,7 @@ inline std::string BuildMcpServerInfoText(const TrackerConfig& cfgOnDisk, const 
     if (cfgOnDisk.McpEnabled && st.PluginRegistered &&
         (st.ListenPort != cfgPortClamped || st.BindHost != expectedBind || st.AuthRequired != cfgAuthSet)) {
         info += "\nNote: Configured settings differ from the running server (port/bind/auth token presence). "
-                "Save in Preferences → Integrations to apply a restart.\n";
+                "Save in Preferences → Connections → MCP server to apply a restart.\n";
     }
     if (cfgOnDisk.McpEnabled && !st.PluginRegistered) {
         info += "\nNote: MCP is enabled in config but the MCP plugin is not loaded. Restart the app or use a host "

@@ -97,6 +97,7 @@ class SmatchetToolbarUi {
     // Index of the first Command button whose args are not usable, or -1.
     int FirstInvalidArgsIndex(const std::vector<ToolbarButton>& buttons);
     void DrawEditorFooter(AppController& app, EditorCtx& ctx, TrackerConfig& cfg);
+    void DrawEditorDiscardQuestion();
     void DispatchButton(AppController& app, const ToolbarButton& b);
     // Reload the active backend's appended buttons from disk into trackerAppendCache_, but only
     // when the active backend key changed (or the cache was invalidated) — keeps RenderBar off the
@@ -121,6 +122,10 @@ class SmatchetToolbarUi {
     // puts the caret in the command filter, a new Lua button in its tooltip. Per instance: a test host draws
     // its own editor next to the app's, and a shared state would be reset each frame by the closed one.
     smatchet::ui::DialogScopeState editorDialog_;
+    // Cancel, or Esc with no field to leave, while an edit is made asks "Discard changes?" first (#121).
+    smatchet::ui::DialogScopeState discardDialog_;
+    bool editorUnchanged_ = true;    // this frame: nothing differs from what the editor opened with
+    bool discardAskPending_ = false; // open the discard question inside the editor's id stack
     bool caretToNewButton_ = false;
     ToolbarConfig editorOpenedGlobal_;               // the lists the editor opened with: Esc closes in one
     std::vector<ToolbarButton> editorOpenedTracker_; // press while nothing differs from them

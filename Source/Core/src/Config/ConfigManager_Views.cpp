@@ -447,6 +447,9 @@ void ConfigManager::SavePersistentViewsToDisk(const PersistentViewsFile& disk) {
     const std::string content = j.dump(4);
     if (!AtomicWriteTextFile(viewsPath, content)) {
         LOG_ERROR("ConfigManager: atomic write failed for views file '%s'", viewsPath.c_str());
+        // The UI's write-failure cue (#2641). Failure only: the episode is the settings file's, so a
+        // views write that lands must not end it while settings writes keep failing.
+        smatchet::config_detail::NoteConfigWriteOutcome(false);
     }
 }
 

@@ -9,7 +9,9 @@
 
 #include "Config/KeybindingsConfig.h"
 
+#include <cstddef>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -468,4 +470,132 @@ TEST_CASE("BoundHotkeyDisplay* surface the PRIMARY combo, BoundHotkeyDisplayAll 
     b.Enabled = false;
     disabled.push_back(b);
     CHECK(BoundHotkeyDisplayAll(disabled, "ui.zoom.in", "{}").empty());
+}
+
+// RepairSeededChordCollisions relies on this: a chord on two rows that both hold it as their own
+// default could not be attributed to a seed. A new default that reuses a chord fails here.
+TEST_CASE("KeybindingsConfig Defaults() puts no chord on two identities") {
+    const KeybindingsConfig d = KeybindingsConfig::Defaults();
+    for (std::size_t i = 0; i < d.Bindings.size(); ++i) {
+        for (const std::string& hotkey : d.Bindings[i].Hotkeys) {
+            for (std::size_t j = i + 1; j < d.Bindings.size(); ++j) {
+                INFO(hotkey << " on " << d.Bindings[i].CommandId << " and " << d.Bindings[j].CommandId);
+                CHECK_FALSE(d.Bindings[j].HasHotkey(hotkey));
+            }
+        }
+    }
+}
+
+namespace {
+Keybinding MakeRow(const char* commandId, std::vector<std::string> hotkeys, const char* argsJson = "{}",
+                   bool enabled = true) {
+    Keybinding b;
+    b.CommandId = commandId;
+    b.Hotkeys = std::move(hotkeys);
+    b.ArgsJson = argsJson;
+    b.Enabled = enabled;
+    return b;
+}
+
+KeybindingsConfig SyntheticDefaults() {
+    KeybindingsConfig d;
+    d.Bindings.push_back(MakeRow("seeded.a", {"Ctrl+1", "Ctrl+2"}));
+    d.Bindings.push_back(MakeRow("seeded.b", {"Ctrl+3"}));
+    d.Bindings.push_back(MakeRow("other.c", {"Ctrl+9"}));
+    return d;
+}
+} // namespace
+
+TEST_CASE("RepairSeededChordCollisions removes a seeded default chord a non-default holder has") {
+    KeybindingsConfig kb;
+    kb.Bindings.push_back(MakeRow("seeded.a", {"Ctrl+1", "Ctrl+2"}));
+    kb.Bindings.push_back(MakeRow("user.x", {"Ctrl+2"}, "{\"k\":1}"));
+    std::vector<KeybindingChordRemoval> removals;
+
+    CHECK(RepairSeededChordCollisions(kb, SyntheticDefaults(), {"seeded.a"}, &removals) == 1);
+
+    REQUIRE(kb.Bindings.size() == 2);
+    CHECK(kb.Bindings[0].Hotkeys == std::vector<std::string>{"Ctrl+1"});
+    CHECK(kb.Bindings[1].Hotkeys == std::vector<std::string>{"Ctrl+2"});
+    REQUIRE(removals.size() == 1);
+    CHECK(removals[0].Hotkey == "Ctrl+2");
+    CHECK(removals[0].CommandId == "seeded.a");
+    CHECK(removals[0].ArgsJson == "{}");
+    CHECK(removals[0].HolderCommandId == "user.x");
+    CHECK(removals[0].RowErased == false);
+    // A second run on its own output removes nothing.
+    CHECK(RepairSeededChordCollisions(kb, SyntheticDefaults(), {"seeded.a"}, nullptr) == 0);
+    CHECK(kb.Bindings.size() == 2);
+}
+
+TEST_CASE("RepairSeededChordCollisions erases a row it empties, and only that row") {
+    KeybindingsConfig kb;
+    kb.Bindings.push_back(MakeRow("seeded.b", {"Ctrl+3"}));
+    kb.Bindings.push_back(MakeRow("seeded.a", {})); // already empty on input: a deliberate "cleared"
+    kb.Bindings.push_back(MakeRow("user.x", {"Ctrl+3", "Ctrl+1"}));
+    std::vector<KeybindingChordRemoval> removals;
+
+    CHECK(RepairSeededChordCollisions(kb, SyntheticDefaults(), {"seeded.a", "seeded.b"}, &removals) == 1);
+
+    REQUIRE(kb.Bindings.size() == 2);
+    CHECK(kb.Bindings[0].CommandId == "seeded.a");
+    CHECK(kb.Bindings[0].Hotkeys.empty());
+    CHECK(kb.Bindings[1].CommandId == "user.x");
+    REQUIRE(removals.size() == 1);
+    CHECK(removals[0].CommandId == "seeded.b");
+    CHECK(removals[0].RowErased == true);
+}
+
+TEST_CASE("RepairSeededChordCollisions leaves rows outside the eligible list and disabled rows alone") {
+    KeybindingsConfig kb;
+    kb.Bindings.push_back(MakeRow("seeded.a", {"Ctrl+1"}));
+    kb.Bindings.push_back(MakeRow("seeded.b", {"Ctrl+3"}, "{}", /*enabled*/ false));
+    kb.Bindings.push_back(MakeRow("user.x", {"Ctrl+1", "Ctrl+3"}));
+
+    CHECK(RepairSeededChordCollisions(kb, SyntheticDefaults(), {"seeded.b"}, nullptr) == 0);
+    CHECK(RepairSeededChordCollisions(kb, SyntheticDefaults(), {}, nullptr) == 0);
+
+    REQUIRE(kb.Bindings.size() == 3);
+    CHECK(kb.Bindings[0].Hotkeys == std::vector<std::string>{"Ctrl+1"});
+    CHECK(kb.Bindings[1].Hotkeys == std::vector<std::string>{"Ctrl+3"});
+}
+
+TEST_CASE("RepairSeededChordCollisions skips a holder that has the chord as its own default") {
+    // A defaults table that, unlike Defaults(), puts Ctrl+1 on two rows: neither copy can be told
+    // apart from a seed, so neither row is touched.
+    KeybindingsConfig defaults = SyntheticDefaults();
+    defaults.Bindings[2].Hotkeys.push_back("Ctrl+1");
+    KeybindingsConfig kb;
+    kb.Bindings.push_back(MakeRow("seeded.a", {"Ctrl+1"}));
+    kb.Bindings.push_back(MakeRow("other.c", {"Ctrl+1"}));
+    // A disabled non-default holder and a holder of the SAME identity do not count either.
+    kb.Bindings.push_back(MakeRow("user.y", {"Ctrl+1"}, "{}", /*enabled*/ false));
+    kb.Bindings.push_back(MakeRow("seeded.a", {"Ctrl+1"}));
+
+    CHECK(RepairSeededChordCollisions(kb, defaults, {"seeded.a"}, nullptr) == 0);
+    CHECK(kb.Bindings.size() == 4);
+}
+
+TEST_CASE("RepairSeededChordCollisions keeps a non-default combo on an eligible row (the mirror case)") {
+    KeybindingsConfig kb;
+    // The user moved seeded.a onto other.c's default chord; other.c was not seeded by any flag.
+    kb.Bindings.push_back(MakeRow("seeded.a", {"Ctrl+9"}));
+    kb.Bindings.push_back(MakeRow("other.c", {"Ctrl+9"}));
+
+    CHECK(RepairSeededChordCollisions(kb, SyntheticDefaults(), {"seeded.a"}, nullptr) == 0);
+    CHECK(kb.Bindings[0].Hotkeys == std::vector<std::string>{"Ctrl+9"});
+    CHECK(kb.Bindings[1].Hotkeys == std::vector<std::string>{"Ctrl+9"});
+}
+
+// The documented limit: combos compare as exact strings, so a non-canonical spelling of the same
+// chord is not a collision to the repair (dispatch parses both and still fires both rows).
+TEST_CASE("RepairSeededChordCollisions compares combos as exact strings") {
+    KeybindingsConfig defaults;
+    defaults.Bindings.push_back(MakeRow("ui.zoom.in", {"Ctrl+Shift+="}));
+    KeybindingsConfig kb;
+    kb.Bindings.push_back(MakeRow("ui.zoom.in", {"Ctrl+Shift+="}));
+    kb.Bindings.push_back(MakeRow("user.x", {"Ctrl++"}));
+
+    CHECK(RepairSeededChordCollisions(kb, defaults, {"ui.zoom.in"}, nullptr) == 0);
+    CHECK(kb.Bindings[0].Hotkeys == std::vector<std::string>{"Ctrl+Shift+="});
 }

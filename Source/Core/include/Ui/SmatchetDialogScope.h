@@ -105,6 +105,14 @@ inline ConfirmFooterSpec UnsavedChangesFooter(const char* saveLabel, const char*
 /// button the user ran this frame. Cancel closes the popup; Primary and Alternate do not.
 dialogkeys::ConfirmPick ConfirmFooter(DialogScopeState& s, const ConfirmFooterSpec& spec);
 
+/// "Discard your changes?" asked over the dialog that holds them: `body`, then [discardLabel] (red) and
+/// [keepLabel] (the keyboard's default; Esc picks it too, once the question has had the keyboard). Call every
+/// frame inside the owning dialog's body, after an OpenPopup(popupId) in that same id stack. Primary closes the
+/// question (the caller then closes or resets what it guarded); Cancel is closed by ConfirmFooter. Returns
+/// ConfirmPick::None while the question is not answered or not open.
+dialogkeys::ConfirmPick DiscardQuestion(DialogScopeState& s, const char* popupId, const char* body,
+                                        const char* discardLabel, const char* keepLabel);
+
 /// True while any modal popup is open. SmatchetUI::dispatchKeybindings mutes every shortcut but those in
 /// dialogkeys::GlobalShortcutAllowedUnderModal while this holds.
 bool AnyModalDialogOpen();

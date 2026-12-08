@@ -5,12 +5,6 @@ Details:
 (`SmatchetToast::PushUndoable`, Ctrl+Z). These were left out because another plan-lock held their files; those
 locks have since been released:
 
-- **Grid cell edit undo (#28 single cell, #33 blur commit) and keeping a rejected value (#31).** Files:
-  `SmatchetGridFieldEditPipeline.cpp`, `TicketFieldEditor.cpp` and the grid cell TUs. The toast API is what it
-  plugs into. Wave 3's `docs/plans/input-ux-w3-grid-spreadsheet.md` also lists #28, #31 and #33 as closed by its
-  design (with paste and ranges); whichever lands first, the other drops them. Now owned by that plan's slice S3.
-- **Keyboard guide line for view-delete Undo.** `docs/guides/keyboard-shortcuts.md` ("A confirmed action can be
-  taken back...") gains "deleting a view" once the `input-ux-w3-grid-s1` plan-lock on that file is released.
 - **Undo for discarding queued offline rows** (the queue panel's row Delete and bulk delete). A row held for undo
   could replay during the window, so this needs a queue-service entry point in `Sync/` (archive to dead letters,
   restore by original id). The conflict resolver's "Discard my edit" (#116) shipped without one, because conflict
@@ -43,4 +37,4 @@ is released, each in its own PR with a bucket-E case beside the existing `Offlin
 Delete each bullet as it lands.
 
 Status: open
-Last-reviewed: 2026-11-25
+Last-reviewed: 2026-12-06
