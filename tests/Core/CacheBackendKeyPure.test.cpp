@@ -4,10 +4,12 @@
 
 #include "CacheBackendKeyPure.h"
 #include "JiraBackendInstancesPure.h"
+#include "PaneSyncKickPolicy.h"
 
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <string>
 #include <utility>
 #include <vector>
@@ -298,4 +300,43 @@ TEST_CASE("ConfiguredCacheBackendKeys is the over-inclusive set of keys the conf
         CHECK(std::count(keys.begin(), keys.end(), k) == 1); // no duplicates
     }
     CHECK(ConfiguredCacheBackendKeys(cfg, {}).size() >= 1u);
+}
+
+TEST_CASE("Jira site switch: a kick prepared before a re-arm is superseded (A -> B -> A)") {
+    using smatchet::PaneSyncKickEpochCurrent;
+    std::uint64_t epoch = 0;
+    const std::uint64_t kickForB = ++epoch;                 // switch A -> B re-arms, then the B kick captures the epoch
+    const std::uint64_t kickForA = ++epoch;                 // switch B -> A re-arms before the B kick lands
+    CHECK_FALSE(PaneSyncKickEpochCurrent(kickForB, epoch)); // the stale B kick is dropped, whichever lands first
+    CHECK(PaneSyncKickEpochCurrent(kickForA, epoch));
+    CHECK(PaneSyncKickEpochCurrent(0, 0)); // no switch at all: every kick applies as before
+}
+
+TEST_CASE("Jira site switch: a pane catalog fetch waits while the pane still runs another site") {
+    using smatchet::PaneCatalogKickMustPark;
+    const std::string siteA = "Jira@a.atlassian.net#0123abcd";
+    const std::string siteB = "Jira@b.atlassian.net#0123abcd";
+    CHECK(PaneCatalogKickMustPark(siteA, siteB));       // the sync moving the pane to B is still queued
+    CHECK_FALSE(PaneCatalogKickMustPark(siteB, siteB)); // the requested site is installed
+    CHECK_FALSE(PaneCatalogKickMustPark("", siteB));    // no key stamped yet: the first fetch starts as before
+    CHECK_FALSE(PaneCatalogKickMustPark(siteA, ""));
+}
+
+TEST_CASE("Jira site switch: a pane's cache seed is published only under the site it was read for") {
+    using smatchet::PaneSeedMatchesInstalledSite;
+    const std::string siteA = "Jira@a.atlassian.net#0123abcd";
+    const std::string siteB = "Jira@b.atlassian.net#0123abcd";
+    CHECK_FALSE(PaneSeedMatchesInstalledSite(siteA, siteB)); // B's sync still queued behind A's session
+    CHECK(PaneSeedMatchesInstalledSite(siteB, siteB));
+    CHECK(PaneSeedMatchesInstalledSite("", siteB)); // a fresh pane: its first sync installs the seed's site
+}
+
+TEST_CASE("Jira site switch: a catalog request or kick key for another Jira site counts as off the active site") {
+    using smatchet::cache_keys::IsOffActiveJiraSite;
+    const std::string siteA = "Jira@a.atlassian.net#0123abcd";
+    const std::string siteB = "Jira@b.atlassian.net#0123abcd";
+    CHECK(IsOffActiveJiraSite(siteB, siteA)); // a parked or in-flight site-B request on a pane switching back to A
+    CHECK_FALSE(IsOffActiveJiraSite(siteA, siteA));
+    CHECK_FALSE(IsOffActiveJiraSite("", siteA));      // no request, or no kick yet
+    CHECK_FALSE(IsOffActiveJiraSite("Plane", siteA)); // another tracker's request is never superseded
 }

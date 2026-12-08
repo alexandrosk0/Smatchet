@@ -14,6 +14,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <string>
 
 namespace smatchet {
 
@@ -22,6 +23,30 @@ namespace smatchet {
 inline bool ShouldKickInitialSync(std::chrono::steady_clock::time_point now, bool initialSyncKicked,
                                   std::chrono::steady_clock::time_point syncRetryAfter) {
     return !initialSyncKicked && now >= syncRetryAfter;
+}
+
+/// True when a pane catalog fetch for `requestKey` (TrackerCacheBackendKey of the request's configuration) must wait
+/// instead of starting: the pane's installed backend still serves another site (`installedKey`, the pane's stamped
+/// key), because the sync that moves it to the requested site is queued behind a running one. A fetch started now
+/// would ask the old site. An empty key (not stamped yet) never parks.
+inline bool PaneCatalogKickMustPark(const std::string& installedKey, const std::string& requestKey) {
+    return !installedKey.empty() && !requestKey.empty() && installedKey != requestKey;
+}
+
+/// True when a sync kick's cache seed (rows saved for `seedKey`) may be published into the pane: the pane's installed
+/// backend serves that site (`installedKey`). After a Jira site switch the kick's sync may only be queued behind the
+/// previous site's running session, leaving the old backend installed; publishing the new site's rows then would show
+/// them under the old site's backend. The new site's own sync fetch fills the grid once it starts. An empty key (not
+/// stamped yet) publishes as before.
+inline bool PaneSeedMatchesInstalledSite(const std::string& installedKey, const std::string& seedKey) {
+    return !PaneCatalogKickMustPark(installedKey, seedKey);
+}
+
+/// True when a sync kick captured at `capturedEpoch` is still the pane's latest request. A site-switch re-arm advances
+/// the pane's epoch, so a kick prepared for an earlier site (A -> B -> A before it lands) is dropped instead of
+/// landing after the newer one: the backend generation alone does not catch it when the newer kick swapped nothing.
+inline bool PaneSyncKickEpochCurrent(std::uint64_t capturedEpoch, std::uint64_t currentEpoch) {
+    return capturedEpoch == currentEpoch;
 }
 
 /// True when a kick captured against `capturedGeneration` may still apply: the context is
