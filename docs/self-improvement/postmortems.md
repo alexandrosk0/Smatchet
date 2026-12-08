@@ -34,6 +34,69 @@
 
 <!-- Latest first. Append new entries at the top. -->
 
+## 2026-12-08 · PR #2631, #2640, #2655, #2657, #2672, #2674, #2675 · override: `cr-out-of-band` on all seven (with a `cr-disposition:` label); red check: `CodeRabbit` on #2631, #2640, #2655, #2674
+
+### What escaped
+Seven PRs merged to `develop` between 2026-12-06 and 2026-12-08 with the CodeRabbit gate waived and had no postmortem entry. CodeRabbit reviewed two of them, each on an earlier commit than the one merged. No review by it is recorded on the other five.
+
+| PR | change | merged (UTC) | head | files / C++, lines | `cr-out-of-band` added | `cr-disposition:` | merge row | CodeRabbit reviews |
+|---|---|---|---|---|---|---|---|---|
+| #2640 | plan-lock mirror regeneration (bot) | 12-06 18:23:41 | `d36db6e76` | 1 / 0, +3/-2 | 12-06 14:38:05 | `cr-auto-review-disabled` | `GATES_PASSED`, red `CodeRabbit` | none |
+| #2657 | conflict resolver keeps typed text on focus loss | 12-07 00:37:28 | `d4c4a85f0` | 6 / 2, +230/-12 | 12-06 21:26:58 | `cr-rate-limited` | `GATES_PASSED` | none; one trigger 12-06 19:35:37 |
+| #2655 | config-save `Stop()` keeps a queued write; chord collisions repaired | 12-07 00:42:10 | `5faf8bbff` | 13 / 13, +953/-79 | 12-06 21:26:53 | `cr-rate-limited` | `GATES_PASSED`, red `CodeRabbit` | 2, on `87e152445` and `3776a8b80`; 2 threads, both resolved |
+| #2631 | two Batch 29 Issues (truncated seed, durable write) | 12-07 00:42:51 | `50e138e17` | 6 / 6, +313/-26 | 12-06 21:27:06 | `cr-rate-limited` | `GATES_PASSED`, red `CodeRabbit` | 5, on `b27d7b41d`, `e510b409c` and `715af56b9`; 2 threads, both resolved |
+| #2674 | `agent-layer` pin bump to `9364ee5` | 12-08 01:23:02 | `3414c8060` | 4 / 0, +31/-21 | 12-08 01:18:32 | `cr-auto-review-disabled` | `GATES_PASSED`, red `CodeRabbit` | none |
+| #2672 | failed settings write kept and retried (#2641) | 12-08 02:32:14 | `94f678548` | 13 / 13, +800/-55 | 12-07 15:20:29 | `cr-auto-review-disabled` | `BACKFILLED` | none |
+| #2675 | local-database opening cue timed per open (#2607) | 12-08 14:10:54 | `c605d1bbd` | 2 / 2, +71/-1 | 12-08 12:16:52 | `cr-auto-review-disabled` | `BACKFILLED` | none |
+
+Years are 2026. Every PR carries an `adversarial-code-review:` line pinned to the merged head; #2657 and #2674 also carry an `independent-review:` line. Cursor posted `Bugbot couldn't run - usage limit reached` on all seven, and the merge gates passed it under their usage-limit no-wedge rule.
+
+The labels on #2631, #2655, #2657, #2672 and #2675 went on with the user's OK, given per PR in the coordinator session's chat. #2640's went on under the user's standing OK for bot lock-mirror PRs. #2674's were added by the session that opened it; how that was approved was not read.
+
+### Root cause
+The repository has fewer than 10 stars, so CodeRabbit reviews only on a manual trigger. #2657 was triggered once with no review recorded. #2631 and #2655 were reviewed, then later commits left the review behind the merged head. #2640, #2672, #2674 and #2675 were never triggered: the sessions that drove them could not post `@coderabbitai review`, because the permission check blocked a comment posted on the user's account.
+
+`postmortem-owed.sh --list` named all seven this time. Its merged-PR fetch hit a GitHub 502 and fell back to the last 30 merges.
+
+Provenance: merge metadata, labels, comments, reviews, review threads and PR bodies were read from the GitHub API on 2026-12-08; merge rows from `develop` at `eb1027e66`; `postmortem-owed.sh` run at `agent-layer` `9364ee5`.
+
+### Preventing gate
+None new: these are the known no-automatic-review shape, which the existing P1 entry covers.
+
+### Eval case
+None. Review availability is not something a code reviewer scores, and no defect is known to have shipped under these labels.
+
+### Filed as
+- [`categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md`](categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md) (existing, P1; **Observed on** updated)
+
+## 2026-12-08 · PR #2620 · red check: `Plan-lock gate`; override: `plan-lock-out-of-band`, `cr-out-of-band` (with `cr-disposition:rate-limited-operator-waived`)
+
+### What escaped
+#2620 (View menu split into View and Windows; 40 files, 30 of them C++, +201/-108) merged to `develop` at 2026-12-05T21:10:14Z as `e18b530b3`, head `7c1694a7a`, with `Plan-lock gate` red on the merged head. Its merge row records `GATES_PASSED`, actor `orchestrator-automerge`, red `Plan-lock gate`, overrides `cr-out-of-band` and `plan-lock-out-of-band`.
+
+The gate failed on three paths in the write set of lock `input-ux-w3-filter-s5`, held by another branch: `Source/Core/include/Ui/SmatchetUiSession.h`, `Source/Core/src/SmatchetLocalization.cpp` and `docs/guides/keyboard-shortcuts.md`. `plan-lock-out-of-band` went on at 16:11:20Z. The body's `plan-lock-disposition:` line records the user's approval and says the lock holder had no PR yet and would merge `develop`.
+
+The holder shipped as #2629 (`claude/w3-filter-without-jql-s5-3c71a0`), merged 26 minutes later at 21:36:53Z. Its head `db252cfaa` does not contain #2620's merge. Replayed `git merge-tree` of #2620's head against `db252cfaa` is clean.
+
+The CodeRabbit waiver went on at 20:40:55Z. CodeRabbit had reviewed the merged head twice (16:09 and 16:12), and its one thread is resolved.
+
+### Root cause
+Locks claim whole files, and the three overlaps are widely shared ones. The gate reds on a path overlap whatever the hunks, so a crossing that merges clean still needs the waiver.
+
+`postmortem-owed.sh --list` did not name #2620 when run on 2026-12-08: its merged-PR fetch fell back to the last 30 merges after a GitHub 502, which no longer reached it.
+
+Provenance: the `Plan-lock gate` job log (run `47539498094`), labels, comments, reviews and the PR body were read from the GitHub API on 2026-12-08; `git merge-tree` replayed at `develop` `eb1027e66`.
+
+### Preventing gate
+None — override legitimate (user-approved, recorded on the PR, and the replayed merge against the holder's head is clean). The path-only overlap class is the existing merge-tree proposal (P2). The missed listing is the existing P2 detector entry.
+
+### Eval case
+None. Lock ownership is not something a code reviewer scores, and no defect is known to have shipped.
+
+### Filed as
+- [`categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md`](categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md) (existing, P2; **Observed on** updated)
+- [`categories/tooling/2026-11-29-postmortem-owed-drops-a-waiver-that-greened-its-own-gate.md`](categories/tooling/2026-11-29-postmortem-owed-drops-a-waiver-that-greened-its-own-gate.md) (existing, P2; **Observed on** updated)
+
 ## 2026-12-05 · PR #2569, #2575, #2576, #2578, #2581, #2582, #2583, #2584, #2586, #2587, #2588, #2593, #2594, #2599, #2610, #2612, #2613, #2616, #2618, #2619, #2621 · override: `cr-out-of-band` on all twenty-one (with `cr-disposition:cr-auto-review-disabled`), plus `bugbot-out-of-band` on seven and `tests-out-of-band` on #2569
 
 ### What escaped

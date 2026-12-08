@@ -914,6 +914,11 @@ void SmatchetUI::drawMenuBarInlinePalette(MainMenuDrawCtx& ctx) {
             "##cmd-palette-input", "Search commands, not issues (Ctrl+Shift+P)", d.paletteInlineBuf,
             IM_ARRAYSIZE(d.paletteInlineBuf), ImGuiInputTextFlags_EnterReturnsTrue);
         ImGui::PopStyleVar();
+        // The palette draws before the menu bar and usually holds the active item, so the hover that
+        // counts is last frame's, read past that active item.
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) {
+            commandPalette_.KeepOpenOnClick(); // a click here fills the palette, it does not dismiss it
+        }
         const bool edited = ImGui::IsItemEdited();
         const bool activated = ImGui::IsItemActivated();
         if ((activated || edited || committed) && d.paletteInlineBuf[0] != '\0') {
