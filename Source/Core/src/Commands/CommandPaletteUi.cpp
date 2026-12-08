@@ -15,6 +15,8 @@
 #include "Ui/SmatchetDialogScope.h"
 #include "Ui/SmatchetMatchHighlight.h"
 
+#include "imgui_internal.h" // SetKeyOwner: PageUp/PageDown stay with the list, not ImGui's page navigation
+
 #include <algorithm>
 #include <cstring>
 #include <memory>
@@ -33,6 +35,15 @@ namespace {
 // caret stays in the query while handleListNavigation moves the highlight.
 int KeepArrowKeysInFilterInput(ImGuiInputTextCallbackData*) { return 0; }
 
+// What a plain Enter or click on a destructive row says instead of doing nothing.
+const char* DestructiveBlockedMessage() {
+    return SmatchetLocalization::T("cmdpalette.destructive_blocked",
+                                   "This command is destructive: press Shift+Enter, or Shift+click it, to run it.");
+}
+
+// Any popup of any window is up (the row context menu, an argument combo, the quick-bind modal).
+bool AnyPopupOpen() { return ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel); }
+
 } // namespace
 
 // The palette's own window name: reopening it while it is open must not record it as its own opener.
@@ -45,6 +56,8 @@ void CommandPaletteUi::Open() {
         openerTextField_ = opener.TextField;
     }
     open_ = true;
+    openedFrame_ = ImGui::GetFrameCount();
+    popupOpenLastFrame_ = false;
     focusFilterPending_ = true;
     selected_ = 0;
     scrollToSelected_ = true;
@@ -59,6 +72,8 @@ void CommandPaletteUi::Open() {
     // palette could show — and dispatch — a stale filtered list (e.g. the
     // `view.toggle.` set from a prior ui.open_view) while its input box reads empty.
     filtered_.clear();
+    recentCount_ = 0;
+    listStale_ = true;
     // Register the filter buffer with the dictation router for the duration
     // of the palette being open. The palette's ::ImGui::InputText call below
     // bypasses the SmatchetLocalizedImGui wrapper (raw ImGui by design — the
@@ -83,6 +98,7 @@ void CommandPaletteUi::closePalette(bool returnFocus) {
     argFormStep_ = -1;
     argFocusPending_ = false;
     argFormBufs_.clear();
+    argFormSeeds_.clear();
     categoryPrefix_.clear();
     categoryLabel_.clear();
     g_dictationRouter.UnregisterInputText(filterBuf_);
@@ -92,6 +108,8 @@ void CommandPaletteUi::SetCategoryPrefix(const char* prefix, const char* label) 
     categoryPrefix_ = prefix != nullptr ? prefix : "";
     categoryLabel_ = label != nullptr ? label : "";
     filtered_.clear(); // force a rebuild under the new scope on the next Draw
+    recentCount_ = 0;
+    listStale_ = true;
     selected_ = 0;
     scrollToSelected_ = true;
     dispatchError_.clear();
@@ -105,8 +123,10 @@ void CommandPaletteUi::SetFilterText(const char* query) {
         filterBuf_[sizeof(filterBuf_) - 1U] = '\0';
     }
     // The buffer changed behind the input widget, so Draw sees no edit: drop the list
-    // built for the old query (Draw rebuilds an empty one) along with what described it.
+    // built for the old query (Draw rebuilds it) along with what described it.
     filtered_.clear();
+    recentCount_ = 0;
+    listStale_ = true;
     selected_ = 0;
     scrollToSelected_ = true;
     dispatchError_.clear();
@@ -130,6 +150,7 @@ void CommandPaletteUi::rebuildFiltered(AppController& app) {
     const std::vector<std::string> recents = app.Commands().Recents(kRecentCount);
     filtered_.clear();
     filteredRanges_.clear();
+    recentCount_ = 0;
     if (query.Empty()) {
         // Empty query: show recent commands first, then all sorted by name.
         for (const std::string& r : recents) {
@@ -140,6 +161,7 @@ void CommandPaletteUi::rebuildFiltered(AppController& app) {
                 }
             }
         }
+        recentCount_ = static_cast<int>(filtered_.size());
         for (const Command& c : all) {
             bool alreadyIn = false;
             for (const Command& f : filtered_) {
@@ -244,14 +266,21 @@ void CommandPaletteUi::dispatchSelected() {
             argFocusPending_ = true;
             dispatchError_.clear();
             argFormBufs_.clear();
+            argFormSeeds_.clear();
             for (size_t i = 0; i < cmd.Params.size(); ++i) {
                 argFormBufs_.emplace_back(256, '\0');
-                // Seed from default if present.
-                if (cmd.Params[i].Default && !cmd.Params[i].Default->is_null() && cmd.Params[i].Default->is_string()) {
-                    const std::string def = cmd.Params[i].Default->get<std::string>();
-                    const size_t len = (std::min)(def.size(), size_t(255));
-                    std::memcpy(argFormBufs_.back().data(), def.c_str(), len);
+                // Seed from default if present. A default that does not fit the field is left out
+                // rather than cut short: a truncated JSON value would fail, the registry's default would not.
+                std::string def;
+                if (cmd.Params[i].Default && !cmd.Params[i].Default->is_null()) {
+                    const nlohmann::json& d = *cmd.Params[i].Default;
+                    def = d.is_string() ? d.get<std::string>() : d.dump();
+                    if (def.size() > 255U) {
+                        def.clear();
+                    }
+                    std::memcpy(argFormBufs_.back().data(), def.c_str(), def.size());
                 }
+                argFormSeeds_.push_back(def);
             }
             return;
         }
@@ -317,38 +346,107 @@ void CommandPaletteUi::drawDispatchError() const {
     ImGui::PopStyleColor();
 }
 
+// A parameter with a fixed set of values (Enum, or true/false for a Bool) is a combo; the rest are
+// text fields whose hint is the parameter's description.
+bool CommandPaletteUi::drawArgInput(std::size_t i) {
+    const ParamSpec& p = argFormCmd_.Params[i];
+    std::vector<char>& buf = argFormBufs_[i];
+    const std::string label = "##arg" + std::to_string(i);
+    std::vector<std::string> choices = p.Enum;
+    if (choices.empty() && p.Type == ParamType::Bool) {
+        choices.emplace_back("true");
+        choices.emplace_back("false");
+    }
+    if (choices.empty()) {
+        return ImGui::InputTextWithHint(label.c_str(), p.Description.c_str(), buf.data(), buf.size());
+    }
+    const char* preview = buf[0] != '\0'           ? buf.data()
+                          : !p.Description.empty() ? p.Description.c_str()
+                                                   : SmatchetLocalization::T("cmdpalette.arg_pick", "Pick a value");
+    bool changed = false;
+    if (ImGui::BeginCombo(label.c_str(), preview)) {
+        // An optional argument can be left out again after a value was picked.
+        if (!p.Required &&
+            ImGui::Selectable(SmatchetLocalization::T("cmdpalette.arg_none", "(none)"), buf[0] == '\0')) {
+            std::fill(buf.begin(), buf.end(), '\0');
+            changed = true;
+        }
+        for (const std::string& choice : choices) {
+            const bool current = std::strcmp(buf.data(), choice.c_str()) == 0;
+            if (ImGui::Selectable(choice.c_str(), current)) {
+                std::fill(buf.begin(), buf.end(), '\0');
+                std::memcpy(buf.data(), choice.c_str(), (std::min)(choice.size(), buf.size() - 1U));
+                changed = true;
+            }
+            if (current) {
+                ImGui::SetItemDefaultFocus();
+            }
+        }
+        ImGui::EndCombo();
+    }
+    return changed;
+}
+
 void CommandPaletteUi::drawArgForm() {
+    // The command being filled in replaces the search box, so the form says what it is for.
+    const std::string title =
+        argFormCmd_.Title.empty() ? TitleCasedSlugFromCommandId(argFormCmd_.Name) : argFormCmd_.Title;
+    ImGui::TextUnformatted(title.c_str());
+    if (!argFormCmd_.Summary.empty()) {
+        ImGui::TextDisabled("%s", argFormCmd_.Summary.c_str());
+    }
     ImGui::Separator();
     ImGui::TextUnformatted(SmatchetLocalization::T("cmdpalette.parameters", "Parameters:"));
-    bool allFilled = true;
-    for (size_t i = 0; i < argFormCmd_.Params.size(); ++i) {
+    argKeyboardOnField_ = false;
+    for (std::size_t i = 0; i < argFormCmd_.Params.size(); ++i) {
         const ParamSpec& p = argFormCmd_.Params[i];
         ImGui::Text("%s%s:", p.Name.c_str(), p.Required ? " *" : "");
         ImGui::SameLine();
         ImGui::SetNextItemWidth(-1.f);
-        const std::string label = "##arg" + std::to_string(i);
         if (i == 0 && argFocusPending_) {
             argFocusPending_ = false;
             ImGui::SetKeyboardFocusHere();
         }
-        if (ImGui::InputText(label.c_str(), argFormBufs_[i].data(), argFormBufs_[i].size())) {
+        if (drawArgInput(i)) {
             dispatchError_.clear(); // the message described the previous values
         }
-        if (p.Required && argFormBufs_[i][0] == '\0') {
-            allFilled = false;
+        // Enter runs the form only from an argument field: on Back or Cancel it presses that button.
+        argKeyboardOnField_ =
+            argKeyboardOnField_ || ImGui::IsItemFocused() || ImGui::IsItemActive() || ImGui::IsItemDeactivated();
+    }
+    drawArgFormButtons();
+    drawDispatchError();
+}
+
+void CommandPaletteUi::drawArgFormButtons() {
+    std::string missing;
+    for (std::size_t i = 0; i < argFormCmd_.Params.size(); ++i) {
+        if (argFormCmd_.Params[i].Required && argFormBufs_[i][0] == '\0') {
+            if (!missing.empty()) {
+                missing += ", ";
+            }
+            missing += argFormCmd_.Params[i].Name;
         }
     }
-    const bool canRun = allFilled;
+    const bool canRun = missing.empty();
+    // Enter or Esc pressed in an open combo closes the combo; it does not also run or leave the form.
+    const bool popupUp = popupOpenLastFrame_ || AnyPopupOpen();
     if (!canRun)
         ImGui::BeginDisabled();
-    if (ImGui::Button(SmatchetLocalization::T("cmdpalette.run", "Run")) ||
-        (canRun && ImGui::IsKeyPressed(ImGuiKey_Enter, false))) {
+    const bool run = ImGui::Button(SmatchetLocalization::T("cmdpalette.run", "Run")) ||
+                     (canRun && !popupUp && argKeyboardOnField_ && ImGui::IsKeyPressed(ImGuiKey_Enter, false));
+    if (!canRun) {
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip("%s", SmatchetLocalization::Format("cmdpalette.fill_in", "Fill in: %s", missing.c_str()));
+        }
+    }
+    if (run) {
         nlohmann::json args = nlohmann::json::object();
-        for (size_t i = 0; i < argFormCmd_.Params.size(); ++i) {
-            const ParamSpec& p = argFormCmd_.Params[i];
+        for (std::size_t i = 0; i < argFormCmd_.Params.size(); ++i) {
             const std::string val = argFormBufs_[i].data();
             if (!val.empty()) {
-                args[p.Name] = val;
+                args[argFormCmd_.Params[i].Name] = val;
             }
         }
         // LATCH for deferred dispatch (#1703) — the "Run" button fires inside the
@@ -360,15 +458,53 @@ void CommandPaletteUi::drawArgForm() {
         hasPendingDispatch_ = true;
         dispatchError_.clear();
     }
-    if (!canRun)
-        ImGui::EndDisabled();
     ImGui::SameLine();
-    if (ImGui::Button(SmatchetLocalization::T("common.cancel", "Cancel")) ||
-        ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
-        Close();
+    // Back, not Close: the query and the list are still there to pick another command.
+    if (ImGui::Button(SmatchetLocalization::T("cmdpalette.back", "Back")) ||
+        (!popupUp && ImGui::IsKeyPressed(ImGuiKey_Escape, false))) {
+        backToList();
         return;
     }
-    drawDispatchError();
+    ImGui::SameLine();
+    if (ImGui::Button(SmatchetLocalization::T("common.cancel", "Cancel"))) {
+        Close();
+    }
+}
+
+void CommandPaletteUi::backToList() {
+    argFormStep_ = -1;
+    argFocusPending_ = false;
+    argFormBufs_.clear();
+    argFormSeeds_.clear();
+    dispatchError_.clear();
+    focusFilterPending_ = true;
+    scrollToSelected_ = true;
+}
+
+// A left click that lands outside the palette dismisses it, as Esc does, except while a popup is up
+// (that click closes the popup) or the argument form holds values the click would throw away.
+void CommandPaletteUi::closeOnOutsideClick() {
+    // The click that opened the palette is not a click outside it.
+    // Nor is a click on another control that drives the palette (the menu-bar command box).
+    if (!ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::GetFrameCount() <= openedFrame_ ||
+        ImGui::GetFrameCount() <= keepOpenOnClickUntilFrame_) {
+        return;
+    }
+    if (ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByPopup |
+                               ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) {
+        return;
+    }
+    if (popupOpenLastFrame_ || AnyPopupOpen()) {
+        return;
+    }
+    for (std::size_t i = 0; argFormStep_ >= 0 && i < argFormBufs_.size(); ++i) {
+        const bool seeded = i < argFormSeeds_.size() && argFormSeeds_[i] == argFormBufs_[i].data();
+        if (argFormBufs_[i][0] != '\0' && !seeded) {
+            return; // a value the user typed or picked
+        }
+    }
+    // Focus stays where the user clicked rather than going back to where the palette was opened from.
+    closePalette(false);
 }
 
 void CommandPaletteUi::Draw(AppController& app) {
@@ -403,13 +539,19 @@ void CommandPaletteUi::Draw(AppController& app) {
         ImGui::End();
         return;
     }
+    closeOnOutsideClick();
+    if (!open_) {
+        ImGui::End();
+        return;
+    }
+    const bool argForm = argFormStep_ >= 0;
 
     // Auto-focus the filter input on first appearance, or whenever a caller
     // re-armed focus via FocusFilterInput(). SetWindowFocus() comes first: the
     // re-arm path exists precisely for the case where ANOTHER window holds focus
     // (the first-run Preferences surface opening after the palette did), and
     // focusing the item without focusing its window leaves the input inactive.
-    if (ImGui::IsWindowAppearing() || focusFilterPending_) {
+    if (!argForm && (ImGui::IsWindowAppearing() || focusFilterPending_)) {
         focusFilterPending_ = false;
         ImGui::SetWindowFocus();
         ImGui::SetKeyboardFocusHere();
@@ -422,21 +564,31 @@ void CommandPaletteUi::Draw(AppController& app) {
             "%s", SmatchetLocalization::Format("cmdpalette.scope", "Showing %s commands only", categoryLabel_.c_str()));
     }
 
-    // Filter text input, narrowed only when the Cancel button beside it would not otherwise fit. The
-    // arg form draws no Cancel on this row, so its filter keeps the default width.
-    const bool argForm = argFormStep_ >= 0;
+    // The argument form replaces the search box and the list until Run or Back.
+    if (argForm) {
+        drawArgForm();
+        popupOpenLastFrame_ = AnyPopupOpen();
+        ImGui::End();
+        return;
+    }
+
+    // Filter text input, narrowed so the Cancel button beside it fits.
     const char* cancelLabel = SmatchetLocalization::T("common.cancel", "Cancel");
     const ImGuiStyle& style = ImGui::GetStyle();
     const float rowStartX = ImGui::GetCursorPosX();
     const float rowWidth = ImGui::GetContentRegionAvail().x;
     const float cancelWidth = ImGui::CalcTextSize(cancelLabel).x + style.FramePadding.x * 2.0f;
-    if (!argForm) {
-        ImGui::SetNextItemWidth(
-            (std::max)(1.0f, (std::min)(ImGui::CalcItemWidth(), rowWidth - cancelWidth - style.ItemSpacing.x)));
-    }
+    ImGui::SetNextItemWidth(
+        (std::max)(1.0f, (std::min)(ImGui::CalcItemWidth(), rowWidth - cancelWidth - style.ItemSpacing.x)));
     const bool filterChanged = ImGui::InputTextWithHint(
         "##cmdq", SmatchetLocalization::T("cmdpalette.hint", "Type a command or search..."), filterBuf_,
         sizeof(filterBuf_), ImGuiInputTextFlags_CallbackHistory, KeepArrowKeysInFilterInput);
+    if (ImGui::IsItemActive()) {
+        // A one-line input leaves PageUp/PageDown unowned, and ImGui's page navigation would then move
+        // the keyboard off the query. Claimed here, they only page the highlight (moveSelectionByKeys).
+        ImGui::SetKeyOwner(ImGuiKey_PageUp, ImGui::GetItemID());
+        ImGui::SetKeyOwner(ImGuiKey_PageDown, ImGui::GetItemID());
+    }
     if (filterChanged) {
         // A new query re-ranks the list, so the old index now names an unrelated row:
         // go back to the best match, which is what Enter should run.
@@ -444,15 +596,9 @@ void CommandPaletteUi::Draw(AppController& app) {
         scrollToSelected_ = true;
         dispatchError_.clear();
     }
-    if (filterChanged || filtered_.empty()) {
+    if (filterChanged || listStale_) {
+        listStale_ = false;
         rebuildFiltered(app);
-    }
-
-    // Arg-form mode.
-    if (argForm) {
-        drawArgForm();
-        ImGui::End();
-        return;
     }
 
     // Cancel sits above the list, so neither a long result list nor a short window can push it out
@@ -475,7 +621,10 @@ void CommandPaletteUi::Draw(AppController& app) {
     // Hint line.
     ImGui::Separator();
     drawDispatchError();
-    if (!filtered_.empty() && filtered_[selected_].Destructive) {
+    if (filtered_.empty()) {
+        ImGui::TextDisabled("%s", SmatchetLocalization::T("cmdpalette.footer_hint_empty",
+                                                          "Esc to close · change the search to see commands"));
+    } else if (filtered_[selected_].Destructive) {
         ImGui::TextColored(SmatchetTheme::Colors::PriorityHigh, "%s",
                            SmatchetLocalization::T("cmdpalette.destructive_hint",
                                                    "Destructive — hold Shift and click, or press Shift+Enter"));
@@ -484,31 +633,75 @@ void CommandPaletteUi::Draw(AppController& app) {
                                                           "Enter to run · Esc to close · Up/Down to navigate"));
     }
 
+    popupOpenLastFrame_ = AnyPopupOpen();
     ImGui::End();
 }
 
-// Up/Down selection movement + Enter/Escape dispatch. Destructive commands require Shift+Enter.
+// List keys + Enter/Escape dispatch. Destructive commands require Shift+Enter.
 // Split out of Draw for function-size compliance; runs inside the active palette Begin scope.
 void CommandPaletteUi::handleListNavigation(const ImGuiIO& io) {
-    const int before = selected_;
-    if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, true) && selected_ > 0)
-        --selected_;
-    if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, true) && selected_ < static_cast<int>(filtered_.size()) - 1)
-        ++selected_;
-    if (selected_ != before) {
-        scrollToSelected_ = true;
-        dispatchError_.clear();
-    }
+    moveSelectionByKeys(io);
 
-    // Enter dispatch. Destructive requires Shift.
-    if (ImGui::IsKeyPressed(ImGuiKey_Enter, false) && !filtered_.empty()) {
+    // Enter dispatch. Destructive requires Shift; without it, say so rather than do nothing.
+    // Enter that picks an item of the row context menu (or a modal over the palette) is that popup's.
+    const bool popupUp = popupOpenLastFrame_ || AnyPopupOpen();
+    if (ImGui::IsKeyPressed(ImGuiKey_Enter, false) && !filtered_.empty() && !popupUp) {
         const Command& sel = filtered_[selected_];
         if (!sel.Destructive || io.KeyShift) {
             dispatchSelected();
+        } else {
+            dispatchError_ = DestructiveBlockedMessage();
         }
     }
-    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+    // Esc pressed in the row context menu closes that menu only.
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !popupUp) {
         Close();
+    }
+}
+
+// Up/Down step and wrap at the ends (on a fresh press only, so a held key stops at the end instead of
+// cycling round), PageUp/PageDown move by the rows the list shows, Ctrl+Home/Ctrl+End jump to the ends.
+// Plain Home/End stay with the search box's caret.
+void CommandPaletteUi::moveSelectionByKeys(const ImGuiIO& io) {
+    const int last = static_cast<int>(filtered_.size()) - 1;
+    if (last < 0) {
+        return;
+    }
+    int next = selected_;
+    if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, true)) {
+        next = next > 0 ? next - 1 : (ImGui::IsKeyPressed(ImGuiKey_UpArrow, false) ? last : next);
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, true)) {
+        next = next < last ? next + 1 : (ImGui::IsKeyPressed(ImGuiKey_DownArrow, false) ? 0 : next);
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_PageUp, true)) {
+        next = (std::max)(0, next - pageRows_);
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_PageDown, true)) {
+        next = (std::min)(last, next + pageRows_);
+    }
+    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Home, false)) {
+        next = 0;
+    }
+    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_End, false)) {
+        next = last;
+    }
+    if (next != selected_) {
+        selected_ = next;
+        scrollToSelected_ = true;
+        dispatchError_.clear();
+    }
+}
+
+// Shown in place of the rows when the query matches nothing: an empty list with "Enter to run" under
+// it reads as broken. Under a category scope the match may be outside it, so offer to drop the scope.
+void CommandPaletteUi::drawNoMatch() {
+    ImGui::TextDisabled("%s",
+                        SmatchetLocalization::Format("cmdpalette.no_match", "No command matches \"%s\".", filterBuf_));
+    if (!categoryPrefix_.empty() &&
+        ImGui::Button(SmatchetLocalization::T("cmdpalette.show_all", "Search all commands"))) {
+        SetCategoryPrefix(nullptr, nullptr);
+        focusFilterPending_ = true;
     }
 }
 
@@ -527,10 +720,22 @@ void CommandPaletteUi::drawCommandList(const ImGuiIO& io) {
             ImGui::CalcTextSize(dispatchError_.c_str(), nullptr, false, ImGui::GetContentRegionAvail().x).y;
         listH = (std::max)(ImGui::GetFrameHeight(), listH - errorH - style.ItemSpacing.y);
     }
+    // The rows that fit, less one so a page step keeps the last row seen in view.
+    pageRows_ = (std::max)(1, static_cast<int>(listH / (ImGui::GetTextLineHeight() + style.ItemSpacing.y)) - 1);
     ImGui::BeginChild("##cmdlist", ImVec2(0, listH), false);
+    if (filtered_.empty()) {
+        drawNoMatch();
+    }
+    const bool sections = recentCount_ > 0 && recentCount_ < static_cast<int>(filtered_.size());
     for (int i = 0; i < static_cast<int>(filtered_.size()); ++i) {
         const Command& c = filtered_[i];
         const bool isSelected = (i == selected_);
+        // With no query, the recently run commands come first: label both parts.
+        if (sections && i == 0) {
+            ImGui::SeparatorText(SmatchetLocalization::T("cmdpalette.recent", "Recent"));
+        } else if (sections && i == recentCount_) {
+            ImGui::SeparatorText(SmatchetLocalization::T("cmdpalette.all_commands", "All commands"));
+        }
 
         // Full row width captured before the selectable (cursor is at the row's left edge) so the
         // bound-combo hint can be right-aligned over the selectable's empty right region.
@@ -557,6 +762,8 @@ void CommandPaletteUi::drawCommandList(const ImGuiIO& io) {
             selected_ = i;
             if (!c.Destructive || io.KeyShift) {
                 dispatchSelected();
+            } else {
+                dispatchError_ = DestructiveBlockedMessage();
             }
         }
         drawRowText(i, primary, c.Summary, textPos);
