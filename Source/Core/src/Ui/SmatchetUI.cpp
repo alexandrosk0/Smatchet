@@ -625,6 +625,16 @@ void SmatchetUI::drawPerFrameTicksAndHandlers(AppController& app, UiDrawSession&
                                                   repairNotice, ToastType::Error, 20000);
         }
     }
+    // A config write failed (#2641): the change is kept and retried by the config-save worker, but the user must
+    // not believe it is saved when it is not. One toast per failure episode (ConfigManager lowers the latch).
+    if (ConfigManager::TakeConfigWriteFailureNotice()) {
+        SmatchetToastManager::Instance().Push(
+            SmatchetLocalization::T("toast.settings", "Settings"),
+            SmatchetLocalization::T("config.write_failed",
+                                    "Some settings could not be saved to disk (see the log). If this persists, check "
+                                    "free disk space and that the settings files are not locked."),
+            ToastType::Error, 15000);
+    }
     // The startup banners wait for the cache open: the legacy-pending banner and the cache notice are produced by it.
     if (d.cfgInitialized && !d.offlineLegacyStartupBannerConsumed && !app.IsLocalCacheOpening()) {
         d.offlineLegacyStartupBannerConsumed = true;
@@ -1651,7 +1661,9 @@ void SmatchetUI::drawEndOfFramePersistence(UiDrawSession& d) {
         // worker instead — it coalesces again (latest-wins) and does the whole-file replace
         // off-thread. The teardown drain (DrainUiDrawSessionFuturesBeforeAppTeardown) enqueues
         // through the same slot, so the newest snapshot wins. At exit, Stop() writes the queued
-        // snapshot before it joins.
+        // snapshot before it joins. Clearing the dirty flag here is safe: a write that fails goes back
+        // into the worker's slot and is retried there, and the failure raises a toast (Issue #2641,
+        // ConfigSaveWorker.h).
         smatchet::config_save::EnqueueTrackerConfig(g_ui.cfg);
         g_ui.prefsDirty = false;
     }

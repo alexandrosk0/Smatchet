@@ -18,6 +18,7 @@
 #include "ConfigSaveWorker.h"
 #include "Config/TrackerConfigSaveQueue.h"
 #include "Config/TrackerConfigSaveRepair.h"
+#include "FileIo.h"
 
 #include <doctest/doctest.h>
 #include <nlohmann/json.hpp>
@@ -25,6 +26,7 @@
 #include <atomic>
 #include <chrono>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -755,4 +757,334 @@ TEST_CASE("Update repairs pinned fields on the way to disk, like every other Tra
     ConfigManager::InvalidateCache();
     CHECK(ConfigManager::Load().GitHubPat == "user-real-pat");
     CHECK(ConfigManager::Load().ReadOnlyMode == true);
+}
+
+// --- #2641: a failed config write keeps the change and retries it --------------------------------
+//
+// The data-sync fault seam (FileIo.h, #2631) makes every Durable write fail its file data sync, so
+// WriteConfigJson fails and leaves the file as it was: the disk-full / I/O-error path a user hits.
+namespace {
+
+// Forces every Durable write to fail while alive; restores normal writes on every way out.
+struct DataSyncFaultScope {
+    DataSyncFaultScope() { smatchet::fileio::SetDataSyncFaultForTest(smatchet::fileio::DataSyncFaultForTest::IoError); }
+    DataSyncFaultScope(const DataSyncFaultScope&) = delete;
+    DataSyncFaultScope& operator=(const DataSyncFaultScope&) = delete;
+    ~DataSyncFaultScope() { Clear(); }
+    void Clear() { smatchet::fileio::SetDataSyncFaultForTest(smatchet::fileio::DataSyncFaultForTest::None); }
+};
+
+// Short retry backoff for the test (20 / 80 / 320 ms instead of 1 / 4 / 16 s), restored on exit.
+struct FastRetryScope {
+    FastRetryScope() { smatchet::config_save::SetRetryBaseDelayForTest(std::chrono::milliseconds(20)); }
+    FastRetryScope(const FastRetryScope&) = delete;
+    FastRetryScope& operator=(const FastRetryScope&) = delete;
+    ~FastRetryScope() { smatchet::config_save::SetRetryBaseDelayForTest(std::chrono::milliseconds(0)); }
+};
+
+bool WaitForWriteFailureNotice() {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (ConfigManager::TakeConfigWriteFailureNotice()) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return false;
+}
+
+std::string DomainOnDisk() {
+    ConfigManager::InvalidateCache();
+    return ConfigManager::Load().Domain;
+}
+
+void SeedDomain(const char* domain) {
+    TrackerConfig seed;
+    seed.TrackerType = "Jira";
+    seed.Domain = domain;
+    ConfigManager::Save(seed);
+    (void)ConfigManager::TakeConfigWriteFailureNotice(); // start each case with no notice pending
+}
+
+} // namespace
+
+TEST_CASE("a failed queued settings write raises the notice and is retried, not dropped (#2641)") {
+    smatchet_tests::TestEnvGuard env;
+    FastRetryScope fastRetry;
+    SeedDomain("before");
+    StopWorkerOnExit stopWorker;
+    smatchet::config_save::Start();
+
+    DataSyncFaultScope fault;
+    TrackerConfig edited;
+    edited.TrackerType = "Jira";
+    edited.Domain = "after";
+    smatchet::config_save::EnqueueTrackerConfig(edited); // the UI clears prefsDirty right here
+
+    REQUIRE(WaitForWriteFailureNotice());                       // the user is told, not just the log
+    CHECK(DomainOnDisk() == "before");                          // the failed write left the file as it was
+    CHECK_FALSE(ConfigManager::TakeConfigWriteFailureNotice()); // one notice per episode, not per retry
+
+    fault.Clear();
+    CHECK(WaitForConfigOnDisk([]() { return ConfigManager::Load().Domain == "after"; }));
+}
+
+TEST_CASE("a retried snapshot never lands after a later synchronous Save (#2641 keeps #2191 closed)") {
+    smatchet_tests::TestEnvGuard env;
+    FastRetryScope fastRetry;
+    SeedDomain("before");
+    StopWorkerOnExit stopWorker;
+    smatchet::config_save::Start();
+
+    DataSyncFaultScope fault;
+    TrackerConfig older;
+    older.TrackerType = "Jira";
+    older.Domain = "older";
+    smatchet::config_save::EnqueueTrackerConfig(older);
+    REQUIRE(WaitForWriteFailureNotice());
+
+    fault.Clear();
+    TrackerConfig newer;
+    newer.TrackerType = "Jira";
+    newer.Domain = "newer";
+    ConfigManager::Save(newer); // drains the requeued snapshot first, then writes its own image
+
+    // Well past every retry deadline: nothing may write "older" over "newer".
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    CHECK(DomainOnDisk() == "newer");
+}
+
+TEST_CASE("a newer enqueue replaces a failed snapshot waiting for its retry (#2641)") {
+    smatchet_tests::TestEnvGuard env;
+    FastRetryScope fastRetry;
+    SeedDomain("before");
+    StopWorkerOnExit stopWorker;
+    smatchet::config_save::Start();
+
+    DataSyncFaultScope fault;
+    TrackerConfig first;
+    first.TrackerType = "Jira";
+    first.Domain = "first";
+    smatchet::config_save::EnqueueTrackerConfig(first);
+    REQUIRE(WaitForWriteFailureNotice());
+
+    TrackerConfig second;
+    second.TrackerType = "Jira";
+    second.Domain = "second";
+    smatchet::config_save::EnqueueTrackerConfig(second);
+    fault.Clear();
+
+    CHECK(WaitForConfigOnDisk([]() { return ConfigManager::Load().Domain == "second"; }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    CHECK(DomainOnDisk() == "second");
+}
+
+TEST_CASE("a parked snapshot (retries spent) is still written by Stop() (#2641)") {
+    smatchet_tests::TestEnvGuard env;
+    FastRetryScope fastRetry;
+    SeedDomain("before");
+    StopWorkerOnExit stopWorker;
+    smatchet::config_save::Start();
+
+    {
+        DataSyncFaultScope fault;
+        TrackerConfig edited;
+        edited.TrackerType = "Jira";
+        edited.Domain = "parked";
+        smatchet::config_save::EnqueueTrackerConfig(edited);
+        REQUIRE(WaitForWriteFailureNotice());
+        // First try + 3 retries at 20 / 80 / 320 ms: all spent well inside this wait, even under load.
+        std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+        CHECK(DomainOnDisk() == "before");
+    }
+    // Parked, not merely late: with the disk healthy again, no timer retries it.
+    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    CHECK(DomainOnDisk() == "before");
+    smatchet::config_save::Stop(); // the last pass writes the parked snapshot
+    CHECK(DomainOnDisk() == "parked");
+}
+
+TEST_CASE("Stop() returns while the disk is still failing: a failed last pass is dropped, not retried (#2641)") {
+    smatchet_tests::TestEnvGuard env;
+    FastRetryScope fastRetry;
+    SeedDomain("before");
+    StopWorkerOnExit stopWorker;
+    smatchet::config_save::Start();
+
+    DataSyncFaultScope fault;
+    TrackerConfig edited;
+    edited.TrackerType = "Jira";
+    edited.Domain = "never-written";
+    smatchet::config_save::EnqueueTrackerConfig(edited);
+    smatchet::config_save::EnqueueConfigJsonKey("test_issue_2641_stop_key", nlohmann::json(3));
+    REQUIRE(WaitForWriteFailureNotice());
+    // Retries spent (20 / 80 / 320 ms): both slots are parked when Stop() starts.
+    std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+
+    const auto stopStart = std::chrono::steady_clock::now();
+    smatchet::config_save::Stop(); // the last pass fails too; its hand-back must not refill a slot
+    const auto stopTook = std::chrono::steady_clock::now() - stopStart;
+    // Under the 2 s intake cap: a hand-back that refilled a slot would hold Stop() open until the cap.
+    CHECK(stopTook < std::chrono::milliseconds(1500));
+    CHECK_FALSE(smatchet::config_save::StoppingForTest());
+
+    // The slots were left empty: a restarted worker on a healthy disk has nothing old to write.
+    fault.Clear();
+    smatchet::config_save::Start();
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK(DomainOnDisk() == "before");
+    ConfigManager::InvalidateCache();
+    CHECK_FALSE(ConfigManager::LoadMergedConfigJson().contains("test_issue_2641_stop_key"));
+}
+
+TEST_CASE("Update folds its mutation into a failed queued snapshot it hands back (#2641)") {
+    smatchet_tests::TestEnvGuard env;
+    FastRetryScope fastRetry;
+    SeedDomain("before");
+    StopWorkerOnExit stopWorker;
+    smatchet::config_save::Start();
+
+    DataSyncFaultScope fault;
+    TrackerConfig edited;
+    edited.TrackerType = "Jira";
+    edited.Domain = "queued";
+    smatchet::config_save::EnqueueTrackerConfig(edited);
+    REQUIRE(WaitForWriteFailureNotice());
+
+    ConfigManager::Update([](TrackerConfig& cfg) { cfg.ReadOnlyMode = true; }); // fails too
+    fault.Clear();
+
+    CHECK(WaitForConfigOnDisk([]() {
+        const TrackerConfig c = ConfigManager::Load();
+        return c.Domain == "queued" && c.ReadOnlyMode;
+    }));
+}
+
+TEST_CASE("a failed raw config key batch is retried, not dropped (#2641)") {
+    smatchet_tests::TestEnvGuard env;
+    FastRetryScope fastRetry;
+    SeedDomain("before");
+    StopWorkerOnExit stopWorker;
+    smatchet::config_save::Start();
+
+    DataSyncFaultScope fault;
+    smatchet::config_save::EnqueueConfigJsonKey("test_issue_2641_raw_key", nlohmann::json(7));
+    REQUIRE(WaitForWriteFailureNotice());
+    ConfigManager::InvalidateCache();
+    CHECK_FALSE(ConfigManager::LoadMergedConfigJson().contains("test_issue_2641_raw_key"));
+
+    fault.Clear();
+    CHECK(WaitForConfigOnDisk([]() {
+        const nlohmann::json j = ConfigManager::LoadMergedConfigJson();
+        return j.contains("test_issue_2641_raw_key") && j["test_issue_2641_raw_key"] == 7;
+    }));
+}
+
+TEST_CASE("UpdateConfigJson writes a failed queued snapshot and its keys as one image (#2641)") {
+    smatchet_tests::TestEnvGuard env;
+    FastRetryScope fastRetry;
+    SeedDomain("before");
+    StopWorkerOnExit stopWorker;
+    smatchet::config_save::Start();
+
+    DataSyncFaultScope fault;
+    TrackerConfig edited;
+    edited.TrackerType = "Jira";
+    edited.Domain = "queued";
+    smatchet::config_save::EnqueueTrackerConfig(edited);
+    REQUIRE(WaitForWriteFailureNotice());
+
+    // Still failing: the call reports it, and the snapshot stays queued.
+    CHECK_FALSE(ConfigManager::UpdateConfigJson([](nlohmann::json& j) { j["show_performance_window"] = true; }));
+
+    fault.Clear();
+    // A tracker-owned key set by a raw write (what config.set does) must survive the queued
+    // snapshot: both reach the disk, and no later retry reverts the key.
+    CHECK(ConfigManager::UpdateConfigJson([](nlohmann::json& j) { j["show_performance_window"] = true; }));
+    CHECK(DomainOnDisk() == "queued");
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    ConfigManager::InvalidateCache();
+    const nlohmann::json j = ConfigManager::LoadMergedConfigJson();
+    CHECK(DomainOnDisk() == "queued");
+    CHECK(j.value("show_performance_window", false) == true);
+}
+
+TEST_CASE("a raw write that throws still writes the queued settings snapshot it took (#2641)") {
+    smatchet_tests::TestEnvGuard env;
+    FastRetryScope fastRetry;
+    SeedDomain("before");
+    StopWorkerOnExit stopWorker;
+    smatchet::config_save::Start();
+
+    {
+        DataSyncFaultScope fault;
+        TrackerConfig edited;
+        edited.TrackerType = "Jira";
+        edited.Domain = "queued";
+        smatchet::config_save::EnqueueTrackerConfig(edited);
+        REQUIRE(WaitForWriteFailureNotice());
+    }
+    // A value that is not valid UTF-8 makes the dump throw. The call fails, the snapshot does not.
+    CHECK_THROWS(ConfigManager::UpdateConfigJson(
+        [](nlohmann::json& j) { j["test_issue_2641_bad_utf8"] = std::string("\xff\xfe"); }));
+    CHECK(WaitForConfigOnDisk([]() { return ConfigManager::Load().Domain == "queued"; }));
+    ConfigManager::InvalidateCache();
+    CHECK_FALSE(ConfigManager::LoadMergedConfigJson().contains("test_issue_2641_bad_utf8"));
+}
+
+TEST_CASE("a failed synchronous Save or Update is handed to the worker and retried (#2641)") {
+    smatchet_tests::TestEnvGuard env;
+    FastRetryScope fastRetry;
+    SeedDomain("before");
+    StopWorkerOnExit stopWorker;
+    smatchet::config_save::Start();
+
+    SUBCASE("Save") {
+        DataSyncFaultScope fault;
+        TrackerConfig edited;
+        edited.TrackerType = "Jira";
+        edited.Domain = "saved";
+        ConfigManager::Save(edited); // nothing queued; its own write fails
+        CHECK(ConfigManager::TakeConfigWriteFailureNotice());
+        fault.Clear();
+        CHECK(WaitForConfigOnDisk([]() { return ConfigManager::Load().Domain == "saved"; }));
+    }
+    SUBCASE("Update") {
+        DataSyncFaultScope fault;
+        ConfigManager::Update([](TrackerConfig& cfg) { cfg.ReadOnlyMode = true; }); // nothing queued; fails
+        CHECK(ConfigManager::TakeConfigWriteFailureNotice());
+        fault.Clear();
+        CHECK(WaitForConfigOnDisk([]() {
+            const TrackerConfig c = ConfigManager::Load();
+            return c.ReadOnlyMode && c.Domain == "before";
+        }));
+    }
+}
+
+TEST_CASE("a Save or Update that throws still keeps the failed queued snapshot (#2641)") {
+    smatchet_tests::TestEnvGuard env;
+    FastRetryScope fastRetry;
+    SeedDomain("before");
+    StopWorkerOnExit stopWorker;
+    smatchet::config_save::Start();
+
+    DataSyncFaultScope fault;
+    TrackerConfig edited;
+    edited.TrackerType = "Jira";
+    edited.Domain = "queued";
+    smatchet::config_save::EnqueueTrackerConfig(edited);
+    REQUIRE(WaitForWriteFailureNotice());
+
+    SUBCASE("Update") {
+        // Its own work throws after it took the failed snapshot.
+        CHECK_THROWS(ConfigManager::Update([](TrackerConfig&) { throw std::runtime_error("mutate failed"); }));
+    }
+    SUBCASE("Save") {
+        // Its own image cannot be serialized: a value that is not valid UTF-8 fails the dump.
+        TrackerConfig bad = edited;
+        bad.MobileHomePage = std::string("\xff\xfe");
+        CHECK_THROWS(ConfigManager::Save(bad));
+    }
+    fault.Clear();
+    CHECK(WaitForConfigOnDisk([]() { return ConfigManager::Load().Domain == "queued"; }));
 }

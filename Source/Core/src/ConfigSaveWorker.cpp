@@ -41,6 +41,27 @@ namespace {
 constexpr std::chrono::milliseconds kStopSlowWarn{250};
 constexpr std::chrono::milliseconds kStopCloseIntakeAfter{2000};
 
+// #2641 retry policy for a failed write. A tracker snapshot or raw-key batch whose write failed goes
+// back into its slot (unless something newer was enqueued meanwhile: latest wins) and is retried
+// after a backoff of base, 4 x base, 16 x base. A new enqueue of any kind is written at once and
+// takes whatever is waiting with it. A pass that also writes raw keys folds a waiting tracker
+// snapshot into that write, so a failing disk can spend two attempts per pass. After
+// kMaxWriteRetries failed retries the content is PARKED: kept in the slot, no longer retried on a
+// timer. Parked content is still written by the next enqueue of its kind, by any synchronous
+// settings save (they drain the slot first) and by the last pass at Stop. The UI shows the failure
+// through the ConfigManager write-failure notice, so it is never log-only.
+constexpr int kMaxWriteRetries = 3;
+constexpr std::chrono::milliseconds kDefaultRetryBaseDelay{1000};
+std::atomic<long long> g_retryBaseDelayMs{kDefaultRetryBaseDelay.count()};
+
+std::chrono::milliseconds RetryDelayForAttempt(int attempt) {
+    long long ms = g_retryBaseDelayMs.load(std::memory_order_relaxed);
+    for (int i = 1; i < attempt; ++i) {
+        ms *= 4;
+    }
+    return std::chrono::milliseconds(ms);
+}
+
 struct WorkerState {
     std::mutex mtx;
     std::condition_variable cv;
@@ -68,6 +89,15 @@ struct WorkerState {
     PersistentViewsFile viewsPending;
     // Raw config-JSON keys, coalesced per key (latest value wins).
     std::map<std::string, nlohmann::json> rawKeysPending;
+
+    // Retry state for #2641, per the policy note at the top of this file. Attempts count failed writes of
+    // what is in the slot; an enqueue of that kind resets them. `retryNotBefore` holds every write back after a
+    // failure.
+    int trackerRetryAttempts = 0;
+    bool trackerParked = false;
+    int rawRetryAttempts = 0;
+    bool rawParked = false;
+    std::chrono::steady_clock::time_point retryNotBefore{};
 };
 
 WorkerState& State() {
@@ -79,8 +109,34 @@ bool HasPendingLocked(const WorkerState& s) {
     return s.trackerDirty || s.annotateDirty || s.viewsDirty || !s.rawKeysPending.empty();
 }
 
-void WriteConfigJsonKeys(const std::map<std::string, nlohmann::json>& keys) {
-    ConfigManager::UpdateConfigJson([&keys](nlohmann::json& j) {
+// Pending work the loop should wake for: a parked slot waits for the next enqueue, save or Stop().
+bool HasWorkLocked(const WorkerState& s) {
+    return (s.trackerDirty && !s.trackerParked) || s.annotateDirty || s.viewsDirty ||
+           (!s.rawKeysPending.empty() && !s.rawParked);
+}
+
+void ResetRetryStateLocked(WorkerState& s) {
+    s.trackerRetryAttempts = 0;
+    s.trackerParked = false;
+    s.rawRetryAttempts = 0;
+    s.rawParked = false;
+    s.retryNotBefore = std::chrono::steady_clock::time_point();
+}
+
+// One more failed write of a slot's content: schedule the retry, or park it once retries are spent.
+// Returns true when it parked. Caller holds s.mtx.
+bool NoteFailedAttemptLocked(WorkerState& s, int& attempts, bool& parked) {
+    ++attempts;
+    if (attempts > kMaxWriteRetries) {
+        parked = true;
+        return true;
+    }
+    s.retryNotBefore = std::chrono::steady_clock::now() + RetryDelayForAttempt(attempts);
+    return false;
+}
+
+bool WriteConfigJsonKeys(const std::map<std::string, nlohmann::json>& keys) {
+    return ConfigManager::UpdateConfigJson([&keys](nlohmann::json& j) {
         for (const auto& kv : keys) {
             j[kv.first] = kv.second;
         }
@@ -103,7 +159,69 @@ bool TakePendingTracker(TrackerConfig& out) {
     out = s.trackerPending;
     s.trackerPending = TrackerConfig();
     s.trackerDirty = false;
+    s.trackerParked = false; // the attempt count stays: a failed write hands it back (RequeueFailedTracker)
     return true;
+}
+
+/// The `config_save_queue` requeue hook (#2641): the Config layer hands back a snapshot whose write
+/// failed, with the config write lock HELD, so this too only touches `s.mtx`. Putting it back in the
+/// slot inside that same critical section is what keeps #2191 closed: to every other writer the
+/// snapshot simply never left the queue, so the next one drains it before writing its own image.
+void RequeueFailedTracker(const TrackerConfig& failed, bool newChange) {
+    auto& s = State();
+    {
+        std::lock_guard<std::mutex> lk(s.mtx);
+        if (!s.running || s.shouldStop.load(std::memory_order_acquire)) {
+            LOG_ERROR("config_save: a settings change could not be written and the save worker is stopping; the "
+                      "change is lost");
+            return;
+        }
+        if (s.trackerDirty) {
+            // A newer snapshot of the same live config arrived meanwhile: it carries this change too.
+            LOG_WARN("config_save: a settings write failed; a newer queued snapshot replaces it");
+            return;
+        }
+        s.trackerPending = failed;
+        s.trackerDirty = true;
+        if (newChange) {
+            s.trackerRetryAttempts = 0; // it carries a change the earlier attempts never tried to write
+        }
+        if (NoteFailedAttemptLocked(s, s.trackerRetryAttempts, s.trackerParked)) {
+            LOG_ERROR("config_save: settings still not written after %d retries; the change is kept and written by "
+                      "the next save or at exit",
+                      kMaxWriteRetries);
+        } else {
+            LOG_WARN("config_save: a settings write failed; retry %d of %d in %lld ms", s.trackerRetryAttempts,
+                     kMaxWriteRetries, static_cast<long long>(RetryDelayForAttempt(s.trackerRetryAttempts).count()));
+        }
+    }
+    s.cv.notify_one(); // a caller other than the worker: let the loop re-arm its retry deadline
+}
+
+/// A raw-key batch whose write failed goes back into the slot, key by key, unless a newer value of
+/// that key was enqueued meanwhile (latest wins). Raw keys are merged into the file, never written as
+/// a whole image, so there is no ordering hazard to guard here.
+void RequeueFailedRawKeys(WorkerState& s, std::map<std::string, nlohmann::json>& batch) {
+    std::lock_guard<std::mutex> lk(s.mtx);
+    if (s.shouldStop.load(std::memory_order_acquire)) {
+        LOG_ERROR("config_save: %zu raw config key(s) could not be written and the save worker is stopping; "
+                  "they are lost",
+                  batch.size());
+        return;
+    }
+    for (auto& kv : batch) {
+        // emplace keeps a newer value already queued for the same key.
+        s.rawKeysPending.emplace(kv.first, std::move(kv.second));
+    }
+    if (NoteFailedAttemptLocked(s, s.rawRetryAttempts, s.rawParked)) {
+        LOG_ERROR("config_save: raw config key(s) still not written after %d retries; kept for the next write or "
+                  "exit",
+                  kMaxWriteRetries);
+    } else {
+        LOG_WARN("config_save: writing %zu raw config key(s) failed; retry %d of %d in %lld ms", batch.size(),
+                 s.rawRetryAttempts, kMaxWriteRetries,
+                 static_cast<long long>(RetryDelayForAttempt(s.rawRetryAttempts).count()));
+    }
 }
 
 /// The read-modify-write `Views::Save` used to run inline on the UI thread (#2026). Kept in one
@@ -127,6 +245,7 @@ void DrainOnce(WorkerState& s) {
     {
         std::lock_guard<std::mutex> lk(s.mtx);
         rawKeys.swap(s.rawKeysPending);
+        s.rawParked = false;
         if (s.annotateDirty) {
             doAnnotate = true;
             acfg = s.annotatePending;
@@ -140,11 +259,21 @@ void DrainOnce(WorkerState& s) {
     }
     // Tracker: ask the Config layer to drain the slot from inside its write lock (see
     // TakePendingTracker). Unconditional — cheap when the slot is already empty because a
-    // synchronous save drained it, which is a normal outcome now, not a lost write.
+    // synchronous save drained it, which is a normal outcome now, not a lost write. A failed write
+    // comes back through RequeueFailedTracker before this returns (#2641).
     try {
         ConfigManager::FlushPendingTrackerSave();
-    } catch (...) { // catch-all-ok: Save logs its own diagnostics; a worker-thread throw must not
-                    // terminate the process.
+    } catch (const std::exception& ex) {
+        // A throw (the snapshot itself cannot be serialized) is not retried: it would fail the same way.
+        LOG_ERROR("config_save: writing the queued settings snapshot failed and it is dropped: %s", ex.what());
+    } catch (...) { // catch-all-ok: logged; a worker-thread throw must not terminate the process.
+        LOG_ERROR("config_save: writing the queued settings snapshot failed and it is dropped");
+    }
+    {
+        std::lock_guard<std::mutex> lk(s.mtx);
+        if (!s.trackerDirty) {
+            s.trackerRetryAttempts = 0; // written (or taken by a synchronous save): the budget is spent on nothing
+        }
     }
     if (doAnnotate) {
         try {
@@ -159,14 +288,25 @@ void DrainOnce(WorkerState& s) {
         }
     }
     if (!rawKeys.empty()) {
+        bool ok = false;
         try {
-            WriteConfigJsonKeys(rawKeys);
+            ok = WriteConfigJsonKeys(rawKeys);
         } catch (const std::exception& ex) {
-            // The batch is gone from the slot; a later enqueue of the same key writes it again.
+            // A throw is not a disk failure: it is the batch itself (e.g. a value that is not valid
+            // UTF-8 makes the dump throw), so a retry would fail the same way and hold back every key
+            // merged into it later. Dropped, as before #2641.
             LOG_ERROR("config_save: writing %zu raw config key(s) failed, batch dropped: %s", rawKeys.size(),
                       ex.what());
+            return;
         } catch (...) { // catch-all-ok: logged; a worker-thread throw must not terminate the process.
             LOG_ERROR("config_save: writing %zu raw config key(s) failed, batch dropped", rawKeys.size());
+            return;
+        }
+        if (ok) {
+            std::lock_guard<std::mutex> lk(s.mtx);
+            s.rawRetryAttempts = 0;
+        } else {
+            RequeueFailedRawKeys(s, rawKeys); // #2641: a failed write (disk, lock) keeps the batch
         }
     }
 }
@@ -188,14 +328,27 @@ void WorkerLoop() {
     for (;;) {
         {
             std::unique_lock<std::mutex> lk(s.mtx);
-            s.cv.wait(lk, [&s]() { return s.shouldStop.load(std::memory_order_acquire) || HasPendingLocked(s); });
-            if (s.shouldStop.load(std::memory_order_acquire) && !HasPendingLocked(s)) {
-                // Close the intake under the same lock as this check: an Enqueue* after it saves on
-                // its caller instead of filling a slot that nothing would drain.
-                s.running = false;
-                s.workerExited = true;
-                s.exitCv.notify_all();
-                return;
+            for (;;) {
+                if (s.shouldStop.load(std::memory_order_acquire)) {
+                    if (!HasPendingLocked(s)) {
+                        // Close the intake under the same lock as this check: an Enqueue* after it saves on
+                        // its caller instead of filling a slot that nothing would drain.
+                        s.running = false;
+                        s.workerExited = true;
+                        s.exitCv.notify_all();
+                        return;
+                    }
+                    break; // the last pass writes parked content too and ignores the retry backoff
+                }
+                if (!HasWorkLocked(s)) {
+                    s.cv.wait(lk);
+                    continue;
+                }
+                if (std::chrono::steady_clock::now() >= s.retryNotBefore) {
+                    break;
+                }
+                // Backoff after a failed write (#2641); an enqueue or Stop() notifies, the loop re-checks.
+                s.cv.wait_until(lk, s.retryNotBefore);
             }
         }
         DrainOnce(s);
@@ -217,8 +370,10 @@ void Start() {
     }
     s.shouldStop.store(false, std::memory_order_release);
     s.running = true;
+    ResetRetryStateLocked(s);
     s.workerExited = false;
     smatchet::config_save_queue::SetTakePendingHook(&TakePendingTracker);
+    smatchet::config_save_queue::SetRequeueFailedHook(&RequeueFailedTracker);
     s.thread = std::thread(WorkerLoop);
     s.workerId = s.thread.get_id();
 }
@@ -280,8 +435,10 @@ void Stop() {
     // Uninstall after the join: while the worker was finishing, a concurrent ConfigManager::Save had
     // to drain the tracker slot first, in order (#2191).
     smatchet::config_save_queue::SetTakePendingHook(nullptr);
+    smatchet::config_save_queue::SetRequeueFailedHook(nullptr);
     {
         std::lock_guard<std::mutex> lk(s.mtx);
+        ResetRetryStateLocked(s);
         s.stopping = false;
     }
     s.exitCv.notify_all();
@@ -292,6 +449,11 @@ void Stop() {
         LOG_WARN("config_save: shutdown waited %lld ms for queued config writes to finish%s", waitedMs,
                  intakeClosedByCap ? " (closed the intake early: a caller kept enqueuing)" : "");
     }
+}
+
+void SetRetryBaseDelayForTest(std::chrono::milliseconds base) {
+    g_retryBaseDelayMs.store(base.count() > 0 ? base.count() : kDefaultRetryBaseDelay.count(),
+                             std::memory_order_relaxed);
 }
 
 namespace {
@@ -325,6 +487,9 @@ void EnqueueTrackerConfig(const TrackerConfig& cfg) {
         if (s.running) {
             s.trackerPending = outgoing;
             s.trackerDirty = true;
+            s.trackerRetryAttempts = 0; // a new snapshot: its own retry budget (#2641)
+            s.trackerParked = false;
+            s.retryNotBefore = std::chrono::steady_clock::time_point(); // a new change is tried now
             queued = true;
         }
     }
@@ -349,6 +514,7 @@ void EnqueueAnnotateConfig(const AnnotateAnalysisConfig& cfg) {
         if (s.running) {
             s.annotatePending = cfg;
             s.annotateDirty = true;
+            s.retryNotBefore = std::chrono::steady_clock::time_point(); // a backoff never delays a new change
             queued = true;
         }
     }
@@ -371,6 +537,7 @@ void EnqueuePersistentViews(const PersistentViewsFile& disk) {
         if (s.running) {
             s.viewsPending = disk;
             s.viewsDirty = true;
+            s.retryNotBefore = std::chrono::steady_clock::time_point();
             queued = true;
         }
     }
@@ -394,6 +561,9 @@ void EnqueueConfigJsonKey(const std::string& key, const nlohmann::json& value) {
         std::lock_guard<std::mutex> lk(s.mtx);
         if (s.running) {
             s.rawKeysPending[key] = value;
+            s.rawRetryAttempts = 0; // a new value: the batch gets a fresh retry budget (#2641)
+            s.rawParked = false;
+            s.retryNotBefore = std::chrono::steady_clock::time_point();
             queued = true;
         }
     }
@@ -405,8 +575,8 @@ void EnqueueConfigJsonKey(const std::string& key, const nlohmann::json& value) {
     try {
         std::map<std::string, nlohmann::json> one;
         one[key] = value;
-        WriteConfigJsonKeys(one);
-    } catch (...) { // catch-all-ok: see above.
+        (void)WriteConfigJsonKeys(one); // a failure raises the UI's write-failure notice (#2641)
+    } catch (...) {                     // catch-all-ok: see above.
     }
 }
 
