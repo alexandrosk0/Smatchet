@@ -111,6 +111,20 @@ const char* ComposeNavLabel(char* buf, std::size_t bufSize, const PrefsNavEntry&
 /// carries the same sentence. Names the Ctrl+S shortcut drawPreferencesWindow handles.
 const char* const kSaveAndSyncTooltip = "Save settings and sync issues (Ctrl+S).";
 
+/// Both Save & Sync buttons. Greyed out, with a "Nothing to save" hover note, while no page holds
+/// a staged edit: a click would only re-write the same config. A disabled button gets no hover
+/// tooltip from SmatchetIconLeadingButton, hence the AllowWhenDisabled check here.
+bool DrawSaveAndSyncButton(const UiDrawSession& d, const ImVec2& size) {
+    const bool hasWork = PrefsSaveAndSyncHasWork(d);
+    ::ImGui::BeginDisabled(!hasWork);
+    const bool clicked = SmatchetIconLeadingButton(ICON_FA_ARROWS_ROTATE, "Save & Sync", kSaveAndSyncTooltip, size);
+    ::ImGui::EndDisabled();
+    if (!hasWork && ::ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_ForTooltip)) {
+        ::ImGui::SetTooltip("%s", SmatchetLocalization::T("prefs.save_sync.nothing_to_save", "Nothing to save"));
+    }
+    return clicked && hasWork;
+}
+
 /// True when the filter is active and this category holds nothing that matches.
 /// Such an entry draws disabled rather than merely dimmed: selecting it lands on
 /// an empty pane, which reads as "the category is broken" instead of "your query
@@ -253,9 +267,8 @@ void DrawPrefsNav(SmatchetUI& ui, AppController& app, UiDrawSession& d, bool tra
             ImGui::SameLine();
         }
         const float buttonWidth = buttonOnOwnRow ? std::min(saveButtonWidth, rowWidth) : saveButtonWidth;
-        if (SmatchetIconLeadingButton(ICON_FA_ARROWS_ROTATE, "Save & Sync", kSaveAndSyncTooltip,
-                                      ImVec2(buttonWidth, 0.0f))) {
-            ui.OnPreferencesSaveAndSyncForwarded(app, d);
+        if (DrawSaveAndSyncButton(d, ImVec2(buttonWidth, 0.0f))) {
+            SavePrefsStagedEditsForwarded(ui, app, d);
         }
         return;
     }
@@ -277,9 +290,8 @@ void DrawPrefsNav(SmatchetUI& ui, AppController& app, UiDrawSession& d, bool tra
         // Save & Sync button at the bottom of the nav rail
         ImGui::Spacing();
         ImGui::Separator();
-        if (SmatchetIconLeadingButton(ICON_FA_ARROWS_ROTATE, "Save & Sync", kSaveAndSyncTooltip,
-                                      ImVec2(ImGui::GetContentRegionAvail().x, 0.0f))) {
-            ui.OnPreferencesSaveAndSyncForwarded(app, d);
+        if (DrawSaveAndSyncButton(d, ImVec2(ImGui::GetContentRegionAvail().x, 0.0f))) {
+            SavePrefsStagedEditsForwarded(ui, app, d);
         }
     }
     ImGui::EndChild();

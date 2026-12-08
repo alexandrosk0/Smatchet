@@ -213,6 +213,34 @@ MultilineResult Multiline(const char* label, std::string& value, const ImVec2& s
     return r;
 }
 
+// The edit is held in a working copy in the window's state storage, so `value` (often a live config
+// field read back every frame) keeps its old number until the edit ends.
+bool BoundedInt(const char* label, int& value, int lo, int hi, int step, const char* tooltip) {
+    const char* shownLabel = SmatchetLocalization::LabelFromSource(label);
+    ImGuiStorage* storage = ImGui::GetStateStorage();
+    const ImGuiID key = StateKey(ImGui::GetID(shownLabel), "##smatchet.input.boundedint");
+    int* working = storage->GetIntRef(key, value);
+    const bool stepped = ImGui::InputInt(shownLabel, working, step, step * 10);
+    const bool editing = ImGui::IsItemActive();
+    const bool ended = ImGui::IsItemDeactivatedAfterEdit() || (stepped && !editing);
+    if (tooltip != nullptr) {
+        ImGui::SetItemTooltip("%s", SmatchetLocalization::TranslateSource(tooltip));
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("(%d-%d)", lo, hi);
+    if (editing) {
+        return false;
+    }
+    if (ended) {
+        *working = (std::max)(lo, (std::min)(hi, *working));
+        const bool changed = *working != value;
+        value = *working;
+        return changed;
+    }
+    *working = value; // idle: show the value as it stands
+    return false;
+}
+
 bool ClearSearchOnEscape(ImGuiID searchId, char* buf) {
     ImGuiContext& g = *ImGui::GetCurrentContext();
     if (searchId == 0 || (g.ActiveId != searchId && g.ActiveIdPreviousFrame != searchId) ||

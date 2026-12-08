@@ -4,6 +4,7 @@
 #include "SmatchetLocalization.h" // SmatchetLocalization::T
 
 #include "imgui.h"
+#include "imgui_internal.h" // NavId / NavCursorVisible: Enter sets only when the keyboard is not on another button
 
 #include <string>
 #include <vector>
@@ -76,13 +77,14 @@ bool CaptureImGuiHotkeyThisFrame(ImGuiBugHotkey& out) {
     return true;
 }
 
+// One rebind control captures at a time. The arm click below must clear a warning left over from
+// a capture that ended OUTSIDE DrawHotkeyRebindControl (a tab switch clearing the caller's
+// `capturing`); the quick-bind popup arms on open without that click, so it clears it itself.
+static bool s_showNeedsModifierWarning = false;
+
 bool DrawHotkeyRebindControl(const char* idSuffix, const std::string& display, bool& capturing, std::string& out,
                              const char* armLabel) {
     bool committed = false;
-    // Function-scoped (one rebind control captures at a time): the arm click below must
-    // clear a warning left over from a capture that ended OUTSIDE this function (tab
-    // switch clearing the caller's `capturing`, or the quick-bind popup reopening).
-    static bool s_showNeedsModifierWarning = false;
     if (!capturing) {
         // armLabel non-null: the label IS the arm button (combo chip / "+ Add"). Null:
         // the original display-text + "Click to rebind" pair, whose button label and id
@@ -168,6 +170,28 @@ std::string FindKeybindingConflict(const std::vector<Keybinding>& bindings, cons
     return std::string();
 }
 
+int RemoveComboFromOtherActions(std::vector<Keybinding>& bindings, const std::string& combo,
+                                const std::string& selfCommandId, const std::string& selfArgsJson) {
+    ImGuiBugHotkey cand;
+    if (!ParseImGuiHotkey(combo, cand)) {
+        return 0;
+    }
+    int removed = 0;
+    for (Keybinding& b : bindings) {
+        if (b.CommandId == selfCommandId && b.ArgsJson == selfArgsJson) {
+            continue;
+        }
+        for (std::size_t h = b.Hotkeys.size(); h-- > 0;) {
+            ImGuiBugHotkey existing;
+            if (ParseImGuiHotkey(b.Hotkeys[h], existing) && SameCombo(existing, cand)) {
+                b.Hotkeys.erase(b.Hotkeys.begin() + static_cast<std::ptrdiff_t>(h));
+                ++removed;
+            }
+        }
+    }
+    return removed;
+}
+
 void ComputeKeybindingRowConflicts(const std::vector<Keybinding>& bindings,
                                    std::vector<std::string>& outConflictCommandIds,
                                    std::vector<std::string>& outOffendingCombos) {
@@ -220,8 +244,7 @@ void ComputeKeybindingRowConflicts(const std::vector<Keybinding>& bindings,
     }
 }
 
-void QuickBindPopup::Open(const std::string& commandId, const std::string& displayName,
-                          const std::string& argsJson) {
+void QuickBindPopup::Open(const std::string& commandId, const std::string& displayName, const std::string& argsJson) {
     commandId_ = commandId;
     displayName_ = displayName;
     argsJson_ = argsJson.empty() ? std::string("{}") : argsJson;
@@ -230,13 +253,50 @@ void QuickBindPopup::Open(const std::string& commandId, const std::string& displ
     draft_.clear();
 }
 
+// Set / Replace: write the draft as the action's only combo and close. Replace first takes the combo
+// off whichever other actions hold it, so the new binding is the only one that fires.
+void QuickBindPopup::commit(TrackerConfig& cfg, bool replaceOthers) {
+    if (replaceOthers) {
+        RemoveComboFromOtherActions(cfg.Keybindings.Bindings, draft_, commandId_, argsJson_);
+    }
+    cfg.Keybindings.SetBindingHotkey(commandId_, argsJson_, draft_);
+    ImGui::CloseCurrentPopup();
+}
+
+bool QuickBindPopup::drawConflictRow(TrackerConfig& cfg, bool armed) {
+    const std::string conflict = FindKeybindingConflict(cfg.Keybindings.Bindings, draft_, commandId_, argsJson_);
+    if (conflict.empty()) {
+        return false;
+    }
+    bool replaced = false;
+    ImGui::TextColored(ImVec4(0.95f, 0.55f, 0.35f, 1.0f), "%s %s",
+                       SmatchetLocalization::T("keybindings.quickbind.conflict", "Already bound to:"),
+                       conflict.c_str());
+    ImGui::SameLine();
+    ImGui::BeginDisabled(armed);
+    if (ImGui::SmallButton(SmatchetLocalization::T("keybindings.quickbind.replace", "Replace"))) {
+        commit(cfg, true);
+        replaced = true;
+    }
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip("%s", SmatchetLocalization::T("keybindings.quickbind.replace_tip",
+                                                        "Take this combo off the other action and set it here."));
+    }
+    return replaced;
+}
+
 bool QuickBindPopup::Draw(TrackerConfig& cfg) {
     const char* kPopupId = "###QuickBindPopup";
     if (pendingOpen_) {
         // Seed the draft from the action's current binding (empty if unbound).
         const int idx = cfg.Keybindings.FindBindingIndex(commandId_, argsJson_);
         draft_ = (idx >= 0) ? cfg.Keybindings.Bindings[static_cast<std::size_t>(idx)].PrimaryHotkey() : std::string();
-        capturing_ = false;
+        // Armed on open: the user came here to press a combo (#77). Stamped now so the combo pressed
+        // on the next frame reaches the capture instead of dispatching.
+        capturing_ = true;
+        s_showNeedsModifierWarning = false;
+        g_hotkeyCaptureArmedFrame = ImGui::GetFrameCount();
         ImGui::OpenPopup(kPopupId);
         pendingOpen_ = false;
     }
@@ -251,14 +311,18 @@ bool QuickBindPopup::Draw(TrackerConfig& cfg) {
         ImGui::TextUnformatted(displayName_.empty() ? commandId_.c_str() : displayName_.c_str());
         ImGui::Separator();
 
-        DrawHotkeyRebindControl("quickbind", draft_, capturing_, draft_);
+        // Esc and Enter belong to the capture while it is armed: Esc cancels it, and a bare Enter is a
+        // rejected key. Once it has ended, Enter sets and Esc closes.
+        const bool wasCapturing = capturing_;
+        const bool captured = DrawHotkeyRebindControl("quickbind", draft_, capturing_, draft_);
+        const bool keysFree = !wasCapturing && !capturing_ && !captured && !ImGui::IsAnyItemActive();
+        // While armed, the buttons that commit stay disabled: with the keyboard cursor showing, ImGui's
+        // own navigation would otherwise press them on the very Enter / Space the capture rejects.
+        const bool armed = wasCapturing || capturing_;
 
-        // Live conflict warning (warn-only — single-combo policy still lets the user set it).
-        const std::string conflict = FindKeybindingConflict(cfg.Keybindings.Bindings, draft_, commandId_, argsJson_);
-        if (!conflict.empty()) {
-            ImGui::TextColored(ImVec4(0.95f, 0.55f, 0.35f, 1.0f), "%s %s",
-                               SmatchetLocalization::T("keybindings.quickbind.conflict", "Already bound to:"),
-                               conflict.c_str());
+        // Conflict: Set keeps both bindings (both fire); Replace takes the combo off the other action.
+        if (drawConflictRow(cfg, armed)) {
+            changed = true;
         }
 
         // "Set" replaces the whole combo set, so an action carrying alternatives must
@@ -278,27 +342,41 @@ bool QuickBindPopup::Draw(TrackerConfig& cfg) {
         }
 
         ImGui::Separator();
-        const bool canSet = !draft_.empty();
+        const bool canSet = !draft_.empty() && !armed;
         if (!canSet) {
             ImGui::BeginDisabled(true);
         }
-        if (ImGui::Button(SmatchetLocalization::T("keybindings.quickbind.set", "Set"))) {
-            cfg.Keybindings.SetBindingHotkey(commandId_, argsJson_, draft_);
+        const bool setClicked = ImGui::Button(SmatchetLocalization::T("keybindings.quickbind.set", "Set"));
+        // Enter is Set unless the keyboard cursor is on another button (Clear, Cancel, Replace, rebind),
+        // where ImGui's own Enter presses that button instead.
+        const ImGuiContext& g = *ImGui::GetCurrentContext();
+        const bool navOnOther = g.NavCursorVisible && g.NavId != 0 && g.NavId != ImGui::GetItemID();
+        if (setClicked ||
+            (canSet && keysFree && !navOnOther &&
+             (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)))) {
+            commit(cfg, false);
             changed = true;
-            ImGui::CloseCurrentPopup();
+        }
+        if (canSet) {
+            ImGui::SetItemDefaultFocus();
         }
         if (!canSet) {
             ImGui::EndDisabled();
         }
         ImGui::SameLine();
+        // Clear stays clickable while armed for a mouse or touch user, who has no Esc to end the
+        // capture; it is disabled only while the keyboard cursor shows and could press it.
+        ImGui::BeginDisabled(armed && g.NavCursorVisible);
         if (ImGui::Button(SmatchetLocalization::T("keybindings.quickbind.clear", "Clear"))) {
             if (cfg.Keybindings.RemoveBinding(commandId_, argsJson_)) {
                 changed = true;
             }
             ImGui::CloseCurrentPopup();
         }
+        ImGui::EndDisabled();
         ImGui::SameLine();
-        if (ImGui::Button(SmatchetLocalization::T("keybindings.quickbind.cancel", "Cancel"))) {
+        if (ImGui::Button(SmatchetLocalization::T("keybindings.quickbind.cancel", "Cancel")) ||
+            (keysFree && ImGui::IsKeyPressed(ImGuiKey_Escape, false))) {
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();

@@ -150,6 +150,33 @@ TEST_CASE("ApplyVerifiedSaveUnlock: the pin is one-shot, so a re-enabled read-on
     CHECK(cfg.ReadOnlyMode);
 }
 
+// The Save & Sync button counts a pending unlock as work through this predicate, so it must agree
+// with ApplyVerifiedSaveUnlock exactly: a green probe on an install that already latched
+// reachability is NOT a pending save (otherwise the button stays lit all session and every press
+// is a no-op "Settings saved").
+TEST_CASE("WouldApplyVerifiedSaveUnlock: true only where ApplyVerifiedSaveUnlock would fire") {
+    TrackerConfig cfg = JiraCfg();
+    cfg.ReadOnlyMode = true;
+    const std::string pin = TrackerSetupPure::CredentialFingerprint(cfg);
+    CHECK(TrackerSetupPure::WouldApplyVerifiedSaveUnlock(cfg, pin));
+    CHECK_FALSE(TrackerSetupPure::WouldApplyVerifiedSaveUnlock(cfg, std::string()));
+
+    TrackerConfig latched = cfg;
+    latched.BackendHasBeenReachable = true;
+    CHECK_FALSE(TrackerSetupPure::WouldApplyVerifiedSaveUnlock(latched, pin));
+
+    TrackerConfig writable = cfg;
+    writable.ReadOnlyMode = false;
+    CHECK_FALSE(TrackerSetupPure::WouldApplyVerifiedSaveUnlock(writable, pin));
+
+    TrackerConfig edited = cfg;
+    edited.ApiToken = "token-edited-after-the-probe";
+    CHECK_FALSE(TrackerSetupPure::WouldApplyVerifiedSaveUnlock(edited, pin));
+
+    std::string mutablePin = pin;
+    CHECK(TrackerSetupPure::ApplyVerifiedSaveUnlock(cfg, mutablePin));
+}
+
 TEST_CASE("ApplyVerifiedSaveUnlock: refuses every unverified path and mutates nothing") {
     SUBCASE("an empty pin means nothing was probed this session") {
         TrackerConfig cfg = JiraCfg();

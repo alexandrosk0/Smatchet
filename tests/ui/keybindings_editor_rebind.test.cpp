@@ -72,6 +72,8 @@
 // relative path. Needed for the DrawKeybindingCombosCellForTest bucket-E seam.
 #include "../../Source/Core/src/Ui/SmatchetPreferencesUi_detail.h"
 
+#include "SmatchetLocalization.h"
+
 #include "imgui.h"
 #include "imgui_internal.h" // ImGuiWindow, FindWindowByName — the proven real-window probe
 #include "imgui_te_context.h"
@@ -431,59 +433,137 @@ void RegisterCaptureWidgetClickCaptureCommit(ImGuiTestEngine* engine) {
     };
 }
 
-// --- Test F: the QuickBindPopup capture→Set writes the binding (replica window) ---
+// --- Test F: the QuickBindPopup (replica window) --------------------------------
 // The right-click "Set shortcut…" quick-bind modal (QuickBindPopup) hosts the same capture control
-// plus Set/Clear; its interior was the other half of the residual. Host the real popup at full
-// height, Open it on an unbound command, capture a combo, click Set, and assert the binding landed.
+// plus Set/Replace/Clear. Host the real popup and drive it as a keyboard user would (#77): the popup
+// opens with capture armed, so the combo is pressed straight away; Enter sets it; Esc first cancels a
+// capture, then closes; Replace takes a conflicting combo off the other action.
 smatchet::ui::QuickBindPopup g_qbPopup;
 bool g_qbChanged = false;
+const char* kQuickBindPopup = "Set shortcut###QuickBindPopup";
+
+void DrawQuickBindHost(ImGuiTestContext*) {
+    DismissAppUpdateModal();
+    ImGui::SetNextWindowSize(ImVec2(460.0f, 220.0f), ImGuiCond_Appearing);
+    if (ImGui::Begin("SmatchetTest::QuickBindHost")) {
+        if (g_qbPopup.Draw(g_ui.cfg)) {
+            g_qbChanged = true;
+        }
+    }
+    ImGui::End();
+}
+
+bool OpenQuickBind(ImGuiTestContext* ctx, const char* cmd) {
+    g_qbChanged = false;
+    g_qbPopup.Open(cmd, "Probe", "{}");
+    const bool live = YieldUntil(ctx, [&] { return WindowIsLive(kQuickBindPopup); }, 90);
+    IM_CHECK_NO_RET(live);
+    if (live) {
+        ctx->SetRef(kQuickBindPopup);
+        ctx->Yield(2);
+    }
+    return live;
+}
+
+void CloseQuickBindIfLive(ImGuiTestContext* ctx) {
+    for (int i = 0; i < 2 && WindowIsLive(kQuickBindPopup); ++i) {
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(2);
+    }
+}
+
+bool HasCombo(const char* cmd, const char* combo) {
+    const int idx = g_ui.cfg.Keybindings.FindBindingIndex(cmd, "{}");
+    return idx >= 0 && g_ui.cfg.Keybindings.Bindings[static_cast<std::size_t>(idx)].HasHotkey(combo);
+}
 
 void RegisterQuickBindCaptureThenSet(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "Keybindings", "QuickBindPopupCaptureThenSetBinds");
-    t->GuiFunc = [](ImGuiTestContext*) {
-        DismissAppUpdateModal();
-        ImGui::SetNextWindowSize(ImVec2(460.0f, 220.0f), ImGuiCond_Appearing);
-        if (ImGui::Begin("SmatchetTest::QuickBindHost")) {
-            if (g_qbPopup.Draw(g_ui.cfg)) {
-                g_qbChanged = true;
-            }
-        }
-        ImGui::End();
-    };
+    t->GuiFunc = DrawQuickBindHost;
     t->TestFunc = [](ImGuiTestContext* ctx) {
         const KeybindingsConfig original = g_ui.cfg.Keybindings;
-        g_qbChanged = false;
-        // Open on a command with NO current binding so the combo is unambiguous.
+        // An unbound command, so the combo is unambiguous.
         const char* kCmd = "app.dock_debug.toggle";
         g_ui.cfg.Keybindings.RemoveBinding(kCmd, "{}");
-        g_qbPopup.Open(kCmd, "Dock Debug", "{}");
 
-        const char* kPopup = "Set shortcut###QuickBindPopup";
-        const bool popupLive = YieldUntil(ctx, [&] { return WindowIsLive(kPopup); }, 90);
-        IM_CHECK_NO_RET(popupLive);
-        if (popupLive) {
-            ctx->SetRef(kPopup);
-            ctx->ItemClick("**/Click to rebind##rebindquickbind");
-            ctx->Yield();
+        // Armed on open: no "Click to rebind" first. The combo goes straight in; Enter sets it.
+        if (OpenQuickBind(ctx, kCmd)) {
+            IM_CHECK_NO_RET(!ctx->ItemExists("**/Click to rebind##rebindquickbind"));
             ctx->KeyPress(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_J);
-            ctx->Yield();
-            ctx->Yield();
-            // Set applies the captured draft to the config + closes the popup.
-            ctx->ItemClick("**/Set");
-            const bool bound = YieldUntil(
-                ctx, [&] { return g_qbChanged && g_ui.cfg.Keybindings.FindBindingIndex(kCmd, "{}") >= 0; }, 90);
-            if (!bound) {
-                ctx->LogError("QuickBind Set did not write the captured combo to the binding table — "
-                              "the popup capture→Set interior regressed");
-                IM_CHECK(false);
-            }
+            ctx->Yield(2);
+            IM_CHECK_NO_RET(!g_qbChanged); // captured, not yet set
+            ctx->KeyPress(ImGuiKey_Enter);
+            const bool bound = YieldUntil(ctx, [&] { return g_qbChanged && HasCombo(kCmd, "Ctrl+Shift+J"); }, 90);
+            IM_CHECK_NO_RET(bound);
+            IM_CHECK_NO_RET(!WindowIsLive(kQuickBindPopup));
         }
 
-        // Restore: dismiss any lingering popup + put the bindings back.
-        if (WindowIsLive(kPopup)) {
+        // Esc cancels the armed capture, a second Esc closes, and nothing changes.
+        if (OpenQuickBind(ctx, kCmd)) {
             ctx->KeyPress(ImGuiKey_Escape);
-            ctx->Yield();
+            ctx->Yield(2);
+            IM_CHECK_NO_RET(WindowIsLive(kQuickBindPopup));
+            IM_CHECK_NO_RET(ctx->ItemExists("**/Click to rebind##rebindquickbind")); // capture ended
+            ctx->KeyPress(ImGuiKey_Escape);
+            ctx->Yield(3);
+            IM_CHECK_NO_RET(!WindowIsLive(kQuickBindPopup));
+            IM_CHECK_NO_RET(!g_qbChanged);
+            IM_CHECK_NO_RET(HasCombo(kCmd, "Ctrl+Shift+J"));
         }
+
+        // While armed, a bare Space / Enter is rejected by the capture and must not reach Set, Replace
+        // or Clear through keyboard navigation either: the binding stays and the popup stays open.
+        if (OpenQuickBind(ctx, kCmd)) {
+            ctx->KeyPress(ImGuiKey_Space);
+            ctx->Yield(2);
+            ctx->KeyPress(ImGuiKey_Enter);
+            ctx->Yield(3);
+            IM_CHECK_NO_RET(!g_qbChanged);
+            IM_CHECK_NO_RET(HasCombo(kCmd, "Ctrl+Shift+J"));
+            IM_CHECK_NO_RET(WindowIsLive(kQuickBindPopup));
+        }
+        CloseQuickBindIfLive(ctx);
+
+        // A mouse or touch user has no Esc to end the armed capture: Clear must still be clickable.
+        if (OpenQuickBind(ctx, kCmd)) {
+            const std::string clearRef =
+                std::string("**/") + SmatchetLocalization::T("keybindings.quickbind.clear", "Clear");
+            ctx->ItemClick(clearRef.c_str());
+            const bool cleared = YieldUntil(ctx, [&] { return g_qbChanged && !HasCombo(kCmd, "Ctrl+Shift+J"); }, 90);
+            IM_CHECK_NO_RET(cleared);
+            IM_CHECK_NO_RET(!WindowIsLive(kQuickBindPopup));
+        }
+
+        CloseQuickBindIfLive(ctx);
+        g_ui.cfg.Keybindings = original;
+        ctx->Yield();
+    };
+}
+
+void RegisterQuickBindReplaceTakesComboOff(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "Keybindings", "QuickBindReplaceTakesComboOffOtherAction");
+    t->GuiFunc = DrawQuickBindHost;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const KeybindingsConfig original = g_ui.cfg.Keybindings;
+        const char* kOwner = "app.dock_debug.toggle";
+        const char* kTarget = "ui.command_palette";
+        // Written the other way round, to check the combo compare is by keys, not by text.
+        g_ui.cfg.Keybindings.SetBindingHotkey(kOwner, "{}", "Shift+Ctrl+K");
+        if (OpenQuickBind(ctx, kTarget)) {
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_K);
+            ctx->Yield(2);
+            const char* replace = SmatchetLocalization::T("keybindings.quickbind.replace", "Replace");
+            const std::string ref = std::string("**/") + replace;
+            IM_CHECK_NO_RET(ctx->ItemExists(ref.c_str()));
+            ctx->ItemClick(ref.c_str());
+            const bool done = YieldUntil(ctx, [&] { return g_qbChanged; }, 90);
+            IM_CHECK_NO_RET(done);
+            IM_CHECK_NO_RET(HasCombo(kTarget, "Ctrl+Shift+K"));
+            const int owner = g_ui.cfg.Keybindings.FindBindingIndex(kOwner, "{}");
+            IM_CHECK_NO_RET(owner < 0 ||
+                            g_ui.cfg.Keybindings.Bindings[static_cast<std::size_t>(owner)].Hotkeys.empty());
+        }
+        CloseQuickBindIfLive(ctx);
         g_ui.cfg.Keybindings = original;
         ctx->Yield();
     };
@@ -591,6 +671,7 @@ extern "C" void SmatchetRegisterKeybindingsEditorRebindTests(ImGuiTestEngine* en
     RegisterRebindThenNewComboFires(engine);
     RegisterCaptureWidgetClickCaptureCommit(engine);
     RegisterQuickBindCaptureThenSet(engine);
+    RegisterQuickBindReplaceTakesComboOff(engine);
     RegisterComboChipsAddAndRemove(engine);
 }
 

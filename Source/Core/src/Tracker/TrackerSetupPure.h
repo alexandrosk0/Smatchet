@@ -54,4 +54,9 @@ std::string CredentialFingerprint(const TrackerConfig& cfg);
 /// pin match a second time and their deliberate choice silently reverted with no cue.
 bool ApplyVerifiedSaveUnlock(TrackerConfig& cfg, std::string& verifiedFingerprint);
 
+/// The non-mutating half of ApplyVerifiedSaveUnlock: true when a Save with `cfg` as it stands
+/// would fire the unlock. Lets the Save & Sync button count a pending unlock as work without
+/// treating every green probe on an already-set-up install as unsaved state.
+bool WouldApplyVerifiedSaveUnlock(const TrackerConfig& cfg, const std::string& verifiedFingerprint);
+
 } // namespace TrackerSetupPure
