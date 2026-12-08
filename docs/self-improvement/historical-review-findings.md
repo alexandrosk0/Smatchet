@@ -11,6 +11,35 @@
 > auto-fixed. User-visible product defects should be elevated to GitHub Issues
 > (ADR-0014); the rest is tech-debt. Newest batch on top.
 
+## Batch 32 — #2655–#2676 + late #2627, #2631, #2642, #2643 (19-unit sweep, 2026-12-08) — 0 fixed, 1 open
+
+Coverage: **19 PRs as 19 units — 14 reviewed (1 with findings, 13 clean), 5 with no review surface, 0 fully superseded, 0 errored, 0 died.** Net: **0 CRITICAL, 0 HIGH, 0 MEDIUM, 1 LOW** (1 finding, 0 `userVisible`, so no Issues filed). **The frontier is now #1–#2676 contiguous for PRs merged when the work-list was cut (2026-12-08, develop at `eb1027e66`); the next sweep resumes from #2677, plus #2585, #2635, #2648, #2656, #2662, #2663, #2665 and #2667 (open below the frontier at the cut).**
+
+**Range.** Work-list computed by `historical-review-worklist.sh --range 2655 2690 --json` against the GitHub merged list: *{authoritative: 15, scraped: 15, missed: [], covered: 15, units: 15}*, plus four of the seven PRs Batch 31 carried forward, each merged since and added as its own `--range N N` unit (1/1 covered each): #2627, #2631, #2642 and #2643. #2585, #2635 and #2648 are still open and carry forward again, joined by #2656, #2662, #2663, #2665 and #2667, which were open below the highest merged PR (#2676) at the cut. #2661 and #2671 are Issues, not PRs. No merge-commit PRs, so no constituent expansion. Five units had nothing to review: #2643, a submodule-pointer bump with no surviving lines, and #2664, #2668, #2669 and #2676, whose only surviving lines are `merge-snapshots.jsonl` data rows.
+
+**Method.** The 14 remaining digests (`historical-review-survivors.sh --pr <N> --against origin/develop --context 3`) were split along file boundaries into 28 chunks of at most 25 KB (#2655 and #2672 into four, #2627, #2660 and #2670 into three, #2631 and #2657 into two). A three-stage workflow ran against a worktree at develop `eb1027e66`, every agent pinned to opus: a review of each chunk, an adversarial verify of every finding against HEAD (confirm, adjust or refute), and two more skeptics on each CRITICAL or HIGH (none this batch). 28 of 28 chunks returned (29 agents, about 2.3M tokens). The verify stage confirmed the one raw finding, and F1 was also read by hand at the baseline. The review prompt named the Issues already filed (#2600–#2607, #2641, #2646, #2649–#2652) and asked each reviewer to check that a PR claiming to fix one fixes it fully; #2631 (#2600, #2601), #2642 (#2604), #2658 (#2649) and #2672 (#2641) came back clean. Develop did not move during the run.
+
+> **Young-slice caveat.** The range spans merges 0 to 2 days old, so nearly every introduced line is alive.
+
+**Headlines.** A clean slice for product code: the config-save hardening (#2655, #2672), the conflict-resolver focus fix (#2657), the facet-chip refusal fix (#2658), the Jira site-switch re-sync (#2659), the input-UX clean-up round (#2660) and the Bucket-E envelope flush (#2627) all came back clean. The one finding is a test-strength gap in the #2641 regression test (F1).
+
+### Internal debt — LOW (1), indexed by file
+
+All `userVisible: false`. The full text is in [`historical-review-findings-2026-08-16.jsonl`](historical-review-findings-2026-08-16.jsonl) (`batch: batch-32`, keyed by `pr` + `file` + `line`, with a `disposition` field and the verifier's evidence in `verify`).
+
+- `tests/Core/ConfigSaveConcurrency.test.cpp` — 1 LOW — #2672:826 (F1): the "one notice per episode, not per retry" check runs about 5 ms after the first failure, before the first retry at 20 ms, so a per-retry notice regression would still pass. **Fix:** wait past the retry schedule before the `CHECK_FALSE`.
+
+### Open list — one row per PR with an open finding
+
+**STILL OPEN (NOT DONE) — Batch 32, alive at develop `eb1027e66` on 2026-12-08:**
+- **#2672** — F1
+
+**Clean (13, surviving lines read in full, no finding kept):** #2627, #2631, #2642, #2655, #2657, #2658, #2659, #2660, #2666, #2670, #2673, #2674, #2675.
+
+**No review surface (5):** #2643 — submodule-pointer bump, no surviving lines; #2664, #2668, #2669, #2676 — data rows only.
+
+**Fully superseded (0).**
+
 ## Batch 31 — #2640–#2654 (6-unit sweep, 2026-12-06) — clean, 0 open
 
 Coverage: **6 PRs as 6 units — 3 reviewed (0 with findings, 3 clean), 3 with no review surface, 0 fully superseded, 0 errored, 0 died.** Net: **0 CRITICAL, 0 HIGH, 0 MEDIUM, 0 LOW** (0 findings, 0 `userVisible`, so no Issues filed and no rows added to [`historical-review-findings-2026-08-16.jsonl`](historical-review-findings-2026-08-16.jsonl)). **The frontier is now #1–#2654 contiguous for PRs merged when the work-list was cut (2026-12-06, develop at `176bc59b0`); the next sweep resumes from #2655, plus #2585, #2627, #2631, #2635, #2642, #2643 and #2648 (open below the frontier at the cut).**
@@ -1319,6 +1348,10 @@ PRs or GitHub Issues per ADR-0014. Each item verified still-alive at
   work-list was cut; the next sweep resumes from #2655 AND must re-check
   #2585, #2627, #2631, #2635, #2642, #2643 and #2648 (open below the frontier
   at the cut).**
+  **2026-12-08 — frontier now #1–#2676 (Batch 32) for PRs merged when its
+  work-list was cut; the next sweep resumes from #2677 AND must re-check
+  #2585, #2635, #2648, #2656, #2662, #2663, #2665 and #2667 (open below the
+  frontier at the cut).**
   Build the work-list with `historical-review-worklist.sh --json`: the
   object it emits carries the computed coverage triple alongside the units, and
   passing that whole object as the sweep workflow's `args` makes the workflow
