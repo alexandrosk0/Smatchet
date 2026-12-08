@@ -219,6 +219,10 @@ smatchet_add_fuzz_target(fuzz_linear_map
 # the MarkdownConvert engines + md4c), and the shared logger srcs.
 set(_fuzz_jira_closure
     "${_fuzz_core}/src/Tracker/TrackerFieldValueParser.cpp"
+    "${_fuzz_core}/src/Tracker/TrackerFieldValueParser_Options.cpp"
+    "${_fuzz_core}/src/Tracker/TrackerFieldValueParser_CommentsAdf.cpp"
+    "${_fuzz_core}/src/Tracker/TrackerFieldValueParser_Changelog.cpp"
+    "${_fuzz_core}/src/Tracker/TrackerFieldValueParser_Duration.cpp"
     "${_fuzz_core}/src/Tracker/TrackerFieldValueUtils.cpp"
     "${_fuzz_core}/src/Tracker/JiraIssueMappingPure.cpp"
     "${_fuzz_core}/src/Tracker/JiraCommentMappingPure.cpp"

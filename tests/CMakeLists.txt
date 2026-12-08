@@ -347,12 +347,19 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         #     FakeConnectivityDeps / FakeTrackerClient).
         Core/ConnectivityMonitorService.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/ConnectivityMonitorService.cpp"
+        # LuaScriptLibraryService (AppController decomposition): the sol-free Lua script-file + consent
+        # cluster behind ILuaScriptLibraryDeps, driven by a header-only fake against an isolated config.
+        Core/LuaScriptLibraryService.test.cpp
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/LuaScriptLibraryService.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/ProjectResolver.cpp"
         # ConfigManager closure (split across 4 TUs). TicketSyncService calls
         # ConfigManager::Load / LoadViewsOrBootstrap / NormalizeViewsBackendKey, which
         # reach across the split — link the TUs that own those symbols + ToolbarConfig
         # (ConfigManager.cpp references ToolbarConfig::). All headless-Linux-clean
         # (wincrypt is _WIN32-guarded; whisper/lua feature guards have OFF branches).
+        # Header-bound config strings: CR/LF/NUL strip, shared by Save and WriteConfigJson (pure; ConfigManager
+        # closure is linked here), so the persist-time coverage test runs on the Linux subset too.
+        Core/ConfigStringSanitize.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager.cpp"
         # ConfigManager god-file split (god-file-splits plan): Save/Load/Secret bodies delegate
         # across these companion TUs via config_detail (the spine holds the field tables).
@@ -393,11 +400,19 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         # JiraIssueMappingPure fans into the field-value parser: it calls
         # JsonGetStringIfString / ParseComments / ParseChangelog / NormalizeTrackerFieldValue
         # / FormatWorkDurationFromSeconds / FormatTrackerTimetrackingDisplay — all defined in
-        # TrackerFieldValueParser.cpp, which in turn calls TrackerFieldValueUtils helpers
+        # TrackerFieldValueParser.cpp and its _Options / _CommentsAdf / _Changelog / _Duration
+        # companion TUs, which in turn call TrackerFieldValueUtils helpers
         # (option-resolve + duration/comment template load via ConfigManager, already linked).
-        # Both TUs are cpr/ImGui/GL-free (includes: parser.h + Utils.h + Logger + StringUtil +
+        # All these TUs (and the private _detail.h) are cpr/ImGui/GL-free (includes: parser.h + Utils.h + Logger + StringUtil +
         # ConfigManager + std only).
+        # The parser's own suites (the split pins): ImGui-free, closure linked here.
+        Core/TrackerFieldValueParser.test.cpp
+        Core/TrackerFieldValueParser.extended.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldValueParser.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldValueParser_Options.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldValueParser_CommentsAdf.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldValueParser_Changelog.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldValueParser_Duration.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldValueUtils.cpp"
         # ParseComments now delegates through the shared Comments-tooltip pipeline:
         # MapJiraIssueComments (JiraCommentMappingPure, which needs ParseIso8601ToUnixSec
@@ -939,9 +954,10 @@ add_executable(SmatchetTests
     # script consent gate. No production TU to link.
     Core/Sha256.test.cpp
     # Lua script consent gate — pure decision core (LuaScriptConsent.h): fingerprint +
-    # approve/block + kill-switch. Header-only; the AppController-side I/O + wiring is exercised
-    # by the Windows build, not this doctest rig.
+    # approve/block + kill-switch. Header-only; the I/O around it is LuaScriptLibraryService (next).
     Core/LuaScriptConsent.test.cpp
+    # LuaScriptLibraryService: the consent gate's AppController-side I/O, now behind ILuaScriptLibraryDeps.
+    Core/LuaScriptLibraryService.test.cpp
     # --- Test-coverage backlog installment: previously-untested pure Core TUs -----------------
     # NavigationHistory — back/forward JQL stack (dedup, forward-truncate, 200-entry cap).
     Core/NavigationHistory.test.cpp
@@ -1502,7 +1518,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubCommentMappingPure.cpp"
     # issue-comments PR-B — pure Jira comment-node array → TrackerIssueComment
     # mapping, split out of JiraIssueSearch.cpp (which pulls cpr). Reuses
-    # ParseCommentAuthor / AdfBodyToPlainText (TrackerFieldValueParser.cpp) +
+    # ParseCommentAuthor / AdfBodyToPlainText (TrackerFieldValueParser_CommentsAdf.cpp) +
     # ParseIso8601ToUnixSec (GitHubClientHelpers.cpp) + MarkdownConvert::AdfToMarkdown
     # (MarkdownConvert.cpp, the ADF body → Markdown) — all linked elsewhere in this target.
     Core/JiraCommentMappingPure.test.cpp
@@ -1659,7 +1675,7 @@ add_executable(SmatchetTests
     # per-frame marker-file stat + parse). Header-only pure helper, no production .cpp to link.
     Core/SmatchetStorageSnapshotPure.test.cpp
     # Issue #2043 — worklog Save validation + in-flight duplicate-submit gate (the pure half of
-    # the now-async HandleWorklogSave). Links the already-listed TrackerFieldValueParser.cpp +
+    # the now-async HandleWorklogSave). Links the already-listed TrackerFieldValueParser_Duration.cpp +
     # CompactDateFormat.cpp that ParseWorkDurationToSeconds / TryParseJiraDateTime live in.
     Core/SmatchetWorklogSubmitPure.test.cpp
     # Input UX 4.1 slice 3 — the caret return after a dialog or the palette closes (Ui/DialogKeysPure.h).
@@ -1707,6 +1723,10 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/JqlProjectScope.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/TextMerge.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldValueParser.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldValueParser_Options.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldValueParser_CommentsAdf.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldValueParser_Changelog.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldValueParser_Duration.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldValueUtils.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/IssueDraft.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/IssueCreatePipeline.cpp"
@@ -1783,6 +1803,8 @@ add_executable(SmatchetTests
     # (TrackerHttpPure.cpp / TrackerHttpUtils.cpp, both already linked into this target). cpr/ImGui/
     # SQLite-free; Core/ConnectivityMonitorService.test.cpp drives it via header-only fakes.
     "${CMAKE_SOURCE_DIR}/Source/Core/src/ConnectivityMonitorService.cpp"
+    # LuaScriptLibraryService (AppController decomposition): ConfigManager + LuaScriptConsent (header-only).
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/LuaScriptLibraryService.cpp"
     # AttachmentAppUpdateService (AppController god-object decomposition Phase 4). Pulls <cpr/cpr.h>
     # (attachment download + GitHub update query) + ConfigManager + BuildTrackerBasicAuthHeader
     # (TrackerHttpUtils.cpp, linked just below) + AttachmentMimeUtils (header-only) + nlohmann. The

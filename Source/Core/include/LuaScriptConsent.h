@@ -10,7 +10,7 @@
 //
 // This header holds ONLY pure, side-effect-free logic (no file I/O, no config
 // save, no threads) so it is unit-testable off-target and reusable from every
-// execution site. The AppController owns the I/O: reading the script bytes,
+// execution site. LuaScriptLibraryService owns the I/O: reading the script bytes,
 // hashing them (Sha256Hex), consulting the persisted approval list, seeding the
 // list once on first upgrade, and refusing / prompting per context.
 

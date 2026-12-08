@@ -347,3 +347,44 @@ Triggered-follow-up: when=pr-count:base=develop;since=2026-09-07;n=20; action=re
   Resolution: applied 2026-10-05 (backlog-sweep-2026-10, PR #2296) — docs/agent-rules/cpp-rules.md § Localization states the fallback-wins rule; agents/scripts/project/test-localization-drift.sh (WARN-first; --diff/--all/--strict/--selftest; C-escape aware) compares call-site fallbacks with the table's English column. Whole-tree: 380 call sites, 3 drifts, all real (toast.reverted_layout, cmdpalette.destructive_hint, whisper.preferences.testConnection.failure) — product text, so filed as GitHub Issue #2305 rather than changed here (visual-validation rule).
   Status: applied (2026-10-04; was: open)
   Last-reviewed: 2026-10-04
+
+- 2026-09-07 · code-review · [debt] · P2 — missing-parent keyed fetch is uncapped, and one bad key drops the whole batch
+
+  Details: `TicketSyncService::FetchMissingParentsIntoQueue` (`Source/Core/src/Sync/TicketSyncService.cpp`)
+  has no ceiling on `missing.size()` — a 5,000-row view with 800 distinct missing parents becomes 800
+  sequential GitHub round-trips, or ~20 Jira chunked requests plus per-issue comment paging, every sync.
+  Separately, both `JiraIssueSearch::FetchIssuesForKeys` and `GitHubIssueSearch::FetchIssuesForKeys` are
+  all-or-nothing (`return FetchResult::Err(...)` on the first non-200), so one deleted or permission-denied
+  parent key drops the entire batch — including parents that would have fetched fine. Because parents only
+  enter `workerKeepIds` on the fetch's success path, a failed/skipped top-up also lets `SeedStaleDeletionForSession`
+  delete previously-cached parents on the next full sync (`FilterStaleIdsRetainedElsewhere` only protects
+  rows held by other contexts, not this one).
+  Found during adversarial review of docs/plans/shipped/parent-issue-hierarchy.md (PR #2198).
+
+  Concrete next action: (1) cap `missing.size()` with a `summary.Warning` when truncating, same pattern as
+  GitHub's existing page-cap warning (`GitHubIssueSearch.cpp` `AppendOutWarning`); (2) seed `workerKeepIds`
+  with the referenced parent keys regardless of fetch outcome so a failed/skipped top-up cannot cause the
+  stale-purge to delete already-cached parents; (3) consider a per-key retry/skip in `FetchIssuesForKeys`
+  instead of all-or-nothing, tracked separately per backend if it's a bigger change.
+  Status: applied (fixed; re-verified against origin/develop 2026-12-06). (2) A walk that fails or hits its hop cap now clears `FullSyncCompleted` (`MarkHierarchyWalkIncomplete`, `TicketSyncService.cpp`), so parents cached by an earlier complete walk are kept, not stale-purged. (3) Keyed fetches go through `FetchKeysIsolatingRefusals` (`Sync/RefusalIsolatingFetchPure.h`), which splits a refused batch to name the bad keys and keep the rest. (1) The walk is bounded by `kMaxParentFetchHops` (16); parents reach only Jira (the one backend whose rows carry `parent`), which chunks keys at 40 per request with a cancel check between chunks.
+  Last-reviewed: 2026-12-06
+
+- 2026-09-07 · code-review · [debt] · P2 — parent-issue keyed fetch has no cancel token, can block the UI thread on shutdown / backend switch
+
+  Details: `TicketSyncService::FetchMissingParentsIntoQueue` (`Source/Core/src/Sync/TicketSyncService.cpp`)
+  calls `ITrackerIssueReader::FetchIssuesForKeys`, which takes no `shouldCancel` predicate — unlike
+  `FetchIssuesStreamed`, which polls one per page and is what bounds every `WorkerThread.join()` call the
+  UI thread makes (shutdown, backend switch, view switch). The `!shouldCancel()` guard before the keyed
+  fetch is checked only on entry; a cancel arriving after that point is never observed. GitHub's
+  implementation (`GitHubIssueSearch.cpp`) issues one sequential HTTP request per missing key with no cap;
+  Jira chunks at 40 keys/request plus optional per-issue comment paging. A shutdown or backend switch
+  during a large parent top-up (many distinct missing parents) blocks the UI thread for the whole fetch —
+  Pillar 2 (UI never freezes without a visible cue).
+  Found during adversarial review of docs/plans/shipped/parent-issue-hierarchy.md (PR #2198).
+
+  Concrete next action: add a `shouldCancel` (or equivalent) parameter to `ITrackerIssueReader::FetchIssuesForKeys`
+  and thread it through the Jira/GitHub/Plane/Linear implementations the same way `FetchIssuesStreamed`
+  already does, checking it between request chunks. Enumerator to walk: every `FetchIssuesForKeys` override
+  under `Source/Core/src/Tracker/*IssueSearch.cpp` implementing `ITrackerIssueReader`.
+  Status: applied (fixed; re-verified against origin/develop 2026-12-06). `ITrackerIssueReader::FetchIssuesForKeysCancellable` takes a cancel callback, and the parent walk passes one per hop (cancelled or superseded request id). `JiraClient` overrides it and polls the token inside the HTTP retry/backoff window and between 40-key chunks. GitHub, Plane and Linear keep the forwarding default: none maps a `parent` field, so the parent walk never reaches them, and Plane and Linear fetch keys in one batched request.
+  Last-reviewed: 2026-12-06

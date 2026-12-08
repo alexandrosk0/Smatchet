@@ -1,383 +1,47 @@
-// AppController_LuaScriptFiles.cpp — Lua-script-file handling extracted from
-// AppController.cpp (behavior-preserving TU split, plan
-// docs/plans/appcontroller-clusters-followup.md). Method DECLARATIONS stay in
-// AppController.h; only the definitions moved, so linkage and behavior are identical.
-// The cluster is compiled unconditionally (it is not Lua-gated — script-path resolution
-// and Scripts/ enumeration work in the no-Lua build too, matching the pre-move layout).
-// Includes are curated from what the moved bodies actually use; this TU never touches
-// the pImpl, so it does not need the companion-TU subsystem superset.
+// AppController_LuaScriptFiles.cpp — AppController's Lua script-file + consent methods, kept as one-line
+// delegators to LuaScriptLibraryService (LuaScriptLibraryService.cpp holds the bodies). The public surface,
+// including the IAppAutomation overrides, is unchanged. Does not include AppControllerImpl.h, so sol2 stays
+// out of this TU; the service is reached through the luaScriptLibrary() accessor.
 // clang-format off
-// SMATCHET_DEVIATION(rule=app-controller-fan-in; reason=behavior-preserving TU split of AppController.cpp, a companion TU defining the AppController Lua-script-file methods needs the full class definition and adds no new coupling; owner=orchestrator; revisit=when AppController.h is narrowed per ADR-0020 / debt.md)
+// SMATCHET_DEVIATION(rule=app-controller-fan-in; reason=delegator TU, the AppController Lua-script-file methods forward to LuaScriptLibraryService and need the full class definition, adds no new coupling; owner=orchestrator; revisit=when AppController.h is narrowed per ADR-0020 / debt.md)
 #include "AppController.h"
 // clang-format on
 
-#include "ConfigManager.h"      // ConfigManager::AtomicWriteTextFile — hardened temp-then-rename writer
-#include "EnvUtil.h"            // smatchet::env::ReadVar — portable getenv (SMATCHET_LUA_CONSENT kill-switch)
-#include "LuaScriptConsent.h"   // consent decision core (path + sha-256 fingerprints)
-#include "LuaScriptsRootPure.h" // scripts-root derivation shared with the pre-Initialize path (#2144)
-#include "Logger.h"
+#include "LuaScriptLibraryService.h"
 
-#include <ghc/filesystem.hpp>
-
-#include <algorithm>
-#include <cctype>
-#include <cstdlib>
-#include <exception>
-#include <fstream>
-#include <sstream>
 #include <string>
-#include <system_error>
-#include <utility>
 #include <vector>
 
-namespace {
-// Byte-capped binary read of a resolved Lua script path. Returns false on open failure or when
-// the file exceeds the cap (SECURITY_AUDIT #33 class — no unbounded slurp). The same cap the
-// automation-script editor uses; scripts are small.
-bool ReadLuaScriptBytesCapped(const std::string& resolvedPath, std::string& outBytes) {
-    constexpr std::streamoff kMaxLuaScriptBytes = 8ll * 1024 * 1024;
-    std::ifstream ifs(resolvedPath, std::ios::binary);
-    if (!ifs.is_open()) {
-        return false;
-    }
-    ifs.seekg(0, std::ios::end);
-    const std::streamoff size = ifs.tellg();
-    if (size < 0 || size > kMaxLuaScriptBytes) {
-        return false;
-    }
-    ifs.seekg(0, std::ios::beg);
-    outBytes.assign(static_cast<std::size_t>(size), '\0');
-    if (size > 0 && !ifs.read(&outBytes[0], size)) {
-        return false;
-    }
-    return true;
-}
-
-// SMATCHET_LUA_CONSENT=off|0|false|no forces the gate off for this process (operator escape
-// hatch, e.g. if a fingerprint mismatch is wrongly blocking a legit workflow).
-bool ConsentDisabledByEnv() {
-    std::string v = smatchet::env::ReadVar("SMATCHET_LUA_CONSENT");
-    std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return v == "off" || v == "0" || v == "false" || v == "no";
-}
-} // namespace
-
-std::string AppController::LuaScriptsRootDirectory() const {
-
-    // The latched member wins once Initialize has assigned it; before that (plugin OnEarlyInit,
-    // #2144) the same root is derived from the runtime asset directory the host published during
-    // bootstrap. Still empty — never cwd-relative — when no asset directory is configured.
-    return smatchet::lua_scripts::ResolveScriptsRoot(luaScriptsDirectory_, ConfigManager::GetRuntimeAssetDirectory());
-}
+std::string AppController::LuaScriptsRootDirectory() const { return luaScriptLibrary().LuaScriptsRootDirectory(); }
 
 std::string AppController::ResolveLuaScriptPath(const std::string& filename) const {
-
-    if (filename.empty() || filename.find("..") != std::string::npos || filename.find(':') != std::string::npos ||
-
-        (!filename.empty() && (filename[0] == '/' || filename[0] == '\\'))) {
-
-        LOG_WARN("ResolveLuaScriptPath: blocked suspicious script path=%s", filename.c_str());
-
-        return std::string();
-    }
-
-    const std::string root = LuaScriptsRootDirectory();
-
-    if (!root.empty()) {
-
-        return root + filename;
-    }
-
-    // Fail closed when the configured scripts root is unset (GetRuntimeAssetDirectory empty).
-    // The old cwd-relative "Scripts/" fallback meant launching Smatchet from an untrusted
-    // working directory surfaced — and resolved for execution — whatever .lua files that
-    // directory happened to carry.
-    LOG_WARN("ResolveLuaScriptPath: scripts directory is not configured; refusing cwd-relative "
-             "resolution of %s",
-             filename.c_str());
-
-    return std::string();
+    return luaScriptLibrary().ResolveLuaScriptPath(filename);
 }
 
-bool AppController::HasLuaScriptsDirectory() const { return !LuaScriptsRootDirectory().empty(); }
+bool AppController::HasLuaScriptsDirectory() const { return luaScriptLibrary().HasLuaScriptsDirectory(); }
 
-std::vector<std::string> AppController::ListLuaScriptFiles() const {
+std::vector<std::string> AppController::ListLuaScriptFiles() const { return luaScriptLibrary().ListLuaScriptFiles(); }
 
-    namespace fs = ghc::filesystem;
-
-    std::vector<std::string> out;
-
-    try {
-
-        std::error_code ec;
-
-        const std::string rootDir = LuaScriptsRootDirectory();
-
-        if (rootDir.empty()) {
-
-            // Match ResolveLuaScriptPath: no configured scripts root -> no cwd-relative
-            // enumeration (an untrusted working directory's .lua files must not appear in
-            // the script picker).
-            return out;
-        }
-
-        const fs::path root(rootDir);
-
-        if (!fs::is_directory(root, ec)) {
-
-            return out;
-        }
-
-        fs::directory_iterator it(root, ec);
-        if (ec) {
-            LOG_WARN("ListLuaScriptFiles: failed to enumerate %s: %s", root.string().c_str(), ec.message().c_str());
-            return out;
-        }
-        const fs::directory_iterator end;
-        for (; it != end; it.increment(ec)) {
-
-            if (ec) {
-
-                break;
-            }
-
-            const auto& ent = *it;
-            if (!ent.is_regular_file(ec)) {
-
-                continue;
-            }
-
-            const std::string fname = ent.path().filename().string();
-
-            if (fname.size() < 5) {
-
-                continue;
-            }
-
-            std::string ext = fname.substr(fname.size() - 4);
-
-            std::transform(ext.begin(), ext.end(), ext.begin(),
-                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-
-            if (ext != ".lua") {
-
-                continue;
-            }
-
-            out.push_back(fname);
-        }
-
-        std::sort(out.begin(), out.end());
-
-        out.erase(std::unique(out.begin(), out.end()), out.end());
-
-    } catch (const std::exception& ex) {
-
-        LOG_WARN("ListLuaScriptFiles: exception (returning partial/empty): %s", ex.what());
-
-        out.clear();
-
-    } catch (...) {
-
-        LOG_WARN("ListLuaScriptFiles: unknown exception (returning empty).");
-
-        out.clear();
-    }
-
-    return out;
-}
-
-std::string AppController::GetAutomationScriptContent() {
-
-    std::string path = ResolveLuaScriptPath("Automation.lua");
-
-    if (path.empty())
-        return "";
-
-    std::ifstream ifs(path, std::ios::binary);
-
-    if (!ifs.is_open())
-        return "";
-
-    // Byte-capped read (SECURITY_AUDIT #33 class): an oversized Automation.lua must not be
-    // slurped fully into memory before any validation. 8 MiB dwarfs any real automation script.
-    constexpr std::streamoff kMaxAutomationScriptBytes = 8ll * 1024 * 1024;
-    ifs.seekg(0, std::ios::end);
-    const std::streamoff size = ifs.tellg();
-    if (size < 0 || size > kMaxAutomationScriptBytes) {
-        LOG_WARN("GetAutomationScriptContent: refusing %s (size=%lld bytes, cap=%lld).", path.c_str(),
-                 static_cast<long long>(size), static_cast<long long>(kMaxAutomationScriptBytes));
-        return "";
-    }
-    ifs.seekg(0, std::ios::beg);
-
-    std::string content(static_cast<std::size_t>(size), '\0');
-    if (size > 0 && !ifs.read(&content[0], size)) {
-        LOG_WARN("GetAutomationScriptContent: short read on %s.", path.c_str());
-        return "";
-    }
-
-    // The pre-cap implementation opened in text mode (CRLF -> LF on Windows); the binary open
-    // above makes the size cap exact, so normalize line endings here to keep the editor/Lua
-    // round-trip identical.
-    content.erase(std::remove(content.begin(), content.end(), '\r'), content.end());
-
-    return content;
-}
+std::string AppController::GetAutomationScriptContent() { return luaScriptLibrary().GetAutomationScriptContent(); }
 
 bool AppController::SaveAutomationScriptContent(const std::string& content, std::string& outError) {
-
-    std::string path = ResolveLuaScriptPath("Automation.lua");
-
-    if (path.empty()) {
-
-        outError = "Invalid path";
-
-        return false;
-    }
-
-    // Atomic write via temp-then-rename so an I/O error mid-write cannot destroy the existing
-    // Automation.lua. The previous std::ofstream(trunc) truncated the file up front, wrote with no
-    // flush, and returned true without a stream-state check — a disk-full/quota/device error after
-    // open silently lost the script while the caller was told the save succeeded (#1742). Reuses
-    // ConfigManager's hardened writer (POSIX O_NOFOLLOW fd / Windows MoveFileEx, parent-dir fsync).
-    if (!ConfigManager::AtomicWriteTextFile(path, content)) {
-
-        outError = "Could not write file: " + path;
-
-        return false;
-    }
-
-    return true;
+    return luaScriptLibrary().SaveAutomationScriptContent(content, outError);
 }
 
-// --- First-run Lua script consent gate ------------------------------------------------------
-
 bool AppController::IsLuaScriptConsented(const std::string& resolvedPath, bool interactive, std::string& outReason) {
-    outReason.clear();
-    if (resolvedPath.empty()) {
-        outReason = "invalid script path";
-        return false;
-    }
-
-    const TrackerConfig cfg = ConfigManager::Load();
-    const bool enforced = cfg.LuaScriptConsentEnforced && !ConsentDisabledByEnv();
-    if (!enforced) {
-        return true;
-    }
-
-    std::string bytes;
-    if (!ReadLuaScriptBytesCapped(resolvedPath, bytes)) {
-        // Fail closed: a script we cannot read/hash cannot be proven approved.
-        outReason = "script could not be read for consent verification";
-        if (interactive) {
-            scriptingWindowOpenRequested_.store(true);
-        }
-        return false;
-    }
-
-    const std::string sha = smatchet::lua_consent::FingerprintLuaScript(bytes);
-    if (smatchet::lua_consent::DecideLuaConsent(true, cfg.ApprovedLuaScripts, resolvedPath, sha) ==
-        smatchet::lua_consent::LuaConsentVerdict::Approved) {
-        return true;
-    }
-
-    outReason =
-        "Lua script is not approved — review it, then approve it before it can run "
-        "(command: lua.approve-script, or set lua_script_consent_enforced to false in smatchet_config.json). Path: " +
-        resolvedPath;
-    LOG_WARN("Lua consent: blocked unapproved script path=%s", resolvedPath.c_str());
-    if (interactive) {
-        scriptingWindowOpenRequested_.store(true);
-    }
-    return false;
+    return luaScriptLibrary().IsLuaScriptConsented(resolvedPath, interactive, outReason);
 }
 
 VoidResult AppController::ApproveLuaScript(const std::string& scriptName) {
-    const std::string resolved = ResolveLuaScriptPath(scriptName);
-    if (resolved.empty()) {
-        return VoidResult::Err("Invalid or unresolvable script name: " + scriptName);
-    }
-    std::string bytes;
-    if (!ReadLuaScriptBytesCapped(resolved, bytes)) {
-        return VoidResult::Err("Script could not be read: " + resolved);
-    }
-    const std::string sha = smatchet::lua_consent::FingerprintLuaScript(bytes);
-
-    // Update, not Load-modify-Save: the read happens inside the config write lock, so a UI config
-    // change landing between the two can no longer be clobbered by this one-field edit (#2191).
-    ConfigManager::Update([&resolved, &sha](TrackerConfig& cfg) {
-        cfg.ApprovedLuaScripts = smatchet::lua_consent::WithApproval(cfg.ApprovedLuaScripts, resolved, sha);
-        // Approving a specific script also settles the one-time seeding boundary — the user has
-        // now made an explicit decision, so don't later auto-trust the whole directory over them.
-        cfg.LuaScriptConsentInitialized = true;
-    });
-    LOG_INFO("Lua consent: approved script path=%s sha=%s", resolved.c_str(), sha.c_str());
-    return VoidOk();
+    return luaScriptLibrary().ApproveLuaScript(scriptName);
 }
 
 VoidResult AppController::RevokeLuaScript(const std::string& scriptName) {
-    const std::string resolved = ResolveLuaScriptPath(scriptName);
-    if (resolved.empty()) {
-        return VoidResult::Err("Invalid or unresolvable script name: " + scriptName);
-    }
-    ConfigManager::Update([&resolved](TrackerConfig& cfg) { // read-inside-the-write-lock (#2191)
-        cfg.ApprovedLuaScripts = smatchet::lua_consent::WithoutApproval(cfg.ApprovedLuaScripts, resolved);
-    });
-    LOG_INFO("Lua consent: revoked approval for script path=%s", resolved.c_str());
-    return VoidOk();
+    return luaScriptLibrary().RevokeLuaScript(scriptName);
 }
 
 std::vector<std::string> AppController::ListApprovedLuaScriptPaths() const {
-    const TrackerConfig cfg = ConfigManager::Load();
-    std::vector<std::string> out;
-    out.reserve(cfg.ApprovedLuaScripts.size());
-    for (const auto& a : cfg.ApprovedLuaScripts) {
-        out.push_back(a.Path);
-    }
-    return out;
+    return luaScriptLibrary().ListApprovedLuaScriptPaths();
 }
 
-void AppController::SeedLuaScriptConsentIfNeeded() {
-    if (ConfigManager::Load().LuaScriptConsentInitialized) {
-        return;
-    }
-
-    // Trust-on-adoption: the scripts already present when the gate is first introduced were put
-    // there by this user, so seed them as approved to avoid breaking existing setups. Everything
-    // that arrives AFTER this boundary must be explicitly approved. This runs exactly once.
-    //
-    // Hash every script BEFORE opening the config write transaction: the mutation handed to
-    // ConfigManager::Update runs with the config write lock held (#2191), so it must stay a plain
-    // in-memory fold — reading and SHA-256-ing a directory of scripts under that lock would stall
-    // every other config writer in the process.
-    std::vector<std::pair<std::string, std::string>> approvals; // resolved path -> sha-256
-    const std::vector<std::string> existing = ListLuaScriptFiles();
-    approvals.reserve(existing.size());
-    for (const std::string& name : existing) {
-        const std::string resolved = ResolveLuaScriptPath(name);
-        if (resolved.empty()) {
-            continue;
-        }
-        std::string bytes;
-        if (!ReadLuaScriptBytesCapped(resolved, bytes)) {
-            continue;
-        }
-        approvals.emplace_back(resolved, smatchet::lua_consent::FingerprintLuaScript(bytes));
-    }
-
-    ConfigManager::Update([&approvals](TrackerConfig& cfg) {
-        // Re-checked inside the write lock: a concurrent seed (or an explicit approval that
-        // settled the boundary) must not be re-seeded over.
-        if (cfg.LuaScriptConsentInitialized) {
-            return;
-        }
-        for (const auto& a : approvals) {
-            cfg.ApprovedLuaScripts = smatchet::lua_consent::WithApproval(cfg.ApprovedLuaScripts, a.first, a.second);
-        }
-        cfg.LuaScriptConsentInitialized = true;
-    });
-    LOG_INFO("Lua consent: one-time seed — trusted %zu pre-existing script(s); new/changed scripts now require "
-             "explicit approval.",
-             approvals.size());
-}
+void AppController::SeedLuaScriptConsentIfNeeded() { luaScriptLibrary().SeedLuaScriptConsentIfNeeded(); }

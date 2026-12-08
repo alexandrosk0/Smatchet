@@ -12,6 +12,7 @@
 // ConfigManager_PathUtils.cpp, already linked), so this doctest covers them on every platform.
 
 #include "ConfigManager_Internal.h"
+#include "ConfigManager.h"
 
 #include <doctest/doctest.h>
 
@@ -132,10 +133,10 @@ TEST_CASE("SanitizeHeaderBoundConfigKeys: config.set-style write strips CR/LF/NU
 
 TEST_CASE("SanitizeHeaderBoundConfigKeys: absent keys not created, non-string/non-object untouched") {
     nlohmann::json j;
-    j["mcp_port"] = 8765;   // a non-string scalar under a non-URL key -> ignored
-    j["plane_url"] = 42;    // wrong type for a URL key -> left as-is, never stringified
+    j["mcp_port"] = 8765; // a non-string scalar under a non-URL key -> ignored
+    j["plane_url"] = 42;  // wrong type for a URL key -> left as-is, never stringified
     SanitizeHeaderBoundConfigKeys(j);
-    CHECK_FALSE(j.contains("domain"));   // the helper must not insert an absent header/URL key
+    CHECK_FALSE(j.contains("domain")); // the helper must not insert an absent header/URL key
     CHECK(j["mcp_port"].get<int>() == 8765);
     CHECK(j["plane_url"].get<int>() == 42);
 
@@ -143,4 +144,32 @@ TEST_CASE("SanitizeHeaderBoundConfigKeys: absent keys not created, non-string/no
     nlohmann::json arr = nlohmann::json::array({"a", "b"});
     SanitizeHeaderBoundConfigKeys(arr);
     CHECK(arr.size() == 2u);
+}
+
+TEST_CASE("SaveScalarFields: every header-bound URL member is sanitized at persist time") {
+    // The persist-time pass and the WriteConfigJson pass share ONE key list, so a CR/LF/NUL-laden value
+    // in any header-bound member must come out of SaveScalarFields clean. The three AI URLs were already
+    // overwritten per field; domain / plane_url / plane_workspace_slug are the keys newly covered here.
+    const std::string payload =
+        std::string("https://h.example") + "\r\n" + "X-Injected: 1" + std::string(1, '\0') + "tail";
+    const std::string clean = "https://h.exampleX-Injected: 1tail";
+
+    TrackerConfig cfg;
+    cfg.Domain = payload;
+    cfg.PlaneUrl = payload;
+    cfg.PlaneWorkspaceSlug = payload;
+    cfg.AiBaseUrl = payload;
+    cfg.AiOllamaBaseUrl = payload;
+    cfg.AiDeepSeekBaseUrl = payload;
+
+    nlohmann::json j;
+    smatchet::config_detail::SaveScalarFields(j, cfg);
+
+    static const char* const kKeys[] = {"domain",      "plane_url",          "plane_workspace_slug",
+                                        "ai_base_url", "ai_ollama_base_url", "ai_deepseek_base_url"};
+    for (const char* key : kKeys) {
+        CAPTURE(key);
+        REQUIRE(j.contains(key));
+        CHECK(j[key].get<std::string>() == clean);
+    }
 }

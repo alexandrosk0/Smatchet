@@ -13,6 +13,8 @@
 // forwards to the sol-free AppController Lua API for the bodies that stay on AppController.
 
 #include "AppController.h"
+#include "ILuaScriptLibraryDeps.h"
+#include "LuaScriptLibraryService.h"
 
 #if defined(SMATCHET_WITH_LUA_AUTOMATION)
 #include "ILuaBindingHost.h"        // sol2 + the ILuaBindingHost interface + smatchet::lua::McpToolDefinition
@@ -38,6 +40,19 @@ struct AppController::Impl {
     AppController& app_;
 
     explicit Impl(AppController& app) : app_(app) {}
+
+    /// LuaScriptLibraryService's deps: the two AppController members its moved bodies touch. A nested
+    /// class of Impl (itself an AppController member), so it has private access with no new friend.
+    /// Declared BEFORE the service, so it is constructed first and destroyed after it. Both live for the
+    /// whole AppController lifetime, so the pre-Initialize plugin callers (#2144) always see a live service.
+    struct LuaScriptLibraryDeps final : public ILuaScriptLibraryDeps {
+        explicit LuaScriptLibraryDeps(AppController& app) : app_(app) {}
+        const std::string& LatchedLuaScriptsDirectory() const override { return app_.luaScriptsDirectory_; }
+        void RequestScriptingWindowOpen() override { app_.scriptingWindowOpenRequested_.store(true); }
+        AppController& app_;
+    };
+    LuaScriptLibraryDeps luaScriptLibraryDeps_{app_};
+    LuaScriptLibraryService luaScriptLibrary_{luaScriptLibraryDeps_};
 
 #if defined(SMATCHET_WITH_LUA_AUTOMATION)
     // Value-type aliases relocated from AppController.h (19c). Backed by AppController_LuaTypes.h.

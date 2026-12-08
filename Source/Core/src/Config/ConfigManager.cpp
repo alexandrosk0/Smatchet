@@ -34,7 +34,7 @@ using smatchet::config_detail::GetCachedConfigRef;
 using smatchet::config_detail::GetCacheMutexRef;
 using smatchet::config_detail::GetConfigRmwMutexRef;
 using smatchet::config_detail::GetHasCachedConfigRef;
-using smatchet::config_detail::SanitizeConfigStringValue;
+using smatchet::config_detail::SanitizeHeaderBoundConfigKeys;
 
 #if defined(_WIN32) || defined(__ANDROID__)
 using smatchet::config_detail::ProtectSecretForConfig;
@@ -376,16 +376,12 @@ void SaveScalarFields(nlohmann::json& j, const TrackerConfig& config) {
     for (std::size_t i = 0; i < CountOf(kStringFields); ++i) {
         j[kStringFields[i].key] = config.*(kStringFields[i].member);
     }
-    // Defense-in-depth (security backlog 2026-05-17): the three header-bound base-URL fields are
-    // spliced into outbound HTTP requests, so strip CR/LF/NUL before they hit disk. These fields
-    // are written only via the Preferences UI -> Save; the config.set / Lua direct-write paths
-    // (WriteConfigJson) cannot reach them — they are absent from the config.set allowlist
-    // (ConfigSetKeyTable), not funneled through Save. NB: adding a header-bound field to that
-    // allowlist later would reintroduce a header-smuggling bypass unless it also routes through
-    // this sanitize. Overwrites the table-driven write just above with the sanitized value.
-    j["ai_base_url"] = SanitizeConfigStringValue(config.AiBaseUrl);
-    j["ai_ollama_base_url"] = SanitizeConfigStringValue(config.AiOllamaBaseUrl);
-    j["ai_deepseek_base_url"] = SanitizeConfigStringValue(config.AiDeepSeekBaseUrl);
+    // Defense-in-depth (security backlog 2026-05-17): the header/URL-bound string fields are spliced into
+    // outbound HTTP requests, so strip CR/LF/NUL from them before they hit disk. The key list lives in
+    // ONE place (SanitizeHeaderBoundConfigKeys, ConfigManager_PathUtils.cpp), shared with the
+    // WriteConfigJson chokepoint — a new provider's URL key is added there once and is covered at
+    // persist time here too. Overwrites the table-driven write just above with the sanitized value.
+    SanitizeHeaderBoundConfigKeys(j);
     for (std::size_t i = 0; i < CountOf(kBoolFields); ++i) {
         j[kBoolFields[i].key] = config.*(kBoolFields[i].member);
     }
