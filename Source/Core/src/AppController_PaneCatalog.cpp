@@ -65,6 +65,22 @@ void AppController::kickPaneCatalogFetch_(const std::string& paneId, const Track
                  paneId.c_str());
         return;
     }
+    if (smatchet::PaneCatalogKickMustPark(ctx.CacheBackendKeyCopy(),
+                                          smatchet::cache_keys::TrackerCacheBackendKey(cfg))) {
+        // The installed backend still serves another site: the sync that moves the pane to this request's site is
+        // queued behind a running one (a Jira site switch mid-sync). A fetch now would ask the old site and end owed.
+        // Park it like a missing backend: installing the requested site's backend resumes it.
+        state.Config = std::make_shared<const TrackerConfig>(cfg);
+        state.AwaitingBackend = true;
+        state.AwaitingViewQuery = ownViewQuery;
+        state.Failed = false;
+        state.LastError.clear();
+        LOG_INFO(
+            "AppController::kickPaneCatalogFetch_ pane='%s': the pane still runs another tracker site; the catalog "
+            "fetch starts once the requested site's backend is installed.",
+            paneId.c_str());
+        return;
+    }
     state.AwaitingBackend = false;
     state.AwaitingViewQuery.clear();
     const std::string paneProjectKey =
@@ -498,10 +514,25 @@ void AppController::RetryPaneFieldCatalog(const std::string& paneId) {
     }
     GridLiveContext& ctx = *it->second;
     const std::shared_ptr<const TrackerConfig> cfg = ctx.paneCatalogFetch.Config;
-    if (cfg == nullptr || ctx.paneCatalogFetch.InFlight || ctx.paneCatalogFetch.AwaitingBackend) {
-        return; // nothing stored, a fetch is running, or one is parked until the backend is installed
+    if (cfg == nullptr || ctx.paneCatalogFetch.InFlight) {
+        return; // nothing stored, or a fetch is running
     }
-    if (smatchet::cache_keys::TrackerCacheBackendKey(*cfg) != ctx.CacheBackendKeyCopy()) {
+    const bool siteMoved = smatchet::cache_keys::TrackerCacheBackendKey(*cfg) != ctx.CacheBackendKeyCopy();
+    if (ctx.paneCatalogFetch.AwaitingBackend) {
+        if (!std::atomic_load(&ctx.Backend)) {
+            return; // parked until the pane's first backend is installed
+        }
+        if (!siteMoved) {
+            // Parked for a site switch whose backend is installed now: start the parked fetch here rather than wait
+            // for a resume that already ran (a Retry must never be gated on a latch nothing clears).
+            const TrackerConfig parked = *cfg;
+            const std::string viewQuery = ctx.paneCatalogFetch.AwaitingViewQuery;
+            kickPaneCatalogFetch_(paneId, parked, viewQuery);
+            return;
+        }
+        // Still on another site: the branch below re-arms the sync that moves it, or waits for the running one.
+    }
+    if (siteMoved) {
         // The pane moved to another tracker site since that request was stored: fetching with it would load the old
         // site's catalog into this pane. The key only moves when a sync for the new site starts, so while that sync
         // is still running it is left alone: re-arming would make the next frame cancel and restart it. Its catalog

@@ -17,6 +17,7 @@
 
 #include "ConfigManager.h"
 #include "GridContextDepsAdapter.h"
+#include "GridContextFieldCatalogOps.h"
 #include "GridPaneEvictionPolicy.h"
 #include "ITrackerBackend.h" // change probe: backend->Reader()
 #include "LocalCacheManager.h"
@@ -343,14 +344,18 @@ void AppController::EnsurePaneLiveSyncStarted(const std::string& paneId, const T
         return;
     }
     it->second->initialSyncKicked = true;
+    // The site this kick syncs: a Jira site switch re-arms a pane whose last kick named another site even while its
+    // stamp still names the active one (ResyncPanesOffActiveJiraSite).
+    noteRequestedSyncSite_(*it->second, &paneCfg);
     // Capture-then-check token (issue #1081): the kick's main-thread post applies against
     // whatever context state exists at COMPLETION time — a backend swap or context
     // retirement while the worker ran makes the queued pre-switch cfgCopy poison: its
     // SyncPaneWithBackend would swap the backend BACK (stale-cfg flip-flop) and the seed
     // would push old-backend rows into the new backend's grid.
     const std::uint64_t capturedGeneration = it->second->backendGeneration_.load();
+    const std::uint64_t capturedKickEpoch = it->second->syncKickEpoch;
     TrackerConfig cfgCopy = paneCfg;
-    LaunchBackgroundTask([this, paneId, cfgCopy, viewId, capturedGeneration]() mutable {
+    LaunchBackgroundTask([this, paneId, cfgCopy, viewId, capturedGeneration, capturedKickEpoch]() mutable {
         /* PILLAR2_WORKER_ONLY */ // est-latency: 5ms — smatchet_views.json bucket + cached-ticket seed off the UI
                                   // thread
         ViewsStore views = ConfigManager::LoadViewsOrBootstrap(cfgCopy);
@@ -410,20 +415,33 @@ void AppController::EnsurePaneLiveSyncStarted(const std::string& paneId, const T
                 }
             }
         }
-        mainThreadDispatcher.PostToMainThread(
-            [this, paneId, cfgCopy, views, viewId, capturedGeneration, seedTickets = std::move(seedTickets)]() mutable {
-                applyPaneSyncKickOnMainThread_(paneId, std::move(cfgCopy), views, viewId, capturedGeneration,
-                                               std::move(seedTickets));
-            });
+        mainThreadDispatcher.PostToMainThread([this, paneId, cfgCopy, views, viewId, capturedGeneration,
+                                               capturedKickEpoch, seedTickets = std::move(seedTickets)]() mutable {
+            applyPaneSyncKickOnMainThread_(paneId, std::move(cfgCopy), views, viewId, capturedGeneration,
+                                           capturedKickEpoch, std::move(seedTickets));
+        });
     });
 }
 
 void AppController::applyPaneSyncKickOnMainThread_(const std::string& paneId, TrackerConfig cfgCopy,
                                                    const ViewsStore& views, const std::string& viewId,
-                                                   std::uint64_t capturedGeneration,
+                                                   std::uint64_t capturedGeneration, std::uint64_t capturedKickEpoch,
                                                    std::vector<CachedTicket> seedTickets) {
+    if (paneKickApplyForTest_) {
+        paneKickApplyForTest_(paneId);
+    }
     // UI thread: the context may have been retired while the load ran — find() guards.
     std::map<std::string, std::unique_ptr<GridLiveContext>>::iterator ctxIt = gridContexts_.find(paneId);
+    // A Jira site switch re-armed the pane after this kick was prepared: the kick carries the previous site's
+    // configuration and a newer kick owns the latch. Dropped without re-arming (the switch already did). Checked before
+    // the generation below, whose discard path re-arms the latch and would start a duplicate kick.
+    if (ctxIt != gridContexts_.end() &&
+        !smatchet::PaneSyncKickEpochCurrent(capturedKickEpoch, ctxIt->second->syncKickEpoch)) {
+        LOG_INFO("AppController::EnsurePaneLiveSyncStarted pane='%s' kick discarded — superseded by a Jira site "
+                 "switch while it was prepared.",
+                 paneId.c_str());
+        return;
+    }
     // Capture-then-check (issue #1081): drop BOTH the sync kick and the cache seed
     // when the context is gone or its backend generation moved since kick — applying
     // the stale cfgCopy would swap the backend BACK (flip-flop) and seed the old
@@ -477,9 +495,14 @@ void AppController::applyPaneSyncKickOnMainThread_(const std::string& paneId, Tr
     // count — DrainPendingStreamingBatches updates-or-pushes per id) and the empty-fetch
     // guard never wipes these rows before a real refresh confirms. Only seed an empty
     // ActiveTickets (a fresh / re-shown husk) so we never clobber rows already applied.
+    // The seed is the kick's site's saved rows: publish it only when that site's backend is installed. A sync queued
+    // behind the previous site's running session (a Jira site switch) leaves the old backend in place; that sync's
+    // fetch fills the grid with the new site's rows once it starts.
     if (!seedTickets.empty()) {
         std::map<std::string, std::unique_ptr<GridLiveContext>>::iterator seedIt = gridContexts_.find(paneId);
-        if (seedIt != gridContexts_.end()) {
+        if (seedIt != gridContexts_.end() &&
+            smatchet::PaneSeedMatchesInstalledSite(seedIt->second->CacheBackendKeyCopy(),
+                                                   smatchet::cache_keys::TrackerCacheBackendKey(cfgCopy))) {
             GridLiveContext& ctx = *seedIt->second;
             std::lock_guard<std::mutex> lock(ctx.activeTicketsMutex_);
             if (ctx.ActiveTickets.empty()) {
@@ -515,32 +538,80 @@ bool AppController::IsPaneSyncLive(const std::string& paneId) const {
     return it != gridContexts_.end() && it->second->initialSyncKicked;
 }
 
+void AppController::noteRequestedSyncSite_(GridLiveContext& ctx, const TrackerConfig* cfg) {
+    if (cfg != nullptr) {
+        ctx.lastKickSiteKey = smatchet::cache_keys::TrackerCacheBackendKey(*cfg);
+    }
+}
+
 std::size_t AppController::ResyncPanesOffActiveJiraSite(const TrackerConfig& cfg, bool skipFocused) {
     const std::string activeKey = smatchet::cache_keys::ActiveJiraSiteCacheKey(cfg);
-    const GridLiveContext* const focused = skipFocused ? &focusedContext() : nullptr;
+    const GridLiveContext* const focused = &focusedContext();
     std::size_t rearmed = 0;
     for (std::map<std::string, std::unique_ptr<GridLiveContext>>::iterator it = gridContexts_.begin();
          it != gridContexts_.end(); ++it) {
-        if (!it->second || it->second.get() == focused) {
+        if (!it->second) {
             continue;
         }
         GridLiveContext& ctx = *it->second;
-        const std::string paneKey = ctx.CacheBackendKeyCopy();
-        if (!smatchet::cache_keys::IsOffActiveJiraSite(paneKey, activeKey)) {
-            continue;
+        const bool isFocused = &ctx == focused;
+        if (resyncPaneForActiveJiraSite_(ctx, activeKey, isFocused, skipFocused)) {
+            ++rearmed;
+            LOG_INFO("AppController::ResyncPanesOffActiveJiraSite pane='%s' re-armed; it syncs again on '%s' (#2446)",
+                     it->first.c_str(), smatchet::cache_keys::DescribeCacheBackendKey(activeKey).c_str());
         }
-        // Re-armed like a dropped kick (UI thread, the latch's only thread): a visible pane runs
-        // EnsurePaneLiveSyncStarted each frame and kicks next frame with the configuration that now names the active
-        // site. The retry window is cleared too: it was opened for the other site's failures.
-        ctx.initialSyncKicked = false;
-        ctx.lastSyncedJql.clear(); // cleared with the latch (GridLiveContext.h discipline)
-        ctx.syncRetryAfter = std::chrono::steady_clock::time_point();
-        ++rearmed;
-        LOG_INFO("AppController::ResyncPanesOffActiveJiraSite pane='%s' was on '%s'; it syncs again on '%s' (#2446)",
-                 it->first.c_str(), smatchet::cache_keys::DescribeCacheBackendKey(paneKey).c_str(),
-                 smatchet::cache_keys::DescribeCacheBackendKey(activeKey).c_str());
     }
     return rearmed;
+}
+
+bool AppController::resyncPaneForActiveJiraSite_(GridLiveContext& ctx, const std::string& activeKey, bool isFocused,
+                                                 bool skipFocused) {
+    using smatchet::cache_keys::IsOffActiveJiraSite;
+    const bool offSite = IsOffActiveJiraSite(ctx.CacheBackendKeyCopy(), activeKey);
+    // The pane's stamp moves only when a sync installs a backend. A sync requested for another site is therefore
+    // caught by the site it named, as with a fresh pane that has no stamp yet, or a switch from A to B and back while
+    // the pane still runs A with the B sync queued.
+    const bool kickOffSite = IsOffActiveJiraSite(ctx.lastKickSiteKey, activeKey);
+    if (!isFocused) {
+        // The focused pane's catalog is the global one, which its own site-switch path resets and re-fetches.
+        GridLiveContext::PaneCatalogFetchState& fetch = ctx.paneCatalogFetch;
+        const std::string storedRequestKey =
+            fetch.Config != nullptr ? smatchet::cache_keys::TrackerCacheBackendKey(*fetch.Config) : std::string();
+        const std::string inFlightKey = fetch.InFlight ? fetch.InFlightSiteKey : std::string();
+        const bool requestOffSite =
+            IsOffActiveJiraSite(storedRequestKey, activeKey) || IsOffActiveJiraSite(inFlightKey, activeKey);
+        if (offSite) {
+            // The other site's catalog must not answer for the active one: an unscoped view would otherwise keep it
+            // as "loaded" and skip the active site's fetch. The same reset the focused pane gets on a site switch
+            // (ClearFieldCatalogInMemory); the saved snapshot stays and restores the active site's catalog (Pillar 6).
+            smatchet::catalogops::ClearCatalogInMemoryInto(ctx.fieldCatalog, /*clearUsers=*/true);
+        }
+        if (offSite || requestOffSite) {
+            // Supersede the other site's catalog request too: a result still in flight is then dropped at the
+            // sequence check instead of re-fetching with the stored request (which would repopulate the catalog
+            // with that site's fields), and a request parked for that site is never resumed. The slot (InFlight,
+            // FetchToken) is left for the in-flight result to release; with no stored request, Retry waits for the
+            // active site's kick to store one.
+            ctx.fieldCatalog.PaneCatalogFetchSeq.fetch_add(1);
+            fetch.Config.reset();
+            fetch.ProjectKey.clear();
+            fetch.AwaitingBackend = false;
+            fetch.AwaitingViewQuery.clear();
+            fetch.Failed = false;
+            fetch.LastError.clear();
+        }
+    }
+    if ((isFocused && skipFocused) || !(offSite || kickOffSite)) {
+        return false;
+    }
+    // Re-armed like a dropped kick (UI thread, the latch's only thread): a visible pane runs EnsurePaneLiveSyncStarted
+    // each frame and kicks next frame with the configuration that now names the active site. The retry window is
+    // cleared too: it was opened for the other site's failures. A kick prepared for the other site is superseded.
+    ++ctx.syncKickEpoch;
+    ctx.initialSyncKicked = false;
+    ctx.lastSyncedJql.clear(); // cleared with the latch (GridLiveContext.h discipline)
+    ctx.syncRetryAfter = std::chrono::steady_clock::time_point();
+    return true;
 }
 
 std::string AppController::GetPaneLastSyncedJql(const std::string& paneId) const {
@@ -580,6 +651,7 @@ void AppController::SyncPaneWithBackend(const std::string& paneId, const Tracker
                                         const ViewsStore* viewsOverride) {
     std::map<std::string, std::unique_ptr<GridLiveContext>>::iterator it = gridContexts_.find(paneId);
     if (it != gridContexts_.end() && it->second->ticketSync_) {
+        noteRequestedSyncSite_(*it->second, configOverride);
         it->second->ticketSync_->SyncWithBackend(configOverride, viewsOverride);
     }
 }
