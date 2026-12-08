@@ -43,6 +43,11 @@ class CommandPaletteUi {
     /// its own. Idempotent, and a no-op while the palette is closed.
     void FocusFilterInput() { focusFilterPending_ = true; }
 
+    /// A click in this frame or the next one is not a click outside the palette. For other controls
+    /// that drive the palette (the menu-bar command box): call it while the control is hovered, so the
+    /// click on it does not close the palette it is about to fill, whichever is drawn first.
+    void KeepOpenOnClick() { keepOpenOnClickUntilFrame_ = ImGui::GetFrameCount() + 1; }
+
     /// Restrict the palette to commands whose id starts with `prefix`, shown to the
     /// user as `label` (e.g. "Views") — the "Open View..." funnel pre-scopes with this
     /// instead of stuffing the literal `view.toggle.` id into the search box (P2-M7).
@@ -70,6 +75,10 @@ class CommandPaletteUi {
     /// True while the required-argument form is showing. Test-observability accessor.
     bool IsArgFormOpen() const { return argFormStep_ >= 0; }
 
+    /// How many rows at the top of the list are recently run commands, listed under a
+    /// "Recent" label (0 under a query, which ranks everything together). Test-observability accessor.
+    int RecentCount() const { return recentCount_; }
+
     /// Call once per frame from SmatchetUI::Draw. Handles Ctrl+Shift+P detection,
     /// renders the BeginPopupModal, and dispatches the selected command.
     void Draw(AppController& app);
@@ -93,6 +102,14 @@ class CommandPaletteUi {
     void closePalette(bool returnFocus);
     /// Pending "focus the filter input on the next Draw" latch (see FocusFilterInput()).
     bool focusFilterPending_ = false;
+    /// Frame Open() ran on: the click that opened the palette must not count as a click outside it.
+    int openedFrame_ = -1;
+    /// Last frame a click does not close the palette (see KeepOpenOnClick()).
+    int keepOpenOnClickUntilFrame_ = -1;
+    /// Set when a popup or combo of the palette was open at the end of the last frame. Esc and Enter
+    /// close that popup first (ImGui closes it before the palette draws), so they must not also act on
+    /// the palette in that frame.
+    bool popupOpenLastFrame_ = false;
 
     /// Borrowed (non-owning) keybinding table for combo surfacing; re-pointed each frame.
     const std::vector<Keybinding>* keybindings_ = nullptr;
@@ -108,6 +125,13 @@ class CommandPaletteUi {
 
     /// Index into the current filtered list.
     int selected_ = 0;
+    /// Rows at the top of `filtered_` that are recents (empty query only); see RecentCount().
+    int recentCount_ = 0;
+    /// Rows the list showed last frame, less one: how far PageUp / PageDown move the highlight.
+    int pageRows_ = 1;
+    /// Set when `filtered_` must be rebuilt on the next Draw (opened, query replaced, scope changed).
+    /// A query that matches nothing leaves `filtered_` empty, so emptiness cannot be the signal.
+    bool listStale_ = true;
     /// One-shot "bring the selected row into view" latch, set only when the selection
     /// moves by keyboard or the list is re-ranked. Scrolling to the selection every
     /// frame would fight the mouse wheel and the scrollbar.
@@ -125,6 +149,12 @@ class CommandPaletteUi {
     bool argFocusPending_ = false;
     /// Per-param input buffers (one per ParamSpec, allocated when arg form opens).
     std::vector<std::vector<char>> argFormBufs_;
+    /// What each buffer was seeded with (the parameter's default, or ""): a value left as seeded is not
+    /// typed input an outside click would throw away.
+    std::vector<std::string> argFormSeeds_;
+    /// Set while drawing the form when the keyboard is on an argument field this frame (focused, active,
+    /// or just left by Enter): only then does Enter run the form.
+    bool argKeyboardOnField_ = false;
     /// The command being arg-prompted.
     Command argFormCmd_;
 
@@ -176,6 +206,26 @@ class CommandPaletteUi {
 
     /// Render the required-args input form for argFormCmd_.
     void drawArgForm();
+
+    /// One argument's input: a combo for a parameter with a fixed set of values (Enum, or Bool),
+    /// otherwise a text field whose hint is the parameter's description. True when it changed.
+    bool drawArgInput(std::size_t i);
+
+    /// The form's footer: Run (disabled until every required argument has a value, with a tooltip
+    /// saying which are missing), Back to the list, and the Enter / Esc keys for both.
+    void drawArgFormButtons();
+
+    /// Leave the argument form for the command list, keeping the query.
+    void backToList();
+
+    /// Close on a left click outside the palette, unless a popup is up or argument values are typed.
+    void closeOnOutsideClick();
+
+    /// The list's empty state: what matched nothing and, under a category scope, a way out of it.
+    void drawNoMatch();
+
+    /// Move the highlight by the list keys (Up/Down wrap at the ends, PageUp/PageDown, Ctrl+Home/End).
+    void moveSelectionByKeys(const ImGuiIO& io);
 
     /// Render dispatchError_ as wrapped error text; no-op when there is none.
     void drawDispatchError() const;
