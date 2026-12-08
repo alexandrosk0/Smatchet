@@ -3,7 +3,7 @@
 - **Category**: tooling
 - **Priority**: P2
 - **Date**: 2026-11-29
-- **Observed on**: PR #2561, #2563, #2566, #2567, #2571, #2572 and #2574, in the 2026-11-29 entry in [`postmortems.md`](../../postmortems.md). Again on 2026-12-05: `postmortem-owed.sh --list` named only #2618 of the twenty-one waived merges in the 2026-12-05 entry in [`postmortems.md`](../../postmortems.md), including #2616, #2619 and #2621, which have rows carrying `cr-out-of-band`.
+- **Observed on**: PR #2561, #2563, #2566, #2567, #2571, #2572 and #2574, in the 2026-11-29 entry in [`postmortems.md`](../../postmortems.md). Again on 2026-12-05: `postmortem-owed.sh --list` named only #2618 of the twenty-one waived merges in the 2026-12-05 entry in [`postmortems.md`](../../postmortems.md), including #2616, #2619 and #2621, which have rows carrying `cr-out-of-band`. Again on 2026-12-08: after a GitHub 502 the fallback to the last 30 merges no longer reached #2620, merged 2026-12-05 past a red `Plan-lock gate` with no ledger entry (see the 2026-12-08 PR #2620 entry in [`postmortems.md`](../../postmortems.md)).
 - **Status**: open
 
 ## What happened
