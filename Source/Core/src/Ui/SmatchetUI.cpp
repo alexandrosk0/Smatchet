@@ -614,6 +614,10 @@ void SmatchetUI::drawPerFrameTicksAndHandlers(AppController& app, UiDrawSession&
                     SmatchetLocalization::T("cache.opening_cue", "Opening the local database..."), ToastType::Info,
                     4000);
             }
+        } else {
+            // Each open is timed on its own: a Preferences Retry starts a new one after the startup open ended.
+            s_openingSince = std::chrono::steady_clock::time_point();
+            s_openingCueShown = false;
         }
     }
     // A write on the open cache reported corruption: say so once, with where the repair is (a persistent line and the
