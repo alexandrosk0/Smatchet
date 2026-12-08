@@ -8,7 +8,7 @@
 >
 > **When was this last regenerated?** Run `git log -1 --format=%cI docs/plans/active/_plan-locks.generated.md`.
 
-## In-flight locks (2 active)
+## In-flight locks (1 active)
 
 ### `cr-gate-v1-findings-layout`
 
@@ -23,38 +23,4 @@
   - `tests/bats/cr_finding_gate.bats`
   - `tests/fixtures/github/cr_review_v1_layout_pr2620.txt`
   - `docs/plans/active/cr-gate-v1-findings-layout.md`
-
-### `input-ux-w3-filter-s6`
-
-- **Owner**: `orchestrator`
-- **Branch**: `claude/w3-filter-without-jql-s6`
-- **Originating plan**: `docs/plans/shipped/input-ux-w3-filter-without-jql.md` (not on this branch yet)
-- **Started**: 2026-12-06T01:32:12Z
-- **Updated**: 2026-12-06T05:15:10Z
-- **Write set** (25 paths):
-  - `Source/Core/src/Ui/SmatchetGridHeaderUi.cpp`
-  - `Source/Core/include/GridPane.h`
-  - `Source/Core/include/Ui/SmatchetUiSession.h`
-  - `Source/Core/src/Ui/SmatchetGridPaneWindows.cpp`
-  - `Source/Core/include/Ui/SmatchetUI.h`
-  - `Source/Core/src/Ui/SmatchetGridSearchUi.cpp`
-  - `Source/Core/src/Ui/SmatchetUI.cpp`
-  - `Source/Core/src/Ui/AGENTS.md`
-  - `Source/Core/src/Commands/Builtin/BuiltinCommands_Ui.cpp`
-  - `Source/Core/src/SmatchetLocalization.cpp`
-  - `docs/guides/keyboard-shortcuts.md`
-  - `docs/guides/cli.md`
-  - `tests/ui/grid_facet_chips.test.cpp`
-  - `tests/ui/CMakeLists.txt`
-  - `docs/plans/active/input-ux-w3-filter-without-jql.md`
-  - `docs/plans/shipped/input-ux-w3-filter-without-jql.md`
-  - `docs/plans/INDEX.md`
-  - `Source/Core/include/Ui/SmatchetGridUiSupport.h`
-  - `Source/Core/src/Ui/SmatchetGridFacetChipsUi.cpp`
-  - `Source/Core/include/Ui/GridFacetChipsPure.h`
-  - `tests/Core/GridFacetChipsPure.test.cpp`
-  - `tests/CMakeLists.txt`
-  - `tests/ui/ui_tests_registry.cpp`
-  - `docs/self-improvement/categories/test/2026-12-05-bucket-e-has-no-github-or-linear-grid-pane.md`
-  - `tests/ui/grid_header_drag.test.cpp`
 
