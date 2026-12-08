@@ -214,9 +214,13 @@ void RegisterPerfTogglePanelCommand(CommandRegistry& reg, AppController& app) {
                                         g_ui.showPerformance = v;
                                         return v;
                                     });
-                                    ConfigManager::UpdateConfigJson([newOpen](nlohmann::json& cfgJson) {
-                                        cfgJson["show_performance_window"] = newOpen;
-                                    });
+                                    if (!ConfigManager::UpdateConfigJson([newOpen](nlohmann::json& cfgJson) {
+                                            cfgJson["show_performance_window"] = newOpen;
+                                        })) {
+                                        return CommandResult::Failure(ErrorCode::HandlerError,
+                                                                      "perf.toggle_panel: the panel was toggled but "
+                                                                      "the settings file could not be written");
+                                    }
                                     return CommandResult::Success({{"showPerformance", newOpen}});
                                 } catch (const std::exception& e) {
                                     return CommandResult::Failure(ErrorCode::HandlerError,

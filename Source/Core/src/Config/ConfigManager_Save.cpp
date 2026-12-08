@@ -210,6 +210,11 @@ std::atomic<TakePendingFn>& HookRef() {
     return hook;
 }
 
+std::atomic<RequeueFailedFn>& RequeueHookRef() {
+    static std::atomic<RequeueFailedFn> hook{nullptr};
+    return hook;
+}
+
 } // namespace
 
 void SetTakePendingHook(TakePendingFn fn) { HookRef().store(fn, std::memory_order_release); }
@@ -217,6 +222,15 @@ void SetTakePendingHook(TakePendingFn fn) { HookRef().store(fn, std::memory_orde
 bool TakePending(TrackerConfig& out) {
     const TakePendingFn fn = HookRef().load(std::memory_order_acquire);
     return fn != nullptr && fn(out);
+}
+
+void SetRequeueFailedHook(RequeueFailedFn fn) { RequeueHookRef().store(fn, std::memory_order_release); }
+
+void RequeueFailed(const TrackerConfig& failed, bool newChange) {
+    const RequeueFailedFn fn = RequeueHookRef().load(std::memory_order_acquire);
+    if (fn != nullptr) {
+        fn(failed, newChange);
+    }
 }
 
 } // namespace config_save_queue
@@ -242,7 +256,10 @@ TrackerConfig RepairedForSave(const TrackerConfig& configIn) {
 // Whole-image tracker write. The caller must already hold GetConfigRmwMutexRef(): every entry
 // point below takes it once and then sequences its writes inside that one critical section, which
 // is what totally orders a queued snapshot against the caller's own image (#2191).
-void WriteTrackerConfigLocked(const TrackerConfig& configIn) {
+// Builds the merged config JSON with `configIn`'s tracker image laid over it; writes nothing. Split
+// from the write so UpdateConfigJson can fold a queued snapshot and its own keys into ONE file image
+// (#2641): two writes let a failed snapshot retry land after the raw write and revert it.
+nlohmann::json BuildTrackerConfigJsonLocked(const TrackerConfig& configIn) {
     // Put back any field a capture scenario has temporarily pinned — see RepairedForSave (#2047).
     TrackerConfig config = RepairedForSave(configIn);
     smatchet::jira_backends::PrepareForPersist(config);
@@ -340,7 +357,11 @@ void WriteTrackerConfigLocked(const TrackerConfig& configIn) {
     SaveInheritFieldIds(j, config);
     SaveSecretsAndPurgeLegacy(j, config);
     SaveJiraBackendExtras(j, config);
-    ConfigManager::WriteConfigJson(j);
+    return j;
+}
+
+bool WriteTrackerConfigLocked(const TrackerConfig& configIn) {
+    const bool ok = ConfigManager::WriteConfigJson(BuildTrackerConfigJsonLocked(configIn));
 
     // Invalidate the cache only after the new file has been written, still under the
     // read-modify-write lock. Clearing the flag before the write left a window in which a racing
@@ -348,17 +369,22 @@ void WriteTrackerConfigLocked(const TrackerConfig& configIn) {
     // valid after the new file landed, so every later Load returned old data.
     std::lock_guard<std::mutex> cacheLock(GetCacheMutexRef());
     GetHasCachedConfigRef() = false;
+    return ok;
 }
 
 // Write the worker's queued snapshot, if one is waiting, as the FIRST write of the enclosing RMW
 // critical section. Exactly one take per drain, never a loop: a snapshot enqueued after this point
 // is by definition newer than the caller's image, so leaving it for the worker is correct — and a
 // loop could be starved indefinitely by a busy enqueuer while holding the write lock.
-void DrainPendingTrackerLocked() {
+// Returns true when a snapshot was taken and its write FAILED, leaving it in `failed`: the caller
+// decides, still under the lock, whether it goes back to the worker (#2641, TrackerConfigSaveQueue.h).
+bool DrainPendingTrackerLocked(TrackerConfig& failed) {
     TrackerConfig pending;
-    if (smatchet::config_save_queue::TakePending(pending)) {
-        WriteTrackerConfigLocked(pending);
+    if (smatchet::config_save_queue::TakePending(pending) && !WriteTrackerConfigLocked(pending)) {
+        failed = std::move(pending);
+        return true;
     }
+    return false;
 }
 
 } // namespace
@@ -368,8 +394,25 @@ void ConfigManager::Save(const TrackerConfig& configIn) {
     // SaveAnnotateAnalysis on another thread) can't lose-update. Distinct from GetIoMutexRef that
     // WriteConfigJson holds internally — no recursive-lock deadlock.
     std::lock_guard<std::mutex> rmwLock(GetConfigRmwMutexRef());
-    DrainPendingTrackerLocked();
-    WriteTrackerConfigLocked(configIn);
+    TrackerConfig failedPending;
+    const bool pendingFailed = DrainPendingTrackerLocked(failedPending);
+    // A failed queued snapshot needs no hand-back on either non-throwing branch: `configIn` is the newer whole
+    // image of the same live object (see the header), so it supersedes the snapshot when it lands,
+    // and it is what goes back to the worker when it does not.
+    bool ok = false;
+    try {
+        ok = WriteTrackerConfigLocked(configIn);
+    } catch (...) { // catch-all-ok: rethrown; only keeps the failed queued snapshot on the way out.
+        // `configIn` itself cannot be serialized, so it is no retry candidate; the snapshot it would
+        // have superseded is (#2641).
+        if (pendingFailed) {
+            smatchet::config_save_queue::RequeueFailed(failedPending, /*newChange=*/false);
+        }
+        throw;
+    }
+    if (!ok) {
+        smatchet::config_save_queue::RequeueFailed(configIn, /*newChange=*/true);
+    }
 }
 
 namespace smatchet {
@@ -379,7 +422,10 @@ bool SaveSecretMigration(const TrackerConfig& migrated, const nlohmann::json& re
     std::lock_guard<std::mutex> rmwLock(GetConfigRmwMutexRef());
     TrackerConfig pending;
     if (smatchet::config_save_queue::TakePending(pending)) {
-        WriteTrackerConfigLocked(pending);
+        if (!WriteTrackerConfigLocked(pending)) {
+            smatchet::config_save_queue::RequeueFailed(pending,
+                                                       /*newChange=*/false); // #2641: keep the user's change queued
+        }
         return false;
     }
     if (ConfigManager::LoadMergedConfigJson() != readFrom) {
@@ -387,29 +433,62 @@ bool SaveSecretMigration(const TrackerConfig& migrated, const nlohmann::json& re
                  "next load");
         return false;
     }
-    WriteTrackerConfigLocked(migrated);
-    return true;
+    // A failed write leaves the file as it was, so the migration is not done: it runs again next load.
+    return WriteTrackerConfigLocked(migrated);
 }
 
 } // namespace config_detail
 } // namespace smatchet
 
-void ConfigManager::UpdateConfigJson(const std::function<void(nlohmann::json&)>& mutate) {
+bool ConfigManager::UpdateConfigJson(const std::function<void(nlohmann::json&)>& mutate) {
+    bool ok = false;
     {
         std::lock_guard<std::mutex> rmwLock(GetConfigRmwMutexRef());
-        DrainPendingTrackerLocked();
-        nlohmann::json j = LoadMergedConfigJson();
-        if (mutate) {
-            mutate(j);
+        // A queued snapshot and this call's keys go to disk as ONE image, snapshot first then
+        // `mutate`, the same result as draining then writing. Never two writes: if the snapshot's
+        // write failed and were handed back while this call's write landed, its retry (a whole
+        // tracker image) would revert any tracker key `mutate` set, e.g. config.set (#2191, #2641).
+        TrackerConfig pending;
+        const bool hasPending = smatchet::config_save_queue::TakePending(pending);
+        try {
+            nlohmann::json j = hasPending ? BuildTrackerConfigJsonLocked(pending) : LoadMergedConfigJson();
+            if (mutate) {
+                mutate(j);
+            }
+            ok = WriteConfigJson(j);
+        } catch (...) { // catch-all-ok: rethrown below; only puts the taken snapshot back on the way out.
+            // The throw (e.g. a raw value that is not valid UTF-8 failing the dump) belongs to this call,
+            // not to the snapshot taken above: write the snapshot on its own, so a bad key never costs
+            // the user's queued settings change (#2641).
+            if (hasPending) {
+                try {
+                    if (!WriteTrackerConfigLocked(pending)) {
+                        smatchet::config_save_queue::RequeueFailed(pending, /*newChange=*/false);
+                    }
+                } catch (const std::exception& ex) {
+                    LOG_ERROR("ConfigManager: a queued settings snapshot could not be serialized and is dropped: %s",
+                              ex.what());
+                } catch (...) { // catch-all-ok: logged; the original exception is what propagates.
+                    LOG_ERROR("ConfigManager: a queued settings snapshot could not be serialized and is dropped");
+                }
+            }
+            throw;
         }
-        WriteConfigJson(j);
+        if (!ok && hasPending) {
+            // Nothing landed, so the snapshot's later write reverts nothing; this call reports false.
+            smatchet::config_save_queue::RequeueFailed(pending, /*newChange=*/false);
+        }
     }
     InvalidateCache();
+    return ok;
 }
 
 void ConfigManager::FlushPendingTrackerSave() {
     std::lock_guard<std::mutex> rmwLock(GetConfigRmwMutexRef());
-    DrainPendingTrackerLocked();
+    TrackerConfig failedPending;
+    if (DrainPendingTrackerLocked(failedPending)) {
+        smatchet::config_save_queue::RequeueFailed(failedPending, /*newChange=*/false); // #2641: the worker retries it
+    }
 }
 
 TrackerConfig ConfigManager::Update(const std::function<void(TrackerConfig&)>& mutate) {
@@ -420,10 +499,33 @@ TrackerConfig ConfigManager::Update(const std::function<void(TrackerConfig&)>& m
     // Order matters: flush the queued snapshot FIRST, then read, so the image we mutate already
     // contains it. Reading before the flush would mutate a pre-snapshot image and write it back on
     // top — the same revert #2191 is about, with the two writers swapped.
-    DrainPendingTrackerLocked();
-    TrackerConfig cfg = smatchet::config_detail::LoadTrackerConfigForUpdate();
-    mutate(cfg);
-    WriteTrackerConfigLocked(cfg);
+    TrackerConfig failedPending;
+    const bool pendingFailed = DrainPendingTrackerLocked(failedPending);
+    TrackerConfig cfg;
+    bool ok = false;
+    try {
+        cfg = smatchet::config_detail::LoadTrackerConfigForUpdate();
+        mutate(cfg);
+        ok = WriteTrackerConfigLocked(cfg);
+    } catch (...) { // catch-all-ok: rethrown; only keeps the failed queued snapshot on the way out.
+        // This call failed on its own; the user's queued change must not go with it (#2641).
+        if (pendingFailed) {
+            smatchet::config_save_queue::RequeueFailed(failedPending, /*newChange=*/false);
+        }
+        throw;
+    }
+    if (pendingFailed) {
+        // The snapshot never landed, so `cfg` (read from disk) lacks it. Queue it back with this
+        // mutation applied (`mutate` is plain field assignment, see the header), so its later write
+        // is the same image a successful drain-then-update would have left (#2641).
+        mutate(failedPending);
+        smatchet::config_save_queue::RequeueFailed(failedPending, /*newChange=*/true);
+        return failedPending; // the image the config converges to, not the disk image that lacks the snapshot
+    }
+    if (!ok) {
+        // Nothing was queued and this write failed: hand the mutated image to the worker to retry.
+        smatchet::config_save_queue::RequeueFailed(cfg, /*newChange=*/true);
+    }
     return cfg;
 }
 

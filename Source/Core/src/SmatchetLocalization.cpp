@@ -736,6 +736,11 @@ const TranslationEntry kEntries[] = {
      "Save to rewrite it.",
      u8"Votre fichier de paramètres (%s) n'a pas pu être lu ; les valeurs par défaut sont utilisées. Corrigez le "
      u8"fichier, ou ouvrez les Préférences et enregistrez pour le réécrire."},
+    {"config.write_failed",
+     "Some settings could not be saved to disk (see the log). If this persists, check free disk space and that the "
+     "settings files are not locked.",
+     u8"Certains paramètres n'ont pas pu être enregistrés sur le disque (voir le journal). Si le problème "
+     u8"persiste, vérifiez l'espace disque libre et que les fichiers de paramètres ne sont pas verrouillés."},
     {"updates.check_failed",
      "Update check failed — check your network connection and try again. You can also download releases from the "
      "GitHub page.",
@@ -1239,11 +1244,11 @@ const TranslationEntry kEntries[] = {
      u8"Cette combinaison est réservée par le système d'exploitation"},
     {"whisper.preferences.hotkeyErrorParse", "Could not parse the captured key combo",
      u8"Impossible d'analyser la combinaison capturée"},
-    {"whisper.statusBar.recording", "\xE2\x97\x8F REC", u8"\xE2\x97\x8F REC"},
+    {"whisper.statusBar.recording", "\xE2\x97\x8F REC", "\xE2\x97\x8F REC"},
     {"whisper.statusBar.recordingTooltip",
      "Recording for dictation — release hotkey to transcribe; press Esc to cancel",
      u8"Enregistrement de dictée — relâchez la touche pour transcrire ; Échap pour annuler"},
-    {"whisper.overlay.recordingLabel", "\xE2\x97\x8F REC", u8"\xE2\x97\x8F REC"},
+    {"whisper.overlay.recordingLabel", "\xE2\x97\x8F REC", "\xE2\x97\x8F REC"},
     {"whisper.overlay.holdHint", "hold hotkey", u8"maintenez la touche"},
     {"whisper.overlay.cancelButton", "Cancel (Esc)", u8"Annuler (Échap)"},
     {"whisper.preferences.apiKey", "OpenAI API key (cloud mode)", u8"Clé API OpenAI (mode cloud)"},

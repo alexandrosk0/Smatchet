@@ -463,15 +463,16 @@ function(smatchet_apply_strict_warnings _target)
         return()
     endif()
     if(MSVC)
-        # /wd5321: this codebase is UTF-8-first (/utf-8 is forced globally) and
-        # deliberately embeds raw UTF-8 (em-dash, bullets, …) in narrow string
-        # literals in the localization tables (SmatchetLocalization.cpp). C5321
-        # ("nonstandard extension: encoding '\xNN' as a multi-byte utf-8
-        # character") was added in MSVC 14.40+ and its "use \u for cross-platform
-        # compatibility" advice is moot under /utf-8 — forcing \u escapes on every
-        # translated string would gut readability. Suppress only this one benign
-        # extension warning; every real warning class stays /WX-fatal.
-        target_compile_options("${_target}" PRIVATE /W4 /wd5321)
+        # C5321 ("nonstandard extension: encoding '\xNN' as a multi-byte utf-8
+        # character") stays ON (fatal under SMATCHET_WARNINGS_AS_ERRORS). MSVC
+        # raises it for a numeric escape of 0x80 or above inside a u8"" literal,
+        # which it encodes as the UTF-8 of code point U+00NN instead of the raw
+        # byte: u8"\xE2\x97\x8F" is six bytes of mojibake on Windows and three
+        # on Clang/GCC (#2671).
+        # Raw UTF-8 characters in literals and numeric escapes in plain
+        # literals are unaffected. tests/Core/U8HexEscapeGuard.test.cpp catches
+        # the same mistake on the non-MSVC rigs.
+        target_compile_options("${_target}" PRIVATE /W4)
     elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         # Omit -Wunused-parameter: callback-heavy UI code (ImGui, etc.) is very noisy.
         target_compile_options(
