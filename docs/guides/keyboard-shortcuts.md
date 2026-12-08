@@ -117,9 +117,18 @@ shortcuts** section of the editor:
 |---|---|
 | `Ctrl+M`, then `Z` | Toggle Zen mode |
 | `Esc` `Esc` | Exit Zen mode |
-| `Up` / `Down` / `Enter` / `Esc` | Command-palette navigation |
+| `Up` / `Down` / `Enter` / `Esc` | Command-palette navigation (see below) |
 
 These are multi-key or modal-local and are out of scope for v1 rebinding.
+
+In the command palette, `Up` and `Down` wrap from the last row to the first and back,
+`PageUp` / `PageDown` move by a screenful of rows, and `Ctrl+Home` / `Ctrl+End` jump to
+the first and last row; plain `Home` / `End` stay with the search box. The caret stays in
+the search box throughout. `Enter` runs the highlighted command; a destructive one needs
+`Shift+Enter` (a plain `Enter` says so). `Esc`, or a click outside the palette, closes it.
+A command that needs arguments replaces the search box with a short form: a value from a
+fixed set is picked from a list, `Enter` runs it once every required value is filled in,
+and `Esc` goes back to the command list (with a list open, `Esc` closes the list first).
 
 The **Preferences** window has fixed keys of its own, active only while it has
 keyboard focus:

@@ -9,7 +9,8 @@
 //     handleListNavigation would latch if Draw carried on past the button.
 //   - The button stays inside the palette and the viewport with a list long enough to scroll, in a
 //     small window, and at the touch-target style sizes.
-//   - The required-args form keeps its own single Cancel button below the parameters.
+//   - The required-args form, which replaces the search box, keeps its own single Cancel button
+//     below the parameters.
 //
 // A small window is simulated by shrinking the main viewport's Size around Draw() only. Draw reads
 // the size from the viewport, and the size is restored straight after, so the rest of the frame and
@@ -255,12 +256,13 @@ void CheckArgFormCancel(ImGuiTestContext* ctx) {
     IM_CHECK(g_cancel.palette.IsOpen());
     IM_CHECK(ctx->ItemExists("##arg0"));
 
-    // The only Cancel in this state is the form's own, below the filter row.
+    // The form replaces the search box; its only Cancel sits below the parameters.
+    IM_CHECK(!ctx->ItemExists("##cmdq"));
     const ImGuiTestItemInfo cancel = ctx->ItemInfo(CancelLabel());
-    const ImGuiTestItemInfo filter = ctx->ItemInfo("##cmdq");
+    const ImGuiTestItemInfo arg = ctx->ItemInfo("##arg0");
     IM_CHECK(cancel.ID != 0);
-    IM_CHECK(filter.ID != 0);
-    IM_CHECK_GE(cancel.RectFull.Min.y, filter.RectFull.Max.y);
+    IM_CHECK(arg.ID != 0);
+    IM_CHECK_GE(cancel.RectFull.Min.y, arg.RectFull.Max.y);
 
     ctx->ItemClick(CancelLabel());
     LetCloseSettle(ctx);
