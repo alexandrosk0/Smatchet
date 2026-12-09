@@ -42,6 +42,10 @@
 //     keys (Enter newline, Ctrl+Enter submit, first Esc leaves the field). In the real
 //     Preferences window, the Email row trims on Enter and reverts on Esc.
 //
+//  5. Save & Sync's work gate (audit #75): it has work only while a page holds a staged edit or a
+//     verified pin, Ctrl+S with nothing staged starts no sync, and a save that changes no tracker
+//     field commits without a backend re-sync. Plus the bounded number box (#84) in "TextField".
+//
 // No backend, no network, no fixture env: the explainer reads only d.cfg and the
 // pin is set/cleared by UI-thread code. Registered under its own group so
 // scripts/dev/test-ui-tracker-first-run-setup.sh can filter it.
@@ -67,6 +71,8 @@
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
+#include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -1153,7 +1159,182 @@ static void RegisterPreferencesEmailEnterTrims(ImGuiTestEngine* engine) {
     });
 }
 
+// ---------------------------------------------------------------------------
+// TextField_BoundedIntCommitsOnlyWhenTheEditEnds (audit #84)
+// The number box the Preferences day/interval/limit settings use. A half-typed number never reaches
+// the bound value; Enter commits it clamped to the range, and a step button commits at once.
+// ---------------------------------------------------------------------------
+namespace {
+
+int g_boundedValue = 10;
+int g_boundedChanges = 0;
+
+void DrawBoundedIntProbe() {
+    ImGui::SetNextWindowSize(ImVec2(420, 120), ImGuiCond_Appearing);
+    if (ImGui::Begin("SmatchetTest::BoundedInt", nullptr,
+                     ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings)) {
+        g_boundedChanges += SmatchetInput::BoundedInt("##BoundedProbe", g_boundedValue, 1, 365, 1) ? 1 : 0;
+        ImGui::Button("Sink##BoundedInt");
+    }
+    ImGui::End();
+}
+
+} // namespace
+
+static void RegisterTextFieldBoundedInt(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "TextField", "BoundedIntCommitsOnlyWhenTheEditEnds");
+    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { DrawBoundedIntProbe(); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        g_boundedValue = 10;
+        g_boundedChanges = 0;
+        ctx->SetRef("SmatchetTest::BoundedInt");
+        ctx->Yield(2);
+
+        // InputInt's text field takes the id of the label itself (it submits "" under PushID(label)).
+        ctx->ItemClick("##BoundedProbe");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+        ctx->KeyChars("999");
+        ctx->Yield();
+        IM_CHECK_EQ(g_boundedValue, 10); // still typing: nothing committed, nothing clamped
+        IM_CHECK_EQ(g_boundedChanges, 0);
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(2);
+        IM_CHECK_EQ(g_boundedValue, 365); // committed, clamped to the top of the range
+        IM_CHECK_EQ(g_boundedChanges, 1);
+
+        ctx->ItemClick("##BoundedProbe");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+        ctx->KeyChars("0");
+        ctx->ItemClick("Sink##BoundedInt"); // a click away ends the edit too
+        ctx->Yield(2);
+        IM_CHECK_EQ(g_boundedValue, 1); // clamped to the bottom
+
+        ctx->ItemClick("##BoundedProbe/+");
+        ctx->Yield(2);
+        IM_CHECK_EQ(g_boundedValue, 2); // a step commits at once
+
+        g_boundedValue = 50; // a change from outside shows while the box is idle
+        ctx->Yield(2);
+        ctx->ItemClick("##BoundedProbe/-");
+        ctx->Yield(2);
+        IM_CHECK_EQ(g_boundedValue, 49);
+    };
+}
+
+// ---------------------------------------------------------------------------
+// TrackerFirstRun_SaveAndSyncNeedsStagedWork (audit #75)
+// Save & Sync has work only while a page holds a staged edit (or a Test connection pin that would
+// unlock first-run setup);
+// Ctrl+S with nothing staged writes nothing and starts no sync, and a save that changes no tracker
+// field commits the edit without re-syncing the backend.
+// ---------------------------------------------------------------------------
+namespace {
+
+// Any sign a save went on to the backend: a sync session running or finished since `requestIdBefore`,
+// or the field-catalog refetch Save & Sync queues alongside it (flagged, or already in flight).
+bool SaveStartedBackendWork(AppController* app, std::uint64_t requestIdBefore) {
+    return app->IsSyncPendingOrActive() || app->GetLastSyncSessionStats().RequestId != requestIdBefore ||
+           g_ui.triggerCatalogRefetch || g_ui.fieldCatalogLoading;
+}
+
+} // namespace
+
+static void RegisterSaveAndSyncNeedsStagedWork(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "TrackerFirstRun", "SaveAndSyncNeedsStagedWork");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        using SmatchetPreferencesUiDetail::PrefsSaveAndSyncHasWork;
+        const TrackerConfig cfgBackup = g_ui.cfg;
+        const PreferencesCategory categoryBackup = g_ui.preferencesCategory;
+        ConfigManager::InvalidateCache();
+        const TrackerConfig diskBackup = ConfigManager::Load();
+        g_ui.cfg.BackendHasBeenReachable = true; // without it the first-run lock pins the window open
+        std::string originalInheritBuf;
+        bool committed = false;
+
+        const bool prefsLive = OpenPreferences(ctx);
+        IM_CHECK_NO_RET(prefsLive);
+        const bool loaded = prefsLive && YieldUntil(ctx, [] { return g_ui.preferencesBuffersLoaded; });
+        IM_CHECK_NO_RET(loaded);
+        // Start from a quiet app: no boot sync or catalog fetch still running to read as the save's.
+        YieldUntil(
+            ctx,
+            [app] { return !app->IsSyncPendingOrActive() && !g_ui.triggerCatalogRefetch && !g_ui.fieldCatalogLoading; },
+            1200);
+        if (loaded) {
+            IM_CHECK_NO_RET(!PrefsSaveAndSyncHasWork(g_ui)); // a window just opened holds nothing
+
+            // Ctrl+S with nothing staged: no save, no sync.
+            const std::uint64_t syncsBefore = app->GetLastSyncSessionStats().RequestId;
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_S);
+            bool syncStarted = false;
+            for (int i = 0; i < 30; ++i) {
+                ctx->Yield();
+                syncStarted = syncStarted || SaveStartedBackendWork(app, syncsBefore);
+            }
+            IM_CHECK_NO_RET(!syncStarted);
+
+            // A verified Test connection pin is work only while it would unlock first-run setup. On
+            // this install (reachability latched) a green probe of the saved credentials unlocks
+            // nothing, so Save & Sync must stay off; in first-run read-only mode the same pin is work.
+            g_ui.trackerPrefsTestVerifiedFingerprint = TrackerSetupPure::CredentialFingerprint(g_ui.cfg);
+            IM_CHECK_NO_RET(!PrefsSaveAndSyncHasWork(g_ui));
+            const bool readOnlyBackup = g_ui.cfg.ReadOnlyMode;
+            g_ui.cfg.ReadOnlyMode = true;
+            g_ui.cfg.BackendHasBeenReachable = false;
+            IM_CHECK_NO_RET(PrefsSaveAndSyncHasWork(g_ui));
+            g_ui.cfg.ReadOnlyMode = readOnlyBackup;
+            g_ui.cfg.BackendHasBeenReachable = true;
+            g_ui.trackerPrefsTestVerifiedFingerprint.clear();
+
+            // An inherit-list edit is staged work: the Tracker page reads dirty, and the save commits
+            // it without a backend re-sync, since no tracker field changed.
+            originalInheritBuf = g_ui.newIssueInheritFieldsBuf;
+            const std::string staged =
+                originalInheritBuf.empty() ? std::string("labels") : originalInheritBuf + ",labels";
+            std::snprintf(g_ui.newIssueInheritFieldsBuf, sizeof(g_ui.newIssueInheritFieldsBuf), "%s", staged.c_str());
+            ctx->Yield();
+            IM_CHECK_NO_RET(PrefsSaveAndSyncHasWork(g_ui));
+            const std::uint64_t syncsBeforeSave = app->GetLastSyncSessionStats().RequestId;
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_S);
+            syncStarted = false;
+            for (int i = 0; i < 30; ++i) {
+                ctx->Yield();
+                syncStarted = syncStarted || SaveStartedBackendWork(app, syncsBeforeSave);
+                const std::vector<std::string>& ids = g_ui.cfg.NewIssueInheritFieldIds;
+                committed = committed || std::find(ids.begin(), ids.end(), "labels") != ids.end();
+            }
+            IM_CHECK_NO_RET(committed);
+            IM_CHECK_NO_RET(!syncStarted);
+            IM_CHECK_NO_RET(!PrefsSaveAndSyncHasWork(g_ui)); // saved: nothing left to do
+        }
+
+        // Let the debounced config write land, close, then put the test's backups back.
+        YieldUntil(ctx, [] { return !g_ui.prefsDirty; }, 600);
+        if (loaded && !committed) {
+            // The save never ran, so the staged edit is still there: drop it, or the close below would
+            // raise the unsaved-changes modal. A save that ran left the buffer matching cfg already.
+            std::snprintf(g_ui.newIssueInheritFieldsBuf, sizeof(g_ui.newIssueInheritFieldsBuf), "%s",
+                          originalInheritBuf.c_str());
+        }
+        const bool closed = ClosePreferences(ctx);
+        IM_CHECK_NO_RET(closed);
+        g_ui.cfg = cfgBackup;
+        g_ui.preferencesCategory = categoryBackup;
+        ctx->Yield(3);
+        YieldUntil(ctx, [] { return !g_ui.prefsDirty; }, 600);
+        ConfigManager::Save(diskBackup);
+        ConfigManager::InvalidateCache();
+    };
+}
+
 extern "C" void SmatchetRegisterTrackerFirstRunSetupTests(ImGuiTestEngine* engine) {
+    RegisterSaveAndSyncNeedsStagedWork(engine);
+    RegisterTextFieldBoundedInt(engine);
     RegisterExplainerBranches(engine);
     RegisterVerifiedPinClearsOnClose(engine);
     RegisterTestConnectionClickBalanced(engine);

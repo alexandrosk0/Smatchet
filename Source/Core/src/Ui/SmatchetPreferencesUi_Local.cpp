@@ -12,6 +12,7 @@
 #include "SmatchetLocalization.h"
 #include "SmatchetUiSession.h"
 #include "TouchGesturePure.h"
+#include "Ui/SmatchetInput.h"
 #include "Ui/TouchInputRouter.h"
 #include "VsyncControl.h"
 
@@ -303,14 +304,13 @@ void DrawTrackerNotificationsSectionBody(UiDrawSession& d) {
     }
     if (d.prefsFilter.ShowSetting("tracker.notifications.interval")) {
         ImGui::BeginDisabled(!d.cfg.TicketChangeMonitorEnabled);
-        int interval = d.cfg.TicketChangeMonitorIntervalSec;
-        if (ImGui::SliderInt("Grid refresh & notify interval (seconds)", &interval, 30, 3600, "%d s")) {
-            d.cfg.TicketChangeMonitorIntervalSec = interval;
+        // Typed, not a slider: 30..3600 s is too wide to set precisely by dragging (#84).
+        if (SmatchetInput::BoundedInt(
+                "Grid refresh & notify interval (seconds)", d.cfg.TicketChangeMonitorIntervalSec, 30, 3600, 30,
+                "How often to check tracked issues for updates. This refreshes the grid's data "
+                "and (if enabled above) raises a toast. Lower = faster updates, more requests.")) {
             MarkPrefsDirty(d);
         }
-        smatchet::ui::touch::MarkLastItemAsTouchDragSurface(); // finger drag moves the slider, not the page
-        ImGui::SetItemTooltip("How often to check tracked issues for updates. This refreshes the grid's data and "
-                              "(if enabled above) raises a toast. Lower = faster updates, more requests.");
         ImGui::EndDisabled();
     }
 }

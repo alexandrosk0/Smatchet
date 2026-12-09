@@ -58,6 +58,11 @@ bool HotkeyCaptureArmedRecently();
 std::string FindKeybindingConflict(const std::vector<Keybinding>& bindings, const std::string& candidateHotkey,
                                    const std::string& selfCommandId, const std::string& selfArgsJson);
 
+/// Take `combo` off every action except (selfCommandId, selfArgsJson), comparing combos the way
+/// FindKeybindingConflict does (so "Shift+Ctrl+J" matches "Ctrl+Shift+J"). Returns how many were removed.
+int RemoveComboFromOtherActions(std::vector<Keybinding>& bindings, const std::string& combo,
+                                const std::string& selfCommandId, const std::string& selfArgsJson);
+
 /// Whole-table variant for the editor: one pass computing, for EVERY row i, the
 /// first of its combos that collides with another enabled action
 /// (outOffendingCombos[i]) and that action's CommandId (outConflictCommandIds[i]);
@@ -67,6 +72,7 @@ std::string FindKeybindingConflict(const std::vector<Keybinding>& bindings, cons
 /// table for each visible row (~rows x combos string parses per frame against the
 /// 6.94 ms budget) — here every combo is parsed exactly once and the pairwise
 /// check compares PODs.
+
 void ComputeKeybindingRowConflicts(const std::vector<Keybinding>& bindings,
                                    std::vector<std::string>& outConflictCommandIds,
                                    std::vector<std::string>& outOffendingCombos);
@@ -86,6 +92,10 @@ class QuickBindPopup {
     bool Draw(TrackerConfig& cfg);
 
   private:
+    void commit(TrackerConfig& cfg, bool replaceOthers);
+    // The "Already bound to" line with its Replace button; true when Replace committed.
+    bool drawConflictRow(TrackerConfig& cfg, bool armed);
+
     bool pendingOpen_ = false;
     bool capturing_ = false;
     std::string commandId_;

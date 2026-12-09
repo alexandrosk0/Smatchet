@@ -37,8 +37,8 @@
 #include "SmatchetHelpMarker.h"
 #include "Sync/CacheRecreateReportPure.h"
 #include "Sync/CacheRecreateReportText.h"
+#include "Ui/SmatchetInput.h"
 #include "Ui/SmatchetStorageSnapshotPure.h"
-#include "Ui/TouchInputRouter.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetToast.h"
 #include "SmatchetUiSession.h"
@@ -205,13 +205,11 @@ void DrawGeneralLanguageRegionSection(UiDrawSession& d) {
     // ConditionalDraw row: the threshold only exists for the compact style, so the
     // coverage guard tolerates it never being observed.
     if (currentDateFormatIdx == 0 && d.prefsFilter.ShowSetting("general.language_region.date_compact_threshold")) {
-        int threshold = d.cfg.DateCompactRelativeThresholdDays;
-        if (ImGui::SliderInt("Compact Relative Threshold (Days)", &threshold, 1, 90, "%d days")) {
-            d.cfg.DateCompactRelativeThresholdDays = threshold;
+        // Typed, not a slider: an exact day count, with the range beside it (#84).
+        if (SmatchetInput::BoundedInt("Compact Relative Threshold (Days)", d.cfg.DateCompactRelativeThresholdDays, 1,
+                                      365, 1, "Days before compact dates switch to absolute.")) {
             MarkPrefsDirty(d);
         }
-        smatchet::ui::touch::MarkLastItemAsTouchDragSurface(); // finger drag moves the slider, not the page
-        ImGui::SetItemTooltip("Days before compact dates switch to absolute.");
         ImGui::SameLine();
         SmatchetHelpMarker::Render("prefs.appearance.date_threshold.help",
                                    "Threshold in days where the compact view transitions from relative "

@@ -938,18 +938,13 @@ void DrawUserInfoFeedSettings(UiDrawSession& d) {
                                    "(e.g. \"prod\"). Empty disables the production-group highlight.");
     }
     if (d.prefsFilter.ShowSetting("connections.activity.day_window")) {
-        ImGui::InputInt("Activity day window", &d.userActivityDayWindow);
-        if (d.userActivityDayWindow < 1) {
-            d.userActivityDayWindow = 1;
-        }
-        ImGui::SetItemTooltip("How many days back the activity feed reaches (>= 1).");
+        // Clamped when the edit ends, not per keystroke: clearing the box to retype no longer snaps to 1 (#84).
+        SmatchetInput::BoundedInt("Activity day window", d.userActivityDayWindow, 1, 365, 1,
+                                  "How many days back the activity feed reaches.");
     }
     if (d.prefsFilter.ShowSetting("connections.activity.max_changes")) {
-        ImGui::InputInt("Max changes per source", &d.maxUserChanges);
-        if (d.maxUserChanges < 1) {
-            d.maxUserChanges = 1;
-        }
-        ImGui::SetItemTooltip("Max submitted changes fetched per VCS source (>= 1).");
+        SmatchetInput::BoundedInt("Max changes per source", d.maxUserChanges, 1, 1000, 10,
+                                  "Max submitted changes fetched per VCS source.");
     }
     if (d.prefsFilter.ShowSetting("connections.activity.vcs_layout")) {
         const char* kLayouts[] = {"unified", "separate"};
@@ -1184,8 +1179,25 @@ bool AssistantPrefsDirty(const UiDrawSession& d) {
 #endif
 }
 
+// The four "inherit fields from last row" lists sit on the Tracker page and are staged like its
+// credentials: loadPreferencesBuffers seeds each buffer with JoinCsv of the saved list and only
+// Save & Sync writes it back. Comparing against that same join keeps an untouched window clean.
+bool InheritFieldsBuffersDiffer(const UiDrawSession& d) {
+    return JoinCsv(d.cfg.NewIssueInheritFieldIds) != d.newIssueInheritFieldsBuf ||
+           JoinCsv(d.cfg.NewIssueInheritFieldIdsPlane) != d.newIssueInheritFieldsPlaneBuf ||
+           JoinCsv(d.cfg.NewIssueInheritFieldIdsGitHub) != d.newIssueInheritFieldsGitHubBuf ||
+           JoinCsv(d.cfg.NewIssueInheritFieldIdsLinear) != d.newIssueInheritFieldsLinearBuf;
+}
+
+// Everything the Tracker page stages: the nav-rail marker, the close guard and the Save & Sync
+// gate all read this, so an edit that only Save & Sync can commit never closes or greys out
+// without a word.
+bool TrackerPageDirty(const UiDrawSession& d) {
+    return d.preferencesBuffersLoaded && (TrackerPrefsFieldsDiffer(d) || InheritFieldsBuffersDiffer(d));
+}
+
 bool PrefsHaveUncommittedEdits(const UiDrawSession& d) {
-    return d.preferencesBuffersLoaded && (TrackerPrefsFieldsDiffer(d) || McpPrefsDirty(d) || AssistantPrefsDirty(d));
+    return d.preferencesBuffersLoaded && (TrackerPageDirty(d) || McpPrefsDirty(d) || AssistantPrefsDirty(d));
 }
 
 // The guard modal's sentence: it names the domain that is dirty, so the user knows what Save &
@@ -1218,11 +1230,10 @@ const char* PrefsCloseGuardBodyText(SmatchetPreferencesUiDetail::PrefsCloseGuard
         "The Tracker settings have unsaved edits. Save & Sync applies them; closing without saving discards them.");
 }
 
-// Window-level save, shared by the guard modal and the Ctrl+S shortcut: the Save & Sync button's
-// action (every staged buffer into cfg, then a backend re-sync), with the Assistant's staged edits
-// committed on top when there are any. Save & Sync always runs, even when only the Assistant reads
-// dirty: it also writes buffers no dirty check covers (the "inherit fields" lists), and skipping
-// it would drop those on the close that follows.
+// Window-level save, shared by the Save & Sync buttons, the guard modal and the Ctrl+S shortcut.
+// It copies every staged buffer into cfg and re-syncs the backend when a tracker field changed,
+// then commits the Assistant's staged edits too. A save that changes no tracker field writes the
+// config and skips the re-sync.
 void SavePrefsStagedEdits(SmatchetUI& ui, AppController& app, UiDrawSession& d) {
     ui.OnPreferencesSaveAndSyncForwarded(app, d);
 #if defined(SMATCHET_WITH_AI)
@@ -1270,6 +1281,34 @@ void DrawTrackerFirstRunExplainer(const UiDrawSession& d) {
 }
 
 } // namespace
+
+namespace SmatchetPreferencesUiDetail {
+
+bool PrefsSaveAndSyncHasWork(const UiDrawSession& d) {
+    // A green Test connection pin counts as work only while it would unlock first-run setup:
+    // saving unchanged credentials that were just verified is how read-only mode clears. On an
+    // install that has already connected, the pin unlocks nothing, so it is not work.
+    if (PrefsHaveUncommittedEdits(d)) {
+        return true;
+    }
+    if (!d.preferencesBuffersLoaded || !d.cfg.ReadOnlyMode || d.cfg.BackendHasBeenReachable ||
+        d.trackerPrefsTestVerifiedFingerprint.empty()) {
+        return false;
+    }
+    // Ask about the config the save would build (the buffers copied over, trimmed and normalised),
+    // the same one Test connection pinned. With an active extra Jira site the save rewrites a few
+    // fields first, which can only leave the button on for a save that then unlocks nothing. Reached only in
+    // first-run read-only mode with a pin, so the copy is not a steady-state per-frame cost.
+    TrackerConfig saved = d.cfg;
+    CopyTrackerBuffersToConfig(d, saved);
+    return TrackerSetupPure::WouldApplyVerifiedSaveUnlock(saved, d.trackerPrefsTestVerifiedFingerprint);
+}
+
+void SavePrefsStagedEditsForwarded(SmatchetUI& ui, AppController& app, UiDrawSession& d) {
+    SavePrefsStagedEdits(ui, app, d);
+}
+
+} // namespace SmatchetPreferencesUiDetail
 
 void SmatchetUI::drawPreferencesTrackerTab(AppController& app, UiDrawSession& d) {
     // Pillar 2 (#892): snapshot ListCachedProjects() on the page open-edge; the latch is reset
@@ -1443,6 +1482,10 @@ template <std::size_t N> void ApplyInheritFieldsBuf(char (&buf)[N], std::vector<
 } // namespace
 
 void SmatchetUI::onPreferencesSaveAndSync(AppController& app, UiDrawSession& d) {
+    // Read before the buffers are copied over cfg: afterwards the two always match. Only a tracker
+    // change (or the first-run unlock below) needs the catalog refetch and the backend re-sync; a
+    // save that only touched MCP, the Assistant or the inherit lists writes the config and stops.
+    const bool trackerChanged = TrackerPrefsFieldsDiffer(d);
     const std::size_t submittedExtras = d.extraJiraRows.size();
     const std::string previousJiraSiteKey = smatchet::cache_keys::ActiveJiraSiteCacheKey(d.cfg);
     CopyTrackerBuffersToConfig(d, d.cfg);
@@ -1479,7 +1522,8 @@ void SmatchetUI::onPreferencesSaveAndSync(AppController& app, UiDrawSession& d) 
     // so a read-only mode the user re-enables later in this same Preferences session survives the
     // next save instead of being reverted by the stale verdict. This is an ADDED clear — Save &
     // Sync never touched ReadOnlyMode before; see the plan's § Deviations.
-    if (TrackerSetupPure::ApplyVerifiedSaveUnlock(d.cfg, d.trackerPrefsTestVerifiedFingerprint)) {
+    const bool unlocked = TrackerSetupPure::ApplyVerifiedSaveUnlock(d.cfg, d.trackerPrefsTestVerifiedFingerprint);
+    if (unlocked) {
         LOG_INFO("First-run setup: saved credentials match the verified probe — read-only mode cleared, "
                  "backend reachability latched.");
     }
@@ -1504,6 +1548,15 @@ void SmatchetUI::onPreferencesSaveAndSync(AppController& app, UiDrawSession& d) 
         app.AppendMcpActivity("MCP: no runtime plugin host — restart app to load MCP plugin.");
     }
 #endif
+    const bool resync = trackerChanged || unlocked;
+    SmatchetToastManager::Instance().Push(
+        SmatchetLocalization::T("toast.prefs_saved", "Settings saved"),
+        resync ? SmatchetLocalization::T("toast.prefs_saved.syncing", "Syncing issues with the new tracker settings.")
+               : std::string(),
+        ToastType::Success, 2000);
+    if (!resync) {
+        return;
+    }
     // Diagnostic only, but a support log naming the wrong backend is worse than none.
     const int savedBackendKind = smatchet::tracker::BackendIndexFromType(d.cfg.TrackerType);
     if (savedBackendKind == smatchet::tracker::kBackendPlane) {
@@ -1799,7 +1852,7 @@ void SmatchetUI::drawPreferencesWindow(AppController& app, UiDrawSession& d, boo
     // Dirty markers for the nav labels (the old dirty-tab "*"). Computed here because
     // TrackerPrefsFieldsDiffer lives in this TU's anonymous namespace and the assistant
     // diff helper is AI-gated.
-    const bool trackerDirty = d.preferencesBuffersLoaded && TrackerPrefsFieldsDiffer(d);
+    const bool trackerDirty = TrackerPageDirty(d);
     const bool assistantDirty = AssistantPrefsDirty(d);
 
     // Ctrl+S saves everything the window is holding, whichever page is showing. The field being
@@ -1829,7 +1882,19 @@ void SmatchetUI::drawPreferencesWindow(AppController& app, UiDrawSession& d, boo
     }
     ImGui::EndChild();
     if (saveShortcut) {
-        SavePrefsStagedEdits(*this, app, d);
+        // Read after the body drew, so the field the chord released has already written its buffer.
+        // A field the chord committed may have saved itself already (the autosaved pages mark the
+        // config dirty as they commit); say so rather than "Nothing to save".
+        if (SmatchetPreferencesUiDetail::PrefsSaveAndSyncHasWork(d)) {
+            SavePrefsStagedEdits(*this, app, d);
+        } else if (d.prefsDirty) {
+            SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.prefs_saved", "Settings saved"),
+                                                  std::string(), ToastType::Success, 1500);
+        } else {
+            SmatchetToastManager::Instance().Push(
+                SmatchetLocalization::T("toast.prefs_nothing_to_save", "Nothing to save"), std::string(),
+                ToastType::Info, 1500);
+        }
     }
     // The open-focus target is good for one frame: a credential row that did not draw (its
     // section just collapsed, the page changed) must not take the keyboard on some later frame.

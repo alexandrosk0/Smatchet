@@ -60,6 +60,16 @@ inline bool ResolvePrefsNavUseCombo(bool mobileUi, float availWidth, float fontS
 void DrawPrefsNav(SmatchetUI& ui, AppController& app, UiDrawSession& d, bool trackerDirty, bool assistantDirty,
                   float bodyHeight);
 
+/// True when Save & Sync has something to do: a staged edit on any page it commits (Tracker
+/// credentials and inherit lists, an uncommitted MCP field, the Assistant's working copy), or
+/// a verified Test connection pin it would turn into a first-run unlock. False disables both
+/// Save & Sync buttons and turns Ctrl+S into a "Nothing to save" note. Defined in
+/// SmatchetPreferencesUi.cpp.
+bool PrefsSaveAndSyncHasWork(const UiDrawSession& d);
+// The Save & Sync action every entry point shares (button, Ctrl+S, close guard): the tracker /
+// MCP save plus the Assistant's staged edits.
+void SavePrefsStagedEditsForwarded(SmatchetUI& ui, AppController& app, UiDrawSession& d);
+
 /// Drop any armed hotkey-capture state in the Keybindings page. Called by the
 /// dispatch in drawPreferencesWindow whenever the page is not drawn (category
 /// switched away / window closed) — preserves the old inactive-BeginTabItem
