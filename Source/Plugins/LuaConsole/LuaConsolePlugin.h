@@ -1,6 +1,7 @@
 #pragma once
 
 #include "IPlugin.h"
+#include "LuaAutocompletePure.h"
 #include "LuaConsole.h"
 #include "TextEditor.h"
 #include <future>
@@ -35,6 +36,12 @@ class LuaConsolePlugin : public IPlugin {
   private:
     LuaConsole console_;
     TextEditor luaEditor_;
+    /// Suggestion popup (audit #105): open/close state, the rows drawn this frame, and whether the ImGui
+    /// popup was up last frame (so a click elsewhere that closed it is not undone by reopening it).
+    lua_console_ac::PopupState acState_;
+    std::vector<std::string> acRows_;
+    bool acPopupWasOpen_ = false;
+    bool acScrollToSelected_ = false; ///< scroll the highlighted row into view on the next draw
     TextEditor::LanguageDefinition luaLangWithApi_;
     bool luaLangReady_ = false;
 
@@ -138,7 +145,10 @@ class LuaConsolePlugin : public IPlugin {
     bool SaveCurrentScript(const AppController& app, std::string& outErr);
     void ApplyErrorMarkersFromMessage(const std::string& errMsg);
     void ClearErrorMarkers();
+    /// Draws the suggestion list under the caret (rows_ ranked by acRows_) and applies a clicked row.
     void DrawAutocompletePopup();
+    /// Up/Down/Tab/Enter/Esc while the suggestion list is up; runs before the editor reads its keys.
+    void HandleAutocompleteKeys();
     static int TryParseLuaErrorLine(const std::string& err);
     static bool IsHooksFile(const std::string& rel);
 

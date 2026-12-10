@@ -1697,6 +1697,7 @@ add_executable(SmatchetTests
     Plugins/Mcp/McpDispatch.test.cpp
     Plugins/Mcp/McpHostOrigin.test.cpp
     Plugins/Mcp/McpRateLimit.test.cpp
+    Plugins/LuaConsole/LuaAutocompletePure.test.cpp
     Plugins/LuaConsole/LuaConsoleSelection.test.cpp
     Plugins/LuaConsole/LuaConsoleSelectionByPath.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Plugins/Mcp/McpJsonRpcPure.cpp"

@@ -201,6 +201,23 @@ class TextEditor {
     inline bool IsHandleMouseInputsEnabled() const { return mHandleMouseInputs; }
 
     inline void SetHandleKeyboardInputs(bool aValue) { mHandleKeyboardInputs = aValue; }
+
+    // Smatchet — added for the Lua console autocomplete popup.
+    /// True when the editor's child window had keyboard focus while it was last rendered.
+    bool WasFocusedAtLastRender() const { return mFocusedAtLastRender; }
+    /// Screen position just below the caret, as drawn by the last Render(). `outValid` (optional) is false
+    /// when the caret line was not on screen, in which case the returned position is meaningless.
+    ImVec2 GetCaretScreenPosition(bool* outValid = nullptr) const {
+        if (outValid != nullptr) {
+            *outValid = mCaretScreenPosValid;
+        }
+        return mCaretScreenPos;
+    }
+    /// The current line's text from column 0 up to the caret (bytes, tabs unexpanded).
+    std::string GetTextBeforeCaretInLine() const;
+    /// Replaces the `aByteCount` bytes before the caret (clamped to the start of the line) with `aText`,
+    /// leaving the caret after the inserted text. Any selection is replaced as InsertText would.
+    void ReplaceTextBeforeCaret(size_t aByteCount, const std::string& aText);
     inline bool IsHandleKeyboardInputsEnabled() const { return mHandleKeyboardInputs; }
 
     inline void SetImGuiChildIgnored(bool aValue) { mIgnoreImGuiChild = aValue; }
@@ -358,6 +375,9 @@ class TextEditor {
     bool mIgnoreImGuiChild;
     bool mShowWhitespaces;
     bool mShowLineNumbers = true; // Smatchet — added for AI chat panel.
+    bool mFocusedAtLastRender = false;
+    bool mCaretScreenPosValid = false;
+    ImVec2 mCaretScreenPos = ImVec2(0.0f, 0.0f);
 
     Palette mPaletteBase;
     Palette mPalette;

@@ -174,6 +174,7 @@ focus:
 | Report a bug | `Ctrl+Enter` | Submit |
 | Annotate | `Ctrl+Enter` in the callstack box | Process |
 | Scripts & Actions | `Ctrl+Enter` or `F5` | Run the open script (the row's **Run** / **Run on selected** button) |
+| Scripts & Actions editor | Type two or more letters of a name, or `Ctrl+Space` | Open the suggestion list under the caret. It matches letters in order (`tstr` finds `tostring`) and lists names that contain what you typed first. While it is open: `Up` / `Down` move (and wrap), `Tab` inserts the highlighted name, `Enter` inserts it only after you moved with `Up` / `Down` (otherwise it starts a new line), `Esc` closes it until the next word. `Shift`+arrows, `Shift+Tab` and `Ctrl`+key chords stay the editor's own |
 | Dictation overlay | `Esc` while recording | Cancel: the clip is dropped, nothing is transcribed or typed |
 | Customize Toolbar | `Ctrl+Enter` | Save |
 | Customize Toolbar | `Esc` | Cancel, when nothing is changed. With an edit made (a field, a move or a removal), the first `Esc` only leaves the field; with no field to leave, `Esc` (like **Cancel**) asks "Discard changes?", where `Esc` keeps the edits |
