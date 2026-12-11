@@ -1,5 +1,6 @@
 #include "SubprocessCapture.h"
 
+#include "ChildProcessSpawn.h"
 #include "Logger.h"
 #include "SubprocessCapturePure.h"
 
@@ -157,12 +158,7 @@ std::wstring ResolveApplicationName(const std::string& argv0) {
 // first token must round-trip through CommandLineToArgvW for
 // argv[0] inside the child to look right.
 std::wstring BuildWindowsCommandLine(const CaptureOptions& opts) {
-    std::string cmdUtf8 = SubprocessCapturePure::QuoteArgvWindows(opts.argv0);
-    for (size_t i = 0; i < opts.args.size(); ++i) {
-        cmdUtf8.push_back(' ');
-        cmdUtf8.append(SubprocessCapturePure::QuoteArgvWindows(opts.args[i]));
-    }
-    return Utf8ToWide(cmdUtf8);
+    return Utf8ToWide(SubprocessCapturePure::BuildCommandLineWindows(opts.argv0, opts.args));
 }
 
 std::string LowerAscii(std::string s) {
@@ -285,7 +281,7 @@ struct WindowsPipes {
 
 // Create the stdout/stderr pipes and the NUL stdin handle. Returns false
 // (with outError set) only on CreatePipe failure; a failed NUL open is
-// tolerated (the child inherits the parent stdin handle instead).
+// tolerated (the child then gets no stdin handle).
 bool SetupWindowsPipes(WindowsPipes& pipes, SECURITY_ATTRIBUTES& sa, std::string& outError) {
     if (!CreatePipe(&pipes.rdOut, &pipes.wrOut, &sa, 0) || !CreatePipe(&pipes.rdErr, &pipes.wrErr, &sa, 0)) {
         outError = "CreatePipe failed";
@@ -381,6 +377,53 @@ void PumpWindowsLoop(const CaptureOptions& opts, CaptureResult& out, const Windo
     }
 }
 
+// Launch the child with its stdio on `pipes`. The child inherits ONLY those
+// three handles: bInheritHandles = TRUE without a handle list would hand it
+// every inheritable handle the parent holds, including the write ends of a
+// concurrent Run's pipes on another thread (holding that capture open) and the
+// parent's own stdout pipe. Returns the CreateProcessW result; outError is set
+// only when the handle list could not be built.
+BOOL StartWindowsChild(const CaptureOptions& opts, const std::wstring& appName, const std::wstring& cmdLine,
+                       const WindowsPipes& pipes, PROCESS_INFORMATION& pi, std::string& outError) {
+    STARTUPINFOEXW si{};
+    si.StartupInfo.cb = sizeof(si);
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    si.StartupInfo.wShowWindow = SW_HIDE;
+    si.StartupInfo.hStdOutput = pipes.wrOut;
+    si.StartupInfo.hStdError = pipes.wrErr;
+    // No GetStdHandle fallback: the parent's stdin may be non-inheritable (a
+    // handle list rejects it) and the child has no business reading it anyway.
+    si.StartupInfo.hStdInput = (pipes.nullIn != INVALID_HANDLE_VALUE) ? pipes.nullIn : nullptr;
+
+    ChildProcessSpawn::InheritOnlyHandleList inherit;
+    if (!inherit.Init({pipes.wrOut, pipes.wrErr, si.StartupInfo.hStdInput})) {
+        outError = "InitializeProcThreadAttributeList failed";
+        LOG_ERROR("SubprocessCapture: building the inherit-only handle list failed GetLastError=%lu",
+                  static_cast<unsigned long>(GetLastError()));
+        return FALSE;
+    }
+    si.lpAttributeList = static_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(inherit.AttributeList());
+
+    std::wstring envBlock = BuildWindowsEnvBlock(opts);
+    LPVOID envPtr = envBlock.empty() ? nullptr : static_cast<LPVOID>(&envBlock[0]);
+
+    // Working directory. Empty = inherit.
+    std::wstring cwdW = Utf8ToWide(opts.cwd);
+    LPCWSTR cwdPtr = opts.cwd.empty() ? nullptr : cwdW.c_str();
+
+    std::vector<wchar_t> mutableCmd(cmdLine.begin(), cmdLine.end());
+    mutableCmd.push_back(L'\0');
+    // CREATE_UNICODE_ENVIRONMENT — pairs with the UTF-16 env block built
+    // above (envPtr points at a wchar_t buffer). Without this flag,
+    // CreateProcessW interprets the buffer as ANSI and corrupts every
+    // non-ASCII byte in keys or values (Unicode paths, locale-translated
+    // user-dirs, GH_TOKEN containing high-bit bytes, etc).
+    // EXTENDED_STARTUPINFO_PRESENT — pairs with si.lpAttributeList (the handle list).
+    return CreateProcessW(appName.c_str(), mutableCmd.data(), nullptr, nullptr, TRUE,
+                          CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT, envPtr, cwdPtr,
+                          &si.StartupInfo, &pi);
+}
+
 bool RunWindows(const CaptureOptions& opts, CaptureResult& out, std::string& outError) {
     const std::wstring appName = ResolveApplicationName(opts.argv0);
     if (appName.empty()) {
@@ -399,36 +442,15 @@ bool RunWindows(const CaptureOptions& opts, CaptureResult& out, std::string& out
         return false;
     }
 
-    STARTUPINFOW si{};
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
-    si.wShowWindow = SW_HIDE;
-    si.hStdOutput = pipes.wrOut;
-    si.hStdError = pipes.wrErr;
-    si.hStdInput = (pipes.nullIn != INVALID_HANDLE_VALUE) ? pipes.nullIn : GetStdHandle(STD_INPUT_HANDLE);
-
-    std::wstring envBlock = BuildWindowsEnvBlock(opts);
-    LPVOID envPtr = envBlock.empty() ? nullptr : static_cast<LPVOID>(&envBlock[0]);
-
-    // Working directory. Empty = inherit.
-    std::wstring cwdW = Utf8ToWide(opts.cwd);
-    LPCWSTR cwdPtr = opts.cwd.empty() ? nullptr : cwdW.c_str();
-
     PROCESS_INFORMATION pi{};
-    std::vector<wchar_t> mutableCmd(cmdLine.begin(), cmdLine.end());
-    mutableCmd.push_back(L'\0');
-    // CREATE_UNICODE_ENVIRONMENT — pairs with the UTF-16 env block built
-    // above (envPtr points at a wchar_t buffer). Without this flag,
-    // CreateProcessW interprets the buffer as ANSI and corrupts every
-    // non-ASCII byte in keys or values (Unicode paths, locale-translated
-    // user-dirs, GH_TOKEN containing high-bit bytes, etc).
-    const BOOL ok = CreateProcessW(appName.c_str(), mutableCmd.data(), nullptr, nullptr, TRUE,
-                                   CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, envPtr, cwdPtr, &si, &pi);
+    const BOOL ok = StartWindowsChild(opts, appName, cmdLine, pipes, pi, outError);
     pipes.CloseWriteEnds();
     if (!ok) {
-        const unsigned long err = static_cast<unsigned long>(GetLastError());
-        outError = "CreateProcessW failed";
-        LOG_ERROR("SubprocessCapture: CreateProcessW failed GetLastError=%lu", err);
+        if (outError.empty()) { // a handle-list failure already set + logged its own error
+            const unsigned long err = static_cast<unsigned long>(GetLastError());
+            outError = "CreateProcessW failed";
+            LOG_ERROR("SubprocessCapture: CreateProcessW failed GetLastError=%lu", err);
+        }
         return false;
     }
 
@@ -495,13 +517,13 @@ bool RunWindows(const CaptureOptions& opts, CaptureResult& out, std::string& out
 // non-empty, the child sees ONLY the supplied entries, the env allow-list
 // path. clearenv is POSIX.1-2024 and glibc; on systems without it the additive
 // path remains the documented fallback.
-void PosixChildExec(const CaptureOptions& opts, int* pipeOutFds, int* pipeErrFds) {
+void PosixChildExec(const CaptureOptions& opts, int* pipeOutFds, int* pipeErrFds, int fdSweepLimit) {
     dup2(pipeOutFds[1], STDOUT_FILENO);
     dup2(pipeErrFds[1], STDERR_FILENO);
-    close(pipeOutFds[0]);
-    close(pipeOutFds[1]);
-    close(pipeErrFds[0]);
-    close(pipeErrFds[1]);
+    // Everything above stderr goes, the four pipe ends included: a sibling
+    // capture's pipe (another thread's Run) or any other descriptor the parent
+    // holds without close-on-exec must not stay open for this child's lifetime.
+    ChildProcessSpawn::CloseDescriptorsFromInChild(STDERR_FILENO + 1, fdSweepLimit);
     if (!opts.cwd.empty()) {
         if (chdir(opts.cwd.c_str()) != 0) {
             _exit(126);
@@ -686,6 +708,7 @@ bool RunPosix(const CaptureOptions& opts, CaptureResult& out, std::string& outEr
         close(pipeOutFds[1]);
         return false;
     }
+    const int fdSweepLimit = ChildProcessSpawn::DescriptorSweepLimit(); // sysconf: parent side only
     const pid_t child = fork();
     if (child < 0) {
         outError = std::string("fork() failed: ") + std::strerror(errno);
@@ -697,7 +720,7 @@ bool RunPosix(const CaptureOptions& opts, CaptureResult& out, std::string& outEr
         return false;
     }
     if (child == 0) {
-        PosixChildExec(opts, pipeOutFds, pipeErrFds);
+        PosixChildExec(opts, pipeOutFds, pipeErrFds, fdSweepLimit);
     }
 
     close(pipeOutFds[1]);

@@ -1669,6 +1669,9 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/MarkdownPreviewRender.cpp"
     Core/SubprocessCapturePure.test.cpp
     Core/SubprocessCapture.test.cpp
+    # Detached-spawn handle isolation (infra 2026-12-11-bucket-e-timeout-520-does-not-bound-
+    # spawn-child): the child inherits only its stdio, never the parent's capture pipe.
+    Core/ChildProcessSpawn.test.cpp
     # Wide-char argv quoting for the p4v/p4vc launcher — canonical
     # CommandLineToArgvW backslash-run doubling (trailing-backslash + embedded-
     # quote injection fix). Header-only pure helper, no production .cpp to link.
@@ -1699,6 +1702,7 @@ add_executable(SmatchetTests
     Core/FieldPreviewLinePure.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/SubprocessCapturePure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/SubprocessCapture.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/ChildProcessSpawn.cpp"
     Plugins/Mcp/McpRequestParser.test.cpp
     Plugins/Mcp/McpEnvelope.test.cpp
     Plugins/Mcp/McpToolSchemas.test.cpp
@@ -2418,7 +2422,7 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     )
 endif()
 
-# Helper executables for SubprocessCapture.test.cpp. These are tiny
+# Helper executables for SubprocessCapture.test.cpp + ChildProcessSpawn.test.cpp. These are tiny
 # stdlib-only binaries the doctest spawns to exercise exit codes, timeouts,
 # cancel tokens, and stdout caps without depending on platform shell
 # builtins. The resolved binary directory is threaded into SmatchetTests as

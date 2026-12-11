@@ -1,6 +1,7 @@
 #include "CliCommandRunner.h"
 #include "CliCommandRunner_Internal.h"
 
+#include "ChildProcessSpawn.h"
 #include "CliArgCoercion.h"
 #include "StandaloneAppBootstrap.h"
 
@@ -42,7 +43,6 @@
 #include <thread>
 #include <vector>
 #if !defined(_WIN32)
-#include <fcntl.h>
 #include <signal.h>
 #include <sys/wait.h> // waitpid(WNOHANG) — PollSpawnedChild liveness probe
 #include <unistd.h>
@@ -286,119 +286,40 @@ bool LaunchEphemeralInstance(const std::string& exePath, int port, SpawnedChild*
                              const std::string& authToken) {
     if (exePath.empty())
         return false;
-    const std::string portStr = std::to_string(port);
-    const std::string logPath = ComputeSpawnLogPath(port);
-    if (outChild)
-        outChild->logPath = logPath;
     // main.cpp parses `--mcp-port <port>` as two separate argv entries (space-separated),
     // NOT `--mcp-port=<port>` — using the equals form would silently fall through.
-#if defined(_WIN32)
-    // CommandLineToArgvW handles quoted whitespace; pass space-separated tokens.
-    std::string cmdLine = "\"" + exePath + "\" --ephemeral --mcp-port " + portStr;
-    STARTUPINFOA si = {};
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESHOWWINDOW | STARTF_USESTDHANDLES;
-    si.wShowWindow = SW_HIDE;
-    SECURITY_ATTRIBUTES sa = {};
-    sa.nLength = sizeof(sa);
-    sa.bInheritHandle = TRUE;
-    // CREATE_NEW fails if the path already exists, so a pre-planted file or
-    // symlink at the (now random) path cannot be hijacked (audit #19). The
-    // random suffix makes a spurious collision negligible.
-    HANDLE hLog =
-        CreateFileA(logPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ, &sa, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (hLog == INVALID_HANDLE_VALUE) {
-        // Log capture failure is non-fatal — fall back to inheriting parent
-        // handles so the spawn still works, just with no captured diagnostics.
-        si.dwFlags &= ~STARTF_USESTDHANDLES;
-    } else {
-        si.hStdOutput = hLog;
-        si.hStdError = hLog;
-        si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-    }
-    PROCESS_INFORMATION pi = {};
-    // M1: hand the per-spawn MCP token to the child via an explicit merged environment
-    // block — NEVER by mutating the parent's own global env. The old path called
-    // SetEnvironmentVariableA on the parent around CreateProcessA, which (a) raced any
-    // concurrent thread reading the parent's env and (b) briefly exposed the secret in
-    // the long-lived parent's environment. Here we snapshot the parent's block, strip
-    // any inherited SMATCHET_MCP_SPAWN_TOKEN= entry, append our own, and pass it as
-    // lpEnvironment so only the child ever sees the token. When there is no token we
-    // pass nullptr (plain inherit) — the CLI parent carries no token of its own to leak.
-    std::vector<char> envBlock;
-    if (!authToken.empty()) {
-        char* parentEnv = GetEnvironmentStringsA();
-        if (parentEnv) {
-            for (const char* p = parentEnv; *p; p += std::strlen(p) + 1) {
-                const size_t len = std::strlen(p);
-                // Case-INSENSITIVE prefix match: Windows env-var names are case-insensitive
-                // (`smatchet_mcp_spawn_token=` and `SMATCHET_MCP_SPAWN_TOKEN=` name the same
-                // variable), so a case-mismatched inherited entry must be stripped too — a
-                // case-sensitive strncmp would leave a stale/attacker-planted duplicate in the
-                // child's block that resolves ahead of / alongside ours (CR security finding).
-                if (len >= 25 && _strnicmp(p, "SMATCHET_MCP_SPAWN_TOKEN=", 25) == 0)
-                    continue; // drop any inherited token entry — we set our own below
-                envBlock.insert(envBlock.end(), p, p + len + 1); // copy entry incl. its NUL
-            }
-            FreeEnvironmentStringsA(parentEnv);
-        }
-        const std::string tokenEntry = "SMATCHET_MCP_SPAWN_TOKEN=" + authToken;
-        envBlock.insert(envBlock.end(), tokenEntry.begin(), tokenEntry.end());
-        envBlock.push_back('\0'); // terminate the token entry
-        envBlock.push_back('\0'); // double-NUL terminate the block
-    }
-    LPVOID lpEnvironment = envBlock.empty() ? nullptr : static_cast<LPVOID>(envBlock.data());
-    BOOL ok = CreateProcessA(nullptr, &cmdLine[0], nullptr, nullptr, TRUE, 0, lpEnvironment, nullptr, &si, &pi);
-    if (hLog != INVALID_HANDLE_VALUE) {
-        CloseHandle(hLog); // child holds its own dup; parent can release.
-    }
-    if (ok) {
-        // Keep hProcess so the --spawn result wait can poll child liveness (the
-        // SpawnedChild dtor releases it); a discarded handle made a crashed child
-        // indistinguishable from a slow one. hThread is never queried — release now.
-        if (outChild)
-            outChild->processHandle = pi.hProcess;
-        else
-            CloseHandle(pi.hProcess);
-        CloseHandle(pi.hThread);
-    }
-    return ok != FALSE;
-#else
-    pid_t pid = fork();
-    if (pid < 0)
+    ChildProcessSpawn::DetachedSpawnRequest req;
+    req.exePath = exePath;
+    req.args = {"--ephemeral", "--mcp-port", std::to_string(port)};
+    // Child stdout/stderr go to a per-spawn log so they survive the parent's --spawn
+    // redirection. The child inherits ONLY that log and a null stdin — never the
+    // parent's own stdout/stderr, whose inherited write end kept a caller's `$(...)`
+    // capture open after the parent exited (infra 2026-12-11-bucket-e-timeout-520-
+    // does-not-bound-spawn-child). The child reports results over its MCP port.
+    req.logPath = ComputeSpawnLogPath(port);
+    // M1: the per-spawn MCP token reaches the child through the child's environment
+    // only — never by mutating the parent's own global env (which raced concurrent
+    // readers and briefly exposed the secret in the long-lived parent). An inherited
+    // SMATCHET_MCP_SPAWN_TOKEN entry (case-insensitively on Windows) is replaced, so
+    // a stale or planted duplicate cannot resolve ahead of ours.
+    if (!authToken.empty())
+        req.extraEnv.emplace_back("SMATCHET_MCP_SPAWN_TOKEN", authToken);
+
+    ChildProcessSpawn::DetachedSpawnResult spawned;
+    if (!ChildProcessSpawn::SpawnDetached(req, spawned))
         return false;
-    if (pid == 0) {
-        setsid();
-        // Redirect stdout + stderr to the log file. open() returns -1 on
-        // failure; in that case stdio falls through to whatever the parent had.
-        // O_EXCL|O_CREAT refuses to open a path that already exists, and
-        // O_NOFOLLOW refuses a symlink at the final component, so a pre-planted
-        // file or symlink at the (now random) path can't redirect the write
-        // (audit #19 — symlink race). O_NOFOLLOW is POSIX.1-2008; guard it for
-        // the rare host that lacks the macro.
-#ifndef O_NOFOLLOW
-#define O_NOFOLLOW 0
+    // Keep the process handle / pid so the --spawn result wait can poll child
+    // liveness (the SpawnedChild dtor releases the handle); a discarded handle made
+    // a crashed child indistinguishable from a slow one.
+    SpawnedChild child;
+    child.processHandle = spawned.processHandle;
+#if !defined(_WIN32)
+    child.pid = spawned.pid; // waitpid(WNOHANG) liveness — setsid detaches the session, not the parent link
 #endif
-        int fd = open(logPath.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
-        if (fd >= 0) {
-            dup2(fd, STDOUT_FILENO);
-            dup2(fd, STDERR_FILENO);
-            close(fd);
-        }
-        // Hand the per-spawn MCP token to the child via its environment. Done in
-        // the forked child (before execv) so the parent's own env is never touched.
-        if (!authToken.empty())
-            setenv("SMATCHET_MCP_SPAWN_TOKEN", authToken.c_str(), 1);
-        const char* args[] = {exePath.c_str(), "--ephemeral", "--mcp-port", portStr.c_str(), nullptr};
-        execv(exePath.c_str(), const_cast<char* const*>(args));
-        _exit(1);
-    }
-    // Parent: keep the pid so the --spawn result wait can waitpid(WNOHANG) for
-    // liveness (setsid detaches the session, not the parent/child relation).
+    child.logPath = spawned.logCaptured ? req.logPath : std::string();
     if (outChild)
-        outChild->pid = static_cast<long long>(pid);
-    return true;
-#endif
+        *outChild = std::move(child);
+    return true; // without outChild, `child` releases the process handle here
 }
 
 void PostAppQuitBestEffort(httplib::Client& cli) {
