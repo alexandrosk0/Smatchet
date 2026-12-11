@@ -278,10 +278,12 @@ class JiraClient : public ITrackerBackend,
     // cancel plumbing, #1529). A shared_ptr<atomic<bool>> so the token outlives a backend swap.
     std::shared_ptr<std::atomic<bool>> mutationCancel_;
 
-    // The site's attachment settings (GET /rest/api/3/attachment/meta), read on the first upload and kept for
-    // the session; a transport failure leaves it unread so the next upload asks again. Guarded by
-    // attachmentMetaMutex_.
+    // The site's attachment settings (GET /rest/api/3/attachment/meta), read on the first upload to a site and
+    // kept while uploads target that site; a transport failure leaves it unread so the next upload asks again.
+    // `attachmentMetaSite_` is the normalized base URL the settings were read from: an upload to any other site
+    // reads again. Guarded by attachmentMetaMutex_.
     std::mutex attachmentMetaMutex_;
+    std::string attachmentMetaSite_;
     bool attachmentMetaRead_ = false;
     bool attachmentsEnabled_ = true;
     std::uint64_t attachmentSiteLimitBytes_ = 0;

@@ -568,14 +568,15 @@ JiraClient::AttachFilesToIssue(const std::string& issueKey, const std::vector<st
 bool JiraClient::ResolveAttachmentUploadCap(const TrackerConfig& cfg, std::uint64_t& outCapBytes,
                                             std::string& outError) {
     outCapBytes = static_cast<std::uint64_t>(smatchet::limits::Get().AttachmentUploadMaxMiB) * 1024u * 1024u;
+    const std::string site = NormalizeBaseUrl(cfg.Domain);
     bool needRead = false;
     {
         std::lock_guard<std::mutex> lock(attachmentMetaMutex_);
-        needRead = !attachmentMetaRead_;
+        needRead = !attachmentMetaRead_ || attachmentMetaSite_ != site;
     }
     if (needRead) {
         // The GET runs without the lock held; two concurrent first uploads may both ask, which is harmless.
-        const std::string url = NormalizeBaseUrl(cfg.Domain) + "/rest/api/3/attachment/meta";
+        const std::string url = site + "/rest/api/3/attachment/meta";
         const std::shared_ptr<std::atomic<bool>> cancelTok = mutationCancel_;
         const std::function<bool()> cancelled =
             cancelTok ? std::function<bool()>([cancelTok]() { return cancelTok->load(); }) : std::function<bool()>();
@@ -591,14 +592,25 @@ bool JiraClient::ResolveAttachmentUploadCap(const TrackerConfig& cfg, std::uint6
                      static_cast<int>(response.status_code));
         }
         // Only a definitive answer is cached: a transient failure (5xx, 429, transport) asks again next upload.
+        std::lock_guard<std::mutex> lock(attachmentMetaMutex_);
         if (parsed || response.status_code == 404) {
-            std::lock_guard<std::mutex> lock(attachmentMetaMutex_);
+            attachmentMetaSite_ = site;
             attachmentMetaRead_ = true;
             attachmentsEnabled_ = parsed ? meta.Enabled : true;
             attachmentSiteLimitBytes_ = parsed ? meta.UploadLimitBytes : 0;
+        } else if (attachmentMetaSite_ != site) {
+            // Never apply another site's settings: with no answer from this site, only the configured cap holds.
+            attachmentMetaRead_ = false;
+            attachmentMetaSite_.clear();
+            attachmentsEnabled_ = true;
+            attachmentSiteLimitBytes_ = 0;
         }
     }
     std::lock_guard<std::mutex> lock(attachmentMetaMutex_);
+    if (attachmentMetaRead_ && attachmentMetaSite_ != site) {
+        // A concurrent upload to another site replaced the settings between the read and here.
+        return true;
+    }
     if (!attachmentsEnabled_) {
         outError = "Attachments are turned off on this Jira site.";
         return false;

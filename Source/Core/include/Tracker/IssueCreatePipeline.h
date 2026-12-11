@@ -43,8 +43,9 @@ struct IssueCreateResult {
     bool ReplayMayDuplicate = false;
     std::vector<std::string> MissingFieldIds;                            // populated when validation failed
     std::vector<std::pair<std::string, std::string>> AttachmentFailures; // path -> reason
-    /// Files not uploaded although the issue exists (empty when the backend has no attachment support:
-    /// those are reported through AttachmentFailures only, since a queued upload could never succeed).
+    /// Files not uploaded although the issue exists. Two kinds are reported through AttachmentFailures only,
+    /// never here: every file when the backend has no attachment support (a queued upload could never
+    /// succeed), and each file past `attachment_upload_max_files` (a queued upload would bypass the cap).
     std::vector<AttachmentUploadLeftover> AttachmentLeftovers;
     /// Staged ids of the files that were uploaded; the caller removes their staged copies.
     std::vector<std::string> UploadedStagedIds;

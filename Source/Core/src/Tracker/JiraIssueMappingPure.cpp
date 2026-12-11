@@ -573,24 +573,45 @@ std::int64_t DaysFromCivil(int y, int m, int d) {
     return era * 146097 + doe - 719468;
 }
 
-int ParseUtcOffsetSec(const std::string& iso, std::size_t pos) {
-    if (pos >= iso.size() || iso[pos] == 'Z') {
-        return 0;
+bool IsLeapYear(int y) { return (y % 4 == 0 && y % 100 != 0) || y % 400 == 0; }
+
+int DaysInMonth(int y, int m) {
+    static const int kDays[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    return m == 2 && IsLeapYear(y) ? 29 : kDays[m - 1];
+}
+
+// The UTC offset that ends an ISO-8601 timestamp at `pos`: nothing, `Z`, `±HH`, `±HHMM` or `±HH:MM`, with
+// nothing after it. False for any other text, so a malformed offset never reads as UTC.
+bool ParseUtcOffsetSec(const std::string& iso, std::size_t pos, int& outSec) {
+    outSec = 0;
+    if (pos == iso.size()) {
+        return true;
+    }
+    if (iso[pos] == 'Z') {
+        return pos + 1 == iso.size();
     }
     if (iso[pos] != '+' && iso[pos] != '-') {
-        return 0;
+        return false;
     }
     const int sign = iso[pos] == '-' ? -1 : 1;
     int hh = 0;
     int mm = 0;
     if (!ReadDigits(iso, pos + 1, 2, hh)) {
-        return 0;
+        return false;
     }
-    const std::size_t mmPos = (pos + 3 < iso.size() && iso[pos + 3] == ':') ? pos + 4 : pos + 3;
-    if (!ReadDigits(iso, mmPos, 2, mm)) {
-        mm = 0;
+    std::size_t end = pos + 3;
+    if (end < iso.size()) {
+        const std::size_t mmPos = iso[end] == ':' ? end + 1 : end;
+        if (!ReadDigits(iso, mmPos, 2, mm)) {
+            return false;
+        }
+        end = mmPos + 2;
     }
-    return sign * (hh * 3600 + mm * 60);
+    if (end != iso.size() || hh > 23 || mm > 59) {
+        return false;
+    }
+    outSec = sign * (hh * 3600 + mm * 60);
+    return true;
 }
 
 bool ParseOneJiraAttachment(const nlohmann::json& item, TrackerIssueAttachment& out) {
@@ -637,7 +658,7 @@ std::int64_t ParseJiraTimestampToUnixSec(const std::string& iso) {
         !ReadDigits(iso, 14, 2, mi) || iso[16] != ':' || !ReadDigits(iso, 17, 2, se)) {
         return 0;
     }
-    if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || se > 60) {
+    if (mo < 1 || mo > 12 || d < 1 || d > DaysInMonth(y, mo) || h > 23 || mi > 59 || se > 60) {
         return 0;
     }
     std::size_t pos = 19;
@@ -647,8 +668,12 @@ std::int64_t ParseJiraTimestampToUnixSec(const std::string& iso) {
             ++pos;
         }
     }
+    int offsetSec = 0;
+    if (!ParseUtcOffsetSec(iso, pos, offsetSec)) {
+        return 0;
+    }
     const std::int64_t local = DaysFromCivil(y, mo, d) * 86400 + h * 3600 + mi * 60 + se;
-    return local - ParseUtcOffsetSec(iso, pos);
+    return local - offsetSec;
 }
 
 bool ParseJiraAttachments(const nlohmann::json& j, std::vector<TrackerIssueAttachment>& out) {

@@ -8,6 +8,7 @@
 #include "ISyncCache.h"
 #include "Logger.h"
 #include "StringUtil.h"
+#include "TunableLimits.h"
 
 #include <algorithm>
 #include <unordered_set>
@@ -160,8 +161,22 @@ void ApplyPostIssueAttachmentStep(ITrackerIssueMutations& client, const std::str
         return;
     }
     const bool supported = client.SupportsAttachments();
+    const auto maxFiles = static_cast<std::size_t>(smatchet::limits::Get().AttachmentUploadMaxFiles);
+    std::size_t considered = 0;
     for (const auto& a : draft.StagedAttachments) {
         if (a.AbsPath.empty() && a.StagedId.empty()) {
+            continue;
+        }
+        const std::string& label = a.AbsPath.empty() ? a.StagedId : a.AbsPath;
+        if (!supported) {
+            // No queue row: an upload to this backend could never succeed (Lua / bulk import reach this path).
+            result.AttachmentFailures.emplace_back(label, "This tracker does not accept attachments from Smatchet.");
+            continue;
+        }
+        if (++considered > maxFiles) {
+            // No queue row: a queued upload would bypass the per-submit file cap.
+            result.AttachmentFailures.emplace_back(label, "More than " + std::to_string(maxFiles) +
+                                                              " files were attached; this one was not uploaded.");
             continue;
         }
         if (a.AbsPath.empty()) {
@@ -170,12 +185,6 @@ void ApplyPostIssueAttachmentStep(ITrackerIssueMutations& client, const std::str
             missing.RequestNotSent = true;
             result.AttachmentFailures.emplace_back(a.StagedId, missing.Detail);
             result.AttachmentLeftovers.push_back(AttachmentUploadLeftover{a, missing});
-            continue;
-        }
-        if (!supported) {
-            // No queue row: an upload to this backend could never succeed (Lua / bulk import reach this path).
-            result.AttachmentFailures.emplace_back(a.AbsPath,
-                                                   "This tracker does not accept attachments from Smatchet.");
             continue;
         }
         Result<TrackerIssueAttachment, TrackerError> uploaded = client.UploadIssueAttachment(issueKey, a.AbsPath);

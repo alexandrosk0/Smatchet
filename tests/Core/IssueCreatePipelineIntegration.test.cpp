@@ -12,6 +12,7 @@
 
 #include "../support/FakeTrackerClient.h"
 #include "../support/FakeSyncCache.h"
+#include "../support/ScopedLimits.h"
 
 #include "ConfigManager.h"
 #include "ITrackerCollaboration.h"
@@ -370,6 +371,54 @@ TEST_CASE("IssueCreatePipeline: a staged attachment with no file is a leftover, 
     CHECK(result.AttachmentLeftovers[0].Attachment.StagedId == "sid-only");
     CHECK(result.AttachmentLeftovers[0].Error.RequestNotSent);
     CHECK(client.UploadAttachmentCalls().empty());
+}
+
+TEST_CASE("IssueCreatePipeline: an unsupported backend reports a path-less staged file without a leftover") {
+    FakeTrackerClient client;
+    client.SetSupportsAttachments(false);
+    client.SetBuildCreatePayloadResult(true, nlohmann::json::object());
+    client.EnqueueCreateIssueSuccess("PROJ-12");
+
+    FakeCacheFixture fix;
+    IssueDraft draft = MakeBasicCreateDraft();
+    StagedAttachment a;
+    a.StagedId = "sid-only";
+    draft.StagedAttachments.push_back(a);
+
+    auto result = IssueCreatePipeline::Run(client, fix.Get(), "Jira", draft, EmptyRequired(), BasicCatalog());
+    CHECK(result.Ok);
+    REQUIRE(result.AttachmentFailures.size() == 1);
+    CHECK(result.AttachmentFailures[0].first == "sid-only");
+    CHECK(result.AttachmentLeftovers.empty());
+    CHECK(client.UploadAttachmentCalls().empty());
+}
+
+TEST_CASE("IssueCreatePipeline: files past attachment_upload_max_files are reported, not uploaded or queued") {
+    smatchet_tests::ScopedLimits limits([](smatchet::limits::LimitsConfig& l) { l.AttachmentUploadMaxFiles = 2; });
+    FakeTrackerClient client;
+    client.SetBuildCreatePayloadResult(true, nlohmann::json::object());
+    client.EnqueueCreateIssueSuccess("PROJ-13");
+    client.EnqueueUploadAttachmentResult(TrackerError::Ok());
+    client.EnqueueUploadAttachmentResult(TrackerError::Ok());
+
+    FakeCacheFixture fix;
+    IssueDraft draft = MakeBasicCreateDraft();
+    StagedAttachment skipped; // neither path nor id: not a file, so it does not count against the cap
+    draft.StagedAttachments.push_back(skipped);
+    for (const char* id : {"id1", "id2", "id3"}) {
+        StagedAttachment s;
+        s.AbsPath = std::string("/store/") + id + "/f.bin";
+        s.StagedId = id;
+        draft.StagedAttachments.push_back(s);
+    }
+
+    auto result = IssueCreatePipeline::Run(client, fix.Get(), "Jira", draft, EmptyRequired(), BasicCatalog());
+    REQUIRE(result.Ok);
+    CHECK(result.UploadedStagedIds == std::vector<std::string>{"id1", "id2"});
+    REQUIRE(result.AttachmentFailures.size() == 1);
+    CHECK(result.AttachmentFailures[0].first == "/store/id3/f.bin");
+    CHECK(result.AttachmentLeftovers.empty());
+    CHECK(client.UploadAttachmentCalls().size() == 2);
 }
 
 TEST_CASE("IssueCreatePipeline: create path applies status post-step and merges it into the cache") {

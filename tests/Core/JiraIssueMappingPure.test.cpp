@@ -1074,6 +1074,34 @@ TEST_CASE("ParseJiraTimestampToUnixSec handles offsets and rejects junk") {
     CHECK(ParseJiraTimestampToUnixSec("not a date at all!!") == 0);
 }
 
+TEST_CASE("ParseJiraTimestampToUnixSec rejects a malformed offset instead of reading it as UTC") {
+    using smatchet::jira::ParseJiraTimestampToUnixSec;
+    CHECK(ParseJiraTimestampToUnixSec("1970-01-01T00:00:00") == 0);
+    CHECK(ParseJiraTimestampToUnixSec("1970-01-01T02:00:00+02") == 0);
+    CHECK(ParseJiraTimestampToUnixSec("2026-01-01T00:00:00Z") == 1767225600);
+    CHECK(ParseJiraTimestampToUnixSec("2026-01-01T00:00:00+0000") == 1767225600);
+    CHECK(ParseJiraTimestampToUnixSec("2026-01-01T00:00:00+00:00") == 1767225600);
+    CHECK(ParseJiraTimestampToUnixSec("2026-01-01T00:00:00+oops") == 0);
+    CHECK(ParseJiraTimestampToUnixSec("2026-01-01T00:00:00+0") == 0);
+    CHECK(ParseJiraTimestampToUnixSec("2026-01-01T00:00:00+01:0") == 0);
+    CHECK(ParseJiraTimestampToUnixSec("2026-01-01T00:00:00+2400") == 0);
+    CHECK(ParseJiraTimestampToUnixSec("2026-01-01T00:00:00+0160") == 0);
+    CHECK(ParseJiraTimestampToUnixSec("2026-01-01T00:00:00Zjunk") == 0);
+    CHECK(ParseJiraTimestampToUnixSec("2026-01-01T00:00:00+0100x") == 0);
+    CHECK(ParseJiraTimestampToUnixSec("2026-01-01T00:00:00.5x") == 0);
+}
+
+TEST_CASE("ParseJiraTimestampToUnixSec rejects impossible calendar dates and keeps leap days") {
+    using smatchet::jira::ParseJiraTimestampToUnixSec;
+    CHECK(ParseJiraTimestampToUnixSec("2026-02-31T00:00:00Z") == 0);
+    CHECK(ParseJiraTimestampToUnixSec("2026-04-31T00:00:00Z") == 0);
+    CHECK(ParseJiraTimestampToUnixSec("2026-02-29T00:00:00Z") == 0);
+    CHECK(ParseJiraTimestampToUnixSec("1900-02-29T00:00:00Z") == 0);
+    CHECK(ParseJiraTimestampToUnixSec("2024-02-29T00:00:00Z") == 1709164800);
+    CHECK(ParseJiraTimestampToUnixSec("2000-02-29T00:00:00Z") == 951782400);
+    CHECK(ParseJiraTimestampToUnixSec("2026-12-31T23:59:59Z") == 1798761599);
+}
+
 TEST_CASE("ParseJiraAttachmentMeta: enabled, disabled, limit absent, malformed") {
     using smatchet::jira::JiraAttachmentMeta;
     using smatchet::jira::ParseJiraAttachmentMeta;

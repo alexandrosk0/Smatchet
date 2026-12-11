@@ -104,7 +104,16 @@ TEST_CASE("ClassifyMultipartUploadFailure never calls a possibly-sent upload not
     SUBCASE("a connect failure keeps the not-sent classification") {
         upload.Response.status_code = 0;
         upload.Response.error = cpr::Error(CURLE_COULDNT_CONNECT, std::string("refused"));
-        CHECK(ClassifyMultipartUploadFailure(upload, false, "detail").Kind == TrackerErrorKind::Transport);
+        const TrackerError err = ClassifyMultipartUploadFailure(upload, false, "detail");
+        CHECK(err.Kind == TrackerErrorKind::Transport);
+        CHECK(err.RequestNotSent);
+    }
+    SUBCASE("a timeout with no status and no byte counted may have reached the tracker") {
+        upload.Response.status_code = 0;
+        upload.Response.error = cpr::Error(CURLE_OPERATION_TIMEDOUT, std::string("timeout"));
+        const TrackerError err = ClassifyMultipartUploadFailure(upload, false, "detail");
+        CHECK(err.Kind == TrackerErrorKind::Transport);
+        CHECK_FALSE(err.RequestNotSent);
     }
     SUBCASE("a cancel before any byte is Cancelled") {
         upload.Response.status_code = 0;
