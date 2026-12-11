@@ -20,7 +20,10 @@
 #include "FileIo.h"
 #include <windows.h>
 #include <shellapi.h>
-#elif defined(__APPLE__) || defined(__linux__)
+#elif defined(__APPLE__) || (defined(__linux__) && !defined(__ANDROID__))
+// Desktop POSIX only. Android defines __linux__ but has no xdg-open, and posix_spawnp needs API 28 (the
+// minimum here is 24), so an Android build takes the "no opener" branch and relies on its host handler.
+#define SMATCHET_URL_OPENER_POSIX 1
 #include <mutex>
 #include <spawn.h>
 #include <sys/types.h>
@@ -36,7 +39,7 @@ namespace {
 using smatchet::urlpolicy::ExternalUrlCheck;
 using smatchet::urlpolicy::ExternalUrlVerdict;
 
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(SMATCHET_URL_OPENER_POSIX)
 
 // Opener children not yet reaped. posix_spawnp does not copy the page tables the way fork() does, so the
 // launch itself costs the UI thread little; the child is then reaped without blocking (WNOHANG) on the next
@@ -156,12 +159,12 @@ bool LaunchChecked(const std::string& url, const char* caller) {
 #else
 #if defined(__APPLE__)
     const char* const opener = "open";
-#elif defined(__linux__)
+#elif defined(SMATCHET_URL_OPENER_POSIX)
     const char* const opener = "xdg-open";
 #else
     const char* const opener = nullptr;
 #endif
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(SMATCHET_URL_OPENER_POSIX)
     // The policy check guarantees the URL starts with a scheme letter, so it can never be read as an option.
     if (LaunchCommandNoShell(opener, url)) {
         return true;
