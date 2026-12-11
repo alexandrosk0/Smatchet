@@ -1356,8 +1356,9 @@ class AppController : public IAppThreading,
     /// are only forward-declared here; callers include FieldEditPipelineService.h.
     FieldEditCommitOutcome CommitOrQueueFieldEdit(const FieldEditCommitRequest& req);
     /// Shutdown, UI thread (#2448): keep the grid edits a quit left unsent. ~AppController queues them on a worker
-    /// once every commit worker is joined, so they replay on the next start. A second call replaces the first.
-    void StashUnsentFieldEdits(UnsentFieldEdits edits);
+    /// once every commit worker is joined, so they replay on the next start. Returns the stash it replaces (empty
+    /// unless a stash was already held).
+    UnsentFieldEdits StashUnsentFieldEdits(UnsentFieldEdits edits);
     /// Apply a saved or queued edit to `target`'s pane (UI thread; see FieldEditPipelineService).
     VoidResult ApplyFieldEditResult(const PendingActionTarget& target, const std::string& issueId,
                                     const FieldEditResult& result);

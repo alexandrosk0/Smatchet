@@ -218,7 +218,11 @@ static void QueueUnsentFieldEditsOnWorker(FieldEditPipelineService* service, con
     } catch (const std::system_error& ex) {
         // No thread can be made. No frame runs any more, so this thread is the only one left to save the edits on.
         LOG_WARN("cache.shutdown: no worker for the unsent field edits (%s); queueing them on this thread", ex.what());
-        (void)QueueUnsentFieldEdits(svc, edits);
+        try {
+            (void)QueueUnsentFieldEdits(svc, edits);
+        } catch (...) { // a throw out of ~AppController would terminate
+            LOG_ERROR("cache.shutdown: queueing the unsent field edits on this thread failed; they are lost");
+        }
         return;
     } catch (const std::exception& ex) { // a throw out of ~AppController would terminate
         LOG_ERROR("cache.shutdown: the unsent field edits could not be queued and are lost: %s", ex.what());
@@ -237,7 +241,11 @@ static void QueueUnsentFieldEditsOnWorker(FieldEditPipelineService* service, con
             std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count()));
 }
 
-void AppController::StashUnsentFieldEdits(UnsentFieldEdits edits) { impl_->unsentFieldEdits_ = std::move(edits); }
+UnsentFieldEdits AppController::StashUnsentFieldEdits(UnsentFieldEdits edits) {
+    UnsentFieldEdits previous = std::move(impl_->unsentFieldEdits_);
+    impl_->unsentFieldEdits_ = std::move(edits);
+    return previous;
+}
 
 AppController::~AppController() {
     // Shutdown ordering matters here — every background thread that can post to mainThreadDispatcher

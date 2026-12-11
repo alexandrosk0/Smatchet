@@ -881,11 +881,24 @@ static void RegisterShutdownHandOff(ImGuiTestEngine* engine) {
         const long long elapsedMs = static_cast<long long>(
             std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count());
 
-        // Never let the stash reach this test app's own teardown: it would queue 1,000 rows into the test cache.
-        env.App->StashUnsentFieldEdits(UnsentFieldEdits());
+        // Take the stash back: what arrived is checked here, and the test app's own teardown must not queue 1,000 rows
+        // into the test cache.
+        const UnsentFieldEdits handedOff = env.App->StashUnsentFieldEdits(UnsentFieldEdits());
         ctx->LogInfo("shutdown hand-off of %zu rows took %lld ms", kRows, elapsedMs);
         IM_CHECK_NO_RET(g_ui.queuedFieldEdits.empty());
         IM_CHECK_NO_RET(elapsedMs < 100);
+        IM_CHECK_NO_RET(!handedOff.InFlightStarted); // nothing was in flight
+        BULK_REQUIRE(handedOff.Waiting.size() == kRows);
+        for (std::size_t i = 0; i < kRows; ++i) {
+            const FieldEditCommitRequest& req = handedOff.Waiting[i];
+            const bool sameRow = req.IssueId == tickets[i % tickets.size()].id && req.Field.Id == kPriorityField &&
+                                 req.Values == std::vector<std::string>{"High"} && req.Target.PaneId == target.PaneId &&
+                                 req.Target.BackendKey == target.BackendKey;
+            IM_CHECK_NO_RET(sameRow); // every row, in the order it was waiting, bound to the pane it was made in
+            if (!sameRow) {
+                break;
+            }
+        }
     };
 }
 
