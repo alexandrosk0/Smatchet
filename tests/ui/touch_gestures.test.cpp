@@ -380,6 +380,12 @@ void MouseTakesOver(ImGuiTestContext* ctx) {
     ctx->Yield(3);
 }
 
+// Touch sizing changes only once the double-tap window after a tap has closed (a re-layout between
+// the two taps of a double-tap would lose the double-click), so wait it out before reading the layout.
+void WaitPastDoubleTapWindow(ImGuiTestContext* ctx) {
+    ctx->SleepNoSkip(SmatchetTouchGesturePure::GestureConfig().doubleTapSeconds + 0.1f, kStep);
+}
+
 // Where things sit on screen, compared across input switches.
 struct LayoutSnapshot {
     ImVec2 framedMin;
@@ -434,7 +440,7 @@ void RegisterTouchSizing(ImGuiTestEngine* engine) {
         // First touch: the one layout change, to touch-sized targets.
         ctx->RunFlags |= ImGuiTestRunFlags_EnableRawInputs;
         Tap(ctx, g_touch.emptyPoint);
-        Step(ctx, 3);
+        WaitPastDoubleTapWindow(ctx);
         IM_CHECK(Router(ctx)->WantsTouchSizing());
         IM_CHECK_GT(ImGui::GetStyle().TouchExtraPadding.x, 0.0f);
         IM_CHECK_GE(ImGui::GetStyle().ScrollbarSize, SmatchetTouchSizingPure::kTouchScrollbarSizePx);
@@ -449,7 +455,7 @@ void RegisterTouchSizing(ImGuiTestEngine* engine) {
         // mouse -> touch: nothing moves either.
         ctx->RunFlags |= ImGuiTestRunFlags_EnableRawInputs;
         Tap(ctx, g_touch.emptyPoint);
-        Step(ctx, 3);
+        WaitPastDoubleTapWindow(ctx);
         IM_CHECK(Router(ctx)->WantsTouchSizing());
         CheckSameLayout(touchLayout, TakeLayout());
 
