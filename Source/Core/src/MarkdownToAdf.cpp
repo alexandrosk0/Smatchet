@@ -299,6 +299,9 @@ int AdfEnterSpan(MD_SPANTYPE type, void* detail, void* userdata) {
         break;
     case MD_SPAN_A: {
         const std::string href = MdLinkHref(detail);
+        if (BeginLinkSpan(b, href, IsMdAutolink(detail))) {
+            break; // a mention token: its text is captured and emitted as one node on leave
+        }
         b.markStack.push_back({{"type", "link"}, {"attrs", {{"href", href}}}});
         break;
     }
@@ -311,6 +314,18 @@ int AdfEnterSpan(MD_SPANTYPE type, void* detail, void* userdata) {
     return 0;
 }
 
+// A closed mention token. A valid id becomes one ADF `mention` node (ADF carries no marks on it, so any outer
+// emphasis is not applied); an invalid id leaves the display text as an ordinary run, never a link to `mention:`.
+static void AdfEmitMention(AdfBuilder& b) {
+    const MdMentionCapture& m = b.mention;
+    if (!m.validId) {
+        AdfEmitText(b, m.text);
+        return;
+    }
+    const std::string text = m.text.empty() ? std::string("@") + m.id : m.text;
+    b.topContent()->push_back(json{{"type", "mention"}, {"attrs", {{"id", m.id}, {"text", text}}}});
+}
+
 int AdfLeaveSpan(MD_SPANTYPE type, void* /*detail*/, void* userdata) {
     auto& b = *static_cast<AdfBuilder*>(userdata);
     switch (type) {
@@ -318,9 +333,21 @@ int AdfLeaveSpan(MD_SPANTYPE type, void* /*detail*/, void* userdata) {
     case MD_SPAN_STRONG:
     case MD_SPAN_DEL:
     case MD_SPAN_CODE:
-    case MD_SPAN_A:
         if (!b.markStack.empty())
             b.markStack.pop_back();
+        break;
+    case MD_SPAN_A:
+        switch (EndLinkSpan(b)) {
+        case MdLinkKind::Mention:
+            AdfEmitMention(b);
+            break;
+        case MdLinkKind::Suppressed:
+            break;
+        case MdLinkKind::Link:
+            if (!b.markStack.empty())
+                b.markStack.pop_back();
+            break;
+        }
         break;
     case MD_SPAN_IMG: {
         std::string src;
@@ -361,7 +388,7 @@ int AdfLeaveSpan(MD_SPANTYPE type, void* /*detail*/, void* userdata) {
 
 int AdfTextCallback(MD_TEXTTYPE type, const MD_CHAR* text, MD_SIZE size, void* userdata) {
     auto& b = *static_cast<AdfBuilder*>(userdata);
-    if (ConsumeNonEmittedMdText(b, "ADF", type, text, size)) {
+    if (ConsumeNonEmittedMdText(b, "ADF", type, text, size) || CaptureMentionText(b, type, text, size)) {
         return 0;
     }
 
