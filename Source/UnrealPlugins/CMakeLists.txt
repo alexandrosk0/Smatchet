@@ -86,6 +86,9 @@ if(WIN32)
                 "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/include/SmatchetDefaults.h"
                 "${_SMATCHET_UNREAL_INCLUDE_DIR}/SmatchetDefaults.h"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/include/ExternalUrlPolicyPure.h"
+                "${_SMATCHET_UNREAL_INCLUDE_DIR}/ExternalUrlPolicyPure.h"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 "${imgui_SOURCE_DIR}/imgui.h"
                 "${_SMATCHET_UNREAL_INCLUDE_DIR}/imgui.h"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
