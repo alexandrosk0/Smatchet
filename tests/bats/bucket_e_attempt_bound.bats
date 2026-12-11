@@ -34,16 +34,24 @@ setup() {
     REPO_ROOT="$(git rev-parse --show-toplevel)"
     export REPO_ROOT
     WF="$REPO_ROOT/.github/workflows/build-and-test.yml"
-    command -v timeout >/dev/null 2>&1 || skip "coreutils timeout not on PATH"
-    command -v setsid >/dev/null 2>&1 || skip "setsid not on PATH"
     PY3="$(command -v python3 || true)"
-    [ -n "$PY3" ] || skip "python3 not on PATH"
-    "$PY3" -c 'import yaml' 2>/dev/null || skip "PyYAML unavailable"
     SANDBOX="$(mktemp -d "${BATS_TMPDIR:-/tmp}/bucket-e-bound.XXXXXX")"
     export SANDBOX
     ORPHANS="$SANDBOX/orphans"
     export ORPHANS
     : > "$ORPHANS"
+}
+
+# Per-case prerequisites, so a host without one skips only the cases that need it (the wrapper
+# fails a run in which every case skipped).
+_need_yaml() {
+    [ -n "$PY3" ] || skip "python3 not on PATH"
+    "$PY3" -c 'import yaml' 2>/dev/null || skip "PyYAML unavailable"
+}
+_need_stub_host() {
+    _need_yaml
+    command -v timeout >/dev/null 2>&1 || skip "coreutils timeout not on PATH"
+    command -v setsid >/dev/null 2>&1 || skip "setsid not on PATH"
 }
 
 teardown() {
@@ -128,6 +136,7 @@ _run_step() {
 }
 
 @test "control: the old \$(timeout …) capture wedges when the --spawn child outlives a killed parent" {
+    _need_stub_host
     _mk_workspace
     _mk_exe 9
     local start=$SECONDS rc=0
@@ -140,6 +149,7 @@ _run_step() {
 }
 
 @test "a hung attempt is killed at its bound, logged as a timeout, reaped, and retried; all-hung ends broken" {
+    _need_stub_host
     _mk_workspace
     _mk_exe 9
     _run_step 120
@@ -159,6 +169,7 @@ _run_step() {
 }
 
 @test "a hung attempt 1 is retried and a clean attempt 2 is accepted" {
+    _need_stub_host
     _mk_workspace
     _mk_exe 1
     _run_step 120
@@ -173,22 +184,24 @@ _run_step() {
 }
 
 @test "lint: no workflow or CI-invoked script captures a --spawn run through a pipe" {
-    # Scripts the workflows run that start a --spawn CLI (directly or via exec).
-    local scripts=(
-        scripts/dev/test-ui-jira-deterministic-backend.sh
-        scripts/dev/test-ui-grid-search-apply.sh
-        scripts/dev/test-ui-grid-pane-windows.sh
-        scripts/dev/test-ui-bulk-field-edit.sh
-        scripts/dev/test-ui-grid-spreadsheet.sh
-        scripts/dev/test-ui-data-dependent-windows.sh
-        scripts/dev/test-screenshot-diff.sh
-        scripts/dev/perf-run.sh
-    )
-    run "$PY3" - "$REPO_ROOT" "${scripts[@]}" <<'EOF'
+    _need_yaml
+    run "$PY3" - "$REPO_ROOT" <<'EOF'
 import glob, os, re, sys, yaml
 
-root, scripts = sys.argv[1], sys.argv[2:]
-EXE = re.compile(r'Smatchet\.exe|\$\{?EXE\b|\$\{?exe\b')
+root = sys.argv[1]
+# Any exe reference: Smatchet.exe, $EXE, ${SMATCHET_EXE}, $exe_path, ...
+EXE = re.compile(r'Smatchet\.exe|\$\{?\w*(?:EXE|exe)\w*\b')
+SCRIPT = re.compile(r'scripts/dev/[\w.-]+\.sh')
+LOOP = re.compile(r'for\s+(\w+)\s+in\s+([^;\n]*)')
+EXEC = re.compile(r'exec\s+bash\s+"\$\(dirname\s+"\$0"\)/([\w.-]+\.sh)"')
+
+def scripts_run_by(text):
+    """scripts/dev/*.sh paths a run block names, incl. `for d in a b; ... scripts/dev/${d}.sh`."""
+    found = set(SCRIPT.findall(text))
+    for var, words in LOOP.findall(text):
+        if "scripts/dev/${%s}.sh" % var in text or "scripts/dev/$%s.sh" % var in text:
+            found.update("scripts/dev/%s.sh" % w for w in words.split())
+    return found
 
 def logical_lines(text):
     """Join backslash continuations; drop whole-line comments."""
@@ -250,18 +263,39 @@ def violations(text):
             i += 1
     return found
 
-bad = []
+bad, to_scan = [], set()
 for wf in sorted(glob.glob(os.path.join(root, ".github/workflows/*.yml"))):
     jobs = (yaml.safe_load(open(wf, encoding="utf-8")) or {}).get("jobs", {}) or {}
     for jname, job in jobs.items():
         for step in job.get("steps", []) or []:
             if str(step.get("shell", "bash")).startswith("pwsh") or str(step.get("shell", "")) == "powershell":
                 continue  # PowerShell smokes are bounded by Wait-Job -Timeout instead
-            for v in violations(step.get("run", "") or ""):
+            run_text = step.get("run", "") or ""
+            to_scan |= scripts_run_by(run_text)
+            for v in violations(run_text):
                 bad.append("%s :: %s :: %s" % (os.path.basename(wf), step.get("name", jname), v))
-for s in scripts:
-    for v in violations(open(os.path.join(root, s), encoding="utf-8").read()):
-        bad.append("%s :: %s" % (s, v))
+# Every script a workflow runs, following `exec bash "$(dirname "$0")/x.sh"` hand-offs.
+seen, spawning = set(), []
+while to_scan:
+    s = to_scan.pop()
+    path = os.path.join(root, s)
+    if s in seen or not os.path.isfile(path):
+        continue
+    seen.add(s)
+    text = open(path, encoding="utf-8").read()
+    to_scan |= {os.path.join(os.path.dirname(s), x) for x in EXEC.findall(text)}
+    if "--spawn" in text:
+        spawning.append(s)
+        for v in violations(text):
+            bad.append("%s :: %s" % (s, v))
+print("scanned %d workflow-run script(s) that start a --spawn CLI" % len(spawning))
+if os.path.isdir(os.path.join(root, "scripts")):
+    # The real repo: the discovery must still see the lanes this file was written for.
+    for must in ("scripts/dev/test-ui-jira-deterministic-backend.sh", "scripts/dev/test-ui-grid-spreadsheet.sh",
+                 "scripts/dev/test-screenshot-diff.sh", "scripts/dev/perf-run.sh",
+                 "scripts/dev/test-ui-sync-stall-visible-cue.sh"):
+        if must not in spawning:
+            bad.append("discovery lost %s" % must)
 for b in bad:
     print("PIPED --spawn CAPTURE: " + b)
 sys.exit(1 if bad else 0)
@@ -271,8 +305,9 @@ EOF
 }
 
 @test "lint self-test: the checker flags the pre-fix shapes" {
+    _need_yaml
     # Feed the lint's own scanner the shapes this file guards against, via a scratch workflow.
-    mkdir -p "$SANDBOX/repo/.github/workflows" "$SANDBOX/repo/scripts"
+    mkdir -p "$SANDBOX/repo/.github/workflows"
     cat > "$SANDBOX/repo/.github/workflows/w.yml" <<'EOF'
 jobs:
   j:
@@ -286,7 +321,7 @@ jobs:
           mapfile -t a < <(./build/Smatchet.exe cmd scenario.list --spawn --yes --quiet 2>/dev/null | grep -v '^$')
       - name: piped
         run: |
-          "$EXE" cmd app.version --spawn --yes 2>&1 | tee log
+          "$SMATCHET_EXE" cmd app.version --spawn --yes 2>&1 | tee log
       - name: fine
         run: |
           echo "launch: $EXE cmd app.version --spawn --yes"

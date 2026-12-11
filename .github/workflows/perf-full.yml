@@ -154,6 +154,7 @@ jobs:
           scen_list="$(mktemp)"
           ./build/ninja-iter-msvc/Smatchet.exe cmd scenario.list --spawn --yes --quiet >"$scen_list" 2>/dev/null </dev/null || true
           mapfile -t all_scen < <(grep -v '^$' "$scen_list" || true)
+          rm -f "$scen_list"
           if [ "${#all_scen[@]}" -eq 0 ]; then
             echo "FAIL: scenario.list returned no scenarios."
             exit 1

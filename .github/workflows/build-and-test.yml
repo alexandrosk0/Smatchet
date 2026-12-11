@@ -522,10 +522,15 @@ jobs:
           # hang-guard; then reap the child (infra 2026-12-11-bucket-e-timeout-520-does-not-bound-spawn-child).
           # shellcheck source=scripts/dev/lib/ui-test-driver.sh
           . scripts/dev/lib/ui-test-driver.sh
+          export UI_TEST_TAG=dx12-smoke
           ui_test_capture 60 "$EXE" cmd app.version --spawn --yes
           rc="$UI_TEST_RC"
           out="$UI_TEST_OUTPUT"
-          taskkill //F //IM Smatchet.exe //T >/dev/null 2>&1 || true
+          # Reap the --spawn child. taskkill exits 0 only when it killed something: a child still
+          # alive after the CLI returned (a teardown hang) is worth seeing, not silently cleaned up.
+          if taskkill //F //IM Smatchet.exe //T >/dev/null 2>&1; then
+            echo "::warning::dx12-smoke: a Smatchet.exe was still running after the CLI returned (rc=${UI_TEST_RC}); killed it."
+          fi
           printf '%s\n' "$out"
           # The DX12 init line ("DX12 renderer initialised (adapter: ..., WARP
           # software)") goes to the spawned child's log, not the parent CLI stdout;
@@ -1443,6 +1448,7 @@ jobs:
           # in silence (infra 2026-12-11-bucket-e-timeout-520-does-not-bound-spawn-child).
           # shellcheck source=scripts/dev/lib/ui-test-driver.sh
           . "${{ github.workspace }}/scripts/dev/lib/ui-test-driver.sh"
+          export UI_TEST_TAG=bucket-e
 
           # Retry-on-collapse, fail-closed on persistent collapse.
           #
@@ -1545,8 +1551,9 @@ jobs:
             rc="$UI_TEST_RC"
             out="$UI_TEST_OUTPUT"
             if ui_test_timed_out; then
-              # Killed at the outer bound: no envelope, so the parse below records a collapse
-              # (status=broken) and the loop retries it like one.
+              # Killed at the outer bound: no envelope, so the parse below falls back to the child
+              # log's `Tests Result` line when it has one (accepted as ok/fail, as on the CLI's own
+              # deadline path) and otherwise records a collapse (status=broken) that the loop retries.
               echo "::warning::bucket-E: attempt ${attempt}/${attempts} hit the ${attempt_bound_secs}s per-attempt bound (rc=${rc}); killed, reaping its process tree."
             fi
             # The parent has returned or been killed, so any surviving Smatchet.exe is this
@@ -2063,9 +2070,14 @@ jobs:
           # bound; then reap the child (infra 2026-12-11-bucket-e-timeout-520-does-not-bound-spawn-child).
           # shellcheck source=scripts/dev/lib/ui-test-driver.sh
           . "${{ github.workspace }}/scripts/dev/lib/ui-test-driver.sh"
+          export UI_TEST_TAG=mobile-texture-guard
           ui_test_capture 300 ./Smatchet.exe scenario.run --name=mobile-texture-guard --frames=8 --spawn --yes
           out="$UI_TEST_OUTPUT"
-          taskkill //F //IM Smatchet.exe //T >/dev/null 2>&1 || true
+          # Reap the --spawn child. taskkill exits 0 only when it killed something: a child still
+          # alive after the CLI returned (a teardown hang) is worth seeing, not silently cleaned up.
+          if taskkill //F //IM Smatchet.exe //T >/dev/null 2>&1; then
+            echo "::warning::mobile-texture-guard: a Smatchet.exe was still running after the CLI returned (rc=${UI_TEST_RC}); killed it."
+          fi
           echo "$out"
           # A non-zero exit (the timeout's 124/137 included) still fails the step, as it did when the
           # `bash -e` capture assignment returned it; the output is now printed first.
@@ -2180,10 +2192,15 @@ jobs:
           # hang-guard; then reap the child (infra 2026-12-11-bucket-e-timeout-520-does-not-bound-spawn-child).
           # shellcheck source=scripts/dev/lib/ui-test-driver.sh
           . scripts/dev/lib/ui-test-driver.sh
+          export UI_TEST_TAG=launch-smoke
           ui_test_capture 45 "$EXE" cmd app.version --spawn --yes
           rc="$UI_TEST_RC"
           out="$UI_TEST_OUTPUT"
-          taskkill //F //IM Smatchet.exe //T >/dev/null 2>&1 || true
+          # Reap the --spawn child. taskkill exits 0 only when it killed something: a child still
+          # alive after the CLI returned (a teardown hang) is worth seeing, not silently cleaned up.
+          if taskkill //F //IM Smatchet.exe //T >/dev/null 2>&1; then
+            echo "::warning::launch-smoke: a Smatchet.exe was still running after the CLI returned (rc=${UI_TEST_RC}); killed it."
+          fi
           printf '%s\n' "$out"
           if [ "$rc" -ne 0 ]; then
             if printf '%s\n' "$out" | grep -Eq '^\{.*"command"[[:space:]]*:[[:space:]]*"app\.version".*"ok"[[:space:]]*:[[:space:]]*true.*\}$'; then

@@ -79,6 +79,13 @@ while [ "$attempt" -le "$MAX_ATTEMPTS" ]; do
         --mcp-port="$PORT" ${UI_TEST_OUTLOG:+--outLog="$UI_TEST_OUTLOG"}
     RAW_OUTPUT="$UI_TEST_OUTPUT"
     echo "$RAW_OUTPUT" | tail -12
+    if ui_test_timed_out; then
+        # A killed run is a hang, not a warmup miss: retrying it here would stack up to
+        # MAX_ATTEMPTS bounds beside its live orphan. Fail; the CI loop reaps and retries.
+        echo "  killed at the ${RUN_TIMEOUT}s bound — not retried in-driver" >&2
+        PASSED="?"; FAILED="?"
+        break
+    fi
 
     JSON_LINE="$(echo "$RAW_OUTPUT" | grep -oE '\{.*\}' | tail -1 || true)"
     if [ -z "$JSON_LINE" ]; then

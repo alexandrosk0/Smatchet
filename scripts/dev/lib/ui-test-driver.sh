@@ -112,7 +112,8 @@ _UI_TEST_EXE_SOURCES=(Source/Core Source/Plugins Source/Standalone tests/ui
 # Seed for a configured profile (see ui_test_isolate_home --seed).
 UI_TEST_SEED_CONFIG='{"read_only_mode": false, "whisper_setup_completed": true, "backend_has_been_reachable": true}'
 
-_ui_test_tag() { basename "$0" .sh; }
+# UI_TEST_TAG names the caller in log lines where $0 is meaningless (a workflow step's temp script).
+_ui_test_tag() { if [ -n "${UI_TEST_TAG:-}" ]; then printf '%s\n' "$UI_TEST_TAG"; else basename "$0" .sh; fi; }
 
 ui_test_require_fresh_exe() {
     local exe="$1" tag exe_dir exe_abs out rc preset src

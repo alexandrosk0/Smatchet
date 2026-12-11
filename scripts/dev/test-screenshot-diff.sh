@@ -295,6 +295,11 @@ run_scenario() {
         --mcp-port="$TEST_PORT" \
         --spawn --yes
     out="$UI_TEST_OUTPUT"
+    # A killed run leaves its --spawn child holding $TEST_PORT, which would fail every later
+    # scenario as spawn-failed. Reap it where taskkill exists (the Windows CI runner).
+    if ui_test_timed_out && command -v taskkill >/dev/null 2>&1; then
+        taskkill //F //IM Smatchet.exe //T >/dev/null 2>&1 || true
+    fi
     echo "$out" | tail -20
 
     # Deterministic poll: the JSON outPath fires from OnFinish, while the
