@@ -1454,12 +1454,14 @@ void AppController::WarmIssueEditMetaAsync(const std::string& issueId) { editMet
 // The service owns the per-issue transitions cache and load/invalidate methods.
 // `transitions_` is constructed eagerly in Initialize, so it is non-null for every call after startup.
 
-struct TransitionsLookup AppController::GetAvailableTransitionsForIssue(const TransitionsQuery& query) const {
-    return transitions_->GetAvailableTransitions(query);
+struct TransitionsLookup AppController::GetAvailableTransitionsForIssue(const TransitionsQuery& query,
+                                                                        const PendingActionTarget& source) const {
+    return transitions_->GetAvailableTransitions(query, source);
 }
 
-void AppController::EnsureIssueTransitionsLoaded(const TransitionsQuery& query) const {
-    transitions_->EnsureIssueTransitionsLoaded(query);
+void AppController::EnsureIssueTransitionsLoaded(const TransitionsQuery& query,
+                                                 const PendingActionTarget& source) const {
+    transitions_->EnsureIssueTransitionsLoaded(query, source);
 }
 
 void AppController::InvalidateIssueTransitions(const std::string& issueId) {
