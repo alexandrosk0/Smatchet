@@ -957,9 +957,10 @@ jobs:
     # path without approaching the ~45-50 pipeline ceiling. Coverage unchanged.
     # No job-level continue-on-error (all-gates-blocking flip): infrastructure steps
     # (checkout / artifact download / Mesa install / lane-integrity) red the check
-    # for real. The one remaining mask is the per-scenario golden-diff STEP below —
-    # advisory BY DESIGN until CI-native goldens exist (goldens are per-developer
-    # GPU bootstraps; llvmpipe output diffing against them is not authoritative).
+    # for real. The per-scenario golden diff BLOCKS too: every golden is now a
+    # CI-native llvmpipe capture (tests/golden/PROVENANCE.tsv, 7/7), and repeated
+    # captures are byte-identical across runs, so a `fail` row is a real pixel
+    # change — fix it, or regenerate per golden-image-approval.md.
     timeout-minutes: 30
 
     steps:
@@ -999,9 +1000,9 @@ jobs:
 
       # Launch-smoke moved OUT of this advisory job into the dedicated, hard-fail
       # `Bucket launch-smoke (Mesa GL)` job (graduated 2026-06-18). The dead-harness
-      # boot check now lives in its own blocking check-run; bucket-C stays advisory
-      # for its screenshot-diff purpose. The lane-integrity step below still
-      # fail-closes this job's broken-lane teeth (Passed==0 && Failed>0).
+      # boot check now lives in its own blocking check-run. The lane-integrity step
+      # below still fail-closes this job's broken-lane teeth (Passed==0 && Failed>0)
+      # and runs even when the diff step fails, so a dead harness stays attributable.
 
       # The goldens are 1920x1009 captures, but a top-level Win32 window cannot exceed the
       # virtual desktop (MaxTrackSize clamps it to roughly the desktop size). On the runner's
@@ -1010,12 +1011,10 @@ jobs:
       # step-level mask below swallowed it — bucket-C reported green while comparing nothing
       # (#2092). Widen the desktop first so the requested geometry is actually reachable.
       #
-      # Non-fatal by design: if the cmdlet is unavailable or the mode is refused, the lane is
-      # no worse off than before, and the capture-size contract added alongside this now logs
-      # a loud ERROR instead of silently emitting an uncomparable PNG. The achieved resolution
-      # is echoed either way so the next run attributes a still-clamped capture immediately.
+      # Fail-closed, like the bootstrap job's widening: the golden diff blocks, and a
+      # desktop that cannot reach the golden geometry would red every scenario as
+      # `fail-dimension` for a runner-environment reason. Failing HERE names the cause.
       - name: Widen virtual desktop to fit golden-sized captures
-        continue-on-error: true
         shell: pwsh
         run: |
           $before = (Get-CimInstance -ClassName Win32_VideoController |
@@ -1033,10 +1032,15 @@ jobs:
           }
           $after = (Get-CimInstance -ClassName Win32_VideoController |
                     Select-Object -First 1 CurrentHorizontalResolution, CurrentVerticalResolution)
-          Write-Host "desktop after: $($after.CurrentHorizontalResolution)x$($after.CurrentVerticalResolution)"
+          $w = $after.CurrentHorizontalResolution
+          $h = $after.CurrentVerticalResolution
+          Write-Host "desktop after: ${w}x${h}"
+          if ($w -lt 1920 -or $h -lt 1080) {
+            Write-Error "desktop is ${w}x${h}; captures cannot reach the 1920x1009 golden geometry (#2092)"
+            exit 1
+          }
 
       - name: Run bucket-C screenshot diff
-        continue-on-error: true
         shell: bash
         env:
           SMATCHET_EXE: build/ninja-iter-msvc/Smatchet.exe
@@ -1044,6 +1048,7 @@ jobs:
           SMATCHET_KEEP_SCREENSHOT_CAPTURES: "1"
           SMATCHET_LANE_STATUS_FILE: ${{ github.workspace }}/build/tmp/bucket-c-lane-status
           SMATCHET_GOLDEN_REPORT_FILE: ${{ github.workspace }}/build/tmp/bucket-c-golden-report.tsv
+          SMATCHET_REQUIRE_GOLDENS: "1"
           GALLIUM_DRIVER: llvmpipe
           LIBGL_ALWAYS_SOFTWARE: "1"
         run: |
@@ -1051,6 +1056,7 @@ jobs:
           bash scripts/dev/test-screenshot-diff.sh
 
       - name: Lane-integrity — bucket-C did not pass-nothing
+        if: ${{ !cancelled() }}
         shell: bash
         env:
           SMATCHET_LANE_STATUS_FILE: ${{ github.workspace }}/build/tmp/bucket-c-lane-status
@@ -1082,17 +1088,12 @@ jobs:
             exit 1
           fi
 
-      # Report the per-scenario verdicts the continue-on-error mask above would
-      # otherwise DISCARD (tooling 2026-08-06 bucket-c-golden-mask-hides-stale-
-      # goldens). The mask exists because llvmpipe captures are not authoritative
-      # against per-developer GPU goldens — but a TOTAL mask makes a golden that
-      # is stale for a deterministic reason (a deliberate UI change nobody
-      # regenerated for) read exactly like a clean run, so goldens rot unseen
-      # (seven stale ones, no signal ever). This step splits REPORTING from
-      # BLOCKING: it surfaces every verdict + the golden's age in the job summary
-      # so a stale golden is attributable on the PR that changed those pixels,
-      # while never failing the job itself (`|| true` on every branch + always()).
-      - name: Report bucket-C golden verdicts (advisory)
+      # Surface every per-scenario verdict + the golden's age in the job summary
+      # (tooling 2026-08-06 bucket-c-golden-mask-hides-stale-goldens). The diff
+      # step above is what blocks; this step only makes a red lane attributable —
+      # which scenario, by how much, and how old its golden is — so it never fails
+      # the job itself (`|| true` on every branch + always()).
+      - name: Report bucket-C golden verdicts
         if: always()
         # Belt-and-braces: the body already exits 0 on every branch, but the
         # no-blocking-power property should hold structurally, not only because
@@ -1108,7 +1109,7 @@ jobs:
             exit 0
           fi
           {
-            echo "### Bucket-C golden verdicts (advisory — this lane cannot block)"
+            echo "### Bucket-C golden verdicts"
             echo ""
             echo "| scenario | verdict | L_inf | tol | golden date | age (days) |"
             echo "| --- | --- | ---: | ---: | --- | ---: |"
@@ -1152,9 +1153,9 @@ jobs:
       # Lane-integrity (NOT continue-on-error): assert the driver did not finish
       # Passed==0 && Failed>0. The diff step stays advisory for genuine per-
       # scenario REGRESSIONS, but "passed nothing" is a broken lane — this step
-      # reads the sentinel the driver wrote and hard-fails OUTSIDE the
-      # continue-on-error mask. A missing sentinel (driver never reached the
-      # summary — itself a dead-harness symptom) also fails closed.
+      # reads the sentinel the driver wrote and labels a dead harness as such. A
+      # missing sentinel (driver never reached the summary — itself a dead-harness
+      # symptom) also fails closed.
       # Observability — surface the spawned CHILD's stderr (the bucket-C scenario
       # runs via test-screenshot-diff.sh, which --spawns an ephemeral child whose
       # stdout/stderr CliCommandRunner redirects to %TMP%\Smatchet-spawn-*.log;
@@ -1166,7 +1167,7 @@ jobs:
         if: always()
         # Pure observability, and the Actions bash wrapper runs with -e (the body's
         # `set -uo pipefail` does not clear it), so a failing mkdir/cp/cat here
-        # would red the advisory lane after lane-integrity already passed.
+        # would red the lane after lane-integrity already passed.
         continue-on-error: true
         shell: bash
         run: |
@@ -1190,8 +1191,8 @@ jobs:
 
       - name: Upload captured PNGs (for golden bootstrap)
         if: always()
-        # Same rule as the verdict-report upload: a pure-reporting step in this
-        # advisory lane must not be able to red it on a transient upload error.
+        # Same rule as the verdict-report upload: a pure-reporting step must not
+        # be able to red the lane on a transient upload error.
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -1203,8 +1204,8 @@ jobs:
 
       - name: Upload bucket-C spawned-child log
         if: always()
-        # Same rule as the verdict-report upload: a pure-reporting step in this
-        # advisory lane must not be able to red it on a transient upload error.
+        # Same rule as the verdict-report upload: a pure-reporting step must not
+        # be able to red the lane on a transient upload error.
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -1214,18 +1215,16 @@ jobs:
           retention-days: 7
 
       # Is each committed golden CI-native? Bucket-C diffs llvmpipe captures, so a
-      # golden bootstrapped on a developer GPU cannot be compared meaningfully —
-      # that mismatch (not the geometry bug #2096 fixed) is why this lane is still
-      # advisory (#2099). Report-only: the answer today is 0/7, so a blocking gate
-      # here would block every PR. Flip the call to --strict once the count reaches
-      # N/N, same WARN-first graduation the `duplication` gate went through.
-      - name: Report golden provenance (advisory)
-        if: always()
-        continue-on-error: true
+      # golden bootstrapped on a developer GPU cannot be compared meaningfully
+      # (#2099). Graduated to --strict at 7/7 CI-native: a golden committed without
+      # a matching PROVENANCE.tsv row (sha256 from a bootstrap run) now reds the lane.
+      - name: Check golden provenance
+        if: ${{ !cancelled() }}
         shell: bash
         run: |
           set -uo pipefail
-          out="$(bash scripts/dev/check-golden-provenance.sh 2>&1 || true)"
+          rc=0
+          out="$(bash scripts/dev/check-golden-provenance.sh --strict 2>&1)" || rc=$?
           echo "$out"
           {
             echo "### Golden provenance"
@@ -1234,6 +1233,7 @@ jobs:
             echo "$out"
             echo '```'
           } >> "${GITHUB_STEP_SUMMARY:-/dev/null}" || true
+          exit "$rc"
 
   # Re-capture the bucket-C goldens ON CI, in the exact configuration the diff
   # lane uses (pinned Mesa llvmpipe, 1920x1080 desktop, same exe artefact), and
@@ -2116,9 +2116,9 @@ jobs:
   # its OWN job — with a stable check-run name — so the merge-gate can block on
   # "the provisioned exe cannot boot under Mesa GL" WITHOUT re-coupling to the
   # render-dependent screenshot-diff / per-test UI runs those bucket jobs also
-  # carry. Post-flip, the bucket jobs block too (block-on-any-red); only their
-  # golden-diff / per-test RUN steps stay masked (see each job's comment) —
-  # THIS job remains the dedicated dead-harness gate.
+  # carry. Post-flip, the bucket jobs block too (block-on-any-red), including
+  # bucket-C's golden diff since its goldens went CI-native — THIS job remains
+  # the dedicated dead-harness gate.
   #
   # Graduated 2026-06-18 after #1370 fixed the `--spawn` teardown exit-code bug:
   # the launch-smoke step has been reliably `success` across the last 6 runs, so

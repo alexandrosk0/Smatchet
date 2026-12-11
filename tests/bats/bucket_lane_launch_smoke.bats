@@ -99,17 +99,16 @@ STUB
     grep -q '^status=ok' "$SMATCHET_LANE_STATUS_FILE"
 }
 
-# --- masked-step verdict reporting (tooling 2026-08-06 bucket-c-golden-mask) ---
-# The CI step that runs this driver is continue-on-error, so a stale golden used
-# to be indistinguishable from a clean run. The driver must therefore emit a
-# per-scenario verdict row REGARDLESS of outcome — these pin that the rows exist
-# on the failing path (the one the mask swallows) and carry the golden's age.
+# --- per-scenario verdict reporting (tooling 2026-08-06 bucket-c-golden-mask) ---
+# The driver must emit a per-scenario verdict row REGARDLESS of outcome, so a red
+# lane names its scenario — these pin that the rows exist on the failing path and
+# carry the golden's age.
 
 @test "golden report: a FAILING scenario still emits a verdict row" {
     write_stub_exe dead
     export SMATCHET_GOLDEN_REPORT_FILE="$WORK/golden-report.tsv"
     run bash "$DRIVER"
-    [ "$status" -eq 3 ]   # broken lane — the masked case
+    [ "$status" -eq 3 ]   # broken lane
     [ -s "$SMATCHET_GOLDEN_REPORT_FILE" ]
     # One row per registered scenario, each a non-pass verdict.
     n="$(awk '/^SCENARIOS=\(/{f=1;next} f&&/^\)/{exit} f&&NF{c++} END{print c+0}' "$DRIVER")"
@@ -242,16 +241,17 @@ STUB
     [ "$other" = "pass" ]
 }
 
-# --- lane-shape invariant: only lane-integrity may block ------------------------
-# The bucket-C lane is advisory for its screenshot-diff purpose; its ONLY teeth are
-# the lane-integrity step. Every step after it is pure reporting/observability, and
+# --- lane-shape invariant: only the diff + lane-integrity may block -------------
+# The bucket-C lane's teeth are the screenshot-diff step (per-scenario golden
+# verdicts, blocking since the goldens went CI-native) and the lane-integrity step
+# (dead harness). Every step after lane-integrity is pure reporting/observability, and
 # each must be continue-on-error — the Actions bash wrapper runs with -e (a body's
 # `set -uo pipefail` does not clear it) and `if-no-files-found: ignore` covers only
 # an ABSENT file, so an unmasked mkdir/cp/cat or a transient upload error would red
 # the lane after the teeth already passed. Asserted here so the property is
 # enforced rather than re-argued in review (CodeRabbit flagged three such steps
 # across two rounds on PR #2023).
-@test "bucket-C workflow: lane-integrity is the lane's only blocking step" {
+@test "bucket-C workflow: only the diff and lane-integrity steps block" {
     python3 -c 'import yaml' 2>/dev/null || skip "PyYAML unavailable"
     run python3 - "$REPO_ROOT/.github/workflows/build-and-test.yml" <<'PY'
 import sys, yaml
@@ -262,15 +262,32 @@ teeth = [i for i, s in enumerate(steps) if "Lane-integrity" in str(s.get("name",
 assert len(teeth) == 1, "expected exactly one lane-integrity step, got %d" % len(teeth)
 i = teeth[0]
 assert not steps[i].get("continue-on-error", False), "lane-integrity must keep its teeth"
-bad = [s.get("name", "?") for s in steps[i + 1:] if not s.get("continue-on-error", False)]
+# It must still run when the diff step fails, or a dead harness reads as a
+# plain golden mismatch.
+assert "!cancelled()" in str(steps[i].get("if", "")), \
+    "lane-integrity must run after a failed diff step (if: !cancelled())"
+# The one non-reporting step after lane-integrity is the strict provenance check:
+# it blocks (a golden without a CI-native PROVENANCE.tsv row), so it must not be
+# masked, and it must run even after a failed diff.
+prov = [s for s in steps[i + 1:] if "golden provenance" in str(s.get("name", "")).lower()]
+assert len(prov) == 1, "expected exactly one golden-provenance step after lane-integrity"
+assert not prov[0].get("continue-on-error", False), "golden provenance must block"
+assert "--strict" in str(prov[0].get("run", "")), "golden provenance must run --strict"
+assert "!cancelled()" in str(prov[0].get("if", "")), "golden provenance must run after a failed diff"
+bad = [s.get("name", "?") for s in steps[i + 1:]
+       if s is not prov[0] and not s.get("continue-on-error", False)]
 assert not bad, "reporting steps after lane-integrity must be continue-on-error: %s" % bad
-# The diff step itself must stay advisory too. Checking only the steps AFTER
-# lane-integrity left a hole: if the screenshot-diff step lost
-# continue-on-error it would block BEFORE the sole permitted blocking step and
-# this assertion would still pass (CodeRabbit, PR #2023 round 7).
+# The diff step must see SMATCHET_REQUIRE_GOLDENS=1, or a deleted golden would
+# auto-bootstrap and pass with nothing compared.
+# The diff step must BLOCK: every golden is CI-native (PROVENANCE.tsv), so a
+# re-added continue-on-error would silently re-mask real pixel regressions.
 diff_step = next(s for s in steps if "Run bucket-C screenshot diff" in str(s.get("name", "")))
-assert diff_step.get("continue-on-error", False), \
-    "the screenshot-diff step must stay advisory (continue-on-error: true)"
+assert not diff_step.get("continue-on-error", False), \
+    "the screenshot-diff step must block (no continue-on-error)"
+assert str(diff_step.get("env", {}).get("SMATCHET_REQUIRE_GOLDENS")) == "1", \
+    "the CI diff step must set SMATCHET_REQUIRE_GOLDENS=1"
+widen = next(s for s in steps if "Widen virtual desktop" in str(s.get("name", "")))
+assert not widen.get("continue-on-error", False), "desktop widening must fail closed"
 # The report's own history requirement: dating a golden needs real history.
 checkout = next(s for s in steps if "checkout" in str(s.get("uses", "")))
 assert checkout.get("with", {}).get("fetch-depth") == 0, "golden dating needs fetch-depth: 0"
@@ -278,6 +295,18 @@ print("OK")
 PY
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
     [[ "$output" == *"OK"* ]]
+}
+
+@test "SMATCHET_REQUIRE_GOLDENS=1: a missing golden FAILS instead of auto-bootstrapping" {
+    write_stub_exe live
+    export SMATCHET_GOLDEN_REPORT_FILE="$WORK/golden-report.tsv"
+    export SMATCHET_REQUIRE_GOLDENS=1
+    run bash "$DRIVER"
+    [ "$status" -ne 0 ]
+    # No golden was written behind the caller's back.
+    [ -z "$(ls -A "$SMATCHET_GOLDEN_DIR" 2>/dev/null | grep '\.png$' || true)" ]
+    grep -q $'\tmissing-golden\t' "$SMATCHET_GOLDEN_REPORT_FILE"
+    ! grep -q $'\tbootstrap\t' "$SMATCHET_GOLDEN_REPORT_FILE"
 }
 
 @test "sentinel records exact passed/failed counts" {

@@ -9,8 +9,8 @@
 (Phase 0, #1507). **B unblocked** — its exe-boot blocker was falsified 2026-06-18
 and the all-gates-blocking flip already makes both Mesa lanes block on broken
 harness; residual (a) — bucket-E per-test verdicts blocking — shipped 2026-08-29
-(PR #2161), residual (b) — CI-native bucket-C goldens — remains (see
-§ Deviations). Remaining — **B** residual (b), **G** Phase 3 / G2, **J**. Detail
+(PR #2161), residual (b) — CI-native bucket-C goldens, golden diff blocking —
+shipped 2026-12-11 (#2711 + this follow-up). **B is done.** Remaining — **G** Phase 3 / G2, **J**. Detail
 in § Implementation log + § Deviations.
 
 ## Purpose
@@ -308,6 +308,27 @@ Each lands in the slice that resolves it (don't batch into a separate PR):
   BLOCKING. The run step keeps `continue-on-error` only for the unreliable exe
   exit code — it no longer masks per-test failures. Residual (b) (CI-native
   goldens for bucket-C) remains open.
+- **Slice B residual (b) — DONE (2026-12-11).** All 7 bucket-C goldens are
+  CI-native (`tests/golden/PROVENANCE.tsv`, 7/7). The six that drifted after two
+  intended UI changes (grid search placeholder, facet-chip row) were regenerated
+  by the CI bootstrap job and approved by the user (#2711). The seventh
+  (`code-syntax-coloring`) re-captured byte-identical across runs, and the
+  first diff run on the new goldens passed all 7 scenarios at L_inf 0. The
+  `continue-on-error` mask on the `Run bucket-C screenshot diff` step is
+  removed, so a failing scenario now reds the lane. Lane-integrity runs under
+  `if: !cancelled()` so a dead harness is still labelled as such. Three holes
+  the unmasking exposed are closed in the same change:
+  - **Missing golden.** `SMATCHET_REQUIRE_GOLDENS=1` makes a missing golden a
+    `missing-golden` FAIL, not a silent auto-bootstrap.
+  - **Undersized desktop.** Desktop widening now fails closed, so a runner
+    that can't reach 1920x1080 names the cause instead of reporting 7×
+    `fail-dimension`.
+  - **Provenance.** The provenance check now runs `--strict` and blocks.
+
+  The `bucket_lane_launch_smoke.bats` lane-shape test pins all of this.
+  Follow-up outside this repository: the agent-layer still lists "bucket-C's
+  golden diff" as a sanctioned step-level mask (`AGENTS.md` § Merge gates,
+  `merge-gates.md`, `merge-gates.d/00-common.sh`).
 
 ## Verification
 

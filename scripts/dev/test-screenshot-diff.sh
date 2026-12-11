@@ -37,7 +37,7 @@
 #   3 — BROKEN LANE: Passed==0 && Failed>0 (every scenario failed — the whole
 #       harness is dead, e.g. the exe can't boot, NOT a per-scenario regression).
 #       Distinct from 1 so the CI lane-integrity step can tell "broken" from
-#       "some scenarios regressed" even though this job is continue-on-error.
+#       "some scenarios regressed" (both red the lane; the code says which).
 #       See infra.md 2026-06-07 P1 bucket-lane-launch-smoke + postmortems.md
 #       bucket-C/E green-wash (a dead harness ran Passed:0 Failed:3 GREEN for 2
 #       weeks because continue-on-error swallowed total harness death like a
@@ -46,23 +46,21 @@
 # Lane-status sentinel:
 #   When SMATCHET_LANE_STATUS_FILE is set, the final Passed/Failed verdict is
 #   written there as `status=<ok|broken|fail> passed=<n> failed=<n>` so a
-#   SEPARATE non-advisory CI step can assert lane integrity OUTSIDE this
-#   continue-on-error job (the only way a broken-lane signal escapes the mask).
+#   SEPARATE CI step can assert lane integrity and label a dead harness as such
+#   (it runs even after this driver's step fails).
 #
-# Per-scenario verdict report (masked-step reporting):
-#   The CI step that runs this driver is continue-on-error BY DESIGN (llvmpipe
-#   captures are not authoritative against per-developer GPU goldens), but a
-#   TOTAL mask discards the pass/fail signal rather than downgrading it: a golden
-#   that is stale for a perfectly deterministic reason — a deliberate UI change
-#   nobody regenerated for — reads exactly like a clean run, so goldens rot
-#   silently (tooling 2026-08-06 bucket-c-golden-mask-hides-stale-goldens; seven
-#   stale goldens, none of which ever produced a signal). When
+# Per-scenario verdict report:
+#   The CI step that runs this driver BLOCKS on a failing diff (the goldens are
+#   CI-native llvmpipe captures, tests/golden/PROVENANCE.tsv). It used to be
+#   masked, and a total mask let seven goldens go stale with no signal (tooling
+#   2026-08-06 bucket-c-golden-mask-hides-stale-goldens). When
 #   SMATCHET_GOLDEN_REPORT_FILE is set this driver writes one TAB-separated row
-#   per scenario REGARDLESS of verdict, so the reporting CI step can surface it
-#   without gaining the power to block the lane:
+#   per scenario REGARDLESS of verdict, so the reporting CI step can show which
+#   scenario turned the lane red, by how much, and how old its golden is:
 #     <scenario>\t<verdict>\t<linf>\t<tolerance>\t<golden-date-iso>\t<golden-age-days>
-#   verdict ∈ pass | fail | fail-assert | bootstrap | missing-capture |
-#   spawn-failed. `fail` is a failing image diff; `fail-assert` is a scenario
+#   verdict ∈ pass | fail | fail-assert | bootstrap | missing-golden |
+#   missing-capture | spawn-failed. `missing-golden` only occurs under
+#   SMATCHET_REQUIRE_GOLDENS=1 (see below). `fail` is a failing image diff; `fail-assert` is a scenario
 #   whose NON-diff assertion failed (the dock-gap pink scan) even though the diff
 #   itself was clean or never ran — its linf column may look healthy, which is
 #   exactly why the verdict has its own token.
@@ -70,6 +68,11 @@
 #   git cannot date the golden (untracked, no git, or a shallow clone with no
 #   commit touching it). The date comes from git — NOT the filesystem, whose
 #   mtime is the checkout time on any CI runner.
+#
+# SMATCHET_REQUIRE_GOLDENS=1 (set by the blocking CI lane) turns a missing golden
+# into a FAILED scenario instead of the local first-run auto-bootstrap: otherwise
+# a PR that deletes or renames a golden, or registers a scenario without one,
+# would pass the lane with nothing compared.
 #
 # Usage:
 #   bash scripts/dev/test-screenshot-diff.sh                # diff mode (gate)
@@ -196,9 +199,8 @@ assert() {
 }
 
 # Append one per-scenario verdict row to the report (no-op when the caller set no
-# report file). Called on EVERY scenario outcome — the point of the report is
-# that a masked step still reports, so a row missing here is a scenario whose
-# verdict the mask would swallow again.
+# report file). Called on EVERY scenario outcome, so a red lane always names the
+# scenario that turned it red.
 report_row() {
     local scen="$1" verdict="$2" linf="${3:--}" golden="${4:-}"
     [ -n "${SMATCHET_GOLDEN_REPORT_FILE:-}" ] || return 0
@@ -371,6 +373,11 @@ run_scenario() {
     # hasn't run bootstrap yet. A failed golden-independent assertion still
     # stands: it reports fail-assert and the run still exits non-zero. The
     # next run will diff against this golden.
+    if [ ! -f "$golden" ] && [ "${SMATCHET_REQUIRE_GOLDENS:-0}" = "1" ]; then
+        report_row "$scen" "missing-golden" "-" "$golden"
+        assert "$scen golden present" "missing $golden (SMATCHET_REQUIRE_GOLDENS=1 — commit a CI-native golden, see golden-image-approval.md)"
+        return
+    fi
     if [ ! -f "$golden" ]; then
         cp "$captured" "$golden"
         echo "  WARN  $golden was missing — bootstrapped from this run."
@@ -436,8 +443,8 @@ echo "============================="
 # Broken-lane guard: a lane that passes NOTHING while failing something is a
 # dead harness, not a flaky regression — the bucket-C/E green-wash class. Emit a
 # distinct exit code (3) + a GitHub ::error:: annotation + the lane-status
-# sentinel so a non-advisory CI step can hard-fail OUTSIDE this
-# continue-on-error job. Order matters: check broken BEFORE the ordinary
+# sentinel so the CI lane-integrity step can label it a dead harness rather than
+# a pixel regression. Order matters: check broken BEFORE the ordinary
 # Failed>0 path so the broken signal wins.
 LANE_STATUS="ok"
 if [ "$PASSED" -eq 0 ] && [ "$FAILED" -gt 0 ]; then
