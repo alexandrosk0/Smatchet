@@ -141,6 +141,7 @@ Rules the implementation carries:
   | unknown, Cloud, first site has credentials but is not Cloud | `PreferencesOnly / FirstSiteNotCloud` |
   | unknown, first site lacks domain, e-mail or token | `PreferencesOnly / NoFirstSite` |
   | unknown, not Cloud | `PreferencesOnly / NotCloud` |
+  | its host is configured twice with different ports | `PreferencesOnly / AmbiguousSite` |
 
 - **Key cap.** Keys of the chosen site are added in first-seen order while the complete query
   stays ≤ 511 bytes; the rest count in `KeysOverCap`.
@@ -235,20 +236,24 @@ struct Session {
     jira_links::GesturePlan plan;
     Consent consent = Consent::None;          // written by the dialog, read at the top of the next Draw
     bool consentedAdd = false, siteAdded = false, siteSwitched = false, viewReused = false;
-    std::string viewId;  int waitFrames = 0, commitAttempts = 0;  double dialogOpenedAt = 0;
+    std::string viewId;  int commitAttempts = 0;  double dialogOpenedAt = 0, drainDeadline = 0, commitDeadline = 0;
     bool pasteChordPending = false, pasteEligible = false;
     std::vector<FirstFetchWatch> watches;     // at most kMaxWatches (4); the oldest is dropped
     AuthNotice auth;
 };
 bool GridHasNoSelection(const SpreadsheetState& gs);   // no active cell, no range, no selected rows, not editing
-enum class FirstFetch : std::uint8_t { Pending, Answered, AuthRejected, OtherError, Transient };
+enum class FirstFetch : std::uint8_t { Pending, Answered, AuthRejected, QueryRejected, OtherError, Transient };
 FirstFetch ResolveFirstFetch(const FirstFetchWatch& w, const sync::SyncSessionStats& s);  // the QueryRejectWatch guard
 }}
 ```
 
-Members (`include/Ui/SmatchetUI.h`, private):
+Members (`include/Ui/SmatchetUI.h`, private), six in all:
 `applyPendingLinkGesture(AppController&, UiDrawSession&)`, `drawLinkGestureDialogs(UiDrawSession&)`,
-`noteLinkGesturePasteChord(UiDrawSession&)`.
+`noteLinkGesturePasteChord(UiDrawSession&)` (in `SmatchetLinkGestureUi.cpp`);
+`addOrReuseLinkView(UiDrawSession&, const jira_links::GesturePlan&, bool& outReused)` (C5);
+`linkGestureSiteSwitchSafe(AppController&, UiDrawSession&)` and
+`serviceLinkGestureWatches(AppController&, UiDrawSession&)` (in `SmatchetGridPaneWindows.cpp`, the
+TU that already includes `AppController.h`).
 
 **Per-frame order** (all UI thread):
 
@@ -272,12 +277,15 @@ Members (`include/Ui/SmatchetUI.h`, private):
    text keeps it however it closes" detection, asked through `WindowTitleFromSource`). Next top of
    Draw: Cancel → Idle. OpenPreferences → `OpenPreferencesAtJiraSite` (C6), Idle. AddSite →
    `consentedAdd = true`, `AwaitEditsDrain`.
-3. **AwaitEditsDrain** (skipped for `OpenOnActive`). Wait while a Jira-target grid edit is queued
-   or in flight (`linkGestureSiteSwitchSafe(app, d)`, in `SmatchetGridPaneWindows.cpp`), at most
-   120 frames. Timeout → toast `edits_pending`, Idle; nothing has been written at this point, a
-   consented site included.
+3. **AwaitEditsDrain** (skipped for `OpenOnActive`). Wait while `linkGestureSiteSwitchSafe(app, d)`
+   is false, until `drainDeadline` = `ImGui::GetTime()` + 2.0 s (clock time, not frames: the frame
+   rate differs per host and when idle). It inspects the in-memory grid edit pipeline only: a
+   Jira-target entry in `d.queuedFieldEdits`, or the one edit in flight. Rows already in the
+   offline pending-action queue are not inspected: they are namespaced by site key and replay
+   never sends one to another site (`src/Sync/AGENTS.md`). Timeout → toast `edits_pending`, Idle;
+   nothing has been written at this point, a consented site included.
 4. **Commit** (one frame). Requires `d.paneAddRequest.sourceId.empty()` and a focused pane to name
-   as the source; otherwise wait a frame (bounded, then toast `pane_failed`). Then, in order:
+   as the source; otherwise wait a frame (until `commitDeadline`, 2.0 s, then toast `pane_failed`). Then, in order:
    - **Re-plan** against the live `d.cfg` (the user may have changed the active site while the
      gesture waited). If the fresh plan needs consent that was not given, go back to stage 1's
      routing.
@@ -330,9 +338,10 @@ const ViewDefinition* FindInBucket(const std::string& backendKey, const std::str
 No `ViewDefinition` or views-file shape change. The caller is
 `SmatchetUI::addOrReuseLinkView`, in a new dashboard companion TU
 `src/Ui/SmatchetViewsDashboardUi_LinkView.cpp` (the Ui leaf gives view CRUD to the dashboard TUs;
-`SmatchetViewsDashboardUi.cpp` itself is 1599 lines). It copies `Columns`, `SortSpecs`,
-`HideParents` and `StoryGroupSort` from the focused Jira pane's view, else the Jira bucket's
-current view, sets `Jql` and `Name`, clears `Id`.
+`SmatchetViewsDashboardUi.cpp` itself is 1599 lines). It copies `Columns`, `SortSpecs`
+and `StoryGroupSort` from the focused Jira pane's view, else the Jira bucket's current view; sets
+`HideParents = false` (a view that hides parents would drop an epic the user pasted together with
+one of its stories, and skew the found count); sets `Jql` and `Name`; clears `Id`.
 
 ### C6. Preferences entry points (Preferences TUs only)
 
@@ -365,9 +374,16 @@ matching the error text was rejected (it is backend-formatted and may be localiz
 `serviceLinkGestureWatches(app, d)` in `src/Ui/SmatchetGridPaneWindows.cpp` (already includes
 `AppController.h`; the new gesture TU does not, so the `app-controller-fan-in` gate is not
 touched) polls each watch at 4 Hz through `GetPaneLastSyncSessionStats` and
-`linkgesture::ResolveFirstFetch`: `AuthRejected` → `auth.Pending`; `Answered` with fewer of the
-watch's keys in the pane's rows than asked → the "found N of M" toast; a closed pane or a 120 s
-deadline drops the watch silently.
+`linkgesture::ResolveFirstFetch`: `AuthRejected` (kind `Auth`) → `auth.Pending`; `QueryRejected`
+(kind `InvalidRequest`: the site refused the query, as an older self-hosted Jira may for a key it
+does not have) → the `query_rejected` toast; `Answered` with fewer of the watch's keys in the
+pane's rows than asked → the "found N of M" toast, which for N = 0 also points at the site's
+e-mail and API token in Preferences > Tracker (an account with no access to a site may get an
+empty answer and not a 401); a closed pane or a 120 s deadline drops the watch silently.
+
+Probed against a Jira Cloud site (2026-12-11, read-only): `key in ("<existing>", "<missing>")`
+returns the existing issue with no error, for a missing number in an existing project and for a
+project that does not exist.
 
 ### C8. The Windows drop target (new, Core root) and host wiring
 
@@ -445,9 +461,10 @@ Both dialogs go through `SmatchetDialogScope.h` (`BeginDialog` / `ConfirmFooter`
 with file-static `DialogScopeState` in `SmatchetLinkGestureUi.cpp`.
 
 - **Site dialog.** Footer `ConsentFooter("Add site")` with `AlternateLabel = "Open Preferences"`;
-  `PrimaryEnabled` is false until 250 ms after the dialog appeared, and the `PreferencesOnly`
-  variants pass no primary action at all (Open Preferences becomes the primary, Cancel keeps the
-  keyboard). Body: the host alone on a line; the first site's host; the sentences of B3.1; a
+  `PrimaryEnabled` is false until 250 ms after the dialog appeared. The `PreferencesOnly` variants
+  use `ConsentFooter("Open Preferences")` with no alternate: `SafeByDefault` keeps the keyboard on
+  Cancel, so in every variant Enter and Esc cancel and Open Preferences is reached by Tab or the
+  mouse. Body: the host alone on a line; the first site's host; the sentences of B3.1; a
   **Copy host** button. Every host shown is a grammar-checked authority (`[a-z0-9.:-]`, ≤ 253
   bytes) passed as a `%s` argument, never as the format.
 - **Auth dialog.** Names the host; adds the "reused key was not accepted" paragraph when
@@ -484,6 +501,9 @@ with file-static `DialogScopeState` in `SmatchetLinkGestureUi.cpp`.
 | Modal predicate read from the OLE callback | a cached flag, no ImGui call | OLE callbacks can arrive mid-frame. |
 | View-name uniqueness | id only | That is what `Views::Create` does; a name suffix would be new behaviour. |
 | OLE text cap | 65536 UTF-16 units read, UTF-8 cut at 64 KiB | A 32768-unit cap would halve B1.4's limit for ASCII. |
+| Two configured sites differing only by port | the link is not followed (`AmbiguousSite`) | `switchActiveJiraSite` selects by port-less host and could pick the wrong row; spec P10. |
+| `HideParents` on the new view | always off | Spec B4.1; review finding. |
+| Edit-drain bound | 2.0 s on the clock | Frames are not time: 120 frames is 0.8 s at 144 Hz and about 4 s when the loop idles at 30 Hz. |
 | New command | none | Bucket E drives paste through the clipboard and drop through the seam; a `links.open --text` command would feed untrusted text into a consent flow from automation. |
 
 ## Trust boundary checklist

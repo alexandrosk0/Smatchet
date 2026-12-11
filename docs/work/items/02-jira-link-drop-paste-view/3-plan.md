@@ -77,7 +77,7 @@ No `ITracker*` role interface, Lua binding or new command is added.
 13. `src/Ui/SmatchetLinkGestureUi.cpp` — **new**, C4 and C9 (state machine steps, the two
     dialogs, the paste hook, toast composition; no `AppController.h`).
 14. `src/Ui/SmatchetViewsDashboardUi_LinkView.cpp` — **new**, `SmatchetUI::addOrReuseLinkView`.
-15. `include/Ui/SmatchetUI.h` — four private members.
+15. `include/Ui/SmatchetUI.h` — six private members (design C4).
 16. `include/Ui/SmatchetUiSession.h` — the three session fields.
 17. `src/Ui/SmatchetUI.cpp` — `DrawScope` at the top of `Draw`; `applyPendingLinkGesture` after
     `applyPendingViewDelete`; `noteLinkGesturePasteChord` and `drawLinkGestureDialogs` at the end
@@ -111,7 +111,9 @@ No `ITracker*` role interface, Lua binding or new command is added.
     `tests/fuzz/CMakeLists.txt`, seed corpora under `tests/fuzz/corpus/` — **new**.
 30. `tests/support/RequestedDomainLog.h` — **new**; `tests/support/FakeTrackerClient.h` records
     the domain of each call into it.
-31. `tests/support/JiraFakeTrackerFixture.cpp` — a `fetchErrorKind` fixture key;
+31. `tests/support/JiraFakeTrackerFixture.cpp` — a `fetchErrorKind` fixture key, and a hold on
+    `mutations.updateIssueFields` (on the model of the comment-post hold in
+    `tests/support/FakeTrackerClient.h`) so a test can keep a field edit in flight;
     `tests/fixtures/jira_backend/link-gesture-basic.json`,
     `tests/fixtures/jira_backend/link-gesture-auth-reject.json` — **new**.
 32. `tests/ui/jira_link_gesture.test.cpp` — **new**; `tests/ui/CMakeLists.txt`,
@@ -201,21 +203,24 @@ Design § Risks and residuals, plus:
 One branch, `claude/jira-link-drop-paste-view`. **PR shape:** one PR for the feature. If the file
 count would pass CodeRabbit's review ceiling, it splits along the one clean seam: PR A = S1–S5 and
 S8 (paste, the X11 drop, everything testable without Windows), PR B = S6–S7 (the Windows drop
-target and host wiring), each naming the split in its body.
+target and host wiring), each naming the split in its body. On a split, item 35 (the
+attachments-plan edit), the Windows part of item 28 and the `Windows drag` QA scenario ride with
+PR B, so `develop` never carries a plan that calls unmerged work done.
 
-- **S1 — parser.** Owner: Tracker. Write set: items 1, 2, the parser test, its fuzz target, the
-  CMake lists. Decisions: own authority grammar; `ParseIssueReference` for the key only; own
+- **S1 — parser.** Owner: Tracker. Write set: items 1, 2, the parser test, its fuzz target, and
+  their entries in items 28 and 29. Decisions: own authority grammar; `ParseIssueReference` for the key only; own
   list-form `BuildKeyInJql`. Order: first.
 - **S2 — error kind and test seams.** Owner: Sync (the Commands line rides with it because the
   field and its wire exposure land together). Write set: items 3–5, 27, 30, 31. Inventory:
   `TicketSyncService.cpp` at the `FetchErrorTransient` set, resets, copy and stats record.
   Order: independent of S1; before S5.
 - **S3 — views insert.** Owner: Ui (the views store follows the Ui leaf's latch rule). Write set:
-  item 6 and its test. Decisions: never activates; reuse by exact query; the active-bucket path is
+  item 6, its test, and its entry in item 28. Decisions: never activates; reuse by exact query; the active-bucket path is
   top-of-Draw only. Order: before S5.
 - **S4 — drop helpers.** Owner: Core root, under the Ui leaf's rules. Write set: item 7, its test
-  and fuzz target. Order: before S5 and S6.
-- **S5 — UI pipeline.** Owner: Ui. Write set: items 10–21, 32–34, the session test. Decisions:
+  and fuzz target, and their entries in items 28 and 29. Order: before S5 and S6.
+- **S5 — UI pipeline.** Owner: Ui. Write set: items 10–21, 32–34, the session test and its entry
+  in item 28. Decisions:
   design C3–C6 and C9 as written; the dialog only writes `consent`; every configuration, view and
   pane mutation runs at the top of `Draw`; no blocking call added. Order: after S1–S4.
 - **S6 — Windows drop target.** Owner: Core root, under the Ui leaf's rules. Write set: items 8,
@@ -238,9 +243,9 @@ Bucket letters per the `test-authoring` skill.
 |---|---|---|
 | A1 | E `Paste_TwoFirstSiteLinks_CreatesViewAndFocusedPane`; A parser tables | Paste |
 | A2 | E `Paste_WithActiveCell_DoesCellPaste_NoView`, `Paste_InTextField_InsertsText_NoView`, `ShiftInsert_SameGating`; A `GridHasNoSelection` | Paste |
-| A3 | E `Paste_NoJiraLink_NoChange`, `Drop_TextWithoutLink_Silent`, `Drop_MdFile_OpensPlanDocs`, `Drop_FileOnAttachmentZone_Staged`; A `SplitDroppedEntries` table | Windows drag |
+| A3 | E `Paste_NoJiraLink_NoChange`, `Drop_TextWithoutLink_Silent`, `Drop_MdFile_OpensPlanDocs`, `Drop_FileOverTestZone_ZoneClaims` (the test registers a zone through `FileDropZone`; no production zone exists until the attachments plan's S7a/S7b); A `SplitDroppedEntries` table (non-URL paths pass through unchanged, in order) | Windows drag |
 | A4 | E `UnknownCloudHost_Consent_NoCallBeforeAdd_ThenAddSiteSavesExtra` (the `RequestedDomainLog` recorder: empty for the host before, present after; configuration unchanged before) | Second site |
-| A5 | A host table (user-info, suffix, bare `atlassian.net`, IPv4, IPv6 literal, port, punycode, trailing dot, `%`, backslash, upper case, 253+ bytes, embedded control bytes, `http`); A plan table incl. first site not Cloud; fuzz invariants; E `UnknownNonCloudHosts_NoAddSite_NoConfigWrite` | — |
+| A5 | A host table (user-info, suffix, bare `atlassian.net`, IPv4, IPv6 literal, port, punycode, trailing dot, `%`, backslash, upper case, 253+ bytes, embedded control bytes, `http`); A plan table incl. first site not Cloud and two sites differing only by port (`AmbiguousSite`); fuzz invariants; E `UnknownNonCloudHosts_NoAddSite_NoConfigWrite` | — |
 | A6 | A site-choice table; E `TwoSites_ActiveWins_OthersReported` | — |
 | A7 | A cap tables (64 KiB cut drops the cut token, 201 URLs, 8193-byte token, key count at 511 bytes, key 65 + 11); fuzz `fuzz_jira_link_gesture` (asserts: Cloud hosts match the exact shape, every key matches the key shape, query ≤ 511 bytes, counts ≤ caps) and `fuzz_dropped_text`; E `OverCaps_CutAndReported` | — |
 | A8 | A `BuildKeyInJql` sorted; A `AddOrFindInBucket` reuse; E `SameKeysOtherOrder_ReusesView` | Paste |
@@ -248,9 +253,12 @@ Bucket letters per the `test-authoring` skill.
 | A10 | A (Windows) the drop target through a fake `IDataObject`: file drop forwarded with one leave; zero `GetData` while hovering; URL format preferred over text; files win over text; move-only gives none; blocked predicates give none; failed `GetData`; wrong `tymed`; oversize block truncated; call from another thread; elevated declines; double install; remove restores `WS_EX_ACCEPTFILES`; install after remove | Windows drag |
 | A11 | Perf PR-fast `idle` | — |
 | A12 | E `OpenPreferences_FromUnknownHost_NoPrefill`, `KnownSelfHostedInheritingRow_SwitchRefused`; A plan table | — |
-| A13 | E `KnownSiteSwitch_WithPendingGridEdits_WaitsThenGivesUp` | — |
+| A13 | E `KnownSiteSwitch_WithPendingGridEdits_WaitsThenGivesUp` (the fixture holds `updateIssueFields`; the test asserts no switch before the hold is released, and the give-up after 2.0 s of clock time) | — |
 
-Further bucket-E cases: `ConsentDialog_EnterEsc_Cancel_EarlyClickIgnored`,
+Further bucket-E cases: `FirstAnswerFewerKeys_ToastsFoundNofM`, `FirstAnswerNone_ToastPointsAtPreferences`,
+`QueryRejectedOnFirstFetch_Toasts`, `OpenPreferences_KnownHost_RevealsRow`,
+`ConsentDialog_CopyHost_PutsAuthorityOnClipboard`, `PreferencesOnlyDialog_EnterEsc_Cancel`,
+`ResultToast_NamesCountHostAndLeftOuts`, `ConsentDialog_EnterEsc_Cancel_EarlyClickIgnored`,
 `ConsentDialog_ClosedFromOutside_IsCancel`, `DropWhileDialogOpen_Refused`,
 `AddSite_WithPreferencesOpen_RowSurvivesSave`, `MobileMode_DiscardsGesture`,
 `X11UrlDrop_OpensView_UrlEndingMd_NotOpenedAsFile` (through `PostFileDrop`).
@@ -284,24 +292,26 @@ Claims the design could not verify where it was written, and who settles each.
 | 9 | GLFW on X11 delivers a browser link drag as an `https://…` path | QA Linux drag |
 | 10 | The `RenderPre` hook fires under the Unreal host | QA Unreal |
 | 11 | No assertion when the process exits early with the target registered | QA Windows drag |
+| 12 | What a Cloud site answers to the first site's key when the account has no access there (401/403, or an empty result) | QA Second site; both outcomes have a message |
+| — | *Settled 2026-12-11:* Jira Cloud returns the existing issues, with no error, for a `key in (…)` query that also names a missing key | read-only probe of a Cloud site |
 
 ## QA
 
+Only what a test cannot do: real clipboards, a real Jira site's answers, real OS drags, and reading
+the messages. Everything else in the specification is covered by the automated cases above.
+
 ### Paste
 
-- With a Jira grid pane focused and no cell selected, copy two issue links from your Jira site and press Ctrl+V: a `Links: …` view appears in the Views list and opens in a new focused pane showing those two issues.
-- Paste the same two links again in the other order: the same view is reused and no second one appears in the Views list.
-- Click a grid cell, then paste the links: the cell paste runs as before and no view is created.
-- Click into the grid's search box and paste the links: they are inserted as text and no view is created.
-- Copy a paragraph of ordinary text with no link and press Ctrl+V with no cell selected: nothing happens.
+- Copy an issue link from the browser's address bar, focus a Jira grid pane with no cell selected and press Ctrl+V: a `Links: …` view opens in a new pane, and the toast names one issue and your site's host.
+- Copy a rendered chat or e-mail message that contains two issue links and other text, and paste it the same way: both issues open, and the toast reads naturally in the app's language (check French once).
+- Paste text that holds a link on your site and a link on another Jira site: the view opens for your site and the toast says one link on the other host was not opened.
+- Go offline, paste a link to an issue you opened earlier: the pane opens and shows the cached row with its freshness cue.
 
 ### Second site
 
-- Paste a link to an Atlassian Cloud site Smatchet is not set up for, where your account has access: the dialog names that host and your first site, **Cancel** has the keyboard, and **Add site** cannot be clicked for the first moment.
-- Press Esc: nothing changed in Preferences > Tracker and no view was created.
-- Paste it again and choose **Add site**: the site appears under Preferences > Tracker as an additional site with empty e-mail and token, it is the active site, and the view opens.
-- Paste a link to an Atlassian Cloud site where your account has no access and choose **Add site**: after the first fetch the dialog says the key was not accepted and **Open Preferences** brings that site's row into view.
-- Paste a link to a host that is not `<name>.atlassian.net`: the dialog has no **Add site** button, and **Open Preferences** leaves the add-site box empty.
+- Paste a link to an Atlassian Cloud site Smatchet is not set up for, where your account has access, and choose **Add site**: the site appears under Preferences > Tracker as an additional site with empty e-mail and token, the toast says the site was added and is now active, and the view shows the issue.
+- With two sites set up, make the first active and paste a link to the second: the active site switches, the other Jira panes follow, and the toast says so.
+- Paste a link to an Atlassian Cloud site where your account has no access and choose **Add site**: either the dialog says the key was not accepted and **Open Preferences** brings that site's row into view, or the toast says none of the issues were found and points at that site's e-mail and API token.
 
 ### Windows drag
 
@@ -309,7 +319,6 @@ Claims the design could not verify where it was written, and who settles each.
 - Drag an issue link from Firefox onto the window: the view opens.
 - Select a sentence that contains an issue link in a web page and drag the selection onto the window: the view opens.
 - Drag a `.md` file from Explorer onto the window: it opens in Plan Docs as before.
-- Drag a file from Explorer onto the new-issue draft row or the comments window: it is staged as an attachment as before.
 - With the consent dialog open, drag a link onto the window: the cursor shows the no-drop sign.
 - Open the file picker (attach a file), and while it is open drag a link onto the main window behind it: nothing happens and the app stays responsive.
 - Run Smatchet as administrator and drag a `.md` file from Explorer: it still opens in Plan Docs; a dragged link is refused.
@@ -326,7 +335,7 @@ Claims the design could not verify where it was written, and who settles each.
 
 ## Open questions
 
-None for implementation. The proposals P1–P9 in the specification are decided at the
+None for implementation. The proposals P1–P10 in the specification are decided at the
 pre-implementation sign-off.
 
 ## Out of scope (flagged, not designed)

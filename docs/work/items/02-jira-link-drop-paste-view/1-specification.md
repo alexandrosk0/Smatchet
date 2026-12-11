@@ -54,6 +54,7 @@ none is settled until the pre-implementation sign-off.
 | P7 | The view's query lists its keys **sorted**, so the same set of links reuses the same view in any order. | Otherwise the same links pasted in another order make a second view. |
 | P8 | The message that says what happened appears **when the pane opens**; a second one follows only if Jira returned fewer issues than were asked for. | Waiting for the answer would mean no message for up to 90 s offline. |
 | P9 | On Windows, a drop of **more than 256 files** at once is refused, and a file list in the pre-Unicode form is refused. | The drop target must read the file list itself; 256 is the limit the attachments plan already set. No current source is known to use the old form. |
+| P10 | A link to a configured site is not followed when **two configured sites share its host and differ only by port**; the dialog offers Open Preferences. | The existing site switch selects by host without the port, so it could pick the wrong one of the two. |
 
 ## Terms
 
@@ -112,8 +113,12 @@ none is settled until the pre-implementation sign-off.
    panes), then goes to B4. The result message says the site changed. Two exceptions:
    - a known site that is not an Atlassian Cloud host and has no e-mail or token of its own is not
      switched to; the dialog of B3 explains and offers **Open Preferences** and **Cancel**;
+   - a known site whose host is configured twice with different ports is not switched to; the
+     dialog of B3 explains and offers **Open Preferences** and **Cancel**;
    - while grid edits are waiting to be sent, the switch waits for them; if they are still waiting
-     after two seconds the gesture ends with a message and changes nothing.
+     after two seconds the gesture ends with a message and changes nothing. Edits already in the
+     offline queue do not count: they are bound to their own site and are never replayed to
+     another.
 4. **Unknown site:** B3.
 5. When the Jira tracker has no first site with a domain, e-mail and API token, there is no key to
    reuse: the dialog of B3 offers only **Open Preferences** and **Cancel**.
@@ -144,7 +149,8 @@ none is settled until the pre-implementation sign-off.
 
 1. Smatchet creates a saved view in the Jira views list whose query is
    `key in ("K-1", "K-2", …)` over the gesture's keys in sorted order, with the columns, widths and
-   sort of the view the focused Jira pane shows (else the Jira views list's current view). Its name
+   sort of the view the focused Jira pane shows (else the Jira views list's current view); it never
+   hides parent issues, whatever that view does. Its name
    is generated: `Links: K-1, K-2 +N` (the first two keys as they appeared, then how many more).
    Its id is made unique the way a new view's id already is.
 2. If a saved view with exactly that query already exists, it is reused: no second view is made.
@@ -153,8 +159,11 @@ none is settled until the pre-implementation sign-off.
    keys appear with the normal freshness cue.
 4. Offline, or when the fetch fails for a transport reason, the view and pane still exist, show
    whatever is cached, and refresh on reconnect: the existing behaviour of any view.
-5. Keys the site does not have, or that the account may not see, simply do not appear. When the
-   first answer holds fewer issues than were asked for, a message says how many were found.
+5. Keys the site does not have, or that the account may not see, simply do not appear (checked
+   against Jira Cloud: a `key in (…)` query with a missing key returns the others). When the first
+   answer holds fewer issues than were asked for, a message says how many were found; when it holds
+   none, the message also points at the site's e-mail and API token in Preferences > Tracker. When
+   the site rejects the query itself, a message says so.
 
 ### B5. Result messages and the key that does not work
 
@@ -196,8 +205,8 @@ Each is checkable; the plan maps each to a test bucket.
   `key in (…)` query for both keys and opens it in a new focused pane.
 - **A2** The same text pasted while a grid cell is active performs today's cell paste and creates
   no view; pasted while a text field is active it is inserted as text and creates no view.
-- **A3** Text with no Jira link changes nothing in either gesture; a dropped `.md` file still opens
-  in Plan Docs and a file dropped on an attachment zone is still staged.
+- **A3** Text with no Jira link changes nothing in either gesture; a dropped file is routed exactly
+  as today (to a drop zone that claims it, else to Plan Docs, where a `.md` file opens).
 - **A4** A link on an unknown Atlassian Cloud host opens the consent dialog. Before **Add site** no
   tracker call is made with that host as its domain (recorded by the deterministic backend) and the
   configuration is unchanged; after **Add site** the site is saved as an additional site with empty
