@@ -1,0 +1,113 @@
+#pragma once
+
+// AttachmentStagingStore — the app's own copies of the files a user stages on a draft or a comment (plan
+// input-ux-w3-attachments-drop-paste, contract 14; layout and rules in AttachmentStagingPure.h). A staged
+// file is copied, with every cap checked before a byte is read, into
+// <user data>/staged_attachments/<staged id>/<sanitized name> beside staged.json; the draft or queue row then
+// carries only the staged id. Every method does file I/O: call it from a worker, never the UI thread.
+// Thread-safe.
+
+#include "AttachmentStagingPure.h"
+
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <mutex>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace smatchet {
+namespace staging {
+
+/// The caps the store enforces, in bytes.
+struct StagingLimits {
+    std::uint64_t MaxFileBytes = 0;  ///< attachment_upload_max_mib
+    std::uint64_t StoreCapBytes = 0; ///< attachment_staging_store_max_mib
+    /// The current tunables.
+    static StagingLimits FromTunables();
+};
+
+/// One staged file, or why it was refused.
+struct StageResult {
+    bool Ok = false;
+    std::string StagedId;
+    std::string AbsPath; ///< the staged copy (UTF-8)
+    std::string FileName;
+    std::uint64_t SizeBytes = 0;
+    std::string Error; ///< user-facing reason when !Ok; never a source path
+};
+
+/* PILLAR2_WORKER_ONLY */ // est-latency: copy <= ~2 s per 100 MiB local; a network path is unbounded
+class AttachmentStagingStore {
+  public:
+    /// `sessionStartSec` marks this session: space eviction never removes an entry staged since then.
+    AttachmentStagingStore(std::string userDataDir, std::int64_t sessionStartSec,
+                           StagingLimits limits = StagingLimits::FromTunables());
+
+    /// The staged ids that queue rows reference; space eviction never removes them. Without a provider
+    /// the store evicts nothing (it refuses instead).
+    void SetReferencedIdsProvider(std::function<std::set<std::string>()> provider);
+
+    /// Copy the regular file at `srcUtf8`. Refuses an unsafe path (ClassifySourcePath), a directory, a
+    /// symbolic link or junction, a file over MaxFileBytes (also one that grows past it while copied), and a
+    /// copy that would not fit the store after eviction. `cancel` (may be null) is checked between chunks;
+    /// a cancelled copy leaves no entry.
+    StageResult StageFromPath(const std::string& srcUtf8, const std::string& origin, const std::atomic<bool>* cancel);
+
+    /// Store `bytes` (a pasted image) under the sanitized `fileName`, with the same caps.
+    StageResult StageFromBytes(const std::vector<unsigned char>& bytes, const std::string& fileName,
+                               const std::string& origin);
+
+    /// The staged copy of `stagedId`, if it is still there and its size matches staged.json.
+    bool Resolve(const std::string& stagedId, std::string& outAbsPath, std::uint64_t& outSizeBytes);
+
+    /// Delete the entry of `stagedId` (only an id-shaped directory under the store root).
+    void Remove(const std::string& stagedId);
+
+    /// Delete every entry not in `referencedIds` that is older than kStagedOrphanGraceSec at `nowSec`,
+    /// including an interrupted copy. Returns how many entries were removed.
+    std::size_t SweepOrphans(const std::set<std::string>& referencedIds, std::int64_t nowSec);
+
+    /// Delete unreferenced entries staged before `sessionStartSec`, oldest first, until `bytesNeeded` more
+    /// bytes fit the store. False (and nothing deleted) when that cannot make room.
+    bool EvictForSpace(const std::set<std::string>& referencedIds, std::int64_t sessionStartSec,
+                       std::uint64_t bytesNeeded);
+
+    /// The store root (`<user data>/staged_attachments`).
+    std::string RootDir() const;
+
+  private:
+    struct Reservation;
+    class EntryDirGuard;
+    StageResult StageFromPathImpl(const std::string& srcUtf8, const std::string& origin,
+                                  const std::atomic<bool>* cancel);
+    StageResult StageFromBytesImpl(const std::vector<unsigned char>& bytes, const std::string& fileName,
+                                   const std::string& origin);
+    /// Creates the entry directory for a fresh id; false when the root is unsafe or the id already exists.
+    bool CreateEntryDir(const std::string& id, std::string& outDir) const;
+    bool ReserveSpace(const std::string& id, std::uint64_t bytes, std::string& outError);
+    void ReleaseSpace(const std::string& id, std::uint64_t bytes);
+    bool EvictForSpaceSerialized(const std::set<std::string>& referencedIds, std::int64_t sessionStartSec,
+                                 std::uint64_t bytesNeeded);
+    /// Entries under the root, skipping `excludeIds` (copies in flight); empty when the root is a link.
+    std::vector<StagedEntryInfo> ScanEntries(const std::set<std::string>& excludeIds) const;
+    std::set<std::string> InFlightIds() const;
+    bool RootIsSafe() const;
+    bool ResolveEntryPath(const std::string& relativePath, std::string& out) const;
+    std::string NewStagedId();
+
+    const std::string userDataDir_;
+    const std::int64_t sessionStartSec_;
+    const StagingLimits limits_;
+    /// Serializes "measure the store, then reserve" so two copies cannot both fit into the same room.
+    std::mutex reserveMutex_;
+    mutable std::mutex mutex_; ///< guards reservedBytes_, inFlight_, referencedProvider_ and the id counter
+    std::uint64_t reservedBytes_ = 0;
+    std::set<std::string> inFlight_; ///< ids being copied; their bytes are counted in reservedBytes_
+    std::function<std::set<std::string>()> referencedProvider_;
+    std::uint64_t idCounter_ = 0;
+};
+
+} // namespace staging
+} // namespace smatchet

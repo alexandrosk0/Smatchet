@@ -156,6 +156,11 @@ struct FieldEditCommitOutcome;
 struct UnsentFieldEdits;
 class ConnectivityMonitorService;
 class AttachmentAppUpdateService;
+namespace smatchet {
+namespace staging {
+class AttachmentStagingStore;
+} // namespace staging
+} // namespace smatchet
 class IssueTransitionsCacheService;
 class LuaAutomationHost;
 class LuaScriptLibraryService;
@@ -1556,6 +1561,10 @@ class AppController : public IAppThreading,
     /// eagerly in `Initialize` after `depsAdapter_`. Public AppController methods are thin delegators
     /// forwarding here. See the AppController god-object decomposition plan (Phase 4).
     std::unique_ptr<AttachmentAppUpdateService> attachmentAppUpdate_;
+    /// The app's copies of files staged on drafts and comments (plan input-ux-w3-attachments-drop-paste,
+    /// contract 14). Created in `Initialize` under the user data directory; no thread of its own, every
+    /// method runs on the worker that calls it.
+    std::unique_ptr<smatchet::staging::AttachmentStagingStore> attachmentStaging_;
     /// Default pane id ("main" — matches ConfigManager_Panes bootstrap). The default
     /// context is PERMANENT: created in the constructor, never retired (offlineQueue_
     /// holds a deps-adapter reference chain into it), so focusedContext() fallback and

@@ -1,0 +1,295 @@
+// Bucket A — the attachment staging store on a real temp directory (plan input-ux-w3-attachments-drop-paste,
+// contract 14): copy, caps, eviction, cancel, confinement, the sweep.
+
+#include "AttachmentStagingStore.h"
+
+#include "../support/ScopedTempDir.h"
+#include "Sha256.h"
+
+#include <doctest/doctest.h>
+#include <ghc/filesystem.hpp>
+
+#include <algorithm>
+#include <atomic>
+#include <cstdlib>
+#include <ctime>
+#include <iterator>
+#include <fstream>
+#include <set>
+#include <string>
+#include <vector>
+
+using smatchet::staging::AttachmentStagingStore;
+using smatchet::staging::StageResult;
+using smatchet::staging::StagingLimits;
+using smatchet_tests::ScopedTempDir;
+
+namespace {
+
+namespace fs = ghc::filesystem;
+
+void WriteFile(const std::string& path, const std::string& bytes) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out << bytes;
+}
+
+StagingLimits Limits(std::uint64_t maxFile, std::uint64_t storeCap) {
+    StagingLimits l;
+    l.MaxFileBytes = maxFile;
+    l.StoreCapBytes = storeCap;
+    return l;
+}
+
+/// Rewrite an entry's recorded creation time, as if it had been staged in an earlier session.
+void BackdateEntry(const AttachmentStagingStore& store, const std::string& id, std::int64_t createdAtSec) {
+    const std::string metaPath = (fs::u8path(store.RootDir()) / id / "staged.json").u8string();
+    std::ifstream in(metaPath, std::ios::binary);
+    std::string json((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+    smatchet::staging::StagedMeta meta;
+    REQUIRE(smatchet::staging::ParseStagedMeta(json, meta));
+    meta.CreatedAtSec = createdAtSec;
+    WriteFile(metaPath, smatchet::staging::SerializeStagedMeta(meta));
+}
+
+std::size_t CountEntries(const AttachmentStagingStore& store) {
+    std::size_t n = 0;
+    std::error_code ec;
+    for (fs::directory_iterator it(fs::u8path(store.RootDir()), ec), end; !ec && it != end; it.increment(ec)) {
+        ++n;
+    }
+    return n;
+}
+
+} // namespace
+
+TEST_CASE("AttachmentStagingStore: a file is copied, hashed and resolvable by its id") {
+    ScopedTempDir data("staging_store_data_");
+    ScopedTempDir src("staging_store_src_");
+    const std::string path = src.File("report final.txt");
+    WriteFile(path, "hello staging");
+    AttachmentStagingStore store(data.Path(), 1000, Limits(1024, 4096));
+
+    const StageResult r = store.StageFromPath(path, "drop", nullptr);
+    REQUIRE(r.Ok);
+    CHECK(smatchet::staging::IsStagedId(r.StagedId));
+    CHECK(r.FileName == "report final.txt");
+    CHECK(r.SizeBytes == 13);
+    CHECK(r.AbsPath.find(r.StagedId) != std::string::npos);
+
+    std::string resolved;
+    std::uint64_t size = 0;
+    REQUIRE(store.Resolve(r.StagedId, resolved, size));
+    CHECK(resolved == r.AbsPath);
+    CHECK(size == 13);
+    {
+        std::ifstream in(resolved, std::ios::binary);
+        const std::string copy((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CHECK(copy == "hello staging");
+    }
+
+    // The copy survives the source being moved away.
+    std::error_code ec;
+    fs::remove(fs::u8path(path), ec);
+    CHECK(store.Resolve(r.StagedId, resolved, size));
+
+    store.Remove(r.StagedId);
+    CHECK_FALSE(store.Resolve(r.StagedId, resolved, size));
+    CHECK(CountEntries(store) == 0);
+}
+
+TEST_CASE("AttachmentStagingStore: caps are checked before any byte is read") {
+    ScopedTempDir data("staging_store_data_");
+    ScopedTempDir src("staging_store_src_");
+    const std::string big = src.File("big.bin");
+    WriteFile(big, std::string(2000, 'x'));
+    AttachmentStagingStore store(data.Path(), 1000, Limits(1024, 4096));
+    const StageResult r = store.StageFromPath(big, "drop", nullptr);
+    CHECK_FALSE(r.Ok);
+    CHECK(r.Error.find("larger") != std::string::npos);
+    CHECK(r.Error.find(src.Path()) == std::string::npos); // never names the source path
+    CHECK(CountEntries(store) == 0);
+}
+
+TEST_CASE("AttachmentStagingStore: a directory, a relative path and a missing file are refused") {
+    ScopedTempDir data("staging_store_data_");
+    ScopedTempDir src("staging_store_src_");
+    AttachmentStagingStore store(data.Path(), 1000, Limits(1024, 4096));
+    CHECK_FALSE(store.StageFromPath(src.Path(), "drop", nullptr).Ok);
+    CHECK_FALSE(store.StageFromPath("relative.txt", "drop", nullptr).Ok);
+    CHECK_FALSE(store.StageFromPath(src.File("missing.txt"), "drop", nullptr).Ok);
+    CHECK_FALSE(store.StageFromPath("", "drop", nullptr).Ok);
+#if defined(_WIN32)
+    // A network path from a drop or paste is refused before any open (opening it would send credentials).
+    const StageResult unc = store.StageFromPath("\\\\attacker.invalid\\s\\a.png", "paste", nullptr);
+    CHECK_FALSE(unc.Ok);
+    CHECK(unc.Error.find("Browse") != std::string::npos);
+#endif
+    CHECK(CountEntries(store) == 0);
+}
+
+TEST_CASE("AttachmentStagingStore: a cancelled copy leaves no partial entry") {
+    ScopedTempDir data("staging_store_data_");
+    ScopedTempDir src("staging_store_src_");
+    const std::string path = src.File("a.bin");
+    WriteFile(path, std::string(100, 'a'));
+    AttachmentStagingStore store(data.Path(), 1000, Limits(1024, 4096));
+    std::atomic<bool> cancel{true};
+    const StageResult r = store.StageFromPath(path, "drop", &cancel);
+    CHECK_FALSE(r.Ok);
+    CHECK(CountEntries(store) == 0);
+}
+
+TEST_CASE("AttachmentStagingStore: the store cap evicts only unreferenced entries from earlier sessions") {
+    ScopedTempDir data("staging_store_data_");
+    ScopedTempDir src("staging_store_src_");
+    const std::string path = src.File("f.bin");
+    WriteFile(path, std::string(400, 'f'));
+    std::string keptId;
+    std::string oldId;
+    {
+        // An earlier session staged two files: one a queue row references, one nothing references.
+        AttachmentStagingStore earlier(data.Path(), 0, Limits(1024, 10000));
+        keptId = earlier.StageFromPath(path, "drop", nullptr).StagedId;
+        oldId = earlier.StageFromPath(path, "drop", nullptr).StagedId;
+        REQUIRE_FALSE(keptId.empty());
+        REQUIRE_FALSE(oldId.empty());
+        BackdateEntry(earlier, keptId, 100);
+        BackdateEntry(earlier, oldId, 200);
+    }
+    // This session starts now; the cap fits about two entries (file plus staged.json).
+    AttachmentStagingStore store(data.Path(), static_cast<std::int64_t>(std::time(nullptr)), Limits(1024, 1300));
+    store.SetReferencedIdsProvider([keptId]() { return std::set<std::string>{keptId}; });
+    const StageResult first = store.StageFromPath(path, "drop", nullptr);
+    REQUIRE(first.Ok);
+    std::string p;
+    std::uint64_t s = 0;
+    CHECK(store.Resolve(keptId, p, s));      // referenced: never evicted
+    CHECK_FALSE(store.Resolve(oldId, p, s)); // unreferenced, earlier session: evicted for room
+
+    // No more room: the referenced entry and this session's entry stay, and the copy is refused.
+    const StageResult second = store.StageFromPath(path, "drop", nullptr);
+    CHECK_FALSE(second.Ok);
+    CHECK(second.Error.find("send or remove") != std::string::npos);
+    CHECK(store.Resolve(keptId, p, s));
+    CHECK(store.Resolve(first.StagedId, p, s));
+}
+
+TEST_CASE("AttachmentStagingStore: a pasted image is stored from bytes") {
+    ScopedTempDir data("staging_store_data_");
+    AttachmentStagingStore store(data.Path(), 1000, Limits(1024, 4096));
+    const std::vector<unsigned char> png = {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a};
+    const StageResult r = store.StageFromBytes(png, "pasted-image-20260102-020405.png", "paste");
+    REQUIRE(r.Ok);
+    CHECK(r.SizeBytes == png.size());
+    CHECK_FALSE(store.StageFromBytes(std::vector<unsigned char>(2000, 1), "x.png", "paste").Ok);
+}
+
+TEST_CASE("AttachmentStagingStore: Resolve stays inside the store and rejects tampering") {
+    ScopedTempDir data("staging_store_data_");
+    ScopedTempDir src("staging_store_src_");
+    const std::string path = src.File("a.txt");
+    WriteFile(path, "abc");
+    AttachmentStagingStore store(data.Path(), 1000, Limits(1024, 4096));
+    const StageResult r = store.StageFromPath(path, "drop", nullptr);
+    REQUIRE(r.Ok);
+    std::string p;
+    std::uint64_t s = 0;
+    CHECK_FALSE(store.Resolve("../" + r.StagedId, p, s));
+    CHECK_FALSE(store.Resolve("not-an-id", p, s));
+
+    // A file whose size no longer matches staged.json is not served.
+    WriteFile(r.AbsPath, "abcdef");
+    CHECK_FALSE(store.Resolve(r.StagedId, p, s));
+
+    // A staged.json naming a path outside its entry is refused by the parser.
+    const std::string metaPath = (fs::u8path(r.AbsPath).parent_path() / "staged.json").u8string();
+    WriteFile(metaPath, R"({"id":")" + r.StagedId + R"(","fileName":"../../x","size":3,"sha256":")" +
+                            std::string(64, 'a') + R"("})");
+    CHECK_FALSE(store.Resolve(r.StagedId, p, s));
+}
+
+TEST_CASE("AttachmentStagingStore: the sweep removes old unreferenced entries and leaves the rest") {
+    ScopedTempDir data("staging_store_data_");
+    ScopedTempDir src("staging_store_src_");
+    const std::string path = src.File("a.txt");
+    WriteFile(path, "abc");
+    AttachmentStagingStore store(data.Path(), 1000, Limits(1024, 4096));
+    const std::string a = store.StageFromPath(path, "drop", nullptr).StagedId;
+    const std::string b = store.StageFromPath(path, "drop", nullptr).StagedId;
+    // A foreign directory under the store root is never touched.
+    std::error_code ec;
+    fs::create_directories(fs::u8path(store.RootDir()) / "not-an-entry", ec);
+
+    const std::int64_t now = 4102444800; // far past the 7-day grace
+    CHECK(store.SweepOrphans({a}, now) == 1);
+    std::string p;
+    std::uint64_t s = 0;
+    CHECK(store.Resolve(a, p, s));
+    CHECK_FALSE(store.Resolve(b, p, s));
+    CHECK(fs::exists(fs::u8path(store.RootDir()) / "not-an-entry", ec));
+    // Inside the grace nothing goes.
+    CHECK(store.SweepOrphans({}, 0) == 0);
+}
+
+TEST_CASE("AttachmentStagingStore: a file named like the metadata keeps its bytes") {
+    ScopedTempDir data("staging_store_data_");
+    ScopedTempDir src("staging_store_src_");
+    AttachmentStagingStore store(data.Path(), 1000, Limits(1024, 4096));
+    for (const std::string name : {"staged.json", "STAGED.JSON"}) {
+        CAPTURE(name);
+        const std::string path = src.File(name);
+        WriteFile(path, "user bytes");
+        const StageResult r = store.StageFromPath(path, "drop", nullptr);
+        REQUIRE(r.Ok);
+        CHECK(r.FileName == "_" + name);
+        std::string resolved;
+        std::uint64_t size = 0;
+        REQUIRE(store.Resolve(r.StagedId, resolved, size));
+        std::ifstream in(resolved, std::ios::binary);
+        const std::string copy((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CHECK(copy == "user bytes");
+    }
+    const StageResult img = store.StageFromBytes(std::vector<unsigned char>{1, 2, 3}, "staged.json", "paste");
+    REQUIRE(img.Ok);
+    CHECK(img.FileName == "_staged.json");
+}
+
+TEST_CASE("AttachmentStagingStore: the sweep unlinks a planted link and never deletes what it points at") {
+    ScopedTempDir data("staging_store_data_");
+    ScopedTempDir victim("staging_store_victim_");
+    const std::string precious = victim.File("precious.txt");
+    WriteFile(precious, "keep me");
+    AttachmentStagingStore store(data.Path(), 1000, Limits(1024, 4096));
+    std::error_code ec;
+    fs::create_directories(fs::u8path(store.RootDir()), ec);
+    const std::string link = (fs::u8path(store.RootDir()) / "0123456789abcdef0123456789abcdef").u8string();
+    bool planted = false;
+#if defined(_WIN32)
+    // A junction needs no privilege, unlike a directory symlink, and is what ghc-filesystem reports as a folder.
+    const std::string cmd = "cmd /c mklink /J \"" + link + "\" \"" + victim.Path() + "\" >NUL 2>&1";
+    planted = std::system(cmd.c_str()) == 0;
+#else
+    fs::create_directory_symlink(fs::u8path(victim.Path()), fs::u8path(link), ec);
+    planted = !ec;
+#endif
+    if (!planted) {
+        MESSAGE("could not plant a link here; skipping");
+        return;
+    }
+    CHECK(store.SweepOrphans({}, 1000000000) == 1);
+    CHECK(fs::exists(fs::u8path(precious), ec));
+    CHECK_FALSE(fs::exists(fs::symlink_status(fs::u8path(link), ec)));
+}
+
+TEST_CASE("Sha256Stream: streamed and one-shot digests agree") {
+    const std::string text(1000, 'q');
+    smatchet::hashing::Sha256Stream s;
+    for (std::size_t i = 0; i < text.size(); i += 37) {
+        s.Update(text.data() + i, std::min<std::size_t>(37, text.size() - i));
+    }
+    CHECK(s.FinalHex() == smatchet::hashing::Sha256Hex(text));
+    CHECK(smatchet::hashing::Sha256Hex("abc") ==
+          "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    CHECK(smatchet::hashing::Sha256Hex("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+}

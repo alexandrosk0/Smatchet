@@ -45,6 +45,10 @@ _Avoid_: calling it a flag (a flag is set-once and tested for presence only)
 The ticket ids one grid pane's own syncs admitted under one **backend key** (`PaneOwnedTicketIdStore`). It scopes the pane's read of the shared namespace and keeps its rows out of a sibling pane's stale delete. Saved in `lookup_cache` as kind `pane_owned_ids` (cache key = pane id), it keeps the pane's last non-empty set under the backend key the pane last synced under (ids a drop removed are not kept, and a drop that empties the set keeps nothing) and is restored once per launch, after the cache opens; until that restore has read the table (a failed read is retried, never taken as an empty result), stale deletes and its writes wait.
 _Avoid_: tracked set (that is the change monitor's in-memory `ActiveTickets` keys, Tracker `CONTEXT.md`, never persisted)
 
+**Staging store**:
+The app's own copies of files a user attaches to a draft or a comment (`AttachmentStagingStore`, under `<user data>/staged_attachments/`). Each copy lives in a directory named by its **staged id** (32 lowercase hex digits, random, no user data) beside `staged.json` (name, size, SHA-256, origin, time). Drafts and queue rows carry only the staged id, so a file moved or deleted after it was attached still uploads. Only id-shaped directories under the store root are ever deleted: an unreferenced entry once it is older than 7 days, or, when the store is full, unreferenced entries from an earlier session, oldest first. See ADR-0027.
+_Avoid_: attachment cache (that is `AttachmentDiskCache`, downloads of files already on the tracker)
+
 ## Relationships
 
 - The **local cache** contains the **sync cache** plus chat history and migration state.

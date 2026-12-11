@@ -1563,6 +1563,9 @@ add_executable(SmatchetTests
     Core/AttachmentCachePure.test.cpp
     Core/AttachmentUncachedStore.test.cpp
     Core/AttachmentDiskCache.test.cpp
+    # input-ux-w3-attachments-drop-paste S2 — staging store decisions + file work.
+    Core/AttachmentStagingPure.test.cpp
+    Core/AttachmentStagingStore.test.cpp
     Core/CappedBodyAccumulator.test.cpp
     Core/StartupTimeline.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/StartupTimeline.cpp"
@@ -1849,6 +1852,8 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/AttachmentCachePure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/AttachmentDiskCache.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/AttachmentUncachedStore.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/AttachmentStagingPure.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/AttachmentStagingStore.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerHttpUtils.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerHttpPure.cpp"
     # Slice D of docs/plans/http-fault-injection.md — the retry+classify engine
