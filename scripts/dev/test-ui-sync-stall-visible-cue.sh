@@ -39,8 +39,14 @@ ui_test_require_fresh_exe "$EXE" || exit 2
 ui_test_isolate_home --seed
 
 echo "[test-ui-sync-stall-visible-cue] launching ephemeral Smatchet (port $TEST_PORT)..."
-RAW_OUTPUT="$("$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes \
-    --mcp-port="$TEST_PORT" 2>&1 || true)"
+# ui_test_capture (lib/ui-test-driver.sh): output goes to a FILE under `timeout -k5`, so a --spawn
+# child that outlives the CLI cannot hold a `$(...)` pipe open forever (infra
+# 2026-12-11-bucket-e-timeout-520-does-not-bound-spawn-child). A killed run prints no envelope and
+# fails below like any other. Override the bound via UI_TEST_TIMEOUT.
+RUN_TIMEOUT="${UI_TEST_TIMEOUT:-240}"
+ui_test_capture "$RUN_TIMEOUT" "$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes \
+    --mcp-port="$TEST_PORT"
+RAW_OUTPUT="$UI_TEST_OUTPUT"
 
 echo "$RAW_OUTPUT" | tail -40
 

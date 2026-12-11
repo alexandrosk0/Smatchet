@@ -79,6 +79,10 @@ set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
+# ui_test_capture: the wedge-proof, bounded run of each --spawn scenario (below).
+# shellcheck source=scripts/dev/lib/ui-test-driver.sh
+. scripts/dev/lib/ui-test-driver.sh
+
 EXE="${SMATCHET_EXE:-build/ninja-iter-msvc/Smatchet.exe}"
 PY="${PYTHON:-python}"
 # Ephemeral port keeps parallel runs from colliding on the default.
@@ -277,14 +281,25 @@ run_scenario() {
     # 20 warm-up frames keeps the docking + palette layout settled before the
     # screenshot trigger. Frames argument feeds the spawn-mode timeout calc
     # but also bounds the scenario's internal warm-up via --warmupFrames.
+    # ui_test_capture writes the output to a FILE under `timeout -k5`: through a `$(...)` pipe, a
+    # --spawn child that outlives the CLI holds the capture open forever (infra
+    # 2026-12-11-bucket-e-timeout-520-does-not-bound-spawn-child). 240 s covers the CLI's own
+    # deadline (20 frames -> 30 s) plus its ready / dispatch / quit bounds (~94 s). A killed run
+    # prints no envelope and reports spawn-failed below. Override via SMATCHET_SCENARIO_TIMEOUT.
     local out
-    out=$("${iso_env[@]}" "$EXE" cmd scenario.run \
+    ui_test_capture "${SMATCHET_SCENARIO_TIMEOUT:-240}" "${iso_env[@]}" "$EXE" cmd scenario.run \
         --name="$scen" \
         --frames=20 \
         --warmupFrames=16 \
         --screenshotPath="$captured" \
         --mcp-port="$TEST_PORT" \
-        --spawn --yes 2>&1 || true)
+        --spawn --yes
+    out="$UI_TEST_OUTPUT"
+    # A killed run leaves its --spawn child holding $TEST_PORT, which would fail every later
+    # scenario as spawn-failed. Reap it where taskkill exists (the Windows CI runner).
+    if ui_test_timed_out && command -v taskkill >/dev/null 2>&1; then
+        taskkill //F //IM Smatchet.exe //T >/dev/null 2>&1 || true
+    fi
     echo "$out" | tail -20
 
     # Deterministic poll: the JSON outPath fires from OnFinish, while the
