@@ -46,7 +46,8 @@ class IAppTicketMutations {
     virtual PendingActionTarget LatchPendingActionTargetForPane(const std::string& paneId) const = 0;
     /// The last tracker probe, and whether the app is quitting. A worker that writes many rows refreshes
     /// `PendingActionTarget::Connectivity` from the first before each write (a target latched once goes stale when the
-    /// tracker drops mid-run) and stops at the second. Same functions as AppController's own.
+    /// tracker drops mid-run) and, once the second is true, queues its remaining rows with QueueFieldEditWithoutSending
+    /// instead of sending them. Same functions as AppController's own.
     virtual TrackerConnectivityState GetLastTrackerConnectivityState() const = 0;
     virtual bool IsShuttingDown() const = 0;
     /// Set `field` on `issueId` in `target`'s pane: saved now, or queued and replayed on reconnect when the
@@ -54,6 +55,13 @@ class IAppTicketMutations {
     virtual PendingActionSubmitResult SubmitFieldEditOrQueue(const PendingActionTarget& target,
                                                              const std::string& issueId, const TrackerField& field,
                                                              const std::vector<std::string>& values) = 0;
+    /// Same edit, queued offline without a network request whatever the last probe says, so it replays on the next
+    /// reconnect or start (the quit path: a bulk job that sees IsShuttingDown queues its unsent rows, #2697). Queued,
+    /// or Failed with Error set for a field the queue cannot hold or in read-only mode; never Sent. Worker-safe.
+    virtual PendingActionSubmitResult QueueFieldEditWithoutSending(const PendingActionTarget& target,
+                                                                   const std::string& issueId,
+                                                                   const TrackerField& field,
+                                                                   const std::vector<std::string>& values) = 0;
     /// Comment on `issueKey` for `target`: sent now, or saved and replayed on reconnect when the tracker is
     /// unreachable (Quality Pillar 6). Blocks on the network while online — call it from a worker. Also
     /// declared on IAppPendingActions; AppController's one override serves both.

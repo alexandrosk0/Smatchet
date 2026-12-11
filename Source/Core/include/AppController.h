@@ -1351,6 +1351,10 @@ class AppController : public IAppThreading,
     PendingActionSubmitResult SubmitFieldEditOrQueue(const PendingActionTarget& target, const std::string& issueId,
                                                      const TrackerField& field,
                                                      const std::vector<std::string>& values) override;
+    /// The same edit queued offline with no network request (IAppTicketMutations; the bulk command's quit path).
+    PendingActionSubmitResult QueueFieldEditWithoutSending(const PendingActionTarget& target,
+                                                           const std::string& issueId, const TrackerField& field,
+                                                           const std::vector<std::string>& values) override;
     /// Worker-safe commit-or-queue seam (FieldEditPipelineService::CommitOrQueue, Quality Pillar 6):
     /// queue-first while the tracker is offline, else network-first with a queue fallback. The types
     /// are only forward-declared here; callers include FieldEditPipelineService.h.
@@ -1760,6 +1764,11 @@ class AppController : public IAppThreading,
     /// IFieldEditDeps backing (via GridContextDepsAdapter): `target`'s pane tickets / optimistic update.
     std::shared_ptr<const std::vector<CachedTicket>> TicketsSnapshotForTarget_(const PendingActionTarget& target) const;
     void UpdateTicketForTarget_(const PendingActionTarget& target, const CachedTicket& ticket);
+    /// SubmitFieldEditOrQueue / QueueFieldEditWithoutSending body: build the request from `target`'s pane, commit or
+    /// (queueOnly) only queue it, then apply a saved or queued edit locally on the UI thread.
+    PendingActionSubmitResult SubmitFieldEdit_(const PendingActionTarget& target, const std::string& issueId,
+                                               const TrackerField& field, const std::vector<std::string>& values,
+                                               bool queueOnly);
     /// Re-resolve focusedContextPtr_ from focusedPaneId_ (default-context fallback).
     void refreshFocusedContextPtr_();
     /// Atomic: workers (MCP / Lua / replay) read focusedContext() while the UI thread

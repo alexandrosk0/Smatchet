@@ -398,17 +398,20 @@ BulkRunTotals RunBulkRows(IAppTicketMutations& app, const PendingActionTarget& t
     BulkRunTotals t;
     for (const BulkCommandRow& row : rows) {
         nlohmann::json entry = {{"id", row.Id}};
-        const bool closing = app.IsShuttingDown(); // quitting joins this worker: stop instead of N more round-trips
-        if (!row.Skip.empty() || closing) {
+        if (!row.Skip.empty()) {
             entry["state"] = "skipped";
-            entry["message"] = closing ? std::string("the app is closing") : row.Skip;
+            entry["message"] = row.Skip;
             ++t.Summary.Skipped;
         } else {
             // Read now, not at dispatch: the tracker may have dropped mid-run, and a stale "online" would make every
             // remaining row wait out the HTTP retry window before it queues (the grid pump does the same per send).
             PendingActionTarget rowTarget = target;
             rowTarget.Connectivity = app.GetLastTrackerConnectivityState();
-            const PendingActionSubmitResult r = app.SubmitFieldEditOrQueue(rowTarget, row.Id, field, row.Values);
+            // Quitting joins this worker: the rows not sent yet go to the offline queue with no network request, so
+            // the quit waits on local writes only and the edits replay on the next start (Pillar 6, #2697).
+            const PendingActionSubmitResult r =
+                app.IsShuttingDown() ? app.QueueFieldEditWithoutSending(rowTarget, row.Id, field, row.Values)
+                                     : app.SubmitFieldEditOrQueue(rowTarget, row.Id, field, row.Values);
             if (r.K == PendingActionSubmitResult::Kind::Failed) {
                 entry["state"] = "failed";
                 entry["message"] = PendingActionError(r);
@@ -538,8 +541,9 @@ static void RegisterSetFieldBulkCommand(CommandRegistry& reg, IAppTicketMutation
         "multi-value field (labels, components, multi-select); replace (default) writes `value` / `values` as is. "
         "Returns {rows:[{id, state: saved|queued|failed|skipped, message?, offlineId?}], saved, queued, failed, "
         "skipped}; when dispatched on the UI thread (the command palette, a Lua ticket action) it returns "
-        "{started:true, rowCount:N} at once, saves in the background and shows the totals as a toast. "
-        "--dry-run returns {wouldDo:{rows:[{id, from, to, skip?}]}}. Example: "
+        "{started:true, rowCount:N} at once, saves in the background and shows the totals as a toast. If the app "
+        "starts closing mid-job, the rows not sent yet are queued offline without a request and sent on the next "
+        "start. --dry-run returns {wouldDo:{rows:[{id, from, to, skip?}]}}. Example: "
         "ticket.set_field_bulk --ids='[\"PROJ-1\",\"PROJ-2\"]' --field=assignee --value=<accountId> --yes";
     c.Params = {
         {[] {
