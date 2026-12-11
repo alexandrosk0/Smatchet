@@ -209,11 +209,12 @@ static void RegisterOfflineFirstStatusComboOfflineShowsOptions(ImGuiTestEngine* 
 
         // Online: the live transitions load in the background and are remembered.
         const TransitionsQuery online = MakeTransitionsQuery("OFF-1", "bug");
-        app->EnsureIssueTransitionsLoaded(online);
+        app->EnsureIssueTransitionsLoaded(online, app->LatchPendingActionTarget());
         IM_CHECK_NO_RET(YieldUntil(ctx, 300, [app, &online]() {
-            return app->GetAvailableTransitionsForIssue(online).freshness == DataFreshness::Fresh;
+            return app->GetAvailableTransitionsForIssue(online, app->LatchPendingActionTarget()).freshness ==
+                   DataFreshness::Fresh;
         }));
-        const TransitionsLookup live = app->GetAvailableTransitionsForIssue(online);
+        const TransitionsLookup live = app->GetAvailableTransitionsForIssue(online, app->LatchPendingActionTarget());
         IM_CHECK_NO_RET(live.applicable);
         IM_CHECK_NO_RET(live.options.size() == 2);
 
@@ -223,18 +224,20 @@ static void RegisterOfflineFirstStatusComboOfflineShowsOptions(ImGuiTestEngine* 
         smatchet_tests::GlobalFakeNetwork().ResetCounters();
 
         const TransitionsQuery sameEdge = MakeTransitionsQuery("OFF-2", "bug");
-        app->EnsureIssueTransitionsLoaded(sameEdge);
+        app->EnsureIssueTransitionsLoaded(sameEdge, app->LatchPendingActionTarget());
         const TransitionsQuery unseenEdge = MakeTransitionsQuery("OFF-9", "task");
-        app->EnsureIssueTransitionsLoaded(unseenEdge);
+        app->EnsureIssueTransitionsLoaded(unseenEdge, app->LatchPendingActionTarget());
         ctx->Yield(10);
 
-        const TransitionsLookup learned = app->GetAvailableTransitionsForIssue(sameEdge);
+        const TransitionsLookup learned =
+            app->GetAvailableTransitionsForIssue(sameEdge, app->LatchPendingActionTarget());
         IM_CHECK_NO_RET(learned.applicable);
         IM_CHECK_NO_RET(learned.fromLearned);
         IM_CHECK_NO_RET(learned.options.size() == 2);
         IM_CHECK_NO_RET(learned.freshness == DataFreshness::CachedOffline);
 
-        const TransitionsLookup unseen = app->GetAvailableTransitionsForIssue(unseenEdge);
+        const TransitionsLookup unseen =
+            app->GetAvailableTransitionsForIssue(unseenEdge, app->LatchPendingActionTarget());
         IM_CHECK_NO_RET(unseen.applicable);
         IM_CHECK_NO_RET(unseen.options.empty());
 

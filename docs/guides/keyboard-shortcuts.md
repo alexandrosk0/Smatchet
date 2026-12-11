@@ -172,6 +172,7 @@ focus:
 | Quick Create | `Enter` in **Summary**, or `Ctrl+Enter` | Create the issue. With no summary or no project, the popup says which is missing (so does the disabled **Create** button on hover) |
 | Quick Create | `Esc` | Close at once when nothing is typed; otherwise ask before discarding |
 | Report a bug | `Ctrl+Enter` | Submit |
+| Views dashboard | `Enter` in the views search box | Open the first view listed (the best match); with nothing typed, nothing happens. The tooltip over the box and the grid header's view selector name the `view.next` / `view.previous` keys |
 | Annotate | `Ctrl+Enter` in the callstack box | Process |
 | Scripts & Actions | `Ctrl+Enter` or `F5` | Run the open script (the row's **Run** / **Run on selected** button) |
 | Scripts & Actions editor | Type two or more letters of a name, or `Ctrl+Space` | Open the suggestion list under the caret. It matches letters in order (`tstr` finds `tostring`) and lists names that contain what you typed first. While it is open: `Up` / `Down` move (and wrap), `Tab` inserts the highlighted name, `Enter` inserts it only after you moved with `Up` / `Down` (otherwise it starts a new line), `Esc` closes it until the next word. `Shift`+arrows, `Shift+Tab` and `Ctrl`+key chords stay the editor's own |

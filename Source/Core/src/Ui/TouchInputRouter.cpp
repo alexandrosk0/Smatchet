@@ -10,7 +10,6 @@
 
 #include <algorithm>
 #include <cfloat>
-#include <cmath>
 #include <memory>
 #include <utility>
 
@@ -139,7 +138,7 @@ void TouchInputRouter::OnRawButton(int button, bool down) {
     rawDown_ = down;
     const Vec2 p = SmatchetTouchGesturePure::MakeVec2(rawX_, rawY_);
     if (down) {
-        detector_.OnTouch(now_);
+        detector_.OnTouch();
         machine_.OnDown(p);
     } else {
         machine_.OnUp(p);
@@ -184,6 +183,13 @@ void TouchInputRouter::SetGesturesEnabledChangedCallback(std::function<void(bool
     gesturesChanged_ = std::move(callback);
 }
 
+void TouchInputRouter::ResetTouchSizingForTesting() {
+    detector_.Reset();
+    if (machine_.IsIdle()) {
+        sizingApplied_ = false;
+    }
+}
+
 bool TouchInputRouter::WantsTouchSizing() const {
     switch (mode_) {
     case TouchInputMode::On:
@@ -211,14 +217,19 @@ void TouchInputRouter::PreNewFrame(ImGuiContext& g) {
         machine_.Cancel(actions_); // switched Off mid-gesture: release anything already pressed
     }
     Emit(g);
-    if (machine_.IsIdle()) {
+    // Layout changes wait for a quiet moment: no gesture in progress, ImGui has consumed every event
+    // this router queued (its trickle rules deliver a tap's move / press / release on separate frames,
+    // and a press handled after a re-layout lands on whatever moved under the pointer), and no
+    // double-tap window is open (a re-layout between the two taps would lose the double-click).
+    if (machine_.IsIdle() && ownEventIds_.empty() && !machine_.DoubleTapPending(now_)) {
         sizingApplied_ = detector_.Active();
     }
 }
 
 // Walks ImGui's pending input queue once per frame:
-//  - mouse (non-touch) activity feeds the sizing detector, ends the parked pointer and cancels a
-//    finger gesture in flight, because the mouse wins.
+//  - mouse (non-touch) activity ends the parked pointer and a mouse click / wheel cancels a finger
+//    gesture in flight, because the mouse wins. It does not touch the sizing detector: in Auto,
+//    touch sizing stays on for the session once a finger has been used (TouchSizingPure.h).
 //  - touchscreen position events this router did not add are dropped while gestures are on. They
 //    come from the GLFW backend polling the OS cursor (which Windows moves to the finger) and would
 //    otherwise drag the held-back pointer along with the finger.
@@ -250,25 +261,12 @@ void TouchInputRouter::ScanQueue(ImGuiContext& g) {
         }
         if (touch) {
             if (e.Type == ImGuiInputEventType_MouseButton && e.MouseButton.Down) {
-                detector_.OnTouch(now_); // touch reaching ImGui directly (gestures Off)
+                detector_.OnTouch(); // touch reaching ImGui directly (gestures Off)
             }
             continue;
         }
         parked_ = false;
-        if (e.Type == ImGuiInputEventType_MousePos) {
-            const float x = e.MousePos.PosX;
-            const float y = e.MousePos.PosY;
-            if (x > -FLT_MAX && y > -FLT_MAX) {
-                if (lastMouseValid_) {
-                    detector_.OnMouseMove(
-                        now_, std::sqrt((x - lastMouseX_) * (x - lastMouseX_) + (y - lastMouseY_) * (y - lastMouseY_)));
-                }
-                lastMouseX_ = x;
-                lastMouseY_ = y;
-                lastMouseValid_ = true;
-            }
-        } else {
-            detector_.OnMouseButtonOrWheel(now_);
+        if (e.Type != ImGuiInputEventType_MousePos) {
             mouseTookOver = true;
         }
     }

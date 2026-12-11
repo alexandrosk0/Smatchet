@@ -1,5 +1,5 @@
 // Pure-logic coverage for touch-sized hit targets (Ui/TouchSizingPure.h): the Auto-mode detector
-// switches on at the first touch and back off only once the mouse is clearly in use again, and the
+// switches on at the first touch and stays on for the rest of the session, and the
 // style overlay only ever grows hit targets, never overlaps neighbours, and is idempotent.
 
 #include "Ui/TouchSizingPure.h"
@@ -30,48 +30,26 @@ TEST_SUITE("TouchSizingPure") {
     TEST_CASE("detector turns on at the first touch") {
         TouchSizingDetector d;
         CHECK_FALSE(d.Active());
-        d.OnTouch(1.0);
+        d.OnTouch();
         CHECK(d.Active());
     }
 
-    TEST_CASE("mouse use right after a touch does not switch sizing off") {
+    TEST_CASE("detector stays on for the session once a finger was used") {
+        // The detector has no mouse / keyboard input at all: nothing but Reset can switch it off,
+        // so going back to the mouse never re-lays out the UI. Further touches change nothing.
         TouchSizingDetector d;
-        d.OnTouch(1.0);
-        d.OnMouseButtonOrWheel(1.5);
-        d.OnMouseMove(1.6, 500.0f);
+        d.OnTouch();
+        d.OnTouch();
         CHECK(d.Active());
     }
 
-    TEST_CASE("a click or wheel after the dwell switches sizing off") {
+    TEST_CASE("reset returns to the mouse layout until the next touch") {
         TouchSizingDetector d;
-        d.OnTouch(1.0);
-        d.OnMouseButtonOrWheel(1.0 + kOffDwellSeconds);
+        d.OnTouch();
+        d.Reset();
         CHECK_FALSE(d.Active());
-    }
-
-    TEST_CASE("small pointer jitter does not switch sizing off, sustained travel does") {
-        TouchSizingDetector d;
-        d.OnTouch(0.0);
-        // Jitter spread out over many seconds never accumulates inside one travel window.
-        for (int i = 0; i < 20; ++i) {
-            d.OnMouseMove(3.0 + 1.5 * i, 5.0f);
-        }
+        d.OnTouch();
         CHECK(d.Active());
-        // 60 px inside one second does.
-        for (int i = 0; i < 6; ++i) {
-            d.OnMouseMove(40.0 + 0.1 * i, 10.0f);
-        }
-        CHECK_FALSE(d.Active());
-    }
-
-    TEST_CASE("a new touch restarts the dwell") {
-        TouchSizingDetector d;
-        d.OnTouch(0.0);
-        d.OnTouch(5.0);
-        d.OnMouseButtonOrWheel(6.0);
-        CHECK(d.Active());
-        d.OnMouseButtonOrWheel(7.0);
-        CHECK_FALSE(d.Active());
     }
 
     TEST_CASE("overlay enlarges the desktop defaults") {

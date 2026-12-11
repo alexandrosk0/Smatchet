@@ -29,8 +29,8 @@ enum class MobilePage : std::uint8_t { Grid = 0, Views = 1, Log = 2, Settings = 
 enum class MobileTouchDensity : std::uint8_t { Compact = 0, Comfortable = 1 };
 
 // Desktop touchscreen handling (Ui/TouchInputRouter). Auto: finger gestures are always on, and
-// hit targets grow while a touchscreen is in use; On: hit targets stay touch-sized; Off: a finger
-// is treated exactly like a mouse.
+// hit targets grow at the first touch and stay grown for the rest of the session; On: hit targets
+// are always touch-sized; Off: a finger is treated exactly like a mouse.
 enum class TouchInputMode : std::uint8_t { Auto = 0, On = 1, Off = 2 };
 
 // Auto-mode width hysteresis. Enter Mobile at or below the max-enter width; exit to Desktop at or

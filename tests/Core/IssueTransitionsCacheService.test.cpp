@@ -13,6 +13,7 @@
 #include "IssueTransitionsCacheService.h"
 #include "LearnedWorkflowPure.h"
 #include "OfflineFirstPure.h"
+#include "PendingActionTypes.h"
 #include "TrackerError.h"
 #include "Tracker/TrackerFieldSchema.h"
 #include "Types/TransitionsTypes.h"
@@ -31,6 +32,7 @@
 
 using smatchet::offline::DataFreshness;
 using smatchet_tests::FakeEditMetaDeps;
+using smatchet_tests::FakeTrackerClient;
 
 namespace {
 
@@ -116,6 +118,22 @@ class UnstampedLoadLookupCache : public FakeLookupCache {
             row.UpdatedAtEpochSec = 0;
         }
         return rows;
+    }
+};
+
+// The other pane of a split over two trackers (#2489): its own transitions-capable backend and cache namespace,
+// while the deps (the focused pane) stay on "Jira".
+struct OtherPane {
+    std::shared_ptr<FakeTrackerClient> Backend = std::make_shared<FakeTrackerClient>();
+    PendingActionTarget Source;
+
+    explicit OtherPane(TrackerConnectivityState connectivity) {
+        Backend->SetSupportsIssueTransitions(true);
+        Backend->SetIssueTransitions("PROJ-1", {Option("7", "Review")});
+        Source.Backend = Backend;
+        Source.BackendKey = "Other";
+        Source.Connectivity = connectivity;
+        Source.PaneId = "pane-b";
     }
 };
 
@@ -1047,5 +1065,70 @@ TEST_SUITE("IssueTransitionsCacheService learned workflow retention") {
         LookupCacheRow row;
         REQUIRE(store->TryGetLookup("Jira", smatchet::workflow::kLearnedTransitionsKind, "PROJ|bug|1", row));
         CHECK(row.UpdatedAtEpochSec > NowSec() - 60);
+    }
+
+    TEST_CASE("a split over two trackers asks the row's own pane's tracker, not the focused one (#2489)") {
+        FakeEditMetaDeps deps; // focused pane: "Jira"
+        const auto store = SetUpJiraLike(deps);
+        OtherPane other(TrackerConnectivityState::AuthenticatedReachable);
+        IssueTransitionsCacheService svc(deps);
+
+        svc.EnsureIssueTransitionsLoaded(Query("PROJ-1"), other.Source);
+
+        CHECK(other.Backend->FetchIssueTransitionsCalls() == 1);
+        CHECK(deps.Fake()->FetchIssueTransitionsCalls() == 0);
+        const TransitionsLookup lookup = svc.GetAvailableTransitions(Query("PROJ-1"), other.Source);
+        CHECK(lookup.applicable);
+        CHECK(lookup.fromLive);
+        REQUIRE(lookup.options.size() == 1);
+        CHECK(lookup.options[0].Id == "7");
+        // The answer lives under the other pane's namespace only: the focused pane's same-id issue is not served it.
+        const TransitionsLookup focused = svc.GetAvailableTransitions(Query("PROJ-1"));
+        CHECK(focused.applicable);
+        CHECK_FALSE(focused.fromLive);
+        CHECK(focused.options.empty());
+        // Its workflow is remembered under its own key, not the focused pane's.
+        LookupCacheRow row;
+        CHECK(store->TryGetLookup("Other", smatchet::workflow::kLearnedTransitionsKind, "PROJ|bug|1", row));
+        CHECK_FALSE(store->TryGetLookup("Jira", smatchet::workflow::kLearnedTransitionsKind, "PROJ|bug|1", row));
+    }
+
+    TEST_CASE("a source with no backend (retired pane) is not applicable and never falls back to the focused pane") {
+        FakeEditMetaDeps deps;
+        SetUpJiraLike(deps);
+        IssueTransitionsCacheService svc(deps);
+        PendingActionTarget retired;
+        retired.BackendKey = "Jira";
+        retired.PaneId = "pane-gone";
+        retired.Connectivity = TrackerConnectivityState::AuthenticatedReachable;
+
+        svc.EnsureIssueTransitionsLoaded(Query("PROJ-1"), retired);
+
+        CHECK(deps.LaunchBackgroundTaskCalls == 0);
+        CHECK(deps.Fake()->FetchIssueTransitionsCalls() == 0);
+        CHECK_FALSE(svc.GetAvailableTransitions(Query("PROJ-1"), retired).applicable);
+    }
+
+    TEST_CASE("the remembered workflow of the other pane's tracker loads under its key only") {
+        FakeEditMetaDeps deps;
+        const auto store = SetUpJiraLike(deps);
+        deps.ConnectivityImpl = TrackerConnectivityState::TransportDown;
+        store->UpsertLookup("Other", smatchet::workflow::kLearnedTransitionsKind, "PROJ|bug|1",
+                            smatchet::workflow::SerializeTransitionTargets({Option("7", "Review")}));
+        OtherPane other(TrackerConnectivityState::TransportDown);
+        IssueTransitionsCacheService svc(deps);
+
+        svc.EnsureIssueTransitionsLoaded(Query("PROJ-1"), other.Source);
+        svc.EnsureIssueTransitionsLoaded(Query("PROJ-1"));
+
+        CHECK(other.Backend->FetchIssueTransitionsCalls() == 0); // offline: no fetch
+        const TransitionsLookup lookup = svc.GetAvailableTransitions(Query("PROJ-1"), other.Source);
+        CHECK(lookup.fromLearned);
+        REQUIRE(lookup.options.size() == 1);
+        CHECK(lookup.options[0].Id == "7");
+        CHECK(lookup.freshness == DataFreshness::CachedOffline);
+        const TransitionsLookup focused = svc.GetAvailableTransitions(Query("PROJ-1"));
+        CHECK_FALSE(focused.fromLearned);
+        CHECK(focused.options.empty());
     }
 }

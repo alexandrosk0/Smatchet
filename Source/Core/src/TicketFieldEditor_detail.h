@@ -23,7 +23,7 @@ bool DrawDurationFieldWithSuggestions(const char* label, char* buf, size_t bufSi
                                       bool* outExplicitSubmit = nullptr, bool typeToEditFocus = false);
 
 // Defined in TicketFieldEditor_Modal.cpp with external linkage.
-// `owner` is the pane this open acts for (LatchLongTextOwnerTarget), latched once here: the kept draft is
+// `owner` is the pane this open acts for (LatchDrawingPaneTarget), latched once here: the kept draft is
 // scoped by its tracker site and Save is sent to it, whichever pane hosts the modal (#2504). `liveSiteKeys`
 // is IAppPendingActions::LiveCacheBackendKeys at the open; it decides whether a draft kept before drafts named
 // their site may come back (TicketFieldEditorLongTextPure::LegacyLongTextDraftAdoptable).
@@ -32,8 +32,9 @@ void OpenLongTextEditor(IAppThreading& app, const PendingActionTarget& owner,
                         const TrackerField& field, const std::string& label, const std::string& currentStrippedValue,
                         const std::string& currentRichValue);
 void CloseLongTextEditor();
-/// The pane whose cell is drawing (g_ui.activePaneForDraw), else the focused pane. UI thread.
-PendingActionTarget LatchLongTextOwnerTarget(const IAppTicketMutations& mutations);
+/// The pane whose cell is drawing (g_ui.activePaneForDraw), else the focused pane: the pane a cell's editor acts for
+/// (the long-text modal's owner, the status combo's tracker). UI thread.
+PendingActionTarget LatchDrawingPaneTarget(const IAppTicketMutations& mutations);
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 // Test-only seam: external-linkage forwarder onto the anonymous-namespace RenderTextInlineEdit in
