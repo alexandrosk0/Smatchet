@@ -18,8 +18,9 @@
 #     .github/workflows/*.yml, with its `prefix:` and `mode:` (default "cache");
 #   * lanes = mode "cache" steps outside the warm-up workflow;
 #   * seeded = mode "save" steps inside the warm-up workflow.
-#   The two prefix sets must be equal, and no workflow or other composite action
-#   line outside a comment may name `.gradle/caches`.
+#   The two prefix sets must be equal, no workflow or other composite action line
+#   outside a comment may name `.gradle/caches`, and the shared key's hashFiles must
+#   exclude `.gradle/` and `build/` (else a key computed after a build differs).
 #
 # Fail-CLOSED: no workflow dir, no warm-up workflow, zero lane callers or zero
 # saves is an infra error (exit 2), never a silent pass — it almost certainly
@@ -102,6 +103,19 @@ run_check() {
             problems+=("$rel: caches .gradle/caches directly; use ./.github/actions/android-gradle-cache")
         fi
     done
+
+    # The shared key must hash source files only. hashFiles matches the .gradle/
+    # project dir a build creates against `**/*.gradle` and hashes everything in it,
+    # so a key computed after a build would differ from the lanes' pre-build key.
+    local action="$root/.github/actions/android-gradle-cache/action.yml" ex
+    if [ -r "$action" ]; then
+        for ex in '!Source/Mobile/AndroidApp/**/.gradle/**' '!Source/Mobile/AndroidApp/**/build/**'; do
+            grep -F 'hashFiles(' "$action" | grep -qF "'$ex'" ||
+                problems+=(".github/actions/android-gradle-cache/action.yml: hashFiles lacks the '$ex' exclusion")
+        done
+    else
+        problems+=(".github/actions/android-gradle-cache/action.yml is missing")
+    fi
 
     # Other composite actions must not cache ~/.gradle directly either.
     for f in "$root"/.github/actions/*/action.yml "$root"/.github/actions/*/action.yaml; do
@@ -189,6 +203,16 @@ WF
         fi
     }
 
+    mkdir -p "$tmp/.github/actions/android-gradle-cache"
+    write_action() { # [exclusions...]
+        local pats="'Source/Mobile/AndroidApp/**/*.gradle'" e
+        for e in "$@"; do pats+=", '$e'"; done
+        # shellcheck disable=SC2016  # a literal GitHub expression, not a shell one
+        printf '        GRADLE_FILES_HASH: ${{ hashFiles(%s) }}\n' "$pats" \
+            > "$tmp/.github/actions/android-gradle-cache/action.yml"
+    }
+    write_action '!Source/Mobile/AndroidApp/**/.gradle/**' '!Source/Mobile/AndroidApp/**/build/**'
+
     # ALIGNED: two lanes, both seeded.
     write_lane apk.yml apk
     write_lane emu.yml emulator
@@ -216,6 +240,13 @@ jobs:
 WF
     expect 1 "direct .gradle/caches step not detected"
     rm -f "$tmp/.github/workflows/direct.yml"
+
+    # The shared key loses its .gradle/ exclusion (build state leaks into the key).
+    write_action '!Source/Mobile/AndroidApp/**/build/**'
+    expect 1 "missing .gradle/ hashFiles exclusion not detected"
+    write_action '!Source/Mobile/AndroidApp/**/.gradle/**'
+    expect 1 "missing build/ hashFiles exclusion not detected"
+    write_action '!Source/Mobile/AndroidApp/**/.gradle/**' '!Source/Mobile/AndroidApp/**/build/**'
 
     # Another composite action caching ~/.gradle directly.
     mkdir -p "$tmp/.github/actions/other"

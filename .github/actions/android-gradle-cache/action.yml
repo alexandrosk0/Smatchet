@@ -27,6 +27,13 @@ inputs:
       Gradle step succeeded, as later steps do not run once one fails.
     required: false
     default: cache
+  expected-key:
+    description: >-
+      Optional. The key an earlier call computed (its `key` output). When set and the
+      key computed now differs, the step fails instead of saving under a key no lane
+      restores. The warm-up passes its pre-build lookup key to its save calls.
+    required: false
+    default: ""
 
 outputs:
   cache-hit:
@@ -47,9 +54,15 @@ runs:
       env:
         PREFIX: ${{ inputs.prefix }}
         MODE: ${{ inputs.mode }}
+        EXPECTED_KEY: ${{ inputs.expected-key }}
+        # The key must depend on the source files only, wherever in the job it is
+        # computed. A Gradle run creates Source/Mobile/AndroidApp/.gradle/, which the
+        # `**/*.gradle` pattern matches as a directory, and hashFiles then hashes every
+        # file under it; build/ holds outputs. Both are excluded, or a key computed
+        # after a build differs from the one every lane computes before it.
         # hashFiles() returns '' when no file matches. That would collapse every
         # Gradle revision onto one key, so the step below fails on it.
-        GRADLE_FILES_HASH: ${{ hashFiles('Source/Mobile/AndroidApp/**/*.gradle', 'Source/Mobile/AndroidApp/gradle/wrapper/gradle-wrapper.properties', 'Source/Mobile/AndroidApp/gradle.properties', 'Source/Mobile/AndroidApp/app/src/test/resources/robolectric.properties') }}
+        GRADLE_FILES_HASH: ${{ hashFiles('Source/Mobile/AndroidApp/**/*.gradle', 'Source/Mobile/AndroidApp/gradle/wrapper/gradle-wrapper.properties', 'Source/Mobile/AndroidApp/gradle.properties', 'Source/Mobile/AndroidApp/app/src/test/resources/robolectric.properties', '!Source/Mobile/AndroidApp/**/.gradle/**', '!Source/Mobile/AndroidApp/**/build/**') }}
       run: |
         set -euo pipefail
         if ! [[ "$PREFIX" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
@@ -64,7 +77,12 @@ runs:
           echo "::error::android-gradle-cache: no Gradle file matched under Source/Mobile/AndroidApp (hashFiles returned empty)"
           exit 1
         fi
-        echo "key=gradle-${PREFIX}-${RUNNER_OS}-${GRADLE_FILES_HASH}" >> "$GITHUB_OUTPUT"
+        key="gradle-${PREFIX}-${RUNNER_OS}-${GRADLE_FILES_HASH}"
+        if [ -n "$EXPECTED_KEY" ] && [ "$key" != "$EXPECTED_KEY" ]; then
+          echo "::error::android-gradle-cache: key changed within the job ('$EXPECTED_KEY' -> '$key'); a file the build wrote is in the hash. Not using it."
+          exit 1
+        fi
+        echo "key=${key}" >> "$GITHUB_OUTPUT"
         echo "restore-prefix=gradle-${PREFIX}-${RUNNER_OS}-" >> "$GITHUB_OUTPUT"
 
     - name: Cache Gradle dependencies

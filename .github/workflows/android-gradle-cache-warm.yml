@@ -170,6 +170,9 @@ jobs:
         with:
           prefix: apk
           mode: save
+          # The lanes compute their key before building; a different key here would
+          # save an entry no lane restores, so the action fails instead.
+          expected-key: ${{ steps.apk-lookup.outputs.key }}
 
       - name: Save the emulator lane entry
         # The same superset as the APK entry: the emulator lane restores the unit-test
@@ -180,3 +183,6 @@ jobs:
         with:
           prefix: emulator
           mode: save
+          # The lanes compute their key before building; a different key here would
+          # save an entry no lane restores, so the action fails instead.
+          expected-key: ${{ steps.emulator-lookup.outputs.key }}
