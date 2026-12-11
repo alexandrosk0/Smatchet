@@ -8,6 +8,7 @@
 #include "LearnedWorkflowPure.h"
 #include "Logger.h"
 #include "OfflineFirstPure.h"
+#include "PendingActionTypes.h"
 #include "StringUtil.h"
 #include "Sync/LookupFreshnessPure.h"
 #include "TimeNowPure.h"
@@ -34,21 +35,33 @@ std::string IssueTransitionsCacheService::LearnedMemoryKey(const std::string& ba
     return smatchet::workflow::EscapeKeyPart(backendKey) + "|" + learnedKey; // learnedKey is already escaped
 }
 
-bool IssueTransitionsCacheService::BackendSupportsTransitions() const {
-    const std::shared_ptr<ITrackerBackend> backend = deps_.BackendShared();
+PendingActionTarget IssueTransitionsCacheService::FocusedSource() const {
+    PendingActionTarget source;
+    source.Backend = deps_.BackendShared();
+    source.BackendKey = deps_.CacheBackendKey();
+    source.Connectivity = deps_.TrackerConnectivity();
+    return source;
+}
+
+bool IssueTransitionsCacheService::BackendSupportsTransitions(const std::shared_ptr<ITrackerBackend>& backend) {
     const ITrackerFieldCatalog* catalog = backend ? backend->FieldCatalog() : nullptr;
     return catalog != nullptr && catalog->SupportsIssueTransitions();
 }
 
 TransitionsLookup IssueTransitionsCacheService::GetAvailableTransitions(const TransitionsQuery& q) const {
+    return GetAvailableTransitions(q, FocusedSource());
+}
+
+TransitionsLookup IssueTransitionsCacheService::GetAvailableTransitions(const TransitionsQuery& q,
+                                                                        const PendingActionTarget& source) const {
     TransitionsLookup lookup;
-    if (q.IssueId.empty() || !BackendSupportsTransitions()) {
+    if (q.IssueId.empty() || !BackendSupportsTransitions(source.Backend)) {
         return lookup;
     }
     lookup.applicable = true;
-    const std::string backendKey = deps_.CacheBackendKey();
+    const std::string& backendKey = source.BackendKey;
     const std::string liveKey = LiveKey(backendKey, q.IssueId);
-    const TrackerConnectivityState connectivity = deps_.TrackerConnectivity();
+    const TrackerConnectivityState connectivity = source.Connectivity;
     const auto entry = live_.Get(liveKey);
     // Live only for the from-status it was fetched for, and only while the issue was still there.
     if (entry.HasValue && entry.Live && !entry.Payload.ServerElsewhere &&
@@ -80,21 +93,28 @@ TransitionsLookup IssueTransitionsCacheService::GetAvailableTransitions(const Tr
 
 void IssueTransitionsCacheService::EnsureIssueTransitionsLoaded(const TransitionsQuery& q,
                                                                 const TrackerConfig* configSnapshot) {
+    EnsureIssueTransitionsLoaded(q, FocusedSource(), configSnapshot);
+}
+
+void IssueTransitionsCacheService::EnsureIssueTransitionsLoaded(const TransitionsQuery& q,
+                                                                const PendingActionTarget& source,
+                                                                const TrackerConfig* configSnapshot) {
     if (q.IssueId.empty()) {
         return;
     }
-    const std::shared_ptr<ITrackerBackend> backend = deps_.BackendShared();
+    // The source's own tracker, never the focused one: a split over two trackers asks each row's pane (#2489).
+    const std::shared_ptr<ITrackerBackend> backend = source.Backend;
     ITrackerFieldCatalog* catalog = backend ? backend->FieldCatalog() : nullptr;
     if (catalog == nullptr || !catalog->SupportsIssueTransitions()) {
         return; // not applicable: no fetch, no log
     }
-    const std::string backendKey = deps_.CacheBackendKey();
+    const std::string backendKey = source.BackendKey;
     EnsureLearnedLoaded(backendKey);
 
     LiveCache::Ticket ticket;
     // The combo asks every frame it is open, so this must stay a cheap refusal: a live set is admitted again only
     // for another from-status or past its max age (the predicate runs under the cache's mutex).
-    if (!live_.TryBeginFetchIf(LiveKey(backendKey, q.IssueId), deps_.TrackerConnectivity(), deps_.SteadyNow(), ticket,
+    if (!live_.TryBeginFetchIf(LiveKey(backendKey, q.IssueId), source.Connectivity, deps_.SteadyNow(), ticket,
                                smatchet::offline::LiveMaxAgeAdmission(/*revalidate=*/false),
                                [&q](const LiveTransitions& live) { return live.FromStatusKey != q.FromStatusKey; })) {
         return; // in flight, current, offline, or inside the failure backoff

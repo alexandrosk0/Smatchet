@@ -1378,9 +1378,12 @@ class AppController : public IAppThreading,
      * worker). */
     void WarmIssueTypeEditMetaAtStartAsync(TrackerConfig trackerCfgForWorker);
 
-    /// Issue-transitions delegators — forward to `transitions_` (IssueTransitionsCacheService).
-    struct TransitionsLookup GetAvailableTransitionsForIssue(const TransitionsQuery& query) const;
-    void EnsureIssueTransitionsLoaded(const TransitionsQuery& query) const;
+    /// Issue-transitions delegators — forward to `transitions_` (IssueTransitionsCacheService). The lookup and the
+    /// fetch ask `source`'s tracker: latch it from the pane the row belongs to (LatchPendingActionTargetForPane), so a
+    /// split over two trackers never asks the focused pane's tracker about the other pane's rows (#2489).
+    struct TransitionsLookup GetAvailableTransitionsForIssue(const TransitionsQuery& query,
+                                                             const PendingActionTarget& source) const;
+    void EnsureIssueTransitionsLoaded(const TransitionsQuery& query, const PendingActionTarget& source) const;
     void InvalidateIssueTransitions(const std::string& issueId);
     void InvalidateIssueTransitions(const std::string& backendKey, const std::string& issueId);
 

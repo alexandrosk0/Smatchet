@@ -789,7 +789,7 @@ void RenderTextEditor(AppController& app, const CachedTicket& ticket, const Trac
                 const std::string& label = !field.Name.empty() ? field.Name : field.Id;
                 const std::string richValue = ticket.GetFieldRichValue(field.Id);
                 // Latched once per open: the editor's draft and its Save belong to this cell's pane (#2504).
-                OpenLongTextEditor(app, LatchLongTextOwnerTarget(app), app.LiveCacheBackendKeys(), ticket.id, field,
+                OpenLongTextEditor(app, LatchDrawingPaneTarget(app), app.LiveCacheBackendKeys(), ticket.id, field,
                                    label, currentValue, richValue);
                 // Do NOT call ImGui::OpenPopup here — we are inside a table cell.
                 // ImGui requires OpenPopup and BeginPopupModal at the same window depth.
@@ -933,10 +933,12 @@ void RenderSingleSelectEditor(const AppController& app, const CachedTicket& tick
         if (field.Id == "status") {
             // Pillar 6: never block on the live transitions fetch. Live transitions, else the workflow
             // remembered from earlier online use, else every status; the current status always shows.
+            // Asked of the tracker of the pane drawing this cell, not the focused one (#2489).
+            const PendingActionTarget pane = LatchDrawingPaneTarget(app);
             const TransitionsQuery query =
                 smatchet::statuscombo::BuildStatusTransitionsQuery(app, ticket, field, currentValue);
-            app.EnsureIssueTransitionsLoaded(query);
-            const TransitionsLookup lookup = app.GetAvailableTransitionsForIssue(query);
+            app.EnsureIssueTransitionsLoaded(query, pane);
+            const TransitionsLookup lookup = app.GetAvailableTransitionsForIssue(query, pane);
             smatchet::statuscombo::TicketStatusOptions status =
                 smatchet::statuscombo::PickTicketStatusOptions(lookup, query, field);
             if (status.Applicable) {

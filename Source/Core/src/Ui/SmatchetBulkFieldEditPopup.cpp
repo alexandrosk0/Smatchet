@@ -91,10 +91,10 @@ std::string StatusGroupKey(const TransitionsQuery& query) {
 // the status each row has now: the learned workflow is written under the row's status key, so a status a row left
 // since the popup opened must not label the answer for the one it has now. A row that left its group no longer speaks
 // for it. The snapshot is immutable, so the same one as the last pass means no row changed: nothing is rebuilt then.
-void RefreshStatusQueries(AppController& app, BulkEditPopupRequest& req, bool byGroup) {
+void RefreshStatusQueries(AppController& app, BulkEditPopupRequest& req, const PendingActionTarget& pane,
+                          bool byGroup) {
     BulkEditPopupRequest::StatusPickCache& cache = req.StatusCache;
-    const std::shared_ptr<const std::vector<CachedTicket>> tickets =
-        app.TicketsSnapshotForTarget(app.LatchPendingActionTargetForPane(req.PaneId));
+    const std::shared_ptr<const std::vector<CachedTicket>> tickets = app.TicketsSnapshotForTarget(pane);
     if (!tickets || tickets == cache.QuerySnapshot) {
         return;
     }
@@ -123,9 +123,10 @@ void RefreshStatusQueries(AppController& app, BulkEditPopupRequest& req, bool by
 
 // Starts the live transitions fetches this pass may start: up to kStatusFetchesInFlight in flight, rows taking turns
 // from FetchCursor (each row is looked at once per pass), and above kStatusGroupFetchAbove rows one fetching row per
-// group.
-void StartStatusFetches(AppController& app, BulkEditPopupRequest& req, std::vector<TransitionsLookup>& lookups,
-                        std::unordered_set<std::string>& covered, bool byGroup, int inFlight) {
+// group. Every fetch asks `pane`'s tracker: the rows are that pane's, whichever pane has focus (#2489).
+void StartStatusFetches(AppController& app, BulkEditPopupRequest& req, const PendingActionTarget& pane,
+                        std::vector<TransitionsLookup>& lookups, std::unordered_set<std::string>& covered, bool byGroup,
+                        int inFlight) {
     BulkEditPopupRequest::StatusPickCache& cache = req.StatusCache;
     const size_t rowCount = req.StatusQueries.size();
     const size_t start = cache.FetchCursor % rowCount; // fixed for the pass: the cursor moves as fetches start
@@ -145,8 +146,8 @@ void StartStatusFetches(AppController& app, BulkEditPopupRequest& req, std::vect
             }
         }
         const TransitionsQuery query = req.StatusQueries[i];
-        app.EnsureIssueTransitionsLoaded(query);
-        lookups[i] = app.GetAvailableTransitionsForIssue(query); // report the fetch this pass, not the next
+        app.EnsureIssueTransitionsLoaded(query, pane);
+        lookups[i] = app.GetAvailableTransitionsForIssue(query, pane); // report the fetch this pass, not the next
         cache.FetchCursor = i + 1;
         if (!group.empty()) {
             cache.GroupRep.emplace(group, query.IssueId);
@@ -179,10 +180,12 @@ void RefreshStatusPick(AppController& app, BulkEditPopupRequest& req) {
     lookups.reserve(rowCount);
     std::unordered_set<std::string> covered; // groups with a live row or a fetch running
     const bool byGroup = rowCount > kStatusGroupFetchAbove;
-    RefreshStatusQueries(app, req, byGroup);
+    // Latched once per pass: the popup's pane names the tracker every row is asked about, not the focused pane.
+    const PendingActionTarget pane = app.LatchPendingActionTargetForPane(req.PaneId);
+    RefreshStatusQueries(app, req, pane, byGroup);
     int inFlight = 0;
     for (const TransitionsQuery& query : req.StatusQueries) {
-        lookups.push_back(app.GetAvailableTransitionsForIssue(query));
+        lookups.push_back(app.GetAvailableTransitionsForIssue(query, pane));
         const TransitionsLookup& lookup = lookups.back();
         if (!lookup.applicable) {
             return; // the tracker has no transitions: the catalog's list stands, as for any other choice field
@@ -194,7 +197,7 @@ void RefreshStatusPick(AppController& app, BulkEditPopupRequest& req) {
             covered.insert(StatusGroupKey(query));
         }
     }
-    StartStatusFetches(app, req, lookups, covered, byGroup, inFlight);
+    StartStatusFetches(app, req, pane, lookups, covered, byGroup, inFlight);
     std::vector<std::vector<TrackerFieldOption>> lists;
     std::unordered_set<std::string> seen; // non-live answers already listed (same workflow, status and freshness)
     cache.From = smatchet::statuscombo::StatusOptionsSource::Live;
