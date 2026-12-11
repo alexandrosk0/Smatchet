@@ -54,6 +54,8 @@ TEST_CASE("ExternalUrlPolicy: hostile links from ticket text are refused") {
         {"ms-officecmd:{}", ExternalUrlVerdict::SchemeNotAllowed},
         {"ms-settings:", ExternalUrlVerdict::SchemeNotAllowed},
         {"javascript:alert(1)", ExternalUrlVerdict::SchemeNotAllowed},
+        {"mention:557058:abc-123", ExternalUrlVerdict::SchemeNotAllowed},
+        {"MENTION:someone", ExternalUrlVerdict::SchemeNotAllowed},
         {"JavaScript:alert(1)", ExternalUrlVerdict::SchemeNotAllowed},
         {"vbscript:msgbox", ExternalUrlVerdict::SchemeNotAllowed},
         {"data:text/html,<script>", ExternalUrlVerdict::SchemeNotAllowed},

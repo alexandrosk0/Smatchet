@@ -98,6 +98,12 @@ std::string LinkSnippet(const std::string& text, std::size_t maxShown) {
 }
 
 void ReportRefusal(const std::string& url, const ExternalUrlCheck& check, const char* caller) {
+    if (check.verdict == ExternalUrlVerdict::SchemeNotAllowed && check.scheme == "mention") {
+        // An in-app @-mention href is never a link to open: the preview handles it itself, and one that
+        // reaches here is refused like any other non-web scheme, but it is not an error worth a toast.
+        LOG_INFO("%s ignored in-app mention link url=%s", caller, TruncateForLog(url, 200).c_str());
+        return;
+    }
     LOG_WARN("%s rejected link: %s (scheme='%s') url=%s", caller,
              smatchet::urlpolicy::ExternalUrlVerdictName(check.verdict), LinkSnippet(check.scheme, 32).c_str(),
              TruncateForLog(url, 200).c_str());
