@@ -249,7 +249,7 @@ std::string BuildAnnotateQuickCommentTemplate(const std::string& issueKey, const
 // CollapsingHeader chrome, so none of these emit their own section title. Each row asks
 // `filter` whether it draws, so a Preferences search narrows these bodies like any other.
 void DrawAnnotateAnalysisFields(PreferencesFilter& filter);
-void DrawAnnotatePerforceFields(PreferencesFilter& filter);
+void DrawAnnotatePerforceFields(PreferencesFilter& filter, const AnnotatePrefsHost& host);
 void DrawAnnotateJiraFieldCombos(const std::vector<TrackerField>& availableFields,
                                  const IAppTicketMutations& ticketMutations, const AnnotateUiThemeColors& theme,
                                  PreferencesFilter& filter);

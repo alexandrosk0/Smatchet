@@ -60,6 +60,8 @@
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
+#include "AppController.h"
+#include "Commands/Scenarios/UiTestScenario.h" // SmatchetActiveUiTestAppController
 #include "ConfigManager.h"
 
 #include "imgui.h"
@@ -75,6 +77,13 @@
 #include <sstream>
 #include <string>
 #include <thread>
+
+// Seams in Ui/AnnotateAnalysisUi_Preferences.cpp (SMATCHET_BUILD_UI_TESTS only).
+extern "C" void SmatchetUiTestDrawAnnotatePerforceFields(IAppThreading* threading, const char* pickedPath);
+extern "C" void SmatchetUiTestAnnotateP4ExeBegin(const char* path);
+extern "C" void SmatchetUiTestAnnotateP4ExeEnd();
+extern "C" const char* SmatchetUiTestAnnotateP4Exe();
+extern "C" const char* SmatchetUiTestAnnotateP4ExeVerdict();
 
 namespace {
 
@@ -99,6 +108,7 @@ struct PersistState {
 PersistState g_persistState;
 
 bool ReadWholeFile(const std::string& path, std::string& out) {
+    /* PILLAR2_WORKER_ONLY */ // est-latency: 1ms - test harness (TestFunc coroutine), not the product UI thread
     std::ifstream f(path, std::ios::binary);
     if (!f) {
         return false;
@@ -254,11 +264,74 @@ void RegisterRealFormClampVariant(ImGuiTestEngine* engine) {
     t->TestFunc = [](ImGuiTestContext* ctx) { RunEditPersistReload(ctx, "100000", 8192); };
 }
 
+// --- p4 executable row: existence check and Browse (INPUT_UX_AUDIT #82) ---------------------------------------
+// The REAL Perforce block in a floating host, with the app as the worker host and a picker that answers a fixed
+// path. A path with a folder that is not there reads "File not found" (checked on the worker, never this
+// thread); Browse puts the picked file in the row and checks it in turn.
+const char* const kMissingP4 = "C:/smatchet-ui-test-missing/p4.exe";
+const char* const kPickedP4 = "C:/smatchet-ui-test-picked/p4.exe";
+
+void SubmitPerforceHost(ImGuiTestContext*) {
+    AppController* app = SmatchetActiveUiTestAppController();
+    if (app == nullptr) {
+        return;
+    }
+    ImGui::SetNextWindowSize(ImVec2(720.0f, 320.0f), ImGuiCond_Appearing);
+    if (ImGui::Begin("SmatchetTest::AnnotatePerforceHost", nullptr, ImGuiWindowFlags_NoSavedSettings)) {
+        SmatchetUiTestDrawAnnotatePerforceFields(app, kPickedP4);
+    }
+    ImGui::End();
+}
+
+template <typename Pred> bool YieldUntilTrue(ImGuiTestContext* ctx, Pred pred, int maxFrames) {
+    for (int i = 0; i < maxFrames; ++i) {
+        if (pred()) {
+            return true;
+        }
+        ctx->Yield();
+    }
+    return pred();
+}
+
+bool VerdictStartsWith(const char* prefix) {
+    return std::strncmp(SmatchetUiTestAnnotateP4ExeVerdict(), prefix, std::strlen(prefix)) == 0;
+}
+
+void RegisterExecutableRowCheck(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AnnotatePrefs", "ExecutableRowChecksPathAndBrowses");
+    t->GuiFunc = SubmitPerforceHost;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        SmatchetUiTestAnnotateP4ExeBegin(kMissingP4);
+        ctx->SetRef("//SmatchetTest::AnnotatePerforceHost");
+        const bool missing = YieldUntilTrue(ctx, [] { return VerdictStartsWith("File not found"); }, 600);
+        IM_CHECK_NO_RET(missing);
+
+        ctx->ItemClick("**/Browse...##p4exe");
+        const bool picked =
+            YieldUntilTrue(ctx, [] { return std::strcmp(SmatchetUiTestAnnotateP4Exe(), kPickedP4) == 0; }, 60);
+        IM_CHECK_NO_RET(picked);
+        const bool pickedChecked = YieldUntilTrue(
+            ctx,
+            [] {
+                return VerdictStartsWith("File not found") &&
+                       std::strstr(SmatchetUiTestAnnotateP4ExeVerdict(), "smatchet-ui-test-picked") != nullptr;
+            },
+            600);
+        IM_CHECK_NO_RET(pickedChecked);
+        SmatchetUiTestAnnotateP4ExeEnd();
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterAnnotatePrefsPersistFlowTests(ImGuiTestEngine* engine) {
     RegisterEditPersistsAndReloadsVariant(engine);
     RegisterRealFormClampVariant(engine);
+    RegisterExecutableRowCheck(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

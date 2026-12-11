@@ -1,10 +1,12 @@
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
 
 class AppController;
+class IAppThreading;
 class IAppTicketMutations;
 class PreferencesFilter;
 struct CachedTicket;
@@ -20,6 +22,15 @@ bool AnnotateRowHasNonEmptyCallstackField(const std::vector<TrackerField>& avail
  * Annotate). availableFields is the app-owned field catalog. */
 void OpenAnnotateAnalysisForGridIssue(const std::vector<TrackerField>& availableFields, bool& showAnnotateAnalysis,
                                       SpreadsheetState& gridState, const std::string& issueKey);
+
+/** What the Perforce preference rows need from the host beyond the config (INPUT_UX_AUDIT #82): a worker
+ *  for the executable check, and the native open-file picker behind Browse. Either may be absent (no check,
+ *  no Browse). `pickFile` calls its argument with the chosen paths, empty when the user cancelled, and must
+ *  do so before it returns: the answer writes into the row the click came from. */
+struct AnnotatePrefsHost {
+    IAppThreading* threading = nullptr;
+    std::function<void(std::function<void(std::vector<std::string>)>)> pickFile;
+};
 
 class AnnotateAnalysisUi {
   public:
@@ -57,7 +68,8 @@ class AnnotateAnalysisUi {
      *  and it records the ids the coverage drift-guard compares against the descriptor table. It is a
      *  reference (not a nullable pointer) precisely so no call path can skip that recording. */
     void DrawAnnotatePrefsSection(AnnotatePrefsSection section, const std::vector<TrackerField>& availableFields,
-                                  const IAppTicketMutations& ticketMutations, PreferencesFilter& filter);
+                                  const IAppTicketMutations& ticketMutations, PreferencesFilter& filter,
+                                  const AnnotatePrefsHost& host = AnnotatePrefsHost());
 
   private:
     void ensureSettingsBuffersLoaded();

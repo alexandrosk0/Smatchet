@@ -282,3 +282,26 @@ TEST_CASE("Normalisers survive hostile input without throwing") {
     CHECK_NOTHROW(Plane("////?#"));
     CHECK_FALSE(Jira("://").Ok);
 }
+
+// INPUT_UX_AUDIT #82: the Perforce executable rows check a path only when it names a location, and read
+// the version line out of `p4 -V` to say "p4 found".
+TEST_CASE("PathHasDirectoryPart: a location is checked, a bare name is left to PATH") {
+    CHECK(TrackerInputNormalise::PathHasDirectoryPart("C:\\Program Files\\Perforce\\p4.exe"));
+    CHECK(TrackerInputNormalise::PathHasDirectoryPart("/usr/local/bin/p4"));
+    CHECK(TrackerInputNormalise::PathHasDirectoryPart("C:p4.exe"));
+    CHECK_FALSE(TrackerInputNormalise::PathHasDirectoryPart("p4"));
+    CHECK_FALSE(TrackerInputNormalise::PathHasDirectoryPart("p4.exe"));
+    CHECK_FALSE(TrackerInputNormalise::PathHasDirectoryPart(""));
+}
+
+TEST_CASE("P4VersionLine: picks the Rev. line, drops its period, empty when absent") {
+    const std::string out = "Perforce - The Fast Software Configuration Management System.\r\n"
+                            "Copyright 1995-2024 Perforce Software.  All rights reserved.\r\n"
+                            "Version of OpenSSL Libraries: OpenSSL 3.0.13\r\n"
+                            "Rev. P4/NTX64/2024.1/2596294 (2024/03/20).\r\n";
+    CHECK(TrackerInputNormalise::P4VersionLine(out) == "Rev. P4/NTX64/2024.1/2596294 (2024/03/20)");
+    CHECK(TrackerInputNormalise::P4VersionLine("Rev. P4/LINUX26X86_64/2023.2/2519561 (2023/11/22).") ==
+          "Rev. P4/LINUX26X86_64/2023.2/2519561 (2023/11/22)");
+    CHECK(TrackerInputNormalise::P4VersionLine("").empty());
+    CHECK(TrackerInputNormalise::P4VersionLine("usage: something else\n").empty());
+}

@@ -11,8 +11,12 @@
 #include "Tracker/TrackerInputNormalisePure.h"
 #include "Ui/SmatchetInlineError.h"
 #include "Ui/SmatchetInput.h"
+#include "Ui/SmatchetTheme.h"
+#include "Commands/IAppThreading.h"
 
 #include <algorithm>
+#include <exception>
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -67,6 +71,101 @@ void DrawCheckedSettingField(const char* label, std::string& text, std::string& 
     if (text != cfgField) {
         cfgField = text;
         PersistAnnotateCfg(reason);
+    }
+}
+
+// What the worker said about one executable row (#82). File-scope: there is one Preferences window, and a
+// result posted after the window closed lands here harmlessly and is shown on the next open if the value
+// still matches.
+struct ExecutableCheckRow {
+    std::string checkedValue; // the value the last check ran for
+    bool started = false;
+    bool inFlight = false;
+    int gen = 0;
+    bool ok = false;
+    std::string message;
+};
+ExecutableCheckRow s_p4ExeCheck;
+ExecutableCheckRow s_p4vcExeCheck;
+
+// Starts a check whenever the saved value differs from the one last checked (the first draw, a commit, a
+// Browse pick); the existence test and `p4 -V` run on the worker, never here.
+void MaybeStartExecutableCheck(const AnnotatePrefsHost& host, ExecutableCheckRow& row, const std::string& value,
+                               bool runVersion) {
+    // An empty value or the built-in default ("p4" / "p4vc") is the unset state: nothing to say until the user
+    // picks or types a path, and no p4 spawn (and no red line) for someone who does not use Perforce.
+    const AnnotateAnalysisConfig defaults;
+    const bool unset = value.empty() || value == defaults.P4Executable || value == defaults.P4VcExecutable;
+    if (host.threading == nullptr || unset || row.inFlight || (row.started && row.checkedValue == value)) {
+        return;
+    }
+    row.started = true;
+    row.inFlight = true;
+    row.checkedValue = value;
+    const int gen = ++row.gen;
+    ExecutableCheckRow* const rowPtr = &row;
+    IAppThreading* const threading = host.threading;
+    const AnnotateAnalysisConfig cfgCopy = State().annotateCfg;
+    try {
+        threading->LaunchBackgroundTask([threading, rowPtr, gen, cfgCopy, value, runVersion]() {
+            P4ExecutableCheck check;
+            try {
+                check = CheckP4Executable(cfgCopy, value, runVersion);
+            } catch (const std::exception& e) {
+                check.Message = std::string("Could not check: ") + e.what();
+            }
+            threading->PostToMainThread([rowPtr, gen, check]() {
+                if (rowPtr->gen != gen) {
+                    return;
+                }
+                rowPtr->inFlight = false;
+                rowPtr->ok = check.Ok;
+                rowPtr->message = check.Message;
+            });
+        });
+    } catch (const std::exception& e) {
+        // No worker: say so instead of "Checking..." forever; the next value edit tries again.
+        LOG_WARN("Perforce executable check not started: %s", e.what());
+        row.inFlight = false;
+        row.ok = false;
+        row.message = "Could not check this path.";
+    }
+}
+
+// The line under an executable row: Browse (where the host has a picker) and the check's verdict.
+void DrawExecutableRowTail(const AnnotatePrefsHost& host, const char* browseId, ExecutableCheckRow& row,
+                           std::string& text, std::string& cfgField, const char* reason) {
+    const bool drewBrowse = static_cast<bool>(host.pickFile);
+    if (drewBrowse && ImGui::SmallButton(browseId)) {
+        // The picker may block until it closes (Win32), then answers; a cancel answers with nothing.
+        host.pickFile([&text, &cfgField, reason](std::vector<std::string> paths) {
+            if (paths.empty() || !HasLiveStateInstance()) {
+                return;
+            }
+            const TrackerInputNormalise::PathParse parsed = TrackerInputNormalise::NormaliseExecutablePath(paths[0]);
+            if (parsed.Ok && parsed.Value != cfgField) {
+                text = parsed.Value;
+                cfgField = parsed.Value;
+                PersistAnnotateCfg(reason);
+            }
+        });
+    }
+    const char* line = nullptr;
+    ImVec4 col = ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
+    if (row.inFlight) {
+        line = "Checking...";
+    } else if (row.started && row.checkedValue == cfgField && !row.message.empty()) {
+        const SmatchetThemeSemanticColors& sem = SmatchetTheme::GetActiveSemanticColors();
+        line = row.message.c_str();
+        col = row.ok ? sem.SuccessText : sem.ErrorText;
+    }
+    if (line != nullptr) {
+        if (drewBrowse) {
+            ImGui::SameLine();
+        }
+        ImGui::PushStyleColor(ImGuiCol_Text, col);
+        ImGui::TextUnformatted(line);
+        ImGui::PopStyleColor();
     }
 }
 
@@ -158,17 +257,25 @@ void DrawAnnotateAnalysisFields(PreferencesFilter& filter) {
 
 // Connections > Perforce body: p4/p4vc executables, the two command templates, and the
 // path-remap rules that resolve callstack frames against a local workspace.
-void DrawAnnotatePerforceFields(PreferencesFilter& filter) {
+void DrawAnnotatePerforceFields(PreferencesFilter& filter, const AnnotatePrefsHost& host) {
     auto& cfg = State().annotateCfg;
 
+    // #82: each executable row has Browse and says whether the file is there; for p4 the worker also runs
+    // `p4 -V`, so a wrong path or a broken install shows here, not later when Annotate runs.
     if (filter.ShowSetting("connections.perforce.p4_exe")) {
         DrawCheckedSettingField("p4 executable", State().p4Exe, cfg.P4Executable, "edit_p4exe",
                                 TrackerInputNormalise::NormaliseExecutablePath);
+        MaybeStartExecutableCheck(host, s_p4ExeCheck, cfg.P4Executable, /*runVersion=*/true);
+        DrawExecutableRowTail(host, "Browse...##p4exe", s_p4ExeCheck, State().p4Exe, cfg.P4Executable, "edit_p4exe");
     }
 
     if (filter.ShowSetting("connections.perforce.p4vc_exe")) {
         DrawCheckedSettingField("p4vc executable", State().p4vcExe, cfg.P4VcExecutable, "edit_p4vcexe",
                                 TrackerInputNormalise::NormaliseExecutablePath);
+        // p4vc is not run: `p4vc -V` can open its GUI. The file check alone.
+        MaybeStartExecutableCheck(host, s_p4vcExeCheck, cfg.P4VcExecutable, /*runVersion=*/false);
+        DrawExecutableRowTail(host, "Browse...##p4vcexe", s_p4vcExeCheck, State().p4vcExe, cfg.P4VcExecutable,
+                              "edit_p4vcexe");
     }
 
     if (filter.ShowSetting("connections.perforce.timelapse_cmd")) {
@@ -404,5 +511,47 @@ extern "C" const char* SmatchetUiTestAnnotateRemapFrom(int i) {
     return i >= 0 && static_cast<std::size_t>(i) < remaps.size()
                ? remaps[static_cast<std::size_t>(i)].FromPrefix.c_str()
                : "";
+}
+#endif
+
+#if defined(SMATCHET_BUILD_UI_TESTS)
+// Bucket-E seams for the executable rows (#82, tests/ui/annotate_prefs_persist_flow.test.cpp): draw the Perforce
+// block with a worker host and a fake picker that answers `pickedPath`, swap the p4 path in and out, and read the
+// row's verdict once its check has come back.
+namespace {
+std::string g_uiTestP4ExeStash;
+} // namespace
+
+extern "C" void SmatchetUiTestDrawAnnotatePerforceFields(IAppThreading* threading, const char* pickedPath) {
+    PreferencesFilter filter; // empty query: every row draws
+    AnnotatePrefsHost host;
+    host.threading = threading;
+    const std::string picked = pickedPath != nullptr ? pickedPath : "";
+    if (!picked.empty()) {
+        host.pickFile = [picked](std::function<void(std::vector<std::string>)> done) {
+            done(std::vector<std::string>(1, picked));
+        };
+    }
+    AnnotateInternal::DrawAnnotatePerforceFields(filter, host);
+}
+
+extern "C" void SmatchetUiTestAnnotateP4ExeBegin(const char* path) {
+    g_uiTestP4ExeStash = State().annotateCfg.P4Executable;
+    State().annotateCfg.P4Executable = path;
+    State().p4Exe = path;
+}
+
+extern "C" void SmatchetUiTestAnnotateP4ExeEnd() {
+    State().annotateCfg.P4Executable = g_uiTestP4ExeStash;
+    State().p4Exe = g_uiTestP4ExeStash;
+    AnnotateInternal::PersistAnnotateCfg("ui_test_restore");
+}
+
+extern "C" const char* SmatchetUiTestAnnotateP4Exe() { return State().annotateCfg.P4Executable.c_str(); }
+
+extern "C" const char* SmatchetUiTestAnnotateP4ExeVerdict() {
+    const AnnotateInternal::ExecutableCheckRow& row = AnnotateInternal::s_p4ExeCheck;
+    const bool current = row.started && !row.inFlight && row.checkedValue == State().annotateCfg.P4Executable;
+    return current ? row.message.c_str() : "";
 }
 #endif
