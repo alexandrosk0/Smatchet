@@ -152,9 +152,12 @@ Asked and answered before this spec was drafted (2026-12-11):
 - A temporary (unsaved) view kind; pruning old `Links:` views.
 - Bare issue keys with no URL (`PROJ-12` typed or pasted): the grid's search box already jumps to a
   key.
-- The file hover outline and file drops through OLE (plan `input-ux-w3-attachments-drop-paste`
-  slice S6b). This item's drop target must leave file drops on the path they use today and must be
-  built so S6b can add files to the same registration.
+- New file-drop behaviour. A window with a registered OLE drop target no longer receives
+  `WM_DROPFILES`, so the drop target this item registers must itself hand dropped files to the
+  existing file-drop seam: every file drop that works today keeps working, with the same result.
+  The seam's file contract is the one plan `input-ux-w3-attachments-drop-paste` already wrote for
+  its slice S6b (contract 20); this item implements that contract's registration and drop, and S6b
+  keeps whatever it does not need here (the design says exactly what is left for it).
 
 ## Acceptance criteria
 
