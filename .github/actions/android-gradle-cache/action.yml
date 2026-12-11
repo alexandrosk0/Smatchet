@@ -1,0 +1,112 @@
+name: Android Gradle dependency cache
+description: >-
+  Single source of the Gradle dependency cache (~/.gradle/caches + ~/.gradle/wrapper)
+  for the Android lanes: the cache paths, the key and the restore-keys live here and
+  nowhere else, so the lanes that restore the cache and the warm-up workflow that
+  seeds it cannot drift apart. The key is
+  `gradle-<prefix>-<runner.os>-<hash of the AndroidApp Gradle files and the
+  Robolectric sdk pin>`, and the
+  restore-keys fall back to the newest `gradle-<prefix>-<runner.os>-` entry. The
+  Robolectric android-all jar is a Gradle dependency (app/build.gradle), so it is in
+  this cache too. Callers: mobile-android-apk (build-and-test.yml, prefix "apk"),
+  mobile-emulator-smoke (prefix "emulator"), android-gradle-cache-warm (seeds both).
+  scripts/dev/test-android-gradle-cache-drift.sh checks that every prefix a lane
+  restores is one the warm-up workflow saves.
+
+inputs:
+  prefix:
+    description: >-
+      Per-lane key prefix, lowercase letters, digits and dashes (e.g. "apk"). The APK
+      lane also runs testDebugUnitTest, so its entry holds more than the emulator's.
+    required: true
+  mode:
+    description: >-
+      "cache" (default): restore now and save after a successful job (actions/cache).
+      "restore": restore only. "lookup": report cache-hit for the exact key without
+      downloading anything. "save": save only, under the exact key; call it after the
+      Gradle step succeeded, as later steps do not run once one fails.
+    required: false
+    default: cache
+
+outputs:
+  cache-hit:
+    description: >-
+      "true" when the exact key exists: restored (modes "cache" and "restore") or found
+      (mode "lookup"). Empty or "false" otherwise.
+    value: ${{ steps.cache.outputs.cache-hit || steps.restore.outputs.cache-hit || steps.lookup.outputs.cache-hit }}
+  key:
+    description: The exact cache key.
+    value: ${{ steps.key.outputs.key }}
+
+runs:
+  using: composite
+  steps:
+    - name: Compute Gradle cache key
+      id: key
+      shell: bash
+      env:
+        PREFIX: ${{ inputs.prefix }}
+        MODE: ${{ inputs.mode }}
+        # hashFiles() returns '' when no file matches. That would collapse every
+        # Gradle revision onto one key, so the step below fails on it.
+        GRADLE_FILES_HASH: ${{ hashFiles('Source/Mobile/AndroidApp/**/*.gradle', 'Source/Mobile/AndroidApp/gradle/wrapper/gradle-wrapper.properties', 'Source/Mobile/AndroidApp/gradle.properties', 'Source/Mobile/AndroidApp/app/src/test/resources/robolectric.properties') }}
+      run: |
+        set -euo pipefail
+        if ! [[ "$PREFIX" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
+          echo "::error::android-gradle-cache: prefix '$PREFIX' must be lowercase letters, digits and single dashes"
+          exit 1
+        fi
+        case "$MODE" in
+          cache|restore|lookup|save) ;;
+          *) echo "::error::android-gradle-cache: mode '$MODE' must be cache, restore, lookup or save"; exit 1 ;;
+        esac
+        if [ -z "$GRADLE_FILES_HASH" ]; then
+          echo "::error::android-gradle-cache: no Gradle file matched under Source/Mobile/AndroidApp (hashFiles returned empty)"
+          exit 1
+        fi
+        echo "key=gradle-${PREFIX}-${RUNNER_OS}-${GRADLE_FILES_HASH}" >> "$GITHUB_OUTPUT"
+        echo "restore-prefix=gradle-${PREFIX}-${RUNNER_OS}-" >> "$GITHUB_OUTPUT"
+
+    - name: Cache Gradle dependencies
+      id: cache
+      if: inputs.mode == 'cache'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.gradle/caches
+          ~/.gradle/wrapper
+        key: ${{ steps.key.outputs.key }}
+        restore-keys: |
+          ${{ steps.key.outputs.restore-prefix }}
+
+    - name: Restore Gradle dependencies
+      id: restore
+      if: inputs.mode == 'restore'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.gradle/caches
+          ~/.gradle/wrapper
+        key: ${{ steps.key.outputs.key }}
+        restore-keys: |
+          ${{ steps.key.outputs.restore-prefix }}
+
+    - name: Look up Gradle dependencies
+      id: lookup
+      if: inputs.mode == 'lookup'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.gradle/caches
+          ~/.gradle/wrapper
+        key: ${{ steps.key.outputs.key }}
+        lookup-only: true
+
+    - name: Save Gradle dependencies
+      if: inputs.mode == 'save'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.gradle/caches
+          ~/.gradle/wrapper
+        key: ${{ steps.key.outputs.key }}

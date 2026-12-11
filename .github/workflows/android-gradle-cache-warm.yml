@@ -1,0 +1,180 @@
+name: Android Gradle cache warm-up
+
+# Seeds the develop-branch Gradle dependency cache that the Android lanes restore
+# (backlog: docs/self-improvement/categories/infra/2026-12-11-android-gradle-cold-
+# cache-maven-429.md). A GitHub Actions cache entry saved on one PR's ref is visible
+# only to that ref, while the base branch's entries are visible to every PR. The
+# Android APK lane skips on develop pushes, and the emulator lane runs there only
+# when mobile paths change, so without this workflow develop rarely holds an entry
+# and each PR resolved the whole AGP classpath and the Robolectric runtime cold from
+# Maven Central. One Central HTTP 429 burst then reddened every such PR at once.
+#
+# It resolves what the lanes resolve without building native code: testDebugUnitTest
+# needs the AGP classpath, aapt2, the compile and unit-test classpaths and the
+# Robolectric android-all jar (a Gradle dependency, see app/build.gradle), and does
+# not drive externalNativeBuild, so no NDK, OpenSSL or CMake is involved. That set
+# covers assembleDebug's Gradle dependencies too, so one run saves both lane entries
+# (prefixes "apk" and "emulator") under exactly the keys the lanes restore. Keys and
+# paths come from the shared .github/actions/android-gradle-cache action, and
+# scripts/dev/test-android-gradle-cache-drift.sh checks that every prefix a lane
+# restores is saved here.
+#
+# Triggers:
+#   push to develop   seeds the entry for the new Gradle-file hash. When both exact
+#                     keys already exist it stops after two lookups (seconds).
+#                     Pushes queue rather than cancel each other, so a seed that is
+#                     mid-download or mid-backoff is never thrown away.
+#   schedule          GitHub evicts an entry nobody read for 7 days; twice a week
+#                     re-seeds whatever was evicted during a quiet stretch.
+#   workflow_dispatch manual re-seed.
+#   pull_request      only when this workflow, the shared action or a Gradle file
+#                     changes. It always runs Gradle and both saves, even when
+#                     develop's entries already match, so such a PR proves the
+#                     whole warm-up works before merge. Its entries land on the PR
+#                     ref and are not shared.
+
+on:
+  push:
+    branches: [develop]
+  schedule:
+    - cron: '23 3 * * 1,4'   # Monday + Thursday 03:23 UTC
+  workflow_dispatch:
+  pull_request:
+    branches: [develop]
+    paths:
+      - ".github/workflows/android-gradle-cache-warm.yml"
+      - ".github/actions/android-gradle-cache/**"
+      - "Source/Mobile/AndroidApp/**/*.gradle"
+      - "Source/Mobile/AndroidApp/gradle.properties"
+      - "Source/Mobile/AndroidApp/gradle/wrapper/**"
+      - "Source/Mobile/AndroidApp/app/src/test/resources/robolectric.properties"
+
+concurrency:
+  group: android-gradle-cache-warm-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  warm:
+    name: Android Gradle cache warm-up (resolve AGP + Robolectric deps)
+    # Same runner image as the Android lanes, so runner.os and the toolchain match.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Look up the APK lane entry
+        id: apk-lookup
+        uses: ./.github/actions/android-gradle-cache
+        with:
+          prefix: apk
+          mode: lookup
+
+      - name: Look up the emulator lane entry
+        id: emulator-lookup
+        uses: ./.github/actions/android-gradle-cache
+        with:
+          prefix: emulator
+          mode: lookup
+
+      - name: Decide whether to warm
+        id: plan
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          APK_HIT: ${{ steps.apk-lookup.outputs.cache-hit }}
+          EMULATOR_HIT: ${{ steps.emulator-lookup.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          echo "apk entry present: ${APK_HIT:-false}; emulator entry present: ${EMULATOR_HIT:-false}"
+          save_apk=true
+          save_emulator=true
+          if [ "$EVENT" != "pull_request" ]; then
+            [ "$APK_HIT" = "true" ] && save_apk=false
+            [ "$EMULATOR_HIT" = "true" ] && save_emulator=false
+          fi
+          if [ "$save_apk" = "false" ] && [ "$save_emulator" = "false" ]; then
+            echo "Both lane entries exist for this Gradle-file hash; nothing to seed."
+            warm=false
+          else
+            warm=true
+          fi
+          {
+            echo "warm=$warm"
+            echo "save-apk=$save_apk"
+            echo "save-emulator=$save_emulator"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up JDK 17 (AGP 8.5 toolchain)
+        if: steps.plan.outputs.warm == 'true'
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Restore the nearest APK lane entry
+        # Exact key or the newest entry with the "apk" prefix, so only the delta is
+        # downloaded. Restore only: the saves below run after Gradle succeeded.
+        if: steps.plan.outputs.warm == 'true'
+        uses: ./.github/actions/android-gradle-cache
+        with:
+          prefix: apk
+          mode: restore
+
+      - name: Resolve Gradle dependencies (testDebugUnitTest, no native build)
+        if: steps.plan.outputs.warm == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd Source/Mobile/AndroidApp
+          chmod +x ./gradlew
+          # AGP reads the SDK from ANDROID_HOME on the runner; no local.properties is
+          # needed because nothing here configures CMake.
+          #
+          # Retry with backoff only when the failure is a throttled or dropped
+          # download (Maven Central's 429, a 5xx, a reset or a timeout). Any other
+          # failure, such as a missing artifact or a failing test, fails at once.
+          # Entries are saved only after a successful run.
+          log="${RUNNER_TEMP}/gradle-warm.log"
+          delay=60
+          for attempt in 1 2 3 4; do
+            if ./gradlew --no-daemon testDebugUnitTest 2>&1 | tee "$log"; then
+              exit 0
+            fi
+            if ! grep -qE 'status code (429|5[0-9][0-9])|Too Many Requests|Connection reset|Read timed out|Connect timed out|Remote host terminated the handshake' "$log"; then
+              echo "::error::Gradle failed for a reason other than a dependency download; not retrying."
+              exit 1
+            fi
+            if [ "$attempt" -eq 4 ]; then
+              echo "::error::Dependency downloads still refused after ${attempt} attempts."
+              exit 1
+            fi
+            echo "::warning::Dependency download refused (attempt ${attempt}); retrying in ${delay}s."
+            sleep "$delay"
+            delay=$((delay * 2))
+          done
+
+      - name: Save the APK lane entry
+        if: steps.plan.outputs.save-apk == 'true'
+        uses: ./.github/actions/android-gradle-cache
+        with:
+          prefix: apk
+          mode: save
+
+      - name: Save the emulator lane entry
+        # The same superset as the APK entry: the emulator lane restores the unit-test
+        # classpath and the Robolectric jar it does not use (a larger restore), which
+        # is cheaper than a second Gradle run here and still cannot go stale.
+        if: steps.plan.outputs.save-emulator == 'true'
+        uses: ./.github/actions/android-gradle-cache
+        with:
+          prefix: emulator
+          mode: save
