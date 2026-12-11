@@ -113,6 +113,8 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         Core/StatusBarRowCountPure.test.cpp
         # Local cache location planner (Persistence/LocalCacheDbPathPure.h) — header-only, lexical, no I/O.
         Core/LocalCacheDbPathPure.test.cpp
+        # Shared http/https/mailto policy for links handed to the OS open verb — header-only, no I/O.
+        Core/ExternalUrlPolicyPure.test.cpp
         # Cache status vocabulary + recovery record + startup notice wording (Persistence/LocalCacheStatusPure.h).
         Core/LocalCacheStatusPure.test.cpp
         # Desktop touchscreen gestures (TouchGesturePure.h: tap / long-press / pan / fling) and
@@ -1668,6 +1670,9 @@ add_executable(SmatchetTests
     # CommandLineToArgvW backslash-run doubling (trailing-backslash + embedded-
     # quote injection fix). Header-only pure helper, no production .cpp to link.
     Core/P4vLaunchArgQuotePure.test.cpp
+    # Shared http/https/mailto policy for every link handed to the OS open verb (Markdown preview,
+    # AppController::OpenUrl, Unreal host callback). Header-only pure helper, no production .cpp to link.
+    Core/ExternalUrlPolicyPure.test.cpp
     # Comments-modal generation-token stale-guard (monotonic Gen across opens +
     # post-refetch supersession). Header-only pure helper, no production .cpp to link.
     Core/SmatchetCommentsModalGenPure.test.cpp

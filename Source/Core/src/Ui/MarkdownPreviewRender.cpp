@@ -2,6 +2,7 @@
 
 #include "CodeColorView.h"
 #include "CppSyntaxHighlight.h"
+#include "ExternalUrlOpen.h"
 #include "MarkdownConvert.h"
 #include "SelectableTextRun.h"
 #include "SmatchetImGuiFonts.h"
@@ -16,17 +17,6 @@ extern "C" {
 #include "SmatchetLocalizedImGui.h"
 // Routes all ImGui::* calls in this TU through the localization/wrapper namespace.
 #define ImGui SmatchetLocalizedImGui
-
-#if defined(_WIN32)
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#include <shellapi.h>
-#endif
 
 #include <algorithm>
 #include <cstdint>
@@ -97,7 +87,7 @@ struct PreviewState {
     /// inline code-block child, link click handler).
     MarkdownPreviewRender::Mode mode = MarkdownPreviewRender::Mode::Full;
     /// When true, links use cyan + underline + cursor + URL tooltip and fire
-    /// ShellExecuteA on click. Off in Tooltip mode — the tooltip dismisses before
+    /// ExternalUrlOpen::Open on click. Off in Tooltip mode — the tooltip dismisses before
     /// mouse-up so the click never lands.
     bool clickableLinks = true;
     /// <=0 falls back to ImGui::GetContentRegionAvail().x. Lets callers pin a wrap
@@ -713,9 +703,8 @@ static void EmitWordGlyph(const EmitCtx& ctx, const PlanWord& w, const ImVec2& w
                     ImGui::SetTooltip("%s", w.href.c_str());
                 }
                 if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !w.href.empty()) {
-#if defined(_WIN32)
-                    ShellExecuteA(nullptr, "open", w.href.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-#endif
+                    // Link text comes from other people: only the shared http(s)/mailto policy may open it.
+                    ExternalUrlOpen::Open(w.href, "MarkdownPreview");
                 }
             }
         }
