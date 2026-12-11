@@ -217,9 +217,11 @@ void TouchInputRouter::PreNewFrame(ImGuiContext& g) {
         machine_.Cancel(actions_); // switched Off mid-gesture: release anything already pressed
     }
     Emit(g);
-    // Layout changes wait for a quiet moment: no gesture in progress and no double-tap window open
-    // (a re-layout between the two taps would move the first tap's item from under the second).
-    if (machine_.IsIdle() && !machine_.DoubleTapPending(now_)) {
+    // Layout changes wait for a quiet moment: no gesture in progress, ImGui has consumed every event
+    // this router queued (its trickle rules deliver a tap's move / press / release on separate frames,
+    // and a press handled after a re-layout lands on whatever moved under the pointer), and no
+    // double-tap window is open (a re-layout between the two taps would lose the double-click).
+    if (machine_.IsIdle() && ownEventIds_.empty() && !machine_.DoubleTapPending(now_)) {
         sizingApplied_ = detector_.Active();
     }
 }

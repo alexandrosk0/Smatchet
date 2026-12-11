@@ -52,8 +52,9 @@ class TouchInputRouter {
 
     // Should hit targets be touch-sized now? On: always; Off: never; Auto: from the first touch on,
     // for the rest of the session (never back on mouse / keyboard use, so the layout changes once).
-    // Only changes while no finger gesture is in progress and no double-tap window is open (no layout
-    // shift under a finger, nor between the two taps of a double-tap).
+    // Only changes once no finger gesture is in progress, ImGui has consumed the events the router
+    // queued and no double-tap window is open: no layout shift under a finger, under a click still
+    // being delivered, or between the two taps of a double-tap.
     bool WantsTouchSizing() const;
     // UI tests only: forget that a finger was used, so Auto is mouse-sized again from the next frame
     // (immediately if no gesture is in progress). No input or setting reaches this.
