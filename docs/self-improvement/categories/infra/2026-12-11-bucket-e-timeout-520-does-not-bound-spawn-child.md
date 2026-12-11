@@ -4,7 +4,7 @@
 - **Priority**: P2
 - **Date**: 2026-12-11
 - **Observed on**: alexandrosk0/Smatchet#2705, `Bucket-E UI tests (Mesa headless GL)` job 149856950053 (run 48745446533). Attempt 1/3 started at 09:01:43Z and printed nothing more until the job was cancelled at its 50-minute cap (09:38:39Z), about 37 minutes later. The post-job cleanup then logged `Terminate orphan process: pid (3580) (Smatchet)`. The PR touched no C++, UI or Windows code; the one re-run passed in normal time.
-- **Status**: fix in PR (branch `claude/bucket-e-bound-spawn-tree`) for the CI side; the product-side root cause and the local-only drivers stay open (see Fix). Archive once a Bucket-E run shows a killed attempt retried in-step, or once the `CliSpawn.cpp` handle fix lands.
+- **Status**: CI-side fix in #2708; the product-side root cause and the local-only drivers stay open (see Fix). Archive once a Bucket-E run shows a killed attempt retried in-step, or once the `CliSpawn.cpp` handle fix lands.
 
 ## What happened
 
