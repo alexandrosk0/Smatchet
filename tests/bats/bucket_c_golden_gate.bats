@@ -173,15 +173,50 @@ row() {
     [[ "$output" == *"no SCENARIOS"* ]]
 }
 
-@test "the real driver's registry parses to its scenario list" {
+@test "the real driver's registry parses to exactly the registered scenarios" {
     unset SMATCHET_SCREENSHOT_DRIVER
-    driver="$REPO_ROOT/scripts/dev/test-screenshot-diff.sh"
-    n="$(awk '/^SCENARIOS=\(/{f=1;next} f&&/^\)/{exit} f&&NF{c++} END{print c+0}' "$driver")"
-    [ "$n" -gt 0 ]
+    # An independent list, not re-derived with the gate's own parser: a parse bug
+    # would otherwise be copied into the expectation and the test would still pass.
+    # Update this list together with SCENARIOS in scripts/dev/test-screenshot-diff.sh.
+    expected=(dock-gap-sentinel command-palette-fuzzy code-syntax-coloring
+              user-info-desktop-unified user-info-desktop-separate
+              user-info-narrow-unified user-info-narrow-separate)
     : > "$REPORT"
-    awk '/^SCENARIOS=\(/{f=1;next} f&&/^\)/{exit} f&&NF{gsub(/[" \t]/,""); print}' "$driver" |
-        while read -r s; do row "$s" pass 0; done > "$REPORT"
+    for s in "${expected[@]}"; do row "$s" pass 0 >> "$REPORT"; done
     run bash "$GATE" "$STATUS" "$REPORT"
-    [ "$status" -eq 0 ]
-    [[ "$output" == *"${n}/${n} scenarios pass"* ]]
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [[ "$output" == *"${#expected[@]}/${#expected[@]} scenarios pass"* ]]
+}
+
+@test "registry parse tolerates CRLF, indentation and trailing comments" {
+    printf 'SCENARIOS=(\r\n    "alpha" # first\r\n\t"beta-two"\r\n    # a whole comment line\r\n    "gamma"\r\n  )\r\nSCENARIOS_NOT=("zeta")\r\n' \
+        > "$SMATCHET_SCREENSHOT_DRIVER"
+    run bash "$GATE" "$STATUS" "$REPORT"
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [[ "$output" == *"3/3 scenarios pass"* ]]
+}
+
+@test "relative paths resolve against the caller's directory" {
+    mkdir -p "$WORK/sub"
+    cd "$WORK/sub"
+    export SMATCHET_SCREENSHOT_DRIVER="../driver.sh"
+    export SMATCHET_GOLDEN_PROVENANCE_CHECK="../provenance.sh"
+    run bash "$GATE" ../lane-status ../report.tsv
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+}
+
+@test "a Windows drive path is treated as absolute, not prefixed with PWD" {
+    run bash "$GATE" 'D:\a\Smatchet\Smatchet/build/tmp/bucket-c-lane-status' "$REPORT"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *'missing or unreadable input: D:\a\Smatchet\Smatchet/build/tmp/bucket-c-lane-status'* ]]
+    [[ "$output" != *"$PWD/D:"* ]]
+}
+
+@test "the real provenance checker runs from the repo root" {
+    unset SMATCHET_GOLDEN_PROVENANCE_CHECK
+    cd "$WORK"
+    run bash "$GATE" "$STATUS" "$REPORT"
+    # The committed goldens are all CI-native, so only a wrong working directory
+    # (tests/golden not found) could make the real checker fail here.
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
 }

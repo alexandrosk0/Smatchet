@@ -37,17 +37,30 @@
 #   2 — usage error, or an input file is missing/unreadable (fail-closed)
 set -euo pipefail
 
-cd "$(dirname "$0")/../.."
-
 usage() {
     echo "usage: $(basename "$0") <lane-status-file> <golden-report-tsv>" >&2
     exit 2
 }
 [ "$#" -eq 2 ] || usage
-STATUS_FILE="$1"
-REPORT_FILE="$2"
-DRIVER="${SMATCHET_SCREENSHOT_DRIVER:-scripts/dev/test-screenshot-diff.sh}"
-PROVENANCE="${SMATCHET_GOLDEN_PROVENANCE_CHECK:-scripts/dev/check-golden-provenance.sh}"
+
+# Absolute path for a caller-relative argument, resolved BEFORE the cd below so a
+# relative path means what the caller meant. A Windows drive path (CI passes
+# `${{ github.workspace }}`, i.e. D:\a\...) or a UNC path is already absolute.
+abspath() {
+    case "$1" in
+        /* | [A-Za-z]:[\\/]* | \\\\*) printf '%s\n' "$1" ;;
+        *) printf '%s/%s\n' "$PWD" "$1" ;;
+    esac
+}
+STATUS_FILE="$(abspath "$1")"
+REPORT_FILE="$(abspath "$2")"
+DRIVER="${SMATCHET_SCREENSHOT_DRIVER:+$(abspath "$SMATCHET_SCREENSHOT_DRIVER")}"
+PROVENANCE="${SMATCHET_GOLDEN_PROVENANCE_CHECK:+$(abspath "$SMATCHET_GOLDEN_PROVENANCE_CHECK")}"
+
+# The provenance checker reads tests/golden relative to the repo root.
+cd "$(dirname "$0")/../.."
+DRIVER="${DRIVER:-$PWD/scripts/dev/test-screenshot-diff.sh}"
+PROVENANCE="${PROVENANCE:-$PWD/scripts/dev/check-golden-provenance.sh}"
 
 err() { echo "::error::bucket-C golden gate — $*" >&2; }
 
@@ -60,11 +73,17 @@ done
 
 # The registry: the driver's own SCENARIOS=( ... ) array, one quoted name per line.
 # Read it from the driver rather than pinning a list here, so a new scenario is
-# gated the moment it is registered.
+# gated the moment it is registered. Tolerant of CRLF, indentation and trailing
+# `# comments`; a malformed registry still fails closed (a name the report lacks).
 mapfile -t SCENARIOS < <(awk '
-    /^SCENARIOS=\(/ { f = 1; next }
-    f && /^\)/      { exit }
-    f && NF         { gsub(/[" \t]/, ""); print }
+    { sub(/\r$/, "") }
+    /^SCENARIOS=\(/      { f = 1; next }
+    f && /^[ \t]*\)/    { exit }
+    f {
+        sub(/#.*/, "")
+        gsub(/["\047 \t]/, "")
+        if (length($0)) print
+    }
 ' "$DRIVER")
 if [ "${#SCENARIOS[@]}" -eq 0 ]; then
     err "found no SCENARIOS=( ... ) registry in $DRIVER (fail-closed)"
