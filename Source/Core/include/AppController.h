@@ -1780,6 +1780,9 @@ class AppController : public IAppThreading,
     /// ~AppController, after JoinBackgroundTasks: queue the grid's unsent edits (#2448), then the rows of every
     /// field-edit job a quit destroyed unrun (#2700), on one joined worker.
     void QueueUnsentFieldEditsAfterJoin_();
+    /// That queueing's second half: the rows of `jobs`, in order, through QueueUnsentFieldEdits. A row that cannot be
+    /// built is logged and lost on its own. Returns how many were queued. Worker.
+    std::size_t QueueUnrunFieldEditJobs_(FieldEditPipelineService& service, const std::vector<UnrunFieldEditJob>& jobs);
     /// Re-resolve focusedContextPtr_ from focusedPaneId_ (default-context fallback).
     void refreshFocusedContextPtr_();
     /// Atomic: workers (MCP / Lua / replay) read focusedContext() while the UI thread

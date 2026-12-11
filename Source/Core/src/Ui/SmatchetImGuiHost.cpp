@@ -654,6 +654,8 @@ void SmatchetImGuiHost::Shutdown() {
     // queues its unsent rows offline instead of sending each one (#2698), and the dispatcher's queued tasks
     // are released, since a plugin worker blocked on one of them (a command marshalled to the UI thread in
     // the last frame) would otherwise keep OnStop's join waiting.
+    // Final: the app never reopens after this (Shutdown runs only from ~SmatchetImGuiHost; a re-Initialize of the same
+    // App would find it closing for good, as it already found the dispatcher shut).
     ImplData->App.BeginClosing();
 
 #if defined(_WIN32)

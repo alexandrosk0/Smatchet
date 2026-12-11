@@ -26,6 +26,7 @@
 #include "ConfigManager.h"
 #include "Interfaces/IAppTicketMutations.h"
 #include "LocalCacheManager.h"
+#include "Logger.h"
 #include "TrackerFieldSchema.h"
 
 #include <nlohmann/json.hpp>
@@ -285,11 +286,23 @@ TEST_CASE("an unrun field-edit job stashed on a controller with no field-edit se
     smatchet_tests::OfflineQueueTestEnvGuard env;
     // A never-initialized controller has no field-edit service, so the shutdown cannot queue the rows: it logs their
     // loss instead of crashing or dropping them unseen.
-    AppController app;
-    UnrunFieldEditJob job;
-    TrackerField field;
-    field.Id = kFieldId;
-    job.Field = std::make_shared<const TrackerField>(field);
-    job.Rows.push_back(UnrunFieldEditRow{"PROJ-9", {"v"}});
-    app.StashUnrunFieldEdits(std::move(job));
+    Logger::Instance().Clear();
+    {
+        AppController app;
+        UnrunFieldEditJob job;
+        TrackerField field;
+        field.Id = kFieldId;
+        job.Field = std::make_shared<const TrackerField>(field);
+        job.Rows.push_back(UnrunFieldEditRow{"PROJ-9", {"v"}});
+        app.StashUnrunFieldEdits(std::move(job));
+    }
+    bool logged = false;
+    for (const LogEntry& e : Logger::Instance().GetEntriesSnapshot()) {
+        logged =
+            logged || (e.level == LogLevel::Warn &&
+                       e.message.find("no field-edit service; 0 unsent field edit(s) and 1 unrun job(s) are lost") !=
+                           std::string::npos);
+    }
+    CHECK(logged);
+    Logger::Instance().Clear();
 }
