@@ -13,8 +13,17 @@ namespace {
 
 using namespace lua_console_ac;
 
-const std::vector<std::string> kNames = {"tostring", "tonumber", "table", "string", "ipairs", "pairs",
-                                         "pcall",    "xpcall",   "print", "local",  "register_global_action"};
+const std::vector<std::string> kNames = {"tostring",
+                                         "tonumber",
+                                         "table",
+                                         "string",
+                                         "ipairs",
+                                         "pairs",
+                                         "pcall",
+                                         "xpcall",
+                                         "print",
+                                         "local",
+                                         "register_global_action"};
 
 FrameInput Typed(const std::string& prefix, double now) {
     FrameInput in;
@@ -36,12 +45,21 @@ FrameInput Idle(const std::string& prefix, double now) {
 TEST_CASE("IdentifierPrefixBeforeCaret takes the trailing name only") {
     CHECK(IdentifierPrefixBeforeCaret("local x = tos") == "tos");
     CHECK(IdentifierPrefixBeforeCaret("smatchet.ti") == "ti");
-    CHECK(IdentifierPrefixBeforeCaret("foo(") .empty());
+    CHECK(IdentifierPrefixBeforeCaret("foo(").empty());
     CHECK(IdentifierPrefixBeforeCaret("").empty());
-    CHECK(IdentifierPrefixBeforeCaret("x = 12") .empty());
-    CHECK(IdentifierPrefixBeforeCaret("x = 12ab") == "ab");
+    CHECK(IdentifierPrefixBeforeCaret("x = 12") == "12"); // a number is returned whole, for IsNamePrefix to reject
+    CHECK(IdentifierPrefixBeforeCaret("x = 12ab") == "12ab");
+    CHECK(IdentifierPrefixBeforeCaret("x = 0xpc") == "0xpc");
     CHECK(IdentifierPrefixBeforeCaret("_priv_1") == "_priv_1");
-    CHECK(IdentifierPrefixBeforeCaret("caf\xC3\xA9") .empty()); // non-ASCII ends a name: never split a sequence
+    CHECK(IdentifierPrefixBeforeCaret("caf\xC3\xA9").empty()); // non-ASCII ends a name: never split a sequence
+}
+
+TEST_CASE("IsNamePrefix rejects a word that starts with a digit") {
+    CHECK(IsNamePrefix(""));
+    CHECK(IsNamePrefix("to"));
+    CHECK(IsNamePrefix("_1"));
+    CHECK_FALSE(IsNamePrefix("9"));
+    CHECK_FALSE(IsNamePrefix("0xpc"));
 }
 
 TEST_CASE("RankCandidates: prefix first, then letters in order, never an unrelated name") {
@@ -118,8 +136,10 @@ TEST_CASE("Advance never opens without typing, in an unfocused editor or on a nu
     Advance(s, unfocused);
     Advance(s, Idle("to", 8.0));
     CHECK_FALSE(s.open);
-    Advance(s, Typed("1x", 9.0));
-    Advance(s, Idle("1x", 10.0));
+    // Through the real prefix scan: inside a hex literal the trailing letters must not open the list.
+    const std::string hex = IdentifierPrefixBeforeCaret("x = 0xpc");
+    Advance(s, Typed(hex, 9.0));
+    Advance(s, Idle(hex, 10.0));
     CHECK_FALSE(s.open);
 }
 
@@ -175,8 +195,23 @@ TEST_CASE("Advance: Ctrl+Space opens at once, even for an empty prefix, and stay
     CHECK(s.open); // one character is enough once asked for
     Advance(s, Typed("", 1.2));
     CHECK(s.open); // an empty prefix is still a name position
-    Advance(s, Typed("9", 1.3));
+    Advance(s, Typed(IdentifierPrefixBeforeCaret("x = 9"), 1.3));
     CHECK_FALSE(s.open); // a number is not a name
+}
+
+TEST_CASE("Advance: after Esc, moving the caret re-arms auto-open for the next word") {
+    PopupState s;
+    Advance(s, Typed("to", 1.0));
+    Advance(s, Idle("to", 2.0));
+    REQUIRE(s.open);
+    Dismiss(s);
+    FrameInput moved = Idle("pairs_lo", 3.0); // clicked into another word
+    moved.caretMovedOnly = true;
+    Advance(s, moved);
+    CHECK_FALSE(s.dismissed);
+    Advance(s, Typed("pairs_loc", 4.0));
+    Advance(s, Idle("pairs_loc", 5.0));
+    CHECK(s.open);
 }
 
 TEST_CASE("Advance resets the highlight when the prefix changes") {

@@ -1860,14 +1860,34 @@ std::string TextEditor::GetTextBeforeCaretInLine() const {
 }
 
 void TextEditor::ReplaceTextBeforeCaret(size_t aByteCount, const std::string& aText) {
+    if (IsReadOnly()) {
+        return;
+    }
     const Coordinates caret = GetActualCursorCoordinates();
     const int caretIndex = GetCharacterIndex(caret);
     const int count = aByteCount > static_cast<size_t>(caretIndex) ? caretIndex : static_cast<int>(aByteCount);
+
+    // One undo record for the whole replacement (as Paste() builds it), so Ctrl+Z restores the typed
+    // prefix in one step. DeleteSelection()/InsertText() record nothing themselves.
+    UndoRecord u;
+    u.mBefore = mState;
     if (count > 0) {
-        SetSelection(Coordinates(caret.mLine, GetCharacterColumn(caret.mLine, caretIndex - count)), caret);
+        const Coordinates start(caret.mLine, GetCharacterColumn(caret.mLine, caretIndex - count));
+        SetSelection(start, caret);
+        u.mRemoved = GetSelectedText();
+        u.mRemovedStart = start;
+        u.mRemovedEnd = caret;
         DeleteSelection();
+    } else {
+        // Nothing to remove: drop any selection so InsertText() writes at the caret alone.
+        SetSelection(caret, caret);
     }
+    u.mAdded = aText;
+    u.mAddedStart = GetActualCursorCoordinates();
     InsertText(aText);
+    u.mAddedEnd = GetActualCursorCoordinates();
+    u.mAfter = mState;
+    AddUndo(u);
 }
 
 std::string TextEditor::GetCurrentLineText() const {

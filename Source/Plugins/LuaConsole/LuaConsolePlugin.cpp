@@ -536,14 +536,18 @@ void LuaConsolePlugin::HandleAutocompleteKeys() {
     if (!out.consumeKeys) {
         return;
     }
-    if (k.up) ClaimKey(ImGuiKey_UpArrow);
-    if (k.down) ClaimKey(ImGuiKey_DownArrow);
-    if (k.tab) ClaimKey(ImGuiKey_Tab);
+    if (k.up)
+        ClaimKey(ImGuiKey_UpArrow);
+    if (k.down)
+        ClaimKey(ImGuiKey_DownArrow);
+    if (k.tab)
+        ClaimKey(ImGuiKey_Tab);
     if (k.enter) {
         ClaimKey(ImGuiKey_Enter);
         ClaimKey(ImGuiKey_KeypadEnter);
     }
-    if (k.esc) ClaimKey(ImGuiKey_Escape);
+    if (k.esc)
+        ClaimKey(ImGuiKey_Escape);
     acState_.selected = out.selected;
     acState_.navigated = out.navigated;
     acScrollToSelected_ = out.action == lua_console_ac::KeyAction::Move;
@@ -601,10 +605,16 @@ void LuaConsolePlugin::DrawAutocompletePopup() {
                           ImVec2(textW + 2.0f * ImGui::GetStyle().FramePadding.x + ImGui::GetStyle().ScrollbarSize,
                                  rowH * static_cast<float>(visible)),
                           false, ImGuiWindowFlags_NoNav);
+        // A click on a row must not take focus: ButtonBehavior focuses the rows' child window on mouse-down,
+        // the editor then reads as unfocused next frame, Advance() closes the popup and the release that
+        // would insert the row never lands. NoFocus keeps the editor focused through the click.
+        ImGui::PushItemFlag(ImGuiItemFlags_NoFocus, true);
         for (int i = 0; i < static_cast<int>(acRows_.size()); ++i) {
             ImGui::PushID(i);
             const bool sel = (i == acState_.selected);
-            if (ImGui::Selectable(acRows_[static_cast<size_t>(i)].c_str(), sel)) {
+            // Raw: the rows are Lua identifiers (code), never UI text to translate; the width above is
+            // measured on the same untranslated text.
+            if (ImGui::SelectableRaw(acRows_[static_cast<size_t>(i)].c_str(), sel)) {
                 accepted = i;
             }
             if (sel && acScrollToSelected_) {
@@ -613,6 +623,7 @@ void LuaConsolePlugin::DrawAutocompletePopup() {
             }
             ImGui::PopID();
         }
+        ImGui::PopItemFlag();
         ImGui::EndChild();
         ImGui::TextDisabled("Up/Down, Tab: insert, Esc: close");
     }
@@ -894,7 +905,8 @@ void LuaConsolePlugin::DrawEditorAndAutocomplete() {
     DrawAutocompletePopup();
 
     ImGui::Spacing();
-    ImGui::TextDisabled("Ctrl+Enter or F5: run. Ctrl+Space: autocomplete (also opens as you type). Lua errors from Run may mark lines when a "
+    ImGui::TextDisabled("Ctrl+Enter or F5: run. Ctrl+Space: autocomplete (also opens as you type). Lua errors from Run "
+                        "may mark lines when a "
                         ":line: is present.");
 }
 

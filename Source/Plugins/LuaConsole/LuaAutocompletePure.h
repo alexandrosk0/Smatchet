@@ -28,19 +28,24 @@ inline bool IsIdentChar(char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
 }
 
-/// The identifier that ends `lineBeforeCaret` (the line's text up to the caret): its trailing run of
-/// identifier characters, minus leading digits (a number is not a name). Empty when the caret is not at the
-/// end of a name, which includes a caret after '.', '(' or a space.
+/// True when `c` is an ASCII decimal digit.
+inline bool IsDigitChar(char c) { return c >= '0' && c <= '9'; }
+
+/// The word that ends `lineBeforeCaret` (the line's text up to the caret): its whole trailing run of
+/// identifier characters. Empty when the caret is not at the end of a word, which includes a caret after
+/// '.', '(' or a space. A run that starts with a digit (`12`, `0xpc`) is returned as is, not trimmed to its
+/// letters: it is part of a number, not a name, and IsNamePrefix() rejects it so Advance() keeps the popup
+/// shut there.
 inline std::string IdentifierPrefixBeforeCaret(const std::string& lineBeforeCaret) {
     std::size_t start = lineBeforeCaret.size();
     while (start > 0 && IsIdentChar(lineBeforeCaret[start - 1])) {
         --start;
     }
-    while (start < lineBeforeCaret.size() && lineBeforeCaret[start] >= '0' && lineBeforeCaret[start] <= '9') {
-        ++start;
-    }
     return lineBeforeCaret.substr(start);
 }
+
+/// True when `prefix` can begin a Lua name: empty (a name may start here) or not starting with a digit.
+inline bool IsNamePrefix(const std::string& prefix) { return prefix.empty() || !IsDigitChar(prefix[0]); }
 
 /// True when `prefix` is long enough for the popup to open by itself.
 inline bool IsAutoOpenPrefix(const std::string& prefix) { return prefix.size() >= kAutoOpenMinChars; }
@@ -108,7 +113,7 @@ struct PopupState {
     bool open = false;        ///< the popup is up (it draws nothing while it has no rows and was not asked for)
     bool manual = false;      ///< opened with Ctrl+Space: stays up for an empty or short prefix
     bool pendingAuto = false; ///< typed since the last decision: open once the debounce has passed
-    bool dismissed = false;   ///< Esc or an accepted row closed it: stay shut for the rest of this word
+    bool dismissed = false;   ///< Esc or an accepted row closed it: stay shut until the word ends or the caret moves
     double typedAt = 0.0;     ///< `now` of the last keystroke
     int selected = 0;         ///< highlighted row
     bool navigated = false;   ///< the user moved the highlight with Up/Down (Enter accepts only then)
@@ -117,10 +122,10 @@ struct PopupState {
 
 /// What the caller saw this frame.
 struct FrameInput {
-    std::string prefix;       ///< IdentifierPrefixBeforeCaret of the editor
-    bool textChanged = false; ///< the user edited the text (not a script load)
-    bool caretMovedOnly = false;   ///< the caret moved with no edit: arrows, a click
-    bool manualRequest = false;    ///< Ctrl+Space
+    std::string prefix;          ///< IdentifierPrefixBeforeCaret of the editor
+    bool textChanged = false;    ///< the user edited the text (not a script load)
+    bool caretMovedOnly = false; ///< the caret moved with no edit: arrows, a click
+    bool manualRequest = false;  ///< Ctrl+Space
     bool editorFocused = false;
     double now = 0.0;
 };
@@ -133,7 +138,8 @@ inline void Close(PopupState& s) {
     s.navigated = false;
 }
 
-/// Esc, or a row accepted: closes the popup and keeps it shut until the caret leaves this word.
+/// Esc, or a row accepted: closes the popup and keeps it shut while the user keeps typing this word (until
+/// the word ends or the caret is moved).
 inline void Dismiss(PopupState& s) {
     Close(s);
     s.dismissed = true;
@@ -142,8 +148,7 @@ inline void Dismiss(PopupState& s) {
 /// Advances the open/close state by one frame. Never opens without typing (or Ctrl+Space), so loading a
 /// script or clicking into a word does not pop a list up.
 inline void Advance(PopupState& s, const FrameInput& in) {
-    const bool wordOk = in.prefix.empty() || !(in.prefix[0] >= '0' && in.prefix[0] <= '9');
-    if (!in.editorFocused || !wordOk) {
+    if (!in.editorFocused || !IsNamePrefix(in.prefix)) {
         Close(s);
         s.dismissed = false;
         return;
@@ -161,7 +166,9 @@ inline void Advance(PopupState& s, const FrameInput& in) {
         return;
     }
     if (in.caretMovedOnly) {
+        // The caret left the dismissed word (or moved within it): typing may open the popup again.
         Close(s);
+        s.dismissed = false;
         return;
     }
     const bool autoPrefix = IsAutoOpenPrefix(in.prefix);
@@ -208,7 +215,7 @@ enum class KeyAction { None, Move, Accept, Dismiss };
 
 struct KeyOutcome {
     KeyAction action = KeyAction::None;
-    int selected = 0;         ///< the highlight after the keys (the row to insert for Accept)
+    int selected = 0; ///< the highlight after the keys (the row to insert for Accept)
     bool navigated = false;
     bool consumeKeys = false; ///< the editor must not see these keys
 };

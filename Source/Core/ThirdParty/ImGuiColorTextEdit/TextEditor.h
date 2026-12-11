@@ -190,7 +190,6 @@ class TextEditor {
     bool IsTextChanged() const { return mTextChanged; }
     bool IsCursorPositionChanged() const { return mCursorPositionChanged; }
 
-
     bool IsColorizerEnabled() const { return mColorizerEnabled; }
     void SetColorizerEnable(bool aValue);
 
@@ -216,7 +215,8 @@ class TextEditor {
     /// The current line's text from column 0 up to the caret (bytes, tabs unexpanded).
     std::string GetTextBeforeCaretInLine() const;
     /// Replaces the `aByteCount` bytes before the caret (clamped to the start of the line) with `aText`,
-    /// leaving the caret after the inserted text. Any selection is replaced as InsertText would.
+    /// leaving the caret after the inserted text, as one undo step. An existing selection is dropped (not
+    /// deleted). Does nothing in read-only mode.
     void ReplaceTextBeforeCaret(size_t aByteCount, const std::string& aText);
     inline bool IsHandleKeyboardInputsEnabled() const { return mHandleKeyboardInputs; }
 
