@@ -140,7 +140,17 @@
   ([`debt/2026-08-06-scenario-runner-ticks-twice-per-frame.md`](../applied.md))
   double-draws any scenario that renders from `OnFrame`.
   Re-scoped 2026-10-04 (backlog-sweep-2026-10): the 'regenerate the stale goldens first' prerequisite appears met — tests/golden/PROVENANCE.tsv lists all 7 goldens as CI-native (bootstrap run 32049223602, Mesa 24.2.5, 1920x1009 / 480x1009). What remains is evidence, not code: collect the masked step's per-scenario verdicts from recent bucket-C job summaries, and graduate the user-info-* scenarios to an unmasked diff only once they show deterministic passes. Not doable from a container that cannot read CI job summaries.
-  Status: partially-applied (part 1 — masked-step verdict reporting — shipped
-    2026-08-15; part 2 — graduate the `user-info-*` subset to an unmasked diff —
-    open, gated on regenerating the three remaining stale goldens)
-  Last-reviewed: 2026-10-04
+  Update 2026-12-11 (part 2 applied, whole lane): the reporting from part 1 is what
+    made the bisect possible. The goldens landed CI-native in #2620 (bootstrap run
+    46279349001), then went stale twice while masked: #2629 (search-box placeholder
+    text) moved the four `user-info-*` scenes to L_inf 94-95 on its own PR runs, and
+    #2639 (facet-chip row) moved six scenes to 240. Both were intended UI changes
+    whose PRs merged past the advisory verdict. Every develop run 2026-12-05..11 gave
+    identical L_inf per scenario, so the lane is deterministic. With all seven
+    regenerated in #2711, the whole lane graduated (not only `user-info-*`): a
+    `Golden diff gate` step (`scripts/dev/check-bucket-c-golden-gate.sh`) blocks on
+    any non-`pass` row, on a soft-passed `bootstrap` of a missing golden, on a
+    missing/duplicate/unknown row, and on `check-golden-provenance.sh --strict`.
+  Status: applied (part 1 shipped 2026-08-15; part 2 shipped 2026-12-11 for all
+    seven scenarios)
+  Last-reviewed: 2026-12-11

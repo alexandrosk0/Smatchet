@@ -46,15 +46,21 @@ std::string ResolveStandaloneUserDataDir(const std::string& exeDir);
 /// forwarding to ImGui's GLFW backend (so numpad Enter confirms dialogs).
 void KeypadEnterBridgeCallback(GLFWwindow* window, int key, int scancode, int action, int mods);
 
-/// GLFW file-drop callback: hands the dropped paths to the Plan Docs viewer
-/// (PlanDocViewerOpenDroppedPaths). Markdown files (.md/.markdown,
-/// case-insensitive) join the picker and the first one becomes the active doc;
-/// any other file is not opened, and one toast says so. Fires on the main
-/// thread inside glfwPollEvents, so writing g_ui flags and raising a toast
-/// directly is safe; the viewer's per-frame async load does the reading (no
-/// file I/O here). ImGui's GLFW backend installs no drop callback, so this
+/// GLFW file-drop callback: posts the dropped paths and the drop point to the
+/// UI's file-drop seam (smatchet::ui::PostFileDrop, Ui/SmatchetFileDrop.h).
+/// The next frame offers the drop to the drop zones; a drop no zone claims goes
+/// to the Plan Docs viewer (PlanDocViewerOpenDroppedPaths): markdown files
+/// (.md/.markdown, case-insensitive) join the picker and the first one becomes
+/// the active doc, and any other file is not opened, with one toast saying so.
+/// Fires on the main thread inside glfwPollEvents, the thread the seam requires;
+/// no file I/O here. ImGui's GLFW backend installs no drop callback, so this
 /// registration shadows nothing.
 void MarkdownFileDropCallback(GLFWwindow* window, int count, const char** paths);
+
+/// The last point GLFW's cursor-position callback reported (client coordinates). The input bridge's
+/// cursor callback records it; MarkdownFileDropCallback posts it as the drop point, because GLFW
+/// reports the drop point through that callback just before the drop. Main thread only.
+void RecordCursorPos(double x, double y);
 
 /// Pack a top-left-origin RGBA8 buffer into tightly-packed RGB8, dropping alpha.
 /// `flipVertical` reads rows bottom-up (GL front-buffer readback is bottom-left

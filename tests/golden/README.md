@@ -53,20 +53,32 @@ regressions but raises false-positive risk on driver-version bumps.
 
 ## CI status
 
-Advisory step in `.github/workflows/build-and-test.yml`
-(`continue-on-error: true`) until 2026-05-30. Soak-period reasoning:
-GitHub Actions `windows-2022` runners may lack a usable GL context for
-`--spawn` UI sessions; we collect two consecutive weeks of clean runs
-before flipping to blocking. Backlog entry filed to wire mesa /
-ANGLE-D3D11 if the gap proves persistent.
+**Blocking** (since 2026-12-11). The `Bucket-C screenshot diff (Mesa headless GL)`
+job in `.github/workflows/build-and-test.yml` runs the diff under llvmpipe, and
+its `Golden diff gate` step (`scripts/dev/check-bucket-c-golden-gate.sh`) reds
+the check unless every registered scenario reports `pass` against a CI-native
+golden. The diff step itself stays `continue-on-error` only so the verdict table
+and capture uploads still run when the gate fails.
+
+It graduated once all 7 goldens were CI-native (`PROVENANCE.tsv`) and the
+captures proved deterministic: identical L_inf per scenario on every develop run
+from 2026-12-05 to 2026-12-11. While it was advisory, #2629 (search-box
+placeholder) and #2639 (facet-chip row) merged intended UI changes without
+regenerating and left 6/7 goldens stale until #2711.
 
 ## Regenerating after an intentional UI change
 
-1. Make the UI change (theme retune, dock reorganisation, palette redesign).
-2. `bash scripts/dev/test-screenshot-diff.sh --bootstrap` — overwrites the
-   goldens with the post-change captures.
-3. Eyeball the new PNGs to confirm they match the intent.
-4. `git add tests/golden/*.png && git commit ...`.
+A PR that changes pixels a golden covers must regenerate that golden **in the
+same PR**, or the gate blocks it. Do not regenerate locally: bucket-C diffs
+llvmpipe captures, so the bytes must come from CI.
+
+1. Make the UI change and push the branch.
+2. Dispatch `build-and-test.yml` on that branch with `bootstrap_goldens: true`.
+   The `Bucket-C golden bootstrap (CI-native, manual)` job uploads
+   `ci-native-goldens-<run-id>`.
+3. Get a human to review the affected PNGs and approve them
+   (`agent-layer/docs/agent-rules/golden-image-approval.md`).
+4. Commit only the approved PNGs plus their `PROVENANCE.tsv` rows.
 
 ## Adding a new scenario
 
@@ -76,4 +88,6 @@ ANGLE-D3D11 if the gap proves persistent.
    factory registration in `AppController.cpp::Initialize`.
 3. Append the scenario name to the `SCENARIOS` array in
    `scripts/dev/test-screenshot-diff.sh`.
-4. Run `--bootstrap` once, commit the new golden.
+4. Iterate locally with `--bootstrap` if useful, but commit the golden from a CI
+   bootstrap run (with its `PROVENANCE.tsv` row): the gate rejects a missing
+   golden and a non-CI-native one.

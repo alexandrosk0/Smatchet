@@ -3,8 +3,8 @@
 #include "Commands/Scenarios/ScenarioCaptureSizing.h"
 #include "ConfigManager.h"
 #include "Logger.h"
-#include "SmatchetPlanDocViewerUi.h"
 #include "SmatchetUiSession.h"
+#include "Ui/SmatchetFileDrop.h"
 
 // stb_image_write single-TU implementation. Lives here, not in the two boot TUs:
 // both used to carry their own STATIC copy purely to write the screenshot PNG, and
@@ -41,6 +41,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <system_error>
+#include <utility>
 
 // g_ui is defined in SmatchetUI.cpp; the header-side extern is gated on
 // SMATCHET_WITH_LUA_AUTOMATION, so declare it unconditionally here — the same shim the
@@ -127,7 +128,19 @@ void KeypadEnterBridgeCallback(GLFWwindow* window, int key, int scancode, int ac
     ImGui_ImplGlfw_KeyCallback(window, key, scancode, action, mods);
 }
 
-void MarkdownFileDropCallback(GLFWwindow* /*window*/, int count, const char** paths) {
+namespace {
+double g_lastCursorX = 0.0;
+double g_lastCursorY = 0.0;
+bool g_haveCursorPos = false;
+} // namespace
+
+void RecordCursorPos(double x, double y) {
+    g_lastCursorX = x;
+    g_lastCursorY = y;
+    g_haveCursorPos = true;
+}
+
+void MarkdownFileDropCallback(GLFWwindow* window, int count, const char** paths) {
     std::vector<std::string> dropped;
     dropped.reserve(count > 0 ? static_cast<std::size_t>(count) : 0u);
     for (int i = 0; i < count; ++i) {
@@ -135,8 +148,18 @@ void MarkdownFileDropCallback(GLFWwindow* /*window*/, int count, const char** pa
             dropped.push_back(paths[i]);
         }
     }
-    // The viewer sorts markdown from the rest, and says so when something was not opened.
-    smatchet::PlanDocViewerOpenDroppedPaths(g_ui, dropped);
+    // GLFW reports the drop point through the cursor-position callback just before this callback
+    // (win32_window.c, WM_DROPFILES: DragQueryPoint, then _glfwInputCursorPos), and the input bridge
+    // records it (RecordCursorPos). glfwGetCursorPos would read the live OS cursor instead, which can
+    // have moved on since the release. Client coordinates: the space of io.MousePos. The next frame
+    // offers the drop to the drop zones; one no zone claims goes to the Plan Docs viewer, as every
+    // drop did before (Ui/SmatchetFileDrop.h).
+    double x = g_lastCursorX;
+    double y = g_lastCursorY;
+    if (!g_haveCursorPos && window != nullptr) {
+        glfwGetCursorPos(window, &x, &y);
+    }
+    smatchet::ui::PostFileDrop(std::move(dropped), static_cast<float>(x), static_cast<float>(y));
 }
 
 void PackRgbDropAlpha(const unsigned char* rgbaSrc, int w, int h, bool flipVertical, std::vector<unsigned char>& rgb) {

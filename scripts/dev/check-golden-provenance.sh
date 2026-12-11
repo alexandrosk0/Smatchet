@@ -5,8 +5,8 @@
 # For that diff to mean anything, both sides must come from the SAME renderer.
 # Goldens bootstrapped on a developer GPU produce whole-region deltas (L_inf
 # 214-245 against a tolerance of 4, measured on #2096) that no tolerance value
-# can separate from a real screenshot regression — which is why the lane is
-# advisory and cannot block (#2099).
+# can separate from a real screenshot regression — which is why the lane was
+# advisory until every golden was CI-native (#2099).
 #
 # This script answers the question that state depends on: was each golden
 # produced by the CI bootstrap job, or by somebody's GPU? It recomputes each
@@ -15,12 +15,11 @@
 # manifest row, so it reports as non-CI-native instead of silently reintroducing
 # the very drift this exists to prevent.
 #
-# WARN-first BY DESIGN. Today no golden is CI-native, so a blocking gate here
-# would block every PR. It reports and exits 0 unless --strict is passed. Flip
-# the CI call site to --strict only once `--list-missing` is empty — the same
-# WARN-first calibration the `duplication` gate graduated through, and the
-# sequencing `postmortems.md` records (PR #1180 landed a blocking gate while red
-# and red-walled develop).
+# Reports and exits 0 unless --strict is passed. Since 2026-12-11 (7/7 CI-native)
+# the bucket-C golden diff gate (scripts/dev/check-bucket-c-golden-gate.sh) runs
+# it with --strict, so a non-CI-native golden blocks; the CI report step still
+# calls it plain, for the job-summary count. It started WARN-first because a
+# blocking gate at 0/N would have red-walled develop (postmortems.md, PR #1180).
 #
 # Usage:
 #   bash scripts/dev/check-golden-provenance.sh              # report, always exit 0
