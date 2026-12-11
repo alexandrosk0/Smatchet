@@ -18,6 +18,8 @@
 // `std::unique_ptr` and outlives it; the `IFieldEditDeps&` (GridContextDepsAdapter) and the
 // `EditMetaCacheService&` both outlive this service (declared after it, destroyed after it).
 
+#include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -69,6 +71,22 @@ struct FieldEditCommitOutcome {
     std::string Error;
 };
 
+/// The grid edits a quit left unsent (#2448), handed from the UI-thread drain to the controller's teardown, which
+/// queues them once every commit worker has been joined (so they land after the commit that was in flight).
+struct UnsentFieldEdits {
+    /// The commit that was on a worker at quit, with the flag its worker sets first thing. Null = none was in
+    /// flight. A flag still false after the join means the worker never ran it, so `InFlight` was never sent.
+    std::shared_ptr<const std::atomic<bool>> InFlightStarted;
+    FieldEditCommitRequest InFlight;
+    /// The edits still waiting behind it, oldest first.
+    std::vector<FieldEditCommitRequest> Waiting;
+};
+
+struct UnsentFieldEditsSummary {
+    std::size_t Queued = 0;
+    std::size_t NotQueued = 0;
+};
+
 class FieldEditPipelineService {
   public:
     FieldEditPipelineService(IFieldEditDeps& deps, EditMetaCacheService& editMeta,
@@ -87,6 +105,11 @@ class FieldEditPipelineService {
     /// never fetches editmeta. The caller applies a Saved/Queued outcome with ApplyFieldEditResult.
     FieldEditCommitOutcome CommitOrQueue(const FieldEditCommitRequest& req);
 
+    /// Worker-safe: persist `req` to the offline queue without sending it, whatever the last probe says (the
+    /// shutdown path, #2448: the edit replays on the next start). Refused, as Failed with Error set, for a field the
+    /// queue cannot hold or in read-only mode. Same payload, queue row and audit pair as a queued CommitOrQueue.
+    FieldEditCommitOutcome QueueWithoutSending(const FieldEditCommitRequest& req);
+
     /// Apply a saved or queued edit's display values to `target`'s pane: its cache namespace and grid. UI
     /// thread. A no-op when that pane was retired or switched tracker since (its next sync shows the edit);
     /// an unbound target applies to the focused pane.
@@ -97,6 +120,12 @@ class FieldEditPipelineService {
     /// `target`, or the focused pane latched once for an unbound target (empty PaneId); the target's
     /// Connectivity is kept either way.
     PendingActionTarget BindTarget(const PendingActionTarget& target) const;
+
+    /// CommitOrQueue / QueueWithoutSending: bind the target once, then run the body between the audit begin/result.
+    FieldEditCommitOutcome RunAudited(const FieldEditCommitRequest& req, bool queueOnly);
+
+    /// QueueWithoutSending body for an edit already bound to `target`.
+    FieldEditCommitOutcome QueueBound(const FieldEditCommitRequest& req, const PendingActionTarget& target);
 
     /// CommitOrQueue body for an edit already bound to `target` (CommitOrQueue adds the audit pair).
     FieldEditCommitOutcome CommitOrQueueBound(const FieldEditCommitRequest& req, const PendingActionTarget& target);
@@ -142,3 +171,8 @@ class FieldEditPipelineService {
     EditMetaCacheService& editMeta_;
     IssueTransitionsCacheService& transitions_;
 };
+
+/// Worker: queue the edits a quit left unsent, in order — the in-flight one first when its worker never ran, then
+/// `edits.Waiting` — through QueueWithoutSending. A row that cannot be queued is logged and counted, never thrown.
+/// Call it only after every commit worker has been joined, so no in-flight commit can still queue behind them.
+UnsentFieldEditsSummary QueueUnsentFieldEdits(FieldEditPipelineService& svc, const UnsentFieldEdits& edits);

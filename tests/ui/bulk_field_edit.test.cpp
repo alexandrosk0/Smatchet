@@ -12,6 +12,8 @@
 //   3. More than 10 rows ask for the confirm step first (nothing is sent until Apply), and rows that are not
 //      editable or already hold the value are listed as skipped and are not sent.
 //   4. With the tracker unreachable the rows go to the offline queue and the job ends with Queued rows.
+//   5. Quitting with rows still waiting hands them all to the teardown's offline-queue step without blocking the UI
+//      thread for 100 ms (#2448); the queueing itself is pinned by the FieldEditPipelineService doctests.
 //
 // Drive: the real right-click menu, the real popup (type to filter, Enter to pick) and the real confirm button.
 // The selection is set on the pane directly (RectSel.Rows, stamped with the grid's sort signature): that is the
@@ -30,6 +32,7 @@
 #include "Config/ConfigManager.h"
 #include "FakeNetworkSwitch.h"
 #include "FakeTrackerClient.h"
+#include "FieldEditPipelineService.h" // UnsentFieldEdits (cleared after the shutdown hand-off case)
 #include "GridPane.h"
 #include "SmatchetGridUiSupport.h" // ComputeGridSortSignature
 #include "SmatchetLocalization.h"
@@ -843,6 +846,49 @@ static void RegisterOfflineQueues(ImGuiTestEngine* engine) {
     };
 }
 
+// BulkFieldEdit/Shutdown_UnsentRowsHandOffWithin100ms (#2448): a quit with a large job still waiting hands every row to
+// AppController's teardown (which queues them offline after the worker join) on the UI thread in well under 100 ms,
+// and leaves the grid queue empty. No SQLite runs here: the hand-off only builds the commit requests.
+static void RegisterShutdownHandOff(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Shutdown_UnsentRowsHandOffWithin100ms");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        BULK_REQUIRE(StepUntil(ctx, 600, [] { return !g_ui.hasInFlightEdit && g_ui.queuedFieldEdits.empty(); }));
+        const std::shared_ptr<const TrackerField> priority = env.App->FindFieldSnapshotById(kPriorityField);
+        BULK_REQUIRE(priority != nullptr);
+        BULK_REQUIRE(Pane().ticketsSnapshot && !Pane().ticketsSnapshot->empty());
+
+        // A 1,000-row job's worth of waiting rows (the fixture's issues, repeated), filled without yielding a frame
+        // so the pump dispatches none of them.
+        constexpr std::size_t kRows = 1000;
+        const PendingActionTarget target = env.App->LatchPendingActionTarget();
+        const std::vector<CachedTicket>& tickets = *Pane().ticketsSnapshot;
+        for (std::size_t i = 0; i < kRows; ++i) {
+            PendingFieldEdit edit;
+            edit.IssueId = tickets[i % tickets.size()].id;
+            edit.Field = *priority;
+            edit.Values = {"High"};
+            edit.Target = target;
+            edit.BulkJobId = 1;
+            g_ui.queuedFieldEdits.push_back(std::move(edit));
+        }
+
+        const auto started = std::chrono::steady_clock::now();
+        StashUnsentGridFieldEditsForShutdown(*env.App, g_ui);
+        const long long elapsedMs = static_cast<long long>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count());
+
+        // Never let the stash reach this test app's own teardown: it would queue 1,000 rows into the test cache.
+        env.App->StashUnsentFieldEdits(UnsentFieldEdits());
+        ctx->LogInfo("shutdown hand-off of %zu rows took %lld ms", kRows, elapsedMs);
+        IM_CHECK_NO_RET(g_ui.queuedFieldEdits.empty());
+        IM_CHECK_NO_RET(elapsedMs < 100);
+    };
+}
+
 // BulkFieldEdit/Command_DryRunThenSetOnAWorkerThread: ticket.set_field_bulk from a non-UI thread (the CLI / MCP shape)
 // plans from the cache on --dry-run without touching the tracker, then writes every ticket and reports per row.
 static void RegisterCommandPath(ImGuiTestEngine* engine) {
@@ -1419,6 +1465,7 @@ extern "C" void SmatchetRegisterBulkFieldEditTests(ImGuiTestEngine* engine) {
     RegisterPickSavesEveryRow(engine);
     RegisterConfirmStep(engine);
     RegisterOfflineQueues(engine);
+    RegisterShutdownHandOff(engine);
     RegisterLabelsModeToggle(engine);
     RegisterLabelsAddMode(engine);
     RegisterLabelsRemoveMode(engine);

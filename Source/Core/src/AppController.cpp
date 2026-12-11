@@ -43,11 +43,13 @@
 #include <exception>
 
 #include <fstream>
+#include <future>
 
 #include <mutex>
 #include <sstream>
 
 #include <string>
+#include <system_error>
 
 #include <thread>
 
@@ -201,6 +203,42 @@ static void SettleUserWorkBeforeShutdown() {
     smatchet::drafts::Stop();
 }
 
+// The grid edits a quit left unsent go to the offline queue so they replay on the next start (#2448). Called once
+// every commit worker is joined: an in-flight commit has queued or sent itself by then, so the unsent edits land
+// after it. The SQLite writes run on a worker (never the UI thread), joined here while the cache is still alive.
+static void QueueUnsentFieldEditsOnWorker(FieldEditPipelineService* service, const UnsentFieldEdits& edits) {
+    if (service == nullptr || (!edits.InFlightStarted && edits.Waiting.empty())) {
+        return;
+    }
+    FieldEditPipelineService& svc = *service;
+    const auto started = std::chrono::steady_clock::now();
+    std::future<UnsentFieldEditsSummary> worker;
+    try {
+        worker = std::async(std::launch::async, [&svc, &edits]() { return QueueUnsentFieldEdits(svc, edits); });
+    } catch (const std::system_error& ex) {
+        // No thread can be made. No frame runs any more, so this thread is the only one left to save the edits on.
+        LOG_WARN("cache.shutdown: no worker for the unsent field edits (%s); queueing them on this thread", ex.what());
+        (void)QueueUnsentFieldEdits(svc, edits);
+        return;
+    } catch (const std::exception& ex) { // a throw out of ~AppController would terminate
+        LOG_ERROR("cache.shutdown: the unsent field edits could not be queued and are lost: %s", ex.what());
+        return;
+    }
+    try {
+        (void)worker.get();
+    } catch (const std::exception& ex) {
+        LOG_ERROR("cache.shutdown: queueing the unsent field edits failed: %s", ex.what());
+    } catch (...) {
+        LOG_ERROR("cache.shutdown: queueing the unsent field edits failed with a non-std exception");
+    }
+    LOG_INFO(
+        "cache.shutdown: unsent field edits handled in %lld ms",
+        static_cast<long long>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count()));
+}
+
+void AppController::StashUnsentFieldEdits(UnsentFieldEdits edits) { impl_->unsentFieldEdits_ = std::move(edits); }
+
 AppController::~AppController() {
     // Shutdown ordering matters here — every background thread that can post to mainThreadDispatcher
     // or read `this` via __smatchet_app must be joined BEFORE member destruction begins. This
@@ -309,6 +347,7 @@ AppController::~AppController() {
 
     JoinBackgroundTasks();
 
+    QueueUnsentFieldEditsOnWorker(fieldEdit_.get(), impl_->unsentFieldEdits_); // #2448: after the join, see the helper
     FlushSerialQueuesOnShutdownThread_(); // saves posted once the pool was flagged lost their drain: run them here
 
     // A4 (BACKLOG_CODE_REVIEW.md): every background thread that can emit a log line is joined

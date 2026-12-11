@@ -1241,6 +1241,9 @@ struct UiDrawSession {
     PendingBulkConfirm pendingBulkConfirm;
     bool hasInFlightEdit = false;
     PendingFieldEdit inFlightEdit;
+    /// Set by the in-flight edit's commit worker as it starts. A quit reads it after the workers are joined: a commit
+    /// that never started was never sent or queued, so the shutdown queues it (#2448). Null when no worker was made.
+    std::shared_ptr<std::atomic<bool>> inFlightCommitStarted;
     std::string inFlightOriginalEstimateSnapshot;
     std::string inFlightRemainingEstimateSnapshot;
     std::string inFlightIssueTypeKeySnapshot;
