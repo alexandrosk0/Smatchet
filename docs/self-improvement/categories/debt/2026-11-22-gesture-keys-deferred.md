@@ -1,4 +1,4 @@
-- 2026-11-22 · input-ux-w2-gesture-keys · [debt] · P3 — Gesture keys leftovers: grid column keys, sort-rule list, views row reorder, list popups and palette outside-click
+- 2026-11-22 · input-ux-w2-gesture-keys · [debt] · P3 — Gesture keys leftovers: grid column keys, sort-rule list, views row reorder, list popups
 
 Details:
 `docs/plans/input-ux-w2-gesture-keys.md` (Wave 2 piece 4.6, PR #2440) gave drags and resizes a keyboard path.
@@ -12,7 +12,6 @@ These were deferred while #2432 and #2434 held their files; both have merged, so
   (`SmatchetViewsDashboardUi_widgets.cpp`).
 - **#119:** move the toolbar command picker, the Keybindings *Add shortcut* popup and the icon picker onto
   `FilterDropdown` (the user's 2026-11-16 decision: no second list-navigation helper).
-- **#18 remainder:** an outside click closes the command palette (`CommandPaletteUi.cpp`).
 - **`--strict` for the drag check:** `scripts/dev/test-drag-keyboard-equivalent.sh` still lists three unmarked
   drag sources as WARN-only; mark them and turn `--strict` on in CI.
 - **Bucket-E mutation check not run** for `tests/ui/gesture_keys.test.cpp`: revert a consumer's take, a command's
@@ -28,4 +27,4 @@ One PR per bullet (the grid column keys and the sort-rule list touch the grid; t
 with a `GestureKeys/*` bucket-E case. Run the mutation check on a scratch branch. Delete each bullet as it lands.
 
 Status: open
-Last-reviewed: 2026-11-22
+Last-reviewed: 2026-12-09

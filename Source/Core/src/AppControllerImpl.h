@@ -13,6 +13,7 @@
 // forwards to the sol-free AppController Lua API for the bodies that stay on AppController.
 
 #include "AppController.h"
+#include "FieldEditPipelineService.h" // UnsentFieldEdits (the edits a quit left unsent, queued after the worker join)
 #include "ILuaScriptLibraryDeps.h"
 #include "LuaScriptLibraryService.h"
 
@@ -40,6 +41,10 @@ struct AppController::Impl {
     AppController& app_;
 
     explicit Impl(AppController& app) : app_(app) {}
+
+    /// The grid edits a quit left unsent (#2448): stashed by the UI-thread drain, queued by ~AppController after
+    /// JoinBackgroundTasks.
+    UnsentFieldEdits unsentFieldEdits_;
 
     /// LuaScriptLibraryService's deps: the two AppController members its moved bodies touch. A nested
     /// class of Impl (itself an AppController member), so it has private access with no new friend.

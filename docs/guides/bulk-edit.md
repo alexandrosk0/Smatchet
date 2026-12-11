@@ -56,7 +56,7 @@ Bulk edit never bypasses the offline queue.
 - If someone changed a row's value after you selected it, a queued row that replays later raises the usual edit conflict instead of overwriting their change.
 - Every row writes its own audit entry, visible in the backend audit trail.
 
-Quitting the app while a job is still sending drops the rows not yet sent (a warning is logged). Save-or-queue results already reported are kept. This is tracked as GitHub Issue #2448.
+Quitting the app while a grid bulk edit is still sending keeps the rows not yet sent: they go to the offline queue as the app closes and are sent on the next start, like any queued edit (GitHub Issue #2448). A row is still lost, with a warning in the log, in read-only mode or for a field the offline queue cannot hold. A job started from the command palette, Lua or MCP (`ticket.set_field_bulk`) is not covered yet: a quit reports its remaining rows as skipped ("the app is closing").
 
 ## The summary toast
 

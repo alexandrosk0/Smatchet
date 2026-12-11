@@ -186,6 +186,11 @@ void DiscardQueuedGridFieldEditsOnBackendSwitch(UiDrawSession& d);
 /// decays success chips. An edit queued without a pane is bound to the focused pane here.
 void PumpGridFieldEdits(AppController& app, UiDrawSession& d, bool readOnlyMode);
 
+/// Shutdown, UI thread (#2448): hand every grid edit still waiting to be sent (bulk rows, single cells, undo
+/// inverses), and an in-flight one whose commit worker never started, to AppController::StashUnsentFieldEdits, which
+/// queues them offline after the commit workers are joined. Empties `d.queuedFieldEdits`. No SQLite here.
+void StashUnsentGridFieldEditsForShutdown(AppController& app, UiDrawSession& d);
+
 /// Composed enqueue+pump for single-shot callers outside the pane-window loop
 /// (perf.grid_edit_pump command, UI tests); their edits go to the focused pane.
 void ProcessGridFieldEdits(AppController& app, UiDrawSession& d, const std::vector<PendingFieldEdit>& pendingEdits,

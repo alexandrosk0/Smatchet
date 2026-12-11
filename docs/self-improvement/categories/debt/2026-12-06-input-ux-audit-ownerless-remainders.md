@@ -10,12 +10,7 @@ A re-check of every finding in `docs/audits/INPUT_UX_AUDIT.md` against `origin/d
 
 **Command palette**
 
-- **#17** (partly done, effort M): Arg form still plain InputText for every param (:334): no hints from ParamSpec.Description, no Enum combo, filter input still drawn, Esc/Cancel still Close() whole palette (:366-369) not back to list; edit drawArgForm in CommandPaletteUi.cpp.
-- **#19** (open, effort S): Extend handleListNavigation in CommandPaletteUi.cpp (wrap, PgUp/PgDn by visible rows, Ctrl+Home/End) and update keyboard-shortcuts.md.
-- **#21** (open, effort S): Draw TextDisabled "no commands match" (+ Show all when category scoped) and swap footer when filtered_.empty() in CommandPaletteUi.cpp.
-- **#22** (open, effort S): On a blocked Enter or click of a destructive row without Shift, nothing happens beyond a passive footer hint; pulse it or ask "press again to confirm" (CommandPaletteUi.cpp).
 - **#23** (partly done, effort S): Focus still hands off into the palette's own filter on first keystroke (two inputs with the same text); make menu-bar control a launcher in SmatchetUI_MainMenu.cpp.
-- **#25** (open, effort S): Store recent count in rebuildFiltered and draw "Recent"/"All commands" SeparatorText in drawCommandList (CommandPaletteUi.cpp, include/Commands/CommandPaletteUi.h).
 
 **Grid**
 
@@ -41,15 +36,14 @@ A re-check of every finding in `docs/audits/INPUT_UX_AUDIT.md` against `origin/d
 
 **Preferences**
 
-- **#75** (open, effort M): Gate the button on PrefsHaveUncommittedEdits (tooltip "Nothing to save"), toast "Saved", skip SyncWithBackend when TrackerPrefsFieldsDiffer is false (SmatchetPreferencesUi_Shell.cpp, SmatchetPreferencesUi.cpp); Assistant still has its own Save/Discard row.
+- **#75 longer term** (the finding is done; this is its optional follow-up): the Assistant page still has its own Save/Discard row (`RenderAssistantSaveDiscard`, SmatchetPreferencesUi_Assistant.cpp); move it onto the shared staged path.
 - **#76** (open, effort M): Gate Test on CredentialFieldsComplete(probeCfg) with a tooltip naming the blank field, add a combined Connect and a "credentials changed since last test" cue (SmatchetPreferencesUi.cpp).
 - **#78** (open, effort M): Call FindKeybindingConflict before commit (Replace / Keep both / Cancel), per-row reset to KeybindingsConfig::Defaults(), PushUndoable on Clear and "x" (SmatchetPreferencesUi_Keybindings.cpp).
 - **#83** (open, effort M): Add a session-scoped "Skip for now (read-only)" button in DrawTrackerFirstRunExplainer that lifts the menu gate (SmatchetPreferencesUi.cpp, SmatchetUI_MainMenu.cpp).
-- **#84** (open, effort S): Switch to InputInt clamped on IsItemDeactivatedAfterEdit with a max and range hint (the three files).
 
 **Cross-cutting keyboard and dialogs**
 
-- **#85** (partly done, effort S): Ui/SmatchetBulkFieldEditPopup.cpp:645,665 still raw BeginPopupModal with no Esc handling (the "closed with Esc" comments are wrong, ImGui modals ignore Esc); migrate to BeginDialog/ConfirmFooter. QuickBind popup (SmatchetHotkeyCapture.cpp:248) is under #77.
+- **#85** (partly done, effort S): Ui/SmatchetBulkFieldEditPopup.cpp:645,665 still raw BeginPopupModal with no Esc handling (the "closed with Esc" comments are wrong, ImGui modals ignore Esc); migrate to BeginDialog/ConfirmFooter. (The QuickBind popup's Esc landed with #77 in #2681.)
 - **#90** (partly done, effort L): Confirms were kept in front of undoable actions (view-delete confirm still says "This cannot be undone", SmatchetViewsDashboardUi.cpp:1082); queued-row discard (SmatchetOfflineQueueUi.cpp:1944, _Actions.cpp:218) and layout reset (SmatchetUI_MainMenu.cpp:509) have no Undo; needs a Sync/ archive-restore entry point.
 - **#91** (partly done, effort M): Per-TU Esc reads remain: TicketFieldEditor.cpp:658 (repeat on), Ui/SmatchetUserInfoUi.cpp:87 (repeat on), SmatchetBugReportUi.cpp:352, SmatchetQuickCreateIssueUi.cpp:313, AnnotateAnalysisUi_Window.cpp:1219, Commands/CommandPaletteUi.cpp:367,510; route through DialogReadKeys or pass repeat=false.
 - **#94** (partly done, effort S): Safe-button wording still varies: "Keep" (SmatchetOfflineQueueUi.cpp:1944, _Actions.cpp:218, SmatchetLeftViewHistoryUi.cpp:242, SmatchetNotificationCenterUi.cpp:74), "Keep my shortcuts" (SmatchetPreferencesUi_Keybindings.cpp:201), "Keep writing" (SmatchetCommentsModalUi.cpp:735); unify to Cancel or "Keep editing".
@@ -97,4 +91,4 @@ Concrete next action:
 One PR per surface, each with a bucket-E case beside the surface's existing tests. Delete each bullet as its finding lands and move the finding to Done in § 9 of the audit; archive this entry when it is empty.
 
 Status: open
-Last-reviewed: 2026-12-06
+Last-reviewed: 2026-12-09

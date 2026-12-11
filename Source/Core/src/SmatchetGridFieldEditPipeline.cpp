@@ -18,6 +18,7 @@
 
 #include "imgui.h"
 #include <algorithm>
+#include <atomic>
 #include <deque>
 #include <exception>
 #include <functional>
@@ -604,6 +605,39 @@ void DiscardQueuedGridFieldEditsOnBackendSwitch(UiDrawSession& d) {
     d.gridEditError = "Unsent edits discarded: the tracker backend changed before they could be sent.";
 }
 
+namespace {
+
+// An edit queued by a tool rather than a pane goes to the focused pane, latched once.
+void BindToFocusedPaneIfUnbound(AppController& app, PendingFieldEdit& edit) {
+    if (edit.Target.PaneId.empty()) {
+        edit.Target = app.LatchPendingActionTarget();
+    }
+}
+
+// The commit request for a bound grid edit, with the estimate / issue-type snapshots of the pane it was made in. The
+// commit worker and the shutdown queue both send this, so a queued row matches what a live commit would have sent.
+FieldEditCommitRequest BuildGridCommitRequest(AppController& app, const PendingFieldEdit& edit) {
+    FieldEditCommitRequest req;
+    req.IssueId = edit.IssueId;
+    req.Field = edit.Field;
+    req.Values = edit.Values;
+    req.OriginalRichValue = edit.OriginalRichValue;
+    req.OriginalValue = edit.OriginalValue;
+    req.HasOriginalValue = edit.HasOriginalValue;
+    req.Target = edit.Target;
+    const std::shared_ptr<const std::vector<CachedTicket>> paneTickets = app.TicketsSnapshotForTarget(edit.Target);
+    if (paneTickets) {
+        const auto snapshotIt = std::find_if(paneTickets->begin(), paneTickets->end(),
+                                             [&edit](const CachedTicket& ticket) { return ticket.id == edit.IssueId; });
+        if (snapshotIt != paneTickets->end()) {
+            FieldEditPipelineService::CaptureTicketSnapshots(*snapshotIt, false, req);
+        }
+    }
+    return req;
+}
+
+} // namespace
+
 // Pump half (called ONCE per frame by the pane-window host — review MEDIUM-1):
 // dispatches the next queued edit to a worker and decays success chips. Running this
 // per visible pane faded chips N× faster. The edit's estimate bases come from the pane
@@ -617,31 +651,12 @@ void PumpGridFieldEdits(AppController& app, UiDrawSession& d, bool readOnlyMode)
     if (!readOnlyMode && !d.hasInFlightEdit && !d.queuedFieldEdits.empty()) {
         PendingFieldEdit edit = d.queuedFieldEdits.front();
         d.queuedFieldEdits.pop_front();
-        if (edit.Target.PaneId.empty()) {
-            edit.Target = app.LatchPendingActionTarget(); // queued by a tool, not a pane: the focused pane
-        }
+        BindToFocusedPaneIfUnbound(app, edit);
         // Pillar 6: the worker queues first when the last probe says the tracker is unreachable, instead
         // of spending the HTTP retry window before the edit is saved anywhere. Read now, not at enqueue:
         // an edit can wait behind another in flight.
         edit.Target.Connectivity = app.GetLastTrackerConnectivityState();
-
-        FieldEditCommitRequest req;
-        req.IssueId = edit.IssueId;
-        req.Field = edit.Field;
-        req.Values = edit.Values;
-        req.OriginalRichValue = edit.OriginalRichValue;
-        req.OriginalValue = edit.OriginalValue;
-        req.HasOriginalValue = edit.HasOriginalValue;
-        req.Target = edit.Target;
-        const std::shared_ptr<const std::vector<CachedTicket>> paneTickets = app.TicketsSnapshotForTarget(edit.Target);
-        if (paneTickets) {
-            const auto snapshotIt =
-                std::find_if(paneTickets->begin(), paneTickets->end(),
-                             [&edit](const CachedTicket& ticket) { return ticket.id == edit.IssueId; });
-            if (snapshotIt != paneTickets->end()) {
-                FieldEditPipelineService::CaptureTicketSnapshots(*snapshotIt, false, req);
-            }
-        }
+        const FieldEditCommitRequest req = BuildGridCommitRequest(app, edit);
 
         d.hasInFlightEdit = true;
         // Retained for legacy diagnostics + future inspection (in-flight cell
@@ -665,8 +680,13 @@ void PumpGridFieldEdits(AppController& app, UiDrawSession& d, bool readOnlyMode)
         // Worker runs CommitOrQueue (HTTP or SQLite enqueue) and posts the result
         // back to the UI thread. Lifetime: AppController owns the worker
         // thread; JoinBackgroundTasks is called before destruction.
+        const std::shared_ptr<std::atomic<bool>> started = std::make_shared<std::atomic<bool>>(false);
+        d.inFlightCommitStarted = started;
         try {
-            app.LaunchBackgroundTask([&app, &d, edit, req]() { RunCommitWorker(app, d, edit, req); });
+            app.LaunchBackgroundTask([&app, &d, edit, req, started]() {
+                started->store(true); // from here the commit sends or queues the edit itself (#2448)
+                RunCommitWorker(app, d, edit, req);
+            });
         } catch (const std::exception& ex) {
             // Thread creation failed: no worker will post back, so release the in-flight gate here
             // (otherwise every later edit waits behind it forever). The edit is reported, not
@@ -674,6 +694,7 @@ void PumpGridFieldEdits(AppController& app, UiDrawSession& d, bool readOnlyMode)
             LOG_ERROR("GridFieldEdit: could not start the commit worker issue=%s field=%s: %s", edit.IssueId.c_str(),
                       edit.Field.Id.c_str(), ex.what());
             d.hasInFlightEdit = false;
+            d.inFlightCommitStarted.reset(); // reported as not saved below: a quit must not queue it after all
             DropUndoChange(d, edit);
             d.gridEditSuccess.clear();
             d.gridEditError = "Could not start saving this edit; it was not saved. Edit the cell again to retry.";
@@ -704,6 +725,32 @@ void PumpGridFieldEdits(AppController& app, UiDrawSession& d, bool readOnlyMode)
             }
         }
     }
+}
+
+void StashUnsentGridFieldEditsForShutdown(AppController& app, UiDrawSession& d) {
+    UnsentFieldEdits unsent;
+    if (d.hasInFlightEdit && d.inFlightCommitStarted) {
+        // The in-flight edit was bound and its Connectivity latched at dispatch; the request is rebuilt from the same
+        // pane. It is queued only if its worker never started (QueueUnsentFieldEdits reads the flag after the join).
+        unsent.InFlightStarted = d.inFlightCommitStarted;
+        unsent.InFlight = BuildGridCommitRequest(app, d.inFlightEdit);
+    }
+    unsent.Waiting.reserve(d.queuedFieldEdits.size());
+    std::size_t bulkRows = 0;
+    for (PendingFieldEdit& edit : d.queuedFieldEdits) {
+        BindToFocusedPaneIfUnbound(app, edit);
+        unsent.Waiting.push_back(BuildGridCommitRequest(app, edit));
+        if (edit.BulkJobId != 0) {
+            ++bulkRows;
+        }
+    }
+    d.queuedFieldEdits.clear();
+    d.inFlightCommitStarted.reset();
+    if (!unsent.Waiting.empty()) {
+        LOG_INFO("Shutdown: %zu grid edit(s) (%zu bulk-edit rows) were not sent yet; they go to the offline queue",
+                 unsent.Waiting.size(), bulkRows);
+    }
+    app.StashUnsentFieldEdits(std::move(unsent));
 }
 
 // Composed enqueue+pump kept for single-shot callers outside the pane-window loop
