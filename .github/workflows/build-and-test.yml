@@ -299,6 +299,10 @@ jobs:
           # FETCHCONTENT_BASE_DIR default in CMakeLists.txt (PR-15). A silent drift
           # makes every CI run a cold clone (cache never populated). Cheap text gate.
           bash scripts/dev/test-fetchcontent-cache-path-drift.sh
+          # Every Android lane's Gradle cache prefix must be one the warm-up workflow
+          # seeds on develop, or that lane goes cold on every PR again (Maven Central 429s).
+          bash scripts/dev/test-android-gradle-cache-drift.sh
+          bash scripts/dev/test-android-gradle-cache-drift.sh --selftest
           # NB: the high-integrity C++ delta gate (test-lint-rules.sh --diff
           # origin/develop) used to run HERE, inside this required build job. It was
           # decoupled into its own required lane — the `comment-noise-gate` job below
@@ -2809,24 +2813,17 @@ jobs:
           java-version: "17"
 
       - name: Cache Gradle dependencies
-        # ~/.gradle/caches + ~/.gradle/wrapper (the AGP classpath, the test classpath, the
-        # wrapper distribution), so a run only reaches Maven Central / the Gradle plugin
-        # portal for what changed. Without it every run downloads all of it and fails
-        # outright when Central answers 429 Too Many Requests to the shared runner
-        # addresses. The key hashes the Gradle files; when they change, restore-keys falls
-        # back to the newest entry with this prefix, so only the delta is downloaded, and
-        # the new key is saved after a successful job. A develop push seeds entries for PR
-        # runs. The prefix is per job: this job also runs testDebugUnitTest, whose classpath
-        # the emulator job's assembleDebug-only entry lacks. (setup-java's built-in
-        # `cache: gradle` has no restore-keys input, hence a direct actions/cache.)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        # ~/.gradle/caches + ~/.gradle/wrapper: the AGP classpath, the test classpath, the
+        # Robolectric android-all jar (a Gradle dependency, app/build.gradle) and the
+        # wrapper distribution. A PR cannot see another PR's cache entry, and this lane
+        # skips on develop pushes, so the android-gradle-cache-warm workflow seeds the
+        # develop entry every PR restores (backlog: infra/2026-12-11-android-gradle-cold-
+        # cache-maven-429). Key, restore-keys and paths live in the shared action.
+        # The prefix is per lane: this one also runs testDebugUnitTest, whose classpath the
+        # emulator lane's assembleDebug-only entry lacks.
+        uses: ./.github/actions/android-gradle-cache
         with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: gradle-apk-${{ runner.os }}-${{ hashFiles('Source/Mobile/AndroidApp/**/*.gradle', 'Source/Mobile/AndroidApp/gradle/wrapper/gradle-wrapper.properties', 'Source/Mobile/AndroidApp/gradle.properties') }}
-          restore-keys: |
-            gradle-apk-${{ runner.os }}-
+          prefix: apk
 
       - name: Install OpenSSL build prereqs + ninja
         uses: ./.github/actions/apt-install
@@ -2917,16 +2914,6 @@ jobs:
           chmod +x ./gradlew
           ./gradlew --no-daemon assembleDebug -Pandroid.injected.build.abi=arm64-v8a
 
-      - name: Cache Robolectric android-all jar
-        # Robolectric fetches its android-all jar itself into ~/.m2/repository, not
-        # through Gradle, so the Gradle cache above does not hold it. It is the
-        # largest single download from Maven Central in this job. Keyed on the
-        # Robolectric version (app/build.gradle) and the pinned SDK level.
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.m2/repository/org/robolectric
-          key: robolectric-android-all-${{ runner.os }}-${{ hashFiles('Source/Mobile/AndroidApp/app/build.gradle', 'Source/Mobile/AndroidApp/app/src/test/resources/robolectric.properties') }}
-
       - name: Gradle testDebugUnitTest (Robolectric JVM, WS5 item 17)
         shell: bash
         env:
@@ -2939,8 +2926,10 @@ jobs:
           cd Source/Mobile/AndroidApp
           # JVM/Robolectric harness for SmatchetActivity's IME/Unicode-queue bridge
           # (docs/plans/mobile-mvp-completion.md WS5 item 17). Pure-Java; no device,
-          # no .so load. Robolectric pulls its android-all jar (sdk=34, pinned in
-          # robolectric.properties) from mavenCentral at test time.
+          # no .so load. Robolectric's android-all jar (sdk=34, pinned in
+          # robolectric.properties) is resolved by Gradle from the restored cache and
+          # handed to Robolectric through robolectric-deps.properties (app/build.gradle),
+          # so Robolectric makes no HTTP request of its own.
           ./gradlew --no-daemon testDebugUnitTest
 
       - name: Upload JVM unit-test report
