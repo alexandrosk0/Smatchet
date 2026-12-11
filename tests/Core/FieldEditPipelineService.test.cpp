@@ -34,6 +34,7 @@
 #include <doctest/doctest.h>
 #include <nlohmann/json.hpp>
 
+#include <atomic>
 #include <fstream>
 #include <memory>
 #include <string>
@@ -595,4 +596,138 @@ TEST_CASE("FieldEditPipelineService::CaptureTicketSnapshots takes the base the p
     FieldEditPipelineService::CaptureTicketSnapshots(ticket, false, keep);
     CHECK(keep.OriginalValue == "Low"); // the grid's base, captured when the cell was edited, stays
     CHECK(keep.IssueTypeKeySnapshot == "bug");
+}
+
+// #2448: a quit queues the grid edits it left unsent, through QueueWithoutSending, so they replay on the next start.
+TEST_CASE("FieldEditPipelineService::QueueWithoutSending queues even while the tracker reads as online" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    rig.editMetaDeps.Fake()->SetDefaultIssueEditMetaSuccess({{"status", true}});
+
+    const FieldEditCommitOutcome o = rig.svc.QueueWithoutSending(MakeStatusCommit(kOnline));
+
+    CHECK(o.Kind == FieldEditCommitKind::QueuedOffline);
+    CHECK(o.Error.empty());
+    CHECK(o.QueueId == 1);
+    CHECK_FALSE(o.QueuedAfterTransportFailure);
+    // Quitting must not wait on the tracker: no update, no editmeta fetch.
+    CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 0);
+    CHECK(rig.editMetaDeps.Fake()->FetchIssueEditMetaCallCount() == 0);
+    REQUIRE(rig.fieldDeps.Enqueued.size() == 1);
+    const FakeFieldEditDeps::EnqueuedEdit& queued = rig.fieldDeps.Enqueued.front();
+    CHECK(queued.BackendKey == "Jira");
+    CHECK(queued.IssueKey == "ABC-1");
+    CHECK(queued.FieldId == "status");
+    CHECK(queued.OriginalValue == "To Do"); // the conflict base travels with the row (ADR-0016)
+    CHECK(queued.HasOriginalValue);
+}
+
+TEST_CASE("FieldEditPipelineService::QueueWithoutSending refuses a field the queue cannot hold and read-only mode") {
+    OfflineQueueTestEnvGuard env;
+    SUBCASE("a field family the offline queue cannot hold") {
+        Rig rig;
+        TrackerField issueType = MakeTextField("issuetype");
+        issueType.Family = TrackerFieldFamily::IssueType;
+
+        const FieldEditCommitOutcome o = rig.svc.QueueWithoutSending(MakeCommit(issueType, {"Bug"}, kOffline));
+
+        CHECK(o.Kind == FieldEditCommitKind::Failed);
+        CHECK(o.Error == "This field cannot be saved offline.");
+        CHECK(rig.fieldDeps.Enqueued.empty());
+    }
+    SUBCASE("read-only mode") {
+        WriteReadOnlyConfig();
+        Rig rig;
+
+        const FieldEditCommitOutcome o = rig.svc.QueueWithoutSending(MakeStatusCommit(kOffline));
+
+        CHECK(o.Kind == FieldEditCommitKind::Failed);
+        CHECK(o.Error.find("Read-only") != std::string::npos);
+        CHECK(rig.fieldDeps.Enqueued.empty());
+    }
+}
+
+namespace {
+
+// A status edit of `issueId` to option `value`, bound to the focused pane as the grid binds it at dispatch.
+FieldEditCommitRequest MakeUnsentStatusEdit(const FakeFieldEditDeps& deps, const std::string& issueId,
+                                            const std::string& value) {
+    FieldEditCommitRequest req = MakeCommit(MakeStatusField(), {value}, kOnline);
+    req.IssueId = issueId;
+    req.Target = deps.FocusedTarget();
+    return req;
+}
+
+std::vector<std::string> EnqueuedIssueKeys(const FakeFieldEditDeps& deps) {
+    std::vector<std::string> keys;
+    for (const FakeFieldEditDeps::EnqueuedEdit& e : deps.Enqueued) {
+        keys.push_back(e.IssueKey);
+    }
+    return keys;
+}
+
+} // namespace
+
+TEST_CASE("QueueUnsentFieldEdits queues a never-started in-flight edit first, then the waiting ones in order" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    UnsentFieldEdits unsent;
+    unsent.InFlightStarted = std::make_shared<const std::atomic<bool>>(false); // its worker never ran
+    unsent.InFlight = MakeUnsentStatusEdit(rig.fieldDeps, "ABC-1", "2");
+    unsent.Waiting.push_back(MakeUnsentStatusEdit(rig.fieldDeps, "ABC-2", "2"));
+    unsent.Waiting.push_back(MakeUnsentStatusEdit(rig.fieldDeps, "ABC-3", "2"));
+
+    const UnsentFieldEditsSummary summary = QueueUnsentFieldEdits(rig.svc, unsent);
+
+    CHECK(summary.Queued == 3);
+    CHECK(summary.NotQueued == 0);
+    // Replay sends rows oldest first: the in-flight edit must precede a later edit that may be of the same cell.
+    CHECK(EnqueuedIssueKeys(rig.fieldDeps) == std::vector<std::string>{"ABC-1", "ABC-2", "ABC-3"});
+    CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 0);
+}
+
+TEST_CASE("QueueUnsentFieldEdits leaves a started in-flight commit to its own worker") {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    UnsentFieldEdits unsent;
+    unsent.InFlightStarted = std::make_shared<const std::atomic<bool>>(true); // it sent or queued itself
+    unsent.InFlight = MakeUnsentStatusEdit(rig.fieldDeps, "ABC-1", "2");
+    unsent.Waiting.push_back(MakeUnsentStatusEdit(rig.fieldDeps, "ABC-2", "2"));
+
+    const UnsentFieldEditsSummary summary = QueueUnsentFieldEdits(rig.svc, unsent);
+
+    CHECK(summary.Queued == 1);
+    CHECK(summary.NotQueued == 0);
+    CHECK(EnqueuedIssueKeys(rig.fieldDeps) == std::vector<std::string>{"ABC-2"}); // never a second copy of ABC-1
+}
+
+TEST_CASE("QueueUnsentFieldEdits counts a row with no queue namespace and still queues the rest") {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    UnsentFieldEdits unsent; // nothing in flight
+    unsent.Waiting.push_back(MakeUnsentStatusEdit(rig.fieldDeps, "ABC-1", "2"));
+    FieldEditCommitRequest orphan = MakeUnsentStatusEdit(rig.fieldDeps, "ABC-2", "2");
+    orphan.Target = PendingActionTarget();
+    orphan.Target.PaneId = "unbound-pane"; // a target with no tracker key: replay could never pick the row up
+    unsent.Waiting.push_back(orphan);
+    unsent.Waiting.push_back(MakeUnsentStatusEdit(rig.fieldDeps, "ABC-3", "2"));
+
+    const UnsentFieldEditsSummary summary = QueueUnsentFieldEdits(rig.svc, unsent);
+
+    CHECK(summary.Queued == 2);
+    CHECK(summary.NotQueued == 1);
+    CHECK(EnqueuedIssueKeys(rig.fieldDeps) == std::vector<std::string>{"ABC-1", "ABC-3"});
+}
+
+TEST_CASE("QueueUnsentFieldEdits with nothing unsent queues nothing") {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+
+    const UnsentFieldEditsSummary summary = QueueUnsentFieldEdits(rig.svc, UnsentFieldEdits());
+
+    CHECK(summary.Queued == 0);
+    CHECK(summary.NotQueued == 0);
+    CHECK(rig.fieldDeps.Enqueued.empty());
 }
