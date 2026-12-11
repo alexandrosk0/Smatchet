@@ -107,3 +107,14 @@ pane has focus. Cascade: spec (P5 row, B1.2, A1), design C4 (`pasteEligible`, a 
 text-owning widgets), plan (E cases `Paste_FromNonGridWindow_OpensView` and
 `Paste_InCodeViewer_KeepsViewerPaste_NoView`, one QA step). Scaled re-review: the change touches one
 predicate and removes a restriction the design had added; no other decision depends on it.
+
+## Scope change after sign-off (2026-12-11)
+
+While preparing implementation, `locks-show.sh` showed plan lock `att-w3-s6b-drop-target` (owner
+`att-s6b`, branch `feat/att-s6b-ole-drop-target`, claimed 18:35Z, updated 19:37Z) on the write set
+of slices S6 and S7 and plan item 35. That contradicts the approved plan's scope, so it went back
+to the user, who chose: build everything else now, and widen S6b's target to text in a follow-up
+after S6b merges. Cascade: spec (the fourth decision row, B1.1, P9, Out of scope, A10), design
+(C8 banner, the shape diagram, § Risks), plan (banner, rows marked *(follow-up)*, the `Windows
+drag` QA scenario removed, probes), `Spawned.md` (the deferral with its trigger). Re-review scaled
+to the change: it removes two slices and adds none; C2's decoder and effect helpers stay in scope.

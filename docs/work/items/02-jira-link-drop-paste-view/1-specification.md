@@ -36,7 +36,7 @@ Asked and answered before this spec was drafted (2026-12-11):
 | What does "set it up as additional and point to the api key" do? | A confirm dialog asks to add the host as a Jira site that **reuses the existing API key**. Nothing is sent to the new host before the user confirms. If the key is rejected there, the user is sent to Preferences > Tracker on that site's row to enter a different one. |
 | What is the "new view"? | A **saved view** in the Views list, opened in a **new grid pane**. |
 | When does Ctrl+V open it? | Only when **no text field is active and the grid has no cell selection**. Otherwise Ctrl+V keeps its present meaning (text paste, grid cell paste). Text needs to *contain* a Jira link; it need not be links only. |
-| Dragging a link from a browser on Windows? | This item builds the Windows OLE drop target for dragged text and URLs. |
+| Dragging a link from a browser on Windows? | This item builds the Windows OLE drop target for dragged text and URLs. **Changed 2026-12-11:** another session is building the attachments plan's file drop target (slice S6b, plan lock `att-w3-s6b-drop-target`) in the same files, so the user moved the Windows link drag to a follow-up that widens that target once it has merged. This item delivers paste, the Linux/X11 drop and the text-drop seam the follow-up will feed. |
 
 ## Decisions proposed by the design, signed off
 
@@ -54,7 +54,7 @@ written; P5 was changed by the user and reads as decided below.
 | P6 | One gesture opens **one site**: the active site if any link is on it, else the first link's site. | Only one Jira site can be active (#2445). |
 | P7 | The view's query lists its keys **sorted**, so the same set of links reuses the same view in any order. | Otherwise the same links pasted in another order make a second view. |
 | P8 | The message that says what happened appears **when the pane opens**; a second one follows only if Jira returned fewer issues than were asked for. | Waiting for the answer would mean no message for up to 90 s offline. |
-| P9 | On Windows, a drop of **more than 256 files** at once is refused, and a file list in the pre-Unicode form is refused. | The drop target must read the file list itself; 256 is the limit the attachments plan already set. No current source is known to use the old form. |
+| P9 | *(Moves with the Windows follow-up; not built in this item.)* On Windows, a drop of **more than 256 files** at once is refused, and a file list in the pre-Unicode form is refused. | The drop target must read the file list itself; 256 is the limit the attachments plan already set. No current source is known to use the old form. |
 | P10 | A link to a configured site is not followed when **two configured sites share its host and differ only by port**; the dialog offers Open Preferences. | The existing site switch selects by host without the port, so it could pick the wrong one of the two. |
 
 ## Terms
@@ -80,10 +80,10 @@ written; P5 was changed by the user and reads as decided below.
 ### B1. Input
 
 1. **Drop.** Text or a URL dragged from another application and released anywhere over the Smatchet
-   window is a candidate link gesture. Supported: the standalone app on Windows (new OLE drop
-   target; not available when Smatchet runs elevated or the registration fails, where file drops
-   keep today's path) and on Linux/X11 (GLFW already delivers a dragged URL through the file-drop
-   callback). Not supported in this item: the Unreal plugin (Slate owns drops there) and macOS.
+   window is a candidate link gesture. Supported in this item: the standalone app on Linux/X11
+   (GLFW already delivers a dragged URL through the file-drop callback). Windows follows in the
+   follow-up (see Out of scope); any host can already hand dropped text to Core through the seam
+   this item adds. Not supported: the Unreal plugin (Slate owns drops there) and macOS.
 2. **Paste.** Ctrl+V or Shift+Insert is a candidate link gesture when all of these hold: no text
    field (or other widget that takes text input) is active; no modal dialog is open; and, when the
    focused window is a grid pane, that grid has no active cell, no cell range and no selected rows.
@@ -190,12 +190,11 @@ written; P5 was changed by the user and reads as decided below.
 - A temporary (unsaved) view kind; pruning old `Links:` views; a view that remembers its site.
 - Bare issue keys with no URL (`PROJ-12` typed or pasted): the grid's search box already jumps to a
   key.
-- New file-drop behaviour. A window with a registered OLE drop target no longer receives
-  `WM_DROPFILES`, so the drop target this item registers hands dropped files to the existing
-  file-drop seam itself: a file drop gives the same result as today, within P9's two limits. The
-  seam's file contract is the one plan `input-ux-w3-attachments-drop-paste` wrote for its slice S6b
-  (contract 20); this item implements that contract's registration, hover and drop, and the design
-  says exactly what is left for S6b.
+- **The Windows link drag.** Windows refuses a link dragged from a browser until the window has an
+  OLE drop target that accepts text. That target is being built now, for files only, by the
+  attachments plan's slice S6b. Widening it to dragged text and URLs (the design's C8) is a
+  follow-up to this item, taken up when S6b has merged; it is captured in `Spawned.md`. Until
+  then a Windows user pastes.
 
 ## Acceptance criteria
 
@@ -228,9 +227,10 @@ Each is checkable; the plan maps each to a test bucket.
 - **A9** An authentication failure on the first fetch of a link-opened pane shows the dialog of
   B5.2. A run with sentinel credentials in the configuration leaves neither sentinel in the session
   log, and the dialog text holds neither.
-- **A10** On Windows, a link dragged from a browser onto the standalone window (not elevated) is a
-  link gesture (manual QA; the drop target's parsing, limits and effects are unit-tested through
-  its data-object seam on Windows CI).
+- **A10** *(Deferred with the Windows follow-up.)* On Windows, a link dragged from a browser onto
+  the standalone window is a link gesture. In this item: text handed to `PostLinkTextDrop` opens
+  the view (the seam the follow-up feeds), and the UTF-16 block decoder and effect rules the
+  follow-up needs are built and tested.
 - **A11** Steady-state frame cost is unchanged with no gesture pending.
 - **A12** From a link gesture, **Open Preferences** leaves the add-site box empty and the row count
   unchanged, and a known self-hosted site with empty credentials is not switched to.

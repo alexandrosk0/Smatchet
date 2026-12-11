@@ -4,6 +4,13 @@ Implements `2-design.md` (components C1–C9) for `1-specification.md`. Written 
 plan template (`docs/plans/active/_plan-template.md`); sections that do not apply say why. Paths
 are relative to `Source/Core/` unless they start with another top-level directory.
 
+> **Scope change (2026-12-11, user decision, after sign-off).** The Windows OLE drop target and the
+> standalone host wiring (slices S6 and S7, items 8, 9, 22–25 and 35, the Windows unit test, the
+> `Windows drag` QA scenario and acceptance A10) are **not built in this item**: another session
+> holds plan lock `att-w3-s6b-drop-target` on those files for the attachments plan's S6b. They
+> move to a follow-up that widens S6b's target once it has merged (`Spawned.md`). The rows are
+> kept below, marked *(follow-up)*, so the follow-up starts from them.
+
 ## Context
 
 A Jira link that arrives from outside (a chat message, an e-mail, a browser tab) cannot be opened
@@ -67,8 +74,8 @@ No `ITracker*` role interface, Lua binding or new command is added.
 
 ### Core root
 7. `include/DroppedTextPure.h`, `src/DroppedTextPure.cpp` — **new**, C2.
-8. `include/Win32FileDropTarget.h`, `src/Win32FileDropTarget.cpp` — **new**, C8.
-9. `src/Win32PickFiles.cpp` — `needUninit = SUCCEEDED(coinit)`.
+8. *(follow-up)* `include/Win32FileDropTarget.h`, `src/Win32FileDropTarget.cpp` — widened per C8.
+9. *(follow-up; S6b's item 41)* `src/Win32PickFiles.cpp` — `needUninit = SUCCEEDED(coinit)`.
 10. `src/SmatchetLocalization.cpp` — the `link_gesture.*` rows (English and French).
 
 ### Ui
@@ -89,7 +96,7 @@ No `ITracker*` role interface, Lua binding or new command is added.
     `OpenPreferencesAtJiraSite`, `ConsumePreferencesRevealRow`, `PreferencesNoteJiraSiteAdded`.
 21. `src/Ui/SmatchetPreferencesUi.cpp` — two reveal call sites, and the reset clears the request.
 
-### Standalone host
+### Standalone host *(follow-up)*
 22. `Source/Standalone/StandaloneBoot_detail.h`, `Source/Standalone/StandaloneBoot_detail.cpp` —
     `InstallFileDrop` / `RemoveFileDrop`; `MarkdownFileDropCallback` returns early while the
     target is active.
@@ -102,7 +109,7 @@ No `ITracker*` role interface, Lua binding or new command is added.
 ### Tests and test support
 26. `tests/Core/JiraLinkGesturePure.test.cpp`, `tests/Core/DroppedTextPure.test.cpp`,
     `tests/Core/LinkGestureSession.test.cpp`, `tests/Core/ViewsAddOrFindInBucket.test.cpp`,
-    `tests/Core/Win32FileDropTarget.test.cpp` (body under `_WIN32`) — **new**.
+    — **new**. *(follow-up)* `tests/Core/Win32FileDropTarget.test.cpp`: the text cases.
 27. `tests/Core/TicketSyncService.test.cpp` — an `Auth` fetch yields `ErrorKind == Auth`.
 28. `tests/CMakeLists.txt` — each new test with the production `.cpp` it needs in `SmatchetTests`;
     the three pure ones also in `SmatchetTsanTests`; `shell32` beside `ole32` for the test
@@ -124,7 +131,7 @@ No `ITracker*` role interface, Lua binding or new command is added.
 34. `scripts/dev/perf-scenario-map.json` — the new TUs map to `idle`.
 
 ### Docs
-35. `docs/plans/active/input-ux-w3-attachments-drop-paste.md` — contract 20 and items 38, 40, 41
+35. *(follow-up)* `docs/plans/active/input-ux-w3-attachments-drop-paste.md` — contract 20 and items 38, 40, 41
     marked implemented by this item with the three deviations; item 39 retired; the S6b handoff
     reduced to what is left (design C8).
 36. `docs/guides/keyboard-shortcuts.md` — Ctrl+V / Shift+Insert with no selection opens Jira
@@ -200,12 +207,9 @@ Design § Risks and residuals, plus:
 
 ## Implementation handoff
 
-One branch, `claude/jira-link-drop-paste-view`. **PR shape:** one PR for the feature. If the file
-count would pass CodeRabbit's review ceiling, it splits along the one clean seam: PR A = S1–S5 and
-S8 (paste, the X11 drop, everything testable without Windows), PR B = S6–S7 (the Windows drop
-target and host wiring), each naming the split in its body. On a split, item 35 (the
-attachments-plan edit), the Windows part of item 28 and the `Windows drag` QA scenario ride with
-PR B, so `develop` never carries a plan that calls unmerged work done.
+One branch, `claude/jira-link-drop-paste-view`, one PR: S1–S5 and S8 (paste, the X11 drop, the
+seam). S6–S7 are the follow-up's, with item 35, the Windows part of item 28 and the
+`Windows drag` QA scenario.
 
 - **S1 — parser.** Owner: Tracker. Write set: items 1, 2, the parser test, its fuzz target, and
   their entries in items 28 and 29. Decisions: own authority grammar; `ParseIssueReference` for the key only; own
@@ -223,10 +227,10 @@ PR B, so `develop` never carries a plan that calls unmerged work done.
   in item 28. Decisions:
   design C3–C6 and C9 as written; the dialog only writes `consent`; every configuration, view and
   pane mutation runs at the top of `Draw`; no blocking call added. Order: after S1–S4.
-- **S6 — Windows drop target.** Owner: Core root, under the Ui leaf's rules. Write set: items 8,
+- **S6 — Windows drop target** *(follow-up, not this PR)*. Owner: Core root, under the Ui leaf's rules. Write set: items 8,
   9, the Windows test, `tests/CMakeLists.txt`. Decisions: design C8. Order: after S4 and S5's seam
   header. `security-review` before the PR is marked ready.
-- **S7 — standalone host.** Owner: Standalone (light zone, no leaf). Write set: items 22–25.
+- **S7 — standalone host** *(follow-up, not this PR)*. Owner: Standalone (light zone, no leaf). Write set: items 22–25.
   Order: after S6.
 - **S8 — docs.** Items 35–38; `Spawned.md`; `QA.md` generated from § QA at implementation end.
 
@@ -243,14 +247,14 @@ Bucket letters per the `test-authoring` skill.
 |---|---|---|
 | A1 | E `Paste_TwoFirstSiteLinks_CreatesViewAndFocusedPane`, `Paste_FromNonGridWindow_OpensView`; A parser tables | Paste |
 | A2 | E `Paste_WithActiveCell_DoesCellPaste_NoView`, `Paste_InTextField_InsertsText_NoView`, `Paste_InCodeViewer_KeepsViewerPaste_NoView`, `ShiftInsert_SameGating`; A `GridHasNoSelection` | Paste |
-| A3 | E `Paste_NoJiraLink_NoChange`, `Drop_TextWithoutLink_Silent`, `Drop_MdFile_OpensPlanDocs`, `Drop_FileOverTestZone_ZoneClaims` (the test registers a zone through `FileDropZone`; no production zone exists until the attachments plan's S7a/S7b); A `SplitDroppedEntries` table (non-URL paths pass through unchanged, in order) | Windows drag |
+| A3 | E `Paste_NoJiraLink_NoChange`, `Drop_TextWithoutLink_Silent`, `Drop_MdFile_OpensPlanDocs`, `Drop_FileOverTestZone_ZoneClaims` (the test registers a zone through `FileDropZone`; no production zone exists until the attachments plan's S7a/S7b); A `SplitDroppedEntries` table (non-URL paths pass through unchanged, in order) | — |
 | A4 | E `UnknownCloudHost_Consent_NoCallBeforeAdd_ThenAddSiteSavesExtra` (the `RequestedDomainLog` recorder: empty for the host before, present after; configuration unchanged before) | Second site |
 | A5 | A host table (user-info, suffix, bare `atlassian.net`, IPv4, IPv6 literal, port, punycode, trailing dot, `%`, backslash, upper case, 253+ bytes, embedded control bytes, `http`); A plan table incl. first site not Cloud and two sites differing only by port (`AmbiguousSite`); fuzz invariants; E `UnknownNonCloudHosts_NoAddSite_NoConfigWrite` | — |
 | A6 | A site-choice table; E `TwoSites_ActiveWins_OthersReported` | — |
 | A7 | A cap tables (64 KiB cut drops the cut token, 201 URLs, 8193-byte token, key count at 511 bytes, key 65 + 11); fuzz `fuzz_jira_link_gesture` (asserts: Cloud hosts match the exact shape, every key matches the key shape, query ≤ 511 bytes, counts ≤ caps) and `fuzz_dropped_text`; E `OverCaps_CutAndReported` | — |
 | A8 | A `BuildKeyInJql` sorted; A `AddOrFindInBucket` reuse; E `SameKeysOtherOrder_ReusesView` | Paste |
 | A9 | A `ResolveFirstFetch` table; A sync-service `Auth` kind; E `AuthRejectOnFirstFetch_ShowsDialog` + the driver's sentinel scan of the session log | Second site |
-| A10 | A (Windows) the drop target through a fake `IDataObject`: file drop forwarded with one leave; zero `GetData` while hovering; URL format preferred over text; files win over text; move-only gives none; blocked predicates give none; failed `GetData`; wrong `tymed`; oversize block truncated; call from another thread; elevated declines; double install; remove restores `WS_EX_ACCEPTFILES`; install after remove | Windows drag |
+| A10 *(follow-up)* | In this item: E `TextDropThroughSeam_OpensView`; A `DecodeUtf16TextBlock` and `ChooseDropEffect` tables. Follow-up: A (Windows) the drop target through a fake `IDataObject`: file drop forwarded with one leave; zero `GetData` while hovering; URL format preferred over text; files win over text; move-only gives none; blocked predicates give none; failed `GetData`; wrong `tymed`; oversize block truncated; call from another thread; elevated declines; double install; remove restores `WS_EX_ACCEPTFILES`; install after remove | — |
 | A11 | Perf PR-fast `idle` | — |
 | A12 | E `OpenPreferences_FromUnknownHost_NoPrefill`, `KnownSelfHostedInheritingRow_SwitchRefused`; A plan table | — |
 | A13 | E `KnownSiteSwitch_WithPendingGridEdits_WaitsThenGivesUp` (the fixture holds `updateIssueFields`; the test asserts no switch before the hold is released, and the give-up after 2.0 s of clock time) | — |
@@ -283,15 +287,15 @@ Claims the design could not verify where it was written, and who settles each.
 |---|---|---|
 | 1 | A pane's first sync on a site that rejects the key ends with stats of kind `Auth` (not swallowed by the connectivity probe) | S2 doctest; S5 bucket E on Windows CI |
 | 2 | A queued pane-bound Jira edit would be sent to the new site after a switch | Code read in S5 (the Jira edit dispatch); bucket E A13 |
-| 3 | `OleInitialize` and `RegisterDragDrop` succeed inside the test process and on a hidden window | Windows CI (S6 tests) |
-| 4 | `shell32` / `advapi32` resolve for the test executable and the DX12 library | Windows CI |
+| 3 | *(follow-up)* `OleInitialize` and `RegisterDragDrop` succeed inside the test process and on a hidden window | Windows CI |
+| 4 | *(follow-up)* `shell32` / `advapi32` resolve for the test executable and the DX12 library | Windows CI |
 | 5 | The new bucket-E driver runs and its sentinel scan passes in the CI loop | Windows CI |
-| 6 | `WM_DROPFILES` stops under a registered target; file drops behave as before | QA Windows drag |
-| 7 | Browser link drags offer `UniformResourceLocatorW` / Unicode text, no `CF_HDROP`, and a copy or link effect | QA Windows drag |
-| 8 | OLE delivers no drag callback to the window while the file picker is open | QA Windows drag |
+| 6 | *(follow-up)* `WM_DROPFILES` stops under a registered target; file drops behave as before | the follow-up's QA |
+| 7 | *(follow-up)* Browser link drags offer `UniformResourceLocatorW` / Unicode text, no `CF_HDROP`, and a copy or link effect | the follow-up's QA |
+| 8 | *(follow-up)* OLE delivers no drag callback to the window while the file picker is open | the follow-up's QA |
 | 9 | GLFW on X11 delivers a browser link drag as an `https://…` path | QA Linux drag |
 | 10 | The `RenderPre` hook fires under the Unreal host | QA Unreal |
-| 11 | No assertion when the process exits early with the target registered | QA Windows drag |
+| 11 | *(follow-up)* No assertion when the process exits early with the target registered | the follow-up's QA |
 | 12 | What a Cloud site answers to the first site's key when the account has no access there (401/403, or an empty result) | QA Second site; both outcomes have a message |
 | — | *Settled 2026-12-11:* Jira Cloud returns the existing issues, with no error, for a `key in (…)` query that also names a missing key | read-only probe of a Cloud site |
 
@@ -313,17 +317,6 @@ the messages. Everything else in the specification is covered by the automated c
 - Paste a link to an Atlassian Cloud site Smatchet is not set up for, where your account has access, and choose **Add site**: the site appears under Preferences > Tracker as an additional site with empty e-mail and token, the toast says the site was added and is now active, and the view shows the issue.
 - With two sites set up, make the first active and paste a link to the second: the active site switches, the other Jira panes follow, and the toast says so.
 - Paste a link to an Atlassian Cloud site where your account has no access and choose **Add site**: either the dialog says the key was not accepted and **Open Preferences** brings that site's row into view, or the toast says none of the issues were found and points at that site's e-mail and API token.
-
-### Windows drag
-
-- Drag an issue link from Chrome or Edge onto the standalone window: the cursor shows a copy or link badge and the view opens.
-- Drag an issue link from Firefox onto the window: the view opens.
-- Select a sentence that contains an issue link in a web page and drag the selection onto the window: the view opens.
-- Drag a `.md` file from Explorer onto the window: it opens in Plan Docs as before.
-- With the consent dialog open, drag a link onto the window: the cursor shows the no-drop sign.
-- Open the file picker (attach a file), and while it is open drag a link onto the main window behind it: nothing happens and the app stays responsive.
-- Run Smatchet as administrator and drag a `.md` file from Explorer: it still opens in Plan Docs; a dragged link is refused.
-- Close the app normally after these drags: it exits without an error dialog.
 
 ### Linux drag
 

@@ -8,8 +8,8 @@ to `Source/Core/` unless they start with another top-level directory.
 ## Shape
 
 ```
- paste (any host)            drop, Windows                     drop, Linux/X11
- Ctrl+V / Shift+Insert       OLE IDropTarget (new)             GLFW drop callback (unchanged)
+ paste (any host)            drop, Windows (follow-up)         drop, Linux/X11
+ Ctrl+V / Shift+Insert       OLE IDropTarget (S6b + follow-up) GLFW drop callback (unchanged)
         │                    Win32FileDropTarget.cpp                    │
         │                     │ files          │ text                   │ "paths"
         │                     ▼                ▼                        ▼
@@ -385,7 +385,18 @@ Probed against a Jira Cloud site (2026-12-11, read-only): `key in ("<existing>",
 returns the existing issue with no error, for a missing number in an existing project and for a
 project that does not exist.
 
-### C8. The Windows drop target (new, Core root) and host wiring
+### C8. The Windows drop target and host wiring — design for the follow-up, not built in this item
+
+**Scope change (2026-12-11, user decision).** The attachments plan's slice S6b is being built by
+another session under plan lock `att-w3-s6b-drop-target`, whose write set is this section's:
+`Win32FileDropTarget.{h,cpp}`, `Win32PickFiles.cpp`, the four `Source/Standalone/` files and the
+attachments plan. This item therefore writes none of them. S6b lands contract 20 for files; the
+follow-up widens its sink and target by the text parts below and connects the host sink to C3's
+seam. Everything else in this design is unaffected: C2's `ChooseDropKind`, `ChooseDropEffect` and
+`DecodeUtf16TextBlock` are still built and tested here, so the follow-up is wiring.
+
+The remainder of this section is the design the follow-up starts from. Where it says "this item
+implements contract 20", read "S6b implements contract 20".
 
 `include/Win32FileDropTarget.h` (no platform type), `src/Win32FileDropTarget.cpp` (body under
 `#if defined(_WIN32)`, stub otherwise: the shape of `Win32PickFiles.cpp`). The names are the
@@ -535,9 +546,10 @@ Carried into the plan's verification and the `security-review` pass.
 
 ## Risks and residuals
 
-- **Windows code cannot be built or run where this item is authored** (tier `linux-container`).
-  It is validated by Windows CI (unit tests through the data-object seam, link, bucket E) and by
-  the user's manual QA of a real drag. The probes are listed in the plan.
+- **No Windows-only code is written in this item** (the drop target moved to the follow-up). The
+  doctest rig's full target, bucket E and the dual-target build still run only on Windows CI,
+  which is the check of record for them; the pure units are built and run on Linux where this
+  item is authored (`ninja-test-linux`).
 - **What a browser puts in the data object** (formats, allowed effects, no `CF_HDROP` on a link
   drag) is from general knowledge, not from this tree. If a browser did offer `CF_HDROP` for a
   link, the drag would be treated as a file. Manual QA Q1 checks it.
