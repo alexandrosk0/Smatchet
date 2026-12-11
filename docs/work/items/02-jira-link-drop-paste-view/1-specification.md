@@ -38,10 +38,11 @@ Asked and answered before this spec was drafted (2026-12-11):
 | When does Ctrl+V open it? | Only when **no text field is active and the grid has no cell selection**. Otherwise Ctrl+V keeps its present meaning (text paste, grid cell paste). Text needs to *contain* a Jira link; it need not be links only. |
 | Dragging a link from a browser on Windows? | This item builds the Windows OLE drop target for dragged text and URLs. |
 
-## Decisions proposed by the design, awaiting sign-off
+## Decisions proposed by the design, signed off
 
-These narrow or complete the answers above. Each came out of the design and its security review;
-none is settled until the pre-implementation sign-off.
+These narrow or complete the answers above. Each came out of the design and its security review.
+**Signed off by the user at the pre-implementation gate (2026-12-11):** P1–P4 and P6–P10 as
+written; P5 was changed by the user and reads as decided below.
 
 | # | Proposal | Why |
 |---|---|---|
@@ -49,7 +50,7 @@ none is settled until the pre-implementation sign-off.
 | P2 | A link never makes Smatchet switch to a known site that is **not** an Atlassian Cloud host **and** has no e-mail and token of its own. | Such a row inherits the first site's key, so the switch would send that key to a self-hosted host because of a link. |
 | P3 | **Open Preferences** never fills in the add-site box and never creates a row. | A pre-filled box is one Enter away from a row that inherits the key. The dialog shows the host and offers **Copy host** instead. |
 | P4 | A gesture that needs to change the active site waits for unsent grid edits to go out, and gives up with a message if they have not after two seconds. | The Jira client reads the saved site per request, so an edit still queued for site A would be written to site B. |
-| P5 | Paste opens links only while a **grid pane has keyboard focus**. | Otherwise Ctrl+V in a read-only viewer (Plan Docs, Preferences) would open a view the user did not ask for. |
+| P5 | Paste opens links from **any window**, as long as no text field is active; when the focused window is a grid pane, that grid must also have no cell selection. *(The design proposed requiring grid focus; the user chose any window.)* | The user's decision. A viewer that owns the keyboard as a text widget (it reports text input) still keeps its own Ctrl+V. |
 | P6 | One gesture opens **one site**: the active site if any link is on it, else the first link's site. | Only one Jira site can be active (#2445). |
 | P7 | The view's query lists its keys **sorted**, so the same set of links reuses the same view in any order. | Otherwise the same links pasted in another order make a second view. |
 | P8 | The message that says what happened appears **when the pane opens**; a second one follows only if Jira returned fewer issues than were asked for. | Waiting for the answer would mean no message for up to 90 s offline. |
@@ -83,10 +84,10 @@ none is settled until the pre-implementation sign-off.
    target; not available when Smatchet runs elevated or the registration fails, where file drops
    keep today's path) and on Linux/X11 (GLFW already delivers a dragged URL through the file-drop
    callback). Not supported in this item: the Unreal plugin (Slate owns drops there) and macOS.
-2. **Paste.** Ctrl+V or Shift+Insert is a candidate link gesture when all of these hold: a grid
-   pane has keyboard focus; no text field is active; no modal dialog is open; that grid has no
-   active cell, no cell range and no selected rows. Paste works in every host, the Unreal plugin
-   included.
+2. **Paste.** Ctrl+V or Shift+Insert is a candidate link gesture when all of these hold: no text
+   field (or other widget that takes text input) is active; no modal dialog is open; and, when the
+   focused window is a grid pane, that grid has no active cell, no cell range and no selected rows.
+   The focused window need not be a grid. Paste works in every host, the Unreal plugin included.
 3. A candidate that holds **no** Jira link is not a link gesture and changes nothing: a paste does
    what it does today, and a dropped file goes where it goes today (drop zones, then Plan Docs).
    A dropped item that is a URL (it has a `scheme://`) is never treated as a file; with no Jira
@@ -200,8 +201,9 @@ none is settled until the pre-implementation sign-off.
 
 Each is checkable; the plan maps each to a test bucket.
 
-- **A1** Pasting text that contains two `https://<first-site>/browse/…` links, with a grid pane
-  focused, no text field active and no grid selection, creates one saved view with the
+- **A1** Pasting text that contains two `https://<first-site>/browse/…` links, with no text field
+  active and either a grid pane focused with no selection or another window focused, creates one
+  saved view with the
   `key in (…)` query for both keys and opens it in a new focused pane.
 - **A2** The same text pasted while a grid cell is active performs today's cell paste and creates
   no view; pasted while a text field is active it is inserted as text and creates no view.

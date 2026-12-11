@@ -241,8 +241,8 @@ Bucket letters per the `test-authoring` skill.
 
 | Acceptance | Automated | Manual (§ QA) |
 |---|---|---|
-| A1 | E `Paste_TwoFirstSiteLinks_CreatesViewAndFocusedPane`; A parser tables | Paste |
-| A2 | E `Paste_WithActiveCell_DoesCellPaste_NoView`, `Paste_InTextField_InsertsText_NoView`, `ShiftInsert_SameGating`; A `GridHasNoSelection` | Paste |
+| A1 | E `Paste_TwoFirstSiteLinks_CreatesViewAndFocusedPane`, `Paste_FromNonGridWindow_OpensView`; A parser tables | Paste |
+| A2 | E `Paste_WithActiveCell_DoesCellPaste_NoView`, `Paste_InTextField_InsertsText_NoView`, `Paste_InCodeViewer_KeepsViewerPaste_NoView`, `ShiftInsert_SameGating`; A `GridHasNoSelection` | Paste |
 | A3 | E `Paste_NoJiraLink_NoChange`, `Drop_TextWithoutLink_Silent`, `Drop_MdFile_OpensPlanDocs`, `Drop_FileOverTestZone_ZoneClaims` (the test registers a zone through `FileDropZone`; no production zone exists until the attachments plan's S7a/S7b); A `SplitDroppedEntries` table (non-URL paths pass through unchanged, in order) | Windows drag |
 | A4 | E `UnknownCloudHost_Consent_NoCallBeforeAdd_ThenAddSiteSavesExtra` (the `RequestedDomainLog` recorder: empty for the host before, present after; configuration unchanged before) | Second site |
 | A5 | A host table (user-info, suffix, bare `atlassian.net`, IPv4, IPv6 literal, port, punycode, trailing dot, `%`, backslash, upper case, 253+ bytes, embedded control bytes, `http`); A plan table incl. first site not Cloud and two sites differing only by port (`AmbiguousSite`); fuzz invariants; E `UnknownNonCloudHosts_NoAddSite_NoConfigWrite` | — |
@@ -305,6 +305,7 @@ the messages. Everything else in the specification is covered by the automated c
 - Copy an issue link from the browser's address bar, focus a Jira grid pane with no cell selected and press Ctrl+V: a `Links: …` view opens in a new pane, and the toast names one issue and your site's host.
 - Copy a rendered chat or e-mail message that contains two issue links and other text, and paste it the same way: both issues open, and the toast reads naturally in the app's language (check French once).
 - Paste text that holds a link on your site and a link on another Jira site: the view opens for your site and the toast says one link on the other host was not opened.
+- With the Views window focused (not a grid), paste an issue link: the view opens in a new pane.
 - Go offline, paste a link to an issue you opened earlier: the pane opens and shows the cached row with its freshness cue.
 
 ### Second site
@@ -335,8 +336,8 @@ the messages. Everything else in the specification is covered by the automated c
 
 ## Open questions
 
-None for implementation. The proposals P1–P10 in the specification are decided at the
-pre-implementation sign-off.
+None. The proposals P1–P10 were decided at the pre-implementation sign-off (2026-12-11): all as
+written except P5, which the user changed to paste from any window.
 
 ## Out of scope (flagged, not designed)
 

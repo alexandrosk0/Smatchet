@@ -260,8 +260,8 @@ TU that already includes `AppController.h`).
 | When | Step |
 |---|---|
 | between frames | A drop fills the slot (C3). |
-| end of Draw, desktop path | `noteLinkGesturePasteChord`: only when `io.KeyCtrl \|\| io.KeyShift`, read the two chords; on a press record `pasteChordPending` and `pasteEligible` = a grid pane reported focus this frame (`d.paneWindowFocusedThisFrame`) && `GridHasNoSelection(thatPane.gridState)` && `stage == Idle`. Then `SetLinkTextDropAcceptable(...)`. |
-| ImGui `RenderPre` hook | (precedent `src/Ui/SmatchetToast.cpp:146-195`) if pending && eligible && `!io.WantTextInput` && no modal: copy at most `kMaxTextBytes + 1` bytes of `ImGui::GetClipboardText()` and `PostLinkTextPaste`. `WantTextInput` is final here, plugin windows included. |
+| end of Draw, desktop path | `noteLinkGesturePasteChord`: only when `io.KeyCtrl \|\| io.KeyShift`, read the two chords; on a press record `pasteChordPending` and `pasteEligible` = `stage == Idle` && (no grid pane reported focus this frame (`d.paneWindowFocusedThisFrame` empty) \|\| `GridHasNoSelection(thatPane.gridState)`). The focused window need not be a grid (the user's decision on P5). Then `SetLinkTextDropAcceptable(...)`. |
+| ImGui `RenderPre` hook | (precedent `src/Ui/SmatchetToast.cpp:146-195`) if pending && eligible && `!io.WantTextInput` && no modal: copy at most `kMaxTextBytes + 1` bytes of `ImGui::GetClipboardText()` and `PostLinkTextPaste`. `WantTextInput` is final here, plugin windows included; a widget that owns the keyboard as text (an `InputText`, the code editor widget) reports it and keeps its own Ctrl+V. |
 | top of next Draw, after `applyPendingViewDelete` (`src/Ui/SmatchetUI.cpp:437`), before the desktop/mobile split | `applyPendingLinkGesture`. Idle gate: `stage == Idle && !LinkTextPending()` returns (two reads; A11). Mobile mode: discard the text and reset to Idle as Cancel. Otherwise run the stage below. |
 | end of Draw | `drawLinkGestureDialogs`: the site dialog while `AwaitConsent`, the auth dialog while `auth.Pending`. |
 | end of frame, existing | `drawGridPaneWindows` consumes the `PaneAddRequest`: `switchActiveJiraSite` when `targetJiraDomain` is set, then the pane; the wrapper records `d.lastPaneAddCreatedId`; then `serviceLinkGestureWatches(app, d)` (new, in the same TU). |
@@ -556,6 +556,10 @@ Carried into the plan's verification and the `security-review` pass.
   and the watch matches on the query, so the wrong session is ignored.
 - **A `Links:` view does not remember its site.** Reopened later, it runs on whichever site is
   active (Out of scope; captured in `Spawned.md`).
+- **Paste from any window** relies on every text-owning widget reporting `io.WantTextInput`. The
+  third-party code editor widget (Plan Docs, the Lua editor) is checked for this at the start of
+  S5; if a read-only instance does not report it, that window is excluded from the gesture by
+  name and the exclusion is recorded as a deviation.
 - **Elevated session or failed registration:** no link drop; paste works.
 - **Dual target.** `SmatchetUI.h`, `SmatchetUiSession.h`, `Views.h` and `SyncSessionStats.h`
   compile into the Unreal DX12 library; the new headers include no ImGui, GLFW or Windows header.

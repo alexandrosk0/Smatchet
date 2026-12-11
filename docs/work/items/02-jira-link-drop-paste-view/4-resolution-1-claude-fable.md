@@ -95,3 +95,15 @@ code, the tree.
 - **Resolution:** § QA `Paste` reads the toast (count, host, left-outs, French once) and pastes
   offline; `Second site` covers the switch to a known inactive site and its message. New E case
   `ResultToast_NamesCountHostAndLeftOuts`.
+
+---
+
+## Sign-off (2026-12-11)
+
+The user signed off the specification, design and plan at the pre-implementation gate: build as
+one feature, starting now. Proposals P1–P4 and P6–P10 stand as written. **P5 was changed by the
+user:** paste opens Jira links from any window with no active text field, not only while a grid
+pane has focus. Cascade: spec (P5 row, B1.2, A1), design C4 (`pasteEligible`, a new residual about
+text-owning widgets), plan (E cases `Paste_FromNonGridWindow_OpensView` and
+`Paste_InCodeViewer_KeepsViewerPaste_NoView`, one QA step). Scaled re-review: the change touches one
+predicate and removes a restriction the design had added; no other decision depends on it.
