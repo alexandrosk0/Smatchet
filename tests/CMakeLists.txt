@@ -1619,6 +1619,9 @@ add_executable(SmatchetTests
     # declared in TextEditor.h and defined in the vendored ImGuiColorTextEdit
     # TU. Link it into the test rig so the symbols resolve.
     "${CMAKE_SOURCE_DIR}/Source/Core/ThirdParty/ImGuiColorTextEdit/TextEditor.cpp"
+    # Input UX audit #105 — TextEditor::ReplaceTextBeforeCaret records one undo step
+    # (Lua console autocomplete accept). Uses the TextEditor.cpp linked just above.
+    Core/TextEditorReplaceBeforeCaret.test.cpp
     # code-syntax-coloring-and-tooltips § Slice 1 — CodeColorView substrate.
     # The .cpp is auto-globbed into CORE_SOURCES by the root CMakeLists but
     # the test rig links a curated subset of Source/Core/src/*.cpp, so the
@@ -1702,6 +1705,7 @@ add_executable(SmatchetTests
     Plugins/Mcp/McpDispatch.test.cpp
     Plugins/Mcp/McpHostOrigin.test.cpp
     Plugins/Mcp/McpRateLimit.test.cpp
+    Plugins/LuaConsole/LuaAutocompletePure.test.cpp
     Plugins/LuaConsole/LuaConsoleSelection.test.cpp
     Plugins/LuaConsole/LuaConsoleSelectionByPath.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Plugins/Mcp/McpJsonRpcPure.cpp"

@@ -1539,7 +1539,7 @@ Re-derived on 2026-12-06 against `origin/develop` 1c877f693 by reading the code 
 
 | | Done | Partly | Open |
 |---|---:|---:|---:|
-| All 142 findings | 83 | 22 | 37 |
+| All 142 findings | 84 | 21 | 37 |
 
 Not done yet, by owner:
 
@@ -1582,7 +1582,6 @@ Not done yet, by owner:
 | #102 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #103 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #104 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #105 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #106 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #107 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #112 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |

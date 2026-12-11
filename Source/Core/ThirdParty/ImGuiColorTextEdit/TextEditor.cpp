@@ -879,6 +879,11 @@ void TextEditor::Render() {
                     drawList->AddRect(start, end, mPalette[(int)PaletteIndex::CurrentLineEdge], 1.0f);
                 }
 
+                // Smatchet — remember where the caret is so a popup can open beneath it.
+                mCaretScreenPos = ImVec2(textScreenPos.x + TextDistanceToLineStart(mState.mCursorPosition),
+                                         lineStartScreenPos.y + mCharAdvance.y);
+                mCaretScreenPosValid = true;
+
                 // Render the cursor
                 if (focused) {
                     auto timeEnd = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -1009,6 +1014,7 @@ void TextEditor::Render(const char* aTitle, const ImVec2& aSize, bool aBorder) {
     mWithinRender = true;
     mTextChanged = false;
     mCursorPositionChanged = false;
+    mCaretScreenPosValid = false;
 
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImGui::ColorConvertU32ToFloat4(mPalette[(int)PaletteIndex::Background]));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
@@ -1017,6 +1023,7 @@ void TextEditor::Render(const char* aTitle, const ImVec2& aSize, bool aBorder) {
                           ImGuiWindowFlags_HorizontalScrollbar | ImGuiWindowFlags_AlwaysHorizontalScrollbar |
                               ImGuiWindowFlags_NoMove);
 
+    mFocusedAtLastRender = ImGui::IsWindowFocused();
     if (mHandleKeyboardInputs) {
         HandleKeyboardInputs();
         ImGui::PushItemFlag(ImGuiItemFlags_NoTabStop, false);
@@ -1846,6 +1853,42 @@ std::vector<std::string> TextEditor::GetTextLines() const {
 }
 
 std::string TextEditor::GetSelectedText() const { return GetText(mState.mSelectionStart, mState.mSelectionEnd); }
+
+std::string TextEditor::GetTextBeforeCaretInLine() const {
+    const Coordinates caret = GetActualCursorCoordinates();
+    return GetText(Coordinates(caret.mLine, 0), caret);
+}
+
+void TextEditor::ReplaceTextBeforeCaret(size_t aByteCount, const std::string& aText) {
+    if (IsReadOnly()) {
+        return;
+    }
+    const Coordinates caret = GetActualCursorCoordinates();
+    const int caretIndex = GetCharacterIndex(caret);
+    const int count = aByteCount > static_cast<size_t>(caretIndex) ? caretIndex : static_cast<int>(aByteCount);
+
+    // One undo record for the whole replacement (as Paste() builds it), so Ctrl+Z restores the typed
+    // prefix in one step. DeleteSelection()/InsertText() record nothing themselves.
+    UndoRecord u;
+    u.mBefore = mState;
+    if (count > 0) {
+        const Coordinates start(caret.mLine, GetCharacterColumn(caret.mLine, caretIndex - count));
+        SetSelection(start, caret);
+        u.mRemoved = GetSelectedText();
+        u.mRemovedStart = start;
+        u.mRemovedEnd = caret;
+        DeleteSelection();
+    } else {
+        // Nothing to remove: drop any selection so InsertText() writes at the caret alone.
+        SetSelection(caret, caret);
+    }
+    u.mAdded = aText;
+    u.mAddedStart = GetActualCursorCoordinates();
+    InsertText(aText);
+    u.mAddedEnd = GetActualCursorCoordinates();
+    u.mAfter = mState;
+    AddUndo(u);
+}
 
 std::string TextEditor::GetCurrentLineText() const {
     auto lineLength = GetLineMaxColumn(mState.mCursorPosition.mLine);
