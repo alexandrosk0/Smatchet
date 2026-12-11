@@ -85,7 +85,10 @@ void ResetKeybindingsCaptureState();
 /// exercising the shipped chip layout rather than a copy of it. `capturingKey` is the
 /// caller-owned "which slot holds capture" latch. Defined in
 /// SmatchetPreferencesUi_Keybindings.cpp; ui-tests builds only.
-bool DrawKeybindingCombosCellForTest(Keybinding& b, const std::string& rowKey, std::string& capturingKey);
+/// `table`, when given (and holding `b`), is the binding table the capture-time conflict question
+/// (INPUT_UX_AUDIT #78) checks and Replace edits.
+bool DrawKeybindingCombosCellForTest(Keybinding& b, const std::string& rowKey, std::string& capturingKey,
+                                     std::vector<Keybinding>* table = nullptr);
 #endif
 
 /// The Body box of the comment-template editors (Editing > Quick comments / Annotate

@@ -37,7 +37,6 @@ A re-check of every finding in `docs/audits/INPUT_UX_AUDIT.md` against `origin/d
 **Preferences**
 
 - **#75 longer term** (the finding is done; this is its optional follow-up): the Assistant page still has its own Save/Discard row (`RenderAssistantSaveDiscard`, SmatchetPreferencesUi_Assistant.cpp); move it onto the shared staged path.
-- **#78** (open, effort M): Call FindKeybindingConflict before commit (Replace / Keep both / Cancel), per-row reset to KeybindingsConfig::Defaults(), PushUndoable on Clear and "x" (SmatchetPreferencesUi_Keybindings.cpp).
 
 **Cross-cutting keyboard and dialogs**
 

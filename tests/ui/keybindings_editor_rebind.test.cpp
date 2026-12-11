@@ -661,9 +661,103 @@ void RegisterComboChipsAddAndRemove(ImGuiTestEngine* engine) {
     };
 }
 
+// --- Test H: a captured combo another action uses asks first (INPUT_UX_AUDIT #78) ---------
+// The REAL cell in a floating replica over a two-row table. Capturing the other row's combo into
+// "+ Add" writes nothing and shows Replace / Keep both / Cancel. Cancel leaves both rows as they
+// were; Replace puts the combo on this row and takes it off the other one.
+std::vector<Keybinding> g_conflictTable;
+std::string g_conflictCapturingKey;
+
+void RegisterComboConflictAsksFirst(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "Keybindings", "CapturedConflictAsksBeforeWriting");
+    t->GuiFunc = [](ImGuiTestContext*) {
+        DismissAppUpdateModal();
+        if (SmatchetActiveUiTestAppController() == nullptr || g_conflictTable.size() < 2) {
+            return;
+        }
+        ImGui::SetNextWindowSize(ImVec2(640.0f, 220.0f), ImGuiCond_Appearing);
+        if (ImGui::Begin("SmatchetTest::KeybindingConflictCell")) {
+            SmatchetPreferencesUiDetail::DrawKeybindingCombosCellForTest(g_conflictTable[0], "conflictrow",
+                                                                         g_conflictCapturingKey, &g_conflictTable);
+        }
+        ImGui::End();
+    };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        // The question lives in the editor's one pending slot, which the real Preferences window drops on
+        // every frame its Shortcuts section does not draw: keep that window closed while the replica runs.
+        const bool reachableBackup = g_ui.cfg.BackendHasBeenReachable;
+        const bool prefsBackup = g_ui.showPreferences;
+        g_ui.cfg.BackendHasBeenReachable = true;
+        g_ui.showPreferences = false;
+        YieldUntil(ctx, [] { return !g_ui.preferencesBuffersLoaded; }, 60);
+        SmatchetPreferencesUiDetail::ResetKeybindingsCaptureState();
+        g_conflictTable.clear();
+        g_conflictCapturingKey.clear();
+        Keybinding self;
+        self.CommandId = "ui.zoom.in";
+        self.Hotkeys.push_back("Ctrl+=");
+        Keybinding other;
+        other.CommandId = "ui.zoom.out";
+        other.Hotkeys.push_back("Ctrl+Alt+Y");
+        g_conflictTable.push_back(self);
+        g_conflictTable.push_back(other);
+        ctx->SetRef("SmatchetTest::KeybindingConflictCell");
+        ctx->Yield(2);
+
+        const auto captureIntoAdd = [ctx]() {
+            ctx->ItemClick("**/###kbAddCombo");
+            const bool armed = YieldUntil(ctx, [] { return !g_conflictCapturingKey.empty(); }, 60);
+            IM_CHECK_RETV(armed, false);
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_Y);
+            return YieldUntil(ctx, [] { return g_conflictCapturingKey.empty(); }, 60);
+        };
+
+        // 1. Captured, held: neither row changed, and the question is up.
+        IM_CHECK_NO_RET(captureIntoAdd());
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(g_conflictTable[0].Hotkeys.size() == 1);
+        IM_CHECK_NO_RET(g_conflictTable[1].HasHotkey("Ctrl+Alt+Y"));
+        IM_CHECK_NO_RET(ctx->ItemExists("**/###kbConflictReplace"));
+
+        // 2. Cancel: still unchanged, question gone.
+        ctx->ItemClick("**/###kbConflictCancel");
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(!ctx->ItemExists("**/###kbConflictReplace"));
+        IM_CHECK_NO_RET(g_conflictTable[0].Hotkeys.size() == 1);
+        IM_CHECK_NO_RET(g_conflictTable[1].HasHotkey("Ctrl+Alt+Y"));
+
+        // 3. Keep both: this row gets the combo and the other row keeps it (the table-wide line then warns).
+        IM_CHECK_NO_RET(captureIntoAdd());
+        ctx->Yield(2);
+        ctx->ItemClick("**/###kbConflictKeepBoth");
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(g_conflictTable[0].HasHotkey("Ctrl+Alt+Y"));
+        IM_CHECK_NO_RET(g_conflictTable[1].HasHotkey("Ctrl+Alt+Y"));
+        g_conflictTable[0].Hotkeys.assign(1, "Ctrl+=");
+
+        // 4. Again, Replace: this row gets the combo, the other row loses it.
+        IM_CHECK_NO_RET(captureIntoAdd());
+        ctx->Yield(2);
+        ctx->ItemClick("**/###kbConflictReplace");
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(g_conflictTable[0].HasHotkey("Ctrl+Alt+Y"));
+        IM_CHECK_NO_RET(g_conflictTable[0].HasHotkey("Ctrl+="));
+        IM_CHECK_NO_RET(!g_conflictTable[1].HasHotkey("Ctrl+Alt+Y"));
+        SmatchetPreferencesUiDetail::ResetKeybindingsCaptureState();
+        g_conflictTable.clear();
+        g_ui.cfg.BackendHasBeenReachable = reachableBackup;
+        g_ui.showPreferences = prefsBackup;
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterKeybindingsEditorRebindTests(ImGuiTestEngine* engine) {
+    RegisterComboConflictAsksFirst(engine);
     RegisterEditorTabRendersWithLiveConflict(engine);
     RegisterDefaultComboDispatchesToCommand(engine);
     RegisterZoomComboAdjustsFontSize(engine);

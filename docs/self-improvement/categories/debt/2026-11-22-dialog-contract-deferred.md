@@ -4,10 +4,6 @@ Details:
 `docs/plans/input-ux-w2-dialog-contract.md` (Wave 2 piece 4.1) shipped in PRs #2437, #2468 and #2469. These items
 were left out, each for a reason the plan records:
 
-- **Push-to-talk capture (#81).** The Keybindings *Set shortcut* popup (#77) was finished in #2681. The
-  Whisper plugin's push-to-talk capture (`Source/Plugins/Whisper/WhisperPreferencesPage.cpp`) already shows an Esc
-  hint and cancels on Esc, but a bare key still ends the capture instead of keeping it armed, Shift counts as a
-  modifier, it keeps its own key set instead of the shared one, and it never calls `FindKeybindingConflict`.
 - **Esc Esc leaving Zen mode while a popup is open (#93).** In the cross-cutting surface (`SmatchetUI.cpp`, the
   Zen-mode Esc handler); the popup should take the first Esc.
 - **Annotate assignee modal** calls `ConfigManager::Load()` every frame (a Pillar 2 smell found in passing): load

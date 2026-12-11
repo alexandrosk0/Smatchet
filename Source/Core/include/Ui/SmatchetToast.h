@@ -55,6 +55,9 @@ class SmatchetToastManager {
     // undo only when no text field (a plain input, or an editor widget that sets io.WantTextInput while
     // it is drawn) and no modal has the keyboard.
     void ResolveUndoShortcut();
+    // A check that, while it returns true, holds the toast's Ctrl+Z: the shortcut capture registers one, so a
+    // Ctrl+Z pressed to bind it is not also an undo. Null (the default) holds nothing.
+    static void SetUndoShortcutBlocker(bool (*blocker)());
     // The context the end-of-frame hook was installed in is being destroyed (an ImGui Shutdown hook calls
     // this): forget it, so a new context, which may reuse the address, gets the hook again.
     void ForgetUndoHookContext();

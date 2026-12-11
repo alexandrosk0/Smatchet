@@ -9,6 +9,11 @@
 #include <cstdio>
 #include <vector>
 
+namespace {
+// Set by the shortcut capture (SmatchetHotkeyCapture.cpp): true while a capture is armed.
+bool (*s_undoShortcutBlocker)() = nullptr;
+} // namespace
+
 std::size_t SmatchetToastManager::MaxLiveToasts() {
     return static_cast<std::size_t>(smatchet::limits::Get().ToastMaxLive);
 }
@@ -182,13 +187,17 @@ void SmatchetToastManager::ForgetUndoHookContext() {
     m_undoKeyPressed = false;
 }
 
+void SmatchetToastManager::SetUndoShortcutBlocker(bool (*blocker)()) { s_undoShortcutBlocker = blocker; }
+
 void SmatchetToastManager::ResolveUndoShortcut() {
     if (!m_undoKeyPressed) {
         return;
     }
     m_undoKeyPressed = false;
-    // Ctrl+Z belongs to a text field while one is being typed in, and to a modal while one is up.
-    if (ImGui::GetIO().WantTextInput || ImGui::GetTopMostPopupModal() != nullptr) {
+    // Ctrl+Z belongs to a text field while one is being typed in, to a modal while one is up, and to a
+    // shortcut capture while one is armed (it is the combo being bound, not an undo).
+    if (ImGui::GetIO().WantTextInput || ImGui::GetTopMostPopupModal() != nullptr ||
+        (s_undoShortcutBlocker != nullptr && s_undoShortcutBlocker())) {
         return;
     }
     UndoNewest();

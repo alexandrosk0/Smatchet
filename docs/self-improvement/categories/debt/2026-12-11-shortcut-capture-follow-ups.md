@@ -1,0 +1,19 @@
+- 2026-12-11 · input-ux-prefs-remainders · [debt] · P3 — Shortcut-capture follow-ups left by the #78 / #81 PR
+
+Details:
+The shortcut-capture PR (INPUT_UX_AUDIT #78 and #81) left these, found by its code review:
+
+- **Catalog rows.** The new `keybindings.editor.conflict*`, `clearedToast*`, `resetRow*` and
+  `whisper.preferences.hotkeyError*` / `hotkeyConflictTaken` keys, and the first-run PR's `tracker.setup.*` /
+  `prefs.tracker.connect.*` / `prefs.tracker.test.changed` keys, have no rows in `SmatchetLocalization.cpp`
+  `kEntries`, so French shows the English call-site text. The old `whisper.preferences.hotkeyErrorModifiersOnly`
+  row (it says Shift counts as a modifier) is now unused.
+- **Whisper conflict line** names the Shortcuts action by command id, not its label, and is computed only when a
+  combo is captured: an existing collision is not shown when the page opens.
+- **Whisper capture state** (`state.capturing`) survives leaving the page and is armed again on return; the
+  Keybindings editor has `ResetKeybindingsCaptureState` for this, the Whisper page has no counterpart.
+- **Per-row Reset** writes the default combos without the capture-time conflict question, so a default combo the
+  user moved to another action comes back as a conflict that only the table-wide line reports.
+- **Bucket-E gaps.** No UI test covers the Undo toast after Clear or "x", the per-row Reset button, or the Whisper Also uncovered: Ctrl+Z pressed to bind it while an undoable toast is live (expect the combo bound and the toast kept), and Undo after Clear / "x" dropping an armed slot capture on that row.
+  capture refusing a bare key / Shift-only combo (only the pure `IsAcceptableGlobalHotkey` and
+  `RestoreRemovedHotkeys` are unit-tested).

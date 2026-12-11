@@ -12,6 +12,8 @@
 #include "ConfigManager.h"
 #include "Ui/PreferencesSectionChrome.h"
 #include "Ui/SmatchetSecretInput.h"
+#include "Ui/SmatchetHotkeyCapture.h" // shared capture + conflict check (#81)
+#include "Ui/ImGuiHotkey.h"
 #include "Commands/IAppThreading.h"
 #include "HotkeyParse.h"
 #include "Logger.h"
@@ -56,6 +58,8 @@ struct WhisperPrefsTabState {
     // Hotkey capture.
     bool capturing = false;
     std::string hotkeyError;
+    // An in-app shortcut on the same combo (#81): both fire, so the row says which one.
+    std::string hotkeyConflict;
     char hotkeyDisplay[64] = {0};
     bool hotkeyDisplaySeeded = false;
 
@@ -238,78 +242,49 @@ void DrawWhisperModelPicker(IAppThreading& app, UiDrawSession& d) {
     }
 }
 
-// Walk the small supported non-modifier key set and return the first VK pressed
-// this frame, or 0 if none. Keeps the capture loop out of the draw body.
-unsigned int CaptureHotkeyVkThisFrame() {
-    unsigned int capturedVk = 0;
-    // Letters A..Z map ImGuiKey_A..ImGuiKey_Z to ASCII VKs.
-    for (int k = 0; k < 26 && capturedVk == 0; ++k) {
-        const ImGuiKey ik = static_cast<ImGuiKey>(ImGuiKey_A + k);
-        if (ImGui::IsKeyPressed(ik, false)) {
-            capturedVk = static_cast<unsigned int>('A' + k);
-        }
-    }
-    // Digits 0..9.
-    for (int k = 0; k < 10 && capturedVk == 0; ++k) {
-        const ImGuiKey ik = static_cast<ImGuiKey>(ImGuiKey_0 + k);
-        if (ImGui::IsKeyPressed(ik, false)) {
-            capturedVk = static_cast<unsigned int>('0' + k);
-        }
-    }
-    // Function keys F1..F12 (ImGui exposes up to F24 in some builds, but
-    // F1..F12 covers the realistic rebind set).
-    for (int k = 0; k < 12 && capturedVk == 0; ++k) {
-        const ImGuiKey ik = static_cast<ImGuiKey>(ImGuiKey_F1 + k);
-        if (ImGui::IsKeyPressed(ik, false)) {
-            capturedVk = smatchet::whisper::hotkey::vk::kF1 + static_cast<unsigned int>(k);
-        }
-    }
-    if (capturedVk == 0 && ImGui::IsKeyPressed(ImGuiKey_Space, false)) {
-        capturedVk = smatchet::whisper::hotkey::vk::kSpace;
-    }
-    if (capturedVk == 0 && ImGui::IsKeyPressed(ImGuiKey_Tab, false)) {
-        capturedVk = smatchet::whisper::hotkey::vk::kTab;
-    }
-    if (capturedVk == 0 && ImGui::IsKeyPressed(ImGuiKey_Enter, false)) {
-        capturedVk = smatchet::whisper::hotkey::vk::kEnter;
-    }
-    return capturedVk;
-}
-
-// Commit a captured VK + the current modifier state into cfg.WhisperHotkey and
-// hot-rebind the live Win32 hook. Updates state.hotkeyError / hotkeyDisplay.
+// Commit a captured combo into cfg.WhisperHotkey and hot-rebind the live Win32 hook. The combo comes from the
+// shared capture (CaptureImGuiHotkeyThisFrame, the BindableImGuiKeys set every shortcut capture uses) and is
+// mapped to the Win32 descriptor through its text form. A combo the global hook must not take (no Ctrl, Alt or
+// Win; a key the descriptor cannot express) is refused with the reason and capture STAYS ARMED, the way the
+// in-app capture treats a bare key (INPUT_UX_AUDIT #81). Updates state.hotkeyError / hotkeyConflict.
 void CommitCapturedHotkey(WhisperPlugin& plugin, UiDrawSession& d, WhisperPrefsTabState& state,
-                          unsigned int capturedVk) {
+                          const smatchet::ui::ImGuiBugHotkey& captured) {
+    const std::string imguiCombo = smatchet::ui::StringifyImGuiHotkey(captured);
     smatchet::whisper::hotkey::Hotkey hk;
-    const ImGuiIO& io = ImGui::GetIO();
-    if (io.KeyCtrl)
-        hk.mods |= smatchet::whisper::hotkey::mod::kControl;
-    if (io.KeyAlt)
-        hk.mods |= smatchet::whisper::hotkey::mod::kAlt;
-    if (io.KeyShift)
-        hk.mods |= smatchet::whisper::hotkey::mod::kShift;
-    if (io.KeySuper)
-        hk.mods |= smatchet::whisper::hotkey::mod::kWin;
-    hk.vk = capturedVk;
-
-    // Reject combos with no modifier — a bare key is a global hotkey landmine.
-    if (hk.mods == 0) {
-        state.hotkeyError = SmatchetLocalization::T("whisper.preferences.hotkeyErrorModifiersOnly",
-                                                    "Hotkey must include a modifier key (Ctrl, Alt, Shift, or Win)");
-        state.capturing = false;
-        return;
+    std::string parseErr;
+    if (imguiCombo.empty() || !smatchet::whisper::hotkey::Parse(imguiCombo, hk, parseErr)) {
+        state.hotkeyError = SmatchetLocalization::T("whisper.preferences.hotkeyErrorKey",
+                                                    "That key cannot be a push-to-talk key. Try a letter, a digit, "
+                                                    "an F-key or Space.");
+        return; // stay armed
+    }
+    if (!smatchet::whisper::hotkey::IsAcceptableGlobalHotkey(hk)) {
+        state.hotkeyError = SmatchetLocalization::T("whisper.preferences.hotkeyErrorModifiersOnly2",
+                                                    "Hold Ctrl, Alt or Win with the key (Shift alone is not enough: "
+                                                    "it would fire while typing capitals).");
+        return; // stay armed
     }
     const std::string newDescriptor = smatchet::whisper::hotkey::Stringify(hk);
     if (newDescriptor.empty()) {
         state.hotkeyError =
             SmatchetLocalization::T("whisper.preferences.hotkeyErrorParse", "Could not parse the captured key combo");
-        state.capturing = false;
-        return;
+        return; // stay armed
     }
+    state.capturing = false;
     d.cfg.WhisperHotkey = newDescriptor;
     MarkPrefsDirty(d);
     std::snprintf(state.hotkeyDisplay, sizeof(state.hotkeyDisplay), "%s", newDescriptor.c_str());
     state.hotkeyError.clear();
+    // The global hook swallows its combo before the app sees it, so a Shortcuts action on the same combo stops
+    // firing while push-to-talk holds it: say which action that is.
+    state.hotkeyConflict.clear();
+    const std::string clash =
+        smatchet::ui::FindKeybindingConflict(d.cfg.Keybindings.Bindings, imguiCombo, std::string(), std::string());
+    if (!clash.empty()) {
+        state.hotkeyConflict = SmatchetLocalization::Format(
+            "whisper.preferences.hotkeyConflictTaken",
+            "Push-to-talk takes this combo: the Shortcuts action \"%s\" will not run.", clash.c_str());
+    }
     // Phase F — live hot-rebind: re-register the Win32 global hook against the
     // new descriptor immediately so users don't need to restart. On
     // register-failure surface the error inline (the previous hook is already
@@ -324,7 +299,6 @@ void CommitCapturedHotkey(WhisperPlugin& plugin, UiDrawSession& d, WhisperPrefsT
     } else {
         LOG_INFO("Whisper preferences: hot rebind applied to '%s'", newDescriptor.c_str());
     }
-    state.capturing = false;
 }
 
 void DrawWhisperHotkey(WhisperPlugin& plugin, UiDrawSession& d, WhisperPrefsTabState& state) {
@@ -351,8 +325,12 @@ void DrawWhisperHotkey(WhisperPlugin& plugin, UiDrawSession& d, WhisperPrefsTabS
         if (ImGui::SmallButton(SmatchetLocalization::T("whisper.preferences.hotkeyRebindButton", "Click to rebind"))) {
             state.capturing = true;
             state.hotkeyError.clear();
+            state.hotkeyConflict.clear();
+            smatchet::ui::NoteHotkeyCaptureArmed(); // the click frame's own key must not dispatch either
         }
     } else {
+        // In-app shortcuts stand down while this listens, as they do for the Shortcuts page capture.
+        smatchet::ui::NoteHotkeyCaptureArmed();
         ImGui::TextColored(
             ImVec4(0.95f, 0.85f, 0.30f, 1.0f), "%s",
             SmatchetLocalization::T("whisper.preferences.hotkeyCapturing", "Press a key combo... (Esc to cancel)"));
@@ -362,14 +340,17 @@ void DrawWhisperHotkey(WhisperPlugin& plugin, UiDrawSession& d, WhisperPrefsTabS
             state.capturing = false;
             state.hotkeyError.clear();
         } else {
-            const unsigned int capturedVk = CaptureHotkeyVkThisFrame();
-            if (capturedVk != 0) {
-                CommitCapturedHotkey(plugin, d, state, capturedVk);
+            smatchet::ui::ImGuiBugHotkey captured;
+            if (smatchet::ui::CaptureImGuiHotkeyThisFrame(captured)) {
+                CommitCapturedHotkey(plugin, d, state, captured);
             }
         }
     }
     if (!state.hotkeyError.empty()) {
         ImGui::TextColored(ImVec4(0.95f, 0.55f, 0.35f, 1.0f), "%s", state.hotkeyError.c_str());
+    }
+    if (!state.hotkeyConflict.empty()) {
+        ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.35f, 1.0f), "%s", state.hotkeyConflict.c_str());
     }
 }
 

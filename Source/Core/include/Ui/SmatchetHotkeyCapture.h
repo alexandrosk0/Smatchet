@@ -49,6 +49,10 @@ bool DrawHotkeyRebindControl(const char* idSuffix, const std::string& display, b
 /// grace covers draw order (the capture widget draws after dispatch runs).
 bool HotkeyCaptureArmedRecently();
 
+/// Marks a capture as armed this frame, for a capture control that is not DrawHotkeyRebindControl
+/// (the Whisper push-to-talk rebind), so dispatchKeybindings stands down while it listens too.
+void NoteHotkeyCaptureArmed();
+
 /// First binding in `bindings` with ANY combo whose parsed form equals
 /// `candidateHotkey`'s, excluding the (selfCommandId, selfArgsJson) row being edited
 /// and any disabled / unparseable binding. Returns the conflicting binding's
