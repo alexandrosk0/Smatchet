@@ -21,10 +21,14 @@
 #include <windows.h>
 #include <shellapi.h>
 #elif defined(__APPLE__) || defined(__linux__)
-#include <cerrno>
+#include <mutex>
+#include <spawn.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <vector>
+
+extern char** environ;
 #endif
 
 namespace {
@@ -34,44 +38,42 @@ using smatchet::urlpolicy::ExternalUrlVerdict;
 
 #if defined(__APPLE__) || defined(__linux__)
 
-// SMATCHET_DEVIATION(rule=duplication; reason=file-local no-shell launcher, a twin of the one in AttachmentAppUpdateService.cpp — this copy now double-forks and reaps its child so a link click leaves no zombie; neither TU grows a header dependency on the other for a short fork-exec wrapper; owner=orchestrator; revisit=when a shared process-spawn utility header exists)
+// Opener children not yet reaped. posix_spawnp does not copy the page tables the way fork() does, so the
+// launch itself costs the UI thread little; the child is then reaped without blocking (WNOHANG) on the next
+// launch instead of being waited for. At most a few links' worth of finished openers linger as zombies until
+// that next click — no wait on the UI thread and no detached thread. Guarded because a Lua or MCP worker
+// can reach AppController::OpenUrl too.
+std::mutex g_openerChildrenMutex;
+std::vector<pid_t> g_openerChildren;
+
+void ReapFinishedOpenersLocked() {
+    std::vector<pid_t>::iterator it = g_openerChildren.begin();
+    while (it != g_openerChildren.end()) {
+        int status = 0;
+        const pid_t r = waitpid(*it, &status, WNOHANG);
+        // r == 0: still running. r < 0 (ECHILD): someone else reaped it, or SIGCHLD is ignored.
+        it = (r == 0) ? it + 1 : g_openerChildren.erase(it);
+    }
+}
+
+// Start `exe arg` without a shell and without waiting for it.
 bool LaunchCommandNoShell(const char* exe, const std::string& arg) {
-
     if (!exe || arg.empty()) {
-
         return false;
     }
-
-    // Double fork: the intermediate child exits at once and is reaped here, so a link click never leaves a
-    // zombie; the grandchild running the opener is re-parented to init. The wait is for one fork() only.
-    const pid_t child = fork();
-
-    if (child < 0) {
-
+    std::string exeArg(exe);
+    std::string urlArg(arg);
+    char* const argv[] = {&exeArg[0], &urlArg[0], nullptr};
+    std::lock_guard<std::mutex> lock(g_openerChildrenMutex);
+    ReapFinishedOpenersLocked();
+    pid_t child = -1;
+    const int rc = posix_spawnp(&child, exe, nullptr, nullptr, argv, environ);
+    if (rc != 0) {
+        LOG_WARN("ExternalUrlOpen: posix_spawnp(%s) failed rc=%d", exe, rc);
         return false;
     }
-
-    if (child == 0) {
-
-        const pid_t grandchild = fork();
-        if (grandchild == 0) {
-            execlp(exe, exe, arg.c_str(), static_cast<char*>(nullptr));
-            _exit(127);
-        }
-        _exit(grandchild < 0 ? 1 : 0);
-    }
-
-    int status = 0;
-    pid_t waited = -1;
-    do {
-        waited = waitpid(child, &status, 0);
-    } while (waited < 0 && errno == EINTR);
-
-    if (waited < 0 && errno == ECHILD) {
-        // SIGCHLD set to SIG_IGN elsewhere: the kernel reaped the child itself; the launch went ahead.
-        return true;
-    }
-    return waited == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    g_openerChildren.push_back(child);
+    return true;
 }
 
 #endif
@@ -99,8 +101,9 @@ std::string LinkSnippet(const std::string& text, std::size_t maxShown) {
 
 void ReportRefusal(const std::string& url, const ExternalUrlCheck& check, const char* caller) {
     if (check.verdict == ExternalUrlVerdict::SchemeNotAllowed && check.scheme == "mention") {
-        // An in-app @-mention href is never a link to open: the preview handles it itself, and one that
-        // reaches here is refused like any other non-web scheme, but it is not an error worth a toast.
+        // `mention:` is the in-app @-mention reference scheme: never a link for the OS, so it is refused like
+        // any other non-web scheme, but logged at INFO without a toast (the Wave 3 preview routes mention
+        // hrefs through here and handles them itself).
         LOG_INFO("%s ignored in-app mention link url=%s", caller, TruncateForLog(url, 200).c_str());
         return;
     }

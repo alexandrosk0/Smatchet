@@ -102,14 +102,12 @@ inline bool HasNonEmptyHost(const std::string& url, std::size_t pos) {
 // honoured `attach`, `attachment` or `file`; a percent-encoded name could spell any of them, so a name with
 // '%' is refused too. Parameter names are matched case-insensitively; `queryPos` indexes the first '?'.
 inline bool MailtoQueryHasAttachParam(const std::string& url, std::size_t queryPos) {
-    std::size_t end = url.find('#', queryPos);
-    if (end == std::string::npos) {
-        end = url.size();
-    }
+    // Scan to the end of the URL, not just to '#': a client that takes everything after the first '?' as the
+    // query would read a name placed after a fragment. '?' and '#' split like '&' for the same reason.
+    const std::size_t end = url.size();
     std::size_t start = queryPos + 1;
     while (start <= end) {
-        // '?' splits too: RFC 6068 allows it inside a value, but a client that splits on it would see a new name.
-        std::size_t amp = url.find_first_of("&?", start);
+        std::size_t amp = url.find_first_of("&?#", start);
         if (amp == std::string::npos || amp > end) {
             amp = end;
         }
@@ -193,8 +191,7 @@ inline ExternalUrlCheck CheckExternalUrl(const std::string& url) {
             return out;
         }
         const std::size_t query = url.find('?', rest);
-        const std::size_t hash = url.find('#', rest);
-        if (query != std::string::npos && query < hash && detail::MailtoQueryHasAttachParam(url, query)) {
+        if (query != std::string::npos && detail::MailtoQueryHasAttachParam(url, query)) {
             out.verdict = ExternalUrlVerdict::MailtoAttachment;
             return out;
         }

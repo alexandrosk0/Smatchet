@@ -24,8 +24,8 @@ One header-only pure validator, `smatchet::urlpolicy::CheckExternalUrl` in `Sour
 1. `Source/Core/include/ExternalUrlPolicyPure.h` (new) — the validator.
 2. `Source/Core/include/Ui/ExternalUrlOpen.h`, `Source/Core/src/Ui/ExternalUrlOpen.cpp` (new) — refusal toast + OS launch, moved out of `AppController_HostIntegration.cpp`.
 3. `Source/Core/src/AppController_HostIntegration.cpp` — `OpenUrl` delegates to `ExternalUrlOpen`.
-4. `Source/Core/src/Ui/MarkdownPreviewRender.cpp` — click handler calls `ExternalUrlOpen::Open` (minimal diff; the @-mention guard is a sibling change in the same function).
-5. `Source/Core/src/SmatchetLocalization.cpp` — one new refusal string.
+4. `Source/Core/src/Ui/MarkdownPreviewRender.cpp` — click handler calls `ExternalUrlOpen::Open` (minimal diff; the file is also in the Wave 3 mention lock, crossed with a recorded plan-lock disposition). `tests/Core/MarkdownPreviewPlan.test.cpp` stubs the new symbol.
+5. `Source/Core/src/SmatchetLocalization.cpp` — two new refusal strings (`openurl.refused.malformed`, `openurl.refused.mailto_attach`).
 6. `Source/UnrealPlugins/.../SmatchetImGuiPluginModule.cpp`, `Source/UnrealPlugins/CMakeLists.txt`, `Source/UnrealPlugins/SmatchetImGuiPlugin/ThirdParty/Smatchet/include/ExternalUrlPolicyPure.h` — plugin callback uses the shared check; packaging copies the header.
 7. `tests/Core/ExternalUrlPolicyPure.test.cpp` (new) + `tests/CMakeLists.txt` — doctest table of hostile and valid inputs.
 
@@ -41,14 +41,14 @@ N/A — no over-cap file is split.
 ## UX Pillar callouts
 
 - **Pillar 1**: no impact — a linear scan of the URL on click only.
-- **Pillar 2**: a click on Linux/macOS now forks `xdg-open` / `open` from the preview click handler, as `AppController::OpenUrl` click handlers already did. The launcher double-forks and waits only for the short-lived intermediate child, so the UI thread blocks for one `fork()` and no zombie is left.
+- **Pillar 2**: a click on Linux/macOS now starts `xdg-open` / `open` from the click handler (the preview did nothing there before; `AppController::OpenUrl` click handlers used `fork()`). The launcher uses `posix_spawnp`, which does not copy the page tables, and never waits: finished openers are reaped with `WNOHANG` on the next launch. The spawn is the only cost on the UI thread.
 - **Pillar 3**: no impact — the validator does not throw beyond `std::string` allocation. Invalid UTF-8 after the scheme becomes U+FFFD in the wide conversion (no `MB_ERR_INVALID_CHARS`), which cannot change the already-checked ASCII scheme or introduce a backslash or control character.
 - **Pillar 4**: no impact.
 
 ## Perf-review-system gates
 
 1. PR-fast CI — no scenario exercises a link click; N/A.
-2. Pillar 2 static scanner — no new sync I/O.
+2. Pillar 2 static scanner — no new file or network I/O; one non-blocking `posix_spawnp` per link click (see Pillar 2 above).
 3. Dispatcher drain — untouched.
 4. Visible-cue harness — no new stall.
 5. Marker inventory — no markers.

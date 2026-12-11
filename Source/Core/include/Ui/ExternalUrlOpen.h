@@ -6,7 +6,7 @@
 // points run smatchet::urlpolicy::CheckExternalUrl (ExternalUrlPolicyPure.h) first; a refused URL is
 // logged with LOG_WARN and, on the UI thread, reported with a "Link not opened" toast — never dropped
 // silently. The one exception is the in-app `mention:` scheme, which is refused with only a LOG_INFO line,
-// since a mention href is handled by the preview and never meant for the OS. `caller` names the call site in the log
+// since a mention href is an in-app reference, never meant for the OS. `caller` names the call site in the log
 // line (a string literal; must not be null).
 namespace ExternalUrlOpen {
 
