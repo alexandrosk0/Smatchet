@@ -643,3 +643,118 @@ TEST_CASE("AdfToMarkdown: mistyped node fields fall back instead of throwing") {
     CHECK(Adf2Md(AdfDoc(json::array({AdfPara(json::array({AdfText("kept "), lost}))}))).find("lost") !=
           std::string::npos);
 }
+
+// ---- Mention token (docs/plans/input-ux-w3-description-templates.md § S1) ----
+
+namespace {
+json MentionNode(const std::string& id, const std::string& text) {
+    json m;
+    m["type"] = "mention";
+    m["attrs"]["id"] = id;
+    m["attrs"]["text"] = text;
+    return m;
+}
+} // namespace
+
+TEST_CASE("MarkdownToAdf: a mention token becomes one ADF mention node") {
+    const json adf = MarkdownConvert::MarkdownToAdf("hi [@Jo Doe](mention:557058:abc-1) there");
+    const json* m = FindFirst(adf, "mention");
+    REQUIRE(m != nullptr);
+    CHECK((*m)["attrs"]["id"] == "557058:abc-1");
+    CHECK((*m)["attrs"]["text"] == "@Jo Doe");
+    CHECK(adf.dump().find("mention:") == std::string::npos);
+    CHECK(CountByType(adf, "mention") == 1);
+}
+
+TEST_CASE("MarkdownToAdf: an escaped display name reaches the node unescaped") {
+    const json adf = MarkdownConvert::MarkdownToAdf("[@a\\]b\\*c](mention:x)");
+    const json* m = FindFirst(adf, "mention");
+    REQUIRE(m != nullptr);
+    CHECK((*m)["attrs"]["text"] == "@a]b*c");
+}
+
+TEST_CASE("MarkdownToAdf: an invalid mention id leaves plain text, never a mention: link") {
+    const json adf = MarkdownConvert::MarkdownToAdf("x [@Jo](mention:a%b) y");
+    CHECK(CountByType(adf, "mention") == 0);
+    CHECK(adf.dump().find("mention:") == std::string::npos);
+    CHECK(adf.dump().find("@Jo") != std::string::npos);
+}
+
+TEST_CASE("MarkdownToAdf: marks nested inside a token are dropped") {
+    const json adf = MarkdownConvert::MarkdownToAdf("[@**Jo** _D_](mention:abc)");
+    const json* m = FindFirst(adf, "mention");
+    REQUIRE(m != nullptr);
+    CHECK((*m)["attrs"]["text"] == "@Jo D");
+    CHECK(adf.dump().find("\"strong\"") == std::string::npos);
+    CHECK(adf.dump().find("\"em\"") == std::string::npos);
+}
+
+TEST_CASE("MarkdownToAdf: a token inside a code span or fence is untouched") {
+    const json span = MarkdownConvert::MarkdownToAdf("`[@Jo](mention:abc)`");
+    CHECK(CountByType(span, "mention") == 0);
+    CHECK(span.dump().find("[@Jo](mention:abc)") != std::string::npos);
+    const json fence = MarkdownConvert::MarkdownToAdf("```\n[@Jo](mention:abc)\n```");
+    CHECK(CountByType(fence, "mention") == 0);
+}
+
+TEST_CASE("MarkdownToAdf: an ordinary link after a token keeps its link mark") {
+    const json adf = MarkdownConvert::MarkdownToAdf("[@Jo](mention:abc) [site](https://example.com)");
+    CHECK(CountByType(adf, "mention") == 1);
+    CHECK(adf.dump().find("https://example.com") != std::string::npos);
+}
+
+TEST_CASE("MarkdownToAdf: a link nested in a token is plain text inside the one mention") {
+    // md4c nests an autolink inside link text as a second MD_SPAN_A.
+    const json a = MarkdownConvert::MarkdownToAdf("[@a <mention:zz> b](mention:abc)");
+    REQUIRE(CountByType(a, "mention") == 1);
+    CHECK((*FindFirst(a, "mention"))["attrs"]["id"] == "abc");
+    CHECK((*FindFirst(a, "mention"))["attrs"]["text"] == "@a mention:zz b");
+    const json b = MarkdownConvert::MarkdownToAdf("[@a <http://x.y> b](mention:abc)");
+    REQUIRE(CountByType(b, "mention") == 1);
+    CHECK((*FindFirst(b, "mention"))["attrs"]["text"] == "@a http://x.y b");
+    CHECK(b.dump().find("\"link\"") == std::string::npos);
+}
+
+TEST_CASE("MarkdownToAdf: a mention: href inside a link or as an autolink is not converted") {
+    const json inLink = MarkdownConvert::MarkdownToAdf("[see <mention:abc>](http://y)");
+    CHECK(CountByType(inLink, "mention") == 0);
+    CHECK(inLink.dump().find("\"href\":\"mention:") == std::string::npos);
+    CHECK(inLink.dump().find("http://y") != std::string::npos);
+    const json bare = MarkdownConvert::MarkdownToAdf("ping <mention:abc>");
+    CHECK(CountByType(bare, "mention") == 0);
+    CHECK(bare.dump().find("\"href\":\"mention:") == std::string::npos);
+}
+
+TEST_CASE("AdfToMarkdown: a ! right before an opt-in token is escaped so it stays a mention") {
+    const json doc = AdfDoc(json::array({AdfPara(json::array({AdfText("Hey!"), MentionNode("abc", "@Bob")}))}));
+    const std::string md = MarkdownConvert::AdfToMarkdown(doc, nullptr, true);
+    CHECK(md == "Hey\\![@Bob](mention:abc)");
+    CHECK(CountByType(MarkdownConvert::MarkdownToAdf(md), "mention") == 1);
+}
+
+TEST_CASE("AdfToMarkdown: default output for a mention is unchanged plain text") {
+    const json doc = AdfDoc(json::array({AdfPara(json::array({MentionNode("abc", "@Jo Doe")}))}));
+    CHECK(Adf2Md(doc) == "@Jo Doe");
+    CHECK(MarkdownConvert::AdfToMarkdown(doc, nullptr, false) == "@Jo Doe");
+}
+
+TEST_CASE("AdfToMarkdown: opt-in output is a mention token") {
+    const json doc = AdfDoc(json::array({AdfPara(json::array({AdfText("hi "), MentionNode("557058:abc", "@Jo]D")}))}));
+    CHECK(MarkdownConvert::AdfToMarkdown(doc, nullptr, true) == "hi [@Jo\\]D](mention:557058:abc)");
+    // The per-call switch does not leak into the next default call on this thread.
+    CHECK(MarkdownConvert::AdfToMarkdown(doc, nullptr) == "hi @Jo]D");
+}
+
+TEST_CASE("AdfToMarkdown: opt-in output for a node with an invalid id is plain @Name") {
+    const json doc = AdfDoc(json::array({AdfPara(json::array({MentionNode("bad id", "@Jo")}))}));
+    CHECK(MarkdownConvert::AdfToMarkdown(doc, nullptr, true) == "@Jo");
+}
+
+TEST_CASE("Mention token -> ADF -> token round trip is stable") {
+    const std::string md = "Ping [@Jo Doe](mention:557058:f58131cb-b67d) and [@A\\_B](mention:x.y)";
+    const json adf = MarkdownConvert::MarkdownToAdf(md);
+    CHECK(CountByType(adf, "mention") == 2);
+    const std::string back = MarkdownConvert::AdfToMarkdown(adf, nullptr, true);
+    CHECK(back == md);
+    CHECK(MarkdownConvert::AdfToMarkdown(MarkdownConvert::MarkdownToAdf(back), nullptr, true) == md);
+}
