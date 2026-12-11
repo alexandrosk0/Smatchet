@@ -237,11 +237,15 @@ std::string ToJson(const IssueDraft& draft) {
     nlohmann::json attachments = nlohmann::json::array();
     std::transform(draft.StagedAttachments.begin(), draft.StagedAttachments.end(), std::back_inserter(attachments),
                    [](const auto& att) {
-                       return nlohmann::json{
+                       nlohmann::json item{
                            {"absPath", att.AbsPath},
                            {"fileName", att.FileName},
                            {"sizeBytes", att.SizeBytes},
                        };
+                       if (!att.StagedId.empty()) {
+                           item["stagedId"] = att.StagedId;
+                       }
+                       return item;
                    });
     j["attachments"] = std::move(attachments);
     return j.dump();
@@ -289,7 +293,8 @@ bool FromJson(const std::string& json, IssueDraft& outDraft, std::string& outErr
                 att.AbsPath = item.value("absPath", std::string());
                 att.FileName = item.value("fileName", std::string());
                 att.SizeBytes = item.value("sizeBytes", static_cast<std::uint64_t>(0));
-                if (!att.AbsPath.empty()) {
+                att.StagedId = item.value("stagedId", std::string());
+                if (!att.AbsPath.empty() || !att.StagedId.empty()) {
                     outDraft.StagedAttachments.push_back(std::move(att));
                 }
             }

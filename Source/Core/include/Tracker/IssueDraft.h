@@ -14,6 +14,9 @@ struct StagedAttachment {
     std::string AbsPath;
     std::string FileName;
     std::uint64_t SizeBytes = 0;
+    /// Id of the app-owned copy in the staging store; empty for a path from Lua / bulk import or a
+    /// create queued before staging existed (then AbsPath is the file uploaded).
+    std::string StagedId;
 };
 
 /**

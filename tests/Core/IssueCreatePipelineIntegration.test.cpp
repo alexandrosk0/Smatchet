@@ -246,17 +246,19 @@ TEST_CASE("IssueCreatePipeline: Update path with empty fields payload skips PUT 
     CHECK(client.UpdateIssueFieldsCallCount() == 0);
 }
 
-TEST_CASE("IssueCreatePipeline: Create path with attachment failures returns Ok + failure list") {
+TEST_CASE("IssueCreatePipeline: Create path with attachment failures returns Ok + failure list + leftovers") {
     FakeTrackerClient client;
     client.SetBuildCreatePayloadResult(true, nlohmann::json::object());
     client.EnqueueCreateIssueSuccess("PROJ-7");
-    client.SetAttachFilesResult(true, {{"/path/a.png", "io error"}, {"/path/b.txt", "denied"}});
+    client.EnqueueUploadAttachmentResult(TrackerErrorTransport("io error"));
+    client.EnqueueUploadAttachmentResult(TrackerErrorInvalidRequest("denied", 400));
 
     FakeCacheFixture fix;
     IssueDraft draft = MakeBasicCreateDraft();
     StagedAttachment a;
     a.AbsPath = "/path/a.png";
     a.FileName = "a.png";
+    a.StagedId = "aaaa";
     StagedAttachment b;
     b.AbsPath = "/path/b.txt";
     b.FileName = "b.txt";
@@ -266,9 +268,108 @@ TEST_CASE("IssueCreatePipeline: Create path with attachment failures returns Ok 
     auto result = IssueCreatePipeline::Run(client, fix.Get(), "Jira", draft, EmptyRequired(), BasicCatalog());
     CHECK(result.Ok);
     CHECK(result.IssueKey == "PROJ-7");
+    REQUIRE(result.AttachmentFailures.size() == 2);
+    CHECK(result.AttachmentFailures[0].first == "/path/a.png");
+    CHECK(result.AttachmentFailures[1].second == "denied");
+    REQUIRE(result.AttachmentLeftovers.size() == 2);
+    CHECK(result.AttachmentLeftovers[0].Attachment.StagedId == "aaaa");
+    CHECK(result.AttachmentLeftovers[0].Error.Kind == TrackerErrorKind::Transport);
+    CHECK(result.AttachmentLeftovers[1].Error.Kind == TrackerErrorKind::InvalidRequest);
+    CHECK(result.UploadedStagedIds.empty());
+    REQUIRE(client.UploadAttachmentCalls().size() == 2);
+    CHECK(client.UploadAttachmentCalls()[0].IssueKey == "PROJ-7");
+    CHECK(client.AttachFilesCallCount() == 0);
+}
+
+TEST_CASE("IssueCreatePipeline: uploads file by file and reports the uploaded staged ids") {
+    FakeTrackerClient client;
+    client.SetBuildCreatePayloadResult(true, nlohmann::json::object());
+    client.EnqueueCreateIssueSuccess("PROJ-8");
+    client.EnqueueUploadAttachmentResult(TrackerError::Ok());
+    client.EnqueueUploadAttachmentResult(TrackerErrorServer("boom", 503));
+    client.EnqueueUploadAttachmentResult(TrackerError::Ok());
+
+    FakeCacheFixture fix;
+    IssueDraft draft = MakeBasicCreateDraft();
+    for (const char* id : {"id1", "id2", "id3"}) {
+        StagedAttachment s;
+        s.AbsPath = std::string("/store/") + id + "/f.bin";
+        s.FileName = "f.bin";
+        s.StagedId = id;
+        draft.StagedAttachments.push_back(s);
+    }
+
+    auto result = IssueCreatePipeline::Run(client, fix.Get(), "Jira", draft, EmptyRequired(), BasicCatalog());
+    REQUIRE(result.Ok);
+    CHECK(result.UploadedStagedIds == std::vector<std::string>{"id1", "id3"});
+    REQUIRE(result.AttachmentLeftovers.size() == 1);
+    CHECK(result.AttachmentLeftovers[0].Attachment.StagedId == "id2");
+    CHECK(result.AttachmentLeftovers[0].Error.Kind == TrackerErrorKind::ServerError);
+    CHECK(client.UploadAttachmentCalls().size() == 3);
+}
+
+TEST_CASE("IssueCreatePipeline: a hard error after the issue exists makes every file a leftover") {
+    FakeTrackerClient client;
+    client.SetBuildCreatePayloadResult(true, nlohmann::json::object());
+    client.EnqueueCreateIssueSuccess("PROJ-9");
+    client.EnqueueUploadAttachmentResult(TrackerErrorAuth("expired", 401));
+    client.EnqueueUploadAttachmentResult(TrackerErrorAuth("expired", 401));
+
+    FakeCacheFixture fix;
+    IssueDraft draft = MakeBasicCreateDraft();
+    StagedAttachment a;
+    a.AbsPath = "/path/a.png";
+    StagedAttachment b;
+    b.AbsPath = "/path/b.png";
+    draft.StagedAttachments.push_back(a);
+    draft.StagedAttachments.push_back(b);
+
+    auto result = IssueCreatePipeline::Run(client, fix.Get(), "Jira", draft, EmptyRequired(), BasicCatalog());
+    CHECK(result.Ok);
     CHECK(result.AttachmentFailures.size() == 2);
-    CHECK(client.AttachFilesCallCount() == 1);
-    CHECK(client.AttachFilesCalls()[0].Paths.size() == 2);
+    CHECK(result.AttachmentLeftovers.size() == 2);
+}
+
+TEST_CASE("IssueCreatePipeline: a backend without attachment support uploads nothing and queues nothing") {
+    FakeTrackerClient client;
+    client.SetSupportsAttachments(false);
+    client.SetBuildCreatePayloadResult(true, nlohmann::json::object());
+    client.EnqueueCreateIssueSuccess("PROJ-10");
+
+    FakeCacheFixture fix;
+    IssueDraft draft = MakeBasicCreateDraft();
+    StagedAttachment a;
+    a.AbsPath = "/path/a.png";
+    a.StagedId = "sid";
+    draft.StagedAttachments.push_back(a);
+
+    auto result = IssueCreatePipeline::Run(client, fix.Get(), "Jira", draft, EmptyRequired(), BasicCatalog());
+    CHECK(result.Ok);
+    REQUIRE(result.AttachmentFailures.size() == 1);
+    CHECK(result.AttachmentFailures[0].first == "/path/a.png");
+    CHECK(result.AttachmentLeftovers.empty());
+    CHECK(result.UploadedStagedIds.empty());
+    CHECK(client.UploadAttachmentCalls().empty());
+}
+
+TEST_CASE("IssueCreatePipeline: a staged attachment with no file is a leftover, not a silent skip") {
+    FakeTrackerClient client;
+    client.SetBuildCreatePayloadResult(true, nlohmann::json::object());
+    client.EnqueueCreateIssueSuccess("PROJ-11");
+
+    FakeCacheFixture fix;
+    IssueDraft draft = MakeBasicCreateDraft();
+    StagedAttachment a;
+    a.StagedId = "sid-only";
+    draft.StagedAttachments.push_back(a);
+
+    auto result = IssueCreatePipeline::Run(client, fix.Get(), "Jira", draft, EmptyRequired(), BasicCatalog());
+    CHECK(result.Ok);
+    REQUIRE(result.AttachmentFailures.size() == 1);
+    REQUIRE(result.AttachmentLeftovers.size() == 1);
+    CHECK(result.AttachmentLeftovers[0].Attachment.StagedId == "sid-only");
+    CHECK(result.AttachmentLeftovers[0].Error.RequestNotSent);
+    CHECK(client.UploadAttachmentCalls().empty());
 }
 
 TEST_CASE("IssueCreatePipeline: create path applies status post-step and merges it into the cache") {

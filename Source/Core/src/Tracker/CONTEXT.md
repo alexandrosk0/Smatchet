@@ -84,6 +84,10 @@ The backend-shaped JSON that a field's raw string values build into via `Tracker
 **IssueDraft**:
 The in-progress create-or-update payload — project, issue type, field values, staged attachments — before it reaches a backend.
 
+**Staged attachment**:
+A file the app holds its own copy of, shown as a chip on a draft or in the comment composer, not yet sent. In an `IssueDraft` it carries a staged id (the copy in the staging store) beside its path; one without an id (from Lua or bulk import, or queued before staging existed) uploads from its path. A file not uploaded once the issue exists is an attachment leftover, queued as an attachment upload. Never "pending attachment": "pending" means a write waiting for replay.
+_Avoid_: pending attachment.
+
 **IssueCreatePipeline**:
 The orchestration that validates an `IssueDraft`, builds its payload, POSTs/PUTs it, attaches files, and seeds the local cache with the new row.
 

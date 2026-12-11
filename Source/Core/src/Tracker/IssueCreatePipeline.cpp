@@ -159,25 +159,38 @@ void ApplyPostIssueAttachmentStep(ITrackerIssueMutations& client, const std::str
     if (draft.StagedAttachments.empty()) {
         return;
     }
-    std::vector<std::string> paths;
-    paths.reserve(draft.StagedAttachments.size());
+    const bool supported = client.SupportsAttachments();
     for (const auto& a : draft.StagedAttachments) {
-        if (!a.AbsPath.empty()) {
-            paths.push_back(a.AbsPath);
+        if (a.AbsPath.empty() && a.StagedId.empty()) {
+            continue;
         }
+        if (a.AbsPath.empty()) {
+            // A staged copy that no longer resolves to a file: keep it as a leftover so the user sees it.
+            TrackerError missing = TrackerErrorInvalidRequest("The staged file is not available.");
+            missing.RequestNotSent = true;
+            result.AttachmentFailures.emplace_back(a.StagedId, missing.Detail);
+            result.AttachmentLeftovers.push_back(AttachmentUploadLeftover{a, missing});
+            continue;
+        }
+        if (!supported) {
+            // No queue row: an upload to this backend could never succeed (Lua / bulk import reach this path).
+            result.AttachmentFailures.emplace_back(a.AbsPath,
+                                                   "This tracker does not accept attachments from Smatchet.");
+            continue;
+        }
+        Result<TrackerIssueAttachment, TrackerError> uploaded = client.UploadIssueAttachment(issueKey, a.AbsPath);
+        if (uploaded) {
+            if (!a.StagedId.empty()) {
+                result.UploadedStagedIds.push_back(a.StagedId);
+            }
+            continue;
+        }
+        result.AttachmentFailures.emplace_back(a.AbsPath, uploaded.error().Detail);
+        result.AttachmentLeftovers.push_back(AttachmentUploadLeftover{a, uploaded.error()});
     }
-    if (!paths.empty()) {
-        // Ok payload = per-file failures (plan landmine L3). A hard Err (auth / empty key / Plane
-        // unsupported) leaves AttachmentFailures empty — matching the prior contract, where this
-        // caller ignored the bool/error and the hard-fail path never populated the failures list.
-        auto attachResult = client.AttachFilesToIssue(issueKey, paths);
-        if (attachResult) {
-            result.AttachmentFailures = std::move(attachResult.value());
-        }
-        if (!result.AttachmentFailures.empty()) {
-            LOG_WARN("IssueCreatePipeline: %zu attachment(s) failed for %s", result.AttachmentFailures.size(),
-                     issueKey.c_str());
-        }
+    if (!result.AttachmentFailures.empty()) {
+        LOG_WARN("IssueCreatePipeline: %zu attachment(s) failed for %s", result.AttachmentFailures.size(),
+                 issueKey.c_str());
     }
 }
 

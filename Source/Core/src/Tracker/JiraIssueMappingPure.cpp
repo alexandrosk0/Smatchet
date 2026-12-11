@@ -4,6 +4,7 @@
 
 #include "JiraIssueMappingPure.h"
 
+#include "AttachmentCachePure.h"
 #include "ConfigManager.h"
 #include "JiraCommentMappingPure.h"
 #include "JsonParseUtil.h"
@@ -18,6 +19,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <limits>
 #include <string>
@@ -542,6 +544,158 @@ bool AppendCachedTicketFromJiraSearchIssue(
     } catch (const std::exception&) {
         return false;
     }
+}
+
+namespace {
+
+bool ReadDigits(const std::string& s, std::size_t pos, std::size_t count, int& out) {
+    if (pos + count > s.size()) {
+        return false;
+    }
+    int v = 0;
+    for (std::size_t i = pos; i < pos + count; ++i) {
+        if (!std::isdigit(static_cast<unsigned char>(s[i]))) {
+            return false;
+        }
+        v = v * 10 + (s[i] - '0');
+    }
+    out = v;
+    return true;
+}
+
+// Days from 1970-01-01 to the civil date (proleptic Gregorian); Howard Hinnant's days_from_civil.
+std::int64_t DaysFromCivil(int y, int m, int d) {
+    y -= m <= 2 ? 1 : 0;
+    const std::int64_t era = (y >= 0 ? y : y - 399) / 400;
+    const auto yoe = static_cast<std::int64_t>(y - era * 400);
+    const std::int64_t doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    const std::int64_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + doe - 719468;
+}
+
+int ParseUtcOffsetSec(const std::string& iso, std::size_t pos) {
+    if (pos >= iso.size() || iso[pos] == 'Z') {
+        return 0;
+    }
+    if (iso[pos] != '+' && iso[pos] != '-') {
+        return 0;
+    }
+    const int sign = iso[pos] == '-' ? -1 : 1;
+    int hh = 0;
+    int mm = 0;
+    if (!ReadDigits(iso, pos + 1, 2, hh)) {
+        return 0;
+    }
+    const std::size_t mmPos = (pos + 3 < iso.size() && iso[pos + 3] == ':') ? pos + 4 : pos + 3;
+    if (!ReadDigits(iso, mmPos, 2, mm)) {
+        mm = 0;
+    }
+    return sign * (hh * 3600 + mm * 60);
+}
+
+bool ParseOneJiraAttachment(const nlohmann::json& item, TrackerIssueAttachment& out) {
+    if (!item.is_object()) {
+        return false;
+    }
+    const auto name = item.find("filename");
+    if (name == item.end() || !name->is_string()) {
+        return false;
+    }
+    out = TrackerIssueAttachment{};
+    // The name comes from the server and later names a local file: sanitize it once, here.
+    out.FileName = smatchet::attachments::SanitizeFileName(name->get<std::string>());
+    const auto id = item.find("id");
+    if (id != item.end() && id->is_string()) {
+        out.Id = id->get<std::string>();
+    } else if (id != item.end() && id->is_number_integer()) {
+        out.Id = std::to_string(id->get<long long>());
+    }
+    const auto size = item.find("size");
+    if (size != item.end() && size->is_number_unsigned()) {
+        out.SizeBytes = size->get<std::uint64_t>();
+    } else if (size != item.end() && size->is_number_integer() && size->get<long long>() > 0) {
+        out.SizeBytes = static_cast<std::uint64_t>(size->get<long long>());
+    }
+    const auto created = item.find("created");
+    if (created != item.end() && created->is_string()) {
+        out.CreatedAtSec = ParseJiraTimestampToUnixSec(created->get<std::string>());
+    }
+    return true;
+}
+
+} // namespace
+
+std::int64_t ParseJiraTimestampToUnixSec(const std::string& iso) {
+    int y = 0;
+    int mo = 0;
+    int d = 0;
+    int h = 0;
+    int mi = 0;
+    int se = 0;
+    if (!ReadDigits(iso, 0, 4, y) || iso.size() < 19 || iso[4] != '-' || !ReadDigits(iso, 5, 2, mo) || iso[7] != '-' ||
+        !ReadDigits(iso, 8, 2, d) || iso[10] != 'T' || !ReadDigits(iso, 11, 2, h) || iso[13] != ':' ||
+        !ReadDigits(iso, 14, 2, mi) || iso[16] != ':' || !ReadDigits(iso, 17, 2, se)) {
+        return 0;
+    }
+    if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || se > 60) {
+        return 0;
+    }
+    std::size_t pos = 19;
+    if (pos < iso.size() && iso[pos] == '.') {
+        ++pos;
+        while (pos < iso.size() && std::isdigit(static_cast<unsigned char>(iso[pos]))) {
+            ++pos;
+        }
+    }
+    const std::int64_t local = DaysFromCivil(y, mo, d) * 86400 + h * 3600 + mi * 60 + se;
+    return local - ParseUtcOffsetSec(iso, pos);
+}
+
+bool ParseJiraAttachments(const nlohmann::json& j, std::vector<TrackerIssueAttachment>& out) {
+    out.clear();
+    const nlohmann::json* list = nullptr;
+    if (j.is_array()) {
+        list = &j;
+    } else if (j.is_object()) {
+        const auto fields = j.find("fields");
+        if (fields != j.end() && fields->is_object()) {
+            const auto att = fields->find("attachment");
+            if (att != fields->end() && att->is_array()) {
+                list = &*att;
+            } else if (att == fields->end() || att->is_null()) {
+                return true;
+            }
+        }
+    }
+    if (list == nullptr) {
+        return false;
+    }
+    for (const auto& item : *list) {
+        TrackerIssueAttachment a;
+        if (ParseOneJiraAttachment(item, a)) {
+            out.push_back(std::move(a));
+        }
+    }
+    return true;
+}
+
+bool ParseJiraAttachmentMeta(const nlohmann::json& j, JiraAttachmentMeta& out) {
+    out = JiraAttachmentMeta{};
+    if (!j.is_object()) {
+        return false;
+    }
+    const auto enabled = j.find("enabled");
+    if (enabled == j.end() || !enabled->is_boolean()) {
+        return false;
+    }
+    out.Enabled = enabled->get<bool>();
+    const auto limit = j.find("uploadLimit");
+    if (limit != j.end() && limit->is_number_unsigned()) {
+        out.UploadLimitBytes = limit->get<std::uint64_t>();
+    } else if (limit != j.end() && limit->is_number_integer() && limit->get<long long>() > 0) {
+        out.UploadLimitBytes = static_cast<std::uint64_t>(limit->get<long long>());
+    }
+    return true;
 }
 
 } // namespace jira

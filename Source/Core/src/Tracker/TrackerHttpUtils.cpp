@@ -1,6 +1,7 @@
 #include "TrackerHttpUtils.h"
 
 #include "AiErrorRedact.h"
+#include "AttachmentCachePure.h"
 #include "CappedBodyAccumulator.h"
 #include "Logger.h"
 #include "NetworkUsageTracker.h"
@@ -9,7 +10,13 @@
 #include "TrackerHttpPure.h"
 
 #include <chrono>
+#include <climits>
 #include <cstdint>
+#include <fstream>
+#include <ghc/filesystem.hpp>
+#include <iterator>
+#include <system_error>
+#include <vector>
 
 constexpr std::size_t kMaxTrackerHttpBodyLogBytes = 65536;
 constexpr const char* kTrackerUserAgent = "Smatchet/1.0 Jira-Client";
@@ -293,4 +300,133 @@ TrackerDownloadResult TrackerDownloadLogged(const char* clientName, const std::s
         out.Body = body.TakeBody();
     }
     return out;
+}
+
+namespace {
+
+/// Room for the multipart boundary and part headers around the file bytes.
+constexpr std::uint64_t kMultipartOverheadBytes = 64u * 1024u;
+
+bool PathNeedsByteBuffer(const std::string& absolutePath) {
+#if defined(_WIN32)
+    for (const char c : absolutePath) {
+        if (static_cast<unsigned char>(c) >= 0x80) {
+            return true;
+        }
+    }
+#else
+    (void)absolutePath;
+#endif
+    return false;
+}
+
+/// Reads the file into `out`, at most `maxBytes`; false with `outError` when it cannot be read or is larger.
+bool ReadFileBounded(const std::string& absolutePath, std::uint64_t maxBytes, std::vector<unsigned char>& out,
+                     std::string& outError) {
+    ghc::filesystem::ifstream in(ghc::filesystem::u8path(absolutePath), std::ios::binary | std::ios::ate);
+    if (!in) {
+        outError = "The file could not be read.";
+        return false;
+    }
+    const std::streamoff size = static_cast<std::streamoff>(in.tellg());
+    if (size < 0) {
+        outError = "The file could not be read.";
+        return false;
+    }
+    if (static_cast<std::uint64_t>(size) > maxBytes ||
+        static_cast<std::uint64_t>(size) >= static_cast<std::uint64_t>(LONG_MAX)) {
+        outError = "The file is larger than the upload limit.";
+        return false;
+    }
+    out.resize(static_cast<std::size_t>(size));
+    in.seekg(0, std::ios::beg);
+    if (size > 0) {
+        in.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(size));
+        if (static_cast<std::streamoff>(in.gcount()) != size) {
+            outError = "The file could not be read.";
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+/* PILLAR2_WORKER_ONLY */ // est-latency: one upload; up to attachment_upload_timeout_ms (default 300 s)
+TrackerMultipartUpload TrackerPostMultipartFileLogged(const char* clientName, const std::string& url,
+                                                      const cpr::Header& headers, const std::string& partName,
+                                                      const std::string& absolutePath, std::uint64_t maxFileBytes,
+                                                      std::int32_t overallTimeoutMs,
+                                                      const std::shared_ptr<std::atomic<bool>>& cancel) {
+    TrackerMultipartUpload out;
+    if (cancel && cancel->load()) {
+        out.Response.status_code = 0;
+        out.Response.error = cpr::Error(CURLE_ABORTED_BY_CALLBACK, std::string("Cancelled before the upload."));
+        return out;
+    }
+    const std::string uploadName =
+        smatchet::attachments::SanitizeFileName(ghc::filesystem::u8path(absolutePath).filename().u8string());
+    const auto connectMs = static_cast<std::int32_t>(TrackerConnectTimeoutMs());
+    std::vector<unsigned char> bytes;
+    const bool buffered = PathNeedsByteBuffer(absolutePath);
+    if (buffered && !ReadFileBounded(absolutePath, maxFileBytes, bytes, out.LocalError)) {
+        out.NotSent = true;
+        return out;
+    }
+    const std::uint64_t streamCap = maxFileBytes + kMultipartOverheadBytes;
+    const std::shared_ptr<std::atomic<bool>> overCap = std::make_shared<std::atomic<bool>>(false);
+    const std::shared_ptr<std::atomic<bool>> cancelTok = cancel;
+    cpr::ProgressCallback progress{[cancelTok, overCap, streamCap](cpr::cpr_off_t, cpr::cpr_off_t, cpr::cpr_off_t,
+                                                                   cpr::cpr_off_t uploadNow, intptr_t) {
+        if (uploadNow > 0 && static_cast<std::uint64_t>(uploadNow) > streamCap) {
+            overCap->store(true);
+            return false;
+        }
+        return !(cancelTok && cancelTok->load());
+    }};
+    std::uint64_t approxBytes = static_cast<std::uint64_t>(bytes.size());
+    if (!buffered) {
+        std::error_code ec;
+        const auto size = ghc::filesystem::file_size(ghc::filesystem::u8path(absolutePath), ec);
+        approxBytes = ec ? 0 : static_cast<std::uint64_t>(size);
+    }
+    // cpr::Buffer takes the address of *begin, so an empty file is passed as an empty range over a live byte.
+    // That byte must be NUL: libcurl reads a zero-length buffer part up to its first NUL.
+    static const unsigned char kNoBytes[1] = {0};
+    const unsigned char* first = bytes.empty() ? kNoBytes : bytes.data();
+    cpr::Multipart multipart = buffered
+                                   ? cpr::Multipart{cpr::Part(partName, cpr::Buffer(first, first + bytes.size(),
+                                                                                    std::string(uploadName)))}
+                                   : cpr::Multipart{cpr::Part(partName, uploadName, cpr::File{absolutePath})};
+    out.Response = cpr::Post(cpr::Url{url}, headers, multipart, MakeTrackerRedirectPolicy(),
+                             cpr::ConnectTimeout{connectMs}, cpr::Timeout{overallTimeoutMs}, MakeTrackerSslOptions(),
+                             progress);
+    out.OverCap = overCap->load();
+    NetworkUsageTracker::Instance().Record(HttpTrafficKind::Tracker, approxBytes, out.Response);
+    LogTrackerHttpResult(clientName, "POST", url, out.Response);
+    return out;
+}
+
+TrackerError ClassifyMultipartUploadFailure(const TrackerMultipartUpload& upload, bool cancelRequested,
+                                            const std::string& detail) {
+    if (upload.NotSent) {
+        TrackerError e = TrackerErrorInvalidRequest(upload.LocalError.empty() ? detail : upload.LocalError);
+        e.RequestNotSent = true;
+        return e;
+    }
+    // The body may have been delivered before the progress callback could abort, so a grown file is not final.
+    if (upload.OverCap) {
+        return TrackerErrorTransport("The file grew past the upload limit while it was being sent.");
+    }
+    const cpr::Response& response = upload.Response;
+    // No final status: libcurl leaves 100 in status_code when a body over 1 MiB fails after 100-continue.
+    if (response.status_code < 200) {
+        if (cancelRequested && response.uploaded_bytes <= 0) {
+            return TrackerErrorCancelled("Upload cancelled before it started.");
+        }
+        if (response.uploaded_bytes > 0 || response.status_code > 0) {
+            return TrackerErrorTransport("Upload interrupted; the file may have reached the tracker.");
+        }
+    }
+    return ClassifyRejectedTrackerResponse(response, detail);
 }

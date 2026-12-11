@@ -2027,6 +2027,9 @@ add_executable(SmatchetTests
     # (the IsRetryable() contract the field-edit offline-queue chain branches on). Same
     # loopback fixture + Jira TUs; cfg-less paths run under TestEnvGuard.
     Core/JiraIssueMutationHttp.test.cpp
+    # input-ux-w3-attachments-drop-paste S1 — multipart upload classification + JiraClient attachment
+    # upload / list over the same loopback fixture (cfg-less paths under TestEnvGuard).
+    Core/JiraAttachmentHttp.test.cpp
     # backend-impl-coverage-recovery (debt.md 2026-06-07) — extend the JiraCatalogHttpFixture
     # pattern to the search / user-meta / comment-worklog paths of the JiraClient impl TUs that
     # entered the coverage denominator largely uncovered (the JiraIssueSearch / JiraUserAndMeta /
