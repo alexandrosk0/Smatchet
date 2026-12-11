@@ -18,8 +18,8 @@
 #     .github/workflows/*.yml, with its `prefix:` and `mode:` (default "cache");
 #   * lanes = mode "cache" steps outside the warm-up workflow;
 #   * seeded = mode "save" steps inside the warm-up workflow.
-#   The two prefix sets must be equal, and no workflow line outside a comment may
-#   name `.gradle/caches`.
+#   The two prefix sets must be equal, and no workflow or other composite action
+#   line outside a comment may name `.gradle/caches`.
 #
 # Fail-CLOSED: no workflow dir, no warm-up workflow, zero lane callers or zero
 # saves is an infra error (exit 2), never a silent pass — it almost certainly
@@ -98,6 +98,16 @@ run_check() {
             fi
         done < <(callers "$f")
         # A direct ~/.gradle cache bypasses the shared key (comment lines excluded).
+        if grep -nE '^[^#]*\.gradle/caches' "$f" >/dev/null 2>&1; then
+            problems+=("$rel: caches .gradle/caches directly; use ./.github/actions/android-gradle-cache")
+        fi
+    done
+
+    # Other composite actions must not cache ~/.gradle directly either.
+    for f in "$root"/.github/actions/*/action.yml "$root"/.github/actions/*/action.yaml; do
+        [ -e "$f" ] || continue
+        rel="${f#"$root"/}"
+        case "$rel" in .github/actions/android-gradle-cache/*) continue ;; esac
         if grep -nE '^[^#]*\.gradle/caches' "$f" >/dev/null 2>&1; then
             problems+=("$rel: caches .gradle/caches directly; use ./.github/actions/android-gradle-cache")
         fi
@@ -206,6 +216,13 @@ jobs:
 WF
     expect 1 "direct .gradle/caches step not detected"
     rm -f "$tmp/.github/workflows/direct.yml"
+
+    # Another composite action caching ~/.gradle directly.
+    mkdir -p "$tmp/.github/actions/other"
+    printf 'runs:\n  using: composite\n  steps:\n    - uses: actions/cache@v5\n      with:\n        path: ~/.gradle/caches\n        key: k\n' \
+        > "$tmp/.github/actions/other/action.yml"
+    expect 1 "direct .gradle/caches in a composite action not detected"
+    rm -rf "$tmp/.github/actions/other"
 
     # A lane using a non-cache mode.
     cat > "$tmp/.github/workflows/emu.yml" <<'WF'

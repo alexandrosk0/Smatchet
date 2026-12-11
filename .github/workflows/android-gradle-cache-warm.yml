@@ -12,7 +12,9 @@ name: Android Gradle cache warm-up
 # It resolves what the lanes resolve without building native code: testDebugUnitTest
 # needs the AGP classpath, aapt2, the compile and unit-test classpaths and the
 # Robolectric android-all jar (a Gradle dependency, see app/build.gradle), and does
-# not drive externalNativeBuild, so no NDK, OpenSSL or CMake is involved. That set
+# not drive externalNativeBuild, so nothing native is built and no OpenSSL or CMake
+# is involved (AGP still installs the pinned NDK from Google's SDK repository while
+# configuring, about 12 s; that is not Maven Central and not cached here). That set
 # covers assembleDebug's Gradle dependencies too, so one run saves both lane entries
 # (prefixes "apk" and "emulator") under exactly the keys the lanes restore. Keys and
 # paths come from the shared .github/actions/android-gradle-cache action, and
@@ -22,8 +24,8 @@ name: Android Gradle cache warm-up
 # Triggers:
 #   push to develop   seeds the entry for the new Gradle-file hash. When both exact
 #                     keys already exist it stops after two lookups (seconds).
-#                     Pushes queue rather than cancel each other, so a seed that is
-#                     mid-download or mid-backoff is never thrown away.
+#                     A running seed is never cancelled (mid-download or mid-
+#                     backoff); of the pushes waiting behind it, only the newest runs.
 #   schedule          GitHub evicts an entry nobody read for 7 days; twice a week
 #                     re-seeds whatever was evicted during a quiet stretch.
 #   workflow_dispatch manual re-seed.
@@ -136,8 +138,8 @@ jobs:
           set -euo pipefail
           cd Source/Mobile/AndroidApp
           chmod +x ./gradlew
-          # AGP reads the SDK from ANDROID_HOME on the runner; no local.properties is
-          # needed because nothing here configures CMake.
+          # AGP reads the SDK from ANDROID_HOME on the runner and installs the pinned
+          # NDK itself; no local.properties is needed because nothing here runs CMake.
           #
           # Retry with backoff only when the failure is a throttled or dropped
           # download (Maven Central's 429, a 5xx, a reset or a timeout). Any other
