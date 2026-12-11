@@ -30,6 +30,21 @@ struct TrackerField;      // rank-3 Tracker/TrackerFieldSchema.h
 struct IssueDraft;        // rank-3 Tracker/IssueDraft.h
 struct IssueCreateResult; // rank-3 Tracker/IssueCreatePipeline.h
 
+/// One row of a field-edit job that never ran: the ticket, and the values its edit writes.
+struct UnrunFieldEditRow {
+    std::string IssueId;
+    std::vector<std::string> Values;
+};
+
+/// A background field-edit job (a palette or Lua-action ticket.set_field_bulk) whose task the app's quit destroyed
+/// before its body ran, so none of its rows was sent or queued (#2700). Its rows go to the offline queue, in order,
+/// once every background worker is joined, and replay on the next start (Quality Pillar 6).
+struct UnrunFieldEditJob {
+    PendingActionTarget Target;
+    std::shared_ptr<const TrackerField> Field; ///< never null
+    std::vector<UnrunFieldEditRow> Rows;
+};
+
 class IAppTicketMutations {
   public:
     virtual ~IAppTicketMutations() = default;
@@ -47,7 +62,9 @@ class IAppTicketMutations {
     /// The last tracker probe, and whether the app is quitting. A worker that writes many rows refreshes
     /// `PendingActionTarget::Connectivity` from the first before each write (a target latched once goes stale when the
     /// tracker drops mid-run) and, once the second is true, queues its remaining rows with QueueFieldEditWithoutSending
-    /// instead of sending them. Same functions as AppController's own.
+    /// instead of sending them. The second turns true when the host starts closing, before it stops the plugins and
+    /// joins their workers (an MCP call), so no quit waits on their round-trips (#2698). Same functions as
+    /// AppController's own.
     virtual TrackerConnectivityState GetLastTrackerConnectivityState() const = 0;
     virtual bool IsShuttingDown() const = 0;
     /// Set `field` on `issueId` in `target`'s pane: saved now, or queued and replayed on reconnect when the
@@ -62,6 +79,11 @@ class IAppTicketMutations {
                                                                    const std::string& issueId,
                                                                    const TrackerField& field,
                                                                    const std::vector<std::string>& values) = 0;
+    /// Keep `job`'s rows for the shutdown, which queues them offline with no network request after every background
+    /// worker is joined. For a job whose task a quit destroyed unrun: call it from the release of the task's
+    /// LaunchClaim (LaunchClaim.h). Any thread; takes one leaf lock, sends nothing, launches nothing. A job handed
+    /// over after the shutdown queued its rows is logged as lost.
+    virtual void StashUnrunFieldEdits(UnrunFieldEditJob job) = 0;
     /// Comment on `issueKey` for `target`: sent now, or saved and replayed on reconnect when the tracker is
     /// unreachable (Quality Pillar 6). Blocks on the network while online — call it from a worker. Also
     /// declared on IAppPendingActions; AppController's one override serves both.

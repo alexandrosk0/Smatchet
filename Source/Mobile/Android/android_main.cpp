@@ -705,10 +705,11 @@ void TeardownAll(AndroidHostState& s) {
     if (s.coreBooted && s.app && s.pluginHost) {
         s.app->ClearAutomationLogSinks();
         s.app->SetRuntimePluginHost(nullptr);
-        // No frame drains the dispatcher any more: release its queued tasks before OnStop joins the
-        // plugins' worker pools, which may be blocked on one of them (a command marshalled to the UI
-        // thread in the last frame).
-        s.app->mainThreadDispatcher.BeginShutdown();
+        // No frame runs any more. Mark the app closing before OnStop joins the plugins' worker pools: an
+        // MCP ticket.set_field_bulk queues its unsent rows offline instead of sending each one (#2698), and
+        // the dispatcher's queued tasks are released, since a pool worker may be blocked on one of them (a
+        // command marshalled to the UI thread in the last frame).
+        s.app->BeginClosing();
         s.pluginHost->OnStop();
     }
     // Tear down the app / plugin host FIRST: any final config Save triggered during these resets must

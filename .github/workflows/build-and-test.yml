@@ -518,10 +518,17 @@ jobs:
           set -uo pipefail
           EXE=build/ninja-publish-msvc-arm64/Smatchet.exe
           echo "dx12-smoke: $EXE cmd app.version --spawn --yes (SMATCHET_RENDERER=dx12, hang-guard 60s)"
-          set +e
-          out="$(timeout 60 "$EXE" cmd app.version --spawn --yes 2>&1)"
-          rc=$?
-          set -e
+          # Output to a FILE, not a `$(...)` pipe the --spawn child inherits and can hold open past the
+          # hang-guard; then reap the child (infra 2026-12-11-bucket-e-timeout-520-does-not-bound-spawn-child).
+          # shellcheck source=scripts/dev/lib/ui-test-driver.sh
+          . scripts/dev/lib/ui-test-driver.sh
+          export UI_TEST_TAG=dx12-smoke
+          ui_test_capture 60 "$EXE" cmd app.version --spawn --yes
+          rc="$UI_TEST_RC"
+          out="$UI_TEST_OUTPUT"
+          # Reap the --spawn child: a healthy one gets 10 s to finish its teardown (the CLI does not wait
+          # for it); one still alive after that is killed with a ::warning:: rather than silently.
+          ui_test_reap_lingering 10
           printf '%s\n' "$out"
           # The DX12 init line ("DX12 renderer initialised (adapter: ..., WARP
           # software)") goes to the spawned child's log, not the parent CLI stdout;
@@ -1347,8 +1354,9 @@ jobs:
     runs-on: windows-2022
     # 30 -> 45 -> 50: build (~9.6m warm, ~12.5m cold on run 44917896468; 11.6m and 15.4m on runs
     # 48128395802 / 48126334405) + the retry-on-collapse test step (attempts=3, each
-    # up to ~310 s typical, <= ~500 s worst case, capped by `timeout 520`: the 400 s --timeout deadline plus the spawn's
-    # ready/dispatch/quit bounds) can exceed 30m on a slow runner — on develop run
+    # up to ~310 s typical, <= ~500 s worst case, capped by `timeout -k 5 520`: the 400 s --timeout deadline plus the
+    # spawn's ready/dispatch/quit bounds; the cap and the taskkill reap after it bound the attempt's whole process tree)
+    # can exceed 30m on a slow runner — on develop run
     # 28289436753 the ui_test.run step ran 20.1m on top of the ~9.6m build and hit
     # the 30-min cap (cancelled). A timeout is retried like a collapse, so three
     # worst-case attempts (~26m) on a ~17m pre-test path came to ~44m against 45:
@@ -1431,6 +1439,14 @@ jobs:
           set -uo pipefail
           mkdir -p "$(dirname "$SMATCHET_LANE_STATUS_FILE")"
           mkdir -p "${{ github.workspace }}/build/tmp/bucket-e-childlog"
+          # ui_test_capture: the attempt's output goes to a FILE, never a `$(...)` pipe. The
+          # --spawn child inherits the parent CLI's stdout/stderr handles, so with a pipe a hung
+          # child that outlives the parent held the capture open past `timeout`, the reap below
+          # never ran, and attempt 1 of PR #2705 (job 149856950053) burned the 50-minute job cap
+          # in silence (infra 2026-12-11-bucket-e-timeout-520-does-not-bound-spawn-child).
+          # shellcheck source=scripts/dev/lib/ui-test-driver.sh
+          . "${{ github.workspace }}/scripts/dev/lib/ui-test-driver.sh"
+          export UI_TEST_TAG=bucket-e
 
           # Retry-on-collapse, fail-closed on persistent collapse.
           #
@@ -1510,11 +1526,13 @@ jobs:
             # headroom over that.
             # --frames stays 5400: it is inert for ui_test.run once --timeout is set (it only
             # feeds the "[spawn] scenario running" log line); --timeout alone bounds the suite.
-            # The outer `timeout` is 520: worst case for one attempt is the deadline plus
-            # the spawn's ready wait (30 s), dispatch (32 s) and quit POST (32 s), ~500 s,
-            # plus a few seconds of probe slack (attach probe, ready-probe overshoot).
-            # The outer `timeout` stays above that deadline so the harness, not
-            # coreutils, reports the failure.
+            # The outer bound is 520 s (`timeout -k 5`, so the parent is KILLed by 525 s): worst
+            # case for one attempt is the deadline plus the spawn's ready wait (30 s), dispatch
+            # (32 s) and quit POST (32 s), ~500 s, plus a few seconds of probe slack (attach
+            # probe, ready-probe overshoot). It stays above that deadline so the harness, not
+            # coreutils, reports the failure. `timeout` kills only the parent; the taskkill after
+            # the capture reaps the rest of the tree, so three worst-case attempts stay ~27 min.
+            attempt_bound_secs=520
             echo "bucket-E: attempt ${attempt}/${attempts} — ui_test.run --all --frames=5400 --timeout=400000 --spawn --yes"
             # A fresh profile per attempt: a finished or killed attempt persists its dock
             # layout (imgui.ini), config and SQLite cache, and the next attempt would boot
@@ -1525,14 +1543,20 @@ jobs:
             # running on the shared default profile would silently restore the hazard.
             attempt_home="$(mktemp -d)" || { echo "::error::bucket-E: mktemp -d failed; cannot isolate the attempt profile" >&2; exit 1; }
             attempt_home_native="$(cygpath -m "$attempt_home" 2>/dev/null || printf '%s' "$attempt_home")"
-            set +e
-            out="$(SMATCHET_USER_DATA="$attempt_home_native" SMATCHET_DB_PATH="$attempt_home_native/Smatchet_LocalCache.sqlite" \
-              timeout 520 ./Smatchet.exe cmd ui_test.run --all --frames=5400 --timeout=400000 --spawn --yes 2>&1)"
-            rc=$?
-            set -e
-            # The parent has returned, so any surviving Smatchet.exe is this attempt's
-            # orphaned --spawn child (a deadline trip leaves it running). Reap it so the
-            # next attempt cannot collide with it; a no-op on a clean run.
+            # ui_test_capture always returns 0 (status in UI_TEST_RC), so `bash -e` cannot end the loop here.
+            SMATCHET_USER_DATA="$attempt_home_native" SMATCHET_DB_PATH="$attempt_home_native/Smatchet_LocalCache.sqlite" \
+              ui_test_capture "$attempt_bound_secs" ./Smatchet.exe cmd ui_test.run --all --frames=5400 --timeout=400000 --spawn --yes
+            rc="$UI_TEST_RC"
+            out="$UI_TEST_OUTPUT"
+            if ui_test_timed_out; then
+              # Killed at the outer bound: no envelope, so the parse below falls back to the child
+              # log's `Tests Result` line when it has one (accepted as ok/fail, as on the CLI's own
+              # deadline path) and otherwise records a collapse (status=broken) that the loop retries.
+              echo "::warning::bucket-E: attempt ${attempt}/${attempts} hit the ${attempt_bound_secs}s per-attempt bound (rc=${rc}); killed, reaping its process tree."
+            fi
+            # The parent has returned or been killed, so any surviving Smatchet.exe is this
+            # attempt's orphaned --spawn child (a deadline trip or a kill leaves it running).
+            # Reap it so the next attempt cannot collide with it; a no-op on a clean run.
             taskkill //F //IM Smatchet.exe //T >/dev/null 2>&1 || true
             # Keep the attempt's dock layout as evidence before the profile goes (tiny; uploaded
             # with the child log) so a profile-state failure can be confirmed from the artifact.
@@ -1756,6 +1780,9 @@ jobs:
             bash scripts/dev/test-ui-jira-deterministic-backend.sh
             rc=$?
             set -e
+            # Reap any --spawn child the attempt left running (the driver's ui_test_capture bounds the
+            # CLI, not its child), so the next attempt or step cannot collide with it. A no-op on a clean run.
+            taskkill //F //IM Smatchet.exe //T >/dev/null 2>&1 || true
             if [ "$rc" -eq 0 ]; then
               echo "jira-fixture: attempt ${attempt}/${attempts} PASSED."
               break
@@ -1814,6 +1841,9 @@ jobs:
             bash scripts/dev/test-ui-jira-deterministic-backend.sh
             rc=$?
             set -e
+            # Reap any --spawn child the attempt left running (the driver's ui_test_capture bounds the
+            # CLI, not its child), so the next attempt or step cannot collide with it. A no-op on a clean run.
+            taskkill //F //IM Smatchet.exe //T >/dev/null 2>&1 || true
             if [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ]; then
               break
             fi
@@ -1897,6 +1927,9 @@ jobs:
             bash scripts/dev/test-ui-offline-first.sh
             rc=$?
             set -e
+            # Reap any --spawn child the attempt left running (the driver's ui_test_capture bounds the
+            # CLI, not its child), so the next attempt or step cannot collide with it. A no-op on a clean run.
+            taskkill //F //IM Smatchet.exe //T >/dev/null 2>&1 || true
             if [ "$rc" -eq 0 ]; then
               echo "offline-first: attempt ${attempt}/${attempts} PASSED."
               break
@@ -2016,7 +2049,7 @@ jobs:
         # a large fraction of runs (see the job header) — a hang informs, never
         # gates, until the deadlock is fixed and the lane re-graduates to blocking.
         continue-on-error: true
-        # Inner `timeout 300` (below) bounds a hung child; the 5-min step cap is the
+        # Inner 300 s bound (below) bounds a hung run; the 6-min step cap is the
         # backstop. The mask makes both non-gating on this advisory lane.
         timeout-minutes: 6
         env:
@@ -2031,8 +2064,23 @@ jobs:
           # in the forced-fault render path kills the child -> --spawn times out -> nonzero.
           # `timeout 300` bounds the known llvmpipe hang so the step ends deterministically
           # (advisory — the outcome does not gate).
-          out="$(timeout 300 ./Smatchet.exe scenario.run --name=mobile-texture-guard --frames=8 --spawn --yes 2>&1)"
+          # Output to a FILE, not a `$(...)` pipe the --spawn child inherits and can hold open past the
+          # bound; then reap the child (infra 2026-12-11-bucket-e-timeout-520-does-not-bound-spawn-child).
+          # shellcheck source=scripts/dev/lib/ui-test-driver.sh
+          . "${{ github.workspace }}/scripts/dev/lib/ui-test-driver.sh"
+          export UI_TEST_TAG=mobile-texture-guard
+          ui_test_capture 300 ./Smatchet.exe scenario.run --name=mobile-texture-guard --frames=8 --spawn --yes
+          out="$UI_TEST_OUTPUT"
+          # Reap the --spawn child: a healthy one gets 10 s to finish its teardown (the CLI does not wait
+          # for it); one still alive after that is killed with a ::warning:: rather than silently.
+          ui_test_reap_lingering 10
           echo "$out"
+          # A non-zero exit (the timeout's 124/137 included) still fails the step, as it did when the
+          # `bash -e` capture assignment returned it; the output is now printed first.
+          if [ "$UI_TEST_RC" -ne 0 ]; then
+            echo "::error::mobile-texture-guard: scenario.run --spawn exited ${UI_TEST_RC}." >&2
+            exit "$UI_TEST_RC"
+          fi
           # Honest pass/fail: the scenario's OnFinish JSON carries passed/failed/ok. A dead
           # harness (no faults logged) reports passed:0 -> hard-fail (the bucket-lane guard).
           # `python` parses the envelope's data.ok; the launch-smoke above already proved the
@@ -2136,10 +2184,17 @@ jobs:
           set -euo pipefail
           EXE=build/ninja-iter-msvc/Smatchet.exe
           echo "launch-smoke: $EXE cmd app.version --spawn --yes (ready<=30s, hang-guard 45s)"
-          set +e
-          out="$(timeout 45 "$EXE" cmd app.version --spawn --yes 2>&1)"
-          rc=$?
-          set -e
+          # Output to a FILE, not a `$(...)` pipe the --spawn child inherits and can hold open past the
+          # hang-guard; then reap the child (infra 2026-12-11-bucket-e-timeout-520-does-not-bound-spawn-child).
+          # shellcheck source=scripts/dev/lib/ui-test-driver.sh
+          . scripts/dev/lib/ui-test-driver.sh
+          export UI_TEST_TAG=launch-smoke
+          ui_test_capture 45 "$EXE" cmd app.version --spawn --yes
+          rc="$UI_TEST_RC"
+          out="$UI_TEST_OUTPUT"
+          # Reap the --spawn child: a healthy one gets 10 s to finish its teardown (the CLI does not wait
+          # for it); one still alive after that is killed with a ::warning:: rather than silently.
+          ui_test_reap_lingering 10
           printf '%s\n' "$out"
           if [ "$rc" -ne 0 ]; then
             if printf '%s\n' "$out" | grep -Eq '^\{.*"command"[[:space:]]*:[[:space:]]*"app\.version".*"ok"[[:space:]]*:[[:space:]]*true.*\}$'; then

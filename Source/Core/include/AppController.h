@@ -355,7 +355,7 @@ class AppController : public IAppThreading,
     bool HasFrameLoop() const override { return !noFrameLoop_.load(); }
     /// IMainThreadPoster. Runs the queued UI-thread tasks once (the dispatcher's own per-call time budget applies).
     void DrainMainThreadOnce() override;
-    /// IMainThreadPoster. False once a host has called `mainThreadDispatcher.BeginShutdown()`.
+    /// IMainThreadPoster. False once the host has called BeginClosing (or `mainThreadDispatcher.BeginShutdown()`).
     bool AcceptsPosts() const override { return !mainThreadDispatcher.HasBegunShutdown(); }
     /// Marks the application as running without a frame loop; see `HasFrameLoop`. Set on the UI thread, read anywhere.
     void SetNoFrameLoop(bool noFrameLoop) { noFrameLoop_.store(noFrameLoop); }
@@ -1363,6 +1363,9 @@ class AppController : public IAppThreading,
     /// once every commit worker is joined, so they replay on the next start. Returns the stash it replaces (empty
     /// unless a stash was already held).
     UnsentFieldEdits StashUnsentFieldEdits(UnsentFieldEdits edits);
+    /// IAppTicketMutations (#2700): keep the rows of a field-edit job a quit destroyed unrun. ~AppController queues
+    /// them after the grid's unsent edits, once every background worker is joined. Any thread; one leaf lock.
+    void StashUnrunFieldEdits(UnrunFieldEditJob job) override;
     /// Apply a saved or queued edit to `target`'s pane (UI thread; see FieldEditPipelineService).
     VoidResult ApplyFieldEditResult(const PendingActionTarget& target, const std::string& issueId,
                                     const FieldEditResult& result);
@@ -1769,6 +1772,17 @@ class AppController : public IAppThreading,
     PendingActionSubmitResult SubmitFieldEdit_(const PendingActionTarget& target, const std::string& issueId,
                                                const TrackerField& field, const std::vector<std::string>& values,
                                                bool queueOnly);
+    /// The commit request for that edit: `target` (the focused pane's when it names none) and the conflict base and
+    /// estimate / issue-type snapshots from the ticket as that pane shows it. Any thread.
+    FieldEditCommitRequest BuildFieldEditRequest_(const PendingActionTarget& target, const std::string& issueId,
+                                                  const TrackerField& field,
+                                                  const std::vector<std::string>& values) const;
+    /// ~AppController, after JoinBackgroundTasks: queue the grid's unsent edits (#2448), then the rows of every
+    /// field-edit job a quit destroyed unrun (#2700), on one joined worker.
+    void QueueUnsentFieldEditsAfterJoin_();
+    /// That queueing's second half: the rows of `jobs`, in order, through QueueUnsentFieldEdits. A row that cannot be
+    /// built is logged and lost on its own. Returns how many were queued. Worker.
+    std::size_t QueueUnrunFieldEditJobs_(FieldEditPipelineService& service, const std::vector<UnrunFieldEditJob>& jobs);
     /// Re-resolve focusedContextPtr_ from focusedPaneId_ (default-context fallback).
     void refreshFocusedContextPtr_();
     /// Atomic: workers (MCP / Lua / replay) read focusedContext() while the UI thread
@@ -2259,7 +2273,15 @@ class AppController : public IAppThreading,
 
     /// True once shutdown has begun. Public so `EditMetaCacheService` (via the deps adapter) can
     /// poll it from its warm worker to bail out of long loops (god-object decomposition Phase 1).
-    bool IsShuttingDown() const override { return shuttingDown_.load(); }
+    /// Also true once BeginClosing ran: a worker the host is about to join (an MCP call, a bulk job) stops sending.
+    bool IsShuttingDown() const override { return closing_.load() || shuttingDown_.load(); }
+
+    /// The host's first shutdown step, on the UI thread once the frame loop has stopped and before it stops the
+    /// plugins (PluginHost::OnStop joins their workers). From here IsShuttingDown is true, so a bulk job queues its
+    /// unsent rows offline instead of sending them and the quit does not wait on their round-trips (#2698). It also
+    /// releases the main-thread dispatcher's queued tasks: no frame drains them any more, and a plugin worker blocked
+    /// on one would keep that join waiting. Idempotent; the app never reopens after it.
+    void BeginClosing();
 
     /// UI thread. Waits up to `budget` (shared by every queue) for the queued writes that reach the local cache:
     /// UpdateTicket's saves, the left-view history, the user-roster saves and the edit-permissions saves. A task a
@@ -2301,6 +2323,8 @@ class AppController : public IAppThreading,
     void PushOfflineReplayTimersDuringTransportOutage(std::chrono::steady_clock::time_point now);
 
     std::atomic<bool> shuttingDown_{false};
+    /// Set by BeginClosing, before the host joins the plugin workers; shuttingDown_ follows in ~AppController.
+    std::atomic<bool> closing_{false};
     /// One tracked background worker. `done` flips true when the task returns, so the pool can
     /// reap finished threads mid-session (a finished thread's join() is instant) instead of
     /// letting joinable-dead std::thread objects pile up until shutdown.

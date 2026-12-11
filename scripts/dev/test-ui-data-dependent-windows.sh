@@ -46,16 +46,22 @@ ui_test_require_fresh_exe "$EXE" || exit 2
 ui_test_isolate_home
 
 echo "[test-ui-data-dependent-windows] launching ephemeral Smatchet (port $TEST_PORT)..."
+# ui_test_capture (lib/ui-test-driver.sh): output goes to a FILE under `timeout -k5`, so a --spawn
+# child that outlives the CLI cannot hold a `$(...)` pipe open forever (infra
+# 2026-12-11-bucket-e-timeout-520-does-not-bound-spawn-child). A killed run prints no envelope and
+# fails below like any other. Override the bound via UI_TEST_TIMEOUT.
+RUN_TIMEOUT="${UI_TEST_TIMEOUT:-240}"
 if [ -f "$FIXTURE" ]; then
     echo "  fixture: $FIXTURE (New Issue Draft row test enabled)"
-    RAW_OUTPUT="$(SMATCHET_TEST_JIRA_BACKEND_FIXTURE="$FIXTURE" \
+    SMATCHET_TEST_JIRA_BACKEND_FIXTURE="$FIXTURE" ui_test_capture "$RUN_TIMEOUT" \
         "$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes \
-        --mcp-port="$TEST_PORT" 2>&1 || true)"
+        --mcp-port="$TEST_PORT"
 else
     echo "  fixture: NONE at $FIXTURE — New Issue Draft row test will SKIP"
-    RAW_OUTPUT="$("$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes \
-        --mcp-port="$TEST_PORT" 2>&1 || true)"
+    ui_test_capture "$RUN_TIMEOUT" "$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes \
+        --mcp-port="$TEST_PORT"
 fi
+RAW_OUTPUT="$UI_TEST_OUTPUT"
 
 echo "$RAW_OUTPUT" | tail -40
 

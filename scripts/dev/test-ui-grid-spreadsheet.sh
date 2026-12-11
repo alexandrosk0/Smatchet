@@ -62,16 +62,30 @@ field() {
     echo "$1" | "$PY" -c "import sys,json; d=json.load(sys.stdin); print(d.get('data',{}).get('$2','?'))" 2>/dev/null || echo "?"
 }
 
+# ui_test_capture (lib/ui-test-driver.sh): output goes to a FILE under `timeout -k5`, so a --spawn
+# child that outlives the CLI cannot hold a `$(...)` pipe open forever (infra
+# 2026-12-11-bucket-e-timeout-520-does-not-bound-spawn-child). A killed run prints no envelope and
+# fails below like any other. Override the bound via UI_TEST_TIMEOUT; the default is the
+# --timeout budget plus 180 s for the spawn's ready / dispatch / quit bounds (~94 s) and slack.
+RUN_TIMEOUT="${UI_TEST_TIMEOUT:-$((SPAWN_TIMEOUT_MS / 1000 + 180))}"
 PASSED="?"; FAILED="?"; TESTED="?"; LOG="?"
 attempt=1
 while [ "$attempt" -le "$MAX_ATTEMPTS" ]; do
     PORT=$((TEST_PORT + attempt - 1))
     echo "[test-ui-grid-spreadsheet] attempt $attempt/$MAX_ATTEMPTS — launching ephemeral Smatchet (port $PORT)..."
     echo "  fixture: $FIXTURE"
-    RAW_OUTPUT="$(SMATCHET_TEST_JIRA_BACKEND_FIXTURE="$FIXTURE" \
+    SMATCHET_TEST_JIRA_BACKEND_FIXTURE="$FIXTURE" ui_test_capture "$RUN_TIMEOUT" \
         "$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes --timeout="$SPAWN_TIMEOUT_MS" \
-        --mcp-port="$PORT" ${UI_TEST_OUTLOG:+--outLog="$UI_TEST_OUTLOG"} 2>&1 || true)"
+        --mcp-port="$PORT" ${UI_TEST_OUTLOG:+--outLog="$UI_TEST_OUTLOG"}
+    RAW_OUTPUT="$UI_TEST_OUTPUT"
     echo "$RAW_OUTPUT" | tail -12
+    if ui_test_timed_out; then
+        # A killed run is a hang, not a warmup miss: retrying it here would stack up to
+        # MAX_ATTEMPTS bounds beside its live orphan. Fail; the CI loop reaps and retries.
+        echo "FAIL: ui_test.run was killed at the ${RUN_TIMEOUT}s bound (hung spawn) — not retried in-driver." >&2
+        echo "Passed: 0  Failed: 1"
+        exit 1
+    fi
 
     JSON_LINE="$(echo "$RAW_OUTPUT" | grep -oE '\{.*\}' | tail -1 || true)"
     if [ -z "$JSON_LINE" ]; then
