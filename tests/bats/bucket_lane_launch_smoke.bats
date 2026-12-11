@@ -242,35 +242,47 @@ STUB
     [ "$other" = "pass" ]
 }
 
-# --- lane-shape invariant: only lane-integrity may block ------------------------
-# The bucket-C lane is advisory for its screenshot-diff purpose; its ONLY teeth are
-# the lane-integrity step. Every step after it is pure reporting/observability, and
-# each must be continue-on-error — the Actions bash wrapper runs with -e (a body's
+# --- lane-shape invariant: lane-integrity + the golden gate are the teeth -------
+# The bucket-C lane has exactly two blocking steps after its diff: lane-integrity
+# (dead harness) and the golden diff gate (per-scenario verdicts, graduated from
+# advisory 2026-12-11). The diff step itself stays continue-on-error so its
+# outcome is read by those two steps rather than ending the job before the
+# reports run. Every step after the gate is pure reporting/observability: each
+# must be `if: always()` (so the verdict table still renders when the gate reds)
+# AND continue-on-error — the Actions bash wrapper runs with -e (a body's
 # `set -uo pipefail` does not clear it) and `if-no-files-found: ignore` covers only
 # an ABSENT file, so an unmasked mkdir/cp/cat or a transient upload error would red
 # the lane after the teeth already passed. Asserted here so the property is
 # enforced rather than re-argued in review (CodeRabbit flagged three such steps
 # across two rounds on PR #2023).
-@test "bucket-C workflow: lane-integrity is the lane's only blocking step" {
+@test "bucket-C workflow: lane-integrity and the golden gate are the only blocking steps" {
     python3 -c 'import yaml' 2>/dev/null || skip "PyYAML unavailable"
     run python3 - "$REPO_ROOT/.github/workflows/build-and-test.yml" <<'PY'
 import sys, yaml
 jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
-job = next(j for j in jobs.values() if "Bucket-C" in str(j.get("name", "")))
+job = next(j for j in jobs.values() if "Bucket-C screenshot diff" in str(j.get("name", "")))
 steps = job["steps"]
-teeth = [i for i, s in enumerate(steps) if "Lane-integrity" in str(s.get("name", ""))]
+names = [str(s.get("name", "")) for s in steps]
+teeth = [i for i, n in enumerate(names) if "Lane-integrity" in n]
 assert len(teeth) == 1, "expected exactly one lane-integrity step, got %d" % len(teeth)
-i = teeth[0]
-assert not steps[i].get("continue-on-error", False), "lane-integrity must keep its teeth"
-bad = [s.get("name", "?") for s in steps[i + 1:] if not s.get("continue-on-error", False)]
-assert not bad, "reporting steps after lane-integrity must be continue-on-error: %s" % bad
-# The diff step itself must stay advisory too. Checking only the steps AFTER
-# lane-integrity left a hole: if the screenshot-diff step lost
-# continue-on-error it would block BEFORE the sole permitted blocking step and
-# this assertion would still pass (CodeRabbit, PR #2023 round 7).
+gates = [i for i, n in enumerate(names) if "Golden diff gate" in n]
+assert len(gates) == 1, "expected exactly one golden diff gate step, got %d" % len(gates)
+i, g = teeth[0], gates[0]
+assert g == i + 1, "the golden gate must directly follow lane-integrity"
+for k in (i, g):
+    assert not steps[k].get("continue-on-error", False), "%s must keep its teeth" % names[k]
+    assert "if" not in steps[k], "%s must not be conditional" % names[k]
+assert "check-bucket-c-golden-gate.sh" in str(steps[g].get("run", "")), \
+    "the golden gate step must run scripts/dev/check-bucket-c-golden-gate.sh"
+bad = [names[k] for k in range(g + 1, len(steps))
+       if not steps[k].get("continue-on-error", False) or steps[k].get("if") != "always()"]
+assert not bad, "steps after the golden gate must be if: always() + continue-on-error: %s" % bad
+# The diff step must stay masked: unmasked, its exit 1 would end the job before
+# lane-integrity and the gate read the sentinel and before the reports ran.
 diff_step = next(s for s in steps if "Run bucket-C screenshot diff" in str(s.get("name", "")))
 assert diff_step.get("continue-on-error", False), \
-    "the screenshot-diff step must stay advisory (continue-on-error: true)"
+    "the screenshot-diff step must stay continue-on-error (the gate step carries its verdict)"
+assert names.index(str(diff_step.get("name"))) < i, "the diff step must run before lane-integrity"
 # The report's own history requirement: dating a golden needs real history.
 checkout = next(s for s in steps if "checkout" in str(s.get("uses", "")))
 assert checkout.get("with", {}).get("fetch-depth") == 0, "golden dating needs fetch-depth: 0"
