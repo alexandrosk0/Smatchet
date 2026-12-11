@@ -660,33 +660,43 @@ void AppController::InitCommands() {
     // One-time audit per design doc §2.8: list saved views whose JQL has no
     // project scope. With no global project key, those views
     // broaden to "all projects you can read".
+    // Pillar 2: it only logs, so it reads the config and views files on a worker. It is read-only: a backend with no
+    // saved views bucket yet has nothing to audit, and bootstrapping that bucket is the UI's job (Views::EnsureLoaded),
+    // so a worker never writes the views file here.
     static bool s_loggedViewsWithoutProjectScope = false;
     if (!s_loggedViewsWithoutProjectScope) {
         s_loggedViewsWithoutProjectScope = true;
-        try {
-            const TrackerConfig auditCfg = ConfigManager::Load();
-            if (auditCfg.TrackerType == "Jira" || auditCfg.TrackerType.empty()) {
-                const ViewsStore auditViews = ConfigManager::LoadViewsOrBootstrap(auditCfg);
-                std::string namesList;
-                size_t count = 0;
-                for (const auto& v : auditViews.Views) {
-                    if (!JqlProjectScope::HasProjectScope(v.Jql)) {
-                        if (!namesList.empty()) {
-                            namesList += ", ";
+        LaunchBackgroundTask([]() {
+            try {
+                const TrackerConfig auditCfg = ConfigManager::Load();
+                if (auditCfg.TrackerType == "Jira" || auditCfg.TrackerType.empty()) {
+                    const PersistentViewsFile disk = ConfigManager::LoadPersistentViewsFromDisk();
+                    const auto bucket =
+                        disk.Backends.find(ConfigManager::NormalizeViewsBackendKey(auditCfg.TrackerType));
+                    if (bucket == disk.Backends.end()) {
+                        return;
+                    }
+                    std::string namesList;
+                    size_t count = 0;
+                    for (const auto& v : bucket->second.Views) {
+                        if (!JqlProjectScope::HasProjectScope(v.Jql)) {
+                            if (!namesList.empty()) {
+                                namesList += ", ";
+                            }
+                            namesList += v.Name;
+                            ++count;
                         }
-                        namesList += v.Name;
-                        ++count;
+                    }
+                    if (count > 0) {
+                        LOG_INFO("Views without project scope: [%s]", namesList.c_str());
                     }
                 }
-                if (count > 0) {
-                    LOG_INFO("Views without project scope: [%s]", namesList.c_str());
-                }
+            } catch (const std::exception& ex) {
+                LOG_WARN("AppController::Initialize: project-scope audit failed: %s", ex.what());
+            } catch (...) {
+                LOG_WARN("AppController::Initialize: project-scope audit failed: unknown exception");
             }
-        } catch (const std::exception& ex) {
-            LOG_WARN("AppController::Initialize: project-scope audit failed: %s", ex.what());
-        } catch (...) {
-            LOG_WARN("AppController::Initialize: project-scope audit failed: unknown exception");
-        }
+        });
     }
 
     // Seed the callstack-field syntax-highlight hint from persisted config at startup.
