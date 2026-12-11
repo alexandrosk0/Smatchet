@@ -50,16 +50,18 @@
 #   continue-on-error job (the only way a broken-lane signal escapes the mask).
 #
 # Per-scenario verdict report (masked-step reporting):
-#   The CI step that runs this driver is continue-on-error BY DESIGN (llvmpipe
-#   captures are not authoritative against per-developer GPU goldens), but a
-#   TOTAL mask discards the pass/fail signal rather than downgrading it: a golden
+#   The CI step that runs this driver is continue-on-error so the reporting steps
+#   always run; its blocking verdict is read from this report by a separate step
+#   (scripts/dev/check-bucket-c-golden-gate.sh, blocking since 2026-12-11 once all
+#   goldens were CI-native). Before that the mask was TOTAL, and a total mask
+#   discards the pass/fail signal rather than downgrading it: a golden
 #   that is stale for a perfectly deterministic reason — a deliberate UI change
 #   nobody regenerated for — reads exactly like a clean run, so goldens rot
 #   silently (tooling 2026-08-06 bucket-c-golden-mask-hides-stale-goldens; seven
 #   stale goldens, none of which ever produced a signal). When
 #   SMATCHET_GOLDEN_REPORT_FILE is set this driver writes one TAB-separated row
 #   per scenario REGARDLESS of verdict, so the reporting CI step can surface it
-#   without gaining the power to block the lane:
+#   and the gate step can block on it:
 #     <scenario>\t<verdict>\t<linf>\t<tolerance>\t<golden-date-iso>\t<golden-age-days>
 #   verdict ∈ pass | fail | fail-assert | bootstrap | missing-capture |
 #   spawn-failed. `fail` is a failing image diff; `fail-assert` is a scenario
