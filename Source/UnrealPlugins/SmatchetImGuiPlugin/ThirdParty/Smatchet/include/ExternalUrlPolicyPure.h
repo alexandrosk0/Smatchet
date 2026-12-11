@@ -100,7 +100,7 @@ inline bool HasNonEmptyHost(const std::string& url, std::size_t pos) {
 
 // True when a mailto query names a parameter that could attach a local file. Several mail clients have
 // honoured `attach`, `attachment` or `file`; a percent-encoded name could spell any of them, so a name with
-// '%' is refused too. Parameter names are matched case-insensitively; `queryPos` indexes the '?'.
+// '%' is refused too. Parameter names are matched case-insensitively; `queryPos` indexes the first '?'.
 inline bool MailtoQueryHasAttachParam(const std::string& url, std::size_t queryPos) {
     std::size_t end = url.find('#', queryPos);
     if (end == std::string::npos) {
@@ -108,7 +108,8 @@ inline bool MailtoQueryHasAttachParam(const std::string& url, std::size_t queryP
     }
     std::size_t start = queryPos + 1;
     while (start <= end) {
-        std::size_t amp = url.find('&', start);
+        // '?' splits too: RFC 6068 allows it inside a value, but a client that splits on it would see a new name.
+        std::size_t amp = url.find_first_of("&?", start);
         if (amp == std::string::npos || amp > end) {
             amp = end;
         }

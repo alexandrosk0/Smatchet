@@ -41,8 +41,8 @@ N/A — no over-cap file is split.
 ## UX Pillar callouts
 
 - **Pillar 1**: no impact — a linear scan of the URL on click only.
-- **Pillar 2**: no impact — no new blocking work on the UI thread.
-- **Pillar 3**: no impact — the validator does not throw beyond `std::string` allocation; invalid UTF-8 is refused before the wide call.
+- **Pillar 2**: a click on Linux/macOS now forks `xdg-open` / `open` from the preview click handler, as `AppController::OpenUrl` click handlers already did. The launcher double-forks and waits only for the short-lived intermediate child, so the UI thread blocks for one `fork()` and no zombie is left.
+- **Pillar 3**: no impact — the validator does not throw beyond `std::string` allocation. Invalid UTF-8 after the scheme becomes U+FFFD in the wide conversion (no `MB_ERR_INVALID_CHARS`), which cannot change the already-checked ASCII scheme or introduce a backslash or control character.
 - **Pillar 4**: no impact.
 
 ## Perf-review-system gates
@@ -56,11 +56,13 @@ N/A — no over-cap file is split.
 ## Risks / non-goals
 
 - Links that used to open and are now refused: `https:\\host` and other malformed forms, URLs with spaces or control characters. These are not valid web addresses; the toast says why.
+- `mailto:` links must carry an address before any `?` (so the RFC 6068 form `mailto:?to=a@b` is refused), and any `attach` / `attachment` / `file` / percent-encoded parameter name is refused, because several mail clients pre-attach a local file from it.
+- The Markdown preview opens links via the OS directly, not through a host `OpenUrl` callback (unchanged from before, but now on every platform and gated).
 - Non-goal: the file-type policy for "open attachment in system viewer" (a downloaded file with an attacker-chosen name). Flagged for follow-up.
 
 ## Verification
 
-- `SmatchetTests` doctest table for the validator.
+- Doctest table for the validator in both `SmatchetTests` and the Linux `SmatchetTsanTests` subset; `MarkdownPreviewPlan.test.cpp` stubs `ExternalUrlOpen::Open` like its other render-only symbols.
 - Linux build of `SmatchetStandalone` + tests; Windows / DX12 build via CI.
 
 ## Implementation log

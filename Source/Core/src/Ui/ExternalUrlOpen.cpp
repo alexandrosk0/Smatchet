@@ -21,6 +21,9 @@
 #include <windows.h>
 #include <shellapi.h>
 #elif defined(__APPLE__) || defined(__linux__)
+#include <cerrno>
+#include <sys/types.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #endif
 
@@ -31,7 +34,7 @@ using smatchet::urlpolicy::ExternalUrlVerdict;
 
 #if defined(__APPLE__) || defined(__linux__)
 
-// SMATCHET_DEVIATION(rule=duplication; reason=deliberate file-local twin of the no-shell launcher in AttachmentAppUpdateService.cpp — each TU keeps its own copy so neither grows a header dependency on the other for a ten-line fork-exec wrapper; moving the AppController copy into the shared URL opener re-hashed the grandfathered pair, not a new copy-paste; owner=orchestrator; revisit=when a shared process-spawn utility header exists)
+// SMATCHET_DEVIATION(rule=duplication; reason=file-local no-shell launcher, a twin of the one in AttachmentAppUpdateService.cpp — this copy now double-forks and reaps its child so a link click leaves no zombie; neither TU grows a header dependency on the other for a short fork-exec wrapper; owner=orchestrator; revisit=when a shared process-spawn utility header exists)
 bool LaunchCommandNoShell(const char* exe, const std::string& arg) {
 
     if (!exe || arg.empty()) {
@@ -39,6 +42,8 @@ bool LaunchCommandNoShell(const char* exe, const std::string& arg) {
         return false;
     }
 
+    // Double fork: the intermediate child exits at once and is reaped here, so a link click never leaves a
+    // zombie; the grandchild running the opener is re-parented to init. The wait is for one fork() only.
     const pid_t child = fork();
 
     if (child < 0) {
@@ -48,12 +53,25 @@ bool LaunchCommandNoShell(const char* exe, const std::string& arg) {
 
     if (child == 0) {
 
-        execlp(exe, exe, arg.c_str(), static_cast<char*>(nullptr));
-
-        _exit(127);
+        const pid_t grandchild = fork();
+        if (grandchild == 0) {
+            execlp(exe, exe, arg.c_str(), static_cast<char*>(nullptr));
+            _exit(127);
+        }
+        _exit(grandchild < 0 ? 1 : 0);
     }
 
-    return true;
+    int status = 0;
+    pid_t waited = -1;
+    do {
+        waited = waitpid(child, &status, 0);
+    } while (waited < 0 && errno == EINTR);
+
+    if (waited < 0 && errno == ECHILD) {
+        // SIGCHLD set to SIG_IGN elsewhere: the kernel reaped the child itself; the launch went ahead.
+        return true;
+    }
+    return waited == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
 #endif
@@ -94,6 +112,11 @@ void ReportRefusal(const std::string& url, const ExternalUrlCheck& check, const 
         ToastLinkNotOpened(SmatchetLocalization::Format(
             "openurl.refused.scheme", "Links starting with \"%s:\" are not opened. Use an https:// or http:// link.",
             LinkSnippet(check.scheme, 32).c_str()));
+        return;
+    case ExternalUrlVerdict::MailtoAttachment:
+        ToastLinkNotOpened(
+            SmatchetLocalization::T("openurl.refused.mailto_attach",
+                                    "This email link asks to attach a file from your computer, so it was not opened."));
         return;
     default:
         ToastMalformedLink();

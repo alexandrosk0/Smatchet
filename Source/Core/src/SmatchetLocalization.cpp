@@ -2157,6 +2157,8 @@ const TranslationEntry kEntries[] = {
     {"openurl.refused.malformed",
      "This link is not a valid web or email address, so it was not opened. Check the link text.",
      u8"Ce lien n'est pas une adresse web ou e-mail valide, il n'a donc pas été ouvert. Vérifiez le texte du lien."},
+    {"openurl.refused.mailto_attach", "This email link asks to attach a file from your computer, so it was not opened.",
+     u8"Ce lien e-mail demande de joindre un fichier de votre ordinateur, il n'a donc pas été ouvert."},
     {"openurl.failed", "Windows could not open the link. Copy it and paste it into your browser.",
      u8"Windows n'a pas pu ouvrir le lien. Copiez-le et collez-le dans votre navigateur."},
     {"openurl.failed.generic", "The system could not open the link. Copy it and paste it into your browser.",

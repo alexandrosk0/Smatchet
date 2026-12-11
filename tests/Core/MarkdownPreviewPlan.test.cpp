@@ -32,6 +32,11 @@ void DrawColoredCppText(const char*) {
     // No-op — only called from RenderPlan which we don't exercise here.
 }
 
+namespace ExternalUrlOpen {
+// Link clicks happen only inside RenderPlan, which these tests never reach; refuse everything.
+bool Open(const std::string&, const char*) { return false; }
+} // namespace ExternalUrlOpen
+
 namespace {
 
 using namespace MarkdownPreviewRender;

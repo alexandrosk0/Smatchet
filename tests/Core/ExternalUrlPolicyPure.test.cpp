@@ -93,6 +93,7 @@ TEST_CASE("ExternalUrlPolicy: hostile links from ticket text are refused") {
         {"mailto:x@evil.example?FILE=/etc/passwd", ExternalUrlVerdict::MailtoAttachment},
         {"mailto:x@evil.example?%61ttach=/etc/passwd", ExternalUrlVerdict::MailtoAttachment},
         {"mailto:x@evil.example?attach", ExternalUrlVerdict::MailtoAttachment},
+        {"mailto:x@evil.example?subject=x?attach=/etc/passwd", ExternalUrlVerdict::MailtoAttachment},
         // Lookalikes that never reach a scheme.
         {"https\xEF\xBC\x9A//example.com", ExternalUrlVerdict::NoScheme},  // fullwidth colon U+FF1A
         {"\xEF\xBB\xBFhttps://example.com", ExternalUrlVerdict::NoScheme}, // BOM before the scheme
