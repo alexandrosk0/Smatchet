@@ -174,6 +174,7 @@ struct PaletteThreading : IAppThreading {
 TEST_CASE("AppController::BeginClosing turns IsShuttingDown on before the host joins the plugin workers (#2698)") {
     smatchet_tests::OfflineQueueTestEnvGuard env;
     std::atomic<bool> workerSawClosing{false};
+    std::atomic<bool> workerRan{false};
     {
         AppController app;
         CHECK_FALSE(app.IsShuttingDown());
@@ -184,7 +185,16 @@ TEST_CASE("AppController::BeginClosing turns IsShuttingDown on before the host j
         app.BeginClosing();              // idempotent
         CHECK(app.IsShuttingDown());
         // The pool still runs and joins its workers: closing stops sends, not the work that queues them.
-        app.LaunchBackgroundTask([&app, &workerSawClosing]() { workerSawClosing.store(app.IsShuttingDown()); });
+        app.LaunchBackgroundTask([&app, &workerSawClosing, &workerRan]() {
+            workerSawClosing.store(app.IsShuttingDown());
+            workerRan.store(true);
+        });
+        // Wait for the body: a worker that first runs after ~AppController sets its own flag skips it (#2700).
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!workerRan.load() && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::yield();
+        }
+        REQUIRE(workerRan.load());
     } // ~AppController joins the task
     CHECK(workerSawClosing.load());
 }
