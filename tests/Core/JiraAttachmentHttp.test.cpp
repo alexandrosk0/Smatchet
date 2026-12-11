@@ -157,7 +157,8 @@ TEST_CASE("JiraClient::UploadIssueAttachment posts the file under its base name"
         CHECK(seen->AtlassianToken == "no-check");
     }
     SUBCASE("a zero-byte file with a non-ASCII name uploads") {
-        const std::string name = "\xC3\xBC" "ber.txt"; // "über.txt"
+        const std::string name = "\xC3\xBC"
+                                 "ber.txt"; // "über.txt"
         const std::string path = WriteFile(guard, name, std::string());
         const auto result = client.UploadIssueAttachment("SMT-1", path);
         REQUIRE(result.has_value());

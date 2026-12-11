@@ -588,8 +588,7 @@ bool JiraClient::ResolveAttachmentUploadCap(const TrackerConfig& cfg, std::uint6
         const std::shared_ptr<std::atomic<bool>> cancelTok = mutationCancel_;
         const std::function<bool()> cancelled =
             cancelTok ? std::function<bool()>([cancelTok]() { return cancelTok->load(); }) : std::function<bool()>();
-        const cpr::Response response =
-            TrackerGetLogged("JiraClient", url, BuildTrackerHeaders(cfg, false), cancelled);
+        const cpr::Response response = TrackerGetLogged("JiraClient", url, BuildTrackerHeaders(cfg, false), cancelled);
         smatchet::jira::JiraAttachmentMeta meta;
         std::string parseErr;
         const bool parsed =

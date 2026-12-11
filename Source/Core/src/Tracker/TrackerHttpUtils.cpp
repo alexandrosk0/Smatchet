@@ -394,13 +394,13 @@ TrackerMultipartUpload TrackerPostMultipartFileLogged(const char* clientName, co
     // That byte must be NUL: libcurl reads a zero-length buffer part up to its first NUL.
     static const unsigned char kNoBytes[1] = {0};
     const unsigned char* first = bytes.empty() ? kNoBytes : bytes.data();
-    cpr::Multipart multipart = buffered
-                                   ? cpr::Multipart{cpr::Part(partName, cpr::Buffer(first, first + bytes.size(),
-                                                                                    std::string(uploadName)))}
-                                   : cpr::Multipart{cpr::Part(partName, uploadName, cpr::File{absolutePath})};
-    out.Response = cpr::Post(cpr::Url{url}, headers, multipart, MakeTrackerRedirectPolicy(),
-                             cpr::ConnectTimeout{connectMs}, cpr::Timeout{overallTimeoutMs}, MakeTrackerSslOptions(),
-                             progress);
+    cpr::Multipart multipart =
+        buffered
+            ? cpr::Multipart{cpr::Part(partName, cpr::Buffer(first, first + bytes.size(), std::string(uploadName)))}
+            : cpr::Multipart{cpr::Part(partName, uploadName, cpr::File{absolutePath})};
+    out.Response =
+        cpr::Post(cpr::Url{url}, headers, multipart, MakeTrackerRedirectPolicy(), cpr::ConnectTimeout{connectMs},
+                  cpr::Timeout{overallTimeoutMs}, MakeTrackerSslOptions(), progress);
     out.OverCap = overCap->load();
     NetworkUsageTracker::Instance().Record(HttpTrafficKind::Tracker, approxBytes, out.Response);
     LogTrackerHttpResult(clientName, "POST", url, out.Response);
