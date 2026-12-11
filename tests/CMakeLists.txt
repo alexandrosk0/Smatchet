@@ -84,6 +84,9 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         Core/SmatchetWorklogSubmitPure.test.cpp
         # The dialog scope's caret return (Ui/DialogKeysPure.h; header-only, ImGui-free).
         Core/DialogKeysPure.test.cpp
+        # The OS file-drop seam's routing (Ui/FileDropRoutingPure.h; ImGui-free).
+        Core/FileDropRoutingPure.test.cpp
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/FileDropRoutingPure.cpp"
         # The grid search box's mode decision (header-only; reuses ExtractIssueKeyPrefix and the key parsers).
         Core/GridSearchInputClassifier.test.cpp
         # The facet chips' decisions (header-only Ui/GridFacetChipsPure.h).
@@ -1950,6 +1953,10 @@ add_executable(SmatchetTests
     # and payload TUs, CompactDateFormatPure) are already linked into SmatchetTests.
     Core/GridPastePure.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/GridPastePure.cpp"
+    # The OS file-drop seam's routing (Ui/FileDropRoutingPure.h, input UX Wave 3 attachments S6): rect edges, the
+    # top-window and modal rules, the one-frame wait, first claimant wins, the unclaimed fallback. ImGui-free.
+    Core/FileDropRoutingPure.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/FileDropRoutingPure.cpp"
     # UX-critique triple-check — live-toast stack bound (SmatchetToastManager::Push evicts
     # oldest past MaxLiveToasts(); sticky error toasts never expire so the bound is load-
     # bearing). Push/LiveCount never touch ImGui; SmatchetToast.cpp already links here.
