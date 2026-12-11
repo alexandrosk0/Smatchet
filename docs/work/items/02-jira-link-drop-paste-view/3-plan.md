@@ -1,0 +1,353 @@
+# 02 · Open dragged or pasted Jira links as a view — Plan
+
+Implements `2-design.md` (components C1–C9) for `1-specification.md`. Written to the shape of the
+plan template (`docs/plans/active/_plan-template.md`); sections that do not apply say why. Paths
+are relative to `Source/Core/` unless they start with another top-level directory.
+
+## Context
+
+A Jira link that arrives from outside (a chat message, an e-mail, a browser tab) cannot be opened
+in Smatchet today: a paste with no cell selected does nothing, a dragged link is refused by
+Windows and produces "File not opened" on Linux. After this lands, dropping or pasting Jira links
+opens them as a saved view in a new pane, and a link to another Atlassian Cloud site can add that
+site with one consented click.
+
+## Approach
+
+Three pure units carry every decision made on untrusted input (`jira_links`, `droptext`,
+`linkgesture` predicates), so they are unit-tested, fuzzed and built in the TSan subset on Linux.
+A UI-thread state machine drives the existing machinery (extra Jira sites, `PaneAddRequest`,
+`switchActiveJiraSite`, the per-pane sync) from latched session state. One new Win32 TU registers
+the OLE drop target the attachments plan specified as contract 20, widened to accept text.
+
+## Interface contracts
+
+Signatures are in the design; this is the list of shared surfaces that change.
+
+1. **New** `smatchet::jira_links` (`include/Tracker/JiraLinkGesturePure.h`) — design C1.
+2. **New** `smatchet::droptext` (`include/DroppedTextPure.h`) — design C2.
+3. **New** host seam `smatchet::ui::PostLinkTextDrop`, `OsDropAcceptable`,
+   `LinkTextDropAcceptable` (`include/Ui/SmatchetLinkGesture.h`) — design C3.
+4. **`Views`** gains `AddOrFindInBucket` and `FindInBucket` (`include/Views.h`) — design C5. No
+   `ViewDefinition` or views-file shape change.
+5. **`smatchet::sync::SyncSessionStats`** gains `TrackerErrorKind ErrorKind` (additive, default
+   `None`). Hop by hop: `TrackerIssueFetchSummary::Error.Kind` →
+   `TicketSyncService` active-session `FetchErrorKind` (same mutex as `FetchErrorTransient`) →
+   the recorded stats → `AppController::GetPaneLastSyncSessionStats` (returns the struct by value;
+   no signature change) → `linkgesture::ResolveFirstFetch`.
+6. **`sync.stats` command output** gains the string key `errorKind` (additive MCP/CLI wire change;
+   `docs/guides/mcp.md` and `docs/guides/cli.md` updated where they list the fields).
+7. **`smatchet::FileDropTargetSink`** and `InstallFileDropTarget` / `RemoveFileDropTarget` /
+   `FileDropTargetActive` (`include/Win32FileDropTarget.h`): the attachments plan's contract 20,
+   widened by `Text`, `Blocked`, `TextBlocked` — design C8. That plan is edited in this PR.
+8. **`UiDrawSession`** gains `linkGesture`, `lastPaneAddCreatedId`, `preferencesRevealJiraHost`
+   (in memory only).
+9. **Persisted configuration**: an added site is an ordinary `JiraBackends` extra with empty
+   e-mail and token. No format change.
+
+No `ITracker*` role interface, Lua binding or new command is added.
+
+## Files to modify
+
+### Tracker (strict zone)
+1. `include/Tracker/JiraLinkGesturePure.h` — **new**, C1.
+2. `src/Tracker/JiraLinkGesturePure.cpp` — **new**, C1 (about 320 lines; tokeniser, authority
+   grammar, classify, plan, JQL and name builders, each its own function under the 120-line and
+   30-branch caps).
+
+### Sync and Commands (strict zones)
+3. `include/Sync/SyncSessionStats.h` — `ErrorKind`.
+4. `include/Sync/TicketSyncService.h`, `src/Sync/TicketSyncService.cpp` — carry, reset and copy
+   the kind beside `FetchErrorTransient` (about ten one-line edits; the TU is already over 1,200
+   lines, no logic is added to it).
+5. `src/Commands/Builtin/BuiltinCommands_Sync.cpp` — `errorKind` in `sync.stats`.
+
+### Views
+6. `include/Views.h`, `src/Views.cpp` — `AddOrFindInBucket`, `FindInBucket` (C5).
+
+### Core root
+7. `include/DroppedTextPure.h`, `src/DroppedTextPure.cpp` — **new**, C2.
+8. `include/Win32FileDropTarget.h`, `src/Win32FileDropTarget.cpp` — **new**, C8.
+9. `src/Win32PickFiles.cpp` — `needUninit = SUCCEEDED(coinit)`.
+10. `src/SmatchetLocalization.cpp` — the `link_gesture.*` rows (English and French).
+
+### Ui
+11. `include/Ui/SmatchetLinkGesture.h`, `src/Ui/SmatchetLinkGestureDrop.cpp` — **new**, C3.
+12. `include/Ui/LinkGestureSession.h` — **new**, C4 (plain data and pure predicates).
+13. `src/Ui/SmatchetLinkGestureUi.cpp` — **new**, C4 and C9 (state machine steps, the two
+    dialogs, the paste hook, toast composition; no `AppController.h`).
+14. `src/Ui/SmatchetViewsDashboardUi_LinkView.cpp` — **new**, `SmatchetUI::addOrReuseLinkView`.
+15. `include/Ui/SmatchetUI.h` — four private members.
+16. `include/Ui/SmatchetUiSession.h` — the three session fields.
+17. `src/Ui/SmatchetUI.cpp` — `DrawScope` at the top of `Draw`; `applyPendingLinkGesture` after
+    `applyPendingViewDelete`; `noteLinkGesturePasteChord` and `drawLinkGestureDialogs` at the end
+    of the desktop path; `SetLinkTextDropAcceptable(false)` on the mobile path.
+18. `src/Ui/SmatchetGridPaneWindows.cpp` — the pane-add wrapper records
+    `d.lastPaneAddCreatedId`; `serviceLinkGestureWatches`; `linkGestureSiteSwitchSafe`.
+19. `src/Ui/SmatchetFileDrop.cpp` — `PostFileDrop` runs `SplitDroppedEntries` first.
+20. `src/Ui/SmatchetPreferencesUi_Shell.cpp`, `src/Ui/SmatchetPreferencesUi_detail.h` —
+    `OpenPreferencesAtJiraSite`, `ConsumePreferencesRevealRow`, `PreferencesNoteJiraSiteAdded`.
+21. `src/Ui/SmatchetPreferencesUi.cpp` — two reveal call sites, and the reset clears the request.
+
+### Standalone host
+22. `Source/Standalone/StandaloneBoot_detail.h`, `Source/Standalone/StandaloneBoot_detail.cpp` —
+    `InstallFileDrop` / `RemoveFileDrop`; `MarkdownFileDropCallback` returns early while the
+    target is active.
+23. `Source/Standalone/StandaloneTouchBridge.cpp` — call the two helpers from the bridge
+    install and uninstall.
+24. `Source/Standalone/StandaloneAppBootstrap.cpp` — `TeardownPartialBoot` uninstalls the bridges
+    before the window is destroyed.
+25. `Source/Standalone/main.cpp` — the same on the `InitAppAndPlugins` failure path (one line).
+
+### Tests and test support
+26. `tests/Core/JiraLinkGesturePure.test.cpp`, `tests/Core/DroppedTextPure.test.cpp`,
+    `tests/Core/LinkGestureSession.test.cpp`, `tests/Core/ViewsAddOrFindInBucket.test.cpp`,
+    `tests/Core/Win32FileDropTarget.test.cpp` (body under `_WIN32`) — **new**.
+27. `tests/Core/TicketSyncService.test.cpp` — an `Auth` fetch yields `ErrorKind == Auth`.
+28. `tests/CMakeLists.txt` — each new test with the production `.cpp` it needs in `SmatchetTests`;
+    the three pure ones also in `SmatchetTsanTests`; `shell32` beside `ole32` for the test
+    executable if the Windows link asks for it.
+29. `tests/fuzz/fuzz_jira_link_gesture.cpp`, `tests/fuzz/fuzz_dropped_text.cpp`,
+    `tests/fuzz/CMakeLists.txt`, seed corpora under `tests/fuzz/corpus/` — **new**.
+30. `tests/support/RequestedDomainLog.h` — **new**; `tests/support/FakeTrackerClient.h` records
+    the domain of each call into it.
+31. `tests/support/JiraFakeTrackerFixture.cpp` — a `fetchErrorKind` fixture key;
+    `tests/fixtures/jira_backend/link-gesture-basic.json`,
+    `tests/fixtures/jira_backend/link-gesture-auth-reject.json` — **new**.
+32. `tests/ui/jira_link_gesture.test.cpp` — **new**; `tests/ui/CMakeLists.txt`,
+    `tests/ui/ui_tests_registry.cpp`.
+33. `scripts/dev/test-ui-jira-link-gesture.sh` — **new** driver (the deterministic-backend driver
+    with this group's filter and fixtures, plus the sentinel scan of the session log);
+    `.github/workflows/build-and-test.yml` — the driver joins the bucket-E loop.
+34. `scripts/dev/perf-scenario-map.json` — the new TUs map to `idle`.
+
+### Docs
+35. `docs/plans/active/input-ux-w3-attachments-drop-paste.md` — contract 20 and items 38, 40, 41
+    marked implemented by this item with the three deviations; item 39 retired; the S6b handoff
+    reduced to what is left (design C8).
+36. `docs/guides/keyboard-shortcuts.md` — Ctrl+V / Shift+Insert with no selection opens Jira
+    links; the consent dialog's keys.
+37. `docs/CONTEXT.md` — the terms *link gesture* and *additional Jira site*, if the
+    `grill-with-docs` pass confirms them.
+38. `Source/Core/src/Tracker/README.md` and the Ui orientation, where the subsystem-docs gate asks
+    for a touch.
+
+## Existing utilities reused
+
+- `TrackerParseExplain::ParseIssueReference`, `LooksLikeProjectIssueKey`
+  (`include/Tracker/TrackerFieldValueParseExplain.h`) — the path and query readers.
+- `tracker_jql::QuoteLiteral` (`include/Tracker/JqlEscape.h`).
+- `jira_backends::AddExtra`, `FindByHost` (`include/Config/JiraBackendInstancesPure.h`) —
+  `AddExtra` gets its first production caller.
+- `PaneAddRequest` and its consumer (`include/GridPane.h:38`,
+  `src/Ui/SmatchetGridPaneWindows.cpp:134`); `SmatchetUI::switchActiveJiraSite`.
+- `clipboard::ParseDropFilesBlock`, `clipboard::Utf16ToUtf8Strict`
+  (`include/ClipboardImagePure.h`).
+- `SmatchetDialogScope.h` (`BeginDialog`, `ConfirmFooter`, `ConsentFooter`),
+  `SmatchetToastManager::Push`, `SmatchetLocalization::T` / `Format`.
+- The `RenderPre` context-hook pattern of `SmatchetToastManager::HandleUndoShortcut`
+  (`src/Ui/SmatchetToast.cpp:146`); the `QueryRejectWatch` guard
+  (`include/Ui/GridSearchBoxPure.h:240`).
+- `ui::PostFileDrop` / `PostFileDragOver` / `PostFileDragLeave` (`include/Ui/SmatchetFileDrop.h`).
+
+## Extraction sizing
+
+N/A — nothing is extracted or split; all logic goes to new TUs.
+
+## UX Pillar callouts
+
+- **Pillar 1:** with no gesture pending the cost is two reads at the top of `Draw` and, at its
+  end, two modifier-key reads plus one flag write. No per-cell or per-row code is touched.
+- **Pillar 2:** no new blocking call. The only save is the existing blocking `ConfigManager::Save`
+  inside `switchActiveJiraSite`. The OLE target calls into the drag source (`QueryGetData` at
+  `DragEnter`, one `GetData` at the drop), on the UI thread as the protocol requires, each marked
+  with its `est-latency`; the OS drag cursor is the cue. The new pane shows the grid's normal
+  loading cue.
+- **Pillar 3:** every input is bounded before it is parsed; the parser and the two decoders are
+  fuzzed; the OLE data object is treated as hostile (design § Trust boundary checklist).
+- **Pillar 4:** both dialogs are keyboard-complete through the dialog scope (Esc, Enter, Tab).
+- **Pillar 6:** the view and pane exist offline and show cached rows; no loading-only state is
+  added; adding a site offline is a configuration write only.
+
+## Perf-review-system gates
+
+1. **PR-fast CI** — fires: `idle` (the per-frame gates) and `priority-grid-scroll` (the pane
+   windows TU). The map gains the new TUs (item 34).
+2. **Pillar 2 static scanner** — no new sync I/O reachable from `ImGui::*`. The OLE calls are
+   reached from the message pump and are annotated.
+3. **Dispatcher drain** — not touched.
+4. **Visible-cue harness** — no new stall path over 100 ms.
+5. **Marker inventory** — no new `SMATCHET_UI_PERF_SCOPE` marker.
+
+Pre-push: the perf guide's gate-check against `idle`, on a machine that can run it (not this
+authoring tier; the PR-fast lane is the check of record).
+
+## Risks / non-goals
+
+Design § Risks and residuals, plus:
+
+- **Gates this diff meets:** `app-controller-fan-in` (the gesture TU must not include
+  `AppController.h`; the two helpers that need it live in `SmatchetGridPaneWindows.cpp`),
+  `tu-line-ceiling` (advisory on the five touched over-size TUs), `duplication` (the lock and
+  medium guards in the Win32 TU are written once there, not copied from the clipboard TU's bodies),
+  `no-ui-include-in-domain` (the Tracker unit includes nothing from `Ui/`), `include-cycle`,
+  `function-too-long` / `function-too-branchy`, the test-delta gate (Windows-only code is covered
+  on Windows CI only).
+- **Save format:** none changes. **MCP wire:** one additive key. **Localization:** new keys only.
+- **Non-goals:** the spec's Out of scope list.
+
+## Implementation handoff
+
+One branch, `claude/jira-link-drop-paste-view`. **PR shape:** one PR for the feature. If the file
+count would pass CodeRabbit's review ceiling, it splits along the one clean seam: PR A = S1–S5 and
+S8 (paste, the X11 drop, everything testable without Windows), PR B = S6–S7 (the Windows drop
+target and host wiring), each naming the split in its body.
+
+- **S1 — parser.** Owner: Tracker. Write set: items 1, 2, the parser test, its fuzz target, the
+  CMake lists. Decisions: own authority grammar; `ParseIssueReference` for the key only; own
+  list-form `BuildKeyInJql`. Order: first.
+- **S2 — error kind and test seams.** Owner: Sync (the Commands line rides with it because the
+  field and its wire exposure land together). Write set: items 3–5, 27, 30, 31. Inventory:
+  `TicketSyncService.cpp` at the `FetchErrorTransient` set, resets, copy and stats record.
+  Order: independent of S1; before S5.
+- **S3 — views insert.** Owner: Ui (the views store follows the Ui leaf's latch rule). Write set:
+  item 6 and its test. Decisions: never activates; reuse by exact query; the active-bucket path is
+  top-of-Draw only. Order: before S5.
+- **S4 — drop helpers.** Owner: Core root, under the Ui leaf's rules. Write set: item 7, its test
+  and fuzz target. Order: before S5 and S6.
+- **S5 — UI pipeline.** Owner: Ui. Write set: items 10–21, 32–34, the session test. Decisions:
+  design C3–C6 and C9 as written; the dialog only writes `consent`; every configuration, view and
+  pane mutation runs at the top of `Draw`; no blocking call added. Order: after S1–S4.
+- **S6 — Windows drop target.** Owner: Core root, under the Ui leaf's rules. Write set: items 8,
+  9, the Windows test, `tests/CMakeLists.txt`. Decisions: design C8. Order: after S4 and S5's seam
+  header. `security-review` before the PR is marked ready.
+- **S7 — standalone host.** Owner: Standalone (light zone, no leaf). Write set: items 22–25.
+  Order: after S6.
+- **S8 — docs.** Items 35–38; `Spawned.md`; `QA.md` generated from § QA at implementation end.
+
+Every slice ends with the gates this tier can run (`test-lint-rules.sh --diff origin/develop`,
+the doc suite, the posix core check, the TSan subset, the fuzz targets) and a `code-review` pass
+before its commit; the whole diff gets `security-review`. This plan's § Implementation log,
+§ Deviations and § Verification (actual) are filled as slices land.
+
+## Verification
+
+Bucket letters per the `test-authoring` skill.
+
+| Acceptance | Automated | Manual (§ QA) |
+|---|---|---|
+| A1 | E `Paste_TwoFirstSiteLinks_CreatesViewAndFocusedPane`; A parser tables | Paste |
+| A2 | E `Paste_WithActiveCell_DoesCellPaste_NoView`, `Paste_InTextField_InsertsText_NoView`, `ShiftInsert_SameGating`; A `GridHasNoSelection` | Paste |
+| A3 | E `Paste_NoJiraLink_NoChange`, `Drop_TextWithoutLink_Silent`, `Drop_MdFile_OpensPlanDocs`, `Drop_FileOnAttachmentZone_Staged`; A `SplitDroppedEntries` table | Windows drag |
+| A4 | E `UnknownCloudHost_Consent_NoCallBeforeAdd_ThenAddSiteSavesExtra` (the `RequestedDomainLog` recorder: empty for the host before, present after; configuration unchanged before) | Second site |
+| A5 | A host table (user-info, suffix, bare `atlassian.net`, IPv4, IPv6 literal, port, punycode, trailing dot, `%`, backslash, upper case, 253+ bytes, embedded control bytes, `http`); A plan table incl. first site not Cloud; fuzz invariants; E `UnknownNonCloudHosts_NoAddSite_NoConfigWrite` | — |
+| A6 | A site-choice table; E `TwoSites_ActiveWins_OthersReported` | — |
+| A7 | A cap tables (64 KiB cut drops the cut token, 201 URLs, 8193-byte token, key count at 511 bytes, key 65 + 11); fuzz `fuzz_jira_link_gesture` (asserts: Cloud hosts match the exact shape, every key matches the key shape, query ≤ 511 bytes, counts ≤ caps) and `fuzz_dropped_text`; E `OverCaps_CutAndReported` | — |
+| A8 | A `BuildKeyInJql` sorted; A `AddOrFindInBucket` reuse; E `SameKeysOtherOrder_ReusesView` | Paste |
+| A9 | A `ResolveFirstFetch` table; A sync-service `Auth` kind; E `AuthRejectOnFirstFetch_ShowsDialog` + the driver's sentinel scan of the session log | Second site |
+| A10 | A (Windows) the drop target through a fake `IDataObject`: file drop forwarded with one leave; zero `GetData` while hovering; URL format preferred over text; files win over text; move-only gives none; blocked predicates give none; failed `GetData`; wrong `tymed`; oversize block truncated; call from another thread; elevated declines; double install; remove restores `WS_EX_ACCEPTFILES`; install after remove | Windows drag |
+| A11 | Perf PR-fast `idle` | — |
+| A12 | E `OpenPreferences_FromUnknownHost_NoPrefill`, `KnownSelfHostedInheritingRow_SwitchRefused`; A plan table | — |
+| A13 | E `KnownSiteSwitch_WithPendingGridEdits_WaitsThenGivesUp` | — |
+
+Further bucket-E cases: `ConsentDialog_EnterEsc_Cancel_EarlyClickIgnored`,
+`ConsentDialog_ClosedFromOutside_IsCancel`, `DropWhileDialogOpen_Refused`,
+`AddSite_WithPreferencesOpen_RowSurvivesSave`, `MobileMode_DiscardsGesture`,
+`X11UrlDrop_OpensView_UrlEndingMd_NotOpenedAsFile` (through `PostFileDrop`).
+
+- **Build gate:** the dual-target build (`SmatchetStandalone`, `SmatchetCore_DX12`) and the test
+  rig on Windows CI; the posix core check, TSan subset and fuzz smoke on Ubuntu CI.
+- **Authoring tier:** lint and doc gates, the posix core check, the TSan subset and the fuzz
+  targets run before each push. The doctest rig, bucket E and all Windows code are validated by
+  CI, which is the check of record for them.
+- **Doc validation:** `scripts/dev/test-docs.sh` green; `work_item_lint.py --all`.
+- **Plan stress-test:** `grill-with-docs` against `docs/CONTEXT.md` and `docs/adr/` at the start
+  of S8, recorded in § Verification (actual).
+- **Manual residue:** a real OS drag cannot be synthesised by the UI test engine; the residue is
+  § QA, and the follow-up (an in-process `DoDragDrop` source for the Windows UI lane) is captured
+  in `Spawned.md`.
+
+### Probes
+
+Claims the design could not verify where it was written, and who settles each.
+
+| # | Claim | Settled by |
+|---|---|---|
+| 1 | A pane's first sync on a site that rejects the key ends with stats of kind `Auth` (not swallowed by the connectivity probe) | S2 doctest; S5 bucket E on Windows CI |
+| 2 | A queued pane-bound Jira edit would be sent to the new site after a switch | Code read in S5 (the Jira edit dispatch); bucket E A13 |
+| 3 | `OleInitialize` and `RegisterDragDrop` succeed inside the test process and on a hidden window | Windows CI (S6 tests) |
+| 4 | `shell32` / `advapi32` resolve for the test executable and the DX12 library | Windows CI |
+| 5 | The new bucket-E driver runs and its sentinel scan passes in the CI loop | Windows CI |
+| 6 | `WM_DROPFILES` stops under a registered target; file drops behave as before | QA Windows drag |
+| 7 | Browser link drags offer `UniformResourceLocatorW` / Unicode text, no `CF_HDROP`, and a copy or link effect | QA Windows drag |
+| 8 | OLE delivers no drag callback to the window while the file picker is open | QA Windows drag |
+| 9 | GLFW on X11 delivers a browser link drag as an `https://…` path | QA Linux drag |
+| 10 | The `RenderPre` hook fires under the Unreal host | QA Unreal |
+| 11 | No assertion when the process exits early with the target registered | QA Windows drag |
+
+## QA
+
+### Paste
+
+- With a Jira grid pane focused and no cell selected, copy two issue links from your Jira site and press Ctrl+V: a `Links: …` view appears in the Views list and opens in a new focused pane showing those two issues.
+- Paste the same two links again in the other order: the same view is reused and no second one appears in the Views list.
+- Click a grid cell, then paste the links: the cell paste runs as before and no view is created.
+- Click into the grid's search box and paste the links: they are inserted as text and no view is created.
+- Copy a paragraph of ordinary text with no link and press Ctrl+V with no cell selected: nothing happens.
+
+### Second site
+
+- Paste a link to an Atlassian Cloud site Smatchet is not set up for, where your account has access: the dialog names that host and your first site, **Cancel** has the keyboard, and **Add site** cannot be clicked for the first moment.
+- Press Esc: nothing changed in Preferences > Tracker and no view was created.
+- Paste it again and choose **Add site**: the site appears under Preferences > Tracker as an additional site with empty e-mail and token, it is the active site, and the view opens.
+- Paste a link to an Atlassian Cloud site where your account has no access and choose **Add site**: after the first fetch the dialog says the key was not accepted and **Open Preferences** brings that site's row into view.
+- Paste a link to a host that is not `<name>.atlassian.net`: the dialog has no **Add site** button, and **Open Preferences** leaves the add-site box empty.
+
+### Windows drag
+
+- Drag an issue link from Chrome or Edge onto the standalone window: the cursor shows a copy or link badge and the view opens.
+- Drag an issue link from Firefox onto the window: the view opens.
+- Select a sentence that contains an issue link in a web page and drag the selection onto the window: the view opens.
+- Drag a `.md` file from Explorer onto the window: it opens in Plan Docs as before.
+- Drag a file from Explorer onto the new-issue draft row or the comments window: it is staged as an attachment as before.
+- With the consent dialog open, drag a link onto the window: the cursor shows the no-drop sign.
+- Open the file picker (attach a file), and while it is open drag a link onto the main window behind it: nothing happens and the app stays responsive.
+- Run Smatchet as administrator and drag a `.md` file from Explorer: it still opens in Plan Docs; a dragged link is refused.
+- Close the app normally after these drags: it exits without an error dialog.
+
+### Linux drag
+
+- On an X11 session, drag an issue link from Firefox onto the standalone window: the view opens.
+- Drag a link to any non-Jira page onto the window: nothing happens and no "File not opened" message appears.
+
+### Unreal
+
+- In the Unreal plugin, focus a Jira grid pane with no cell selected and press Ctrl+V with issue links on the clipboard: the view opens in a new pane.
+
+## Open questions
+
+None for implementation. The proposals P1–P9 in the specification are decided at the
+pre-implementation sign-off.
+
+## Out of scope (flagged, not designed)
+
+The specification's Out of scope list. Captured for later in `Spawned.md` when implementation
+starts: a view that remembers its Jira site; pruning or capping `Links:` views; reading `.url`
+shortcut files; the pre-Unicode `DROPFILES` form; an in-process drag source for the Windows UI
+lane; a lint that fails when the Preferences add-site buffer is written outside the Preferences
+TUs; hoisting one strict authority parser shared with the field-icon origin check.
+
+Deferral residue-sweep: before close, grep `**/CONTEXT*.md`, `docs/adr/`, the agent layer's
+prompts and `docs/self-improvement/categories/` for references to anything deferred here.
+
+## Implementation log
+
+*(filled as slices land)*
+
+## Deviations from plan
+
+*(filled as slices land)*
+
+## Verification (actual)
+
+*(filled as slices land)*
