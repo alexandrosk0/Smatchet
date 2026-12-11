@@ -198,8 +198,6 @@ bool Arm(ImGuiTestContext* ctx) {
 void Disarm(ImGuiTestContext* ctx) {
     ctx->PopupCloseAll();
     ctx->RunFlags &= ~ImGuiTestRunFlags_EnableRawInputs;
-    // Do not leave the touch layout behind for the suites that run after this one.
-    Router(ctx)->ResetTouchSizingForTesting();
     ctx->Yield(2);
 }
 
@@ -207,6 +205,14 @@ ImGuiTest* Register(ImGuiTestEngine* engine, const char* name) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "TouchGestures", name);
     t->UserData = &g_touch;
     t->GuiFunc = TouchGuiFunc;
+    // Auto touch sizing is sticky for the session. Teardown runs even after a failed check returned
+    // early, so a tap here never leaves the touch layout to the suites that run after this one.
+    t->TeardownFunc = [](ImGuiTestContext* ctx) {
+        if (TouchInputRouter* router = Router(ctx)) {
+            router->ResetTouchSizingForTesting();
+        }
+        ctx->Yield(2);
+    };
     return t;
 }
 
@@ -361,10 +367,6 @@ void RegisterMouseDragDoesNotPan(ImGuiTestEngine* engine) {
     };
 }
 
-// The test engine snapshots ImGuiStyle when a test starts and restores it when it ends, which hides
-// any style SmatchetUI applied in between from its own "already applied" bookkeeping. So this test
-// drives sizing explicitly off and then on (and off again at the end) instead of assuming a start
-// state, and it runs last so the earlier tests' taps do not matter.
 // The mouse is clearly back: well past the old 2 s dwell, a click and a 200 px sweep. Before the
 // sticky rule either one switched Auto sizing off and re-laid out the whole UI. (No wheel: it would
 // scroll the window and move the very positions being compared.)
@@ -412,6 +414,8 @@ void CheckSameLayout(const LayoutSnapshot& a, const LayoutSnapshot& b) {
     IM_CHECK_EQ(a.framePaddingY, b.framePaddingY);
 }
 
+// Every touch test starts from the mouse layout (Arm) and leaves it behind (TeardownFunc), so the order
+// of the tests does not matter.
 void RegisterTouchSizing(ImGuiTestEngine* engine) {
     Register(engine, "HitTargetsGrowOnceAndStayPut")->TestFunc = [](ImGuiTestContext* ctx) {
         if (!Arm(ctx)) {
