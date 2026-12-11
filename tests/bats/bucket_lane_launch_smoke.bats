@@ -255,7 +255,7 @@ STUB
 # the lane after the teeth already passed. Asserted here so the property is
 # enforced rather than re-argued in review (CodeRabbit flagged three such steps
 # across two rounds on PR #2023).
-@test "bucket-C workflow: lane-integrity and the golden gate are the only blocking steps" {
+@test "bucket-C workflow: blocking steps are the widening, lane-integrity and the golden gate" {
     python3 -c 'import yaml' 2>/dev/null || skip "PyYAML unavailable"
     run python3 - "$REPO_ROOT/.github/workflows/build-and-test.yml" <<'PY'
 import sys, yaml
@@ -287,7 +287,12 @@ assert names.index(str(diff_step.get("name"))) < i, "the diff step must run befo
 # otherwise red every scenario as fail-dimension without naming the cause.
 widen = next(s for s in steps if "Widen virtual desktop" in str(s.get("name", "")))
 assert not widen.get("continue-on-error", False), "the desktop widening must fail closed"
-assert "-lt 1920" in str(widen.get("run", "")), "the widening must check the achieved resolution"
+assert "if" not in widen, "the desktop widening must not be conditional"
+body = str(widen.get("run", ""))
+for needle in ("-lt 1920", "-lt 1080", "exit 1"):
+    assert needle in body, "the widening must check the achieved resolution and fail (%s)" % needle
+assert names.index(str(widen.get("name"))) < names.index(str(diff_step.get("name"))), \
+    "the widening must run before the screenshot diff"
 # The report's own history requirement: dating a golden needs real history.
 checkout = next(s for s in steps if "checkout" in str(s.get("uses", "")))
 assert checkout.get("with", {}).get("fetch-depth") == 0, "golden dating needs fetch-depth: 0"

@@ -956,7 +956,7 @@ jobs:
     # A healthy run is <1m; 30m gives comfortable headroom for the software-GL slow
     # path without approaching the ~45-50 pipeline ceiling. Coverage unchanged.
     # No job-level continue-on-error (all-gates-blocking flip): infrastructure steps
-    # (checkout / artifact download / Mesa install / lane-integrity) red the check
+    # (checkout / artifact download / Mesa install / desktop widening / lane-integrity) red the check
     # for real. The golden diff BLOCKS too (2026-12-11, all goldens CI-native): its
     # step stays continue-on-error only so the reporting steps run, and the
     # separate "Golden diff gate" step after lane-integrity carries the verdict.
@@ -1029,13 +1029,25 @@ jobs:
           } else {
             Write-Host "Set-DisplayResolution cmdlet unavailable on this image"
           }
-          $after = (Get-CimInstance -ClassName Win32_VideoController |
-                    Select-Object -First 1 CurrentHorizontalResolution, CurrentVerticalResolution)
-          $w = $after.CurrentHorizontalResolution
-          $h = $after.CurrentVerticalResolution
+          # The largest mode across ALL controllers: an inactive adapter listed first
+          # reports a null resolution and must not fail a desktop that is wide enough.
+          $w = $null
+          $h = $null
+          foreach ($c in @(Get-CimInstance -ClassName Win32_VideoController)) {
+            $cw = $c.CurrentHorizontalResolution
+            $ch = $c.CurrentVerticalResolution
+            if ($null -ne $cw -and $null -ne $ch -and ($null -eq $w -or [int]$cw -gt $w)) {
+              $w = [int]$cw
+              $h = [int]$ch
+            }
+          }
           Write-Host "desktop after: ${w}x${h}"
+          if ($null -eq $w -or $null -eq $h) {
+            Write-Host "::error::no video controller reported a desktop resolution; cannot confirm the 1920x1009 golden geometry is reachable (#2092)"
+            exit 1
+          }
           if ($w -lt 1920 -or $h -lt 1080) {
-            Write-Error "desktop is ${w}x${h}; captures cannot reach the 1920x1009 golden geometry (#2092)"
+            Write-Host "::error::desktop is ${w}x${h}; captures cannot reach the 1920x1009 golden geometry (#2092)"
             exit 1
           }
 
@@ -1288,7 +1300,7 @@ jobs:
         with:
           target-dir: build/ninja-iter-msvc
 
-      # Must match the diff lane's widening exactly, or the goldens are captured
+      # Must share the diff lane's pass condition (>= 1920x1080), or the goldens are captured
       # at a geometry the diff lane can never reproduce — reintroducing #2092 from
       # the other direction. Fail-closed, as in the diff lane: capturing
       # reference images at the wrong size is worse than not capturing.
