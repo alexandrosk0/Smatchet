@@ -392,12 +392,20 @@ bool FieldEditPipelineService::TryPrepareOfflineFieldEdit(const FieldEditCommitR
 }
 
 FieldEditCommitOutcome FieldEditPipelineService::CommitOrQueue(const FieldEditCommitRequest& req) {
+    return RunAudited(req, false);
+}
+
+FieldEditCommitOutcome FieldEditPipelineService::QueueWithoutSending(const FieldEditCommitRequest& req) {
+    return RunAudited(req, true);
+}
+
+FieldEditCommitOutcome FieldEditPipelineService::RunAudited(const FieldEditCommitRequest& req, bool queueOnly) {
     const PendingActionTarget target = BindTarget(req.Target);
     const std::string auditOp = BackendAuditTrail::MakeOperationId("field-edit");
     const char* const auditSource = FieldEditAuditSource::Current();
     BackendAuditTrail::AppendBegin("field_edit_diff", auditSource, req.IssueId, auditOp,
                                    nlohmann::json{{"field_id", req.Field.Id}, {"backend_key", target.BackendKey}});
-    const FieldEditCommitOutcome out = CommitOrQueueBound(req, target);
+    const FieldEditCommitOutcome out = queueOnly ? QueueBound(req, target) : CommitOrQueueBound(req, target);
     BackendAuditTrail::AppendResult("field_edit_diff", auditSource, req.IssueId, auditOp,
                                     out.Kind != FieldEditCommitKind::Failed, out.Error,
                                     nlohmann::json{{"field_id", req.Field.Id},
@@ -405,6 +413,20 @@ FieldEditCommitOutcome FieldEditPipelineService::CommitOrQueue(const FieldEditCo
                                                    {"after", req.Values},
                                                    {"queued", out.Kind == FieldEditCommitKind::QueuedOffline}});
     return out;
+}
+
+FieldEditCommitOutcome FieldEditPipelineService::QueueBound(const FieldEditCommitRequest& req,
+                                                            const PendingActionTarget& target) {
+    FieldEditCommitOutcome refused;
+    if (!FieldEditSupportsOfflineQueue(req.Field)) {
+        refused.Error = "This field cannot be saved offline.";
+        return refused;
+    }
+    if (ConfigManager::Load().ReadOnlyMode) {
+        refused.Error = "Read-only mode is enabled in Preferences.";
+        return refused;
+    }
+    return QueuePreparedEdit(req, target, false);
 }
 
 FieldEditCommitOutcome FieldEditPipelineService::CommitOrQueueBound(const FieldEditCommitRequest& req,
@@ -518,4 +540,45 @@ VoidResult FieldEditPipelineService::ApplyFieldEditResult(const PendingActionTar
     }
     deps_.UpdateTicketFor(bound, updatedTicket);
     return VoidOk();
+}
+
+namespace {
+
+// One QueueWithoutSending call that never throws: a refusal or a throw is logged and reported as false.
+bool QueueOneUnsent(FieldEditPipelineService& svc, const FieldEditCommitRequest& req) {
+    std::string error;
+    try {
+        const FieldEditCommitOutcome out = svc.QueueWithoutSending(req);
+        if (out.Kind == FieldEditCommitKind::QueuedOffline) {
+            return true;
+        }
+        error = out.Error;
+    } catch (const std::exception& ex) {
+        error = ex.what();
+    } catch (...) {
+        error = "unknown exception";
+    }
+    LOG_WARN("cache.shutdown: an unsent field edit could not be queued and is lost issue=%s field=%s: %s",
+             req.IssueId.c_str(), req.Field.Id.c_str(), error.c_str());
+    return false;
+}
+
+} // namespace
+
+UnsentFieldEditsSummary QueueUnsentFieldEdits(FieldEditPipelineService& svc, const UnsentFieldEdits& edits) {
+    UnsentFieldEditsSummary summary;
+    const auto count = [&summary](bool queued) { ++(queued ? summary.Queued : summary.NotQueued); };
+    // A started commit queued or sent itself before its worker was joined; only one that never ran is ours to queue,
+    // and it goes first: replay sends rows oldest first, so a later edit of the same cell must land after it.
+    if (edits.InFlightStarted && !edits.InFlightStarted->load()) {
+        count(QueueOneUnsent(svc, edits.InFlight));
+    }
+    for (const FieldEditCommitRequest& req : edits.Waiting) {
+        count(QueueOneUnsent(svc, req));
+    }
+    if (summary.Queued + summary.NotQueued > 0) {
+        LOG_INFO("cache.shutdown: queued %zu unsent field edit(s) for the next start; %zu could not be queued",
+                 summary.Queued, summary.NotQueued);
+    }
+    return summary;
 }

@@ -6,11 +6,13 @@ class AppController; // fan-in Phase 6: this TU only names AppController& in sig
 #include "ConfigSaveWorker.h"
 #include "Logger.h"
 #include "SmatchetDockNodeIds.h"
+#include "SmatchetGridUiSupport.h" // StashUnsentGridFieldEditsForShutdown
 #include "SmatchetToast.h"
 #include "SmatchetWindowExpand.h"
 
 #include <algorithm>
 #include <cstring>
+#include <exception>
 #include <future>
 
 #include <nlohmann/json.hpp>
@@ -394,7 +396,6 @@ template <typename T> void DrainFutureJoinQuiet(std::future<T>& f) {
 
 // Flush pending UI state changes to disk before application shutdown, including outstanding preference changes.
 void DrainUiDrawSessionFuturesBeforeAppTeardown(AppController& app) {
-    (void)app;
     UiDrawSession& d = g_ui;
 
     // Final synchronous Save if a Preferences mutation is still dirty — catches the
@@ -454,20 +455,14 @@ void DrainUiDrawSessionFuturesBeforeAppTeardown(AppController& app) {
     DrainFutureJoinQuiet(d.trackerGridAsync.watchSelfFuture);
     d.trackerGridAsync.watchSelfInProgress = false;
 
-    d.hasInFlightEdit = false;
-    {
-        // The one-at-a-time pump holds the rest of a bulk job in memory until each row is sent; they reach the
-        // offline queue only through a send, so say how many a quit leaves behind rather than lose them silently.
-        int unsentBulkRows = 0;
-        for (const PendingFieldEdit& edit : d.queuedFieldEdits) {
-            if (edit.BulkJobId != 0) {
-                ++unsentBulkRows;
-            }
-        }
-        if (unsentBulkRows > 0) {
-            LOG_WARN("Shutdown: %d bulk-edit rows were still waiting to be sent and were dropped", unsentBulkRows);
-        }
+    // The grid edits not sent yet (a bulk job's remaining rows among them) go to the offline queue and replay on the
+    // next start (#2448). Only handed over here: ~AppController queues them on a worker after JoinBackgroundTasks.
+    try {
+        StashUnsentGridFieldEditsForShutdown(app, d);
+    } catch (const std::exception& ex) { // a throw out of ~AppController would terminate
+        LOG_ERROR("Shutdown: the unsent grid edits could not be handed to the offline queue: %s", ex.what());
     }
+    d.hasInFlightEdit = false;
 
     DrainFutureJoinQuiet(d.newIssueCreateFuture);
     d.newIssueCreateInFlight = false;
