@@ -283,6 +283,11 @@ diff_step = next(s for s in steps if "Run bucket-C screenshot diff" in str(s.get
 assert diff_step.get("continue-on-error", False), \
     "the screenshot-diff step must stay continue-on-error (the gate step carries its verdict)"
 assert names.index(str(diff_step.get("name"))) < i, "the diff step must run before lane-integrity"
+# Widening must fail closed: a desktop too small for the golden geometry would
+# otherwise red every scenario as fail-dimension without naming the cause.
+widen = next(s for s in steps if "Widen virtual desktop" in str(s.get("name", "")))
+assert not widen.get("continue-on-error", False), "the desktop widening must fail closed"
+assert "-lt 1920" in str(widen.get("run", "")), "the widening must check the achieved resolution"
 # The report's own history requirement: dating a golden needs real history.
 checkout = next(s for s in steps if "checkout" in str(s.get("uses", "")))
 assert checkout.get("with", {}).get("fetch-depth") == 0, "golden dating needs fetch-depth: 0"

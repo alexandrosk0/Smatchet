@@ -1010,12 +1010,10 @@ jobs:
       # step-level mask below swallowed it — bucket-C reported green while comparing nothing
       # (#2092). Widen the desktop first so the requested geometry is actually reachable.
       #
-      # Non-fatal by design: if the cmdlet is unavailable or the mode is refused, the lane is
-      # no worse off than before, and the capture-size contract added alongside this now logs
-      # a loud ERROR instead of silently emitting an uncomparable PNG. The achieved resolution
-      # is echoed either way so the next run attributes a still-clamped capture immediately.
+      # Fail-closed, like the bootstrap job's widening: the golden diff blocks, so a desktop
+      # that cannot reach the golden geometry would red every scenario as `fail-dimension`
+      # for a runner reason. Failing HERE names the cause instead.
       - name: Widen virtual desktop to fit golden-sized captures
-        continue-on-error: true
         shell: pwsh
         run: |
           $before = (Get-CimInstance -ClassName Win32_VideoController |
@@ -1033,7 +1031,13 @@ jobs:
           }
           $after = (Get-CimInstance -ClassName Win32_VideoController |
                     Select-Object -First 1 CurrentHorizontalResolution, CurrentVerticalResolution)
-          Write-Host "desktop after: $($after.CurrentHorizontalResolution)x$($after.CurrentVerticalResolution)"
+          $w = $after.CurrentHorizontalResolution
+          $h = $after.CurrentVerticalResolution
+          Write-Host "desktop after: ${w}x${h}"
+          if ($w -lt 1920 -or $h -lt 1080) {
+            Write-Error "desktop is ${w}x${h}; captures cannot reach the 1920x1009 golden geometry (#2092)"
+            exit 1
+          }
 
       - name: Run bucket-C screenshot diff
         continue-on-error: true
@@ -1286,8 +1290,8 @@ jobs:
 
       # Must match the diff lane's widening exactly, or the goldens are captured
       # at a geometry the diff lane can never reproduce — reintroducing #2092 from
-      # the other direction. NOT continue-on-error here (unlike the diff lane):
-      # capturing reference images at the wrong size is worse than not capturing.
+      # the other direction. Fail-closed, as in the diff lane: capturing
+      # reference images at the wrong size is worse than not capturing.
       - name: Widen virtual desktop to fit golden-sized captures
         shell: pwsh
         run: |
