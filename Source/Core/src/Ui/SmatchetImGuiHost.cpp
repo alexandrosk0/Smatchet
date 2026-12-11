@@ -650,10 +650,11 @@ void SmatchetImGuiHost::Shutdown() {
     // Sinks may capture `this` of plugin instances that are about to be destroyed;
     // drop them before tearing down plugins so any late callers fall back to stdio.
     ImplData->App.ClearAutomationLogSinks();
-    // The host no longer draws, so nothing drains the dispatcher. Release its queued tasks before the
-    // plugins stop: a plugin worker blocked on one of them (a command marshalled to the UI thread in
+    // The host no longer draws. Mark the app closing before the plugins stop: an MCP ticket.set_field_bulk
+    // queues its unsent rows offline instead of sending each one (#2698), and the dispatcher's queued tasks
+    // are released, since a plugin worker blocked on one of them (a command marshalled to the UI thread in
     // the last frame) would otherwise keep OnStop's join waiting.
-    ImplData->App.mainThreadDispatcher.BeginShutdown();
+    ImplData->App.BeginClosing();
 
 #if defined(_WIN32)
     ImplData->Plugins.OnStop();

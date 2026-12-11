@@ -1489,9 +1489,9 @@ PendingActionSubmitResult AppController::QueueFieldEditWithoutSending(const Pend
     return SubmitFieldEdit_(target, issueId, field, values, true);
 }
 
-PendingActionSubmitResult AppController::SubmitFieldEdit_(const PendingActionTarget& target, const std::string& issueId,
-                                                          const TrackerField& field,
-                                                          const std::vector<std::string>& values, bool queueOnly) {
+FieldEditCommitRequest AppController::BuildFieldEditRequest_(const PendingActionTarget& target,
+                                                             const std::string& issueId, const TrackerField& field,
+                                                             const std::vector<std::string>& values) const {
     FieldEditCommitRequest req;
     req.IssueId = issueId;
     req.Field = field;
@@ -1506,6 +1506,13 @@ PendingActionSubmitResult AppController::SubmitFieldEdit_(const PendingActionTar
             FieldEditPipelineService::CaptureTicketSnapshots(*ticketIt, true, req);
         }
     }
+    return req;
+}
+
+PendingActionSubmitResult AppController::SubmitFieldEdit_(const PendingActionTarget& target, const std::string& issueId,
+                                                          const TrackerField& field,
+                                                          const std::vector<std::string>& values, bool queueOnly) {
+    FieldEditCommitRequest req = BuildFieldEditRequest_(target, issueId, field, values);
     // queueOnly sends nothing: the quit path, where no frame runs any more and the row replays on the next start.
     FieldEditCommitOutcome outcome = queueOnly ? fieldEdit_->QueueWithoutSending(req) : fieldEdit_->CommitOrQueue(req);
 

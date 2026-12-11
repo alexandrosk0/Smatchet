@@ -43,6 +43,7 @@
 #include <exception>
 
 #include <fstream>
+#include <functional>
 #include <future>
 
 #include <mutex>
@@ -203,23 +204,19 @@ static void SettleUserWorkBeforeShutdown() {
     smatchet::drafts::Stop();
 }
 
-// The grid edits a quit left unsent go to the offline queue so they replay on the next start (#2448). Called once
-// every commit worker is joined: an in-flight commit has queued or sent itself by then, so the unsent edits land
-// after it. The SQLite writes run on a worker (never the UI thread), joined here while the cache is still alive.
-static void QueueUnsentFieldEditsOnWorker(FieldEditPipelineService* service, const UnsentFieldEdits& edits) {
-    if (service == nullptr || (!edits.InFlightStarted && edits.Waiting.empty())) {
-        return;
-    }
-    FieldEditPipelineService& svc = *service;
+// Runs `queue`, the shutdown's queueing of the unsent field edits, on a worker (never the UI thread: it writes SQLite)
+// and joins it here while the cache is still alive. Called once every background worker is joined (see
+// QueueUnsentFieldEditsAfterJoin_). Nothing escapes: a throw out of ~AppController would terminate.
+static void QueueUnsentFieldEditsOnWorker(const std::function<void()>& queue) {
     const auto started = std::chrono::steady_clock::now();
-    std::future<UnsentFieldEditsSummary> worker;
+    std::future<void> worker;
     try {
-        worker = std::async(std::launch::async, [&svc, &edits]() { return QueueUnsentFieldEdits(svc, edits); });
+        worker = std::async(std::launch::async, [&queue]() { queue(); });
     } catch (const std::system_error& ex) {
         // No thread can be made. No frame runs any more, so this thread is the only one left to save the edits on.
         LOG_WARN("cache.shutdown: no worker for the unsent field edits (%s); queueing them on this thread", ex.what());
         try {
-            (void)QueueUnsentFieldEdits(svc, edits);
+            queue();
         } catch (...) { // a throw out of ~AppController would terminate
             LOG_ERROR("cache.shutdown: queueing the unsent field edits on this thread failed; they are lost");
         }
@@ -229,7 +226,7 @@ static void QueueUnsentFieldEditsOnWorker(FieldEditPipelineService* service, con
         return;
     }
     try {
-        (void)worker.get();
+        worker.get();
     } catch (const std::exception& ex) {
         LOG_ERROR("cache.shutdown: queueing the unsent field edits failed: %s", ex.what());
     } catch (...) {
@@ -239,6 +236,75 @@ static void QueueUnsentFieldEditsOnWorker(FieldEditPipelineService* service, con
         "cache.shutdown: unsent field edits handled in %lld ms",
         static_cast<long long>(
             std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count()));
+}
+
+// The grid edits a quit left unsent (#2448) and the rows of every field-edit job a quit destroyed unrun (#2700) go to
+// the offline queue, so they replay on the next start. Called once every background worker is joined: an in-flight
+// commit has queued or sent itself by then, so these land after it, and no job can still stash rows behind them.
+void AppController::QueueUnsentFieldEditsAfterJoin_() {
+    std::vector<UnrunFieldEditJob> unrun;
+    {
+        std::lock_guard<std::mutex> lock(impl_->unrunFieldEditsMutex_);
+        unrun.swap(impl_->unrunFieldEdits_);
+        impl_->unrunFieldEditsTaken_ = true;
+    }
+    UnsentFieldEdits& edits = impl_->unsentFieldEdits_;
+    if (!edits.InFlightStarted && edits.Waiting.empty() && unrun.empty()) {
+        return;
+    }
+    FieldEditPipelineService* const service = fieldEdit_.get();
+    if (service == nullptr) { // never initialized: nothing could have been edited, but say so rather than drop rows
+        LOG_WARN("cache.shutdown: no field-edit service; %zu unsent field edit(s) and %zu unrun job(s) are lost",
+                 edits.Waiting.size(), unrun.size());
+        return;
+    }
+    QueueUnsentFieldEditsOnWorker([this, service, &edits, &unrun]() {
+        // A job that never ran was dispatched in the last frames before the quit, so it is the newest work: its rows
+        // go after the grid's (replay sends oldest first, so a later edit of the same cell lands last).
+        std::size_t unrunRows = 0;
+        for (const UnrunFieldEditJob& job : unrun) {
+            if (!job.Field) {
+                LOG_ERROR("cache.shutdown: a field-edit job that never ran has no field; its %zu row(s) are lost",
+                          job.Rows.size());
+                continue;
+            }
+            for (const UnrunFieldEditRow& row : job.Rows) {
+                edits.Waiting.push_back(BuildFieldEditRequest_(job.Target, row.IssueId, *job.Field, row.Values));
+                ++unrunRows;
+            }
+        }
+        if (!unrun.empty()) {
+            LOG_INFO("cache.shutdown: %zu row(s) of %zu field-edit job(s) that never ran join the unsent edits",
+                     unrunRows, unrun.size());
+        }
+        (void)QueueUnsentFieldEdits(*service, edits);
+    });
+}
+
+void AppController::StashUnrunFieldEdits(UnrunFieldEditJob job) {
+    const std::size_t rows = job.Rows.size();
+    bool lost = false;
+    {
+        std::lock_guard<std::mutex> lock(impl_->unrunFieldEditsMutex_);
+        lost = impl_->unrunFieldEditsTaken_;
+        if (!lost) {
+            impl_->unrunFieldEdits_.push_back(std::move(job));
+        }
+    }
+    if (lost) {
+        LOG_ERROR("cache.shutdown: %zu row(s) of a field-edit job that never ran arrived after the shutdown queued the "
+                  "unsent edits; they are lost",
+                  rows);
+        return;
+    }
+    LOG_INFO("cache.shutdown: a field-edit job that never ran left %zu row(s); they are queued once the workers are "
+             "joined",
+             rows);
+}
+
+void AppController::BeginClosing() {
+    closing_.store(true);
+    mainThreadDispatcher.BeginShutdown();
 }
 
 UnsentFieldEdits AppController::StashUnsentFieldEdits(UnsentFieldEdits edits) {
@@ -355,7 +421,7 @@ AppController::~AppController() {
 
     JoinBackgroundTasks();
 
-    QueueUnsentFieldEditsOnWorker(fieldEdit_.get(), impl_->unsentFieldEdits_); // #2448: after the join, see the helper
+    QueueUnsentFieldEditsAfterJoin_();    // #2448 / #2700: after the join, see the helper
     FlushSerialQueuesOnShutdownThread_(); // saves posted once the pool was flagged lost their drain: run them here
 
     // A4 (BACKLOG_CODE_REVIEW.md): every background thread that can emit a log line is joined

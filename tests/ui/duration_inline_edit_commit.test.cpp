@@ -354,6 +354,7 @@ class RecordingWorklogMutations final : public IAppTicketMutations {
                                                            const std::vector<std::string>&) override {
         return PendingActionSubmitResult();
     }
+    void StashUnrunFieldEdits(UnrunFieldEditJob) override {}
     PendingActionSubmitResult SubmitOrQueueComment(const PendingActionTarget&, const std::string&,
                                                    const std::string&) override {
         return PendingActionSubmitResult();

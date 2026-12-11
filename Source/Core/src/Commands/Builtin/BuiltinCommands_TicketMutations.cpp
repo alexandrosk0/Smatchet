@@ -13,6 +13,7 @@
 #include "Interfaces/IAppTicketMutations.h"
 #include <nlohmann/json.hpp> // this TU constructs nlohmann::json directly.
 #include "IssueDraft.h"
+#include "LaunchClaim.h"
 #include "LocalCacheManager.h"
 #include "Logger.h"
 #include "SmatchetLocalization.h"
@@ -25,6 +26,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <exception>
 #include <future>
 #include <memory>
 #include <string>
@@ -454,6 +456,52 @@ void PostBulkTotalsToast(IMainThreadPoster& poster, const TrackerField& field, c
     PostOutcomeToast(poster, title, bulk::BulkSummaryText(summary), bulk::BulkSummaryToastType(summary));
 }
 
+// The rows of a bulk job whose task the quit destroyed before it ran, for the shutdown to queue (#2700). A row
+// planning skipped is not an edit, so it is left out.
+UnrunFieldEditJob UnrunBulkJob(const PendingActionTarget& target, const std::shared_ptr<const TrackerField>& field,
+                               const std::vector<BulkCommandRow>& rows) {
+    UnrunFieldEditJob job;
+    job.Target = target;
+    job.Field = field;
+    for (const BulkCommandRow& row : rows) {
+        if (row.Skip.empty()) {
+            job.Rows.push_back(UnrunFieldEditRow{row.Id, row.Values});
+        }
+    }
+    return job;
+}
+
+// Runs the rows on a tracked worker and returns at once; the totals come back as a toast. If the app starts quitting
+// before the worker runs the task, the task is destroyed unrun: its LaunchClaim then hands every row to the shutdown,
+// which queues them offline once the workers are joined (#2700, Pillar 6), instead of dropping them unseen.
+CommandResult StartBulkInBackground(IAppTicketMutations& app, IAppThreading& threading,
+                                    const PendingActionTarget& target, const TrackerField& fieldMeta,
+                                    const std::vector<BulkCommandRow>& rows, const std::string& fieldId) {
+    IAppTicketMutations* const appPtr = &app;
+    IAppThreading* const threadingPtr = &threading;
+    const auto field = std::make_shared<const TrackerField>(fieldMeta);
+    const auto jobRows = std::make_shared<const std::vector<BulkCommandRow>>(rows);
+    const auto claim = std::make_shared<LaunchClaim>(
+        [appPtr, target, field, jobRows]() { appPtr->StashUnrunFieldEdits(UnrunBulkJob(target, field, *jobRows)); });
+    try {
+        threading.LaunchBackgroundTask([appPtr, threadingPtr, target, field, jobRows, claim]() {
+            if (!claim->TakeForRun()) {
+                return;
+            }
+            PostBulkTotalsToast(*threadingPtr, *field, RunBulkRows(*appPtr, target, *field, *jobRows).Summary);
+        });
+    } catch (const std::exception& ex) {
+        // Nothing ran and the user is told so here: the rows are not the shutdown's to queue.
+        (void)claim->TakeForRun();
+        return CommandResult::Failure(ErrorCode::HandlerError,
+                                      std::string("ticket.set_field_bulk could not start: ") + ex.what());
+    } catch (...) {
+        (void)claim->TakeForRun();
+        return CommandResult::Failure(ErrorCode::HandlerError, "ticket.set_field_bulk could not start.");
+    }
+    return CommandResult::Success({{"started", true}, {"rowCount", static_cast<int>(rows.size())}, {"field", fieldId}});
+}
+
 // Checks the `mode` / `values` pair against the field before any row is planned: add / remove needs a multi-value
 // field and at least one value, and every picked option of a closed list must exist. Empty string = valid.
 std::string ValidateBulkMode(const TrackerField& field, const BulkCommandArgs& a) {
@@ -521,14 +569,7 @@ static void RegisterSetFieldBulkCommand(CommandRegistry& reg, IAppTicketMutation
             // else the caller already waits on its own thread. The one-shot in-process CLI is "on the UI thread" with
             // no frame loop: it shuts the app down the moment the command returns, so it must run the rows inline.
             if (ctx.Threading->IsOnUiThread() && ctx.Threading->HasFrameLoop()) {
-                const TrackerField field = *fieldMeta;
-                IAppTicketMutations* appPtr = &app;
-                IAppThreading* threading = ctx.Threading;
-                threading->LaunchBackgroundTask([appPtr, threading, target, field, rows]() {
-                    PostBulkTotalsToast(*threading, field, RunBulkRows(*appPtr, target, field, rows).Summary);
-                });
-                return CommandResult::Success(
-                    {{"started", true}, {"rowCount", static_cast<int>(rows.size())}, {"field", a.FieldId}});
+                return StartBulkInBackground(app, *ctx.Threading, target, *fieldMeta, rows, a.FieldId);
             }
             return CommandResult::Success(BulkResultData(RunBulkRows(app, target, *fieldMeta, rows)));
         });
@@ -542,8 +583,8 @@ static void RegisterSetFieldBulkCommand(CommandRegistry& reg, IAppTicketMutation
         "Returns {rows:[{id, state: saved|queued|failed|skipped, message?, offlineId?}], saved, queued, failed, "
         "skipped}; when dispatched on the UI thread (the command palette, a Lua ticket action) it returns "
         "{started:true, rowCount:N} at once, saves in the background and shows the totals as a toast. If the app "
-        "starts closing mid-job, the rows not sent yet are queued offline without a request and sent on the next "
-        "start. --dry-run returns {wouldDo:{rows:[{id, from, to, skip?}]}}. Example: "
+        "starts closing before or during the job, the rows not sent yet are queued offline without a request and "
+        "sent on the next start. --dry-run returns {wouldDo:{rows:[{id, from, to, skip?}]}}. Example: "
         "ticket.set_field_bulk --ids='[\"PROJ-1\",\"PROJ-2\"]' --field=assignee --value=<accountId> --yes";
     c.Params = {
         {[] {

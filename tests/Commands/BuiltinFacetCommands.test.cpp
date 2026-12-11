@@ -344,6 +344,8 @@ struct FakeMutations : IAppTicketMutations {
         return QueueOnlyRefusal.empty() ? Outcome(PendingActionSubmitResult::Kind::Queued, "")
                                         : Outcome(PendingActionSubmitResult::Kind::Failed, QueueOnlyRefusal.c_str());
     }
+    std::vector<UnrunFieldEditJob> UnrunJobs; ///< StashUnrunFieldEdits calls, in order
+    void StashUnrunFieldEdits(UnrunFieldEditJob job) override { UnrunJobs.push_back(std::move(job)); }
     PendingActionSubmitResult SubmitOrQueueComment(const PendingActionTarget&, const std::string&,
                                                    const std::string&) override {
         return Outcome(CommentOutcome, "comment rejected");
@@ -494,6 +496,16 @@ struct OffUiThreading : IAppThreading {
     bool IsOnUiThread() const override { return false; }
     void PostToMainThread(std::function<void()> fn) override { fn(); }
     void LaunchBackgroundTask(std::function<void()> task) override { task(); }
+};
+
+// The palette / Lua-action shape: on the UI thread with a frame loop, so ticket.set_field_bulk hands its rows to a
+// worker. The launched task is kept, so a test can destroy it unrun the way a quit that came first does.
+struct HeldTaskThreading : IAppThreading {
+    std::function<void()> Held;
+    bool IsOnUiThread() const override { return true; }
+    bool HasFrameLoop() const override { return true; }
+    void PostToMainThread(std::function<void()>) override {}
+    void LaunchBackgroundTask(std::function<void()> task) override { Held = std::move(task); }
 };
 
 CommandContext AutomationCtx(bool confirmed = false, bool dryRun = false) {
@@ -1243,6 +1255,49 @@ TEST_CASE("ticket.set_field_bulk — a quit queues the rows not sent yet, in ord
         CHECK(rows[0]["state"] == "skipped");
         CHECK(rows[0]["message"] == "already has this value");
         CHECK(rows[1]["state"] == "queued");
+    }
+}
+
+TEST_CASE("ticket.set_field_bulk — a background job a quit destroys unrun hands its rows to the shutdown (#2700)") {
+    FakeMutations mut;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterTicketMutationCommands(reg, mut);
+    HeldTaskThreading threading;
+    CommandContext ctx = AutomationCtx(/*confirmed*/ true);
+    ctx.Threading = &threading;
+    // A closed status list, so planning can tell PROJ-1 (cached as Open) already holds the value and skips it.
+    mut.StatusField.Family = TrackerFieldFamily::Status;
+    TrackerFieldOption open;
+    open.Id = "1";
+    open.Value = "Open";
+    mut.StatusField.AllowedValueOptions = {open};
+    const nlohmann::json args = {
+        {"ids", nlohmann::json::array({"PROJ-404", "PROJ-1", "PROJ-405"})}, {"field", "status"}, {"value", "Open"}};
+
+    const CommandResult r = reg.Dispatch("ticket.set_field_bulk", args, ctx);
+    REQUIRE(r.Ok);
+    CHECK((*r.Data)["started"] == true);
+    REQUIRE(threading.Held);
+    CHECK(mut.UnrunJobs.empty()); // the task may still run: nothing is handed over yet
+
+    SUBCASE("destroyed unrun: every row planning kept goes to the shutdown in order, none sent or queued now") {
+        threading.Held = nullptr;
+        REQUIRE(mut.UnrunJobs.size() == 1);
+        const UnrunFieldEditJob& job = mut.UnrunJobs[0];
+        REQUIRE(job.Field);
+        CHECK(job.Field->Id == "status");
+        REQUIRE(job.Rows.size() == 2); // PROJ-1 already holds the value
+        CHECK(job.Rows[0].IssueId == "PROJ-404");
+        CHECK(job.Rows[1].IssueId == "PROJ-405");
+        CHECK(job.Rows[0].Values == std::vector<std::string>{"Open"});
+        CHECK(mut.SentIds.empty());
+        CHECK(mut.QueuedWithoutSending.empty());
+    }
+    SUBCASE("run: the job writes its rows itself and hands nothing to the shutdown") {
+        threading.Held();
+        threading.Held = nullptr;
+        CHECK(mut.SentIds == std::vector<std::string>{"PROJ-404", "PROJ-405"});
+        CHECK(mut.UnrunJobs.empty());
     }
 }
 
