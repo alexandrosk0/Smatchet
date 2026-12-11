@@ -119,7 +119,7 @@ void DrawAppearanceTouchSection(UiDrawSession& d) {
     ImGui::TextUnformatted("Touchscreen");
     ImGui::Separator();
     if (showMode) {
-        const char* modes[] = {SmatchetLocalization::T("prefs.touch.auto", "Auto (bigger targets while touching)"),
+        const char* modes[] = {SmatchetLocalization::T("prefs.touch.auto", "Auto (bigger targets once touched)"),
                                SmatchetLocalization::T("prefs.touch.on", "On (always touch-sized)"),
                                SmatchetLocalization::T("prefs.touch.off", "Off (finger acts as a mouse)")};
         int current = static_cast<int>(d.cfg.TouchInput);

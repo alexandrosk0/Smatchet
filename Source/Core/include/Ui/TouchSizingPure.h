@@ -6,8 +6,10 @@
 // Touch-sized hit targets for the desktop hosts. Two pure pieces, both ImGui-free so they are unit
 // tested (tests/Core/TouchSizingPure.test.cpp):
 //   - TouchSizingDetector decides, in Auto mode, whether the UI should currently be touch-sized:
-//     on at the first touch, off again only once the mouse is clearly back in use. The off rule is
-//     deliberately sticky so a stray synthetic mouse move after a tap cannot flip the layout.
+//     on at the first touch, then on for the rest of the app session. It never switches back on
+//     mouse, touchpad or keyboard use: the overlay moves content (frame padding, scrollbar width,
+//     tab close buttons), so flipping it on every change of input device made the layout jump on
+//     every switch. A touch user sees the layout change once; nothing is persisted across restarts.
 //   - ComputeTouchTargetStyle enlarges the style fields that set how big a hit target is. Every
 //     field takes the max of its current value and a touch minimum, so applying it twice is the
 //     same as applying it once and a style that is already roomy (Comfortable density, Mobile
@@ -15,49 +17,18 @@
 // The ImGui glue copies ImGuiStyle fields into TouchStyleFields and back (SmatchetTheme.cpp).
 namespace SmatchetTouchSizingPure {
 
-// Mouse must be in use at least this long after the last touch before sizing can switch off.
-constexpr double kOffDwellSeconds = 2.0;
-// ...and then either a click / wheel, or this much pointer travel inside kMouseTravelWindowSeconds.
-constexpr float kMouseTravelOffPx = 48.0f;
-constexpr double kMouseTravelWindowSeconds = 1.0;
-
 class TouchSizingDetector {
   public:
-    void OnTouch(double now) {
-        active_ = true;
-        lastTouch_ = now;
-        travel_ = 0.0f;
-    }
-
-    void OnMouseButtonOrWheel(double now) {
-        if (active_ && now - lastTouch_ >= kOffDwellSeconds) {
-            active_ = false;
-        }
-    }
-
-    void OnMouseMove(double now, float distancePx) {
-        if (!active_ || now - lastTouch_ < kOffDwellSeconds) {
-            travel_ = 0.0f;
-            return;
-        }
-        if (travel_ <= 0.0f || now - travelStart_ > kMouseTravelWindowSeconds) {
-            travelStart_ = now;
-            travel_ = 0.0f;
-        }
-        travel_ += std::fabs(distancePx);
-        if (travel_ >= kMouseTravelOffPx) {
-            active_ = false;
-            travel_ = 0.0f;
-        }
-    }
+    void OnTouch() { active_ = true; }
 
     bool Active() const { return active_; }
 
+    // Back to the mouse layout. Not reached by any input: only the UI test harness calls it (through
+    // TouchInputRouter::ResetTouchSizingForTesting) so one test's touches do not leak into the next.
+    void Reset() { active_ = false; }
+
   private:
     bool active_ = false;
-    double lastTouch_ = 0.0;
-    double travelStart_ = 0.0;
-    float travel_ = 0.0f;
 };
 
 // Touch minimums, logical pixels (multiplied by the host density scale).

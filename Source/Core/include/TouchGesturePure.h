@@ -277,6 +277,11 @@ class GestureMachine {
 
     GestureState State() const { return state_; }
     bool IsIdle() const { return state_ == GestureState::Idle && raw_.empty(); }
+    // True while a quick second tap would still count as a double-tap of the last one. The glue holds
+    // layout changes (touch sizing) until it closes, so the first tap's item is still under the second.
+    bool DoubleTapPending(double now) const {
+        return hasLastTap_ && now - lastTapTime_ <= static_cast<double>(config_.doubleTapSeconds);
+    }
     Vec2 PressPos() const { return pressPos_; }
     Vec2 FlingVelocity() const { return velocity_; }
 

@@ -50,9 +50,15 @@ class TouchInputRouter {
     // own press-and-hold right click with it).
     void SetGesturesEnabledChangedCallback(std::function<void(bool)> callback);
 
-    // Should hit targets be touch-sized now? On: always; Off: never; Auto: while a touchscreen is
-    // in use. Only changes while no finger gesture is in progress (no layout shift under a finger).
+    // Should hit targets be touch-sized now? On: always; Off: never; Auto: from the first touch on,
+    // for the rest of the session (never back on mouse / keyboard use, so the layout changes once).
+    // Only changes once no finger gesture is in progress, ImGui has consumed the events the router
+    // queued and no double-tap window is open: no layout shift under a finger, under a click still
+    // being delivered, or between the two taps of a double-tap.
     bool WantsTouchSizing() const;
+    // UI tests only: forget that a finger was used, so Auto is mouse-sized again from the next frame
+    // (immediately if no gesture is in progress). No input or setting reaches this.
+    void ResetTouchSizingForTesting();
 
     // Items whose drag must reach ImGui even inside a scrollable window (DnD sources, reorderable
     // headers). See MarkLastItemAsTouchDragSurface().
@@ -88,9 +94,6 @@ class TouchInputRouter {
     unsigned int lastLeftDownItem_ = 0;  // item hovered when the last left press was sent (double-tap)
     float rawX_ = 0.0f;
     float rawY_ = 0.0f;
-    float lastMouseX_ = 0.0f;
-    float lastMouseY_ = 0.0f;
-    bool lastMouseValid_ = false;
     bool rawDown_ = false;
     bool parked_ = false;
     bool sizingApplied_ = false;
