@@ -336,8 +336,8 @@ void DrawCommentHeader(const TrackerIssueComment& c, std::int64_t nowMs) {
 MarkdownPreviewRender::Options CommentBodyRenderOptions() {
     MarkdownPreviewRender::Options bodyOpts;
     bodyOpts.mode = MarkdownPreviewRender::Mode::Full;
-    // Comment bodies are other people's text: MarkdownPreviewRender opens a clicked href with no
-    // scheme check, so links here are shown, not followed.
+    // Comment bodies are other people's text, so links here are shown, not followed. (A clicked
+    // preview link now passes the http/https/mailto policy in ExternalUrlOpen.)
     bodyOpts.clickableLinks = false;
     return bodyOpts;
 }

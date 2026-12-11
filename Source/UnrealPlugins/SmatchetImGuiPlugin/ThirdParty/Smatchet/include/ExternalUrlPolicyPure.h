@@ -10,10 +10,10 @@
 // and follow the RFC 3986 grammar, so leading whitespace or a control character leaves no scheme. No
 // control character, DEL, space or backslash may appear anywhere: Windows reads a backslash as a slash
 // in a URL, and browsers drop tab, CR and LF, so either can disguise where a link really goes. http and
-// https need two slashes and a non-empty host; mailto needs a non-empty address; the whole URL is capped
-// at kMaxExternalUrlBytes. The scheme is matched case-insensitively. Bytes from 0x80 up are allowed after
-// the scheme (an IRI host or path). Header-only so the Unreal plugin shares the same check through its
-// curated include set.
+// https need two slashes and a non-empty host; mailto needs a non-empty address and may not carry a file-attach
+// parameter; the whole URL is capped at kMaxExternalUrlBytes. The scheme is matched case-insensitively. Bytes from 0x80
+// up are allowed after the scheme (an IRI host or path). Header-only so the Unreal plugin shares the same check through
+// its curated include set.
 
 #include <cstddef>
 #include <string>
@@ -32,7 +32,8 @@ enum class ExternalUrlVerdict {
     NoScheme,         // no RFC 3986 scheme before the first ':' (relative or rooted paths)
     SchemeNotAllowed, // a well-formed scheme other than http / https / mailto (a `C:` drive letter lands here)
     MissingHost,      // http(s) without `//` or with an empty host
-    MissingAddress,   // `mailto:` with nothing after it
+    MissingAddress,   // `mailto:` with no address before any `?` or `#`
+    MailtoAttachment, // a mailto parameter that some mail clients read as "attach this local file"
 };
 
 struct ExternalUrlCheck {
@@ -43,12 +44,19 @@ struct ExternalUrlCheck {
 inline const char* ExternalUrlVerdictName(ExternalUrlVerdict v) {
     // Indexed by the enumerator order above; keep the two lists in step.
     static const char* const kNames[] = {
-        "allowed",         "empty",     "too-long",           "control-or-space",
-        "backslash",       "no-scheme", "scheme-not-allowed", "missing-host",
+        "allowed",
+        "empty",
+        "too-long",
+        "control-or-space",
+        "backslash",
+        "no-scheme",
+        "scheme-not-allowed",
+        "missing-host",
         "missing-address",
+        "mailto-attachment",
     };
     static_assert(sizeof(kNames) / sizeof(kNames[0]) ==
-                      static_cast<std::size_t>(ExternalUrlVerdict::MissingAddress) + 1,
+                      static_cast<std::size_t>(ExternalUrlVerdict::MailtoAttachment) + 1,
                   "ExternalUrlVerdictName: one name per verdict");
     const std::size_t i = static_cast<std::size_t>(v);
     return i < sizeof(kNames) / sizeof(kNames[0]) ? kNames[i] : "unknown";
@@ -88,6 +96,37 @@ inline bool HasNonEmptyHost(const std::string& url, std::size_t pos) {
     const std::size_t colon = url.find(':', pos);
     const std::size_t hostEnd = (colon != std::string::npos && colon < end) ? colon : end;
     return hostEnd > pos;
+}
+
+// True when a mailto query names a parameter that could attach a local file. Several mail clients have
+// honoured `attach`, `attachment` or `file`; a percent-encoded name could spell any of them, so a name with
+// '%' is refused too. Parameter names are matched case-insensitively; `queryPos` indexes the '?'.
+inline bool MailtoQueryHasAttachParam(const std::string& url, std::size_t queryPos) {
+    std::size_t end = url.find('#', queryPos);
+    if (end == std::string::npos) {
+        end = url.size();
+    }
+    std::size_t start = queryPos + 1;
+    while (start <= end) {
+        std::size_t amp = url.find('&', start);
+        if (amp == std::string::npos || amp > end) {
+            amp = end;
+        }
+        std::size_t nameEnd = url.find('=', start);
+        if (nameEnd == std::string::npos || nameEnd > amp) {
+            nameEnd = amp;
+        }
+        std::string name;
+        name.reserve(nameEnd - start);
+        for (std::size_t i = start; i < nameEnd; ++i) {
+            name.push_back(AsciiLower(static_cast<unsigned char>(url[i])));
+        }
+        if (name.find('%') != std::string::npos || name.find("attach") != std::string::npos || name == "file") {
+            return true;
+        }
+        start = amp + 1;
+    }
+    return false;
 }
 
 } // namespace detail
@@ -147,7 +186,18 @@ inline ExternalUrlCheck CheckExternalUrl(const std::string& url) {
         return out;
     }
     if (out.scheme == "mailto") {
-        out.verdict = rest < url.size() ? ExternalUrlVerdict::Allowed : ExternalUrlVerdict::MissingAddress;
+        const std::size_t addrEnd = url.find_first_of("?#", rest);
+        if ((addrEnd == std::string::npos ? url.size() : addrEnd) == rest) {
+            out.verdict = ExternalUrlVerdict::MissingAddress;
+            return out;
+        }
+        const std::size_t query = url.find('?', rest);
+        const std::size_t hash = url.find('#', rest);
+        if (query != std::string::npos && query < hash && detail::MailtoQueryHasAttachParam(url, query)) {
+            out.verdict = ExternalUrlVerdict::MailtoAttachment;
+            return out;
+        }
+        out.verdict = ExternalUrlVerdict::Allowed;
         return out;
     }
     out.verdict = ExternalUrlVerdict::SchemeNotAllowed;
