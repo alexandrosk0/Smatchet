@@ -14,6 +14,7 @@
 
 #include "AppController.h"
 #include "FieldEditPipelineService.h" // UnsentFieldEdits (the edits a quit left unsent, queued after the worker join)
+#include "Interfaces/IAppTicketMutations.h" // UnrunFieldEditJob (a job a quit destroyed unrun, queued after the join)
 #include "ILuaScriptLibraryDeps.h"
 #include "LuaScriptLibraryService.h"
 
@@ -21,6 +22,9 @@
 #include "ILuaBindingHost.h"        // sol2 + the ILuaBindingHost interface + smatchet::lua::McpToolDefinition
 #include "AppController_LuaTypes.h" // smatchet::lua::ImCmd / ... — uses sol::, so MUST follow ILuaBindingHost.h
 #endif
+
+#include <mutex>
+#include <vector>
 
 #if defined(SMATCHET_WITH_AI)
 // Fan-in Phase 4: AppController.h now forward-declares AiAssistantController, so the full type for
@@ -45,6 +49,12 @@ struct AppController::Impl {
     /// The grid edits a quit left unsent (#2448): stashed by the UI-thread drain, queued by ~AppController after
     /// JoinBackgroundTasks.
     UnsentFieldEdits unsentFieldEdits_;
+    /// The rows of the field-edit jobs a quit destroyed unrun (#2700): stashed from any thread by the task's
+    /// LaunchClaim, queued by ~AppController after JoinBackgroundTasks. `unrunFieldEditsTaken_` is set when that
+    /// queueing takes them; a later stash is logged as lost. Both guarded by `unrunFieldEditsMutex_` (a leaf lock).
+    std::mutex unrunFieldEditsMutex_;
+    std::vector<UnrunFieldEditJob> unrunFieldEdits_;
+    bool unrunFieldEditsTaken_ = false;
 
     /// LuaScriptLibraryService's deps: the two AppController members its moved bodies touch. A nested
     /// class of Impl (itself an AppController member), so it has private access with no new friend.
