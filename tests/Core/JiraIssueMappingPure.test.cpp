@@ -1033,3 +1033,91 @@ TEST_CASE("BuildJiraSearchUrl and BuildJiraIssueUrl URL-encode each field id and
     CHECK(BuildJiraSearchUrl("https://x.example", "j", 10, "*none", false) ==
           "https://x.example/rest/api/3/search/jql?jql=j&maxResults=10&fields=%2Anone");
 }
+
+TEST_CASE("ParseJiraAttachments reads the upload reply and the issue attachment list") {
+    using smatchet::jira::ParseJiraAttachments;
+    std::vector<TrackerIssueAttachment> out;
+
+    // Upload reply: an array of attachment objects.
+    const auto upload = nlohmann::json::parse(
+        R"([{"id":"10000","filename":"shot.png","size":2048,"created":"2026-01-02T03:04:05.678+0100"}])");
+    REQUIRE(ParseJiraAttachments(upload, out));
+    REQUIRE(out.size() == 1);
+    CHECK(out[0].Id == "10000");
+    CHECK(out[0].FileName == "shot.png");
+    CHECK(out[0].SizeBytes == 2048);
+    CHECK(out[0].CreatedAtSec == 1767319445); // 2026-01-02T02:04:05Z
+
+    // Issue fetched with ?fields=attachment; a numeric id and an entry without a filename.
+    const auto issue = nlohmann::json::parse(
+        R"({"key":"P-1","fields":{"attachment":[{"id":7,"filename":"a.log","size":1,"created":"2026-01-01T00:00:00.000Z"},{"id":"8"}]}})");
+    REQUIRE(ParseJiraAttachments(issue, out));
+    REQUIRE(out.size() == 1);
+    CHECK(out[0].Id == "7");
+    CHECK(out[0].CreatedAtSec == 1767225600);
+
+    // An issue with no attachment field has none; other shapes are rejected.
+    REQUIRE(ParseJiraAttachments(nlohmann::json::parse(R"({"fields":{}})"), out));
+    CHECK(out.empty());
+    CHECK_FALSE(ParseJiraAttachments(nlohmann::json::parse(R"({"errorMessages":["x"]})"), out));
+    CHECK_FALSE(ParseJiraAttachments(nlohmann::json("text"), out));
+}
+
+TEST_CASE("ParseJiraTimestampToUnixSec handles offsets and rejects junk") {
+    using smatchet::jira::ParseJiraTimestampToUnixSec;
+    CHECK(ParseJiraTimestampToUnixSec("1970-01-01T00:00:00.000+0000") == 0);
+    CHECK(ParseJiraTimestampToUnixSec("1970-01-01T01:00:00+01:00") == 0);
+    CHECK(ParseJiraTimestampToUnixSec("2000-03-01T00:00:00Z") == 951868800);
+    CHECK(ParseJiraTimestampToUnixSec("2026-01-01T00:00:00.000-0500") == 1767243600);
+    CHECK(ParseJiraTimestampToUnixSec("") == 0);
+    CHECK(ParseJiraTimestampToUnixSec("2026-13-01T00:00:00Z") == 0);
+    CHECK(ParseJiraTimestampToUnixSec("not a date at all!!") == 0);
+}
+
+TEST_CASE("ParseJiraTimestampToUnixSec rejects a malformed offset instead of reading it as UTC") {
+    using smatchet::jira::ParseJiraTimestampToUnixSec;
+    CHECK(ParseJiraTimestampToUnixSec("1970-01-01T00:00:00") == 0);
+    CHECK(ParseJiraTimestampToUnixSec("1970-01-01T02:00:00+02") == 0);
+    CHECK(ParseJiraTimestampToUnixSec("2026-01-01T00:00:00Z") == 1767225600);
+    CHECK(ParseJiraTimestampToUnixSec("2026-01-01T00:00:00+0000") == 1767225600);
+    CHECK(ParseJiraTimestampToUnixSec("2026-01-01T00:00:00+00:00") == 1767225600);
+    CHECK(ParseJiraTimestampToUnixSec("2026-01-01T00:00:00+oops") == 0);
+    CHECK(ParseJiraTimestampToUnixSec("2026-01-01T00:00:00+0") == 0);
+    CHECK(ParseJiraTimestampToUnixSec("2026-01-01T00:00:00+01:0") == 0);
+    CHECK(ParseJiraTimestampToUnixSec("2026-01-01T00:00:00+2400") == 0);
+    CHECK(ParseJiraTimestampToUnixSec("2026-01-01T00:00:00+0160") == 0);
+    CHECK(ParseJiraTimestampToUnixSec("2026-01-01T00:00:00Zjunk") == 0);
+    CHECK(ParseJiraTimestampToUnixSec("2026-01-01T00:00:00+0100x") == 0);
+    CHECK(ParseJiraTimestampToUnixSec("2026-01-01T00:00:00.5x") == 0);
+}
+
+TEST_CASE("ParseJiraTimestampToUnixSec rejects impossible calendar dates and keeps leap days") {
+    using smatchet::jira::ParseJiraTimestampToUnixSec;
+    CHECK(ParseJiraTimestampToUnixSec("2026-02-31T00:00:00Z") == 0);
+    CHECK(ParseJiraTimestampToUnixSec("2026-04-31T00:00:00Z") == 0);
+    CHECK(ParseJiraTimestampToUnixSec("2026-02-29T00:00:00Z") == 0);
+    CHECK(ParseJiraTimestampToUnixSec("1900-02-29T00:00:00Z") == 0);
+    CHECK(ParseJiraTimestampToUnixSec("2024-02-29T00:00:00Z") == 1709164800);
+    CHECK(ParseJiraTimestampToUnixSec("2000-02-29T00:00:00Z") == 951782400);
+    CHECK(ParseJiraTimestampToUnixSec("2026-12-31T23:59:59Z") == 1798761599);
+}
+
+TEST_CASE("ParseJiraAttachmentMeta: enabled, disabled, limit absent, malformed") {
+    using smatchet::jira::JiraAttachmentMeta;
+    using smatchet::jira::ParseJiraAttachmentMeta;
+    JiraAttachmentMeta meta;
+    REQUIRE(ParseJiraAttachmentMeta(nlohmann::json::parse(R"({"enabled":true,"uploadLimit":10485760})"), meta));
+    CHECK(meta.Enabled);
+    CHECK(meta.UploadLimitBytes == 10485760u);
+
+    REQUIRE(ParseJiraAttachmentMeta(nlohmann::json::parse(R"({"enabled":false})"), meta));
+    CHECK_FALSE(meta.Enabled);
+    CHECK(meta.UploadLimitBytes == 0u);
+
+    REQUIRE(ParseJiraAttachmentMeta(nlohmann::json::parse(R"({"enabled":true,"uploadLimit":-5})"), meta));
+    CHECK(meta.UploadLimitBytes == 0u);
+
+    CHECK_FALSE(ParseJiraAttachmentMeta(nlohmann::json::parse(R"({"enabled":"yes"})"), meta));
+    CHECK(meta.Enabled); // left at the default
+    CHECK_FALSE(ParseJiraAttachmentMeta(nlohmann::json::parse(R"([1,2])"), meta));
+}

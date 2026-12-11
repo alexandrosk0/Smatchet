@@ -64,6 +64,29 @@ FakeNetworkMode ParseNetworkMode(const std::string& mode) {
     throw std::runtime_error("JiraFakeTrackerFixture: unknown network mode: " + mode);
 }
 
+// `[{"ok": true}, {"ok": false, "kind": "transport" | "rejected", "error": "..."}]`: "transport" is a lost
+// reply (the request may have landed), "rejected" a final 4xx.
+void ParseAttachmentReplies(const nlohmann::json& mutations, const char* key, std::vector<TrackerError>& out) {
+    if (!mutations.contains(key) || !mutations[key].is_array()) {
+        return;
+    }
+    for (const auto& entry : mutations[key]) {
+        if (entry.value("ok", true)) {
+            out.push_back(TrackerError::Ok());
+            continue;
+        }
+        const std::string kind = entry.value("kind", std::string("rejected"));
+        const std::string error = entry.value("error", std::string("fixture error"));
+        if (kind == "transport") {
+            out.push_back(TrackerErrorTransport(error));
+        } else if (kind == "rejected") {
+            out.push_back(TrackerErrorInvalidRequest(error, 400));
+        } else {
+            throw std::runtime_error("JiraFakeTrackerFixture: unknown attachment reply kind: " + kind);
+        }
+    }
+}
+
 TrackerFieldFamily ParseFieldFamily(const std::string& family) {
     if (family == "Text")
         return TrackerFieldFamily::Text;
@@ -198,6 +221,8 @@ JiraFakeTrackerFixture JiraFakeTrackerFixture::ParseJson(const nlohmann::json& r
                 fixture.updateIssueFieldsReplies_.push_back(std::move(r));
             }
         }
+        ParseAttachmentReplies(m, "uploadAttachment", fixture.uploadAttachmentReplies_);
+        ParseAttachmentReplies(m, "listAttachments", fixture.listAttachmentsReplies_);
         if (m.contains("createIssue") && m["createIssue"].is_array()) {
             for (const auto& entry : m["createIssue"]) {
                 ScriptedReply r;
@@ -380,6 +405,13 @@ void JiraFakeTrackerFixture::Configure(FakeTrackerClient& client) const {
         } else {
             client.EnqueueUpdateIssueFieldsFailure(reply.Error);
         }
+    }
+
+    for (const auto& reply : uploadAttachmentReplies_) {
+        client.EnqueueUploadAttachmentResult(reply);
+    }
+    for (const auto& reply : listAttachmentsReplies_) {
+        client.EnqueueListAttachmentsResult(reply);
     }
 
     for (const auto& reply : createIssueReplies_) {

@@ -467,11 +467,26 @@ Questions 1 to 4 were decided by the user on 2026-11-21 and question 5 was settl
 ## Implementation log
 *(populated post-ship per `AGENTS.md` § Plan revision after implementation — bullet per shipped commit: `<sha> · <one-line summary>`)*
 
+- S1 · 427d3c9f2 · tracker upload / list seam: `ITrackerIssueMutations` attachment methods, `JiraClient` upload + list + `/attachment/meta` cap, `TrackerPostMultipartFileLogged` + `ClassifyMultipartUploadFailure`, per-file upload in `IssueCreatePipeline` with leftovers and uploaded staged ids, `StagedAttachment::StagedId`, five new tunables.
+
 ## Deviations from plan
 *(populated post-ship — what changed, removed, or deferred relative to the original plan, with one-line rationale per item)*
 
+- S1 · contract 17: `TrackerPostMultipartFileLogged` returns `TrackerMultipartUpload` {Response, NotSent, LocalError, OverCap} and takes `maxFileBytes`, so a local read failure is final + not-sent and a file that grows after its size check is aborted at the cap.
+- S1 · Windows paths with non-ASCII bytes are read into a bounded memory buffer (`cpr::Buffer`), not streamed: the bundled libcurl is built with ENABLE_UNICODE=OFF and opens files in the ANSI code page. Bounded by the same cap.
+- S1 · classification: a failure with no final status (status 0, or 100 left by 100-continue on bodies over 1 MiB) is Cancelled only with zero bytes sent, otherwise Transport; an over-cap abort is Transport (the body may have landed).
+- S1 · `/attachment/meta` is cached only on a parsed 200 or a 404; a transient failure asks again on the next upload.
+- S1 · the audit trail now writes one `issue_attach_file` op per file (the old `issue_attach_files` batch op stays on `AttachFilesToIssue`, which has no production caller left).
+- S1 · non-Jira backends (`SupportsAttachments() == false`) now report each staged file in `AttachmentFailures` instead of skipping silently; no queue row.
+- S1 · server-supplied attachment filenames are sanitized at parse (`ParseOneJiraAttachment`); `AttachmentCachePure.cpp` joins the fuzz Jira closure.
+
 ## Verification (actual)
 *(populated post-ship — what was actually tested + result, passed / failed / not-run)*
+
+- S1 · SmatchetTests (ninja-test-msvc) full suite: 5076/5076 pass; new `tests/Core/JiraAttachmentHttp.test.cpp` (classifier incl. status 100, loopback upload ASCII / zero-byte non-ASCII / binary non-ASCII / 2xx HTML / pre-set cancel / meta disabled / site limit / transient meta / missing file / list + name sanitize), pipeline leftover cases, IssueDraft stagedId round-trip, Jira attachment + timestamp + meta parsers.
+- S1 · ninja-iter-msvc SmatchetStandalone + SmatchetCore_DX12: built.
+- S1 · pre-ship origin/develop: PASS (lint gates + review ack). Opus code-review: 0 Critical / 0 High / 0 Medium after two rounds; security-review: no Critical / High.
+- S1 · not run: a live Jira upload (no live site; loopback httplib only).
 
 ## Archive (post-ship — DO IN THIS PR, never a follow-up)
 *The `git mv` is the step that reliably gets dropped (empirically ~62% of post-ship plans drifted stale-in-place). Bind it to the impl-log write: in the SAME PR that populates the three sections above —*

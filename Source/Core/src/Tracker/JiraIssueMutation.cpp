@@ -1,5 +1,6 @@
 #include "JiraClient.h"
 
+#include "AttachmentCachePure.h"
 #include "BackendAuditTrail.h"
 #include "JiraIssueMappingPure.h"
 #include "TrackerFieldValueParser.h"
@@ -526,7 +527,7 @@ JiraClient::AttachFilesToIssue(const std::string& issueKey, const std::vector<st
     nlohmann::json fileNames = nlohmann::json::array();
     for (const auto& path : absolutePaths) {
         if (!path.empty()) {
-            fileNames.push_back(ghc::filesystem::path(path).filename().string());
+            fileNames.push_back(ghc::filesystem::u8path(path).filename().u8string());
         }
     }
     BackendAuditTrail::AppendBegin("issue_attach_files", "jira_client", issueKey, auditOp,
@@ -542,85 +543,186 @@ JiraClient::AttachFilesToIssue(const std::string& issueKey, const std::vector<st
         BackendAuditTrail::AppendResult("issue_attach_files", "jira_client", issueKey, auditOp, false, outError);
         return AttachResult::Err(TrackerErrorInvalidRequest(outError));
     }
-    if (absolutePaths.empty()) {
-        BackendAuditTrail::AppendResult("issue_attach_files", "jira_client", issueKey, auditOp, true, std::string(),
-                                        nlohmann::json{{"file_count", 0}});
-        return AttachResult::Ok({});
-    }
-
-    const std::string base = NormalizeBaseUrl(cfg.Domain);
-    // Multipart: let cpr set Content-Type; always include X-Atlassian-Token.
-    cpr::Header headers = BuildTrackerHeaders(cfg, false);
-    headers["X-Atlassian-Token"] = "no-check";
-    const std::string url = base + "/rest/api/3/issue/" + UrlEncode(issueKey) + "/attachments";
-
-    bool allOk = true;
     for (const auto& path : absolutePaths) {
         if (path.empty()) {
             continue;
         }
-        std::error_code ec;
-        if (!ghc::filesystem::exists(path, ec) || ec) {
-            outFailures.emplace_back(path, "File not found.");
-            allOk = false;
-            BackendAuditTrail::AppendResult(
-                "issue_attach_file", "jira_client", issueKey, auditOp, false, "File not found.",
-                nlohmann::json{{"filename", ghc::filesystem::path(path).filename().string()}});
-            continue;
+        Result<TrackerIssueAttachment, TrackerError> one = UploadIssueAttachment(issueKey, path);
+        if (!one) {
+            outFailures.emplace_back(path, one.error().Detail);
         }
-
-        cpr::Multipart multipart{{"file", cpr::File{path}}};
-        // Same cross-host credential-forwarding guard as the Tracker*Logged helpers (H4 / E2):
-        // this multipart upload carries the Basic Authorization header but can't route through
-        // TrackerPostLogged (string body), so apply the shared no-follow redirect policy AND the
-        // shared TLS trust anchor (WS2 / Issue #1068 — the Android private-dir cacert.pem) here.
-        // Without MakeTrackerSslOptions() this upload would fall back to libcurl's default CA store
-        // and fail TLS verification on Android, where every other tracker call pins the app bundle.
-        // Single attempt by design: a non-idempotent attachment POST that landed then 5xx'd must not
-        // re-send (would duplicate the attachment), so it deliberately skips the retry wrapper.
-        cpr::Redirect redirect = MakeTrackerRedirectPolicy();
-        const auto connectMs = static_cast<std::int32_t>(TrackerConnectTimeoutMs());
-        const auto overallMs = static_cast<std::int32_t>(TrackerOverallTimeoutMs());
-        cpr::Response response = cpr::Post(cpr::Url{url}, headers, multipart, redirect, cpr::ConnectTimeout{connectMs},
-                                           cpr::Timeout{overallMs}, MakeTrackerSslOptions());
-        std::uint64_t approxBytes = 0;
-        try {
-            approxBytes = static_cast<std::uint64_t>(ghc::filesystem::file_size(path, ec));
-            if (ec)
-                approxBytes = 0;
-        } catch (...) { // catch-all-ok: best-effort byte estimate for usage telemetry; 0 on any file_size failure
-            approxBytes = 0;
-        }
-        NetworkUsageTracker::Instance().Record(HttpTrafficKind::Tracker, approxBytes, response);
-        LogTrackerHttpResult("JiraClient", "POST", url, response);
-
-        if (response.status_code != 200 && response.status_code != 201) {
-            std::string msg = smatchet::jira::ExtractJiraErrorMessage(response.status_code, response.text);
-            outFailures.emplace_back(path, std::move(msg));
-            allOk = false;
-            LOG_WARN("JiraClient: attachment upload failed issue=%s path=%s HTTP=%d | body: %s", issueKey.c_str(),
-                     path.c_str(), static_cast<int>(response.status_code), RedactHttpBodyForLog(response.text).c_str());
-            BackendAuditTrail::AppendResult(
-                "issue_attach_file", "jira_client", issueKey, auditOp, false, outFailures.back().second,
-                nlohmann::json{{"filename", ghc::filesystem::path(path).filename().string()}});
-            continue;
-        }
-        LOG_INFO("JiraClient: uploaded attachment issue=%s path=%s", issueKey.c_str(), path.c_str());
-        BackendAuditTrail::AppendResult(
-            "issue_attach_file", "jira_client", issueKey, auditOp, true, std::string(),
-            nlohmann::json{{"filename", ghc::filesystem::path(path).filename().string()}, {"bytes", approxBytes}});
     }
-
-    if (!allOk && outError.empty()) {
+    const bool allOk = outFailures.empty();
+    if (!allOk) {
         outError = "One or more attachments failed to upload.";
     }
     BackendAuditTrail::AppendResult(
-        "issue_attach_files", "jira_client", issueKey, auditOp, allOk, allOk ? std::string() : outError,
+        "issue_attach_files", "jira_client", issueKey, auditOp, allOk, outError,
         nlohmann::json{{"file_count", fileNames.size()}, {"failure_count", outFailures.size()}});
     // Per-file failures are NOT a hard error (plan landmine L3): partial success returns Ok with the
     // (possibly non-empty) failures list — the caller inspects it. Err is reserved for the hard
     // precondition failures above (auth / empty key) that abort the whole attach.
     return AttachResult::Ok(std::move(outFailures));
+}
+
+bool JiraClient::ResolveAttachmentUploadCap(const TrackerConfig& cfg, std::uint64_t& outCapBytes,
+                                            std::string& outError) {
+    outCapBytes = static_cast<std::uint64_t>(smatchet::limits::Get().AttachmentUploadMaxMiB) * 1024u * 1024u;
+    const std::string site = NormalizeBaseUrl(cfg.Domain);
+    // The decision uses this upload's own copy of the policy, so a concurrent upload to another site that
+    // replaces the cache can never change it.
+    bool known = false;
+    bool enabled = true;
+    std::uint64_t siteLimitBytes = 0;
+    {
+        std::lock_guard<std::mutex> lock(attachmentMetaMutex_);
+        if (attachmentMetaRead_ && attachmentMetaSite_ == site) {
+            known = true;
+            enabled = attachmentsEnabled_;
+            siteLimitBytes = attachmentSiteLimitBytes_;
+        }
+    }
+    if (!known) {
+        // The GET runs without the lock held; two concurrent first uploads may both ask, which is harmless.
+        const std::string url = site + "/rest/api/3/attachment/meta";
+        const std::shared_ptr<std::atomic<bool>> cancelTok = mutationCancel_;
+        const std::function<bool()> cancelled =
+            cancelTok ? std::function<bool()>([cancelTok]() { return cancelTok->load(); }) : std::function<bool()>();
+        const cpr::Response response = TrackerGetLogged("JiraClient", url, BuildTrackerHeaders(cfg, false), cancelled);
+        smatchet::jira::JiraAttachmentMeta meta;
+        std::string parseErr;
+        const bool parsed =
+            response.status_code == 200 &&
+            smatchet::jira::ParseJiraAttachmentMeta(smatchet::json_safe::ParseBounded(response.text, parseErr), meta);
+        if (!parsed) {
+            LOG_WARN("JiraClient: attachment meta unreadable (HTTP %d); using the configured upload cap only.",
+                     static_cast<int>(response.status_code));
+        }
+        // Only a definitive answer is cached: a transient failure (5xx, 429, transport) asks again next upload.
+        if (parsed || response.status_code == 404) {
+            enabled = parsed ? meta.Enabled : true;
+            siteLimitBytes = parsed ? meta.UploadLimitBytes : 0;
+            std::lock_guard<std::mutex> lock(attachmentMetaMutex_);
+            attachmentMetaSite_ = site;
+            attachmentMetaRead_ = true;
+            attachmentsEnabled_ = enabled;
+            attachmentSiteLimitBytes_ = siteLimitBytes;
+        }
+    }
+    if (!enabled) {
+        outError = "Attachments are turned off on this Jira site.";
+        return false;
+    }
+    if (siteLimitBytes > 0 && siteLimitBytes < outCapBytes) {
+        outCapBytes = siteLimitBytes;
+    }
+    return true;
+}
+
+Result<TrackerIssueAttachment, TrackerError> JiraClient::UploadIssueAttachment(const std::string& issueKey,
+                                                                               const std::string& absolutePath) {
+    using UploadResult = Result<TrackerIssueAttachment, TrackerError>;
+    const std::string fileName =
+        smatchet::attachments::SanitizeFileName(ghc::filesystem::u8path(absolutePath).filename().u8string());
+    const std::string auditOp = BackendAuditTrail::MakeOperationId("attach-file");
+    std::string outError;
+    BackendAuditTrail::AppendBegin("issue_attach_file", "jira_client", issueKey, auditOp,
+                                   nlohmann::json{{"filename", fileName}});
+    const auto fail = [&](TrackerError err) {
+        BackendAuditTrail::AppendResult("issue_attach_file", "jira_client", issueKey, auditOp, false, err.Detail,
+                                        nlohmann::json{{"filename", fileName}});
+        return UploadResult::Err(std::move(err));
+    };
+    TrackerConfig cfg = ConfigManager::Load();
+    if (!EnsureTrackerAuthConfig(cfg, outError)) {
+        return fail(TrackerErrorAuth(outError));
+    }
+    if (issueKey.empty()) {
+        return fail(TrackerErrorInvalidRequest("Issue key is empty."));
+    }
+    std::error_code ec;
+    const ghc::filesystem::path fsPath = ghc::filesystem::u8path(absolutePath);
+    if (absolutePath.empty() || !ghc::filesystem::is_regular_file(fsPath, ec) || ec) {
+        return fail(TrackerErrorInvalidRequest("File not found."));
+    }
+    const std::uint64_t sizeBytes = static_cast<std::uint64_t>(ghc::filesystem::file_size(fsPath, ec));
+    if (ec) {
+        return fail(TrackerErrorInvalidRequest("File not found."));
+    }
+    std::uint64_t capBytes = 0;
+    if (!ResolveAttachmentUploadCap(cfg, capBytes, outError)) {
+        return fail(TrackerErrorInvalidRequest(outError));
+    }
+    if (sizeBytes > capBytes) {
+        return fail(TrackerErrorInvalidRequest("The file is larger than the " +
+                                               std::to_string(capBytes / (1024u * 1024u)) + " MiB upload limit."));
+    }
+    // Multipart: let cpr set Content-Type; always include X-Atlassian-Token.
+    cpr::Header headers = BuildTrackerHeaders(cfg, false);
+    headers["X-Atlassian-Token"] = "no-check";
+    const std::string url = NormalizeBaseUrl(cfg.Domain) + "/rest/api/3/issue/" + UrlEncode(issueKey) + "/attachments";
+    const std::shared_ptr<std::atomic<bool>> cancelTok = mutationCancel_;
+    const TrackerMultipartUpload upload = TrackerPostMultipartFileLogged(
+        "JiraClient", url, headers, "file", absolutePath, capBytes,
+        static_cast<std::int32_t>(smatchet::limits::Get().AttachmentUploadTimeoutMs), cancelTok);
+    const cpr::Response& response = upload.Response;
+    if (upload.NotSent || upload.OverCap || response.status_code < 200 || response.status_code >= 300) {
+        LOG_WARN("JiraClient: attachment upload failed issue=%s file=%s HTTP=%d | body: %s", issueKey.c_str(),
+                 fileName.c_str(), static_cast<int>(response.status_code), RedactHttpBodyForLog(response.text).c_str());
+        const std::string detail = response.status_code >= 200
+                                       ? smatchet::jira::ExtractJiraErrorMessage(response.status_code, response.text)
+                                       : DescribeRejectedResponse("Attachment upload", response);
+        return fail(ClassifyMultipartUploadFailure(upload, cancelTok && cancelTok->load(), detail));
+    }
+    // A 2xx is a landed upload even when the reply cannot be read: report the local name and size, empty Id.
+    TrackerIssueAttachment landed;
+    landed.FileName = fileName;
+    landed.SizeBytes = sizeBytes;
+    std::string parseErr;
+    std::vector<TrackerIssueAttachment> parsed;
+    const nlohmann::json body = smatchet::json_safe::ParseBounded(response.text, parseErr);
+    if (parseErr.empty() && smatchet::jira::ParseJiraAttachments(body, parsed) && !parsed.empty()) {
+        landed = parsed.front();
+        if (landed.SizeBytes == 0) {
+            landed.SizeBytes = sizeBytes;
+        }
+    }
+    LOG_INFO("JiraClient: uploaded attachment issue=%s file=%s", issueKey.c_str(), fileName.c_str());
+    BackendAuditTrail::AppendResult("issue_attach_file", "jira_client", issueKey, auditOp, true, std::string(),
+                                    nlohmann::json{{"filename", fileName}, {"bytes", sizeBytes}});
+    return UploadResult::Ok(std::move(landed));
+}
+
+Result<std::vector<TrackerIssueAttachment>, TrackerError>
+JiraClient::ListIssueAttachments(const std::string& issueKey) {
+    using ListResult = Result<std::vector<TrackerIssueAttachment>, TrackerError>;
+    std::string outError;
+    TrackerConfig cfg = ConfigManager::Load();
+    if (!EnsureTrackerAuthConfig(cfg, outError)) {
+        return ListResult::Err(TrackerErrorAuth(outError));
+    }
+    if (issueKey.empty()) {
+        return ListResult::Err(TrackerErrorInvalidRequest("Issue key is empty."));
+    }
+    const std::shared_ptr<std::atomic<bool>> cancelTok = mutationCancel_;
+    const std::function<bool()> cancelled =
+        cancelTok ? std::function<bool()>([cancelTok]() { return cancelTok->load(); }) : std::function<bool()>();
+    const std::string url =
+        NormalizeBaseUrl(cfg.Domain) + "/rest/api/3/issue/" + UrlEncode(issueKey) + "?fields=attachment";
+    const cpr::Response response = TrackerGetLogged("JiraClient", url, BuildTrackerHeaders(cfg, false), cancelled);
+    if (response.status_code != 200) {
+        return ListResult::Err(ClassifyRejectedTrackerResponse(
+            response, response.status_code > 0
+                          ? smatchet::jira::ExtractJiraErrorMessage(response.status_code, response.text)
+                          : DescribeRejectedResponse("Attachment list", response)));
+    }
+    std::string parseErr;
+    std::vector<TrackerIssueAttachment> out;
+    const nlohmann::json body = smatchet::json_safe::ParseBounded(response.text, parseErr);
+    if (!parseErr.empty() || !smatchet::jira::ParseJiraAttachments(body, out)) {
+        return ListResult::Err(TrackerErrorParse("The tracker returned an unreadable attachment list."));
+    }
+    return ListResult::Ok(std::move(out));
 }
 
 TrackerError JiraClient::AddIssueToSprint(const std::string& issueKey, const std::string& sprintId) {
