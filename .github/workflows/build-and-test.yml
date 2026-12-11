@@ -526,11 +526,9 @@ jobs:
           ui_test_capture 60 "$EXE" cmd app.version --spawn --yes
           rc="$UI_TEST_RC"
           out="$UI_TEST_OUTPUT"
-          # Reap the --spawn child. taskkill exits 0 only when it killed something: a child still
-          # alive after the CLI returned (a teardown hang) is worth seeing, not silently cleaned up.
-          if taskkill //F //IM Smatchet.exe //T >/dev/null 2>&1; then
-            echo "::warning::dx12-smoke: a Smatchet.exe was still running after the CLI returned (rc=${UI_TEST_RC}); killed it."
-          fi
+          # Reap the --spawn child: a healthy one gets 10 s to finish its teardown (the CLI does not wait
+          # for it); one still alive after that is killed with a ::warning:: rather than silently.
+          ui_test_reap_lingering 10
           printf '%s\n' "$out"
           # The DX12 init line ("DX12 renderer initialised (adapter: ..., WARP
           # software)") goes to the spawned child's log, not the parent CLI stdout;
@@ -2073,11 +2071,9 @@ jobs:
           export UI_TEST_TAG=mobile-texture-guard
           ui_test_capture 300 ./Smatchet.exe scenario.run --name=mobile-texture-guard --frames=8 --spawn --yes
           out="$UI_TEST_OUTPUT"
-          # Reap the --spawn child. taskkill exits 0 only when it killed something: a child still
-          # alive after the CLI returned (a teardown hang) is worth seeing, not silently cleaned up.
-          if taskkill //F //IM Smatchet.exe //T >/dev/null 2>&1; then
-            echo "::warning::mobile-texture-guard: a Smatchet.exe was still running after the CLI returned (rc=${UI_TEST_RC}); killed it."
-          fi
+          # Reap the --spawn child: a healthy one gets 10 s to finish its teardown (the CLI does not wait
+          # for it); one still alive after that is killed with a ::warning:: rather than silently.
+          ui_test_reap_lingering 10
           echo "$out"
           # A non-zero exit (the timeout's 124/137 included) still fails the step, as it did when the
           # `bash -e` capture assignment returned it; the output is now printed first.
@@ -2196,11 +2192,9 @@ jobs:
           ui_test_capture 45 "$EXE" cmd app.version --spawn --yes
           rc="$UI_TEST_RC"
           out="$UI_TEST_OUTPUT"
-          # Reap the --spawn child. taskkill exits 0 only when it killed something: a child still
-          # alive after the CLI returned (a teardown hang) is worth seeing, not silently cleaned up.
-          if taskkill //F //IM Smatchet.exe //T >/dev/null 2>&1; then
-            echo "::warning::launch-smoke: a Smatchet.exe was still running after the CLI returned (rc=${UI_TEST_RC}); killed it."
-          fi
+          # Reap the --spawn child: a healthy one gets 10 s to finish its teardown (the CLI does not wait
+          # for it); one still alive after that is killed with a ::warning:: rather than silently.
+          ui_test_reap_lingering 10
           printf '%s\n' "$out"
           if [ "$rc" -ne 0 ]; then
             if printf '%s\n' "$out" | grep -Eq '^\{.*"command"[[:space:]]*:[[:space:]]*"app\.version".*"ok"[[:space:]]*:[[:space:]]*true.*\}$'; then

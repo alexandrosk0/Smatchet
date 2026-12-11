@@ -67,6 +67,11 @@
 #       `timeout` kills only <cmd>: a `--spawn` child it left running is the
 #       caller's to reap (CI: `taskkill //F //IM Smatchet.exe //T`; infra
 #       2026-12-11-bucket-e-timeout-520-does-not-bound-spawn-child).
+#   ui_test_reap_lingering [grace-secs]
+#       Windows CI only (a no-op without tasklist/taskkill). The --spawn CLI posts
+#       app.quit and returns without waiting for its child, so give a healthy child
+#       <grace-secs> (default 10) to finish tearing down; any Smatchet.exe still
+#       running after that is force-killed with its tree and a ::warning:: names it.
 #   ui_test_timed_out
 #       True when the last ui_test_capture hit its timeout (exit 124, or 137
 #       after the -k KILL) — callers report it as a FAILED row.
@@ -215,6 +220,22 @@ ui_test_capture() {
     # An orphaned grandchild may still hold the file open (Windows refuses the
     # delete then); a leftover temp file is harmless, a failed driver is not.
     rm -f "$out_file" 2>/dev/null || true
+    return 0
+}
+
+_ui_test_smatchet_running() { tasklist //FI "IMAGENAME eq Smatchet.exe" //NH 2>/dev/null | grep -qi 'smatchet\.exe'; }
+
+ui_test_reap_lingering() {
+    local grace="${1:-10}" waited=0
+    command -v tasklist >/dev/null 2>&1 && command -v taskkill >/dev/null 2>&1 || return 0
+    while _ui_test_smatchet_running && [ "$waited" -lt "$grace" ]; do
+        sleep 1
+        waited=$((waited + 1))
+    done
+    if _ui_test_smatchet_running; then
+        taskkill //F //IM Smatchet.exe //T >/dev/null 2>&1 || true
+        echo "::warning::$(_ui_test_tag): a Smatchet.exe was still running ${grace}s after the CLI returned (rc=${UI_TEST_RC:-?}); killed it with its tree."
+    fi
     return 0
 }
 

@@ -82,9 +82,9 @@ while [ "$attempt" -le "$MAX_ATTEMPTS" ]; do
     if ui_test_timed_out; then
         # A killed run is a hang, not a warmup miss: retrying it here would stack up to
         # MAX_ATTEMPTS bounds beside its live orphan. Fail; the CI loop reaps and retries.
-        echo "  killed at the ${RUN_TIMEOUT}s bound — not retried in-driver" >&2
-        PASSED="?"; FAILED="?"
-        break
+        echo "FAIL: ui_test.run was killed at the ${RUN_TIMEOUT}s bound (hung spawn) — not retried in-driver." >&2
+        echo "Passed: 0  Failed: 1"
+        exit 1
     fi
 
     JSON_LINE="$(echo "$RAW_OUTPUT" | grep -oE '\{.*\}' | tail -1 || true)"
