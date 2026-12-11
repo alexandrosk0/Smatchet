@@ -190,8 +190,7 @@ void SmatchetUI::drawMainMenuBar(AppController& app, UiDrawSession& d) {
     }
 #endif
 
-    // Inline Command Palette input — VS Code Quick Input.
-    // Typing pre-fills + opens the existing palette modal; Enter does the same.
+    // Command-palette launcher: a click or Ctrl+Shift+P opens the palette (no text of its own, #23).
     // The palette dispatches registry commands, tracker writes among them: it stays off until a
     // connection works, skip or not (the Ctrl+Shift+P toggle reads the same flag).
     if (trackerUnreachable) {
@@ -682,6 +681,11 @@ void SmatchetUI::drawMenuBarWindowsMenu(MainMenuDrawCtx& ctx) {
         commandPalette_.Open();
         commandPalette_.SetCategoryPrefix("view.toggle.", "Views"); // P2-M7: no raw id in the box
     }
+    // The saved views by name (#65); routed through the command so the palette opens the one way it does
+    // for a binding, the CLI or MCP.
+    if (ImGui::MenuItem("Switch to View...", MenuShortcut(ctx, "view.switcher", "").c_str())) {
+        DispatchMenuCommand(ctx, "view.switcher");
+    }
     if (ImGui::MenuItem("Show Toolbar", nullptr, d.cfg.Toolbar.Visible)) {
         d.cfg.Toolbar.Visible = !d.cfg.Toolbar.Visible;
         ConfigManager::Save(d.cfg);
@@ -909,44 +913,57 @@ void SmatchetUI::drawMenuBarHelpMenu(MainMenuDrawCtx& ctx) {
     }
 }
 
-// Inline command-palette InputText anchored to the right of the menu bar. Owns its own
-// PushStyleVar/PopStyleVar pair.
+// Command-palette launcher anchored to the right of the menu bar (INPUT_UX_AUDIT.md #23). It looks like
+// a search box but holds no text: a click (or its shortcut, Ctrl+Shift+P by default) opens the palette,
+// whose own filter takes the typing, so there is only ever one box with the query in it.
 void SmatchetUI::drawMenuBarInlinePalette(MainMenuDrawCtx& ctx) {
-    UiDrawSession& d = ctx.d;
     constexpr float kInlineMaxWidthPx = 640.0f;
     constexpr float kInlineMinWidthPx = 200.0f;
     constexpr float kRightReservedPx = 140.0f;
     const float menuRightEdge = ImGui::GetCursorPosX();
     const float rightLimit = ImGui::GetWindowContentRegionMax().x - kRightReservedPx;
     const float availW = (std::max)(0.0f, rightLimit - menuRightEdge);
-
-    if (availW >= kInlineMinWidthPx) {
-        const float inputW = (std::min)(kInlineMaxWidthPx, availW * 0.55f);
-        const float xPad = (availW - inputW) * 0.5f;
-        ImGui::SetCursorPosX(menuRightEdge + xPad);
-        ImGui::SetNextItemWidth(inputW);
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6.0f, 2.0f));
-        // Placeholder says COMMANDS explicitly so this box is not mistaken for the top
-        // grid header search box (issue search) — each search entry point states what it searches (M7).
-        const bool committed = ImGui::InputTextWithHint(
-            "##cmd-palette-input", "Search commands, not issues (Ctrl+Shift+P)", d.paletteInlineBuf,
-            IM_ARRAYSIZE(d.paletteInlineBuf), ImGuiInputTextFlags_EnterReturnsTrue);
-        ImGui::PopStyleVar();
-        // The palette draws before the menu bar and usually holds the active item, so the hover that
-        // counts is last frame's, read past that active item.
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) {
-            commandPalette_.KeepOpenOnClick(); // a click here fills the palette, it does not dismiss it
-        }
-        const bool edited = ImGui::IsItemEdited();
-        const bool activated = ImGui::IsItemActivated();
-        if ((activated || edited || committed) && d.paletteInlineBuf[0] != '\0') {
-            if (!commandPalette_.IsOpen()) {
-                commandPalette_.Open();
-            }
-            commandPalette_.SetFilterText(d.paletteInlineBuf);
-        }
-        if (!commandPalette_.IsOpen() && !ImGui::IsItemActive() && d.paletteInlineBuf[0] != '\0') {
-            d.paletteInlineBuf[0] = '\0';
+    if (availW < kInlineMinWidthPx) {
+        return;
+    }
+    const float boxW = (std::min)(kInlineMaxWidthPx, availW * 0.55f);
+    const float xPad = (availW - boxW) * 0.5f;
+    ImGui::SetCursorPosX(menuRightEdge + xPad);
+    // Placeholder says COMMANDS explicitly so this box is not mistaken for the top grid header search
+    // box (issue search) — each search entry point states what it searches (M7). The key is the live
+    // binding, so a rebind shows at once.
+    const std::string key = MenuShortcut(ctx, "ui.command_palette", "Ctrl+Shift+P");
+    const std::string hint =
+        key.empty() ? std::string(SmatchetLocalization::T("menubar.palette_launcher", "Search commands, not issues"))
+                    : SmatchetLocalization::Format("menubar.palette_launcher_key", "Search commands, not issues (%s)",
+                                                   key.c_str());
+    const ImVec2 framePad(6.0f, 2.0f);
+    const ImVec2 boxSize(boxW, ImGui::GetTextLineHeight() + framePad.y * 2.0f);
+    const ImVec2 boxMin = ImGui::GetCursorScreenPos();
+    const bool clicked = ImGui::InvisibleButton("##cmd-palette-launcher", boxSize);
+    const bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+    // The palette draws before the menu bar and usually holds the active item, so the hover that counts is
+    // last frame's, read past that active item: a click here must not count as a click outside the palette.
+    if (hovered) {
+        commandPalette_.KeepOpenOnClick();
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    }
+    if (clicked) {
+        // Already open: keep what is typed (and the scope) and give the search box the keyboard back.
+        if (commandPalette_.IsOpen()) {
+            commandPalette_.FocusFilterInput();
+        } else {
+            commandPalette_.Open();
         }
     }
+    // Drawn as the input it replaces: a frame with the placeholder in the disabled text colour.
+    const ImVec2 boxMax(boxMin.x + boxSize.x, boxMin.y + boxSize.y);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(boxMin, boxMax, ImGui::GetColorU32(hovered ? ImGuiCol_FrameBgHovered : ImGuiCol_FrameBg),
+                      ImGui::GetStyle().FrameRounding);
+    ImGui::RenderNavCursor(ImRect(boxMin, boxMax), ImGui::GetItemID());
+    dl->PushClipRect(boxMin, boxMax, true);
+    dl->AddText(ImVec2(boxMin.x + framePad.x, boxMin.y + framePad.y), ImGui::GetColorU32(ImGuiCol_TextDisabled),
+                hint.c_str());
+    dl->PopClipRect();
 }

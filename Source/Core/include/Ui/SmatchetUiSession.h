@@ -477,10 +477,6 @@ struct UiDrawSession {
     std::vector<char> conflictResolveBuf;
     std::string conflictResolveError; ///< Re-queue failure displayed without discarding the edited value.
 
-    /// Inline Command Palette input field rendered in the main menu-bar strip.
-    /// Mirrors VS Code Quick Input — typing pre-fills the existing palette modal.
-    char paletteInlineBuf[256] = {};
-
     /// Pending appearance change that requires a full window-layout reset (Panel Position /
     /// Move Primary Side Bar — the targeted DockBuilder re-dock stays deferred). The menu
     /// item latches the request; a confirm modal applies or discards it, so the user's
@@ -1007,6 +1003,11 @@ struct UiDrawSession {
     int viewsKeyboardReorderRow = -1;
     // Sidebar search filter for the saved-views list.
     char viewsSidebarSearchBuf[128]{};
+    // Row of that list the Up/Down keys in the search box highlight (-1: none). An index into the listed rows,
+    // so a new search drops it (INPUT_UX_AUDIT.md #65).
+    int viewsSidebarHighlight = -1;
+    // One-shot: the highlight just moved, so bring its row into view this frame (every frame would fight the wheel).
+    bool viewsSidebarScrollToHighlight = false;
     // Modal state: discard-changes confirm when switching views, delete-view confirm,
     // and the "rename inline" buffer for the editor title.
     bool viewsShowDiscardConfirm = false;
