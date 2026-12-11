@@ -83,7 +83,8 @@ Result<TrackerFieldPayloadPure::TimetrackingEstimateEdit> BuildEstimateEdit(cons
 }
 
 // Flattens a failed mutation's kind into `out`: retryable (transport / 5xx / rate limit) or cancelled by the shutdown
-// token before a request or its retry was sent (raised while a quit joins the workers). CommitOrQueue queues both; a rejection is reported.
+// token before a request or its retry was sent (raised while a quit joins the workers). CommitOrQueue queues both; a
+// rejection is reported.
 void ClassifyMutationFailure(const TrackerError& err, FieldEditResult& out) {
     out.ErrorTransient = err.IsRetryable();
     out.ErrorCancelled = err.Kind == TrackerErrorKind::Cancelled;
@@ -463,8 +464,8 @@ FieldEditCommitOutcome FieldEditPipelineService::CommitOrQueueBound(const FieldE
     }
     out.Error = out.Apply.Error;
     // Only a retryable failure (transport / 5xx / rate limit) or a send cancelled by a quit (#2697; a field edit
-    // replaces the value, so replaying it is safe) falls back to the queue; a rejection the user must act on (auth, validation) is reported,
-    // never queued to fail again on replay.
+    // replaces the value, so replaying it is safe) falls back to the queue; a rejection the user must act on (auth,
+    // validation) is reported, never queued to fail again on replay.
     if ((!out.Apply.ErrorTransient && !out.Apply.ErrorCancelled) || !queueable) {
         return out;
     }
