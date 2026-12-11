@@ -4,7 +4,8 @@
 // held-back press turns into the right ImGui events at the right point, that a pan scrolls the
 // window under the finger without activating anything, that a hold opens the existing right-click
 // menu, that a splitter still drags, that the pointer stays parked for tooltips, that a mouse drag
-// is untouched, and that hit targets grow while a touchscreen is in use.
+// is untouched, and that in Auto hit targets grow at the first touch and then stay put (no layout
+// jump when the user goes back to the mouse and touches again).
 //
 // Finger input is injected the way the hosts do it — straight into the context's TouchInputRouter
 // (OnRawMove / OnRawButton) — with ImGuiTestRunFlags_EnableRawInputs so the engine does not drive
@@ -38,6 +39,8 @@ struct TouchState {
     ImVec2 centers[kRows];
     ImVec2 splitCenter;
     ImVec2 emptyPoint; // a spot in the test window outside the list (for mouse clicks)
+    ImVec2 framedMin;  // a framed button below the list: its size follows FramePadding
+    ImVec2 framedMax;
     float split;
     float scrollY;
     bool resetScroll;
@@ -56,6 +59,8 @@ void ResetTouchState() {
     }
     g_touch.splitCenter = ImVec2(0.0f, 0.0f);
     g_touch.emptyPoint = ImVec2(0.0f, 0.0f);
+    g_touch.framedMin = ImVec2(0.0f, 0.0f);
+    g_touch.framedMax = ImVec2(0.0f, 0.0f);
     g_touch.split = 0.0f;
     g_touch.scrollY = 0.0f;
     g_touch.resetScroll = true;
@@ -114,6 +119,9 @@ void TouchGuiFunc(ImGuiTestContext* ctx) {
         ImGui::EndChild();
         ImGui::TextUnformatted("outside the list");
         s.emptyPoint = ItemCenter();
+        ImGui::Button("framed");
+        s.framedMin = ImGui::GetItemRectMin();
+        s.framedMax = ImGui::GetItemRectMax();
     }
     ImGui::End();
     s.geometryReady = true;
@@ -181,6 +189,9 @@ bool Arm(ImGuiTestContext* ctx) {
     // so one failure cannot cascade into the next test.
     Router(ctx)->OnRawButton(0, false);
     Step(ctx, 2);
+    // Auto touch sizing is sticky for the session; start every test from the mouse layout.
+    Router(ctx)->ResetTouchSizingForTesting();
+    Step(ctx, 2);
     return g_touch.geometryReady;
 }
 
@@ -194,6 +205,14 @@ ImGuiTest* Register(ImGuiTestEngine* engine, const char* name) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "TouchGestures", name);
     t->UserData = &g_touch;
     t->GuiFunc = TouchGuiFunc;
+    // Auto touch sizing is sticky for the session. Teardown runs even after a failed check returned
+    // early, so a tap here never leaves the touch layout to the suites that run after this one.
+    t->TeardownFunc = [](ImGuiTestContext* ctx) {
+        if (TouchInputRouter* router = Router(ctx)) {
+            router->ResetTouchSizingForTesting();
+        }
+        ctx->Yield(2);
+    };
     return t;
 }
 
@@ -348,20 +367,63 @@ void RegisterMouseDragDoesNotPan(ImGuiTestEngine* engine) {
     };
 }
 
-// The test engine snapshots ImGuiStyle when a test starts and restores it when it ends, which hides
-// any style SmatchetUI applied in between from its own "already applied" bookkeeping. So this test
-// drives sizing explicitly off and then on (and off again at the end) instead of assuming a start
-// state, and it runs last so the earlier tests' taps do not matter.
+// The mouse is clearly back: well past the old 2 s dwell, a click and a 200 px sweep. Before the
+// sticky rule either one switched Auto sizing off and re-laid out the whole UI. (No wheel: it would
+// scroll the window and move the very positions being compared.)
 void MouseTakesOver(ImGuiTestContext* ctx) {
-    ctx->SleepNoSkip(2.2f, kIdleStep); // past the touch dwell
+    ctx->SleepNoSkip(2.2f, kIdleStep);
     ctx->RunFlags &= ~ImGuiTestRunFlags_EnableRawInputs;
     ctx->MouseMoveToPos(g_touch.emptyPoint);
     ctx->MouseClick(0);
+    ctx->MouseMoveToPos(ImVec2(g_touch.emptyPoint.x + 200.0f, g_touch.emptyPoint.y));
+    ctx->MouseMoveToPos(g_touch.emptyPoint);
     ctx->Yield(3);
 }
 
+// Touch sizing changes only once the double-tap window after a tap has closed (a re-layout between
+// the two taps of a double-tap would lose the double-click), so wait it out before reading the layout.
+void WaitPastDoubleTapWindow(ImGuiTestContext* ctx) {
+    ctx->SleepNoSkip(SmatchetTouchGesturePure::GestureConfig().doubleTapSeconds + 0.1f, kStep);
+}
+
+// Where things sit on screen, compared across input switches.
+struct LayoutSnapshot {
+    ImVec2 framedMin;
+    ImVec2 framedMax;
+    ImVec2 row5;
+    ImVec2 emptyPoint;
+    float scrollbarSize;
+    float framePaddingY;
+};
+
+LayoutSnapshot TakeLayout() {
+    LayoutSnapshot l;
+    l.framedMin = g_touch.framedMin;
+    l.framedMax = g_touch.framedMax;
+    l.row5 = g_touch.centers[5];
+    l.emptyPoint = g_touch.emptyPoint;
+    l.scrollbarSize = ImGui::GetStyle().ScrollbarSize;
+    l.framePaddingY = ImGui::GetStyle().FramePadding.y;
+    return l;
+}
+
+void CheckSameLayout(const LayoutSnapshot& a, const LayoutSnapshot& b) {
+    IM_CHECK_EQ(a.framedMin.x, b.framedMin.x);
+    IM_CHECK_EQ(a.framedMin.y, b.framedMin.y);
+    IM_CHECK_EQ(a.framedMax.x, b.framedMax.x);
+    IM_CHECK_EQ(a.framedMax.y, b.framedMax.y);
+    IM_CHECK_EQ(a.row5.x, b.row5.x);
+    IM_CHECK_EQ(a.row5.y, b.row5.y);
+    IM_CHECK_EQ(a.emptyPoint.x, b.emptyPoint.x);
+    IM_CHECK_EQ(a.emptyPoint.y, b.emptyPoint.y);
+    IM_CHECK_EQ(a.scrollbarSize, b.scrollbarSize);
+    IM_CHECK_EQ(a.framePaddingY, b.framePaddingY);
+}
+
+// Every touch test starts from the mouse layout (Arm) and leaves it behind (TeardownFunc), so the order
+// of the tests does not matter.
 void RegisterTouchSizing(ImGuiTestEngine* engine) {
-    Register(engine, "HitTargetsGrowWhileTouching")->TestFunc = [](ImGuiTestContext* ctx) {
+    Register(engine, "HitTargetsGrowOnceAndStayPut")->TestFunc = [](ImGuiTestContext* ctx) {
         if (!Arm(ctx)) {
             return;
         }
@@ -370,26 +432,34 @@ void RegisterTouchSizing(ImGuiTestEngine* engine) {
             Disarm(ctx);
             return;
         }
-        MouseTakesOver(ctx);
+        // Mouse layout before any finger (Arm reset the session's touch state).
         IM_CHECK(!Router(ctx)->WantsTouchSizing());
         IM_CHECK_EQ(ImGui::GetStyle().TouchExtraPadding.x, 0.0f);
+        const float mouseFramedHeight = g_touch.framedMax.y - g_touch.framedMin.y;
 
+        // First touch: the one layout change, to touch-sized targets.
         ctx->RunFlags |= ImGuiTestRunFlags_EnableRawInputs;
         Tap(ctx, g_touch.emptyPoint);
-        Step(ctx, 3);
+        WaitPastDoubleTapWindow(ctx);
         IM_CHECK(Router(ctx)->WantsTouchSizing());
         IM_CHECK_GT(ImGui::GetStyle().TouchExtraPadding.x, 0.0f);
         IM_CHECK_GE(ImGui::GetStyle().ScrollbarSize, SmatchetTouchSizingPure::kTouchScrollbarSizePx);
+        IM_CHECK_GT(g_touch.framedMax.y - g_touch.framedMin.y, mouseFramedHeight);
+        const LayoutSnapshot touchLayout = TakeLayout();
 
-        // Mouse use straight after a touch keeps the touch layout...
-        ctx->RunFlags &= ~ImGuiTestRunFlags_EnableRawInputs;
-        ctx->MouseClick(0);
-        ctx->Yield(3);
-        IM_CHECK(Router(ctx)->WantsTouchSizing());
-        // ...a click once the dwell has passed restores the mouse layout.
+        // touch -> mouse: nothing moves.
         MouseTakesOver(ctx);
-        IM_CHECK(!Router(ctx)->WantsTouchSizing());
-        IM_CHECK_EQ(ImGui::GetStyle().TouchExtraPadding.x, 0.0f);
+        IM_CHECK(Router(ctx)->WantsTouchSizing());
+        CheckSameLayout(touchLayout, TakeLayout());
+
+        // mouse -> touch: nothing moves either.
+        ctx->RunFlags |= ImGuiTestRunFlags_EnableRawInputs;
+        Tap(ctx, g_touch.emptyPoint);
+        WaitPastDoubleTapWindow(ctx);
+        IM_CHECK(Router(ctx)->WantsTouchSizing());
+        CheckSameLayout(touchLayout, TakeLayout());
+
+        Disarm(ctx);
     };
 }
 

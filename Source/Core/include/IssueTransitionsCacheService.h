@@ -29,7 +29,9 @@
 
 class IEditMetaDeps;
 class ILookupCache;
+class ITrackerBackend;
 struct LookupCacheRow;
+struct PendingActionTarget;
 
 class IssueTransitionsCacheService {
   public:
@@ -41,6 +43,11 @@ class IssueTransitionsCacheService {
     /// served as live. `applicable` is false when the active backend does not support transitions. Cheap; safe
     /// every frame.
     TransitionsLookup GetAvailableTransitions(const TransitionsQuery& q) const;
+    /// Same, asked of `source`'s tracker: its backend, cache namespace and connectivity, latched from the pane the
+    /// row belongs to (AppController::LatchPendingActionTargetForPane), so a split over two trackers asks each row's
+    /// own tracker (#2489). A source with no backend (a retired or unknown pane) is not applicable; it never falls
+    /// back to the focused pane.
+    TransitionsLookup GetAvailableTransitions(const TransitionsQuery& q, const PendingActionTarget& source) const;
 
     /// Start a background fetch of the live transitions when one is allowed (not in flight, not
     /// offline, not inside the failure backoff) and load the remembered workflow once per backend. A live set
@@ -48,6 +55,11 @@ class IssueTransitionsCacheService {
     /// `lookup_live_max_age_sec` (0 = never); it stays on screen while that runs. Non-blocking. Does nothing,
     /// and logs nothing, for a backend without transitions.
     void EnsureIssueTransitionsLoaded(const TransitionsQuery& q, const TrackerConfig* configSnapshot = nullptr);
+    /// Same, fetched from `source`'s tracker and kept under its cache namespace (see the GetAvailableTransitions
+    /// overload). Its backend handle and cache key are copied into the worker, which holds that backend for the whole
+    /// fetch (ADR-0012).
+    void EnsureIssueTransitionsLoaded(const TransitionsQuery& q, const PendingActionTarget& source,
+                                      const TrackerConfig* configSnapshot = nullptr);
 
     /// Drop the live entry for one issue; called after a successful status transition so the next
     /// combo open re-fetches the now-current set of valid next statuses.
@@ -81,7 +93,9 @@ class IssueTransitionsCacheService {
 
     static std::string LiveKey(const std::string& backendKey, const std::string& issueId);
     static std::string LearnedMemoryKey(const std::string& backendKey, const std::string& learnedKey);
-    bool BackendSupportsTransitions() const;
+    /// The focused pane's source, latched from deps_: what the overloads without a source ask.
+    PendingActionTarget FocusedSource() const;
+    static bool BackendSupportsTransitions(const std::shared_ptr<ITrackerBackend>& backend);
     void EnsureLearnedLoaded(const std::string& backendKey);
     using StoredLearned = std::vector<std::pair<std::string, std::vector<TrackerFieldOption>>>;
     /// The stored workflow rows for `backendKey` as (memory key, targets), leaving out unreadable and empty ones and

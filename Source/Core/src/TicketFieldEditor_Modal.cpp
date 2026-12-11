@@ -5,7 +5,7 @@
 #include "Commands/IAppThreading.h"
 #include "CppSyntaxHighlight.h"
 #include "DictationInsertionRouter.h"
-#include "Interfaces/IAppTicketMutations.h" // LatchLongTextOwnerTarget
+#include "Interfaces/IAppTicketMutations.h" // LatchDrawingPaneTarget
 #include "Logger.h"
 #include "PendingActionTypes.h" // PendingActionTarget: the pane an open acts for
 #include "SmatchetFieldRender.h"
@@ -857,7 +857,7 @@ void BindLongTextOwner(const PendingActionTarget& owner, const std::vector<std::
 
 } // namespace
 
-PendingActionTarget LatchLongTextOwnerTarget(const IAppTicketMutations& mutations) {
+PendingActionTarget LatchDrawingPaneTarget(const IAppTicketMutations& mutations) {
     // The grid cells open the editor from inside their pane's draw, so this is the pane whose cell was used,
     // even while focus has not followed the click yet. Same rule as the worklog dialog's target.
     const GridPane* drawingPane = g_ui.activePaneForDraw;

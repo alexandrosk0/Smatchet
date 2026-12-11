@@ -26,6 +26,7 @@
 #include "SmatchetImGuiViewExtension.h"
 #include "SmatchetOutputLogTail.h"
 #include "SmatchetDefaults.h"
+#include "ExternalUrlPolicyPure.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogSmatchetImGuiPlugin, Log, All);
 
@@ -54,15 +55,16 @@ bool ShouldDrawSoftwareCursorForSlateWindow(SmatchetImGuiHostHandle Host, SWindo
 }
 
 void SmatchetOpenUrlCallback(const char* UrlUtf8, void*) {
-    const FString UEUrl(UrlUtf8 ? UTF8_TO_TCHAR(UrlUtf8) : TEXT(""));
-    // Scheme allowlist mirrors AppController::OpenUrl to avoid `javascript:` / `file:` / etc.
-    const bool bHttp = UEUrl.StartsWith(TEXT("http://"), ESearchCase::IgnoreCase);
-    const bool bHttps = UEUrl.StartsWith(TEXT("https://"), ESearchCase::IgnoreCase);
-    const bool bMailto = UEUrl.StartsWith(TEXT("mailto:"), ESearchCase::IgnoreCase);
-    if (!bHttp && !bHttps && !bMailto) {
-        UE_LOG(LogTemp, Warning, TEXT("SmatchetOpenUrlCallback rejected url with non-allowlisted scheme."));
+    // Second line of defence behind AppController::OpenUrl: the same shared policy (http, https, mailto;
+    // strict scheme parse), checked on the UTF-8 bytes before Unreal widens them.
+    const std::string Url(UrlUtf8 ? UrlUtf8 : "");
+    const smatchet::urlpolicy::ExternalUrlCheck Check = smatchet::urlpolicy::CheckExternalUrl(Url);
+    if (Check.verdict != smatchet::urlpolicy::ExternalUrlVerdict::Allowed) {
+        UE_LOG(LogTemp, Warning, TEXT("SmatchetOpenUrlCallback rejected url: %s."),
+               UTF8_TO_TCHAR(smatchet::urlpolicy::ExternalUrlVerdictName(Check.verdict)));
         return;
     }
+    const FString UEUrl(UTF8_TO_TCHAR(Url.c_str()));
     FPlatformProcess::LaunchURL(*UEUrl, nullptr, nullptr);
 }
 

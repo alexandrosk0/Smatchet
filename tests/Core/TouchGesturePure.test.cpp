@@ -257,6 +257,32 @@ TEST_SUITE("TouchGesturePure") {
         CHECK_EQ(m.State(), GestureState::Pending);
     }
 
+    TEST_CASE("the double-tap window is open after a tap until the double-tap time passes") {
+        GestureMachine m;
+        CHECK_FALSE(m.DoubleTapPending(0.0));
+        m.OnDown(V(200, 200));
+        TickAs(m, kFrame, PressClass::Pannable);
+        m.OnUp(V(200, 200));
+        TickAs(m, 2 * kFrame, PressClass::Pannable);
+        CHECK(m.IsIdle());
+        CHECK(m.DoubleTapPending(2 * kFrame + 0.1));
+        CHECK_FALSE(m.DoubleTapPending(2 * kFrame + 0.31));
+    }
+
+    TEST_CASE("a completed double-tap closes the window") {
+        GestureMachine m;
+        m.OnDown(V(200, 200));
+        TickAs(m, kFrame, PressClass::Pannable);
+        m.OnUp(V(200, 200));
+        TickAs(m, 2 * kFrame, PressClass::Pannable);
+        m.OnDown(V(206, 203));
+        TickAs(m, 0.1, PressClass::Pannable);
+        m.OnUp(V(206, 203));
+        TickAs(m, 0.1 + kFrame, PressClass::Pannable);
+        CHECK(m.IsIdle());
+        CHECK_FALSE(m.DoubleTapPending(0.1 + 2 * kFrame));
+    }
+
     TEST_CASE("duplicate downs during a press are ignored") {
         GestureMachine m;
         m.OnDown(V(10, 10));
