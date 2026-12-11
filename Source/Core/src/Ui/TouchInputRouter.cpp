@@ -217,7 +217,9 @@ void TouchInputRouter::PreNewFrame(ImGuiContext& g) {
         machine_.Cancel(actions_); // switched Off mid-gesture: release anything already pressed
     }
     Emit(g);
-    if (machine_.IsIdle()) {
+    // Layout changes wait for a quiet moment: no gesture in progress and no double-tap window open
+    // (a re-layout between the two taps would move the first tap's item from under the second).
+    if (machine_.IsIdle() && !machine_.DoubleTapPending(now_)) {
         sizingApplied_ = detector_.Active();
     }
 }
