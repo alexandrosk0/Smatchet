@@ -466,12 +466,18 @@ Questions 1 to 4 were decided by the user on 2026-11-21 and question 5 was settl
 
 ## Implementation log
 *(populated post-ship per `AGENTS.md` § Plan revision after implementation — bullet per shipped commit: `<sha> · <one-line summary>`)*
+- S6 · drop seam: `Ui/SmatchetFileDrop` + pure `Ui/FileDropRoutingPure` (`FileDropRouter`), `SmatchetUI::Draw` begin/end-of-frame hooks (desktop and mobile paths), the standalone GLFW drop callback posts to the seam (branch `feat/att-s6-drop-seam`).
 
 ## Deviations from plan
 *(populated post-ship — what changed, removed, or deferred relative to the original plan, with one-line rationale per item)*
+- S6: the modal block uses `ImGui::FindBlockingModal` (not `GetTopMostPopupModal`): mid-frame, a modal not yet begun this frame is only seen through `Active || WasActive`, and that call also exempts the modal's own window stack (opus review High finding).
+- S6: the drop point is the last point GLFW's cursor-position callback reported (`boot_detail::RecordCursorPos`, called from `TouchBridgeCursorPos`), not `glfwGetCursorPos`: GLFW passes the drop point through that callback just before the drop, while `glfwGetCursorPos` reads the live OS cursor. So S6 also edits `Source/Standalone/StandaloneTouchBridge.cpp`.
+- S6: the state machine (one-frame wait, first claimant, fallback, a queue of at most 16 drops, one hover outline per frame) is a pure `FileDropRouter` class in `FileDropRoutingPure.h`, so bucket A covers it; the bucket-E seam case (`Drop_ThroughSeam_UnclaimedOpensPlanDocs`) ships with S6 instead of S8. The bucket-E "a drop under a modal is not claimed" case stays with S8 (`attachment_drop_zones`), since no zone exists before S7.
+- S6: the unclaimed hand-off runs at the end of `SmatchetUI::Draw`, before the host draws plugin windows (Scripting, Lua script windows); a zone in a plugin window could not claim. None is planned; a drop over one still falls back to Plan Docs.
 
 ## Verification (actual)
 *(populated post-ship — what was actually tested + result, passed / failed / not-run)*
+- S6: bucket A `FileDropRoutingPure` 8/8 passed (also in the Linux ImGui-free subset list); bucket E `PlanDocViewerExternalOpen` 5/5 passed incl. the new seam case; `ninja-iter-msvc` `SmatchetStandalone` + `SmatchetCore_DX12` and `ninja-ui-test-msvc` built; `pre-ship.sh` lint + docs green; opus `code-review` (1 High, 1 Medium, 1 Low — all fixed, re-review clean) and `security-review` (no Critical/High/Medium). Perf scenarios named for PR-fast: `idle`, `priority-grid-scroll`.
 
 ## Archive (post-ship — DO IN THIS PR, never a follow-up)
 *The `git mv` is the step that reliably gets dropped (empirically ~62% of post-ship plans drifted stale-in-place). Bind it to the impl-log write: in the SAME PR that populates the three sections above —*
