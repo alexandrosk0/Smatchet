@@ -1,0 +1,306 @@
+#!/usr/bin/env bats
+# tests/bats/bucket_e_attempt_bound.bats
+# ----------------------------------------------------------------------------
+# Pins the per-attempt bound of the `Bucket-E UI tests (Mesa headless GL)` run
+# step in .github/workflows/build-and-test.yml, and the no-pipe rule for every
+# CI caller of a `--spawn` run.
+#
+# The defect (infra 2026-12-11-bucket-e-timeout-520-does-not-bound-spawn-child;
+# PR #2705, job 149856950053): the step captured each attempt with
+# `out="$(timeout 520 ./Smatchet.exe … --spawn … 2>&1)"`. `timeout` kills only
+# the parent CLI. The --spawn child inherits the parent's stdout/stderr (the
+# write end of the `$(…)` pipe: CliSpawn.cpp CreateProcessA passes
+# bInheritHandles=TRUE), so a hung child that outlived the parent kept the
+# substitution waiting for EOF. The taskkill reap after it never ran, attempts 2
+# and 3 never started, and the job sat silent until its 50-minute cap.
+#
+# The cases below run the REAL step script (extracted from the workflow with
+# PyYAML, its 520 s bound rewritten to 2 s) against a stub `Smatchet.exe` that
+# backgrounds a long `sleep` holding its stdout (the hung child) and then hangs
+# itself, with a stub `taskkill` on PATH that records each call and kills the
+# stub's orphans. They assert the attempt is killed at its bound, logged as a
+# timeout, reaped, and retried like a collapse, and that the step's wall-clock
+# stays bounded. A control case shows the old `$(…)` shape wedging on the same
+# stub. A lint case holds every workflow and every CI-invoked --spawn script to
+# a file-backed capture.
+#
+# selftest: asserts-failure — the hang cases assert the timeout / broken path
+# and a bounded wall-clock, not just a pass.
+#
+# Requires: bash, coreutils `timeout`, python3 + PyYAML, bats.
+# ----------------------------------------------------------------------------
+
+setup() {
+    REPO_ROOT="$(git rev-parse --show-toplevel)"
+    export REPO_ROOT
+    WF="$REPO_ROOT/.github/workflows/build-and-test.yml"
+    command -v timeout >/dev/null 2>&1 || skip "coreutils timeout not on PATH"
+    command -v setsid >/dev/null 2>&1 || skip "setsid not on PATH"
+    PY3="$(command -v python3 || true)"
+    [ -n "$PY3" ] || skip "python3 not on PATH"
+    "$PY3" -c 'import yaml' 2>/dev/null || skip "PyYAML unavailable"
+    SANDBOX="$(mktemp -d "${BATS_TMPDIR:-/tmp}/bucket-e-bound.XXXXXX")"
+    export SANDBOX
+    ORPHANS="$SANDBOX/orphans"
+    export ORPHANS
+    : > "$ORPHANS"
+}
+
+teardown() {
+    local pid
+    if [ -f "${ORPHANS:-}" ]; then
+        while read -r pid; do
+            [ -n "$pid" ] && kill "$pid" 2>/dev/null
+        done < "$ORPHANS"
+    fi
+    [ -n "${SANDBOX:-}" ] && rm -rf "$SANDBOX"
+    return 0
+}
+
+# _extract_step <step-name-substring> <out> — write the step's `run:` script to <out>,
+# with `${{ github.workspace }}` pointed at $SANDBOX/ws.
+_extract_step() {
+    "$PY3" - "$WF" "$1" "$2" "$SANDBOX/ws" <<'EOF'
+import sys, yaml
+wf, name, out, ws = sys.argv[1:5]
+jobs = yaml.safe_load(open(wf, encoding="utf-8"))["jobs"]
+steps = [s for j in jobs.values() for s in j.get("steps", []) if name in str(s.get("name", ""))]
+assert len(steps) == 1, "expected exactly one step named like %r, got %d" % (name, len(steps))
+script = steps[0]["run"].replace("${{ github.workspace }}", ws)
+assert "${{" not in script, "unhandled expression left in the step script"
+open(out, "w", encoding="utf-8").write(script)
+EOF
+}
+
+# _mk_workspace — a fake checkout: the real scripts/ (the helper lib + count parser), a
+# working dir for the step, and stub `taskkill` / `python` on $SANDBOX/bin.
+_mk_workspace() {
+    mkdir -p "$SANDBOX/ws/build/ninja-ui-test-msvc" "$SANDBOX/bin"
+    ln -s "$REPO_ROOT/scripts" "$SANDBOX/ws/scripts"
+    # taskkill: log the call, then reap what the stub exe left behind (the process tree).
+    cat > "$SANDBOX/bin/taskkill" <<'EOF'
+#!/usr/bin/env bash
+echo "taskkill $*" >> "$SANDBOX/taskkill.log"
+while read -r pid; do [ -n "$pid" ] && kill "$pid" 2>/dev/null; done < "$ORPHANS"
+exit 0
+EOF
+    printf '#!/usr/bin/env bash\nexec %q "$@"\n' "$PY3" > "$SANDBOX/bin/python"
+    chmod +x "$SANDBOX/bin/taskkill" "$SANDBOX/bin/python"
+}
+
+# _mk_exe <hang-attempts> — the stub Smatchet.exe. On attempts 1..<hang-attempts> it prints
+# the parent's [spawn] lines, backgrounds a `sleep` holding its stdout/stderr (the hung --spawn
+# child), and hangs; on a later attempt it prints a passing ui_test.run envelope and exits 0.
+_mk_exe() {
+    cat > "$SANDBOX/ws/build/ninja-ui-test-msvc/Smatchet.exe" <<EOF
+#!/usr/bin/env bash
+n=\$(( \$(cat "$SANDBOX/count" 2>/dev/null || echo 0) + 1 ))
+echo "\$n" > "$SANDBOX/count"
+echo "[spawn] launching ephemeral instance on port 58225 ..."
+if [ "\$n" -le $1 ]; then
+    # setsid: like the real --spawn child on Windows, the sleeper sits outside the process group
+    # that coreutils \`timeout\` signals, so only the parent dies at the bound.
+    setsid sleep 300 3>&- &
+    echo "\$!" >> "$ORPHANS"
+    exec sleep 300 3>&-
+fi
+printf '%s\n' '{"command":"ui_test.run","data":{"failed":0,"passed":7,"tested":7},"ok":true}'
+exit 0
+EOF
+    chmod +x "$SANDBOX/ws/build/ninja-ui-test-msvc/Smatchet.exe"
+}
+
+# _run_step <cap-secs> — run the extracted step the way Actions does (bash -eo pipefail) from
+# its working directory, with the 520 s bound cut to 2 s; sets RC, ELAPSED and OUT.
+_run_step() {
+    _extract_step "Run bucket-E ImGui Test Engine scenario" "$SANDBOX/step.sh"
+    grep -q '^ *attempt_bound_secs=520$' "$SANDBOX/step.sh"
+    sed -i 's/^\( *\)attempt_bound_secs=520$/\1attempt_bound_secs=2/' "$SANDBOX/step.sh"
+    local start=$SECONDS
+    RC=0
+    (
+        cd "$SANDBOX/ws/build/ninja-ui-test-msvc" &&
+            PATH="$SANDBOX/bin:$PATH" SMATCHET_LANE_STATUS_FILE="$SANDBOX/ws/build/tmp/lane-status" \
+                timeout "$1" bash -eo pipefail "$SANDBOX/step.sh"
+    ) > "$SANDBOX/out" 2>&1 < /dev/null 3>&- || RC=$?
+    ELAPSED=$((SECONDS - start))
+    OUT="$(cat "$SANDBOX/out")"
+}
+
+@test "control: the old \$(timeout …) capture wedges when the --spawn child outlives a killed parent" {
+    _mk_workspace
+    _mk_exe 9
+    local start=$SECONDS rc=0
+    # The pre-fix shape, bounded only by this test's own outer cap of 8 s.
+    timeout 8 bash -c 'out="$(timeout 2 "$1" cmd ui_test.run --spawn --yes 2>&1)"' _ \
+        "$SANDBOX/ws/build/ninja-ui-test-msvc/Smatchet.exe" > /dev/null 2>&1 < /dev/null 3>&- || rc=$?
+    # The inner `timeout 2` fired, yet the capture still sat until the outer cap killed it.
+    [ "$rc" -eq 124 ]
+    [ $((SECONDS - start)) -ge 7 ]
+}
+
+@test "a hung attempt is killed at its bound, logged as a timeout, reaped, and retried; all-hung ends broken" {
+    _mk_workspace
+    _mk_exe 9
+    _run_step 120
+    echo "$OUT"
+    echo "elapsed=${ELAPSED}s rc=$RC"
+    # Bounded: 3 attempts x (2 s + 5 s TERM grace at most) plus parsing, far under the 120 s cap;
+    # the step ran to its end and wrote the sentinel.
+    [ "$ELAPSED" -lt 60 ]
+    grep -q '^bucket-E lane-status: status=broken' <<<"$OUT"
+    [ "$(grep -c 'hit the 2s per-attempt bound' <<<"$OUT")" -eq 3 ]
+    [ "$(grep -c '::warning::bucket-E transient collapse' <<<"$OUT")" -eq 2 ]
+    [ "$(wc -l < "$SANDBOX/taskkill.log")" -eq 3 ]
+    grep -qx 'taskkill //F //IM Smatchet.exe //T' "$SANDBOX/taskkill.log"
+    grep -qx 'status=broken passed=0 failed=1' "$SANDBOX/ws/build/tmp/lane-status"
+    # The step's exit carries the last attempt's timeout status (masked by its continue-on-error).
+    [ "$RC" -eq 124 ]
+}
+
+@test "a hung attempt 1 is retried and a clean attempt 2 is accepted" {
+    _mk_workspace
+    _mk_exe 1
+    _run_step 120
+    echo "$OUT"
+    echo "elapsed=${ELAPSED}s rc=$RC"
+    [ "$RC" -eq 0 ]
+    [ "$ELAPSED" -lt 40 ]
+    grep -q 'bucket-E: attempt 1/3 hit the 2s per-attempt bound' <<<"$OUT"
+    grep -q 'bucket-E: attempt 2/3 accepted (status=ok passed=7 failed=0)' <<<"$OUT"
+    [ "$(wc -l < "$SANDBOX/taskkill.log")" -eq 2 ]
+    grep -qx 'status=ok passed=7 failed=0' "$SANDBOX/ws/build/tmp/lane-status"
+}
+
+@test "lint: no workflow or CI-invoked script captures a --spawn run through a pipe" {
+    # Scripts the workflows run that start a --spawn CLI (directly or via exec).
+    local scripts=(
+        scripts/dev/test-ui-jira-deterministic-backend.sh
+        scripts/dev/test-ui-grid-search-apply.sh
+        scripts/dev/test-ui-grid-pane-windows.sh
+        scripts/dev/test-ui-bulk-field-edit.sh
+        scripts/dev/test-ui-grid-spreadsheet.sh
+        scripts/dev/test-ui-data-dependent-windows.sh
+        scripts/dev/test-screenshot-diff.sh
+        scripts/dev/perf-run.sh
+    )
+    run "$PY3" - "$REPO_ROOT" "${scripts[@]}" <<'EOF'
+import glob, os, re, sys, yaml
+
+root, scripts = sys.argv[1], sys.argv[2:]
+EXE = re.compile(r'Smatchet\.exe|\$\{?EXE\b|\$\{?exe\b')
+
+def logical_lines(text):
+    """Join backslash continuations; drop whole-line comments."""
+    buf = ""
+    for raw in text.splitlines():
+        line = raw.rstrip()
+        if not buf and line.lstrip().startswith("#"):
+            continue
+        if line.endswith("\\"):
+            buf += line[:-1] + " "
+            continue
+        yield buf + line
+        buf = ""
+    if buf:
+        yield buf
+
+def violations(text):
+    """A --spawn CLI run (outside quotes) inside an open $( / <( / backtick, or piped on."""
+    found = []
+    for line in logical_lines(text):
+        if "--spawn" not in line or not EXE.search(line):
+            continue
+        # stack holds (opener, quote state to restore on its close); a `$(` opens a fresh
+        # quoting context even inside double quotes.
+        stack, quote, i = [], None, 0
+        spawn_at = None
+        while i < len(line):
+            c = line[i]
+            if quote == "'":
+                quote = None if c == "'" else quote
+            elif quote == '"' and c == '"':
+                quote = None
+            elif quote in (None, '"') and line.startswith("$(", i):
+                stack.append(("$(", quote)); quote = None; i += 1
+            elif quote == '"':
+                pass
+            elif c in "'\"":
+                quote = c
+            elif c == "#" and (i == 0 or line[i - 1] in " \t"):
+                break
+            elif line.startswith("<(", i):
+                stack.append(("<(", None)); i += 1
+            elif c == "(":
+                stack.append(("(", None))
+            elif c == ")" and stack:
+                quote = stack.pop()[1]
+            elif c == "`":
+                stack.append(("`", None))
+            elif line.startswith("--spawn", i) and spawn_at is None:
+                spawn_at = i
+                if any(op in ("$(", "<(", "`") for op, _ in stack):
+                    found.append(line.strip()); break
+            elif spawn_at is not None and quote is None and c == "|" and not line.startswith("||", i) \
+                    and (i == 0 or line[i - 1] != "|"):
+                found.append(line.strip()); break
+            elif spawn_at is not None and quote is None and c in ";&" and not line.startswith("&&", i) \
+                    and not line.startswith(">&", i - 1) and not line.startswith("2>&", i - 2):
+                spawn_at = None
+            i += 1
+    return found
+
+bad = []
+for wf in sorted(glob.glob(os.path.join(root, ".github/workflows/*.yml"))):
+    jobs = (yaml.safe_load(open(wf, encoding="utf-8")) or {}).get("jobs", {}) or {}
+    for jname, job in jobs.items():
+        for step in job.get("steps", []) or []:
+            if str(step.get("shell", "bash")).startswith("pwsh") or str(step.get("shell", "")) == "powershell":
+                continue  # PowerShell smokes are bounded by Wait-Job -Timeout instead
+            for v in violations(step.get("run", "") or ""):
+                bad.append("%s :: %s :: %s" % (os.path.basename(wf), step.get("name", jname), v))
+for s in scripts:
+    for v in violations(open(os.path.join(root, s), encoding="utf-8").read()):
+        bad.append("%s :: %s" % (s, v))
+for b in bad:
+    print("PIPED --spawn CAPTURE: " + b)
+sys.exit(1 if bad else 0)
+EOF
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
+@test "lint self-test: the checker flags the pre-fix shapes" {
+    # Feed the lint's own scanner the shapes this file guards against, via a scratch workflow.
+    mkdir -p "$SANDBOX/repo/.github/workflows" "$SANDBOX/repo/scripts"
+    cat > "$SANDBOX/repo/.github/workflows/w.yml" <<'EOF'
+jobs:
+  j:
+    steps:
+      - name: subst
+        run: |
+          out="$(SMATCHET_USER_DATA=x \
+            timeout 520 ./Smatchet.exe cmd ui_test.run --all --spawn --yes 2>&1)"
+      - name: procsubst
+        run: |
+          mapfile -t a < <(./build/Smatchet.exe cmd scenario.list --spawn --yes --quiet 2>/dev/null | grep -v '^$')
+      - name: piped
+        run: |
+          "$EXE" cmd app.version --spawn --yes 2>&1 | tee log
+      - name: fine
+        run: |
+          echo "launch: $EXE cmd app.version --spawn --yes"
+          ui_test_capture 45 "$EXE" cmd app.version --spawn --yes || true
+EOF
+    # Re-run the lint case's scanner against the scratch repo.
+    sed -n '/^@test "lint: no workflow/,/^}/p' "$BATS_TEST_FILENAME" \
+        | sed -n "/<<'EOF'/,/^EOF/p" | sed '1d;$d' > "$SANDBOX/lint.py"
+    run "$PY3" "$SANDBOX/lint.py" "$SANDBOX/repo"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [ "$(grep -c '^PIPED --spawn CAPTURE' <<<"$output")" -eq 3 ]
+    grep -q ':: subst ::' <<<"$output"
+    grep -q ':: procsubst ::' <<<"$output"
+    grep -q ':: piped ::' <<<"$output"
+    ! grep -q ':: fine ::' <<<"$output"
+}

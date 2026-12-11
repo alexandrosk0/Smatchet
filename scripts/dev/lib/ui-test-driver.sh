@@ -62,6 +62,11 @@
 #       2026-08-18-test-lua-error-log-spawn-child-wedges-command-substitution);
 #       a file has no reader to block. Without `timeout` on PATH it warns and
 #       runs unguarded (the redirect alone still closes the wedge).
+#       On a timeout it prints one `[<driver>] WARN: hard timeout ...` line to
+#       stderr, so a hang reads as a timeout in the log instead of as silence.
+#       `timeout` kills only <cmd>: a `--spawn` child it left running is the
+#       caller's to reap (CI: `taskkill //F //IM Smatchet.exe //T`; infra
+#       2026-12-11-bucket-e-timeout-520-does-not-bound-spawn-child).
 #   ui_test_timed_out
 #       True when the last ui_test_capture hit its timeout (exit 124, or 137
 #       after the -k KILL) — callers report it as a FAILED row.
@@ -198,6 +203,9 @@ ui_test_capture() {
     out_file="$(mktemp 2>/dev/null || echo "${TMPDIR:-/tmp}/smatchet-ui-test-capture-$$")"
     if command -v timeout >/dev/null 2>&1; then
         timeout -k 5 "$secs" "$@" >"$out_file" 2>&1 </dev/null || UI_TEST_RC=$?
+        if ui_test_timed_out; then
+            echo "[$(_ui_test_tag)] WARN: hard timeout — '$*' ran past ${secs}s and was killed (exit $UI_TEST_RC)." >&2
+        fi
     else
         echo "[$(_ui_test_tag)] WARN: 'timeout' not found — running without a wall-clock guard." >&2
         "$@" >"$out_file" 2>&1 </dev/null || UI_TEST_RC=$?
