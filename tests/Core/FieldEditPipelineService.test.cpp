@@ -277,6 +277,14 @@ TEST_CASE("FieldEditPipelineService::CommitOrQueue queues on a retryable kind an
         CHECK(o.Kind == FieldEditCommitKind::QueuedOffline);
         CHECK(o.QueuedAfterTransportFailure);
     }
+    SUBCASE("a send the quit cancelled is queued, with no probe (#2697)") {
+        rig.fieldDeps.Fake()->EnqueueUpdateIssueFieldsError(TrackerErrorCancelled("cancelled by shutdown"));
+        const FieldEditCommitOutcome o = rig.svc.CommitOrQueue(req);
+        CHECK(o.Kind == FieldEditCommitKind::QueuedOffline);
+        CHECK_FALSE(o.QueuedAfterTransportFailure);
+        REQUIRE(rig.fieldDeps.Enqueued.size() == 1);
+        CHECK(rig.fieldDeps.Enqueued.front().FieldId == "summary");
+    }
     SUBCASE("a non-retryable kind is reported even with transport-shaped text") {
         rig.fieldDeps.Fake()->EnqueueUpdateIssueFieldsError(
             TrackerErrorInvalidRequest("Connection timeout while validating payload"));

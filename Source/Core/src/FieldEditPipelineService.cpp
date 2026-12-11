@@ -29,6 +29,7 @@
 #include "SmatchetLocalization.h"
 #include "StringUtil.h" // TruncateForLog, ToLowerAsciiCopy, TrimCopy
 #include "TrackerFieldSchema.h"
+#include "TrackerError.h" // TrackerErrorKind::Cancelled (ClassifyMutationFailure)
 #include "TrackerFieldValueUtils.h"
 
 namespace {
@@ -79,6 +80,13 @@ Result<TrackerFieldPayloadPure::TimetrackingEstimateEdit> BuildEstimateEdit(cons
     return TrackerFieldPayloadPure::BuildTimetrackingEstimateEdit(
         req.Field.Id, values.empty() ? std::string() : values.front(), req.OriginalEstimateSnapshot,
         req.RemainingEstimateSnapshot);
+}
+
+// Flattens a failed mutation's kind into `out`: retryable (transport / 5xx / rate limit) or cancelled by the shutdown
+// token before a request or its retry was sent (raised while a quit joins the workers). CommitOrQueue queues both; a rejection is reported.
+void ClassifyMutationFailure(const TrackerError& err, FieldEditResult& out) {
+    out.ErrorTransient = err.IsRetryable();
+    out.ErrorCancelled = err.Kind == TrackerErrorKind::Cancelled;
 }
 
 } // namespace
@@ -267,7 +275,7 @@ bool FieldEditPipelineService::ApplyFieldUpdateWithEditMetaRetry(const FieldEdit
     const TrackerField& field = req.Field;
     TrackerError updateErr = mutations.UpdateIssueFields(issueId, fieldsPayload);
     outResult.Error = updateErr.Detail;
-    outResult.ErrorTransient = updateErr.IsRetryable();
+    ClassifyMutationFailure(updateErr, outResult);
     bool updateOk = updateErr.IsOk();
     bool didRetryAfter400 = false;
     if (!updateOk && ErrorTextContainsHttpStatus(outResult.Error, 400)) {
@@ -278,6 +286,7 @@ bool FieldEditPipelineService::ApplyFieldUpdateWithEditMetaRetry(const FieldEdit
             outResult.Error =
                 "Field cannot be edited for this issue (Jira edit metadata refreshed after validation failure).";
             outResult.ErrorTransient = false;
+            outResult.ErrorCancelled = false;
             LOG_WARN("FieldEditPipelineService::SubmitFieldEditNetworkOnly blocked after editmeta refresh issue=%s "
                      "field=%s",
                      issueId.c_str(), field.Id.c_str());
@@ -285,7 +294,7 @@ bool FieldEditPipelineService::ApplyFieldUpdateWithEditMetaRetry(const FieldEdit
         }
         updateErr = mutations.UpdateIssueFields(issueId, fieldsPayload);
         outResult.Error = updateErr.Detail;
-        outResult.ErrorTransient = updateErr.IsRetryable();
+        ClassifyMutationFailure(updateErr, outResult);
         updateOk = updateErr.IsOk();
     }
     if (!updateOk) {
@@ -317,7 +326,7 @@ bool FieldEditPipelineService::SubmitSprintFieldEditNetworkOnly(const FieldEditC
     const TrackerError sprintErr = mutations.AddIssueToSprint(req.IssueId, sprintId.value());
     if (!sprintErr.IsOk()) {
         outResult.Error = sprintErr.Detail;
-        outResult.ErrorTransient = sprintErr.IsRetryable();
+        ClassifyMutationFailure(sprintErr, outResult);
         return false;
     }
     outResult.Ok = true;
@@ -338,7 +347,7 @@ bool FieldEditPipelineService::SubmitTimetrackingFieldEditNetworkOnly(const Fiel
     const TrackerError updateErr = mutations.UpdateIssueFields(req.IssueId, edit.value().FieldsPayload);
     if (!updateErr.IsOk()) {
         outResult.Error = updateErr.Detail;
-        outResult.ErrorTransient = updateErr.IsRetryable();
+        ClassifyMutationFailure(updateErr, outResult);
         return false;
     }
     outResult.Ok = true;
@@ -453,12 +462,14 @@ FieldEditCommitOutcome FieldEditPipelineService::CommitOrQueueBound(const FieldE
         return out;
     }
     out.Error = out.Apply.Error;
-    // Only a retryable failure (transport / 5xx / rate limit) falls back to the queue; a rejection
-    // the user must act on (auth, validation) is reported, never queued to fail again on replay.
-    if (!out.Apply.ErrorTransient || !queueable) {
+    // Only a retryable failure (transport / 5xx / rate limit) or a send cancelled by a quit (#2697; a field edit
+    // replaces the value, so replaying it is safe) falls back to the queue; a rejection the user must act on (auth, validation) is reported,
+    // never queued to fail again on replay.
+    if ((!out.Apply.ErrorTransient && !out.Apply.ErrorCancelled) || !queueable) {
         return out;
     }
-    FieldEditCommitOutcome queued = QueuePreparedEdit(req, target, true);
+    // A cancel says nothing about the tracker's reachability: no probe for it.
+    FieldEditCommitOutcome queued = QueuePreparedEdit(req, target, out.Apply.ErrorTransient);
     if (queued.Kind == FieldEditCommitKind::QueuedOffline) {
         return queued;
     }

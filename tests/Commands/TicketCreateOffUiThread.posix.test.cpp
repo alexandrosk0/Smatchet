@@ -165,6 +165,11 @@ class GatedTracker : public IAppTicketMutations {
                                                      const TrackerField&, const std::vector<std::string>&) override {
         return PendingActionSubmitResult();
     }
+    PendingActionSubmitResult QueueFieldEditWithoutSending(const PendingActionTarget&, const std::string&,
+                                                           const TrackerField&,
+                                                           const std::vector<std::string>&) override {
+        return PendingActionSubmitResult();
+    }
     PendingActionSubmitResult SubmitOrQueueComment(const PendingActionTarget&, const std::string&,
                                                    const std::string&) override {
         return PendingActionSubmitResult();
