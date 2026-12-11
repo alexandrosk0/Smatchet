@@ -6,8 +6,8 @@
   "updated": {
     "_doc": "Per-section last-refresh dates (YYYY-MM-DD). Stamp the matching key on every refresh of that section; generate.py renders the OLDEST as the header freshness badge (green ≤7d, amber ≤30d, red beyond) and repo-health-facts-nudge.sh nags at SessionStart when facts.json itself goes stale.",
     "campaign": "2026-10-23",
-    "ci_lanes": "2026-11-03",
-    "open_prs": "2026-11-03"
+    "ci_lanes": "2026-12-11",
+    "open_prs": "2026-12-11"
   },
 
   "governance": { "loop_mode": "on", "auto_merge": "on" },
@@ -34,29 +34,27 @@
   ],
 
   "ci_lanes": [
-    { "name": "Sanitizer nightly",       "detail": "ASan/UBSan · 04:00 UTC",       "status": "pass",   "when": "run #162" },
-    { "name": "Fuzz smoke",              "detail": "libFuzzer · 04:30 UTC",         "status": "pass",   "when": "run #652" },
-    { "name": "TSan Linux nightly",      "detail": "threading subset · 05:00 UTC",  "status": "pass",   "when": "run #882" },
-    { "name": "Fresh‑clone configure",   "detail": "cold bootstrap · 05:00 UTC",    "status": "pass",   "when": "run #147" },
-    { "name": "Dep CVE / SBOM",          "detail": "OSV scan · Mondays 04:17",      "status": "weekly", "when": "run #523" }
+    { "name": "Sanitizer nightly",       "detail": "ASan/UBSan · 04:00 UTC",       "status": "pass",   "when": "run #200" },
+    { "name": "Fuzz smoke",              "detail": "libFuzzer · 04:30 UTC",         "status": "pass",   "when": "run #795" },
+    { "name": "TSan Linux nightly",      "detail": "threading subset · 05:00 UTC",  "status": "pass",   "when": "run #1070" },
+    { "name": "Fresh‑clone configure",   "detail": "cold bootstrap · 05:00 UTC",    "status": "pass",   "when": "run #184" },
+    { "name": "Dep CVE / SBOM",          "detail": "OSV scan · Mondays 04:17",      "status": "weekly", "when": "run #659" }
   ],
   "triage_note": "Watched nightly by the <b style=\"color:var(--ink)\">smatchet‑nightly‑advisory‑lane‑triage</b> routine · 06:30 UTC.",
 
   "open_prs": [
-    { "id": "2382", "state": "ready", "label": "Open",
-      "title": "Backfill merge snapshots for #2379, #2378, #2372", "meta": "ledger · docs-only" },
-    { "id": "2381", "state": "ready", "label": "Open",
-      "title": "Bump the github-actions group (3 updates)", "meta": "dependabot" },
-    { "id": "2375", "state": "ready", "label": "Open",
-      "title": "GetAvailableFields returns a copy-on-write snapshot", "meta": "catalog · product fix" },
-    { "id": "2374", "state": "ready", "label": "Open",
-      "title": "Merge snapshots for #2370 and #2376", "meta": "ledger · docs-only" },
-    { "id": "2371", "state": "ready", "label": "Open",
-      "title": "Fix GridSearch/GridPanes bucket-E defects; run them in CI", "meta": "bucket-E · test + CI" },
-    { "id": "2368", "state": "ready", "label": "Open",
-      "title": "Force Mine sends an unverifiable estimate edit", "meta": "offline · fixes #2332" },
-    { "id": "2244", "state": "blocked", "label": "Blocked",
-      "title": "Regenerate _plan-locks.generated.md from refs", "meta": "bot PR · CR waiver labels missing" }
+    { "id": "2723", "state": "blocked", "label": "Blocked",
+      "title": "Bump agent-layer to c90d3e5 (bats harness fixes)", "meta": "layer bump · CI pending" },
+    { "id": "2721", "state": "blocked", "label": "Blocked",
+      "title": "Autonomous mode switch (default off) + agent-layer bump", "meta": "governance · CI pending" },
+    { "id": "2719", "state": "blocked", "label": "Blocked",
+      "title": "Open dragged or pasted Jira links as a view (spec)", "meta": "work item 02 · CR gate red" },
+    { "id": "2716", "state": "blocked", "label": "Blocked",
+      "title": "Merge snapshots for coordinator merges (#2684, #2656)", "meta": "ledger rows · checks pending" },
+    { "id": "2710", "state": "green", "label": "Green",
+      "title": "Upload and list issue attachments", "meta": "attachments S1 · checks green" },
+    { "id": "2685", "state": "green", "label": "Green",
+      "title": "Regenerate _plan-locks.generated.md from refs", "meta": "bot PR · lock mirror" }
   ],
 
   "governance_list": [
