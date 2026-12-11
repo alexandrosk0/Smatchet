@@ -551,6 +551,22 @@ struct UiDrawSession {
     /// read-only ONLY on a match. Without it, probing green, then editing the token, then
     /// saving would unlock on an unverified value. Empty = nothing verified this session.
     std::string trackerPrefsTestVerifiedFingerprint;
+    /// CredentialFingerprint of the values the last completed probe tested, whatever its
+    /// verdict. Unlike the one-shot verified pin above it survives the save, so the Tracker
+    /// page can say "Credentials changed since last test" under a verdict that no longer
+    /// describes the fields on screen (INPUT_UX_AUDIT #76). Cleared with the verdict.
+    std::string trackerPrefsTestProbedFingerprint;
+    /// The running probe was started by "Connect" (first-run setup): a green verdict for
+    /// the same probe generation sets trackerPrefsConnectSavePending (#76).
+    bool trackerPrefsConnectAfterProbe = false;
+    /// Set by a green Connect probe; drawPreferencesWindow consumes it after the body has
+    /// drawn and runs the Save & Sync path when the buffers still match the verified pin.
+    bool trackerPrefsConnectSavePending = false;
+    /// "Skip for now (read-only)" was pressed this session (INPUT_UX_AUDIT #83). Never
+    /// persisted and never written into BackendHasBeenReachable: it only lifts the first-run
+    /// menu lock (TrackerSetupPure::FirstRunMenuLocked); tracker-dependent surfaces keep
+    /// reading BackendHasBeenReachable.
+    bool trackerSetupSkipped = false;
     /// One-frame focus latch for the Preferences window. Set true by the menu-bar
     /// item; the window consumer calls `ImGui::SetWindowFocus()` and clears it.
     /// Drives the always-reveal-on-menu-click contract (AGENTS.md).

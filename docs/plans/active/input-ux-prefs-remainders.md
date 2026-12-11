@@ -214,13 +214,25 @@ and `docs/self-improvement/categories/` for stray references to anything deferre
 - Bare-number unit preference (#38) — stays in the tolerant-parsing debt entry.
 
 ## Implementation log
-*(populated post-ship)*
+- **PR 1 — first-run (#76, #83).** `TrackerSetupPure::FirstMissingCredentialField` / `FirstRunMenuLocked`; Connect
+  (probe flagged to save on green, consumed by `drawPreferencesWindow` only while the fields still digest to the
+  verified pin and the close guard is not up), disabled Connect / Test connection with a tooltip naming the blank
+  field, "Credentials changed since last test" line, "Skip for now (read-only)" session flag lifting the menu lock
+  while tracker-backed menu items stay greyed out on `BackendHasBeenReachable`.
 
 ## Deviations from plan
-*(populated post-ship)*
+- `grill-with-docs` stress-test run at implementation time: no CONTEXT / ADR / leaf `AGENTS.md` names the first-run
+  lock, `NeedsSetup` or `BackendHasBeenReachable`, so no domain doc needed a change; the plan's terms ("Connect",
+  "Skip for now (read-only)", "first-run lock") match the audit's.
+- Code review of PR 1: the Connect save is held back while the close guard ("Unsaved changes") is open, so its
+  Discard still discards. The hotkeys of the greyed-out tracker items still fire after a skip (a gap that predates
+  this plan); filed as `docs/self-improvement/categories/debt/2026-12-11-skip-setup-hotkeys-reach-tracker-commands.md`.
+- `ConnectSavesOnlyTheVerifiedCredentials` reads the save off a staged inherit-list edit with reachability latched,
+  instead of the first-run unlock: the unlock starts a backend re-sync, which wedged the suite with no tracker.
 
 ## Verification (actual)
-*(populated post-ship)*
+- PR 1: unit rig `*FirstMissing*,*FirstRunMenu*,*NeedsSetup*,*Fingerprint*,*VerifiedSave*` 14 cases / 269 assertions
+  pass; bucket-E `scripts/dev/test-ui-tracker-first-run-setup.sh` (see the PR body for the run).
 
 ## Archive (post-ship — DO IN THIS PR, never a follow-up)
 1. *flip the § Status header to `shipped`,*
