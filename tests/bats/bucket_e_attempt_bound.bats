@@ -135,7 +135,7 @@ _run_step() {
     OUT="$(cat "$SANDBOX/out")"
 }
 
-@test "control: the old \$(timeout …) capture wedges when the --spawn child outlives a killed parent" {
+@test "control: the old \$(timeout ...) capture wedges when the --spawn child outlives a killed parent" {
     _need_stub_host
     _mk_workspace
     _mk_exe 9
