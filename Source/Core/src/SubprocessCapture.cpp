@@ -397,9 +397,9 @@ BOOL StartWindowsChild(const CaptureOptions& opts, const std::wstring& appName, 
 
     ChildProcessSpawn::InheritOnlyHandleList inherit;
     if (!inherit.Init({pipes.wrOut, pipes.wrErr, si.StartupInfo.hStdInput})) {
+        const unsigned long err = static_cast<unsigned long>(GetLastError()); // before outError allocates
         outError = "InitializeProcThreadAttributeList failed";
-        LOG_ERROR("SubprocessCapture: building the inherit-only handle list failed GetLastError=%lu",
-                  static_cast<unsigned long>(GetLastError()));
+        LOG_ERROR("SubprocessCapture: building the inherit-only handle list failed GetLastError=%lu", err);
         return FALSE;
     }
     si.lpAttributeList = static_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(inherit.AttributeList());
@@ -518,8 +518,10 @@ bool RunWindows(const CaptureOptions& opts, CaptureResult& out, std::string& out
 // path. clearenv is POSIX.1-2024 and glibc; on systems without it the additive
 // path remains the documented fallback.
 void PosixChildExec(const CaptureOptions& opts, int* pipeOutFds, int* pipeErrFds, int fdSweepLimit) {
-    dup2(pipeOutFds[1], STDOUT_FILENO);
-    dup2(pipeErrFds[1], STDERR_FILENO);
+    // A failed redirect exits rather than run with the parent's stdout/stderr attached.
+    if (dup2(pipeOutFds[1], STDOUT_FILENO) < 0 || dup2(pipeErrFds[1], STDERR_FILENO) < 0) {
+        _exit(126);
+    }
     // Everything above stderr goes, the four pipe ends included: a sibling
     // capture's pipe (another thread's Run) or any other descriptor the parent
     // holds without close-on-exec must not stay open for this child's lifetime.
@@ -707,6 +709,13 @@ bool RunPosix(const CaptureOptions& opts, CaptureResult& out, std::string& outEr
         close(pipeOutFds[0]);
         close(pipeOutFds[1]);
         return false;
+    }
+    // Close-on-exec on all four ends, so a child some OTHER spawner in this process
+    // starts (posix_spawnp, fork+exec) never inherits this capture's pipes; the
+    // child's dup2 copies onto 1/2 below do not carry the flag.
+    const int captureFds[4] = {pipeOutFds[0], pipeOutFds[1], pipeErrFds[0], pipeErrFds[1]};
+    for (int i = 0; i < 4; ++i) {
+        fcntl(captureFds[i], F_SETFD, FD_CLOEXEC);
     }
     const int fdSweepLimit = ChildProcessSpawn::DescriptorSweepLimit(); // sysconf: parent side only
     const pid_t child = fork();

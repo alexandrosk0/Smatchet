@@ -3,6 +3,7 @@
 #include "Logger.h"
 #include "SubprocessCapturePure.h" // BuildCommandLineWindows
 
+#include <cstdio>
 #include <cstring>
 
 #ifdef _WIN32
@@ -32,6 +33,13 @@ namespace {
 /// NAME=VALUE separator) and NUL (the block / C-string terminator).
 bool IsValidEnvName(const std::string& name) {
     return !name.empty() && name.find('=') == std::string::npos && name.find('\0') == std::string::npos;
+}
+
+/// Deletes the log this call created when no child was started to write it.
+void RemoveUnusedLog(const std::string& logPath, bool logCreated) {
+    if (logCreated) {
+        std::remove(logPath.c_str());
+    }
 }
 
 bool AllExtraEnvNamesValid(const DetachedSpawnRequest& req) {
@@ -177,6 +185,10 @@ bool SpawnDetached(const DetachedSpawnRequest& req, DetachedSpawnResult& outResu
     }
     const bool logCaptured = out != nullptr;
     if (!logCaptured) {
+        if (!req.logPath.empty()) {
+            LOG_WARN("ChildProcessSpawn: could not create the child log (GetLastError=%lu); child output is discarded",
+                     static_cast<unsigned long>(GetLastError()));
+        }
         // Never fall back to the parent's own stdout: that is the handle whose
         // inheritance kept a `$(...)` capture open past the parent's exit.
         out = OpenNullDevice(GENERIC_WRITE, sa);
@@ -187,6 +199,8 @@ bool SpawnDetached(const DetachedSpawnRequest& req, DetachedSpawnResult& outResu
     if (!inherit.Init({out.get(), in.get()})) {
         LOG_ERROR("ChildProcessSpawn: building the inherit-only handle list failed (GetLastError=%lu)",
                   static_cast<unsigned long>(GetLastError()));
+        out.reset();
+        RemoveUnusedLog(req.logPath, logCaptured);
         return false;
     }
 
@@ -213,6 +227,8 @@ bool SpawnDetached(const DetachedSpawnRequest& req, DetachedSpawnResult& outResu
     if (!ok) {
         LOG_ERROR("ChildProcessSpawn: CreateProcessA failed (GetLastError=%lu)",
                   static_cast<unsigned long>(GetLastError()));
+        out.reset(); // close our handle so the file can be deleted
+        RemoveUnusedLog(req.logPath, logCaptured);
         return false;
     }
     CloseHandle(pi.hThread);
@@ -238,7 +254,9 @@ int DescriptorSweepLimit() {
 }
 
 void CloseDescriptorsFromInChild(int lowFd, int sweepLimit) {
-#if defined(__linux__) && defined(SYS_close_range)
+// Not on Android: an older seccomp filter there kills the process (SIGSYS) for a
+// syscall it does not allow instead of returning ENOSYS.
+#if defined(__linux__) && !defined(__ANDROID__) && defined(SYS_close_range)
     if (syscall(SYS_close_range, static_cast<unsigned int>(lowFd), static_cast<unsigned int>(UINT_MAX), 0u) == 0) {
         return;
     }
@@ -297,7 +315,9 @@ int OpenAboveStdio(const char* path, int flags, mode_t mode) {
         return fd;
     }
     const int lifted = fcntl(fd, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+    const int err = errno;
     close(fd);
+    errno = err;
     return lifted;
 }
 
@@ -364,13 +384,23 @@ bool SpawnDetached(const DetachedSpawnRequest& req, DetachedSpawnResult& outResu
         req.logPath.empty() ? -1 : OpenAboveStdio(req.logPath.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600));
     const bool logCaptured = out.get() >= 0;
     if (!logCaptured) {
+        if (!req.logPath.empty()) {
+            const int err = errno;
+            LOG_WARN("ChildProcessSpawn: could not create the child log (errno=%d); child output is discarded", err);
+        }
         // Never fall back to the parent's own stdout (see the header).
         out = UniqueFd(OpenAboveStdio("/dev/null", O_WRONLY, 0));
+        if (out.get() < 0) {
+            const int err = errno;
+            LOG_ERROR("ChildProcessSpawn: could not open /dev/null for the child's output (errno=%d)", err);
+            return false;
+        }
     }
     UniqueFd in(OpenAboveStdio("/dev/null", O_RDONLY, 0));
-    if (out.get() < 0 || in.get() < 0) {
+    if (in.get() < 0) {
         const int err = errno;
-        LOG_ERROR("ChildProcessSpawn: could not open the child's stdio (errno=%d)", err);
+        LOG_ERROR("ChildProcessSpawn: could not open /dev/null for the child's stdin (errno=%d)", err);
+        RemoveUnusedLog(req.logPath, logCaptured);
         return false;
     }
 
@@ -387,6 +417,7 @@ bool SpawnDetached(const DetachedSpawnRequest& req, DetachedSpawnResult& outResu
     if (pid < 0) {
         const int err = errno;
         LOG_ERROR("ChildProcessSpawn: fork failed (errno=%d)", err);
+        RemoveUnusedLog(req.logPath, logCaptured);
         return false;
     }
     if (pid == 0) {
