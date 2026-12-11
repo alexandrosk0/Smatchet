@@ -44,7 +44,7 @@ After this lands, turning on `governance.autonomy` (or exporting `SMATCHET_AUTON
 
 Agents call `grant` *before* they take the auto-granted action. Logging first means a crash between the two calls leaves a row with no action. The reverse, an action with no row, would be an audit hole.
 
-**Merge rows.** `merge-snapshot-append.sh` gains an optional `approval` field, driven by `SNAPSHOT_APPROVAL`. It is additive: a row written without it is unchanged. `safe-merge.sh` sets `SNAPSHOT_APPROVAL=autonomous` when the mode is on. When the mode is on and `SKIP_MERGE_GATES=true` bypasses the poll, it also logs a `merge-gates-skip` grant.
+**Merge rows.** `merge-snapshot-append.sh` gains an optional `approval` field, driven by `SNAPSHOT_APPROVAL`. It is additive: a row written without it is unchanged. When the mode is on, `safe-merge.sh` logs a `merge` grant before it arms the merge (plus a `merge-gates-skip` grant when `SKIP_MERGE_GATES=true` bypassed the poll) and sets `SNAPSHOT_APPROVAL=autonomous`. When the mode is off it clears any stale `SNAPSHOT_APPROVAL`. The grant row is the durable record, because the merge row may be written later by another actor.
 
 **Banner.** `clear-session-context.sh` prints an `## === autonomy: on ===` banner. The banner lists what is granted, what is excluded and the rule to log first. When the mode is off, nothing prints.
 
@@ -65,7 +65,7 @@ Agents call `grant` *before* they take the auto-granted action. Logging first me
   - Grant kinds: `override-label`, `preship-skip`, `golden`, `pause`, `merge-gates-skip`, `layer-merge`, `plan-lock-override`, `pr-comment`, `issue`, `relayed-approval`, `merge`.
   - Excluded kinds: `branch-protection`, `admin-merge-red`, `discard-others-work`, `force-push`.
   - Exit codes: 0 logged, 2 usage or unknown kind, 3 mode off, 4 excluded.
-- Grants ledger row: `{"ts":"<iso8601Z>","kind":"<kind>","target":"<free text>","reason":"<free text>","session":"<CLAUDE_SESSION_ID or empty>","branch":"<git branch>","schema":1}`.
+- Grants ledger row: `{"ts":"<iso8601Z>","kind":"<kind>","target":"<free text>","reason":"<free text>","session":"<CLAUDE_SESSION_ID or empty>","branch":"<git branch>","source":"env"|"config","schema":1}`.
 - Ledger path: env `AUTONOMY_GRANTS_LEDGER`, otherwise `$PROJECT_ROOT/docs/self-improvement/autonomy-grants.jsonl`.
 - Config path: `PC_CONFIG_FILE`, otherwise `$PROJECT_ROOT/project.config.json`. `PROJECT_ROOT` comes from `scripts/dev/project-config.sh` with `PC_ROOTS_ONLY=1`.
 - Merge snapshot row: optional `"approval":"autonomous"|"user"`, set only when `SNAPSHOT_APPROVAL` is set. The schema number is unchanged and readers key on whether the field is present.
@@ -86,6 +86,7 @@ Agents call `grant` *before* they take the auto-granted action. Logging first me
 9. `docs/agent-rules/ci-local-parity.md` — pointer at the pre-push override.
 10. `AGENTS.md` — one routing line to the new doc.
 11. `tests/bats/autonomy_mode.bats` — new tests.
+12. `agents/scripts/core/test-autonomy-mode-bats.sh` — the wrapper that the orphan-bats gate requires, so `test-all.sh` runs the suite in CI.
 
 **Host** (Smatchet):
 
@@ -147,7 +148,11 @@ N/A — single slice, orchestrator. The layer PR lands first, then the host PR b
 - **Host config**: the schema validation test passes with `governance.autonomy`.
 - **Build gate**: N/A — no C++ changes.
 - **Doc validation (blocks plan-doc PRs — keep this bullet)**: the canonical `scripts/dev/test-docs.sh` suite is green.
-- **Plan stress-test — `grill-with-docs` (keep this bullet)**: stress-test the terms against AI_POLICY.md: "loop mode", "standing grant" and "out-of-band" versus the new "autonomy grant". Record the outcome here.
+- **Plan stress-test — `grill-with-docs` (keep this bullet)**: run 2026-12-11 against AI_POLICY.md and ship-loops.md.
+  - "Standing grant" stays the term for `auto_merge`. Autonomous mode is a third, separate switch, not a third loop mode, so `loop_mode` keeps its two values and the docs say the mode "sits on top of both loop modes".
+  - "Out-of-band" stays the label family. The new verb is "grant", and its kinds are the ledger's `kind` tokens.
+  - The ledger records an *approval*; `gates` records the *verdict*. They are kept apart, so `approval: autonomous` never reads as a gate result.
+  - Clash found and fixed: merge-gates.md implied every override label needs the user. It is now worded "outside the auto-merge out-of-band cases".
 - **Manual residue**: none.
 
 ## Open questions
