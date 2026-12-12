@@ -1076,8 +1076,8 @@ TEST_CASE("ParseJiraTimestampToUnixSec handles offsets and rejects junk") {
 
 TEST_CASE("ParseJiraTimestampToUnixSec rejects a malformed offset instead of reading it as UTC") {
     using smatchet::jira::ParseJiraTimestampToUnixSec;
-    CHECK(ParseJiraTimestampToUnixSec("1970-01-01T00:00:00") == 0);
-    CHECK(ParseJiraTimestampToUnixSec("1970-01-01T02:00:00+02") == 0);
+    CHECK(ParseJiraTimestampToUnixSec("2026-01-01T00:00:00") == 1767225600);
+    CHECK(ParseJiraTimestampToUnixSec("2026-01-01T02:00:00+02") == 1767225600);
     CHECK(ParseJiraTimestampToUnixSec("2026-01-01T00:00:00Z") == 1767225600);
     CHECK(ParseJiraTimestampToUnixSec("2026-01-01T00:00:00+0000") == 1767225600);
     CHECK(ParseJiraTimestampToUnixSec("2026-01-01T00:00:00+00:00") == 1767225600);
