@@ -29,6 +29,9 @@ Ungated capture sheet; drained into the ledgers at close. No canonical ids here.
   `Paste_InCodeViewer_KeepsViewerPaste_NoView`, `Drop_FileOverTestZone_ZoneClaims`,
   `QueryRejectedOnFirstFetch_Toasts`, `OpenPreferences_KnownHost_RevealsRow`,
   `AddSite_WithPreferencesOpen_RowSurvivesSave`. Source: S5 implementation.
+- **`link-gesture-basic.json` and `link-gesture-auth-reject.json` script no field catalog**, so their
+  bucket-E cases run under a catalog Error banner with a read-only grid. Give them the catalog the
+  hold fixture now has, and re-check the cases. Source: first bucket-E run of S5.
 
 ## Ideas
 

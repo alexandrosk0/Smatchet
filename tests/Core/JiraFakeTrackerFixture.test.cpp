@@ -9,6 +9,8 @@
 
 #include <doctest/doctest.h>
 
+#include <chrono>
+#include <future>
 #include <string>
 #include <vector>
 
@@ -294,6 +296,33 @@ TEST_CASE("JiraFakeTrackerFixture::Offline — catalog.fields builds a Status fi
     CHECK(fields[0].AllowedValueOptions[3].Value == "Blocked");
     CHECK(fields[0].AllowedValues.size() == 4);
     CHECK(fields[1].Family == TrackerFieldFamily::Text);
+}
+
+// The bucket-E link-gesture case keeps a grid edit in flight with this entry. Its fixture also scripts a field
+// catalog: without one the fake's catalog fetch fails, the tracker shows an Error banner, and the edit pump holds
+// every edit as read-only, so no write would ever reach the hold.
+TEST_CASE("JiraFakeTrackerFixture — a hold entry keeps UpdateIssueFields waiting until it is released") {
+    smatchet_tests::ScopedFakeNetworkReset reset;
+    struct ReleaseOnExit {
+        ~ReleaseOnExit() { JiraFakeTrackerFixture::ReleaseUpdateIssueFieldsHold(); }
+    } releaseOnExit;
+    const std::string json =
+        std::string(R"({"catalog": {"fields": [{"id": "summary", "name": "Summary", "family": "Text", "options": []}]},
+        "mutations": {"updateIssueFields": [{"ok": true, "hold": true}]}, )") +
+        kEmptyFetch + "}";
+    const auto client = JiraFakeTrackerFixture::LoadFromString(json).CreateClient();
+
+    TrackerConfig cfg;
+    CHECK(static_cast<bool>(client->FetchFieldCatalog(cfg, std::string())));
+
+    std::future<TrackerError> call = std::async(std::launch::async, [&client] {
+        return client->UpdateIssueFields("LG-1", nlohmann::json{{"summary", "held"}});
+    });
+    CHECK(call.wait_for(std::chrono::milliseconds(200)) == std::future_status::timeout); // still in flight
+    JiraFakeTrackerFixture::ReleaseUpdateIssueFieldsHold();
+    REQUIRE(call.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
+    CHECK(call.get().IsOk());
+    CHECK(client->UpdateIssueFieldsCallCount() == 1);
 }
 
 TEST_CASE("JiraFakeTrackerFixture::Offline — catalog.users and projectComponents are scripted on the client") {

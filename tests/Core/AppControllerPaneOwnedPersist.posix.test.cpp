@@ -7,6 +7,7 @@
 
 #include <doctest/doctest.h>
 
+#include "../support/FakeNetworkSwitch.h"
 #include "../support/FakeTicketSyncDeps.h"
 #include "../support/OfflineQueueTestEnv.h"
 
@@ -523,6 +524,85 @@ TEST_CASE("pane-owned persistence: a new pane seeded with ids reads only those c
     REQUIRE(PumpUntil(app, [&]() { return seedRead.load(); }));
     std::lock_guard<std::mutex> lock(seedMutex);
     CHECK(seedIds == Ids({"LG-1"})); // the cached row asked for; never the rest of the site's cache
+}
+
+namespace {
+
+/// A backend whose every network call fails while the global fake network is down.
+struct OfflineAwareBackendFactory : ITrackerBackendFactory {
+    std::unique_ptr<ITrackerBackend> Create(const std::string& /*trackerType*/, const TrackerConfig& /*cfg*/) override {
+        std::unique_ptr<smatchet_tests::FakeTrackerClient> client(new smatchet_tests::FakeTrackerClient());
+        client->AttachNetwork(&smatchet_tests::GlobalFakeNetwork());
+        return std::unique_ptr<ITrackerBackend>(client.release());
+    }
+};
+
+std::vector<std::string> PaneRowIds(AppController& app, const std::string& paneId) {
+    std::vector<std::string> ids;
+    const std::shared_ptr<const std::vector<CachedTicket>> rows = app.GetPaneTicketsSnapshot(paneId);
+    if (rows) {
+        for (const CachedTicket& t : *rows) {
+            ids.push_back(t.id);
+        }
+    }
+    return ids;
+}
+
+} // namespace
+
+// The order of a pane that takes the focus the frame it is created (a pane the Jira link gesture opens): its sync
+// kick is launched by the pane's draw, and the focus switch syncs the pane's view later in the same frame. That sync
+// installs the pane's first backend, which moves the backend generation the kick captured.
+TEST_CASE("pane-owned persistence: offline, a new pane's seed survives the focus-switch sync of the same site") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    smatchet_tests::ScopedFakeNetworkReset network;
+    TempDb db;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Jira";
+    cfg.Domain = "seed-race.example.atlassian.net";
+    cfg.Email = "seed-race@example.invalid";
+    const std::string key = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    REQUIRE_FALSE(key.empty());
+    {
+        LocalCacheManager seed(db.Path);
+        seed.SaveTickets(key,
+                         {Row("LG-6"), Row("LG-7"), Row("LG-8")}); // the site's cache holds more than the pane asks
+    }
+    AppController app;
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    app.SetBackendFactory(std::unique_ptr<ITrackerBackendFactory>(new OfflineAwareBackendFactory()));
+    smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
+
+    app.ErasePaneOwnedTicketIds("pane-9");
+    app.SeedNewPaneOwnedTicketIds("pane-9", cfg, "Jira", {"LG-7"});
+    app.SetFocusedPane("pane-9");
+    REQUIRE(app.EnsurePaneContextLive("pane-9", "Jira") != nullptr);
+    std::atomic<bool> kickLanded{false};
+    app.SetPaneKickApplyHookForTest([&kickLanded](const std::string& paneId) {
+        if (paneId == "pane-9") {
+            kickLanded.store(true);
+        }
+    });
+    TrackerConfig viewCfg = cfg;
+    viewCfg.JqlQuery = "key in (\"LG-7\")";
+    app.EnsurePaneLiveSyncStarted("pane-9", cfg, std::string());
+    // The focus switch, before the kick's post lands: the pane's first backend is installed here.
+    const ViewsStore views = ConfigManager::LoadViewsOrBootstrap(viewCfg);
+    app.SyncWithBackend(&viewCfg, &views);
+    app.RecordPaneSyncKick("pane-9", viewCfg.JqlQuery);
+
+    // The kick's post lands and the offline session fails; the pane then holds the cached row it was opened for.
+    REQUIRE(PumpUntil(app, [&]() {
+        app.TickAllContexts();
+        return kickLanded.load() && PaneRowIds(app, "pane-9") == Ids({"LG-7"});
+    }));
+    // It stays so once the failed session has settled: a failed fetch never wipes the roster.
+    const auto settle = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    (void)PumpUntil(app, [&]() {
+        app.TickAllContexts();
+        return std::chrono::steady_clock::now() > settle;
+    });
+    CHECK(PaneRowIds(app, "pane-9") == Ids({"LG-7"}));
 }
 
 TEST_CASE("pane-owned persistence: a refresh worker that runs before any restore waits for the saved set") {

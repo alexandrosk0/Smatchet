@@ -253,6 +253,46 @@ void AppendMembershipChangeSummaries(std::vector<smatchet::TicketChangeSummary>&
         changes.push_back(s);
     }
 }
+
+/// Seeds an empty pane roster with a sync kick's cached rows and publishes them; a roster that already holds rows
+/// (a fetch got there first) is never clobbered. UI thread.
+void PublishKickSeedIfRosterEmpty(GridLiveContext& ctx, std::vector<CachedTicket> seedTickets) {
+    std::lock_guard<std::mutex> lock(ctx.activeTicketsMutex_);
+    if (ctx.ActiveTickets.empty()) {
+        ctx.ActiveTickets = std::move(seedTickets);
+        ctx.activeTicketsPublished_ = std::make_shared<const std::vector<CachedTicket>>(ctx.ActiveTickets);
+        ctx.ActiveTicketsRevision.fetch_add(1);
+    }
+}
+
+/// A sync kick dropped because the pane's backend generation moved while it was prepared: re-arms the one-shot
+/// latch, and keeps the kick's cache seed when the move was made by a sync of the SAME site that has not answered.
+///
+/// A new pane that takes the focus is synced by the focus switch (syncFocusedPaneWithActiveView) in the frame its
+/// kick was launched; that sync installs the pane's first backend and clears the roster. Offline its fetch adds
+/// nothing and the next kick is 30 s away, so without the seed the pane would stay empty while the rows are in the
+/// cache. A backend for another site or tracker stamps another key and still drops the seed, and so does a session
+/// that already finished cleanly: its answer, an empty one included, is newer than the cache. UI thread.
+void RearmDiscardedKick(GridLiveContext& ctx, const TrackerConfig& kickCfg, std::vector<CachedTicket> seedTickets) {
+    ctx.initialSyncKicked = false;
+    // Cleared WITH the latch (GridLiveContext.h discipline): a stale lastSyncedJql
+    // would otherwise suppress the JQL-drift re-kick after the fresh kick lands.
+    ctx.lastSyncedJql.clear();
+    if (seedTickets.empty()) {
+        return;
+    }
+    const std::string seedKey = smatchet::cache_keys::TrackerCacheBackendKey(kickCfg);
+    if (seedKey.empty() || ctx.CacheBackendKeyCopy() != seedKey) {
+        return;
+    }
+    if (ctx.ticketSync_) {
+        const smatchet::sync::SyncSessionStats last = ctx.ticketSync_->LastSessionStats();
+        if (last.Valid && !last.Cancelled && last.Error.empty()) {
+            return;
+        }
+    }
+    PublishKickSeedIfRosterEmpty(ctx, std::move(seedTickets));
+}
 } // namespace
 
 void AppController::refreshFocusedContextPtr_() {
@@ -454,10 +494,7 @@ void AppController::applyPaneSyncKickOnMainThread_(const std::string& paneId, Tr
                  "generation moved (or context retired) mid-kick (issue #1081); latch re-armed.",
                  paneId.c_str());
         if (ctxIt != gridContexts_.end()) {
-            ctxIt->second->initialSyncKicked = false;
-            // Cleared WITH the latch (GridLiveContext.h discipline): a stale lastSyncedJql
-            // would otherwise suppress the JQL-drift re-kick after the fresh kick lands.
-            ctxIt->second->lastSyncedJql.clear();
+            RearmDiscardedKick(*ctxIt->second, cfgCopy, std::move(seedTickets));
         }
         return;
     }
@@ -503,13 +540,7 @@ void AppController::applyPaneSyncKickOnMainThread_(const std::string& paneId, Tr
         if (seedIt != gridContexts_.end() &&
             smatchet::PaneSeedMatchesInstalledSite(seedIt->second->CacheBackendKeyCopy(),
                                                    smatchet::cache_keys::TrackerCacheBackendKey(cfgCopy))) {
-            GridLiveContext& ctx = *seedIt->second;
-            std::lock_guard<std::mutex> lock(ctx.activeTicketsMutex_);
-            if (ctx.ActiveTickets.empty()) {
-                ctx.ActiveTickets = std::move(seedTickets);
-                ctx.activeTicketsPublished_ = std::make_shared<const std::vector<CachedTicket>>(ctx.ActiveTickets);
-                ctx.ActiveTicketsRevision.fetch_add(1);
-            }
+            PublishKickSeedIfRosterEmpty(*seedIt->second, std::move(seedTickets));
         }
     }
     // Per-pane catalog population (per-pane-catalog-value-read-routing): SyncPaneWithBackend

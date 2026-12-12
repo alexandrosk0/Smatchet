@@ -252,6 +252,20 @@ const ToastHistoryEntry* LastLinkToast() {
     return nullptr;
 }
 
+/// True when no toast pushed since history entry `before` is one a dropped non-Jira URL must not raise: a link-gesture
+/// message, or the file drop's "not opened" messages. A sync status toast of a pane the case opened or closed can
+/// land in the same frames and is not about the drop.
+bool NoDropToastSince(std::size_t before) {
+    const std::vector<ToastHistoryEntry>& history = SmatchetToastManager::Instance().History();
+    for (std::size_t i = before < history.size() ? before : history.size(); i < history.size(); ++i) {
+        const std::string& title = history[i].Title;
+        if (title == kToastTitle || title == "File not opened" || title == "Some files not opened") {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool NoToastHoldsASentinel() {
     for (const ToastHistoryEntry& e : SmatchetToastManager::Instance().History()) {
         const std::string all = e.Title + "\n" + e.Message;
@@ -678,8 +692,7 @@ void CaseDropTextWithoutLink(ImGuiTestContext* ctx, Sandbox& sb) {
     smatchet::ui::PostFileDrop({"https://example.com/page.html"}, -50.0f, -50.0f);
     ctx->Yield(6);
     IM_CHECK_NO_RET(!g_ui.showPlanDocViewer);
-    IM_CHECK_EQ_NO_RET(static_cast<int>(SmatchetToastManager::Instance().History().size()),
-                       static_cast<int>(toastsBefore)); // ignored without a word
+    IM_CHECK_NO_RET(NoDropToastSince(toastsBefore)); // ignored without a word
     IM_CHECK_NO_RET(GestureIdle());
     IM_CHECK_NO_RET(sb.NewPaneIds().empty());
 }
@@ -714,8 +727,7 @@ void CaseX11UrlDrop(ImGuiTestContext* ctx, Sandbox& sb) {
     IM_CHECK_NO_RET(!g_ui.showPlanDocViewer);
     IM_CHECK_NO_RET(GestureIdle());
     IM_CHECK_NO_RET(sb.NewPaneIds().empty());
-    IM_CHECK_EQ_NO_RET(static_cast<int>(SmatchetToastManager::Instance().History().size()),
-                       static_cast<int>(toastsBefore));
+    IM_CHECK_NO_RET(NoDropToastSince(toastsBefore));
 }
 
 void CaseTextDropThroughSeam(ImGuiTestContext* ctx, Sandbox& sb) {
@@ -933,14 +945,18 @@ void CheckNoFirstFetchReport() {
 void CaseOfflinePasteOpensViewAndPane(ImGuiTestContext* ctx, Sandbox& sb) {
     // Up again before Sandbox::End syncs on the restored configuration.
     smatchet_tests::ScopedFakeNetworkReset networkReset;
+    // While still online, sync the primary pane on the case's first site, so the site's cache holds LG-1..LG-40
+    // whatever ran before (Sandbox::Begin syncs on the saved configuration, which names no site).
+    sb.App()->SyncWithBackend(&g_ui.cfg);
+    LINK_REQUIRE(YieldUntil(ctx, [&sb] { return !sb.App()->IsSyncPendingOrActive(); }, 600));
+    ctx->Yield(4);
     smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
     LINK_REQUIRE(FocusPrimaryNoSelection(ctx));
     Paste(ctx, Link(kFirstHost, "LG-7"));
     LINK_REQUIRE(sb.WaitOneNewPane());
     IM_CHECK_EQ_NO_RET(CountViewsWithJql(ListViews(ctx, sb.App()), KeyInJql({"LG-7"})), 1);
     IM_CHECK_NO_RET(LinkToastContains("Opened 1 issue link(s) on lg-first.atlassian.net."));
-    // The pane shows the cached row of the pasted key and nothing else of the site's cache (the primary pane's
-    // sync cached LG-1..LG-40 under the same site key).
+    // The pane shows the cached row of the pasted key and nothing else of the site's cache.
     const std::string paneId = sb.NewPaneIds().front();
     const bool onlyThePastedKey = YieldUntil(
         ctx,
@@ -1098,6 +1114,19 @@ void CaseKnownSiteSwitchWaitsForEdits(ImGuiTestContext* ctx, Sandbox& sb) {
     HoldRelease release;
     LINK_REQUIRE(FocusPrimaryNoSelection(ctx));
     LINK_REQUIRE(YieldUntil(ctx, [] { return !g_ui.hasInFlightEdit && g_ui.queuedFieldEdits.empty(); }, 600));
+    // A tracker Error banner (a fixture with no field catalog raises one) makes the edit pump hold every edit as
+    // read-only, so nothing could go in flight: fail on that cause, not on a missing hold.
+    const bool pumpWritable = YieldUntil(
+        ctx,
+        [&sb] {
+            return sb.App()->GetTrackerConnectivityBannerForUi(nullptr).Kind !=
+                   TrackerConnectivityBannerForUi::Level::Error;
+        },
+        300);
+    if (!pumpWritable) {
+        ctx->LogError("the tracker shows an Error banner, so the grid edit pump is read-only");
+    }
+    LINK_REQUIRE(pumpWritable);
     // A summary edit for the focused Jira pane; the fixture holds its UpdateIssueFields, so it stays in flight.
     PendingFieldEdit edit;
     edit.IssueId = "LG-1";
@@ -1109,7 +1138,7 @@ void CaseKnownSiteSwitchWaitsForEdits(ImGuiTestContext* ctx, Sandbox& sb) {
     g_ui.queuedFieldEdits.push_back(edit);
     const bool held = YieldUntil(ctx, [] { return g_ui.hasInFlightEdit; }, 120);
     if (!held) {
-        ctx->LogError("the held grid edit never went in flight: the fixture hold is not reachable from this case");
+        ctx->LogError("the held grid edit never went in flight: the pump did not send it, or the hold was not reached");
     }
     LINK_REQUIRE(held);
     const std::string domainBefore = g_ui.cfg.Domain;

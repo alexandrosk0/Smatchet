@@ -2,7 +2,9 @@
   "name": "link-gesture-hold",
   "reachability": {"kind": "AuthenticatedReachable", "diagnostic": ""},
   "catalog": {
-    "fields": [],
+    "fields": [
+      {"id": "summary", "name": "Summary", "family": "Text", "options": []}
+    ],
     "components": [],
     "issueTypeMeta": [],
     "users": []
