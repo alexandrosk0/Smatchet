@@ -15,6 +15,8 @@
 // hashing them (Sha256Hex), consulting the persisted approval list, seeding the
 // list once on first upgrade, and refusing / prompting per context.
 
+#include <atomic>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -175,6 +177,24 @@ inline std::vector<LuaScriptApproval> WithoutApproval(std::vector<LuaScriptAppro
     }
     return out;
 }
+
+// Wraps a revoke's config write: bumps `generation` when it starts and again when it ends. A run
+// queued after an approve compares the generation it read before approving with the current one.
+// Reads before the revoke see the first bump; reads during it (the approve may then be undone by
+// the revoke's write) see the second; reads after it belong to an approve that came after the
+// revoke, which legitimately stands. One bump, on either side, leaves a gap.
+class RevokeGenerationScope {
+  public:
+    explicit RevokeGenerationScope(std::atomic<std::uint64_t>& generation) : generation_(generation) {
+        generation_.fetch_add(1, std::memory_order_acq_rel);
+    }
+    ~RevokeGenerationScope() { generation_.fetch_add(1, std::memory_order_acq_rel); }
+    RevokeGenerationScope(const RevokeGenerationScope&) = delete;
+    RevokeGenerationScope& operator=(const RevokeGenerationScope&) = delete;
+
+  private:
+    std::atomic<std::uint64_t>& generation_;
+};
 
 } // namespace lua_consent
 } // namespace smatchet

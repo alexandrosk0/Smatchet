@@ -369,13 +369,15 @@ VoidResult LuaScriptLibraryService::RevokeLuaScript(const std::string& scriptNam
             currentSha = smatchet::lua_consent::FingerprintLuaScript(bytes);
         }
     }
-    // Bumped before the write: a run queued after an earlier approve must see the revoke even if
-    // the UI thread drains it while this write is still in progress. A failed write only costs a
-    // skipped run, which the user can retry.
-    revokeGeneration_.fetch_add(1, std::memory_order_acq_rel);
-    ConfigManager::Update([&resolved, &currentSha](TrackerConfig& cfg) { // read-inside-the-write-lock (#2191)
-        cfg.ApprovedLuaScripts = smatchet::lua_consent::WithoutApproval(cfg.ApprovedLuaScripts, resolved, currentSha);
-    });
+    {
+        // Bumped on both sides of the write, so a run queued after an approve that overlapped this
+        // revoke never runs (see RevokeGenerationScope). A failed write only costs a skipped run.
+        const smatchet::lua_consent::RevokeGenerationScope revoking(revokeGeneration_);
+        ConfigManager::Update([&resolved, &currentSha](TrackerConfig& cfg) { // read-inside-the-write-lock (#2191)
+            cfg.ApprovedLuaScripts =
+                smatchet::lua_consent::WithoutApproval(cfg.ApprovedLuaScripts, resolved, currentSha);
+        });
+    }
     LOG_INFO("Lua consent: revoked approval for script path=%s", resolved.c_str());
     return VoidOk();
 }

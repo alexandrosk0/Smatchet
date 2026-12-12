@@ -145,3 +145,21 @@ TEST_CASE("LuaChunkTextForLoad strips a BOM and a shebang line like luaL_loadfil
     CHECK(LuaChunkTextForLoad("#only a comment") == "");
     CHECK(LuaChunkTextForLoad("") == "");
 }
+
+TEST_CASE("RevokeGenerationScope: a generation read before or during a revoke no longer matches after it") {
+    std::atomic<std::uint64_t> generation{0};
+    const std::uint64_t before = generation.load();
+    std::uint64_t during = 0;
+    {
+        const RevokeGenerationScope revoking(generation);
+        // A worker reading here approves while the revoke's write is still to come; the write can
+        // then remove that approval, so its queued run must be skipped.
+        during = generation.load();
+        CHECK(during != before);
+    }
+    CHECK(generation.load() != before);
+    CHECK(generation.load() != during);
+    // A read after the revoke belongs to a later approve: nothing moves until the next revoke.
+    const std::uint64_t after = generation.load();
+    CHECK(generation.load() == after);
+}
