@@ -1892,7 +1892,9 @@ void SmatchetUI::drawPreferencesWindow(AppController& app, UiDrawSession& d, boo
                                                   std::string(), ToastType::Success, 1500);
         } else {
             SmatchetToastManager::Instance().Push(
-                SmatchetLocalization::T("toast.prefs_nothing_to_save", "Nothing to save"), std::string(),
+                SmatchetLocalization::T("toast.prefs_nothing_to_save", "Nothing to save"),
+                SmatchetLocalization::T("toast.prefs_nothing_to_save.body",
+                                        "Settings save as soon as you change them."),
                 ToastType::Info, 1500);
         }
     }
