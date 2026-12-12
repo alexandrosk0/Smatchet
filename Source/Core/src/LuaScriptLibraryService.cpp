@@ -276,6 +276,20 @@ bool LuaScriptLibraryService::IsLuaScriptConsented(const std::string& resolvedPa
         return false;
     }
 
+    return IsLuaScriptBytesConsented(resolvedPath, bytes, interactive, outReason);
+}
+
+bool LuaScriptLibraryService::IsLuaScriptBytesConsented(const std::string& resolvedPath, const std::string& bytes,
+                                                        bool interactive, std::string& outReason) {
+    outReason.clear();
+    if (resolvedPath.empty()) {
+        outReason = "invalid script path";
+        return false;
+    }
+    const TrackerConfig cfg = ConfigManager::Load();
+    if (!cfg.LuaScriptConsentEnforced || ConsentDisabledByEnv()) {
+        return true;
+    }
     const std::string sha = smatchet::lua_consent::FingerprintLuaScript(bytes);
     if (smatchet::lua_consent::DecideLuaConsent(true, cfg.ApprovedLuaScripts, resolvedPath, sha) ==
         smatchet::lua_consent::LuaConsentVerdict::Approved) {

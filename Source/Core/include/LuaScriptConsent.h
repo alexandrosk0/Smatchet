@@ -103,6 +103,24 @@ inline LuaConsentVerdict DecideLuaConsent(bool enforced, const std::vector<LuaSc
                : LuaConsentVerdict::Blocked;
 }
 
+// The text luaL_loadfilex would compile for a file holding `scriptBytes`: a leading UTF-8 BOM
+// is dropped, and a first line starting with '#' (a shebang) is dropped but its newline kept, so
+// line numbers in error messages match the file. load_buffer has no such handling, so a script run
+// from bytes already read goes through this first. The fingerprint is always taken over the
+// original bytes, never this text. Pure.
+inline std::string LuaChunkTextForLoad(const std::string& scriptBytes) {
+    std::string::size_type start = 0;
+    if (scriptBytes.size() >= 3 && static_cast<unsigned char>(scriptBytes[0]) == 0xEF &&
+        static_cast<unsigned char>(scriptBytes[1]) == 0xBB && static_cast<unsigned char>(scriptBytes[2]) == 0xBF) {
+        start = 3;
+    }
+    if (start < scriptBytes.size() && scriptBytes[start] == '#') {
+        const std::string::size_type nl = scriptBytes.find('\n', start);
+        return (nl == std::string::npos) ? std::string() : scriptBytes.substr(nl);
+    }
+    return scriptBytes.substr(start);
+}
+
 // Insert/replace the approval for `path` with `sha256`, returning the updated
 // list. A prior entry for the same path (e.g. an earlier content version) is
 // replaced, so the list holds at most one fingerprint per path. Pure — the caller

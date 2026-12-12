@@ -31,7 +31,6 @@
 #include <ghc/filesystem.hpp>
 #include <limits>
 #include <mutex>
-#include <fstream>
 #include <string>
 #include <tuple>
 #include <utility> // std::move (AsciiLowerCopy forwarder)
@@ -682,9 +681,19 @@ void AppController::RunLuaSetupScript(const std::string& scriptPath) {
         return;
     }
     // An install without this setup script (no Scripts/ folder, or the user deleted the file)
-    // has nothing to run: skip quietly rather than reporting a consent failure for a missing file.
-    if (!std::ifstream(path, std::ios::binary).good()) {
-        LOG_INFO("RunLuaSetupScript: %s not found at %s; skipping.", scriptPath.c_str(), path.c_str());
+    // has nothing to run: skip quietly. Only a file confirmed absent is skipped; one that exists
+    // but cannot be opened (permissions, sharing) falls through to the unreadable error below.
+    {
+        std::error_code ec;
+        if (!ghc::filesystem::exists(ghc::filesystem::u8path(path), ec) && !ec) {
+            LOG_INFO("RunLuaSetupScript: %s not found at %s; skipping.", scriptPath.c_str(), path.c_str());
+            return;
+        }
+    }
+    // One read: the consent check and the run below see the same bytes (no check-then-reopen gap).
+    std::string bytes;
+    if (!LuaScriptLibraryService::ReadScriptBytesCapped(path, bytes)) {
+        ReportLuaSetupError_(scriptPath + ": " + LuaScriptLibraryService::kConsentUnreadableReason);
         return;
     }
     // Consent gate BEFORE registering the script as an active setup script — a blocked script
@@ -694,11 +703,7 @@ void AppController::RunLuaSetupScript(const std::string& scriptPath) {
     // An unreadable one is a real error (approving it could never succeed).
     {
         std::string consentReason;
-        if (!IsLuaScriptConsented(path, /*interactive=*/false, consentReason)) {
-            if (consentReason == LuaScriptLibraryService::kConsentUnreadableReason) {
-                ReportLuaSetupError_(scriptPath + ": " + consentReason);
-                return;
-            }
+        if (!luaScriptLibrary().IsLuaScriptBytesConsented(path, bytes, /*interactive=*/false, consentReason)) {
             NotePendingLuaScriptApproval(scriptPath);
             const std::string notice = "[LUA setup] " + scriptPath +
                                        " is waiting for your approval (Scripting > Scripts > Approve). " +
@@ -712,17 +717,20 @@ void AppController::RunLuaSetupScript(const std::string& scriptPath) {
     }
     // Approved some other way since it was held back (lua.approve-script, a reload): drop the row.
     ClearPendingLuaScriptApproval(scriptPath);
-
-    std::string bytes;
-    if (!LuaScriptLibraryService::ReadScriptBytesCapped(path, bytes)) {
-        ReportLuaSetupError_(scriptPath + ": " + LuaScriptLibraryService::kConsentUnreadableReason);
-        return;
-    }
     RunLuaSetupChunk_(scriptPath, path, bytes);
 }
 
 void AppController::RunApprovedLuaSetupScript(const std::string& scriptName, const std::string& resolvedPath,
                                               const std::string& bytes) {
+    // Re-check consent for these exact bytes (no file I/O): a revoke that landed between the
+    // worker's approve and this queued run must win.
+    std::string consentReason;
+    if (!luaScriptLibrary().IsLuaScriptBytesConsented(resolvedPath, bytes, /*interactive=*/false, consentReason)) {
+        LOG_INFO("RunApprovedLuaSetupScript: %s no longer approved; not running. %s", scriptName.c_str(),
+                 consentReason.c_str());
+        NotePendingLuaScriptApproval(scriptName);
+        return;
+    }
     ClearPendingLuaScriptApproval(scriptName);
     RunLuaSetupChunk_(scriptName, resolvedPath, bytes);
 }
@@ -744,11 +752,10 @@ void AppController::RunLuaSetupChunk_(const std::string& scriptPath, const std::
 
     sol::state& lua = impl_->lua; // pImpl #19b: the sol::state member now lives in AppController::Impl
     sol::environment sandbox = CreateSandboxEnvironment(lua);
-    // Runs the caller's bytes. On the Approve path those are exactly the bytes that were approved.
-    // On the startup path (RunLuaSetupScript) consent and this read are still two separate reads of
-    // the file, the same check-then-load gap load_file had. "@<path>" keeps error messages pointing
-    // at the file, as load_file did.
-    sol::load_result script = lua.load_buffer(bytes.data(), bytes.size(), "@" + path);
+    // Runs the caller's bytes, which both callers consent-checked as these exact bytes. BOM and
+    // shebang handled as load_file did; "@<path>" keeps error messages pointing at the file.
+    const std::string chunk = smatchet::lua_consent::LuaChunkTextForLoad(bytes);
+    sol::load_result script = lua.load_buffer(chunk.data(), chunk.size(), "@" + path);
     if (!script.valid()) {
         sol::error err = script;
         ReportLuaSetupError_(err.what());

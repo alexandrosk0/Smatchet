@@ -135,3 +135,13 @@ TEST_CASE("WithoutApproval with the current fingerprint revokes an approval reco
     CHECK(approvals.empty());
     CHECK(DecideLuaConsent(true, approvals, "D:/new/Scripts/SmatchetHooks.lua", sha) == LuaConsentVerdict::Blocked);
 }
+
+TEST_CASE("LuaChunkTextForLoad strips a BOM and a shebang line like luaL_loadfilex, keeping line numbers") {
+    CHECK(LuaChunkTextForLoad("return 1\n") == "return 1\n");
+    CHECK(LuaChunkTextForLoad("\xEF\xBB\xBFreturn 1\n") == "return 1\n");
+    // Shebang dropped, its newline kept so the next line is still line 2.
+    CHECK(LuaChunkTextForLoad("#!/usr/bin/lua\nreturn 1\n") == "\nreturn 1\n");
+    CHECK(LuaChunkTextForLoad("\xEF\xBB\xBF#!/usr/bin/lua\nreturn 1\n") == "\nreturn 1\n");
+    CHECK(LuaChunkTextForLoad("#only a comment") == "");
+    CHECK(LuaChunkTextForLoad("") == "");
+}

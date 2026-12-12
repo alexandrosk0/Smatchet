@@ -84,7 +84,9 @@ void AppController::ApproveAndRunLuaSetupScriptAsync(const std::string& scriptNa
             errorSinks_.InvokeAll(msg); // the Scripting window's error panel; sinks are worker-safe
             return;
         }
-        PostToMainThread(
+        // A completion post, never dropped under load (unlike PostToMainThread): the row was already
+        // cleared, so a lost run would leave the script approved but unloaded with nothing to retry.
+        mainThreadDispatcher.PostCompletionToMainThread(
             [this, scriptName, resolved, bytes]() { RunApprovedLuaSetupScript(scriptName, resolved, bytes); });
     });
 }

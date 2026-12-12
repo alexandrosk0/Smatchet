@@ -803,7 +803,14 @@ void LuaConsolePlugin::DrawRunButtonRow(DrawCtx& ctx, const std::string& curName
             if (SaveCurrentScript(app, e)) {
                 LOG_TRACE("LuaConsole: reloading SmatchetHooks.lua from disk");
                 ReloadSmatchetHooksSetupScript(app);
-                g_ui.gridEditSuccess = "Hooks reloaded";
+                // An edited hooks file is new content: the consent gate holds it back as pending
+                // (quietly, with an Approve row above) instead of running it. Say so, not "reloaded".
+                const std::vector<std::string> pending = app.PendingLuaScriptApprovals();
+                if (std::find(pending.begin(), pending.end(), curName) != pending.end()) {
+                    g_ui.gridEditError = curName + " is waiting for your approval (Approve and run, above).";
+                } else {
+                    g_ui.gridEditSuccess = "Hooks reloaded";
+                }
                 ClearErrorMarkers();
             } else {
                 g_ui.gridEditError = e;
@@ -885,11 +892,19 @@ void LuaConsolePlugin::DrawPendingApprovalsRow(DrawCtx& ctx) {
     for (size_t i = 0; i < pending.size(); ++i) {
         const std::string& name = pending[i];
         ImGui::PushID(static_cast<int>(i));
-        ImGui::AlignTextToFramePadding();
         ImGui::TextWrapped("%s has not been approved to run yet. Review it, then approve it to load it.", name.c_str());
-        ImGui::SameLine();
+        // Own line, not SameLine: after a wrapped message SameLine would place the button past the
+        // pane's right edge.
         if (ImGui::SmallButton("Approve and run")) {
-            ctx.app.ApproveAndRunLuaSetupScriptAsync(name);
+            // Approve what the user is looking at: unsaved edits to this script are saved first,
+            // as Run does, so the approval never certifies older disk bytes than the editor shows.
+            std::string saveErr;
+            const bool dirtyHere = (name == selectedScriptName_) && (luaEditor_.GetText() != diskSnapshot_);
+            if (dirtyHere && !SaveCurrentScript(ctx.app, saveErr)) {
+                g_ui.gridEditError = saveErr;
+            } else {
+                ctx.app.ApproveAndRunLuaSetupScriptAsync(name);
+            }
         }
         ImGui::PopID();
     }
