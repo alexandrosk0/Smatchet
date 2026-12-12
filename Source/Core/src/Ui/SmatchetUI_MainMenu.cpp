@@ -25,6 +25,7 @@
 #include "SmatchetUiSession.h"
 #include "TicketGridModel.h"
 #include "TrackerGridFieldDisplay.h"
+#include "TrackerSetupPure.h"
 #if defined(SMATCHET_WITH_WHISPER)
 #include "DictationInsertionRouter.h"
 #include "SmatchetLocalization.h"
@@ -65,7 +66,8 @@ struct MainMenuDrawCtx {
     const std::vector<TicketGridColumn>& columns;
     bool hasSelection;
     bool hasTickets;
-    bool trackerLocked;
+    bool trackerLocked;      // first-run menu lock (TrackerSetupPure::FirstRunMenuLocked)
+    bool trackerUnreachable; // never connected: tracker-dependent items stay off even after a skip
 };
 
 // Live shortcut text for a menu item bound to a registry command. The keybinding registry is
@@ -139,8 +141,13 @@ void SmatchetUI::drawMainMenuBar(AppController& app, UiDrawSession& d) {
     const std::vector<CachedTicket>& tickets = ticketsSnap ? *ticketsSnap : emptyTickets;
 
     // First-launch tracker gate: lock everything except Tools -> Preferences (which
-    // hosts the Tracker tab) until the backend probe confirms a working connection.
-    const bool trackerLocked = !d.cfg.BackendHasBeenReachable;
+    // hosts the Tracker tab) until the backend probe confirms a working connection, or
+    // the user picks "Skip for now (read-only)" for this session (INPUT_UX_AUDIT #83).
+    // After a skip the menus open, but what needs a tracker keeps reading the
+    // unreachable flag: the inline palette, Open Project View, Import Issues, the
+    // Read-Only Mode toggle and the MCP server.
+    const bool trackerLocked = TrackerSetupPure::FirstRunMenuLocked(d.cfg, d.trackerSetupSkipped);
+    const bool trackerUnreachable = !d.cfg.BackendHasBeenReachable;
     if (trackerLocked) {
         d.showPreferences = true;
     }
@@ -152,7 +159,8 @@ void SmatchetUI::drawMainMenuBar(AppController& app, UiDrawSession& d) {
                         gridFrameCtx_.columns,
                         d.focusedPane().gridState.RectSel.HasAnySelection(),
                         !tickets.empty(),
-                        trackerLocked};
+                        trackerLocked,
+                        trackerUnreachable};
 
     if (trackerLocked)
         ImGui::BeginDisabled();
@@ -184,12 +192,13 @@ void SmatchetUI::drawMainMenuBar(AppController& app, UiDrawSession& d) {
 
     // Inline Command Palette input — VS Code Quick Input.
     // Typing pre-fills + opens the existing palette modal; Enter does the same.
-    // cppcheck-suppress duplicateCondition
-    if (trackerLocked) {
+    // The palette dispatches registry commands, tracker writes among them: it stays off until a
+    // connection works, skip or not (the Ctrl+Shift+P toggle reads the same flag).
+    if (trackerUnreachable) {
         ImGui::BeginDisabled();
     }
     drawMenuBarInlinePalette(ctx);
-    if (trackerLocked)
+    if (trackerUnreachable)
         ImGui::EndDisabled();
 
 #if defined(SMATCHET_WITH_WHISPER)
@@ -286,22 +295,26 @@ void SmatchetUI::selectAllGridRows(MainMenuDrawCtx& ctx) {
 void SmatchetUI::drawMenuBarFileMenu(MainMenuDrawCtx& ctx) {
     UiDrawSession& d = ctx.d;
     if (ImGui::BeginMenu("File")) {
+        // After a first-run skip (#83) these need a tracker that was never reached: Views & Queries
+        // does not draw, an import would write, and read-only mode is what keeps writes off.
+        const bool needsTracker = ctx.trackerUnreachable;
         if (ImGui::MenuItem("Open Project View...",
                             MenuShortcutArgs(ctx, "view.toggle.views_dashboard",
                                              "{\"action\":\"show\",\"via\":\"open_project_view\"}", "Ctrl+O")
-                                .c_str())) {
+                                .c_str(),
+                            false, !needsTracker)) {
             d.showViewsDashboard = true;
             d.requestViewsDashboardFocus = true;
         }
         ImGui::Separator();
-        if (ImGui::MenuItem("Import Issues...")) {
+        if (ImGui::MenuItem("Import Issues...", nullptr, false, !needsTracker)) {
             d.showBulkImport = true;
         }
         if (ImGui::MenuItem("Export Issues...")) {
             d.showBulkExport = true;
         }
         ImGui::Separator();
-        if (ImGui::MenuItem("Read-Only Mode", nullptr, d.cfg.ReadOnlyMode, true)) {
+        if (ImGui::MenuItem("Read-Only Mode", nullptr, d.cfg.ReadOnlyMode, !needsTracker)) {
             d.cfg.ReadOnlyMode = !d.cfg.ReadOnlyMode;
             ConfigManager::Save(d.cfg);
         }
@@ -657,10 +670,15 @@ void SmatchetUI::drawMenuBarWindowsMenu(MainMenuDrawCtx& ctx) {
     if (!ImGui::BeginMenu("Windows")) {
         return;
     }
-    if (ImGui::MenuItem("Command Palette...", MenuShortcut(ctx, "ui.command_palette", "Ctrl+Shift+P").c_str())) {
+    // After a first-run skip (#83) the palette and the tracker windows stay off until a connection works:
+    // the palette is not drawn then (SmatchetUI.cpp), and an import or an MCP client could write.
+    const bool needsTracker = ctx.trackerUnreachable;
+    if (ImGui::MenuItem("Command Palette...", MenuShortcut(ctx, "ui.command_palette", "Ctrl+Shift+P").c_str(), false,
+                        !needsTracker)) {
         commandPalette_.Open();
     }
-    if (ImGui::MenuItem("Open View...", MenuShortcut(ctx, "ui.open_view", "Ctrl+Shift+V").c_str())) {
+    if (ImGui::MenuItem("Open View...", MenuShortcut(ctx, "ui.open_view", "Ctrl+Shift+V").c_str(), false,
+                        !needsTracker)) {
         commandPalette_.Open();
         commandPalette_.SetCategoryPrefix("view.toggle.", "Views"); // P2-M7: no raw id in the box
     }
@@ -762,7 +780,7 @@ void SmatchetUI::drawMenuBarWindowToggles(MainMenuDrawCtx& ctx) {
     }
     ImGui::SeparatorText("Data");
     if (ImGui::MenuItem("Bulk Import", MenuShortcut(ctx, "view.toggle.bulk_import", "Ctrl+Shift+I").c_str(),
-                        d.showBulkImport)) {
+                        d.showBulkImport, !ctx.trackerUnreachable)) {
         d.showBulkImport = true;
         d.requestBulkImportFocus = true;
         recentViews_.Touch("view.toggle.bulk_import");
@@ -793,7 +811,7 @@ void SmatchetUI::drawMenuBarWindowToggles(MainMenuDrawCtx& ctx) {
     }
 #if defined(SMATCHET_WITH_MCP)
     if (ImGui::MenuItem("MCP Server", MenuShortcut(ctx, "view.toggle.mcp_server", "Ctrl+Shift+K").c_str(),
-                        d.showMcpServerWindow)) {
+                        d.showMcpServerWindow, !ctx.trackerUnreachable)) {
         d.showMcpServerWindow = true;
         d.requestMcpServerFocus = true;
         recentViews_.Touch("view.toggle.mcp_server");
@@ -845,13 +863,13 @@ void SmatchetUI::drawMenuBarToolsMenu(MainMenuDrawCtx& ctx) {
             d.requestPreferencesFocus = true;
         }
 #if defined(SMATCHET_WITH_MCP)
-        if (ctx.trackerLocked)
+        if (ctx.trackerUnreachable)
             ImGui::BeginDisabled();
         if (ImGui::MenuItem("MCP Server...")) {
             d.showMcpServerWindow = true;
             d.requestMcpServerFocus = true;
         }
-        if (ctx.trackerLocked)
+        if (ctx.trackerUnreachable)
             ImGui::EndDisabled();
 #endif
         ImGui::EndMenu();

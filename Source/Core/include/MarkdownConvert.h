@@ -24,16 +24,22 @@ unsigned Md4cParserFlags() noexcept;
 /// **Markdown → ADF:** paragraph, heading (1-6), bulletList, orderedList, listItem (incl.
 /// task checkbox prefix in text), codeBlock, blockquote, rule, hardBreak, table
 /// (tableRow / tableHeader / tableCell), inline images as `mediaInline` (external URL).
-/// **ADF → Markdown:** mirrors the above; also emits mentions, `inlineCard` (as URL text),
-/// `media` / `mediaInline` / `mediaSingle`, and tables as pipe Markdown. Nodes with no
-/// Markdown equivalent are listed in `outDroppedNodeTypes` when using `AdfToMarkdown`.
-/// Raw HTML in Markdown is not parsed as HTML (md4c `NOHTML`); it becomes plain text.
+/// A mention token `[@Name](mention:<id>)` with a valid id becomes an ADF `mention` node (nested marks dropped); with
+/// an invalid id it stays plain text. **ADF → Markdown:** mirrors the above; also emits mentions, `inlineCard` (as URL
+/// text), `media` / `mediaInline` / `mediaSingle`, and tables as pipe Markdown. Nodes with no Markdown equivalent are
+/// listed in `outDroppedNodeTypes` when using `AdfToMarkdown`. Raw HTML in Markdown is not parsed as HTML (md4c
+/// `NOHTML`); it becomes plain text.
 nlohmann::json MarkdownToAdf(const std::string& md);
 
 /// Walk an ADF document and emit Markdown for the supported subset (mirror of MarkdownToAdf).
 /// `outDroppedNodeTypes`, if non-null, receives the `type` of every ADF node that was skipped
 /// because it isn't representable in our Markdown subset (caller can show a "raw mode" banner).
-std::string AdfToMarkdown(const nlohmann::json& adf, std::vector<std::string>* outDroppedNodeTypes = nullptr);
+/// `emitMentionTokens` (default off, which keeps today's output byte-identical): write each ADF `mention` node as a
+/// mention token `[@Display Name](mention:<id>)` instead of plain `@Display Name`, so the text converts back to a real
+/// mention (MarkdownToAdf). A node whose id cannot form a token is still written as plain `@Display Name`. Only the
+/// long-text editor opts in.
+std::string AdfToMarkdown(const nlohmann::json& adf, std::vector<std::string>* outDroppedNodeTypes = nullptr,
+                          bool emitMentionTokens = false);
 
 /// Parse Markdown into HTML covering the subset Plane's `description_html` is expected to
 /// tolerate (verify against live sanitizer): `<p>`, `<h1>`-`<h6>`, `<strong>`, `<em>`,

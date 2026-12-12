@@ -75,10 +75,10 @@ Used with one meaning throughout; the glossary writes are assigned to the slices
 ### Converters (`MarkdownConvert.h` and its TUs)
 
 - `std::string AdfToMarkdown(const nlohmann::json& adf, std::vector<std::string>* outDroppedNodeTypes = nullptr, bool emitMentionTokens = false);` — third parameter added, default keeps every current caller's output byte-identical (comment display, offline merge text, the offline-queue viewer, MCP / AI context). With `emitMentionTokens`, a mention node whose `attrs.id` fails `IsValidMentionId` is still written as plain `@Display Name` (today's output for every mention), so a malformed token is never produced and the loss is limited to that one node.
-- `MarkdownToAdf`: an `MD_SPAN_A` whose href is `mention:<valid id>` produces one inline node `{"type":"mention","attrs":{"id":"<id>","text":"@Display Name"}}` instead of a `link` mark. Marks nested inside the token are dropped. An invalid id leaves an ordinary text run (`@Display Name`), never a link to `mention:…`.
+- `MarkdownToAdf`: an `MD_SPAN_A` whose href is `mention:<valid id>` produces one inline node `{"type":"mention","attrs":{"id":"<id>","text":"@Display Name"}}` instead of a `link` mark. Marks nested inside the token are dropped, and so is any link nested in it (md4c nests an autolink inside link text as a second `MD_SPAN_A`). An invalid id leaves an ordinary text run (`@Display Name`), never a link to `mention:…`. A `mention:` href that is an autolink (`<mention:x>`) or sits inside an ordinary link is not a token: it writes no link and no node.
 - `MarkdownToHtml`: a `mention:` link writes escaped plain `@Display Name`, never `<a href="mention:…">`.
 - `MarkdownPreviewRender`: a run whose href starts with `mention:` draws in the theme's existing link colour without underline and is never passed to the link-open path. No new palette token.
-- New pure header `Ui/MarkdownMentionPure.h` (namespace `smatchet::ui::mention`): `IsValidMentionId` (1 to 128 bytes from `[A-Za-z0-9:._~-]` — the URI-unreserved characters plus the colon, so an id is treated as opaque and the only thing refused is a byte that could end or break a Markdown link destination; hand-written scan, no `std::regex`), `FormatMentionToken(displayName, id)` (backslash-escapes the Markdown-significant characters in the name — backslash, square brackets, `*`, `_` and the backtick — so the name can neither close the link text nor pick up emphasis; the ADF `text` attribute gets the unescaped name), `ParseMentionHref(href, outId)`, `DowngradeMentionTokens(markdown)` (every token → `@Display Name`).
+- New pure header `Ui/MarkdownMentionPure.h` (namespace `smatchet::ui::mention`): `IsValidMentionId` (1 to 128 bytes from `[A-Za-z0-9:._~-]` — the URI-unreserved characters plus the colon, so an id is treated as opaque and the only thing refused is a byte that could end or break a Markdown link destination; hand-written scan, no `std::regex`), `FormatMentionToken(displayName, id)` (backslash-escapes the Markdown-significant characters in the name — backslash, square brackets, `*`, `_`, `~`, the backtick, `&` and `<` — so the name can neither close the link text, pick up emphasis or strikethrough, start an entity reference nor form a nested autolink; the ADF `text` attribute gets the unescaped name), `ParseMentionHref(href, outId)`, `DowngradeMentionTokens(markdown)` (every token → `@` plus the name exactly as written, escapes kept, because the result is still Markdown; code spans and fences are left alone; a titled, angle-bracket or reference-style token and a fence indented four or more spaces are not recognised and stay as typed).
 
 ### Shared UI contract
 
@@ -378,12 +378,12 @@ Run 2026-11-20 against `Source/Core/src/Tracker/CONTEXT.md`, `docs/CONTEXT.md`, 
 
 ## Open questions
 
-1. **Q1 — user**: should the people popup also be offered in the long-text editor for existing issues (S6)? Default: no in v1. S1 already makes mentions survive an edit there, and they can be typed in by hand as tokens.
-2. **Q2 — user**: placeholders in description templates (`{project}`, `{type}`, `{me}`, `{date}`)? Default: none in v1.
-3. **Q3 — user, then a probe**: Plane mentions. Default: off in v1. Turning them on needs someone to confirm against a live Plane API that `<mention-component …>` survives its sanitizer, then S2's flag for `PlaneClient`, an HTML converter branch, and `HtmlSubsetToMarkdown` learning the tag.
-4. **Q4 — user**: template scope. Default: optional project key only. Two Jira sites can share a project key, and templates are not scoped by site or issue type. Say if either is wanted.
-5. **Q5 — a probe at the start of S4**: on the vendored ImGui, does `SetKeyOwner(key, id, ImGuiInputFlags_LockThisFrame)` before the field draws keep Enter / Tab / Up / Down / Esc from both `InputTextMultiline` and owner-less `IsKeyPressed`, and does the caret stay in the field on the Esc frame? Answered by the first bucket-E case; "no" selects the focused filter popup.
-6. **Q6 — user**: confirm the two built-in templates ("Bug report", "Task") are wanted, or ship the list empty.
+1. **Q1 — user**: should the people popup also be offered in the long-text editor for existing issues (S6)? Default: no in v1. S1 already makes mentions survive an edit there, and they can be typed in by hand as tokens. **Answered (user, 2026-12-10): no — S6 is not built.**
+2. **Q2 — user**: placeholders in description templates (`{project}`, `{type}`, `{me}`, `{date}`)? Default: none in v1. **Answered (user, 2026-12-10): no placeholders.**
+3. **Q3 — user, then a probe**: Plane mentions. Default: off in v1. Turning them on needs someone to confirm against a live Plane API that `<mention-component …>` survives its sanitizer, then S2's flag for `PlaneClient`, an HTML converter branch, and `HtmlSubsetToMarkdown` learning the tag. **Answered (user, 2026-12-10): Plane mentions stay off.**
+4. **Q4 — user**: template scope. Default: optional project key only. Two Jira sites can share a project key, and templates are not scoped by site or issue type. Say if either is wanted. **Answered (user, 2026-12-10): optional project key only.**
+5. **Q5 — a probe at the start of S4**: on the vendored ImGui, does `SetKeyOwner(key, id, ImGuiInputFlags_LockThisFrame)` before the field draws keep Enter / Tab / Up / Down / Esc from both `InputTextMultiline` and owner-less `IsKeyPressed`, and does the caret stay in the field on the Esc frame? Answered by the first bucket-E case; "no" selects the focused filter popup. **Open — the probe runs at the start of S4.**
+6. **Q6 — user**: confirm the two built-in templates ("Bug report", "Task") are wanted, or ship the list empty. **Answered (user, 2026-12-10): ship both built-ins.**
 
 ## Out of scope (flagged, not designed)
 
@@ -402,11 +402,20 @@ Run 2026-11-20 against `Source/Core/src/Tracker/CONTEXT.md`, `docs/CONTEXT.md`, 
 ## Implementation log
 *(populated post-ship per `AGENTS.md` § Plan revision after implementation — bullet per shipped commit: `<sha> · <one-line summary>`)*
 
+- S1 (branch `feat/w3-templates-s1`; squash sha recorded by the S2/S3 PR) · mention token: `Ui/MarkdownMentionPure.h`; `MarkdownToAdf` → ADF `mention` node, `MarkdownToHtml` → plain `@Name`, `AdfToMarkdown(…, emitMentionTokens)` opt-in used by the long-text seed and round-trip preview, preview never opens a `mention:` href.
+
 ## Deviations from plan
 *(populated post-ship — what changed, removed, or deferred relative to the original plan, with one-line rationale per item)*
 
+- **S1 — `Source/Core/src/Tracker/CONTEXT.md` moved out of S1.** The **Mention token** term and the stale **ITrackerCollaboration** line are written, but the attachments plan's live plan-lock (`att-w3-s1-tracker-upload`) claims that file, so they ship with the first later slice that can take it.
+- **S1 — write set grew by `MarkdownConvert.cpp` and `MarkdownConvert_Internal.h`.** `AdfToMarkdown`'s body and the engines' shared md4c state live there; the mention capture (`BeginLinkSpan` / `EndLinkSpan` / `CaptureMentionText`) is shared by both engines.
+- **S1 — `emitMentionTokens` is a scoped per-thread switch**, not a parameter threaded through the ADF walker: the inline emitters take no walk state, and threading it would touch every inline call site. The switch is restored on every exit.
+- **S1 — escape set and downgrade widened after review**: names also escape `~`, `&` and `<`; `DowngradeMentionTokens` keeps the name's escapes (unescaping would turn `*Ops*` into emphasis on Linear / GitHub); nested and autolink `mention:` hrefs are suppressed; a `!` right before an opt-in token is escaped so it does not become an image.
+
 ## Verification (actual)
 *(populated post-ship — what was actually tested + result, passed / failed / not-run)*
+
+- **S1** — bucket A: new `tests/Core/MarkdownMentionPure.test.cpp` plus mention cases in `MarkdownConvertAdf`, `MarkdownConvert`, `MarkdownPreviewPlan`, `TicketFieldEditorLongTextPure`; full `SmatchetTests` 5085 / 5085 passed. Dual-target build `SmatchetStandalone` + `SmatchetCore_DX12`; `pre-ship.sh`; opus code review (1 critical, 1 high, 4 medium fixed; re-review clean).
 
 ## Archive (post-ship — DO IN THIS PR, never a follow-up)
 *The `git mv` is the step that reliably gets dropped. Bind it to the impl-log write: in the SAME PR that populates the three sections above —*

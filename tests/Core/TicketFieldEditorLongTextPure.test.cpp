@@ -330,3 +330,19 @@ TEST_CASE("LegacyLongTextDraftAdoptable: a site-less draft comes back only when 
     CHECK_FALSE(LegacyLongTextDraftAdoptable({"site-a"}, ""));
     CHECK_FALSE(LegacyLongTextDraftAdoptable({}, "site-a"));
 }
+
+// Mention token (docs/plans/input-ux-w3-description-templates.md § S1): the long-text seed and round-trip preview
+// keep a Jira mention instead of flattening it, so a save writes the mention back.
+TEST_CASE("ComputeLongTextSeed / ComputeRoundTripPreview: a mention survives") {
+    std::vector<std::string> dropped;
+    bool rawMode = true;
+    const std::string adf =
+        R"({"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":"hi "},)"
+        R"({"type":"mention","attrs":{"id":"557058:abc","text":"@Jo Doe"}}]}]})";
+    const std::string seed = ComputeLongTextSeed(LongTextRichKind::Adf, adf, "fallback", dropped, rawMode);
+    CHECK(seed == "hi [@Jo Doe](mention:557058:abc)");
+    CHECK(dropped.empty());
+    const RoundTripPreview rt = ComputeRoundTripPreview(LongTextRichKind::Adf, seed);
+    CHECK(rt.Rendered == seed);
+    CHECK_FALSE(rt.Lossy);
+}

@@ -936,6 +936,8 @@ add_executable(SmatchetTests
     Core/SmatchetIconButtons.test.cpp
     Core/MarkdownPreviewLangTag.test.cpp
     Core/MarkdownConvertAdf.test.cpp
+    # input-ux-w3-description-templates S1 — mention token helpers (header-only, no ImGui / md4c / json).
+    Core/MarkdownMentionPure.test.cpp
     Core/MarkdownConvert.test.cpp
     Core/IssueDraft.test.cpp
     Core/IssueCreatePipeline.test.cpp
