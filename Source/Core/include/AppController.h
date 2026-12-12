@@ -738,6 +738,25 @@ class AppController : public IAppThreading,
     /// so existing setups keep working) and mark it initialized. No-op afterwards. Runs at startup.
     void SeedLuaScriptConsentIfNeeded();
 
+    /// Setup scripts (basenames, e.g. "SmatchetHooks.lua") the consent gate refused this session.
+    /// The Scripting window lists them with an Approve button; a refused setup script is a quiet
+    /// notice, not a Lua error. Thread-safe.
+    std::vector<std::string> PendingLuaScriptApprovals() const;
+    void NotePendingLuaScriptApproval(const std::string& scriptName);
+    void ClearPendingLuaScriptApproval(const std::string& scriptName);
+
+    /// The Approve button: approves `scriptName` at its current content off the UI thread (file
+    /// read + hash + config write), then runs exactly those approved bytes as a setup script on the
+    /// main thread — no file I/O on the frame. The row leaves the pending list at once (so a second
+    /// click cannot start a second approve); on failure it comes back and the reason goes to the
+    /// Lua error sinks (the Scripting window's error panel).
+    void ApproveAndRunLuaSetupScriptAsync(const std::string& scriptName);
+
+    /// Main-thread half of ApproveAndRunLuaSetupScriptAsync: run `bytes` (already approved, read
+    /// from `resolvedPath`) as the setup script `scriptName`. No file I/O. No-op without Lua.
+    void RunApprovedLuaSetupScript(const std::string& scriptName, const std::string& resolvedPath,
+                                   const std::string& bytes);
+
     /**
      * Resolve a URL or local path for field icons / Lua `imgui.image`.
      * Allows http(s) URLs; local files must lie under the Lua scripts directory or the runtime asset directory.
@@ -2159,6 +2178,16 @@ class AppController : public IAppThreading,
     /// Atomically set by the background automation worker on Lua error; consumed once per
     /// frame by LuaConsolePlugin::OnDraw to open + focus the Scripting window.
     std::atomic<bool> scriptingWindowOpenRequested_{false};
+    /// Basenames of setup scripts the consent gate refused (see PendingLuaScriptApprovals).
+    mutable std::mutex pendingLuaApprovalsMutex_;
+    std::vector<std::string> pendingLuaApprovals_;
+    /// RunLuaSetupScript / RunApprovedLuaSetupScript shared tail: register `scriptName` as an
+    /// active setup script and run `bytes` on the main Lua state. Defined only in the Lua build
+    /// (AppController_LuaBindings.cpp), as is ReportLuaSetupError_: never call either from a TU
+    /// that also compiles with SMATCHET_WITH_LUA_AUTOMATION off.
+    void RunLuaSetupChunk_(const std::string& scriptName, const std::string& resolvedPath, const std::string& bytes);
+    /// A setup-script failure: file log, Lua console sink, error sinks, Scripting window request.
+    void ReportLuaSetupError_(const std::string& detail);
     // Phase 0 (appcontroller-god-object-decomposition): the 7 optional host callbacks are grouped
     // into one HostCallbacks struct (Types/HostCallbacks.h). The 7 public setters above are
     // unchanged and assign into this member; consumers read through it. Publish-once discipline

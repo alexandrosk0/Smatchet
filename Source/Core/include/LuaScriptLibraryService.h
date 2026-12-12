@@ -42,10 +42,21 @@ class LuaScriptLibraryService {
     /// `outReason` says why and, when `interactive`, the Scripting window is requested.
     bool IsLuaScriptConsented(const std::string& resolvedPath, bool interactive, std::string& outReason);
     VoidResult ApproveLuaScript(const std::string& scriptName);
+    /// ApproveLuaScript that also hands back the resolved path and the exact bytes it fingerprinted
+    /// and approved, so a caller can run those bytes without reading the file again.
+    VoidResult ApproveLuaScriptReturningBytes(const std::string& scriptName, std::string& outResolvedPath,
+                                              std::string& outBytes);
     VoidResult RevokeLuaScript(const std::string& scriptName);
     std::vector<std::string> ListApprovedLuaScriptPaths() const;
     /// One-time trust-on-adoption seed of the scripts present when the gate is first introduced.
     void SeedLuaScriptConsentIfNeeded();
+
+    /// Byte-capped (8 MiB) binary read of a resolved script path; false on open failure or over the cap.
+    static bool ReadScriptBytesCapped(const std::string& resolvedPath, std::string& outBytes);
+
+    /// IsLuaScriptConsented's outReason when the script exists but cannot be read (or is over the
+    /// cap): a real error, unlike "not approved", which is a decision waiting for the user.
+    static const char* const kConsentUnreadableReason;
 
   private:
     ILuaScriptLibraryDeps& deps_;

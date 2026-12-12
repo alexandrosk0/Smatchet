@@ -2,7 +2,8 @@
 
 // LuaScriptConsent — the pure decision core behind the first-run Lua script
 // consent gate. A Scripts/*.lua file may only be executed once the user has
-// approved that exact content (keyed on path + sha-256 of the bytes). A script
+// approved that exact content (sha-256 of the bytes; the path is recorded too, but
+// the same approved bytes are trusted from any folder — see DecideLuaConsent). A script
 // that is new, or whose content changed since approval, is BLOCKED — fail closed
 // — so a teammate-shared or silently-dropped script cannot run the app's
 // high-privilege Lua bindings (tracker mutations, config, provided HTTP) on the
@@ -49,6 +50,39 @@ inline bool IsLuaScriptApproved(const std::vector<LuaScriptApproval>& approvals,
     return false;
 }
 
+// File name of a path (text after the last '/' or '\\'), lowercased ASCII so Windows
+// path case does not split one script into two. Pure.
+inline std::string LuaScriptBasenameKey(const std::string& path) {
+    const std::string::size_type slash = path.find_last_of("/\\");
+    std::string name = (slash == std::string::npos) ? path : path.substr(slash + 1);
+    for (char& c : name) {
+        if (c >= 'A' && c <= 'Z') {
+            c = static_cast<char>(c - 'A' + 'a');
+        }
+    }
+    return name;
+}
+
+// True iff an approval carries exactly `sha256` for a script of the same file name as
+// `path`, in any folder. The same bytes the user already approved are trusted when the
+// Scripts/ folder moves (a new build tree, worktree, or install location). Binding to
+// the file name keeps the approval tied to the script's role: approved RunLua.lua bytes
+// copied over SmatchetHooks.lua do not become an approved startup hook. New or changed
+// content still matches nothing.
+inline bool IsLuaScriptContentApproved(const std::vector<LuaScriptApproval>& approvals, const std::string& path,
+                                       const std::string& sha256) {
+    if (sha256.empty()) {
+        return false;
+    }
+    const std::string name = LuaScriptBasenameKey(path);
+    for (const LuaScriptApproval& a : approvals) {
+        if (a.Sha256 == sha256 && LuaScriptBasenameKey(a.Path) == name) {
+            return true;
+        }
+    }
+    return false;
+}
+
 enum class LuaConsentVerdict {
     Approved, // execution may proceed
     Blocked   // execution must be refused (fail closed)
@@ -56,15 +90,17 @@ enum class LuaConsentVerdict {
 
 // The gate decision. When enforcement is off (operator kill-switch) everything is
 // Approved. Otherwise a script is Approved only if its current content matches a
-// stored approval. Pure — the caller performs the read/hash and reacts to the
-// verdict (refuse + log in non-interactive contexts; refuse + surface an approval
+// stored approval — at this path, or (same bytes, same file name) in any other folder. Pure — the caller performs the
+// read/hash and reacts to the verdict (refuse + log in non-interactive contexts; refuse + surface an approval
 // affordance in interactive ones).
 inline LuaConsentVerdict DecideLuaConsent(bool enforced, const std::vector<LuaScriptApproval>& approvals,
                                           const std::string& path, const std::string& sha256) {
     if (!enforced) {
         return LuaConsentVerdict::Approved;
     }
-    return IsLuaScriptApproved(approvals, path, sha256) ? LuaConsentVerdict::Approved : LuaConsentVerdict::Blocked;
+    return (IsLuaScriptApproved(approvals, path, sha256) || IsLuaScriptContentApproved(approvals, path, sha256))
+               ? LuaConsentVerdict::Approved
+               : LuaConsentVerdict::Blocked;
 }
 
 // Insert/replace the approval for `path` with `sha256`, returning the updated
@@ -86,13 +122,36 @@ inline std::vector<LuaScriptApproval> WithApproval(std::vector<LuaScriptApproval
     return approvals;
 }
 
-// Remove any approval for `path`, returning the updated list. Pure.
-inline std::vector<LuaScriptApproval> WithoutApproval(std::vector<LuaScriptApproval> approvals,
-                                                      const std::string& path) {
+// Remove any approval for `path`, returning the updated list. Because approval is
+// trusted by content, every entry carrying a revoked fingerprint is dropped too: the
+// fingerprint stored for `path`, and `currentSha256` (the bytes now at `path`, when the
+// caller could read them). Otherwise the same bytes would stay approved through an entry
+// recorded at another folder and the revoke would not take effect. Pure.
+inline std::vector<LuaScriptApproval> WithoutApproval(std::vector<LuaScriptApproval> approvals, const std::string& path,
+                                                      const std::string& currentSha256 = std::string()) {
+    std::vector<std::string> revokedShas;
+    if (!currentSha256.empty()) {
+        revokedShas.push_back(currentSha256);
+    }
+    for (const LuaScriptApproval& a : approvals) {
+        if (a.Path == path && !a.Sha256.empty()) {
+            revokedShas.push_back(a.Sha256);
+        }
+    }
     std::vector<LuaScriptApproval> out;
     out.reserve(approvals.size());
     for (LuaScriptApproval& a : approvals) {
-        if (a.Path != path) {
+        if (a.Path == path) {
+            continue;
+        }
+        bool sharesRevokedContent = false;
+        for (const std::string& sha : revokedShas) {
+            if (a.Sha256 == sha) {
+                sharesRevokedContent = true;
+                break;
+            }
+        }
+        if (!sharesRevokedContent) {
             out.push_back(a);
         }
     }

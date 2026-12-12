@@ -269,7 +269,7 @@ bool LuaScriptLibraryService::IsLuaScriptConsented(const std::string& resolvedPa
     std::string bytes;
     if (!ReadLuaScriptBytesCapped(resolvedPath, bytes)) {
         // Fail closed: a script we cannot read/hash cannot be proven approved.
-        outReason = "script could not be read for consent verification";
+        outReason = kConsentUnreadableReason;
         if (interactive) {
             deps_.RequestScriptingWindowOpen();
         }
@@ -293,7 +293,22 @@ bool LuaScriptLibraryService::IsLuaScriptConsented(const std::string& resolvedPa
     return false;
 }
 
+const char* const LuaScriptLibraryService::kConsentUnreadableReason =
+    "script could not be read for consent verification";
+
+bool LuaScriptLibraryService::ReadScriptBytesCapped(const std::string& resolvedPath, std::string& outBytes) {
+    return ReadLuaScriptBytesCapped(resolvedPath, outBytes);
+}
+
 VoidResult LuaScriptLibraryService::ApproveLuaScript(const std::string& scriptName) {
+    std::string resolved;
+    std::string bytes;
+    return ApproveLuaScriptReturningBytes(scriptName, resolved, bytes);
+}
+
+VoidResult LuaScriptLibraryService::ApproveLuaScriptReturningBytes(const std::string& scriptName,
+                                                                   std::string& outResolvedPath,
+                                                                   std::string& outBytes) {
     const std::string resolved = ResolveLuaScriptPath(scriptName);
     if (resolved.empty()) {
         return VoidResult::Err("Invalid or unresolvable script name: " + scriptName);
@@ -313,6 +328,8 @@ VoidResult LuaScriptLibraryService::ApproveLuaScript(const std::string& scriptNa
         cfg.LuaScriptConsentInitialized = true;
     });
     LOG_INFO("Lua consent: approved script path=%s sha=%s", resolved.c_str(), sha.c_str());
+    outResolvedPath = resolved;
+    outBytes = std::move(bytes);
     return VoidOk();
 }
 
@@ -321,8 +338,18 @@ VoidResult LuaScriptLibraryService::RevokeLuaScript(const std::string& scriptNam
     if (resolved.empty()) {
         return VoidResult::Err("Invalid or unresolvable script name: " + scriptName);
     }
-    ConfigManager::Update([&resolved](TrackerConfig& cfg) { // read-inside-the-write-lock (#2191)
-        cfg.ApprovedLuaScripts = smatchet::lua_consent::WithoutApproval(cfg.ApprovedLuaScripts, resolved);
+    // Approval is trusted by content, so revoke the bytes now at this path too: after an install
+    // moved, the stored approval sits under the OLD folder and a path-only revoke would match nothing.
+    // Hashed before the write transaction (no file I/O under the config write lock).
+    std::string currentSha;
+    {
+        std::string bytes;
+        if (ReadLuaScriptBytesCapped(resolved, bytes)) {
+            currentSha = smatchet::lua_consent::FingerprintLuaScript(bytes);
+        }
+    }
+    ConfigManager::Update([&resolved, &currentSha](TrackerConfig& cfg) { // read-inside-the-write-lock (#2191)
+        cfg.ApprovedLuaScripts = smatchet::lua_consent::WithoutApproval(cfg.ApprovedLuaScripts, resolved, currentSha);
     });
     LOG_INFO("Lua consent: revoked approval for script path=%s", resolved.c_str());
     return VoidOk();

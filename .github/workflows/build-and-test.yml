@@ -1051,6 +1051,20 @@ jobs:
             exit 1
           }
 
+      # First-run UX gate: an empty profile starts with zero Lua errors and Preferences open, and a
+      # moved install loads already-approved Lua bytes without a consent error. Packaged layout,
+      # empty SMATCHET_USER_DATA, empty cwd — see the script header.
+      - name: First-run fresh-profile check
+        shell: bash
+        env:
+          SMATCHET_EXE: build/ninja-iter-msvc/Smatchet.exe
+          TMPDIR: ${{ github.workspace }}/build/tmp
+          GALLIUM_DRIVER: llvmpipe
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          mkdir -p "${TMPDIR}"
+          bash scripts/dev/test-first-run-fresh-profile.sh
+
       - name: Run bucket-C screenshot diff
         continue-on-error: true
         shell: bash

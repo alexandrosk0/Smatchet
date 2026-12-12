@@ -877,6 +877,24 @@ void LuaConsolePlugin::DrawRegisteredActionsRow(DrawCtx& ctx) {
     }
 }
 
+void LuaConsolePlugin::DrawPendingApprovalsRow(DrawCtx& ctx) {
+    // Setup scripts the consent gate held back at startup (or on a reload). One line each with
+    // an Approve button, so a script that is new to this machine (or to this install folder) is a
+    // decision to make, not a wall of red Lua errors. The approve + re-run runs off the UI thread.
+    const std::vector<std::string> pending = ctx.app.PendingLuaScriptApprovals();
+    for (size_t i = 0; i < pending.size(); ++i) {
+        const std::string& name = pending[i];
+        ImGui::PushID(static_cast<int>(i));
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextWrapped("%s has not been approved to run yet. Review it, then approve it to load it.", name.c_str());
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Approve and run")) {
+            ctx.app.ApproveAndRunLuaSetupScriptAsync(name);
+        }
+        ImGui::PopID();
+    }
+}
+
 void LuaConsolePlugin::DrawEditorAndAutocomplete() {
     ImGui::Spacing();
     const float editorH = (std::max)(80.0f, ImGui::GetContentRegionAvail().y - ImGui::GetTextLineHeightWithSpacing());
@@ -912,6 +930,7 @@ void LuaConsolePlugin::DrawEditorAndAutocomplete() {
 
 void LuaConsolePlugin::DrawScriptsTab(DrawCtx& ctx, const std::string& curName) {
     AppController& app = ctx.app;
+    DrawPendingApprovalsRow(ctx);
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("File");
     ImGui::SameLine();

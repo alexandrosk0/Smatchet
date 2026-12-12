@@ -9,7 +9,12 @@
 
 #include "LuaScriptLibraryService.h"
 
+#include "Logger.h"
+
+#include <algorithm>
+#include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 std::string AppController::LuaScriptsRootDirectory() const { return luaScriptLibrary().LuaScriptsRootDirectory(); }
@@ -45,3 +50,41 @@ std::vector<std::string> AppController::ListApprovedLuaScriptPaths() const {
 }
 
 void AppController::SeedLuaScriptConsentIfNeeded() { luaScriptLibrary().SeedLuaScriptConsentIfNeeded(); }
+
+std::vector<std::string> AppController::PendingLuaScriptApprovals() const {
+    std::lock_guard<std::mutex> lock(pendingLuaApprovalsMutex_);
+    return pendingLuaApprovals_;
+}
+
+void AppController::NotePendingLuaScriptApproval(const std::string& scriptName) {
+    std::lock_guard<std::mutex> lock(pendingLuaApprovalsMutex_);
+    if (std::find(pendingLuaApprovals_.begin(), pendingLuaApprovals_.end(), scriptName) == pendingLuaApprovals_.end()) {
+        pendingLuaApprovals_.push_back(scriptName);
+    }
+}
+
+void AppController::ClearPendingLuaScriptApproval(const std::string& scriptName) {
+    std::lock_guard<std::mutex> lock(pendingLuaApprovalsMutex_);
+    pendingLuaApprovals_.erase(std::remove(pendingLuaApprovals_.begin(), pendingLuaApprovals_.end(), scriptName),
+                               pendingLuaApprovals_.end());
+}
+
+void AppController::ApproveAndRunLuaSetupScriptAsync(const std::string& scriptName) {
+    // Off the pending list right away: the row disappears, so a second click before the worker
+    // finishes cannot queue a second approve + run.
+    ClearPendingLuaScriptApproval(scriptName);
+    LaunchBackgroundTask([this, scriptName]() {
+        std::string resolved;
+        std::string bytes;
+        const VoidResult approved = luaScriptLibrary().ApproveLuaScriptReturningBytes(scriptName, resolved, bytes);
+        if (!approved) {
+            const std::string msg = "[LUA setup] approving " + scriptName + " failed: " + approved.error();
+            LOG_WARN("%s", msg.c_str());
+            NotePendingLuaScriptApproval(scriptName);
+            errorSinks_.InvokeAll(msg); // the Scripting window's error panel; sinks are worker-safe
+            return;
+        }
+        PostToMainThread(
+            [this, scriptName, resolved, bytes]() { RunApprovedLuaSetupScript(scriptName, resolved, bytes); });
+    });
+}

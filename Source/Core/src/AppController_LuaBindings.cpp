@@ -1,5 +1,6 @@
 // Binding-author rules for this file: docs/guides/lua.md section 5 (Binding authors).
 #include "AppController.h"
+#include "LuaScriptLibraryService.h"
 #include "AppControllerImpl.h" // AppController::Impl — cold sol2/automation member storage (pImpl #19b)
 #include "ILuaBindingHost.h"
 #include "LuaAutomationHost.h"
@@ -30,6 +31,7 @@
 #include <ghc/filesystem.hpp>
 #include <limits>
 #include <mutex>
+#include <fstream>
 #include <string>
 #include <tuple>
 #include <utility> // std::move (AsciiLowerCopy forwarder)
@@ -660,33 +662,73 @@ void AppController::Impl::RunAutomationFlatScript(sol::state& state, const AppCo
     }
 }
 
-void AppController::RunLuaSetupScript(const std::string& scriptPath) {
-    auto logErr = [this](const char* prefix, const std::string& detail) {
-        const std::string bare = std::string(prefix) + detail;
-        const std::string decorated = std::string("[ERROR] ") + bare;
-        if (!impl_->luaHost_ || !impl_->luaHost_->InvokeLogSinks(decorated)) {
-            LOG_ERROR("%s", decorated.c_str());
-        }
-        errorSinks_.InvokeAll(bare);
-        scriptingWindowOpenRequested_.store(true);
-    };
+void AppController::ReportLuaSetupError_(const std::string& detail) {
+    const std::string bare = "[LUA setup] " + detail;
+    const std::string decorated = std::string("[ERROR] ") + bare;
+    // Always to the file log as well: a setup-script failure shown only in the Scripting
+    // console is invisible to log-based diagnosis and to the fresh-profile startup test.
+    LOG_ERROR("%s", decorated.c_str());
+    if (impl_->luaHost_) {
+        impl_->luaHost_->InvokeLogSinks(decorated);
+    }
+    errorSinks_.InvokeAll(bare);
+    scriptingWindowOpenRequested_.store(true);
+}
 
+void AppController::RunLuaSetupScript(const std::string& scriptPath) {
     const std::string path = ResolveLuaScriptPath(scriptPath);
     if (path.empty()) {
-        logErr("[LUA setup] ", "invalid script path");
+        ReportLuaSetupError_("invalid script path");
+        return;
+    }
+    // An install without this setup script (no Scripts/ folder, or the user deleted the file)
+    // has nothing to run: skip quietly rather than reporting a consent failure for a missing file.
+    if (!std::ifstream(path, std::ios::binary).good()) {
+        LOG_INFO("RunLuaSetupScript: %s not found at %s; skipping.", scriptPath.c_str(), path.c_str());
         return;
     }
     // Consent gate BEFORE registering the script as an active setup script — a blocked script
     // must not enter activeSetupScripts_ (it would otherwise be retried on every worker job).
-    // UI-thread / user-triggered path → interactive, so the scripting window is surfaced.
+    // An unapproved script is a pending decision, not a Lua error: record it so the Scripting
+    // window offers Approve, and leave a plain notice — no red error, no forced window open.
+    // An unreadable one is a real error (approving it could never succeed).
     {
         std::string consentReason;
-        if (!IsLuaScriptConsented(path, /*interactive=*/true, consentReason)) {
-            logErr("[LUA setup] ", consentReason);
+        if (!IsLuaScriptConsented(path, /*interactive=*/false, consentReason)) {
+            if (consentReason == LuaScriptLibraryService::kConsentUnreadableReason) {
+                ReportLuaSetupError_(scriptPath + ": " + consentReason);
+                return;
+            }
+            NotePendingLuaScriptApproval(scriptPath);
+            const std::string notice = "[LUA setup] " + scriptPath +
+                                       " is waiting for your approval (Scripting > Scripts > Approve). " +
+                                       consentReason;
+            LOG_INFO("%s", notice.c_str());
+            if (impl_->luaHost_) {
+                impl_->luaHost_->InvokeLogSinks(notice);
+            }
             return;
         }
     }
+    // Approved some other way since it was held back (lua.approve-script, a reload): drop the row.
+    ClearPendingLuaScriptApproval(scriptPath);
 
+    std::string bytes;
+    if (!LuaScriptLibraryService::ReadScriptBytesCapped(path, bytes)) {
+        ReportLuaSetupError_(scriptPath + ": " + LuaScriptLibraryService::kConsentUnreadableReason);
+        return;
+    }
+    RunLuaSetupChunk_(scriptPath, path, bytes);
+}
+
+void AppController::RunApprovedLuaSetupScript(const std::string& scriptName, const std::string& resolvedPath,
+                                              const std::string& bytes) {
+    ClearPendingLuaScriptApproval(scriptName);
+    RunLuaSetupChunk_(scriptName, resolvedPath, bytes);
+}
+
+void AppController::RunLuaSetupChunk_(const std::string& scriptPath, const std::string& path,
+                                      const std::string& bytes) {
     // activeSetupScripts_ is read by AutomationWorkerLoop on the worker thread — every mutation
     // must take automationJobMutex_ so the worker's snapshot copy sees a consistent vector.
     {
@@ -702,10 +744,14 @@ void AppController::RunLuaSetupScript(const std::string& scriptPath) {
 
     sol::state& lua = impl_->lua; // pImpl #19b: the sol::state member now lives in AppController::Impl
     sol::environment sandbox = CreateSandboxEnvironment(lua);
-    sol::load_result script = lua.load_file(path);
+    // Runs the caller's bytes. On the Approve path those are exactly the bytes that were approved.
+    // On the startup path (RunLuaSetupScript) consent and this read are still two separate reads of
+    // the file, the same check-then-load gap load_file had. "@<path>" keeps error messages pointing
+    // at the file, as load_file did.
+    sol::load_result script = lua.load_buffer(bytes.data(), bytes.size(), "@" + path);
     if (!script.valid()) {
         sol::error err = script;
-        logErr("[LUA setup] ", err.what());
+        ReportLuaSetupError_(err.what());
         LOG_TRACE("RunLuaSetupScript: load_error path=%s %s", path.c_str(), err.what());
         return;
     }
@@ -722,7 +768,7 @@ void AppController::RunLuaSetupScript(const std::string& scriptPath) {
 
     if (!res.valid()) {
         sol::error err = res;
-        logErr("[LUA setup] ", err.what());
+        ReportLuaSetupError_(err.what());
         LOG_TRACE("RunLuaSetupScript: failed path=%s", path.c_str());
     } else {
         LOG_TRACE("RunLuaSetupScript: ok path=%s", path.c_str());

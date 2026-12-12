@@ -79,3 +79,59 @@ TEST_CASE("WithoutApproval revokes a single path and leaves others") {
     CHECK_FALSE(IsLuaScriptApproved(approvals, "A.lua", FingerprintLuaScript("a")));
     CHECK(IsLuaScriptApproved(approvals, "B.lua", FingerprintLuaScript("b")));
 }
+
+// First-run UX: the same approved bytes run from a new Scripts/ folder (another build
+// tree, worktree or install location) instead of showing "Lua script is not approved".
+TEST_CASE("DecideLuaConsent approves the same approved bytes at a different path") {
+    const auto approvals = Approved("C:/old-install/Scripts/SmatchetHooks.lua", "-- hooks v1\n");
+    CHECK(DecideLuaConsent(true, approvals, "D:/new-install/Scripts/SmatchetHooks.lua",
+                           FingerprintLuaScript("-- hooks v1\n")) == LuaConsentVerdict::Approved);
+}
+
+TEST_CASE("DecideLuaConsent still blocks changed bytes at a different path") {
+    const auto approvals = Approved("C:/old-install/Scripts/SmatchetHooks.lua", "-- hooks v1\n");
+    CHECK(DecideLuaConsent(true, approvals, "D:/new-install/Scripts/SmatchetHooks.lua",
+                           FingerprintLuaScript("-- hooks v1 (edited)\n")) == LuaConsentVerdict::Blocked);
+}
+
+TEST_CASE("DecideLuaConsent blocks a changed script even when its old bytes are approved elsewhere") {
+    std::vector<LuaScriptApproval> approvals;
+    approvals = WithApproval(approvals, "A/Hooks.lua", FingerprintLuaScript("v1"));
+    approvals = WithApproval(approvals, "B/Hooks.lua", FingerprintLuaScript("v1"));
+    CHECK(DecideLuaConsent(true, approvals, "B/Hooks.lua", FingerprintLuaScript("v2")) == LuaConsentVerdict::Blocked);
+}
+
+TEST_CASE("IsLuaScriptContentApproved never matches an empty fingerprint") {
+    const std::vector<LuaScriptApproval> approvals = {{"A.lua", ""}};
+    CHECK_FALSE(IsLuaScriptContentApproved(approvals, "A.lua", ""));
+}
+
+TEST_CASE("WithoutApproval also revokes copies of the same bytes at other paths") {
+    std::vector<LuaScriptApproval> approvals;
+    approvals = WithApproval(approvals, "A/Hooks.lua", FingerprintLuaScript("same"));
+    approvals = WithApproval(approvals, "B/Hooks.lua", FingerprintLuaScript("same"));
+    approvals = WithApproval(approvals, "C/Other.lua", FingerprintLuaScript("other"));
+    approvals = WithoutApproval(approvals, "A/Hooks.lua");
+    REQUIRE(approvals.size() == 1);
+    CHECK(approvals[0].Path == "C/Other.lua");
+    CHECK(DecideLuaConsent(true, approvals, "B/Hooks.lua", FingerprintLuaScript("same")) == LuaConsentVerdict::Blocked);
+}
+
+TEST_CASE("DecideLuaConsent binds a content match to the script's file name") {
+    // Approved RunLua.lua bytes copied over SmatchetHooks.lua must not become an approved startup hook.
+    const auto approvals = Approved("C:/a/Scripts/RunLua.lua", "log_info('x')\n");
+    CHECK(DecideLuaConsent(true, approvals, "C:/a/Scripts/SmatchetHooks.lua",
+                           FingerprintLuaScript("log_info('x')\n")) == LuaConsentVerdict::Blocked);
+    // File-name match is case-insensitive (Windows paths).
+    CHECK(DecideLuaConsent(true, approvals, "D:\\b\\scripts\\runlua.LUA", FingerprintLuaScript("log_info('x')\n")) ==
+          LuaConsentVerdict::Approved);
+}
+
+TEST_CASE("WithoutApproval with the current fingerprint revokes an approval recorded at the old folder") {
+    // Approved at the old install; revoked from the new one, where no entry exists for the new path.
+    const std::string sha = FingerprintLuaScript("-- hooks\n");
+    std::vector<LuaScriptApproval> approvals = Approved("C:/old/Scripts/SmatchetHooks.lua", "-- hooks\n");
+    approvals = WithoutApproval(approvals, "D:/new/Scripts/SmatchetHooks.lua", sha);
+    CHECK(approvals.empty());
+    CHECK(DecideLuaConsent(true, approvals, "D:/new/Scripts/SmatchetHooks.lua", sha) == LuaConsentVerdict::Blocked);
+}
