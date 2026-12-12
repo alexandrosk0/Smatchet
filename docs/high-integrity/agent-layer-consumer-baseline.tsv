@@ -137,7 +137,6 @@ agents/scripts/core/test-plan-index.sh	Source/,docs/plans/	agents/	dual
 agents/scripts/core/test-plan-lock-gate-bats.sh	-	AGENTS.md,agents/	layer-only
 agents/scripts/core/test-plan-naming.sh	docs/plans/	-	host-only
 agents/scripts/core/test-plan-ref-integrity.sh	Source/,docs/plans/,docs/self-improvement/	agents/	dual
-agents/scripts/core/test-portable-agent-vexp.sh	-	AGENTS.md,agents/	layer-only
 agents/scripts/core/test-portable-purity.sh	project.config.json	agents/,docs/agent-rules/,docs/harness/	dual
 agents/scripts/core/test-postmortem-owed-bats.sh	-	AGENTS.md,agents/	layer-only
 agents/scripts/core/test-pre-push-guard-bats.sh	-	AGENTS.md	layer-only
