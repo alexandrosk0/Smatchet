@@ -380,6 +380,18 @@ The grid scrolls to keep the active cell in view, clear of the header row and th
 
 **Paste, fill down and `Ctrl+Enter`** write through the same path as a bulk "Set ... for N rows": cells you cannot edit and cells that already hold the value are skipped and counted, a column of several rows is one bulk write with one summary toast and one `Ctrl+Z` (a date column is written but has no undo), and a single cell is an ordinary edit. More than 10 cells ask "Apply ...?" first, and nothing is sent until you press Apply. Each pasted cell is read as its column's kind: a name in a dropdown column must be one of its options, a number column takes a number, a date and a duration are read the same tolerant way as when you type them, and text that does not fit is skipped, never written as raw text. One paste writes at most 2,000 cells; the rest are counted as skipped. Rich-text columns (Description) and the ID column take no paste. `Ctrl+C` in the grid and `Ctrl+V` back round-trip for text, numbers, durations, dropdown values and dates. Columns whose choices load on demand (people, for one) are skipped by a paste, and text that held a tab or a line break is copied flattened. A date copied from somewhere else must be a full date ("2026-03-04", "Mar 4"), because the grid's short form of an old date ("-2w") does not say which day it was. The cell's right-click menu has "Paste (Ctrl+V)" and "Fill down (Ctrl+D)"; Paste from the menu lands on the cell you clicked when it is outside the range. Design: `docs/plans/shipped/input-ux-w3-grid-spreadsheet.md`.
 
+### Pasting Jira issue links
+
+| Keys | Action |
+|---|---|
+| `Ctrl+V` / `Shift+Insert` | With no text field in use, no dialog open and, when a grid pane has the keyboard, no active cell, cell range or selected rows in that grid: the Jira issue links on the clipboard open as a saved `Links: …` view in a new grid pane. The keyboard may be in any window. Text without a Jira link changes nothing. |
+
+In a text field, or in a grid with an active cell or a selection, the keys keep their usual meaning (text paste,
+cell paste). A link to a Jira site Smatchet is not set up for opens the **Open Jira links** dialog. It is a consent
+prompt, so the keyboard starts on **Cancel**: `Enter` and `Esc` both cancel, and **Add site** or **Open Preferences**
+is a `Tab` or a click away. **Add site** does nothing for the first quarter second after the dialog appears. Design:
+`docs/work/items/02-jira-link-drop-paste-view/`.
+
 ## Keyboard versions of mouse gestures
 
 Every drag has a command you can bind, so none of these needs the mouse:

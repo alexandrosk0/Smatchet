@@ -1807,6 +1807,13 @@ class AppController : public IAppThreading,
     /// cold-start seed, and stays blank until a non-empty full sync completes — never, if the
     /// user is offline or the tracker is down.
     void ErasePaneOwnedTicketIds(const std::string& paneId);
+    /// Records `ids` as the rows a pane created this frame shows before its first sync answers: its cache seed
+    /// then reads exactly those cached rows, never the whole site's (the cold-start seed of a pane with no
+    /// recorded set). For a pane opened for known issue keys (the Jira link gesture). `paneKey` is the pane's
+    /// tracker kind; it is resolved to the site and account `cfg` names, the key the pane's sync stamps. Call
+    /// after ErasePaneOwnedTicketIds, before the pane first draws. Does nothing for an empty list.
+    void SeedNewPaneOwnedTicketIds(const std::string& paneId, const TrackerConfig& cfg, const std::string& paneKey,
+                                   const std::vector<std::string>& ids);
 
     // --- Multi-grid Slice 3: visibility-driven context lifecycle (plan item 17) ---------
     /// UI thread. Record which pane drives global actions; falls back to the default

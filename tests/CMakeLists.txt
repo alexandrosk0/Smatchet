@@ -170,6 +170,11 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         # TrackerFieldValueParseExplain, both linked above.
         Core/JiraLinkGesturePure.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/JiraLinkGesturePure.cpp"
+        # Work item 02 — the link gesture's session data and pure predicates (Ui/LinkGestureSession.h) and
+        # its text slot (Ui/SmatchetLinkGesture.h): ImGui-free; closure is the parser above, the Config TUs
+        # and Logger, all linked in this subset.
+        Core/LinkGestureSession.test.cpp
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/SmatchetLinkGestureDrop.cpp"
         # Grid text-filter predicate lifted out of SmatchetActiveProjectGridTable.cpp — full-text
         # match over the ticket id + every displayable field value (raw JSON payloads are skipped;
         # user fields arrive as display names). Self-contained, no extra closure to link.
@@ -789,6 +794,10 @@ add_executable(SmatchetTests
     # host may be offered the saved account, which site one gesture opens, and the caps.
     Core/JiraLinkGesturePure.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/JiraLinkGesturePure.cpp"
+    # Work item 02 — the link gesture's session data, first-fetch resolution, site table and text slot
+    # (Ui/LinkGestureSession.h, Ui/SmatchetLinkGesture.h).
+    Core/LinkGestureSession.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/SmatchetLinkGestureDrop.cpp"
     # JQL search result guards (Pillar 3 — never crash, Pillar 5 — DRY memory protection).
     # Guard constant verification + memory-exhaustion prevention checks across all backends.
     # Header-only (constants, no production .cpp needed).

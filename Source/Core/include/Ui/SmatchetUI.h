@@ -21,6 +21,11 @@
 
 class AppController; // Forward declaration
 struct UiDrawSession;
+namespace smatchet {
+namespace jira_links {
+struct GesturePlan;
+} // namespace jira_links
+} // namespace smatchet
 /// Opaque re-declaration of the SmatchetUiSession.h enum (layout-reset confirm flow) so
 /// the member signatures below can take it without pulling the full session header here.
 enum class PendingLayoutResetAction;
@@ -519,6 +524,33 @@ class SmatchetUI {
     /// Delete twin of applyPendingViewCreate — Views::DeleteActive erases from the same
     /// vector (same invalidation class). Defined in SmatchetViewsDashboardUi.cpp.
     void applyPendingViewDelete(AppController& app, UiDrawSession& d);
+    /// The Jira link gesture (work item 02, Ui/LinkGestureSession.h), top of Draw after the view latches: takes
+    /// a pasted or dropped text, plans it, and moves the gesture through consent, the edit drain, the view and
+    /// pane request and the wait for the pane. Defined in SmatchetLinkGestureUi.cpp.
+    void applyPendingLinkGesture(AppController& app, UiDrawSession& d);
+    /// The gesture's site-consent dialog and its "the site did not accept the account" dialog. End of the
+    /// desktop Draw. Defined in SmatchetLinkGestureUi.cpp.
+    void drawLinkGestureDialogs(UiDrawSession& d);
+    /// Notes a Ctrl+V / Shift+Insert that may open links (read by an ImGui RenderPre hook once every window has
+    /// drawn) and writes whether a dropped text is taken next. End of the desktop Draw. Defined in
+    /// SmatchetLinkGestureUi.cpp.
+    void noteLinkGesturePasteChord(UiDrawSession& d);
+    /// Adds the gesture's `key in (...)` view to the Jira views bucket without activating it, or finds the one
+    /// with that query (outReused). Top of Draw only: it can resize the views store. Defined in
+    /// SmatchetViewsDashboardUi_LinkView.cpp.
+    std::string addOrReuseLinkView(UiDrawSession& d, const smatchet::jira_links::GesturePlan& plan, bool& outReused);
+    /// True when no grid edit is queued for a Jira pane (or for no pane), none is in flight, no issue create is
+    /// being sent and no bulk write waits for its confirm: the active Jira site may change without one of them
+    /// going to the new site. Defined in SmatchetGridPaneWindows.cpp.
+    bool linkGestureSiteSwitchSafe(AppController& app, UiDrawSession& d);
+    /// A link gesture found no unsent write at the top of the frame; one queued or sent since must not follow the
+    /// site switch. Drops the gesture's pane request when the switch is no longer safe (the gesture then waits
+    /// again) and returns true. Just before the pane request's site switch. Defined in SmatchetGridPaneWindows.cpp.
+    bool dropUnsafeLinkGestureSwitch(AppController& app, UiDrawSession& d);
+    /// Polls the first fetch of each pane a gesture opened, at most every 0.25 s per pane, and reports an
+    /// account rejection, a refused query or a short answer. End of drawGridPaneWindows. Defined in
+    /// SmatchetGridPaneWindows.cpp.
+    void serviceLinkGestureWatches(AppController& app, UiDrawSession& d);
     void drawViewsConnectivityBanner(AppController& app, UiDrawSession& d);
     void drawViewsJiraDomainPicker(AppController& app, UiDrawSession& d);
     /// Make `domain` the active Jira site (persisted, catalog refetch) — the Views - Jira Domain

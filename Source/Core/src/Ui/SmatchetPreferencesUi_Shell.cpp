@@ -4,14 +4,18 @@
 // The positional Begin/End frame itself stays in drawPreferencesWindow
 // (SmatchetPreferencesUi.cpp); nothing here splits a positional-ImGui pair
 // across the call boundary.
+// Also the Jira link gesture's entry points into Preferences (open at a site row, the one-shot reveal, the row of a
+// site the gesture added).
 
 #include "SmatchetPreferencesUi_detail.h"
 
 #include "SmatchetUI.h"
 #include "ConfigManager.h"
+#include "Logger.h"
 #include "PreferencesSchema.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetUiSession.h"
+#include "Tracker/JiraLinkGesturePure.h"
 #include "Ui/SmatchetIconButtonLabel.h"
 #include "Ui/SmatchetIconButtons.h"
 #include "Ui/SmatchetImGuiFonts.h"
@@ -298,3 +302,36 @@ void DrawPrefsNav(SmatchetUI& ui, AppController& app, UiDrawSession& d, bool tra
 }
 
 } // namespace SmatchetPreferencesUiDetail
+
+void OpenPreferencesAtJiraSite(UiDrawSession& d, const std::string& authority) {
+    d.showPreferences = true;
+    d.requestPreferencesFocus = true;
+    d.preferencesCategory = PreferencesCategory::Tracker;
+    d.preferencesRevealJiraHost = authority;
+}
+
+bool ConsumePreferencesRevealRow(UiDrawSession& d, const char* rowDomain) {
+    if (d.preferencesRevealJiraHost.empty() || rowDomain == nullptr) {
+        return false;
+    }
+    if (smatchet::jira_links::ConfiguredSiteAuthority(rowDomain) != d.preferencesRevealJiraHost) {
+        return false;
+    }
+    d.preferencesRevealJiraHost.clear();
+    return true;
+}
+
+void PreferencesNoteJiraSiteAdded(UiDrawSession& d, const std::string& authority) {
+    if (!d.preferencesBuffersLoaded) {
+        return;
+    }
+    UiDrawSession::JiraBackendEditRow row;
+    // A cut domain would be another host, saved with the first site's account on the next Save.
+    if (authority.size() >= sizeof(row.domain)) {
+        LOG_WARN("preferences: a Jira site of %zu byte(s) was added but does not fit an edit row", authority.size());
+        return;
+    }
+    std::snprintf(row.domain, sizeof(row.domain), "%s", authority.c_str());
+    row.originalDomain = authority;
+    d.extraJiraRows.push_back(row);
+}

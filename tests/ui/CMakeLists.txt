@@ -57,6 +57,7 @@ set(_SMATCHET_UI_TEST_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/funcsize_main_ui_smoke.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/funcsize_grid_render.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/grid_pane_windows.test.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/jira_link_gesture.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/grid_parent_hierarchy.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/grid_header_drag.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/grid_wheel_route_ownership.test.cpp"
@@ -151,6 +152,8 @@ if(TARGET SmatchetCore_DX12 AND TARGET SmatchetImGuiTestEngine_DX12)
     target_link_libraries(SmatchetCore_DX12 PRIVATE SmatchetImGuiTestEngine_DX12)
     # offline_first.test.cpp includes the header-only tests/support/FakeNetworkSwitch.h.
     target_include_directories(SmatchetCore_DX12 PRIVATE "${CMAKE_SOURCE_DIR}/tests/support")
+    # jira_link_gesture.test.cpp releases the fixture's updateIssueFields hold, defined in this source.
+    target_sources(SmatchetCore_DX12 PRIVATE "${CMAKE_SOURCE_DIR}/tests/support/JiraFakeTrackerFixture.cpp")
 endif()
 
 if(SMATCHET_DEBUG_VISIBLE_CUE_HARNESS)

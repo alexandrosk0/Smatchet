@@ -346,6 +346,8 @@ prompts and `docs/self-improvement/categories/` for references to anything defer
 ## Implementation log
 
 - S1–S4 · parser and planner (`jira_links`), drop helpers (`droptext`), `Views::AddOrFindInBucket`, the fetch error kind in the pane's stats, the test seams (`RequestedDomainLog`, `fetchErrorKind`, the `updateIssueFields` hold), two fuzz targets.
+- S5 · the text slot and seam (`Ui/SmatchetLinkGesture.h`), the session data and its pure predicates (`Ui/LinkGestureSession.h`), the drop split in `PostFileDrop`, the stage machine with its two dialogs and the paste hook (`SmatchetLinkGestureUi.cpp`), the link view (`SmatchetViewsDashboardUi_LinkView.cpp`), the site-switch guard and the first-fetch watches (`SmatchetGridPaneWindows.cpp`), the Preferences helpers, the `link_gesture.*` strings (English and French), the session doctest, the bucket-E group `JiraLinkGesture` with its driver and CI loop entry, the perf map rule and the keyboard guide.
+- S8 · `QA.md` generated from § QA; the terms *link gesture* and *additional Jira site* in `docs/CONTEXT.md`.
 
 ## Deviations from plan
 
@@ -358,8 +360,32 @@ prompts and `docs/self-improvement/categories/` for references to anything defer
 - **`sync::KindOfFetchError` added** — the stats could otherwise carry an error text with kind `None` (code review, Medium).
 - **`errorKind` reads `ok` when there is no error** — `ToString(TrackerErrorKind::None)` is `"ok"`; `docs/guides/cli.md` says so.
 - **`ViewsAddOrFindInBucket.test.cpp` is in `SmatchetTests` only** — its closure is not in the Linux subset; it runs on Windows CI.
+- **Consent is bound to the host, not a flag** — the session keeps the authority the user picked **Add site** for; an offer for any other host asks again (defence in depth: the planner's offer is always the first link's host).
+- **A failed gesture that already added a site says so** — the warning toast carries the "added as an additional Jira site" line, because the site stays configured.
+- **`FirstFetchWatch::CountRecheck`** — a short first answer is counted once more on the next poll (0.25 s) before the "found N of M" toast, so the pane has taken the answer's rows.
+- **A watch takes its baseline at its first poll**, not when it is made: pane ids are recycled, so a new pane can inherit an old context's last session. The session stats are recorded on the UI thread at the end of a session, after that first poll.
+- **The site and auth dialogs wait while another modal is open** — opening over it would close it.
+- **Three fixture runs in the bucket-E driver** — a fixture is read at boot, so the driver runs the group once per fixture (`link-gesture-basic`, `-auth-reject`, and the new `-hold`) and each case skips under the others.
+- **`tests/support/JiraFakeTrackerFixture.cpp` is compiled into `SmatchetCore_DX12`** when the test engine is — the UI test calls its non-inline hold release.
+- **`scripts/dev/lib/ui-test-driver.sh` lists `tests/support/RequestedDomainLog.h`** — S2 added the header to `FakeTrackerClient.h` without it, which failed `ui_test_driver_lib.bats` on CI.
+- **The site-switch guard covers more than grid edits** — it also waits while an issue create is being sent or a bulk write waits for its confirm, and it runs again immediately before the switch, so an edit queued or sent later in the same frame drops the request (security review). A comment, transition or upload in flight has no session flag yet: `Spawned.md`, Bugs.
+- **"Open on the active site" checks the live domain** — the links must name the site the requests go to; the two differ while an edited first-site domain is not saved (security review).
+- **The mobile layout closes a gesture dialog left open by the desktop layout** — an undrawn modal stays on ImGui's stack and keeps shortcuts muted (code review).
+- **The dialogs draw before the paste note** — the drop flag then sees a modal opened in the same frame (code review).
+- **The pending-writes toast reads "Changes are still being sent to the tracker"**, not "Grid edits", since the guard is wider.
+- **The driver's sentinel scan** also looks for the base64 of "e-mail:token", scans every `*.log` of the throwaway profile, runs at debug log level, and requires a line of the gesture in each session log (security review).
+- **A link-opened pane is seeded with the gesture's keys** — new `AppController::SeedNewPaneOwnedTicketIds`, called where the pane is created. A pane with no recorded id set takes the whole site's cache as its cold-start seed, so before its first answer, and for as long as the tracker is offline, a `Links:` pane would have shown every cached issue of the site instead of the rows specification B3.3 promises. The recorded set is replaced by the first sync's own result. Unit test in `AppControllerPaneOwnedPersist.posix.test.cpp` (run here through `SmatchetCommandsTests`).
+- **Two offline bucket-E cases added** — `Offline_PasteOpensViewAndPane_NoFirstFetchReport` (the pane shows the cached row of the pasted key and no other) and `Offline_AddSite_WritesConfigOnly_NoFirstFetchReport` (code review, Pillar 6). The freshness cue itself stays a § QA step (Paste 5).
+- **A dropped pane request ends with the pending-writes message** — a request the pre-switch re-check dropped twice no longer ends with the generic "could not be opened" toast (code review).
+- **Bucket-E cases not written yet:** `Paste_InCodeViewer_KeepsViewerPaste_NoView`, `Drop_FileOverTestZone_ZoneClaims`, `QueryRejectedOnFirstFetch_Toasts` (needs a fourth fixture run; the outcome is covered by the `ResolveFirstFetch` doctest), `OpenPreferences_KnownHost_RevealsRow`, `AddSite_WithPreferencesOpen_RowSurvivesSave`. Captured in `Spawned.md`.
+- **Plan-lock overlaps** — beside the shared test registration files, this item edits `tests/support/FakeTrackerClient.h` and `JiraFakeTrackerFixture.{h,cpp}` (lock `att-w3-s1-tracker-upload`) and `SmatchetLocalization.cpp`, `SmatchetPreferencesUi_detail.h`, `docs/guides/keyboard-shortcuts.md`, `scripts/dev/perf-scenario-map.json` (lock `input-ux-w3-tpl-s3-templates`). All are additions; the PR body carries the dispositions.
 
 ## Verification (actual)
 
 - S1–S4, authoring tier (Linux): `cmake --build --preset ninja-test-linux` clean; `SmatchetTsanTests` 2,105 cases pass, including `JiraLinkGesturePure` (28 cases), `DroppedTextPure` (12) and the `TicketSyncService` kind cases; `fuzz_jira_link_gesture` and `fuzz_dropped_text` built with ASan + UBSan and run clean (2.3 M and 1.9 M inputs, then about 0.6 M each after the review fixes); `pre-ship.sh` lint stages pass; `code-review` and `security-review` on the diff: no Critical or High, one Medium and the Lows fixed.
+- S5, authoring tier (Linux): `posix-core-check` and `ninja-test-linux` clean; `SmatchetTsanTests` 2,115 cases pass, including `LinkGestureSession` (10 cases); `tests/ui/jira_link_gesture.test.cpp` passes `-fsyntax-only` against the pinned test-engine headers; `pre-ship.sh` lint stages, `test-docs.sh` and `work_item_lint.py --all` pass.
+- Doc stress-test (S8): the item's terms were checked against `docs/CONTEXT.md` and `docs/adr/`. *Jira backend instance* and *Active Jira domain* already cover the model; *link gesture* and *additional Jira site* (the user-facing name of a non-first instance) were added. No decision record conflicts and none is owed: the consent rule is a product rule of this item, recorded in the specification.
+- S5, full-core harness (Linux): `posix-core-check` configured with tests, `SmatchetCommandsTests` 198 cases pass, including the 22 pane-owned cases with the new seed case.
+- S5 reviews: `code-review` found no Critical or High, one Medium (no offline case; two added) and three Lows (fixed); `security-review` found no Critical or High, one Medium (the guard; widened, the rest captured as a bug) and five Lows (four fixed, one is the signed-off P2 behaviour, captured as an idea).
+- Not run here: bucket E (`JiraLinkGesture`, 30 cases, written without a UI rig), the Windows and DX12 builds.
 - Not run here: `ViewsAddOrFindInBucket.test.cpp` under the real rig (hand-built and run by its author: 34 cases with the existing Views suites), the Windows build, bucket E.

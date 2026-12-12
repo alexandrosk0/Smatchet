@@ -350,3 +350,13 @@ void DrawAppearancePreferencesTab(UiDrawSession& d);
 void DrawTrackerNotificationsSectionBody(UiDrawSession& d);
 void DrawKeybindingsPreferencesTab(SmatchetUI& ui, IAppCommands& app, UiDrawSession& d);
 void DrawEditingPreferencesTab(UiDrawSession& d, SmatchetPreferencesUiTemplateFlags& flags);
+
+/// Opens Preferences > Tracker and asks the Jira block to bring the row of `authority` into view (the Jira link
+/// gesture). Writes no domain buffer, no row and no configuration. Defined in SmatchetPreferencesUi_Shell.cpp.
+void OpenPreferencesAtJiraSite(UiDrawSession& d, const std::string& authority);
+/// True once, for the row whose configured domain reduces to the requested authority; the request is then
+/// cleared and the caller scrolls that row into view.
+bool ConsumePreferencesRevealRow(UiDrawSession& d, const char* rowDomain);
+/// A site the link gesture added to the configuration: when the Preferences buffers are loaded, appends its row
+/// (domain only, empty e-mail and token) so a later Save keeps it.
+void PreferencesNoteJiraSiteAdded(UiDrawSession& d, const std::string& authority);

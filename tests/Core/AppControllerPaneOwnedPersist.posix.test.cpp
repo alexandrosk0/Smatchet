@@ -478,6 +478,53 @@ TEST_CASE("pane-owned persistence: a pane sync's cache seed waits for the restor
     CHECK(app.PaneOwnedStaleDeleteReadyForTest());
 }
 
+TEST_CASE("pane-owned persistence: a new pane seeded with ids reads only those cached rows, not the namespace") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Jira";
+    cfg.Domain = "https://site-a.example.atlassian.net";
+    const std::string key = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    REQUIRE_FALSE(key.empty());
+    {
+        LocalCacheManager seed(db.Path);
+        seed.SaveTickets(key, {Row("LG-1"), Row("OTHER-1")}); // a row the pane asks for and one it does not
+    }
+    AppController app;
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    app.SetBackendFactory(std::make_unique<smatchet_tests::FakeTrackerBackendFactory>());
+
+    // The pane-creation order: erase a recycled id's history, then record what the new pane was opened for.
+    app.ErasePaneOwnedTicketIds("pane-7");
+    app.SeedNewPaneOwnedTicketIds("pane-7", cfg, "Jira", {"LG-1", "LG-404"}); // LG-404 is not cached
+    bool present = false;
+    CHECK(Owned(app, key, "pane-7", present) == Ids({"LG-1", "LG-404"})); // under the key the pane's sync stamps
+    CHECK(present);
+    app.SeedNewPaneOwnedTicketIds("pane-8", cfg, "Jira", Ids()); // nothing to record: the pane stays a cold start
+    (void)Owned(app, key, "pane-8", present);
+    CHECK_FALSE(present);
+
+    REQUIRE(app.EnsurePaneContextLive("pane-7", "Jira") != nullptr);
+    std::mutex seedMutex;
+    std::vector<std::string> seedIds;
+    std::atomic<bool> seedRead{false};
+    app.SetPaneSeedReadHookForTest(
+        [&seedMutex, &seedIds, &seedRead](const std::string& paneId, const std::vector<CachedTicket>& seed) {
+            if (paneId != "pane-7") {
+                return;
+            }
+            std::lock_guard<std::mutex> lock(seedMutex);
+            for (std::size_t i = 0; i < seed.size(); ++i) {
+                seedIds.push_back(seed[i].id);
+            }
+            seedRead.store(true);
+        });
+    app.EnsurePaneLiveSyncStarted("pane-7", cfg, std::string());
+    REQUIRE(PumpUntil(app, [&]() { return seedRead.load(); }));
+    std::lock_guard<std::mutex> lock(seedMutex);
+    CHECK(seedIds == Ids({"LG-1"})); // the cached row asked for; never the rest of the site's cache
+}
+
 TEST_CASE("pane-owned persistence: a refresh worker that runs before any restore waits for the saved set") {
     smatchet_tests::OfflineQueueTestEnvGuard env;
     TempDb db;

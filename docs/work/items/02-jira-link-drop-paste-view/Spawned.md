@@ -25,11 +25,20 @@ Ungated capture sheet; drained into the ledgers at close. No canonical ids here.
 
 ## Backlog
 
-- (none)
+- **Five bucket-E cases of the plan's § Verification are not written:**
+  `Paste_InCodeViewer_KeepsViewerPaste_NoView`, `Drop_FileOverTestZone_ZoneClaims`,
+  `QueryRejectedOnFirstFetch_Toasts`, `OpenPreferences_KnownHost_RevealsRow`,
+  `AddSite_WithPreferencesOpen_RowSurvivesSave`. Source: S5 implementation.
 
 ## Ideas
 
 - **Prune or cap auto-created `Links:` views.** Source: threat model open question.
+- **Ask before a link switches to an additional site that has no account of its own** (a lighter
+  "Switch to X?" prompt), at least for sites a gesture added. Today the first consent covers later
+  links to that host, per P2. Source: security review of S5.
+- **A shared sentinel-scan helper in `scripts/dev/lib/ui-test-driver.sh`** (clear text, base64 form,
+  child marker, debug level) for every bucket-E driver that seeds credentials. Source: security
+  review of S5.
 - **A lint that fails when the Preferences add-site buffer (`extraJiraAddDomainBuf`,
   `extraJiraRows`) is written outside the Preferences TUs.** Source: security critique.
 - **One strict authority parser shared with the field-icon origin check** (`ParseHttpOrigin`).
@@ -37,4 +46,10 @@ Ungated capture sheet; drained into the ledgers at close. No canonical ids here.
 
 ## Bugs
 
-- (none)
+- **A change of the active Jira site redirects tracker writes that are still being sent.** The Jira
+  client reads the saved site per request, so a comment, transition or attachment upload in flight
+  or retrying when the site changes goes to the new site. Every site-switch caller has this: the
+  "+" caret site row, the Views domain picker and the link gesture (which waits for grid edits,
+  issue creates and a parked bulk confirm, but has no flag for the others). Fix: one predicate
+  "a tracker write is in flight or retrying" shared by every caller of `switchActiveJiraSite`, or
+  bind each write's requests to the site latched with its target. Source: security review of S5.

@@ -1263,6 +1263,18 @@ void AppController::ForgetPaneOwnedTicketIds(const std::string& paneId) {
     NotePaneOwnedDirtyLocked_(paneId, PaneOwnedDirtyReason::Changed);
 }
 
+void AppController::SeedNewPaneOwnedTicketIds(const std::string& paneId, const TrackerConfig& cfg,
+                                              const std::string& paneKey, const std::vector<std::string>& ids) {
+    if (paneId.empty() || ids.empty()) {
+        return;
+    }
+    const std::string siteKey = smatchet::cache_keys::ResolvePaneCacheKey(cfg, paneKey);
+    if (siteKey.empty()) {
+        return;
+    }
+    SetPaneOwnedTicketIds(siteKey, paneId, ids);
+}
+
 void AppController::ErasePaneOwnedTicketIds(const std::string& paneId) {
     if (paneId.empty()) {
         return;

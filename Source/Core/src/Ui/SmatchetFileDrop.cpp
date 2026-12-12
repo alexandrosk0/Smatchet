@@ -4,8 +4,10 @@
 
 #include "SmatchetFileDrop.h"
 
+#include "DroppedTextPure.h"
 #include "FileDropRoutingPure.h"
 #include "Logger.h"
+#include "Ui/SmatchetLinkGesture.h"
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -54,12 +56,17 @@ void DrawHoverOutline(ImGuiWindow* window, const filedrop::DropRect& rect) {
 } // namespace
 
 void PostFileDrop(std::vector<std::string> pathsUtf8, float x, float y) {
-    const std::size_t count = pathsUtf8.size();
+    // A dropped URL is never a file: http/https entries go to the link gesture, other schemes are skipped.
+    droptext::DroppedEntrySplit split = droptext::SplitDroppedEntries(std::move(pathsUtf8));
+    if (!split.LinkText.empty()) {
+        PostLinkTextDrop(std::move(split.LinkText), split.Truncated);
+    }
+    const std::size_t count = split.Paths.size();
     if (count == 0) {
         Router().PostDragLeave();
         return;
     }
-    if (!Router().PostDrop(std::move(pathsUtf8), x, y)) {
+    if (!Router().PostDrop(std::move(split.Paths), x, y)) {
         LOG_WARN("file drop: %zu path(s) not kept — %zu drops already wait for a frame", count,
                  Router().QueuedDropCount());
     }

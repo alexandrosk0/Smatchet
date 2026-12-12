@@ -15,6 +15,11 @@ Two terms survive because v1 PR2's tracker rewrite uses them:
 - **Jira backend instance** — one Jira Cloud/Server origin (`Domain`) with optional per-instance `Email` / `ApiToken`. Index 0 is the first site (legacy top-level `domain` / `email` / `token` keys and `SMATCHET_TRACKER_*`). Extra instances live in `jira_backends`; empty email/token inherit from the first instance at resolve time, never by copying secrets onto the extra row on save.
 - **Active Jira domain** — the instance currently driving Views - Jira, the live `JiraClient`, and the ticket cache namespace. Empty means instance 0. Its cache namespace is the site-and-account key `Jira@<normalized-host>#<account hash>` (#2268; the ADR-0018 `<type>:<profileId>` idea, with the account included). Views stay under the `"Jira"` bucket — the domain combo switches origin, not the Views kind.
 
+## Link gesture
+
+- **Link gesture** — a paste or a drop of text that holds Jira issue links, which opens them as a saved `Links: …` view in a new grid pane (`Ui/LinkGestureSession.h`, `Tracker/JiraLinkGesturePure.h`). The text is untrusted: only a host that passed the strict authority grammar and validated issue keys leave the parser. Not a cell paste (a grid with an active cell or a selection keeps `Ctrl+V`) and not a file drop.
+- **Additional Jira site** — the user-facing name of a **Jira backend instance** (§ Tracker interface) other than the first. With an empty e-mail and token it signs in with the first site's account, so a link gesture adds one only after the user picks **Add site**, and only when it and the first site are Atlassian Cloud hosts (`<label>.atlassian.net`).
+
 ## Plan locks
 
 Four lock-related terms appear across `docs/plans/shipped/git-ref-plan-locks.md`, `AGENTS.md` § Orchestrator delegation packet, and the `agent-layer/agents/scripts/core/lock-*.sh` helpers. They are **role-distinct**, not synonyms — feedback that flagged them as inconsistent was conflating function with naming.
