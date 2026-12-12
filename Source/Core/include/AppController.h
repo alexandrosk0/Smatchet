@@ -1810,8 +1810,9 @@ class AppController : public IAppThreading,
     /// Records `ids` as the rows a pane created this frame shows before its first sync answers: its cache seed
     /// then reads exactly those cached rows, never the whole site's (the cold-start seed of a pane with no
     /// recorded set). For a pane opened for known issue keys (the Jira link gesture). `paneKey` is the pane's
-    /// tracker kind; it is resolved to the site and account `cfg` names, the key the pane's sync stamps. Call
-    /// after ErasePaneOwnedTicketIds, before the pane first draws. Does nothing for an empty list.
+    /// tracker kind; it is resolved to the site and account `cfg` names, the key the pane's sync stamps. A
+    /// context a closed pane left under this recycled id is reset first, so its rows never show in the new
+    /// pane. Call after ErasePaneOwnedTicketIds, before the pane first draws. Does nothing for an empty list.
     void SeedNewPaneOwnedTicketIds(const std::string& paneId, const TrackerConfig& cfg, const std::string& paneKey,
                                    const std::vector<std::string>& ids);
 
@@ -2009,18 +2010,32 @@ class AppController : public IAppThreading,
     /// always poll. Written by SetWindowFocused (any thread), read by TickChangeMonitors.
     std::atomic<bool> windowFocused_{true};
 
+    /// Resets the context a closed pane left under a recycled pane id, for a new pane that must not show that
+    /// pane's rows: empties the roster, cancels the running session without joining it, moves the backend
+    /// generation (work captured for the closed pane is then dropped when it lands) and re-arms the sync kick
+    /// under a new epoch. No-op for the default pane and for an id with no context. UI thread.
+    void resetLeftoverPaneContext_(const std::string& paneId);
+
     /// ResyncPanesOffActiveJiraSite's per-pane step (UI thread); true when the pane's first-sync latch was re-armed.
     bool resyncPaneForActiveJiraSite_(GridLiveContext& ctx, const std::string& activeKey, bool isFocused,
                                       bool skipFocused);
     /// Records the site a sync request for `ctx` names (`cfg`; a null configuration names none and records nothing)
     /// in GridLiveContext::lastKickSiteKey. UI thread.
     static void noteRequestedSyncSite_(GridLiveContext& ctx, const TrackerConfig* cfg);
+    /// What a pane's sync kick captured on the UI thread when it was launched; checked when its post lands.
+    struct PaneKickCapture {
+        std::uint64_t Generation = 0; ///< the context's backend generation (issue #1081)
+        std::uint64_t Epoch = 0;      ///< its sync-kick epoch (a Jira site switch or a recycled pane id advances it)
+        /// Request id of the pane's last finished sync session, 0 when it has none: a session that finishes
+        /// cleanly after the kick was launched has answered, so the kick's cache seed is then out of date.
+        std::uint64_t LastSessionRequestId = 0;
+    };
     /// EnsurePaneLiveSyncStarted's main-thread completion: capture-then-check the backend
     /// generation (issue #1081 — stale kick dropped + latch re-armed), then kick the live
     /// fetch and seed the cleared ActiveTickets from the durable cache snapshot. UI thread.
     void applyPaneSyncKickOnMainThread_(const std::string& paneId, TrackerConfig cfgCopy, const ViewsStore& views,
-                                        const std::string& viewId, std::uint64_t capturedGeneration,
-                                        std::uint64_t capturedKickEpoch, std::vector<CachedTicket> seedTickets);
+                                        const std::string& viewId, const PaneKickCapture& captured,
+                                        std::vector<CachedTicket> seedTickets);
     /// Populate a pane context's OWN fieldCatalog after its first sync created the backend
     /// (per-pane-catalog-value-read-routing). Cross-backend panes start with an empty catalog
     /// (the same-backend seed in EnsurePaneContextLive doesn't apply), so their grid renders

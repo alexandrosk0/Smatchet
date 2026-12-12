@@ -605,6 +605,128 @@ TEST_CASE("pane-owned persistence: offline, a new pane's seed survives the focus
     CHECK(PaneRowIds(app, "pane-9") == Ids({"LG-7"}));
 }
 
+// Pane ids are recycled and a closed pane's context lives on for the hidden grace: a pane opened for known keys on
+// that id must not start with the closed pane's rows.
+TEST_CASE("pane-owned persistence: a pane seeded on a recycled id drops the closed pane's rows, then shows its own") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    smatchet_tests::ScopedFakeNetworkReset network;
+    TempDb db;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Jira";
+    cfg.Domain = "recycled-pane.example.atlassian.net";
+    cfg.Email = "recycled-pane@example.invalid";
+    const std::string key = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    REQUIRE_FALSE(key.empty());
+    {
+        LocalCacheManager seed(db.Path);
+        seed.SaveTickets(key, {Row("OLD-1"), Row("OLD-2"), Row("LG-7")});
+    }
+    AppController app;
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    app.SetBackendFactory(std::unique_ptr<ITrackerBackendFactory>(new OfflineAwareBackendFactory()));
+    smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
+
+    // The first pane on this id: it shows OLD-1 and OLD-2, then it is closed. Its context stays.
+    app.ErasePaneOwnedTicketIds("pane-2");
+    app.SeedNewPaneOwnedTicketIds("pane-2", cfg, "Jira", {"OLD-1", "OLD-2"});
+    REQUIRE(app.EnsurePaneContextLive("pane-2", "Jira") != nullptr);
+    app.EnsurePaneLiveSyncStarted("pane-2", cfg, std::string());
+    REQUIRE(PumpUntil(app, [&]() {
+        app.TickAllContexts();
+        return PaneRowIds(app, "pane-2") == Ids({"OLD-1", "OLD-2"});
+    }));
+
+    // The closed pane still has a row save queued (an edit of a row it did not show): it lands after the new pane
+    // took the id, and must reach neither the new pane's roster nor its owned ids.
+    app.SetFocusedPane("pane-2");
+    app.UpdateTicket(Row("OLD-9"));
+
+    // A new pane lands on the same id, opened for LG-7: the pane-creation order.
+    app.ErasePaneOwnedTicketIds("pane-2");
+    app.SeedNewPaneOwnedTicketIds("pane-2", cfg, "Jira", {"LG-7"});
+    CHECK(PaneRowIds(app, "pane-2").empty());  // the closed pane's rows are gone before the new pane first draws
+    CHECK_FALSE(app.IsPaneSyncLive("pane-2")); // and its sync kick is armed again
+
+    REQUIRE(app.EnsurePaneContextLive("pane-2", "Jira") != nullptr);
+    app.EnsurePaneLiveSyncStarted("pane-2", cfg, std::string());
+    REQUIRE(PumpUntil(app, [&]() {
+        app.TickAllContexts();
+        return PaneRowIds(app, "pane-2") == Ids({"LG-7"});
+    }));
+    const auto settle = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    (void)PumpUntil(app, [&]() {
+        app.TickAllContexts();
+        return std::chrono::steady_clock::now() > settle;
+    });
+    CHECK(PaneRowIds(app, "pane-2") == Ids({"LG-7"}));
+    // The closed pane's save reached the cache, and nothing of it reached the new pane.
+    const std::shared_ptr<LocalCacheManager> cache = CacheOf(app);
+    REQUIRE(cache);
+    CachedTicket stored;
+    REQUIRE(PumpUntil(app, [&]() { return cache->TryGetTicket(key, "OLD-9", stored); }));
+    const auto settleSave = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+    (void)PumpUntil(app, [&]() {
+        app.TickAllContexts();
+        return std::chrono::steady_clock::now() > settleSave;
+    });
+    CHECK(PaneRowIds(app, "pane-2") == Ids({"LG-7"}));
+    bool present = false;
+    CHECK(Owned(app, key, "pane-2", present) == Ids({"LG-7"}));
+    CHECK(present);
+}
+
+// The closed pane had synced cleanly on another site. The new pane's focus-switch sync then swaps the backend (the
+// generation moves, the kick is dropped), and the closed pane's clean session must not make the dropped kick lose
+// its seed: only a session that finishes cleanly after the kick was launched is newer than the cache.
+TEST_CASE(
+    "pane-owned persistence: a seed on a recycled id survives a backend swap after the closed pane's clean sync") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    smatchet_tests::ScopedFakeNetworkReset network;
+    TempDb db;
+    TrackerConfig siteA = ConfigManager::Load();
+    siteA.TrackerType = "Jira";
+    siteA.Domain = "closed-pane.example.atlassian.net";
+    siteA.Email = "swap@example.invalid";
+    TrackerConfig siteB = siteA;
+    siteB.Domain = "new-pane.example.atlassian.net";
+    const std::string keyB = smatchet::cache_keys::TrackerCacheBackendKey(siteB);
+    REQUIRE(keyB != smatchet::cache_keys::TrackerCacheBackendKey(siteA));
+    {
+        LocalCacheManager seed(db.Path);
+        seed.SaveTickets(keyB, {Row("LG-6"), Row("LG-7")});
+    }
+    AppController app;
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    app.SetBackendFactory(std::unique_ptr<ITrackerBackendFactory>(new OfflineAwareBackendFactory()));
+
+    // The closed pane: one clean sync on site A while the network is up.
+    REQUIRE(app.EnsurePaneContextLive("pane-2", "Jira") != nullptr);
+    app.EnsurePaneLiveSyncStarted("pane-2", siteA, std::string());
+    REQUIRE(PumpUntil(app, [&]() {
+        app.TickAllContexts();
+        const smatchet::sync::SyncSessionStats stats = app.GetPaneLastSyncSessionStats("pane-2");
+        return stats.Valid && stats.Error.empty();
+    }));
+
+    // The new pane on the same id, opened offline for LG-7 on site B.
+    smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
+    app.ErasePaneOwnedTicketIds("pane-2");
+    app.SeedNewPaneOwnedTicketIds("pane-2", siteB, "Jira", {"LG-7"});
+    app.SetFocusedPane("pane-2");
+    REQUIRE(app.EnsurePaneContextLive("pane-2", "Jira") != nullptr);
+    TrackerConfig viewCfg = siteB;
+    viewCfg.JqlQuery = "key in (\"LG-7\")";
+    app.EnsurePaneLiveSyncStarted("pane-2", siteB, std::string());
+    const ViewsStore views = ConfigManager::LoadViewsOrBootstrap(viewCfg);
+    app.SyncWithBackend(&viewCfg, &views); // the focus switch: installs site B's backend before the kick lands
+    app.RecordPaneSyncKick("pane-2", viewCfg.JqlQuery);
+
+    REQUIRE(PumpUntil(app, [&]() {
+        app.TickAllContexts();
+        return PaneRowIds(app, "pane-2") == Ids({"LG-7"});
+    }));
+}
+
 TEST_CASE("pane-owned persistence: a refresh worker that runs before any restore waits for the saved set") {
     smatchet_tests::OfflineQueueTestEnvGuard env;
     TempDb db;

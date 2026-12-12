@@ -966,6 +966,18 @@ void CaseOfflinePasteOpensViewAndPane(ImGuiTestContext* ctx, Sandbox& sb) {
                    pane->ticketsSnapshot->front().id == "LG-7";
         },
         900);
+    if (!onlyThePastedKey) {
+        // Say what the pane holds: an empty pane and a pane with another view's rows are different defects.
+        const GridPane* held = FindGridPaneById(g_ui.gridPanes, paneId);
+        std::string rows = "no snapshot";
+        if (held != nullptr && held->ticketsSnapshot) {
+            rows = std::to_string(held->ticketsSnapshot->size()) + " row(s):";
+            for (std::size_t i = 0; i < held->ticketsSnapshot->size() && i < 5; ++i) {
+                rows += " " + (*held->ticketsSnapshot)[i].id;
+            }
+        }
+        ctx->LogError("the offline pane %s holds %s", paneId.c_str(), rows.c_str());
+    }
     IM_CHECK_NO_RET(onlyThePastedKey);
     WaitFirstFetchWatches(ctx, 3.0);
     CheckNoFirstFetchReport();

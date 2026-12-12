@@ -49,6 +49,15 @@ Ungated capture sheet; drained into the ledgers at close. No canonical ids here.
 
 ## Bugs
 
+- **A new pane on a recycled pane id starts with the closed pane's rows.** Pane ids are recycled
+  (`GenerateUniquePaneId` hands back the lowest unused id) and a closed pane's `GridLiveContext`
+  lives on for the 30 s hidden grace, so a pane opened within that time on the same id shows the
+  closed pane's issues until its first answer, and for as long as the tracker is offline. The link
+  gesture resets the leftover context for its own panes (`resetLeftoverPaneContext_`); the "+"
+  caret and `pane.add` do not. Fix: do the same reset at the pane-creation chokepoint
+  (`ApplyPaneAddAndCloseRequests`) for every new pane whose view differs from the source's.
+  Source: second bucket-E run of S5.
+
 - **A change of the active Jira site redirects tracker writes that are still being sent.** The Jira
   client reads the saved site per request, so a comment, transition or attachment upload in flight
   or retrying when the site changes goes to the new site. Every site-switch caller has this: the
