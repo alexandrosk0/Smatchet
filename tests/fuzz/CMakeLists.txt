@@ -303,6 +303,41 @@ smatchet_add_fuzz_target(fuzz_jql_escape
         "${_fuzz_core}/include"
     CORPUS jql_escape)
 
+# smatchet::jira_links — the parser and planner behind "drop or paste Jira links" (work item 02).
+# The text is written by whoever sent the message it was copied from, and the planner decides
+# whether the saved Jira account may be used on the host a link names, so the target asserts the
+# caps and the shape of every key and host for every input (it traps on a broken rule). Closure:
+# the unit + JqlEscape + the issue-reference reader (TrackerFieldValueParseExplain.cpp, which
+# pulls the field-value parser and the date helpers, hence the Jira closure above).
+smatchet_add_fuzz_target(fuzz_jira_link_gesture
+    SOURCES
+        fuzz_jira_link_gesture.cpp
+        "${_fuzz_core}/src/Tracker/JiraLinkGesturePure.cpp"
+        "${_fuzz_core}/src/Tracker/JqlEscape.cpp"
+        "${_fuzz_core}/src/Tracker/TrackerFieldValueParseExplain.cpp"
+        "${_fuzz_core}/src/Tracker/TrackerDateTimePure.cpp"
+        "${_fuzz_core}/src/CompactDateFormatPure.cpp"
+        ${_fuzz_jira_closure}
+    INCLUDES
+        ${_fuzz_jira_includes}
+    LIBS
+        ${_fuzz_jira_libs}
+    CORPUS jira_link_gesture)
+
+# smatchet::droptext — the bounded UTF-16 decode of a dropped text block and the split of a
+# dropped entry list (the OS drop trust boundary; work item 02). Closure: DroppedTextPure.cpp,
+# ClipboardImagePure.cpp (strict UTF-16 -> UTF-8) and Ui/ImageDimensionsPure.cpp.
+smatchet_add_fuzz_target(fuzz_dropped_text
+    SOURCES
+        fuzz_dropped_text.cpp
+        "${_fuzz_core}/src/DroppedTextPure.cpp"
+        "${_fuzz_core}/src/ClipboardImagePure.cpp"
+        "${_fuzz_core}/src/Ui/ImageDimensionsPure.cpp"
+    INCLUDES
+        "${_fuzz_core}/include"
+        "${_fuzz_core}/include/Ui"
+    CORPUS dropped_text)
+
 # smatchet::ai::pure::RedactProviderErrorBody — strips secrets/ids from an untrusted
 # AI-provider error body before it reaches UI/logs (also redacts nlohmann parse-error
 # text, #1286). Closure: AiErrorRedact.cpp only (own header + <cctype>/<cstring>).

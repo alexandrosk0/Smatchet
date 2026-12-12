@@ -1,0 +1,160 @@
+#include "DroppedTextPure.h"
+
+#include "ClipboardImagePure.h"
+#include "TextMatchPure.h"
+
+#include <algorithm>
+#include <cstring>
+#include <utility>
+
+namespace smatchet {
+namespace droptext {
+
+namespace {
+
+bool IsAsciiAlpha(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
+
+bool IsSchemeChar(char c) { return IsAsciiAlpha(c) || (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.'; }
+
+char AsciiLower(char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; }
+
+// The length of the RFC 3986 scheme that starts `entry` when "://" follows it, else 0.
+std::size_t SchemeBeforeSlashes(const std::string& entry) {
+    if (entry.empty() || !IsAsciiAlpha(entry[0])) {
+        return 0;
+    }
+    std::size_t i = 1;
+    while (i < entry.size() && IsSchemeChar(entry[i])) {
+        ++i;
+    }
+    return entry.compare(i, 3, "://") == 0 ? i : 0;
+}
+
+bool SchemeIs(const std::string& entry, std::size_t schemeLen, const char* lowerName) {
+    const std::size_t nameLen = std::strlen(lowerName);
+    if (schemeLen != nameLen) {
+        return false;
+    }
+    for (std::size_t i = 0; i < nameLen; ++i) {
+        if (AsciiLower(entry[i]) != lowerName[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool IsValidUtf8(const std::string& s) {
+    std::size_t i = 0;
+    while (i < s.size()) {
+        std::size_t len = 1;
+        if (textmatch::DecodeUtf8(s.data() + i, s.size() - i, len) >= textmatch::kInvalidByteBase) {
+            return false;
+        }
+        i += len;
+    }
+    return true;
+}
+
+bool HasControlByte(const std::string& entry) {
+    for (const char c : entry) {
+        const unsigned char b = static_cast<unsigned char>(c);
+        if (b < 0x20u || b == 0x7Fu) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool IsAcceptableLinkEntry(const std::string& entry) {
+    return entry.size() <= kMaxDroppedEntryBytes && !HasControlByte(entry) && IsValidUtf8(entry);
+}
+
+} // namespace
+
+DropKind ChooseDropKind(bool hasHdrop, bool hasUrlW, bool hasUnicodeText) {
+    if (hasHdrop) {
+        return DropKind::Files;
+    }
+    if (hasUrlW || hasUnicodeText) {
+        return DropKind::Text;
+    }
+    return DropKind::None;
+}
+
+std::uint32_t ChooseDropEffect(std::uint32_t allowed, DropKind kind) {
+    const bool copy = (allowed & kEffectCopy) != 0u;
+    if (kind == DropKind::Files) {
+        return copy ? kEffectCopy : 0u;
+    }
+    if (kind == DropKind::Text) {
+        if (copy) {
+            return kEffectCopy;
+        }
+        return (allowed & kEffectLink) != 0u ? kEffectLink : 0u;
+    }
+    return 0u;
+}
+
+bool DecodeUtf16TextBlock(const unsigned char* data, std::size_t size, std::string& outUtf8, bool& outTruncated) {
+    outUtf8.clear();
+    outTruncated = false;
+    if (data == nullptr) {
+        return size == 0u;
+    }
+    const std::size_t readBytes = std::min(size, kMaxDropTextBlockBytes);
+    std::vector<std::uint16_t> units(readBytes / 2u);
+    if (!units.empty()) {
+        std::memcpy(units.data(), data, units.size() * sizeof(std::uint16_t));
+    }
+    const auto nul = std::find(units.begin(), units.end(), static_cast<std::uint16_t>(0u));
+    std::size_t count = static_cast<std::size_t>(nul - units.begin());
+    if (nul == units.end() && size > kMaxDropTextBlockBytes) {
+        outTruncated = true;
+        if (count > 0u && units[count - 1u] >= 0xD800u && units[count - 1u] <= 0xDBFFu) {
+            --count;
+        }
+    }
+    if (!clipboard::Utf16ToUtf8Strict(units.data(), count, outUtf8)) {
+        outUtf8.clear();
+        outTruncated = false;
+        return false;
+    }
+    if (outUtf8.size() > kMaxDroppedTextBytes) {
+        outUtf8.resize(textmatch::CapAtCharBoundary(outUtf8.data(), outUtf8.size(), kMaxDroppedTextBytes));
+        outTruncated = true;
+    }
+    return true;
+}
+
+DroppedEntrySplit SplitDroppedEntries(std::vector<std::string> entries) {
+    DroppedEntrySplit split;
+    for (std::string& entry : entries) {
+        const std::size_t schemeLen = SchemeBeforeSlashes(entry);
+        if (HasControlByte(entry)) {
+            ++split.Skipped; // a control byte can hide a scheme or forge a second entry: never a path, never a link
+            continue;
+        }
+        if (schemeLen == 0u) {
+            split.Paths.push_back(std::move(entry));
+            continue;
+        }
+        const bool web = SchemeIs(entry, schemeLen, "http") || SchemeIs(entry, schemeLen, "https");
+        if (!web || !IsAcceptableLinkEntry(entry)) {
+            ++split.Skipped;
+            continue;
+        }
+        const std::size_t separator = split.LinkText.empty() ? 0u : 1u;
+        if (split.Truncated || split.LinkText.size() + separator + entry.size() > kMaxDroppedTextBytes) {
+            split.Truncated = true;
+            continue;
+        }
+        if (separator != 0u) {
+            split.LinkText.push_back('\n');
+        }
+        split.LinkText += entry;
+    }
+    return split;
+}
+
+} // namespace droptext
+} // namespace smatchet

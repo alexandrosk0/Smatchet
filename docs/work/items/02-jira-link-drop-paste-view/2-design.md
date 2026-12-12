@@ -83,7 +83,7 @@ bool IsAtlassianCloudAuthority(const std::string& authority);
 /// not pass ParseHttpsAuthority's grammar.
 std::string ConfiguredSiteAuthority(const std::string& configuredDomain);
 
-struct SiteRow { std::string Authority; bool IsCloud = false; bool HasOwnCredentials = false; };
+struct SiteRow { std::string Authority; bool HasOwnCredentials = false; };   // Cloud is decided from Authority, inside
 struct SiteTable {                 // built by the UI from TrackerConfig::JiraBackends, index-aligned
     std::vector<SiteRow> Sites;
     int ActiveIndex = -1;          // -1 when Jira has no site
@@ -134,14 +134,22 @@ Rules the implementation carries:
 
   | Chosen site | Action |
   |---|---|
-  | known, active | `OpenOnActive` |
-  | known, not active, Cloud or has its own e-mail and token | `SwitchToKnown` |
-  | known, not active, not Cloud, would inherit | `PreferencesOnly / KnownWouldInherit` |
-  | unknown, Cloud, first site Cloud with credentials | `OfferAddSite` |
-  | unknown, Cloud, first site has credentials but is not Cloud | `PreferencesOnly / FirstSiteNotCloud` |
+  | configured and active | `OpenOnActive` |
+  | its host is configured with another port, or more than once | `PreferencesOnly / AmbiguousSite` |
+  | configured, with its own e-mail and token | `SwitchToKnown` |
+  | configured, inherits, not Cloud | `PreferencesOnly / KnownWouldInherit` |
+  | configured, inherits, Cloud, first site not Cloud | `PreferencesOnly / FirstSiteNotCloud` |
+  | configured, inherits, Cloud, first site Cloud | `SwitchToKnown` |
   | unknown, first site lacks domain, e-mail or token | `PreferencesOnly / NoFirstSite` |
   | unknown, not Cloud | `PreferencesOnly / NotCloud` |
-  | its host is configured twice with different ports | `PreferencesOnly / AmbiguousSite` |
+  | unknown, Cloud, first site has credentials but is not Cloud | `PreferencesOnly / FirstSiteNotCloud` |
+  | unknown, Cloud, first site Cloud with credentials | `OfferAddSite` |
+
+  Whether a site is Cloud is computed inside the unit from its authority; the caller cannot say
+  so. A port is one spelling only (no leading zero), so `:00443` is not an authority.
+- **Jira routes only.** The key reader also accepts other trackers' routes (`/issue/KEY`). A link
+  counts only when its key directly follows a `browse` or `issues` path segment, the path has a
+  `servicedesk` segment, or the `selectedIssue` query parameter holds the key.
 
 - **Key cap.** Keys of the chosen site are added in first-seen order while the complete query
   stays ≤ 511 bytes; the rest count in `KeysOverCap`.
@@ -174,7 +182,8 @@ struct DroppedEntrySplit { std::vector<std::string> Paths; std::string LinkText;
 /// An entry that starts with an RFC 3986 scheme followed by "://" is not a file. http/https entries are joined
 /// with '\n' into LinkText (skipped when over kMaxDroppedEntryBytes, holding a byte < 0x20 or 0x7F, or not valid
 /// UTF-8; cut at kMaxDroppedTextBytes on an entry boundary); entries with any other scheme are skipped. Everything
-/// else stays in Paths, in order. A drive-letter path ("C:\a.md") has no "//" and stays a path.
+/// else stays in Paths, in order. A drive-letter path ("C:\a.md") has no "//" and stays a path. An entry
+/// holding a byte < 0x20 or 0x7F is skipped whatever it is: never a path, never a link.
 DroppedEntrySplit SplitDroppedEntries(std::vector<std::string> entries);
 }}
 ```
@@ -366,7 +375,10 @@ In `src/Ui/SmatchetPreferencesUi_Shell.cpp`, declared in `SmatchetPreferencesUi_
 (`include/Sync/SyncSessionStats.h`, which includes the header-only `TrackerError.h`).
 `TicketSyncService` carries it beside `FetchErrorTransient` under the same mutex: set from
 `summary.Error.Kind` where the transient flag is computed (`src/Sync/TicketSyncService.cpp:1412`),
-reset wherever that flag is reset, copied into the stats where they are recorded. `sync.stats`
+reset wherever that flag is reset, copied into the stats where they are recorded. One helper,
+`sync::KindOfFetchError`, keeps the invariant readers rely on: the kind is `None` exactly when the
+error text is empty (an unclassified failure is `Unknown`, a session that ended without a result
+is `Cancelled`). `sync.stats`
 (`src/Commands/Builtin/BuiltinCommands_Sync.cpp`) emits it as an additive `errorKind` string.
 This is the Tracker leaf's "every failure exit keeps its error kind" carried one hop further;
 matching the error text was rejected (it is backend-formatted and may be localized).
@@ -566,6 +578,13 @@ Carried into the plan's verification and the `security-review` pass.
 - **First-kick race (existing).** A new pane's first sync may read the views file before the new
   view is persisted and fetch with the previous query; the focus switch re-fetches a frame later
   and the watch matches on the query, so the wrong session is ignored.
+- **A look-alike Atlassian site.** Anyone can register `acme-corp.atlassian.net` and invite the
+  user's address. The token is not exposed (Atlassian terminates TLS), but after **Add site** the
+  user's edits in Jira panes go to that tenant. The consent dialog is the defence: the host on its
+  own line beside the first site's, the sentences of B3.1, Cancel on the keyboard.
+- **On X11 the drag source chooses the dropped paths.** GLFW strips `file://`, so a web page can
+  name any local path in a drop. Today a path is only opened for viewing; a consumer that uploads
+  one (the attachments plan's zones) must show it and ask first (`Spawned.md`).
 - **A `Links:` view does not remember its site.** Reopened later, it runs on whichever site is
   active (Out of scope; captured in `Spawned.md`).
 - **Paste from any window** relies on every text-owning widget reporting `io.WantTextInput`. The

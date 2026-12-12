@@ -87,6 +87,11 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         # The OS file-drop seam's routing (Ui/FileDropRoutingPure.h; ImGui-free).
         Core/FileDropRoutingPure.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/FileDropRoutingPure.cpp"
+        # Work item 02 — pure helpers for OS drops (DroppedTextPure.h): drop kind, drop effect
+        # (never move), the bounded UTF-16 text decode, the split of a dropped entry list into
+        # paths and link text. Closure: ClipboardImagePure + ImageDimensionsPure, linked below.
+        Core/DroppedTextPure.test.cpp
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/DroppedTextPure.cpp"
         # The grid search box's mode decision (header-only; reuses ExtractIssueKeyPrefix and the key parsers).
         Core/GridSearchInputClassifier.test.cpp
         # The facet chips' decisions (header-only Ui/GridFacetChipsPure.h).
@@ -160,6 +165,11 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneQuerySuggestEnginePure.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerQuerySuggestCommon.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/JqlEscape.cpp"
+        # Work item 02 (Jira link gesture) — the parser and planner over dropped / pasted text:
+        # untrusted-input string code, no threads, no cpr/ImGui. Closure: JqlEscape +
+        # TrackerFieldValueParseExplain, both linked above.
+        Core/JiraLinkGesturePure.test.cpp
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/JiraLinkGesturePure.cpp"
         # Grid text-filter predicate lifted out of SmatchetActiveProjectGridTable.cpp — full-text
         # match over the ticket id + every displayable field value (raw JSON payloads are skipped;
         # user fields arrive as display names). Self-contained, no extra closure to link.
@@ -775,6 +785,10 @@ add_executable(SmatchetTests
     # no cpr/sqlite — safe in the doctest rig.
     Core/JqlEscape.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/JqlEscape.cpp"
+    # Work item 02 (Jira link gesture) — which dropped / pasted strings are a Jira link, which
+    # host may be offered the saved account, which site one gesture opens, and the caps.
+    Core/JiraLinkGesturePure.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/JiraLinkGesturePure.cpp"
     # JQL search result guards (Pillar 3 — never crash, Pillar 5 — DRY memory protection).
     # Guard constant verification + memory-exhaustion prevention checks across all backends.
     # Header-only (constants, no production .cpp needed).
@@ -1973,6 +1987,11 @@ add_executable(SmatchetTests
     # top-window and modal rules, the one-frame wait, first claimant wins, the unclaimed fallback. ImGui-free.
     Core/FileDropRoutingPure.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/FileDropRoutingPure.cpp"
+    # Work item 02 — pure helpers for OS drops (DroppedTextPure.h): drop kind, drop effect (never
+    # move), the bounded UTF-16 text decode, the split of a dropped entry list into paths and
+    # link text. ClipboardImagePure.cpp / ImageDimensionsPure.cpp are already linked above.
+    Core/DroppedTextPure.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/DroppedTextPure.cpp"
     # UX-critique triple-check — live-toast stack bound (SmatchetToastManager::Push evicts
     # oldest past MaxLiveToasts(); sticky error toasts never expire so the bound is load-
     # bearing). Push/LiveCount never touch ImGui; SmatchetToast.cpp already links here.
@@ -2140,6 +2159,9 @@ add_executable(SmatchetTests
     # consume-once apply, unset-latch no-mutation, duplicate-path source survival.
     # Views.cpp / ConfigManager_Views.cpp already linked above; no new production TUs.
     Core/ViewsPendingCreate.test.cpp
+    # Work item 02 — Views::AddOrFindInBucket / FindInBucket (a view added without activating it,
+    # reused by its query). Views.cpp / ConfigManager_Views.cpp are already linked above.
+    Core/ViewsAddOrFindInBucket.test.cpp
     # multi-grid-tabs.md Slice 2 — smatchet_panes.json round-trip + zero-migration
     # default-pane bootstrap (plan item 13) + GridPane per-pane sort-cache isolation
     # (plan items 7/10). ConfigManager_Panes.cpp is the new production TU.

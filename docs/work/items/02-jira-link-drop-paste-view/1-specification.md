@@ -47,7 +47,7 @@ written; P5 was changed by the user and reads as decided below.
 | # | Proposal | Why |
 |---|---|---|
 | P1 | **Add site** is offered only when the link's host **and the first site's host** are Atlassian Cloud hosts. | A pasted link can name any host. If the first site is a company server, its saved e-mail and token may be a server password; "reusing" it would send that to a third party. |
-| P2 | A link never makes Smatchet switch to a known site that is **not** an Atlassian Cloud host **and** has no e-mail and token of its own. | Such a row inherits the first site's key, so the switch would send that key to a self-hosted host because of a link. |
+| P2 | A link never makes Smatchet switch to a known site that would **inherit** the first site's e-mail and token (it has none of its own) unless that site **and the first site** are both Atlassian Cloud hosts. *(Extended at implementation review: the first version covered only a non-Cloud target; a Cloud target inheriting a company server's account is the same leak in the other direction, the one P1 already blocks for unknown sites.)* | An inheriting row is sent the first site's key, so a link would send it somewhere it does not belong. |
 | P3 | **Open Preferences** never fills in the add-site box and never creates a row. | A pre-filled box is one Enter away from a row that inherits the key. The dialog shows the host and offers **Copy host** instead. |
 | P4 | A gesture that needs to change the active site waits for unsent grid edits to go out, and gives up with a message if they have not after two seconds. | The Jira client reads the saved site per request, so an edit still queued for site A would be written to site B. |
 | P5 | Paste opens links from **any window**, as long as no text field is active; when the focused window is a grid pane, that grid must also have no cell selection. *(The design proposed requiring grid focus; the user chose any window.)* | The user's decision. A viewer that owns the keyboard as a text widget (it reports text input) still keeps its own Ctrl+V. |
@@ -91,7 +91,8 @@ written; P5 was changed by the user and reads as decided below.
 3. A candidate that holds **no** Jira link is not a link gesture and changes nothing: a paste does
    what it does today, and a dropped file goes where it goes today (drop zones, then Plan Docs).
    A dropped item that is a URL (it has a `scheme://`) is never treated as a file; with no Jira
-   link in it, it is ignored without a message.
+   link in it, it is ignored without a message. A dropped item that holds a control character is
+   ignored whatever it is.
 4. Only the first **64 KiB** of the text (as UTF-8) is read. From it, at most **200 URLs** are
    examined; a URL longer than 8192 bytes is not examined. At most as many distinct issue keys are
    kept as fit a complete query of **511 bytes** (the Views editor's query buffer; about 35 keys).
@@ -112,10 +113,12 @@ written; P5 was changed by the user and reads as decided below.
 3. **Known site, not active:** Smatchet switches the active site (the same switch the grid's
    "+ ▾" picker and the Views site combo already do, with the same effects on the other Jira
    panes), then goes to B4. The result message says the site changed. Two exceptions:
-   - a known site that is not an Atlassian Cloud host and has no e-mail or token of its own is not
-     switched to; the dialog of B3 explains and offers **Open Preferences** and **Cancel**;
-   - a known site whose host is configured twice with different ports is not switched to; the
-     dialog of B3 explains and offers **Open Preferences** and **Cancel**;
+   - a known site with no e-mail or token of its own is switched to only when it and the first
+     site are both Atlassian Cloud hosts; otherwise the dialog of B3 explains and offers
+     **Open Preferences** and **Cancel**;
+   - a link whose host is configured, but not as exactly one site the link names (another port,
+     or listed twice), is not followed; the dialog of B3 explains and offers **Open Preferences**
+     and **Cancel**;
    - while grid edits are waiting to be sent, the switch waits for them; if they are still waiting
      after two seconds the gesture ends with a message and changes nothing. Edits already in the
      offline queue do not count: they are bound to their own site and are never replayed to

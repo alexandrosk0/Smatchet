@@ -18,6 +18,11 @@ Ungated capture sheet; drained into the ledgers at close. No canonical ids here.
 - **An in-process `DoDragDrop` source for the Windows UI test lane**, so a real OLE drag is
   automatable. Trigger: the Windows follow-up above. Source: plan § Verification, manual residue.
 
+- **A drop consumer that uploads a dropped path must show it and ask first** — on X11 the drag source
+  chooses the paths (a web page can name any local file), and on Windows a UNC path can leak NTLM
+  credentials when opened. Trigger: the attachments plan's drop zones (S7a/S7b) land. Source:
+  security review of S4.
+
 ## Backlog
 
 - (none)

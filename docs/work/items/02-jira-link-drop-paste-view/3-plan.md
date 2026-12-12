@@ -345,12 +345,21 @@ prompts and `docs/self-improvement/categories/` for references to anything defer
 
 ## Implementation log
 
-*(filled as slices land)*
+- S1–S4 · parser and planner (`jira_links`), drop helpers (`droptext`), `Views::AddOrFindInBucket`, the fetch error kind in the pane's stats, the test seams (`RequestedDomainLog`, `fetchErrorKind`, the `updateIssueFields` hold), two fuzz targets.
 
 ## Deviations from plan
 
-*(filled as slices land)*
+- **Windows drop target, host wiring, attachments-plan edit (S6, S7, item 35): not built here** — plan lock `att-w3-s6b-drop-target`; user decision; `Spawned.md`.
+- **No plan lock held for this item** — pushing `refs/locks/*` is refused (HTTP 403) from this session and from the coordinator's.
+- **`SiteRow::IsCloud` removed** — the unit decides Cloud from the authority itself, so a caller cannot unlock an action by mis-setting a flag (security review).
+- **P2 extended** — a configured Cloud row that inherits is switched to only when the first site is Cloud too (security review; spec P2 updated).
+- **Jira-route check is positional, not a substring** — the key must directly follow `browse` / `issues`, or sit in a service-desk path or the `selectedIssue` parameter (code review).
+- **A dropped entry holding a control byte is skipped whatever it is**, not only when it is a link (security review; design checklist item 12 already said so).
+- **`sync::KindOfFetchError` added** — the stats could otherwise carry an error text with kind `None` (code review, Medium).
+- **`errorKind` reads `ok` when there is no error** — `ToString(TrackerErrorKind::None)` is `"ok"`; `docs/guides/cli.md` says so.
+- **`ViewsAddOrFindInBucket.test.cpp` is in `SmatchetTests` only** — its closure is not in the Linux subset; it runs on Windows CI.
 
 ## Verification (actual)
 
-*(filled as slices land)*
+- S1–S4, authoring tier (Linux): `cmake --build --preset ninja-test-linux` clean; `SmatchetTsanTests` 2,105 cases pass, including `JiraLinkGesturePure` (28 cases), `DroppedTextPure` (12) and the `TicketSyncService` kind cases; `fuzz_jira_link_gesture` and `fuzz_dropped_text` built with ASan + UBSan and run clean (2.3 M and 1.9 M inputs, then about 0.6 M each after the review fixes); `pre-ship.sh` lint stages pass; `code-review` and `security-review` on the diff: no Critical or High, one Medium and the Lows fixed.
+- Not run here: `ViewsAddOrFindInBucket.test.cpp` under the real rig (hand-built and run by its author: 34 cases with the existing Views suites), the Windows build, bucket E.

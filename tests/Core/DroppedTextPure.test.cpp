@@ -1,0 +1,249 @@
+// Bucket-A coverage of the pure drop helpers (DroppedTextPure.h). Every input here stands for bytes another
+// process dropped on the window, so each case pins one rule: the drop kind, the drop effect (never move), the
+// bounded UTF-16 decode and its caps, and the split of a dropped entry list into paths and link text.
+
+#include "DroppedTextPure.h"
+
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <cstdint>
+#include <initializer_list>
+#include <string>
+#include <vector>
+
+namespace dt = smatchet::droptext;
+using dt::DropKind;
+
+namespace {
+
+std::vector<unsigned char> Utf16Le(const std::vector<std::uint16_t>& units) {
+    std::vector<unsigned char> out;
+    out.reserve(units.size() * 2u);
+    for (const std::uint16_t u : units) {
+        out.push_back(static_cast<unsigned char>(u & 0xFFu));
+        out.push_back(static_cast<unsigned char>(u >> 8u));
+    }
+    return out;
+}
+
+std::vector<std::uint16_t> Units(const char* ascii) {
+    std::vector<std::uint16_t> out;
+    for (const char* p = ascii; *p != '\0'; ++p) {
+        out.push_back(static_cast<std::uint16_t>(static_cast<unsigned char>(*p)));
+    }
+    return out;
+}
+
+bool Decode(const std::vector<unsigned char>& block, std::string& out, bool& truncated) {
+    return dt::DecodeUtf16TextBlock(block.data(), block.size(), out, truncated);
+}
+
+std::vector<std::string> Entries(std::initializer_list<const char*> list) {
+    std::vector<std::string> out;
+    for (const char* e : list) {
+        out.emplace_back(e);
+    }
+    return out;
+}
+
+} // namespace
+
+TEST_SUITE("DroppedTextPure") {
+
+    TEST_CASE("ChooseDropKind — a file list wins, any text form makes a text drop") {
+        CHECK(dt::ChooseDropKind(false, false, false) == DropKind::None);
+        CHECK(dt::ChooseDropKind(false, false, true) == DropKind::Text);
+        CHECK(dt::ChooseDropKind(false, true, false) == DropKind::Text);
+        CHECK(dt::ChooseDropKind(false, true, true) == DropKind::Text);
+        CHECK(dt::ChooseDropKind(true, false, false) == DropKind::Files);
+        CHECK(dt::ChooseDropKind(true, false, true) == DropKind::Files);
+        CHECK(dt::ChooseDropKind(true, true, false) == DropKind::Files);
+        CHECK(dt::ChooseDropKind(true, true, true) == DropKind::Files);
+    }
+
+    TEST_CASE("ChooseDropEffect — copy first, link for text only, never move") {
+        CHECK(dt::ChooseDropEffect(dt::kEffectMove, DropKind::Files) == 0u);
+        CHECK(dt::ChooseDropEffect(dt::kEffectMove, DropKind::Text) == 0u);
+        CHECK(dt::ChooseDropEffect(dt::kEffectCopy | dt::kEffectMove, DropKind::Files) == dt::kEffectCopy);
+        CHECK(dt::ChooseDropEffect(dt::kEffectCopy | dt::kEffectMove, DropKind::Text) == dt::kEffectCopy);
+        CHECK(dt::ChooseDropEffect(dt::kEffectLink, DropKind::Text) == dt::kEffectLink);
+        CHECK(dt::ChooseDropEffect(dt::kEffectLink, DropKind::Files) == 0u);
+        CHECK(dt::ChooseDropEffect(dt::kEffectCopy | dt::kEffectLink, DropKind::Text) == dt::kEffectCopy);
+        CHECK(dt::ChooseDropEffect(dt::kEffectCopy, DropKind::None) == 0u);
+        const DropKind kinds[] = {DropKind::None, DropKind::Files, DropKind::Text};
+        for (std::uint32_t mask = 0; mask < 8u; ++mask) {
+            for (const DropKind kind : kinds) {
+                CAPTURE(mask);
+                CHECK(dt::ChooseDropEffect(mask, kind) != dt::kEffectMove);
+                CHECK((dt::ChooseDropEffect(mask, kind) & ~mask) == 0u);
+            }
+        }
+    }
+
+    TEST_CASE("DecodeUtf16TextBlock — terminator, no terminator, odd and tiny sizes") {
+        std::string out;
+        bool truncated = true;
+        std::vector<std::uint16_t> units = Units("hi");
+        units.push_back(0u);
+        units.push_back(static_cast<std::uint16_t>('x'));
+        CHECK(Decode(Utf16Le(units), out, truncated));
+        CHECK(out == "hi");
+        CHECK_FALSE(truncated);
+
+        CHECK(Decode(Utf16Le(Units("https://a/b")), out, truncated));
+        CHECK(out == "https://a/b");
+        CHECK_FALSE(truncated);
+
+        std::vector<unsigned char> odd = Utf16Le(Units("hi"));
+        odd.push_back('Z');
+        CHECK(Decode(odd, out, truncated));
+        CHECK(out == "hi");
+        CHECK_FALSE(truncated);
+
+        const unsigned char one[1] = {'a'};
+        out = "stale";
+        CHECK(dt::DecodeUtf16TextBlock(one, 0u, out, truncated));
+        CHECK(out.empty());
+        CHECK(dt::DecodeUtf16TextBlock(one, 1u, out, truncated));
+        CHECK(out.empty());
+        CHECK_FALSE(truncated);
+        CHECK(dt::DecodeUtf16TextBlock(nullptr, 0u, out, truncated));
+        CHECK_FALSE(dt::DecodeUtf16TextBlock(nullptr, 4u, out, truncated));
+    }
+
+    TEST_CASE("DecodeUtf16TextBlock — the block cap") {
+        std::string out;
+        bool truncated = true;
+        const std::size_t capUnits = dt::kMaxDropTextBlockBytes / 2u;
+        std::vector<std::uint16_t> units(capUnits, static_cast<std::uint16_t>('a'));
+        CHECK(Decode(Utf16Le(units), out, truncated));
+        CHECK(out.size() == capUnits);
+        CHECK_FALSE(truncated);
+
+        units.push_back(static_cast<std::uint16_t>('b'));
+        CHECK(Decode(Utf16Le(units), out, truncated));
+        CHECK(out == std::string(capUnits, 'a'));
+        CHECK(truncated);
+
+        units.assign(capUnits - 1u, static_cast<std::uint16_t>('a'));
+        units.push_back(0xD83Du);
+        units.push_back(0xDE00u);
+        CHECK(Decode(Utf16Le(units), out, truncated));
+        CHECK(out == std::string(capUnits - 1u, 'a'));
+        CHECK(truncated);
+    }
+
+    TEST_CASE("DecodeUtf16TextBlock — a lone surrogate fails with the output cleared") {
+        std::string out = "stale";
+        bool truncated = true;
+        std::vector<std::uint16_t> units = Units("a");
+        units.push_back(0xDC00u);
+        units.push_back(static_cast<std::uint16_t>('b'));
+        CHECK_FALSE(Decode(Utf16Le(units), out, truncated));
+        CHECK(out.empty());
+
+        units = Units("a");
+        units.push_back(0xD800u);
+        units.push_back(static_cast<std::uint16_t>('b'));
+        CHECK_FALSE(Decode(Utf16Le(units), out, truncated));
+        CHECK(out.empty());
+
+        units = Units("a");
+        units.push_back(0xD800u);
+        CHECK_FALSE(Decode(Utf16Le(units), out, truncated));
+        CHECK(out.empty());
+    }
+
+    TEST_CASE("DecodeUtf16TextBlock — UTF-8 cut at 64 KiB on a code-point boundary") {
+        std::string out;
+        bool truncated = false;
+        std::vector<std::uint16_t> euros(21846u, 0x20ACu); // 3 UTF-8 bytes each: 65538 bytes
+        CHECK(Decode(Utf16Le(euros), out, truncated));
+        CHECK(out.size() == 65535u);
+        CHECK(truncated);
+        CHECK(out.compare(out.size() - 3u, 3u, "\xE2\x82\xAC") == 0);
+
+        std::vector<std::uint16_t> mixed(2u, 0x20ACu); // 6 bytes, then 16383 four-byte characters
+        for (std::size_t i = 0; i < 16383u; ++i) {
+            mixed.push_back(0xD83Du);
+            mixed.push_back(0xDE00u);
+        }
+        REQUIRE(mixed.size() * 2u < dt::kMaxDropTextBlockBytes);
+        CHECK(Decode(Utf16Le(mixed), out, truncated));
+        CHECK(out.size() == 65534u);
+        CHECK(truncated);
+        CHECK(out.compare(out.size() - 4u, 4u, "\xF0\x9F\x98\x80") == 0);
+    }
+
+    TEST_CASE("DecodeUtf16TextBlock — an unaligned input pointer") {
+        std::vector<unsigned char> block = Utf16Le(Units("https://x.atlassian.net/browse/AB-1"));
+        std::vector<unsigned char> shifted(block.size() + 1u, 0u);
+        std::copy(block.begin(), block.end(), shifted.begin() + 1);
+        std::string out;
+        bool truncated = true;
+        CHECK(dt::DecodeUtf16TextBlock(shifted.data() + 1, block.size(), out, truncated));
+        CHECK(out == "https://x.atlassian.net/browse/AB-1");
+        CHECK_FALSE(truncated);
+    }
+
+    TEST_CASE("SplitDroppedEntries — files keep their order, web links become link text") {
+        const dt::DroppedEntrySplit split = dt::SplitDroppedEntries(
+            Entries({"/home/u/a.md", "https://h/x.md", "C:\\a.md", "HTTPS://H/BROWSE/AB-1", "relative/x.md",
+                     "http://h/y", "ftp://h/z", "file:///etc/passwd", "s3+x.y-z://b"}));
+        CHECK(split.Paths == Entries({"/home/u/a.md", "C:\\a.md", "relative/x.md"}));
+        CHECK(split.LinkText == "https://h/x.md\nHTTPS://H/BROWSE/AB-1\nhttp://h/y");
+        CHECK(split.Skipped == 3u);
+        CHECK_FALSE(split.Truncated);
+    }
+
+    TEST_CASE("SplitDroppedEntries — an entry with a control byte is never a path") {
+        std::vector<std::string> entries =
+            Entries({"/home/u/a.md", "h\x01ttps://h/x", "/home/u/b\nc.md", "notes\x7F.md"});
+        entries.push_back(std::string("/home/u/c\0d.md", 15));
+        entries.push_back("relative/x.md");
+        const dt::DroppedEntrySplit split = dt::SplitDroppedEntries(entries);
+        CHECK(split.Paths == std::vector<std::string>{"/home/u/a.md", "relative/x.md"});
+        CHECK(split.LinkText.empty());
+        CHECK(split.Skipped == 4u);
+    }
+
+    TEST_CASE("SplitDroppedEntries — a malformed link entry is skipped") {
+        const std::string longUrl = "https://h/" + std::string(dt::kMaxDroppedEntryBytes - 10u + 1u, 'a');
+        const std::string maxUrl = "https://h/" + std::string(dt::kMaxDroppedEntryBytes - 10u, 'b');
+        REQUIRE(longUrl.size() == 8193u);
+        std::vector<std::string> entries = Entries({"https://h/a\nhttps://h/b", "https://h/\tx", "https://h/\x7F"});
+        entries.push_back(longUrl);
+        entries.push_back(maxUrl);
+        entries.push_back("https://h/\xC3");
+        entries.push_back("https://h/\xED\xA0\x80");
+        entries.push_back("https://h/\xC3\xA9");
+        const dt::DroppedEntrySplit split = dt::SplitDroppedEntries(entries);
+        CHECK(split.Paths.empty());
+        CHECK(split.Skipped == 6u);
+        CHECK(split.LinkText == maxUrl + "\nhttps://h/\xC3\xA9");
+        CHECK_FALSE(split.Truncated);
+    }
+
+    TEST_CASE("SplitDroppedEntries — link text stops at 64 KiB on an entry boundary") {
+        const std::string entry = "https://h/" + std::string(990u, 'k');
+        REQUIRE(entry.size() == 1000u);
+        std::vector<std::string> entries(70u, entry);
+        entries.push_back("/home/u/after.md");
+        const dt::DroppedEntrySplit split = dt::SplitDroppedEntries(entries);
+        CHECK(split.Truncated);
+        CHECK(split.LinkText.size() == 65u * 1000u + 64u);
+        CHECK(split.LinkText.size() <= dt::kMaxDroppedTextBytes);
+        CHECK(split.LinkText.compare(split.LinkText.size() - entry.size(), entry.size(), entry) == 0);
+        CHECK(split.Skipped == 0u);
+        CHECK(split.Paths == Entries({"/home/u/after.md"}));
+    }
+
+    TEST_CASE("SplitDroppedEntries — empty input") {
+        const dt::DroppedEntrySplit split = dt::SplitDroppedEntries(std::vector<std::string>());
+        CHECK(split.Paths.empty());
+        CHECK(split.LinkText.empty());
+        CHECK_FALSE(split.Truncated);
+        CHECK(split.Skipped == 0u);
+    }
+}

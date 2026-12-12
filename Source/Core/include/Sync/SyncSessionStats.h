@@ -10,6 +10,8 @@
 #include <cstdint>
 #include <string>
 
+#include "TrackerError.h"
+
 namespace smatchet {
 namespace sync {
 
@@ -47,6 +49,8 @@ struct SyncSessionStats {
     std::string Error;
     /// The error is a transport-style one (the tracker was unreachable), not the tracker's answer to the query.
     bool ErrorTransient = false;
+    /// The kind of `Error`; None when `Error` is empty.
+    TrackerErrorKind ErrorKind = TrackerErrorKind::None;
     /// The worker left neither a result nor an error of its own, and `Error` holds the fixed
     /// "cancelled or superseded" text. A worker exception keeps its own error and is not cancelled.
     bool Cancelled = false;
@@ -61,8 +65,18 @@ inline void NoteSessionEndedWithoutResult(SyncSessionStats& stats) {
     stats.Mode = "full";
     if (stats.Error.empty()) {
         stats.Error = "cancelled or superseded before a result";
+        stats.ErrorKind = TrackerErrorKind::Cancelled;
         stats.Cancelled = true;
     }
+}
+
+/// The kind recorded beside a fetch error text: None exactly when the text is empty. A failure whose backend
+/// left the kind unset is Unknown, so a reader never sees an error whose kind says there was none.
+inline TrackerErrorKind KindOfFetchError(const std::string& errorText, TrackerErrorKind classified) {
+    if (errorText.empty()) {
+        return TrackerErrorKind::None;
+    }
+    return classified == TrackerErrorKind::None ? TrackerErrorKind::Unknown : classified;
 }
 
 } // namespace sync
