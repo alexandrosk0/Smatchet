@@ -62,12 +62,27 @@ _py() {
 }
 
 # _mk_env_stub <path> — a fake exe that records the env vars the helper sets
-# into $STUB_ENV_OUT.<pid> and prints a passing ui_test.run envelope.
+# into $STUB_ENV_OUT.<pid> and prints a passing ui_test.run envelope. Like the
+# app, it writes its session log where SMATCHET_DEBUG_LOG says: a driver that
+# scans that log for leaked credentials (test-ui-jira-link-gesture.sh) fails
+# closed without one, and wants a line of the gesture as proof the UI process
+# wrote it.
 _mk_env_stub() {
     cat > "$1" <<'EOF'
 #!/usr/bin/env bash
 env | grep -E '^(SMATCHET_USER_DATA|SMATCHET_UPDATE_CHECK|SMATCHET_DB_PATH|LOCALAPPDATA|APPDATA|XDG_CONFIG_HOME)=' \
     | sort > "${STUB_ENV_OUT:-/dev/null}.$$"
+# STUB_LOG_MODE: clean (default) | nomarker (no line of the gesture) | none (no log at all);
+# STUB_LOG_EXTRA: one more line for the log.
+if [ -n "${SMATCHET_DEBUG_LOG:-}" ] && [ "${STUB_LOG_MODE:-clean}" != none ]; then
+    printf '%s\n' 'Logger file sink: stub' > "$SMATCHET_DEBUG_LOG"
+    if [ "${STUB_LOG_MODE:-clean}" != nomarker ]; then
+        printf '%s\n' 'link gesture: stub run' >> "$SMATCHET_DEBUG_LOG"
+    fi
+    if [ -n "${STUB_LOG_EXTRA:-}" ]; then
+        printf '%s\n' "$STUB_LOG_EXTRA" >> "$SMATCHET_DEBUG_LOG"
+    fi
+fi
 printf '%s\n' '{"ok":true,"command":"ui_test.run","data":{"passed":3,"failed":0,"tested":3,"log":"ok"}}'
 exit 0
 EOF
@@ -603,7 +618,9 @@ STUB
         name="$(basename "$d")"
         rm -f "$FIX"/env.*
         n=$((n + 1))
-        if ! CI="" STUB_ENV_OUT="$FIX/env" SMATCHET_EXE="$FIX/stub" SMATCHET_TEST_PORT=0 \
+        # SMATCHET_DEBUG_LOG is emptied: the stub writes its log there, and a developer's exported log file
+        # must not be the target (a driver that needs one sets its own).
+        if ! CI="" SMATCHET_DEBUG_LOG="" STUB_ENV_OUT="$FIX/env" SMATCHET_EXE="$FIX/stub" SMATCHET_TEST_PORT=0 \
             bash "$d" > "$FIX/out.$name" 2>&1 < /dev/null; then
             echo "FAIL: $name exited non-zero against a passing stub"; tail -5 "$FIX/out.$name"; bad=1; continue
         fi
@@ -617,6 +634,49 @@ STUB
     echo "ran $n driver(s)"
     [ "$n" -ge 10 ]
     [ "$bad" -eq 0 ]
+}
+
+# _lg_scan <log-mode> <extra-log-line> — runs the link-gesture driver against the stub; its output lands in
+# $FIX/out.lg and its exit status is returned.
+_lg_scan() {
+    local rc=0
+    CI="" SMATCHET_DEBUG_LOG="" STUB_LOG_MODE="$1" STUB_LOG_EXTRA="$2" STUB_ENV_OUT="$FIX/env" \
+        SMATCHET_EXE="$FIX/stub" SMATCHET_TEST_PORT=0 \
+        bash scripts/dev/test-ui-jira-link-gesture.sh > "$FIX/out.lg" 2>&1 < /dev/null || rc=$?
+    return "$rc"
+}
+
+@test "the link-gesture driver's credential scan fails closed: no log, no gesture line, a sentinel in the clear or as base64" {
+    PYTHON="$(_py)" || skip "no working python"
+    export PYTHON
+    _mk_env_stub "$FIX/stub"
+    cd "$REPO_ROOT"
+    local rc b64
+    b64="$("$PYTHON" -c 'import base64; print(base64.b64encode(b"link-gesture-sentinel@example.invalid:SENTINEL-TOKEN-7f3a").decode())')"
+    [ -n "$b64" ]
+
+    rc=0; _lg_scan clean "" || rc=$?
+    [ "$rc" -eq 0 ] || { cat "$FIX/out.lg"; false; }
+
+    rc=0; _lg_scan none "" || rc=$?
+    [ "$rc" -eq 1 ] || { cat "$FIX/out.lg"; false; }
+    grep -q "session log missing or empty" "$FIX/out.lg"
+
+    rc=0; _lg_scan nomarker "" || rc=$?
+    [ "$rc" -eq 1 ] || { cat "$FIX/out.lg"; false; }
+    grep -q "holds no line of the gesture" "$FIX/out.lg"
+
+    rc=0; _lg_scan clean "request for link-gesture-sentinel@example.invalid" || rc=$?
+    [ "$rc" -eq 1 ] || { cat "$FIX/out.lg"; false; }
+    grep -q "a sentinel credential was written to the session log" "$FIX/out.lg"
+
+    rc=0; _lg_scan clean "token=SENTINEL-TOKEN-7f3a" || rc=$?
+    [ "$rc" -eq 1 ] || { cat "$FIX/out.lg"; false; }
+    grep -q "a sentinel credential was written to the session log" "$FIX/out.lg"
+
+    rc=0; _lg_scan clean "Authorization: Basic $b64" || rc=$?
+    [ "$rc" -eq 1 ] || { cat "$FIX/out.lg"; false; }
+    grep -q "a sentinel credential was written to the session log" "$FIX/out.lg"
 }
 
 # ===========================================================================
