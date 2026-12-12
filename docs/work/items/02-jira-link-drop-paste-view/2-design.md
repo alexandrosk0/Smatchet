@@ -36,9 +36,13 @@ to `Source/Core/` unless they start with another top-level directory.
 ```
 
 Everything between the slot and the `PaneAddRequest` runs on the UI thread from latched session
-state. No new thread, no new network call, no new blocking I/O: the one configuration save is the
+state. For links: no new thread, no new network call, no new blocking I/O; the one configuration save is the
 blocking `ConfigManager::Save` already inside `switchActiveJiraSite`
 (`src/Ui/SmatchetViewsDashboardUi.cpp:1227`, the existing "persist before sync" precedent).
+**Bare keys (C10) add exactly one worker task** that reads the local cache and, in one case, makes one
+project-list call to the active, already-configured site (online, from a Jira pane, keys-only text,
+the call the project picker makes). The UI thread only starts it and polls an atomic. No host named
+by the text is ever contacted.
 
 ## Components
 
@@ -233,7 +237,7 @@ class DrawScope { public: DrawScope(); ~DrawScope(); };            // RAII: mark
 
 ```cpp
 namespace smatchet { namespace linkgesture {
-enum class Stage : std::uint8_t { Idle, AwaitEditsDrain, AwaitConsent, Commit, AwaitPane };
+enum class Stage : std::uint8_t { Idle, AwaitProjects /* C10 */, AwaitEditsDrain, AwaitConsent, Commit, AwaitPane };
 enum class Consent : std::uint8_t { None, AddSite, OpenPreferences, Cancel };
 enum class Source : std::uint8_t { Paste, Drop };
 struct FirstFetchWatch { std::string PaneId, ViewId, Query, Authority; std::vector<std::string> Keys;
@@ -256,13 +260,15 @@ FirstFetch ResolveFirstFetch(const FirstFetchWatch& w, const sync::SyncSessionSt
 }}
 ```
 
-Members (`include/Ui/SmatchetUI.h`, private), six in all:
+Members (`include/Ui/SmatchetUI.h`, private), seven in all:
 `applyPendingLinkGesture(AppController&, UiDrawSession&)`, `drawLinkGestureDialogs(UiDrawSession&)`,
 `noteLinkGesturePasteChord(UiDrawSession&)` (in `SmatchetLinkGestureUi.cpp`);
 `addOrReuseLinkView(UiDrawSession&, const jira_links::GesturePlan&, bool& outReused)` (C5);
 `linkGestureSiteSwitchSafe(AppController&, UiDrawSession&)` and
-`serviceLinkGestureWatches(AppController&, UiDrawSession&)` (in `SmatchetGridPaneWindows.cpp`, the
-TU that already includes `AppController.h`).
+`serviceLinkGestureWatches(AppController&, UiDrawSession&)` and, for C10,
+`startLinkGestureProjectLookup(AppController&, UiDrawSession&, const std::vector<std::string>& projects,
+bool keysOnly)` (all three in `SmatchetGridPaneWindows.cpp`, the TU that already includes
+`AppController.h`).
 
 **Per-frame order** (all UI thread):
 
@@ -279,7 +285,8 @@ TU that already includes `AppController.h`).
 
 1. **Idle → parse.** Build the `SiteTable` from `d.cfg` (read-only: `JiraBackends`, or the live
    `Domain` when it is empty; active index from `ActiveJiraDomain`), `ParseLinkText`,
-   `PlanGesture`. `Action == None`: stay Idle, nothing happens (B1.3). `PreferencesOnly` or
+   `PlanGesture`. *(C10: when `BareKeys` is not empty the stage `AwaitProjects` comes first: start the
+   lookup, poll its atomic once a frame, then `ResolveBareKeys` and `PlanGesture`.)* `Action == None`: stay Idle, nothing happens (B1.3). `PreferencesOnly` or
    `OfferAddSite`: `AwaitConsent`. Otherwise `AwaitEditsDrain`.
 2. **AwaitConsent.** The dialog writes `consent` and never mutates anything itself. An
    open-to-closed transition without a pick is Cancel (the Ui leaf's "a modal that keeps typed
@@ -498,6 +505,93 @@ with file-static `DialogScopeState` in `SmatchetLinkGestureUi.cpp`.
 - **Logging.** Counts, the accepted authority and the key count only. Never the text, a rejected
   token or host, an e-mail or a token.
 
+### C10. Bare issue keys *(added 2026-12-12; spec B6)*
+
+The idea in one line: **a bare key becomes a link on a configured site, so the planner, the consent
+rules, the switch rules and the commit path need no new branch.** Everything new is in front of
+`PlanGesture`: reading the keys, learning which site has the project, and turning the keys into
+`JiraLink{configuredAuthority, key}` rows.
+
+**C10.1 The scan (`jira_links`, pure).** `ParseLinkText` gains a second pass over the same bytes
+that stays outside every URL token: it finds `[A-Z][A-Z0-9_]*-[0-9]+` tokens, accepts one by the
+boundary rule of B6.1 (a fixed allow-list of bytes before and after, never a regex), runs the
+project part through `LooksLikeProjectIssueKey` and the existing `KeyWithinBounds`, and
+appends the upper-case key to `ParsedLinks::BareKeys` (at most `kMaxBareKeys` = 200 examined;
+`BareKeyCapHit` otherwise). A token that reaches the cut of a truncated text is dropped, as a URL
+is, so `BLOOP-10` is never read out of a `BLOOP-109` that was cut. `ParsedLinks::BareKeysOnly` is true
+when the text held at least one bare key and nothing but bare keys and the separators of B6.6, so
+the caller can tell "pasted a list of keys" from "a sentence that mentions `UTF-8`". The scan is one
+forward pass; its cost is linear in the 64 KiB cap, like the URL pass.
+
+**C10.2 Placing the keys (`jira_links`, pure).** `ResolveBareKeys(ParsedLinks&, const SiteTable&,
+const std::vector<SiteProjects>&) -> BareKeyResolution`. `SiteProjects{Authority, Projects}` is what
+the lookup learned: for each configured site, which of the *asked-for* project keys it has. The
+function appends `JiraLink` rows to `parsed.Links` (links first, then bare keys, both in text order)
+and returns how many keys it could not place and the project of the first one. Rules (B6.4): with
+links in the text the keys join `ChooseSiteAuthority(links, sites)` only; without links each key goes
+to the active site if that knows its project, else to the first row that does. The choice that
+`PlanGesture` made inline (active wins when any link is on it, else the first link's site) moves into
+the exported `ChooseSiteAuthority`, which both functions call: one rule, one place. Without links the row
+for a key is the active row when it knows the project, else the first row that knows it **and that
+a link could switch to** (a pure `KnownSiteVerdict`, factored out of `DecideKnownSite` so both use
+one rule), else the first row that knows it. A placed key
+carries the **configured row's authority string** (`SiteRow::Authority`), never anything from the
+text, so the trust properties of the table are unchanged. To keep `OfferAddSite` from ever arising from a
+key (the configuration can change while the gesture waits, and Commit plans again), a `JiraLink` gains
+`FromBareKey`, and `PlanGesture` drops a `FromBareKey` row whose authority is not exactly one
+configured row, counting it in `GesturePlan::BareKeysDropped`.
+
+**C10.3 Learning what a site has (Core root, worker).** `known_projects::ReadKnownProjects(request, job)`
+(`include/KnownJiraProjects.h`, `src/KnownJiraProjects.cpp`, no `AppController.h`, in the model of
+`ProjectListLookup`) fills a `shared_ptr<KnownProjectsJob>` (`Done`, `LiveAsked`, `Offline` atomics and
+the result vector, written before `Done` is released). `request` carries the site list with each
+site's `JiraSiteCacheKey`, the asked-for projects, the `ILookupCache` / `ISyncCache` handles, an optional
+backend handle and the offline flag, so the unit is testable with no `AppController`. The UI member
+`startLinkGestureProjectLookup` builds the request from `app` (`LookupCacheShared()`, the new one-line
+`SyncCacheShared()` beside it in the TU that already defines the former, `BackendShared()`,
+`IsTrackerOffline()`) and runs the reader on `LaunchBackgroundTask`, never on the UI thread; a launch
+that throws ends the gesture as "could not be checked". For each configured Jira site, keyed by `cache_keys::JiraSiteCacheKey(cfg, domain)`, it
+reads (a) the saved project list (`ILookupCache::TryGetLookup(projects/all)`, `lookup::ParseProjects`)
+and (b) the project part of every cached ticket id (`ISyncCache::GetAllTicketIds`, bounded: at most
+512 distinct projects kept, so a hostile cache cannot grow the set); it returns only the asked-for
+projects the site has. When some asked-for project is still unknown on the **active** site, the
+text is keys-only (the request says so), the tracker is not offline and the focused backend is a Jira
+one, it makes one `projects::LoadProjectList`
+call on the focused backend (the call the project picker makes; it saves the list and honours the
+lookup lifetime), sets `LiveAsked` before it starts, and adds what that returns. Offline it asks
+nothing. Every path sets `Done`, a throw included; a cache that is closed or being recreated yields
+"nothing known", never an error dialog.
+
+**C10.4 The stage (`linkgesture::Session`, UI).** A new stage `AwaitProjects` sits between
+parsing and planning: `StartGesture` parses; when `BareKeys` is not empty it starts the job (for the
+distinct projects of the keys), stores it on the session and waits; each frame the stage looks at
+`Done` (an atomic read, no future to join) and, once it is done or `kProjectWaitSeconds` (5 s) have
+passed, runs `ResolveBareKeys`, then `PlanGesture`, then `RouteAfterPlan` as before. A job that
+finishes after the deadline is ignored (the shared state outlives the session, and the late answer
+was still saved for next time). While waiting, a second gesture is refused (the text slot already
+refuses one while the stage is not Idle); `DiscardForMobile` ends the stage. Past 0.3 s with
+`LiveAsked` (which only a keys-only text can set), one info toast says the project is being looked up.
+`Session` also records `projectsTimedOut` and the job's `Offline` flag, which choose the wording of
+the keys-only warning. A text with no bare key never enters the
+stage, so the common paste path is unchanged and a text with links only costs nothing.
+
+**C10.5 Messages (`SmatchetLocalization`).** Added rows (EN/FR): the unknown-project warning
+(`link_gesture.toast.keys_unknown_project`, names the project key and tells the user how to teach Smatchet the
+project), the could-not-check warning (`link_gesture.toast.keys_unchecked_project`, for a timeout or an offline
+miss), the looking-up info toast, and a clause for the result toast ("N key(s) not opened: no project
+known on this site"). The project key shown is the grammar-checked project part of a key, never other text.
+
+**C10.6 What does not change.** `ParseHttpsAuthority`, `IsAtlassianCloudAuthority`, the consent dialog,
+`AddConsentedSite`, `PrepareCommit`'s re-plan (it plans from the already-resolved `parsed.Links`
+against the live site table), the view/pane creation and the first-fetch watches all take the rows
+as they are. Nothing in a bare key's path reads or writes credentials.
+
+**Alternatives considered.** (1) Ask the tracker for the issue on each configured site to see which has
+it: sends the user's key to every site for text that may be anything, and is slow offline; rejected.
+(2) Use only the active site: simple, but the user chose "the site whose projects include it".
+(3) Treat every `ABC-123` as a key (no project check): opens a `Links:` view for `UTF-8`; rejected by
+the user.
+
 ## Answers to the spec's open questions
 
 1. **Auth failure:** the error kind is carried into `SyncSessionStats` (C7) and read by a
@@ -555,6 +649,15 @@ Carried into the plan's verification and the `security-review` pass.
 12. X11: a `scheme://` entry is never a file; control bytes in an entry skip it.
 13. Auth detection by `TrackerErrorKind::Auth`, never by text.
 14. Logs and messages per B5.3.
+15. *(C10)* A bare key never reaches the configuration, a dialog or a message except as a key that
+    passed `LooksLikeProjectIssueKey` and `KeyWithinBounds`, in the query through `QuoteLiteral`; the
+    project key shown in the unknown-project toast is its project part. Its site is always a configured
+    row's authority, so it cannot add a site, offer one or name a new host.
+16. *(C10)* The lookup reads the cache and calls the tracker only on a worker, only for a site the
+    user configured (the active one for the live list), and never when offline; no secret is read,
+    logged or returned (the job carries project keys and authorities).
+17. *(C10)* The scan has fixed byte tables and one pass, a 200-key cap and the same truncated-cut rule
+    as URLs; the worker bounds the distinct projects it keeps.
 
 ## Risks and residuals
 

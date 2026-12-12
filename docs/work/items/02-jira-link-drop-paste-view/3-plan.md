@@ -1,6 +1,6 @@
 # 02 · Open dragged or pasted Jira links as a view — Plan
 
-Implements `2-design.md` (components C1–C9) for `1-specification.md`. Written to the shape of the
+Implements `2-design.md` (components C1–C10) for `1-specification.md`. Written to the shape of the
 plan template (`docs/plans/active/_plan-template.md`); sections that do not apply say why. Paths
 are relative to `Source/Core/` unless they start with another top-level directory.
 
@@ -22,7 +22,7 @@ site with one consented click.
 ## Approach
 
 Three pure units carry every decision made on untrusted input (`jira_links`, `droptext`,
-`linkgesture` predicates), so they are unit-tested, fuzzed and built in the TSan subset on Linux.
+`linkgesture` predicates; bare keys, C10, extend the first and add one Core-root worker unit), so they are unit-tested, fuzzed and built in the TSan subset on Linux.
 A UI-thread state machine drives the existing machinery (extra Jira sites, `PaneAddRequest`,
 `switchActiveJiraSite`, the per-pane sync) from latched session state. One new Win32 TU registers
 the OLE drop target the attachments plan specified as contract 20, widened to accept text.
@@ -51,6 +51,14 @@ Signatures are in the design; this is the list of shared surfaces that change.
    (in memory only).
 9. **Persisted configuration**: an added site is an ordinary `JiraBackends` extra with empty
    e-mail and token. No format change.
+10. *(S9)* `jira_links` gains `ParsedLinks::{BareKeys, BareKeysOnly, BareKeyCapHit}`,
+    `JiraLink::FromBareKey`, `GesturePlan::BareKeysDropped`, `SiteProjects`, `BareKeyResolution`,
+    `ResolveBareKeys`, `ChooseSiteAuthority`, `KnownSiteVerdict`, `ProjectOfKey`; `PlanGesture` keeps its signature.
+11. *(S9)* New Core-root unit `known_projects` (`include/KnownJiraProjects.h`): `KnownProjectsJob`,
+    `KnownProjectsRequest`, `ReadKnownProjects`. It reads the lookup cache and the ticket ids and may
+    write the saved project list (through `projects::LoadProjectList`, as the picker does).
+12. *(S9)* `AppController::SyncCacheShared()` (read-only accessor); `UiDrawSession` is unchanged
+    (the job lives on `linkgesture::Session`).
 
 No `ITracker*` role interface, Lua binding or new command is added.
 
@@ -84,13 +92,14 @@ No `ITracker*` role interface, Lua binding or new command is added.
 13. `src/Ui/SmatchetLinkGestureUi.cpp` — **new**, C4 and C9 (state machine steps, the two
     dialogs, the paste hook, toast composition; no `AppController.h`).
 14. `src/Ui/SmatchetViewsDashboardUi_LinkView.cpp` — **new**, `SmatchetUI::addOrReuseLinkView`.
-15. `include/Ui/SmatchetUI.h` — six private members (design C4).
+15. `include/Ui/SmatchetUI.h` — seven private members (design C4; the seventh is S9's `startLinkGestureProjectLookup`).
 16. `include/Ui/SmatchetUiSession.h` — the three session fields.
 17. `src/Ui/SmatchetUI.cpp` — `DrawScope` at the top of `Draw`; `applyPendingLinkGesture` after
     `applyPendingViewDelete`; `noteLinkGesturePasteChord` and `drawLinkGestureDialogs` at the end
     of the desktop path; `SetLinkTextDropAcceptable(false)` on the mobile path.
 18. `src/Ui/SmatchetGridPaneWindows.cpp` — the pane-add wrapper records
-    `d.lastPaneAddCreatedId`; `serviceLinkGestureWatches`; `linkGestureSiteSwitchSafe`.
+    `d.lastPaneAddCreatedId`; `serviceLinkGestureWatches`; `linkGestureSiteSwitchSafe`; and, for S9,
+    `startLinkGestureProjectLookup`.
 19. `src/Ui/SmatchetFileDrop.cpp` — `PostFileDrop` runs `SplitDroppedEntries` first.
 20. `src/Ui/SmatchetPreferencesUi_Shell.cpp`, `src/Ui/SmatchetPreferencesUi_detail.h` —
     `OpenPreferencesAtJiraSite`, `ConsumePreferencesRevealRow`, `PreferencesNoteJiraSiteAdded`.
@@ -130,6 +139,32 @@ No `ITracker*` role interface, Lua binding or new command is added.
     `.github/workflows/build-and-test.yml` — the driver joins the bucket-E loop.
 34. `scripts/dev/perf-scenario-map.json` — the new TUs map to `idle`.
 
+### Bare keys *(S9, added 2026-12-12; design C10)*
+39. `include/Tracker/JiraLinkGesturePure.h`, `src/Tracker/JiraLinkGesturePure.cpp` — `BareKeys`,
+    `BareKeysOnly`, `BareKeyCapHit`, `JiraLink::FromBareKey`, `GesturePlan::BareKeysDropped`, the
+    bare-key scan, `SiteProjects`, `BareKeyResolution`, `ResolveBareKeys`, the exported
+    `ChooseSiteAuthority` and `KnownSiteVerdict` (both extracted from `PlanGesture` /
+    `DecideKnownSite`), `ProjectOfKey`. Each function stays under the caps; the scan is its own function.
+40. `include/KnownJiraProjects.h`, `src/KnownJiraProjects.cpp` — **new**, Core root, in the model of
+    `ProjectListLookup`: `KnownProjectsJob`, `KnownProjectsRequest`, `ReadKnownProjects` (saved list,
+    cached ticket ids, one live list on the active site). No `AppController.h`.
+41. `include/AppController.h`, `src/AppController_CatalogAndFieldEdit.cpp` — one accessor,
+    `SyncCacheShared()`, beside `LookupCacheShared()` (a forward declaration of `ISyncCache`). No new
+    `AppController.h` includer: the `app-controller-fan-in` gate stays at the merge-base set.
+42. `include/Ui/LinkGestureSession.h`, `src/Ui/SmatchetLinkGestureUi.cpp` — `Stage::AwaitProjects`,
+    the job on the session, `projectsTimedOut`, the 5 s wait, the 0.3 s cue, the messages;
+    `src/Ui/SmatchetGridPaneWindows.cpp` — `startLinkGestureProjectLookup` (item 18);
+    `include/Ui/SmatchetUI.h` — its declaration (item 15). `SmatchetLinkGestureUi.cpp` gets no
+    `AppController.h` include.
+43. `src/SmatchetLocalization.cpp` — the new rows (EN/FR): unknown project, could-not-check, looking up,
+    and the result-toast clause.
+44. Tests: `tests/Core/JiraLinkGesturePure.test.cpp` (scan, resolver and re-plan tables),
+    `tests/Core/LinkGestureSession.test.cpp` (the stage, the cue, the deadline),
+    `tests/Core/KnownJiraProjects.posix.test.cpp` — **new** (the reader over a real `LocalCacheManager`,
+    offline and online with a fake backend), `tests/fuzz/fuzz_jira_link_gesture.cpp` (bare-key
+    invariants), `tests/ui/jira_link_gesture.test.cpp` (bucket-E cases below), a project-list entry in
+    the fixtures under `tests/fixtures/jira_backend/`; `tests/CMakeLists.txt` for the new tests.
+
 ### Docs
 35. *(follow-up)* `docs/plans/active/input-ux-w3-attachments-drop-paste.md` — contract 20 and items 38, 40, 41
     marked implemented by this item with the three deviations; item 39 retired; the S6b handoff
@@ -140,6 +175,9 @@ No `ITracker*` role interface, Lua binding or new command is added.
     `grill-with-docs` pass confirms them.
 38. `Source/Core/src/Tracker/README.md` and the Ui orientation, where the subsystem-docs gate asks
     for a touch.
+45. *(S9)* `docs/CONTEXT.md` (*Link gesture* now also covers bare keys; the new term *Known project*),
+    `docs/guides/keyboard-shortcuts.md` (a clipboard holding a known project's key opens it), and
+    `QA.md` regenerated from § QA at the end of S9.
 
 ## Existing utilities reused
 
@@ -167,8 +205,10 @@ N/A — nothing is extracted or split; all logic goes to new TUs.
 
 - **Pillar 1:** with no gesture pending the cost is two reads at the top of `Draw` and, at its
   end, two modifier-key reads plus one flag write. No per-cell or per-row code is touched.
-- **Pillar 2:** no new blocking call. The only save is the existing blocking `ConfigManager::Save`
-  inside `switchActiveJiraSite`. The OLE target calls into the drag source (`QueryGetData` at
+- **Pillar 2:** no new blocking call on the UI thread. The only save is the existing blocking
+  `ConfigManager::Save` inside `switchActiveJiraSite`. *(S9)* The bare-key lookup is one worker task
+  (cache reads and, for a keys-only text online, one project-list call to the active site); the UI
+  thread starts it and polls an atomic, with a 5 s bound and a 0.3 s cue. The OLE target calls into the drag source (`QueryGetData` at
   `DragEnter`, one `GetData` at the drop), on the UI thread as the protocol requires, each marked
   with its `est-latency`; the OS drag cursor is the cue. The new pane shows the grid's normal
   loading cue.
@@ -176,7 +216,9 @@ N/A — nothing is extracted or split; all logic goes to new TUs.
   fuzzed; the OLE data object is treated as hostile (design § Trust boundary checklist).
 - **Pillar 4:** both dialogs are keyboard-complete through the dialog scope (Esc, Enter, Tab).
 - **Pillar 6:** the view and pane exist offline and show cached rows; no loading-only state is
-  added; adding a site offline is a configuration write only.
+  added; adding a site offline is a configuration write only. *(S9)* Offline, a bare key is decided
+  from the saved project list and the cached ticket ids; a failed or missing answer is "could not be
+  checked", never cached as "unknown", and a live list that fails keeps the saved one.
 
 ## Perf-review-system gates
 
@@ -232,6 +274,12 @@ seam). S6–S7 are the follow-up's, with item 35, the Windows part of item 28 an
   header. `security-review` before the PR is marked ready.
 - **S7 — standalone host** *(follow-up, not this PR)*. Owner: Standalone (light zone, no leaf). Write set: items 22–25.
   Order: after S6.
+- **S9 — bare keys** *(added 2026-12-12, same branch and PR)*. Owner: Tracker (scan, resolver) and Ui
+  (stage), with one new `AppController` TU. Write set: items 39–44. Decisions: design C10 as written;
+  a key becomes a link on a configured row's authority; the lookup is a worker job polled by an
+  atomic; the live project list is asked only for the active site, online, from a Jira focused
+  pane. Order: after S5. `code-review` and `security-review` on the delta; the amended spec,
+  design and plan go through the panel's pre gate before any code.
 - **S8 — docs.** Items 35–38; `Spawned.md`; `QA.md` generated from § QA at implementation end.
 
 Every slice ends with the gates this tier can run (`test-lint-rules.sh --diff origin/develop`,
@@ -247,7 +295,7 @@ Bucket letters per the `test-authoring` skill.
 |---|---|---|
 | A1 | E `Paste_TwoFirstSiteLinks_CreatesViewAndFocusedPane`, `Paste_FromNonGridWindow_OpensView`; A parser tables | Paste |
 | A2 | E `Paste_WithActiveCell_DoesCellPaste_NoView`, `Paste_InTextField_InsertsText_NoView`, `Paste_InCodeViewer_KeepsViewerPaste_NoView`, `ShiftInsert_SameGating`; A `GridHasNoSelection` | Paste |
-| A3 | E `Paste_NoJiraLink_NoChange`, `Drop_TextWithoutLink_Silent`, `Drop_MdFile_OpensPlanDocs`, `Drop_FileOverTestZone_ZoneClaims` (the test registers a zone through `FileDropZone`; no production zone exists until the attachments plan's S7a/S7b); A `SplitDroppedEntries` table (non-URL paths pass through unchanged, in order) | — |
+| A3 | E `Paste_NoJiraLink_NoChange` (text with no key either), `BareKeys_UnknownProjectInSentence_NoViewNoToast`, `Drop_TextWithoutLink_Silent`, `Drop_MdFile_OpensPlanDocs`, `Drop_FileOverTestZone_ZoneClaims` (the test registers a zone through `FileDropZone`; no production zone exists until the attachments plan's S7a/S7b); A `SplitDroppedEntries` table (non-URL paths pass through unchanged, in order) | — |
 | A4 | E `UnknownCloudHost_Consent_NoCallBeforeAdd_ThenAddSiteSavesExtra` (the `RequestedDomainLog` recorder: empty for the host before, present after; configuration unchanged before) | Second site |
 | A5 | A host table (user-info, suffix, bare `atlassian.net`, IPv4, IPv6 literal, port, punycode, trailing dot, `%`, backslash, upper case, 253+ bytes, embedded control bytes, `http`); A plan table incl. first site not Cloud and two sites differing only by port (`AmbiguousSite`); fuzz invariants; E `UnknownNonCloudHosts_NoAddSite_NoConfigWrite` | — |
 | A6 | A site-choice table; E `TwoSites_ActiveWins_OthersReported` | — |
@@ -258,6 +306,13 @@ Bucket letters per the `test-authoring` skill.
 | A11 | Perf PR-fast `idle` | — |
 | A12 | E `OpenPreferences_FromUnknownHost_NoPrefill`, `KnownSelfHostedInheritingRow_SwitchRefused`; A plan table | — |
 | A13 | E `KnownSiteSwitch_WithPendingGridEdits_WaitsThenGivesUp` (the fixture holds `updateIssueFields`; the test asserts no switch before the hold is released, and the give-up after 2.0 s of clock time) | — |
+| A14 | A scan table; A resolver table; A worker over a real cache (`AppControllerKnownProjects.posix.test.cpp`: ticket ids and a saved list, offline); E `BareKey_KnownFromCache_OpensView`, `BareKey_Offline_KnownFromSavedList_OpensView`, `TextDropThroughSeam_BareKey_OpensView` | Bare keys |
+| A15 | A scan boundary table (`UTF-8`, `SHA-256`, `COVID-19` in a sentence, `ABC-123-456`, `browse/BLOOP-109`); E `BareKeys_UnknownProjectInSentence_NoViewNoToast`, `BareKeyOnly_UnknownProject_WarnsOnce` | Bare keys |
+| A16 | E `BareKey_NeverCallsOrWritesUnknownHost` (the `RequestedDomainLog` recorder and a configuration compare); A plan table: a bare-key row whose row was removed before Commit is dropped, never `OfferAddSite` | — |
+| A17 | A resolver table (chosen site knows / does not know; unknown chosen host; two sites); E `ResultToast_NamesCountHostAndLeftOuts` extended with one left-out bare key | Bare keys |
+| A18 | A resolver and plan table (known only on a non-active site; inheriting row; a later row with its own account preferred over an unusable earlier one); E `BareKey_KnownOnlyOnOtherSite_SwitchesLikeALink` | Bare keys |
+| A19 | fuzz `fuzz_jira_link_gesture` (bare keys ≤ 200, every key matches the key shape, none touches a cut) ; A cap and cut tables | — |
+| A20 | A session test with a gated job and the clock (the stage ends at the deadline, late `Done` ignored, the cue after 0.3 s only with `LiveAsked`, the could-not-check wording after a timeout and offline); review of the UI path for no I/O | — |
 
 Further bucket-E cases: `FirstAnswerFewerKeys_ToastsFoundNofM`, `FirstAnswerNone_ToastPointsAtPreferences`,
 `QueryRejectedOnFirstFetch_Toasts`, `OpenPreferences_KnownHost_RevealsRow`,
@@ -297,6 +352,8 @@ Claims the design could not verify where it was written, and who settles each.
 | 10 | The `RenderPre` hook fires under the Unreal host | QA Unreal |
 | 11 | *(follow-up)* No assertion when the process exits early with the target registered | the follow-up's QA |
 | 12 | What a Cloud site answers to the first site's key when the account has no access there (401/403, or an empty result) | QA Second site; both outcomes have a message |
+| 13 | *(S9)* `projects::LoadProjectList` on the focused backend is safe from a worker (the project picker does exactly this: `SmatchetProjectPicker.cpp` `StartAllProjectsFetch`) | Code read at the start of S9 |
+| 14 | *(S9)* `ISyncCache::GetAllTicketIds` over a large cache is bounded work on a worker (one `SELECT id … WHERE backend_key`) and `ILookupCache::TryGetLookup` is safe while the cache is being recreated (both return empty or throw, never crash; the reader catches) | Code read, and the reader's test with a closed cache |
 | — | *Settled 2026-12-11:* Jira Cloud returns the existing issues, with no error, for a `key in (…)` query that also names a missing key | read-only probe of a Cloud site |
 
 ## QA
@@ -312,10 +369,18 @@ the messages. Everything else in the specification is covered by the automated c
 - With the Views window focused (not a grid), paste an issue link: the view opens in a new pane.
 - Go offline, paste a link to an issue you opened earlier: the pane opens and shows the cached row with its freshness cue.
 
+### Bare keys
+
+- Online, copy `BLOOP-109`, where `BLOOP` is a project on your **active** site that you have never opened in Smatchet, and press Ctrl+V with no cell selected: a short "looking up" toast may show, then a `Links: BLOOP-109` view opens in a new pane and the toast names the key and your site.
+- Paste a sentence that mentions `UTF-8` and `SHA-256`, online: nothing happens, no message and no "looking up" toast.
+- Paste `NOPE-1` alone (a project no site of yours has): one warning toast says no Jira site you use is known to have `NOPE`.
+- Paste `BLOOP-109` after going offline (the project opened earlier): the pane opens and shows the cached row with its freshness cue.
+
 ### Second site
 
 - Paste a link to an Atlassian Cloud site Smatchet is not set up for, where your account has access, and choose **Add site**: the site appears under Preferences > Tracker as an additional site with empty e-mail and token, the toast says the site was added and is now active, and the view shows the issue.
 - With two sites set up, make the first active and paste a link to the second: the active site switches, the other Jira panes follow, and the toast says so.
+- With two sites set up, make the first active and paste a bare key of a project you have already opened on the **second** site (through its project picker or a view), where the second site has its own e-mail and token, or both are Atlassian Cloud: the active site switches and the toast says so.
 - Paste a link to an Atlassian Cloud site where your account has no access and choose **Add site**: either the dialog says the key was not accepted and **Open Preferences** brings that site's row into view, or the toast says none of the issues were found and points at that site's e-mail and API token.
 
 ### Linux drag
@@ -344,6 +409,9 @@ Deferral residue-sweep: before close, grep `**/CONTEXT*.md`, `docs/adr/`, the ag
 prompts and `docs/self-improvement/categories/` for references to anything deferred here.
 
 ## Implementation log
+
+- **S9 (bare keys): not started.** Specification B6, design C10 and this plan's items 39–45 were added on
+  2026-12-12 at the user's request after the first QA pass; the item cannot close until S9 lands.
 
 - S1–S4 · parser and planner (`jira_links`), drop helpers (`droptext`), `Views::AddOrFindInBucket`, the fetch error kind in the pane's stats, the test seams (`RequestedDomainLog`, `fetchErrorKind`, the `updateIssueFields` hold), two fuzz targets.
 - S5 · the text slot and seam (`Ui/SmatchetLinkGesture.h`), the session data and its pure predicates (`Ui/LinkGestureSession.h`), the drop split in `PostFileDrop`, the stage machine with its two dialogs and the paste hook (`SmatchetLinkGestureUi.cpp`), the link view (`SmatchetViewsDashboardUi_LinkView.cpp`), the site-switch guard and the first-fetch watches (`SmatchetGridPaneWindows.cpp`), the Preferences helpers, the `link_gesture.*` strings (English and French), the session doctest, the bucket-E group `JiraLinkGesture` with its driver and CI loop entry, the perf map rule and the keyboard guide.

@@ -37,6 +37,7 @@ Asked and answered before this spec was drafted (2026-12-11):
 | What is the "new view"? | A **saved view** in the Views list, opened in a **new grid pane**. |
 | When does Ctrl+V open it? | Only when **no text field is active and the grid has no cell selection**. Otherwise Ctrl+V keeps its present meaning (text paste, grid cell paste). Text needs to *contain* a Jira link; it need not be links only. |
 | Dragging a link from a browser on Windows? | This item builds the Windows OLE drop target for dragged text and URLs. **Changed 2026-12-11:** another session is building the attachments plan's file drop target (slice S6b, plan lock `att-w3-s6b-drop-target`) in the same files, so the user moved the Windows link drag to a follow-up that widens that target once it has merged. This item delivers paste, the Linux/X11 drop and the text-drop seam the follow-up will feed. |
+| Should a bare issue key such as `BLOOP-109` work too? *(asked 2026-12-12, after the first QA pass)* | **Yes**, by paste and through the text-drop seam (the Windows follow-up feeds it; GLFW on X11 delivers no dragged text, B6.8). A bare key has no host, so it opens on a site the user **already has**, the one **whose projects include it** (B6). It counts only for a project that site is **known to have**, so ordinary text such as `UTF-8` or `SHA-256` does nothing. In text that also holds a Jira link, the bare keys **join the site the links chose**. |
 
 ## Decisions proposed by the design, signed off
 
@@ -55,6 +56,9 @@ written; P5 was changed by the user and reads as decided below.
 | P7 | The view's query lists its keys **sorted**, so the same set of links reuses the same view in any order. | Otherwise the same links pasted in another order make a second view. |
 | P8 | The message that says what happened appears **when the pane opens**; a second one follows only if Jira returned fewer issues than were asked for. | Waiting for the answer would mean no message for up to 90 s offline. |
 | P9 | *(Moves with the Windows follow-up; not built in this item.)* On Windows, a drop of **more than 256 files** at once is refused, and a file list in the pre-Unicode form is refused. | The drop target must read the file list itself; 256 is the limit the attachments plan already set. No current source is known to use the old form. |
+| P11 | *(added 2026-12-12)* Bare keys are matched **upper case only**, between the byte sets of B6.1, and a key never counts inside a word, a path or a longer dashed token. | Lower-case or embedded matches would turn ordinary text (`e-mail-12`, `foo/ABC-1`) into opened views. The project check is the second guard, not the first. |
+| P12 | *(added 2026-12-12)* A live project list is asked **only** for the active site, online, from a Jira pane, and only for a text of bare keys only. | Prose that mentions `UTF-8` must never cost a request or show a cue; a site the user has not made active is not contacted because of a key. |
+| P13 | *(added 2026-12-12)* Limits: 200 bare keys examined, 512 distinct projects kept per site by the lookup, a 5 s wait, a 0.3 s cue. | Same order of bounds as the link caps; a lookup that is slow degrades to "could not be checked", never a stall. |
 | P10 | A link to a configured site is not followed when **two configured sites share its host and differ only by port**; the dialog offers Open Preferences. | The existing site switch selects by host without the port, so it could pick the wrong one of the two. |
 
 ## Terms
@@ -73,7 +77,10 @@ written; P5 was changed by the user and reads as decided below.
 - **Atlassian Cloud host** — an authority of the exact shape `<label>.atlassian.net`: one label of
   lower-case ASCII letters, digits and hyphens (not starting `xn--`), then the literal suffix; no
   port.
-- **Link gesture** — one drop or one paste that carries at least one Jira link.
+- **Link gesture** — one drop or one paste that carries at least one Jira link or, since B6, at
+  least one bare issue key of a project a configured site is known to have.
+- **Bare key** — an upper-case issue key written without a link, `BLOOP-109` (B6.1).
+- **Known project** — a project key a configured site is known to have (B6.3).
 
 ## Behaviour
 
@@ -88,7 +95,9 @@ written; P5 was changed by the user and reads as decided below.
    field (or other widget that takes text input) is active; no modal dialog is open; and, when the
    focused window is a grid pane, that grid has no active cell, no cell range and no selected rows.
    The focused window need not be a grid. Paste works in every host, the Unreal plugin included.
-3. A candidate that holds **no** Jira link is not a link gesture and changes nothing: a paste does
+3. A candidate that holds **no** Jira link, no bare key of a known project, and is not a text of
+   bare keys only (B6.6, the one case that shows a warning) is not a link gesture and changes
+   nothing: a paste does
    what it does today, and a dropped file goes where it goes today (drop zones, then Plan Docs).
    A dropped item that is a URL (it has a `scheme://`) is never treated as a file; with no Jira
    link in it, it is ignored without a message. A dropped item that holds a control character is
@@ -182,6 +191,64 @@ written; P5 was changed by the user and reads as decided below.
 3. No message, dialog or log line of this feature contains an e-mail address, any part of a token,
    the pasted or dropped text, or a host that failed the checks.
 
+### B6. Bare issue keys *(added 2026-12-12)*
+
+1. A **bare key** is a project key and a number written without a link, upper case: `BLOOP-109`. It
+   counts only when it stands alone: the byte before it is the start of the text, white space or one
+   of `( [ { < " ' , ; :`, and the byte after it is the end, white space or one of
+   `) ] } > " ' , ; : . ! ?`. A key inside a word, after a `/` or `.` (`browse/BLOOP-109`,
+   `host.BLOOP-109`), followed by more dash-and-letters (`ABC-123-456`) or inside any URL is not a
+   bare key. The key shape and caps are those of a link's key (project part 64 bytes, number 10
+   digits; the project part must pass the same issue-key check).
+2. A bare key names no host, so **nothing in the text can add a site, switch to a host the user has
+   not configured, or send anything to a new host**. It opens only on a configured Jira site, and
+   the site's account is the one already saved for it. No bare key ever offers **Add site**. B2.3's
+   rules for switching to a known site apply unchanged, so the Preferences-only form of the B3 dialog
+   (**Open Preferences** / **Cancel**) is still what a key on an inheriting or ambiguous row shows;
+   B6.4 avoids choosing such a row when another usable one has the project.
+3. **Known project.** A configured site is known to have a bare key's project (the part before the
+   dash) when any of these holds, read without blocking the UI thread and without any request
+   for the first two: (a) the project list that site's project picker last saved holds it; (b) a
+   ticket of that project is in that site's local cache; (c) *the active site only*, and only when
+   the tracker is online, the focused pane is a Jira pane, **and the text holds nothing but bare keys
+   and separators** (B6.6): the site's live project list holds it (the list is saved for next
+   time, like the picker's). So a sentence that merely mentions `UTF-8` is decided from (a) and
+   (b) alone and never costs a request. A site other than the active one is never asked. Offline,
+   (a) and (b) alone decide.
+4. **Which site.** With **no Jira link** in the text: the active site if it is known to have the
+   key's project, else the first configured site, in Preferences order, that is **and that a link
+   could switch to** (B2.3: not an inheriting non-Cloud row, not an ambiguous host); a row that
+   knows the project but could not be switched to is used only when no other row does. Keys that land
+   on different sites follow B2.1: one site (the active one if any key is on it), the others
+   reported. With **links** in the text: a bare key joins the site B2.1 chose for the links, if
+   that site is configured and known to have the key's project; otherwise it is counted as not
+   opened and the message says so (B6.6). A bare key is never what chooses an unknown site.
+5. Bare keys and link keys share one query: both are de-duplicated together, links first in text
+   order and then bare keys in text order, within the same 511-byte query cap. At most 200 bare keys
+   are examined.
+   A key's row is re-checked when the gesture commits (the configuration may have changed during the
+   wait): a bare key whose site is no longer exactly one configured site is dropped and counted as
+   not opened. It never turns into an **Add site** offer.
+6. **Messages.** The result toast of B5.1 also counts bare keys that were left out, with the reason
+   in one word: no project known on this site. A text that holds **nothing but bare keys and
+   separators** (white space, commas, semicolons) and none is known on any site produces one
+   warning toast naming the project key of the first (`BLOOP`). When every lookup answered, it
+   says no Jira site you use is known to have it and points at opening a view of that project
+   once. When the answer could not be had (the tracker is offline and the local data does not
+   know it, or the lookup passed its wait), it says the project could not be checked and to try
+   again online. Any other text with unknown keys, `UTF-8` in a sentence for instance, produces no
+   message and changes nothing.
+7. **The wait.** The lookup of B6.3 runs on a worker. The gesture waits for it without blocking a
+   frame, and gives up after 5 s (the late answer is still saved, and the message is the "could not
+   be checked" one of B6.6). Only a text of bare keys only can ask for a live list, so only it can
+   wait long enough to need the cue: once the wait passes 0.3 s with a live list being asked for,
+   one toast says the project is being looked up. A second gesture is refused while one waits, as
+   in B1.6.
+8. **Delivery.** In this item bare keys arrive by paste and through the `PostLinkTextDrop` seam
+   (the text-drop seam the Windows follow-up feeds). GLFW on X11 delivers no dragged text, and a
+   dropped entry that is not a URL stays a path, as in B1.3, so an X11 drop of the bare words
+   `BLOOP-109` is not a bare key.
+
 ## Out of scope
 
 - Two Jira sites visible side by side, and therefore one gesture opening links from two sites
@@ -191,8 +258,9 @@ written; P5 was changed by the user and reads as decided below.
 - Dropping a `.url` / `.webloc` / `.desktop` shortcut **file**.
 - Reusing the saved key for a self-hosted Jira host, in any flow started from a link.
 - A temporary (unsaved) view kind; pruning old `Links:` views; a view that remembers its site.
-- Bare issue keys with no URL (`PROJ-12` typed or pasted): the grid's search box already jumps to a
-  key.
+- Bare issue keys in lower case (`bloop-109`), keys of a project no configured site is known to have,
+  and adding a site from a bare key. *(Bare upper-case keys of a known project are in scope since
+  2026-12-12: B6.)*
 - **The Windows link drag.** Windows refuses a link dragged from a browser until the window has an
   OLE drop target that accepts text. That target is being built now, for files only, by the
   attachments plan's slice S6b. Widening it to dragged text and URLs (the design's C8) is a
@@ -209,7 +277,8 @@ Each is checkable; the plan maps each to a test bucket.
   `key in (…)` query for both keys and opens it in a new focused pane.
 - **A2** The same text pasted while a grid cell is active performs today's cell paste and creates
   no view; pasted while a text field is active it is inserted as text and creates no view.
-- **A3** Text with no Jira link changes nothing in either gesture; a dropped file is routed exactly
+- **A3** Text with no Jira link, no bare key of a known project and not a keys-only text (B6.6)
+  changes nothing in either gesture; a dropped file is routed exactly
   as today (to a drop zone that claims it, else to Plan Docs, where a `.md` file opens).
 - **A4** A link on an unknown Atlassian Cloud host opens the consent dialog. Before **Add site** no
   tracker call is made with that host as its domain (recorded by the deterministic backend) and the
@@ -239,6 +308,30 @@ Each is checkable; the plan maps each to a test bucket.
   unchanged, and a known self-hosted site with empty credentials is not switched to.
 - **A13** With grid edits waiting to be sent, a gesture that would change the active site does not
   switch before they are sent.
+- **A14** *(B6)* Pasting `BLOOP-109`, with no text field active and no grid selection, where the active
+  site's local cache holds a `BLOOP` ticket, creates one saved view whose query is
+  `key in ("BLOOP-109")` and opens it in a new pane; the toast names the key count and the site's host.
+  The same holds offline, for a project known from the saved project list, and when the text
+  arrives through the text-drop seam.
+- **A15** *(B6)* `Fixed UTF-8 handling, see SHA-256 and COVID-19.` pasted, where no site is known to have
+  `UTF`, `SHA` or `COVID`, opens nothing and shows no message; `FOO-1` alone, unknown on every
+  site, opens nothing and shows the warning of B6.6.
+- **A16** *(B6)* No bare key makes a tracker call to a host that is not already configured, writes
+  the configuration or offers **Add site**, including when the configuration changes while the
+  gesture waits (recorded by the deterministic backend and a configuration compare).
+- **A17** *(B6)* In text that holds a link and bare keys, a bare key of a project the chosen site is known
+  to have joins that site's single view; one the chosen site is not known to have is counted
+  as not opened. A bare key never picks the site.
+- **A18** *(B6)* A bare key whose project only a configured, non-active site is known to have switches to
+  that site by the same rules as a link (a site that would inherit the first site's account is
+  not switched to unless both are Atlassian Cloud hosts); when a later configured site that has
+  its own account also has the project, that one is chosen instead (B6.4).
+- **A19** *(B6)* The bare-key scan is bounded and linear (fuzzed): 200 keys examined, a key touching the
+  cut of a truncated text dropped, no input makes it hang or crash.
+- **A20** *(B6)* The lookup never reads a database or sends a request on the UI thread; a lookup that has
+  not answered after 5 s ends the gesture without a stalled frame, with the "could not be checked"
+  message when the text was keys only and no message otherwise; the "looking up" toast shows only
+  for a keys-only text with a live list being asked for, never for a sentence.
 
 ## Open questions handed to design
 
