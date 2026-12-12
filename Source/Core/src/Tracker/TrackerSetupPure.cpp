@@ -39,6 +39,44 @@ bool CredentialFieldsComplete(const TrackerConfig& cfg) {
 
 bool NeedsSetup(const TrackerConfig& cfg) { return !cfg.BackendHasBeenReachable || !CredentialFieldsComplete(cfg); }
 
+std::string FirstMissingCredentialField(const TrackerConfig& cfg) {
+    // Mirrors ConfigManager::BackendCredentialsPresent field for field (a test pins the two
+    // together), in the order the Tracker page draws the rows.
+    const std::string backend = ConfigManager::NormalizeViewsBackendKey(cfg.TrackerType);
+    if (backend == "Plane") {
+        if (cfg.PlaneUrl.empty()) {
+            return "plane_url";
+        }
+        if (cfg.PlaneWorkspaceSlug.empty()) {
+            return "plane_workspace";
+        }
+        return cfg.PlaneApiKey.empty() ? "plane_api_key" : std::string();
+    }
+    if (backend == "GitHub") {
+        if (cfg.GitHubPat.empty()) {
+            return "github_pat";
+        }
+        if (cfg.GitHubOwner.empty()) {
+            return "github_owner";
+        }
+        return cfg.GitHubRepo.empty() ? "github_repo" : std::string();
+    }
+    if (backend == "Linear") {
+        if (cfg.LinearApiKey.empty()) {
+            return "linear_api_key";
+        }
+        return (cfg.LinearTeamId.empty() && cfg.LinearTeamKey.empty()) ? "linear_team" : std::string();
+    }
+    if (cfg.Domain.empty()) {
+        return "domain";
+    }
+    return cfg.ApiToken.empty() ? "api_token" : std::string();
+}
+
+bool FirstRunMenuLocked(const TrackerConfig& cfg, bool skippedThisSession) {
+    return !cfg.BackendHasBeenReachable && !skippedThisSession;
+}
+
 std::string CredentialFingerprint(const TrackerConfig& cfg) {
     const std::string backend = ConfigManager::NormalizeViewsBackendKey(cfg.TrackerType);
     std::uint64_t h = kFnvOffsetBasis;

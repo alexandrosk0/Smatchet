@@ -37,9 +37,7 @@ A re-check of every finding in `docs/audits/INPUT_UX_AUDIT.md` against `origin/d
 **Preferences**
 
 - **#75 longer term** (the finding is done; this is its optional follow-up): the Assistant page still has its own Save/Discard row (`RenderAssistantSaveDiscard`, SmatchetPreferencesUi_Assistant.cpp); move it onto the shared staged path.
-- **#76** (open, effort M): Gate Test on CredentialFieldsComplete(probeCfg) with a tooltip naming the blank field, add a combined Connect and a "credentials changed since last test" cue (SmatchetPreferencesUi.cpp).
 - **#78** (open, effort M): Call FindKeybindingConflict before commit (Replace / Keep both / Cancel), per-row reset to KeybindingsConfig::Defaults(), PushUndoable on Clear and "x" (SmatchetPreferencesUi_Keybindings.cpp).
-- **#83** (open, effort M): Add a session-scoped "Skip for now (read-only)" button in DrawTrackerFirstRunExplainer that lifts the menu gate (SmatchetPreferencesUi.cpp, SmatchetUI_MainMenu.cpp).
 
 **Cross-cutting keyboard and dialogs**
 
