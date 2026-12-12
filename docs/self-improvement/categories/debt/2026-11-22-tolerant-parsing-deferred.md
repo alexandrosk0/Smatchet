@@ -1,12 +1,8 @@
-- 2026-11-22 · input-ux-w2-tolerant-parsing · [debt] · P3 — Tolerant parsing leftovers: p4 path probes and a bare-number preference
+- 2026-11-22 · input-ux-w2-tolerant-parsing · [debt] · P3 — Tolerant parsing leftover: a bare-number preference
 
 Details:
-`docs/plans/input-ux-w2-tolerant-parsing.md` (Wave 2 piece 4.5, PR #2441) left these out; the files that held the
-first two are no longer locked:
+`docs/plans/input-ux-w2-tolerant-parsing.md` (Wave 2 piece 4.5, PR #2441) left these out:
 
-- **#82 / #128, p4 path checks:** a file-existence probe, Browse, Detect and Test (`p4 -V`) for the p4 paths. Each
-  needs a worker-thread probe (Pillar 2) and a native file-dialog seam; the PR did the trim, unquoting and shape
-  checks only.
 - **Bare-number unit preference (#38):** `BareNumberUnit` is a parser parameter, and every caller passes
   `Minutes`; a Preferences row would let a user pick hours.
 

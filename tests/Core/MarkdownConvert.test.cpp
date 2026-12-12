@@ -323,3 +323,14 @@ TEST_CASE("MarkdownToHtml: special characters are HTML-escaped") {
     CHECK(Html("5 < 6 & 7 > 4") == "<p>5 &lt; 6 &amp; 7 &gt; 4</p>");
     CHECK(Html("Tom & Jerry") == "<p>Tom &amp; Jerry</p>");
 }
+
+// Mention token (docs/plans/input-ux-w3-description-templates.md § S1): Plane gets plain `@Name`, never a link to
+// the `mention:` pseudo-scheme.
+TEST_CASE("MarkdownToHtml: a mention token is written as escaped plain @Name") {
+    const std::string html = Html("hi [@Jo <D>](mention:abc) and [x](https://e.com)");
+    CHECK(html.find("@Jo &lt;D&gt;") != std::string::npos);
+    CHECK(html.find("mention:") == std::string::npos);
+    CHECK(html.find("href=\"https://e.com\"") != std::string::npos);
+    CHECK(Html("[@**Jo**](mention:a%b)").find("<strong>") == std::string::npos);
+    CHECK(Html("[@**Jo**](mention:a%b)").find("@Jo") != std::string::npos);
+}

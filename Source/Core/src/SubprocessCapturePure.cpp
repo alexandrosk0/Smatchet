@@ -93,6 +93,15 @@ std::string QuoteArgvWindows(const std::string& arg) {
     return out;
 }
 
+std::string BuildCommandLineWindows(const std::string& argv0, const std::vector<std::string>& args) {
+    std::string cmd = QuoteArgvWindows(argv0);
+    for (size_t i = 0; i < args.size(); ++i) {
+        cmd.push_back(' ');
+        cmd.append(QuoteArgvWindows(args[i]));
+    }
+    return cmd;
+}
+
 std::string QuoteArgvPosix(const std::string& arg) {
     if (arg.empty()) {
         return std::string("''");

@@ -160,3 +160,27 @@ TEST_CASE("BuildPlan — horizontal rule emits kHr") {
     }
     CHECK(hrCount == 1);
 }
+
+// Mention token (docs/plans/input-ux-w3-description-templates.md § S1): the run keeps its href and is flagged
+// non-opening, so RenderPlan never hands it to the link-open path.
+TEST_CASE("BuildPlan — a mention run keeps its href and is non-opening") {
+    PreviewPlanPtr planPtr = MakePlan();
+    BuildPlan("hi [@Jo Doe](mention:abc) and [x](https://e.com)", *planPtr);
+    REQUIRE_FALSE(planPtr->blocks.empty());
+    bool sawMention = false;
+    bool sawUrl = false;
+    for (const auto& run : planPtr->blocks[0].runs) {
+        if (run.href == "mention:abc") {
+            sawMention = true;
+            CHECK((run.marks & kMarkLink) != 0);
+            CHECK(run.text.find("@Jo") != std::string::npos);
+            CHECK(IsNonOpeningHref(run.href));
+        }
+        if (run.href == "https://e.com") {
+            sawUrl = true;
+            CHECK_FALSE(IsNonOpeningHref(run.href));
+        }
+    }
+    CHECK(sawMention);
+    CHECK(sawUrl);
+}

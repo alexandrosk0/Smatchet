@@ -1539,7 +1539,7 @@ Re-derived on 2026-12-06 against `origin/develop` 1c877f693 by reading the code 
 
 | | Done | Partly | Open |
 |---|---:|---:|---:|
-| All 142 findings | 86 | 21 | 35 |
+| All 142 findings | 88 | 19 | 35 |
 
 Not done yet, by owner:
 
@@ -1568,7 +1568,6 @@ Not done yet, by owner:
 | #71 | Open | `docs/self-improvement/categories/debt/2026-11-22-gesture-keys-deferred.md` |
 | #78 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #81 | Open | `docs/self-improvement/categories/debt/2026-11-22-dialog-contract-deferred.md` |
-| #82 | Partly | `docs/self-improvement/categories/debt/2026-11-22-tolerant-parsing-deferred.md` |
 | #85 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #90 | Partly | `docs/self-improvement/categories/debt/2026-11-22-drafts-undo-deferred.md` and `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #91 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
@@ -1590,7 +1589,6 @@ Not done yet, by owner:
 | #123 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #124 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #126 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #128 | Partly | `docs/self-improvement/categories/debt/2026-11-22-tolerant-parsing-deferred.md` |
 | #129 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #130 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #133 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
@@ -1606,3 +1604,4 @@ Closed on 2026-12-06 by the clean-up PR (#2660): #53 (a filled field loses its m
 Closed on 2026-12-08 by the command-palette PR (#2665): #17 (an argument form whose fields are hinted by each parameter's description, with combos for enum and true/false values, Back to the list and a Run that says which values are missing), #18 (an outside click closes the palette unless the form holds entered values), #19 (Up/Down wrap, PageUp/PageDown and Ctrl+Home/Ctrl+End move through the list), #21 (an empty result says so and offers to search all commands), #22 (a plain Enter on a destructive row explains that Shift is needed), #25 (the list is grouped into Recent and All commands).
 Closed on 2026-12-09 by the Preferences PR (#2681): #75 (Save & Sync is greyed out with nothing to save, shows a saved toast, and re-syncs only when a tracker field changed or first-run setup unlocks; its longer-term item, the Assistant's own Save/Discard row, stays in the ownerless-remainders entry), #77 (the Set shortcut popup opens armed, Enter confirms, Esc cancels, and a conflicting combo can be replaced), #84 (day, interval and limit fields show their range and clamp only when the edit ends).
 Closed on 2026-12-11 by the first-run PR: #76 (a primary Connect button tests the credentials and saves them once the test passes, Connect and Test are greyed out with a tooltip naming the first blank field, and a "Credentials changed since last test" line appears when the fields no longer match the tested ones), #83 (Skip for now (read-only) lifts the first-run lock for the session so the menus and views open, while commands that need the tracker stay greyed out until a connection succeeds).
+Closed on 2026-12-11 by the executable-path PR: #82 and #128 (the p4 and p4vc rows get Browse, a path with a folder is checked for the file, and for p4 a worker runs `p4 -V` and shows "p4 found" with its version line or why it did not run; the trimming and shape checks and the AI URL check had shipped in #2441).

@@ -83,8 +83,8 @@ void AnnotateAnalysisUi::ensureSettingsBuffersLoaded() {
 
 void AnnotateAnalysisUi::DrawAnnotatePrefsSection(AnnotatePrefsSection section,
                                                   const std::vector<TrackerField>& availableFields,
-                                                  const IAppTicketMutations& ticketMutations,
-                                                  PreferencesFilter& filter) {
+                                                  const IAppTicketMutations& ticketMutations, PreferencesFilter& filter,
+                                                  const AnnotatePrefsHost& host) {
     // Every section call re-runs hydration + autoselect. Both are idempotent latches, so the
     // per-section cost is a bool test once the first drawn section has warmed them.
     ensureSettingsBuffersLoaded();
@@ -102,7 +102,7 @@ void AnnotateAnalysisUi::DrawAnnotatePrefsSection(AnnotatePrefsSection section,
         DrawAnnotateColors(filter);
         break;
     case AnnotatePrefsSection::Perforce:
-        DrawAnnotatePerforceFields(filter);
+        DrawAnnotatePerforceFields(filter, host);
         break;
     }
 }

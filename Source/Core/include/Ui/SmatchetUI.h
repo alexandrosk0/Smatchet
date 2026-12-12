@@ -117,8 +117,9 @@ class SmatchetUI {
     const ViewsStore& GetViewsStore() const { return ViewState.GetStore(); }
     void DrawAnnotatePrefsSectionForwarded(AnnotateAnalysisUi::AnnotatePrefsSection section,
                                            const std::vector<TrackerField>& availableFields,
-                                           const IAppTicketMutations& ticketMutations, PreferencesFilter& filter) {
-        annotateAnalysisUi_.DrawAnnotatePrefsSection(section, availableFields, ticketMutations, filter);
+                                           const IAppTicketMutations& ticketMutations, PreferencesFilter& filter,
+                                           const AnnotatePrefsHost& host = AnnotatePrefsHost()) {
+        annotateAnalysisUi_.DrawAnnotatePrefsSection(section, availableFields, ticketMutations, filter, host);
     }
     void OnPreferencesSaveAndSyncForwarded(AppController& app, UiDrawSession& d) { onPreferencesSaveAndSync(app, d); }
 

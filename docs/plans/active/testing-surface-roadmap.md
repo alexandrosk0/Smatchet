@@ -306,8 +306,17 @@ Each lands in the slice that resolves it (don't batch into a separate PR):
   exports — a local run setting it reproduces the skip set), and the bucket-E
   lane-integrity step now fails on `status=fail` too, making per-test verdicts
   BLOCKING. The run step keeps `continue-on-error` only for the unreliable exe
-  exit code — it no longer masks per-test failures. Residual (b) (CI-native
-  goldens for bucket-C) remains open.
+  exit code — it no longer masks per-test failures.
+- **Slice B residual (b) — DONE (2026-12-11).** All 7 bucket-C goldens are
+  CI-native (six regenerated in #2711 from bootstrap run 48808599364 after
+  #2629 and #2639 left them stale; `code-syntax-coloring` still from run
+  46279349001), and the captures are deterministic: identical L_inf per
+  scenario on every develop run 2026-12-05..11. The new `Golden diff gate` step
+  (`scripts/dev/check-bucket-c-golden-gate.sh`, `tests/bats/bucket_c_golden_gate.bats`)
+  makes the per-scenario verdicts BLOCKING: every registered scenario must
+  report `pass` (an auto-`bootstrap` of a missing golden does not count) and
+  provenance must pass `--strict`. The diff step keeps `continue-on-error` only
+  so the verdict table and uploads still run when the gate reds.
 
 ## Verification
 

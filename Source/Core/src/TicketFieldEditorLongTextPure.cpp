@@ -46,7 +46,8 @@ std::string ComputeLongTextSeed(LongTextRichKind kind, const std::string& rich, 
             if (!parseErr.empty()) {
                 return strippedFallback;
             }
-            return MarkdownConvert::AdfToMarkdown(adf, &outDroppedAdfNodeTypes);
+            // Mention tokens on: a save converts them back to mention nodes instead of flattening them to text.
+            return MarkdownConvert::AdfToMarkdown(adf, &outDroppedAdfNodeTypes, /*emitMentionTokens=*/true);
         } catch (...) {
             return strippedFallback;
         }
@@ -79,7 +80,7 @@ RoundTripPreview ComputeRoundTripPreview(LongTextRichKind kind, const std::strin
             // fields. New issues without a stored rich value still go through ADF.
             const nlohmann::json adf = MarkdownConvert::MarkdownToAdf(markdown);
             std::vector<std::string> dropped;
-            result.Rendered = MarkdownConvert::AdfToMarkdown(adf, &dropped);
+            result.Rendered = MarkdownConvert::AdfToMarkdown(adf, &dropped, /*emitMentionTokens=*/true);
             result.Lossy = !dropped.empty();
         }
     } catch (...) {
