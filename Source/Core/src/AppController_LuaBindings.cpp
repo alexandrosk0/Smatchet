@@ -721,13 +721,12 @@ void AppController::RunLuaSetupScript(const std::string& scriptPath) {
 }
 
 void AppController::RunApprovedLuaSetupScript(const std::string& scriptName, const std::string& resolvedPath,
-                                              const std::string& bytes) {
-    // Re-check consent for these exact bytes (no file I/O): a revoke that landed between the
-    // worker's approve and this queued run must win.
-    std::string consentReason;
-    if (!luaScriptLibrary().IsLuaScriptBytesConsented(resolvedPath, bytes, /*interactive=*/false, consentReason)) {
-        LOG_INFO("RunApprovedLuaSetupScript: %s no longer approved; not running. %s", scriptName.c_str(),
-                 consentReason.c_str());
+                                              const std::string& bytes, std::uint64_t revokeGenerationAtApprove) {
+    // A revoke that landed between the worker's approve and this queued run must win. Compared in
+    // memory: no config read on the UI thread.
+    if (luaScriptLibrary().RevokeGeneration() != revokeGenerationAtApprove) {
+        LOG_INFO("RunApprovedLuaSetupScript: an approval was revoked since %s was approved; not running.",
+                 scriptName.c_str());
         NotePendingLuaScriptApproval(scriptName);
         return;
     }

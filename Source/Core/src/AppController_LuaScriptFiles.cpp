@@ -98,6 +98,8 @@ void AppController::ApproveAndRunLuaSetupScriptAsync(const std::string& scriptNa
     LaunchBackgroundTask([this, scriptName]() {
         std::string resolved;
         std::string bytes;
+        // Read before approving, so a revoke at any point after this skips the queued run.
+        const std::uint64_t revokeGeneration = luaScriptLibrary().RevokeGeneration();
         const VoidResult approved = luaScriptLibrary().ApproveLuaScriptReturningBytes(scriptName, resolved, bytes);
         if (!approved) {
             const std::string msg = "[LUA setup] approving " + scriptName + " failed: " + approved.error();
@@ -110,9 +112,9 @@ void AppController::ApproveAndRunLuaSetupScriptAsync(const std::string& scriptNa
         // still can. The row was cleared above, so a run that is destroyed without running puts the
         // row back (the stored approval stays, so Approve and run works again).
         auto guard = std::make_shared<RestoreLuaApprovalRowIfDropped>(this, scriptName);
-        mainThreadDispatcher.PostCompletionToMainThread([this, guard, scriptName, resolved, bytes]() {
+        mainThreadDispatcher.PostCompletionToMainThread([this, guard, scriptName, resolved, bytes, revokeGeneration]() {
             guard->ran = true;
-            RunApprovedLuaSetupScript(scriptName, resolved, bytes);
+            RunApprovedLuaSetupScript(scriptName, resolved, bytes, revokeGeneration);
         });
     });
 }

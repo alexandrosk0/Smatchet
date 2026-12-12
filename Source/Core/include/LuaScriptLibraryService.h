@@ -12,6 +12,8 @@
 
 #include "SmatchetResult.h"
 
+#include <atomic>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -62,6 +64,12 @@ class LuaScriptLibraryService {
     /// cap): a real error, unlike "not approved", which is a decision waiting for the user.
     static const char* const kConsentUnreadableReason;
 
+    /// Bumped by every successful RevokeLuaScript. A run queued after an approval compares the value
+    /// it read before approving with the current one, so a revoke in between wins without a config
+    /// read on the UI thread. Lock-free.
+    std::uint64_t RevokeGeneration() const { return revokeGeneration_.load(std::memory_order_acquire); }
+
   private:
     ILuaScriptLibraryDeps& deps_;
+    std::atomic<std::uint64_t> revokeGeneration_{0};
 };

@@ -341,6 +341,13 @@ VoidResult LuaScriptLibraryService::ApproveLuaScriptReturningBytes(const std::st
         // now made an explicit decision, so don't later auto-trust the whole directory over them.
         cfg.LuaScriptConsentInitialized = true;
     });
+    // Update returns the mutated image even when the write fails (it queues a retry), and the cache
+    // is dropped either way, so this Load reads what is really on disk. Without the approval there,
+    // say so: a later retry may still persist it, but nothing would run the script.
+    std::string notApproved;
+    if (!IsLuaScriptBytesConsented(resolved, bytes, /*interactive=*/false, notApproved)) {
+        return VoidResult::Err("the approval could not be saved to smatchet_config.json; try again");
+    }
     LOG_INFO("Lua consent: approved script path=%s sha=%s", resolved.c_str(), sha.c_str());
     outResolvedPath = resolved;
     outBytes = std::move(bytes);
@@ -362,6 +369,10 @@ VoidResult LuaScriptLibraryService::RevokeLuaScript(const std::string& scriptNam
             currentSha = smatchet::lua_consent::FingerprintLuaScript(bytes);
         }
     }
+    // Bumped before the write: a run queued after an earlier approve must see the revoke even if
+    // the UI thread drains it while this write is still in progress. A failed write only costs a
+    // skipped run, which the user can retry.
+    revokeGeneration_.fetch_add(1, std::memory_order_acq_rel);
     ConfigManager::Update([&resolved, &currentSha](TrackerConfig& cfg) { // read-inside-the-write-lock (#2191)
         cfg.ApprovedLuaScripts = smatchet::lua_consent::WithoutApproval(cfg.ApprovedLuaScripts, resolved, currentSha);
     });

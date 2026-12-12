@@ -753,9 +753,10 @@ class AppController : public IAppThreading,
     void ApproveAndRunLuaSetupScriptAsync(const std::string& scriptName);
 
     /// Main-thread half of ApproveAndRunLuaSetupScriptAsync: run `bytes` (already approved, read
-    /// from `resolvedPath`) as the setup script `scriptName`. No file I/O. No-op without Lua.
+    /// from `resolvedPath`) as the setup script `scriptName`, unless a revoke landed since the
+    /// approval (`revokeGenerationAtApprove` no longer current). No file I/O. No-op without Lua.
     void RunApprovedLuaSetupScript(const std::string& scriptName, const std::string& resolvedPath,
-                                   const std::string& bytes);
+                                   const std::string& bytes, std::uint64_t revokeGenerationAtApprove);
 
     /**
      * Resolve a URL or local path for field icons / Lua `imgui.image`.

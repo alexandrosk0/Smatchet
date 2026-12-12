@@ -23,7 +23,8 @@ void AppController::InitLua() {}
 void AppController::RunLuaSetupScript(const std::string& /*scriptPath*/) {}
 
 void AppController::RunApprovedLuaSetupScript(const std::string& /*scriptName*/, const std::string& /*resolvedPath*/,
-                                              const std::string& /*bytes*/) {}
+                                              const std::string& /*bytes*/,
+                                              std::uint64_t /*revokeGenerationAtApprove*/) {}
 
 std::vector<std::string> AppController::GetLuaTicketActionNames() const { return {}; }
 
