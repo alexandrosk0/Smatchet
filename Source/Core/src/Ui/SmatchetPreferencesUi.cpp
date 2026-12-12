@@ -1759,8 +1759,18 @@ void SmatchetUI::drawPreferencesConnectionsTab(AppController& app, UiDrawSession
     drawPreferencesIntegrationsTab(app, d);
 #endif
     SmatchetPreferencesUiDetail::PrefsSection(d, "connections.perforce", [&] {
+        // #82: the executable rows check the path on a worker, and Browse opens the native picker where
+        // this host has one.
+        AnnotatePrefsHost host;
+        host.threading = &app;
+        if (d.openFileDialogAvailable) {
+            AppController* appPtr = &app;
+            host.pickFile = [appPtr](std::function<void(std::vector<std::string>)> done) {
+                appPtr->RequestOpenFilePaths(false, std::string(), std::move(done));
+            };
+        }
         DrawAnnotatePrefsSectionForwarded(AnnotateAnalysisUi::AnnotatePrefsSection::Perforce, *app.GetAvailableFields(),
-                                          app, d.prefsFilter);
+                                          app, d.prefsFilter, host);
     });
     drawPreferencesUserInfoTab(d);
 }

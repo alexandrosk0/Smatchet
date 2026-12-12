@@ -281,6 +281,27 @@ PathParse NormaliseExecutablePath(const std::string& input) {
     return r;
 }
 
+bool PathHasDirectoryPart(const std::string& path) { return path.find_first_of("/\\:") != std::string::npos; }
+
+std::string P4VersionLine(const std::string& stdoutText) {
+    std::size_t start = 0;
+    while (start < stdoutText.size()) {
+        std::size_t end = stdoutText.find('\n', start);
+        if (end == std::string::npos) {
+            end = stdoutText.size();
+        }
+        std::string line = TrimCopyAsciiWhitespace(stdoutText.substr(start, end - start));
+        if (line.compare(0, 4, "Rev.") == 0) {
+            if (!line.empty() && line.back() == '.') {
+                line.pop_back();
+            }
+            return line;
+        }
+        start = end + 1;
+    }
+    return std::string();
+}
+
 PathParse ValidateHttpUrl(const std::string& input) {
     PathParse r;
     const std::string s = Unwrap(input);
