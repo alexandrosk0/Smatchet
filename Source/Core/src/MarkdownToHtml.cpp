@@ -204,6 +204,9 @@ int HtmlEnterSpan(MD_SPANTYPE type, void* detail, void* userdata) {
         break;
     case MD_SPAN_A: {
         const std::string href = MdLinkHref(detail);
+        if (BeginLinkSpan(b, href, IsMdAutolink(detail))) {
+            break; // a mention token: written as plain `@Name` on leave, never as a link to `mention:`
+        }
         b.out << "<a href=\"";
         HtmlEscapeAttr(b.out, href);
         b.out << "\">";
@@ -234,7 +237,17 @@ int HtmlLeaveSpan(MD_SPANTYPE type, void* /*detail*/, void* userdata) {
         b.out << "</code>";
         break;
     case MD_SPAN_A:
-        b.out << "</a>";
+        switch (EndLinkSpan(b)) {
+        case MdLinkKind::Mention:
+            // Same display text the ADF engine writes: an empty link text names the account by id.
+            HtmlEscape(b.out, (b.mention.text.empty() && b.mention.validId) ? "@" + b.mention.id : b.mention.text);
+            break;
+        case MdLinkKind::Suppressed:
+            break;
+        case MdLinkKind::Link:
+            b.out << "</a>";
+            break;
+        }
         break;
     case MD_SPAN_IMG: {
         std::string src;
@@ -256,7 +269,7 @@ int HtmlLeaveSpan(MD_SPANTYPE type, void* /*detail*/, void* userdata) {
 // SMATCHET_DEVIATION(rule=duplication; reason=md4c callback skeleton (span switch tail, text callback head) both engines implement in the same order; the shared steps are in MarkdownConvert_Internal.h; owner=orchestrator; revisit=never)
 int HtmlTextCallback(MD_TEXTTYPE type, const MD_CHAR* text, MD_SIZE size, void* userdata) {
     auto& b = *static_cast<HtmlBuilder*>(userdata);
-    if (ConsumeNonEmittedMdText(b, "HTML", type, text, size)) {
+    if (ConsumeNonEmittedMdText(b, "HTML", type, text, size) || CaptureMentionText(b, type, text, size)) {
         return 0;
     }
     if (type == MD_TEXT_BR) {

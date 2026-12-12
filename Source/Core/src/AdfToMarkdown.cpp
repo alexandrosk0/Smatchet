@@ -128,6 +128,15 @@ class InlineMdOut {
         }
         Markup() << markup;
     }
+    /// Before markup that starts with `[`: a held `!` right before it would turn the link into an image, so it is
+    /// written escaped.
+    void EscapeTrailingBang() {
+        if (!pending.empty() && pending.back() == '!') {
+            pending.pop_back();
+            Flush();
+            md << "\\!";
+        }
+    }
     void Flush() {
         if (!pending.empty()) {
             WriteMdTextEscapingEntities(md, pending);
@@ -204,14 +213,27 @@ void EmitInlineCard(const json& node, InlineMdOut& o) {
     }
 }
 
+bool& EmitMentionTokensFlag() {
+    static thread_local bool flag = false;
+    return flag;
+}
+
 void EmitInlineMention(const json& node, InlineMdOut& o) {
     // ADF @-mention. Use the display text from attrs.text; fall back to id if missing.
     const json& attrs = AttrsOf(node);
     if (attrs.empty())
         return;
+    const std::string id = StringField(attrs, "id");
     std::string mtxt = StringField(attrs, "text");
     if (mtxt.empty())
-        mtxt = std::string("@") + StringField(attrs, "id");
+        mtxt = std::string("@") + id;
+    // Opt-in (AdfToMarkdown emitMentionTokens): write the mention token back so a save keeps the mention. An id that
+    // cannot form a token falls back to today's plain `@Name`, so only that one node is flattened.
+    if (EmitMentionTokensFlag() && smatchet::ui::mention::IsValidMentionId(id)) {
+        o.EscapeTrailingBang();
+        o.Markup() << smatchet::ui::mention::FormatMentionToken(mtxt, id);
+        return;
+    }
     o.Text(mtxt);
 }
 
