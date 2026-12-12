@@ -474,6 +474,7 @@ void TeardownPartialBoot(BootstrapContext& ctx, GLFWwindow* window, const bool u
     SmatchetImageTextureCache::DropAllForContextTeardown();
     ImGui::DestroyContext();
     if (window != NULL) {
+        boot_detail::RemoveFileDrop(window); // the drop target is revoked before its window goes
         glfwDestroyWindow(window);
     }
     glfwTerminate();
