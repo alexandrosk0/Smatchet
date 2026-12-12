@@ -17,7 +17,8 @@ Two terms survive because v1 PR2's tracker rewrite uses them:
 
 ## Link gesture
 
-- **Link gesture** — a paste or a drop of text that holds Jira issue links, which opens them as a saved `Links: …` view in a new grid pane (`Ui/LinkGestureSession.h`, `Tracker/JiraLinkGesturePure.h`). The text is untrusted: only a host that passed the strict authority grammar and validated issue keys leave the parser. Not a cell paste (a grid with an active cell or a selection keeps `Ctrl+V`) and not a file drop.
+- **Link gesture** — a paste or a drop of text that holds Jira issue links, or bare issue keys (`BLOOP-109`) of a **known project**, which opens them as a saved `Links: …` view in a new grid pane (`Ui/LinkGestureSession.h`, `Tracker/JiraLinkGesturePure.h`). The text is untrusted: only a host that passed the strict authority grammar and validated issue keys leave the parser, and a bare key names no host at all. Not a cell paste (a grid with an active cell or a selection keeps `Ctrl+V`) and not a file drop.
+- **Known project** — a project key a configured Jira site is known to have: from its saved project list, from the project part of its cached ticket ids or, for the active site online and for a text of bare keys only, from its live project list (`known_projects::Read`, `KnownJiraProjects.h`). A bare key opens only on a site that is known to have its project, so `UTF-8` in a sentence opens nothing.
 - **Additional Jira site** — the user-facing name of a **Jira backend instance** (§ Tracker interface) other than the first. With an empty e-mail and token it signs in with the first site's account, so a link gesture adds one only after the user picks **Add site**, and only when it and the first site are Atlassian Cloud hosts (`<label>.atlassian.net`).
 
 ## Plan locks

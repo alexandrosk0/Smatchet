@@ -11,17 +11,19 @@
 #include "Config/JiraBackendInstancesPure.h"
 #include "SpreadsheetState.h"
 #include "Sync/SyncSessionStats.h"
+#include "KnownJiraProjects.h"
 #include "Tracker/JiraLinkGesturePure.h"
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
 namespace smatchet {
 namespace linkgesture {
 
-enum class Stage : std::uint8_t { Idle, AwaitEditsDrain, AwaitConsent, Commit, AwaitPane };
+enum class Stage : std::uint8_t { Idle, AwaitProjects, AwaitEditsDrain, AwaitConsent, Commit, AwaitPane };
 enum class Consent : std::uint8_t { None, AddSite, OpenPreferences, Cancel };
 enum class Source : std::uint8_t { Paste, Drop };
 
@@ -53,6 +55,10 @@ struct AuthNotice {
 
 constexpr std::size_t kMaxWatches = 4;
 
+/// Bare keys (spec B6.7): how long the gesture waits for the lookup, and when the "looking up" cue may show.
+constexpr double kProjectWaitSeconds = 5.0;
+constexpr double kProjectCueSeconds = 0.3;
+
 struct Session {
     Stage stage = Stage::Idle;
     Source source = Source::Paste;
@@ -75,6 +81,17 @@ struct Session {
     double commitDeadline = 0;
     bool pasteChordPending = false;
     bool pasteEligible = false;
+    /// The bare-key lookup (stage AwaitProjects): shared with its worker, which may finish after the gesture has
+    /// ended. Reset to null when the stage ends.
+    std::shared_ptr<known_projects::Job> projects;
+    double projectsStartedAt = 0;
+    double projectsDeadline = 0;
+    bool projectsCueShown = false;
+    /// What the lookup left out: bare keys no usable site is known to have the project of, the first such project,
+    /// and whether the answer could be incomplete (timed out, offline or a failed read), which picks the warning.
+    std::size_t bareKeysNotOpened = 0;
+    std::string bareKeyUnknownProject;
+    bool projectsUnchecked = false;
     /// At most kMaxWatches; the oldest is dropped.
     std::vector<FirstFetchWatch> watches;
     AuthNotice auth;
@@ -84,6 +101,34 @@ struct Session {
 inline bool GridHasNoSelection(const SpreadsheetState& gs) {
     return gs.ActiveIssueId.empty() && gs.ActiveRow < 0 && !gs.RectSel.Active && gs.RectSel.Rows.empty() &&
            gs.EditingId.empty();
+}
+
+enum class ProjectWait : std::uint8_t { Waiting, Ready, TimedOut };
+
+/// One frame of the AwaitProjects stage: Ready when the job is done, TimedOut once `now` passes the deadline
+/// (a job that finishes later is ignored), else Waiting. Done wins a tie: its answer is whole.
+inline ProjectWait StepProjectWait(bool jobDone, double now, double deadline) {
+    if (jobDone) {
+        return ProjectWait::Ready;
+    }
+    return now > deadline ? ProjectWait::TimedOut : ProjectWait::Waiting;
+}
+
+/// The "looking up" cue shows once, after kProjectCueSeconds, and only when a live project list is being asked for,
+/// which only a text of bare keys can cause (spec B6.7).
+inline bool ProjectCueDue(bool keysOnly, bool liveAsked, bool cueShown, double now, double startedAt) {
+    return keysOnly && liveAsked && !cueShown && now - startedAt >= kProjectCueSeconds;
+}
+
+enum class BareKeyWarning : std::uint8_t { None, Unknown, Unchecked };
+
+/// The one warning of spec B6.6: only for a text of bare keys only, none of which was placed. "Unchecked" when the
+/// answer could be incomplete (timed out, offline or a failed read), else "unknown on every site".
+inline BareKeyWarning ChooseBareKeyWarning(bool keysOnly, std::size_t placed, std::size_t notOpened, bool unchecked) {
+    if (!keysOnly || placed > 0 || notOpened == 0) {
+        return BareKeyWarning::None;
+    }
+    return unchecked ? BareKeyWarning::Unchecked : BareKeyWarning::Unknown;
 }
 
 enum class FirstFetch : std::uint8_t { Pending, Answered, AuthRejected, QueryRejected, OtherError, Transient };

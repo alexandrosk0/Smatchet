@@ -25,6 +25,8 @@ Ungated capture sheet; drained into the ledgers at close. No canonical ids here.
 
 ## Backlog
 
+- **A session-level test of the bare-key stage, and bucket-E cases for its waits.** `StepProjects` / `FinishProjects` (a timeout, a late `Done`, the "looking up" cue, the could-not-check wording) are tested only through their pure helpers; the fixture backend answers at once, so no bucket-E case reaches the 5 s deadline or the live project list. A test seam that hands the stage a job it controls, and a fixture hold on the project list, would cover them. Source: post-implementation review round 3; plan § Deviations.
+
 - **Five bucket-E cases of the plan's § Verification are not written:**
   `Paste_InCodeViewer_KeepsViewerPaste_NoView`, `Drop_FileOverTestZone_ZoneClaims`,
   `QueryRejectedOnFirstFetch_Toasts`, `OpenPreferences_KnownHost_RevealsRow`,
@@ -34,6 +36,9 @@ Ungated capture sheet; drained into the ledgers at close. No canonical ids here.
   hold fixture now has, and re-check the cases. Source: first bucket-E run of S5.
 
 ## Ideas
+
+- **A bare key that would switch the active site could ask first.** Today a key whose project only an additional site (added earlier from a link, inheriting the first site's account) is known to have switches to that site with no dialog, as a link to it would. A key carries less intent than a link, and a project of the same name created by someone else on that site would draw it. A consent step for a switch caused by a bare key, or ranking rows with their own account first, would close it. Source: security review of S9; plan § Deviations.
+- **Live project list for a non-active site.** A bare key whose project only a non-active site has, and that site has never been opened or listed, is "not known"; asking that site's list needs a Jira client bound to a site (#2445). Source: spec B6.3.
 
 - **Prune or cap auto-created `Links:` views.** Source: threat model open question.
 - **Ask before a link switches to an additional site that has no account of its own** (a lighter

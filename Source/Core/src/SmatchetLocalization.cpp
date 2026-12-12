@@ -2209,6 +2209,21 @@ const TranslationEntry kEntries[] = {
      "Tracker.",
      u8"Jira n'a renvoyé aucun des %d tickets demandés sur %s. Vérifiez l'e-mail et le jeton d'API du site dans "
      u8"Préférences > Suivi."},
+    {"link_gesture.toast.keys_not_opened", "%d issue key(s) were not opened: no project known on this site.",
+     u8"%d clé(s) de ticket non ouverte(s) : aucun projet connu sur ce site."},
+    {"link_gesture.toast.key_cap", "Only the first 200 issue keys without a link were read.",
+     u8"Seules les 200 premières clés de ticket sans lien ont été lues."},
+    {"link_gesture.toast.keys_unknown_project",
+     "No Jira site you use is known to have the project %s. Open a view of that project once and Smatchet will "
+     "know it.",
+     u8"Aucun site Jira que vous utilisez n'est connu pour avoir le projet %s. Ouvrez une fois une vue de ce projet "
+     u8"et Smatchet le connaîtra."},
+    {"link_gesture.toast.keys_unchecked_project",
+     "Could not check which Jira site has the project %s (the lookup was not answered). Try again when the tracker "
+     "is online.",
+     u8"Impossible de vérifier quel site Jira a le projet %s (la recherche n'a pas abouti). Réessayez quand le "
+     u8"suivi est en ligne."},
+    {"link_gesture.toast.keys_looking_up", "Looking up the project of %s\xE2\x80\xA6", u8"Recherche du projet de %s…"},
     {"link_gesture.view_name_prefix", "Links: ", u8"Liens : "},
     {"link_gesture.site.title", "Open Jira links", u8"Ouvrir des liens Jira"},
     {"link_gesture.site.host_label", "Site in the link:", u8"Site du lien :"},

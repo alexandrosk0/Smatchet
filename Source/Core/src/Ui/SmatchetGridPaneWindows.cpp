@@ -13,6 +13,9 @@
 #include "AppController.h"
 #include "ConfigManager.h"
 #include "ConfigSaveWorker.h"
+#include "Config/CacheBackendKeyPure.h"
+#include "ITrackerBackend.h"
+#include "KnownJiraProjects.h"
 #include "Logger.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetToast.h"
@@ -25,6 +28,7 @@
 // Routes all ImGui::* calls in this TU through the localization/wrapper namespace.
 #define ImGui SmatchetLocalizedImGui
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <string>
@@ -367,6 +371,65 @@ bool SmatchetUI::linkGestureSiteSwitchSafe(AppController& app, UiDrawSession& d)
             return false;
         }
     }
+    return true;
+}
+
+/// One SiteRef per configured Jira site, in table order, with the cache key its tickets and saved lists live under.
+static std::vector<smatchet::known_projects::SiteRef> LinkGestureSiteRefs(const TrackerConfig& cfg) {
+    std::vector<smatchet::known_projects::SiteRef> refs;
+    const smatchet::jira_links::SiteTable table = smatchet::linkgesture::BuildSiteTable(cfg);
+    for (std::size_t i = 0; i < table.Sites.size(); ++i) {
+        smatchet::known_projects::SiteRef ref;
+        ref.Authority = table.Sites[i].Authority;
+        const std::string& domain = cfg.JiraBackends.empty() ? cfg.Domain : cfg.JiraBackends[i].Domain;
+        ref.CacheBackendKey = smatchet::cache_keys::JiraSiteCacheKey(cfg, domain);
+        ref.Active = static_cast<int>(i) == table.ActiveIndex;
+        refs.push_back(std::move(ref));
+    }
+    return refs;
+}
+
+bool SmatchetUI::startLinkGestureProjectLookup(AppController& app, UiDrawSession& d,
+                                               const std::vector<std::string>& projects, bool keysOnly) {
+    smatchet::known_projects::Request request;
+    request.Sites = LinkGestureSiteRefs(d.cfg);
+    request.Projects = projects;
+    request.Lookups = app.LookupCacheShared();
+    request.Tickets = app.SyncCacheShared();
+    request.Offline = app.IsTrackerOffline();
+    request.LookupTtlSec = d.cfg.LookupCacheTtlSec;
+    // The live project list is asked of the focused Jira backend (the one the project picker uses), for a text of
+    // bare keys only; the job keeps the backend alive for as long as the worker runs.
+    // It must also be the active row's list: the Jira client sends to the live Domain and the picker files the answer
+    // under the focused pane's key, so both have to name the row the answer is credited to.
+    static const std::shared_ptr<std::atomic<bool>> liveInFlight = std::make_shared<std::atomic<bool>>(false);
+    request.LiveInFlight = liveInFlight;
+    std::shared_ptr<ITrackerBackend> backend = app.BackendShared();
+    const std::string liveAuthority =
+        smatchet::jira_links::ConfiguredSiteAuthority(d.cfg.Domain.empty() ? d.cfg.ActiveJiraDomain : d.cfg.Domain);
+    const std::string focusedKey = app.FocusedCacheBackendKey();
+    bool liveIsActiveRow = false;
+    for (const smatchet::known_projects::SiteRef& site : request.Sites) {
+        liveIsActiveRow =
+            liveIsActiveRow || (site.Active && site.Authority == liveAuthority && site.CacheBackendKey == focusedKey);
+    }
+    if (keysOnly && liveIsActiveRow && backend && backend->Connectivity().GetTrackerType() == "Jira") {
+        request.AllowLive = true;
+        // The site and the account both: the saved list is filed under the row's cache key, which carries the account.
+        request.LiveSiteCurrent = [key = focusedKey]() {
+            return smatchet::cache_keys::ActiveJiraSiteCacheKey(ConfigManager::Load()) == key;
+        };
+        request.LiveConnectivity = &backend->Connectivity();
+        request.LiveKeepAlive = backend;
+    }
+    const std::shared_ptr<smatchet::known_projects::Job> job = std::make_shared<smatchet::known_projects::Job>();
+    try {
+        app.LaunchBackgroundTask([request, job]() { smatchet::known_projects::Read(request, *job); });
+    } catch (const std::exception& ex) {
+        LOG_WARN("link gesture: the project lookup could not be started: %s", ex.what());
+        return false;
+    }
+    d.linkGesture.projects = job;
     return true;
 }
 

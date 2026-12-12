@@ -12,12 +12,19 @@
 
 #include <string>
 
+using smatchet::linkgesture::BareKeyWarning;
 using smatchet::linkgesture::BuildSiteTable;
+using smatchet::linkgesture::ChooseBareKeyWarning;
 using smatchet::linkgesture::FirstFetch;
 using smatchet::linkgesture::FirstFetchWatch;
 using smatchet::linkgesture::GridHasNoSelection;
+using smatchet::linkgesture::kProjectCueSeconds;
+using smatchet::linkgesture::kProjectWaitSeconds;
+using smatchet::linkgesture::ProjectCueDue;
+using smatchet::linkgesture::ProjectWait;
 using smatchet::linkgesture::ResolveFirstFetch;
 using smatchet::linkgesture::Source;
+using smatchet::linkgesture::StepProjectWait;
 namespace ui = smatchet::ui;
 namespace jira_links = smatchet::jira_links;
 
@@ -294,4 +301,37 @@ TEST_CASE("LinkGesture slot - a drop is kept only between frames when the last f
     CHECK(text == "first");
     CHECK(source == Source::Paste);
     ResetSlot();
+}
+
+// ---- the bare-key lookup stage (spec B6.6, B6.7; design C10.4) ------------------------------------------------
+
+TEST_CASE("StepProjectWait - done wins, the deadline ends the wait, nothing else does") {
+    const double start = 100.0;
+    const double deadline = start + kProjectWaitSeconds;
+    CHECK(StepProjectWait(false, start, deadline) == ProjectWait::Waiting);
+    CHECK(StepProjectWait(false, deadline, deadline) == ProjectWait::Waiting); // the bound is exclusive
+    CHECK(StepProjectWait(false, deadline + 0.001, deadline) == ProjectWait::TimedOut);
+    CHECK(StepProjectWait(true, start, deadline) == ProjectWait::Ready);
+    CHECK(StepProjectWait(true, deadline + 10.0, deadline) == ProjectWait::Ready); // its answer is whole
+    CHECK(kProjectWaitSeconds == 5.0);
+}
+
+TEST_CASE("ProjectCueDue - once, after 0.3 s, only for a live list asked by a keys-only text") {
+    const double start = 50.0;
+    CHECK_FALSE(ProjectCueDue(true, true, false, start + kProjectCueSeconds - 0.01, start));
+    CHECK(ProjectCueDue(true, true, false, start + kProjectCueSeconds + 0.001, start));
+    CHECK(ProjectCueDue(true, true, false, start + 4.0, start));
+    CHECK_FALSE(ProjectCueDue(true, true, true, start + 4.0, start));   // already shown
+    CHECK_FALSE(ProjectCueDue(true, false, false, start + 4.0, start)); // no live list was asked
+    CHECK_FALSE(ProjectCueDue(false, true, false, start + 4.0, start)); // a sentence never shows it
+    CHECK(kProjectCueSeconds == 0.3);
+}
+
+TEST_CASE("ChooseBareKeyWarning - only a keys-only text where nothing was placed warns") {
+    CHECK(ChooseBareKeyWarning(true, 0, 1, false) == BareKeyWarning::Unknown);
+    CHECK(ChooseBareKeyWarning(true, 0, 3, true) == BareKeyWarning::Unchecked); // timed out, offline or a failed read
+    CHECK(ChooseBareKeyWarning(false, 0, 2, false) == BareKeyWarning::None);    // prose that mentions UTF-8
+    CHECK(ChooseBareKeyWarning(false, 0, 2, true) == BareKeyWarning::None);
+    CHECK(ChooseBareKeyWarning(true, 1, 1, false) == BareKeyWarning::None); // some opened: the result toast says
+    CHECK(ChooseBareKeyWarning(true, 0, 0, false) == BareKeyWarning::None);
 }

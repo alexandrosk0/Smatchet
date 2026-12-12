@@ -519,7 +519,8 @@ project part through `LooksLikeProjectIssueKey` and the existing `KeyWithinBound
 appends the upper-case key to `ParsedLinks::BareKeys` (at most `kMaxBareKeys` = 200 examined;
 `BareKeyCapHit` otherwise). A token that reaches the cut of a truncated text is dropped, as a URL
 is, so `BLOOP-10` is never read out of a `BLOOP-109` that was cut. `ParsedLinks::BareKeysOnly` is true
-when the text held at least one bare key and nothing but bare keys and the separators of B6.6, so
+when the text held at least one bare key and nothing but bare keys and the separators of B6.6 (white space,
+commas, semicolons, and the brackets, quotes and sentence punctuation of B6.1's boundary sets), so
 the caller can tell "pasted a list of keys" from "a sentence that mentions `UTF-8`". The scan is one
 forward pass; its cost is linear in the 64 KiB cap, like the URL pass.
 
@@ -552,9 +553,9 @@ backend handle and the offline flag, so the unit is testable with no `AppControl
 `IsTrackerOffline()`) and runs the reader on `LaunchBackgroundTask`, never on the UI thread; a launch
 that throws ends the gesture as "could not be checked". For each configured Jira site, keyed by `cache_keys::JiraSiteCacheKey(cfg, domain)`, it
 reads (a) the saved project list (`ILookupCache::TryGetLookup(projects/all)`, `lookup::ParseProjects`)
-and (b) the project part of every cached ticket id (`ISyncCache::GetAllTicketIds`, bounded: at most
-512 distinct projects kept, so a hostile cache cannot grow the set); it returns only the asked-for
-projects the site has. When some asked-for project is still unknown on the **active** site, the
+and (b) the project part of every cached ticket id (`ISyncCache::GetAllTicketIds`; only the asked-for projects are kept, so a huge cache cannot grow the
+answer past the number of keys in the text, and the loop stops as soon as every asked-for project is found);
+it returns only the asked-for projects the site has. When some asked-for project is still unknown on the **active** site, the
 text is keys-only (the request says so), the tracker is not offline and the focused backend is a Jira
 one, it makes one `projects::LoadProjectList`
 call on the focused backend (the call the project picker makes; it saves the list and honours the
@@ -660,6 +661,16 @@ Carried into the plan's verification and the `security-review` pass.
     as URLs; the worker bounds the distinct projects it keeps.
 
 ## Risks and residuals
+
+- *(C10)* **A bare key can switch to an additional site the user added earlier.** When the active site does not
+  know a key's project and the only configured sites that do are additional rows that inherit the first site's
+  account (added once, with consent, from a link), a bare key opens there and switches to it, with no dialog,
+  by the same rule a link to that site follows. A link names its host in front of the user; a key does not. The
+  user consented to that site, and the key goes only to it, but a project of the same name created there by someone
+  else would draw a key. Accepted for this item (the user chose "the site whose projects include it"); a consent
+  step for a switch caused by a bare key is the remedy if it matters, recorded in `Spawned.md`.
+- *(C10)* **The live project list is asked at most once at a time.** A process-wide latch keeps repeated pastes
+  from stacking requests; a lookup that finds it set reports the answer as unchecked.
 
 - **No Windows-only code is written in this item** (the drop target moved to the follow-up). The
   doctest rig's full target, bucket E and the dual-target build still run only on Windows CI,

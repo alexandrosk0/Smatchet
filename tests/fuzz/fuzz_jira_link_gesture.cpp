@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -107,6 +108,75 @@ void CheckPlan(const GesturePlan& plan, const SiteTable& sites) {
     }
 }
 
+/// The commit-time re-plan: keys placed against one configuration are planned against another. Every bare-key row
+/// whose site is gone is counted as dropped, and no key that came only from a bare key is ever in an Add site query.
+void CheckReplanAgainstAnotherTable(const ParsedLinks& resolved, const SiteTable& later) {
+    std::size_t orphaned = 0;
+    for (const JiraLink& link : resolved.Links) {
+        bool configured = false;
+        for (const SiteRow& row : later.Sites) {
+            configured = configured || row.Authority == link.Authority;
+        }
+        orphaned += (link.FromBareKey && !configured) ? 1 : 0;
+    }
+    const GesturePlan plan = PlanGesture(resolved, later);
+    CheckPlan(plan, later);
+    Require(plan.BareKeysDropped == orphaned);
+    if (plan.Action == SiteAction::OfferAddSite) {
+        for (const std::string& key : plan.Keys) {
+            bool fromLink = false;
+            for (const JiraLink& link : resolved.Links) {
+                fromLink = fromLink || (!link.FromBareKey && link.Key == key && link.Authority == plan.Authority);
+            }
+            Require(fromLink);
+        }
+    }
+}
+
+/// Bare keys (design C10): bounded, key-shaped, and placed only on a configured row, so they never offer Add site.
+void CheckBareKeys(ParsedLinks parsed, const SiteTable& sites, std::uint8_t pick) {
+    Require(parsed.BareKeys.size() <= kMaxBareKeys);
+    Require(!parsed.BareKeysOnly || (!parsed.BareKeys.empty() && parsed.Links.empty() && parsed.NotJira == 0));
+    for (const std::string& key : parsed.BareKeys) {
+        Require(KeyShape(key));
+    }
+    const std::size_t linkRows = parsed.Links.size();
+    const std::size_t bareKeys = parsed.BareKeys.size();
+    // Every configured row "knows" the projects of the keys found, or none of them, by the pick byte.
+    std::vector<SiteProjects> known;
+    for (const SiteRow& row : sites.Sites) {
+        SiteProjects entry;
+        entry.Authority = row.Authority;
+        if ((pick & 128) != 0) {
+            for (const std::string& key : parsed.BareKeys) {
+                entry.Projects.push_back(ProjectOfKey(key));
+            }
+        }
+        known.push_back(entry);
+    }
+    const BareKeyResolution resolved = ResolveBareKeys(parsed, sites, known);
+    Require(parsed.BareKeys.empty());
+    Require(resolved.NotOpened <= bareKeys);
+    Require(parsed.Links.size() - linkRows + resolved.NotOpened == bareKeys);
+    bool onlyBare = !parsed.Links.empty();
+    for (const JiraLink& link : parsed.Links) {
+        Require(KeyShape(link.Key) && AuthorityShape(link.Authority));
+        if (link.FromBareKey) {
+            bool configured = false;
+            for (const SiteRow& row : sites.Sites) {
+                configured = configured || row.Authority == link.Authority;
+            }
+            Require(configured);
+        } else {
+            onlyBare = false;
+        }
+    }
+    const GesturePlan plan = PlanGesture(parsed, sites);
+    CheckPlan(plan, sites);
+    Require(!onlyBare || plan.Action != SiteAction::OfferAddSite);
+    CheckReplanAgainstAnotherTable(parsed, TableFor(static_cast<std::uint8_t>(pick ^ 0x2D)));
+}
+
 } // namespace
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
@@ -122,5 +192,6 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     }
     const SiteTable sites = TableFor(pick);
     CheckPlan(PlanGesture(parsed, sites), sites);
+    CheckBareKeys(parsed, sites, pick);
     return 0;
 }

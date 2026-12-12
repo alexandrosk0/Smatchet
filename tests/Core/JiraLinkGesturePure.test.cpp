@@ -12,22 +12,29 @@
 #include <string>
 #include <vector>
 
+using smatchet::jira_links::BareKeyResolution;
 using smatchet::jira_links::BuildKeyInJql;
 using smatchet::jira_links::BuildViewName;
+using smatchet::jira_links::ChooseSiteAuthority;
 using smatchet::jira_links::ConfiguredSiteAuthority;
 using smatchet::jira_links::GesturePlan;
 using smatchet::jira_links::IsAtlassianCloudAuthority;
 using smatchet::jira_links::JiraLink;
+using smatchet::jira_links::kMaxBareKeys;
 using smatchet::jira_links::kMaxJqlBytes;
 using smatchet::jira_links::kMaxTextBytes;
 using smatchet::jira_links::kMaxUrls;
 using smatchet::jira_links::kMaxUrlTokenBytes;
+using smatchet::jira_links::KnownSiteVerdict;
 using smatchet::jira_links::ParsedLinks;
 using smatchet::jira_links::ParseHttpsAuthority;
 using smatchet::jira_links::ParseLinkText;
 using smatchet::jira_links::PlanGesture;
 using smatchet::jira_links::PreferencesReason;
+using smatchet::jira_links::ProjectOfKey;
+using smatchet::jira_links::ResolveBareKeys;
 using smatchet::jira_links::SiteAction;
+using smatchet::jira_links::SiteProjects;
 using smatchet::jira_links::SiteRow;
 using smatchet::jira_links::SiteTable;
 
@@ -521,4 +528,347 @@ TEST_CASE("PlanGesture: counters of the parse are carried to the plan") {
     CHECK(plan.TextTruncated);
     CHECK(plan.NotJira == 1);
     CHECK_FALSE(plan.UrlCapHit);
+}
+
+// ---- bare issue keys (spec B6, design C10) --------------------------------------------------------------------
+
+namespace {
+
+/// The bare keys `text` yields, joined with a space ("" when none).
+std::string Bare(const std::string& text) {
+    std::string out;
+    for (const std::string& key : Parse(text).BareKeys) {
+        out += out.empty() ? key : " " + key;
+    }
+    return out;
+}
+
+SiteProjects Knows(const std::string& domain, const std::vector<std::string>& projects) {
+    SiteProjects entry;
+    entry.Authority = ConfiguredSiteAuthority(domain);
+    entry.Projects = projects;
+    return entry;
+}
+
+} // namespace
+
+TEST_CASE("ParseLinkText: a bare key stands alone between the boundary bytes") {
+    CHECK(Bare("BLOOP-109") == "BLOOP-109");
+    CHECK(Bare("  BLOOP-109\n") == "BLOOP-109");
+    CHECK(Bare("(BLOOP-109)") == "BLOOP-109");
+    CHECK(Bare("[BLOOP-109] and {A-1}") == "BLOOP-109 A-1");
+    CHECK(Bare("\"BLOOP-109\" 'A-1' <B-2>") == "BLOOP-109 A-1 B-2");
+    CHECK(Bare("Fixes: BLOOP-109.") == "BLOOP-109");
+    CHECK(Bare("see BLOOP-109, BLOOP-110; BLOOP-111!") == "BLOOP-109 BLOOP-110 BLOOP-111");
+    CHECK(Bare("key:BLOOP-109") == "BLOOP-109");
+    CHECK(Bare("A_B-7") == "A_B-7");
+    CHECK(Bare("BLOOP-109 BLOOP-109") == "BLOOP-109 BLOOP-109"); // repeats are kept; the planner de-duplicates
+}
+
+TEST_CASE("ParseLinkText: what is not a bare key") {
+    CHECK(Bare("").empty());
+    CHECK(Bare("bloop-109").empty());  // upper case only
+    CHECK(Bare("xBLOOP-109").empty()); // inside a word
+    CHECK(Bare("BLOOP-109x").empty());
+    CHECK(Bare("browse/BLOOP-109").empty()); // after a path separator
+    CHECK(Bare("host.BLOOP-109").empty());
+    CHECK(Bare("a=BLOOP-109").empty());
+    CHECK(Bare("ABC-123-456").empty()); // a longer dashed token
+    CHECK(Bare("ABC-123-").empty());
+    CHECK(Bare("ABC-123.txt").empty()); // a '.' only ends a sentence
+    CHECK(Bare("ABC-123.5").empty());
+    CHECK(Bare("BLOOP-").empty());
+    CHECK(Bare("-109").empty());
+    CHECK(Bare("1BLOOP-109").empty());                     // the project starts with a letter
+    CHECK(Bare("BLOOP-12345678901").empty());              // 11 digits
+    CHECK(Bare("BLOOP-1234567890") == "BLOOP-1234567890"); // 10 digits
+    CHECK(Bare(std::string(65, 'A') + "-1").empty());      // 65 bytes before the dash
+    CHECK(Bare(std::string(64, 'A') + "-1") == std::string(64, 'A') + "-1");
+    CHECK(Bare(std::string("BLOOP-109\0X", 11)) == "BLOOP-109"); // a NUL is a separator
+    CHECK(Bare("BLOOP\xE2\x80\x93"
+               "109")
+              .empty()); // an en dash is not a hyphen
+    CHECK(Bare("BLOOP -109").empty());
+}
+
+TEST_CASE("ParseLinkText: a bare key inside a URL token is read only as the link it is") {
+    const ParsedLinks linked = Parse("see https://acme.atlassian.net/browse/BLOOP-109 now");
+    CHECK(linked.BareKeys.empty());
+    REQUIRE(linked.Links.size() == 1);
+    CHECK(linked.Links[0].Key == "BLOOP-109");
+    CHECK_FALSE(linked.Links[0].FromBareKey);
+    CHECK(Parse("https://wiki.example/pages/ABC-12").BareKeys.empty());
+    CHECK(Parse("(https://wiki.example/pages/ABC-12)").BareKeys.empty());
+    CHECK(Bare("https://acme.atlassian.net/browse/A-1 B-2") == "B-2"); // after the URL's end
+}
+
+TEST_CASE("ParseLinkText: BareKeysOnly tells a list of keys from prose") {
+    CHECK(Parse("BLOOP-109").BareKeysOnly);
+    CHECK(Parse("BLOOP-109, BLOOP-110\nBLOOP-111").BareKeysOnly);
+    CHECK(Parse("(BLOOP-109);").BareKeysOnly);
+    CHECK(Parse("\"A-1\" 'B-2'.").BareKeysOnly);
+    CHECK(Parse("UTF-8").BareKeysOnly); // keys only; whether it is a project is the lookup's business
+    CHECK_FALSE(Parse("Fixed UTF-8 handling").BareKeysOnly);
+    CHECK_FALSE(Parse("BLOOP-109 done").BareKeysOnly);
+    CHECK_FALSE(Parse("BLOOP-109 https://acme.atlassian.net/browse/A-1").BareKeysOnly);
+    CHECK_FALSE(Parse("BLOOP-109 https://example.com/x").BareKeysOnly);
+    CHECK_FALSE(Parse("").BareKeysOnly);
+    CHECK_FALSE(Parse("   ").BareKeysOnly);
+    CHECK_FALSE(Parse("BLOOP-109 \xC3\xA9").BareKeysOnly); // non-ASCII is text
+}
+
+TEST_CASE("ParseLinkText: at most kMaxBareKeys bare keys are examined") {
+    std::string text;
+    for (std::size_t i = 1; i <= kMaxBareKeys + 5; ++i) {
+        text += "A-" + std::to_string(i) + " ";
+    }
+    const ParsedLinks parsed = Parse(text);
+    CHECK(parsed.BareKeys.size() == kMaxBareKeys);
+    CHECK(parsed.BareKeyCapHit);
+    CHECK(parsed.BareKeys.front() == "A-1");
+
+    std::string exact;
+    for (std::size_t i = 1; i <= kMaxBareKeys; ++i) {
+        exact += "A-" + std::to_string(i) + " ";
+    }
+    const ParsedLinks fit = Parse(exact);
+    CHECK(fit.BareKeys.size() == kMaxBareKeys);
+    CHECK_FALSE(fit.BareKeyCapHit);
+}
+
+TEST_CASE("ParseLinkText: a bare key that reaches the cut of a truncated text is dropped") {
+    // cut by the cap: BLOOP-10 must never be read out of a BLOOP-109 that was cut
+    std::string text(kMaxTextBytes - 8, ' ');
+    text += "BLOOP-109"; // crosses the cap by one byte
+    const ParsedLinks cut = Parse(text);
+    CHECK(cut.TextTruncated);
+    CHECK(cut.BareKeys.empty());
+
+    std::string fits(kMaxTextBytes - 10, ' '); // the key ends one byte before the cap, a space fills the last
+    fits += "BLOOP-109 ";
+    fits.resize(kMaxTextBytes + 50, 'x');
+    const ParsedLinks kept = Parse(fits);
+    CHECK(kept.TextTruncated);
+    REQUIRE(kept.BareKeys.size() == 1);
+    CHECK(kept.BareKeys[0] == "BLOOP-109");
+
+    // a sender that cut the text: the last token's end is unknown unless a newline closes it
+    const std::string tail = "A-1 BLOOP-10";
+    const ParsedLinks source = ParseLinkText(tail.data(), tail.size(), true);
+    REQUIRE(source.BareKeys.size() == 1);
+    CHECK(source.BareKeys[0] == "A-1");
+    const std::string closed = tail + "\n";
+    CHECK(ParseLinkText(closed.data(), closed.size(), true).BareKeys.size() == 2);
+    // an untruncated text ending in a key keeps it
+    CHECK(Bare("A-1 BLOOP-10") == "A-1 BLOOP-10");
+}
+
+TEST_CASE("ParseLinkText: a scan over text built to be slow stays linear and bounded") {
+    std::string text;
+    for (int i = 0; i < 700; ++i) {
+        text += std::string(74, 'A') + "-" + std::string(11, '9') + " "; // a near-miss at every boundary
+    }
+    text.resize(std::min(text.size(), kMaxTextBytes));
+    const ParsedLinks parsed = Parse(text);
+    CHECK(parsed.BareKeys.empty());
+    CHECK_FALSE(parsed.BareKeysOnly);
+}
+
+TEST_CASE("ProjectOfKey: the part before the dash") {
+    CHECK(ProjectOfKey("BLOOP-109") == "BLOOP");
+    CHECK(ProjectOfKey("A_B-7") == "A_B");
+    CHECK(ProjectOfKey("nodash").empty());
+}
+
+TEST_CASE("ChooseSiteAuthority: the active site wins, else the first link's site") {
+    const SiteTable sites = Sites("acme.atlassian.net", {Row("other.atlassian.net", true)});
+    CHECK(ChooseSiteAuthority(Parse(""), sites).empty());
+    CHECK(ChooseSiteAuthority(Parse("https://other.atlassian.net/browse/A-1"), sites) == "other.atlassian.net");
+    CHECK(ChooseSiteAuthority(Parse("https://other.atlassian.net/browse/A-1 https://acme.atlassian.net/browse/B-2"),
+                              sites) == "acme.atlassian.net");
+    CHECK(ChooseSiteAuthority(Parse("https://new.atlassian.net/browse/A-1"), sites) == "new.atlassian.net");
+}
+
+TEST_CASE("KnownSiteVerdict: the same table PlanGesture applies to a configured, non-active row") {
+    const SiteTable own = Sites("acme.atlassian.net", {Row("other.atlassian.net", true)});
+    CHECK(KnownSiteVerdict(own, 1, false).Action == SiteAction::SwitchToKnown);
+    CHECK(KnownSiteVerdict(own, 1, true).Reason == PreferencesReason::AmbiguousSite);
+    const SiteTable inheritsCloud = Sites("acme.atlassian.net", {Row("other.atlassian.net", false)});
+    CHECK(KnownSiteVerdict(inheritsCloud, 1, false).Action == SiteAction::SwitchToKnown);
+    const SiteTable inheritsServer = Sites("acme.atlassian.net", {Row("jira.corp.example", false)});
+    CHECK(KnownSiteVerdict(inheritsServer, 1, false).Reason == PreferencesReason::KnownWouldInherit);
+    const SiteTable firstServer = Sites("jira.corp.example", {Row("other.atlassian.net", false)});
+    CHECK(KnownSiteVerdict(firstServer, 1, false).Reason == PreferencesReason::FirstSiteNotCloud);
+    CHECK(KnownSiteVerdict(own, 9, false).Action == SiteAction::PreferencesOnly); // out of range is never a switch
+}
+
+TEST_CASE("ResolveBareKeys: with no link, the active site that has the project") {
+    const SiteTable sites = Sites("acme.atlassian.net", {Row("other.atlassian.net", true)});
+    ParsedLinks parsed = Parse("BLOOP-109 BLOOP-110");
+    const BareKeyResolution r = ResolveBareKeys(
+        parsed, sites, {Knows("acme.atlassian.net", {"BLOOP"}), Knows("other.atlassian.net", {"BLOOP"})});
+    CHECK(r.NotOpened == 0);
+    CHECK(parsed.BareKeys.empty());
+    REQUIRE(parsed.Links.size() == 2);
+    CHECK(parsed.Links[0].Authority == "acme.atlassian.net");
+    CHECK(parsed.Links[0].Key == "BLOOP-109");
+    CHECK(parsed.Links[0].FromBareKey);
+    const GesturePlan plan = PlanGesture(parsed, sites);
+    CHECK(plan.Action == SiteAction::OpenOnActive);
+    CHECK(plan.Keys == std::vector<std::string>{"BLOOP-109", "BLOOP-110"});
+    CHECK(plan.Authority == "acme.atlassian.net");
+}
+
+TEST_CASE("ResolveBareKeys: with no link, a key goes to the configured site that has its project, by the link rules") {
+    const SiteTable sites = Sites("acme.atlassian.net", {Row("other.atlassian.net", true)});
+    ParsedLinks parsed = Parse("OTHERP-5");
+    const BareKeyResolution r = ResolveBareKeys(parsed, sites, {Knows("other.atlassian.net", {"OTHERP"})});
+    CHECK(r.NotOpened == 0);
+    REQUIRE(parsed.Links.size() == 1);
+    CHECK(parsed.Links[0].Authority == "other.atlassian.net");
+    const GesturePlan plan = PlanGesture(parsed, sites);
+    CHECK(plan.Action == SiteAction::SwitchToKnown);
+    CHECK(plan.SiteIndex == 1);
+
+    // an inheriting non-Cloud row keeps the link rules: Preferences, never a switch
+    const SiteTable server = Sites("acme.atlassian.net", {Row("jira.corp.example", false)});
+    ParsedLinks viaServer = Parse("CORP-5");
+    CHECK(ResolveBareKeys(viaServer, server, {Knows("jira.corp.example", {"CORP"})}).NotOpened == 0);
+    const GesturePlan blocked = PlanGesture(viaServer, server);
+    CHECK(blocked.Action == SiteAction::PreferencesOnly);
+    CHECK(blocked.Reason == PreferencesReason::KnownWouldInherit);
+}
+
+TEST_CASE("ResolveBareKeys: a row a link could open is preferred over an earlier one it could not") {
+    // row 1 inherits and is not Cloud; row 2 has its own account; both know the project; the active site does not
+    const SiteTable sites =
+        Sites("acme.atlassian.net", {Row("jira.corp.example", false), Row("third.atlassian.net", true)});
+    ParsedLinks parsed = Parse("SHARED-5");
+    ResolveBareKeys(parsed, sites, {Knows("jira.corp.example", {"SHARED"}), Knows("third.atlassian.net", {"SHARED"})});
+    REQUIRE(parsed.Links.size() == 1);
+    CHECK(parsed.Links[0].Authority == "third.atlassian.net");
+    CHECK(PlanGesture(parsed, sites).Action == SiteAction::SwitchToKnown);
+
+    // when only the unusable row has it, it is still chosen: the user sees why in the Preferences dialog
+    ParsedLinks only = Parse("SHARED-5");
+    ResolveBareKeys(only, sites, {Knows("jira.corp.example", {"SHARED"})});
+    REQUIRE(only.Links.size() == 1);
+    CHECK(only.Links[0].Authority == "jira.corp.example");
+}
+
+TEST_CASE("ResolveBareKeys: a key nobody is known to have a project for is counted, never opened") {
+    const SiteTable sites = Sites("acme.atlassian.net");
+    ParsedLinks parsed = Parse("UTF-8 and SHA-256 and BLOOP-1");
+    const BareKeyResolution r = ResolveBareKeys(parsed, sites, {Knows("acme.atlassian.net", {"BLOOP"})});
+    CHECK(r.NotOpened == 2);
+    CHECK(r.FirstUnknownProject == "UTF");
+    REQUIRE(parsed.Links.size() == 1);
+    CHECK(parsed.Links[0].Key == "BLOOP-1");
+
+    ParsedLinks none = Parse("FOO-1");
+    const BareKeyResolution nothing = ResolveBareKeys(none, sites, {});
+    CHECK(nothing.NotOpened == 1);
+    CHECK(nothing.FirstUnknownProject == "FOO");
+    CHECK(none.Links.empty());
+    CHECK(PlanGesture(none, sites).Action == SiteAction::None);
+
+    ParsedLinks emptyTable = Parse("FOO-1");
+    CHECK(ResolveBareKeys(emptyTable, SiteTable(), {}).NotOpened == 1);
+}
+
+TEST_CASE("ResolveBareKeys: with links, a key joins only the site the links chose, and only if it has the project") {
+    const SiteTable sites = Sites("acme.atlassian.net", {Row("other.atlassian.net", true)});
+    const std::string link = "https://acme.atlassian.net/browse/A-1 ";
+    ParsedLinks joins = Parse(link + "BLOOP-109");
+    const BareKeyResolution r = ResolveBareKeys(
+        joins, sites, {Knows("acme.atlassian.net", {"BLOOP"}), Knows("other.atlassian.net", {"BLOOP"})});
+    CHECK(r.NotOpened == 0);
+    REQUIRE(joins.Links.size() == 2);
+    CHECK_FALSE(joins.Links[0].FromBareKey); // links first, then bare keys
+    CHECK(joins.Links[1].FromBareKey);
+    CHECK(PlanGesture(joins, sites).Keys == std::vector<std::string>{"A-1", "BLOOP-109"});
+
+    ParsedLinks notThere = Parse(link + "OTHERP-5");
+    const BareKeyResolution miss = ResolveBareKeys(notThere, sites, {Knows("other.atlassian.net", {"OTHERP"})});
+    CHECK(miss.NotOpened == 1); // the chosen site (acme) does not have it, the other one does: not opened
+    CHECK(notThere.Links.size() == 1);
+
+    // a key never picks the site: the link's site stays chosen even when the key's project lives elsewhere
+    const GesturePlan plan = PlanGesture(notThere, sites);
+    CHECK(plan.Authority == "acme.atlassian.net");
+    CHECK(plan.OtherSiteLinks == 0);
+}
+
+TEST_CASE("ResolveBareKeys: a link to an unknown host can never take a key, and no key offers Add site") {
+    const SiteTable sites = Sites("acme.atlassian.net");
+    ParsedLinks parsed = Parse("https://new.atlassian.net/browse/A-1 BLOOP-109");
+    const BareKeyResolution r = ResolveBareKeys(parsed, sites, {Knows("acme.atlassian.net", {"BLOOP"})});
+    CHECK(r.NotOpened == 1);
+    REQUIRE(parsed.Links.size() == 1);
+    CHECK_FALSE(parsed.Links[0].FromBareKey);
+    CHECK(PlanGesture(parsed, sites).Action == SiteAction::OfferAddSite); // the link's own offer, as before
+}
+
+TEST_CASE("PlanGesture: a bare-key row whose site is no longer configured is dropped, never offered") {
+    const SiteTable before = Sites("acme.atlassian.net", {Row("other.atlassian.net", true)});
+    ParsedLinks parsed = Parse("OTHERP-5");
+    ResolveBareKeys(parsed, before, {Knows("other.atlassian.net", {"OTHERP"})});
+    REQUIRE(parsed.Links.size() == 1);
+
+    const SiteTable removed = Sites("acme.atlassian.net"); // the row was removed while the gesture waited
+    const GesturePlan plan = PlanGesture(parsed, removed);
+    CHECK(plan.Action == SiteAction::None);
+    CHECK(plan.BareKeysDropped == 1);
+    CHECK(plan.Keys.empty());
+
+    // a mixed text: only the orphaned key goes; the link's own plan, offer included, is the link's
+    ParsedLinks mixed = Parse("https://new.atlassian.net/browse/A-1");
+    JiraLink orphan;
+    orphan.Authority = "other.atlassian.net";
+    orphan.Key = "OTHERP-5";
+    orphan.FromBareKey = true;
+    mixed.Links.push_back(orphan);
+    const GesturePlan mixedPlan = PlanGesture(mixed, removed);
+    CHECK(mixedPlan.BareKeysDropped == 1);
+    CHECK(mixedPlan.Action == SiteAction::OfferAddSite);
+    CHECK(mixedPlan.Keys == std::vector<std::string>{"A-1"});
+
+    // a changed domain that now repeats is ambiguous, not unknown: it stays, with the link rules' dialog
+    const SiteTable repeated =
+        Sites("acme.atlassian.net", {Row("other.atlassian.net", true), Row("other.atlassian.net", true)});
+    CHECK(PlanGesture(parsed, repeated).BareKeysDropped == 0);
+}
+
+TEST_CASE("ParseLinkText: a '.' that is the last byte of a cut text leaves the key's end unknown") {
+    const std::string tail = "A-1 BLOOP-109.";
+    const ParsedLinks cut = ParseLinkText(tail.data(), tail.size(), true);
+    REQUIRE(cut.BareKeys.size() == 1); // BLOOP-109. might have been BLOOP-109.txt
+    CHECK(cut.BareKeys[0] == "A-1");
+    CHECK(ParseLinkText(tail.data(), tail.size(), false).BareKeys.size() == 2); // a whole text: a sentence end
+    const std::string closed = tail + "\n";
+    CHECK(ParseLinkText(closed.data(), closed.size(), true).BareKeys.size() == 2);
+}
+
+TEST_CASE("ParseLinkText: the rest of the word a URL sits in belongs to the URL") {
+    CHECK(Bare("https://en.wikipedia.org/wiki/Foo_(BLOOP-1)").empty());
+    CHECK(Bare("https://x.example/?q='BLOOP-1'").empty());
+    CHECK(Bare("https://x.example/\xC3\xA9,BLOOP-1").empty());
+    CHECK(Bare("(https://acme.atlassian.net/browse/A-1),BLOOP-1").empty());
+    CHECK(Bare("(https://acme.atlassian.net/browse/A-1), BLOOP-1") == "BLOOP-1"); // the next word is free again
+    CHECK(Bare("https://x.example/a'https://acme.atlassian.net/browse/A-1 B-2") == "B-2");
+    const ParsedLinks nested = Parse("https://x.example/a'https://acme.atlassian.net/browse/A-1");
+    CHECK(nested.Links.size() == 1); // a URL inside the word is still found
+}
+
+TEST_CASE("ParseLinkText: many URLs inside one long word cost one pass over the word") {
+    std::string word;
+    while (word.size() < kMaxTextBytes - 64) {
+        word += "https://a(";
+    }
+    word += std::string(48, 'x');
+    const ParsedLinks parsed = Parse(word);
+    CHECK(parsed.UrlCapHit); // the URL cap, not the word length, bounds the work
+    CHECK(parsed.BareKeys.empty());
+    CHECK_FALSE(parsed.BareKeysOnly);
+    CHECK(Bare(word + " BLOOP-1") == ""); // the word is long and unterminated by whitespace until here: skipped
 }

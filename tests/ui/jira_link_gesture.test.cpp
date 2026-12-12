@@ -21,11 +21,15 @@
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
 #include "Commands/Scenarios/UiTestScenario.h"
+#include "Config/CacheBackendKeyPure.h"
 #include "Config/ConfigManager.h"
 #include "Config/JiraBackendInstancesPure.h"
 #include "FakeNetworkSwitch.h"
 #include "GridPane.h"
+#include "ILookupCache.h"
 #include "JiraFakeTrackerFixture.h"
+#include "LookupPayloadsPure.h"
+#include "Persistence/ISyncCache.h"
 #include "RequestedDomainLog.h"
 #include "SmatchetUiModeIds.h"
 #include "SmatchetUiSession.h"
@@ -1094,6 +1098,175 @@ void CaseResultToast(ImGuiTestContext* ctx, Sandbox& sb) {
     IM_CHECK_NO_RET(NoToastHoldsASentinel());
 }
 
+// ---- Bare issue keys (spec B6, design C10) ---------------------------------------------------------------------
+
+/// Waits for a gesture that is not expected to open anything to finish: the bare-key lookup is asynchronous, so
+/// "idle two frames after the paste" is not yet "nothing happened".
+bool SettleQuietGesture(ImGuiTestContext* ctx) {
+    ctx->Yield(30);
+    const bool idle = YieldUntil(ctx, [] { return GestureIdle(); }, 600);
+    ctx->Yield(6);
+    return idle;
+}
+
+/// Puts one ticket of `project` into the ticket cache of `host`'s account, and takes it out again.
+class ScopedCachedTicket {
+  public:
+    ScopedCachedTicket(AppController* app, const char* host, const std::string& id)
+        : cache_(app->SyncCacheShared()), key_(smatchet::cache_keys::JiraSiteCacheKey(g_ui.cfg, host)), id_(id) {
+        if (cache_) {
+            CachedTicket t;
+            t.id = id_;
+            cache_->SaveTicket(key_, t);
+        }
+    }
+    ~ScopedCachedTicket() {
+        if (cache_) {
+            cache_->DeleteTicket(key_, id_);
+        }
+    }
+    bool Ok() const { return cache_ != nullptr; }
+    ScopedCachedTicket(const ScopedCachedTicket&) = delete;
+    ScopedCachedTicket& operator=(const ScopedCachedTicket&) = delete;
+
+  private:
+    std::shared_ptr<ISyncCache> cache_;
+    std::string key_;
+    std::string id_;
+};
+
+/// The picker's saved project list for `host`'s account, replaced by one project and removed again.
+class ScopedSavedProjectList {
+  public:
+    ScopedSavedProjectList(AppController* app, const char* host, const std::string& projectKey)
+        : lookups_(app->LookupCacheShared()), key_(smatchet::cache_keys::JiraSiteCacheKey(g_ui.cfg, host)) {
+        if (lookups_) {
+            RemoteProject p;
+            p.id = "9001";
+            p.key = projectKey;
+            p.displayName = "Saved project";
+            lookups_->UpsertLookup(key_, smatchet::lookup::kProjectsKind, smatchet::lookup::kProjectsKey,
+                                   smatchet::lookup::SerializeProjects({p}));
+        }
+    }
+    ~ScopedSavedProjectList() {
+        if (lookups_) {
+            lookups_->DeleteLookup(key_, smatchet::lookup::kProjectsKind, smatchet::lookup::kProjectsKey);
+        }
+    }
+    bool Ok() const { return lookups_ != nullptr; }
+    ScopedSavedProjectList(const ScopedSavedProjectList&) = delete;
+    ScopedSavedProjectList& operator=(const ScopedSavedProjectList&) = delete;
+
+  private:
+    std::shared_ptr<ILookupCache> lookups_;
+    std::string key_;
+};
+
+void CaseBareKeyKnownFromCache(ImGuiTestContext* ctx, Sandbox& sb) {
+    LINK_REQUIRE(FocusPrimaryNoSelection(ctx));
+    Paste(ctx, "LG-2");
+    LINK_REQUIRE(sb.WaitOneNewPane());
+    IM_CHECK_EQ_NO_RET(CountViewsWithJql(ListViews(ctx, sb.App()), KeyInJql({"LG-2"})), 1);
+    IM_CHECK_NO_RET(LinkToastContains("Opened 1 issue link(s) on lg-first.atlassian.net."));
+    IM_CHECK_NO_RET(!DomainRequested(kNewHost));
+    IM_CHECK_NO_RET(NoToastHoldsASentinel());
+}
+
+void CaseBareKeyOfflineKnownFromSavedList(ImGuiTestContext* ctx, Sandbox& sb) {
+    smatchet_tests::ScopedFakeNetworkReset networkReset;
+    // Online first, so the site's cache is whole whatever ran before (as the offline link case does).
+    sb.App()->SyncWithBackend(&g_ui.cfg);
+    LINK_REQUIRE(YieldUntil(ctx, [&sb] { return !sb.App()->IsSyncPendingOrActive(); }, 600));
+    ctx->Yield(4);
+    // OFFP has no cached ticket on the site: only the project list the picker saved can make it known.
+    ScopedSavedProjectList saved(sb.App(), kFirstHost, "OFFP");
+    LINK_REQUIRE(saved.Ok());
+    smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
+    LINK_REQUIRE(FocusPrimaryNoSelection(ctx));
+    Paste(ctx, "OFFP-1");
+    LINK_REQUIRE(sb.WaitOneNewPane());
+    IM_CHECK_EQ_NO_RET(CountViewsWithJql(ListViews(ctx, sb.App()), KeyInJql({"OFFP-1"})), 1);
+    IM_CHECK_NO_RET(LinkToastContains("Opened 1 issue link(s) on lg-first.atlassian.net."));
+    WaitFirstFetchWatches(ctx, 3.0);
+    CheckNoFirstFetchReport();
+}
+
+void CaseTextDropBareKey(ImGuiTestContext* ctx, Sandbox& sb) {
+    LINK_REQUIRE(smatchet::ui::LinkTextDropAcceptable());
+    smatchet::ui::PostLinkTextDrop("LG-11", false);
+    IM_CHECK_NO_RET(smatchet::ui::LinkTextPending());
+    LINK_REQUIRE(sb.WaitOneNewPane());
+    IM_CHECK_EQ_NO_RET(CountViewsWithJql(ListViews(ctx, sb.App()), KeyInJql({"LG-11"})), 1);
+}
+
+void CaseBareKeysUnknownInSentence(ImGuiTestContext* ctx, Sandbox& sb) {
+    LINK_REQUIRE(FocusPrimaryNoSelection(ctx));
+    Paste(ctx, "Fixed UTF-8 handling, see SHA-256 and COVID-19.");
+    IM_CHECK_NO_RET(SettleQuietGesture(ctx));
+    IM_CHECK_NO_RET(sb.NewPaneIds().empty());
+    IM_CHECK_EQ_NO_RET(static_cast<int>(ListViews(ctx, sb.App()).size()), static_cast<int>(sb.ViewCountAtBegin()));
+    IM_CHECK_NO_RET(!AnyLinkToast()); // no message, and no "looking up" cue either
+    IM_CHECK_NO_RET(!WindowIsLive(kSiteDialog));
+}
+
+void CaseBareKeyOnlyUnknownProjectWarns(ImGuiTestContext* ctx, Sandbox& sb) {
+    LINK_REQUIRE(FocusPrimaryNoSelection(ctx));
+    Paste(ctx, "NOPE-1");
+    IM_CHECK_NO_RET(SettleQuietGesture(ctx));
+    IM_CHECK_NO_RET(sb.NewPaneIds().empty());
+    IM_CHECK_EQ_NO_RET(static_cast<int>(ListViews(ctx, sb.App()).size()), static_cast<int>(sb.ViewCountAtBegin()));
+    const ToastHistoryEntry* toast = LastLinkToast();
+    LINK_REQUIRE(toast != nullptr);
+    IM_CHECK_NO_RET(toast->Type == ToastType::Warning);
+    IM_CHECK_NO_RET(toast->Message.find("No Jira site you use is known to have the project NOPE.") !=
+                    std::string::npos);
+    // Once: a second look at the toast history finds exactly one warning.
+    int warnings = 0;
+    for (const ToastHistoryEntry& e : SmatchetToastManager::Instance().History()) {
+        warnings += (e.Title == kToastTitle && e.Message.find("NOPE") != std::string::npos) ? 1 : 0;
+    }
+    IM_CHECK_EQ_NO_RET(warnings, 1);
+}
+
+void CaseBareKeyNeverCallsOrWritesUnknownHost(ImGuiTestContext* ctx, Sandbox& sb) {
+    LINK_REQUIRE(FocusPrimaryNoSelection(ctx));
+    Paste(ctx, "NOPE-1 LG-3");
+    LINK_REQUIRE(sb.WaitOneNewPane());
+    IM_CHECK_NO_RET(SiteDomains() == sb.SitesAtBegin()); // no site added, none edited
+    IM_CHECK_NO_RET(!DomainRequested(kNewHost));
+    IM_CHECK_NO_RET(!DomainRequested(kSecondHost));
+    IM_CHECK_NO_RET(!WindowIsLive(kSiteDialog));
+    IM_CHECK_EQ_NO_RET(CountViewsWithJql(ListViews(ctx, sb.App()), KeyInJql({"LG-3"})), 1);
+}
+
+void CaseBareKeyMixedWithLink(ImGuiTestContext* ctx, Sandbox& sb) {
+    LINK_REQUIRE(FocusPrimaryNoSelection(ctx));
+    Paste(ctx, Link(kFirstHost, "LG-1") + " and LG-2, also NOPE-9");
+    LINK_REQUIRE(sb.WaitOneNewPane());
+    IM_CHECK_EQ_NO_RET(CountViewsWithJql(ListViews(ctx, sb.App()), KeyInJql({"LG-1", "LG-2"})), 1);
+    const ToastHistoryEntry* toast = LastLinkToast();
+    LINK_REQUIRE(toast != nullptr);
+    IM_CHECK_NO_RET(toast->Type == ToastType::Warning);
+    IM_CHECK_NO_RET(toast->Message.find("Opened 2 issue link(s) on lg-first.atlassian.net.") != std::string::npos);
+    IM_CHECK_NO_RET(toast->Message.find("1 issue key(s) were not opened: no project known on this site.") !=
+                    std::string::npos);
+    IM_CHECK_NO_RET(SiteDomains() == sb.SitesAtBegin());
+}
+
+void CaseBareKeyKnownOnlyOnOtherSite(ImGuiTestContext* ctx, Sandbox& sb) {
+    // LGSEC is a project only the second site's cache holds a ticket of.
+    ScopedCachedTicket cached(sb.App(), kSecondHost, "LGSEC-1");
+    LINK_REQUIRE(cached.Ok());
+    LINK_REQUIRE(FocusPrimaryNoSelection(ctx));
+    Paste(ctx, "LGSEC-1");
+    LINK_REQUIRE(sb.WaitOneNewPane());
+    IM_CHECK_NO_RET(smatchet::jira_backends::HostsMatch(g_ui.cfg.Domain, kSecondHost)); // switched, as a link would
+    IM_CHECK_EQ_NO_RET(CountViewsWithJql(ListViews(ctx, sb.App()), KeyInJql({"LGSEC-1"})), 1);
+    IM_CHECK_NO_RET(LinkToastContains("Opened 1 issue link(s) on lg-second.atlassian.net."));
+    IM_CHECK_NO_RET(LinkToastContains("The active Jira site is now lg-second.atlassian.net"));
+}
+
 void CaseMobileDiscards(ImGuiTestContext* ctx, Sandbox& sb) {
     g_ui.cfg.UiMode = UiMode::Mobile;
     const bool mobile = YieldUntil(ctx, [] { return g_ui.effectiveUiMode == EffectiveUiMode::Mobile; }, 300);
@@ -1204,6 +1377,18 @@ const LinkCase kCases[] = {
     {"ConsentDialog_CopyHost_PutsAuthorityOnClipboard", kBasicFixture, Sites::FirstOnly, CaseConsentCopyHost},
     {"DropWhileDialogOpen_Refused", kBasicFixture, Sites::FirstOnly, CaseDropWhileDialogOpen},
     {"ResultToast_NamesCountHostAndLeftOuts", kBasicFixture, Sites::FirstOnly, CaseResultToast},
+    {"BareKey_KnownFromCache_OpensView", kBasicFixture, Sites::FirstOnly, CaseBareKeyKnownFromCache},
+    {"BareKey_Offline_KnownFromSavedList_OpensView", kBasicFixture, Sites::FirstOnly,
+     CaseBareKeyOfflineKnownFromSavedList},
+    {"TextDropThroughSeam_BareKey_OpensView", kBasicFixture, Sites::FirstOnly, CaseTextDropBareKey},
+    {"BareKeys_UnknownProjectInSentence_NoViewNoToast", kBasicFixture, Sites::FirstOnly, CaseBareKeysUnknownInSentence},
+    {"BareKeyOnly_UnknownProject_WarnsOnce", kBasicFixture, Sites::FirstOnly, CaseBareKeyOnlyUnknownProjectWarns},
+    {"BareKey_NeverCallsOrWritesUnknownHost", kBasicFixture, Sites::SecondWithOwnAccount,
+     CaseBareKeyNeverCallsOrWritesUnknownHost},
+    {"BareKeys_MixedWithLink_JoinChosenSite_NotOpenedCounted", kBasicFixture, Sites::FirstOnly,
+     CaseBareKeyMixedWithLink},
+    {"BareKey_KnownOnlyOnOtherSite_SwitchesLikeALink", kBasicFixture, Sites::SecondWithOwnAccount,
+     CaseBareKeyKnownOnlyOnOtherSite},
     {"MobileMode_DiscardsGesture", kBasicFixture, Sites::FirstOnly, CaseMobileDiscards},
     {"Offline_PasteOpensViewAndPane_NoFirstFetchReport", kBasicFixture, Sites::FirstOnly,
      CaseOfflinePasteOpensViewAndPane},

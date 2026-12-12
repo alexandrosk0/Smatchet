@@ -28,6 +28,7 @@
 #include "imgui_internal.h"
 #include "SmatchetLocalizedImGui.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <string>
 #include <utility>
@@ -167,6 +168,56 @@ void RouteAfterPlan(lg::Session& s, double now) {
     }
 }
 
+/// The distinct project keys of the bare keys, in first-seen order: what the lookup is asked about.
+std::vector<std::string> AskedProjects(const jl::ParsedLinks& parsed) {
+    std::vector<std::string> projects;
+    for (const std::string& key : parsed.BareKeys) {
+        const std::string project = jl::ProjectOfKey(key);
+        if (std::find(projects.begin(), projects.end(), project) == projects.end()) {
+            projects.push_back(project);
+        }
+    }
+    return projects;
+}
+
+/// The one warning of a text of bare keys that opened nothing (spec B6.6), or nothing for any other text.
+void WarnAboutUnplacedKeys(const lg::Session& s) {
+    const lg::BareKeyWarning warning =
+        lg::ChooseBareKeyWarning(s.parsed.BareKeysOnly, s.plan.Keys.size(), s.bareKeysNotOpened, s.projectsUnchecked);
+    if (warning == lg::BareKeyWarning::None) {
+        return;
+    }
+    const std::string& project = s.bareKeyUnknownProject;
+    const std::string msg =
+        warning == lg::BareKeyWarning::Unchecked
+            ? SmatchetLocalization::Format("link_gesture.toast.keys_unchecked_project",
+                                           "Could not check which Jira site has the project %s (the lookup was not "
+                                           "answered). Try again when the tracker is online.",
+                                           project.c_str())
+            : SmatchetLocalization::Format("link_gesture.toast.keys_unknown_project",
+                                           "No Jira site you use is known to have the project %s. Open a view of "
+                                           "that project once and Smatchet will know it.",
+                                           project.c_str());
+    SmatchetToastManager::Instance().Push(ToastTitle(), msg, ToastType::Warning, 8000);
+}
+
+/// Plans the parsed text against the live configuration and routes it, or ends the gesture when nothing opens.
+void PlanAndRoute(UiDrawSession& d, double now) {
+    lg::Session& s = d.linkGesture;
+    s.plan = jl::PlanGesture(s.parsed, lg::BuildSiteTable(d.cfg));
+    const char* what = s.source == lg::Source::Drop ? "drop" : "paste";
+    if (s.plan.Action == jl::SiteAction::None) {
+        LOG_DEBUG("link gesture: %s held no Jira link and no bare key of a known project (%zu not opened)", what,
+                  s.bareKeysNotOpened);
+        WarnAboutUnplacedKeys(s);
+        ResetGesture(s);
+        return;
+    }
+    LOG_INFO("link gesture: %s with %zu Jira link(s), %zu key(s) kept, %zu bare key(s) not opened, action %d", what,
+             s.parsed.Links.size(), s.plan.Keys.size(), s.bareKeysNotOpened, static_cast<int>(s.plan.Action));
+    RouteAfterPlan(s, now);
+}
+
 void StartGesture(UiDrawSession& d, double now) {
     std::string text;
     lg::Source source = lg::Source::Paste;
@@ -178,16 +229,71 @@ void StartGesture(UiDrawSession& d, double now) {
     ResetGesture(s);
     s.source = source;
     s.parsed = jl::ParseLinkText(text.data(), text.size(), truncated);
-    s.plan = jl::PlanGesture(s.parsed, lg::BuildSiteTable(d.cfg));
-    const char* what = source == lg::Source::Drop ? "drop" : "paste";
-    if (s.plan.Action == jl::SiteAction::None) {
-        LOG_DEBUG("link gesture: %s of %zu byte(s) held no Jira link", what, text.size());
-        ResetGesture(s);
+    if (!s.parsed.BareKeys.empty() && lg::BuildSiteTable(d.cfg).Sites.empty()) {
+        // No Jira site is set up, so a bare key has nothing to open on (spec B6.3): the text is read as it was
+        // before bare keys, links only, and no lookup or warning follows.
+        s.parsed.BareKeys.clear();
+        s.parsed.BareKeysOnly = false;
+        s.parsed.BareKeyCapHit = false;
+    }
+    if (!s.parsed.BareKeys.empty()) {
+        // Which site has the project of a bare key is read off the UI thread; plan once it answers (design C10.4).
+        LOG_INFO("link gesture: %s with %zu bare key(s), %zu Jira link(s); looking up their projects",
+                 source == lg::Source::Drop ? "drop" : "paste", s.parsed.BareKeys.size(), s.parsed.Links.size());
+        s.stage = lg::Stage::AwaitProjects;
+        s.projectsStartedAt = now;
+        s.projectsDeadline = now + lg::kProjectWaitSeconds;
         return;
     }
-    LOG_INFO("link gesture: %s with %zu Jira link(s), %zu key(s) kept, action %d", what, s.parsed.Links.size(),
-             s.plan.Keys.size(), static_cast<int>(s.plan.Action));
-    RouteAfterPlan(s, now);
+    PlanAndRoute(d, now);
+}
+
+/// Ends the AwaitProjects stage: resolves the bare keys against what the lookup learned (nothing, when it timed
+/// out), then plans and routes as for any other text.
+void FinishProjects(UiDrawSession& d, double now, bool timedOut) {
+    lg::Session& s = d.linkGesture;
+    std::vector<jl::SiteProjects> known;
+    bool unchecked = timedOut;
+    if (!timedOut && s.projects) { // Done was read with acquire: the worker has finished writing
+        known = s.projects->Sites;
+        unchecked = s.projects->Offline || s.projects->ReadFailed;
+    }
+    s.projects.reset(); // the worker keeps its own handle; a late answer is ignored
+    const jl::BareKeyResolution resolved = jl::ResolveBareKeys(s.parsed, lg::BuildSiteTable(d.cfg), known);
+    s.bareKeysNotOpened = resolved.NotOpened;
+    s.bareKeyUnknownProject = resolved.FirstUnknownProject;
+    s.projectsUnchecked = unchecked;
+    if (timedOut) {
+        LOG_INFO("link gesture: the project lookup did not answer in %.0f s", lg::kProjectWaitSeconds);
+    }
+    PlanAndRoute(d, now);
+}
+
+/// One frame of the AwaitProjects stage: the cue after 0.3 s of a live list, then the answer or the deadline.
+void StepProjects(UiDrawSession& d, double now) {
+    lg::Session& s = d.linkGesture;
+    const bool done = s.projects && s.projects->Done.load(std::memory_order_acquire);
+    switch (lg::StepProjectWait(done, now, s.projectsDeadline)) {
+    case lg::ProjectWait::Ready:
+        FinishProjects(d, now, false);
+        return;
+    case lg::ProjectWait::TimedOut:
+        FinishProjects(d, now, true);
+        return;
+    case lg::ProjectWait::Waiting:
+        break;
+    }
+    const bool live = s.projects && s.projects->LiveAsked.load(std::memory_order_acquire);
+    if (!lg::ProjectCueDue(s.parsed.BareKeysOnly, live, s.projectsCueShown, now, s.projectsStartedAt)) {
+        return;
+    }
+    s.projectsCueShown = true;
+    const std::string key = s.parsed.BareKeys.empty() ? std::string() : s.parsed.BareKeys.front();
+    SmatchetToastManager::Instance().Push(ToastTitle(),
+                                          SmatchetLocalization::Format("link_gesture.toast.keys_looking_up",
+                                                                       "Looking up the project of %s\xE2\x80\xA6",
+                                                                       key.c_str()),
+                                          ToastType::Info, 3000);
 }
 
 void ApplyConsent(UiDrawSession& d, double now) {
@@ -269,6 +375,14 @@ bool PrepareCommit(UiDrawSession& d, double now, bool switchSafe, std::string& o
         return false;
     }
     s.plan = jl::PlanGesture(s.parsed, lg::BuildSiteTable(d.cfg));
+    if (s.plan.Action == jl::SiteAction::None && s.plan.BareKeysDropped > 0) {
+        // The configuration changed while the gesture waited and every key it had placed lost its site.
+        EndWithWarning(s,
+                       SmatchetLocalization::Format("link_gesture.toast.keys_not_opened",
+                                                    "%d issue key(s) were not opened: no project known on this site.",
+                                                    static_cast<int>(s.plan.BareKeysDropped)));
+        return false;
+    }
     if (s.plan.Action == jl::SiteAction::None || NeedsConsent(s)) {
         RouteAfterPlan(s, now);
         return false;
@@ -346,7 +460,9 @@ void PushResultToast(const lg::Session& s) {
         addLine(SmatchetLocalization::Format("link_gesture.toast.site_switched",
                                              "The active Jira site is now %s, for every Jira pane.", host));
     }
-    const bool leftOut = p.OtherSiteLinks > 0 || p.KeysOverCap > 0 || p.NotJira > 0 || p.TextTruncated || p.UrlCapHit;
+    const std::size_t keysLeft = s.bareKeysNotOpened + p.BareKeysDropped;
+    const bool leftOut = p.OtherSiteLinks > 0 || p.KeysOverCap > 0 || p.NotJira > 0 || p.TextTruncated || p.UrlCapHit ||
+                         keysLeft > 0 || s.parsed.BareKeyCapHit;
     if (p.OtherSiteLinks > 0) {
         const std::string hosts = JoinHosts(p.OtherSiteHosts);
         addLine(SmatchetLocalization::Format("link_gesture.toast.other_sites",
@@ -362,11 +478,20 @@ void PushResultToast(const lg::Session& s) {
         addLine(SmatchetLocalization::Format("link_gesture.toast.not_jira", "%d link(s) were not Jira issue links.",
                                              static_cast<int>(p.NotJira)));
     }
+    if (keysLeft > 0) {
+        addLine(SmatchetLocalization::Format("link_gesture.toast.keys_not_opened",
+                                             "%d issue key(s) were not opened: no project known on this site.",
+                                             static_cast<int>(keysLeft)));
+    }
     if (p.TextTruncated) {
         addLine(SmatchetLocalization::T("link_gesture.toast.truncated", "Only the first 64 KiB of the text was read."));
     }
     if (p.UrlCapHit) {
         addLine(SmatchetLocalization::T("link_gesture.toast.url_cap", "Only the first 200 links were read."));
+    }
+    if (s.parsed.BareKeyCapHit) {
+        addLine(SmatchetLocalization::T("link_gesture.toast.key_cap",
+                                        "Only the first 200 issue keys without a link were read."));
     }
     SmatchetToastManager::Instance().Push(ToastTitle(), msg, leftOut ? ToastType::Warning : ToastType::Success,
                                           leftOut ? 8000 : 5000);
@@ -709,6 +834,13 @@ void SmatchetUI::applyPendingLinkGesture(AppController& app, UiDrawSession& d) {
     }
     if (s.stage == lg::Stage::Idle) {
         StartGesture(d, now);
+    }
+    if (s.stage == lg::Stage::AwaitProjects) {
+        if (!s.projects && !startLinkGestureProjectLookup(app, d, AskedProjects(s.parsed), s.parsed.BareKeysOnly)) {
+            FinishProjects(d, now, true);
+        } else {
+            StepProjects(d, now);
+        }
     }
     if (s.stage == lg::Stage::AwaitConsent) {
         ApplyConsent(d, now);

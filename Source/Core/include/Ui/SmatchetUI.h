@@ -551,6 +551,11 @@ class SmatchetUI {
     /// account rejection, a refused query or a short answer. End of drawGridPaneWindows. Defined in
     /// SmatchetGridPaneWindows.cpp.
     void serviceLinkGestureWatches(AppController& app, UiDrawSession& d);
+    /// Starts the bare-key lookup (design C10.3) for `projects` on a background task and stores its job on the
+    /// gesture session. `keysOnly` lets it ask the active site's live project list. False when it could not be
+    /// started. Defined in SmatchetGridPaneWindows.cpp, the TU that already includes AppController.h.
+    bool startLinkGestureProjectLookup(AppController& app, UiDrawSession& d, const std::vector<std::string>& projects,
+                                       bool keysOnly);
     void drawViewsConnectivityBanner(AppController& app, UiDrawSession& d);
     void drawViewsJiraDomainPicker(AppController& app, UiDrawSession& d);
     /// Make `domain` the active Jira site (persisted, catalog refetch) — the Views - Jira Domain

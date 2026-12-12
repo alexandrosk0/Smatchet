@@ -58,7 +58,7 @@ written; P5 was changed by the user and reads as decided below.
 | P9 | *(Moves with the Windows follow-up; not built in this item.)* On Windows, a drop of **more than 256 files** at once is refused, and a file list in the pre-Unicode form is refused. | The drop target must read the file list itself; 256 is the limit the attachments plan already set. No current source is known to use the old form. |
 | P11 | *(added 2026-12-12)* Bare keys are matched **upper case only**, between the byte sets of B6.1, and a key never counts inside a word, a path or a longer dashed token. | Lower-case or embedded matches would turn ordinary text (`e-mail-12`, `foo/ABC-1`) into opened views. The project check is the second guard, not the first. |
 | P12 | *(added 2026-12-12)* A live project list is asked **only** for the active site, online, from a Jira pane, and only for a text of bare keys only. | Prose that mentions `UTF-8` must never cost a request or show a cue; a site the user has not made active is not contacted because of a key. |
-| P13 | *(added 2026-12-12)* Limits: 200 bare keys examined, 512 distinct projects kept per site by the lookup, a 5 s wait, a 0.3 s cue. | Same order of bounds as the link caps; a lookup that is slow degrades to "could not be checked", never a stall. |
+| P13 | *(added 2026-12-12)* Limits: 200 bare keys examined (the lookup returns only the asked-for projects, so its answer is bounded by that), a 5 s wait, a 0.3 s cue. | Same order of bounds as the link caps; a lookup that is slow degrades to "could not be checked", never a stall. |
 | P10 | A link to a configured site is not followed when **two configured sites share its host and differ only by port**; the dialog offers Open Preferences. | The existing site switch selects by host without the port, so it could pick the wrong one of the two. |
 
 ## Terms
@@ -196,11 +196,14 @@ written; P5 was changed by the user and reads as decided below.
 1. A **bare key** is a project key and a number written without a link, upper case: `BLOOP-109`. It
    counts only when it stands alone: the byte before it is the start of the text, white space or one
    of `( [ { < " ' , ; :`, and the byte after it is the end, white space or one of
-   `) ] } > " ' , ; : . ! ?`. A key inside a word, after a `/` or `.` (`browse/BLOOP-109`,
+   `) ] } > " ' , ; : ! ?`, or a `.` that ends the text or is followed by white space
+   (`BLOOP-109.` counts, `BLOOP-109.txt` and `BLOOP-109.5` do not, and a `.` that is the last byte of a cut
+   text does not count either). A key inside a word, after a `/` or `.` (`browse/BLOOP-109`,
    `host.BLOOP-109`), followed by more dash-and-letters (`ABC-123-456`) or inside any URL is not a
-   bare key. The key shape and caps are those of a link's key (project part 64 bytes, number 10
+   bare key; the rest of the white-space-delimited word a URL sits in belongs to the URL. The key shape and caps are those of a link's key (project part 64 bytes, number 10
    digits; the project part must pass the same issue-key check).
-2. A bare key names no host, so **nothing in the text can add a site, switch to a host the user has
+2. With **no Jira site configured** a bare key has nothing to open on: the text is read for links
+   only, with no lookup and no warning. A bare key names no host, so **nothing in the text can add a site, switch to a host the user has
    not configured, or send anything to a new host**. It opens only on a configured Jira site, and
    the site's account is the one already saved for it. No bare key ever offers **Add site**. B2.3's
    rules for switching to a known site apply unchanged, so the Preferences-only form of the B3 dialog
@@ -225,13 +228,14 @@ written; P5 was changed by the user and reads as decided below.
    opened and the message says so (B6.6). A bare key is never what chooses an unknown site.
 5. Bare keys and link keys share one query: both are de-duplicated together, links first in text
    order and then bare keys in text order, within the same 511-byte query cap. At most 200 bare keys
-   are examined.
+   are examined; when more are present the result message says only the first 200 were read.
    A key's row is re-checked when the gesture commits (the configuration may have changed during the
    wait): a bare key whose site is no longer exactly one configured site is dropped and counted as
    not opened. It never turns into an **Add site** offer.
 6. **Messages.** The result toast of B5.1 also counts bare keys that were left out, with the reason
    in one word: no project known on this site. A text that holds **nothing but bare keys and
-   separators** (white space, commas, semicolons) and none is known on any site produces one
+   separators** (white space, commas, semicolons, and the brackets, quotes and sentence punctuation that wrap
+   or end a key, as in B6.1) and none is known on any site produces one
    warning toast naming the project key of the first (`BLOOP`). When every lookup answered, it
    says no Jira site you use is known to have it and points at opening a view of that project
    once. When the answer could not be had (the tracker is offline and the local data does not

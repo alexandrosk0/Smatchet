@@ -354,6 +354,8 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         "${CMAKE_SOURCE_DIR}/Source/Core/src/FieldOptionsJsonPure.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/ProjectComponentsCacheService.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/ProjectListLookup.cpp"
+        # Which configured Jira site has which project, for bare issue keys (work item 02, design C10).
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/KnownJiraProjects.cpp"
         # The attachment disk cache (offline-first S13): its pure rules and the file store.
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/AttachmentCachePure.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/AttachmentDiskCache.cpp"
@@ -470,6 +472,7 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         Core/LookupPayloadsPure.test.cpp
         Core/ProjectComponentsCacheService.test.cpp
         Core/ProjectListLookup.test.cpp
+        Core/KnownJiraProjects.test.cpp
         # Which saved lookup rows are served, and which are kept (header-only).
         Core/LookupFreshnessPure.test.cpp
         # The attachment disk cache (S13) and the shared download body cap.
@@ -1580,6 +1583,7 @@ add_executable(SmatchetTests
     Core/LookupPayloadsPure.test.cpp
     Core/ProjectComponentsCacheService.test.cpp
     Core/ProjectListLookup.test.cpp
+    Core/KnownJiraProjects.test.cpp
     Core/AttachmentCachePure.test.cpp
     Core/AttachmentUncachedStore.test.cpp
     Core/AttachmentDiskCache.test.cpp
@@ -1853,6 +1857,8 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/FieldOptionsJsonPure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/ProjectComponentsCacheService.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/ProjectListLookup.cpp"
+    # Which configured Jira site has which project, for bare issue keys (work item 02, design C10).
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/KnownJiraProjects.cpp"
     # ConnectivityMonitorService (AppController god-object decomposition Phase 3). Pulls
     # ConfigManager + ITrackerConnectivity (header-only) + RedactHttpBodyForLog / ResolveSslConfig
     # (TrackerHttpPure.cpp / TrackerHttpUtils.cpp, both already linked into this target). cpr/ImGui/
@@ -2566,6 +2572,7 @@ set(_smatchet_pure_sync_test_files
     Core/IssueTransitionsCacheService.test.cpp
     Core/ProjectComponentsCacheService.test.cpp
     Core/ProjectListLookup.test.cpp
+    Core/KnownJiraProjects.test.cpp
     support/FakeEditMetaDeps.h
     support/FakeLookupCache.h
     support/FakeFieldEditDeps.h
@@ -2712,6 +2719,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/AppControllerCacheRetention.posix.test.cpp
         # Each pane's owned id set saved and restored across a restart, and the stale-delete hold (RP-4).
         Core/AppControllerPaneOwnedPersist.posix.test.cpp
+        # Bare issue keys: which configured Jira site has which project, over the real local cache (work item 02).
+        Core/KnownJiraProjectsLocalCache.posix.test.cpp
         # The cache Trace log: the startup open and the pane-owned restore write their Trace lines, none at Info.
         Core/CacheTraceLogging.posix.test.cpp
         # The production field-icon fetch over a real cpr GET against a loopback server: the streaming body cap

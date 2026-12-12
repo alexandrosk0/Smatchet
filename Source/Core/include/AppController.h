@@ -135,6 +135,7 @@ class AiAssistantController;
 
 class ITrackerBackendFactory;
 class ILookupCache;
+class ISyncCache;
 namespace smatchet {
 class LeftViewHistoryService;
 struct LeftViewCapture;
@@ -1233,6 +1234,9 @@ class AppController : public IAppThreading,
     /// Latched strong handle to the lookup cache (the offline copies of tracker lookups), or null before the
     /// cache exists. For workers: its reads and writes hit disk.
     std::shared_ptr<ILookupCache> LookupCacheShared() const;
+    /// The same local cache as its ticket-store interface (null while the cache is not open). A worker holds the
+    /// handle for its whole run, so a cache swap cannot free it underneath.
+    std::shared_ptr<ISyncCache> SyncCacheShared() const;
     void DiscardPendingActions(const std::vector<std::int64_t>& ids) override;
     void RestoreDeadPendingActions(const std::vector<std::int64_t>& originalIds) override;
     void DeleteDeadPendingActions(const std::vector<std::int64_t>& deadIds) override;
