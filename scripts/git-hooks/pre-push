@@ -214,6 +214,15 @@ esac
 #     Override (sanctioned, logged): SMATCHET_SKIP_PRESHIP_GATE=1.
 if [ "${SMATCHET_SKIP_PRESHIP_GATE:-0}" = "1" ]; then
     echo "pre-push: SMATCHET_SKIP_PRESHIP_GATE=1 — skipping the local CI delta-gate." >&2
+    # Autonomous mode (agent-layer/docs/agent-rules/autonomy-mode.md): the
+    # override was auto-granted, so log the grant. Best-effort — the push never
+    # waits on the ledger; with the mode off the helper refuses and logs nothing.
+    if [ -f "$layer_root/agents/scripts/core/autonomy-mode.sh" ] \
+        && [ "$(bash "$layer_root/agents/scripts/core/autonomy-mode.sh" status 2>/dev/null | tr -d '\r\n')" = on ]; then
+        bash "$layer_root/agents/scripts/core/autonomy-mode.sh" grant preship-skip \
+            "push of $(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo HEAD)" \
+            "SMATCHET_SKIP_PRESHIP_GATE=1" || true
+    fi
 elif [ -n "$repo_root" ]; then
     ci_base=""
     ci_base="$(git -C "$repo_root" merge-base origin/develop HEAD 2>/dev/null || true)"

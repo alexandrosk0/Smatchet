@@ -53,6 +53,28 @@ grant merging past a real blocker, and a rate-limited / capped review bot is an
 out-of-band downgrade (`*-out-of-band` label), not a licence to skip a genuine
 finding. Revoke by setting `governance.auto_merge: off`.
 
+## Autonomous mode (human-selected, default off)
+
+A third, separate grant for unattended ("dark factory") runs. The resolution order is the same as the other two grants: `SMATCHET_AUTONOMY` env first, then `project.config.json` § `governance.autonomy`, then the `off` fallback. An unknown value also counts as `off`. When the mode is **on**, the per-action human approvals the project rules require are **granted automatically**:
+
+- override labels
+- the pre-push gate override
+- `SKIP_MERGE_GATES`
+- goldens
+- the ship-loop pauses and work-item sign-offs, including escalate-don't-assume and the cost-ceiling banner, resolved on the most conservative option
+- layer merges and their pointer bumps
+- plan-lock overrides
+- PR comments and Issues
+- approvals a coordinator relays to the sessions it started
+
+Each grant is **logged before the action** (`agent-layer/agents/scripts/core/autonomy-mode.sh grant <kind> <target> <reason>`) to [`docs/self-improvement/autonomy-grants.jsonl`](docs/self-improvement/autonomy-grants.jsonl). Merge rows in `merge-snapshots.jsonl` also carry `"approval":"autonomous"`. That keeps the charter's "the agent never takes an action it cannot make auditable" intact.
+
+**Never granted**, even in this mode: branch-protection changes, an admin-merge past a red check, discarding another session's work, and force-push.
+
+**Only the human turns it on.** An agent never sets the env var or the config value on its own initiative. **Currently set to `on`**: the operator asked for every session to run autonomously on 2026-12-11. Flip `governance.autonomy` back to `off`, or export `SMATCHET_AUTONOMY=off` for a single session, to return to per-action approvals.
+
+The mode governs only the project's own approval policy. Claude Code's permission mode, allowlists and safety hooks stay the user's, and the user changes them separately. Mechanics, the grant table and the harness settings to change: [`agent-layer/docs/agent-rules/autonomy-mode.md`](agent-layer/docs/agent-rules/autonomy-mode.md).
+
 ## Escalate, don't assume (invariant in BOTH modes)
 
 Before acting, the agent must be able to **autonomously validate** the action —
