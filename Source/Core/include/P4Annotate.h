@@ -86,6 +86,20 @@ struct P4ChangeSummary {
 bool P4RunCommand(const AnnotateAnalysisConfig& cfg, const std::vector<std::string>& args, int& outExitCode,
                   std::string& outStdout, std::string& outStderr);
 
+/** What the Preferences p4 / p4vc path row says about the configured executable (INPUT_UX_AUDIT #82). */
+struct P4ExecutableCheck {
+    bool Ok = false;
+    std::string Message; // "" = nothing to say (an empty p4vc path)
+};
+
+/**
+ * Check an executable path from Preferences: a path with a directory part must name an existing file, and
+ * with `runVersion` the program is run as `p4 -V` through P4RunCommand (so the P4RunOverride test seam
+ * answers in tests) and must print its "Rev." line. An empty path means the default "p4" on PATH when
+ * `runVersion`, and nothing to check otherwise. Worker thread only: it stats the file and spawns p4.
+ */
+P4ExecutableCheck CheckP4Executable(const AnnotateAnalysisConfig& cfg, const std::string& path, bool runVersion);
+
 /** Annotate a single 1-based source line; may set Approximate on fallback. */
 P4LineAnnotate P4AnnotateLine(const AnnotateAnalysisConfig& cfg, const std::string& depotOrPath, int oneBasedLine,
                               const std::string& atChangelist);
