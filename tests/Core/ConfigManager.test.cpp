@@ -803,6 +803,63 @@ TEST_CASE("ConfigManager Load treats a non-string touchInput as Auto and keeps l
     CHECK(out.UiLanguage == "fr-FR");
 }
 
+// ---- description_templates (docs/plans/input-ux-w3-description-templates.md § S3) ----
+
+TEST_CASE("ConfigManager description templates: built-ins by default, round trip with project key") {
+    smatchet_tests::TestEnvGuard env;
+    SUBCASE("a fresh config carries the two built-ins") {
+        const TrackerConfig def;
+        REQUIRE(def.DescriptionTemplates.size() == 2);
+        CHECK(def.DescriptionTemplates[0].Title == "Bug report");
+        CHECK(def.DescriptionTemplates[1].Title == "Task");
+        CHECK(def.DescriptionTemplates[0].ProjectKey.empty());
+    }
+    SUBCASE("saved and loaded: order, text and project key kept") {
+        TrackerConfig in;
+        in.DescriptionTemplates = {{"a", "Alpha", "## A\n- x", "WEB"}, {"b", "Beta", "body", ""}};
+        ConfigManager::Save(in);
+        ConfigManager::InvalidateCache();
+        const TrackerConfig out = ConfigManager::Load();
+        REQUIRE(out.DescriptionTemplates.size() == 2);
+        CHECK(out.DescriptionTemplates[0].Id == "a");
+        CHECK(out.DescriptionTemplates[0].Text == "## A\n- x");
+        CHECK(out.DescriptionTemplates[0].ProjectKey == "WEB");
+        CHECK(out.DescriptionTemplates[1].ProjectKey.empty());
+    }
+    SUBCASE("an emptied list stays empty (no built-ins come back)") {
+        TrackerConfig in;
+        in.DescriptionTemplates.clear();
+        ConfigManager::Save(in);
+        ConfigManager::InvalidateCache();
+        CHECK(ConfigManager::Load().DescriptionTemplates.empty());
+    }
+}
+
+TEST_CASE("ConfigManager description templates: a config from before the key gets the built-ins") {
+    smatchet_tests::TestEnvGuard env;
+    {
+        std::ofstream o(ConfigManager::GetConfigPath(), std::ios::trunc);
+        o << "{\"read_only_mode\":false,\"ui_language\":\"fr\"}";
+    }
+    ConfigManager::InvalidateCache();
+    const TrackerConfig out = ConfigManager::Load();
+    CHECK(out.DescriptionTemplates.size() == 2);
+    CHECK(out.UiLanguage == "fr-FR");
+}
+
+TEST_CASE("ConfigManager description templates: malformed entries and a non-string project key are skipped") {
+    smatchet_tests::TestEnvGuard env;
+    {
+        std::ofstream o(ConfigManager::GetConfigPath(), std::ios::trunc);
+        o << "{\"description_templates\":[42,{\"id\":\"x\",\"title\":\"X\",\"text\":\"t\",\"project_key\":7}]}";
+    }
+    ConfigManager::InvalidateCache();
+    const TrackerConfig out = ConfigManager::Load();
+    REQUIRE(out.DescriptionTemplates.size() == 1);
+    CHECK(out.DescriptionTemplates[0].Id == "x");
+    CHECK(out.DescriptionTemplates[0].ProjectKey.empty());
+}
+
 // ---- Limits (Config/TunableLimits.h): tunable caps / timeouts / cache sizes ----
 
 TEST_CASE("Limits table: every default sits inside its own clamp range and matches the struct") {

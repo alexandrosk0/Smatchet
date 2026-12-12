@@ -62,7 +62,8 @@
       "area": "long-text field editor and markdown preview",
       "globs": [
         "Source/Core/src/TicketFieldEditor.cpp",
-        "Source/Core/src/Ui/MarkdownPreviewRender.cpp"
+        "Source/Core/src/Ui/MarkdownPreviewRender.cpp",
+        "Source/Core/src/Ui/SmatchetComposerAssist.cpp"
       ],
       "scenarios": ["long-text-open-large-adf"]
     },

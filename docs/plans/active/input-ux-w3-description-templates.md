@@ -402,7 +402,8 @@ Run 2026-11-20 against `Source/Core/src/Tracker/CONTEXT.md`, `docs/CONTEXT.md`, 
 ## Implementation log
 *(populated post-ship per `AGENTS.md` § Plan revision after implementation — bullet per shipped commit: `<sha> · <one-line summary>`)*
 
-- S1 (branch `feat/w3-templates-s1`; squash sha recorded by the S2/S3 PR) · mention token: `Ui/MarkdownMentionPure.h`; `MarkdownToAdf` → ADF `mention` node, `MarkdownToHtml` → plain `@Name`, `AdfToMarkdown(…, emitMentionTokens)` opt-in used by the long-text seed and round-trip preview, preview never opens a `mention:` href.
+- db8767373 (#2722) · S1 mention token: `Ui/MarkdownMentionPure.h`; `MarkdownToAdf` → ADF `mention` node, `MarkdownToHtml` → plain `@Name`, `AdfToMarkdown(…, emitMentionTokens)` opt-in used by the long-text seed and round-trip preview, preview never opens a `mention:` href.
+- S3 (branch `feat/w3-tpl-s3`; squash sha recorded by the next slice's PR) · description templates and preview: `TrackerConfig::DescriptionTemplates` (`description_templates`, two built-ins, optional `project_key`), Preferences > Editing > Description templates, `Ui/DescriptionTemplatePure.h` (`TemplatesForProject`, `ApplyTemplate`), `Ui/SmatchetComposerAssist.{h,cpp}` (Template picker, Preview toggle, Markdown hint, cached preview), wired into the New Issue row and Quick Create.
 
 ## Deviations from plan
 *(populated post-ship — what changed, removed, or deferred relative to the original plan, with one-line rationale per item)*
@@ -411,11 +412,19 @@ Run 2026-11-20 against `Source/Core/src/Tracker/CONTEXT.md`, `docs/CONTEXT.md`, 
 - **S1 — write set grew by `MarkdownConvert.cpp` and `MarkdownConvert_Internal.h`.** `AdfToMarkdown`'s body and the engines' shared md4c state live there; the mention capture (`BeginLinkSpan` / `EndLinkSpan` / `CaptureMentionText`) is shared by both engines.
 - **S1 — `emitMentionTokens` is a scoped per-thread switch**, not a parameter threaded through the ADF walker: the inline emitters take no walk state, and threading it would touch every inline call site. The switch is restored on every exit.
 - **S1 — escape set and downgrade widened after review**: names also escape `~`, `&` and `<`; `DowngradeMentionTokens` keeps the name's escapes (unescaping would turn `*Ops*` into emphasis on Linear / GitHub); nested and autolink `mention:` hrefs are suppressed; a `!` right before an opt-in token is escaped so it does not become an image.
+- **S3 — `DrawBar` takes the template list, not `AppController&`**: `DrawBar(state, opts, templates, buf, bufSize, projectKey)`. S3 needs only the config list; S4 adds the app handle when the people popup needs it.
+- **S3 — two host calls added to the contract**: `NoteInput(state)` right after the host's box (records its item id and caret, which `BeginFrame` and the apply path need) and `ConsumeFocusInput(state)` before it (gives the caret back when the preview closes). `Reset(state)` runs on the host's close path.
+- **S3 — a template can be applied while the box holds the caret**: picking from the combo already takes the caret off the box, and the apply path clears the active id and ImGui's deactivated copy for that id, so the old text is never written back.
+- **S3 — write set grew by `SmatchetPreferencesUi_detail.h` (lazy-load flag), `tests/Core/ConfigManager.test.cpp` and the bucket-E registry files**; `ConfigManager_Load.cpp`'s three template-list loaders now share `LoadTemplateList` (DRY gate).
+- **S3 — the `Tracker/CONTEXT.md` entry still waits** for the attachments lock; it moves to S2.
+- **S3 — no bucket-E case for the New Issue row yet.** The composer tests drive Quick Create; the row's Esc / Ctrl+Enter-in-preview path is covered only by review. Backlogged: `docs/self-improvement/categories/test/2026-12-11-new-issue-row-composer-has-no-bucket-e-case.md`.
+- **S3 — a box of only whitespace counts as empty** for the replace-or-append rule (review finding), so a template replaces stray blank lines instead of landing after them.
 
 ## Verification (actual)
 *(populated post-ship — what was actually tested + result, passed / failed / not-run)*
 
-- **S1** — bucket A: new `tests/Core/MarkdownMentionPure.test.cpp` plus mention cases in `MarkdownConvertAdf`, `MarkdownConvert`, `MarkdownPreviewPlan`, `TicketFieldEditorLongTextPure`; full `SmatchetTests` 5085 / 5085 passed. Dual-target build `SmatchetStandalone` + `SmatchetCore_DX12`; `pre-ship.sh`; opus code review (1 critical, 1 high, 4 medium fixed; re-review clean).
+- **S1** — bucket A: new `tests/Core/MarkdownMentionPure.test.cpp` plus mention cases in `MarkdownConvertAdf`, `MarkdownConvert`, `MarkdownPreviewPlan`, `TicketFieldEditorLongTextPure`; full `SmatchetTests` 5085 / 5085 passed. Dual-target build `SmatchetStandalone` + `SmatchetCore_DX12`; `pre-ship.sh`; opus code review (1 critical, 1 high, 4 medium fixed; re-review clean; re-reviewed after rebase onto #2695: 0 / 0 / 0 / 2 low). Local `test-all.sh` stopped partway (slow agent-layer bats); CI ran the full set.
+- **S3** — bucket A: new `tests/Core/DescriptionTemplatePure.test.cpp`; `ConfigManager` description-template cases (built-ins, round trip with project key, emptied list stays empty, pre-change config gets built-ins, malformed entries skipped). Bucket E: `tests/ui/description_composer.test.cpp` via `scripts/dev/test-ui-description-composer.sh` (Quick Create template replace-then-append; Ctrl+P preview and back).
 
 ## Archive (post-ship — DO IN THIS PR, never a follow-up)
 *The `git mv` is the step that reliably gets dropped. Bind it to the impl-log write: in the SAME PR that populates the three sections above —*

@@ -34,6 +34,9 @@ struct CommentTemplate {
     std::string Id;
     std::string Title;
     std::string Text;
+    /// Description templates only: the project key the template is offered for (case-insensitive). Empty → every
+    /// project. JSON `project_key`, written only when non-empty; older builds ignore it.
+    std::string ProjectKey;
 
     // Bodies in ConfigManager.cpp — declaration is sufficient for ADL lookup at call sites.
     friend void to_json(nlohmann::json& j, const CommentTemplate& t);
@@ -60,6 +63,16 @@ inline std::vector<CommentTemplate> GetDefaultAnnotateCommentTemplates() {
         {"handoff", "Triage handoff summary",
          "Triage handoff for {key}:\n- Suggested owner: {user}\n- Suspect location: {function} ({path}:{line})\n- CL: "
          "{cl}"}};
+}
+
+/// Built-in description templates (offered when the config has no `description_templates` key). No placeholders:
+/// the text is inserted as is.
+inline std::vector<CommentTemplate> GetDefaultDescriptionTemplates() {
+    return {{"bug_report", "Bug report",
+             "## Steps to reproduce\n1. \n\n## Expected result\n\n## Actual result\n\n## Environment\n- Build: \n- "
+             "Platform: ",
+             ""},
+            {"task", "Task", "## Goal\n\n## Acceptance criteria\n- [ ] ", ""}};
 }
 
 struct JiraBackendInstance {
@@ -291,6 +304,9 @@ struct TrackerConfig {
     // Quick comment templates for context menus and annotate analysis
     std::vector<CommentTemplate> QuickCommentTemplates = GetDefaultQuickCommentTemplates();
     std::vector<CommentTemplate> AnnotateCommentTemplates = GetDefaultAnnotateCommentTemplates();
+    /// Templates a new issue's description can start from (New Issue row, Quick Create). JSON
+    /// `description_templates`; key absent → the built-ins, an empty array stays empty.
+    std::vector<CommentTemplate> DescriptionTemplates = GetDefaultDescriptionTemplates();
 
     // First-run Lua script consent gate. A Scripts/*.lua file may only be executed once the
     // user has approved its exact content (path plus sha-256), so a teammate-shared or silently
