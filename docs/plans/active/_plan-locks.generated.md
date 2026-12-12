@@ -8,19 +8,88 @@
 >
 > **When was this last regenerated?** Run `git log -1 --format=%cI docs/plans/active/_plan-locks.generated.md`.
 
-## In-flight locks (1 active)
+## In-flight locks (3 active)
 
-### `cr-gate-v1-findings-layout`
+### `att-w3-s1-tracker-upload`
 
-- **Owner**: `claude-session`
-- **Branch**: `claude/hopeful-williams-749d31`
-- **Originating plan**: `docs/plans/cr-gate-v1-findings-layout.md` (not on this branch yet)
-- **Started**: 2026-12-05T20:47:46Z
-- **Updated**: 2026-12-05T20:54:28Z
-- **Write set** (5 paths):
-  - `.github/actions/cr-finding-gate/action.yml`
-  - `.github/workflows/cr-finding-gate.yml`
-  - `tests/bats/cr_finding_gate.bats`
-  - `tests/fixtures/github/cr_review_v1_layout_pr2620.txt`
-  - `docs/plans/active/cr-gate-v1-findings-layout.md`
+- **Owner**: `att-core`
+- **Branch**: `feat/att-s1-tracker-upload`
+- **Originating plan**: [`docs/plans/active/input-ux-w3-attachments-drop-paste.md`](../../../docs/plans/active/input-ux-w3-attachments-drop-paste.md)
+- **Started**: 2026-12-11T02:01:38Z
+- **Write set** (17 paths):
+  - `Source/Core/include/Tracker/TrackerAttachmentTypes.h`
+  - `Source/Core/include/ITrackerIssueMutations.h`
+  - `Source/Core/include/Tracker/TrackerHttpUtils.h`
+  - `Source/Core/src/Tracker/TrackerHttpUtils.cpp`
+  - `Source/Core/include/Tracker/JiraClient.h`
+  - `Source/Core/src/Tracker/JiraIssueMutation.cpp`
+  - `Source/Core/include/Tracker/JiraIssueMappingPure.h`
+  - `Source/Core/src/Tracker/JiraIssueMappingPure.cpp`
+  - `Source/Core/include/Tracker/IssueDraft.h`
+  - `Source/Core/src/Tracker/IssueDraft.cpp`
+  - `Source/Core/include/Tracker/IssueCreatePipeline.h`
+  - `Source/Core/src/Tracker/IssueCreatePipeline.cpp`
+  - `Source/Core/include/Config/TunableLimits.h`
+  - `tests/support/FakeTrackerClient.h`
+  - `tests/support/JiraFakeTrackerFixture.h`
+  - `tests/support/JiraFakeTrackerFixture.cpp`
+  - `Source/Core/src/Tracker/CONTEXT.md`
+- **Notes**: S1 tracker upload+list
+
+### `att-w3-s6b-drop-target`
+
+- **Owner**: `att-s6b`
+- **Branch**: `feat/att-s6b-ole-drop-target`
+- **Originating plan**: [`docs/plans/active/input-ux-w3-attachments-drop-paste.md`](../../../docs/plans/active/input-ux-w3-attachments-drop-paste.md)
+- **Started**: 2026-12-11T18:35:35Z
+- **Updated**: 2026-12-11T20:14:29Z
+- **Write set** (15 paths):
+  - `Source/Core/include/Win32FileDropTarget.h`
+  - `Source/Core/src/Win32FileDropTarget.cpp`
+  - `Source/Standalone/StandaloneBoot_detail.h`
+  - `Source/Standalone/StandaloneBoot_detail.cpp`
+  - `Source/Standalone/StandaloneTouchBridge.cpp`
+  - `Source/Standalone/main.cpp`
+  - `Source/Standalone/StandaloneAppBootstrap.cpp`
+  - `Source/Core/src/Win32PickFiles.cpp`
+  - `tests/Core/Win32FileDropTarget.test.cpp`
+  - `docs/plans/active/input-ux-w3-attachments-drop-paste.md`
+  - `docs/self-improvement/categories/tooling/2026-12-11-native-drag-drop-ui-lane.md`
+  - `docs/self-improvement/categories/debt/2026-12-11-ole-drop-getdata-async.md`
+  - `Source/Core/include/ClipboardImagePure.h`
+  - `Source/Core/src/ClipboardImagePure.cpp`
+  - `tests/Core/ClipboardImagePure.test.cpp`
+- **Notes**: S6b native drag-hover OLE drop target
+
+### `input-ux-w3-tpl-s3-templates`
+
+- **Owner**: `orchestrator`
+- **Branch**: `feat/w3-tpl-s3`
+- **Started**: 2026-12-11T15:38:07Z
+- **Updated**: 2026-12-11T23:51:15Z
+- **Write set** (24 paths):
+  - `Source/Core/include/Config/ConfigManager.h`
+  - `Source/Core/include/Ui/DescriptionTemplatePure.h`
+  - `Source/Core/include/Ui/SmatchetComposerAssist.h`
+  - `Source/Core/src/Config/ConfigManager_Load.cpp`
+  - `Source/Core/src/Config/ConfigManager_Save.cpp`
+  - `Source/Core/src/Config/ConfigManager_Views.cpp`
+  - `Source/Core/src/SmatchetLocalization.cpp`
+  - `Source/Core/src/Ui/PreferencesSchema.cpp`
+  - `Source/Core/src/Ui/SmatchetComposerAssist.cpp`
+  - `Source/Core/src/Ui/SmatchetNewIssueDraftUi.cpp`
+  - `Source/Core/src/Ui/SmatchetPreferencesUi_Templates.cpp`
+  - `Source/Core/src/Ui/SmatchetPreferencesUi_detail.h`
+  - `Source/Core/src/Ui/SmatchetQuickCreateIssueUi.cpp`
+  - `docs/guides/keyboard-shortcuts.md`
+  - `docs/plans/active/input-ux-w3-description-templates.md`
+  - `docs/self-improvement/categories/test/2026-12-11-new-issue-row-composer-has-no-bucket-e-case.md`
+  - `scripts/dev/perf-scenario-map.json`
+  - `scripts/dev/test-ui-description-composer.sh`
+  - `tests/CMakeLists.txt`
+  - `tests/Core/ConfigManager.test.cpp`
+  - `tests/Core/DescriptionTemplatePure.test.cpp`
+  - `tests/ui/CMakeLists.txt`
+  - `tests/ui/description_composer.test.cpp`
+  - `tests/ui/ui_tests_registry.cpp`
 
