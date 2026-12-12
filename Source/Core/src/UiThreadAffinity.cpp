@@ -10,6 +10,9 @@ namespace {
 // mutated. Guarded by g_registered with release/acquire so worker-thread reads are race-free.
 std::thread::id g_uiThreadId;
 std::atomic<bool> g_registered{false};
+// Depth of live ScopedAllowInlineRead guards on this thread (per thread, so a guard on the UI
+// thread never hides a violation on another thread).
+thread_local int t_allowInlineReadDepth = 0;
 } // namespace
 
 namespace UiThreadAffinity {
@@ -29,7 +32,7 @@ bool IsOnUiThread() {
 }
 
 bool WarnIfOnUiThread(const char* context) {
-    if (!IsOnUiThread()) {
+    if (!IsOnUiThread() || t_allowInlineReadDepth > 0) {
         return false;
     }
     LOG_ERROR("Pillar-2 violation: blocking I/O '%s' invoked on the UI thread — must run "
@@ -37,5 +40,9 @@ bool WarnIfOnUiThread(const char* context) {
               context != nullptr ? context : "(unnamed)");
     return true;
 }
+
+ScopedAllowInlineRead::ScopedAllowInlineRead() { ++t_allowInlineReadDepth; }
+
+ScopedAllowInlineRead::~ScopedAllowInlineRead() { --t_allowInlineReadDepth; }
 
 } // namespace UiThreadAffinity

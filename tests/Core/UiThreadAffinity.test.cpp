@@ -13,6 +13,7 @@
 
 #include <doctest/doctest.h>
 
+#include <future>
 #include <thread>
 
 TEST_CASE("UiThreadAffinity: registered thread is UI; other threads are not") {
@@ -40,4 +41,42 @@ TEST_CASE("UiThreadAffinity: WarnIfOnUiThread tolerates a null context") {
     // Must not crash on a null context string (defensive — wrappers pass string literals,
     // but the contract is null-safe).
     CHECK(UiThreadAffinity::WarnIfOnUiThread(nullptr));
+}
+
+TEST_CASE("UiThreadAffinity: ScopedAllowInlineRead silences the guard only while alive, only on its thread") {
+    UiThreadAffinity::SetUiThread();
+    {
+        const UiThreadAffinity::ScopedAllowInlineRead allow;
+        // A reviewed inline read on the UI thread is not reported...
+        CHECK_FALSE(UiThreadAffinity::WarnIfOnUiThread("test:allowed-inline"));
+        {
+            // ...nesting keeps it silent...
+            const UiThreadAffinity::ScopedAllowInlineRead nested;
+            CHECK_FALSE(UiThreadAffinity::WarnIfOnUiThread("test:allowed-nested"));
+        }
+        // ...and the outer guard still holds after the inner one ends.
+        CHECK_FALSE(UiThreadAffinity::WarnIfOnUiThread("test:allowed-outer"));
+        // The thread is still the UI thread: the guard silences the warning, not the identity.
+        CHECK(UiThreadAffinity::IsOnUiThread());
+    }
+    // Once the guard ends, every other UI-thread caller warns again.
+    CHECK(UiThreadAffinity::WarnIfOnUiThread("test:after-guard"));
+}
+
+TEST_CASE("UiThreadAffinity: a guard on a worker does not hide a UI-thread violation") {
+    UiThreadAffinity::SetUiThread();
+    std::promise<void> guardTaken;
+    std::promise<void> releaseGuard;
+    std::shared_future<void> release = releaseGuard.get_future().share();
+    std::thread worker([&guardTaken, release]() {
+        const UiThreadAffinity::ScopedAllowInlineRead allow; // the worker's own guard
+        guardTaken.set_value();
+        release.wait(); // keep it alive while the UI thread checks
+    });
+    guardTaken.get_future().wait();
+    // The depth is per thread: the worker's live guard must not silence the UI thread.
+    const bool uiWarned = UiThreadAffinity::WarnIfOnUiThread("test:ui-while-worker-guarded");
+    releaseGuard.set_value();
+    worker.join();
+    CHECK(uiWarned);
 }
