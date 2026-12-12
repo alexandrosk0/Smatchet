@@ -2208,7 +2208,7 @@ const TranslationEntry kEntries[] = {
      "Jira returned none of the %d issues asked for on %s. Check the site's e-mail and API token in Preferences > "
      "Tracker.",
      u8"Jira n'a renvoyé aucun des %d tickets demandés sur %s. Vérifiez l'e-mail et le jeton d'API du site dans "
-     u8"Préférences > Tracker."},
+     u8"Préférences > Suivi."},
     {"link_gesture.view_name_prefix", "Links: ", u8"Liens : "},
     {"link_gesture.site.title", "Open Jira links", u8"Ouvrir des liens Jira"},
     {"link_gesture.site.host_label", "Site in the link:", u8"Site du lien :"},
@@ -2221,33 +2221,33 @@ const TranslationEntry kEntries[] = {
      "Anyone can create an Atlassian site. Once it is added, all Jira panes switch to %s and edits made there go to "
      "it. You can remove the site in Preferences > Tracker.",
      u8"N'importe qui peut créer un site Atlassian. Une fois ajouté, tous les volets Jira passent à %s et les "
-     u8"modifications qui y sont faites lui sont envoyées. Vous pouvez retirer le site dans Préférences > Tracker."},
+     u8"modifications qui y sont faites lui sont envoyées. Vous pouvez retirer le site dans Préférences > Suivi."},
     {"link_gesture.site.not_cloud",
      "%s is not an Atlassian Cloud site. Smatchet does not send your saved API key to a site it cannot recognise as "
      "Atlassian's. You can add the site by hand in Preferences > Tracker.",
      u8"%s n'est pas un site Atlassian Cloud. Smatchet n'envoie pas votre clé d'API enregistrée à un site qu'il ne "
      u8"peut pas reconnaître comme appartenant à Atlassian. Vous pouvez ajouter le site à la main dans Préférences > "
-     u8"Tracker."},
+     u8"Suivi."},
     {"link_gesture.site.first_not_cloud",
      "Your first Jira site is not an Atlassian Cloud site, so its account is not reused for %s. You can give %s its "
      "own e-mail and API token in Preferences > Tracker.",
      u8"Votre premier site Jira n'est pas un site Atlassian Cloud : son compte n'est donc pas réutilisé pour %s. "
-     u8"Vous pouvez donner à %s son propre e-mail et son propre jeton d'API dans Préférences > Tracker."},
+     u8"Vous pouvez donner à %s son propre e-mail et son propre jeton d'API dans Préférences > Suivi."},
     {"link_gesture.site.no_first_site",
      "Jira has no first site with a domain, an e-mail and an API token, so there is no account to reuse for %s. Set "
      "Jira up in Preferences > Tracker.",
      u8"Jira n'a pas de premier site avec un domaine, un e-mail et un jeton d'API : il n'y a donc aucun compte à "
-     u8"réutiliser pour %s. Configurez Jira dans Préférences > Tracker."},
+     u8"réutiliser pour %s. Configurez Jira dans Préférences > Suivi."},
     {"link_gesture.site.known_inherits",
      "%s has no e-mail and API token of its own and is not an Atlassian Cloud site, so Smatchet does not switch to "
      "it from a link. Give it its own account in Preferences > Tracker.",
      u8"%s n'a pas d'e-mail ni de jeton d'API propres et n'est pas un site Atlassian Cloud : Smatchet n'y bascule "
-     u8"donc pas depuis un lien. Donnez-lui son propre compte dans Préférences > Tracker."},
+     u8"donc pas depuis un lien. Donnez-lui son propre compte dans Préférences > Suivi."},
     {"link_gesture.site.ambiguous",
      "%s is set up more than once, or with another port, so Smatchet cannot tell which site the link means. Check "
      "the Jira sites in Preferences > Tracker.",
      u8"%s est configuré plusieurs fois, ou avec un autre port : Smatchet ne peut donc pas savoir quel site le lien "
-     u8"désigne. Vérifiez les sites Jira dans Préférences > Tracker."},
+     u8"désigne. Vérifiez les sites Jira dans Préférences > Suivi."},
     {"link_gesture.btn.copy_host", "Copy host", u8"Copier l'hôte"},
     {"link_gesture.btn.open_prefs", "Open Preferences", u8"Ouvrir les Préférences"},
     {"link_gesture.btn.add_site", "Add site", u8"Ajouter le site"},
@@ -2258,7 +2258,7 @@ const TranslationEntry kEntries[] = {
      "The key reused from your first Jira site was not accepted there. The site's row in Preferences > Tracker takes "
      "its own e-mail and API token.",
      u8"La clé réutilisée de votre premier site Jira n'y a pas été acceptée. La ligne du site dans Préférences > "
-     u8"Tracker accepte son propre e-mail et son propre jeton d'API."},
+     u8"Suivi accepte son propre e-mail et son propre jeton d'API."},
 };
 
 std::mutex& LocalizationMutex() {
