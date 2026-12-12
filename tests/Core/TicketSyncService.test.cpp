@@ -1753,6 +1753,50 @@ TEST_CASE("TicketSyncService stats name the session's view and query and classif
     svc.CancelAndJoinActiveStreamingSync();
 }
 
+TEST_CASE("TicketSyncService stats carry the kind of the fetch error") {
+    FakeTicketSyncDeps deps;
+    auto* fake = static_cast<FakeTrackerClient*>(deps.BackendImpl.get());
+    fake->SetFetchIssuesResult({MakeTicket("ABC-1")}, /*fullSyncCompleted=*/true);
+
+    TicketSyncService svc(deps);
+    TrackerConfig cfg;
+    cfg.TrackerType = "fake";
+    cfg.JqlQuery = "project = ABC";
+    ViewsStore views;
+    ViewDefinition view;
+    view.Id = "view-a";
+    view.Jql = "project = ABC";
+    views.Views.push_back(view);
+    views.ActiveViewId = "view-a";
+
+    smatchet::sync::SyncSessionStats stats = SyncAndReadStats(svc, cfg, views);
+    CHECK(stats.Error.empty());
+    CHECK(stats.ErrorKind == TrackerErrorKind::None);
+
+    // The site refused the credentials: the kind is Auth, and the error is the tracker's answer, not transient.
+    fake->SetFetchIssuesError(TrackerErrorAuth("HTTP 401 - authentication failed", 401));
+    stats = SyncAndReadStats(svc, cfg, views);
+    CHECK_FALSE(stats.Error.empty());
+    CHECK(stats.ErrorKind == TrackerErrorKind::Auth);
+    CHECK_FALSE(stats.ErrorTransient);
+
+    // The tracker unreachable: the kind is Transport and the error is transient.
+    fake->SetFetchIssuesError(TrackerErrorTransport("HTTP 0"));
+    stats = SyncAndReadStats(svc, cfg, views);
+    CHECK_FALSE(stats.Error.empty());
+    CHECK(stats.ErrorKind == TrackerErrorKind::Transport);
+    CHECK(stats.ErrorTransient);
+
+    // A later success resets the kind.
+    fake->SetFetchIssuesResult({MakeTicket("ABC-1")}, /*fullSyncCompleted=*/true);
+    stats = SyncAndReadStats(svc, cfg, views);
+    CHECK(stats.Error.empty());
+    CHECK(stats.ErrorKind == TrackerErrorKind::None);
+    CHECK_FALSE(stats.ErrorTransient);
+
+    svc.CancelAndJoinActiveStreamingSync();
+}
+
 TEST_CASE("TicketSyncService stats: a worker exception is an error, not a cancelled session") {
     FakeTicketSyncDeps deps;
     auto* fake = static_cast<FakeTrackerClient*>(deps.BackendImpl.get());
@@ -1773,6 +1817,7 @@ TEST_CASE("TicketSyncService stats: a worker exception is an error, not a cancel
     CHECK(stats.Mode == "full");
     CHECK(stats.Error.find("scripted fetch throw") != std::string::npos);
     CHECK_FALSE(stats.ErrorTransient);
+    CHECK(stats.ErrorKind == TrackerErrorKind::Unknown);
     CHECK_FALSE(stats.Cancelled);
     CHECK(stats.ViewId == "view-a");
     CHECK(stats.Query == "project = ABC");
@@ -1786,6 +1831,7 @@ TEST_CASE("NoteSessionEndedWithoutResult marks only an error-free session cancel
     CHECK(noResult.Mode == "full");
     CHECK(noResult.Error == "cancelled or superseded before a result");
     CHECK(noResult.Cancelled);
+    CHECK(noResult.ErrorKind == TrackerErrorKind::Cancelled); // an error text never travels with kind None
 
     smatchet::sync::SyncSessionStats threw;
     threw.Error = "Sync failed with exception: boom";
@@ -1793,6 +1839,16 @@ TEST_CASE("NoteSessionEndedWithoutResult marks only an error-free session cancel
     CHECK(threw.Mode == "full");
     CHECK(threw.Error == "Sync failed with exception: boom");
     CHECK_FALSE(threw.Cancelled);
+}
+
+TEST_CASE("KindOfFetchError is None exactly when there is no error text") {
+    using smatchet::sync::KindOfFetchError;
+    CHECK(KindOfFetchError("", TrackerErrorKind::None) == TrackerErrorKind::None);
+    CHECK(KindOfFetchError("", TrackerErrorKind::Auth) == TrackerErrorKind::None);
+    CHECK(KindOfFetchError("HTTP 401", TrackerErrorKind::Auth) == TrackerErrorKind::Auth);
+    CHECK(KindOfFetchError("timed out", TrackerErrorKind::Transport) == TrackerErrorKind::Transport);
+    // A backend that set only the text: the reader must not see "no error" beside an error.
+    CHECK(KindOfFetchError("something failed", TrackerErrorKind::None) == TrackerErrorKind::Unknown);
 }
 
 // --- delta-sync Phase 2: every path that saves a synced row also saves the tracker version ---

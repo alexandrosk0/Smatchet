@@ -14,6 +14,7 @@
 #include "Sync/SyncMode.h"
 #include "Sync/SyncSessionStats.h"
 #include "Sync/SyncTypes.h"    // TrackerIssueFetchPack
+#include "TrackerError.h"      // ToString(TrackerErrorKind) for errorKind
 #include "CachedTicketTypes.h" // CachedTicket (pack.Tickets element)
 #include <nlohmann/json.hpp>   // this sync command TU uses nlohmann::json directly.
 
@@ -375,6 +376,7 @@ nlohmann::json SyncStatsToJson(const smatchet::sync::SyncSessionStats& stats) {
     out["fallbackReason"] = stats.FallbackReason;
     out["completed"] = stats.Completed;
     out["error"] = stats.Error;
+    out["errorKind"] = ToString(stats.ErrorKind);
     return out;
 }
 

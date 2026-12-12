@@ -55,28 +55,77 @@ bool Views::Activate(const std::string& viewId) {
 }
 
 bool Views::Create(const ViewDefinition& prototype) {
-    ViewDefinition created = prototype;
-    if (created.Id.empty()) {
-        created.Id = BuildIdFromName(created.Name.empty() ? std::string("View") : created.Name);
-    }
-    if (created.Name.empty()) {
-        created.Name = created.Id;
-    }
-    if (Exists(created.Id)) {
-        created.Id = BuildUniqueId(created.Id);
-    }
-    // Normalize builds Columns from Fields when the prototype didn't carry an explicit
-    // Columns list (the ad-hoc "if ColumnOrder is empty, build id + field keys" fill this
-    // replaces) and regenerates Fields from Columns either way, so the two can't drift.
-    if (created.Columns.empty()) {
-        created.Columns = MigrateLegacyColumns(created.Fields, {}, {});
-    }
-    NormalizeViewDefinition(created);
-    Slice_.Views.push_back(std::move(created));
+    Slice_.Views.push_back(PrepareNewView(prototype, Slice_.Views));
     Slice_.ActiveViewId = Slice_.Views.back().Id;
     Revision_.fetch_add(1);
     Save();
     return true;
+}
+
+namespace {
+
+const ViewDefinition* FindViewBy(const std::vector<ViewDefinition>& views, const std::string& value,
+                                 std::string ViewDefinition::*member) {
+    const auto it =
+        std::find_if(views.begin(), views.end(), [&](const ViewDefinition& v) { return v.*member == value; });
+    return it != views.end() ? &*it : nullptr;
+}
+
+} // namespace
+
+std::string Views::AddOrFindInBucket(const std::string& backendKey, const ViewDefinition& prototype,
+                                     const TrackerConfig& cfg, bool& outCreated) {
+    outCreated = false;
+    if (!Loaded) {
+        EnsureLoaded(cfg);
+    }
+    const std::string key = ConfigManager::NormalizeViewsBackendKey(backendKey);
+    if (!HasActiveBackend || key != ActiveBackendKey) {
+        return AddOrFindInOtherBucket(key, prototype, cfg, outCreated);
+    }
+    if (const ViewDefinition* existing = FindViewBy(Slice_.Views, prototype.Jql, &ViewDefinition::Jql)) {
+        return existing->Id;
+    }
+    Slice_.Views.push_back(PrepareNewView(prototype, Slice_.Views));
+    outCreated = true;
+    Revision_.fetch_add(1);
+    Save();
+    return Slice_.Views.back().Id;
+}
+
+std::string Views::AddOrFindInOtherBucket(const std::string& key, const ViewDefinition& prototype,
+                                          const TrackerConfig& cfg, bool& outCreated) {
+    // The bootstrap reads the bucket's own tracker type, as a first load of that backend would.
+    TrackerConfig bucketCfg = cfg;
+    bucketCfg.TrackerType = key;
+    bool dirty = false;
+    ConfigManager::EnsureViewBucketBootstrapped(Disk, key, bucketCfg, dirty);
+    ViewWorkspaceState& bucket = Disk.Backends[key];
+    if (const ViewDefinition* existing = FindViewBy(bucket.Views, prototype.Jql, &ViewDefinition::Jql)) {
+        if (dirty) {
+            Save();
+        }
+        return existing->Id;
+    }
+    const bool hadViews = !bucket.Views.empty();
+    bucket.Views.push_back(PrepareNewView(prototype, bucket.Views));
+    const std::string id = bucket.Views.back().Id;
+    if (!hadViews) {
+        bucket.ActiveViewId = id;
+    }
+    outCreated = true;
+    Revision_.fetch_add(1);
+    Save();
+    return id;
+}
+
+const ViewDefinition* Views::FindInBucket(const std::string& backendKey, const std::string& id) const {
+    const std::string key = ConfigManager::NormalizeViewsBackendKey(backendKey);
+    if (HasActiveBackend && key == ActiveBackendKey) {
+        return FindViewBy(Slice_.Views, id, &ViewDefinition::Id);
+    }
+    const auto it = Disk.Backends.find(key);
+    return it != Disk.Backends.end() ? FindViewBy(it->second.Views, id, &ViewDefinition::Id) : nullptr;
 }
 
 bool Views::UpdateActive(const ViewDefinition& updated) { return Update(Slice_.ActiveViewId, updated); }
@@ -190,16 +239,34 @@ std::string Views::BuildIdFromName(const std::string& name) {
     return id;
 }
 
-bool Views::Exists(const std::string& id) const {
-    return std::find_if(Slice_.Views.begin(), Slice_.Views.end(),
-                        [&](const ViewDefinition& v) { return v.Id == id; }) != Slice_.Views.end();
+bool Views::Exists(const std::vector<ViewDefinition>& views, const std::string& id) {
+    return FindViewBy(views, id, &ViewDefinition::Id) != nullptr;
 }
 
-std::string Views::BuildUniqueId(const std::string& base) const {
+std::string Views::BuildUniqueId(const std::vector<ViewDefinition>& views, const std::string& base) {
     int suffix = 2;
     std::string candidate = base;
-    while (Exists(candidate)) {
+    while (Exists(views, candidate)) {
         candidate = base + "_" + std::to_string(suffix++);
     }
     return candidate;
+}
+
+ViewDefinition Views::PrepareNewView(const ViewDefinition& prototype, const std::vector<ViewDefinition>& views) {
+    ViewDefinition created = prototype;
+    if (created.Id.empty()) {
+        created.Id = BuildIdFromName(created.Name.empty() ? std::string("View") : created.Name);
+    }
+    if (created.Name.empty()) {
+        created.Name = created.Id;
+    }
+    created.Id = BuildUniqueId(views, created.Id);
+    // Normalize builds Columns from Fields when the prototype didn't carry an explicit
+    // Columns list (the ad-hoc "if ColumnOrder is empty, build id + field keys" fill this
+    // replaces) and regenerates Fields from Columns either way, so the two can't drift.
+    if (created.Columns.empty()) {
+        created.Columns = MigrateLegacyColumns(created.Fields, {}, {});
+    }
+    NormalizeViewDefinition(created);
+    return created;
 }

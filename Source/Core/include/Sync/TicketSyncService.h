@@ -243,6 +243,8 @@ class TicketSyncService {
         /// Transport-shaped FetchError — written with FetchError under QueueMutex at the same
         /// worker-side classification seam (N12 slice 1); readers copy both under the lock.
         bool FetchErrorTransient = false;
+        /// The kind of FetchError (None when it is empty) — written and read with FetchError under QueueMutex.
+        TrackerErrorKind FetchErrorKind = TrackerErrorKind::None;
         std::string Warning;
 
         mutable std::mutex QueueMutex;
@@ -377,8 +379,10 @@ class TicketSyncService {
 
     /// Phase 4a: fold the worker's record, the session clock and the traffic delta into
     /// `lastStats_` and log it once. UI thread, once per session, before the stale-delete seeding.
-    /// `fetchErrorTransient` is the worker's classification of `fetchError`, read beside it under QueueMutex.
-    void RecordSessionStats(const std::string& fetchError, bool fetchErrorTransient, bool fullSyncCompleted);
+    /// `fetchErrorTransient` and `fetchErrorKind` are the worker's classification of `fetchError`, read beside it
+    /// under QueueMutex.
+    void RecordSessionStats(const std::string& fetchError, bool fetchErrorTransient, TrackerErrorKind fetchErrorKind,
+                            bool fullSyncCompleted);
 
     /// Phase 4c: converge this pane's in-memory roster onto exactly the ids its OWN query returned
     /// this session, then publish that set through `ITicketSyncDeps::PublishOwnedTicketIds` so a

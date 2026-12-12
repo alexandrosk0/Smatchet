@@ -1,0 +1,29 @@
+{
+  "name": "link-gesture-auth-reject",
+  "reachability": {"kind": "AuthenticatedReachable", "diagnostic": ""},
+  "catalog": {
+    "fields": [],
+    "components": [],
+    "issueTypeMeta": [],
+    "users": []
+  },
+  "fetches": [
+    {
+      "fullSyncCompleted": false,
+      "warning": "",
+      "fetchError": "HTTP 401 — authentication failed",
+      "fetchErrorKind": "Auth",
+      "selectedFields": ["summary", "status", "priority", "assignee"],
+      "jiraSearchPages": [
+        {
+          "issues": [],
+          "isLast": true
+        }
+      ]
+    }
+  ],
+  "mutations": {
+    "updateIssueFields": [{"ok": true}],
+    "createIssue": [{"ok": true, "issueKey": "LG-99"}]
+  }
+}

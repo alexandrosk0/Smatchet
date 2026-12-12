@@ -116,6 +116,17 @@
       ],
       "scenarios": ["idle"],
       "alsoRunTouchedScenario": true
+    },
+    {
+      "area": "Jira link gesture (paste and drop of issue links, its dialogs, the link view, the parser)",
+      "globs": [
+        "Source/Core/src/Ui/SmatchetLinkGesture*.cpp",
+        "Source/Core/src/Ui/SmatchetViewsDashboardUi_LinkView.cpp",
+        "Source/Core/src/Tracker/JiraLinkGesturePure.cpp",
+        "Source/Core/src/DroppedTextPure.cpp"
+      ],
+      "scenarios": ["idle"],
+      "note": "With no gesture pending the per-frame cost is the idle gate at the top of Draw and the paste-chord read at its end, both measured through idle; a gesture runs once per paste or drop, never per frame."
     }
   ],
   "screenshotOnly": [

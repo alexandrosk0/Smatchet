@@ -28,6 +28,7 @@
 #include "Ui/TouchInputRouter.h"
 #include "Ui/SmatchetDialogScope.h"
 #include "Ui/SmatchetFileDrop.h"
+#include "Ui/SmatchetLinkGesture.h"
 #include "Logger.h"
 #include "Sync/CatalogRestorePure.h"
 #include "Sync/LookupFreshnessPure.h"
@@ -414,6 +415,8 @@ void routeUnclaimedFileDrop(UiDrawSession& d) {
 } // namespace
 
 void SmatchetUI::Draw(AppController& app) {
+    // Marks "inside Draw": an OS drop callback that runs from a message loop inside this frame is refused.
+    smatchet::ui::DrawScope linkDropScope;
     UiDrawSession& d = g_ui;
     // Before any window draws: a dropped file posted by the host since the last frame is offered to
     // this frame's drop zones (Ui/SmatchetFileDrop.h).
@@ -435,6 +438,8 @@ void SmatchetUI::Draw(AppController& app) {
     // one of these latches — never mid-frame from a click handler.
     applyPendingViewCreate(d);
     applyPendingViewDelete(app, d);
+    // A pasted or dropped Jira link text, and the gesture's next step; it can add a view, so it runs here too.
+    applyPendingLinkGesture(app, d);
     UiPerfMonitor::Instance().BeginFrame();
     SmatchetImageTextureCache::TickPendingDestroys();
     drawPreWindowOverlays(app, d);
@@ -459,6 +464,7 @@ void SmatchetUI::Draw(AppController& app) {
     if (d.effectiveUiMode == EffectiveUiMode::Mobile || d.mobileDockSeeded) {
         drawMobileShell(app, d);
         drawGlobalOverlays(app, d);
+        smatchet::ui::SetLinkTextDropAcceptable(false);
         routeUnclaimedFileDrop(d);
         drawEndOfFramePersistence(d);
         return;
@@ -475,6 +481,9 @@ void SmatchetUI::Draw(AppController& app) {
     // + palette have submitted their context menus this frame) so a request latched this
     // frame opens the modal this frame, and the modal stacks above all docked windows.
     drawQuickBindPopup(app, d);
+    // Dialogs first: the paste note then sees a modal one of them opened this frame.
+    drawLinkGestureDialogs(d);
+    noteLinkGesturePasteChord(d);
     routeUnclaimedFileDrop(d);
     drawEndOfFramePersistence(d);
 }

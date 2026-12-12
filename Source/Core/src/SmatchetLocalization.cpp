@@ -2171,6 +2171,94 @@ const TranslationEntry kEntries[] = {
      u8"Saisissez l'une des valeurs propres à ce champ."},
     {"offline.conflict.kept_edit", "The edit is still waiting and your resolution is still here.",
      u8"La modification est toujours en attente et votre résolution est conservée."},
+    {"link_gesture.toast.title", "Jira links", u8"Liens Jira"},
+    {"link_gesture.toast.pane_failed", "The view for these links could not be opened in a new pane.",
+     u8"La vue de ces liens n'a pas pu être ouverte dans un nouveau volet."},
+    {"link_gesture.toast.edits_pending",
+     "Changes are still being sent to the tracker, so the Jira site was not changed and the links were not opened. "
+     "Try again in a moment.",
+     u8"Des modifications sont encore en cours d'envoi au tracker : le site Jira n'a pas été changé et les liens "
+     u8"n'ont pas été ouverts. Réessayez dans un instant."},
+    {"link_gesture.toast.switch_failed",
+     "The active Jira site could not be changed, so the view shows the site that was already active.",
+     u8"Le site Jira actif n'a pas pu être changé : la vue montre le site qui était déjà actif."},
+    {"link_gesture.toast.opened", "Opened %d issue link(s) on %s.", u8"%d lien(s) de ticket ouvert(s) sur %s."},
+    {"link_gesture.toast.reused", "Reused the saved view for these links.",
+     u8"La vue enregistrée pour ces liens a été réutilisée."},
+    {"link_gesture.toast.site_added",
+     "Added %s as an additional Jira site that signs in with the first site's account.",
+     u8"%s a été ajouté comme site Jira supplémentaire, connecté avec le compte du premier site."},
+    {"link_gesture.toast.site_switched", "The active Jira site is now %s, for every Jira pane.",
+     u8"Le site Jira actif est maintenant %s, pour tous les volets Jira."},
+    {"link_gesture.toast.other_sites", "%d link(s) on other sites were not opened: %s.",
+     u8"%d lien(s) vers d'autres sites n'ont pas été ouverts : %s."},
+    {"link_gesture.toast.over_cap", "%d more issue key(s) did not fit in one view.",
+     u8"%d clé(s) de ticket supplémentaire(s) ne tenaient pas dans une seule vue."},
+    {"link_gesture.toast.not_jira", "%d link(s) were not Jira issue links.",
+     u8"%d lien(s) n'étaient pas des liens de ticket Jira."},
+    {"link_gesture.toast.truncated", "Only the first 64 KiB of the text was read.",
+     u8"Seuls les 64 premiers Kio du texte ont été lus."},
+    {"link_gesture.toast.url_cap", "Only the first 200 links were read.",
+     u8"Seuls les 200 premiers liens ont été lus."},
+    {"link_gesture.toast.query_rejected", "%s rejected the query for these links.",
+     u8"%s a refusé la requête pour ces liens."},
+    {"link_gesture.toast.found", "Jira returned %d of the %d issues asked for on %s.",
+     u8"Jira a renvoyé %d des %d tickets demandés sur %s."},
+    {"link_gesture.toast.found_none",
+     "Jira returned none of the %d issues asked for on %s. Check the site's e-mail and API token in Preferences > "
+     "Tracker.",
+     u8"Jira n'a renvoyé aucun des %d tickets demandés sur %s. Vérifiez l'e-mail et le jeton d'API du site dans "
+     u8"Préférences > Suivi."},
+    {"link_gesture.view_name_prefix", "Links: ", u8"Liens : "},
+    {"link_gesture.site.title", "Open Jira links", u8"Ouvrir des liens Jira"},
+    {"link_gesture.site.host_label", "Site in the link:", u8"Site du lien :"},
+    {"link_gesture.site.first_site", "Your first Jira site: %s", u8"Votre premier site Jira : %s"},
+    {"link_gesture.site.add_body",
+     "Add %s as an additional Jira site that signs in with your first Jira site's account and API key?",
+     u8"Ajouter %s comme site Jira supplémentaire, connecté avec le compte et la clé d'API de votre premier site "
+     u8"Jira ?"},
+    {"link_gesture.site.add_warning",
+     "Anyone can create an Atlassian site. Once it is added, all Jira panes switch to %s and edits made there go to "
+     "it. You can remove the site in Preferences > Tracker.",
+     u8"N'importe qui peut créer un site Atlassian. Une fois ajouté, tous les volets Jira passent à %s et les "
+     u8"modifications qui y sont faites lui sont envoyées. Vous pouvez retirer le site dans Préférences > Suivi."},
+    {"link_gesture.site.not_cloud",
+     "%s is not an Atlassian Cloud site. Smatchet does not send your saved API key to a site it cannot recognise as "
+     "Atlassian's. You can add the site by hand in Preferences > Tracker.",
+     u8"%s n'est pas un site Atlassian Cloud. Smatchet n'envoie pas votre clé d'API enregistrée à un site qu'il ne "
+     u8"peut pas reconnaître comme appartenant à Atlassian. Vous pouvez ajouter le site à la main dans Préférences > "
+     u8"Suivi."},
+    {"link_gesture.site.first_not_cloud",
+     "Your first Jira site is not an Atlassian Cloud site, so its account is not reused for %s. You can give %s its "
+     "own e-mail and API token in Preferences > Tracker.",
+     u8"Votre premier site Jira n'est pas un site Atlassian Cloud : son compte n'est donc pas réutilisé pour %s. "
+     u8"Vous pouvez donner à %s son propre e-mail et son propre jeton d'API dans Préférences > Suivi."},
+    {"link_gesture.site.no_first_site",
+     "Jira has no first site with a domain, an e-mail and an API token, so there is no account to reuse for %s. Set "
+     "Jira up in Preferences > Tracker.",
+     u8"Jira n'a pas de premier site avec un domaine, un e-mail et un jeton d'API : il n'y a donc aucun compte à "
+     u8"réutiliser pour %s. Configurez Jira dans Préférences > Suivi."},
+    {"link_gesture.site.known_inherits",
+     "%s has no e-mail and API token of its own and is not an Atlassian Cloud site, so Smatchet does not switch to "
+     "it from a link. Give it its own account in Preferences > Tracker.",
+     u8"%s n'a pas d'e-mail ni de jeton d'API propres et n'est pas un site Atlassian Cloud : Smatchet n'y bascule "
+     u8"donc pas depuis un lien. Donnez-lui son propre compte dans Préférences > Suivi."},
+    {"link_gesture.site.ambiguous",
+     "%s is set up more than once, or with another port, so Smatchet cannot tell which site the link means. Check "
+     "the Jira sites in Preferences > Tracker.",
+     u8"%s est configuré plusieurs fois, ou avec un autre port : Smatchet ne peut donc pas savoir quel site le lien "
+     u8"désigne. Vérifiez les sites Jira dans Préférences > Suivi."},
+    {"link_gesture.btn.copy_host", "Copy host", u8"Copier l'hôte"},
+    {"link_gesture.btn.open_prefs", "Open Preferences", u8"Ouvrir les Préférences"},
+    {"link_gesture.btn.add_site", "Add site", u8"Ajouter le site"},
+    {"link_gesture.auth.title", "Jira did not accept the account", u8"Jira n'a pas accepté le compte"},
+    {"link_gesture.auth.body", "%s did not accept the e-mail and API token used for these links.",
+     u8"%s n'a pas accepté l'e-mail et le jeton d'API utilisés pour ces liens."},
+    {"link_gesture.auth.reused_key",
+     "The key reused from your first Jira site was not accepted there. The site's row in Preferences > Tracker takes "
+     "its own e-mail and API token.",
+     u8"La clé réutilisée de votre premier site Jira n'y a pas été acceptée. La ligne du site dans Préférences > "
+     u8"Suivi accepte son propre e-mail et son propre jeton d'API."},
 };
 
 std::mutex& LocalizationMutex() {

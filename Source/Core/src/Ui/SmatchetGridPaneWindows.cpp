@@ -14,6 +14,9 @@
 #include "ConfigManager.h"
 #include "ConfigSaveWorker.h"
 #include "Logger.h"
+#include "SmatchetLocalization.h"
+#include "SmatchetToast.h"
+#include "Ui/LinkGestureSession.h"
 #include "SmatchetUiSession.h"
 #include "UiPerfMonitor.h"
 
@@ -23,7 +26,9 @@
 #define ImGui SmatchetLocalizedImGui
 
 #include <chrono>
+#include <cstddef>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace SmatchetGridPaneWindows {
@@ -94,13 +99,34 @@ void DrainPanesSaveIfDue(UiDrawSession& d) {
     }
 }
 
+namespace {
+
+/// A pane the link gesture opened shows, before its first answer and while offline, only the cached rows of the
+/// gesture's keys: without a recorded set its seed would be every cached issue of the site.
+void SeedLinkGesturePane(AppController& app, const UiDrawSession& d, const std::string& paneId) {
+    const smatchet::linkgesture::Session& s = d.linkGesture;
+    const GridPane* pane = FindGridPaneById(d.gridPanes, paneId);
+    if (s.stage != smatchet::linkgesture::Stage::AwaitPane || pane == nullptr || pane->viewId != s.viewId ||
+        pane->backendKey != "Jira") {
+        return;
+    }
+    app.SeedNewPaneOwnedTicketIds(paneId, d.cfg, pane->backendKey, s.plan.Keys);
+}
+
+} // namespace
+
 bool ApplyPaneAddAndCloseRequests(AppController& app, UiDrawSession& d,
                                   const std::unordered_map<std::string, ViewWorkspaceState>& viewBuckets) {
     // Pure core (SmatchetGridPaneWindows_detail.cpp — bucket-A covered); the wrapper
     // only forwards the focus-reassignment report into the session latch the host
     // consumes next frame as a real focus switch (review HIGH-2).
+    const bool hadAddRequest = !d.paneAddRequest.sourceId.empty();
     const detail::PaneRequestApplyOutcome outcome =
         detail::ApplyPaneAddAndCloseRequestsCore(d.gridPanes, d.focusedPaneId, d.paneAddRequest, viewBuckets);
+    // The link gesture reads which pane its request made (empty: none was made).
+    if (hadAddRequest) {
+        d.lastPaneAddCreatedId = outcome.CreatedPaneId;
+    }
     if (outcome.FocusReassigned) {
         d.gridPaneFocusReassigned = true;
     }
@@ -110,6 +136,7 @@ bool ApplyPaneAddAndCloseRequests(AppController& app, UiDrawSession& d,
         // leave the new pane permanently blank offline (only a completed non-empty full sync
         // clears a tombstone). Erase, don't tombstone: a new pane has no history.
         app.ErasePaneOwnedTicketIds(outcome.CreatedPaneId);
+        SeedLinkGesturePane(app, d, outcome.CreatedPaneId);
     }
     return outcome.Changed;
 }
@@ -212,7 +239,8 @@ void SmatchetUI::drawGridPaneWindows(AppController& app, UiDrawSession& d) {
     // created, so its first sync and cache key resolve to that site. The focused pane follows the
     // switch only when it is itself a Jira pane. An unknown host (site removed since the click)
     // degrades to a plain new pane.
-    if (!d.paneAddRequest.sourceId.empty() && !d.paneAddRequest.targetJiraDomain.empty()) {
+    if (!d.paneAddRequest.sourceId.empty() && !d.paneAddRequest.targetJiraDomain.empty() &&
+        !dropUnsafeLinkGestureSwitch(app, d)) {
         const bool focusedIsJira = ConfigManager::NormalizeViewsBackendKey(d.cfg.TrackerType) == "Jira";
         if (!switchActiveJiraSite(app, d, d.paneAddRequest.targetJiraDomain, focusedIsJira)) {
             d.paneAddRequest.targetJiraDomain.clear();
@@ -222,6 +250,151 @@ void SmatchetUI::drawGridPaneWindows(AppController& app, UiDrawSession& d) {
         SmatchetGridPaneWindows::MarkPanesDirty(d);
     }
     SmatchetGridPaneWindows::DrainPanesSaveIfDue(d);
+    serviceLinkGestureWatches(app, d);
+}
+
+namespace {
+
+/// An edit queued for a Jira pane, or for no pane (it would go to whichever pane has focus when it is sent).
+bool QueuedEditMayReachJira(const UiDrawSession& d, const PendingFieldEdit& edit) {
+    if (edit.Target.PaneId.empty()) {
+        return true;
+    }
+    const GridPane* pane = FindGridPaneById(d.gridPanes, edit.Target.PaneId);
+    return pane == nullptr || pane->backendKey == "Jira";
+}
+
+const char* LinkToastTitle() { return SmatchetLocalization::T("link_gesture.toast.title", "Jira links"); }
+
+/// How many of the watch's keys are rows of the pane now.
+std::size_t CountKeysInPane(const GridPane& pane, const smatchet::linkgesture::FirstFetchWatch& w) {
+    if (!pane.ticketsSnapshot) {
+        return 0;
+    }
+    std::unordered_set<std::string> missing(w.Keys.begin(), w.Keys.end());
+    std::size_t found = 0;
+    for (const CachedTicket& t : *pane.ticketsSnapshot) {
+        if (missing.erase(t.id) > 0) {
+            ++found;
+        }
+    }
+    return found;
+}
+
+/// The answer arrived: says "found N of M" when it is short. A short count is read once more on the next poll,
+/// so the rows of the answer have reached the pane. True when the watch is done.
+bool ReportAnswer(const GridPane& pane, smatchet::linkgesture::FirstFetchWatch& w) {
+    const std::size_t asked = w.Keys.size();
+    const std::size_t found = CountKeysInPane(pane, w);
+    if (found >= asked) {
+        return true;
+    }
+    if (!w.CountRecheck) {
+        w.CountRecheck = true;
+        return false;
+    }
+    const char* text = found == 0
+                           ? SmatchetLocalization::Format(
+                                 "link_gesture.toast.found_none",
+                                 "Jira returned none of the %d issues asked for on %s. Check the site's e-mail and API "
+                                 "token in Preferences > Tracker.",
+                                 static_cast<int>(asked), w.Authority.c_str())
+                           : SmatchetLocalization::Format(
+                                 "link_gesture.toast.found", "Jira returned %d of the %d issues asked for on %s.",
+                                 static_cast<int>(found), static_cast<int>(asked), w.Authority.c_str());
+    SmatchetToastManager::Instance().Push(LinkToastTitle(), text, ToastType::Warning, 8000);
+    LOG_INFO("link gesture: first answer held %zu of %zu key(s)", found, asked);
+    return true;
+}
+
+/// One poll of one watch. True when the watch is done (answered, failed, its pane closed, or out of time).
+bool ServiceLinkWatch(AppController& app, UiDrawSession& d, smatchet::linkgesture::FirstFetchWatch& w, double now) {
+    using smatchet::linkgesture::FirstFetch;
+    if (now < w.NextPollAt) {
+        return false;
+    }
+    w.NextPollAt = now + 0.25;
+    const GridPane* pane = FindGridPaneById(d.gridPanes, w.PaneId);
+    if (pane == nullptr || now > w.Deadline) {
+        return true;
+    }
+    const smatchet::sync::SyncSessionStats stats = app.GetPaneLastSyncSessionStats(w.PaneId);
+    if (!w.BaselineSet) {
+        w.BaselineRequestId = stats.RequestId;
+        w.BaselineSet = true;
+        return false;
+    }
+    if (w.CountRecheck) {
+        return ReportAnswer(*pane, w);
+    }
+    switch (smatchet::linkgesture::ResolveFirstFetch(w, stats)) {
+    case FirstFetch::Pending:
+        return false;
+    case FirstFetch::AuthRejected:
+        d.linkGesture.auth.Pending = true;
+        d.linkGesture.auth.Authority = w.Authority;
+        d.linkGesture.auth.SiteAdded = w.SiteAdded;
+        LOG_INFO("link gesture: %s did not accept the account on the first fetch", w.Authority.c_str());
+        return true;
+    case FirstFetch::QueryRejected:
+        SmatchetToastManager::Instance().Push(LinkToastTitle(),
+                                              SmatchetLocalization::Format("link_gesture.toast.query_rejected",
+                                                                           "%s rejected the query for these links.",
+                                                                           w.Authority.c_str()),
+                                              ToastType::Warning, 8000);
+        return true;
+    case FirstFetch::Answered:
+        return ReportAnswer(*pane, w);
+    case FirstFetch::Transient:
+    case FirstFetch::OtherError:
+        // The grid's own cue and toast already report these.
+        return true;
+    }
+    return true;
+}
+
+} // namespace
+
+bool SmatchetUI::linkGestureSiteSwitchSafe(AppController& app, UiDrawSession& d) {
+    (void)app;
+    // The Jira client reads the saved site per request, so a write that is still being sent would go to the new
+    // site. The session knows these; a comment, transition or upload in flight has no flag here yet.
+    if (d.hasInFlightEdit || d.newIssueCreateInFlight || d.quickCreateInFlight || d.pendingBulkConfirm.Active) {
+        return false;
+    }
+    for (const PendingFieldEdit& edit : d.queuedFieldEdits) {
+        if (QueuedEditMayReachJira(d, edit)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool SmatchetUI::dropUnsafeLinkGestureSwitch(AppController& app, UiDrawSession& d) {
+    smatchet::linkgesture::Session& s = d.linkGesture;
+    const bool fromLinkGesture =
+        s.stage == smatchet::linkgesture::Stage::AwaitPane && d.paneAddRequest.targetViewId == s.viewId;
+    if (!fromLinkGesture || linkGestureSiteSwitchSafe(app, d)) {
+        return false;
+    }
+    d.paneAddRequest = PaneAddRequest();
+    s.switchDeferred = true;
+    return true;
+}
+
+void SmatchetUI::serviceLinkGestureWatches(AppController& app, UiDrawSession& d) {
+    std::vector<smatchet::linkgesture::FirstFetchWatch>& watches = d.linkGesture.watches;
+    if (watches.empty()) {
+        return;
+    }
+    const double now = ImGui::GetTime();
+    for (std::size_t i = 0; i < watches.size();) {
+        if (ServiceLinkWatch(app, d, watches[i], now)) {
+            watches.erase(watches.begin() + static_cast<std::ptrdiff_t>(i));
+        } else {
+            ++i;
+        }
+    }
 }
 
 // Field-edit dispatch pump + chip decay ONCE per frame (review MEDIUM-1): panes

@@ -62,6 +62,14 @@ class Views {
 
     bool Activate(const std::string& viewId);
     bool Create(const ViewDefinition& prototype);
+    /// Adds `prototype` to the views bucket `backendKey` WITHOUT activating it, or returns the id of the first view
+    /// there whose Jql equals prototype.Jql (outCreated = false). The id is made unique in that bucket as Create
+    /// does. Bootstraps an absent bucket from `cfg`. Active bucket: pushes into the slice, so it RESIZES store.Views:
+    /// call only at the top of Draw. Other bucket: writes Disk.Backends[backendKey]. Persists and bumps the revision.
+    std::string AddOrFindInBucket(const std::string& backendKey, const ViewDefinition& prototype,
+                                  const TrackerConfig& cfg, bool& outCreated);
+    /// The slice for the active bucket, Disk for another; nullptr when absent. Valid until the next store mutation.
+    const ViewDefinition* FindInBucket(const std::string& backendKey, const std::string& id) const;
     bool UpdateActive(const ViewDefinition& updated);
     /// Update the view named by `id` in place (pointer-stable — no resize, so it's exempt
     /// from the Create/DeleteActive deferral-latch rule in Ui/AGENTS.md), whether or not it
@@ -90,8 +98,13 @@ class Views {
   private:
     void ApplyTrackerFromConfig(const TrackerConfig& cfg);
     static std::string BuildIdFromName(const std::string& name);
-    bool Exists(const std::string& id) const;
-    std::string BuildUniqueId(const std::string& base) const;
+    static bool Exists(const std::vector<ViewDefinition>& views, const std::string& id);
+    static std::string BuildUniqueId(const std::vector<ViewDefinition>& views, const std::string& base);
+    /// The view Create would store for `prototype` in `views`: id and name filled, id unique in `views`, columns
+    /// migrated and normalised. Does not modify `views`.
+    static ViewDefinition PrepareNewView(const ViewDefinition& prototype, const std::vector<ViewDefinition>& views);
+    std::string AddOrFindInOtherBucket(const std::string& key, const ViewDefinition& prototype,
+                                       const TrackerConfig& cfg, bool& outCreated);
 
     bool Loaded = false;
     bool HasActiveBackend = false;

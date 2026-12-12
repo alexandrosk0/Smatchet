@@ -211,6 +211,7 @@ void SmatchetUI::resetPreferencesWindowState(UiDrawSession& d) {
     // Pillar 2 (#2044): drop the General→Storage disk snapshot so reopening the window
     // re-resolves the marker file once (instead of stat+parse on every frame it is visible).
     d.storageSnapshotValid = false;
+    d.preferencesRevealJiraHost.clear();
     preferencesState_.templateFlags = SmatchetPreferencesUiTemplateFlags{};
 #if defined(SMATCHET_WITH_AI)
     // Cancel any in-flight Assistant Preferences probe so its posted callback
@@ -570,6 +571,9 @@ void DrawTrackerJiraExtraBackends(UiDrawSession& d) {
         for (std::size_t i = 0; i < d.extraJiraRows.size(); ++i) {
             UiDrawSession::JiraBackendEditRow& row = d.extraJiraRows[i];
             ImGui::PushID(static_cast<int>(i));
+            if (ConsumePreferencesRevealRow(d, row.domain)) {
+                ImGui::SetScrollHereY(0.25f);
+            }
             ImGui::InputText("Domain", row.domain, sizeof(row.domain), ImGuiInputTextFlags_CharsNoBlank);
             ImGui::InputTextWithHint(
                 "Email",
@@ -630,6 +634,9 @@ bool DrawTrackerJiraConfig(UiDrawSession& d, bool chrome) {
         enterPressed = SiteInputText("Domain", d.domainBuf, sizeof(d.domainBuf),
                                      TrackerInputNormalise::SiteField::JiraDomain, "companyname.atlassian.net") ||
                        enterPressed;
+        if (ConsumePreferencesRevealRow(d, d.domainBuf)) {
+            ImGui::SetScrollHereY(0.25f);
+        }
     }
     if (d.prefsFilter.ShowSetting("tracker.backend.jira_email")) {
         enterPressed =
@@ -639,6 +646,8 @@ bool DrawTrackerJiraConfig(UiDrawSession& d, bool chrome) {
         enterPressed = CredentialSecretInput("API Token", d.tokenBuf, sizeof(d.tokenBuf)) || enterPressed;
     }
     DrawTrackerJiraExtraBackends(d);
+    // A reveal request no row took (the site is not configured, or its rows are filtered out) ends here.
+    d.preferencesRevealJiraHost.clear();
     // No "Project Key" preference row. Project is per-operation — picked
     // via the new-issue draft picker, derived from the active view's JQL, or supplied
     // on ticket.create. The "Recently used projects" section below surfaces cached
