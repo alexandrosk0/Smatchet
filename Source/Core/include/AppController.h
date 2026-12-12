@@ -742,6 +742,9 @@ class AppController : public IAppThreading,
     /// The Scripting window lists them with an Approve button; a refused setup script is a quiet
     /// notice, not a Lua error. Thread-safe.
     std::vector<std::string> PendingLuaScriptApprovals() const;
+    /// Releases the in-progress claim ApproveAndRunLuaSetupScriptAsync took for `scriptName`.
+    /// Takes only the pending-list mutex (safe from a task destructor under the dispatcher lock).
+    void ReleaseLuaApprovalClaim(const std::string& scriptName);
     void NotePendingLuaScriptApproval(const std::string& scriptName);
     void ClearPendingLuaScriptApproval(const std::string& scriptName);
 
@@ -2182,6 +2185,9 @@ class AppController : public IAppThreading,
     /// Basenames of setup scripts the consent gate refused (see PendingLuaScriptApprovals).
     mutable std::mutex pendingLuaApprovalsMutex_;
     std::vector<std::string> pendingLuaApprovals_;
+    /// Basenames with an Approve-and-run in progress (claimed until it runs, fails or is dropped).
+    /// Hidden from PendingLuaScriptApprovals, and a second Approve for one of them does nothing.
+    std::vector<std::string> luaApprovalsInFlight_;
     /// RunLuaSetupScript / RunApprovedLuaSetupScript shared tail: register `scriptName` as an
     /// active setup script and run `bytes` on the main Lua state. Defined only in the Lua build
     /// (AppController_LuaBindings.cpp), as is ReportLuaSetupError_: never call either from a TU

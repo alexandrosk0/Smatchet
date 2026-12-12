@@ -15,6 +15,7 @@
 // hashing them (Sha256Hex), consulting the persisted approval list, seeding the
 // list once on first upgrade, and refusing / prompting per context.
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <string>
@@ -178,22 +179,61 @@ inline std::vector<LuaScriptApproval> WithoutApproval(std::vector<LuaScriptAppro
     return out;
 }
 
-// Wraps a revoke's config write: bumps `generation` when it starts and again when it ends. A run
-// queued after an approve compares the generation it read before approving with the current one.
-// Reads before the revoke see the first bump; reads during it (the approve may then be undone by
-// the revoke's write) see the second; reads after it belong to an approve that came after the
-// revoke, which legitimately stands. One bump, on either side, leaves a gap.
-class RevokeGenerationScope {
+// Every approval whose script has the same file name as `path`, at any folder, removed. Used when a
+// revoke cannot read the script it is revoking: its content is unknown, so a copy approved under an
+// old install folder cannot be matched by fingerprint, and content matching (IsLuaScriptContentApproved)
+// is bound to the file name. Dropping them all is the only way the revoke still holds when those
+// bytes come back at the new path. Pure.
+inline std::vector<LuaScriptApproval> WithoutApprovalsForBasename(std::vector<LuaScriptApproval> approvals,
+                                                                  const std::string& path) {
+    const std::string key = LuaScriptBasenameKey(path);
+    approvals.erase(std::remove_if(approvals.begin(), approvals.end(),
+                                   [&key](const LuaScriptApproval& a) { return LuaScriptBasenameKey(a.Path) == key; }),
+                    approvals.end());
+    return approvals;
+}
+
+// Decides whether a run queued after an approve may still go ahead, given revokes that may have
+// overlapped it. The approve takes Snapshot() before it writes; the queued run calls
+// MayRunApprovedFrom(snapshot). A revoke wraps its config write in a Scope, which marks a revoke in
+// flight and bumps the generation on entry and on exit. The run proceeds only when no revoke is in
+// flight and the generation has not moved, so a revoke that started before the run (even one whose
+// write already removed the approval but has not returned) always wins. A snapshot taken after a
+// revoke returned belongs to an approve that came after it, which stands. Lock-free.
+class RevokeGate {
   public:
-    explicit RevokeGenerationScope(std::atomic<std::uint64_t>& generation) : generation_(generation) {
-        generation_.fetch_add(1, std::memory_order_acq_rel);
+    std::uint64_t Snapshot() const { return generation_.load(std::memory_order_acquire); }
+    bool MayRunApprovedFrom(std::uint64_t snapshot) const {
+        // In-flight first: a revoke seen in flight refuses, and one seen finished (in-flight back to
+        // zero) has already bumped the generation, so the comparison below refuses. A revoke not yet
+        // visible here may still pass: the run is then ordered before that revoke, and the
+        // automation worker re-checks consent on every later job.
+        if (inFlight_.load(std::memory_order_acquire) != 0) {
+            return false;
+        }
+        return generation_.load(std::memory_order_acquire) == snapshot;
     }
-    ~RevokeGenerationScope() { generation_.fetch_add(1, std::memory_order_acq_rel); }
-    RevokeGenerationScope(const RevokeGenerationScope&) = delete;
-    RevokeGenerationScope& operator=(const RevokeGenerationScope&) = delete;
+
+    class Scope {
+      public:
+        explicit Scope(RevokeGate& gate) : gate_(gate) {
+            gate_.inFlight_.fetch_add(1, std::memory_order_acq_rel);
+            gate_.generation_.fetch_add(1, std::memory_order_acq_rel);
+        }
+        ~Scope() {
+            gate_.generation_.fetch_add(1, std::memory_order_acq_rel);
+            gate_.inFlight_.fetch_sub(1, std::memory_order_acq_rel);
+        }
+        Scope(const Scope&) = delete;
+        Scope& operator=(const Scope&) = delete;
+
+      private:
+        RevokeGate& gate_;
+    };
 
   private:
-    std::atomic<std::uint64_t>& generation_;
+    std::atomic<std::uint64_t> generation_{0};
+    std::atomic<std::uint32_t> inFlight_{0};
 };
 
 } // namespace lua_consent

@@ -10,9 +10,9 @@
 // writes are serialised by ConfigManager.
 // Threading: see ILuaScriptLibraryDeps.h.
 
+#include "LuaScriptConsent.h"
 #include "SmatchetResult.h"
 
-#include <atomic>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -64,12 +64,13 @@ class LuaScriptLibraryService {
     /// cap): a real error, unlike "not approved", which is a decision waiting for the user.
     static const char* const kConsentUnreadableReason;
 
-    /// Bumped by every successful RevokeLuaScript. A run queued after an approval compares the value
-    /// it read before approving with the current one, so a revoke in between wins without a config
-    /// read on the UI thread. Lock-free.
-    std::uint64_t RevokeGeneration() const { return revokeGeneration_.load(std::memory_order_acquire); }
+    /// Revoke/approve-and-run coordination (see smatchet::lua_consent::RevokeGate). An approve takes
+    /// RevokeSnapshot() before approving; the queued run asks MayRunApprovedFrom(snapshot), which is
+    /// false while any revoke is in flight or once one has happened since. Lock-free, no I/O.
+    std::uint64_t RevokeSnapshot() const { return revokeGate_.Snapshot(); }
+    bool MayRunApprovedFrom(std::uint64_t snapshot) const { return revokeGate_.MayRunApprovedFrom(snapshot); }
 
   private:
     ILuaScriptLibraryDeps& deps_;
-    std::atomic<std::uint64_t> revokeGeneration_{0};
+    smatchet::lua_consent::RevokeGate revokeGate_;
 };

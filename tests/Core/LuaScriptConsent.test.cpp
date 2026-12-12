@@ -146,20 +146,65 @@ TEST_CASE("LuaChunkTextForLoad strips a BOM and a shebang line like luaL_loadfil
     CHECK(LuaChunkTextForLoad("") == "");
 }
 
-TEST_CASE("RevokeGenerationScope: a generation read before or during a revoke no longer matches after it") {
-    std::atomic<std::uint64_t> generation{0};
-    const std::uint64_t before = generation.load();
-    std::uint64_t during = 0;
-    {
-        const RevokeGenerationScope revoking(generation);
-        // A worker reading here approves while the revoke's write is still to come; the write can
-        // then remove that approval, so its queued run must be skipped.
-        during = generation.load();
-        CHECK(during != before);
+TEST_CASE("RevokeGate: a run approved before or during a revoke never goes ahead") {
+    RevokeGate gate;
+
+    SUBCASE("snapshot before the revoke, run checked after it") {
+        const std::uint64_t snap = gate.Snapshot();
+        {
+            const RevokeGate::Scope revoking(gate);
+        }
+        CHECK_FALSE(gate.MayRunApprovedFrom(snap));
     }
-    CHECK(generation.load() != before);
-    CHECK(generation.load() != during);
-    // A read after the revoke belongs to a later approve: nothing moves until the next revoke.
-    const std::uint64_t after = generation.load();
-    CHECK(generation.load() == after);
+    SUBCASE("snapshot before the revoke, run checked while it is in flight") {
+        const std::uint64_t snap = gate.Snapshot();
+        const RevokeGate::Scope revoking(gate);
+        CHECK_FALSE(gate.MayRunApprovedFrom(snap));
+    }
+    SUBCASE("snapshot during the revoke, run checked after its write but before it returns") {
+        // The interleaving: revoke starts, the worker snapshots and approves, the revoke's write
+        // removes that approval, and the UI thread checks the queued run before the revoke returns.
+        const RevokeGate::Scope revoking(gate);
+        const std::uint64_t snap = gate.Snapshot();
+        CHECK_FALSE(gate.MayRunApprovedFrom(snap));
+    }
+    SUBCASE("snapshot during the revoke, run checked after it returned") {
+        std::uint64_t snap = 0;
+        {
+            const RevokeGate::Scope revoking(gate);
+            snap = gate.Snapshot();
+        }
+        CHECK_FALSE(gate.MayRunApprovedFrom(snap));
+    }
+    SUBCASE("snapshot after the revoke returned: a later approve stands") {
+        {
+            const RevokeGate::Scope revoking(gate);
+        }
+        const std::uint64_t snap = gate.Snapshot();
+        CHECK(gate.MayRunApprovedFrom(snap));
+    }
+    SUBCASE("overlapping revokes: in flight until the last one returns") {
+        const std::uint64_t snap = gate.Snapshot();
+        const RevokeGate::Scope first(gate);
+        {
+            const RevokeGate::Scope second(gate);
+            CHECK_FALSE(gate.MayRunApprovedFrom(gate.Snapshot()));
+        }
+        CHECK_FALSE(gate.MayRunApprovedFrom(gate.Snapshot()));
+        CHECK_FALSE(gate.MayRunApprovedFrom(snap));
+    }
+}
+
+TEST_CASE("WithoutApprovalsForBasename drops every approval with that file name, at any folder") {
+    const std::vector<LuaScriptApproval> approvals = {
+        {"C:/old-install/Scripts/SmatchetHooks.lua", "aaa"},
+        {"D:/new/scripts/smatchethooks.LUA", "bbb"},
+        {"C:/old-install/Scripts/RunLua.lua", "ccc"},
+    };
+    const std::vector<LuaScriptApproval> out =
+        WithoutApprovalsForBasename(approvals, "E:/moved/Scripts/SmatchetHooks.lua");
+    REQUIRE(out.size() == 1u);
+    CHECK(out[0].Path == "C:/old-install/Scripts/RunLua.lua");
+    // The old-folder copy can no longer authorize those bytes at the new path.
+    CHECK_FALSE(IsLuaScriptContentApproved(out, "E:/moved/Scripts/SmatchetHooks.lua", "aaa"));
 }

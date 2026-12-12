@@ -188,10 +188,12 @@ TEST_CASE("LuaScriptLibraryService approve consents the current bytes; an edit o
 
     REQUIRE(f.service.ApproveLuaScript("a.lua").has_value());
     CHECK(f.service.IsLuaScriptConsented(path, false, reason));
-    const std::uint64_t generationBeforeRevoke = f.service.RevokeGeneration();
+    const std::uint64_t snapshotBeforeRevoke = f.service.RevokeSnapshot();
+    CHECK(f.service.MayRunApprovedFrom(snapshotBeforeRevoke));
     REQUIRE(f.service.RevokeLuaScript("a.lua").has_value());
-    // A run queued after the approve above must see the revoke (AppController::RunApprovedLuaSetupScript).
-    CHECK(f.service.RevokeGeneration() != generationBeforeRevoke);
+    // A run queued after the approve above must not go ahead (AppController::RunApprovedLuaSetupScript).
+    CHECK_FALSE(f.service.MayRunApprovedFrom(snapshotBeforeRevoke));
+    CHECK(f.service.MayRunApprovedFrom(f.service.RevokeSnapshot()));
     CHECK_FALSE(f.service.IsLuaScriptConsented(path, false, reason));
     const std::vector<std::string> afterRevoke = f.service.ListApprovedLuaScriptPaths();
     CHECK(std::find(afterRevoke.begin(), afterRevoke.end(), path) == afterRevoke.end());

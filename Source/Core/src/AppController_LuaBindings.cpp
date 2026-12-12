@@ -687,6 +687,7 @@ void AppController::RunLuaSetupScript(const std::string& scriptPath) {
         std::error_code ec;
         if (!ghc::filesystem::exists(ghc::filesystem::u8path(path), ec) && !ec) {
             LOG_INFO("RunLuaSetupScript: %s not found at %s; skipping.", scriptPath.c_str(), path.c_str());
+            ClearPendingLuaScriptApproval(scriptPath); // nothing left to approve
             return;
         }
     }
@@ -724,8 +725,8 @@ void AppController::RunApprovedLuaSetupScript(const std::string& scriptName, con
                                               const std::string& bytes, std::uint64_t revokeGenerationAtApprove) {
     // A revoke that landed between the worker's approve and this queued run must win. Compared in
     // memory: no config read on the UI thread.
-    if (luaScriptLibrary().RevokeGeneration() != revokeGenerationAtApprove) {
-        LOG_INFO("RunApprovedLuaSetupScript: an approval was revoked since %s was approved; not running.",
+    if (!luaScriptLibrary().MayRunApprovedFrom(revokeGenerationAtApprove)) {
+        LOG_INFO("RunApprovedLuaSetupScript: a revoke overlapped or followed approving %s; not running.",
                  scriptName.c_str());
         NotePendingLuaScriptApproval(scriptName);
         return;

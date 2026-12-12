@@ -363,22 +363,32 @@ VoidResult LuaScriptLibraryService::RevokeLuaScript(const std::string& scriptNam
     // moved, the stored approval sits under the OLD folder and a path-only revoke would match nothing.
     // Hashed before the write transaction (no file I/O under the config write lock).
     std::string currentSha;
+    bool currentKnown = false;
     {
         std::string bytes;
         if (ReadLuaScriptBytesCapped(resolved, bytes)) {
             currentSha = smatchet::lua_consent::FingerprintLuaScript(bytes);
+            currentKnown = true;
         }
     }
     {
-        // Bumped on both sides of the write, so a run queued after an approve that overlapped this
-        // revoke never runs (see RevokeGenerationScope). A failed write only costs a skipped run.
-        const smatchet::lua_consent::RevokeGenerationScope revoking(revokeGeneration_);
-        ConfigManager::Update([&resolved, &currentSha](TrackerConfig& cfg) { // read-inside-the-write-lock (#2191)
-            cfg.ApprovedLuaScripts =
-                smatchet::lua_consent::WithoutApproval(cfg.ApprovedLuaScripts, resolved, currentSha);
-        });
+        // In flight for the whole write, so a run queued after an approve that overlapped this revoke
+        // never runs (see RevokeGate). A failed write only costs a skipped run the user can retry.
+        const smatchet::lua_consent::RevokeGate::Scope revoking(revokeGate_);
+        ConfigManager::Update(
+            [&resolved, &currentSha, currentKnown](TrackerConfig& cfg) { // read-inside-the-write-lock (#2191)
+                cfg.ApprovedLuaScripts =
+                    smatchet::lua_consent::WithoutApproval(cfg.ApprovedLuaScripts, resolved, currentSha);
+                if (!currentKnown) {
+                    // Unreadable now (moved away, locked): its content is unknown, so revoke every
+                    // approval with this file name rather than leave a copy elsewhere able to match.
+                    cfg.ApprovedLuaScripts =
+                        smatchet::lua_consent::WithoutApprovalsForBasename(cfg.ApprovedLuaScripts, resolved);
+                }
+            });
     }
-    LOG_INFO("Lua consent: revoked approval for script path=%s", resolved.c_str());
+    LOG_INFO("Lua consent: revoked approval for script path=%s%s", resolved.c_str(),
+             currentKnown ? "" : " (unreadable: every approval with this file name revoked)");
     return VoidOk();
 }
 
