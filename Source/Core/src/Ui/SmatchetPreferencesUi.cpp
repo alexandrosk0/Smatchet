@@ -204,6 +204,9 @@ void SmatchetUI::resetPreferencesWindowState(UiDrawSession& d) {
     // Same staleness contract for the verified-credential pin: a verdict that is no longer
     // on screen must not keep unlocking first-run read-only on a later Save & Sync.
     d.trackerPrefsTestVerifiedFingerprint.clear();
+    d.trackerPrefsTestProbedFingerprint.clear();
+    d.trackerPrefsConnectAfterProbe = false;
+    d.trackerPrefsConnectSavePending = false;
     ++d.trackerPrefsTestGen;
     // Pillar 2 (#892): drop the Tracker-tab open-edge latch so reopening the window re-snapshots
     // the cached-project list once (instead of re-reading disk every frame the tab is visible).
@@ -382,7 +385,8 @@ const char* FirstBlankCredentialBuf(const UiDrawSession& d) {
 // the open edge consumes it.
 void NotePrefsOpenIntent(const UiDrawSession& d, bool embedded) {
     // Not in the mobile shell: focusing a text field there raises the on-screen keyboard.
-    if (!embedded && (d.requestPreferencesFocus || !d.cfg.BackendHasBeenReachable)) {
+    if (!embedded &&
+        (d.requestPreferencesFocus || TrackerSetupPure::FirstRunMenuLocked(d.cfg, d.trackerSetupSkipped))) {
         s_prefsOpenFocus.intent = true;
     }
 }
@@ -971,12 +975,11 @@ void DrawUserInfoFeedSettings(UiDrawSession& d) {
     ImGui::Spacing();
 }
 
-// Buffer -> config copy for every credential/identity field the Tracker tab edits.
-// Shared by Save & Sync (writes d.cfg) and the "Test connection" probe (writes a
-// throwaway copy - P2-M12). Canonicalizes TrackerType (issue #820), trims whitespace
-// BEFORE the base-URL empty-defaults (issue #979: a trailing space in the Jira email
-// made Atlassian 401 every request; a whitespace-only base URL still gets the default).
-void CopyTrackerBuffersToConfig(const UiDrawSession& d, TrackerConfig& cfg) {
+// The credential half of CopyTrackerBuffersToConfig: every field the fingerprint and the
+// required-field check read, trimmed and normalised exactly as a save would, without the extra
+// Jira sites. Cheap enough to run each frame the Tracker page draws (the #76 Connect gate and the
+// "Credentials changed since last test" cue), which the full copy is not.
+void CopyTrackerCredentialBuffers(const UiDrawSession& d, TrackerConfig& cfg) {
     cfg.Domain = d.domainBuf;
     cfg.Email = d.emailBuf;
     cfg.ApiToken = d.tokenBuf;
@@ -997,6 +1000,21 @@ void CopyTrackerBuffersToConfig(const UiDrawSession& d, TrackerConfig& cfg) {
     cfg.LinearWorkspaceUrl = d.linearWorkspaceUrlBuf;
     SmatchetPreferencesUiDetail::TrimTrackerCredentialFields(cfg);
     SmatchetPreferencesUiDetail::NormaliseTrackerSiteFields(cfg);
+    if (cfg.GitHubBaseUrl.empty()) {
+        cfg.GitHubBaseUrl = "https://api.github.com";
+    }
+    if (cfg.LinearBaseUrl.empty()) {
+        cfg.LinearBaseUrl = "https://api.linear.app/graphql";
+    }
+}
+
+// Buffer -> config copy for every credential/identity field the Tracker tab edits.
+// Shared by Save & Sync (writes d.cfg) and the "Test connection" probe (writes a
+// throwaway copy - P2-M12). Canonicalizes TrackerType (issue #820), trims whitespace
+// BEFORE the base-URL empty-defaults (issue #979: a trailing space in the Jira email
+// made Atlassian 401 every request; a whitespace-only base URL still gets the default).
+void CopyTrackerBuffersToConfig(const UiDrawSession& d, TrackerConfig& cfg) {
+    CopyTrackerCredentialBuffers(d, cfg);
     smatchet::jira_backends::EnsureHydrated(cfg);
     cfg.JiraBackends[0].Domain = cfg.Domain;
     cfg.JiraBackends[0].Email = cfg.Email;
@@ -1014,12 +1032,120 @@ void CopyTrackerBuffersToConfig(const UiDrawSession& d, TrackerConfig& cfg) {
         previousHosts.push_back(d.extraJiraRows[i].originalDomain);
     }
     smatchet::jira_backends::ReplaceExtras(cfg, extras, &previousHosts);
-    if (cfg.GitHubBaseUrl.empty()) {
-        cfg.GitHubBaseUrl = "https://api.github.com";
+}
+
+// On-screen label of a TrackerSetupPure::FirstMissingCredentialField id, for the disabled
+// Connect / Test connection tooltip. The labels are the row labels the Tracker page draws.
+const char* CredentialFieldLabel(const std::string& fieldId) {
+    if (fieldId == "domain") {
+        return "Domain";
     }
-    if (cfg.LinearBaseUrl.empty()) {
-        cfg.LinearBaseUrl = "https://api.linear.app/graphql";
+    if (fieldId == "api_token") {
+        return "API Token";
     }
+    if (fieldId == "plane_url") {
+        return "URL";
+    }
+    if (fieldId == "plane_workspace") {
+        return "Workspace Slug";
+    }
+    if (fieldId == "github_pat") {
+        return "Personal Access Token";
+    }
+    if (fieldId == "github_owner") {
+        return "Owner";
+    }
+    if (fieldId == "github_repo") {
+        return "Repo";
+    }
+    if (fieldId == "linear_team") {
+        return "Team Key";
+    }
+    return "API Key"; // plane_api_key, linear_api_key
+}
+
+// The credentials as a save would write them, rebuilt from the live buffers. A reused scratch
+// config (UI thread only): a fresh TrackerConfig builds the default keybinding table, and a copy
+// of d.cfg drags every list along, neither of which belongs in a per-frame path.
+const TrackerConfig& LiveCredentialConfig(const UiDrawSession& d) {
+    static TrackerConfig s_scratch;
+    CopyTrackerCredentialBuffers(d, s_scratch);
+    return s_scratch;
+}
+
+// Starts the worker probe of the current buffers. `connect` = started by the first-run Connect
+// button: a green verdict for this same generation also asks for the save (#76).
+void StartTrackerProbe(AppController& app, UiDrawSession& d, bool connect) {
+    TrackerConfig probeCfg = d.cfg;
+    CopyTrackerBuffersToConfig(d, probeCfg);
+    d.trackerPrefsTestInFlight = true;
+    d.trackerPrefsTestResult.clear();
+    d.trackerPrefsTestResultKind = 0;
+    d.trackerPrefsTestProbedFingerprint.clear();
+    d.trackerPrefsConnectAfterProbe = connect;
+    d.trackerPrefsConnectSavePending = false;
+    const int probeGen = ++d.trackerPrefsTestGen;
+    // Digest the exact values being probed, on the UI thread while the buffers are stable.
+    // Save & Sync only clears first-run read-only when the live buffers still digest to
+    // this, so probing green then editing the token cannot unlock on an unverified value.
+    const std::string probeFingerprint = TrackerSetupPure::CredentialFingerprint(probeCfg);
+    AppController* appPtr = &app;
+    app.LaunchBackgroundTask([appPtr, probeCfg, probeGen, probeFingerprint]() {
+        const TrackerReachabilityProbeResult probe = appPtr->ProbeTrackerCredentials(probeCfg);
+        appPtr->PostToMainThread([probe, probeGen, probeFingerprint]() {
+            if (g_ui.trackerPrefsTestGen != probeGen) {
+                return; // superseded by a newer probe or a window close — drop silently
+            }
+            g_ui.trackerPrefsTestInFlight = false;
+            g_ui.trackerPrefsTestProbedFingerprint = probeFingerprint;
+            const bool connect = g_ui.trackerPrefsConnectAfterProbe;
+            g_ui.trackerPrefsConnectAfterProbe = false;
+            // Any non-green verdict invalidates a previously verified pin: the credentials
+            // now on screen are the ones that just failed.
+            g_ui.trackerPrefsTestVerifiedFingerprint.clear();
+            switch (probe.Kind) {
+            case TrackerReachabilityProbeKind::AuthenticatedReachable:
+                g_ui.trackerPrefsTestResultKind = 1;
+                g_ui.trackerPrefsTestVerifiedFingerprint = probeFingerprint;
+                g_ui.trackerPrefsConnectSavePending = connect;
+                g_ui.trackerPrefsTestResult =
+                    SmatchetLocalization::T("prefs.tracker.test.ok", "Connected - credentials verified.");
+                break;
+            case TrackerReachabilityProbeKind::ReachableAuthOrConfigError:
+                g_ui.trackerPrefsTestResultKind = 3;
+                g_ui.trackerPrefsTestResult =
+                    std::string(SmatchetLocalization::T("prefs.tracker.test.auth",
+                                                        "Reached the server, but sign-in failed: ")) +
+                    probe.Diagnostic;
+                break;
+            case TrackerReachabilityProbeKind::ServiceUnavailable:
+                g_ui.trackerPrefsTestResultKind = 3;
+                g_ui.trackerPrefsTestResult =
+                    probe.Diagnostic.empty()
+                        ? std::string(SmatchetLocalization::T("prefs.tracker.test.unavailable", "Service unavailable."))
+                        : probe.Diagnostic;
+                break;
+            case TrackerReachabilityProbeKind::TransportDown:
+            default:
+                g_ui.trackerPrefsTestResultKind = 2;
+                g_ui.trackerPrefsTestResult = std::string(SmatchetLocalization::T("prefs.tracker.test.transport",
+                                                                                  "Couldn't reach the server: ")) +
+                                              probe.Diagnostic;
+                break;
+            }
+        });
+    });
+}
+
+// Hover text for a probe button the blank `missingField` keeps disabled.
+void MissingFieldTooltip(const std::string& missingField) {
+    if (missingField.empty()) {
+        return;
+    }
+    const std::string tip =
+        std::string(SmatchetLocalization::T("prefs.tracker.test.fill_field", "Fill in this field first: ")) +
+        SmatchetLocalization::TranslateSource(CredentialFieldLabel(missingField));
+    ImGui::SetItemTooltip("%s", tip.c_str());
 }
 
 // "Test connection" probe row for the Tracker tab (P2-M12): probes the CURRENT BUFFER
@@ -1029,71 +1155,45 @@ void CopyTrackerBuffersToConfig(const UiDrawSession& d, TrackerConfig& cfg) {
 // same-frame "a connection field was committed with Enter" signal: it runs the probe exactly as
 // a click does, and is ignored while one is already in flight or the row is filtered out.
 void DrawTrackerTestConnection(AppController& app, UiDrawSession& d, bool enterRequested) {
-    // Whole row (button + in-flight hint + verdict) is one descriptor.
+    // Whole row (Connect + Test + in-flight hint + verdict) is one descriptor.
     if (!d.prefsFilter.ShowSetting("tracker.backend.test_connection")) {
         return;
     }
+    const TrackerConfig& live = LiveCredentialConfig(d);
+    // A probe with a required field blank can only fail with a transport message that does not say
+    // which field (#76), so both buttons wait for the field and name it on hover.
+    const std::string missingField = TrackerSetupPure::FirstMissingCredentialField(live);
     // Latch the in-flight flag for the Begin/EndDisabled pair: clicking the button below sets
     // it true mid-frame, and re-reading it for EndDisabled popped a disabled scope that was
     // never pushed (IM_ASSERT "Calling EndDisabled() too many times!" aborted the app).
-    const bool disabledThisFrame = d.trackerPrefsTestInFlight;
+    const bool disabledThisFrame = d.trackerPrefsTestInFlight || !missingField.empty();
     if (disabledThisFrame) {
         ImGui::BeginDisabled();
     }
+    // First-run setup: one primary Connect runs the probe and, when it comes back green, the
+    // same Save & Sync that unlocks the app. Test connection stays beside it for a dry run.
+    const bool firstRun = TrackerSetupPure::NeedsSetup(d.cfg);
+    bool connectClicked = false;
+    if (firstRun) {
+        // Primary look from the active theme's own palette: the pressed-button colour at rest.
+        ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+        connectClicked = ImGui::Button(SmatchetLocalization::T("prefs.tracker.connect.button", "Connect"));
+        ImGui::PopStyleColor();
+        if (missingField.empty()) {
+            ImGui::SetItemTooltip("%s", SmatchetLocalization::T("prefs.tracker.connect.tooltip",
+                                                                "Test the connection, then save and sync."));
+        } else {
+            MissingFieldTooltip(missingField);
+        }
+        ImGui::SameLine();
+    }
     const bool clicked = ImGui::Button(SmatchetLocalization::T("prefs.tracker.test.button", "Test connection"));
-    if (clicked || (enterRequested && !disabledThisFrame)) {
-        TrackerConfig probeCfg = d.cfg;
-        CopyTrackerBuffersToConfig(d, probeCfg);
-        d.trackerPrefsTestInFlight = true;
-        d.trackerPrefsTestResult.clear();
-        d.trackerPrefsTestResultKind = 0;
-        const int probeGen = ++d.trackerPrefsTestGen;
-        // Digest the exact values being probed, on the UI thread while the buffers are stable.
-        // Save & Sync only clears first-run read-only when the live buffers still digest to
-        // this, so probing green then editing the token cannot unlock on an unverified value.
-        const std::string probeFingerprint = TrackerSetupPure::CredentialFingerprint(probeCfg);
-        AppController* appPtr = &app;
-        app.LaunchBackgroundTask([appPtr, probeCfg, probeGen, probeFingerprint]() {
-            const TrackerReachabilityProbeResult probe = appPtr->ProbeTrackerCredentials(probeCfg);
-            appPtr->PostToMainThread([probe, probeGen, probeFingerprint]() {
-                if (g_ui.trackerPrefsTestGen != probeGen) {
-                    return; // superseded by a newer probe or a window close — drop silently
-                }
-                g_ui.trackerPrefsTestInFlight = false;
-                // Any non-green verdict invalidates a previously verified pin: the credentials
-                // now on screen are the ones that just failed.
-                g_ui.trackerPrefsTestVerifiedFingerprint.clear();
-                switch (probe.Kind) {
-                case TrackerReachabilityProbeKind::AuthenticatedReachable:
-                    g_ui.trackerPrefsTestResultKind = 1;
-                    g_ui.trackerPrefsTestVerifiedFingerprint = probeFingerprint;
-                    g_ui.trackerPrefsTestResult =
-                        SmatchetLocalization::T("prefs.tracker.test.ok", "Connected - credentials verified.");
-                    break;
-                case TrackerReachabilityProbeKind::ReachableAuthOrConfigError:
-                    g_ui.trackerPrefsTestResultKind = 3;
-                    g_ui.trackerPrefsTestResult =
-                        std::string(SmatchetLocalization::T("prefs.tracker.test.auth",
-                                                            "Reached the server, but sign-in failed: ")) +
-                        probe.Diagnostic;
-                    break;
-                case TrackerReachabilityProbeKind::ServiceUnavailable:
-                    g_ui.trackerPrefsTestResultKind = 3;
-                    g_ui.trackerPrefsTestResult =
-                        probe.Diagnostic.empty() ? std::string(SmatchetLocalization::T("prefs.tracker.test.unavailable",
-                                                                                       "Service unavailable."))
-                                                 : probe.Diagnostic;
-                    break;
-                case TrackerReachabilityProbeKind::TransportDown:
-                default:
-                    g_ui.trackerPrefsTestResultKind = 2;
-                    g_ui.trackerPrefsTestResult = std::string(SmatchetLocalization::T("prefs.tracker.test.transport",
-                                                                                      "Couldn't reach the server: ")) +
-                                                  probe.Diagnostic;
-                    break;
-                }
-            });
-        });
+    MissingFieldTooltip(missingField);
+    // Enter in a credential field does what the primary button does.
+    if (connectClicked || (firstRun && enterRequested && !disabledThisFrame)) {
+        StartTrackerProbe(app, d, /*connect=*/true);
+    } else if (clicked || (enterRequested && !disabledThisFrame)) {
+        StartTrackerProbe(app, d, /*connect=*/false);
     }
     if (disabledThisFrame) {
         ImGui::EndDisabled();
@@ -1110,6 +1210,13 @@ void DrawTrackerTestConnection(AppController& app, UiDrawSession& d, bool enterR
         ImGui::PushStyleColor(ImGuiCol_Text, col);
         ImGui::TextWrapped("%s", d.trackerPrefsTestResult.c_str());
         ImGui::PopStyleColor();
+        // The verdict describes the values that were probed; once a field moved on, say so, or a
+        // green line sits over a token that was never tested (#76).
+        if (!d.trackerPrefsTestInFlight && !d.trackerPrefsTestProbedFingerprint.empty() &&
+            TrackerSetupPure::CredentialFingerprint(live) != d.trackerPrefsTestProbedFingerprint) {
+            ImGui::TextDisabled(
+                "%s", SmatchetLocalization::T("prefs.tracker.test.changed", "Credentials changed since last test."));
+        }
     }
 }
 
@@ -1261,10 +1368,11 @@ bool PrefsSaveShortcutPressed(const UiDrawSession& d) {
 
 // First-run explainer for the Tracker tab (dev-onboarding-first-run-quickstart, slice 2).
 // Shown while TrackerSetupPure::NeedsSetup reads true — i.e. the backend has never been
-// confirmed reachable, or a required credential field is still blank. The menu bar and the
-// grid are already locked to this tab in that state (SmatchetUI_MainMenu.cpp), so this line
-// is the only thing telling the user WHY, and what the three steps are.
-void DrawTrackerFirstRunExplainer(const UiDrawSession& d) {
+// confirmed reachable, or a required credential field is still blank. Until a connection
+// succeeds or the user picks "Skip for now" (TrackerSetupPure::FirstRunMenuLocked), the menu
+// bar and the grid are locked to this tab (SmatchetUI_MainMenu.cpp), so this line is the only
+// thing telling the user WHY, and what the steps are.
+void DrawTrackerFirstRunExplainer(UiDrawSession& d) {
     // Banner is section chrome — it owns no descriptor row, so a narrowed pane drops it.
     if (d.prefsFilter.Active() || !TrackerSetupPure::NeedsSetup(d.cfg)) {
         return;
@@ -1273,10 +1381,27 @@ void DrawTrackerFirstRunExplainer(const UiDrawSession& d) {
     ImGui::PushStyleColor(ImGuiCol_Text, sem.WarningText);
     ImGui::TextWrapped("%s", SmatchetLocalization::T("tracker.setup.title", "Finish setting up your tracker"));
     ImGui::PopStyleColor();
-    ImGui::TextWrapped("%s", SmatchetLocalization::T(
-                                 "tracker.setup.body",
-                                 "1. Pick a backend.  2. Fill in the credentials below.  3. Press Test connection. "
-                                 "Save & Sync unlocks the rest of the app once the connection is verified."));
+    ImGui::TextWrapped("%s", SmatchetLocalization::T("tracker.setup.body.connect",
+                                                     "1. Pick a backend.  2. Fill in the credentials below.  "
+                                                     "3. Press Connect: it tests the connection, then saves and "
+                                                     "unlocks the rest of the app."));
+    // #83: a user without credentials to hand (evaluating, offline) can look around read-only.
+    // Session only, and it never latches BackendHasBeenReachable: the views, the palette and the
+    // tracker writes stay gated until a connection works.
+    if (!d.cfg.BackendHasBeenReachable && !d.trackerSetupSkipped) {
+        if (ImGui::Button(SmatchetLocalization::T("tracker.setup.skip", "Skip for now (read-only)"))) {
+            d.trackerSetupSkipped = true;
+            SmatchetToastManager::Instance().Push(
+                SmatchetLocalization::T("toast.tracker_setup_skipped", "Read-only until you connect"),
+                SmatchetLocalization::T("toast.tracker_setup_skipped.body",
+                                        "Connect from Tools > Preferences > Tracker when you are ready."),
+                ToastType::Info, 4000);
+        }
+        ImGui::SetItemTooltip("%s", SmatchetLocalization::T("tracker.setup.skip.tooltip",
+                                                            "Unlocks the menus for this session; close Preferences to "
+                                                            "look around. Nothing is sent to a tracker until you "
+                                                            "connect."));
+    }
     ImGui::Separator();
 }
 
@@ -1904,6 +2029,21 @@ void SmatchetUI::drawPreferencesWindow(AppController& app, UiDrawSession& d, boo
             SmatchetToastManager::Instance().Push(
                 SmatchetLocalization::T("toast.prefs_nothing_to_save", "Nothing to save"), std::string(),
                 ToastType::Info, 1500);
+        }
+    }
+    // Connect (#76): the probe came back green. Save the way Save & Sync would, but only while the
+    // fields still hold the values that were verified; an edit during the probe leaves the green
+    // verdict, the "changed since last test" line and the Save & Sync button to the user.
+    // Not under the close guard: "Discard" there must still have something to discard.
+    if (d.trackerPrefsConnectSavePending) {
+        d.trackerPrefsConnectSavePending = false;
+        if (!d.prefsTrackerCloseGuardOpen && d.preferencesBuffersLoaded &&
+            !d.trackerPrefsTestVerifiedFingerprint.empty()) {
+            TrackerConfig toSave = d.cfg;
+            CopyTrackerBuffersToConfig(d, toSave);
+            if (TrackerSetupPure::CredentialFingerprint(toSave) == d.trackerPrefsTestVerifiedFingerprint) {
+                SavePrefsStagedEdits(*this, app, d);
+            }
         }
     }
     // The open-focus target is good for one frame: a credential row that did not draw (its

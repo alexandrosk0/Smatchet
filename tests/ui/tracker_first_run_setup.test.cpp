@@ -337,12 +337,26 @@ static void RegisterTestConnectionClickBalanced(ImGuiTestEngine* engine) {
             return;
         }
 
+        // Test connection waits for the required fields (audit #76), so give it a Jira site that never
+        // resolves (reserved .invalid TLD) and a token. Set on cfg before the open, so the buffers
+        // load them and the close below raises no unsaved-changes modal.
+        const TrackerConfig cfgBackup = g_ui.cfg;
+        const PreferencesCategory categoryBackup = g_ui.preferencesCategory;
+        const bool closed = ClosePreferences(ctx);
+        IM_CHECK_NO_RET(closed);
+        if (!closed) {
+            g_ui.cfg = cfgBackup;
+            return;
+        }
+        BlankJiraCredentials(g_ui.cfg);
+        g_ui.cfg.Domain = "probe.invalid";
+        g_ui.cfg.ApiToken = "ui-test-token";
+        g_ui.preferencesCategory = PreferencesCategory::Tracker;
         g_keepTrackerBodyLive = true;
-        const bool prefsLive = OpenPreferences(ctx);
+        const bool prefsLive = OpenPreferences(ctx) && YieldUntil(ctx, [] { return g_ui.preferencesBuffersLoaded; });
         IM_CHECK_NO_RET(prefsLive);
         if (!prefsLive) {
-            g_keepTrackerBodyLive = false;
-            g_ui.showPreferences = false;
+            CloseAndRestore(ctx, cfgBackup, categoryBackup);
             return;
         }
         IM_CHECK_NO_RET(YieldUntil(ctx, [] { return TrackerTabBodyRan(); }));
@@ -368,9 +382,7 @@ static void RegisterTestConnectionClickBalanced(ImGuiTestEngine* engine) {
         // Let the throwaway probe settle so no verdict lands after the window closes;
         // a probe that outlives the budget is dropped by the close path's gen bump.
         YieldUntil(ctx, [] { return !g_ui.trackerPrefsTestInFlight; }, 600);
-        g_keepTrackerBodyLive = false;
-        g_ui.showPreferences = false;
-        ctx->Yield();
+        CloseAndRestore(ctx, cfgBackup, categoryBackup);
     };
 }
 
@@ -401,6 +413,7 @@ static void RegisterOpenFocusesBlankCredential(ImGuiTestEngine* engine) {
         }
 
         BlankJiraCredentials(g_ui.cfg);
+        g_ui.cfg.ApiToken = "ui-test-token"; // Domain stays the first (and only) blank required field
         g_ui.preferencesCategory = PreferencesCategory::Tracker;
         g_ui.prefsSearchBuf[0] = '\0';
         g_keepTrackerBodyLive = true;
@@ -421,13 +434,23 @@ static void RegisterOpenFocusesBlankCredential(ImGuiTestEngine* engine) {
             ctx->Yield();
             IM_CHECK_NO_RET(std::strcmp(g_ui.domainBuf, "zq") == 0); // typed keys land in the field
 
-            // Blank it again so the probe below runs on the same empty credentials the click
-            // test uses (no host name to resolve), and the buffers match cfg at close.
+            // Blank it again: with a required field empty, Enter runs no probe (audit #76: a probe
+            // of a blank field only fails with a transport message that does not name the field).
             ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
             ctx->KeyPress(ImGuiKey_Delete);
             ctx->Yield();
             IM_CHECK_NO_RET(g_ui.domainBuf[0] == '\0');
+            const int genBlank = g_ui.trackerPrefsTestGen;
+            ctx->KeyPress(ImGuiKey_Enter);
+            ctx->Yield(5);
+            IM_CHECK_NO_RET(g_ui.trackerPrefsTestGen == genBlank);
 
+            // Filled, Enter runs exactly one probe. The reserved .invalid TLD never resolves.
+            ctx->ItemClick(ImGuiTestRef(TrackerCredentialFieldId("Domain")));
+            ctx->Yield();
+            ctx->KeyChars("probe.invalid");
+            ctx->Yield();
+            IM_CHECK_NO_RET(std::strcmp(g_ui.domainBuf, "probe.invalid") == 0);
             const int genBefore = g_ui.trackerPrefsTestGen;
             ctx->KeyPress(ImGuiKey_Enter);
             YieldUntil(ctx, [genBefore] { return g_ui.trackerPrefsTestGen != genBefore; }, 30);
@@ -1068,14 +1091,17 @@ static void RegisterTextFieldInsideDialogScope(ImGuiTestEngine* engine) {
 namespace {
 
 // Opens Preferences on the Jira tab with the caret in the Email row. Domain is filled, so Email is the
-// first blank credential and the open itself puts the caret there (no Tab, no click). Test connection (run
-// by Enter) cannot reach a real server for two reasons: the token is blank, which the probe turns back
-// before any request (ProbeReachability -> EnsureTrackerAuthConfig), and the host is on the reserved
-// .invalid TLD, which never resolves. False (with the checks already recorded) when a step did not land;
-// the caller then still runs CloseAndRestore.
+// first blank credential and the open itself puts the caret there (no Tab, no click). The token is filled
+// too: Test connection waits for every required field (audit #76), and Email is not one. The probe (run by
+// Enter) cannot reach a real server: the host is on the reserved .invalid TLD, which never resolves. False
+// (with the checks already recorded) when a step did not land; the caller then still runs CloseAndRestore.
 bool OpenPreferencesAtEmail(ImGuiTestContext* ctx) {
     BlankJiraCredentials(g_ui.cfg);
     g_ui.cfg.Domain = "probe.invalid";
+    g_ui.cfg.ApiToken = "ui-test-token";
+    // With every required field filled, only a never-reached backend keeps NeedsSetup (and so the open's
+    // caret placement) on; CloseAndRestore latches reachability again before it closes.
+    g_ui.cfg.BackendHasBeenReachable = false;
     g_ui.preferencesCategory = PreferencesCategory::Tracker;
     g_ui.prefsSearchBuf[0] = '\0';
     g_keepTrackerBodyLive = true;
@@ -1332,7 +1358,241 @@ static void RegisterSaveAndSyncNeedsStagedWork(ImGuiTestEngine* engine) {
     };
 }
 
+// ---------------------------------------------------------------------------
+// TrackerFirstRun_ConnectWaitsForRequiredFieldsThenProbes (audit #76)
+// In first-run setup the probe row leads with a primary Connect. With a required field blank both
+// Connect and Test connection are disabled (the tooltip names the field); once filled, Connect runs
+// the probe flagged to save on a green verdict. The probe here cannot be green (.invalid host), so
+// no save may follow, and the probed fingerprint the "changed since last test" cue compares with is set.
+// ---------------------------------------------------------------------------
+static void RegisterConnectWaitsForFields(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "TrackerFirstRun", "ConnectWaitsForRequiredFieldsThenProbes");
+    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { KeepTrackerBodyLive(); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        const TrackerConfig cfgBackup = g_ui.cfg;
+        const PreferencesCategory categoryBackup = g_ui.preferencesCategory;
+        const bool closed = ClosePreferences(ctx);
+        IM_CHECK_NO_RET(closed);
+        if (!closed) {
+            g_ui.cfg = cfgBackup;
+            return;
+        }
+        BlankJiraCredentials(g_ui.cfg);
+        g_ui.cfg.Domain = "probe.invalid"; // the token stays blank: the one missing required field
+        g_ui.preferencesCategory = PreferencesCategory::Tracker;
+        g_ui.prefsSearchBuf[0] = '\0';
+        g_keepTrackerBodyLive = true;
+        const bool opened = OpenPreferences(ctx) && YieldUntil(ctx, [] { return g_ui.preferencesBuffersLoaded; });
+        IM_CHECK_NO_RET(opened);
+        if (opened) {
+            ImGui::ClearActiveID(); // the open put the caret in the token field; free the keyboard
+            ctx->Yield(2);
+            const ImGuiID connectId =
+                TrackerBackendSectionItemId(SmatchetLocalization::T("prefs.tracker.connect.button", "Connect"));
+            IM_CHECK_NO_RET(connectId != 0);
+            const ImGuiTestItemInfo blankInfo = ctx->ItemInfo(ImGuiTestRef(connectId), ImGuiTestOpFlags_NoError);
+            IM_CHECK_NO_RET(blankInfo.ID != 0);                                    // drawn in first-run setup
+            IM_CHECK_NO_RET((blankInfo.ItemFlags & ImGuiItemFlags_Disabled) != 0); // and waits for the token
+            const ImGuiTestItemInfo testInfo =
+                ctx->ItemInfo(ImGuiTestRef(TrackerTestConnectionButtonId()), ImGuiTestOpFlags_NoError);
+            IM_CHECK_NO_RET((testInfo.ItemFlags & ImGuiItemFlags_Disabled) != 0);
+
+            std::snprintf(g_ui.tokenBuf, sizeof(g_ui.tokenBuf), "%s", "ui-test-token");
+            ctx->Yield(2);
+            const ImGuiTestItemInfo filledInfo = ctx->ItemInfo(ImGuiTestRef(connectId), ImGuiTestOpFlags_NoError);
+            IM_CHECK_NO_RET((filledInfo.ItemFlags & ImGuiItemFlags_Disabled) == 0);
+
+            const int genBefore = g_ui.trackerPrefsTestGen;
+            ctx->SetInputMode(ImGuiInputSource_Keyboard);
+            ctx->ItemNavActivate(ImGuiTestRef(connectId));
+            YieldUntil(ctx, [genBefore] { return g_ui.trackerPrefsTestGen != genBefore; }, 30);
+            IM_CHECK_NO_RET(g_ui.trackerPrefsTestGen == genBefore + 1);
+            IM_CHECK_NO_RET(g_ui.trackerPrefsConnectAfterProbe || !g_ui.trackerPrefsTestInFlight);
+            YieldUntil(ctx, [] { return !g_ui.trackerPrefsTestInFlight; }, 600);
+            ctx->Yield(2);
+            // The probe is a real (failing) lookup; a resolver slower than the budget leaves it in flight,
+            // and then only the no-save half can be checked.
+            if (!g_ui.trackerPrefsTestInFlight) {
+                IM_CHECK_NO_RET(g_ui.trackerPrefsTestResultKind != 1); // .invalid never connects
+                IM_CHECK_NO_RET(!g_ui.trackerPrefsTestProbedFingerprint.empty());
+            }
+            IM_CHECK_NO_RET(!g_ui.trackerPrefsConnectSavePending); // so nothing is saved
+            IM_CHECK_NO_RET(g_ui.cfg.ApiToken.empty());            // the staged token stayed staged
+        }
+        g_ui.tokenBuf[0] = '\0'; // match cfg so the close raises no unsaved-changes modal
+        CloseAndRestore(ctx, cfgBackup, categoryBackup);
+    };
+}
+
+// ---------------------------------------------------------------------------
+// TrackerFirstRun_ConnectSavesOnlyTheVerifiedCredentials (audit #76)
+// A green Connect probe leaves trackerPrefsConnectSavePending for the window to consume after its body
+// has drawn. It runs the Save & Sync path, which clears first-run read-only, only while the fields still
+// digest to the verified pin; a pin for other values saves nothing. Drives the real consumer in
+// drawPreferencesWindow with the latch a green probe would leave (no live tracker in this suite), and
+// reads the save off a staged inherit-list edit it commits.
+// ---------------------------------------------------------------------------
+static void RegisterConnectSavesVerified(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "TrackerFirstRun", "ConnectSavesOnlyTheVerifiedCredentials");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        const TrackerConfig cfgBackup = g_ui.cfg;
+        const PreferencesCategory categoryBackup = g_ui.preferencesCategory;
+        ConfigManager::InvalidateCache();
+        const TrackerConfig diskBackup = ConfigManager::Load();
+        // Reachability latched: the save this test lets through then commits a staged inherit-list edit
+        // and starts no backend re-sync (a first-run unlock would sync, and this suite has no tracker).
+        g_ui.cfg.BackendHasBeenReachable = true;
+        bool staged = false;
+        bool committed = false;
+        std::string originalInheritBuf;
+
+        const bool opened = OpenPreferences(ctx) && YieldUntil(ctx, [] { return g_ui.preferencesBuffersLoaded; });
+        IM_CHECK_NO_RET(opened);
+        const auto appQuiet = [app] {
+            return !app->IsSyncPendingOrActive() && !g_ui.triggerCatalogRefetch && !g_ui.fieldCatalogLoading;
+        };
+        YieldUntil(ctx, appQuiet, 1200); // no boot sync or catalog fetch still running
+        if (opened) {
+            // Stage a flip of "labels" in the inherit list: dropped when the defaults hold it, added otherwise.
+            originalInheritBuf = g_ui.newIssueInheritFieldsBuf;
+            const std::vector<std::string> savedIds = g_ui.cfg.NewIssueInheritFieldIds;
+            const bool hadLabels = std::find(savedIds.begin(), savedIds.end(), "labels") != savedIds.end();
+            std::string next;
+            if (hadLabels) {
+                for (const std::string& id : savedIds) {
+                    if (id != "labels") {
+                        next += (next.empty() ? "" : ",") + id;
+                    }
+                }
+            } else {
+                next = originalInheritBuf.empty() ? std::string("labels") : originalInheritBuf + ",labels";
+            }
+            std::snprintf(g_ui.newIssueInheritFieldsBuf, sizeof(g_ui.newIssueInheritFieldsBuf), "%s", next.c_str());
+            staged = true;
+            ctx->Yield();
+            const auto flipCommitted = [hadLabels] {
+                const std::vector<std::string>& ids = g_ui.cfg.NewIssueInheritFieldIds;
+                return (std::find(ids.begin(), ids.end(), "labels") != ids.end()) != hadLabels;
+            };
+
+            // A pin for values that are not on screen: the latch is consumed, nothing is saved.
+            g_ui.trackerPrefsTestVerifiedFingerprint = "0000000000000000";
+            g_ui.trackerPrefsConnectSavePending = true;
+            ctx->Yield(2);
+            IM_CHECK_NO_RET(!g_ui.trackerPrefsConnectSavePending);
+            IM_CHECK_NO_RET(!flipCommitted());
+
+            // The pin of the fields as they stand (the buffers load the app's own credentials): Connect
+            // saves, which commits the staged edit with them.
+            g_ui.trackerPrefsTestVerifiedFingerprint = TrackerSetupPure::CredentialFingerprint(g_ui.cfg);
+            g_ui.trackerPrefsConnectSavePending = true;
+            committed = YieldUntil(ctx, flipCommitted, 30);
+            IM_CHECK_NO_RET(!g_ui.trackerPrefsConnectSavePending);
+            IM_CHECK_NO_RET(committed);
+            // The save changed no tracker field, so it must start no backend work either.
+            ctx->Yield(30);
+            IM_CHECK_NO_RET(appQuiet());
+        }
+        YieldUntil(ctx, [] { return !g_ui.prefsDirty; }, 600);
+        if (staged && !committed) {
+            // The save never ran: put the buffer back, or the close below raises the unsaved-changes modal.
+            std::snprintf(g_ui.newIssueInheritFieldsBuf, sizeof(g_ui.newIssueInheritFieldsBuf), "%s",
+                          originalInheritBuf.c_str());
+        }
+        g_ui.trackerPrefsTestVerifiedFingerprint.clear();
+        g_ui.trackerPrefsConnectSavePending = false;
+        const bool closedAfter = ClosePreferences(ctx);
+        IM_CHECK_NO_RET(closedAfter);
+        g_ui.cfg = cfgBackup;
+        g_ui.preferencesCategory = categoryBackup;
+        ctx->Yield(3);
+        YieldUntil(ctx, [] { return !g_ui.prefsDirty; }, 600);
+        ConfigManager::Save(diskBackup);
+        ConfigManager::InvalidateCache();
+    };
+}
+
+// ---------------------------------------------------------------------------
+// TrackerFirstRun_SkipLiftsTheLockForTheSessionOnly (audit #83)
+// "Skip for now (read-only)" in the first-run explainer latches a session flag: the window then closes
+// on X instead of being forced open again, and BackendHasBeenReachable is left alone, so everything
+// that reads it (the palette, Views & Queries, the grid welcome panel) stays gated.
+// ---------------------------------------------------------------------------
+static void RegisterSkipLiftsLock(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "TrackerFirstRun", "SkipLiftsTheLockForTheSessionOnly");
+    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { KeepTrackerBodyLive(); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        const TrackerConfig cfgBackup = g_ui.cfg;
+        const PreferencesCategory categoryBackup = g_ui.preferencesCategory;
+        const bool skippedBackup = g_ui.trackerSetupSkipped;
+        const bool closed = ClosePreferences(ctx);
+        IM_CHECK_NO_RET(closed);
+        if (!closed) {
+            g_ui.cfg = cfgBackup;
+            return;
+        }
+        g_ui.trackerSetupSkipped = false;
+        g_ui.cfg.BackendHasBeenReachable = false; // first run: the lock holds the window open
+        g_ui.preferencesCategory = PreferencesCategory::Tracker;
+        g_ui.prefsSearchBuf[0] = '\0';
+        g_keepTrackerBodyLive = true;
+        const bool opened = OpenPreferences(ctx) && YieldUntil(ctx, [] { return g_ui.preferencesBuffersLoaded; });
+        IM_CHECK_NO_RET(opened);
+        if (opened) {
+            IM_CHECK_NO_RET(TrackerSetupPure::FirstRunMenuLocked(g_ui.cfg, g_ui.trackerSetupSkipped));
+            // Locked: closing is undone by the menu-bar gate on the next frame.
+            g_keepTrackerBodyLive = false;
+            g_ui.showPreferences = false;
+            ctx->Yield(3);
+            IM_CHECK_NO_RET(g_ui.showPreferences);
+            g_keepTrackerBodyLive = true;
+
+            ImGui::ClearActiveID();
+            ctx->Yield(2);
+            const ImGuiID skipId =
+                TrackerBackendSectionItemId(SmatchetLocalization::T("tracker.setup.skip", "Skip for now (read-only)"));
+            IM_CHECK_NO_RET(skipId != 0);
+            ctx->SetInputMode(ImGuiInputSource_Keyboard);
+            ctx->ItemNavActivate(ImGuiTestRef(skipId));
+            YieldUntil(ctx, [] { return g_ui.trackerSetupSkipped; }, 30);
+            IM_CHECK_NO_RET(g_ui.trackerSetupSkipped);
+            IM_CHECK_NO_RET(!g_ui.cfg.BackendHasBeenReachable); // the session flag only
+
+            // Unlocked: the window now stays closed.
+            g_keepTrackerBodyLive = false;
+            g_ui.showPreferences = false;
+            ctx->Yield(5);
+            IM_CHECK_NO_RET(!g_ui.showPreferences);
+        }
+        g_keepTrackerBodyLive = false;
+        g_ui.trackerSetupSkipped = skippedBackup;
+        const bool closedAfter = ClosePreferences(ctx);
+        IM_CHECK_NO_RET(closedAfter);
+        g_ui.cfg = cfgBackup;
+        g_ui.preferencesCategory = categoryBackup;
+        ctx->Yield(2);
+    };
+}
+
 extern "C" void SmatchetRegisterTrackerFirstRunSetupTests(ImGuiTestEngine* engine) {
+    RegisterConnectWaitsForFields(engine);
+    RegisterConnectSavesVerified(engine);
+    RegisterSkipLiftsLock(engine);
     RegisterSaveAndSyncNeedsStagedWork(engine);
     RegisterTextFieldBoundedInt(engine);
     RegisterExplainerBranches(engine);
