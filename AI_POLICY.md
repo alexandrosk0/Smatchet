@@ -71,7 +71,7 @@ Each grant is **logged before the action** (`agent-layer/agents/scripts/core/aut
 
 **Never granted**, even in this mode: branch-protection changes, an admin-merge past a red check, discarding another session's work, and force-push.
 
-**Only the human turns it on.** An agent never sets the env var or the config value.
+**Only the human turns it on.** An agent never sets the env var or the config value on its own initiative. **Currently set to `on`**: the operator asked for every session to run autonomously on 2026-12-11. Flip `governance.autonomy` back to `off`, or export `SMATCHET_AUTONOMY=off` for a single session, to return to per-action approvals.
 
 The mode governs only the project's own approval policy. Claude Code's permission mode, allowlists and safety hooks stay the user's, and the user changes them separately. Mechanics, the grant table and the harness settings to change: [`agent-layer/docs/agent-rules/autonomy-mode.md`](agent-layer/docs/agent-rules/autonomy-mode.md).
 

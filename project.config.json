@@ -210,7 +210,7 @@
     "policy": "AI_POLICY.md",
     "loop_mode": "on",
     "auto_merge": "on",
-    "autonomy": "off",
+    "autonomy": "on",
     "session_token_ceiling": 5000000
   }
 }
