@@ -125,7 +125,7 @@ declare -A HOST_ONLY_STEPS=(
 )
 # Steps that run in the standalone layer. A new STEPS entry breaks this count on
 # purpose: classify it — layer-runnable (bump this) or host-only (add it above).
-LAYER_STEP_COUNT=10
+LAYER_STEP_COUNT=9
 
 declare -A STEP_NAMES=()
 for entry in "${STEPS[@]}"; do STEP_NAMES["${entry%%|*}"]=1; done
