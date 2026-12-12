@@ -12,6 +12,7 @@
 #include "Logger.h"
 
 #include <algorithm>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -69,6 +70,27 @@ void AppController::ClearPendingLuaScriptApproval(const std::string& scriptName)
                                pendingLuaApprovals_.end());
 }
 
+namespace {
+// Owned by the queued run. Its destructor runs when the last copy of that task is destroyed: after
+// the run, or when the dispatcher drops or discards the task. Only the second case restores the
+// row. Thread-safe: NotePendingLuaScriptApproval takes the pending-list mutex. An overflow trim can
+// destroy the task while the dispatcher holds its own lock, so this destructor must only take that
+// one mutex: never post, never log.
+struct RestoreLuaApprovalRowIfDropped {
+    RestoreLuaApprovalRowIfDropped(AppController* appIn, std::string nameIn) : app(appIn), name(std::move(nameIn)) {}
+    RestoreLuaApprovalRowIfDropped(const RestoreLuaApprovalRowIfDropped&) = delete;
+    RestoreLuaApprovalRowIfDropped& operator=(const RestoreLuaApprovalRowIfDropped&) = delete;
+    ~RestoreLuaApprovalRowIfDropped() {
+        if (!ran) {
+            app->NotePendingLuaScriptApproval(name);
+        }
+    }
+    AppController* app;
+    std::string name;
+    bool ran = false;
+};
+} // namespace
+
 void AppController::ApproveAndRunLuaSetupScriptAsync(const std::string& scriptName) {
     // Off the pending list right away: the row disappears, so a second click before the worker
     // finishes cannot queue a second approve + run.
@@ -84,9 +106,13 @@ void AppController::ApproveAndRunLuaSetupScriptAsync(const std::string& scriptNa
             errorSinks_.InvokeAll(msg); // the Scripting window's error panel; sinks are worker-safe
             return;
         }
-        // A completion post, never dropped under load (unlike PostToMainThread): the row was already
-        // cleared, so a lost run would leave the script approved but unloaded with nothing to retry.
-        mainThreadDispatcher.PostCompletionToMainThread(
-            [this, scriptName, resolved, bytes]() { RunApprovedLuaSetupScript(scriptName, resolved, bytes); });
+        // A completion post: droppable traffic never evicts it, but completion overflow or shutdown
+        // still can. The row was cleared above, so a run that is destroyed without running puts the
+        // row back (the stored approval stays, so Approve and run works again).
+        auto guard = std::make_shared<RestoreLuaApprovalRowIfDropped>(this, scriptName);
+        mainThreadDispatcher.PostCompletionToMainThread([this, guard, scriptName, resolved, bytes]() {
+            guard->ran = true;
+            RunApprovedLuaSetupScript(scriptName, resolved, bytes);
+        });
     });
 }

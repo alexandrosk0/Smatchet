@@ -896,12 +896,12 @@ void LuaConsolePlugin::DrawPendingApprovalsRow(DrawCtx& ctx) {
         // Own line, not SameLine: after a wrapped message SameLine would place the button past the
         // pane's right edge.
         if (ImGui::SmallButton("Approve and run")) {
-            // Approve what the user is looking at: unsaved edits to this script are saved first,
-            // as Run does, so the approval never certifies older disk bytes than the editor shows.
-            std::string saveErr;
+            // Never approve older disk bytes than the editor shows. Unsaved edits to this script
+            // block the approval until the user saves them; saving here would write the file on the
+            // UI thread.
             const bool dirtyHere = (name == selectedScriptName_) && (luaEditor_.GetText() != diskSnapshot_);
-            if (dirtyHere && !SaveCurrentScript(ctx.app, saveErr)) {
-                g_ui.gridEditError = saveErr;
+            if (dirtyHere) {
+                g_ui.gridEditError = name + " has unsaved edits. Save them first, then approve.";
             } else {
                 ctx.app.ApproveAndRunLuaSetupScriptAsync(name);
             }
