@@ -621,6 +621,43 @@ void AppController::InitPlugins(const std::string& activeTrackerType) {
     }
 }
 
+namespace {
+
+// One-time audit per design doc §2.8 (see InitCommands): logs saved Jira views whose JQL has no project scope.
+// Runs on a worker and only reads; a backend with no saved views bucket yet has nothing to audit.
+void LogViewsWithoutProjectScope() {
+    try {
+        const TrackerConfig auditCfg = ConfigManager::Load();
+        if (auditCfg.TrackerType == "Jira" || auditCfg.TrackerType.empty()) {
+            const PersistentViewsFile disk = ConfigManager::LoadPersistentViewsFromDisk();
+            const auto bucket = disk.Backends.find(ConfigManager::NormalizeViewsBackendKey(auditCfg.TrackerType));
+            if (bucket == disk.Backends.end()) {
+                return;
+            }
+            std::string namesList;
+            size_t count = 0;
+            for (const auto& v : bucket->second.Views) {
+                if (!JqlProjectScope::HasProjectScope(v.Jql)) {
+                    if (!namesList.empty()) {
+                        namesList += ", ";
+                    }
+                    namesList += v.Name;
+                    ++count;
+                }
+            }
+            if (count > 0) {
+                LOG_INFO("Views without project scope: [%s]", namesList.c_str());
+            }
+        }
+    } catch (const std::exception& ex) {
+        LOG_WARN("AppController::Initialize: project-scope audit failed: %s", ex.what());
+    } catch (...) {
+        LOG_WARN("AppController::Initialize: project-scope audit failed: unknown exception");
+    }
+}
+
+} // namespace
+
 void AppController::InitCommands() {
     // Scenario runner — constructed before the registry so scenario.* commands
     // can capture a reference to it in their handlers.
@@ -666,37 +703,12 @@ void AppController::InitCommands() {
     static bool s_loggedViewsWithoutProjectScope = false;
     if (!s_loggedViewsWithoutProjectScope) {
         s_loggedViewsWithoutProjectScope = true;
-        LaunchBackgroundTask([]() {
-            try {
-                const TrackerConfig auditCfg = ConfigManager::Load();
-                if (auditCfg.TrackerType == "Jira" || auditCfg.TrackerType.empty()) {
-                    const PersistentViewsFile disk = ConfigManager::LoadPersistentViewsFromDisk();
-                    const auto bucket =
-                        disk.Backends.find(ConfigManager::NormalizeViewsBackendKey(auditCfg.TrackerType));
-                    if (bucket == disk.Backends.end()) {
-                        return;
-                    }
-                    std::string namesList;
-                    size_t count = 0;
-                    for (const auto& v : bucket->second.Views) {
-                        if (!JqlProjectScope::HasProjectScope(v.Jql)) {
-                            if (!namesList.empty()) {
-                                namesList += ", ";
-                            }
-                            namesList += v.Name;
-                            ++count;
-                        }
-                    }
-                    if (count > 0) {
-                        LOG_INFO("Views without project scope: [%s]", namesList.c_str());
-                    }
-                }
-            } catch (const std::exception& ex) {
-                LOG_WARN("AppController::Initialize: project-scope audit failed: %s", ex.what());
-            } catch (...) {
-                LOG_WARN("AppController::Initialize: project-scope audit failed: unknown exception");
-            }
-        });
+        try {
+            LaunchBackgroundTask(&LogViewsWithoutProjectScope);
+        } catch (const std::exception& ex) {
+            // Only a log line: a launch that cannot start a thread skips the audit instead of failing startup.
+            LOG_WARN("AppController::Initialize: project-scope audit not started: %s", ex.what());
+        }
     }
 
     // Seed the callstack-field syntax-highlight hint from persisted config at startup.
