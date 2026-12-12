@@ -31,6 +31,20 @@ bool CredentialFieldsComplete(const TrackerConfig& cfg);
 /// ever connected reads false here without a migration pass.
 bool NeedsSetup(const TrackerConfig& cfg);
 
+/// The first required credential field of the ACTIVE backend that is still empty, in on-screen
+/// order, as a stable id the Preferences page maps to its label: "domain", "api_token" (Jira);
+/// "plane_url", "plane_workspace", "plane_api_key" (Plane); "github_pat", "github_owner",
+/// "github_repo" (GitHub); "linear_api_key", "linear_team" (Linear). Empty exactly when
+/// CredentialFieldsComplete(cfg) is true. Drives the disabled Connect / Test connection
+/// buttons' "Fill in <field>" tooltip (INPUT_UX_AUDIT #76).
+std::string FirstMissingCredentialField(const TrackerConfig& cfg);
+
+/// True while the first-run lock holds the menu bar and keeps Preferences open: the backend has
+/// never been reachable and the user has not pressed "Skip for now (read-only)" this session
+/// (INPUT_UX_AUDIT #83). The skip is session-only on purpose: it never latches
+/// BackendHasBeenReachable, so the tracker-dependent surfaces that read that flag stay gated.
+bool FirstRunMenuLocked(const TrackerConfig& cfg, bool skippedThisSession);
+
 /// Stable digest of the credential fields the ACTIVE backend authenticates with, used to pin a
 /// green "Test connection" verdict to the exact values that were probed. Save & Sync recomputes
 /// it from the live buffers and refuses to clear read-only when it differs, so probing, then
