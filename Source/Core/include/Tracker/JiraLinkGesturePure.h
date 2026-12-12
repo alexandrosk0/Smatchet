@@ -43,8 +43,9 @@ struct ParsedLinks {
 };
 
 /// Finds the Jira links in [text, text + len). Reads at most kMaxTextBytes; a URL that reaches the cut of a
-/// truncated text is dropped, because its end is unknown. `truncatedAtSource` says the caller already cut the
-/// text (a drop decoder does). Linear in the bytes read; a null `text` reads as empty.
+/// truncated text is dropped, because its end is unknown, and is not counted in NotJira (TextTruncated reports
+/// it). `truncatedAtSource` says the caller already cut the text (a drop decoder does); a sender that cut after
+/// a whole URL ends the text with a newline. Linear in the bytes read; a null `text` reads as empty.
 ParsedLinks ParseLinkText(const char* text, std::size_t len, bool truncatedAtSource);
 
 /// The authority of an https URL, by a strict grammar. `url` must start with "https://" (any case). The

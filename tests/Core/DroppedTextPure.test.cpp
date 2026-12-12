@@ -232,9 +232,11 @@ TEST_SUITE("DroppedTextPure") {
         entries.push_back("/home/u/after.md");
         const dt::DroppedEntrySplit split = dt::SplitDroppedEntries(entries);
         CHECK(split.Truncated);
-        CHECK(split.LinkText.size() == 65u * 1000u + 64u);
+        // 65 whole entries, their 64 separators, and the newline that closes a cut text
+        REQUIRE(split.LinkText.size() == 65u * 1000u + 64u + 1u);
         CHECK(split.LinkText.size() <= dt::kMaxDroppedTextBytes);
-        CHECK(split.LinkText.compare(split.LinkText.size() - entry.size(), entry.size(), entry) == 0);
+        CHECK(split.LinkText.back() == '\n');
+        CHECK(split.LinkText.compare(split.LinkText.size() - 1u - entry.size(), entry.size(), entry) == 0);
         CHECK(split.Skipped == 0u);
         CHECK(split.Paths == Entries({"/home/u/after.md"}));
     }

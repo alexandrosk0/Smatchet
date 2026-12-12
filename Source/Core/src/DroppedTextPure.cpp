@@ -144,7 +144,8 @@ DroppedEntrySplit SplitDroppedEntries(std::vector<std::string> entries) {
             continue;
         }
         const std::size_t separator = split.LinkText.empty() ? 0u : 1u;
-        if (split.Truncated || split.LinkText.size() + separator + entry.size() > kMaxDroppedTextBytes) {
+        // One byte stays in reserve for the newline that closes a cut text.
+        if (split.Truncated || split.LinkText.size() + separator + entry.size() > kMaxDroppedTextBytes - 1u) {
             split.Truncated = true;
             continue;
         }
@@ -152,6 +153,11 @@ DroppedEntrySplit SplitDroppedEntries(std::vector<std::string> entries) {
             split.LinkText.push_back('\n');
         }
         split.LinkText += entry;
+    }
+    // The cut is on an entry boundary, so the last entry kept is whole: the newline after it tells the link
+    // parser so, which otherwise drops a link that touches the end of a cut text.
+    if (split.Truncated && !split.LinkText.empty()) {
+        split.LinkText.push_back('\n');
     }
     return split;
 }

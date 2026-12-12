@@ -266,7 +266,7 @@ TEST_CASE("ParseLinkText: the text cap drops the URL it cuts") {
     const ParsedLinks cut = Parse(text);
     CHECK(cut.TextTruncated);
     CHECK(cut.Links.empty());
-    CHECK(cut.NotJira == 1);
+    CHECK(cut.NotJira == 0); // a cut URL is not called "not a Jira link": TextTruncated reports the loss
 
     std::string fits = "https://acme.atlassian.net/browse/A-1 ";
     fits.resize(kMaxTextBytes + 100, 'x');
@@ -280,7 +280,15 @@ TEST_CASE("ParseLinkText: the text cap drops the URL it cuts") {
     CHECK(source.TextTruncated);
     REQUIRE(source.Links.size() == 1);
     CHECK(source.Links[0].Key == "A-1");
-    CHECK(source.NotJira == 1);
+    CHECK(source.NotJira == 0);
+
+    // a sender that cut on an entry boundary ends the text with a newline: its last URL is whole
+    const std::string closed = tail + "\n";
+    const ParsedLinks boundary = ParseLinkText(closed.data(), closed.size(), true);
+    CHECK(boundary.TextTruncated);
+    REQUIRE(boundary.Links.size() == 2);
+    CHECK(boundary.Links[1].Key == "A-22");
+    CHECK(boundary.NotJira == 0);
 
     // exactly at the cap, nothing cut
     std::string exact(kMaxTextBytes - 37, ' ');

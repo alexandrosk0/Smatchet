@@ -383,8 +383,10 @@ ParsedLinks ParseLinkText(const char* text, std::size_t len, bool truncatedAtSou
             break;
         }
         JiraLink link;
-        if (https && !reachesCut && tokenEnd - i <= kMaxUrlTokenBytes &&
-            ReadJiraLink(std::string(text + i, tokenEnd - i), link)) {
+        if (reachesCut) {
+            // Its end is unknown, so it is neither opened nor called "not a Jira link"; TextTruncated reports it.
+        } else if (https && tokenEnd - i <= kMaxUrlTokenBytes &&
+                   ReadJiraLink(std::string(text + i, tokenEnd - i), link)) {
             out.Links.push_back(std::move(link));
         } else {
             ++out.NotJira;

@@ -56,7 +56,8 @@ struct DroppedEntrySplit {
 // - An entry that starts with an RFC 3986 scheme followed by "://" is not a file. http and https entries
 //   (scheme case-insensitive) are joined with '\n' into LinkText, unless one is over kMaxDroppedEntryBytes or
 //   is not valid UTF-8 (skipped and counted). LinkText stays within kMaxDroppedTextBytes, cut at an entry
-//   boundary (Truncated). Entries with any other scheme are skipped and counted.
+//   boundary (Truncated); a cut text ends with '\n', so its last entry reads as a whole URL. Entries with any
+//   other scheme are skipped and counted.
 // - Everything else stays in Paths, in order. A drive-letter path ("C:\a.md") has no "//" and stays a path.
 DroppedEntrySplit SplitDroppedEntries(std::vector<std::string> entries);
 
