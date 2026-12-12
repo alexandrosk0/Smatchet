@@ -1164,6 +1164,7 @@ class ScopedSavedProjectList {
 };
 
 void CaseBareKeyKnownFromCache(ImGuiTestContext* ctx, Sandbox& sb) {
+    smatchet_tests::RequestedDomainLog::Reset(); // the log is process-wide: earlier cases requested other hosts
     LINK_REQUIRE(FocusPrimaryNoSelection(ctx));
     Paste(ctx, "LG-2");
     LINK_REQUIRE(sb.WaitOneNewPane());
@@ -1230,6 +1231,7 @@ void CaseBareKeyOnlyUnknownProjectWarns(ImGuiTestContext* ctx, Sandbox& sb) {
 }
 
 void CaseBareKeyNeverCallsOrWritesUnknownHost(ImGuiTestContext* ctx, Sandbox& sb) {
+    smatchet_tests::RequestedDomainLog::Reset(); // the log is process-wide: earlier cases requested other hosts
     LINK_REQUIRE(FocusPrimaryNoSelection(ctx));
     Paste(ctx, "NOPE-1 LG-3");
     LINK_REQUIRE(sb.WaitOneNewPane());
