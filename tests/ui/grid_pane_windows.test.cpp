@@ -15,6 +15,9 @@
 //              backend-picker caret and lists one row per Jira site (#2444).
 //   6. site  — clicking the other site's row switches the active Jira site and
 //              opens a pane that does not inherit the source pane's rows.
+//   7. keys  — the tab keys (INPUT_UX_AUDIT.md #143-#146): Ctrl+T opens a tab, Ctrl+1..9 and
+//              Ctrl+Tab move between tabs, Ctrl+W closes the focused one (never the only one,
+//              never while typing) and pane.reopen brings it back.
 //
 // Follows the funcsize_grid_render.test.cpp fixture-coupled recipe: fixture-gate,
 // boot-check, sync, data-check, focus latch, bare-ref widget probes. Registered
@@ -26,6 +29,8 @@
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "Config/ConfigManager.h"
 #include "Config/JiraBackendInstancesPure.h"
+#include "SmatchetLocalization.h"
+#include "SmatchetToast.h"
 #include "SmatchetUiSession.h"
 #include "Ui/PaneBackendTargetsPure.h"
 #include "Commands/Command.h"
@@ -552,6 +557,96 @@ static void RegisterTwoJiraSitesRowOpensPaneOnSite(ImGuiTestEngine* engine) {
 }
 
 // ---------------------------------------------------------------------------
+// GridPanes / TabKeys (INPUT_UX_AUDIT.md #143-#146)
+//
+// Drives the default keys through the real dispatch path (SmatchetUI::dispatchKeybindings), so the
+// binding rows, the typing and focus gates and the commands are exercised together.
+// ---------------------------------------------------------------------------
+static void RegisterTabKeys(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "TabKeys");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = BootSyncPrimaryLive(ctx);
+        if (app == nullptr) {
+            return;
+        }
+
+        // Earlier tests in this group close panes in the same app session, so the reopen stack starts
+        // with their entries; this test counts its own.
+        g_ui.closedPaneStack.clear();
+
+        // Ctrl+W on the only tab does nothing (a notice is shown instead).
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_W);
+        ctx->Yield(5);
+        IM_CHECK_NO_RET(g_ui.gridPanes.size() == 1);
+        IM_CHECK_NO_RET(SmatchetToastManager::Instance().HasLive(
+            SmatchetLocalization::T("tabs.only_one.title", "Tab not closed"),
+            SmatchetLocalization::T("tabs.only_one.body", "This is the only tab.")));
+
+        // Ctrl+T opens a tab and focus follows it.
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_T);
+        const bool tabAdded = YieldUntil(ctx, [&] { return g_ui.gridPanes.size() == 2; });
+        IM_CHECK_NO_RET(tabAdded);
+        if (!tabAdded) {
+            return;
+        }
+        const std::string secondId = g_ui.gridPanes[1].id;
+        IM_CHECK_NO_RET(YieldUntilHeld(ctx, [&] { return g_ui.focusedPaneId == secondId; }));
+
+        // Ctrl+1 goes to the first tab, Ctrl+9 to the last, Ctrl+3 (no third tab) does nothing.
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_1);
+        IM_CHECK_NO_RET(YieldUntilHeld(ctx, [&] { return g_ui.focusedPaneId == "main"; }));
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_9);
+        IM_CHECK_NO_RET(YieldUntilHeld(ctx, [&] { return g_ui.focusedPaneId == secondId; }));
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_1);
+        IM_CHECK_NO_RET(YieldUntilHeld(ctx, [&] { return g_ui.focusedPaneId == "main"; }));
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_3);
+        ctx->Yield(5);
+        IM_CHECK_NO_RET(g_ui.focusedPaneId == "main");
+
+        // Ctrl+Tab steps through the tabs in order and wraps; Ctrl+Shift+Tab goes back.
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Tab);
+        IM_CHECK_NO_RET(YieldUntilHeld(ctx, [&] { return g_ui.focusedPaneId == secondId; }));
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Tab);
+        IM_CHECK_NO_RET(YieldUntilHeld(ctx, [&] { return g_ui.focusedPaneId == "main"; }));
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Tab);
+        IM_CHECK_NO_RET(YieldUntilHeld(ctx, [&] { return g_ui.focusedPaneId == secondId; }));
+
+        // Ctrl+W with a text field active does nothing: the grid search box takes the caret.
+        // The same latch grid.search.focus arms. Dispatching the command here would block on its own
+        // UI-thread hop, since this test body already runs on the UI thread.
+        g_ui.focusedPane().gridSearchFocusFramesLeft = 3;
+        const bool typing = YieldUntil(ctx, [&] { return ImGui::GetIO().WantTextInput; }, 40);
+        IM_CHECK_NO_RET(typing);
+        if (!typing) {
+            return;
+        }
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_W);
+        ctx->Yield(5);
+        IM_CHECK_NO_RET(g_ui.gridPanes.size() == 2);
+        ctx->KeyPress(ImGuiKey_Escape);
+        IM_CHECK_NO_RET(
+            YieldUntilHeld(ctx, [&] { return !ImGui::GetIO().WantTextInput && g_ui.focusedPaneId == secondId; }));
+
+        // Ctrl+W closes the focused tab and remembers it.
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_W);
+        const bool tabClosed = YieldUntil(ctx, [&] { return g_ui.gridPanes.size() == 1; });
+        IM_CHECK_NO_RET(tabClosed);
+        IM_CHECK_NO_RET(g_ui.closedPaneStack.size() == 1);
+        IM_CHECK_NO_RET(g_ui.gridPanes.front().id == "main");
+
+        // pane.reopen brings it back.
+        IM_CHECK_NO_RET(DispatchFromWorker(ctx, app, "pane.reopen", nlohmann::json::object()).Ok);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return g_ui.gridPanes.size() == 2; }));
+        IM_CHECK_NO_RET(g_ui.closedPaneStack.empty());
+
+        // Teardown: back to one pane for the tests that follow.
+        g_ui.gridPanes.back().open = false;
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return g_ui.gridPanes.size() == 1; }));
+        g_ui.closedPaneStack.clear();
+    };
+}
+
+// ---------------------------------------------------------------------------
 // GridPanes / PaneFocusById — the pane.focus contract as a caller sees it.
 // ---------------------------------------------------------------------------
 static void RegisterPaneFocusById(ImGuiTestEngine* engine) {
@@ -581,7 +676,7 @@ static void RegisterPaneFocusById(ImGuiTestEngine* engine) {
         const smatchet::cmd::CommandResult noArgs =
             DispatchFromWorker(ctx, app, "pane.focus", nlohmann::json::object());
         IM_CHECK_NO_RET(!noArgs.Ok);
-        IM_CHECK_NO_RET(noArgs.Error.Code == smatchet::cmd::ErrorCode::MissingRequiredArg);
+        IM_CHECK_NO_RET(noArgs.Error.Code == smatchet::cmd::ErrorCode::ValidationError);
         IM_CHECK_NO_RET(g_ui.focusedPaneId == "main");
 
         g_ui.gridPanes.back().open = false; // teardown
@@ -611,9 +706,10 @@ static void RegisterCtrlTabHeld(ImGuiTestEngine* engine) {
         ctx->KeyDown(ImGuiMod_Ctrl);
         ctx->KeyPress(ImGuiKey_Tab);
         ctx->Yield(5);
-        IM_CHECK_NO_RET(GImGui->NavWindowingTarget != nullptr);
+        IM_CHECK_NO_RET(GImGui->NavWindowingTarget == nullptr);
         ctx->KeyUp(ImGuiMod_Ctrl);
-        ctx->Yield(5);
+        // The chord reached the app: it stepped to the next tab (wrapping to the first).
+        IM_CHECK_NO_RET(YieldUntilHeld(ctx, [&] { return g_ui.focusedPaneId == "main"; }));
 
         g_ui.gridPanes.back().open = false; // teardown
         IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return g_ui.gridPanes.size() == 1; }));
@@ -625,6 +721,7 @@ extern "C" void SmatchetRegisterGridPaneWindowsTests(ImGuiTestEngine* engine) {
     RegisterNonFocusedVisiblePaneSyncs(engine);
     RegisterTwoJiraSitesShowPickerCaret(engine);
     RegisterTwoJiraSitesRowOpensPaneOnSite(engine);
+    RegisterTabKeys(engine);
     RegisterPaneFocusById(engine);
     RegisterCtrlTabHeld(engine);
 }

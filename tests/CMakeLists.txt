@@ -2212,6 +2212,9 @@ add_executable(SmatchetTests
     # report, min-1 invariant, "+" duplicate, cross-backend view self-repair gate).
     # The _detail TU is ImGui-free (mirrors SmatchetGridHeaderUi_detail.cpp).
     Core/GridPaneRequests.test.cpp
+    # INPUT_UX_AUDIT.md #143-#146 — the tab-key dispatch rules (Ui/PaneKeysPure.h, header-only) and the
+    # closed-pane reopen stack (the _detail TU above).
+    Core/PaneKeysPure.test.cpp
     # pane-backend-picker Slice 1 — PaneAddRequest struct + ApplyPaneAddAndCloseRequestsCore
     # extended for cross-backend: ResolveNewPaneView resolution order + cross-backend
     # branch (no snapshot inherit). The _detail TU is already linked above.

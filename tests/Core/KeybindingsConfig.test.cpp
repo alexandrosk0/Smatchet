@@ -81,6 +81,20 @@ const ExpectedBinding kExpectedDefaults[] = {
     {{"Ctrl+Shift+,"}, "preferences.search.focus", "{}"},
     {{"Ctrl+PageDown"}, "view.next", "{}"},
     {{"Ctrl+PageUp"}, "view.previous", "{}"},
+    // Tab keys (INPUT_UX_AUDIT.md #143-#145); seeded into existing configs via migrated_tab_keys_v1.
+    {{"Ctrl+W", "Ctrl+F4"}, "pane.close", "{}"},
+    {{"Ctrl+T"}, "pane.new", "{}"},
+    {{"Ctrl+Tab"}, "pane.next", "{}"},
+    {{"Ctrl+Shift+Tab"}, "pane.prev", "{}"},
+    {{"Ctrl+1"}, "pane.focus", "{\"index\":1}"},
+    {{"Ctrl+2"}, "pane.focus", "{\"index\":2}"},
+    {{"Ctrl+3"}, "pane.focus", "{\"index\":3}"},
+    {{"Ctrl+4"}, "pane.focus", "{\"index\":4}"},
+    {{"Ctrl+5"}, "pane.focus", "{\"index\":5}"},
+    {{"Ctrl+6"}, "pane.focus", "{\"index\":6}"},
+    {{"Ctrl+7"}, "pane.focus", "{\"index\":7}"},
+    {{"Ctrl+8"}, "pane.focus", "{\"index\":8}"},
+    {{"Ctrl+9"}, "pane.focus", "{\"last\":true}"},
 };
 
 } // namespace
@@ -484,6 +498,24 @@ TEST_CASE("KeybindingsConfig Defaults() puts no chord on two identities") {
             }
         }
     }
+}
+
+// "Close view" means close the focused pane, never delete a saved view (INPUT_UX_AUDIT.md #143): no default
+// key may run a command that deletes anything, and pane.reopen stays unbound because Ctrl+Shift+T is
+// Quick Create.
+TEST_CASE("KeybindingsConfig Defaults() binds no deleting command, and not pane.reopen") {
+    const KeybindingsConfig d = KeybindingsConfig::Defaults();
+    for (const Keybinding& b : d.Bindings) {
+        INFO(b.CommandId);
+        CHECK(b.CommandId.find("delete") == std::string::npos);
+        CHECK(b.CommandId != "pane.reopen");
+    }
+    const int close = d.FindBindingIndex("pane.close", "{}");
+    REQUIRE(close >= 0);
+    CHECK(d.Bindings[static_cast<std::size_t>(close)].HasHotkey("Ctrl+W"));
+    CHECK(d.FindBindingIndex("issue.quick_create.open", "{}") >= 0);
+    CHECK(d.Bindings[static_cast<std::size_t>(d.FindBindingIndex("issue.quick_create.open", "{}"))].HasHotkey(
+        "Ctrl+Shift+T"));
 }
 
 namespace {

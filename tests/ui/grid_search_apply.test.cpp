@@ -686,7 +686,8 @@ void RegisterCtrlTabOnHighlightedSuggestion(ImGuiTestEngine* engine) {
         ctx->KeyPress(ImGuiKey_DownArrow);
         ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Tab);
         ctx->Yield(5); // a fixed wait, so "the row was not taken" can be asserted the same way
-        IM_CHECK_NO_RET(std::string(g_ui.focusedPane().gridSearchBuf).compare(0, 6, "status") == 0);
+        IM_CHECK_STR_EQ_NO_RET(g_ui.focusedPane().gridSearchBuf, "sta");
+        IM_CHECK_NO_RET(g_ui.gridSearchAcp.jqlAcpListSelected == 0); // Down arrived; Ctrl+Tab took nothing
 
         ReplaceGridSearch(ctx, ""); // teardown
         g_ui.focusedPane().gridSearchBuf[0] = '\0';

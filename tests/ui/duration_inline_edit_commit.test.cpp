@@ -68,6 +68,8 @@
 #include <thread>
 #include <vector>
 
+extern "C" void SmatchetUiTestMarkKeybindingsDirty(); // Ui/SmatchetUI.cpp, UI-test builds only
+
 namespace {
 
 // Per-test fixture. TU-local global reached through ImGuiTest::UserData (the engine runs GuiFunc and
@@ -1143,6 +1145,17 @@ void RegisterWorklogSubmitOnOneSiteLeavesTheOther(ImGuiTestEngine* engine) {
 // ============================================================================
 static constexpr const char* kTextFieldId = "summary";
 
+// Ctrl+Tab also runs pane.next, which focuses the grid window and so ends an edit in this harness window by focus
+// loss. That path is GridPanes/CtrlTabHeld's; with the binding off, only the editor's own key read is under test.
+static void DisableNextTabBinding() {
+    for (Keybinding& b : g_ui.cfg.Keybindings.Bindings) {
+        if (b.CommandId == "pane.next") {
+            b.Enabled = false;
+        }
+    }
+    SmatchetUiTestMarkKeybindingsDirty();
+}
+
 static void DrawTextCellHarness(ImGuiTestContext* ctx) {
     auto* s = static_cast<DurationEditState*>(ctx->Test->UserData);
     ImGui::SetNextWindowSize(ImVec2(420, 160), ImGuiCond_Appearing);
@@ -1157,7 +1170,7 @@ static void DrawTextCellHarness(ImGuiTestContext* ctx) {
     ImGui::End();
 }
 
-static void RegisterTextCellCtrlTabCommits(ImGuiTestEngine* engine) {
+static void RegisterTextCellCtrlTab(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "DurationInlineEdit", "TextCell_CtrlTab");
     t->UserData = &g_state;
     t->GuiFunc = [](ImGuiTestContext* ctx) { DrawTextCellHarness(ctx); };
@@ -1172,16 +1185,21 @@ static void RegisterTextCellCtrlTabCommits(ImGuiTestEngine* engine) {
         ctx->KeyChars("New");
         ctx->Yield(2);
 
+        const KeybindingsConfig original = g_ui.cfg.Keybindings;
+        DisableNextTabBinding();
+        ctx->Yield(2);
         ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Tab);
         ctx->Yield(5);
+        g_ui.cfg.Keybindings = original;
+        SmatchetUiTestMarkKeybindingsDirty();
 
-        IM_CHECK(!g_state.state.IsEditingField(kIssueId, kTextFieldId));
-        IM_CHECK_EQ(static_cast<int>(g_state.pendingEdits.size()), 1);
+        IM_CHECK(g_state.state.IsEditingField(kIssueId, kTextFieldId));
+        IM_CHECK_EQ(static_cast<int>(g_state.pendingEdits.size()), 0);
     };
 }
 
 extern "C" void SmatchetRegisterDurationInlineEditCommitTests(ImGuiTestEngine* engine) {
-    RegisterTextCellCtrlTabCommits(engine);
+    RegisterTextCellCtrlTab(engine);
     RegisterExitEmptyUnchangedNoCommit(engine);                // A: empty unchanged exit → no PUT, ends
     RegisterChangeThenCommit(engine);                          // B: type → Enter → exactly one commit
     RegisterEscapeCancelsNoCommit(engine);                     // C: Escape → no PUT, ends

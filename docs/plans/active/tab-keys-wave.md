@@ -16,7 +16,7 @@
 
 Bind the keys as ordinary registry rows in `KeybindingsConfig::Defaults()` and seed them into older configs once (`migrated_tab_keys_v1`, same shape as `migrated_action_keys_v1`). Put the new dispatch rules in one pure header, `Ui/PaneKeysPure.h`, beside `GestureKeysPure.h` / `DialogKeysPure.h`, so they are doctest-able without ImGui: (a) a "not while a text field is active" set keyed by command id, (b) a focus scope (the key acts only when a grid pane window held ImGui focus last frame, `UiDrawSession::lastPaneFocusReport`), (c) the Ctrl+1..9 index resolution. `SmatchetUI::dispatchKeybindings` calls them next to `GlobalShortcutAllowedUnderModal`; commands stay ungated when called from CLI / MCP / Lua.
 
-`pane.focus` gains `index` (1-based) and `last` args and `id` stops being required. `pane.reopen` is new: the host's close sweep records each erased pane (backend, view, title) on a bounded stack of five in `UiDrawSession`, and the command pops it and arms the same `paneAddRequest` latch `pane.new` uses. Ctrl+Tab is claimed by zeroing `ImGuiContext::ConfigNavWindowingKeyNext` / `Prev` at host init (`SmatchetImGuiHost.cpp` already includes `imgui_internal.h`), which turns ImGui's windowing switcher off so the key reaches the registry. Trade-off: the Dear ImGui window-cycler is gone; panes, the palette and docking cover its uses.
+`pane.focus` gains `index` (1-based) and `last` args and `id` stops being required. `pane.reopen` is new: the host's close sweep records each erased pane (backend, view, title) on a bounded stack of five in `UiDrawSession`, and the command pops it and arms the same `paneAddRequest` latch `pane.new` uses. Ctrl+Tab is claimed by zeroing `ImGuiContext::ConfigNavWindowingKeyNext` / `Prev` at host init (`Ui/NavWindowingKeys.cpp`, called from `SmatchetImGuiHost.cpp`, `StandaloneAppBootstrap.cpp` and `main.cpp`), which turns ImGui's windowing switcher off so the key reaches the registry. Trade-off: the Dear ImGui window-cycler is gone; panes, the palette and docking cover its uses.
 
 ## Interface contracts
 
@@ -100,7 +100,7 @@ N/A — extracts nothing. `Ui/PaneKeysPure.h` is a small new header; `SmatchetUI
 - **`pane.focus` schema change** (`id` no longer required): MCP clients that read the schema see a looser requirement; existing calls still pass.
 - **Reopen fidelity**: a reopened tab restores backend, view and a renamed title, not scroll position or selection. A view deleted since the close falls back to the backend default.
 - **Unsaved view edits on close**: open question below; not changed here.
-- **Localization**: one new string (`tabs.only_one`), fallback in the call and the table in step. **Unreal/DX12**: `ConfigNavWindowingKey*` is set in the standalone host only; the commands and defaults are shared and compile in both.
+- **Localization**: one new string (`tabs.only_one`), fallback in the call and the table in step. **Unreal/DX12**: `ConfigNavWindowingKey*` is released through one shared helper (`Ui/NavWindowingKeys.cpp`) called from all four ImGui hosts (standalone `main.cpp` and `StandaloneAppBootstrap.cpp`, `SmatchetImGuiHost.cpp` for DX12, Android); the commands and defaults are shared and compile in both.
 - **Non-goals**: #65 chord changes, Ctrl+Shift+T reopen binding, tab drag-reorder, Alt+Left/Right.
 
 ## Implementation handoff
@@ -121,11 +121,11 @@ Single slice, owner: Commands + Ui + Config (three leaf `AGENTS.md`: `Source/Cor
 - **Build gate**: `cmake --build --preset ninja-iter-msvc --target SmatchetStandalone SmatchetCore_DX12` (dual-target; the `PaneCommands.cpp`, `GridPane.h` and `SmatchetUiSession.h` edits are in `Source/Core/`).
 - **Doc validation (blocks plan-doc PRs — keep this bullet)**: the canonical `scripts/dev/test-docs.sh` suite green (anchors, agent-contract, plan-index, ref-integrity, portable-purity, md_lint; defer to the script).
 - **Plan stress-test — `grill-with-docs` (keep this bullet)**: stress-test this plan against the domain model and sharpen terms (pane vs view vs tab) before finalising; record the outcome here.
-- **Manual residue**: none expected. If the Ctrl+Tab overlay check cannot be automated in bucket E, add a `docs/self-improvement/categories/tooling` entry naming the follow-up.
+- **Manual residue**: none. The Ctrl+Tab overlay check is automated (`NavWindowingTarget` stays null). Two behaviours have only indirect coverage, filed as [`2026-12-14-tab-keys-test-gaps`](../../self-improvement/categories/tooling/2026-12-14-tab-keys-test-gaps.md): Ctrl+W with Preferences focused (pure gate test only, no bucket-E step) and the registry-level `pane.focus` / `pane.reopen` argument handling.
 
 ## Open questions
 
-- **Unsaved view edits on close** (owner: this slice, answered by a probe): does closing a pane drop the Save / Save as new / Discard strip's state? If yes, guard the tab X and Ctrl+W together; if no, record "no guard needed" in § Deviations.
+- **Unsaved view edits on close** (answered by a static read, not run-verified): the strip's state is session-wide (`UiDrawSession::viewsDirty`) and the edit sits on the live `ViewDefinition`, not on the pane, so closing a pane drops neither. No guard is added; Ctrl+W and the tab X behave the same.
 - **Reopen of a pane whose view was deleted** (owner: user): fall back to the backend default (planned) or refuse with a toast?
 - **Ctrl+F4 alias** (owner: user): keep (planned, Windows habit) or drop to keep the guide shorter?
 

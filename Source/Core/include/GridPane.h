@@ -43,7 +43,23 @@ struct PaneAddRequest {
     /// The site is one global setting, so a switch moves every Jira pane; the new pane never
     /// inherits the source pane's rows, which belong to the previous site.
     std::string targetJiraDomain;
+    /// Tab label for the new pane; empty = derive it from the view as usual. Set by `pane.reopen` so a
+    /// tab the user renamed keeps its label. Applied with `titleOverridden`, like `pane.rename`.
+    std::string targetTitle;
 };
+
+/// What a closed pane leaves behind so `pane.reopen` can bring it back: its identity (backend and view)
+/// and its tab label, not its rows, scroll position or selection. Plain strings, so this header stays free
+/// of ImGui and the stack that holds these is testable without a UI loop.
+struct ClosedPaneDescriptor {
+    std::string backendKey;
+    std::string viewId;
+    std::string title;
+    bool titleOverridden = false; ///< true when the label was pinned by `pane.rename`
+};
+
+/// How many closed panes `pane.reopen` can step back through.
+constexpr std::size_t kClosedPaneStackCap = 5;
 
 /// Search-box capacity; matches JqlEditorState::buf so a typed query is never truncated.
 /// Plain `constexpr` — the posix/Android portability gate compiles this header at C++14.
