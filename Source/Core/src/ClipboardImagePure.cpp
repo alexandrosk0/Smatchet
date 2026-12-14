@@ -297,7 +297,7 @@ bool Utf16ToUtf8Strict(const std::uint16_t* units, std::size_t count, std::strin
 }
 
 DropFilesParse ParseDropFilesBlock(const unsigned char* data, std::size_t size, std::size_t maxFiles,
-                                   std::size_t maxPathChars) {
+                                   std::size_t maxPathChars, bool truncateExtra) {
     DropFilesParse result;
     if (data == nullptr || size < kDropFilesHeaderBytes) {
         result.Error = "The copied file list is malformed.";
@@ -327,11 +327,15 @@ DropFilesParse ParseDropFilesBlock(const unsigned char* data, std::size_t size, 
             terminated = true;
             break;
         }
+        ++result.Listed;
         if (entries.size() >= maxFiles) {
-            result.Error = "Too many files were copied.";
-            return result;
+            if (!truncateExtra) {
+                result.Error = "Too many files were copied.";
+                return result;
+            }
+        } else {
+            entries.emplace_back(start, i - start);
         }
-        entries.emplace_back(start, i - start);
         start = i + 1u;
     }
     if (!terminated) {

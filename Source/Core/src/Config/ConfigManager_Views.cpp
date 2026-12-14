@@ -320,12 +320,17 @@ void ViewsStoreToViewWorkspaceImpl(const ViewsStore& slice, ViewWorkspaceState& 
 
 void to_json(nlohmann::json& j, const CommentTemplate& t) {
     j = nlohmann::json{{"id", t.Id}, {"title", t.Title}, {"text", t.Text}};
+    if (!t.ProjectKey.empty()) {
+        j["project_key"] = t.ProjectKey;
+    }
 }
 
 void from_json(const nlohmann::json& j, CommentTemplate& t) {
     t.Id = j.value("id", "");
     t.Title = j.value("title", "");
     t.Text = j.value("text", "");
+    const auto pk = j.find("project_key");
+    t.ProjectKey = (pk != j.end() && pk->is_string()) ? pk->get<std::string>() : std::string();
 }
 
 // ConfigManager — view-store public methods.

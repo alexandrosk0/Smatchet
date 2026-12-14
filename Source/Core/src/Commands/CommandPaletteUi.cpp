@@ -14,6 +14,7 @@
 #include "TextMatchPure.h"
 #include "Ui/SmatchetDialogScope.h"
 #include "Ui/SmatchetMatchHighlight.h"
+#include "ViewPickerPure.h"
 
 #include "imgui_internal.h" // SetKeyOwner: PageUp/PageDown stay with the list, not ImGui's page navigation
 
@@ -64,8 +65,7 @@ void CommandPaletteUi::Open() {
     dispatchError_.clear();
     argFormStep_ = -1;
     argFocusPending_ = false;
-    categoryPrefix_.clear();
-    categoryLabel_.clear();
+    clearScope();
     std::memset(filterBuf_, 0, sizeof(filterBuf_));
     // DR27: drop the list built for the previous session so the first Draw after
     // opening rebuilds from the now-empty filter buffer. Without this a reopened
@@ -99,12 +99,34 @@ void CommandPaletteUi::closePalette(bool returnFocus) {
     argFocusPending_ = false;
     argFormBufs_.clear();
     argFormSeeds_.clear();
-    categoryPrefix_.clear();
-    categoryLabel_.clear();
+    clearScope();
     g_dictationRouter.UnregisterInputText(filterBuf_);
 }
 
+void CommandPaletteUi::clearScope() {
+    categoryPrefix_.clear();
+    categoryLabel_.clear();
+    viewSwitcher_ = false;
+    switchViews_.clear();
+    switchActiveId_.clear();
+    filteredViewIds_.clear();
+}
+
+void CommandPaletteUi::OpenViewSwitcher(std::vector<ViewSwitchEntry> views, const std::string& activeId) {
+    Open();
+    viewSwitcher_ = true;
+    switchViews_ = std::move(views);
+    switchActiveId_ = activeId;
+    // Open() already dropped the old list; the first Draw lists the views. Start on the first view that is not
+    // the active one, so an Enter straight away switches somewhere (the list keeps the store's order).
+    selected_ = 0;
+    if (switchViews_.size() > 1U && switchViews_[0].Id == activeId) {
+        selected_ = 1;
+    }
+}
+
 void CommandPaletteUi::SetCategoryPrefix(const char* prefix, const char* label) {
+    clearScope();
     categoryPrefix_ = prefix != nullptr ? prefix : "";
     categoryLabel_ = label != nullptr ? label : "";
     filtered_.clear(); // force a rebuild under the new scope on the next Draw
@@ -125,6 +147,7 @@ void CommandPaletteUi::SetFilterText(const char* query) {
     // The buffer changed behind the input widget, so Draw sees no edit: drop the list
     // built for the old query (Draw rebuilds it) along with what described it.
     filtered_.clear();
+    filteredViewIds_.clear();
     recentCount_ = 0;
     listStale_ = true;
     selected_ = 0;
@@ -132,7 +155,47 @@ void CommandPaletteUi::SetFilterText(const char* query) {
     dispatchError_.clear();
 }
 
+// The view switcher's rows: the shared views matcher (the sidebar search's) over the views' names, each row a
+// view.activate titled by the view's Name. Nothing typed lists every view in the store's order.
+void CommandPaletteUi::rebuildViewRows() {
+    filtered_.clear();
+    filteredRanges_.clear();
+    filteredViewIds_.clear();
+    recentCount_ = 0;
+    const std::vector<views::ListedView> listed = views::ListViewsForSearch(
+        switchViews_.size(), [this](std::size_t i) -> const std::string& { return switchViews_[i].Name; }, filterBuf_,
+        switchScratch_);
+    const bool typed = !textmatch::MakeQuery(filterBuf_).Empty();
+    filtered_.reserve(listed.size());
+    filteredRanges_.reserve(listed.size());
+    filteredViewIds_.reserve(listed.size());
+    for (const views::ListedView& row : listed) {
+        const ViewSwitchEntry& v = switchViews_[row.Index];
+        Command c;
+        c.Name = "view.activate";
+        c.Title = v.Name;
+        if (v.Id == switchActiveId_) {
+            c.Summary = SmatchetLocalization::T("cmdpalette.view_row_active", "active view");
+        }
+        filtered_.push_back(std::move(c));
+        RowRanges ranges;
+        ranges.Title = row.NameRanges;
+        ranges.Exact = typed;
+        filteredRanges_.push_back(std::move(ranges));
+        filteredViewIds_.push_back(v.Id);
+    }
+}
+
 void CommandPaletteUi::rebuildFiltered(AppController& app) {
+    if (viewSwitcher_) {
+        rebuildViewRows();
+        if (filtered_.empty() || selected_ < 0) {
+            selected_ = 0;
+        } else if (selected_ >= static_cast<int>(filtered_.size())) {
+            selected_ = static_cast<int>(filtered_.size()) - 1;
+        }
+        return;
+    }
     // Words of the query, trimmed and case-folded: a query of only spaces is the empty query.
     const textmatch::Query query = textmatch::MakeQuery(filterBuf_);
     // Snapshot the command table once. All() takes a lock, deep-copies, and sorts
@@ -257,6 +320,20 @@ void CommandPaletteUi::dispatchSelected() {
     }
     const Command& cmd = filtered_[selected_];
 
+    // A view switcher row carries its view id: run view.activate with it, no argument form. Latched like
+    // every other run (#1703).
+    if (viewSwitcher_ && static_cast<std::size_t>(selected_) < filteredViewIds_.size()) {
+        nlohmann::json args = nlohmann::json::object();
+        args["id"] = filteredViewIds_[static_cast<std::size_t>(selected_)];
+        pendingDispatchName_ = cmd.Name;
+        pendingDispatchArgs_ = std::make_shared<nlohmann::json>(std::move(args));
+        pendingDispatchDestructive_ = false;
+        pendingDispatchViewRow_ = true;
+        hasPendingDispatch_ = true;
+        dispatchError_.clear();
+        return;
+    }
+
     // Check for required params without values.
     for (const ParamSpec& p : cmd.Params) {
         if (p.Required) {
@@ -291,6 +368,7 @@ void CommandPaletteUi::dispatchSelected() {
     // command that touches the ImGui window stack would corrupt it here (#1703).
     // Draw() drains the latch at top-of-frame, outside the Begin/End.
     pendingDispatchName_ = cmd.Name;
+    pendingDispatchViewRow_ = false;
     pendingDispatchArgs_.reset(); // null = empty-object args
     // Destructive commands require Shift+Enter (already checked by caller).
     pendingDispatchDestructive_ = cmd.Destructive;
@@ -308,6 +386,7 @@ void CommandPaletteUi::drainPendingDispatch(AppController& app) {
     ctx.Threading = &app;
     ctx.Source = CommandSource::Palette;
     ctx.ConfirmedDestructive = pendingDispatchDestructive_;
+    ctx.RecordRecent = !pendingDispatchViewRow_;
     const nlohmann::json args = pendingDispatchArgs_ ? *pendingDispatchArgs_ : nlohmann::json::object();
     CommandResult r = app.Commands().Dispatch(pendingDispatchName_, args, ctx);
     pendingDispatchArgs_.reset();
@@ -331,6 +410,11 @@ void CommandPaletteUi::drainPendingDispatch(AppController& app) {
             focusFilterPending_ = true;
         }
         return;
+    }
+    // A view picked in the switcher is listed as the switcher, which reopens it, not as a view.activate
+    // that would ask for a raw id.
+    if (pendingDispatchViewRow_) {
+        app.Commands().RecordRecent("view.switcher");
     }
     // Persist recents so they survive restarts.
     app.Commands().SaveRecents();
@@ -455,6 +539,7 @@ void CommandPaletteUi::drawArgFormButtons() {
         pendingDispatchName_ = argFormCmd_.Name;
         pendingDispatchArgs_ = std::make_shared<nlohmann::json>(std::move(args));
         pendingDispatchDestructive_ = argFormCmd_.Destructive;
+        pendingDispatchViewRow_ = false;
         hasPendingDispatch_ = true;
         dispatchError_.clear();
     }
@@ -559,7 +644,9 @@ void CommandPaletteUi::Draw(AppController& app) {
 
     // Active category scope (e.g. "Open View..."): say so instead of leaking the id
     // prefix into the search box (P2-M7).
-    if (!categoryLabel_.empty()) {
+    if (viewSwitcher_) {
+        ImGui::TextDisabled("%s", SmatchetLocalization::T("cmdpalette.scope_switch_view", "Switch to view"));
+    } else if (!categoryLabel_.empty()) {
         ImGui::TextDisabled(
             "%s", SmatchetLocalization::Format("cmdpalette.scope", "Showing %s commands only", categoryLabel_.c_str()));
     }
@@ -580,9 +667,11 @@ void CommandPaletteUi::Draw(AppController& app) {
     const float cancelWidth = ImGui::CalcTextSize(cancelLabel).x + style.FramePadding.x * 2.0f;
     ImGui::SetNextItemWidth(
         (std::max)(1.0f, (std::min)(ImGui::CalcItemWidth(), rowWidth - cancelWidth - style.ItemSpacing.x)));
-    const bool filterChanged = ImGui::InputTextWithHint(
-        "##cmdq", SmatchetLocalization::T("cmdpalette.hint", "Type a command or search..."), filterBuf_,
-        sizeof(filterBuf_), ImGuiInputTextFlags_CallbackHistory, KeepArrowKeysInFilterInput);
+    const char* filterHint = viewSwitcher_ ? SmatchetLocalization::T("cmdpalette.hint_view", "Type a view name...")
+                                           : SmatchetLocalization::T("cmdpalette.hint", "Type a command or search...");
+    const bool filterChanged =
+        ImGui::InputTextWithHint("##cmdq", filterHint, filterBuf_, sizeof(filterBuf_),
+                                 ImGuiInputTextFlags_CallbackHistory, KeepArrowKeysInFilterInput);
     if (ImGui::IsItemActive()) {
         // A one-line input leaves PageUp/PageDown unowned, and ImGui's page navigation would then move
         // the keyboard off the query. Claimed here, they only page the highlight (moveSelectionByKeys).
@@ -628,6 +717,9 @@ void CommandPaletteUi::Draw(AppController& app) {
         ImGui::TextColored(SmatchetTheme::Colors::PriorityHigh, "%s",
                            SmatchetLocalization::T("cmdpalette.destructive_hint",
                                                    "Destructive — hold Shift and click, or press Shift+Enter"));
+    } else if (viewSwitcher_) {
+        ImGui::TextDisabled("%s", SmatchetLocalization::T("cmdpalette.footer_hint_view",
+                                                          "Enter to switch · Esc to close · Up/Down to navigate"));
     } else {
         ImGui::TextDisabled("%s", SmatchetLocalization::T("cmdpalette.footer_hint",
                                                           "Enter to run · Esc to close · Up/Down to navigate"));
@@ -696,9 +788,11 @@ void CommandPaletteUi::moveSelectionByKeys(const ImGuiIO& io) {
 // Shown in place of the rows when the query matches nothing: an empty list with "Enter to run" under
 // it reads as broken. Under a category scope the match may be outside it, so offer to drop the scope.
 void CommandPaletteUi::drawNoMatch() {
-    ImGui::TextDisabled("%s",
-                        SmatchetLocalization::Format("cmdpalette.no_match", "No command matches \"%s\".", filterBuf_));
-    if (!categoryPrefix_.empty() &&
+    ImGui::TextDisabled(
+        "%s", viewSwitcher_
+                  ? SmatchetLocalization::Format("cmdpalette.no_view_match", "No view matches \"%s\".", filterBuf_)
+                  : SmatchetLocalization::Format("cmdpalette.no_match", "No command matches \"%s\".", filterBuf_));
+    if ((!categoryPrefix_.empty() || viewSwitcher_) &&
         ImGui::Button(SmatchetLocalization::T("cmdpalette.show_all", "Search all commands"))) {
         SetCategoryPrefix(nullptr, nullptr);
         focusFilterPending_ = true;
@@ -752,7 +846,10 @@ void CommandPaletteUi::drawCommandList(const ImGuiIO& io) {
         // right-aligned, not baked into the label, so the selectable id stays stable as
         // bindings change (##Name keeps it stable across Title edits too).
         const std::string primary = c.Title.empty() ? TitleCasedSlugFromCommandId(c.Name) : c.Title;
-        const std::string rowLabel = "###row_" + c.Name;
+        // A view switcher row is keyed by its view id: every one of them runs view.activate.
+        const bool viewRow = viewSwitcher_ && static_cast<std::size_t>(i) < filteredViewIds_.size();
+        const std::string rowLabel =
+            "###row_" + (viewRow ? "view:" + filteredViewIds_[static_cast<std::size_t>(i)] : c.Name);
         const ImVec2 textPos = ImGui::GetCursorScreenPos(); // a Selectable draws its label at the cursor
         if (ImGui::Selectable(rowLabel.c_str(), isSelected, ImGuiSelectableFlags_None,
                               ImVec2(0, ImGui::GetTextLineHeight()))) {
@@ -769,6 +866,16 @@ void CommandPaletteUi::drawCommandList(const ImGuiIO& io) {
         drawRowText(i, primary, c.Summary, textPos);
         if (c.Destructive) {
             ImGui::PopStyleColor();
+        }
+        if (viewRow) {
+            // A view row has no shortcut of its own to set, and its id is not something to learn here.
+            if (isSelected) {
+                ImGui::SetItemDefaultFocus();
+                if (scrollToSelected_) {
+                    ImGui::SetScrollHereY(0.5f);
+                }
+            }
+            continue;
         }
         // Per-row right-click: latch a "Set shortcut…" request for SmatchetUI's quick-bind modal.
         if (ImGui::BeginPopupContextItem()) {
@@ -835,6 +942,12 @@ std::size_t CommandPaletteUi::FilteredTitleRangeCount(int i) const {
     return (i >= 0 && static_cast<std::size_t>(i) < filteredRanges_.size())
                ? filteredRanges_[static_cast<std::size_t>(i)].Title.size()
                : 0;
+}
+
+const char* CommandPaletteUi::FilteredViewId(int i) const {
+    return (viewSwitcher_ && i >= 0 && static_cast<std::size_t>(i) < filteredViewIds_.size())
+               ? filteredViewIds_[static_cast<std::size_t>(i)].c_str()
+               : "";
 }
 
 std::string CommandPaletteUi::TakeQuickBindRequest() {

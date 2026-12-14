@@ -381,7 +381,7 @@ CommandResult CommandRegistry::Dispatch(const std::string& name, const nlohmann:
     }
 
     // Successful dispatch is worth recording — failed dispatches aren't (don't pollute recents on typo).
-    if (r.Ok) {
+    if (r.Ok && ctx.RecordRecent) {
         RecordRecent(snapshot.Name);
     }
     return r;

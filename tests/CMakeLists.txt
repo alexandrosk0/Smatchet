@@ -1232,6 +1232,7 @@ add_executable(SmatchetTests
     # policy (OfflineFieldConflictPolicy.h), zero banned includes; no extra .cpp link.
     Core/OfflineFieldConflictPolicy.test.cpp
     Core/ConfigManager.test.cpp
+    Core/DescriptionTemplatePure.test.cpp
     Core/JiraBackendInstancesPure.test.cpp
     Core/CacheBackendKeyPure.test.cpp
     # TestEnvGuard extras persist. Same contract as ConfigManager.test.cpp and
@@ -1978,6 +1979,11 @@ add_executable(SmatchetTests
     # top-window and modal rules, the one-frame wait, first claimant wins, the unclaimed fallback. ImGui-free.
     Core/FileDropRoutingPure.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/FileDropRoutingPure.cpp"
+    # The standalone window's OLE drop target (Win32FileDropTarget.h, attachments S6b), driven through a synthetic
+    # IDataObject on a hidden window. Body under _WIN32 (empty elsewhere); ole32 / shell32 / advapi32 come from the
+    # MSVC default libraries, so no link line changes. It parses through ClipboardImagePure.cpp, listed above.
+    Core/Win32FileDropTarget.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Win32FileDropTarget.cpp"
     # UX-critique triple-check — live-toast stack bound (SmatchetToastManager::Push evicts
     # oldest past MaxLiveToasts(); sticky error toasts never expire so the bound is load-
     # bearing). Push/LiveCount never touch ImGui; SmatchetToast.cpp already links here.
@@ -2063,6 +2069,9 @@ add_executable(SmatchetTests
     # (the IsRetryable() contract the field-edit offline-queue chain branches on). Same
     # loopback fixture + Jira TUs; cfg-less paths run under TestEnvGuard.
     Core/JiraIssueMutationHttp.test.cpp
+    # input-ux-w3-attachments-drop-paste S1 — multipart upload classification + JiraClient attachment
+    # upload / list over the same loopback fixture (cfg-less paths under TestEnvGuard).
+    Core/JiraAttachmentHttp.test.cpp
     # backend-impl-coverage-recovery (debt.md 2026-06-07) — extend the JiraCatalogHttpFixture
     # pattern to the search / user-meta / comment-worklog paths of the JiraClient impl TUs that
     # entered the coverage denominator largely uncovered (the JiraIssueSearch / JiraUserAndMeta /

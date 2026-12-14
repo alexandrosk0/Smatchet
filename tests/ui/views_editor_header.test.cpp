@@ -329,8 +329,57 @@ void CheckViewSwitchKeys(ImGuiTestContext* ctx, AppController* app) {
             const bool answered = YieldUntil(ctx, [] { return g_ui.viewsPendingActivateId.empty(); }, 60);
             IM_CHECK_NO_RET(answered);
             IM_CHECK_NO_RET(CurrentViewId(ctx, app) == start);
+
+            // view.activate (what the palette's view switcher runs) asks the same question for the same draft,
+            // and says so in its result instead of switching.
+            nlohmann::json activate;
+            activate["id"] = next;
+            const smatchet::cmd::CommandResult byId = RunCommand(ctx, app, "view.activate", activate);
+            IM_CHECK_NO_RET(byId.Ok);
+            IM_CHECK_NO_RET(byId.Data && byId.Data->value("pendingConfirm", std::string()) == next);
+            IM_CHECK_NO_RET(byId.Data && (*byId.Data)["activated"].is_null());
+            IM_CHECK_STR_EQ_NO_RET(g_ui.viewsPendingActivateId.c_str(), next.c_str());
+            IM_CHECK_NO_RET(CurrentViewId(ctx, app) == start);
+            IM_CHECK_NO_RET(g_ui.viewDraft.Name.find("_unapplied") != std::string::npos);
+            ctx->Yield(2);
+            ctx->KeyPress(ImGuiKey_Escape);
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.viewsPendingActivateId.empty(); }, 60));
             g_ui.viewDraftId = kReseedSentinel; // the next case starts from a clean draft
             ctx->Yield(2);
+        }
+
+        // view.switcher opens the palette on the views by name: typing part of a name and Enter switches to it
+        // through view.activate (no unapplied draft now, so no question).
+        g_ui.requestViewsDashboardFocus = false;
+        g_ui.showViewsDashboard = false; // the palette is the only window that wants the keyboard
+        ctx->Yield(3);
+        ImGui::ClearActiveID();
+        const std::string target = (start == created[1]) ? created[0] : created[1];
+        const char* targetWord = (target == created[1]) ? "zz input keys view B" : "zz input keys view A";
+        IM_CHECK_NO_RET(RunCommand(ctx, app, "view.switcher", nlohmann::json::object()).Ok);
+        const bool paletteUp = YieldUntil(
+            ctx,
+            [] {
+                const ImGuiWindow* w = ImGui::FindWindowByName("##cmdpalette");
+                return w != nullptr && w->Active;
+            },
+            60);
+        IM_CHECK_NO_RET(paletteUp);
+        if (paletteUp) {
+            // The palette puts the caret in its own search box when it opens, so the keys go straight there.
+            // (No ItemInput: in this harness it closed the live palette before the first key.)
+            ctx->Yield(2);
+            ctx->SetRef("##cmdpalette");
+            ctx->KeyChars(targetWord);
+            ctx->Yield(2);
+            const ImGuiTestItemInfo query = ctx->ItemInfo("##cmdq");
+            IM_CHECK_NO_RET(query.ID != 0 && ImGui::GetActiveID() == query.ID); // the typing went to the palette
+            ctx->KeyPress(ImGuiKey_Enter);
+            const bool switched = WaitForCurrentView(ctx, app, target);
+            if (!switched) {
+                ctx->LogError("view.switcher: Enter on '%s' did not switch to '%s'", targetWord, target.c_str());
+            }
+            IM_CHECK_NO_RET(switched);
         }
 
         g_ui.requestViewsDashboardFocus = false;
@@ -492,6 +541,37 @@ void CheckSidebarEnterAndMarks(ImGuiTestContext* ctx, AppController* app, const 
         ctx->LogError("Enter in the views search did not open the view it lists");
     }
     IM_CHECK_NO_RET(opened);
+
+    // Up/Down in the search pick a row and Enter opens it (#65). Both views are listed for their shared words,
+    // in store order (alpha, kilo); kilo is active now. Down from no pick highlights alpha.
+    SetSidebarSearch("zz sidebar keys");
+    ctx->Yield(2);
+    ctx->SetRef(sidebar);
+    ctx->ItemNavActivate("##ViewsSidebarSearch");
+    ctx->KeyPress(ImGuiKey_DownArrow);
+    ctx->Yield();
+    IM_CHECK_EQ_NO_RET(g_ui.viewsSidebarHighlight, 0);
+    // The caret stayed in the box: the arrow moved the pick, not the keyboard focus.
+    IM_CHECK_NO_RET(ImGui::GetActiveID() == ctx->GetID("##ViewsSidebarSearch"));
+    ctx->KeyPress(ImGuiKey_Enter);
+    const bool openedPicked = WaitForCurrentView(ctx, app, created[0]);
+    if (!openedPicked) {
+        ctx->LogError("Down then Enter in the views search did not open the picked view");
+    }
+    IM_CHECK_NO_RET(openedPicked);
+    ImGui::ClearActiveID();
+
+    // Up from no pick wraps to the last row, and typing drops the pick.
+    ctx->Yield(2);
+    ctx->SetRef(sidebar);
+    ctx->ItemNavActivate("##ViewsSidebarSearch");
+    ctx->KeyPress(ImGuiKey_UpArrow);
+    ctx->Yield();
+    IM_CHECK_EQ_NO_RET(g_ui.viewsSidebarHighlight, 1);
+    ctx->KeyChars(" ");
+    ctx->Yield();
+    IM_CHECK_EQ_NO_RET(g_ui.viewsSidebarHighlight, -1);
+    ImGui::ClearActiveID();
 
     SetSidebarSearch("");
     IM_CHECK_NO_RET(WaitForListMarks(ctx, [](int n) { return n == 0; }));

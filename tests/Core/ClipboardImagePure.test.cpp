@@ -524,6 +524,20 @@ TEST_CASE("ParseDropFilesBlock: a bounded, validated CF_HDROP list") {
         CHECK_FALSE(p.Ok);
         CHECK(p.PathsUtf8.empty());
     }
+    SUBCASE("truncateExtra keeps the first entries and counts the whole list") {
+        const std::vector<unsigned char> b = MakeDrop(List({"a", "b", "c"}));
+        const cb::DropFilesParse p = cb::ParseDropFilesBlock(b.data(), b.size(), 2, cb::kMaxDropPathChars, true);
+        REQUIRE(p.Ok);
+        REQUIRE(p.PathsUtf8.size() == 2u);
+        CHECK(p.PathsUtf8[0] == "a");
+        CHECK(p.PathsUtf8[1] == "b");
+        CHECK(p.Listed == 3u);
+        // Truncation still needs the list's double NUL inside the block.
+        std::vector<std::uint16_t> u = List({"a", "b"});
+        u.pop_back(); // drop the empty entry that ends the list
+        const std::vector<unsigned char> open = MakeDrop(u);
+        CHECK_FALSE(cb::ParseDropFilesBlock(open.data(), open.size(), 1, cb::kMaxDropPathChars, true).Ok);
+    }
     SUBCASE("no double NUL inside the block") {
         std::vector<std::uint16_t> u = U16("C:\\a");
         u.push_back(0);

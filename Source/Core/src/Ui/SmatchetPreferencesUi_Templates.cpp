@@ -417,9 +417,15 @@ void DrawCommentTemplateList(UiDrawSession& d, const char* childId, std::vector<
 
 // Detail editor for the selected template (Title / ID / Body) plus the "+ Add New Template" button.
 // Extracted from the shared comment-template sub-tab body (over-100-line decomposition); behaviour-identical.
+// The description-template list adds a Project field and starts a new entry with Markdown, not a placeholder.
+struct CommentTemplateEditorExtras {
+    const char* projectKeyWidgetId = nullptr; ///< non-null: a "Project" field (empty = every project)
+    const char* newTemplateText = "Template text for {key}";
+};
+
 void DrawCommentTemplateDetailAndAdd(UiDrawSession& d, const char* titleWidgetId, const char* idWidgetId,
                                      const char* bodyWidgetId, std::vector<CommentTemplate>& cfgField,
-                                     CommentTemplateSubTabState& st) {
+                                     CommentTemplateSubTabState& st, const CommentTemplateEditorExtras& extras) {
     // Detail section / Add section
     if (st.selectedIdx >= 0 && st.selectedIdx < static_cast<int>(st.workingList.size())) {
         auto& t = st.workingList[st.selectedIdx];
@@ -451,6 +457,18 @@ void DrawCommentTemplateDetailAndAdd(UiDrawSession& d, const char* titleWidgetId
             MarkPrefsDirty(d);
         }
 
+        if (extras.projectKeyWidgetId != nullptr) {
+            ImGui::TextUnformatted("Project:");
+            ImGui::SameLine(60.0f);
+            ImGui::SetNextItemWidth(200.0f);
+            if (SmatchetInput::Text(extras.projectKeyWidgetId, t.ProjectKey, nameOpts).edited) {
+                cfgField = st.workingList;
+                MarkPrefsDirty(d);
+            }
+            ImGui::SameLine();
+            ImGui::TextDisabled("(project key; empty = every project)");
+        }
+
         ImGui::TextUnformatted("Body:");
         if (SmatchetPreferencesUiDetail::DrawCommentTemplateBodyField(bodyWidgetId, t.Text)) {
             cfgField = st.workingList;
@@ -469,7 +487,7 @@ void DrawCommentTemplateDetailAndAdd(UiDrawSession& d, const char* titleWidgetId
         CommentTemplate t;
         t.Title = "New Template";
         t.Id = "new_template";
-        t.Text = "Template text for {key}";
+        t.Text = extras.newTemplateText;
         st.workingList.push_back(t);
         st.selectedIdx = static_cast<int>(st.workingList.size()) - 1;
         cfgField = st.workingList;
@@ -485,7 +503,8 @@ void DrawCommentTemplateDetailAndAdd(UiDrawSession& d, const char* titleWidgetId
 void DrawCommentTemplateSectionBody(UiDrawSession& d, const char* placeholderHelp, const char* childId,
                                     const char* titleWidgetId, const char* idWidgetId, const char* bodyWidgetId,
                                     std::vector<CommentTemplate>& cfgField, bool& loadedFlag,
-                                    CommentTemplateSubTabState& st) {
+                                    CommentTemplateSubTabState& st,
+                                    const CommentTemplateEditorExtras& extras = CommentTemplateEditorExtras()) {
     ImGui::TextDisabled("%s", placeholderHelp);
     ImGui::Spacing();
 
@@ -499,7 +518,7 @@ void DrawCommentTemplateSectionBody(UiDrawSession& d, const char* placeholderHel
 
     DrawCommentTemplateList(d, childId, cfgField, st);
     ImGui::Spacing();
-    DrawCommentTemplateDetailAndAdd(d, titleWidgetId, idWidgetId, bodyWidgetId, cfgField, st);
+    DrawCommentTemplateDetailAndAdd(d, titleWidgetId, idWidgetId, bodyWidgetId, cfgField, st, extras);
 }
 
 void DrawQuickCommentsSectionBody(UiDrawSession& d, SmatchetPreferencesUiTemplateFlags& flags) {
@@ -528,6 +547,24 @@ void DrawAnnotateCommentsSectionBody(UiDrawSession& d, SmatchetPreferencesUiTemp
                                    d.cfg.AnnotateCommentTemplates, flags.annotateTemplatesLoaded, st);
 }
 
+void DrawDescriptionTemplatesSectionBody(UiDrawSession& d, SmatchetPreferencesUiTemplateFlags& flags) {
+    // One descriptor per list editor (see DrawTimeEstimatesSectionBody).
+    if (!d.prefsFilter.ShowSetting("editing.description_templates.list")) {
+        return;
+    }
+    static CommentTemplateSubTabState st;
+    CommentTemplateEditorExtras extras;
+    extras.projectKeyWidgetId = "##EditDescriptionProject";
+    extras.newTemplateText = "## Notes\n";
+    DrawCommentTemplateSectionBody(d,
+                                   "Offered by the Template picker above the description in the New Issue row and "
+                                   "Quick Create. Plain Markdown, inserted as written. A template with a project key "
+                                   "is offered only for that project.",
+                                   "DescriptionListChild", "##EditDescriptionTitle", "##EditDescriptionId",
+                                   "##EditDescriptionText", d.cfg.DescriptionTemplates,
+                                   flags.descriptionTemplatesLoaded, st, extras);
+}
+
 } // namespace
 
 namespace SmatchetPreferencesUiDetail {
@@ -551,4 +588,5 @@ void DrawEditingPreferencesTab(UiDrawSession& d, SmatchetPreferencesUiTemplateFl
     Detail::PrefsSection(d, "editing.work_log_templates", [&] { DrawWorkLogTemplatesSectionBody(d, flags); });
     Detail::PrefsSection(d, "editing.quick_comments", [&] { DrawQuickCommentsSectionBody(d, flags); });
     Detail::PrefsSection(d, "editing.annotate_comments", [&] { DrawAnnotateCommentsSectionBody(d, flags); });
+    Detail::PrefsSection(d, "editing.description_templates", [&] { DrawDescriptionTemplatesSectionBody(d, flags); });
 }

@@ -673,3 +673,60 @@ TEST_CASE("ViewSwitchKeysTooltip names the bound view keys, read live") {
     CHECK(smatchet::views::ViewSwitchKeysTooltip("Lead.", cfg.Bindings, "N:", "P:") == "Lead.\nN: Alt+Right");
     CHECK(smatchet::views::ViewSwitchKeysTooltip("Lead.", {}, "N:", "P:") == "Lead.");
 }
+
+// ---- ViewPickerPure.h: arrow keys and Enter in a searchable view list, and the palette's view scope ------
+// (INPUT_UX_AUDIT.md #65: the views sidebar search and the palette's "Switch to view" scope.)
+
+TEST_CASE("StepListHighlight: Down from none picks the first row, Up the last; steps wrap; empty list has none") {
+    using smatchet::views::StepListHighlight;
+    CHECK(StepListHighlight(-1, 3, +1) == 0);
+    CHECK(StepListHighlight(-1, 3, -1) == 2);
+    CHECK(StepListHighlight(0, 3, +1) == 1);
+    CHECK(StepListHighlight(2, 3, +1) == 0); // wraps past the last row
+    CHECK(StepListHighlight(0, 3, -1) == 2); // wraps past the first row
+    CHECK(StepListHighlight(1, 3, -1) == 0);
+    CHECK(StepListHighlight(5, 3, +1) == 0); // a highlight left from a longer list restarts at the edge
+    CHECK(StepListHighlight(5, 3, -1) == 2);
+    CHECK(StepListHighlight(0, 1, +1) == 0);
+    CHECK(StepListHighlight(-1, 0, +1) == -1);
+    CHECK(StepListHighlight(2, 0, -1) == -1);
+}
+
+TEST_CASE("ListEnterTarget: the highlighted row, else the first row once something is typed, else nothing") {
+    using smatchet::views::ListEnterTarget;
+    CHECK(ListEnterTarget(2, 4, false) == 2);
+    CHECK(ListEnterTarget(2, 4, true) == 2); // a row picked with the arrows opens with nothing typed
+    CHECK(ListEnterTarget(-1, 4, false) == 0);
+    CHECK(ListEnterTarget(-1, 4, true) == -1); // a stray Enter in an empty box switches nothing
+    CHECK(ListEnterTarget(-1, 0, false) == -1);
+    CHECK(ListEnterTarget(4, 4, false) == 0); // out of range: treated as no highlight
+    CHECK(ListEnterTarget(4, 4, true) == -1);
+}
+
+namespace {
+struct SwitchEntry { // the shape of cmd::ViewSwitchEntry (CommandPaletteUi.h), kept ImGui-free here
+    std::string Id;
+    std::string Name;
+};
+} // namespace
+
+TEST_CASE("View switcher scope: views are picked by Name, never by id, and each row keeps its id") {
+    const std::vector<SwitchEntry> views = {
+        {"v-1a2b", "Sprint board"}, {"v-9z8y", "Open bugs"}, {"v-77aa", "Release notes"}};
+    const auto nameAt = [&views](std::size_t i) -> const std::string& { return views[i].Name; };
+    smatchet::textmatch::Scratch scratch;
+
+    auto rows = smatchet::views::ListViewsForSearch(views.size(), nameAt, "bugs", scratch);
+    REQUIRE(rows.size() == 1);
+    CHECK(views[rows[0].Index].Id == "v-9z8y");
+    CHECK(!rows[0].NameRanges.empty());
+
+    // An id typed into the box finds nothing: the scope is by name.
+    CHECK(smatchet::views::ListViewsForSearch(views.size(), nameAt, "v-9z8y", scratch).empty());
+
+    // Nothing typed lists every view in the store's order, the order view.next steps through.
+    rows = smatchet::views::ListViewsForSearch(views.size(), nameAt, "", scratch);
+    REQUIRE(rows.size() == 3);
+    CHECK(views[rows[0].Index].Id == "v-1a2b");
+    CHECK(views[rows[2].Index].Id == "v-77aa");
+}

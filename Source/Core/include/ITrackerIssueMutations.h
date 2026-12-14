@@ -9,6 +9,7 @@
 #include "SmatchetResult.h"
 #include "TrackerError.h"
 #include "TrackerFieldSchema.h"
+#include "Tracker/TrackerAttachmentTypes.h"
 
 struct IssueDraft;
 
@@ -70,6 +71,27 @@ class ITrackerIssueMutations {
     AttachFilesToIssue(const std::string& /*issueKey*/, const std::vector<std::string>& /*absolutePaths*/) {
         return Result<std::vector<std::pair<std::string, std::string>>, TrackerError>::Err(
             TrackerErrorInvalidRequest("AttachFilesToIssue is not supported by this backend."));
+    }
+
+    /// True when this backend can upload a file to an issue (UploadIssueAttachment) and list an issue's
+    /// attachments (ListIssueAttachments). The UI offers attachments only where this is true.
+    virtual bool SupportsAttachments() const { return false; }
+
+    /// Upload one file to `issueKey`. A single attempt (an attachment POST is not idempotent). A 2xx reply is
+    /// Ok even when its body cannot be read (then `Id` is empty and the name and size are the local ones).
+    /// An upload aborted after the request started is a Transport error without RequestNotSent, never
+    /// Cancelled: Cancelled means "never sent" (TrackerError::ProvablyNotApplied).
+    virtual Result<TrackerIssueAttachment, TrackerError> UploadIssueAttachment(const std::string& /*issueKey*/,
+                                                                               const std::string& /*absolutePath*/) {
+        return Result<TrackerIssueAttachment, TrackerError>::Err(
+            TrackerErrorInvalidRequest("UploadIssueAttachment is not supported by this backend."));
+    }
+
+    /// The attachments `issueKey` carries now; used to tell whether an upload whose reply was lost landed.
+    virtual Result<std::vector<TrackerIssueAttachment>, TrackerError>
+    ListIssueAttachments(const std::string& /*issueKey*/) {
+        return Result<std::vector<TrackerIssueAttachment>, TrackerError>::Err(
+            TrackerErrorInvalidRequest("ListIssueAttachments is not supported by this backend."));
     }
 
     virtual TrackerError AddIssueToSprint(const std::string& /*issueKey*/, const std::string& /*sprintId*/) {
