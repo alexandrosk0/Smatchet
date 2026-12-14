@@ -1,5 +1,5 @@
 // JiraLinkGesturePure.test.cpp — bucket-A coverage for the pure half of the Jira link gesture
-// (Tracker/JiraLinkGesturePure.h; docs/work/items/02-jira-link-drop-paste-view).
+// (Tracker/JiraLinkGesturePure.h; docs/work/closed/02-jira-link-drop-paste-view.md).
 //
 // Dropped and pasted text is untrusted, so the tables here are the proof of the trust rules: which strings are
 // a Jira link at all, which host may be offered the saved account, which site one gesture opens, and that every

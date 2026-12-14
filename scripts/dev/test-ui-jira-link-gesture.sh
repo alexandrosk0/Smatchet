@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # test-ui-jira-link-gesture.sh — bucket-E driver for the Jira link gesture (tests/ui/jira_link_gesture.test.cpp,
-# work item 02-jira-link-drop-paste-view). Runs `ui_test.run --name=JiraLinkGesture` against an ephemeral spawn once
-# per fixture, because a fixture is read at boot and each case skips under any fixture but its own:
+# work item docs/work/closed/02-jira-link-drop-paste-view.md). Runs `ui_test.run --name=JiraLinkGesture` against an
+# ephemeral spawn once per fixture, because a fixture is read at boot and each case skips under any fixture but its own:
 #   link-gesture-basic.json        paste, drop, consent, caps, messages (most cases)
 #   link-gesture-auth-reject.json  the first fetch is rejected for authentication (the "point to the API key" dialog)
 #   link-gesture-hold.json         a grid edit held in flight while a gesture would switch the Jira site

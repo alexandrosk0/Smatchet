@@ -1,7 +1,7 @@
 #pragma once
 
 // Reads Jira issue links out of dropped or pasted text and decides what a link gesture may do with them
-// (docs/work/items/02-jira-link-drop-paste-view). Pure: no ImGui, no I/O, no logging, no configuration type.
+// (docs/work/closed/02-jira-link-drop-paste-view.md). Pure: no ImGui, no I/O, no logging, no configuration type.
 //
 // Every input is untrusted: the text was written by whoever sent the message or built the page it was copied
 // from. The rules that follow from that are all here, so one unit can be tested and fuzzed.

@@ -1,5 +1,5 @@
 // Views::AddOrFindInBucket / FindInBucket — the non-activating insert behind a pasted or dropped
-// Jira link (design C5 of docs/work/items/02-jira-link-drop-paste-view/2-design.md).
+// Jira link (docs/work/closed/02-jira-link-drop-paste-view.md).
 //
 // Pins: reuse by exact query, ids unique per bucket, the active view never changes, another
 // backend's bucket is written on Disk without touching the active slice, and the revision moves

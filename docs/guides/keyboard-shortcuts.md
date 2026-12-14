@@ -390,7 +390,7 @@ In a text field, or in a grid with an active cell or a selection, the keys keep 
 cell paste). A bare key never adds a site: it opens only on a site you already set up that is known to have the project (from its project list, its cached tickets or, for the active site online, its live project list). A link to a Jira site Smatchet is not set up for opens the **Open Jira links** dialog. It is a consent
 prompt, so the keyboard starts on **Cancel**: `Enter` and `Esc` both cancel, and **Add site** or **Open Preferences**
 is a `Tab` or a click away. **Add site** does nothing for the first quarter second after the dialog appears. Design:
-`docs/work/items/02-jira-link-drop-paste-view/`.
+`docs/work/closed/02-jira-link-drop-paste-view.md`.
 
 ## Keyboard versions of mouse gestures
 

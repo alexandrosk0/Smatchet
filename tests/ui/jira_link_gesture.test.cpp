@@ -1,5 +1,5 @@
 // jira_link_gesture.test.cpp — bucket E for the Jira link gesture (work item 02,
-// docs/work/items/02-jira-link-drop-paste-view/3-plan.md § Verification): a paste or a drop that carries Jira issue
+// docs/work/closed/02-jira-link-drop-paste-view.md § Shipped): a paste or a drop that carries Jira issue
 // links opens them as a saved view in a new grid pane, asks before it adds an unknown Atlassian Cloud site, and never
 // sends anything to a host the user did not approve.
 //
