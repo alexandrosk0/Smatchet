@@ -1,4 +1,6 @@
 #pragma once
+#include "Ui/MarkdownMentionPure.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cstddef>
@@ -26,6 +28,10 @@ constexpr std::uint8_t kMarkItalic = 1u << 1;
 constexpr std::uint8_t kMarkCode = 1u << 2;
 constexpr std::uint8_t kMarkStrike = 1u << 3;
 constexpr std::uint8_t kMarkLink = 1u << 4;
+
+/// True for a link href the preview never opens: a mention token (`mention:<id>`). Such a run keeps its href and
+/// draws in the link colour without underline, tooltip or click. Inline so the unit rig can test it without ImGui.
+inline bool IsNonOpeningHref(const std::string& href) { return smatchet::ui::mention::HasMentionScheme(href); }
 
 struct StyledRun {
     std::string text;

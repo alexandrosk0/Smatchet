@@ -684,14 +684,17 @@ static void EmitWordGlyph(const EmitCtx& ctx, const PlanWord& w, const ImVec2& w
     // Single ImDrawList::AddText — no ImGui::PushFont/TextUnformatted/PopFont/SameLine.
     const ImU32 glyphCol = isLink ? ctx.linkCol : ctx.textCol;
     ctx.dl->AddText(font, ctx.fontSize, wordPos, glyphCol, w.text.data(), w.text.data() + w.text.size());
+    // A mention token draws as a mention: link colour, no underline, never opened (its href is not a URL).
+    const bool isMention = isLink && MarkdownPreviewRender::IsNonOpeningHref(w.href);
 
     if (ctx.r->selCtx) {
         SelectableText::RegisterSegment(
             *ctx.r->selCtx, w.text.data(), w.text.data() + w.text.size(), wordPos, ctx.lineH, font, wordW,
-            isLink && !w.href.empty() ? const_cast<void*>(static_cast<const void*>(w.href.c_str())) : nullptr);
+            isLink && !isMention && !w.href.empty() ? const_cast<void*>(static_cast<const void*>(w.href.c_str()))
+                                                    : nullptr);
     }
 
-    if (isLink) {
+    if (isLink && !isMention) {
         ctx.dl->AddLine(ImVec2(wordPos.x, wordPos.y + ctx.lineH - 1.0f),
                         ImVec2(wordPos.x + wordW, wordPos.y + ctx.lineH - 1.0f), ctx.textCol);
         if (ctx.r->clickableLinks) {

@@ -62,6 +62,16 @@ void MarkdownFileDropCallback(GLFWwindow* window, int count, const char** paths)
 /// reports the drop point through that callback just before the drop. Main thread only.
 void RecordCursorPos(double x, double y);
 
+/// Install the window's OLE drop target (Win32FileDropTarget.h) feeding the UI's file-drop seam, so a
+/// drop zone is outlined while a file is held over the window. Windows only; elsewhere, in an elevated
+/// process, or on any OLE failure nothing is installed and the GLFW drop callback stays the only path.
+/// While the target is installed WM_DROPFILES is off for the window and MarkdownFileDropCallback
+/// ignores drops, so one drop is never delivered twice. Main thread only.
+void InstallFileDrop(GLFWwindow* window);
+
+/// Revoke the drop target before the window is destroyed. Idempotent.
+void RemoveFileDrop(GLFWwindow* window);
+
 /// Pack a top-left-origin RGBA8 buffer into tightly-packed RGB8, dropping alpha.
 /// `flipVertical` reads rows bottom-up (GL front-buffer readback is bottom-left
 /// origin; DX12 readback is already top-left, so it passes false).

@@ -71,6 +71,10 @@ class JiraFakeTrackerFixture {
     std::vector<ScriptedReply> updateIssueFieldsReplies_;
     bool holdUpdateIssueFields_ = false; ///< Some updateIssueFields entry asked for `"hold": true`.
     std::vector<ScriptedReply> createIssueReplies_;
+    // Attachment upload / list replies (FIFO; TrackerError::Ok() is a success). An unscripted upload
+    // succeeds, and the client records every upload so a harness can assert each happened once.
+    std::vector<TrackerError> uploadAttachmentReplies_;
+    std::vector<TrackerError> listAttachmentsReplies_;
     // Offline-first harness (Quality Pillar 6): an optional network mode applied to the global
     // switch on Configure, plus the scripted field catalog (fields and user roster), per-project
     // components, the project list, transitions, comments, watchers and the User Info groups.

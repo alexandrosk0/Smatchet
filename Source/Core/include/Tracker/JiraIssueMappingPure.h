@@ -13,10 +13,12 @@
 //     injectable so tests can supply in-memory data without HTTP.
 
 #include "CachedTicketTypes.h"
+#include "Tracker/TrackerAttachmentTypes.h"
 #include "TrackerFieldSchema.h"
 
 #include <nlohmann/json.hpp>
 
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <vector>
@@ -89,6 +91,25 @@ bool AppendCachedTicketFromJiraSearchIssue(
     const nlohmann::json& issue, const std::vector<std::string>& selectedFields,
     const std::function<bool(const std::string&, nlohmann::json&)>& fetchIssueComments,
     std::vector<CachedTicket>& results);
+
+/// Map Jira attachment objects to TrackerIssueAttachment. Accepts the upload reply (an array of attachment
+/// objects), an issue fetched with `?fields=attachment` (`fields.attachment`), or a bare attachment array.
+/// An entry without a string `filename` is skipped; `created` is parsed as ISO-8601 with an offset
+/// (0 when absent or unreadable). Returns false when `j` has none of these shapes.
+bool ParseJiraAttachments(const nlohmann::json& j, std::vector<TrackerIssueAttachment>& out);
+
+/// The site's attachment settings from `GET /rest/api/3/attachment/meta`.
+struct JiraAttachmentMeta {
+    bool Enabled = true;
+    std::uint64_t UploadLimitBytes = 0; ///< 0 when the reply names no limit
+};
+
+/// Parse `{"enabled": bool, "uploadLimit": number}`. Returns false (leaving `out` at its defaults) when the
+/// reply is not an object or `enabled` is not a boolean.
+bool ParseJiraAttachmentMeta(const nlohmann::json& j, JiraAttachmentMeta& out);
+
+/// Seconds since the epoch for a Jira timestamp such as `2026-01-02T03:04:05.678+0100`; 0 when unreadable.
+std::int64_t ParseJiraTimestampToUnixSec(const std::string& iso);
 
 } // namespace jira
 } // namespace smatchet

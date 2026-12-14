@@ -478,10 +478,6 @@ struct UiDrawSession {
     std::vector<char> conflictResolveBuf;
     std::string conflictResolveError; ///< Re-queue failure displayed without discarding the edited value.
 
-    /// Inline Command Palette input field rendered in the main menu-bar strip.
-    /// Mirrors VS Code Quick Input — typing pre-fills the existing palette modal.
-    char paletteInlineBuf[256] = {};
-
     /// Pending appearance change that requires a full window-layout reset (Panel Position /
     /// Move Primary Side Bar — the targeted DockBuilder re-dock stays deferred). The menu
     /// item latches the request; a confirm modal applies or discards it, so the user's
@@ -554,6 +550,22 @@ struct UiDrawSession {
     /// read-only ONLY on a match. Without it, probing green, then editing the token, then
     /// saving would unlock on an unverified value. Empty = nothing verified this session.
     std::string trackerPrefsTestVerifiedFingerprint;
+    /// CredentialFingerprint of the values the last completed probe tested, whatever its
+    /// verdict. Unlike the one-shot verified pin above it survives the save, so the Tracker
+    /// page can say "Credentials changed since last test" under a verdict that no longer
+    /// describes the fields on screen (INPUT_UX_AUDIT #76). Cleared with the verdict.
+    std::string trackerPrefsTestProbedFingerprint;
+    /// The running probe was started by "Connect" (first-run setup): a green verdict for
+    /// the same probe generation sets trackerPrefsConnectSavePending (#76).
+    bool trackerPrefsConnectAfterProbe = false;
+    /// Set by a green Connect probe; drawPreferencesWindow consumes it after the body has
+    /// drawn and runs the Save & Sync path when the buffers still match the verified pin.
+    bool trackerPrefsConnectSavePending = false;
+    /// "Skip for now (read-only)" was pressed this session (INPUT_UX_AUDIT #83). Never
+    /// persisted and never written into BackendHasBeenReachable: it only lifts the first-run
+    /// menu lock (TrackerSetupPure::FirstRunMenuLocked); tracker-dependent surfaces keep
+    /// reading BackendHasBeenReachable.
+    bool trackerSetupSkipped = false;
     /// One-frame focus latch for the Preferences window. Set true by the menu-bar
     /// item; the window consumer calls `ImGui::SetWindowFocus()` and clears it.
     /// Drives the always-reveal-on-menu-click contract (AGENTS.md).
@@ -994,6 +1006,11 @@ struct UiDrawSession {
     int viewsKeyboardReorderRow = -1;
     // Sidebar search filter for the saved-views list.
     char viewsSidebarSearchBuf[128]{};
+    // Row of that list the Up/Down keys in the search box highlight (-1: none). An index into the listed rows,
+    // so a new search drops it (INPUT_UX_AUDIT.md #65).
+    int viewsSidebarHighlight = -1;
+    // One-shot: the highlight just moved, so bring its row into view this frame (every frame would fight the wheel).
+    bool viewsSidebarScrollToHighlight = false;
     // Modal state: discard-changes confirm when switching views, delete-view confirm,
     // and the "rename inline" buffer for the editor title.
     bool viewsShowDiscardConfirm = false;

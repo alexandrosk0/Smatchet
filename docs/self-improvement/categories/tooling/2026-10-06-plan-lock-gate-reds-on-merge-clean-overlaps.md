@@ -10,6 +10,7 @@
   - PR #2430, #2433: `bulk-edit-rows` crossings (#2434 open and pushed); replayed `git merge-tree` against #2434's head at each merge is clean, so #2433 would have needed no override. #2430's other crossing, `input-ux-wave1-palette`, is a real conflict and stays red, correctly. #2432 crossed `pane-picker-jira-sites` while its branch was not on origin. See their [postmortem](../../postmortems.md#2026-11-19--pr-2430-2432-2433--override-plan-lock-out-of-band-over-four-lock-crossings-two-of-them-merge-clean-against-the-holders-open-pr-plus-cr-out-of-band-on-all-three).
   - PR #2481, #2528, #2537: path overlaps waived by name; `git merge-tree` was not replayed for these, and #2537's body says its lock holder's branch was not on origin. See the 2026-11-28 entry in [`postmortems.md`](../../postmortems.md).
   - PR #2620: `input-ux-w3-filter-s5`, three files, user-approved; replayed `git merge-tree` against the holder's head (#2629, `db252cfaa`) is clean. See the 2026-12-08 PR #2620 entry in [`postmortems.md`](../../postmortems.md).
+  - PR #2695: `input-ux-w3-tpl-s1-mention`, two files (`MarkdownPreviewRender.cpp`, `MarkdownPreviewPlan.test.cpp`), user-approved with a merge-second agreement; the holder had no PR yet, so `git merge-tree` could not be replayed. The holder's #2722 opened later the same day with #2695 already merged in. See the 2026-12-11 entry in [`postmortems.md`](../../postmortems.md).
 - **Status**: open
 
 ## What happened

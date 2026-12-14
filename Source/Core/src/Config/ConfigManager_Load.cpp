@@ -814,6 +814,24 @@ void LoadLuaConsentFields(const nlohmann::json& j, TrackerConfig& cfg) {
     }
 }
 
+// Loads one comment-template list. An array replaces the defaults, skipping malformed entries, and an empty array
+// stays empty. An absent key, or one that is not an array, gives the defaults.
+void LoadTemplateList(const nlohmann::json& j, const char* key, std::vector<CommentTemplate>& out,
+                      std::vector<CommentTemplate> (*defaults)()) {
+    const auto it = j.find(key);
+    if (it == j.end() || !it->is_array()) {
+        out = defaults();
+        return;
+    }
+    out.clear();
+    for (const auto& item : *it) {
+        try {
+            out.push_back(item.get<CommentTemplate>());
+        } catch (...) { // catch-all-ok: skip malformed template entry
+        }
+    }
+}
+
 // List + nested-object fields: mcp_export_fields, comment-template arrays, duration/worklog
 // suggestion lists, the three inherit-id lists, and the one-shot issuetype-inject migration.
 void LoadListFields(const nlohmann::json& j, TrackerConfig& cfg) {
@@ -825,17 +843,7 @@ void LoadListFields(const nlohmann::json& j, TrackerConfig& cfg) {
         }
     }
 
-    if (j.contains("quick_comment_templates") && j["quick_comment_templates"].is_array()) {
-        cfg.QuickCommentTemplates.clear();
-        for (const auto& item : j["quick_comment_templates"]) {
-            try {
-                cfg.QuickCommentTemplates.push_back(item.get<CommentTemplate>());
-            } catch (...) { // catch-all-ok: skip malformed template entry
-            }
-        }
-    } else {
-        cfg.QuickCommentTemplates = GetDefaultQuickCommentTemplates();
-    }
+    LoadTemplateList(j, "quick_comment_templates", cfg.QuickCommentTemplates, GetDefaultQuickCommentTemplates);
 
     if (j.contains("toolbar") && j["toolbar"].is_object()) {
         try {
@@ -860,17 +868,9 @@ void LoadListFields(const nlohmann::json& j, TrackerConfig& cfg) {
         cfg.Keybindings = KeybindingsConfig::Defaults();
     }
 
-    if (j.contains("annotate_comment_templates") && j["annotate_comment_templates"].is_array()) {
-        cfg.AnnotateCommentTemplates.clear();
-        for (const auto& item : j["annotate_comment_templates"]) {
-            try {
-                cfg.AnnotateCommentTemplates.push_back(item.get<CommentTemplate>());
-            } catch (...) { // catch-all-ok: skip malformed template entry
-            }
-        }
-    } else {
-        cfg.AnnotateCommentTemplates = GetDefaultAnnotateCommentTemplates();
-    }
+    LoadTemplateList(j, "annotate_comment_templates", cfg.AnnotateCommentTemplates, GetDefaultAnnotateCommentTemplates);
+
+    LoadTemplateList(j, "description_templates", cfg.DescriptionTemplates, GetDefaultDescriptionTemplates);
 
     if (j.contains("duration_suggestions") && j["duration_suggestions"].is_array()) {
         cfg.DurationSuggestions.clear();

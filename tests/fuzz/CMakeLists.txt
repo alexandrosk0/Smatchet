@@ -225,6 +225,7 @@ set(_fuzz_jira_closure
     "${_fuzz_core}/src/Tracker/TrackerFieldValueParser_Duration.cpp"
     "${_fuzz_core}/src/Tracker/TrackerFieldValueUtils.cpp"
     "${_fuzz_core}/src/Tracker/JiraIssueMappingPure.cpp"
+    "${_fuzz_core}/src/Persistence/AttachmentCachePure.cpp"
     "${_fuzz_core}/src/Tracker/JiraCommentMappingPure.cpp"
     "${_fuzz_core}/src/Tracker/GitHubClientHelpers.cpp"
     "${_fuzz_core}/src/Tracker/CommentBlobFormatPure.cpp"

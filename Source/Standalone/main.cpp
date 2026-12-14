@@ -615,11 +615,13 @@ static int BootApplication(int argc, char** argv, MainBootState& boot) {
     glfwSetDropCallback(window, MarkdownFileDropCallback);
 
     if (!BootSetupImGui(window, glsl_version, boot)) {
+        smatchet::standalone::boot_detail::RemoveFileDrop(window); // revoke before the process tears the window down
         return 1;
     }
 
     ConfigManager::CliOverrides cli;
     if (!smatchet::standalone::ParseStandaloneCli(argc, argv, cli)) {
+        smatchet::standalone::boot_detail::RemoveFileDrop(window); // revoke the drop target first
         glfwTerminate();
         return 0;
     }
@@ -655,6 +657,7 @@ static int BootApplication(int argc, char** argv, MainBootState& boot) {
         // After the backend Shutdown (it freed the GPU side of every user texture), before the context goes.
         SmatchetImageTextureCache::DropAllForContextTeardown();
         ImGui::DestroyContext();
+        smatchet::standalone::boot_detail::RemoveFileDrop(window); // revoke the drop target first
         glfwDestroyWindow(window);
         glfwTerminate();
         return 1;

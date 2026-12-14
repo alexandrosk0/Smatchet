@@ -25,6 +25,7 @@
 #include "SmatchetUiSession.h"
 #include "TicketGridModel.h"
 #include "TrackerGridFieldDisplay.h"
+#include "TrackerSetupPure.h"
 #if defined(SMATCHET_WITH_WHISPER)
 #include "DictationInsertionRouter.h"
 #include "SmatchetLocalization.h"
@@ -65,7 +66,8 @@ struct MainMenuDrawCtx {
     const std::vector<TicketGridColumn>& columns;
     bool hasSelection;
     bool hasTickets;
-    bool trackerLocked;
+    bool trackerLocked;      // first-run menu lock (TrackerSetupPure::FirstRunMenuLocked)
+    bool trackerUnreachable; // never connected: tracker-dependent items stay off even after a skip
 };
 
 // Live shortcut text for a menu item bound to a registry command. The keybinding registry is
@@ -139,8 +141,13 @@ void SmatchetUI::drawMainMenuBar(AppController& app, UiDrawSession& d) {
     const std::vector<CachedTicket>& tickets = ticketsSnap ? *ticketsSnap : emptyTickets;
 
     // First-launch tracker gate: lock everything except Tools -> Preferences (which
-    // hosts the Tracker tab) until the backend probe confirms a working connection.
-    const bool trackerLocked = !d.cfg.BackendHasBeenReachable;
+    // hosts the Tracker tab) until the backend probe confirms a working connection, or
+    // the user picks "Skip for now (read-only)" for this session (INPUT_UX_AUDIT #83).
+    // After a skip the menus open, but what needs a tracker keeps reading the
+    // unreachable flag: the inline palette, Open Project View, Import Issues, the
+    // Read-Only Mode toggle and the MCP server.
+    const bool trackerLocked = TrackerSetupPure::FirstRunMenuLocked(d.cfg, d.trackerSetupSkipped);
+    const bool trackerUnreachable = !d.cfg.BackendHasBeenReachable;
     if (trackerLocked) {
         d.showPreferences = true;
     }
@@ -152,7 +159,8 @@ void SmatchetUI::drawMainMenuBar(AppController& app, UiDrawSession& d) {
                         gridFrameCtx_.columns,
                         d.focusedPane().gridState.RectSel.HasAnySelection(),
                         !tickets.empty(),
-                        trackerLocked};
+                        trackerLocked,
+                        trackerUnreachable};
 
     if (trackerLocked)
         ImGui::BeginDisabled();
@@ -182,14 +190,14 @@ void SmatchetUI::drawMainMenuBar(AppController& app, UiDrawSession& d) {
     }
 #endif
 
-    // Inline Command Palette input — VS Code Quick Input.
-    // Typing pre-fills + opens the existing palette modal; Enter does the same.
-    // cppcheck-suppress duplicateCondition
-    if (trackerLocked) {
+    // Command-palette launcher: a click or Ctrl+Shift+P opens the palette (no text of its own, #23).
+    // The palette dispatches registry commands, tracker writes among them: it stays off until a
+    // connection works, skip or not (the Ctrl+Shift+P toggle reads the same flag).
+    if (trackerUnreachable) {
         ImGui::BeginDisabled();
     }
     drawMenuBarInlinePalette(ctx);
-    if (trackerLocked)
+    if (trackerUnreachable)
         ImGui::EndDisabled();
 
 #if defined(SMATCHET_WITH_WHISPER)
@@ -286,22 +294,26 @@ void SmatchetUI::selectAllGridRows(MainMenuDrawCtx& ctx) {
 void SmatchetUI::drawMenuBarFileMenu(MainMenuDrawCtx& ctx) {
     UiDrawSession& d = ctx.d;
     if (ImGui::BeginMenu("File")) {
+        // After a first-run skip (#83) these need a tracker that was never reached: Views & Queries
+        // does not draw, an import would write, and read-only mode is what keeps writes off.
+        const bool needsTracker = ctx.trackerUnreachable;
         if (ImGui::MenuItem("Open Project View...",
                             MenuShortcutArgs(ctx, "view.toggle.views_dashboard",
                                              "{\"action\":\"show\",\"via\":\"open_project_view\"}", "Ctrl+O")
-                                .c_str())) {
+                                .c_str(),
+                            false, !needsTracker)) {
             d.showViewsDashboard = true;
             d.requestViewsDashboardFocus = true;
         }
         ImGui::Separator();
-        if (ImGui::MenuItem("Import Issues...")) {
+        if (ImGui::MenuItem("Import Issues...", nullptr, false, !needsTracker)) {
             d.showBulkImport = true;
         }
         if (ImGui::MenuItem("Export Issues...")) {
             d.showBulkExport = true;
         }
         ImGui::Separator();
-        if (ImGui::MenuItem("Read-Only Mode", nullptr, d.cfg.ReadOnlyMode, true)) {
+        if (ImGui::MenuItem("Read-Only Mode", nullptr, d.cfg.ReadOnlyMode, !needsTracker)) {
             d.cfg.ReadOnlyMode = !d.cfg.ReadOnlyMode;
             ConfigManager::Save(d.cfg);
         }
@@ -657,12 +669,22 @@ void SmatchetUI::drawMenuBarWindowsMenu(MainMenuDrawCtx& ctx) {
     if (!ImGui::BeginMenu("Windows")) {
         return;
     }
-    if (ImGui::MenuItem("Command Palette...", MenuShortcut(ctx, "ui.command_palette", "Ctrl+Shift+P").c_str())) {
+    // After a first-run skip (#83) the palette and the tracker windows stay off until a connection works:
+    // the palette is not drawn then (SmatchetUI.cpp), and an import or an MCP client could write.
+    const bool needsTracker = ctx.trackerUnreachable;
+    if (ImGui::MenuItem("Command Palette...", MenuShortcut(ctx, "ui.command_palette", "Ctrl+Shift+P").c_str(), false,
+                        !needsTracker)) {
         commandPalette_.Open();
     }
-    if (ImGui::MenuItem("Open View...", MenuShortcut(ctx, "ui.open_view", "Ctrl+Shift+V").c_str())) {
+    if (ImGui::MenuItem("Open View...", MenuShortcut(ctx, "ui.open_view", "Ctrl+Shift+V").c_str(), false,
+                        !needsTracker)) {
         commandPalette_.Open();
         commandPalette_.SetCategoryPrefix("view.toggle.", "Views"); // P2-M7: no raw id in the box
+    }
+    // The saved views by name (#65); routed through the command so the palette opens the one way it does
+    // for a binding, the CLI or MCP.
+    if (ImGui::MenuItem("Switch to View...", MenuShortcut(ctx, "view.switcher", "").c_str(), false, !needsTracker)) {
+        DispatchMenuCommand(ctx, "view.switcher");
     }
     if (ImGui::MenuItem("Show Toolbar", nullptr, d.cfg.Toolbar.Visible)) {
         d.cfg.Toolbar.Visible = !d.cfg.Toolbar.Visible;
@@ -762,7 +784,7 @@ void SmatchetUI::drawMenuBarWindowToggles(MainMenuDrawCtx& ctx) {
     }
     ImGui::SeparatorText("Data");
     if (ImGui::MenuItem("Bulk Import", MenuShortcut(ctx, "view.toggle.bulk_import", "Ctrl+Shift+I").c_str(),
-                        d.showBulkImport)) {
+                        d.showBulkImport, !ctx.trackerUnreachable)) {
         d.showBulkImport = true;
         d.requestBulkImportFocus = true;
         recentViews_.Touch("view.toggle.bulk_import");
@@ -793,7 +815,7 @@ void SmatchetUI::drawMenuBarWindowToggles(MainMenuDrawCtx& ctx) {
     }
 #if defined(SMATCHET_WITH_MCP)
     if (ImGui::MenuItem("MCP Server", MenuShortcut(ctx, "view.toggle.mcp_server", "Ctrl+Shift+K").c_str(),
-                        d.showMcpServerWindow)) {
+                        d.showMcpServerWindow, !ctx.trackerUnreachable)) {
         d.showMcpServerWindow = true;
         d.requestMcpServerFocus = true;
         recentViews_.Touch("view.toggle.mcp_server");
@@ -845,13 +867,13 @@ void SmatchetUI::drawMenuBarToolsMenu(MainMenuDrawCtx& ctx) {
             d.requestPreferencesFocus = true;
         }
 #if defined(SMATCHET_WITH_MCP)
-        if (ctx.trackerLocked)
+        if (ctx.trackerUnreachable)
             ImGui::BeginDisabled();
         if (ImGui::MenuItem("MCP Server...")) {
             d.showMcpServerWindow = true;
             d.requestMcpServerFocus = true;
         }
-        if (ctx.trackerLocked)
+        if (ctx.trackerUnreachable)
             ImGui::EndDisabled();
 #endif
         ImGui::EndMenu();
@@ -891,44 +913,57 @@ void SmatchetUI::drawMenuBarHelpMenu(MainMenuDrawCtx& ctx) {
     }
 }
 
-// Inline command-palette InputText anchored to the right of the menu bar. Owns its own
-// PushStyleVar/PopStyleVar pair.
+// Command-palette launcher anchored to the right of the menu bar (INPUT_UX_AUDIT.md #23). It looks like
+// a search box but holds no text: a click (or its shortcut, Ctrl+Shift+P by default) opens the palette,
+// whose own filter takes the typing, so there is only ever one box with the query in it.
 void SmatchetUI::drawMenuBarInlinePalette(MainMenuDrawCtx& ctx) {
-    UiDrawSession& d = ctx.d;
     constexpr float kInlineMaxWidthPx = 640.0f;
     constexpr float kInlineMinWidthPx = 200.0f;
     constexpr float kRightReservedPx = 140.0f;
     const float menuRightEdge = ImGui::GetCursorPosX();
     const float rightLimit = ImGui::GetWindowContentRegionMax().x - kRightReservedPx;
     const float availW = (std::max)(0.0f, rightLimit - menuRightEdge);
-
-    if (availW >= kInlineMinWidthPx) {
-        const float inputW = (std::min)(kInlineMaxWidthPx, availW * 0.55f);
-        const float xPad = (availW - inputW) * 0.5f;
-        ImGui::SetCursorPosX(menuRightEdge + xPad);
-        ImGui::SetNextItemWidth(inputW);
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6.0f, 2.0f));
-        // Placeholder says COMMANDS explicitly so this box is not mistaken for the top
-        // grid header search box (issue search) — each search entry point states what it searches (M7).
-        const bool committed = ImGui::InputTextWithHint(
-            "##cmd-palette-input", "Search commands, not issues (Ctrl+Shift+P)", d.paletteInlineBuf,
-            IM_ARRAYSIZE(d.paletteInlineBuf), ImGuiInputTextFlags_EnterReturnsTrue);
-        ImGui::PopStyleVar();
-        // The palette draws before the menu bar and usually holds the active item, so the hover that
-        // counts is last frame's, read past that active item.
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) {
-            commandPalette_.KeepOpenOnClick(); // a click here fills the palette, it does not dismiss it
-        }
-        const bool edited = ImGui::IsItemEdited();
-        const bool activated = ImGui::IsItemActivated();
-        if ((activated || edited || committed) && d.paletteInlineBuf[0] != '\0') {
-            if (!commandPalette_.IsOpen()) {
-                commandPalette_.Open();
-            }
-            commandPalette_.SetFilterText(d.paletteInlineBuf);
-        }
-        if (!commandPalette_.IsOpen() && !ImGui::IsItemActive() && d.paletteInlineBuf[0] != '\0') {
-            d.paletteInlineBuf[0] = '\0';
+    if (availW < kInlineMinWidthPx) {
+        return;
+    }
+    const float boxW = (std::min)(kInlineMaxWidthPx, availW * 0.55f);
+    const float xPad = (availW - boxW) * 0.5f;
+    ImGui::SetCursorPosX(menuRightEdge + xPad);
+    // Placeholder says COMMANDS explicitly so this box is not mistaken for the top grid header search
+    // box (issue search) — each search entry point states what it searches (M7). The key is the live
+    // binding, so a rebind shows at once.
+    const std::string key = MenuShortcut(ctx, "ui.command_palette", "Ctrl+Shift+P");
+    const std::string hint =
+        key.empty() ? std::string(SmatchetLocalization::T("menubar.palette_launcher", "Search commands, not issues"))
+                    : SmatchetLocalization::Format("menubar.palette_launcher_key", "Search commands, not issues (%s)",
+                                                   key.c_str());
+    const ImVec2 framePad(6.0f, 2.0f);
+    const ImVec2 boxSize(boxW, ImGui::GetTextLineHeight() + framePad.y * 2.0f);
+    const ImVec2 boxMin = ImGui::GetCursorScreenPos();
+    const bool clicked = ImGui::InvisibleButton("##cmd-palette-launcher", boxSize);
+    const bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+    // The palette draws before the menu bar and usually holds the active item, so the hover that counts is
+    // last frame's, read past that active item: a click here must not count as a click outside the palette.
+    if (hovered) {
+        commandPalette_.KeepOpenOnClick();
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    }
+    if (clicked) {
+        // Already open: keep what is typed (and the scope) and give the search box the keyboard back.
+        if (commandPalette_.IsOpen()) {
+            commandPalette_.FocusFilterInput();
+        } else {
+            commandPalette_.Open();
         }
     }
+    // Drawn as the input it replaces: a frame with the placeholder in the disabled text colour.
+    const ImVec2 boxMax(boxMin.x + boxSize.x, boxMin.y + boxSize.y);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(boxMin, boxMax, ImGui::GetColorU32(hovered ? ImGuiCol_FrameBgHovered : ImGuiCol_FrameBg),
+                      ImGui::GetStyle().FrameRounding);
+    ImGui::RenderNavCursor(ImRect(boxMin, boxMax), ImGui::GetItemID());
+    dl->PushClipRect(boxMin, boxMax, true);
+    dl->AddText(ImVec2(boxMin.x + framePad.x, boxMin.y + framePad.y), ImGui::GetColorU32(ImGuiCol_TextDisabled),
+                hint.c_str());
+    dl->PopClipRect();
 }

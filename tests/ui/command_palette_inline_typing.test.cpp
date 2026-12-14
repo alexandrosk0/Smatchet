@@ -41,6 +41,7 @@
 #include "Commands/CommandPaletteUi.h"         // CommandPaletteUi, FilterText()
 #include "Commands/CommandRegistry.h"          // CommandRegistry, Register / HasExact
 #include "Commands/Scenarios/UiTestScenario.h" // SmatchetActiveUiTestAppController
+#include "SmatchetUiSession.h"                 // g_ui: the first-launch gate the live launcher test lifts
 
 #include "imgui.h"
 #include "imgui_internal.h" // ImGuiWindow, FindWindowByName
@@ -49,8 +50,11 @@
 
 #include <cstring>
 #include <string>
+#include <vector>
 
 #include <nlohmann/json.hpp> // Command.h is json_fwd now; this TU constructs nlohmann::json::object()
+
+extern UiDrawSession g_ui;
 
 namespace {
 
@@ -294,12 +298,119 @@ void RegisterSharedMatcherRanksAndMarks(ImGuiTestEngine* engine) {
     };
 }
 
+// Fourth variant — the "Switch to view" scope (INPUT_UX_AUDIT.md #65): rows are views listed by Name, each keyed
+// by its id and run through view.activate. Synthetic entries, and no Enter, so no real view is switched.
+void RegisterViewSwitcherListsViewsByName(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "CommandPalette", "ViewSwitcher_ListsViewsByNameAndKeepsTheirIds");
+    t->UserData = &g_state;
+    t->GuiFunc = [](ImGuiTestContext* ctx) { DrawPaletteHarness(ctx); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        g_state.app = app;
+        std::vector<smatchet::cmd::ViewSwitchEntry> views;
+        views.push_back(smatchet::cmd::ViewSwitchEntry{"zqx-view-1", "Zqxsw sprint board"});
+        views.push_back(smatchet::cmd::ViewSwitchEntry{"zqx-view-2", "Zqxsw open bugs"});
+        g_state.palette.OpenViewSwitcher(views, "zqx-view-1");
+        g_state.opened = true;
+        ctx->Yield();
+        ctx->Yield();
+        IM_CHECK(g_state.palette.IsViewSwitcher());
+        // Nothing typed: every view, in the order given, and no command rows.
+        IM_CHECK_EQ(g_state.palette.FilteredCount(), 2);
+        IM_CHECK_STR_EQ(g_state.palette.FilteredViewId(0), "zqx-view-1");
+        IM_CHECK_STR_EQ(g_state.palette.FilteredViewId(1), "zqx-view-2");
+        IM_CHECK_STR_EQ(g_state.palette.FilteredName(0), "view.activate");
+        // The active view is first, so the highlight starts on the next one: Enter straight away switches.
+        IM_CHECK_EQ(g_state.palette.SelectedIndex(), 1);
+
+        ctx->SetRef("##cmdpalette");
+        ctx->ItemInput("##cmdq");
+        ctx->KeyChars("bugs");
+        ctx->Yield();
+        ctx->Yield();
+        IM_CHECK_EQ(g_state.palette.FilteredCount(), 1);
+        IM_CHECK_STR_EQ(g_state.palette.FilteredViewId(0), "zqx-view-2");
+        IM_CHECK_GT(static_cast<int>(g_state.palette.FilteredTitleRangeCount(0)), 0); // the name marks the match
+
+        // The id is not searched: the scope picks by name.
+        ctx->KeyCharsReplace("zqx-view-2");
+        ctx->Yield();
+        ctx->Yield();
+        IM_CHECK_EQ(g_state.palette.FilteredCount(), 0);
+
+        // Reopening on the full command list leaves the scope.
+        g_state.palette.Close();
+        IM_CHECK(!g_state.palette.IsViewSwitcher());
+        IM_CHECK_STR_EQ(g_state.palette.FilteredViewId(0), "");
+        g_state.opened = false;
+        g_state.app = nullptr;
+        ctx->Yield();
+    };
+}
+
+bool PaletteWindowLive() {
+    const ImGuiWindow* win = ImGui::FindWindowByName("##cmdpalette");
+    return win != nullptr && win->Active;
+}
+
+// Fifth variant — the live menu-bar control is a launcher (INPUT_UX_AUDIT.md #23): a click opens the app's
+// palette, and the bar holds no text input of its own, so there is never a second box with the query in it.
+void RegisterMenuBarLauncherOpensPalette(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "CommandPalette", "MenuBarLauncher_ClickOpensPaletteWithNoInputOfItsOwn");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        // The first-launch gate disables the launcher and hides the palette; an earlier test can leave it on.
+        struct ReachableRestore {
+            bool Previous;
+            ~ReachableRestore() { g_ui.cfg.BackendHasBeenReachable = Previous; }
+        } restoreReachable{g_ui.cfg.BackendHasBeenReachable};
+        g_ui.cfg.BackendHasBeenReachable = true;
+        ctx->Yield(2);
+        if (!ctx->ItemExists("//##MainMenuBar/##MenuBar/##cmd-palette-launcher")) {
+            ctx->LogInfo("SKIP: the menu bar is too narrow for the launcher in this window size");
+            return;
+        }
+        IM_CHECK_NO_RET(!ctx->ItemExists("//##MainMenuBar/##MenuBar/##cmd-palette-input"));
+        IM_CHECK_NO_RET(!PaletteWindowLive());
+
+        ctx->ItemClick("//##MainMenuBar/##MenuBar/##cmd-palette-launcher");
+        bool live = false;
+        for (int i = 0; i < 30 && !live; ++i) {
+            ctx->Yield();
+            live = PaletteWindowLive();
+        }
+        IM_CHECK_NO_RET(live);
+        // The keyboard is in the palette's own filter: typing lands there, and only there.
+        ctx->KeyChars("zqxlaunch");
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(ctx->ItemExists("//##cmdpalette/##cmdq"));
+        const ImGuiTestItemInfo filter = ctx->ItemInfo("//##cmdpalette/##cmdq");
+        IM_CHECK_NO_RET(filter.ID != 0 && ImGui::GetActiveID() == filter.ID);
+
+        ctx->KeyPress(ImGuiKey_Escape);
+        for (int i = 0; i < 30 && PaletteWindowLive(); ++i) {
+            ctx->Yield();
+        }
+        IM_CHECK_NO_RET(!PaletteWindowLive());
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterCommandPaletteInlineTypingTests(ImGuiTestEngine* engine) {
     RegisterTypingNarrowsFilterPreEnter(engine);
     RegisterPreseedThenTypeAppends(engine);
     RegisterSharedMatcherRanksAndMarks(engine);
+    RegisterViewSwitcherListsViewsByName(engine);
+    RegisterMenuBarLauncherOpensPalette(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

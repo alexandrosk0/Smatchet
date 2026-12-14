@@ -62,9 +62,11 @@
       "area": "long-text field editor and markdown preview",
       "globs": [
         "Source/Core/src/TicketFieldEditor.cpp",
-        "Source/Core/src/Ui/MarkdownPreviewRender.cpp"
+        "Source/Core/src/Ui/MarkdownPreviewRender.cpp",
+        "Source/Core/src/Ui/SmatchetComposerAssist.cpp"
       ],
-      "scenarios": ["long-text-open-large-adf"]
+      "scenarios": ["long-text-open-large-adf"],
+      "note": "Closest scenario for SmatchetComposerAssist.cpp: it measures the shared MarkdownPreviewRender build/render path only; no scenario opens the New Issue row or Quick Create composer yet."
     },
     {
       "area": "preferences window (slider-drag save debounce)",

@@ -21,6 +21,13 @@ struct Keybinding; // global-namespace, from Config/KeybindingsConfig.h (borrowe
 namespace smatchet {
 namespace cmd {
 
+/// One view the palette's "Switch to view" scope lists (INPUT_UX_AUDIT.md #65): picked by Name, activated by Id
+/// through view.activate. A copy, taken when the scope opens, so the palette never points into the view store.
+struct ViewSwitchEntry {
+    std::string Id;
+    std::string Name;
+};
+
 class CommandPaletteUi {
   public:
     /// Open/close the palette programmatically (also toggled by Ctrl+Shift+P in Draw). Close is the
@@ -53,6 +60,17 @@ class CommandPaletteUi {
     /// instead of stuffing the literal `view.toggle.` id into the search box (P2-M7).
     /// Cleared by Open()/Close(); the user types WITHIN the scope.
     void SetCategoryPrefix(const char* prefix, const char* label);
+
+    /// Open the palette on its "Switch to view" scope (INPUT_UX_AUDIT.md #65): the rows are `views`, listed and
+    /// matched by Name, and the picked row runs view.activate with its id, the path the CLI, MCP and Lua use.
+    /// `activeId` marks the current view. The list is a copy taken now; Open(), Close() and
+    /// SetCategoryPrefix() leave the scope.
+    void OpenViewSwitcher(std::vector<ViewSwitchEntry> views, const std::string& activeId);
+    bool IsViewSwitcher() const { return viewSwitcher_; }
+
+    /// The view id behind listed row `i` on the "Switch to view" scope ("" past the end, or on another scope).
+    /// Test-observability accessor.
+    const char* FilteredViewId(int i) const;
 
     /// Read the current filter buffer (NUL-terminated). Test-observability accessor
     /// for the inline typing -> filter path (bucket-E coverage); zero-cost inline,
@@ -123,6 +141,20 @@ class CommandPaletteUi {
     std::string categoryPrefix_;
     std::string categoryLabel_;
 
+    /// "Switch to view" scope (see OpenViewSwitcher): the views it lists, the active one, and the view id behind
+    /// each row of `filtered_` (parallel to it while the scope is on).
+    bool viewSwitcher_ = false;
+    std::vector<ViewSwitchEntry> switchViews_;
+    std::string switchActiveId_;
+    std::vector<std::string> filteredViewIds_;
+    textmatch::Scratch switchScratch_;
+
+    /// Leave any scope (a category prefix or the view switcher) for the whole command list.
+    void clearScope();
+
+    /// `filtered_` for the "Switch to view" scope: one view.activate row per listed view, titled by its Name.
+    void rebuildViewRows();
+
     /// Index into the current filtered list.
     int selected_ = 0;
     /// Rows at the top of `filtered_` that are recents (empty query only); see RecentCount().
@@ -171,6 +203,8 @@ class CommandPaletteUi {
     std::string pendingDispatchName_;
     std::shared_ptr<nlohmann::json> pendingDispatchArgs_;
     bool pendingDispatchDestructive_ = false;
+    /// The latched run is a view switcher row: it is listed in recents as view.switcher, not view.activate.
+    bool pendingDispatchViewRow_ = false;
 
     /// Filtered command list for the current frame.
     std::vector<Command> filtered_;

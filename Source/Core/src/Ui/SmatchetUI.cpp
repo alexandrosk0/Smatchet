@@ -800,7 +800,17 @@ void SmatchetUI::drawPreWindowOverlays(AppController& app, UiDrawSession& d) {
         // state, which is what the screenshot diff golden captures.
         const smatchet::cmd::PaletteOpenDecision paletteOpen =
             smatchet::cmd::ConsumePaletteOpenLatch(g_ui.requestCommandPaletteOpen, g_ui.requestCommandPaletteFilter);
-        if (paletteOpen.Open) {
+        if (paletteOpen.Open && paletteOpen.Filter == smatchet::cmd::kPaletteViewSwitcherRequest) {
+            // view.switcher (#65): the saved views by name, copied now so the palette never points into the store.
+            ViewState.EnsureLoaded(d.cfg);
+            const ViewsStore& store = ViewState.GetStore();
+            std::vector<smatchet::cmd::ViewSwitchEntry> views;
+            views.reserve(store.Views.size());
+            for (const ViewDefinition& v : store.Views) {
+                views.push_back(smatchet::cmd::ViewSwitchEntry{v.Id, v.Name});
+            }
+            commandPalette_.OpenViewSwitcher(std::move(views), store.ActiveViewId);
+        } else if (paletteOpen.Open) {
             commandPalette_.Open();
             // P2-M7: ui.open_view's id-prefix request becomes a category SCOPE (human
             // "Views" chip, empty search box) instead of a literal "view.toggle." query.

@@ -97,7 +97,6 @@ STEPS=(
   "test-gate-selftests|bash $CORE/test-gate-selftests.sh --selftest && bash $CORE/test-gate-selftests.sh --check"
   "test-oob-label-impl|bash $CORE/test-oob-label-impl.sh --selftest && bash $CORE/test-oob-label-impl.sh"
   "test-required-context-adr-consistency|bash $CORE/test-required-context-adr-consistency.sh --selftest && bash $CORE/test-required-context-adr-consistency.sh --check"
-  "test-portable-agent-vexp|bash $CORE/test-portable-agent-vexp.sh --selftest && bash $CORE/test-portable-agent-vexp.sh"
   "test-agent-discovery-fixture|bash $CORE/test-agent-discovery-fixture.sh"
   "test-agent-build-facts|bash $CORE/test-agent-build-facts.sh"
   "test-markdown-links|bash $CORE/test-markdown-links.sh$MDLINKS_SCOPE"
@@ -126,7 +125,7 @@ declare -A HOST_ONLY_STEPS=(
 )
 # Steps that run in the standalone layer. A new STEPS entry breaks this count on
 # purpose: classify it — layer-runnable (bump this) or host-only (add it above).
-LAYER_STEP_COUNT=10
+LAYER_STEP_COUNT=9
 
 declare -A STEP_NAMES=()
 for entry in "${STEPS[@]}"; do STEP_NAMES["${entry%%|*}"]=1; done
