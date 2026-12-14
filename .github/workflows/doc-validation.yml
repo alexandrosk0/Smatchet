@@ -628,7 +628,8 @@ jobs:
   # since 2026-12-14 (project.config.json coverage.test_first.blocking true, read
   # from the PR's MERGE-BASE, so a PR branched before the flip keeps warning
   # until it syncs with develop): a missing or failing line reds the PR. Setting
-  # the flag false returns it to WARN-only (a `::warning::`, never red). The name must NOT
+  # the flag false on develop returns every open PR to WARN-only at once (a
+  # `::warning::`, never red). The name must NOT
   # contain "advisory" (the merge-gates poller exempts advisory-named checks). Same
   # bot/workflow exemptions as `Intent section`, for the same reasons. Runs on
   # `edited` too (the workflow's pull_request types), so fixing the body re-checks.
@@ -659,11 +660,15 @@ jobs:
         # to a temp file and handed to the checker: the PR's own copy never
         # decides how the PR is judged, so a PR cannot drop the
         # coverage.test_first block, widen test_globs or lower `blocking` to
-        # escape the check. The same file decides blocking here: while it is not
-        # true (or the merge-base has no config), ANY non-zero exit becomes a
-        # ::warning:: and exit 0. While it is true, a missing or failing line,
-        # a characterization sha a rebase orphaned, and a checker fault (exit 2)
-        # all red the PR.
+        # escape the check. The step reds only while `blocking` is true in BOTH
+        # that merge-base copy and the base-branch TIP: the PR cannot lower its
+        # own bar (it changes neither), and one develop commit setting it false
+        # rolls every open PR back to WARN at once. Otherwise ANY non-zero exit
+        # becomes a ::warning:: and exit 0. While both are true, a missing or
+        # failing line, a characterization sha a rebase orphaned, and a checker
+        # fault (exit 2) all red the PR. The one fault that still passes (with a
+        # warning) is a merge-base git cannot compute or that has no config: an
+        # infrastructure state the PR cannot cause.
         env:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -681,8 +686,10 @@ jobs:
             --base "origin/$BASE_REF" --head "$HEAD_SHA" \
             --body "$RUNNER_TEMP/pr-body.md" --config "$cfg" || rc=$?
           blocking="$(jq -r '.coverage.test_first.blocking // false' "$cfg" 2>/dev/null || echo false)"
-          if [ "$rc" -ne 0 ] && [ "$blocking" != "true" ]; then
-            echo "::warning title=test-first::check-test-first.sh exited $rc; not blocking (coverage.test_first.blocking is not true at the merge-base)."
+          tip="$(git show "origin/$BASE_REF:project.config.json" 2>/dev/null \
+            | jq -r '.coverage.test_first.blocking // false' 2>/dev/null || echo false)"
+          if [ "$rc" -ne 0 ] && { [ "$blocking" != "true" ] || [ "$tip" != "true" ]; }; then
+            echo "::warning title=test-first::check-test-first.sh exited $rc; not blocking (coverage.test_first.blocking is not true at both the merge-base and the $BASE_REF tip)."
             exit 0
           fi
           exit "$rc"
