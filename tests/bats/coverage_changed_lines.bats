@@ -20,9 +20,19 @@ setup() {
     [[ "$output" == *"coverage-changed-lines --selftest: PASS"* ]]
 }
 
-@test "report-only: a missing XML is a note and exit 0" {
-    run bash "$SCRIPT" --xml "$BATS_TEST_TMPDIR/no-such.xml" --base HEAD
+@test "report-only: a missing XML (with product lines changed) is a note and exit 0" {
+    local fix="$BATS_TEST_TMPDIR/repo"
+    git init -q -b develop "$fix"
+    git -C "$fix" config user.email t@t
+    git -C "$fix" config user.name t
+    mkdir -p "$fix/src"
+    echo a > "$fix/src/f.cpp"
+    printf '{"coverage":{"test_first":{"product_globs":["src/*"],"test_globs":["tests/*"]}}}' > "$fix/cfg.json"
+    git -C "$fix" add -A && git -C "$fix" commit -qm base
+    echo b > "$fix/src/f.cpp" && git -C "$fix" commit -qam change
+    run bash -c "cd '$fix' && bash '$SCRIPT' --xml no-such.xml --base HEAD~1 --config cfg.json"
     [ "$status" -eq 0 ]
+    [[ "$output" == *"no coverage XML"* ]]
 }
 
 @test "report-only: an unresolvable base is a note and exit 0" {

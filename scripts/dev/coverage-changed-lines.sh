@@ -28,8 +28,9 @@
 #   bash scripts/dev/coverage-changed-lines.sh --selftest
 # Writes Markdown to $GITHUB_STEP_SUMMARY when set, and always to stdout.
 #
-# Exit: 0 always on a real run (report-only; a missing XML or base is a note,
-#       not a failure); 1 = --selftest failure; 2 = usage error.
+# Exit: 0 on every run that reaches the report (a missing XML, base or config
+#       is a note, not a failure); 1 = --selftest failure; 2 = usage error or
+#       no python interpreter. The CI step is continue-on-error regardless.
 #
 # selftest: asserts-failure
 set -euo pipefail
@@ -75,26 +76,32 @@ def is_product(p):
     return m(prod) and not m(excl) and not m(tests)
 
 def git(*a):
-    r = subprocess.run(["git", *a], capture_output=True, text=True)
+    r = subprocess.run(["git", *a], capture_output=True, text=True, encoding="utf-8", errors="replace")
     if r.returncode != 0:
         raise RuntimeError(r.stderr.strip())
     return r.stdout
 try:
     mb = git("merge-base", base, "HEAD").strip()
-    diff = git("diff", "-U0", "--no-renames", "--no-color", mb, "HEAD")
+    diff = git("diff", "-U0", "--no-renames", "--no-color", mb, "HEAD", "--", *sorted({g.split("*")[0] or "." for g in prod}))
 except RuntimeError as e:
     out.append("_Not computed: git cannot diff against %s (%s)._" % (base, e)); emit(); sys.exit(0)
 
 changed = {}
 cur = None
+in_hdr = False  # between `diff --git` and the file's first `@@`: only there is `+++ ` a header
 for line in diff.splitlines():
-    if line.startswith("+++ "):
+    if line.startswith("diff --git "):
+        in_hdr, cur = True, None
+        continue
+    if in_hdr and line.startswith("+++ "):
         p = line[4:]
         cur = p[2:] if p.startswith("b/") else None
         if cur is not None and not is_product(cur):
             cur = None
         continue
     m = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", line)
+    if m:
+        in_hdr = False
     if m and cur is not None:
         start, count = int(m.group(1)), int(m.group(2) or "1")
         changed.setdefault(cur, set()).update(range(start, start + count))
@@ -175,27 +182,31 @@ run_selftest() {
         mkdir -p src tests vendor
         printf 'a\nb\nc\nd\n' > src/f.cpp
         printf 'x\n' > src/g.cpp
+        printf 'k\nm\n' > src/h.cpp
         git add -A && git commit -qm base
         git checkout -qb feat
         printf 'a\nB\nC\nd\nE\n' > src/f.cpp      # lines 2,3,5 changed/added
+        printf 'k\n++ q\nm\nz\n' > src/h.cpp     # added lines 2 (reads as "+++ q" in -U0) and 4
         printf 'x\ny\n' > src/g.cpp               # line 2 added; g absent from XML
         printf 't\n' > tests/t.cpp                # test path: never counted
         git add -A && git commit -qm change
         printf '{"coverage":{"test_first":{"product_globs":["src/*"],"test_globs":["tests/*"]}}}' > cfg.json
         # f.cpp: line 2 hit, line 3 unhit, line 5 not coverable.
-        printf '<coverage><packages><package><classes><class name="f" filename="C:\\w\\Src\\f.cpp"><lines><line number="2" hits="4"/><line number="3" hits="0"/><line number="4" hits="1"/></lines></class></classes></package></packages></coverage>' > cov.xml
+        printf '<coverage><packages><package><classes><class name="f" filename="C:\\w\\Src\\f.cpp"><lines><line number="2" hits="4"/><line number="3" hits="0"/><line number="4" hits="1"/></lines></class><class name="h" filename="C:\\w\\src\\h.cpp"><lines><line number="2" hits="2"/><line number="4" hits="1"/></lines></class></classes></package></packages></coverage>' > cov.xml
     ) >/dev/null 2>&1 || { echo "selftest: fixture setup failed" >&2; return 2; }
     out="$(cd "$tmp" && GITHUB_STEP_SUMMARY="$tmp/summary.md" _report cov.xml develop cfg.json)"
-    case "$out" in *"1/2 changed coverable lines covered (50%)"*) ;; *) echo "selftest FAIL: totals: $out" >&2; rc=1 ;; esac
+    case "$out" in *"3/4 changed coverable lines covered (75%)"*) ;; *) echo "selftest FAIL: totals: $out" >&2; rc=1 ;; esac
     # shellcheck disable=SC2016  # literal backticks: the Markdown the report prints
     case "$out" in *'| `src/f.cpp` | 1/2 | 3 |'*) ;; *) echo "selftest FAIL: per-file row: $out" >&2; rc=1 ;; esac
+    # shellcheck disable=SC2016  # literal backticks, as above
+    case "$out" in *'| `src/h.cpp` | 2/2 |'*) ;; *) echo "selftest FAIL: a '++ ' source line was read as a header: $out" >&2; rc=1 ;; esac
     # shellcheck disable=SC2016  # literal backticks, as above
     case "$out" in *'Not in the coverage build'*'`src/g.cpp`'*) ;; *) echo "selftest FAIL: absent file: $out" >&2; rc=1 ;; esac
     case "$out" in *tests/t.cpp*) echo "selftest FAIL: a test path was counted" >&2; rc=1 ;; esac
     [ -s "$tmp/summary.md" ] || { echo "selftest FAIL: no job summary written" >&2; rc=1; }
     out="$(cd "$tmp" && _report missing.xml develop cfg.json)" || { echo "selftest FAIL: missing XML exited non-zero" >&2; rc=1; }
     case "$out" in *"no coverage XML"*) ;; *) echo "selftest FAIL: missing XML note: $out" >&2; rc=1 ;; esac
-    [ "$rc" -eq 0 ] && echo "coverage-changed-lines --selftest: PASS (6/6)"
+    [ "$rc" -eq 0 ] && echo "coverage-changed-lines --selftest: PASS (7/7)"
     return "$rc"
 }
 

@@ -649,15 +649,29 @@ jobs:
           persist-credentials: false
 
       - name: Check the PR body's test-first line against git
-        # The PR body is untrusted input — it reaches the script through a file,
-        # never through ${{ }} expansion in the script text.
+        # The PR body is untrusted input. It is read from the event payload file
+        # (never ${{ }}-expanded into the script, never an env var: a 65,536-char
+        # body of 4-byte characters overflows the per-variable exec limit and the
+        # step would die before the script runs). WARN-first wrapper: while the
+        # BASE branch's coverage.test_first.blocking is not true, ANY non-zero
+        # exit (a fault in the checker, a missing interpreter) becomes a
+        # ::warning:: and exit 0, so this check cannot red a PR before the
+        # graduation. The flag is read from the base, not the PR's own config,
+        # so a PR cannot flip it to escape the check.
         env:
-          PR_BODY: ${{ github.event.pull_request.body }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          set -euo pipefail
-          printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
+          set -uo pipefail
+          jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/pr-body.md"
+          rc=0
           bash agent-layer/agents/scripts/core/check-test-first.sh \
             --base "origin/$BASE_REF" --head "$HEAD_SHA" \
-            --body "$RUNNER_TEMP/pr-body.md" --config project.config.json
+            --body "$RUNNER_TEMP/pr-body.md" --config project.config.json || rc=$?
+          blocking="$(git show "origin/$BASE_REF:project.config.json" 2>/dev/null \
+            | jq -r '.coverage.test_first.blocking // false' 2>/dev/null || echo false)"
+          if [ "$rc" -ne 0 ] && [ "$blocking" != "true" ]; then
+            echo "::warning title=test-first::check-test-first.sh exited $rc; not blocking (coverage.test_first.blocking is not true on $BASE_REF)."
+            exit 0
+          fi
+          exit "$rc"
