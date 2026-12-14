@@ -75,6 +75,21 @@ TEST_SUITE("SubprocessCapturePure::QuoteArgvWindows") {
     }
 }
 
+TEST_SUITE("SubprocessCapturePure::BuildCommandLineWindows") {
+
+    TEST_CASE("argv0 alone is quoted only when it needs it") {
+        CHECK(SubprocessCapturePure::BuildCommandLineWindows("C:\\bin\\app.exe", {}) == "C:\\bin\\app.exe");
+        CHECK(SubprocessCapturePure::BuildCommandLineWindows("C:\\Program Files\\app.exe", {}) ==
+              "\"C:\\Program Files\\app.exe\"");
+    }
+
+    TEST_CASE("each argument is quoted independently and space-separated") {
+        const std::vector<std::string> args = {"--ephemeral", "--mcp-port", "5123", "two words", ""};
+        CHECK(SubprocessCapturePure::BuildCommandLineWindows("app.exe", args) ==
+              "app.exe --ephemeral --mcp-port 5123 \"two words\" \"\"");
+    }
+}
+
 TEST_SUITE("SubprocessCapturePure::QuoteArgvPosix") {
 
     TEST_CASE("empty argv element produces ''") { CHECK(SubprocessCapturePure::QuoteArgvPosix("") == "''"); }

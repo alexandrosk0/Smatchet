@@ -37,9 +37,7 @@ A re-check of every finding in `docs/audits/INPUT_UX_AUDIT.md` against `origin/d
 **Preferences**
 
 - **#75 longer term** (the finding is done; this is its optional follow-up): the Assistant page still has its own Save/Discard row (`RenderAssistantSaveDiscard`, SmatchetPreferencesUi_Assistant.cpp); move it onto the shared staged path.
-- **#76** (open, effort M): Gate Test on CredentialFieldsComplete(probeCfg) with a tooltip naming the blank field, add a combined Connect and a "credentials changed since last test" cue (SmatchetPreferencesUi.cpp).
 - **#78** (open, effort M): Call FindKeybindingConflict before commit (Replace / Keep both / Cancel), per-row reset to KeybindingsConfig::Defaults(), PushUndoable on Clear and "x" (SmatchetPreferencesUi_Keybindings.cpp).
-- **#83** (open, effort M): Add a session-scoped "Skip for now (read-only)" button in DrawTrackerFirstRunExplainer that lifts the menu gate (SmatchetPreferencesUi.cpp, SmatchetUI_MainMenu.cpp).
 
 **Cross-cutting keyboard and dialogs**
 
@@ -56,7 +54,6 @@ A re-check of every finding in `docs/audits/INPUT_UX_AUDIT.md` against `origin/d
 - **#102** (open, effort M): Auto-grow inputH by line count + near-cap counter in DrawInputAndButtons (Source/Core/src/Ui/SmatchetAiAssistantUi.cpp).
 - **#103** (partly done, effort S): Dictation with panel closed has no target (open panel + insert) in Source/Core/src/DictationInsertionRouter_Whisper.cpp / Source/Core/src/Ui/SmatchetAiAssistantUi.cpp.
 - **#104** (open, effort M): Add WhisperToggleMode tap-latch + 'Sending... (Esc to undo)' delay in Source/Plugins/Whisper/WhisperPlugin.cpp (+ TrackerConfig).
-- **#105** (partly done, effort M): Auto-open popup after 2+ ident chars, fuzzy rank, Up/Down/Tab/Esc in Source/Plugins/LuaConsole/LuaConsolePlugin.cpp DrawAutocompletePopup.
 - **#106** (open, effort L): Placeholder overlay + /clear,/model completion callback in Source/Core/src/Ui/SmatchetAiAssistantUi.cpp.
 - **#107** (partly done, effort S): Live recognised-frame count while pasting (only 'Callstack Frames' after process, :142) in AnnotateAnalysisUi_Window.cpp.
 

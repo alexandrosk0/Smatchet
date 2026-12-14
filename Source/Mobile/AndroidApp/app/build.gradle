@@ -2,6 +2,85 @@ plugins {
     id 'com.android.application'
 }
 
+// Robolectric's android-all runtime jar, resolved by Gradle rather than by
+// Robolectric's own MavenArtifactFetcher. That fetcher downloads from Maven Central
+// at test time into ~/.m2, outside the Gradle cache, and fails the test run when
+// Central answers 429 Too Many Requests (backlog: infra/2026-12-11-android-gradle-
+// cold-cache-maven-429). Resolving the jar here puts it in ~/.gradle/caches, which
+// CI restores. Robolectric reads it from the file writeRobolectricDepsProperties
+// writes and never falls back to the network: a jar missing there fails the test
+// run with "no artifacts found for <coordinate>".
+def robolectricVersion = '4.12.2'
+// Robolectric version -> emulated API level -> the android-all-instrumented version
+// that version's DefaultSdkProvider requests (4.12.2, API 34: Android 14, build
+// 10818077, preinstrumented version 6). A Robolectric bump or a new sdk pin in
+// robolectric.properties needs a row here, or configuration fails with the message
+// below rather than the tests failing on a missing jar.
+def robolectricAndroidAllVersions = [
+    '4.12.2': [34: '14-robolectric-10818077-i6'],
+]
+def robolectricSdk = {
+    def props = new Properties()
+    file('src/test/resources/robolectric.properties').withInputStream { props.load(it) }
+    def sdk = props.getProperty('sdk')?.trim()
+    if (!(sdk ==~ /[0-9]+/)) {
+        throw new GradleException("robolectric.properties: sdk must be a single API level, got '${sdk}'")
+    }
+    sdk as int
+}()
+def robolectricAndroidAllVersion = robolectricAndroidAllVersions[robolectricVersion]?.get(robolectricSdk)
+if (robolectricAndroidAllVersion == null) {
+    throw new GradleException("No android-all jar is mapped for Robolectric ${robolectricVersion} " +
+        "and sdk=${robolectricSdk}; add it to robolectricAndroidAllVersions in app/build.gradle " +
+        "(the version Robolectric's DefaultSdkProvider requests for that API level).")
+}
+
+configurations {
+    robolectricAndroidAll {
+        description = 'Robolectric android-all runtime jars, passed to tests via robolectric-deps.properties'
+        canBeConsumed = false
+        canBeResolved = true
+        transitive = false
+    }
+}
+
+def robolectricDepsProperties = layout.buildDirectory.file('robolectric/robolectric-deps.properties')
+
+// Writes the robolectric-deps.properties file that Robolectric's
+// PropertiesDependencyResolver reads: one `group:artifact:version` key per resolved
+// jar, valued with the jar's absolute path in the Gradle cache. No copy is made.
+def writeRobolectricDepsProperties = tasks.register('writeRobolectricDepsProperties') {
+    description = 'Maps each Robolectric android-all coordinate to its jar in the Gradle cache.'
+    def androidAll = configurations.robolectricAndroidAll.incoming.artifacts
+    def outFile = robolectricDepsProperties
+    inputs.files(androidAll.artifactFiles).withPropertyName('androidAllJars')
+    outputs.file(outFile).withPropertyName('robolectricDepsProperties')
+    doLast {
+        def props = new Properties()
+        androidAll.resolvedArtifacts.get().each { artifact ->
+            def id = artifact.id.componentIdentifier
+            if (!(id instanceof org.gradle.api.artifacts.component.ModuleComponentIdentifier)) {
+                throw new GradleException("robolectricAndroidAll: ${id.displayName} is not a module dependency")
+            }
+            def key = "${id.group}:${id.module}:${id.version}".toString()
+            if (props.setProperty(key, artifact.file.absolutePath) != null) {
+                throw new GradleException("robolectricAndroidAll: more than one jar for ${key}")
+            }
+        }
+        if (props.isEmpty()) {
+            throw new GradleException('robolectricAndroidAll resolved no jar')
+        }
+        // Properties.store escapes the ':' in the keys and the '\' in Windows paths.
+        // Its first line is a timestamp comment; drop it so the file is reproducible.
+        def text = new StringWriter()
+        props.store(text, null)
+        def lines = text.toString().readLines().findAll { !it.startsWith('#') }.sort()
+        def file = outFile.get().asFile
+        file.parentFile.mkdirs()
+        file.setText(lines.join('\n') + '\n', 'ISO-8859-1')
+    }
+}
+
 android {
     namespace 'com.smatchet.mobile'
     compileSdk 34
@@ -80,6 +159,17 @@ android {
         unitTests {
             includeAndroidResources = true
             returnDefaultValues = true
+            // Robolectric reads its android-all jar from the Gradle-resolved path in
+            // robolectric-deps.properties (see robolectricAndroidAll below) instead of
+            // downloading it itself, so the jar sits in the Gradle cache CI restores.
+            all { Test test ->
+                test.dependsOn(writeRobolectricDepsProperties)
+                test.inputs.file(robolectricDepsProperties)
+                    .withPropertyName('robolectricDepsProperties')
+                    .withPathSensitivity(PathSensitivity.NONE)
+                test.systemProperty('robolectric-deps.properties',
+                    robolectricDepsProperties.get().asFile.absolutePath)
+            }
         }
     }
 }
@@ -90,5 +180,6 @@ dependencies {
     // the APK. Robolectric supplies the Android runtime so the NativeActivity subclass
     // can be instantiated on the JVM (a bare `new` hits the android.jar "Stub!").
     testImplementation 'junit:junit:4.13.2'
-    testImplementation 'org.robolectric:robolectric:4.12.2'
+    testImplementation "org.robolectric:robolectric:${robolectricVersion}"
+    robolectricAndroidAll "org.robolectric:android-all-instrumented:${robolectricAndroidAllVersion}"
 }

@@ -738,10 +738,11 @@ void ShutdownApplication(BootstrapContext& ctx) {
     if (ctx.app && ctx.pluginHost) {
         ctx.app->ClearAutomationLogSinks();
         ctx.app->SetRuntimePluginHost(nullptr);
-        // The frame loop has stopped, so nothing drains the dispatcher any more. Release its queued
-        // tasks before OnStop joins the MCP pool: a pool worker blocked on one of them (a command
-        // marshalled to the UI thread in the last frame) would otherwise keep that join waiting.
-        ctx.app->mainThreadDispatcher.BeginShutdown();
+        // The frame loop has stopped. Mark the app closing before OnStop joins the MCP pool: an MCP
+        // ticket.set_field_bulk queues its unsent rows offline instead of sending each one (#2698), and
+        // the dispatcher's queued tasks are released, since a pool worker blocked on one of them (a
+        // command marshalled to the UI thread in the last frame) would otherwise keep that join waiting.
+        ctx.app->BeginClosing();
         ctx.pluginHost->OnStop();
     }
 

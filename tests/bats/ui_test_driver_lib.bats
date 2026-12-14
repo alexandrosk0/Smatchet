@@ -14,7 +14,8 @@
 # ui_test_require_fresh_exe (fresh / STALE exit 2 naming the newest offender
 # across the exe-linked trees only — not Source/Mobile or Source/UnrealPlugins —
 # with a drift pin on the exe-linked tests/support files /
-# SMATCHET_ALLOW_STALE_EXE / CI skip / relative exe path); ui_test_capture
+# SMATCHET_ALLOW_STALE_EXE / CI skip / relative exe path); ui_test_reap_lingering
+# (grace for a normal teardown, kill + warning after it, no-op off Windows); ui_test_capture
 # (wedge-proof against an inherited pipe, timeout -> 124, TERM-ignoring child
 # -> 137); the timeout-as-FAILED-row contract in a
 # migrated driver and scripts/dev/test-lua-error-log.sh; and an end-to-end run
@@ -488,6 +489,47 @@ EOF
     [ "$ELAPSED" -lt 20 ]
     grep -qx "RC=137" "$FIX/out"
     grep -qx TIMED_OUT "$FIX/out"
+}
+
+# _mk_win_stubs <polls-alive> — stub tasklist (lists Smatchet.exe for the first <polls-alive>
+# calls, or on every call when negative) and taskkill (logs its argv) in $FIX/bin.
+_mk_win_stubs() {
+    mkdir -p "$FIX/bin"
+    cat > "$FIX/bin/tasklist" <<STUB
+#!/usr/bin/env bash
+n=\$(( \$(cat "$FIX/polls" 2>/dev/null || echo 0) + 1 )); echo "\$n" > "$FIX/polls"
+if [ $1 -lt 0 ] || [ "\$n" -le $1 ]; then echo "Smatchet.exe  4242 Console  1  90,000 K"; else echo "INFO: No tasks are running"; fi
+STUB
+    printf '#!/usr/bin/env bash\necho "taskkill $*" >> "%s/taskkill.log"\n' "$FIX" > "$FIX/bin/taskkill"
+    chmod +x "$FIX/bin/tasklist" "$FIX/bin/taskkill"
+}
+
+@test "reap_lingering waits out a child's normal teardown without killing or warning" {
+    _mk_win_stubs 2
+    run env PATH="$FIX/bin:$PATH" bash -c '. "$1"; ui_test_reap_lingering 10' _ "$LIB"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ ! -e "$FIX/taskkill.log" ]
+    ! grep -q '::warning::' <<<"$output" || return 1
+}
+
+@test "reap_lingering kills a child still alive after the grace period, with a warning" {
+    _mk_win_stubs -1
+    run env PATH="$FIX/bin:$PATH" UI_TEST_TAG=launch-smoke bash -c '. "$1"; UI_TEST_RC=0; ui_test_reap_lingering 1' _ "$LIB"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'taskkill //F //IM Smatchet.exe //T' "$FIX/taskkill.log"
+    grep -q '^::warning::launch-smoke: a Smatchet.exe was still running 1s after the CLI returned (rc=0)' <<<"$output"
+}
+
+@test "reap_lingering is a no-op where tasklist / taskkill do not exist" {
+    mkdir -p "$FIX/nobin"
+    ln -s "$(command -v bash)" "$FIX/nobin/bash"
+    ln -s "$(command -v grep)" "$FIX/nobin/grep"
+    run env PATH="$FIX/nobin" "$FIX/nobin/bash" -c '. "$1"; ui_test_reap_lingering 5; echo rc=$?' _ "$LIB"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'rc=0' <<<"$output"
 }
 
 # ---------------------------------------------------------------------------

@@ -1,6 +1,7 @@
 #include "Views.h"
 
 #include "ConfigSaveWorker.h"
+#include "UiThreadAffinity.h"
 #include "ViewColumnsPure.h"
 
 #include <algorithm>
@@ -18,6 +19,9 @@ void Views::EnsureLoaded(const TrackerConfig& cfg) {
         // through the whole views/pane surface for no frame-time win. The REPEATING I/O this file
         // used to do — the read-modify-write in `Save()` below, which fired on every view
         // activation, i.e. every pane show/hide (#2026) — is what moved off-thread.
+        // The guard tells the runtime Pillar-2 gate (UiThreadAffinity) this read is the reviewed
+        // inline one, so it does not log a violation at every startup.
+        const UiThreadAffinity::ScopedAllowInlineRead allowInlineRead;
         Disk = ConfigManager::LoadPersistentViewsFromDisk();
         Loaded = true;
     }

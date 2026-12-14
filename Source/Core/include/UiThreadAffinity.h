@@ -31,4 +31,18 @@ bool IsOnUiThread();
 /// are still live; a follow-up hardens this to a debug-build assert once Slice 1b clears them.
 bool WarnIfOnUiThread(const char* context);
 
+/// RAII exemption for a reviewed `PILLAR2_INLINE` read: while one is alive on the calling
+/// thread, `WarnIfOnUiThread` stays silent and returns false on that thread only. For a
+/// documented one-shot sub-millisecond read that must stay synchronous (see
+/// `Views::EnsureLoaded`), so the runtime gate does not flag a read the static policy already
+/// accepted. Scope it tightly around that one call; nesting is allowed. Every other caller on
+/// the UI thread still warns.
+class ScopedAllowInlineRead {
+  public:
+    ScopedAllowInlineRead();
+    ~ScopedAllowInlineRead();
+    ScopedAllowInlineRead(const ScopedAllowInlineRead&) = delete;
+    ScopedAllowInlineRead& operator=(const ScopedAllowInlineRead&) = delete;
+};
+
 } // namespace UiThreadAffinity

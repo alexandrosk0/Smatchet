@@ -12,6 +12,8 @@
 #include "Ui/GestureKeys.h"
 #include "Ui/SmatchetSubmitKeys.h"
 #include "imgui.h"
+// SetKeyOwner (keeps the popup's keys from the editor). Must come before the ImGui macro below.
+#include "imgui_internal.h"
 #include "Ui/SmatchetDialogScope.h"
 #include "SmatchetLocalizedImGui.h"
 // Routes all ImGui::* calls in this TU through the localization/wrapper namespace.
@@ -197,18 +199,6 @@ static std::vector<std::string> BuildAutocompleteCandidates(const std::vector<st
     std::sort(out.begin(), out.end());
     out.erase(std::unique(out.begin(), out.end()), out.end());
     return out;
-}
-
-static bool AsciiCaseInsensitivePrefix(const std::string& s, const std::string& prefix) {
-    if (prefix.size() > s.size()) {
-        return false;
-    }
-    for (size_t i = 0; i < prefix.size(); ++i) {
-        if (std::tolower(static_cast<unsigned char>(s[i])) != std::tolower(static_cast<unsigned char>(prefix[i]))) {
-            return false;
-        }
-    }
-    return true;
 }
 
 } // namespace
@@ -520,31 +510,128 @@ void LuaConsolePlugin::ApplyErrorMarkersFromMessage(const std::string& errMsg) {
 
 void LuaConsolePlugin::ClearErrorMarkers() { luaEditor_.SetErrorMarkers(TextEditor::ErrorMarkers()); }
 
-void LuaConsolePlugin::DrawAutocompletePopup() {
-    if (!ImGui::BeginPopup("lua_ac")) {
+namespace {
+constexpr const char* kAcPopupId = "##lua_ac_popup";
+
+// Locks `key` for this frame so the text editor does not also act on a key the popup used.
+void ClaimKey(ImGuiKey key) { ImGui::SetKeyOwner(key, ImGuiKeyOwner_Any, ImGuiInputFlags_LockThisFrame); }
+} // namespace
+
+void LuaConsolePlugin::HandleAutocompleteKeys() {
+    if (!acState_.open || !luaEditor_.WasFocusedAtLastRender() || (acRows_.empty() && !acState_.manual)) {
         return;
     }
-    const std::string prefix = luaEditor_.GetWordUnderCursor();
-    const std::vector<std::string> candidates = BuildAutocompleteCandidates(scriptList_);
-    int shown = 0;
-    for (const auto& c : candidates) {
-        if (!prefix.empty() && !AsciiCaseInsensitivePrefix(c, prefix)) {
-            continue;
-        }
-        ImGui::PushID(shown);
-        if (ImGui::Selectable(c.c_str())) {
-            luaEditor_.SelectWordUnderCursor();
-            luaEditor_.DeleteSelection();
-            luaEditor_.InsertText(c);
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::PopID();
-        ++shown;
+    const ImGuiIO& io = ImGui::GetIO();
+    if (io.KeyCtrl || io.KeyAlt || io.KeyShift || io.KeySuper) {
+        return; // Shift+arrows select, Ctrl+Enter runs, Shift+Tab outdents: all stay the editor's
     }
-    if (shown == 0) {
+    lua_console_ac::KeyInput k;
+    k.up = ImGui::IsKeyPressed(ImGuiKey_UpArrow);
+    k.down = ImGui::IsKeyPressed(ImGuiKey_DownArrow);
+    k.tab = ImGui::IsKeyPressed(ImGuiKey_Tab);
+    k.enter = ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter);
+    k.esc = ImGui::IsKeyPressed(ImGuiKey_Escape);
+    const lua_console_ac::KeyOutcome out =
+        lua_console_ac::ResolveKeys(static_cast<int>(acRows_.size()), acState_.selected, acState_.navigated, k);
+    if (!out.consumeKeys) {
+        return;
+    }
+    if (k.up)
+        ClaimKey(ImGuiKey_UpArrow);
+    if (k.down)
+        ClaimKey(ImGuiKey_DownArrow);
+    if (k.tab)
+        ClaimKey(ImGuiKey_Tab);
+    if (k.enter) {
+        ClaimKey(ImGuiKey_Enter);
+        ClaimKey(ImGuiKey_KeypadEnter);
+    }
+    if (k.esc)
+        ClaimKey(ImGuiKey_Escape);
+    acState_.selected = out.selected;
+    acState_.navigated = out.navigated;
+    acScrollToSelected_ = out.action == lua_console_ac::KeyAction::Move;
+    if (out.action == lua_console_ac::KeyAction::Accept) {
+        luaEditor_.ReplaceTextBeforeCaret(acState_.lastPrefix.size(), acRows_[static_cast<size_t>(out.selected)]);
+        lua_console_ac::Dismiss(acState_);
+    } else if (out.action == lua_console_ac::KeyAction::Dismiss) {
+        lua_console_ac::Dismiss(acState_);
+    }
+}
+
+void LuaConsolePlugin::DrawAutocompletePopup() {
+    const bool want = acState_.open && (!acRows_.empty() || acState_.manual);
+    const bool isOpen = ImGui::IsPopupOpen(kAcPopupId);
+    if (acPopupWasOpen_ && !isOpen && acState_.open) {
+        lua_console_ac::Dismiss(acState_); // ImGui closed it (a click elsewhere): stay shut
+        acPopupWasOpen_ = false;
+        return;
+    }
+    if (want && !isOpen) {
+        ImGui::OpenPopup(kAcPopupId);
+    }
+    acPopupWasOpen_ = false;
+    if (!want && !isOpen) {
+        return;
+    }
+    bool caretValid = false;
+    const ImVec2 caret = luaEditor_.GetCaretScreenPosition(&caretValid);
+    if (caretValid) {
+        ImGui::SetNextWindowPos(ImVec2(caret.x, caret.y + 2.0f));
+    }
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
+                                   ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                                   ImGuiWindowFlags_AlwaysAutoResize;
+    if (!ImGui::BeginPopup(kAcPopupId, flags)) {
+        return;
+    }
+    if (!want) {
+        ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+        return;
+    }
+    acPopupWasOpen_ = true;
+    int accepted = -1;
+    if (acRows_.empty()) {
         ImGui::TextDisabled("(no matches)");
+    } else {
+        const float rowH = ImGui::GetTextLineHeightWithSpacing();
+        const int visible = (std::min)(static_cast<int>(acRows_.size()), lua_console_ac::kVisibleRows);
+        float textW = ImGui::CalcTextSize("Up/Down, Tab: insert, Esc: close").x;
+        for (const std::string& row : acRows_) {
+            textW = (std::max)(textW, ImGui::CalcTextSize(row.c_str()).x);
+        }
+        ImGui::BeginChild("##lua_ac_rows",
+                          ImVec2(textW + 2.0f * ImGui::GetStyle().FramePadding.x + ImGui::GetStyle().ScrollbarSize,
+                                 rowH * static_cast<float>(visible)),
+                          false, ImGuiWindowFlags_NoNav);
+        // A click on a row must not take focus: ButtonBehavior focuses the rows' child window on mouse-down,
+        // the editor then reads as unfocused next frame, Advance() closes the popup and the release that
+        // would insert the row never lands. NoFocus keeps the editor focused through the click.
+        ImGui::PushItemFlag(ImGuiItemFlags_NoFocus, true);
+        for (int i = 0; i < static_cast<int>(acRows_.size()); ++i) {
+            ImGui::PushID(i);
+            const bool sel = (i == acState_.selected);
+            // Raw: the rows are Lua identifiers (code), never UI text to translate; the width above is
+            // measured on the same untranslated text.
+            if (ImGui::SelectableRaw(acRows_[static_cast<size_t>(i)].c_str(), sel)) {
+                accepted = i;
+            }
+            if (sel && acScrollToSelected_) {
+                ImGui::SetScrollHereY();
+                acScrollToSelected_ = false;
+            }
+            ImGui::PopID();
+        }
+        ImGui::PopItemFlag();
+        ImGui::EndChild();
+        ImGui::TextDisabled("Up/Down, Tab: insert, Esc: close");
     }
     ImGui::EndPopup();
+    if (accepted >= 0) {
+        luaEditor_.ReplaceTextBeforeCaret(acState_.lastPrefix.size(), acRows_[static_cast<size_t>(accepted)]);
+        lua_console_ac::Dismiss(acState_);
+    }
 }
 
 LuaConsolePlugin::~LuaConsolePlugin() {
@@ -798,16 +885,28 @@ void LuaConsolePlugin::DrawEditorAndAutocomplete() {
     // See SmatchetThemedTextEditorPalette.h for the per-frame-cost
     // rationale (~84 bytes copy + 1 SetPalette per frame — negligible).
     luaEditor_.SetPalette(SmatchetTheme::GetThemedLuaConsolePalette());
+    HandleAutocompleteKeys();
     luaEditor_.Render("##lua_text_editor", ImVec2(-1.0f, editorH), false);
 
-    if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
-        ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Space)) {
-        ImGui::OpenPopup("lua_ac");
+    lua_console_ac::FrameInput in;
+    in.prefix = lua_console_ac::IdentifierPrefixBeforeCaret(luaEditor_.GetTextBeforeCaretInLine());
+    in.textChanged = luaEditor_.IsTextChanged();
+    in.caretMovedOnly = luaEditor_.IsCursorPositionChanged() && !in.textChanged;
+    in.editorFocused = luaEditor_.WasFocusedAtLastRender();
+    in.manualRequest = in.editorFocused && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Space);
+    in.now = ImGui::GetTime();
+    lua_console_ac::Advance(acState_, in);
+    if (acState_.open) {
+        acRows_ = lua_console_ac::RankCandidates(in.prefix, BuildAutocompleteCandidates(scriptList_));
+        acState_.selected = acRows_.empty() ? 0 : (std::min)(acState_.selected, static_cast<int>(acRows_.size()) - 1);
+    } else {
+        acRows_.clear();
     }
     DrawAutocompletePopup();
 
     ImGui::Spacing();
-    ImGui::TextDisabled("Ctrl+Enter or F5: run. Ctrl+Space: autocomplete. Lua errors from Run may mark lines when a "
+    ImGui::TextDisabled("Ctrl+Enter or F5: run. Ctrl+Space: autocomplete (also opens as you type). Lua errors from Run "
+                        "may mark lines when a "
                         ":line: is present.");
 }
 

@@ -60,6 +60,7 @@ const PrefsSectionDesc kSections[] = {
     {"editing.work_log_templates", "editing", "Work log templates", SaveSemantics::Autosave},
     {"editing.quick_comments", "editing", "Quick comments", SaveSemantics::Autosave},
     {"editing.annotate_comments", "editing", "Annotate comments", SaveSemantics::Autosave},
+    {"editing.description_templates", "editing", "Description templates", SaveSemantics::Autosave},
 #if defined(SMATCHET_EMBEDDED_IN_UNREAL)
     {"editing.quick_create", "editing", "Unreal quick create", SaveSemantics::Autosave},
 #endif
@@ -325,6 +326,10 @@ const PrefsSettingDesc kSettings[] = {
     // -- editing.annotate_comments (was: Fields Inputs tab) ------------------
     {"editing.annotate_comments.list", "editing.annotate_comments", "Annotate Quick Comments",
      "fields inputs annotate quick comment"},
+
+    // -- editing.description_templates ---------------------------------------
+    {"editing.description_templates.list", "editing.description_templates", "New issue description templates",
+     "template description new issue quick create project"},
 
 #if defined(SMATCHET_EMBEDDED_IN_UNREAL)
     // -- editing.quick_create (was: Unreal tab) ------------------------------

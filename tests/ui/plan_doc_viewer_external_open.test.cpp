@@ -21,6 +21,7 @@
 #include "SmatchetPlanDocViewerUi.h"
 #include "SmatchetToast.h"
 #include "SmatchetUiSession.h"
+#include "Ui/SmatchetFileDrop.h"
 
 #include "imgui.h"
 #include "imgui_internal.h" // ImGuiWindow, FindWindowByName — proven real-window probe
@@ -213,6 +214,36 @@ void RegisterDropMarkdownOnly(ImGuiTestEngine* engine) {
     };
 }
 
+// Through the drop seam (Ui/SmatchetFileDrop.h), as the standalone GLFW drop callback posts it: the
+// drop waits for the next frame, no drop zone claims it, and SmatchetUI::Draw hands it to the Plan Docs
+// viewer at the end of that frame. The point lies outside the window, so no zone could take it.
+void RegisterDropThroughSeamUnclaimed(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "PlanDocViewerExternalOpen", "Drop_ThroughSeam_UnclaimedOpensPlanDocs");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const std::string mdPath = WriteTempMarkdownFile();
+        if (mdPath.empty()) {
+            ctx->LogInfo("SKIP: could not write a temp .md file for the drop probe");
+            return;
+        }
+        SmatchetToastManager& toasts = SmatchetToastManager::Instance();
+        toasts.ClearHistory();
+        g_ui.showPlanDocViewer = false;
+
+        std::vector<std::string> dropped;
+        dropped.push_back(mdPath);
+        dropped.push_back("C:/x/notes.txt");
+        smatchet::ui::PostFileDrop(dropped, -50.0f, -50.0f);
+        IM_CHECK_NO_RET(!g_ui.showPlanDocViewer); // nothing happens before a frame runs
+        ctx->Yield(2);
+
+        IM_CHECK_NO_RET(g_ui.showPlanDocViewer);
+        IM_CHECK_EQ_NO_RET(static_cast<int>(toasts.History().size()), 1); // the .txt was not opened
+        g_ui.showPlanDocViewer = false;
+        toasts.DismissAllLive();
+        ctx->Yield();
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterPlanDocViewerExternalOpenTests(ImGuiTestEngine* engine) {
@@ -220,6 +251,7 @@ extern "C" void SmatchetRegisterPlanDocViewerExternalOpenTests(ImGuiTestEngine* 
     RegisterDropAllRejected(engine);
     RegisterDropMixed(engine);
     RegisterDropMarkdownOnly(engine);
+    RegisterDropThroughSeamUnclaimed(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

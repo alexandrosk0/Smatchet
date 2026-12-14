@@ -26,6 +26,12 @@ namespace SubprocessCapturePure {
 /// quotes and the backslash runs that precede them.
 std::string QuoteArgvWindows(const std::string& arg);
 
+/// A Windows command line: QuoteArgvWindows(argv0) then each of `args`
+/// quoted the same way, space-separated, so argv[0..] round-trip through
+/// CommandLineToArgvW in the child. Byte-transparent (UTF-8 or ANSI in,
+/// same encoding out).
+std::string BuildCommandLineWindows(const std::string& argv0, const std::vector<std::string>& args);
+
 /// Quote a single argv element per POSIX shell rules using single-quote
 /// wrapping. Single quotes are escaped via the `'\''` trick. Used for
 /// diagnostic logging on POSIX — the real exec path uses execvp() with

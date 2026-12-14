@@ -65,10 +65,17 @@ if [ -n "$OUTLOG" ]; then
     echo "  outLog: $OUTLOG_RELATIVE (confined under \$SMATCHET_USER_DATA/ui-tests/; copied to $OUTLOG after the run)"
 fi
 
-RAW_OUTPUT="$(SMATCHET_TEST_JIRA_BACKEND_FIXTURE="$FIXTURE" \
+# ui_test_capture (lib/ui-test-driver.sh): output goes to a FILE under `timeout -k5`, so a --spawn
+# child that outlives the CLI cannot hold a `$(...)` pipe open forever (infra
+# 2026-12-11-bucket-e-timeout-520-does-not-bound-spawn-child). A killed run prints no envelope and
+# fails below like any other. Override the bound via UI_TEST_TIMEOUT.
+# 240 s: the CLI's own deadline (600 frames -> 40 s) plus its ready / dispatch / quit bounds is ~134 s.
+RUN_TIMEOUT="${UI_TEST_TIMEOUT:-240}"
+SMATCHET_TEST_JIRA_BACKEND_FIXTURE="$FIXTURE" ui_test_capture "$RUN_TIMEOUT" \
     "$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes \
     "${OUTLOG_ARG[@]}" \
-    --mcp-port="$TEST_PORT" 2>&1 || true)"
+    --mcp-port="$TEST_PORT"
+RAW_OUTPUT="$UI_TEST_OUTPUT"
 
 echo "$RAW_OUTPUT" | tail -40
 

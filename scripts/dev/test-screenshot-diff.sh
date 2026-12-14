@@ -50,16 +50,18 @@
 #   continue-on-error job (the only way a broken-lane signal escapes the mask).
 #
 # Per-scenario verdict report (masked-step reporting):
-#   The CI step that runs this driver is continue-on-error BY DESIGN (llvmpipe
-#   captures are not authoritative against per-developer GPU goldens), but a
-#   TOTAL mask discards the pass/fail signal rather than downgrading it: a golden
+#   The CI step that runs this driver is continue-on-error so the reporting steps
+#   always run; its blocking verdict is read from this report by a separate step
+#   (scripts/dev/check-bucket-c-golden-gate.sh, blocking since 2026-12-11 once all
+#   goldens were CI-native). Before that the mask was TOTAL, and a total mask
+#   discards the pass/fail signal rather than downgrading it: a golden
 #   that is stale for a perfectly deterministic reason — a deliberate UI change
 #   nobody regenerated for — reads exactly like a clean run, so goldens rot
 #   silently (tooling 2026-08-06 bucket-c-golden-mask-hides-stale-goldens; seven
 #   stale goldens, none of which ever produced a signal). When
 #   SMATCHET_GOLDEN_REPORT_FILE is set this driver writes one TAB-separated row
 #   per scenario REGARDLESS of verdict, so the reporting CI step can surface it
-#   without gaining the power to block the lane:
+#   and the gate step can block on it:
 #     <scenario>\t<verdict>\t<linf>\t<tolerance>\t<golden-date-iso>\t<golden-age-days>
 #   verdict ∈ pass | fail | fail-assert | bootstrap | missing-capture |
 #   spawn-failed. `fail` is a failing image diff; `fail-assert` is a scenario
@@ -78,6 +80,10 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
+
+# ui_test_capture: the wedge-proof, bounded run of each --spawn scenario (below).
+# shellcheck source=scripts/dev/lib/ui-test-driver.sh
+. scripts/dev/lib/ui-test-driver.sh
 
 EXE="${SMATCHET_EXE:-build/ninja-iter-msvc/Smatchet.exe}"
 PY="${PYTHON:-python}"
@@ -277,14 +283,25 @@ run_scenario() {
     # 20 warm-up frames keeps the docking + palette layout settled before the
     # screenshot trigger. Frames argument feeds the spawn-mode timeout calc
     # but also bounds the scenario's internal warm-up via --warmupFrames.
+    # ui_test_capture writes the output to a FILE under `timeout -k5`: through a `$(...)` pipe, a
+    # --spawn child that outlives the CLI holds the capture open forever (infra
+    # 2026-12-11-bucket-e-timeout-520-does-not-bound-spawn-child). 240 s covers the CLI's own
+    # deadline (20 frames -> 30 s) plus its ready / dispatch / quit bounds (~94 s). A killed run
+    # prints no envelope and reports spawn-failed below. Override via SMATCHET_SCENARIO_TIMEOUT.
     local out
-    out=$("${iso_env[@]}" "$EXE" cmd scenario.run \
+    ui_test_capture "${SMATCHET_SCENARIO_TIMEOUT:-240}" "${iso_env[@]}" "$EXE" cmd scenario.run \
         --name="$scen" \
         --frames=20 \
         --warmupFrames=16 \
         --screenshotPath="$captured" \
         --mcp-port="$TEST_PORT" \
-        --spawn --yes 2>&1 || true)
+        --spawn --yes
+    out="$UI_TEST_OUTPUT"
+    # A killed run leaves its --spawn child holding $TEST_PORT, which would fail every later
+    # scenario as spawn-failed. Reap it where taskkill exists (the Windows CI runner).
+    if ui_test_timed_out && command -v taskkill >/dev/null 2>&1; then
+        taskkill //F //IM Smatchet.exe //T >/dev/null 2>&1 || true
+    fi
     echo "$out" | tail -20
 
     # Deterministic poll: the JSON outPath fires from OnFinish, while the

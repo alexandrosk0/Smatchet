@@ -11,6 +11,24 @@
 > auto-fixed. User-visible product defects should be elevated to GitHub Issues
 > (ADR-0014); the rest is tech-debt. Newest batch on top.
 
+## Reconcile (2026-12-11) — NOT a batch; the frontier is unchanged
+
+**Reconcile.** `historical-review-ledger-reconcile.sh --reconcile` (develop at `bafdbbdaf`) read 67 open
+rows (one per PR) and marked 2 likely superseded: #2461 (F72) and #2465 (F76, F77). Both are false positives. Each
+plan moved from `docs/plans/active/` to `docs/plans/shipped/` when it shipped, so the script finds no
+surviving line at the old path. The cited lines are still there in the shipped copies:
+`docs/plans/shipped/input-ux-w3-grid-spreadsheet.md:17` (line 16 at #2461's merge) still calls #2439 open (it merged 2026-11-21), and the
+#2465 lines 288 and 481 (the `AppController.h` pins and the lowercase `"plane"` key note) each match
+exactly one line of `docs/plans/shipped/input-ux-w3-filter-without-jql.md` (now 289 and 482). All three stay open. Every
+one of the 67 rows also carries the `closed-issue/develop mention` dedup hint, because the batch commit
+that recorded each finding put `#<pr>` on develop; the hint does not separate anything here.
+
+**Probe gap.** The supersession probe follows the cited path only, not a plan archive move. A plan
+finding whose plan shipped reads as superseded until someone opens the shipped copy. Filed as
+[`categories/tooling/2026-12-11-historical-review-reconcile-misreads-plan-archive-moves.md`](categories/tooling/2026-12-11-historical-review-reconcile-misreads-plan-archive-moves.md).
+
+**Live open findings.** No row dropped; 67 open rows remain, the same rows the 2026-12-06 reconcile and Batch 32 left open. The next sweep resumes after Batch 32.
+
 ## Batch 32 — #2655–#2676 + late #2627, #2631, #2642, #2643 (19-unit sweep, 2026-12-08) — 0 fixed, 1 open
 
 Coverage: **19 PRs as 19 units — 14 reviewed (1 with findings, 13 clean), 5 with no review surface, 0 fully superseded, 0 errored, 0 died.** Net: **0 CRITICAL, 0 HIGH, 0 MEDIUM, 1 LOW** (1 finding, 0 `userVisible`, so no Issues filed). **The frontier is now #1–#2676 contiguous for PRs merged when the work-list was cut (2026-12-08, develop at `eb1027e66`); the next sweep resumes from #2677, plus #2585, #2635, #2648, #2656, #2662, #2663, #2665 and #2667 (open below the frontier at the cut).**

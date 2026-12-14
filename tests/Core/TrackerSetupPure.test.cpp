@@ -232,3 +232,86 @@ TEST_CASE("ApplyVerifiedSaveUnlock: refuses every unverified path and mutates no
         CHECK_FALSE(cfg.BackendHasBeenReachable);
     }
 }
+
+// INPUT_UX_AUDIT #76: the disabled Connect / Test connection tooltip names the first blank
+// required field. It must agree with CredentialFieldsComplete, or the button would be enabled
+// with a field missing (or disabled with nothing to name).
+TEST_CASE("FirstMissingCredentialField: names the first blank field per backend, in row order") {
+    TrackerConfig jira;
+    jira.TrackerType = "Jira";
+    CHECK(TrackerSetupPure::FirstMissingCredentialField(jira) == "domain");
+    jira.Domain = "example.atlassian.net";
+    CHECK(TrackerSetupPure::FirstMissingCredentialField(jira) == "api_token");
+    jira.ApiToken = "t";
+    CHECK(TrackerSetupPure::FirstMissingCredentialField(jira).empty()); // Email is not required
+
+    TrackerConfig plane;
+    plane.TrackerType = "Plane";
+    CHECK(TrackerSetupPure::FirstMissingCredentialField(plane) == "plane_url");
+    plane.PlaneUrl = "https://plane.example";
+    CHECK(TrackerSetupPure::FirstMissingCredentialField(plane) == "plane_workspace");
+    plane.PlaneWorkspaceSlug = "ws";
+    CHECK(TrackerSetupPure::FirstMissingCredentialField(plane) == "plane_api_key");
+    plane.PlaneApiKey = "k";
+    CHECK(TrackerSetupPure::FirstMissingCredentialField(plane).empty());
+
+    TrackerConfig gh;
+    gh.TrackerType = "GitHub";
+    CHECK(TrackerSetupPure::FirstMissingCredentialField(gh) == "github_pat");
+    gh.GitHubPat = "p";
+    CHECK(TrackerSetupPure::FirstMissingCredentialField(gh) == "github_owner");
+    gh.GitHubOwner = "o";
+    CHECK(TrackerSetupPure::FirstMissingCredentialField(gh) == "github_repo");
+    gh.GitHubRepo = "r";
+    CHECK(TrackerSetupPure::FirstMissingCredentialField(gh).empty());
+
+    TrackerConfig linear;
+    linear.TrackerType = "Linear";
+    CHECK(TrackerSetupPure::FirstMissingCredentialField(linear) == "linear_api_key");
+    linear.LinearApiKey = "k";
+    CHECK(TrackerSetupPure::FirstMissingCredentialField(linear) == "linear_team");
+    linear.LinearTeamId = "id"; // either team id or team key will do
+    CHECK(TrackerSetupPure::FirstMissingCredentialField(linear).empty());
+    linear.LinearTeamId.clear();
+    linear.LinearTeamKey = "ENG";
+    CHECK(TrackerSetupPure::FirstMissingCredentialField(linear).empty());
+}
+
+TEST_CASE("FirstMissingCredentialField: empty exactly when CredentialFieldsComplete") {
+    const char* backends[] = {"Jira", "Plane", "GitHub", "Linear", "jira", ""};
+    for (const char* backend : backends) {
+        // Every subset of a backend's fields, through one bit per field set.
+        for (int mask = 0; mask < 32; ++mask) {
+            TrackerConfig cfg;
+            cfg.TrackerType = backend;
+            const std::string v = "x";
+            cfg.Domain = (mask & 1) ? v : std::string();
+            cfg.ApiToken = (mask & 2) ? v : std::string();
+            cfg.PlaneUrl = (mask & 1) ? v : std::string();
+            cfg.PlaneWorkspaceSlug = (mask & 2) ? v : std::string();
+            cfg.PlaneApiKey = (mask & 4) ? v : std::string();
+            cfg.GitHubPat = (mask & 1) ? v : std::string();
+            cfg.GitHubOwner = (mask & 2) ? v : std::string();
+            cfg.GitHubRepo = (mask & 4) ? v : std::string();
+            cfg.LinearApiKey = (mask & 1) ? v : std::string();
+            cfg.LinearTeamId = (mask & 8) ? v : std::string();
+            cfg.LinearTeamKey = (mask & 16) ? v : std::string();
+            CAPTURE(backend);
+            CAPTURE(mask);
+            CHECK(TrackerSetupPure::FirstMissingCredentialField(cfg).empty() ==
+                  TrackerSetupPure::CredentialFieldsComplete(cfg));
+        }
+    }
+}
+
+// INPUT_UX_AUDIT #83: "Skip for now (read-only)" lifts the first-run menu lock for the session
+// without latching BackendHasBeenReachable.
+TEST_CASE("FirstRunMenuLocked: locked only before the first connection and before a skip") {
+    TrackerConfig cfg;
+    CHECK(TrackerSetupPure::FirstRunMenuLocked(cfg, false));
+    CHECK_FALSE(TrackerSetupPure::FirstRunMenuLocked(cfg, true));
+    CHECK_FALSE(cfg.BackendHasBeenReachable); // the skip is read, never written into cfg
+    cfg.BackendHasBeenReachable = true;
+    CHECK_FALSE(TrackerSetupPure::FirstRunMenuLocked(cfg, false));
+    CHECK_FALSE(TrackerSetupPure::FirstRunMenuLocked(cfg, true));
+}

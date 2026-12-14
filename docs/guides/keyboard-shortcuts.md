@@ -160,6 +160,7 @@ focus:
 | Long-text editor | `Ctrl+Enter` | Save |
 | Long-text editor | `Esc` | Cancel, also with the caret in the text (asks before discarding unsaved changes). Unsaved changes are kept per issue and field, and come back when the editor opens on it again (**Use saved text** drops them) |
 | Long-text editor | `Ctrl+P` | Cycle Edit / Split / Preview |
+| New Issue row / Quick Create description | `Ctrl+P` | Show the rendered preview in place of the box, and back (caret and text kept) |
 | Assistant | `Esc` while a reply is coming in | Stop the reply. The message box keeps the caret and what you typed |
 | Assistant | `Esc` in the message box | Leave the box, keeping the text, and go back to where you were |
 | Offline queue | `Enter` on a **Conflict** (or **Held**) row | Open the merge-conflict resolver |
@@ -175,6 +176,7 @@ focus:
 | Views dashboard | `Enter` in the views search box | Open the first view listed (the best match); with nothing typed, nothing happens. The tooltip over the box and the grid header's view selector name the `view.next` / `view.previous` keys |
 | Annotate | `Ctrl+Enter` in the callstack box | Process |
 | Scripts & Actions | `Ctrl+Enter` or `F5` | Run the open script (the row's **Run** / **Run on selected** button) |
+| Scripts & Actions editor | Type two or more letters of a name, or `Ctrl+Space` | Open the suggestion list under the caret. It matches letters in order (`tstr` finds `tostring`) and lists names that contain what you typed first. While it is open: `Up` / `Down` move (and wrap), `Tab` inserts the highlighted name, `Enter` inserts it only after you moved with `Up` / `Down` (otherwise it starts a new line), `Esc` closes it until the next word. `Shift`+arrows, `Shift+Tab` and `Ctrl`+key chords stay the editor's own |
 | Dictation overlay | `Esc` while recording | Cancel: the clip is dropped, nothing is transcribed or typed |
 | Customize Toolbar | `Ctrl+Enter` | Save |
 | Customize Toolbar | `Esc` | Cancel, when nothing is changed. With an edit made (a field, a move or a removal), the first `Esc` only leaves the field; with no field to leave, `Esc` (like **Cancel**) asks "Discard changes?", where `Esc` keeps the edits |

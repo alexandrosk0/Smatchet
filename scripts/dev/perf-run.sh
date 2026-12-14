@@ -142,10 +142,16 @@ rm -f "$ABS_OUT"
 # step-3 run: scenarios printed ok:true JSON, then set -e killed this script on
 # the CLI's exit code and the workflow counted them as run_failures). Tolerate
 # rc!=0 iff the envelope carries a usable data block.
+#
+# stdout goes to a FILE, not a `$(...)` pipe: the --spawn child inherits the CLI's stdout handle,
+# and one that outlives the CLI would hold the pipe open and wedge this script (infra
+# 2026-12-11-bucket-e-timeout-520-does-not-bound-spawn-child).
 rc=0
 spawn_err="$(mktemp)"
-trap 'rm -f "$spawn_err"' EXIT
-spawn_out="$("$EXE" cmd scenario.run --name="$SCENARIO_ID" --frames="$FRAMES" --spawn --yes 2>"$spawn_err")" || rc=$?
+spawn_stdout="$(mktemp)"
+trap 'rm -f "$spawn_err" "$spawn_stdout"' EXIT
+"$EXE" cmd scenario.run --name="$SCENARIO_ID" --frames="$FRAMES" --spawn --yes >"$spawn_stdout" 2>"$spawn_err" </dev/null || rc=$?
+spawn_out="$(cat "$spawn_stdout")"
 
 if ! printf '%s' "$spawn_out" | python -c "
 import json, sys

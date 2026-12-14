@@ -62,6 +62,16 @@
 #       2026-08-18-test-lua-error-log-spawn-child-wedges-command-substitution);
 #       a file has no reader to block. Without `timeout` on PATH it warns and
 #       runs unguarded (the redirect alone still closes the wedge).
+#       On a timeout it prints one `[<driver>] WARN: hard timeout ...` line to
+#       stderr, so a hang reads as a timeout in the log instead of as silence.
+#       `timeout` kills only <cmd>: a `--spawn` child it left running is the
+#       caller's to reap (CI: `taskkill //F //IM Smatchet.exe //T`; infra
+#       2026-12-11-bucket-e-timeout-520-does-not-bound-spawn-child).
+#   ui_test_reap_lingering [grace-secs]
+#       Windows CI only (a no-op without tasklist/taskkill). The --spawn CLI posts
+#       app.quit and returns without waiting for its child, so give a healthy child
+#       <grace-secs> (default 10) to finish tearing down; any Smatchet.exe still
+#       running after that is force-killed with its tree and a ::warning:: names it.
 #   ui_test_timed_out
 #       True when the last ui_test_capture hit its timeout (exit 124, or 137
 #       after the -k KILL) — callers report it as a FAILED row.
@@ -107,7 +117,8 @@ _UI_TEST_EXE_SOURCES=(Source/Core Source/Plugins Source/Standalone tests/ui
 # Seed for a configured profile (see ui_test_isolate_home --seed).
 UI_TEST_SEED_CONFIG='{"read_only_mode": false, "whisper_setup_completed": true, "backend_has_been_reachable": true}'
 
-_ui_test_tag() { basename "$0" .sh; }
+# UI_TEST_TAG names the caller in log lines where $0 is meaningless (a workflow step's temp script).
+_ui_test_tag() { if [ -n "${UI_TEST_TAG:-}" ]; then printf '%s\n' "$UI_TEST_TAG"; else basename "$0" .sh; fi; }
 
 ui_test_require_fresh_exe() {
     local exe="$1" tag exe_dir exe_abs out rc preset src
@@ -198,6 +209,9 @@ ui_test_capture() {
     out_file="$(mktemp 2>/dev/null || echo "${TMPDIR:-/tmp}/smatchet-ui-test-capture-$$")"
     if command -v timeout >/dev/null 2>&1; then
         timeout -k 5 "$secs" "$@" >"$out_file" 2>&1 </dev/null || UI_TEST_RC=$?
+        if ui_test_timed_out; then
+            echo "[$(_ui_test_tag)] WARN: hard timeout — '$*' ran past ${secs}s and was killed (exit $UI_TEST_RC)." >&2
+        fi
     else
         echo "[$(_ui_test_tag)] WARN: 'timeout' not found — running without a wall-clock guard." >&2
         "$@" >"$out_file" 2>&1 </dev/null || UI_TEST_RC=$?
@@ -206,6 +220,22 @@ ui_test_capture() {
     # An orphaned grandchild may still hold the file open (Windows refuses the
     # delete then); a leftover temp file is harmless, a failed driver is not.
     rm -f "$out_file" 2>/dev/null || true
+    return 0
+}
+
+_ui_test_smatchet_running() { tasklist //FI "IMAGENAME eq Smatchet.exe" //NH 2>/dev/null | grep -qi 'smatchet\.exe'; }
+
+ui_test_reap_lingering() {
+    local grace="${1:-10}" waited=0
+    command -v tasklist >/dev/null 2>&1 && command -v taskkill >/dev/null 2>&1 || return 0
+    while _ui_test_smatchet_running && [ "$waited" -lt "$grace" ]; do
+        sleep 1
+        waited=$((waited + 1))
+    done
+    if _ui_test_smatchet_running; then
+        taskkill //F //IM Smatchet.exe //T >/dev/null 2>&1 || true
+        echo "::warning::$(_ui_test_tag): a Smatchet.exe was still running ${grace}s after the CLI returned (rc=${UI_TEST_RC:-?}); killed it with its tree."
+    fi
     return 0
 }
 

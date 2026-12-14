@@ -19,6 +19,10 @@ struct FieldEditResult {
     /// pipeline flattens the mutation's TrackerError (N12 item 13b). Local-validation errors
     /// keep the default false — they are never offline-queueable.
     bool ErrorTransient = false;
+    /// The mutation was cancelled (TrackerErrorKind::Cancelled: the app-lifetime shutdown token stops a request, or its
+    /// retry, before it is sent). Queued like a transient failure: a field edit replaces the value and replay checks
+    /// the conflict base, so sending it again is safe even when an earlier, failed attempt may have landed.
+    bool ErrorCancelled = false;
     std::unordered_map<std::string, std::string> UpdatedDisplayValues;
 };
 

@@ -17,6 +17,7 @@
 
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
+#include "Commands/IAppThreading.h"
 #include "Commands/IMainThreadPoster.h"
 #include "Sync/SyncSessionStats.h"
 
@@ -300,7 +301,14 @@ struct FakeMutations : IAppTicketMutations {
     TrackerConnectivityState GetLastTrackerConnectivityState() const override {
         return TrackerConnectivityState::AuthenticatedReachable;
     }
-    bool IsShuttingDown() const override { return false; }
+    /// The quit lands after this many rows were sent (-1: never), as a bulk job sees it between rows.
+    int ShutdownAfterSends = -1;
+    std::vector<std::string> SentIds;              ///< SubmitFieldEditOrQueue calls, in order
+    std::vector<std::string> QueuedWithoutSending; ///< QueueFieldEditWithoutSending calls, in order
+    std::string QueueOnlyRefusal;                  ///< non-empty: QueueFieldEditWithoutSending refuses with it
+    bool IsShuttingDown() const override {
+        return ShutdownAfterSends >= 0 && static_cast<int>(SentIds.size()) >= ShutdownAfterSends;
+    }
     // A copy the caller owns: a handler that let the handle go before reading the field reads freed memory.
     std::shared_ptr<const TrackerField> FindFieldSnapshotById(const std::string& fieldId) const override {
         if (fieldId == "status") {
@@ -326,8 +334,18 @@ struct FakeMutations : IAppTicketMutations {
                                                      const std::vector<std::string>& values) override {
         LastEditIssue = issueId;
         LastEditValues = values;
+        SentIds.push_back(issueId);
         return Outcome(EditOutcome, "edit rejected");
     }
+    PendingActionSubmitResult QueueFieldEditWithoutSending(const PendingActionTarget&, const std::string& issueId,
+                                                           const TrackerField&,
+                                                           const std::vector<std::string>&) override {
+        QueuedWithoutSending.push_back(issueId);
+        return QueueOnlyRefusal.empty() ? Outcome(PendingActionSubmitResult::Kind::Queued, "")
+                                        : Outcome(PendingActionSubmitResult::Kind::Failed, QueueOnlyRefusal.c_str());
+    }
+    std::vector<UnrunFieldEditJob> UnrunJobs; ///< StashUnrunFieldEdits calls, in order
+    void StashUnrunFieldEdits(UnrunFieldEditJob job) override { UnrunJobs.push_back(std::move(job)); }
     PendingActionSubmitResult SubmitOrQueueComment(const PendingActionTarget&, const std::string&,
                                                    const std::string&) override {
         return Outcome(CommentOutcome, "comment rejected");
@@ -471,6 +489,23 @@ struct NoFrameLoopPoster : IMainThreadPoster {
             OnPump();
         }
     }
+};
+
+// A command thread that is not the UI thread (the MCP / CLI-server shape): ticket.set_field_bulk runs its rows inline.
+struct OffUiThreading : IAppThreading {
+    bool IsOnUiThread() const override { return false; }
+    void PostToMainThread(std::function<void()> fn) override { fn(); }
+    void LaunchBackgroundTask(std::function<void()> task) override { task(); }
+};
+
+// The palette / Lua-action shape: on the UI thread with a frame loop, so ticket.set_field_bulk hands its rows to a
+// worker. The launched task is kept, so a test can destroy it unrun the way a quit that came first does.
+struct HeldTaskThreading : IAppThreading {
+    std::function<void()> Held;
+    bool IsOnUiThread() const override { return true; }
+    bool HasFrameLoop() const override { return true; }
+    void PostToMainThread(std::function<void()>) override {}
+    void LaunchBackgroundTask(std::function<void()> task) override { Held = std::move(task); }
 };
 
 CommandContext AutomationCtx(bool confirmed = false, bool dryRun = false) {
@@ -1143,6 +1178,126 @@ TEST_CASE("ticket.* mutations — catalog lookup, dry-run diff, worklog formatti
         const CommandResult fail = reg.Dispatch("ticket.create", args, yes);
         REQUIRE_FALSE(fail.Ok);
         CHECK(fail.Error.Code == ErrorCode::BackendError);
+    }
+}
+
+// #2697: a quit mid-job must not lose the rows not sent yet. They go to the offline queue with no network request, in
+// order, and replay on the next start; a row the queue refuses is reported as failed with the reason, never skipped.
+TEST_CASE("ticket.set_field_bulk — a quit queues the rows not sent yet, in order, without sending them") {
+    FakeMutations mut;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterTicketMutationCommands(reg, mut);
+    OffUiThreading threading;
+    CommandContext ctx = AutomationCtx(/*confirmed*/ true);
+    ctx.Threading = &threading;
+    const nlohmann::json args = {{"ids", nlohmann::json::array({"PROJ-1", "PROJ-2", "PROJ-3", "PROJ-4"})},
+                                 {"field", "status"},
+                                 {"value", "Done"}};
+
+    SUBCASE("rows after the quit are queued in order and none of them is sent") {
+        mut.ShutdownAfterSends = 1;
+        const CommandResult r = reg.Dispatch("ticket.set_field_bulk", args, ctx);
+        REQUIRE(r.Ok);
+        CHECK(mut.SentIds == std::vector<std::string>{"PROJ-1"});
+        CHECK(mut.QueuedWithoutSending == std::vector<std::string>{"PROJ-2", "PROJ-3", "PROJ-4"});
+        const nlohmann::json& rows = (*r.Data)["rows"];
+        REQUIRE(rows.size() == 4);
+        CHECK(rows[0]["state"] == "saved");
+        for (std::size_t i = 1; i < rows.size(); ++i) {
+            CHECK(rows[i]["state"] == "queued");
+            CHECK(rows[i]["offlineId"] == 42);
+        }
+        CHECK((*r.Data)["saved"] == 1);
+        CHECK((*r.Data)["queued"] == 3);
+        CHECK((*r.Data)["skipped"] == 0);
+    }
+    SUBCASE("a quit before the first row queues every row and sends none") {
+        mut.ShutdownAfterSends = 0;
+        const CommandResult r = reg.Dispatch("ticket.set_field_bulk", args, ctx);
+        REQUIRE(r.Ok);
+        CHECK(mut.SentIds.empty());
+        CHECK(mut.QueuedWithoutSending == std::vector<std::string>{"PROJ-1", "PROJ-2", "PROJ-3", "PROJ-4"});
+        CHECK((*r.Data)["queued"] == 4);
+    }
+    SUBCASE("a row the queue refuses (read-only mode, a field it cannot hold) is failed with the reason") {
+        mut.ShutdownAfterSends = 2;
+        mut.QueueOnlyRefusal = "Read-only mode is enabled in Preferences.";
+        const CommandResult r = reg.Dispatch("ticket.set_field_bulk", args, ctx);
+        REQUIRE(r.Ok);
+        CHECK(mut.SentIds == std::vector<std::string>{"PROJ-1", "PROJ-2"});
+        CHECK(mut.QueuedWithoutSending == std::vector<std::string>{"PROJ-3", "PROJ-4"});
+        const nlohmann::json& rows = (*r.Data)["rows"];
+        REQUIRE(rows.size() == 4);
+        CHECK(rows[2]["state"] == "failed");
+        CHECK(rows[2]["message"].get<std::string>().find("Read-only mode") != std::string::npos);
+        CHECK((*r.Data)["failed"] == 2);
+        CHECK((*r.Data)["skipped"] == 0);
+    }
+    SUBCASE("a row planning skipped stays skipped, quit or not, and is neither sent nor queued") {
+        // A closed status list, so planning can tell PROJ-1 (cached as Open) already holds the value.
+        mut.StatusField.Family = TrackerFieldFamily::Status;
+        TrackerFieldOption open;
+        open.Id = "1";
+        open.Value = "Open";
+        TrackerFieldOption done;
+        done.Id = "2";
+        done.Value = "Done";
+        mut.StatusField.AllowedValueOptions = {open, done};
+        mut.ShutdownAfterSends = 0;
+        const nlohmann::json same = {
+            {"ids", nlohmann::json::array({"PROJ-1", "PROJ-404"})}, {"field", "status"}, {"value", "Open"}};
+        const CommandResult r = reg.Dispatch("ticket.set_field_bulk", same, ctx);
+        REQUIRE(r.Ok);
+        CHECK(mut.SentIds.empty());
+        CHECK(mut.QueuedWithoutSending == std::vector<std::string>{"PROJ-404"});
+        const nlohmann::json& rows = (*r.Data)["rows"];
+        REQUIRE(rows.size() == 2);
+        CHECK(rows[0]["state"] == "skipped");
+        CHECK(rows[0]["message"] == "already has this value");
+        CHECK(rows[1]["state"] == "queued");
+    }
+}
+
+TEST_CASE("ticket.set_field_bulk — a background job a quit destroys unrun hands its rows to the shutdown (#2700)") {
+    FakeMutations mut;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterTicketMutationCommands(reg, mut);
+    HeldTaskThreading threading;
+    CommandContext ctx = AutomationCtx(/*confirmed*/ true);
+    ctx.Threading = &threading;
+    // A closed status list, so planning can tell PROJ-1 (cached as Open) already holds the value and skips it.
+    mut.StatusField.Family = TrackerFieldFamily::Status;
+    TrackerFieldOption open;
+    open.Id = "1";
+    open.Value = "Open";
+    mut.StatusField.AllowedValueOptions = {open};
+    const nlohmann::json args = {
+        {"ids", nlohmann::json::array({"PROJ-404", "PROJ-1", "PROJ-405"})}, {"field", "status"}, {"value", "Open"}};
+
+    const CommandResult r = reg.Dispatch("ticket.set_field_bulk", args, ctx);
+    REQUIRE(r.Ok);
+    CHECK((*r.Data)["started"] == true);
+    REQUIRE(threading.Held);
+    CHECK(mut.UnrunJobs.empty()); // the task may still run: nothing is handed over yet
+
+    SUBCASE("destroyed unrun: every row planning kept goes to the shutdown in order, none sent or queued now") {
+        threading.Held = nullptr;
+        REQUIRE(mut.UnrunJobs.size() == 1);
+        const UnrunFieldEditJob& job = mut.UnrunJobs[0];
+        REQUIRE(job.Field);
+        CHECK(job.Field->Id == "status");
+        REQUIRE(job.Rows.size() == 2); // PROJ-1 already holds the value
+        CHECK(job.Rows[0].IssueId == "PROJ-404");
+        CHECK(job.Rows[1].IssueId == "PROJ-405");
+        CHECK(job.Rows[0].Values == std::vector<std::string>{"Open"});
+        CHECK(mut.SentIds.empty());
+        CHECK(mut.QueuedWithoutSending.empty());
+    }
+    SUBCASE("run: the job writes its rows itself and hands nothing to the shutdown") {
+        threading.Held();
+        threading.Held = nullptr;
+        CHECK(mut.SentIds == std::vector<std::string>{"PROJ-404", "PROJ-405"});
+        CHECK(mut.UnrunJobs.empty());
     }
 }
 

@@ -84,6 +84,9 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         Core/SmatchetWorklogSubmitPure.test.cpp
         # The dialog scope's caret return (Ui/DialogKeysPure.h; header-only, ImGui-free).
         Core/DialogKeysPure.test.cpp
+        # The OS file-drop seam's routing (Ui/FileDropRoutingPure.h; ImGui-free).
+        Core/FileDropRoutingPure.test.cpp
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/FileDropRoutingPure.cpp"
         # The grid search box's mode decision (header-only; reuses ExtractIssueKeyPrefix and the key parsers).
         Core/GridSearchInputClassifier.test.cpp
         # The facet chips' decisions (header-only Ui/GridFacetChipsPure.h).
@@ -596,6 +599,14 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         Core/AttachmentUncachedStore.test.cpp
         # Pure cache-eviction policy (CacheOverCap, SweepDue, EraseUnusedSince) — header-only.
         Core/CacheEvictionPolicy.test.cpp
+        # Clipboard attachments (input-ux-w3-attachments-drop-paste S4): the DIB / PNG / CF_HDROP parsers, and
+        # the platform source's non-Windows stub branch, which must compile on Linux (its test file is
+        # Windows-only and empty here).
+        Core/ClipboardImagePure.test.cpp
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/ClipboardImagePure.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/ImageDimensionsPure.cpp"
+        Core/Win32ClipboardAttachments.test.cpp
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Win32ClipboardAttachments.cpp"
     )
     target_include_directories(SmatchetTsanTests PRIVATE
         _helpers
@@ -925,6 +936,8 @@ add_executable(SmatchetTests
     Core/SmatchetIconButtons.test.cpp
     Core/MarkdownPreviewLangTag.test.cpp
     Core/MarkdownConvertAdf.test.cpp
+    # input-ux-w3-description-templates S1 — mention token helpers (header-only, no ImGui / md4c / json).
+    Core/MarkdownMentionPure.test.cpp
     Core/MarkdownConvert.test.cpp
     Core/IssueDraft.test.cpp
     Core/IssueCreatePipeline.test.cpp
@@ -1216,6 +1229,7 @@ add_executable(SmatchetTests
     # policy (OfflineFieldConflictPolicy.h), zero banned includes; no extra .cpp link.
     Core/OfflineFieldConflictPolicy.test.cpp
     Core/ConfigManager.test.cpp
+    Core/DescriptionTemplatePure.test.cpp
     Core/JiraBackendInstancesPure.test.cpp
     Core/CacheBackendKeyPure.test.cpp
     # TestEnvGuard extras persist. Same contract as ConfigManager.test.cpp and
@@ -1619,6 +1633,9 @@ add_executable(SmatchetTests
     # declared in TextEditor.h and defined in the vendored ImGuiColorTextEdit
     # TU. Link it into the test rig so the symbols resolve.
     "${CMAKE_SOURCE_DIR}/Source/Core/ThirdParty/ImGuiColorTextEdit/TextEditor.cpp"
+    # Input UX audit #105 — TextEditor::ReplaceTextBeforeCaret records one undo step
+    # (Lua console autocomplete accept). Uses the TextEditor.cpp linked just above.
+    Core/TextEditorReplaceBeforeCaret.test.cpp
     # code-syntax-coloring-and-tooltips § Slice 1 — CodeColorView substrate.
     # The .cpp is auto-globbed into CORE_SOURCES by the root CMakeLists but
     # the test rig links a curated subset of Source/Core/src/*.cpp, so the
@@ -1650,6 +1667,14 @@ add_executable(SmatchetTests
     # pins every signature/bounds/offset/endianness path (PNG/GIF/WEBP/JPEG).
     Core/ParseImageDimensions.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/ImageDimensionsPure.cpp"
+    # input-ux-w3-attachments-drop-paste S4 — clipboard attachment parsers (DIB header table, pixel
+    # conversion, PNG gate, CF_HDROP list, strict UTF-16, paste route) and the real Win32 source: one
+    # serialized case writes CF_DIB / CF_HDROP / text with SetClipboardData and reads them back (the
+    # file is empty off Windows). Needs windowscodecs + ole32 (WIC PNG encode), linked below.
+    Core/ClipboardImagePure.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/ClipboardImagePure.cpp"
+    Core/Win32ClipboardAttachments.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Win32ClipboardAttachments.cpp"
     # funcsize decomposition of drawAttachmentPreviewWindow — header-only pure
     # layout/classification helpers (fit-math + card-label/status chains). No
     # ImGui / file-I/O; mirrors the inline branches the monolith shipped.
@@ -1666,6 +1691,9 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/MarkdownPreviewRender.cpp"
     Core/SubprocessCapturePure.test.cpp
     Core/SubprocessCapture.test.cpp
+    # Detached-spawn handle isolation (infra 2026-12-11-bucket-e-timeout-520-does-not-bound-
+    # spawn-child): the child inherits only its stdio, never the parent's capture pipe.
+    Core/ChildProcessSpawn.test.cpp
     # Wide-char argv quoting for the p4v/p4vc launcher — canonical
     # CommandLineToArgvW backslash-run doubling (trailing-backslash + embedded-
     # quote injection fix). Header-only pure helper, no production .cpp to link.
@@ -1696,12 +1724,14 @@ add_executable(SmatchetTests
     Core/FieldPreviewLinePure.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/SubprocessCapturePure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/SubprocessCapture.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/ChildProcessSpawn.cpp"
     Plugins/Mcp/McpRequestParser.test.cpp
     Plugins/Mcp/McpEnvelope.test.cpp
     Plugins/Mcp/McpToolSchemas.test.cpp
     Plugins/Mcp/McpDispatch.test.cpp
     Plugins/Mcp/McpHostOrigin.test.cpp
     Plugins/Mcp/McpRateLimit.test.cpp
+    Plugins/LuaConsole/LuaAutocompletePure.test.cpp
     Plugins/LuaConsole/LuaConsoleSelection.test.cpp
     Plugins/LuaConsole/LuaConsoleSelectionByPath.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Plugins/Mcp/McpJsonRpcPure.cpp"
@@ -1942,6 +1972,10 @@ add_executable(SmatchetTests
     # and payload TUs, CompactDateFormatPure) are already linked into SmatchetTests.
     Core/GridPastePure.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/GridPastePure.cpp"
+    # The OS file-drop seam's routing (Ui/FileDropRoutingPure.h, input UX Wave 3 attachments S6): rect edges, the
+    # top-window and modal rules, the one-frame wait, first claimant wins, the unclaimed fallback. ImGui-free.
+    Core/FileDropRoutingPure.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/FileDropRoutingPure.cpp"
     # UX-critique triple-check — live-toast stack bound (SmatchetToastManager::Push evicts
     # oldest past MaxLiveToasts(); sticky error toasts never expire so the bound is load-
     # bearing). Push/LiveCount never touch ImGui; SmatchetToast.cpp already links here.
@@ -2367,8 +2401,9 @@ target_link_libraries(SmatchetTests PRIVATE
 # ConfigManager.cpp uses CryptProtectData / CryptBinaryToStringA from wincrypt.
 # Linked here because the test exe pulls ConfigManager via TrackerFieldValueUtils.
 # AttachmentAppUpdateService.cpp uses WinVerifyTrust (installer Authenticode check) from wintrust.
+# Win32ClipboardAttachments.cpp PNG-encodes a clipboard bitmap with WIC (windowscodecs, ole32).
 if(WIN32)
-    target_link_libraries(SmatchetTests PRIVATE crypt32 wintrust)
+    target_link_libraries(SmatchetTests PRIVATE crypt32 wintrust windowscodecs ole32)
 endif()
 
 target_compile_features(SmatchetTests PRIVATE cxx_std_14)
@@ -2417,7 +2452,7 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     )
 endif()
 
-# Helper executables for SubprocessCapture.test.cpp. These are tiny
+# Helper executables for SubprocessCapture.test.cpp + ChildProcessSpawn.test.cpp. These are tiny
 # stdlib-only binaries the doctest spawns to exercise exit codes, timeouts,
 # cancel tokens, and stdout caps without depending on platform shell
 # builtins. The resolved binary directory is threaded into SmatchetTests as
@@ -2643,6 +2678,9 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/ColdStartTimeline.posix.test.cpp
         # ~AppController joins tasks launched while shutdown begins (#2308): a stress over the real controller.
         Core/AppControllerShutdown.posix.test.cpp
+        # ticket.set_field_bulk at quit: BeginClosing queues an MCP call's unsent rows (#2698), and a palette job whose
+        # task the quit destroyed unrun has its rows queued after the worker join (#2700).
+        Core/AppControllerBulkEditShutdown.posix.test.cpp
         # A pane's roster read (owned ids only) and the in-memory apply of a saved row (cache-hardening RP-2).
         Core/AppControllerPaneRoster.posix.test.cpp
         # The daily namespace retention sweep as the controller runs it: due, owned file only, queue-safe (RP-5).

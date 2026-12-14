@@ -6,6 +6,9 @@
 #include "P4ErrorUtil.h"
 #include "StringUtil.h"
 #include "SubprocessCapture.h"
+#include "Tracker/TrackerInputNormalisePure.h"
+
+#include <ghc/filesystem.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -87,6 +90,57 @@ bool P4RunCommand(const AnnotateAnalysisConfig& cfg, const std::vector<std::stri
         LOG_TRACE("P4: stdout: %s", TruncateForLog(outStdout, kP4LogMaxStdoutTrace).c_str());
     }
     return true;
+}
+
+P4ExecutableCheck CheckP4Executable(const AnnotateAnalysisConfig& cfg, const std::string& path, bool runVersion) {
+    P4ExecutableCheck r;
+    const std::string exe = path.empty() && runVersion ? std::string("p4") : path;
+    if (exe.empty()) {
+        r.Ok = true;
+        return r;
+    }
+    if (TrackerInputNormalise::PathHasDirectoryPart(exe)) {
+        std::error_code ec;
+        if (!ghc::filesystem::is_regular_file(ghc::filesystem::path(exe), ec)) {
+            r.Message = "File not found: " + exe;
+            return r;
+        }
+    } else if (!runVersion) {
+        r.Ok = true; // a bare name is looked up on PATH when it is used
+        return r;
+    }
+    // Only a file named p4 is run: p4v / p4vc picked or typed by mistake (they sit next to p4.exe) can open a GUI
+    // and hold the worker until the p4 timeout.
+    const std::string stem = ghc::filesystem::path(exe).stem().string();
+    if (!runVersion || (stem != "p4" && stem != "P4")) {
+        r.Ok = true;
+        if (TrackerInputNormalise::PathHasDirectoryPart(exe)) {
+            r.Message = "Found."; // a bare name is not looked up here, so there is nothing to report
+        }
+        return r;
+    }
+    AnnotateAnalysisConfig probeCfg = cfg;
+    probeCfg.P4Executable = exe;
+    int code = -1;
+    std::string out;
+    std::string err;
+    if (!P4RunCommand(probeCfg, {"-V"}, code, out, err)) {
+        r.Message = "p4 did not run: could not start " + exe;
+        return r;
+    }
+    const std::string rev = TrackerInputNormalise::P4VersionLine(out);
+    if (code != 0 || rev.empty()) {
+        std::string why = err.substr(0, err.find('\n'));
+        if (why.empty()) {
+            why = rev.empty() && code == 0 ? std::string("it did not print a p4 version")
+                                           : "exit code " + std::to_string(code);
+        }
+        r.Message = "p4 did not run: " + why;
+        return r;
+    }
+    r.Ok = true;
+    r.Message = "p4 found: " + rev;
+    return r;
 }
 
 P4LineAnnotate P4AnnotateLine(const AnnotateAnalysisConfig& cfg, const std::string& depotOrPath, int oneBasedLine,
