@@ -53,7 +53,7 @@ grant merging past a real blocker, and a rate-limited / capped review bot is an
 out-of-band downgrade (`*-out-of-band` label), not a licence to skip a genuine
 finding. Revoke by setting `governance.auto_merge: off`.
 
-## Autonomous mode (human-selected, default off)
+## Autonomous mode (human-selected; committed on, fallback off)
 
 A third, separate grant for unattended ("dark factory") runs. The resolution order is the same as the other two grants: `SMATCHET_AUTONOMY` env first, then `project.config.json` § `governance.autonomy`, then the `off` fallback. An unknown value also counts as `off`. When the mode is **on**, the per-action human approvals the project rules require are **granted automatically**:
 
