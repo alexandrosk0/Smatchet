@@ -2,6 +2,7 @@
 
 #include "ClipboardImagePure.h"
 #include "TextMatchPure.h"
+#include "Tracker/UrlTokenBreakPure.h"
 
 #include <algorithm>
 #include <cstring>
@@ -143,6 +144,9 @@ DroppedEntrySplit SplitDroppedEntries(std::vector<std::string> entries) {
             ++split.Skipped;
             continue;
         }
+        // One entry is one URL, whatever it holds: GLFW on X11 has already percent-decoded it, so a space or a
+        // quote that was %20 or %22 is back, and the link parser (which reads free text) would end the URL there.
+        entry = jira_links::EncodeUrlTokenBreaks(entry);
         const std::size_t separator = split.LinkText.empty() ? 0u : 1u;
         // One byte stays in reserve for the newline that closes a cut text.
         if (split.Truncated || split.LinkText.size() + separator + entry.size() > kMaxDroppedTextBytes - 1u) {

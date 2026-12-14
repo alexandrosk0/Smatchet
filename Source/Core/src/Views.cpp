@@ -71,6 +71,15 @@ const ViewDefinition* FindViewBy(const std::vector<ViewDefinition>& views, const
     return it != views.end() ? &*it : nullptr;
 }
 
+/// The view `prototype` may reuse: the same query, and the same HideParents. A view that hides parents would hide an
+/// epic pasted together with one of its stories, so it is not reused for a prototype that shows them.
+const ViewDefinition* FindReusableView(const std::vector<ViewDefinition>& views, const ViewDefinition& prototype) {
+    const auto it = std::find_if(views.begin(), views.end(), [&](const ViewDefinition& v) {
+        return v.Jql == prototype.Jql && v.HideParents == prototype.HideParents;
+    });
+    return it != views.end() ? &*it : nullptr;
+}
+
 } // namespace
 
 std::string Views::AddOrFindInBucket(const std::string& backendKey, const ViewDefinition& prototype,
@@ -83,7 +92,7 @@ std::string Views::AddOrFindInBucket(const std::string& backendKey, const ViewDe
     if (!HasActiveBackend || key != ActiveBackendKey) {
         return AddOrFindInOtherBucket(key, prototype, cfg, outCreated);
     }
-    if (const ViewDefinition* existing = FindViewBy(Slice_.Views, prototype.Jql, &ViewDefinition::Jql)) {
+    if (const ViewDefinition* existing = FindReusableView(Slice_.Views, prototype)) {
         return existing->Id;
     }
     Slice_.Views.push_back(PrepareNewView(prototype, Slice_.Views));
@@ -101,7 +110,7 @@ std::string Views::AddOrFindInOtherBucket(const std::string& key, const ViewDefi
     bool dirty = false;
     ConfigManager::EnsureViewBucketBootstrapped(Disk, key, bucketCfg, dirty);
     ViewWorkspaceState& bucket = Disk.Backends[key];
-    if (const ViewDefinition* existing = FindViewBy(bucket.Views, prototype.Jql, &ViewDefinition::Jql)) {
+    if (const ViewDefinition* existing = FindReusableView(bucket.Views, prototype)) {
         if (dirty) {
             Save();
         }

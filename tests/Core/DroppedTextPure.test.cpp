@@ -197,6 +197,26 @@ TEST_SUITE("DroppedTextPure") {
         CHECK_FALSE(split.Truncated);
     }
 
+    TEST_CASE("SplitDroppedEntries — a link entry keeps its decoded spaces and quotes inside its own URL") {
+        const dt::DroppedEntrySplit split =
+            dt::SplitDroppedEntries(std::vector<std::string>{"https://h.example/a b?q=\"x\"", "https://h.example/c"});
+        CHECK(split.LinkText == "https://h.example/a%20b?q=%22x%22\nhttps://h.example/c");
+        CHECK(split.Paths.empty());
+    }
+
+    TEST_CASE("SplitDroppedEntries — the encoded size counts toward the 64 KiB budget") {
+        // Each entry is 8,000 spaces: acceptable as it comes (under the per-entry cap), 24,000 bytes encoded. Two
+        // fit in 65,535 and the third does not, so the text is cut on an entry boundary.
+        std::string big = "https://h.example/";
+        big.append(8000u, ' ');
+        const dt::DroppedEntrySplit split = dt::SplitDroppedEntries(std::vector<std::string>{big, big, big, big});
+        CHECK(split.Truncated);
+        CHECK(split.Skipped == 0u);
+        CHECK(split.LinkText.size() <= dt::kMaxDroppedTextBytes);
+        CHECK(std::count(split.LinkText.begin(), split.LinkText.end(), '\n') ==
+              2); // one separator and the closing newline
+    }
+
     TEST_CASE("SplitDroppedEntries — an entry with a control byte is never a path") {
         std::vector<std::string> entries =
             Entries({"/home/u/a.md", "h\x01ttps://h/x", "/home/u/b\nc.md", "notes\x7F.md"});
@@ -221,7 +241,7 @@ TEST_SUITE("DroppedTextPure") {
         const dt::DroppedEntrySplit split = dt::SplitDroppedEntries(entries);
         CHECK(split.Paths.empty());
         CHECK(split.Skipped == 6u);
-        CHECK(split.LinkText == maxUrl + "\nhttps://h/\xC3\xA9");
+        CHECK(split.LinkText == maxUrl + "\nhttps://h/%C3%A9"); // a non-ASCII byte is encoded so the URL stays whole
         CHECK_FALSE(split.Truncated);
     }
 

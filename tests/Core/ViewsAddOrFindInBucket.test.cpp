@@ -103,6 +103,62 @@ TEST_CASE("Views::AddOrFindInBucket reuses a view with the same query and change
     CHECK(views.GetRevision() == revAfterFirst);
 }
 
+TEST_CASE("Views::AddOrFindInBucket does not reuse a view that hides parents for a prototype that shows them") {
+    smatchet_tests::TestEnvGuard env;
+    ViewsFileCleanup cleanup;
+
+    const TrackerConfig cfg = MakeCfg("Jira");
+    Views views;
+    views.EnsureLoaded(cfg);
+
+    // A view the user made by hand with the same query, hiding parents: an epic pasted with its story would vanish.
+    ViewDefinition hiding = MakeLinkProto("Mine", "key in (ABC-1)");
+    hiding.HideParents = true;
+    bool created = false;
+    const std::string hidingId = views.AddOrFindInBucket("Jira", hiding, cfg, created);
+    REQUIRE(created);
+
+    ViewDefinition showing = MakeLinkProto("Links: ABC-1", "key in (ABC-1)");
+    showing.HideParents = false;
+    bool createdShowing = false;
+    const std::string showingId = views.AddOrFindInBucket("Jira", showing, cfg, createdShowing);
+    CHECK(createdShowing);
+    CHECK(showingId != hidingId);
+    REQUIRE(views.Find(showingId) != nullptr);
+    CHECK_FALSE(views.Find(showingId)->HideParents);
+    REQUIRE(views.Find(hidingId) != nullptr);
+    CHECK(views.Find(hidingId)->HideParents); // the user's own view is untouched
+
+    // The next paste reuses the view that shows them, and a hiding prototype still reuses the hiding one.
+    bool again = true;
+    CHECK(views.AddOrFindInBucket("Jira", showing, cfg, again) == showingId);
+    CHECK_FALSE(again);
+    CHECK(views.AddOrFindInBucket("Jira", hiding, cfg, again) == hidingId);
+    CHECK_FALSE(again);
+}
+
+TEST_CASE("Views::AddOrFindInBucket keeps the same rule for another backend's bucket") {
+    smatchet_tests::TestEnvGuard env;
+    ViewsFileCleanup cleanup;
+
+    const TrackerConfig cfg = MakeCfg("Plane");
+    Views views;
+    views.EnsureLoaded(cfg);
+    ViewDefinition hiding = MakeLinkProto("Mine", "key in (ABC-1)");
+    hiding.HideParents = true;
+    bool created = false;
+    const std::string hidingId = views.AddOrFindInBucket("Jira", hiding, cfg, created);
+    REQUIRE(created);
+    ViewDefinition showing = MakeLinkProto("Links: ABC-1", "key in (ABC-1)");
+    showing.HideParents = false;
+    const std::string showingId = views.AddOrFindInBucket("Jira", showing, cfg, created);
+    CHECK(created);
+    CHECK(showingId != hidingId);
+    bool again = true;
+    CHECK(views.AddOrFindInBucket("Jira", showing, cfg, again) == showingId);
+    CHECK_FALSE(again);
+}
+
 TEST_CASE("Views::AddOrFindInBucket gives same-named views with different queries distinct ids") {
     smatchet_tests::TestEnvGuard env;
     ViewsFileCleanup cleanup;

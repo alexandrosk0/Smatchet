@@ -5,7 +5,9 @@
 // a Jira link at all, which host may be offered the saved account, which site one gesture opens, and that every
 // cap holds.
 
+#include "DroppedTextPure.h"
 #include "Tracker/JiraLinkGesturePure.h"
+#include "Tracker/UrlTokenBreakPure.h"
 
 #include <doctest/doctest.h>
 
@@ -871,4 +873,56 @@ TEST_CASE("ParseLinkText: many URLs inside one long word cost one pass over the 
     CHECK(parsed.BareKeys.empty());
     CHECK_FALSE(parsed.BareKeysOnly);
     CHECK(Bare(word + " BLOOP-1") == ""); // the word is long and unterminated by whitespace until here: skipped
+}
+
+// ---- a dragged URL arrives percent-decoded (GLFW on X11), and still reads as one URL -----------------------------
+
+TEST_CASE("EncodeUrlTokenBreaks: exactly the bytes that end a token are encoded") {
+    using smatchet::jira_links::EncodeUrlTokenBreaks;
+    using smatchet::jira_links::EndsUrlToken;
+    CHECK(EncodeUrlTokenBreaks("https://a.example/browse/A-1?x=1&y=%20") == "https://a.example/browse/A-1?x=1&y=%20");
+    CHECK(EncodeUrlTokenBreaks("a b") == "a%20b");
+    CHECK(EncodeUrlTokenBreaks("a\"b<c>d") == "a%22b%3Cc%3Ed");
+    CHECK(EncodeUrlTokenBreaks("(x)[y]{z}|'`") == "%28x%29%5By%5D%7Bz%7D%7C%27%60");
+    CHECK(EncodeUrlTokenBreaks("\xC3\xA9") == "%C3%A9");
+    CHECK(EncodeUrlTokenBreaks("").empty());
+    for (int b = 0; b < 256; ++b) {
+        const std::string one(1, static_cast<char>(b));
+        const std::string encoded = EncodeUrlTokenBreaks(one);
+        CHECK((encoded != one) == EndsUrlToken(static_cast<char>(b)));
+        for (const char c : encoded) {
+            CHECK_FALSE(EndsUrlToken(c)); // what comes out never ends a token
+        }
+    }
+}
+
+TEST_CASE("SplitDroppedEntries then ParseLinkText: a decoded space or quote in a dragged URL does not cut it") {
+    // %20 %3D %22 %27 %28 %29 and a non-ASCII byte, all decoded by the toolkit before the callback
+    const std::string decoded =
+        "https://lg-first.atlassian.net/issues/?jql=project = EX AND \"x\" ('y') \xC3\xA9&selectedIssue=ABC-1";
+    const smatchet::droptext::DroppedEntrySplit split = smatchet::droptext::SplitDroppedEntries({decoded});
+    REQUIRE(split.Paths.empty());
+    REQUIRE_FALSE(split.LinkText.empty());
+    const ParsedLinks parsed = Parse(split.LinkText);
+    REQUIRE(parsed.Links.size() == 1);
+    CHECK(parsed.Links[0].Key == "ABC-1");
+    CHECK(parsed.Links[0].Authority == "lg-first.atlassian.net");
+    CHECK(parsed.NotJira == 0);
+    // Without the encoding the parser would have ended the URL at the first space.
+    CHECK(Parse(decoded).Links.empty());
+
+    // Two such entries stay two links, in order.
+    const smatchet::droptext::DroppedEntrySplit two = smatchet::droptext::SplitDroppedEntries(
+        {"https://lg-first.atlassian.net/issues/?jql=a = b&selectedIssue=ABC-1",
+         "https://lg-first.atlassian.net/issues/?jql=c = d&selectedIssue=ABC-2"});
+    const ParsedLinks both = Parse(two.LinkText);
+    REQUIRE(both.Links.size() == 2);
+    CHECK(both.Links[0].Key == "ABC-1");
+    CHECK(both.Links[1].Key == "ABC-2");
+
+    // A host that holds a decoded non-ASCII byte is still not a Jira link at all.
+    const smatchet::droptext::DroppedEntrySplit idn =
+        smatchet::droptext::SplitDroppedEntries({"https://acm\xC3\xA9.atlassian.net/browse/A-1"});
+    const ParsedLinks rejected = Parse(idn.LinkText);
+    CHECK(rejected.Links.empty());
 }

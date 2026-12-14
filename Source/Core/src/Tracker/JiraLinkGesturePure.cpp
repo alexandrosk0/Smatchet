@@ -3,6 +3,7 @@
 #include "StringUtil.h"
 #include "Tracker/JqlEscape.h"
 #include "Tracker/TrackerFieldValueParseExplain.h"
+#include "Tracker/UrlTokenBreakPure.h"
 
 #include <algorithm>
 #include <set>
@@ -37,32 +38,6 @@ bool StartsWithNoCase(const char* text, std::size_t len, const char* prefix, std
         }
     }
     return true;
-}
-
-/// A byte that ends a URL inside free text: whitespace, a control byte or NUL, any non-ASCII byte, or one of
-/// the brackets and quotes that text formats wrap links in.
-bool EndsUrlToken(char c) {
-    const unsigned char u = static_cast<unsigned char>(c);
-    if (u <= 0x20 || u >= 0x7F) {
-        return true;
-    }
-    switch (c) {
-    case '<':
-    case '>':
-    case '"':
-    case '\'':
-    case '`':
-    case '(':
-    case ')':
-    case '[':
-    case ']':
-    case '{':
-    case '}':
-    case '|':
-        return true;
-    default:
-        return false;
-    }
 }
 
 /// Punctuation that follows a link in a sentence and is not part of it.

@@ -122,8 +122,11 @@ Rules the implementation carries:
 
 - **Tokeniser.** One forward scan. A token starts at `http://` or `https://` (case-insensitive)
   when the previous byte is not an ASCII letter or digit, and runs to the first ASCII whitespace,
-  control byte, NUL, byte ≥ 0x80, or one of `< > " ' ` ( ) [ ] { } |`; trailing `. , ; : ! ?` are
-  stripped. No `std::regex`, no recursion; each byte is visited a constant number of times.
+  control byte, NUL, byte ≥ 0x80, or one of `< > " ' ` ( ) [ ] { } |` (`EndsUrlToken`, shared through the
+  header-only `Tracker/UrlTokenBreakPure.h`); trailing `. , ; : ! ?` are stripped. A dragged entry is one URL
+  by construction, but GLFW on X11 percent-decodes it before the callback, so `%20`, `%22` or `%C3%A9` is back as
+  a raw byte that would end the token: `SplitDroppedEntries` re-encodes every such byte of a web entry
+  (`EncodeUrlTokenBreaks`) before it joins the link text, and the encoded size counts toward the 64 KiB budget. No `std::regex`, no recursion; each byte is visited a constant number of times.
 - **Authority is ours, path is reused.** `TrackerParseExplain::SplitUrl` is lenient by design
   (keeps `user@`, strips dots), so it never makes the trust decision. Only after
   `ParseHttpsAuthority` passes is `ParseIssueReference(token)` asked for the key; the key must then
@@ -251,7 +254,7 @@ struct Session {
     bool consentedAdd = false, siteAdded = false, siteSwitched = false, viewReused = false;
     std::string viewId;  int commitAttempts = 0;  double dialogOpenedAt = 0, drainDeadline = 0, commitDeadline = 0;
     bool pasteChordPending = false, pasteEligible = false;
-    std::vector<FirstFetchWatch> watches;     // at most kMaxWatches (4); the oldest is dropped
+    std::vector<FirstFetchWatch> watches;     // at most kMaxWatches (4); the oldest is dropped (see below)
     AuthNotice auth;
 };
 bool GridHasNoSelection(const SpreadsheetState& gs);   // no active cell, no range, no selected rows, not editing
@@ -313,7 +316,10 @@ bool keysOnly)` (all three in `SmatchetGridPaneWindows.cpp`, the TU that already
    - `d.paneAddRequest = {d.focusedPaneId, "Jira", viewId, domain}` where `domain` is `""` when
      the chosen site is active, else that row's configured `Domain`. `AwaitPane`.
 5. **AwaitPane.** `d.lastPaneAddCreatedId` names a pane with `viewId` and `backendKey == "Jira"`:
-   push the result toast (B5.1), push a `FirstFetchWatch`, Idle. A "+" click that overwrote the
+   push the result toast (B5.1), push a `FirstFetchWatch` (bounded at `kMaxWatches`: each watch lives at most
+   120 s and is polled every frame, so the bound keeps a run of hostile pastes from growing the per-frame work; a
+   fifth gesture while four first fetches are still pending drops the oldest watch, and that pane keeps its own
+   error banner, only the authentication dialog is lost), Idle. A "+" click that overwrote the
    request the same frame: retry Commit once (the re-plan now sees the added site as known), then
    toast `pane_failed`.
 
@@ -330,8 +336,11 @@ bool keysOnly)` (all three in `SmatchetGridPaneWindows.cpp`, the TU that already
   `PreferencesNoteJiraSiteAdded` appends the matching row to the Preferences buffers from inside
   the Preferences TU (not a re-seed, which would discard the user's unsaved Preferences edits).
 - *A site switch moves every Jira pane, and an unsent edit would be written to the new site.*
-  Stage 3. A one-frame window remains between Commit and the end-of-frame switch; it exists today
-  for every "+ ▾" site pick and is recorded under § Risks.
+  Stage 3 waits for them; the window between that check and the end-of-frame switch is closed at the
+  switch itself: `dropUnsafeLinkGestureSwitch` asks `linkGestureSiteSwitchSafe` again immediately before
+  `switchActiveJiraSite`, after the frame's edit pump has run, so an edit enqueued or dispatched this frame is
+  seen; if one is, the request is dropped and the gesture ends with the edits-pending message. What no flag
+  covers (a comment, transition or upload already being sent) is bug #2734 and is recorded under § Risks.
 - *A second gesture mid-pipeline.* Refused at the slot (`LinkTextDropAcceptable`, and
   `pasteEligible` needs `stage == Idle`).
 - *Shutdown with a gesture pending.* All state is plain session data; nothing to join or flush.
@@ -342,7 +351,8 @@ bool keysOnly)` (all three in `SmatchetGridPaneWindows.cpp`, the TU that already
 
 ```cpp
 /// Adds `prototype` to the views bucket `backendKey` WITHOUT activating it, or returns the id of the first view
-/// there whose Jql equals prototype.Jql (outCreated = false). The id is made unique in that bucket as Create
+/// there whose Jql and HideParents equal the prototype's (outCreated = false; a view that hides parents is not
+/// reused for one that shows them, so a pasted epic is never hidden with its story). The id is made unique in that bucket as Create
 /// does. Bootstraps an absent bucket from `cfg`. Active bucket: pushes into the slice, so it RESIZES store.Views:
 /// call only at the top of Draw. Other bucket: writes Disk.Backends[backendKey]. Persists and bumps the revision.
 std::string AddOrFindInBucket(const std::string& backendKey, const ViewDefinition& prototype,

@@ -166,7 +166,9 @@ written; P5 was changed by the user and reads as decided below.
    hides parent issues, whatever that view does. Its name
    is generated: `Links: K-1, K-2 +N` (the first two keys as they appeared, then how many more).
    Its id is made unique the way a new view's id already is.
-2. If a saved view with exactly that query already exists, it is reused: no second view is made.
+2. If a saved view with exactly that query and the same "hide parent issues" setting (off, as B4.1 makes it) already
+   exists, it is reused: no second view is made. A view with that query that hides parents is left alone and a
+   new view is made, so an epic pasted with its story is never hidden.
 3. The view opens in a **new grid pane** on the Jira tracker, focused. The pane shows the grid's
    normal loading cue until the first answer, and rows it already has in the local cache for those
    keys appear with the normal freshness cue.

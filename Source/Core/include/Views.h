@@ -63,7 +63,8 @@ class Views {
     bool Activate(const std::string& viewId);
     bool Create(const ViewDefinition& prototype);
     /// Adds `prototype` to the views bucket `backendKey` WITHOUT activating it, or returns the id of the first view
-    /// there whose Jql equals prototype.Jql (outCreated = false). The id is made unique in that bucket as Create
+    /// there whose Jql and HideParents equal the prototype's (outCreated = false; a view that hides parents is not
+    /// reused for one that shows them). The id is made unique in that bucket as Create
     /// does. Bootstraps an absent bucket from `cfg`. Active bucket: pushes into the slice, so it RESIZES store.Views:
     /// call only at the top of Draw. Other bucket: writes Disk.Backends[backendKey]. Persists and bumps the revision.
     std::string AddOrFindInBucket(const std::string& backendKey, const ViewDefinition& prototype,
