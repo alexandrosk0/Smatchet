@@ -619,3 +619,45 @@ jobs:
               sys.exit(1)
           print("Intent section present and filled; review verdict recorded and head-bound.")
           PY
+
+  # Test-first evidence (agent-layer/docs/agent-rules/ship-loops.md § Test-first):
+  # a PR that changes product code records, in a `test-first:` body line, either
+  # the existing tests that already covered the change (they must exist at the
+  # merge-base) or the tests-only characterization commit that lands BEFORE every
+  # product commit. check-test-first.sh verifies the line against git. It is
+  # WARN-first: with project.config.json coverage.test_first.blocking false it
+  # annotates a `::warning::` and passes, so this check never reds a PR until the
+  # flag is flipped. The name must NOT contain "advisory" (the merge-gates poller
+  # exempts advisory-named checks) so the graduation needs no rename. Same
+  # bot/workflow exemptions as `Intent section`, for the same reasons. Runs on
+  # `edited` too (the workflow's pull_request types), so fixing the body re-checks.
+  pr-test-first:
+    name: Test-first (characterization)
+    if: >-
+      github.event_name == 'pull_request'
+      && github.event.pull_request.user.login != 'dependabot[bot]'
+      && !(startsWith(github.event.pull_request.head.ref, 'bot/')
+      && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout (full history — commit order is the evidence)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check the PR body's test-first line against git
+        # The PR body is untrusted input — it reaches the script through a file,
+        # never through ${{ }} expansion in the script text.
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
+          bash agent-layer/agents/scripts/core/check-test-first.sh \
+            --base "origin/$BASE_REF" --head "$HEAD_SHA" \
+            --body "$RUNNER_TEMP/pr-body.md" --config project.config.json
