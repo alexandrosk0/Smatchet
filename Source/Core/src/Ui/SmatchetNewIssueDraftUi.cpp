@@ -467,6 +467,17 @@ bool TryAppendStagedFromAbsPath(IssueDraft& draft, const std::string& absUtf8) {
     return true;
 }
 
+// The issue exists but some files did not reach it: one message with the key and the first failure. The
+// error banner replaces the success banner, so the key goes in it too. Revisit the wording when S3 queues
+// leftovers for retry.
+void ReportCreatedWithAttachmentFailures(UiDrawSession& d, const IssueCreateResult& r) {
+    if (!r.Ok || r.AttachmentFailures.empty()) {
+        return;
+    }
+    d.gridEditSuccess.clear();
+    d.gridEditError = "Created " + r.IssueKey + ", but " + AttachmentFailureSummary(r);
+}
+
 // Poll the async create future (if ready) and fold its result into the draft/banner state.
 void PollNewIssueCreateResult(UiDrawSession& d) {
     if (d.newIssueCreateInFlight && d.newIssueCreateFuture.valid() &&
@@ -478,6 +489,7 @@ void PollNewIssueCreateResult(UiDrawSession& d) {
         SettleRowDraftCreate(r, d.newIssueDiscardAsyncCreateResult);
         if (d.newIssueDiscardAsyncCreateResult) {
             d.newIssueDiscardAsyncCreateResult = false;
+            ReportCreatedWithAttachmentFailures(d, r);
         } else if (r.Ok) {
             ResetRowDraftKeep();
             d.newIssueMissingFieldIds.clear();
@@ -488,6 +500,7 @@ void PollNewIssueCreateResult(UiDrawSession& d) {
             d.newIssueQueueFallbackError.clear();
             d.gridEditError.clear();
             d.gridEditSuccess = "Created " + r.IssueKey + ".";
+            ReportCreatedWithAttachmentFailures(d, r);
         } else if (r.QueuedOfflineId > 0) {
             FinishQueuedNewIssueDraft(d, "Offline detected; queued offline.");
         } else {

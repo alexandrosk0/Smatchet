@@ -34,10 +34,13 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <deque>
+#include <fstream>
 #include <functional>
 #include <future>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -91,6 +94,11 @@ struct AddIssueToSprintCall {
 struct AttachFilesCall {
     std::string IssueKey;
     std::vector<std::string> Paths;
+};
+
+struct UploadAttachmentCall {
+    std::string IssueKey;
+    std::string Path;
 };
 
 struct UpdateFieldCall {
@@ -572,6 +580,56 @@ class FakeTrackerClient : public ITrackerBackend,
         return Result<std::vector<std::pair<std::string, std::string>>, TrackerError>::Ok(attachFilesFailures_);
     }
 
+    bool SupportsAttachments() const override { return supportsAttachments_; }
+
+    /// Records every upload. A scripted reply (EnqueueUploadAttachmentResult) wins; otherwise the upload
+    /// succeeds with the path's base name and on-disk size, and the file joins the issue's attachment list.
+    Result<TrackerIssueAttachment, TrackerError> UploadIssueAttachment(const std::string& issueKey,
+                                                                       const std::string& absolutePath) override {
+        if (NetworkDown()) {
+            return Result<TrackerIssueAttachment, TrackerError>::Err(network_->MakeError());
+        }
+        uploadAttachmentCalls_.push_back(UploadAttachmentCall{issueKey, absolutePath});
+        TrackerIssueAttachment landed;
+        const std::size_t slash = absolutePath.find_last_of("/\\");
+        landed.FileName = slash == std::string::npos ? absolutePath : absolutePath.substr(slash + 1);
+        std::ifstream sizeProbe(absolutePath, std::ios::binary | std::ios::ate);
+        const std::streamoff size = sizeProbe ? static_cast<std::streamoff>(sizeProbe.tellg()) : 0;
+        landed.SizeBytes = size > 0 ? static_cast<std::uint64_t>(size) : 0;
+        landed.CreatedAtSec = uploadCreatedAtSec_;
+        if (!uploadReplies_.empty()) {
+            TrackerError scripted = uploadReplies_.front();
+            uploadReplies_.pop_front();
+            if (!scripted.IsOk()) {
+                if (scripted.Kind == TrackerErrorKind::Transport && !scripted.RequestNotSent) {
+                    listedAttachments_[issueKey].push_back(landed); // a lost reply: the file may have landed
+                }
+                return Result<TrackerIssueAttachment, TrackerError>::Err(std::move(scripted));
+            }
+        }
+        landed.Id = std::to_string(++nextAttachmentId_);
+        listedAttachments_[issueKey].push_back(landed);
+        return Result<TrackerIssueAttachment, TrackerError>::Ok(landed);
+    }
+
+    Result<std::vector<TrackerIssueAttachment>, TrackerError>
+    ListIssueAttachments(const std::string& issueKey) override {
+        if (NetworkDown()) {
+            return Result<std::vector<TrackerIssueAttachment>, TrackerError>::Err(network_->MakeError());
+        }
+        ++listAttachmentsCalls_;
+        if (!listReplies_.empty()) {
+            TrackerError scripted = listReplies_.front();
+            listReplies_.pop_front();
+            if (!scripted.IsOk()) {
+                return Result<std::vector<TrackerIssueAttachment>, TrackerError>::Err(std::move(scripted));
+            }
+        }
+        const auto it = listedAttachments_.find(issueKey);
+        return Result<std::vector<TrackerIssueAttachment>, TrackerError>::Ok(
+            it == listedAttachments_.end() ? std::vector<TrackerIssueAttachment>() : it->second);
+    }
+
     TrackerError AddIssueToSprint(const std::string& issueKey, const std::string& sprintId) override {
         if (NetworkDown()) {
             return network_->MakeError();
@@ -760,6 +818,17 @@ class FakeTrackerClient : public ITrackerBackend,
     const std::vector<AddIssueToSprintCall>& AddIssueToSprintCalls() const { return addIssueToSprintCalls_; }
 
     std::size_t AttachFilesCallCount() const { return attachFilesCalls_.size(); }
+    void SetSupportsAttachments(bool on) { supportsAttachments_ = on; }
+    /// Next UploadIssueAttachment replies, in order; TrackerError::Ok() is a success. A Transport error without
+    /// RequestNotSent also lists the file on the issue (the reply was lost after the file landed).
+    void EnqueueUploadAttachmentResult(TrackerError error) { uploadReplies_.push_back(std::move(error)); }
+    void EnqueueListAttachmentsResult(TrackerError error) { listReplies_.push_back(std::move(error)); }
+    void SetUploadCreatedAtSec(std::int64_t sec) { uploadCreatedAtSec_ = sec; }
+    const std::vector<UploadAttachmentCall>& UploadAttachmentCalls() const { return uploadAttachmentCalls_; }
+    std::size_t ListAttachmentsCallCount() const { return listAttachmentsCalls_; }
+    std::vector<TrackerIssueAttachment>& ListedAttachments(const std::string& issueKey) {
+        return listedAttachments_[issueKey];
+    }
     const std::vector<AttachFilesCall>& AttachFilesCalls() const { return attachFilesCalls_; }
 
     std::size_t FetchIssueEditMetaCallCount() const {
@@ -1134,6 +1203,8 @@ class FakeTrackerClient : public ITrackerBackend,
         updateFieldCalls_.clear();
         addIssueToSprintCalls_.clear();
         attachFilesCalls_.clear();
+        uploadAttachmentCalls_.clear();
+        listAttachmentsCalls_ = 0;
         fetchQueue_.clear();
         probeReachabilityCalls_ = 0;
         fetchIssuesCalls_ = 0;
@@ -1267,6 +1338,15 @@ class FakeTrackerClient : public ITrackerBackend,
     std::vector<std::pair<std::string, std::string>> attachFilesFailures_;
     std::string attachFilesError_;
     std::vector<AttachFilesCall> attachFilesCalls_;
+    // Attachment upload / list
+    bool supportsAttachments_ = true;
+    std::deque<TrackerError> uploadReplies_;
+    std::deque<TrackerError> listReplies_;
+    std::vector<UploadAttachmentCall> uploadAttachmentCalls_;
+    std::size_t listAttachmentsCalls_ = 0;
+    std::int64_t uploadCreatedAtSec_ = 0;
+    int nextAttachmentId_ = 0;
+    std::map<std::string, std::vector<TrackerIssueAttachment>> listedAttachments_;
 
     // BuildXPayload
     bool buildCreatePayloadOk_ = true;
