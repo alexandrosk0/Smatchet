@@ -387,6 +387,7 @@ void SmatchetUI::drawActiveProjectGridValueCell(ActiveProjectDrawCtx& ctx, const
     const std::string cellKey = BuildCellKey(ticket.id, column.FieldId);
     // The pane's shared menu context (built once before the row loop): a cell sets only its row and field.
     ctx.cellMenu.clickedRow = clippedRow;
+    ctx.cellMenu.clickedCol = colIndex;
     ctx.cellMenu.field = fieldMeta;
     // Skip map lookup when feedback map is empty (common case) — avoids the hash (§3.1 item 57).
     const auto feedbackIt = d.cellFeedbackByKey.empty() ? d.cellFeedbackByKey.end() : d.cellFeedbackByKey.find(cellKey);

@@ -37,7 +37,7 @@
 #include "Sync/PendingOverlayPure.h" // PendingOverlay (the grid's pending-edit cue)
 #include "Ui/CachedProjectsPure.h"   // RemoveForgottenProjects (a stale read must not resurrect a Forget)
 #include "Ui/BulkFieldEditPure.h"    // BulkFieldEditJob (the bulk field-edit jobs of this session)
-#include "Ui/DialogScopeState.h"     // the keyboard state of the bulk confirm dialog
+#include "Ui/DialogScopeState.h"     // the keyboard state of the bulk confirm dialog and the bulk picker
 #include "Ui/GridUndoPure.h"         // History (the grid's undoable cell writes)
 #include "SmatchetFocusRequest.h"
 #include "SmatchetWindowExpand.h"
@@ -175,6 +175,8 @@ struct BulkEditPopupRequest {
     std::vector<std::string> Picked;           ///< multi-value fields: the ticked option ids
     std::vector<std::string> PendingValues;    ///< the values waiting for the confirm step
     bool Clear = false;                        ///< the pending apply clears the field
+    std::string FreeText;                      ///< date / text / number / duration fields: the typed value ("" clears)
+    smatchet::ui::DialogScopeState Scope;      ///< the picker dialog's keyboard state (Esc cancels, the caret returns)
     std::vector<std::string> LabelSuggestions; ///< labels fields: every label seen in the pane's tickets
     /// The status field only: one transitions query per row the job will touch, taken when the popup opens (project,
     /// issue type and current status of the row), so the picker offers the moves every one of them allows.

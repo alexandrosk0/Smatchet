@@ -128,6 +128,7 @@ JiraFakeTrackerFixture JiraFakeTrackerFixture::ParseJson(const nlohmann::json& r
         fixture.reachabilityKind_ = ParseReachabilityKind(r.value("kind", std::string("AuthenticatedReachable")));
         fixture.reachabilityDiagnostic_ = r.value("diagnostic", std::string());
     }
+    fixture.browseUrlBase_ = root.value("browseUrlBase", std::string());
 
     // Fetch scripts
     if (root.contains("fetches") && root["fetches"].is_array()) {
@@ -223,7 +224,7 @@ JiraFakeTrackerFixture JiraFakeTrackerFixture::ParseJson(const nlohmann::json& r
                 TrackerField field;
                 field.Id = fieldJson.value("id", std::string());
                 field.Name = fieldJson.value("name", std::string());
-                field.Type = "option";
+                field.Type = fieldJson.value("type", std::string("option")); // "date" / "datetime" for a typed field
                 field.Family = ParseFieldFamily(fieldJson.value("family", std::string("Unknown")));
 
                 // Parse options (status field options, etc.)
@@ -350,6 +351,7 @@ void JiraFakeTrackerFixture::Configure(FakeTrackerClient& client) const {
     }
 
     client.SetReachabilityResult(reachabilityKind_, reachabilityDiagnostic_);
+    client.SetBrowseUrlBase(browseUrlBase_);
 
     for (const auto& fetch : fetches_) {
         client.EnqueueFetchResult(fetch.Tickets, fetch.FullSyncCompleted, fetch.FetchError, fetch.Warning);

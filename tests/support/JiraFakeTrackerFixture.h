@@ -58,6 +58,7 @@ class JiraFakeTrackerFixture {
 
     TrackerReachabilityProbeKind reachabilityKind_ = TrackerReachabilityProbeKind::AuthenticatedReachable;
     std::string reachabilityDiagnostic_;
+    std::string browseUrlBase_; ///< "browseUrlBase": the link a key gets (base + key); "" = the fake gives none
     std::vector<JiraFixtureFetch> fetches_;
     std::vector<CachedTicket> keyedOnlyTickets_; ///< Rows only a keyed fetch returns, never a view's query.
     // Scripted mutation replies (FIFO, same shape as FakeTrackerClient queues).

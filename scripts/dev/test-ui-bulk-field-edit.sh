@@ -48,7 +48,8 @@ HOME_NATIVE="$(cygpath -m "$UI_TEST_HOME" 2>/dev/null || echo "$UI_TEST_HOME")"
 FIXTURE="$HOME_NATIVE/bulk-edit-rows.json"
 
 # 12 issues: odd keys High (id 2), even keys Medium (id 3). The priority catalog gives the bulk edit its option list;
-# summary is a text field the bulk edit must not offer.
+# summary, duedate, timeoriginalestimate and customfield_10100 are typed fields (text, date, duration, date-time): the
+# bulk edit asks for them with the same input their cell editor uses.
 "$PY" - "$FIXTURE" <<'PYEOF'
 import json
 import sys
@@ -65,6 +66,11 @@ for n in range(1, 13):
             "assignee": {"displayName": "Alice Tester"},
             # Odd keys carry "alpha", SMAT-2 carries "alpha" and "gamma": the multi-value (labels) cases read them.
             "labels": ["alpha"] if n % 2 == 1 else (["alpha", "gamma"] if n == 2 else []),
+            # The typed-value cases (a date field the bulk edit takes as text): odd keys hold a date.
+            "duedate": "2026-12-01" if n % 2 == 1 else None,
+            # A duration (the Original Estimate id) and a date-time: the bulk edit offers the cell editors' own inputs.
+            "timeoriginalestimate": 3600 if n % 2 == 1 else None,
+            "customfield_10100": "2026-12-01T09:30:00.000+0000" if n % 2 == 1 else None,
             # SMAT-12 is its own type: editmeta is cached per type, so marking one issue read-only for a field must
             # not turn every other row read-only with it.
             "issuetype": {"name": "Bug" if n == 12 else "Task"},
@@ -72,6 +78,8 @@ for n in range(1, 13):
     })
 fixture = {
     "name": "bulk-edit-rows",
+    # A key's link (base + key): the key menu's "Copy link" has something to copy.
+    "browseUrlBase": "https://tracker.test/browse/",
     "reachability": {"kind": "AuthenticatedReachable", "diagnostic": ""},
     "catalog": {
         "fields": [
@@ -90,6 +98,9 @@ fixture = {
             ]},
             {"id": "summary", "name": "Summary", "family": "Text", "options": []},
             {"id": "labels", "name": "Labels", "family": "Labels", "options": []},
+            {"id": "duedate", "name": "Due date", "family": "Date", "type": "date", "options": []},
+            {"id": "timeoriginalestimate", "name": "Original Estimate", "family": "Number", "options": []},
+            {"id": "customfield_10100", "name": "Start time", "family": "DateTime", "type": "datetime", "options": []},
         ],
         "components": [],
         "issueTypeMeta": [],
@@ -99,7 +110,8 @@ fixture = {
         "fullSyncCompleted": True,
         "warning": "",
         "fetchError": "",
-        "selectedFields": ["summary", "status", "priority", "assignee", "issuetype", "labels"],
+        "selectedFields": ["summary", "status", "priority", "assignee", "issuetype", "labels", "duedate",
+                           "timeoriginalestimate", "customfield_10100"],
         "jiraSearchPages": [{"issues": issues, "isLast": True}],
     }],
     "mutations": {"updateIssueFields": [], "createIssue": []},

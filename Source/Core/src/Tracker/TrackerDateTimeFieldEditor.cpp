@@ -764,6 +764,40 @@ void RenderDateTimeFieldEditor(const CachedTicket& ticket, const TrackerField& f
     ImGui::PopID();
 }
 
+FullPickerOutcome DrawFullDateTimePicker(const std::string& seedValue, bool isDateTime, bool restart,
+                                         std::string& outValue) {
+    static ParsedJiraDateTime s_working{};
+    static int s_viewYear = 2000;
+    static int s_viewMonth = 1;
+    static bool s_forceTextMode = false;
+    static char s_rawBuf[128] = "";
+    const bool isDateOnly = !isDateTime;
+    if (restart) {
+        ResetTypedDateRow();
+        std::snprintf(s_rawBuf, sizeof(s_rawBuf), "%s", seedValue.c_str()); // the raw-ISO editor starts on the value
+        TrackerDateTimePure::InitDatePickerWorking(seedValue, isDateOnly, s_working, s_viewYear, s_viewMonth,
+                                                   s_forceTextMode);
+    }
+    const PickerAction action = DrawCalendarPicker(s_working, s_viewYear, s_viewMonth, s_forceTextMode, isDateOnly,
+                                                   seedValue, s_rawBuf, sizeof(s_rawBuf));
+    switch (action) {
+    case PickerAction::Apply: {
+        // The same canonical form the cell editor queues (the day clamped to its month).
+        const TrackerDateTimePure::DateTimeCommitPlan plan =
+            TrackerDateTimePure::PlanDateTimeCommit(true, false, isDateOnly, s_working, std::string());
+        outValue = plan.Values.empty() ? std::string() : plan.Values.front();
+        return FullPickerOutcome::Apply;
+    }
+    case PickerAction::Clear:
+        outValue.clear();
+        return FullPickerOutcome::Clear;
+    case PickerAction::Cancel:
+        return FullPickerOutcome::Cancel;
+    default:
+        return FullPickerOutcome::None;
+    }
+}
+
 // Draw the calendar dropdown popup for the generic date picker. Owns the
 // "calendar_dropdown" BeginPopup/EndPopup pair. On Apply, writes ioValue and
 // sets valueChanged; retains the existing time-of-day from `parsed`.

@@ -382,6 +382,12 @@ bool DrawDurationFieldWithSuggestions(const char* label, char* buf, size_t bufSi
     return submitted || finalDeactivated;
 }
 
+void RequestDurationFieldRefocus(const char* label) {
+    ImGui::PushID(label);
+    ImGui::GetStateStorage()->SetInt(ImGui::GetID("##needRepositionAndFocus"), 1);
+    ImGui::PopID();
+}
+
 smatchet::components::ComponentOptionsPick
 smatchet::components::PickProjectComponents(AppController& app, const std::string& projectKey,
                                             const TrackerField& field, const std::string& catalogProjectKey,
@@ -687,9 +693,7 @@ void RenderTextInlineEdit(const CachedTicket& ticket, const TrackerField& field,
         if (durationUnreadable) {
             if (explicitSubmit) {
                 // Enter on text that does not read: stay in the field with the explanation under it.
-                ImGui::PushID("##textedit_duration");
-                ImGui::GetStateStorage()->SetInt(ImGui::GetID("##needRepositionAndFocus"), 1);
-                ImGui::PopID();
+                RequestDurationFieldRefocus("##textedit_duration");
                 return;
             }
             // Focus left the cell: the caret cannot be kept, so say why nothing was saved.

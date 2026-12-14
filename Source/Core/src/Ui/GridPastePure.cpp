@@ -173,6 +173,14 @@ bool IsFreeValueField(const TrackerField& field) {
            TrackerFieldValueUtils::IsTimeDurationField(field.Id);
 }
 
+bool IsBulkFreeValueField(const TrackerField& field) {
+    if (field.ReadOnly || TrackerFieldPayloadPure::FieldUsesAdfDocument(field) ||
+        bulk::ClassifyBulkField(field) != bulk::BulkFieldKind::Unsupported) {
+        return false;
+    }
+    return field.Type == "date" || field.Type == "datetime" || IsFreeValueField(field);
+}
+
 bool ResolveCellText(const TrackerField& field, const PasteValueInput& in, const TrackerParseExplain::CivilDate& today,
                      std::vector<std::string>& out) {
     out.clear();

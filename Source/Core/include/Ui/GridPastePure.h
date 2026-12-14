@@ -38,6 +38,11 @@ std::string ExactAt(const CopyRecord& copy, int row, int col);
 /// A free value: text, number or duration with no option list, so the displayed text is what its editor writes.
 bool IsFreeValueField(const TrackerField& field);
 
+/// A field the cell menu's bulk edit sets from typed text: a date, date-time, text, number or duration field that is
+/// writable, has no option list (a choice field takes the picker) and is not a rich-text document. The same set
+/// ResolveCellText reads, so a bulk value parses exactly as a paste does.
+bool IsBulkFreeValueField(const TrackerField& field);
+
 /// Reads `in.Text` for `field` into the values its editor would queue. False (and `out` empty) when the field takes no
 /// paste (read-only, rich text, a lazily filled or cascading option list) or the text does not read as its kind: an
 /// option that is not in the list, a date, duration or number that does not parse, an empty status. An empty text

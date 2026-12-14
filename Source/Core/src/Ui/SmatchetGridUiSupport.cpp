@@ -11,6 +11,7 @@
 #include "StringUtil.h"
 #include "Ui/GridCopyPure.h"
 #include "Ui/GridPastePure.h"
+#include "Ui/GridSelectionRowsPure.h"
 #include "Ui/SmatchetUserInfoUi.h"
 
 #include "imgui.h"
@@ -31,6 +32,7 @@
 #include <algorithm>
 #include <iterator>
 #include <map>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -165,23 +167,82 @@ static void DrawUserInfoMenuItemIfUserField(AppController* app, UiDrawSession* u
     SmatchetUserInfoUi::Open(*ui, ui->pane().id, displayName, email, accountId);
 }
 
-// Key-cell-only items of the "cell_copy_quick" popup: "Copy link" and, when the clicked row is
-// part of a multi-row whole-row selection, "Copy N selected rows as CSV".
+// One key a right-click on a key cell acts on.
+struct KeyTarget {
+    std::string Id;
+    const CachedTicket* Row = nullptr;
+};
+
+// The keys a right-click on a key cell acts on: every selected key when the clicked one is among two or more selected
+// rows (selecting keys selects the rows), in on-screen row order; the clicked key alone otherwise (also when it is not
+// part of the selection). Built only while the popup is open.
+std::vector<KeyTarget> KeyMenuTargets(const std::string& issueKey, const CachedTicket* clicked,
+                                      const GridKeyCellMenuCtx* keyMenu) {
+    std::vector<KeyTarget> targets;
+    if (keyMenu && keyMenu->sel && keyMenu->tickets && keyMenu->sortedIdx && keyMenu->sel->Rows.size() >= 2 &&
+        keyMenu->sel->RowSelected(keyMenu->clickedRow)) {
+        for (size_t ticketIdx :
+             ResolveGridRowsToTicketIndices(keyMenu->sel->Rows, *keyMenu->sortedIdx, keyMenu->tickets->size())) {
+            const CachedTicket& ticket = (*keyMenu->tickets)[ticketIdx];
+            targets.push_back(KeyTarget{ticket.id, &ticket});
+        }
+    }
+    if (targets.size() < 2) {
+        targets.assign(1, KeyTarget{issueKey, clicked});
+    }
+    return targets;
+}
+
+// The browse URL of one key. The row's own cached url (only Linear writes fieldValues["url"]; its BuildBrowseUrl
+// returns
+// "" by design) wins first: it is bound to that row. BuildIssueBrowseUrl uses the focused pane's backend and the
+// session config, which describe a different tracker when this row is in another pane of a split view, so it is used
+// only for the focused pane's rows: a link to the wrong tracker is worse than none.
+std::string KeyTargetUrl(AppController* app, UiDrawSession* ui, const KeyTarget& target) {
+    std::string url = target.Row ? target.Row->GetFieldValue("url") : std::string();
+    if (url.empty() && app && ui && ui->pane().focused && !target.Id.empty()) {
+        url = app->BuildIssueBrowseUrl(ui->cfg, target.Id);
+    }
+    return url;
+}
+
+// "Copy link" is drawn disabled when the click would copy nothing. Any row's cached url says yes without building a
+// URL; otherwise the first key's URL decides (a tracker links every key or none), so the cost per frame is one URL
+// however many keys are selected. The rest are built on the click.
+bool KeyLinksAvailable(AppController* app, UiDrawSession* ui, const std::vector<KeyTarget>& targets) {
+    for (const KeyTarget& target : targets) {
+        if (target.Row && !target.Row->GetFieldValueRef("url").empty()) {
+            return true;
+        }
+    }
+    return !targets.empty() && !KeyTargetUrl(app, ui, targets.front()).empty();
+}
+
+// Key-cell items of the "cell_copy_quick" popup: "Copy", "Copy link" and, when the clicked row is part of a multi-row
+// whole-row selection, "Copy N selected rows as CSV". Copy and Copy link act on every selected key, one per line.
 void DrawKeyCellCopyMenuItems(AppController* app, UiDrawSession* ui, const std::string& issueKey,
                               const CachedTicket* row, const GridKeyCellMenuCtx* keyMenu) {
-    // The URL is built only while the popup is open. The row's own cached url (only Linear writes
-    // fieldValues["url"]; its BuildBrowseUrl returns "" by design) wins first: it is bound to the
-    // clicked row. BuildIssueBrowseUrl uses the focused pane's backend and the session config, which
-    // describe a different tracker when this row is in another pane of a split view, so it is used only
-    // for the focused pane's rows: a link to the wrong tracker is worse than none. With no URL, the item
-    // is drawn disabled.
-    if (app && ui && !issueKey.empty()) {
-        std::string url = row ? row->GetFieldValue("url") : std::string();
-        if (url.empty() && ui->pane().focused) {
-            url = app->BuildIssueBrowseUrl(ui->cfg, issueKey);
+    const std::vector<KeyTarget> targets = KeyMenuTargets(issueKey, row, keyMenu);
+    if (ImGui::MenuItem("Copy")) {
+        std::vector<std::string> ids;
+        ids.reserve(targets.size());
+        for (const KeyTarget& target : targets) {
+            ids.push_back(target.Id);
         }
-        if (ImGui::MenuItem("Copy link", nullptr, false, !url.empty())) {
-            ImGui::SetClipboardText(url.c_str());
+        ImGui::SetClipboardText(JoinLines(ids).c_str());
+    }
+    if (app && ui && !issueKey.empty()) {
+        if (ImGui::MenuItem("Copy link", nullptr, false, KeyLinksAvailable(app, ui, targets))) {
+            std::vector<std::string> urls;
+            for (const KeyTarget& target : targets) {
+                std::string url = KeyTargetUrl(app, ui, target);
+                if (!url.empty()) {
+                    urls.push_back(std::move(url));
+                }
+            }
+            if (!urls.empty()) {
+                ImGui::SetClipboardText(JoinLines(urls).c_str());
+            }
         }
     }
     if (!keyMenu || !keyMenu->sel || !keyMenu->sel->RowSelected(keyMenu->clickedRow) || keyMenu->sel->Rows.size() < 2) {
@@ -197,22 +258,46 @@ void DrawKeyCellCopyMenuItems(AppController* app, UiDrawSession* ui, const std::
     }
 }
 
-// Data-cell item "Set <Field> for N rows..." (bulk edit, docs/plans/bulk-edit-rows.md): shown when the clicked row
-// is inside a selection of two or more whole rows and the column is a choice field the bulk edit can set. The click
-// only files a request; the pane draws the popup (SmatchetBulkFieldEditPopup.cpp) and hands the pick to
-// StartBulkFieldEdit. Built inside the open menu only, so the label formatting costs nothing while it is closed.
+// True when the clicked column takes part in a bulk edit: a choice field (the picker), or a date / text / number /
+// duration field typed in. A typed field needs a column with an editor, the rule a paste follows (a created / updated
+// date is display-only).
+bool ColumnTakesBulkEdit(const GridKeyCellMenuCtx& menu) {
+    if (smatchet::grid::bulk::ClassifyBulkField(*menu.field) != smatchet::grid::bulk::BulkFieldKind::Unsupported) {
+        return true;
+    }
+    if (!smatchet::grid::paste::IsBulkFreeValueField(*menu.field) || !menu.columns || menu.clickedCol < 0 ||
+        static_cast<size_t>(menu.clickedCol) >= menu.columns->size()) {
+        return false;
+    }
+    const TicketGridColumn& column = (*menu.columns)[static_cast<size_t>(menu.clickedCol)];
+    return column.ColumnKind != TicketGridColumn::Kind::Id && column.NeedsAllowEditsCheck;
+}
+
+// Data-cell item "Set <Field> for N rows..." (bulk edit, docs/plans/bulk-edit-rows.md): shown when the clicked cell
+// is inside a selection of two or more whole rows, or inside a cell range over two or more rows (the clicked column
+// is the one set), and the column is a field the bulk edit can set (a choice field, or a typed date / text / number /
+// duration). The click only files a request; the pane draws the popup (SmatchetBulkFieldEditPopup.cpp) and hands the
+// pick to StartBulkFieldEdit. Built inside the open menu only, so the label formatting costs nothing while it is
+// closed.
 void DrawBulkEditMenuItem(UiDrawSession* ui, const std::string& issueKey, bool readOnlyMode,
                           const GridKeyCellMenuCtx* keyMenu) {
     if (!ui || readOnlyMode || !keyMenu || !keyMenu->sel || !keyMenu->field || !keyMenu->tickets ||
-        !keyMenu->sortedIdx || !keyMenu->sel->RowSelected(keyMenu->clickedRow) || keyMenu->sel->Rows.size() < 2 ||
-        smatchet::grid::bulk::ClassifyBulkField(*keyMenu->field) == smatchet::grid::bulk::BulkFieldKind::Unsupported) {
+        !keyMenu->sortedIdx || !ColumnTakesBulkEdit(*keyMenu)) {
+        return;
+    }
+    const int shownRows =
+        static_cast<int>(keyMenu->sortedIdx->empty() ? keyMenu->tickets->size() : keyMenu->sortedIdx->size());
+    const std::set<int> rows = ResolveBulkRows(*keyMenu->sel, keyMenu->clickedRow, keyMenu->clickedCol, shownRows);
+    const std::vector<size_t> ticketIdxs =
+        ResolveGridRowsToTicketIndices(rows, *keyMenu->sortedIdx, keyMenu->tickets->size());
+    if (ticketIdxs.size() < 2) {
         return;
     }
     const TrackerField& field = *keyMenu->field;
     const std::string fieldName = field.Name.empty() ? field.Id : field.Name;
     // Keyed Format: a pre-formatted label never matches the source-text catalog lookup.
-    const std::string label = SmatchetLocalization::Format(
-        "grid.bulk.menu_set", "Set %s for %d rows...", fieldName.c_str(), static_cast<int>(keyMenu->sel->Rows.size()));
+    const std::string label = SmatchetLocalization::Format("grid.bulk.menu_set", "Set %s for %d rows...",
+                                                           fieldName.c_str(), static_cast<int>(ticketIdxs.size()));
     if (!ImGui::MenuItem(label.c_str())) {
         return;
     }
@@ -230,8 +315,7 @@ void DrawBulkEditMenuItem(UiDrawSession* ui, const std::string& issueKey, bool r
     if (keyMenu->paneCacheKey) {
         request.PaneCacheKey = *keyMenu->paneCacheKey;
     }
-    for (size_t ticketIdx :
-         ResolveGridRowsToTicketIndices(keyMenu->sel->Rows, *keyMenu->sortedIdx, keyMenu->tickets->size())) {
+    for (size_t ticketIdx : ticketIdxs) {
         request.IssueIds.push_back((*keyMenu->tickets)[ticketIdx].id);
     }
     ui->bulkEditPopupRequest = std::move(request);
@@ -344,21 +428,30 @@ void DrawGridCellRightClickPopups(const std::string& imguiStackId, const std::st
         ImGui::EndPopup();
     }
     if (ImGui::BeginPopup("cell_copy_quick")) {
-        if (ImGui::MenuItem("Copy")) {
-            ImGui::SetClipboardText(rawValue.c_str());
-        }
-        // "Copy raw" — copies the unprocessed backend value. For ADF (Jira description /
-        // environment / custom doc fields) and HTML (Plane description) the rich payload is
-        // captured separately in CachedTicket.fieldRichValues and surfaced here. For all other
-        // fields the cached display value already IS the raw backend value, so we fall back to
-        // rawValue and the menu item still works as expected.
-        const std::string& rawForCopy = !richValue.empty() ? richValue : rawValue;
-        if (ImGui::MenuItem("Copy raw")) {
-            ImGui::SetClipboardText(rawForCopy.c_str());
-        }
         if (fieldId.empty()) {
+            // Key cell: Copy / Copy link act on every selected key; there is no "Copy raw" (the key is the raw value).
             DrawKeyCellCopyMenuItems(app, ui, issueKey, rowForAnnotateMenu, keyMenu);
         } else {
+            if (ImGui::MenuItem("Copy")) {
+                // A click inside a selection of more than one cell copies the selection (as Ctrl+C does); a click
+                // outside it, or a single cell, copies that cell.
+                if (keyMenu && keyMenu->sel && keyMenu->tickets && keyMenu->sortedIdx && keyMenu->columns &&
+                    keyMenu->catalog && CopyActsOnSelection(*keyMenu->sel, keyMenu->clickedRow, keyMenu->clickedCol)) {
+                    CopyGridRectAsTsv(*keyMenu->tickets, *keyMenu->sortedIdx, *keyMenu->columns, *keyMenu->catalog,
+                                      *keyMenu->sel);
+                } else {
+                    ImGui::SetClipboardText(rawValue.c_str());
+                }
+            }
+            // "Copy raw" — copies the unprocessed backend value. For ADF (Jira description /
+            // environment / custom doc fields) and HTML (Plane description) the rich payload is
+            // captured separately in CachedTicket.fieldRichValues and surfaced here. For all other
+            // fields the cached display value already IS the raw backend value, so we fall back to
+            // rawValue and the menu item still works as expected.
+            const std::string& rawForCopy = !richValue.empty() ? richValue : rawValue;
+            if (ImGui::MenuItem("Copy raw")) {
+                ImGui::SetClipboardText(rawForCopy.c_str());
+            }
             DrawPasteMenuItems(ui, issueKey, fieldId, readOnlyMode, keyMenu);
             DrawBulkEditMenuItem(ui, issueKey, readOnlyMode, keyMenu);
             DrawUndoMenuItem(app, ui, readOnlyMode);

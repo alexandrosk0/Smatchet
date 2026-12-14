@@ -18,10 +18,10 @@
 #include "TicketFieldEditor.h"
 #include "TicketGridModel.h"
 #include "Tracker/ProjectResolver.h"
-#include "Tracker/TrackerDateTimePure.h"
 #include "Types/ProjectComponentsTypes.h"
 #include "Ui/GridCursorPure.h"
 #include "Ui/GridPastePure.h"
+#include "Ui/GridSelectionRowsPure.h"
 
 #include "imgui.h"
 
@@ -150,14 +150,6 @@ cursor::CellPos FindCell(const ActiveProjectDrawCtx& ctx, const std::string& iss
     return row < rowCount && col < colCount ? cursor::CellPos{row, col} : cursor::CellPos{-1, -1};
 }
 
-TrackerParseExplain::CivilDate Today() {
-    TrackerParseExplain::CivilDate today;
-    if (!TrackerDateTimePure::TodayLocalYmd(today.Year, today.Month, today.Day)) {
-        today = TrackerParseExplain::CivilDate(); // relative words ("today") then read as nothing and are skipped
-    }
-    return today;
-}
-
 void RunPaste(ActiveProjectDrawCtx& ctx) {
     const char* clipboard = ImGui::GetClipboardText();
     if (clipboard == nullptr || clipboard[0] == '\0') {
@@ -194,7 +186,7 @@ void RunPaste(ActiveProjectDrawCtx& ctx) {
     const paste::CopyRecord& copy = LastGridCopy();
     const bool ownCopy = paste::IsOwnCopy(copy, text);
     const bool oneCellCopy = copy.Exact.size() == 1 && copy.Exact.front().size() == 1;
-    const TrackerParseExplain::CivilDate today = Today();
+    const TrackerParseExplain::CivilDate today = GridToday();
     BulkTargets targets;
     targets.Skipped = plan.Dropped;
     for (const cursor::PasteCell& cell : plan.Cells) {
@@ -208,24 +200,9 @@ void RunPaste(ActiveProjectDrawCtx& ctx) {
     Send(ctx, targets);
 }
 
-// The rows of the cell range, in the order shown: its members only (a re-sort can put other rows between them).
-std::vector<int> RangeRows(const GridRectSelection& sel, int rowCount) {
-    std::vector<int> rows;
-    if (!sel.Active) {
-        return rows;
-    }
-    for (int row = (std::max)(sel.MinRow(), 0); row <= sel.MaxRow() && row < rowCount; ++row) {
-        const std::size_t at = static_cast<std::size_t>(row);
-        if (sel.RowInRange.empty() || (at < sel.RowInRange.size() && sel.RowInRange[at])) {
-            rows.push_back(row);
-        }
-    }
-    return rows;
-}
-
 void RunFillDown(ActiveProjectDrawCtx& ctx) {
     const GridRectSelection& sel = ctx.pane.gridState.RectSel;
-    const std::vector<int> rows = RangeRows(sel, static_cast<int>(ctx.pane.filteredIndices.size()));
+    const std::vector<int> rows = GridRangeRows(sel, static_cast<int>(ctx.pane.filteredIndices.size()));
     const CachedTicket* source = rows.size() > 1 ? TicketAtRow(ctx, rows.front()) : nullptr;
     if (source == nullptr) {
         SmatchetToastManager::Instance().Push(
@@ -234,7 +211,7 @@ void RunFillDown(ActiveProjectDrawCtx& ctx) {
             ToastType::Info);
         return;
     }
-    const TrackerParseExplain::CivilDate today = Today();
+    const TrackerParseExplain::CivilDate today = GridToday();
     BulkTargets targets;
     const int colCount = static_cast<int>(ctx.columns.size());
     for (int col = (std::max)(sel.MinCol(), 0); col <= sel.MaxCol() && col < colCount; ++col) {
@@ -254,7 +231,7 @@ void RunFillDown(ActiveProjectDrawCtx& ctx) {
 std::vector<int> ApplyRows(const GridRectSelection& sel, int editedRow, int rowCount) {
     std::vector<int> rows;
     if (sel.Rows.empty()) {
-        rows = RangeRows(sel, rowCount);
+        rows = GridRangeRows(sel, rowCount);
     } else {
         rows.assign(sel.Rows.begin(), sel.Rows.end());
     }

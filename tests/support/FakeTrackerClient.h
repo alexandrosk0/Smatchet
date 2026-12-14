@@ -486,6 +486,12 @@ class FakeTrackerClient : public ITrackerBackend,
         return value;
     }
 
+    /// Opt-in browse links (a fixture's "browseUrlBase"): empty keeps the default, a tracker with no link to give.
+    void SetBrowseUrlBase(std::string base) { browseUrlBase_ = std::move(base); }
+    std::string BuildBrowseUrl(const TrackerConfig& /*cfg*/, const std::string& issueKey) const override {
+        return browseUrlBase_.empty() ? std::string() : browseUrlBase_ + issueKey;
+    }
+
     // --- ITrackerFieldCatalog editmeta + per-project component surface ------------------------
     // Used by EditMetaCacheService (AppController-decomp Phase 1). FetchIssueEditMeta is keyed by
     // issueId with a static fallback; FetchProjectComponents is keyed by projectKey. Both record
@@ -1160,6 +1166,7 @@ class FakeTrackerClient : public ITrackerBackend,
     }
 
   private:
+    std::string browseUrlBase_;
     /// The next scripted reply for a collaboration write, else success.
     static TrackerError PopWriteReply(std::deque<TrackerError>& replies) {
         if (replies.empty()) {
