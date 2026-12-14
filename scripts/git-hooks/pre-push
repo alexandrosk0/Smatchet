@@ -222,7 +222,7 @@ if [ "${SMATCHET_SKIP_PRESHIP_GATE:-0}" = "1" ]; then
         # The target names the refs actually pushed (from the snapshot above),
         # not the checked-out branch: `git push origin feature/b` from
         # feature/a must log feature/b.
-        _pushed_refs="$(printf '%s\n' "$push_updates" | awk 'NF >= 3 { print $3 }' | sort -u | paste -sd' ' -)"
+        _pushed_refs="$(printf '%s\n' "$push_updates" | awk 'NF >= 3 { print $3 }' | sort -u | paste -sd' ' -)" || _pushed_refs=""
         bash "$layer_root/agents/scripts/core/autonomy-mode.sh" grant preship-skip \
             "push of ${_pushed_refs:-$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo HEAD)}" \
             "SMATCHET_SKIP_PRESHIP_GATE=1" || true
