@@ -16,6 +16,7 @@ extern "C" {
 }
 
 #include "Logger.h"
+#include "Ui/MarkdownMentionPure.h"
 
 #include <nlohmann/json.hpp>
 
@@ -230,6 +231,12 @@ inline std::string MdLinkHref(const void* detail) {
     return d ? MdAttrToString(d->href) : std::string();
 }
 
+/// True when an `MD_SPAN_A` is an autolink (`<scheme:...>` or a bare URL).
+inline bool IsMdAutolink(const void* detail) {
+    const auto* d = static_cast<const MD_SPAN_A_DETAIL*>(detail);
+    return d && d->is_autolink != 0;
+}
+
 /// The escape for one character of an HTML attribute value, or nullptr when it needs none.
 inline const char* HtmlAttrEscape(char c) {
     switch (c) {
@@ -356,10 +363,28 @@ inline bool SkipIgnoredMdText(MD_TEXTTYPE type, MD_SIZE size, bool& loggedRawHtm
     return true;
 }
 
+/// What an open `MD_SPAN_A` turned into, so its leave event undoes the right thing.
+enum class MdLinkKind : char {
+    Link,       ///< an ordinary link (ADF: a pushed `link` mark; HTML: an open `<a>`)
+    Mention,    ///< a mention token (`mention:` href): its text is captured, nested spans are dropped
+    Suppressed, ///< emits nothing: a link nested in a mention, or a `mention:` href that cannot be a token
+};
+
+/// A mention token being read. While `active`, text events append to `text` and every nested span is dropped.
+struct MdMentionCapture {
+    bool active = false;
+    bool validId = false;
+    std::string id;
+    std::string text;
+};
+
 /// State both md4c engines keep for the part of the text pipeline they share.
 struct MdEngineState {
     int codeBlockDepth = 0;
     MdImageSpan img;
+    /// One entry per open `MD_SPAN_A` (md4c nests one for an autolink inside link text).
+    std::vector<MdLinkKind> linkKinds;
+    MdMentionCapture mention;
     /// At most one LOG_DEBUG per md_parse if md4c emits MD_TEXT_HTML despite NOHTML.
     bool debugLoggedMdTextHtml = false;
 };
@@ -370,6 +395,59 @@ inline bool ConsumeNonEmittedMdText(MdEngineState& st, const char* engine, MD_TE
                                     MD_SIZE size) {
     return SkipIgnoredMdText(type, size, st.debugLoggedMdTextHtml, engine) ||
            AbsorbImageAltText(st.img, st.codeBlockDepth, type, text, size);
+}
+
+/// Open an `MD_SPAN_A`. Returns true when the caller must emit nothing for the span:
+///  - a `mention:` href on an explicit link outside any other link starts a mention capture (Mention);
+///  - any link nested in a mention token, and a `mention:` href that is an autolink (`<mention:x>`) or sits inside
+///    an ordinary link, is Suppressed: its text flows on as plain text and no `mention:` link is ever written.
+/// md4c does nest `MD_SPAN_A` — an autolink inside link text arrives as a second, inner span.
+/// Any other href is an ordinary link (returns false; the caller opens its mark or tag).
+inline bool BeginLinkSpan(MdEngineState& st, const std::string& href, bool isAutolink) {
+    const bool mentionHref = smatchet::ui::mention::HasMentionScheme(href);
+    if (st.mention.active || (mentionHref && (isAutolink || !st.linkKinds.empty()))) {
+        st.linkKinds.push_back(MdLinkKind::Suppressed);
+        return true;
+    }
+    if (mentionHref) {
+        st.linkKinds.push_back(MdLinkKind::Mention);
+        st.mention = MdMentionCapture{};
+        st.mention.active = true;
+        st.mention.validId = smatchet::ui::mention::ParseMentionHref(href, st.mention.id);
+        return true;
+    }
+    st.linkKinds.push_back(MdLinkKind::Link);
+    return false;
+}
+
+/// Close an `MD_SPAN_A`; returns what it opened as. For a mention the capture is closed (its `text` and `id` stay
+/// readable until the next BeginLinkSpan).
+inline MdLinkKind EndLinkSpan(MdEngineState& st) {
+    if (st.linkKinds.empty()) {
+        return MdLinkKind::Link;
+    }
+    const MdLinkKind kind = st.linkKinds.back();
+    st.linkKinds.pop_back();
+    if (kind == MdLinkKind::Mention) {
+        st.mention.active = false;
+    }
+    return kind;
+}
+
+/// While a mention token is open, its text events build the display text (a line break reads as a space, an
+/// entity as the character it names) and produce no output of their own. True when the event was taken.
+inline bool CaptureMentionText(MdEngineState& st, MD_TEXTTYPE type, const MD_CHAR* text, MD_SIZE size) {
+    if (!st.mention.active) {
+        return false;
+    }
+    if (type == MD_TEXT_BR || type == MD_TEXT_SOFTBR) {
+        st.mention.text.push_back(' ');
+    } else if (type == MD_TEXT_ENTITY) {
+        AppendDecodedMdEntity(st.mention.text, text, size);
+    } else {
+        st.mention.text.append(text, size);
+    }
+    return true;
 }
 
 // ---- Markdown -> ADF (Atlassian Document Format JSON) ----
@@ -439,11 +517,19 @@ int SpanOutsideImageDescription(MD_SPANTYPE type, void* detail, void* userdata) 
     if (type != MD_SPAN_IMG && InsideImageDescription(b.img)) {
         return 0;
     }
+    // Inside a mention token every nested span is dropped: the token is one plain display name. A nested
+    // MD_SPAN_A (an autolink in the link text) still reaches the callback, where BeginLinkSpan suppresses it, so the
+    // enter / leave pairs stay balanced.
+    if (type != MD_SPAN_A && b.mention.active) {
+        return 0;
+    }
     return Callback(type, detail, userdata);
 }
 
 // ADF -> Markdown / HTML-subset -> Markdown engine (defined in AdfToMarkdown.cpp):
 void EmitAdfBlock(const json& node, AdfWalkState& s);
+/// Per-thread switch read by the mention emitter: true while an AdfToMarkdown call with emitMentionTokens runs.
+bool& EmitMentionTokensFlag();
 std::string HtmlToMarkdown(const std::string& html, bool* outFellBack);
 
 } // namespace md_detail

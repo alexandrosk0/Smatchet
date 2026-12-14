@@ -27,6 +27,7 @@
 #include "SmatchetUiDensity.h"
 #include "Ui/TouchInputRouter.h"
 #include "Ui/SmatchetDialogScope.h"
+#include "Ui/SmatchetFileDrop.h"
 #include "Logger.h"
 #include "Sync/CatalogRestorePure.h"
 #include "Sync/LookupFreshnessPure.h"
@@ -398,8 +399,25 @@ StartFieldCatalogFetchAsync(AppController& app, const TrackerConfig& fetchCfg, c
 // `SmatchetUI_ResetLayoutToDefault` moved to `SmatchetUI_Layout.cpp` per
 // `docs/plans/shipped/large-files-and-phase-2.md` § A4.
 
+namespace {
+
+// At the end of Draw, after every Core window: an OS file drop no zone claimed this frame goes where every drop went
+// before the drop zones existed (plan input-ux-w3-attachments-drop-paste, S6). The viewer sorts
+// markdown from the rest and says so when a file was not opened.
+void routeUnclaimedFileDrop(UiDrawSession& d) {
+    std::vector<std::string> unclaimed = smatchet::ui::FileDropEndFrameTakeUnclaimed();
+    if (!unclaimed.empty()) {
+        smatchet::PlanDocViewerOpenDroppedPaths(d, unclaimed);
+    }
+}
+
+} // namespace
+
 void SmatchetUI::Draw(AppController& app) {
     UiDrawSession& d = g_ui;
+    // Before any window draws: a dropped file posted by the host since the last frame is offered to
+    // this frame's drop zones (Ui/SmatchetFileDrop.h).
+    smatchet::ui::FileDropBeginFrame();
     // Before any window draws: hands the caret back to the field that had it when the last modal closed.
     smatchet::ui::ServiceDialogFocusReturn();
     // Dictation reload before the palette, Quick Create and bug report overlays draw. It covers splices from
@@ -441,6 +459,7 @@ void SmatchetUI::Draw(AppController& app) {
     if (d.effectiveUiMode == EffectiveUiMode::Mobile || d.mobileDockSeeded) {
         drawMobileShell(app, d);
         drawGlobalOverlays(app, d);
+        routeUnclaimedFileDrop(d);
         drawEndOfFramePersistence(d);
         return;
     }
@@ -456,6 +475,7 @@ void SmatchetUI::Draw(AppController& app) {
     // + palette have submitted their context menus this frame) so a request latched this
     // frame opens the modal this frame, and the modal stacks above all docked windows.
     drawQuickBindPopup(app, d);
+    routeUnclaimedFileDrop(d);
     drawEndOfFramePersistence(d);
 }
 

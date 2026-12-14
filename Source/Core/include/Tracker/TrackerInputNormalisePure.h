@@ -50,6 +50,14 @@ struct PathParse {
 /// looked up on PATH). A path ending in a separator names a folder and is refused, as is a line break.
 PathParse NormaliseExecutablePath(const std::string& input);
 
+/// True when an executable path names a location (a slash, a backslash or a drive colon), so the file can be
+/// checked for; a bare name such as "p4" is found on PATH instead (INPUT_UX_AUDIT #82).
+bool PathHasDirectoryPart(const std::string& path);
+
+/// The "Rev. P4/NTX64/2024.1/2596294 (2024/03/20)" line of `p4 -V` output, trimmed and without the closing
+/// period, or "" when the output has none (so it was not p4 that ran).
+std::string P4VersionLine(const std::string& stdoutText);
+
 /// An optional http(s) URL (the annotate "AI chat URL"). Empty is Ok. A missing or non-http(s) scheme and
 /// whitespace are refused, because the link opener would refuse them later without a word.
 PathParse ValidateHttpUrl(const std::string& input);

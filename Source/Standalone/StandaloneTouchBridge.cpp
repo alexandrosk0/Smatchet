@@ -66,6 +66,7 @@ TouchInputRouter* RouterForTouchEvent(GLFWwindow* window) {
 }
 
 void TouchBridgeCursorPos(GLFWwindow* window, double x, double y) {
+    boot_detail::RecordCursorPos(x, y); // the drop point, when a drop follows (MarkdownFileDropCallback)
     if (TouchInputRouter* router = RouterForTouchEvent(window)) {
         router->OnRawMove(static_cast<float>(x), static_cast<float>(y));
         return;

@@ -60,7 +60,19 @@ nlohmann::json MarkdownToAdf(const std::string& md) {
     return builder.doc;
 }
 
-std::string AdfToMarkdown(const nlohmann::json& adf, std::vector<std::string>* outDroppedNodeTypes) {
+std::string AdfToMarkdown(const nlohmann::json& adf, std::vector<std::string>* outDroppedNodeTypes,
+                          bool emitMentionTokens) {
+    // Scoped per-thread switch for the inline mention emitter (restored on every exit, so a nested or later call
+    // on this thread sees its own setting).
+    struct MentionFlagScope {
+        bool saved;
+        explicit MentionFlagScope(bool on) : saved(md_detail::EmitMentionTokensFlag()) {
+            md_detail::EmitMentionTokensFlag() = on;
+        }
+        ~MentionFlagScope() { md_detail::EmitMentionTokensFlag() = saved; }
+        MentionFlagScope(const MentionFlagScope&) = delete;
+        MentionFlagScope& operator=(const MentionFlagScope&) = delete;
+    } mentionScope(emitMentionTokens);
     md_detail::AdfWalkState s;
     if (adf.is_object()) {
         md_detail::EmitAdfBlock(adf, s);
