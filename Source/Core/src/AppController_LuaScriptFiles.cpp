@@ -131,7 +131,8 @@ void AppController::ApproveAndRunLuaSetupScriptAsync(const std::string& scriptNa
             std::string bytes;
             // Snapshot before approving, so a revoke that overlaps or follows it skips the queued run.
             const std::uint64_t revokeSnapshot = luaScriptLibrary().RevokeSnapshot();
-            const VoidResult approved = luaScriptLibrary().ApproveLuaScriptReturningBytes(scriptName, resolved, bytes);
+            const VoidResult approved =
+                luaScriptLibrary().ApproveLuaScriptReturningBytes(scriptName, revokeSnapshot, resolved, bytes);
             if (!approved) {
                 const std::string msg = "[LUA setup] approving " + scriptName + " failed: " + approved.error();
                 LOG_WARN("%s", msg.c_str());

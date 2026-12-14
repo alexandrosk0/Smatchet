@@ -317,10 +317,11 @@ bool LuaScriptLibraryService::ReadScriptBytesCapped(const std::string& resolvedP
 VoidResult LuaScriptLibraryService::ApproveLuaScript(const std::string& scriptName) {
     std::string resolved;
     std::string bytes;
-    return ApproveLuaScriptReturningBytes(scriptName, resolved, bytes);
+    return ApproveLuaScriptReturningBytes(scriptName, RevokeSnapshot(), resolved, bytes);
 }
 
 VoidResult LuaScriptLibraryService::ApproveLuaScriptReturningBytes(const std::string& scriptName,
+                                                                   std::uint64_t revokeSnapshot,
                                                                    std::string& outResolvedPath,
                                                                    std::string& outBytes) {
     const std::string resolved = ResolveLuaScriptPath(scriptName);
@@ -335,12 +336,27 @@ VoidResult LuaScriptLibraryService::ApproveLuaScriptReturningBytes(const std::st
 
     // Update, not Load-modify-Save: the read happens inside the config write lock, so a UI config
     // change landing between the two can no longer be clobbered by this one-field edit (#2191).
-    ConfigManager::Update([&resolved, &sha](TrackerConfig& cfg) {
+    //
+    // The revoke check runs inside the same write lock as RevokeLuaScript's own Update. A revoke
+    // whose write came first had already bumped the generation (before taking the lock), so this
+    // sees it and stores nothing; a revoke whose write comes later removes this approval itself.
+    // Either way an approve that began before a revoke cannot outlive it. A fresh approve, which
+    // snapshots after the revoke returned, is stored as usual.
+    bool revokedMeanwhile = false;
+    ConfigManager::Update([this, &resolved, &sha, revokeSnapshot, &revokedMeanwhile](TrackerConfig& cfg) {
+        if (!revokeGate_.MayRunApprovedFrom(revokeSnapshot)) {
+            revokedMeanwhile = true;
+            return;
+        }
         cfg.ApprovedLuaScripts = smatchet::lua_consent::WithApproval(cfg.ApprovedLuaScripts, resolved, sha);
         // Approving a specific script also settles the one-time seeding boundary — the user has
         // now made an explicit decision, so don't later auto-trust the whole directory over them.
         cfg.LuaScriptConsentInitialized = true;
     });
+    if (revokedMeanwhile) {
+        LOG_INFO("Lua consent: approve of %s not stored; a revoke overlapped it", resolved.c_str());
+        return VoidResult::Err("a revoke happened while approving; approve again to trust this script");
+    }
     // Update returns the mutated image even when the write fails (it queues a retry), and the cache
     // is dropped either way, so this Load reads what is really on disk. Without the approval there,
     // say so: a later retry may still persist it, but nothing would run the script.

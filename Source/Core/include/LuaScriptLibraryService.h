@@ -49,9 +49,11 @@ class LuaScriptLibraryService {
                                    std::string& outReason);
     VoidResult ApproveLuaScript(const std::string& scriptName);
     /// ApproveLuaScript that also hands back the resolved path and the exact bytes it fingerprinted
-    /// and approved, so a caller can run those bytes without reading the file again.
-    VoidResult ApproveLuaScriptReturningBytes(const std::string& scriptName, std::string& outResolvedPath,
-                                              std::string& outBytes);
+    /// and approved, so a caller can run those bytes without reading the file again. Refuses (and
+    /// stores nothing) when a revoke overlapped or followed `revokeSnapshot` (see RevokeSnapshot),
+    /// so an approve that started before a revoke cannot put the revoked approval back.
+    VoidResult ApproveLuaScriptReturningBytes(const std::string& scriptName, std::uint64_t revokeSnapshot,
+                                              std::string& outResolvedPath, std::string& outBytes);
     VoidResult RevokeLuaScript(const std::string& scriptName);
     std::vector<std::string> ListApprovedLuaScriptPaths() const;
     /// One-time trust-on-adoption seed of the scripts present when the gate is first introduced.

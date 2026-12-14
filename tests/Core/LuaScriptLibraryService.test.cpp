@@ -197,6 +197,18 @@ TEST_CASE("LuaScriptLibraryService approve consents the current bytes; an edit o
     CHECK_FALSE(f.service.IsLuaScriptConsented(path, false, reason));
     const std::vector<std::string> afterRevoke = f.service.ListApprovedLuaScriptPaths();
     CHECK(std::find(afterRevoke.begin(), afterRevoke.end(), path) == afterRevoke.end());
+
+    // An approve that snapshotted before the revoke must not store the revoked approval again.
+    std::string resolved;
+    std::string bytes;
+    const VoidResult stale = f.service.ApproveLuaScriptReturningBytes("a.lua", snapshotBeforeRevoke, resolved, bytes);
+    REQUIRE_FALSE(stale.has_value());
+    CHECK(stale.error().find("revoke happened while approving") != std::string::npos);
+    CHECK_FALSE(f.service.IsLuaScriptConsented(path, false, reason));
+    // A fresh approve after the revoke is stored.
+    REQUIRE(f.service.ApproveLuaScriptReturningBytes("a.lua", f.service.RevokeSnapshot(), resolved, bytes).has_value());
+    CHECK(f.service.IsLuaScriptConsented(path, false, reason));
+    CHECK(bytes == "print('v2')");
 }
 
 TEST_CASE("LuaScriptLibraryService approve/revoke reject an unresolvable name, approve an unreadable script") {
