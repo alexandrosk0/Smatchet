@@ -61,7 +61,7 @@ A third, separate grant for unattended ("dark factory") runs. The resolution ord
 - the pre-push gate override
 - `SKIP_MERGE_GATES`
 - goldens
-- the ship-loop pauses and work-item sign-offs, and the cost-ceiling banner. Escalate-don't-assume (below) is answered without a human, but never by acting on an assumption: see that section
+- the ship-loop pauses and work-item sign-offs, and the cost-ceiling banner. Escalate-don't-assume (below) still goes to a human who is reachable; only an unattended run answers it without one, and never by acting on an assumption: see that section
 - layer merges and their pointer bumps
 - plan-lock overrides
 - PR comments and Issues
@@ -85,10 +85,12 @@ ambiguous spec, no gate/test to confirm correctness, irreversible-and-unauthoris
 or cost-unbounded. This is ship-loop pause-exception **(6)
 cannot-autonomously-validate / cost-unbounded** and fires in on-the-loop mode
 too — it is a *new pause trigger*, not a weakening of on-the-loop autonomy
-within its authorised scope. **Autonomous mode** does not waive it: the
-escalation goes to no human, so the agent takes the most conservative option
-open to it (usually not acting, or the smallest reversible step), logs a `pause`
-grant naming the blocker, and still never acts on an unvalidated assumption.
+within its authorised scope. **Autonomous mode** does not waive it: a human
+who is reachable (an interactive session, a coordinator that relays to one)
+still gets the question. Only when no human is reachable (an unattended run)
+does the agent take the most conservative option open to it (usually not
+acting, or the smallest reversible step), log a `pause` grant naming the
+blocker, and still never act on an unvalidated assumption.
 The runnable-validation surface **per environment**
 is declared in [`project.config.json`](project.config.json) § environments
 (surfaced by `scripts/dev/doctor.sh --tier <name>`): a check that lands as
