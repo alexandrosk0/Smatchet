@@ -254,6 +254,44 @@ TEST_CASE("IssueDraftHelpers::ToJson and FromJson round-trip preserves string fi
     CHECK(d2.StagedAttachments[0].SizeBytes == 12345);
 }
 
+TEST_CASE("IssueDraftHelpers: stagedId round-trips and an old payload without it still parses") {
+    IssueDraft d;
+    StagedAttachment staged;
+    staged.AbsPath = "C:/data/staged_attachments/abcd/x.png";
+    staged.FileName = "x.png";
+    staged.SizeBytes = 7;
+    staged.StagedId = "0123456789abcdef0123456789abcdef";
+    d.StagedAttachments.push_back(staged);
+    StagedAttachment legacy;
+    legacy.AbsPath = "C:/tmp/y.txt";
+    legacy.FileName = "y.txt";
+    d.StagedAttachments.push_back(legacy);
+
+    const std::string json = IssueDraftHelpers::ToJson(d);
+    CHECK(json.find("\"stagedId\"") != std::string::npos);
+    IssueDraft d2;
+    std::string err;
+    REQUIRE(IssueDraftHelpers::FromJson(json, d2, err));
+    REQUIRE(d2.StagedAttachments.size() == 2);
+    CHECK(d2.StagedAttachments[0].StagedId == staged.StagedId);
+    CHECK(d2.StagedAttachments[0].AbsPath == staged.AbsPath);
+    CHECK(d2.StagedAttachments[1].StagedId.empty());
+
+    // A row queued before staging existed: no stagedId key, parses unchanged.
+    IssueDraft d3;
+    REQUIRE(IssueDraftHelpers::FromJson(
+        R"({"projectKey":"P","attachments":[{"absPath":"/a/b.png","fileName":"b.png","sizeBytes":3}]})", d3, err));
+    REQUIRE(d3.StagedAttachments.size() == 1);
+    CHECK(d3.StagedAttachments[0].AbsPath == "/a/b.png");
+    CHECK(d3.StagedAttachments[0].StagedId.empty());
+
+    // An entry carrying only a staged id is kept; one with neither is dropped.
+    IssueDraft d4;
+    REQUIRE(IssueDraftHelpers::FromJson(R"({"attachments":[{"stagedId":"ff"},{"fileName":"orphan.png"}]})", d4, err));
+    REQUIRE(d4.StagedAttachments.size() == 1);
+    CHECK(d4.StagedAttachments[0].StagedId == "ff");
+}
+
 TEST_CASE("IssueDraftHelpers: ToJsonFromJson_RoundTripPreservesNumericTypes [high-risk]") {
     // Guard: FromJson must coerce JSON-number values back to strings (the in-memory model
     // is stringly-typed). Drift on this path silently corrupts numeric custom-field values

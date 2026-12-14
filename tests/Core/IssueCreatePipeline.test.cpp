@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include "IssueCreatePipeline.h"
 #include "IssueCreatePipelineHelpers.h"
 #include "IssueDraft.h"
 
@@ -139,3 +140,18 @@ TEST_CASE("IssueCreatePipelineHelpers::MergeDraftIntoCachedTicketForUpdate does 
 // ITrackerBackend mock is available — not a pure-logic unit. It invokes
 // ITrackerIssueMutations::UpdateIssueFields / ITrackerCollaboration::AddIssueToSprint / AttachFilesToIssue, so it
 // cannot be linked here without dragging the HTTP path into the doctest rig.
+
+TEST_CASE("AttachmentFailureSummary names the first file by name only and caps the reason") {
+    IssueCreateResult r;
+    CHECK(AttachmentFailureSummary(r).empty());
+    r.AttachmentFailures.emplace_back("C:/Users/someone/Pictures/shot.png", "HTTP 413");
+    r.AttachmentFailures.emplace_back("C:/Users/someone/b.txt", "too many files");
+    const std::string s = AttachmentFailureSummary(r);
+    CHECK(s == "2 attachment(s) not uploaded: shot.png: HTTP 413");
+    CHECK(s.find("someone") == std::string::npos);
+
+    IssueCreateResult longReason;
+    longReason.AttachmentFailures.emplace_back("a.png", std::string(199, 'x') + "\xC3\xA9" + std::string(50, 'y'));
+    const std::string capped = AttachmentFailureSummary(longReason);
+    CHECK(capped == "1 attachment(s) not uploaded: a.png: " + std::string(199, 'x') + "...");
+}

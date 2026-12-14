@@ -67,6 +67,15 @@ class JiraClient : public ITrackerBackend,
     Result<std::vector<std::pair<std::string, std::string>>, TrackerError>
     AttachFilesToIssue(const std::string& issueKey, const std::vector<std::string>& absolutePaths) override;
 
+    bool SupportsAttachments() const override { return true; }
+    /// One multipart POST to /rest/api/3/issue/{key}/attachments, capped at the lower of
+    /// attachment_upload_max_mib and the site's own limit (read once per client from /attachment/meta).
+    Result<TrackerIssueAttachment, TrackerError> UploadIssueAttachment(const std::string& issueKey,
+                                                                       const std::string& absolutePath) override;
+    /// GET /rest/api/3/issue/{key}?fields=attachment.
+    Result<std::vector<TrackerIssueAttachment>, TrackerError>
+    ListIssueAttachments(const std::string& issueKey) override;
+
     TrackerError AddIssueToSprint(const std::string& issueKey, const std::string& sprintId) override;
 
     bool FetchFieldCatalog(const TrackerConfig& cfg, const std::string& projectKey,
@@ -268,6 +277,18 @@ class JiraClient : public ITrackerBackend,
     // worker blocked in a mutation unwinds at shutdown (mutation-path twin of the search-path
     // cancel plumbing, #1529). A shared_ptr<atomic<bool>> so the token outlives a backend swap.
     std::shared_ptr<std::atomic<bool>> mutationCancel_;
+
+    // The site's attachment settings (GET /rest/api/3/attachment/meta), read on the first upload to a site and
+    // kept while uploads target that site; a transport failure leaves it unread so the next upload asks again.
+    // `attachmentMetaSite_` is the normalized base URL the settings were read from: an upload to any other site
+    // reads again. Guarded by attachmentMetaMutex_.
+    std::mutex attachmentMetaMutex_;
+    std::string attachmentMetaSite_;
+    bool attachmentMetaRead_ = false;
+    bool attachmentsEnabled_ = true;
+    std::uint64_t attachmentSiteLimitBytes_ = 0;
+    /// The effective per-file upload cap in bytes; false with `outError` when the site turned attachments off.
+    bool ResolveAttachmentUploadCap(const TrackerConfig& cfg, std::uint64_t& outCapBytes, std::string& outError);
 
     // UpdateIssueFields sub-paths — split to keep the public orchestrator within size caps.
     // `outClassified` (if non-null) receives the TrackerError kind classified at each failure site:
