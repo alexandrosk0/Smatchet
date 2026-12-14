@@ -10,6 +10,7 @@
 #include <nlohmann/json.hpp>
 
 #include <string>
+#include <vector>
 
 using smatchet::cmd::Command;
 using smatchet::cmd::CommandContext;
@@ -64,4 +65,19 @@ TEST_CASE("CommandRegistry: an Int argument given as an out-of-range float is a 
         CHECK_FALSE(r.Ok);
         CHECK(r.Error.Code == ErrorCode::ValidationError);
     }
+}
+
+// A successful run is listed in recents unless the caller says not to (CommandContext::RecordRecent): the
+// palette's view switcher runs view.activate with an id and lists itself instead (INPUT_UX_AUDIT.md #65).
+TEST_CASE("CommandRegistry: a run with RecordRecent off is not listed in recents") {
+    CommandRegistry reg;
+    RegisterIntEcho(reg);
+    CommandContext quiet = CliCtx();
+    quiet.RecordRecent = false;
+    REQUIRE(reg.Dispatch("test.int_echo", {{"n", 1}}, quiet).Ok);
+    CHECK(reg.Recents(8).empty());
+    REQUIRE(reg.Dispatch("test.int_echo", {{"n", 2}}, CliCtx()).Ok);
+    const std::vector<std::string> recents = reg.Recents(8);
+    REQUIRE(recents.size() == 1U);
+    CHECK(recents.front() == "test.int_echo");
 }

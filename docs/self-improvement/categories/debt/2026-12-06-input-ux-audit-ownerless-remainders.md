@@ -8,10 +8,6 @@ A re-check of every finding in `docs/audits/INPUT_UX_AUDIT.md` against `origin/d
 - **#2** (partly done, effort M): Worklog description and grid EditBuffer still clip silently; move to std::string / add counter + dropped-bytes toast in TicketFieldEditor_Worklog.cpp and SubmitMultilineInput.
 - **#11** (open, effort M): Add lazy CJK font merge behind a preference in src/Ui/SmatchetImGuiFonts.cpp (+ IME position check in the platform backend).
 
-**Command palette**
-
-- **#23** (partly done, effort S): Focus still hands off into the palette's own filter on first keystroke (two inputs with the same text); make menu-bar control a launcher in SmatchetUI_MainMenu.cpp.
-
 **Grid**
 
 - **#34** (partly done, effort M): Still one success toast per single edit and serial queue; edit PipelineCpp PushSavedToast to drop toast for SavedOnline (cell badge + Ctrl+Z remain), and coalesce/parallelise in FieldEditPipelineService.cpp.
@@ -31,7 +27,6 @@ A re-check of every finding in `docs/audits/INPUT_UX_AUDIT.md` against `origin/d
 **Search and filters**
 
 - **#64** (open, effort M): Enter in Views JQL field should apply as unsaved edit via applyQueryToPaneView (SmatchetGridSearchUi.cpp path), Ctrl+Enter/button = save (SmatchetViewsDashboardUi.cpp:548, SmatchetAutocompleteUi.cpp:310,330 distinguish Enter vs Ctrl+Enter).
-- **#65** (partly done, effort M): palette cannot pick a view by name: view.activate still takes raw id (ViewCommands.cpp:195-210); no view.switcher scope; sidebar has no Up/Down. Edit Commands/ViewCommands.cpp + palette scope.
 - **#70** (open, effort S): Clear/Esc should call the strip Discard path (restore snapshot + resync) when the last Enter applied a Jql; edit SmatchetGridHeaderUi.cpp:605 and :393, restore via SmatchetViewsDashboardUiDetail snapshot (SmatchetGridSearchUi.cpp:254).
 
 **Preferences**
