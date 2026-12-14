@@ -28,7 +28,7 @@ The user settled the scope on 2026-12-11:
 
 - The mode grants all of the project-side approvals above.
 - It also lets the agent use `SKIP_MERGE_GATES`.
-- It is switched by `governance.autonomy` in config, with `SMATCHET_AUTONOMY` overriding it from the environment. The default is off.
+- It is switched by `governance.autonomy` in config, with `SMATCHET_AUTONOMY` overriding it from the environment. The committed default is `on` (the operator's decision of 2026-12-11); the code fallback when the value is unset, unknown or unreadable is `off`.
 - Merge rows that `safe-merge.sh` writes record `"approval":"autonomous"`, and every other grant is logged to a new grants ledger. The pre-push override is logged best-effort: the hook never blocks a push on the ledger, so a missing helper or a failed write leaves no row.
 - Four actions are never granted: branch-protection changes, admin-merge past a red check, discarding another session's work, and force-push.
 
@@ -52,7 +52,7 @@ Agents call `grant` *before* they take the auto-granted action. Logging first me
 
 **Host side.**
 
-- `project.config.json` gets `governance.autonomy: "off"`, and the schema enum gets the matching entry.
+- `project.config.json` gets `governance.autonomy: "on"`, and the schema enum gets the matching entry.
 - AI_POLICY.md gets an § Autonomous mode section.
 - The pre-push hook logs a `preship-skip` grant when the override is used in autonomous mode. Logging is best-effort and never blocks the push.
 - The agent-layer pointer is bumped to the layer change.
@@ -90,7 +90,7 @@ Agents call `grant` *before* they take the auto-granted action. Logging first me
 
 **Host** (Smatchet):
 
-1. `project.config.json` — `governance.autonomy: "off"` and its `_doc` text.
+1. `project.config.json` — `governance.autonomy: "on"` and its `_doc` text.
 2. `project.config.schema.json` — `autonomy` enum.
 3. `AI_POLICY.md` — § Autonomous mode.
 4. `scripts/git-hooks/pre-push` — log a `preship-skip` grant when the override is used.
