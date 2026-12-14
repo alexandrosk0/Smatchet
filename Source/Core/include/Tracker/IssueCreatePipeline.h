@@ -68,6 +68,13 @@ inline bool IsAmbiguousCreateFailure(const IssueCreateResult& result) {
     return !result.Ok && result.ReplayMayDuplicate;
 }
 
+/// One line for a created issue whose attachments did not all upload: "N attachment(s) not uploaded: <file
+/// name>: <reason>". Only the first failure is named, by its sanitized file name (never the full local path; a
+/// file with no path is named by its staged id),
+/// and the reason is capped, so the line fits a status cell and is safe to keep in the audit trail. Empty when
+/// nothing failed.
+std::string AttachmentFailureSummary(const IssueCreateResult& result);
+
 /// Shown with an ambiguous create failure (IsAmbiguousCreateFailure).
 constexpr const char* kAmbiguousCreateHint =
     "The issue may have been created; check the tracker before sending it again.";

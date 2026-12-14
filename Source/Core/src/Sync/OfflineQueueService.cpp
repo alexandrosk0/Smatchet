@@ -1482,9 +1482,13 @@ void OfflineQueueService::ReplayOneCreate(const PendingCreate& pc, ISyncCache* c
                 "delete_pending_create", pc.Id, [&]() { cache->DeletePendingCreate(pc.Id); }, tally)) {
             ++tally.Successes;
             depsRef.RequestDeferredLiveTrackerBackendSuccessNotify();
-            BackendAuditTrail::AppendResult(
-                "offline_replay_create", "offline_replay", result.IssueKey, std::to_string(pc.Id), true, std::string(),
-                nlohmann::json{{"pending_create_id", pc.Id}, {"attempts_before", pc.Attempts}});
+            nlohmann::json detail = nlohmann::json{{"pending_create_id", pc.Id}, {"attempts_before", pc.Attempts}};
+            if (!result.AttachmentFailures.empty()) {
+                detail["attachment_failures"] = result.AttachmentFailures.size();
+                detail["attachment_failure_summary"] = AttachmentFailureSummary(result);
+            }
+            BackendAuditTrail::AppendResult("offline_replay_create", "offline_replay", result.IssueKey,
+                                            std::to_string(pc.Id), true, std::string(), detail);
         } else {
             ++tally.Failures;
         }

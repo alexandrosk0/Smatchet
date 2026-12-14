@@ -1,6 +1,7 @@
 #include "IssueCreatePipeline.h"
 #include <nlohmann/json.hpp> // fan-in Phase 2: IssueCreatePipeline.h dropped json.hpp for json_fwd; BuildFieldsPayload constructs json here.
 
+#include "AttachmentCachePure.h"
 #include "ITrackerIssueMutations.h"
 #include "IssueCreatePipelineHelpers.h"
 #include "TrackerFieldPayload.h"
@@ -9,6 +10,8 @@
 #include "Logger.h"
 #include "StringUtil.h"
 #include "TunableLimits.h"
+
+#include <ghc/filesystem.hpp>
 
 #include <algorithm>
 #include <unordered_set>
@@ -233,6 +236,25 @@ void MergePostStepDraftIntoCachedTicket(CachedTicket& ticket, const IssueDraft& 
 }
 
 } // namespace
+
+std::string AttachmentFailureSummary(const IssueCreateResult& result) {
+    if (result.AttachmentFailures.empty()) {
+        return std::string();
+    }
+    constexpr size_t kMaxReasonChars = 200;
+    const auto& first = result.AttachmentFailures.front();
+    std::string name =
+        smatchet::attachments::SanitizeFileName(ghc::filesystem::u8path(first.first).filename().u8string());
+    std::string reason = first.second;
+    if (reason.size() > kMaxReasonChars) {
+        size_t cut = kMaxReasonChars;
+        while (cut > 0 && (static_cast<unsigned char>(reason[cut]) & 0xC0) == 0x80) {
+            --cut; // never split a UTF-8 sequence
+        }
+        reason = reason.substr(0, cut) + "...";
+    }
+    return std::to_string(result.AttachmentFailures.size()) + " attachment(s) not uploaded: " + name + ": " + reason;
+}
 
 namespace IssueCreatePipeline {
 
