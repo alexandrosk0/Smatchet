@@ -14,6 +14,8 @@ The shortcut-capture PR (INPUT_UX_AUDIT #78 and #81) left these, found by its co
   Keybindings editor has `ResetKeybindingsCaptureState` for this, the Whisper page has no counterpart.
 - **Per-row Reset** writes the default combos without the capture-time conflict question, so a default combo the
   user moved to another action comes back as a conflict that only the table-wide line reports.
-- **Bucket-E gaps.** No UI test covers the Undo toast after Clear or "x", the per-row Reset button, or the Whisper Also uncovered: Ctrl+Z pressed to bind it while an undoable toast is live (expect the combo bound and the toast kept), and Undo after Clear / "x" dropping an armed slot capture on that row.
+- **Bucket-E gaps.** No UI test covers the Undo toast after Clear or "x", the per-row Reset button, or the Whisper
   capture refusing a bare key / Shift-only combo (only the pure `IsAcceptableGlobalHotkey` and
-  `RestoreRemovedHotkeys` are unit-tested).
+  `RestoreRemovedHotkeys` are unit-tested). Also uncovered: Ctrl+Z pressed to bind it while an undoable toast is
+  live (expect the combo bound and the toast kept), and Undo after Clear / "x" dropping an armed slot capture on
+  that row.
