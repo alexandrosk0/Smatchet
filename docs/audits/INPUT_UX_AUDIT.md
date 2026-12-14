@@ -1,9 +1,9 @@
 # Smatchet Input UX Audit
 
-**Date:** 2026-11-13
+**Date:** 2026-11-13 (supplement of 2026-12-14: § 7.14 and findings #143 to #159)
 **Branch:** `claude/frictionless-user-input-ux-ea174b`
 **Scope:** Every first-party user-input surface of the standalone Dear ImGui desktop client under `Source/Core` and `Source/Plugins`: shared text-entry primitives, the command palette, grid keyboard navigation and inline editing, typed field editors, issue creation and composing, search and JQL input, Preferences and first-run setup, cross-cutting keyboard / focus / modal conventions, the AI assistant composer, dictation and the Lua console, the offline-queue conflict resolver, the toolbar button editor, Annotate settings, and file-drop / pointer gestures. **Not read in depth:** the mobile shell and the Unreal-embedded input path (touched only where they share code with the desktop client), and vendored third-party code. Items already marked Done in the UX critique were excluded.
-**Method:** Static reading of the source (the app was not run). Thirteen auditor agents each read one surface and reported friction with `file:line` and a quote. A second agent per surface tried to refute every finding by rereading the cited code; 36 findings were corrected that way and 1 was dropped as already fixed. A completeness critic compared the files read against `Source/Core/src/Ui/` and named four surfaces the first round missed; those were audited and verified the same way. Eight high-severity findings were rechecked by hand and all eight held.
+**Method:** Static reading of the source (the app was not run). Thirteen auditor agents each read one surface and reported friction with `file:line` and a quote. A second agent per surface tried to refute every finding by rereading the cited code; 36 findings were corrected that way and 1 was dropped as already fixed. A completeness critic compared the files read against `Source/Core/src/Ui/` and named four surfaces the first round missed; those were audited and verified the same way. Eight high-severity findings were rechecked by hand and all eight held. A supplement on 2026-12-14 compared the shortcut set with Chrome, VS Code, Linear and Jira, Excel and Sheets, Gmail and Slack (§ 7.14). Its 17 findings cite the code that was read, but no second agent tried to refute them.
 **Companions:** [`UX_DESIGN_CRITIQUE.md`](UX_DESIGN_CRITIQUE.md) (2026-07-05, general design critique; this report covers input only and does not re-report it), [`CPP_CODE_AUDIT.md`](CPP_CODE_AUDIT.md), [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md).
 
 > **How to read severity.** High = a common path is blocked, work is lost, or extra steps are paid every session. Medium = friction with a workaround. Low = polish. **Effort:** S = under a day in one file, M = a few files, L = cross-subsystem and needs a plan. Finding numbers are stable; cite them as `INPUT_UX_AUDIT.md #N`.
@@ -16,12 +16,12 @@ Smatchet already has a modern answer for almost every input pattern, and each on
 
 | | |
 |---|---|
-| Verified findings | 142 |
-| Severity | 33 high, 68 medium, 41 low |
-| Effort | 78 S, 55 M, 9 L |
-| Surfaces | 13 |
+| Verified findings | 159 |
+| Severity | 33 high, 78 medium, 48 low |
+| Effort | 88 S, 62 M, 9 L |
+| Surfaces | 14 |
 | Source files read | 100 |
-| Findings closed by the seven shared fixes | 91 of 142 |
+| Findings closed by the seven shared fixes | 98 of 159 |
 
 ---
 
@@ -98,12 +98,12 @@ Each item is one helper or convention. Building it once closes the findings list
 - **Model in the tree:** The field viewer asks Discard or Keep. A failed assistant send keeps the draft.
 - **Closes:** #7, **#14**, **#28**, #31, #33, **#39**, #50, #51, #56, **#74**, **#87**, #90, #103, **#110**, #116, #141
 
-### 4.4 A key for every primary action (closes 13, 5 high)
+### 4.4 A key for every primary action (closes 20, 5 high)
 
 - **Today:** Submit, save, search, stop and run often have no key at all, and where a key exists nothing on screen says so.
 - **Build:** Wire Ctrl+Enter on every multiline field through one helper that also prints the key on the button. Register a focus-search chord and the other missing actions as commands so they are rebindable and listed in the shortcut guide. Add the dialog rules to docs/guides/keyboard-shortcuts.md.
 - **Model in the tree:** The long-text editor prints its keys in the footer. Menu items already show live shortcut hints.
-- **Closes:** #6, **#49**, #59, **#60**, #65, **#72**, #79, #95, **#97**, **#99**, #105, #107, #111
+- **Closes:** #6, **#49**, #59, **#60**, #65, **#72**, #79, #95, **#97**, **#99**, #105, #107, #111, #143, #144, #145, #147, #148, #149, #158 (the last seven are the § 7.14 additions: tab, refresh, new-issue, save and help keys, all commands that already exist or are one small command away)
 
 ### 4.5 Tolerant parsing with inline errors (closes 14, 6 high)
 
@@ -171,6 +171,16 @@ Large items that change how a surface works. Each wants its own plan.
 - Attachments by drop and paste on drafts and comments (#54, **#137**). Plan: `docs/plans/active/input-ux-w3-attachments-drop-paste.md`, no slice shipped yet.
 - Templates, preview and mentions in descriptions (#55). Plan: `docs/plans/active/input-ux-w3-description-templates.md`, no slice shipped yet.
 
+### 5.4 Wave 4: shortcut parity (supplement)
+
+Findings #143 to #159 are Medium or Low, so none is in Wave 1. Group them by file so the PRs do not collide:
+
+- **Tab keys, one PR** (`KeybindingsConfig.cpp`, `PaneCommands.cpp`, `DialogKeysPure.h`): #143 Ctrl+W, #144 Ctrl+T, #145 tab switching, #146 reopen. Settle the chord split in #145 and the not-while-typing rule in #143 first, because the others reuse them.
+- **Missing default bindings on commands that exist, one PR:** #147 refresh, #157 Ctrl+K, #158 F1 and the Help item, and the paste fix in #150. Seed older configs once, as `migrated_action_keys_v1` did.
+- **New commands for buttons that have none, one PR each:** #148 new issue, #149 save view.
+- **Grid keys, one PR** (`SmatchetActiveProjectGridKeys.cpp`, through the bulk path of Wave 3 slice 4): #154 redo, #155 Delete and Ctrl+X, #156 Ctrl+Arrow.
+- **Fixed keys, then docs and menus:** #151 first (it can create a view by accident), then #153 with #152 and #159 as one pass over the fixed-key table, the guide and the menus.
+
 ---
 
 ## 6. Distribution
@@ -190,7 +200,8 @@ Large items that change how a surface works. Each wants its own plan.
 | Custom toolbar button editor | 2 | 1 | 3 | 1 | 1 | 1 | 1 | · | · | · | 10 | 2 |
 | Annotate / analysis settings and path remaps | 1 | · | 5 | 2 | · | · | 1 | · | · | · | 9 | 0 |
 | File drop | 1 | 1 | 1 | 2 | 1 | 1 | · | · | · | · | 7 | 2 |
-| **All surfaces** | 30 | 16 | 22 | 21 | 18 | 17 | 11 | 3 | 2 | 2 | 142 | 33 |
+| Shortcut parity with Chrome and other apps | 13 | · | 1 | 3 | · | · | · | · | · | · | 17 | 0 |
+| **All surfaces** | 43 | 16 | 23 | 24 | 18 | 17 | 11 | 3 | 2 | 2 | 159 | 33 |
 
 ---
 
@@ -1523,6 +1534,220 @@ File drop is handled by a single GLFW drop callback, registered at Source/Standa
 - **Today:** A drop of a missing, locked or huge .md file adds a picker row and opens the viewer, whose body then shows an error. No toast explains it. The row stays in droppedFiles with no cue to remove it.
 - **Change:** When the async load result in the viewer reports failure for a dropped path, raise a toast and remove the entry from s.droppedFiles. Keep the check on the worker thread, as the existing comment requires.
 
+### 7.14 Shortcut parity with Chrome and other apps
+
+Supplement of 2026-12-14, added after the 142 findings above. It is a static read of `KeybindingsConfig::Defaults()` (Source/Core/src/Config/KeybindingsConfig.cpp:269-339), every `IsKeyPressed` and `IsKeyChordPressed` call site under Source/Core and Source/Plugins, the command ids registered under Source/Core/src/Commands/, the main-menu hints (Source/Core/src/Ui/SmatchetUI_MainMenu.cpp) and docs/guides/keyboard-shortcuts.md, compared with Chrome first, then VS Code, Linear and Jira on the web, Excel and Google Sheets for the grid, and Gmail and Slack. The earlier sections cover dialogs and per-surface keys. This one asks what a person arriving with browser muscle memory finds missing or different. Keys that already match are not re-reported; they are in the matrix at the end. The app was not run.
+
+**What a "view" is here.** Two different objects are called a view. A *saved view* (`view.*` commands) is a stored query with columns and sort, switched from the header combo and the Views dashboard. It has no open or closed state. A *grid pane* (`pane.*` commands) is an ImGui window docked as a tab; it shows one saved view (`GridPane::viewId`, Source/Core/include/GridPane.h), has a close X once a second pane exists, and has a "+" that duplicates it. What a browser user calls an open tab is a pane. Findings #143 to #146 are about panes; #65 (shipped as Ctrl+PageDown and Ctrl+PageUp) is about saved views.
+
+**Already good here:**
+
+- Every registry shortcut is rebindable, supports several combos per command, and shows its live hint in menus, the toolbar tooltip and palette rows (Source/Core/src/Config/KeybindingsConfig.cpp:269-339; docs/guides/keyboard-shortcuts.md "Where a bound combo shows up").
+- Zoom matches Chrome: Ctrl+=, Ctrl++, Ctrl+-, Ctrl+0, the keypad variants and Ctrl+wheel (KeybindingsConfig.cpp:299-302). F11 is full screen (:286), Ctrl+, is Preferences (:283), Ctrl+F and `/` focus the grid search (:308), Ctrl+B and Ctrl+J toggle the side bar and panel as in VS Code (:272-274), Ctrl+Shift+P opens the palette (:287).
+- Global combos are muted under a modal dialog (Source/Core/src/Ui/SmatchetUI.cpp:1208), and bare keys are held back while a text field has the caret (:1222-1228).
+- The grid has the spreadsheet core: arrows, Home/End, Ctrl+Home/End, Page keys, F2, type-to-edit, Ctrl+A, Ctrl+C, Ctrl+V, Ctrl+D and Ctrl+Z (Source/Core/src/Ui/SmatchetActiveProjectGridKeys.cpp:180, 250-272; SmatchetActiveProjectGridCells.cpp:796-815).
+- Text fields inherit undo, redo, paste and select-all from Dear ImGui's InputText (FetchContent imgui 1.92.8 WIP, imgui_widgets.cpp:5116-5118).
+
+#### #143 — There is no way to close a view's tab from the keyboard: Ctrl+W does nothing, and `pane.close` has no default key
+
+**Severity: Medium** · Effort S · keyboard · daily · `no-close-pane-key`
+
+- **Evidence:** `KeybindingsConfig::Defaults()` binds no `pane.*` command (Source/Core/src/Config/KeybindingsConfig.cpp:269-339). A search of Source (including Source/Plugins) and docs/guides for `ImGuiKey_W` and "Ctrl+W" finds nothing; the shortcut guide has no close entry. The close itself exists: `pane.close` (Source/Core/src/Commands/PaneCommands.cpp:225-247 "Marks the named (or focused) pane closed ... Refuses to close the only remaining pane."; docs/guides/cli.md `pane.close`). The tab X is drawn only when a second pane exists (Source/Core/src/Ui/SmatchetActiveProjectGridUi.cpp:316-317 `bool* paneOpen = (d.gridPanes.size() > 1) ? &pane.open : nullptr;`), and the host sweep that applies it erases only the `GridPane` entry and keeps at least one (Source/Core/src/Ui/SmatchetGridPaneWindows_detail.cpp:83-96).
+- **What "close view" means here (settled from the code):** close the focused grid pane, the same thing the tab X does. The pane goes away and the saved view it showed stays in the view list, reachable from the header combo, "+" and Ctrl+O. A saved view cannot be closed or deselected: every pane always holds a `viewId`, and a saved view has no open state. The only way to remove a saved view is `view.delete`, which needs `--yes` or the Delete view confirm. So Ctrl+W maps to `pane.close` and must never map to `view.delete`.
+- **Today:** The user must click the X on the tab. Ctrl+W does nothing. With one pane there is no X and nothing to close. A user can bind Ctrl+W to `pane.close` by hand, but that binding then fires inside text fields and from non-pane windows (rules 2 and 4 below).
+- **Expected:** Chrome, Edge, Firefox and VS Code: Ctrl+W closes the current tab (Ctrl+F4 on Windows is the older alias).
+- **Change:** Bind Ctrl+W (and Ctrl+F4) to `pane.close` in `Defaults()` and seed older configs once, as the view-step keys were seeded (`migrated_action_keys_v1`, Source/Core/src/Config/ConfigManager_Load.cpp). Four rules, each with a test:
+  1. Never `view.delete`: a test fails if any default binding names `view.delete` or another destructive command.
+  2. Not while typing. `dispatchKeybindings` lets every Ctrl combo fire while a text field has the caret (Source/Core/src/Ui/SmatchetUI.cpp:1222-1228), so a plain binding would close the pane in the middle of an edit. Add a "not while a text field is active" set beside `GlobalShortcutAllowedUnderModal` (Source/Core/include/Ui/DialogKeysPure.h:107), checked in the dispatch loop and keyed by command id so CLI, MCP and Lua calls are not gated.
+  3. Not under a dialog. This holds already, because `pane.close` is not on the modal allow-list (SmatchetUI.cpp:1208).
+  4. Only when the keyboard is in a grid pane window. `pane.close` with no id acts on `d.focusedPane()` (`ResolveNamedOrFocusedPane`, PaneCommands.cpp), which reads as the last focused pane even when Preferences or the Assistant has the keyboard, so an unscoped Ctrl+W there would close a tab the user is not looking at. Make the binding focus-scoped the way `ui.list.*` is (§ 3), so with another window focused the key does nothing.
+- **Open design questions (for the owner to decide, with the recommendation):**
+  - Ctrl+W on the only pane. Recommended: do nothing and show a toast ("This is the only tab") instead of today's error result (PaneCommands.cpp:247). Chrome closes the window here; Smatchet should not quit the app on a tab chord.
+  - Ctrl+W while a non-pane window (Preferences, Log, Assistant, Views dashboard) has the keyboard. Recommended: do nothing, per rule 4. The alternative is to close that window, as Esc does for some.
+  - Unsaved view edits. The Save, Save as new and Discard strip (SmatchetActiveProjectGridUi.cpp:750-768) has no guard on the tab X today (SmatchetGridPaneWindows_detail.cpp:83-96), so Ctrl+W behaves the same. Check before shipping whether closing a pane drops that strip's state, and if so guard both paths together.
+  - Reopening a closed tab: see #146.
+- Related: #65 (view switching; shipped as `view.next` and `view.previous`), #144, #145, #146. The tab keys are one wave (§ 5.4).
+
+#### #144 — No key opens a new tab: `pane.new` has no default key and Ctrl+T is unbound
+
+**Severity: Low** · Effort S · keyboard · daily · `no-new-pane-key`
+
+- **Evidence:** `pane.new` and its alias `pane.duplicate` are registered (Source/Core/src/Commands/PaneCommands.cpp:150-190; docs/guides/cli.md) and have no entry in `Defaults()` (KeybindingsConfig.cpp:269-339). The header "+" button that does the same is mouse-only (Source/Core/src/Ui/SmatchetGridHeaderUi.cpp:194-250), and nothing in Source binds Ctrl+T.
+- **Today:** A second tab needs a click on "+" (or the palette). The new pane duplicates the focused one.
+- **Expected:** Chrome, Edge and Firefox: Ctrl+T opens a new tab.
+- **Change:** Bind Ctrl+T to `pane.new`, seeded once into older configs. It needs no typing guard. The backend picker beside "+" can stay a palette and mouse path. Show the key in the "+" tooltip. Ctrl+Shift+T is already Quick Create (see #146).
+
+#### #145 — Tabs cannot be switched in tab order from the keyboard: `pane.next` and `pane.prev` have no keys, Ctrl+PageUp and Ctrl+PageDown step saved views instead, Ctrl+1 to 9 does nothing, and Ctrl+Tab is Dear ImGui's raw window cycler
+
+**Severity: Medium** · Effort M · keyboard · daily · `no-pane-switch-keys`
+
+- **Evidence:** `pane.next` and `pane.prev` exist and wrap (Source/Core/src/Commands/PaneCommands.cpp:120-148) but have no default binding. Ctrl+PageDown and Ctrl+PageUp are bound to `view.next` and `view.previous` (KeybindingsConfig.cpp:336-337), which switch the focused pane to the neighbouring saved view and wrap (Source/Core/src/Commands/ViewCommands.cpp:216-232). They do not change which tab is focused. `pane.focus` takes only an id (PaneCommands.cpp:85-100), and no handler anywhere binds Ctrl+1 to Ctrl+9 (the digit keys appear only in the key-name table, Source/Core/src/Ui/ImGuiHotkey.cpp:71-79, 169). For Ctrl+Tab, Source/Core installs no handler, and the host enables `NavEnableKeyboard` (Source/Core/src/Ui/SmatchetImGuiHost.cpp:509), which turns on ImGui's built-in Ctrl+Tab window switcher (FetchContent imgui 1.92.8 WIP, imgui.cpp:15270 `Shortcut(g.ConfigNavWindowingKeyNext, ... ImGuiInputFlags_RouteAlways ...)`). That switcher is inferred from the vendored source, not run-verified.
+- **Today:** With three tabs open, the only way to a tab is to click it. Ctrl+PageDown, the chord a Chrome user presses for "next tab", replaces the content of the current tab with the next saved view. Ctrl+Tab (as far as the code shows) cycles every window, including Preferences, Log and floating panels, in ImGui's own overlay, not in tab order.
+- **Expected:** Chrome, Firefox, Edge and VS Code: Ctrl+Tab and Ctrl+Shift+Tab, or Ctrl+PageDown and Ctrl+PageUp, move to the next and previous tab. Ctrl+1 to Ctrl+8 jump to that tab and Ctrl+9 to the last one.
+- **Change:** Decide the chord split first (design question), and state it in the guide. Recommended: Ctrl+Tab and Ctrl+Shift+Tab to `pane.next` and `pane.prev` (rebind or claim the key so ImGui does not also open its switcher), Ctrl+1 to Ctrl+9 to `pane.focus` with a new `index` argument (so Ctrl+9 means last), and leave Ctrl+PageUp and Ctrl+PageDown on saved views as shipped under #65. If the owner would rather match Chrome exactly, move the views pair to Alt+PageUp and Alt+PageDown and give the Ctrl pair to panes. Either way this finding does not re-open #65; it only covers tabs. Alt+Left and Alt+Right (back and forward) have no meaning here, because there is no view history.
+
+#### #146 — A closed tab cannot be reopened, and Chrome's reopen chord Ctrl+Shift+T is Quick Create
+
+**Severity: Low** · Effort M · keyboard · occasional · `no-reopen-closed-pane`
+
+- **Evidence:** The close sweep erases the pane outright and keeps no record (Source/Core/src/Ui/SmatchetGridPaneWindows_detail.cpp:90-94); a search of Source/Core for `closedPane`, `recentlyClosed` and `reopen` finds only unrelated cache code. `Ctrl+Shift+T` is `issue.quick_create.open` (KeybindingsConfig.cpp:321).
+- **Today:** After a slip on the X, the user presses "+" and picks the view again. The pane's title (a session-only rename), scroll position and selection are gone. Ctrl+Shift+T opens the Quick Create popup, which a Chrome user does not expect.
+- **Expected:** Chrome, Edge, Firefox and VS Code: Ctrl+Shift+T reopens the last closed tab, repeatedly.
+- **Change:** Keep a short stack (the last five) of closed pane descriptors (`backendKey`, `viewId`, title) in the UI session, add a `pane.reopen` command, and ship it with #143 so a slipped Ctrl+W is cheap. Design question: Quick Create has held Ctrl+Shift+T since docs/plans/quick-create-issue-unreal-context.md. Either leave `pane.reopen` unbound by default (palette only), or move Quick Create to another chord and give Chrome's chord to `pane.reopen`. Ctrl+Shift+N is taken (Annotate), and so is Ctrl+Shift+J on the Unreal host (KeybindingsConfig.cpp:319-321).
+
+#### #147 — F5 and Ctrl+R do not refresh the view: Refresh View is mouse-only, and F5 means "run script" in one window
+
+**Severity: Medium** · Effort S · keyboard · daily · `no-refresh-key`
+
+- **Evidence:** `view.refresh_active` (Source/Core/src/Commands/ViewCommands.cpp:281-297) and `sync.incremental` are registered, and `Defaults()` binds neither. The Refresh View button (Source/Core/src/Ui/SmatchetGridHeaderUi.cpp:694-697) has a tooltip that names Shift+click ("Shift+click re-downloads everything") and no key. A search of Source for F5 finds it only in the Scripts window, where Ctrl+Enter or F5 runs the open script (Source/Plugins/LuaConsole/LuaConsolePlugin.cpp:783-790, :908). There is no Ctrl+R handler.
+- **Today:** Pulling the latest tickets is a click on the arrows icon; a full re-download is Shift+click. F5 does nothing in the grid and runs a script in the Scripts window.
+- **Expected:** Chrome, Jira, Linear and Sheets web: F5 or Ctrl+R reloads, and Ctrl+Shift+R or Ctrl+F5 reloads without the cache.
+- **Change:** Bind F5 and Ctrl+R to a refresh command and Ctrl+Shift+R to its full-download form. `view.refresh_active` has no `full` argument and syncs the app's active view (`SyncWithBackend(nullptr, ...)`), while the button's path is pane-aware and handles an unfocused pane (SmatchetGridHeaderUi.cpp:694-715), so give the command a `full` argument and the button's pane handling. The Scripts window's local F5 must claim the key (`SetKeyOwner`) or the global binding must skip while Scripts has the keyboard, or one press runs the script and refreshes. Put the keys in the button tooltip and the guide.
+
+#### #148 — Ctrl+N does not create an issue: the "+ New Issue" button has no command or key, and the only Ctrl+N creates a saved view, only in the Views dashboard
+
+**Severity: Medium** · Effort M · keyboard · daily · `no-new-issue-key`
+
+- **Evidence:** The "+ New Issue" button (Source/Core/src/Ui/SmatchetGridHeaderUi.cpp:1021-1022, tooltip "Create a new issue draft and scroll grid to bottom") calls `StartNewIssueDraft` directly, with no registered command and no key. The only keyed way to create an issue is the Quick Create popup, Ctrl+Shift+T (KeybindingsConfig.cpp:321). Ctrl+N appears once, as "Ctrl+N to create a new view" in the Views dashboard (Source/Core/src/Ui/SmatchetViewsDashboardUi.cpp:461, :1595).
+- **Today:** Ctrl+N does nothing in the grid. In the Views dashboard it makes a saved view, so the one place the chord works is not the one a user means. The inline draft row (#49, #59) needs the mouse to start.
+- **Expected:** Ctrl+N is "new" in Excel, Docs and most desktop apps. Linear, Jira and Gmail use `c` for create or compose.
+- **Change:** Register `issue.new_draft` (what the button does, for the focused pane), bind Ctrl+N to it, and show the key in the button tooltip and a File menu item. Optionally add bare `c`, which the typing gate already holds back while a field has the caret. When the Views dashboard has the keyboard, its Ctrl+N should become a rebindable focus-scoped command with a different default (see #151).
+
+#### #149 — Ctrl+S saves nothing in the grid: the unsaved-view strip (Save, Save as new, Discard) is mouse-only, and Ctrl+S works only in Preferences
+
+**Severity: Medium** · Effort M · keyboard · daily · `no-ctrl-s-save-view`
+
+- **Evidence:** The strip's buttons are plain `ImGui::Button` calls with no key (Source/Core/src/Ui/SmatchetActiveProjectGridUi.cpp:750 "Save", :764 "Save as new...", :768 "Discard"). The only Ctrl+S in Source is Preferences' Save & Sync (Source/Core/src/Ui/SmatchetPreferencesUi.cpp:1366). The Views editor applies on Ctrl+Enter (SmatchetViewsDashboardUi.cpp:461, :1593).
+- **Today:** After a sort, filter or column edit the strip appears. Pressing Ctrl+S does nothing, and the edit stays unsaved until the Save button is clicked. This sits beside #64 (the same query means two different Enters).
+- **Expected:** Ctrl+S saves in Sheets, Excel, Docs and VS Code.
+- **Change:** Register `view.save_active` (the strip's Save) and `view.save_as_new` (opens the dialog at :764), bind Ctrl+S and Ctrl+Shift+S, and enable them only while the strip is showing. Preferences keeps its own focus-scoped Ctrl+S and wins while it has the keyboard. Print the key on the button, as § 3 asks.
+
+#### #150 — Ctrl+Shift+V opens the command palette instead of pasting as plain text, even in the middle of a text field
+
+**Severity: Medium** · Effort S · keyboard · occasional · `ctrl-shift-v-not-paste`
+
+- **Evidence:** `Ctrl+Shift+V` is bound to `ui.open_view` (KeybindingsConfig.cpp:303), which "Open[s] the command palette pre-filtered to the view.toggle.* panel commands" (Source/Core/src/Commands/Builtin/BuiltinCommands_Ui.cpp:102). The dispatch loop lets any Ctrl combo fire while a text field has the caret (SmatchetUI.cpp:1222-1228), and `MatchHotkey` compares modifiers exactly (Source/Core/src/Ui/ImGuiHotkey.cpp:310-312). ImGui pastes only on `Shortcut(ImGuiMod_Ctrl | ImGuiKey_V)` (imgui_widgets.cpp:5116), which Ctrl+Shift+V does not match. The Windows menu shows the hint (SmatchetUI_MainMenu.cpp:680).
+- **Today:** In the Assistant composer, a comment box or the search box, Ctrl+Shift+V pastes nothing and the palette opens over the field (outside a modal; under a modal the combo is muted).
+- **Expected:** Chrome, Slack, Gmail, Google Docs and VS Code's terminal: Ctrl+Shift+V pastes as plain text. Every Smatchet field is plain text, so it should paste.
+- **Change:** Drop the default binding (Ctrl+Shift+P opens the same palette) or move it to a chord with no paste meaning, and migrate bindings still on the shipped default. Separately, make ImGui treat Ctrl+Shift+V and Shift+Insert as paste in all fields, so the chord pastes whatever the binding table says.
+
+#### #151 — The Views dashboard's fixed Ctrl+N also fires on Ctrl+Shift+N, so toggling Annotate with the dashboard focused creates a saved view
+
+**Severity: Medium** · Effort S · keyboard · occasional · `ctrl-n-also-fires-ctrl-shift-n`
+
+- **Evidence:** `handleViewsDashboardShortcuts` tests `io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Enter)` and `io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_N)`, with no exact-modifier test and no `WantTextInput` test, inside `IsWindowFocused` only (Source/Core/src/Ui/SmatchetViewsDashboardUi.cpp:1590-1597). The global `Ctrl+Shift+N` is `view.toggle.source_annotate` (KeybindingsConfig.cpp:317) and is dispatched earlier in the same frame, so both run. The registry matcher compares modifiers exactly (ImGuiHotkey.cpp:310-312), so every registry key avoids this.
+- **Today:** With the Views dashboard focused, Ctrl+Shift+N toggles Annotate and also queues a new saved view (`viewsCreateNewView`, :1596). Ctrl+N typed in a query field creates one too. Ctrl+Shift+Enter and Ctrl+Alt+Enter apply the view. The keys are fixed, so the shortcut editor never lists them.
+- **Expected:** The chord that creates data should match exactly and stay out of text fields, as the registry's own typing rule does.
+- **Change:** Use `ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_N)` and the same for Enter, add `!io.WantTextInput` for N, and better, turn both into focus-scoped registry commands so they are rebindable and appear in the editor and its conflict check (#153).
+
+#### #152 — The shortcut guide leaves out eight default bindings and most fixed keys, while its first lines say every shortcut is rebindable
+
+**Severity: Low** · Effort S · discoverability · rare · `guide-defaults-incomplete`
+
+- **Evidence:** `Defaults()` binds eight combos that the guide's "Default bindings" table (docs/guides/keyboard-shortcuts.md:271-305) does not list: Ctrl+O and Ctrl+Shift+E (Views dashboard), Ctrl+Shift+U (Log), Ctrl+Shift+M (Backend Audit), Ctrl+Shift+N (Annotate), Ctrl+Shift+Y (Notifications), Ctrl+Shift+V (Open View) and Ctrl+Shift+G (Clear Selection) (KeybindingsConfig.cpp:303-318). The guide opens with "Every in-app keyboard shortcut in Smatchet is **rebindable**" (line 3), and its "System shortcuts (not rebindable)" table lists three. Fixed keys missing from the guide: Ctrl+N and Ctrl+Enter in the Views dashboard (SmatchetViewsDashboardUi.cpp:1590-1597), Ctrl+A select all rows and Shift+Space promote row in the grid (SmatchetActiveProjectGridCells.cpp:796-815), and Ctrl+Shift+C "Copy Selection" (SmatchetUI_MainMenu.cpp:348). F2, Ctrl+Z, Ctrl+V and Ctrl+D are fixed too, and the guide lists them without saying so.
+- **Today:** A user cannot tell from the guide which keys they can move, and the default table is short by eight rows.
+- **Change:** Generate or test the default table against `Defaults()` (a check that every default's command id appears in the guide), add a "Fixed keys" table with each key's window scope, and reword the intro.
+
+#### #153 — The rebinding editor warns about collisions only between registry bindings, so rebinding a command to Ctrl+Z, Ctrl+S, Ctrl+D, F5 or Ctrl+N fires both actions with no warning
+
+**Severity: Low** · Effort M · validation · rare · `conflict-check-blind-to-fixed-keys`
+
+- **Evidence:** `ComputeKeybindingRowConflicts` takes only the `Keybinding` rows (Source/Core/src/Ui/SmatchetHotkeyCapture.cpp:195-197), called from Source/Core/src/Ui/SmatchetPreferencesUi_Keybindings.cpp:378. Fixed chords live in separate handlers: Ctrl+Z, Ctrl+V and Ctrl+D (SmatchetActiveProjectGridKeys.cpp:250-272), Ctrl+S (SmatchetPreferencesUi.cpp:1366), Ctrl+P (Source/Core/src/TicketFieldEditor_Modal.cpp:419), Alt+M and Alt+T (SmatchetOfflineQueueUi.cpp:1491-1492), F5 (Source/Plugins/LuaConsole/LuaConsolePlugin.cpp:790), Ctrl+N and Ctrl+Enter (SmatchetViewsDashboardUi.cpp:1593-1595). The read-only "System shortcuts" section lists only Zen mode, Esc Esc and palette navigation (SmatchetPreferencesUi_Keybindings.cpp:466-470).
+- **Today:** Bind Refresh to Ctrl+D and, in the grid, one press fills down and refreshes. The editor says nothing, and the guide's "warned, not blocked" rule never mentions fixed keys.
+- **Change:** Keep one table of fixed chords (key, scope, action) next to the registry. Feed it to the conflict pass ("also used by Fill down in the grid"), draw it in the System shortcuts section, and let #152's guide table come from it too.
+
+#### #154 — The grid has Ctrl+Z but no redo: Ctrl+Y and Ctrl+Shift+Z do nothing outside a text field
+
+**Severity: Medium** · Effort M · keyboard · occasional · `grid-no-redo`
+
+- **Evidence:** `ApplyGridChords` handles Ctrl+Z, Ctrl+V and Ctrl+D only, and returns false for any Shift or Alt chord (Source/Core/src/Ui/SmatchetActiveProjectGridKeys.cpp:250-272). The undo toast listens for Ctrl+Z alone (Source/Core/src/Ui/SmatchetToast.cpp:175). A whole-word search for "redo" in Source/Core finds no redo path. Text fields do have it, from ImGui (`Shortcut(ImGuiMod_Ctrl | ImGuiKey_Y)` and `Ctrl+Shift+Z`, imgui_widgets.cpp:5118).
+- **Today:** Pressing Ctrl+Z once too often cannot be taken back; the user retypes the value. A bulk write undone row by row cannot be re-applied.
+- **Expected:** Excel and Sheets: Ctrl+Y or Ctrl+Shift+Z redoes the last undone change.
+- **Change:** Keep the undone entry on a per-pane redo stack that a new edit clears, and bind Ctrl+Y and Ctrl+Shift+Z. It must use the same "field changed meanwhile" conflict check as undo (docs/plans/shipped/input-ux-w3-grid-spreadsheet.md, slice 3). Add Undo and Redo to the Edit menu (#159).
+
+#### #155 — Delete does not clear the selected cells and Ctrl+X does not cut, so emptying a field means entering the editor
+
+**Severity: Medium** · Effort M · keyboard · occasional · `grid-no-clear-or-cut`
+
+- **Evidence:** A search of Source/Core/src/Ui for `ImGuiKey_Delete`, `ImGuiKey_Backspace` and `ImGuiKey_X` finds Delete only on a filter chip (SmatchetGridFacetChipsUi.cpp:438) and the registry's bare `Delete` bound to `ui.list.remove`, which acts only on a focused list (KeybindingsConfig.cpp:327). The grid's chord handler has no clear or cut (SmatchetActiveProjectGridKeys.cpp:250-272), while Ctrl+C copies the selection (SmatchetActiveProjectGridCells.cpp:804).
+- **Today:** To empty an Assignee or Due date cell the user opens it (F2 or Enter), clears the text, and commits, one cell at a time. A range cannot be cleared at all. Ctrl+X does nothing.
+- **Expected:** Excel and Sheets: Delete clears every selected cell, and Ctrl+X copies then clears.
+- **Change:** Add Delete and Ctrl+X to `ApplyGridChords`, written through the same bulk path as paste (skips counted, one undo, a confirm above 10 cells, SmatchetActiveProjectGridKeys.cpp:262-272). A required field such as Summary refuses the clear with a message. Delete must take the key only while the grid's cell cursor owns it, so `ui.list.remove` is unaffected elsewhere.
+
+#### #156 — Ctrl+Arrow does not jump to the edge of the grid, and there is no Ctrl+Space column select
+
+**Severity: Low** · Effort S · keyboard · occasional · `grid-no-ctrl-arrow-edge`
+
+- **Evidence:** `ResolveMove` returns false for every Ctrl+arrow and any Alt chord, with the comment "those belong to other handlers" (Source/Core/src/Ui/SmatchetActiveProjectGridKeys.cpp:55-72), but no other handler claims them (the only Ctrl cursor keys are Ctrl+Home and Ctrl+End). Shift+Space promotes the row (SmatchetActiveProjectGridCells.cpp:811-815); Ctrl+Space is unbound.
+- **Today:** In a 500-row view the user holds Down or presses PageDown many times, or uses Ctrl+End to reach the very last cell.
+- **Expected:** Excel and Sheets: Ctrl+Arrow jumps to the edge of the data, and Ctrl+Space selects the column.
+- **Change:** Map Ctrl+Up and Ctrl+Down to the first and last row of the current column (`cursor::Move::Top` and `Bottom` with the column kept), Ctrl+Left and Ctrl+Right to the row's first and last cell (the Home and End moves), with Shift growing the range. Ctrl+Space selects the active column. Whether ImGui's own navigation also reads Ctrl+arrow was not run-checked.
+
+#### #157 — The command palette opens only on Ctrl+Shift+P; Ctrl+K, the chord Linear, Slack and GitHub use, is unbound
+
+**Severity: Low** · Effort S · keyboard · daily · `no-palette-ctrl-k`
+
+- **Evidence:** `ui.command_palette` has one combo, Ctrl+Shift+P (KeybindingsConfig.cpp:287). `Defaults()` binds no Ctrl+K, Ctrl+P or Ctrl+L. Ctrl+P is a fixed local key in the long-text editor (Source/Core/src/TicketFieldEditor_Modal.cpp:419), where globals are muted anyway (SmatchetUI.cpp:1208), so it is free as a global.
+- **Today:** A user coming from Linear, Slack or GitHub presses Ctrl+K and nothing happens.
+- **Expected:** Ctrl+K opens the palette or quick switcher in Linear, Slack, GitHub and Notion. VS Code uses Ctrl+Shift+P for commands and Ctrl+P for files. Chrome uses Ctrl+L or Ctrl+K to focus the address and search bar.
+- **Change:** Add Ctrl+K as a second combo on `ui.command_palette` (several combos per command are supported, `MakeBindingMulti`). Optionally add Ctrl+L as a second combo on `grid.search.focus`. Leave Ctrl+P alone: in Chrome it prints, and in VS Code it opens files, which the palette does not do.
+
+#### #158 — There is no shortcut cheat sheet: F1 and `?` do nothing, and the Help menu has no Keyboard Shortcuts item
+
+**Severity: Medium** · Effort S · discoverability · occasional · `no-shortcut-cheat-sheet`
+
+- **Evidence:** The Help menu holds Check for Updates, Report a Bug and About (Source/Core/src/Ui/SmatchetUI_MainMenu.cpp:886-908). `Defaults()` has no F1 or `?` binding, and no Source file links to docs/guides/keyboard-shortcuts.md from the UI. The only in-app list of keys is the Preferences shortcut editor, which shows registry bindings and three fixed ones (SmatchetPreferencesUi_Keybindings.cpp:463-470).
+- **Today:** To find a key the user opens Preferences and scrolls the rebinding table. The fixed keys (grid, dialogs, Views dashboard) are listed nowhere in the app.
+- **Expected:** Gmail, GitHub, Linear, Slack and Jira: `?` opens the shortcut list. Windows apps: F1 opens help. VS Code: Ctrl+K Ctrl+S.
+- **Change:** Add Help, Keyboard Shortcuts, which opens Preferences on the shortcut page with the caret in its filter (the `preferences.search.focus` path), and bind F1 to it. Add `?` as a second combo; the typing gate already holds a bare `?` back while a field has the caret, and `/` (`grid.search.focus`) differs by modifiers. A true overlay that also lists the fixed keys follows from #153's table.
+
+#### #159 — The File and Edit menus lack the standard items, and their hints are fixed strings: no Exit, no Undo, Redo or Paste, and Select All sits under Selection
+
+**Severity: Low** · Effort S · discoverability · rare · `menu-hints-incomplete`
+
+- **Evidence:** The File menu holds Open Project View, Import, Export and Read-Only Mode (Source/Core/src/Ui/SmatchetUI_MainMenu.cpp:297-319). `app.quit` is registered (Source/Core/src/Commands/Builtin/BuiltinCommands_App.cpp:109) with no menu item or key. The Edit menu holds only Copy with the literal hint "Ctrl+C" (MainMenu.cpp:328-336). Select All "Ctrl+A" and Copy Selection "Ctrl+Shift+C" are literal strings under Selection (:340-352), so they cannot follow a rebind, and both Copy items call `CopyGridRectAsTsv`. The grid copy test is `effCtrl && IsKeyPressed(C)` with no Shift test (SmatchetActiveProjectGridCells.cpp:804), so Ctrl+Shift+C works by accident.
+- **Today:** Quitting is the window X or Alt+F4. Undo, Redo, Paste and New Issue have no menu entry, so their keys (where they exist) cannot be discovered from a menu.
+- **Expected:** Windows convention (Excel, VS Code): File, Exit; Edit with Undo, Redo, Cut, Copy, Paste and Select All, each with its key.
+- **Change:** Add File, Exit (`app.quit`, hint Alt+F4), move Select All into Edit, and add Undo, Redo, Cut, Paste, New Issue and Save as the commands from #148, #149, #154 and #155 land, each through `MenuShortcut` so the hint follows a rebind. Drop the duplicate Copy Selection item.
+
+#### Shortcut parity matrix
+
+"Today" is what the code does. A finding number means the gap is reported above; "ok" means it matches and needs nothing; "n/a" means the concept does not exist in Smatchet.
+
+| Shortcut | Chrome or standard behaviour | Smatchet today | Finding |
+|---|---|---|---|
+| Ctrl+W | Close tab | Nothing; `pane.close` unbound | #143 |
+| Ctrl+T | New tab | Nothing; `pane.new` unbound | #144 |
+| Ctrl+Shift+T | Reopen closed tab | Quick Create issue | #146 |
+| Ctrl+Tab, Ctrl+Shift+Tab | Next, previous tab | Dear ImGui window switcher (inferred), not tab order | #145 |
+| Ctrl+PageDown, Ctrl+PageUp | Next, previous tab | Next, previous saved view in the same tab | #145, #65 |
+| Ctrl+1 to Ctrl+9 | Nth tab, last tab | Nothing | #145 |
+| Alt+Left, Alt+Right | Back, forward | n/a: no view history | #145 |
+| Ctrl+F | Find | Focus grid search (also `/`) | ok (#60) |
+| Ctrl+L, Ctrl+K | Focus address or search bar; palette in Linear and Slack | Nothing | #157 |
+| Ctrl+Shift+P | Palette (VS Code) | Palette | ok |
+| F1, `?` | Help, shortcut list | Nothing | #158 |
+| F5, Ctrl+R | Reload | Nothing; F5 runs a script in the Scripts window only | #147 |
+| Ctrl+Shift+R, Ctrl+F5 | Hard reload | Shift+click on the Refresh View button only | #147 |
+| F11 | Full screen | Full Screen | ok |
+| Ctrl+=, Ctrl+-, Ctrl+0, Ctrl+wheel | Zoom | Same, plus keypad | ok |
+| Ctrl+, | Preferences (VS Code) | Preferences | ok |
+| Ctrl+N | New | Nothing in the grid; new saved view in the Views dashboard | #148, #151 |
+| Ctrl+S | Save | Preferences only | #149 |
+| Ctrl+Z | Undo | Grid edit undo, undo toast, text fields | ok |
+| Ctrl+Y, Ctrl+Shift+Z | Redo | Text fields only | #154 |
+| Ctrl+A, Ctrl+C, Ctrl+V | Select all, copy, paste | Grid and text fields | ok |
+| Ctrl+X, Delete | Cut, clear cells | Nothing in the grid | #155 |
+| Ctrl+Shift+V | Paste as plain text | Opens the palette | #150 |
+| Ctrl+Arrow, Ctrl+Space | Jump to data edge, select column | Nothing | #156 |
+| F2 | Rename or edit cell | Edit active cell | ok |
+| Enter, Tab, Esc, Ctrl+Enter | Commit, next, cancel, submit | Contract in § 3 | ok (#85, #91) |
+| Ctrl+B, Ctrl+J | Side bar, panel (VS Code) | Same | ok |
+| Ctrl+O | Open | Open Project View | ok |
+| Alt+F4, Ctrl+Q | Quit | OS Alt+F4; no File, Exit | #159 |
+| Chords bound twice or fixed | Rebinding warns of clashes | Warns for registry keys only; Ctrl+Shift+N also fires the dashboard's Ctrl+N | #151, #153 |
+| Shortcuts listed and rebindable | Cheat sheet, menu hints | Editor lists registry keys; guide short by eight rows | #152, #158, #159 |
+
 ---
 
 ## 8. Limits
@@ -1532,6 +1757,7 @@ File drop is handled by a single GLFW drop callback, registered at Source/Standa
 - `file:line` references were confirmed against the tree at the branch head on the report date and will drift.
 - The mobile shell and the Unreal-embedded input path were only read where they share code with the desktop client.
 - Call-site counts quoted in findings are approximate.
+- The § 7.14 supplement was also read statically. What Ctrl+Tab does (#145) and whether Dear ImGui's own navigation reads Ctrl+Arrow (#156) are inferred from the vendored Dear ImGui source and were not run-verified. Its imgui references (`imgui.cpp`, `imgui_widgets.cpp`) point into the FetchContent copy (`.fetchcontent-src/imgui-src`, 1.92.8 WIP), not into the repository tree.
 
 ## 9. Status
 
@@ -1539,7 +1765,9 @@ Re-derived on 2026-12-06 against `origin/develop` 1c877f693 by reading the code 
 
 | | Done | Partly | Open |
 |---|---:|---:|---:|
-| All 142 findings | 90 | 19 | 33 |
+| All 159 findings | 90 | 19 | 50 |
+
+The 2026-12-14 supplement added #143 to #159 (§ 7.14). All 17 are Open and share one debt entry, `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md`. The Done and Partly counts are as re-derived on 2026-12-06.
 
 Not done yet, by owner:
 
@@ -1597,6 +1825,23 @@ Not done yet, by owner:
 | #139 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #140 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #142 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #143 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
+| #144 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
+| #145 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
+| #146 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
+| #147 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
+| #148 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
+| #149 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
+| #150 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
+| #151 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
+| #152 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
+| #153 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
+| #154 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
+| #155 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
+| #156 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
+| #157 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
+| #158 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
+| #159 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
 
 Closed on 2026-12-06 by the clean-up PR (#2660): #53 (a filled field loses its missing mark and the banner shrinks to the fields still empty), #58 (Quick Create says which of summary and project is missing, on the disabled button and on a blocked key), #59 (shortcut-guide rows for the new issue row and Quick Create), #121 (the toolbar editor asks before discarding edits).
 Closed on 2026-12-08 by the command-palette PR (#2665): #17 (an argument form whose fields are hinted by each parameter's description, with combos for enum and true/false values, Back to the list and a Run that says which values are missing), #18 (an outside click closes the palette unless the form holds entered values), #19 (Up/Down wrap, PageUp/PageDown and Ctrl+Home/Ctrl+End move through the list), #21 (an empty result says so and offers to search all commands), #22 (a plain Enter on a destructive row explains that Shift is needed), #25 (the list is grouped into Recent and All commands).
