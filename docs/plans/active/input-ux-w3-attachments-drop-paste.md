@@ -471,8 +471,6 @@ Questions 1 to 4 were decided by the user on 2026-11-21 and question 5 was settl
 
 - S4 · clipboard reader: `ClipboardImagePure` (probe struct, paste route, DIB header / pixel conversion, PNG gate, CF_HDROP list parser, strict UTF-16), `ClipboardAttachmentSource.h` and `Win32ClipboardAttachments.cpp` (Win32 source with WIC PNG encode; stub off Windows), bucket-A tests. Squash commit recorded in the PR.
 
-- S1 · 427d3c9f2 · tracker upload / list seam: `ITrackerIssueMutations` attachment methods, `JiraClient` upload + list + `/attachment/meta` cap, `TrackerPostMultipartFileLogged` + `ClassifyMultipartUploadFailure`, per-file upload in `IssueCreatePipeline` with leftovers and uploaded staged ids, `StagedAttachment::StagedId`, five new tunables.
-
 ## Deviations from plan
 *(populated post-ship — what changed, removed, or deferred relative to the original plan, with one-line rationale per item)*
 - S6: the modal block uses `ImGui::FindBlockingModal` (not `GetTopMostPopupModal`): mid-frame, a modal not yet begun this frame is only seen through `Active || WasActive`, and that call also exempts the modal's own window stack (opus review High finding).
@@ -486,14 +484,6 @@ Questions 1 to 4 were decided by the user on 2026-11-21 and question 5 was settl
 - **S4: a refused `CF_DIBV5` falls back to `CF_DIB`.** The system synthesizes `CF_DIBV5` from `CF_DIB` and `CF_BITMAP`, so `Read()` reads V5 first and, when its header is refused, tries `CF_DIB` in the same open session before giving up.
 - **S4: the WIC encode uses `32bppBGRA`.** The pure conversion produces RGBA; the Win32 TU swaps it in place to WIC's `32bppBGRA`, which every supported Windows SDK target declares (the RGBA pixel-format GUID is gated on a Windows 8 target), and `WriteSource` converts if the PNG frame picks another format.
 
-- S1 · contract 17: `TrackerPostMultipartFileLogged` returns `TrackerMultipartUpload` {Response, NotSent, LocalError, OverCap} and takes `maxFileBytes`, so a local read failure is final + not-sent and a file that grows after its size check is aborted at the cap.
-- S1 · Windows paths with non-ASCII bytes are read into a bounded memory buffer (`cpr::Buffer`), not streamed: the bundled libcurl is built with ENABLE_UNICODE=OFF and opens files in the ANSI code page. Bounded by the same cap.
-- S1 · classification: a failure with no final status (status 0, or 100 left by 100-continue on bodies over 1 MiB) is Cancelled only with zero bytes sent, otherwise Transport; an over-cap abort is Transport (the body may have landed).
-- S1 · `/attachment/meta` is cached only on a parsed 200 or a 404; a transient failure asks again on the next upload.
-- S1 · the audit trail now writes one `issue_attach_file` op per file (the old `issue_attach_files` batch op stays on `AttachFilesToIssue`, which has no production caller left).
-- S1 · non-Jira backends (`SupportsAttachments() == false`) now report each staged file in `AttachmentFailures` instead of skipping silently; no queue row.
-- S1 · server-supplied attachment filenames are sanitized at parse (`ParseOneJiraAttachment`); `AttachmentCachePure.cpp` joins the fuzz Jira closure.
-
 ## Verification (actual)
 *(populated post-ship — what was actually tested + result, passed / failed / not-run)*
 - S6: bucket A `FileDropRoutingPure` 8/8 passed (also in the Linux ImGui-free subset list); bucket E `PlanDocViewerExternalOpen` 5/5 passed incl. the new seam case; `ninja-iter-msvc` `SmatchetStandalone` + `SmatchetCore_DX12` and `ninja-ui-test-msvc` built; `pre-ship.sh` lint + docs green; opus `code-review` (1 High, 1 Medium, 1 Low — all fixed, re-review clean) and `security-review` (no Critical/High/Medium). Perf scenarios named for PR-fast: `idle`, `priority-grid-scroll`.
@@ -502,11 +492,6 @@ Questions 1 to 4 were decided by the user on 2026-11-21 and question 5 was settl
 - **S4 bucket A**: `tests/Core/ClipboardImagePure.test.cpp` (the DIB header table incl. top-down, bottom-up, bitfields at 40 / 124 bytes, a colour table, oversize, truncated, a height of `INT32_MIN`, bad masks; `DibToRgba` channel and row order, the all-zero-alpha rule, 5-bit masks; `CheckPngBlob`; `ParseDropFilesBlock`; `Utf16ToUtf8Strict`; `DecidePasteRoute`) and `tests/Core/Win32ClipboardAttachments.test.cpp` (Windows lane: `CF_DIB` read back as a 2×2 PNG, the pixel cap, `CF_HDROP` with a non-ASCII path, the file cap, text winning over an image). Both run in `SmatchetTests`; the pure test and the stub branch of `Win32ClipboardAttachments.cpp` also join the Linux core subset (`SmatchetTsanTests`), which is what compiles the stub on Linux. Android was not built locally; the TU's `#else` branch uses only the standard library.
 - **S4 results**: `SmatchetTests` (MSVC `/W4 /WX`) 5072 / 5072 cases before the review fixes; the 9 clipboard cases 189 / 189 assertions after them, on a real session clipboard (the synthesized `CF_DIBV5` decodes to exactly the written `CF_DIB` pixels; a refused V5 falls back to `CF_DIB`). Dual-target `ninja-iter-msvc` build of `SmatchetStandalone` + `SmatchetCore_DX12`: clean. `pillar2-scan.sh`, `dup_audit --diff`, `test-lint-rules.sh --diff origin/develop`: clean. The Linux core subset was not built locally (no Linux toolchain here); CI's core-subset lane compiles the stub. `test-all.sh`: see the PR.
 - **S4 review**: opus `code-review`, three rounds. Round 1: 1 High (a `AppendUtf8` clone, fixed by reusing `textmatch::AppendUtf8`), 4 Medium, 7 Low, all applied except one Low (tautological `size_t` compares on 64-bit). Round 2: 0 High, 2 Medium (V5 pixel content and the fallback untested), both applied with two Lows. Round 3: no findings. `security-review` for S4 (§ Verification, Review gates) runs on the PR diff.
-
-- S1 · SmatchetTests (ninja-test-msvc) full suite: 5076/5076 pass; new `tests/Core/JiraAttachmentHttp.test.cpp` (classifier incl. status 100, loopback upload ASCII / zero-byte non-ASCII / binary non-ASCII / 2xx HTML / pre-set cancel / meta disabled / site limit / transient meta / missing file / list + name sanitize), pipeline leftover cases, IssueDraft stagedId round-trip, Jira attachment + timestamp + meta parsers.
-- S1 · ninja-iter-msvc SmatchetStandalone + SmatchetCore_DX12: built.
-- S1 · pre-ship origin/develop: PASS (lint gates + review ack). Opus code-review: 0 Critical / 0 High / 0 Medium after two rounds; security-review: no Critical / High.
-- S1 · not run: a live Jira upload (no live site; loopback httplib only).
 
 ## Archive (post-ship — DO IN THIS PR, never a follow-up)
 *The `git mv` is the step that reliably gets dropped (empirically ~62% of post-ship plans drifted stale-in-place). Bind it to the impl-log write: in the SAME PR that populates the three sections above —*
