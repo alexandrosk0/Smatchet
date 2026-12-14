@@ -23,6 +23,7 @@
 #include "SmatchetUiSession.h"
 #include "SmatchetWindowExpand.h"
 #include "StringUtil.h"
+#include "Ui/SmatchetComposerAssist.h"
 #include "Ui/SmatchetSubmitKeys.h"
 
 #include "imgui.h"
@@ -43,6 +44,9 @@ namespace {
 
 const std::size_t kSummaryBufCap = 1024u;
 const std::size_t kQcDescBufCap = 64u * 1024u;
+
+// The description box's composer (Template picker, Ctrl+P preview). Session-only; reset on open and on close.
+smatchet::ui::composer::ComposerAssistState s_quickCreateComposer;
 
 std::string BufText(const std::vector<char>& buf) {
     // Buffers are NUL-terminated by InputText/InputTextMultiline.
@@ -236,6 +240,8 @@ void ClearOpenArgs(UiDrawSession& d) {
 // from the last-ticket draft heuristics, then apply (and clear) any prefills the
 // `issue.quick_create.open` command args carried.
 void SeedOnOpen(AppController& app, UiDrawSession& d) {
+    // Closed with the window's X (not ResetAndClose): the next open starts on the box, not the preview.
+    smatchet::ui::composer::Reset(s_quickCreateComposer);
     const IssueDraft heuristics = app.BuildDraftFromLastTicket(d.cfg);
     d.quickCreateDraft = IssueDraft{};
     d.quickCreateDraft.ProjectKey = heuristics.ProjectKey;
@@ -340,6 +346,7 @@ QuickCreateKeys ReadQuickCreateKeys() {
 }
 
 void ResetAndClose(UiDrawSession& d) {
+    smatchet::ui::composer::Reset(s_quickCreateComposer);
     d.showQuickCreateIssue = false;
     d.quickCreateDraft = IssueDraft{};
     d.quickCreateSummaryBuf.clear();
@@ -575,6 +582,38 @@ void DrawActions(AppController& app, UiDrawSession& d, const QuickCreateKeys& ke
     }
 }
 
+// The description: the composer bar (Template picker, Preview toggle, Markdown hint) over the box or its preview.
+// A template counts as the user's text, so the context prefill never overwrites it.
+void DrawQuickCreateDescription(UiDrawSession& d) {
+    namespace composer = smatchet::ui::composer;
+    const auto onEdited = [&d] {
+        d.quickCreateDescUserEdited = true;
+        if (!d.quickCreateInFlight) {
+            TakeOverQuickCreateDraft();
+        }
+    };
+    composer::ComposerOptions opts;
+    opts.templates = true;
+    opts.preview = true;
+    if (composer::DrawBar(s_quickCreateComposer, opts, d.cfg.DescriptionTemplates, d.quickCreateDescBuf.data(),
+                          d.quickCreateDescBuf.size(), d.quickCreateDraft.ProjectKey)) {
+        onEdited();
+    }
+    const ImVec2 size(-1.0f, 240.0f);
+    if (composer::PreviewActive(s_quickCreateComposer)) {
+        composer::DrawPreview(s_quickCreateComposer, d.quickCreateDescBuf.data(), size);
+        return;
+    }
+    if (composer::ConsumeFocusInput(s_quickCreateComposer)) {
+        ImGui::SetKeyboardFocusHere();
+    }
+    if (ImGui::InputTextMultiline("##quickcreate_desc", d.quickCreateDescBuf.data(), d.quickCreateDescBuf.size(),
+                                  size)) {
+        onEdited();
+    }
+    composer::NoteInput(s_quickCreateComposer);
+}
+
 } // namespace
 
 void SmatchetQuickCreateIssueUi_Draw(AppController& app, UiDrawSession& d) {
@@ -609,6 +648,8 @@ void SmatchetQuickCreateIssueUi_Draw(AppController& app, UiDrawSession& d) {
         return;
     }
     SmatchetWindowExpand::DrawToggle(d);
+    // Ctrl+P (preview) first: the composer reads its key before the popup's own.
+    smatchet::ui::composer::BeginFrame(s_quickCreateComposer);
     const QuickCreateKeys keys = ReadQuickCreateKeys();
 
     DrawQuickCreateDraftNotice(app, d);
@@ -639,13 +680,7 @@ void SmatchetQuickCreateIssueUi_Draw(AppController& app, UiDrawSession& d) {
     if (d.quickCreateDescBuf.size() < kQcDescBufCap) {
         d.quickCreateDescBuf.assign(kQcDescBufCap, '\0');
     }
-    if (ImGui::InputTextMultiline("##quickcreate_desc", d.quickCreateDescBuf.data(), d.quickCreateDescBuf.size(),
-                                  ImVec2(-1.0f, 240.0f))) {
-        d.quickCreateDescUserEdited = true;
-        if (!d.quickCreateInFlight) {
-            TakeOverQuickCreateDraft();
-        }
-    }
+    DrawQuickCreateDescription(d);
 
     DrawActions(app, d, keys, summaryEnter);
     if (d.showQuickCreateIssue) {
