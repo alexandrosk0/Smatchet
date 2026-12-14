@@ -1976,6 +1976,11 @@ add_executable(SmatchetTests
     # top-window and modal rules, the one-frame wait, first claimant wins, the unclaimed fallback. ImGui-free.
     Core/FileDropRoutingPure.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/FileDropRoutingPure.cpp"
+    # The standalone window's OLE drop target (Win32FileDropTarget.h, attachments S6b), driven through a synthetic
+    # IDataObject on a hidden window. Body under _WIN32 (empty elsewhere); ole32 / shell32 / advapi32 come from the
+    # MSVC default libraries, so no link line changes. It parses through ClipboardImagePure.cpp, listed above.
+    Core/Win32FileDropTarget.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Win32FileDropTarget.cpp"
     # UX-critique triple-check — live-toast stack bound (SmatchetToastManager::Push evicts
     # oldest past MaxLiveToasts(); sticky error toasts never expire so the bound is load-
     # bearing). Push/LiveCount never touch ImGui; SmatchetToast.cpp already links here.
