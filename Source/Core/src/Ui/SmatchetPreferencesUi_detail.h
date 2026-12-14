@@ -325,6 +325,7 @@ struct SmatchetPreferencesUiTemplateFlags {
     bool templatesLoaded = false;
     bool quickTemplatesLoaded = false;
     bool annotateTemplatesLoaded = false;
+    bool descriptionTemplatesLoaded = false;
 };
 
 #if defined(SMATCHET_WITH_AI)

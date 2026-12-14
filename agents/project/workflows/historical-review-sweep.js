@@ -33,7 +33,7 @@ export const meta = {
   name: 'historical-review-sweep',
   description: 'Historical code-review sweep of merged PRs — review only survivor lines still alive at origin/develop',
   phases: [
-    { title: 'Review', detail: 'one opus code-review agent per PR over its survivor digest', model: 'opus' },
+    { title: 'Review', detail: 'one opus/high code-review agent per PR over its survivor digest', model: 'opus' },
   ],
 }
 
@@ -125,7 +125,7 @@ function promptFor(pr) {
 }
 
 const results = await parallel(prs.map((pr) => () =>
-  agent(promptFor(pr), { label: `review:#${pr}`, phase: 'Review', model: 'opus', schema: SCHEMA })
+  agent(promptFor(pr), { label: `review:#${pr}`, phase: 'Review', model: 'opus', effort: 'high', schema: SCHEMA })
 ))
 
 const ok = results.filter(Boolean)

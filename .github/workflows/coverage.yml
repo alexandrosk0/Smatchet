@@ -101,7 +101,7 @@ jobs:
           # never affects compiled coverage. grep -E over the changed-file list.
           if printf '%s\n' "$changed" \
             | grep -vE '\.md$' \
-            | grep -qE '^(Source/Core/|Source/Plugins/|tests/|CMakeLists\.txt$|CMakePresets\.json$|\.github/workflows/coverage\.yml$|scripts/dev/coverage\.sh$|scripts/dev/coverage-perfile-gate\.sh$|scripts/dev/install-opencppcoverage\.sh$|tests/bats/coverage_perfile_gate\.bats$)'; then
+            | grep -qE '^(Source/Core/|Source/Plugins/|tests/|CMakeLists\.txt$|CMakePresets\.json$|\.github/workflows/coverage\.yml$|scripts/dev/coverage\.sh$|scripts/dev/coverage-perfile-gate\.sh$|scripts/dev/coverage-changed-lines\.sh$|scripts/dev/install-opencppcoverage\.sh$|tests/bats/coverage_perfile_gate\.bats$)'; then
             echo "run=true" >> "$GITHUB_OUTPUT"
             echo "coverage-relevant changes detected — running full coverage gate."
           else
@@ -222,6 +222,20 @@ jobs:
           # Map any coverage-perfile-<unit>-out-of-band label onto the gate's env var.
           oob=$(printf '%s' "${PR_LABELS:-[]}" | python -c "import json,sys; d=json.load(sys.stdin) or []; print(','.join(l['name'][len('coverage-perfile-'):-len('-out-of-band')] for l in d if l.get('name','').startswith('coverage-perfile-') and l.get('name','').endswith('-out-of-band')))")
           SMATCHET_PERFILE_OOB="$oob" bash scripts/dev/coverage-perfile-gate.sh --xml coverage/coverage.xml
+
+      # Changed-line coverage — REPORT-ONLY (test-first evidence, agent-layer
+      # docs/agent-rules/ship-loops.md § Test-first). Writes the covered/coverable
+      # count of the lines this PR changed (product globs from project.config.json
+      # coverage.test_first) to the job summary for the reviewer. It is never a
+      # gate: the script exits 0 on every real run and the step is
+      # continue-on-error, so this BLOCKING job's verdict stays the two gates above.
+      - name: Changed-line coverage (report-only)
+        if: always() && steps.detect.outputs.run == 'true' && github.event_name == 'pull_request'
+        continue-on-error: true
+        shell: bash
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: bash scripts/dev/coverage-changed-lines.sh --xml coverage/coverage.xml --base "origin/$BASE_REF"
 
       - name: Upload coverage.xml artifact
         if: always() && steps.detect.outputs.run == 'true'

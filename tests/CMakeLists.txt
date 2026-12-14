@@ -1229,6 +1229,7 @@ add_executable(SmatchetTests
     # policy (OfflineFieldConflictPolicy.h), zero banned includes; no extra .cpp link.
     Core/OfflineFieldConflictPolicy.test.cpp
     Core/ConfigManager.test.cpp
+    Core/DescriptionTemplatePure.test.cpp
     Core/JiraBackendInstancesPure.test.cpp
     Core/CacheBackendKeyPure.test.cpp
     # TestEnvGuard extras persist. Same contract as ConfigManager.test.cpp and

@@ -9,6 +9,7 @@
 #include "IssueDraft.h"
 #include "Json/BoundedJsonParse.h"
 #include "Logger.h"
+#include "Ui/SmatchetComposerAssist.h"
 #include "ProjectResolver.h"
 #include "RecentSelections.h"
 #include "TrackerGridFieldDisplay.h"
@@ -412,6 +413,9 @@ void ClearMissingMark(const AppController& app, UiDrawSession& d, const std::str
     d.gridEditError = std::string(kMissingRequiredBanner) + JoinStrings(names, ", ");
 }
 
+// The description box's composer (Template picker, Ctrl+P preview). Session-only; reset when the row closes.
+smatchet::ui::composer::ComposerAssistState s_rowComposer;
+
 std::vector<char>& EnsureDraftEditBuf(UiDrawSession& d, const std::string& fieldId, const std::string& seed,
                                       size_t minSize = 512) {
     auto& buf = d.newIssueDraftEditBufs[fieldId];
@@ -804,11 +808,11 @@ void DrawDraftTextFieldInput(AppController& app, UiDrawSession& d, const std::st
         // Description uses a multiline editor so users can write rich content using
         // Markdown. The create-payload layer (TrackerFieldPayload / PlaneClient) converts
         // Markdown → ADF or → HTML on submit. Buffer sized to match the grid modal.
+        namespace composer = smatchet::ui::composer;
         constexpr size_t kDescBuf = 64 * 1024;
         auto& buf = EnsureDraftEditBuf(d, fieldId, current, kDescBuf);
         const float descHeight = ImGui::GetTextLineHeightWithSpacing() * 7.0f;
-        // No AllowTabInput: Tab moves to the next field like every other input in the row.
-        if (ImGui::InputTextMultiline("##input", buf.data(), buf.size(), ImVec2(-FLT_MIN, descHeight))) {
+        const auto onEdited = [&] {
             d.newIssueQueueFallbackVisible = false;
             d.newIssueQueueFallbackError.clear();
             d.newIssueDraft.FieldValues[fieldId] = std::string(buf.data());
@@ -816,12 +820,30 @@ void DrawDraftTextFieldInput(AppController& app, UiDrawSession& d, const std::st
             if (!TrimCopy(std::string(buf.data())).empty()) {
                 ClearMissingMark(app, d, fieldId);
             }
+        };
+        composer::ComposerOptions opts;
+        opts.templates = true;
+        opts.preview = true;
+        // The bar (Template picker, Preview toggle, Markdown hint) sits above the box.
+        if (composer::DrawBar(s_rowComposer, opts, d.cfg.DescriptionTemplates, buf.data(), buf.size(),
+                              d.newIssueDraft.ProjectKey)) {
+            onEdited();
         }
+        if (composer::PreviewActive(s_rowComposer)) {
+            composer::DrawPreview(s_rowComposer, buf.data(), ImVec2(-FLT_MIN, descHeight));
+            return;
+        }
+        if (composer::ConsumeFocusInput(s_rowComposer)) {
+            ImGui::SetKeyboardFocusHere();
+        }
+        // No AllowTabInput: Tab moves to the next field like every other input in the row.
+        if (ImGui::InputTextMultiline("##input", buf.data(), buf.size(), ImVec2(-FLT_MIN, descHeight))) {
+            onEdited();
+        }
+        composer::NoteInput(s_rowComposer);
         if (ImGui::IsItemActive()) {
             s_draftTextActiveId = ImGui::GetItemID();
         }
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        ImGui::TextDisabled("Markdown: **bold**, *em*, # heading, - list, ```code```");
         return;
     }
 
@@ -962,11 +984,15 @@ void DrawDraftFieldColumnCell(AppController& app, UiDrawSession& d, const std::v
 // on an Esc frame (keeping its text), so Esc also counts when the field held the caret last frame.
 void HandleDraftRowKeys(AppController& app, UiDrawSession& d) {
     ImGuiContext& g = *ImGui::GetCurrentContext();
-    if (s_draftTextActiveId == 0) {
+    // Ctrl+P (preview) first: the composer reads its key before the row's own.
+    smatchet::ui::composer::BeginFrame(s_rowComposer);
+    // The description preview counts as the field: Esc and Ctrl+Enter keep their meaning there.
+    const bool previewFocused = s_rowComposer.previewOn && s_rowComposer.previewFocused;
+    if (s_draftTextActiveId == 0 && !previewFocused) {
         return;
     }
-    const bool activeNow = g.ActiveId == s_draftTextActiveId;
-    const bool activeLastFrame = g.ActiveIdPreviousFrame == s_draftTextActiveId;
+    const bool activeNow = (s_draftTextActiveId != 0 && g.ActiveId == s_draftTextActiveId) || previewFocused;
+    const bool activeLastFrame = s_draftTextActiveId != 0 && g.ActiveIdPreviousFrame == s_draftTextActiveId;
     const bool submit = activeNow && (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Enter) ||
                                       ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_KeypadEnter));
     const bool escape = !submit && (activeNow || activeLastFrame) && ImGui::IsKeyPressed(ImGuiKey_Escape, false);
@@ -976,7 +1002,7 @@ void HandleDraftRowKeys(AppController& app, UiDrawSession& d) {
     if (escape && d.newIssueCreateInFlight) {
         return; // Cancel is disabled while the create runs; Esc waits for it too.
     }
-    if (activeNow) {
+    if (activeNow && g.ActiveId != 0 && g.ActiveId == s_draftTextActiveId) {
         ImGui::ClearActiveID();
     }
     if (submit) {
@@ -1035,6 +1061,7 @@ void RenderNewIssueDraftRow(AppController& app, UiDrawSession& d, const std::vec
 
     if (!d.newIssueDraftActive) {
         ResetRowDraftKeep();
+        smatchet::ui::composer::Reset(s_rowComposer);
         DrawNewIssueInactiveCell(app, d, cfg, lastVisibleTicket);
         return;
     }

@@ -160,6 +160,7 @@ focus:
 | Long-text editor | `Ctrl+Enter` | Save |
 | Long-text editor | `Esc` | Cancel, also with the caret in the text (asks before discarding unsaved changes). Unsaved changes are kept per issue and field, and come back when the editor opens on it again (**Use saved text** drops them) |
 | Long-text editor | `Ctrl+P` | Cycle Edit / Split / Preview |
+| New Issue row / Quick Create description | `Ctrl+P` | Show the rendered preview in place of the box, and back (caret and text kept) |
 | Assistant | `Esc` while a reply is coming in | Stop the reply. The message box keeps the caret and what you typed |
 | Assistant | `Esc` in the message box | Leave the box, keeping the text, and go back to where you were |
 | Offline queue | `Enter` on a **Conflict** (or **Held**) row | Open the merge-conflict resolver |

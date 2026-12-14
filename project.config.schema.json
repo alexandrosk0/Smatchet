@@ -190,7 +190,20 @@
         "_doc": { "type": "string" },
         "threshold": { "type": "integer", "minimum": 0, "maximum": 100 },
         "ramp_target": { "type": "integer", "minimum": 0, "maximum": 100 },
-        "excluded": { "type": "array", "items": { "type": "string" } }
+        "excluded": { "type": "array", "items": { "type": "string" } },
+        "test_first": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Test-first rule config read by agent-layer check-test-first.sh (ship-loops.md § Test-first).",
+          "required": ["product_globs", "test_globs"],
+          "properties": {
+            "_doc": { "type": "string" },
+            "product_globs": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+            "exclude_globs": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+            "test_globs": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+            "blocking": { "type": "boolean" }
+          }
+        }
       }
     },
     "visual_validation": {
