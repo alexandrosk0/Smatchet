@@ -47,22 +47,25 @@ inline std::vector<CommentTemplate> GetDefaultQuickCommentTemplates() {
     return {
         {"need_repro", "Need repro details",
          "Need reproduction details for {key}:\n- Repro steps\n- Expected vs actual result\n- Branch / CL / build\n- "
-         "Environment details"},
+         "Environment details",
+         ""},
         {"need_logs", "Need logs / diagnostics",
-         "Please attach diagnostic data for {key}:\n- Relevant logs\n- Callstack / crash context\n- Local repro notes"},
+         "Please attach diagnostic data for {key}:\n- Relevant logs\n- Callstack / crash context\n- Local repro notes",
+         ""},
         {"handoff", "Triage handoff summary",
-         "Triage handoff for {key}:\n- Current owner: \n- Next action: \n- ETA: \n- Blockers:"}};
+         "Triage handoff for {key}:\n- Current owner: \n- Next action: \n- ETA: \n- Blockers:", ""}};
 }
 
 inline std::vector<CommentTemplate> GetDefaultAnnotateCommentTemplates() {
     return {
-        {"need_repro", "Need repro details",
-         "Need repro details for {key} (annotate context: {path}:{line}, CL {cl})."},
+        {"need_repro", "Need repro details", "Need repro details for {key} (annotate context: {path}:{line}, CL {cl}).",
+         ""},
         {"need_logs", "Need logs / diagnostics",
-         "Please attach logs/diagnostics for {key} to continue triage.\nReference: {function} @ {path}:{line}."},
+         "Please attach logs/diagnostics for {key} to continue triage.\nReference: {function} @ {path}:{line}.", ""},
         {"handoff", "Triage handoff summary",
          "Triage handoff for {key}:\n- Suggested owner: {user}\n- Suspect location: {function} ({path}:{line})\n- CL: "
-         "{cl}"}};
+         "{cl}",
+         ""}};
 }
 
 /// Built-in description templates (offered when the config has no `description_templates` key). No placeholders:

@@ -75,8 +75,13 @@ bool ApplyPicked(ComposerAssistState& state, const CommentTemplate& t, char* buf
 bool DrawTemplatePicker(ComposerAssistState& state, const std::vector<CommentTemplate>& templates, char* buf,
                         std::size_t bufSize, const std::string& projectKey) {
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10.0f);
-    if (!ImGui::BeginCombo("##composer_template", SmatchetLocalization::T("composer.template", "Template"),
-                           ImGuiComboFlags_HeightLargest)) {
+    // The bar's controls are not Tab stops: Tab keeps moving field to field in the host form (the New Issue row's
+    // Summary -> Description -> next field). The flag covers only this item, not the open dropdown's filter.
+    ImGui::PushItemFlag(ImGuiItemFlags_NoTabStop, true);
+    const bool open = ImGui::BeginCombo("##composer_template", SmatchetLocalization::T("composer.template", "Template"),
+                                        ImGuiComboFlags_HeightLargest);
+    ImGui::PopItemFlag();
+    if (!open) {
         return false;
     }
     const std::vector<std::size_t> offered = dt::TemplatesForProject(templates, projectKey);
@@ -134,7 +139,10 @@ bool DrawBar(ComposerAssistState& state, const ComposerOptions& opts, const std:
     if (opts.preview) {
         const char* label = state.previewOn ? SmatchetLocalization::T("composer.edit", "Edit")
                                             : SmatchetLocalization::T("composer.preview", "Preview");
-        if (KeyHintButton(label, "Ctrl+P")) {
+        ImGui::PushItemFlag(ImGuiItemFlags_NoTabStop, true); // not a Tab stop, like the Template picker
+        const bool clicked = KeyHintButton(label, "Ctrl+P");
+        ImGui::PopItemFlag();
+        if (clicked) {
             TogglePreview(state);
         }
         ImGui::SameLine();
