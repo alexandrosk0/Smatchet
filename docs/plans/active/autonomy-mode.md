@@ -29,8 +29,8 @@ The user settled the scope on 2026-12-11:
 - The mode grants all of the project-side approvals above.
 - It also lets the agent use `SKIP_MERGE_GATES`.
 - It is switched by `governance.autonomy` in config, with `SMATCHET_AUTONOMY` overriding it from the environment. The default is off.
-- Merge rows in the ledger record `"approval":"autonomous"`, and every other grant is logged to a new grants ledger.
-- Three actions are never granted: branch-protection changes, admin-merge past a red check, and discarding another session's work.
+- Merge rows that `safe-merge.sh` writes record `"approval":"autonomous"`, and every other grant is logged to a new grants ledger. The pre-push override is logged best-effort: the hook never blocks a push on the ledger, so a missing helper or a failed write leaves no row.
+- Four actions are never granted: branch-protection changes, admin-merge past a red check, discarding another session's work, and force-push.
 
 After this lands, turning on `governance.autonomy` (or exporting `SMATCHET_AUTONOMY=on`) lets every project-side approval proceed without asking, and each such action leaves a ledger row.
 
@@ -121,7 +121,7 @@ N/A — the diff is pure agentic shell, config and docs. Nothing under `Source/`
 
 ## Risks / non-goals
 
-- **Autonomy turned on by mistake.** Mitigated: the default is off, an unknown value falls back to off, the banner prints at every SessionStart, and flipping the committed config is a visible PR.
+- **Autonomy turned on by mistake.** Mitigated: the fallback is off and an unknown value counts as off. The committed setting is `on` by the operator's decision of 2026-12-11, so an unset session override enables it; the banner prints at every SessionStart, and flipping the committed config is a visible PR.
 - **An agent sets `SMATCHET_AUTONOMY` for itself.** Accepted. The rule doc says only the human sets it, and agents already must not self-escalate autonomy (ship-loops.md § "deliberate autonomy escalation"). The harness permission layer still binds.
 - **`SKIP_MERGE_GATES` lets a red change merge.** Accepted by the user. The row records `GATES_SKIPPED`, `postmortem-owed.sh` already treats it as an escape candidate, and the grant row records why.
 - **Grant row written but the action is never taken.** Accepted: a row without an action is a harmless over-report.
@@ -179,4 +179,4 @@ None. The user settled the scope on 2026-12-11.
 ## Archive (post-ship — DO IN THIS PR, never a follow-up)
 1. *flip the § Status header to `shipped`,*
 2. *`git mv docs/plans/active/<slug>.md docs/plans/shipped/<slug>.md`,*
-3. *regen the index: `bash agents/scripts/core/test-plan-index.sh --fix`.*
+3. *regen the index: `bash agent-layer/agents/scripts/core/test-plan-index.sh --fix` (the submodule must be initialised).*

@@ -61,13 +61,13 @@ A third, separate grant for unattended ("dark factory") runs. The resolution ord
 - the pre-push gate override
 - `SKIP_MERGE_GATES`
 - goldens
-- the ship-loop pauses and work-item sign-offs, including escalate-don't-assume and the cost-ceiling banner, resolved on the most conservative option
+- the ship-loop pauses and work-item sign-offs, and the cost-ceiling banner. Escalate-don't-assume (below) is answered without a human, but never by acting on an assumption: see that section
 - layer merges and their pointer bumps
 - plan-lock overrides
 - PR comments and Issues
 - approvals a coordinator relays to the sessions it started
 
-Each grant is **logged before the action** (`agent-layer/agents/scripts/core/autonomy-mode.sh grant <kind> <target> <reason>`) to [`docs/self-improvement/autonomy-grants.jsonl`](docs/self-improvement/autonomy-grants.jsonl). Merge rows in `merge-snapshots.jsonl` also carry `"approval":"autonomous"`. That keeps the charter's "the agent never takes an action it cannot make auditable" intact.
+Each grant is **logged before the action** (`agent-layer/agents/scripts/core/autonomy-mode.sh grant <kind> <target> <reason>`) to [`docs/self-improvement/autonomy-grants.jsonl`](docs/self-improvement/autonomy-grants.jsonl). One exception is best-effort: the pre-push gate override is logged by the `pre-push` hook, which never blocks a push on the ledger, so a missing helper or a failed write skips the row. Merge rows that `safe-merge.sh` writes also carry `"approval":"autonomous"`; rows from the merge watcher or a janitor backfill do not, so a missing field is not proof of a human approval. The grant ledger is the record. That keeps the charter's "the agent never takes an action it cannot make auditable" intact.
 
 **Never granted**, even in this mode: branch-protection changes, an admin-merge past a red check, discarding another session's work, and force-push.
 
@@ -85,7 +85,11 @@ ambiguous spec, no gate/test to confirm correctness, irreversible-and-unauthoris
 or cost-unbounded. This is ship-loop pause-exception **(6)
 cannot-autonomously-validate / cost-unbounded** and fires in on-the-loop mode
 too — it is a *new pause trigger*, not a weakening of on-the-loop autonomy
-within its authorised scope. The runnable-validation surface **per environment**
+within its authorised scope. **Autonomous mode** does not waive it: the
+escalation goes to no human, so the agent takes the most conservative option
+open to it (usually not acting, or the smallest reversible step), logs a `pause`
+grant naming the blocker, and still never acts on an unvalidated assumption.
+The runnable-validation surface **per environment**
 is declared in [`project.config.json`](project.config.json) § environments
 (surfaced by `scripts/dev/doctor.sh --tier <name>`): a check that lands as
 `[n/a]` there is a *validate-elsewhere* signal — treat it as
