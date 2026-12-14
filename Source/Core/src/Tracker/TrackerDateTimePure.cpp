@@ -137,6 +137,43 @@ bool TodayLocalDate(int& y, int& m, int& d) {
     return true;
 }
 
+bool ConvertToUtcWall(ParsedJiraDateTime& p) {
+    if (!p.HasWallTime || !p.HasTimeZoneSuffix || p.OffsetSec == 0) {
+        return true;
+    }
+    std::tm wall{};
+    wall.tm_year = p.Year - 1900;
+    wall.tm_mon = p.Month - 1;
+    wall.tm_mday = p.Day;
+    wall.tm_hour = p.Hour;
+    wall.tm_min = p.Minute;
+    wall.tm_sec = p.Second;
+    const std::time_t wallAsUtc = TimeGmPortable(&wall);
+    if (wallAsUtc == static_cast<std::time_t>(-1)) {
+        return false;
+    }
+    const std::time_t instant = wallAsUtc - static_cast<std::time_t>(p.OffsetSec);
+    std::tm utc{};
+#if defined(_WIN32)
+    if (gmtime_s(&utc, &instant) != 0) {
+        return false;
+    }
+#else
+    if (gmtime_r(&instant, &utc) == nullptr) {
+        return false;
+    }
+#endif
+    p.Year = utc.tm_year + 1900;
+    p.Month = utc.tm_mon + 1;
+    p.Day = utc.tm_mday;
+    p.Hour = utc.tm_hour;
+    p.Minute = utc.tm_min;
+    p.Second = utc.tm_sec;
+    p.OffsetSec = 0;
+    p.TimeZoneWasZ = true;
+    return true;
+}
+
 ParsedJiraDateTime TodayUtcParsed(bool includeTime) {
     ParsedJiraDateTime p{};
     const std::time_t now = std::time(nullptr);

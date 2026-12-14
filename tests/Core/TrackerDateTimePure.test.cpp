@@ -500,3 +500,37 @@ TEST_CASE("TodayLocalDate — a plausible calendar date") {
     CHECK(((m >= 1) && (m <= 12)));
     CHECK(((d >= 1) && (d <= DaysInMonth(y, m))));
 }
+
+TEST_CASE("ConvertToUtcWall — a zoned date-time becomes the same instant in UTC") {
+    ParsedJiraDateTime p;
+    REQUIRE(TryParseJiraDateTime("2026-12-01T10:20:30.000+0200", p));
+    REQUIRE(TrackerDateTimePure::ConvertToUtcWall(p));
+    CHECK(((p.Year == 2026) && (p.Month == 12) && (p.Day == 1)));
+    CHECK(((p.Hour == 8) && (p.Minute == 20) && (p.Second == 30)));
+    CHECK(p.OffsetSec == 0);
+    CHECK(FormatJiraDateOrDateTimeForApi(false, p) == "2026-12-01T08:20:30.000Z");
+
+    // The date moves with the time: 00:30 at +0100 is the previous evening in UTC.
+    ParsedJiraDateTime q;
+    REQUIRE(TryParseJiraDateTime("2027-01-01T00:30:00.000+0100", q));
+    REQUIRE(TrackerDateTimePure::ConvertToUtcWall(q));
+    CHECK(((q.Year == 2026) && (q.Month == 12) && (q.Day == 31) && (q.Hour == 23) && (q.Minute == 30)));
+
+    // West of Greenwich the date can move forward.
+    ParsedJiraDateTime w;
+    REQUIRE(TryParseJiraDateTime("2026-12-31T22:00:00.000-0500", w));
+    REQUIRE(TrackerDateTimePure::ConvertToUtcWall(w));
+    CHECK(((w.Year == 2027) && (w.Month == 1) && (w.Day == 1) && (w.Hour == 3)));
+}
+
+TEST_CASE("ConvertToUtcWall — a UTC value, a date and an unzoned value stay as they are") {
+    ParsedJiraDateTime utc;
+    REQUIRE(TryParseJiraDateTime("2026-12-01T10:20:30.000Z", utc));
+    REQUIRE(TrackerDateTimePure::ConvertToUtcWall(utc));
+    CHECK(((utc.Hour == 10) && (utc.Minute == 20)));
+
+    ParsedJiraDateTime date;
+    REQUIRE(TryParseJiraDateTime("2026-12-01", date));
+    REQUIRE(TrackerDateTimePure::ConvertToUtcWall(date));
+    CHECK(((date.Year == 2026) && (date.Month == 12) && (date.Day == 1) && !date.HasWallTime));
+}

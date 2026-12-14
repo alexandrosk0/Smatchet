@@ -1728,6 +1728,20 @@ bool SawUpdateWith(const smatchet_tests::FakeTrackerClient& fake, std::size_t fr
     return false;
 }
 
+// The one value each update after `from` sent (an empty string for a cleared field), in call order. A bulk job sends
+// {"values": [...]} per row, so this reads the first entry of each call's `values`.
+std::vector<std::string> SentSingleValues(const smatchet_tests::FakeTrackerClient& fake, std::size_t from) {
+    std::vector<std::string> values;
+    const std::vector<smatchet_tests::UpdateIssueFieldsCall>& calls = fake.UpdateIssueFieldsCalls();
+    for (std::size_t i = from; i < calls.size(); ++i) {
+        const nlohmann::json& sent = calls[i].Fields;
+        const bool hasValue = sent.is_object() && sent.contains("values") && sent["values"].is_array() &&
+                              !sent["values"].empty() && sent["values"].front().is_string();
+        values.push_back(hasValue ? sent["values"].front().get<std::string>() : std::string());
+    }
+    return values;
+}
+
 // BulkFieldEdit/Typed_DurationAndDateTimeUseCellEditors: an estimate takes the duration box (suggestions list, tolerant
 // reading, Clear button) and a date-time takes the cell's full picker, whose time applies to every row.
 static void RegisterTypedDurationAndDateTime(ImGuiTestEngine* engine) {
@@ -1790,7 +1804,15 @@ static void RegisterTypedDurationAndDateTime(ImGuiTestEngine* engine) {
         BULK_REQUIRE(FindJob(jobId) != nullptr);
         BULK_REQUIRE(WaitJobDone(ctx, jobId));
         IM_CHECK_NO_RET(env.Fake->UpdateIssueFieldsCallCount() == callsBefore + 4);
-        IM_CHECK_NO_RET(SawUpdateWith(*env.Fake, callsBefore, "2027-01-15T"));
+        {
+            // Every row gets the same full timestamp: the picked date and the one time the picker showed.
+            const std::vector<std::string> written = SentSingleValues(*env.Fake, callsBefore);
+            IM_CHECK_NO_RET(written.size() == 4);
+            for (const std::string& value : written) {
+                IM_CHECK_NO_RET(!value.empty() && value == written.front());
+            }
+            IM_CHECK_NO_RET(!written.empty() && written.front().rfind("2027-01-15T", 0) == 0);
+        }
 
         // Clear: the date-time picker's own Clear button empties the field on every row.
         SelectRows(rows);
@@ -1802,6 +1824,13 @@ static void RegisterTypedDurationAndDateTime(ImGuiTestEngine* engine) {
         BULK_REQUIRE(FindJob(jobId) != nullptr);
         BULK_REQUIRE(WaitJobDone(ctx, jobId));
         IM_CHECK_NO_RET(env.Fake->UpdateIssueFieldsCallCount() == callsBefore + 4);
+        {
+            const std::vector<std::string> cleared = SentSingleValues(*env.Fake, callsBefore);
+            IM_CHECK_NO_RET(cleared.size() == 4);
+            for (const std::string& value : cleared) {
+                IM_CHECK_NO_RET(value.empty());
+            }
+        }
 
         // Esc cancels the typed-value dialog (nothing typed: the first Esc closes it).
         SelectRows(rows);

@@ -777,6 +777,12 @@ FullPickerOutcome DrawFullDateTimePicker(const std::string& seedValue, bool isDa
         std::snprintf(s_rawBuf, sizeof(s_rawBuf), "%s", seedValue.c_str()); // the raw-ISO editor starts on the value
         TrackerDateTimePure::InitDatePickerWorking(seedValue, isDateOnly, s_working, s_viewYear, s_viewMonth,
                                                    s_forceTextMode);
+        // The footer labels its time as UTC, and the value is written to many rows: show the seed's own instant
+        // in UTC so the time the user edits is the time that is written.
+        if (!s_forceTextMode && TrackerDateTimePure::ConvertToUtcWall(s_working)) {
+            s_viewYear = s_working.Year;
+            s_viewMonth = s_working.Month;
+        }
     }
     const PickerAction action = DrawCalendarPicker(s_working, s_viewYear, s_viewMonth, s_forceTextMode, isDateOnly,
                                                    seedValue, s_rawBuf, sizeof(s_rawBuf));

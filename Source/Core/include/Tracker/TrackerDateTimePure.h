@@ -51,6 +51,13 @@ int FirstOfMonthWeekday0Sun(int year, int month);
 ParsedJiraDateTime TodayUtcParsed(bool includeTime);
 
 /**
+ * Rewrites a date-time that carries a non-zero zone offset (`10:20:30+0200`) as the same instant in UTC
+ * (`08:20:30Z`), the zone the date picker labels its time in. A value with no time of day, no zone suffix
+ * or a zero offset is left alone. Returns false (value untouched) when the date cannot be converted.
+ */
+bool ConvertToUtcWall(ParsedJiraDateTime& p);
+
+/**
  * Today's date on the user's own calendar (local time, not UTC), for "today" / "tomorrow" / "fri" typed
  * into a date field: late in the evening west of Greenwich the UTC date is already tomorrow. Returns
  * false (outputs untouched) when the clock cannot be converted.
