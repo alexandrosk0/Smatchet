@@ -534,3 +534,67 @@ TEST_CASE("ConvertToUtcWall — a UTC value, a date and an unzoned value stay as
     REQUIRE(TrackerDateTimePure::ConvertToUtcWall(date));
     CHECK(((date.Year == 2026) && (date.Month == 12) && (date.Day == 1) && !date.HasWallTime));
 }
+
+TEST_CASE("ConvertToUtcWall — dates before 1970, leap days and half-hour offsets convert too") {
+    // The wall time of 1969-12-31T23:59:59+0200 is before the epoch: no platform timegm is involved.
+    ParsedJiraDateTime pre;
+    REQUIRE(TryParseJiraDateTime("1969-12-31T23:59:59.000+0200", pre));
+    REQUIRE(TrackerDateTimePure::ConvertToUtcWall(pre));
+    CHECK(FormatJiraDateOrDateTimeForApi(false, pre) == "1969-12-31T21:59:59.000Z");
+
+    ParsedJiraDateTime old;
+    REQUIRE(TryParseJiraDateTime("1900-03-01T00:30:00.000+0100", old));
+    REQUIRE(TrackerDateTimePure::ConvertToUtcWall(old));
+    CHECK(FormatJiraDateOrDateTimeForApi(false, old) == "1900-02-28T23:30:00.000Z"); // 1900 is not a leap year
+
+    ParsedJiraDateTime leapBack;
+    REQUIRE(TryParseJiraDateTime("2028-03-01T00:30:00.000+0100", leapBack));
+    REQUIRE(TrackerDateTimePure::ConvertToUtcWall(leapBack));
+    CHECK(FormatJiraDateOrDateTimeForApi(false, leapBack) == "2028-02-29T23:30:00.000Z");
+
+    ParsedJiraDateTime leapForward;
+    REQUIRE(TryParseJiraDateTime("2028-02-28T23:00:00.000-0200", leapForward));
+    REQUIRE(TrackerDateTimePure::ConvertToUtcWall(leapForward));
+    CHECK(FormatJiraDateOrDateTimeForApi(false, leapForward) == "2028-02-29T01:00:00.000Z");
+
+    ParsedJiraDateTime half;
+    REQUIRE(TryParseJiraDateTime("2026-12-01T05:15:00.000+0530", half));
+    REQUIRE(TrackerDateTimePure::ConvertToUtcWall(half));
+    CHECK(FormatJiraDateOrDateTimeForApi(false, half) == "2026-11-30T23:45:00.000Z");
+
+    // The epoch itself, and the second before it.
+    ParsedJiraDateTime epoch;
+    REQUIRE(TryParseJiraDateTime("1970-01-01T01:00:00.000+0100", epoch));
+    REQUIRE(TrackerDateTimePure::ConvertToUtcWall(epoch));
+    CHECK(FormatJiraDateOrDateTimeForApi(false, epoch) == "1970-01-01T00:00:00.000Z");
+    ParsedJiraDateTime beforeEpoch;
+    REQUIRE(TryParseJiraDateTime("1970-01-01T00:59:59.000+0100", beforeEpoch));
+    REQUIRE(TrackerDateTimePure::ConvertToUtcWall(beforeEpoch));
+    CHECK(FormatJiraDateOrDateTimeForApi(false, beforeEpoch) == "1969-12-31T23:59:59.000Z");
+}
+
+TEST_CASE("ConvertToUtcWall — an impossible month or day is refused and left untouched") {
+    ParsedJiraDateTime bad;
+    bad.Year = 2026;
+    bad.Month = 13;
+    bad.Day = 5;
+    bad.Hour = 10;
+    bad.HasWallTime = true;
+    bad.HasTimeZoneSuffix = true;
+    bad.OffsetSec = 7200;
+    CHECK_FALSE(TrackerDateTimePure::ConvertToUtcWall(bad));
+    CHECK(((bad.Month == 13) && (bad.Hour == 10) && (bad.OffsetSec == 7200)));
+
+    ParsedJiraDateTime noSuchDay = bad;
+    noSuchDay.Month = 2;
+    noSuchDay.Day = 30; // February has no 30th
+    CHECK_FALSE(TrackerDateTimePure::ConvertToUtcWall(noSuchDay));
+    CHECK(((noSuchDay.Day == 30) && (noSuchDay.Hour == 10) && (noSuchDay.OffsetSec == 7200)));
+
+    ParsedJiraDateTime leapDay = bad;
+    leapDay.Year = 2028;
+    leapDay.Month = 2;
+    leapDay.Day = 29; // a real leap day converts
+    CHECK(TrackerDateTimePure::ConvertToUtcWall(leapDay));
+    CHECK(((leapDay.Day == 29) && (leapDay.Hour == 8) && (leapDay.OffsetSec == 0)));
+}

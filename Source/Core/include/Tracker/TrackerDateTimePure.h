@@ -50,10 +50,18 @@ int FirstOfMonthWeekday0Sun(int year, int month);
  */
 ParsedJiraDateTime TodayUtcParsed(bool includeTime);
 
+/** Days since 1970-01-01 of a proleptic Gregorian date (H. Hinnant's days_from_civil); any year, no platform time
+ * functions. */
+long long DaysFromCivil(int y, int m, int d);
+
+/** The inverse of DaysFromCivil: the calendar date `z` days after 1970-01-01. */
+void CivilFromDays(long long z, int& year, int& month, int& day);
+
 /**
  * Rewrites a date-time that carries a non-zero zone offset (`10:20:30+0200`) as the same instant in UTC
  * (`08:20:30Z`), the zone the date picker labels its time in. A value with no time of day, no zone suffix
- * or a zero offset is left alone. Returns false (value untouched) when the date cannot be converted.
+ * or a zero offset is left alone. Plain calendar arithmetic, so any year converts (dates before 1970 too).
+ * Returns false (value untouched) for a month or day that does not exist.
  */
 bool ConvertToUtcWall(ParsedJiraDateTime& p);
 

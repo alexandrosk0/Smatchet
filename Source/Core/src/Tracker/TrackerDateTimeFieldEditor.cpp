@@ -779,7 +779,7 @@ FullPickerOutcome DrawFullDateTimePicker(const std::string& seedValue, bool isDa
                                                    s_forceTextMode);
         // The footer labels its time as UTC, and the value is written to many rows: show the seed's own instant
         // in UTC so the time the user edits is the time that is written.
-        if (!s_forceTextMode && TrackerDateTimePure::ConvertToUtcWall(s_working)) {
+        if (!isDateOnly && !s_forceTextMode && TrackerDateTimePure::ConvertToUtcWall(s_working)) {
             s_viewYear = s_working.Year;
             s_viewMonth = s_working.Month;
         }
