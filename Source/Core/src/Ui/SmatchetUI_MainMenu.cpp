@@ -683,7 +683,7 @@ void SmatchetUI::drawMenuBarWindowsMenu(MainMenuDrawCtx& ctx) {
     }
     // The saved views by name (#65); routed through the command so the palette opens the one way it does
     // for a binding, the CLI or MCP.
-    if (ImGui::MenuItem("Switch to View...", MenuShortcut(ctx, "view.switcher", "").c_str())) {
+    if (ImGui::MenuItem("Switch to View...", MenuShortcut(ctx, "view.switcher", "").c_str(), false, !needsTracker)) {
         DispatchMenuCommand(ctx, "view.switcher");
     }
     if (ImGui::MenuItem("Show Toolbar", nullptr, d.cfg.Toolbar.Visible)) {
