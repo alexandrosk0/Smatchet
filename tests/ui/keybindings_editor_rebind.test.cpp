@@ -67,6 +67,7 @@
 #include "Config/KeybindingsConfig.h"          // KeybindingsConfig, SetBindingHotkey
 #include "SmatchetUiSession.h"                 // UiDrawSession, PreferencesCategory, g_ui
 #include "Ui/SmatchetHotkeyCapture.h"          // smatchet::ui::FindKeybindingConflict
+#include "Ui/SmatchetToast.h"                  // SmatchetToastManager::DismissAllLive
 // Private companion header of the Preferences split TUs — not on this target's include
 // path (it is only ever included by its own sibling .cpp files), hence the explicit
 // relative path. Needed for the DrawKeybindingCombosCellForTest bucket-E seam.
@@ -535,6 +536,8 @@ void RegisterQuickBindCaptureThenSet(ImGuiTestEngine* engine) {
         }
 
         CloseQuickBindIfLive(ctx);
+        // Clear pushed an 8 s Undo toast: drop it so its hit window does not sit over a later test's buttons.
+        SmatchetToastManager::Instance().DismissAllLive();
         g_ui.cfg.Keybindings = original;
         ctx->Yield();
     };
@@ -658,6 +661,9 @@ void RegisterComboChipsAddAndRemove(ImGuiTestEngine* engine) {
         const bool removed =
             YieldUntil(ctx, [beforeRemove] { return g_comboCell.row.Hotkeys.size() == beforeRemove - 1U; }, 60);
         IM_CHECK_NO_RET(removed);
+        // The "x" pushed an 8 s Undo toast: drop it so its hit window does not sit over a later test's buttons.
+        SmatchetToastManager::Instance().DismissAllLive();
+        ctx->Yield();
     };
 }
 
