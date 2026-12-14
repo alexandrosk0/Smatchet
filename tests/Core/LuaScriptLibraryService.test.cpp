@@ -266,6 +266,11 @@ TEST_CASE("LuaScriptLibraryService consents everything when the gate is off by c
     ConfigManager::Update([](TrackerConfig& cfg) { cfg.LuaScriptConsentEnforced = false; });
     CHECK(f.service.IsLuaScriptConsented(path, true, reason));
     CHECK(f.deps.ScriptingWindowRequests.load() == 0);
+    // With enforcement off, approve still really stores the approval (it is verified against the
+    // stored list, not the consent check, which passes anything while enforcement is off).
+    REQUIRE(f.service.ApproveLuaScript("a.lua").has_value());
+    const std::vector<std::string> listed = f.service.ListApprovedLuaScriptPaths();
+    CHECK(std::find(listed.begin(), listed.end(), path) != listed.end());
 }
 
 TEST_CASE("LuaScriptLibraryService round-trips Automation.lua and strips CR on read") {

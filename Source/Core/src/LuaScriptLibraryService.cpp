@@ -359,9 +359,10 @@ VoidResult LuaScriptLibraryService::ApproveLuaScriptReturningBytes(const std::st
     }
     // Update returns the mutated image even when the write fails (it queues a retry), and the cache
     // is dropped either way, so this Load reads what is really on disk. Without the approval there,
-    // say so: a later retry may still persist it, but nothing would run the script.
-    std::string notApproved;
-    if (!IsLuaScriptBytesConsented(resolved, bytes, /*interactive=*/false, notApproved)) {
+    // say so: a later retry may still persist it, but nothing would run the script. Checked against
+    // the stored list itself, not the consent check: with enforcement off that check passes
+    // whatever is stored, and a failed save would then be reported as done.
+    if (!smatchet::lua_consent::IsLuaScriptApproved(ConfigManager::Load().ApprovedLuaScripts, resolved, sha)) {
         return VoidResult::Err("the approval could not be saved to smatchet_config.json; try again");
     }
     LOG_INFO("Lua consent: approved script path=%s sha=%s", resolved.c_str(), sha.c_str());
