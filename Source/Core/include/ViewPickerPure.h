@@ -93,6 +93,33 @@ std::vector<ListedView> ListViewsForSearch(std::size_t count, NameAt nameAt, con
     return std::move(buf.Listed);
 }
 
+/// The row the arrow keys highlight in a list of `count` rows after a step of `step` (+1 Down, -1 Up).
+/// `highlight` is -1 when no row is highlighted: Down then picks the first row and Up the last. Steps wrap
+/// at both ends. An empty list has no highlight (-1).
+inline int StepListHighlight(int highlight, int count, int step) {
+    if (count <= 0) {
+        return -1;
+    }
+    if (highlight < 0 || highlight >= count) {
+        return step >= 0 ? 0 : count - 1;
+    }
+    const int next = highlight + (step >= 0 ? 1 : -1);
+    if (next < 0) {
+        return count - 1;
+    }
+    return next >= count ? 0 : next;
+}
+
+/// The row Enter opens in a searchable list of `count` rows: the highlighted row when there is one,
+/// else the first row once something is typed; nothing (-1) with no highlight and an empty search, so a
+/// stray Enter in an empty box switches nothing.
+inline int ListEnterTarget(int highlight, int count, bool queryEmpty) {
+    if (highlight >= 0 && highlight < count) {
+        return highlight;
+    }
+    return (!queryEmpty && count > 0) ? 0 : -1;
+}
+
 /// `lead` followed by one line per bound view-switch key, read from `bindings` so a rebind shows at once:
 /// "<nextLabel> <key>" for view.next and "<prevLabel> <key>" for view.previous. An unbound (or disabled)
 /// command adds no line. Labels are passed in already localized.

@@ -8,6 +8,7 @@
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
 #include "Commands/MainThreadDispatch.h"
+#include "Commands/PaletteOpenLatch.h"
 #include "ConfigManager.h"
 #include "SmatchetUiSession.h"
 #include "ViewColumnsPure.h"
@@ -190,11 +191,54 @@ CommandResult ActivateViewAndSync(AppController& app, Views& views, const std::s
     return CommandResult::Success(std::move(out));
 }
 
+// The same guard a sidebar click gets (viewsRequestActivate): edits in the Views editor the user has not
+// applied are not thrown away by a key, the palette or a script. When switching from the active view (store
+// index `activeIndex`, -1 for none) to `targetId` would lose them, raise the 'Discard changes?' question on the
+// dashboard (raised so the question is on screen), write the {activated: null, pendingConfirm} result to give
+// back to `*out` and return true; otherwise return false and leave `*out` alone. Only a draft that belongs to the
+// active view counts; it is judged on a rebased copy, with a rename still being typed counted (see the helper). UI
+// thread only.
+bool AskBeforeLosingViewDraft(const ViewsStore& store, int activeIndex, const std::string& targetId,
+                              CommandResult* out) {
+    if (activeIndex < 0 || store.Views[static_cast<std::size_t>(activeIndex)].Id == targetId ||
+        g_ui.viewDraftId != store.ActiveViewId ||
+        !ViewDraftWouldLoseEditsOnSwitch(g_ui.viewDraft, g_ui.viewDraftBase,
+                                         store.Views[static_cast<std::size_t>(activeIndex)], g_ui.viewsTitleEditing,
+                                         g_ui.viewNameBuf)) {
+        return false;
+    }
+    g_ui.viewsPendingActivateId = targetId;
+    g_ui.viewsShowDiscardConfirm = true;
+    g_ui.showViewsDashboard = true;
+    g_ui.requestViewsDashboardFocus = true;
+    nlohmann::json pending;
+    pending["activated"] = nullptr;
+    pending["pendingConfirm"] = targetId;
+    *out = CommandResult::Success(std::move(pending));
+    return true;
+}
+
+// Index of the active view in the store, or -1 when none is active.
+int ActiveViewIndex(const ViewsStore& store) {
+    for (std::size_t i = 0; i < store.Views.size(); ++i) {
+        if (store.Views[i].Id == store.ActiveViewId) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
 void RegisterViewActivateCommand(AppController& app, Views& views, CommandRegistry& reg) {
     Command c;
     c.Name = "view.activate";
     c.Category = "view";
     c.Summary = "Switch the active view by id.";
+    c.Description = "Returns {activated: <view id>}. When the Views editor holds edits to the active view that "
+                    "were not applied, nothing is switched: the 'Discard changes?' question is raised instead and "
+                    "the result is {activated: null, pendingConfirm: <view id>}. Fails with NotFound for an "
+                    "unknown id. The palette's 'Switch to View...' (view.switcher) picks the view by name and "
+                    "runs this command.\n"
+                    "Example: Smatchet.exe cmd view.activate --id=<id from view.list>";
     c.Params = {[] {
         ParamSpec p;
         p.Name = "id";
@@ -206,8 +250,17 @@ void RegisterViewActivateCommand(AppController& app, Views& views, CommandRegist
     // view.activate mutates ActiveViewId + persists views + kicks a sync. All three
     // touch UI-thread-owned state; do the mutation on the UI thread, then return.
     c.Handler = [&app, &views](const nlohmann::json& args, const CommandContext&) {
-        return RunOnUiThreadAsCommandResult(
-            app, [&app, &views, args]() { return ActivateViewAndSync(app, views, args.value("id", std::string())); });
+        return RunOnUiThreadAsCommandResult(app, [&app, &views, args]() {
+            const std::string id = args.value("id", std::string());
+            const ViewsStore& store = views.GetStore();
+            const bool known = std::any_of(store.Views.begin(), store.Views.end(),
+                                           [&id](const ViewDefinition& v) { return v.Id == id; });
+            CommandResult pending;
+            if (known && AskBeforeLosingViewDraft(store, ActiveViewIndex(store), id, &pending)) {
+                return pending;
+            }
+            return ActivateViewAndSync(app, views, id);
+        });
     };
     c.Idempotent = false;
     reg.Register(std::move(c));
@@ -234,35 +287,16 @@ void RegisterViewStepCommand(AppController& app, Views& views, CommandRegistry& 
     c.Handler = [&app, &views, step](const nlohmann::json& /*args*/, const CommandContext&) {
         return RunOnUiThreadAsCommandResult(app, [&app, &views, step]() {
             const ViewsStore& store = views.GetStore();
-            int activeIndex = -1;
-            for (std::size_t i = 0; i < store.Views.size(); ++i) {
-                if (store.Views[i].Id == store.ActiveViewId) {
-                    activeIndex = static_cast<int>(i);
-                    break;
-                }
-            }
+            const int activeIndex = ActiveViewIndex(store);
             const int target = smatchet::views::CycleViewIndex(static_cast<int>(store.Views.size()), activeIndex, step);
             if (target < 0) {
                 return CommandResult::Failure(ErrorCode::NotFound, "There are no views to switch to.");
             }
             // Copied: activation persists and syncs, and the id must outlive any change to the store.
             const std::string id = store.Views[static_cast<std::size_t>(target)].Id;
-            // The same guard a sidebar click gets (viewsRequestActivate): edits in the Views editor the
-            // user has not applied are not thrown away by a key. Ask first, on the dashboard, which is
-            // raised so the question is on screen. Only a draft that belongs to the active view counts; it
-            // is judged on a rebased copy, with a rename still being typed counted (see the helper).
-            if (activeIndex >= 0 && target != activeIndex && g_ui.viewDraftId == store.ActiveViewId &&
-                ViewDraftWouldLoseEditsOnSwitch(g_ui.viewDraft, g_ui.viewDraftBase,
-                                                store.Views[static_cast<std::size_t>(activeIndex)],
-                                                g_ui.viewsTitleEditing, g_ui.viewNameBuf)) {
-                g_ui.viewsPendingActivateId = id;
-                g_ui.viewsShowDiscardConfirm = true;
-                g_ui.showViewsDashboard = true;
-                g_ui.requestViewsDashboardFocus = true;
-                nlohmann::json pending;
-                pending["activated"] = nullptr;
-                pending["pendingConfirm"] = id;
-                return CommandResult::Success(std::move(pending));
+            CommandResult pending;
+            if (AskBeforeLosingViewDraft(store, activeIndex, id, &pending)) {
+                return pending;
             }
             if (target == activeIndex) {
                 // The only view: already active, so nothing to save or re-sync.
@@ -275,6 +309,30 @@ void RegisterViewStepCommand(AppController& app, Views& views, CommandRegistry& 
         });
     };
     c.Idempotent = false;
+    reg.Register(std::move(c));
+}
+
+// view.switcher: the palette's "Switch to view" scope, which lists the views by name and runs view.activate on
+// the one picked (INPUT_UX_AUDIT.md #65). Raises a one-frame open latch the UI drains before the palette draws.
+void RegisterViewSwitcherCommand(AppController& app, CommandRegistry& reg) {
+    Command c;
+    c.Name = "view.switcher";
+    c.Title = "Switch to View...";
+    c.Category = "view";
+    c.Summary = "Open the command palette listing the saved views by name; picking one switches to it.";
+    c.Description = "Returns {opened: true}. The view is picked in the app's command palette (type part of its "
+                    "name, Enter switches through view.activate). Scripts switch with view.activate --id.\n"
+                    "Example: Smatchet.exe cmd view.switcher";
+    c.Handler = [&app](const nlohmann::json& /*args*/, const CommandContext&) {
+        return RunOnUiThreadAsCommandResult(app, []() {
+            g_ui.requestCommandPaletteOpen = true;
+            g_ui.requestCommandPaletteFilter = kPaletteViewSwitcherRequest;
+            nlohmann::json out;
+            out["opened"] = true;
+            return CommandResult::Success(std::move(out));
+        });
+    };
+    c.Idempotent = false; // raises a one-frame open latch
     reg.Register(std::move(c));
 }
 
@@ -800,6 +858,7 @@ void RegisterViewCommands(AppController& app, Views& views) {
     RegisterViewActivateCommand(app, views, reg);
     RegisterViewStepCommand(app, views, reg, "view.next", 1);
     RegisterViewStepCommand(app, views, reg, "view.previous", -1);
+    RegisterViewSwitcherCommand(app, reg);
     RegisterViewRefreshActiveCommand(app, views, reg);
     RegisterViewCreateCommand(app, views, reg);
     RegisterViewUpdateCommand(app, views, reg);

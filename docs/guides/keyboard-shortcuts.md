@@ -118,6 +118,7 @@ shortcuts** section of the editor:
 | `Ctrl+M`, then `Z` | Toggle Zen mode |
 | `Esc` `Esc` | Exit Zen mode |
 | `Up` / `Down` / `Enter` / `Esc` | Command-palette navigation (see below) |
+| `Up` / `Down`, then `Enter` | Views sidebar search: pick a view and open it (see below) |
 
 These are multi-key or modal-local and are out of scope for v1 rebinding.
 
@@ -129,6 +130,22 @@ the search box throughout. `Enter` runs the highlighted command; a destructive o
 A command that needs arguments replaces the search box with a short form: a value from a
 fixed set is picked from a list, `Enter` runs it once every required value is filled in,
 and `Esc` goes back to the command list (with a list open, `Esc` closes the list first).
+
+The command box in the menu bar is a launcher: a click on it (or `Ctrl+Shift+P`) opens the
+palette, and the typing goes into the palette's own search box. The bar has no text field
+of its own, so the query is only ever in one place.
+
+**Switch to View...** (`view.switcher`; in the palette, and under **Windows**) opens the
+palette on your saved views, listed and matched by name. `Enter` switches to the highlighted
+one through `view.activate`, the command the CLI, MCP and Lua switch with by id. With edits
+in the Views editor that you have not applied, it asks "Discard changes?" first, as a click
+in the views sidebar does. It ships with no default key; bind one in Preferences.
+`Ctrl+PageDown` / `Ctrl+PageUp` (`view.next` / `view.previous`) step through the views in
+the same order, and the grid header's view picker has a search row of its own.
+
+In the **Views** sidebar's search box, `Up` and `Down` pick a view (wrapping at the ends;
+the caret stays in the box) and `Enter` opens it. With no view picked, `Enter` opens the
+first view the search lists, and with nothing typed it does nothing. Typing drops the pick.
 
 The **Preferences** window has fixed keys of its own, active only while it has
 keyboard focus:
@@ -173,7 +190,7 @@ focus:
 | Quick Create | `Enter` in **Summary**, or `Ctrl+Enter` | Create the issue. With no summary or no project, the popup says which is missing (so does the disabled **Create** button on hover) |
 | Quick Create | `Esc` | Close at once when nothing is typed; otherwise ask before discarding |
 | Report a bug | `Ctrl+Enter` | Submit |
-| Views dashboard | `Enter` in the views search box | Open the first view listed (the best match); with nothing typed, nothing happens. The tooltip over the box and the grid header's view selector name the `view.next` / `view.previous` keys |
+| Views dashboard | `Up` / `Down`, then `Enter` in the views search box | `Up` / `Down` pick a view; `Enter` opens it, or with none picked the first view listed (the best match); with nothing typed and none picked, nothing happens. The tooltip over the box and the grid header's view selector name the `view.next` / `view.previous` keys |
 | Annotate | `Ctrl+Enter` in the callstack box | Process |
 | Scripts & Actions | `Ctrl+Enter` or `F5` | Run the open script (the row's **Run** / **Run on selected** button) |
 | Scripts & Actions editor | Type two or more letters of a name, or `Ctrl+Space` | Open the suggestion list under the caret. It matches letters in order (`tstr` finds `tostring`) and lists names that contain what you typed first. While it is open: `Up` / `Down` move (and wrap), `Tab` inserts the highlighted name, `Enter` inserts it only after you moved with `Up` / `Down` (otherwise it starts a new line), `Esc` closes it until the next word. `Shift`+arrows, `Shift+Tab` and `Ctrl`+key chords stay the editor's own |

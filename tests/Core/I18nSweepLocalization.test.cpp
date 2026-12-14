@@ -194,10 +194,19 @@ TEST_CASE("input-ux wave 2 key names and tooltips resolve to French under fr-FR"
 
     SUBCASE("view-switch tooltips") {
         CHECK(std::string(SmatchetLocalization::T("views.sidebar_search_tooltip", kSentinel)) ==
-              u8"Entrée ouvre la première vue de la liste.");
+              u8"Haut/Bas choisissent une vue ; Entrée l'ouvre, ou la première vue de la liste.");
         CHECK(std::string(SmatchetLocalization::T("views.next_view_key", kSentinel)) == u8"Vue suivante :");
         CHECK(std::string(SmatchetLocalization::T("views.previous_view_key", kSentinel)) == u8"Vue précédente :");
         CHECK(std::string(SmatchetLocalization::T("grid.view_selector.tooltip", kSentinel)) ==
               u8"Changer la vue active de la grille");
+        CHECK(std::string(SmatchetLocalization::T("cmdpalette.scope_switch_view", kSentinel)) ==
+              u8"Basculer vers la vue");
+    }
+
+    SUBCASE("menu-bar palette launcher") {
+        CHECK(std::string(SmatchetLocalization::T("menubar.palette_launcher", kSentinel)) ==
+              u8"Rechercher des commandes, pas des tickets");
+        CHECK(std::string(SmatchetLocalization::T("menubar.palette_launcher_key", kSentinel)) ==
+              u8"Rechercher des commandes, pas des tickets (%s)");
     }
 }

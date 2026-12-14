@@ -1765,7 +1765,7 @@ Re-derived on 2026-12-06 against `origin/develop` 1c877f693 by reading the code 
 
 | | Done | Partly | Open |
 |---|---:|---:|---:|
-| All 159 findings | 88 | 19 | 52 |
+| All 159 findings | 90 | 17 | 52 |
 
 The 2026-12-14 supplement added #143 to #159 (§ 7.14). All 17 are Open and share one debt entry, `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md`. The Done and Partly counts are as re-derived on 2026-12-06.
 
@@ -1778,7 +1778,6 @@ Not done yet, by owner:
 | #9 | Partly | `docs/self-improvement/categories/debt/2026-11-16-text-field-migration-blocked-surfaces.md` |
 | #10 | Partly | `docs/self-improvement/categories/debt/2026-11-16-text-field-migration-blocked-surfaces.md` |
 | #11 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #23 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #34 | Partly | `docs/plans/active/bulk-edit-rows.md` and `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #35 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #36 | Open | `docs/self-improvement/categories/debt/2026-11-16-text-field-migration-blocked-surfaces.md` |
@@ -1791,7 +1790,6 @@ Not done yet, by owner:
 | #55 | Open | `docs/plans/active/input-ux-w3-description-templates.md` |
 | #57 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #64 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #65 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #70 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #71 | Open | `docs/self-improvement/categories/debt/2026-11-22-gesture-keys-deferred.md` |
 | #78 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
@@ -1850,3 +1848,4 @@ Closed on 2026-12-08 by the command-palette PR (#2665): #17 (an argument form wh
 Closed on 2026-12-09 by the Preferences PR (#2681): #75 (Save & Sync is greyed out with nothing to save, shows a saved toast, and re-syncs only when a tracker field changed or first-run setup unlocks; its longer-term item, the Assistant's own Save/Discard row, stays in the ownerless-remainders entry), #77 (the Set shortcut popup opens armed, Enter confirms, Esc cancels, and a conflicting combo can be replaced), #84 (day, interval and limit fields show their range and clamp only when the edit ends).
 Closed on 2026-12-11 by the first-run PR: #76 (a primary Connect button tests the credentials and saves them once the test passes, Connect and Test are greyed out with a tooltip naming the first blank field, and a "Credentials changed since last test" line appears when the fields no longer match the tested ones), #83 (Skip for now (read-only) lifts the first-run lock for the session so the menus and views open, while commands that need the tracker stay greyed out until a connection succeeds).
 Closed on 2026-12-11 by the executable-path PR: #82 and #128 (the p4 and p4vc rows get Browse, a path with a folder is checked for the file, and for p4 a worker runs `p4 -V` and shows "p4 found" with its version line or why it did not run; the trimming and shape checks and the AI URL check had shipped in #2441).
+Closed on 2026-12-11 by the palette launcher and view switcher PR: #23 (the menu-bar command box is a launcher with no text of its own, so the query is only ever in the palette's search box; `SetFilterText` already rebuilt the stale list), #65 (a **Switch to View...** palette scope, `view.switcher`, lists the views by name and switches through `view.activate`, which now asks before losing unapplied Views-editor edits as `view.next` does; Up/Down pick a row in the views sidebar search and Enter opens it; the header view picker already had a search row and `view.next` / `view.previous` already had `Ctrl+PageDown` / `Ctrl+PageUp`).

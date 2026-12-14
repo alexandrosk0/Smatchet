@@ -163,6 +163,10 @@ struct CommandContext {
     bool DryRun = false;
     /// Spawn-mode async wait ceiling. 0 = no cap. Surfaced as `__timeout_ms` over MCP.
     int TimeoutMs = 0;
+    /// False when a successful run must not be listed in the registry's recents: the palette's view switcher
+    /// runs view.activate with an id, and a recent "View Activate" row would ask for a raw id (it records
+    /// view.switcher instead).
+    bool RecordRecent = true;
 };
 
 struct Command {
