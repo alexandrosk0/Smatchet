@@ -624,11 +624,11 @@ jobs:
   # a PR that changes product code records, in a `test-first:` body line, either
   # the existing tests that already covered the change (they must exist at the
   # merge-base) or the tests-only characterization commit that lands BEFORE every
-  # product commit. check-test-first.sh verifies the line against git. It is
-  # WARN-first: with project.config.json coverage.test_first.blocking false it
-  # annotates a `::warning::` and passes, so this check never reds a PR until the
-  # flag is flipped. The name must NOT contain "advisory" (the merge-gates poller
-  # exempts advisory-named checks) so the graduation needs no rename. Same
+  # product commit. check-test-first.sh verifies the line against git. BLOCKING
+  # since 2026-12-14 (project.config.json coverage.test_first.blocking true, read
+  # from the base branch): a missing or failing line reds the PR. Setting the flag
+  # false returns it to WARN-only (a `::warning::`, never red). The name must NOT
+  # contain "advisory" (the merge-gates poller exempts advisory-named checks). Same
   # bot/workflow exemptions as `Intent section`, for the same reasons. Runs on
   # `edited` too (the workflow's pull_request types), so fixing the body re-checks.
   pr-test-first:
