@@ -267,6 +267,9 @@ class JiraClient : public ITrackerBackend,
   private:
     std::vector<RemoteProject> cachedProjects_;
     std::int64_t cachedProjectsAtUnix_ = 0;
+    /// The site and account the cached list was read for: the client is not rebuilt when the active site changes,
+    /// so a list is served only to the site and account that fetched it.
+    std::string cachedProjectsSite_;
     std::mutex listProjectsMutex_;
 
     // Cancel flag for the in-flight FetchUserActivity run (checked inside the changelog

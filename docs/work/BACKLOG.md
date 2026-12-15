@@ -8,4 +8,6 @@ Entry shape: `- **BL-NN — <title>** — <one-liner>; <source>`. This ledger ho
 **`Promoted → NN-slug`** entries — resolved ones are deleted (the durable record is the closing
 item's summary + git history).
 
-*(No open entries.)*
+- **BL-01 — A session-level test of the bare-key stage, and bucket-E cases for its waits** — `StepProjects` / `FinishProjects` (a timeout, a late `Done`, the "looking up" cue, the could-not-check wording) are tested only through their pure helpers, and the fixture backend answers at once, so no bucket-E case reaches the 5 s deadline or the live project list; a test seam that hands the stage a job it controls, and a fixture hold on the project list, would cover them; [02-jira-link-drop-paste-view](closed/02-jira-link-drop-paste-view.md) (post-implementation review round 3)
+- **BL-02 — Five bucket-E cases of the link gesture are not written** — `Paste_InCodeViewer_KeepsViewerPaste_NoView`, `Drop_FileOverTestZone_ZoneClaims`, `QueryRejectedOnFirstFetch_Toasts`, `OpenPreferences_KnownHost_RevealsRow`, `AddSite_WithPreferencesOpen_RowSurvivesSave`; [02-jira-link-drop-paste-view](closed/02-jira-link-drop-paste-view.md) (S5 implementation)
+- **BL-03 — Give the `link-gesture-basic` and `link-gesture-auth-reject` fixtures a field catalog** — they script none, so their bucket-E cases run under a catalog Error banner with a read-only grid; give them the catalog the hold fixture has and re-check the cases; [02-jira-link-drop-paste-view](closed/02-jira-link-drop-paste-view.md) (first bucket-E run of S5)
