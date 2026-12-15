@@ -96,7 +96,7 @@ Agents call `grant` *before* they take the auto-granted action. Logging first me
 3. `AI_POLICY.md` — § Autonomous mode.
 4. `scripts/git-hooks/pre-push` — log a `preship-skip` grant when the override is used.
 5. `docs/self-improvement/autonomy-grants.jsonl` — new, empty ledger.
-6. `docs/plans/shipped/autonomy-mode.md` — this plan (archived post-ship).
+6. `docs/plans/autonomy-mode.md` — this plan.
 7. `agent-layer` — the gitlink bump.
 
 ## Existing utilities reused
@@ -175,7 +175,7 @@ None. The user settled the scope on 2026-12-11.
 - Smatchet #2721 (`9fa0862`): `governance.autonomy: on` committed (operator decision 2026-12-11), `AI_POLICY.md` § Autonomous mode, the pre-push override grant, the layer pin.
 
 ## Deviations from plan
-- The host commits `on`, not the planned default `off`; the layer default stays `off`.
+- None for the host default: it commits `on` as planned, with `off` as the code fallback.
 - Escalate-don't-assume is not waived: a reachable human still gets the question; only an unattended run takes the most conservative option and logs a `pause` grant (CodeRabbit on #2721).
 - Two items deferred to the backlog: grant rows the ledger write leaves uncommitted, and the `approval` stamp lost when a delayed merge is backfilled (`docs/self-improvement/categories/infra/2026-12-14-autonomous-approval-lost-on-delayed-merge-backfill.md`).
 
