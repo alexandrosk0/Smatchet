@@ -3,8 +3,8 @@
 #include "AppController.h"
 #include "FilterDropdown.h"
 #include "RecentSelections.h"
-#include "SmatchetLocalization.h"
 #include "StringUtil.h"
+#include "TrackerOptionDropdown.h"
 #include "TrackerLabelsPure.h"
 #include "TouchCellEditGesture.h"
 #include "imgui.h"
@@ -13,13 +13,13 @@
 // Routes all ImGui::* calls in this TU through the localization/wrapper namespace.
 #define ImGui SmatchetLocalizedImGui
 
-#include <algorithm>
 #include <functional>
 #include <string>
 #include <vector>
 
+using TrackerLabelsPure::AppendCsvLabels;
 using TrackerLabelsPure::ContainsLabelCaseInsensitive;
-using TrackerLabelsPure::LabelsEqualCaseInsensitive;
+using TrackerLabelsPure::LabelsAfterComboEvent;
 using TrackerLabelsPure::ParseCsv;
 using TrackerLabelsPure::SortAndUniqueLabels;
 
@@ -28,22 +28,12 @@ namespace {
 std::vector<std::string> CollectLabelSuggestions(const AppController& app, const CachedTicket& ticket,
                                                  const std::string& currentValue) {
     std::vector<std::string> labels;
-    const auto appendLabels = [&labels](const std::string& rawLabels) {
-        for (const auto& part : ParseCsv(rawLabels)) {
-            const std::string trimmed = TrimCopy(part);
-            if (!trimmed.empty()) {
-                labels.push_back(trimmed);
-            }
-        }
-    };
-
-    appendLabels(currentValue);
+    AppendCsvLabels(labels, currentValue);
     const auto ticketsSnap = app.GetActiveTicketsSnapshot();
-    const auto& tickets = *ticketsSnap;
-    for (const auto& candidate : tickets) {
-        appendLabels(candidate.GetFieldValue("labels"));
+    for (const auto& candidate : *ticketsSnap) {
+        AppendCsvLabels(labels, candidate.GetFieldValue("labels"));
     }
-    appendLabels(ticket.GetFieldValue("labels"));
+    AppendCsvLabels(labels, ticket.GetFieldValue("labels"));
     return SortAndUniqueLabels(std::move(labels));
 }
 
@@ -53,41 +43,14 @@ std::vector<std::string> CollectLabelSuggestions(const AppController& app, const
 void DrawLabelsComboBody(const std::vector<std::string>& selectedLabels, const std::vector<std::string>& suggestions,
                          const std::string& recentsScope,
                          const std::function<void(const std::vector<std::string>&)>& queue) {
-    std::vector<smatchet::dropdown::Item> items;
-    items.reserve(suggestions.size());
-    for (const auto& suggestion : suggestions) {
-        smatchet::dropdown::Item item;
-        item.Id = suggestion.c_str();
-        item.Label = suggestion.c_str();
-        item.Checked = ContainsLabelCaseInsensitive(selectedLabels, suggestion);
-        items.push_back(item);
-    }
-    smatchet::dropdown::Options options =
-        smatchet::dropdown::TickBoxes(recentsScope, SmatchetLocalization::T("field.clear_all", "<clear all>"));
-    options.AllowCreate = true;
-    options.EmptyText = SmatchetLocalization::T("field.no_labels", "(no labels discovered yet)");
+    const std::vector<smatchet::dropdown::Item> items = smatchet::dropdown::ItemsForLabels(
+        suggestions, [&](const char* id) { return ContainsLabelCaseInsensitive(selectedLabels, id); });
+    const smatchet::dropdown::Options options = smatchet::dropdown::LabelsDropdownOptions(recentsScope);
     const smatchet::dropdown::Event ev = smatchet::dropdown::DrawBody(items, options);
-    if (ev.Kind == smatchet::dropdown::EventKind::Cleared) {
-        if (!selectedLabels.empty()) {
-            queue({});
-        }
-        return;
+    std::vector<std::string> updated;
+    if (LabelsAfterComboEvent(selectedLabels, ev, updated)) {
+        queue(updated);
     }
-    if (ev.Kind != smatchet::dropdown::EventKind::Picked && ev.Kind != smatchet::dropdown::EventKind::Created) {
-        return;
-    }
-    std::vector<std::string> updated = selectedLabels;
-    if (!ContainsLabelCaseInsensitive(updated, ev.Id)) {
-        updated.push_back(ev.Id);
-    } else if (ev.Kind == smatchet::dropdown::EventKind::Picked) {
-        updated.erase(
-            std::remove_if(updated.begin(), updated.end(),
-                           [&](const std::string& label) { return LabelsEqualCaseInsensitive(label, ev.Id); }),
-            updated.end());
-    } else {
-        return; // "Add" of a label that is already set: nothing to change
-    }
-    queue(SortAndUniqueLabels(std::move(updated)));
 }
 
 } // namespace
@@ -104,10 +67,7 @@ void RenderLabelsFieldEditor(const AppController& app, const CachedTicket& ticke
     };
 
     std::vector<std::string> selectedLabels = SortAndUniqueLabels(ParseCsv(currentValue));
-    std::vector<std::string> suggestions = CollectLabelSuggestions(app, ticket, currentValue);
-    std::copy_if(selectedLabels.begin(), selectedLabels.end(), std::back_inserter(suggestions),
-                 [&](const auto& selectedLabel) { return !ContainsLabelCaseInsensitive(suggestions, selectedLabel); });
-    suggestions = SortAndUniqueLabels(std::move(suggestions));
+    const std::vector<std::string> suggestions = CollectLabelSuggestions(app, ticket, currentValue);
 
     const std::string preview = app.ResolveDisplayValue(field.Id, &field, currentValue);
     if (preview.empty() && !currentValue.empty()) {

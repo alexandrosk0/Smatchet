@@ -87,6 +87,34 @@ TEST_CASE("JiraClient::ListProjectsTyped — a failure keeps its kind instead of
         CHECK(listed.value()[0].key == "OFF");
         CHECK(listed.value()[0].displayName == "Offline");
     }
+    SUBCASE("a cached list answers only for the site and account it was fetched for") {
+        fx.ScriptJson(path,
+                      nlohmann::json::array({nlohmann::json{{"id", "10000"}, {"key", "OFF"}, {"name", "Offline"}}}));
+        JiraClient client; // one client: it is not rebuilt when the active site changes
+        const auto first = client.ListProjectsTyped();
+        REQUIRE(static_cast<bool>(first));
+        REQUIRE(first.value().size() == 1u);
+        CHECK(first.value()[0].key == "OFF");
+        // The tracker now answers differently, so a refetch is visible.
+        fx.ScriptJson(path,
+                      nlohmann::json::array({nlohmann::json{{"id", "10001"}, {"key", "NEW"}, {"name", "Other"}}}));
+        TrackerConfig moved = fx.Config();
+        moved.Domain = "http://127.0.0.1:9"; // another site: nothing listening
+        ConfigManager::Save(moved);
+        const auto other = client.ListProjectsTyped();
+        REQUIRE_FALSE(static_cast<bool>(other)); // the first site's list is not served for the second
+        CHECK(other.error().Kind == TrackerErrorKind::Transport);
+        ConfigManager::Save(fx.Config());
+        const auto back = client.ListProjectsTyped(); // same site and account: still the cached list
+        REQUIRE(static_cast<bool>(back));
+        CHECK(back.value()[0].key == "OFF");
+        TrackerConfig otherAccount = fx.Config();
+        otherAccount.Email = "someone.else@test.invalid";
+        ConfigManager::Save(otherAccount);
+        const auto refetched = client.ListProjectsTyped(); // same site, another account: asked again
+        REQUIRE(static_cast<bool>(refetched));
+        CHECK(refetched.value()[0].key == "NEW");
+    }
     SUBCASE("401 is Auth, not retryable") {
         fx.ScriptStatus(path, 401);
         JiraClient client;
