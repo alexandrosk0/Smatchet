@@ -20,6 +20,7 @@
 #include "Tracker/TrackerFieldValueParseExplain.h"
 #include "TrackerOptionDropdown.h"
 #include "Ui/BulkFieldEditPure.h"
+#include "Ui/BulkPickDropdownPure.h"
 #include "Ui/DurationFieldInput.h"
 #include "Ui/GridPastePure.h"
 #include "Ui/SmatchetDialogScope.h"
@@ -358,12 +359,7 @@ void CollectLabelSuggestions(AppController& app, BulkEditPopupRequest& req) {
     }
     std::vector<std::string> labels;
     for (const CachedTicket& ticket : *tickets) {
-        for (const std::string& part : TrackerLabelsPure::ParseCsv(ticket.GetFieldValue(req.Field.Id))) {
-            const std::string trimmed = TrimCopy(part);
-            if (!trimmed.empty()) {
-                labels.push_back(trimmed);
-            }
-        }
+        TrackerLabelsPure::AppendCsvLabels(labels, ticket.GetFieldValue(req.Field.Id));
     }
     req.LabelSuggestions = TrackerLabelsPure::SortAndUniqueLabels(std::move(labels));
 }
@@ -459,61 +455,13 @@ void Proceed(PopupEnv& e, const std::vector<std::string>& values) {
 // The option rows of the picker, as the shared dropdown reads them. Pointers into `list`, `req` and `common`.
 std::vector<smatchet::dropdown::Item> BuildItems(const BulkEditPopupRequest& req, const OptionList& list,
                                                  BulkFieldKind kind, const std::string& commonBefore) {
-    std::vector<smatchet::dropdown::Item> items;
-    const auto picked = [&req](const char* id) {
-        return std::find(req.Picked.begin(), req.Picked.end(), id) != req.Picked.end();
-    };
-    if (kind == BulkFieldKind::Labels) {
-        items.reserve(req.LabelSuggestions.size());
-        for (const std::string& label : req.LabelSuggestions) {
-            smatchet::dropdown::Item item;
-            item.Id = label.c_str();
-            item.Label = label.c_str();
-            item.Checked = picked(item.Id);
-            items.push_back(item);
-        }
-        return items;
-    }
-    items.reserve(list.Opts().size());
-    for (const TrackerFieldOption& option : list.Opts()) {
-        smatchet::dropdown::Item item = smatchet::dropdown::ItemForOption(option);
-        item.Disabled = option.Disabled;
-        if (kind == BulkFieldKind::MultiChoice) {
-            item.Tooltip = item.Secondary;
-            item.Checked = picked(item.Id);
-        } else {
-            item.Checked = !commonBefore.empty() && commonBefore == item.Id;
-        }
-        items.push_back(item);
-    }
-    return items;
+    return smatchet::grid::bulk::BuildBulkPickItems(kind, req.LabelSuggestions, req.Picked, list.Opts(), commonBefore);
 }
 
 // What a pick did, for a tick-box picker: toggles the ticked set; a clear empties it.
 void ApplyMultiEvent(BulkEditPopupRequest& req, const smatchet::dropdown::Event& ev) {
-    if (ev.Kind == smatchet::dropdown::EventKind::Cleared) {
-        req.Picked.clear();
-        req.Clear = true;
-        return;
-    }
-    if (ev.Kind != smatchet::dropdown::EventKind::Picked && ev.Kind != smatchet::dropdown::EventKind::Created) {
-        return;
-    }
-    const auto it = std::find(req.Picked.begin(), req.Picked.end(), ev.Id);
-    if (it != req.Picked.end()) {
-        if (ev.Kind == smatchet::dropdown::EventKind::Picked) {
-            req.Picked.erase(it);
-        }
-    } else {
-        req.Picked.push_back(ev.Id);
-        // A label typed in the filter is not among the suggestions: add it, or the picker would never show it ticked.
-        if (ev.Kind == smatchet::dropdown::EventKind::Created &&
-            std::find(req.LabelSuggestions.begin(), req.LabelSuggestions.end(), ev.Id) == req.LabelSuggestions.end()) {
-            req.LabelSuggestions.push_back(ev.Id);
-            req.LabelSuggestions = TrackerLabelsPure::SortAndUniqueLabels(std::move(req.LabelSuggestions));
-        }
-    }
-    req.Clear = false;
+    smatchet::grid::bulk::ApplyBulkPickEvent(smatchet::grid::bulk::ClassifyBulkField(req.Field), ev, req.Picked,
+                                             req.LabelSuggestions, req.Clear);
 }
 
 // Apply needs a pick, or Replace with an explicit clear.
@@ -828,19 +776,8 @@ void DrawPickBody(PopupEnv& e) {
     // two trackers shows rows of the pane that was clicked.
     const std::string cacheKey = !req.PaneCacheKey.empty() ? req.PaneCacheKey : e.App.PaneCacheBackendKey(req.PaneId);
     const std::string recentsScope = smatchet::recents::MakeScopeKey(cacheKey, req.Field.Id);
-    smatchet::dropdown::Options options =
-        multi ? smatchet::dropdown::TickBoxes(recentsScope, SmatchetLocalization::T("field.clear_all", "<clear all>"))
-              : smatchet::dropdown::SingleSelect(recentsScope);
-    if (!multi && req.Field.Id != "status") {
-        options.ClearLabel = SmatchetLocalization::T("field.clear", "<clear>"); // a status cannot be emptied
-    }
-    options.AllowCreate = kind == BulkFieldKind::Labels;
-    if (kind == BulkFieldKind::Labels) {
-        options.EmptyText = SmatchetLocalization::T("field.no_labels", "(no labels discovered yet)");
-    } else if (list.IsTransitionList) {
-        options.EmptyText =
-            SmatchetLocalization::T("grid.bulk.no_common_status", "(no status that every selected row can move to)");
-    }
+    const smatchet::dropdown::Options options = smatchet::grid::bulk::BulkPickOptions(
+        kind, multi, req.Field.Id == "status", list.IsTransitionList, recentsScope);
     const smatchet::dropdown::Event ev = smatchet::dropdown::DrawBody(items, options);
 
     if (multi) {

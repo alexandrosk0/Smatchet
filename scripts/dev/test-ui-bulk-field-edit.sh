@@ -31,8 +31,9 @@ FILTER="${UI_TEST_FILTER:-BulkFieldEdit}"
 MAX_ATTEMPTS="${UI_TEST_WARMUP_RETRIES:-8}"
 # Wall-clock budget of one --spawn run. Without --timeout the CLI derives it from the frame count (600 frames ->
 # 40 s, ScenarioWaitMs in CliArgCoercion.cpp); this group outgrew that: its tests wait on bulk jobs, and under
-# llvmpipe the run passed 40 s on both CI attempts.
-SPAWN_TIMEOUT_MS="${UI_TEST_SPAWN_TIMEOUT_MS:-600000}"
+# llvmpipe the run passed 40 s on both CI attempts. Kept small enough that one hung run cannot eat the CI job's
+# 45-minute cap. UI_TEST_SPAWN_TIMEOUT_MS overrides it (the flag wins over SMATCHET_SPAWN_TIMEOUT_MS).
+SPAWN_TIMEOUT_MS="${UI_TEST_SPAWN_TIMEOUT_MS:-240000}"
 
 if [ ! -f "$EXE" ]; then
     echo "FAIL: $EXE not found. Build with: cmake --build --preset ninja-ui-test-msvc --target SmatchetStandalone" >&2

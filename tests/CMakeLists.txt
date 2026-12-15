@@ -1969,6 +1969,7 @@ add_executable(SmatchetTests
     # ImGui-free; the TU depends on StringUtil.h, the field schema header, TrackerFieldValueUtils and
     # TrackerLabelsPure (both already linked into SmatchetTests).
     Core/BulkFieldEditPure.test.cpp
+    Core/BulkPickDropdownPure.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/BulkFieldEditPure.cpp"
     # What one pasted grid cell writes (Ui/GridPastePure.h, input UX Wave 3): option lookup, date and duration
     # reading, the exact dates of this app's own copy. ImGui-free; its deps (BulkFieldEditPure, the parse-explain

@@ -82,12 +82,23 @@ Event DrawBody(const std::vector<Item>& items, const Options& options);
 
 /// Options for a plain single-select picker that remembers its picks under `recentsScope`. The returned
 /// Options points into `recentsScope`, which must outlive the DrawBody call (so no temporary).
-Options SingleSelect(const std::string& recentsScope);
+inline Options SingleSelect(const std::string& recentsScope) {
+    Options options;
+    options.RecentsScope = recentsScope.c_str();
+    return options;
+}
 Options SingleSelect(std::string&&) = delete;
 
 /// Options for a tick-box picker: a pick toggles, ticked values stay listed under a filter, and
 /// `clearAllLabel` names the row that clears them all. Same lifetime rule for `recentsScope`.
-Options TickBoxes(const std::string& recentsScope, const char* clearAllLabel);
+inline Options TickBoxes(const std::string& recentsScope, const char* clearAllLabel) {
+    Options options;
+    options.MultiSelect = true;
+    options.KeepCheckedVisible = true;
+    options.ClearLabel = clearAllLabel;
+    options.RecentsScope = recentsScope.c_str();
+    return options;
+}
 Options TickBoxes(std::string&&, const char*) = delete;
 
 } // namespace dropdown
