@@ -63,6 +63,8 @@
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
 #include "AppController.h"
+#include "Commands/Command.h"                  // smatchet::cmd::Command
+#include "Commands/CommandRegistry.h"          // app->Commands().Find
 #include "Commands/Scenarios/UiTestScenario.h" // SmatchetActiveUiTestAppController
 #include "Config/KeybindingsConfig.h"          // KeybindingsConfig, SetBindingHotkey
 #include "SmatchetUiSession.h"                 // UiDrawSession, PreferencesCategory, g_ui
@@ -79,6 +81,7 @@
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -661,9 +664,75 @@ void RegisterComboChipsAddAndRemove(ImGuiTestEngine* engine) {
     };
 }
 
+// The row for `commandId` in the live table, nullptr when there is none.
+const Keybinding* RowFor(const char* commandId) {
+    for (const Keybinding& b : g_ui.cfg.Keybindings.Bindings) {
+        if (b.CommandId == commandId) {
+            return &b;
+        }
+    }
+    return nullptr;
+}
+
+// --- Test G: "Add shortcut for a command..." appends an unbound row for the picked command ----------------
+void RegisterAddCommandPopupPick(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "Keybindings", "AddCommandPopupAppendsAnUnboundRow");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr â€” app not booted");
+            return;
+        }
+        const KeybindingsConfig original = g_ui.cfg.Keybindings;
+        DismissAppUpdateModal();
+        IM_CHECK_NO_RET(RowFor("app.quit") == nullptr);
+        const bool prefsLive = OpenPreferences(ctx);
+        IM_CHECK_NO_RET(prefsLive);
+        if (!prefsLive) {
+            g_ui.showPreferences = false;
+            return;
+        }
+        g_ui.preferencesCategory = PreferencesCategory::Shortcuts;
+        ctx->Yield(3);
+        ctx->SetRef("Preferences");
+        ctx->ItemClick("**/Add shortcut for a command...");
+        const bool open = YieldUntil(ctx, [] { return GImGui->OpenPopupStack.Size > 0; }, 60);
+        IM_CHECK_NO_RET(open);
+        if (open) {
+            ctx->ItemInputValue("//$FOCUSED/###kbAddSearch", "app.quit");
+            ctx->Yield(2);
+            const smatchet::cmd::Command* quit = app->Commands().FindLocked("app.quit");
+            IM_CHECK_NO_RET(quit != nullptr);
+            if (quit != nullptr) {
+                const std::string label = !quit->Summary.empty() ? quit->Summary : quit->Name;
+                ImGuiTestItemList items;
+                ctx->GatherItems(&items, "//$FOCUSED", 99);
+                ImGuiID row = 0;
+                for (const ImGuiTestItemInfo& item : items) {
+                    if (std::strncmp(item.DebugLabel, label.c_str(), sizeof(item.DebugLabel) - 1) == 0) {
+                        row = item.ID;
+                    }
+                }
+                IM_CHECK_NO_RET(row != 0);
+                if (row != 0) {
+                    ctx->ItemClick(row);
+                    ctx->Yield(3);
+                    const Keybinding* added = RowFor("app.quit");
+                    IM_CHECK_NO_RET(added != nullptr && added->Hotkeys.empty());
+                }
+            }
+        }
+        ImGui::ClosePopupsOverWindow(nullptr, false);
+        g_ui.cfg.Keybindings = original;
+        g_ui.showPreferences = false;
+        ctx->Yield(2);
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterKeybindingsEditorRebindTests(ImGuiTestEngine* engine) {
+    RegisterAddCommandPopupPick(engine);
     RegisterEditorTabRendersWithLiveConflict(engine);
     RegisterDefaultComboDispatchesToCommand(engine);
     RegisterZoomComboAdjustsFontSize(engine);

@@ -340,6 +340,36 @@ void RegisterToolbarEditorCommandFilter(ImGuiTestEngine* engine) {
     };
 }
 
+// A click on a listed command makes it the new button's command; Save keeps it.
+void RegisterToolbarEditorCommandPick(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "FuncSizeMainUi", "ToolbarEditor_PickedCommandIsSaved");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const auto before = g_ui.cfg.Toolbar;
+        if (!OpenToolbarEditor(ctx)) {
+            CloseToolbarEditor(ctx);
+            return;
+        }
+        const char* kFilter = "**/##cmdsearch";
+        if (!AddToolbarCommandButton(ctx, kFilter)) {
+            CloseToolbarEditor(ctx);
+            return;
+        }
+        const std::size_t count = before.Buttons.size() + 1;
+        ctx->ItemInputValue(kFilter, "view.list");
+        ctx->Yield(2);
+        ctx->ItemClick("**/view.list");
+        ctx->Yield(2);
+        ctx->ItemClick("Save");
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(g_ui.cfg.Toolbar.Buttons.size() == count);
+        if (g_ui.cfg.Toolbar.Buttons.size() == count) {
+            IM_CHECK_STR_EQ_NO_RET(g_ui.cfg.Toolbar.Buttons.back().CommandId.c_str(), "view.list");
+        }
+        g_ui.cfg.Toolbar = before;
+        CloseToolbarEditor(ctx);
+    };
+}
+
 // How many notices in the history carry `title` as a warning.
 int CountWarnings(const SmatchetToastManager& toasts, const char* title) {
     int n = 0;
@@ -494,6 +524,7 @@ extern "C" void SmatchetRegisterFuncSizeMainUiSmokeTests(ImGuiTestEngine* engine
     RegisterToolbarEditorRenderSmoke(engine);
     RegisterToolbarEditorArgsValidation(engine);
     RegisterToolbarEditorCommandFilter(engine);
+    RegisterToolbarEditorCommandPick(engine);
     RegisterToolbarBadArgsButtonNotRun(engine);
     RegisterKeybindingBadArgsNotRun(engine);
     RegisterBulkImportWindowRenderSmoke(engine);
