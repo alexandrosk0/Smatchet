@@ -61,20 +61,25 @@ void JiraClient::InvalidateListProjectsCache() {
     std::lock_guard<std::mutex> lock(listProjectsMutex_);
     cachedProjects_.clear();
     cachedProjectsAtUnix_ = 0;
+    cachedProjectsSite_.clear();
 }
 
 ProjectListResult JiraClient::ListProjectsTyped() {
+    // The site and account the request would go to. The client outlives a change of the active site, so a cached
+    // list answers only for the site and account it was fetched for.
+    const TrackerConfig cfg = ConfigManager::Load();
+    const std::string siteKey = NormalizeBaseUrl(cfg.Domain) + '\n' + ToLowerAsciiCopy(cfg.Email);
+
     // Fast path: serve from cache when still warm.
     {
         std::lock_guard<std::mutex> lock(listProjectsMutex_);
         const std::int64_t now = TimeNowPure::NowUnixSeconds();
-        if (!cachedProjects_.empty() && (now - cachedProjectsAtUnix_) < kJiraListProjectsTtlSeconds) {
+        if (!cachedProjects_.empty() && cachedProjectsSite_ == siteKey &&
+            (now - cachedProjectsAtUnix_) < kJiraListProjectsTtlSeconds) {
             return ProjectListResult::Ok(cachedProjects_);
         }
     }
 
-    // Need credentials + base URL — pull current config snapshot.
-    const TrackerConfig cfg = ConfigManager::Load();
     std::string authErr;
     if (!EnsureTrackerAuthConfig(cfg, authErr)) {
         LOG_WARN("JiraClient::ListProjects: auth/config missing: %s", authErr.c_str());
@@ -138,6 +143,7 @@ ProjectListResult JiraClient::ListProjectsTyped() {
         std::lock_guard<std::mutex> lock(listProjectsMutex_);
         cachedProjects_ = projects;
         cachedProjectsAtUnix_ = TimeNowPure::NowUnixSeconds();
+        cachedProjectsSite_ = siteKey;
     }
     return ProjectListResult::Ok(std::move(projects));
 }
