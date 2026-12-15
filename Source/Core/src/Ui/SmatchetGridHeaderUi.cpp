@@ -134,17 +134,25 @@ bool HandleSortRuleKeys(GridPane& pane, std::vector<ViewSortSpec>& specs) {
     return true;
 }
 
-// One row per sort rule: remove, direction, column. The column name is the row's selection. True on a change.
+// One row per sort rule: remove, direction, column. The rule the keyboard cursor is in is the selected one, and no
+// rule is selected while the cursor is elsewhere in the popup, so ui.list.* never acts on a rule out of sight of it.
+// True on a change.
 bool DrawSortRuleRows(GridPane& pane, std::vector<ViewSortSpec>& specs, const std::vector<TicketGridColumn>& columns) {
     bool sortChanged = false;
+    bool keepSelection = pane.pendingSortRuleFocus >= 0; // focus asked for now lands next frame
     for (int i = 0; i < static_cast<int>(specs.size());) {
         ViewSortSpec& spec = specs[static_cast<std::size_t>(i)];
         ImGui::PushID(i);
 
         const bool removeSortClicked = ImGui::Button("X");
         ImGui::SetItemTooltip("%s", SmatchetLocalization::T("grid.sort.remove_key", "Remove this sort key"));
+        bool rowFocused = ImGui::IsItemFocused();
         if (removeSortClicked) {
             specs.erase(specs.begin() + i);
+            if (pane.selectedSortRule > i) {
+                --pane.selectedSortRule; // the same rule stays selected
+            }
+            keepSelection = true;
             sortChanged = true;
             ImGui::PopID();
             continue; // Do not increment i
@@ -164,6 +172,7 @@ bool DrawSortRuleRows(GridPane& pane, std::vector<ViewSortSpec>& specs, const st
             }
             ImGui::EndCombo();
         }
+        rowFocused = rowFocused || ImGui::IsItemFocused();
         ImGui::SameLine();
         if (pane.pendingSortRuleFocus == i) {
             ImGui::SetKeyboardFocusHere();
@@ -175,11 +184,16 @@ bool DrawSortRuleRows(GridPane& pane, std::vector<ViewSortSpec>& specs, const st
         }
         // The keyboard cursor selects the row. Not under Alt: ImGui's own Alt+arrow navigation would move the
         // selection before the move command reads it.
-        if (ImGui::IsItemFocused() && !ImGui::GetIO().KeyAlt) {
+        rowFocused = rowFocused || ImGui::IsItemFocused();
+        keepSelection = keepSelection || rowFocused;
+        if (rowFocused && !ImGui::GetIO().KeyAlt) {
             pane.selectedSortRule = i;
         }
         ImGui::PopID();
         ++i;
+    }
+    if (!keepSelection && !ImGui::GetIO().KeyAlt) {
+        pane.selectedSortRule = -1;
     }
     return sortChanged;
 }

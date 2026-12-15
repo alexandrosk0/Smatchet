@@ -820,7 +820,16 @@ void CheckSortKeys(ImGuiTestContext* ctx) {
     AddSortRuleByKeys(ctx, "status");
     IM_CHECK_NO_RET(StepUntil(ctx, 60, [] { return SortKeyAt(1) == "field:status"; }));
 
-    // The cursor is on the rule just added: move it first, then remove it.
+    // With the cursor on the Add button no rule is selected, so Delete removes nothing.
+    ctx->KeyPress(ImGuiKey_DownArrow);
+    ctx->Yield(2);
+    ctx->KeyPress(ImGuiKey_Delete);
+    ctx->Yield(3);
+    IM_CHECK_STR_EQ_NO_RET(SortKeyAt(1).c_str(), "field:status");
+    ctx->KeyPress(ImGuiKey_UpArrow); // back to the rule just added
+    ctx->Yield(2);
+
+    // Move it first, then remove it.
     PressHeld(ctx, ImGuiMod_Alt, ImGuiKey_UpArrow);
     IM_CHECK_NO_RET(StepUntil(ctx, 60, [] { return SortKeyAt(0) == "field:status"; }));
     IM_CHECK_STR_EQ_NO_RET(SortKeyAt(1).c_str(), "field:summary");

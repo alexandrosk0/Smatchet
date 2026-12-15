@@ -245,8 +245,9 @@ replaces something, or if it is a consent prompt. Otherwise it is on the action
 (**Save & switch**, **Save & Sync**, **Save**). So pressing `Enter` straight away never
 deletes anything. A destructive action button is red.
 
-The **Pick Icon** dialog opens with the caret in its search box. `Enter` picks the icon
-when exactly one matches, and `Esc` closes it.
+The **Pick Icon** dialog opens with the caret in its search box. `Up` / `Down` highlight an icon in
+the grid, and `Left` / `Right` move the highlight once one is up (or while nothing is typed). `Enter`
+picks the highlighted icon, or the only match, and `Esc` closes it.
 
 **About**, **Update Available**, the Annotate assignee and Jira user profile windows, the
 bulk-import project picker and the date-time picker close on `Esc`. About and the Annotate
@@ -406,7 +407,7 @@ Every saved grid edit also shows a **Saved** toast with an **Undo** button (abou
 
 `Alt+Left` / `Alt+Right` move the active cell's column one place and `Alt+-` / `Alt+=` make it narrower or wider, while the grid has the keyboard and no text field is open. The first column stays where it is, as it does when the grid scrolls. The new order and width are saved with the view, as a header drag is. The commands also take a `column` argument (`id` or `field:<field id>`) that names a column without an active cell.
 
-`Shift+Alt+S` (or the **Sort By** button) opens the sort rules with the keyboard on the first one. `Up` / `Down` choose a rule, `Alt+Up` / `Alt+Down` change which column sorts first, and `Delete` removes the rule. **+ Add Sort Rule** opens a list of the other columns: type to find one, then `Enter`. A click on a column header sorts by it, and `Shift`+click adds it to the sort.
+`Shift+Alt+S` (or the **Sort By** button) opens the sort rules with the keyboard on the first one. `Up` / `Down` choose a rule, `Alt+Up` / `Alt+Down` change which column sorts first, and `Delete` removes the rule; the keys act only while the cursor is on a rule. **+ Add Sort Rule** opens a list of the other columns: type to find one, then `Enter`. A click on a column header sorts by it, and `Shift`+click adds it to the sort.
 
 The grid scrolls to keep the active cell in view, clear of the header row and the ID column. The active cell, a cell range and a row selection follow their issues: a sync or a re-sort does not drop them (only rows that left the view are dropped), and the active cell also follows its row through a search and comes back when the search is cleared. Typing in the search box still clears a range or row selection, as before. The arrow keys belong to the grid while it has the keyboard, so the generic focus cursor does not move with them.
 

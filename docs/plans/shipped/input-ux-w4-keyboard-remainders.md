@@ -21,7 +21,7 @@ After this lands, each of those actions has a keyboard path, and each drag sourc
 
 **Popups (#119).** The toolbar editor's command filter and list, and the Keybindings *Add shortcut* popup, move onto `FilterDropdown` (the user's 2026-11-16 decision: no second list-navigation helper). *Add command* opens the command popup with the caret in its filter.
 
-**Icon picker.** Its rows are a glyph grid, not a list. See § Open questions.
+**Icon picker.** It stays a glyph grid (user decision, 2026-12-14): the arrows highlight a cell while the caret stays in the search box, and Enter picks it.
 
 ## Interface contracts
 
@@ -53,6 +53,7 @@ After this lands, each of those actions has a keyboard path, and each drag sourc
 8. `Source/Core/src/Ui/SmatchetGridHeaderUi.cpp` — the sort popup (#71).
 9. `Source/Core/src/Ui/SmatchetToolbarUi.cpp`, `Source/Core/include/Ui/SmatchetToolbarUi.h`, `Source/Core/src/Ui/SmatchetToolbarUi_detail.h` — the command popup (#119); drop the matcher helpers it no longer uses.
 10. `Source/Core/src/Ui/SmatchetPreferencesUi_Keybindings.cpp` — the Add shortcut popup (#119).
+    `Source/Core/include/Ui/SmatchetIconPickerUi.h`, `Source/Core/src/Ui/SmatchetIconPickerUi.cpp` — arrow selection in the icon grid (tests in `tests/Core/IconCatalog.test.cpp`, `tests/ui/toolbar_append_cache_cue.test.cpp`).
 11. `Source/Core/src/SmatchetLocalization.cpp` — French rows for the new strings.
 12. `scripts/dev/test-drag-keyboard-equivalent.sh` — drop the two grid rows from the pending list.
 13. `docs/guides/keyboard-shortcuts.md`, `docs/audits/INPUT_UX_AUDIT.md` § 9, `docs/self-improvement/categories/debt/2026-11-22-gesture-keys-deferred.md`, `Source/Core/src/Ui/AGENTS.md` if a grid invariant changes.
@@ -111,7 +112,7 @@ Single slice, orchestrator. Owner `Source/Core/src/Ui`, with Commands and Config
 
 ## Open questions
 
-- **Icon picker (user).** It is a glyph grid. Keep the grid and add arrow-key selection, or move it to a `FilterDropdown` list as the debt entry says? Asked through the coordinating session on 2026-12-14; unanswered at ship time, so it stays in the debt entry.
+None. **Icon picker:** decided by the user on 2026-12-14 (relayed by the coordinating session): keep the glyph grid and add arrow-key selection; do not move it onto `FilterDropdown`.
 
 ## Out of scope (flagged, not designed)
 

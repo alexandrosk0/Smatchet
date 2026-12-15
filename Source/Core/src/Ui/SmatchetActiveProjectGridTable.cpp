@@ -589,7 +589,10 @@ static int RequestedColumnIndex(const GridPane& pane, const GridColumnRequest& r
                                 const std::vector<TicketGridColumn>& columns) {
     const SpreadsheetState& gs = pane.gridState;
     const bool named = !request.Column.empty();
-    if (!named && (gs.ActiveIssueId.empty() || ImGui::GetIO().WantTextInput ||
+    // A popup over the grid (Sort By, a header or cell menu) still counts as the grid's focus, so ask for it too:
+    // a column must not change behind it.
+    const ImGuiPopupFlags anyPopup = ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel;
+    if (!named && (gs.ActiveIssueId.empty() || ImGui::GetIO().WantTextInput || ImGui::IsPopupOpen(nullptr, anyPopup) ||
                    !ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))) {
         return -1;
     }
