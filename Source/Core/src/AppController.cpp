@@ -97,7 +97,6 @@
 #include "FieldEditPipelineService.h"
 #include "ConnectivityMonitorService.h"
 #include "AttachmentAppUpdateService.h"
-#include "AttachmentStagingStore.h"
 #include "IssueTransitionsCacheService.h"
 #include "ProjectComponentsCacheService.h"
 

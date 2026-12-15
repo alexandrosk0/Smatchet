@@ -14,8 +14,6 @@
 #include "AppController.h"
 // clang-format on
 #include "AppControllerImpl.h"
-#include "AttachmentStagingStore.h"
-#include "FileTimeSeconds.h"
 #include "GridContextDepsAdapter.h"
 #include "Persistence/LocalCacheDbPathPure.h"
 #include "LocalCacheManager.h" // direct: AppController.h fwd-decls LocalCacheManager (fan-in Phase 1); this TU calls Cache-> methods.
@@ -214,12 +212,6 @@ void AppController::WireCoreServices() {
     // services is immaterial beyond depsAdapter_ existing (Phase 4).
     if (!attachmentAppUpdate_) {
         attachmentAppUpdate_ = std::make_unique<AttachmentAppUpdateService>(*depsAdapter_);
-    }
-    // AttachmentStagingStore — owns <user data>/staged_attachments. Construction does no I/O; this
-    // session's start time keeps space eviction off files staged since launch.
-    if (!attachmentStaging_) {
-        attachmentStaging_ = std::make_unique<smatchet::staging::AttachmentStagingStore>(
-            ConfigManager::GetUserDataDirectory(), smatchet::filetime::NowEpochSeconds<std::chrono::system_clock>());
     }
     // EditMetaCacheService — every editmeta delegator (CanEditFieldForIssue, EnsureIssueEditMetaLoaded,
     // the warm-start path, …) needs a live target from the first tick (Phase 1). Holds the adapter ref.
