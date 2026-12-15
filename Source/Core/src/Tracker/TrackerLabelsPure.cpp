@@ -65,4 +65,45 @@ std::vector<std::string> SortAndUniqueLabels(std::vector<std::string> values) {
     return values;
 }
 
+void AppendCsvLabels(std::vector<std::string>& out, const std::string& csv) {
+    for (std::string& part : ParseCsv(csv)) {
+        out.push_back(std::move(part));
+    }
+}
+
+LabelEventOutcome ApplyLabelEvent(std::vector<std::string>& labels, const std::string& id, bool create) {
+    if (!ContainsLabelCaseInsensitive(labels, id)) {
+        labels.push_back(id);
+        return LabelEventOutcome::Added;
+    }
+    if (create) {
+        return LabelEventOutcome::Unchanged; // "Add" of a label that is already set: nothing to change
+    }
+    labels.erase(std::remove_if(labels.begin(), labels.end(),
+                                [&](const std::string& label) { return LabelsEqualCaseInsensitive(label, id); }),
+                 labels.end());
+    return LabelEventOutcome::Removed;
+}
+
+bool LabelsAfterComboEvent(const std::vector<std::string>& selected, const smatchet::dropdown::Event& ev,
+                           std::vector<std::string>& out) {
+    using smatchet::dropdown::EventKind;
+    if (ev.Kind == EventKind::Cleared) {
+        if (selected.empty()) {
+            return false;
+        }
+        out.clear();
+        return true;
+    }
+    if (ev.Kind != EventKind::Picked && ev.Kind != EventKind::Created) {
+        return false;
+    }
+    std::vector<std::string> updated = selected;
+    if (ApplyLabelEvent(updated, ev.Id, ev.Kind == EventKind::Created) == LabelEventOutcome::Unchanged) {
+        return false;
+    }
+    out = SortAndUniqueLabels(std::move(updated));
+    return true;
+}
+
 } // namespace TrackerLabelsPure
