@@ -33,5 +33,16 @@ template <typename T> inline Result<T> CollaborationResultToResult(Result<T, Tra
     return Result<T>::Err(detail);
 }
 
+/// The refusal decision of AppController::SearchUsersForBackendTyped: a pane-bound search runs only when the
+/// pane's cache backend key equals the key the caller latched. An empty expected key never matches (nothing was
+/// latched). A refusal is InvalidRequest, not Transport, so KeyedLookupCache does not read it as an outage.
+inline TrackerError PaneBoundSearchPrecondition(const std::string& expectedCacheBackendKey,
+                                                const std::string& paneCacheBackendKey) {
+    if (expectedCacheBackendKey.empty() || expectedCacheBackendKey != paneCacheBackendKey) {
+        return TrackerErrorInvalidRequest("The focused pane changed to another tracker site; search not sent.");
+    }
+    return TrackerError::Ok();
+}
+
 } // namespace collab
 } // namespace smatchet

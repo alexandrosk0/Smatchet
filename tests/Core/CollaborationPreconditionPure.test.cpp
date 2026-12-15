@@ -3,6 +3,7 @@
 // surfaces its Detail, and an empty Detail still reads as a failure. AppController.cpp is not part of
 // the doctest link rig, so the mapping is pinned at this header-only seam. No .cpp to link.
 
+#include "ITrackerCollaboration.h"
 #include "Tracker/CollaborationPreconditionPure.h"
 
 #include <doctest/doctest.h>
@@ -42,4 +43,40 @@ TEST_CASE("CollaborationResultToResult: an error with an empty Detail gets a non
     REQUIRE_FALSE(r.has_value());
     CHECK_FALSE(r.error().empty());
     CHECK(r.error() == std::string(smatchet::collab::CollaborationErrorFallbackMessage()));
+}
+
+using smatchet::collab::PaneBoundSearchPrecondition;
+
+TEST_CASE("PaneBoundSearchPrecondition: the latched pane's key passes") {
+    // The composer latched this pane's key at open and focus never moved: the search may run.
+    CHECK(PaneBoundSearchPrecondition("jira:site-a", "jira:site-a").IsOk());
+}
+
+TEST_CASE("PaneBoundSearchPrecondition: another site's key is refused as InvalidRequest") {
+    // Focus moved to another tracker site between keystroke and send. The refusal must be InvalidRequest (not
+    // Transport, so KeyedLookupCache does not read it as an outage) and carry a non-empty message.
+    const TrackerError refused = PaneBoundSearchPrecondition("jira:site-a", "jira:site-b");
+    REQUIRE_FALSE(refused.IsOk());
+    CHECK(refused.Kind == TrackerErrorKind::InvalidRequest);
+    CHECK_FALSE(refused.Detail.empty());
+}
+
+TEST_CASE("PaneBoundSearchPrecondition: an empty latched key never matches") {
+    // Nothing was latched; an empty key must not match a pane whose key is also empty.
+    CHECK(PaneBoundSearchPrecondition("", "").Kind == TrackerErrorKind::InvalidRequest);
+    CHECK(PaneBoundSearchPrecondition("", "jira:site-a").Kind == TrackerErrorKind::InvalidRequest);
+}
+
+TEST_CASE("PaneBoundSearchPrecondition: the key compare is exact") {
+    // Keys are compared byte for byte: case or a trailing byte is another site.
+    CHECK_FALSE(PaneBoundSearchPrecondition("jira:site-a", "JIRA:site-a").IsOk());
+    CHECK_FALSE(PaneBoundSearchPrecondition("jira:site-a", "jira:site-a/").IsOk());
+}
+
+TEST_CASE("ITrackerCollaboration::SupportsMentions defaults to false") {
+    // An optional backend feature: a backend that does not opt in never gets mention tokens converted, so the
+    // composer downgrades them to plain @Name before sending.
+    struct NoMentionsBackend final : ITrackerCollaboration {};
+    const NoMentionsBackend backend;
+    CHECK_FALSE(backend.SupportsMentions());
 }

@@ -403,7 +403,8 @@ Run 2026-11-20 against `Source/Core/src/Tracker/CONTEXT.md`, `docs/CONTEXT.md`, 
 *(populated post-ship per `AGENTS.md` § Plan revision after implementation — bullet per shipped commit: `<sha> · <one-line summary>`)*
 
 - db8767373 (#2722) · S1 mention token: `Ui/MarkdownMentionPure.h`; `MarkdownToAdf` → ADF `mention` node, `MarkdownToHtml` → plain `@Name`, `AdfToMarkdown(…, emitMentionTokens)` opt-in used by the long-text seed and round-trip preview, preview never opens a `mention:` href.
-- S3 (branch `feat/w3-tpl-s3`; squash sha recorded by the next slice's PR) · description templates and preview: `TrackerConfig::DescriptionTemplates` (`description_templates`, two built-ins, optional `project_key`), Preferences > Editing > Description templates, `Ui/DescriptionTemplatePure.h` (`TemplatesForProject`, `ApplyTemplate`), `Ui/SmatchetComposerAssist.{h,cpp}` (Template picker, Preview toggle, Markdown hint, cached preview), wired into the New Issue row and Quick Create.
+- b5361c06f (#2731) · S3 description templates and preview: `TrackerConfig::DescriptionTemplates` (`description_templates`, two built-ins, optional `project_key`), Preferences > Editing > Description templates, `Ui/DescriptionTemplatePure.h` (`TemplatesForProject`, `ApplyTemplate`), `Ui/SmatchetComposerAssist.{h,cpp}` (Template picker, Preview toggle, Markdown hint, cached preview), wired into the New Issue row and Quick Create.
+- S2 (branch `feat/w3-tpl-s2`; squash sha recorded by the next slice's PR) · capability flag and pane-bound search: `ITrackerCollaboration::SupportsMentions()` (default `false`, `JiraClient` `true`), `IAppUsers::FocusedBackendSupportsMentions()`, `AppController::SearchUsersForBackendTyped` with its refusal decision `collab::PaneBoundSearchPrecondition`; `Tracker/CONTEXT.md` gains **Mention token** and the corrected **ITrackerCollaboration** line (deferred from S1 and S3).
 
 ## Deviations from plan
 *(populated post-ship — what changed, removed, or deferred relative to the original plan, with one-line rationale per item)*
@@ -419,6 +420,9 @@ Run 2026-11-20 against `Source/Core/src/Tracker/CONTEXT.md`, `docs/CONTEXT.md`, 
 - **S3 — the `Tracker/CONTEXT.md` entry still waits** for the attachments lock; it moves to S2.
 - **S3 — no bucket-E case for the New Issue row yet.** The composer tests drive Quick Create; the row's Esc / Ctrl+Enter-in-preview path is covered only by review. Backlogged: `docs/self-improvement/categories/test/2026-12-11-new-issue-row-composer-has-no-bucket-e-case.md`.
 - **S3 — a box of only whitespace counts as empty** for the replace-or-append rule (review finding), so a template replaces stray blank lines instead of landing after them.
+- **S2 — an empty latched key is refused too**, not only a mismatched one: an empty key means nothing was latched, and two empty keys must not count as the same site.
+- **S2 — the refusal is logged at WARN**, not ERROR: it is the guard working, not a tracker failure.
+- **S2 — the key is checked again after the search returns** (review finding). The pane's key and backend are not swapped as one unit, and the two writers stamp them in opposite orders, so a site change racing the latch could pair the latched key with the new site's backend; a result whose pane key no longer matches is dropped as `InvalidRequest`. The call reuses `callFocusedCollaboration_` through a new `callCollaborationOn_(ctx, …)` overload instead of copying its body.
 
 ## Verification (actual)
 *(populated post-ship — what was actually tested + result, passed / failed / not-run)*

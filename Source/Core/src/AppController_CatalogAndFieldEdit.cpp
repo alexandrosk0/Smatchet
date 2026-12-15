@@ -1558,9 +1558,16 @@ template <typename T>
 Result<T, TrackerError> AppController::callFocusedCollaboration_(
     const char* what, const std::string& subject,
     const std::function<Result<T, TrackerError>(ITrackerCollaboration&)>& call) const {
+    return callCollaborationOn_<T>(focusedContext(), what, subject, call);
+}
+
+template <typename T>
+Result<T, TrackerError>
+AppController::callCollaborationOn_(const GridLiveContext& ctx, const char* what, const std::string& subject,
+                                    const std::function<Result<T, TrackerError>(ITrackerCollaboration&)>& call) const {
     using CallResult = Result<T, TrackerError>;
     // Latch: a live tracker swap (SetBackend) must not free the backend mid-call (ADR 0012).
-    const std::shared_ptr<ITrackerBackend> backend = std::atomic_load(&focusedContext().Backend);
+    const std::shared_ptr<ITrackerBackend> backend = std::atomic_load(&ctx.Backend);
     if (!backend) {
         // Backend-agnostic wording (issue #2065): these calls are reached on Linear / GitHub / Plane too.
         return CallResult::Err(TrackerErrorInvalidRequest("Tracker backend is not initialized."));
@@ -1609,6 +1616,45 @@ Result<std::vector<TrackerUser>, TrackerError> AppController::SearchUsersByQuery
     return callFocusedCollaboration_<std::vector<TrackerUser>>(
         "SearchUsersByQuery", TruncateForLog(query, 120),
         [&query](ITrackerCollaboration& collab) { return collab.SearchUsersByQuery(ConfigManager::Load(), query); });
+}
+
+Result<std::vector<TrackerUser>, TrackerError>
+AppController::SearchUsersForBackendTyped(const std::string& expectedCacheBackendKey, const std::string& query) const {
+    using CallResult = Result<std::vector<TrackerUser>, TrackerError>;
+    // Latch the pane once: its key and backend are both read from this same context, never re-resolved.
+    const GridLiveContext& ctx = focusedContext();
+    const std::string paneKey = ctx.CacheBackendKeyCopy();
+    TrackerError refused = smatchet::collab::PaneBoundSearchPrecondition(expectedCacheBackendKey, paneKey);
+    if (!refused.IsOk()) {
+        LOG_WARN("AppController::SearchUsersForBackendTyped refused: latched=%s pane=%s",
+                 smatchet::cache_keys::DescribeCacheBackendKey(expectedCacheBackendKey).c_str(),
+                 smatchet::cache_keys::DescribeCacheBackendKey(paneKey).c_str());
+        return CallResult::Err(std::move(refused));
+    }
+    CallResult outcome = callCollaborationOn_<std::vector<TrackerUser>>(
+        ctx, "SearchUsersForBackendTyped", TruncateForLog(query, 120),
+        [&query](ITrackerCollaboration& collab) { return collab.SearchUsersByQuery(ConfigManager::Load(), query); });
+    // The key and the backend are not swapped as one unit, so a site change racing the latch could pair the
+    // latched key with the new site's backend. Re-check after the call (the context is re-resolved, not held
+    // across the network call) and drop the ids rather than credit them to the latched site.
+    if (outcome.has_value()) {
+        TrackerError raced = smatchet::collab::PaneBoundSearchPrecondition(expectedCacheBackendKey,
+                                                                           focusedContext().CacheBackendKeyCopy());
+        if (!raced.IsOk()) {
+            LOG_WARN("AppController::SearchUsersForBackendTyped dropped: focused pane changed during the search");
+            return CallResult::Err(std::move(raced));
+        }
+    }
+    return outcome;
+}
+
+bool AppController::FocusedBackendSupportsMentions() const {
+    const std::shared_ptr<ITrackerBackend> backend = std::atomic_load(&focusedContext().Backend);
+    if (!backend) {
+        return false;
+    }
+    const ITrackerCollaboration* collaboration = backend->Collaboration();
+    return collaboration != nullptr && collaboration->SupportsMentions();
 }
 
 Result<std::vector<TrackerUser>>
