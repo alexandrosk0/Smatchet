@@ -83,11 +83,26 @@ SourcePathVerdict ClassifySourcePath(const std::string& p, bool windowsRules) {
 
 bool IsRefusedReparseTag(std::uint32_t tag) { return (tag & 0x20000000u) != 0; }
 
+const char* StageOriginName(StageOrigin origin) {
+    switch (origin) {
+    case StageOrigin::Picker:
+        return "picker";
+    case StageOrigin::Drop:
+        return "drop";
+    case StageOrigin::Paste:
+        return "paste";
+    case StageOrigin::Create:
+        return "create";
+    case StageOrigin::Other:
+        break;
+    }
+    return "other";
+}
+
 std::string StagedDataFileName(const std::string& sanitizedName) {
     std::string lower = sanitizedName;
-    std::transform(lower.begin(), lower.end(), lower.begin(), [](char c) {
-        return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
-    });
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; });
     const std::string meta = kMetaFileName;
     if (lower.compare(0, meta.size(), meta) != 0) {
         return sanitizedName;
@@ -140,6 +155,13 @@ bool ParseStagedMeta(const std::string& json, StagedMeta& out) {
     if (created == j.end() || !created->is_number_integer()) {
         return false;
     }
+    if (!created->is_number_unsigned() && created->get<std::int64_t>() < 0) {
+        return false;
+    }
+    if (created->is_number_unsigned() &&
+        created->get<std::uint64_t>() > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+        return false;
+    }
     m.CreatedAtSec = created->get<std::int64_t>();
     out = std::move(m);
     return true;
@@ -148,12 +170,18 @@ bool ParseStagedMeta(const std::string& json, StagedMeta& out) {
 std::vector<std::string> SelectOrphans(const std::vector<StagedEntryInfo>& entries,
                                        const std::set<std::string>& referencedIds, std::int64_t nowSec,
                                        std::int64_t graceSec) {
+    // Bounded so the grace and slack arithmetic below cannot overflow.
+    constexpr std::int64_t kBound = std::numeric_limits<std::int64_t>::max() / 4;
+    nowSec = std::max<std::int64_t>(-kBound, std::min<std::int64_t>(nowSec, kBound));
+    graceSec = std::max<std::int64_t>(0, std::min<std::int64_t>(graceSec, kBound));
     std::vector<std::string> out;
     for (const auto& e : entries) {
         if (!IsStagedId(e.Id) || referencedIds.count(e.Id) != 0) {
             continue;
         }
-        if (e.CreatedAtSec <= nowSec - graceSec) {
+        // A creation time more than a day ahead of the clock was tampered with or skewed: without this it
+        // would never expire.
+        if (e.CreatedAtSec <= nowSec - graceSec || e.CreatedAtSec > nowSec + kFutureCreatedSlackSec) {
             out.push_back(e.Id);
         }
     }
@@ -161,9 +189,7 @@ std::vector<std::string> SelectOrphans(const std::vector<StagedEntryInfo>& entri
     return out;
 }
 
-bool FitsStore(std::uint64_t used, std::uint64_t add, std::uint64_t cap) {
-    return used <= cap && add <= cap - used;
-}
+bool FitsStore(std::uint64_t used, std::uint64_t add, std::uint64_t cap) { return used <= cap && add <= cap - used; }
 
 std::vector<std::string> SelectEvictionsForSpace(const std::vector<StagedEntryInfo>& entries,
                                                  const std::set<std::string>& referencedIds,

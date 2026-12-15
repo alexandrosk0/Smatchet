@@ -22,6 +22,8 @@ constexpr const char* kMetaFileName = "staged.json";
 /// An entry no queue row references is swept once it is older than this (a saved comment draft's files are
 /// protected only by this grace, because the draft store cannot list a surface).
 constexpr std::int64_t kStagedOrphanGraceSec = 7 * 24 * 60 * 60;
+/// An entry created further ahead of the clock than this is treated as expired by the sweep.
+constexpr std::int64_t kFutureCreatedSlackSec = 24 * 60 * 60;
 constexpr std::size_t kStagedIdBytes = 16;
 
 /// True when `s` is exactly 32 lowercase hex digits. Only such directories are ever deleted.
@@ -38,15 +40,18 @@ enum class SourcePathVerdict { Ok, Empty, NotAbsolute, DeviceNamespace, Embedded
 /// Unc. `windowsRules` selects Windows path syntax (drive letters, backslashes); POSIX accepts `/...` only.
 SourcePathVerdict ClassifySourcePath(const std::string& pathUtf8, bool windowsRules);
 
-/// The origin of a file the user chose in the file picker. Other origins (a drop, a paste) hand the app a
-/// path another process supplied.
-constexpr const char* kOriginPicker = "picker";
+/// Where a staged file came from. Only `Picker` lets a network (UNC) path through, so it must be passed only
+/// by the native file-picker code path: a drop, a paste, a script or a command argument never maps to it.
+enum class StageOrigin { Picker, Drop, Paste, Create, Other };
+
+/// The fixed name of `origin`, for staged.json and the log (never a caller-supplied string).
+const char* StageOriginName(StageOrigin origin);
 
 /// Ok may always be staged. A network (UNC) path only when the user picked it: a path from a drop or the
 /// clipboard can come from another process, and opening `\\host\share\...` sends the user's credentials to
 /// that host.
-inline bool IsStageableSourcePath(SourcePathVerdict v, const std::string& origin) {
-    return v == SourcePathVerdict::Ok || (v == SourcePathVerdict::Unc && origin == kOriginPicker);
+inline bool IsStageableSourcePath(SourcePathVerdict v, StageOrigin origin) {
+    return v == SourcePathVerdict::Ok || (v == SourcePathVerdict::Unc && origin == StageOrigin::Picker);
 }
 
 /// A reparse point that is a name surrogate (a symbolic link, a junction / mount point) is refused; other
@@ -64,8 +69,8 @@ struct StagedMeta {
     std::string Id;
     std::string FileName; ///< sanitized single path component
     std::uint64_t SizeBytes = 0;
-    std::string Sha256;   ///< 64 lowercase hex digits
-    std::string Origin;   ///< "drop", "paste", "picker", "create", ... (diagnostics only)
+    std::string Sha256; ///< 64 lowercase hex digits
+    std::string Origin; ///< StageOriginName of the origin (diagnostics only)
     std::int64_t CreatedAtSec = 0;
 };
 
@@ -85,7 +90,8 @@ struct StagedEntryInfo {
     std::uint64_t SizeBytes = 0;
 };
 
-/// Ids to delete: entries not in `referencedIds` whose CreatedAtSec is at least `graceSec` before `nowSec`,
+/// Ids to delete: entries not in `referencedIds` whose CreatedAtSec is at least `graceSec` before `nowSec` (or
+/// more than kFutureCreatedSlackSec after it),
 /// including an entry without metadata (an interrupted copy). An id that is not IsStagedId is never
 /// returned. Sorted.
 std::vector<std::string> SelectOrphans(const std::vector<StagedEntryInfo>& entries,

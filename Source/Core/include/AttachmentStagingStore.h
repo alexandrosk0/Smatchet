@@ -41,23 +41,26 @@ struct StageResult {
 /* PILLAR2_WORKER_ONLY */ // est-latency: copy <= ~2 s per 100 MiB local; a network path is unbounded
 class AttachmentStagingStore {
   public:
-    /// `sessionStartSec` marks this session: space eviction never removes an entry staged since then.
-    AttachmentStagingStore(std::string userDataDir, std::int64_t sessionStartSec,
-                           StagingLimits limits = StagingLimits::FromTunables());
+    /// `sessionStartSec` marks this session: space eviction never removes an entry staged since then. The
+    /// caps are read from the tunables at every stage, so a config reload applies at once.
+    AttachmentStagingStore(std::string userDataDir, std::int64_t sessionStartSec);
+    /// Fixed caps (tests).
+    AttachmentStagingStore(std::string userDataDir, std::int64_t sessionStartSec, StagingLimits limits);
 
     /// The staged ids that queue rows reference; space eviction never removes them. Without a provider
-    /// the store evicts nothing (it refuses instead).
+    /// the store evicts nothing (it refuses instead). The provider runs on the staging worker while the store
+    /// holds its reserve lock, so it must not call back into the store.
     void SetReferencedIdsProvider(std::function<std::set<std::string>()> provider);
 
     /// Copy the regular file at `srcUtf8`. Refuses an unsafe path (ClassifySourcePath), a directory, a
     /// symbolic link or junction, a file over MaxFileBytes (also one that grows past it while copied), and a
     /// copy that would not fit the store after eviction. `cancel` (may be null) is checked between chunks;
     /// a cancelled copy leaves no entry.
-    StageResult StageFromPath(const std::string& srcUtf8, const std::string& origin, const std::atomic<bool>* cancel);
+    StageResult StageFromPath(const std::string& srcUtf8, StageOrigin origin, const std::atomic<bool>* cancel);
 
     /// Store `bytes` (a pasted image) under the sanitized `fileName`, with the same caps.
     StageResult StageFromBytes(const std::vector<unsigned char>& bytes, const std::string& fileName,
-                               const std::string& origin);
+                               StageOrigin origin);
 
     /// The staged copy of `stagedId`, if it is still there and its size matches staged.json.
     bool Resolve(const std::string& stagedId, std::string& outAbsPath, std::uint64_t& outSizeBytes);
@@ -80,10 +83,11 @@ class AttachmentStagingStore {
   private:
     struct Reservation;
     class EntryDirGuard;
-    StageResult StageFromPathImpl(const std::string& srcUtf8, const std::string& origin,
-                                  const std::atomic<bool>* cancel);
+    StageResult StageFromPathImpl(const std::string& srcUtf8, StageOrigin origin, const std::atomic<bool>* cancel);
     StageResult StageFromBytesImpl(const std::vector<unsigned char>& bytes, const std::string& fileName,
-                                   const std::string& origin);
+                                   StageOrigin origin);
+    /// The caps in force now: the fixed ones, or the current tunables.
+    StagingLimits Limits() const;
     /// Creates the entry directory for a fresh id; false when the root is unsafe or the id already exists.
     bool CreateEntryDir(const std::string& id, std::string& outDir) const;
     bool ReserveSpace(const std::string& id, std::uint64_t bytes, std::string& outError);
@@ -99,7 +103,8 @@ class AttachmentStagingStore {
 
     const std::string userDataDir_;
     const std::int64_t sessionStartSec_;
-    const StagingLimits limits_;
+    const bool fixedLimits_;
+    const StagingLimits limits_; ///< used only when fixedLimits_
     /// Serializes "measure the store, then reserve" so two copies cannot both fit into the same room.
     std::mutex reserveMutex_;
     mutable std::mutex mutex_; ///< guards reservedBytes_, inFlight_, referencedProvider_ and the id counter

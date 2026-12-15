@@ -69,15 +69,24 @@ TEST_CASE("ClassifySourcePath: the Windows table") {
         CAPTURE(row.Path);
         CHECK(ClassifySourcePath(row.Path, true) == row.Want);
     }
-    CHECK(IsStageableSourcePath(SourcePathVerdict::Ok, "drop"));
-    CHECK(IsStageableSourcePath(SourcePathVerdict::Ok, kOriginPicker));
+    CHECK(IsStageableSourcePath(SourcePathVerdict::Ok, StageOrigin::Drop));
+    CHECK(IsStageableSourcePath(SourcePathVerdict::Ok, StageOrigin::Picker));
     // A network path only when the user picked it: a drop or paste path comes from another process.
-    CHECK(IsStageableSourcePath(SourcePathVerdict::Unc, kOriginPicker));
-    CHECK_FALSE(IsStageableSourcePath(SourcePathVerdict::Unc, "drop"));
-    CHECK_FALSE(IsStageableSourcePath(SourcePathVerdict::Unc, "paste"));
-    CHECK_FALSE(IsStageableSourcePath(SourcePathVerdict::Unc, ""));
-    CHECK_FALSE(IsStageableSourcePath(SourcePathVerdict::DeviceNamespace, kOriginPicker));
-    CHECK_FALSE(IsStageableSourcePath(SourcePathVerdict::NotAbsolute, kOriginPicker));
+    CHECK(IsStageableSourcePath(SourcePathVerdict::Unc, StageOrigin::Picker));
+    CHECK_FALSE(IsStageableSourcePath(SourcePathVerdict::Unc, StageOrigin::Drop));
+    CHECK_FALSE(IsStageableSourcePath(SourcePathVerdict::Unc, StageOrigin::Paste));
+    CHECK_FALSE(IsStageableSourcePath(SourcePathVerdict::Unc, StageOrigin::Create));
+    CHECK_FALSE(IsStageableSourcePath(SourcePathVerdict::Unc, StageOrigin::Other));
+    CHECK_FALSE(IsStageableSourcePath(SourcePathVerdict::DeviceNamespace, StageOrigin::Picker));
+    CHECK_FALSE(IsStageableSourcePath(SourcePathVerdict::NotAbsolute, StageOrigin::Picker));
+}
+
+TEST_CASE("StageOriginName is a fixed name per origin") {
+    CHECK(std::string(StageOriginName(StageOrigin::Picker)) == "picker");
+    CHECK(std::string(StageOriginName(StageOrigin::Drop)) == "drop");
+    CHECK(std::string(StageOriginName(StageOrigin::Paste)) == "paste");
+    CHECK(std::string(StageOriginName(StageOrigin::Create)) == "create");
+    CHECK(std::string(StageOriginName(StageOrigin::Other)) == "other");
 }
 
 TEST_CASE("ClassifySourcePath: the POSIX table") {
@@ -88,8 +97,8 @@ TEST_CASE("ClassifySourcePath: the POSIX table") {
 }
 
 TEST_CASE("IsRefusedReparseTag: links and junctions refused, placeholders and dedup accepted") {
-    CHECK(IsRefusedReparseTag(0xA000000Cu));  // IO_REPARSE_TAG_SYMLINK
-    CHECK(IsRefusedReparseTag(0xA0000003u));  // IO_REPARSE_TAG_MOUNT_POINT (junction)
+    CHECK(IsRefusedReparseTag(0xA000000Cu));       // IO_REPARSE_TAG_SYMLINK
+    CHECK(IsRefusedReparseTag(0xA0000003u));       // IO_REPARSE_TAG_MOUNT_POINT (junction)
     CHECK_FALSE(IsRefusedReparseTag(0x9000001Au)); // IO_REPARSE_TAG_CLOUD_A (OneDrive placeholder)
     CHECK_FALSE(IsRefusedReparseTag(0x9000601Au)); // IO_REPARSE_TAG_CLOUD_6
     CHECK_FALSE(IsRefusedReparseTag(0x80000013u)); // IO_REPARSE_TAG_DEDUP
@@ -140,9 +149,13 @@ TEST_CASE("StagedMeta round-trips and a tampered one is refused") {
     CHECK_FALSE(ParseStagedMeta(noSize, back));
     const std::string metaName = meta(kIdA, "staged.json", "1", sha);
     CHECK_FALSE(ParseStagedMeta(metaName, back));
-    const std::string noCreated =
-        "{\"id\":\"" + kIdA + "\",\"fileName\":\"a\",\"size\":1,\"sha256\":\"" + sha + "\"}";
+    const std::string noCreated = "{\"id\":\"" + kIdA + "\",\"fileName\":\"a\",\"size\":1,\"sha256\":\"" + sha + "\"}";
     CHECK_FALSE(ParseStagedMeta(noCreated, back));
+    const std::string head =
+        "{\"id\":\"" + kIdA + "\",\"fileName\":\"a\",\"size\":1,\"sha256\":\"" + sha + "\",\"created\":";
+    CHECK_FALSE(ParseStagedMeta(head + "-1}", back));
+    CHECK_FALSE(ParseStagedMeta(head + "18446744073709551615}", back));
+    CHECK(ParseStagedMeta(head + "0}", back));
 }
 
 TEST_CASE("StagedDataFileName never lets a user file take the metadata's name") {
@@ -181,6 +194,16 @@ TEST_CASE("SelectOrphans: referenced, inside and past the grace, malformed") {
     CHECK(SelectOrphans(entries, {}, now, kStagedOrphanGraceSec) == std::vector<std::string>{kIdC, kIdA});
     CHECK(SelectOrphans(entries, {kIdA}, now, kStagedOrphanGraceSec) == std::vector<std::string>{kIdC});
     CHECK(SelectOrphans(entries, {kIdA, kIdC}, now, kStagedOrphanGraceSec).empty());
+
+    // A creation time more than a day ahead of the clock would never expire: swept like an old entry.
+    std::vector<StagedEntryInfo> future(1);
+    future[0].Id = kIdB;
+    future[0].HasMeta = true;
+    future[0].CreatedAtSec = now + kFutureCreatedSlackSec + 1;
+    CHECK(SelectOrphans(future, {}, now, kStagedOrphanGraceSec) == std::vector<std::string>{kIdB});
+    CHECK(SelectOrphans(future, {kIdB}, now, kStagedOrphanGraceSec).empty());
+    future[0].CreatedAtSec = now + kFutureCreatedSlackSec;
+    CHECK(SelectOrphans(future, {}, now, kStagedOrphanGraceSec).empty());
 }
 
 TEST_CASE("SelectEvictionsForSpace: oldest unreferenced entries from earlier sessions only") {

@@ -10,6 +10,7 @@
 
 #include <ghc/filesystem.hpp>
 
+#include <cerrno>
 #include <chrono>
 #include <cstring>
 #include <exception>
@@ -28,6 +29,7 @@
 #endif
 #include <windows.h>
 #else
+#include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -46,41 +48,56 @@ constexpr const char* kPartSuffix = ".part";
 
 std::int64_t NowSec() { return smatchet::filetime::ToEpochSeconds(std::chrono::system_clock::now()); }
 
-/// True when `p` itself is a symbolic link, a junction or any other reparse point. ghc-filesystem reports a
-/// junction as a plain directory, so a recursive delete would walk into whatever it points at: every
+/// What a path is, for the link checks: `Unknown` when it exists but could not be inspected.
+enum class LinkState { NotLink, Link, Unknown };
+
+/// Whether `p` itself is a symbolic link, a junction or any other name-surrogate reparse point. ghc-filesystem
+/// reports a junction as a plain directory, so a recursive delete would walk into whatever it points at: every
 /// delete in this store checks this first and unlinks such an entry instead of entering it.
-bool IsLinkOrReparse(const fs::path& p) {
+LinkState LinkStateOf(const fs::path& p) {
 #if defined(_WIN32)
     const std::wstring wide = p.wstring();
     const DWORD attrs = GetFileAttributesW(wide.c_str());
-    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_REPARSE_POINT) == 0) {
-        return false;
+    if (attrs == INVALID_FILE_ATTRIBUTES) {
+        const DWORD err = GetLastError();
+        return err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND ? LinkState::NotLink : LinkState::Unknown;
+    }
+    if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) == 0) {
+        return LinkState::NotLink;
     }
     // Only a name surrogate (symbolic link, junction) redirects; a cloud placeholder or deduplicated file is
-    // an ordinary file. When the tag cannot be read, assume a link.
+    // an ordinary file. When the tag cannot be read the answer is Unknown (callers that delete fail closed).
     HANDLE h = CreateFileW(wide.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                            nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
-        return true;
+        return LinkState::Unknown;
     }
     FILE_ATTRIBUTE_TAG_INFO tag{};
     const bool tagOk = GetFileInformationByHandleEx(h, FileAttributeTagInfo, &tag, sizeof(tag)) != 0;
     CloseHandle(h);
-    return !tagOk || IsRefusedReparseTag(tag.ReparseTag);
+    if (!tagOk) {
+        return LinkState::Unknown;
+    }
+    return IsRefusedReparseTag(tag.ReparseTag) ? LinkState::Link : LinkState::NotLink;
 #else
-    struct stat st {};
-    return ::lstat(p.c_str(), &st) == 0 && S_ISLNK(st.st_mode);
+    // POSIX opens and removals here use O_NOFOLLOW / AT_SYMLINK_NOFOLLOW / unlinkat, so a failed lstat only
+    // needs to be reported, not guarded against.
+    struct stat st{};
+    if (::lstat(p.c_str(), &st) != 0) {
+        return errno == ENOENT ? LinkState::NotLink : LinkState::Unknown;
+    }
+    return S_ISLNK(st.st_mode) ? LinkState::Link : LinkState::NotLink;
 #endif
 }
 
-/// Delete one entry directory without ever recursing: a link (at the entry or inside it) is unlinked, never
-/// entered; files are removed; a nested real directory is left, so the entry stays and the failure is logged.
-bool RemoveEntryDirFlat(const fs::path& dir) {
+/// Fails closed: a path that could not be inspected counts as a link.
+bool IsLinkOrReparse(const fs::path& p) { return LinkStateOf(p) != LinkState::NotLink; }
+
+#if defined(_WIN32)
+
+/// Removes the files and links directly inside `dir` (never entering a link or a nested directory).
+void RemoveEntryChildren(const fs::path& dir) {
     std::error_code ec;
-    if (IsLinkOrReparse(dir)) {
-        fs::remove(dir, ec);
-        return !ec;
-    }
     std::vector<fs::path> children;
     for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
         children.push_back(it->path());
@@ -92,9 +109,74 @@ bool RemoveEntryDirFlat(const fs::path& dir) {
         }
         fs::remove(child, childEc);
     }
-    fs::remove(dir, ec);
+}
+
+/// Delete one entry directory without ever recursing: a link (at the entry or inside it) is unlinked, never
+/// entered; files are removed; a nested real directory is left, so the entry stays and the failure is logged.
+/// The entry is held open without delete sharing while its children are removed, so it cannot be renamed
+/// away and replaced by a junction between the check and the deletes.
+bool RemoveEntryDirFlat(const fs::path& dir) {
+    std::error_code ec;
+    const std::wstring wide = dir.wstring();
+    // FILE_LIST_DIRECTORY, not only FILE_READ_ATTRIBUTES: Windows ignores the share mode of an attribute-only
+    // handle, so without data access the missing FILE_SHARE_DELETE would not block a rename.
+    HANDLE hold =
+        CreateFileW(wide.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (hold == INVALID_HANDLE_VALUE) {
+        const DWORD err = GetLastError();
+        return err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND;
+    }
+    FILE_ATTRIBUTE_TAG_INFO tag{};
+    const bool tagOk = GetFileInformationByHandleEx(hold, FileAttributeTagInfo, &tag, sizeof(tag)) != 0;
+    const bool isLink =
+        !tagOk || ((tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && IsRefusedReparseTag(tag.ReparseTag));
+    const bool isDir = tagOk && (tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    if (!isLink && isDir) {
+        RemoveEntryChildren(dir);
+    }
+    CloseHandle(hold);
+    fs::remove(dir, ec); // a link is unlinked, never followed
     return !ec;
 }
+
+#else
+
+/// Delete one entry directory without ever recursing, through a descriptor opened without following a link:
+/// a link at the entry is unlinked; inside it, files and links are unlinked relative to that descriptor and a
+/// nested real directory is left (so the entry stays). A rename-and-swap of the entry cannot redirect it.
+bool RemoveEntryDirFlat(const fs::path& dir) {
+    const int dfd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dfd < 0) {
+        if (errno == ENOENT) {
+            return true;
+        }
+        // A link (ELOOP; EMLINK on the BSDs; ENOTDIR) is unlinked, never followed; any other failure is reported.
+        return (errno == ELOOP || errno == EMLINK || errno == ENOTDIR) && ::unlink(dir.c_str()) == 0;
+    }
+    DIR* d = ::fdopendir(dfd);
+    if (d == nullptr) {
+        ::close(dfd);
+        return false;
+    }
+    // Names first, then unlink: removing entries while readdir walks can skip some on a few filesystems.
+    std::vector<std::string> names;
+    while (const struct dirent* ent = ::readdir(d)) {
+        if (std::strcmp(ent->d_name, ".") != 0 && std::strcmp(ent->d_name, "..") != 0) {
+            names.emplace_back(ent->d_name);
+        }
+    }
+    for (const std::string& name : names) {
+        struct stat st{};
+        if (::fstatat(dfd, name.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0 && !S_ISDIR(st.st_mode)) {
+            ::unlinkat(dfd, name.c_str(), 0);
+        }
+    }
+    ::closedir(d); // also closes dfd
+    return ::rmdir(dir.c_str()) == 0;
+}
+
+#endif
 
 // SMATCHET_DEVIATION(rule=duplication; reason=the attachment cache keeps its own bounded entry.json reader; the staging store must not reach into the download cache, and this one also refuses a non-regular file; owner=att-core; revisit=never)
 bool ReadSmallFile(const std::string& path, std::uint64_t maxBytes, std::string& out) {
@@ -184,7 +266,12 @@ bool SourceFile::Open(const std::string& pathUtf8, std::string& outError) {
     // a file on disk (not a pipe or a device reached through a UNC path).
     h_ = CreateFileW(wide.c_str(), GENERIC_READ, share, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN | sqos,
                      nullptr);
-    const bool same = h_ != INVALID_HANDLE_VALUE && SameFile(probe, h_) && GetFileType(h_) == FILE_TYPE_DISK;
+    if (h_ == INVALID_HANDLE_VALUE) {
+        CloseHandle(probe);
+        outError = "The file could not be opened.";
+        return false;
+    }
+    const bool same = SameFile(probe, h_) && GetFileType(h_) == FILE_TYPE_DISK;
     CloseHandle(probe);
     LARGE_INTEGER size{};
     if (!same || !GetFileSizeEx(h_, &size) || size.QuadPart < 0) {
@@ -221,7 +308,7 @@ bool SourceFile::Open(const std::string& pathUtf8, std::string& outError) {
                                   : "The file could not be opened.";
         return false;
     }
-    struct stat st {};
+    struct stat st{};
     if (::fstat(fd_, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) {
         const bool isDir = S_ISDIR(st.st_mode);
         Close();
@@ -259,18 +346,78 @@ void SourceFile::Close() {
 
 std::string MiBText(std::uint64_t bytes) { return std::to_string(bytes / (1024u * 1024u)) + " MiB"; }
 
-/// Copies `src` into `part` in chunks, hashing as it goes; `cancel` is checked between chunks and the copy
-/// stops when it would pass `maxBytes` or the size the open handle reported. Owner-only on POSIX.
+/// The `.part` file a copy is written to: created new and exclusive (never an existing file, never through a
+/// link planted at its name), owner-only on POSIX from the start.
+class PartFile {
+  public:
+    PartFile() = default;
+    PartFile(const PartFile&) = delete;
+    PartFile& operator=(const PartFile&) = delete;
+    ~PartFile() { Close(); }
+
+#if defined(_WIN32)
+    bool Create(const fs::path& path) {
+        h_ = CreateFileW(path.wstring().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        return h_ != INVALID_HANDLE_VALUE;
+    }
+    bool Write(const unsigned char* data, std::size_t n) {
+        while (n > 0) {
+            DWORD wrote = 0;
+            if (!WriteFile(h_, data, static_cast<DWORD>(n), &wrote, nullptr) || wrote == 0) {
+                return false;
+            }
+            data += wrote;
+            n -= wrote;
+        }
+        return true;
+    }
+    bool Close() {
+        const bool ok = h_ == INVALID_HANDLE_VALUE || CloseHandle(h_) != 0;
+        h_ = INVALID_HANDLE_VALUE;
+        return ok;
+    }
+
+  private:
+    HANDLE h_ = INVALID_HANDLE_VALUE;
+#else
+    bool Create(const fs::path& path) {
+        fd_ = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+        return fd_ >= 0;
+    }
+    bool Write(const unsigned char* data, std::size_t n) {
+        while (n > 0) {
+            const ssize_t wrote = ::write(fd_, data, n);
+            if (wrote < 0 && errno == EINTR) {
+                continue;
+            }
+            if (wrote <= 0) {
+                return false;
+            }
+            data += wrote;
+            n -= static_cast<std::size_t>(wrote);
+        }
+        return true;
+    }
+    bool Close() {
+        const bool ok = fd_ < 0 || ::close(fd_) == 0;
+        fd_ = -1;
+        return ok;
+    }
+
+  private:
+    int fd_ = -1;
+#endif
+};
+
+/// Copies `src` into `part` in chunks, hashing as it goes; `cancel` is checked between chunks. The copy must
+/// end at exactly the size the open handle reported: a file that grows past it (or past `maxBytes`) or that
+/// ends short of it changed while it was copied, and is refused.
 bool CopyToPart(SourceFile& src, const fs::path& part, std::uint64_t maxBytes, const std::atomic<bool>* cancel,
                 std::uint64_t& outCopied, smatchet::hashing::Sha256Stream& hash, std::string& outError) {
-    fs::ofstream out(part, std::ios::binary | std::ios::trunc);
-    if (!out.is_open()) {
+    PartFile out;
+    if (!out.Create(part)) {
         return false;
     }
-#if !defined(_WIN32)
-    std::error_code permEc;
-    fs::permissions(part, fs::perms::owner_read | fs::perms::owner_write, permEc);
-#endif
     std::vector<unsigned char> buf(kCopyChunkBytes);
     for (;;) {
         if (cancel != nullptr && cancel->load()) {
@@ -291,14 +438,15 @@ bool CopyToPart(SourceFile& src, const fs::path& part, std::uint64_t maxBytes, c
             return false;
         }
         hash.Update(buf.data(), static_cast<std::size_t>(got));
-        out.write(reinterpret_cast<const char*>(buf.data()), static_cast<std::streamsize>(got));
-        if (!out) {
+        if (!out.Write(buf.data(), static_cast<std::size_t>(got))) {
             return false;
         }
     }
-    out.flush();
-    out.close();
-    return static_cast<bool>(out);
+    if (outCopied != src.Size()) {
+        outError = "The file changed while it was being prepared; try again.";
+        return false;
+    }
+    return out.Close();
 }
 
 } // namespace
@@ -341,23 +489,28 @@ class AttachmentStagingStore::EntryDirGuard {
     bool committed_ = false;
 };
 
+AttachmentStagingStore::AttachmentStagingStore(std::string userDataDir, std::int64_t sessionStartSec)
+    : userDataDir_(std::move(userDataDir)), sessionStartSec_(sessionStartSec), fixedLimits_(false), limits_() {}
+
 AttachmentStagingStore::AttachmentStagingStore(std::string userDataDir, std::int64_t sessionStartSec,
                                                StagingLimits limits)
-    : userDataDir_(std::move(userDataDir)), sessionStartSec_(sessionStartSec), limits_(limits) {}
+    : userDataDir_(std::move(userDataDir)), sessionStartSec_(sessionStartSec), fixedLimits_(true), limits_(limits) {}
+
+StagingLimits AttachmentStagingStore::Limits() const { return fixedLimits_ ? limits_ : StagingLimits::FromTunables(); }
 
 void AttachmentStagingStore::SetReferencedIdsProvider(std::function<std::set<std::string>()> provider) {
     std::lock_guard<std::mutex> lock(mutex_);
     referencedProvider_ = std::move(provider);
 }
 
-std::string AttachmentStagingStore::RootDir() const {
-    return (fs::u8path(userDataDir_) / kStagingSubdir).u8string();
-}
+std::string AttachmentStagingStore::RootDir() const { return (fs::u8path(userDataDir_) / kStagingSubdir).u8string(); }
 
 bool AttachmentStagingStore::RootIsSafe() const {
     const fs::path root = fs::u8path(RootDir());
-    if (IsLinkOrReparse(root)) {
-        LOG_WARN("AttachmentStagingStore: the store folder is a link; staging is turned off");
+    const LinkState state = LinkStateOf(root);
+    if (state != LinkState::NotLink) {
+        LOG_WARN("AttachmentStagingStore: the store folder %s; staging is turned off",
+                 state == LinkState::Link ? "is a link" : "could not be checked");
         return false;
     }
     return true;
@@ -401,8 +554,21 @@ bool AttachmentStagingStore::CreateEntryDir(const std::string& id, std::string& 
     }
     std::error_code ec;
     fs::create_directories(fs::u8path(RootDir()), ec);
+    if (ec) {
+        return false;
+    }
+#if defined(_WIN32)
     // create_directory is false when the directory already exists: an id collision is never reused.
-    return !ec && fs::create_directory(fs::u8path(outDir), ec) && !ec;
+    return fs::create_directory(fs::u8path(outDir), ec) && !ec;
+#else
+    // Owner-only from the start, so other users cannot list the staged file names; EEXIST refuses a reused id.
+    std::error_code permEc;
+    fs::permissions(fs::u8path(RootDir()), fs::perms::owner_all, permEc);
+    if (permEc) {
+        LOG_WARN("AttachmentStagingStore: the store folder could not be made owner-only (%d)", permEc.value());
+    }
+    return ::mkdir(outDir.c_str(), 0700) == 0;
+#endif
 }
 
 std::set<std::string> AttachmentStagingStore::InFlightIds() const {
@@ -425,7 +591,12 @@ std::vector<StagedEntryInfo> AttachmentStagingStore::ScanEntries(const std::set<
         }
         std::error_code entryEc;
         // A link planted where an entry belongs is listed with no metadata and time 0, so the sweep unlinks it.
-        if (IsLinkOrReparse(it->path())) {
+        // An entry that could not be inspected (a transient lock) is skipped this pass, never deleted.
+        const LinkState state = LinkStateOf(it->path());
+        if (state == LinkState::Unknown) {
+            continue;
+        }
+        if (state == LinkState::Link) {
             out.push_back(std::move(info));
             continue;
         }
@@ -445,7 +616,9 @@ std::vector<StagedEntryInfo> AttachmentStagingStore::ScanEntries(const std::set<
         }
         for (fs::directory_iterator f(it->path(), entryEc), fend; !entryEc && f != fend; f.increment(entryEc)) {
             std::error_code sizeEc;
-            if (!IsLinkOrReparse(f->path()) && fs::is_regular_file(fs::symlink_status(f->path(), sizeEc))) {
+            // Counted unless it is a link: a file that could not be inspected still takes space.
+            if (LinkStateOf(f->path()) != LinkState::Link &&
+                fs::is_regular_file(fs::symlink_status(f->path(), sizeEc))) {
                 const std::uintmax_t size = fs::file_size(f->path(), sizeEc);
                 info.SizeBytes += sizeEc ? 0u : static_cast<std::uint64_t>(size);
             }
@@ -457,6 +630,7 @@ std::vector<StagedEntryInfo> AttachmentStagingStore::ScanEntries(const std::set<
 
 bool AttachmentStagingStore::ReserveSpace(const std::string& id, std::uint64_t bytes, std::string& outError) {
     std::lock_guard<std::mutex> serial(reserveMutex_);
+    const std::uint64_t capBytes = Limits().StoreCapBytes;
     std::function<std::set<std::string>()> provider;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -476,8 +650,7 @@ bool AttachmentStagingStore::ReserveSpace(const std::string& id, std::uint64_t b
         for (const auto& e : ScanEntries(inFlight)) {
             used = FitsStore(used, e.SizeBytes, ~0ull) ? used + e.SizeBytes : ~0ull;
         }
-        if (FitsStore(used, reserved, limits_.StoreCapBytes) &&
-            FitsStore(used + reserved, bytes, limits_.StoreCapBytes)) {
+        if (FitsStore(used, reserved, capBytes) && FitsStore(used + reserved, bytes, capBytes)) {
             std::lock_guard<std::mutex> lock(mutex_);
             reservedBytes_ += bytes;
             inFlight_.insert(id);
@@ -487,8 +660,7 @@ bool AttachmentStagingStore::ReserveSpace(const std::string& id, std::uint64_t b
             EvictForSpaceSerialized(provider(), sessionStartSec_, bytes);
         }
     }
-    outError = "Attachments waiting to be sent already use " + MiBText(limits_.StoreCapBytes) +
-               "; send or remove some first.";
+    outError = "Attachments waiting to be sent already use " + MiBText(capBytes) + "; send or remove some first.";
     return false;
 }
 
@@ -498,7 +670,7 @@ void AttachmentStagingStore::ReleaseSpace(const std::string& id, std::uint64_t b
     inFlight_.erase(id);
 }
 
-StageResult AttachmentStagingStore::StageFromPath(const std::string& srcUtf8, const std::string& origin,
+StageResult AttachmentStagingStore::StageFromPath(const std::string& srcUtf8, StageOrigin origin,
                                                   const std::atomic<bool>* cancel) {
     try {
         return StageFromPathImpl(srcUtf8, origin, cancel);
@@ -510,9 +682,10 @@ StageResult AttachmentStagingStore::StageFromPath(const std::string& srcUtf8, co
     }
 }
 
-StageResult AttachmentStagingStore::StageFromPathImpl(const std::string& srcUtf8, const std::string& origin,
+StageResult AttachmentStagingStore::StageFromPathImpl(const std::string& srcUtf8, StageOrigin origin,
                                                       const std::atomic<bool>* cancel) {
     StageResult r;
+    const StagingLimits limits = Limits();
 #if defined(_WIN32)
     const bool windowsRules = true;
 #else
@@ -528,8 +701,8 @@ StageResult AttachmentStagingStore::StageFromPathImpl(const std::string& srcUtf8
     if (!src.Open(srcUtf8, r.Error)) {
         return r;
     }
-    if (src.Size() > limits_.MaxFileBytes) {
-        r.Error = "The file is larger than the " + MiBText(limits_.MaxFileBytes) + " attachment limit.";
+    if (src.Size() > limits.MaxFileBytes) {
+        r.Error = "The file is larger than the " + MiBText(limits.MaxFileBytes) + " attachment limit.";
         return r;
     }
     const std::string id = NewStagedId();
@@ -552,7 +725,7 @@ StageResult AttachmentStagingStore::StageFromPathImpl(const std::string& srcUtf8
     smatchet::hashing::Sha256Stream hash;
     std::error_code ec;
     const fs::path part = fs::u8path(dataPath + kPartSuffix);
-    bool copiedOk = CopyToPart(src, part, limits_.MaxFileBytes, cancel, copied, hash, r.Error);
+    bool copiedOk = CopyToPart(src, part, limits.MaxFileBytes, cancel, copied, hash, r.Error);
     if (copiedOk) {
         fs::rename(part, fs::u8path(dataPath), ec);
         copiedOk = !ec;
@@ -567,7 +740,7 @@ StageResult AttachmentStagingStore::StageFromPathImpl(const std::string& srcUtf8
     meta.FileName = fileName;
     meta.SizeBytes = copied;
     meta.Sha256 = hash.FinalHex();
-    meta.Origin = origin;
+    meta.Origin = StageOriginName(origin);
     meta.CreatedAtSec = NowSec();
     const std::string metaJson = SerializeStagedMeta(meta);
     smatchet::fileio::AtomicWriteOptions options;
@@ -580,8 +753,8 @@ StageResult AttachmentStagingStore::StageFromPathImpl(const std::string& srcUtf8
         return r;
     }
     guard.Commit();
-    LOG_INFO("AttachmentStagingStore: staged %s (%llu bytes, %s)", id.c_str(),
-             static_cast<unsigned long long>(copied), origin.c_str());
+    LOG_INFO("AttachmentStagingStore: staged %s (%llu bytes, %s)", id.c_str(), static_cast<unsigned long long>(copied),
+             StageOriginName(origin));
     r.Ok = true;
     r.StagedId = id;
     r.AbsPath = dataPath;
@@ -590,8 +763,8 @@ StageResult AttachmentStagingStore::StageFromPathImpl(const std::string& srcUtf8
     return r;
 }
 
-StageResult AttachmentStagingStore::StageFromBytes(const std::vector<unsigned char>& bytes,
-                                                   const std::string& fileName, const std::string& origin) {
+StageResult AttachmentStagingStore::StageFromBytes(const std::vector<unsigned char>& bytes, const std::string& fileName,
+                                                   StageOrigin origin) {
     try {
         return StageFromBytesImpl(bytes, fileName, origin);
     } catch (const std::exception& ex) {
@@ -603,11 +776,12 @@ StageResult AttachmentStagingStore::StageFromBytes(const std::vector<unsigned ch
 }
 
 StageResult AttachmentStagingStore::StageFromBytesImpl(const std::vector<unsigned char>& bytes,
-                                                       const std::string& fileName, const std::string& origin) {
+                                                       const std::string& fileName, StageOrigin origin) {
     StageResult r;
+    const StagingLimits limits = Limits();
     const auto size = static_cast<std::uint64_t>(bytes.size());
-    if (size > limits_.MaxFileBytes) {
-        r.Error = "The image is larger than the " + MiBText(limits_.MaxFileBytes) + " attachment limit.";
+    if (size > limits.MaxFileBytes) {
+        r.Error = "The image is larger than the " + MiBText(limits.MaxFileBytes) + " attachment limit.";
         return r;
     }
     const std::string id = NewStagedId();
@@ -632,16 +806,16 @@ StageResult AttachmentStagingStore::StageFromBytesImpl(const std::vector<unsigne
     smatchet::hashing::Sha256Stream hash;
     hash.Update(bytes.data(), bytes.size());
     meta.Sha256 = hash.FinalHex();
-    meta.Origin = origin;
+    meta.Origin = StageOriginName(origin);
     meta.CreatedAtSec = NowSec();
     const std::string metaJson = SerializeStagedMeta(meta);
     smatchet::fileio::AtomicWriteOptions options;
     options.Durable = true;
     std::string writeErr;
-    const bool ok = !metaJson.empty() &&
-                    smatchet::fileio::WriteFileAtomically(dataPath, bytes.data(), bytes.size(), options, writeErr) &&
-                    smatchet::fileio::WriteFileAtomically(metaPath, metaJson.data(), metaJson.size(), options,
-                                                          writeErr);
+    const bool ok =
+        !metaJson.empty() &&
+        smatchet::fileio::WriteFileAtomically(dataPath, bytes.data(), bytes.size(), options, writeErr) &&
+        smatchet::fileio::WriteFileAtomically(metaPath, metaJson.data(), metaJson.size(), options, writeErr);
     if (!ok) {
         r.Error = "The image could not be prepared.";
         LOG_WARN("AttachmentStagingStore: staging %s failed: %s", id.c_str(), writeErr.c_str());
@@ -649,7 +823,7 @@ StageResult AttachmentStagingStore::StageFromBytesImpl(const std::vector<unsigne
     }
     guard.Commit();
     LOG_INFO("AttachmentStagingStore: staged %s (%llu bytes, %s)", id.c_str(), static_cast<unsigned long long>(size),
-             origin.c_str());
+             StageOriginName(origin));
     r.Ok = true;
     r.StagedId = id;
     r.AbsPath = dataPath;
@@ -737,7 +911,7 @@ bool AttachmentStagingStore::EvictForSpaceSerialized(const std::set<std::string>
     }
     const std::uint64_t need = FitsStore(reserved, bytesNeeded, ~0ull) ? reserved + bytesNeeded : ~0ull;
     const std::vector<std::string> doomed =
-        SelectEvictionsForSpace(ScanEntries(inFlight), referencedIds, sessionStartSec, need, limits_.StoreCapBytes);
+        SelectEvictionsForSpace(ScanEntries(inFlight), referencedIds, sessionStartSec, need, Limits().StoreCapBytes);
     for (const auto& id : doomed) {
         Remove(id);
     }

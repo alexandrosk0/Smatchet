@@ -9,7 +9,7 @@ Evidence:
 - A pasted image has no path at all: it has to be written somewhere before it can be uploaded.
 
 **Decision:**
-1. **Copy at attach time.** The worker copies the file, with the per-file cap (`attachment_upload_max_mib`) and the store cap (`attachment_staging_store_max_mib`) checked before a byte is read, the cap re-checked while copying, and a cancel checked between chunks. A symbolic link or junction, a directory and the Windows device namespaces are refused; a UNC path is allowed (the user picked it, and the copy runs on a worker).
+1. **Copy at attach time.** The worker copies the file, with the per-file cap (`attachment_upload_max_mib`) and the store cap (`attachment_staging_store_max_mib`) checked before a byte is read, the cap re-checked while copying, and a cancel checked between chunks. A symbolic link or junction, a directory and the Windows device namespaces are refused; a UNC path is allowed only from the file picker (the user chose it; a dropped or pasted network path could come from another process and would send the user's credentials to that host), and the copy runs on a worker.
 2. **Refer by id.** A staged id is 128 random bits in lowercase hex. It carries no user data, so it can sit in the SQLite queue and the draft JSON without exposing a path.
 3. **Delete only what is provably unused.** Only id-shaped directories under the store root are ever removed: an entry no queue row references once it is older than a 7-day grace (a saved comment draft's files are protected by this grace alone), or, when the store is full, unreferenced entries staged before this session, oldest first.
 
