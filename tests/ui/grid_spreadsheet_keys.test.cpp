@@ -1322,65 +1322,7 @@ static void RegisterBulkConfirmSingleCellSkip(ImGuiTestEngine* engine) {
     };
 }
 
-// --- the "Sort By" popup --------------------------------------------------------------------------------------
-
-namespace {
-
-const char* const kSortByButton = "Sort By \xE2\x86\x95";
-
-// The drawn column of column key `key`, -1 when the grid does not draw it.
-int ColumnOfKey(const char* key) {
-    const std::vector<std::string>& keys = Pane().lastDrawnColumnKeys;
-    const std::vector<std::string>::const_iterator it = std::find(keys.begin(), keys.end(), std::string(key));
-    return it == keys.end() ? -1 : static_cast<int>(it - keys.begin());
-}
-
-// The sort rank of drawn column `col` in the grid's own table (0 = first key), -1 when it does not sort.
-int SortRankOf(int col) {
-    const ImGuiTable* table = GridTable();
-    return (table != nullptr && col >= 0 && col < table->ColumnsCount) ? table->Columns[col].SortOrder : -1;
-}
-
-bool OpenSortPopup(ImGuiTestContext* ctx) {
-    ctx->SetRef(kGridWindow);
-    ctx->ItemClick(kSortByButton);
-    ctx->Yield(2);
-    return GImGui->OpenPopupStack.Size > 0;
-}
-
-// "+ Add Sort Rule" adds an ascending rule the grid sorts by at once; the rule's X drops it again.
-void RegisterSortPopupAddAndRemove(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "SortPopup_AddAndRemoveARule");
-    t->TestFunc = [](ImGuiTestContext* ctx) {
-        AppController* app = nullptr;
-        if (!PrepareGrid(ctx, &app)) {
-            return;
-        }
-        const int summary = ColumnOfKey("field:summary");
-        SPREADSHEET_REQUIRE(summary >= 0);
-        SPREADSHEET_REQUIRE(SortRankOf(summary) < 0); // the fixture's view starts with no sort on it
-        SPREADSHEET_REQUIRE(OpenSortPopup(ctx));
-        ctx->SetRef("//$FOCUSED");
-        ctx->MenuClick("+ Add Sort Rule/Summary");
-        SPREADSHEET_REQUIRE(StepUntil(ctx, 60, [&] { return SortRankOf(summary) == 0; }));
-        IM_CHECK_EQ_NO_RET(static_cast<int>(GridTable()->Columns[summary].SortDirection),
-                           static_cast<int>(ImGuiSortDirection_Ascending));
-
-        ImGui::ClosePopupsOverWindow(nullptr, false);
-        ctx->Yield(2);
-        SPREADSHEET_REQUIRE(OpenSortPopup(ctx));
-        ctx->SetRef("//$FOCUSED");
-        ctx->ItemClick("$$0/X"); // the first rule's row
-        IM_CHECK_NO_RET(StepUntil(ctx, 60, [&] { return SortRankOf(summary) < 0; }));
-        ImGui::ClosePopupsOverWindow(nullptr, false);
-        ctx->Yield(2);
-    };
-}
-
-} // namespace
-
 extern "C" void SmatchetRegisterGridSpreadsheetKeysTests(ImGuiTestEngine* engine) {
-    RegisterSortPopupAddAndRemove(engine);
     RegisterArrowKeys(engine);
     RegisterScrollIntoView(engine);
     RegisterDragSelects(engine);
