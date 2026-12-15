@@ -497,6 +497,7 @@ bool TicketSyncService::DiscardSupersededSessionIfNeeded() {
         std::lock_guard<std::mutex> qLock(activeStreamingSync_.QueueMutex);
         activeStreamingSync_.FetchError.clear();
         activeStreamingSync_.FetchErrorTransient = false;
+        activeStreamingSync_.FetchErrorKind = TrackerErrorKind::None;
         activeStreamingSync_.Warning.clear();
     }
     activeStreamingSync_.KeepIds.clear();
@@ -689,11 +690,13 @@ void TicketSyncService::FinalizeStreamingSessionIfDone() {
     // mutex while reading them. The full-sync-completed flag is atomic and needs no lock.
     std::string fetchError;
     bool fetchErrorTransient = false;
+    TrackerErrorKind fetchErrorKind = TrackerErrorKind::None;
     std::string fetchWarning;
     {
         std::lock_guard<std::mutex> qLock(activeStreamingSync_.QueueMutex);
         fetchError = activeStreamingSync_.FetchError;
         fetchErrorTransient = activeStreamingSync_.FetchErrorTransient;
+        fetchErrorKind = activeStreamingSync_.FetchErrorKind;
         fetchWarning = activeStreamingSync_.Warning;
     }
 
@@ -743,7 +746,7 @@ void TicketSyncService::FinalizeStreamingSessionIfDone() {
     NoteFullSyncEmptiness(fullSyncCompleted, keptThisSession == 0);
 
     mergeIndex_.Release();
-    RecordSessionStats(fetchError, fetchErrorTransient, fullSyncCompleted);
+    RecordSessionStats(fetchError, fetchErrorTransient, fetchErrorKind, fullSyncCompleted);
     SeedStaleDeletionForSession(fullSyncCompleted, keptThisSession);
     ConvergeActiveTicketsToSessionKeepSet(fullSyncCompleted, keptThisSession);
     PublishViewListing(fullSyncCompleted);
@@ -782,7 +785,7 @@ smatchet::sync::SyncSessionStats TicketSyncService::LastSessionStats() const {
 }
 
 void TicketSyncService::RecordSessionStats(const std::string& fetchError, bool fetchErrorTransient,
-                                           bool fullSyncCompleted) {
+                                           TrackerErrorKind fetchErrorKind, bool fullSyncCompleted) {
     smatchet::sync::SyncSessionStats stats;
     {
         std::lock_guard<std::mutex> qLock(activeStreamingSync_.QueueMutex);
@@ -796,6 +799,7 @@ void TicketSyncService::RecordSessionStats(const std::string& fetchError, bool f
     }
     stats.Error = fetchError;
     stats.ErrorTransient = !fetchError.empty() && fetchErrorTransient;
+    stats.ErrorKind = smatchet::sync::KindOfFetchError(fetchError, fetchErrorKind);
     if (stats.Mode.empty()) {
         smatchet::sync::NoteSessionEndedWithoutResult(stats); // exception / early return: no result seam reached
     }
@@ -963,6 +967,7 @@ void TicketSyncService::ResetStaleDeletionState() {
         activeStreamingSync_.BackgroundStaleIds.clear();
         activeStreamingSync_.FetchError.clear();
         activeStreamingSync_.FetchErrorTransient = false;
+        activeStreamingSync_.FetchErrorKind = TrackerErrorKind::None;
         activeStreamingSync_.Warning.clear();
     }
     staleIdsToDelete_.clear();
@@ -1250,6 +1255,7 @@ void TicketSyncService::StartStreamingSync(const TrackerConfig& cfgCopy, const V
         std::lock_guard<std::mutex> qLock(activeStreamingSync_.QueueMutex);
         activeStreamingSync_.FetchError.clear();
         activeStreamingSync_.FetchErrorTransient = false;
+        activeStreamingSync_.FetchErrorKind = TrackerErrorKind::None;
         activeStreamingSync_.Warning.clear();
         activeStreamingSync_.PendingBatches.clear();
         activeStreamingSync_.BackgroundStaleIds.clear();
@@ -1332,6 +1338,7 @@ void TicketSyncService::RunStreamingWorkerBody(std::uint64_t reqId, const Tracke
             // statuses from the backends, never as throws - a thrown worker is a bug shape, and
             // the non-transient branch is the safe ask-the-user path.
             activeStreamingSync_.FetchErrorTransient = false;
+            activeStreamingSync_.FetchErrorKind = TrackerErrorKind::Unknown;
             activeStreamingSync_.FullSyncCompleted = false;
         }
     } catch (...) {
@@ -1341,6 +1348,7 @@ void TicketSyncService::RunStreamingWorkerBody(std::uint64_t reqId, const Tracke
             std::lock_guard<std::mutex> qLock(activeStreamingSync_.QueueMutex);
             activeStreamingSync_.FetchError = "Sync failed with unknown exception.";
             activeStreamingSync_.FetchErrorTransient = false; // fixed text - never transport-shaped
+            activeStreamingSync_.FetchErrorKind = TrackerErrorKind::Unknown;
             activeStreamingSync_.FullSyncCompleted = false;
         }
     }
@@ -1410,6 +1418,7 @@ void TicketSyncService::PublishWorkerResult(std::uint64_t reqId, const TrackerIs
     // (summary.Error, item 12). Every backend fills it whenever FetchError is set; an unclassified error is
     // a bug shape and lands on the safe non-transient branch.
     activeStreamingSync_.FetchErrorTransient = !summary.FetchError.empty() && summary.Error.IsRetryable();
+    activeStreamingSync_.FetchErrorKind = smatchet::sync::KindOfFetchError(summary.FetchError, summary.Error.Kind);
     activeStreamingSync_.Warning = summary.Warning;
     activeStreamingSync_.TotalFetchedCount = summary.FetchedCount;
     activeStreamingSync_.WorkerStats = partialStats;
@@ -1847,6 +1856,7 @@ void TicketSyncService::FailDeltaSession(std::uint64_t reqId, const std::string&
     if (activeStreamingSync_.RequestId == reqId && !activeStreamingSync_.Cancelled) {
         activeStreamingSync_.FetchError = message;
         activeStreamingSync_.FetchErrorTransient = false; // a bug shape: the ask-the-user branch is the safe one
+        activeStreamingSync_.FetchErrorKind = TrackerErrorKind::Unknown;
         activeStreamingSync_.FullSyncCompleted = false;
     }
 }
