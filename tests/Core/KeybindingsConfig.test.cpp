@@ -81,6 +81,13 @@ const ExpectedBinding kExpectedDefaults[] = {
     {{"Ctrl+Shift+,"}, "preferences.search.focus", "{}"},
     {{"Ctrl+PageDown"}, "view.next", "{}"},
     {{"Ctrl+PageUp"}, "view.previous", "{}"},
+    // Grid columns and sort rules from the keyboard (docs/plans/input-ux-w4-keyboard-remainders.md); seeded
+    // into existing configs via migrated_grid_column_keys_v1.
+    {{"Alt+Left"}, "grid.column.move_left", "{}"},
+    {{"Alt+Right"}, "grid.column.move_right", "{}"},
+    {{"Alt+-"}, "grid.column.narrow", "{}"},
+    {{"Alt+="}, "grid.column.widen", "{}"},
+    {{"Shift+Alt+S"}, "grid.sort.edit", "{}"},
 };
 
 } // namespace

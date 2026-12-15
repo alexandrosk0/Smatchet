@@ -241,6 +241,11 @@ bool ToolbarEditorSaveDisabled(ImGuiTestContext* ctx) {
 // field `ref` did not come up.
 bool AddToolbarCommandButton(ImGuiTestContext* ctx, const char* ref) {
     ctx->ItemClick("**/Add command");
+    // The new button opens the command list; Esc leaves it and the editor's fields take clicks again.
+    IM_CHECK_NO_RET(YieldUntil(ctx, [] { return GImGui->OpenPopupStack.Size > 1; }, 60));
+    ctx->Yield(2);
+    ctx->KeyPress(ImGuiKey_Escape);
+    ctx->Yield(2);
     const bool fieldShown = YieldUntil(ctx, [&] { return ctx->ItemExists(ref); }, 60);
     IM_CHECK_NO_RET(fieldShown);
     return fieldShown;
@@ -277,70 +282,17 @@ void RegisterToolbarEditorArgsValidation(ImGuiTestEngine* engine) {
     };
 }
 
-// Vertices in the toolbar editor's command list drawn in the match-mark colour (the theme's ImGuiCol_TextSelectedBg),
-// as of the last frame drawn. -1 when the list is not up.
-int CommandListMarkVertices() {
-    const ImU32 mark = ImGui::GetColorU32(ImGuiCol_TextSelectedBg);
-    for (ImGuiWindow* w : GImGui->Windows) {
-        // The palette has a "##cmdlist" child too; a child's name starts with its parent's, so require the editor's.
-        if (w == nullptr || !w->WasActive || w->DrawList == nullptr || std::strstr(w->Name, "##cmdlist") == nullptr ||
-            std::strstr(w->Name, "SmatchetToolbarEditor") == nullptr) {
-            continue;
-        }
-        int n = 0;
-        for (const ImDrawVert& v : w->DrawList->VtxBuffer) {
-            if (v.col == mark) {
-                ++n;
-            }
-        }
-        return n;
-    }
-    return -1;
+// Types `query` into the command list the editor has open and presses Enter.
+void PickToolbarCommandByKeys(ImGuiTestContext* ctx, const char* query) {
+    ctx->Yield(3); // the list's filter takes the caret
+    ctx->KeyChars(query);
+    ctx->Yield(2);
+    ctx->KeyPress(ImGuiKey_Enter);
+    ctx->Yield(3);
 }
 
-// The command filter matches like the palette: any case, letters in order, trimmed. Listed rows mark the
-// letters that matched, and an empty filter marks nothing.
-void RegisterToolbarEditorCommandFilter(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "FuncSizeMainUi", "ToolbarEditor_CommandFilterIsFuzzy");
-    t->TestFunc = [](ImGuiTestContext* ctx) {
-        if (!OpenToolbarEditor(ctx)) {
-            CloseToolbarEditor(ctx);
-            return;
-        }
-        const char* kFilter = "**/##cmdsearch";
-        const char* kCommand = "**/view.list";
-        if (!AddToolbarCommandButton(ctx, kFilter)) {
-            CloseToolbarEditor(ctx);
-            return;
-        }
-
-        IM_CHECK_EQ_NO_RET(CommandListMarkVertices(), 0); // no filter yet: no marks
-
-        ctx->ItemInputValue(kFilter, "VIEW.LIST");
-        ctx->Yield(2);
-        const bool upperCaseMatches = ctx->ItemExists(kCommand);
-        IM_CHECK_NO_RET(upperCaseMatches);
-        IM_CHECK_GT_NO_RET(CommandListMarkVertices(), 0);
-
-        ctx->ItemInputValue(kFilter, "  vwlst ");
-        ctx->Yield(2);
-        const bool lettersInOrderMatch = ctx->ItemExists(kCommand);
-        IM_CHECK_NO_RET(lettersInOrderMatch);
-
-        ctx->ItemInputValue(kFilter, "zzzzqq");
-        ctx->Yield(2);
-        const bool noMatchHidesIt = !ctx->ItemExists(kCommand);
-        IM_CHECK_NO_RET(noMatchHidesIt);
-
-        ctx->ItemInputValue(kFilter, "");
-        ctx->Yield(2);
-        IM_CHECK_EQ_NO_RET(CommandListMarkVertices(), 0); // cleared: every row back, none marked
-
-        CloseToolbarEditor(ctx);
-    };
-}
-
-// A click on a listed command makes it the new button's command; Save keeps it.
+// The command list is the shared filter list: Add command opens it with the caret in its filter, Enter takes the
+// best match, and Save keeps it. "Pick a command..." reopens it for the same button.
 void RegisterToolbarEditorCommandPick(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "FuncSizeMainUi", "ToolbarEditor_PickedCommandIsSaved");
     t->TestFunc = [](ImGuiTestContext* ctx) {
@@ -349,16 +301,23 @@ void RegisterToolbarEditorCommandPick(ImGuiTestEngine* engine) {
             CloseToolbarEditor(ctx);
             return;
         }
-        const char* kFilter = "**/##cmdsearch";
-        if (!AddToolbarCommandButton(ctx, kFilter)) {
+        ctx->ItemClick("**/Add command");
+        const bool listOpen = YieldUntil(ctx, [] { return GImGui->OpenPopupStack.Size > 1; }, 60);
+        IM_CHECK_NO_RET(listOpen);
+        if (!listOpen) {
             CloseToolbarEditor(ctx);
             return;
         }
+        PickToolbarCommandByKeys(ctx, "VIEW.LIST");
+        IM_CHECK_EQ_NO_RET(GImGui->OpenPopupStack.Size, 1); // the list closed, the editor did not
+
+        ctx->ItemClick("**/Pick a command...");
+        ctx->Yield(2);
+        PickToolbarCommandByKeys(ctx, "zzzzqq"); // no match: Enter picks nothing
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(2);
+
         const std::size_t count = before.Buttons.size() + 1;
-        ctx->ItemInputValue(kFilter, "view.list");
-        ctx->Yield(2);
-        ctx->ItemClick("**/view.list");
-        ctx->Yield(2);
         ctx->ItemClick("Save");
         ctx->Yield(3);
         IM_CHECK_NO_RET(g_ui.cfg.Toolbar.Buttons.size() == count);
@@ -523,7 +482,6 @@ extern "C" void SmatchetRegisterFuncSizeMainUiSmokeTests(ImGuiTestEngine* engine
     RegisterMainMenuBarRenderSmoke(engine);
     RegisterToolbarEditorRenderSmoke(engine);
     RegisterToolbarEditorArgsValidation(engine);
-    RegisterToolbarEditorCommandFilter(engine);
     RegisterToolbarEditorCommandPick(engine);
     RegisterToolbarBadArgsButtonNotRun(engine);
     RegisterKeybindingBadArgsNotRun(engine);

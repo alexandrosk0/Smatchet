@@ -34,6 +34,7 @@ void GridScrollableStrip(const ImGuiTable& table, float& minX, float& maxX) {
 // past what fit on screen. Queued after ImGui's own per-header request, so this one wins.
 void DriveGridHeaderDragReorder(ImGuiTable* table) {
     const ImGuiContext* g = ImGui::GetCurrentContext();
+    // keyboard-equivalent: grid.column.move_left, grid.column.move_right
     if (table == nullptr || g == nullptr || (table->Flags & ImGuiTableFlags_Reorderable) == 0 ||
         table->HeldHeaderColumn < 0 || g->DragDropActive || !ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
         return;

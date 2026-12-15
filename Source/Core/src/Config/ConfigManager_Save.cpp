@@ -335,6 +335,7 @@ nlohmann::json BuildTrackerConfigJsonLocked(const TrackerConfig& configIn) {
     j["migrated_quick_create_hotkey_v1"] = config.MigratedQuickCreateHotkeyV1;
     j["migrated_gesture_keys_v1"] = config.MigratedGestureKeysV1;
     j["migrated_action_keys_v1"] = config.MigratedActionKeysV1;
+    j["migrated_grid_column_keys_v1"] = config.MigratedGridColumnKeysV1;
     j["migrated_grid_search_focus_hotkey_v1"] = config.MigratedGridSearchFocusHotkeyV1;
     j["migrated_multi_hotkey_zoom_v1"] = config.MigratedMultiHotkeyZoomV1;
     j["migrated_multi_hotkey_zoom_v2"] = config.MigratedMultiHotkeyZoomV2;

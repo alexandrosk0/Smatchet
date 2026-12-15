@@ -10,9 +10,11 @@
 #include "Ui/GestureKeys.h"
 #include "Ui/SmatchetBottomPanelDrag.h"
 
+#include <algorithm>
 #include <string>
 #include <utility>
 
+#include <imgui.h>
 #include <nlohmann/json.hpp>
 
 // Same singleton accessed by SmatchetUI.cpp — file-static definition lives there.
@@ -120,6 +122,69 @@ void RegisterPanelNudge(CommandRegistry& reg, IMainThreadPoster& app, const char
     reg.Register(std::move(c));
 }
 
+void RegisterColumnKey(CommandRegistry& reg, IMainThreadPoster& app, const char* name, const char* title,
+                       const char* summary, GridColumnRequest::Op op) {
+    Command c;
+    c.Name = name;
+    c.Category = "grid";
+    c.Title = title;
+    c.Summary = summary;
+    c.Description = std::string(summary) +
+                    "\nActs on the focused grid pane, on \"column\" or else on the active cell's column while the "
+                    "grid has the keyboard. The first column stays put. The order and width are saved with the view, "
+                    "as a header drag is.\nReturns: {\"requested\": true}.";
+    c.Destructive = false;
+    c.Idempotent = false; // each call is one more step
+    c.AsyncSafe = true;
+    {
+        ParamSpec p;
+        p.Name = "column";
+        p.Type = ParamType::String;
+        p.Description = "Column key (\"id\" or \"field:<id>\"); empty = the active cell's column.";
+        p.Default = std::make_shared<nlohmann::json>("");
+        c.Params.push_back(std::move(p));
+    }
+    c.Handler = [&app, op](const nlohmann::json& args, const CommandContext& /*ctx*/) {
+        const std::string column = args.is_object() ? args.value("column", std::string()) : std::string();
+        return RunOnUiThreadAsCommandResult(app, [op, column]() {
+            GridPane& pane = g_ui.focusedPane();
+            const std::vector<std::string>& drawn = pane.lastDrawnColumnKeys;
+            if (!column.empty() && std::find(drawn.begin(), drawn.end(), column) == drawn.end()) {
+                return CommandResult::Failure(ErrorCode::ValidationError,
+                                              "The focused grid pane draws no column \"" + column + "\".");
+            }
+            pane.columnRequest.Kind = op;
+            pane.columnRequest.Column = column;
+            pane.columnRequest.Frame = ImGui::GetFrameCount();
+            nlohmann::json out;
+            out["requested"] = true;
+            return CommandResult::Success(std::move(out));
+        });
+    };
+    reg.Register(std::move(c));
+}
+
+void RegisterSortEdit(CommandRegistry& reg, IMainThreadPoster& app) {
+    Command c;
+    c.Name = "grid.sort.edit";
+    c.Category = "grid";
+    c.Title = "Edit Sort Rules";
+    c.Summary = "Open the Sort By popup of the focused grid pane.";
+    c.Description = c.Summary + "\nReturns: {\"requested\": true}.";
+    c.Destructive = false;
+    c.Idempotent = true;
+    c.AsyncSafe = true;
+    c.Handler = [&app](const nlohmann::json& /*args*/, const CommandContext& /*ctx*/) {
+        return RunOnUiThreadAsCommandResult(app, []() {
+            g_ui.focusedPane().sortPopupRequestFrame = ImGui::GetFrameCount();
+            nlohmann::json out;
+            out["requested"] = true;
+            return CommandResult::Success(std::move(out));
+        });
+    };
+    reg.Register(std::move(c));
+}
+
 } // namespace
 
 void RegisterGestureKeyCommands(CommandRegistry& reg, IMainThreadPoster& app) {
@@ -143,6 +208,15 @@ void RegisterGestureKeyCommands(CommandRegistry& reg, IMainThreadPoster& app) {
                        "Make the bottom panel or a side bar bigger by one step.", 1.0f);
     RegisterPanelNudge(reg, app, "view.panel.shrink", "Shrink Panel",
                        "Make the bottom panel or a side bar smaller by one step.", -1.0f);
+    RegisterColumnKey(reg, app, "grid.column.move_left", "Move Column Left", "Move a grid column one place left.",
+                      GridColumnRequest::Op::MoveLeft);
+    RegisterColumnKey(reg, app, "grid.column.move_right", "Move Column Right", "Move a grid column one place right.",
+                      GridColumnRequest::Op::MoveRight);
+    RegisterColumnKey(reg, app, "grid.column.narrow", "Narrow Column", "Make a grid column narrower by one step.",
+                      GridColumnRequest::Op::Narrow);
+    RegisterColumnKey(reg, app, "grid.column.widen", "Widen Column", "Make a grid column wider by one step.",
+                      GridColumnRequest::Op::Widen);
+    RegisterSortEdit(reg, app);
 }
 
 } // namespace cmd

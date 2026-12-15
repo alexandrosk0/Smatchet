@@ -257,6 +257,7 @@ The table below is **auto-generated** by `agents/scripts/core/test-plan-index.sh
 | [`cache-hardening`](shipped/cache-hardening.md) | 2026-11-27 | umbrella — stable absolute SQLite cache path (retained across restarts), serialized cache connection, bounded/stale-safe lookup + editmeta + file/image caches, loss-free shutdown flush |
 | [`input-ux-w2-dialog-contract-esc-sites`](shipped/input-ux-w2-dialog-contract-esc-sites.md) | 2026-11-27 | Plan — Input UX Wave 2: the four Esc sites the dialog contract left (audit § 4.1, § 3) |
 | [`cache-hardening-followups`](shipped/cache-hardening-followups.md) | 2026-11-30 | cache-hardening follow-ups — priority-icon streaming cap + origin fuzzer + attack-surface entry, cold-start timing + perf map rule, off-UI-thread palette ticket.create (#2580), LocalCacheDb / LocalCacheManager TU splits, TRACE logging pass |
+| [`input-ux-w4-keyboard-remainders`](shipped/input-ux-w4-keyboard-remainders.md) | 2026-12-14 | Plan — Input UX: keyboard paths for the sort editor, the filter popups and the grid columns |
 <!-- END auto-plan-index -->
 
 ### Notes

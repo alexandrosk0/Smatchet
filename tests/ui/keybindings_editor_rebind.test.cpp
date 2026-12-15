@@ -63,8 +63,6 @@
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
 #include "AppController.h"
-#include "Commands/Command.h"                  // smatchet::cmd::Command
-#include "Commands/CommandRegistry.h"          // app->Commands().Find
 #include "Commands/Scenarios/UiTestScenario.h" // SmatchetActiveUiTestAppController
 #include "Config/KeybindingsConfig.h"          // KeybindingsConfig, SetBindingHotkey
 #include "SmatchetUiSession.h"                 // UiDrawSession, PreferencesCategory, g_ui
@@ -81,7 +79,6 @@
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
-#include <cstring>
 #include <string>
 #include <vector>
 
@@ -674,13 +671,31 @@ const Keybinding* RowFor(const char* commandId) {
     return nullptr;
 }
 
+// Scrolls Preferences until `ref` is on screen. ImGui records no label for a clipped item, so a wildcard ref
+// cannot name one that is below the fold, and where the fold falls depends on the profile's layout.
+bool ScrollPreferencesTo(ImGuiTestContext* ctx, const char* ref) {
+    const ImGuiID prefs = ImHashStr("Preferences");
+    for (int step = 0; step < 24; ++step) {
+        if (ctx->ItemExists(ref)) {
+            return true;
+        }
+        for (ImGuiWindow* w : GImGui->Windows) {
+            if (w != nullptr && w->WasActive && w->RootWindow->ID == prefs && w->ScrollMax.y > w->Scroll.y) {
+                ImGui::SetScrollY(w, w->Scroll.y + w->InnerRect.GetHeight() * 0.5f);
+            }
+        }
+        ctx->Yield(2);
+    }
+    return ctx->ItemExists(ref);
+}
+
 // --- Test G: "Add shortcut for a command..." appends an unbound row for the picked command ----------------
 void RegisterAddCommandPopupPick(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "Keybindings", "AddCommandPopupAppendsAnUnboundRow");
     t->TestFunc = [](ImGuiTestContext* ctx) {
         AppController* app = SmatchetActiveUiTestAppController();
         if (app == nullptr) {
-            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr â€” app not booted");
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr - app not booted");
             return;
         }
         const KeybindingsConfig original = g_ui.cfg.Keybindings;
@@ -695,32 +710,19 @@ void RegisterAddCommandPopupPick(ImGuiTestEngine* engine) {
         g_ui.preferencesCategory = PreferencesCategory::Shortcuts;
         ctx->Yield(3);
         ctx->SetRef("Preferences");
-        ctx->ItemClick("**/Add shortcut for a command...");
+        const char* kAdd = "**/Add shortcut for a command...";
+        IM_CHECK_NO_RET(ScrollPreferencesTo(ctx, kAdd));
+        ctx->ItemClick(kAdd);
         const bool open = YieldUntil(ctx, [] { return GImGui->OpenPopupStack.Size > 0; }, 60);
         IM_CHECK_NO_RET(open);
         if (open) {
-            ctx->ItemInputValue("//$FOCUSED/###kbAddSearch", "app.quit");
+            ctx->Yield(3); // the list's filter takes the caret
+            ctx->KeyChars("app.quit");
             ctx->Yield(2);
-            const smatchet::cmd::Command* quit = app->Commands().FindLocked("app.quit");
-            IM_CHECK_NO_RET(quit != nullptr);
-            if (quit != nullptr) {
-                const std::string label = !quit->Summary.empty() ? quit->Summary : quit->Name;
-                ImGuiTestItemList items;
-                ctx->GatherItems(&items, "//$FOCUSED", 99);
-                ImGuiID row = 0;
-                for (const ImGuiTestItemInfo& item : items) {
-                    if (std::strncmp(item.DebugLabel, label.c_str(), sizeof(item.DebugLabel) - 1) == 0) {
-                        row = item.ID;
-                    }
-                }
-                IM_CHECK_NO_RET(row != 0);
-                if (row != 0) {
-                    ctx->ItemClick(row);
-                    ctx->Yield(3);
-                    const Keybinding* added = RowFor("app.quit");
-                    IM_CHECK_NO_RET(added != nullptr && added->Hotkeys.empty());
-                }
-            }
+            ctx->KeyPress(ImGuiKey_Enter);
+            ctx->Yield(3);
+            const Keybinding* added = RowFor("app.quit");
+            IM_CHECK_NO_RET(added != nullptr && added->Hotkeys.empty());
         }
         ImGui::ClosePopupsOverWindow(nullptr, false);
         g_ui.cfg.Keybindings = original;

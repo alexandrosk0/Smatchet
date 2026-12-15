@@ -583,6 +583,75 @@ static void CaptureHeaderDragColumnOrder(UiDrawSession& d, Views& viewState,
     d.viewLayoutSaveAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
 }
 
+// The drawn column a grid.column.* request acts on: the one its "column" arg names, else the active cell's column
+// while the grid has the keyboard and no text field is open. -1 when there is none.
+static int RequestedColumnIndex(const GridPane& pane, const GridColumnRequest& request,
+                                const std::vector<TicketGridColumn>& columns) {
+    const SpreadsheetState& gs = pane.gridState;
+    const bool named = !request.Column.empty();
+    if (!named && (gs.ActiveIssueId.empty() || ImGui::GetIO().WantTextInput ||
+                   !ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))) {
+        return -1;
+    }
+    const GridDrawnColumnFieldIds fieldIds{columns};
+    for (int i = 0; i < static_cast<int>(columns.size()); ++i) {
+        if (named ? columns[static_cast<size_t>(i)].Key == request.Column : fieldIds(i) == gs.ActiveFieldId) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// The keyboard counterpart of the header drag and of the column-border drag: moves or resizes one column of the
+// pane's own view as the request asks, and autosaves as those drags do. The request is dropped while a cell
+// editor is open, so a column never moves from under it.
+static void ApplyGridColumnRequest(UiDrawSession& d, Views& viewState, GridPane& pane,
+                                   const std::vector<TicketGridColumn>& columns, ViewDefinition& activeView) {
+    const GridColumnRequest request = pane.columnRequest;
+    pane.columnRequest.Frame = -1;
+    ImGuiTable* table = ImGui::GetCurrentTable();
+    SpreadsheetState& gs = pane.gridState;
+    if (table == nullptr || !GridKeyRequestLive(request.Frame, ImGui::GetFrameCount()) || !gs.EditingId.empty()) {
+        return;
+    }
+    const int index = RequestedColumnIndex(pane, request, columns);
+    if (index < 0 || index >= table->ColumnsCount) {
+        return;
+    }
+    const std::string& key = columns[static_cast<size_t>(index)].Key;
+    const bool isActiveColumn =
+        !gs.ActiveIssueId.empty() && GridDrawnColumnFieldIds{columns}(index) == gs.ActiveFieldId;
+    int shownIndex = index;
+    if (request.Kind == GridColumnRequest::Op::MoveLeft || request.Kind == GridColumnRequest::Op::MoveRight) {
+        const int direction = request.Kind == GridColumnRequest::Op::MoveLeft ? -1 : 1;
+        std::vector<std::string> order;
+        order.reserve(columns.size());
+        for (const TicketGridColumn& column : columns) {
+            order.push_back(column.Key);
+        }
+        if (!MoveDrawnColumn(order, key, direction)) {
+            return;
+        }
+        ReorderViewColumns(order, activeView);
+        shownIndex = index + direction;
+    } else {
+        auto it = std::find_if(activeView.Columns.begin(), activeView.Columns.end(),
+                               [&](const ViewColumn& c) { return c.Key == key; });
+        if (it == activeView.Columns.end()) {
+            return;
+        }
+        const float em = ImGui::GetFontSize();
+        it->Width = StepColumnWidth(table->Columns[index].WidthGiven,
+                                    request.Kind == GridColumnRequest::Op::Narrow ? -1 : 1, em * 2.0f, em * 3.0f);
+    }
+    if (isActiveColumn && gs.ActiveRow >= 0) {
+        gs.ScrollToRow = gs.ActiveRow; // the column the keyboard is on stays in view
+        gs.ScrollToCol = shownIndex;
+    }
+    viewState.BumpRevision();
+    d.viewLayoutSaveAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
+}
+
 // Take the header menu's column off the pane's own view and autosave it like a header drag. Panes
 // showing the same view share its column list, so they all lose the column. The editor draft loses
 // it too (draft and rebase ancestor both, so the removal reads as neither a user edit nor a change
@@ -827,6 +896,7 @@ void SmatchetUI::drawActiveProjectTable(ActiveProjectDrawCtx& ctx) {
     UiDrawSession& d = ctx.d;
     const std::vector<TicketGridColumn>& columns = ctx.columns;
 
+    // keyboard-equivalent: grid.column.move_left, grid.column.move_right, grid.column.narrow, grid.column.widen
     const ImGuiTableFlags tableFlags = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable |
                                        ImGuiTableFlags_Reorderable | ImGuiTableFlags_ScrollY | ImGuiTableFlags_ScrollX |
                                        ImGuiTableFlags_Sortable | ImGuiTableFlags_SortMulti |
@@ -992,6 +1062,8 @@ void SmatchetUI::drawActiveProjectGridSetup(ActiveProjectDrawCtx& ctx) {
         // Match ImGui::TableHeadersRow(): TableHeader IDs must be unique even when labels repeat.
         ImGui::PushID(hci);
         ImGui::TableHeader(hcol.Label.c_str());
+        ImGui::SetItemTooltip(
+            "%s", SmatchetLocalization::T("grid.header.sort_tip", "Click to sort. Shift+click adds a sort key."));
         // The same test TableHeader just used to open its context menu on this column.
         if (ImGui::IsPopupOpenRequestForItem(ImGuiPopupFlags_None, ImGui::GetItemID())) {
             ctx.pane.headerMenuColumnKey = hcol.Key;
@@ -1373,6 +1445,9 @@ void SmatchetUI::drawActiveProjectGridPost(ActiveProjectDrawCtx& ctx) {
             // Capture a user-driven column reorder (drag the header); see
             // CaptureHeaderDragColumnOrder — autosaves + bumps revision itself.
             CaptureHeaderDragColumnOrder(d, ViewState, columns, *mutableActive);
+
+            // After the captures, which compare against this frame's layout.
+            ApplyGridColumnRequest(d, ViewState, ctx.pane, columns, *mutableActive);
         }
     }
 }

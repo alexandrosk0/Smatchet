@@ -3,7 +3,7 @@
 
 > **Slug**: `input-ux-w4-keyboard-remainders` (matches this file's basename without `.md`).
 >
-> **Status**: `active`
+> **Status**: `shipped`
 >
 > **Usage**: authored with the `author-plan-doc` skill from `_plan-template.md`.
 
@@ -56,7 +56,7 @@ After this lands, each of those actions has a keyboard path, and each drag sourc
 11. `Source/Core/src/SmatchetLocalization.cpp` — French rows for the new strings.
 12. `scripts/dev/test-drag-keyboard-equivalent.sh` — drop the two grid rows from the pending list.
 13. `docs/guides/keyboard-shortcuts.md`, `docs/audits/INPUT_UX_AUDIT.md` § 9, `docs/self-improvement/categories/debt/2026-11-22-gesture-keys-deferred.md`, `Source/Core/src/Ui/AGENTS.md` if a grid invariant changes.
-14. `tests/Core/ViewColumnsPure.test.cpp`, `tests/Core/ToolbarEditorPure.test.cpp`, `tests/Core/KeybindingsConfig.test.cpp`, `tests/Core/ConfigMigration.test.cpp`, `tests/ui/grid_spreadsheet_keys.test.cpp`, `tests/ui/funcsize_main_ui_smoke.test.cpp`, `tests/ui/dialog_contract_forms.test.cpp`, `tests/ui/keybindings_editor_rebind.test.cpp`.
+14. `tests/Core/ViewColumnsPure.test.cpp`, `tests/Core/ToolbarEditorPure.test.cpp`, `tests/Core/KeybindingsConfig.test.cpp`, `tests/Core/ConfigMigration.test.cpp`, `tests/ui/grid_header_drag.test.cpp`, `tests/ui/funcsize_main_ui_smoke.test.cpp`, `tests/ui/dialog_contract_forms.test.cpp`, `tests/ui/keybindings_editor_rebind.test.cpp`.
 
 No new source or test file, so no CMake list edit (`tests/CMakeLists.txt` is held by `att-w3-s2-staging-store`).
 
@@ -102,7 +102,7 @@ Single slice, orchestrator. Owner `Source/Core/src/Ui`, with Commands and Config
 
 - **Test-first:** the sort popup's add / remove, the toolbar command pick and the Keybindings Add popup get characterization tests before any product commit. The command filter's matching is covered by `funcsize_main_ui_smoke` and `ToolbarEditorPure.test.cpp`, the Add command caret by `dialog_contract_forms`, column order and width storage by `ViewColumnsPure.test.cpp` and `grid_header_drag`, the default bindings by `KeybindingsConfig.test.cpp`. The commands themselves are new behaviour.
 - **Bucket A:** column move / width step / sort-rule move helpers, the new defaults, the seed migration.
-- **Bucket E:** `GridSpreadsheet` cases for the column keys (move, frozen column, resize) and the sort popup by keyboard alone; the toolbar and Keybindings popups by typing and Enter.
+- **Bucket E:** `JiraDeterministic` cases in `grid_header_drag.test.cpp` for the column keys (move, frozen column, resize) and the sort popup by keyboard alone; the toolbar and Keybindings popups by typing and Enter.
 - **Bash:** `bash scripts/dev/test-drag-keyboard-equivalent.sh` and `--selftest`.
 - **Build gate:** `cmake --build --preset ninja-iter-msvc --target SmatchetStandalone SmatchetCore_DX12`.
 - **Doc validation (blocks plan-doc PRs — keep this bullet):** `scripts/dev/test-docs.sh`.
@@ -111,7 +111,7 @@ Single slice, orchestrator. Owner `Source/Core/src/Ui`, with Commands and Config
 
 ## Open questions
 
-- **Icon picker (user).** It is a glyph grid. Keep the grid and add arrow-key selection, or move it to a `FilterDropdown` list as the debt entry says? Asked through the coordinating session on 2026-12-14.
+- **Icon picker (user).** It is a glyph grid. Keep the grid and add arrow-key selection, or move it to a `FilterDropdown` list as the debt entry says? Asked through the coordinating session on 2026-12-14; unanswered at ship time, so it stays in the debt entry.
 
 ## Out of scope (flagged, not designed)
 
@@ -122,10 +122,12 @@ Single slice, orchestrator. Owner `Source/Core/src/Ui`, with Commands and Config
 - Column resize on read-only tables — `debt/2026-11-16-readonly-table-column-resize-keys.md`.
 
 ## Implementation log
-*(populated post-ship)*
+One PR. Characterization commit for the three pointer flows, then one product commit: pure helpers and the five commands, the grid column request, the sort popup, the two filter popups, docs and tests.
 
 ## Deviations from plan
-*(populated post-ship)*
+- The bucket-E grid cases live in `grid_header_drag.test.cpp`, not `grid_spreadsheet_keys.test.cpp`: the `input-ux-grid-edit-keys` plan-lock claimed that file first. The sort-popup characterization case written there was replaced by `GridSortRules_ByKeyboard`, which also pins the rule's `X`.
+- `ToolbarEditor_CommandFilterIsFuzzy` and the `RankCommandMatches` / `CommandNameMatchRanges` doctests are gone with the matcher they pinned; the command list now matches through `FilterDropdown`, which has its own cases.
+- `grid.sort.edit` turns the keyboard cursor on. Without that, Enter did nothing in a popup opened by key after a mouse click (found by `GridSortRules_ByKeyboard`).
 
 ## Verification (actual)
 *(populated post-ship)*
