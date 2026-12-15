@@ -1138,7 +1138,50 @@ void RegisterWorklogSubmitOnOneSiteLeavesTheOther(ImGuiTestEngine* engine) {
 }
 } // namespace
 
+// ============================================================================
+// A text cell (not the duration path): what Ctrl+Tab does to an open edit.
+// ============================================================================
+static constexpr const char* kTextFieldId = "summary";
+
+static void DrawTextCellHarness(ImGuiTestContext* ctx) {
+    auto* s = static_cast<DurationEditState*>(ctx->Test->UserData);
+    ImGui::SetNextWindowSize(ImVec2(420, 160), ImGuiCond_Appearing);
+    if (ImGui::Begin("SmatchetTest::TextCellInlineEdit", nullptr,
+                     ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings)) {
+        if (s->state.IsEditingField(kIssueId, kTextFieldId)) {
+            SmatchetTest_RenderTextInlineEdit(s->ticket, s->field, s->state, s->pendingEdits);
+        } else {
+            ImGui::TextUnformatted("(not editing)");
+        }
+    }
+    ImGui::End();
+}
+
+static void RegisterTextCellCtrlTabCommits(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DurationInlineEdit", "TextCell_CtrlTab");
+    t->UserData = &g_state;
+    t->GuiFunc = [](ImGuiTestContext* ctx) { DrawTextCellHarness(ctx); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        ResetFixture(/*seedValue=*/"");
+        g_state.field.Id = kTextFieldId;
+        g_state.field.Name = "Summary";
+        g_state.ticket.fieldValues[kTextFieldId] = "Old";
+        g_state.state.StartEditingField(kIssueId, kTextFieldId, "Old");
+        ctx->SetRef("SmatchetTest::TextCellInlineEdit");
+        ctx->Yield(3);
+        ctx->KeyChars("New");
+        ctx->Yield(2);
+
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Tab);
+        ctx->Yield(5);
+
+        IM_CHECK(!g_state.state.IsEditingField(kIssueId, kTextFieldId));
+        IM_CHECK_EQ(static_cast<int>(g_state.pendingEdits.size()), 1);
+    };
+}
+
 extern "C" void SmatchetRegisterDurationInlineEditCommitTests(ImGuiTestEngine* engine) {
+    RegisterTextCellCtrlTabCommits(engine);
     RegisterExitEmptyUnchangedNoCommit(engine);                // A: empty unchanged exit → no PUT, ends
     RegisterChangeThenCommit(engine);                          // B: type → Enter → exactly one commit
     RegisterEscapeCancelsNoCommit(engine);                     // C: Escape → no PUT, ends

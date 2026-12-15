@@ -28,15 +28,20 @@
 #include "Config/JiraBackendInstancesPure.h"
 #include "SmatchetUiSession.h"
 #include "Ui/PaneBackendTargetsPure.h"
+#include "Commands/Command.h"
+#include "Commands/CommandRegistry.h"
 
 #include "imgui.h"
 #include "imgui_internal.h" // ImGuiWindow, FindWindowByName — docked-window probe
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
+#include <atomic>
 #include <cstdlib>
+#include <nlohmann/json.hpp>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 extern UiDrawSession g_ui;
@@ -83,6 +88,25 @@ bool FixtureEnvSet() {
 #pragma warning(pop)
 #endif
     return set;
+}
+
+// Dispatches from a worker thread, as an MCP or Lua call arrives, and keeps frames running while the command
+// hops to the UI thread. Joining first would hang: the worker would wait on this thread.
+smatchet::cmd::CommandResult DispatchFromWorker(ImGuiTestContext* ctx, AppController* app, const char* name,
+                                                const nlohmann::json& args) {
+    std::atomic<bool> done{false};
+    smatchet::cmd::CommandResult result;
+    std::thread caller([&] {
+        smatchet::cmd::CommandContext cc;
+        cc.Source = smatchet::cmd::CommandSource::Mcp;
+        result = app->Commands().Dispatch(name, args, cc);
+        done.store(true);
+    });
+    while (!done.load()) {
+        ctx->Yield(); // the join below must never run while the worker still waits on this thread
+    }
+    caller.join();
+    return result;
 }
 
 // Primary grid-pane window title (the app's active-project window).
@@ -527,11 +551,82 @@ static void RegisterTwoJiraSitesRowOpensPaneOnSite(ImGuiTestEngine* engine) {
     };
 }
 
+// ---------------------------------------------------------------------------
+// GridPanes / PaneFocusById — the pane.focus contract as a caller sees it.
+// ---------------------------------------------------------------------------
+static void RegisterPaneFocusById(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "PaneFocusById");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = BootSyncPrimaryLive(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        ctx->ItemClick("+##PaneAdd");
+        const bool added = YieldUntil(ctx, [&] { return g_ui.gridPanes.size() == 2; });
+        IM_CHECK_NO_RET(added);
+        if (!added) {
+            return;
+        }
+        const std::string secondId = g_ui.gridPanes[1].id;
+        IM_CHECK_NO_RET(YieldUntilHeld(ctx, [&] { return g_ui.focusedPaneId == secondId; }));
+
+        const smatchet::cmd::CommandResult byId = DispatchFromWorker(ctx, app, "pane.focus", {{"id", "main"}});
+        IM_CHECK_NO_RET(byId.Ok);
+        IM_CHECK_NO_RET(YieldUntilHeld(ctx, [&] { return g_ui.focusedPaneId == "main"; }));
+
+        const smatchet::cmd::CommandResult unknown = DispatchFromWorker(ctx, app, "pane.focus", {{"id", "nope"}});
+        IM_CHECK_NO_RET(!unknown.Ok);
+        IM_CHECK_NO_RET(unknown.Error.Code == smatchet::cmd::ErrorCode::NotFound);
+
+        const smatchet::cmd::CommandResult noArgs =
+            DispatchFromWorker(ctx, app, "pane.focus", nlohmann::json::object());
+        IM_CHECK_NO_RET(!noArgs.Ok);
+        IM_CHECK_NO_RET(noArgs.Error.Code == smatchet::cmd::ErrorCode::MissingRequiredArg);
+        IM_CHECK_NO_RET(g_ui.focusedPaneId == "main");
+
+        g_ui.gridPanes.back().open = false; // teardown
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return g_ui.gridPanes.size() == 1; }));
+    };
+}
+
+// ---------------------------------------------------------------------------
+// GridPanes / CtrlTabHeld — what Ctrl+Tab does to ImGui's window switcher. Checked while Ctrl is still
+// down: releasing it clears the switcher's target either way.
+// ---------------------------------------------------------------------------
+static void RegisterCtrlTabHeld(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "CtrlTabHeld");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (BootSyncPrimaryLive(ctx) == nullptr) {
+            return;
+        }
+        ctx->ItemClick("+##PaneAdd");
+        const bool added = YieldUntil(ctx, [&] { return g_ui.gridPanes.size() == 2; });
+        IM_CHECK_NO_RET(added);
+        if (!added) {
+            return;
+        }
+        const std::string secondId = g_ui.gridPanes[1].id;
+        IM_CHECK_NO_RET(YieldUntilHeld(ctx, [&] { return g_ui.focusedPaneId == secondId; }));
+
+        ctx->KeyDown(ImGuiMod_Ctrl);
+        ctx->KeyPress(ImGuiKey_Tab);
+        ctx->Yield(5);
+        IM_CHECK_NO_RET(GImGui->NavWindowingTarget != nullptr);
+        ctx->KeyUp(ImGuiMod_Ctrl);
+        ctx->Yield(5);
+
+        g_ui.gridPanes.back().open = false; // teardown
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return g_ui.gridPanes.size() == 1; }));
+    };
+}
+
 extern "C" void SmatchetRegisterGridPaneWindowsTests(ImGuiTestEngine* engine) {
     RegisterGridPaneNewSplitFocusClose(engine);
     RegisterNonFocusedVisiblePaneSyncs(engine);
     RegisterTwoJiraSitesShowPickerCaret(engine);
     RegisterTwoJiraSitesRowOpensPaneOnSite(engine);
+    RegisterPaneFocusById(engine);
+    RegisterCtrlTabHeld(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

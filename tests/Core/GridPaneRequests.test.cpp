@@ -321,3 +321,17 @@ TEST_CASE("Extra pane dock: outside a reset the '+' hand-off applies exactly onc
     CHECK(SmatchetGridPaneWindows::detail::ResolveExtraPaneDockTarget(pendingDockId, 0u,
                                                                       /*layoutResetSettling=*/false) == 0u);
 }
+
+TEST_CASE("Pane requests: an added pane takes the source label and no user override") {
+    std::vector<GridPane> panes;
+    panes.push_back(MakePane("main", "jira", "v-main"));
+    std::string focused = "main";
+    PaneAddRequest add;
+    add.sourceId = "main";
+
+    SmatchetGridPaneWindows::detail::ApplyPaneAddAndCloseRequestsCore(panes, focused, add, {});
+
+    REQUIRE(panes.size() == 2);
+    CHECK(panes[1].title == panes[0].title);
+    CHECK_FALSE(panes[1].titleOverridden);
+}
