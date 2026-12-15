@@ -3,13 +3,13 @@
 
 > **Slug**: `input-ux-grid-edit-keys` (matches this file's basename without `.md`).
 >
-> **Status**: `active`
+> **Status**: `shipped`
 >
 > **Mandatory rules cross-link**: see `AGENTS.md` § Project rules § Plan location, § Plan-doc safety, § Plan revision after implementation, § Plan stress-test, § Plan template, § Plan-doc perf-gate section.
 
 ## Context
 
-[`docs/audits/INPUT_UX_AUDIT.md`](../../audits/INPUT_UX_AUDIT.md) § 7.14 (shortcut parity) reports three gaps on the Active Project grid: **#154** no redo (Ctrl+Y and Ctrl+Shift+Z do nothing outside a text field), **#155** Delete clears nothing and Ctrl+X does not cut, **#156** Ctrl+Arrow does not jump to an edge and Ctrl+Space does not select the column. The cell cursor, the edit pipeline, the bulk request and the undo history these need shipped with [`docs/plans/input-ux-w3-grid-spreadsheet.md`](../input-ux-w3-grid-spreadsheet.md), which listed redo as out of scope. After this lands the three keys behave as they do in a spreadsheet.
+[`docs/audits/INPUT_UX_AUDIT.md`](../../audits/INPUT_UX_AUDIT.md) § 7.14 (shortcut parity) reports three gaps on the Active Project grid: **#154** no redo (Ctrl+Y and Ctrl+Shift+Z do nothing outside a text field), **#155** Delete clears nothing and Ctrl+X does not cut, **#156** Ctrl+Arrow does not jump to an edge and Ctrl+Space does not select the column. The cell cursor, the edit pipeline, the bulk request and the undo history these need shipped with [`docs/plans/shipped/input-ux-w3-grid-spreadsheet.md`](input-ux-w3-grid-spreadsheet.md), which listed redo as out of scope. After this lands the three keys behave as they do in a spreadsheet.
 
 ## Approach
 
@@ -27,10 +27,10 @@ The keys are fixed grid keys, like Ctrl+Z, Ctrl+V and Ctrl+D. None of #154 to #1
 
 No tracker interface, MCP schema, Lua binding, config key or storage format changes. In-memory and pure-header changes only:
 
-- `smatchet::grid::undo`: `enum class Stack { Undo, Redo }`; `Entry::GroupId`; `History::Push(Entry, Stack = Stack::Undo)`; `History::BeginGroup()` / `EndGroup()`; `History::TakeNewest(paneId, std::vector<Entry>&, Stack)` (the whole newest group, or nothing while any of it is pending); `History::Take(id, std::vector<Entry>&)` (the entry and its group mates); `History::ClearRedo(paneId)`. `Contains`, `MarkLanded`, `MarkFailed` and `DropIf` cover both stacks.
+- `smatchet::grid::undo`: `enum class Stack { Undo, Redo }`; `Entry::GroupId`; `History::Push(Entry, Stack = Stack::Undo)`; `History::BeginGroup()` / `EndGroup()`; `History::TakeNewest(paneId, Entry&, Stack)` (nothing while the entry or a group mate is pending); `History::TakeMate(groupId, Entry&, Stack)`, `GroupPending(groupId, Stack)`, `GroupOf(id)`; `History::Take(id, Entry&)` takes one entry; `History::ClearRedo(paneId)`. `Contains`, `MarkLanded`, `MarkFailed` and `DropIf` cover both stacks.
 - `smatchet::grid::cursor::Move`: `ColumnTop`, `ColumnBottom`.
 - `smatchet::grid::paste`: `enum class ClearVerdict { Clearable, Required, NotClearable }`; `ResolveCellClear(field, out)`; `CanRestore(field, shownValue)`.
-- `PendingFieldEdit::IsRedo`, `BulkFieldEditJob::IsRedo`, `GridUndoContext::ToastUndoId`, `PendingBulkConfirm::NotUndoable`; `RequestBulkFieldEdit(..., int notUndoable = 0)`; `GridBulkCommand::Clear`; `RedoNewestGridEntry(app, d, paneId)`; `SpreadsheetState::DeleteKeyElsewhere`.
+- `PendingFieldEdit::IsRedo`, `BulkFieldEditJob::IsRedo`, `GridUndoContext::ToastUndoId`, `PendingBulkConfirm::NotUndoable`; `RequestBulkFieldEdit(..., int notUndoable = 0)`; `BulkInverseJob` (target, entry id, redo flag) replaces the undo-target pointer of the per-row `StartBulkFieldEdit`; `GridBulkCommand::Clear`; `RedoNewestGridEntry(app, d, paneId)`; `SpreadsheetState::DeleteKeyElsewhere`.
 
 ## Files to modify
 
@@ -109,10 +109,23 @@ None.
 - #153 fixed-key conflict table: the new keys join the fixed keys it lists.
 
 ## Implementation log
-*(populated post-ship)*
+
+One PR, 2026-12-14, all of § Files to modify.
+
+- Redo: second stack and groups in `GridUndoPure.h`; `RunTaken` in the pipeline serves both directions.
+- Delete / Ctrl+X: `ClearCells` / `RunClear` in `SmatchetActiveProjectGridPaste.cpp`; `ResolveCellClear` / `CanRestore` in `GridPastePure.cpp`.
+- Ctrl+Arrow / Ctrl+Space: `SmatchetActiveProjectGridKeys.cpp`, `GridCursorPure.h`.
 
 ## Deviations from plan
-*(populated post-ship)*
+
+- **A recorded clear asks `CanRestore` first.** Review found that recording and the cannot-be-undone confirm used two different date predicates; both now answer from `CanRestore`.
+- **Two more tests than listed**: a datetime round-trip in `tests/Core/TrackerFieldPayloadPure.test.cpp`, and a bucket-E case for a two-column paste undone, redone and undone again.
+- **Not covered end to end**: the cannot-be-undone confirm (the `grid-spreadsheet` fixture has no user field) and the facet-chip exclusion for Delete. `GridPastePure.test.cpp` pins the restore check behind the first.
 
 ## Verification (actual)
-*(populated post-ship)*
+
+- `ninja-test-msvc`: 5217 test cases passed, 0 failed, 1 skipped.
+- `test-ui-grid-spreadsheet` (local): 23 of 23 passed.
+- `ninja-iter-msvc` `SmatchetStandalone` and `SmatchetCore_DX12`: built.
+- `test-lint-rules.sh --diff origin/develop`: passed; `tu-line-ceiling` advisory on three files.
+- The grid UI tests read the physical Shift and Ctrl keys on Windows, so a key held while they run fails them.

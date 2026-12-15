@@ -427,13 +427,16 @@ std::string DrawFacetMenu(const GridPane& pane, qf::FacetDialect dialect, int& c
 
 // One chip with its remove cross. Returns true when the chip asked to remove itself (the cross, or Delete while the
 // chip has keyboard focus); sets `open` when it was clicked.
-bool DrawFacetChip(const GridPane& pane, std::size_t i, const std::string& query, bool& open) {
+bool DrawFacetChip(GridPane& pane, std::size_t i, const std::string& query, bool& open) {
     const std::string& text = pane.facetChipText[i];
     const qf::FacetClause& c = pane.facetParse.Clauses[i];
     ImGui::PushID(static_cast<int>(i));
     open = ImGui::Button(text.c_str());
     if (ImGui::IsItemHovered() && c.At < query.size()) {
         ImGui::SetTooltip("%s", query.substr(c.At, c.Len).c_str());
+    }
+    if (ImGui::IsItemFocused()) {
+        pane.gridState.DeleteKeyElsewhere = true; // Delete removes this chip, not the grid's cells
     }
     bool remove = ImGui::IsItemFocused() && ImGui::IsKeyPressed(ImGuiKey_Delete, false);
     ImGui::SameLine(0.0f, 2.0f);

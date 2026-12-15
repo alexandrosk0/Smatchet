@@ -69,6 +69,7 @@ struct BulkFieldEditJob {
     std::vector<BulkRow> Rows;
     bool IsRevert = false;
     bool IsUndo = false;           ///< an undo's inverse job: it records no history entry and its toast reads "Undone"
+    bool IsRedo = false;           ///< a redo's job: its toast reads "Redone" and offers Undo like a first-time job
     std::uint64_t UndoEntryId = 0; ///< the grid history entry of this job (0 = none); its summary toast offers Undo
     bool Reported = false;         ///< the summary toast of this job was shown (it is shown once)
 };
