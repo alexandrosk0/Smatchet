@@ -386,6 +386,8 @@ The ticket grid keeps one **active cell**, drawn with a focus ring. Click a cell
 | `Delete` | Clear the selected cells (the range, every column of the selected rows, else the active cell). |
 | `Ctrl+X` | Cut: copy the selection as `Ctrl+C` does, then clear it. |
 
+**The Edit menu** has the same actions for the mouse: **Undo**, **Redo**, **Cut**, **Copy**, **Paste** and **Select All**, each with its key shown. They act on the focused grid pane and run exactly what the key runs. An item is greyed out when its key would do nothing: Undo and Redo with nothing to undo or redo in the pane, Cut and Copy and Paste with no selection or active cell (Copy needs a selection), and Undo, Redo, Cut and Paste in read-only mode. These keys are fixed, so the menu hints do not change when you rebind other shortcuts. **File > Exit** quits (`Alt+F4` does the same; the embedded Unreal overlay has no Exit, only its Close button). Select All lives in Edit only; the Selection menu keeps Clear Selection.
+
 While a text cell is being edited:
 
 | Keys | Action |
