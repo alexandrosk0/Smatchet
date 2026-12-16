@@ -20,8 +20,8 @@ doctests, wiring last; CI builds and runs the Windows parts, and the drag itself
 
 ## Interface contracts
 
-- `droptext::TextFormat`, `ChooseTextFormat(bool hasUrlW, bool hasUnicodeText)`, `HoverDecision`,
-  `DecideHover(DropKind, std::uint32_t allowed, bool textAcceptable)` — `DroppedTextPure.h` (design C1).
+- `droptext::TextFormat`, `ChooseTextFormat`, `FileSeamCall`, `HoverDecision`, `DecideHover`, `DropRead`, `DropDecision`,
+  `DecideDrop(DropKind, std::uint32_t offered, bool textAcceptable)` — `DroppedTextPure.h` (design C1).
 - `FileDropTargetSink` gains `std::function<void(std::string, bool)> Text` and `std::function<bool()> TextBlocked` —
   `Win32FileDropTarget.h`. A host that sets neither gets today's behaviour. Callers: `StandaloneBoot_detail.cpp` and
   `tests/Core/Win32FileDropTarget.test.cpp` only (grep-checked at implementation start; zero others expected).
@@ -29,17 +29,28 @@ doctests, wiring last; CI builds and runs the Windows parts, and the drag itself
 
 ## Files to modify
 
+### Characterization (S0, before any product commit)
+0. `tests/Core/Win32FileDropTarget.test.cpp` — extend `FakeDataObject` (a set of offered formats and a block per format;
+   defaults keep every S6b case as it is) and add cases that pin today's behaviour: a text-format-only object answers none
+   at enter and over and makes one `Leave` call each time; a `Drop` whose object offers no `CF_HDROP` with copy allowed
+   makes one `GetData(CF_HDROP)` call; `Leave` counts for a non-file drag at hover and at the end of a drop. Only test
+   files change.
+
 ### Pure unit (Linux-built)
-1. `include/DroppedTextPure.h`, `src/DroppedTextPure.cpp` — `TextFormat`, `ChooseTextFormat`, `HoverDecision`, `DecideHover`.
-2. `tests/Core/DroppedTextPure.test.cpp` — tables for A10 (every combination of offered formats, allowed effects and the
-   text-acceptable flag).
+1. `include/DroppedTextPure.h`, `src/DroppedTextPure.cpp` — `TextFormat`, `ChooseTextFormat`, `FileSeamCall`,
+   `HoverDecision`, `DecideHover`, `DropRead`, `DropDecision`, `DecideDrop`.
+2. `tests/Core/DroppedTextPure.test.cpp` — tables for A10 (every combination of kind, effect mask and the
+   text-acceptable flag, each pinning effect, read and seam call).
 
 ### Windows shell
 3. `include/Win32FileDropTarget.h` — the two sink members; header comment names the text kind.
-4. `src/Win32FileDropTarget.cpp` — register `UniformResourceLocatorW`, three-format offer at enter, `DecideHover` in the hover
-   step, the text drop path (design C2). The file path is not edited beyond calling the shared hover step.
-5. `tests/Core/Win32FileDropTarget.test.cpp` — new cases for A1–A9; the S6b case "Hover answers none for text, a link-only
-   or a move-only source" is split: text now answers copy or link, files keep the old expectations (A11).
+4. `src/Win32FileDropTarget.cpp` — register `UniformResourceLocatorW`; `ClassifyOffer` (three `QueryGetData` calls) at enter
+   and again at drop; `DecideHover` in the hover step; at drop `DecideDrop` dispatches the read (`TakePaths` unchanged, the new
+   text read) and drives the end-of-drop leave in place of the unconditional `CallLeave`; `kind_` replaces `hasFiles_`
+   (design C2). The edits to `Drop` are those dispatches and nothing in the file read.
+5. `tests/Core/Win32FileDropTarget.test.cpp` — new cases for A1–A9; every S6b case stays as it is (A11); the S0
+   characterization cases that pin a behaviour this item changes (text hover answers none, `CF_HDROP` read for an object
+   that offers none) are updated in the product commit that changes it, and the PR body names which.
 
 ### Host and docs
 6. `Source/Standalone/StandaloneBoot_detail.cpp` — set `sink.Text` and `sink.TextBlocked` (design C3).
@@ -81,8 +92,9 @@ See design § Risks and residuals. Non-goals are the spec's Out of scope list.
 
 ## Implementation handoff
 
-One PR, one branch (`claude/windows-link-drag`). Slices in order: **S1** (items 1–2), **S2** (items 3–5), **S3** (items 6–8
-and `QA.md`). Authoring tier: `cmake --build --preset ninja-test-linux` and `SmatchetTsanTests` for S1; `posix-core-check`
+One PR, one branch (`claude/windows-link-drag`). Slices in order: **S0** (item 0: characterization, test files only; pushed
+first so the Windows `SmatchetTests` lane runs it against the unchanged product before S1), **S1** (items 1–2), **S2** (items
+3–5), **S3** (items 6–8 and `QA.md`). The PR body carries `test-first: characterization <S0 sha> — <what it pins>`. Authoring tier: `cmake --build --preset ninja-test-linux` and `SmatchetTsanTests` for S1; `posix-core-check`
 compiles the Windows TU's non-Windows branch; the Windows branch is read against the Windows SDK headers' signatures
 already used in the file. A plan lock is claimed with `lock-claim.sh` where the session may push `refs/locks/*`; item 02
 could not (HTTP 403), so the PR body carries the dispositions if a gate asks. `security-review` runs on the diff (trust
@@ -95,8 +107,12 @@ boundary: another process's data object).
   objects whose media count `GetData` calls and releases; Windows CI is the check of record. Cases:
   `TextHover_AnswersCopyOrLink_ReadsNothing`, `TextDrop_PrefersUrlW_PostsExactUtf8_ReleasesMedium`,
   `TextDrop_UnicodeTextOnly`, `FilesAndTextOffered_IsAFileDrop`, `TextDrop_Blocked_ReadsNothing_AnswersNone`,
-  `TextDrop_BadMedium_PostsNothing` (non-HGLOBAL, null handle, failed GetData, lone surrogate, empty), `TextDrop_Oversize_
-  CutAt64KiB_Truncated`, `OnlyAnsiOrHtmlOffered_IsRefused`, `TextDrop_FromOtherThread_IsIgnored`, `TextHover_PostsNoFileSeam`.
+  `TextDrop_MoveOnlySource_ReadsNothing_AnswersNone`, `TextDrop_BadMedium_PostsNothing` (non-HGLOBAL, null handle, failed
+  GetData, lone surrogate, `GlobalSize` 0 as the empty block, a first-unit NUL as the block with no text),
+  `TextDrop_Oversize_CutAt64KiB_Truncated`, `TextDrop_SurrogatePairAtCap_FirstChunkTruncated`,
+  `TextDrop_NulTerminatedUrlInOversizedBlock_ExactUrlNotTruncated`, `OnlyAnsiOrHtmlOffered_RefusedAndReadsNothing` (no
+  `CF_HDROP` read either), `DropWithNoPrecedingEnter_IsClassifiedAtDrop`, `TextDrop_FromOtherThread_IsIgnored`,
+  `TextHover_PostsNoFileSeam`, `TextDrop_PostsNoLeave`.
 - **Seam to view** (already covered): item 02's bucket-E cases `TextDropThroughSeam_*` exercise `PostLinkTextDrop` through the
   gesture; no new bucket-E case, because a real OLE drag cannot be automated (DEF-05).
 - **Fuzz:** N/A — no new parser; `DecodeUtf16TextBlock` and the split are already fuzzed (`fuzz_dropped_text`).
@@ -114,9 +130,9 @@ boundary: another process's data object).
 - **1.** Drag the address-bar link of a Jira issue from Chrome onto the Smatchet window and release => a `Links: …` view opens in a new pane and the toast names the issue and your site.
 - **2.** Repeat from Edge and from Firefox => the same result in each.
 - **3.** Select a sentence that mentions `BLOOP-109` (a project you have opened) in a chat window or web page, drag it onto the window => the view opens for the key.
-- **4.** Open any dialog in Smatchet, then drag a Jira link over the window => the cursor shows "no drop" and nothing happens on release.
+- **4.** Drag a link to an Atlassian Cloud site you have not set up onto the window so that the **Open Jira links** dialog shows, then drag a second Jira link over the window => the cursor shows "no drop" and releasing it does nothing.
 - **5.** Drag a link to a non-Jira page onto the window => nothing opens and no "File not opened" message appears.
-- **6.** Drag a file from Explorer onto a Plan Docs viewer or a drop zone => it behaves as before this change.
+- **6.** Drag a `.md` file from Explorer onto the window => it opens in the Plan Docs viewer; drag a `.png` => the "File not opened" notice appears (both as before this change).
 
 ## Open questions
 

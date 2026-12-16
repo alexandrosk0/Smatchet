@@ -7,9 +7,9 @@ Implements `1-specification.md`. Builds on S6b's `Win32FileDropTarget` (merged a
 
 Three changes, smallest first:
 
-1. **A pure decision unit** (`DroppedTextPure`, Core root, no Win32, built and unit-tested on Linux) gains the two
-   decisions the COM shell would otherwise make inline: which text format to read (`ChooseTextFormat`) and what a hover
-   answers (`DecideHover`). `ChooseDropKind`, `ChooseDropEffect` and `DecodeUtf16TextBlock` already exist and are tested
+1. **A pure decision unit** (`DroppedTextPure`, Core root, no Win32, built and unit-tested on Linux) gains the three
+   decisions the COM shell would otherwise make inline: which text format to read (`ChooseTextFormat`), what a hover
+   answers and which file-seam call it makes (`DecideHover`), and what a drop reads, answers and calls (`DecideDrop`). `ChooseDropKind`, `ChooseDropEffect` and `DecodeUtf16TextBlock` already exist and are tested
    (item 02, C2).
 2. **The OLE target** (`Win32FileDropTarget`) learns the text kind. The file path is not touched. The sink grows two
    members, `Text` and `TextBlocked`.
@@ -30,20 +30,38 @@ enum class TextFormat : unsigned char { None, UrlW, UnicodeText };
 // UniformResourceLocatorW when offered (one URL, no markup), else CF_UNICODETEXT, else None.
 TextFormat ChooseTextFormat(bool hasUrlW, bool hasUnicodeText);
 
+// The one call a step makes into the file-drop seam (Ui/SmatchetFileDrop.h): nothing, a hover point, or a leave.
+enum class FileSeamCall : unsigned char { None, Over, Leave };
+
 struct HoverDecision {
-    std::uint32_t Effect = 0;   // the effect to answer: 0 (none), kEffectCopy or kEffectLink
-    bool PostFileHover = false; // true only for a file drop that answers copy
+    std::uint32_t Effect = 0; // the effect to answer: 0 (none), kEffectCopy or kEffectLink
+    FileSeamCall Seam = FileSeamCall::None;
 };
 
-// What a hover (enter or over) answers. kind from ChooseDropKind; allowed is the source's effect mask.
-// Files: copy when allowed, post the hover. Text: copy else link when textAcceptable, no file hover.
-// None kind, or text while !textAcceptable, answers 0 and posts nothing.
+// What a hover (enter or over) answers and which seam call it makes. kind from ChooseDropKind; allowed is the
+// source's effect mask. Files: copy when allowed (Over), else none (Leave). The none kind: none (Leave), as today.
+// Text: copy else link while textAcceptable, else none; never a seam call, so no file outline or stray leave.
 HoverDecision DecideHover(DropKind kind, std::uint32_t allowed, bool textAcceptable);
+
+enum class DropRead : unsigned char { None, Files, Text };
+
+struct DropDecision {
+    DropRead Read = DropRead::None; // which GetData the drop makes, if any
+    std::uint32_t Effect = 0;       // the effect to answer when the read yields something (0 when Read is None)
+    FileSeamCall SeamAfter = FileSeamCall::None; // the call that ends the gesture: Leave for files and none, None for text
+};
+
+// What a drop does. Files: read only when copy is offered (today's rule), answer copy, end with Leave. Text: read only
+// while textAcceptable and ChooseDropEffect(offered, Text) != 0, answer that effect, no seam call. The none kind reads
+// nothing, answers none and ends with Leave (the hover it may have started still ends).
+DropDecision DecideDrop(DropKind kind, std::uint32_t offered, bool textAcceptable);
 ```
 
-`ChooseDropEffect` stays the single owner of "copy, else link, never move"; `DecideHover` calls it. `DecideHover` for
-`DropKind::Files` is exactly today's `Hover` logic (copy allowed → copy and post, else none), so the file behaviour is
-pinned by a table that includes the cases S6b's doctests already cover.
+`ChooseDropEffect` stays the single owner of "copy, else link, never move"; both decisions call it. For
+`DropKind::Files` they reproduce today's `Hover` and `Drop` logic exactly (copy offered → copy; the seam calls are `Over`
+at hover and `Leave` at the end of a drop), so the file behaviour is pinned by a table that includes the cases S6b's
+doctests already cover. Putting the seam call in the decision, not in the shell, is what lets the Linux table reach the
+"text posts no leave" rule (spec B3.5).
 
 ### C2. The OLE target (`Win32FileDropTarget.{h,cpp}`)
 
@@ -65,21 +83,26 @@ host keep working.
 - **Formats.** `UniformResourceLocatorW` is `RegisterClipboardFormatW(L"UniformResourceLocatorW")`, registered once when the
   target is installed and stored in the installed entry (a failed registration installs nothing for text; files still
   work).
-- **Enter.** `QueryGetData` for `CF_HDROP`, then `UniformResourceLocatorW`, then `CF_UNICODETEXT`, each with
-  `TYMED_HGLOBAL`, short-circuiting; the three offers feed `ChooseDropKind`; the kind is cached for the drag. No data is
-  read. Then the hover step below.
+- **Enter.** A helper `ClassifyOffer(data)` makes `QueryGetData` for `CF_HDROP`, then `UniformResourceLocatorW`, then
+  `CF_UNICODETEXT`, each with `TYMED_HGLOBAL`, short-circuiting, and returns the kind from `ChooseDropKind` plus which text
+  format is offered. The kind is cached for the hover (`kind_` replaces `hasFiles_`); no data is read. Then the hover step.
 - **Over / enter hover.** `DecideHover(kind, *effect, textAcceptable)` where `textAcceptable = sink_.Text &&
   !(sink_.TextBlocked && sink_.TextBlocked())`, re-evaluated at every call (the flag can change while the pointer is held
   over the window). Effect answered is the decision's. A file kind and the none kind keep today's calls exactly (`Over` when
   copy is answered, else `Leave`); a text kind makes no call into the file seam at all.
-- **Drop, text kind.** Re-check `textAcceptable`; none → effect none, read nothing. Else `ChooseTextFormat` over the
-  cached offer; one `GetData` for it (timed, with the same slow-source log as files); `TYMED_HGLOBAL` and a non-null handle
-  required; `GlobalSize` read once (0 refuses); `GlobalLock` through the existing RAII guard; `DecodeUtf16TextBlock(bytes,
-  min(size, kMaxDropTextBlockBytes), …)`; `truncatedAtSource = decodeTruncated || size > kMaxDropTextBlockBytes`; empty or
-  failed decode posts nothing (log: byte counts only). Non-empty → `sink_.Text(std::move(utf8), truncated)` and the answer
-  `ChooseDropEffect(offered, Text)`.
-- **File drop, enter, leave, install, remove, thread rule, elevated rule**: unchanged. `CallLeave` for a text kind is never
-  made, so the file seam sees no stray leave.
+- **Drop.** Does not rely on the hover cache: it calls `ClassifyOffer(data)` again, so a drop with no preceding enter (as
+  three S6b cases make) is classified like any other. Then `DecideDrop(kind, offered, textAcceptable)`, and:
+  - `Read::Files`: today's `TakePaths` path, edited only to be reached through the decision. The end-of-drop leave follows
+    `SeamAfter` (Leave for files and the none kind, nothing for text) in place of today's unconditional `CallLeave`.
+  - `Read::Text`: `ChooseTextFormat` over the offer; one `GetData` (timed, same slow-source log as files);
+    `TYMED_HGLOBAL` and a non-null handle required; `GlobalSize` read once (0 refuses); the block is locked through the
+    existing RAII guard and `DecodeUtf16TextBlock(bytes, size, …)` gets the **real** size, because the decoder reads at most
+    `min(size, kMaxDropTextBlockBytes)` bytes itself and only judges the cap, a surrogate cut by it and truncation when it
+    sees the real size; `truncatedAtSource` is its `outTruncated` alone. Empty or failed decode posts nothing (log: byte
+    counts only). Non-empty → `sink_.Text(std::move(utf8), truncated)` and the answer is the decision's effect.
+  - `Read::None`: nothing is read and the answer is none.
+- **File drop reading, install, remove, thread rule, elevated rule**: unchanged. The edits to `Drop` are the kind
+  dispatch and the decision-driven leave named above; the hover is the shared step. A text kind never reaches the file seam.
 - **Medium release and exceptions**: the existing `StgMediumGuard` and `Guarded` wrapper cover the new path; no exception
   crosses the COM boundary.
 
@@ -129,6 +152,9 @@ Carried into the plan's verification and the `security-review` pass.
 - **No Windows build here.** The authoring tier is the Linux build of the pure unit and its tests plus a syntax-level read
   of the Windows files; the Windows doctests (`Win32FileDropTarget.test.cpp`) and the MSVC build run on CI, which is the
   check of record, and the drag itself is manual QA on a Windows machine.
+- **P9 of item 02 is superseded, not carried.** Item 02's C8 proposed refusing a drop of more than 256 files and the
+  pre-Unicode `DROPFILES` form. S6b took the first 256 files instead (`truncateExtra`) and the shared parser reads UTF-16
+  lists only, so it already refuses the old form; this item changes neither.
 - **`Blocked` for files is not added.** Item 02's C8 proposed a sink member that refuses every kind while Core is inside a
   frame. File drops post into a queue (`FileDropRouter`) that is safe at any time, so adding it would change S6b's behaviour
   for no gain; text needs it because `PostLinkTextDrop` is refused mid-frame.

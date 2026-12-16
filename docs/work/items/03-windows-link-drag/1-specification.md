@@ -49,6 +49,10 @@ unknown Atlassian Cloud site asks for consent first, and one toast says what hap
 4. Else the drop is refused (effect none), as today.
 5. No other format is ever read: not `CF_TEXT`, not the ANSI URL format, not `HTML Format`, not
    `FileGroupDescriptorW`, not `text/x-moz-url`.
+6. The kind is worked out again at the drop from the data object (the same three `QueryGetData` calls), so a drop that
+   arrives with no preceding enter is classified like any other. A data object that offers none of the three formats reads
+   nothing at the drop and answers none (today the target would try `CF_HDROP` anyway; this is the one deliberate change
+   to the file path's edge, A8).
 
 ### B2. While the pointer is over the window
 
@@ -62,12 +66,13 @@ unknown Atlassian Cloud site asks for consent first, and one toast says what hap
 ### B3. At the drop
 
 1. A file drop: unchanged.
-2. A text drop: if `LinkTextDropAcceptable()` no longer holds, nothing is read and the answer is none. Otherwise one
-   `GetData` for `UniformResourceLocatorW` when offered, else `CF_UNICODETEXT`; the medium must be `TYMED_HGLOBAL` and
+2. A text drop: if `LinkTextDropAcceptable()` no longer holds, or the source allows neither copy nor link, nothing is read
+   and the answer is none. Otherwise one `GetData` for `UniformResourceLocatorW` when offered, else `CF_UNICODETEXT`; the medium must be `TYMED_HGLOBAL` and
    non-null and is released on every path.
-3. The block is decoded as UTF-16 (at most 65,536 units read, stops at the first NUL, no terminator needed, a lone
-   surrogate refuses the whole text) and cut to 64 KiB of UTF-8 on a code-point boundary. Anything cut sets
-   `truncatedAtSource`.
+3. The block is decoded as UTF-16 by the shared decoder, given the block's real size (at most 65,536 units read, stops at
+   the first NUL, no terminator needed, a high surrogate the cap cuts in half is dropped, any other lone surrogate refuses
+   the whole text) and cut to 64 KiB of UTF-8 on a code-point boundary. `truncatedAtSource` is the decoder's own flag: it
+   is set only when text was actually cut, so a short NUL-terminated URL in an oversized block is not truncated.
 4. Non-empty text goes to `PostLinkTextDrop` and the answer is copy (else link). Empty or undecodable text is dropped,
    the answer is none, and a log line names byte counts only, never the text.
 5. A drop always ends the hover; a text drop posts no hover or leave to the file seam.
@@ -94,17 +99,21 @@ UI thread only; a call from another thread is ignored.
   the exact UTF-8 and `truncatedAtSource == false`; the effect answered is copy.
 - **A3** A data object offering `CF_HDROP` and text is a file drop: `Drop` gets the paths, `Text` is not called.
 - **A4** A text drop while the text slot is not acceptable answers none at enter, over and drop, and reads nothing.
-- **A5** A source that allows only link gets link for text and none for files; one that allows only move gets none.
+- **A5** A source that allows only link gets link for text and none for files; one that allows only move gets none, at
+  hover and at the drop (at the drop a move-only source's data is not read at all).
 - **A6** A non-`TYMED_HGLOBAL` medium, a null handle, a failed `GetData`, a lone surrogate, an empty text and a block with
   no text each post nothing, answer none and release the medium.
-- **A7** A block larger than the read cap posts the first 64 KiB of UTF-8 with `truncatedAtSource == true`.
-- **A8** `CF_TEXT`, the ANSI URL format and `HTML Format` alone are refused (nothing read).
+- **A7** A block larger than the read cap posts the first 64 KiB of UTF-8 with `truncatedAtSource == true`, also when a
+  surrogate pair straddles the cap (the cut high surrogate is dropped); a NUL-terminated URL inside an oversized block
+  posts exactly that URL with `truncatedAtSource == false`.
+- **A8** `CF_TEXT`, the ANSI URL format and `HTML Format` alone are refused: nothing is read at hover or at the drop,
+  including no `CF_HDROP` read.
 - **A9** A call from another thread answers none and reads nothing.
 - **A10** The pure unit passes its table on Linux: kind choice, hover decision, text-format choice and effect choice for
   every combination of offered formats, allowed effects and blocked flags.
 - **A11** The file-drop cases of S6b (`Win32FileDropTarget.test.cpp`) pass unchanged.
 - **A12** Manual: dragging a Jira link from Chrome, Edge and Firefox onto the window opens the view; the cursor refuses
-  while a modal is open (QA).
+  while the consent dialog is open (QA).
 
 ## Open questions handed to design
 
