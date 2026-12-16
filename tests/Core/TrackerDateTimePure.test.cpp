@@ -598,3 +598,32 @@ TEST_CASE("ConvertToUtcWall — an impossible month or day is refused and left u
     CHECK(TrackerDateTimePure::ConvertToUtcWall(leapDay));
     CHECK(((leapDay.Day == 29) && (leapDay.Hour == 8) && (leapDay.OffsetSec == 0)));
 }
+
+TEST_CASE("InitFullPickerWorking — a zoned seed starts in UTC, a seed that cannot convert starts on today") {
+    ParsedJiraDateTime w;
+    int vy = 0;
+    int vm = 0;
+    bool text = true;
+    TrackerDateTimePure::InitFullPickerWorking("2026-03-01T01:30:00.000+0200", false, w, vy, vm, text);
+    CHECK_FALSE(text);
+    CHECK(((w.Year == 2026) && (w.Month == 2) && (w.Day == 28) && (w.Hour == 23) && (w.Minute == 30)));
+    CHECK(w.OffsetSec == 0);
+    CHECK(((vy == 2026) && (vm == 2))); // the view follows the converted date
+
+    // A month that does not exist cannot be converted; its +0200 must not survive into the written value.
+    TrackerDateTimePure::InitFullPickerWorking("2026-13-01T10:20:30+0200", false, w, vy, vm, text);
+    CHECK_FALSE(text);
+    CHECK(w.OffsetSec == 0);
+    CHECK_FALSE(w.HasTimeZoneSuffix);
+    CHECK(((w.Month >= 1) && (w.Month <= 12)));
+    CHECK(vm == w.Month);
+    CHECK(vy == w.Year);
+    ParsedJiraDateTime noSuchDay;
+    TrackerDateTimePure::InitFullPickerWorking("2026-02-30T10:20:30+0200", false, noSuchDay, vy, vm, text);
+    CHECK(noSuchDay.OffsetSec == 0);
+    CHECK(((noSuchDay.Day >= 1) && (noSuchDay.Day <= 31)));
+
+    // Date-only seeds and unparseable text are left to InitDatePickerWorking.
+    TrackerDateTimePure::InitFullPickerWorking("not a date", false, w, vy, vm, text);
+    CHECK(text);
+}

@@ -509,18 +509,30 @@ FreeWidget FreeWidgetFor(const TrackerField& field) {
     return FreeWidget::Plain;
 }
 
+// Whether an empty value may be written to `field`: the rule Delete / Ctrl+X use (summary, project, status, issue type
+// and required fields keep their value; the tracker would reject every row).
+bool ClearAllowed(const TrackerField& field) {
+    std::vector<std::string> unused;
+    return smatchet::grid::paste::ResolveCellClear(field, unused) == smatchet::grid::paste::ClearVerdict::Clearable;
+}
+
 // Hint of the plain text box (text and number fields).
 const char* FreeValueHint(const TrackerField& field) {
+    const bool clears = ClearAllowed(field);
     if (field.Family == TrackerFieldFamily::Number) {
-        return "Number (empty clears)"; // source text: SmatchetInput translates the hint
+        // source texts: SmatchetInput translates the hint
+        return clears ? "Number (empty clears)" : "Number (required)";
     }
-    return "Text (empty clears)";
+    return clears ? "Text (empty clears)" : "Text (required)";
 }
 
 // What the typed text means for `field` on a row that holds `current`, in the form the editors queue; false when it
 // does not read as the field's kind. The paste reader, so a typed value and a pasted one parse alike.
 bool ReadFreeValue(const TrackerField& field, const std::string& text, const std::string& current,
                    std::vector<std::string>& out) {
+    if (TrimCopy(text).empty() && !ClearAllowed(field)) {
+        return false; // an empty value would clear a field that must keep one
+    }
     smatchet::grid::paste::PasteValueInput in;
     in.Text = text;
     in.Current = current;
@@ -621,8 +633,8 @@ void DrawDateValue(PopupEnv& e, bool isDateTime) {
     std::string sample;
     const bool haveSample = FirstSampleValue(req, sample);
     std::string picked;
-    const TrackerDateTimeFieldEditor::FullPickerOutcome outcome =
-        TrackerDateTimeFieldEditor::DrawFullDateTimePicker(sample, isDateTime, ImGui::IsWindowAppearing(), picked);
+    const TrackerDateTimeFieldEditor::FullPickerOutcome outcome = TrackerDateTimeFieldEditor::DrawFullDateTimePicker(
+        sample, isDateTime, ImGui::IsWindowAppearing(), picked, ClearAllowed(req.Field));
     if (!haveSample && outcome != TrackerDateTimeFieldEditor::FullPickerOutcome::Cancel) {
         return; // every row was skipped: there is nothing to write, only Cancel does anything
     }
@@ -672,7 +684,7 @@ void DrawDurationValue(PopupEnv& e) {
     if (explicitSubmit && !parsed.Ok && !parsed.Empty) {
         RequestDurationFieldRefocus(kLabel); // Enter on text that does not read: keep the caret in the box
     }
-    FreeAction action = DrawFreeButtons(valid, /*withClear=*/true);
+    FreeAction action = DrawFreeButtons(valid, /*withClear=*/ClearAllowed(req.Field));
     if (explicitSubmit && valid) {
         action = FreeAction::Apply;
     }
@@ -695,8 +707,10 @@ void DrawPlainValue(PopupEnv& e) {
     const SmatchetInput::TextResult typed = SmatchetInput::Text("##bulk_free_value", req.FreeText, options);
     const bool valid = reads();
     if (haveSample && !valid) {
+        const bool emptyRequired = TrimCopy(req.FreeText).empty() && !ClearAllowed(req.Field);
         smatchet::ui::DrawInlineTextErrorBelowRect(
-            SmatchetLocalization::T("grid.bulk.free_invalid", "Not a valid value for this field."),
+            emptyRequired ? SmatchetLocalization::T("grid.bulk.free_required", "This field can't be empty.")
+                          : SmatchetLocalization::T("grid.bulk.free_invalid", "Not a valid value for this field."),
             ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
         ImGui::Dummy(ImVec2(0.0f, ImGui::GetTextLineHeightWithSpacing())); // the overlay takes no layout room
     }

@@ -290,6 +290,19 @@ void InitDatePickerWorking(const std::string& currentValue, bool isDateOnly, Par
     }
 }
 
+void InitFullPickerWorking(const std::string& currentValue, bool isDateOnly, ParsedJiraDateTime& working, int& viewYear,
+                           int& viewMonth, bool& forceTextMode) {
+    InitDatePickerWorking(currentValue, isDateOnly, working, viewYear, viewMonth, forceTextMode);
+    if (isDateOnly || forceTextMode) {
+        return;
+    }
+    if (!ConvertToUtcWall(working)) {
+        working = TodayUtcParsed(true);
+    }
+    viewYear = working.Year;
+    viewMonth = working.Month;
+}
+
 DateTimeCommitPlan PlanDateTimeCommit(bool applyPressed, bool clearPressed, bool isDateOnly,
                                       ParsedJiraDateTime& working, const std::string& currentValue) {
     DateTimeCommitPlan plan;

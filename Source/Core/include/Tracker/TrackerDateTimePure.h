@@ -130,6 +130,17 @@ bool ParseFriendlyTime(const std::string& s, int& outH, int& outM);
 void InitDatePickerWorking(const std::string& currentValue, bool isDateOnly, ParsedJiraDateTime& working, int& viewYear,
                            int& viewMonth, bool& forceTextMode);
 
+/**
+ * Seeds the full date-time picker, whose time is labelled UTC: InitDatePickerWorking, then a zoned seed is
+ * rewritten as the same instant in UTC (ConvertToUtcWall). A date-time seed that parses but names a date that
+ * does not exist (`2026-13-01T10:20:30+0200`) cannot be converted, and keeping it would write its retained
+ * zone offset to every row, so it is dropped and the picker starts on today (UTC) like an empty seed. (A day
+ * that does not exist in a real month, `2026-02-30`, is clamped by InitDatePickerWorking first and converts.)
+ * `isDateOnly` seeds and the raw-ISO fallback (`forceTextMode`) are left as InitDatePickerWorking made them.
+ */
+void InitFullPickerWorking(const std::string& currentValue, bool isDateOnly, ParsedJiraDateTime& working, int& viewYear,
+                           int& viewMonth, bool& forceTextMode);
+
 /** Decision output of PlanDateTimeCommit: whether to queue, and the values to queue. */
 struct DateTimeCommitPlan {
     bool Queue = false;

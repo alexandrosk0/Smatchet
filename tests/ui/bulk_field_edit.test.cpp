@@ -1681,6 +1681,19 @@ static void RegisterTypedValues(ImGuiTestEngine* engine) {
             IM_CHECK_NO_RET(FieldOf(*env.App, id, "summary") == "Renamed in bulk");
         }
 
+        // Summary must keep a value (what Delete refuses to empty): an empty box leaves Apply off and Enter writes
+        // nothing.
+        callsBefore = env.Fake->UpdateIssueFieldsCallCount();
+        BULK_REQUIRE(OpenBulkPopup(ctx, "Summary", 5, 2, kSummaryKey));
+        IM_CHECK_NO_RET(PopupItemDisabled(ctx, PickApplyRef()));
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(g_ui.bulkEditPopupRequest.Active);
+        IM_CHECK_NO_RET(env.Fake->UpdateIssueFieldsCallCount() == callsBefore);
+        ctx->ItemClick(PickCancelRef().c_str());
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(!g_ui.bulkEditPopupRequest.Active);
+
         // Date: the cell editor's own picker. Its Apply stays off while the typed date does not read.
         BULK_REQUIRE(RunCommand(ctx, env.App, "view.update",
                                 {{"fields", nlohmann::json::array({"priority", "summary", "duedate"})}})
