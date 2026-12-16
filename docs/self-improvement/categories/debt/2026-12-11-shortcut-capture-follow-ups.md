@@ -14,6 +14,12 @@ The shortcut-capture PR (INPUT_UX_AUDIT #78 and #81) left these, found by its co
   Keybindings editor has `ResetKeybindingsCaptureState` for this, the Whisper page has no counterpart.
 - **Per-row Reset** writes the default combos without the capture-time conflict question, so a default combo the
   user moved to another action comes back as a conflict that only the table-wide line reports.
+- **Jira link paste ignores an armed capture** (#2719, found by reading the code, not reproduced).
+  `noteLinkGesturePasteChord` (`SmatchetLinkGestureUi.cpp`) does not check `HotkeyCaptureArmedRecently()`, so Ctrl+V
+  pressed to bind it, with Jira links on the clipboard, can also open a "Links" view. Shift+Insert does the same.
+- **The conflict question does not know the grid's fixed keys.** `FindKeybindingConflict` sees only the bindings
+  table. The grid's own chords (`SmatchetActiveProjectGridKeys.cpp`: Ctrl+X, Ctrl+Y, Ctrl+Space and others) are
+  hard-coded, so a command can be bound to Ctrl+X with no question, and with the grid focused both run.
 - **Bucket-E gaps.** No UI test covers the Undo toast after Clear or "x", the per-row Reset button, or the Whisper
   capture refusing a bare key / Shift-only combo (only the pure `IsAcceptableGlobalHotkey` and
   `RestoreRemovedHotkeys` are unit-tested). Also uncovered: Ctrl+Z pressed to bind it while an undoable toast is
