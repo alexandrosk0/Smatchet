@@ -312,14 +312,25 @@ elif [ -n "$repo_root" ]; then
         if command -v clang-format >/dev/null 2>&1; then
             ci_cpp_files=()
             for ci_f in ${ci_files[@]+"${ci_files[@]}"}; do
-                [[ "$ci_f" =~ ^(Source|tests)/.*\.(c|cc|cpp|cxx|h|hpp|hxx)$ ]] && ci_cpp_files+=("$ci_f")
+                # Prefix by glob, extension by regex: an ERE `.` matches no
+                # invalid-UTF-8 byte in a UTF-8 locale, so `^(Source|tests)/.*`
+                # silently dropped a Latin-1 name.
+                if [[ "$ci_f" == Source/* || "$ci_f" == tests/* ]] \
+                   && [[ "$ci_f" =~ \.(c|cc|cpp|cxx|h|hpp|hxx)$ ]]; then
+                    ci_cpp_files+=("$ci_f")
+                fi
             done
             if [ "${#ci_cpp_files[@]}" -gt 0 ]; then
                 ci_fmt_bad=0
                 ci_fmt_note=""
                 if command -v git-clang-format >/dev/null 2>&1; then
                     ci_fmt_rc=0
-                    ( cd "$repo_root" && git clang-format --diff "$ci_base" HEAD -- "${ci_cpp_files[@]}" ) \
+                    # core.quotePath=false reaches git-clang-format's own `git
+                    # diff-tree`: it parses the `+++ b/<name>` headers, and a
+                    # C-quoted non-ASCII header read as "no modified files" (exit
+                    # 0, a silent pass). A newline in a name stays quoted there
+                    # whatever the setting, an upstream limit of the tool.
+                    ( cd "$repo_root" && git -c core.quotePath=false clang-format --diff "$ci_base" HEAD -- "${ci_cpp_files[@]}" ) \
                         >/dev/null 2>&1 || ci_fmt_rc=$?
                     [ "$ci_fmt_rc" -eq 1 ] && ci_fmt_bad=1
                 else
