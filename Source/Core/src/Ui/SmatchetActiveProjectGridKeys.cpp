@@ -3,12 +3,13 @@
 // (the per-cell draw and the mouse gesture) does not grow past its cap.
 //
 // The grid keeps an ACTIVE CELL, the pair (issue id, field id) in SpreadsheetState, and a cell range. The arrow keys,
-// Home / End, Ctrl+Home / Ctrl+End and PageUp / PageDown move the active cell (Shift extends the range); the math is
-// the pure smatchet::grid::cursor header, tested in bucket A. Slice S2 adds the keys that start and end an edit: F2,
-// Enter and a typed character open the active cell's editor; an inline editor that ended on Enter / Tab leaves a
-// GridEditExit that moves the active cell (read-only cells skipped). Slice S3 adds Ctrl+Z, which undoes the pane's
-// newest grid edit. Slice S4 adds Ctrl+V (paste) and Ctrl+D (fill down), and runs the bulk command an editor's
-// Ctrl+Enter or the cell menu left (SmatchetActiveProjectGridPaste.cpp).
+// Home / End, Ctrl+Home / Ctrl+End and PageUp / PageDown move the active cell, Ctrl+arrow jumps to that edge of the
+// grid (Shift extends the range) and Ctrl+Space selects the active column; the math is the pure smatchet::grid::cursor
+// header, tested in bucket A. Slice S2 adds the keys that start and end an edit: F2, Enter and a typed character open
+// the active cell's editor; an inline editor that ended on Enter / Tab leaves a GridEditExit that moves the active
+// cell (read-only cells skipped). Slice S3 adds Ctrl+Z, which undoes the pane's newest grid edit; Ctrl+Y and
+// Ctrl+Shift+Z redo it. Slice S4 adds Ctrl+V (paste) and Ctrl+D (fill down), Delete (clear) and Ctrl+X (copy, then
+// clear), and runs the bulk command an editor's Ctrl+Enter or the cell menu left (SmatchetActiveProjectGridPaste.cpp).
 
 #include "SmatchetUI.h"
 #include "SmatchetActiveProjectGridIds.h"
@@ -58,20 +59,26 @@ const CursorKey kCursorKeys[] = {
     {ImGuiKey_PageUp, cursor::Move::PageUp},  {ImGuiKey_PageDown, cursor::Move::PageDown},
 };
 
-// The move a pressed key stands for under the held modifiers; false when the chord is not a cursor move (Ctrl+arrow,
+// The cursor keys that also move with Ctrl held: Home / End to the first / last cell of the grid, an arrow to that edge
+// of its row or column.
+const CursorKey kCtrlCursorKeys[] = {
+    {ImGuiKey_Home, cursor::Move::Top},          {ImGuiKey_End, cursor::Move::Bottom},
+    {ImGuiKey_UpArrow, cursor::Move::ColumnTop}, {ImGuiKey_DownArrow, cursor::Move::ColumnBottom},
+    {ImGuiKey_LeftArrow, cursor::Move::Home},    {ImGuiKey_RightArrow, cursor::Move::End},
+};
+
+// The move a pressed key stands for under the held modifiers; false when the chord is not a cursor move (Ctrl+PageUp,
 // anything with Alt: those belong to other handlers).
 bool ResolveMove(const CursorKey& k, bool ctrl, bool alt, cursor::Move* out) {
     if (alt) {
         return false;
     }
     if (ctrl) {
-        if (k.Key == ImGuiKey_Home) {
-            *out = cursor::Move::Top;
-            return true;
-        }
-        if (k.Key == ImGuiKey_End) {
-            *out = cursor::Move::Bottom;
-            return true;
+        for (const CursorKey& jump : kCtrlCursorKeys) {
+            if (jump.Key == k.Key) {
+                *out = jump.Plain;
+                return true;
+            }
         }
         return false;
     }
@@ -246,33 +253,90 @@ void ApplyCursorMoveKeys(ActiveProjectDrawCtx& ctx, const GridShownRowIds& shown
     }
 }
 
-// Ctrl+Z, Ctrl+V and Ctrl+D on the grid. True when the chord was one of them and was acted on (the key is spent).
-bool ApplyGridChords(ActiveProjectDrawCtx& ctx, bool shift, bool ctrl, bool alt) {
-    if (!ctrl || shift || alt) {
+// Ctrl+Z undoes this pane's newest grid edit; Ctrl+Y and Ctrl+Shift+Z redo the newest undone one. A live undo toast
+// owns the exact chord Ctrl+Z (it resolves at the end of the frame and undoes the edit it belongs to), so the grid
+// undoes only when there is none; redo is the grid's alone.
+bool ApplyUndoRedoKeys(ActiveProjectDrawCtx& ctx, bool shift, bool ctrl, bool alt) {
+    if (!ctrl || alt) {
         return false;
     }
-    SpreadsheetState& gs = ctx.pane.gridState;
-    if (ImGui::IsKeyPressed(ImGuiKey_Z, ImGuiInputFlags_None)) {
-        // Ctrl+Z undoes this pane's newest grid edit. A live undo toast owns the shortcut (it resolves at the end of
-        // the frame and undoes the edit it belongs to), so the grid acts only when there is none.
-        if (SmatchetToastManager::Instance().LiveUndoableCount() != 0) {
-            return false;
-        }
-        UndoNewestGridEntry(ctx.app, ctx.d, ctx.pane.id);
+    const bool z = ImGui::IsKeyPressed(ImGuiKey_Z, ImGuiInputFlags_None);
+    if ((z && shift) || (!shift && ImGui::IsKeyPressed(ImGuiKey_Y, ImGuiInputFlags_None))) {
+        RedoNewestGridEntry(ctx.app, ctx.d, ctx.pane.id);
         return true;
     }
-    GridBulkCommand command = GridBulkCommand::None;
-    if (ImGui::IsKeyPressed(ImGuiKey_V, ImGuiInputFlags_None)) {
-        command = GridBulkCommand::Paste;
-    } else if (ImGui::IsKeyPressed(ImGuiKey_D, ImGuiInputFlags_None)) {
-        command = GridBulkCommand::FillDown;
+    if (!z || SmatchetToastManager::Instance().LiveUndoableCount() != 0) {
+        return false;
     }
+    UndoNewestGridEntry(ctx.app, ctx.d, ctx.pane.id);
+    return true;
+}
+
+// Ctrl+X's copy half: what Ctrl+C copies, or the active cell when no selection is left (Esc keeps the active cell).
+void CopyForCut(const ActiveProjectDrawCtx& ctx) {
+    const SpreadsheetState& gs = ctx.pane.gridState;
+    GridRectSelection activeCell;
+    activeCell.Active = gs.ActiveRow >= 0 && gs.ActiveCol >= 0;
+    activeCell.AnchorRow = activeCell.ExtentRow = gs.ActiveRow;
+    activeCell.AnchorCol = activeCell.ExtentCol = gs.ActiveCol;
+    CopyGridRectAsTsv(ctx.tickets, ctx.pane.filteredIndices, ctx.columns, ctx.catalogIndex,
+                      gs.RectSel.HasAnySelection() ? gs.RectSel : activeCell);
+}
+
+// The bulk command a key press stands for: Ctrl+V pastes, Ctrl+D fills down, Ctrl+X cuts and Delete clears.
+// `deleteTaken`: a focused control (a facet chip) has its own use for Delete.
+GridBulkCommand BulkCommandFromKeys(const ActiveProjectDrawCtx& ctx, bool shift, bool ctrl, bool alt,
+                                    bool deleteTaken) {
+    if (shift || alt) {
+        return GridBulkCommand::None;
+    }
+    if (!ctrl) {
+        return !deleteTaken && ImGui::IsKeyPressed(ImGuiKey_Delete, false) ? GridBulkCommand::Clear
+                                                                           : GridBulkCommand::None;
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_V, ImGuiInputFlags_None)) {
+        return GridBulkCommand::Paste;
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_D, ImGuiInputFlags_None)) {
+        return GridBulkCommand::FillDown;
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_X, false)) {
+        CopyForCut(ctx);
+        return GridBulkCommand::Clear;
+    }
+    return GridBulkCommand::None;
+}
+
+// The undo / redo and bulk-command chords of the grid. True when a key was one of them and was acted on (it is spent).
+bool ApplyGridChords(ActiveProjectDrawCtx& ctx, bool shift, bool ctrl, bool alt, bool deleteTaken) {
+    if (ApplyUndoRedoKeys(ctx, shift, ctrl, alt)) {
+        return true;
+    }
+    const GridBulkCommand command = BulkCommandFromKeys(ctx, shift, ctrl, alt, deleteTaken);
     if (command == GridBulkCommand::None) {
         return false;
     }
+    SpreadsheetState& gs = ctx.pane.gridState;
     gs.ClearBulkCommand();
     gs.BulkCommand = command;
     RunGridBulkCommand(ctx);
+    return true;
+}
+
+// Ctrl+Space selects the active cell's column over every shown row; the active cell and the scroll position stay.
+bool SelectActiveColumn(SpreadsheetState& gs, const GridShownRowIds& shownIds, const GridDrawnColumnFieldIds& columnIds,
+                        int rowCount, int colCount, std::uint64_t sig, bool shift, bool ctrl, bool alt) {
+    if (!ctrl || shift || alt || !ImGui::IsKeyPressed(ImGuiKey_Space, ImGuiInputFlags_None, CursorKeysOwner())) {
+        return false;
+    }
+    if (gs.ActiveCol < 0 || gs.ActiveCol >= colCount) {
+        return false;
+    }
+    GridRectSelection& sel = gs.RectSel;
+    sel.Rows.clear();
+    sel.PrimaryRow = -1;
+    sel.SetRange(0, gs.ActiveCol, rowCount - 1, gs.ActiveCol, rowCount, shownIds, colCount, columnIds);
+    sel.SortSignature = sig;
     return true;
 }
 
@@ -281,6 +345,8 @@ bool ApplyGridChords(ActiveProjectDrawCtx& ctx, bool shift, bool ctrl, bool alt)
 void SmatchetUI::drawActiveProjectGridCursorKeys(ActiveProjectDrawCtx& ctx) {
     GridPane& pane = ctx.pane;
     SpreadsheetState& gs = pane.gridState;
+    const bool deleteTaken = gs.DeleteKeyElsewhere; // set by this frame's draw of the control that has the focus
+    gs.DeleteKeyElsewhere = false;
     // A key-edit request waits a few frames for its cell: the cell may first have to be scrolled into view (the active
     // cell can be off-screen after a re-sort or a mouse scroll), and then be laid out. One no cell took by then is
     // dropped (the cell is read-only or its column is hidden).
@@ -354,7 +420,8 @@ void SmatchetUI::drawActiveProjectGridCursorKeys(ActiveProjectDrawCtx& ctx) {
     const bool shift = ImGuiEffectiveKeyShift();
     const bool ctrl = ImGuiEffectiveKeyCtrl();
     const bool alt = io.KeyAlt;
-    if (ApplyGridChords(ctx, shift, ctrl, alt)) {
+    if (ApplyGridChords(ctx, shift, ctrl, alt, deleteTaken) ||
+        SelectActiveColumn(gs, shownIds, columnIds, rowCount, colCount, sig, shift, ctrl, alt)) {
         return;
     }
     if (!busyLastFrame && RequestEditFromKeys(ctx, columnIds, io, shift, ctrl, alt)) {

@@ -258,6 +258,7 @@ The table below is **auto-generated** by `agents/scripts/core/test-plan-index.sh
 | [`input-ux-w2-dialog-contract-esc-sites`](shipped/input-ux-w2-dialog-contract-esc-sites.md) | 2026-11-27 | Plan — Input UX Wave 2: the four Esc sites the dialog contract left (audit § 4.1, § 3) |
 | [`cache-hardening-followups`](shipped/cache-hardening-followups.md) | 2026-11-30 | cache-hardening follow-ups — priority-icon streaming cap + origin fuzzer + attack-surface entry, cold-start timing + perf map rule, off-UI-thread palette ticket.create (#2580), LocalCacheDb / LocalCacheManager TU splits, TRACE logging pass |
 | [`autonomy-mode`](shipped/autonomy-mode.md) | 2026-12-14 | Plan — Autonomous mode (auto-granted human approvals) |
+| [`input-ux-grid-edit-keys`](shipped/input-ux-grid-edit-keys.md) | 2026-12-14 | Plan — grid edit keys: redo, clear / cut, edge jumps |
 <!-- END auto-plan-index -->
 
 ### Notes

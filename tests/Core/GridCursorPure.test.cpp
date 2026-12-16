@@ -328,3 +328,16 @@ TEST_CASE("RequestKeyEdit: after ClearKeyEdit a key starts fresh") {
     CHECK(st.KeyEditKind == GridEditStart::Typed);
     CHECK(st.KeyEditSeed == "b");
 }
+
+TEST_CASE("Step: ColumnTop / ColumnBottom jump to the edge of the column (Ctrl+Up / Ctrl+Down)") {
+    CHECK(S({3, 2}, Move::ColumnTop) == CellPos{0, 2});
+    CHECK(S({1, 2}, Move::ColumnBottom) == CellPos{kRows - 1, 2});
+    CHECK(S({0, 1}, Move::ColumnTop) == CellPos{0, 1});
+    // Ctrl+Shift+Down grows the range to the last row; the anchor stays.
+    Range range;
+    range.Anchor = CellPos{1, 2};
+    range.Extent = CellPos{1, 2};
+    const Range grown = Extend(range, Move::ColumnBottom, kRows, kCols, 3);
+    CHECK(grown.Anchor == CellPos{1, 2});
+    CHECK(grown.Extent == CellPos{kRows - 1, 2});
+}

@@ -148,9 +148,12 @@ struct PendingFieldEdit {
     /// edit. The commit result folds back into the job, and the row reports through the job's summary toast
     /// instead of one toast per row. Never persisted: an offline-queue replay reports through the replay path.
     std::uint64_t BulkJobId = 0;
-    /// True for the inverse edit an undo queues: its commit pushes no history entry and no second undo toast, and
-    /// its success toast reads "Undone". Never persisted.
+    /// True for the inverse edit an undo queues: its commit pushes no second undo toast, and its success toast reads
+    /// "Undone". Never persisted.
     bool IsUndo = false;
+    /// True for the edit a redo queues: its success toast reads "Redone" and offers Undo. Never persisted. Neither
+    /// an undo's nor a redo's edit ends the pane's redo chain.
+    bool IsRedo = false;
     /// The grid undo history entry (UiDrawSession::gridUndo) this edit belongs to; 0 = not recorded. Stamped when the
     /// entry is pushed so the commit result finds it (an empty display after a clear cannot serve as the marker).
     std::uint64_t UndoEntryId = 0;
@@ -205,8 +208,9 @@ struct PendingBulkConfirm {
     bool OpenPending = false; ///< the dialog was just requested: open it on the next draw
     std::string PaneId;
     std::vector<smatchet::grid::bulk::BulkColumnWrite> Columns;
-    int ToWrite = 0; ///< cells that will be written, as of the request
-    int Skipped = 0; ///< cells that will be left alone, as of the request
+    int ToWrite = 0;     ///< cells that will be written, as of the request
+    int Skipped = 0;     ///< cells that will be left alone, as of the request
+    int NotUndoable = 0; ///< cells whose old value Ctrl+Z could not write back
     smatchet::ui::DialogScopeState Scope;
 };
 
@@ -297,6 +301,7 @@ struct GridUndoContext {
     TrackerField Field;
     AppController* App =
         nullptr; ///< the controller that made the edit; the bulk summary toast's Undo needs it (non-owning)
+    std::uint64_t ToastUndoId = 0; ///< the live toast's Undo button for this entry (0 = none); taken off with it
 };
 
 /// Reusable JQL/filter editor state — buffer + autocomplete bookkeeping for one

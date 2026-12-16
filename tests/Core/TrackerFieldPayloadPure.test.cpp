@@ -525,6 +525,13 @@ TEST_CASE("BuildValue: per-builder dispatch table — one group per scalar field
         CHECK(out.get<std::string>().find("2026-05-31") != std::string::npos);
     }
 
+    SUBCASE("datetime field accepts the stored form an undo writes back") {
+        TrackerField f = MakeField("customfield_when", "datetime");
+        REQUIRE(BuildValue(f, {"2026-05-31T10:15:00.000+0000"}, out, err));
+        CHECK(err.empty());
+        CHECK(out.get<std::string>().find("2026-05-31T10:15:00") == 0);
+    }
+
     SUBCASE("date field rejects invalid value with error") {
         TrackerField f = MakeField("duedate", "date");
         CHECK_FALSE(BuildValue(f, {"not-a-date"}, out, err));
