@@ -69,6 +69,8 @@ run_hook() {
 }
 
 @test "a non-ASCII C++ path triggers the lint gate and reaches clang-format by its exact name" {
+    # The lint gate runs only under `timeout` (stock macOS lacks it: rc-124 skip).
+    command -v timeout >/dev/null 2>&1 || skip "timeout not on PATH"
     commit_file $'Source/Core/src/\303\251.cpp'
     run run_hook
     [ "$status" -eq 1 ]
@@ -78,6 +80,8 @@ run_hook() {
 }
 
 @test "a C++ path holding a newline reaches clang-format as ONE exact argument" {
+    # Argument delivery only: the real git-clang-format cannot format such a
+    # file (git always C-quotes a newline in patch headers), an upstream limit.
     commit_file $'Source/Core/src/a\nb.cpp'
     run run_hook
     [ "$status" -eq 1 ]
@@ -85,6 +89,29 @@ run_hook() {
     # Exactly one NUL-terminated argument, holding the newline.
     [ "$(tr -cd '\0' < "$ARGS" | wc -c)" -eq 1 ]
     [ "$(tr '\0' '|' < "$ARGS")" = $'Source/Core/src/a\nb.cpp|' ]
+}
+
+@test "the REAL git-clang-format flags a misformatted non-ASCII C++ file (no silent pass)" {
+    # git-clang-format parses its own `git diff-tree` patch headers; with
+    # core.quotePath on they arrive C-quoted, it finds "no modified files" and
+    # exits 0 — the stub above cannot see that, so this case runs the real tool.
+    command -v git-clang-format >/dev/null 2>&1 || skip "git-clang-format not installed"
+    command -v clang-format >/dev/null 2>&1 || skip "clang-format not installed"
+    rm -f "$STUB/git-clang-format" "$STUB/clang-format"
+    printf '#!/usr/bin/env bash\nexit 0\n' > "$FIX/agents/scripts/project/test-lint-rules.sh"
+    ( cd "$FIX" && printf 'BasedOnStyle: LLVM\n' > .clang-format && git add -A && git commit -qm style )
+    git -C "$FIX" update-ref refs/remotes/origin/develop HEAD
+    ( cd "$FIX" && mkdir -p Source && printf 'int  x ;\n' > $'Source/\303\251.cpp' && git add -A && git commit -qm bad )
+    run run_hook
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"clang-format reflow"* ]]
+}
+
+@test "a C++ name that is not valid UTF-8 still reaches clang-format in a UTF-8 locale" {
+    commit_file $'Source/\351.cpp'
+    run env LC_ALL=C.UTF-8 bash -c "$(declare -f run_hook); FIX='$FIX' STUB='$STUB' HOOK='$HOOK' run_hook"
+    [ "$status" -eq 1 ]
+    [ "$(tr '\0' '|' < "$ARGS")" = $'Source/\351.cpp|' ]
 }
 
 @test "a non-ASCII doc path triggers the doc checks" {
