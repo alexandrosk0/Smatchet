@@ -116,7 +116,7 @@ sink.Text = [](std::string utf8, bool truncated) { smatchet::ui::PostLinkTextDro
 sink.TextBlocked = []() { return !smatchet::ui::LinkTextDropAcceptable(); };
 ```
 
-`LinkTextDropAcceptable()` reads only plain flags the end of the last Draw wrote and the "inside Draw" mark; it calls no
+`TextBlocked` is `!LinkTextDropAcceptable() || LinkTextPending()`: the second term refuses while a pasted or dropped text waits for the next frame, because the slot keeps the first text (security review, Low). `LinkTextDropAcceptable()` reads only plain flags the end of the last Draw wrote and the "inside Draw" mark; it calls no
 ImGui function, so it is safe from an OLE callback (item 02 decision "Modal predicate read from the OLE callback").
 `MarkdownFileDropCallback` is unchanged: while the OLE target is installed it ignores GLFW drops.
 
@@ -155,6 +155,7 @@ Carried into the plan's verification and the `security-review` pass.
 - **No Windows build here.** The authoring tier is the Linux build of the pure unit and its tests plus a syntax-level read
   of the Windows files; the Windows doctests (`Win32FileDropTarget.test.cpp`) and the MSVC build run on CI, which is the
   check of record, and the drag itself is manual QA on a Windows machine.
+- **More calls into the source process.** An enter makes up to three `QueryGetData` calls (it made one) and a drop three plus one `GetData`; a source that hangs in `QueryGetData` freezes the UI the way a hung `GetData` does, and only `GetData` is timed. Accepted with the same reasoning as files (a browser answers from memory; a hostile native process at the same integrity level has stronger means), recorded in `Spawned.md` as an idea (security review, Low).
 - **P9 of item 02 is superseded, not carried.** Item 02's C8 proposed refusing a drop of more than 256 files and the
   pre-Unicode `DROPFILES` form. S6b took the first 256 files instead (`truncateExtra`) and the shared parser reads UTF-16
   lists only, so it already refuses the old form; this item changes neither.
