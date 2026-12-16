@@ -5,6 +5,7 @@
 #include "Logger.h"
 #include "SmatchetUiSession.h"
 #include "Ui/SmatchetFileDrop.h"
+#include "Ui/SmatchetLinkGesture.h"
 #include "Win32FileDropTarget.h"
 
 // stb_image_write single-TU implementation. Lives here, not in the two boot TUs:
@@ -152,6 +153,12 @@ void InstallFileDrop(GLFWwindow* window) {
     };
     sink.Over = [](float x, float y) { smatchet::ui::PostFileDragOver(x, y); };
     sink.Leave = []() { smatchet::ui::PostFileDragLeave(); };
+    // A dragged link or dragged text goes to the Jira link gesture, as a paste does; the cursor refuses it while the
+    // gesture cannot take it (a dialog is open, a gesture is running, or the window is mid-frame).
+    sink.Text = [](std::string utf8, bool truncatedAtSource) {
+        smatchet::ui::PostLinkTextDrop(std::move(utf8), truncatedAtSource);
+    };
+    sink.TextBlocked = []() { return !smatchet::ui::LinkTextDropAcceptable(); };
     smatchet::InstallFileDropTarget(glfwGetWin32Window(window), std::move(sink));
 #else
     (void)window;

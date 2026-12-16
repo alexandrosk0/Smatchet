@@ -24,6 +24,7 @@
 #include <shellapi.h>
 #include <shlobj.h> // DROPFILES
 
+#include <cstdint>
 #include <cstring>
 #include <functional>
 #include <string>
@@ -66,6 +67,10 @@ struct SinkLog {
     std::vector<std::string> LastPaths;
     float LastX = -1.0f;
     float LastY = -1.0f;
+    bool WithText = true;       // false: the sink has no Text member, as a host from before the text drop has none
+    bool TextIsBlocked = false; // what TextBlocked answers
+    std::vector<std::string> Texts;
+    bool LastTruncated = false;
 
     smatchet::FileDropTargetSink Sink() {
         smatchet::FileDropTargetSink sink;
@@ -81,6 +86,13 @@ struct SinkLog {
             LastY = y;
         };
         sink.Leave = [this]() { ++Leaves; };
+        if (WithText) {
+            sink.Text = [this](std::string text, bool truncated) {
+                Texts.push_back(std::move(text));
+                LastTruncated = truncated;
+            };
+            sink.TextBlocked = [this]() { return TextIsBlocked; };
+        }
         return sink;
     }
 };
@@ -134,6 +146,29 @@ HGLOBAL MakeHdrop(const std::vector<std::wstring>& files, bool terminate = true,
     return block;
 }
 
+/// The UTF-16 units of a wide string.
+std::vector<std::uint16_t> Utf16(const std::wstring& text) {
+    return std::vector<std::uint16_t>(text.begin(), text.end());
+}
+
+/// A UTF-16 text block: `units`, then a terminating NUL when `terminate`, zero-padded to at least `minBytes`.
+HGLOBAL MakeUtf16Block(const std::vector<std::uint16_t>& units, bool terminate = true, std::size_t minBytes = 0) {
+    std::size_t bytes = (units.size() + (terminate ? 1u : 0u)) * sizeof(std::uint16_t);
+    if (bytes < minBytes) {
+        bytes = minBytes;
+    }
+    HGLOBAL block = ::GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes);
+    if (block == nullptr) {
+        return nullptr;
+    }
+    void* p = ::GlobalLock(block);
+    if (p != nullptr && !units.empty()) {
+        std::memcpy(p, units.data(), units.size() * sizeof(std::uint16_t));
+    }
+    ::GlobalUnlock(block);
+    return block;
+}
+
 /// The registered clipboard format browsers use for a dragged link (UTF-16, one URL).
 CLIPFORMAT UrlWFormat() {
     static const CLIPFORMAT format = static_cast<CLIPFORMAT>(::RegisterClipboardFormatW(L"UniformResourceLocatorW"));
@@ -143,8 +178,8 @@ CLIPFORMAT UrlWFormat() {
 /// A data object another process might hand over. GetData hands out `Block` (owned by this object) with
 /// `Releaser` as pUnkForRelease, so ReleaseStgMedium never frees it and the test can count releases.
 /// QueryGetData answers yes for CF_HDROP while OffersFiles, for UniformResourceLocatorW while OffersUrlW and for
-/// CF_UNICODETEXT while OffersUnicodeText; GetData serves only CF_HDROP, and only while OffersFiles (a source that does
-/// not offer a format fails GetData for it, as a real one does).
+/// CF_UNICODETEXT while OffersUnicodeText; GetData serves the block of each offered format (Block, UrlBlock, TextBlock)
+/// and fails for a format the object does not offer, as a real source does.
 class FakeDataObject final : public IDataObject {
   public:
     bool OffersFiles = true;
@@ -153,13 +188,17 @@ class FakeDataObject final : public IDataObject {
     bool FailGetData = false;
     DWORD Tymed = TYMED_HGLOBAL;
     bool NullHandle = false;
-    HGLOBAL Block = nullptr;
+    HGLOBAL Block = nullptr;     // served for CF_HDROP while OffersFiles
+    HGLOBAL UrlBlock = nullptr;  // served for UniformResourceLocatorW while OffersUrlW
+    HGLOBAL TextBlock = nullptr; // served for CF_UNICODETEXT while OffersUnicodeText
     int GetDataCalls = 0;
     CountingReleaser Releaser;
 
     ~FakeDataObject() {
-        if (Block != nullptr) {
-            ::GlobalFree(Block);
+        for (HGLOBAL block : {Block, UrlBlock, TextBlock}) {
+            if (block != nullptr) {
+                ::GlobalFree(block);
+            }
         }
     }
 
@@ -179,12 +218,22 @@ class FakeDataObject final : public IDataObject {
 
     HRESULT STDMETHODCALLTYPE GetData(FORMATETC* format, STGMEDIUM* medium) override {
         ++GetDataCalls;
-        if (FailGetData || format == nullptr || medium == nullptr || format->cfFormat != CF_HDROP || !OffersFiles) {
+        if (FailGetData || format == nullptr || medium == nullptr) {
             return DV_E_FORMATETC;
+        }
+        HGLOBAL served = nullptr;
+        if (OffersFiles && format->cfFormat == CF_HDROP) {
+            served = Block;
+        } else if (OffersUrlW && format->cfFormat == UrlWFormat()) {
+            served = UrlBlock;
+        } else if (OffersUnicodeText && format->cfFormat == CF_UNICODETEXT) {
+            served = TextBlock;
+        } else {
+            return DV_E_FORMATETC; // a source answers GetData only for what its QueryGetData says it offers
         }
         std::memset(medium, 0, sizeof(*medium));
         medium->tymed = Tymed;
-        medium->hGlobal = NullHandle ? nullptr : Block;
+        medium->hGlobal = NullHandle ? nullptr : served;
         medium->pUnkForRelease = &Releaser;
         return S_OK;
     }
@@ -505,43 +554,345 @@ TEST_SUITE("Win32FileDropTarget") {
         });
     }
 
-    // ---- Characterization (work item 03-windows-link-drag, slice S0): what the target does today for a drag that
-    // offers no file list. They pin the behaviour the text-drop slices change on purpose, so the change shows up as a
-    // deliberate edit of these cases and not as a surprise.
+    // ---- Text drops (work item 03-windows-link-drag). A data object that offers UniformResourceLocatorW or
+    // CF_UNICODETEXT and no file list is a text drop: it answers copy (else link), reads nothing while hovering, takes
+    // the text with one GetData at the drop and calls only the sink's Text member, never the file seam.
 
-    TEST_CASE("Characterization: a text-only object answers none and calls Leave at every enter, over and leave") {
-        WithInstalledTarget([](HiddenWindow& window, IDropTarget* target, SinkLog& log) {
+    TEST_CASE("A text drag with no Text sink is refused and makes no file-seam call (the S0 case, now deliberate)") {
+        RunOnFreshThread([]() {
+            smatchet::SetFileDropElevationCheckForTests(&NotElevated);
+            HiddenWindow window;
+            CHECK(window.Hwnd != nullptr);
+            SinkLog log;
+            log.WithText = false;
+            REQUIRE(smatchet::InstallFileDropTarget(window.Hwnd, log.Sink()));
+            IDropTarget* target = static_cast<IDropTarget*>(smatchet::FileDropTargetForTests(window.Hwnd));
+            REQUIRE(target != nullptr);
             const POINTL pt = window.ScreenPoint(10, 10);
             FakeDataObject text;
             text.OffersFiles = false;
             text.OffersUnicodeText = true;
+            text.TextBlock = MakeUtf16Block(Utf16(L"BLOOP-1"));
             DWORD effect = DROPEFFECT_COPY | DROPEFFECT_LINK;
             CHECK(target->DragEnter(&text, 0, pt, &effect) == S_OK);
             CHECK(effect == DROPEFFECT_NONE);
             effect = DROPEFFECT_COPY | DROPEFFECT_LINK;
             CHECK(target->DragOver(0, pt, &effect) == S_OK);
             CHECK(effect == DROPEFFECT_NONE);
-            CHECK(log.Leaves == 2);
             CHECK(target->DragLeave() == S_OK);
-            CHECK(log.Leaves == 3);
-            CHECK(log.Overs == 0);
-            CHECK(log.Drops == 0);
+            effect = DROPEFFECT_COPY | DROPEFFECT_LINK;
+            CHECK(target->Drop(&text, 0, pt, &effect) == S_OK);
+            CHECK(effect == DROPEFFECT_NONE);
             CHECK(text.GetDataCalls == 0);
+            CHECK(log.Overs == 0);
+            CHECK(log.Leaves == 0);
+            CHECK(log.Drops == 0);
+            CHECK(log.Texts.empty());
+            smatchet::RemoveFileDropTarget(window.Hwnd);
+            smatchet::SetFileDropElevationCheckForTests(nullptr);
         });
     }
 
-    TEST_CASE("Characterization: a drop whose object offers no file list still asks for CF_HDROP once, then Leaves") {
+    TEST_CASE("Text hover answers copy, else link, never move, reads nothing and calls no file seam") {
+        WithInstalledTarget([](HiddenWindow& window, IDropTarget* target, SinkLog& log) {
+            const POINTL pt = window.ScreenPoint(10, 10);
+            FakeDataObject link;
+            link.OffersFiles = false;
+            link.OffersUrlW = true;
+            DWORD effect = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
+            CHECK(target->DragEnter(&link, 0, pt, &effect) == S_OK);
+            CHECK(effect == DROPEFFECT_COPY);
+            effect = DROPEFFECT_LINK | DROPEFFECT_MOVE;
+            CHECK(target->DragOver(0, pt, &effect) == S_OK);
+            CHECK(effect == DROPEFFECT_LINK);
+            effect = DROPEFFECT_MOVE;
+            CHECK(target->DragOver(0, pt, &effect) == S_OK);
+            CHECK(effect == DROPEFFECT_NONE);
+            CHECK(target->DragLeave() == S_OK);
+            CHECK(link.GetDataCalls == 0);
+            CHECK(log.Overs == 0);
+            CHECK(log.Leaves == 0);
+            CHECK(log.Drops == 0);
+            CHECK(log.Texts.empty());
+        });
+    }
+
+    TEST_CASE("Text hover and drop are refused while the host blocks text, and nothing is read") {
+        WithInstalledTarget([](HiddenWindow& window, IDropTarget* target, SinkLog& log) {
+            const POINTL pt = window.ScreenPoint(10, 10);
+            log.TextIsBlocked = true;
+            FakeDataObject link;
+            link.OffersFiles = false;
+            link.OffersUrlW = true;
+            link.UrlBlock = MakeUtf16Block(Utf16(L"https://x.atlassian.net/browse/A-1"));
+            DWORD effect = DROPEFFECT_COPY;
+            CHECK(target->DragEnter(&link, 0, pt, &effect) == S_OK);
+            CHECK(effect == DROPEFFECT_NONE);
+            effect = DROPEFFECT_COPY;
+            CHECK(target->DragOver(0, pt, &effect) == S_OK);
+            CHECK(effect == DROPEFFECT_NONE);
+            effect = DROPEFFECT_COPY;
+            CHECK(target->Drop(&link, 0, pt, &effect) == S_OK);
+            CHECK(effect == DROPEFFECT_NONE);
+            CHECK(link.GetDataCalls == 0);
+            CHECK(log.Texts.empty());
+            CHECK(log.Leaves == 0);
+            // The flag is read at every call: once it clears, the same kind of drag is taken.
+            log.TextIsBlocked = false;
+            effect = DROPEFFECT_COPY;
+            CHECK(target->DragEnter(&link, 0, pt, &effect) == S_OK);
+            CHECK(effect == DROPEFFECT_COPY);
+            target->DragLeave();
+        });
+    }
+
+    TEST_CASE(
+        "A text drop prefers the URL form, takes it with one GetData, releases the medium and posts the exact text") {
+        WithInstalledTarget([](HiddenWindow& window, IDropTarget* target, SinkLog& log) {
+            const POINTL pt = window.ScreenPoint(10, 10);
+            FakeDataObject link;
+            link.OffersFiles = false;
+            link.OffersUrlW = true;
+            link.OffersUnicodeText = true;
+            link.UrlBlock = MakeUtf16Block(Utf16(L"https://x.atlassian.net/browse/BLOOP-1"));
+            link.TextBlock = MakeUtf16Block(Utf16(L"the page title"));
+            DWORD effect = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
+            CHECK(target->DragEnter(&link, 0, pt, &effect) == S_OK);
+            CHECK(link.GetDataCalls == 0);
+            effect = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
+            CHECK(target->Drop(&link, 0, pt, &effect) == S_OK);
+            CHECK(effect == DROPEFFECT_COPY);
+            CHECK(link.GetDataCalls == 1);
+            CHECK(link.Releaser.Releases == 1);
+            REQUIRE(log.Texts.size() == 1);
+            CHECK(log.Texts[0] == "https://x.atlassian.net/browse/BLOOP-1");
+            CHECK_FALSE(log.LastTruncated);
+            CHECK(log.Drops == 0);
+            CHECK(log.Overs == 0);
+            CHECK(log.Leaves == 0);
+        });
+    }
+
+    TEST_CASE("A text drop of Unicode text only, from a source that allows only link, answers link") {
         WithInstalledTarget([](HiddenWindow& window, IDropTarget* target, SinkLog& log) {
             FakeDataObject text;
             text.OffersFiles = false;
             text.OffersUnicodeText = true;
-            DWORD effect = DROPEFFECT_COPY | DROPEFFECT_LINK;
+            text.TextBlock = MakeUtf16Block(Utf16(L"see BLOOP-109 and \x00e9"));
+            DWORD effect = DROPEFFECT_LINK | DROPEFFECT_MOVE;
+            CHECK(target->Drop(&text, 0, window.ScreenPoint(10, 10), &effect) == S_OK);
+            CHECK(effect == DROPEFFECT_LINK);
+            REQUIRE(log.Texts.size() == 1);
+            CHECK(log.Texts[0] == "see BLOOP-109 and \xC3\xA9");
+            CHECK(text.GetDataCalls == 1);
+            CHECK(text.Releaser.Releases == 1);
+        });
+    }
+
+    TEST_CASE("A source that allows only move gets none for text and nothing is read") {
+        WithInstalledTarget([](HiddenWindow& window, IDropTarget* target, SinkLog& log) {
+            FakeDataObject text;
+            text.OffersFiles = false;
+            text.OffersUnicodeText = true;
+            text.TextBlock = MakeUtf16Block(Utf16(L"BLOOP-1"));
+            DWORD effect = DROPEFFECT_MOVE;
             CHECK(target->Drop(&text, 0, window.ScreenPoint(10, 10), &effect) == S_OK);
             CHECK(effect == DROPEFFECT_NONE);
-            CHECK(text.GetDataCalls == 1);
-            CHECK(text.Releaser.Releases == 0); // the source has no file list, so GetData fails and nothing is released
+            CHECK(text.GetDataCalls == 0);
+            CHECK(log.Texts.empty());
+        });
+    }
+
+    TEST_CASE("An object that offers a file list and text is a file drop") {
+        WithInstalledTarget([](HiddenWindow& window, IDropTarget* target, SinkLog& log) {
+            FakeDataObject both;
+            both.OffersUnicodeText = true;
+            both.TextBlock = MakeUtf16Block(Utf16(L"BLOOP-1"));
+            both.Block = MakeHdrop({L"C:\\x\\a.md"});
+            DWORD effect = DROPEFFECT_COPY | DROPEFFECT_LINK;
+            CHECK(target->Drop(&both, 0, window.ScreenPoint(10, 10), &effect) == S_OK);
+            CHECK(effect == DROPEFFECT_COPY);
+            CHECK(log.Drops == 1);
+            CHECK(log.Texts.empty());
+            CHECK(log.Leaves == 1);
+        });
+    }
+
+    TEST_CASE("A text drop takes nothing from a bad medium, and still releases it") {
+        WithInstalledTarget([](HiddenWindow& window, IDropTarget* target, SinkLog& log) {
+            const POINTL pt = window.ScreenPoint(10, 10);
+            struct Variant {
+                const char* Name;
+                std::function<void(FakeDataObject&)> Setup;
+                int ExpectedReleases;
+            };
+            const Variant variants[] = {
+                {"a non-global medium", [](FakeDataObject& o) { o.Tymed = TYMED_GDI; }, 1},
+                {"a null handle", [](FakeDataObject& o) { o.NullHandle = true; }, 1},
+                {"a failed GetData", [](FakeDataObject& o) { o.FailGetData = true; }, 0},
+                {"a lone high surrogate",
+                 [](FakeDataObject& o) {
+                     ::GlobalFree(o.TextBlock);
+                     o.TextBlock = MakeUtf16Block({0xD83Du, static_cast<std::uint16_t>('a')});
+                 },
+                 1},
+                {"a zero-size block",
+                 [](FakeDataObject& o) {
+                     ::GlobalFree(o.TextBlock);
+                     o.TextBlock = ::GlobalAlloc(GMEM_MOVEABLE, 0);
+                 },
+                 1},
+                {"a block with no text",
+                 [](FakeDataObject& o) {
+                     ::GlobalFree(o.TextBlock);
+                     o.TextBlock = MakeUtf16Block({0u, static_cast<std::uint16_t>('a')});
+                 },
+                 1},
+            };
+            for (const Variant& variant : variants) {
+                CAPTURE(variant.Name);
+                FakeDataObject text;
+                text.OffersFiles = false;
+                text.OffersUnicodeText = true;
+                text.TextBlock = MakeUtf16Block(Utf16(L"BLOOP-1"));
+                variant.Setup(text);
+                DWORD effect = DROPEFFECT_COPY;
+                CHECK(target->Drop(&text, 0, pt, &effect) == S_OK);
+                CHECK(effect == DROPEFFECT_NONE);
+                CHECK(text.GetDataCalls == 1);
+                CHECK(text.Releaser.Releases == variant.ExpectedReleases);
+            }
+            CHECK(log.Texts.empty());
+        });
+    }
+
+    TEST_CASE("A text block larger than the read cap posts its first 64 KiB, truncated, even when a surrogate pair "
+              "straddles the cap") {
+        WithInstalledTarget([](HiddenWindow& window, IDropTarget* target, SinkLog& log) {
+            const POINTL pt = window.ScreenPoint(10, 10);
+            {
+                FakeDataObject big;
+                big.OffersFiles = false;
+                big.OffersUnicodeText = true;
+                big.TextBlock =
+                    MakeUtf16Block(std::vector<std::uint16_t>(70000u, static_cast<std::uint16_t>('a')), false);
+                DWORD effect = DROPEFFECT_COPY;
+                CHECK(target->Drop(&big, 0, pt, &effect) == S_OK);
+                CHECK(effect == DROPEFFECT_COPY);
+                REQUIRE(log.Texts.size() == 1);
+                CHECK(log.Texts[0].size() == 65536u);
+                CHECK(log.LastTruncated);
+            }
+            {
+                // 65,535 letters, then a surrogate pair whose high half is the last unit the cap reads.
+                std::vector<std::uint16_t> units(65535u, static_cast<std::uint16_t>('a'));
+                units.push_back(0xD83Du);
+                units.push_back(0xDE00u);
+                FakeDataObject pair;
+                pair.OffersFiles = false;
+                pair.OffersUnicodeText = true;
+                pair.TextBlock = MakeUtf16Block(units, false);
+                DWORD effect = DROPEFFECT_COPY;
+                CHECK(target->Drop(&pair, 0, pt, &effect) == S_OK);
+                CHECK(effect == DROPEFFECT_COPY);
+                REQUIRE(log.Texts.size() == 2);
+                CHECK(log.Texts[1].size() == 65535u);
+                CHECK(log.LastTruncated);
+            }
+        });
+    }
+
+    TEST_CASE("A NUL-terminated URL inside an oversized block posts exactly that URL and is not truncated") {
+        WithInstalledTarget([](HiddenWindow& window, IDropTarget* target, SinkLog& log) {
+            FakeDataObject link;
+            link.OffersFiles = false;
+            link.OffersUrlW = true;
+            link.UrlBlock = MakeUtf16Block(Utf16(L"https://x.atlassian.net/browse/BLOOP-7"), true, 200000u);
+            DWORD effect = DROPEFFECT_COPY;
+            CHECK(target->Drop(&link, 0, window.ScreenPoint(10, 10), &effect) == S_OK);
+            CHECK(effect == DROPEFFECT_COPY);
+            REQUIRE(log.Texts.size() == 1);
+            CHECK(log.Texts[0] == "https://x.atlassian.net/browse/BLOOP-7");
+            CHECK_FALSE(log.LastTruncated);
+        });
+    }
+
+    TEST_CASE("An object that offers none of the three formats reads nothing at hover or drop") {
+        WithInstalledTarget([](HiddenWindow& window, IDropTarget* target, SinkLog& log) {
+            const POINTL pt = window.ScreenPoint(10, 10);
+            FakeDataObject other; // as if it offered only CF_TEXT or HTML Format, which are never read
+            other.OffersFiles = false;
+            DWORD effect = DROPEFFECT_COPY | DROPEFFECT_LINK;
+            CHECK(target->DragEnter(&other, 0, pt, &effect) == S_OK);
+            CHECK(effect == DROPEFFECT_NONE);
+            effect = DROPEFFECT_COPY | DROPEFFECT_LINK;
+            CHECK(target->Drop(&other, 0, pt, &effect) == S_OK);
+            CHECK(effect == DROPEFFECT_NONE);
+            CHECK(other.GetDataCalls == 0);
+            CHECK(log.Drops == 0);
+            CHECK(log.Texts.empty());
+            CHECK(log.Leaves == 2); // the file seam is told at the enter and at the end of the drop, as before
+        });
+    }
+
+    TEST_CASE("A drop with no preceding enter is classified at the drop") {
+        WithInstalledTarget([](HiddenWindow& window, IDropTarget* target, SinkLog& log) {
+            FakeDataObject link;
+            link.OffersFiles = false;
+            link.OffersUrlW = true;
+            link.UrlBlock = MakeUtf16Block(Utf16(L"BLOOP-1"));
+            DWORD effect = DROPEFFECT_COPY;
+            CHECK(target->Drop(&link, 0, window.ScreenPoint(10, 10), &effect) == S_OK);
+            CHECK(effect == DROPEFFECT_COPY);
+            REQUIRE(log.Texts.size() == 1);
+            CHECK(log.Texts[0] == "BLOOP-1");
+        });
+    }
+
+    TEST_CASE("A hover posted for files is still ended when the drop turns out to be text") {
+        WithInstalledTarget([](HiddenWindow& window, IDropTarget* target, SinkLog& log) {
+            const POINTL pt = window.ScreenPoint(10, 10);
+            FakeDataObject shifty;
+            shifty.Block = MakeHdrop({L"C:\\x\\a.md"});
+            DWORD effect = DROPEFFECT_COPY;
+            CHECK(target->DragEnter(&shifty, 0, pt, &effect) == S_OK);
+            CHECK(log.Overs == 1);
+            // The source stops offering a file list and offers text instead.
+            shifty.OffersFiles = false;
+            shifty.OffersUnicodeText = true;
+            shifty.TextBlock = MakeUtf16Block(Utf16(L"BLOOP-1"));
+            effect = DROPEFFECT_COPY;
+            CHECK(target->Drop(&shifty, 0, pt, &effect) == S_OK);
+            REQUIRE(log.Texts.size() == 1);
             CHECK(log.Drops == 0);
             CHECK(log.Leaves == 1);
+        });
+    }
+
+    TEST_CASE("A text drop from another thread is ignored") {
+        WithInstalledTarget([](HiddenWindow& window, IDropTarget* target, SinkLog& log) {
+            FakeDataObject link;
+            link.OffersFiles = false;
+            link.OffersUrlW = true;
+            link.UrlBlock = MakeUtf16Block(Utf16(L"BLOOP-1"));
+            const POINTL pt = window.ScreenPoint(10, 10);
+            DWORD effect = DROPEFFECT_COPY;
+            HRESULT enter = E_FAIL;
+            HRESULT drop = E_FAIL;
+            DWORD dropAnswer = DROPEFFECT_COPY;
+            std::thread other([&]() {
+                enter = target->DragEnter(&link, 0, pt, &effect);
+                DWORD dropEffect = DROPEFFECT_COPY;
+                drop = target->Drop(&link, 0, pt, &dropEffect);
+                dropAnswer = dropEffect;
+            });
+            other.join();
+            CHECK(enter == S_OK);
+            CHECK(drop == S_OK);
+            CHECK(dropAnswer == DROPEFFECT_NONE);
+            CHECK(effect == DROPEFFECT_NONE);
+            CHECK(link.GetDataCalls == 0);
+            CHECK(log.Texts.empty());
         });
     }
 
