@@ -1623,25 +1623,31 @@ Result<std::vector<TrackerUser>, TrackerError> AppController::SearchUsersByQuery
 Result<std::vector<TrackerUser>, TrackerError>
 AppController::SearchUsersForBackendTyped(const std::string& expectedCacheBackendKey, const std::string& query) const {
     using CallResult = Result<std::vector<TrackerUser>, TrackerError>;
-    // Latch the pane once: its key and backend are both read from this same context, never re-resolved.
+    // The config is loaded once: the Jira client takes its site and token from it, so the config that is checked
+    // has to be the one that is sent.
+    const TrackerConfig cfg = ConfigManager::Load();
+    const std::string requestJiraSiteKey = smatchet::cache_keys::ActiveJiraSiteCacheKey(cfg);
+    // The key checked here and the backend called below are read from this one latched context.
     const GridLiveContext& ctx = focusedContext();
     const std::string paneKey = ctx.CacheBackendKeyCopy();
-    TrackerError refused = smatchet::collab::PaneBoundSearchPrecondition(expectedCacheBackendKey, paneKey);
+    TrackerError refused =
+        smatchet::collab::PaneBoundSearchPrecondition(expectedCacheBackendKey, paneKey, requestJiraSiteKey);
     if (!refused.IsOk()) {
-        LOG_WARN("AppController::SearchUsersForBackendTyped refused: latched=%s pane=%s",
+        LOG_WARN("AppController::SearchUsersForBackendTyped refused: latched=%s pane=%s config=%s",
                  smatchet::cache_keys::DescribeCacheBackendKey(expectedCacheBackendKey).c_str(),
-                 smatchet::cache_keys::DescribeCacheBackendKey(paneKey).c_str());
+                 smatchet::cache_keys::DescribeCacheBackendKey(paneKey).c_str(),
+                 smatchet::cache_keys::DescribeCacheBackendKey(requestJiraSiteKey).c_str());
         return CallResult::Err(std::move(refused));
     }
     CallResult outcome = callCollaborationOn_<std::vector<TrackerUser>>(
         ctx, "SearchUsersForBackendTyped", TruncateForLog(query, 120),
-        [&query](ITrackerCollaboration& collab) { return collab.SearchUsersByQuery(ConfigManager::Load(), query); });
-    // The key and the backend are not swapped as one unit, so a site change racing the latch could pair the
-    // latched key with the new site's backend. Re-check after the call (the context is re-resolved, not held
-    // across the network call) and drop the ids rather than credit them to the latched site.
+        [&cfg, &query](ITrackerCollaboration& collab) { return collab.SearchUsersByQuery(cfg, query); });
+    // The pane's key and backend are not swapped as one unit, so a tracker change racing the latch could pair the
+    // latched key with another tracker's backend. Re-check the focused pane after the call and drop the ids rather
+    // than credit them to the latched site.
     if (outcome.has_value()) {
-        TrackerError raced = smatchet::collab::PaneBoundSearchPrecondition(expectedCacheBackendKey,
-                                                                           focusedContext().CacheBackendKeyCopy());
+        TrackerError raced = smatchet::collab::PaneBoundSearchPrecondition(
+            expectedCacheBackendKey, focusedContext().CacheBackendKeyCopy(), requestJiraSiteKey);
         if (!raced.IsOk()) {
             LOG_WARN("AppController::SearchUsersForBackendTyped dropped: focused pane changed during the search");
             return CallResult::Err(std::move(raced));

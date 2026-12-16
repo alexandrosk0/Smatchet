@@ -6,6 +6,7 @@
 // through the pending-action queue instead (Sync/PendingActionQueueService.h), which owns their
 // read-only / backend / capability checks. Pure, so the mapping is unit-tested without AppController.
 
+#include "Config/CacheBackendKeyPure.h"
 #include "SmatchetResult.h"
 #include "TrackerError.h"
 
@@ -35,11 +36,18 @@ template <typename T> inline Result<T> CollaborationResultToResult(Result<T, Tra
 
 /// The refusal decision of AppController::SearchUsersForBackendTyped: a pane-bound search runs only when the
 /// pane's cache backend key equals the key the caller latched. An empty expected key never matches (nothing was
-/// latched). A refusal is InvalidRequest, not Transport, so KeyedLookupCache does not read it as an outage.
+/// latched). `requestJiraSiteKey` is cache_keys::ActiveJiraSiteCacheKey of the config the request is sent with: the
+/// Jira client takes its site and token from that config, and after a site switch the pane keeps its old key until
+/// the running sync ends, so a Jira pane whose site differs from the config's is refused too. A refusal is
+/// InvalidRequest, not Transport, so KeyedLookupCache does not read it as an outage.
 inline TrackerError PaneBoundSearchPrecondition(const std::string& expectedCacheBackendKey,
-                                                const std::string& paneCacheBackendKey) {
+                                                const std::string& paneCacheBackendKey,
+                                                const std::string& requestJiraSiteKey) {
     if (expectedCacheBackendKey.empty() || expectedCacheBackendKey != paneCacheBackendKey) {
         return TrackerErrorInvalidRequest("The focused pane changed to another tracker site; search not sent.");
+    }
+    if (cache_keys::IsOffActiveJiraSite(paneCacheBackendKey, requestJiraSiteKey)) {
+        return TrackerErrorInvalidRequest("The active Jira site changed; sync the pane before searching its people.");
     }
     return TrackerError::Ok();
 }

@@ -1418,9 +1418,9 @@ class AppController : public IAppThreading,
     Result<std::vector<TrackerUser>, TrackerError> SearchUsersByQueryTyped(const std::string& query) const;
     /// SearchUsersByQueryTyped bound to one pane: the focused pane is latched once and the search is refused
     /// (InvalidRequest, no request sent) unless its cache backend key equals `expectedCacheBackendKey` — the key
-    /// the caller latched when it opened. A focus change between keystroke and send must not answer with another
-    /// site's account ids, since a wrong id in a mention notifies the wrong person. Blocks on the network: workers
-    /// only.
+    /// the caller latched when it opened, and unless the configuration still names that Jira site. A focus change or
+    /// a site switch between keystroke and send must not answer with another site's account ids, since a wrong id in
+    /// a mention notifies the wrong person. Blocks on the network: workers only.
     Result<std::vector<TrackerUser>, TrackerError>
     SearchUsersForBackendTyped(const std::string& expectedCacheBackendKey, const std::string& query) const;
     bool FocusedBackendSupportsMentions() const override;
