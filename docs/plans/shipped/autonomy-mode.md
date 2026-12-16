@@ -1,8 +1,9 @@
 # Plan — Autonomous mode (auto-granted human approvals)
+<!-- plan-date: 2026-12-14 -->
 
 > **Slug**: `autonomy-mode` (matches this file's basename without `.md`).
 >
-> **Status**: `active`
+> **Status**: `shipped`
 >
 > **Mandatory rules cross-link**: see `AGENTS.md` § Project rules § Plan location, § Plan-doc safety, § Plan revision after implementation, § Plan stress-test, § Plan template, § Plan-doc perf-gate section.
 
@@ -95,7 +96,7 @@ Agents call `grant` *before* they take the auto-granted action. Logging first me
 3. `AI_POLICY.md` — § Autonomous mode.
 4. `scripts/git-hooks/pre-push` — log a `preship-skip` grant when the override is used.
 5. `docs/self-improvement/autonomy-grants.jsonl` — new, empty ledger.
-6. `docs/plans/active/autonomy-mode.md` — this plan.
+6. `docs/plans/autonomy-mode.md` — this plan.
 7. `agent-layer` — the gitlink bump.
 
 ## Existing utilities reused
@@ -168,13 +169,19 @@ None. The user settled the scope on 2026-12-11.
 - A SessionStart nudge that summarises the last day of grants: a follow-up after the ledger has data.
 
 ## Implementation log
-*(populated post-ship)*
+- Layer [#34](https://github.com/alexandrosk0/the-unwilling-agentic-bunch/pull/34) (`b6adc20`): `autonomy-mode.sh` (`status` / `grant` / `--selftest`), the grants ledger, the `safe-merge.sh` `approval: autonomous` stamp, the SessionStart banner, `docs/agent-rules/autonomy-mode.md`, `tests/bats/autonomy_mode.bats`.
+- Layer [#36](https://github.com/alexandrosk0/the-unwilling-agentic-bunch/pull/36) (`085241a`): standing `governance.auto_merge: on` for the layer repo; the governance banner resolves Python via `resolve_py` (a bare `python3` was the Windows Store stub, so every banner silently showed defaults); merge-path bats pin autonomy off and isolate the grants ledger.
+- Layer [#37](https://github.com/alexandrosk0/the-unwilling-agentic-bunch/pull/37) (`83efbfd`): the mode and every banner read the config the caller selected (`PC_CONFIG_FILE`, then `SMATCHET_PROJECT_CONFIG`, then the project root).
+- Smatchet #2721 (`9fa0862`): `governance.autonomy: on` committed (operator decision 2026-12-11), `AI_POLICY.md` § Autonomous mode, the pre-push override grant, the layer pin.
 
 ## Deviations from plan
-*(populated post-ship)*
+- None for the host default: it commits `on` as planned, with `off` as the code fallback.
+- Escalate-don't-assume is not waived: a reachable human still gets the question; only an unattended run takes the most conservative option and logs a `pause` grant (CodeRabbit on #2721).
+- Two items deferred to the backlog: grant rows the ledger write leaves uncommitted, and the `approval` stamp lost when a delayed merge is backfilled (`docs/self-improvement/categories/infra/2026-12-14-autonomous-approval-lost-on-delayed-merge-backfill.md`).
 
 ## Verification (actual)
-*(populated post-ship)*
+- Bats: `autonomy_mode.bats` 26/26, `governance_banner.bats` 7/7, `safe_merge.bats` 30/30 (also with a stray `FOO_AUTONOMY=on`), merge-watcher 140/140; `autonomy-mode.sh --selftest` PASS; shellcheck clean.
+- CI green on every merged head; CodeRabbit threads resolved (11 on #2721, 7 on the layer PRs); independent reviewer over four rounds, all findings fixed.
 
 ## Archive (post-ship — DO IN THIS PR, never a follow-up)
 1. *flip the § Status header to `shipped`,*

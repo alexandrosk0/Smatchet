@@ -39,6 +39,7 @@
 #include "Ui/BulkFieldEditPure.h"    // BulkFieldEditJob (the bulk field-edit jobs of this session)
 #include "Ui/DialogScopeState.h"     // the keyboard state of the bulk confirm dialog
 #include "Ui/GridUndoPure.h"         // History (the grid's undoable cell writes)
+#include "Ui/LinkGestureSession.h"   // Session (the Jira link gesture's stages and first-fetch watches)
 #include "SmatchetFocusRequest.h"
 #include "SmatchetWindowExpand.h"
 #if defined(SMATCHET_WITH_AI)
@@ -147,9 +148,12 @@ struct PendingFieldEdit {
     /// edit. The commit result folds back into the job, and the row reports through the job's summary toast
     /// instead of one toast per row. Never persisted: an offline-queue replay reports through the replay path.
     std::uint64_t BulkJobId = 0;
-    /// True for the inverse edit an undo queues: its commit pushes no history entry and no second undo toast, and
-    /// its success toast reads "Undone". Never persisted.
+    /// True for the inverse edit an undo queues: its commit pushes no second undo toast, and its success toast reads
+    /// "Undone". Never persisted.
     bool IsUndo = false;
+    /// True for the edit a redo queues: its success toast reads "Redone" and offers Undo. Never persisted. Neither
+    /// an undo's nor a redo's edit ends the pane's redo chain.
+    bool IsRedo = false;
     /// The grid undo history entry (UiDrawSession::gridUndo) this edit belongs to; 0 = not recorded. Stamped when the
     /// entry is pushed so the commit result finds it (an empty display after a clear cannot serve as the marker).
     std::uint64_t UndoEntryId = 0;
@@ -204,8 +208,9 @@ struct PendingBulkConfirm {
     bool OpenPending = false; ///< the dialog was just requested: open it on the next draw
     std::string PaneId;
     std::vector<smatchet::grid::bulk::BulkColumnWrite> Columns;
-    int ToWrite = 0; ///< cells that will be written, as of the request
-    int Skipped = 0; ///< cells that will be left alone, as of the request
+    int ToWrite = 0;     ///< cells that will be written, as of the request
+    int Skipped = 0;     ///< cells that will be left alone, as of the request
+    int NotUndoable = 0; ///< cells whose old value Ctrl+Z could not write back
     smatchet::ui::DialogScopeState Scope;
 };
 
@@ -296,6 +301,7 @@ struct GridUndoContext {
     TrackerField Field;
     AppController* App =
         nullptr; ///< the controller that made the edit; the bulk summary toast's Undo needs it (non-owning)
+    std::uint64_t ToastUndoId = 0; ///< the live toast's Undo button for this entry (0 = none); taken off with it
 };
 
 /// Reusable JQL/filter editor state — buffer + autocomplete bookkeeping for one
@@ -495,6 +501,8 @@ struct UiDrawSession {
     /// Selected Preferences category (left nav rail / narrow-width combo).
     /// Persists across frames; defaults to Tracker.
     PreferencesCategory preferencesCategory = PreferencesCategory::Tracker;
+    /// Jira site host whose Tracker row Preferences brings into view once ("" when none); in memory only.
+    std::string preferencesRevealJiraHost;
     /// Settings-search box atop the Preferences window (UX critique M4). The query
     /// feeds prefsFilter, which hides non-matching widgets in place across every
     /// category — no jump chips, no per-tab keyword index.
@@ -1179,6 +1187,10 @@ struct UiDrawSession {
     /// request applied AFTER the pane loop (gridPanes never mutates mid-iteration).
     /// sourceId.empty() = no request; see PaneAddRequest for field semantics.
     PaneAddRequest paneAddRequest;
+    /// Id of the pane the last applied PaneAddRequest created ("" when none was made); the link gesture reads it.
+    std::string lastPaneAddCreatedId;
+    /// The Jira link gesture (paste or drop of issue links): its stage, plan, consent and first-fetch watches.
+    smatchet::linkgesture::Session linkGesture;
     /// Set by the pane-window host (RAII) to the pane currently being drawn so
     /// shared grid helpers (header toolbar, cell support, new-issue draft) reach
     /// the CURRENT pane through `pane()` without signature churn. Null outside

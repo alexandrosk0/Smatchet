@@ -1,0 +1,69 @@
+{
+  "name": "link-gesture-basic",
+  "reachability": {"kind": "AuthenticatedReachable", "diagnostic": ""},
+  "catalog": {
+    "fields": [],
+    "components": [],
+    "issueTypeMeta": [],
+    "users": []
+  },
+  "fetches": [
+    {
+      "fullSyncCompleted": true,
+      "warning": "",
+      "fetchError": "",
+      "selectedFields": ["summary", "status", "priority", "assignee"],
+      "jiraSearchPages": [
+        {
+          "issues": [
+            {"key": "LG-1", "fields": {"summary": "Link gesture issue 1", "status": {"name": "In Progress", "id": "3"}, "priority": {"name": "Medium", "id": "3"}, "assignee": {"displayName": "Bob Reviewer"}, "issuetype": {"name": "Story"}}},
+            {"key": "LG-2", "fields": {"summary": "Link gesture issue 2", "status": {"name": "Done", "id": "5"}, "priority": {"name": "Low", "id": "4"}, "assignee": {"displayName": "Alice Tester"}, "issuetype": {"name": "Task"}}},
+            {"key": "LG-3", "fields": {"summary": "Link gesture issue 3", "status": {"name": "Open", "id": "1"}, "priority": {"name": "High", "id": "2"}, "assignee": {"displayName": "Bob Reviewer"}, "issuetype": {"name": "Bug"}}},
+            {"key": "LG-4", "fields": {"summary": "Link gesture issue 4", "status": {"name": "In Progress", "id": "3"}, "priority": {"name": "Medium", "id": "3"}, "assignee": {"displayName": "Alice Tester"}, "issuetype": {"name": "Story"}}},
+            {"key": "LG-5", "fields": {"summary": "Link gesture issue 5", "status": {"name": "Done", "id": "5"}, "priority": {"name": "Low", "id": "4"}, "assignee": {"displayName": "Bob Reviewer"}, "issuetype": {"name": "Task"}}},
+            {"key": "LG-6", "fields": {"summary": "Link gesture issue 6", "status": {"name": "Open", "id": "1"}, "priority": {"name": "High", "id": "2"}, "assignee": {"displayName": "Alice Tester"}, "issuetype": {"name": "Bug"}}},
+            {"key": "LG-7", "fields": {"summary": "Link gesture issue 7", "status": {"name": "In Progress", "id": "3"}, "priority": {"name": "Medium", "id": "3"}, "assignee": {"displayName": "Bob Reviewer"}, "issuetype": {"name": "Story"}}},
+            {"key": "LG-8", "fields": {"summary": "Link gesture issue 8", "status": {"name": "Done", "id": "5"}, "priority": {"name": "Low", "id": "4"}, "assignee": {"displayName": "Alice Tester"}, "issuetype": {"name": "Task"}}},
+            {"key": "LG-9", "fields": {"summary": "Link gesture issue 9", "status": {"name": "Open", "id": "1"}, "priority": {"name": "High", "id": "2"}, "assignee": {"displayName": "Bob Reviewer"}, "issuetype": {"name": "Bug"}}},
+            {"key": "LG-10", "fields": {"summary": "Link gesture issue 10", "status": {"name": "In Progress", "id": "3"}, "priority": {"name": "Medium", "id": "3"}, "assignee": {"displayName": "Alice Tester"}, "issuetype": {"name": "Story"}}},
+            {"key": "LG-11", "fields": {"summary": "Link gesture issue 11", "status": {"name": "Done", "id": "5"}, "priority": {"name": "Low", "id": "4"}, "assignee": {"displayName": "Bob Reviewer"}, "issuetype": {"name": "Task"}}},
+            {"key": "LG-12", "fields": {"summary": "Link gesture issue 12", "status": {"name": "Open", "id": "1"}, "priority": {"name": "High", "id": "2"}, "assignee": {"displayName": "Alice Tester"}, "issuetype": {"name": "Bug"}}},
+            {"key": "LG-13", "fields": {"summary": "Link gesture issue 13", "status": {"name": "In Progress", "id": "3"}, "priority": {"name": "Medium", "id": "3"}, "assignee": {"displayName": "Bob Reviewer"}, "issuetype": {"name": "Story"}}},
+            {"key": "LG-14", "fields": {"summary": "Link gesture issue 14", "status": {"name": "Done", "id": "5"}, "priority": {"name": "Low", "id": "4"}, "assignee": {"displayName": "Alice Tester"}, "issuetype": {"name": "Task"}}},
+            {"key": "LG-15", "fields": {"summary": "Link gesture issue 15", "status": {"name": "Open", "id": "1"}, "priority": {"name": "High", "id": "2"}, "assignee": {"displayName": "Bob Reviewer"}, "issuetype": {"name": "Bug"}}},
+            {"key": "LG-16", "fields": {"summary": "Link gesture issue 16", "status": {"name": "In Progress", "id": "3"}, "priority": {"name": "Medium", "id": "3"}, "assignee": {"displayName": "Alice Tester"}, "issuetype": {"name": "Story"}}},
+            {"key": "LG-17", "fields": {"summary": "Link gesture issue 17", "status": {"name": "Done", "id": "5"}, "priority": {"name": "Low", "id": "4"}, "assignee": {"displayName": "Bob Reviewer"}, "issuetype": {"name": "Task"}}},
+            {"key": "LG-18", "fields": {"summary": "Link gesture issue 18", "status": {"name": "Open", "id": "1"}, "priority": {"name": "High", "id": "2"}, "assignee": {"displayName": "Alice Tester"}, "issuetype": {"name": "Bug"}}},
+            {"key": "LG-19", "fields": {"summary": "Link gesture issue 19", "status": {"name": "In Progress", "id": "3"}, "priority": {"name": "Medium", "id": "3"}, "assignee": {"displayName": "Bob Reviewer"}, "issuetype": {"name": "Story"}}},
+            {"key": "LG-20", "fields": {"summary": "Link gesture issue 20", "status": {"name": "Done", "id": "5"}, "priority": {"name": "Low", "id": "4"}, "assignee": {"displayName": "Alice Tester"}, "issuetype": {"name": "Task"}}},
+            {"key": "LG-21", "fields": {"summary": "Link gesture issue 21", "status": {"name": "Open", "id": "1"}, "priority": {"name": "High", "id": "2"}, "assignee": {"displayName": "Bob Reviewer"}, "issuetype": {"name": "Bug"}}},
+            {"key": "LG-22", "fields": {"summary": "Link gesture issue 22", "status": {"name": "In Progress", "id": "3"}, "priority": {"name": "Medium", "id": "3"}, "assignee": {"displayName": "Alice Tester"}, "issuetype": {"name": "Story"}}},
+            {"key": "LG-23", "fields": {"summary": "Link gesture issue 23", "status": {"name": "Done", "id": "5"}, "priority": {"name": "Low", "id": "4"}, "assignee": {"displayName": "Bob Reviewer"}, "issuetype": {"name": "Task"}}},
+            {"key": "LG-24", "fields": {"summary": "Link gesture issue 24", "status": {"name": "Open", "id": "1"}, "priority": {"name": "High", "id": "2"}, "assignee": {"displayName": "Alice Tester"}, "issuetype": {"name": "Bug"}}},
+            {"key": "LG-25", "fields": {"summary": "Link gesture issue 25", "status": {"name": "In Progress", "id": "3"}, "priority": {"name": "Medium", "id": "3"}, "assignee": {"displayName": "Bob Reviewer"}, "issuetype": {"name": "Story"}}},
+            {"key": "LG-26", "fields": {"summary": "Link gesture issue 26", "status": {"name": "Done", "id": "5"}, "priority": {"name": "Low", "id": "4"}, "assignee": {"displayName": "Alice Tester"}, "issuetype": {"name": "Task"}}},
+            {"key": "LG-27", "fields": {"summary": "Link gesture issue 27", "status": {"name": "Open", "id": "1"}, "priority": {"name": "High", "id": "2"}, "assignee": {"displayName": "Bob Reviewer"}, "issuetype": {"name": "Bug"}}},
+            {"key": "LG-28", "fields": {"summary": "Link gesture issue 28", "status": {"name": "In Progress", "id": "3"}, "priority": {"name": "Medium", "id": "3"}, "assignee": {"displayName": "Alice Tester"}, "issuetype": {"name": "Story"}}},
+            {"key": "LG-29", "fields": {"summary": "Link gesture issue 29", "status": {"name": "Done", "id": "5"}, "priority": {"name": "Low", "id": "4"}, "assignee": {"displayName": "Bob Reviewer"}, "issuetype": {"name": "Task"}}},
+            {"key": "LG-30", "fields": {"summary": "Link gesture issue 30", "status": {"name": "Open", "id": "1"}, "priority": {"name": "High", "id": "2"}, "assignee": {"displayName": "Alice Tester"}, "issuetype": {"name": "Bug"}}},
+            {"key": "LG-31", "fields": {"summary": "Link gesture issue 31", "status": {"name": "In Progress", "id": "3"}, "priority": {"name": "Medium", "id": "3"}, "assignee": {"displayName": "Bob Reviewer"}, "issuetype": {"name": "Story"}}},
+            {"key": "LG-32", "fields": {"summary": "Link gesture issue 32", "status": {"name": "Done", "id": "5"}, "priority": {"name": "Low", "id": "4"}, "assignee": {"displayName": "Alice Tester"}, "issuetype": {"name": "Task"}}},
+            {"key": "LG-33", "fields": {"summary": "Link gesture issue 33", "status": {"name": "Open", "id": "1"}, "priority": {"name": "High", "id": "2"}, "assignee": {"displayName": "Bob Reviewer"}, "issuetype": {"name": "Bug"}}},
+            {"key": "LG-34", "fields": {"summary": "Link gesture issue 34", "status": {"name": "In Progress", "id": "3"}, "priority": {"name": "Medium", "id": "3"}, "assignee": {"displayName": "Alice Tester"}, "issuetype": {"name": "Story"}}},
+            {"key": "LG-35", "fields": {"summary": "Link gesture issue 35", "status": {"name": "Done", "id": "5"}, "priority": {"name": "Low", "id": "4"}, "assignee": {"displayName": "Bob Reviewer"}, "issuetype": {"name": "Task"}}},
+            {"key": "LG-36", "fields": {"summary": "Link gesture issue 36", "status": {"name": "Open", "id": "1"}, "priority": {"name": "High", "id": "2"}, "assignee": {"displayName": "Alice Tester"}, "issuetype": {"name": "Bug"}}},
+            {"key": "LG-37", "fields": {"summary": "Link gesture issue 37", "status": {"name": "In Progress", "id": "3"}, "priority": {"name": "Medium", "id": "3"}, "assignee": {"displayName": "Bob Reviewer"}, "issuetype": {"name": "Story"}}},
+            {"key": "LG-38", "fields": {"summary": "Link gesture issue 38", "status": {"name": "Done", "id": "5"}, "priority": {"name": "Low", "id": "4"}, "assignee": {"displayName": "Alice Tester"}, "issuetype": {"name": "Task"}}},
+            {"key": "LG-39", "fields": {"summary": "Link gesture issue 39", "status": {"name": "Open", "id": "1"}, "priority": {"name": "High", "id": "2"}, "assignee": {"displayName": "Bob Reviewer"}, "issuetype": {"name": "Bug"}}},
+            {"key": "LG-40", "fields": {"summary": "Link gesture issue 40", "status": {"name": "In Progress", "id": "3"}, "priority": {"name": "Medium", "id": "3"}, "assignee": {"displayName": "Alice Tester"}, "issuetype": {"name": "Story"}}}
+          ],
+          "isLast": true
+        }
+      ]
+    }
+  ],
+  "mutations": {
+    "updateIssueFields": [{"ok": true}],
+    "createIssue": [{"ok": true, "issueKey": "LG-99"}]
+  }
+}

@@ -1,6 +1,8 @@
 #ifndef SMATCHET_TRACKER_LABELS_PURE_H
 #define SMATCHET_TRACKER_LABELS_PURE_H
 
+#include "FilterDropdown.h"
+
 #include <string>
 #include <vector>
 
@@ -48,6 +50,31 @@ bool ContainsLabelCaseInsensitive(const std::vector<std::string>& values, const 
  * dedupe keeps the first equivalent entry after sort; later equivalents drop.
  */
 std::vector<std::string> SortAndUniqueLabels(std::vector<std::string> values);
+
+/**
+ * Append the trimmed, non-empty parts of `csv` to `out` (ParseCsv, appended). No sort, no dedupe: the
+ * caller feeds many tickets' label strings in, then runs SortAndUniqueLabels once over the pool.
+ */
+void AppendCsvLabels(std::vector<std::string>& out, const std::string& csv);
+
+/// What ApplyLabelEvent did to the set.
+enum class LabelEventOutcome { Unchanged, Added, Removed };
+
+/**
+ * The tick-box toggle rule shared by the grid labels editor and the bulk-edit picker. `create` is false for
+ * a Picked row and true for a Created ('Add "<text>"') row. An unset label is appended (order kept); a set
+ * label is removed on a pick; a create of an already-set label is a no-op. Match is case-insensitive.
+ * Callers keep their own commit timing and ordering (the grid sorts, the bulk picker keeps tick order).
+ */
+LabelEventOutcome ApplyLabelEvent(std::vector<std::string>& labels, const std::string& id, bool create);
+
+/**
+ * What a tick-box event does to the grid labels cell. Cleared on a non-empty set -> `out` = {} (true);
+ * Picked / Created -> ApplyLabelEvent on a copy, `out` = the sorted, de-duplicated result (true) unless
+ * nothing changed. Everything else (None, Done, Cleared on an empty set) -> false, `out` untouched.
+ */
+bool LabelsAfterComboEvent(const std::vector<std::string>& selected, const smatchet::dropdown::Event& ev,
+                           std::vector<std::string>& out);
 
 } // namespace TrackerLabelsPure
 

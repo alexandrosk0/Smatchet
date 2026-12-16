@@ -199,6 +199,44 @@ bool ResolveCellText(const TrackerField& field, const PasteValueInput& in, const
     return true;
 }
 
+ClearVerdict ResolveCellClear(const TrackerField& field, std::vector<std::string>& out) {
+    out.clear();
+    if (field.ReadOnly || TrackerFieldPayloadPure::FieldUsesAdfDocument(field)) {
+        return ClearVerdict::NotClearable;
+    }
+    if (field.IsRequired || field.Id == "summary" || field.Id == "project" ||
+        field.Family == TrackerFieldFamily::Status || field.Family == TrackerFieldFamily::IssueType) {
+        return ClearVerdict::Required;
+    }
+    const bulk::BulkFieldKind kind = bulk::ClassifyBulkField(field);
+    if (bulk::IsMultiValueKind(kind)) {
+        return ClearVerdict::Clearable; // no entries
+    }
+    const bool emptiable = kind == bulk::BulkFieldKind::SingleChoice || IsFreeValueField(field) || field.IsUserType ||
+                           field.Family == TrackerFieldFamily::CascadingSelect || field.Type == "date" ||
+                           field.Type == "datetime" || TrackerFieldValueUtils::IsTimeDurationField(field.Id);
+    if (!emptiable) {
+        return ClearVerdict::NotClearable;
+    }
+    out.push_back(std::string());
+    return ClearVerdict::Clearable;
+}
+
+bool CanRestore(const TrackerField& field, const std::string& shown) {
+    if (field.Type == "date" || field.Type == "datetime") {
+        return true;
+    }
+    const bulk::BulkFieldKind kind = bulk::ClassifyBulkField(field);
+    if (kind == bulk::BulkFieldKind::Unsupported) {
+        return IsFreeValueField(field);
+    }
+    const std::vector<std::string> values = bulk::BeforeValuesFor(field, kind, shown);
+    if (kind == bulk::BulkFieldKind::Labels) {
+        return !values.empty();
+    }
+    return !values.empty() && bulk::AllEntriesResolve(field, values);
+}
+
 } // namespace paste
 } // namespace grid
 } // namespace smatchet

@@ -1735,11 +1735,11 @@ Supplement of 2026-12-14, added after the 142 findings above. It is a static rea
 | Ctrl+N | New | Nothing in the grid; new saved view in the Views dashboard | #148, #151 |
 | Ctrl+S | Save | Preferences only | #149 |
 | Ctrl+Z | Undo | Grid edit undo, undo toast, text fields | ok |
-| Ctrl+Y, Ctrl+Shift+Z | Redo | Text fields only | #154 |
+| Ctrl+Y, Ctrl+Shift+Z | Redo | Grid edit redo, text fields | ok |
 | Ctrl+A, Ctrl+C, Ctrl+V | Select all, copy, paste | Grid and text fields | ok |
-| Ctrl+X, Delete | Cut, clear cells | Nothing in the grid | #155 |
+| Ctrl+X, Delete | Cut, clear cells | Grid cells and text fields | ok |
 | Ctrl+Shift+V | Paste as plain text | Opens the palette | #150 |
-| Ctrl+Arrow, Ctrl+Space | Jump to data edge, select column | Nothing | #156 |
+| Ctrl+Arrow, Ctrl+Space | Jump to data edge, select column | Jumps to the grid edge, selects the column | ok |
 | F2 | Rename or edit cell | Edit active cell | ok |
 | Enter, Tab, Esc, Ctrl+Enter | Commit, next, cancel, submit | Contract in § 3 | ok (#85, #91) |
 | Ctrl+B, Ctrl+J | Side bar, panel (VS Code) | Same | ok |
@@ -1765,9 +1765,9 @@ Re-derived on 2026-12-06 against `origin/develop` 1c877f693 by reading the code 
 
 | | Done | Partly | Open |
 |---|---:|---:|---:|
-| All 159 findings | 92 | 17 | 50 |
+| All 159 findings | 95 | 17 | 47 |
 
-The 2026-12-14 supplement added #143 to #159 (§ 7.14). All 17 are Open and share one debt entry, `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md`. The Done and Partly counts are as re-derived on 2026-12-06.
+The 2026-12-14 supplement added #143 to #159 (§ 7.14). #154 to #156 are Done (`docs/plans/shipped/input-ux-grid-edit-keys.md`); the other 14 are Open and share one debt entry, `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md`. The other Done and Partly counts are as re-derived on 2026-12-06.
 
 Not done yet, by owner:
 
@@ -1834,9 +1834,6 @@ Not done yet, by owner:
 | #151 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
 | #152 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
 | #153 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
-| #154 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
-| #155 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
-| #156 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
 | #157 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
 | #158 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
 | #159 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
