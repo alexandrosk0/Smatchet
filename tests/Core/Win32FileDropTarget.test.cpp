@@ -134,11 +134,22 @@ HGLOBAL MakeHdrop(const std::vector<std::wstring>& files, bool terminate = true,
     return block;
 }
 
+/// The registered clipboard format browsers use for a dragged link (UTF-16, one URL).
+CLIPFORMAT UrlWFormat() {
+    static const CLIPFORMAT format = static_cast<CLIPFORMAT>(::RegisterClipboardFormatW(L"UniformResourceLocatorW"));
+    return format;
+}
+
 /// A data object another process might hand over. GetData hands out `Block` (owned by this object) with
 /// `Releaser` as pUnkForRelease, so ReleaseStgMedium never frees it and the test can count releases.
+/// QueryGetData answers yes for CF_HDROP while OffersFiles, for UniformResourceLocatorW while OffersUrlW and for
+/// CF_UNICODETEXT while OffersUnicodeText; GetData serves only CF_HDROP, and only while OffersFiles (a source that does
+/// not offer a format fails GetData for it, as a real one does).
 class FakeDataObject final : public IDataObject {
   public:
     bool OffersFiles = true;
+    bool OffersUrlW = false;
+    bool OffersUnicodeText = false;
     bool FailGetData = false;
     DWORD Tymed = TYMED_HGLOBAL;
     bool NullHandle = false;
@@ -168,7 +179,7 @@ class FakeDataObject final : public IDataObject {
 
     HRESULT STDMETHODCALLTYPE GetData(FORMATETC* format, STGMEDIUM* medium) override {
         ++GetDataCalls;
-        if (FailGetData || format == nullptr || medium == nullptr || format->cfFormat != CF_HDROP) {
+        if (FailGetData || format == nullptr || medium == nullptr || format->cfFormat != CF_HDROP || !OffersFiles) {
             return DV_E_FORMATETC;
         }
         std::memset(medium, 0, sizeof(*medium));
@@ -182,8 +193,13 @@ class FakeDataObject final : public IDataObject {
         if (format == nullptr) {
             return E_INVALIDARG;
         }
-        const bool files = OffersFiles && format->cfFormat == CF_HDROP && (format->tymed & TYMED_HGLOBAL) != 0;
-        return files ? S_OK : DV_E_FORMATETC;
+        if ((format->tymed & TYMED_HGLOBAL) == 0) {
+            return DV_E_FORMATETC;
+        }
+        const bool offered = (OffersFiles && format->cfFormat == CF_HDROP) ||
+                             (OffersUrlW && format->cfFormat == UrlWFormat()) ||
+                             (OffersUnicodeText && format->cfFormat == CF_UNICODETEXT);
+        return offered ? S_OK : DV_E_FORMATETC;
     }
     HRESULT STDMETHODCALLTYPE GetCanonicalFormatEtc(FORMATETC*, FORMATETC* out) override {
         if (out != nullptr) {
@@ -486,6 +502,46 @@ TEST_SUITE("Win32FileDropTarget") {
             CHECK_FALSE(smatchet::FileDropTargetActive());
             CHECK(window.AcceptsFiles());
             smatchet::SetFileDropElevationCheckForTests(nullptr);
+        });
+    }
+
+    // ---- Characterization (work item 03-windows-link-drag, slice S0): what the target does today for a drag that
+    // offers no file list. They pin the behaviour the text-drop slices change on purpose, so the change shows up as a
+    // deliberate edit of these cases and not as a surprise.
+
+    TEST_CASE("Characterization: a text-only object answers none and calls Leave at every enter, over and leave") {
+        WithInstalledTarget([](HiddenWindow& window, IDropTarget* target, SinkLog& log) {
+            const POINTL pt = window.ScreenPoint(10, 10);
+            FakeDataObject text;
+            text.OffersFiles = false;
+            text.OffersUnicodeText = true;
+            DWORD effect = DROPEFFECT_COPY | DROPEFFECT_LINK;
+            CHECK(target->DragEnter(&text, 0, pt, &effect) == S_OK);
+            CHECK(effect == DROPEFFECT_NONE);
+            effect = DROPEFFECT_COPY | DROPEFFECT_LINK;
+            CHECK(target->DragOver(0, pt, &effect) == S_OK);
+            CHECK(effect == DROPEFFECT_NONE);
+            CHECK(log.Leaves == 2);
+            CHECK(target->DragLeave() == S_OK);
+            CHECK(log.Leaves == 3);
+            CHECK(log.Overs == 0);
+            CHECK(log.Drops == 0);
+            CHECK(text.GetDataCalls == 0);
+        });
+    }
+
+    TEST_CASE("Characterization: a drop whose object offers no file list still asks for CF_HDROP once, then Leaves") {
+        WithInstalledTarget([](HiddenWindow& window, IDropTarget* target, SinkLog& log) {
+            FakeDataObject text;
+            text.OffersFiles = false;
+            text.OffersUnicodeText = true;
+            DWORD effect = DROPEFFECT_COPY | DROPEFFECT_LINK;
+            CHECK(target->Drop(&text, 0, window.ScreenPoint(10, 10), &effect) == S_OK);
+            CHECK(effect == DROPEFFECT_NONE);
+            CHECK(text.GetDataCalls == 1);
+            CHECK(text.Releaser.Releases == 0); // the source has no file list, so GetData fails and nothing is released
+            CHECK(log.Drops == 0);
+            CHECK(log.Leaves == 1);
         });
     }
 
