@@ -148,7 +148,10 @@ The spec's Out of scope list. Captured in `Spawned.md` when implementation start
 
 ## Deviations from plan
 
-*(none yet)*
+- **S0 adds offer flags only to `FakeDataObject`** (`OffersUrlW`, `OffersUnicodeText`, `QueryGetData` for the three formats); the
+  per-format blocks and `GetData` for the text formats are S2 work, with the text-drop cases that read them (code review of S0).
+- **S1 may run while the Windows lane reads S0**: S1 is Linux-built and independent of the Windows result; only S2 waits for S0
+  to be green on the Windows lane.
 
 ## Verification (actual)
 
