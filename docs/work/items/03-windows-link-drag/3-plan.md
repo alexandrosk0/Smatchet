@@ -112,11 +112,12 @@ boundary: another process's data object).
   `TextDrop_Oversize_CutAt64KiB_Truncated`, `TextDrop_SurrogatePairAtCap_FirstChunkTruncated`,
   `TextDrop_NulTerminatedUrlInOversizedBlock_ExactUrlNotTruncated`, `OnlyAnsiOrHtmlOffered_RefusedAndReadsNothing` (no
   `CF_HDROP` read either), `DropWithNoPrecedingEnter_IsClassifiedAtDrop`, `TextDrop_FromOtherThread_IsIgnored`,
-  `TextHover_PostsNoFileSeam`, `TextDrop_PostsNoLeave`.
+  `TextHover_PostsNoFileSeam`, `TextDrop_PostsNoLeave`, `EnterAsFiles_DropAsText_StillLeaves` (a hover posted at enter is ended at the drop).
 - **Seam to view** (already covered): item 02's bucket-E cases `TextDropThroughSeam_*` exercise `PostLinkTextDrop` through the
   gesture; no new bucket-E case, because a real OLE drag cannot be automated (DEF-05).
 - **Fuzz:** N/A — no new parser; `DecodeUtf16TextBlock` and the split are already fuzzed (`fuzz_dropped_text`).
-- **Manual:** § QA (a real drag from three browsers needs a real source).
+- **Manual:** § QA (a real drag from three browsers needs a real source). The automation of a real OLE drag is tracked as
+  DEF-05 and in `docs/self-improvement/categories/tooling/2026-12-11-native-drag-drop-ui-lane.md`.
 
 ### Probes (before the first edit)
 

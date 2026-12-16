@@ -94,6 +94,9 @@ host keep working.
   three S6b cases make) is classified like any other. Then `DecideDrop(kind, offered, textAcceptable)`, and:
   - `Read::Files`: today's `TakePaths` path, edited only to be reached through the decision. The end-of-drop leave follows
     `SeamAfter` (Leave for files and the none kind, nothing for text) in place of today's unconditional `CallLeave`.
+  - A text decision has `SeamAfter == None`, but the shell remembers whether it posted an `Over` during this drag (a source can
+    answer `CF_HDROP` yes at enter and no at the drop) and, if it did, sends the `Leave` that ends that hover whatever the
+    kind at the drop is: the router keeps a hover until a leave or a drop arrives, so skipping it would strand the outline.
   - `Read::Text`: `ChooseTextFormat` over the offer; one `GetData` (timed, same slow-source log as files);
     `TYMED_HGLOBAL` and a non-null handle required; `GlobalSize` read once (0 refuses); the block is locked through the
     existing RAII guard and `DecodeUtf16TextBlock(bytes, size, …)` gets the **real** size, because the decoder reads at most
