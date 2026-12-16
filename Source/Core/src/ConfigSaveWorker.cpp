@@ -83,6 +83,7 @@ struct WorkerState {
     // Coalescing slots: at most one pending snapshot per config-kind; latest wins.
     bool trackerDirty = false;
     TrackerConfig trackerPending;
+    std::uint64_t trackerEnqueueCount = 0; // every EnqueueTrackerConfig call, queued or saved synchronously
     bool annotateDirty = false;
     AnnotateAnalysisConfig annotatePending;
     bool viewsDirty = false;
@@ -473,6 +474,12 @@ void WaitForStoppingWorkerToExit(WorkerState& s) {
 }
 } // namespace
 
+std::uint64_t TrackerConfigEnqueueCount() {
+    auto& s = State();
+    std::lock_guard<std::mutex> lk(s.mtx);
+    return s.trackerEnqueueCount;
+}
+
 void EnqueueTrackerConfig(const TrackerConfig& cfg) {
     auto& s = State();
     // Repair as the snapshot ENTERS the queue, not only at the ConfigManager::Save chokepoint that
@@ -484,6 +491,7 @@ void EnqueueTrackerConfig(const TrackerConfig& cfg) {
     bool queued = false;
     {
         std::lock_guard<std::mutex> lk(s.mtx);
+        ++s.trackerEnqueueCount;
         if (s.running) {
             s.trackerPending = outgoing;
             s.trackerDirty = true;

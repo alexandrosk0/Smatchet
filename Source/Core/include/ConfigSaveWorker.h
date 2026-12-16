@@ -4,6 +4,7 @@
 #include "Config/ConfigManager.h" // TrackerConfig, AnnotateAnalysisConfig
 
 #include <chrono>
+#include <cstdint>
 #include <string>
 
 /// Single-thread coalescing config-save worker.
@@ -56,6 +57,11 @@ int FallbackWaitersForTest();
 /// worker wakes). If the worker isn't running (tests / CLI / pre-init / post-shutdown), saves
 /// synchronously on the caller so the write is never lost.
 void EnqueueTrackerConfig(const TrackerConfig& cfg);
+
+/// How many times `EnqueueTrackerConfig` has been called. A caller that changes one key in the file compares
+/// it before and after to learn that a whole-config snapshot was queued meanwhile: the file alone does not
+/// show that, because the snapshot may still be waiting or being written. Safe from any thread.
+std::uint64_t TrackerConfigEnqueueCount();
 
 /// Enqueue the latest `AnnotateAnalysisConfig` snapshot — see `EnqueueTrackerConfig`.
 void EnqueueAnnotateConfig(const AnnotateAnalysisConfig& cfg);
