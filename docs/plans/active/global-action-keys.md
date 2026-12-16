@@ -37,9 +37,24 @@ The rules are pure functions in a new header, beside the tab keys' `Ui/PaneKeysP
 
 All of them stay muted under a modal dialog (`GlobalShortcutAllowedUnderModal` is not widened).
 
-Ctrl+Shift+V while a text field has the caret becomes a paste: no binding on that chord is dispatched, and for
-that frame the modifier state is reduced to Ctrl so Dear ImGui's `InputText` and `TextEditor` see Ctrl+V.
+Ctrl+Shift+V while a text field has the caret becomes a paste: no binding on that chord is dispatched, and
+after the binding loop, on every frame the chord is down (key repeat too), both `io.KeyMods` and `io.KeyShift`
+are reduced so Dear ImGui's `InputText` (reads `KeyMods`) and `TextEditor` (reads `KeyShift`) see Ctrl+V.
+"A text field has the caret" is `io.WantTextInput` **or** the Scripts window holding the keyboard:
+`TextEditor` sets `WantTextInput` during the frame and `NewFrame` overwrites it before dispatch runs.
 Shift+Insert already pastes in both (`imgui_widgets.cpp:5116`, `TextEditor.cpp:651`).
+
+`view.refresh_active` and the Refresh button call one shared function (the button's body: copy the active
+view's query and fields into the config, then `SyncWithCurrentView`, which pushes nav history). The command's
+old path, `SyncWithBackend(nullptr, ...)`, re-reads the config from disk and could run the previous query.
+
+The save keys need the desktop layout and `lastPaneFocusReport == focusedPaneId`: the report is written only
+by the desktop pane host, so in the mobile shell it is stale.
+
+State rules live in the command, so every front-end obeys them: `issue.new_draft` fails in read-only mode,
+`view.save_*` fail with no unsaved change, `view.dashboard.*` fail while the dashboard is closed. The save
+goes through the config-save worker (`EnqueueTrackerConfig`), not `ConfigManager::Save` on the UI thread.
+The dashboard's fixed `IsKeyPressed` reads are deleted.
 
 Choices the audit left open: the dashboard's "new view" moves to **Alt+N** (Ctrl+N is now "new issue";
 Ctrl+Shift+N is Annotate; Ctrl+Alt is AltGr on European layouts). Bare `c` is not bound: in the grid a typed
@@ -50,7 +65,9 @@ letter starts editing the active cell. Ctrl+L is not added (optional in #157).
 - **Commands** (`CommandRegistry`): the four new ids above. `view.refresh_active` gains an optional boolean
   param `full` (default false) and passes `SyncMode::Full` / `Delta` to `AppController::SyncWithBackendMode`.
 - **Config**: new flag `migrated_global_keys_v1` (`TrackerConfig::MigratedGlobalKeysV1`), saved and loaded like
-  `migrated_tab_keys_v1`; marked applied for a fresh profile.
+  `migrated_tab_keys_v1`; marked applied for a fresh profile. Rows are matched by (command id, args), the pass
+  runs after the tab-key pass and before the collision repair, and Ctrl+K is added only to a palette row that
+  still holds exactly Ctrl+Shift+P.
 - **UI session**: latches `viewSaveRequested`, `viewSaveAsRequested`, the dashboard new / apply requests
   (frame-counted, so a request never fires long after the key) and a "dashboard had the keyboard" frame stamp.
   `issue.new_draft` reuses `paneDeferredActionKind = NewIssueDraft` for the focused pane.
@@ -90,14 +107,14 @@ N/A — nothing is extracted or split.
 ## UX Pillar callouts
 
 - **Pillar 1**: no impact (a few comparisons per matched key press).
-- **Pillar 2**: refresh stays the existing asynchronous sync; save uses the existing save path.
+- **Pillar 2**: refresh stays the existing asynchronous sync; the view save moves its config write to the config-save worker.
 - **Pillar 3**: latches expire; no new pointers held across frames.
 - **Pillar 4**: adds keyboard routes to mouse-only actions.
 
 ## Perf-review-system gates (mandatory when diff touches `Source_Core/`; else `N/A — <reason>`)
 
 1. **PR-fast CI**: N/A — no render or grid path changes shape.
-2. **Pillar 2 static scanner**: N/A — no new sync I/O under `ImGui::*`; the view save is the one the button already does.
+2. **Pillar 2 static scanner**: fires — the save path is touched; its config write moves to the worker.
 3. **Dispatcher drain**: N/A.
 4. **Visible-cue bucket-E harness**: N/A — no new stall path.
 5. **Marker inventory**: N/A — no markers added.
@@ -130,8 +147,12 @@ One slice, one PR, `Source/Core` plus one LuaConsole line. Order: characterizati
 
 ## Open questions
 
-None for the user. Settled during the wait for the tab-key wave: whether `AppController::SyncWithBackendMode`
-with no config override builds the same query as the Refresh button (probe).
+None.
+
+Stress test (architect pass, before product edits): eight findings, all folded into § Approach and
+§ Interface contracts above — refresh path, paste in the Scripts editor, save-key gate in mobile, silent
+success of latched commands, read-only bypass, migration matching, the dashboard's fixed key reads, and the
+synchronous config write on save. No new chord collides with a default binding.
 
 ## Out of scope (flagged, not designed)
 
