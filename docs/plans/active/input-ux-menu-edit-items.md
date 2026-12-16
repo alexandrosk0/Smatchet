@@ -89,7 +89,7 @@ No tracker / command / MCP / Lua / save-format change; no new command id; no con
 ## Existing utilities reused
 
 - `UndoNewestGridEntry` / `RedoNewestGridEntry` (`SmatchetGridUiSupport.h`) — the key path for undo / redo.
-- `SpreadsheetState::BulkCommand` + `RunGridBulkCommand` — the single entry of the bulk writes (`Ui/AGENTS.md` § Grid).
+- `SpreadsheetState::BulkCommand` + `RunGridBulkCommand` — the single entry of the bulk writes (`Source/Core/src/Ui/AGENTS.md` § Grid).
 - `DispatchMenuCommand`, `GridSelectAllRows`, `CopyGridRectAsTsv` (`SmatchetUI_MainMenu.cpp` today).
 - `AppController::SetRequestAppQuitHandler` — the test's quit probe.
 
