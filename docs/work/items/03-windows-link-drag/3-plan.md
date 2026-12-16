@@ -145,7 +145,9 @@ The spec's Out of scope list. Captured in `Spawned.md` when implementation start
 
 ## Implementation log
 
-*(not started)*
+- S0 · `Win32FileDropTarget.test.cpp`: the fake data object learns the URL and Unicode-text offers; two characterization cases pin a text-only drag's hover and drop as they were (commit `4ef4d0a`).
+- S1 · `droptext::ChooseTextFormat`, `DecideHover`, `DecideDrop` (+ `FileSeamCall`, `HoverDecision`, `DropRead`, `DropDecision`) in `DroppedTextPure`; one exhaustive oracle table in `DroppedTextPure.test.cpp` (commit `989f33d`).
+- S2 + S3 (one commit, `b3728af`): `Win32FileDropTarget` text path (`ClassifyOffer`, `TextAcceptable`, `TakeText`, decision-driven hover and end-of-drop leave, `overPosted_`), the two sink members, the host wiring in `StandaloneBoot_detail.cpp`, the two S0 characterization cases rewritten to the new behaviour plus thirteen new cases, the glossary term and the keyboard guide sentence; `QA.md` generated.
 
 ## Deviations from plan
 
@@ -153,7 +155,11 @@ The spec's Out of scope list. Captured in `Spawned.md` when implementation start
   per-format blocks and `GetData` for the text formats are S2 work, with the text-drop cases that read them (code review of S0).
 - **S1 may run while the Windows lane reads S0**: S1 is Linux-built and independent of the Windows result; only S2 waits for S0
   to be green on the Windows lane.
+- **S2 and S3 are one commit** — the wiring is seven lines and the review covered both; the plan's slice order is kept in the log.
+- **The fake data object serves a block per format** (`Block`, `UrlBlock`, `TextBlock`) and refuses `GetData` for any format `QueryGetData` refuses, as a real source does (S0 review, S2 review). The bad-medium variant for a non-global medium uses `TYMED_GDI`, not `TYMED_ISTREAM`: `ReleaseStgMedium` releases `pstm` for a stream medium whatever `pUnkForRelease` holds, so a fake stream medium would crash the run (S2 review, High).
 
 ## Verification (actual)
 
-*(not run yet)*
+- Authoring tier (Linux): `cmake --build --preset ninja-test-linux` clean; `SmatchetTsanTests` 2,209 cases pass, including the 18 `DroppedTextPure` cases (676 assertions, the oracle table over kind × mask × text flag); `cmake --build --preset posix-core-check` links (the non-Windows branch of `Win32FileDropTarget.cpp` compiles); `clang-format --dry-run --Werror` and the lint gates pass on every changed file.
+- Windows files, by compiler: `Win32FileDropTarget.cpp` and `Win32FileDropTarget.test.cpp` pass `x86_64-w64-mingw32-g++ -std=c++14 -fsyntax-only -Wall -Wextra` against the MinGW Windows headers (a negative control fails as expected). The doctest binary also linked with MinGW, but Wine aborts at startup in the authoring container, so the cases were **not run** here: the Windows lane of CI is the check of record for them, and the real drag is § QA.
+- Reviews: pre-implementation round 1 (10 findings, all fixed); `code-review` of S0 (2 findings fixed), S1 (3 fixed: the oracle table, the shell-leave contract, the tracked automation entry), S2+S3 (4 fixed: the stream-medium variant, the pinned refused-drag Leaves, a long comment line, QA.md); `security-review`: see below.
