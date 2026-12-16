@@ -259,7 +259,6 @@ The table below is **auto-generated** by `agents/scripts/core/test-plan-index.sh
 | [`cache-hardening-followups`](shipped/cache-hardening-followups.md) | 2026-11-30 | cache-hardening follow-ups — priority-icon streaming cap + origin fuzzer + attack-surface entry, cold-start timing + perf map rule, off-UI-thread palette ticket.create (#2580), LocalCacheDb / LocalCacheManager TU splits, TRACE logging pass |
 | [`autonomy-mode`](shipped/autonomy-mode.md) | 2026-12-14 | Plan — Autonomous mode (auto-granted human approvals) |
 | [`input-ux-grid-edit-keys`](shipped/input-ux-grid-edit-keys.md) | 2026-12-14 | Plan — grid edit keys: redo, clear / cut, edge jumps |
-| [`input-ux-w4-keyboard-remainders`](shipped/input-ux-w4-keyboard-remainders.md) | 2026-12-14 | Plan — Input UX: keyboard paths for the sort editor, the filter popups and the grid columns |
 <!-- END auto-plan-index -->
 
 ### Notes

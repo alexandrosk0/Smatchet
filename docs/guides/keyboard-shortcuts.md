@@ -245,19 +245,15 @@ replaces something, or if it is a consent prompt. Otherwise it is on the action
 (**Save & switch**, **Save & Sync**, **Save**). So pressing `Enter` straight away never
 deletes anything. A destructive action button is red.
 
-The **Pick Icon** dialog opens with the caret in its search box. `Up` / `Down` highlight an icon in
-the grid, and `Left` / `Right` move the highlight once one is up (or while nothing is typed). `Enter`
-picks the highlighted icon, or the only match, and `Esc` closes it.
+The **Pick Icon** dialog opens with the caret in its search box. `Enter` picks the icon
+when exactly one matches, and `Esc` closes it.
 
 **About**, **Update Available**, the Annotate assignee and Jira user profile windows, the
 bulk-import project picker and the date-time picker close on `Esc`. About and the Annotate
 windows open with the keyboard on **Close**. **Update Available** opens on **Later**: it can
 appear while you type, so pressing `Enter` straight away installs nothing and skips nothing.
-**Customize Toolbar** opens with the keyboard on its button list. **Add command** opens the
-command list with the caret in its filter (type, `Up` / `Down`, `Enter`; `Esc` closes only the
-list), and **Add Lua** puts the caret in the new button's first field. **Pick a command...**
-opens the same list for a button that already exists, and **Add shortcut for a command...**
-in Preferences works the same way.
+**Customize Toolbar** opens with the keyboard on its button list, and **Add command** or
+**Add Lua** puts the caret in the new button's first field.
 
 When the last open dialog, or the command palette, closes, the caret goes back to the text
 field that had it before, with the text and the cursor as you left them. That includes a
@@ -325,11 +321,6 @@ window. Where a dialog's row in the tables above differs, the row describes what
 | Next view | `Ctrl+PageDown` | `view.next` |
 | Previous view | `Ctrl+PageUp` | `view.previous` |
 | Search issues (focused grid pane) | `Ctrl+F`, `/` | `grid.search.focus` |
-| Move the grid column left | `Alt+Left` | `grid.column.move_left` |
-| Move the grid column right | `Alt+Right` | `grid.column.move_right` |
-| Make the grid column narrower | `Alt+-` | `grid.column.narrow` |
-| Make the grid column wider | `Alt+=` | `grid.column.widen` |
-| Edit sort rules (focused grid pane) | `Shift+Alt+S` | `grid.sort.edit` |
 
 `/` on its own does nothing while you are typing in a field, so it never takes a
 typed slash; `Ctrl+F` works from anywhere.
@@ -408,12 +399,6 @@ Moving after a save skips cells you cannot edit (read-only columns and issues), 
 
 Every saved grid edit also shows a **Saved** toast with an **Undo** button (about 6 seconds); `Ctrl+Z` presses it while it is up, and after it is gone `Ctrl+Z` on the grid undoes from the pane's last 50 edits. An edit that has not finished saving answers "Still saving" and stays undoable. An undo that finds the field changed meanwhile (by someone else, or by sync) reports a conflict instead of overwriting it. The cell's right-click menu has the same action as "Undo <field> on <issue> (Ctrl+Z)". Dates, cascading fields and option lists the editors write as text are not recorded. A cell whose save the tracker rejected reopens with the value you typed and the tracker's message under it (`Esc` drops it).
 
-### Columns and sort rules
-
-`Alt+Left` / `Alt+Right` move the active cell's column one place and `Alt+-` / `Alt+=` make it narrower or wider, while the grid has the keyboard and no text field is open. The first column stays where it is, as it does when the grid scrolls. The new order and width are saved with the view, as a header drag is. The commands also take a `column` argument (`id` or `field:<field id>`) that names a column without an active cell.
-
-`Shift+Alt+S` (or the **Sort By** button) opens the sort rules with the keyboard on the first one. `Up` / `Down` choose a rule, `Alt+Up` / `Alt+Down` change which column sorts first, and `Delete` removes the rule; the keys act only while the cursor is on a rule. **+ Add Sort Rule** opens a list of the other columns: type to find one, then `Enter`. A click on a column header sorts by it, and `Shift`+click adds it to the sort.
-
 The grid scrolls to keep the active cell in view, clear of the header row and the ID column. The active cell, a cell range and a row selection follow their issues: a sync or a re-sort does not drop them (only rows that left the view are dropped), and the active cell also follows its row through a search and comes back when the search is cleared. Typing in the search box still clears a range or row selection, as before. The arrow keys belong to the grid while it has the keyboard, so the generic focus cursor does not move with them.
 
 **Paste, fill down and `Ctrl+Enter`** write through the same path as a bulk "Set ... for N rows": cells you cannot edit and cells that already hold the value are skipped and counted, a column of several rows is one bulk write with one summary toast and one `Ctrl+Z` (a date column that is pasted or filled is written but has no undo), and a single cell is an ordinary edit. More than 10 cells ask "Apply ...?" first, and nothing is sent until you press Apply. Each pasted cell is read as its column's kind: a name in a dropdown column must be one of its options, a number column takes a number, a date and a duration are read the same tolerant way as when you type them, and text that does not fit is skipped, never written as raw text. One paste writes at most 2,000 cells; the rest are counted as skipped. Rich-text columns (Description) and the ID column take no paste. `Ctrl+C` in the grid and `Ctrl+V` back round-trip for text, numbers, durations, dropdown values and dates. Columns whose choices load on demand (people, for one) are skipped by a paste, and text that held a tab or a line break is copied flattened. A date copied from somewhere else must be a full date ("2026-03-04", "Mar 4"), because the grid's short form of an old date ("-2w") does not say which day it was. The cell's right-click menu has "Paste (Ctrl+V)" and "Fill down (Ctrl+D)"; Paste from the menu lands on the cell you clicked when it is outside the range. Design: `docs/plans/shipped/input-ux-w3-grid-spreadsheet.md`.
@@ -442,7 +427,7 @@ Every drag has a command you can bind, so none of these needs the mouse:
 - **Path remaps** (Preferences, Annotate): **Add path remap** puts the caret in the new rule's *from* field, and `Enter` in the last, filled *to* field adds the next rule.
 - **Read-only text** (comments, descriptions): click the text or tab to it, then `Ctrl+A` selects all and `Ctrl+C` copies, with the mouse anywhere.
 
-- **Grid columns** (`grid.column.*`) and **sort rules** (`grid.sort.edit`, then `ui.list.*`): see **Columns and sort rules** above.
+Not yet: moving and resizing grid columns, the sort-rule list and the filter popups are waiting on other changes to the files they live in, and are listed in `docs/plans/input-ux-w2-gesture-keys.md`.
 
 ## Upgrading from an older build
 
@@ -468,9 +453,6 @@ The keyboard versions of the mouse gestures (`ui.list.move_up` / `ui.list.move_d
 `view.panel.shrink`) are added the same way, once, to a config saved before they
 existed (`migrated_gesture_keys_v1`). A command you had already bound keeps your
 binding.
-
-The grid column and sort shortcuts (`grid.column.move_left` / `move_right` / `narrow` / `widen`, `grid.sort.edit`)
-are added the same way, once (`migrated_grid_column_keys_v1`).
 
 The settings-search and view-stepping shortcuts (`preferences.search.focus`, `view.next`, `view.previous`)
 are added the same way, once, to a config saved before they existed; a binding you already gave one of
