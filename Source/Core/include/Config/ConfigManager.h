@@ -972,7 +972,9 @@ class ConfigManager {
     /// this is called is written FIRST, inside the same critical section, so it can never land afterwards and revert
     /// this write. Correct only for a caller whose `config` derives from the same live object the worker's snapshots do
     /// (the UI's `d.cfg`). A caller that builds its image from a fresh `Load()` must use `Update()` instead, or it will
-    /// clobber concurrent edits it never read.
+    /// clobber concurrent edits it never read. The Lua consent fields (ApprovedLuaScripts,
+    /// LuaScriptConsentInitialized, LuaScriptConsentEnforced) are kept as the file has them, when it has any: only
+    /// `Update()` (or `UpdateConfigJson()`) changes them, so a stale image cannot undo a revoke.
     static void Save(const TrackerConfig& config);
 
     /// Read-modify-write the persisted `TrackerConfig` under the config write lock: flush any
@@ -985,9 +987,14 @@ class ConfigManager {
     /// nothing and just returns the current config. `mutate` may run TWICE, on two images: when a
     /// queued snapshot's write failed, it is also applied to that snapshot before it goes back to
     /// the config-save worker (#2641), so it must be a pure function of its argument. When this
-    /// call's own write fails, the mutated image goes to the worker to retry. With a failed queued
+    /// call's own write fails, the mutated image goes to the worker to retry as a whole image, so a
+    /// change to the Lua consent fields is normally not retried (see `Save`): a caller changing
+    /// those must check `outStored`. With a failed queued
     /// snapshot, the returned image is that snapshot with `mutate` applied (what will be written).
-    static TrackerConfig Update(const std::function<void(TrackerConfig&)>& mutate);
+    /// `outStored`, when given, is set to whether this call's own write reached the disk. A caller
+    /// that must know a change is saved uses it: the returned image is the same either way.
+    /// False also when `mutate` is empty or throws.
+    static TrackerConfig Update(const std::function<void(TrackerConfig&)>& mutate, bool* outStored = nullptr);
 
     /// Write the config-save worker's queued `TrackerConfig` snapshot, if any, right now. Used by
     /// the worker's own drain — the snapshot may only ever be written from inside the write lock,

@@ -32,9 +32,7 @@
 #include <vector>
 
 using smatchet::config_detail::GetCachedConfigRef;
-using smatchet::config_detail::GetCacheMutexRef;
 using smatchet::config_detail::GetConfigRmwMutexRef;
-using smatchet::config_detail::GetHasCachedConfigRef;
 using smatchet::config_detail::SanitizeConfigStringValue;
 
 #if defined(_WIN32) || defined(__ANDROID__)
@@ -253,13 +251,41 @@ TrackerConfig RepairedForSave(const TrackerConfig& configIn) {
     return repaired;
 }
 
+// Who decides the Lua consent fields of an image being written.
+enum class ConsentSource {
+    Disk,  // whole-image saves: keep what the file holds
+    Image, // ConfigManager::Update: its image was read inside this same write lock
+};
+
+// Lua script consent gate. Serialized by hand (path + sha-256 objects) so the pure
+// LuaScriptConsent.h stays nlohmann-free.
+//
+// A whole image (the UI's live config, or its queued snapshot) was loaded earlier and never learns
+// of an approve or a revoke, which go through Update. Writing its copy would put a revoked script's
+// approval back, or drop one just given, on the next unrelated settings change. So it keeps the
+// file's values, and supplies its own only when the file has none (new or lost file).
+void SaveLuaConsentFields(nlohmann::json& j, const TrackerConfig& config, ConsentSource consent) {
+    if (consent == ConsentSource::Disk &&
+        (j.contains("approved_lua_scripts") || j.contains("lua_script_consent_initialized") ||
+         j.contains("lua_script_consent_enforced"))) {
+        return;
+    }
+    nlohmann::json approvals = nlohmann::json::array();
+    for (const auto& a : config.ApprovedLuaScripts) {
+        approvals.push_back(nlohmann::json{{"path", a.Path}, {"sha256", a.Sha256}});
+    }
+    j["approved_lua_scripts"] = std::move(approvals);
+    j["lua_script_consent_initialized"] = config.LuaScriptConsentInitialized;
+    j["lua_script_consent_enforced"] = config.LuaScriptConsentEnforced;
+}
+
 // Whole-image tracker write. The caller must already hold GetConfigRmwMutexRef(): every entry
 // point below takes it once and then sequences its writes inside that one critical section, which
 // is what totally orders a queued snapshot against the caller's own image (#2191).
 // Builds the merged config JSON with `configIn`'s tracker image laid over it; writes nothing. Split
 // from the write so UpdateConfigJson can fold a queued snapshot and its own keys into ONE file image
 // (#2641): two writes let a failed snapshot retry land after the raw write and revert it.
-nlohmann::json BuildTrackerConfigJsonLocked(const TrackerConfig& configIn) {
+nlohmann::json BuildTrackerConfigJsonLocked(const TrackerConfig& configIn, ConsentSource consent) {
     // Put back any field a capture scenario has temporarily pinned — see RepairedForSave (#2047).
     TrackerConfig config = RepairedForSave(configIn);
     smatchet::jira_backends::PrepareForPersist(config);
@@ -316,17 +342,7 @@ nlohmann::json BuildTrackerConfigJsonLocked(const TrackerConfig& configIn) {
 #endif
     j["mcp_export_fields"] = config.McpExportFields;
     j["quick_comment_templates"] = config.QuickCommentTemplates;
-    // Lua script consent gate. Serialized by hand (path + sha-256 objects) so the pure
-    // LuaScriptConsent.h stays nlohmann-free.
-    {
-        nlohmann::json approvals = nlohmann::json::array();
-        for (const auto& a : config.ApprovedLuaScripts) {
-            approvals.push_back(nlohmann::json{{"path", a.Path}, {"sha256", a.Sha256}});
-        }
-        j["approved_lua_scripts"] = approvals;
-    }
-    j["lua_script_consent_initialized"] = config.LuaScriptConsentInitialized;
-    j["lua_script_consent_enforced"] = config.LuaScriptConsentEnforced;
+    SaveLuaConsentFields(j, config, consent);
     j["toolbar"] = config.Toolbar;
     j["keybindings"] = config.Keybindings;
     j["migrated_bugreport_hotkey_v1"] = config.MigratedBugReportHotkeyV1;
@@ -361,15 +377,14 @@ nlohmann::json BuildTrackerConfigJsonLocked(const TrackerConfig& configIn) {
     return j;
 }
 
-bool WriteTrackerConfigLocked(const TrackerConfig& configIn) {
-    const bool ok = ConfigManager::WriteConfigJson(BuildTrackerConfigJsonLocked(configIn));
+bool WriteTrackerConfigLocked(const TrackerConfig& configIn, ConsentSource consent = ConsentSource::Disk) {
+    const bool ok = ConfigManager::WriteConfigJson(BuildTrackerConfigJsonLocked(configIn, consent));
 
     // Invalidate the cache only after the new file has been written, still under the
     // read-modify-write lock. Clearing the flag before the write left a window in which a racing
     // Load could re-populate the cache from the pre-save file and leave that stale entry marked
     // valid after the new file landed, so every later Load returned old data.
-    std::lock_guard<std::mutex> cacheLock(GetCacheMutexRef());
-    GetHasCachedConfigRef() = false;
+    ConfigManager::InvalidateCache();
     return ok;
 }
 
@@ -452,7 +467,8 @@ bool ConfigManager::UpdateConfigJson(const std::function<void(nlohmann::json&)>&
         TrackerConfig pending;
         const bool hasPending = smatchet::config_save_queue::TakePending(pending);
         try {
-            nlohmann::json j = hasPending ? BuildTrackerConfigJsonLocked(pending) : LoadMergedConfigJson();
+            nlohmann::json j =
+                hasPending ? BuildTrackerConfigJsonLocked(pending, ConsentSource::Disk) : LoadMergedConfigJson();
             if (mutate) {
                 mutate(j);
             }
@@ -492,7 +508,10 @@ void ConfigManager::FlushPendingTrackerSave() {
     }
 }
 
-TrackerConfig ConfigManager::Update(const std::function<void(TrackerConfig&)>& mutate) {
+TrackerConfig ConfigManager::Update(const std::function<void(TrackerConfig&)>& mutate, bool* outStored) {
+    if (outStored != nullptr) {
+        *outStored = false;
+    }
     if (!mutate) {
         return Load();
     }
@@ -507,13 +526,16 @@ TrackerConfig ConfigManager::Update(const std::function<void(TrackerConfig&)>& m
     try {
         cfg = smatchet::config_detail::LoadTrackerConfigForUpdate();
         mutate(cfg);
-        ok = WriteTrackerConfigLocked(cfg);
+        ok = WriteTrackerConfigLocked(cfg, ConsentSource::Image);
     } catch (...) { // catch-all-ok: rethrown; only keeps the failed queued snapshot on the way out.
         // This call failed on its own; the user's queued change must not go with it (#2641).
         if (pendingFailed) {
             smatchet::config_save_queue::RequeueFailed(failedPending, /*newChange=*/false);
         }
         throw;
+    }
+    if (outStored != nullptr) {
+        *outStored = ok;
     }
     if (pendingFailed) {
         // The snapshot never landed, so `cfg` (read from disk) lacks it. Queue it back with this

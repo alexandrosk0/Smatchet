@@ -10,8 +10,10 @@
 // writes are serialised by ConfigManager.
 // Threading: see ILuaScriptLibraryDeps.h.
 
+#include "LuaScriptConsent.h"
 #include "SmatchetResult.h"
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -41,12 +43,36 @@ class LuaScriptLibraryService {
     /// True when the consent gate is off or the script's current bytes are approved. On a block,
     /// `outReason` says why and, when `interactive`, the Scripting window is requested.
     bool IsLuaScriptConsented(const std::string& resolvedPath, bool interactive, std::string& outReason);
+    /// The same decision for bytes the caller already read from `resolvedPath`: no file I/O, so the
+    /// bytes checked are exactly the bytes that run, and a check on the UI thread does not touch disk.
+    bool IsLuaScriptBytesConsented(const std::string& resolvedPath, const std::string& bytes, bool interactive,
+                                   std::string& outReason);
     VoidResult ApproveLuaScript(const std::string& scriptName);
+    /// ApproveLuaScript that also hands back the resolved path and the exact bytes it fingerprinted
+    /// and approved, so a caller can run those bytes without reading the file again. Refuses (and
+    /// stores nothing) when a revoke overlapped or followed `revokeSnapshot` (see RevokeSnapshot),
+    /// so an approve that started before a revoke cannot put the revoked approval back.
+    VoidResult ApproveLuaScriptReturningBytes(const std::string& scriptName, std::uint64_t revokeSnapshot,
+                                              std::string& outResolvedPath, std::string& outBytes);
     VoidResult RevokeLuaScript(const std::string& scriptName);
     std::vector<std::string> ListApprovedLuaScriptPaths() const;
     /// One-time trust-on-adoption seed of the scripts present when the gate is first introduced.
     void SeedLuaScriptConsentIfNeeded();
 
+    /// Byte-capped (8 MiB) binary read of a resolved script path; false on open failure or over the cap.
+    static bool ReadScriptBytesCapped(const std::string& resolvedPath, std::string& outBytes);
+
+    /// IsLuaScriptConsented's outReason when the script exists but cannot be read (or is over the
+    /// cap): a real error, unlike "not approved", which is a decision waiting for the user.
+    static const char* const kConsentUnreadableReason;
+
+    /// Revoke/approve-and-run coordination (see smatchet::lua_consent::RevokeGate). An approve takes
+    /// RevokeSnapshot() before approving; the queued run asks MayRunApprovedFrom(snapshot), which is
+    /// false while any revoke is in flight or once one has happened since. Lock-free, no I/O.
+    std::uint64_t RevokeSnapshot() const { return revokeGate_.Snapshot(); }
+    bool MayRunApprovedFrom(std::uint64_t snapshot) const { return revokeGate_.MayRunApprovedFrom(snapshot); }
+
   private:
     ILuaScriptLibraryDeps& deps_;
+    smatchet::lua_consent::RevokeGate revokeGate_;
 };

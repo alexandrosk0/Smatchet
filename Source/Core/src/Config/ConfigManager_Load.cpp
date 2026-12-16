@@ -1209,8 +1209,10 @@ bool RunLegacySecretMigration(const TrackerConfig& cfg, const nlohmann::json& j,
 /// that re-save loses nothing.
 TrackerConfig LoadImpl(const ConfigManager::CliOverrides& cli, bool forWriteLock) {
     bool canUseCache = !forWriteLock && CliOverridesAllowCache(cli);
+    std::uint64_t cacheGeneration = 0;
     if (canUseCache) {
         std::lock_guard<std::mutex> lock(GetCacheMutexRef());
+        cacheGeneration = smatchet::config_detail::GetConfigCacheGenerationRef();
         // cppcheck-suppress knownConditionTrueFalse ; cache flag is set by Invalidate/Store paths cppcheck does not
         // model
         if (GetHasCachedConfigRef()) {
@@ -1312,8 +1314,11 @@ TrackerConfig LoadImpl(const ConfigManager::CliOverrides& cli, bool forWriteLock
 
     if (canUseCache) {
         std::lock_guard<std::mutex> lock(GetCacheMutexRef());
-        GetCachedConfigRef() = cfg;
-        GetHasCachedConfigRef() = true;
+        // A write since this read began makes this image old: return it, but do not keep it.
+        if (cacheGeneration == smatchet::config_detail::GetConfigCacheGenerationRef()) {
+            GetCachedConfigRef() = cfg;
+            GetHasCachedConfigRef() = true;
+        }
     }
 
     return cfg;
