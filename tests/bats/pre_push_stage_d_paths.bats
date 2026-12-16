@@ -108,6 +108,10 @@ run_hook() {
 }
 
 @test "a C++ name that is not valid UTF-8 still reaches clang-format in a UTF-8 locale" {
+    # Only meaningful where C.UTF-8 exists and its regex rejects the byte; an
+    # unknown locale falls back to C and the test would pass vacuously.
+    LC_ALL=C.UTF-8 bash -c '[[ $'"'"'\351'"'"' =~ ^.$ ]]' 2>/dev/null \
+        && skip "C.UTF-8 missing or byte-lenient: nothing to test"
     commit_file $'Source/\351.cpp'
     run env LC_ALL=C.UTF-8 bash -c "$(declare -f run_hook); FIX='$FIX' STUB='$STUB' HOOK='$HOOK' run_hook"
     [ "$status" -eq 1 ]
