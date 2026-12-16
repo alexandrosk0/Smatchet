@@ -178,7 +178,7 @@ hand-over note and can overrule it before merge.
   `UndoNewestGridEntry` / `RedoNewestGridEntry`; Cut / Paste leave a `GridBulkCommand` (new `Cut` value: copy, then
   `RunClear`; `CopyForCut` moved into the Paste TU, Ctrl+X returns `Cut`). Enabled state is `ComputeEditMenuState`
   (`Ui/EditMenuPure.h`); `History::Has` feeds the Undo / Redo flags. `menu.copy_selection` dropped from the table;
-  `menu.undo`, `menu.redo`, `menu.cut`, `menu.exit` added (Copy and Paste already had source-keyed entries).
+  `menu.undo`, `menu.redo`, `menu.cut`, `menu.exit` added (Copy and Paste use the source-keyed entries at `Source/Core/src/SmatchetLocalization.cpp:44` and `:1628`).
 
 ## Deviations from plan
 - **#159 is Partly, not Done.** The audit's own definition of Done ("the change the finding asks for is in the code")
