@@ -10,6 +10,9 @@
 # table (LTC_ROWS_OVERRIDE) held by another branch.
 
 setup() {
+    # A hook or linked worktree exports these; left set, every `git -C "$FIX"`
+    # below would act on the caller's repository instead of the fixture.
+    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
     REPO_ROOT="$(git rev-parse --show-toplevel)"
     HOOK="$REPO_ROOT/scripts/git-hooks/pre-push"
     LAYER_CORE="$REPO_ROOT/agent-layer/agents/scripts/core"
@@ -51,7 +54,8 @@ commit_file() {
 # stdin keeps stage A inert.
 run_hook() {
     ( cd "$FIX" && env SMATCHET_ALLOW_MERGED_PR_PUSH=1 SMATCHET_SKIP_REVIEW_MARKER=1 \
-        LTC_ROWS_OVERRIDE="$ROWS" PATH="$STUB:$PATH" bash "$HOOK" origin url </dev/null )
+        SMATCHET_SKIP_PRESHIP_GATE=1 SMATCHET_ALLOW_UNLOCKED_PUSH=0 \
+        LTC_ROWS_OVERRIDE="$ROWS" PATH="$STUB:$PATH" "$@" bash "$HOOK" origin url </dev/null )
 }
 
 @test "a non-ASCII path under another branch's lock refuses the push" {
@@ -83,5 +87,15 @@ run_hook() {
     lock other-lock "src/"
     commit_file $'docs/\303\251.md'
     run run_hook
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"plan-lock collision"* ]]
+}
+
+@test "fail-open: an unresolvable origin/develop allows the push (the probe is advisory)" {
+    lock accent-lock $'docs/\303\251.md'
+    commit_file $'docs/\303\251.md'
+    git -C "$FIX" update-ref -d refs/remotes/origin/develop
+    run run_hook
+    [ "$status" -eq 0 ]
     [[ "$output" != *"plan-lock collision"* ]]
 }

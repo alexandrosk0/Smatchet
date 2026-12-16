@@ -147,7 +147,7 @@ if [ "${SMATCHET_ALLOW_UNLOCKED_PUSH:-0}" != "1" ]; then
     _planlock_probe() {
         [ -n "$repo_root" ] || return 0
         [ -f "$layer_root/agents/scripts/core/lock-table-cache.sh" ] || return 0
-        local cur mb now cutoff f slug list
+        local cur mb now cutoff f slug
         cur="$(git -C "$repo_root" symbolic-ref --quiet --short HEAD 2>/dev/null)"
         case "$cur" in ""|develop|main) return 0 ;; esac   # detached/protected -> skip
         # shellcheck source=agents/scripts/core/lock-table-cache.sh
@@ -161,20 +161,15 @@ if [ "${SMATCHET_ALLOW_UNLOCKED_PUSH:-0}" != "1" ]; then
         # NUL-separated names (-z, never quoted), matched byte for byte: plain
         # --name-only C-quotes a name holding a non-ASCII byte ("docs/\303\251.md")
         # and splits one holding a newline, so neither matched its lock and the
-        # push went through (the same fix as Layer C, agent-layer PR #40). A
-        # file, not a heredoc, because a heredoc cannot carry NULs; read with
-        # `< file` (not a pipe) so the loop's _pl_* assignments persist.
-        list="$(mktemp 2>/dev/null)" || return 0
-        if ! git -C "$repo_root" -c core.quotePath=false diff -z --name-only "$mb"..HEAD > "$list" 2>/dev/null; then
-            rm -f "$list"
-            return 0
-        fi
+        # push went through (the same fix as Layer C, agent-layer PR #40).
+        # Process substitution, not a heredoc (which cannot carry NULs) and not
+        # a pipe (whose loop runs in a subshell, losing the _pl_* assignments).
+        # A failed diff yields no names: fail-open, like the rest of the probe.
         while IFS= read -r -d '' f || [ -n "$f" ]; do
             [ -n "$f" ] || continue
             slug="$(ltc_covering_slug "$f" other "$cur" "$cutoff" 2>/dev/null)"
-            if [ -n "$slug" ]; then _pl_slug="$slug"; _pl_file="$f"; break; fi
-        done < "$list"
-        rm -f "$list"
+            if [ -n "$slug" ]; then _pl_slug="$slug"; _pl_file="$f"; return 0; fi
+        done < <(git -C "$repo_root" -c core.quotePath=false diff -z --name-only "$mb"..HEAD 2>/dev/null)
         return 0
     }
     set +e
