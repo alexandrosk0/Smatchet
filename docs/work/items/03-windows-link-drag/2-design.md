@@ -120,7 +120,7 @@ ImGui function, so it is safe from an OLE callback (item 02 decision "Modal pred
 ### C4. Docs
 
 `Ui/SmatchetLinkGesture.h` comment "a future OS drop target" becomes "the Windows OLE drop target
-(`Win32FileDropTarget`) and any other host"; `docs/guides/keyboard-shortcuts.md` § on link paste gains one sentence on
+(`Win32FileDropTarget`) and any other host"; the link-paste paragraph of `docs/guides/keyboard-shortcuts.md` gains one sentence on
 dragging; `docs/CONTEXT.md` term *link gesture* names the drag.
 
 ## Trust boundary checklist
