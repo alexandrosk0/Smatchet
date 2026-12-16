@@ -11,7 +11,9 @@ VS Code, Linear and Jira, Excel and Sheets, Gmail and Slack. No plan owns them y
   palette alias, #158 F1 and Help, Keyboard Shortcuts, #150 drop Ctrl+Shift+V from `ui.open_view` so it pastes.
 - **New commands for buttons with none:** #148 `issue.new_draft` on Ctrl+N, #149 `view.save_active` on Ctrl+S.
 - **Fixed keys:** #151 exact-modifier match for the Views dashboard's Ctrl+N and Ctrl+Enter, #153 one fixed-chord table for
-  the conflict check and the System shortcuts list, #152 guide table (eight defaults missing), #159 File and Edit menu items.
+  the conflict check and the System shortcuts list, #152 guide table (eight defaults missing), #159 File and Edit menu items (File > Exit and the Edit menu's Undo, Redo,
+  Cut, Copy, Paste and Select All shipped with `docs/plans/input-ux-menu-edit-items.md`; the New Issue and Save items
+  wait for the `global-action-keys` plan, which adds the commands).
 
 Concrete next action:
 Pick the tab-key PR first: settle the #145 chord split and the #143 not-while-typing rule with the owner, then ship #143 to

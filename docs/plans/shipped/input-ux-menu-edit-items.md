@@ -1,8 +1,9 @@
 # Plan — Input UX: File > Exit and the standard Edit menu (#159)
+<!-- plan-date: 2026-12-15 -->
 
 > **Slug**: `input-ux-menu-edit-items` (matches this file's basename without `.md`).
 >
-> **Status**: `active`
+> **Status**: `shipped`
 >
 > **Mandatory rules cross-link**: see `AGENTS.md` § Project rules § Plan location, § Plan-doc safety, § Plan revision after implementation, § Plan stress-test, § Plan template, § Plan-doc perf-gate section.
 
@@ -18,8 +19,8 @@ Paste, Select All**, each greyed out when it does not apply to the focused grid 
 as its key; Selection holds Clear Selection only (the duplicate Copy Selection item is gone).
 
 Out of this PR (waits for another session): **New Issue** and **Save** menu items. Their commands (`issue.new_draft`,
-`view.save_*`, #148 / #149) are in the `global-action-keys` plan-lock (`docs/plans/global-action-keys.md`, owner
-session `global-keys`), which lists `SmatchetUI_MainMenu.cpp` for those items itself. #159 stays partly open for
+`view.save_*`, #148 / #149) are in the `global-action-keys` plan-lock (owner
+session `global-keys`; its plan is still on that session's branch), which lists `SmatchetUI_MainMenu.cpp` for those items itself. #159 stays partly open for
 them: the audit row names them as remaining.
 
 ## Approach
@@ -58,7 +59,7 @@ One PR, all in `SmatchetUI_MainMenu.cpp` plus the grid code the items route into
   Ctrl+C test (`SmatchetActiveProjectGridCells.cpp:804`) is not touched: Ctrl+Shift+C keeps working by accident, and
   no menu item names it any more.
 - **Localization.** New labels go through the label wrapper (English source → table): add `menu.undo`, `menu.redo`,
-  `menu.cut`, `menu.copy`, `menu.paste`, `menu.exit`; delete `menu.copy_selection` (no caller left).
+  `menu.cut`, `menu.exit` (Copy and Paste already have source-keyed entries); delete `menu.copy_selection` (no caller left).
 - **Docs.** `docs/guides/keyboard-shortcuts.md` gets an "Edit and File menu" note (items, that the keys are fixed and
   which sit where); audit § 7.14 #159 text, § 9 row and totals.
 
@@ -172,13 +173,44 @@ hand-over note and can overrule it before merge.
 - Rebindable / table-listed fixed chords: #153. Guide table completeness: #152. Help > Keyboard Shortcuts: #158.
 
 ## Implementation log
-*(populated post-ship)*
+- **One PR (#159, partly).** File > Exit (`app.quit` through `DispatchMenuCommand`, hidden in the Unreal-embedded build); Edit =
+  Undo, Redo, Cut, Copy, Paste, Select All on the focused pane; Selection keeps Clear Selection. Undo / Redo call
+  `UndoNewestGridEntry` / `RedoNewestGridEntry`; Cut / Paste leave a `GridBulkCommand` (new `Cut` value: copy, then
+  `RunClear`; `CopyForCut` moved into the Paste TU, Ctrl+X returns `Cut`). Enabled state is `ComputeEditMenuState`
+  (`Ui/EditMenuPure.h`); `History::Has` feeds the Undo / Redo flags. `menu.copy_selection` dropped from the table;
+  `menu.undo`, `menu.redo`, `menu.cut`, `menu.exit` added (Copy and Paste already had source-keyed entries).
 
 ## Deviations from plan
-*(populated post-ship)*
+- **#159 is Partly, not Done.** The audit's own definition of Done ("the change the finding asks for is in the code")
+  is not met until the New Issue and Save items exist; `global-action-keys` adds their commands and menu items. The
+  § 9 row says so and the totals were recounted from the rows (Done 93, Partly 18, Open 48).
+- **Fixed hints, not `MenuShortcut` lookups** (as the plan decided): the Edit keys are fixed grid chords with no registry
+  command, so the hint cannot follow a rebind; `MenuShortcut` would only ever return its fallback.
+- **Bucket E does not click Exit.** The harness ends its run through the same `app.quit` handler, and the test engine has
+  no way to put the host's handler back after replacing it. The test checks Exit is drawn and on; the dispatch is the
+  one line `DispatchMenuCommand(ctx, "app.quit")`, and the registry command is covered by `BuiltinFacetCommands.test.cpp`.
+- A move already makes the active cell the selection (guide: "so `Ctrl+C` copies it"), so Copy is on with an active cell
+  and goes off only after Esc; the plan's "Copy needs a selection" is tested that way.
+- **Code-review finding (High) fixed before the commit.** A Cut or Paste clicked while the focused grid pane sits behind
+  another dock tab would stay queued (the pane skips its body) and run when the tab is shown, writing whatever the
+  clipboard then holds. The pane's early return for a hidden window now clears the request, and `EditMenuInputs::PaneDrawn`
+  (the pane window's `Hidden` / `SkipItems` state from last frame) greys Cut and Paste out. Covered by a bucket-A case;
+  bucket E has no dock-over-the-grid primitive in this fixture, so the hidden-tab click itself is untested (residue).
+- Reviewer nit kept as is: the menu's Undo acts while an undo toast is up (Ctrl+Z defers to the toast); a later click on
+  the toast's Undo finds the entry gone and says "Nothing to undo". File > Exit sits in the first-run-locked block; Alt+F4 still works.
+- `grill-with-docs` stress-test: no `CONTEXT*.md`, ADR or leaf `AGENTS.md` names the Edit menu, Copy Selection or the
+  Exit item, so no domain doc changed; `Source/Core/src/Ui/AGENTS.md` § Grid already says the bulk writes' "menu items"
+  leave a `BulkCommand`, which is what Cut and Paste now do. The one stale mention of Copy Selection outside frozen
+  plans is the audit text of #152 / #159 (history of the finding).
 
 ## Verification (actual)
-*(populated post-ship)*
+- Bucket A: `EditMenuPure.test.cpp` (5 cases) and the new `History::Has` case pass (`-tc="EditMenu*,History*"`, 19 cases).
+- Bucket E: `scripts/dev/test-ui-grid-spreadsheet.sh` 24 of 24 pass, including the new
+  `Menu_EditItemsRunTheSamePathsAsTheKeys` and every earlier key case (Ctrl+X / Ctrl+Z / Ctrl+Y paths unchanged). One
+  solo run of the new case ended in a child crash code after its "Success" line; two more solo runs and the group run
+  were clean (not reproduced).
+- Build: `ninja-test-msvc` (unit rig), `ninja-ui-test-msvc` SmatchetStandalone, `ninja-iter-msvc` SmatchetStandalone and
+  SmatchetCore_DX12 all build. `scripts/dev/test-docs.sh` red only on a dangling plan reference, fixed.
 
 ## Archive (post-ship — DO IN THIS PR, never a follow-up)
 1. *flip the § Status header to `shipped`,*

@@ -259,3 +259,23 @@ TEST_CASE("History: the entries of one group are taken together, newest first") 
     CHECK_FALSE(h.TakeMate(0, out)); // ungrouped entries are not each other's mates
     CHECK(h.Size() == 1);
 }
+
+TEST_CASE("History: Has says per pane and per stack whether the Edit menu's Undo / Redo have an entry") {
+    History h;
+    CHECK_FALSE(h.Has("p", Stack::Undo));
+    CHECK_FALSE(h.Has("p", Stack::Redo));
+    const std::uint64_t id = h.Push(One("p", "A-1", "a", "b"));
+    CHECK(h.Has("p", Stack::Undo));
+    CHECK_FALSE(h.Has("p", Stack::Redo));
+    CHECK_FALSE(h.Has("q", Stack::Undo)); // another pane's entry is not offered
+    h.Push(One("q", "A-2", "c", "d"), Stack::Redo);
+    CHECK(h.Has("q", Stack::Redo));
+    CHECK_FALSE(h.Has("p", Stack::Redo));
+    CHECK(h.Has("p", Stack::Undo)); // an entry still saving counts: the click then says so
+    REQUIRE(h.MarkLanded(id, "A-1", "summary", "b"));
+    Entry out;
+    REQUIRE(h.TakeNewest("p", out) == History::TakeResult::Taken);
+    CHECK_FALSE(h.Has("p", Stack::Undo));
+    h.ClearRedo("q"); // a new edit in the pane ends its redo chain
+    CHECK_FALSE(h.Has("q", Stack::Redo));
+}

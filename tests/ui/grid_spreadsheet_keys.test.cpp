@@ -32,6 +32,9 @@
 //   8. (audit #154-#156) Ctrl+arrow jumps to that edge of the grid and Ctrl+Space selects the column. Ctrl+Y and
 //      Ctrl+Shift+Z redo an undone edit until a new edit is made. Delete empties the selected cells and Ctrl+X copies
 //      them first; a required value is kept, and one Ctrl+Z restores what one press cleared.
+//   9. (audit #159) The Edit menu runs the same paths as those keys: Undo and Redo, Cut, Copy, Paste and Select All act
+//      on the focused pane, are greyed out when they do not apply, and File > Exit is there with Select All and the
+//      duplicate Copy Selection gone from Selection.
 //
 // Needs the grid-spreadsheet fixture (60 issues) named by SMATCHET_TEST_JIRA_BACKEND_FIXTURE;
 // scripts/dev/test-ui-grid-spreadsheet.sh sets it and the GridSpreadsheet filter. Skips cleanly without it.
@@ -1573,12 +1576,195 @@ static void RegisterGroupedBulkRedo(ImGuiTestEngine* engine) {
     };
 }
 
+// ---- Edit menu (audit #159) ----------------------------------------------------------------------------------------
+
+const char* const kMainMenuBar = "//##MainMenuBar";
+
+// Opens a top-level menu of the main menu bar; its items resolve under `//$FOCUSED/` until it closes.
+static void OpenMainMenu(ImGuiTestContext* ctx, const char* menu) {
+    ctx->MenuClick((std::string(kMainMenuBar) + "/" + menu).c_str());
+    ctx->Yield();
+}
+
+static void CloseOpenMenu(ImGuiTestContext* ctx) {
+    ctx->KeyPress(ImGuiKey_Escape);
+    ctx->Yield(2);
+}
+
+// The items of the open menu, found by their label. A one-by-one `ItemInfo` lookup only sees an item a frame after it is
+// first asked for; gathering the popup's items once sees them all in the current frame.
+static bool OpenMenuItem(ImGuiTestContext* ctx, const char* name, ImGuiTestItemInfo* out) {
+    ImGuiTestItemList items;
+    ctx->GatherItems(&items, "//$FOCUSED", 2);
+    for (const ImGuiTestItemInfo& item : items) {
+        if (std::strcmp(item.DebugLabel, name) == 0) {
+            *out = item;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool OpenMenuItemExists(ImGuiTestContext* ctx, const char* name) {
+    ImGuiTestItemInfo item;
+    return OpenMenuItem(ctx, name, &item);
+}
+
+// True when item `name` of the open menu is drawn and not greyed out.
+static bool OpenMenuItemOn(ImGuiTestContext* ctx, const char* name) {
+    ImGuiTestItemInfo item;
+    return OpenMenuItem(ctx, name, &item) && (item.ItemFlags & ImGuiItemFlags_Disabled) == 0;
+}
+
+static void ClickMenuItem(ImGuiTestContext* ctx, const char* menu, const char* item) {
+    ctx->MenuClick((std::string(kMainMenuBar) + "/" + menu + "/" + item).c_str());
+    ctx->Yield(2);
+}
+
+// GridSpreadsheet/Menu_EditItemsRunTheSamePathsAsTheKeys (#159).
+static void RegisterEditMenu(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Menu_EditItemsRunTheSamePathsAsTheKeys");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = nullptr;
+        if (!PrepareGrid(ctx, &app)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        struct ReachableRestore {
+            bool Previous;
+            ~ReachableRestore() { g_ui.cfg.BackendHasBeenReachable = Previous; }
+        } restoreReachable{g_ui.cfg.BackendHasBeenReachable};
+        g_ui.cfg.BackendHasBeenReachable = true; // a first-launch lock would grey out the menus
+        ctx->SetRef(kGridWindow);
+        SmatchetToastManager::Instance().DismissAllLive();
+        g_ui.gridUndo = smatchet::grid::undo::History(); // an earlier test's entries are not this test's
+        g_ui.gridUndoContext.clear();
+        const auto settle = [&] {
+            ctx->Yield(3);
+            SmatchetToastManager::Instance().DismissAllLive();
+            ctx->Yield(2);
+        };
+
+        // Items: Edit holds the six in order, Selection keeps only Clear Selection, File ends with Exit.
+        SPREADSHEET_REQUIRE(ActivateSummaryCell(ctx, 2));
+        OpenMainMenu(ctx, "Edit");
+        const char* const editItems[] = {"Undo", "Redo", "Cut", "Copy", "Paste", "Select All"};
+        float lastY = -1.0f;
+        for (const char* name : editItems) {
+            ImGuiTestItemInfo item;
+            IM_CHECK_NO_RET(OpenMenuItem(ctx, name, &item));
+            IM_CHECK_NO_RET(item.RectFull.Min.y > lastY);
+            lastY = item.RectFull.Min.y;
+        }
+        // Nothing to undo or redo, and a cell is active (a move makes it the selection): everything else is on.
+        IM_CHECK_NO_RET(!OpenMenuItemOn(ctx, "Undo"));
+        IM_CHECK_NO_RET(!OpenMenuItemOn(ctx, "Redo"));
+        IM_CHECK_NO_RET(OpenMenuItemOn(ctx, "Cut"));
+        IM_CHECK_NO_RET(OpenMenuItemOn(ctx, "Copy"));
+        IM_CHECK_NO_RET(OpenMenuItemOn(ctx, "Paste"));
+        IM_CHECK_NO_RET(OpenMenuItemOn(ctx, "Select All"));
+        CloseOpenMenu(ctx);
+        // Esc drops the selection and keeps the active cell: Copy goes off, Cut and Paste stay on the active cell.
+        State().RectSel.ClearAll();
+        ctx->Yield(2);
+        OpenMainMenu(ctx, "Edit");
+        IM_CHECK_NO_RET(!OpenMenuItemOn(ctx, "Copy"));
+        IM_CHECK_NO_RET(OpenMenuItemOn(ctx, "Cut"));
+        IM_CHECK_NO_RET(OpenMenuItemOn(ctx, "Paste"));
+        CloseOpenMenu(ctx);
+        OpenMainMenu(ctx, "Selection");
+        IM_CHECK_NO_RET(OpenMenuItemExists(ctx, "Clear Selection"));
+        IM_CHECK_NO_RET(!OpenMenuItemExists(ctx, "Select All"));
+        IM_CHECK_NO_RET(!OpenMenuItemExists(ctx, "Copy Selection"));
+        CloseOpenMenu(ctx);
+        OpenMainMenu(ctx, "File");
+        IM_CHECK_NO_RET(OpenMenuItemOn(ctx, "Exit")); // not clicked: that would end the run
+        CloseOpenMenu(ctx);
+
+        // Paste writes the clipboard onto the active cell; Undo takes it back, Redo puts it back.
+        SPREADSHEET_REQUIRE(ActivateSummaryCell(ctx, 2));
+        const std::string issue = IdAtRow(2);
+        const std::string before = SummaryOf(*app, issue);
+        ImGui::SetClipboardText("Menu paste");
+        ClickMenuItem(ctx, "Edit", "Paste");
+        SPREADSHEET_REQUIRE(StepUntil(ctx, 900, [&] { return SummaryOf(*app, issue) == "Menu paste"; }));
+        SPREADSHEET_REQUIRE(SavedToastsReach(ctx, 1));
+        settle();
+        OpenMainMenu(ctx, "Edit");
+        IM_CHECK_NO_RET(OpenMenuItemOn(ctx, "Undo"));
+        IM_CHECK_NO_RET(!OpenMenuItemOn(ctx, "Redo"));
+        CloseOpenMenu(ctx);
+        ClickMenuItem(ctx, "Edit", "Undo");
+        SPREADSHEET_REQUIRE(StepUntil(ctx, 900, [&] { return SummaryOf(*app, issue) == before; }));
+        settle();
+        OpenMainMenu(ctx, "Edit");
+        IM_CHECK_NO_RET(OpenMenuItemOn(ctx, "Redo"));
+        CloseOpenMenu(ctx);
+        ClickMenuItem(ctx, "Edit", "Redo");
+        SPREADSHEET_REQUIRE(StepUntil(ctx, 900, [&] { return SummaryOf(*app, issue) == "Menu paste"; }));
+        SPREADSHEET_REQUIRE(SavedToastsReach(ctx, 1));
+        settle();
+        ClickMenuItem(ctx, "Edit", "Undo");
+        SPREADSHEET_REQUIRE(StepUntil(ctx, 900, [&] { return SummaryOf(*app, issue) == before; }));
+        settle();
+
+        // Cut copies the cell, clears it through the pipeline and one Undo restores it.
+        const int priorityCol = ColumnOf("priority");
+        SPREADSHEET_REQUIRE(priorityCol == 3);
+        SPREADSHEET_REQUIRE(ActivateSummaryCell(ctx, 1));
+        IM_CHECK_NO_RET(PressMoves(ctx, ImGuiKey_RightArrow, 1, 2));
+        IM_CHECK_NO_RET(PressMoves(ctx, ImGuiKey_RightArrow, 1, priorityCol));
+        const std::string kept = IdAtRow(1);
+        const std::string priority = PriorityOf(*app, kept);
+        const std::string shown = ValueOf(*app, kept, "priority");
+        SPREADSHEET_REQUIRE(!priority.empty());
+        ImGui::SetClipboardText("not copied yet");
+        ClickMenuItem(ctx, "Edit", "Cut");
+        SPREADSHEET_REQUIRE(StepUntil(ctx, 900, [&] { return ValueOf(*app, kept, "priority").empty(); }));
+        IM_CHECK_NO_RET(std::string(ImGui::GetClipboardText()) == shown + "\n");
+        SPREADSHEET_REQUIRE(SavedToastsReach(ctx, 1));
+        settle();
+        ClickMenuItem(ctx, "Edit", "Undo");
+        SPREADSHEET_REQUIRE(StepUntil(ctx, 900, [&] { return PriorityOf(*app, kept) == priority; }));
+        settle();
+
+        // Copy needs a selection and fills the clipboard with it.
+        SPREADSHEET_REQUIRE(SelectSummaryRange(ctx, 3, 2));
+        const std::vector<std::string> ids = IdsFrom(3, 2);
+        OpenMainMenu(ctx, "Edit");
+        IM_CHECK_NO_RET(OpenMenuItemOn(ctx, "Copy"));
+        CloseOpenMenu(ctx);
+        ImGui::SetClipboardText("not copied yet");
+        ClickMenuItem(ctx, "Edit", "Copy");
+        const std::string copied = ImGui::GetClipboardText();
+        IM_CHECK_NO_RET(copied.find(SummaryOf(*app, ids[0])) != std::string::npos);
+        IM_CHECK_NO_RET(copied.find(SummaryOf(*app, ids[1])) != std::string::npos);
+
+        // Select All selects every row.
+        ClickMenuItem(ctx, "Edit", "Select All");
+        IM_CHECK_NO_RET(static_cast<int>(State().RectSel.Rows.size()) == kFixtureRows);
+
+        // Read-only mode greys out the write items.
+        g_ui.cfg.ReadOnlyMode = true;
+        ctx->Yield(2);
+        OpenMainMenu(ctx, "Edit");
+        IM_CHECK_NO_RET(!OpenMenuItemOn(ctx, "Cut"));
+        IM_CHECK_NO_RET(!OpenMenuItemOn(ctx, "Paste"));
+        IM_CHECK_NO_RET(!OpenMenuItemOn(ctx, "Undo"));
+        IM_CHECK_NO_RET(OpenMenuItemOn(ctx, "Select All"));
+        CloseOpenMenu(ctx);
+        g_ui.cfg.ReadOnlyMode = false;
+        SmatchetToastManager::Instance().DismissAllLive();
+    };
+}
+
 extern "C" void SmatchetRegisterGridSpreadsheetKeysTests(ImGuiTestEngine* engine) {
     RegisterArrowKeys(engine);
     RegisterEdgeJumps(engine);
     RegisterRedo(engine);
     RegisterClearAndCut(engine);
     RegisterGroupedBulkRedo(engine);
+    RegisterEditMenu(engine);
     RegisterScrollIntoView(engine);
     RegisterDragSelects(engine);
     RegisterIdentity(engine);
