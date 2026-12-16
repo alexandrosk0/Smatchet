@@ -31,6 +31,7 @@ class IAppTicketData;
 class IAppTicketMutations;
 class IAppSync;
 class IAppFields;
+struct TrackerConfig;
 
 namespace smatchet {
 namespace cmd {
@@ -79,7 +80,11 @@ ParamSpec PString(std::string name, std::string desc, bool required = false);
 // goes through the ConfigManager singleton. Taking no app object makes both harness-testable
 // against a bare CommandRegistry and keeps them off the AppController fan-in.
 void RegisterMetaCommands(CommandRegistry& reg);
-void RegisterAppCommands(CommandRegistry& reg, IAppMeta& app);
+/// `liveConfig` is the UI's long-lived config copy (`g_ui.cfg`) and `liveConfigLoaded` says whether the
+/// UI has loaded it yet (`g_ui.cfgInitialized`). Both are touched only on the UI thread and must outlive
+/// the registry.
+void RegisterAppCommands(CommandRegistry& reg, IAppMeta& app, IMainThreadPoster& poster, TrackerConfig& liveConfig,
+                         const bool& liveConfigLoaded);
 void RegisterConfigCommands(CommandRegistry& reg);
 void RegisterPerfCommands(CommandRegistry& reg, AppController& app);
 void RegisterTicketsCommands(CommandRegistry& reg, IAppTicketData& app);
