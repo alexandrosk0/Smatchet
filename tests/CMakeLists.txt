@@ -360,6 +360,9 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/AttachmentCachePure.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/AttachmentDiskCache.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/AttachmentUncachedStore.cpp"
+        # The attachment staging store (input-ux-w3-attachments-drop-paste S2): its POSIX no-follow branches.
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/AttachmentStagingPure.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/AttachmentStagingStore.cpp"
         # --- ConnectivityMonitorService (AppController god-object decomposition Phase 3): the
         #     tracker connectivity-probe FSM. UI-thread-only by contract (no mutex) but it owns the
         #     ONE cross-thread handle in the service — the std::async reachability probe future.
@@ -478,6 +481,8 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         # The attachment disk cache (S13) and the shared download body cap.
         Core/AttachmentCachePure.test.cpp
         Core/AttachmentDiskCache.test.cpp
+        Core/AttachmentStagingPure.test.cpp
+        Core/AttachmentStagingStore.test.cpp
         Core/CappedBodyAccumulator.test.cpp
         # The cold-start timeline marks (set once, ordered spans, missing marks); a cross-thread race case runs here.
         Core/StartupTimeline.test.cpp
@@ -1590,6 +1595,9 @@ add_executable(SmatchetTests
     Core/AttachmentCachePure.test.cpp
     Core/AttachmentUncachedStore.test.cpp
     Core/AttachmentDiskCache.test.cpp
+    # input-ux-w3-attachments-drop-paste S2 — staging store decisions + file work.
+    Core/AttachmentStagingPure.test.cpp
+    Core/AttachmentStagingStore.test.cpp
     Core/CappedBodyAccumulator.test.cpp
     Core/StartupTimeline.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/StartupTimeline.cpp"
@@ -1878,6 +1886,8 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/AttachmentCachePure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/AttachmentDiskCache.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/AttachmentUncachedStore.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/AttachmentStagingPure.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/AttachmentStagingStore.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerHttpUtils.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerHttpPure.cpp"
     # Slice D of docs/plans/http-fault-injection.md — the retry+classify engine
