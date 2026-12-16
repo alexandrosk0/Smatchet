@@ -26,6 +26,7 @@
 #include "TicketGridModel.h"
 #include "TrackerGridFieldDisplay.h"
 #include "TrackerSetupPure.h"
+#include "Ui/EditMenuPure.h"
 #if defined(SMATCHET_WITH_WHISPER)
 #include "DictationInsertionRouter.h"
 #include "SmatchetLocalization.h"
@@ -97,6 +98,18 @@ static std::string MenuShortcutArgs(const MainMenuDrawCtx& ctx, const char* comm
     }
     return std::string(fallback);
 }
+
+// Hints of the File > Exit and Edit items. None of these is a registry command: Ctrl+Z / Ctrl+Y / Ctrl+X / Ctrl+C /
+// Ctrl+V / Ctrl+A are fixed grid chords (`ApplyGridChords`, the grid's own Ctrl+C / Ctrl+A tests) that the rebinding
+// editor cannot move, and Alt+F4 is the window system's. So the hint is a literal that names the key as it works
+// today, not a `MenuShortcut` lookup that could never change (audit #153 lists the fixed chords in one table).
+static constexpr const char* kExitHint = "Alt+F4";
+static constexpr const char* kUndoHint = "Ctrl+Z";
+static constexpr const char* kRedoHint = "Ctrl+Y";
+static constexpr const char* kCutHint = "Ctrl+X";
+static constexpr const char* kCopyHint = "Ctrl+C";
+static constexpr const char* kPasteHint = "Ctrl+V";
+static constexpr const char* kSelectAllHint = "Ctrl+A";
 
 // Dispatch a zero-arg registry command from a menu click so the menu and the
 // keybinding share one code path (zoom items). This runs on the UI thread, but the
@@ -317,36 +330,72 @@ void SmatchetUI::drawMenuBarFileMenu(MainMenuDrawCtx& ctx) {
             d.cfg.ReadOnlyMode = !d.cfg.ReadOnlyMode;
             ConfigManager::Save(d.cfg);
         }
+#ifndef SMATCHET_EMBEDDED_IN_UNREAL
+        // The embedded overlay has its own Close button and must not take the engine down with it.
+        ImGui::Separator();
+        if (ImGui::MenuItem("Exit", kExitHint)) {
+            DispatchMenuCommand(ctx, "app.quit"); // the registry command the CLI and MCP run
+        }
+#endif
         ImGui::EndMenu();
     }
 }
 
-// Edit menu with the Copy item. Owns its own begin-menu and end-menu calls.
+// Edit menu: Undo, Redo, Cut, Copy, Paste and Select All on the focused grid pane. Each item runs what its key runs:
+// undo / redo through the history the keys use, Cut / Paste as a `GridBulkCommand` the grid's cursor keys consume the
+// same frame (the one bulk-write entry), Copy and Select All through the helpers the keys call. Owns its own
+// begin-menu and end-menu calls.
 void SmatchetUI::drawMenuBarEditMenu(MainMenuDrawCtx& ctx) {
     UiDrawSession& d = ctx.d;
-    if (ImGui::BeginMenu("Edit")) {
-        if (ImGui::MenuItem("Copy", "Ctrl+C", false, ctx.hasSelection && !ctx.columns.empty())) {
-            GridPane& pane = d.focusedPane();
-            CopyGridRectAsTsv(ctx.tickets, pane.filteredIndices, ctx.columns, ctx.catalogIndex, pane.gridState.RectSel);
-        }
-        ImGui::EndMenu();
+    if (!ImGui::BeginMenu("Edit")) {
+        return;
     }
+    GridPane& pane = d.focusedPane();
+    SpreadsheetState& gs = pane.gridState;
+    smatchet::ui::EditMenuInputs in;
+    // The pane's window as of last frame (this menu draws before the panes): a pane behind another dock tab skips its
+    // body, so it would never consume a Cut or Paste request.
+    const ImGuiWindow* paneWindow = ImGui::FindWindowByName(pane.cachedWindowName.c_str());
+    in.PaneDrawn = paneWindow != nullptr && !paneWindow->Hidden && !paneWindow->SkipItems;
+    in.GridHasCells = !ctx.columns.empty() && !pane.filteredIndices.empty();
+    in.HasSelection = ctx.hasSelection;
+    in.HasSelectionOrActiveCell = ctx.hasSelection || (gs.ActiveRow >= 0 && gs.ActiveCol >= 0);
+    in.ReadOnlyMode = d.cfg.ReadOnlyMode;
+    in.HasUndoEntry = d.gridUndo.Has(pane.id, smatchet::grid::undo::Stack::Undo);
+    in.HasRedoEntry = d.gridUndo.Has(pane.id, smatchet::grid::undo::Stack::Redo);
+    const smatchet::ui::EditMenuState on = smatchet::ui::ComputeEditMenuState(in);
+    if (ImGui::MenuItem("Undo", kUndoHint, false, on.Undo)) {
+        UndoNewestGridEntry(ctx.app, d, pane.id);
+    }
+    if (ImGui::MenuItem("Redo", kRedoHint, false, on.Redo)) {
+        RedoNewestGridEntry(ctx.app, d, pane.id);
+    }
+    ImGui::Separator();
+    if (ImGui::MenuItem("Cut", kCutHint, false, on.Cut)) {
+        gs.ClearBulkCommand();
+        gs.BulkCommand = GridBulkCommand::Cut;
+    }
+    if (ImGui::MenuItem("Copy", kCopyHint, false, on.Copy)) {
+        CopyGridRectAsTsv(ctx.tickets, pane.filteredIndices, ctx.columns, ctx.catalogIndex, gs.RectSel);
+    }
+    if (ImGui::MenuItem("Paste", kPasteHint, false, on.Paste)) {
+        gs.ClearBulkCommand();
+        gs.BulkCommand = GridBulkCommand::Paste;
+    }
+    ImGui::Separator();
+    if (ImGui::MenuItem("Select All", kSelectAllHint, false, on.SelectAll)) {
+        selectAllGridRows(ctx);
+    }
+    ImGui::EndMenu();
 }
 
 // Selection menu. Owns its own BeginMenu/EndMenu pair.
 void SmatchetUI::drawMenuBarSelectionMenu(MainMenuDrawCtx& ctx) {
     UiDrawSession& d = ctx.d;
     if (ImGui::BeginMenu("Selection")) {
-        if (ImGui::MenuItem("Select All", "Ctrl+A", false, ctx.hasTickets)) {
-            selectAllGridRows(ctx);
-        }
         if (ImGui::MenuItem("Clear Selection", MenuShortcut(ctx, "grid.clear_selection", "Ctrl+Shift+G").c_str(), false,
                             ctx.hasSelection)) {
             d.focusedPane().gridState.RectSel.ClearAll();
-        }
-        if (ImGui::MenuItem("Copy Selection", "Ctrl+Shift+C", false, ctx.hasSelection && !ctx.columns.empty())) {
-            GridPane& pane = d.focusedPane();
-            CopyGridRectAsTsv(ctx.tickets, pane.filteredIndices, ctx.columns, ctx.catalogIndex, pane.gridState.RectSel);
         }
         ImGui::EndMenu();
     }

@@ -291,8 +291,9 @@ enum class GridEditStart {
 enum class GridEditExit { None, Down, Up, Right, Left };
 
 /// A keyboard bulk write: Ctrl+Enter in an inline editor (ApplyValue), Ctrl+V / Ctrl+D or the cell menu's Paste and
-/// Fill down, and Delete / Ctrl+X (Clear). The cursor keys run it after the row loop, then clear it.
-enum class GridBulkCommand { None, ApplyValue, Paste, FillDown, Clear };
+/// Fill down, Delete (Clear) and Ctrl+X (Cut: copy the selection or the active cell, then Clear), each also an Edit
+/// menu item. The cursor keys run it after the row loop, then clear it.
+enum class GridBulkCommand { None, ApplyValue, Paste, FillDown, Clear, Cut };
 
 struct SpreadsheetState {
     std::string ActiveIssueId;
