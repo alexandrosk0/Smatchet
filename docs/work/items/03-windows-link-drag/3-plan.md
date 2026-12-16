@@ -155,6 +155,7 @@ The spec's Out of scope list. Captured in `Spawned.md` when implementation start
   per-format blocks and `GetData` for the text formats are S2 work, with the text-drop cases that read them (code review of S0).
 - **S1 may run while the Windows lane reads S0**: S1 is Linux-built and independent of the Windows result; only S2 waits for S0
   to be green on the Windows lane.
+- **The keyboard-guide sentence is not in this PR** — another branch holds the plan lock `grid-undo-claims-ctrl-z` on `docs/guides/keyboard-shortcuts.md` and the push gate refused the overlap; the sentence is in `Spawned.md` for when that lock releases (the glossary term in `docs/CONTEXT.md` names the drag).
 - **S2 and S3 are one commit** — the wiring is seven lines and the review covered both; the plan's slice order is kept in the log.
 - **The fake data object serves a block per format** (`Block`, `UrlBlock`, `TextBlock`) and refuses `GetData` for any format `QueryGetData` refuses, as a real source does (S0 review, S2 review). The bad-medium variant for a non-global medium uses `TYMED_GDI`, not `TYMED_ISTREAM`: `ReleaseStgMedium` releases `pstm` for a stream medium whatever `pUnkForRelease` holds, so a fake stream medium would crash the run (S2 review, High).
 

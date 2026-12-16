@@ -407,8 +407,6 @@ The grid scrolls to keep the active cell in view, clear of the header row and th
 
 ### Pasting Jira issue links
 
-On Windows the same gesture works by dragging: drag a link, or a selection of text that holds links or issue keys, from a browser, chat window or e-mail onto the Smatchet window. The cursor shows "no drop" while a dialog is open or the link gesture is already running.
-
 | Keys | Action |
 |---|---|
 | `Ctrl+V` / `Shift+Insert` | With no text field in use, no dialog open and, when a grid pane has the keyboard, no active cell, cell range or selected rows in that grid: the Jira issue links on the clipboard, and bare issue keys such as `BLOOP-109` of a project one of your Jira sites is known to have, open as a saved `Links: …` view in a new grid pane. The keyboard may be in any window. Text with neither changes nothing; a clipboard of nothing but keys that no site is known to have shows one warning. |
