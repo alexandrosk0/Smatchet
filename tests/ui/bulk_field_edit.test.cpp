@@ -1770,9 +1770,10 @@ static void RegisterTypedDurationAndDateTime(ImGuiTestEngine* engine) {
         ctx->SetRef(kGridWindow);
         const char* const kEstimateKey = "field:timeoriginalestimate";
         const char* const kStartKey = "field:customfield_10100";
+        // Only the two columns this part right-clicks, the date-time one first: the CI window is narrower than a
+        // developer's, so a column further right is clipped past the table edge and its cell cannot be clicked.
         BULK_REQUIRE(RunCommand(ctx, env.App, "view.update",
-                                {{"fields", nlohmann::json::array(
-                                                {"priority", "timeoriginalestimate", "customfield_10100", "summary"})}})
+                                {{"fields", nlohmann::json::array({"customfield_10100", "timeoriginalestimate"})}})
                          .Ok);
         BULK_REQUIRE(StepUntil(ctx, 300, [&] { return IndexOfKey(kEstimateKey) >= 0 && IndexOfKey(kStartKey) >= 0; }));
         ctx->Yield(10);
@@ -1846,6 +1847,11 @@ static void RegisterTypedDurationAndDateTime(ImGuiTestEngine* engine) {
                 IM_CHECK_NO_RET(value.empty());
             }
         }
+
+        // Summary first, so its cell is the one right after the key column and stays on screen in a narrow window.
+        BULK_REQUIRE(RunCommand(ctx, env.App, "view.update", {{"fields", nlohmann::json::array({"summary"})}}).Ok);
+        BULK_REQUIRE(StepUntil(ctx, 300, [] { return IndexOfKey(kSummaryKey) >= 0; }));
+        ctx->Yield(10);
 
         // Esc cancels the typed-value dialog (nothing typed: the first Esc closes it).
         SelectRows(rows);
