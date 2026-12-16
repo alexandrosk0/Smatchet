@@ -158,7 +158,9 @@ void InstallFileDrop(GLFWwindow* window) {
     sink.Text = [](std::string utf8, bool truncatedAtSource) {
         smatchet::ui::PostLinkTextDrop(std::move(utf8), truncatedAtSource);
     };
-    sink.TextBlocked = []() { return !smatchet::ui::LinkTextDropAcceptable(); };
+    // Also refused while a text is already waiting for the next frame: the slot keeps the first one, so a second drop
+    // would be read and thrown away while the cursor said it was taken.
+    sink.TextBlocked = []() { return !smatchet::ui::LinkTextDropAcceptable() || smatchet::ui::LinkTextPending(); };
     smatchet::InstallFileDropTarget(glfwGetWin32Window(window), std::move(sink));
 #else
     (void)window;
