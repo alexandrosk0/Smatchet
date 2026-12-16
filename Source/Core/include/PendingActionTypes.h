@@ -1,7 +1,7 @@
 #pragma once
 
 // PendingActionTypes — tracker actions saved while offline other than issue creates and field
-// edits (Quality Pillar 6): comments, worklogs and watching an issue. One generic queue keyed by
+// edits (Quality Pillar 6): comments, worklogs, watching an issue and attachment uploads. One generic queue keyed by
 // kind (DRY) in the pending_actions / pending_actions_dead tables. Plain data and wire names only
 // (no SQLite), rank 0 so the cache seam (ISyncCache), the Sync service and the UI facet can all
 // include it — the same placement as the create / field-edit queue rows in CachedTicketTypes.h.
@@ -15,7 +15,7 @@
 
 class ITrackerBackend;
 
-enum class PendingActionKind : unsigned char { CommentAdd, WorklogAdd, WatchAdd };
+enum class PendingActionKind : unsigned char { CommentAdd, WorklogAdd, WatchAdd, AttachmentAdd };
 
 /// The `kind` column value for a kind.
 inline const char* PendingActionKindWire(PendingActionKind kind) {
@@ -26,6 +26,8 @@ inline const char* PendingActionKindWire(PendingActionKind kind) {
         return "worklog_add";
     case PendingActionKind::WatchAdd:
         return "watch_add";
+    case PendingActionKind::AttachmentAdd:
+        return "attachment_add";
     }
     return "";
 }
@@ -34,7 +36,7 @@ inline const char* PendingActionKindWire(PendingActionKind kind) {
 /// a newer build); the caller keeps or archives such a row, never guesses.
 inline bool ParsePendingActionKind(const std::string& wire, PendingActionKind& out) {
     const PendingActionKind known[] = {PendingActionKind::CommentAdd, PendingActionKind::WorklogAdd,
-                                       PendingActionKind::WatchAdd};
+                                       PendingActionKind::WatchAdd, PendingActionKind::AttachmentAdd};
     for (const PendingActionKind kind : known) {
         if (wire == PendingActionKindWire(kind)) {
             out = kind;
@@ -123,5 +125,21 @@ struct PendingActionSubmitResult {
     /// Queued but never resent on its own: a worklog whose send may have landed (a timeout or 5xx after the
     /// request went out) waits for the user to check the issue and send or discard it (`needs_review`).
     bool NeedsReview = false;
+    std::string Error;
+};
+
+/// A file in the attachment staging store that is submitted together with a comment.
+struct PendingAttachmentRef {
+    std::string StagedId;
+    std::string FileName;
+    std::uint64_t SizeBytes = 0;
+    std::string Sha256; ///< of the staged copy, recorded when it was staged
+};
+
+/// What became of one PendingAttachmentRef. Sent or Queued: the file has been handed off and must not be
+/// submitted again. Failed: it was refused, or never tried because an earlier file was.
+struct AttachmentSubmitOutcome {
+    std::string StagedId;
+    PendingActionSubmitResult::Kind K = PendingActionSubmitResult::Kind::Failed;
     std::string Error;
 };

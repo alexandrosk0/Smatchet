@@ -59,6 +59,7 @@ struct MergeResult;
 }
 struct TrackerField;
 struct CachedTicket;
+struct IssueCreateResult;
 struct IssueDraft; // formerly via AppController.h; used only by const-ref here (core-include-dag Phase 3)
 struct PendingCreate;
 struct DeadPendingCreate;
@@ -310,6 +311,9 @@ class OfflineQueueService {
     void ReplayOneCreate(const PendingCreate& pc, ISyncCache* cache, ITrackerIssueMutations* mutations,
                          const std::vector<TrackerField>& catalog, const std::string& backendKey,
                          IOfflineQueueDeps& depsRef, CreateReplayTally& tally);
+    /// The issue exists: queue the files it did not get, delete its row, then drop the uploaded copies.
+    void FinishReplayedCreate(const PendingCreate& pc, ISyncCache& cache, const std::string& backendKey,
+                              const IssueCreateResult& result, IOfflineQueueDeps& depsRef, CreateReplayTally& tally);
 
     // --- RunLegacyProjectSweep per-row helper ---------------------------------------------
     /// Running counters for one legacy-project sweep pass.

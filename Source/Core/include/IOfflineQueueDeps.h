@@ -29,6 +29,20 @@ class ISyncCache;
 class ITrackerCollaboration;
 class ITrackerIssueReader;
 class ITrackerIssueMutations;
+struct IssueCreateResult;
+
+/// A staged file ready for one upload: keep `Hold` until the upload has finished.
+struct StagedUploadFile {
+    std::string AbsPath;
+    std::shared_ptr<void> Hold;
+};
+
+/// What became of the files a created issue did not get.
+struct CreateLeftoverOutcome {
+    std::size_t Queued = 0;        ///< replay sends them
+    std::size_t Rejected = 0;      ///< refused by the tracker: in the failed list
+    std::vector<std::string> Lost; ///< names of files that could not be kept for a retry
+};
 
 class IOfflineQueueDeps {
   public:
@@ -122,4 +136,28 @@ class IOfflineQueueDeps {
     /// Set the "post a `Live tracker backend OK` toast on the next UI frame" latch. Called
     /// after every successful replay so the user sees connectivity recovery without polling.
     virtual void RequestDeferredLiveTrackerBackendSuccessNotify() = 0;
+
+    // --- Attachment staging store (worker only; every call does file I/O) -------------------------------
+
+    /// Open the staged copy of `stagedId` for an upload after checking it against the size and SHA-256 recorded
+    /// when it was queued (AttachmentStagingStore::OpenVerified). False when it is gone or differs.
+    virtual bool OpenStagedAttachment(const std::string& stagedId, std::uint64_t expectedSize,
+                                      const std::string& expectedSha256, StagedUploadFile& out) = 0;
+
+    /// Copy a file that is not in the store yet (a path from Lua or bulk import) into it and fill
+    /// `file.StagedId`, `FileName`, `SizeBytes` and `Sha256`. False, with `outError`, when it cannot be staged.
+    virtual bool StageAttachmentFromPath(StagedAttachment& file, std::string& outError) = 0;
+
+    /// Delete the staged copy of `stagedId`.
+    virtual void RemoveStagedAttachment(const std::string& stagedId) = 0;
+
+    /// Called once after every successful `IssueCreatePipeline::Run`, live or replayed: gives each file that was not
+    /// uploaded an upload row of its own (PendingActionQueueService::QueueCreateLeftovers). The caller then deletes
+    /// the create's row, if it has one, and only after that removes the copies in `result.UploadedStagedIds`.
+    virtual CreateLeftoverOutcome QueueCreateLeftovers(const std::string& backendKey, const std::string& issueKey,
+                                                       const IssueCreateResult& result) = 0;
+
+    /// A replayed create produced `issueKey` but not every attachment was uploaded; `summary`
+    /// says what failed and what happens to it. Shown to the user as a toast. Callable from a worker.
+    virtual void NotifyReplayedCreateAttachmentFailures(const std::string& issueKey, const std::string& summary) = 0;
 };

@@ -17,6 +17,7 @@
 #include "ITrackerCollaboration.h"
 #include "ITrackerIssueMutations.h"
 #include "ITrackerIssueReader.h"
+#include "IssueCreatePipeline.h"
 #include "IssueDraft.h"
 #include "FakeSyncCache.h"
 #include "ISyncCache.h"
@@ -25,6 +26,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <utility>
@@ -126,6 +128,74 @@ class FakeOfflineQueueDeps : public IOfflineQueueDeps {
         }
     }
     void RequestDeferredLiveTrackerBackendSuccessNotify() override { ++DeferredLiveNotifyCalls; }
+
+    /// An in-memory staging store: staged id -> the copy's path, size and hash.
+    struct StagedFile {
+        std::string AbsPath;
+        std::uint64_t SizeBytes = 0;
+        std::string Sha256;
+    };
+    std::map<std::string, StagedFile> Staged;
+    std::vector<std::string> RemovedStagedIds;
+    /// The hold handed out by the last OpenStagedAttachment: expired once the caller released it.
+    std::weak_ptr<void> LastStagedHold;
+    /// Runs inside OpenStagedAttachment, so a test can change the world while the files are made ready.
+    std::function<void()> OnOpenStaged;
+    /// What StageAttachmentFromPath assigns; empty makes it fail.
+    std::string NextStagedId;
+    struct LeftoverCall {
+        std::string BackendKey;
+        std::string IssueKey;
+        IssueCreateResult Result;
+        std::size_t PendingCreatesThen = 0; ///< create rows still stored when the call came
+    };
+    std::vector<LeftoverCall> LeftoverCalls;
+    /// Forwards to the real queue service when a test wants the leftovers queued.
+    std::function<CreateLeftoverOutcome(const std::string&, const std::string&, const IssueCreateResult&)> OnLeftovers;
+    std::vector<std::pair<std::string, std::string>> AttachmentFailureNotices;
+
+    bool OpenStagedAttachment(const std::string& stagedId, std::uint64_t expectedSize,
+                              const std::string& expectedSha256, StagedUploadFile& out) override {
+        if (OnOpenStaged) {
+            OnOpenStaged();
+        }
+        const auto it = Staged.find(stagedId);
+        if (it == Staged.end() || it->second.SizeBytes != expectedSize || it->second.Sha256 != expectedSha256) {
+            return false;
+        }
+        out.AbsPath = it->second.AbsPath;
+        out.Hold = std::make_shared<int>(0);
+        LastStagedHold = out.Hold;
+        return true;
+    }
+    bool StageAttachmentFromPath(StagedAttachment& file, std::string& outError) override {
+        if (NextStagedId.empty()) {
+            outError = "The file could not be opened.";
+            return false;
+        }
+        file.StagedId = NextStagedId;
+        file.FileName = file.FileName.empty() ? "file.txt" : file.FileName;
+        file.Sha256 = std::string(64, '0');
+        Staged[NextStagedId] = StagedFile{file.AbsPath, file.SizeBytes, file.Sha256};
+        return true;
+    }
+    void RemoveStagedAttachment(const std::string& stagedId) override {
+        RemovedStagedIds.push_back(stagedId);
+        Staged.erase(stagedId);
+    }
+    CreateLeftoverOutcome QueueCreateLeftovers(const std::string& backendKey, const std::string& issueKey,
+                                               const IssueCreateResult& result) override {
+        LeftoverCall call;
+        call.BackendKey = backendKey;
+        call.IssueKey = issueKey;
+        call.Result = result;
+        call.PendingCreatesThen = CacheImpl->LoadPendingCreates().size();
+        LeftoverCalls.push_back(call);
+        return OnLeftovers ? OnLeftovers(backendKey, issueKey, result) : CreateLeftoverOutcome();
+    }
+    void NotifyReplayedCreateAttachmentFailures(const std::string& issueKey, const std::string& summary) override {
+        AttachmentFailureNotices.emplace_back(issueKey, summary);
+    }
 };
 
 } // namespace smatchet_tests
