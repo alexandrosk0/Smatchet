@@ -946,6 +946,8 @@ void AppController::SetAvailableUsers(std::vector<TrackerUser> users) {
 
 std::shared_ptr<ILookupCache> AppController::LookupCacheShared() const { return std::atomic_load(&Cache); }
 
+std::shared_ptr<ISyncCache> AppController::SyncCacheShared() const { return std::atomic_load(&Cache); }
+
 void AppController::SaveAvailableUsersForOfflineAsync(const std::string& cacheBackendKey,
                                                       std::string usersPayloadJson) {
     const std::shared_ptr<LocalCacheManager> store = std::atomic_load(&Cache);

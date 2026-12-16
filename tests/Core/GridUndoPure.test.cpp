@@ -1,5 +1,6 @@
 // Bucket-A doctest for the grid's undo history (Ui/GridUndoPure.h): push / take / take-newest per pane, the bound,
-// inverse order, a bulk entry, a cleared field, a failed change and an entry that is still saving. Header-only.
+// inverse order, a bulk entry, a cleared field, a failed change, an entry that is still saving, the redo stack and
+// groups. Header-only.
 
 #include "Ui/GridUndoPure.h"
 
@@ -12,6 +13,7 @@ using smatchet::grid::undo::Entry;
 using smatchet::grid::undo::History;
 using smatchet::grid::undo::Inverse;
 using smatchet::grid::undo::kMaxEntries;
+using smatchet::grid::undo::Stack;
 using smatchet::grid::undo::TargetState;
 
 namespace {
@@ -188,5 +190,72 @@ TEST_CASE("History: DropIf removes only the stale entries of the named pane") {
     h.DropIf("left", [](const Entry&) { return true; });
     CHECK_FALSE(h.Contains(a));
     CHECK(h.Contains(b));
+    CHECK(h.Size() == 1);
+}
+
+TEST_CASE("History: the redo stack is kept apart from the undo stack") {
+    History h;
+    const std::uint64_t undo = h.Push(One("p", "A-1", "a", "b"));
+    const std::uint64_t redo = h.Push(One("p", "A-2", "d", "c"), Stack::Redo);
+    CHECK(h.Size() == 1);
+    CHECK(h.RedoSize() == 1);
+    CHECK(h.Contains(redo));
+    CHECK(h.MarkLanded(undo, "A-1", "summary", "b"));
+    CHECK(h.MarkLanded(redo, "A-2", "summary", "c")); // a commit result finds an entry on either stack
+    REQUIRE(h.PeekNewest("p") != nullptr);
+    CHECK(h.PeekNewest("p")->Id == undo); // the menu names the newest UNDO entry
+    Entry out;
+    CHECK(h.TakeNewest("p", out, Stack::Redo) == History::TakeResult::Taken);
+    CHECK(out.Id == redo);
+    CHECK(h.TakeNewest("p", out, Stack::Redo) == History::TakeResult::Empty);
+    CHECK(h.TakeNewest("p", out) == History::TakeResult::Taken);
+    CHECK(out.Id == undo);
+}
+
+TEST_CASE("History: a new edit ends the redo chain of its own pane only") {
+    History h;
+    const std::uint64_t left = h.Push(One("left", "A-1", "a", "b"), Stack::Redo);
+    const std::uint64_t right = h.Push(One("right", "A-2", "c", "d"), Stack::Redo);
+    h.ClearRedo("left");
+    CHECK_FALSE(h.Contains(left));
+    CHECK(h.Contains(right));
+}
+
+TEST_CASE("History: DropIf drops a stale pane's entries from both stacks") {
+    History h;
+    h.Push(One("p", "A-1", "a", "b"));
+    h.Push(One("p", "A-2", "c", "d"), Stack::Redo);
+    h.DropIf("p", [](const Entry&) { return true; });
+    CHECK(h.Size() == 0);
+    CHECK(h.RedoSize() == 0);
+}
+
+TEST_CASE("History: the entries of one group are taken together, newest first") {
+    History h;
+    const std::uint64_t alone = h.Push(One("p", "A-0", "x", "y"));
+    h.BeginGroup();
+    const std::uint64_t first = h.Push(One("p", "A-1", "a", "b"));
+    const std::uint64_t second = h.Push(One("p", "A-2", "c", "d"));
+    h.EndGroup();
+    CHECK(h.GroupOf(alone) == 0);
+    CHECK(h.GroupOf(first) != 0);
+    CHECK(h.GroupOf(first) == h.GroupOf(second));
+    h.MarkLanded(alone, "A-0", "summary", "y");
+    h.MarkLanded(second, "A-2", "summary", "d");
+
+    // The older mate is still saving, so nothing of the group is taken.
+    Entry out;
+    CHECK(h.GroupPending(h.GroupOf(second)));
+    CHECK(h.TakeNewest("p", out) == History::TakeResult::StillSaving);
+    CHECK(h.Size() == 3);
+
+    h.MarkLanded(first, "A-1", "summary", "b");
+    CHECK(h.TakeNewest("p", out) == History::TakeResult::Taken);
+    CHECK(out.Id == second);
+    const std::uint64_t group = out.GroupId;
+    CHECK(h.TakeMate(group, out));
+    CHECK(out.Id == first);
+    CHECK_FALSE(h.TakeMate(group, out));
+    CHECK_FALSE(h.TakeMate(0, out)); // ungrouped entries are not each other's mates
     CHECK(h.Size() == 1);
 }

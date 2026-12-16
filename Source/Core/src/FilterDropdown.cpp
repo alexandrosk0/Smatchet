@@ -904,20 +904,5 @@ Event DrawBody(const std::vector<Item>& items, const Options& options) {
     return DrawBody(items.data(), static_cast<int>(items.size()), options);
 }
 
-Options SingleSelect(const std::string& recentsScope) {
-    Options options;
-    options.RecentsScope = recentsScope.c_str();
-    return options;
-}
-
-Options TickBoxes(const std::string& recentsScope, const char* clearAllLabel) {
-    Options options;
-    options.MultiSelect = true;
-    options.KeepCheckedVisible = true;
-    options.ClearLabel = clearAllLabel;
-    options.RecentsScope = recentsScope.c_str();
-    return options;
-}
-
 } // namespace dropdown
 } // namespace smatchet

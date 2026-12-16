@@ -38,8 +38,10 @@ enum class Move {
     Bottom, // Ctrl+End: the last cell of the grid
     PageUp,
     PageDown,
-    TabNext, // next column; wraps to the first column of the next row
-    TabPrev  // previous column; wraps to the last column of the previous row
+    TabNext,     // next column; wraps to the first column of the next row
+    TabPrev,     // previous column; wraps to the last column of the previous row
+    ColumnTop,   // Ctrl+Up: the first row, same column
+    ColumnBottom // Ctrl+Down: the last row, same column
 };
 
 namespace detail {
@@ -85,6 +87,12 @@ inline CellPos Step(CellPos from, Move m, int rowCount, int colCount, int pageRo
         break;
     case Move::Bottom:
         to = CellPos{lastRow, lastCol};
+        break;
+    case Move::ColumnTop:
+        to.Row = 0;
+        break;
+    case Move::ColumnBottom:
+        to.Row = lastRow;
         break;
     case Move::PageUp:
         to.Row = detail::Clamp(from.Row - page, 0, lastRow);

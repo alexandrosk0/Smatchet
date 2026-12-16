@@ -379,6 +379,8 @@ The ticket grid keeps one **active cell**, drawn with a focus ring. Click a cell
 | `Up` `Down` `Left` `Right` | Move the active cell one cell. The selection becomes that cell, so `Ctrl+C` copies it. |
 | `Home` / `End` | First / last cell of the row. |
 | `Ctrl+Home` / `Ctrl+End` | First / last cell of the grid. |
+| `Ctrl` + an arrow | Jump to the first / last row of the column, or the first / last cell of the row. |
+| `Ctrl+Space` | Select the active cell's column over every shown row. |
 | `PageUp` / `PageDown` | Move by a screenful of rows. |
 | `Shift` + any of the above | Grow a cell range from where it started. The active cell stays put. |
 | `Shift`+click, or drag between cells | Select a cell range. |
@@ -386,9 +388,12 @@ The ticket grid keeps one **active cell**, drawn with a focus ring. Click a cell
 | `F2` | Edit the active cell, the caret at the end of the value. |
 | `Enter` | Edit the active cell with the value selected, so typing replaces it. |
 | A letter, digit or symbol | Start editing the active cell with that text instead of its value (type-to-edit). On a dropdown cell the character goes into the dropdown's filter. |
-| `Ctrl+Z` | Undo the newest edit made in this grid pane: a cell you saved, or a whole bulk write (each row gets its own old value back). |
+| `Ctrl+Z` | Undo the newest edit made in this grid pane: a cell you saved, or a whole bulk write (each row gets its own old value back). One paste, fill or clear is one step, however many columns it wrote. |
+| `Ctrl+Y` / `Ctrl+Shift+Z` | Redo the edit you undid last. A new edit in the pane ends what can be redone. |
 | `Ctrl+V` | Paste. One copied value goes to the active cell, or to every cell of the selected range. A copied block of cells is laid out from the active cell, rightwards and downwards. |
 | `Ctrl+D` | Fill down: copy the top row of the selected range into the rows below it, column by column. |
+| `Delete` | Clear the selected cells (the range, every column of the selected rows, else the active cell). |
+| `Ctrl+X` | Cut: copy the selection as `Ctrl+C` does, then clear it. |
 
 While a text cell is being edited:
 
@@ -411,7 +416,21 @@ Every saved grid edit also shows a **Saved** toast with an **Undo** button (abou
 
 The grid scrolls to keep the active cell in view, clear of the header row and the ID column. The active cell, a cell range and a row selection follow their issues: a sync or a re-sort does not drop them (only rows that left the view are dropped), and the active cell also follows its row through a search and comes back when the search is cleared. Typing in the search box still clears a range or row selection, as before. The arrow keys belong to the grid while it has the keyboard, so the generic focus cursor does not move with them.
 
-**Paste, fill down and `Ctrl+Enter`** write through the same path as a bulk "Set ... for N rows": cells you cannot edit and cells that already hold the value are skipped and counted, a column of several rows is one bulk write with one summary toast and one `Ctrl+Z` (a date column is written but has no undo), and a single cell is an ordinary edit. More than 10 cells ask "Apply ...?" first, and nothing is sent until you press Apply. Each pasted cell is read as its column's kind: a name in a dropdown column must be one of its options, a number column takes a number, a date and a duration are read the same tolerant way as when you type them, and text that does not fit is skipped, never written as raw text. One paste writes at most 2,000 cells; the rest are counted as skipped. Rich-text columns (Description) and the ID column take no paste. `Ctrl+C` in the grid and `Ctrl+V` back round-trip for text, numbers, durations, dropdown values and dates. Columns whose choices load on demand (people, for one) are skipped by a paste, and text that held a tab or a line break is copied flattened. A date copied from somewhere else must be a full date ("2026-03-04", "Mar 4"), because the grid's short form of an old date ("-2w") does not say which day it was. The cell's right-click menu has "Paste (Ctrl+V)" and "Fill down (Ctrl+D)"; Paste from the menu lands on the cell you clicked when it is outside the range. Design: `docs/plans/shipped/input-ux-w3-grid-spreadsheet.md`.
+**Paste, fill down and `Ctrl+Enter`** write through the same path as a bulk "Set ... for N rows": cells you cannot edit and cells that already hold the value are skipped and counted, a column of several rows is one bulk write with one summary toast and one `Ctrl+Z` (a date column that is pasted or filled is written but has no undo), and a single cell is an ordinary edit. More than 10 cells ask "Apply ...?" first, and nothing is sent until you press Apply. Each pasted cell is read as its column's kind: a name in a dropdown column must be one of its options, a number column takes a number, a date and a duration are read the same tolerant way as when you type them, and text that does not fit is skipped, never written as raw text. One paste writes at most 2,000 cells; the rest are counted as skipped. Rich-text columns (Description) and the ID column take no paste. `Ctrl+C` in the grid and `Ctrl+V` back round-trip for text, numbers, durations, dropdown values and dates. Columns whose choices load on demand (people, for one) are skipped by a paste, and text that held a tab or a line break is copied flattened. A date copied from somewhere else must be a full date ("2026-03-04", "Mar 4"), because the grid's short form of an old date ("-2w") does not say which day it was. The cell's right-click menu has "Paste (Ctrl+V)" and "Fill down (Ctrl+D)"; Paste from the menu lands on the cell you clicked when it is outside the range. Design: `docs/plans/shipped/input-ux-w3-grid-spreadsheet.md`.
+
+**`Delete` and `Ctrl+X`** empty cells through the same path: the offline queue, the per-cell Saving / Saved / Error mark, the confirm above 10 cells and `Ctrl+Z` all apply. A field that must have a value (Summary, Status, Type, Project, or a required field) keeps it and a toast names it; read-only and rich-text cells are skipped and counted. When `Ctrl+Z` could not write a value back (a person picked from a list that loads on demand, a cascading choice), the confirm says so before anything is cleared, even for one cell. A cleared date can be undone. With a facet chip focused, `Delete` removes the chip and leaves the cells alone.
+
+### Pasting Jira issue links
+
+| Keys | Action |
+|---|---|
+| `Ctrl+V` / `Shift+Insert` | With no text field in use, no dialog open and, when a grid pane has the keyboard, no active cell, cell range or selected rows in that grid: the Jira issue links on the clipboard, and bare issue keys such as `BLOOP-109` of a project one of your Jira sites is known to have, open as a saved `Links: …` view in a new grid pane. The keyboard may be in any window. Text with neither changes nothing; a clipboard of nothing but keys that no site is known to have shows one warning. |
+
+In a text field, or in a grid with an active cell or a selection, the keys keep their usual meaning (text paste,
+cell paste). A bare key never adds a site: it opens only on a site you already set up that is known to have the project (from its project list, its cached tickets or, for the active site online, its live project list). A link to a Jira site Smatchet is not set up for opens the **Open Jira links** dialog. It is a consent
+prompt, so the keyboard starts on **Cancel**: `Enter` and `Esc` both cancel, and **Add site** or **Open Preferences**
+is a `Tab` or a click away. **Add site** does nothing for the first quarter second after the dialog appears. Design:
+`docs/work/closed/02-jira-link-drop-paste-view.md`.
 
 ## Keyboard versions of mouse gestures
 

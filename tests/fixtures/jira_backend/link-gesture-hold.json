@@ -1,0 +1,34 @@
+{
+  "name": "link-gesture-hold",
+  "reachability": {"kind": "AuthenticatedReachable", "diagnostic": ""},
+  "catalog": {
+    "fields": [
+      {"id": "summary", "name": "Summary", "family": "Text", "options": []}
+    ],
+    "components": [],
+    "issueTypeMeta": [],
+    "users": []
+  },
+  "fetches": [
+    {
+      "fullSyncCompleted": true,
+      "warning": "",
+      "fetchError": "",
+      "selectedFields": ["summary", "status", "priority", "assignee"],
+      "jiraSearchPages": [
+        {
+          "issues": [
+            {"key": "LG-1", "fields": {"summary": "Link gesture issue 1", "status": {"name": "In Progress", "id": "3"}, "priority": {"name": "Medium", "id": "3"}, "assignee": {"displayName": "Bob Reviewer"}, "issuetype": {"name": "Story"}}},
+            {"key": "LG-2", "fields": {"summary": "Link gesture issue 2", "status": {"name": "Done", "id": "5"}, "priority": {"name": "Low", "id": "4"}, "assignee": {"displayName": "Alice Tester"}, "issuetype": {"name": "Task"}}},
+            {"key": "LG-3", "fields": {"summary": "Link gesture issue 3", "status": {"name": "Open", "id": "1"}, "priority": {"name": "High", "id": "2"}, "assignee": {"displayName": "Bob Reviewer"}, "issuetype": {"name": "Bug"}}}
+          ],
+          "isLast": true
+        }
+      ]
+    }
+  ],
+  "mutations": {
+    "updateIssueFields": [{"ok": true, "hold": true}],
+    "createIssue": [{"ok": true, "issueKey": "LG-99"}]
+  }
+}

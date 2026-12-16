@@ -992,16 +992,10 @@ void RenderMultiSelectComboBody(const CachedTicket& ticket, const TrackerField& 
         ImGui::Separator();
     }
 
-    std::vector<smatchet::dropdown::Item> items;
-    items.reserve(opts->size());
-    for (const auto& option : *opts) {
-        // SecondaryValue (a component's description) is matched by the filter, shown beside the label
-        // when it fits, and always available as the tooltip.
-        smatchet::dropdown::Item item = smatchet::dropdown::ItemForOption(option);
-        item.Tooltip = item.Secondary;
-        item.Checked = selectedSet.find(item.Id) != selectedSet.end();
-        items.push_back(item);
-    }
+    // SecondaryValue (a component's description) is matched by the filter, shown beside the label
+    // when it fits, and always available as the tooltip.
+    const std::vector<smatchet::dropdown::Item> items = smatchet::dropdown::ItemsForOptions(
+        *opts, true, [&selectedSet](const char* id) { return selectedSet.find(id) != selectedSet.end(); });
     smatchet::dropdown::Options options =
         smatchet::dropdown::TickBoxes(recentsScope, SmatchetLocalization::T("field.clear_all", "<clear all>"));
     // With nothing cached the cue above already says why the list is empty. A successful fetch that

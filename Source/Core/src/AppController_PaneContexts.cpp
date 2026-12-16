@@ -253,6 +253,50 @@ void AppendMembershipChangeSummaries(std::vector<smatchet::TicketChangeSummary>&
         changes.push_back(s);
     }
 }
+
+/// Seeds an empty pane roster with a sync kick's cached rows and publishes them; a roster that already holds rows
+/// (a fetch got there first) is never clobbered. True when the rows were published. UI thread.
+bool PublishKickSeedIfRosterEmpty(GridLiveContext& ctx, std::vector<CachedTicket> seedTickets) {
+    std::lock_guard<std::mutex> lock(ctx.activeTicketsMutex_);
+    if (!ctx.ActiveTickets.empty()) {
+        return false;
+    }
+    ctx.ActiveTickets = std::move(seedTickets);
+    ctx.activeTicketsPublished_ = std::make_shared<const std::vector<CachedTicket>>(ctx.ActiveTickets);
+    ctx.ActiveTicketsRevision.fetch_add(1);
+    return true;
+}
+
+/// A sync kick dropped because the pane's backend generation moved while it was prepared: re-arms the one-shot
+/// latch, and keeps the kick's cache seed when the move was made by a sync of the SAME site that has not answered.
+///
+/// A new pane that takes the focus is synced by the focus switch (syncFocusedPaneWithActiveView) in the frame its
+/// kick was launched; that sync installs the pane's first backend and clears the roster. Offline its fetch adds
+/// nothing and the next kick is 30 s away, so without the seed the pane would stay empty while the rows are in the
+/// cache. A backend for another site or tracker stamps another key and still drops the seed, and so does a session
+/// that finished cleanly after the kick was launched (`sessionAtKick` is the last finished one then): its answer,
+/// an empty one included, is newer than the cache. True when the seed was published. UI thread.
+bool RearmDiscardedKick(GridLiveContext& ctx, const TrackerConfig& kickCfg, std::uint64_t sessionAtKick,
+                        std::vector<CachedTicket> seedTickets) {
+    ctx.initialSyncKicked = false;
+    // Cleared WITH the latch (GridLiveContext.h discipline): a stale lastSyncedJql
+    // would otherwise suppress the JQL-drift re-kick after the fresh kick lands.
+    ctx.lastSyncedJql.clear();
+    if (seedTickets.empty()) {
+        return false;
+    }
+    const std::string seedKey = smatchet::cache_keys::TrackerCacheBackendKey(kickCfg);
+    if (seedKey.empty() || ctx.CacheBackendKeyCopy() != seedKey) {
+        return false;
+    }
+    if (ctx.ticketSync_) {
+        const smatchet::sync::SyncSessionStats last = ctx.ticketSync_->LastSessionStats();
+        if (last.Valid && !last.Cancelled && last.Error.empty() && last.RequestId > sessionAtKick) {
+            return false;
+        }
+    }
+    return PublishKickSeedIfRosterEmpty(ctx, std::move(seedTickets));
+}
 } // namespace
 
 void AppController::refreshFocusedContextPtr_() {
@@ -352,10 +396,14 @@ void AppController::EnsurePaneLiveSyncStarted(const std::string& paneId, const T
     // retirement while the worker ran makes the queued pre-switch cfgCopy poison: its
     // SyncPaneWithBackend would swap the backend BACK (stale-cfg flip-flop) and the seed
     // would push old-backend rows into the new backend's grid.
-    const std::uint64_t capturedGeneration = it->second->backendGeneration_.load();
-    const std::uint64_t capturedKickEpoch = it->second->syncKickEpoch;
+    PaneKickCapture captured;
+    captured.Generation = it->second->backendGeneration_.load();
+    captured.Epoch = it->second->syncKickEpoch;
+    if (it->second->ticketSync_) {
+        captured.LastSessionRequestId = it->second->ticketSync_->LastSessionStats().RequestId;
+    }
     TrackerConfig cfgCopy = paneCfg;
-    LaunchBackgroundTask([this, paneId, cfgCopy, viewId, capturedGeneration, capturedKickEpoch]() mutable {
+    LaunchBackgroundTask([this, paneId, cfgCopy, viewId, captured]() mutable {
         /* PILLAR2_WORKER_ONLY */ // est-latency: 5ms — smatchet_views.json bucket + cached-ticket seed off the UI
                                   // thread
         ViewsStore views = ConfigManager::LoadViewsOrBootstrap(cfgCopy);
@@ -415,17 +463,16 @@ void AppController::EnsurePaneLiveSyncStarted(const std::string& paneId, const T
                 }
             }
         }
-        mainThreadDispatcher.PostToMainThread([this, paneId, cfgCopy, views, viewId, capturedGeneration,
-                                               capturedKickEpoch, seedTickets = std::move(seedTickets)]() mutable {
-            applyPaneSyncKickOnMainThread_(paneId, std::move(cfgCopy), views, viewId, capturedGeneration,
-                                           capturedKickEpoch, std::move(seedTickets));
+        mainThreadDispatcher.PostToMainThread([this, paneId, cfgCopy, views, viewId, captured,
+                                               seedTickets = std::move(seedTickets)]() mutable {
+            applyPaneSyncKickOnMainThread_(paneId, std::move(cfgCopy), views, viewId, captured, std::move(seedTickets));
         });
     });
 }
 
 void AppController::applyPaneSyncKickOnMainThread_(const std::string& paneId, TrackerConfig cfgCopy,
                                                    const ViewsStore& views, const std::string& viewId,
-                                                   std::uint64_t capturedGeneration, std::uint64_t capturedKickEpoch,
+                                                   const PaneKickCapture& captured,
                                                    std::vector<CachedTicket> seedTickets) {
     if (paneKickApplyForTest_) {
         paneKickApplyForTest_(paneId);
@@ -436,7 +483,7 @@ void AppController::applyPaneSyncKickOnMainThread_(const std::string& paneId, Tr
     // configuration and a newer kick owns the latch. Dropped without re-arming (the switch already did). Checked before
     // the generation below, whose discard path re-arms the latch and would start a duplicate kick.
     if (ctxIt != gridContexts_.end() &&
-        !smatchet::PaneSyncKickEpochCurrent(capturedKickEpoch, ctxIt->second->syncKickEpoch)) {
+        !smatchet::PaneSyncKickEpochCurrent(captured.Epoch, ctxIt->second->syncKickEpoch)) {
         LOG_INFO("AppController::EnsurePaneLiveSyncStarted pane='%s' kick discarded — superseded by a Jira site "
                  "switch while it was prepared.",
                  paneId.c_str());
@@ -447,17 +494,16 @@ void AppController::applyPaneSyncKickOnMainThread_(const std::string& paneId, Tr
     // the stale cfgCopy would swap the backend BACK (flip-flop) and seed the old
     // backend's rows into the new backend's grid. Re-arm the one-shot latch so the
     // pane re-kicks with FRESH state next frame instead of dead-latching unsynced.
-    if (!smatchet::PaneSyncKickStillCurrent(ctxIt != gridContexts_.end(), capturedGeneration,
+    if (!smatchet::PaneSyncKickStillCurrent(ctxIt != gridContexts_.end(), captured.Generation,
                                             ctxIt != gridContexts_.end() ? ctxIt->second->backendGeneration_.load()
                                                                          : 0)) {
         LOG_INFO("AppController::EnsurePaneLiveSyncStarted pane='%s' kick discarded — backend "
                  "generation moved (or context retired) mid-kick (issue #1081); latch re-armed.",
                  paneId.c_str());
         if (ctxIt != gridContexts_.end()) {
-            ctxIt->second->initialSyncKicked = false;
-            // Cleared WITH the latch (GridLiveContext.h discipline): a stale lastSyncedJql
-            // would otherwise suppress the JQL-drift re-kick after the fresh kick lands.
-            ctxIt->second->lastSyncedJql.clear();
+            if (RearmDiscardedKick(*ctxIt->second, cfgCopy, captured.LastSessionRequestId, std::move(seedTickets))) {
+                NotifyLuaTicketDataChanged();
+            }
         }
         return;
     }
@@ -503,12 +549,8 @@ void AppController::applyPaneSyncKickOnMainThread_(const std::string& paneId, Tr
         if (seedIt != gridContexts_.end() &&
             smatchet::PaneSeedMatchesInstalledSite(seedIt->second->CacheBackendKeyCopy(),
                                                    smatchet::cache_keys::TrackerCacheBackendKey(cfgCopy))) {
-            GridLiveContext& ctx = *seedIt->second;
-            std::lock_guard<std::mutex> lock(ctx.activeTicketsMutex_);
-            if (ctx.ActiveTickets.empty()) {
-                ctx.ActiveTickets = std::move(seedTickets);
-                ctx.activeTicketsPublished_ = std::make_shared<const std::vector<CachedTicket>>(ctx.ActiveTickets);
-                ctx.ActiveTicketsRevision.fetch_add(1);
+            if (PublishKickSeedIfRosterEmpty(*seedIt->second, std::move(seedTickets))) {
+                NotifyLuaTicketDataChanged();
             }
         }
     }
@@ -1261,6 +1303,59 @@ void AppController::ForgetPaneOwnedTicketIds(const std::string& paneId) {
     paneOwnedTicketIds_.Forget(paneId, &emptied);
     MergeNonEmptyPaneOwnedLocked_(paneId, std::move(emptied));
     NotePaneOwnedDirtyLocked_(paneId, PaneOwnedDirtyReason::Changed);
+}
+
+void AppController::SeedNewPaneOwnedTicketIds(const std::string& paneId, const TrackerConfig& cfg,
+                                              const std::string& paneKey, const std::vector<std::string>& ids) {
+    if (paneId.empty() || ids.empty()) {
+        return;
+    }
+    const std::string siteKey = smatchet::cache_keys::ResolvePaneCacheKey(cfg, paneKey);
+    if (siteKey.empty()) {
+        return;
+    }
+    resetLeftoverPaneContext_(paneId);
+    SetPaneOwnedTicketIds(siteKey, paneId, ids);
+}
+
+// Pane ids are recycled, and a closed pane's context lives on for the hidden-context grace (30 s). A new pane on
+// that id would start with the closed pane's rows and its sync latch: until its first answer, and for as long as
+// the tracker is offline, it would show another view's issues. The context, its backend and its catalog stay (the
+// new pane's first sync swaps what differs); its roster is emptied, the closed pane's session is cancelled (not
+// joined), its generation moves so work captured for the closed pane is dropped when it lands, and its sync kick
+// is re-armed with a new epoch, so a kick prepared for the closed pane is dropped and the new pane kicks, and
+// seeds from the cache, on its first draw. UI thread.
+void AppController::resetLeftoverPaneContext_(const std::string& paneId) {
+    if (paneId == kDefaultPaneId) {
+        return;
+    }
+    const std::map<std::string, std::unique_ptr<GridLiveContext>>::iterator it = gridContexts_.find(paneId);
+    if (it == gridContexts_.end()) {
+        return;
+    }
+    GridLiveContext& ctx = *it->second;
+    if (ctx.ticketSync_) {
+        ctx.ticketSync_->RequestCancel();
+    }
+    // Work captured against the closed pane (a queued row save, a catalog or probe result) checks the generation
+    // when it lands and is dropped: a row the closed pane edited must not be appended to the new pane's roster or
+    // recorded in its owned ids.
+    ctx.backendGeneration_.fetch_add(1);
+    {
+        std::lock_guard<std::mutex> lock(ctx.activeTicketsMutex_);
+        ctx.ActiveTickets.clear();
+        ctx.activeTicketsPublished_ = std::make_shared<const std::vector<CachedTicket>>();
+        ctx.ActiveTicketsRevision.fetch_add(1);
+        ctx.localRefreshGate_.ClearSavedRows();
+    }
+    NotifyLuaTicketDataChanged();
+    ++ctx.syncKickEpoch;
+    ctx.initialSyncKicked = false;
+    ctx.lastSyncedJql.clear(); // cleared with the latch (GridLiveContext.h discipline)
+    ctx.syncRetryAfter = std::chrono::steady_clock::time_point();
+    ctx.resolvedOwnView.reset();
+    LOG_INFO("AppController: pane '%s' reuses a closed pane's context; its rows and sync latch were reset",
+             paneId.c_str());
 }
 
 void AppController::ErasePaneOwnedTicketIds(const std::string& paneId) {
