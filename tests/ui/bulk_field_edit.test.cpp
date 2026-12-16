@@ -303,7 +303,9 @@ bool CellCenter(ImGuiTestContext* ctx, const std::string& columnKey, int row, Im
             const ImGuiTableColumn& column = table->Columns[index];
             out->x = 0.5f * (column.MinX + column.MaxX);
             out->y = item.RectFull.GetCenter().y;
-            return true;
+            // A column scrolled or clipped past the table's right edge has its middle off screen: a click there lands
+            // on whatever is beside the grid, so report it instead of missing silently.
+            return out->x >= table->InnerClipRect.Min.x && out->x <= table->InnerClipRect.Max.x;
         }
     }
     return false;
@@ -1770,7 +1772,7 @@ static void RegisterTypedDurationAndDateTime(ImGuiTestEngine* engine) {
         const char* const kStartKey = "field:customfield_10100";
         BULK_REQUIRE(RunCommand(ctx, env.App, "view.update",
                                 {{"fields", nlohmann::json::array(
-                                                {"priority", "summary", "timeoriginalestimate", "customfield_10100"})}})
+                                                {"priority", "timeoriginalestimate", "customfield_10100", "summary"})}})
                          .Ok);
         BULK_REQUIRE(StepUntil(ctx, 300, [&] { return IndexOfKey(kEstimateKey) >= 0 && IndexOfKey(kStartKey) >= 0; }));
         ctx->Yield(10);
