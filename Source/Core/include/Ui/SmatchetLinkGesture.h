@@ -1,12 +1,12 @@
 // SmatchetLinkGesture.h — the text slot of the Jira link gesture (work item 02, design C3): the seam through which
 // dropped or pasted text reaches the gesture at the top of the next SmatchetUI::Draw.
 //
-// Hosts (and a future OS drop target) call PostLinkTextDrop; nothing here includes ImGui or a platform header.
-// PostFileDrop sends the http/https entries of a drop here and only real paths to the drop zones. The paste path
-// posts with PostLinkTextPaste. There is one slot: a post while a text is pending is refused, so the first one wins,
-// and a drop is kept only while LinkTextDropAcceptable() holds (outside Draw, and the end of the last Draw found no
-// modal, no gesture in progress and the desktop mode). Text is cut to jira_links::kMaxTextBytes before it is kept.
-// A log line names byte counts only, never the text.
+// Hosts (the Windows OLE drop target, via the standalone host) call PostLinkTextDrop; nothing here includes ImGui or a
+// platform header. PostFileDrop sends the http/https entries of a drop here and only real paths to the drop zones. The
+// paste path posts with PostLinkTextPaste. There is one slot: a post while a text is pending is refused, so the first
+// one wins, and a drop is kept only while LinkTextDropAcceptable() holds (outside Draw, and the end of the last Draw
+// found no modal, no gesture in progress and the desktop mode). Text is cut to jira_links::kMaxTextBytes before it is
+// kept. A log line names byte counts only, never the text.
 //
 // UI thread only, every function.
 

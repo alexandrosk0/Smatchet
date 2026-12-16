@@ -6,6 +6,10 @@
 // (Ui/SmatchetFileDrop.h): Over while a file is held over the window, Leave when it leaves, Drop on release.
 // The target reads no data while hovering and takes the paths in one call at the drop.
 //
+// It also takes a dragged link or dragged text (work item 03-windows-link-drag): a data object that offers
+// UniformResourceLocatorW or CF_UNICODETEXT and no file list is a text drop. The text goes to the Text member, which
+// the host connects to the Jira link gesture (ui::PostLinkTextDrop). A text drop outlines no drop zone.
+//
 // No platform header here. The implementation is under `#if defined(_WIN32)` with a stub in the `#else`
 // branch, so the TU compiles into SmatchetCore_DX12 and on Linux, macOS and Android. Unreal and the DX12
 // library compile it but never install it: Slate owns the OLE drop registration on that window.
@@ -26,6 +30,11 @@ struct FileDropTargetSink {
     std::function<void(std::vector<std::string>, float, float)> Drop;
     std::function<void(float, float)> Over;
     std::function<void()> Leave;
+    /// A text drop: UTF-8, at most 64 KiB, and whether the decoder had to cut it. Unset: a text drop is refused.
+    std::function<void(std::string, bool)> Text;
+    /// True while the UI cannot take dropped text (a modal is open, a gesture is in progress, the window is mid-frame).
+    /// Read at every enter, over and drop, so the cursor and the drop agree. Unset: text is never blocked.
+    std::function<bool()> TextBlocked;
 };
 
 /// Register the drop target on `nativeWindow` (an HWND). On success WM_DROPFILES is switched off for the
