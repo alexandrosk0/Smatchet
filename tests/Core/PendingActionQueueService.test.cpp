@@ -407,6 +407,54 @@ TEST_CASE("PendingActionQueueService replay stops at the first transport failure
     CHECK(rows[1].Attempts == 0); // untouched: the tracker was unreachable
 }
 
+TEST_CASE("PendingActionQueueService replay archives a cancelled comment and sends the next one") {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    const std::int64_t first = rig.QueueComment("first", PendingActionState::kPending);
+    rig.QueueComment("second", PendingActionState::kPending);
+    TrackerError cancelled;
+    cancelled.Kind = TrackerErrorKind::Cancelled;
+    cancelled.Detail = "Cancelled.";
+    rig.Tracker().EnqueueAddCommentResult(cancelled);
+    rig.ReplayNow();
+    CHECK(rig.Tracker().AddCommentCalls().size() == 2);
+    CHECK(rig.Cache().LoadPendingActions().empty());
+    const std::vector<DeadPendingAction> dead = rig.Cache().LoadDeadPendingActions();
+    REQUIRE(dead.size() == 1);
+    CHECK(dead[0].Row.Id == first);
+    CHECK(dead[0].TerminalReason == "replay_rejected");
+}
+
+TEST_CASE("PendingActionQueueService replay spends an attempt on a cancelled check and sends the next comment") {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    const std::int64_t first = rig.QueueComment("maybe posted", PendingActionState::kAmbiguous);
+    rig.QueueComment("second", PendingActionState::kPending);
+    TrackerError cancelled;
+    cancelled.Kind = TrackerErrorKind::Cancelled;
+    cancelled.Detail = "Cancelled.";
+    rig.Tracker().SetIssueCommentsError(cancelled);
+    rig.ReplayNow();
+    REQUIRE(rig.Tracker().AddCommentCalls().size() == 1);
+    CHECK(rig.Tracker().AddCommentCalls()[0].Body == "second");
+    const std::vector<PendingActionRecord> rows = rig.Cache().LoadPendingActions();
+    REQUIRE(rows.size() == 1);
+    CHECK(rows[0].Id == first);
+    CHECK(rows[0].State == PendingActionState::kAmbiguous);
+    CHECK(rows[0].Attempts == 1);
+}
+
+TEST_CASE("PendingActionQueueService replay leaves every row alone when the tracker has no collaboration support") {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    rig.deps.BackendImpl->EnableCollaboration(false);
+    rig.QueueComment("waiting", PendingActionState::kPending);
+    rig.Cache().EnqueuePendingAction("Jira", "made_up_kind", "ABC-1", "{}", PendingActionState::kPending);
+    rig.ReplayNow();
+    CHECK(rig.Cache().LoadPendingActions().size() == 2);
+    CHECK(rig.Cache().LoadDeadPendingActions().empty());
+}
+
 TEST_CASE("PendingActionQueueService replay never resends an interrupted worklog; it asks for review") {
     OfflineQueueTestEnvGuard env;
     Rig rig;

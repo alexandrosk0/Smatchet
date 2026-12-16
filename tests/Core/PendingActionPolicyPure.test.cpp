@@ -128,6 +128,8 @@ TEST_CASE("Comment action payload — round trip, and malformed input is rejecte
     CHECK_FALSE(ParseCommentActionPayload("{\"body\":\"\"}", body, created));
     REQUIRE(ParseCommentActionPayload("{\"body\":\"no time\"}", body, created));
     CHECK(created == 0);
+    REQUIRE(ParseCommentActionPayload("{\"body\":\"early\",\"created\":-5}", body, created));
+    CHECK(created == -5);
 }
 
 TEST_CASE("Worklog action payload — round trip, and a missing time spent is rejected") {

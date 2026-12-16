@@ -1526,3 +1526,87 @@ TEST_CASE("OfflineQueueTestEnvGuard removes its temp dir even with audit writes 
     REQUIRE(BackendAuditTrail::WaitForPendingWrites(std::chrono::seconds(5)));
     CHECK(CountProbeAuditLines() == cwdProbesBefore);
 }
+
+// ---------------------------------------------------------------------------
+// A queued create with attachments: what its replay uploads, reports and sends where.
+// ---------------------------------------------------------------------------
+namespace {
+
+StagedAttachment StoredDraftFile(const std::string& path, const std::string& name) {
+    StagedAttachment file;
+    file.AbsPath = path;
+    file.FileName = name;
+    return file;
+}
+
+void ReplayCreateWithFile(FakeOfflineQueueDeps& deps, const StagedAttachment& file) {
+    PrimeCreatePipelineHappy(deps);
+    deps.BackendImpl->SetSupportsAttachments(true);
+    deps.BackendImpl->EnqueueCreateIssueSuccess("PROJ-42");
+    IssueDraft draft = MakeBasicCreateDraft();
+    draft.StagedAttachments.push_back(file);
+    OfflineQueueService svc(deps);
+    REQUIRE(svc.QueueCreateOffline(draft) > 0);
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineCreates();
+}
+
+} // namespace
+
+TEST_CASE("OfflineQueueServiceRuntime: a replayed create uploads the path stored with its file") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    ReplayCreateWithFile(deps, StoredDraftFile("/home/me/c.txt", "c.txt"));
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 1u);
+    REQUIRE(deps.BackendImpl->UploadAttachmentCalls().size() == 1u);
+    CHECK(deps.BackendImpl->UploadAttachmentCalls()[0].Path == "/home/me/c.txt");
+    CHECK(deps.CacheImpl->LoadPendingCreates().empty());
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a replayed create leaves the queue when its file fails, and the failure is only "
+          "audited") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    deps.BackendImpl->EnqueueUploadAttachmentResult(TrackerErrorTransport("timeout"));
+    ReplayCreateWithFile(deps, StoredDraftFile("/home/me/c.txt", "c.txt"));
+    CHECK(deps.BackendImpl->UploadAttachmentCalls().size() == 1u);
+    CHECK(deps.CacheImpl->LoadPendingCreates().empty());
+    CHECK(deps.CacheImpl->LoadPendingActions().empty());
+    CHECK(deps.CacheImpl->LoadDeadPendingCreates().empty());
+    CHECK(deps.CacheImpl->LoadDeadPendingActions().empty());
+    CHECK(WaitForAuditLines("attachment_failure_summary", 1) == 1u);
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a create with files queued for another Jira site goes to the active one") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.Domain = "new.example.com";
+    ConfigManager::Save(cfg);
+    deps.CacheBackendKeyImpl = "Jira@old.example.com#0123456789ab"; // the pane has not synced since the switch
+    ReplayCreateWithFile(deps, StoredDraftFile("/home/me/c.txt", "c.txt"));
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 1u);
+    CHECK(deps.BackendImpl->UploadAttachmentCalls().size() == 1u);
+    CHECK(deps.CacheImpl->LoadPendingCreates().empty());
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a replayed create uploads the stored path even when the file has a staged id") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    StagedAttachment file = StoredDraftFile("/somewhere/else/a.png", "a.png");
+    file.StagedId = std::string(32, 'a');
+    ReplayCreateWithFile(deps, file);
+    REQUIRE(deps.BackendImpl->UploadAttachmentCalls().size() == 1u);
+    CHECK(deps.BackendImpl->UploadAttachmentCalls()[0].Path == "/somewhere/else/a.png");
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a replayed create skips a file with no path and no staged id") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    ReplayCreateWithFile(deps, StoredDraftFile("", "lost.txt"));
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 1u);
+    CHECK(deps.BackendImpl->UploadAttachmentCalls().empty());
+    CHECK(deps.CacheImpl->LoadPendingCreates().empty());
+    REQUIRE(WaitForAuditLines("offline_replay_create", 1) >= 1u);
+    CHECK(WaitForAuditLines("attachment_failure_summary", 1, 200) == 0u);
+}
