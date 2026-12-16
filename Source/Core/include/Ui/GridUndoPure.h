@@ -193,6 +193,18 @@ class History {
         DropFrom(m_redo, paneId, stale);
     }
 
+    // True when `paneId` has an entry on `stack` (whatever state its changes are in): the Edit menu's Undo / Redo
+    // are on exactly then, and a click on one still saving says so instead of acting.
+    bool Has(const std::string& paneId, Stack stack) const {
+        const std::vector<Entry>& entries = Entries(stack);
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+            if (entries[i].PaneId == paneId) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // Entries on the undo stack, and on the redo stack.
     std::size_t Size() const { return m_undo.size(); }
     std::size_t RedoSize() const { return m_redo.size(); }

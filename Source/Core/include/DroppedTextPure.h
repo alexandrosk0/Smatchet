@@ -33,6 +33,41 @@ constexpr std::uint32_t kEffectLink = 4;
 // delete what was dragged. Returns 0 when nothing acceptable is allowed.
 std::uint32_t ChooseDropEffect(std::uint32_t allowed, DropKind kind);
 
+// Which text form to read from a text drop: UniformResourceLocatorW (one URL, no markup) when the source offers it,
+// else CF_UNICODETEXT, else none.
+enum class TextFormat : unsigned char { None, UrlW, UnicodeText };
+TextFormat ChooseTextFormat(bool hasUrlW, bool hasUnicodeText);
+
+// The one call a hover or drop step makes into the file-drop seam (Ui/SmatchetFileDrop.h): nothing, a hover point, or
+// a leave. A text drop never touches that seam, so no file outline appears for text and no stray leave is sent.
+enum class FileSeamCall : unsigned char { None, Over, Leave };
+
+struct HoverDecision {
+    std::uint32_t Effect = 0; // the effect to answer: 0 (none), kEffectCopy or kEffectLink
+    FileSeamCall Seam = FileSeamCall::None;
+};
+
+// What a hover (enter or over) answers, and its seam call. `kind` is from ChooseDropKind and `allowed` is the source's
+// effect mask. Files: copy when allowed (Over), else none (Leave). No kind: none (Leave). Text: copy, else link, while
+// `textAcceptable` (the text slot can take a drop right now), else none; never a seam call.
+HoverDecision DecideHover(DropKind kind, std::uint32_t allowed, bool textAcceptable);
+
+enum class DropRead : unsigned char { None, Files, Text };
+
+struct DropDecision {
+    DropRead Read = DropRead::None; // which GetData the drop makes, if any
+    std::uint32_t Effect = 0;       // the effect to answer when the read yields something; 0 when Read is None
+    FileSeamCall SeamAfter =
+        FileSeamCall::None; // the call that ends the gesture: Leave for files and no kind, none for text
+};
+
+// What a drop does, decided before any byte is read. Files: read only when copy is offered, answer copy, end with a
+// Leave. Text: read only while `textAcceptable` and the source offers copy or link, answer that effect, no seam call.
+// No kind: read nothing, answer none, end with a Leave (a hover it may have started still ends). A text decision makes
+// no seam call; a shell that posted a hover point earlier in the same drag (the kind can change between enter and drop)
+// still sends the Leave that ends it.
+DropDecision DecideDrop(DropKind kind, std::uint32_t offered, bool textAcceptable);
+
 // Reads min(size, kMaxDropTextBlockBytes) bytes as UTF-16 (copied into aligned storage first, because the
 // block may be unaligned), stops at the first NUL unit, needs no terminator, ignores an odd trailing byte
 // and drops a high surrogate the cap cut in half; a lone surrogate elsewhere fails with outUtf8 cleared.

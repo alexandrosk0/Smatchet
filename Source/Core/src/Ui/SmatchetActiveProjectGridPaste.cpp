@@ -365,6 +365,17 @@ void RunClear(ActiveProjectDrawCtx& ctx) {
     }
 }
 
+// Cut's copy half: what Ctrl+C copies, or the active cell when no selection is left (Esc keeps the active cell).
+void CopyForCut(const ActiveProjectDrawCtx& ctx) {
+    const SpreadsheetState& gs = ctx.pane.gridState;
+    GridRectSelection activeCell;
+    activeCell.Active = gs.ActiveRow >= 0 && gs.ActiveCol >= 0;
+    activeCell.AnchorRow = activeCell.ExtentRow = gs.ActiveRow;
+    activeCell.AnchorCol = activeCell.ExtentCol = gs.ActiveCol;
+    CopyGridRectAsTsv(ctx.tickets, ctx.pane.filteredIndices, ctx.columns, ctx.catalogIndex,
+                      gs.RectSel.HasAnySelection() ? gs.RectSel : activeCell);
+}
+
 } // namespace
 
 void RunGridBulkCommand(ActiveProjectDrawCtx& ctx) {
@@ -382,6 +393,10 @@ void RunGridBulkCommand(ActiveProjectDrawCtx& ctx) {
         RunFillDown(ctx);
         break;
     case GridBulkCommand::Clear:
+        RunClear(ctx);
+        break;
+    case GridBulkCommand::Cut:
+        CopyForCut(ctx);
         RunClear(ctx);
         break;
     }
