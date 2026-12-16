@@ -81,6 +81,158 @@ TEST_SUITE("DroppedTextPure") {
         }
     }
 
+    TEST_CASE("ChooseTextFormat — the URL form wins, then Unicode text, else none") {
+        CHECK(dt::ChooseTextFormat(false, false) == dt::TextFormat::None);
+        CHECK(dt::ChooseTextFormat(false, true) == dt::TextFormat::UnicodeText);
+        CHECK(dt::ChooseTextFormat(true, false) == dt::TextFormat::UrlW);
+        CHECK(dt::ChooseTextFormat(true, true) == dt::TextFormat::UrlW);
+    }
+
+    TEST_CASE("DecideHover — files and no kind reproduce the file hover, text never touches the file seam") {
+        using dt::FileSeamCall;
+        // Files: copy allowed -> copy and a hover point; anything else -> none and a leave.
+        CHECK(dt::DecideHover(DropKind::Files, dt::kEffectCopy, true).Effect == dt::kEffectCopy);
+        CHECK(dt::DecideHover(DropKind::Files, dt::kEffectCopy, true).Seam == FileSeamCall::Over);
+        CHECK(dt::DecideHover(DropKind::Files, dt::kEffectCopy | dt::kEffectMove | dt::kEffectLink, false).Effect ==
+              dt::kEffectCopy);
+        CHECK(dt::DecideHover(DropKind::Files, dt::kEffectLink, true).Effect == 0u);
+        CHECK(dt::DecideHover(DropKind::Files, dt::kEffectLink, true).Seam == FileSeamCall::Leave);
+        CHECK(dt::DecideHover(DropKind::Files, dt::kEffectMove, true).Effect == 0u);
+        CHECK(dt::DecideHover(DropKind::Files, dt::kEffectMove, true).Seam == FileSeamCall::Leave);
+        CHECK(dt::DecideHover(DropKind::Files, 0u, true).Seam == FileSeamCall::Leave);
+        // No kind: none and a leave, whatever the mask or the text slot says.
+        for (std::uint32_t mask = 0; mask < 8u; ++mask) {
+            CAPTURE(mask);
+            CHECK(dt::DecideHover(DropKind::None, mask, true).Effect == 0u);
+            CHECK(dt::DecideHover(DropKind::None, mask, true).Seam == FileSeamCall::Leave);
+            CHECK(dt::DecideHover(DropKind::None, mask, false).Seam == FileSeamCall::Leave);
+        }
+        // Text while the slot can take it: copy, else link, else none; never a seam call.
+        CHECK(dt::DecideHover(DropKind::Text, dt::kEffectCopy, true).Effect == dt::kEffectCopy);
+        CHECK(dt::DecideHover(DropKind::Text, dt::kEffectCopy | dt::kEffectLink, true).Effect == dt::kEffectCopy);
+        CHECK(dt::DecideHover(DropKind::Text, dt::kEffectLink, true).Effect == dt::kEffectLink);
+        CHECK(dt::DecideHover(DropKind::Text, dt::kEffectMove, true).Effect == 0u);
+        CHECK(dt::DecideHover(DropKind::Text, 0u, true).Effect == 0u);
+        // Text while the slot cannot take it: none.
+        for (std::uint32_t mask = 0; mask < 8u; ++mask) {
+            CAPTURE(mask);
+            CHECK(dt::DecideHover(DropKind::Text, mask, false).Effect == 0u);
+        }
+        for (std::uint32_t mask = 0; mask < 8u; ++mask) {
+            for (const bool acceptable : {false, true}) {
+                CAPTURE(mask);
+                CAPTURE(acceptable);
+                CHECK(dt::DecideHover(DropKind::Text, mask, acceptable).Seam == FileSeamCall::None);
+                CHECK(dt::DecideHover(DropKind::Text, mask, acceptable).Effect != dt::kEffectMove);
+            }
+        }
+    }
+
+    TEST_CASE("DecideDrop — what is read is decided before any byte is read") {
+        using dt::DropRead;
+        using dt::FileSeamCall;
+        // Files: read only when copy is offered, answer copy, end with a leave (also when nothing is read).
+        const dt::DropDecision filesCopy = dt::DecideDrop(DropKind::Files, dt::kEffectCopy | dt::kEffectMove, true);
+        CHECK(filesCopy.Read == DropRead::Files);
+        CHECK(filesCopy.Effect == dt::kEffectCopy);
+        CHECK(filesCopy.SeamAfter == FileSeamCall::Leave);
+        for (const std::uint32_t mask : {0u, dt::kEffectLink, dt::kEffectMove, dt::kEffectLink | dt::kEffectMove}) {
+            CAPTURE(mask);
+            const dt::DropDecision d = dt::DecideDrop(DropKind::Files, mask, true);
+            CHECK(d.Read == DropRead::None);
+            CHECK(d.Effect == 0u);
+            CHECK(d.SeamAfter == FileSeamCall::Leave);
+        }
+        // No kind: nothing is read, none is answered, a leave ends it.
+        for (std::uint32_t mask = 0; mask < 8u; ++mask) {
+            CAPTURE(mask);
+            const dt::DropDecision d = dt::DecideDrop(DropKind::None, mask, true);
+            CHECK(d.Read == DropRead::None);
+            CHECK(d.Effect == 0u);
+            CHECK(d.SeamAfter == FileSeamCall::Leave);
+        }
+        // Text: read only while the slot can take it and copy or link is offered; no seam call.
+        const dt::DropDecision textCopy = dt::DecideDrop(DropKind::Text, dt::kEffectCopy | dt::kEffectMove, true);
+        CHECK(textCopy.Read == DropRead::Text);
+        CHECK(textCopy.Effect == dt::kEffectCopy);
+        CHECK(textCopy.SeamAfter == FileSeamCall::None);
+        const dt::DropDecision textLink = dt::DecideDrop(DropKind::Text, dt::kEffectLink | dt::kEffectMove, true);
+        CHECK(textLink.Read == DropRead::Text);
+        CHECK(textLink.Effect == dt::kEffectLink);
+        for (const std::uint32_t mask : {0u, dt::kEffectMove}) {
+            CAPTURE(mask);
+            const dt::DropDecision d = dt::DecideDrop(DropKind::Text, mask, true);
+            CHECK(d.Read == DropRead::None);
+            CHECK(d.Effect == 0u);
+            CHECK(d.SeamAfter == FileSeamCall::None);
+        }
+        for (std::uint32_t mask = 0; mask < 8u; ++mask) {
+            CAPTURE(mask);
+            const dt::DropDecision d = dt::DecideDrop(DropKind::Text, mask, false);
+            CHECK(d.Read == DropRead::None);
+            CHECK(d.Effect == 0u);
+            CHECK(d.SeamAfter == FileSeamCall::None);
+        }
+        // Whatever is decided, the effect is never move and never outside what the source offered.
+        const DropKind kinds[] = {DropKind::None, DropKind::Files, DropKind::Text};
+        for (const DropKind kind : kinds) {
+            for (std::uint32_t mask = 0; mask < 8u; ++mask) {
+                for (const bool acceptable : {false, true}) {
+                    CAPTURE(mask);
+                    CAPTURE(acceptable);
+                    const dt::DropDecision d = dt::DecideDrop(kind, mask, acceptable);
+                    CHECK(d.Effect != dt::kEffectMove);
+                    CHECK((d.Effect & ~mask) == 0u);
+                    CHECK((d.Read == DropRead::None) == (d.Effect == 0u));
+                }
+            }
+        }
+    }
+
+    TEST_CASE("DecideHover and DecideDrop — every kind, mask and text flag against an independent oracle") {
+        using dt::DropRead;
+        using dt::FileSeamCall;
+        const DropKind kinds[] = {DropKind::None, DropKind::Files, DropKind::Text};
+        for (const DropKind kind : kinds) {
+            for (std::uint32_t mask = 0; mask < 8u; ++mask) {
+                for (const bool acceptable : {false, true}) {
+                    CAPTURE(static_cast<int>(kind));
+                    CAPTURE(mask);
+                    CAPTURE(acceptable);
+                    const bool copy = (mask & dt::kEffectCopy) != 0u;
+                    const bool link = (mask & dt::kEffectLink) != 0u;
+
+                    std::uint32_t hoverEffect = 0u;
+                    FileSeamCall hoverSeam = FileSeamCall::Leave;
+                    std::uint32_t dropEffect = 0u;
+                    DropRead dropRead = DropRead::None;
+                    FileSeamCall dropAfter = FileSeamCall::Leave;
+                    if (kind == DropKind::Files) {
+                        // The file path ignores the text flag entirely: copy offered -> copy, a hover point, a read.
+                        hoverEffect = copy ? dt::kEffectCopy : 0u;
+                        hoverSeam = copy ? FileSeamCall::Over : FileSeamCall::Leave;
+                        dropEffect = hoverEffect;
+                        dropRead = copy ? DropRead::Files : DropRead::None;
+                    } else if (kind == DropKind::Text) {
+                        // Text needs the flag and copy or link; it never calls into the file seam.
+                        hoverEffect = !acceptable ? 0u : (copy ? dt::kEffectCopy : (link ? dt::kEffectLink : 0u));
+                        hoverSeam = FileSeamCall::None;
+                        dropEffect = hoverEffect;
+                        dropRead = hoverEffect != 0u ? DropRead::Text : DropRead::None;
+                        dropAfter = FileSeamCall::None;
+                    }
+                    const dt::HoverDecision hover = dt::DecideHover(kind, mask, acceptable);
+                    CHECK(hover.Effect == hoverEffect);
+                    CHECK(hover.Seam == hoverSeam);
+                    const dt::DropDecision drop = dt::DecideDrop(kind, mask, acceptable);
+                    CHECK(drop.Effect == dropEffect);
+                    CHECK(drop.Read == dropRead);
+                    CHECK(drop.SeamAfter == dropAfter);
+                }
+            }
+        }
+    }
+
     TEST_CASE("DecodeUtf16TextBlock — terminator, no terminator, odd and tiny sizes") {
         std::string out;
         bool truncated = true;
