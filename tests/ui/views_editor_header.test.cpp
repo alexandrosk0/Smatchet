@@ -5,8 +5,9 @@
 // fits the pane. Discard is the one button whose enabled state depends on the draft, so that gate
 // is asserted as well.
 //
-// No button is clicked: Apply & Sync would start a backend sync, Delete view would open its confirm
-// modal, and Discard would leave a toast over whichever test runs next.
+// The button-order case clicks nothing: Apply & Sync would start a backend sync, Delete view would open its
+// confirm modal, and Discard would leave a toast over whichever test runs next. The dashboard-keys case does
+// press Ctrl+Enter (which syncs, as the view-switch cases do) and the strip's Save, on a view of its own.
 //
 // SEEDING SEAM: a fresh backend key (cfg.TrackerType flip) bootstraps a default workspace, so
 // GetActiveView() is non-null and the editor pane renders (same seam as
@@ -828,9 +829,139 @@ void RegisterViewDeleteUndo(ImGuiTestEngine* engine) {
     };
 }
 
+// ---- Dashboard keys and the unsaved-query strip -------------------------------------------------------
+
+std::string ViewNameOf(ImGuiTestContext* ctx, AppController* app, const std::string& id) {
+    nlohmann::json args;
+    args["limit"] = 500;
+    const smatchet::cmd::CommandResult r = RunCommand(ctx, app, "view.list", args);
+    if (r.Ok && r.Data && r.Data->contains("items")) {
+        for (const auto& item : (*r.Data)["items"]) {
+            if (item.value("id", std::string()) == id) {
+                return item.value("name", std::string());
+            }
+        }
+    }
+    return std::string();
+}
+
+// With the dashboard holding the keyboard, Ctrl+Enter applies the editor's draft and Ctrl+N creates a view.
+void CheckDashboardKeys(ImGuiTestContext* ctx, AppController* app, const std::string& viewId) {
+    // Checked, not just logged: a dashboard that never opens must fail this case, not skip its key presses.
+    const bool opened = OpenDashboardOn(ctx, app, viewId) != nullptr;
+    IM_CHECK_NO_RET(opened);
+    if (!opened) {
+        return;
+    }
+    g_ui.viewDraft.Name = "zz dashboard keys applied";
+    ctx->Yield(2);
+    ImGui::ClearActiveID();
+    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+    const bool applied =
+        YieldUntil(ctx, [&] { return ViewNameOf(ctx, app, viewId) == "zz dashboard keys applied"; }, 60);
+    if (!applied) {
+        ctx->LogError("Ctrl+Enter in the Views dashboard did not apply the draft");
+    }
+    IM_CHECK_NO_RET(applied);
+
+    const std::vector<std::string> before = ViewIdsInOrder(ctx, app);
+    g_ui.requestViewsDashboardFocus = true;
+    ctx->Yield(3);
+    ImGui::ClearActiveID();
+    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_N);
+    const bool created = YieldUntil(ctx, [&] { return ViewIdsInOrder(ctx, app).size() == before.size() + 1; }, 60);
+    if (!created) {
+        ctx->LogError("Ctrl+N in the Views dashboard did not create a view");
+    }
+    IM_CHECK_NO_RET(created);
+    for (const std::string& id : ViewIdsInOrder(ctx, app)) {
+        if (std::find(before.begin(), before.end(), id) == before.end()) {
+            nlohmann::json del;
+            del["id"] = id;
+            RunCommand(ctx, app, "view.delete", del);
+        }
+    }
+    // Deleting the new view moved the active view to a neighbour; the strip case saves the active view, so
+    // hand it back to this case's own view.
+    nlohmann::json activate;
+    activate["id"] = viewId;
+    g_ui.viewDraftId = kReseedSentinel;
+    ctx->Yield(2);
+    IM_CHECK_NO_RET(RunCommand(ctx, app, "view.activate", activate).Ok);
+    ctx->Yield(2);
+}
+
+// The strip a query edit raises over the grid: its Save button persists the view and takes the strip down.
+void CheckUnsavedStripSave(ImGuiTestContext* ctx) {
+    g_ui.showViewsDashboard = false;
+    g_ui.viewsDirty = true;
+    ImGuiWindow* strip = nullptr;
+    const bool stripUp = YieldUntil(ctx, [&] {
+        g_ui.requestActiveProjectFocus = true;
+        const ImGuiWindow* host = ImGui::FindWindowByName("Smatchet - Active Project");
+        strip = nullptr;
+        if (host != nullptr && host->Active) {
+            for (ImGuiWindow* child : host->DC.ChildWindows) {
+                if (child->Active && std::strstr(child->Name, "UnsavedQueryStrip") != nullptr) {
+                    strip = child;
+                }
+            }
+        }
+        return strip != nullptr;
+    });
+    IM_CHECK_NO_RET(stripUp);
+    if (stripUp) {
+        ctx->SetRef(strip);
+        ctx->ItemClick("Save");
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.viewsDirty; }, 60));
+    }
+    g_ui.requestActiveProjectFocus = false;
+    g_ui.viewsDirty = false;
+}
+
+void RegisterDashboardKeysAndStrip(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "ViewsEditorHeader", "DashboardKeys_ApplyAndNew_StripSaveButton");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        ViewsDashboardStateGuard guard;
+        g_ui.cfg.UiMode = UiMode::Desktop;
+        g_ui.cfg.BackendHasBeenReachable = true;
+        const std::string startView = CurrentViewId(ctx, app);
+        nlohmann::json args;
+        args["name"] = "zz dashboard keys";
+        const smatchet::cmd::CommandResult r = RunCommand(ctx, app, "view.create", args);
+        IM_CHECK_NO_RET(r.Ok && r.Data);
+        if (!r.Ok || !r.Data) {
+            return;
+        }
+        const std::string id = r.Data->value("id", std::string());
+        ctx->Yield(3); // the deferred create lands
+        ctx->SetInputMode(ImGuiInputSource_Keyboard);
+        CheckDashboardKeys(ctx, app, id);
+        ctx->SetInputMode(ImGuiInputSource_Mouse);
+        CheckUnsavedStripSave(ctx);
+        g_ui.requestViewsDashboardFocus = false;
+        nlohmann::json del;
+        del["id"] = id;
+        RunCommand(ctx, app, "view.delete", del);
+        if (!startView.empty()) {
+            nlohmann::json back;
+            back["id"] = startView;
+            RunCommand(ctx, app, "view.activate", back);
+        }
+        SmatchetToastManager::Instance().DismissAllLive();
+        ctx->Yield();
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterViewsEditorHeaderTests(ImGuiTestEngine* engine) {
+    RegisterDashboardKeysAndStrip(engine);
     RegisterActionButtonOrder(engine);
     RegisterViewSwitchKeys(engine);
     RegisterSidebarSearchAndRename(engine);
