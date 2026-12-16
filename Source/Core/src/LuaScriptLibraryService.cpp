@@ -343,26 +343,27 @@ VoidResult LuaScriptLibraryService::ApproveLuaScriptReturningBytes(const std::st
     // Either way an approve that began before a revoke cannot outlive it. A fresh approve, which
     // snapshots after the revoke returned, is stored as usual.
     bool revokedMeanwhile = false;
-    ConfigManager::Update([this, &resolved, &sha, revokeSnapshot, &revokedMeanwhile](TrackerConfig& cfg) {
-        if (!revokeGate_.MayRunApprovedFrom(revokeSnapshot)) {
-            revokedMeanwhile = true;
-            return;
-        }
-        cfg.ApprovedLuaScripts = smatchet::lua_consent::WithApproval(cfg.ApprovedLuaScripts, resolved, sha);
-        // Approving a specific script also settles the one-time seeding boundary — the user has
-        // now made an explicit decision, so don't later auto-trust the whole directory over them.
-        cfg.LuaScriptConsentInitialized = true;
-    });
+    bool stored = false;
+    ConfigManager::Update(
+        [this, &resolved, &sha, revokeSnapshot, &revokedMeanwhile](TrackerConfig& cfg) {
+            if (!revokeGate_.MayRunApprovedFrom(revokeSnapshot)) {
+                revokedMeanwhile = true;
+                return;
+            }
+            cfg.ApprovedLuaScripts = smatchet::lua_consent::WithApproval(cfg.ApprovedLuaScripts, resolved, sha);
+            // Approving a specific script also settles the one-time seeding boundary — the user has
+            // now made an explicit decision, so don't later auto-trust the whole directory over them.
+            cfg.LuaScriptConsentInitialized = true;
+        },
+        &stored);
     if (revokedMeanwhile) {
         LOG_INFO("Lua consent: approve of %s not stored; a revoke overlapped it", resolved.c_str());
         return VoidResult::Err("a revoke happened while approving; approve again to trust this script");
     }
-    // Update returns the mutated image even when the write fails (it queues a retry), and the cache
-    // is dropped either way, so this Load reads what is really on disk. Without the approval there,
-    // say so: a later retry may still persist it, but nothing would run the script. Checked against
-    // the stored list itself, not the consent check: with enforcement off that check passes
-    // whatever is stored, and a failed save would then be reported as done.
-    if (!smatchet::lua_consent::IsLuaScriptApproved(ConfigManager::Load().ApprovedLuaScripts, resolved, sha)) {
+    // Update returns the mutated image even when the write fails, so ask it whether the write
+    // landed. The consent check cannot tell: it passes everything while enforcement is off.
+    if (!stored) {
+        LOG_WARN("Lua consent: approval of %s could not be saved", resolved.c_str());
         return VoidResult::Err("the approval could not be saved to smatchet_config.json; try again");
     }
     LOG_INFO("Lua consent: approved script path=%s sha=%s", resolved.c_str(), sha.c_str());
@@ -388,6 +389,7 @@ VoidResult LuaScriptLibraryService::RevokeLuaScript(const std::string& scriptNam
             currentKnown = true;
         }
     }
+    bool stored = false;
     {
         // In flight for the whole write, so a run queued after an approve that overlapped this revoke
         // never runs (see RevokeGate). A failed write only costs a skipped run the user can retry.
@@ -402,7 +404,14 @@ VoidResult LuaScriptLibraryService::RevokeLuaScript(const std::string& scriptNam
                     cfg.ApprovedLuaScripts =
                         smatchet::lua_consent::WithoutApprovalsForBasename(cfg.ApprovedLuaScripts, resolved);
                 }
-            });
+            },
+            &stored);
+    }
+    if (!stored) {
+        // The approval is still on disk, so the script can still run: never report that as revoked.
+        LOG_WARN("Lua consent: revoke of %s could not be saved", resolved.c_str());
+        return VoidResult::Err("the revoke could not be saved to smatchet_config.json, so the script may still be "
+                               "approved; try again");
     }
     LOG_INFO("Lua consent: revoked approval for script path=%s%s", resolved.c_str(),
              currentKnown ? "" : " (unreadable: every approval with this file name revoked)");
@@ -447,17 +456,25 @@ void LuaScriptLibraryService::SeedLuaScriptConsentIfNeeded() {
         approvals.emplace_back(resolved, smatchet::lua_consent::FingerprintLuaScript(bytes));
     }
 
-    ConfigManager::Update([&approvals](TrackerConfig& cfg) {
-        // Re-checked inside the write lock: a concurrent seed (or an explicit approval that
-        // settled the boundary) must not be re-seeded over.
-        if (cfg.LuaScriptConsentInitialized) {
-            return;
-        }
-        for (const auto& a : approvals) {
-            cfg.ApprovedLuaScripts = smatchet::lua_consent::WithApproval(cfg.ApprovedLuaScripts, a.first, a.second);
-        }
-        cfg.LuaScriptConsentInitialized = true;
-    });
+    bool stored = false;
+    ConfigManager::Update(
+        [&approvals](TrackerConfig& cfg) {
+            // Re-checked inside the write lock: a concurrent seed (or an explicit approval that
+            // settled the boundary) must not be re-seeded over.
+            if (cfg.LuaScriptConsentInitialized) {
+                return;
+            }
+            for (const auto& a : approvals) {
+                cfg.ApprovedLuaScripts = smatchet::lua_consent::WithApproval(cfg.ApprovedLuaScripts, a.first, a.second);
+            }
+            cfg.LuaScriptConsentInitialized = true;
+        },
+        &stored);
+    if (!stored) {
+        LOG_WARN("Lua consent: the one-time seed could not be saved; existing scripts need approval until the next "
+                 "launch seeds them");
+        return;
+    }
     LOG_INFO("Lua consent: one-time seed — trusted %zu pre-existing script(s); new/changed scripts now require "
              "explicit approval.",
              approvals.size());

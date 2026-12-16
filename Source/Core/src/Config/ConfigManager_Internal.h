@@ -9,6 +9,7 @@
 // segregated from any other "Utf8ToWide" / "FileExists" that the project may
 // grow elsewhere. The defining TU is `ConfigManager_PathUtils.cpp`.
 
+#include <cstdint>
 #include <functional>
 #include <mutex>
 #include <string>
@@ -138,6 +139,9 @@ bool SaveSecretMigration(const TrackerConfig& migrated, const nlohmann::json& re
 std::mutex& GetBaseDirMutexRef();
 TrackerConfig& GetCachedConfigRef();
 bool& GetHasCachedConfigRef();
+// Bumped by every InvalidateCache(), under GetCacheMutexRef(). A Load() that started reading before
+// an invalidation must not store its older image after it: it would stay until the next write.
+std::uint64_t& GetConfigCacheGenerationRef();
 std::string& GetRuntimeAssetDirectoryRef();
 std::string& GetUserDataDirectoryRef();
 

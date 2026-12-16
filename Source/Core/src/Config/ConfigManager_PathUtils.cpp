@@ -426,6 +426,11 @@ bool& GetHasCachedConfigRef() {
     return s_has;
 }
 
+std::uint64_t& GetConfigCacheGenerationRef() {
+    static std::uint64_t s_generation = 0;
+    return s_generation;
+}
+
 std::string& GetRuntimeAssetDirectoryRef() {
     static std::string s;
     return s;
@@ -847,6 +852,7 @@ bool ConfigManager::WriteConfigJson(const nlohmann::json& j) {
 void ConfigManager::InvalidateCache() {
     std::lock_guard<std::mutex> lock(GetCacheMutexRef());
     GetHasCachedConfigRef() = false;
+    ++smatchet::config_detail::GetConfigCacheGenerationRef();
 }
 
 std::string ConfigManager::GetConfigPath() {
