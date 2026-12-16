@@ -222,13 +222,20 @@ std::uint64_t StartBulkFieldEdit(AppController& app, UiDrawSession& d, const std
                                  const std::vector<std::string>& values, smatchet::grid::bulk::BulkMode mode,
                                  bool readOnlyMode);
 
+/// What makes a per-row bulk job the inverse of a history entry (an undo's or a redo's write).
+struct BulkInverseJob {
+    PendingActionTarget Target; ///< where the entry was written: the rows go there, not to a fresh latch of the pane
+    std::uint64_t EntryId = 0;  ///< the entry already recorded for this job, on the other history stack
+    bool Redo = false;          ///< false: an undo, whose summary toast reads "Undone" and offers no Undo
+};
+
 /// Per-row bulk edit: every row gets its own values (a pasted column, or an undo that gives each row its own
-/// before-value back, with the value we wrote as the row's ADR-0016 conflict base). Always Replace mode. An undo job
-/// passes `undoTarget`, the target its history entry was written to: the rows go there instead of to a fresh latch of
-/// the pane, the job records no history entry and its summary toast reads "Undone".
+/// before-value back, with the value we wrote as the row's ADR-0016 conflict base). Always Replace mode. An undo or
+/// redo job passes `inverse`: it records no new history entry, and a row the pre-flight leaves out is dropped from
+/// the one passed in.
 std::uint64_t StartBulkFieldEdit(AppController& app, UiDrawSession& d, const std::string& paneId,
                                  const TrackerField& field, const std::vector<smatchet::grid::bulk::BulkRowInput>& rows,
-                                 bool readOnlyMode, const PendingActionTarget* undoTarget = nullptr);
+                                 bool readOnlyMode, const BulkInverseJob* inverse = nullptr);
 
 // SMATCHET_DEVIATION(rule=duplication; reason=a header declaration mirrors its definition signature; owner=grid-engine; revisit=2027-05-15)
 smatchet::grid::bulk::BulkFieldEditJob
@@ -253,13 +260,20 @@ void UndoGridEntryById(AppController& app, UiDrawSession& d, std::uint64_t entry
 /// an info toast and stays; an empty history answers with a quiet info toast. Returns true when an entry was taken.
 bool UndoNewestGridEntry(AppController& app, UiDrawSession& d, const std::string& paneId);
 
+/// Grid Ctrl+Y / Ctrl+Shift+Z: writes again what the pane's newest undo took back. Same answers as
+/// UndoNewestGridEntry (still saving, nothing to redo, tracker switched). A new edit in the pane ends the redo chain.
+bool RedoNewestGridEntry(AppController& app, UiDrawSession& d, const std::string& paneId);
+
 /// Every keyboard bulk write (Ctrl+Enter, fill-down, a paste) goes through here: one entry per column, each row
 /// with its own values. A column of one row is queued as an ordinary single-cell edit, a longer one as a per-row bulk
 /// job (its own history entry and summary toast). More than kConfirmThreshold cells in all park the write on
 /// `d.pendingBulkConfirm` until its dialog (DrawGridBulkDialogs) gets Apply. `skipped` counts the cells the caller
-/// already left out, so the confirm (or a toast) can say how many were not written.
+/// already left out, so the confirm (or a toast) can say how many were not written. `notUndoable` counts cells whose
+/// old value Ctrl+Z could not write back: any of them parks the write on the confirm, however few cells there are.
+/// Everything one call queues is one step for Ctrl+Z.
 void RequestBulkFieldEdit(AppController& app, UiDrawSession& d, const std::string& paneId,
-                          std::vector<smatchet::grid::bulk::BulkColumnWrite> columns, int skipped, bool readOnlyMode);
+                          std::vector<smatchet::grid::bulk::BulkColumnWrite> columns, int skipped, bool readOnlyMode,
+                          int notUndoable = 0);
 
 /// Today's local calendar day for reading typed dates ("today", "+3d"); an empty CivilDate when the clock cannot say.
 TrackerParseExplain::CivilDate GridToday();

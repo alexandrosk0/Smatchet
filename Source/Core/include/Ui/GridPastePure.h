@@ -50,6 +50,21 @@ bool IsBulkFreeValueField(const TrackerField& field);
 bool ResolveCellText(const TrackerField& field, const PasteValueInput& in, const TrackerParseExplain::CivilDate& today,
                      std::vector<std::string>& out);
 
+/// Whether Delete / Ctrl+X may empty a cell of a field.
+enum class ClearVerdict {
+    Clearable,
+    Required,     ///< a ticket always has a value here (summary, status, type, project, or a required field)
+    NotClearable, ///< read-only, rich text, or a kind no grid editor empties
+};
+
+/// The verdict for `field`, and when Clearable the values its editor queues for "no value".
+ClearVerdict ResolveCellClear(const TrackerField& field, std::vector<std::string>& out);
+
+/// True when an undo can write `shown`, the cell's value now, back after a clear: a date (stored form), a free value,
+/// labels, or a choice whose entries are all in the option list. False for a lazily filled list (users) and a
+/// cascading select, whose displayed text is not what the tracker takes.
+bool CanRestore(const TrackerField& field, const std::string& shown);
+
 } // namespace paste
 } // namespace grid
 } // namespace smatchet
