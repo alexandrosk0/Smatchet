@@ -147,7 +147,7 @@ if [ "${SMATCHET_ALLOW_UNLOCKED_PUSH:-0}" != "1" ]; then
     _planlock_probe() {
         [ -n "$repo_root" ] || return 0
         [ -f "$layer_root/agents/scripts/core/lock-table-cache.sh" ] || return 0
-        local cur mb now cutoff f slug
+        local cur mb now cutoff f slug list
         cur="$(git -C "$repo_root" symbolic-ref --quiet --short HEAD 2>/dev/null)"
         case "$cur" in ""|develop|main) return 0 ;; esac   # detached/protected -> skip
         # shellcheck source=agents/scripts/core/lock-table-cache.sh
@@ -158,15 +158,23 @@ if [ "${SMATCHET_ALLOW_UNLOCKED_PUSH:-0}" != "1" ]; then
         [ -n "$mb" ] || return 0
         now="$(date -u +%s 2>/dev/null)"; [ -n "$now" ] || return 0
         cutoff=$(( now - 14 * 24 * 3600 ))
-        # Heredoc (not a pipe) so the loop body runs in this shell and its
-        # assignments to _pl_* persist to the caller.
-        while IFS= read -r f; do
+        # NUL-separated names (-z, never quoted), matched byte for byte: plain
+        # --name-only C-quotes a name holding a non-ASCII byte ("docs/\303\251.md")
+        # and splits one holding a newline, so neither matched its lock and the
+        # push went through (the same fix as Layer C, agent-layer PR #40). A
+        # file, not a heredoc, because a heredoc cannot carry NULs; read with
+        # `< file` (not a pipe) so the loop's _pl_* assignments persist.
+        list="$(mktemp 2>/dev/null)" || return 0
+        if ! git -C "$repo_root" -c core.quotePath=false diff -z --name-only "$mb"..HEAD > "$list" 2>/dev/null; then
+            rm -f "$list"
+            return 0
+        fi
+        while IFS= read -r -d '' f || [ -n "$f" ]; do
             [ -n "$f" ] || continue
             slug="$(ltc_covering_slug "$f" other "$cur" "$cutoff" 2>/dev/null)"
-            if [ -n "$slug" ]; then _pl_slug="$slug"; _pl_file="$f"; return 0; fi
-        done <<PLPATHS
-$(git -C "$repo_root" diff --name-only "$mb"..HEAD 2>/dev/null)
-PLPATHS
+            if [ -n "$slug" ]; then _pl_slug="$slug"; _pl_file="$f"; break; fi
+        done < "$list"
+        rm -f "$list"
         return 0
     }
     set +e
