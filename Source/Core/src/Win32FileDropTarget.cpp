@@ -1,10 +1,14 @@
 // Win32FileDropTarget.cpp — see Win32FileDropTarget.h. Plan input-ux-w3-attachments-drop-paste, contract 20.
 //
-// Trust boundary: the dragged data object belongs to another process. The target asks for CF_HDROP only and
-// never calls GetData while hovering; at the drop it calls GetData once, releases the medium on every path,
-// uses it only as a non-null TYMED_HGLOBAL, refuses an oversized block before locking it, parses it with the
-// clipboard reader's bounded CF_HDROP parser (a UTF-16 list only), caps the entry count and path length, and answers
-// copy only (so the source never deletes the original). It opens no file: staging classifies every path before any use.
+// Trust boundary: the dragged data object belongs to another process. The target asks which of three formats the
+// object offers (CF_HDROP, UniformResourceLocatorW, CF_UNICODETEXT) and never calls GetData while hovering; at the drop
+// it calls GetData once, releases the medium on every path, and uses it only as a non-null TYMED_HGLOBAL. A file list
+// is refused before locking when oversized, parsed with the clipboard reader's bounded CF_HDROP parser (a UTF-16 list
+// only), capped in entry count and path length, and answered with copy only (so the source never deletes the original).
+// A text block is decoded by the bounded UTF-16 decoder (droptext::DecodeUtf16TextBlock), answered with copy, else
+// link, never move. The target opens no file: staging classifies every path before any use. What a hover or a drop
+// answers, and which call it makes into the file-drop seam, is decided by droptext::DecideHover / DecideDrop (tested
+// without Windows).
 
 #include "Win32FileDropTarget.h"
 
@@ -23,8 +27,10 @@
 
 #include "Logger.h"
 #include "ClipboardImagePure.h"
+#include "DroppedTextPure.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <exception>
 #include <string>
 #include <utility>
@@ -45,6 +51,48 @@ constexpr std::size_t kMaxDropBlockBytes =
 
 /// A GetData slower than this is logged: the UI thread was blocked on the drag source for that long.
 constexpr ULONGLONG kSlowGetDataMs = 100;
+
+static_assert(static_cast<std::uint32_t>(DROPEFFECT_COPY) == droptext::kEffectCopy &&
+                  static_cast<std::uint32_t>(DROPEFFECT_MOVE) == droptext::kEffectMove &&
+                  static_cast<std::uint32_t>(DROPEFFECT_LINK) == droptext::kEffectLink,
+              "droptext's effect bits are the OLE DROPEFFECT bits");
+
+/// The effects droptext knows; DROPEFFECT_SCROLL and anything else a source sets is not part of the decision.
+constexpr DWORD kKnownEffects = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
+
+std::uint32_t ToCoreEffects(DWORD effects) { return static_cast<std::uint32_t>(effects & kKnownEffects); }
+
+/// The registered clipboard format browsers use for a dragged link: one UTF-16 URL.
+CLIPFORMAT UrlWFormat() {
+    static const CLIPFORMAT format = static_cast<CLIPFORMAT>(::RegisterClipboardFormatW(L"UniformResourceLocatorW"));
+    return format;
+}
+
+bool Offers(IDataObject* data, CLIPFORMAT clipFormat) {
+    if (data == nullptr || clipFormat == 0) {
+        return false;
+    }
+    FORMATETC format = {clipFormat, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    return data->QueryGetData(&format) == S_OK;
+}
+
+/// What a data object offers, asked with QueryGetData only (no data is read).
+struct Offer {
+    droptext::DropKind Kind = droptext::DropKind::None;
+    bool HasUrlW = false;
+    bool HasUnicodeText = false;
+};
+
+Offer ClassifyOffer(IDataObject* data) {
+    Offer offer;
+    const bool files = Offers(data, static_cast<CLIPFORMAT>(CF_HDROP));
+    if (!files) {
+        offer.HasUrlW = Offers(data, UrlWFormat());
+        offer.HasUnicodeText = !offer.HasUrlW && Offers(data, static_cast<CLIPFORMAT>(CF_UNICODETEXT));
+    }
+    offer.Kind = droptext::ChooseDropKind(files, offer.HasUrlW, offer.HasUnicodeText);
+    return offer;
+}
 
 bool (*g_elevationCheckOverride)() = nullptr;
 
@@ -158,7 +206,8 @@ class FileDropTarget final : public IDropTarget {
             return S_OK;
         }
         return Guarded("drag enter", effect, [&]() {
-            hasFiles_ = OffersFiles(data);
+            overPosted_ = false; // an earlier drag always ended; this is a new one
+            kind_ = ClassifyOffer(data).Kind;
             return Hover(pt, effect);
         });
     }
@@ -178,9 +227,15 @@ class FileDropTarget final : public IDropTarget {
         if (!OnOwnerThread()) {
             return S_OK;
         }
-        hasFiles_ = false;
+        // A text drag made no call into the file seam, so it ends none; a file drag and a drag with no kind end with a
+        // Leave.
+        const bool endsFileHover = kind_ != droptext::DropKind::Text;
+        kind_ = droptext::DropKind::None;
+        overPosted_ = false;
         return Guarded("drag leave", nullptr, [&]() {
-            CallLeave();
+            if (endsFileHover) {
+                CallLeave();
+            }
             return S_OK;
         });
     }
@@ -194,24 +249,35 @@ class FileDropTarget final : public IDropTarget {
         if (!OnOwnerThread()) {
             return S_OK;
         }
-        // OLE sends no DragLeave after Drop, so the hover ends here on every exit path.
-        hasFiles_ = false;
+        // OLE sends no DragLeave after Drop, so the hover ends here on every exit path: with a Leave when the decision
+        // says so, and also when this drag posted a hover point (the kind can differ between enter and drop).
+        const bool hoverPosted = overPosted_;
+        kind_ = droptext::DropKind::None;
+        overPosted_ = false;
+        droptext::DropDecision decision;
+        decision.SeamAfter = droptext::FileSeamCall::Leave; // the safe end if classifying throws
         Guarded("drop", effect, [&]() {
-            std::vector<std::string> paths;
-            if (data != nullptr && (offered & DROPEFFECT_COPY) != 0) {
-                paths = TakePaths(data);
-            }
-            if (!paths.empty() && sink_.Drop) {
-                float x = 0.0f;
-                float y = 0.0f;
-                ToClient(pt, x, y);
-                *effect = DROPEFFECT_COPY;
-                sink_.Drop(std::move(paths), x, y);
+            const Offer offer =
+                ClassifyOffer(data); // again: a drop may arrive with no enter, and the source may have changed
+            decision = droptext::DecideDrop(offer.Kind, ToCoreEffects(offered), TextAcceptable());
+            if (decision.Read == droptext::DropRead::Files) {
+                std::vector<std::string> paths = TakePaths(data);
+                if (!paths.empty() && sink_.Drop) {
+                    float x = 0.0f;
+                    float y = 0.0f;
+                    ToClient(pt, x, y);
+                    *effect = static_cast<DWORD>(decision.Effect);
+                    sink_.Drop(std::move(paths), x, y);
+                }
+            } else if (decision.Read == droptext::DropRead::Text) {
+                TakeText(data, offer, decision.Effect, effect);
             }
             return S_OK;
         });
         return Guarded("drop leave", nullptr, [&]() {
-            CallLeave();
+            if (decision.SeamAfter == droptext::FileSeamCall::Leave || hoverPosted) {
+                CallLeave();
+            }
             return S_OK;
         });
     }
@@ -235,26 +301,22 @@ class FileDropTarget final : public IDropTarget {
         return S_OK;
     }
 
-    static bool OffersFiles(IDataObject* data) {
-        if (data == nullptr) {
-            return false;
-        }
-        FORMATETC format = {CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
-        return data->QueryGetData(&format) == S_OK;
-    }
+    /// The text slot can take a drop right now (a Text sink is set and the host does not block it).
+    bool TextAcceptable() const { return sink_.Text && !(sink_.TextBlocked && sink_.TextBlocked()); }
 
     HRESULT Hover(POINTL pt, DWORD* effect) {
-        if (!hasFiles_ || (*effect & DROPEFFECT_COPY) == 0) {
-            *effect = DROPEFFECT_NONE;
+        const droptext::HoverDecision decision = droptext::DecideHover(kind_, ToCoreEffects(*effect), TextAcceptable());
+        *effect = static_cast<DWORD>(decision.Effect);
+        if (decision.Seam == droptext::FileSeamCall::Over) {
+            overPosted_ = true;
+            if (sink_.Over) {
+                float x = 0.0f;
+                float y = 0.0f;
+                ToClient(pt, x, y);
+                sink_.Over(x, y);
+            }
+        } else if (decision.Seam == droptext::FileSeamCall::Leave) {
             CallLeave();
-            return S_OK;
-        }
-        *effect = DROPEFFECT_COPY;
-        if (sink_.Over) {
-            float x = 0.0f;
-            float y = 0.0f;
-            ToClient(pt, x, y);
-            sink_.Over(x, y);
         }
         return S_OK;
     }
@@ -297,11 +359,72 @@ class FileDropTarget final : public IDropTarget {
         return ReadDroppedPaths(medium.hGlobal);
     }
 
+    /// Takes the text of a text drop with one GetData and hands it to the sink. Answers `answer` only when the sink got
+    /// text.
+    void TakeText(IDataObject* data, const Offer& offer, std::uint32_t answer, DWORD* effect) {
+        const droptext::TextFormat textFormat = droptext::ChooseTextFormat(offer.HasUrlW, offer.HasUnicodeText);
+        if (textFormat == droptext::TextFormat::None) {
+            return;
+        }
+        const CLIPFORMAT clipFormat =
+            textFormat == droptext::TextFormat::UrlW ? UrlWFormat() : static_cast<CLIPFORMAT>(CF_UNICODETEXT);
+        FORMATETC format = {clipFormat, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+        STGMEDIUM medium = {};
+        // A call into the source process on the UI thread, which the OLE protocol requires at a drop.
+        // est-latency: one OLE round trip; a browser or chat client hands a link over from memory, a hung source
+        // blocks.
+        const ULONGLONG started = ::GetTickCount64();
+        const HRESULT got = data->GetData(&format, &medium);
+        const ULONGLONG tookMs = ::GetTickCount64() - started;
+        if (tookMs > kSlowGetDataMs) {
+            LOG_WARN("text drop: the drag source took %llu ms to hand over the text",
+                     static_cast<unsigned long long>(tookMs));
+        }
+        if (FAILED(got)) {
+            return;
+        }
+        StgMediumGuard guard(medium);
+        if (medium.tymed != TYMED_HGLOBAL || medium.hGlobal == nullptr) {
+            LOG_WARN("text drop: the dragged data held no text block (tymed=%lu)",
+                     static_cast<unsigned long>(medium.tymed));
+            return;
+        }
+        const SIZE_T size = ::GlobalSize(medium.hGlobal);
+        if (size == 0) {
+            LOG_WARN("text drop: the dragged text block is empty; nothing taken");
+            return;
+        }
+        std::string utf8;
+        bool truncated = false;
+        {
+            GlobalLockGuard lock(medium.hGlobal);
+            if (lock.Bytes() == nullptr) {
+                return;
+            }
+            // The real size: the decoder reads at most its own cap from the block and judges the cap, a surrogate the
+            // cap cut in half and truncation only when it sees the block's full size.
+            if (!droptext::DecodeUtf16TextBlock(static_cast<const unsigned char*>(lock.Bytes()),
+                                                static_cast<std::size_t>(size), utf8, truncated)) {
+                LOG_WARN("text drop: the dragged text was refused (not valid UTF-16, %zu bytes); nothing taken",
+                         static_cast<std::size_t>(size));
+                return;
+            }
+        }
+        if (utf8.empty()) {
+            LOG_INFO("text drop: the dragged text block held no text (%zu bytes); nothing taken",
+                     static_cast<std::size_t>(size));
+            return;
+        }
+        *effect = static_cast<DWORD>(answer);
+        sink_.Text(std::move(utf8), truncated);
+    }
+
     LONG refs_ = 1;
     HWND hwnd_;
     DWORD threadId_;
     FileDropTargetSink sink_;
-    bool hasFiles_ = false;
+    droptext::DropKind kind_ = droptext::DropKind::None; // the kind offered at enter; the drop classifies again
+    bool overPosted_ = false; // a hover point went to the file seam during this drag, so a Leave must end it
 };
 
 struct Installed {
