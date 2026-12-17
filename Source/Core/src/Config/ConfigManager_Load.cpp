@@ -1222,6 +1222,9 @@ TrackerConfig LoadImpl(const ConfigManager::CliOverrides& cli, bool forWriteLock
 
     nlohmann::json j = ConfigManager::LoadMergedConfigJson();
     const bool hasSetupConfig = !ConfigManager::LoadJsonFile(ConfigManager::GetConfigPath()).empty();
+    // A key that waits for a restart keeps its running value here too: a tracker call loads the config per request,
+    // and would otherwise reach the new site while the grid still shows the old one.
+    const bool hasRunningValues = !forWriteLock && smatchet::config_detail::ApplyRunningValues(j);
     TrackerConfig cfg;
     cfg.DbPath = SmatchetDefaults::kDefaultDbPath;
     cfg.TrackerType = SmatchetDefaults::kDefaultBackendType;
@@ -1293,7 +1296,8 @@ TrackerConfig LoadImpl(const ConfigManager::CliOverrides& cli, bool forWriteLock
     //   override-applied values while disk holds pre-override values. That divergence is intentional and matches
     //   pre-split behavior. The standing limitation that any subsequent re-save with this cfg would write
     //   override values to disk is a pre-existing concern outside the scope of this migration.
-    if (migrate.Any() && !forWriteLock && !RunLegacySecretMigration(cfg, j, migrate)) {
+    // With running values in `j` it is not the file's content: the migration waits for the next start.
+    if (migrate.Any() && !forWriteLock && !hasRunningValues && !RunLegacySecretMigration(cfg, j, migrate)) {
         // The file now holds a newer image (a queued snapshot, or another writer's): caching this one
         // would hand later Load() callers values the disk no longer has.
         canUseCache = false;

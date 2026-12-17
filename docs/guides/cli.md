@@ -434,7 +434,9 @@ Smatchet.exe cmd scenario.run --name=priority-grid-scroll --frames=300 --yes
 
 ## Config overrides
 
-`config.set` writes to `smatchet_config.json` with immediate cache invalidation. Changes take effect on the next `ConfigManager::Load()` call inside the running app (next sync, next command invocation, etc.).
+`config.set` writes to `smatchet_config.json` and, in a running app, also updates the settings the UI holds in memory, so the change applies at once and the UI's next settings save keeps it. A key that a `SMATCHET_*` environment variable overrides keeps the variable's value.
+
+Keys marked *restart required* are only written to the file. The running app keeps using the old value until it restarts, and its settings saves leave the new value in the file; `config.get` reports the new value. A value that you pick for the same setting in Preferences before the restart wins.
 
 ### Allowlisted keys
 
@@ -448,16 +450,16 @@ Keys that require a plugin or app restart to take effect are noted.
 | `enableFieldOverflowTooltips` | bool | `true` | Show overflow tooltips on hover |
 | `showPerformance` | bool | `false` | Show Performance Monitor panel |
 | `showLogWindow` | bool | `false` | Show Runtime Log panel |
-| `jqlQuery` | string | `assignee=currentUser()` | JQL for next sync |
-| `domain` | string | — | First Jira instance origin/URL *(reconnect required)*. Extra Jira sites live in `jira_backends`; `active_jira_domain` selects which origin Views - Jira talks to. |
-| `email` | string | — | Tracker email *(reconnect required)* |
+| `jqlQuery` | string | `assignee=currentUser()` | JQL for a sync without a view. A running window syncs the query of its active view instead |
+| `domain` | string | — | First Jira instance origin/URL *(restart required)*. Extra Jira sites live in `jira_backends`; `active_jira_domain` selects which origin Views - Jira talks to. |
+| `email` | string | — | Tracker email *(restart required)* |
 | `trackerType` | string | `Jira` | `Jira`, `Plane`, `GitHub`, or `Linear` *(restart required)* |
-| `planeUrl` | string | — | Plane API origin *(reconnect required)* |
-| `planeWorkspaceSlug` | string | — | Plane workspace slug *(reconnect required)* |
-| `mcpEnabled` | bool | `false` | Start MCP plugin *(plugin restart required)* |
-| `mcpPort` | int | `42360` | MCP listen port *(plugin restart required)* |
-| `mcpAllowRemote` | bool | `false` | Bind all interfaces *(plugin restart required)* |
-| `mcpAllowLuaExecution` | bool | `false` | Allow `run_lua` in MCP *(plugin restart required)* |
+| `planeUrl` | string | — | Plane API origin *(restart required)* |
+| `planeWorkspaceSlug` | string | — | Plane workspace slug *(restart required)* |
+| `mcpEnabled` | bool | `false` | Start MCP plugin *(restart required)* |
+| `mcpPort` | int | `42360` | MCP listen port *(restart required)* |
+| `mcpAllowRemote` | bool | `false` | Bind all interfaces *(restart required)* |
+| `mcpAllowLuaExecution` | bool | `false` | Allow `run_lua` in MCP *(restart required)* |
 | `vsync` | bool | `true` | Vertical sync, applied immediately to a running instance. Accepts only a boolean: `true`, `false`, `on`, `off`, `1` or `0`; anything else is refused with a validation error and nothing is written (the same rule as every boolean key) |
 
 **Credentials are not in this table** — pass them via environment variables (see below).

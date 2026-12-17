@@ -21,9 +21,11 @@
 namespace smatchet {
 namespace cmd {
 
+using builtin_detail::LiveConfig;
 using builtin_detail::MakeCommand;
 using builtin_detail::ObservedSmatchetEnv;
 using builtin_detail::PString;
+using builtin_detail::WriteLiveConfigKey;
 
 namespace {
 
@@ -48,7 +50,8 @@ void RegisterConfigGetCommand(CommandRegistry& reg) {
     {
         Command c = MakeCommand("config.get", "Get one or all keys from the loaded config.",
                                 [](const nlohmann::json& args, const CommandContext&) {
-                                    const TrackerConfig cfg = ConfigManager::Load();
+                                    // What config.set wrote, also for a key that waits for a restart.
+                                    const TrackerConfig cfg = ConfigManager::LoadSaved();
                                     const std::string key = args.value("key", std::string());
                                     // Build a full projection of commonly-queried fields.
                                     nlohmann::json all;
@@ -98,64 +101,71 @@ void RegisterConfigReloadCommand(CommandRegistry& reg) {
 // config.set — bidirectional key table: cmd key name maps to JSON file key name.
 // Precedence contract: env vars beat the JSON file. config.set writes to the JSON
 // file, so it is overridden by SMATCHET_* env vars if both are set simultaneously.
-// Keys marked restart-required need the app or MCP plugin to restart to take effect.
-// All others are picked up on the next config load call, such as the next sync.
+// Keys marked KeyEffect::Restart wait for the next start. The running app keeps their old value
+// everywhere: it would otherwise act on half the change, e.g. send an edit of a ticket shown from the
+// old site to the new one, or show an MCP port the server does not listen on.
+// KeyEffect::Live keys also change the UI's live config, so the running app uses them at once.
+// KeyEffect::FileOnly is jqlQuery: in a running UI the active view sets the query.
 // Credentials (ApiToken, PlaneApiKey, McpAuthToken) are NOT in this table — use
 // SMATCHET_TRACKER_TOKEN / SMATCHET_MCP_AUTH_TOKEN env vars for secrets.
 struct CfgKey {
     const char* cmd;
     const char* json;
     const char* hint;
+    ConfigManager::KeyEffect effect;
 };
 
 const CfgKey* ConfigSetKeyTable() {
+    constexpr ConfigManager::KeyEffect kLive = ConfigManager::KeyEffect::Live;
+    constexpr ConfigManager::KeyEffect kFileOnly = ConfigManager::KeyEffect::FileOnly;
+    constexpr ConfigManager::KeyEffect kRestart = ConfigManager::KeyEffect::Restart;
     static const CfgKey kKeys[] = {
-        {"readOnlyMode", "read_only_mode", ""},
-        {"logMinLevel", "log_min_level", ""},
-        {"logTrackerHttpBodies", "log_tracker_http_bodies", ""},
-        {"showPerformance", "show_performance_window", ""},
-        {"showLogWindow", "show_log_window", ""},
-        {"enableFieldOverflowTooltips", "field_overflow_tooltips", ""},
-        {"vsync", "vsync_enabled", "applies immediately"},
-        {"singleClickToEditGridCells", "single_click_to_edit_grid_cells", ""},
-        {"loadParentIssues", "load_parent_issues", "takes effect on next sync"},
-        {"defaultLongTextEditorPreview", "default_long_text_editor_preview", ""},
-        {"jqlQuery", "jql", "takes effect on next sync"},
-        {"domain", "domain", "restart required to reconnect"},
-        {"email", "email", "restart required to reconnect"},
+        {"readOnlyMode", "read_only_mode", "", kLive},
+        {"logMinLevel", "log_min_level", "", kLive},
+        {"logTrackerHttpBodies", "log_tracker_http_bodies", "", kLive},
+        {"showPerformance", "show_performance_window", "", kLive},
+        {"showLogWindow", "show_log_window", "", kLive},
+        {"enableFieldOverflowTooltips", "field_overflow_tooltips", "", kLive},
+        {"vsync", "vsync_enabled", "applies immediately", kLive},
+        {"singleClickToEditGridCells", "single_click_to_edit_grid_cells", "", kLive},
+        {"loadParentIssues", "load_parent_issues", "takes effect on next sync", kLive},
+        {"defaultLongTextEditorPreview", "default_long_text_editor_preview", "", kLive},
+        {"jqlQuery", "jql", "a running window syncs its active view's query instead", kFileOnly},
+        {"domain", "domain", "restart required to reconnect", kRestart},
+        {"email", "email", "restart required to reconnect", kRestart},
         // projectKey / planeProjectId writable keys no longer exist. Project is now
         // per-operation. Pass it on ticket.create (required) or pick via the in-app picker.
-        {"trackerType", "tracker_type", "restart required"},
-        {"planeUrl", "plane_url", "restart required to reconnect"},
-        {"planeWorkspaceSlug", "plane_workspace_slug", "restart required to reconnect"},
+        {"trackerType", "tracker_type", "restart required", kRestart},
+        {"planeUrl", "plane_url", "restart required to reconnect", kRestart},
+        {"planeWorkspaceSlug", "plane_workspace_slug", "restart required to reconnect", kRestart},
         // User Info window keys — previously UI-only-settable; this closes the
         // CLI/MCP/Lua parity gap. String + int fields read back through ConfigManager's
         // kStringFields / kIntFields tables; values take effect on the next config load / sync.
-        {"gitCommitRepos", "git_commit_repos", "comma-separated owner/repo list; next sync"},
-        {"productionGroupKeyword", "production_group_keyword", "next sync"},
-        {"userActivityDayWindow", "user_activity_day_window", "integer; next sync"},
-        {"maxUserChanges", "max_user_changes", "integer; next sync"},
-        {"vcsFeedLayout", "vcs_feed_layout", "unified|separate; applies immediately"},
-        {"mcpEnabled", "mcp_enabled", "MCP plugin restart required"},
-        {"mcpPort", "mcp_port", "MCP plugin restart required"},
-        {"mcpAllowRemote", "mcp_allow_remote", "MCP plugin restart required"},
-        {"mcpAllowLuaExecution", "mcp_allow_lua_execution", "MCP plugin restart required"},
+        {"gitCommitRepos", "git_commit_repos", "comma-separated owner/repo list; next sync", kLive},
+        {"productionGroupKeyword", "production_group_keyword", "next sync", kLive},
+        {"userActivityDayWindow", "user_activity_day_window", "integer; next sync", kLive},
+        {"maxUserChanges", "max_user_changes", "integer; next sync", kLive},
+        {"vcsFeedLayout", "vcs_feed_layout", "unified|separate; applies immediately", kLive},
+        {"mcpEnabled", "mcp_enabled", "restart required", kRestart},
+        {"mcpPort", "mcp_port", "restart required", kRestart},
+        {"mcpAllowRemote", "mcp_allow_remote", "restart required", kRestart},
+        {"mcpAllowLuaExecution", "mcp_allow_lua_execution", "restart required", kRestart},
         // Ticket-change monitor (docs/plans/ticket-change-monitor.md). The enabled flag
         // is also flippable via the ergonomic `tickets.monitor on|off`; the interval is set
         // here. Both take effect on the next monitor tick (no restart).
-        {"ticketChangeMonitorEnabled", "ticket_change_monitor_enabled", "applies on next poll"},
+        {"ticketChangeMonitorEnabled", "ticket_change_monitor_enabled", "applies on next poll", kLive},
         {"ticketChangeMonitorIntervalSec", "ticket_change_monitor_interval_sec",
-         "integer 30..3600; clamped on load; applies on next poll"},
+         "integer 30..3600; clamped on load; applies on next poll", kLive},
         // Delta reload (docs/plans/active/delta-sync.md): the kill switch and the row-age bound.
-        {"deltaSyncEnabled", "delta_sync_enabled", "applies on next sync"},
+        {"deltaSyncEnabled", "delta_sync_enabled", "applies on next sync", kLive},
         {"deltaSyncMaxRowAgeSec", "delta_sync_max_row_age_sec",
-         "integer 300..604800; clamped on load; applies on next sync"},
+         "integer 300..604800; clamped on load; applies on next sync", kLive},
         // Lookup lifetimes (docs/plans/active/delta-sync.md § Phase 7).
         {"fieldCatalogRefreshTtlSec", "field_catalog_refresh_ttl_sec",
-         "integer 300..2592000; clamped on load; applies on next start"},
+         "integer 300..2592000; clamped on load; applies on next start", kRestart},
         {"lookupCacheTtlSec", "lookup_cache_ttl_sec",
-         "integer 0 (off, default) or 60..2592000; clamped on load; applies on next load"},
-        {nullptr, nullptr, nullptr},
+         "integer 0 (off, default) or 60..2592000; clamped on load; applies on next load", kLive},
+        {nullptr, nullptr, nullptr, kLive},
     };
     return kKeys;
 }
@@ -188,7 +198,7 @@ CommandResult NormalizeNonIntegerValue(const CfgKey& found, const std::string& k
     return CommandResult::Success(nlohmann::json::object());
 }
 
-CommandResult RunConfigSet(const nlohmann::json& args, const CommandContext& ctx) {
+CommandResult RunConfigSet(const LiveConfig& live, const nlohmann::json& args, const CommandContext& ctx) {
     const CfgKey* kKeys = ConfigSetKeyTable();
     const std::string key = args.value("key", std::string());
     // Parse the string value as JSON first (handles true/false/integers).
@@ -241,8 +251,9 @@ CommandResult RunConfigSet(const nlohmann::json& args, const CommandContext& ctx
     if (ctx.DryRun) {
         return CommandResult::Success({{"wouldDo", {{"cmdKey", key}, {"jsonKey", found->json}, {"value", val}}}});
     }
-    // Locked read-modify-write (also invalidates the Load() cache so the next call sees the value).
-    const bool written = ConfigManager::UpdateConfigJson([&](nlohmann::json& cfgJson) { cfgJson[found->json] = val; });
+    const bool written = found->effect == ConfigManager::KeyEffect::Live
+                             ? WriteLiveConfigKey(live, found->json, val)
+                             : ConfigManager::SetConfigKey(found->json, val, found->effect);
     // Live apply: a running instance flips its swapchain on the next frame —
     // the file write above covers the next launch. Applied even when the write failed, as before #2641:
     // the failure below is about persistence only.
@@ -257,6 +268,9 @@ CommandResult RunConfigSet(const nlohmann::json& args, const CommandContext& ctx
                                             "written (see the log)"
                                           : "config.set: the settings file could not be written (see the log)");
     }
+    if (found->effect == ConfigManager::KeyEffect::Restart) {
+        LOG_INFO("config.set: '%s' is saved and takes effect at the next start", found->cmd);
+    }
     nlohmann::json out;
     out["key"] = key;
     out["jsonKey"] = found->json;
@@ -268,11 +282,11 @@ CommandResult RunConfigSet(const nlohmann::json& args, const CommandContext& ctx
     return CommandResult::Success(std::move(out));
 }
 
-void RegisterConfigSetCommand(CommandRegistry& reg) {
+void RegisterConfigSetCommand(CommandRegistry& reg, const LiveConfig& live) {
     {
-        Command c = MakeCommand("config.set",
-                                "Persist one config key to smatchet_config.json (allowlisted; env vars override).",
-                                &RunConfigSet);
+        Command c = MakeCommand(
+            "config.set", "Persist one config key to smatchet_config.json (allowlisted; env vars override).",
+            [live](const nlohmann::json& args, const CommandContext& ctx) { return RunConfigSet(live, args, ctx); });
         c.Destructive = false; // Config edits are easily undone; --yes would be friction.
         c.Idempotent = false;
         c.DryRunSupported = true;
@@ -293,8 +307,8 @@ void RegisterConfigSetCommand(CommandRegistry& reg) {
 // tickets.monitor on|off|status — ergonomic toggle/read for the ticket-change monitor pref
 // (ticket-change-monitor plan, S1c). The on and off verbs persist the enabled flag, while
 // status (or no action) reports the current enabled flag plus the poll interval. The verb is
-// resolved by the pure DecideTicketsMonitor; persistence mirrors the config.set JSON path.
-CommandResult RunTicketsMonitor(const nlohmann::json& args, const CommandContext& ctx) {
+// resolved by the pure DecideTicketsMonitor; the write is the same as config.set's.
+CommandResult RunTicketsMonitor(const LiveConfig& live, const nlohmann::json& args, const CommandContext& ctx) {
     const std::string action = args.value("action", std::string());
     const TicketsMonitorDecision decision = DecideTicketsMonitor(action);
     if (decision.Action == TicketsMonitorAction::Invalid) {
@@ -319,8 +333,7 @@ CommandResult RunTicketsMonitor(const nlohmann::json& args, const CommandContext
             {{"wouldDo", {{"key", "ticket_change_monitor_enabled"}, {"value", decision.EnabledValue}}}});
     }
 
-    if (!ConfigManager::UpdateConfigJson(
-            [&](nlohmann::json& cfgJson) { cfgJson["ticket_change_monitor_enabled"] = decision.EnabledValue; })) {
+    if (!WriteLiveConfigKey(live, "ticket_change_monitor_enabled", decision.EnabledValue)) {
         return CommandResult::Failure(ErrorCode::HandlerError,
                                       "tickets.monitor: the settings file could not be written (see the log)");
     }
@@ -334,11 +347,13 @@ CommandResult RunTicketsMonitor(const nlohmann::json& args, const CommandContext
     return CommandResult::Success(std::move(out));
 }
 
-void RegisterTicketsMonitorCommand(CommandRegistry& reg) {
+void RegisterTicketsMonitorCommand(CommandRegistry& reg, const LiveConfig& live) {
     {
         Command c = MakeCommand("tickets.monitor",
                                 "Toggle or query the ticket-change monitor (on|off|status). Persists the enabled pref.",
-                                &RunTicketsMonitor);
+                                [live](const nlohmann::json& args, const CommandContext& ctx) {
+                                    return RunTicketsMonitor(live, args, ctx);
+                                });
         c.Destructive = false;
         c.Idempotent = false;
         c.DryRunSupported = true;
@@ -349,12 +364,12 @@ void RegisterTicketsMonitorCommand(CommandRegistry& reg) {
 
 } // namespace
 
-void RegisterConfigCommands(CommandRegistry& reg) {
+void RegisterConfigCommands(CommandRegistry& reg, const LiveConfig& live) {
     RegisterConfigPathCommand(reg);
     RegisterConfigGetCommand(reg);
     RegisterConfigReloadCommand(reg);
-    RegisterConfigSetCommand(reg);
-    RegisterTicketsMonitorCommand(reg);
+    RegisterConfigSetCommand(reg, live);
+    RegisterTicketsMonitorCommand(reg, live);
 }
 
 } // namespace cmd

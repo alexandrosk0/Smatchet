@@ -26,7 +26,8 @@
 // clang-format on
 
 #include "Logger.h"
-#include "SmatchetUiSession.h" // g_ui.cfg, the live config app.set_readonly keeps in step
+#include "SmatchetUiSession.h" // g_ui.cfg, the live config app.set_readonly and config.set keep in step
+#include "Ui/SmatchetLiveConfigKey.h"
 
 #if !defined(SMATCHET_WITH_AI)
 namespace smatchet {
@@ -51,7 +52,10 @@ void RegisterBuiltinCommands(CommandRegistry& reg, AppController& app) {
     // each bucket the original within-category order is preserved.
     RegisterMetaCommands(reg);
     RegisterAppCommands(reg, app, app, g_ui.cfg, g_ui.cfgInitialized);
-    RegisterConfigCommands(reg);
+    RegisterConfigCommands(
+        reg, builtin_detail::LiveConfig{app, g_ui.cfg, g_ui.cfgInitialized, [](const std::string& jsonKey) {
+                                            smatchet::ui::SyncSessionWithConfigKey(g_ui, jsonKey);
+                                        }});
     RegisterPerfCommands(reg, app);
     RegisterTicketsCommands(reg, app);
     RegisterDebugCommands(reg, app, app);

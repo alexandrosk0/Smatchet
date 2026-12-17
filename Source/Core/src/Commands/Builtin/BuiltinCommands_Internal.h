@@ -70,6 +70,28 @@ Command MakeCommand(std::string name, std::string summary,
 ParamSpec PInt(std::string name, std::string desc, long long defaultVal);
 ParamSpec PString(std::string name, std::string desc, bool required = false);
 
+// --- Keeping the UI's live config in step with a command's file write --------
+
+/// The UI's long-lived config copy, as a command reaches it. `Config` is `g_ui.cfg` and `Loaded` says whether the UI
+/// has loaded it yet (`g_ui.cfgInitialized`). Both are touched only on the UI thread. The references must outlive the
+/// registry.
+struct LiveConfig {
+    IMainThreadPoster& Poster;
+    TrackerConfig& Config;
+    const bool& Loaded;
+    /// Optional. Runs on the UI thread after `Config` took the new value of the given smatchet_config.json key.
+    std::function<void(const std::string&)> OnKeyApplied;
+};
+
+/// Change one config key that the running app uses at once: in the file AND in the UI's live config. The UI writes its
+/// whole live copy on the next unrelated settings change, so a file-only write would be undone by that save.
+/// The file is written on the calling thread, before success is reported, because the write guards and the workers
+/// read it. Off the UI thread the live copy follows in a posted task that nobody waits for: a host with a hidden
+/// overlay dispatches commands while nothing drains the posts, so a wait there would never end. Until that task runs,
+/// UI saves keep the new value in the file, and a newer write of the same key cancels it.
+/// Returns false when the file could not be written; nothing changed then.
+bool WriteLiveConfigKey(const LiveConfig& live, const std::string& jsonKey, const nlohmann::json& value);
+
 } // namespace builtin_detail
 
 // --- Per-category registration functions ----------------------------------
@@ -77,15 +99,13 @@ ParamSpec PString(std::string name, std::string desc, bool required = false);
 // BuiltinCommands.cpp calls them in order.
 
 // commands.* / config.* need no app facet — commands.* introspects the registry, config.*
-// goes through the ConfigManager singleton. Taking no app object makes both harness-testable
-// against a bare CommandRegistry and keeps them off the AppController fan-in.
+// goes through the ConfigManager singleton and the UI's live config. Taking no app object makes
+// both harness-testable against a bare CommandRegistry and keeps them off the AppController fan-in.
 void RegisterMetaCommands(CommandRegistry& reg);
-/// `liveConfig` is the UI's long-lived config copy (`g_ui.cfg`) and `liveConfigLoaded` says whether the
-/// UI has loaded it yet (`g_ui.cfgInitialized`). Both are touched only on the UI thread and must outlive
-/// the registry.
+/// `liveConfig` and `liveConfigLoaded`: see `builtin_detail::LiveConfig`.
 void RegisterAppCommands(CommandRegistry& reg, IAppMeta& app, IMainThreadPoster& poster, TrackerConfig& liveConfig,
                          const bool& liveConfigLoaded);
-void RegisterConfigCommands(CommandRegistry& reg);
+void RegisterConfigCommands(CommandRegistry& reg, const builtin_detail::LiveConfig& live);
 void RegisterPerfCommands(CommandRegistry& reg, AppController& app);
 void RegisterTicketsCommands(CommandRegistry& reg, IAppTicketData& app);
 void RegisterTicketMutationCommands(CommandRegistry& reg, IAppTicketMutations& app);

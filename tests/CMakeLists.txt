@@ -2724,6 +2724,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Commands/BuiltinCommandsDispatch.test.cpp
         # ticket.create from the palette runs the create / offline queue on a worker and toasts the outcome (#2580).
         Commands/TicketCreateOffUiThread.posix.test.cpp
+        # config.set through the real AppController poster into the UI session (#2770), and the completion post.
+        Commands/ConfigSetLiveUi.posix.test.cpp
         Core/AppControllerFieldCatalog.posix.test.cpp
         # A Jira site switch re-arms every pane still on the previous Jira site to sync on the new one (#2446).
         Core/AppControllerJiraSiteSwitch.posix.test.cpp

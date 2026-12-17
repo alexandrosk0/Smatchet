@@ -83,7 +83,6 @@ struct WorkerState {
     // Coalescing slots: at most one pending snapshot per config-kind; latest wins.
     bool trackerDirty = false;
     TrackerConfig trackerPending;
-    std::uint64_t trackerEnqueueCount = 0; // every EnqueueTrackerConfig call, queued or saved synchronously
     bool annotateDirty = false;
     AnnotateAnalysisConfig annotatePending;
     bool viewsDirty = false;
@@ -197,6 +196,15 @@ void RequeueFailedTracker(const TrackerConfig& failed, bool newChange) {
         }
     }
     s.cv.notify_one(); // a caller other than the worker: let the loop re-arm its retry deadline
+}
+
+/// The `config_save_queue` patch hook, called with the config write lock HELD: so this too only touches `s.mtx`.
+void PatchPendingTracker(const std::function<void(TrackerConfig&)>& patch) {
+    auto& s = State();
+    std::lock_guard<std::mutex> lk(s.mtx);
+    if (s.trackerDirty) {
+        patch(s.trackerPending);
+    }
 }
 
 /// A raw-key batch whose write failed goes back into the slot, key by key, unless a newer value of
@@ -375,6 +383,7 @@ void Start() {
     s.workerExited = false;
     smatchet::config_save_queue::SetTakePendingHook(&TakePendingTracker);
     smatchet::config_save_queue::SetRequeueFailedHook(&RequeueFailedTracker);
+    smatchet::config_save_queue::SetPatchPendingHook(&PatchPendingTracker);
     s.thread = std::thread(WorkerLoop);
     s.workerId = s.thread.get_id();
 }
@@ -437,6 +446,7 @@ void Stop() {
     // to drain the tracker slot first, in order (#2191).
     smatchet::config_save_queue::SetTakePendingHook(nullptr);
     smatchet::config_save_queue::SetRequeueFailedHook(nullptr);
+    smatchet::config_save_queue::SetPatchPendingHook(nullptr);
     {
         std::lock_guard<std::mutex> lk(s.mtx);
         ResetRetryStateLocked(s);
@@ -474,12 +484,6 @@ void WaitForStoppingWorkerToExit(WorkerState& s) {
 }
 } // namespace
 
-std::uint64_t TrackerConfigEnqueueCount() {
-    auto& s = State();
-    std::lock_guard<std::mutex> lk(s.mtx);
-    return s.trackerEnqueueCount;
-}
-
 void EnqueueTrackerConfig(const TrackerConfig& cfg) {
     auto& s = State();
     // Repair as the snapshot ENTERS the queue, not only at the ConfigManager::Save chokepoint that
@@ -491,7 +495,6 @@ void EnqueueTrackerConfig(const TrackerConfig& cfg) {
     bool queued = false;
     {
         std::lock_guard<std::mutex> lk(s.mtx);
-        ++s.trackerEnqueueCount;
         if (s.running) {
             s.trackerPending = outgoing;
             s.trackerDirty = true;
