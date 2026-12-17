@@ -72,6 +72,8 @@ struct PaneRequestApplyOutcome {
     /// a closed pane's owned-ticket-id tombstone and be denied its cold-start seed. The wrapper
     /// clears that history; the core stays pure and just names the pane.
     std::string CreatedPaneId;
+    /// The panes the close sweep erased this call, in sweep order, for the host's reopen stack.
+    std::vector<ClosedPaneDescriptor> Closed;
 };
 
 /// Resolve the view id for a new pane on `backendKey`. Resolution order:
@@ -90,6 +92,13 @@ std::string ResolveNewPaneView(const std::string& backendKey, const std::string&
 PaneRequestApplyOutcome
 ApplyPaneAddAndCloseRequestsCore(std::vector<GridPane>& panes, std::string& focusedPaneId, PaneAddRequest& addRequest,
                                  const std::unordered_map<std::string, ViewWorkspaceState>& viewBuckets);
+
+/// Records the panes a close sweep erased on the reopen stack (newest last), dropping the oldest entry
+/// once the stack holds kClosedPaneStackCap. Pure.
+void PushClosedPanes(std::vector<ClosedPaneDescriptor>& stack, const std::vector<ClosedPaneDescriptor>& closed);
+
+/// Pops the newest closed pane into `out`; false (and `out` untouched) when the stack is empty. Pure.
+bool PopClosedPane(std::vector<ClosedPaneDescriptor>& stack, ClosedPaneDescriptor& out);
 
 /// True when a dangling pane.viewId may be self-repaired to the active view: only
 /// when the pane belongs to the currently-loaded (focused) backend bucket. A

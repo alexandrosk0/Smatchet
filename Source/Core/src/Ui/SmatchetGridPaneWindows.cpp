@@ -134,6 +134,7 @@ bool ApplyPaneAddAndCloseRequests(AppController& app, UiDrawSession& d,
     if (outcome.FocusReassigned) {
         d.gridPaneFocusReassigned = true;
     }
+    detail::PushClosedPanes(d.closedPaneStack, outcome.Closed);
     if (!outcome.CreatedPaneId.empty()) {
         // Pane ids are recycled, so a brand-new pane can land on a closed pane's id and inherit
         // its retirement tombstone — which would answer "recorded, empty" to the seed lookup and

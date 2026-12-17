@@ -15,6 +15,7 @@
 #include "GridPane.h"
 #include "SmatchetGridPaneWindows.h"
 #include "SmatchetUiSession.h"
+#include "Ui/PaneKeysPure.h"
 
 #include <string>
 #include <vector>
@@ -54,6 +55,14 @@ GridPane* ResolveNamedOrFocusedPane(UiDrawSession& d, const nlohmann::json& args
     return &d.focusedPane();
 }
 
+ParamSpec OptionalParam(const char* name, ParamType type, const char* description) {
+    ParamSpec p;
+    p.Name = name;
+    p.Type = type;
+    p.Description = description;
+    return p;
+}
+
 void RegisterPaneListCommand(IMainThreadPoster& poster, UiDrawSession& d, CommandRegistry& reg) {
     Command c;
     // clang-format off
@@ -84,19 +93,34 @@ void RegisterPaneFocusCommand(IMainThreadPoster& poster, UiDrawSession& d, Comma
     Command c;
     c.Name = "pane.focus";
     c.Category = "pane";
-    c.Summary = "Focus the grid pane with the given id.";
+    c.Summary = "Focus a grid pane by id, by tab position, or the last one.";
+    c.Description = "Give exactly one of id, index or last. index is the 1-based position in pane.list "
+                    "(the Ctrl+1 to Ctrl+8 keys); last picks the last pane whatever the count (Ctrl+9). "
+                    "An index past the last pane fails with not-found.";
     c.Idempotent = false;
-    c.Params = {[] {
-        ParamSpec p;
-        p.Name = "id";
-        p.Type = ParamType::String;
-        p.Required = true;
-        p.Description = "Pane id from pane.list.";
-        return p;
-    }()};
+    c.Params = {OptionalParam("id", ParamType::String, "Pane id from pane.list."),
+                OptionalParam("index", ParamType::Int, "1-based tab position (1 = the first pane in pane.list)."),
+                OptionalParam("last", ParamType::Bool, "Focus the last pane.")};
     c.Handler = [&poster, &d](const nlohmann::json& args, const CommandContext&) {
         return RunOnUiThreadAsCommandResult(poster, [&d, args]() {
-            const std::string id = args.value("id", std::string());
+            std::string id = args.value("id", std::string());
+            const bool hasIndex = args.contains("index") && args["index"].is_number_integer();
+            // An index outside int range names no tab (0 resolves to not-found); it must not wrap into one.
+            const long long rawIndex = hasIndex ? args["index"].get<long long>() : 0;
+            const int index = rawIndex >= 0 && rawIndex <= 1000000 ? static_cast<int>(rawIndex) : 0;
+            const bool last = args.value("last", false);
+            const int picks = (!id.empty() ? 1 : 0) + (hasIndex ? 1 : 0) + (last ? 1 : 0);
+            if (picks != 1) {
+                return CommandResult::Failure(ErrorCode::ValidationError, "Give exactly one of id, index or last.");
+            }
+            if (id.empty()) {
+                const int pos = smatchet::ui::ResolvePaneTabIndex(static_cast<int>(d.gridPanes.size()), index, last);
+                if (pos < 0) {
+                    return CommandResult::Failure(ErrorCode::NotFound, "There is no pane at that position.",
+                                                  "Call pane.list to see the open panes.");
+                }
+                id = d.gridPanes[static_cast<std::size_t>(pos)].id;
+            }
             if (FindGridPaneById(d.gridPanes, id) == nullptr) {
                 return CommandResult::Failure(ErrorCode::NotFound, "Pane '" + id + "' not found.",
                                               "Call pane.list to see valid pane ids.");
@@ -254,6 +278,73 @@ void RegisterPaneCloseCommand(IMainThreadPoster& poster, UiDrawSession& d, Comma
     reg.Register(std::move(c));
 }
 
+void RegisterPaneReopenCommand(IMainThreadPoster& poster, UiDrawSession& d, CommandRegistry& reg) {
+    Command c;
+    c.Name = "pane.reopen";
+    c.Category = "pane";
+    c.Summary = "Reopen the most recently closed grid pane.";
+    c.Description = "Brings back the last closed pane (up to five are remembered, newest first) on its backend "
+                    "and view, with its renamed label if it had one. Rows, scroll position and selection are "
+                    "not restored. A view deleted since the close falls back to the backend default. Fails "
+                    "when no pane has been closed this session.";
+    c.Idempotent = false;
+    c.Handler = [&poster, &d](const nlohmann::json&, const CommandContext&) {
+        return RunOnUiThreadAsCommandResult(poster, [&d]() {
+            if (d.gridPanes.empty()) {
+                return CommandResult::Failure(ErrorCode::HandlerError, "No grid panes are loaded yet.");
+            }
+            if (d.closedPaneStack.empty()) {
+                return CommandResult::Failure(ErrorCode::HandlerError, "No closed tab to reopen.");
+            }
+            // A request already waiting (a second pane.reopen or a pane.new in the same drain) would be
+            // overwritten, and its closed pane lost.
+            if (!d.paneAddRequest.sourceId.empty()) {
+                return CommandResult::Failure(ErrorCode::HandlerError, "A tab is already opening.");
+            }
+            // Validate first, pop after: a refused request must leave the add latch unarmed (the pane.new
+            // rule, issue #1458). A descriptor whose backend has lost its credentials can never reopen, so
+            // it is dropped and the next one is tried; the failure says why only when none can.
+            std::string lastFailure;
+            while (!d.closedPaneStack.empty()) {
+                const ClosedPaneDescriptor& top = d.closedPaneStack.back();
+                const std::string focusedBackend = d.focusedPane().backendKey;
+                const bool sameBackend = top.backendKey.empty() || top.backendKey == focusedBackend;
+                // Reopening on the focused pane's backend needs no credential check, as with the plus
+                // button; only a reopen on another backend goes through the pane.new validation.
+                detail::PaneAddDecision decision;
+                if (sameBackend) {
+                    decision.Request.sourceId = d.focusedPane().id;
+                    decision.Request.targetBackendKey = focusedBackend;
+                    decision.Request.targetViewId = top.viewId;
+                } else {
+                    decision = detail::DecidePaneAddRequest(d.focusedPane().id, /*acceptBackend=*/true, top.backendKey,
+                                                            top.viewId, d.cfg);
+                }
+                if (!decision.Ok) {
+                    lastFailure = decision.FailureMessage;
+                    ClosedPaneDescriptor dropped;
+                    SmatchetGridPaneWindows::detail::PopClosedPane(d.closedPaneStack, dropped);
+                    continue;
+                }
+                ClosedPaneDescriptor reopened;
+                SmatchetGridPaneWindows::detail::PopClosedPane(d.closedPaneStack, reopened);
+                d.paneAddRequest = decision.Request;
+                if (reopened.titleOverridden) {
+                    d.paneAddRequest.targetTitle = reopened.title;
+                }
+                nlohmann::json out;
+                out["requested"] = true;
+                out["backend"] = d.paneAddRequest.targetBackendKey;
+                out["view"] = reopened.viewId;
+                return CommandResult::Success(std::move(out));
+            }
+            return CommandResult::Failure(ErrorCode::HandlerError,
+                                          lastFailure.empty() ? "No closed tab to reopen." : lastFailure);
+        });
+    };
+    reg.Register(std::move(c));
+}
+
 void RegisterPaneRenameCommand(IMainThreadPoster& poster, UiDrawSession& d, CommandRegistry& reg) {
     Command c;
     c.Name = "pane.rename";
@@ -334,6 +425,7 @@ void RegisterPaneCommands(IAppCommands& app, IMainThreadPoster& poster, UiDrawSe
                            "but advisory only.",
                            /*acceptDirection=*/true);
     RegisterPaneCloseCommand(poster, session, reg);
+    RegisterPaneReopenCommand(poster, session, reg);
     RegisterPaneRenameCommand(poster, session, reg);
 }
 

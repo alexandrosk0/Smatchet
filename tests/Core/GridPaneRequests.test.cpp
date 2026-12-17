@@ -321,3 +321,69 @@ TEST_CASE("Extra pane dock: outside a reset the '+' hand-off applies exactly onc
     CHECK(SmatchetGridPaneWindows::detail::ResolveExtraPaneDockTarget(pendingDockId, 0u,
                                                                       /*layoutResetSettling=*/false) == 0u);
 }
+
+TEST_CASE("Pane requests: the close sweep reports what it erased so pane.reopen can bring it back") {
+    std::vector<GridPane> panes;
+    panes.push_back(MakePane("main", "jira", "v-main"));
+    panes.push_back(MakePane("p2", "plane", "v-two"));
+    panes[1].title = "Renamed";
+    panes[1].titleOverridden = true;
+    panes[1].open = false; // the tab X, or pane.close
+    std::string focused = "p2";
+    PaneAddRequest add;
+
+    const SmatchetGridPaneWindows::detail::PaneRequestApplyOutcome out =
+        SmatchetGridPaneWindows::detail::ApplyPaneAddAndCloseRequestsCore(panes, focused, add, {});
+
+    REQUIRE(out.Closed.size() == 1);
+    CHECK(out.Closed[0].backendKey == "plane");
+    CHECK(out.Closed[0].viewId == "v-two");
+    CHECK(out.Closed[0].title == "Renamed");
+    CHECK(out.Closed[0].titleOverridden);
+    CHECK(panes.size() == 1);
+}
+
+TEST_CASE("Pane requests: the last pane is never reported as closed (min-1 invariant)") {
+    std::vector<GridPane> panes;
+    panes.push_back(MakePane("main", "jira", "v-main"));
+    panes[0].open = false;
+    std::string focused = "main";
+    PaneAddRequest add;
+
+    const SmatchetGridPaneWindows::detail::PaneRequestApplyOutcome out =
+        SmatchetGridPaneWindows::detail::ApplyPaneAddAndCloseRequestsCore(panes, focused, add, {});
+
+    CHECK(out.Closed.empty());
+    CHECK(panes.size() == 1);
+    CHECK(panes[0].open);
+}
+
+TEST_CASE("Pane requests: a reopened tab keeps the label the user gave it") {
+    std::vector<GridPane> panes;
+    panes.push_back(MakePane("main", "jira", "v-main"));
+    std::string focused = "main";
+    PaneAddRequest add;
+    add.sourceId = "main";
+    add.targetTitle = "Triage";
+
+    SmatchetGridPaneWindows::detail::ApplyPaneAddAndCloseRequestsCore(panes, focused, add, {});
+
+    REQUIRE(panes.size() == 2);
+    CHECK(panes[1].title == "Triage");
+    CHECK(panes[1].titleOverridden); // else the view-name sync overwrites it on the first frame
+    CHECK(panes[0].title == "main");
+}
+
+TEST_CASE("Pane requests: an added pane takes the source label and no user override") {
+    std::vector<GridPane> panes;
+    panes.push_back(MakePane("main", "jira", "v-main"));
+    std::string focused = "main";
+    PaneAddRequest add;
+    add.sourceId = "main";
+
+    SmatchetGridPaneWindows::detail::ApplyPaneAddAndCloseRequestsCore(panes, focused, add, {});
+
+    REQUIRE(panes.size() == 2);
+    CHECK(panes[1].title == panes[0].title);
+    CHECK_FALSE(panes[1].titleOverridden);
+}

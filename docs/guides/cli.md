@@ -262,13 +262,14 @@ applied by the host on the next frame — so a `pane.new` / `pane.close` takes e
 | Command | Params | Notes |
 |---|---|---|
 | `pane.list` | — | All open panes: `{id, title, backendKey, viewId, focused}` + `focusedId` |
-| `pane.focus` | `id` *(required)* | Focus a pane by id (activates its saved view) |
+| `pane.focus` | `id?`, `index?`, `last?` *(give exactly one)* | Focus a pane by id, by 1-based tab position, or the last one (activates its saved view). A position past the last pane fails with not-found |
 | `pane.next` | — | Focus the next pane (wraps past the last) |
 | `pane.prev` | — | Focus the previous pane (wraps past the first) |
 | `pane.new` | — | Open a new pane duplicating the focused pane |
 | `pane.duplicate` | — | Alias of `pane.new` |
 | `pane.split` | `direction?` *(left/right/up/down — advisory)* | Opens a new pane; drag its tab to a window edge to split (native ImGui docking decides geometry) |
 | `pane.close` | `id?` | Close a pane (focused pane when omitted). Refuses the last remaining pane |
+| `pane.reopen` | — | Reopen the most recently closed pane (the last five are kept, newest first) on its backend and view, with its renamed label. Fails when none has been closed this session |
 | `pane.rename` | `title` *(required)*, `id?` | Pin a custom tab label. Session-scoped override — not persisted across launch |
 
 ```bash

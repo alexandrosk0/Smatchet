@@ -40,6 +40,7 @@ static bool g_MainWindowShownAfterFirstFrame = false;
 #endif
 
 // ImGui Core and Backends
+#include "Ui/NavWindowingKeys.h"
 #include "imgui.h"
 #include "imgui_internal.h" // ImGuiContext::InputEventsTrail (per-frame activity sample)
 #include "imgui_impl_glfw.h"
@@ -543,7 +544,8 @@ static bool BootSetupImGui(GLFWwindow* window, const char* glsl_version, MainBoo
     }
     io.IniFilename = s_imguiIniPath.c_str();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard; // Enable Keyboard Controls
-    io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;     // Enable Docking
+    smatchet::ui::ReleaseNavWindowingKeysForPaneTabs(ImGui::GetCurrentContext());
+    io.ConfigFlags |= ImGuiConfigFlags_DockingEnable; // Enable Docking
 
     // Setup ImGui Style.
     // StyleColorsDark seeds ImGui's default-dark substrate (#FFFFFF text,
