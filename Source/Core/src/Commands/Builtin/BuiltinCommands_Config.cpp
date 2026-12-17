@@ -120,7 +120,7 @@ const CfgKey* ConfigSetKeyTable() {
     constexpr ConfigManager::KeyEffect kFileOnly = ConfigManager::KeyEffect::FileOnly;
     constexpr ConfigManager::KeyEffect kRestart = ConfigManager::KeyEffect::Restart;
     static const CfgKey kKeys[] = {
-        {"readOnlyMode", "read_only_mode", "", kLive},
+        {"readOnlyMode", "read_only_mode", "from CLI, MCP or Lua requires --yes, like app.set_readonly", kLive},
         {"logMinLevel", "log_min_level", "", kLive},
         {"logTrackerHttpBodies", "log_tracker_http_bodies", "", kLive},
         {"showPerformance", "show_performance_window", "", kLive},
@@ -250,6 +250,14 @@ CommandResult RunConfigSet(const LiveConfig& live, const nlohmann::json& args, c
     }
     if (ctx.DryRun) {
         return CommandResult::Success({{"wouldDo", {{"cmdKey", key}, {"jsonKey", found->json}, {"value", val}}}});
+    }
+    // The open window's read-only guard follows this key at once, so automation takes the confirmation
+    // app.set_readonly does. The palette is the user at the keyboard.
+    if (key == "readOnlyMode" && IsAutomationSource(ctx.Source) && !ctx.ConfirmedDestructive) {
+        return CommandResult::Failure(ErrorCode::ConfirmRequired,
+                                      "Setting 'readOnlyMode' changes the open window's read-only guard and requires "
+                                      "explicit confirmation.",
+                                      "Re-run with --yes (or use app.set_readonly).");
     }
     const bool written = found->effect == ConfigManager::KeyEffect::Live
                              ? WriteLiveConfigKey(live, found->json, val)

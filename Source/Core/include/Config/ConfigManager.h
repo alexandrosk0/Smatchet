@@ -959,7 +959,8 @@ class ConfigManager {
     /// When a key written by `SetConfigKey` takes effect in the running application.
     enum class KeyEffect {
         Live,     ///< The caller also updates the UI's live config, through `ApplyKeyWrite`.
-        FileOnly, ///< The UI sets its own value of the key; only the file, and what loads it, changes.
+        FileOnly, ///< The UI sets its own value of the key; only the file, and what loads it, changes. A whole-config
+                  ///< save keeps the written value until another `SetConfigKey` of the key.
         Restart,  ///< The live config and this process's `Load` keep the old value until the process restarts.
     };
     enum class KeyApply {
@@ -980,13 +981,19 @@ class ConfigManager {
     /// for the tracker type) and wins. Returns false, leaving `outWrite` alone, when the file could not be written.
     static bool SetConfigKey(const std::string& jsonKey, const nlohmann::json& value, KeyEffect effect,
                              KeyWrite* outWrite = nullptr);
-    /// What the next start loads: `Load` without the cache and without the running values of `KeyEffect::Restart`
-    /// keys. Environment overrides and clamps apply.
+    /// What the next start loads: `Load` without the running values of `KeyEffect::Restart` keys and without the
+    /// choices of `ChooseConfigKeys`. Environment overrides and clamps apply. Never waits for the config write lock.
     static TrackerConfig LoadSaved();
     /// UI thread. Give `live` the value of a `KeyEffect::Live` write, and let its later saves carry whatever value
     /// `live` then has. Pass null when the live config is not loaded yet: its first load reads the file. Never waits
     /// for another thread's config write: on `Busy` nothing changed, try again in a later frame.
     static KeyApply ApplyKeyWrite(const KeyWrite& write, TrackerConfig* live);
+    /// UI thread, never waits. The user edited these keys in Preferences to the values `live` holds: a value a
+    /// command wrote for them before is dropped, and until the next whole save of the live config reaches the file,
+    /// `Load` gives these values. A later `SetConfigKey` of a key replaces its choice. For the `KeyEffect::Restart`
+    /// keys, which the live config holds at their running value until a restart: what Preferences shows is what the
+    /// user chose.
+    static void ChooseConfigKeys(const TrackerConfig& live, const std::vector<std::string>& jsonKeys);
     /// Copy the one field behind `jsonKey` (plain string / bool / int tables) from `from` to `to`. Returns true when
     /// that changed `to`.
     static bool CopyConfigKey(const std::string& jsonKey, const TrackerConfig& from, TrackerConfig& to);

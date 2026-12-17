@@ -436,7 +436,7 @@ Smatchet.exe cmd scenario.run --name=priority-grid-scroll --frames=300 --yes
 
 `config.set` writes to `smatchet_config.json` and, in a running app, also updates the settings the UI holds in memory, so the change applies at once and the UI's next settings save keeps it. A key that a `SMATCHET_*` environment variable overrides keeps the variable's value.
 
-Keys marked *restart required* are only written to the file. The running app keeps using the old value until it restarts, and its settings saves leave the new value in the file; `config.get` reports the new value. A value that you pick for the same setting in Preferences before the restart wins.
+Keys marked *restart required* are only written to the file. The running app keeps using the old value until it restarts, and its settings saves leave the new value in the file; `config.get` reports the new value. Preferences shows these settings at their running value; saving their group there before the restart (the MCP settings, or Save & Sync for the tracker connection) keeps what Preferences shows and drops the value `config.set` wrote.
 
 ### Allowlisted keys
 
@@ -446,11 +446,11 @@ Keys that require a plugin or app restart to take effect are noted.
 |---|---|---|---|
 | `logMinLevel` | string | `info` | `trace`/`debug`/`info`/`warn`/`error` |
 | `logTrackerHttpBodies` | bool | `false` | Log truncated HTTP bodies at Trace |
-| `readOnlyMode` | bool | `false` | Disable all tracker mutations |
+| `readOnlyMode` | bool | `false` | Disable all tracker mutations. Applies to the open window at once, so from the CLI, MCP or Lua it takes `--yes` like `app.set_readonly` |
 | `enableFieldOverflowTooltips` | bool | `true` | Show overflow tooltips on hover |
 | `showPerformance` | bool | `false` | Show Performance Monitor panel |
 | `showLogWindow` | bool | `false` | Show Runtime Log panel |
-| `jqlQuery` | string | `assignee=currentUser()` | JQL for a sync without a view. A running window syncs the query of its active view instead |
+| `jqlQuery` | string | `assignee=currentUser()` | JQL for a sync without a view. A running window syncs the query of its active view instead, and its settings saves keep the value written here |
 | `domain` | string | — | First Jira instance origin/URL *(restart required)*. Extra Jira sites live in `jira_backends`; `active_jira_domain` selects which origin Views - Jira talks to. |
 | `email` | string | — | Tracker email *(restart required)* |
 | `trackerType` | string | `Jira` | `Jira`, `Plane`, `GitHub`, or `Linear` *(restart required)* |

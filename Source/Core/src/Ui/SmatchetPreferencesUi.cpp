@@ -85,6 +85,55 @@ std::string JoinCsv(const std::vector<std::string>& values) {
     return out;
 }
 
+// Settings that wait for a restart show their running value in Preferences. An edit of one there is the user's choice,
+// so a value a command wrote for it before is dropped (ConfigManager::ChooseConfigKeys). Without this, toggling a
+// checkbox back to what it showed, or saving new credentials for the current site, kept the command's value for the
+// next start. Only an edit counts: a save that leaves the field alone keeps the command's value.
+#if defined(SMATCHET_WITH_MCP)
+// Call before the edits are copied into `d.cfg`.
+std::vector<std::string> EditedMcpRestartConfigKeys(const UiDrawSession& d, bool portCommittable) {
+    std::vector<std::string> keys;
+    if (d.mcpEnabled != d.cfg.McpEnabled) {
+        keys.push_back("mcp_enabled");
+    }
+    if (portCommittable && d.mcpPort != d.cfg.McpPort) {
+        keys.push_back("mcp_port");
+    }
+    if (d.mcpAllowRemote != d.cfg.McpAllowRemote) {
+        keys.push_back("mcp_allow_remote");
+    }
+    if (d.mcpAllowLuaExecution != d.cfg.McpAllowLuaExecution) {
+        keys.push_back("mcp_allow_lua_execution");
+    }
+    return keys;
+}
+#endif
+
+// The tracker connection is one unit: new credentials for the site Preferences shows choose that site too, so they
+// never reach a site a command left waiting for the restart. Call before the buffers are copied into `d.cfg`; an edit
+// of another tracker's fields (a GitHub token, an extra Jira site) leaves these alone.
+bool TrackerConnectionEdited(const UiDrawSession& d) {
+    const std::string firstDomain = d.cfg.JiraBackends.empty() ? d.cfg.Domain : d.cfg.JiraBackends[0].Domain;
+    const std::string firstEmail = d.cfg.JiraBackends.empty() ? d.cfg.Email : d.cfg.JiraBackends[0].Email;
+    const std::string firstToken = d.cfg.JiraBackends.empty() ? d.cfg.ApiToken : d.cfg.JiraBackends[0].ApiToken;
+    return firstDomain != d.domainBuf || firstEmail != d.emailBuf || firstToken != d.tokenBuf ||
+           ConfigManager::NormalizeViewsBackendKey(std::string(d.trackerTypeBuf)) != d.cfg.TrackerType ||
+           d.cfg.PlaneUrl != d.planeUrlBuf || d.cfg.PlaneWorkspaceSlug != d.planeWorkspaceBuf ||
+           d.cfg.PlaneApiKey != d.planeApiKeyBuf;
+}
+
+const std::vector<std::string>& TrackerRestartConfigKeys() {
+    static const std::vector<std::string> keys = {"domain", "email", "tracker_type", "plane_url",
+                                                  "plane_workspace_slug"};
+    return keys;
+}
+
+// A buffer holds at most N - 1 bytes of a longer setting. Compare an edit against what the buffer was given, so a
+// value longer than the buffer is written back only when the user changed the field.
+template <std::size_t N> bool BufferEdited(const char (&buf)[N], const std::string& value) {
+    return value.compare(0, N - 1, buf) != 0;
+}
+
 template <size_t N> void CopyStringToBuffer(char (&dst)[N], const std::string& str) {
     static_assert(N > 0, "CopyStringToBuffer requires a non-empty char array");
     std::memset(dst, 0, N);
@@ -967,15 +1016,18 @@ void DrawUserInfoFeedSettings(UiDrawSession& d) {
                                    "unified: commits from all sources merged newest-first. separate: one "
                                    "section per VCS source.");
     }
-    const std::string reposBuf(d.gitCommitReposBuf);
-    const std::string prodBuf(d.productionGroupKeywordBuf);
+    const bool reposEdited = BufferEdited(d.gitCommitReposBuf, d.cfg.GitCommitRepos);
+    const bool prodEdited = BufferEdited(d.productionGroupKeywordBuf, d.cfg.ProductionGroupKeyword);
     const std::string layout = (d.vcsFeedLayoutIndex == 1) ? "separate" : "unified";
-    const bool dirty = reposBuf != d.cfg.GitCommitRepos || prodBuf != d.cfg.ProductionGroupKeyword ||
-                       d.userActivityDayWindow != d.cfg.UserActivityDayWindow ||
+    const bool dirty = reposEdited || prodEdited || d.userActivityDayWindow != d.cfg.UserActivityDayWindow ||
                        d.maxUserChanges != d.cfg.MaxUserChanges || layout != d.cfg.VcsFeedLayout;
     if (dirty) {
-        d.cfg.GitCommitRepos = reposBuf;
-        d.cfg.ProductionGroupKeyword = prodBuf;
+        if (reposEdited) {
+            d.cfg.GitCommitRepos = d.gitCommitReposBuf;
+        }
+        if (prodEdited) {
+            d.cfg.ProductionGroupKeyword = d.productionGroupKeywordBuf;
+        }
         d.cfg.UserActivityDayWindow = d.userActivityDayWindow;
         d.cfg.MaxUserChanges = d.maxUserChanges;
         d.cfg.VcsFeedLayout = layout;
@@ -1545,6 +1597,7 @@ void DrawMcpSectionBody(AppController& app, UiDrawSession& d) {
                            (d.mcpAllowLuaExecution != d.cfg.McpAllowLuaExecution) ||
                            (tokenCommittable && tokenBufStr != d.cfg.McpAuthToken);
         if (dirty) {
+            const std::vector<std::string> edited = EditedMcpRestartConfigKeys(d, portCommittable);
             d.cfg.McpEnabled = d.mcpEnabled;
             if (portCommittable) {
                 d.cfg.McpPort = d.mcpPort;
@@ -1554,6 +1607,7 @@ void DrawMcpSectionBody(AppController& app, UiDrawSession& d) {
             if (tokenCommittable) {
                 d.cfg.McpAuthToken = tokenBufStr;
             }
+            ConfigManager::ChooseConfigKeys(d.cfg, edited); // before the plugin restarts below
             MarkPrefsDirty(d);
             LOG_INFO("Preferences: MCP settings saved (McpEnabled=%d port=%d)", static_cast<int>(d.cfg.McpEnabled),
                      d.cfg.McpPort);
@@ -1620,6 +1674,7 @@ void SmatchetUI::onPreferencesSaveAndSync(AppController& app, UiDrawSession& d) 
     // change (or the first-run unlock below) needs the catalog refetch and the backend re-sync; a
     // save that only touched MCP, the Assistant or the inherit lists writes the config and stops.
     const bool trackerChanged = TrackerPrefsFieldsDiffer(d);
+    const bool connectionEdited = TrackerConnectionEdited(d);
     const std::size_t submittedExtras = d.extraJiraRows.size();
     const std::string previousJiraSiteKey = smatchet::cache_keys::ActiveJiraSiteCacheKey(d.cfg);
     CopyTrackerBuffersToConfig(d, d.cfg);
@@ -1666,12 +1721,17 @@ void SmatchetUI::onPreferencesSaveAndSync(AppController& app, UiDrawSession& d) 
     ApplyInheritFieldsBuf(d.newIssueInheritFieldsGitHubBuf, d.cfg.NewIssueInheritFieldIdsGitHub);
     ApplyInheritFieldsBuf(d.newIssueInheritFieldsLinearBuf, d.cfg.NewIssueInheritFieldIdsLinear);
 #if defined(SMATCHET_WITH_MCP)
+    const std::vector<std::string> mcpEdited = EditedMcpRestartConfigKeys(d, /*portCommittable=*/true);
     d.cfg.McpEnabled = d.mcpEnabled;
     d.cfg.McpPort = d.mcpPort;
     d.cfg.McpAllowRemote = d.mcpAllowRemote;
     d.cfg.McpAllowLuaExecution = d.mcpAllowLuaExecution;
     d.cfg.McpAuthToken = d.mcpAuthTokenBuf;
+    ConfigManager::ChooseConfigKeys(d.cfg, mcpEdited); // before the plugin restarts below
 #endif
+    if (connectionEdited) {
+        ConfigManager::ChooseConfigKeys(d.cfg, TrackerRestartConfigKeys());
+    }
 
     MarkPrefsDirty(d);
 #if defined(SMATCHET_WITH_MCP)

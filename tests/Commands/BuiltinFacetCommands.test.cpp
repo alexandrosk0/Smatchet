@@ -9,6 +9,7 @@
 // required-arg validation, and alias resolution run for real. Characterization tests —
 // they pin CURRENT behaviour.
 
+#include "../support/DataSyncFaultScope.h"
 #include "../support/TestEnvGuard.h"
 
 // Src-internal on purpose: the per-category registrars (RegisterTicketsCommands, …) are
@@ -1125,7 +1126,9 @@ TEST_CASE("a held app.set_readonly post yields to a newer command or UI choice f
     REQUIRE(workerReg.Dispatch("app.set_readonly", {{"on", true}}, AutomationCtx(/*confirmed*/ true)).Ok);
     REQUIRE(worker.Held);
     SUBCASE("a palette config.set of the same key") {
-        REQUIRE(uiReg.Dispatch("config.set", {{"key", "readOnlyMode"}, {"value", "false"}}, AutomationCtx()).Ok);
+        CommandContext palette;
+        palette.Source = CommandSource::Palette;
+        REQUIRE(uiReg.Dispatch("config.set", {{"key", "readOnlyMode"}, {"value", "false"}}, palette).Ok);
     }
     SUBCASE("the menu toggled on and off again") {
         liveConfig.ReadOnlyMode = true;
@@ -1828,7 +1831,8 @@ TEST_CASE("config.set survives the UI's next whole-config save for every allowli
             const std::string jsonKey = (*dry.Data)["wouldDo"]["jsonKey"].get<std::string>();
             const TrackerConfig liveBefore = rig.Config;
             const std::string value = OtherValue(jsonKey, FileValue(jsonKey));
-            const CommandResult set = reg.Dispatch("config.set", {{"key", key}, {"value", value}}, AutomationCtx());
+            const CommandResult set = reg.Dispatch("config.set", {{"key", key}, {"value", value}},
+                                                   AutomationCtx(/*confirmed*/ key == "readOnlyMode"));
             REQUIRE(set.Ok);
             const nlohmann::json expected = (*set.Data)["value"];
 
@@ -1985,6 +1989,203 @@ TEST_CASE("config.set domain keeps the first Jira site's new host while an extra
     CHECK(ConfigManager::Load().Domain == "second.atlassian.net");
 }
 
+TEST_CASE("config.set readOnlyMode takes the confirmation app.set_readonly does") {
+    smatchet_tests::TestEnvGuard env;
+    LiveConfigRig rig;
+    rig.Config.ReadOnlyMode = true;
+    ConfigManager::Save(rig.Config);
+    CommandRegistry reg;
+    smatchet::cmd::RegisterConfigCommands(reg, rig.Live());
+
+    const CommandResult refused =
+        reg.Dispatch("config.set", {{"key", "readOnlyMode"}, {"value", "false"}}, AutomationCtx());
+    REQUIRE_FALSE(refused.Ok);
+    CHECK(refused.Error.Code == ErrorCode::ConfirmRequired);
+    CHECK(rig.Config.ReadOnlyMode); // the open window's guard stays up
+    CHECK(ConfigManager::LoadSaved().ReadOnlyMode);
+    CHECK(
+        reg.Dispatch("config.set", {{"key", "readOnlyMode"}, {"value", "false"}}, AutomationCtx(false, /*dryRun*/ true))
+            .Ok);
+
+    REQUIRE(reg.Dispatch("config.set", {{"key", "readOnlyMode"}, {"value", "false"}}, AutomationCtx(/*confirmed*/ true))
+                .Ok);
+    CHECK_FALSE(rig.Config.ReadOnlyMode);
+
+    CommandContext palette; // the user at the keyboard
+    palette.Source = CommandSource::Palette;
+    REQUIRE(reg.Dispatch("config.set", {{"key", "readOnlyMode"}, {"value", "true"}}, palette).Ok);
+    CHECK(rig.Config.ReadOnlyMode);
+}
+
+TEST_CASE("a pending restart key keeps its running value when the save that would settle it fails") {
+    smatchet_tests::TestEnvGuard env;
+    LiveConfigRig rig;
+    const int running = rig.Config.McpPort;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterConfigCommands(reg, rig.Live());
+    REQUIRE(reg.Dispatch("config.set", {{"key", "mcpPort"}, {"value", "8001"}}, AutomationCtx()).Ok);
+
+    rig.Config.McpPort = 9000; // Preferences
+    {
+        smatchet_tests::DataSyncFaultScope fault;
+        ConfigManager::Save(rig.Config); // fails: the file still holds 8001
+    }
+    ConfigManager::InvalidateCache();
+    CHECK(ConfigManager::Load().McpPort == running); // the command's value never reaches this process
+    SaveUnrelatedChange(rig.Config);
+    CHECK(ConfigManager::Load().McpPort == 9000);
+}
+
+TEST_CASE("config.set of a restart key leaves a snapshot queued meanwhile to the worker") {
+    smatchet_tests::TestEnvGuard env;
+    LiveConfigRig rig;
+    const int running = rig.Config.McpPort;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterConfigCommands(reg, rig.Live());
+    REQUIRE(reg.Dispatch("config.set", {{"key", "mcpPort"}, {"value", "8001"}}, AutomationCtx()).Ok);
+
+    // The UI queues a Preferences snapshot while the second command holds the write lock: the command's first take
+    // finds nothing, a second one would find it.
+    static int takes = 0;
+    static TrackerConfig snapshot;
+    takes = 0;
+    snapshot = rig.Config;
+    snapshot.McpPort = 9000;
+    smatchet::config_save_queue::SetTakePendingHook([](TrackerConfig& out) {
+        if (++takes == 2) {
+            out = snapshot;
+            return true;
+        }
+        return false;
+    });
+    const bool ok = reg.Dispatch("config.set", {{"key", "mcpPort"}, {"value", "8002"}}, AutomationCtx()).Ok;
+    smatchet::config_save_queue::SetTakePendingHook(nullptr);
+    REQUIRE(ok);
+    CHECK(takes == 1);
+    CHECK(ConfigManager::Load().McpPort == running);
+    CHECK(ConfigManager::LoadSaved().McpPort == 8002);
+}
+
+TEST_CASE("config.set jqlQuery keeps its value however the active view's query changes the live config") {
+    smatchet_tests::TestEnvGuard env;
+    ConfigManager::Update([](TrackerConfig& cfg) { cfg.JqlQuery = "project = A"; });
+    LiveConfigRig rig;
+    rig.Config.JqlQuery = "project = B"; // the active view's query
+    CommandRegistry reg;
+    smatchet::cmd::RegisterConfigCommands(reg, rig.Live());
+    REQUIRE(reg.Dispatch("config.set", {{"key", "jqlQuery"}, {"value", "project = C"}}, AutomationCtx()).Ok);
+    SaveUnrelatedChange(rig.Config);
+    CHECK(FileValue("jql") == "project = C");
+    rig.Config.JqlQuery = "project = D"; // another view
+    SaveUnrelatedChange(rig.Config);
+    CHECK(FileValue("jql") == "project = C");
+}
+
+TEST_CASE("config.get never waits for another thread's config write") {
+    smatchet_tests::TestEnvGuard env;
+    LiveConfigRig rig;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterConfigCommands(reg, rig.Live());
+    for (const bool restartPending : {false, true}) {
+        CAPTURE(restartPending);
+        if (restartPending) {
+            REQUIRE(reg.Dispatch("config.set", {{"key", "mcpPort"}, {"value", "8123"}}, AutomationCtx()).Ok);
+        }
+        (void)ConfigManager::Load(); // the palette's cache is warm
+        std::promise<void> writing;
+        std::promise<void> finish;
+        std::thread writer([&writing, &finish]() {
+            ConfigManager::Update([&writing, &finish](TrackerConfig&) { // holds the config write lock
+                writing.set_value();
+                finish.get_future().wait();
+            });
+        });
+        writing.get_future().wait();
+        std::future<CommandResult> get = std::async(
+            std::launch::async, [&reg]() { return reg.Dispatch("config.get", {{"key", "mcpPort"}}, AutomationCtx()); });
+        const bool returned = get.wait_for(std::chrono::seconds(10)) == std::future_status::ready;
+        finish.set_value(); // lets a regressed, waiting config.get finish too
+        writer.join();
+        CHECK(returned);
+        const CommandResult got = get.get();
+        REQUIRE(got.Ok);
+        if (restartPending) {
+            CHECK((*got.Data)["mcpPort"] == 8123);
+        }
+    }
+}
+
+// Preferences shows a restart key at its running value. Saving the group there is the user's choice for that value.
+TEST_CASE("a Preferences save of a restart key drops the value a command wrote for it, and loads see it at once") {
+    smatchet_tests::TestEnvGuard env;
+    ConfigManager::Update([](TrackerConfig& cfg) { cfg.McpAllowLuaExecution = true; });
+    LiveConfigRig rig;
+    REQUIRE(rig.Config.McpAllowLuaExecution);
+    CommandRegistry reg;
+    smatchet::cmd::RegisterConfigCommands(reg, rig.Live());
+    const std::vector<std::string> mcpKeys = {"mcp_enabled", "mcp_port", "mcp_allow_remote", "mcp_allow_lua_execution"};
+
+    SUBCASE("turned off in Preferences while a command's off waits for the restart") {
+        REQUIRE(reg.Dispatch("config.set", {{"key", "mcpAllowLuaExecution"}, {"value", "false"}}, AutomationCtx()).Ok);
+        REQUIRE(ConfigManager::Load().McpAllowLuaExecution); // the running value
+        rig.Config.McpAllowLuaExecution = false;
+        ConfigManager::ChooseConfigKeys(rig.Config, mcpKeys);
+        CHECK_FALSE(ConfigManager::Load().McpAllowLuaExecution); // the MCP plugin restarts from this load
+    }
+    SUBCASE("toggled on and off before the save while a command's on waits") {
+        ConfigManager::Update([](TrackerConfig& cfg) { cfg.McpAllowLuaExecution = false; });
+        rig.Config.McpAllowLuaExecution = false;
+        REQUIRE(reg.Dispatch("config.set", {{"key", "mcpAllowLuaExecution"}, {"value", "true"}}, AutomationCtx()).Ok);
+        ConfigManager::ChooseConfigKeys(rig.Config, mcpKeys); // the checkbox shows off
+        CHECK_FALSE(ConfigManager::Load().McpAllowLuaExecution);
+    }
+    SaveUnrelatedChange(rig.Config);
+    CHECK_FALSE(ConfigManager::LoadSaved().McpAllowLuaExecution);
+    CHECK_FALSE(ConfigManager::Load().McpAllowLuaExecution);
+    SaveUnrelatedChange(rig.Config); // and the command's value does not come back
+    CHECK_FALSE(ConfigManager::LoadSaved().McpAllowLuaExecution);
+}
+
+TEST_CASE("a Preferences choice ends with the next whole save, and a later command replaces it") {
+    smatchet_tests::TestEnvGuard env;
+    ConfigManager::Update([](TrackerConfig& cfg) { cfg.TrackerType = "Jira"; });
+    LiveConfigRig rig;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterConfigCommands(reg, rig.Live());
+
+    ConfigManager::ChooseConfigKeys(rig.Config, {"tracker_type"}); // Save & Sync
+    rig.Config.TrackerType = "Plane";                              // then a pane switch, before that save
+    SaveUnrelatedChange(rig.Config);
+    CHECK(ConfigManager::Load().TrackerType == "Plane");
+
+    const int running = rig.Config.McpPort;
+    ConfigManager::ChooseConfigKeys(rig.Config, {"mcp_port"});
+    REQUIRE(reg.Dispatch("config.set", {{"key", "mcpPort"}, {"value", "8005"}}, AutomationCtx()).Ok);
+    CHECK(ConfigManager::Load().McpPort == running);
+    SaveUnrelatedChange(rig.Config);
+    CHECK(ConfigManager::LoadSaved().McpPort == 8005);
+}
+
+TEST_CASE("new credentials saved in Preferences for the current site never go to a site a command left pending") {
+    smatchet_tests::TestEnvGuard env;
+    ConfigManager::Update([](TrackerConfig& cfg) {
+        cfg.TrackerType = "Jira";
+        cfg.Domain = "old.atlassian.net";
+    });
+    LiveConfigRig rig;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterConfigCommands(reg, rig.Live());
+    REQUIRE(reg.Dispatch("config.set", {{"key", "domain"}, {"value", "other.example.com"}}, AutomationCtx()).Ok);
+
+    rig.Config.ApiToken = "rotated-token"; // Save & Sync for the site Preferences shows
+    ConfigManager::ChooseConfigKeys(rig.Config,
+                                    {"domain", "email", "tracker_type", "plane_url", "plane_workspace_slug"});
+    SaveUnrelatedChange(rig.Config);
+    const TrackerConfig saved = ConfigManager::LoadSaved();
+    CHECK(saved.Domain == "old.atlassian.net");
+    CHECK(saved.ApiToken == "rotated-token");
+}
+
 TEST_CASE("config.set rejects a non-integer for an integer key, and a damaged int never resets the fields after it") {
     smatchet_tests::TestEnvGuard env;
     CommandRegistry reg;
@@ -2018,7 +2219,7 @@ TEST_CASE("config.set refuses a non-boolean for a boolean key and keeps the text
     CommandRegistry reg;
     LiveConfigRig rig;
     smatchet::cmd::RegisterConfigCommands(reg, rig.Live());
-    const CommandContext ctx = AutomationCtx();
+    const CommandContext ctx = AutomationCtx(/*confirmed*/ true); // readOnlyMode takes --yes
     REQUIRE(reg.Dispatch("config.set", {{"key", "readOnlyMode"}, {"value", "false"}}, ctx).Ok);
 
     for (const char* bad : {"yes", "42", "3.5", "\"maybe\"", "[]"}) {
