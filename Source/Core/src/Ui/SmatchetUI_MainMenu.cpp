@@ -116,16 +116,19 @@ static constexpr const char* kSelectAllHint = "Ctrl+A";
 // command's effect is still deferred: RunOnUiThreadAsCommandResult re-posts the body
 // to the main-thread dispatcher, so the config mutation + Save land on the next drain
 // rather than inline here. Source mirrors the recently-used-views menu dispatch below.
-static void DispatchMenuCommand(MainMenuDrawCtx& ctx, const char* commandId) {
+static void DispatchMenuCommandWithArgs(MainMenuDrawCtx& ctx, const char* commandId, const nlohmann::json& args) {
     smatchet::cmd::CommandContext cmdCtx;
     cmdCtx.ScenarioHost = &ctx.app;
     cmdCtx.Threading = &ctx.app;
     cmdCtx.Source = smatchet::cmd::CommandSource::Palette;
-    const nlohmann::json emptyArgs = nlohmann::json::object();
-    const smatchet::cmd::CommandResult r = ctx.app.Commands().Dispatch(commandId, emptyArgs, cmdCtx);
+    const smatchet::cmd::CommandResult r = ctx.app.Commands().Dispatch(commandId, args, cmdCtx);
     if (!r.Ok) {
         LOG_DEBUG("SmatchetUI: menu command dispatch failed: %s", commandId);
     }
+}
+
+static void DispatchMenuCommand(MainMenuDrawCtx& ctx, const char* commandId) {
+    DispatchMenuCommandWithArgs(ctx, commandId, nlohmann::json::object());
 }
 
 // Human display label for a Recently Used Views entry. The command registry's Title is
@@ -317,6 +320,19 @@ void SmatchetUI::drawMenuBarFileMenu(MainMenuDrawCtx& ctx) {
                             false, !needsTracker)) {
             d.showViewsDashboard = true;
             d.requestViewsDashboardFocus = true;
+        }
+        // The keys of the app-wide action commands; each item runs the command its key runs. Save View and
+        // Save View as New... are on only while the active view has an unsaved query change.
+        if (ImGui::MenuItem("New Issue", MenuShortcut(ctx, "issue.new_draft", "").c_str(), false,
+                            !needsTracker && !d.cfg.ReadOnlyMode)) {
+            DispatchMenuCommand(ctx, "issue.new_draft");
+        }
+        if (ImGui::MenuItem("Save View", MenuShortcut(ctx, "view.save_active", "").c_str(), false, d.viewsDirty)) {
+            DispatchMenuCommand(ctx, "view.save_active");
+        }
+        if (ImGui::MenuItem("Save View as New...", MenuShortcut(ctx, "view.save_as_new", "").c_str(), false,
+                            d.viewsDirty)) {
+            DispatchMenuCommand(ctx, "view.save_as_new");
         }
         ImGui::Separator();
         if (ImGui::MenuItem("Import Issues...", nullptr, false, !needsTracker)) {
@@ -612,6 +628,19 @@ void SmatchetUI::drawMenuBarViewMenu(MainMenuDrawCtx& ctx) {
         d.cfg.ZenMode = !d.cfg.ZenMode;
     }
     ImGui::Separator();
+    // Re-run the active view's query: only the tickets that changed, or every ticket again (the browser's
+    // reload and hard reload).
+    const bool canRefresh = !ctx.trackerUnreachable;
+    if (ImGui::MenuItem("Refresh View", MenuShortcutArgs(ctx, "view.refresh_active", "{}", "").c_str(), false,
+                        canRefresh)) {
+        DispatchMenuCommand(ctx, "view.refresh_active");
+    }
+    if (ImGui::MenuItem("Refresh View (Full Download)",
+                        MenuShortcutArgs(ctx, "view.refresh_active", "{\"full\":true}", "").c_str(), false,
+                        canRefresh)) {
+        DispatchMenuCommandWithArgs(ctx, "view.refresh_active", nlohmann::json{{"full", true}});
+    }
+    ImGui::Separator();
     drawViewMenuThemeDensityFont(ctx);
     ImGui::Separator();
     drawViewMenuPanelPosition(ctx);
@@ -725,8 +754,7 @@ void SmatchetUI::drawMenuBarWindowsMenu(MainMenuDrawCtx& ctx) {
                         !needsTracker)) {
         commandPalette_.Open();
     }
-    if (ImGui::MenuItem("Open View...", MenuShortcut(ctx, "ui.open_view", "Ctrl+Shift+V").c_str(), false,
-                        !needsTracker)) {
+    if (ImGui::MenuItem("Open View...", MenuShortcut(ctx, "ui.open_view", "").c_str(), false, !needsTracker)) {
         commandPalette_.Open();
         commandPalette_.SetCategoryPrefix("view.toggle.", "Views"); // P2-M7: no raw id in the box
     }

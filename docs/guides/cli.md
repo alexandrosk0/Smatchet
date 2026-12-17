@@ -203,7 +203,10 @@ derived from it (same order, ids only) and kept for existing consumers.
 | `view.switcher` | — | Open the app's command palette on the saved views, picked by name (`Enter` runs `view.activate`). `{opened: true}` |
 | `view.next` | — | Switch to the next view in the view list (wraps) + trigger sync. `{activated}`. Default key `Ctrl+PageDown`. With unapplied edits in the Views editor it asks "Discard changes?" instead and returns `{activated: null, pendingConfirm}` |
 | `view.previous` | — | Switch to the previous view (wraps) + trigger sync. `{activated}`. Default key `Ctrl+PageUp`. Asks first on unapplied editor edits, like `view.next` |
-| `view.refresh_active` | — | Re-sync active view from tracker |
+| `view.refresh_active` | `full` (bool, default false) | Re-run the active view's query and refresh its tickets (what F5 does); `full=true` downloads every ticket again (Ctrl+Shift+R) |
+| `view.save_active` / `view.save_as_new` | — | Save the active view's unsaved query change, or open the Save as new dialog for it. Fails when there is no unsaved change. `{requested: true}` |
+| `view.dashboard.new_view` / `view.dashboard.apply` | — | New view, or Apply & Sync, in the open Views dashboard. Fails when the dashboard is closed. `{requested: true}` |
+| `issue.new_draft` | — | Start a new-issue draft row in the focused grid pane (what Ctrl+N does). Fails in read-only mode. `{requested: true}` |
 | `view.create` | `name` *(required)*, `jql?`, `fields?` *(JSON array)*, `columns?` *(JSON array, see below)*, `triggerSync?` | Create a new view (auto-activated). `columns` takes precedence over `fields` when both are given. Dry-run supported. |
 | `view.update` | `name?`, `jql?`, `fields?` *(JSON array)*, `columns?` *(JSON array, see below)* | Edit the currently active view in place. Omitted keys preserve current value. `columns` takes precedence over `fields` when both are given; `fields` alone keeps each surviving field's position/width and appends new ones. Dry-run supported. |
 | `view.set_column_order` | `order` *(required, JSON array of keys)*, `id?` | Reorder columns without touching which exist or their widths. A key not naming an existing column is reported in `ignored`, not dropped; a column omitted from `order` keeps its position, appended after the ordered ones. Defaults to the active view. Dry-run supported. |

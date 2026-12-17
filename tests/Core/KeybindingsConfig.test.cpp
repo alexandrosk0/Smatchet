@@ -42,7 +42,7 @@ const ExpectedBinding kExpectedDefaults[] = {
     {{"Ctrl+,"}, "view.toggle.preferences", "{\"action\":\"show\"}"},
     {{"Ctrl+Alt+D"}, "app.dock_debug.toggle", "{}"},
     {{"F11"}, "app.fullscreen.toggle", "{}"},
-    {{"Ctrl+Shift+P"}, "ui.command_palette", "{}"},
+    {{"Ctrl+Shift+P", "Ctrl+K"}, "ui.command_palette", "{}"},
     {{"Ctrl+Shift+B"}, "app.bug_report.open", "{}"},
     // Menu-bar shortcuts wired by keybindings-menu-shortcuts-fix.md.
     // Zoom carries alias combos (docs/plans/keybindings-multi-combo.md): "Ctrl and +"
@@ -51,7 +51,7 @@ const ExpectedBinding kExpectedDefaults[] = {
     {{"Ctrl+=", "Ctrl+Shift+=", "Ctrl+NumAdd", "Ctrl+MouseWheelUp"}, "ui.zoom.in", "{}"},
     {{"Ctrl+-", "Ctrl+NumSubtract", "Ctrl+MouseWheelDown"}, "ui.zoom.out", "{}"},
     {{"Ctrl+0", "Ctrl+Num0"}, "ui.zoom.reset", "{}"},
-    {{"Ctrl+Shift+V"}, "ui.open_view", "{}"},
+    // ui.open_view has no default key: Ctrl+Shift+V pastes as plain text in every text field.
     {{"Ctrl+Shift+G"}, "grid.clear_selection", "{}"},
     // Grid search focus (input UX audit #60); seeded into existing configs via
     // migrated_grid_search_focus_hotkey_v1.
@@ -102,6 +102,15 @@ const ExpectedBinding kExpectedDefaults[] = {
     {{"Alt+-"}, "grid.column.narrow", "{}"},
     {{"Alt+="}, "grid.column.widen", "{}"},
     {{"Shift+Alt+S"}, "grid.sort.edit", "{}"},
+    // App-wide action keys (INPUT_UX_AUDIT.md #147-#151, #157); seeded into existing configs via
+    // migrated_global_keys_v1.
+    {{"F5", "Ctrl+R"}, "view.refresh_active", "{}"},
+    {{"Ctrl+Shift+R", "Ctrl+F5"}, "view.refresh_active", "{\"full\":true}"},
+    {{"Ctrl+N"}, "issue.new_draft", "{}"},
+    {{"Ctrl+S"}, "view.save_active", "{}"},
+    {{"Ctrl+Shift+S"}, "view.save_as_new", "{}"},
+    {{"Alt+N"}, "view.dashboard.new_view", "{}"},
+    {{"Ctrl+Enter"}, "view.dashboard.apply", "{}"},
 };
 
 } // namespace

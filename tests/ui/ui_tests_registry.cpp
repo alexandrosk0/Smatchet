@@ -78,6 +78,7 @@ extern "C" void SmatchetRegisterCommandPaletteInputRecoveryTests(ImGuiTestEngine
 extern "C" void SmatchetRegisterCommandPaletteCancelTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterDialogContractFormTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterGestureKeysTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterGlobalActionKeysTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterGridFacetChipsTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterGridSearchApplyTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterOfflineConflictModalPanesTests(ImGuiTestEngine* engine);
@@ -186,6 +187,7 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
     SmatchetRegisterWhisperHotkeyCaptureTests(engine);
 #endif
     SmatchetRegisterGestureKeysTests(engine);
+    SmatchetRegisterGlobalActionKeysTests(engine);
 #if defined(SMATCHET_WITH_AI)
     SmatchetRegisterAiAssistantPanelDockSwapTests(engine);
     SmatchetRegisterAiChatPanelTests(engine);

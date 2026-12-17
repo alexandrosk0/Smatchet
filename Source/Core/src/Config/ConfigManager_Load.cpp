@@ -284,6 +284,8 @@ const char* const kActionKeyIds[] = {"preferences.search.focus", "view.next", "v
 const char* const kTabKeyIds[] = {"pane.close", "pane.new", "pane.next", "pane.prev", "pane.focus"};
 const char* const kGridColumnKeyIds[] = {"grid.column.move_left", "grid.column.move_right", "grid.column.narrow",
                                          "grid.column.widen", "grid.sort.edit"};
+const char* const kGlobalKeyIds[] = {"view.refresh_active", "issue.new_draft",         "view.save_active",
+                                     "view.save_as_new",    "view.dashboard.new_view", "view.dashboard.apply"};
 
 struct SeededCommandIds {
     const char* flagKey;
@@ -303,6 +305,7 @@ const SeededCommandIds kSeededCommandIds[] = {
     {"migrated_action_keys_v1", kActionKeyIds, std::extent<decltype(kActionKeyIds)>::value},
     {"migrated_tab_keys_v1", kTabKeyIds, std::extent<decltype(kTabKeyIds)>::value},
     {"migrated_grid_column_keys_v1", kGridColumnKeyIds, std::extent<decltype(kGridColumnKeyIds)>::value},
+    {"migrated_global_keys_v1", kGlobalKeyIds, std::extent<decltype(kGlobalKeyIds)>::value},
 };
 
 bool IsSeededId(const char* const* ids, std::size_t count, const std::string& commandId) {
@@ -787,6 +790,56 @@ void MigrateGridColumnKeysV1(const nlohmann::json& j, TrackerConfig& cfg) {
     cfg.MigratedGridColumnKeysV1 = true;
 }
 
+// True when `row` is the row a build shipped and the user never touched: enabled, and holding exactly `only`.
+bool RowIsShippedDefault(const Keybinding& row, const char* only) {
+    return row.Enabled && row.Hotkeys.size() == 1U && row.Hotkeys[0] == only;
+}
+
+// One-shot migration: the app-wide action keys (INPUT_UX_AUDIT.md #147-#151, #157). Rows are matched by
+// (command id, args): view.refresh_active has two, told apart by their args. Three steps, each leaving a row
+// the user changed alone:
+//  1. Seed the rows Defaults() adds, like MigrateTabKeysV1: a command the user already bound keeps the
+//     user's binding, a default combo another enabled binding holds is not seeded, and a row left with no
+//     combo is not added.
+//  2. Ctrl+K joins the command-palette row only while that row holds exactly the shipped Ctrl+Shift+P.
+//  3. The ui.open_view row is erased only while it is the shipped enabled Ctrl+Shift+V: that chord is
+//     "paste as plain text" now, and a row the user rebound, disabled or extended keeps its own keys.
+void MigrateGlobalKeysV1(const nlohmann::json& j, TrackerConfig& cfg) {
+    cfg.MigratedGlobalKeysV1 = j.value("migrated_global_keys_v1", false);
+    if (cfg.MigratedGlobalKeysV1) {
+        return;
+    }
+    const KeybindingsConfig defaults = KeybindingsConfig::Defaults();
+    int changed = 0;
+    for (const Keybinding& def : defaults.Bindings) {
+        if (IsSeededId(kGlobalKeyIds, std::extent<decltype(kGlobalKeyIds)>::value, def.CommandId) &&
+            cfg.Keybindings.FindBindingIndex(def.CommandId, def.ArgsJson) < 0 &&
+            SeedDefaultRowSkippingHeldChords(cfg.Keybindings, def, "migrated_global_keys_v1")) {
+            ++changed;
+        }
+    }
+    const int pi = cfg.Keybindings.FindBindingIndex("ui.command_palette", "{}");
+    const int pd = defaults.FindBindingIndex("ui.command_palette", "{}");
+    if (pi >= 0 && pd >= 0 &&
+        RowIsShippedDefault(cfg.Keybindings.Bindings[static_cast<std::size_t>(pi)], "Ctrl+Shift+P") &&
+        AppendDefaultCombosNotHeld(cfg.Keybindings, cfg.Keybindings.Bindings[static_cast<std::size_t>(pi)],
+                                   defaults.Bindings[static_cast<std::size_t>(pd)].Hotkeys,
+                                   "migrated_global_keys_v1") > 0) {
+        ++changed;
+    }
+    const int oi = cfg.Keybindings.FindBindingIndex("ui.open_view", "{}");
+    if (oi >= 0 && RowIsShippedDefault(cfg.Keybindings.Bindings[static_cast<std::size_t>(oi)], "Ctrl+Shift+V")) {
+        cfg.Keybindings.Bindings.erase(cfg.Keybindings.Bindings.begin() + oi);
+        ++changed;
+    }
+    if (changed > 0) {
+        LOG_INFO("ConfigManager: applied %d app-wide action key change(s) to an existing config "
+                 "(migrated_global_keys_v1)",
+                 changed);
+    }
+    cfg.MigratedGlobalKeysV1 = true;
+}
+
 // A profile with no config JSON starts from TrackerConfig's own defaults, which already hold every row
 // and alias the one-shot keybinding migrations above would add. Those migrations run in LoadListFields,
 // and LoadImpl reaches it only for a non-empty JSON, so without this pass their flags are first saved as
@@ -806,6 +859,7 @@ void MarkKeybindingMigrationsAppliedForFreshProfile(TrackerConfig& cfg) {
     cfg.MigratedActionKeysV1 = true;
     cfg.MigratedTabKeysV1 = true;
     cfg.MigratedGridColumnKeysV1 = true;
+    cfg.MigratedGlobalKeysV1 = true;
     // Nothing ran before these flags, so there is no collision for RepairMigratedChordCollisionsV1 to undo.
     cfg.RepairedMigratedChordCollisionsV1 = true;
 }
@@ -995,6 +1049,7 @@ void LoadListFields(const nlohmann::json& j, TrackerConfig& cfg) {
     MigrateActionKeysV1(j, cfg);
     MigrateTabKeysV1(j, cfg);
     MigrateGridColumnKeysV1(j, cfg);
+    MigrateGlobalKeysV1(j, cfg);
     // Last, after every seed and widening (see the function for why).
     RepairMigratedChordCollisionsV1(j, cfg);
 }

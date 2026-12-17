@@ -1,0 +1,83 @@
+#pragma once
+
+#include <cstring>
+#include <string>
+
+/// Dispatch rules for the app-wide action keys (refresh, save view, Views dashboard, paste as plain text).
+/// Pure and ImGui-free so they are testable without a UI loop; SmatchetUI::dispatchKeybindings applies them
+/// beside GlobalShortcutAllowedUnderModal. They gate a key press, never the command: CLI, MCP, Lua and the
+/// palette run the same command id from anywhere.
+namespace smatchet {
+namespace ui {
+
+/// "This window had the keyboard on the last frame it drew." Keys are dispatched before any window draws,
+/// so a window's own focus is only known one frame late; a window that stops drawing stops holding it.
+struct KeyboardStamp {
+    int Frame = -1;
+    void Note(int now) { Frame = now; }
+    bool HeldAt(int now) const { return Frame >= 0 && now - Frame <= 1; }
+};
+
+/// Where the keyboard was when a bound key was pressed.
+struct ActionKeyContext {
+    bool typing = false;                    ///< a text field, or the Scripts editor, has the caret
+    bool focusedPaneHasKeyboard = false;    ///< desktop layout, and the focused grid pane's window has it
+    bool viewUnsaved = false;               ///< the unsaved-query strip is up
+    bool viewsDashboardHasKeyboard = false; ///< the Views dashboard has it
+    bool scriptsHasKeyboard = false;        ///< Scripts & Actions has it
+};
+
+/// True when a press bound to `commandId` may run. `plainF5` is F5 with no modifier, which belongs to the
+/// Scripts window's Run button while that window has the keyboard, whatever command the chord is bound to.
+inline bool ActionKeyAllowed(const char* commandId, bool plainF5, const ActionKeyContext& at) {
+    if (commandId == nullptr) {
+        return false;
+    }
+    if (plainF5 && at.scriptsHasKeyboard) {
+        return false;
+    }
+    if (std::strcmp(commandId, "view.save_active") == 0 || std::strcmp(commandId, "view.save_as_new") == 0) {
+        return at.focusedPaneHasKeyboard && at.viewUnsaved;
+    }
+    if (std::strcmp(commandId, "view.dashboard.apply") == 0) {
+        return at.viewsDashboardHasKeyboard;
+    }
+    if (std::strcmp(commandId, "view.dashboard.new_view") == 0) {
+        // Creates data, so a chord typed into a query field must not reach it.
+        return at.viewsDashboardHasKeyboard && !at.typing;
+    }
+    return true;
+}
+
+/// Ctrl+Shift+V over a text field is "paste as plain text", as in a browser: no binding on the chord runs, and
+/// the field is shown Ctrl+V instead. Every Smatchet field is plain text.
+inline bool PastesAsPlainText(bool typing, bool ctrl, bool shift, bool alt, bool super, bool keyIsV) {
+    return typing && ctrl && shift && !alt && !super && keyIsV;
+}
+
+/// A button's hover text with one more line naming its keys ("F5 / Ctrl+R"). `keys` is empty when the row was
+/// cleared, and then the text names none.
+inline std::string WithKeyLine(std::string tip, const char* label, const std::string& keys) {
+    if (!keys.empty()) {
+        tip += '\n';
+        tip += label;
+        tip += keys;
+    }
+    return tip;
+}
+
+/// What tells the two view.refresh_active rows apart in the shortcut editor, which shows the command's
+/// summary for both. A plain scan: the shipped rows are the only args this reads.
+inline std::string RefreshRowSuffix(const std::string& commandId, const std::string& argsJson) {
+    std::string compact;
+    for (const char c : argsJson) {
+        if (c != ' ') {
+            compact += c;
+        }
+    }
+    const bool full = commandId == "view.refresh_active" && compact.find("\"full\":true") != std::string::npos;
+    return full ? std::string(" (full download)") : std::string();
+}
+
+} // namespace ui
+} // namespace smatchet
