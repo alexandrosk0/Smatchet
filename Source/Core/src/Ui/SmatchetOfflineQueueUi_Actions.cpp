@@ -57,6 +57,8 @@ const char* KindLabel(const std::string& wire) {
         return "Worklog";
     case PendingActionKind::WatchAdd:
         return "Watch";
+    case PendingActionKind::AttachmentAdd:
+        return "Attachment";
     }
     return "Unknown action";
 }
@@ -88,7 +90,13 @@ std::string OneLinePreview(const std::string& text) {
     return oneLine;
 }
 
-// What the action says: a comment's body, a worklog's time and description; empty for a watch.
+std::string SizeText(std::uint64_t bytes) {
+    const std::uint64_t kib = bytes / 1024u;
+    return kib < 1024u ? std::to_string(kib == 0 ? 1 : kib) + " KB" : std::to_string(kib / 1024u) + " MB";
+}
+
+// The action's text for the list. A comment shows its body, a worklog its time and description, an attachment its
+// name and size. A watch has none.
 std::string ActionPreview(const std::string& wire, const std::string& payloadJson) {
     PendingActionKind kind;
     if (!ParsePendingActionKind(wire, kind)) {
@@ -99,6 +107,13 @@ std::string ActionPreview(const std::string& wire, const std::string& payloadJso
         std::int64_t queuedAt = 0;
         return smatchet::pendingaction::ParseCommentActionPayload(payloadJson, body, queuedAt) ? OneLinePreview(body)
                                                                                                : std::string();
+    }
+    if (kind == PendingActionKind::AttachmentAdd) {
+        smatchet::pendingaction::AttachmentActionPayload attachment;
+        if (!smatchet::pendingaction::ParseAttachmentActionPayload(payloadJson, attachment)) {
+            return std::string();
+        }
+        return OneLinePreview(attachment.FileName) + " (" + SizeText(attachment.SizeBytes) + ")";
     }
     smatchet::pendingaction::WorklogActionPayload worklog;
     if (kind == PendingActionKind::WorklogAdd &&

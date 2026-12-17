@@ -1765,9 +1765,9 @@ Re-derived on 2026-12-06 against `origin/develop` 1c877f693 by reading the code 
 
 | | Done | Partly | Open |
 |---|---:|---:|---:|
-| All 159 findings | 100 | 17 | 42 |
+| All 159 findings | 107 | 16 | 36 |
 
-The 2026-12-14 supplement added #143 to #159 (§ 7.14). #143 to #146 (the tab keys) are Done, from `docs/plans/active/tab-keys-wave.md`; #154 to #156 are Done (`docs/plans/shipped/input-ux-grid-edit-keys.md`); #159 is Partly (File > Exit and the Edit menu are in; the New Issue and Save items follow the `global-action-keys` plan, which adds their commands); the other 9 are Open and share one debt entry, `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md`. The other Done and Partly counts are as re-derived on 2026-12-06.
+The 2026-12-14 supplement added #143 to #159 (§ 7.14). #143 to #146 (the tab keys) are Done, from `docs/plans/active/tab-keys-wave.md`; #154 to #156 are Done (`docs/plans/shipped/input-ux-grid-edit-keys.md`); #147 to #151, #157 and #159 are Done, from the `global-action-keys` plan (#159's Exit and Edit menu shipped with `docs/plans/input-ux-menu-edit-items.md`, its New Issue and Save items with the commands of this plan); #152, #153 and #158 are Open and share one debt entry, `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md`. The other Done and Partly counts are as re-derived on 2026-12-06.
 
 Not done yet, by owner:
 
@@ -1822,16 +1822,9 @@ Not done yet, by owner:
 | #139 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #140 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #142 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #147 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
-| #148 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
-| #149 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
-| #150 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
-| #151 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
 | #152 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
 | #153 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
-| #157 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
 | #158 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
-| #159 | Partly | The `global-action-keys` plan (the New Issue and Save menu items; Exit, Undo, Redo, Cut, Copy, Paste and Select All shipped with `docs/plans/input-ux-menu-edit-items.md`) and `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
 
 Closed on 2026-12-06 by the clean-up PR (#2660): #53 (a filled field loses its missing mark and the banner shrinks to the fields still empty), #58 (Quick Create says which of summary and project is missing, on the disabled button and on a blocked key), #59 (shortcut-guide rows for the new issue row and Quick Create), #121 (the toolbar editor asks before discarding edits).
 Closed on 2026-12-08 by the command-palette PR (#2665): #17 (an argument form whose fields are hinted by each parameter's description, with combos for enum and true/false values, Back to the list and a Run that says which values are missing), #18 (an outside click closes the palette unless the form holds entered values), #19 (Up/Down wrap, PageUp/PageDown and Ctrl+Home/Ctrl+End move through the list), #21 (an empty result says so and offers to search all commands), #22 (a plain Enter on a destructive row explains that Shift is needed), #25 (the list is grouped into Recent and All commands).

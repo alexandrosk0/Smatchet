@@ -25,6 +25,7 @@
 #include "SmatchetUI.h"
 #include "SmatchetUiSession.h"
 #include "TextMatchPure.h"
+#include "Ui/ActionKeysPure.h"
 #include "Ui/PaneKeysPure.h"
 #include "Ui/PreferencesFilter.h"
 #include "Ui/SmatchetHotkeyCapture.h"
@@ -360,8 +361,9 @@ void DrawKeybindingsSectionBody(SmatchetUI& ui, IAppCommands& app, UiDrawSession
         const smatchet::textmatch::Query query = smatchet::textmatch::MakeQuery(filterLower);
         for (std::size_t i = 0; i < binds.size(); ++i) {
             Keybinding& b = binds[i];
-            const std::string label =
-                CommandLabel(app, b.CommandId) + smatchet::ui::PaneFocusRowSuffix(b.CommandId, b.ArgsJson);
+            const std::string label = CommandLabel(app, b.CommandId) +
+                                      smatchet::ui::PaneFocusRowSuffix(b.CommandId, b.ArgsJson) +
+                                      smatchet::ui::RefreshRowSuffix(b.CommandId, b.ArgsJson);
             if (!RowMatchesFilter(query, label, b.CommandId, b.Hotkeys)) {
                 continue;
             }
