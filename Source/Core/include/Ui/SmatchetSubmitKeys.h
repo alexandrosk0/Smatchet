@@ -29,8 +29,11 @@ namespace ui {
 /// `dictation` registers the buffer with the dictation router, as every localized InputText does. The
 /// router keeps a pointer to the last focused buffer past blur, so pass false for a buffer that is not
 /// process-static (one owned by an object that can be destroyed, such as across an Unreal hot reload).
+/// `callback` (optional) is given to the field with `callbackUserData`; the field then also carries
+/// ImGuiInputTextFlags_CallbackAlways, without which ImGui would never call it.
 bool SubmitMultilineInput(const char* label, char* buf, std::size_t bufSize, const ImVec2& size,
-                          const char* placeholder, ImGuiInputTextFlags extraFlags = 0, bool dictation = true);
+                          const char* placeholder, ImGuiInputTextFlags extraFlags = 0, bool dictation = true,
+                          ImGuiInputTextCallback callback = nullptr, void* callbackUserData = nullptr);
 
 /// A button that prints `keyHint` dim at its right edge, inside the frame. The label sits at the
 /// left; the button widens to fit both, and `size.x` is a minimum width (0 = fit). The id comes from

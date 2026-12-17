@@ -3,6 +3,7 @@
 #include "AiChatTimestamp.h"
 #include "AppController.h"
 #include "CachedTicketTypes.h"
+#include "ConfigManager.h"
 #include "DataFreshnessCue.h"
 #include "DictationInsertionRouter.h"
 #include "DraftStore.h"
@@ -18,6 +19,7 @@
 #include "Tracker/CommentBlobFormatPure.h"
 #include "Ui/SmatchetCommentsModalGenPure.h"
 #include "Ui/SmatchetCommentsModalSeedPure.h"
+#include "Ui/SmatchetComposerAssist.h"
 #include "Ui/SmatchetFieldViewerModalUi.h"
 #include "Ui/SmatchetHeightCulledList.h"
 #include "Ui/SmatchetSubmitKeys.h"
@@ -127,6 +129,9 @@ std::string CommentsDraftScope(const std::string& backendKey, const std::string&
 
 CommentsModalState s_CommentsState;
 
+/// The post box's composer (Ctrl+P preview, people popup). Session-only; reset with s_CommentsState.
+smatchet::ui::composer::ComposerAssistState s_commentsComposer;
+
 /// Monotonic generation counter, deliberately OUTSIDE CommentsModalState so it survives the
 /// `s_CommentsState = CommentsModalState{}` reset on every open/close — the reset is exactly what
 /// pinned Gen to 1 and made the stale-guard inert (#1713). Each dispatch takes the next value.
@@ -136,6 +141,7 @@ int s_genCounter = 0;
 /// caret, and the router keeps that pointer past blur as its sticky target, so the buffer is unregistered
 /// before the reset frees it (the long-text editor's CloseLongTextEditor does the same).
 void ResetCommentsState() {
+    smatchet::ui::composer::Reset(s_commentsComposer);
     if (!s_CommentsState.PostBuf.empty()) {
         g_dictationRouter.UnregisterInputText(s_CommentsState.PostBuf.data());
     }
@@ -577,9 +583,20 @@ void KickCommentPost(AppController& app, const std::string& issueId, const std::
     AppController* appPtr = &app;
     // Latched at Post: the comment goes to this pane's tracker even if focus moves before the worker runs.
     const PendingActionTarget target = app.LatchPendingActionTarget();
+    // Mentions go out as mentions only to the site whose people were listed (checked on the worker: reading the
+    // configuration can mean a disk read). `body` stays what the box held: the kept draft is compared against it.
+    const bool mentionsSupported = s_commentsComposer.mention.Supported;
+    const std::string latchedKey = s_commentsComposer.mention.BackendKey;
     try {
         smatchet::ui::SubmitPendingActionAsync(
-            app, [appPtr, target, issueId, body]() { return appPtr->SubmitOrQueueComment(target, issueId, body); },
+            app,
+            [appPtr, target, issueId, body, mentionsSupported, latchedKey]() {
+                /* PILLAR2_WORKER_ONLY */ // est-latency: <1ms cached config, a config file read after a Save
+                const std::string sendBody = smatchet::ui::composer::MentionTextForSend(
+                    body, mentionsSupported, latchedKey, target.BackendKey,
+                    smatchet::cache_keys::ActiveJiraSiteCacheKey(ConfigManager::Load()));
+                return appPtr->SubmitOrQueueComment(target, issueId, sendBody);
+            },
             [appPtr, issueId, openGen, draftScope, body](const PendingActionSubmitResult& result) {
                 ApplyCommentPostResult(*appPtr, issueId, openGen, draftScope, body, result);
             });
@@ -617,9 +634,30 @@ bool PostBufHasText() {
 ///   placed on open does not cost an extra key press.
 /// - The id carries this open's generation: a box that was being typed in when another issue's
 ///   comments replaced it must not carry its text over into the new box.
-bool DrawCommentsPostInput(bool disabled, bool readOnlyMode) {
+bool DrawCommentsPostInput(AppController& app, bool disabled, bool readOnlyMode) {
+    namespace composer = smatchet::ui::composer;
     CommentsModalState& st = s_CommentsState;
     ImGui::PushID(st.OpenGen);
+    composer::ComposerOptions opts;
+    opts.preview = true;
+    opts.mentions = true;
+    static const std::vector<CommentTemplate> kNoTemplates; // the quick comment templates have their own menu
+    composer::DrawBar(s_commentsComposer, opts, kNoTemplates, st.PostBuf.data(), CommentsModalState::kPostBufferSize,
+                      std::string());
+    const ImVec2 boxSize(-FLT_MIN, 80.0f);
+    if (composer::PreviewActive(s_commentsComposer)) {
+        composer::DrawPreview(s_commentsComposer, st.PostBuf.data(), boxSize);
+        st.ComposerActive = false; // the preview has the keyboard, not the box
+        // Ctrl+Enter in the preview posts, as it does in the box.
+        const bool post =
+            s_commentsComposer.previewFocused && (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Enter) ||
+                                                  ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_KeypadEnter));
+        ImGui::PopID();
+        return post && !disabled;
+    }
+    if (composer::ConsumeFocusInput(s_commentsComposer)) {
+        ImGui::SetKeyboardFocusHere();
+    }
     // A focus request is ignored while a window is being dragged, so the request waits that out.
     const ImGuiContext& g = *ImGui::GetCurrentContext();
     if (st.FocusComposerPending && !st.PostInFlight && g.MovingWindow == nullptr && !ImGui::IsDragDropActive()) {
@@ -631,11 +669,15 @@ bool DrawCommentsPostInput(bool disabled, bool readOnlyMode) {
         }
     }
     // The placeholder sits inside the empty box; Ctrl+Enter submits (Ui/SmatchetSubmitKeys.h).
+    // The people popup's insert runs in the callback, so the draft compare below sees it this frame.
     const bool ctrlEnter = smatchet::ui::SubmitMultilineInput(
-        "##CommentsPostBox", st.PostBuf.data(), CommentsModalState::kPostBufferSize, ImVec2(-FLT_MIN, 80.0f),
-        SmatchetLocalization::T("comments.post_placeholder", "Write a comment (Markdown supported)..."));
+        "##CommentsPostBox", st.PostBuf.data(), CommentsModalState::kPostBufferSize, boxSize,
+        SmatchetLocalization::T("comments.post_placeholder", "Write a comment (Markdown supported)..."), 0, true,
+        composer::InputCallback(), composer::CallbackUserData(s_commentsComposer));
     st.ComposerActive = ImGui::IsItemActive();
     st.PostBoxId = ImGui::GetItemID();
+    composer::NoteInput(s_commentsComposer);
+    composer::DrawMentionPopup(app, s_commentsComposer, opts);
     if (!st.DraftScope.empty() && st.DraftSynced.compare(st.PostBuf.data()) != 0) {
         // Kept as it changes (an empty box erases the draft), so a close, a replace by another issue or
         // a crash does not lose it. Compared by value, not IsItemEdited: a dictation splice writes the
@@ -673,7 +715,7 @@ void DrawCommentsPostBox(AppController& app, bool readOnlyMode) {
     if (disabled) {
         ImGui::BeginDisabled();
     }
-    const bool ctrlEnter = DrawCommentsPostInput(disabled, readOnlyMode);
+    const bool ctrlEnter = DrawCommentsPostInput(app, disabled, readOnlyMode);
     const bool hasText = PostBufHasText();
     ImGui::BeginDisabled(!hasText);
     // The button names its key; read-only mode has no key to name.
@@ -710,14 +752,17 @@ class CommentsViewerContent final : public IFieldViewerContent {
   public:
     std::string Title() const override { return SmatchetLocalization::T("comments.title", "Comments"); }
 
+    // Before the shell reads Esc: the people popup's Esc closes only the popup, and Ctrl+P toggles the preview.
+    void BeforeKeys() override { smatchet::ui::composer::BeginFrame(s_commentsComposer); }
+
     void DrawBody(AppController& app, bool readOnlyMode) override {
         SyncPendingComments(app);
         const smatchet::offline::DataFreshness freshness = CurrentCommentsFreshness(app);
         DrawCommentsStatusLine(app, freshness);
 
-        // Reserve room for the footer (post box + button + status line).
-        const float footerH = 80.0f + ImGui::GetFrameHeightWithSpacing() + ImGui::GetTextLineHeightWithSpacing() +
-                              ImGui::GetStyle().ItemSpacing.y * 3.0f;
+        // Reserve room for the footer (composer bar + post box + button + status line).
+        const float footerH = 80.0f + ImGui::GetFrameHeightWithSpacing() * 2.0f +
+                              ImGui::GetTextLineHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y * 3.0f;
         const float threadH = ImGui::GetContentRegionAvail().y - footerH;
         ImGui::BeginChild("##CommentsThread", ImVec2(-FLT_MIN, threadH > 0.0f ? threadH : 0.0f), true);
         DrawCommentsThreadPane(app, freshness);
@@ -760,12 +805,18 @@ void OpenCommentsModal(AppController& app, const std::string& issueId, const std
     s_CommentsState.Gen = SmatchetCommentsModalGen::AllocGen(s_genCounter);
     s_CommentsState.OpenGen = s_CommentsState.Gen;
     s_CommentsState.PostBuf.assign(CommentsModalState::kPostBufferSize, '\0');
-    s_CommentsState.DraftScope = CommentsDraftScope(app.FocusedCacheBackendKey(), issueId);
+    const std::string paneKey = app.FocusedCacheBackendKey();
+    s_CommentsState.DraftScope = CommentsDraftScope(paneKey, issueId);
+    // The people popup lists this pane's people. The kept draft is scoped to the same pane, so its mentions stay.
+    // With no pane key (no tracker yet) nothing latches here; the popup then latches the first pane it is drawn for.
+    smatchet::ui::composer::LatchPane(s_commentsComposer, paneKey, app.FocusedBackendSupportsMentions());
     if (!prefillBody.empty()) {
         // A template or other caller supplied the text: it is what the user asked for, so it wins over a
-        // kept draft (which stays stored until the box is edited).
-        const std::size_t copyLen = (std::min)(prefillBody.size(), CommentsModalState::kPostBufferSize - 1);
-        std::memcpy(s_CommentsState.PostBuf.data(), prefillBody.data(), copyLen);
+        // kept draft (which stays stored until the box is edited). A template belongs to no site, so a mention
+        // in it goes in as a plain name.
+        const std::string prefill = smatchet::ui::composer::MentionTextFromStore(prefillBody, std::string(), paneKey);
+        const std::size_t copyLen = (std::min)(prefill.size(), CommentsModalState::kPostBufferSize - 1);
+        std::memcpy(s_CommentsState.PostBuf.data(), prefill.data(), copyLen);
     } else {
         smatchet::drafts::DraftEntry draft;
         if (smatchet::drafts::Get(kCommentsDraftSurface, s_CommentsState.DraftScope, draft) && !draft.Text.empty()) {
