@@ -9,7 +9,9 @@ The shortcut-capture PR (INPUT_UX_AUDIT #78 and #81) left these, found by its co
   `kEntries`, so French shows the English call-site text. The old `whisper.preferences.hotkeyErrorModifiersOnly`
   row (it says Shift counts as a modifier) is now unused.
 - **Whisper conflict line** names the Shortcuts action by command id, not its label, and is computed only when a
-  combo is captured: an existing collision is not shown when the page opens.
+  combo is captured: an existing collision is not shown when the page opens. For the nine `pane.focus` rows
+  (#2767) the id does not say which tab it is; the editor's table-wide "conflicts with" line and the quick-bind
+  popup's "Already bound to" have the same gap (the capture-time question does name the tab).
 - **Whisper capture state** (`state.capturing`) survives leaving the page and is armed again on return; the
   Keybindings editor has `ResetKeybindingsCaptureState` for this, the Whisper page has no counterpart.
 - **Per-row Reset** writes the default combos without the capture-time conflict question, so a default combo the

@@ -89,10 +89,11 @@ bool RowMatchesFilter(const smatchet::textmatch::Query& query, const std::string
 // of being written first and warned about after. One at a time: the slot it was captured into, the combo and
 // the action that holds it.
 struct PendingComboConflict {
-    std::string rowKey;  // empty = nothing pending
-    int slot = -1;       // the chip it replaces, or -1 for "+ Add"
-    std::string combo;   // the captured combo
-    std::string otherId; // CommandId of the action already using it
+    std::string rowKey;    // empty = nothing pending
+    int slot = -1;         // the chip it replaces, or -1 for "+ Add"
+    std::string combo;     // the captured combo
+    std::string otherId;   // CommandId of the action already using it
+    std::string otherArgs; // and its ArgsJson: rows can share a CommandId
 };
 PendingComboConflict s_kbPendingConflict;
 // Which capture control holds capture in the Keybindings editor (rowKey + unit separator + slot); see
@@ -141,8 +142,10 @@ bool ApplyCapturedCombo(Keybinding& b, int slot, const std::string& combo) {
 
 // The inline "<combo> is used by <X>. Replace / Keep both / Cancel" row under a cell whose capture hit another
 // action. Replace takes the combo off every other action; Keep both writes it anyway (both then fire, and the
-// table-wide conflict line says so). Returns true when the bindings changed.
-bool DrawPendingConflictRow(Keybinding& b, std::vector<Keybinding>* table, const std::string& otherLabel) {
+// table-wide conflict line says so). Both drop an armed capture: Replace can shorten the row it is armed on, and
+// slots are identified by index. Returns true when the bindings changed.
+bool DrawPendingConflictRow(Keybinding& b, std::vector<Keybinding>* table, const std::string& otherLabel,
+                            std::string& capturingKey) {
     PendingComboConflict& p = s_kbPendingConflict;
     ImGui::PushStyleColor(ImGuiCol_Text, SmatchetTheme::GetActiveSemanticColors().WarningText);
     ImGui::TextWrapped("%s", SmatchetLocalization::Format("keybindings.editor.conflictAsk", "%s is used by %s.",
@@ -156,6 +159,7 @@ bool DrawPendingConflictRow(Keybinding& b, std::vector<Keybinding>* table, const
             mutated =
                 smatchet::ui::RemoveComboFromOtherActions(*table, p.combo, b.CommandId, b.ArgsJson) > 0 || mutated;
         }
+        capturingKey.clear();
         p = PendingComboConflict{};
     } else {
         if (ImGui::IsItemHovered()) {
@@ -166,6 +170,7 @@ bool DrawPendingConflictRow(Keybinding& b, std::vector<Keybinding>* table, const
         if (ImGui::SmallButton(
                 SmatchetLocalization::T("keybindings.editor.conflictKeepBoth", "Keep both###kbConflictKeepBoth"))) {
             mutated = ApplyCapturedCombo(b, p.slot, p.combo);
+            capturingKey.clear();
             p = PendingComboConflict{};
         } else {
             if (ImGui::IsItemHovered()) {
@@ -201,14 +206,17 @@ bool DrawBindingCombosCell(Keybinding& b, const std::string& rowKey, std::string
     bool mutated = false;
     // A capture that hits another action parks here instead of being written.
     const auto commitOrHold = [&](int slot, const std::string& combo) {
-        const std::string other = table != nullptr
-                                      ? smatchet::ui::FindKeybindingConflict(*table, combo, b.CommandId, b.ArgsJson)
-                                      : std::string();
-        if (!other.empty() && !b.HasHotkey(combo)) {
+        std::string otherArgs;
+        const std::string other =
+            table != nullptr ? smatchet::ui::FindKeybindingConflict(*table, combo, b.CommandId, b.ArgsJson, &otherArgs)
+                             : std::string();
+        // A combo the row already has is no new clash, unless the row is off: committing to a chip turns it on.
+        if (!other.empty() && (!b.HasHotkey(combo) || (!b.Enabled && slot >= 0))) {
             s_kbPendingConflict.rowKey = rowKey;
             s_kbPendingConflict.slot = slot;
             s_kbPendingConflict.combo = combo;
             s_kbPendingConflict.otherId = other;
+            s_kbPendingConflict.otherArgs = otherArgs;
             return;
         }
         if (s_kbPendingConflict.rowKey == rowKey) {
@@ -297,7 +305,8 @@ bool DrawBindingCombosCell(Keybinding& b, const std::string& rowKey, std::string
         if (app != nullptr) {
             otherLabel = CommandLabel(*app, s_kbPendingConflict.otherId);
         }
-        mutated = DrawPendingConflictRow(b, table, otherLabel) || mutated;
+        otherLabel += smatchet::ui::PaneFocusRowSuffix(s_kbPendingConflict.otherId, s_kbPendingConflict.otherArgs);
+        mutated = DrawPendingConflictRow(b, table, otherLabel, capturingKey) || mutated;
     }
 
     // Warn-only conflict, naming WHICH combo collides — with several combos on a row,

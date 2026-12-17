@@ -275,16 +275,7 @@ void CommitCapturedHotkey(WhisperPlugin& plugin, UiDrawSession& d, WhisperPrefsT
     MarkPrefsDirty(d);
     std::snprintf(state.hotkeyDisplay, sizeof(state.hotkeyDisplay), "%s", newDescriptor.c_str());
     state.hotkeyError.clear();
-    // The global hook swallows its combo before the app sees it, so a Shortcuts action on the same combo stops
-    // firing while push-to-talk holds it: say which action that is.
     state.hotkeyConflict.clear();
-    const std::string clash =
-        smatchet::ui::FindKeybindingConflict(d.cfg.Keybindings.Bindings, imguiCombo, std::string(), std::string());
-    if (!clash.empty()) {
-        state.hotkeyConflict = SmatchetLocalization::Format(
-            "whisper.preferences.hotkeyConflictTaken",
-            "Push-to-talk takes this combo: the Shortcuts action \"%s\" will not run.", clash.c_str());
-    }
     // Phase F — live hot-rebind: re-register the Win32 global hook against the
     // new descriptor immediately so users don't need to restart. On
     // register-failure surface the error inline (the previous hook is already
@@ -298,6 +289,15 @@ void CommitCapturedHotkey(WhisperPlugin& plugin, UiDrawSession& d, WhisperPrefsT
         LOG_WARN("Whisper preferences: hot rebind failed: %s", rebindErr.c_str());
     } else {
         LOG_INFO("Whisper preferences: hot rebind applied to '%s'", newDescriptor.c_str());
+        // The global hook swallows its combo before the app sees it, so a Shortcuts action on the same combo stops
+        // firing while push-to-talk holds it: say which action that is.
+        const std::string clash =
+            smatchet::ui::FindKeybindingConflict(d.cfg.Keybindings.Bindings, imguiCombo, std::string(), std::string());
+        if (!clash.empty()) {
+            state.hotkeyConflict = SmatchetLocalization::Format(
+                "whisper.preferences.hotkeyConflictTaken",
+                "Push-to-talk takes this combo: the Shortcuts action \"%s\" will not run.", clash.c_str());
+        }
     }
 }
 

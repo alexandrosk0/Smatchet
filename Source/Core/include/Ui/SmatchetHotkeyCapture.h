@@ -58,9 +58,11 @@ void NoteHotkeyCaptureArmed();
 /// and any disabled / unparseable binding. Returns the conflicting binding's
 /// CommandId, or "" when the combo is free. Shared conflict check for the editor +
 /// quick-bind popup. Every alternative combo of an action dispatches, so any one of
-/// them colliding is a real conflict.
+/// them colliding is a real conflict. `outArgsJson` (when given) receives that binding's ArgsJson, "" when
+/// free: several rows can share one CommandId (the nine pane.focus rows), so the id alone does not name one.
 std::string FindKeybindingConflict(const std::vector<Keybinding>& bindings, const std::string& candidateHotkey,
-                                   const std::string& selfCommandId, const std::string& selfArgsJson);
+                                   const std::string& selfCommandId, const std::string& selfArgsJson,
+                                   std::string* outArgsJson = nullptr);
 
 /// Take `combo` off every action except (selfCommandId, selfArgsJson), comparing combos the way
 /// FindKeybindingConflict does (so "Shift+Ctrl+J" matches "Ctrl+Shift+J"). Returns how many were removed.

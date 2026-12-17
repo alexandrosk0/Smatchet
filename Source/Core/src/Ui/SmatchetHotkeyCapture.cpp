@@ -155,7 +155,11 @@ bool DrawHotkeyRebindControl(const char* idSuffix, const std::string& display, b
 }
 
 std::string FindKeybindingConflict(const std::vector<Keybinding>& bindings, const std::string& candidateHotkey,
-                                   const std::string& selfCommandId, const std::string& selfArgsJson) {
+                                   const std::string& selfCommandId, const std::string& selfArgsJson,
+                                   std::string* outArgsJson) {
+    if (outArgsJson != nullptr) {
+        outArgsJson->clear();
+    }
     ImGuiBugHotkey cand;
     if (!ParseImGuiHotkey(candidateHotkey, cand)) {
         return std::string(); // unparseable candidate -> nothing to conflict against
@@ -175,6 +179,9 @@ std::string FindKeybindingConflict(const std::vector<Keybinding>& bindings, cons
                 continue;
             }
             if (SameCombo(existing, cand)) {
+                if (outArgsJson != nullptr) {
+                    *outArgsJson = b.ArgsJson;
+                }
                 return b.CommandId;
             }
         }

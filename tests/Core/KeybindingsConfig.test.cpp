@@ -646,15 +646,18 @@ TEST_CASE("FindDefaultBinding: built-in actions resolve, user-added rows do not"
 }
 
 TEST_CASE("KeybindingDiffersFromDefault and ResetKeybindingToDefault") {
-    const Keybinding def = KeybindingsConfig::Defaults().Bindings.front();
+    const KeybindingsConfig defaults = KeybindingsConfig::Defaults();
+    const int zoomIn = defaults.FindBindingIndex("ui.zoom.in", "{}");
+    REQUIRE(zoomIn >= 0);
+    const Keybinding def = defaults.Bindings[static_cast<std::size_t>(zoomIn)];
     Keybinding row = def;
     CHECK_FALSE(KeybindingDiffersFromDefault(row));
 
     // Same combos in another order still match the default.
-    if (row.Hotkeys.size() > 1) {
-        std::swap(row.Hotkeys.front(), row.Hotkeys.back());
-        CHECK_FALSE(KeybindingDiffersFromDefault(row));
-    }
+    REQUIRE(row.Hotkeys.size() > 1);
+    std::swap(row.Hotkeys.front(), row.Hotkeys.back());
+    CHECK(row.Hotkeys != def.Hotkeys);
+    CHECK_FALSE(KeybindingDiffersFromDefault(row));
 
     row.Hotkeys.push_back("Ctrl+Alt+Shift+F9");
     CHECK(KeybindingDiffersFromDefault(row));
@@ -676,6 +679,14 @@ TEST_CASE("KeybindingDiffersFromDefault and ResetKeybindingToDefault") {
     CHECK_FALSE(KeybindingDiffersFromDefault(custom)); // no default, no Reset
     CHECK_FALSE(ResetKeybindingToDefault(custom));
     CHECK(custom.Hotkeys.size() == 1);
+
+    // Rows that share a command id resolve by their args.
+    const Keybinding* tab3 = FindDefaultBinding("pane.focus", "{\"index\":3}");
+    const Keybinding* lastTab = FindDefaultBinding("pane.focus", "{\"last\":true}");
+    REQUIRE(tab3 != nullptr);
+    REQUIRE(lastTab != nullptr);
+    CHECK(tab3->PrimaryHotkey() == "Ctrl+3");
+    CHECK(lastTab->PrimaryHotkey() == "Ctrl+9");
 }
 
 TEST_CASE("RestoreRemovedHotkeys: whole set back in order, or the missing combos when the row moved on") {
