@@ -1381,9 +1381,9 @@ bool InheritFieldsBuffersDiffer(const UiDrawSession& d) {
 // gate all read this, so an edit that only Save & Sync can commit never closes or greys out
 // without a word.
 bool TrackerPageDirty(const UiDrawSession& d) {
-    // An edit typed back still has a choice to save: it replaces a value a command left for the restart.
-    return d.preferencesBuffersLoaded &&
-           (TrackerPrefsFieldsDiffer(d) || InheritFieldsBuffersDiffer(d) || d.trackerConnectionTouched);
+    // An edit typed back is no work of its own (bucket-E SaveAndSyncNeedsStagedWork); the latch only widens the keys a
+    // save that has work chooses.
+    return d.preferencesBuffersLoaded && (TrackerPrefsFieldsDiffer(d) || InheritFieldsBuffersDiffer(d));
 }
 
 bool PrefsHaveUncommittedEdits(const UiDrawSession& d) {
