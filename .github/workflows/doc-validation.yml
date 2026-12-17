@@ -588,20 +588,25 @@ jobs:
           fi
           # The layer bump also carries the host's mirrored copies. A carried path
           # counts only when the PR moves the gitlink, the path is on the BASE
-          # docs/mirrored-paths.txt, and its blob at the head is byte-identical
-          # to the same path at the NEW pin, fetched from the BASE .gitmodules
-          # URL. Content, not just names: test-mirrored-paths.sh is no backstop
-          # here, since it sources the mirrored project-config.sh the same PR
-          # could edit. Any failure leaves the list empty (gitlink only).
+          # docs/mirrored-paths.txt, the NEW pin is on the layer's tracked branch
+          # (BASE .gitmodules URL + branch: a fetchable commit is not a reviewed
+          # one, e.g. any layer PR's refs/pull/N/head), and the path's mode + blob
+          # at the head equal the same path at that pin. Content, not just names:
+          # test-mirrored-paths.sh is no backstop here, since it sources the
+          # mirrored project-config.sh the same PR could edit. One blobless fetch
+          # (commits + trees) answers both. Any failure leaves the list empty
+          # (gitlink only).
           carry="$RUNNER_TEMP/bump-carry.txt"
           : > "$carry"
           if grep -qxF agent-layer "$files" \
             && git show "origin/$BASE_REF:docs/mirrored-paths.txt" > "$RUNNER_TEMP/mirrored-paths.txt" 2>/dev/null; then
             pin="$(git ls-tree "$HEAD_SHA" agent-layer | awk '$2 == "commit" { print $3 }')"
             url="$(git config --blob "origin/$BASE_REF:.gitmodules" submodule.agent-layer.url 2>/dev/null || true)"
+            lbranch="$(git config --blob "origin/$BASE_REF:.gitmodules" submodule.agent-layer.branch 2>/dev/null || echo develop)"
             layer="$RUNNER_TEMP/layer-pin"
             if [ -n "$pin" ] && [ -n "$url" ] && git init -q "$layer" \
-              && git -C "$layer" fetch -q --depth=1 "$url" "$pin" 2>/dev/null; then
+              && git -C "$layer" fetch -q --filter=blob:none "$url" "refs/heads/$lbranch" 2>/dev/null \
+              && git -C "$layer" merge-base --is-ancestor "$pin" FETCH_HEAD 2>/dev/null; then
               { grep -vE '^[[:space:]]*(#|$)' "$RUNNER_TEMP/mirrored-paths.txt" || true; } \
                 | while IFS= read -r mp; do
                     # mode + blob id: content AND exec bit must match the pin.
@@ -610,7 +615,7 @@ jobs:
                     if [ -n "$hb" ] && [ "$hb" = "$lb" ]; then printf '%s\n' "$mp"; fi
                   done > "$carry"
             else
-              echo "Cannot fetch the agent-layer pin; mirrored copies not verified."
+              echo "Cannot verify the agent-layer pin on the layer's $lbranch; mirrored copies not carried."
             fi
           fi
           if bash "$script" "$HEAD_REF" "$HEAD_REPO" "$GITHUB_REPOSITORY" "$files" "$carry"; then

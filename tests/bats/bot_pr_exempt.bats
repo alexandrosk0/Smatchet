@@ -296,6 +296,7 @@ _layer() {
         mkdir -p "$L/$(dirname "${kv%%=*}")"
         printf '%s\n' "${kv#*=}" > "$L/${kv%%=*}"
     done
+    git -C "$L" config uploadpack.allowFilter true  # GitHub serves --filter too
     git -C "$L" add -A; git -C "$L" commit -qm pin
     PIN="$(git -C "$L" rev-parse HEAD)"
     printf '[submodule "agent-layer"]\n\tpath = agent-layer\n\turl = file://%s\n' "$L" > "$O/.gitmodules"
@@ -399,4 +400,37 @@ docs/mirrored-paths.txt"
     _run_decide bot/agent-layer-bump o/r
     [ "$status" -eq 0 ]
     [ -z "$DECIDE_OUT" ]
+}
+
+@test "e2e: layer bump pinned to a commit OFF the layer's develop -> not exempt" {
+    # A fetchable but unreviewed commit (on GitHub: any layer PR's
+    # refs/pull/N/head) is not the reviewed layer file.
+    _fixture
+    _layer scripts/dev/test-all.sh=runner-v2
+    git -C "$L" checkout -q -b side
+    echo runner-side > "$L/scripts/dev/test-all.sh"
+    git -C "$L" commit -qam side
+    PIN="$(git -C "$L" rev-parse HEAD)"
+    git -C "$L" checkout -q develop
+    _bump_gitlink
+    echo runner-side > "$C/scripts/dev/test-all.sh"
+    git -C "$C" commit -qam bump
+    _run_decide bot/agent-layer-bump o/r
+    [ "$status" -eq 0 ]
+    [ -z "$DECIDE_OUT" ]
+}
+
+@test "e2e: layer bump pinned to an OLDER develop commit carries that commit's copy -> exempt=true" {
+    _fixture
+    _layer scripts/dev/test-all.sh=runner-v2
+    old="$PIN"
+    echo runner-v3 > "$L/scripts/dev/test-all.sh"
+    git -C "$L" commit -qam newer
+    PIN="$old"
+    _bump_gitlink
+    echo runner-v2 > "$C/scripts/dev/test-all.sh"
+    git -C "$C" commit -qam bump
+    _run_decide bot/agent-layer-bump o/r
+    [ "$status" -eq 0 ]
+    [ "$DECIDE_OUT" = "exempt=true" ]
 }
