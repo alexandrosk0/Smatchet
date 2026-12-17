@@ -1268,6 +1268,7 @@ add_executable(SmatchetTests
     Core/OfflineFieldConflictPolicy.test.cpp
     Core/ConfigManager.test.cpp
     Core/DescriptionTemplatePure.test.cpp
+    Core/ComposerMentionPure.test.cpp
     Core/JiraBackendInstancesPure.test.cpp
     Core/CacheBackendKeyPure.test.cpp
     # TestEnvGuard extras persist. Same contract as ConfigManager.test.cpp and
@@ -2735,6 +2736,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/AppControllerFieldCatalog.posix.test.cpp
         # A Jira site switch re-arms every pane still on the previous Jira site to sync on the new one (#2446).
         Core/AppControllerJiraSiteSwitch.posix.test.cpp
+        # The mention popup's people search never reaches, or credits its answer to, another site than the latched one.
+        Core/AppControllerPaneBoundSearch.posix.test.cpp
         # File-backed by design (named in .coderabbit.yaml's test rules): the cache recreate deletes and reopens
         # the database file, so this TU opens a real file inside the test env's temp directory.
         Core/AppControllerCacheRecreate.posix.test.cpp

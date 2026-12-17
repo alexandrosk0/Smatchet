@@ -153,8 +153,14 @@ void EraseKeptRowDraft(const std::string& scope) {
     }
 }
 
-// The row closed: its entry (if any) stays as it is, and the next row decides afresh.
+// The description box's composer (Template picker, Ctrl+P preview, people popup). Session-only; reset when the row
+// closes.
+smatchet::ui::composer::ComposerAssistState s_rowComposer;
+
+// The row closed: its entry (if any) stays as it is, and the next row decides afresh. The composer goes with it here,
+// not when a closed row draws: the queue's "Open as draft" closes and reopens the row between two draws.
 void ResetRowDraftKeep() {
+    smatchet::ui::composer::Reset(s_rowComposer);
     s_rowDraftKeep = RowDraftKeep::Undecided;
     s_rowDraftScope.clear();
     s_rowDraftSynced.clear();
@@ -268,6 +274,9 @@ void DecideNewIssueRowDraftKeep(const AppController& app, UiDrawSession& d) {
     if (s_rowDraftKeep != RowDraftKeep::Undecided) {
         return;
     }
+    // Also in a view without a description column, where the box never draws but its kept text is still sent.
+    smatchet::ui::composer::LatchPane(s_rowComposer, app.FocusedCacheBackendKey(),
+                                      app.FocusedBackendSupportsMentions());
     if (!d.newIssueFocusSummaryPending) {
         s_rowDraftKeep = RowDraftKeep::NotKept;
         return;
@@ -349,11 +358,23 @@ void FinishQueuedNewIssueDraft(UiDrawSession& d, const std::string& okMessage) {
     d.newIssueQueueFallbackError.clear();
 }
 
+// The draft as it is sent or queued: mention tokens stay only for the site whose people were listed. The open row
+// keeps its own text.
+IssueDraft NewIssueDraftForSend(const AppController& app, const UiDrawSession& d) {
+    IssueDraft out = d.newIssueDraft;
+    const auto it = out.FieldValues.find("description");
+    if (it != out.FieldValues.end()) {
+        it->second =
+            smatchet::ui::composer::TextForSend(s_rowComposer, it->second, app.FocusedCacheBackendKey(), d.cfg);
+    }
+    return out;
+}
+
 // The "Queue offline" button: the user chose to queue after a failed create.
 bool QueueNewIssueDraftOffline(AppController& app, UiDrawSession& d, const std::string& okMessage) {
     PrepareNewIssueDraftForSubmit(d);
     std::string queueRefusal;
-    const std::int64_t qid = app.QueueCreateOffline(d.newIssueDraft, queueRefusal);
+    const std::int64_t qid = app.QueueCreateOffline(NewIssueDraftForSend(app, d), queueRefusal);
     if (qid <= 0) {
         d.gridEditSuccess.clear();
         d.gridEditError = queueRefusal.empty() ? std::string("Failed to queue offline.") : queueRefusal;
@@ -384,7 +405,7 @@ void TrySubmitNewIssueDraft(AppController& app, UiDrawSession& d) {
         d.gridEditError = std::string(kMissingRequiredBanner) + JoinStrings(names, ", ");
     } else {
         // Unreachable tracker: the create worker saves the draft to the offline queue (Quality Pillar 6).
-        d.newIssueCreateFuture = app.CreateOrQueueIssueAsync(d.newIssueDraft);
+        d.newIssueCreateFuture = app.CreateOrQueueIssueAsync(NewIssueDraftForSend(app, d));
         d.newIssueCreateInFlight = true;
     }
 }
@@ -412,9 +433,6 @@ void ClearMissingMark(const AppController& app, UiDrawSession& d, const std::str
     const std::vector<std::string> names = IssueDraftHelpers::MapFieldIdsToNames(missing, *app.GetAvailableFields());
     d.gridEditError = std::string(kMissingRequiredBanner) + JoinStrings(names, ", ");
 }
-
-// The description box's composer (Template picker, Ctrl+P preview). Session-only; reset when the row closes.
-smatchet::ui::composer::ComposerAssistState s_rowComposer;
 
 std::vector<char>& EnsureDraftEditBuf(UiDrawSession& d, const std::string& fieldId, const std::string& seed,
                                       size_t minSize = 512) {
@@ -837,6 +855,7 @@ void DrawDraftTextFieldInput(AppController& app, UiDrawSession& d, const std::st
         composer::ComposerOptions opts;
         opts.templates = true;
         opts.preview = true;
+        opts.mentions = true;
         // The bar (Template picker, Preview toggle, Markdown hint) sits above the box.
         if (composer::DrawBar(s_rowComposer, opts, d.cfg.DescriptionTemplates, buf.data(), buf.size(),
                               d.newIssueDraft.ProjectKey)) {
@@ -850,13 +869,16 @@ void DrawDraftTextFieldInput(AppController& app, UiDrawSession& d, const std::st
             ImGui::SetKeyboardFocusHere();
         }
         // No AllowTabInput: Tab moves to the next field like every other input in the row.
-        if (ImGui::InputTextMultiline("##input", buf.data(), buf.size(), ImVec2(-FLT_MIN, descHeight))) {
+        if (ImGui::InputTextMultiline("##input", buf.data(), buf.size(), ImVec2(-FLT_MIN, descHeight),
+                                      ImGuiInputTextFlags_CallbackAlways, composer::InputCallback(),
+                                      composer::CallbackUserData(s_rowComposer))) {
             onEdited();
         }
         composer::NoteInput(s_rowComposer);
         if (ImGui::IsItemActive()) {
             s_draftTextActiveId = ImGui::GetItemID();
         }
+        composer::DrawMentionPopup(app, s_rowComposer, opts);
         return;
     }
 
@@ -997,7 +1019,7 @@ void DrawDraftFieldColumnCell(AppController& app, UiDrawSession& d, const std::v
 // on an Esc frame (keeping its text), so Esc also counts when the field held the caret last frame.
 void HandleDraftRowKeys(AppController& app, UiDrawSession& d) {
     ImGuiContext& g = *ImGui::GetCurrentContext();
-    // Ctrl+P (preview) first: the composer reads its key before the row's own.
+    // First: the composer reads its keys (Ctrl+P, the people popup's) before the row's own.
     smatchet::ui::composer::BeginFrame(s_rowComposer);
     // The description preview counts as the field: Esc and Ctrl+Enter keep their meaning there.
     const bool previewFocused = s_rowComposer.previewOn && s_rowComposer.previewFocused;
@@ -1008,7 +1030,9 @@ void HandleDraftRowKeys(AppController& app, UiDrawSession& d) {
     const bool activeLastFrame = s_draftTextActiveId != 0 && g.ActiveIdPreviousFrame == s_draftTextActiveId;
     const bool submit = activeNow && (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Enter) ||
                                       ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_KeypadEnter));
-    const bool escape = !submit && (activeNow || activeLastFrame) && ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+    const bool escape = !submit && (activeNow || activeLastFrame) &&
+                        !smatchet::ui::composer::PopupOwnsKey(s_rowComposer, ImGuiKey_Escape) &&
+                        ImGui::IsKeyPressed(ImGuiKey_Escape, false);
     if (!submit && !escape) {
         return;
     }
@@ -1074,7 +1098,6 @@ void RenderNewIssueDraftRow(AppController& app, UiDrawSession& d, const std::vec
 
     if (!d.newIssueDraftActive) {
         ResetRowDraftKeep();
-        smatchet::ui::composer::Reset(s_rowComposer);
         DrawNewIssueInactiveCell(app, d, cfg, lastVisibleTicket);
         return;
     }
