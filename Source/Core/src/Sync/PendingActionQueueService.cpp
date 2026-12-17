@@ -212,6 +212,24 @@ bool CollectStagedReferences(ISyncCache& cache, std::set<std::string>& out) {
     }
 }
 
+void RemoveStagedCopiesNoLongerNamed(ISyncCache* cache, IOfflineQueueDeps& deps,
+                                     const std::vector<std::string>& stagedIds) {
+    if (stagedIds.empty()) {
+        return;
+    }
+    std::set<std::string> named;
+    if (cache == nullptr || !CollectStagedReferences(*cache, named)) {
+        LOG_WARN("RemoveStagedCopiesNoLongerNamed: the queues could not be read; %zu staged file(s) left to the sweep",
+                 stagedIds.size());
+        return;
+    }
+    for (const std::string& id : stagedIds) {
+        if (named.count(id) == 0) {
+            deps.RemoveStagedAttachment(id);
+        }
+    }
+}
+
 } // namespace sync
 } // namespace smatchet
 
@@ -688,10 +706,19 @@ void PendingActionQueueService::MoveToReview(ISyncCache& cache, const PendingAct
 }
 
 void PendingActionQueueService::RemoveUploadedCopy(PendingActionKind kind, const std::string& payloadJson) {
+    // A comment that waited on files names their copies until it is sent, so the copies an upload left behind go
+    // with the comment's row.
     pendingaction::AttachmentActionPayload attachment;
+    std::vector<std::string> ids;
     if (kind == PendingActionKind::AttachmentAdd &&
         pendingaction::ParseAttachmentActionPayload(payloadJson, attachment)) {
-        deps_.RemoveStagedAttachment(attachment.StagedId);
+        ids.push_back(attachment.StagedId);
+    } else if (kind == PendingActionKind::CommentAdd) {
+        pendingaction::ParseCommentAwaitStaged(payloadJson, ids);
+    }
+    if (!ids.empty()) {
+        const std::shared_ptr<ISyncCache> cache = deps_.CacheShared();
+        smatchet::sync::RemoveStagedCopiesNoLongerNamed(cache.get(), deps_, ids);
     }
 }
 
@@ -735,7 +762,9 @@ bool PendingActionQueueService::ResolveAmbiguousComment(ISyncCache& cache, ITrac
     if (!alreadyPosted) {
         return false;
     }
-    (void)RetireAlreadyApplied(cache, row, tally);
+    if (RetireAlreadyApplied(cache, row, tally)) {
+        RemoveUploadedCopy(PendingActionKind::CommentAdd, row.PayloadJson); // the files it waited on
+    }
     return true;
 }
 
@@ -776,7 +805,7 @@ bool PendingActionQueueService::ResolveAmbiguousAttachment(ISyncCache& cache, IT
         return false;
     }
     if (RetireAlreadyApplied(cache, row, tally)) {
-        deps_.RemoveStagedAttachment(attachment.StagedId);
+        smatchet::sync::RemoveStagedCopiesNoLongerNamed(&cache, deps_, {attachment.StagedId});
     }
     return true;
 }

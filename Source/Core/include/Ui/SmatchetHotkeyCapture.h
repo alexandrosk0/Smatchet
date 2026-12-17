@@ -49,14 +49,20 @@ bool DrawHotkeyRebindControl(const char* idSuffix, const std::string& display, b
 /// grace covers draw order (the capture widget draws after dispatch runs).
 bool HotkeyCaptureArmedRecently();
 
+/// Marks a capture as armed this frame, for a capture control that is not DrawHotkeyRebindControl
+/// (the Whisper push-to-talk rebind), so dispatchKeybindings stands down while it listens too.
+void NoteHotkeyCaptureArmed();
+
 /// First binding in `bindings` with ANY combo whose parsed form equals
 /// `candidateHotkey`'s, excluding the (selfCommandId, selfArgsJson) row being edited
 /// and any disabled / unparseable binding. Returns the conflicting binding's
 /// CommandId, or "" when the combo is free. Shared conflict check for the editor +
 /// quick-bind popup. Every alternative combo of an action dispatches, so any one of
-/// them colliding is a real conflict.
+/// them colliding is a real conflict. `outArgsJson` (when given) receives that binding's ArgsJson, "" when
+/// free: several rows can share one CommandId (the nine pane.focus rows), so the id alone does not name one.
 std::string FindKeybindingConflict(const std::vector<Keybinding>& bindings, const std::string& candidateHotkey,
-                                   const std::string& selfCommandId, const std::string& selfArgsJson);
+                                   const std::string& selfCommandId, const std::string& selfArgsJson,
+                                   std::string* outArgsJson = nullptr);
 
 /// Take `combo` off every action except (selfCommandId, selfArgsJson), comparing combos the way
 /// FindKeybindingConflict does (so "Shift+Ctrl+J" matches "Ctrl+Shift+J"). Returns how many were removed.
@@ -66,7 +72,8 @@ int RemoveComboFromOtherActions(std::vector<Keybinding>& bindings, const std::st
 /// Whole-table variant for the editor: one pass computing, for EVERY row i, the
 /// first of its combos that collides with another enabled action
 /// (outOffendingCombos[i]) and that action's CommandId (outConflictCommandIds[i]);
-/// both "" when clean. A disabled row never conflicts (it dispatches nothing).
+/// both "" when clean, and (when given) that action's ArgsJson in outConflictArgsJson[i], since rows can share a
+/// CommandId. A disabled row never conflicts (it dispatches nothing).
 /// The editor calls this once per frame instead of a per-row lookup: conflicts
 /// depend on every row's parsed combos, so a per-row scan re-parsed the whole
 /// table for each visible row (~rows x combos string parses per frame against the
@@ -75,7 +82,8 @@ int RemoveComboFromOtherActions(std::vector<Keybinding>& bindings, const std::st
 
 void ComputeKeybindingRowConflicts(const std::vector<Keybinding>& bindings,
                                    std::vector<std::string>& outConflictCommandIds,
-                                   std::vector<std::string>& outOffendingCombos);
+                                   std::vector<std::string>& outOffendingCombos,
+                                   std::vector<std::string>* outConflictArgsJson = nullptr);
 
 /// Small modal owned by SmatchetUI. The toolbar / command-palette "Set shortcut..."
 /// context action calls Open() with a target command id; SmatchetUI calls Draw()

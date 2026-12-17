@@ -183,7 +183,8 @@ void ApplyPostIssueAttachmentStep(ITrackerIssueMutations& client, const std::str
         if (a.AbsPath.empty() && a.StagedId.empty()) {
             continue;
         }
-        const std::string& label = a.AbsPath.empty() ? a.StagedId : a.AbsPath;
+        // A staged file without a path (its copy could not be opened) is named by its file name, never its id.
+        const std::string& label = !a.AbsPath.empty() ? a.AbsPath : (!a.FileName.empty() ? a.FileName : a.StagedId);
         if (!supported) {
             // No queue row: an upload to this backend could never succeed (Lua / bulk import reach this path).
             result.AttachmentFailures.emplace_back(label, "This tracker does not accept attachments from Smatchet.");
@@ -199,7 +200,7 @@ void ApplyPostIssueAttachmentStep(ITrackerIssueMutations& client, const std::str
             // A staged copy that no longer resolves to a file: keep it as a leftover so the user sees it.
             TrackerError missing = TrackerErrorInvalidRequest("The staged file is not available.");
             missing.RequestNotSent = true;
-            AddAttachmentLeftover(result, a, a.StagedId, missing, 0);
+            AddAttachmentLeftover(result, a, label, missing, 0);
             continue;
         }
         if (mayUpload && !mayUpload()) {
@@ -271,7 +272,12 @@ std::string AttachmentFailureSummary(const IssueCreateResult& result) {
         }
         reason = reason.substr(0, cut) + "...";
     }
-    return std::to_string(result.AttachmentFailures.size()) + " attachment(s) not uploaded: " + name + ": " + reason;
+    std::string text =
+        std::to_string(result.AttachmentFailures.size()) + " attachment(s) not uploaded: " + name + ": " + reason;
+    if (result.AttachmentsQueued > 0) {
+        text += " Waiting in the offline queue to be sent: " + std::to_string(result.AttachmentsQueued) + ".";
+    }
+    return text;
 }
 
 namespace IssueCreatePipeline {

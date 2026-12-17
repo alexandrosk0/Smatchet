@@ -11,6 +11,7 @@
 // the full-json door is closed here; the .cpp that defines BuildFieldsPayload includes json.hpp.
 #include <nlohmann/json_fwd.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -53,6 +54,9 @@ struct IssueCreateResult {
     std::vector<AttachmentUploadLeftover> AttachmentLeftovers;
     /// Staged ids of the files that were uploaded; the caller removes their staged copies.
     std::vector<std::string> UploadedStagedIds;
+    /// How many of the files in AttachmentFailures wait in the offline queue to be sent
+    /// (OfflineQueueService::RunLiveCreate queues them); AttachmentFailureSummary says so.
+    std::size_t AttachmentsQueued = 0;
     /** On create: new row. On update: merged ticket written to SQLite when cache is non-null. */
     CachedTicket SeededTicket;
     /// > 0 when the tracker could not be reached and the draft was saved to the offline queue instead

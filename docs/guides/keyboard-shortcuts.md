@@ -18,7 +18,10 @@ its filter box.
   capture widget shows the live combo as you hold modifiers.
 - **On** toggles a binding off without forgetting its combos — an off binding
   never fires but keeps its assignments for when you turn it back on.
-- **Clear** removes **every** combo on the row, leaving the command unbound.
+- **Clear** removes **every** combo on the row, leaving the command unbound (an
+  **Undo** toast puts them back).
+- **Reset** appears on a row that differs from its shipped default and restores
+  just that row.
 - **Reset all to defaults** restores the shipped default set (table below).
 - **System shortcuts**, under the list, shows the fixed keys, grouped by the window that reads them.
 
@@ -30,7 +33,8 @@ physical keystroke from `Ctrl+=` on most layouts and the numeric keypad `+` is a
 third.
 
 - **+ Add** on a row captures another combo and appends it.
-- The **x** beside a chip drops just that combo; the others stay.
+- The **x** beside a chip drops just that combo; the others stay (an **Undo**
+  toast puts it back).
 - **Clear** (in the row's right-hand column) drops all of them at once.
 
 Menus and the command palette show only the **first** combo — their shortcut
@@ -53,14 +57,14 @@ captured combo the command's *only* combo — if the command already has several
 the popup lists them first so you know what you are replacing. Use the Preferences
 editor to add a combo without dropping the others.
 
-## Conflicts are warned, not blocked
+## Conflicts ask before they are written
 
-A combo bound to two commands is flagged inline — the editor shows
-*"conflicts with <other action>"* and the quick-bind popup shows *"Already bound
-to: <other action>"*. The bind is still allowed: Smatchet **warns, it does not
-block**. The last-pressed-wins behaviour is intentional so you can deliberately
-move a combo from one command to another in two steps (bind the new one, the old
-one surfaces as the conflict, then clear it).
+A combo captured in the editor that another action already uses is not written
+yet: the row asks *"<combo> is used by <other action>."* with **Replace** (move
+the combo here, off the other action), **Keep both** (both actions keep it and
+both fire) and **Cancel**. A combo kept on two actions stays flagged inline with
+*"conflicts with <other action>"*. The quick-bind popup shows *"Already bound
+to: <other action>"* with **Replace**, and **Set** keeps both.
 
 A combo that a **fixed key** also uses is flagged the same way, naming the fixed action and where it acts. Both can
 then answer the key, depending on what has the keyboard. The default bindings that share a key on purpose (`Ctrl+S`,
@@ -235,6 +239,7 @@ focus:
 | Long-text editor | `Esc` | Cancel, also with the caret in the text (asks before discarding unsaved changes). Unsaved changes are kept per issue and field, and come back when the editor opens on it again (**Use saved text** drops them) |
 | Long-text editor | `Ctrl+P` | Cycle Edit / Split / Preview |
 | New Issue row / Quick Create description | `Ctrl+P` | Show the rendered preview in place of the box, and back (caret and text kept) |
+| New Issue row / Quick Create description | `@` and a name (Jira) | List people to mention. `Up` / `Down` move, `Enter` or `Tab` insert the highlighted person, `Esc` closes the list only. With nobody listed, `Enter` types a new line; `Ctrl+Enter` always submits |
 | Assistant | `Esc` while a reply is coming in | Stop the reply. The message box keeps the caret and what you typed |
 | Assistant | `Esc` in the message box | Leave the box, keeping the text, and go back to where you were |
 | Offline queue | `Enter` on a **Conflict** (or **Held**) row | Open the merge-conflict resolver |
@@ -266,11 +271,12 @@ Typed text that has not been sent is saved as you type, off the UI thread, in
 Assistant message box and a typed merge resolution), so a restart or a crash does not
 lose it. Sending, saving or choosing **Discard** erases it.
 
-A confirmed action can be taken back from its notification for a few seconds: clearing
-the Assistant conversation, deleting a view, or discarding a conflicted edit in the
-offline queue. The notification has an **Undo**
+Some actions can be taken back from their notification for a few seconds: clearing
+the Assistant conversation, deleting a view, discarding a conflicted edit in the
+offline queue, or removing a shortcut's combos in Preferences (Clear, or a combo's "x"). The notification has an **Undo**
 button, and `Ctrl+Z` does the same while no text field has the caret, no dialog is
-open and no grid pane has the keyboard (a focused grid's `Ctrl+Z` undoes its own edits). Dismissing the notification, or letting it go, makes the action final. Clear is
+open, no shortcut capture is listening (there `Ctrl+Z` is the combo being bound) and no grid pane has the keyboard
+(a focused grid's `Ctrl+Z` undoes its own edits). Dismissing the notification, or letting it go, makes the action final. The Assistant's Clear is
 unavailable while a reply is coming in.
 
 Dragging a side bar or the bottom panel into the edge of the window shows "release to hide";
