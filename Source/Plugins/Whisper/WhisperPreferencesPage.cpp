@@ -302,13 +302,8 @@ void CommitCapturedHotkey(WhisperPlugin& plugin, UiDrawSession& d, WhisperPrefsT
 }
 
 void DrawWhisperHotkey(WhisperPlugin& plugin, UiDrawSession& d, WhisperPrefsTabState& state) {
-    // Hotkey display + Phase E rebind. Button label flips to the
-    // capturing-prompt while the user is binding a new combo. Esc cancels.
-    // Capture completes on the first non-modifier key press, at which point we
-    // snapshot the modifier state, Stringify, and persist. Re-registration of
-    // the global hotkey happens on the next plugin OnStop/OnStart cycle (or at
-    // app restart) — Phase E does not hot-rebind the live hook to keep the
-    // surface tight.
+    // Hotkey display + rebind. The button label flips to the capturing prompt while the user is binding a new
+    // combo; Esc cancels. CommitCapturedHotkey writes an acceptable combo and re-registers the global hook at once.
     if (!d.prefsFilter.ShowSetting("ai_voice.dictation.hotkey")) {
         return;
     }
