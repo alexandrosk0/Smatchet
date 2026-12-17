@@ -181,6 +181,7 @@ sys.stdout.write("\n".join(out).rstrip("\n") + "\n")'
     [[ "$output" != *'bash scripts/dev/bot-pr-exempt.sh'* ]]
     [[ "$output" == *'--no-renames'* ]]
     [[ "$output" == *'git show "origin/$BASE_REF:docs/mirrored-paths.txt"'* ]]
+    [[ "$output" == *'git config --blob "origin/$BASE_REF:.gitmodules"'* ]]
 }
 
 # ---- end to end: run the workflow's decide step against a fixture repo ------
@@ -283,13 +284,34 @@ _run_decide() {
     [ -z "$DECIDE_OUT" ]
 }
 
-# _bump_gitlink — stage an agent-layer gitlink change, as auto-bump does.
-_bump_gitlink() {
-    git -C "$C" update-index --add --cacheinfo "160000,$(git -C "$C" rev-parse HEAD),agent-layer"
+# _layer <file=content>... — a fixture agent-layer repo whose HEAD (the new pin)
+# holds the given files; sets L (its path) and PIN. The base .gitmodules points
+# at it, exactly as the real one points at the public layer.
+_layer() {
+    L="$BATS_TEST_TMPDIR/layer"
+    git init -q -b develop "$L"
+    git -C "$L" config user.email t@t; git -C "$L" config user.name t
+    local kv
+    for kv in "$@"; do
+        mkdir -p "$L/$(dirname "${kv%%=*}")"
+        printf '%s\n' "${kv#*=}" > "$L/${kv%%=*}"
+    done
+    git -C "$L" add -A; git -C "$L" commit -qm pin
+    PIN="$(git -C "$L" rev-parse HEAD)"
+    printf '[submodule "agent-layer"]\n\tpath = agent-layer\n\turl = file://%s\n' "$L" > "$O/.gitmodules"
+    git -C "$O" add .gitmodules; git -C "$O" commit -qm gitmodules
+    git -C "$C" pull -q
 }
 
-@test "e2e: layer bump carrying a base-listed mirrored script -> exempt=true" {
+# _bump_gitlink — stage the agent-layer gitlink move to $PIN, as auto-bump does.
+_bump_gitlink() {
+    mkdir -p "$C/agent-layer"  # unpopulated submodule dir, so `commit -a` keeps the gitlink
+    git -C "$C" update-index --add --cacheinfo "160000,$PIN,agent-layer"
+}
+
+@test "e2e: layer bump carrying a mirrored script identical to the new pin -> exempt=true" {
     _fixture
+    _layer scripts/dev/test-all.sh=runner-v2
     _bump_gitlink
     echo runner-v2 > "$C/scripts/dev/test-all.sh"
     git -C "$C" commit -qam bump
@@ -298,10 +320,58 @@ _bump_gitlink() {
     [ "$DECIDE_OUT" = "exempt=true" ]
 }
 
-@test "e2e: layer bump that also lists a script in its own mirrored-paths.txt -> base list wins, not exempt" {
+@test "e2e: layer bump whose mirrored script differs from the new pin -> not exempt" {
+    # The hand-edit the mirror gate cannot be trusted to catch: the same PR can
+    # edit the mirrored project-config.sh that test-mirrored-paths.sh sources.
     _fixture
+    _layer scripts/dev/test-all.sh=runner-v2
     _bump_gitlink
-    printf 'scripts/dev/test-all.sh\nscripts/dev/test-docs.sh\n' > "$C/docs/mirrored-paths.txt"
+    echo runner-hand-edited > "$C/scripts/dev/test-all.sh"
+    git -C "$C" commit -qam bump
+    _run_decide bot/agent-layer-bump o/r
+    [ "$status" -eq 0 ]
+    [ -z "$DECIDE_OUT" ]
+}
+
+@test "e2e: mirrored script changed without moving the gitlink -> not exempt" {
+    # The base already pins $PIN, so the copy below does match the pin; only
+    # the "the PR moves the gitlink" requirement can refuse it.
+    _fixture
+    _layer scripts/dev/test-all.sh=runner-v2
+    git -C "$O" update-index --add --cacheinfo "160000,$PIN,agent-layer"
+    git -C "$O" commit -qm pin
+    git -C "$C" pull -q
+    mkdir -p "$C/agent-layer"
+    echo runner-v2 > "$C/scripts/dev/test-all.sh"
+    git -C "$C" commit -qam no-bump
+    _run_decide bot/agent-layer-bump o/r
+    [ "$status" -eq 0 ]
+    [ -z "$DECIDE_OUT" ]
+}
+
+@test "e2e: layer bump when the pin cannot be fetched -> not exempt (fail closed)" {
+    _fixture
+    _layer scripts/dev/test-all.sh=runner-v2
+    _bump_gitlink
+    echo runner-v2 > "$C/scripts/dev/test-all.sh"
+    git -C "$C" commit -qam bump
+    rm -rf "$L"
+    _run_decide bot/agent-layer-bump o/r
+    [ "$status" -eq 0 ]
+    [ -z "$DECIDE_OUT" ]
+}
+
+@test "e2e: a bump that widens its own mirrored-paths.txt is judged by the base list" {
+    # The pin holds the widened list and every widened file too, so a step that
+    # read the HEAD list would find all three carried paths identical and exempt.
+    _fixture
+    _layer scripts/dev/test-all.sh=runner-v2 scripts/dev/test-docs.sh=docs-v2 \
+        "docs/mirrored-paths.txt=scripts/dev/test-all.sh
+scripts/dev/test-docs.sh
+docs/mirrored-paths.txt"
+    _bump_gitlink
+    cp "$L/docs/mirrored-paths.txt" "$C/docs/mirrored-paths.txt"
+    echo runner-v2 > "$C/scripts/dev/test-all.sh"
     echo docs-v2 > "$C/scripts/dev/test-docs.sh"
     git -C "$C" commit -qam widen
     _run_decide bot/agent-layer-bump o/r
@@ -315,6 +385,18 @@ _bump_gitlink() {
     git -C "$C" mv Source/a.cpp docs/perf/baselines/x.ci-windows-latest.json
     git -C "$C" commit -qm smuggle
     _run_decide bot/perf-baseline-bump-1 o/r
+    [ "$status" -eq 0 ]
+    [ -z "$DECIDE_OUT" ]
+}
+
+@test "e2e: layer bump whose mirrored script matches the pin's bytes but not its mode -> not exempt" {
+    _fixture
+    _layer scripts/dev/test-all.sh=runner-v2
+    _bump_gitlink
+    echo runner-v2 > "$C/scripts/dev/test-all.sh"
+    chmod +x "$C/scripts/dev/test-all.sh"
+    git -C "$C" commit -qam bump
+    _run_decide bot/agent-layer-bump o/r
     [ "$status" -eq 0 ]
     [ -z "$DECIDE_OUT" ]
 }

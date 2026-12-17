@@ -29,9 +29,11 @@
 #   bot-pr-exempt.sh --selftest
 # <changed-files-file>: one repo-relative path per line (renames: list both the
 # old and the new path, so a rename out of a bot path still counts).
-# <mirrored-paths-file>: the BASE branch's docs/mirrored-paths.txt (`#` comments
-# and blank lines ignored). The layer bump copies each listed file into the same
-# commit, so those exact paths are its own too; absent = gitlink only.
+# <mirrored-paths-file>: the mirrored copies the layer bump may carry besides
+# the gitlink (`#` comments and blank lines ignored); absent = gitlink only. The
+# CALLER vouches for it: doc-validation.yml lists only BASE docs/mirrored-paths.txt
+# entries whose head blob equals the new pin's copy, so a carried file is the
+# reviewed layer file, never a hand edit.
 #
 # Exit: 0 = exempt; 1 = not exempt (run the lints); 2 = usage error.
 #
