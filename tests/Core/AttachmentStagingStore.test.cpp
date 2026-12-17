@@ -164,7 +164,13 @@ TEST_CASE("AttachmentStagingStore: the store cap evicts only unreferenced entrie
     }
     // This session starts now; the cap fits about two entries (file plus staged.json).
     AttachmentStagingStore store(data.Path(), static_cast<std::int64_t>(std::time(nullptr)), Limits(1024, 1300));
-    store.SetReferencedIdsProvider([keptId]() { return std::set<std::string>{keptId}; });
+    // The queues could not be read: nothing may be evicted, so the new file is refused.
+    store.SetReferencedIdsProvider([](std::set<std::string>&) { return false; });
+    CHECK_FALSE(store.StageFromPath(path, StageOrigin::Drop, nullptr).Ok);
+    store.SetReferencedIdsProvider([keptId](std::set<std::string>& out) {
+        out.insert(keptId);
+        return true;
+    });
     const StageResult first = store.StageFromPath(path, StageOrigin::Drop, nullptr);
     REQUIRE(first.Ok);
     std::string p;
@@ -212,6 +218,46 @@ TEST_CASE("AttachmentStagingStore: Resolve stays inside the store and rejects ta
     WriteFile(metaPath, R"({"id":")" + r.StagedId + R"(","fileName":"../../x","size":3,"sha256":")" +
                             std::string(64, 'a') + R"("})");
     CHECK_FALSE(store.Resolve(r.StagedId, p, s));
+}
+
+TEST_CASE("AttachmentStagingStore: OpenVerified serves only the bytes that were staged") {
+    ScopedTempDir data("staging_store_data_");
+    ScopedTempDir src("staging_store_src_");
+    const std::string path = src.File("a.txt");
+    WriteFile(path, "abc");
+    AttachmentStagingStore store(data.Path(), 1000, Limits(1024, 4096));
+    const StageResult r = store.StageFromPath(path, StageOrigin::Drop, nullptr);
+    REQUIRE(r.Ok);
+    CHECK(r.Sha256.size() == 64);
+
+    {
+        smatchet::staging::VerifiedStagedFile file;
+        REQUIRE(store.OpenVerified(r.StagedId, r.SizeBytes, r.Sha256, file));
+        CHECK(file.AbsPath == r.AbsPath);
+        std::ifstream in(file.AbsPath, std::ios::binary); // the uploader opens it by path while it is held
+        CHECK(std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()) == "abc");
+#if defined(_WIN32)
+        std::ofstream writer(file.AbsPath, std::ios::binary | std::ios::in);
+        CHECK_FALSE(writer.is_open());
+#endif
+    }
+    smatchet::staging::VerifiedStagedFile refused;
+    CHECK_FALSE(store.OpenVerified(r.StagedId, r.SizeBytes + 1, r.Sha256, refused));
+    CHECK_FALSE(store.OpenVerified(r.StagedId, r.SizeBytes, std::string(64, '0'), refused));
+
+    // A second name for the same file could be used to change it: refused.
+    std::error_code ec;
+    const std::string other = src.File("other-name.txt");
+    fs::create_hard_link(fs::u8path(r.AbsPath), fs::u8path(other), ec);
+    if (!ec) {
+        CHECK_FALSE(store.OpenVerified(r.StagedId, r.SizeBytes, r.Sha256, refused));
+        fs::remove(fs::u8path(other), ec);
+    }
+
+    // Same size, other bytes: staged.json still agrees, the recorded hash does not.
+    WriteFile(r.AbsPath, "xyz");
+    CHECK_FALSE(store.OpenVerified(r.StagedId, r.SizeBytes, r.Sha256, refused));
+    CHECK(refused.AbsPath.empty());
 }
 
 TEST_CASE("AttachmentStagingStore: the sweep removes old unreferenced entries and leaves the rest") {

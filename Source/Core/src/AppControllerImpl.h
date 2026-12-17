@@ -5,7 +5,8 @@
 // The COLD, sol2-/subsystem-heavy member STORAGE lives here, off the public
 // AppController.h, so the ~100 header includers stop pulling this state (and, after
 // 19c, sol2 itself) into their compile. This header is included ONLY by the
-// AppController*.cpp translation units; it is never part of the public include graph.
+// AppController*.cpp translation units and GridContextDepsAdapter.cpp (a friend, which reaches
+// the staging store below); it is never part of the public include graph.
 // Step 19c: AppController.h no longer includes <sol/sol.hpp> and no longer derives from
 // ILuaBindingHost. The interface implementation + every sol-typed binding method moved
 // HERE onto Impl, which now `public ILuaBindingHost`. Impl holds `AppController& app_`
@@ -13,6 +14,7 @@
 // forwards to the sol-free AppController Lua API for the bodies that stay on AppController.
 
 #include "AppController.h"
+#include "AttachmentStagingStore.h"
 #include "FieldEditPipelineService.h" // UnsentFieldEdits (the edits a quit left unsent, queued after the worker join)
 #include "Interfaces/IAppTicketMutations.h" // UnrunFieldEditJob (a job a quit destroyed unrun, queued after the join)
 #include "ILuaScriptLibraryDeps.h"
@@ -23,7 +25,10 @@
 #include "AppController_LuaTypes.h" // smatchet::lua::ImCmd / ... — uses sol::, so MUST follow ILuaBindingHost.h
 #endif
 
+#include <memory>
 #include <mutex>
+#include <set>
+#include <string>
 #include <vector>
 
 #if defined(SMATCHET_WITH_AI)
@@ -45,6 +50,16 @@ struct AppController::Impl {
     AppController& app_;
 
     explicit Impl(AppController& app) : app_(app) {}
+
+    /// The copies of files the user attached that are not uploaded yet. Set once by WireCoreServices, before any
+    /// worker runs, and destroyed after every worker is joined.
+    std::unique_ptr<smatchet::staging::AttachmentStagingStore> attachmentStaging_;
+    /// Worker. Adds the staged ids the queues refer to. False when they cannot be read in full (no cache, a
+    /// session-only one, one that is damaged, being replaced or not this user-data folder's default): nothing may then
+    /// be deleted.
+    bool CollectStagedReferences(std::set<std::string>& out);
+    /// UI thread, once the cache is open: a worker deletes old staged copies that no queue row refers to.
+    void StartStagedAttachmentSweep();
 
     /// The grid edits a quit left unsent (#2448): stashed by the UI-thread drain, queued by ~AppController after
     /// JoinBackgroundTasks.

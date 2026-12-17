@@ -7,6 +7,7 @@
 #include "Views.h"
 #include "ViewColumnsPure.h"
 #include "ConfigManager.h"
+#include "Config/KeybindingsConfig.h" // BoundHotkeyDisplay
 #include "ConfigSaveWorker.h"
 #include "DataFreshnessCue.h"
 #include "JiraBackendInstancesPure.h"
@@ -473,8 +474,12 @@ void SmatchetUI::drawViewsEditorHeader(ViewsDashboardDrawCtx& ctx) {
 
     // Action buttons on a separate row below the title for a more compact header. The commit action
     // comes first and the destructive one last; the ViewsEditorHeader UI test pins the order.
-    if (SmatchetIconLeadingButton(ICON_FA_ARROWS_ROTATE, "Apply & Sync",
-                                  "Apply changes and sync issues (Ctrl+Enter).")) {
+    // The keys named here are read from the bindings, so a rebind (or an unbound key) shows at once.
+    const std::string applyKey = BoundHotkeyDisplay(d.cfg.Keybindings.Bindings, "view.dashboard.apply");
+    const std::string newViewKey = BoundHotkeyDisplay(d.cfg.Keybindings.Bindings, "view.dashboard.new_view");
+    const std::string applyTip = applyKey.empty() ? std::string("Apply changes and sync issues.")
+                                                  : "Apply changes and sync issues (" + applyKey + ").";
+    if (SmatchetIconLeadingButton(ICON_FA_ARROWS_ROTATE, "Apply & Sync", applyTip.c_str())) {
         ctx.applyAndSync();
     }
     ImGui::SameLine();
@@ -504,7 +509,14 @@ void SmatchetUI::drawViewsEditorHeader(ViewsDashboardDrawCtx& ctx) {
     }
 
     // Sub-row: status / sync hints.
-    ImGui::TextDisabled("Active view  ·  press Ctrl+Enter to apply  ·  Ctrl+N to create a new view");
+    std::string hints = "Active view";
+    if (!applyKey.empty()) {
+        hints += "  ·  press " + applyKey + " to apply";
+    }
+    if (!newViewKey.empty()) {
+        hints += "  ·  " + newViewKey + " to create a new view";
+    }
+    ImGui::TextDisabled("%s", hints.c_str());
     ImGui::Separator();
 }
 
@@ -1631,15 +1643,20 @@ void SmatchetUI::applyPendingViewDelete(AppController& app, UiDrawSession& d) {
                              fallback ? fallback->Id : std::string());
 }
 
-// Window-level keyboard shortcuts: Ctrl+Enter = Apply, Ctrl+N = New. Split out of
-// drawViewsDashboardWindow under the function-size cap; behaviour-identical.
+// Window-level keyboard shortcuts. Ctrl+Enter (Apply & Sync) and Alt+N (new view) are the rebindable
+// view.dashboard.apply / view.dashboard.new_view commands, which dispatchKeybindings runs only while this window
+// had the keyboard on the last frame (Ui/ActionKeysPure.h); they leave a request here, consumed the frame this
+// window draws. The window's part of the key rule is the stamp: it used to read the keys itself, with a loose
+// modifier test that also fired on Ctrl+Shift+N and Ctrl+Alt+Enter, and inside text fields.
 void SmatchetUI::handleViewsDashboardShortcuts(AppController& app, UiDrawSession& d, const ViewDefinition* activeView) {
-    const ImGuiIO& io = ImGui::GetIO();
     if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows | ImGuiFocusedFlags_RootWindow)) {
-        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Enter)) {
-            viewsApplyAndSync(app, d, activeView);
-        } else if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_N)) {
-            viewsCreateNewView(app, d, activeView);
-        }
+        d.viewsDashboardKeyboard.Note(ImGui::GetFrameCount());
+    }
+    if (d.viewsDashboardApplyRequestFrames > 0) {
+        d.viewsDashboardApplyRequestFrames = 0;
+        viewsApplyAndSync(app, d, activeView);
+    } else if (d.viewsDashboardNewRequestFrames > 0) {
+        d.viewsDashboardNewRequestFrames = 0;
+        viewsCreateNewView(app, d, activeView);
     }
 }

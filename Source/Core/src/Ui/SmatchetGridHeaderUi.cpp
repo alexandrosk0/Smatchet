@@ -19,6 +19,7 @@
 #include "IssueDraft.h"
 #include "ProjectResolver.h"
 #include "SmatchetLocalization.h"
+#include "Ui/ActionKeysPure.h"
 #include "Ui/PaneBackendTargetsPure.h"
 #include "Ui/SmatchetIconButtons.h"
 #include "Ui/SmatchetInlineError.h"
@@ -718,6 +719,33 @@ void DrawGridSearchBox(const AppController& app, UiDrawSession& d, GridPane& pan
     }
 }
 
+// The header's Refresh and New Issue buttons. Each hover text ends in the keys of its command, read live so a
+// rebind shows at once.
+bool DrawRefreshViewButton(const std::vector<Keybinding>& bindings) {
+    const bool clicked = SmatchetIconButton(ICON_FA_ARROWS_ROTATE, "Refresh View", nullptr);
+    if (ImGui::IsItemHovered()) {
+        std::string tip = SmatchetLocalization::TranslateSource(
+            "Re-run this view's query and refresh the grid. Only issues that changed are downloaded; Shift+click "
+            "re-downloads everything.");
+        tip = smatchet::ui::WithKeyLine(tip, "Keys: ", BoundHotkeyDisplayAll(bindings, "view.refresh_active", "{}"));
+        tip = smatchet::ui::WithKeyLine(
+            tip, "Download everything: ", BoundHotkeyDisplayAll(bindings, "view.refresh_active", "{\"full\":true}"));
+        ImGui::SetTooltip("%s", tip.c_str());
+    }
+    return clicked;
+}
+
+bool DrawNewIssueButton(const std::vector<Keybinding>& bindings) {
+    const bool clicked = SmatchetIconButton(ICON_FA_PEN_TO_SQUARE, "+ New Issue", nullptr);
+    if (ImGui::IsItemHovered()) {
+        const std::string tip = smatchet::ui::WithKeyLine(
+            SmatchetLocalization::TranslateSource("Create a new issue draft and scroll grid to bottom"),
+            "Keys: ", BoundHotkeyDisplayAll(bindings, "issue.new_draft", "{}"));
+        ImGui::SetTooltip("%s", tip.c_str());
+    }
+    return clicked;
+}
+
 // Left toolbar: new-pane "+", view selector combo, refresh button, search box, sort-by popup.
 void DrawHeaderViewToolbar(AppController& app, UiDrawSession& d, ViewDefinition*& activeViewForGrid,
                            const std::vector<TicketGridColumn>& columns, Views& viewState, bool embedded) {
@@ -787,9 +815,7 @@ void DrawHeaderViewToolbar(AppController& app, UiDrawSession& d, ViewDefinition*
     // separate green "Save View" chip is needed.
     if (activeViewForGrid) {
         ImGui::SameLine();
-        if (SmatchetIconButton(ICON_FA_ARROWS_ROTATE, "Refresh View",
-                               "Re-run this view's query and refresh the grid. Only issues that changed are "
-                               "downloaded; Shift+click re-downloads everything.")) {
+        if (DrawRefreshViewButton(d.cfg.Keybindings.Bindings)) {
             // Shift+click forces the whole-view download (the escape hatch if a cached row looks wrong).
             const bool forceFull = ImGuiEffectiveKeyShift();
             if (pane.focused) {
@@ -1125,8 +1151,7 @@ void DrawHeaderRightChips(AppController& app, UiDrawSession& d, ViewDefinition* 
         // Icon-only "compose new issue" button (FA pen-to-square). Falls back to the
         // "+ New Issue" text label when the FA font is missing and keeps the hover
         // tooltip in both paths (Pillar 4 — never a naked unlabelled glyph).
-        if (SmatchetIconButton(ICON_FA_PEN_TO_SQUARE, "+ New Issue",
-                               "Create a new issue draft and scroll grid to bottom")) {
+        if (DrawNewIssueButton(d.cfg.Keybindings.Bindings)) {
             const GridPane& clickPane = d.pane();
             if (clickPane.focused) {
                 StartNewIssueDraft(app, d, activeViewForGrid, tickets);

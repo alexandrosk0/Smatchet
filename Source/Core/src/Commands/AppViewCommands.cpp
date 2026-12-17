@@ -152,6 +152,109 @@ void RegisterQuickCreateOpen(CommandRegistry& reg, IMainThreadPoster& app) {
     reg.Register(std::move(c));
 }
 
+// The app-wide action keys' commands (INPUT_UX_AUDIT.md #148, #149, #151). Each one latches a request the
+// owning window consumes when it next draws, and refuses up front when there is nothing to do (no unsaved change,
+// no Views dashboard on screen), so a CLI, MCP or Lua caller is told. A request whose window does not draw within
+// UiDrawSession::kActionRequestFrames (a grid pane hidden behind another tab) expires unused.
+// Whether a KEY PRESS may run them is SmatchetUI::dispatchKeybindings' decision (Ui/ActionKeysPure.h).
+Command MakeActionKeyCommand(const char* name, const char* category, const char* summary) {
+    Command c;
+    c.Name = name;
+    c.Category = category;
+    c.Summary = summary;
+    c.Destructive = false;
+    c.Idempotent = true;
+    c.AsyncSafe = true;
+    return c;
+}
+
+bool HasUnsavedView(const UiDrawSession& d) { return d.viewsDirty; }
+
+// The desktop window's show flag says nothing about the mobile shell, which draws the same dashboard as its Views
+// page.
+bool ViewsDashboardOnScreen(const UiDrawSession& d) {
+    return d.effectiveUiMode == EffectiveUiMode::Mobile ? d.mobilePage == MobilePage::Views : d.showViewsDashboard;
+}
+
+CommandResult RequestFrames(IMainThreadPoster& app, int UiDrawSession::* latch,
+                            bool (*precondition)(const UiDrawSession&), const char* refusal) {
+    return RunOnUiThreadAsCommandResult(app, [latch, precondition, refusal]() {
+        if (!precondition(g_ui)) {
+            return CommandResult::Failure(ErrorCode::HandlerError, refusal);
+        }
+        g_ui.*latch = UiDrawSession::kActionRequestFrames;
+        return CommandResult::Success({{"requested", true}});
+    });
+}
+
+void RegisterActionKeyCommands(CommandRegistry& reg, IMainThreadPoster& app) {
+    {
+        Command c = MakeActionKeyCommand("issue.new_draft", "issue",
+                                         "Start a new-issue draft row in the focused grid pane, as the + New Issue "
+                                         "button does (Ctrl+N). Refused in read-only mode.");
+        c.Handler = [&app](const nlohmann::json& /*args*/, const CommandContext& /*ctx*/) {
+            return RunOnUiThreadAsCommandResult(app, []() {
+                if (g_ui.cfg.ReadOnlyMode) {
+                    return CommandResult::Failure(ErrorCode::HandlerError,
+                                                  "Read-only mode is on: a new issue cannot be drafted.",
+                                                  "Turn Read-Only Mode off first.");
+                }
+                if (g_ui.focusedPaneId.empty()) {
+                    return CommandResult::Failure(ErrorCode::HandlerError, "No grid pane is focused.");
+                }
+                // The grid's own deferred-action path: the host starts the draft after the focused pane's
+                // view and tracker are the live ones (the same hand-off the button uses for an unfocused pane).
+                g_ui.paneDeferredActionPaneId = g_ui.focusedPaneId;
+                g_ui.paneDeferredActionKind = UiDrawSession::PaneDeferredActionKind::NewIssueDraft;
+                return CommandResult::Success({{"requested", true}});
+            });
+        };
+        reg.Register(std::move(c));
+    }
+    {
+        Command c = MakeActionKeyCommand("view.save_active", "view",
+                                         "Save the active view's unsaved query change (the unsaved-query strip's "
+                                         "Save button, Ctrl+S). Refused when there is no unsaved change.");
+        c.Handler = [&app](const nlohmann::json& /*args*/, const CommandContext& /*ctx*/) {
+            return RequestFrames(app, &UiDrawSession::viewSaveRequestFrames, &HasUnsavedView,
+                                 "The active view has no unsaved query change.");
+        };
+        reg.Register(std::move(c));
+    }
+    {
+        Command c = MakeActionKeyCommand("view.save_as_new", "view",
+                                         "Open the Save as new view dialog for the active view's unsaved query "
+                                         "change (the strip's Save as new... button, Ctrl+Shift+S). Refused when "
+                                         "there is no unsaved change.");
+        c.Handler = [&app](const nlohmann::json& /*args*/, const CommandContext& /*ctx*/) {
+            return RequestFrames(app, &UiDrawSession::viewSaveAsRequestFrames, &HasUnsavedView,
+                                 "The active view has no unsaved query change.");
+        };
+        reg.Register(std::move(c));
+    }
+    {
+        Command c = MakeActionKeyCommand("view.dashboard.new_view", "view",
+                                         "Create a new saved view from the Views dashboard (Alt+N). Refused while "
+                                         "the Views dashboard is closed.");
+        c.Idempotent = false;
+        c.Handler = [&app](const nlohmann::json& /*args*/, const CommandContext& /*ctx*/) {
+            return RequestFrames(app, &UiDrawSession::viewsDashboardNewRequestFrames, &ViewsDashboardOnScreen,
+                                 "The Views dashboard is not open.");
+        };
+        reg.Register(std::move(c));
+    }
+    {
+        Command c = MakeActionKeyCommand("view.dashboard.apply", "view",
+                                         "Apply the Views dashboard's edits to the active view and sync (the Apply "
+                                         "& Sync button, Ctrl+Enter). Refused while the dashboard is closed.");
+        c.Handler = [&app](const nlohmann::json& /*args*/, const CommandContext& /*ctx*/) {
+            return RequestFrames(app, &UiDrawSession::viewsDashboardApplyRequestFrames, &ViewsDashboardOnScreen,
+                                 "The Views dashboard is not open.");
+        };
+        reg.Register(std::move(c));
+    }
+}
+
 } // namespace
 
 void RegisterAppViewCommands(CommandRegistry& reg, IMainThreadPoster& app) {
@@ -164,6 +267,7 @@ void RegisterAppViewCommands(CommandRegistry& reg, IMainThreadPoster& app) {
     RegisterPanel(reg, app, "view.sidebar.secondary", "secondary side bar", "Secondary Side Bar",
                   "view.toggle.secondary_side_bar", ViewSlot::SecondarySideBar);
     RegisterPanel(reg, app, "view.panel.bottom", "bottom panel", "Panel", "view.toggle.panel", ViewSlot::BottomPanel);
+    RegisterActionKeyCommands(reg, app);
 
 #if defined(SMATCHET_WITH_AI)
     {

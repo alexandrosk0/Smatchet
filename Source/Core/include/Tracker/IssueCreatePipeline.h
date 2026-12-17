@@ -12,6 +12,7 @@
 #include <nlohmann/json_fwd.hpp>
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -23,6 +24,9 @@ class ISyncCache;
 struct AttachmentUploadLeftover {
     StagedAttachment Attachment;
     TrackerError Error;
+    /// When the failed upload was started (0: it was not). The check for a file that landed although its reply was
+    /// lost looks from here, so it must never be a later time.
+    std::int64_t StartedAtSec = 0;
 };
 
 /**
@@ -115,10 +119,14 @@ CachedTicket SeedCachedTicketFromDraft(const IssueDraft& draft, const std::vecto
  * `ConfigManager::NormalizeViewsBackendKey` output; ignored when `cache` is null).
  * Attachment failures do NOT flip `Ok` to false when the issue was created - they are
  * reported in `AttachmentFailures` so callers can choose to retry or warn.
+ *
+ * `mayUpload`, when set, is asked before each attachment upload; once it says no, the remaining files are
+ * reported as leftovers that were never sent.
  */
 IssueCreateResult Run(ITrackerIssueMutations& client, ISyncCache* cache, const std::string& cacheBackendKey,
                       const IssueDraft& draft, const RequiredFieldSet& required,
-                      const std::vector<TrackerField>& catalog);
+                      const std::vector<TrackerField>& catalog,
+                      const std::function<bool()>& mayUpload = std::function<bool()>());
 
 } // namespace IssueCreatePipeline
 

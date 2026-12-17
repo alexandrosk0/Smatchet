@@ -61,6 +61,9 @@ class SmatchetToastManager {
     // undo only when no text field (a plain input, or an editor widget that sets io.WantTextInput while
     // it is drawn) and no modal has the keyboard, and no focused grid claimed the press (ClaimUndoShortcut).
     void ResolveUndoShortcut();
+    // A check that, while it returns true, holds the toast's Ctrl+Z: the shortcut capture registers one, so a
+    // Ctrl+Z pressed to bind it is not also an undo. Null (the default) holds nothing.
+    static void SetUndoShortcutBlocker(bool (*blocker)());
     // The focused grid handled this frame's Ctrl+Z itself (it undid, or reported there is nothing to undo, in
     // its own pane): the end-of-frame hook then leaves every toast's undo alone, so the chord never takes back
     // another pane's or surface's action. Cleared by the hook on every frame.

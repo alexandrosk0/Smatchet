@@ -1,10 +1,14 @@
 #include "PendingActionPolicyPure.h"
 
+#include "AttachmentCachePure.h"
+#include "AttachmentStagingPure.h"
 #include "Json/BoundedJsonParse.h"
 #include "JsonParseUtil.h"
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
+#include <limits>
 #include <cstddef>
 #include <utility>
 
@@ -52,7 +56,7 @@ bool ParsePayloadObject(const std::string& json, nlohmann::json& out) {
 // The WorklogAdd payload keys and the fields they carry: the one mapping both directions use.
 struct WorklogField {
     const char* Key;
-    std::string WorklogActionPayload::*Member;
+    std::string WorklogActionPayload::* Member;
 };
 const WorklogField kWorklogFields[] = {
     {"timeSpent", &WorklogActionPayload::TimeSpent},
@@ -62,9 +66,30 @@ const WorklogField kWorklogFields[] = {
     {"started", &WorklogActionPayload::Started},
 };
 
+// A non-negative integer member.
+bool ReadUnsigned(const nlohmann::json& object, const char* key, std::uint64_t& out) {
+    const auto it = object.find(key);
+    if (it == object.end() || !it->is_number_unsigned()) {
+        return false;
+    }
+    out = it->get<std::uint64_t>();
+    return true;
+}
+
+// The time an action was queued; 0 when it is missing, negative or out of range, so arithmetic on it is safe.
+std::int64_t ReadCreatedSec(const nlohmann::json& object) {
+    std::uint64_t value = 0;
+    const auto max = static_cast<std::uint64_t>((std::numeric_limits<std::int64_t>::max)());
+    return ReadUnsigned(object, "created", value) && value <= max ? static_cast<std::int64_t>(value) : 0;
+}
+
 } // namespace
 
 const char* StateAfterFailedSend(PendingActionKind kind, const TrackerError& error) {
+    if (kind == PendingActionKind::AttachmentAdd && error.Kind == TrackerErrorKind::Cancelled) {
+        // The app is closing: no one refused the file, so it goes out after the next start.
+        return error.ProvablyNotApplied() ? PendingActionState::kPending : PendingActionState::kAmbiguous;
+    }
     if (!error.IsRetryable()) {
         return "";
     }
@@ -79,6 +104,11 @@ std::int64_t SendingClaimLeaseSec(std::int64_t trackerOverallTimeoutMs) {
     const std::int64_t seconds = trackerOverallTimeoutMs / 1000;
     const std::int64_t lease = 2 * seconds + 60;
     return lease < kMinLeaseSec ? kMinLeaseSec : (lease > kMaxSendingClaimLeaseSec ? kMaxSendingClaimLeaseSec : lease);
+}
+
+std::int64_t AttachmentClaimLeaseSec(std::int64_t uploadTimeoutMs, std::int64_t trackerOverallTimeoutMs) {
+    const std::int64_t uploadSec = uploadTimeoutMs > 0 ? uploadTimeoutMs / 1000 : 0;
+    return std::min<std::int64_t>(uploadSec + SendingClaimLeaseSec(trackerOverallTimeoutMs), kMaxSendingClaimLeaseSec);
 }
 
 bool IsForeignLiveClaim(const PendingActionRecord& record, std::int64_t nowSec, std::int64_t leaseSec) {
@@ -132,11 +162,92 @@ bool CommentAlreadyPosted(const std::vector<TrackerIssueComment>& fetched, const
     return false;
 }
 
-std::string BuildCommentActionPayload(const std::string& body, std::int64_t createdAtSec) {
+std::string BuildCommentActionPayload(const std::string& body, std::int64_t createdAtSec,
+                                      const std::vector<std::string>& awaitStagedIds) {
     nlohmann::json payload = nlohmann::json::object();
     payload["body"] = body;
     payload["created"] = createdAtSec;
+    if (!awaitStagedIds.empty()) {
+        payload["awaitStaged"] = awaitStagedIds;
+    }
     return DumpPayload(payload);
+}
+
+bool ParseCommentAwaitStaged(const std::string& json, std::vector<std::string>& outIds) {
+    nlohmann::json parsed;
+    if (!ParsePayloadObject(json, parsed)) {
+        return false;
+    }
+    std::vector<std::string> ids;
+    const auto list = parsed.find("awaitStaged");
+    if (list != parsed.end()) {
+        if (!list->is_array()) {
+            return false;
+        }
+        for (const nlohmann::json& item : *list) {
+            if (!item.is_string() || !smatchet::staging::IsStagedId(item.get_ref<const std::string&>())) {
+                return false;
+            }
+            ids.push_back(item.get<std::string>());
+        }
+    }
+    outIds = std::move(ids);
+    return true;
+}
+
+bool CommentWaitsForAttachments(const std::vector<std::string>& awaitIds,
+                                const std::vector<PendingActionRecord>& liveRows, const std::string& backendKey) {
+    if (awaitIds.empty()) {
+        return false;
+    }
+    return std::any_of(liveRows.begin(), liveRows.end(), [&](const PendingActionRecord& row) {
+        if (row.BackendKey != backendKey || row.Kind != PendingActionKindWire(PendingActionKind::AttachmentAdd) ||
+            row.State == PendingActionState::kNeedsReview) {
+            return false;
+        }
+        AttachmentActionPayload attachment;
+        return ParseAttachmentActionPayload(row.PayloadJson, attachment) &&
+               std::find(awaitIds.begin(), awaitIds.end(), attachment.StagedId) != awaitIds.end();
+    });
+}
+
+// SMATCHET_DEVIATION(rule=duplication; reason=a run of json member assignments token-matches FieldCatalogCache.cpp; unrelated records, a shared helper would couple them; owner=sync; revisit=if a declarative struct-to-json helper lands)
+std::string BuildAttachmentActionPayload(const AttachmentActionPayload& attachment) {
+    nlohmann::json payload = nlohmann::json::object();
+    payload["stagedId"] = attachment.StagedId;
+    payload["fileName"] = attachment.FileName;
+    payload["size"] = attachment.SizeBytes;
+    payload["sha256"] = attachment.Sha256;
+    payload["created"] = attachment.CreatedAtSec;
+    return DumpPayload(payload);
+}
+
+bool ParseAttachmentActionPayload(const std::string& json, AttachmentActionPayload& out) {
+    nlohmann::json parsed;
+    if (!ParsePayloadObject(json, parsed)) {
+        return false;
+    }
+    AttachmentActionPayload attachment;
+    attachment.StagedId = JsonStringFieldOr(parsed, "stagedId");
+    attachment.FileName = JsonStringFieldOr(parsed, "fileName");
+    attachment.Sha256 = JsonStringFieldOr(parsed, "sha256");
+    if (!smatchet::staging::IsStagedId(attachment.StagedId) || attachment.FileName.empty() ||
+        !smatchet::staging::IsSha256Hex(attachment.Sha256) || !ReadUnsigned(parsed, "size", attachment.SizeBytes)) {
+        return false;
+    }
+    attachment.CreatedAtSec = ReadCreatedSec(parsed);
+    out = std::move(attachment);
+    return true;
+}
+
+bool AttachmentAlreadyUploaded(const std::vector<TrackerIssueAttachment>& listed,
+                               const AttachmentActionPayload& attachment) {
+    const std::string wanted = smatchet::attachments::SanitizeFileName(attachment.FileName);
+    return std::any_of(listed.begin(), listed.end(), [&](const TrackerIssueAttachment& a) {
+        return a.SizeBytes == attachment.SizeBytes &&
+               a.CreatedAtSec >= attachment.CreatedAtSec - kCommentDedupeWindowSec &&
+               smatchet::attachments::SanitizeFileName(a.FileName) == wanted;
+    });
 }
 
 bool ParseCommentActionPayload(const std::string& json, std::string& outBody, std::int64_t& outCreatedAtSec) {
@@ -148,9 +259,8 @@ bool ParseCommentActionPayload(const std::string& json, std::string& outBody, st
     if (body.empty()) {
         return false;
     }
-    const auto created = parsed.find("created");
     outBody = std::move(body);
-    outCreatedAtSec = created != parsed.end() && created->is_number_integer() ? created->get<std::int64_t>() : 0;
+    outCreatedAtSec = ReadCreatedSec(parsed);
     return true;
 }
 

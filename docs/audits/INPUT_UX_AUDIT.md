@@ -1765,9 +1765,9 @@ Re-derived on 2026-12-06 against `origin/develop` 1c877f693 by reading the code 
 
 | | Done | Partly | Open |
 |---|---:|---:|---:|
-| All 159 findings | 100 | 17 | 42 |
+| All 159 findings | 109 | 16 | 34 |
 
-The 2026-12-14 supplement added #143 to #159 (§ 7.14). #143 to #146 (the tab keys) are Done, from `docs/plans/active/tab-keys-wave.md`; #154 to #156 are Done (`docs/plans/shipped/input-ux-grid-edit-keys.md`); #159 is Partly (File > Exit and the Edit menu are in; the New Issue and Save items follow the `global-action-keys` plan, which adds their commands); the other 9 are Open and share one debt entry, `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md`. The other Done and Partly counts are as re-derived on 2026-12-06.
+The 2026-12-14 supplement added #143 to #159 (§ 7.14). #143 to #146 (the tab keys) are Done, from `docs/plans/active/tab-keys-wave.md`; #154 to #156 are Done (`docs/plans/shipped/input-ux-grid-edit-keys.md`); #147 to #151, #157 and #159 are Done, from the `global-action-keys` plan (#159's Exit and Edit menu shipped with `docs/plans/input-ux-menu-edit-items.md`, its New Issue and Save items with the commands of this plan); #152, #153 and #158 are Open and share one debt entry, `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md`. The other Done and Partly counts are as re-derived on 2026-12-06.
 
 Not done yet, by owner:
 
@@ -1791,8 +1791,6 @@ Not done yet, by owner:
 | #57 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #64 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #70 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #78 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #81 | Open | `docs/self-improvement/categories/debt/2026-11-22-dialog-contract-deferred.md` |
 | #85 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #90 | Partly | `docs/self-improvement/categories/debt/2026-11-22-drafts-undo-deferred.md` and `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #91 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
@@ -1822,16 +1820,9 @@ Not done yet, by owner:
 | #139 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #140 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #142 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #147 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
-| #148 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
-| #149 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
-| #150 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
-| #151 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
 | #152 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
 | #153 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
-| #157 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
 | #158 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
-| #159 | Partly | The `global-action-keys` plan (the New Issue and Save menu items; Exit, Undo, Redo, Cut, Copy, Paste and Select All shipped with `docs/plans/input-ux-menu-edit-items.md`) and `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
 
 Closed on 2026-12-06 by the clean-up PR (#2660): #53 (a filled field loses its missing mark and the banner shrinks to the fields still empty), #58 (Quick Create says which of summary and project is missing, on the disabled button and on a blocked key), #59 (shortcut-guide rows for the new issue row and Quick Create), #121 (the toolbar editor asks before discarding edits).
 Closed on 2026-12-08 by the command-palette PR (#2665): #17 (an argument form whose fields are hinted by each parameter's description, with combos for enum and true/false values, Back to the list and a Run that says which values are missing), #18 (an outside click closes the palette unless the form holds entered values), #19 (Up/Down wrap, PageUp/PageDown and Ctrl+Home/Ctrl+End move through the list), #21 (an empty result says so and offers to search all commands), #22 (a plain Enter on a destructive row explains that Shift is needed), #25 (the list is grouped into Recent and All commands).
@@ -1840,3 +1831,4 @@ Closed on 2026-12-11 by the first-run PR: #76 (a primary Connect button tests th
 Closed on 2026-12-11 by the executable-path PR: #82 and #128 (the p4 and p4vc rows get Browse, a path with a folder is checked for the file, and for p4 a worker runs `p4 -V` and shows "p4 found" with its version line or why it did not run; the trimming and shape checks and the AI URL check had shipped in #2441).
 Closed on 2026-12-11 by the palette launcher and view switcher PR: #23 (the menu-bar command box is a launcher with no text of its own, so the query is only ever in the palette's search box; `SetFilterText` already rebuilt the stale list), #65 (a **Switch to View...** palette scope, `view.switcher`, lists the views by name and switches through `view.activate`, which now asks before losing unapplied Views-editor edits as `view.next` does; Up/Down pick a row in the views sidebar search and Enter opens it; the header view picker already had a search row and `view.next` / `view.previous` already had `Ctrl+PageDown` / `Ctrl+PageUp`).
 Closed on 2026-12-14 by the keyboard remainders PR: #71 (the sort rules are a keyboard list: `ui.list.*` move and remove a rule, **+ Add Sort Rule** is a filter list, `grid.sort.edit` opens the popup, and column headers say what a click and Shift+click do), #119 (the toolbar command list and the Keybindings *Add shortcut* popup are the shared filter list: type, Up/Down, Enter), #138 (`grid.column.move_left` / `move_right` / `narrow` / `widen`; the panels half shipped earlier).
+Closed on 2026-12-17 by the shortcut-capture PR: #78 (a captured combo another action uses is held with Replace / Keep both / Cancel before anything is written, a row that differs from its default gets its own Reset, and Clear and a combo's "x" show an Undo toast), #81 (the push-to-talk capture uses the shared capture: a bare key or Shift alone is refused with the reason while capture stays armed, and a combo a Shortcuts action uses is named, since push-to-talk then takes it).

@@ -1,8 +1,9 @@
 # Plan — Input UX: remaining Preferences findings (#76, #78, #81, #82, #83)
+<!-- plan-date: 2026-12-12 -->
 
 > **Slug**: `input-ux-prefs-remainders` (matches this file's basename without `.md`).
 >
-> **Status**: `active`
+> **Status**: `shipped`
 >
 > **Mandatory rules cross-link**: see `AGENTS.md` § Project rules § Plan location, § Plan-doc safety, § Plan revision after implementation, § Plan stress-test, § Plan template, § Plan-doc perf-gate section.
 
@@ -219,6 +220,15 @@ and `docs/self-improvement/categories/` for stray references to anything deferre
   verified pin and the close guard is not up), disabled Connect / Test connection with a tooltip naming the blank
   field, "Credentials changed since last test" line, "Skip for now (read-only)" session flag lifting the menu lock
   while tracker-backed menu items stay greyed out on `BackendHasBeenReachable`.
+- **PR 2 — shortcut capture (#78, #81).** A captured combo another action uses is held with Replace / Keep both /
+  Cancel before anything is written; a row that differs from its default gets its own Reset; Clear and a combo's "x"
+  push an Undo toast (the undo drops the row's armed capture when it changes the row). The push-to-talk capture uses
+  the shared capture: a bare key or Shift alone is refused with the reason while capture stays armed, and a combo a
+  Shortcuts action uses is named. Ctrl+Z pressed while a capture is armed is captured, not sent to the toast Undo
+  (`SmatchetToast::SetUndoShortcutBlocker`, set by the hotkey capture).
+- **PR 3 — executable paths (#82, #128), #2726.** The p4 and p4vc rows get Browse; a path with a folder is checked
+  for the file, and for p4 a worker runs `p4 -V` and shows "p4 found" with its version line or why it did not run.
+  The check skips an unset row (empty, or the `p4` / `p4vc` defaults) and only runs `-V` on a file whose stem is p4.
 
 ## Deviations from plan
 - `grill-with-docs` stress-test run at implementation time: no CONTEXT / ADR / leaf `AGENTS.md` names the first-run
@@ -229,10 +239,18 @@ and `docs/self-improvement/categories/` for stray references to anything deferre
   this plan); filed as `docs/self-improvement/categories/debt/2026-12-11-skip-setup-hotkeys-reach-tracker-commands.md`.
 - `ConnectSavesOnlyTheVerifiedCredentials` reads the save off a staged inherit-list edit with reachability latched,
   instead of the first-run unlock: the unlock starts a backend re-sync, which wedged the suite with no tracker.
+- PR 2: the toast Undo shortcut is blocked through a callback the hotkey capture registers, rather than the toast
+  calling the capture, so the unit-test target links without the capture TU. Missing bucket-E cases (Ctrl+Z while
+  armed, Undo dropping an armed capture, among others) are filed in
+  `docs/self-improvement/categories/debt/2026-12-11-shortcut-capture-follow-ups.md`.
+- PR 3: Browse side effects, the verdict-vs-field mismatch, the 120 s probe timeout and localization are filed in
+  `docs/self-improvement/categories/debt/2026-12-11-p4-path-row-follow-ups.md`.
 
 ## Verification (actual)
 - PR 1: unit rig `*FirstMissing*,*FirstRunMenu*,*NeedsSetup*,*Fingerprint*,*VerifiedSave*` 14 cases / 269 assertions
   pass; bucket-E `scripts/dev/test-ui-tracker-first-run-setup.sh` (see the PR body for the run).
+- PR 2: unit rig 1578 assertions pass; Keybindings bucket-E 10/10 pass; UI build OK.
+- PR 3: unit rig passes; AnnotatePrefs bucket-E 3/3 pass; UI build OK.
 
 ## Archive (post-ship — DO IN THIS PR, never a follow-up)
 1. *flip the § Status header to `shipped`,*

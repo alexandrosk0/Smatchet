@@ -42,7 +42,7 @@ const ExpectedBinding kExpectedDefaults[] = {
     {{"Ctrl+,"}, "view.toggle.preferences", "{\"action\":\"show\"}"},
     {{"Ctrl+Alt+D"}, "app.dock_debug.toggle", "{}"},
     {{"F11"}, "app.fullscreen.toggle", "{}"},
-    {{"Ctrl+Shift+P"}, "ui.command_palette", "{}"},
+    {{"Ctrl+Shift+P", "Ctrl+K"}, "ui.command_palette", "{}"},
     {{"Ctrl+Shift+B"}, "app.bug_report.open", "{}"},
     // Menu-bar shortcuts wired by keybindings-menu-shortcuts-fix.md.
     // Zoom carries alias combos (docs/plans/keybindings-multi-combo.md): "Ctrl and +"
@@ -51,7 +51,7 @@ const ExpectedBinding kExpectedDefaults[] = {
     {{"Ctrl+=", "Ctrl+Shift+=", "Ctrl+NumAdd", "Ctrl+MouseWheelUp"}, "ui.zoom.in", "{}"},
     {{"Ctrl+-", "Ctrl+NumSubtract", "Ctrl+MouseWheelDown"}, "ui.zoom.out", "{}"},
     {{"Ctrl+0", "Ctrl+Num0"}, "ui.zoom.reset", "{}"},
-    {{"Ctrl+Shift+V"}, "ui.open_view", "{}"},
+    // ui.open_view has no default key: Ctrl+Shift+V pastes as plain text in every text field.
     {{"Ctrl+Shift+G"}, "grid.clear_selection", "{}"},
     // Grid search focus (input UX audit #60); seeded into existing configs via
     // migrated_grid_search_focus_hotkey_v1.
@@ -102,6 +102,15 @@ const ExpectedBinding kExpectedDefaults[] = {
     {{"Alt+-"}, "grid.column.narrow", "{}"},
     {{"Alt+="}, "grid.column.widen", "{}"},
     {{"Shift+Alt+S"}, "grid.sort.edit", "{}"},
+    // App-wide action keys (INPUT_UX_AUDIT.md #147-#151, #157); seeded into existing configs via
+    // migrated_global_keys_v1.
+    {{"F5", "Ctrl+R"}, "view.refresh_active", "{}"},
+    {{"Ctrl+Shift+R", "Ctrl+F5"}, "view.refresh_active", "{\"full\":true}"},
+    {{"Ctrl+N"}, "issue.new_draft", "{}"},
+    {{"Ctrl+S"}, "view.save_active", "{}"},
+    {{"Ctrl+Shift+S"}, "view.save_as_new", "{}"},
+    {{"Alt+N"}, "view.dashboard.new_view", "{}"},
+    {{"Ctrl+Enter"}, "view.dashboard.apply", "{}"},
 };
 
 } // namespace
@@ -637,4 +646,83 @@ TEST_CASE("RepairSeededChordCollisions compares combos as exact strings") {
 
     CHECK(RepairSeededChordCollisions(kb, defaults, {"ui.zoom.in"}, nullptr) == 0);
     CHECK(kb.Bindings[0].Hotkeys == std::vector<std::string>{"Ctrl+Shift+="});
+}
+
+// INPUT_UX_AUDIT #78: the per-row Reset shows only where a row drifted from its built-in default, and
+// restores just that row; the Undo of Clear / "x" puts the removed combos back.
+TEST_CASE("FindDefaultBinding: built-in actions resolve, user-added rows do not") {
+    const KeybindingsConfig defaults = KeybindingsConfig::Defaults();
+    REQUIRE(!defaults.Bindings.empty());
+    const Keybinding& first = defaults.Bindings.front();
+    const Keybinding* found = FindDefaultBinding(first.CommandId, first.ArgsJson);
+    REQUIRE(found != nullptr);
+    CHECK(found->Hotkeys == first.Hotkeys);
+    CHECK(FindDefaultBinding("no.such.command", "{}") == nullptr);
+    CHECK(FindDefaultBinding(first.CommandId, "{\"never\":\"used\"}") == nullptr); // args are part of the key
+}
+
+TEST_CASE("KeybindingDiffersFromDefault and ResetKeybindingToDefault") {
+    const KeybindingsConfig defaults = KeybindingsConfig::Defaults();
+    const int zoomIn = defaults.FindBindingIndex("ui.zoom.in", "{}");
+    REQUIRE(zoomIn >= 0);
+    const Keybinding def = defaults.Bindings[static_cast<std::size_t>(zoomIn)];
+    Keybinding row = def;
+    CHECK_FALSE(KeybindingDiffersFromDefault(row));
+
+    // Same combos in another order still match the default.
+    REQUIRE(row.Hotkeys.size() > 1);
+    std::swap(row.Hotkeys.front(), row.Hotkeys.back());
+    CHECK(row.Hotkeys != def.Hotkeys);
+    CHECK_FALSE(KeybindingDiffersFromDefault(row));
+
+    row.Hotkeys.push_back("Ctrl+Alt+Shift+F9");
+    CHECK(KeybindingDiffersFromDefault(row));
+    CHECK(ResetKeybindingToDefault(row));
+    CHECK(row.Hotkeys == def.Hotkeys);
+    CHECK_FALSE(KeybindingDiffersFromDefault(row));
+
+    row.Enabled = !def.Enabled;
+    CHECK(KeybindingDiffersFromDefault(row));
+    CHECK(ResetKeybindingToDefault(row));
+    CHECK(row.Enabled == def.Enabled);
+
+    row.Hotkeys.clear();
+    CHECK(KeybindingDiffersFromDefault(row)); // a cleared default row offers Reset
+
+    Keybinding custom;
+    custom.CommandId = "no.such.command";
+    custom.Hotkeys.push_back("Ctrl+F9");
+    CHECK_FALSE(KeybindingDiffersFromDefault(custom)); // no default, no Reset
+    CHECK_FALSE(ResetKeybindingToDefault(custom));
+    CHECK(custom.Hotkeys.size() == 1);
+
+    // Rows that share a command id resolve by their args.
+    const Keybinding* tab3 = FindDefaultBinding("pane.focus", "{\"index\":3}");
+    const Keybinding* lastTab = FindDefaultBinding("pane.focus", "{\"last\":true}");
+    REQUIRE(tab3 != nullptr);
+    REQUIRE(lastTab != nullptr);
+    CHECK(tab3->PrimaryHotkey() == "Ctrl+3");
+    CHECK(lastTab->PrimaryHotkey() == "Ctrl+9");
+}
+
+TEST_CASE("RestoreRemovedHotkeys: whole set back in order, or the missing combos when the row moved on") {
+    Keybinding row;
+    row.CommandId = "ui.zoom.in";
+    const std::vector<std::string> before = {"Ctrl+=", "Ctrl+Shift+=", "Ctrl+NumAdd"};
+
+    // Undo of an "x" on the middle chip: the row still holds exactly what the removal left.
+    row.Hotkeys = {"Ctrl+=", "Ctrl+NumAdd"};
+    CHECK(RestoreRemovedHotkeys(row, before, row.Hotkeys));
+    CHECK(row.Hotkeys == before);
+
+    // Undo of Clear after the user added a combo meanwhile: the removed ones come back, nothing is lost.
+    row.Hotkeys = {"Ctrl+F9"};
+    CHECK(RestoreRemovedHotkeys(row, before, std::vector<std::string>()));
+    CHECK(row.Hotkeys.size() == 4);
+    CHECK(row.Hotkeys.front() == "Ctrl+F9");
+    CHECK(row.HasHotkey("Ctrl+Shift+="));
+
+    // Nothing to restore.
+    row.Hotkeys = before;
+    CHECK_FALSE(RestoreRemovedHotkeys(row, before, before));
 }
