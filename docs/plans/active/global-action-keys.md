@@ -163,13 +163,40 @@ synchronous config write on save. No new chord collides with a default binding.
 - Guide gaps, conflict check, cheat sheet, menus (#152, #153, #158, #159): a later session.
 
 ## Implementation log
-*(populated post-ship)*
+
+- Characterization commit first: `tests/ui/views_editor_header.test.cpp` pins the Views dashboard's Ctrl+Enter /
+  Ctrl+N and the unsaved strip's Save button. The product commit changes only the new-view chord in it (Alt+N).
+- `Ui/ActionKeysPure.h` holds the per-press rules; `dispatchKeybindings` applies them and the paste alias.
+- Seven default rows, `Ctrl+K` on the palette, the shipped `Ctrl+Shift+V` row removed, all behind
+  `migrated_global_keys_v1`.
+- Commands `issue.new_draft`, `view.save_active`, `view.save_as_new`, `view.dashboard.new_view`,
+  `view.dashboard.apply`; `view.refresh_active` gained `full`.
+- Menu items (File: New Issue, Save View, Save View as New; View: Refresh View, full download), keys on the
+  unsaved strip's buttons and in the Refresh and New Issue tooltips, guides, audit § 9 rows.
 
 ## Deviations from plan
-*(populated post-ship)*
+
+- **Tooltips landed last.** `SmatchetGridHeaderUi.cpp` was plan-locked by `input-ux-w4-keyboard-remainders` while
+  the keys were built; the **Refresh** and **+ New Issue** tooltips were added after that plan merged, through
+  `WithKeyLine` and `BoundHotkeyDisplayAll`.
+- **No shared refresh function:** the command repeats the button's body (copy the view's query and fields,
+  `SyncWithCurrentView`), written while that file was locked; only the button's tooltip changed.
+- **Read-only:** `issue.new_draft` checks the Read-only preference only; a tracker-error banner, which also hides
+  the button, is not consulted.
+- **Latches** are frame counters (`viewSaveRequestFrames`, `viewSaveAsRequestFrames`, the two dashboard ones) and
+  two `KeyboardStamp`s; `Ui/SmatchetUI.h` did not change. The save latches are read by the strip itself. The
+  Scripts report lives in a new `Ui/SmatchetScriptsKeyboard.h`.
+- **Strip hints** drop to plain buttons when the pane is too narrow for them, so Discard stays visible.
+- **Stress test:** an architect pass stood in for `grill-with-docs`, which needs a user to question.
 
 ## Verification (actual)
-*(populated post-ship)*
+
+- **Test-first:** the `ViewsEditorHeader` group was green (5/5) on unmodified product code before the change.
+- **Bucket A:** 5409 test cases passed, 1 skipped, with `ActionKeysPure.test.cpp` and the new config cases.
+- **Bucket E:** `global_action_keys.test.cpp` 8/8 (one case on the mobile Views page); the other groups that press the affected keys passed, the
+  `TrackerFirstRun` / `TextField` pair through `test-ui-tracker-first-run-setup.sh` (it needs an unseeded profile).
+- **Build gate:** `SmatchetStandalone` and `SmatchetCore_DX12` built with `ninja-iter-msvc`.
+- **Manual residue:** none.
 
 ## Archive (post-ship — DO IN THIS PR, never a follow-up)
 1. flip the § Status header to `shipped`,

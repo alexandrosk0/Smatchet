@@ -10,6 +10,7 @@
 #include "SmatchetUiSession.h"
 #include "SmatchetWindowExpand.h"
 #include "Ui/GestureKeys.h"
+#include "Ui/SmatchetScriptsKeyboard.h"
 #include "Ui/SmatchetSubmitKeys.h"
 #include "imgui.h"
 // SetKeyOwner (keeps the popup's keys from the editor). Must come before the ImGui macro below.
@@ -786,6 +787,8 @@ static bool LuaRunKeyPressed() {
     if (!ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows | ImGuiFocusedFlags_NoPopupHierarchy)) {
         return false;
     }
+    // F5 refreshes the view everywhere else; the app reads this a frame late to leave F5 to the Run button here.
+    smatchet::ui::NoteScriptsWindowKeyboard();
     return ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Enter) ||
            ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_KeypadEnter) || ImGui::IsKeyChordPressed(ImGuiKey_F5);
 }

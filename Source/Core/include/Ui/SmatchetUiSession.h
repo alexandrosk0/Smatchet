@@ -36,6 +36,7 @@
 #include "AsyncLoadGatePure.h"       // LaunchIntoSlot / TakeFromSlot for the cached-projects read
 #include "Sync/PendingOverlayPure.h" // PendingOverlay (the grid's pending-edit cue)
 #include "Ui/CachedProjectsPure.h"   // RemoveForgottenProjects (a stale read must not resurrect a Forget)
+#include "Ui/ActionKeysPure.h"       // KeyboardStamp (which window had the keyboard on the last frame)
 #include "Ui/BulkFieldEditPure.h"    // BulkFieldEditJob (the bulk field-edit jobs of this session)
 #include "Ui/DialogScopeState.h"     // the keyboard state of the bulk confirm dialog
 #include "Ui/GridUndoPure.h"         // History (the grid's undoable cell writes)
@@ -1008,6 +1009,20 @@ struct UiDrawSession {
     /// "unsaved" state is the derived ViewDraftHasUnsavedEdits(viewDraft, *activeView)
     /// compare, computed fresh every frame, never stored.
     bool viewsDirty = false;
+    /// Frame-counted requests from the view.save_active / view.save_as_new / view.dashboard.* commands (the
+    /// app-wide action keys, Ui/ActionKeysPure.h). The window that owns the action (the unsaved-query strip,
+    /// the Views dashboard) consumes its request the frame it draws; SmatchetUI::dispatchKeybindings counts
+    /// the rest down once a frame, so a request whose window is not drawn dies in a few frames instead of
+    /// firing when that window next opens. Commands set kActionRequestFrames; 0 is no request.
+    static constexpr int kActionRequestFrames = 3;
+    int viewSaveRequestFrames = 0;
+    int viewSaveAsRequestFrames = 0;
+    int viewsDashboardNewRequestFrames = 0;
+    int viewsDashboardApplyRequestFrames = 0;
+    /// The last frame the Views dashboard window, and the Scripts & Actions window, had the keyboard.
+    /// Dispatch runs before any window draws, so it reads these a frame late (KeyboardStamp::HeldAt).
+    smatchet::ui::KeyboardStamp viewsDashboardKeyboard;
+    smatchet::ui::KeyboardStamp scriptsKeyboard;
     int viewsKeyboardReorderRow = -1;
     // Sidebar search filter for the saved-views list.
     char viewsSidebarSearchBuf[128]{};

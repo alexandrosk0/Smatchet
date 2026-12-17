@@ -845,7 +845,8 @@ std::string ViewNameOf(ImGuiTestContext* ctx, AppController* app, const std::str
     return std::string();
 }
 
-// With the dashboard holding the keyboard, Ctrl+Enter applies the editor's draft and Ctrl+N creates a view.
+// With the dashboard holding the keyboard, Ctrl+Enter applies the editor's draft and Alt+N creates a view (the
+// dashboard's own new-view key: Ctrl+N is "new issue" app-wide, see global_action_keys.test.cpp).
 void CheckDashboardKeys(ImGuiTestContext* ctx, AppController* app, const std::string& viewId) {
     // Checked, not just logged: a dashboard that never opens must fail this case, not skip its key presses.
     const bool opened = OpenDashboardOn(ctx, app, viewId) != nullptr;
@@ -868,10 +869,10 @@ void CheckDashboardKeys(ImGuiTestContext* ctx, AppController* app, const std::st
     g_ui.requestViewsDashboardFocus = true;
     ctx->Yield(3);
     ImGui::ClearActiveID();
-    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_N);
+    ctx->KeyPress(ImGuiMod_Alt | ImGuiKey_N);
     const bool created = YieldUntil(ctx, [&] { return ViewIdsInOrder(ctx, app).size() == before.size() + 1; }, 60);
     if (!created) {
-        ctx->LogError("Ctrl+N in the Views dashboard did not create a view");
+        ctx->LogError("Alt+N in the Views dashboard did not create a view");
     }
     IM_CHECK_NO_RET(created);
     for (const std::string& id : ViewIdsInOrder(ctx, app)) {
