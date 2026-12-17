@@ -846,11 +846,82 @@ void RegisterComboConflictRowIdentity(ImGuiTestEngine* engine) {
     };
 }
 
+// The row for `commandId` in the live table, nullptr when there is none.
+const Keybinding* RowFor(const char* commandId) {
+    for (const Keybinding& b : g_ui.cfg.Keybindings.Bindings) {
+        if (b.CommandId == commandId) {
+            return &b;
+        }
+    }
+    return nullptr;
+}
+
+// Scrolls Preferences until `ref` is on screen. ImGui records no label for a clipped item, so a wildcard ref
+// cannot name one that is below the fold, and where the fold falls depends on the profile's layout.
+bool ScrollPreferencesTo(ImGuiTestContext* ctx, const char* ref) {
+    const ImGuiID prefs = ImHashStr("Preferences");
+    for (int step = 0; step < 24; ++step) {
+        if (ctx->ItemExists(ref)) {
+            return true;
+        }
+        for (ImGuiWindow* w : GImGui->Windows) {
+            if (w != nullptr && w->WasActive && w->RootWindow->ID == prefs && w->ScrollMax.y > w->Scroll.y) {
+                ImGui::SetScrollY(w, w->Scroll.y + w->InnerRect.GetHeight() * 0.5f);
+            }
+        }
+        ctx->Yield(2);
+    }
+    return ctx->ItemExists(ref);
+}
+
+// --- Test I: "Add shortcut for a command..." appends an unbound row for the picked command ----------------
+void RegisterAddCommandPopupPick(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "Keybindings", "AddCommandPopupAppendsAnUnboundRow");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr - app not booted");
+            return;
+        }
+        const KeybindingsConfig original = g_ui.cfg.Keybindings;
+        DismissAppUpdateModal();
+        IM_CHECK_NO_RET(RowFor("app.quit") == nullptr);
+        const bool prefsLive = OpenPreferences(ctx);
+        IM_CHECK_NO_RET(prefsLive);
+        if (!prefsLive) {
+            g_ui.showPreferences = false;
+            return;
+        }
+        g_ui.preferencesCategory = PreferencesCategory::Shortcuts;
+        ctx->Yield(3);
+        ctx->SetRef("Preferences");
+        const char* kAdd = "**/Add shortcut for a command...";
+        IM_CHECK_NO_RET(ScrollPreferencesTo(ctx, kAdd));
+        ctx->ItemClick(kAdd);
+        const bool open = YieldUntil(ctx, [] { return GImGui->OpenPopupStack.Size > 0; }, 60);
+        IM_CHECK_NO_RET(open);
+        if (open) {
+            ctx->Yield(3); // the list's filter takes the caret
+            ctx->KeyChars("app.quit");
+            ctx->Yield(2);
+            ctx->KeyPress(ImGuiKey_Enter);
+            ctx->Yield(3);
+            const Keybinding* added = RowFor("app.quit");
+            IM_CHECK_NO_RET(added != nullptr && added->Hotkeys.empty());
+        }
+        ImGui::ClosePopupsOverWindow(nullptr, false);
+        g_ui.cfg.Keybindings = original;
+        g_ui.showPreferences = false;
+        ctx->Yield(2);
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterKeybindingsEditorRebindTests(ImGuiTestEngine* engine) {
     RegisterComboConflictAsksFirst(engine);
     RegisterComboConflictRowIdentity(engine);
+    RegisterAddCommandPopupPick(engine);
     RegisterEditorTabRendersWithLiveConflict(engine);
     RegisterDefaultComboDispatchesToCommand(engine);
     RegisterZoomComboAdjustsFontSize(engine);

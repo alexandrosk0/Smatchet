@@ -212,8 +212,8 @@ lose it. Sending, saving or choosing **Discard** erases it.
 A confirmed action can be taken back from its notification for a few seconds: clearing
 the Assistant conversation, deleting a view, or discarding a conflicted edit in the
 offline queue. The notification has an **Undo**
-button, and `Ctrl+Z` does the same while no text field has the caret and no dialog is
-open. Dismissing the notification, or letting it go, makes the action final. Clear is
+button, and `Ctrl+Z` does the same while no text field has the caret, no dialog is
+open and no grid pane has the keyboard (a focused grid's `Ctrl+Z` undoes its own edits). Dismissing the notification, or letting it go, makes the action final. Clear is
 unavailable while a reply is coming in.
 
 Dragging a side bar or the bottom panel into the edge of the window shows "release to hide";
@@ -245,15 +245,19 @@ replaces something, or if it is a consent prompt. Otherwise it is on the action
 (**Save & switch**, **Save & Sync**, **Save**). So pressing `Enter` straight away never
 deletes anything. A destructive action button is red.
 
-The **Pick Icon** dialog opens with the caret in its search box. `Enter` picks the icon
-when exactly one matches, and `Esc` closes it.
+The **Pick Icon** dialog opens with the caret in its search box. `Up` / `Down` highlight an icon in
+the grid, and `Left` / `Right` move the highlight once one is up (or while nothing is typed). `Enter`
+picks the highlighted icon, or the only match, and `Esc` closes it.
 
 **About**, **Update Available**, the Annotate assignee and Jira user profile windows, the
 bulk-import project picker and the date-time picker close on `Esc`. About and the Annotate
 windows open with the keyboard on **Close**. **Update Available** opens on **Later**: it can
 appear while you type, so pressing `Enter` straight away installs nothing and skips nothing.
-**Customize Toolbar** opens with the keyboard on its button list, and **Add command** or
-**Add Lua** puts the caret in the new button's first field.
+**Customize Toolbar** opens with the keyboard on its button list. **Add command** opens the
+command list with the caret in its filter (type, `Up` / `Down`, `Enter`; `Esc` closes only the
+list), and **Add Lua** puts the caret in the new button's first field. **Pick a command...**
+opens the same list for a button that already exists, and **Add shortcut for a command...**
+in Preferences works the same way.
 
 When the last open dialog, or the command palette, closes, the caret goes back to the text
 field that had it before, with the text and the cursor as you left them. That includes a
@@ -327,6 +331,11 @@ window. Where a dialog's row in the tables above differs, the row describes what
 | Go to tab 1 to 8 (in `pane.list` order: the order the tabs were opened, not where you dragged them) | `Ctrl+1` … `Ctrl+8` | `pane.focus` with `index` |
 | Go to the last tab | `Ctrl+9` | `pane.focus` with `last` |
 | Search issues (focused grid pane) | `Ctrl+F`, `/` | `grid.search.focus` |
+| Move the grid column left | `Alt+Left` | `grid.column.move_left` |
+| Move the grid column right | `Alt+Right` | `grid.column.move_right` |
+| Make the grid column narrower | `Alt+-` | `grid.column.narrow` |
+| Make the grid column wider | `Alt+=` | `grid.column.widen` |
+| Edit sort rules (focused grid pane) | `Shift+Alt+S` | `grid.sort.edit` |
 
 `/` on its own does nothing while you are typing in a field, so it never takes a
 typed slash; `Ctrl+F` works from anywhere.
@@ -405,7 +414,13 @@ While a text cell is being edited:
 
 Moving after a save skips cells you cannot edit (read-only columns and issues), and opens no editor: press `Enter`, `F2` or just type to edit the next cell. With nothing editable that way, the active cell stays. Saving an unchanged value writes nothing and still moves. On a duration cell `Tab` keeps its old behaviour (it leaves the cell and saves), and the picker of a date cell opens on `F2` / `Enter` / typing without taking the typed text.
 
-Every saved grid edit also shows a **Saved** toast with an **Undo** button (about 6 seconds); `Ctrl+Z` presses it while it is up, and after it is gone `Ctrl+Z` on the grid undoes from the pane's last 50 edits. An edit that has not finished saving answers "Still saving" and stays undoable. An undo that finds the field changed meanwhile (by someone else, or by sync) reports a conflict instead of overwriting it. The cell's right-click menu has the same action as "Undo <field> on <issue> (Ctrl+Z)". Dates, cascading fields and option lists the editors write as text are not recorded. A cell whose save the tracker rejected reopens with the value you typed and the tracker's message under it (`Esc` drops it).
+Every saved grid edit also shows a **Saved** toast with an **Undo** button (about 6 seconds); `Ctrl+Z` on the grid undoes this pane's newest edit (the toast's Undo button does the same for its own edit), and never undoes a toast from another pane or window; the 50 newest edits of the pane stay undoable after the toast is gone. An edit that has not finished saving answers "Still saving" and stays undoable. An undo that finds the field changed meanwhile (by someone else, or by sync) reports a conflict instead of overwriting it. The cell's right-click menu has the same action as "Undo <field> on <issue> (Ctrl+Z)". Dates, cascading fields and option lists the editors write as text are not recorded. A cell whose save the tracker rejected reopens with the value you typed and the tracker's message under it (`Esc` drops it).
+
+### Columns and sort rules
+
+`Alt+Left` / `Alt+Right` move the active cell's column one place and `Alt+-` / `Alt+=` make it narrower or wider, while the grid has the keyboard and no text field is open. The first column stays where it is, as it does when the grid scrolls. The new order and width are saved with the view, as a header drag is. The commands also take a `column` argument (`id` or `field:<field id>`) that names a column without an active cell.
+
+`Shift+Alt+S` (or the **Sort By** button) opens the sort rules with the keyboard on the first one. `Up` / `Down` choose a rule, `Alt+Up` / `Alt+Down` change which column sorts first, and `Delete` removes the rule; the keys act only while the cursor is on a rule. **+ Add Sort Rule** opens a list of the other columns: type to find one, then `Enter`. A click on a column header sorts by it, and `Shift`+click adds it to the sort.
 
 The grid scrolls to keep the active cell in view, clear of the header row and the ID column. The active cell, a cell range and a row selection follow their issues: a sync or a re-sort does not drop them (only rows that left the view are dropped), and the active cell also follows its row through a search and comes back when the search is cleared. Typing in the search box still clears a range or row selection, as before. The arrow keys belong to the grid while it has the keyboard, so the generic focus cursor does not move with them.
 
@@ -435,7 +450,7 @@ Every drag has a command you can bind, so none of these needs the mouse:
 - **Path remaps** (Preferences, Annotate): **Add path remap** puts the caret in the new rule's *from* field, and `Enter` in the last, filled *to* field adds the next rule.
 - **Read-only text** (comments, descriptions): click the text or tab to it, then `Ctrl+A` selects all and `Ctrl+C` copies, with the mouse anywhere.
 
-Not yet: moving and resizing grid columns, the sort-rule list and the filter popups are waiting on other changes to the files they live in, and are listed in `docs/plans/input-ux-w2-gesture-keys.md`.
+- **Grid columns** (`grid.column.*`) and **sort rules** (`grid.sort.edit`, then `ui.list.*`): see **Columns and sort rules** above.
 
 ## Upgrading from an older build
 
@@ -461,6 +476,9 @@ The keyboard versions of the mouse gestures (`ui.list.move_up` / `ui.list.move_d
 `view.panel.shrink`) are added the same way, once, to a config saved before they
 existed (`migrated_gesture_keys_v1`). A command you had already bound keeps your
 binding.
+
+The grid column and sort shortcuts (`grid.column.move_left` / `move_right` / `narrow` / `widen`, `grid.sort.edit`)
+are added the same way, once (`migrated_grid_column_keys_v1`).
 
 The settings-search and view-stepping shortcuts (`preferences.search.focus`, `view.next`, `view.previous`)
 are added the same way, once, to a config saved before they existed; a binding you already gave one of

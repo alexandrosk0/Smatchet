@@ -422,27 +422,11 @@ DurationParse ParseDurationInput(const std::string& input, BareNumberUnit bareUn
 
 namespace {
 
-/// Days since 1970-01-01 for a proleptic Gregorian date (H. Hinnant's days_from_civil).
-long long DaysFromCivil(int y, int m, int d) {
-    y -= m <= 2 ? 1 : 0;
-    const long long era = (y >= 0 ? y : y - 399) / 400;
-    const long long yoe = y - era * 400;
-    const long long doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
-    const long long doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    return era * 146097 + doe - 719468;
-}
+long long DaysFromCivil(int y, int m, int d) { return TrackerDateTimePure::DaysFromCivil(y, m, d); }
 
 CivilDate CivilFromDays(long long z) {
-    z += 719468;
-    const long long era = (z >= 0 ? z : z - 146096) / 146097;
-    const long long doe = z - era * 146097;
-    const long long yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    const long long doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    const long long mp = (5 * doy + 2) / 153;
     CivilDate out;
-    out.Day = static_cast<int>(doy - (153 * mp + 2) / 5 + 1);
-    out.Month = static_cast<int>(mp < 10 ? mp + 3 : mp - 9);
-    out.Year = static_cast<int>(yoe + era * 400 + (out.Month <= 2 ? 1 : 0));
+    TrackerDateTimePure::CivilFromDays(z, out.Year, out.Month, out.Day);
     return out;
 }
 

@@ -61,6 +61,23 @@ struct ClosedPaneDescriptor {
 /// How many closed panes `pane.reopen` can step back through.
 constexpr std::size_t kClosedPaneStackCap = 5;
 
+/// How many ImGui frames after it was posted a keyboard request left on a pane is still acted on.
+constexpr int kGridKeyRequestLifeFrames = 3;
+
+/// True while a request posted in frame `requestFrame` (-1 = none) is still to be acted on in `currentFrame`, so a
+/// request for a pane that is not drawing expires instead of firing when the pane next shows.
+inline bool GridKeyRequestLive(int requestFrame, int currentFrame) {
+    return requestFrame >= 0 && currentFrame - requestFrame <= kGridKeyRequestLifeFrames;
+}
+
+/// What a grid.column.* command asks of a pane's grid table.
+struct GridColumnRequest {
+    enum class Op { MoveLeft, MoveRight, Narrow, Widen };
+    Op Kind = Op::MoveLeft;
+    std::string Column; ///< Column key; empty = the active cell's column, taken only while the grid has the keyboard.
+    int Frame = -1;     ///< ImGui frame the command ran in; -1 = no request.
+};
+
 /// Search-box capacity; matches JqlEditorState::buf so a typed query is never truncated.
 /// Plain `constexpr` — the posix/Android portability gate compiles this header at C++14.
 constexpr std::size_t kGridSearchBufSize = 512;
@@ -145,6 +162,15 @@ struct GridPane {
     std::string facetOtherLabel; ///< that chip's button label, with its "###" id
     /// Frames left to open this pane's "+ Filter" menu (the grid.search.add_filter command); consumed by the chip row.
     int gridFacetMenuFramesLeft = 0;
+    /// Set by grid.sort.edit: the ImGui frame it ran in, so the header opens its Sort By popup (GridKeyRequestLive);
+    /// -1 = no request.
+    int sortPopupRequestFrame = -1;
+    /// Row of the Sort By popup's rule list that ui.list.* act on, -1 for none.
+    int selectedSortRule = -1;
+    /// Row of that list that takes the keyboard cursor on the next frame (after a move or a removal), -1 for none.
+    int pendingSortRuleFocus = -1;
+    /// A grid.column.* request waiting for this pane's grid table.
+    GridColumnRequest columnRequest;
     /// Parent-issue hierarchy projection (populated only when the view's StoryGroupSort is on;
     /// empty otherwise so the row draw stays branch-free on the common path).
     std::vector<int> cachedDepths;                   ///< indexed by ticket index → nesting depth

@@ -41,10 +41,16 @@ void SmatchetToastManager::Push(const std::string& title, const std::string& mes
     PushImpl(title, message, type, durationMs, std::move(rowAction), false, 0);
 }
 
+void SmatchetToastManager::PushOpensCenter(const std::string& title, const std::string& message, ToastType type,
+                                           int durationMs, ToastRowAction rowAction) {
+    PushImpl(title, message, type, durationMs, std::move(rowAction), false, 0, true);
+}
+
 std::uint64_t SmatchetToastManager::PushUndoable(const std::string& title, const std::string& message, int durationMs,
-                                                 std::function<void()> undo, std::function<void()> commit) {
+                                                 std::function<void()> undo, std::function<void()> commit,
+                                                 bool opensCenter) {
     const std::uint64_t undoId = m_undo.Add(std::move(undo), std::move(commit));
-    PushImpl(title, message, ToastType::Success, durationMs, ToastRowAction(), false, undoId);
+    PushImpl(title, message, ToastType::Success, durationMs, ToastRowAction(), false, undoId, opensCenter);
     return undoId;
 }
 
@@ -62,7 +68,7 @@ bool SmatchetToastManager::CommitUndo(std::uint64_t undoId) {
 
 void SmatchetToastManager::PushImpl(const std::string& title, const std::string& message, ToastType type,
                                     int durationMs, ToastRowAction rowAction, bool runRowActionOnClick,
-                                    std::uint64_t undoId) {
+                                    std::uint64_t undoId, bool openCenterOnClick) {
     ToastNotification toast;
     toast.Title = title;
     toast.Message = message;
@@ -75,6 +81,7 @@ void SmatchetToastManager::PushImpl(const std::string& title, const std::string&
     toast.RowAction = rowAction;
     toast.RunRowActionOnClick = runRowActionOnClick;
     toast.UndoId = undoId;
+    toast.OpenCenterOnClick = openCenterOnClick;
     m_toasts.push_back(std::move(toast));
     // Bound the live stack: sticky error toasts never expire, so a burst of failures
     // (e.g. one toast per failed bulk edit) would otherwise pile past the viewport top
@@ -185,15 +192,24 @@ void SmatchetToastManager::HandleUndoShortcut() {
 void SmatchetToastManager::ForgetUndoHookContext() {
     m_undoHookedContext = nullptr;
     m_undoKeyPressed = false;
+    m_undoKeyClaimed = false;
 }
 
 void SmatchetToastManager::SetUndoShortcutBlocker(bool (*blocker)()) { s_undoShortcutBlocker = blocker; }
 
+void SmatchetToastManager::ClaimUndoShortcut() { m_undoKeyClaimed = true; }
+
 void SmatchetToastManager::ResolveUndoShortcut() {
+    // The claim lives for one frame, whether or not the toast pass saw the press.
+    const bool claimed = m_undoKeyClaimed;
+    m_undoKeyClaimed = false;
     if (!m_undoKeyPressed) {
         return;
     }
     m_undoKeyPressed = false;
+    if (claimed) {
+        return;
+    }
     // Ctrl+Z belongs to a text field while one is being typed in, to a modal while one is up, and to a
     // shortcut capture while one is armed (it is the combo being bound, not an undo).
     if (ImGui::GetIO().WantTextInput || ImGui::GetTopMostPopupModal() != nullptr ||
@@ -414,7 +430,7 @@ void SmatchetToastManager::Render() {
         if (hit.UndoClicked) {
             undoIndex = i;
         } else if (hit.BodyClicked) {
-            if (t.Type == ToastType::Error && !closeHovered) {
+            if ((t.Type == ToastType::Error || t.OpenCenterOnClick) && !closeHovered) {
                 m_openCenterRequested = true;
             }
             if (t.RunRowActionOnClick && !closeHovered) {

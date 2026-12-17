@@ -5,6 +5,9 @@
 //   1. The cell context menu offers "Set Priority for 5 rows..." on a choice-field cell inside a selection
 //      of two or more rows, and does not on a single-row selection, an unselected row or a field the bulk
 //      edit cannot set (text).
+//      It also offers the item on a cell range over two or more rows (the clicked column is the one set), and on the
+//      typed fields (text, date), where the popup takes a typed value; the key cell's Copy / Copy link act on every
+//      selected key.
 //   2. Picking a value in the popup sends every row through the normal commit pipeline (one backend
 //      UpdateIssueFields per row), the job ends Done with the expected Saved count, the summary toast is
 //      pushed, the cells show the new value, and the visible selection is rebuilt by issue id after the
@@ -80,6 +83,8 @@ const char* const kGridWindow = "Smatchet - Active Project";
 const char* const kPriorityKey = "field:priority";
 const char* const kSummaryKey = "field:summary";
 const char* const kLabelsKey = "field:labels";
+const char* const kDueKey = "field:duedate";
+const char* const kIdKey = "id";
 const char* const kStatusKey = "field:status";
 const char* const kPriorityField = "priority";
 const char* const kLabelsField = "labels";
@@ -298,7 +303,9 @@ bool CellCenter(ImGuiTestContext* ctx, const std::string& columnKey, int row, Im
             const ImGuiTableColumn& column = table->Columns[index];
             out->x = 0.5f * (column.MinX + column.MaxX);
             out->y = item.RectFull.GetCenter().y;
-            return true;
+            // A column scrolled or clipped past the table's right edge has its middle off screen: a click there lands
+            // on whatever is beside the grid, so report it instead of missing silently.
+            return out->x >= table->InnerClipRect.Min.x && out->x <= table->InnerClipRect.Max.x;
         }
     }
     return false;
@@ -306,6 +313,8 @@ bool CellCenter(ImGuiTestContext* ctx, const std::string& columnKey, int row, Im
 
 // Right-clicks a data cell and lets the cell menu finish appearing.
 bool RightClickCell(ImGuiTestContext* ctx, const std::string& columnKey, int row) {
+    // A summary toast from the last job sits over the right-hand columns and takes the click meant for the cell.
+    SmatchetToastManager::Instance().DismissAllLive();
     ctx->PopupCloseAll();
     ctx->Yield(2);
     ImVec2 pos;
@@ -370,10 +379,21 @@ const BulkFieldEditJob* FindJob(std::uint64_t id) {
 }
 
 bool WaitJobDone(ImGuiTestContext* ctx, std::uint64_t id) {
-    return StepUntil(ctx, 900, [id] {
+    const bool done = StepUntil(ctx, 900, [id] {
         const BulkFieldEditJob* job = FindJob(id);
         return job != nullptr && smatchet::grid::bulk::Summarize(*job).Done;
     });
+    // The grid reloads its rows after a job; a selection stamped before that reload no longer matches the order
+    // and is dropped, so let the snapshot settle before a test selects rows again.
+    std::uint64_t revision = Pane().snapshotRevision;
+    int stableFrames = 0;
+    for (int frame = 0; done && frame < 300 && stableFrames < 20; ++frame) {
+        ctx->Yield();
+        const std::uint64_t now = Pane().snapshotRevision;
+        stableFrames = now == revision ? stableFrames + 1 : 0;
+        revision = now;
+    }
+    return done;
 }
 
 smatchet_tests::FakeTrackerClient* FakeBackend(AppController& app) {
@@ -533,10 +553,10 @@ bool Setup(ImGuiTestContext* ctx, Env* env) {
 
 } // namespace
 
-// BulkFieldEdit/Menu_ItemShownOnlyForMultiRowChoiceField: the item needs a selection of two or more rows that holds
-// the clicked row, and a column the bulk edit can set.
+// BulkFieldEdit/Menu_ItemShownForMultiRowSelectionOfABulkField: the item needs a selection of two or more rows that
+// holds the clicked row, and a column the bulk edit can set (a choice field or a typed one).
 static void RegisterMenuItemVisibility(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Menu_ItemShownOnlyForMultiRowChoiceField");
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Menu_ItemShownForMultiRowSelectionOfABulkField");
     t->TestFunc = [](ImGuiTestContext* ctx) {
         Env env;
         if (!Setup(ctx, &env)) {
@@ -560,9 +580,9 @@ static void RegisterMenuItemVisibility(ImGuiTestEngine* engine) {
         SelectRows({2});
         IM_CHECK_NO_RET(!MenuOffersBulkItem(ctx, kPriorityKey, 2, "Priority", 1));
 
-        // A text field (summary) cannot be set in bulk: no item although five rows are selected.
+        // A text field (summary) is set by typing a value: the item is offered like any other field's.
         SelectRows(FirstRows(5));
-        IM_CHECK_NO_RET(!MenuOffersBulkItem(ctx, kSummaryKey, 2, "Summary", 5));
+        IM_CHECK_NO_RET(MenuOffersBulkItem(ctx, kSummaryKey, 2, "Summary", 5));
 
         // A click on a row outside the selection: no item.
         IM_CHECK_NO_RET(!MenuOffersBulkItem(ctx, kPriorityKey, 8, "Priority", 5));
@@ -739,6 +759,7 @@ static void RegisterConfirmStep(ImGuiTestEngine* engine) {
         const std::string applyRef =
             std::string("//$FOCUSED/") + SmatchetLocalization::Label("grid.bulk.apply", "Apply", "bulk_confirm_apply");
         IM_CHECK_NO_RET(ctx->ItemInfo(applyRef.c_str(), ImGuiTestOpFlags_NoError).ID != 0);
+        SmatchetToastManager::Instance().DismissAllLive(); // the summary toast is then the only one on screen
         ctx->ItemClick(applyRef.c_str());
         ctx->Yield(2);
         BULK_REQUIRE(FindJob(jobId) != nullptr);
@@ -777,6 +798,24 @@ static void RegisterConfirmStep(ImGuiTestEngine* engine) {
             IM_CHECK_NO_RET(toast->Message.find(CountText("grid.bulk.n_skipped", "%d skipped",
                                                           static_cast<int>(expectedSkipped.size()))) !=
                             std::string::npos);
+            // The toast says which rows were skipped, so nobody has to open the log.
+            IM_CHECK_NO_RET(toast->Message.find(SmatchetLocalization::T("grid.bulk.toast_skipped", "Skipped:")) !=
+                            std::string::npos);
+            for (const std::string& id : expectedSkipped) {
+                IM_CHECK_NO_RET(toast->Message.find(id) != std::string::npos);
+            }
+        }
+        // A click on the toast opens the Notification Center.
+        g_ui.showNotificationCenterWindow = false;
+        const std::size_t liveToasts = SmatchetToastManager::Instance().LiveCount();
+        IM_CHECK_NO_RET(liveToasts >= 1);
+        if (liveToasts >= 1) {
+            const std::string body = "//##toast_hit_" + std::to_string(liveToasts - 1) + "/body";
+            IM_CHECK_NO_RET(ctx->ItemInfo(body.c_str(), ImGuiTestOpFlags_NoError).ID != 0);
+            ctx->ItemClick(body.c_str());
+            ctx->Yield(3);
+            IM_CHECK_NO_RET(g_ui.showNotificationCenterWindow);
+            g_ui.showNotificationCenterWindow = false;
         }
         ctx->Yield(10);
         IM_CHECK_NO_RET(IdsAtRows(Pane().gridState.RectSel.Rows) == selectedIds);
@@ -1471,10 +1510,458 @@ static void RegisterStatusFetchesPerGroup(ImGuiTestEngine* engine) {
     };
 }
 
+// The cell range rows `r0`..`r1` x drawn columns `c0`..`c1`, as a Shift+drag over data cells makes it (no whole rows).
+void SelectRange(int r0, int c0, int r1, int c1) {
+    GridRectSelection& sel = Pane().gridState.RectSel;
+    sel.ClearAll();
+    sel.KeepIssueIds.clear();
+    sel.KeepRows.clear();
+    std::vector<std::string> ids;
+    for (int row = 0; row < static_cast<int>(Pane().filteredIndices.size()); ++row) {
+        ids.push_back(IdAtRow(row));
+    }
+    const std::vector<std::string>& columns = DrawnKeys();
+    sel.SetRange(
+        r0, c0, r1, c1, static_cast<int>(ids.size()),
+        [&ids](int row) -> const std::string& { return ids[static_cast<std::size_t>(row)]; },
+        static_cast<int>(columns.size()),
+        [&columns](int col) -> const std::string& { return columns[static_cast<std::size_t>(col)]; });
+    sel.SortSignature = CurrentSortSignature();
+}
+
+// The clipboard text, split into lines (no trailing newline is expected).
+std::vector<std::string> ClipboardLines() {
+    const char* text = ImGui::GetClipboardText();
+    std::vector<std::string> lines;
+    std::string current;
+    for (const char* p = text != nullptr ? text : ""; *p != '\0'; ++p) {
+        if (*p == '\n') {
+            lines.push_back(current);
+            current.clear();
+        } else {
+            current.push_back(*p);
+        }
+    }
+    lines.push_back(current);
+    return lines;
+}
+
+std::vector<std::string> NonEmpty(const std::vector<std::string>& lines) {
+    std::vector<std::string> out;
+    for (const std::string& line : lines) {
+        if (!line.empty()) {
+            out.push_back(line);
+        }
+    }
+    return out;
+}
+
+// BulkFieldEdit/Menu_ItemShownForMultiRowCellRange: a cell range over two or more rows offers the item for the clicked
+// column (the whole range's rows), and nothing else does.
+static void RegisterMenuItemRange(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Menu_ItemShownForMultiRowCellRange");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        ctx->SetRef(kGridWindow);
+        const int priorityCol = IndexOfKey(kPriorityKey);
+        const int summaryCol = IndexOfKey(kSummaryKey);
+        BULK_REQUIRE(priorityCol >= 0 && summaryCol >= 0);
+
+        // Three rows of the priority column: offered on any of them, for three rows.
+        SelectRange(1, priorityCol, 3, priorityCol);
+        IM_CHECK_NO_RET(Pane().gridState.RectSel.Rows.empty()); // a range, not whole rows
+        IM_CHECK_NO_RET(MenuOffersBulkItem(ctx, kPriorityKey, 2, "Priority", 3));
+        IM_CHECK_NO_RET(MenuOffersBulkItem(ctx, kPriorityKey, 1, "Priority", 3));
+        // A row below the range, and a column outside it: no item.
+        IM_CHECK_NO_RET(!MenuOffersBulkItem(ctx, kPriorityKey, 6, "Priority", 3));
+        IM_CHECK_NO_RET(!MenuOffersBulkItem(ctx, kSummaryKey, 2, "Summary", 3));
+        // The right-click left the range alone.
+        IM_CHECK_NO_RET(Pane().gridState.RectSel.Active);
+
+        // A range over two columns offers the clicked column's field, for the range's rows.
+        const int lo = priorityCol < summaryCol ? priorityCol : summaryCol;
+        const int hi = priorityCol < summaryCol ? summaryCol : priorityCol;
+        SelectRange(0, lo, 2, hi);
+        IM_CHECK_NO_RET(MenuOffersBulkItem(ctx, kSummaryKey, 1, "Summary", 3));
+        IM_CHECK_NO_RET(MenuOffersBulkItem(ctx, kPriorityKey, 1, "Priority", 3));
+
+        // One row of a range, or one cell: no item.
+        SelectRange(2, priorityCol, 2, summaryCol);
+        IM_CHECK_NO_RET(!MenuOffersBulkItem(ctx, kPriorityKey, 2, "Priority", 1));
+        SelectRange(2, priorityCol, 2, priorityCol);
+        IM_CHECK_NO_RET(!MenuOffersBulkItem(ctx, kPriorityKey, 2, "Priority", 1));
+        SelectRows({});
+        Pane().gridState.RectSel.ClearAll();
+    };
+}
+
+// BulkFieldEdit/Pick_RangeSavesTheRangeRows: four rows of one column picked as a range, "Trivial" in the popup.
+static void RegisterPickRange(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Pick_RangeSavesTheRangeRows");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        ctx->SetRef(kGridWindow);
+        const int priorityCol = IndexOfKey(kPriorityKey);
+        BULK_REQUIRE(priorityCol >= 0);
+        SelectRange(0, priorityCol, 3, priorityCol);
+        const std::set<std::string> rangeIds = IdsAtRows({0, 1, 2, 3});
+        const std::size_t callsBefore = env.Fake->UpdateIssueFieldsCallCount();
+        const std::uint64_t jobId = g_ui.nextBulkJobId;
+
+        BULK_REQUIRE(OpenBulkPopup(ctx, "Priority", 4, 1));
+        IM_CHECK_NO_RET(std::set<std::string>(g_ui.bulkEditPopupRequest.IssueIds.begin(),
+                                              g_ui.bulkEditPopupRequest.IssueIds.end()) == rangeIds);
+        PickByTyping(ctx, "Triv");
+        BULK_REQUIRE(FindJob(jobId) != nullptr);
+        BULK_REQUIRE(WaitJobDone(ctx, jobId));
+        const BulkSummary summary = smatchet::grid::bulk::Summarize(*FindJob(jobId));
+        IM_CHECK_NO_RET(summary.Total == 4 && summary.Saved == 4);
+        IM_CHECK_NO_RET(env.Fake->UpdateIssueFieldsCallCount() == callsBefore + 4);
+        for (const std::string& id : rangeIds) {
+            IM_CHECK_NO_RET(PriorityIs(*env.App, id, "Trivial", "5"));
+        }
+        Pane().gridState.RectSel.ClearAll();
+    };
+}
+
+std::string FieldOf(AppController& app, const std::string& issueId, const char* fieldId) {
+    const std::shared_ptr<const std::vector<CachedTicket>> tickets = app.GetActiveTicketsSnapshot();
+    if (tickets) {
+        for (const CachedTicket& ticket : *tickets) {
+            if (ticket.id == issueId) {
+                return ticket.GetFieldValue(fieldId);
+            }
+        }
+    }
+    return std::string();
+}
+
+// Opens the bulk popup of a typed field on `rows` selected rows, types `text` (Enter applies) and returns the job id.
+std::uint64_t TypeIntoBulkPopup(ImGuiTestContext* ctx, const char* fieldName, int rows, const char* columnKey,
+                                const char* text) {
+    const std::uint64_t jobId = g_ui.nextBulkJobId;
+    if (!OpenBulkPopup(ctx, fieldName, rows, 2, columnKey)) {
+        return 0;
+    }
+    ctx->KeyChars(text);
+    ctx->Yield(2);
+    ctx->KeyPress(ImGuiKey_Enter);
+    ctx->Yield(3);
+    return jobId;
+}
+
+// BulkFieldEdit/Typed_TextAndDateSaveEveryRow: summary (text) and due date (date) take a typed value on every row.
+static void RegisterTypedValues(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Typed_TextAndDateSaveEveryRow");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        ctx->SetRef(kGridWindow);
+
+        // Text: five rows, typed value, Enter.
+        const std::set<int> rows = EditableRows(5);
+        SelectRows(rows);
+        const std::set<std::string> ids = IdsAtRows(rows);
+        std::size_t callsBefore = env.Fake->UpdateIssueFieldsCallCount();
+        std::uint64_t jobId = TypeIntoBulkPopup(ctx, "Summary", 5, kSummaryKey, "Renamed in bulk");
+        BULK_REQUIRE(FindJob(jobId) != nullptr);
+        BULK_REQUIRE(WaitJobDone(ctx, jobId));
+        IM_CHECK_NO_RET(smatchet::grid::bulk::Summarize(*FindJob(jobId)).Saved == 5);
+        IM_CHECK_NO_RET(env.Fake->UpdateIssueFieldsCallCount() == callsBefore + 5);
+        for (const std::string& id : ids) {
+            IM_CHECK_NO_RET(FieldOf(*env.App, id, "summary") == "Renamed in bulk");
+        }
+
+        // Summary must keep a value (what Delete refuses to empty): an empty box leaves Apply off and Enter writes
+        // nothing.
+        callsBefore = env.Fake->UpdateIssueFieldsCallCount();
+        BULK_REQUIRE(OpenBulkPopup(ctx, "Summary", 5, 2, kSummaryKey));
+        IM_CHECK_NO_RET(PopupItemDisabled(ctx, PickApplyRef()));
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(g_ui.bulkEditPopupRequest.Active);
+        IM_CHECK_NO_RET(env.Fake->UpdateIssueFieldsCallCount() == callsBefore);
+        ctx->ItemClick(PickCancelRef().c_str());
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(!g_ui.bulkEditPopupRequest.Active);
+
+        // Date: the cell editor's own picker. Its Apply stays off while the typed date does not read.
+        BULK_REQUIRE(RunCommand(ctx, env.App, "view.update",
+                                {{"fields", nlohmann::json::array({"priority", "summary", "duedate"})}})
+                         .Ok);
+        BULK_REQUIRE(StepUntil(ctx, 300, [] { return IndexOfKey(kDueKey) >= 0; }));
+        ctx->Yield(10);
+        const std::set<int> dateRows = EditableRows(4);
+        SelectRows(dateRows);
+        const std::set<std::string> dateIds = IdsAtRows(dateRows);
+        BULK_REQUIRE(OpenBulkPopup(ctx, "Due date", 4, 2, kDueKey));
+        ctx->ItemClick("//$FOCUSED/##typedDate");
+        ctx->KeyChars("not a date");
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(PopupItemDisabled(ctx, "//$FOCUSED/Apply"));
+        ctx->KeyPress(ImGuiKey_Enter); // an invalid value is not applied
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(g_ui.bulkEditPopupRequest.Active);
+        ctx->KeyPress(ImGuiKey_A | ImGuiMod_Ctrl);
+        ctx->KeyPress(ImGuiKey_Backspace);
+        ctx->KeyChars("2027-01-15");
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(PopupItemEnabled(ctx, "//$FOCUSED/Apply"));
+        callsBefore = env.Fake->UpdateIssueFieldsCallCount();
+        jobId = g_ui.nextBulkJobId;
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(3);
+        BULK_REQUIRE(FindJob(jobId) != nullptr);
+        BULK_REQUIRE(WaitJobDone(ctx, jobId));
+        IM_CHECK_NO_RET(env.Fake->UpdateIssueFieldsCallCount() == callsBefore + 4);
+        for (const std::string& id : dateIds) {
+            IM_CHECK_NO_RET(FieldOf(*env.App, id, "duedate").find("2027-01-15") == 0);
+        }
+        SelectRows({});
+    };
+}
+
+// True when any update the fake backend saw after `from` carries `needle` in its payload.
+bool SawUpdateWith(const smatchet_tests::FakeTrackerClient& fake, std::size_t from, const char* needle) {
+    const std::vector<smatchet_tests::UpdateIssueFieldsCall>& calls = fake.UpdateIssueFieldsCalls();
+    for (std::size_t i = from; i < calls.size(); ++i) {
+        if (calls[i].Fields.dump().find(needle) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The one value each update after `from` sent (an empty string for a cleared field), in call order. A bulk job sends
+// {"values": [...]} per row, so this reads the first entry of each call's `values`.
+std::vector<std::string> SentSingleValues(const smatchet_tests::FakeTrackerClient& fake, std::size_t from) {
+    std::vector<std::string> values;
+    const std::vector<smatchet_tests::UpdateIssueFieldsCall>& calls = fake.UpdateIssueFieldsCalls();
+    for (std::size_t i = from; i < calls.size(); ++i) {
+        const nlohmann::json& sent = calls[i].Fields;
+        const bool hasValue = sent.is_object() && sent.contains("values") && sent["values"].is_array() &&
+                              !sent["values"].empty() && sent["values"].front().is_string();
+        values.push_back(hasValue ? sent["values"].front().get<std::string>() : std::string());
+    }
+    return values;
+}
+
+// BulkFieldEdit/Typed_DurationAndDateTimeUseCellEditors: an estimate takes the duration box (suggestions list, tolerant
+// reading, Clear button) and a date-time takes the cell's full picker, whose time applies to every row.
+static void RegisterTypedDurationAndDateTime(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Typed_DurationAndDateTimeUseCellEditors");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        ctx->SetRef(kGridWindow);
+        const char* const kEstimateKey = "field:timeoriginalestimate";
+        const char* const kStartKey = "field:customfield_10100";
+        // Only the two columns this part right-clicks, the date-time one first: the CI window is narrower than a
+        // developer's, so a column further right is clipped past the table edge and its cell cannot be clicked.
+        BULK_REQUIRE(RunCommand(ctx, env.App, "view.update",
+                                {{"fields", nlohmann::json::array({"customfield_10100", "timeoriginalestimate"})}})
+                         .Ok);
+        BULK_REQUIRE(StepUntil(ctx, 300, [&] { return IndexOfKey(kEstimateKey) >= 0 && IndexOfKey(kStartKey) >= 0; }));
+        ctx->Yield(10);
+
+        // The duration box opens its suggestions list on focus, which then holds the focus: address the picker by its
+        // id.
+        const std::string durationApply = std::string("//###bulk_edit_pick/") +
+                                          SmatchetLocalization::Label("grid.bulk.apply", "Apply", "bulk_pick_apply");
+        // Duration: an empty box is no value, text that does not read is explained and not applied, "90 m" is read.
+        const std::set<int> rows = EditableRows(4);
+        SelectRows(rows);
+        BULK_REQUIRE(OpenBulkPopup(ctx, "Original Estimate", 4, 2, kEstimateKey));
+        IM_CHECK_NO_RET(PopupItemDisabled(ctx, durationApply));
+        ctx->KeyChars("xyz");
+        ctx->Yield(2);
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(g_ui.bulkEditPopupRequest.Active);
+        IM_CHECK_NO_RET(PopupItemDisabled(ctx, durationApply));
+        ctx->KeyPress(ImGuiKey_A | ImGuiMod_Ctrl);
+        ctx->KeyPress(ImGuiKey_Backspace);
+        ctx->KeyChars("90 m");
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(PopupItemEnabled(ctx, durationApply));
+        std::size_t callsBefore = env.Fake->UpdateIssueFieldsCallCount();
+        std::uint64_t jobId = g_ui.nextBulkJobId;
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(3);
+        BULK_REQUIRE(FindJob(jobId) != nullptr);
+        BULK_REQUIRE(WaitJobDone(ctx, jobId));
+        IM_CHECK_NO_RET(env.Fake->UpdateIssueFieldsCallCount() == callsBefore + 4);
+        IM_CHECK_NO_RET(SawUpdateWith(*env.Fake, callsBefore, "1h 30m")); // the canonical spelling
+
+        // Date-time: the full picker; the time it shows goes to every row.
+        SelectRows(rows);
+        BULK_REQUIRE(OpenBulkPopup(ctx, "Start time", 4, 2, kStartKey));
+        ctx->ItemClick("//$FOCUSED/##typedDate");
+        ctx->KeyChars("2027-01-15");
+        ctx->Yield(2);
+        callsBefore = env.Fake->UpdateIssueFieldsCallCount();
+        jobId = g_ui.nextBulkJobId;
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(3);
+        BULK_REQUIRE(FindJob(jobId) != nullptr);
+        BULK_REQUIRE(WaitJobDone(ctx, jobId));
+        IM_CHECK_NO_RET(env.Fake->UpdateIssueFieldsCallCount() == callsBefore + 4);
+        {
+            // Every row gets the same full timestamp: the picked date and the one time the picker showed.
+            const std::vector<std::string> written = SentSingleValues(*env.Fake, callsBefore);
+            IM_CHECK_NO_RET(written.size() == 4);
+            for (const std::string& value : written) {
+                IM_CHECK_NO_RET(!value.empty() && value == written.front());
+            }
+            IM_CHECK_NO_RET(!written.empty() && written.front().rfind("2027-01-15T", 0) == 0);
+        }
+
+        // Clear: the date-time picker's own Clear button empties the field on every row.
+        SelectRows(rows);
+        BULK_REQUIRE(OpenBulkPopup(ctx, "Start time", 4, 2, kStartKey));
+        callsBefore = env.Fake->UpdateIssueFieldsCallCount();
+        jobId = g_ui.nextBulkJobId;
+        ctx->ItemClick("//$FOCUSED/Clear");
+        ctx->Yield(3);
+        BULK_REQUIRE(FindJob(jobId) != nullptr);
+        BULK_REQUIRE(WaitJobDone(ctx, jobId));
+        IM_CHECK_NO_RET(env.Fake->UpdateIssueFieldsCallCount() == callsBefore + 4);
+        {
+            const std::vector<std::string> cleared = SentSingleValues(*env.Fake, callsBefore);
+            IM_CHECK_NO_RET(cleared.size() == 4);
+            for (const std::string& value : cleared) {
+                IM_CHECK_NO_RET(value.empty());
+            }
+        }
+
+        // Summary first, so its cell is the one right after the key column and stays on screen in a narrow window.
+        BULK_REQUIRE(RunCommand(ctx, env.App, "view.update", {{"fields", nlohmann::json::array({"summary"})}}).Ok);
+        BULK_REQUIRE(StepUntil(ctx, 300, [] { return IndexOfKey(kSummaryKey) >= 0; }));
+        ctx->Yield(10);
+
+        // Esc cancels the typed-value dialog (nothing typed: the first Esc closes it).
+        SelectRows(rows);
+        BULK_REQUIRE(OpenBulkPopup(ctx, "Summary", 4, 2, kSummaryKey));
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(!g_ui.bulkEditPopupRequest.Active);
+
+        // A value longer than the old 512-byte box is written whole to every row.
+        SelectRows(rows);
+        const std::string longText(700, 'x');
+        const std::size_t before = env.Fake->UpdateIssueFieldsCallCount();
+        const std::uint64_t longJob = TypeIntoBulkPopup(ctx, "Summary", 4, kSummaryKey, longText.c_str());
+        BULK_REQUIRE(FindJob(longJob) != nullptr);
+        BULK_REQUIRE(WaitJobDone(ctx, longJob));
+        IM_CHECK_NO_RET(env.Fake->UpdateIssueFieldsCallCount() == before + 4);
+        IM_CHECK_NO_RET(SawUpdateWith(*env.Fake, before, longText.c_str()));
+        SelectRows({});
+    };
+}
+
+// BulkFieldEdit/KeyCell_CopyActsOnEverySelectedKey: right-click a selected key -> Copy / Copy link act on all selected
+// keys, one per line in row order; an unselected key acts alone; no "Copy raw" on a key cell, one on a data cell.
+static void RegisterKeyCellCopy(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "KeyCell_CopyActsOnEverySelectedKey");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        ctx->SetRef(kGridWindow);
+        const std::string copyRef = "//$FOCUSED/Copy";
+        const std::string linkRef = "//$FOCUSED/Copy link";
+        const std::string rawRef = "//$FOCUSED/Copy raw";
+
+        SelectRows({1, 3, 4});
+        const std::vector<std::string> expected = {IdAtRow(1), IdAtRow(3), IdAtRow(4)};
+        BULK_REQUIRE(RightClickCell(ctx, kIdKey, 3));
+        IM_CHECK_NO_RET(!PopupItemExists(ctx, rawRef));
+        ctx->ItemClick(copyRef.c_str());
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(ClipboardLines() == expected);
+        IM_CHECK_NO_RET(Pane().gridState.RectSel.Rows.size() == 3); // the right-click left the selection alone
+
+        // The fixture's tracker links every key (https://tracker.test/browse/<key>): one full URL per key, in row
+        // order.
+        BULK_REQUIRE(RightClickCell(ctx, kIdKey, 4));
+        IM_CHECK_NO_RET(PopupItemEnabled(ctx, linkRef));
+        ctx->ItemClick(linkRef.c_str());
+        ctx->Yield(2);
+        const std::vector<std::string> links = ClipboardLines();
+        IM_CHECK_NO_RET(links.size() == 3);
+        for (std::size_t i = 0; i < links.size() && i < expected.size(); ++i) {
+            IM_CHECK_NO_RET(links[i] == "https://tracker.test/browse/" + expected[i]);
+        }
+
+        // One selected key, and an unselected one: Copy link is live and copies that key's link alone.
+        SelectRows({2});
+        BULK_REQUIRE(RightClickCell(ctx, kIdKey, 2));
+        IM_CHECK_NO_RET(PopupItemEnabled(ctx, linkRef));
+        ctx->ItemClick(linkRef.c_str());
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(ClipboardLines() == std::vector<std::string>{"https://tracker.test/browse/" + IdAtRow(2)});
+        SelectRows({1, 3, 4});
+
+        // A key outside the selection acts alone.
+        BULK_REQUIRE(RightClickCell(ctx, kIdKey, 6));
+        ctx->ItemClick(copyRef.c_str());
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(ClipboardLines() == std::vector<std::string>{IdAtRow(6)});
+
+        // A data cell keeps "Copy raw"; inside the selection its "Copy" copies every selected row (the rows' cells,
+        // tab-separated), as Ctrl+C does.
+        BULK_REQUIRE(RightClickCell(ctx, kPriorityKey, 3));
+        IM_CHECK_NO_RET(PopupItemExists(ctx, rawRef));
+        ctx->ItemClick(copyRef.c_str());
+        ctx->Yield(2);
+        const std::vector<std::string> rowLines = NonEmpty(ClipboardLines()); // a grid copy ends each row with "\n"
+        IM_CHECK_NO_RET(rowLines.size() == 3);
+        for (const std::string& line : rowLines) {
+            IM_CHECK_NO_RET(line.find('\t') != std::string::npos);
+        }
+
+        // Inside a cell range, "Copy" copies the whole range; a click outside it copies the one cell.
+        SelectRows({});
+        const int priorityCol = IndexOfKey(kPriorityKey);
+        BULK_REQUIRE(priorityCol >= 0);
+        SelectRange(0, priorityCol, 2, priorityCol);
+        BULK_REQUIRE(RightClickCell(ctx, kPriorityKey, 1));
+        ctx->ItemClick(copyRef.c_str());
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(NonEmpty(ClipboardLines()).size() == 3); // three rows of the one column
+        BULK_REQUIRE(RightClickCell(ctx, kPriorityKey, 5));
+        ctx->ItemClick(copyRef.c_str());
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(ClipboardLines().size() == 1);
+        Pane().gridState.RectSel.ClearAll();
+    };
+}
+
 extern "C" void SmatchetRegisterBulkFieldEditTests(ImGuiTestEngine* engine) {
     RegisterCommandPath(engine);
     RegisterGridSearchFocusKeepsModal(engine);
     RegisterMenuItemVisibility(engine);
+    RegisterMenuItemRange(engine);
+    RegisterPickRange(engine);
+    RegisterTypedValues(engine);
+    RegisterTypedDurationAndDateTime(engine);
+    RegisterKeyCellCopy(engine);
     RegisterPickSavesEveryRow(engine);
     RegisterConfirmStep(engine);
     RegisterOfflineQueues(engine);

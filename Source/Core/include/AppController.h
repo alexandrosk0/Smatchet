@@ -1439,6 +1439,14 @@ class AppController : public IAppThreading,
     /// SearchUsersByQuery with the error kind kept (Transport when the tracker is unreachable), so a lookup can
     /// say "offline" instead of "no such user" (Quality Pillar 6). Blocks on the network: workers only.
     Result<std::vector<TrackerUser>, TrackerError> SearchUsersByQueryTyped(const std::string& query) const;
+    /// SearchUsersByQueryTyped bound to one pane: the focused pane is latched once and the search is refused
+    /// (InvalidRequest, no request sent) unless its cache backend key equals `expectedCacheBackendKey` — the key
+    /// the caller latched when it opened, and unless the configuration still names that Jira site. A focus change or
+    /// a site switch between keystroke and send must not answer with another site's account ids, since a wrong id in
+    /// a mention notifies the wrong person. Blocks on the network: workers only.
+    Result<std::vector<TrackerUser>, TrackerError>
+    SearchUsersForBackendTyped(const std::string& expectedCacheBackendKey, const std::string& query) const;
+    bool FocusedBackendSupportsMentions() const override;
     Result<std::vector<TrackerUser>> FetchUsersByAccountIds(const std::vector<std::string>& accountIds) const override;
 
     /// issue-comments PR-A — off-UI read wrapper around
@@ -2379,6 +2387,11 @@ class AppController : public IAppThreading,
     Result<T, TrackerError>
     callFocusedCollaboration_(const char* what, const std::string& subject,
                               const std::function<Result<T, TrackerError>(ITrackerCollaboration&)>& call) const;
+    /// callFocusedCollaboration_ on an already-latched pane context (the backend is latched from `ctx`).
+    template <typename T>
+    Result<T, TrackerError>
+    callCollaborationOn_(const GridLiveContext& ctx, const char* what, const std::string& subject,
+                         const std::function<Result<T, TrackerError>(ITrackerCollaboration&)>& call) const;
     // Kept as a delegator: the adapter's ITicketSyncDeps::PushOfflineReplayTimersDuringTransportOutage
     // override forwards here, and AppController routes it on into the connectivity service (which adds
     // the transport-down delay + the null-queue-guarded deps push).

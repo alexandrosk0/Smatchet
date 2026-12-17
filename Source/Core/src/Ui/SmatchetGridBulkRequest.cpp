@@ -8,6 +8,7 @@
 #include "SmatchetLocalizedImGui.h"
 #include "SmatchetToast.h"
 #include "SmatchetUiSession.h"
+#include "Tracker/TrackerDateTimePure.h"
 #include "Ui/BulkFieldEditPure.h"
 #include "Ui/SmatchetBulkFieldEditPopup.h"
 #include "Ui/SmatchetDialogScope.h"
@@ -173,6 +174,14 @@ void RequestBulkFieldEdit(AppController& app, UiDrawSession& d, const std::strin
     }
     // The skips of the paste itself and of the one-row columns (counted as they are queued) have no job summary toast.
     ToastCellsSkipped(skipped + ApplyColumns(app, d, paneId, columns, readOnlyMode));
+}
+
+TrackerParseExplain::CivilDate GridToday() {
+    TrackerParseExplain::CivilDate today;
+    if (!TrackerDateTimePure::TodayLocalYmd(today.Year, today.Month, today.Day)) {
+        today = TrackerParseExplain::CivilDate(); // relative words ("today") then read as nothing and are skipped
+    }
+    return today;
 }
 
 void DrawGridBulkDialogs(AppController& app, UiDrawSession& d, GridPane& pane, bool readOnlyMode) {

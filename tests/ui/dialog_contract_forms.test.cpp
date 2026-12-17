@@ -357,6 +357,13 @@ void QuiesceToasts(ImGuiTestContext* ctx) {
     ctx->Yield(2);
 }
 
+// The caret is in the command list's filter: a popup over the editor, not the editor itself.
+bool CaretInToolbarCommandList() {
+    return ActiveTextField() != 0 && GImGui->ActiveIdWindow != nullptr &&
+           (GImGui->ActiveIdWindow->Flags & ImGuiWindowFlags_Popup) != 0 &&
+           (GImGui->ActiveIdWindow->Flags & ImGuiWindowFlags_Modal) == 0;
+}
+
 void CheckToolbarEditorKeys(ImGuiTestContext* ctx) {
     if (!DesktopToolbarShown(ctx)) {
         return;
@@ -372,14 +379,12 @@ void CheckToolbarEditorKeys(ImGuiTestContext* ctx) {
     IM_CHECK(GImGui->NavWindow != nullptr && GImGui->NavWindow->RootWindow == editor);
     IM_CHECK(!CaretInToolbarEditor());
 
-    // Add command puts the caret in the command filter (#120).
+    // Add command opens the command list with the caret in its filter (#120).
     ctx->SetRef(kToolbarTitle);
     ctx->ItemClick("**/Add command");
-    IM_CHECK(YieldUntil(ctx, [] { return CaretInToolbarEditor(); }, 10));
-    const ImGuiInputTextState& state = GImGui->InputTextState;
-    IM_CHECK(state.ID != 0);
+    IM_CHECK(YieldUntil(ctx, [] { return CaretInToolbarCommandList(); }, 10));
 
-    // An edit was made, so Esc only leaves the field, and a second Esc asks before throwing the edit away
+    // An edit was made, so Esc only closes the list, and a second Esc asks before throwing the edit away
     // (#121); Esc on the question keeps the edit. Cancel asks too, and Discard closes with nothing saved.
     ctx->KeyPress(ImGuiKey_Escape);
     ctx->Yield(2);

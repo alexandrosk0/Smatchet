@@ -335,12 +335,12 @@ void RunTaken(AppController& app, UiDrawSession& d, smatchet::grid::undo::Entry 
 
 // Puts the Undo button's toast on a landed entry and keeps its id, so taking the entry can remove the button.
 void PushUndoToast(AppController& app, UiDrawSession& d, std::uint64_t entryId, const std::string& title,
-                   const std::string& message) {
+                   const std::string& message, bool opensCenter = false) {
     UiDrawSession* session = &d;
     AppController* controller = &app;
     const std::uint64_t toastId = SmatchetToastManager::Instance().PushUndoable(
         title, message, 6000, [session, controller, entryId]() { UndoGridEntryById(*controller, *session, entryId); },
-        std::function<void()>());
+        std::function<void()>(), opensCenter);
     const std::map<std::uint64_t, GridUndoContext>::iterator ctx = d.gridUndoContext.find(entryId);
     if (ctx != d.gridUndoContext.end()) {
         ctx->second.ToastUndoId = toastId;
@@ -849,7 +849,12 @@ using smatchet::grid::bulk::BulkRowState;
 // Finished jobs kept for the summary toast's click action and the later Revert.
 constexpr std::size_t kMaxKeptBulkJobs = 8;
 
+// The toast names this many skipped rows (as many as the popup's skip list shows); the rest are counted ("+ N more").
+constexpr std::size_t kMaxToastSkippedRows = 8;
+
 // One toast per finished job. "Queued" counts only rows the worker really enqueued (a row stays Pending until then).
+// A click on it opens the Notification Center, where the entry keeps its full text (and, after a failure, the action
+// that selects the failed rows).
 void PushBulkSummaryToast(UiDrawSession& d, const BulkFieldEditJob& job) {
     const smatchet::grid::bulk::BulkSummary summary = smatchet::grid::bulk::Summarize(job);
     std::string message = smatchet::grid::bulk::BulkSummaryText(summary);
@@ -867,6 +872,11 @@ void PushBulkSummaryToast(UiDrawSession& d, const BulkFieldEditJob& job) {
         // A byte-level resize could cut a UTF-8 character in half; this backs off to a character boundary.
         message += "\n" + TruncateUtf8WithEllipsis(firstError, 160);
     }
+    // Which rows were skipped and why, so nobody has to open the log to find out.
+    const std::string skipped = smatchet::grid::bulk::BulkSkippedText(job, kMaxToastSkippedRows);
+    if (!skipped.empty()) {
+        message += "\n" + skipped;
+    }
     const std::string fieldName = job.Field.Name.empty() ? job.Field.Id : job.Field.Name;
     const std::string title =
         job.IsUndo   ? SmatchetLocalization::Format("grid.undo.bulk_done_title", "Undone: %s", fieldName.c_str())
@@ -878,16 +888,16 @@ void PushBulkSummaryToast(UiDrawSession& d, const BulkFieldEditJob& job) {
         const std::map<std::uint64_t, GridUndoContext>::const_iterator ctx = d.gridUndoContext.find(job.UndoEntryId);
         if (!job.IsUndo && job.UndoEntryId != 0 && d.gridUndo.Contains(job.UndoEntryId) &&
             ctx != d.gridUndoContext.end() && ctx->second.App != nullptr) {
-            PushUndoToast(*ctx->second.App, d, job.UndoEntryId, title, message);
+            PushUndoToast(*ctx->second.App, d, job.UndoEntryId, title, message, /*opensCenter=*/true);
             return;
         }
-        SmatchetToastManager::Instance().Push(title, message, type, 6000);
+        SmatchetToastManager::Instance().PushOpensCenter(title, message, type, 6000);
         return;
     }
-    // A click on the toast selects the failed rows, so the user can inspect or retry them.
+    // The Notification Center entry selects the failed rows, so the user can inspect or retry them.
     UiDrawSession* session = &d;
     const std::string paneId = job.PaneId;
-    SmatchetToastManager::Instance().PushClickable(title, message, type, 8000, [session, paneId, failedIds]() {
+    SmatchetToastManager::Instance().PushOpensCenter(title, message, type, 8000, [session, paneId, failedIds]() {
         SelectGridRowsByIssueIds(*session, paneId, failedIds);
     });
 }

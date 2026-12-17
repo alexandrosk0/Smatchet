@@ -199,8 +199,7 @@ void ClickOutsidePalette(ImGuiTestContext* ctx) {
 }
 
 // The palette's scrolling list is a child window named "##cmdpalette/##cmdlist_<id>". The parent
-// is part of the match: the toolbar editor has a "##cmdlist" child of its own, which stays in the
-// window list after that editor has closed.
+// is part of the match, so no other window's "##cmdlist" child is taken for it.
 ImGuiWindow* FindPaletteListWindow() {
     static const char kPrefix[] = "##cmdpalette/##cmdlist";
     const ImGuiContext& g = *GImGui;

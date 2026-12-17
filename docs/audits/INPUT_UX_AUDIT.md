@@ -118,7 +118,7 @@ Each item is one helper or convention. Building it once closes the findings list
 - **Build:** A rule in the keyboard contract: every drag gesture has a command with a rebindable key, and every popup list is navigable with arrows and Enter. A check that lists drag sources without a matching command.
 - **Model in the tree:** Side bars and the bottom panel have rebindable toggles. The toolbar context menu offers Move Left and Move Right.
 - **Closes:** #12, #18, #29, #30, #44, #71, **#108**, #119, #122, #130, #138
-- **Status:** the rule is in § 3 and `scripts/dev/test-drag-keyboard-equivalent.sh` enforces it. Shipped in `docs/plans/shipped/input-ux-w2-gesture-keys.md`: the `ui.list.*`, `ui.splitter.*` and `view.panel.grow` / `shrink` commands, the toolbar list keys (#122), the calendar keys and quick picks (#44), the path-remap flow (#130), read-only text select-all from the keyboard (#12), and panel resize (#138, panels). #108 and half of #18 shipped in Wave 1; #29 and #30 shipped with the Wave 3 grid (`docs/plans/shipped/input-ux-w3-grid-spreadsheet.md`). Still open, each a bullet in `docs/self-improvement/categories/debt/2026-11-22-gesture-keys-deferred.md` (no plan holds their files any more): grid column move / resize (#138, columns), the sort-rule list (#71), the filter + list popups (#119) and the palette outside click (#18).
+- **Status:** the rule is in § 3 and `scripts/dev/test-drag-keyboard-equivalent.sh` enforces it. Shipped in `docs/plans/shipped/input-ux-w2-gesture-keys.md`: the `ui.list.*`, `ui.splitter.*` and `view.panel.grow` / `shrink` commands, the toolbar list keys (#122), the calendar keys and quick picks (#44), the path-remap flow (#130), read-only text select-all from the keyboard (#12), and panel resize (#138, panels). #108 and half of #18 shipped in Wave 1; #29 and #30 shipped with the Wave 3 grid (`docs/plans/shipped/input-ux-w3-grid-spreadsheet.md`). `docs/plans/shipped/input-ux-w4-keyboard-remainders.md` added the `grid.column.*` commands (#138, columns), the keyboard path for the sort rules (#71) and the filter + list popups (#119); the icon picker kept its glyph grid and gained arrow selection. The Views-dashboard row rebind and the drag check's strict mode stay in `docs/self-improvement/categories/debt/2026-11-22-gesture-keys-deferred.md`.
 
 ### 4.7 One matcher (closes 7, 2 high)
 
@@ -1765,7 +1765,7 @@ Re-derived on 2026-12-06 against `origin/develop` 1c877f693 by reading the code 
 
 | | Done | Partly | Open |
 |---|---:|---:|---:|
-| All 159 findings | 99 | 18 | 42 |
+| All 159 findings | 102 | 17 | 40 |
 
 The 2026-12-14 supplement added #143 to #159 (§ 7.14). #143 to #146 (the tab keys) are Done, from `docs/plans/active/tab-keys-wave.md`; #154 to #156 are Done (`docs/plans/shipped/input-ux-grid-edit-keys.md`); #159 is Partly (File > Exit and the Edit menu are in; the New Issue and Save items follow the `global-action-keys` plan, which adds their commands); the other 9 are Open and share one debt entry, `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md`. The other Done and Partly counts are as re-derived on 2026-12-06.
 
@@ -1791,7 +1791,6 @@ Not done yet, by owner:
 | #57 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #64 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #70 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #71 | Open | `docs/self-improvement/categories/debt/2026-11-22-gesture-keys-deferred.md` |
 | #85 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #90 | Partly | `docs/self-improvement/categories/debt/2026-11-22-drafts-undo-deferred.md` and `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #91 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
@@ -1808,7 +1807,6 @@ Not done yet, by owner:
 | #112 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #113 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #114 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #119 | Open | `docs/self-improvement/categories/debt/2026-11-22-gesture-keys-deferred.md` |
 | #122 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #123 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #124 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
@@ -1819,7 +1817,6 @@ Not done yet, by owner:
 | #134 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #135 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #137 | Open | `docs/plans/active/input-ux-w3-attachments-drop-paste.md` |
-| #138 | Partly | `docs/self-improvement/categories/debt/2026-11-22-gesture-keys-deferred.md` |
 | #139 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #140 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #142 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
@@ -1839,5 +1836,6 @@ Closed on 2026-12-08 by the command-palette PR (#2665): #17 (an argument form wh
 Closed on 2026-12-09 by the Preferences PR (#2681): #75 (Save & Sync is greyed out with nothing to save, shows a saved toast, and re-syncs only when a tracker field changed or first-run setup unlocks; its longer-term item, the Assistant's own Save/Discard row, stays in the ownerless-remainders entry), #77 (the Set shortcut popup opens armed, Enter confirms, Esc cancels, and a conflicting combo can be replaced), #84 (day, interval and limit fields show their range and clamp only when the edit ends).
 Closed on 2026-12-11 by the first-run PR: #76 (a primary Connect button tests the credentials and saves them once the test passes, Connect and Test are greyed out with a tooltip naming the first blank field, and a "Credentials changed since last test" line appears when the fields no longer match the tested ones), #83 (Skip for now (read-only) lifts the first-run lock for the session so the menus and views open, while commands that need the tracker stay greyed out until a connection succeeds).
 Closed on 2026-12-11 by the executable-path PR: #82 and #128 (the p4 and p4vc rows get Browse, a path with a folder is checked for the file, and for p4 a worker runs `p4 -V` and shows "p4 found" with its version line or why it did not run; the trimming and shape checks and the AI URL check had shipped in #2441).
-Closed on 2026-12-11 by the shortcut-capture PR: #78 (a captured combo another action uses is held with Replace / Keep both / Cancel before anything is written, a row that differs from its default gets its own Reset, and Clear and a combo's "x" show an Undo toast), #81 (the push-to-talk capture uses the shared capture: a bare key or Shift alone is refused with the reason while capture stays armed, and a combo a Shortcuts action uses is named, since push-to-talk then takes it).
 Closed on 2026-12-11 by the palette launcher and view switcher PR: #23 (the menu-bar command box is a launcher with no text of its own, so the query is only ever in the palette's search box; `SetFilterText` already rebuilt the stale list), #65 (a **Switch to View...** palette scope, `view.switcher`, lists the views by name and switches through `view.activate`, which now asks before losing unapplied Views-editor edits as `view.next` does; Up/Down pick a row in the views sidebar search and Enter opens it; the header view picker already had a search row and `view.next` / `view.previous` already had `Ctrl+PageDown` / `Ctrl+PageUp`).
+Closed on 2026-12-14 by the keyboard remainders PR: #71 (the sort rules are a keyboard list: `ui.list.*` move and remove a rule, **+ Add Sort Rule** is a filter list, `grid.sort.edit` opens the popup, and column headers say what a click and Shift+click do), #119 (the toolbar command list and the Keybindings *Add shortcut* popup are the shared filter list: type, Up/Down, Enter), #138 (`grid.column.move_left` / `move_right` / `narrow` / `widen`; the panels half shipped earlier).
+Closed on 2026-12-17 by the shortcut-capture PR: #78 (a captured combo another action uses is held with Replace / Keep both / Cancel before anything is written, a row that differs from its default gets its own Reset, and Clear and a combo's "x" show an Undo toast), #81 (the push-to-talk capture uses the shared capture: a bare key or Shift alone is refused with the reason while capture stays armed, and a combo a Shortcuts action uses is named, since push-to-talk then takes it).

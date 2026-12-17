@@ -1186,6 +1186,9 @@ add_executable(SmatchetTests
     # Key-cell "Copy N selected rows as CSV": row -> ticket-index mapping + RFC 4180 line join
     # (GridCopyPure.h) and CsvEscapeField (StringUtil.h). Header-only; no extra production .cpp.
     Core/GridCopyPure.test.cpp
+    # Rows a grid gesture acts on: the range's member rows and the bulk-edit menu's rows (Ui/GridSelectionRowsPure.h).
+    # Header-only; no extra production .cpp.
+    Core/GridSelectionRowsPure.test.cpp
     # Grid cell-cursor math (Ui/GridCursorPure.h), header-only; no extra production .cpp.
     Core/GridCursorPure.test.cpp
     # Grid undo history (Ui/GridUndoPure.h), header-only; no extra production .cpp.
