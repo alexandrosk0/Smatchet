@@ -843,6 +843,36 @@ void RegisterComboConflictRowIdentity(ImGuiTestEngine* engine) {
         IM_CHECK(g_conflictCapturingKey.empty());
         IM_CHECK(g_conflictTable[0].Enabled);
         IM_CHECK(g_conflictTable[1].HasHotkey("Ctrl+Alt+Y"));
+
+        // 5. The two refresh rows share a command id and differ in their args, like pane.focus: the conflict reports
+        //    the full-download row's args, and Replace takes the combo off that row only.
+        const char* const kFull = "{\"full\":true}";
+        g_conflictTable[0] = ConflictRow("view.refresh_active", "{}", "F5");
+        g_conflictTable[1] = ConflictRow("view.refresh_active", kFull, "Ctrl+F5");
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ(
+            smatchet::ui::FindKeybindingConflict(g_conflictTable, "Ctrl+F5", "view.refresh_active", "{}", &otherArgs)
+                .c_str(),
+            "view.refresh_active");
+        IM_CHECK_STR_EQ(otherArgs.c_str(), kFull);
+        IM_CHECK(CaptureInConflictCell(ctx, "**/###kbAddCombo", ImGuiMod_Ctrl | ImGuiKey_F5));
+        ctx->Yield(2);
+        ctx->ItemClick("**/###kbConflictReplace");
+        ctx->Yield(2);
+        IM_CHECK(g_conflictTable[0].HasHotkey("F5"));
+        IM_CHECK(g_conflictTable[0].HasHotkey("Ctrl+F5"));
+        IM_CHECK(g_conflictTable[1].Hotkeys.empty());
+
+        // 6. Kept on both refresh rows, each row's warning line names the other row, args included.
+        g_conflictTable[1].Hotkeys.assign(1, "Ctrl+F5");
+        std::vector<std::string> conflictIds;
+        std::vector<std::string> offending;
+        std::vector<std::string> conflictArgs;
+        smatchet::ui::ComputeKeybindingRowConflicts(g_conflictTable, conflictIds, offending, &conflictArgs);
+        IM_CHECK_STR_EQ(conflictIds[0].c_str(), "view.refresh_active");
+        IM_CHECK_STR_EQ(conflictArgs[0].c_str(), kFull);
+        IM_CHECK_STR_EQ(conflictArgs[1].c_str(), "{}");
+        IM_CHECK_STR_EQ(offending[1].c_str(), "Ctrl+F5");
     };
 }
 

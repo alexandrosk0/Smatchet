@@ -56,6 +56,12 @@ std::string CommandLabel(IAppCommands& app, const std::string& commandId) {
     return commandId;
 }
 
+// The label a row shows, searches by and is named by in a conflict: the command's summary plus what tells rows of
+// one command apart.
+std::string RowLabel(IAppCommands& app, const std::string& commandId, const std::string& argsJson) {
+    return CommandLabel(app, commandId) + smatchet::ui::KeybindingRowSuffix(commandId, argsJson);
+}
+
 // True when `word` (folded) occurs, through the fold, in any of `texts`.
 bool WordInAny(const std::string& word, const std::string* const* texts, std::size_t count) {
     for (std::size_t i = 0; i < count; ++i) {
@@ -304,11 +310,11 @@ bool DrawBindingCombosCell(Keybinding& b, const std::string& rowKey, std::string
     }
 
     if (s_kbPendingConflict.rowKey == rowKey) {
-        std::string otherLabel = s_kbPendingConflict.otherId;
-        if (app != nullptr) {
-            otherLabel = CommandLabel(*app, s_kbPendingConflict.otherId);
-        }
-        otherLabel += smatchet::ui::PaneFocusRowSuffix(s_kbPendingConflict.otherId, s_kbPendingConflict.otherArgs);
+        const std::string otherLabel =
+            app != nullptr
+                ? RowLabel(*app, s_kbPendingConflict.otherId, s_kbPendingConflict.otherArgs)
+                : s_kbPendingConflict.otherId +
+                      smatchet::ui::KeybindingRowSuffix(s_kbPendingConflict.otherId, s_kbPendingConflict.otherArgs);
         mutated = DrawPendingConflictRow(b, table, otherLabel, capturingKey) || mutated;
     }
 
@@ -587,14 +593,13 @@ void DrawKeybindingsSectionBody(SmatchetUI& ui, IAppCommands& app, UiDrawSession
         // once, and the rows below just render their precomputed result.
         std::vector<std::string> conflictIds;
         std::vector<std::string> offendingCombos;
-        smatchet::ui::ComputeKeybindingRowConflicts(binds, conflictIds, offendingCombos);
+        std::vector<std::string> conflictArgs;
+        smatchet::ui::ComputeKeybindingRowConflicts(binds, conflictIds, offendingCombos, &conflictArgs);
 
         const smatchet::textmatch::Query query = smatchet::textmatch::MakeQuery(filterLower);
         for (std::size_t i = 0; i < binds.size(); ++i) {
             Keybinding& b = binds[i];
-            const std::string label = CommandLabel(app, b.CommandId) +
-                                      smatchet::ui::PaneFocusRowSuffix(b.CommandId, b.ArgsJson) +
-                                      smatchet::ui::RefreshRowSuffix(b.CommandId, b.ArgsJson);
+            const std::string label = RowLabel(app, b.CommandId, b.ArgsJson);
             if (!RowMatchesFilter(query, label, b.CommandId, b.Hotkeys)) {
                 continue;
             }
@@ -620,7 +625,7 @@ void DrawKeybindingsSectionBody(SmatchetUI& ui, IAppCommands& app, UiDrawSession
             ImGui::TableSetColumnIndex(1);
             const std::string rowKey = b.CommandId + "\x1f" + b.ArgsJson;
             const std::string conflictLabel =
-                conflictIds[i].empty() ? std::string() : CommandLabel(app, conflictIds[i]);
+                conflictIds[i].empty() ? std::string() : RowLabel(app, conflictIds[i], conflictArgs[i]);
             ComboCellRemoval removal;
             if (DrawBindingCombosCell(b, rowKey, capturingKey, &binds, &app, offendingCombos[i], conflictLabel,
                                       &removal)) {
@@ -726,7 +731,8 @@ bool AnyKeybindingRowMatchesQuery(IAppCommands& app, UiDrawSession& d) {
         smatchet::textmatch::MakeQuery(PreferencesFilter::ToLowerFold(std::string(d.prefsSearchBuf)));
     const std::vector<Keybinding>& binds = d.cfg.Keybindings.Bindings;
     for (std::size_t i = 0; i < binds.size(); ++i) {
-        if (RowMatchesFilter(query, CommandLabel(app, binds[i].CommandId), binds[i].CommandId, binds[i].Hotkeys)) {
+        if (RowMatchesFilter(query, RowLabel(app, binds[i].CommandId, binds[i].ArgsJson), binds[i].CommandId,
+                             binds[i].Hotkeys)) {
             return true;
         }
     }

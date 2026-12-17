@@ -213,10 +213,14 @@ int RemoveComboFromOtherActions(std::vector<Keybinding>& bindings, const std::st
 
 void ComputeKeybindingRowConflicts(const std::vector<Keybinding>& bindings,
                                    std::vector<std::string>& outConflictCommandIds,
-                                   std::vector<std::string>& outOffendingCombos) {
+                                   std::vector<std::string>& outOffendingCombos,
+                                   std::vector<std::string>* outConflictArgsJson) {
     const std::size_t n = bindings.size();
     outConflictCommandIds.assign(n, std::string());
     outOffendingCombos.assign(n, std::string());
+    if (outConflictArgsJson != nullptr) {
+        outConflictArgsJson->assign(n, std::string());
+    }
 
     // Parse every enabled row's combos exactly once. `specIndex` remembers which
     // Hotkeys entry each parsed struct came from, so the offending-combo report
@@ -253,6 +257,9 @@ void ComputeKeybindingRowConflicts(const std::vector<Keybinding>& bindings,
                 for (std::size_t m = 0; m < parsed[j].combos.size(); ++m) {
                     if (SameCombo(parsed[i].combos[k], parsed[j].combos[m])) {
                         outConflictCommandIds[i] = bindings[j].CommandId;
+                        if (outConflictArgsJson != nullptr) {
+                            (*outConflictArgsJson)[i] = bindings[j].ArgsJson;
+                        }
                         outOffendingCombos[i] = bindings[i].Hotkeys[parsed[i].specIndex[k]];
                         found = true;
                         break;

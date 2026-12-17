@@ -29,8 +29,12 @@ The shortcut-capture PR (INPUT_UX_AUDIT #78 and #81) left these, found by its co
   hard-coded, so a command can be bound to Ctrl+X with no question, and with the grid focused both run.
 - **Whisper registration failure is untested.** The page names a displaced Shortcuts action only after
   `ReregisterHotkey` succeeded; making it fail in a test needs a hook in the plugin.
-- **Bucket-E gaps.** No UI test covers the Undo toast after Clear or "x", the per-row Reset button, or the Whisper
-  capture refusing a bare key / Shift-only combo (only the pure `IsAcceptableGlobalHotkey` and
-  `RestoreRemovedHotkeys` are unit-tested). Also uncovered: Ctrl+Z pressed to bind it while an undoable toast is
-  live (expect the combo bound and the toast kept), and Undo after Clear / "x" dropping an armed slot capture on
-  that row.
+- **Bucket-E gaps.** Covered now (`tests/ui/keybindings_editor_table.test.cpp`, `tests/ui/whisper_hotkey_capture.test.cpp`):
+  the Undo after Clear and "x", Ctrl+Z pressed into a capture while an undoable toast is live, and the Whisper
+  capture refusing a bare key / Shift alone. Still uncovered: the per-row Reset button, Undo after Clear / "x"
+  dropping an armed slot capture on that row, and the on-screen wording (the conflict question's action name, the
+  Whisper refusal and clash lines): the test engine cannot read plain text.
+- **The push-to-talk clash line names a raw command id.** `CommitCapturedHotkey` (`WhisperPreferencesPage.cpp`)
+  passes `FindKeybindingConflict`'s id straight into "the Shortcuts action \"%s\" will not run", so it reads
+  `view.refresh_active` and cannot tell the two refresh rows apart. Fix: take `outArgsJson`, append
+  `KeybindingRowSuffix`, and show the command summary if the page can reach the registry.

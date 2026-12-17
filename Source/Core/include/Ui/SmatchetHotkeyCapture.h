@@ -72,7 +72,8 @@ int RemoveComboFromOtherActions(std::vector<Keybinding>& bindings, const std::st
 /// Whole-table variant for the editor: one pass computing, for EVERY row i, the
 /// first of its combos that collides with another enabled action
 /// (outOffendingCombos[i]) and that action's CommandId (outConflictCommandIds[i]);
-/// both "" when clean. A disabled row never conflicts (it dispatches nothing).
+/// both "" when clean, and (when given) that action's ArgsJson in outConflictArgsJson[i], since rows can share a
+/// CommandId. A disabled row never conflicts (it dispatches nothing).
 /// The editor calls this once per frame instead of a per-row lookup: conflicts
 /// depend on every row's parsed combos, so a per-row scan re-parsed the whole
 /// table for each visible row (~rows x combos string parses per frame against the
@@ -81,7 +82,8 @@ int RemoveComboFromOtherActions(std::vector<Keybinding>& bindings, const std::st
 
 void ComputeKeybindingRowConflicts(const std::vector<Keybinding>& bindings,
                                    std::vector<std::string>& outConflictCommandIds,
-                                   std::vector<std::string>& outOffendingCombos);
+                                   std::vector<std::string>& outOffendingCombos,
+                                   std::vector<std::string>* outConflictArgsJson = nullptr);
 
 /// Small modal owned by SmatchetUI. The toolbar / command-palette "Set shortcut..."
 /// context action calls Open() with a target command id; SmatchetUI calls Draw()
