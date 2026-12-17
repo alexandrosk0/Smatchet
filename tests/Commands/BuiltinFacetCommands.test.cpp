@@ -1832,8 +1832,10 @@ TEST_CASE("config.set survives the UI's next whole-config save for every allowli
             const std::string jsonKey = (*dry.Data)["wouldDo"]["jsonKey"].get<std::string>();
             const TrackerConfig liveBefore = rig.Config;
             const std::string value = OtherValue(jsonKey, FileValue(jsonKey));
-            const CommandResult set = reg.Dispatch("config.set", {{"key", key}, {"value", value}},
-                                                   AutomationCtx(/*confirmed*/ key == "readOnlyMode"));
+            const CommandResult set =
+                reg.Dispatch("config.set", {{"key", key}, {"value", value}},
+                             AutomationCtx(/*confirmed*/ key == "readOnlyMode" || key == "logMinLevel" ||
+                                           key == "logTrackerHttpBodies"));
             REQUIRE(set.Ok);
             const nlohmann::json expected = (*set.Data)["value"];
 
@@ -2018,6 +2020,36 @@ TEST_CASE("config.set readOnlyMode takes the confirmation app.set_readonly does"
     CHECK(rig.Config.ReadOnlyMode);
 }
 
+TEST_CASE("config.set of a log key takes a confirmation from automation") {
+    smatchet_tests::TestEnvGuard env;
+    LiveConfigRig rig;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterConfigCommands(reg, rig.Live());
+    const bool bodiesBefore = rig.Config.LogTrackerHttpBodies;
+    const std::string levelBefore = rig.Config.LogMinLevel;
+
+    const CommandResult bodies =
+        reg.Dispatch("config.set", {{"key", "logTrackerHttpBodies"}, {"value", "true"}}, AutomationCtx());
+    REQUIRE_FALSE(bodies.Ok);
+    CHECK(bodies.Error.Code == ErrorCode::ConfirmRequired);
+    const CommandResult level =
+        reg.Dispatch("config.set", {{"key", "logMinLevel"}, {"value", "trace"}}, AutomationCtx());
+    REQUIRE_FALSE(level.Ok);
+    CHECK(level.Error.Code == ErrorCode::ConfirmRequired);
+    CHECK(rig.Config.LogTrackerHttpBodies == bodiesBefore); // the open window logs as before
+    CHECK(rig.Config.LogMinLevel == levelBefore);
+    CHECK(ConfigManager::LoadSaved().LogTrackerHttpBodies == bodiesBefore);
+
+    REQUIRE(reg.Dispatch("config.set", {{"key", "logTrackerHttpBodies"}, {"value", "true"}},
+                         AutomationCtx(/*confirmed*/ true))
+                .Ok);
+    CHECK(rig.Config.LogTrackerHttpBodies);
+    CommandContext palette; // the user at the keyboard
+    palette.Source = CommandSource::Palette;
+    REQUIRE(reg.Dispatch("config.set", {{"key", "logMinLevel"}, {"value", "debug"}}, palette).Ok);
+    CHECK(rig.Config.LogMinLevel == "debug");
+}
+
 TEST_CASE("a pending restart key keeps its running value when the save that would settle it fails") {
     smatchet_tests::TestEnvGuard env;
     LiveConfigRig rig;
@@ -2147,7 +2179,8 @@ TEST_CASE("config.get with a restart value pending reads the file only once per 
 }
 
 // Preferences shows a restart key at its running value. Saving the group there is the user's choice for that value.
-TEST_CASE("a Preferences save of a restart key drops the value a command wrote for it, and loads see it at once") {
+// Loads see the choice only with the save that writes it, never before the rest of that save.
+TEST_CASE("a Preferences save of a restart key drops the value a command wrote for it once it lands") {
     smatchet_tests::TestEnvGuard env;
     ConfigManager::Update([](TrackerConfig& cfg) { cfg.McpAllowLuaExecution = true; });
     LiveConfigRig rig;
@@ -2161,14 +2194,14 @@ TEST_CASE("a Preferences save of a restart key drops the value a command wrote f
         REQUIRE(ConfigManager::Load().McpAllowLuaExecution); // the running value
         rig.Config.McpAllowLuaExecution = false;
         ConfigManager::ChooseConfigKeys(rig.Config, mcpKeys);
-        CHECK_FALSE(ConfigManager::Load().McpAllowLuaExecution); // the MCP plugin restarts from this load
+        CHECK(ConfigManager::Load().McpAllowLuaExecution); // until its save lands
     }
     SUBCASE("toggled on and off before the save while a command's on waits") {
         ConfigManager::Update([](TrackerConfig& cfg) { cfg.McpAllowLuaExecution = false; });
         rig.Config.McpAllowLuaExecution = false;
         REQUIRE(reg.Dispatch("config.set", {{"key", "mcpAllowLuaExecution"}, {"value", "true"}}, AutomationCtx()).Ok);
-        ConfigManager::ChooseConfigKeys(rig.Config, mcpKeys); // the checkbox shows off
-        CHECK_FALSE(ConfigManager::Load().McpAllowLuaExecution);
+        ConfigManager::ChooseConfigKeys(rig.Config, mcpKeys);    // the checkbox shows off
+        CHECK_FALSE(ConfigManager::Load().McpAllowLuaExecution); // the running value
     }
     SaveUnrelatedChange(rig.Config);
     CHECK_FALSE(ConfigManager::LoadSaved().McpAllowLuaExecution);
@@ -2206,11 +2239,14 @@ TEST_CASE("config.set of a key with a Preferences choice not saved yet survives 
     SUBCASE("a key a command already left pending") {
         REQUIRE(reg.Dispatch("config.set", {{"key", "mcpPort"}, {"value", "8001"}}, AutomationCtx()).Ok);
     }
+    const int saved = ConfigManager::Load().McpPort;
     rig.Config.McpPort = 9000; // edited in Preferences; its debounced save is not queued yet
     ConfigManager::ChooseConfigKeys(rig.Config, {"mcp_port"});
     REQUIRE(reg.Dispatch("config.set", {{"key", "mcpPort"}, {"value", "8005"}}, AutomationCtx()).Ok);
-    SaveUnrelatedChange(rig.Config); // the debounced save, before the command's live apply runs
+    CHECK(ConfigManager::Load().McpPort == saved); // the choice is not saved yet
+    SaveUnrelatedChange(rig.Config);               // the debounced save, before the command's live apply runs
     CHECK(ConfigManager::LoadSaved().McpPort == 8005);
+    CHECK(ConfigManager::Load().McpPort == 9000); // what the process now runs
 }
 
 TEST_CASE("new credentials saved in Preferences for the current site never go to a site a command left pending") {
@@ -2231,6 +2267,39 @@ TEST_CASE("new credentials saved in Preferences for the current site never go to
     const TrackerConfig saved = ConfigManager::LoadSaved();
     CHECK(saved.Domain == "old.atlassian.net");
     CHECK(saved.ApiToken == "rotated-token");
+}
+
+TEST_CASE("a site chosen in Preferences reaches loads only with the credentials saved for it") {
+    smatchet_tests::TestEnvGuard env;
+    ConfigManager::Update([](TrackerConfig& cfg) {
+        cfg.TrackerType = "Jira";
+        cfg.Domain = "old.atlassian.net";
+        cfg.ApiToken = "old-token";
+    });
+    LiveConfigRig rig;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterConfigCommands(reg, rig.Live());
+    SUBCASE("no command waits for the restart") {}
+    SUBCASE("a command left another site waiting for the restart") {
+        REQUIRE(reg.Dispatch("config.set", {{"key", "domain"}, {"value", "other.example.com"}}, AutomationCtx()).Ok);
+    }
+    rig.Config.Domain = "new.atlassian.net"; // Save & Sync, its debounced save not written yet
+    rig.Config.ApiToken = "new-token";
+    ConfigManager::ChooseConfigKeys(rig.Config,
+                                    {"domain", "email", "tracker_type", "plane_url", "plane_workspace_slug"});
+    const TrackerConfig before = ConfigManager::Load();
+    CHECK(before.Domain == "old.atlassian.net");
+    CHECK(before.ApiToken == "old-token");
+    // A command writing the chosen site itself, before that save, does not publish it early either, nor does a retry.
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        CAPTURE(attempt);
+        REQUIRE(reg.Dispatch("config.set", {{"key", "domain"}, {"value", "new.atlassian.net"}}, AutomationCtx()).Ok);
+        CHECK(ConfigManager::Load().Domain == "old.atlassian.net");
+    }
+    SaveUnrelatedChange(rig.Config);
+    const TrackerConfig after = ConfigManager::Load();
+    CHECK(after.Domain == "new.atlassian.net");
+    CHECK(after.ApiToken == "new-token");
 }
 
 TEST_CASE("config.set rejects a non-integer for an integer key, and a damaged int never resets the fields after it") {

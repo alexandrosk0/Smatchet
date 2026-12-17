@@ -102,6 +102,70 @@ httplib::Client MakeClient(int port) {
     return cli;
 }
 
+// Keep the rig parent's instance.json: our plugin's OnStart overwrites it with the test port and OnStop deletes it.
+void SnapshotInstanceJson(LiveMcpFixture& fx) {
+    fx.InstancePath = ConfigManager::GetUserDataDirectory() + "instance.json";
+    /* PILLAR2_WORKER_ONLY */ // est-latency: 1ms - test harness (TestFunc coroutine), not the product UI thread
+    std::ifstream in(fx.InstancePath.c_str(), std::ios::binary);
+    if (in.is_open()) {
+        std::ostringstream buf;
+        buf << in.rdbuf();
+        fx.InstanceJsonBackup = buf.str();
+        fx.HadInstanceJson = true;
+    }
+}
+
+// Start a test-local server; a busy candidate port just fails the bind (ServerRunning stays false), so try the next
+// one. `startWith`, when given, goes to McpPlugin::StartWith first. Returns the port, or 0.
+int StartOnFreePort(LiveMcpFixture& fx, AppController& app, const TrackerConfig* startWith) {
+    const int kCandidatePorts[] = {38763, 45817, 52929};
+    for (size_t p = 0; p < sizeof(kCandidatePorts) / sizeof(kCandidatePorts[0]); ++p) {
+        fx.Plugin = std::make_unique<McpPlugin>(kCandidatePorts[p]);
+        if (startWith != nullptr) {
+            fx.Plugin->StartWith(*startWith);
+        }
+        fx.Plugin->OnStart(app);
+        for (int i = 0; i < 300 && !fx.Plugin->GetStatus().ServerRunning; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        if (fx.Plugin->GetStatus().ServerRunning) {
+            return kCandidatePorts[p];
+        }
+        fx.Plugin->OnStop();
+    }
+    return 0;
+}
+
+// A Preferences change of an MCP restart setting reaches the file only with its debounced save, and Load() gives a
+// restart key's running value while a config.set of it waits for the next start. The restart Preferences drives must
+// still run what Preferences shows: turning Lua execution off there must turn it off now, and a new token saved with
+// the change guards the restarted server at once.
+void RegisterStartWithTest(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "McpLiveHttp", "StartWith_RunsWhatPreferencesShows");
+
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        LiveMcpFixture fx;
+        SnapshotInstanceJson(fx);
+        const TrackerConfig loaded = ConfigManager::Load();
+        TrackerConfig shown = loaded;
+        shown.McpAllowLuaExecution = !loaded.McpAllowLuaExecution;
+        shown.McpAuthToken = "bucket-e-start-with-token"; // the token saved with the change, not the file's
+        const int port = StartOnFreePort(fx, *app, &shown);
+        IM_CHECK(port != 0);
+        shown.McpPort = port;
+        TrackerConfig fromFile = loaded;
+        fromFile.McpPort = port;
+        IM_CHECK(!fx.Plugin->NeedsRestart(shown)); // runs the shown Lua setting and token
+        IM_CHECK(fx.Plugin->AuthTokenMatches("bucket-e-start-with-token"));
+        IM_CHECK(fx.Plugin->NeedsRestart(fromFile));
+    };
+}
+
 void RegisterLiveHttpAuthTest(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "McpLiveHttp", "Authorize_RealSocket");
 
@@ -117,16 +181,7 @@ void RegisterLiveHttpAuthTest(ImGuiTestEngine* engine) {
         // Snapshot instance.json BEFORE our plugin's OnStart overwrites it with
         // the test port (and OnStop later deletes it) — the rig's parent CLI
         // owns that file.
-        fx.InstancePath = ConfigManager::GetUserDataDirectory() + "instance.json";
-        {
-            std::ifstream in(fx.InstancePath.c_str(), std::ios::binary);
-            if (in.is_open()) {
-                std::ostringstream buf;
-                buf << in.rdbuf();
-                fx.InstanceJsonBackup = buf.str();
-                fx.HadInstanceJson = true;
-            }
-        }
+        SnapshotInstanceJson(fx);
 
         // OnStart reads the persisted config for the auth token + hardening
         // knobs; persist a known token, then restore the snapshot as soon as
@@ -141,22 +196,7 @@ void RegisterLiveHttpAuthTest(ImGuiTestEngine* engine) {
             ConfigManager::Save(cfg);
         }
 
-        // Start the test-local server; a busy candidate port just fails the
-        // bind (ServerRunning stays false) — try the next one.
-        const int kCandidatePorts[] = {38763, 45817, 52929};
-        int port = 0;
-        for (size_t p = 0; p < sizeof(kCandidatePorts) / sizeof(kCandidatePorts[0]); ++p) {
-            fx.Plugin = std::make_unique<McpPlugin>(kCandidatePorts[p]);
-            fx.Plugin->OnStart(*app);
-            for (int i = 0; i < 300 && !fx.Plugin->GetStatus().ServerRunning; ++i) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            }
-            if (fx.Plugin->GetStatus().ServerRunning) {
-                port = kCandidatePorts[p];
-                break;
-            }
-            fx.Plugin->OnStop();
-        }
+        const int port = StartOnFreePort(fx, *app, nullptr);
         IM_CHECK(port != 0);
         ConfigManager::Save(fx.OriginalCfg); // token captured by the server; restore early
         IM_CHECK(fx.Plugin->GetStatus().AuthRequired);
@@ -263,6 +303,7 @@ void RegisterLiveHttpAuthTest(ImGuiTestEngine* engine) {
 
 extern "C" void SmatchetRegisterMcpLiveHttpAuthTests(ImGuiTestEngine* engine) {
     RegisterLiveHttpAuthTest(engine);
+    RegisterStartWithTest(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS && SMATCHET_WITH_MCP

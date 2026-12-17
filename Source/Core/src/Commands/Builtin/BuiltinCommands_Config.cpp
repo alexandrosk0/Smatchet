@@ -121,8 +121,8 @@ const CfgKey* ConfigSetKeyTable() {
     constexpr ConfigManager::KeyEffect kRestart = ConfigManager::KeyEffect::Restart;
     static const CfgKey kKeys[] = {
         {"readOnlyMode", "read_only_mode", "from CLI, MCP or Lua requires --yes, like app.set_readonly", kLive},
-        {"logMinLevel", "log_min_level", "", kLive},
-        {"logTrackerHttpBodies", "log_tracker_http_bodies", "", kLive},
+        {"logMinLevel", "log_min_level", "from CLI, MCP or Lua requires --yes", kLive},
+        {"logTrackerHttpBodies", "log_tracker_http_bodies", "from CLI, MCP or Lua requires --yes", kLive},
         {"showPerformance", "show_performance_window", "", kLive},
         {"showLogWindow", "show_log_window", "", kLive},
         {"enableFieldOverflowTooltips", "field_overflow_tooltips", "", kLive},
@@ -251,13 +251,22 @@ CommandResult RunConfigSet(const LiveConfig& live, const nlohmann::json& args, c
     if (ctx.DryRun) {
         return CommandResult::Success({{"wouldDo", {{"cmdKey", key}, {"jsonKey", found->json}, {"value", val}}}});
     }
-    // The open window's read-only guard follows this key at once, so automation takes the confirmation
-    // app.set_readonly does. The palette is the user at the keyboard.
-    if (key == "readOnlyMode" && IsAutomationSource(ctx.Source) && !ctx.ConfirmedDestructive) {
-        return CommandResult::Failure(ErrorCode::ConfirmRequired,
-                                      "Setting 'readOnlyMode' changes the open window's read-only guard and requires "
-                                      "explicit confirmation.",
-                                      "Re-run with --yes (or use app.set_readonly).");
+    // These keys change the open window at once, so automation confirms them. The palette is the user at the keyboard.
+    // readOnlyMode is the read-only guard (as app.set_readonly); the log keys decide what the log records, request and
+    // response bodies included, and a script must not widen that unseen.
+    if (IsAutomationSource(ctx.Source) && !ctx.ConfirmedDestructive) {
+        if (key == "readOnlyMode") {
+            return CommandResult::Failure(ErrorCode::ConfirmRequired,
+                                          "Setting 'readOnlyMode' changes the open window's read-only guard and "
+                                          "requires explicit confirmation.",
+                                          "Re-run with --yes (or use app.set_readonly).");
+        }
+        if (key == "logMinLevel" || key == "logTrackerHttpBodies") {
+            return CommandResult::Failure(ErrorCode::ConfirmRequired,
+                                          "Setting '" + key +
+                                              "' changes what the open window logs and requires explicit confirmation.",
+                                          "Re-run with --yes.");
+        }
     }
     const bool written = found->effect == ConfigManager::KeyEffect::Live
                              ? WriteLiveConfigKey(live, found->json, val)

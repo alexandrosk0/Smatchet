@@ -132,8 +132,7 @@ void NoteConfigWriteOutcome(bool ok);
 // snapshot whose write fails here goes back to the worker (TrackerConfigSaveQueue.h).
 bool SaveSecretMigration(const TrackerConfig& migrated, const nlohmann::json& readFrom);
 // Put the running value of every key written with ConfigManager::KeyEffect::Restart into `j`, the file content a
-// `Load` read, and over them the values chosen with ConfigManager::ChooseConfigKeys that no save has written yet.
-// Returns true when there was any.
+// `Load` read. Returns true when there was any.
 bool ApplyRunningValues(nlohmann::json& j);
 // True when ApplyRunningValues would change a load.
 bool HasRunningValues();

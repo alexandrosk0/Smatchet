@@ -110,21 +110,11 @@ std::vector<std::string> EditedMcpRestartConfigKeys(const UiDrawSession& d, bool
 #endif
 
 // The tracker connection is one unit: new credentials for the site Preferences shows choose that site too, so they
-// never reach a site a command left waiting for the restart. Call before the buffers are copied into `d.cfg`; an edit
-// of another tracker's fields (a GitHub token, an extra Jira site) leaves these alone.
-bool TrackerConnectionEdited(const UiDrawSession& d) {
-    const std::string firstDomain = d.cfg.JiraBackends.empty() ? d.cfg.Domain : d.cfg.JiraBackends[0].Domain;
-    const std::string firstEmail = d.cfg.JiraBackends.empty() ? d.cfg.Email : d.cfg.JiraBackends[0].Email;
-    const std::string firstToken = d.cfg.JiraBackends.empty() ? d.cfg.ApiToken : d.cfg.JiraBackends[0].ApiToken;
-    return firstDomain != d.domainBuf || firstEmail != d.emailBuf || firstToken != d.tokenBuf ||
-           ConfigManager::NormalizeViewsBackendKey(std::string(d.trackerTypeBuf)) !=
-               ConfigManager::NormalizeViewsBackendKey(d.cfg.TrackerType) ||
-           d.cfg.PlaneUrl != d.planeUrlBuf || d.cfg.PlaneWorkspaceSlug != d.planeWorkspaceBuf ||
-           d.cfg.PlaneApiKey != d.planeApiKeyBuf;
-}
+// never reach a site a command left waiting for the restart. An edit is a change of these buffers since they loaded,
+// even one typed back; never a comparison with `d.cfg`, whose tracker type a pane switch moves. An edit of another
+// tracker's fields (a GitHub token, an extra Jira site) leaves these alone.
 
-// The connection fields as one string. A change between frames is an edit: a pane switch moves the live tracker type,
-// never these buffers.
+// The connection fields as one string.
 std::string TrackerConnectionBuffers(const UiDrawSession& d) {
     std::string out;
     for (const char* buf : {d.domainBuf, d.emailBuf, d.tokenBuf, d.trackerTypeBuf, d.planeUrlBuf, d.planeWorkspaceBuf,
@@ -395,7 +385,8 @@ void SmatchetUI::loadPreferencesBuffers(UiDrawSession& d) {
 #endif
     d.preferencesBuffersLoaded = true;
     d.trackerConnectionTouched = false;
-    d.trackerConnectionLastFrame.clear();
+    d.trackerConnectionLoaded = TrackerConnectionBuffers(d);
+    d.trackerConnectionLastFrame = d.trackerConnectionLoaded;
 }
 
 namespace {
@@ -912,7 +903,7 @@ bool DrawTrackerBackendConfig(UiDrawSession& d, int currentItem) {
         enterPressed = DrawTrackerLinearConfig(d, chrome);
     }
     const std::string connection = TrackerConnectionBuffers(d); // an edit typed back is still the user's choice
-    if (!d.trackerConnectionLastFrame.empty() && connection != d.trackerConnectionLastFrame) {
+    if (connection != d.trackerConnectionLastFrame) {
         d.trackerConnectionTouched = true;
     }
     d.trackerConnectionLastFrame = connection;
@@ -1629,7 +1620,7 @@ void DrawMcpSectionBody(AppController& app, UiDrawSession& d) {
             if (tokenCommittable) {
                 d.cfg.McpAuthToken = tokenBufStr;
             }
-            ConfigManager::ChooseConfigKeys(d.cfg, edited); // before the plugin restarts below
+            ConfigManager::ChooseConfigKeys(d.cfg, edited);
             MarkPrefsDirty(d);
             LOG_INFO("Preferences: MCP settings saved (McpEnabled=%d port=%d)", static_cast<int>(d.cfg.McpEnabled),
                      d.cfg.McpPort);
@@ -1696,9 +1687,8 @@ void SmatchetUI::onPreferencesSaveAndSync(AppController& app, UiDrawSession& d) 
     // change (or the first-run unlock below) needs the catalog refetch and the backend re-sync; a
     // save that only touched MCP, the Assistant or the inherit lists writes the config and stops.
     const bool trackerChanged = TrackerPrefsFieldsDiffer(d);
-    const bool connectionEdited = d.trackerConnectionTouched || TrackerConnectionEdited(d);
-    d.trackerConnectionTouched = false;
-    d.trackerConnectionLastFrame.clear(); // the buffers are reloaded below
+    const bool connectionEdited =
+        d.trackerConnectionTouched || TrackerConnectionBuffers(d) != d.trackerConnectionLoaded;
     const std::size_t submittedExtras = d.extraJiraRows.size();
     const std::string previousJiraSiteKey = smatchet::cache_keys::ActiveJiraSiteCacheKey(d.cfg);
     CopyTrackerBuffersToConfig(d, d.cfg);
@@ -1711,6 +1701,9 @@ void SmatchetUI::onPreferencesSaveAndSync(AppController& app, UiDrawSession& d) 
     CopyStringToBuffer(d.domainBuf, firstDomain);
     CopyStringToBuffer(d.emailBuf, firstEmail);
     CopyStringToBuffer(d.tokenBuf, firstToken);
+    d.trackerConnectionTouched = false; // the saved connection is the new baseline
+    d.trackerConnectionLoaded = TrackerConnectionBuffers(d);
+    d.trackerConnectionLastFrame = d.trackerConnectionLoaded;
     d.extraJiraRows.clear();
     for (std::size_t i = 1; i < d.cfg.JiraBackends.size(); ++i) {
         UiDrawSession::JiraBackendEditRow row;
@@ -1751,7 +1744,7 @@ void SmatchetUI::onPreferencesSaveAndSync(AppController& app, UiDrawSession& d) 
     d.cfg.McpAllowRemote = d.mcpAllowRemote;
     d.cfg.McpAllowLuaExecution = d.mcpAllowLuaExecution;
     d.cfg.McpAuthToken = d.mcpAuthTokenBuf;
-    ConfigManager::ChooseConfigKeys(d.cfg, mcpEdited); // before the plugin restarts below
+    ConfigManager::ChooseConfigKeys(d.cfg, mcpEdited);
 #endif
     if (connectionEdited) {
         ConfigManager::ChooseConfigKeys(d.cfg, TrackerRestartConfigKeys());

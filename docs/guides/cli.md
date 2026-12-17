@@ -436,7 +436,7 @@ Smatchet.exe cmd scenario.run --name=priority-grid-scroll --frames=300 --yes
 
 `config.set` writes to `smatchet_config.json` and, in a running app, also updates the settings the UI holds in memory, so the change applies at once and the UI's next settings save keeps it. A key that a `SMATCHET_*` environment variable overrides keeps the variable's value.
 
-Keys marked *restart required* are only written to the file. The running app keeps using the old value until it restarts, and its settings saves leave the new value in the file; `config.get` reports the new value. Preferences shows these settings at their running value; saving their group there before the restart (the MCP settings, or Save & Sync for the tracker connection) keeps what Preferences shows and drops the value `config.set` wrote.
+Keys marked *restart required* are only written to the file. The running app keeps using the old value until it restarts, and its settings saves leave the new value in the file; `config.get` reports the new value. Preferences shows these settings at their running value; saving their group there before the restart (the MCP settings, or Save & Sync for the tracker connection) keeps what Preferences shows and drops the value `config.set` wrote, once that save reaches the file.
 
 ### Allowlisted keys
 
@@ -444,8 +444,8 @@ Keys that require a plugin or app restart to take effect are noted.
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
-| `logMinLevel` | string | `info` | `trace`/`debug`/`info`/`warn`/`error` |
-| `logTrackerHttpBodies` | bool | `false` | Log truncated HTTP bodies at Trace |
+| `logMinLevel` | string | `info` | `trace`/`debug`/`info`/`warn`/`error`. Applies to the open window at once, so from the CLI, MCP or Lua it takes `--yes` |
+| `logTrackerHttpBodies` | bool | `false` | Log truncated HTTP bodies at Trace. Applies to the open window at once, so from the CLI, MCP or Lua it takes `--yes` |
 | `readOnlyMode` | bool | `false` | Disable all tracker mutations. Applies to the open window at once, so from the CLI, MCP or Lua it takes `--yes` like `app.set_readonly` |
 | `enableFieldOverflowTooltips` | bool | `true` | Show overflow tooltips on hover |
 | `showPerformance` | bool | `false` | Show Performance Monitor panel |
