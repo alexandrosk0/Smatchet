@@ -19,6 +19,7 @@ struct ToastNotification {
     bool Sticky = false;              // never auto-expires; requires an explicit dismiss (Error toasts)
     ToastRowAction RowAction;         // optional; the history entry's action (transient click opens the center)
     bool RunRowActionOnClick = false; // a click on the toast itself runs RowAction
+    bool OpenCenterOnClick = false;   // a click on the toast itself opens the Notification Center (errors always do)
     std::uint64_t UndoId = 0;         // nonzero: the toast has an Undo button for this ledger entry
 };
 
@@ -34,14 +35,19 @@ class SmatchetToastManager {
     // As above, and a click on the toast itself runs `rowAction` too.
     void PushClickable(const std::string& title, const std::string& message, ToastType type, int durationMs,
                        ToastRowAction rowAction);
+    // As Push with a row action, and a click on the toast itself opens the Notification Center, where the entry keeps
+    // its full text and its action.
+    void PushOpensCenter(const std::string& title, const std::string& message, ToastType type, int durationMs,
+                         ToastRowAction rowAction = ToastRowAction());
     // An action that was done at once and can be taken back while this toast is up. The toast shows an
     // Undo button and names Ctrl+Z. Undo (the button, or Ctrl+Z with no text field active, no modal
     // open and no focused grid claiming it) runs `undo`; any other way the toast goes away (it expires, is dismissed or
     // pushed out at the live cap, DismissAllLive, CommitPendingUndos at shutdown) runs `commit`. Exactly one of the two
     // runs, once, on the UI thread; either may be empty.
     // Returns the undo id, for CommitUndo.
+    // `opensCenter`: a click on the toast (not its Undo button) opens the Notification Center.
     std::uint64_t PushUndoable(const std::string& title, const std::string& message, int durationMs,
-                               std::function<void()> undo, std::function<void()> commit);
+                               std::function<void()> undo, std::function<void()> commit, bool opensCenter = false);
     // Settles one pending undo now as a commit and takes the Undo button off its toast (the toast stays
     // until it expires). For an action that must be final before something else happens: a chat clear
     // before the next message is stored. False when `undoId` already settled.
@@ -99,7 +105,8 @@ class SmatchetToastManager {
     // The one push path. `undoId` is set before the toast joins the list: a pending undo committed by
     // the live-cap eviction may itself push a toast, so `m_toasts.back()` is not reliably this one after.
     void PushImpl(const std::string& title, const std::string& message, ToastType type, int durationMs,
-                  ToastRowAction rowAction, bool runRowActionOnClick, std::uint64_t undoId);
+                  ToastRowAction rowAction, bool runRowActionOnClick, std::uint64_t undoId,
+                  bool openCenterOnClick = false);
     // Ctrl+Z: Render notes the press; ImGui's end-of-frame hook decides (ResolveUndoShortcut), once every
     // window of the frame has had its say on whether a text field has the keyboard.
     void HandleUndoShortcut();

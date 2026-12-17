@@ -153,3 +153,9 @@ TEST_CASE("GuardSpreadsheetFormula quotes a value whose own leading quote preced
 TEST_CASE("BuildCsvLine turns tabs into spaces so a paste cannot split the guard from the formula") {
     CHECK(BuildCsvLine({"\t=cmd", "a\tb"}) == "' =cmd,a b\n");
 }
+
+TEST_CASE("JoinLines puts one entry per line, in order, with no trailing newline") {
+    CHECK(JoinLines({}) == "");
+    CHECK(JoinLines({"KEY-1"}) == "KEY-1");
+    CHECK(JoinLines({"KEY-3", "KEY-1", "KEY-2"}) == "KEY-3\nKEY-1\nKEY-2");
+}

@@ -16,13 +16,21 @@
 #include "Tracker/TrackerFieldValueUtils.h"
 #include "Tracker/TrackerLabelsPure.h"
 #include "TicketFieldEditor.h"
+#include "Tracker/TrackerDateTimeFieldEditor.h"
+#include "Tracker/TrackerFieldValueParseExplain.h"
 #include "TrackerOptionDropdown.h"
 #include "Ui/BulkFieldEditPure.h"
 #include "Ui/BulkPickDropdownPure.h"
+#include "Ui/DurationFieldInput.h"
+#include "Ui/GridPastePure.h"
+#include "Ui/SmatchetDialogScope.h"
+#include "Ui/SmatchetInlineError.h"
+#include "Ui/SmatchetInput.h"
 
 #include "imgui.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -397,6 +405,7 @@ void PrepareOpen(PopupEnv& e) {
     req.Picked.clear();
     req.PendingValues.clear();
     req.Clear = false;
+    req.FreeText.clear();
     // The preview's before-values resolve against the row's own list too (EffectiveField), as the apply does.
     req.Preview = PrepareBulkFieldEditJob(e.App, req.PaneId, EffectiveField(e.App, req), req.IssueIds,
                                           std::vector<std::string>(), BulkMode::Replace, nullptr);
@@ -481,10 +490,273 @@ void DrawMultiButtons(PopupEnv& e, bool enterDone) {
     }
 }
 
+// A field the user types a value for (date, date-time, text, number, duration) instead of picking from a list.
+bool IsFreeValueKind(const TrackerField& field) { return smatchet::grid::paste::IsBulkFreeValueField(field); }
+
+// The input a free-value field is typed into: the cell editor's own widget for each kind.
+enum class FreeWidget { Date, DateTime, Duration, Plain };
+
+FreeWidget FreeWidgetFor(const TrackerField& field) {
+    if (field.Type == "date") {
+        return FreeWidget::Date;
+    }
+    if (field.Type == "datetime") {
+        return FreeWidget::DateTime;
+    }
+    if (TrackerFieldValueUtils::IsTimeDurationField(field.Id)) {
+        return FreeWidget::Duration;
+    }
+    return FreeWidget::Plain;
+}
+
+// Whether an empty value may be written to `field`: the rule Delete / Ctrl+X use (summary, project, status, issue type
+// and required fields keep their value; the tracker would reject every row).
+bool ClearAllowed(const TrackerField& field) {
+    std::vector<std::string> unused;
+    return smatchet::grid::paste::ResolveCellClear(field, unused) == smatchet::grid::paste::ClearVerdict::Clearable;
+}
+
+// Hint of the plain text box (text and number fields).
+const char* FreeValueHint(const TrackerField& field) {
+    const bool clears = ClearAllowed(field);
+    if (field.Family == TrackerFieldFamily::Number) {
+        // source texts: SmatchetInput translates the hint
+        return clears ? "Number (empty clears)" : "Number (required)";
+    }
+    return clears ? "Text (empty clears)" : "Text (required)";
+}
+
+// What the typed text means for `field` on a row that holds `current`, in the form the editors queue; false when it
+// does not read as the field's kind. The paste reader, so a typed value and a pasted one parse alike.
+bool ReadFreeValue(const TrackerField& field, const std::string& text, const std::string& current,
+                   std::vector<std::string>& out) {
+    if (TrimCopy(text).empty() && !ClearAllowed(field)) {
+        return false; // an empty value would clear a field that must keep one
+    }
+    smatchet::grid::paste::PasteValueInput in;
+    in.Text = text;
+    in.Current = current;
+    return smatchet::grid::paste::ResolveCellText(field, in, GridToday(), out);
+}
+
+// Sends the typed value: one write per row (a typed date on a date-time field keeps each row's own time of day; a
+// picked date-time carries its own time), through the keyboard bulk path, so the confirm step, the offline queue, the
+// conflict base and the undo entry are the ones a paste gets.
+void ApplyFreeValue(PopupEnv& e) {
+    BulkEditPopupRequest& req = e.Req;
+    const PendingActionTarget target = e.App.LatchPendingActionTargetForPane(req.PaneId);
+    const std::shared_ptr<const std::vector<CachedTicket>> tickets = e.App.TicketsSnapshotForTarget(target);
+    std::unordered_map<std::string, const CachedTicket*> byId;
+    if (tickets) {
+        byId.reserve(tickets->size());
+        for (const CachedTicket& ticket : *tickets) {
+            byId.emplace(ticket.id, &ticket);
+        }
+    }
+    smatchet::grid::bulk::BulkColumnWrite write;
+    write.Field = req.Field;
+    int skipped = 0;
+    for (const std::string& issueId : req.IssueIds) {
+        const auto it = byId.find(issueId);
+        smatchet::grid::bulk::BulkRowInput input;
+        input.IssueId = issueId;
+        if (it == byId.end() ||
+            !ReadFreeValue(req.Field, req.FreeText, it->second->GetFieldValue(req.Field.Id), input.Values)) {
+            ++skipped;
+            continue;
+        }
+        write.Rows.push_back(std::move(input));
+    }
+    std::vector<smatchet::grid::bulk::BulkColumnWrite> columns;
+    columns.push_back(std::move(write));
+    RequestBulkFieldEdit(e.App, e.D, req.PaneId, std::move(columns), skipped, e.ReadOnly);
+    req.Active = false;
+}
+
+enum class FreeAction { None, Apply, Clear, Cancel };
+
+// What the free-value body did this frame: sends the value, clears the field, or drops the popup.
+void FinishFreeValue(PopupEnv& e, FreeAction action) {
+    switch (action) {
+    case FreeAction::Apply:
+        ApplyFreeValue(e);
+        break;
+    case FreeAction::Clear:
+        e.Req.FreeText.clear(); // an empty value clears the field on every row
+        ApplyFreeValue(e);
+        break;
+    case FreeAction::Cancel:
+        e.Req.Active = false;
+        break;
+    case FreeAction::None:
+        return;
+    }
+    ImGui::CloseCurrentPopup();
+}
+
+// The value of the first row the job will touch: what a typed value is checked against, and where a date picker starts.
+bool FirstSampleValue(const BulkEditPopupRequest& req, std::string& sample) {
+    for (const BulkRow& row : req.Preview.Rows) {
+        if (row.State != BulkRowState::Skipped) {
+            sample = row.BeforeValue;
+            return true;
+        }
+    }
+    return false;
+}
+
+// Apply / (Clear) / Cancel under a typed value. Clear is its own button where an empty box would not say "clear".
+FreeAction DrawFreeButtons(bool canApply, bool withClear) {
+    FreeAction action = FreeAction::None;
+    ImGui::BeginDisabled(!canApply);
+    if (ImGui::Button(SmatchetLocalization::Label("grid.bulk.apply", "Apply", "bulk_pick_apply"))) {
+        action = FreeAction::Apply;
+    }
+    ImGui::EndDisabled();
+    if (withClear) {
+        ImGui::SameLine();
+        if (ImGui::Button(SmatchetLocalization::Label("grid.bulk.free_clear", "Clear", "bulk_free_clear"))) {
+            action = FreeAction::Clear;
+        }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(SmatchetLocalization::Label("grid.bulk.cancel", "Cancel", "bulk_pick_cancel"))) {
+        action = FreeAction::Cancel;
+    }
+    return action;
+}
+
+// A date or date-time: the cell editor's own picker, with its own Apply / Clear / Cancel. It starts on the first row's
+// value, and a date-time applies the time it shows to every row.
+void DrawDateValue(PopupEnv& e, bool isDateTime) {
+    BulkEditPopupRequest& req = e.Req;
+    std::string sample;
+    const bool haveSample = FirstSampleValue(req, sample);
+    std::string picked;
+    const TrackerDateTimeFieldEditor::FullPickerOutcome outcome = TrackerDateTimeFieldEditor::DrawFullDateTimePicker(
+        sample, isDateTime, ImGui::IsWindowAppearing(), picked, ClearAllowed(req.Field));
+    if (!haveSample && outcome != TrackerDateTimeFieldEditor::FullPickerOutcome::Cancel) {
+        return; // every row was skipped: there is nothing to write, only Cancel does anything
+    }
+    switch (outcome) {
+    case TrackerDateTimeFieldEditor::FullPickerOutcome::Apply: {
+        std::vector<std::string> unused;
+        if (ReadFreeValue(req.Field, picked, sample, unused)) {
+            req.FreeText = picked;
+            FinishFreeValue(e, FreeAction::Apply);
+        }
+        break;
+    }
+    case TrackerDateTimeFieldEditor::FullPickerOutcome::Clear:
+        FinishFreeValue(e, FreeAction::Clear);
+        break;
+    case TrackerDateTimeFieldEditor::FullPickerOutcome::Cancel:
+        FinishFreeValue(e, FreeAction::Cancel);
+        break;
+    case TrackerDateTimeFieldEditor::FullPickerOutcome::None:
+        break;
+    }
+}
+
+// A duration (Original Estimate and the like): the cell editor's own box with its suggestions list and its explanation
+// of text that does not read. An empty box is not a value here; Clear empties the field.
+void DrawDurationValue(PopupEnv& e) {
+    BulkEditPopupRequest& req = e.Req;
+    constexpr const char* kLabel = "##bulk_duration";
+    char buffer[128];
+    std::snprintf(buffer, sizeof(buffer), "%s", req.FreeText.c_str());
+    if (ImGui::IsWindowAppearing()) {
+        ImGui::SetKeyboardFocusHere();
+    }
+    bool explicitSubmit = false;
+    DrawDurationFieldWithSuggestions(kLabel, buffer, sizeof(buffer), 0, nullptr, nullptr, nullptr, false,
+                                     &explicitSubmit, /*typeToEditFocus=*/true);
+    req.FreeText = buffer;
+    const TrackerParseExplain::DurationParse parsed =
+        TrackerParseExplain::ParseDurationInput(req.FreeText, TrackerParseExplain::BareNumberUnit::Minutes);
+    if (!parsed.Ok && !parsed.Empty) {
+        smatchet::ui::DrawInlineParseError(parsed.Message);
+    } else if (parsed.Ok && !parsed.Empty && !EqualsIgnoreCaseAscii(TrimCopy(req.FreeText), parsed.Canonical)) {
+        smatchet::ui::DrawInlineParseHint("= " + parsed.Canonical);
+    }
+    std::string sample;
+    const bool valid = FirstSampleValue(req, sample) && parsed.Ok && !parsed.Empty;
+    if (explicitSubmit && !parsed.Ok && !parsed.Empty) {
+        RequestDurationFieldRefocus(kLabel); // Enter on text that does not read: keep the caret in the box
+    }
+    FreeAction action = DrawFreeButtons(valid, /*withClear=*/ClearAllowed(req.Field));
+    if (explicitSubmit && valid) {
+        action = FreeAction::Apply;
+    }
+    FinishFreeValue(e, action);
+}
+
+// Text and number: one plain line, as the cell editor has (the shared text field: a value of any length, Enter commits,
+// Esc reverts). Empty text clears.
+void DrawPlainValue(PopupEnv& e) {
+    BulkEditPopupRequest& req = e.Req;
+    std::string sample;
+    const bool haveSample = FirstSampleValue(req, sample);
+    std::vector<std::string> unused;
+    const auto reads = [&]() { return haveSample && ReadFreeValue(req.Field, req.FreeText, sample, unused); };
+    SmatchetInput::TextOptions options;
+    options.hint = FreeValueHint(req.Field);
+    options.focusOnAppear = true;
+    options.refocusAfterEnter = !reads(); // Enter on a bad value hands the box back so it can be fixed
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 22.0f);
+    const SmatchetInput::TextResult typed = SmatchetInput::Text("##bulk_free_value", req.FreeText, options);
+    const bool valid = reads();
+    if (haveSample && !valid) {
+        const bool emptyRequired = TrimCopy(req.FreeText).empty() && !ClearAllowed(req.Field);
+        smatchet::ui::DrawInlineTextErrorBelowRect(
+            emptyRequired ? SmatchetLocalization::T("grid.bulk.free_required", "This field can't be empty.")
+                          : SmatchetLocalization::T("grid.bulk.free_invalid", "Not a valid value for this field."),
+            ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+        ImGui::Dummy(ImVec2(0.0f, ImGui::GetTextLineHeightWithSpacing())); // the overlay takes no layout room
+    }
+    FreeAction action = DrawFreeButtons(valid, /*withClear=*/false);
+    if (typed.enterCommitted && valid) {
+        action = FreeAction::Apply;
+    }
+    FinishFreeValue(e, action);
+}
+
+// The value input of a free-value field: header, skip list, then the widget the field's own cell editor uses.
+void DrawFreeValueBody(PopupEnv& e) {
+    BulkEditPopupRequest& req = e.Req;
+    // Esc cancels the picker (a field with typed text is left first), as in every dialog of the scope.
+    const smatchet::ui::DialogKeys keys = smatchet::ui::DialogReadKeys(req.Scope, req.FreeText.empty(), false);
+    if (keys.Esc == smatchet::dialogkeys::EscapeAction::Cancel) {
+        FinishFreeValue(e, FreeAction::Cancel);
+        return;
+    }
+    ImGui::TextUnformatted(HeaderText(req.Preview).c_str());
+    DrawSkippedRows(req.Preview);
+    ImGui::Separator();
+    switch (FreeWidgetFor(req.Field)) {
+    case FreeWidget::Date:
+        DrawDateValue(e, false);
+        break;
+    case FreeWidget::DateTime:
+        DrawDateValue(e, true);
+        break;
+    case FreeWidget::Duration:
+        DrawDurationValue(e);
+        break;
+    case FreeWidget::Plain:
+        DrawPlainValue(e);
+        break;
+    }
+}
+
 // The value picker: header, skip list, the mode toggle for multi-value fields, then the shared dropdown body. A
 // single-select pick closes the popup (the dropdown does that itself), a tick-box pick leaves it open.
 void DrawPickBody(PopupEnv& e) {
     BulkEditPopupRequest& req = e.Req;
+    if (IsFreeValueKind(req.Field)) {
+        DrawFreeValueBody(e);
+        return;
+    }
     const BulkFieldKind kind = smatchet::grid::bulk::ClassifyBulkField(req.Field);
     const bool multi = smatchet::grid::bulk::IsMultiValueKind(kind);
 
@@ -582,9 +854,9 @@ void DrawPickStage(PopupEnv& e) {
     ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 26.0f, 0.0f), ImGuiCond_Appearing);
     bool open = true;
-    if (ImGui::BeginPopupModal(title.c_str(), &open, ImGuiWindowFlags_AlwaysAutoResize)) {
+    if (smatchet::ui::BeginDialog(req.Scope, title.c_str(), &open, ImGuiWindowFlags_AlwaysAutoResize)) {
         DrawPickBody(e);
-        ImGui::EndPopup();
+        smatchet::ui::EndDialog(req.Scope);
     } else if (!req.OpenPending && !req.ConfirmPending) {
         req.Active = false; // closed with Esc or the X
     }
