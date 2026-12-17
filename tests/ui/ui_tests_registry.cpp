@@ -71,6 +71,7 @@ extern "C" void SmatchetRegisterDragCheckboxPaintTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterTouchGestureTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterUserInfoWindowTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterKeybindingsEditorRebindTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterKeybindingsEditorTableTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterCommandPaletteInlineTypingTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterCommandPaletteDeferredDispatchTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterCommandPaletteInputRecoveryTests(ImGuiTestEngine* engine);
@@ -85,6 +86,7 @@ extern "C" void SmatchetRegisterFieldViewerModalTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterPluginSurfaceHostTests(ImGuiTestEngine* engine);
 #if defined(SMATCHET_WITH_WHISPER)
 extern "C" void SmatchetRegisterWhisperSetupBannerTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterWhisperHotkeyCaptureTests(ImGuiTestEngine* engine);
 #endif
 #if defined(SMATCHET_WITH_AI)
 extern "C" void SmatchetRegisterAiAssistantPanelDockSwapTests(ImGuiTestEngine* engine);
@@ -167,6 +169,7 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
     SmatchetRegisterTouchGestureTests(engine);
     SmatchetRegisterUserInfoWindowTests(engine);
     SmatchetRegisterKeybindingsEditorRebindTests(engine);
+    SmatchetRegisterKeybindingsEditorTableTests(engine);
     SmatchetRegisterCommandPaletteInlineTypingTests(engine);
     SmatchetRegisterCommandPaletteDeferredDispatchTests(engine);
     SmatchetRegisterCommandPaletteInputRecoveryTests(engine);
@@ -180,6 +183,7 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
     SmatchetRegisterPluginSurfaceHostTests(engine);
 #if defined(SMATCHET_WITH_WHISPER)
     SmatchetRegisterWhisperSetupBannerTests(engine);
+    SmatchetRegisterWhisperHotkeyCaptureTests(engine);
 #endif
     SmatchetRegisterGestureKeysTests(engine);
 #if defined(SMATCHET_WITH_AI)
