@@ -1593,6 +1593,32 @@ TEST_CASE("OfflineQueueServiceRuntime: a replayed create uploads the checked sta
     CHECK(deps.AttachmentFailureNotices.empty());
 }
 
+// Characterization (S5 changes it): a draft queued twice names one staged copy in two rows. Today the first
+// replay deletes that copy, so the second create finds it gone and goes out without its file.
+TEST_CASE("OfflineQueueServiceRuntime: two queued creates naming one staged copy, as replayed today") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    const std::string id(32, 'a');
+    deps.Staged[id] = FakeOfflineQueueDeps::StagedFile{"/staged/a.png", 0, std::string(64, '0')};
+    PrimeCreatePipelineHappy(deps);
+    deps.BackendImpl->SetSupportsAttachments(true);
+    deps.BackendImpl->EnqueueCreateIssueSuccess("PROJ-42");
+    deps.BackendImpl->EnqueueCreateIssueSuccess("PROJ-43");
+    IssueDraft draft = MakeBasicCreateDraft();
+    draft.StagedAttachments.push_back(StagedDraftFile(id, "a.png"));
+    OfflineQueueService svc(deps);
+    REQUIRE(svc.QueueCreateOffline(draft) > 0);
+    REQUIRE(svc.QueueCreateOffline(draft) > 0);
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineCreates();
+
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 2u);
+    CHECK(deps.BackendImpl->UploadAttachmentCalls().size() == 1u);
+    CHECK(deps.RemovedStagedIds == std::vector<std::string>{id});
+    CHECK(deps.AttachmentFailureNotices.size() == 1u); // the second issue was created without the file
+    CHECK(deps.CacheImpl->LoadPendingCreates().empty());
+}
+
 TEST_CASE("OfflineQueueServiceRuntime: a staged copy that changed is reported, never uploaded") {
     OfflineQueueTestEnvGuard guard;
     FakeOfflineQueueDeps deps;

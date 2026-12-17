@@ -825,6 +825,20 @@ TrackerError Rejected() { return TrackerErrorInvalidRequest("too large"); }
 
 } // namespace
 
+// Characterization (S5 changes it): two queued uploads naming one staged copy. Today the first upload deletes the
+// copy, and the second row can no longer be sent.
+TEST_CASE("PendingActionQueueService attachments: two queued uploads naming one staged copy, as replayed today") {
+    OfflineQueueTestEnvGuard env;
+    AttachmentRig rig;
+    rig.QueueFile(kIdA, "a.png", PendingActionState::kPending);
+    rig.QueueFile(kIdA, "a.png", PendingActionState::kPending);
+    rig.ReplayNow();
+    CHECK(rig.Tracker().UploadAttachmentCalls().size() == 1);
+    CHECK(rig.deps.RemovedStagedIds == std::vector<std::string>{kIdA});
+    CHECK(rig.Cache().LoadPendingActions().empty());
+    CHECK(rig.Cache().LoadDeadPendingActions().size() == 1);
+}
+
 TEST_CASE("PendingActionQueueService attachments: a live upload removes its staged copy, an offline one keeps it") {
     OfflineQueueTestEnvGuard env;
     AttachmentRig rig;
