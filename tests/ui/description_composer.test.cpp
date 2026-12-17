@@ -826,6 +826,34 @@ void RegisterPeopleQueuedCreate(ImGuiTestEngine* engine) {
     };
 }
 
+// Opens OFF-1's comments with the caret in the post box. False when the caret did not land.
+bool OpenCommentsWithCaret(ImGuiTestContext* ctx, PeopleFixture& people) {
+    OpenCommentsModal(people.App(), "OFF-1", std::string(), CommentsOpenFocus::Composer);
+    const bool caret = YieldUntil(ctx, [] { return GetCommentsModalSnapshotForTests().ComposerActive; }, 60);
+    ctx->Yield(3);
+    return caret;
+}
+
+// Esc until the viewer is gone (the box is empty, so no discard question).
+void CloseCommentsWithEsc(ImGuiTestContext* ctx) {
+    for (int i = 0; i < 4 && GetFieldViewerSnapshotForTests().Active; ++i) {
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(3);
+    }
+    IM_CHECK_NO_RET(!GetFieldViewerSnapshotForTests().Active);
+}
+
+// Waits until the post in flight has settled and emptied the box. False when it did not.
+bool WaitPostSettled(ImGuiTestContext* ctx) {
+    return YieldUntil(
+        ctx,
+        [] {
+            const CommentsModalSnapshot snap = GetCommentsModalSnapshotForTests();
+            return !snap.PostInFlight && snap.PostDraft.empty();
+        },
+        600);
+}
+
 // S5: the Comments post box lists people as Quick Create does. Down then Enter inserts the person (the box gives the
 // composer its callback); Esc with the list up closes only the list; the person survives closing and reopening the
 // viewer (the kept draft); the posted comment carries the mention.
@@ -881,13 +909,7 @@ void RegisterPeopleInComments(ImGuiTestEngine* engine) {
 
         const std::size_t postsBefore = people.Fake().AddCommentCalls().size();
         ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
-        IM_CHECK_NO_RET(YieldUntil(
-            ctx,
-            [] {
-                const CommentsModalSnapshot snap = GetCommentsModalSnapshotForTests();
-                return !snap.PostInFlight && snap.PostDraft.empty();
-            },
-            600));
+        IM_CHECK_NO_RET(WaitPostSettled(ctx));
         IM_CHECK_EQ_NO_RET(people.Fake().AddCommentCalls().size(), postsBefore + 1);
         if (people.Fake().AddCommentCalls().size() == postsBefore + 1) {
             IM_CHECK_STR_EQ_NO_RET(people.Fake().AddCommentCalls().back().IssueKey.c_str(), "OFF-1");
@@ -895,11 +917,7 @@ void RegisterPeopleInComments(ImGuiTestEngine* engine) {
         }
 
         // The box is empty again: Esc closes the viewer.
-        for (int i = 0; i < 4 && GetFieldViewerSnapshotForTests().Active; ++i) {
-            ctx->KeyPress(ImGuiKey_Escape);
-            ctx->Yield(3);
-        }
-        IM_CHECK_NO_RET(!GetFieldViewerSnapshotForTests().Active);
+        CloseCommentsWithEsc(ctx);
         smatchet::drafts::ResetForTests();
     };
 }
@@ -923,41 +941,14 @@ void RegisterCommentsPlainWithoutMentions(ImGuiTestEngine* engine) {
         IM_CHECK_NO_RET(!PeopleOpen());
         const std::size_t postsBefore = people.Fake().AddCommentCalls().size();
         ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
-        IM_CHECK_NO_RET(YieldUntil(
-            ctx,
-            [] {
-                const CommentsModalSnapshot snap = GetCommentsModalSnapshotForTests();
-                return !snap.PostInFlight && snap.PostDraft.empty();
-            },
-            600));
+        IM_CHECK_NO_RET(WaitPostSettled(ctx));
         IM_CHECK_EQ_NO_RET(people.Fake().AddCommentCalls().size(), postsBefore + 1);
         if (people.Fake().AddCommentCalls().size() == postsBefore + 1) {
             IM_CHECK_STR_EQ_NO_RET(people.Fake().AddCommentCalls().back().Body.c_str(), "cc @Bob Offline");
         }
-        for (int i = 0; i < 4 && GetFieldViewerSnapshotForTests().Active; ++i) {
-            ctx->KeyPress(ImGuiKey_Escape);
-            ctx->Yield(3);
-        }
-        IM_CHECK_NO_RET(!GetFieldViewerSnapshotForTests().Active);
+        CloseCommentsWithEsc(ctx);
         smatchet::drafts::ResetForTests();
     };
-}
-
-// Opens OFF-1's comments with the caret in the post box. False when the caret did not land.
-bool OpenCommentsWithCaret(ImGuiTestContext* ctx, PeopleFixture& people) {
-    OpenCommentsModal(people.App(), "OFF-1", std::string(), CommentsOpenFocus::Composer);
-    const bool caret = YieldUntil(ctx, [] { return GetCommentsModalSnapshotForTests().ComposerActive; }, 60);
-    ctx->Yield(3);
-    return caret;
-}
-
-// Esc until the viewer is gone (the box is empty, so no discard question).
-void CloseCommentsWithEsc(ImGuiTestContext* ctx) {
-    for (int i = 0; i < 4 && GetFieldViewerSnapshotForTests().Active; ++i) {
-        ctx->KeyPress(ImGuiKey_Escape);
-        ctx->Yield(3);
-    }
-    IM_CHECK_NO_RET(!GetFieldViewerSnapshotForTests().Active);
 }
 
 // S5: offline, the comment is saved to the queue with the person in it, and the box empties.
@@ -986,13 +977,7 @@ void RegisterCommentsQueuedOffline(ImGuiTestEngine* engine) {
 
         const std::size_t postsBefore = people.Fake().AddCommentCalls().size();
         ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
-        IM_CHECK_NO_RET(YieldUntil(
-            ctx,
-            [] {
-                const CommentsModalSnapshot snap = GetCommentsModalSnapshotForTests();
-                return !snap.PostInFlight && snap.PostDraft.empty();
-            },
-            600));
+        IM_CHECK_NO_RET(WaitPostSettled(ctx));
         IM_CHECK_EQ_NO_RET(people.Fake().AddCommentCalls().size(), postsBefore);
         std::vector<std::int64_t> queuedIds;
         std::string queuedBody;
@@ -1001,9 +986,11 @@ void RegisterCommentsQueuedOffline(ImGuiTestEngine* engine) {
             for (const PendingActionRecord& r : snap->Pending) {
                 std::string body;
                 std::int64_t created = 0;
-                if (r.Kind == "comment_add" && r.IssueKey == "OFF-1" &&
-                    smatchet::pendingaction::ParseCommentActionPayload(r.PayloadJson, body, created)) {
-                    queuedIds.push_back(r.Id);
+                if (r.Kind != "comment_add" || r.IssueKey != "OFF-1") {
+                    continue;
+                }
+                queuedIds.push_back(r.Id); // discarded below even when a check fails, so nothing replays later
+                if (smatchet::pendingaction::ParseCommentActionPayload(r.PayloadJson, body, created)) {
                     queuedBody = body;
                 }
             }
@@ -1039,13 +1026,7 @@ void RegisterCommentsPostFromPreview(ImGuiTestEngine* engine) {
         IM_CHECK_STR_EQ_NO_RET(GetCommentsModalSnapshotForTests().PostDraft.c_str(), "from the preview");
         const std::size_t postsBefore = people.Fake().AddCommentCalls().size();
         ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
-        IM_CHECK_NO_RET(YieldUntil(
-            ctx,
-            [] {
-                const CommentsModalSnapshot snap = GetCommentsModalSnapshotForTests();
-                return !snap.PostInFlight && snap.PostDraft.empty();
-            },
-            600));
+        IM_CHECK_NO_RET(WaitPostSettled(ctx));
         IM_CHECK_EQ_NO_RET(people.Fake().AddCommentCalls().size(), postsBefore + 1);
         if (people.Fake().AddCommentCalls().size() == postsBefore + 1) {
             IM_CHECK_STR_EQ_NO_RET(people.Fake().AddCommentCalls().back().Body.c_str(), "from the preview");

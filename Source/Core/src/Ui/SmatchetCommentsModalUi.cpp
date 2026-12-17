@@ -3,6 +3,7 @@
 #include "AiChatTimestamp.h"
 #include "AppController.h"
 #include "CachedTicketTypes.h"
+#include "Config/CacheBackendKeyPure.h"
 #include "ConfigManager.h"
 #include "DataFreshnessCue.h"
 #include "DictationInsertionRouter.h"
