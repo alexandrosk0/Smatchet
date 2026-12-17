@@ -180,13 +180,22 @@ void SmatchetToastManager::HandleUndoShortcut() {
 void SmatchetToastManager::ForgetUndoHookContext() {
     m_undoHookedContext = nullptr;
     m_undoKeyPressed = false;
+    m_undoKeyClaimed = false;
 }
 
+void SmatchetToastManager::ClaimUndoShortcut() { m_undoKeyClaimed = true; }
+
 void SmatchetToastManager::ResolveUndoShortcut() {
+    // The claim lives for one frame, whether or not the toast pass saw the press.
+    const bool claimed = m_undoKeyClaimed;
+    m_undoKeyClaimed = false;
     if (!m_undoKeyPressed) {
         return;
     }
     m_undoKeyPressed = false;
+    if (claimed) {
+        return;
+    }
     // Ctrl+Z belongs to a text field while one is being typed in, and to a modal while one is up.
     if (ImGui::GetIO().WantTextInput || ImGui::GetTopMostPopupModal() != nullptr) {
         return;

@@ -35,9 +35,9 @@ class SmatchetToastManager {
     void PushClickable(const std::string& title, const std::string& message, ToastType type, int durationMs,
                        ToastRowAction rowAction);
     // An action that was done at once and can be taken back while this toast is up. The toast shows an
-    // Undo button and names Ctrl+Z. Undo (the button, or Ctrl+Z with no text field active and no modal
-    // open) runs `undo`; any other way the toast goes away (it expires, is dismissed or pushed out at
-    // the live cap, DismissAllLive, CommitPendingUndos at shutdown) runs `commit`. Exactly one of the two
+    // Undo button and names Ctrl+Z. Undo (the button, or Ctrl+Z with no text field active, no modal
+    // open and no focused grid claiming it) runs `undo`; any other way the toast goes away (it expires, is dismissed or
+    // pushed out at the live cap, DismissAllLive, CommitPendingUndos at shutdown) runs `commit`. Exactly one of the two
     // runs, once, on the UI thread; either may be empty.
     // Returns the undo id, for CommitUndo.
     std::uint64_t PushUndoable(const std::string& title, const std::string& message, int durationMs,
@@ -53,8 +53,12 @@ class SmatchetToastManager {
     void CommitPendingUndos();
     // The end-of-frame half of Ctrl+Z (called from an ImGui RenderPre hook, not by other code): runs the
     // undo only when no text field (a plain input, or an editor widget that sets io.WantTextInput while
-    // it is drawn) and no modal has the keyboard.
+    // it is drawn) and no modal has the keyboard, and no focused grid claimed the press (ClaimUndoShortcut).
     void ResolveUndoShortcut();
+    // The focused grid handled this frame's Ctrl+Z itself (it undid, or reported there is nothing to undo, in
+    // its own pane): the end-of-frame hook then leaves every toast's undo alone, so the chord never takes back
+    // another pane's or surface's action. Cleared by the hook on every frame.
+    void ClaimUndoShortcut();
     // The context the end-of-frame hook was installed in is being destroyed (an ImGui Shutdown hook calls
     // this): forget it, so a new context, which may reuse the address, gets the hook again.
     void ForgetUndoHookContext();
@@ -103,6 +107,7 @@ class SmatchetToastManager {
     std::vector<ToastNotification> m_toasts;
     smatchet::undo::UndoLedger m_undo;
     bool m_undoKeyPressed = false;             // Ctrl+Z was pressed this frame; resolved at frame end
+    bool m_undoKeyClaimed = false;             // a focused grid took this frame's Ctrl+Z (ClaimUndoShortcut)
     const void* m_undoHookedContext = nullptr; // the ImGui context the end-of-frame hook is installed in
     std::vector<ToastHistoryEntry> m_history;
     bool m_openCenterRequested = false;

@@ -253,9 +253,9 @@ void ApplyCursorMoveKeys(ActiveProjectDrawCtx& ctx, const GridShownRowIds& shown
     }
 }
 
-// Ctrl+Z undoes this pane's newest grid edit; Ctrl+Y and Ctrl+Shift+Z redo the newest undone one. A live undo toast
-// owns the exact chord Ctrl+Z (it resolves at the end of the frame and undoes the edit it belongs to), so the grid
-// undoes only when there is none; redo is the grid's alone.
+// Ctrl+Z undoes this pane's newest grid edit; Ctrl+Y and Ctrl+Shift+Z redo the newest undone one. The focused grid
+// owns the chord: it claims it from the toast manager, whose end-of-frame resolve would otherwise undo the newest
+// toast of any pane or surface. The pane's own edit's toast loses its Undo button as the entry is taken.
 bool ApplyUndoRedoKeys(ActiveProjectDrawCtx& ctx, bool shift, bool ctrl, bool alt) {
     if (!ctrl || alt) {
         return false;
@@ -265,9 +265,10 @@ bool ApplyUndoRedoKeys(ActiveProjectDrawCtx& ctx, bool shift, bool ctrl, bool al
         RedoNewestGridEntry(ctx.app, ctx.d, ctx.pane.id);
         return true;
     }
-    if (!z || SmatchetToastManager::Instance().LiveUndoableCount() != 0) {
+    if (!z) {
         return false;
     }
+    SmatchetToastManager::Instance().ClaimUndoShortcut();
     UndoNewestGridEntry(ctx.app, ctx.d, ctx.pane.id);
     return true;
 }
