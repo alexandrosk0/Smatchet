@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # test-ui-description-composer.sh — bucket-E driver for the description composer
-# (docs/plans/active/input-ux-w3-description-templates.md): the Template picker
+# (docs/plans/shipped/input-ux-w3-description-templates.md): the Template picker
 # above the Quick Create description, Ctrl+P preview and back, and the people
 # popup (which needs the offline-first fixture backend set below). Invokes
 # `ui_test.run` against an ephemeral spawn, parses the JSON envelope, and
