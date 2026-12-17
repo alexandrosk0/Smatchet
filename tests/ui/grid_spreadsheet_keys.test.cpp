@@ -968,13 +968,14 @@ static void RegisterUndoSingle(ImGuiTestEngine* engine) {
         const std::string originalA = SummaryOf(*app, a);
         SPREADSHEET_REQUIRE(editActiveTo(a, "Undo A"));
 
-        // The saved toast carries Undo; Ctrl+Z is the shortcut for it while it is up.
+        // The saved toast is up and the grid has the keyboard: Ctrl+Z undoes the pane's newest edit, which is the
+        // toast's own, and takes the Undo button off it.
         SPREADSHEET_REQUIRE(
             StepUntil(ctx, 600, [] { return SmatchetToastManager::Instance().LiveUndoableCount() == 1; }));
         ctx->KeyPress(ImGuiKey_Z | ImGuiMod_Ctrl);
         IM_CHECK_NO_RET(StepUntil(ctx, 900, [&] { return SummaryOf(*app, a) == originalA; }));
 
-        // The toast gone, Ctrl+Z on the focused grid undoes the pane's newest edit from the history.
+        // No toast left: Ctrl+Z on the focused grid undoes the pane's newest edit from the history just the same.
         const std::string b = State().ActiveIssueId;
         SPREADSHEET_REQUIRE(!b.empty() && b != a);
         const std::string originalB = SummaryOf(*app, b);
@@ -985,6 +986,53 @@ static void RegisterUndoSingle(ImGuiTestEngine* engine) {
         ctx->KeyPress(ImGuiKey_Z | ImGuiMod_Ctrl);
         IM_CHECK_NO_RET(StepUntil(ctx, 900, [&] { return SummaryOf(*app, b) == originalB; }));
         IM_CHECK_NO_RET(SummaryOf(*app, a) == originalA); // the first undo is not undone again
+    };
+}
+
+// GridSpreadsheet/Undo_CtrlZOnTheGridNeverRunsAnotherSurfacesToast: another surface's undoable toast is the newest on
+// screen; Ctrl+Z on the focused grid undoes the pane's own edit and leaves that toast (and its action) alone.
+static void RegisterUndoForeignToast(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Undo_CtrlZOnTheGridNeverRunsAnotherSurfacesToast");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = nullptr;
+        if (!PrepareGrid(ctx, &app)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        ctx->SetRef(kGridWindow);
+        SPREADSHEET_REQUIRE(ActivateSummaryCell(ctx, 5));
+        SmatchetToastManager::Instance().DismissAllLive();
+        const std::string id = IdAtRow(5);
+        const std::string original = SummaryOf(*app, id);
+        ctx->KeyPress(ImGuiKey_F2);
+        ctx->Yield(4);
+        IM_CHECK_NO_RET(State().EditingId == id);
+        ctx->KeyCharsReplace("Undo Foreign");
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(4);
+        SPREADSHEET_REQUIRE(StepUntil(ctx, 600, [&] { return SummaryOf(*app, id) == "Undo Foreign"; }));
+        SPREADSHEET_REQUIRE(SavedToastsReach(ctx, 1));
+
+        // A toast from some other surface, pushed after the grid's, so it is the newest undoable one.
+        // Shared flags: a callback that runs after the test body (an expiry commit) must not write into a dead frame.
+        const std::shared_ptr<bool> foreignUndoneFlag = std::make_shared<bool>(false);
+        const std::shared_ptr<bool> foreignCommittedFlag = std::make_shared<bool>(false);
+        SmatchetToastManager::Instance().PushUndoable(
+            "Foreign", "Something else you can undo", 6000, [foreignUndoneFlag] { *foreignUndoneFlag = true; },
+            [foreignCommittedFlag] { *foreignCommittedFlag = true; });
+        IM_CHECK_NO_RET(SmatchetToastManager::Instance().LiveUndoableCount() == 2);
+
+        ctx->KeyPress(ImGuiKey_Z | ImGuiMod_Ctrl);
+        IM_CHECK_NO_RET(StepUntil(ctx, 900, [&] { return SummaryOf(*app, id) == original; }));
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(!*foreignUndoneFlag);
+        IM_CHECK_NO_RET(!*foreignCommittedFlag);
+        IM_CHECK_NO_RET(SmatchetToastManager::Instance().LiveUndoableCount() == 1); // only the grid's toast lost Undo
+
+        // Its own button still works.
+        IM_CHECK_NO_RET(SmatchetToastManager::Instance().UndoNewest());
+        IM_CHECK_NO_RET(*foreignUndoneFlag);
+        SmatchetToastManager::Instance().DismissAllLive();
     };
 }
 
@@ -1775,6 +1823,7 @@ extern "C" void SmatchetRegisterGridSpreadsheetKeysTests(ImGuiTestEngine* engine
     RegisterEditF2ThenTypedOnClippedColumn(engine);
     RegisterEditFinishes(engine);
     RegisterUndoSingle(engine);
+    RegisterUndoForeignToast(engine);
     RegisterUndoBulk(engine);
     RegisterRejectedValue(engine);
     RegisterApplyToSelection(engine);
