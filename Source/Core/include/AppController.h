@@ -135,6 +135,7 @@ class AiAssistantController;
 
 class ITrackerBackendFactory;
 class ILookupCache;
+class ISyncCache;
 namespace smatchet {
 class LeftViewHistoryService;
 struct LeftViewCapture;
@@ -738,6 +739,29 @@ class AppController : public IAppThreading,
     /// so existing setups keep working) and mark it initialized. No-op afterwards. Runs at startup.
     void SeedLuaScriptConsentIfNeeded();
 
+    /// Setup scripts (basenames, e.g. "SmatchetHooks.lua") the consent gate refused this session.
+    /// The Scripting window lists them with an Approve button; a refused setup script is a quiet
+    /// notice, not a Lua error. Thread-safe.
+    std::vector<std::string> PendingLuaScriptApprovals() const;
+    /// Releases the in-progress claim ApproveAndRunLuaSetupScriptAsync took for `scriptName`.
+    /// Takes only the pending-list mutex (safe from a task destructor under the dispatcher lock).
+    void ReleaseLuaApprovalClaim(const std::string& scriptName);
+    void NotePendingLuaScriptApproval(const std::string& scriptName);
+    void ClearPendingLuaScriptApproval(const std::string& scriptName);
+
+    /// The Approve button: approves `scriptName` at its current content off the UI thread (file
+    /// read + hash + config write), then runs exactly those approved bytes as a setup script on the
+    /// main thread — no file I/O on the frame. The row leaves the pending list at once (so a second
+    /// click cannot start a second approve); on failure it comes back and the reason goes to the
+    /// Lua error sinks (the Scripting window's error panel).
+    void ApproveAndRunLuaSetupScriptAsync(const std::string& scriptName);
+
+    /// Main-thread half of ApproveAndRunLuaSetupScriptAsync: run `bytes` (already approved, read
+    /// from `resolvedPath`) as the setup script `scriptName`, unless a revoke landed since the
+    /// approval (`revokeGenerationAtApprove` no longer current). No file I/O. No-op without Lua.
+    void RunApprovedLuaSetupScript(const std::string& scriptName, const std::string& resolvedPath,
+                                   const std::string& bytes, std::uint64_t revokeGenerationAtApprove);
+
     /**
      * Resolve a URL or local path for field icons / Lua `imgui.image`.
      * Allows http(s) URLs; local files must lie under the Lua scripts directory or the runtime asset directory.
@@ -1233,6 +1257,9 @@ class AppController : public IAppThreading,
     /// Latched strong handle to the lookup cache (the offline copies of tracker lookups), or null before the
     /// cache exists. For workers: its reads and writes hit disk.
     std::shared_ptr<ILookupCache> LookupCacheShared() const;
+    /// The same local cache as its ticket-store interface (null while the cache is not open). A worker holds the
+    /// handle for its whole run, so a cache swap cannot free it underneath.
+    std::shared_ptr<ISyncCache> SyncCacheShared() const;
     void DiscardPendingActions(const std::vector<std::int64_t>& ids) override;
     void RestoreDeadPendingActions(const std::vector<std::int64_t>& originalIds) override;
     void DeleteDeadPendingActions(const std::vector<std::int64_t>& deadIds) override;
@@ -1412,6 +1439,14 @@ class AppController : public IAppThreading,
     /// SearchUsersByQuery with the error kind kept (Transport when the tracker is unreachable), so a lookup can
     /// say "offline" instead of "no such user" (Quality Pillar 6). Blocks on the network: workers only.
     Result<std::vector<TrackerUser>, TrackerError> SearchUsersByQueryTyped(const std::string& query) const;
+    /// SearchUsersByQueryTyped bound to one pane: the focused pane is latched once and the search is refused
+    /// (InvalidRequest, no request sent) unless its cache backend key equals `expectedCacheBackendKey` — the key
+    /// the caller latched when it opened, and unless the configuration still names that Jira site. A focus change or
+    /// a site switch between keystroke and send must not answer with another site's account ids, since a wrong id in
+    /// a mention notifies the wrong person. Blocks on the network: workers only.
+    Result<std::vector<TrackerUser>, TrackerError>
+    SearchUsersForBackendTyped(const std::string& expectedCacheBackendKey, const std::string& query) const;
+    bool FocusedBackendSupportsMentions() const override;
     Result<std::vector<TrackerUser>> FetchUsersByAccountIds(const std::vector<std::string>& accountIds) const override;
 
     /// issue-comments PR-A — off-UI read wrapper around
@@ -1807,6 +1842,14 @@ class AppController : public IAppThreading,
     /// cold-start seed, and stays blank until a non-empty full sync completes — never, if the
     /// user is offline or the tracker is down.
     void ErasePaneOwnedTicketIds(const std::string& paneId);
+    /// Records `ids` as the rows a pane created this frame shows before its first sync answers: its cache seed
+    /// then reads exactly those cached rows, never the whole site's (the cold-start seed of a pane with no
+    /// recorded set). For a pane opened for known issue keys (the Jira link gesture). `paneKey` is the pane's
+    /// tracker kind; it is resolved to the site and account `cfg` names, the key the pane's sync stamps. A
+    /// context a closed pane left under this recycled id is reset first, so its rows never show in the new
+    /// pane. Call after ErasePaneOwnedTicketIds, before the pane first draws. Does nothing for an empty list.
+    void SeedNewPaneOwnedTicketIds(const std::string& paneId, const TrackerConfig& cfg, const std::string& paneKey,
+                                   const std::vector<std::string>& ids);
 
     // --- Multi-grid Slice 3: visibility-driven context lifecycle (plan item 17) ---------
     /// UI thread. Record which pane drives global actions; falls back to the default
@@ -2002,18 +2045,32 @@ class AppController : public IAppThreading,
     /// always poll. Written by SetWindowFocused (any thread), read by TickChangeMonitors.
     std::atomic<bool> windowFocused_{true};
 
+    /// Resets the context a closed pane left under a recycled pane id, for a new pane that must not show that
+    /// pane's rows: empties the roster, cancels the running session without joining it, moves the backend
+    /// generation (work captured for the closed pane is then dropped when it lands) and re-arms the sync kick
+    /// under a new epoch. No-op for the default pane and for an id with no context. UI thread.
+    void resetLeftoverPaneContext_(const std::string& paneId);
+
     /// ResyncPanesOffActiveJiraSite's per-pane step (UI thread); true when the pane's first-sync latch was re-armed.
     bool resyncPaneForActiveJiraSite_(GridLiveContext& ctx, const std::string& activeKey, bool isFocused,
                                       bool skipFocused);
     /// Records the site a sync request for `ctx` names (`cfg`; a null configuration names none and records nothing)
     /// in GridLiveContext::lastKickSiteKey. UI thread.
     static void noteRequestedSyncSite_(GridLiveContext& ctx, const TrackerConfig* cfg);
+    /// What a pane's sync kick captured on the UI thread when it was launched; checked when its post lands.
+    struct PaneKickCapture {
+        std::uint64_t Generation = 0; ///< the context's backend generation (issue #1081)
+        std::uint64_t Epoch = 0;      ///< its sync-kick epoch (a Jira site switch or a recycled pane id advances it)
+        /// Request id of the pane's last finished sync session, 0 when it has none: a session that finishes
+        /// cleanly after the kick was launched has answered, so the kick's cache seed is then out of date.
+        std::uint64_t LastSessionRequestId = 0;
+    };
     /// EnsurePaneLiveSyncStarted's main-thread completion: capture-then-check the backend
     /// generation (issue #1081 — stale kick dropped + latch re-armed), then kick the live
     /// fetch and seed the cleared ActiveTickets from the durable cache snapshot. UI thread.
     void applyPaneSyncKickOnMainThread_(const std::string& paneId, TrackerConfig cfgCopy, const ViewsStore& views,
-                                        const std::string& viewId, std::uint64_t capturedGeneration,
-                                        std::uint64_t capturedKickEpoch, std::vector<CachedTicket> seedTickets);
+                                        const std::string& viewId, const PaneKickCapture& captured,
+                                        std::vector<CachedTicket> seedTickets);
     /// Populate a pane context's OWN fieldCatalog after its first sync created the backend
     /// (per-pane-catalog-value-read-routing). Cross-backend panes start with an empty catalog
     /// (the same-backend seed in EnsurePaneContextLive doesn't apply), so their grid renders
@@ -2159,6 +2216,19 @@ class AppController : public IAppThreading,
     /// Atomically set by the background automation worker on Lua error; consumed once per
     /// frame by LuaConsolePlugin::OnDraw to open + focus the Scripting window.
     std::atomic<bool> scriptingWindowOpenRequested_{false};
+    /// Basenames of setup scripts the consent gate refused (see PendingLuaScriptApprovals).
+    mutable std::mutex pendingLuaApprovalsMutex_;
+    std::vector<std::string> pendingLuaApprovals_;
+    /// Basenames with an Approve-and-run in progress (claimed until it runs, fails or is dropped).
+    /// Hidden from PendingLuaScriptApprovals, and a second Approve for one of them does nothing.
+    std::vector<std::string> luaApprovalsInFlight_;
+    /// RunLuaSetupScript / RunApprovedLuaSetupScript shared tail: register `scriptName` as an
+    /// active setup script and run `bytes` on the main Lua state. Defined only in the Lua build
+    /// (AppController_LuaBindings.cpp), as is ReportLuaSetupError_: never call either from a TU
+    /// that also compiles with SMATCHET_WITH_LUA_AUTOMATION off.
+    void RunLuaSetupChunk_(const std::string& scriptName, const std::string& resolvedPath, const std::string& bytes);
+    /// A setup-script failure: file log, Lua console sink, error sinks, Scripting window request.
+    void ReportLuaSetupError_(const std::string& detail);
     // Phase 0 (appcontroller-god-object-decomposition): the 7 optional host callbacks are grouped
     // into one HostCallbacks struct (Types/HostCallbacks.h). The 7 public setters above are
     // unchanged and assign into this member; consumers read through it. Publish-once discipline
@@ -2317,6 +2387,11 @@ class AppController : public IAppThreading,
     Result<T, TrackerError>
     callFocusedCollaboration_(const char* what, const std::string& subject,
                               const std::function<Result<T, TrackerError>(ITrackerCollaboration&)>& call) const;
+    /// callFocusedCollaboration_ on an already-latched pane context (the backend is latched from `ctx`).
+    template <typename T>
+    Result<T, TrackerError>
+    callCollaborationOn_(const GridLiveContext& ctx, const char* what, const std::string& subject,
+                         const std::function<Result<T, TrackerError>(ITrackerCollaboration&)>& call) const;
     // Kept as a delegator: the adapter's ITicketSyncDeps::PushOfflineReplayTimersDuringTransportOutage
     // override forwards here, and AppController routes it on into the connectivity service (which adds
     // the transport-down delay + the null-queue-guarded deps push).

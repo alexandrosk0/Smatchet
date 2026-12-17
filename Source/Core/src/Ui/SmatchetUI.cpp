@@ -25,9 +25,13 @@
 #include "SmatchetAttachmentPreviewUi.h"
 #include "SmatchetTheme.h"
 #include "SmatchetUiDensity.h"
+#include "Ui/ActionKeysPure.h"
+#include "Ui/PaneKeysPure.h"
+#include "Ui/SmatchetScriptsKeyboard.h"
 #include "Ui/TouchInputRouter.h"
 #include "Ui/SmatchetDialogScope.h"
 #include "Ui/SmatchetFileDrop.h"
+#include "Ui/SmatchetLinkGesture.h"
 #include "Logger.h"
 #include "Sync/CatalogRestorePure.h"
 #include "Sync/LookupFreshnessPure.h"
@@ -414,6 +418,8 @@ void routeUnclaimedFileDrop(UiDrawSession& d) {
 } // namespace
 
 void SmatchetUI::Draw(AppController& app) {
+    // Marks "inside Draw": an OS drop callback that runs from a message loop inside this frame is refused.
+    smatchet::ui::DrawScope linkDropScope;
     UiDrawSession& d = g_ui;
     // Before any window draws: a dropped file posted by the host since the last frame is offered to
     // this frame's drop zones (Ui/SmatchetFileDrop.h).
@@ -435,6 +441,8 @@ void SmatchetUI::Draw(AppController& app) {
     // one of these latches — never mid-frame from a click handler.
     applyPendingViewCreate(d);
     applyPendingViewDelete(app, d);
+    // A pasted or dropped Jira link text, and the gesture's next step; it can add a view, so it runs here too.
+    applyPendingLinkGesture(app, d);
     UiPerfMonitor::Instance().BeginFrame();
     SmatchetImageTextureCache::TickPendingDestroys();
     drawPreWindowOverlays(app, d);
@@ -459,6 +467,7 @@ void SmatchetUI::Draw(AppController& app) {
     if (d.effectiveUiMode == EffectiveUiMode::Mobile || d.mobileDockSeeded) {
         drawMobileShell(app, d);
         drawGlobalOverlays(app, d);
+        smatchet::ui::SetLinkTextDropAcceptable(false);
         routeUnclaimedFileDrop(d);
         drawEndOfFramePersistence(d);
         return;
@@ -475,6 +484,9 @@ void SmatchetUI::Draw(AppController& app) {
     // + palette have submitted their context menus this frame) so a request latched this
     // frame opens the modal this frame, and the modal stacks above all docked windows.
     drawQuickBindPopup(app, d);
+    // Dialogs first: the paste note then sees a modal one of them opened this frame.
+    drawLinkGestureDialogs(d);
+    noteLinkGesturePasteChord(d);
     routeUnclaimedFileDrop(d);
     drawEndOfFramePersistence(d);
 }
@@ -791,7 +803,17 @@ void SmatchetUI::drawPreWindowOverlays(AppController& app, UiDrawSession& d) {
         // state, which is what the screenshot diff golden captures.
         const smatchet::cmd::PaletteOpenDecision paletteOpen =
             smatchet::cmd::ConsumePaletteOpenLatch(g_ui.requestCommandPaletteOpen, g_ui.requestCommandPaletteFilter);
-        if (paletteOpen.Open) {
+        if (paletteOpen.Open && paletteOpen.Filter == smatchet::cmd::kPaletteViewSwitcherRequest) {
+            // view.switcher (#65): the saved views by name, copied now so the palette never points into the store.
+            ViewState.EnsureLoaded(d.cfg);
+            const ViewsStore& store = ViewState.GetStore();
+            std::vector<smatchet::cmd::ViewSwitchEntry> views;
+            views.reserve(store.Views.size());
+            for (const ViewDefinition& v : store.Views) {
+                views.push_back(smatchet::cmd::ViewSwitchEntry{v.Id, v.Name});
+            }
+            commandPalette_.OpenViewSwitcher(std::move(views), store.ActiveViewId);
+        } else if (paletteOpen.Open) {
             commandPalette_.Open();
             // P2-M7: ui.open_view's id-prefix request becomes a category SCOPE (human
             // "Views" chip, empty search box) instead of a literal "view.toggle." query.
@@ -1169,7 +1191,76 @@ bool WheelNotchReady(float& accum, bool& accumulatedThisFrame, float wheelDelta,
     }
     return wheelDir > 0 ? accum >= 1.0f : accum <= -1.0f;
 }
+
+// True when a tab key (Ui/PaneKeysPure.h) must not run this frame. Ctrl+W must not close a tab mid-edit,
+// or one the user cannot see because Preferences, the Log or the Assistant has the keyboard: a grid pane
+// window had it on the last frame when lastPaneFocusReport names a pane. Closing the only tab is refused
+// here with a notice, instead of the silent error result pane.close gives a CLI caller.
+bool TabKeySuppressed(const UiDrawSession& d, const ImGuiIO& io, const std::string& commandId) {
+    const bool desktop = d.effectiveUiMode != EffectiveUiMode::Mobile && !d.mobileDockSeeded;
+    if (!smatchet::ui::PaneKeyAllowed(commandId.c_str(), io.WantTextInput, !d.lastPaneFocusReport.empty(), desktop)) {
+        return true;
+    }
+    if (commandId == "pane.close" && d.gridPanes.size() <= 1) {
+        const std::string title = SmatchetLocalization::T("tabs.only_one.title", "Tab not closed");
+        const std::string body = SmatchetLocalization::T("tabs.only_one.body", "This is the only tab.");
+        SmatchetToastManager& toasts = SmatchetToastManager::Instance();
+        if (!toasts.HasLive(title, body)) {
+            toasts.Push(title, body, ToastType::Info, 2500);
+        }
+        return true;
+    }
+    return false;
+}
+
+// Where the keyboard was, for the app-wide action keys (Ui/ActionKeysPure.h). Every window stamp is from the
+// last frame a window drew, since dispatch runs before any window does.
+smatchet::ui::ActionKeyContext BuildActionKeyContext(const UiDrawSession& d, const ImGuiIO& io, int frame) {
+    smatchet::ui::ActionKeyContext at;
+    at.scriptsHasKeyboard = d.scriptsKeyboard.HeldAt(frame);
+    at.typing = io.WantTextInput || at.scriptsHasKeyboard;
+    const bool desktop = d.effectiveUiMode != EffectiveUiMode::Mobile && !d.mobileDockSeeded;
+    // lastPaneFocusReport is written only by the desktop pane host, so in the mobile shell it is stale.
+    at.focusedPaneHasKeyboard = desktop && !d.lastPaneFocusReport.empty() && d.lastPaneFocusReport == d.focusedPaneId;
+    at.viewUnsaved = d.viewsDirty;
+    at.viewsDashboardHasKeyboard = d.viewsDashboardKeyboard.HeldAt(frame);
+    return at;
+}
+
+// One frame older: a request the window that owns its action never consumed (that window is not drawn) dies.
+void CountDownActionRequests(UiDrawSession& d) {
+    for (int* frames : {&d.viewSaveRequestFrames, &d.viewSaveAsRequestFrames, &d.viewsDashboardNewRequestFrames,
+                        &d.viewsDashboardApplyRequestFrames}) {
+        if (*frames > 0) {
+            --*frames;
+        }
+    }
+}
+
+bool IsPlainF5(const smatchet::ui::ImGuiBugHotkey& hk) {
+    return hk.key == ImGuiKey_F5 && !hk.ctrl && !hk.shift && !hk.alt && !hk.super;
+}
+
+bool IsCtrlShiftV(const smatchet::ui::ImGuiBugHotkey& hk) {
+    return hk.key == ImGuiKey_V && hk.ctrl && hk.shift && !hk.alt && !hk.super;
+}
+
+// Whether a matched binding leaves this press to something else: a tab key or an action key outside the place
+// it acts in (Ui/PaneKeysPure.h, Ui/ActionKeysPure.h), or Ctrl+Shift+V pasting into a text field.
+bool BindingYields(const UiDrawSession& d, const ImGuiIO& io, const std::string& commandId,
+                   const smatchet::ui::ImGuiBugHotkey& hk, const smatchet::ui::ActionKeyContext& actionAt,
+                   bool pasteAsPlain) {
+    return TabKeySuppressed(d, io, commandId) ||
+           !smatchet::ui::ActionKeyAllowed(commandId.c_str(), IsPlainF5(hk), actionAt) ||
+           (pasteAsPlain && IsCtrlShiftV(hk));
+}
 } // namespace
+
+namespace smatchet {
+namespace ui {
+void NoteScriptsWindowKeyboard() { g_ui.scriptsKeyboard.Note(::ImGui::GetFrameCount()); }
+} // namespace ui
+} // namespace smatchet
 
 void SmatchetUI::dispatchKeybindings(AppController& app, UiDrawSession& d) {
 #if defined(SMATCHET_BUILD_UI_TESTS)
@@ -1184,6 +1275,7 @@ void SmatchetUI::dispatchKeybindings(AppController& app, UiDrawSession& d) {
         rebuildKeybindingCache(d);
     }
     const ImGuiIO& io = ::ImGui::GetIO();
+    CountDownActionRequests(d);
     // P2-M4: while a rebind control is capturing, the combo being pressed is INPUT to
     // the capture, not a command — without this, pressing a combo during capture also
     // executes its old binding on the same frame.
@@ -1192,6 +1284,11 @@ void SmatchetUI::dispatchKeybindings(AppController& app, UiDrawSession& d) {
     }
     const int frame = ::ImGui::GetFrameCount();
     const bool modalUp = smatchet::ui::AnyModalDialogOpen();
+    const smatchet::ui::ActionKeyContext actionAt = BuildActionKeyContext(d, io, frame);
+    // Ctrl+Shift+V over a text field is "paste as plain text", as in a browser (audit #150): no binding on that
+    // chord runs, and after the loop the field is shown Ctrl+V.
+    const bool pasteAsPlain = smatchet::ui::PastesAsPlainText(actionAt.typing, io.KeyCtrl, io.KeyShift, io.KeyAlt,
+                                                              io.KeySuper, ::ImGui::IsKeyDown(ImGuiKey_V));
     bool consumedWheel = false;
     bool wheelAccumulated = false;
     bool wheelFired = false;
@@ -1224,6 +1321,9 @@ void SmatchetUI::dispatchKeybindings(AppController& app, UiDrawSession& d) {
         const bool typingSafe =
             pk.hk.ctrl || pk.hk.alt || pk.hk.super || (pk.hk.key >= ImGuiKey_F1 && pk.hk.key <= ImGuiKey_F12);
         if (!typingSafe && io.WantTextInput) {
+            continue;
+        }
+        if (BindingYields(d, io, pk.commandId, pk.hk, actionAt, pasteAsPlain)) {
             continue;
         }
         // Alias de-dup: an action's alternative combos are separate cache entries and
@@ -1268,6 +1368,14 @@ void SmatchetUI::dispatchKeybindings(AppController& app, UiDrawSession& d) {
         ::ImGuiIO& mutIo = ::ImGui::GetIO();
         mutIo.MouseWheel = 0.0f;
         mutIo.MouseWheelH = 0.0f;
+    }
+    if (pasteAsPlain) {
+        // Every frame the chord is down, key repeat included: Dear ImGui's InputText reads io.KeyMods and the
+        // script editor reads io.KeyShift, and both then see Ctrl+V. The chord is read from the physical keys
+        // again next frame, so nothing is left reduced once Shift is released.
+        ::ImGuiIO& mutIo = ::ImGui::GetIO();
+        mutIo.KeyMods &= ~ImGuiMod_Shift;
+        mutIo.KeyShift = false;
     }
 }
 

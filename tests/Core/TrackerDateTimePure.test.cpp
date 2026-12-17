@@ -606,3 +606,130 @@ TEST_CASE("TypedDateBlocksApply — only text that is non-empty and does not rea
     CHECK_FALSE(TrackerDateTimePure::TypedDateBlocksApply(false, true)); // empty
     CHECK(TrackerDateTimePure::TypedDateBlocksApply(false, false));      // unreadable
 }
+
+TEST_CASE("ConvertToUtcWall — a zoned date-time becomes the same instant in UTC") {
+    ParsedJiraDateTime p;
+    REQUIRE(TryParseJiraDateTime("2026-12-01T10:20:30.000+0200", p));
+    REQUIRE(TrackerDateTimePure::ConvertToUtcWall(p));
+    CHECK(((p.Year == 2026) && (p.Month == 12) && (p.Day == 1)));
+    CHECK(((p.Hour == 8) && (p.Minute == 20) && (p.Second == 30)));
+    CHECK(p.OffsetSec == 0);
+    CHECK(FormatJiraDateOrDateTimeForApi(false, p) == "2026-12-01T08:20:30.000Z");
+
+    // The date moves with the time: 00:30 at +0100 is the previous evening in UTC.
+    ParsedJiraDateTime q;
+    REQUIRE(TryParseJiraDateTime("2027-01-01T00:30:00.000+0100", q));
+    REQUIRE(TrackerDateTimePure::ConvertToUtcWall(q));
+    CHECK(((q.Year == 2026) && (q.Month == 12) && (q.Day == 31) && (q.Hour == 23) && (q.Minute == 30)));
+
+    // West of Greenwich the date can move forward.
+    ParsedJiraDateTime w;
+    REQUIRE(TryParseJiraDateTime("2026-12-31T22:00:00.000-0500", w));
+    REQUIRE(TrackerDateTimePure::ConvertToUtcWall(w));
+    CHECK(((w.Year == 2027) && (w.Month == 1) && (w.Day == 1) && (w.Hour == 3)));
+}
+
+TEST_CASE("ConvertToUtcWall — a UTC value, a date and an unzoned value stay as they are") {
+    ParsedJiraDateTime utc;
+    REQUIRE(TryParseJiraDateTime("2026-12-01T10:20:30.000Z", utc));
+    REQUIRE(TrackerDateTimePure::ConvertToUtcWall(utc));
+    CHECK(((utc.Hour == 10) && (utc.Minute == 20)));
+
+    ParsedJiraDateTime date;
+    REQUIRE(TryParseJiraDateTime("2026-12-01", date));
+    REQUIRE(TrackerDateTimePure::ConvertToUtcWall(date));
+    CHECK(((date.Year == 2026) && (date.Month == 12) && (date.Day == 1) && !date.HasWallTime));
+}
+
+TEST_CASE("ConvertToUtcWall — dates before 1970, leap days and half-hour offsets convert too") {
+    // The wall time of 1969-12-31T23:59:59+0200 is before the epoch: no platform timegm is involved.
+    ParsedJiraDateTime pre;
+    REQUIRE(TryParseJiraDateTime("1969-12-31T23:59:59.000+0200", pre));
+    REQUIRE(TrackerDateTimePure::ConvertToUtcWall(pre));
+    CHECK(FormatJiraDateOrDateTimeForApi(false, pre) == "1969-12-31T21:59:59.000Z");
+
+    ParsedJiraDateTime old;
+    REQUIRE(TryParseJiraDateTime("1900-03-01T00:30:00.000+0100", old));
+    REQUIRE(TrackerDateTimePure::ConvertToUtcWall(old));
+    CHECK(FormatJiraDateOrDateTimeForApi(false, old) == "1900-02-28T23:30:00.000Z"); // 1900 is not a leap year
+
+    ParsedJiraDateTime leapBack;
+    REQUIRE(TryParseJiraDateTime("2028-03-01T00:30:00.000+0100", leapBack));
+    REQUIRE(TrackerDateTimePure::ConvertToUtcWall(leapBack));
+    CHECK(FormatJiraDateOrDateTimeForApi(false, leapBack) == "2028-02-29T23:30:00.000Z");
+
+    ParsedJiraDateTime leapForward;
+    REQUIRE(TryParseJiraDateTime("2028-02-28T23:00:00.000-0200", leapForward));
+    REQUIRE(TrackerDateTimePure::ConvertToUtcWall(leapForward));
+    CHECK(FormatJiraDateOrDateTimeForApi(false, leapForward) == "2028-02-29T01:00:00.000Z");
+
+    ParsedJiraDateTime half;
+    REQUIRE(TryParseJiraDateTime("2026-12-01T05:15:00.000+0530", half));
+    REQUIRE(TrackerDateTimePure::ConvertToUtcWall(half));
+    CHECK(FormatJiraDateOrDateTimeForApi(false, half) == "2026-11-30T23:45:00.000Z");
+
+    // The epoch itself, and the second before it.
+    ParsedJiraDateTime epoch;
+    REQUIRE(TryParseJiraDateTime("1970-01-01T01:00:00.000+0100", epoch));
+    REQUIRE(TrackerDateTimePure::ConvertToUtcWall(epoch));
+    CHECK(FormatJiraDateOrDateTimeForApi(false, epoch) == "1970-01-01T00:00:00.000Z");
+    ParsedJiraDateTime beforeEpoch;
+    REQUIRE(TryParseJiraDateTime("1970-01-01T00:59:59.000+0100", beforeEpoch));
+    REQUIRE(TrackerDateTimePure::ConvertToUtcWall(beforeEpoch));
+    CHECK(FormatJiraDateOrDateTimeForApi(false, beforeEpoch) == "1969-12-31T23:59:59.000Z");
+}
+
+TEST_CASE("ConvertToUtcWall — an impossible month or day is refused and left untouched") {
+    ParsedJiraDateTime bad;
+    bad.Year = 2026;
+    bad.Month = 13;
+    bad.Day = 5;
+    bad.Hour = 10;
+    bad.HasWallTime = true;
+    bad.HasTimeZoneSuffix = true;
+    bad.OffsetSec = 7200;
+    CHECK_FALSE(TrackerDateTimePure::ConvertToUtcWall(bad));
+    CHECK(((bad.Month == 13) && (bad.Hour == 10) && (bad.OffsetSec == 7200)));
+
+    ParsedJiraDateTime noSuchDay = bad;
+    noSuchDay.Month = 2;
+    noSuchDay.Day = 30; // February has no 30th
+    CHECK_FALSE(TrackerDateTimePure::ConvertToUtcWall(noSuchDay));
+    CHECK(((noSuchDay.Day == 30) && (noSuchDay.Hour == 10) && (noSuchDay.OffsetSec == 7200)));
+
+    ParsedJiraDateTime leapDay = bad;
+    leapDay.Year = 2028;
+    leapDay.Month = 2;
+    leapDay.Day = 29; // a real leap day converts
+    CHECK(TrackerDateTimePure::ConvertToUtcWall(leapDay));
+    CHECK(((leapDay.Day == 29) && (leapDay.Hour == 8) && (leapDay.OffsetSec == 0)));
+}
+
+TEST_CASE("InitFullPickerWorking — a zoned seed starts in UTC, a seed that cannot convert starts on today") {
+    ParsedJiraDateTime w;
+    int vy = 0;
+    int vm = 0;
+    bool text = true;
+    TrackerDateTimePure::InitFullPickerWorking("2026-03-01T01:30:00.000+0200", false, w, vy, vm, text);
+    CHECK_FALSE(text);
+    CHECK(((w.Year == 2026) && (w.Month == 2) && (w.Day == 28) && (w.Hour == 23) && (w.Minute == 30)));
+    CHECK(w.OffsetSec == 0);
+    CHECK(((vy == 2026) && (vm == 2))); // the view follows the converted date
+
+    // A month that does not exist cannot be converted; its +0200 must not survive into the written value.
+    TrackerDateTimePure::InitFullPickerWorking("2026-13-01T10:20:30+0200", false, w, vy, vm, text);
+    CHECK_FALSE(text);
+    CHECK(w.OffsetSec == 0);
+    CHECK_FALSE(w.HasTimeZoneSuffix);
+    CHECK(((w.Month >= 1) && (w.Month <= 12)));
+    CHECK(vm == w.Month);
+    CHECK(vy == w.Year);
+    ParsedJiraDateTime noSuchDay;
+    TrackerDateTimePure::InitFullPickerWorking("2026-02-30T10:20:30+0200", false, noSuchDay, vy, vm, text);
+    CHECK(noSuchDay.OffsetSec == 0);
+    CHECK(((noSuchDay.Day >= 1) && (noSuchDay.Day <= 31)));
+
+    // Date-only seeds and unparseable text are left to InitDatePickerWorking.
+    TrackerDateTimePure::InitFullPickerWorking("not a date", false, w, vy, vm, text);
+    CHECK(text);
+}

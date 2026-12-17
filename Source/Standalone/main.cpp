@@ -40,6 +40,7 @@ static bool g_MainWindowShownAfterFirstFrame = false;
 #endif
 
 // ImGui Core and Backends
+#include "Ui/NavWindowingKeys.h"
 #include "imgui.h"
 #include "imgui_internal.h" // ImGuiContext::InputEventsTrail (per-frame activity sample)
 #include "imgui_impl_glfw.h"
@@ -543,7 +544,8 @@ static bool BootSetupImGui(GLFWwindow* window, const char* glsl_version, MainBoo
     }
     io.IniFilename = s_imguiIniPath.c_str();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard; // Enable Keyboard Controls
-    io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;     // Enable Docking
+    smatchet::ui::ReleaseNavWindowingKeysForPaneTabs(ImGui::GetCurrentContext());
+    io.ConfigFlags |= ImGuiConfigFlags_DockingEnable; // Enable Docking
 
     // Setup ImGui Style.
     // StyleColorsDark seeds ImGui's default-dark substrate (#FFFFFF text,
@@ -615,11 +617,13 @@ static int BootApplication(int argc, char** argv, MainBootState& boot) {
     glfwSetDropCallback(window, MarkdownFileDropCallback);
 
     if (!BootSetupImGui(window, glsl_version, boot)) {
+        smatchet::standalone::boot_detail::RemoveFileDrop(window); // revoke before the process tears the window down
         return 1;
     }
 
     ConfigManager::CliOverrides cli;
     if (!smatchet::standalone::ParseStandaloneCli(argc, argv, cli)) {
+        smatchet::standalone::boot_detail::RemoveFileDrop(window); // revoke the drop target first
         glfwTerminate();
         return 0;
     }
@@ -655,6 +659,7 @@ static int BootApplication(int argc, char** argv, MainBootState& boot) {
         // After the backend Shutdown (it freed the GPU side of every user texture), before the context goes.
         SmatchetImageTextureCache::DropAllForContextTeardown();
         ImGui::DestroyContext();
+        smatchet::standalone::boot_detail::RemoveFileDrop(window); // revoke the drop target first
         glfwDestroyWindow(window);
         glfwTerminate();
         return 1;

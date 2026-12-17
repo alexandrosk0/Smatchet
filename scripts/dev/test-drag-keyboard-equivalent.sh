@@ -45,9 +45,7 @@ DEVIATION_RE='SMATCHET_DEVIATION\(rule=drag-without-command;[^)]*reason='
 ID_RE='^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$'
 
 # Sites whose files another open plan holds. "<path>|<what waits>". Overridable for the selftest.
-DEFAULT_PENDING='Source/Core/src/Ui/SmatchetViewsDashboardUi_widgets.cpp|views-dashboard row reorder: rebind Alt+Up/Down to ui.list.* (shared-dropdown-recents lock)
-Source/Core/src/Ui/SmatchetGridColumnInteraction.cpp|grid header drag: grid.column.move_left/right commands (bulk-edit-rows lock)
-Source/Core/src/Ui/SmatchetActiveProjectGridTable.cpp|grid columns reorderable: grid.column.* commands (bulk-edit-rows lock)'
+DEFAULT_PENDING='Source/Core/src/Ui/SmatchetViewsDashboardUi_widgets.cpp|views-dashboard row reorder: rebind Alt+Up/Down to ui.list.* (shared-dropdown-recents lock)'
 
 pending_reason() { # <path>  -> prints the reason when the path is pending
     local want="$1" line

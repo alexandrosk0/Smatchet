@@ -74,7 +74,9 @@ bool SmatchetWin32PickOpenFilePaths(void* hwndOwner, bool allowMultiple, const s
     }
 
     const HRESULT coinit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    const bool needUninit = (coinit == S_OK);
+    // S_FALSE (already initialised on this thread, e.g. by the OLE drop target) also needs its
+    // CoUninitialize, or each picker call leaks one COM reference.
+    const bool needUninit = SUCCEEDED(coinit);
     if (FAILED(coinit) && coinit != RPC_E_CHANGED_MODE) {
         LOG_WARN("SmatchetWin32PickOpenFilePaths: CoInitializeEx failed hr=0x%08lx",
                  static_cast<unsigned long>(coinit));
@@ -168,9 +170,3 @@ bool SmatchetWin32PickOpenFilePaths(void*, bool, const std::string&, std::string
 }
 
 #endif
-
-
-
-
-
-

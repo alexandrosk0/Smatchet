@@ -36,6 +36,16 @@ adversarial-code-review: n/a — <reason the diff is trivial> (head=<sha>)
      --independent "<reviewer>; N findings, <disposition>"` prints it head-bound.
 independent-review: <reviewer>; N findings, <disposition> (head=<sha>)
 -->
+<!-- REQUIRED when the diff changes product code under Source/ (the `Test-first
+     (characterization)` check, blocking: a missing or unverifiable line reds the PR).
+     Uncomment ONE line (agent-layer/docs/agent-rules/ship-loops.md § Test-first):
+     the change was already covered by tests that exist on the base branch, or
+     characterization tests pinning today's behaviour landed BEFORE any product
+     commit (adding/modifying tests only), or nothing behavioural changed.
+test-first: covered — `tests/<existing test file>`
+test-first: characterization <sha> — <what it pins>
+test-first: n/a — <why no behaviour changes>
+-->
 
 
 ## Coverage gate override (optional — read if your PR touches `Source/Core/src/*.cpp` without adding tests)

@@ -290,9 +290,10 @@ enum class GridEditStart {
 /// Tab / Shift+Tab commit and move right / left. Reported by the editor, consumed by the grid's cursor keys.
 enum class GridEditExit { None, Down, Up, Right, Left };
 
-/// A keyboard bulk write asked for outside the grid's key handler: Ctrl+Enter in an inline editor (ApplyValue), or the
-/// cell menu's Paste and Fill down. The cursor keys run it after the row loop, then clear it.
-enum class GridBulkCommand { None, ApplyValue, Paste, FillDown };
+/// A keyboard bulk write: Ctrl+Enter in an inline editor (ApplyValue), Ctrl+V / Ctrl+D or the cell menu's Paste and
+/// Fill down, Delete (Clear) and Ctrl+X (Cut: copy the selection or the active cell, then Clear), each also an Edit
+/// menu item. The cursor keys run it after the row loop, then clear it.
+enum class GridBulkCommand { None, ApplyValue, Paste, FillDown, Clear, Cut };
 
 struct SpreadsheetState {
     std::string ActiveIssueId;
@@ -338,6 +339,9 @@ struct SpreadsheetState {
     /// Whether an editor, a dropdown or a popup was open at the end of the last frame: a key that closed one this
     /// frame (Enter, Esc) must not also be read as "start an edit".
     bool EditBusyLastFrame = false;
+    /// Set each frame a control above the table that uses Delete itself (a focused facet chip) holds the focus; the
+    /// cursor keys then leave Delete alone, and reset it.
+    bool DeleteKeyElsewhere = false;
     std::string EditingId;
     std::string EditingFieldId;
     int EditingColumn = -1;

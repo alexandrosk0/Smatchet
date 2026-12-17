@@ -5,6 +5,8 @@
 #include "Logger.h"
 #include "SmatchetUiSession.h"
 #include "Ui/SmatchetFileDrop.h"
+#include "Ui/SmatchetLinkGesture.h"
+#include "Win32FileDropTarget.h"
 
 // stb_image_write single-TU implementation. Lives here, not in the two boot TUs:
 // both used to carry their own STATIC copy purely to write the screenshot PNG, and
@@ -34,6 +36,12 @@
 #include "imgui_impl_glfw.h"
 
 #include <GLFW/glfw3.h>
+#if defined(_WIN32)
+#ifndef GLFW_EXPOSE_NATIVE_WIN32
+#define GLFW_EXPOSE_NATIVE_WIN32
+#endif
+#include <GLFW/glfw3native.h>
+#endif
 
 #include <ghc/filesystem.hpp>
 
@@ -134,6 +142,41 @@ double g_lastCursorY = 0.0;
 bool g_haveCursorPos = false;
 } // namespace
 
+void InstallFileDrop(GLFWwindow* window) {
+#if defined(_WIN32)
+    if (window == nullptr) {
+        return;
+    }
+    smatchet::FileDropTargetSink sink;
+    sink.Drop = [](std::vector<std::string> paths, float x, float y) {
+        smatchet::ui::PostFileDrop(std::move(paths), x, y);
+    };
+    sink.Over = [](float x, float y) { smatchet::ui::PostFileDragOver(x, y); };
+    sink.Leave = []() { smatchet::ui::PostFileDragLeave(); };
+    // A dragged link or dragged text goes to the Jira link gesture, as a paste does; the cursor refuses it while the
+    // gesture cannot take it (a dialog is open, a gesture is running, or the window is mid-frame).
+    sink.Text = [](std::string utf8, bool truncatedAtSource) {
+        smatchet::ui::PostLinkTextDrop(std::move(utf8), truncatedAtSource);
+    };
+    // Also refused while a text is already waiting for the next frame: the slot keeps the first one, so a second drop
+    // would be read and thrown away while the cursor said it was taken.
+    sink.TextBlocked = []() { return !smatchet::ui::LinkTextDropAcceptable() || smatchet::ui::LinkTextPending(); };
+    smatchet::InstallFileDropTarget(glfwGetWin32Window(window), std::move(sink));
+#else
+    (void)window;
+#endif
+}
+
+void RemoveFileDrop(GLFWwindow* window) {
+#if defined(_WIN32)
+    if (window != nullptr) {
+        smatchet::RemoveFileDropTarget(glfwGetWin32Window(window));
+    }
+#else
+    (void)window;
+#endif
+}
+
 void RecordCursorPos(double x, double y) {
     g_lastCursorX = x;
     g_lastCursorY = y;
@@ -141,6 +184,9 @@ void RecordCursorPos(double x, double y) {
 }
 
 void MarkdownFileDropCallback(GLFWwindow* window, int count, const char** paths) {
+    if (smatchet::FileDropTargetActive()) {
+        return; // the OLE drop target delivers drops; WM_DROPFILES is off, this is belt and braces
+    }
     std::vector<std::string> dropped;
     dropped.reserve(count > 0 ? static_cast<std::size_t>(count) : 0u);
     for (int i = 0; i < count; ++i) {

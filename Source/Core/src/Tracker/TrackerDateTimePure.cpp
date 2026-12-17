@@ -137,6 +137,51 @@ bool TodayLocalDate(int& y, int& m, int& d) {
     return true;
 }
 
+long long DaysFromCivil(int y, int m, int d) {
+    y -= m <= 2 ? 1 : 0;
+    const long long era = (y >= 0 ? y : y - 399) / 400;
+    const long long yoe = y - era * 400;
+    const long long doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    const long long doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + doe - 719468;
+}
+
+void CivilFromDays(long long z, int& year, int& month, int& day) {
+    z += 719468;
+    const long long era = (z >= 0 ? z : z - 146096) / 146097;
+    const long long doe = z - era * 146097;
+    const long long yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    const long long doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const long long mp = (5 * doy + 2) / 153;
+    day = static_cast<int>(doy - (153 * mp + 2) / 5 + 1);
+    month = static_cast<int>(mp < 10 ? mp + 3 : mp - 9);
+    year = static_cast<int>(yoe + era * 400 + (month <= 2 ? 1 : 0));
+}
+
+bool ConvertToUtcWall(ParsedJiraDateTime& p) {
+    if (!p.HasWallTime || !p.HasTimeZoneSuffix || p.OffsetSec == 0) {
+        return true;
+    }
+    if (p.Month < 1 || p.Month > 12 || p.Day < 1 || p.Day > DaysInMonth(p.Year, p.Month)) {
+        return false;
+    }
+    const long long wallSeconds = DaysFromCivil(p.Year, p.Month, p.Day) * 86400LL + p.Hour * 3600LL + p.Minute * 60LL +
+                                  p.Second - static_cast<long long>(p.OffsetSec);
+    long long days = wallSeconds / 86400LL;
+    long long secondOfDay = wallSeconds - days * 86400LL;
+    if (secondOfDay < 0) {
+        secondOfDay += 86400LL;
+        --days;
+    }
+    CivilFromDays(days, p.Year, p.Month, p.Day);
+    p.Hour = static_cast<int>(secondOfDay / 3600);
+    p.Minute = static_cast<int>((secondOfDay % 3600) / 60);
+    p.Second = static_cast<int>(secondOfDay % 60);
+    p.OffsetSec = 0;
+    p.TimeZoneWasZ = true;
+    return true;
+}
+
 ParsedJiraDateTime TodayUtcParsed(bool includeTime) {
     ParsedJiraDateTime p{};
     const std::time_t now = std::time(nullptr);
@@ -243,6 +288,19 @@ void InitDatePickerWorking(const std::string& currentValue, bool isDateOnly, Par
     } else {
         forceTextMode = true;
     }
+}
+
+void InitFullPickerWorking(const std::string& currentValue, bool isDateOnly, ParsedJiraDateTime& working, int& viewYear,
+                           int& viewMonth, bool& forceTextMode) {
+    InitDatePickerWorking(currentValue, isDateOnly, working, viewYear, viewMonth, forceTextMode);
+    if (isDateOnly || forceTextMode) {
+        return;
+    }
+    if (!ConvertToUtcWall(working)) {
+        working = TodayUtcParsed(true);
+    }
+    viewYear = working.Year;
+    viewMonth = working.Month;
 }
 
 DateTimeCommitPlan PlanDateTimeCommit(bool applyPressed, bool clearPressed, bool isDateOnly,

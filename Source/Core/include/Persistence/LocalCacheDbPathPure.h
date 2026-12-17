@@ -134,5 +134,16 @@ inline LocalCacheDbPathPlan PlanLocalCacheDbPath(const LocalCacheDbPathInputs& i
     return plan;
 }
 
+/// True when `dbPath` is the cache a start with no configured path opens for `userDataDir`. Data kept beside that
+/// cache in the user-data directory (the attachment staging store) belongs to its rows, not to another file's.
+inline bool IsDefaultCacheFile(const std::string& dbPath, const std::string& userDataDir) {
+    if (dbPath.empty() || userDataDir.empty()) {
+        return false;
+    }
+    LocalCacheDbPathInputs defaults;
+    defaults.UserDataDir = userDataDir;
+    return SameLocalPath(dbPath, PlanLocalCacheDbPath(defaults).Target);
+}
+
 } // namespace persistence
 } // namespace smatchet

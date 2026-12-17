@@ -34,6 +34,8 @@ struct JiraFixtureFetch {
     bool FullSyncCompleted = true;
     std::string Warning;
     std::string FetchError;
+    /// The kind of FetchError ("fetchErrorKind"), with FetchError as its detail; None when the fixture names no kind.
+    TrackerError FetchErrorStructured;
     std::vector<CachedTicket> Tickets;
 };
 
@@ -53,16 +55,27 @@ class JiraFakeTrackerFixture {
     /// invocations during TicketSyncService backend transitions don't share state.
     std::unique_ptr<FakeTrackerClient> CreateClient() const;
 
+    /// Lets every UpdateIssueFields held by a fixture with `"hold": true` on a mutations.updateIssueFields entry
+    /// complete. The hold is process-wide, so it also covers a client the app re-creates mid-test; the next
+    /// Configure of a holding fixture arms a fresh one.
+    static void ReleaseUpdateIssueFieldsHold();
+
   private:
     static JiraFakeTrackerFixture ParseJson(const nlohmann::json& root);
 
     TrackerReachabilityProbeKind reachabilityKind_ = TrackerReachabilityProbeKind::AuthenticatedReachable;
     std::string reachabilityDiagnostic_;
+    std::string browseUrlBase_; ///< "browseUrlBase": the link a key gets (base + key); "" = the fake gives none
     std::vector<JiraFixtureFetch> fetches_;
     std::vector<CachedTicket> keyedOnlyTickets_; ///< Rows only a keyed fetch returns, never a view's query.
     // Scripted mutation replies (FIFO, same shape as FakeTrackerClient queues).
     std::vector<ScriptedReply> updateIssueFieldsReplies_;
+    bool holdUpdateIssueFields_ = false; ///< Some updateIssueFields entry asked for `"hold": true`.
     std::vector<ScriptedReply> createIssueReplies_;
+    // Attachment upload / list replies (FIFO; TrackerError::Ok() is a success). An unscripted upload
+    // succeeds, and the client records every upload so a harness can assert each happened once.
+    std::vector<TrackerError> uploadAttachmentReplies_;
+    std::vector<TrackerError> listAttachmentsReplies_;
     // Offline-first harness (Quality Pillar 6): an optional network mode applied to the global
     // switch on Configure, plus the scripted field catalog (fields and user roster), per-project
     // components, the project list, transitions, comments, watchers and the User Info groups.

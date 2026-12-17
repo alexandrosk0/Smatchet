@@ -505,7 +505,7 @@ PickerAction DrawDayGrid(ParsedJiraDateTime& working, int& viewYear, int& viewMo
 // Time-of-day drag fields (date-time only) and the Apply/Clear/Cancel/Raw-ISO action
 // row, shown in full (non-dropdown) mode.
 PickerAction DrawTimeAndActionFooter(ParsedJiraDateTime& working, bool isDateOnly, char* textModeBuffer,
-                                     size_t textModeBufferSize, bool& forceTextMode) {
+                                     size_t textModeBufferSize, bool& forceTextMode, bool allowClear) {
     int h = working.Hour;
     int m = working.Minute;
     int sec = working.Second;
@@ -535,9 +535,11 @@ PickerAction DrawTimeAndActionFooter(ParsedJiraDateTime& working, bool isDateOnl
     if (applyClicked) {
         return PickerAction::Apply;
     }
-    ImGui::SameLine();
-    if (ImGui::Button("Clear")) {
-        return PickerAction::Clear;
+    if (allowClear) {
+        ImGui::SameLine();
+        if (ImGui::Button("Clear")) {
+            return PickerAction::Clear;
+        }
     }
     ImGui::SameLine();
     if (ImGui::Button("Cancel")) {
@@ -556,7 +558,7 @@ PickerAction DrawTimeAndActionFooter(ParsedJiraDateTime& working, bool isDateOnl
 PickerAction DrawCalendarPicker(ParsedJiraDateTime& working, int& viewYear, int& viewMonth, bool& forceTextMode,
                                 bool isDateOnly, const std::string& originalValue, char* textModeBuffer,
                                 size_t textModeBufferSize, ImGuiInputTextCallback callback = nullptr,
-                                void* callbackUserData = nullptr, bool isDropdown = false) {
+                                void* callbackUserData = nullptr, bool isDropdown = false, bool allowClear = true) {
     s_focusWorkingDay = false; // armed and consumed within one call; nothing carries over from an earlier frame
     if (forceTextMode) {
         return DrawRawIsoEditor(working, textModeBuffer, textModeBufferSize, callback, callbackUserData);
@@ -585,7 +587,7 @@ PickerAction DrawCalendarPicker(ParsedJiraDateTime& working, int& viewYear, int&
 
     if (!isDropdown) {
         const PickerAction footer =
-            DrawTimeAndActionFooter(working, isDateOnly, textModeBuffer, textModeBufferSize, forceTextMode);
+            DrawTimeAndActionFooter(working, isDateOnly, textModeBuffer, textModeBufferSize, forceTextMode, allowClear);
         return applyByKey && footer == PickerAction::None ? PickerAction::Apply : footer;
     }
     return PickerAction::None;
@@ -605,18 +607,19 @@ struct TypedDateState {
 };
 TypedDateState g_typedDate;
 
-// The working state of one open date picker. The grid cell editor and the compact (dropdown) picker each own
-// one, so opening the compact picker never disturbs a grid edit in progress.
+// The working state of one open date picker. The grid cell editor, the compact (dropdown) picker and the bulk
+// popup's full picker each own one, so opening one never disturbs another's edit in progress.
 struct PickerSession {
     ParsedJiraDateTime Working{};
     int ViewYear = 2000;
     int ViewMonth = 1;
     bool ForceTextMode = false;
     bool Seeded = false;   ///< compact picker: Working was copied from the field since the popup opened
-    char RawBuf[128] = ""; ///< compact picker's raw-ISO text buffer (the grid uses SpreadsheetState::EditBuffer)
+    char RawBuf[128] = ""; ///< raw-ISO text buffer, compact and bulk (the grid uses SpreadsheetState::EditBuffer)
 };
 PickerSession g_gridSession;
 PickerSession g_compactSession;
+PickerSession g_bulkSession;
 
 constexpr int kRefocusFrames = 3;
 constexpr std::size_t kTypedDateBufSize = 64;
@@ -784,6 +787,40 @@ void RenderDateTimeFieldEditor(const CachedTicket& ticket, const TrackerField& f
     }
 
     ImGui::PopID();
+}
+
+FullPickerOutcome DrawFullDateTimePicker(const std::string& seedValue, bool isDateTime, bool restart,
+                                         std::string& outValue, bool allowClear) {
+    PickerSession& session = g_bulkSession;
+    const bool isDateOnly = !isDateTime;
+    if (restart) {
+        ResetTypedDateRow();
+        std::snprintf(session.RawBuf, sizeof(session.RawBuf), "%s",
+                      seedValue.c_str()); // the raw-ISO editor starts on the value
+        // The footer labels its time as UTC, and the value is written to many rows: the picker starts on the
+        // seed's own instant in UTC, so the time the user edits is the time that is written.
+        TrackerDateTimePure::InitFullPickerWorking(seedValue, isDateOnly, session.Working, session.ViewYear,
+                                                   session.ViewMonth, session.ForceTextMode);
+    }
+    const PickerAction action = DrawCalendarPicker(
+        session.Working, session.ViewYear, session.ViewMonth, session.ForceTextMode, isDateOnly, seedValue,
+        session.RawBuf, sizeof(session.RawBuf), nullptr, nullptr, /*isDropdown=*/false, allowClear);
+    switch (action) {
+    case PickerAction::Apply: {
+        // The same canonical form the cell editor queues (the day clamped to its month).
+        const TrackerDateTimePure::DateTimeCommitPlan plan =
+            TrackerDateTimePure::PlanDateTimeCommit(true, false, isDateOnly, session.Working, std::string());
+        outValue = plan.Values.empty() ? std::string() : plan.Values.front();
+        return FullPickerOutcome::Apply;
+    }
+    case PickerAction::Clear:
+        outValue.clear();
+        return FullPickerOutcome::Clear;
+    case PickerAction::Cancel:
+        return FullPickerOutcome::Cancel;
+    default:
+        return FullPickerOutcome::None;
+    }
 }
 
 // Draw the calendar dropdown popup for the generic date picker. Owns the

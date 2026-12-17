@@ -8,12 +8,14 @@
 #include "SmatchetLocalizedImGui.h"
 #include "SmatchetToast.h"
 #include "SmatchetUiSession.h"
+#include "Tracker/TrackerDateTimePure.h"
 #include "Ui/BulkFieldEditPure.h"
 #include "Ui/SmatchetBulkFieldEditPopup.h"
 #include "Ui/SmatchetDialogScope.h"
 
 #include "imgui.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <string>
 #include <utility>
@@ -70,6 +72,7 @@ int ApplyColumns(AppController& app, UiDrawSession& d, const std::string& paneId
         return 0;
     }
     int singleCellSkipped = 0;
+    d.gridUndo.BeginGroup(); // one command, one Ctrl+Z, however many columns it writes
     for (const BulkColumnWrite& column : columns) {
         if (column.Rows.size() == 1) {
             // One cell is an ordinary edit: the single-cell toast and history entry, not a job of one row.
@@ -80,10 +83,16 @@ int ApplyColumns(AppController& app, UiDrawSession& d, const std::string& paneId
             StartBulkFieldEdit(app, d, paneId, column.Field, column.Rows, readOnlyMode);
         }
     }
+    d.gridUndo.EndGroup();
     return singleCellSkipped;
 }
 
 std::string ConfirmText(const PendingBulkConfirm& pending) {
+    if (pending.NotUndoable > 0) {
+        return SmatchetLocalization::Format("grid.bulk.confirm_no_undo",
+                                            "Apply %d cells? %d will be skipped.\nCtrl+Z cannot restore %d of them.",
+                                            pending.ToWrite, pending.Skipped, pending.NotUndoable);
+    }
     if (pending.Columns.size() == 1) {
         return SmatchetLocalization::Format("grid.bulk.confirm_body", "Apply to %d rows? %d will be skipped.",
                                             pending.ToWrite, pending.Skipped);
@@ -137,7 +146,7 @@ void DrawGridBulkConfirm(AppController& app, UiDrawSession& d, const GridPane& p
 } // namespace
 
 void RequestBulkFieldEdit(AppController& app, UiDrawSession& d, const std::string& paneId,
-                          std::vector<BulkColumnWrite> columns, int skipped, bool readOnlyMode) {
+                          std::vector<BulkColumnWrite> columns, int skipped, bool readOnlyMode, int notUndoable) {
     if (readOnlyMode) {
         ToastReadOnly();
         return;
@@ -151,7 +160,7 @@ void RequestBulkFieldEdit(AppController& app, UiDrawSession& d, const std::strin
         return;
     }
     // The threshold counts the cells asked for, as the context menu's confirm counts the selected rows.
-    if (smatchet::grid::bulk::NeedsConfirm(preview.ToWrite + preview.Skipped)) {
+    if (notUndoable > 0 || smatchet::grid::bulk::NeedsConfirm(preview.ToWrite + preview.Skipped)) {
         PendingBulkConfirm pending;
         pending.Active = true;
         pending.OpenPending = true;
@@ -159,11 +168,20 @@ void RequestBulkFieldEdit(AppController& app, UiDrawSession& d, const std::strin
         pending.Columns = std::move(columns);
         pending.ToWrite = preview.ToWrite;
         pending.Skipped = allSkipped;
+        pending.NotUndoable = (std::min)(notUndoable, preview.ToWrite);
         d.pendingBulkConfirm = std::move(pending);
         return;
     }
     // The skips of the paste itself and of the one-row columns (counted as they are queued) have no job summary toast.
     ToastCellsSkipped(skipped + ApplyColumns(app, d, paneId, columns, readOnlyMode));
+}
+
+TrackerParseExplain::CivilDate GridToday() {
+    TrackerParseExplain::CivilDate today;
+    if (!TrackerDateTimePure::TodayLocalYmd(today.Year, today.Month, today.Day)) {
+        today = TrackerParseExplain::CivilDate(); // relative words ("today") then read as nothing and are skipped
+    }
+    return today;
 }
 
 void DrawGridBulkDialogs(AppController& app, UiDrawSession& d, GridPane& pane, bool readOnlyMode) {

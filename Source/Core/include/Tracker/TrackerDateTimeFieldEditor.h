@@ -21,4 +21,15 @@ void RenderDateTimeFieldEditor(const CachedTicket& ticket, const TrackerField& f
 
 bool RenderGenericDatePicker(const char* label, std::string& ioValue, bool isDateTime, float totalWidth = 340.0f);
 
+/// What the user did in DrawFullDateTimePicker this frame.
+enum class FullPickerOutcome { None, Apply, Clear, Cancel };
+
+/// The body of the grid cell's own date / date-time editor (typed date, calendar, time of day, Apply / Clear / Cancel),
+/// drawn inside the caller's window so another editor can offer the same input. `seedValue` is the value the picker
+/// starts on (the empty string starts on today); pass `restart` on the first frame of each session. On Apply
+/// `outValue` is the date (or date-time) in the form trackers store it. One picker is open at a time. `allowClear`
+/// false takes the Clear button off, for a field that must keep a value.
+FullPickerOutcome DrawFullDateTimePicker(const std::string& seedValue, bool isDateTime, bool restart,
+                                         std::string& outValue, bool allowClear = true);
+
 } // namespace TrackerDateTimeFieldEditor

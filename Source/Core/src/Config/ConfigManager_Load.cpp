@@ -281,6 +281,11 @@ const char* const kGestureIds[] = {"ui.list.move_up",    "ui.list.move_down", "u
 const char* const kGridSearchFocusIds[] = {"grid.search.focus"};
 const char* const kZoomIds[] = {"ui.zoom.in", "ui.zoom.out", "ui.zoom.reset"};
 const char* const kActionKeyIds[] = {"preferences.search.focus", "view.next", "view.previous"};
+const char* const kTabKeyIds[] = {"pane.close", "pane.new", "pane.next", "pane.prev", "pane.focus"};
+const char* const kGridColumnKeyIds[] = {"grid.column.move_left", "grid.column.move_right", "grid.column.narrow",
+                                         "grid.column.widen", "grid.sort.edit"};
+const char* const kGlobalKeyIds[] = {"view.refresh_active", "issue.new_draft",         "view.save_active",
+                                     "view.save_as_new",    "view.dashboard.new_view", "view.dashboard.apply"};
 
 struct SeededCommandIds {
     const char* flagKey;
@@ -298,6 +303,9 @@ const SeededCommandIds kSeededCommandIds[] = {
     {"migrated_multi_hotkey_zoom_v2", kZoomIds, std::extent<decltype(kZoomIds)>::value},
     {"migrated_multi_hotkey_zoom_v3", kZoomIds, std::extent<decltype(kZoomIds)>::value},
     {"migrated_action_keys_v1", kActionKeyIds, std::extent<decltype(kActionKeyIds)>::value},
+    {"migrated_tab_keys_v1", kTabKeyIds, std::extent<decltype(kTabKeyIds)>::value},
+    {"migrated_grid_column_keys_v1", kGridColumnKeyIds, std::extent<decltype(kGridColumnKeyIds)>::value},
+    {"migrated_global_keys_v1", kGlobalKeyIds, std::extent<decltype(kGlobalKeyIds)>::value},
 };
 
 bool IsSeededId(const char* const* ids, std::size_t count, const std::string& commandId) {
@@ -729,6 +737,109 @@ void MigrateActionKeysV1(const nlohmann::json& j, TrackerConfig& cfg) {
     cfg.MigratedActionKeysV1 = true;
 }
 
+// One-shot migration: seed the tab keys (Ctrl+W / Ctrl+F4 close, Ctrl+T new, Ctrl+Tab and Ctrl+Shift+Tab
+// next and previous, Ctrl+1..9 focus by position; INPUT_UX_AUDIT.md #143-#145) into a config saved before
+// they existed. Same replace-not-merge rationale as MigrateActionKeysV1, but keyed on (command id, args)
+// because the nine pane.focus rows differ only in their args. A row the user already bound keeps the
+// user's binding, a default combo another enabled binding holds is not seeded, and a row left with no
+// combo is not added.
+void MigrateTabKeysV1(const nlohmann::json& j, TrackerConfig& cfg) {
+    cfg.MigratedTabKeysV1 = j.value("migrated_tab_keys_v1", false);
+    if (cfg.MigratedTabKeysV1) {
+        return;
+    }
+    const KeybindingsConfig defaults = KeybindingsConfig::Defaults();
+    int seeded = 0;
+    for (const Keybinding& def : defaults.Bindings) {
+        if (IsSeededId(kTabKeyIds, std::extent<decltype(kTabKeyIds)>::value, def.CommandId) &&
+            cfg.Keybindings.FindBindingIndex(def.CommandId, def.ArgsJson) < 0 &&
+            SeedDefaultRowSkippingHeldChords(cfg.Keybindings, def, "migrated_tab_keys_v1")) {
+            ++seeded;
+        }
+    }
+    if (seeded > 0) {
+        LOG_INFO("ConfigManager: seeded %d tab keybinding(s) into an existing config (migrated_tab_keys_v1)", seeded);
+    }
+    cfg.MigratedTabKeysV1 = true;
+}
+
+// One-shot migration: seed the grid column and sort-rule keys into a config saved before those commands
+// existed, under the same rules as MigrateActionKeysV1.
+void MigrateGridColumnKeysV1(const nlohmann::json& j, TrackerConfig& cfg) {
+    cfg.MigratedGridColumnKeysV1 = j.value("migrated_grid_column_keys_v1", false);
+    if (cfg.MigratedGridColumnKeysV1) {
+        return;
+    }
+    const KeybindingsConfig defaults = KeybindingsConfig::Defaults();
+    int seeded = 0;
+    for (const char* commandId : kGridColumnKeyIds) {
+        const int di = defaults.FindBindingIndex(commandId, "{}");
+        if (di < 0 || cfg.Keybindings.FindBindingIndex(commandId, "{}") >= 0) {
+            continue;
+        }
+        if (SeedDefaultRowSkippingHeldChords(cfg.Keybindings, defaults.Bindings[static_cast<std::size_t>(di)],
+                                             "migrated_grid_column_keys_v1")) {
+            ++seeded;
+        }
+    }
+    if (seeded > 0) {
+        LOG_INFO("ConfigManager: seeded %d grid column / sort keybinding(s) into an existing config "
+                 "(migrated_grid_column_keys_v1)",
+                 seeded);
+    }
+    cfg.MigratedGridColumnKeysV1 = true;
+}
+
+// True when `row` is the row a build shipped and the user never touched: enabled, and holding exactly `only`.
+bool RowIsShippedDefault(const Keybinding& row, const char* only) {
+    return row.Enabled && row.Hotkeys.size() == 1U && row.Hotkeys[0] == only;
+}
+
+// One-shot migration: the app-wide action keys (INPUT_UX_AUDIT.md #147-#151, #157). Rows are matched by
+// (command id, args): view.refresh_active has two, told apart by their args. Three steps, each leaving a row
+// the user changed alone:
+//  1. Seed the rows Defaults() adds, like MigrateTabKeysV1: a command the user already bound keeps the
+//     user's binding, a default combo another enabled binding holds is not seeded, and a row left with no
+//     combo is not added.
+//  2. Ctrl+K joins the command-palette row only while that row holds exactly the shipped Ctrl+Shift+P.
+//  3. The ui.open_view row is erased only while it is the shipped enabled Ctrl+Shift+V: that chord is
+//     "paste as plain text" now, and a row the user rebound, disabled or extended keeps its own keys.
+void MigrateGlobalKeysV1(const nlohmann::json& j, TrackerConfig& cfg) {
+    cfg.MigratedGlobalKeysV1 = j.value("migrated_global_keys_v1", false);
+    if (cfg.MigratedGlobalKeysV1) {
+        return;
+    }
+    const KeybindingsConfig defaults = KeybindingsConfig::Defaults();
+    int changed = 0;
+    for (const Keybinding& def : defaults.Bindings) {
+        if (IsSeededId(kGlobalKeyIds, std::extent<decltype(kGlobalKeyIds)>::value, def.CommandId) &&
+            cfg.Keybindings.FindBindingIndex(def.CommandId, def.ArgsJson) < 0 &&
+            SeedDefaultRowSkippingHeldChords(cfg.Keybindings, def, "migrated_global_keys_v1")) {
+            ++changed;
+        }
+    }
+    const int pi = cfg.Keybindings.FindBindingIndex("ui.command_palette", "{}");
+    const int pd = defaults.FindBindingIndex("ui.command_palette", "{}");
+    if (pi >= 0 && pd >= 0 &&
+        RowIsShippedDefault(cfg.Keybindings.Bindings[static_cast<std::size_t>(pi)], "Ctrl+Shift+P") &&
+        AppendDefaultCombosNotHeld(cfg.Keybindings, cfg.Keybindings.Bindings[static_cast<std::size_t>(pi)],
+                                   defaults.Bindings[static_cast<std::size_t>(pd)].Hotkeys,
+                                   "migrated_global_keys_v1") > 0) {
+        ++changed;
+    }
+    const int oi = cfg.Keybindings.FindBindingIndex("ui.open_view", "{}");
+    if (oi >= 0 && RowIsShippedDefault(cfg.Keybindings.Bindings[static_cast<std::size_t>(oi)], "Ctrl+Shift+V")) {
+        cfg.Keybindings.Bindings.erase(cfg.Keybindings.Bindings.begin() + oi);
+        ++changed;
+    }
+    if (changed > 0) {
+        LOG_INFO("ConfigManager: applied %d app-wide action key change(s) to an existing config "
+                 "(migrated_global_keys_v1)",
+                 changed);
+    }
+    cfg.MigratedGlobalKeysV1 = true;
+}
+
 // A profile with no config JSON starts from TrackerConfig's own defaults, which already hold every row
 // and alias the one-shot keybinding migrations above would add. Those migrations run in LoadListFields,
 // and LoadImpl reaches it only for a non-empty JSON, so without this pass their flags are first saved as
@@ -746,6 +857,9 @@ void MarkKeybindingMigrationsAppliedForFreshProfile(TrackerConfig& cfg) {
     cfg.MigratedMultiHotkeyZoomV2 = true;
     cfg.MigratedMultiHotkeyZoomV3 = true;
     cfg.MigratedActionKeysV1 = true;
+    cfg.MigratedTabKeysV1 = true;
+    cfg.MigratedGridColumnKeysV1 = true;
+    cfg.MigratedGlobalKeysV1 = true;
     // Nothing ran before these flags, so there is no collision for RepairMigratedChordCollisionsV1 to undo.
     cfg.RepairedMigratedChordCollisionsV1 = true;
 }
@@ -814,6 +928,24 @@ void LoadLuaConsentFields(const nlohmann::json& j, TrackerConfig& cfg) {
     }
 }
 
+// Loads one comment-template list. An array replaces the defaults, skipping malformed entries, and an empty array
+// stays empty. An absent key, or one that is not an array, gives the defaults.
+void LoadTemplateList(const nlohmann::json& j, const char* key, std::vector<CommentTemplate>& out,
+                      std::vector<CommentTemplate> (*defaults)()) {
+    const auto it = j.find(key);
+    if (it == j.end() || !it->is_array()) {
+        out = defaults();
+        return;
+    }
+    out.clear();
+    for (const auto& item : *it) {
+        try {
+            out.push_back(item.get<CommentTemplate>());
+        } catch (...) { // catch-all-ok: skip malformed template entry
+        }
+    }
+}
+
 // List + nested-object fields: mcp_export_fields, comment-template arrays, duration/worklog
 // suggestion lists, the three inherit-id lists, and the one-shot issuetype-inject migration.
 void LoadListFields(const nlohmann::json& j, TrackerConfig& cfg) {
@@ -825,17 +957,7 @@ void LoadListFields(const nlohmann::json& j, TrackerConfig& cfg) {
         }
     }
 
-    if (j.contains("quick_comment_templates") && j["quick_comment_templates"].is_array()) {
-        cfg.QuickCommentTemplates.clear();
-        for (const auto& item : j["quick_comment_templates"]) {
-            try {
-                cfg.QuickCommentTemplates.push_back(item.get<CommentTemplate>());
-            } catch (...) { // catch-all-ok: skip malformed template entry
-            }
-        }
-    } else {
-        cfg.QuickCommentTemplates = GetDefaultQuickCommentTemplates();
-    }
+    LoadTemplateList(j, "quick_comment_templates", cfg.QuickCommentTemplates, GetDefaultQuickCommentTemplates);
 
     if (j.contains("toolbar") && j["toolbar"].is_object()) {
         try {
@@ -860,17 +982,9 @@ void LoadListFields(const nlohmann::json& j, TrackerConfig& cfg) {
         cfg.Keybindings = KeybindingsConfig::Defaults();
     }
 
-    if (j.contains("annotate_comment_templates") && j["annotate_comment_templates"].is_array()) {
-        cfg.AnnotateCommentTemplates.clear();
-        for (const auto& item : j["annotate_comment_templates"]) {
-            try {
-                cfg.AnnotateCommentTemplates.push_back(item.get<CommentTemplate>());
-            } catch (...) { // catch-all-ok: skip malformed template entry
-            }
-        }
-    } else {
-        cfg.AnnotateCommentTemplates = GetDefaultAnnotateCommentTemplates();
-    }
+    LoadTemplateList(j, "annotate_comment_templates", cfg.AnnotateCommentTemplates, GetDefaultAnnotateCommentTemplates);
+
+    LoadTemplateList(j, "description_templates", cfg.DescriptionTemplates, GetDefaultDescriptionTemplates);
 
     if (j.contains("duration_suggestions") && j["duration_suggestions"].is_array()) {
         cfg.DurationSuggestions.clear();
@@ -933,6 +1047,9 @@ void LoadListFields(const nlohmann::json& j, TrackerConfig& cfg) {
     MigrateZoomHotkeyAliasesV3(j, cfg);
     // After the zoom passes, which only touch zoom rows; seeds whole rows copied from Defaults().
     MigrateActionKeysV1(j, cfg);
+    MigrateTabKeysV1(j, cfg);
+    MigrateGridColumnKeysV1(j, cfg);
+    MigrateGlobalKeysV1(j, cfg);
     // Last, after every seed and widening (see the function for why).
     RepairMigratedChordCollisionsV1(j, cfg);
 }
@@ -1209,8 +1326,10 @@ bool RunLegacySecretMigration(const TrackerConfig& cfg, const nlohmann::json& j,
 /// that re-save loses nothing.
 TrackerConfig LoadImpl(const ConfigManager::CliOverrides& cli, bool forWriteLock) {
     bool canUseCache = !forWriteLock && CliOverridesAllowCache(cli);
+    std::uint64_t cacheGeneration = 0;
     if (canUseCache) {
         std::lock_guard<std::mutex> lock(GetCacheMutexRef());
+        cacheGeneration = smatchet::config_detail::GetConfigCacheGenerationRef();
         // cppcheck-suppress knownConditionTrueFalse ; cache flag is set by Invalidate/Store paths cppcheck does not
         // model
         if (GetHasCachedConfigRef()) {
@@ -1312,8 +1431,11 @@ TrackerConfig LoadImpl(const ConfigManager::CliOverrides& cli, bool forWriteLock
 
     if (canUseCache) {
         std::lock_guard<std::mutex> lock(GetCacheMutexRef());
-        GetCachedConfigRef() = cfg;
-        GetHasCachedConfigRef() = true;
+        // A write since this read began makes this image old: return it, but do not keep it.
+        if (cacheGeneration == smatchet::config_detail::GetConfigCacheGenerationRef()) {
+            GetCachedConfigRef() = cfg;
+            GetHasCachedConfigRef() = true;
+        }
     }
 
     return cfg;

@@ -9,6 +9,9 @@
 #include "Tracker/TrackerFieldSchema.h"
 
 #include <fstream>
+#include <future>
+#include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -27,6 +30,47 @@ TrackerReachabilityProbeKind ParseReachabilityKind(const std::string& kind) {
     if (kind == "TransportDown")
         return TrackerReachabilityProbeKind::TransportDown;
     throw std::runtime_error("JiraFakeTrackerFixture: unknown reachability kind: " + kind);
+}
+
+// "fetchErrorKind" -> the TrackerError factory of that kind, with the fetch's error text as its detail. No kind
+// named: no structured error (the fetch keeps its plain error text, as before the key existed).
+TrackerError ParseFetchErrorKind(const std::string& kind, const std::string& detail) {
+    if (kind.empty())
+        return TrackerError();
+    if (kind == "Auth")
+        return TrackerErrorAuth(detail, 401);
+    if (kind == "Transport")
+        return TrackerErrorTransport(detail);
+    if (kind == "InvalidRequest")
+        return TrackerErrorInvalidRequest(detail, 400);
+    if (kind == "ServerError")
+        return TrackerErrorServer(detail, 500);
+    if (kind == "RateLimited")
+        return TrackerErrorRateLimited(detail);
+    throw std::runtime_error("JiraFakeTrackerFixture: unknown fetchErrorKind: " + kind);
+}
+
+// One process-wide gate for the updateIssueFields hold: a held call waits on Future until
+// ReleaseUpdateIssueFieldsHold makes it ready.
+struct UpdateIssueFieldsHoldGate {
+    std::mutex Mutex;
+    std::unique_ptr<std::promise<void>> Promise;
+    std::shared_future<void> Future;
+};
+
+UpdateIssueFieldsHoldGate& HoldGate() {
+    static UpdateIssueFieldsHoldGate gate;
+    return gate;
+}
+
+std::shared_future<void> ArmUpdateIssueFieldsHold() {
+    UpdateIssueFieldsHoldGate& gate = HoldGate();
+    std::lock_guard<std::mutex> lock(gate.Mutex);
+    if (!gate.Promise) {
+        gate.Promise = std::make_unique<std::promise<void>>();
+        gate.Future = gate.Promise->get_future().share();
+    }
+    return gate.Future;
 }
 
 // {"accountId", "displayName", "email"} -> TrackerUser (missing keys stay empty).
@@ -62,6 +106,29 @@ FakeNetworkMode ParseNetworkMode(const std::string& mode) {
     if (mode == "ServiceUnavailable")
         return FakeNetworkMode::ServiceUnavailable;
     throw std::runtime_error("JiraFakeTrackerFixture: unknown network mode: " + mode);
+}
+
+// `[{"ok": true}, {"ok": false, "kind": "transport" | "rejected", "error": "..."}]`: "transport" is a lost
+// reply (the request may have landed), "rejected" a final 4xx.
+void ParseAttachmentReplies(const nlohmann::json& mutations, const char* key, std::vector<TrackerError>& out) {
+    if (!mutations.contains(key) || !mutations[key].is_array()) {
+        return;
+    }
+    for (const auto& entry : mutations[key]) {
+        if (entry.value("ok", true)) {
+            out.push_back(TrackerError::Ok());
+            continue;
+        }
+        const std::string kind = entry.value("kind", std::string("rejected"));
+        const std::string error = entry.value("error", std::string("fixture error"));
+        if (kind == "transport") {
+            out.push_back(TrackerErrorTransport(error));
+        } else if (kind == "rejected") {
+            out.push_back(TrackerErrorInvalidRequest(error, 400));
+        } else {
+            throw std::runtime_error("JiraFakeTrackerFixture: unknown attachment reply kind: " + kind);
+        }
+    }
 }
 
 TrackerFieldFamily ParseFieldFamily(const std::string& family) {
@@ -128,6 +195,7 @@ JiraFakeTrackerFixture JiraFakeTrackerFixture::ParseJson(const nlohmann::json& r
         fixture.reachabilityKind_ = ParseReachabilityKind(r.value("kind", std::string("AuthenticatedReachable")));
         fixture.reachabilityDiagnostic_ = r.value("diagnostic", std::string());
     }
+    fixture.browseUrlBase_ = root.value("browseUrlBase", std::string());
 
     // Fetch scripts
     if (root.contains("fetches") && root["fetches"].is_array()) {
@@ -136,6 +204,8 @@ JiraFakeTrackerFixture JiraFakeTrackerFixture::ParseJson(const nlohmann::json& r
             fetch.FullSyncCompleted = fetchEntry.value("fullSyncCompleted", true);
             fetch.Warning = fetchEntry.value("warning", std::string());
             fetch.FetchError = fetchEntry.value("fetchError", std::string());
+            fetch.FetchErrorStructured =
+                ParseFetchErrorKind(fetchEntry.value("fetchErrorKind", std::string()), fetch.FetchError);
 
             // Prefer jiraSearchPages (runs through the shared mapper) over cachedTickets.
             if (fetchEntry.contains("jiraSearchPages") && fetchEntry["jiraSearchPages"].is_array()) {
@@ -195,9 +265,12 @@ JiraFakeTrackerFixture JiraFakeTrackerFixture::ParseJson(const nlohmann::json& r
                 ScriptedReply r;
                 r.Ok = entry.value("ok", true);
                 r.Error = entry.value("error", std::string());
+                fixture.holdUpdateIssueFields_ = fixture.holdUpdateIssueFields_ || entry.value("hold", false);
                 fixture.updateIssueFieldsReplies_.push_back(std::move(r));
             }
         }
+        ParseAttachmentReplies(m, "uploadAttachment", fixture.uploadAttachmentReplies_);
+        ParseAttachmentReplies(m, "listAttachments", fixture.listAttachmentsReplies_);
         if (m.contains("createIssue") && m["createIssue"].is_array()) {
             for (const auto& entry : m["createIssue"]) {
                 ScriptedReply r;
@@ -223,7 +296,7 @@ JiraFakeTrackerFixture JiraFakeTrackerFixture::ParseJson(const nlohmann::json& r
                 TrackerField field;
                 field.Id = fieldJson.value("id", std::string());
                 field.Name = fieldJson.value("name", std::string());
-                field.Type = "option";
+                field.Type = fieldJson.value("type", std::string("option")); // "date" / "datetime" for a typed field
                 field.Family = ParseFieldFamily(fieldJson.value("family", std::string("Unknown")));
 
                 // Parse options (status field options, etc.)
@@ -350,9 +423,15 @@ void JiraFakeTrackerFixture::Configure(FakeTrackerClient& client) const {
     }
 
     client.SetReachabilityResult(reachabilityKind_, reachabilityDiagnostic_);
+    client.SetBrowseUrlBase(browseUrlBase_);
 
     for (const auto& fetch : fetches_) {
-        client.EnqueueFetchResult(fetch.Tickets, fetch.FullSyncCompleted, fetch.FetchError, fetch.Warning);
+        if (fetch.FetchErrorStructured.IsOk()) {
+            client.EnqueueFetchResult(fetch.Tickets, fetch.FullSyncCompleted, fetch.FetchError, fetch.Warning);
+        } else {
+            client.EnqueueFetchResultWithError(fetch.Tickets, fetch.FullSyncCompleted, fetch.FetchErrorStructured,
+                                               fetch.Warning);
+        }
     }
 
     // Make the final scripted fetch the sticky static fallback. The production streaming-sync
@@ -366,6 +445,9 @@ void JiraFakeTrackerFixture::Configure(FakeTrackerClient& client) const {
     if (!fetches_.empty()) {
         const JiraFixtureFetch& last = fetches_.back();
         client.SetFetchIssuesResult(last.Tickets, last.FullSyncCompleted, last.FetchError, last.Warning);
+        if (!last.FetchErrorStructured.IsOk()) {
+            client.SetFetchIssuesError(last.FetchErrorStructured); // the sticky re-fetch keeps the failure's kind
+        }
         // A keyed fetch (the offline-replay conflict re-check, the parent top-up) answers from the same
         // steady-state issue set, filtered to the requested keys, as a real tracker does. Without it a
         // replayed edit could never read the server value and would stay parked as "unverified".
@@ -374,12 +456,22 @@ void JiraFakeTrackerFixture::Configure(FakeTrackerClient& client) const {
         client.SetFetchIssuesForKeysResult(true, keyed);
     }
 
+    if (holdUpdateIssueFields_) {
+        client.HoldUpdateIssueFields(ArmUpdateIssueFieldsHold());
+    }
     for (const auto& reply : updateIssueFieldsReplies_) {
         if (reply.Ok) {
             client.EnqueueUpdateIssueFieldsSuccess();
         } else {
             client.EnqueueUpdateIssueFieldsFailure(reply.Error);
         }
+    }
+
+    for (const auto& reply : uploadAttachmentReplies_) {
+        client.EnqueueUploadAttachmentResult(reply);
+    }
+    for (const auto& reply : listAttachmentsReplies_) {
+        client.EnqueueListAttachmentsResult(reply);
     }
 
     for (const auto& reply : createIssueReplies_) {
@@ -433,6 +525,16 @@ void JiraFakeTrackerFixture::Configure(FakeTrackerClient& client) const {
     }
     for (const auto& entry : groupMembersByGroup_) {
         client.SetGroupMembers(entry.first, entry.second);
+    }
+}
+
+void JiraFakeTrackerFixture::ReleaseUpdateIssueFieldsHold() {
+    UpdateIssueFieldsHoldGate& gate = HoldGate();
+    std::lock_guard<std::mutex> lock(gate.Mutex);
+    if (gate.Promise) {
+        gate.Promise->set_value();
+        gate.Promise.reset();
+        gate.Future = std::shared_future<void>();
     }
 }
 

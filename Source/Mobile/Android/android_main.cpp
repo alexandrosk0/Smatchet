@@ -29,6 +29,7 @@
 #include "Ui/SmatchetImGuiTextureGuardRuntime.h"
 #include "Ui/SmatchetThemeDensity.h"
 
+#include "Ui/NavWindowingKeys.h"
 #include "imgui.h"
 #include "imgui_impl_android.h"
 #include "imgui_impl_opengl3.h"
@@ -546,6 +547,7 @@ void InitImGuiFirstTime(android_app* app, AndroidHostState& s) {
     }
     io.IniFilename = s.iniPath.c_str();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    smatchet::ui::ReleaseNavWindowingKeysForPaneTabs(ImGui::GetCurrentContext());
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
     io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange; // touch host: no hardware cursor
 

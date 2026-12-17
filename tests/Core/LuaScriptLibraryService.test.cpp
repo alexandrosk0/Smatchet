@@ -5,6 +5,7 @@
 #include "Config/ConfigManager.h"
 #include "LuaScriptLibraryService.h"
 
+#include "../support/DataSyncFaultScope.h"
 #include "../support/FakeLuaScriptLibraryDeps.h"
 #include "../support/ScopedTempDir.h"
 #include "../support/TestEnvGuard.h"
@@ -19,6 +20,7 @@
 #include <string>
 #include <vector>
 
+using smatchet_tests::DataSyncFaultScope;
 using smatchet_tests::FakeLuaScriptLibraryDeps;
 using smatchet_tests::ScopedTempDir;
 using smatchet_tests::TestEnvGuard;
@@ -188,10 +190,89 @@ TEST_CASE("LuaScriptLibraryService approve consents the current bytes; an edit o
 
     REQUIRE(f.service.ApproveLuaScript("a.lua").has_value());
     CHECK(f.service.IsLuaScriptConsented(path, false, reason));
+    const std::uint64_t snapshotBeforeRevoke = f.service.RevokeSnapshot();
+    CHECK(f.service.MayRunApprovedFrom(snapshotBeforeRevoke));
     REQUIRE(f.service.RevokeLuaScript("a.lua").has_value());
+    // A run queued after the approve above must not go ahead (AppController::RunApprovedLuaSetupScript).
+    CHECK_FALSE(f.service.MayRunApprovedFrom(snapshotBeforeRevoke));
+    CHECK(f.service.MayRunApprovedFrom(f.service.RevokeSnapshot()));
     CHECK_FALSE(f.service.IsLuaScriptConsented(path, false, reason));
     const std::vector<std::string> afterRevoke = f.service.ListApprovedLuaScriptPaths();
     CHECK(std::find(afterRevoke.begin(), afterRevoke.end(), path) == afterRevoke.end());
+
+    // An approve that snapshotted before the revoke must not store the revoked approval again.
+    std::string resolved;
+    std::string bytes;
+    const VoidResult stale = f.service.ApproveLuaScriptReturningBytes("a.lua", snapshotBeforeRevoke, resolved, bytes);
+    REQUIRE_FALSE(stale.has_value());
+    CHECK(stale.error().find("revoke happened while approving") != std::string::npos);
+    CHECK_FALSE(f.service.IsLuaScriptConsented(path, false, reason));
+    // A fresh approve after the revoke is stored.
+    REQUIRE(f.service.ApproveLuaScriptReturningBytes("a.lua", f.service.RevokeSnapshot(), resolved, bytes).has_value());
+    CHECK(f.service.IsLuaScriptConsented(path, false, reason));
+    CHECK(bytes == "print('v2')");
+}
+
+TEST_CASE("LuaScriptLibraryService reports an approve or a revoke that could not be saved") {
+    Fixture f;
+    const std::string path = f.Script("a.lua", "print('a')");
+    std::string reason;
+
+    SUBCASE("approve") {
+        DataSyncFaultScope fault;
+        const VoidResult approved = f.service.ApproveLuaScript("a.lua");
+        REQUIRE_FALSE(approved.has_value());
+        CHECK(approved.error().find("could not be saved") != std::string::npos);
+        CHECK_FALSE(f.service.IsLuaScriptConsented(path, false, reason));
+    }
+    SUBCASE("revoke of a readable script") {
+        REQUIRE(f.service.ApproveLuaScript("a.lua").has_value());
+        DataSyncFaultScope fault;
+        const VoidResult revoked = f.service.RevokeLuaScript("a.lua");
+        REQUIRE_FALSE(revoked.has_value());
+        CHECK(revoked.error().find("could not be saved") != std::string::npos);
+        CHECK(f.service.IsLuaScriptConsented(path, false, reason)); // what the error warns about
+
+        fault.Clear();
+        REQUIRE(f.service.RevokeLuaScript("a.lua").has_value());
+        CHECK_FALSE(f.service.IsLuaScriptConsented(path, false, reason));
+    }
+    SUBCASE("revoke of an unreadable script") {
+        REQUIRE(f.service.ApproveLuaScript("a.lua").has_value());
+        ghc::filesystem::remove(f.scripts.File("a.lua"));
+        DataSyncFaultScope fault;
+        REQUIRE_FALSE(f.service.RevokeLuaScript("a.lua").has_value());
+        CHECK(f.service.ListApprovedLuaScriptPaths().size() == 1u);
+
+        fault.Clear();
+        REQUIRE(f.service.RevokeLuaScript("a.lua").has_value());
+        CHECK(f.service.ListApprovedLuaScriptPaths().empty());
+    }
+    // No worker runs here, so the failed writes queued no retry; only the notice is left to clear.
+    (void)ConfigManager::TakeConfigWriteFailureNotice();
+}
+
+// The UI keeps one TrackerConfig for the whole session and saves all of it on any settings change.
+TEST_CASE("A whole-image Save from before an approve or a revoke does not undo it") {
+    Fixture f;
+    const std::string path = f.Script("a.lua", "print('a')");
+    std::string reason;
+
+    TrackerConfig uiImage = ConfigManager::Load();
+    REQUIRE(f.service.ApproveLuaScript("a.lua").has_value());
+    uiImage.Domain = "changed-after-approve";
+    ConfigManager::Save(uiImage);
+    CHECK(ConfigManager::Load().Domain == "changed-after-approve");
+    CHECK(ConfigManager::Load().LuaScriptConsentInitialized);
+    CHECK(f.service.IsLuaScriptConsented(path, false, reason));
+
+    uiImage = ConfigManager::Load(); // now holds the approval
+    REQUIRE(f.service.RevokeLuaScript("a.lua").has_value());
+    uiImage.Domain = "changed-after-revoke";
+    ConfigManager::Save(uiImage);
+    CHECK(ConfigManager::Load().Domain == "changed-after-revoke");
+    CHECK_FALSE(f.service.IsLuaScriptConsented(path, false, reason));
+    CHECK(f.service.ListApprovedLuaScriptPaths().empty());
 }
 
 TEST_CASE("LuaScriptLibraryService approve/revoke reject an unresolvable name, approve an unreadable script") {
@@ -249,6 +330,11 @@ TEST_CASE("LuaScriptLibraryService consents everything when the gate is off by c
     ConfigManager::Update([](TrackerConfig& cfg) { cfg.LuaScriptConsentEnforced = false; });
     CHECK(f.service.IsLuaScriptConsented(path, true, reason));
     CHECK(f.deps.ScriptingWindowRequests.load() == 0);
+    // With enforcement off, approve still really stores the approval (it is verified against the
+    // stored list, not the consent check, which passes anything while enforcement is off).
+    REQUIRE(f.service.ApproveLuaScript("a.lua").has_value());
+    const std::vector<std::string> listed = f.service.ListApprovedLuaScriptPaths();
+    CHECK(std::find(listed.begin(), listed.end(), path) != listed.end());
 }
 
 TEST_CASE("LuaScriptLibraryService round-trips Automation.lua and strips CR on read") {

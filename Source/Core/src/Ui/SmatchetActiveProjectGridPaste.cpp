@@ -1,9 +1,10 @@
 // SmatchetActiveProjectGridPaste.cpp — the grid's bulk commands (input UX Wave 3,
 // docs/plans/shipped/input-ux-w3-grid-spreadsheet.md, slice S4): Ctrl+V pastes a value or a TSV block, Ctrl+D fills
-// the top row of the cell range down, and Ctrl+Enter in an inline editor applies its value to the selected rows. Each
-// one works out which cells it writes and what each cell gets, then hands the columns to RequestBulkFieldEdit (the
-// confirm and the pipeline). Where a pasted text lands and what it means are pure: Ui/GridCursorPure.h (PlanPaste)
-// and Ui/GridPastePure.h (ResolveCellText).
+// the top row of the cell range down, Ctrl+Enter in an inline editor applies its value to the selected rows, and
+// Delete / Ctrl+X empty the selected cells. Each one works out which cells it writes and what each cell gets, then
+// hands the columns to RequestBulkFieldEdit (the confirm and the pipeline). Where a pasted text lands, what it means
+// and what an empty cell may be are pure: Ui/GridCursorPure.h (PlanPaste) and Ui/GridPastePure.h (ResolveCellText,
+// ResolveCellClear).
 
 #include "SmatchetActiveProjectGridIds.h"
 #include "SmatchetActiveProjectGridUi_Internal.h"
@@ -18,16 +19,17 @@
 #include "TicketFieldEditor.h"
 #include "TicketGridModel.h"
 #include "Tracker/ProjectResolver.h"
-#include "Tracker/TrackerDateTimePure.h"
 #include "Types/ProjectComponentsTypes.h"
 #include "Ui/GridCursorPure.h"
 #include "Ui/GridPastePure.h"
+#include "Ui/GridSelectionRowsPure.h"
 
 #include "imgui.h"
 
 #include <algorithm>
 #include <cstddef>
 #include <map>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -122,7 +124,7 @@ void AddTextCell(ActiveProjectDrawCtx& ctx, BulkTargets& targets, int row, int c
     AddRow(*write, ticket->id, std::move(values));
 }
 
-void Send(ActiveProjectDrawCtx& ctx, BulkTargets& targets) {
+void Send(ActiveProjectDrawCtx& ctx, BulkTargets& targets, int notUndoable = 0) {
     std::vector<BulkColumnWrite> columns;
     columns.reserve(targets.Columns.size());
     for (auto& entry : targets.Columns) {
@@ -130,7 +132,8 @@ void Send(ActiveProjectDrawCtx& ctx, BulkTargets& targets) {
             columns.push_back(std::move(entry.second));
         }
     }
-    RequestBulkFieldEdit(ctx.app, ctx.d, ctx.pane.id, std::move(columns), targets.Skipped, ctx.readOnlyMode);
+    RequestBulkFieldEdit(ctx.app, ctx.d, ctx.pane.id, std::move(columns), targets.Skipped, ctx.readOnlyMode,
+                         notUndoable);
 }
 
 // Where the cell (issue id, field id) is drawn now; invalid when its row or column is no longer shown.
@@ -148,14 +151,6 @@ cursor::CellPos FindCell(const ActiveProjectDrawCtx& ctx, const std::string& iss
         ++col;
     }
     return row < rowCount && col < colCount ? cursor::CellPos{row, col} : cursor::CellPos{-1, -1};
-}
-
-TrackerParseExplain::CivilDate Today() {
-    TrackerParseExplain::CivilDate today;
-    if (!TrackerDateTimePure::TodayLocalYmd(today.Year, today.Month, today.Day)) {
-        today = TrackerParseExplain::CivilDate(); // relative words ("today") then read as nothing and are skipped
-    }
-    return today;
 }
 
 void RunPaste(ActiveProjectDrawCtx& ctx) {
@@ -194,7 +189,7 @@ void RunPaste(ActiveProjectDrawCtx& ctx) {
     const paste::CopyRecord& copy = LastGridCopy();
     const bool ownCopy = paste::IsOwnCopy(copy, text);
     const bool oneCellCopy = copy.Exact.size() == 1 && copy.Exact.front().size() == 1;
-    const TrackerParseExplain::CivilDate today = Today();
+    const TrackerParseExplain::CivilDate today = GridToday();
     BulkTargets targets;
     targets.Skipped = plan.Dropped;
     for (const cursor::PasteCell& cell : plan.Cells) {
@@ -208,24 +203,9 @@ void RunPaste(ActiveProjectDrawCtx& ctx) {
     Send(ctx, targets);
 }
 
-// The rows of the cell range, in the order shown: its members only (a re-sort can put other rows between them).
-std::vector<int> RangeRows(const GridRectSelection& sel, int rowCount) {
-    std::vector<int> rows;
-    if (!sel.Active) {
-        return rows;
-    }
-    for (int row = (std::max)(sel.MinRow(), 0); row <= sel.MaxRow() && row < rowCount; ++row) {
-        const std::size_t at = static_cast<std::size_t>(row);
-        if (sel.RowInRange.empty() || (at < sel.RowInRange.size() && sel.RowInRange[at])) {
-            rows.push_back(row);
-        }
-    }
-    return rows;
-}
-
 void RunFillDown(ActiveProjectDrawCtx& ctx) {
     const GridRectSelection& sel = ctx.pane.gridState.RectSel;
-    const std::vector<int> rows = RangeRows(sel, static_cast<int>(ctx.pane.filteredIndices.size()));
+    const std::vector<int> rows = GridRangeRows(sel, static_cast<int>(ctx.pane.filteredIndices.size()));
     const CachedTicket* source = rows.size() > 1 ? TicketAtRow(ctx, rows.front()) : nullptr;
     if (source == nullptr) {
         SmatchetToastManager::Instance().Push(
@@ -234,7 +214,7 @@ void RunFillDown(ActiveProjectDrawCtx& ctx) {
             ToastType::Info);
         return;
     }
-    const TrackerParseExplain::CivilDate today = Today();
+    const TrackerParseExplain::CivilDate today = GridToday();
     BulkTargets targets;
     const int colCount = static_cast<int>(ctx.columns.size());
     for (int col = (std::max)(sel.MinCol(), 0); col <= sel.MaxCol() && col < colCount; ++col) {
@@ -254,7 +234,7 @@ void RunFillDown(ActiveProjectDrawCtx& ctx) {
 std::vector<int> ApplyRows(const GridRectSelection& sel, int editedRow, int rowCount) {
     std::vector<int> rows;
     if (sel.Rows.empty()) {
-        rows = RangeRows(sel, rowCount);
+        rows = GridRangeRows(sel, rowCount);
     } else {
         rows.assign(sel.Rows.begin(), sel.Rows.end());
     }
@@ -290,6 +270,89 @@ void RunApplyValue(ActiveProjectDrawCtx& ctx) {
     Send(ctx, targets);
 }
 
+// The cells Delete / Ctrl+X empty, row by row: every column of a selected row, the members of the cell range, else the
+// active cell. The key column is never a target.
+std::vector<cursor::CellPos> ClearCells(const ActiveProjectDrawCtx& ctx) {
+    const SpreadsheetState& gs = ctx.pane.gridState;
+    const GridRectSelection& sel = gs.RectSel;
+    const int rowCount = static_cast<int>(ctx.pane.filteredIndices.size());
+    const int colCount = static_cast<int>(ctx.columns.size());
+    std::vector<cursor::CellPos> cells;
+    const auto add = [&](int row, int col) {
+        if (row >= 0 && row < rowCount && col >= 0 && col < colCount &&
+            ctx.columns[static_cast<std::size_t>(col)].ColumnKind != TicketGridColumn::Kind::Id) {
+            cells.push_back(cursor::CellPos{row, col});
+        }
+    };
+    if (!sel.HasAnySelection()) {
+        add(gs.ActiveRow, gs.ActiveCol);
+        return cells;
+    }
+    for (int row = 0; row < rowCount; ++row) {
+        const bool wholeRow = sel.RowSelected(row);
+        for (int col = 0; col < colCount; ++col) {
+            if (wholeRow || sel.RectContains(row, col)) {
+                add(row, col);
+            }
+        }
+    }
+    return cells;
+}
+
+// Delete / Ctrl+X. A field that must hold a value is named and left alone; a value Ctrl+Z could not write back (a user
+// from a lazily filled list) is counted, so the confirm dialog says so before anything is lost.
+void RunClear(ActiveProjectDrawCtx& ctx) {
+    BulkTargets targets;
+    std::set<std::string> required; // column labels of the cells that keep their value
+    int notUndoable = 0;
+    std::size_t planned = 0;
+    for (const cursor::CellPos& cell : ClearCells(ctx)) {
+        const CachedTicket* ticket = TicketAtRow(ctx, cell.Row);
+        const TicketGridColumn& column = ctx.columns[static_cast<std::size_t>(cell.Col)];
+        if (ticket == nullptr || ticket->GetFieldValue(column.FieldId).empty()) {
+            continue; // nothing to empty
+        }
+        BulkColumnWrite* write = ColumnFor(ctx, targets, cell.Col, *ticket);
+        std::vector<std::string> values;
+        const paste::ClearVerdict verdict =
+            write != nullptr ? paste::ResolveCellClear(write->Field, values) : paste::ClearVerdict::NotClearable;
+        if (verdict == paste::ClearVerdict::Required) {
+            required.insert(column.Label);
+        } else if (verdict == paste::ClearVerdict::NotClearable || planned >= cursor::kMaxPasteCells) {
+            ++targets.Skipped;
+        } else {
+            ++planned;
+            notUndoable += paste::CanRestore(write->Field, ticket->GetFieldValue(column.FieldId)) ? 0 : 1;
+            AddRow(*write, ticket->id, std::move(values));
+        }
+    }
+    if (!required.empty()) {
+        std::string names;
+        for (const std::string& name : required) {
+            names += names.empty() ? name : ", " + name;
+        }
+        SmatchetToastManager::Instance().Push(
+            SmatchetLocalization::T("grid.clear.title", "Clear cells"),
+            SmatchetLocalization::Format("grid.clear.required", "A value is required, so these were kept: %s.",
+                                         names.c_str()),
+            ToastType::Warning);
+    }
+    if (planned > 0 || targets.Skipped > 0) {
+        Send(ctx, targets, notUndoable);
+    }
+}
+
+// Cut's copy half: what Ctrl+C copies, or the active cell when no selection is left (Esc keeps the active cell).
+void CopyForCut(const ActiveProjectDrawCtx& ctx) {
+    const SpreadsheetState& gs = ctx.pane.gridState;
+    GridRectSelection activeCell;
+    activeCell.Active = gs.ActiveRow >= 0 && gs.ActiveCol >= 0;
+    activeCell.AnchorRow = activeCell.ExtentRow = gs.ActiveRow;
+    activeCell.AnchorCol = activeCell.ExtentCol = gs.ActiveCol;
+    CopyGridRectAsTsv(ctx.tickets, ctx.pane.filteredIndices, ctx.columns, ctx.catalogIndex,
+                      gs.RectSel.HasAnySelection() ? gs.RectSel : activeCell);
+}
+
 } // namespace
 
 void RunGridBulkCommand(ActiveProjectDrawCtx& ctx) {
@@ -305,6 +368,13 @@ void RunGridBulkCommand(ActiveProjectDrawCtx& ctx) {
         break;
     case GridBulkCommand::FillDown:
         RunFillDown(ctx);
+        break;
+    case GridBulkCommand::Clear:
+        RunClear(ctx);
+        break;
+    case GridBulkCommand::Cut:
+        CopyForCut(ctx);
+        RunClear(ctx);
         break;
     }
     gs.ClearBulkCommand();

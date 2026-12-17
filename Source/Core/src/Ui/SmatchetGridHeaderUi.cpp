@@ -1,6 +1,7 @@
 #include "SmatchetGridUiSupport.h"
 #include "SmatchetGridHeaderUi_detail.h"
 
+#include "Ui/GestureKeys.h"
 #include "Ui/GridSearchBoxPure.h"
 #include "Ui/GridSearchInputClassifier.h"
 
@@ -13,10 +14,12 @@
 #include "SmatchetViewsDashboardUi_detail.h"
 #include "StringUtil.h"
 #include "TicketGridModel.h"
+#include "ViewColumnsPure.h"
 #include "Views.h"
 #include "IssueDraft.h"
 #include "ProjectResolver.h"
 #include "SmatchetLocalization.h"
+#include "Ui/ActionKeysPure.h"
 #include "Ui/PaneBackendTargetsPure.h"
 #include "Ui/SmatchetIconButtons.h"
 #include "Ui/SmatchetInlineError.h"
@@ -94,10 +97,159 @@ float AccumulateRightWidth(const GridHeaderRightChips& c, bool readOnlyMode) {
     return SmatchetGridHeader::detail::AccumulateRightWidth(w, readOnlyMode);
 }
 
-// Body of the "Sort By" popup: per-rule direction combos, delete buttons, add-rule menu.
+// The label of column `key`, or the key itself for a column the grid no longer draws.
+std::string SortColumnLabel(const std::vector<TicketGridColumn>& columns, const std::string& key) {
+    const auto it = std::find_if(columns.begin(), columns.end(), [&](const auto& c) { return c.Key == key; });
+    return it == columns.end() ? key : it->Label;
+}
+
+// The ui.list.* commands on the selected sort rule, while the popup has the keyboard: the keyboard equivalents of
+// removing a rule with its X, and the only way to change which key sorts first. True when the rules changed.
+bool HandleSortRuleKeys(GridPane& pane, std::vector<ViewSortSpec>& specs) {
+    using smatchet::ui::GestureKey;
+    using smatchet::ui::TakeGestureKeyForCurrentWindow;
+    int direction = 0;
+    if (TakeGestureKeyForCurrentWindow(GestureKey::ListMoveUp)) {
+        direction = -1;
+    } else if (TakeGestureKeyForCurrentWindow(GestureKey::ListMoveDown)) {
+        direction = 1;
+    }
+    int& selected = pane.selectedSortRule;
+    if (direction != 0) {
+        const int moved = MoveSortRule(specs, selected, direction);
+        if (moved < 0) {
+            return false;
+        }
+        const bool changed = moved != selected;
+        selected = moved;
+        pane.pendingSortRuleFocus = moved; // ImGui's own Alt+arrow moved the cursor too: take it back
+        return changed;
+    }
+    if (!TakeGestureKeyForCurrentWindow(GestureKey::ListRemove) || selected < 0 ||
+        selected >= static_cast<int>(specs.size())) {
+        return false;
+    }
+    specs.erase(specs.begin() + selected);
+    selected = std::min(selected, static_cast<int>(specs.size()) - 1);
+    pane.pendingSortRuleFocus = selected;
+    return true;
+}
+
+// One row per sort rule: remove, direction, column. The rule the keyboard cursor is in is the selected one, and no
+// rule is selected while the cursor is elsewhere in the popup, so ui.list.* never acts on a rule out of sight of it.
+// True on a change.
+bool DrawSortRuleRows(GridPane& pane, std::vector<ViewSortSpec>& specs, const std::vector<TicketGridColumn>& columns) {
+    bool sortChanged = false;
+    bool keepSelection = pane.pendingSortRuleFocus >= 0; // focus asked for now lands next frame
+    for (int i = 0; i < static_cast<int>(specs.size());) {
+        ViewSortSpec& spec = specs[static_cast<std::size_t>(i)];
+        ImGui::PushID(i);
+
+        const bool removeSortClicked = ImGui::Button("X");
+        ImGui::SetItemTooltip("%s", SmatchetLocalization::T("grid.sort.remove_key", "Remove this sort key"));
+        bool rowFocused = ImGui::IsItemFocused();
+        if (removeSortClicked) {
+            specs.erase(specs.begin() + i);
+            if (pane.selectedSortRule > i) {
+                --pane.selectedSortRule; // the same rule stays selected
+            }
+            keepSelection = true;
+            sortChanged = true;
+            ImGui::PopID();
+            continue; // Do not increment i
+        }
+        ImGui::SameLine();
+
+        const char* dirStr = (spec.Direction == 1) ? "Ascending" : "Descending";
+        ImGui::SetNextItemWidth(100.0f);
+        if (ImGui::BeginCombo("##dir", dirStr, ImGuiComboFlags_NoArrowButton)) {
+            if (ImGui::Selectable("Ascending", spec.Direction == 1)) {
+                spec.Direction = 1;
+                sortChanged = true;
+            }
+            if (ImGui::Selectable("Descending", spec.Direction == 2)) {
+                spec.Direction = 2;
+                sortChanged = true;
+            }
+            ImGui::EndCombo();
+        }
+        rowFocused = rowFocused || ImGui::IsItemFocused();
+        ImGui::SameLine();
+        if (pane.pendingSortRuleFocus == i) {
+            ImGui::SetKeyboardFocusHere();
+            pane.pendingSortRuleFocus = -1;
+        }
+        const std::string row = SortColumnLabel(columns, spec.ColumnKey) + "###rule";
+        if (ImGui::Selectable(row.c_str(), pane.selectedSortRule == i, ImGuiSelectableFlags_NoAutoClosePopups)) {
+            pane.selectedSortRule = i;
+        }
+        // The keyboard cursor selects the row. Not under Alt: ImGui's own Alt+arrow navigation would move the
+        // selection before the move command reads it.
+        rowFocused = rowFocused || ImGui::IsItemFocused();
+        keepSelection = keepSelection || rowFocused;
+        if (rowFocused && !ImGui::GetIO().KeyAlt) {
+            pane.selectedSortRule = i;
+        }
+        ImGui::PopID();
+        ++i;
+    }
+    if (!keepSelection && !ImGui::GetIO().KeyAlt) {
+        pane.selectedSortRule = -1;
+    }
+    return sortChanged;
+}
+
+// "+ Add Sort Rule": the shared filter list over the columns that do not sort yet. True when one was added.
+bool DrawAddSortRule(GridPane& pane, std::vector<ViewSortSpec>& specs, const std::vector<TicketGridColumn>& columns) {
+    // With no rule to start on, the keyboard starts here.
+    if (ImGui::IsWindowAppearing() && specs.empty()) {
+        ImGui::SetKeyboardFocusHere();
+    }
+    if (ImGui::Button(SmatchetLocalization::T("grid.sort.add_rule", "+ Add Sort Rule"))) {
+        ImGui::OpenPopup("##addSortRule");
+    }
+    if (!ImGui::BeginPopup("##addSortRule")) {
+        return false;
+    }
+    std::vector<smatchet::dropdown::Item> items;
+    for (const TicketGridColumn& column : columns) {
+        const bool sorted =
+            std::any_of(specs.begin(), specs.end(), [&](const ViewSortSpec& s) { return s.ColumnKey == column.Key; });
+        if (!sorted) {
+            smatchet::dropdown::Item item;
+            item.Id = column.Key.c_str();
+            item.Label = column.Label.c_str();
+            items.push_back(item);
+        }
+    }
+    smatchet::dropdown::Options options;
+    options.Hint = SmatchetLocalization::T("grid.sort.find_column", "Find column");
+    options.EmptyText = SmatchetLocalization::T("grid.sort.all_sorted", "Every column already sorts");
+    const smatchet::dropdown::Event event = smatchet::dropdown::DrawBody(items, options);
+    ImGui::EndPopup();
+    if (event.Kind != smatchet::dropdown::EventKind::Picked) {
+        return false;
+    }
+    ViewSortSpec added;
+    added.ColumnKey = event.Id;
+    added.Direction = 1; // Ascending
+    specs.push_back(added);
+    pane.selectedSortRule = static_cast<int>(specs.size()) - 1;
+    pane.pendingSortRuleFocus = pane.selectedSortRule;
+    return true;
+}
+
+// Body of the "Sort By" popup: the hierarchy toggles, the sort rules and the add-rule list.
 void DrawSortByPopupBody(UiDrawSession& d, ViewDefinition*& activeViewForGrid,
                          const std::vector<TicketGridColumn>& columns) {
     bool sortChanged = false;
+    GridPane& pane = d.pane();
+    std::vector<ViewSortSpec>& specs = activeViewForGrid->SortSpecs;
+    if (ImGui::IsWindowAppearing()) {
+        pane.selectedSortRule = specs.empty() ? -1 : 0;
+        pane.pendingSortRuleFocus = pane.selectedSortRule;
+    }
+    sortChanged |= HandleSortRuleKeys(pane, specs);
 
     // Parent-issue hierarchy toggles (per-view, persisted, autosaved — same as the rest of
     // this popup; column-view-save-simplification). Both re-run the sort/filter projection.
@@ -118,68 +270,13 @@ void DrawSortByPopupBody(UiDrawSession& d, ViewDefinition*& activeViewForGrid,
     ImGui::Separator();
 
     ImGui::TextDisabled("Active Sort Rules");
-
-    for (size_t i = 0; i < activeViewForGrid->SortSpecs.size();) {
-        ViewSortSpec& spec = activeViewForGrid->SortSpecs[i];
-        ImGui::PushID(static_cast<int>(i));
-
-        std::string colName = spec.ColumnKey;
-        auto colIt =
-            std::find_if(columns.begin(), columns.end(), [&](const auto& c) { return c.Key == spec.ColumnKey; });
-        if (colIt != columns.end()) {
-            colName = colIt->Label;
-        }
-
-        const bool removeSortClicked = ImGui::Button("X");
-        ImGui::SetItemTooltip("%s", SmatchetLocalization::T("grid.sort.remove_key", "Remove this sort key"));
-        if (removeSortClicked) {
-            activeViewForGrid->SortSpecs.erase(activeViewForGrid->SortSpecs.begin() + i);
-            sortChanged = true;
-            ImGui::PopID();
-            continue; // Do not increment i
-        }
-        ImGui::SameLine();
-
-        const char* dirStr = (spec.Direction == 1) ? "Ascending" : "Descending";
-        ImGui::SetNextItemWidth(100.0f);
-        if (ImGui::BeginCombo("##dir", dirStr, ImGuiComboFlags_NoArrowButton)) {
-            if (ImGui::Selectable("Ascending", spec.Direction == 1)) {
-                spec.Direction = 1;
-                sortChanged = true;
-            }
-            if (ImGui::Selectable("Descending", spec.Direction == 2)) {
-                spec.Direction = 2;
-                sortChanged = true;
-            }
-            ImGui::EndCombo();
-        }
-        ImGui::SameLine();
-        ImGui::Text("%s", colName.c_str());
-
-        ImGui::PopID();
-        ++i;
-    }
-
-    if (activeViewForGrid->SortSpecs.empty()) {
+    sortChanged |= DrawSortRuleRows(pane, specs, columns);
+    if (specs.empty()) {
         ImGui::TextDisabled("  No sort active.");
     }
 
     ImGui::Separator();
-
-    if (ImGui::BeginMenu("+ Add Sort Rule")) {
-        for (const auto& c : columns) {
-            bool alreadySorted = std::any_of(activeViewForGrid->SortSpecs.begin(), activeViewForGrid->SortSpecs.end(),
-                                             [&](const auto& s) { return s.ColumnKey == c.Key; });
-            if (!alreadySorted && ImGui::MenuItem(c.Label.c_str())) {
-                ViewSortSpec newSpec;
-                newSpec.ColumnKey = c.Key;
-                newSpec.Direction = 1; // Default Ascending
-                activeViewForGrid->SortSpecs.push_back(newSpec);
-                sortChanged = true;
-            }
-        }
-        ImGui::EndMenu();
-    }
+    sortChanged |= DrawAddSortRule(pane, specs, columns);
 
     if (sortChanged) {
         d.pane().forceApplySortSpecs = true; // per-pane since Slice 2
@@ -622,6 +719,33 @@ void DrawGridSearchBox(const AppController& app, UiDrawSession& d, GridPane& pan
     }
 }
 
+// The header's Refresh and New Issue buttons. Each hover text ends in the keys of its command, read live so a
+// rebind shows at once.
+bool DrawRefreshViewButton(const std::vector<Keybinding>& bindings) {
+    const bool clicked = SmatchetIconButton(ICON_FA_ARROWS_ROTATE, "Refresh View", nullptr);
+    if (ImGui::IsItemHovered()) {
+        std::string tip = SmatchetLocalization::TranslateSource(
+            "Re-run this view's query and refresh the grid. Only issues that changed are downloaded; Shift+click "
+            "re-downloads everything.");
+        tip = smatchet::ui::WithKeyLine(tip, "Keys: ", BoundHotkeyDisplayAll(bindings, "view.refresh_active", "{}"));
+        tip = smatchet::ui::WithKeyLine(
+            tip, "Download everything: ", BoundHotkeyDisplayAll(bindings, "view.refresh_active", "{\"full\":true}"));
+        ImGui::SetTooltip("%s", tip.c_str());
+    }
+    return clicked;
+}
+
+bool DrawNewIssueButton(const std::vector<Keybinding>& bindings) {
+    const bool clicked = SmatchetIconButton(ICON_FA_PEN_TO_SQUARE, "+ New Issue", nullptr);
+    if (ImGui::IsItemHovered()) {
+        const std::string tip = smatchet::ui::WithKeyLine(
+            SmatchetLocalization::TranslateSource("Create a new issue draft and scroll grid to bottom"),
+            "Keys: ", BoundHotkeyDisplayAll(bindings, "issue.new_draft", "{}"));
+        ImGui::SetTooltip("%s", tip.c_str());
+    }
+    return clicked;
+}
+
 // Left toolbar: new-pane "+", view selector combo, refresh button, search box, sort-by popup.
 void DrawHeaderViewToolbar(AppController& app, UiDrawSession& d, ViewDefinition*& activeViewForGrid,
                            const std::vector<TicketGridColumn>& columns, Views& viewState, bool embedded) {
@@ -691,9 +815,7 @@ void DrawHeaderViewToolbar(AppController& app, UiDrawSession& d, ViewDefinition*
     // separate green "Save View" chip is needed.
     if (activeViewForGrid) {
         ImGui::SameLine();
-        if (SmatchetIconButton(ICON_FA_ARROWS_ROTATE, "Refresh View",
-                               "Re-run this view's query and refresh the grid. Only issues that changed are "
-                               "downloaded; Shift+click re-downloads everything.")) {
+        if (DrawRefreshViewButton(d.cfg.Keybindings.Bindings)) {
             // Shift+click forces the whole-view download (the escape hatch if a cached row looks wrong).
             const bool forceFull = ImGuiEffectiveKeyShift();
             if (pane.focused) {
@@ -720,8 +842,19 @@ void DrawHeaderViewToolbar(AppController& app, UiDrawSession& d, ViewDefinition*
     // Modern Sort By Popup UX
     if (activeViewForGrid) {
         ImGui::SameLine(0, 30.0f);
-        if (ImGui::Button("Sort By \xE2\x86\x95")) {
+        const bool sortClicked = ImGui::Button("Sort By \xE2\x86\x95");
+        // grid.sort.edit opens the same popup, under the button rather than at the pointer.
+        const bool sortRequested = GridKeyRequestLive(pane.sortPopupRequestFrame, ImGui::GetFrameCount());
+        if (sortRequested) {
+            pane.sortPopupRequestFrame = -1;
+            ImGui::SetNextWindowPos(ImVec2(ImGui::GetItemRectMin().x, ImGui::GetItemRectMax().y));
+        }
+        if (sortClicked || sortRequested) {
             ImGui::OpenPopup("SortByPopup");
+        }
+        if (sortRequested) {
+            // Opened from the keyboard: show the cursor, so Enter acts on the row or button that has it.
+            ImGui::SetNavCursorVisible(true);
         }
         if (ImGui::BeginPopup("SortByPopup")) {
             DrawSortByPopupBody(d, activeViewForGrid, columns);
@@ -1018,8 +1151,7 @@ void DrawHeaderRightChips(AppController& app, UiDrawSession& d, ViewDefinition* 
         // Icon-only "compose new issue" button (FA pen-to-square). Falls back to the
         // "+ New Issue" text label when the FA font is missing and keeps the hover
         // tooltip in both paths (Pillar 4 — never a naked unlabelled glyph).
-        if (SmatchetIconButton(ICON_FA_PEN_TO_SQUARE, "+ New Issue",
-                               "Create a new issue draft and scroll grid to bottom")) {
+        if (DrawNewIssueButton(d.cfg.Keybindings.Bindings)) {
             const GridPane& clickPane = d.pane();
             if (clickPane.focused) {
                 StartNewIssueDraft(app, d, activeViewForGrid, tickets);

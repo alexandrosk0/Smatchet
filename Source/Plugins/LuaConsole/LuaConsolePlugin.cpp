@@ -10,6 +10,7 @@
 #include "SmatchetUiSession.h"
 #include "SmatchetWindowExpand.h"
 #include "Ui/GestureKeys.h"
+#include "Ui/SmatchetScriptsKeyboard.h"
 #include "Ui/SmatchetSubmitKeys.h"
 #include "imgui.h"
 // SetKeyOwner (keeps the popup's keys from the editor). Must come before the ImGui macro below.
@@ -786,6 +787,8 @@ static bool LuaRunKeyPressed() {
     if (!ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows | ImGuiFocusedFlags_NoPopupHierarchy)) {
         return false;
     }
+    // F5 refreshes the view everywhere else; the app reads this a frame late to leave F5 to the Run button here.
+    smatchet::ui::NoteScriptsWindowKeyboard();
     return ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Enter) ||
            ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_KeypadEnter) || ImGui::IsKeyChordPressed(ImGuiKey_F5);
 }
@@ -803,7 +806,14 @@ void LuaConsolePlugin::DrawRunButtonRow(DrawCtx& ctx, const std::string& curName
             if (SaveCurrentScript(app, e)) {
                 LOG_TRACE("LuaConsole: reloading SmatchetHooks.lua from disk");
                 ReloadSmatchetHooksSetupScript(app);
-                g_ui.gridEditSuccess = "Hooks reloaded";
+                // An edited hooks file is new content: the consent gate holds it back as pending
+                // (quietly, with an Approve row above) instead of running it. Say so, not "reloaded".
+                const std::vector<std::string> pending = app.PendingLuaScriptApprovals();
+                if (std::find(pending.begin(), pending.end(), curName) != pending.end()) {
+                    g_ui.gridEditError = curName + " is waiting for your approval (Approve and run, above).";
+                } else {
+                    g_ui.gridEditSuccess = "Hooks reloaded";
+                }
                 ClearErrorMarkers();
             } else {
                 g_ui.gridEditError = e;
@@ -877,6 +887,32 @@ void LuaConsolePlugin::DrawRegisteredActionsRow(DrawCtx& ctx) {
     }
 }
 
+void LuaConsolePlugin::DrawPendingApprovalsRow(DrawCtx& ctx) {
+    // Setup scripts the consent gate held back at startup (or on a reload). One line each with
+    // an Approve button, so a script that is new to this machine (or to this install folder) is a
+    // decision to make, not a wall of red Lua errors. The approve + re-run runs off the UI thread.
+    const std::vector<std::string> pending = ctx.app.PendingLuaScriptApprovals();
+    for (size_t i = 0; i < pending.size(); ++i) {
+        const std::string& name = pending[i];
+        ImGui::PushID(static_cast<int>(i));
+        ImGui::TextWrapped("%s has not been approved to run yet. Review it, then approve it to load it.", name.c_str());
+        // Own line, not SameLine: after a wrapped message SameLine would place the button past the
+        // pane's right edge.
+        if (ImGui::SmallButton("Approve and run")) {
+            // Never approve older disk bytes than the editor shows. Unsaved edits to this script
+            // block the approval until the user saves them; saving here would write the file on the
+            // UI thread.
+            const bool dirtyHere = (name == selectedScriptName_) && (luaEditor_.GetText() != diskSnapshot_);
+            if (dirtyHere) {
+                g_ui.gridEditError = name + " has unsaved edits. Save them first, then approve.";
+            } else {
+                ctx.app.ApproveAndRunLuaSetupScriptAsync(name);
+            }
+        }
+        ImGui::PopID();
+    }
+}
+
 void LuaConsolePlugin::DrawEditorAndAutocomplete() {
     ImGui::Spacing();
     const float editorH = (std::max)(80.0f, ImGui::GetContentRegionAvail().y - ImGui::GetTextLineHeightWithSpacing());
@@ -912,6 +948,7 @@ void LuaConsolePlugin::DrawEditorAndAutocomplete() {
 
 void LuaConsolePlugin::DrawScriptsTab(DrawCtx& ctx, const std::string& curName) {
     AppController& app = ctx.app;
+    DrawPendingApprovalsRow(ctx);
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("File");
     ImGui::SameLine();

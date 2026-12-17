@@ -27,6 +27,7 @@
 #include "ITrackerIssueReader.h"
 #include "SmatchetResult.h"
 #include "Tracker/ParentHierarchyPure.h" // ParentKeyOf — FetchChildrenOfKeys filters by it
+#include "RequestedDomainLog.h"          // every call records the domain it was made against
 
 #include <nlohmann/json.hpp>
 
@@ -34,10 +35,13 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <deque>
+#include <fstream>
 #include <functional>
 #include <future>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -93,6 +97,11 @@ struct AttachFilesCall {
     std::vector<std::string> Paths;
 };
 
+struct UploadAttachmentCall {
+    std::string IssueKey;
+    std::string Path;
+};
+
 struct UpdateFieldCall {
     std::string IssueId;
     std::string FieldId;
@@ -141,7 +150,8 @@ class FakeTrackerClient : public ITrackerBackend,
         return false;
     }
 
-    TrackerReachabilityProbeResult ProbeReachability(const TrackerConfig& /*cfg*/) override {
+    TrackerReachabilityProbeResult ProbeReachability(const TrackerConfig& cfg) override {
+        RequestedDomainLog::Record(cfg.Domain);
         if (NetworkDown(false)) {
             return TrackerReachabilityProbeResult{network_->Mode() == FakeNetworkMode::ServiceUnavailable
                                                       ? TrackerReachabilityProbeKind::ServiceUnavailable
@@ -166,10 +176,13 @@ class FakeTrackerClient : public ITrackerBackend,
     }
 
     std::vector<CachedTicket> FetchIssues(bool* outFullSyncCompleted = nullptr,
-                                          const TrackerConfig* /*configOverride*/ = nullptr,
+                                          const TrackerConfig* configOverride = nullptr,
                                           const ViewsStore* viewsOverride = nullptr,
                                           std::string* outFetchError = nullptr, std::string* outWarning = nullptr,
                                           TrackerError* outFetchErrorStructured = nullptr) override {
+        if (configOverride != nullptr) {
+            RequestedDomainLog::Record(configOverride->Domain);
+        }
         {
             std::lock_guard<std::mutex> lock(fetchIssuesLastRequestMutex_);
             fetchIssuesLastActiveViewId_ = viewsOverride != nullptr ? viewsOverride->ActiveViewId : std::string();
@@ -224,6 +237,9 @@ class FakeTrackerClient : public ITrackerBackend,
         if (slowStreamedPageCount_ <= 0) {
             return ITrackerIssueReader::FetchIssuesStreamed(onBatch, shouldCancel, configOverride, viewsOverride);
         }
+        if (configOverride != nullptr) {
+            RequestedDomainLog::Record(configOverride->Domain);
+        }
         TrackerIssueFetchSummary summary;
         for (int page = 0; page < slowStreamedPageCount_; ++page) {
             ++slowStreamedPagesStarted_;
@@ -238,9 +254,10 @@ class FakeTrackerClient : public ITrackerBackend,
         return summary;
     }
 
-    Result<std::vector<CachedTicket>, TrackerError> FetchIssuesForKeys(const TrackerConfig& /*cfg*/,
+    Result<std::vector<CachedTicket>, TrackerError> FetchIssuesForKeys(const TrackerConfig& cfg,
                                                                        const std::vector<std::string>& issueKeys,
                                                                        const ViewsStore& /*views*/) override {
+        RequestedDomainLog::Record(cfg.Domain);
         if (NetworkDown()) {
             return Result<std::vector<CachedTicket>, TrackerError>::Err(network_->MakeError());
         }
@@ -280,9 +297,10 @@ class FakeTrackerClient : public ITrackerBackend,
         return Result<std::vector<CachedTicket>, TrackerError>::Ok(std::move(matched));
     }
 
-    Result<std::vector<CachedTicket>, TrackerError> FetchChildrenOfKeys(const TrackerConfig& /*cfg*/,
+    Result<std::vector<CachedTicket>, TrackerError> FetchChildrenOfKeys(const TrackerConfig& cfg,
                                                                         const std::vector<std::string>& parentKeys,
                                                                         const ViewsStore& /*views*/) override {
+        RequestedDomainLog::Record(cfg.Domain);
         if (NetworkDown()) {
             return Result<std::vector<CachedTicket>, TrackerError>::Err(network_->MakeError());
         }
@@ -311,8 +329,9 @@ class FakeTrackerClient : public ITrackerBackend,
 
     // --- delta-sync roster (scripted) --------------------------------------------------------
     bool SupportsVersionedRoster() const override { return rosterSupported_; }
-    Result<TrackerRoster, TrackerError> FetchViewRoster(const TrackerConfig& /*cfg*/, const ViewsStore& /*views*/,
+    Result<TrackerRoster, TrackerError> FetchViewRoster(const TrackerConfig& cfg, const ViewsStore& /*views*/,
                                                         const CancelCallback& /*shouldCancel*/) override {
+        RequestedDomainLog::Record(cfg.Domain);
         ++fetchRosterCalls_;
         if (onRoster_) {
             onRoster_(); // lets a test cancel the sync "while the roster request is in flight"
@@ -324,9 +343,10 @@ class FakeTrackerClient : public ITrackerBackend,
     }
     // Hierarchy rosters are derived from the scripted keyed / children tickets (key + their `updated`), so one
     // script drives both the roster and the body download the delta walk chooses between.
-    Result<TrackerRoster, TrackerError> FetchRosterForKeys(const TrackerConfig& /*cfg*/,
+    Result<TrackerRoster, TrackerError> FetchRosterForKeys(const TrackerConfig& cfg,
                                                            const std::vector<std::string>& keys,
                                                            const CancelCallback& /*shouldCancel*/) override {
+        RequestedDomainLog::Record(cfg.Domain);
         ++fetchRosterForKeysCalls_;
         if (!hierarchyRosterError_.IsOk()) {
             return Result<TrackerRoster, TrackerError>::Err(hierarchyRosterError_);
@@ -343,9 +363,10 @@ class FakeTrackerClient : public ITrackerBackend,
         }
         return Result<TrackerRoster, TrackerError>::Ok(roster);
     }
-    Result<TrackerRoster, TrackerError> FetchChildRosterOfKeys(const TrackerConfig& /*cfg*/,
+    Result<TrackerRoster, TrackerError> FetchChildRosterOfKeys(const TrackerConfig& cfg,
                                                                const std::vector<std::string>& parentKeys,
                                                                const CancelCallback& /*shouldCancel*/) override {
+        RequestedDomainLog::Record(cfg.Domain);
         ++fetchChildRosterCalls_;
         if (!hierarchyRosterError_.IsOk()) {
             return Result<TrackerRoster, TrackerError>::Err(hierarchyRosterError_);
@@ -423,6 +444,16 @@ class FakeTrackerClient : public ITrackerBackend,
         call.IssueId = issueId;
         call.Fields = fields;
         updateIssueFieldsCalls_.push_back(std::move(call));
+        std::shared_future<void> hold;
+        {
+            std::lock_guard<std::mutex> lock(updateIssueFieldsHoldMutex_);
+            hold = updateIssueFieldsHold_;
+        }
+        if (hold.valid()) {
+            // On the edit worker: keeps the edit in flight until the test releases it. Bounded, so a test that
+            // fails before its release reports that failure and does not hang the teardown join.
+            hold.wait_for(std::chrono::seconds(30));
+        }
         const ScriptedReply reply = NextOrDefault(updateIssueFieldsQueue_, defaultUpdateIssueFields_);
         if (!reply.Ok) {
             if (!reply.StructuredError.IsOk()) {
@@ -486,13 +517,20 @@ class FakeTrackerClient : public ITrackerBackend,
         return value;
     }
 
+    /// Opt-in browse links (a fixture's "browseUrlBase"): empty keeps the default, a tracker with no link to give.
+    void SetBrowseUrlBase(std::string base) { browseUrlBase_ = std::move(base); }
+    std::string BuildBrowseUrl(const TrackerConfig& /*cfg*/, const std::string& issueKey) const override {
+        return browseUrlBase_.empty() ? std::string() : browseUrlBase_ + issueKey;
+    }
+
     // --- ITrackerFieldCatalog editmeta + per-project component surface ------------------------
     // Used by EditMetaCacheService (AppController-decomp Phase 1). FetchIssueEditMeta is keyed by
     // issueId with a static fallback; FetchProjectComponents is keyed by projectKey. Both record
     // every call so tests can assert "fetched once" warm-coalescing semantics.
 
     Result<std::unordered_map<std::string, bool>, TrackerError>
-    FetchIssueEditMeta(const TrackerConfig& /*cfg*/, const std::string& issueKeyOrId) override {
+    FetchIssueEditMeta(const TrackerConfig& cfg, const std::string& issueKeyOrId) override {
+        RequestedDomainLog::Record(cfg.Domain);
         if (NetworkDown()) {
             return Result<std::unordered_map<std::string, bool>, TrackerError>::Err(network_->MakeError());
         }
@@ -518,8 +556,9 @@ class FakeTrackerClient : public ITrackerBackend,
         return Result<std::unordered_map<std::string, bool>, TrackerError>::Ok(std::move(answer.FieldCanEdit));
     }
 
-    Result<TrackerProjectComponents, TrackerError> FetchProjectComponents(const TrackerConfig& /*cfg*/,
+    Result<TrackerProjectComponents, TrackerError> FetchProjectComponents(const TrackerConfig& cfg,
                                                                           const std::string& projectKey) override {
+        RequestedDomainLog::Record(cfg.Domain);
         if (NetworkDown()) {
             return Result<TrackerProjectComponents, TrackerError>::Err(network_->MakeError());
         }
@@ -572,6 +611,56 @@ class FakeTrackerClient : public ITrackerBackend,
         return Result<std::vector<std::pair<std::string, std::string>>, TrackerError>::Ok(attachFilesFailures_);
     }
 
+    bool SupportsAttachments() const override { return supportsAttachments_; }
+
+    /// Records every upload. A scripted reply (EnqueueUploadAttachmentResult) wins; otherwise the upload
+    /// succeeds with the path's base name and on-disk size, and the file joins the issue's attachment list.
+    Result<TrackerIssueAttachment, TrackerError> UploadIssueAttachment(const std::string& issueKey,
+                                                                       const std::string& absolutePath) override {
+        if (NetworkDown()) {
+            return Result<TrackerIssueAttachment, TrackerError>::Err(network_->MakeError());
+        }
+        uploadAttachmentCalls_.push_back(UploadAttachmentCall{issueKey, absolutePath});
+        TrackerIssueAttachment landed;
+        const std::size_t slash = absolutePath.find_last_of("/\\");
+        landed.FileName = slash == std::string::npos ? absolutePath : absolutePath.substr(slash + 1);
+        std::ifstream sizeProbe(absolutePath, std::ios::binary | std::ios::ate);
+        const std::streamoff size = sizeProbe ? static_cast<std::streamoff>(sizeProbe.tellg()) : 0;
+        landed.SizeBytes = size > 0 ? static_cast<std::uint64_t>(size) : 0;
+        landed.CreatedAtSec = uploadCreatedAtSec_;
+        if (!uploadReplies_.empty()) {
+            TrackerError scripted = uploadReplies_.front();
+            uploadReplies_.pop_front();
+            if (!scripted.IsOk()) {
+                if (scripted.Kind == TrackerErrorKind::Transport && !scripted.RequestNotSent) {
+                    listedAttachments_[issueKey].push_back(landed); // a lost reply: the file may have landed
+                }
+                return Result<TrackerIssueAttachment, TrackerError>::Err(std::move(scripted));
+            }
+        }
+        landed.Id = std::to_string(++nextAttachmentId_);
+        listedAttachments_[issueKey].push_back(landed);
+        return Result<TrackerIssueAttachment, TrackerError>::Ok(landed);
+    }
+
+    Result<std::vector<TrackerIssueAttachment>, TrackerError>
+    ListIssueAttachments(const std::string& issueKey) override {
+        if (NetworkDown()) {
+            return Result<std::vector<TrackerIssueAttachment>, TrackerError>::Err(network_->MakeError());
+        }
+        ++listAttachmentsCalls_;
+        if (!listReplies_.empty()) {
+            TrackerError scripted = listReplies_.front();
+            listReplies_.pop_front();
+            if (!scripted.IsOk()) {
+                return Result<std::vector<TrackerIssueAttachment>, TrackerError>::Err(std::move(scripted));
+            }
+        }
+        const auto it = listedAttachments_.find(issueKey);
+        return Result<std::vector<TrackerIssueAttachment>, TrackerError>::Ok(
+            it == listedAttachments_.end() ? std::vector<TrackerIssueAttachment>() : it->second);
+    }
+
     TrackerError AddIssueToSprint(const std::string& issueKey, const std::string& sprintId) override {
         if (NetworkDown()) {
             return network_->MakeError();
@@ -589,8 +678,9 @@ class FakeTrackerClient : public ITrackerBackend,
 
     // --- ITrackerCollaboration (comments, worklog, watchers) -----------------------------------
 
-    Result<TrackerFieldCatalogResult, TrackerError> FetchFieldCatalog(const TrackerConfig& /*cfg*/,
+    Result<TrackerFieldCatalogResult, TrackerError> FetchFieldCatalog(const TrackerConfig& cfg,
                                                                       const std::string& /*projectKey*/) override {
+        RequestedDomainLog::Record(cfg.Domain);
         if (NetworkDown()) {
             return Result<TrackerFieldCatalogResult, TrackerError>::Err(network_->MakeError());
         }
@@ -603,7 +693,8 @@ class FakeTrackerClient : public ITrackerBackend,
     }
 
     Result<std::vector<TrackerFieldOption>, TrackerError>
-    FetchIssueTransitions(const TrackerConfig& /*cfg*/, const std::string& issueKeyOrId) override {
+    FetchIssueTransitions(const TrackerConfig& cfg, const std::string& issueKeyOrId) override {
+        RequestedDomainLog::Record(cfg.Domain);
         if (NetworkDown()) {
             return Result<std::vector<TrackerFieldOption>, TrackerError>::Err(network_->MakeError());
         }
@@ -644,8 +735,9 @@ class FakeTrackerClient : public ITrackerBackend,
 
     // Read-only scripted maps below: set before the app starts using the client (the fixture's
     // Configure), then read from worker threads, so they need no lock.
-    Result<std::vector<TrackerUser>, TrackerError> FetchIssueWatchers(const TrackerConfig& /*cfg*/,
+    Result<std::vector<TrackerUser>, TrackerError> FetchIssueWatchers(const TrackerConfig& cfg,
                                                                       const std::string& issueKey) override {
+        RequestedDomainLog::Record(cfg.Domain);
         if (NetworkDown()) {
             return Result<std::vector<TrackerUser>, TrackerError>::Err(network_->MakeError());
         }
@@ -656,17 +748,19 @@ class FakeTrackerClient : public ITrackerBackend,
 
     // --- ITrackerActivity (off unless EnableActivity) -------------------------------------------
     Result<std::vector<TrackerActivityEntry>, TrackerError>
-    FetchUserActivity(const TrackerConfig& /*cfg*/, const std::string& /*accountId*/, const std::string& /*dayFrom*/,
+    FetchUserActivity(const TrackerConfig& cfg, const std::string& /*accountId*/, const std::string& /*dayFrom*/,
                       const std::string& /*dayTo*/, const std::string& /*projectScope*/,
                       TrackerActivityProgress& /*progress*/) override {
+        RequestedDomainLog::Record(cfg.Domain);
         if (NetworkDown()) {
             return Result<std::vector<TrackerActivityEntry>, TrackerError>::Err(network_->MakeError());
         }
         return Result<std::vector<TrackerActivityEntry>, TrackerError>::Ok({});
     }
 
-    Result<std::vector<TrackerUser>, TrackerError> FetchGroupMembers(const TrackerConfig& /*cfg*/,
+    Result<std::vector<TrackerUser>, TrackerError> FetchGroupMembers(const TrackerConfig& cfg,
                                                                      const std::string& groupName) override {
+        RequestedDomainLog::Record(cfg.Domain);
         if (NetworkDown()) {
             return Result<std::vector<TrackerUser>, TrackerError>::Err(network_->MakeError());
         }
@@ -675,8 +769,9 @@ class FakeTrackerClient : public ITrackerBackend,
             it != groupMembersByGroup_.end() ? it->second : std::vector<TrackerUser>());
     }
 
-    Result<std::vector<std::string>, TrackerError> FetchUserGroupNames(const TrackerConfig& /*cfg*/,
+    Result<std::vector<std::string>, TrackerError> FetchUserGroupNames(const TrackerConfig& cfg,
                                                                        const std::string& accountId) override {
+        RequestedDomainLog::Record(cfg.Domain);
         if (NetworkDown()) {
             return Result<std::vector<std::string>, TrackerError>::Err(network_->MakeError());
         }
@@ -690,8 +785,9 @@ class FakeTrackerClient : public ITrackerBackend,
         std::string Body;
     };
 
-    TrackerError AddIssueCommentPlain(const TrackerConfig& /*cfg*/, const std::string& issueKey,
+    TrackerError AddIssueCommentPlain(const TrackerConfig& cfg, const std::string& issueKey,
                                       const std::string& plainText) override {
+        RequestedDomainLog::Record(cfg.Domain);
         if (NetworkDown()) {
             return network_->MakeError();
         }
@@ -720,9 +816,10 @@ class FakeTrackerClient : public ITrackerBackend,
         std::string Started;
     };
 
-    TrackerError AddWorklog(const TrackerConfig& /*cfg*/, const std::string& issueKey, const std::string& timeSpent,
+    TrackerError AddWorklog(const TrackerConfig& cfg, const std::string& issueKey, const std::string& timeSpent,
                             const std::string& timeRemaining, const std::string& adjustEstimate,
                             const std::string& workDescription, const std::string& startedDate) override {
+        RequestedDomainLog::Record(cfg.Domain);
         if (NetworkDown()) {
             return network_->MakeError();
         }
@@ -737,7 +834,8 @@ class FakeTrackerClient : public ITrackerBackend,
         return PopWriteReply(addWorklogReplies_);
     }
 
-    TrackerError AddIssueWatcher(const TrackerConfig& /*cfg*/, const std::string& issueKey) override {
+    TrackerError AddIssueWatcher(const TrackerConfig& cfg, const std::string& issueKey) override {
+        RequestedDomainLog::Record(cfg.Domain);
         if (NetworkDown()) {
             return network_->MakeError();
         }
@@ -760,6 +858,17 @@ class FakeTrackerClient : public ITrackerBackend,
     const std::vector<AddIssueToSprintCall>& AddIssueToSprintCalls() const { return addIssueToSprintCalls_; }
 
     std::size_t AttachFilesCallCount() const { return attachFilesCalls_.size(); }
+    void SetSupportsAttachments(bool on) { supportsAttachments_ = on; }
+    /// Next UploadIssueAttachment replies, in order; TrackerError::Ok() is a success. A Transport error without
+    /// RequestNotSent also lists the file on the issue (the reply was lost after the file landed).
+    void EnqueueUploadAttachmentResult(TrackerError error) { uploadReplies_.push_back(std::move(error)); }
+    void EnqueueListAttachmentsResult(TrackerError error) { listReplies_.push_back(std::move(error)); }
+    void SetUploadCreatedAtSec(std::int64_t sec) { uploadCreatedAtSec_ = sec; }
+    const std::vector<UploadAttachmentCall>& UploadAttachmentCalls() const { return uploadAttachmentCalls_; }
+    std::size_t ListAttachmentsCallCount() const { return listAttachmentsCalls_; }
+    std::vector<TrackerIssueAttachment>& ListedAttachments(const std::string& issueKey) {
+        return listedAttachments_[issueKey];
+    }
     const std::vector<AttachFilesCall>& AttachFilesCalls() const { return attachFilesCalls_; }
 
     std::size_t FetchIssueEditMetaCallCount() const {
@@ -969,6 +1078,15 @@ class FakeTrackerClient : public ITrackerBackend,
         fetchWarning_ = warning;
         fetchQueue_.push_back(std::move(r));
     }
+    /// EnqueueFetchResult with a structured error of a realistic kind beside the string one; the kind
+    /// is mirrored into the sticky fallback like every other value of the last enqueued result.
+    void EnqueueFetchResultWithError(std::vector<CachedTicket> tickets, bool fullSyncCompleted, TrackerError error,
+                                     const std::string& warning = std::string()) {
+        const std::string detail = error.Detail;
+        EnqueueFetchResult(std::move(tickets), fullSyncCompleted, detail, warning);
+        fetchQueue_.back().FetchErrorStructured = error;
+        fetchErrorStructured_ = std::move(error);
+    }
 
     void SetFetchIssuesForKeysResult(bool ok, std::vector<CachedTicket> tickets,
                                      const std::string& error = std::string()) {
@@ -1121,6 +1239,12 @@ class FakeTrackerClient : public ITrackerBackend,
         std::lock_guard<std::mutex> lock(addCommentHoldMutex_);
         addCommentHold_ = std::move(gate);
     }
+    /// Keep each UpdateIssueFields waiting (after it is recorded) until `gate` is ready, so a test can
+    /// act while a field edit is in flight. Pass a default-constructed future to stop holding.
+    void HoldUpdateIssueFields(std::shared_future<void> gate) {
+        std::lock_guard<std::mutex> lock(updateIssueFieldsHoldMutex_);
+        updateIssueFieldsHold_ = std::move(gate);
+    }
     const std::vector<AddWorklogCall>& AddWorklogCalls() const { return addWorklogCalls_; }
     void EnqueueAddWorklogResult(TrackerError error) { addWorklogReplies_.push_back(std::move(error)); }
     /// Issue keys AddIssueWatcher was called for, in order.
@@ -1134,6 +1258,8 @@ class FakeTrackerClient : public ITrackerBackend,
         updateFieldCalls_.clear();
         addIssueToSprintCalls_.clear();
         attachFilesCalls_.clear();
+        uploadAttachmentCalls_.clear();
+        listAttachmentsCalls_ = 0;
         fetchQueue_.clear();
         probeReachabilityCalls_ = 0;
         fetchIssuesCalls_ = 0;
@@ -1160,6 +1286,7 @@ class FakeTrackerClient : public ITrackerBackend,
     }
 
   private:
+    std::string browseUrlBase_;
     /// The next scripted reply for a collaboration write, else success.
     static TrackerError PopWriteReply(std::deque<TrackerError>& replies) {
         if (replies.empty()) {
@@ -1267,6 +1394,15 @@ class FakeTrackerClient : public ITrackerBackend,
     std::vector<std::pair<std::string, std::string>> attachFilesFailures_;
     std::string attachFilesError_;
     std::vector<AttachFilesCall> attachFilesCalls_;
+    // Attachment upload / list
+    bool supportsAttachments_ = true;
+    std::deque<TrackerError> uploadReplies_;
+    std::deque<TrackerError> listReplies_;
+    std::vector<UploadAttachmentCall> uploadAttachmentCalls_;
+    std::size_t listAttachmentsCalls_ = 0;
+    std::int64_t uploadCreatedAtSec_ = 0;
+    int nextAttachmentId_ = 0;
+    std::map<std::string, std::vector<TrackerIssueAttachment>> listedAttachments_;
 
     // BuildXPayload
     bool buildCreatePayloadOk_ = true;
@@ -1343,6 +1479,8 @@ class FakeTrackerClient : public ITrackerBackend,
     std::atomic<std::size_t> addCommentCallCount_{0};
     std::mutex addCommentHoldMutex_;
     std::shared_future<void> addCommentHold_;
+    std::mutex updateIssueFieldsHoldMutex_;
+    std::shared_future<void> updateIssueFieldsHold_;
     std::vector<AddWorklogCall> addWorklogCalls_;
     std::deque<TrackerError> addWorklogReplies_;
     std::vector<std::string> addWatcherCalls_;

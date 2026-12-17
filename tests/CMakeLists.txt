@@ -87,6 +87,11 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         # The OS file-drop seam's routing (Ui/FileDropRoutingPure.h; ImGui-free).
         Core/FileDropRoutingPure.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/FileDropRoutingPure.cpp"
+        # Work item 02 — pure helpers for OS drops (DroppedTextPure.h): drop kind, drop effect
+        # (never move), the bounded UTF-16 text decode, the split of a dropped entry list into
+        # paths and link text. Closure: ClipboardImagePure + ImageDimensionsPure, linked below.
+        Core/DroppedTextPure.test.cpp
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/DroppedTextPure.cpp"
         # The grid search box's mode decision (header-only; reuses ExtractIssueKeyPrefix and the key parsers).
         Core/GridSearchInputClassifier.test.cpp
         # The facet chips' decisions (header-only Ui/GridFacetChipsPure.h).
@@ -160,6 +165,16 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneQuerySuggestEnginePure.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerQuerySuggestCommon.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/JqlEscape.cpp"
+        # Work item 02 (Jira link gesture) — the parser and planner over dropped / pasted text:
+        # untrusted-input string code, no threads, no cpr/ImGui. Closure: JqlEscape +
+        # TrackerFieldValueParseExplain, both linked above.
+        Core/JiraLinkGesturePure.test.cpp
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/JiraLinkGesturePure.cpp"
+        # Work item 02 — the link gesture's session data and pure predicates (Ui/LinkGestureSession.h) and
+        # its text slot (Ui/SmatchetLinkGesture.h): ImGui-free; closure is the parser above, the Config TUs
+        # and Logger, all linked in this subset.
+        Core/LinkGestureSession.test.cpp
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/SmatchetLinkGestureDrop.cpp"
         # Grid text-filter predicate lifted out of SmatchetActiveProjectGridTable.cpp — full-text
         # match over the ticket id + every displayable field value (raw JSON payloads are skipped;
         # user fields arrive as display names). Self-contained, no extra closure to link.
@@ -213,6 +228,8 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         Core/GridCursorPure.test.cpp
         # Grid undo history (Ui/GridUndoPure.h): bounded stack, landed/failed settling, newest-take, inverse (input UX Wave 3). Header-only.
         Core/GridUndoPure.test.cpp
+        # Edit menu enabled state (Ui/EditMenuPure.h): which Edit items are on (audit #159). Header-only.
+        Core/EditMenuPure.test.cpp
         # Copy-on-write sink list behind the automation error / Lua log sinks (#2307); its concurrent
         # register-vs-invoke case is a TSan target. Header-only.
         Core/StringSinkList.test.cpp
@@ -339,10 +356,15 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         "${CMAKE_SOURCE_DIR}/Source/Core/src/FieldOptionsJsonPure.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/ProjectComponentsCacheService.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/ProjectListLookup.cpp"
+        # Which configured Jira site has which project, for bare issue keys (work item 02, design C10).
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/KnownJiraProjects.cpp"
         # The attachment disk cache (offline-first S13): its pure rules and the file store.
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/AttachmentCachePure.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/AttachmentDiskCache.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/AttachmentUncachedStore.cpp"
+        # The attachment staging store (input-ux-w3-attachments-drop-paste S2): its POSIX no-follow branches.
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/AttachmentStagingPure.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/AttachmentStagingStore.cpp"
         # --- ConnectivityMonitorService (AppController god-object decomposition Phase 3): the
         #     tracker connectivity-probe FSM. UI-thread-only by contract (no mutex) but it owns the
         #     ONE cross-thread handle in the service — the std::async reachability probe future.
@@ -455,11 +477,14 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         Core/LookupPayloadsPure.test.cpp
         Core/ProjectComponentsCacheService.test.cpp
         Core/ProjectListLookup.test.cpp
+        Core/KnownJiraProjects.test.cpp
         # Which saved lookup rows are served, and which are kept (header-only).
         Core/LookupFreshnessPure.test.cpp
         # The attachment disk cache (S13) and the shared download body cap.
         Core/AttachmentCachePure.test.cpp
         Core/AttachmentDiskCache.test.cpp
+        Core/AttachmentStagingPure.test.cpp
+        Core/AttachmentStagingStore.test.cpp
         Core/CappedBodyAccumulator.test.cpp
         # The cold-start timeline marks (set once, ordered spans, missing marks); a cross-thread race case runs here.
         Core/StartupTimeline.test.cpp
@@ -775,6 +800,14 @@ add_executable(SmatchetTests
     # no cpr/sqlite — safe in the doctest rig.
     Core/JqlEscape.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/JqlEscape.cpp"
+    # Work item 02 (Jira link gesture) — which dropped / pasted strings are a Jira link, which
+    # host may be offered the saved account, which site one gesture opens, and the caps.
+    Core/JiraLinkGesturePure.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/JiraLinkGesturePure.cpp"
+    # Work item 02 — the link gesture's session data, first-fetch resolution, site table and text slot
+    # (Ui/LinkGestureSession.h, Ui/SmatchetLinkGesture.h).
+    Core/LinkGestureSession.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/SmatchetLinkGestureDrop.cpp"
     # JQL search result guards (Pillar 3 — never crash, Pillar 5 — DRY memory protection).
     # Guard constant verification + memory-exhaustion prevention checks across all backends.
     # Header-only (constants, no production .cpp needed).
@@ -1153,10 +1186,15 @@ add_executable(SmatchetTests
     # Key-cell "Copy N selected rows as CSV": row -> ticket-index mapping + RFC 4180 line join
     # (GridCopyPure.h) and CsvEscapeField (StringUtil.h). Header-only; no extra production .cpp.
     Core/GridCopyPure.test.cpp
+    # Rows a grid gesture acts on: the range's member rows and the bulk-edit menu's rows (Ui/GridSelectionRowsPure.h).
+    # Header-only; no extra production .cpp.
+    Core/GridSelectionRowsPure.test.cpp
     # Grid cell-cursor math (Ui/GridCursorPure.h), header-only; no extra production .cpp.
     Core/GridCursorPure.test.cpp
     # Grid undo history (Ui/GridUndoPure.h), header-only; no extra production .cpp.
     Core/GridUndoPure.test.cpp
+    # Edit menu enabled state (Ui/EditMenuPure.h): which Edit items are on (audit #159). Header-only.
+    Core/EditMenuPure.test.cpp
     # ViewDefinition::Columns — the ordered-column-list model replacing ColumnOrder +
     # ColumnWidths + an independently-mutable Fields (column-view-save-simplification).
     # Header-only pure helpers over ViewDefinition; no extra production .cpp to link.
@@ -1229,6 +1267,7 @@ add_executable(SmatchetTests
     # policy (OfflineFieldConflictPolicy.h), zero banned includes; no extra .cpp link.
     Core/OfflineFieldConflictPolicy.test.cpp
     Core/ConfigManager.test.cpp
+    Core/DescriptionTemplatePure.test.cpp
     Core/JiraBackendInstancesPure.test.cpp
     Core/CacheBackendKeyPure.test.cpp
     # TestEnvGuard extras persist. Same contract as ConfigManager.test.cpp and
@@ -1559,9 +1598,13 @@ add_executable(SmatchetTests
     Core/LookupPayloadsPure.test.cpp
     Core/ProjectComponentsCacheService.test.cpp
     Core/ProjectListLookup.test.cpp
+    Core/KnownJiraProjects.test.cpp
     Core/AttachmentCachePure.test.cpp
     Core/AttachmentUncachedStore.test.cpp
     Core/AttachmentDiskCache.test.cpp
+    # input-ux-w3-attachments-drop-paste S2 — staging store decisions + file work.
+    Core/AttachmentStagingPure.test.cpp
+    Core/AttachmentStagingStore.test.cpp
     Core/CappedBodyAccumulator.test.cpp
     Core/StartupTimeline.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/StartupTimeline.cpp"
@@ -1832,6 +1875,8 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/FieldOptionsJsonPure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/ProjectComponentsCacheService.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/ProjectListLookup.cpp"
+    # Which configured Jira site has which project, for bare issue keys (work item 02, design C10).
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/KnownJiraProjects.cpp"
     # ConnectivityMonitorService (AppController god-object decomposition Phase 3). Pulls
     # ConfigManager + ITrackerConnectivity (header-only) + RedactHttpBodyForLog / ResolveSslConfig
     # (TrackerHttpPure.cpp / TrackerHttpUtils.cpp, both already linked into this target). cpr/ImGui/
@@ -1848,6 +1893,8 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/AttachmentCachePure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/AttachmentDiskCache.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/AttachmentUncachedStore.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/AttachmentStagingPure.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/AttachmentStagingStore.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerHttpUtils.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerHttpPure.cpp"
     # Slice D of docs/plans/http-fault-injection.md — the retry+classify engine
@@ -1965,6 +2012,7 @@ add_executable(SmatchetTests
     # ImGui-free; the TU depends on StringUtil.h, the field schema header, TrackerFieldValueUtils and
     # TrackerLabelsPure (both already linked into SmatchetTests).
     Core/BulkFieldEditPure.test.cpp
+    Core/BulkPickDropdownPure.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/BulkFieldEditPure.cpp"
     # What one pasted grid cell writes (Ui/GridPastePure.h, input UX Wave 3): option lookup, date and duration
     # reading, the exact dates of this app's own copy. ImGui-free; its deps (BulkFieldEditPure, the parse-explain
@@ -1975,6 +2023,16 @@ add_executable(SmatchetTests
     # top-window and modal rules, the one-frame wait, first claimant wins, the unclaimed fallback. ImGui-free.
     Core/FileDropRoutingPure.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/FileDropRoutingPure.cpp"
+    # Work item 02 — pure helpers for OS drops (DroppedTextPure.h): drop kind, drop effect (never
+    # move), the bounded UTF-16 text decode, the split of a dropped entry list into paths and
+    # link text. ClipboardImagePure.cpp / ImageDimensionsPure.cpp are already linked above.
+    Core/DroppedTextPure.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/DroppedTextPure.cpp"
+    # The standalone window's OLE drop target (Win32FileDropTarget.h, attachments S6b), driven through a synthetic
+    # IDataObject on a hidden window. Body under _WIN32 (empty elsewhere); ole32 / shell32 / advapi32 come from the
+    # MSVC default libraries, so no link line changes. It parses through ClipboardImagePure.cpp, listed above.
+    Core/Win32FileDropTarget.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Win32FileDropTarget.cpp"
     # UX-critique triple-check — live-toast stack bound (SmatchetToastManager::Push evicts
     # oldest past MaxLiveToasts(); sticky error toasts never expire so the bound is load-
     # bearing). Push/LiveCount never touch ImGui; SmatchetToast.cpp already links here.
@@ -2060,6 +2118,9 @@ add_executable(SmatchetTests
     # (the IsRetryable() contract the field-edit offline-queue chain branches on). Same
     # loopback fixture + Jira TUs; cfg-less paths run under TestEnvGuard.
     Core/JiraIssueMutationHttp.test.cpp
+    # input-ux-w3-attachments-drop-paste S1 — multipart upload classification + JiraClient attachment
+    # upload / list over the same loopback fixture (cfg-less paths under TestEnvGuard).
+    Core/JiraAttachmentHttp.test.cpp
     # backend-impl-coverage-recovery (debt.md 2026-06-07) — extend the JiraCatalogHttpFixture
     # pattern to the search / user-meta / comment-worklog paths of the JiraClient impl TUs that
     # entered the coverage denominator largely uncovered (the JiraIssueSearch / JiraUserAndMeta /
@@ -2142,6 +2203,9 @@ add_executable(SmatchetTests
     # consume-once apply, unset-latch no-mutation, duplicate-path source survival.
     # Views.cpp / ConfigManager_Views.cpp already linked above; no new production TUs.
     Core/ViewsPendingCreate.test.cpp
+    # Work item 02 — Views::AddOrFindInBucket / FindInBucket (a view added without activating it,
+    # reused by its query). Views.cpp / ConfigManager_Views.cpp are already linked above.
+    Core/ViewsAddOrFindInBucket.test.cpp
     # multi-grid-tabs.md Slice 2 — smatchet_panes.json round-trip + zero-migration
     # default-pane bootstrap (plan item 13) + GridPane per-pane sort-cache isolation
     # (plan items 7/10). ConfigManager_Panes.cpp is the new production TU.
@@ -2151,6 +2215,11 @@ add_executable(SmatchetTests
     # report, min-1 invariant, "+" duplicate, cross-backend view self-repair gate).
     # The _detail TU is ImGui-free (mirrors SmatchetGridHeaderUi_detail.cpp).
     Core/GridPaneRequests.test.cpp
+    # INPUT_UX_AUDIT.md #143-#146 — the tab-key dispatch rules (Ui/PaneKeysPure.h, header-only) and the
+    # closed-pane reopen stack (the _detail TU above).
+    Core/PaneKeysPure.test.cpp
+    # INPUT_UX_AUDIT.md #147-#151, #157 — the app-wide action keys' dispatch rules (Ui/ActionKeysPure.h, header-only).
+    Core/ActionKeysPure.test.cpp
     # pane-backend-picker Slice 1 — PaneAddRequest struct + ApplyPaneAddAndCloseRequestsCore
     # extended for cross-backend: ResolveNewPaneView resolution order + cross-backend
     # branch (no snapshot inherit). The _detail TU is already linked above.
@@ -2537,6 +2606,7 @@ set(_smatchet_pure_sync_test_files
     Core/IssueTransitionsCacheService.test.cpp
     Core/ProjectComponentsCacheService.test.cpp
     Core/ProjectListLookup.test.cpp
+    Core/KnownJiraProjects.test.cpp
     support/FakeEditMetaDeps.h
     support/FakeLookupCache.h
     support/FakeFieldEditDeps.h
@@ -2683,6 +2753,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/AppControllerCacheRetention.posix.test.cpp
         # Each pane's owned id set saved and restored across a restart, and the stale-delete hold (RP-4).
         Core/AppControllerPaneOwnedPersist.posix.test.cpp
+        # Bare issue keys: which configured Jira site has which project, over the real local cache (work item 02).
+        Core/KnownJiraProjectsLocalCache.posix.test.cpp
         # The cache Trace log: the startup open and the pane-owned restore write their Trace lines, none at Info.
         Core/CacheTraceLogging.posix.test.cpp
         # The production field-icon fetch over a real cpr GET against a loopback server: the streaming body cap

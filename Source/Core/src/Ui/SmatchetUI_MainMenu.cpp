@@ -26,6 +26,7 @@
 #include "TicketGridModel.h"
 #include "TrackerGridFieldDisplay.h"
 #include "TrackerSetupPure.h"
+#include "Ui/EditMenuPure.h"
 #if defined(SMATCHET_WITH_WHISPER)
 #include "DictationInsertionRouter.h"
 #include "SmatchetLocalization.h"
@@ -98,21 +99,36 @@ static std::string MenuShortcutArgs(const MainMenuDrawCtx& ctx, const char* comm
     return std::string(fallback);
 }
 
+// Hints of the File > Exit and Edit items. None of these is a registry command: Ctrl+Z / Ctrl+Y / Ctrl+X / Ctrl+C /
+// Ctrl+V / Ctrl+A are fixed grid chords (`ApplyGridChords`, the grid's own Ctrl+C / Ctrl+A tests) that the rebinding
+// editor cannot move, and Alt+F4 is the window system's. So the hint is a literal that names the key as it works
+// today, not a `MenuShortcut` lookup that could never change (audit #153 lists the fixed chords in one table).
+static constexpr const char* kExitHint = "Alt+F4";
+static constexpr const char* kUndoHint = "Ctrl+Z";
+static constexpr const char* kRedoHint = "Ctrl+Y";
+static constexpr const char* kCutHint = "Ctrl+X";
+static constexpr const char* kCopyHint = "Ctrl+C";
+static constexpr const char* kPasteHint = "Ctrl+V";
+static constexpr const char* kSelectAllHint = "Ctrl+A";
+
 // Dispatch a zero-arg registry command from a menu click so the menu and the
 // keybinding share one code path (zoom items). This runs on the UI thread, but the
 // command's effect is still deferred: RunOnUiThreadAsCommandResult re-posts the body
 // to the main-thread dispatcher, so the config mutation + Save land on the next drain
 // rather than inline here. Source mirrors the recently-used-views menu dispatch below.
-static void DispatchMenuCommand(MainMenuDrawCtx& ctx, const char* commandId) {
+static void DispatchMenuCommandWithArgs(MainMenuDrawCtx& ctx, const char* commandId, const nlohmann::json& args) {
     smatchet::cmd::CommandContext cmdCtx;
     cmdCtx.ScenarioHost = &ctx.app;
     cmdCtx.Threading = &ctx.app;
     cmdCtx.Source = smatchet::cmd::CommandSource::Palette;
-    const nlohmann::json emptyArgs = nlohmann::json::object();
-    const smatchet::cmd::CommandResult r = ctx.app.Commands().Dispatch(commandId, emptyArgs, cmdCtx);
+    const smatchet::cmd::CommandResult r = ctx.app.Commands().Dispatch(commandId, args, cmdCtx);
     if (!r.Ok) {
         LOG_DEBUG("SmatchetUI: menu command dispatch failed: %s", commandId);
     }
+}
+
+static void DispatchMenuCommand(MainMenuDrawCtx& ctx, const char* commandId) {
+    DispatchMenuCommandWithArgs(ctx, commandId, nlohmann::json::object());
 }
 
 // Human display label for a Recently Used Views entry. The command registry's Title is
@@ -190,8 +206,7 @@ void SmatchetUI::drawMainMenuBar(AppController& app, UiDrawSession& d) {
     }
 #endif
 
-    // Inline Command Palette input — VS Code Quick Input.
-    // Typing pre-fills + opens the existing palette modal; Enter does the same.
+    // Command-palette launcher: a click or Ctrl+Shift+P opens the palette (no text of its own, #23).
     // The palette dispatches registry commands, tracker writes among them: it stays off until a
     // connection works, skip or not (the Ctrl+Shift+P toggle reads the same flag).
     if (trackerUnreachable) {
@@ -306,6 +321,19 @@ void SmatchetUI::drawMenuBarFileMenu(MainMenuDrawCtx& ctx) {
             d.showViewsDashboard = true;
             d.requestViewsDashboardFocus = true;
         }
+        // The keys of the app-wide action commands; each item runs the command its key runs. Save View and
+        // Save View as New... are on only while the active view has an unsaved query change.
+        if (ImGui::MenuItem("New Issue", MenuShortcut(ctx, "issue.new_draft", "").c_str(), false,
+                            !needsTracker && !d.cfg.ReadOnlyMode)) {
+            DispatchMenuCommand(ctx, "issue.new_draft");
+        }
+        if (ImGui::MenuItem("Save View", MenuShortcut(ctx, "view.save_active", "").c_str(), false, d.viewsDirty)) {
+            DispatchMenuCommand(ctx, "view.save_active");
+        }
+        if (ImGui::MenuItem("Save View as New...", MenuShortcut(ctx, "view.save_as_new", "").c_str(), false,
+                            d.viewsDirty)) {
+            DispatchMenuCommand(ctx, "view.save_as_new");
+        }
         ImGui::Separator();
         if (ImGui::MenuItem("Import Issues...", nullptr, false, !needsTracker)) {
             d.showBulkImport = true;
@@ -318,36 +346,72 @@ void SmatchetUI::drawMenuBarFileMenu(MainMenuDrawCtx& ctx) {
             d.cfg.ReadOnlyMode = !d.cfg.ReadOnlyMode;
             ConfigManager::Save(d.cfg);
         }
+#ifndef SMATCHET_EMBEDDED_IN_UNREAL
+        // The embedded overlay has its own Close button and must not take the engine down with it.
+        ImGui::Separator();
+        if (ImGui::MenuItem("Exit", kExitHint)) {
+            DispatchMenuCommand(ctx, "app.quit"); // the registry command the CLI and MCP run
+        }
+#endif
         ImGui::EndMenu();
     }
 }
 
-// Edit menu with the Copy item. Owns its own begin-menu and end-menu calls.
+// Edit menu: Undo, Redo, Cut, Copy, Paste and Select All on the focused grid pane. Each item runs what its key runs:
+// undo / redo through the history the keys use, Cut / Paste as a `GridBulkCommand` the grid's cursor keys consume the
+// same frame (the one bulk-write entry), Copy and Select All through the helpers the keys call. Owns its own
+// begin-menu and end-menu calls.
 void SmatchetUI::drawMenuBarEditMenu(MainMenuDrawCtx& ctx) {
     UiDrawSession& d = ctx.d;
-    if (ImGui::BeginMenu("Edit")) {
-        if (ImGui::MenuItem("Copy", "Ctrl+C", false, ctx.hasSelection && !ctx.columns.empty())) {
-            GridPane& pane = d.focusedPane();
-            CopyGridRectAsTsv(ctx.tickets, pane.filteredIndices, ctx.columns, ctx.catalogIndex, pane.gridState.RectSel);
-        }
-        ImGui::EndMenu();
+    if (!ImGui::BeginMenu("Edit")) {
+        return;
     }
+    GridPane& pane = d.focusedPane();
+    SpreadsheetState& gs = pane.gridState;
+    smatchet::ui::EditMenuInputs in;
+    // The pane's window as of last frame (this menu draws before the panes): a pane behind another dock tab skips its
+    // body, so it would never consume a Cut or Paste request.
+    const ImGuiWindow* paneWindow = ImGui::FindWindowByName(pane.cachedWindowName.c_str());
+    in.PaneDrawn = paneWindow != nullptr && !paneWindow->Hidden && !paneWindow->SkipItems;
+    in.GridHasCells = !ctx.columns.empty() && !pane.filteredIndices.empty();
+    in.HasSelection = ctx.hasSelection;
+    in.HasSelectionOrActiveCell = ctx.hasSelection || (gs.ActiveRow >= 0 && gs.ActiveCol >= 0);
+    in.ReadOnlyMode = d.cfg.ReadOnlyMode;
+    in.HasUndoEntry = d.gridUndo.Has(pane.id, smatchet::grid::undo::Stack::Undo);
+    in.HasRedoEntry = d.gridUndo.Has(pane.id, smatchet::grid::undo::Stack::Redo);
+    const smatchet::ui::EditMenuState on = smatchet::ui::ComputeEditMenuState(in);
+    if (ImGui::MenuItem("Undo", kUndoHint, false, on.Undo)) {
+        UndoNewestGridEntry(ctx.app, d, pane.id);
+    }
+    if (ImGui::MenuItem("Redo", kRedoHint, false, on.Redo)) {
+        RedoNewestGridEntry(ctx.app, d, pane.id);
+    }
+    ImGui::Separator();
+    if (ImGui::MenuItem("Cut", kCutHint, false, on.Cut)) {
+        gs.ClearBulkCommand();
+        gs.BulkCommand = GridBulkCommand::Cut;
+    }
+    if (ImGui::MenuItem("Copy", kCopyHint, false, on.Copy)) {
+        CopyGridRectAsTsv(ctx.tickets, pane.filteredIndices, ctx.columns, ctx.catalogIndex, gs.RectSel);
+    }
+    if (ImGui::MenuItem("Paste", kPasteHint, false, on.Paste)) {
+        gs.ClearBulkCommand();
+        gs.BulkCommand = GridBulkCommand::Paste;
+    }
+    ImGui::Separator();
+    if (ImGui::MenuItem("Select All", kSelectAllHint, false, on.SelectAll)) {
+        selectAllGridRows(ctx);
+    }
+    ImGui::EndMenu();
 }
 
 // Selection menu. Owns its own BeginMenu/EndMenu pair.
 void SmatchetUI::drawMenuBarSelectionMenu(MainMenuDrawCtx& ctx) {
     UiDrawSession& d = ctx.d;
     if (ImGui::BeginMenu("Selection")) {
-        if (ImGui::MenuItem("Select All", "Ctrl+A", false, ctx.hasTickets)) {
-            selectAllGridRows(ctx);
-        }
         if (ImGui::MenuItem("Clear Selection", MenuShortcut(ctx, "grid.clear_selection", "Ctrl+Shift+G").c_str(), false,
                             ctx.hasSelection)) {
             d.focusedPane().gridState.RectSel.ClearAll();
-        }
-        if (ImGui::MenuItem("Copy Selection", "Ctrl+Shift+C", false, ctx.hasSelection && !ctx.columns.empty())) {
-            GridPane& pane = d.focusedPane();
-            CopyGridRectAsTsv(ctx.tickets, pane.filteredIndices, ctx.columns, ctx.catalogIndex, pane.gridState.RectSel);
         }
         ImGui::EndMenu();
     }
@@ -564,6 +628,19 @@ void SmatchetUI::drawMenuBarViewMenu(MainMenuDrawCtx& ctx) {
         d.cfg.ZenMode = !d.cfg.ZenMode;
     }
     ImGui::Separator();
+    // Re-run the active view's query: only the tickets that changed, or every ticket again (the browser's
+    // reload and hard reload).
+    const bool canRefresh = !ctx.trackerUnreachable;
+    if (ImGui::MenuItem("Refresh View", MenuShortcutArgs(ctx, "view.refresh_active", "{}", "").c_str(), false,
+                        canRefresh)) {
+        DispatchMenuCommand(ctx, "view.refresh_active");
+    }
+    if (ImGui::MenuItem("Refresh View (Full Download)",
+                        MenuShortcutArgs(ctx, "view.refresh_active", "{\"full\":true}", "").c_str(), false,
+                        canRefresh)) {
+        DispatchMenuCommandWithArgs(ctx, "view.refresh_active", nlohmann::json{{"full", true}});
+    }
+    ImGui::Separator();
     drawViewMenuThemeDensityFont(ctx);
     ImGui::Separator();
     drawViewMenuPanelPosition(ctx);
@@ -677,10 +754,14 @@ void SmatchetUI::drawMenuBarWindowsMenu(MainMenuDrawCtx& ctx) {
                         !needsTracker)) {
         commandPalette_.Open();
     }
-    if (ImGui::MenuItem("Open View...", MenuShortcut(ctx, "ui.open_view", "Ctrl+Shift+V").c_str(), false,
-                        !needsTracker)) {
+    if (ImGui::MenuItem("Open View...", MenuShortcut(ctx, "ui.open_view", "").c_str(), false, !needsTracker)) {
         commandPalette_.Open();
         commandPalette_.SetCategoryPrefix("view.toggle.", "Views"); // P2-M7: no raw id in the box
+    }
+    // The saved views by name (#65); routed through the command so the palette opens the one way it does
+    // for a binding, the CLI or MCP.
+    if (ImGui::MenuItem("Switch to View...", MenuShortcut(ctx, "view.switcher", "").c_str(), false, !needsTracker)) {
+        DispatchMenuCommand(ctx, "view.switcher");
     }
     if (ImGui::MenuItem("Show Toolbar", nullptr, d.cfg.Toolbar.Visible)) {
         d.cfg.Toolbar.Visible = !d.cfg.Toolbar.Visible;
@@ -909,44 +990,57 @@ void SmatchetUI::drawMenuBarHelpMenu(MainMenuDrawCtx& ctx) {
     }
 }
 
-// Inline command-palette InputText anchored to the right of the menu bar. Owns its own
-// PushStyleVar/PopStyleVar pair.
+// Command-palette launcher anchored to the right of the menu bar (INPUT_UX_AUDIT.md #23). It looks like
+// a search box but holds no text: a click (or its shortcut, Ctrl+Shift+P by default) opens the palette,
+// whose own filter takes the typing, so there is only ever one box with the query in it.
 void SmatchetUI::drawMenuBarInlinePalette(MainMenuDrawCtx& ctx) {
-    UiDrawSession& d = ctx.d;
     constexpr float kInlineMaxWidthPx = 640.0f;
     constexpr float kInlineMinWidthPx = 200.0f;
     constexpr float kRightReservedPx = 140.0f;
     const float menuRightEdge = ImGui::GetCursorPosX();
     const float rightLimit = ImGui::GetWindowContentRegionMax().x - kRightReservedPx;
     const float availW = (std::max)(0.0f, rightLimit - menuRightEdge);
-
-    if (availW >= kInlineMinWidthPx) {
-        const float inputW = (std::min)(kInlineMaxWidthPx, availW * 0.55f);
-        const float xPad = (availW - inputW) * 0.5f;
-        ImGui::SetCursorPosX(menuRightEdge + xPad);
-        ImGui::SetNextItemWidth(inputW);
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6.0f, 2.0f));
-        // Placeholder says COMMANDS explicitly so this box is not mistaken for the top
-        // grid header search box (issue search) — each search entry point states what it searches (M7).
-        const bool committed = ImGui::InputTextWithHint(
-            "##cmd-palette-input", "Search commands, not issues (Ctrl+Shift+P)", d.paletteInlineBuf,
-            IM_ARRAYSIZE(d.paletteInlineBuf), ImGuiInputTextFlags_EnterReturnsTrue);
-        ImGui::PopStyleVar();
-        // The palette draws before the menu bar and usually holds the active item, so the hover that
-        // counts is last frame's, read past that active item.
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) {
-            commandPalette_.KeepOpenOnClick(); // a click here fills the palette, it does not dismiss it
-        }
-        const bool edited = ImGui::IsItemEdited();
-        const bool activated = ImGui::IsItemActivated();
-        if ((activated || edited || committed) && d.paletteInlineBuf[0] != '\0') {
-            if (!commandPalette_.IsOpen()) {
-                commandPalette_.Open();
-            }
-            commandPalette_.SetFilterText(d.paletteInlineBuf);
-        }
-        if (!commandPalette_.IsOpen() && !ImGui::IsItemActive() && d.paletteInlineBuf[0] != '\0') {
-            d.paletteInlineBuf[0] = '\0';
+    if (availW < kInlineMinWidthPx) {
+        return;
+    }
+    const float boxW = (std::min)(kInlineMaxWidthPx, availW * 0.55f);
+    const float xPad = (availW - boxW) * 0.5f;
+    ImGui::SetCursorPosX(menuRightEdge + xPad);
+    // Placeholder says COMMANDS explicitly so this box is not mistaken for the top grid header search
+    // box (issue search) — each search entry point states what it searches (M7). The key is the live
+    // binding, so a rebind shows at once.
+    const std::string key = MenuShortcut(ctx, "ui.command_palette", "Ctrl+Shift+P");
+    const std::string hint =
+        key.empty() ? std::string(SmatchetLocalization::T("menubar.palette_launcher", "Search commands, not issues"))
+                    : SmatchetLocalization::Format("menubar.palette_launcher_key", "Search commands, not issues (%s)",
+                                                   key.c_str());
+    const ImVec2 framePad(6.0f, 2.0f);
+    const ImVec2 boxSize(boxW, ImGui::GetTextLineHeight() + framePad.y * 2.0f);
+    const ImVec2 boxMin = ImGui::GetCursorScreenPos();
+    const bool clicked = ImGui::InvisibleButton("##cmd-palette-launcher", boxSize);
+    const bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+    // The palette draws before the menu bar and usually holds the active item, so the hover that counts is
+    // last frame's, read past that active item: a click here must not count as a click outside the palette.
+    if (hovered) {
+        commandPalette_.KeepOpenOnClick();
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    }
+    if (clicked) {
+        // Already open: keep what is typed (and the scope) and give the search box the keyboard back.
+        if (commandPalette_.IsOpen()) {
+            commandPalette_.FocusFilterInput();
+        } else {
+            commandPalette_.Open();
         }
     }
+    // Drawn as the input it replaces: a frame with the placeholder in the disabled text colour.
+    const ImVec2 boxMax(boxMin.x + boxSize.x, boxMin.y + boxSize.y);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(boxMin, boxMax, ImGui::GetColorU32(hovered ? ImGuiCol_FrameBgHovered : ImGuiCol_FrameBg),
+                      ImGui::GetStyle().FrameRounding);
+    ImGui::RenderNavCursor(ImRect(boxMin, boxMax), ImGui::GetItemID());
+    dl->PushClipRect(boxMin, boxMax, true);
+    dl->AddText(ImVec2(boxMin.x + framePad.x, boxMin.y + framePad.y), ImGui::GetColorU32(ImGuiCol_TextDisabled),
+                hint.c_str());
+    dl->PopClipRect();
 }

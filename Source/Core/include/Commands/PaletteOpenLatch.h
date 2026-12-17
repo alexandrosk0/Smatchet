@@ -18,6 +18,10 @@
 namespace smatchet {
 namespace cmd {
 
+// The filter-latch value view.switcher raises: not a query, but "open on the Switch to view scope"
+// (INPUT_UX_AUDIT.md #65). No command id starts with '@', so no real query can equal it.
+constexpr const char* kPaletteViewSwitcherRequest = "@view.switcher";
+
 struct PaletteOpenDecision {
     bool Open = false;  // open the palette this frame
     std::string Filter; // filter text to apply on open (empty = no filter)

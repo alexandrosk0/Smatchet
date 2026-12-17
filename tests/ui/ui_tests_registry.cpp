@@ -36,6 +36,7 @@ extern "C" void SmatchetRegisterDescriptionTooltipMarkdownRenderTests(ImGuiTestE
 extern "C" void SmatchetRegisterSpawnWarmupDeterministicGateTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterAnnotatePrefsPersistFlowTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterDataDependentWindowsSmokeTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterDescriptionComposerTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterPlanDocViewerExternalOpenTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterNotificationCenterTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterLocalCacheNoticeTests(ImGuiTestEngine* engine);
@@ -47,6 +48,7 @@ extern "C" void SmatchetRegisterPrefsSearchFilterTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterFuncSizeMainUiSmokeTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterFuncSizeGridRenderTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterGridPaneWindowsTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterJiraLinkGestureTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterGridParentHierarchyTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterGridHeaderDragTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterGridWheelRouteOwnershipTests(ImGuiTestEngine* engine);
@@ -69,12 +71,14 @@ extern "C" void SmatchetRegisterDragCheckboxPaintTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterTouchGestureTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterUserInfoWindowTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterKeybindingsEditorRebindTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterKeybindingsEditorTableTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterCommandPaletteInlineTypingTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterCommandPaletteDeferredDispatchTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterCommandPaletteInputRecoveryTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterCommandPaletteCancelTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterDialogContractFormTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterGestureKeysTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterGlobalActionKeysTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterGridFacetChipsTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterGridSearchApplyTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterOfflineConflictModalPanesTests(ImGuiTestEngine* engine);
@@ -83,6 +87,7 @@ extern "C" void SmatchetRegisterFieldViewerModalTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterPluginSurfaceHostTests(ImGuiTestEngine* engine);
 #if defined(SMATCHET_WITH_WHISPER)
 extern "C" void SmatchetRegisterWhisperSetupBannerTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterWhisperHotkeyCaptureTests(ImGuiTestEngine* engine);
 #endif
 #if defined(SMATCHET_WITH_AI)
 extern "C" void SmatchetRegisterAiAssistantPanelDockSwapTests(ImGuiTestEngine* engine);
@@ -130,6 +135,7 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
     SmatchetRegisterSpawnWarmupDeterministicGateTests(engine);
     SmatchetRegisterAnnotatePrefsPersistFlowTests(engine);
     SmatchetRegisterDataDependentWindowsSmokeTests(engine);
+    SmatchetRegisterDescriptionComposerTests(engine);
     SmatchetRegisterPlanDocViewerExternalOpenTests(engine);
     SmatchetRegisterNotificationCenterTests(engine);
     SmatchetRegisterLocalCacheNoticeTests(engine);
@@ -141,6 +147,7 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
     SmatchetRegisterFuncSizeMainUiSmokeTests(engine);
     SmatchetRegisterFuncSizeGridRenderTests(engine);
     SmatchetRegisterGridPaneWindowsTests(engine);
+    SmatchetRegisterJiraLinkGestureTests(engine);
     SmatchetRegisterGridParentHierarchyTests(engine);
     SmatchetRegisterGridHeaderDragTests(engine);
     SmatchetRegisterGridWheelRouteOwnershipTests(engine);
@@ -163,6 +170,7 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
     SmatchetRegisterTouchGestureTests(engine);
     SmatchetRegisterUserInfoWindowTests(engine);
     SmatchetRegisterKeybindingsEditorRebindTests(engine);
+    SmatchetRegisterKeybindingsEditorTableTests(engine);
     SmatchetRegisterCommandPaletteInlineTypingTests(engine);
     SmatchetRegisterCommandPaletteDeferredDispatchTests(engine);
     SmatchetRegisterCommandPaletteInputRecoveryTests(engine);
@@ -176,8 +184,10 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
     SmatchetRegisterPluginSurfaceHostTests(engine);
 #if defined(SMATCHET_WITH_WHISPER)
     SmatchetRegisterWhisperSetupBannerTests(engine);
+    SmatchetRegisterWhisperHotkeyCaptureTests(engine);
 #endif
     SmatchetRegisterGestureKeysTests(engine);
+    SmatchetRegisterGlobalActionKeysTests(engine);
 #if defined(SMATCHET_WITH_AI)
     SmatchetRegisterAiAssistantPanelDockSwapTests(engine);
     SmatchetRegisterAiChatPanelTests(engine);

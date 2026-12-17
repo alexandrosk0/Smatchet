@@ -4,14 +4,18 @@
 // The positional Begin/End frame itself stays in drawPreferencesWindow
 // (SmatchetPreferencesUi.cpp); nothing here splits a positional-ImGui pair
 // across the call boundary.
+// Also the Jira link gesture's entry points into Preferences (open at a site row, the one-shot reveal, the row of a
+// site the gesture added).
 
 #include "SmatchetPreferencesUi_detail.h"
 
 #include "SmatchetUI.h"
 #include "ConfigManager.h"
+#include "Logger.h"
 #include "PreferencesSchema.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetUiSession.h"
+#include "Tracker/JiraLinkGesturePure.h"
 #include "Ui/SmatchetIconButtonLabel.h"
 #include "Ui/SmatchetIconButtons.h"
 #include "Ui/SmatchetImGuiFonts.h"
@@ -111,7 +115,7 @@ const char* ComposeNavLabel(char* buf, std::size_t bufSize, const PrefsNavEntry&
 /// carries the same sentence. Names the Ctrl+S shortcut drawPreferencesWindow handles.
 const char* const kSaveAndSyncTooltip = "Save settings and sync issues (Ctrl+S).";
 
-/// Both Save & Sync buttons. Greyed out, with a "Nothing to save" hover note, while no page holds
+/// Both Save & Sync buttons. Greyed out, with an "All changes are saved" hover note, while no page holds
 /// a staged edit: a click would only re-write the same config. A disabled button gets no hover
 /// tooltip from SmatchetIconLeadingButton, hence the AllowWhenDisabled check here.
 bool DrawSaveAndSyncButton(const UiDrawSession& d, const ImVec2& size) {
@@ -120,7 +124,18 @@ bool DrawSaveAndSyncButton(const UiDrawSession& d, const ImVec2& size) {
     const bool clicked = SmatchetIconLeadingButton(ICON_FA_ARROWS_ROTATE, "Save & Sync", kSaveAndSyncTooltip, size);
     ::ImGui::EndDisabled();
     if (!hasWork && ::ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_ForTooltip)) {
-        ::ImGui::SetTooltip("%s", SmatchetLocalization::T("prefs.save_sync.nothing_to_save", "Nothing to save"));
+        // Say the edit already landed: "Nothing to save" alone read as "your change was not saved"
+        // to a user who had just ticked an autosaved setting (vsync) and expected this button.
+        // Wrapped like SmatchetHelpMarker's tooltip: the sentence is too long for one line.
+        if (::ImGui::BeginTooltip()) {
+            ::ImGui::PushTextWrapPos(::ImGui::GetFontSize() * 35.0f);
+            ::ImGui::TextUnformatted(SmatchetLocalization::T("prefs.save_sync.nothing_to_save",
+                                                             "All changes are saved. Most settings save as soon as you "
+                                                             "change them; Save & Sync is only for Tracker connection, "
+                                                             "MCP server and Assistant edits."));
+            ::ImGui::PopTextWrapPos();
+            ::ImGui::EndTooltip();
+        }
     }
     return clicked && hasWork;
 }
@@ -298,3 +313,36 @@ void DrawPrefsNav(SmatchetUI& ui, AppController& app, UiDrawSession& d, bool tra
 }
 
 } // namespace SmatchetPreferencesUiDetail
+
+void OpenPreferencesAtJiraSite(UiDrawSession& d, const std::string& authority) {
+    d.showPreferences = true;
+    d.requestPreferencesFocus = true;
+    d.preferencesCategory = PreferencesCategory::Tracker;
+    d.preferencesRevealJiraHost = authority;
+}
+
+bool ConsumePreferencesRevealRow(UiDrawSession& d, const char* rowDomain) {
+    if (d.preferencesRevealJiraHost.empty() || rowDomain == nullptr) {
+        return false;
+    }
+    if (smatchet::jira_links::ConfiguredSiteAuthority(rowDomain) != d.preferencesRevealJiraHost) {
+        return false;
+    }
+    d.preferencesRevealJiraHost.clear();
+    return true;
+}
+
+void PreferencesNoteJiraSiteAdded(UiDrawSession& d, const std::string& authority) {
+    if (!d.preferencesBuffersLoaded) {
+        return;
+    }
+    UiDrawSession::JiraBackendEditRow row;
+    // A cut domain would be another host, saved with the first site's account on the next Save.
+    if (authority.size() >= sizeof(row.domain)) {
+        LOG_WARN("preferences: a Jira site of %zu byte(s) was added but does not fit an edit row", authority.size());
+        return;
+    }
+    std::snprintf(row.domain, sizeof(row.domain), "%s", authority.c_str());
+    row.originalDomain = authority;
+    d.extraJiraRows.push_back(row);
+}

@@ -2,6 +2,7 @@
 #define SMATCHET_ISSUE_CREATE_PIPELINE_H
 
 #include "IssueDraft.h"
+#include "TrackerError.h"
 #include "TrackerFieldSchema.h"
 
 // Fan-in Phase 2 (docs/plans/appcontroller-fan-in.md): json_fwd, not json.hpp — this header names
@@ -11,11 +12,22 @@
 #include <nlohmann/json_fwd.hpp>
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
 class ITrackerIssueMutations;
 class ISyncCache;
+
+/// A staged file the pipeline did not upload although the issue exists: the caller queues it as an
+/// attachment upload (plan input-ux-w3-attachments-drop-paste, contract 4).
+struct AttachmentUploadLeftover {
+    StagedAttachment Attachment;
+    TrackerError Error;
+    /// When the failed upload was started (0: it was not). The check for a file that landed although its reply was
+    /// lost looks from here, so it must never be a later time.
+    std::int64_t StartedAtSec = 0;
+};
 
 /**
  * Outcome of a single IssueCreatePipeline::Run call.
@@ -35,6 +47,12 @@ struct IssueCreateResult {
     bool ReplayMayDuplicate = false;
     std::vector<std::string> MissingFieldIds;                            // populated when validation failed
     std::vector<std::pair<std::string, std::string>> AttachmentFailures; // path -> reason
+    /// Files not uploaded although the issue exists. Two kinds are reported through AttachmentFailures only,
+    /// never here: every file when the backend has no attachment support (a queued upload could never
+    /// succeed), and each file past `attachment_upload_max_files` (a queued upload would bypass the cap).
+    std::vector<AttachmentUploadLeftover> AttachmentLeftovers;
+    /// Staged ids of the files that were uploaded; the caller removes their staged copies.
+    std::vector<std::string> UploadedStagedIds;
     /** On create: new row. On update: merged ticket written to SQLite when cache is non-null. */
     CachedTicket SeededTicket;
     /// > 0 when the tracker could not be reached and the draft was saved to the offline queue instead
@@ -53,6 +71,13 @@ inline bool IsOfflineQueueableFailure(const IssueCreateResult& result) {
 inline bool IsAmbiguousCreateFailure(const IssueCreateResult& result) {
     return !result.Ok && result.ReplayMayDuplicate;
 }
+
+/// One line for a created issue whose attachments did not all upload: "N attachment(s) not uploaded: <file
+/// name>: <reason>". Only the first failure is named, by its sanitized file name (never the full local path; a
+/// file with no path is named by its staged id),
+/// and the reason is capped, so the line fits a status cell and is safe to keep in the audit trail. Empty when
+/// nothing failed.
+std::string AttachmentFailureSummary(const IssueCreateResult& result);
 
 /// Shown with an ambiguous create failure (IsAmbiguousCreateFailure).
 constexpr const char* kAmbiguousCreateHint =
@@ -94,10 +119,14 @@ CachedTicket SeedCachedTicketFromDraft(const IssueDraft& draft, const std::vecto
  * `ConfigManager::NormalizeViewsBackendKey` output; ignored when `cache` is null).
  * Attachment failures do NOT flip `Ok` to false when the issue was created - they are
  * reported in `AttachmentFailures` so callers can choose to retry or warn.
+ *
+ * `mayUpload`, when set, is asked before each attachment upload; once it says no, the remaining files are
+ * reported as leftovers that were never sent.
  */
 IssueCreateResult Run(ITrackerIssueMutations& client, ISyncCache* cache, const std::string& cacheBackendKey,
                       const IssueDraft& draft, const RequiredFieldSet& required,
-                      const std::vector<TrackerField>& catalog);
+                      const std::vector<TrackerField>& catalog,
+                      const std::function<bool()>& mayUpload = std::function<bool()>());
 
 } // namespace IssueCreatePipeline
 

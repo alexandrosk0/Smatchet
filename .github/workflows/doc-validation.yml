@@ -619,3 +619,77 @@ jobs:
               sys.exit(1)
           print("Intent section present and filled; review verdict recorded and head-bound.")
           PY
+
+  # Test-first evidence (agent-layer/docs/agent-rules/ship-loops.md § Test-first):
+  # a PR that changes product code records, in a `test-first:` body line, either
+  # the existing tests that already covered the change (they must exist at the
+  # merge-base) or the tests-only characterization commit that lands BEFORE every
+  # product commit. check-test-first.sh verifies the line against git. BLOCKING
+  # since 2026-12-14 (project.config.json coverage.test_first.blocking true, read
+  # from the PR's MERGE-BASE, so a PR branched before the flip keeps warning
+  # until it syncs with develop): a missing or failing line reds the PR. Setting
+  # the flag false on develop returns every open PR to WARN-only at once (a
+  # `::warning::`, never red). The name must NOT
+  # contain "advisory" (the merge-gates poller exempts advisory-named checks). Same
+  # bot/workflow exemptions as `Intent section`, for the same reasons. Runs on
+  # `edited` too (the workflow's pull_request types), so fixing the body re-checks.
+  pr-test-first:
+    name: Test-first (characterization)
+    if: >-
+      github.event_name == 'pull_request'
+      && github.event.pull_request.user.login != 'dependabot[bot]'
+      && !(startsWith(github.event.pull_request.head.ref, 'bot/')
+      && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout (full history — commit order is the evidence)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check the PR body's test-first line against git
+        # The PR body is untrusted input. It is read from the event payload file
+        # (never ${{ }}-expanded into the script, never an env var: a 65,536-char
+        # body of 4-byte characters overflows the per-variable exec limit and the
+        # step would die before the script runs).
+        #
+        # The rule's config is the MERGE-BASE copy of project.config.json, written
+        # to a temp file and handed to the checker: the PR's own copy never
+        # decides how the PR is judged, so a PR cannot drop the
+        # coverage.test_first block, widen test_globs or lower `blocking` to
+        # escape the check. The step reds only while `blocking` is true in BOTH
+        # that merge-base copy and the base-branch TIP: the PR cannot lower its
+        # own bar (it changes neither), and one develop commit setting it false
+        # rolls every open PR back to WARN at once. Otherwise ANY non-zero exit
+        # becomes a ::warning:: and exit 0. While both are true, a missing or
+        # failing line, a characterization sha a rebase orphaned, and a checker
+        # fault (exit 2) all red the PR. The one fault that still passes (with a
+        # warning) is a merge-base git cannot compute or that has no config: an
+        # infrastructure state the PR cannot cause.
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -uo pipefail
+          jq -r '.pull_request.body // ""' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/pr-body.md"
+          cfg="$RUNNER_TEMP/base-project.config.json"
+          mb="$(git merge-base "origin/$BASE_REF" "$HEAD_SHA" 2>/dev/null || true)"
+          if [ -z "$mb" ] || ! git show "$mb:project.config.json" > "$cfg" 2>/dev/null; then
+            echo "::warning title=test-first::cannot read project.config.json at the merge-base; not blocking."
+            exit 0
+          fi
+          rc=0
+          bash agent-layer/agents/scripts/core/check-test-first.sh \
+            --base "origin/$BASE_REF" --head "$HEAD_SHA" \
+            --body "$RUNNER_TEMP/pr-body.md" --config "$cfg" || rc=$?
+          blocking="$(jq -r '.coverage.test_first.blocking // false' "$cfg" 2>/dev/null || echo false)"
+          tip="$(git show "origin/$BASE_REF:project.config.json" 2>/dev/null \
+            | jq -r '.coverage.test_first.blocking // false' 2>/dev/null || echo false)"
+          if [ "$rc" -ne 0 ] && { [ "$blocking" != "true" ] || [ "$tip" != "true" ]; }; then
+            echo "::warning title=test-first::check-test-first.sh exited $rc; not blocking (coverage.test_first.blocking is not true at both the merge-base and the $BASE_REF tip)."
+            exit 0
+          fi
+          exit "$rc"

@@ -38,12 +38,32 @@ std::string ExactAt(const CopyRecord& copy, int row, int col);
 /// A free value: text, number or duration with no option list, so the displayed text is what its editor writes.
 bool IsFreeValueField(const TrackerField& field);
 
+/// A field the cell menu's bulk edit sets from typed text: a date, date-time, text, number or duration field that is
+/// writable, has no option list (a choice field takes the picker) and is not a rich-text document. The same set
+/// ResolveCellText reads, so a bulk value parses exactly as a paste does.
+bool IsBulkFreeValueField(const TrackerField& field);
+
 /// Reads `in.Text` for `field` into the values its editor would queue. False (and `out` empty) when the field takes no
 /// paste (read-only, rich text, a lazily filled or cascading option list) or the text does not read as its kind: an
 /// option that is not in the list, a date, duration or number that does not parse, an empty status. An empty text
 /// clears.
 bool ResolveCellText(const TrackerField& field, const PasteValueInput& in, const TrackerParseExplain::CivilDate& today,
                      std::vector<std::string>& out);
+
+/// Whether Delete / Ctrl+X may empty a cell of a field.
+enum class ClearVerdict {
+    Clearable,
+    Required,     ///< a ticket always has a value here (summary, status, type, project, or a required field)
+    NotClearable, ///< read-only, rich text, or a kind no grid editor empties
+};
+
+/// The verdict for `field`, and when Clearable the values its editor queues for "no value".
+ClearVerdict ResolveCellClear(const TrackerField& field, std::vector<std::string>& out);
+
+/// True when an undo can write `shown`, the cell's value now, back after a clear: a date (stored form), a free value,
+/// labels, or a choice whose entries are all in the option list. False for a lazily filled list (users) and a
+/// cascading select, whose displayed text is not what the tracker takes.
+bool CanRestore(const TrackerField& field, const std::string& shown);
 
 } // namespace paste
 } // namespace grid

@@ -95,16 +95,20 @@ struct DropFilesParse {
     std::string Error;
     std::vector<std::string> PathsUtf8;
     std::size_t Skipped = 0; // entries too long or not valid UTF-16
+    std::size_t Listed = 0;  // entries the list holds, read or not
 };
 
 // Parses a CF_HDROP block (a DROPFILES header then a double-NUL-terminated
 // UTF-16 list) without trusting it: the header must fit, pFiles must lie inside
 // the block, the list must end in a double NUL inside the block, and only the
 // wide form is accepted. More than maxFiles entries is an Error (counted before
-// any path is converted). An entry over maxPathChars or one that does not
-// convert strictly to UTF-8 is skipped and counted.
+// any path is converted) unless truncateExtra is set: then the list is still
+// walked to its double NUL, but only the first maxFiles entries are read (the
+// OLE drop target takes the first files of a large drop). An entry over
+// maxPathChars or one that does not convert strictly to UTF-8 is skipped and
+// counted. Used by the clipboard reader and the standalone drop target.
 DropFilesParse ParseDropFilesBlock(const unsigned char* data, std::size_t size, std::size_t maxFiles,
-                                   std::size_t maxPathChars = kMaxDropPathChars);
+                                   std::size_t maxPathChars = kMaxDropPathChars, bool truncateExtra = false);
 
 // Strict UTF-16 to UTF-8: a lone surrogate fails (no U+FFFD substitution).
 bool Utf16ToUtf8Strict(const std::uint16_t* units, std::size_t count, std::string& out);

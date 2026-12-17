@@ -55,9 +55,11 @@ void PushUnlessBulk(bool bulkRow, const std::string& title, const std::string& m
 
 // --- Grid undo (docs/plans/shipped/input-ux-w3-grid-spreadsheet.md, slice S3) ---
 // Every grid write is recorded in `UiDrawSession::gridUndo` when it is enqueued, the commit result marks the change
-// landed or failed, and an undo queues the inverse edit through the same pipeline.
+// landed or failed, and an undo queues the inverse edit through the same pipeline. That inverse is recorded on the
+// redo stack, so Ctrl+Y is the same path run the other way.
 
 using smatchet::grid::undo::CellChange;
+using smatchet::grid::undo::Stack;
 
 // The cell's display value as the pane's ticket shows it now. Read after the local apply, it is the value we wrote
 // and so the ADR-0016 conflict base of the inverse edit. Empty for a cleared field (or an issue that is gone).
@@ -133,21 +135,41 @@ std::vector<std::string> UndoBeforeValues(const TrackerField& field, const std::
     return smatchet::grid::bulk::BeforeValuesFor(field, kind, display);
 }
 
+// A write that empties the cell (Delete, Ctrl+X, a picker's Clear).
+bool IsClear(const std::vector<std::string>& values) {
+    return std::all_of(values.begin(), values.end(), [](const std::string& value) { return value.empty(); });
+}
+
 // Which single edits the history records: a scalar write with a captured base, made in a pane, that is not itself an
-// undo or a bulk row (a bulk job records one entry for all its rows). Dates are left out (their display form is not
-// the form the editor writes). A field of an Unsupported kind is recorded only when it is a free value (text, number,
+// undo, a redo or a bulk row (a bulk job records one entry for all its rows). A date is recorded only when it is
+// cleared: the stored value is then what an undo writes back. A clear is recorded only when the old value can be
+// written back. A field of an Unsupported kind is otherwise recorded only when it is a free value (text, number,
 // duration): a user, status or select field whose option list is filled lazily is not, its display name is not the
 // value the tracker takes.
 bool IsRecordable(const PendingFieldEdit& edit) {
-    if (!edit.HasOriginalValue || edit.IsUndo || edit.BulkJobId != 0 || edit.UndoEntryId != 0 ||
+    if (!edit.HasOriginalValue || edit.IsUndo || edit.IsRedo || edit.BulkJobId != 0 || edit.UndoEntryId != 0 ||
         edit.Target.PaneId.empty()) {
         return false;
+    }
+    const bool clear = IsClear(edit.Values);
+    // A clear asks CanRestore, the same question the confirm dialog asks, so the two cannot disagree.
+    if (clear && !edit.OriginalValue.empty()) {
+        return smatchet::grid::paste::CanRestore(edit.Field, edit.OriginalValue);
     }
     if (IsTrackerDateOrDateTimeField(edit.Field.Id, &edit.Field)) {
         return false;
     }
     return smatchet::grid::bulk::ClassifyBulkField(edit.Field) != smatchet::grid::bulk::BulkFieldKind::Unsupported ||
            smatchet::grid::paste::IsFreeValueField(edit.Field);
+}
+
+// A user's new edit in a pane ends that pane's redo chain.
+void EndRedoChains(UiDrawSession& d, const std::vector<PendingFieldEdit>& edits) {
+    for (const PendingFieldEdit& edit : edits) {
+        if (!edit.IsUndo && !edit.IsRedo && !edit.Target.PaneId.empty()) {
+            d.gridUndo.ClearRedo(edit.Target.PaneId);
+        }
+    }
 }
 
 // Pushes the history entry of each recordable edit and stamps its id on the edit.
@@ -179,7 +201,7 @@ void RecordUndoEntries(UiDrawSession& d, std::vector<PendingFieldEdit>& edits) {
 // overwriting it. The rest of the entry still undoes. A row that has left the pane's result set cannot be compared and
 // is kept (the queue's own base check still guards the offline path). A display text a later sync rewrote (trimmed,
 // reformatted) reads as a change: it fails safe, with the undo refused rather than wrong.
-std::vector<CellChange> FilterUndoConflicts(AppController& app, const GridUndoContext& context,
+std::vector<CellChange> FilterUndoConflicts(AppController& app, const GridUndoContext& context, Stack from,
                                             std::vector<CellChange> inverse) {
     std::vector<CellChange> kept;
     std::size_t conflicts = 0;
@@ -194,7 +216,8 @@ std::vector<CellChange> FilterUndoConflicts(AppController& app, const GridUndoCo
     }
     if (conflicts != 0) {
         SmatchetToastManager::Instance().Push(
-            SmatchetLocalization::T("grid.undo.conflict_title", "Not undone"),
+            from == Stack::Redo ? SmatchetLocalization::T("grid.redo.conflict_title", "Not redone")
+                                : SmatchetLocalization::T("grid.undo.conflict_title", "Not undone"),
             SmatchetLocalization::T("grid.undo.conflict_message",
                                     "The value changed since it was saved, so it was left as it is."),
             ToastType::Warning);
@@ -229,21 +252,42 @@ void ReconcileUndoTargets(AppController& app, UiDrawSession& d, const std::strin
     PruneUndoContext(d);
 }
 
+// Records what an inverse writes as an entry of the other stack, so it can be taken back in turn: the commit results
+// settle it like any entry. Returns its id.
+std::uint64_t RecordInverse(AppController& app, UiDrawSession& d, const smatchet::grid::undo::Entry& entry,
+                            const GridUndoContext& context, const std::vector<CellChange>& inverse, Stack into) {
+    smatchet::grid::undo::Entry record;
+    record.PaneId = entry.PaneId;
+    record.BulkJobId = entry.BulkJobId;
+    record.Changes = inverse;
+    const std::uint64_t id = d.gridUndo.Push(std::move(record), into);
+    GridUndoContext own = context;
+    own.App = &app;
+    own.ToastUndoId = 0;
+    d.gridUndoContext[id] = std::move(own);
+    return id;
+}
+
 // The inverse of a taken entry, queued as ordinary edits: one edit for a single cell, one per-row bulk job for a
 // bulk entry (each row gets its own Before back). Both go to the entry's own target. Each inverse carries the value we
 // wrote as its conflict base, so a field someone else changed meanwhile reports a conflict instead of being
-// overwritten.
-void RunInverse(AppController& app, UiDrawSession& d, const smatchet::grid::undo::Entry& entry) {
+// overwritten. `from` is the stack the entry was taken from: an undo's inverse is a redo's entry, and back.
+void RunInverse(AppController& app, UiDrawSession& d, const smatchet::grid::undo::Entry& entry, Stack from) {
     const std::map<std::uint64_t, GridUndoContext>::iterator ctxIt = d.gridUndoContext.find(entry.Id);
     if (ctxIt == d.gridUndoContext.end()) {
         return;
     }
     const GridUndoContext context = ctxIt->second;
     d.gridUndoContext.erase(ctxIt);
-    const std::vector<CellChange> inverse = FilterUndoConflicts(app, context, smatchet::grid::undo::Inverse(entry));
+    // The entry is spent, so its toast (when still up) loses the Undo button instead of keeping a dead one.
+    SmatchetToastManager::Instance().CommitUndo(context.ToastUndoId);
+    const std::vector<CellChange> inverse =
+        FilterUndoConflicts(app, context, from, smatchet::grid::undo::Inverse(entry));
     if (inverse.empty()) {
         return;
     }
+    const bool redo = from == Stack::Redo;
+    const std::uint64_t recordId = RecordInverse(app, d, entry, context, inverse, redo ? Stack::Undo : Stack::Redo);
     if (entry.BulkJobId == 0) {
         std::vector<PendingFieldEdit> edits;
         for (const CellChange& change : inverse) {
@@ -254,7 +298,9 @@ void RunInverse(AppController& app, UiDrawSession& d, const smatchet::grid::undo
             edit.OriginalValue = change.BeforeDisplay;
             edit.HasOriginalValue = true;
             edit.Target = context.Target;
-            edit.IsUndo = true;
+            edit.IsUndo = !redo;
+            edit.IsRedo = redo;
+            edit.UndoEntryId = recordId;
             edits.push_back(std::move(edit));
         }
         EnqueueGridFieldEdits(d, edits, false);
@@ -269,7 +315,36 @@ void RunInverse(AppController& app, UiDrawSession& d, const smatchet::grid::undo
         row.HasConflictBase = true;
         rows.push_back(std::move(row));
     }
-    StartBulkFieldEdit(app, d, entry.PaneId, context.Field, rows, false, &context.Target);
+    BulkInverseJob job;
+    job.Target = context.Target;
+    job.EntryId = recordId;
+    job.Redo = redo;
+    StartBulkFieldEdit(app, d, entry.PaneId, context.Field, rows, false, &job);
+}
+
+// Runs a taken entry and every entry of its group (one key press recorded them), newest first. What they write is
+// one group on the other stack, so one key press takes it back again.
+void RunTaken(AppController& app, UiDrawSession& d, smatchet::grid::undo::Entry entry, Stack from) {
+    d.gridUndo.BeginGroup();
+    do {
+        RunInverse(app, d, entry, from);
+    } while (d.gridUndo.TakeMate(entry.GroupId, entry, from));
+    d.gridUndo.EndGroup();
+    PruneUndoContext(d);
+}
+
+// Puts the Undo button's toast on a landed entry and keeps its id, so taking the entry can remove the button.
+void PushUndoToast(AppController& app, UiDrawSession& d, std::uint64_t entryId, const std::string& title,
+                   const std::string& message, bool opensCenter = false) {
+    UiDrawSession* session = &d;
+    AppController* controller = &app;
+    const std::uint64_t toastId = SmatchetToastManager::Instance().PushUndoable(
+        title, message, 6000, [session, controller, entryId]() { UndoGridEntryById(*controller, *session, entryId); },
+        std::function<void()>(), opensCenter);
+    const std::map<std::uint64_t, GridUndoContext>::iterator ctx = d.gridUndoContext.find(entryId);
+    if (ctx != d.gridUndoContext.end()) {
+        ctx->second.ToastUndoId = toastId;
+    }
 }
 
 // The save succeeded: for a recorded single edit the toast carries Undo (replacing the plain "saved" toast), for an
@@ -284,18 +359,16 @@ void PushSavedToast(AppController& app, UiDrawSession& d, const PendingFieldEdit
             SmatchetLocalization::T("grid.undo.done_message", "The previous value was restored."), ToastType::Success);
         return;
     }
-    const std::string title = SmatchetLocalization::T("toast.success", "Success");
-    const std::string message = SmatchetLocalization::T("toast.field_update_saved", "Field update saved to Tracker.");
+    const std::string title = edit.IsRedo ? SmatchetLocalization::T("grid.redo.done_title", "Redone")
+                                          : SmatchetLocalization::T("toast.success", "Success");
+    const std::string message =
+        edit.IsRedo ? SmatchetLocalization::T("grid.redo.done_message", "The change was applied again.")
+                    : SmatchetLocalization::T("toast.field_update_saved", "Field update saved to Tracker.");
     if (edit.UndoEntryId == 0 || !d.gridUndo.Contains(edit.UndoEntryId)) {
         SmatchetToastManager::Instance().Push(title, message, ToastType::Success);
         return;
     }
-    const std::uint64_t entryId = edit.UndoEntryId;
-    UiDrawSession* session = &d;
-    AppController* controller = &app;
-    SmatchetToastManager::Instance().PushUndoable(
-        title, message, 6000, [session, controller, entryId]() { UndoGridEntryById(*controller, *session, entryId); },
-        std::function<void()>());
+    PushUndoToast(app, d, edit.UndoEntryId, title, message);
 }
 
 // Apply the final commit result on the UI thread. Runs from the
@@ -537,6 +610,7 @@ void EnqueueGridFieldEdits(UiDrawSession& d, const std::vector<PendingFieldEdit>
         // Keep queued edits latest-per-cell (drop older queued item for same cell). A cell is scoped
         // by its tracker too: two panes may show the same issue key on different trackers.
         if (!readOnlyMode) {
+            EndRedoChains(d, pendingEdits);
             // A recordable edit gets its history entry here, the one choke point every grid write crosses; the
             // stamped copy is what is queued.
             std::vector<PendingFieldEdit> recorded;
@@ -775,7 +849,12 @@ using smatchet::grid::bulk::BulkRowState;
 // Finished jobs kept for the summary toast's click action and the later Revert.
 constexpr std::size_t kMaxKeptBulkJobs = 8;
 
+// The toast names this many skipped rows (as many as the popup's skip list shows); the rest are counted ("+ N more").
+constexpr std::size_t kMaxToastSkippedRows = 8;
+
 // One toast per finished job. "Queued" counts only rows the worker really enqueued (a row stays Pending until then).
+// A click on it opens the Notification Center, where the entry keeps its full text (and, after a failure, the action
+// that selects the failed rows).
 void PushBulkSummaryToast(UiDrawSession& d, const BulkFieldEditJob& job) {
     const smatchet::grid::bulk::BulkSummary summary = smatchet::grid::bulk::Summarize(job);
     std::string message = smatchet::grid::bulk::BulkSummaryText(summary);
@@ -793,32 +872,32 @@ void PushBulkSummaryToast(UiDrawSession& d, const BulkFieldEditJob& job) {
         // A byte-level resize could cut a UTF-8 character in half; this backs off to a character boundary.
         message += "\n" + TruncateUtf8WithEllipsis(firstError, 160);
     }
+    // Which rows were skipped and why, so nobody has to open the log to find out.
+    const std::string skipped = smatchet::grid::bulk::BulkSkippedText(job, kMaxToastSkippedRows);
+    if (!skipped.empty()) {
+        message += "\n" + skipped;
+    }
     const std::string fieldName = job.Field.Name.empty() ? job.Field.Id : job.Field.Name;
     const std::string title =
-        job.IsUndo ? SmatchetLocalization::Format("grid.undo.bulk_done_title", "Undone: %s", fieldName.c_str())
-                   : SmatchetLocalization::Format("grid.bulk.done_title", "Bulk edit: %s", fieldName.c_str());
+        job.IsUndo   ? SmatchetLocalization::Format("grid.undo.bulk_done_title", "Undone: %s", fieldName.c_str())
+        : job.IsRedo ? SmatchetLocalization::Format("grid.redo.bulk_done_title", "Redone: %s", fieldName.c_str())
+                     : SmatchetLocalization::Format("grid.bulk.done_title", "Bulk edit: %s", fieldName.c_str());
     const ToastType type = smatchet::grid::bulk::BulkSummaryToastType(summary);
     if (failedIds.empty()) {
         // A clean first-time job offers Undo on its toast; an undo's own job and a job whose entry is gone do not.
         const std::map<std::uint64_t, GridUndoContext>::const_iterator ctx = d.gridUndoContext.find(job.UndoEntryId);
         if (!job.IsUndo && job.UndoEntryId != 0 && d.gridUndo.Contains(job.UndoEntryId) &&
             ctx != d.gridUndoContext.end() && ctx->second.App != nullptr) {
-            UiDrawSession* session = &d;
-            AppController* controller = ctx->second.App;
-            const std::uint64_t entryId = job.UndoEntryId;
-            SmatchetToastManager::Instance().PushUndoable(
-                title, message, 6000,
-                [session, controller, entryId]() { UndoGridEntryById(*controller, *session, entryId); },
-                std::function<void()>());
+            PushUndoToast(*ctx->second.App, d, job.UndoEntryId, title, message, /*opensCenter=*/true);
             return;
         }
-        SmatchetToastManager::Instance().Push(title, message, type, 6000);
+        SmatchetToastManager::Instance().PushOpensCenter(title, message, type, 6000);
         return;
     }
-    // A click on the toast selects the failed rows, so the user can inspect or retry them.
+    // The Notification Center entry selects the failed rows, so the user can inspect or retry them.
     UiDrawSession* session = &d;
     const std::string paneId = job.PaneId;
-    SmatchetToastManager::Instance().PushClickable(title, message, type, 8000, [session, paneId, failedIds]() {
+    SmatchetToastManager::Instance().PushOpensCenter(title, message, type, 8000, [session, paneId, failedIds]() {
         SelectGridRowsByIssueIds(*session, paneId, failedIds);
     });
 }
@@ -929,17 +1008,21 @@ std::vector<BulkRowInput> SharedRowInputs(const std::vector<std::string>& issueI
 }
 
 // One history entry for the whole job: each row that is sent is one change, and every row's edit points at the entry
-// so its commit result lands on it. Dates are left out, as for a single edit (IsRecordable).
+// so its commit result lands on it. A date row and a cleared row follow the same rules as a single edit
+// (IsRecordable).
 void RecordBulkUndoEntry(AppController& app, UiDrawSession& d, BulkFieldEditJob& job, const PendingActionTarget& target,
                          const std::vector<std::vector<std::string>>& rowValues, std::vector<PendingFieldEdit>& edits) {
-    if (IsTrackerDateOrDateTimeField(job.Field.Id, &job.Field)) {
-        return;
-    }
+    const bool date = IsTrackerDateOrDateTimeField(job.Field.Id, &job.Field);
     smatchet::grid::undo::Entry entry;
     entry.PaneId = job.PaneId;
     entry.BulkJobId = job.Id;
     for (std::size_t i = 0; i < job.Rows.size(); ++i) {
         if (job.Rows[i].State != BulkRowState::Pending) {
+            continue;
+        }
+        const bool clear = IsClear(rowValues[i]);
+        const std::string& before = job.Rows[i].BeforeValue;
+        if ((date && !clear) || (clear && !before.empty() && !smatchet::grid::paste::CanRestore(job.Field, before))) {
             continue;
         }
         smatchet::grid::undo::CellChange change;
@@ -949,6 +1032,9 @@ void RecordBulkUndoEntry(AppController& app, UiDrawSession& d, BulkFieldEditJob&
         change.After = rowValues[i];
         change.BeforeDisplay = job.Rows[i].BeforeValue;
         entry.Changes.push_back(std::move(change));
+    }
+    if (entry.Changes.empty()) {
+        return;
     }
     const std::uint64_t entryId = d.gridUndo.Push(std::move(entry));
     GridUndoContext context;
@@ -979,13 +1065,24 @@ void KeepJobSelection(UiDrawSession& d, const std::string& paneId, const std::ve
     sel.KeepRows = sel.Rows;
 }
 
+// A row an inverse job does not send has nothing to settle it: it leaves the job's history entry now, or the entry
+// would read "still saving" for ever.
+void DropUnsentFromEntry(UiDrawSession& d, const BulkFieldEditJob& job, std::uint64_t entryId) {
+    for (const BulkRow& row : job.Rows) {
+        if (row.State != BulkRowState::Pending) {
+            d.gridUndo.MarkFailed(entryId, row.IssueId, job.Field.Id);
+        }
+    }
+    PruneUndoContext(d);
+}
+
 // `sharedSelection`: the shared-value form, whose rows are the selection it was started from.
-// `undoTarget`: non-null for an undo's own job, which writes where its entry was written instead of latching the pane.
+// `inverse`: non-null for an undo's or redo's own job, which writes where its entry was written instead of latching
+// the pane.
 std::uint64_t StartJobCore(AppController& app, UiDrawSession& d, const std::string& paneId, const TrackerField& field,
                            const std::vector<BulkRowInput>& inputs, const std::vector<std::string>& sharedValues,
-                           smatchet::grid::bulk::BulkMode mode, bool readOnlyMode,
-                           const PendingActionTarget* undoTarget, bool sharedSelection) {
-    const bool isUndo = undoTarget != nullptr;
+                           smatchet::grid::bulk::BulkMode mode, bool readOnlyMode, const BulkInverseJob* inverse,
+                           bool sharedSelection) {
     const std::string fieldName = field.Name.empty() ? field.Id : field.Name;
     const std::string title = SmatchetLocalization::Format("grid.bulk.done_title", "Bulk edit: %s", fieldName.c_str());
     if (readOnlyMode) {
@@ -996,11 +1093,18 @@ std::uint64_t StartJobCore(AppController& app, UiDrawSession& d, const std::stri
     }
 
     // One latch for the whole job: the pre-flight reads the same pane state the rows are sent to.
-    const PendingActionTarget target = isUndo ? *undoTarget : app.LatchPendingActionTargetForPane(paneId);
+    const PendingActionTarget target =
+        inverse != nullptr ? inverse->Target : app.LatchPendingActionTargetForPane(paneId);
     std::vector<std::vector<std::string>> rowValues;
     BulkFieldEditJob job = PrepareJobCore(app, target, paneId, field, inputs, sharedValues, mode, &rowValues);
     const smatchet::grid::bulk::BulkSummary prepared = smatchet::grid::bulk::Summarize(job);
     const int toSend = prepared.Remaining;
+    if (inverse != nullptr) {
+        DropUnsentFromEntry(d, job, inverse->EntryId);
+        job.IsUndo = !inverse->Redo;
+        job.IsRedo = inverse->Redo;
+        job.UndoEntryId = inverse->EntryId;
+    }
     if (toSend == 0) {
         // Nothing to send: report it now; no job is kept.
         SmatchetToastManager::Instance().Push(title,
@@ -1012,7 +1116,6 @@ std::uint64_t StartJobCore(AppController& app, UiDrawSession& d, const std::stri
     }
 
     job.Id = d.nextBulkJobId++;
-    job.IsUndo = isUndo;
     std::unordered_map<std::string, const BulkRowInput*> inputById;
     inputById.reserve(inputs.size());
     for (const BulkRowInput& input : inputs) {
@@ -1041,10 +1144,13 @@ std::uint64_t StartJobCore(AppController& app, UiDrawSession& d, const std::stri
         }
         edit.Target = target;
         edit.BulkJobId = job.Id;
+        edit.IsUndo = job.IsUndo;
+        edit.IsRedo = job.IsRedo;
+        edit.UndoEntryId = job.UndoEntryId;
         edits.push_back(std::move(edit));
     }
 
-    if (!isUndo) { // an undo's own job records no history
+    if (inverse == nullptr) { // an inverse job's entry was recorded before it started
         RecordBulkUndoEntry(app, d, job, target, rowValues, edits);
     }
     if (sharedSelection) {
@@ -1074,9 +1180,9 @@ std::uint64_t StartBulkFieldEdit(AppController& app, UiDrawSession& d, const std
 
 std::uint64_t StartBulkFieldEdit(AppController& app, UiDrawSession& d, const std::string& paneId,
                                  const TrackerField& field, const std::vector<smatchet::grid::bulk::BulkRowInput>& rows,
-                                 bool readOnlyMode, const PendingActionTarget* undoTarget) {
+                                 bool readOnlyMode, const BulkInverseJob* inverse) {
     return StartJobCore(app, d, paneId, field, rows, std::vector<std::string>(),
-                        smatchet::grid::bulk::BulkMode::Replace, readOnlyMode, undoTarget, false);
+                        smatchet::grid::bulk::BulkMode::Replace, readOnlyMode, inverse, false);
 }
 
 smatchet::grid::bulk::BulkFieldEditJob
@@ -1134,7 +1240,7 @@ void FoldBulkRowResult(UiDrawSession& d, std::uint64_t jobId, const std::string&
     }
 }
 
-// Read-only mode writes nothing, an undo included: the entry stays in the history, and the user is told why.
+// Read-only mode writes nothing, an undo or redo included: the entry stays in the history, and the user is told why.
 static bool UndoBlockedByReadOnly(const UiDrawSession& d) {
     if (!d.cfg.ReadOnlyMode) {
         return false;
@@ -1142,7 +1248,7 @@ static bool UndoBlockedByReadOnly(const UiDrawSession& d) {
     SmatchetToastManager::Instance().Push(
         SmatchetLocalization::T("grid.undo.readonly_title", "Read-only mode"),
         SmatchetLocalization::T("grid.undo.readonly_message",
-                                "Nothing is written in read-only mode, so nothing was undone."),
+                                "Nothing is written in read-only mode, so nothing was changed."),
         ToastType::Info);
     return true;
 }
@@ -1151,6 +1257,41 @@ static void PushNothingToUndoToast() {
     SmatchetToastManager::Instance().Push(
         SmatchetLocalization::T("grid.undo.empty_title", "Nothing to undo"),
         SmatchetLocalization::T("grid.undo.empty_message", "No grid edit to undo in this pane."), ToastType::Info);
+}
+
+static void PushStillSavingToast() {
+    SmatchetToastManager::Instance().Push(
+        SmatchetLocalization::T("grid.undo.saving_title", "Still saving"),
+        SmatchetLocalization::T("grid.undo.saving_message", "Try again when the change has landed."), ToastType::Info);
+}
+
+// Takes the pane's newest entry (and its group) off `from` and writes its inverse. True when something was taken.
+static bool RunNewestEntry(AppController& app, UiDrawSession& d, const std::string& paneId,
+                           smatchet::grid::undo::Stack from) {
+    if (UndoBlockedByReadOnly(d)) {
+        return false;
+    }
+    ReconcileUndoTargets(app, d, paneId);
+    smatchet::grid::undo::Entry entry;
+    switch (d.gridUndo.TakeNewest(paneId, entry, from)) {
+    case smatchet::grid::undo::History::TakeResult::Taken:
+        RunTaken(app, d, std::move(entry), from);
+        return true;
+    case smatchet::grid::undo::History::TakeResult::StillSaving:
+        PushStillSavingToast();
+        return false;
+    case smatchet::grid::undo::History::TakeResult::Empty:
+        break;
+    }
+    if (from == smatchet::grid::undo::Stack::Undo) {
+        PushNothingToUndoToast();
+    } else {
+        SmatchetToastManager::Instance().Push(
+            SmatchetLocalization::T("grid.redo.empty_title", "Nothing to redo"),
+            SmatchetLocalization::T("grid.redo.empty_message", "No undone grid edit to redo in this pane."),
+            ToastType::Info);
+    }
+    return false;
 }
 
 void UndoGridEntryById(AppController& app, UiDrawSession& d, std::uint64_t entryId) {
@@ -1163,35 +1304,25 @@ void UndoGridEntryById(AppController& app, UiDrawSession& d, std::uint64_t entry
     }
     const std::string paneId = ctx->second.Target.PaneId; // a copy: reconciling may erase the context
     ReconcileUndoTargets(app, d, paneId);
+    // The toast belongs to one entry, but its key press may have recorded more: they are undone together.
+    if (d.gridUndo.GroupPending(d.gridUndo.GroupOf(entryId))) {
+        PushStillSavingToast();
+        return;
+    }
     smatchet::grid::undo::Entry entry;
     if (!d.gridUndo.Take(entryId, entry)) {
         PushNothingToUndoToast(); // dropped just now: the pane switched tracker since the edit
         return;
     }
-    RunInverse(app, d, entry);
+    RunTaken(app, d, std::move(entry), smatchet::grid::undo::Stack::Undo);
 }
 
 bool UndoNewestGridEntry(AppController& app, UiDrawSession& d, const std::string& paneId) {
-    if (UndoBlockedByReadOnly(d)) {
-        return false;
-    }
-    ReconcileUndoTargets(app, d, paneId);
-    smatchet::grid::undo::Entry entry;
-    switch (d.gridUndo.TakeNewest(paneId, entry)) {
-    case smatchet::grid::undo::History::TakeResult::Taken:
-        RunInverse(app, d, entry);
-        return true;
-    case smatchet::grid::undo::History::TakeResult::StillSaving:
-        SmatchetToastManager::Instance().Push(
-            SmatchetLocalization::T("grid.undo.saving_title", "Still saving"),
-            SmatchetLocalization::T("grid.undo.saving_message", "Try again when the change has landed."),
-            ToastType::Info);
-        return false;
-    case smatchet::grid::undo::History::TakeResult::Empty:
-        break;
-    }
-    PushNothingToUndoToast();
-    return false;
+    return RunNewestEntry(app, d, paneId, smatchet::grid::undo::Stack::Undo);
+}
+
+bool RedoNewestGridEntry(AppController& app, UiDrawSession& d, const std::string& paneId) {
+    return RunNewestEntry(app, d, paneId, smatchet::grid::undo::Stack::Redo);
 }
 
 void SelectGridRowsByIssueIds(UiDrawSession& d, const std::string& paneId, const std::set<std::string>& issueIds) {

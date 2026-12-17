@@ -95,6 +95,13 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     /// AppController::retiredContexts_ until ~AppController, so ctx_ never dangles.
     void RefreshLocalData(std::uint64_t capturedBackendGeneration) override;
     void RequestDeferredLiveTrackerBackendSuccessNotify() override;
+    bool OpenStagedAttachment(const std::string& stagedId, std::uint64_t expectedSize,
+                              const std::string& expectedSha256, StagedUploadFile& out) override;
+    bool StageAttachmentFromPath(StagedAttachment& file, std::string& outError) override;
+    void RemoveStagedAttachment(const std::string& stagedId) override;
+    CreateLeftoverOutcome QueueCreateLeftovers(const std::string& backendKey, const std::string& issueKey,
+                                               const IssueCreateResult& result) override;
+    void NotifyReplayedCreateAttachmentFailures(const std::string& issueKey, const std::string& summary) override;
     // Declared in BOTH interfaces (same signature) — this single override satisfies both,
     // like RequestDeferredLiveTrackerBackendSuccessNotify above. Forwards to the context's
     // mutex-guarded key (multi-grid Slice 1b).
@@ -150,7 +157,7 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     // ---- IEditMetaDeps ----------------------------------------------------------------
     // LaunchBackgroundTask is shared with IOfflineQueueDeps (same signature) — the override above
     // satisfies this interface's method too, and so does the CacheBackendKey() override declared in
-    // the IOfflineQueueDeps block.
+    // the IOfflineQueueDeps block. IsShuttingDown() below is shared the same way.
     std::shared_ptr<ITrackerBackend> BackendShared() const override;
     std::shared_ptr<ILookupCache> LookupCacheShared() override;
     bool IsShuttingDown() const override;

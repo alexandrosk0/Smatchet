@@ -35,6 +35,7 @@ set(_SMATCHET_UI_TEST_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/ai_prefs_autosave_flow.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/plugin_surface_host.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/whisper_setup_banner.test.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/whisper_hotkey_capture.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ai_assistant_preferences_docking.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ai_assistant_preferences_enter_send.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ai_assistant_preferences_validation_banner.test.cpp"
@@ -46,6 +47,7 @@ set(_SMATCHET_UI_TEST_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/spawn_warmup_deterministic_gate.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/annotate_prefs_persist_flow.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/data_dependent_windows_smoke.test.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/description_composer.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/plan_doc_viewer_external_open.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/notification_center.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/local_cache_notice.test.cpp"
@@ -57,6 +59,7 @@ set(_SMATCHET_UI_TEST_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/funcsize_main_ui_smoke.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/funcsize_grid_render.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/grid_pane_windows.test.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/jira_link_gesture.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/grid_parent_hierarchy.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/grid_header_drag.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/grid_wheel_route_ownership.test.cpp"
@@ -79,6 +82,7 @@ set(_SMATCHET_UI_TEST_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/user_info_window.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ai_chat_panel.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/keybindings_editor_rebind.test.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/keybindings_editor_table.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/command_palette_inline_typing.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/command_palette_deferred_dispatch.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/command_palette_input_recovery.test.cpp"
@@ -90,6 +94,7 @@ set(_SMATCHET_UI_TEST_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/offline_first.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/field_viewer_modal.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/gesture_keys.test.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/global_action_keys.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/whisper_ai_assistant_autosend.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/sync_stall_visible_cue.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/annotate_before_cl_cue.test.cpp"
@@ -151,6 +156,8 @@ if(TARGET SmatchetCore_DX12 AND TARGET SmatchetImGuiTestEngine_DX12)
     target_link_libraries(SmatchetCore_DX12 PRIVATE SmatchetImGuiTestEngine_DX12)
     # offline_first.test.cpp includes the header-only tests/support/FakeNetworkSwitch.h.
     target_include_directories(SmatchetCore_DX12 PRIVATE "${CMAKE_SOURCE_DIR}/tests/support")
+    # jira_link_gesture.test.cpp releases the fixture's updateIssueFields hold, defined in this source.
+    target_sources(SmatchetCore_DX12 PRIVATE "${CMAKE_SOURCE_DIR}/tests/support/JiraFakeTrackerFixture.cpp")
 endif()
 
 if(SMATCHET_DEBUG_VISIBLE_CUE_HARNESS)

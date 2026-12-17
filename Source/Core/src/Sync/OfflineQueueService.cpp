@@ -1,6 +1,9 @@
 #include "OfflineQueueService.h"
+#include "AttachmentCachePure.h"
 
 #include "BackendAuditTrail.h"
+#include "Config/CacheBackendKeyPure.h"
+#include "Config/TunableLimits.h"
 #include "ConfigManager.h"
 #include "FieldEditAuditSource.h"
 #include "IOfflineQueueDeps.h"
@@ -1422,6 +1425,177 @@ bool OfflineQueueService::RunCreateCacheMutation(const char* action, std::int64_
     }
 }
 
+namespace {
+
+/// A queued create's files made ready for IssueCreatePipeline::Run.
+struct ReplayAttachments {
+    std::vector<std::shared_ptr<void>> Holds;                 ///< keeps each checked staged copy open
+    std::vector<std::pair<std::string, std::string>> Refused; ///< files dropped from the draft -> why
+    std::vector<std::string> NewStagedIds;                    ///< copies made for this replay only
+};
+
+// Every file is uploaded from its checked staged copy, and a stored path is never uploaded directly: a file with no
+// staged id (queued from Lua or bulk import, or before staging existed) is copied into the store first, which refuses
+// links, folders, network paths and files over the size cap.
+ReplayAttachments PrepareReplayAttachments(IssueDraft& draft, IOfflineQueueDeps& deps) {
+    ReplayAttachments ready;
+    std::vector<StagedAttachment> kept;
+    const auto maxFiles = static_cast<std::size_t>(smatchet::limits::Get().AttachmentUploadMaxFiles);
+    for (StagedAttachment& file : draft.StagedAttachments) {
+        if (kept.size() >= maxFiles) {
+            ready.Refused.emplace_back(file.AbsPath.empty() ? file.StagedId : file.AbsPath,
+                                       "More than " + std::to_string(maxFiles) +
+                                           " files were attached; this one was not uploaded.");
+            continue;
+        }
+        if (file.StagedId.empty()) {
+            const std::string source = file.AbsPath;
+            std::string error;
+            if (!deps.StageAttachmentFromPath(file, error)) {
+                LOG_WARN("OfflineQueueService: an attachment ('%s') of a queued create was not uploaded: %s",
+                         smatchet::attachments::SanitizeFileName(file.FileName).c_str(), error.c_str());
+                ready.Refused.emplace_back(source, error);
+                continue;
+            }
+            ready.NewStagedIds.push_back(file.StagedId);
+        }
+        StagedUploadFile opened;
+        if (deps.OpenStagedAttachment(file.StagedId, file.SizeBytes, file.Sha256, opened)) {
+            file.AbsPath = opened.AbsPath;
+            ready.Holds.push_back(opened.Hold);
+        } else {
+            file.AbsPath.clear(); // the pipeline reports it as not available
+        }
+        kept.push_back(std::move(file));
+    }
+    draft.StagedAttachments = std::move(kept);
+    return ready;
+}
+
+void RemoveStagedCopies(IOfflineQueueDeps& deps, const std::vector<std::string>& stagedIds) {
+    for (const std::string& id : stagedIds) {
+        deps.RemoveStagedAttachment(id);
+    }
+}
+
+// What failed, and what happens to it: without this the user would attach a waiting file a second time.
+std::string ReplayedAttachmentsMessage(const IssueCreateResult& result, const CreateLeftoverOutcome& leftovers) {
+    std::string text = AttachmentFailureSummary(result);
+    if (leftovers.Queued > 0) {
+        text += " Waiting in the offline queue to be sent: " + std::to_string(leftovers.Queued) + ".";
+    }
+    if (leftovers.Rejected > 0) {
+        text += " In the failed list: " + std::to_string(leftovers.Rejected) + ".";
+    }
+    if (leftovers.NeedsReview > 0) {
+        text += " In the offline queue, needs your review: " + std::to_string(leftovers.NeedsReview) + ".";
+    }
+    if (!leftovers.Lost.empty()) {
+        text += " Could not be kept for a retry: " + std::to_string(leftovers.Lost.size()) + " (" +
+                leftovers.Lost.front() + (leftovers.Lost.size() > 1 ? ", ...)" : ")") + ".";
+    }
+    return text;
+}
+
+// The issue exists, so nothing here may keep its row from being deleted: a throw would create it again.
+CreateLeftoverOutcome QueueLeftoversNoThrow(IOfflineQueueDeps& deps, const std::string& backendKey,
+                                            const IssueCreateResult& result) {
+    try {
+        return deps.QueueCreateLeftovers(backendKey, result.IssueKey, result);
+    } catch (const std::exception& ex) {
+        LOG_ERROR("OfflineQueueService: queueing the attachments %s did not get failed: %s", result.IssueKey.c_str(),
+                  ex.what());
+        CreateLeftoverOutcome lost;
+        for (const AttachmentUploadLeftover& leftover : result.AttachmentLeftovers) {
+            lost.Lost.push_back(smatchet::attachments::SanitizeFileName(leftover.Attachment.FileName));
+        }
+        return lost;
+    }
+}
+
+// An upload reads the configuration for its site again, so a create with files waits while the active Jira site is
+// not the one it was queued for (the pane has not synced with the new site yet). Asked again before each upload.
+bool IsOffSite(const std::string& backendKey) {
+    namespace keys = smatchet::cache_keys;
+    return keys::IsOffActiveJiraSite(backendKey, keys::ActiveJiraSiteCacheKey(ConfigManager::Load()));
+}
+
+} // namespace
+
+void OfflineQueueService::FinishReplayedCreate(const PendingCreate& pc, ISyncCache& cache,
+                                               const std::string& backendKey, const IssueCreateResult& result,
+                                               IOfflineQueueDeps& depsRef, CreateReplayTally& tally) {
+    // In this order: a leftover gets its own row before the create's row, which names its copy, goes; and the uploaded
+    // copies go last, because a row that could not be deleted is replayed and needs them.
+    const CreateLeftoverOutcome leftovers = QueueLeftoversNoThrow(depsRef, backendKey, result);
+    const bool deleted =
+        RunCreateCacheMutation("delete_pending_create", pc.Id, [&]() { cache.DeletePendingCreate(pc.Id); }, tally);
+    if (deleted) {
+        RemoveStagedCopies(depsRef, result.UploadedStagedIds);
+    }
+    if (!result.AttachmentFailures.empty()) {
+        depsRef.NotifyReplayedCreateAttachmentFailures(result.IssueKey, ReplayedAttachmentsMessage(result, leftovers));
+    }
+    if (!deleted) {
+        ++tally.Failures;
+        return;
+    }
+    ++tally.Successes;
+    depsRef.RequestDeferredLiveTrackerBackendSuccessNotify();
+    nlohmann::json detail = nlohmann::json{{"pending_create_id", pc.Id}, {"attempts_before", pc.Attempts}};
+    if (!result.AttachmentFailures.empty()) {
+        detail["attachment_failures"] = result.AttachmentFailures.size();
+        detail["attachment_failure_summary"] = AttachmentFailureSummary(result);
+    }
+    BackendAuditTrail::AppendResult("offline_replay_create", "offline_replay", result.IssueKey, std::to_string(pc.Id),
+                                    true, std::string(), detail);
+}
+
+void OfflineQueueService::RecordFailedCreate(const PendingCreate& pc, ISyncCache& cache,
+                                             const IssueCreateResult& result, CreateReplayTally& tally) {
+    const int kMaxReplayAttempts = OfflineQueueReplayPolicy::kMaxReplayAttempts;
+    const int nextAttempts = pc.Attempts + 1;
+    // A create that may have been applied (its response lost) is never resent blind: it goes to the
+    // failed list for the user to check against the tracker and restore if it was not created.
+    const bool ambiguousCreate = IsAmbiguousCreateFailure(result);
+    if (ambiguousCreate || OfflineQueueReplayPolicy::ShouldArchive(nextAttempts)) {
+        const char* reason = ambiguousCreate ? kAmbiguousCreateReason : "max_attempts";
+        std::string trackerPart =
+            result.Error.empty() ? std::string("Create pipeline returned failure with empty error on final attempt.")
+                                 : std::string("Create pipeline error: ") + result.Error;
+        char headBuf[224];
+        std::snprintf(headBuf, sizeof(headBuf), "Offline replay attempts went from %d to %d (cap=%d). ", pc.Attempts,
+                      nextAttempts, kMaxReplayAttempts);
+        const std::string terminalError = FormatOfflineQueueTerminalLine(
+            "offline_replay", "issue_create", reason,
+            (ambiguousCreate ? std::string(kAmbiguousCreateHint) + " " : std::string(headBuf)) + trackerPart);
+        const bool archivedOk = RunCreateCacheMutation(
+            "archive_pending_create", pc.Id,
+            [&]() {
+                cache.UpdatePendingCreate(pc.Id, nextAttempts, terminalError);
+                cache.ArchivePendingCreate(pc.Id, reason, terminalError);
+            },
+            tally);
+        if (archivedOk) {
+            ++tally.Archived;
+            BackendAuditTrail::AppendResult(
+                "offline_dead_letter", "offline_replay", std::string(), std::to_string(pc.Id), true, std::string(),
+                nlohmann::json{{"pending_create_id", pc.Id}, {"reason", reason}, {"error", result.Error}});
+        } else {
+            ++tally.Failures;
+        }
+        return;
+    }
+    const bool updateOk = RunCreateCacheMutation(
+        "update_pending_create", pc.Id, [&]() { cache.UpdatePendingCreate(pc.Id, nextAttempts, result.Error); }, tally);
+    (void)updateOk;
+    BackendAuditTrail::AppendResult(
+        "offline_replay_create", "offline_replay", std::string(), std::to_string(pc.Id), false, result.Error,
+        nlohmann::json{
+            {"pending_create_id", pc.Id}, {"attempts_before", pc.Attempts}, {"attempts_after", nextAttempts}});
+    ++tally.Failures;
+}
+
 void OfflineQueueService::ReplayOneCreate(const PendingCreate& pc, ISyncCache* cache, ITrackerIssueMutations* mutations,
                                           const std::vector<TrackerField>& catalog, const std::string& backendKey,
                                           IOfflineQueueDeps& depsRef, CreateReplayTally& tally) {
@@ -1470,67 +1644,38 @@ void OfflineQueueService::ReplayOneCreate(const PendingCreate& pc, ISyncCache* c
         }
         return;
     }
+    if (!draft.StagedAttachments.empty() && IsOffSite(backendKey)) {
+        LOG_INFO("OfflineQueueService: create id=%lld has files for another Jira site; left queued",
+                 static_cast<long long>(pc.Id));
+        return;
+    }
     const RequiredFieldSet required =
         depsRef.GetRequiredFieldSet(draft.ProjectKey, draft.IssueTypeId, draft.IssueTypeName);
     tally.RanCreate = true;
     // `backendKey` is the key CAPTURED at work-capture time (issue #1081) — the key the rows
     // were queued + filtered against. A write-time deps re-read here raced a mid-replay
     // backend swap and seeded the old backend's row under the new backend's namespace.
-    IssueCreateResult result = IssueCreatePipeline::Run(*mutations, cache, backendKey, draft, required, catalog);
+    // A tracker without attachments gets none: the pipeline reports each file, so nothing is copied or opened for it.
+    const bool hadFiles = !draft.StagedAttachments.empty(); // before any is refused and dropped from the draft
+    ReplayAttachments files =
+        mutations->SupportsAttachments() ? PrepareReplayAttachments(draft, depsRef) : ReplayAttachments();
+    // Copying can outlast a site switch or a quit. A quit cancels the copy, which is no refusal: the row keeps the
+    // file.
+    if (hadFiles && (depsRef.IsShuttingDown() || IsOffSite(backendKey))) {
+        files.Holds.clear();
+        RemoveStagedCopies(depsRef, files.NewStagedIds);
+        return;
+    }
+    IssueCreateResult result = IssueCreatePipeline::Run(*mutations, cache, backendKey, draft, required, catalog,
+                                                        [&backendKey]() { return !IsOffSite(backendKey); });
+    files.Holds.clear(); // the uploads are over; the store may delete the copies
     if (result.Ok) {
-        if (RunCreateCacheMutation(
-                "delete_pending_create", pc.Id, [&]() { cache->DeletePendingCreate(pc.Id); }, tally)) {
-            ++tally.Successes;
-            depsRef.RequestDeferredLiveTrackerBackendSuccessNotify();
-            BackendAuditTrail::AppendResult(
-                "offline_replay_create", "offline_replay", result.IssueKey, std::to_string(pc.Id), true, std::string(),
-                nlohmann::json{{"pending_create_id", pc.Id}, {"attempts_before", pc.Attempts}});
-        } else {
-            ++tally.Failures;
-        }
+        result.AttachmentFailures.insert(result.AttachmentFailures.end(), files.Refused.begin(), files.Refused.end());
+        FinishReplayedCreate(pc, *cache, backendKey, result, depsRef, tally);
         return;
     }
-    const int nextAttempts = pc.Attempts + 1;
-    // A create that may have been applied (its response lost) is never resent blind: it goes to the
-    // failed list for the user to check against the tracker and restore if it was not created.
-    const bool ambiguousCreate = IsAmbiguousCreateFailure(result);
-    if (ambiguousCreate || OfflineQueueReplayPolicy::ShouldArchive(nextAttempts)) {
-        const char* reason = ambiguousCreate ? kAmbiguousCreateReason : "max_attempts";
-        std::string trackerPart =
-            result.Error.empty() ? std::string("Create pipeline returned failure with empty error on final attempt.")
-                                 : std::string("Create pipeline error: ") + result.Error;
-        char headBuf[224];
-        std::snprintf(headBuf, sizeof(headBuf), "Offline replay attempts went from %d to %d (cap=%d). ", pc.Attempts,
-                      nextAttempts, kMaxReplayAttempts);
-        const std::string terminalError = FormatOfflineQueueTerminalLine(
-            "offline_replay", "issue_create", reason,
-            (ambiguousCreate ? std::string(kAmbiguousCreateHint) + " " : std::string(headBuf)) + trackerPart);
-        const bool archivedOk = RunCreateCacheMutation(
-            "archive_pending_create", pc.Id,
-            [&]() {
-                cache->UpdatePendingCreate(pc.Id, nextAttempts, terminalError);
-                cache->ArchivePendingCreate(pc.Id, reason, terminalError);
-            },
-            tally);
-        if (archivedOk) {
-            ++tally.Archived;
-            BackendAuditTrail::AppendResult(
-                "offline_dead_letter", "offline_replay", std::string(), std::to_string(pc.Id), true, std::string(),
-                nlohmann::json{{"pending_create_id", pc.Id}, {"reason", reason}, {"error", result.Error}});
-        } else {
-            ++tally.Failures;
-        }
-        return;
-    }
-    const bool updateOk = RunCreateCacheMutation(
-        "update_pending_create", pc.Id, [&]() { cache->UpdatePendingCreate(pc.Id, nextAttempts, result.Error); },
-        tally);
-    (void)updateOk;
-    BackendAuditTrail::AppendResult(
-        "offline_replay_create", "offline_replay", std::string(), std::to_string(pc.Id), false, result.Error,
-        nlohmann::json{
-            {"pending_create_id", pc.Id}, {"attempts_before", pc.Attempts}, {"attempts_after", nextAttempts}});
-    ++tally.Failures;
+    RemoveStagedCopies(depsRef, files.NewStagedIds); // the next attempt copies them again
+    RecordFailedCreate(pc, *cache, result, tally);
 }
 
 void OfflineQueueService::TickOfflineCreates() {
@@ -1606,6 +1751,9 @@ void OfflineQueueService::TickOfflineCreates() {
 
             CreateReplayTally tally;
             for (const auto& pc : pending) {
+                if (depsRef.IsShuttingDown()) {
+                    break; // the rows stay queued, with no attempt spent
+                }
                 ReplayOneCreate(pc, cache.get(), mutations2.get(), *catalogCopy, capturedBackendKey, depsRef, tally);
             }
             if (tally.Successes > 0) {

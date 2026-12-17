@@ -7,8 +7,11 @@
 
 #include <cpr/cpr.h>
 
+#include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 
 // TrackerConnectTimeoutMs() / TrackerOverallTimeoutMs() / TrackerProbe*TimeoutMs() live in
@@ -79,6 +82,39 @@ struct TrackerDownloadResult {
 /// as for every other tracker request.
 TrackerDownloadResult TrackerDownloadLogged(const char* clientName, const std::string& url, const cpr::Header& headers,
                                             std::size_t maxBytes, long overallTimeoutMs);
+
+/// The outcome of TrackerPostMultipartFileLogged.
+struct TrackerMultipartUpload {
+    cpr::Response Response;
+    /// The file could not be read before the send (or is over the cap at the open): nothing left this machine.
+    bool NotSent = false;
+    std::string LocalError; ///< why, when NotSent
+    /// More than `maxFileBytes` (plus multipart overhead) was streamed: the file grew after its size check, and
+    /// the transfer was aborted (the body may still have reached the tracker).
+    bool OverCap = false;
+};
+
+/// One multipart POST that uploads the file at `absolutePath` as the part `partName`, named by the file's
+/// sanitized base name (never the full local path). A single attempt: an attachment POST is not idempotent.
+/// The tracker redirect policy and TLS options apply, the traffic is counted and the request is logged.
+/// When `cancel` is set the transfer aborts through cpr's progress callback, so shutdown does not wait out
+/// `overallTimeoutMs`; the reply then has status 0, and `uploaded_bytes` tells whether any byte had been sent.
+/// The bytes streamed are capped at `maxFileBytes` too, so a file that grows after the caller checked its size
+/// is never sent past the cap. A path libcurl cannot open by name (non-ASCII on Windows, where the bundled curl
+/// opens files with the ANSI code page) is read into memory first, bounded by the same cap. Worker thread only.
+TrackerMultipartUpload TrackerPostMultipartFileLogged(const char* clientName, const std::string& url,
+                                                      const cpr::Header& headers, const std::string& partName,
+                                                      const std::string& absolutePath, std::uint64_t maxFileBytes,
+                                                      std::int32_t overallTimeoutMs,
+                                                      const std::shared_ptr<std::atomic<bool>>& cancel);
+
+/// Classify an upload that did not get a 2xx so that a file which may have reached the tracker is never called
+/// "not applied" (plan input-ux-w3-attachments-drop-paste, contract 2): a local read failure is InvalidRequest
+/// with RequestNotSent; an over-cap abort is Transport; with no final status a cancel is Cancelled only when no
+/// byte was sent and anything that may have reached the tracker is Transport; anything else is
+/// ClassifyRejectedTrackerResponse with `detail`.
+TrackerError ClassifyMultipartUploadFailure(const TrackerMultipartUpload& upload, bool cancelRequested,
+                                            const std::string& detail);
 
 // Transport classification travels as the structured TrackerError kind; there is deliberately no
 // text-based transport classifier declared here.

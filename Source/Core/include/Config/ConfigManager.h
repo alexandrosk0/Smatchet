@@ -34,6 +34,9 @@ struct CommentTemplate {
     std::string Id;
     std::string Title;
     std::string Text;
+    /// Description templates only: the project key the template is offered for (case-insensitive). Empty → every
+    /// project. JSON `project_key`, written only when non-empty; older builds ignore it.
+    std::string ProjectKey;
 
     // Bodies in ConfigManager.cpp — declaration is sufficient for ADL lookup at call sites.
     friend void to_json(nlohmann::json& j, const CommentTemplate& t);
@@ -44,22 +47,35 @@ inline std::vector<CommentTemplate> GetDefaultQuickCommentTemplates() {
     return {
         {"need_repro", "Need repro details",
          "Need reproduction details for {key}:\n- Repro steps\n- Expected vs actual result\n- Branch / CL / build\n- "
-         "Environment details"},
+         "Environment details",
+         ""},
         {"need_logs", "Need logs / diagnostics",
-         "Please attach diagnostic data for {key}:\n- Relevant logs\n- Callstack / crash context\n- Local repro notes"},
+         "Please attach diagnostic data for {key}:\n- Relevant logs\n- Callstack / crash context\n- Local repro notes",
+         ""},
         {"handoff", "Triage handoff summary",
-         "Triage handoff for {key}:\n- Current owner: \n- Next action: \n- ETA: \n- Blockers:"}};
+         "Triage handoff for {key}:\n- Current owner: \n- Next action: \n- ETA: \n- Blockers:", ""}};
 }
 
 inline std::vector<CommentTemplate> GetDefaultAnnotateCommentTemplates() {
     return {
-        {"need_repro", "Need repro details",
-         "Need repro details for {key} (annotate context: {path}:{line}, CL {cl})."},
+        {"need_repro", "Need repro details", "Need repro details for {key} (annotate context: {path}:{line}, CL {cl}).",
+         ""},
         {"need_logs", "Need logs / diagnostics",
-         "Please attach logs/diagnostics for {key} to continue triage.\nReference: {function} @ {path}:{line}."},
+         "Please attach logs/diagnostics for {key} to continue triage.\nReference: {function} @ {path}:{line}.", ""},
         {"handoff", "Triage handoff summary",
          "Triage handoff for {key}:\n- Suggested owner: {user}\n- Suspect location: {function} ({path}:{line})\n- CL: "
-         "{cl}"}};
+         "{cl}",
+         ""}};
+}
+
+/// Built-in description templates (offered when the config has no `description_templates` key). No placeholders:
+/// the text is inserted as is.
+inline std::vector<CommentTemplate> GetDefaultDescriptionTemplates() {
+    return {{"bug_report", "Bug report",
+             "## Steps to reproduce\n1. \n\n## Expected result\n\n## Actual result\n\n## Environment\n- Build: \n- "
+             "Platform: ",
+             ""},
+            {"task", "Task", "## Goal\n\n## Acceptance criteria\n- [ ] ", ""}};
 }
 
 struct JiraBackendInstance {
@@ -291,6 +307,9 @@ struct TrackerConfig {
     // Quick comment templates for context menus and annotate analysis
     std::vector<CommentTemplate> QuickCommentTemplates = GetDefaultQuickCommentTemplates();
     std::vector<CommentTemplate> AnnotateCommentTemplates = GetDefaultAnnotateCommentTemplates();
+    /// Templates a new issue's description can start from (New Issue row, Quick Create). JSON
+    /// `description_templates`; key absent → the built-ins, an empty array stays empty.
+    std::vector<CommentTemplate> DescriptionTemplates = GetDefaultDescriptionTemplates();
 
     // First-run Lua script consent gate. A Scripts/*.lua file may only be executed once the
     // user has approved its exact content (path plus sha-256), so a teammate-shared or silently
@@ -338,6 +357,17 @@ struct TrackerConfig {
     // Same replace-not-merge rationale as MigratedMenuShortcutsV1; a binding the user already gave
     // one of those commands is kept, and a user who later removes one keeps it removed.
     bool MigratedActionKeysV1 = false;
+    // One-shot migration flag: seeds the tab keys (pane.close, pane.new, pane.next, pane.prev, pane.focus
+    // by position) into a config saved by an older build. Same contract as MigratedActionKeysV1.
+    bool MigratedTabKeysV1 = false;
+    /// One-shot seed of the grid column and sort-rule keys (migrated_grid_column_keys_v1).
+    bool MigratedGridColumnKeysV1 = false;
+    // One-shot migration flag: seeds the app-wide action keys (view.refresh_active F5 / Ctrl+R and its
+    // full-download row, issue.new_draft, view.save_active, view.save_as_new, view.dashboard.new_view and
+    // .apply), adds Ctrl+K to a command-palette row that still holds only Ctrl+Shift+P, and drops an
+    // untouched ui.open_view row (Ctrl+Shift+V became "paste as plain text"). Same contract as
+    // MigratedTabKeysV1; a row the user changed or cleared is never touched.
+    bool MigratedGlobalKeysV1 = false;
     // One-shot migration flag: seeds the grid search focus binding ("grid.search.focus",
     // Ctrl+F and /) into a config saved by an older build. Same replace-not-merge rationale
     // as MigratedMenuShortcutsV1; a user who later removes the binding keeps it removed.
@@ -953,7 +983,9 @@ class ConfigManager {
     /// this is called is written FIRST, inside the same critical section, so it can never land afterwards and revert
     /// this write. Correct only for a caller whose `config` derives from the same live object the worker's snapshots do
     /// (the UI's `d.cfg`). A caller that builds its image from a fresh `Load()` must use `Update()` instead, or it will
-    /// clobber concurrent edits it never read.
+    /// clobber concurrent edits it never read. The Lua consent fields (ApprovedLuaScripts,
+    /// LuaScriptConsentInitialized, LuaScriptConsentEnforced) are kept as the file has them, when it has any: only
+    /// `Update()` (or `UpdateConfigJson()`) changes them, so a stale image cannot undo a revoke.
     static void Save(const TrackerConfig& config);
 
     /// Read-modify-write the persisted `TrackerConfig` under the config write lock: flush any
@@ -966,9 +998,14 @@ class ConfigManager {
     /// nothing and just returns the current config. `mutate` may run TWICE, on two images: when a
     /// queued snapshot's write failed, it is also applied to that snapshot before it goes back to
     /// the config-save worker (#2641), so it must be a pure function of its argument. When this
-    /// call's own write fails, the mutated image goes to the worker to retry. With a failed queued
+    /// call's own write fails, the mutated image goes to the worker to retry as a whole image, so a
+    /// change to the Lua consent fields is normally not retried (see `Save`): a caller changing
+    /// those must check `outStored`. With a failed queued
     /// snapshot, the returned image is that snapshot with `mutate` applied (what will be written).
-    static TrackerConfig Update(const std::function<void(TrackerConfig&)>& mutate);
+    /// `outStored`, when given, is set to whether this call's own write reached the disk. A caller
+    /// that must know a change is saved uses it: the returned image is the same either way.
+    /// False also when `mutate` is empty or throws.
+    static TrackerConfig Update(const std::function<void(TrackerConfig&)>& mutate, bool* outStored = nullptr);
 
     /// Write the config-save worker's queued `TrackerConfig` snapshot, if any, right now. Used by
     /// the worker's own drain — the snapshot may only ever be written from inside the write lock,

@@ -29,6 +29,12 @@
 //      one value over every cell of a range. Ctrl+D fills the top row of the range down. A write of more than 10
 //      cells sends nothing until the confirm dialog's Apply; a one-row column skipped while the dialog is up is
 //      reported by a "cells were skipped" toast on Apply (#2604).
+//   8. (audit #154-#156) Ctrl+arrow jumps to that edge of the grid and Ctrl+Space selects the column. Ctrl+Y and
+//      Ctrl+Shift+Z redo an undone edit until a new edit is made. Delete empties the selected cells and Ctrl+X copies
+//      them first; a required value is kept, and one Ctrl+Z restores what one press cleared.
+//   9. (audit #159) The Edit menu runs the same paths as those keys: Undo and Redo, Cut, Copy, Paste and Select All act
+//      on the focused pane, are greyed out when they do not apply, and File > Exit is there with Select All and the
+//      duplicate Copy Selection gone from Selection.
 //
 // Needs the grid-spreadsheet fixture (60 issues) named by SMATCHET_TEST_JIRA_BACKEND_FIXTURE;
 // scripts/dev/test-ui-grid-spreadsheet.sh sets it and the GridSpreadsheet filter. Skips cleanly without it.
@@ -267,6 +273,20 @@ std::string ValueOf(AppController& app, const std::string& id, const char* field
     return std::string();
 }
 
+// The priority of issue `id` as an option id: a sync caches the option's name, a write caches its id.
+std::string PriorityOf(AppController& app, const std::string& id) {
+    const std::string value = ValueOf(app, id, "priority");
+    const std::shared_ptr<const TrackerField> priority = app.FindFieldSnapshotById("priority");
+    if (priority != nullptr) {
+        for (const TrackerFieldOption& option : priority->AllowedValueOptions) {
+            if (option.Value == value) {
+                return option.Id;
+            }
+        }
+    }
+    return value;
+}
+
 // The issue ids shown at rows `first` .. `first + count - 1`, in that order.
 std::vector<std::string> IdsFrom(int first, int count) {
     std::vector<std::string> ids;
@@ -274,6 +294,12 @@ std::vector<std::string> IdsFrom(int first, int count) {
         ids.push_back(IdAtRow(row));
     }
     return ids;
+}
+
+// The "saved" toasts with an Undo button come once the writes have reported back; a key pressed before that finds the
+// history entry still on its way.
+bool SavedToastsReach(ImGuiTestContext* ctx, int count) {
+    return StepUntil(ctx, 900, [count] { return SmatchetToastManager::Instance().LiveUndoableCount() >= count; });
 }
 
 // True when every issue of `ids` holds `summary`.
@@ -942,13 +968,14 @@ static void RegisterUndoSingle(ImGuiTestEngine* engine) {
         const std::string originalA = SummaryOf(*app, a);
         SPREADSHEET_REQUIRE(editActiveTo(a, "Undo A"));
 
-        // The saved toast carries Undo; Ctrl+Z is the shortcut for it while it is up.
+        // The saved toast is up and the grid has the keyboard: Ctrl+Z undoes the pane's newest edit, which is the
+        // toast's own, and takes the Undo button off it.
         SPREADSHEET_REQUIRE(
             StepUntil(ctx, 600, [] { return SmatchetToastManager::Instance().LiveUndoableCount() == 1; }));
         ctx->KeyPress(ImGuiKey_Z | ImGuiMod_Ctrl);
         IM_CHECK_NO_RET(StepUntil(ctx, 900, [&] { return SummaryOf(*app, a) == originalA; }));
 
-        // The toast gone, Ctrl+Z on the focused grid undoes the pane's newest edit from the history.
+        // No toast left: Ctrl+Z on the focused grid undoes the pane's newest edit from the history just the same.
         const std::string b = State().ActiveIssueId;
         SPREADSHEET_REQUIRE(!b.empty() && b != a);
         const std::string originalB = SummaryOf(*app, b);
@@ -959,6 +986,53 @@ static void RegisterUndoSingle(ImGuiTestEngine* engine) {
         ctx->KeyPress(ImGuiKey_Z | ImGuiMod_Ctrl);
         IM_CHECK_NO_RET(StepUntil(ctx, 900, [&] { return SummaryOf(*app, b) == originalB; }));
         IM_CHECK_NO_RET(SummaryOf(*app, a) == originalA); // the first undo is not undone again
+    };
+}
+
+// GridSpreadsheet/Undo_CtrlZOnTheGridNeverRunsAnotherSurfacesToast: another surface's undoable toast is the newest on
+// screen; Ctrl+Z on the focused grid undoes the pane's own edit and leaves that toast (and its action) alone.
+static void RegisterUndoForeignToast(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Undo_CtrlZOnTheGridNeverRunsAnotherSurfacesToast");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = nullptr;
+        if (!PrepareGrid(ctx, &app)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        ctx->SetRef(kGridWindow);
+        SPREADSHEET_REQUIRE(ActivateSummaryCell(ctx, 5));
+        SmatchetToastManager::Instance().DismissAllLive();
+        const std::string id = IdAtRow(5);
+        const std::string original = SummaryOf(*app, id);
+        ctx->KeyPress(ImGuiKey_F2);
+        ctx->Yield(4);
+        IM_CHECK_NO_RET(State().EditingId == id);
+        ctx->KeyCharsReplace("Undo Foreign");
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(4);
+        SPREADSHEET_REQUIRE(StepUntil(ctx, 600, [&] { return SummaryOf(*app, id) == "Undo Foreign"; }));
+        SPREADSHEET_REQUIRE(SavedToastsReach(ctx, 1));
+
+        // A toast from some other surface, pushed after the grid's, so it is the newest undoable one.
+        // Shared flags: a callback that runs after the test body (an expiry commit) must not write into a dead frame.
+        const std::shared_ptr<bool> foreignUndoneFlag = std::make_shared<bool>(false);
+        const std::shared_ptr<bool> foreignCommittedFlag = std::make_shared<bool>(false);
+        SmatchetToastManager::Instance().PushUndoable(
+            "Foreign", "Something else you can undo", 6000, [foreignUndoneFlag] { *foreignUndoneFlag = true; },
+            [foreignCommittedFlag] { *foreignCommittedFlag = true; });
+        IM_CHECK_NO_RET(SmatchetToastManager::Instance().LiveUndoableCount() == 2);
+
+        ctx->KeyPress(ImGuiKey_Z | ImGuiMod_Ctrl);
+        IM_CHECK_NO_RET(StepUntil(ctx, 900, [&] { return SummaryOf(*app, id) == original; }));
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(!*foreignUndoneFlag);
+        IM_CHECK_NO_RET(!*foreignCommittedFlag);
+        IM_CHECK_NO_RET(SmatchetToastManager::Instance().LiveUndoableCount() == 1); // only the grid's toast lost Undo
+
+        // Its own button still works.
+        IM_CHECK_NO_RET(SmatchetToastManager::Instance().UndoNewest());
+        IM_CHECK_NO_RET(*foreignUndoneFlag);
+        SmatchetToastManager::Instance().DismissAllLive();
     };
 }
 
@@ -1322,8 +1396,423 @@ static void RegisterBulkConfirmSingleCellSkip(ImGuiTestEngine* engine) {
     };
 }
 
+// GridSpreadsheet/Keys_CtrlArrowsJumpToTheEdgeAndCtrlSpaceSelectsTheColumn (#156)
+static void RegisterEdgeJumps(ImGuiTestEngine* engine) {
+    ImGuiTest* t =
+        IM_REGISTER_TEST(engine, "GridSpreadsheet", "Keys_CtrlArrowsJumpToTheEdgeAndCtrlSpaceSelectsTheColumn");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = nullptr;
+        if (!PrepareGrid(ctx, &app)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        ctx->SetRef(kGridWindow);
+        const int lastCol = ColumnCount() - 1;
+        const int lastRow = kFixtureRows - 1;
+        SPREADSHEET_REQUIRE(ActivateSummaryCell(ctx, 2));
+
+        IM_CHECK_NO_RET(PressMoves(ctx, ImGuiKey_DownArrow | ImGuiMod_Ctrl, lastRow, 1));
+        IM_CHECK_NO_RET(PressMoves(ctx, ImGuiKey_UpArrow | ImGuiMod_Ctrl, 0, 1));
+        IM_CHECK_NO_RET(PressMoves(ctx, ImGuiKey_RightArrow | ImGuiMod_Ctrl, 0, lastCol));
+        IM_CHECK_NO_RET(PressMoves(ctx, ImGuiKey_LeftArrow | ImGuiMod_Ctrl, 0, 0));
+        IM_CHECK_NO_RET(PressMoves(ctx, ImGuiKey_RightArrow, 0, 1));
+
+        const GridRectSelection& sel = State().RectSel;
+        ctx->KeyPress(ImGuiKey_DownArrow | ImGuiMod_Ctrl | ImGuiMod_Shift);
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(ActiveAt(0, 1));
+        IM_CHECK_NO_RET(sel.MinRow() == 0 && sel.MaxRow() == lastRow && sel.MinCol() == 1 && sel.MaxCol() == 1);
+
+        // Ctrl+Space from a cell in the middle: its whole column, the active cell where it was, no editor.
+        ImGui::SetScrollY(GridTable()->InnerWindow, 0.0f); // the range above scrolled to the last row
+        ctx->Yield(3);
+        SPREADSHEET_REQUIRE(ActivateSummaryCell(ctx, 3));
+        ctx->KeyPress(ImGuiKey_Space | ImGuiMod_Ctrl);
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(ActiveAt(3, 1));
+        IM_CHECK_NO_RET(sel.MinRow() == 0 && sel.MaxRow() == lastRow && sel.MinCol() == 1 && sel.MaxCol() == 1);
+        IM_CHECK_NO_RET(sel.Rows.empty());
+        IM_CHECK_NO_RET(State().EditingId.empty());
+    };
+}
+
+// GridSpreadsheet/Undo_CtrlYAndCtrlShiftZRedo (#154)
+static void RegisterRedo(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Undo_CtrlYAndCtrlShiftZRedo");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = nullptr;
+        if (!PrepareGrid(ctx, &app)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        ctx->SetRef(kGridWindow);
+        SPREADSHEET_REQUIRE(ActivateSummaryCell(ctx, 10));
+        const std::string id = IdAtRow(10);
+        const std::string original = SummaryOf(*app, id);
+        // Waits for the value to land, then drops the toasts so the next chord is the grid's.
+        const auto landed = [&](const std::string& summary) {
+            const bool ok = StepUntil(ctx, 900, [&] { return SummaryOf(*app, id) == summary; });
+            ctx->Yield(3);
+            SmatchetToastManager::Instance().DismissAllLive();
+            ctx->Yield(2);
+            return ok;
+        };
+        const auto edit = [&](const char* text) {
+            SPREADSHEET_REQUIRE(ActivateSummaryCell(ctx, 10));
+            ctx->KeyPress(ImGuiKey_F2);
+            ctx->Yield(4);
+            ctx->KeyCharsReplace(text);
+            ctx->KeyPress(ImGuiKey_Enter);
+            ctx->Yield(4);
+        };
+        edit("Redo me");
+        SPREADSHEET_REQUIRE(landed("Redo me"));
+
+        ctx->KeyPress(ImGuiKey_Z | ImGuiMod_Ctrl);
+        SPREADSHEET_REQUIRE(landed(original));
+        ctx->KeyPress(ImGuiKey_Y | ImGuiMod_Ctrl);
+        SPREADSHEET_REQUIRE(landed("Redo me"));
+        ctx->KeyPress(ImGuiKey_Z | ImGuiMod_Ctrl);
+        SPREADSHEET_REQUIRE(landed(original));
+        ctx->KeyPress(ImGuiKey_Z | ImGuiMod_Ctrl | ImGuiMod_Shift);
+        SPREADSHEET_REQUIRE(landed("Redo me"));
+
+        // A new edit ends the redo chain.
+        ctx->KeyPress(ImGuiKey_Z | ImGuiMod_Ctrl);
+        SPREADSHEET_REQUIRE(landed(original));
+        edit("Something else");
+        SPREADSHEET_REQUIRE(landed("Something else"));
+        ctx->KeyPress(ImGuiKey_Y | ImGuiMod_Ctrl);
+        ctx->Yield(20);
+        IM_CHECK_NO_RET(SummaryOf(*app, id) == "Something else");
+        ctx->KeyPress(ImGuiKey_Z | ImGuiMod_Ctrl);
+        IM_CHECK_NO_RET(landed(original));
+    };
+}
+
+// GridSpreadsheet/Bulk_DeleteClearsAndCtrlXCutsThroughTheEditPipeline (#155)
+static void RegisterClearAndCut(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Bulk_DeleteClearsAndCtrlXCutsThroughTheEditPipeline");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = nullptr;
+        if (!PrepareGrid(ctx, &app)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        ctx->SetRef(kGridWindow);
+        SmatchetToastManager::Instance().DismissAllLive();
+        const int priorityCol = ColumnOf("priority");
+        SPREADSHEET_REQUIRE(priorityCol == 3);
+        const auto settle = [&] {
+            ctx->Yield(3);
+            SmatchetToastManager::Instance().DismissAllLive();
+            ctx->Yield(2);
+        };
+
+        // A summary must hold a value: Delete keeps it and says so.
+        SPREADSHEET_REQUIRE(ActivateSummaryCell(ctx, 1));
+        const std::string kept = IdAtRow(1);
+        const std::string keptSummary = SummaryOf(*app, kept);
+        SmatchetToastManager::Instance().ClearHistory();
+        ctx->KeyPress(ImGuiKey_Delete);
+        ctx->Yield(20);
+        IM_CHECK_NO_RET(SummaryOf(*app, kept) == keptSummary);
+        IM_CHECK_NO_RET(!SmatchetToastManager::Instance().History().empty());
+
+        // Delete empties an emptiable cell, and Ctrl+Z puts it back.
+        IM_CHECK_NO_RET(PressMoves(ctx, ImGuiKey_RightArrow, 1, 2));
+        IM_CHECK_NO_RET(PressMoves(ctx, ImGuiKey_RightArrow, 1, priorityCol));
+        const std::string priority = PriorityOf(*app, kept);
+        SPREADSHEET_REQUIRE(!priority.empty());
+        ctx->KeyPress(ImGuiKey_Delete);
+        SPREADSHEET_REQUIRE(StepUntil(ctx, 900, [&] { return ValueOf(*app, kept, "priority").empty(); }));
+        SPREADSHEET_REQUIRE(SavedToastsReach(ctx, 1));
+        settle();
+        ctx->KeyPress(ImGuiKey_Z | ImGuiMod_Ctrl);
+        SPREADSHEET_REQUIRE(StepUntil(ctx, 900, [&] { return PriorityOf(*app, kept) == priority; }));
+        settle();
+
+        // Ctrl+X copies, then clears.
+        const std::string copied = ValueOf(*app, kept, "priority"); // the text the cell holds now
+        ImGui::SetClipboardText("not copied yet");
+        ctx->KeyPress(ImGuiKey_X | ImGuiMod_Ctrl);
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(std::string(ImGui::GetClipboardText()) == copied + "\n");
+        SPREADSHEET_REQUIRE(StepUntil(ctx, 900, [&] { return ValueOf(*app, kept, "priority").empty(); }));
+        SPREADSHEET_REQUIRE(SavedToastsReach(ctx, 1));
+        settle();
+        ctx->KeyPress(ImGuiKey_Z | ImGuiMod_Ctrl);
+        SPREADSHEET_REQUIRE(StepUntil(ctx, 900, [&] { return PriorityOf(*app, kept) == priority; }));
+        settle();
+
+        // A range of two rows is cleared as one step: one Ctrl+Z gives each row its own value back.
+        SPREADSHEET_REQUIRE(ActivateSummaryCell(ctx, 4));
+        IM_CHECK_NO_RET(PressMoves(ctx, ImGuiKey_RightArrow, 4, 2));
+        IM_CHECK_NO_RET(PressMoves(ctx, ImGuiKey_RightArrow, 4, priorityCol));
+        ctx->KeyPress(ImGuiKey_DownArrow | ImGuiMod_Shift);
+        ctx->Yield(2);
+        const std::vector<std::string> ids = IdsFrom(4, 2);
+        const std::string first = PriorityOf(*app, ids[0]);
+        const std::string second = PriorityOf(*app, ids[1]);
+        SPREADSHEET_REQUIRE(!first.empty() && !second.empty() && first != second);
+        ctx->KeyPress(ImGuiKey_Delete);
+        SPREADSHEET_REQUIRE(StepUntil(ctx, 900, [&] {
+            return ValueOf(*app, ids[0], "priority").empty() && ValueOf(*app, ids[1], "priority").empty();
+        }));
+        SPREADSHEET_REQUIRE(SavedToastsReach(ctx, 1));
+        settle();
+        ctx->KeyPress(ImGuiKey_Z | ImGuiMod_Ctrl);
+        IM_CHECK_NO_RET(StepUntil(
+            ctx, 900, [&] { return PriorityOf(*app, ids[0]) == first && PriorityOf(*app, ids[1]) == second; }));
+        SmatchetToastManager::Instance().DismissAllLive();
+    };
+}
+
+// GridSpreadsheet/Undo_OneCtrlZAndCtrlYTakeATwoColumnPasteWhole (#154): a paste over two columns is two bulk jobs in
+// one group. One Ctrl+Z takes both back, one Ctrl+Y redoes both, and the redo can be undone again.
+static void RegisterGroupedBulkRedo(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Undo_OneCtrlZAndCtrlYTakeATwoColumnPasteWhole");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = nullptr;
+        if (!PrepareGrid(ctx, &app)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        ctx->SetRef(kGridWindow);
+        SmatchetToastManager::Instance().DismissAllLive();
+        SPREADSHEET_REQUIRE(ColumnOf("priority") == 3); // ID, summary, status, priority
+
+        SPREADSHEET_REQUIRE(ActivateSummaryCell(ctx, 8));
+        const std::vector<std::string> ids = IdsFrom(8, 2);
+        const std::vector<std::string> summaries = {SummaryOf(*app, ids[0]), SummaryOf(*app, ids[1])};
+        const std::vector<std::string> priorities = {PriorityOf(*app, ids[0]), PriorityOf(*app, ids[1])};
+        const auto pasted = [&] {
+            return SummaryOf(*app, ids[0]) == "Group A" && SummaryOf(*app, ids[1]) == "Group B" &&
+                   PriorityOf(*app, ids[0]) != priorities[0] && PriorityOf(*app, ids[1]) != priorities[1];
+        };
+        const auto restored = [&] {
+            return SummaryOf(*app, ids[0]) == summaries[0] && SummaryOf(*app, ids[1]) == summaries[1] &&
+                   PriorityOf(*app, ids[0]) == priorities[0] && PriorityOf(*app, ids[1]) == priorities[1];
+        };
+        // Both jobs have to finish before the next key: a group with a write still on its way is refused.
+        const auto settle = [&] {
+            IM_CHECK_NO_RET(StepUntil(ctx, 900, [] {
+                return std::all_of(g_ui.bulkFieldEditJobs.begin(), g_ui.bulkFieldEditJobs.end(),
+                                   [](const auto& job) { return job.second.Reported; });
+            }));
+            ctx->Yield(5);
+            SmatchetToastManager::Instance().DismissAllLive();
+            ctx->Yield(2);
+        };
+
+        ImGui::SetClipboardText("Group A\tignored\tTrivial\nGroup B\tignored\tTrivial\n");
+        ctx->KeyPress(ImGuiKey_V | ImGuiMod_Ctrl);
+        SPREADSHEET_REQUIRE(StepUntil(ctx, 900, pasted));
+        settle();
+
+        ctx->KeyPress(ImGuiKey_Z | ImGuiMod_Ctrl);
+        SPREADSHEET_REQUIRE(StepUntil(ctx, 900, restored));
+        settle();
+
+        ctx->KeyPress(ImGuiKey_Y | ImGuiMod_Ctrl);
+        SPREADSHEET_REQUIRE(StepUntil(ctx, 900, pasted));
+        settle();
+
+        ctx->KeyPress(ImGuiKey_Z | ImGuiMod_Ctrl);
+        IM_CHECK_NO_RET(StepUntil(ctx, 900, restored));
+        SmatchetToastManager::Instance().DismissAllLive();
+    };
+}
+
+// ---- Edit menu (audit #159) ----------------------------------------------------------------------------------------
+
+const char* const kMainMenuBar = "//##MainMenuBar";
+
+// Opens a top-level menu of the main menu bar; its items resolve under `//$FOCUSED/` until it closes.
+static void OpenMainMenu(ImGuiTestContext* ctx, const char* menu) {
+    ctx->MenuClick((std::string(kMainMenuBar) + "/" + menu).c_str());
+    ctx->Yield();
+}
+
+static void CloseOpenMenu(ImGuiTestContext* ctx) {
+    ctx->KeyPress(ImGuiKey_Escape);
+    ctx->Yield(2);
+}
+
+// The items of the open menu, found by their label. A one-by-one `ItemInfo` lookup only sees an item a frame after it is
+// first asked for; gathering the popup's items once sees them all in the current frame.
+static bool OpenMenuItem(ImGuiTestContext* ctx, const char* name, ImGuiTestItemInfo* out) {
+    ImGuiTestItemList items;
+    ctx->GatherItems(&items, "//$FOCUSED", 2);
+    for (const ImGuiTestItemInfo& item : items) {
+        if (std::strcmp(item.DebugLabel, name) == 0) {
+            *out = item;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool OpenMenuItemExists(ImGuiTestContext* ctx, const char* name) {
+    ImGuiTestItemInfo item;
+    return OpenMenuItem(ctx, name, &item);
+}
+
+// True when item `name` of the open menu is drawn and not greyed out.
+static bool OpenMenuItemOn(ImGuiTestContext* ctx, const char* name) {
+    ImGuiTestItemInfo item;
+    return OpenMenuItem(ctx, name, &item) && (item.ItemFlags & ImGuiItemFlags_Disabled) == 0;
+}
+
+static void ClickMenuItem(ImGuiTestContext* ctx, const char* menu, const char* item) {
+    ctx->MenuClick((std::string(kMainMenuBar) + "/" + menu + "/" + item).c_str());
+    ctx->Yield(2);
+}
+
+// GridSpreadsheet/Menu_EditItemsRunTheSamePathsAsTheKeys (#159).
+static void RegisterEditMenu(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Menu_EditItemsRunTheSamePathsAsTheKeys");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = nullptr;
+        if (!PrepareGrid(ctx, &app)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        struct ReachableRestore {
+            bool Previous;
+            ~ReachableRestore() { g_ui.cfg.BackendHasBeenReachable = Previous; }
+        } restoreReachable{g_ui.cfg.BackendHasBeenReachable};
+        g_ui.cfg.BackendHasBeenReachable = true; // a first-launch lock would grey out the menus
+        ctx->SetRef(kGridWindow);
+        SmatchetToastManager::Instance().DismissAllLive();
+        g_ui.gridUndo = smatchet::grid::undo::History(); // an earlier test's entries are not this test's
+        g_ui.gridUndoContext.clear();
+        const auto settle = [&] {
+            ctx->Yield(3);
+            SmatchetToastManager::Instance().DismissAllLive();
+            ctx->Yield(2);
+        };
+
+        // Items: Edit holds the six in order, Selection keeps only Clear Selection, File ends with Exit.
+        SPREADSHEET_REQUIRE(ActivateSummaryCell(ctx, 2));
+        OpenMainMenu(ctx, "Edit");
+        const char* const editItems[] = {"Undo", "Redo", "Cut", "Copy", "Paste", "Select All"};
+        float lastY = -1.0f;
+        for (const char* name : editItems) {
+            ImGuiTestItemInfo item;
+            IM_CHECK_NO_RET(OpenMenuItem(ctx, name, &item));
+            IM_CHECK_NO_RET(item.RectFull.Min.y > lastY);
+            lastY = item.RectFull.Min.y;
+        }
+        // Nothing to undo or redo, and a cell is active (a move makes it the selection): everything else is on.
+        IM_CHECK_NO_RET(!OpenMenuItemOn(ctx, "Undo"));
+        IM_CHECK_NO_RET(!OpenMenuItemOn(ctx, "Redo"));
+        IM_CHECK_NO_RET(OpenMenuItemOn(ctx, "Cut"));
+        IM_CHECK_NO_RET(OpenMenuItemOn(ctx, "Copy"));
+        IM_CHECK_NO_RET(OpenMenuItemOn(ctx, "Paste"));
+        IM_CHECK_NO_RET(OpenMenuItemOn(ctx, "Select All"));
+        CloseOpenMenu(ctx);
+        // Esc drops the selection and keeps the active cell: Copy goes off, Cut and Paste stay on the active cell.
+        State().RectSel.ClearAll();
+        ctx->Yield(2);
+        OpenMainMenu(ctx, "Edit");
+        IM_CHECK_NO_RET(!OpenMenuItemOn(ctx, "Copy"));
+        IM_CHECK_NO_RET(OpenMenuItemOn(ctx, "Cut"));
+        IM_CHECK_NO_RET(OpenMenuItemOn(ctx, "Paste"));
+        CloseOpenMenu(ctx);
+        OpenMainMenu(ctx, "Selection");
+        IM_CHECK_NO_RET(OpenMenuItemExists(ctx, "Clear Selection"));
+        IM_CHECK_NO_RET(!OpenMenuItemExists(ctx, "Select All"));
+        IM_CHECK_NO_RET(!OpenMenuItemExists(ctx, "Copy Selection"));
+        CloseOpenMenu(ctx);
+        OpenMainMenu(ctx, "File");
+        IM_CHECK_NO_RET(OpenMenuItemOn(ctx, "Exit")); // not clicked: that would end the run
+        CloseOpenMenu(ctx);
+
+        // Paste writes the clipboard onto the active cell; Undo takes it back, Redo puts it back.
+        SPREADSHEET_REQUIRE(ActivateSummaryCell(ctx, 2));
+        const std::string issue = IdAtRow(2);
+        const std::string before = SummaryOf(*app, issue);
+        ImGui::SetClipboardText("Menu paste");
+        ClickMenuItem(ctx, "Edit", "Paste");
+        SPREADSHEET_REQUIRE(StepUntil(ctx, 900, [&] { return SummaryOf(*app, issue) == "Menu paste"; }));
+        SPREADSHEET_REQUIRE(SavedToastsReach(ctx, 1));
+        settle();
+        OpenMainMenu(ctx, "Edit");
+        IM_CHECK_NO_RET(OpenMenuItemOn(ctx, "Undo"));
+        IM_CHECK_NO_RET(!OpenMenuItemOn(ctx, "Redo"));
+        CloseOpenMenu(ctx);
+        ClickMenuItem(ctx, "Edit", "Undo");
+        SPREADSHEET_REQUIRE(StepUntil(ctx, 900, [&] { return SummaryOf(*app, issue) == before; }));
+        settle();
+        OpenMainMenu(ctx, "Edit");
+        IM_CHECK_NO_RET(OpenMenuItemOn(ctx, "Redo"));
+        CloseOpenMenu(ctx);
+        ClickMenuItem(ctx, "Edit", "Redo");
+        SPREADSHEET_REQUIRE(StepUntil(ctx, 900, [&] { return SummaryOf(*app, issue) == "Menu paste"; }));
+        SPREADSHEET_REQUIRE(SavedToastsReach(ctx, 1));
+        settle();
+        ClickMenuItem(ctx, "Edit", "Undo");
+        SPREADSHEET_REQUIRE(StepUntil(ctx, 900, [&] { return SummaryOf(*app, issue) == before; }));
+        settle();
+
+        // Cut copies the cell, clears it through the pipeline and one Undo restores it.
+        const int priorityCol = ColumnOf("priority");
+        SPREADSHEET_REQUIRE(priorityCol == 3);
+        SPREADSHEET_REQUIRE(ActivateSummaryCell(ctx, 1));
+        IM_CHECK_NO_RET(PressMoves(ctx, ImGuiKey_RightArrow, 1, 2));
+        IM_CHECK_NO_RET(PressMoves(ctx, ImGuiKey_RightArrow, 1, priorityCol));
+        const std::string kept = IdAtRow(1);
+        const std::string priority = PriorityOf(*app, kept);
+        const std::string shown = ValueOf(*app, kept, "priority");
+        SPREADSHEET_REQUIRE(!priority.empty());
+        ImGui::SetClipboardText("not copied yet");
+        ClickMenuItem(ctx, "Edit", "Cut");
+        SPREADSHEET_REQUIRE(StepUntil(ctx, 900, [&] { return ValueOf(*app, kept, "priority").empty(); }));
+        IM_CHECK_NO_RET(std::string(ImGui::GetClipboardText()) == shown + "\n");
+        SPREADSHEET_REQUIRE(SavedToastsReach(ctx, 1));
+        settle();
+        ClickMenuItem(ctx, "Edit", "Undo");
+        SPREADSHEET_REQUIRE(StepUntil(ctx, 900, [&] { return PriorityOf(*app, kept) == priority; }));
+        settle();
+
+        // Copy needs a selection and fills the clipboard with it.
+        SPREADSHEET_REQUIRE(SelectSummaryRange(ctx, 3, 2));
+        const std::vector<std::string> ids = IdsFrom(3, 2);
+        OpenMainMenu(ctx, "Edit");
+        IM_CHECK_NO_RET(OpenMenuItemOn(ctx, "Copy"));
+        CloseOpenMenu(ctx);
+        ImGui::SetClipboardText("not copied yet");
+        ClickMenuItem(ctx, "Edit", "Copy");
+        const std::string copied = ImGui::GetClipboardText();
+        IM_CHECK_NO_RET(copied.find(SummaryOf(*app, ids[0])) != std::string::npos);
+        IM_CHECK_NO_RET(copied.find(SummaryOf(*app, ids[1])) != std::string::npos);
+
+        // Select All selects every row.
+        ClickMenuItem(ctx, "Edit", "Select All");
+        IM_CHECK_NO_RET(static_cast<int>(State().RectSel.Rows.size()) == kFixtureRows);
+
+        // Read-only mode greys out the write items.
+        g_ui.cfg.ReadOnlyMode = true;
+        ctx->Yield(2);
+        OpenMainMenu(ctx, "Edit");
+        IM_CHECK_NO_RET(!OpenMenuItemOn(ctx, "Cut"));
+        IM_CHECK_NO_RET(!OpenMenuItemOn(ctx, "Paste"));
+        IM_CHECK_NO_RET(!OpenMenuItemOn(ctx, "Undo"));
+        IM_CHECK_NO_RET(OpenMenuItemOn(ctx, "Select All"));
+        CloseOpenMenu(ctx);
+        g_ui.cfg.ReadOnlyMode = false;
+        SmatchetToastManager::Instance().DismissAllLive();
+    };
+}
+
 extern "C" void SmatchetRegisterGridSpreadsheetKeysTests(ImGuiTestEngine* engine) {
     RegisterArrowKeys(engine);
+    RegisterEdgeJumps(engine);
+    RegisterRedo(engine);
+    RegisterClearAndCut(engine);
+    RegisterGroupedBulkRedo(engine);
+    RegisterEditMenu(engine);
     RegisterScrollIntoView(engine);
     RegisterDragSelects(engine);
     RegisterIdentity(engine);
@@ -1334,6 +1823,7 @@ extern "C" void SmatchetRegisterGridSpreadsheetKeysTests(ImGuiTestEngine* engine
     RegisterEditF2ThenTypedOnClippedColumn(engine);
     RegisterEditFinishes(engine);
     RegisterUndoSingle(engine);
+    RegisterUndoForeignToast(engine);
     RegisterUndoBulk(engine);
     RegisterRejectedValue(engine);
     RegisterApplyToSelection(engine);

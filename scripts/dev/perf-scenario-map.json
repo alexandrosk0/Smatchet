@@ -62,9 +62,11 @@
       "area": "long-text field editor and markdown preview",
       "globs": [
         "Source/Core/src/TicketFieldEditor.cpp",
-        "Source/Core/src/Ui/MarkdownPreviewRender.cpp"
+        "Source/Core/src/Ui/MarkdownPreviewRender.cpp",
+        "Source/Core/src/Ui/SmatchetComposerAssist.cpp"
       ],
-      "scenarios": ["long-text-open-large-adf"]
+      "scenarios": ["long-text-open-large-adf"],
+      "note": "Closest scenario for SmatchetComposerAssist.cpp: it measures the shared MarkdownPreviewRender build/render path only; no scenario opens the New Issue row or Quick Create composer yet."
     },
     {
       "area": "preferences window (slider-drag save debounce)",
@@ -116,6 +118,17 @@
       ],
       "scenarios": ["idle"],
       "alsoRunTouchedScenario": true
+    },
+    {
+      "area": "Jira link gesture (paste and drop of issue links, its dialogs, the link view, the parser)",
+      "globs": [
+        "Source/Core/src/Ui/SmatchetLinkGesture*.cpp",
+        "Source/Core/src/Ui/SmatchetViewsDashboardUi_LinkView.cpp",
+        "Source/Core/src/Tracker/JiraLinkGesturePure.cpp",
+        "Source/Core/src/DroppedTextPure.cpp"
+      ],
+      "scenarios": ["idle"],
+      "note": "With no gesture pending the per-frame cost is the idle gate at the top of Draw and the paste-chord read at its end, both measured through idle; a gesture runs once per paste or drop, never per frame."
     }
   ],
   "screenshotOnly": [

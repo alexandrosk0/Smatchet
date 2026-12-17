@@ -1051,6 +1051,20 @@ jobs:
             exit 1
           }
 
+      # First-run UX gate: an empty profile starts with zero Lua errors and Preferences open, and a
+      # moved install loads already-approved Lua bytes without a consent error. Packaged layout,
+      # empty SMATCHET_USER_DATA, empty cwd — see the script header.
+      - name: First-run fresh-profile check
+        shell: bash
+        env:
+          SMATCHET_EXE: build/ninja-iter-msvc/Smatchet.exe
+          TMPDIR: ${{ github.workspace }}/build/tmp
+          GALLIUM_DRIVER: llvmpipe
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          mkdir -p "${TMPDIR}"
+          bash scripts/dev/test-first-run-fresh-profile.sh
+
       - name: Run bucket-C screenshot diff
         continue-on-error: true
         shell: bash
@@ -1902,7 +1916,7 @@ jobs:
         run: |
           set -uo pipefail
           failed=0
-          for driver in test-ui-grid-search-apply test-ui-grid-pane-windows test-ui-left-view-history test-ui-bulk-field-edit test-ui-grid-spreadsheet test-ui-data-dependent-windows; do
+          for driver in test-ui-grid-search-apply test-ui-grid-pane-windows test-ui-left-view-history test-ui-bulk-field-edit test-ui-grid-spreadsheet test-ui-data-dependent-windows test-ui-jira-link-gesture; do
             attempts=2
             rc=1
             for attempt in $(seq 1 "$attempts"); do

@@ -7,6 +7,7 @@
 #include "Views.h"
 #include "ViewColumnsPure.h"
 #include "ConfigManager.h"
+#include "Config/KeybindingsConfig.h" // BoundHotkeyDisplay
 #include "ConfigSaveWorker.h"
 #include "DataFreshnessCue.h"
 #include "JiraBackendInstancesPure.h"
@@ -188,8 +189,11 @@ void DrawViewsSidebarRowMenu(ViewsDashboardDrawCtx& ctx, const ViewDefinition& v
 
 // One views-sidebar row: "* " on the active view, then the name with the letters the search matched marked.
 // The row's id is the view id, so it stays put while the search reorders the list.
+// `highlighted`: the row the Up/Down keys in the search box picked, outlined in the keyboard-focus colour so it
+// reads apart from the active view's selected fill; `scrollTo` brings it into view (only on the frame it moved).
 void DrawViewsSidebarRow(ViewsDashboardDrawCtx& ctx, const ViewDefinition& view,
-                         const std::vector<smatchet::textmatch::ByteRange>& nameRanges) {
+                         const std::vector<smatchet::textmatch::ByteRange>& nameRanges, bool highlighted,
+                         bool scrollTo) {
     const bool isActive = (view.Id == ctx.activeView->Id);
     ImGui::PushID(view.Id.c_str());
     const char* marker = isActive ? "* " : "  ";
@@ -198,6 +202,13 @@ void DrawViewsSidebarRow(ViewsDashboardDrawCtx& ctx, const ViewDefinition& view,
                              ImVec2(0.0f, ImGui::GetTextLineHeight()))) {
         const std::string id = view.Id;
         ctx.requestActivate(id);
+    }
+    if (highlighted) {
+        ImGui::GetWindowDrawList()->AddRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(),
+                                            ImGui::GetColorU32(ImGuiCol_NavCursor), 0.0f, 0, 2.0f);
+        if (scrollTo && !ImGui::IsItemVisible()) {
+            ImGui::SetScrollHereY(0.5f);
+        }
     }
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImU32 textCol = ImGui::GetColorU32(ImGuiCol_Text);
@@ -226,15 +237,27 @@ void SmatchetUI::drawViewsSidebar(ViewsDashboardDrawCtx& ctx) {
         }
         ImGui::Separator();
         ImGui::SetNextItemWidth(-FLT_MIN);
-        // A bare Enter opens the first view the search lists, as a click on it would; with nothing typed it
-        // does nothing (INPUT_UX_AUDIT.md #65). Ctrl+Enter stays the dashboard's Apply & Sync key.
+        // Up/Down highlight a row and a bare Enter opens it, as a click would; with no row highlighted Enter
+        // opens the first view the search lists, and with nothing typed either it does nothing
+        // (INPUT_UX_AUDIT.md #65). Ctrl+Enter stays the dashboard's Apply & Sync key. The history callback
+        // keeps Up/Down with the box: without it ImGui's keyboard navigation would take the caret out of it.
         const bool searchEnter =
             ImGui::InputTextWithHint("##ViewsSidebarSearch", "Search views...", d.viewsSidebarSearchBuf,
-                                     sizeof(d.viewsSidebarSearchBuf), ImGuiInputTextFlags_EnterReturnsTrue) &&
+                                     sizeof(d.viewsSidebarSearchBuf),
+                                     ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackHistory,
+                                     [](ImGuiInputTextCallbackData*) { return 0; }) &&
             SmatchetTextInputCommittedWithEnter();
+        const bool searchActive = ImGui::IsItemActive();
+        // The pick belongs to the keyboard in the box: a new search lists other rows, and once the caret leaves
+        // the box a later Enter must not open whatever row now sits at that index. (Enter itself deactivates the
+        // box, and is read below with the pick it was pressed on.)
+        if (ImGui::IsItemEdited() || (ImGui::IsItemDeactivated() && !searchEnter)) {
+            d.viewsSidebarHighlight = -1;
+        }
         if (ImGui::IsItemHovered()) {
             SmatchetViewSwitchTooltip::Show(
-                SmatchetLocalization::T("views.sidebar_search_tooltip", "Enter opens the first view listed."),
+                SmatchetLocalization::T("views.sidebar_search_tooltip",
+                                        "Up/Down pick a view; Enter opens it, or the first view listed."),
                 d.cfg.Keybindings.Bindings);
         }
         ImGui::Spacing();
@@ -248,15 +271,39 @@ void SmatchetUI::drawViewsSidebar(ViewsDashboardDrawCtx& ctx) {
             store.Views.size(), [&store](std::size_t i) -> const std::string& { return store.Views[i].Name; },
             d.viewsSidebarSearchBuf, s_viewsSearchScratch, s_viewsListed);
         const std::vector<smatchet::views::ListedView>& listed = s_viewsListed.Listed;
-        if (searchEnter && !listed.empty() && !smatchet::textmatch::MakeQuery(d.viewsSidebarSearchBuf).Empty()) {
-            const std::string firstId = store.Views[listed.front().Index].Id;
-            ctx.requestActivate(firstId);
+        const int listedCount = static_cast<int>(listed.size());
+        // Views added, removed or reordered meanwhile move rows under the index: drop a pick that went stale.
+        static std::size_t s_viewsListedFor = 0; // UI thread only: the listed count the pick was made in
+        if (d.viewsSidebarHighlight >= 0 &&
+            ((!searchActive && !searchEnter) || static_cast<std::size_t>(listedCount) != s_viewsListedFor)) {
+            d.viewsSidebarHighlight = -1;
+        }
+        if (searchActive && ImGui::IsKeyPressed(ImGuiKey_DownArrow, true)) {
+            d.viewsSidebarHighlight = smatchet::views::StepListHighlight(d.viewsSidebarHighlight, listedCount, +1);
+            d.viewsSidebarScrollToHighlight = true;
+        }
+        if (searchActive && ImGui::IsKeyPressed(ImGuiKey_UpArrow, true)) {
+            d.viewsSidebarHighlight = smatchet::views::StepListHighlight(d.viewsSidebarHighlight, listedCount, -1);
+            d.viewsSidebarScrollToHighlight = true;
+        }
+        s_viewsListedFor = static_cast<std::size_t>(listedCount);
+        if (searchEnter) {
+            const int target = smatchet::views::ListEnterTarget(
+                d.viewsSidebarHighlight, listedCount, smatchet::textmatch::MakeQuery(d.viewsSidebarSearchBuf).Empty());
+            if (target >= 0) {
+                const std::string id = store.Views[listed[static_cast<std::size_t>(target)].Index].Id;
+                d.viewsSidebarHighlight = -1;
+                ctx.requestActivate(id);
+            }
         }
 
         ImGui::BeginChild("ViewsSidebarList", ImVec2(0, -ImGui::GetFrameHeightWithSpacing()), false);
-        for (const smatchet::views::ListedView& row : listed) {
-            DrawViewsSidebarRow(ctx, store.Views[row.Index], row.NameRanges);
+        for (int k = 0; k < listedCount; ++k) {
+            const smatchet::views::ListedView& row = listed[static_cast<std::size_t>(k)];
+            DrawViewsSidebarRow(ctx, store.Views[row.Index], row.NameRanges, k == d.viewsSidebarHighlight,
+                                d.viewsSidebarScrollToHighlight);
         }
+        d.viewsSidebarScrollToHighlight = false;
         ImGui::EndChild();
 
         // Footer line: count of saved views.
@@ -427,8 +474,12 @@ void SmatchetUI::drawViewsEditorHeader(ViewsDashboardDrawCtx& ctx) {
 
     // Action buttons on a separate row below the title for a more compact header. The commit action
     // comes first and the destructive one last; the ViewsEditorHeader UI test pins the order.
-    if (SmatchetIconLeadingButton(ICON_FA_ARROWS_ROTATE, "Apply & Sync",
-                                  "Apply changes and sync issues (Ctrl+Enter).")) {
+    // The keys named here are read from the bindings, so a rebind (or an unbound key) shows at once.
+    const std::string applyKey = BoundHotkeyDisplay(d.cfg.Keybindings.Bindings, "view.dashboard.apply");
+    const std::string newViewKey = BoundHotkeyDisplay(d.cfg.Keybindings.Bindings, "view.dashboard.new_view");
+    const std::string applyTip = applyKey.empty() ? std::string("Apply changes and sync issues.")
+                                                  : "Apply changes and sync issues (" + applyKey + ").";
+    if (SmatchetIconLeadingButton(ICON_FA_ARROWS_ROTATE, "Apply & Sync", applyTip.c_str())) {
         ctx.applyAndSync();
     }
     ImGui::SameLine();
@@ -458,7 +509,14 @@ void SmatchetUI::drawViewsEditorHeader(ViewsDashboardDrawCtx& ctx) {
     }
 
     // Sub-row: status / sync hints.
-    ImGui::TextDisabled("Active view  ·  press Ctrl+Enter to apply  ·  Ctrl+N to create a new view");
+    std::string hints = "Active view";
+    if (!applyKey.empty()) {
+        hints += "  ·  press " + applyKey + " to apply";
+    }
+    if (!newViewKey.empty()) {
+        hints += "  ·  " + newViewKey + " to create a new view";
+    }
+    ImGui::TextDisabled("%s", hints.c_str());
     ImGui::Separator();
 }
 
@@ -1585,15 +1643,20 @@ void SmatchetUI::applyPendingViewDelete(AppController& app, UiDrawSession& d) {
                              fallback ? fallback->Id : std::string());
 }
 
-// Window-level keyboard shortcuts: Ctrl+Enter = Apply, Ctrl+N = New. Split out of
-// drawViewsDashboardWindow under the function-size cap; behaviour-identical.
+// Window-level keyboard shortcuts. Ctrl+Enter (Apply & Sync) and Alt+N (new view) are the rebindable
+// view.dashboard.apply / view.dashboard.new_view commands, which dispatchKeybindings runs only while this window
+// had the keyboard on the last frame (Ui/ActionKeysPure.h); they leave a request here, consumed the frame this
+// window draws. The window's part of the key rule is the stamp: it used to read the keys itself, with a loose
+// modifier test that also fired on Ctrl+Shift+N and Ctrl+Alt+Enter, and inside text fields.
 void SmatchetUI::handleViewsDashboardShortcuts(AppController& app, UiDrawSession& d, const ViewDefinition* activeView) {
-    const ImGuiIO& io = ImGui::GetIO();
     if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows | ImGuiFocusedFlags_RootWindow)) {
-        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Enter)) {
-            viewsApplyAndSync(app, d, activeView);
-        } else if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_N)) {
-            viewsCreateNewView(app, d, activeView);
-        }
+        d.viewsDashboardKeyboard.Note(ImGui::GetFrameCount());
+    }
+    if (d.viewsDashboardApplyRequestFrames > 0) {
+        d.viewsDashboardApplyRequestFrames = 0;
+        viewsApplyAndSync(app, d, activeView);
+    } else if (d.viewsDashboardNewRequestFrames > 0) {
+        d.viewsDashboardNewRequestFrames = 0;
+        viewsCreateNewView(app, d, activeView);
     }
 }

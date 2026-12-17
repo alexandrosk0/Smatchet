@@ -1,0 +1,2 @@
+{"ts":"2026-12-15T00:01:22Z","kind":"merge","target":"PR #2740","reason":"gate poll GATES_PASSED under autonomous mode","session":"","branch":"chore/ledger-backfill-2710-2747","source":"config","schema":1}
+{"ts":"2026-12-16T14:54:50Z","kind":"merge","target":"the-unwilling-agentic-bunch#42","reason":"CI green (bats, shell-lint, doc anchors, independent review); independent Opus/high review 2 rounds clean of HIGH/MEDIUM","session":"","branch":"claude/test-first-seams","source":"config","schema":1}

@@ -42,7 +42,7 @@ const ExpectedBinding kExpectedDefaults[] = {
     {{"Ctrl+,"}, "view.toggle.preferences", "{\"action\":\"show\"}"},
     {{"Ctrl+Alt+D"}, "app.dock_debug.toggle", "{}"},
     {{"F11"}, "app.fullscreen.toggle", "{}"},
-    {{"Ctrl+Shift+P"}, "ui.command_palette", "{}"},
+    {{"Ctrl+Shift+P", "Ctrl+K"}, "ui.command_palette", "{}"},
     {{"Ctrl+Shift+B"}, "app.bug_report.open", "{}"},
     // Menu-bar shortcuts wired by keybindings-menu-shortcuts-fix.md.
     // Zoom carries alias combos (docs/plans/keybindings-multi-combo.md): "Ctrl and +"
@@ -51,7 +51,7 @@ const ExpectedBinding kExpectedDefaults[] = {
     {{"Ctrl+=", "Ctrl+Shift+=", "Ctrl+NumAdd", "Ctrl+MouseWheelUp"}, "ui.zoom.in", "{}"},
     {{"Ctrl+-", "Ctrl+NumSubtract", "Ctrl+MouseWheelDown"}, "ui.zoom.out", "{}"},
     {{"Ctrl+0", "Ctrl+Num0"}, "ui.zoom.reset", "{}"},
-    {{"Ctrl+Shift+V"}, "ui.open_view", "{}"},
+    // ui.open_view has no default key: Ctrl+Shift+V pastes as plain text in every text field.
     {{"Ctrl+Shift+G"}, "grid.clear_selection", "{}"},
     // Grid search focus (input UX audit #60); seeded into existing configs via
     // migrated_grid_search_focus_hotkey_v1.
@@ -81,6 +81,36 @@ const ExpectedBinding kExpectedDefaults[] = {
     {{"Ctrl+Shift+,"}, "preferences.search.focus", "{}"},
     {{"Ctrl+PageDown"}, "view.next", "{}"},
     {{"Ctrl+PageUp"}, "view.previous", "{}"},
+    // Tab keys (INPUT_UX_AUDIT.md #143-#145); seeded into existing configs via migrated_tab_keys_v1.
+    {{"Ctrl+W", "Ctrl+F4"}, "pane.close", "{}"},
+    {{"Ctrl+T"}, "pane.new", "{}"},
+    {{"Ctrl+Tab"}, "pane.next", "{}"},
+    {{"Ctrl+Shift+Tab"}, "pane.prev", "{}"},
+    {{"Ctrl+1"}, "pane.focus", "{\"index\":1}"},
+    {{"Ctrl+2"}, "pane.focus", "{\"index\":2}"},
+    {{"Ctrl+3"}, "pane.focus", "{\"index\":3}"},
+    {{"Ctrl+4"}, "pane.focus", "{\"index\":4}"},
+    {{"Ctrl+5"}, "pane.focus", "{\"index\":5}"},
+    {{"Ctrl+6"}, "pane.focus", "{\"index\":6}"},
+    {{"Ctrl+7"}, "pane.focus", "{\"index\":7}"},
+    {{"Ctrl+8"}, "pane.focus", "{\"index\":8}"},
+    {{"Ctrl+9"}, "pane.focus", "{\"last\":true}"},
+    // Grid columns and sort rules from the keyboard (docs/plans/input-ux-w4-keyboard-remainders.md); seeded
+    // into existing configs via migrated_grid_column_keys_v1.
+    {{"Alt+Left"}, "grid.column.move_left", "{}"},
+    {{"Alt+Right"}, "grid.column.move_right", "{}"},
+    {{"Alt+-"}, "grid.column.narrow", "{}"},
+    {{"Alt+="}, "grid.column.widen", "{}"},
+    {{"Shift+Alt+S"}, "grid.sort.edit", "{}"},
+    // App-wide action keys (INPUT_UX_AUDIT.md #147-#151, #157); seeded into existing configs via
+    // migrated_global_keys_v1.
+    {{"F5", "Ctrl+R"}, "view.refresh_active", "{}"},
+    {{"Ctrl+Shift+R", "Ctrl+F5"}, "view.refresh_active", "{\"full\":true}"},
+    {{"Ctrl+N"}, "issue.new_draft", "{}"},
+    {{"Ctrl+S"}, "view.save_active", "{}"},
+    {{"Ctrl+Shift+S"}, "view.save_as_new", "{}"},
+    {{"Alt+N"}, "view.dashboard.new_view", "{}"},
+    {{"Ctrl+Enter"}, "view.dashboard.apply", "{}"},
 };
 
 } // namespace
@@ -484,6 +514,24 @@ TEST_CASE("KeybindingsConfig Defaults() puts no chord on two identities") {
             }
         }
     }
+}
+
+// "Close view" means close the focused pane, never delete a saved view (INPUT_UX_AUDIT.md #143): no default
+// key may run a command that deletes anything, and pane.reopen stays unbound because Ctrl+Shift+T is
+// Quick Create.
+TEST_CASE("KeybindingsConfig Defaults() binds no deleting command, and not pane.reopen") {
+    const KeybindingsConfig d = KeybindingsConfig::Defaults();
+    for (const Keybinding& b : d.Bindings) {
+        INFO(b.CommandId);
+        CHECK(b.CommandId.find("delete") == std::string::npos);
+        CHECK(b.CommandId != "pane.reopen");
+    }
+    const int close = d.FindBindingIndex("pane.close", "{}");
+    REQUIRE(close >= 0);
+    CHECK(d.Bindings[static_cast<std::size_t>(close)].HasHotkey("Ctrl+W"));
+    CHECK(d.FindBindingIndex("issue.quick_create.open", "{}") >= 0);
+    CHECK(d.Bindings[static_cast<std::size_t>(d.FindBindingIndex("issue.quick_create.open", "{}"))].HasHotkey(
+        "Ctrl+Shift+T"));
 }
 
 namespace {

@@ -14,6 +14,7 @@
 #include "Ui/SmatchetDialogScope.h"
 #include "Ui/SmatchetInput.h"
 #include "imgui.h"
+#include "imgui_internal.h" // ImGuiInputTextState, ActiveIdUsingNavDirMask, ScrollToItem
 
 #include "SmatchetLocalizedImGui.h"
 // The alias routes the modal title, search hint, and Cancel button through the localization
@@ -21,8 +22,55 @@
 #define ImGui SmatchetLocalizedImGui
 
 namespace {
-// Keys (smatchet::ui dialog contract): the search box takes the caret on open, Enter picks the icon when
-// exactly one matches, Esc cancels. The search text is a filter, not work, so Esc closes in one press.
+constexpr unsigned int ArrowBit(SmatchetIconGridStep step) { return 1u << static_cast<unsigned int>(step); }
+
+// The arrows pressed this frame, as ArrowBit()s. Call before the search box draws. Left / Right count only with
+// `sideways` and no modifier held (Shift and Ctrl arrows edit the query).
+unsigned int ReadGridArrows(bool sideways) {
+    unsigned int pressed = 0u;
+    if (sideways && ::ImGui::GetIO().KeyMods == ImGuiMod_None) {
+        pressed |= ::ImGui::IsKeyPressed(ImGuiKey_LeftArrow, true) ? ArrowBit(SmatchetIconGridStep::Left) : 0u;
+        pressed |= ::ImGui::IsKeyPressed(ImGuiKey_RightArrow, true) ? ArrowBit(SmatchetIconGridStep::Right) : 0u;
+    }
+    pressed |= ::ImGui::IsKeyPressed(ImGuiKey_UpArrow, true) ? ArrowBit(SmatchetIconGridStep::Up) : 0u;
+    pressed |= ::ImGui::IsKeyPressed(ImGuiKey_DownArrow, true) ? ArrowBit(SmatchetIconGridStep::Down) : 0u;
+    return pressed;
+}
+
+// The active text field's caret and selection, held across one draw. The field claims Left / Right again every
+// time it draws, so a key lock cannot keep it off an arrow the grid took: its caret is put back instead.
+class CaretHold {
+  public:
+    CaretHold(ImGuiID field, bool hold) : field_(field) {
+        const ImGuiInputTextState* state = hold ? ::ImGui::GetInputTextState(field) : nullptr;
+        if (state == nullptr) {
+            return;
+        }
+        held_ = true;
+        cursor_ = state->GetCursorPos();
+        other_ = cursor_;
+        if (state->HasSelection()) {
+            other_ = cursor_ == state->GetSelectionStart() ? state->GetSelectionEnd() : state->GetSelectionStart();
+        }
+    }
+    // Call after the field has drawn.
+    void Restore() const {
+        ImGuiInputTextState* state = held_ ? ::ImGui::GetInputTextState(field_) : nullptr;
+        if (state != nullptr) {
+            state->SetSelection(other_, cursor_);
+        }
+    }
+
+  private:
+    ImGuiID field_;
+    bool held_ = false;
+    int cursor_ = 0;
+    int other_ = 0;
+};
+
+// Keys (smatchet::ui dialog contract): the search box takes the caret on open, the arrows highlight a cell,
+// Enter picks the highlighted icon or the only match, Esc cancels. The search text is a filter, not work, so Esc closes
+// in one press.
 smatchet::ui::DialogScopeState s_iconPickerDialog;
 } // namespace
 
@@ -38,6 +86,7 @@ void SmatchetIconPickerUi::refreshMatches(const std::vector<SmatchetToolbarIconE
     matchesValid_ = true;
     matchesQuery_ = search_;
     matchesCatalogSize_ = catalog.size();
+    selected_ = -1;
     matches_.clear();
     matches_.reserve(catalog.size());
     const smatchet::textmatch::Query query = smatchet::textmatch::MakeQuery(search_);
@@ -72,10 +121,24 @@ void SmatchetIconPickerUi::refreshMatches(const std::vector<SmatchetToolbarIconE
     }
 }
 
+bool SmatchetIconPickerUi::moveSelection(int perRow, unsigned int pressed) {
+    const int count = static_cast<int>(matches_.size());
+    bool moved = false;
+    for (const SmatchetIconGridStep step : {SmatchetIconGridStep::Left, SmatchetIconGridStep::Right,
+                                            SmatchetIconGridStep::Up, SmatchetIconGridStep::Down}) {
+        if ((pressed & (1u << static_cast<unsigned int>(step))) != 0u) {
+            selected_ = SmatchetStepIconGrid(selected_, count, perRow, step);
+            moved = true;
+        }
+    }
+    return moved;
+}
+
 bool SmatchetIconPickerUi::Draw(std::string& outName, std::string& outGlyph) {
     if (requestOpen_) {
         requestOpen_ = false;
         search_.clear();
+        selected_ = -1;
         // "###" (not "##") so the popup ID survives title translation — OpenPopup is not
         // wrapped, so the raw and translated titles must hash to the same ID.
         ImGui::OpenPopup("Pick Icon###SmatchetIconPicker");
@@ -93,7 +156,20 @@ bool SmatchetIconPickerUi::Draw(std::string& outName, std::string& outGlyph) {
         SmatchetInput::TextOptions searchOpts;
         searchOpts.hint = "Search icons...";
         searchOpts.selectAllOnFocus = true;
+        // While the search box has the caret the arrows drive the grid highlight; Left / Right only once a cell
+        // is highlighted or with nothing typed, otherwise they edit the query. With the grid's own buttons
+        // focused, ImGui's navigation moves between them.
+        const ImGuiID searchId = ::ImGui::GetID("##iconsearch");
+        const bool typing = ::ImGui::GetActiveID() == searchId;
+        const unsigned int arrows = typing ? ReadGridArrows(selected_ >= 0 || search_.empty()) : 0u;
+        const CaretHold caret(
+            searchId, (arrows & (ArrowBit(SmatchetIconGridStep::Left) | ArrowBit(SmatchetIconGridStep::Right))) != 0u);
         const bool searchEnter = SmatchetInput::Text("##iconsearch", search_, searchOpts).enterCommitted;
+        caret.Restore();
+        if (::ImGui::IsItemActive()) {
+            // Up / Down stay with the field and the grid highlight instead of moving focus into the grid.
+            ::ImGui::GetCurrentContext()->ActiveIdUsingNavDirMask |= (1 << ImGuiDir_Up) | (1 << ImGuiDir_Down);
+        }
 
         const bool fa = SmatchetAreFaIconsLoaded();
         ImGui::BeginChild("##icongrid", ImVec2(0.0f, -ImGui::GetFrameHeightWithSpacing()), true);
@@ -111,8 +187,13 @@ bool SmatchetIconPickerUi::Draw(std::string& outName, std::string& outGlyph) {
             (std::max)(1, static_cast<int>((avail + style.ItemSpacing.x) / (cell + style.ItemSpacing.x)));
         const int rowCount = (static_cast<int>(matches.size()) + perRow - 1) / perRow;
 
+        const bool moved = moveSelection(perRow, arrows);
+
         ImGuiListClipper clipper;
         clipper.Begin(rowCount, cell + style.ItemSpacing.y);
+        if (moved && selected_ >= 0) {
+            clipper.IncludeItemByIndex(selected_ / perRow);
+        }
         while (clipper.Step()) {
             for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
                 for (int colN = 0; colN < perRow; ++colN) {
@@ -134,7 +215,15 @@ bool SmatchetIconPickerUi::Draw(std::string& outName, std::string& outGlyph) {
                         picked = true;
                         ImGui::CloseCurrentPopup();
                     }
-                    if (ImGui::IsItemHovered()) {
+                    if (mi == selected_) {
+                        ::ImGui::GetWindowDrawList()->AddRect(::ImGui::GetItemRectMin(), ::ImGui::GetItemRectMax(),
+                                                              ::ImGui::GetColorU32(ImGuiCol_NavCursor),
+                                                              style.FrameRounding, 0, 2.0f);
+                        if (moved) {
+                            ::ImGui::ScrollToItem(ImGuiScrollFlags_KeepVisibleEdgeY);
+                        }
+                    }
+                    if (ImGui::IsItemHovered() || (mi == selected_ && typing)) {
                         ::ImGui::SetTooltip("%s", e.Name);
                     }
                     ImGui::PopID();
@@ -144,8 +233,8 @@ bool SmatchetIconPickerUi::Draw(std::string& outName, std::string& outGlyph) {
         clipper.End();
         ImGui::EndChild();
 
-        if (!picked && searchEnter && matches.size() == 1) {
-            const SmatchetToolbarIconEntry& e = catalog[matches[0]];
+        if (!picked && searchEnter && (selected_ >= 0 || matches.size() == 1)) {
+            const SmatchetToolbarIconEntry& e = catalog[matches[selected_ >= 0 ? selected_ : 0]];
             outName = e.Name;
             outGlyph = e.Glyph;
             picked = true;

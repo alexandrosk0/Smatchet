@@ -82,6 +82,11 @@ class ITrackerCollaboration {
             TrackerErrorInvalidRequest("FetchUsersByAccountIds is not supported by this backend."));
     }
 
+    /// True when a mention token (`[@Display Name](mention:<id>)`) in a description or comment sent through this
+    /// backend becomes a real mention, and SearchUsersByQuery returns ids valid for it. Optional backend feature,
+    /// so a capability flag that defaults to false (precedent: ITrackerFieldCatalog::SupportsIssueTransitions).
+    virtual bool SupportsMentions() const { return false; }
+
     virtual TrackerError AddWorklog(const TrackerConfig& /*cfg*/, const std::string& /*issueKey*/,
                                     const std::string& /*timeSpent*/, const std::string& /*timeRemaining*/,
                                     const std::string& /*adjustEstimate*/, const std::string& /*workDescription*/,

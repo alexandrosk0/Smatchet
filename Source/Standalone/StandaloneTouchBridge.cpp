@@ -163,6 +163,7 @@ void InstallStandaloneInputBridges(GLFWwindow* window) {
     glfwSetCursorPosCallback(window, TouchBridgeCursorPos);
     glfwSetMouseButtonCallback(window, TouchBridgeMouseButton);
     glfwSetCursorEnterCallback(window, TouchBridgeCursorEnter);
+    boot_detail::InstallFileDrop(window); // OLE drop target: drop zones outline while a file is dragged over
 
     TouchInputRouter* router = TouchInputRouter::ForContext(ImGui::GetCurrentContext());
     if (router != nullptr) {
@@ -180,6 +181,7 @@ void UninstallStandaloneInputBridges(GLFWwindow* window) {
         router->SetGesturesEnabledChangedCallback(nullptr);
     }
     SyncTabletPressAndHold(window, false); // Win32: remove window properties before the window goes
+    boot_detail::RemoveFileDrop(window);   // revoke the OLE drop target before the window goes
     g_propertySet = false;
     g_touchActive = false;
 }

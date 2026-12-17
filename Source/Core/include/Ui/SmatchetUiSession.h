@@ -36,9 +36,11 @@
 #include "AsyncLoadGatePure.h"       // LaunchIntoSlot / TakeFromSlot for the cached-projects read
 #include "Sync/PendingOverlayPure.h" // PendingOverlay (the grid's pending-edit cue)
 #include "Ui/CachedProjectsPure.h"   // RemoveForgottenProjects (a stale read must not resurrect a Forget)
+#include "Ui/ActionKeysPure.h"       // KeyboardStamp (which window had the keyboard on the last frame)
 #include "Ui/BulkFieldEditPure.h"    // BulkFieldEditJob (the bulk field-edit jobs of this session)
-#include "Ui/DialogScopeState.h"     // the keyboard state of the bulk confirm dialog
+#include "Ui/DialogScopeState.h"     // the keyboard state of the bulk confirm dialog and the bulk picker
 #include "Ui/GridUndoPure.h"         // History (the grid's undoable cell writes)
+#include "Ui/LinkGestureSession.h"   // Session (the Jira link gesture's stages and first-fetch watches)
 #include "SmatchetFocusRequest.h"
 #include "SmatchetWindowExpand.h"
 #if defined(SMATCHET_WITH_AI)
@@ -147,9 +149,12 @@ struct PendingFieldEdit {
     /// edit. The commit result folds back into the job, and the row reports through the job's summary toast
     /// instead of one toast per row. Never persisted: an offline-queue replay reports through the replay path.
     std::uint64_t BulkJobId = 0;
-    /// True for the inverse edit an undo queues: its commit pushes no history entry and no second undo toast, and
-    /// its success toast reads "Undone". Never persisted.
+    /// True for the inverse edit an undo queues: its commit pushes no second undo toast, and its success toast reads
+    /// "Undone". Never persisted.
     bool IsUndo = false;
+    /// True for the edit a redo queues: its success toast reads "Redone" and offers Undo. Never persisted. Neither
+    /// an undo's nor a redo's edit ends the pane's redo chain.
+    bool IsRedo = false;
     /// The grid undo history entry (UiDrawSession::gridUndo) this edit belongs to; 0 = not recorded. Stamped when the
     /// entry is pushed so the commit result finds it (an empty display after a clear cannot serve as the marker).
     std::uint64_t UndoEntryId = 0;
@@ -175,6 +180,8 @@ struct BulkEditPopupRequest {
     std::vector<std::string> Picked;           ///< multi-value fields: the ticked option ids
     std::vector<std::string> PendingValues;    ///< the values waiting for the confirm step
     bool Clear = false;                        ///< the pending apply clears the field
+    std::string FreeText;                      ///< date / text / number / duration fields: the typed value ("" clears)
+    smatchet::ui::DialogScopeState Scope;      ///< the picker dialog's keyboard state (Esc cancels, the caret returns)
     std::vector<std::string> LabelSuggestions; ///< labels fields: every label seen in the pane's tickets
     /// The status field only: one transitions query per row the job will touch, taken when the popup opens (project,
     /// issue type and current status of the row), so the picker offers the moves every one of them allows.
@@ -204,8 +211,9 @@ struct PendingBulkConfirm {
     bool OpenPending = false; ///< the dialog was just requested: open it on the next draw
     std::string PaneId;
     std::vector<smatchet::grid::bulk::BulkColumnWrite> Columns;
-    int ToWrite = 0; ///< cells that will be written, as of the request
-    int Skipped = 0; ///< cells that will be left alone, as of the request
+    int ToWrite = 0;     ///< cells that will be written, as of the request
+    int Skipped = 0;     ///< cells that will be left alone, as of the request
+    int NotUndoable = 0; ///< cells whose old value Ctrl+Z could not write back
     smatchet::ui::DialogScopeState Scope;
 };
 
@@ -296,6 +304,7 @@ struct GridUndoContext {
     TrackerField Field;
     AppController* App =
         nullptr; ///< the controller that made the edit; the bulk summary toast's Undo needs it (non-owning)
+    std::uint64_t ToastUndoId = 0; ///< the live toast's Undo button for this entry (0 = none); taken off with it
 };
 
 /// Reusable JQL/filter editor state — buffer + autocomplete bookkeeping for one
@@ -477,10 +486,6 @@ struct UiDrawSession {
     std::vector<char> conflictResolveBuf;
     std::string conflictResolveError; ///< Re-queue failure displayed without discarding the edited value.
 
-    /// Inline Command Palette input field rendered in the main menu-bar strip.
-    /// Mirrors VS Code Quick Input — typing pre-fills the existing palette modal.
-    char paletteInlineBuf[256] = {};
-
     /// Pending appearance change that requires a full window-layout reset (Panel Position /
     /// Move Primary Side Bar — the targeted DockBuilder re-dock stays deferred). The menu
     /// item latches the request; a confirm modal applies or discards it, so the user's
@@ -499,6 +504,8 @@ struct UiDrawSession {
     /// Selected Preferences category (left nav rail / narrow-width combo).
     /// Persists across frames; defaults to Tracker.
     PreferencesCategory preferencesCategory = PreferencesCategory::Tracker;
+    /// Jira site host whose Tracker row Preferences brings into view once ("" when none); in memory only.
+    std::string preferencesRevealJiraHost;
     /// Settings-search box atop the Preferences window (UX critique M4). The query
     /// feeds prefsFilter, which hides non-matching widgets in place across every
     /// category — no jump chips, no per-tab keyword index.
@@ -1004,9 +1011,28 @@ struct UiDrawSession {
     /// "unsaved" state is the derived ViewDraftHasUnsavedEdits(viewDraft, *activeView)
     /// compare, computed fresh every frame, never stored.
     bool viewsDirty = false;
+    /// Frame-counted requests from the view.save_active / view.save_as_new / view.dashboard.* commands (the
+    /// app-wide action keys, Ui/ActionKeysPure.h). The window that owns the action (the unsaved-query strip,
+    /// the Views dashboard) consumes its request the frame it draws; SmatchetUI::dispatchKeybindings counts
+    /// the rest down once a frame, so a request whose window is not drawn dies in a few frames instead of
+    /// firing when that window next opens. Commands set kActionRequestFrames; 0 is no request.
+    static constexpr int kActionRequestFrames = 3;
+    int viewSaveRequestFrames = 0;
+    int viewSaveAsRequestFrames = 0;
+    int viewsDashboardNewRequestFrames = 0;
+    int viewsDashboardApplyRequestFrames = 0;
+    /// The last frame the Views dashboard window, and the Scripts & Actions window, had the keyboard.
+    /// Dispatch runs before any window draws, so it reads these a frame late (KeyboardStamp::HeldAt).
+    smatchet::ui::KeyboardStamp viewsDashboardKeyboard;
+    smatchet::ui::KeyboardStamp scriptsKeyboard;
     int viewsKeyboardReorderRow = -1;
     // Sidebar search filter for the saved-views list.
     char viewsSidebarSearchBuf[128]{};
+    // Row of that list the Up/Down keys in the search box highlight (-1: none). An index into the listed rows,
+    // so a new search drops it (INPUT_UX_AUDIT.md #65).
+    int viewsSidebarHighlight = -1;
+    // One-shot: the highlight just moved, so bring its row into view this frame (every frame would fight the wheel).
+    bool viewsSidebarScrollToHighlight = false;
     // Modal state: discard-changes confirm when switching views, delete-view confirm,
     // and the "rename inline" buffer for the editor title.
     bool viewsShowDiscardConfirm = false;
@@ -1178,6 +1204,13 @@ struct UiDrawSession {
     /// request applied AFTER the pane loop (gridPanes never mutates mid-iteration).
     /// sourceId.empty() = no request; see PaneAddRequest for field semantics.
     PaneAddRequest paneAddRequest;
+    /// Id of the pane the last applied PaneAddRequest created ("" when none was made); the link gesture reads it.
+    std::string lastPaneAddCreatedId;
+    /// The Jira link gesture (paste or drop of issue links): its stage, plan, consent and first-fetch watches.
+    smatchet::linkgesture::Session linkGesture;
+    /// Panes closed this session, newest last, at most kClosedPaneStackCap. `pane.reopen` pops one. Filled by
+    /// the host after the close sweep (ApplyPaneAddAndCloseRequests); never persisted.
+    std::vector<ClosedPaneDescriptor> closedPaneStack;
     /// Set by the pane-window host (RAII) to the pane currently being drawn so
     /// shared grid helpers (header toolbar, cell support, new-issue draft) reach
     /// the CURRENT pane through `pane()` without signature churn. Null outside

@@ -1,10 +1,12 @@
 #ifndef SMATCHET_UI_GRID_UNDO_PURE_H
 #define SMATCHET_UI_GRID_UNDO_PURE_H
 
-// Pure undo history for grid cell writes (docs/plans/shipped/input-ux-w3-grid-spreadsheet.md, slice S3).
+// Pure undo / redo history for grid cell writes (docs/plans/shipped/input-ux-w3-grid-spreadsheet.md, slice S3).
 // Header-only, no ImGui, C++14. The edit pipeline pushes one Entry per grid write (a single edit) or per bulk job
 // (one Entry, one CellChange per row sent), the commit results mark each change Landed or Failed, and an undo
-// takes the entry and queues Inverse(entry) as ordinary edits. In memory only, bounded, UI thread only.
+// takes the entry and queues Inverse(entry) as ordinary edits. That inverse is recorded on the redo stack, so a
+// redo is an undo of the undo. Entries one key press recorded share a group and are taken together. In memory only,
+// bounded, UI thread only.
 
 #include <cstddef>
 #include <cstdint>
@@ -36,48 +38,67 @@ struct Entry {
     std::string PaneId;
     std::vector<CellChange> Changes;
     std::uint64_t BulkJobId = 0;
+    std::uint64_t GroupId = 0; // entries one command recorded (a clear or paste over columns); 0 = on its own
 };
 
-// The oldest entry is dropped past this.
+// Undo holds what Ctrl+Z takes back, Redo what Ctrl+Y puts back.
+enum class Stack { Undo, Redo };
+
+// The oldest entry of a stack is dropped past this.
 constexpr std::size_t kMaxEntries = 50;
 
 class History {
   public:
-    // Returns the entry id (stamped on the entry; ids start at 1 and never repeat).
-    std::uint64_t Push(Entry e) {
+    // Returns the entry id (stamped on the entry; ids start at 1 and never repeat across both stacks). A push
+    // between BeginGroup and EndGroup joins that group.
+    std::uint64_t Push(Entry e, Stack stack = Stack::Undo) {
         e.Id = ++m_lastId;
+        e.GroupId = m_openGroup;
         const std::uint64_t id = e.Id;
-        m_entries.push_back(std::move(e));
-        if (m_entries.size() > kMaxEntries) {
-            m_entries.erase(m_entries.begin());
+        std::vector<Entry>& entries = Entries(stack);
+        entries.push_back(std::move(e));
+        if (entries.size() > kMaxEntries) {
+            entries.erase(entries.begin());
         }
         return id;
     }
+
+    // Everything pushed until EndGroup is one step for Ctrl+Z / Ctrl+Y. Groups do not nest.
+    void BeginGroup() { m_openGroup = ++m_lastGroup; }
+    void EndGroup() { m_openGroup = 0; }
 
     // A commit result for one change of entry `id`: Landed records the display value after the local apply.
     // Unknown entry or change: no-op, false.
     bool MarkLanded(std::uint64_t id, const std::string& issueId, const std::string& fieldId,
                     const std::string& afterDisplay) {
-        CellChange* c = FindChange(id, issueId, fieldId);
-        if (c == nullptr) {
+        std::vector<Entry>* entries = nullptr;
+        std::size_t at = 0;
+        if (!Locate(id, entries, at)) {
             return false;
         }
-        c->State = ChangeState::Landed;
-        c->AfterDisplay = afterDisplay;
-        return true;
+        for (CellChange& c : (*entries)[at].Changes) {
+            if (c.IssueId == issueId && c.FieldId == fieldId) {
+                c.State = ChangeState::Landed;
+                c.AfterDisplay = afterDisplay;
+                return true;
+            }
+        }
+        return false;
     }
 
     // Failed drops that change; an entry left with no change is removed.
     bool MarkFailed(std::uint64_t id, const std::string& issueId, const std::string& fieldId) {
-        const std::vector<Entry>::iterator e = FindEntry(id);
-        if (e == m_entries.end()) {
+        std::vector<Entry>* entries = nullptr;
+        std::size_t at = 0;
+        if (!Locate(id, entries, at)) {
             return false;
         }
-        for (std::vector<CellChange>::iterator c = e->Changes.begin(); c != e->Changes.end(); ++c) {
+        std::vector<CellChange>& changes = (*entries)[at].Changes;
+        for (std::vector<CellChange>::iterator c = changes.begin(); c != changes.end(); ++c) {
             if (c->IssueId == issueId && c->FieldId == fieldId) {
-                e->Changes.erase(c);
-                if (e->Changes.empty()) {
-                    m_entries.erase(e);
+                changes.erase(c);
+                if (changes.empty()) {
+                    entries->erase(entries->begin() + static_cast<std::ptrdiff_t>(at));
                 }
                 return true;
             }
@@ -85,97 +106,168 @@ class History {
         return false;
     }
 
-    // Removes one entry (the toast's Undo button).
+    // Removes one entry (the toast's Undo button). Its group mates stay: TakeMate takes them.
     bool Take(std::uint64_t id, Entry& out) {
-        const std::vector<Entry>::iterator e = FindEntry(id);
-        if (e == m_entries.end()) {
+        std::vector<Entry>* entries = nullptr;
+        std::size_t at = 0;
+        if (!Locate(id, entries, at)) {
             return false;
         }
-        out = std::move(*e);
-        m_entries.erase(e);
+        out = std::move((*entries)[at]);
+        entries->erase(entries->begin() + static_cast<std::ptrdiff_t>(at));
         return true;
     }
 
-    // Grid Ctrl+Z: the pane's newest entry. One that still has a Pending change is NOT taken, so the caller can say
-    // "still saving" and keep it (an undo issued before the save lands would invert nothing).
+    // Grid Ctrl+Z (Ctrl+Y with Stack::Redo): the pane's newest entry. Nothing is taken while it, or a group mate,
+    // still has a Pending change, so the caller can say "still saving" and keep them (an undo issued before the save
+    // lands would invert nothing).
     enum class TakeResult { Taken, StillSaving, Empty };
-    TakeResult TakeNewest(const std::string& paneId, Entry& out) {
-        for (std::size_t n = m_entries.size(); n > 0; --n) {
-            Entry& e = m_entries[n - 1];
+    TakeResult TakeNewest(const std::string& paneId, Entry& out, Stack stack = Stack::Undo) {
+        std::vector<Entry>& entries = Entries(stack);
+        for (std::size_t n = entries.size(); n > 0; --n) {
+            const Entry& e = entries[n - 1];
             if (e.PaneId != paneId) {
                 continue;
             }
-            for (std::size_t i = 0; i < e.Changes.size(); ++i) {
-                if (e.Changes[i].State == ChangeState::Pending) {
-                    return TakeResult::StillSaving;
-                }
+            if (IsPending(e) || GroupPending(e.GroupId, stack)) {
+                return TakeResult::StillSaving;
             }
-            out = std::move(e);
-            m_entries.erase(m_entries.begin() + static_cast<std::ptrdiff_t>(n - 1));
+            out = std::move(entries[n - 1]);
+            entries.erase(entries.begin() + static_cast<std::ptrdiff_t>(n - 1));
             return TakeResult::Taken;
         }
         return TakeResult::Empty;
     }
 
-    // The pane's newest entry, in whatever state its changes are (the context menu names it); null when there is none.
+    // The newest remaining entry of a group; false once the group is empty, and for group 0.
+    bool TakeMate(std::uint64_t groupId, Entry& out, Stack stack = Stack::Undo) {
+        std::vector<Entry>& entries = Entries(stack);
+        for (std::size_t n = entries.size(); groupId != 0 && n > 0; --n) {
+            if (entries[n - 1].GroupId == groupId) {
+                out = std::move(entries[n - 1]);
+                entries.erase(entries.begin() + static_cast<std::ptrdiff_t>(n - 1));
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // True while any entry of the group has a change that has not landed.
+    bool GroupPending(std::uint64_t groupId, Stack stack = Stack::Undo) const {
+        const std::vector<Entry>& entries = Entries(stack);
+        for (std::size_t i = 0; groupId != 0 && i < entries.size(); ++i) {
+            if (entries[i].GroupId == groupId && IsPending(entries[i])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // The group of an entry still in the history; 0 when it has none or is gone.
+    std::uint64_t GroupOf(std::uint64_t id) const {
+        const Entry* e = Find(id);
+        return e == nullptr ? 0 : e->GroupId;
+    }
+
+    // The pane's newest undo entry, in whatever state its changes are (the context menu names it); null when none.
     const Entry* PeekNewest(const std::string& paneId) const {
-        for (std::size_t n = m_entries.size(); n > 0; --n) {
-            if (m_entries[n - 1].PaneId == paneId) {
-                return &m_entries[n - 1];
+        for (std::size_t n = m_undo.size(); n > 0; --n) {
+            if (m_undo[n - 1].PaneId == paneId) {
+                return &m_undo[n - 1];
             }
         }
         return nullptr;
     }
 
-    // Removes every entry of `paneId` for which `stale(entry)` is true. Another pane's entries are not offered to it.
-    // `stale` sees each offered entry once and may update what the caller keeps beside it.
+    // A new edit in a pane ends its redo chain.
+    void ClearRedo(const std::string& paneId) {
+        for (std::vector<Entry>::iterator e = m_redo.begin(); e != m_redo.end();) {
+            e = e->PaneId == paneId ? m_redo.erase(e) : e + 1;
+        }
+    }
+
+    // Removes every entry of `paneId`, on both stacks, for which `stale(entry)` is true. Another pane's entries are
+    // not offered to it. `stale` sees each offered entry once and may update what the caller keeps beside it.
     template <typename Stale> void DropIf(const std::string& paneId, Stale stale) {
-        for (std::vector<Entry>::iterator e = m_entries.begin(); e != m_entries.end();) {
+        DropFrom(m_undo, paneId, stale);
+        DropFrom(m_redo, paneId, stale);
+    }
+
+    // True when `paneId` has an entry on `stack` (whatever state its changes are in): the Edit menu's Undo / Redo
+    // are on exactly then, and a click on one still saving says so instead of acting.
+    bool Has(const std::string& paneId, Stack stack) const {
+        const std::vector<Entry>& entries = Entries(stack);
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+            if (entries[i].PaneId == paneId) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Entries on the undo stack, and on the redo stack.
+    std::size_t Size() const { return m_undo.size(); }
+    std::size_t RedoSize() const { return m_redo.size(); }
+
+    // True when `id` is still in the history, on either stack (the toast's Undo checks before it acts).
+    bool Contains(std::uint64_t id) const { return Find(id) != nullptr; }
+
+  private:
+    std::vector<Entry>& Entries(Stack stack) { return stack == Stack::Undo ? m_undo : m_redo; }
+    const std::vector<Entry>& Entries(Stack stack) const { return stack == Stack::Undo ? m_undo : m_redo; }
+
+    static bool IsPending(const Entry& e) {
+        for (std::size_t i = 0; i < e.Changes.size(); ++i) {
+            if (e.Changes[i].State == ChangeState::Pending) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    template <typename Stale>
+    static void DropFrom(std::vector<Entry>& entries, const std::string& paneId, Stale& stale) {
+        for (std::vector<Entry>::iterator e = entries.begin(); e != entries.end();) {
             if (e->PaneId == paneId && stale(static_cast<const Entry&>(*e))) {
-                e = m_entries.erase(e);
+                e = entries.erase(e);
             } else {
                 ++e;
             }
         }
     }
 
-    std::size_t Size() const { return m_entries.size(); }
-
-    // True when `id` is still in the history (the toast's Undo checks before it acts).
-    bool Contains(std::uint64_t id) const {
-        for (std::size_t i = 0; i < m_entries.size(); ++i) {
-            if (m_entries[i].Id == id) {
-                return true;
+    const Entry* Find(std::uint64_t id) const {
+        for (std::size_t i = 0; i < m_undo.size(); ++i) {
+            if (m_undo[i].Id == id) {
+                return &m_undo[i];
             }
         }
-        return false;
-    }
-
-  private:
-    std::vector<Entry>::iterator FindEntry(std::uint64_t id) {
-        for (std::vector<Entry>::iterator e = m_entries.begin(); e != m_entries.end(); ++e) {
-            if (e->Id == id) {
-                return e;
-            }
-        }
-        return m_entries.end();
-    }
-
-    CellChange* FindChange(std::uint64_t id, const std::string& issueId, const std::string& fieldId) {
-        const std::vector<Entry>::iterator e = FindEntry(id);
-        if (e == m_entries.end()) {
-            return nullptr;
-        }
-        for (std::size_t i = 0; i < e->Changes.size(); ++i) {
-            if (e->Changes[i].IssueId == issueId && e->Changes[i].FieldId == fieldId) {
-                return &e->Changes[i];
+        for (std::size_t i = 0; i < m_redo.size(); ++i) {
+            if (m_redo[i].Id == id) {
+                return &m_redo[i];
             }
         }
         return nullptr;
     }
 
-    std::vector<Entry> m_entries; // oldest first
+    bool Locate(std::uint64_t id, std::vector<Entry>*& entries, std::size_t& at) {
+        for (std::vector<Entry>* list : {&m_undo, &m_redo}) {
+            for (std::size_t i = 0; i < list->size(); ++i) {
+                if ((*list)[i].Id == id) {
+                    entries = list;
+                    at = i;
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    std::vector<Entry> m_undo; // oldest first
+    std::vector<Entry> m_redo; // oldest first
     std::uint64_t m_lastId = 0;
+    std::uint64_t m_lastGroup = 0;
+    std::uint64_t m_openGroup = 0;
 };
 
 // What became of the pane an entry's write went through, by comparing the target latched at edit time with the

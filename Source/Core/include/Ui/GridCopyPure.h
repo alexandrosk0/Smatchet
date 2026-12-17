@@ -43,6 +43,18 @@ inline std::vector<std::size_t> ResolveGridRowsToTicketIndices(const std::set<in
     return out;
 }
 
+/// `lines` joined with '\n' and no trailing newline: the clipboard text of several copied keys or links.
+inline std::string JoinLines(const std::vector<std::string>& lines) {
+    std::string out;
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        if (i != 0) {
+            out.push_back('\n');
+        }
+        out += lines[i];
+    }
+    return out;
+}
+
 /// Comma-join of each cell for the clipboard: tabs become spaces, the cell is formula-guarded
 /// (GuardSpreadsheetFormula: tracker text that starts like a formula is pasted as text) and then RFC
 /// 4180-quoted (CsvEscapeField); terminated with '\n' (LF, not CRLF, line endings — spreadsheets and

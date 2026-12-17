@@ -118,6 +118,7 @@ shortcuts** section of the editor:
 | `Ctrl+M`, then `Z` | Toggle Zen mode |
 | `Esc` `Esc` | Exit Zen mode |
 | `Up` / `Down` / `Enter` / `Esc` | Command-palette navigation (see below) |
+| `Up` / `Down`, then `Enter` | Views sidebar search: pick a view and open it (see below) |
 
 These are multi-key or modal-local and are out of scope for v1 rebinding.
 
@@ -129,6 +130,22 @@ the search box throughout. `Enter` runs the highlighted command; a destructive o
 A command that needs arguments replaces the search box with a short form: a value from a
 fixed set is picked from a list, `Enter` runs it once every required value is filled in,
 and `Esc` goes back to the command list (with a list open, `Esc` closes the list first).
+
+The command box in the menu bar is a launcher: a click on it (or `Ctrl+Shift+P`) opens the
+palette, and the typing goes into the palette's own search box. The bar has no text field
+of its own, so the query is only ever in one place.
+
+**Switch to View...** (`view.switcher`; in the palette, and under **Windows**) opens the
+palette on your saved views, listed and matched by name. `Enter` switches to the highlighted
+one through `view.activate`, the command the CLI, MCP and Lua switch with by id. With edits
+in the Views editor that you have not applied, it asks "Discard changes?" first, as a click
+in the views sidebar does. It ships with no default key; bind one in Preferences.
+`Ctrl+PageDown` / `Ctrl+PageUp` (`view.next` / `view.previous`) step through the views in
+the same order, and the grid header's view picker has a search row of its own.
+
+In the **Views** sidebar's search box, `Up` and `Down` pick a view (wrapping at the ends;
+the caret stays in the box) and `Enter` opens it. With no view picked, `Enter` opens the
+first view the search lists, and with nothing typed it does nothing. Typing drops the pick.
 
 The **Preferences** window has fixed keys of its own, active only while it has
 keyboard focus:
@@ -160,6 +177,7 @@ focus:
 | Long-text editor | `Ctrl+Enter` | Save |
 | Long-text editor | `Esc` | Cancel, also with the caret in the text (asks before discarding unsaved changes). Unsaved changes are kept per issue and field, and come back when the editor opens on it again (**Use saved text** drops them) |
 | Long-text editor | `Ctrl+P` | Cycle Edit / Split / Preview |
+| New Issue row / Quick Create description | `Ctrl+P` | Show the rendered preview in place of the box, and back (caret and text kept) |
 | Assistant | `Esc` while a reply is coming in | Stop the reply. The message box keeps the caret and what you typed |
 | Assistant | `Esc` in the message box | Leave the box, keeping the text, and go back to where you were |
 | Offline queue | `Enter` on a **Conflict** (or **Held**) row | Open the merge-conflict resolver |
@@ -172,7 +190,7 @@ focus:
 | Quick Create | `Enter` in **Summary**, or `Ctrl+Enter` | Create the issue. With no summary or no project, the popup says which is missing (so does the disabled **Create** button on hover) |
 | Quick Create | `Esc` | Close at once when nothing is typed; otherwise ask before discarding |
 | Report a bug | `Ctrl+Enter` | Submit |
-| Views dashboard | `Enter` in the views search box | Open the first view listed (the best match); with nothing typed, nothing happens. The tooltip over the box and the grid header's view selector name the `view.next` / `view.previous` keys |
+| Views dashboard | `Up` / `Down`, then `Enter` in the views search box | `Up` / `Down` pick a view; `Enter` opens it, or with none picked the first view listed (the best match); with nothing typed and none picked, nothing happens. The tooltip over the box and the grid header's view selector name the `view.next` / `view.previous` keys |
 | Annotate | `Ctrl+Enter` in the callstack box | Process |
 | Scripts & Actions | `Ctrl+Enter` or `F5` | Run the open script (the row's **Run** / **Run on selected** button) |
 | Scripts & Actions editor | Type two or more letters of a name, or `Ctrl+Space` | Open the suggestion list under the caret. It matches letters in order (`tstr` finds `tostring`) and lists names that contain what you typed first. While it is open: `Up` / `Down` move (and wrap), `Tab` inserts the highlighted name, `Enter` inserts it only after you moved with `Up` / `Down` (otherwise it starts a new line), `Esc` closes it until the next word. `Shift`+arrows, `Shift+Tab` and `Ctrl`+key chords stay the editor's own |
@@ -194,8 +212,8 @@ lose it. Sending, saving or choosing **Discard** erases it.
 A confirmed action can be taken back from its notification for a few seconds: clearing
 the Assistant conversation, deleting a view, or discarding a conflicted edit in the
 offline queue. The notification has an **Undo**
-button, and `Ctrl+Z` does the same while no text field has the caret and no dialog is
-open. Dismissing the notification, or letting it go, makes the action final. Clear is
+button, and `Ctrl+Z` does the same while no text field has the caret, no dialog is
+open and no grid pane has the keyboard (a focused grid's `Ctrl+Z` undoes its own edits). Dismissing the notification, or letting it go, makes the action final. Clear is
 unavailable while a reply is coming in.
 
 Dragging a side bar or the bottom panel into the edge of the window shows "release to hide";
@@ -227,15 +245,19 @@ replaces something, or if it is a consent prompt. Otherwise it is on the action
 (**Save & switch**, **Save & Sync**, **Save**). So pressing `Enter` straight away never
 deletes anything. A destructive action button is red.
 
-The **Pick Icon** dialog opens with the caret in its search box. `Enter` picks the icon
-when exactly one matches, and `Esc` closes it.
+The **Pick Icon** dialog opens with the caret in its search box. `Up` / `Down` highlight an icon in
+the grid, and `Left` / `Right` move the highlight once one is up (or while nothing is typed). `Enter`
+picks the highlighted icon, or the only match, and `Esc` closes it.
 
 **About**, **Update Available**, the Annotate assignee and Jira user profile windows, the
 bulk-import project picker and the date-time picker close on `Esc`. About and the Annotate
 windows open with the keyboard on **Close**. **Update Available** opens on **Later**: it can
 appear while you type, so pressing `Enter` straight away installs nothing and skips nothing.
-**Customize Toolbar** opens with the keyboard on its button list, and **Add command** or
-**Add Lua** puts the caret in the new button's first field.
+**Customize Toolbar** opens with the keyboard on its button list. **Add command** opens the
+command list with the caret in its filter (type, `Up` / `Down`, `Enter`; `Esc` closes only the
+list), and **Add Lua** puts the caret in the new button's first field. **Pick a command...**
+opens the same list for a button that already exists, and **Add shortcut for a command...**
+in Preferences works the same way.
 
 When the last open dialog, or the command palette, closes, the caret goes back to the text
 field that had it before, with the text and the cursor as you left them. That includes a
@@ -269,6 +291,32 @@ window. Where a dialog's row in the tables above differs, the row describes what
   and the combo is one typing can produce. While a modal dialog is open they do nothing, except
   the zoom shortcuts, **Full Screen** and the list and divider keys (see **Confirm dialogs** above).
 
+## App-wide action keys
+
+The keys a browser or a spreadsheet trains you on. Each one is a command with a default binding, so it
+shows in the menus, the palette and the editor, and you can rebind or clear it.
+
+| Keys | Does | Acts when |
+|---|---|---|
+| `F5`, `Ctrl+R` | Refresh the view: re-run its query and download the tickets that changed | Anywhere, also while you type. Not `F5` alone while **Scripts & Actions** has the keyboard: it is that window's **Run** key. `Ctrl+R` refreshes there too |
+| `Ctrl+Shift+R`, `Ctrl+F5` | Refresh the view and download every ticket again (the **Refresh** button's `Shift`+click) | Anywhere |
+| `Ctrl+N` | New issue: the **+ New Issue** draft row in the focused grid pane | Anywhere. In read-only mode it says so and does nothing |
+| `Ctrl+S` | Save the view's unsaved query change (the strip's **Save** button) | A grid pane has the keyboard and the "Query changed but not saved" strip shows |
+| `Ctrl+Shift+S` | Open **Save view as new** for that change (the strip's **Save as new...** button) | Same |
+| `Ctrl+Enter` | **Apply & Sync** in the Views dashboard | The Views dashboard has the keyboard |
+| `Alt+N` | Create a new view in the Views dashboard | The Views dashboard has the keyboard and no text field has the caret |
+| `Ctrl+K`, `Ctrl+Shift+P` | Open the command palette | Anywhere |
+| `Ctrl+Shift+V` | Paste as plain text (the same as `Ctrl+V`: every Smatchet field is plain text) | In a text field. It is no longer a shortcut for **Open View...** |
+
+None of them runs while a dialog is open. `Ctrl+S` does nothing in Preferences, whose own `Ctrl+S` keeps
+saving there, and nothing in the Views dashboard, which saves with its own **Save** and **Apply & Sync**.
+The same commands run from the menus (**File → New Issue / Save View / Save View as New...**, **View →
+Refresh View / Refresh View (Full Download)**), the palette, the CLI, MCP and Lua (`issue.new_draft`,
+`view.save_active`, `view.save_as_new`, `view.refresh_active` with `full`, `view.dashboard.new_view`,
+`view.dashboard.apply`). The save and dashboard commands refuse, with a message, when there is nothing for
+them to act on. Not bound on purpose: a bare `c` for a new issue (in the grid a typed letter starts editing
+the cell) and `Ctrl+L` for the search box (`Ctrl+F` already does that).
+
 ## Default bindings
 
 | Action | Default | Command id |
@@ -286,7 +334,7 @@ window. Where a dialog's row in the tables above differs, the row describes what
 | Preferences | `Ctrl+,` | `view.toggle.preferences` |
 | Dock-debug overlay | `Ctrl+Alt+D` | `app.dock_debug.toggle` |
 | Full Screen | `F11` | `app.fullscreen.toggle` |
-| Command Palette | `Ctrl+Shift+P` | `ui.command_palette` |
+| Command Palette | `Ctrl+Shift+P`, `Ctrl+K` | `ui.command_palette` |
 | Report a bug | `Ctrl+Shift+B` | `app.bug_report.open` |
 | Zoom In | `Ctrl+=`, `Ctrl+Shift+=` (i.e. `Ctrl++`), `Ctrl+NumAdd`, `Ctrl+MouseWheelUp` | `ui.zoom.in` |
 | Zoom Out | `Ctrl+-`, `Ctrl+NumSubtract`, `Ctrl+MouseWheelDown` | `ui.zoom.out` |
@@ -302,7 +350,25 @@ window. Where a dialog's row in the tables above differs, the row describes what
 | Search settings | `Ctrl+Shift+,` | `preferences.search.focus` |
 | Next view | `Ctrl+PageDown` | `view.next` |
 | Previous view | `Ctrl+PageUp` | `view.previous` |
+| Close the tab (focused grid pane) | `Ctrl+W`, `Ctrl+F4` | `pane.close` |
+| New tab | `Ctrl+T` | `pane.new` |
+| Next tab | `Ctrl+Tab` | `pane.next` |
+| Previous tab | `Ctrl+Shift+Tab` | `pane.prev` |
+| Go to tab 1 to 8 (in `pane.list` order: the order the tabs were opened, not where you dragged them) | `Ctrl+1` … `Ctrl+8` | `pane.focus` with `index` |
+| Go to the last tab | `Ctrl+9` | `pane.focus` with `last` |
 | Search issues (focused grid pane) | `Ctrl+F`, `/` | `grid.search.focus` |
+| Move the grid column left | `Alt+Left` | `grid.column.move_left` |
+| Move the grid column right | `Alt+Right` | `grid.column.move_right` |
+| Make the grid column narrower | `Alt+-` | `grid.column.narrow` |
+| Make the grid column wider | `Alt+=` | `grid.column.widen` |
+| Edit sort rules (focused grid pane) | `Shift+Alt+S` | `grid.sort.edit` |
+| Refresh the view | `F5`, `Ctrl+R` | `view.refresh_active` |
+| Refresh the view, download everything | `Ctrl+Shift+R`, `Ctrl+F5` | `view.refresh_active` with `full` |
+| New issue | `Ctrl+N` | `issue.new_draft` |
+| Save the view's unsaved query | `Ctrl+S` | `view.save_active` |
+| Save the unsaved query as a new view | `Ctrl+Shift+S` | `view.save_as_new` |
+| New view (Views dashboard) | `Alt+N` | `view.dashboard.new_view` |
+| Apply & Sync (Views dashboard) | `Ctrl+Enter` | `view.dashboard.apply` |
 
 `/` on its own does nothing while you are typing in a field, so it never takes a
 typed slash; `Ctrl+F` works from anywhere.
@@ -352,6 +418,8 @@ The ticket grid keeps one **active cell**, drawn with a focus ring. Click a cell
 | `Up` `Down` `Left` `Right` | Move the active cell one cell. The selection becomes that cell, so `Ctrl+C` copies it. |
 | `Home` / `End` | First / last cell of the row. |
 | `Ctrl+Home` / `Ctrl+End` | First / last cell of the grid. |
+| `Ctrl` + an arrow | Jump to the first / last row of the column, or the first / last cell of the row. |
+| `Ctrl+Space` | Select the active cell's column over every shown row. |
 | `PageUp` / `PageDown` | Move by a screenful of rows. |
 | `Shift` + any of the above | Grow a cell range from where it started. The active cell stays put. |
 | `Shift`+click, or drag between cells | Select a cell range. |
@@ -359,9 +427,14 @@ The ticket grid keeps one **active cell**, drawn with a focus ring. Click a cell
 | `F2` | Edit the active cell, the caret at the end of the value. |
 | `Enter` | Edit the active cell with the value selected, so typing replaces it. |
 | A letter, digit or symbol | Start editing the active cell with that text instead of its value (type-to-edit). On a dropdown cell the character goes into the dropdown's filter. |
-| `Ctrl+Z` | Undo the newest edit made in this grid pane: a cell you saved, or a whole bulk write (each row gets its own old value back). |
+| `Ctrl+Z` | Undo the newest edit made in this grid pane: a cell you saved, or a whole bulk write (each row gets its own old value back). One paste, fill or clear is one step, however many columns it wrote. |
+| `Ctrl+Y` / `Ctrl+Shift+Z` | Redo the edit you undid last. A new edit in the pane ends what can be redone. |
 | `Ctrl+V` | Paste. One copied value goes to the active cell, or to every cell of the selected range. A copied block of cells is laid out from the active cell, rightwards and downwards. |
 | `Ctrl+D` | Fill down: copy the top row of the selected range into the rows below it, column by column. |
+| `Delete` | Clear the selected cells (the range, every column of the selected rows, else the active cell). |
+| `Ctrl+X` | Cut: copy the selection as `Ctrl+C` does, then clear it. |
+
+**The Edit menu** has the same actions for the mouse: **Undo**, **Redo**, **Cut**, **Copy**, **Paste** and **Select All**, each with its key shown. They act on the focused grid pane and run exactly what the key runs. An item is greyed out when its key would do nothing: Undo and Redo with nothing to undo or redo in the pane, Cut and Copy and Paste with no selection or active cell (Copy needs a selection), and Undo, Redo, Cut and Paste in read-only mode. These keys are fixed, so the menu hints do not change when you rebind other shortcuts. **File > Exit** quits (`Alt+F4` does the same; the embedded Unreal overlay has no Exit, only its Close button). Select All lives in Edit only; the Selection menu keeps Clear Selection.
 
 While a text cell is being edited:
 
@@ -374,11 +447,31 @@ While a text cell is being edited:
 
 Moving after a save skips cells you cannot edit (read-only columns and issues), and opens no editor: press `Enter`, `F2` or just type to edit the next cell. With nothing editable that way, the active cell stays. Saving an unchanged value writes nothing and still moves. On a duration cell `Tab` keeps its old behaviour (it leaves the cell and saves), and the picker of a date cell opens on `F2` / `Enter` / typing without taking the typed text.
 
-Every saved grid edit also shows a **Saved** toast with an **Undo** button (about 6 seconds); `Ctrl+Z` presses it while it is up, and after it is gone `Ctrl+Z` on the grid undoes from the pane's last 50 edits. An edit that has not finished saving answers "Still saving" and stays undoable. An undo that finds the field changed meanwhile (by someone else, or by sync) reports a conflict instead of overwriting it. The cell's right-click menu has the same action as "Undo <field> on <issue> (Ctrl+Z)". Dates, cascading fields and option lists the editors write as text are not recorded. A cell whose save the tracker rejected reopens with the value you typed and the tracker's message under it (`Esc` drops it).
+Every saved grid edit also shows a **Saved** toast with an **Undo** button (about 6 seconds); `Ctrl+Z` on the grid undoes this pane's newest edit (the toast's Undo button does the same for its own edit), and never undoes a toast from another pane or window; the 50 newest edits of the pane stay undoable after the toast is gone. An edit that has not finished saving answers "Still saving" and stays undoable. An undo that finds the field changed meanwhile (by someone else, or by sync) reports a conflict instead of overwriting it. The cell's right-click menu has the same action as "Undo <field> on <issue> (Ctrl+Z)". Dates, cascading fields and option lists the editors write as text are not recorded. A cell whose save the tracker rejected reopens with the value you typed and the tracker's message under it (`Esc` drops it).
+
+### Columns and sort rules
+
+`Alt+Left` / `Alt+Right` move the active cell's column one place and `Alt+-` / `Alt+=` make it narrower or wider, while the grid has the keyboard and no text field is open. The first column stays where it is, as it does when the grid scrolls. The new order and width are saved with the view, as a header drag is. The commands also take a `column` argument (`id` or `field:<field id>`) that names a column without an active cell.
+
+`Shift+Alt+S` (or the **Sort By** button) opens the sort rules with the keyboard on the first one. `Up` / `Down` choose a rule, `Alt+Up` / `Alt+Down` change which column sorts first, and `Delete` removes the rule; the keys act only while the cursor is on a rule. **+ Add Sort Rule** opens a list of the other columns: type to find one, then `Enter`. A click on a column header sorts by it, and `Shift`+click adds it to the sort.
 
 The grid scrolls to keep the active cell in view, clear of the header row and the ID column. The active cell, a cell range and a row selection follow their issues: a sync or a re-sort does not drop them (only rows that left the view are dropped), and the active cell also follows its row through a search and comes back when the search is cleared. Typing in the search box still clears a range or row selection, as before. The arrow keys belong to the grid while it has the keyboard, so the generic focus cursor does not move with them.
 
-**Paste, fill down and `Ctrl+Enter`** write through the same path as a bulk "Set ... for N rows": cells you cannot edit and cells that already hold the value are skipped and counted, a column of several rows is one bulk write with one summary toast and one `Ctrl+Z` (a date column is written but has no undo), and a single cell is an ordinary edit. More than 10 cells ask "Apply ...?" first, and nothing is sent until you press Apply. Each pasted cell is read as its column's kind: a name in a dropdown column must be one of its options, a number column takes a number, a date and a duration are read the same tolerant way as when you type them, and text that does not fit is skipped, never written as raw text. One paste writes at most 2,000 cells; the rest are counted as skipped. Rich-text columns (Description) and the ID column take no paste. `Ctrl+C` in the grid and `Ctrl+V` back round-trip for text, numbers, durations, dropdown values and dates. Columns whose choices load on demand (people, for one) are skipped by a paste, and text that held a tab or a line break is copied flattened. A date copied from somewhere else must be a full date ("2026-03-04", "Mar 4"), because the grid's short form of an old date ("-2w") does not say which day it was. The cell's right-click menu has "Paste (Ctrl+V)" and "Fill down (Ctrl+D)"; Paste from the menu lands on the cell you clicked when it is outside the range. Design: `docs/plans/shipped/input-ux-w3-grid-spreadsheet.md`.
+**Paste, fill down and `Ctrl+Enter`** write through the same path as a bulk "Set ... for N rows": cells you cannot edit and cells that already hold the value are skipped and counted, a column of several rows is one bulk write with one summary toast and one `Ctrl+Z` (a date column that is pasted or filled is written but has no undo), and a single cell is an ordinary edit. More than 10 cells ask "Apply ...?" first, and nothing is sent until you press Apply. Each pasted cell is read as its column's kind: a name in a dropdown column must be one of its options, a number column takes a number, a date and a duration are read the same tolerant way as when you type them, and text that does not fit is skipped, never written as raw text. One paste writes at most 2,000 cells; the rest are counted as skipped. Rich-text columns (Description) and the ID column take no paste. `Ctrl+C` in the grid and `Ctrl+V` back round-trip for text, numbers, durations, dropdown values and dates. Columns whose choices load on demand (people, for one) are skipped by a paste, and text that held a tab or a line break is copied flattened. A date copied from somewhere else must be a full date ("2026-03-04", "Mar 4"), because the grid's short form of an old date ("-2w") does not say which day it was. The cell's right-click menu has "Paste (Ctrl+V)" and "Fill down (Ctrl+D)"; Paste from the menu lands on the cell you clicked when it is outside the range. Design: `docs/plans/shipped/input-ux-w3-grid-spreadsheet.md`.
+
+**`Delete` and `Ctrl+X`** empty cells through the same path: the offline queue, the per-cell Saving / Saved / Error mark, the confirm above 10 cells and `Ctrl+Z` all apply. A field that must have a value (Summary, Status, Type, Project, or a required field) keeps it and a toast names it; read-only and rich-text cells are skipped and counted. When `Ctrl+Z` could not write a value back (a person picked from a list that loads on demand, a cascading choice), the confirm says so before anything is cleared, even for one cell. A cleared date can be undone. With a facet chip focused, `Delete` removes the chip and leaves the cells alone.
+
+### Pasting Jira issue links
+
+| Keys | Action |
+|---|---|
+| `Ctrl+V` / `Shift+Insert` | With no text field in use, no dialog open and, when a grid pane has the keyboard, no active cell, cell range or selected rows in that grid: the Jira issue links on the clipboard, and bare issue keys such as `BLOOP-109` of a project one of your Jira sites is known to have, open as a saved `Links: …` view in a new grid pane. The keyboard may be in any window. Text with neither changes nothing; a clipboard of nothing but keys that no site is known to have shows one warning. |
+
+In a text field, or in a grid with an active cell or a selection, the keys keep their usual meaning (text paste,
+cell paste). A bare key never adds a site: it opens only on a site you already set up that is known to have the project (from its project list, its cached tickets or, for the active site online, its live project list). A link to a Jira site Smatchet is not set up for opens the **Open Jira links** dialog. It is a consent
+prompt, so the keyboard starts on **Cancel**: `Enter` and `Esc` both cancel, and **Add site** or **Open Preferences**
+is a `Tab` or a click away. **Add site** does nothing for the first quarter second after the dialog appears. Design:
+`docs/work/closed/02-jira-link-drop-paste-view.md`.
 
 ## Keyboard versions of mouse gestures
 
@@ -390,7 +483,7 @@ Every drag has a command you can bind, so none of these needs the mouse:
 - **Path remaps** (Preferences, Annotate): **Add path remap** puts the caret in the new rule's *from* field, and `Enter` in the last, filled *to* field adds the next rule.
 - **Read-only text** (comments, descriptions): click the text or tab to it, then `Ctrl+A` selects all and `Ctrl+C` copies, with the mouse anywhere.
 
-Not yet: moving and resizing grid columns, the sort-rule list and the filter popups are waiting on other changes to the files they live in, and are listed in `docs/plans/input-ux-w2-gesture-keys.md`.
+- **Grid columns** (`grid.column.*`) and **sort rules** (`grid.sort.edit`, then `ui.list.*`): see **Columns and sort rules** above.
 
 ## Upgrading from an older build
 
@@ -417,9 +510,32 @@ The keyboard versions of the mouse gestures (`ui.list.move_up` / `ui.list.move_d
 existed (`migrated_gesture_keys_v1`). A command you had already bound keeps your
 binding.
 
+The grid column and sort shortcuts (`grid.column.move_left` / `move_right` / `narrow` / `widen`, `grid.sort.edit`)
+are added the same way, once (`migrated_grid_column_keys_v1`).
+
 The settings-search and view-stepping shortcuts (`preferences.search.focus`, `view.next`, `view.previous`)
 are added the same way, once, to a config saved before they existed; a binding you already gave one of
-those commands is kept as it is.
+those commands is kept as it is. So are the tab keys (`pane.close`, `pane.new`, `pane.next`, `pane.prev`
+and the `pane.focus` rows, `migrated_tab_keys_v1`); a chord another of your bindings already holds is
+left to that binding.
+
+The app-wide action keys (`view.refresh_active` and its full-download row, `issue.new_draft`, `view.save_active`,
+`view.save_as_new`, `view.dashboard.new_view`, `view.dashboard.apply`) are added once to a config saved before
+they existed (`migrated_global_keys_v1`), under the same rules: a command you had already bound keeps your
+binding, and a chord one of your other bindings holds is left to it. The same pass adds `Ctrl+K` to the
+command palette only while its binding is still exactly the shipped `Ctrl+Shift+P`, and removes the shipped
+`Ctrl+Shift+V` from **Open View...** (`ui.open_view`), now that the chord pastes as plain text. If you had
+rebound, disabled or added to that row, it stays as you left it. The Views dashboard's `Ctrl+N` for a new view
+is now `Alt+N`, because `Ctrl+N` is **New Issue** everywhere; it was also firing on `Ctrl+Shift+N` and
+inside text fields, which it no longer does.
+
+**Tabs and views.** A tab is a grid pane; a view is a saved query. `Ctrl+W` closes the tab, not the
+view: the saved view stays in the view list, and `pane.reopen` (palette, no default key, because
+`Ctrl+Shift+T` is Quick Create) brings the last five closed tabs back. `Ctrl+W` does nothing while you are
+typing in a field, while a dialog is open, or while another window such as Preferences has the keyboard,
+and on the only tab it shows a short notice instead. `Ctrl+Tab` and `Ctrl+Shift+Tab` step through the tabs in
+the order they were opened and replace Dear ImGui's window switcher. `Ctrl+PageDown` and `Ctrl+PageUp` still step through saved
+views inside the current tab (`view.next` / `view.previous`), so the two pairs do different things.
 
 Configs that already ran #2276's wheel migration (`migrated_multi_hotkey_zoom_v2`)
 but still hold only a *partial* default set — the common case is just `Ctrl+=` /

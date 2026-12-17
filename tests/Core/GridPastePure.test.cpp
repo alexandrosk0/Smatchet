@@ -1,6 +1,6 @@
 // Bucket-A doctest for what one pasted grid cell writes (Ui/GridPastePure.h): the option lookup of a choice field,
 // labels, dates (typed, stored, and the exact dates of this app's own copy), durations, free text, and the fields
-// that take no paste. No ImGui, no network, no SQLite.
+// that take no paste, plus which cells Delete / Ctrl+X may empty. No ImGui, no network, no SQLite.
 
 #include "CompactDateFormat.h"
 #include "Ui/GridPastePure.h"
@@ -10,11 +10,15 @@
 #include <string>
 #include <vector>
 
+using smatchet::grid::paste::CanRestore;
+using smatchet::grid::paste::ClearVerdict;
 using smatchet::grid::paste::CopyRecord;
 using smatchet::grid::paste::ExactAt;
+using smatchet::grid::paste::IsBulkFreeValueField;
 using smatchet::grid::paste::IsFreeValueField;
 using smatchet::grid::paste::IsOwnCopy;
 using smatchet::grid::paste::PasteValueInput;
+using smatchet::grid::paste::ResolveCellClear;
 using smatchet::grid::paste::ResolveCellText;
 
 namespace {
@@ -296,4 +300,102 @@ TEST_CASE("ResolveCellText: a duration is read the tolerant way and written in i
     CHECK_FALSE(ok);
     CHECK(Resolve(estimate, In(""), &ok) == Values{""}); // clears the estimate
     CHECK(ok);
+}
+
+TEST_CASE("IsBulkFreeValueField: typed bulk edit takes date, date-time, text, number and duration fields") {
+    TrackerField date;
+    date.Id = "duedate";
+    date.Type = "date";
+    date.Family = TrackerFieldFamily::Date;
+    CHECK(IsBulkFreeValueField(date));
+    TrackerField dateTime = date;
+    dateTime.Id = "customfield_10020";
+    dateTime.Type = "datetime";
+    CHECK(IsBulkFreeValueField(dateTime));
+    CHECK(IsBulkFreeValueField(TextField()));
+    TrackerField number;
+    number.Id = "customfield_10030";
+    number.Family = TrackerFieldFamily::Number;
+    CHECK(IsBulkFreeValueField(number));
+    TrackerField duration;
+    duration.Id = "timeoriginalestimate";
+    CHECK(IsBulkFreeValueField(duration));
+}
+
+TEST_CASE("IsBulkFreeValueField: leaves out read-only, rich text and choice fields") {
+    TrackerField readOnly = TextField();
+    readOnly.ReadOnly = true;
+    CHECK_FALSE(IsBulkFreeValueField(readOnly));
+    TrackerField description = TextField();
+    description.Id = "description";
+    CHECK_FALSE(IsBulkFreeValueField(description));
+    TrackerField withOptions = TextField();
+    TrackerFieldOption option;
+    option.Id = "1";
+    option.Value = "One";
+    withOptions.AllowedValueOptions.push_back(option);
+    CHECK_FALSE(IsBulkFreeValueField(withOptions)); // a choice field takes the picker
+    CHECK_FALSE(IsBulkFreeValueField(PriorityField()));
+    TrackerField cascading;
+    cascading.Id = "customfield_10040";
+    cascading.Family = TrackerFieldFamily::CascadingSelect;
+    CHECK_FALSE(IsBulkFreeValueField(cascading));
+}
+
+TEST_CASE("ResolveCellText: a date-time keeps each row's own time of day") {
+    TrackerField dateTime;
+    dateTime.Id = "customfield_10020";
+    dateTime.Type = "datetime";
+    dateTime.Family = TrackerFieldFamily::DateTime;
+    PasteValueInput a;
+    a.Text = "2026-12-01";
+    a.Current = "2026-11-01T08:00:00.000+0000";
+    PasteValueInput b = a;
+    b.Current = "2026-11-02T17:30:00.000+0000";
+    Values outA;
+    Values outB;
+    REQUIRE(ResolveCellText(dateTime, a, Today(), outA));
+    REQUIRE(ResolveCellText(dateTime, b, Today(), outB));
+    REQUIRE(outA.size() == 1);
+    REQUIRE(outB.size() == 1);
+    CHECK(outA.front() != outB.front());
+}
+
+TEST_CASE("ResolveCellClear: an emptiable field queues what its editor queues for no value") {
+    Values out = {"stale"};
+    TrackerField labels;
+    labels.Id = "labels";
+    labels.Family = TrackerFieldFamily::Labels;
+    CHECK(ResolveCellClear(labels, out) == ClearVerdict::Clearable);
+    CHECK(out.empty()); // a multi-value field takes no entries
+
+    CHECK(ResolveCellClear(PriorityField(), out) == ClearVerdict::Clearable);
+    CHECK(out == Values{""});
+    CHECK(ResolveCellClear(DateField("date"), out) == ClearVerdict::Clearable);
+    CHECK(out == Values{""});
+}
+
+TEST_CASE("ResolveCellClear: a required, read-only or rich-text field keeps its value") {
+    Values out;
+    CHECK(ResolveCellClear(TextField(), out) == ClearVerdict::Required); // a ticket always has a summary
+
+    TrackerField required = PriorityField();
+    required.IsRequired = true;
+    CHECK(ResolveCellClear(required, out) == ClearVerdict::Required);
+    CHECK(out.empty());
+
+    TrackerField readOnly = PriorityField();
+    readOnly.ReadOnly = true;
+    CHECK(ResolveCellClear(readOnly, out) == ClearVerdict::NotClearable);
+}
+
+TEST_CASE("CanRestore: an undo writes back a value it can resolve, not a display name it cannot") {
+    CHECK(CanRestore(PriorityField(), "High"));
+    CHECK_FALSE(CanRestore(PriorityField(), "No such priority"));
+    CHECK(CanRestore(DateField("date"), "2026-11-27"));
+
+    TrackerField user;
+    user.Id = "assignee";
+    user.IsUserType = true;
+    CHECK_FALSE(CanRestore(user, "Ada Lovelace")); // the user list is filled lazily: the name is not an id
 }
