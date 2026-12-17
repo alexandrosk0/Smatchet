@@ -223,3 +223,33 @@ TEST_CASE("HotkeyParse: empty segment from stray plus rejected") {
 }
 
 TEST_CASE("HotkeyParse: Stringify on default-constructed hotkey is empty") { CHECK(Stringify(Hotkey()) == ""); }
+
+// INPUT_UX_AUDIT #81: the push-to-talk capture accepts a combo only with Ctrl, Alt or Win; Shift alone
+// (fires while typing capitals) and a bare key are refused, and the capture stays armed.
+TEST_CASE("IsAcceptableGlobalHotkey: needs Ctrl, Alt or Win; Shift alone is not a modifier here") {
+    namespace hk = smatchet::whisper::hotkey;
+    hk::Hotkey k;
+    k.vk = 'A';
+    CHECK_FALSE(hk::IsAcceptableGlobalHotkey(k)); // bare key
+    k.mods = hk::mod::kShift;
+    CHECK_FALSE(hk::IsAcceptableGlobalHotkey(k)); // Shift+A types a capital
+    k.mods = hk::mod::kShift | hk::mod::kControl;
+    CHECK(hk::IsAcceptableGlobalHotkey(k));
+    k.mods = hk::mod::kAlt;
+    CHECK(hk::IsAcceptableGlobalHotkey(k));
+    k.mods = hk::mod::kWin;
+    CHECK(hk::IsAcceptableGlobalHotkey(k));
+    k.vk = 0;
+    k.mods = hk::mod::kControl;
+    CHECK_FALSE(hk::IsAcceptableGlobalHotkey(k)); // modifiers only
+
+    // The capture maps the shared ImGui combo text through Parse: that spelling must parse.
+    hk::Hotkey parsed;
+    std::string err;
+    CHECK(hk::Parse("Ctrl+Alt+Space", parsed, err));
+    CHECK(hk::IsAcceptableGlobalHotkey(parsed));
+    CHECK(hk::Parse("Super+F5", parsed, err));
+    CHECK(hk::IsAcceptableGlobalHotkey(parsed));
+    CHECK(hk::Parse("Shift+F5", parsed, err));
+    CHECK_FALSE(hk::IsAcceptableGlobalHotkey(parsed));
+}

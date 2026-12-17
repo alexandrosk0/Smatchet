@@ -30,6 +30,7 @@
 #include "Commands/Scenarios/UiTestScenario.h" // SmatchetActiveUiTestAppController
 #include "SmatchetUiSession.h"
 #include "Ui/SmatchetDialogScope.h"
+#include "Ui/SmatchetToast.h" // SmatchetToastManager::DismissAllLive
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -346,6 +347,16 @@ bool CaretInToolbarEditor() {
            GImGui->ActiveIdWindow->RootWindow == editor;
 }
 
+// Bucket-E runs every test in one host process, so a toast an earlier test raised (a sticky error toast
+// never expires) can still be up. Each live toast paints a NoMove hit window over the viewport's bottom
+// right, where the engine cannot move it to reach a button under it ("Failed to move window
+// '##toast_hit_0'"). Dismiss the live toasts (the history is kept) and let their windows retire, as
+// user_info_window.test.cpp does before its drag.
+void QuiesceToasts(ImGuiTestContext* ctx) {
+    SmatchetToastManager::Instance().DismissAllLive();
+    ctx->Yield(2);
+}
+
 // The caret is in the command list's filter: a popup over the editor, not the editor itself.
 bool CaretInToolbarCommandList() {
     return ActiveTextField() != 0 && GImGui->ActiveIdWindow != nullptr &&
@@ -357,6 +368,7 @@ void CheckToolbarEditorKeys(ImGuiTestContext* ctx) {
     if (!DesktopToolbarShown(ctx)) {
         return;
     }
+    QuiesceToasts(ctx);
     const std::size_t buttonsBefore = g_ui.cfg.Toolbar.Buttons.size();
     if (!OpenToolbarEditor(ctx)) {
         IM_CHECK(WindowIsLive(kToolbarTitle)); // fails with the window title in the message
@@ -387,6 +399,7 @@ void CheckToolbarEditorKeys(ImGuiTestContext* ctx) {
     ctx->Yield(4);
     IM_CHECK(WindowIsLive(kToolbarTitle));
     IM_CHECK(!WindowIsLive(kToolbarDiscardTitle));
+    QuiesceToasts(ctx); // the Cancel button sits where a toast raised meanwhile would cover it
     ctx->SetRef(kToolbarTitle);
     ctx->ItemClick("**/Cancel");
     IM_CHECK(YieldUntil(ctx, [] { return WindowIsLive(kToolbarDiscardTitle); }, 10));

@@ -2,6 +2,7 @@
 
 #include "ConfigManager.h"        // TrackerConfig (mutated in Draw)
 #include "SmatchetLocalization.h" // SmatchetLocalization::T
+#include "Ui/SmatchetToast.h"     // SmatchetToastManager::SetUndoShortcutBlocker
 
 #include "imgui.h"
 #include "imgui_internal.h" // NavId / NavCursorVisible: Enter sets only when the keyboard is not on another button
@@ -32,6 +33,15 @@ ImGuiKey FirstBindableKeyPressedThisFrame() {
 // Frame stamp of the most recent frame any rebind control spent in capture mode.
 int g_hotkeyCaptureArmedFrame = -10;
 
+namespace {
+// Every arm point: stamp the frame, and hold the toast's Ctrl+Z meanwhile (a Ctrl+Z pressed to bind it is the
+// combo being captured, not an undo of the newest toast).
+void MarkHotkeyCaptureArmed() {
+    g_hotkeyCaptureArmedFrame = ImGui::GetFrameCount();
+    SmatchetToastManager::SetUndoShortcutBlocker(&HotkeyCaptureArmedRecently);
+}
+} // namespace
+
 // A combo whose keys plain typing can produce would fire mid-sentence (bind "K" and
 // every k in a comment triggers the command). Shift does NOT count as a modifier here:
 // Shift+letter types a capital, and dispatch (SmatchetUI::dispatchKeybindings) treats
@@ -48,6 +58,8 @@ bool HotkeyNeedsModifier(const ImGuiBugHotkey& hk) {
 } // namespace
 
 bool HotkeyCaptureArmedRecently() { return ImGui::GetFrameCount() - g_hotkeyCaptureArmedFrame <= 1; }
+
+void NoteHotkeyCaptureArmed() { MarkHotkeyCaptureArmed(); }
 
 bool CaptureImGuiHotkeyThisFrame(ImGuiBugHotkey& out) {
     const ImGuiIO& io = ImGui::GetIO();
@@ -107,11 +119,11 @@ bool DrawHotkeyRebindControl(const char* idSuffix, const std::string& display, b
             // Stamp now: dispatchKeybindings runs before this widget next frame, and
             // HotkeyCaptureArmedRecently must suppress Ctrl+wheel zoom so capture
             // can read the delta (otherwise the zoom binding clears MouseWheel first).
-            g_hotkeyCaptureArmedFrame = ImGui::GetFrameCount();
+            MarkHotkeyCaptureArmed();
             s_showNeedsModifierWarning = false; // fresh capture, fresh slate
         }
     } else {
-        g_hotkeyCaptureArmedFrame = ImGui::GetFrameCount();
+        MarkHotkeyCaptureArmed();
         ImGui::TextColored(
             ImVec4(0.95f, 0.85f, 0.30f, 1.0f), "%s",
             SmatchetLocalization::T("keybindings.editor.capturing", "Press a key combo... (Esc to cancel)"));
@@ -143,7 +155,11 @@ bool DrawHotkeyRebindControl(const char* idSuffix, const std::string& display, b
 }
 
 std::string FindKeybindingConflict(const std::vector<Keybinding>& bindings, const std::string& candidateHotkey,
-                                   const std::string& selfCommandId, const std::string& selfArgsJson) {
+                                   const std::string& selfCommandId, const std::string& selfArgsJson,
+                                   std::string* outArgsJson) {
+    if (outArgsJson != nullptr) {
+        outArgsJson->clear();
+    }
     ImGuiBugHotkey cand;
     if (!ParseImGuiHotkey(candidateHotkey, cand)) {
         return std::string(); // unparseable candidate -> nothing to conflict against
@@ -163,6 +179,9 @@ std::string FindKeybindingConflict(const std::vector<Keybinding>& bindings, cons
                 continue;
             }
             if (SameCombo(existing, cand)) {
+                if (outArgsJson != nullptr) {
+                    *outArgsJson = b.ArgsJson;
+                }
                 return b.CommandId;
             }
         }
@@ -194,10 +213,14 @@ int RemoveComboFromOtherActions(std::vector<Keybinding>& bindings, const std::st
 
 void ComputeKeybindingRowConflicts(const std::vector<Keybinding>& bindings,
                                    std::vector<std::string>& outConflictCommandIds,
-                                   std::vector<std::string>& outOffendingCombos) {
+                                   std::vector<std::string>& outOffendingCombos,
+                                   std::vector<std::string>* outConflictArgsJson) {
     const std::size_t n = bindings.size();
     outConflictCommandIds.assign(n, std::string());
     outOffendingCombos.assign(n, std::string());
+    if (outConflictArgsJson != nullptr) {
+        outConflictArgsJson->assign(n, std::string());
+    }
 
     // Parse every enabled row's combos exactly once. `specIndex` remembers which
     // Hotkeys entry each parsed struct came from, so the offending-combo report
@@ -234,6 +257,9 @@ void ComputeKeybindingRowConflicts(const std::vector<Keybinding>& bindings,
                 for (std::size_t m = 0; m < parsed[j].combos.size(); ++m) {
                     if (SameCombo(parsed[i].combos[k], parsed[j].combos[m])) {
                         outConflictCommandIds[i] = bindings[j].CommandId;
+                        if (outConflictArgsJson != nullptr) {
+                            (*outConflictArgsJson)[i] = bindings[j].ArgsJson;
+                        }
                         outOffendingCombos[i] = bindings[i].Hotkeys[parsed[i].specIndex[k]];
                         found = true;
                         break;
@@ -296,7 +322,7 @@ bool QuickBindPopup::Draw(TrackerConfig& cfg) {
         // on the next frame reaches the capture instead of dispatching.
         capturing_ = true;
         s_showNeedsModifierWarning = false;
-        g_hotkeyCaptureArmedFrame = ImGui::GetFrameCount();
+        MarkHotkeyCaptureArmed();
         ImGui::OpenPopup(kPopupId);
         pendingOpen_ = false;
     }
