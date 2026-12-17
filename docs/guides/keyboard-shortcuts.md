@@ -296,6 +296,32 @@ window. Where a dialog's row in the tables above differs, the row describes what
   and the combo is one typing can produce. While a modal dialog is open they do nothing, except
   the zoom shortcuts, **Full Screen** and the list and divider keys (see **Confirm dialogs** above).
 
+## App-wide action keys
+
+The keys a browser or a spreadsheet trains you on. Each one is a command with a default binding, so it
+shows in the menus, the palette and the editor, and you can rebind or clear it.
+
+| Keys | Does | Acts when |
+|---|---|---|
+| `F5`, `Ctrl+R` | Refresh the view: re-run its query and download the tickets that changed | Anywhere, also while you type. Not `F5` alone while **Scripts & Actions** has the keyboard: it is that window's **Run** key. `Ctrl+R` refreshes there too |
+| `Ctrl+Shift+R`, `Ctrl+F5` | Refresh the view and download every ticket again (the **Refresh** button's `Shift`+click) | Anywhere |
+| `Ctrl+N` | New issue: the **+ New Issue** draft row in the focused grid pane | Anywhere. In read-only mode it says so and does nothing |
+| `Ctrl+S` | Save the view's unsaved query change (the strip's **Save** button) | A grid pane has the keyboard and the "Query changed but not saved" strip shows |
+| `Ctrl+Shift+S` | Open **Save view as new** for that change (the strip's **Save as new...** button) | Same |
+| `Ctrl+Enter` | **Apply & Sync** in the Views dashboard | The Views dashboard has the keyboard |
+| `Alt+N` | Create a new view in the Views dashboard | The Views dashboard has the keyboard and no text field has the caret |
+| `Ctrl+K`, `Ctrl+Shift+P` | Open the command palette | Anywhere |
+| `Ctrl+Shift+V` | Paste as plain text (the same as `Ctrl+V`: every Smatchet field is plain text) | In a text field. It is no longer a shortcut for **Open View...** |
+
+None of them runs while a dialog is open. `Ctrl+S` does nothing in Preferences, whose own `Ctrl+S` keeps
+saving there, and nothing in the Views dashboard, which saves with its own **Save** and **Apply & Sync**.
+The same commands run from the menus (**File → New Issue / Save View / Save View as New...**, **View →
+Refresh View / Refresh View (Full Download)**), the palette, the CLI, MCP and Lua (`issue.new_draft`,
+`view.save_active`, `view.save_as_new`, `view.refresh_active` with `full`, `view.dashboard.new_view`,
+`view.dashboard.apply`). The save and dashboard commands refuse, with a message, when there is nothing for
+them to act on. Not bound on purpose: a bare `c` for a new issue (in the grid a typed letter starts editing
+the cell) and `Ctrl+L` for the search box (`Ctrl+F` already does that).
+
 ## Default bindings
 
 | Action | Default | Command id |
@@ -313,7 +339,7 @@ window. Where a dialog's row in the tables above differs, the row describes what
 | Preferences | `Ctrl+,` | `view.toggle.preferences` |
 | Dock-debug overlay | `Ctrl+Alt+D` | `app.dock_debug.toggle` |
 | Full Screen | `F11` | `app.fullscreen.toggle` |
-| Command Palette | `Ctrl+Shift+P` | `ui.command_palette` |
+| Command Palette | `Ctrl+Shift+P`, `Ctrl+K` | `ui.command_palette` |
 | Report a bug | `Ctrl+Shift+B` | `app.bug_report.open` |
 | Zoom In | `Ctrl+=`, `Ctrl+Shift+=` (i.e. `Ctrl++`), `Ctrl+NumAdd`, `Ctrl+MouseWheelUp` | `ui.zoom.in` |
 | Zoom Out | `Ctrl+-`, `Ctrl+NumSubtract`, `Ctrl+MouseWheelDown` | `ui.zoom.out` |
@@ -341,6 +367,13 @@ window. Where a dialog's row in the tables above differs, the row describes what
 | Make the grid column narrower | `Alt+-` | `grid.column.narrow` |
 | Make the grid column wider | `Alt+=` | `grid.column.widen` |
 | Edit sort rules (focused grid pane) | `Shift+Alt+S` | `grid.sort.edit` |
+| Refresh the view | `F5`, `Ctrl+R` | `view.refresh_active` |
+| Refresh the view, download everything | `Ctrl+Shift+R`, `Ctrl+F5` | `view.refresh_active` with `full` |
+| New issue | `Ctrl+N` | `issue.new_draft` |
+| Save the view's unsaved query | `Ctrl+S` | `view.save_active` |
+| Save the unsaved query as a new view | `Ctrl+Shift+S` | `view.save_as_new` |
+| New view (Views dashboard) | `Alt+N` | `view.dashboard.new_view` |
+| Apply & Sync (Views dashboard) | `Ctrl+Enter` | `view.dashboard.apply` |
 
 `/` on its own does nothing while you are typing in a field, so it never takes a
 typed slash; `Ctrl+F` works from anywhere.
@@ -490,6 +523,16 @@ are added the same way, once, to a config saved before they existed; a binding y
 those commands is kept as it is. So are the tab keys (`pane.close`, `pane.new`, `pane.next`, `pane.prev`
 and the `pane.focus` rows, `migrated_tab_keys_v1`); a chord another of your bindings already holds is
 left to that binding.
+
+The app-wide action keys (`view.refresh_active` and its full-download row, `issue.new_draft`, `view.save_active`,
+`view.save_as_new`, `view.dashboard.new_view`, `view.dashboard.apply`) are added once to a config saved before
+they existed (`migrated_global_keys_v1`), under the same rules: a command you had already bound keeps your
+binding, and a chord one of your other bindings holds is left to it. The same pass adds `Ctrl+K` to the
+command palette only while its binding is still exactly the shipped `Ctrl+Shift+P`, and removes the shipped
+`Ctrl+Shift+V` from **Open View...** (`ui.open_view`), now that the chord pastes as plain text. If you had
+rebound, disabled or added to that row, it stays as you left it. The Views dashboard's `Ctrl+N` for a new view
+is now `Alt+N`, because `Ctrl+N` is **New Issue** everywhere; it was also firing on `Ctrl+Shift+N` and
+inside text fields, which it no longer does.
 
 **Tabs and views.** A tab is a grid pane; a view is a saved query. `Ctrl+W` closes the tab, not the
 view: the saved view stays in the view list, and `pane.reopen` (palette, no default key, because

@@ -11,6 +11,8 @@
 #include "Commands/PaletteOpenLatch.h"
 #include "ConfigManager.h"
 #include "SmatchetUiSession.h"
+#include "Sync/SyncMode.h"
+#include "Ui/SmatchetGridUiSupport.h" // SyncWithCurrentView
 #include "ViewColumnsPure.h"
 #include "ViewCyclePure.h"
 #include "Views.h"
@@ -340,13 +342,34 @@ void RegisterViewRefreshActiveCommand(AppController& app, Views& views, CommandR
     Command c;
     c.Name = "view.refresh_active";
     c.Category = "view";
-    c.Summary = "Re-sync tickets for the active view from the tracker.";
-    c.Handler = [&app, &views](const nlohmann::json&, const CommandContext&) {
-        // SyncWithBackend reads ViewState.Slice_.Views to build the JQL; hop to UI thread
-        // so the read is serialised with any concurrent Views Dashboard mutation.
-        return RunOnUiThreadAsCommandResult(app, [&app, &views]() {
-            app.SyncWithBackend(nullptr, &views.GetStore());
-            return CommandResult::Success({{"triggered", true}});
+    c.Summary = "Re-run the active view's query and refresh its tickets from the tracker (F5, Ctrl+R). "
+                "With full=true, download every ticket again (Ctrl+Shift+R, Ctrl+F5).";
+    c.Params = {[] {
+        ParamSpec p;
+        p.Name = "full";
+        p.Type = ParamType::Bool;
+        p.Description =
+            "true = download the whole view again; false (default) downloads only the tickets that changed.";
+        p.Default = std::make_shared<nlohmann::json>(false);
+        return p;
+    }()};
+    c.Handler = [&app, &views](const nlohmann::json& args, const CommandContext&) {
+        const bool full = args.is_object() && args.value("full", false);
+        // Reads the active view and writes the session config, so it runs on the UI thread, serialised with any
+        // concurrent Views Dashboard mutation. Same steps as the grid's Refresh button: put the view's query and
+        // fields into the config, then sync (which also pushes the navigation history and queues the config save).
+        return RunOnUiThreadAsCommandResult(app, [&app, &views, full]() {
+            const ViewDefinition* active = views.GetActiveView();
+            if (active == nullptr) {
+                // No view to take a query from: re-sync with whatever the config holds.
+                app.SyncWithBackend(nullptr, &views.GetStore());
+            } else {
+                g_ui.cfg.JqlQuery = active->Jql;
+                g_ui.cfg.SelectedFields = active->Fields;
+                SyncWithCurrentView(app, g_ui, views.GetStore(), true,
+                                    full ? smatchet::sync::SyncMode::Full : smatchet::sync::SyncMode::Delta);
+            }
+            return CommandResult::Success({{"triggered", true}, {"full", full}});
         });
     };
     c.Idempotent = false;

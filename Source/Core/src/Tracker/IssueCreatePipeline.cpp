@@ -14,7 +14,9 @@
 #include <ghc/filesystem.hpp>
 
 #include <algorithm>
+#include <ctime>
 #include <unordered_set>
+#include <utility>
 
 namespace {
 
@@ -158,8 +160,19 @@ bool ApplyPostIssueSprintSteps(ITrackerIssueMutations& client, const std::string
     return sprintWork && sprintAllOk;
 }
 
+// The issue exists without this file: report it, and keep it for the caller to queue.
+void AddAttachmentLeftover(IssueCreateResult& result, const StagedAttachment& file, const std::string& label,
+                           const TrackerError& error, std::int64_t startedAtSec) {
+    result.AttachmentFailures.emplace_back(label, error.Detail);
+    AttachmentUploadLeftover leftover;
+    leftover.Attachment = file;
+    leftover.Error = error;
+    leftover.StartedAtSec = startedAtSec;
+    result.AttachmentLeftovers.push_back(std::move(leftover));
+}
+
 void ApplyPostIssueAttachmentStep(ITrackerIssueMutations& client, const std::string& issueKey, const IssueDraft& draft,
-                                  IssueCreateResult& result) {
+                                  IssueCreateResult& result, const std::function<bool()>& mayUpload) {
     if (draft.StagedAttachments.empty()) {
         return;
     }
@@ -186,10 +199,16 @@ void ApplyPostIssueAttachmentStep(ITrackerIssueMutations& client, const std::str
             // A staged copy that no longer resolves to a file: keep it as a leftover so the user sees it.
             TrackerError missing = TrackerErrorInvalidRequest("The staged file is not available.");
             missing.RequestNotSent = true;
-            result.AttachmentFailures.emplace_back(a.StagedId, missing.Detail);
-            result.AttachmentLeftovers.push_back(AttachmentUploadLeftover{a, missing});
+            AddAttachmentLeftover(result, a, a.StagedId, missing, 0);
             continue;
         }
+        if (mayUpload && !mayUpload()) {
+            TrackerError held = TrackerErrorTransport("The tracker site changed before this file was sent.");
+            held.RequestNotSent = true;
+            AddAttachmentLeftover(result, a, a.AbsPath, held, 0);
+            continue;
+        }
+        const std::int64_t startedAtSec = static_cast<std::int64_t>(std::time(nullptr));
         Result<TrackerIssueAttachment, TrackerError> uploaded = client.UploadIssueAttachment(issueKey, a.AbsPath);
         if (uploaded) {
             if (!a.StagedId.empty()) {
@@ -197,8 +216,7 @@ void ApplyPostIssueAttachmentStep(ITrackerIssueMutations& client, const std::str
             }
             continue;
         }
-        result.AttachmentFailures.emplace_back(a.AbsPath, uploaded.error().Detail);
-        result.AttachmentLeftovers.push_back(AttachmentUploadLeftover{a, uploaded.error()});
+        AddAttachmentLeftover(result, a, a.AbsPath, uploaded.error(), startedAtSec);
     }
     if (!result.AttachmentFailures.empty()) {
         LOG_WARN("IssueCreatePipeline: %zu attachment(s) failed for %s", result.AttachmentFailures.size(),
@@ -208,11 +226,11 @@ void ApplyPostIssueAttachmentStep(ITrackerIssueMutations& client, const std::str
 
 PostIssueStepsOutcome ApplyPostIssueSteps(ITrackerIssueMutations& client, const std::string& issueKey,
                                           const IssueDraft& draft, const std::vector<TrackerField>& catalog,
-                                          IssueCreateResult& result) {
+                                          IssueCreateResult& result, const std::function<bool()>& mayUpload) {
     PostIssueStepsOutcome outcome;
     outcome.mergeStatusFromDraft = ApplyPostIssueStatusStep(client, issueKey, draft, catalog);
     outcome.mergeSprintFieldsFromDraft = ApplyPostIssueSprintSteps(client, issueKey, draft, catalog);
-    ApplyPostIssueAttachmentStep(client, issueKey, draft, result);
+    ApplyPostIssueAttachmentStep(client, issueKey, draft, result, mayUpload);
     return outcome;
 }
 
@@ -299,7 +317,7 @@ CachedTicket SeedCachedTicketFromDraft(const IssueDraft& draft, const std::vecto
 
 IssueCreateResult RunUpdateExisting(ITrackerIssueMutations& client, ISyncCache* cache,
                                     const std::string& cacheBackendKey, const IssueDraft& draft,
-                                    const std::vector<TrackerField>& catalog) {
+                                    const std::vector<TrackerField>& catalog, const std::function<bool()>& mayUpload) {
     IssueCreateResult result;
     std::string issueKey = TrackerFieldPayload::ExtractIssueKey(draft.ExistingIssueKey);
     if (issueKey.empty()) {
@@ -332,7 +350,7 @@ IssueCreateResult RunUpdateExisting(ITrackerIssueMutations& client, ISyncCache* 
 
     result.Ok = true;
     result.IssueKey = issueKey;
-    const PostIssueStepsOutcome postOutcome = ApplyPostIssueSteps(client, issueKey, draft, catalog, result);
+    const PostIssueStepsOutcome postOutcome = ApplyPostIssueSteps(client, issueKey, draft, catalog, result, mayUpload);
 
     // SaveTicket replaces all `ticket_field_values` for the id — merge only fields from the successful PUT and,
     // separately, status/sprint after transition/sprint APIs succeed (they are not in the PUT payload).
@@ -357,7 +375,7 @@ IssueCreateResult RunUpdateExisting(ITrackerIssueMutations& client, ISyncCache* 
 
 IssueCreateResult Run(ITrackerIssueMutations& client, ISyncCache* cache, const std::string& cacheBackendKey,
                       const IssueDraft& draft, const RequiredFieldSet& required,
-                      const std::vector<TrackerField>& catalog) {
+                      const std::vector<TrackerField>& catalog, const std::function<bool()>& mayUpload) {
     IssueCreateResult result;
 
     IssueDraft work = draft;
@@ -369,7 +387,7 @@ IssueCreateResult Run(ITrackerIssueMutations& client, ISyncCache* cache, const s
         }
     }
     if (!work.ExistingIssueKey.empty()) {
-        return RunUpdateExisting(client, cache, cacheBackendKey, work, catalog);
+        return RunUpdateExisting(client, cache, cacheBackendKey, work, catalog, mayUpload);
     }
 
     result.MissingFieldIds = IssueDraftHelpers::MissingRequiredFields(work, required);
@@ -411,7 +429,7 @@ IssueCreateResult Run(ITrackerIssueMutations& client, ISyncCache* cache, const s
     result.Ok = true;
     result.IssueKey = issueKey;
 
-    const PostIssueStepsOutcome postOutcome = ApplyPostIssueSteps(client, issueKey, work, catalog, result);
+    const PostIssueStepsOutcome postOutcome = ApplyPostIssueSteps(client, issueKey, work, catalog, result, mayUpload);
 
     result.SeededTicket = SeedCachedTicketFromDraft(work, catalog, issueKey);
     MergePostStepDraftIntoCachedTicket(result.SeededTicket, work, catalog, postOutcome);

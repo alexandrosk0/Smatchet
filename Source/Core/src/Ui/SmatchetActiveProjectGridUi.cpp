@@ -9,6 +9,9 @@
 
 #include "AppController.h"
 #include "ConfigManager.h"
+#include "ConfigSaveWorker.h"
+#include "Ui/SmatchetSubmitKeys.h"
+#include "Config/KeybindingsConfig.h" // BoundHotkeyDisplay
 #include "IssueDraft.h"
 #include "TrackerGridFieldDisplay.h"
 #include "TrackerHttpUtils.h"
@@ -733,6 +736,12 @@ void SmatchetUI::drawActiveProjectUnsavedStrip(ActiveProjectDrawCtx& ctx) {
     // action, never passively per-frame, so there is no phantom-dirty case to fence out here
     // (unlike the old width/sort write-back this strip used to also gate).
     if (d.viewsDirty && activeViewForGrid) {
+        // The Save / Save as new... keys (view.save_active, view.save_as_new) leave a request here; this strip is
+        // the one place that knows the view is unsaved, so it consumes it the frame it draws.
+        const bool saveKey = d.viewSaveRequestFrames > 0;
+        const bool saveAsKey = d.viewSaveAsRequestFrames > 0;
+        d.viewSaveRequestFrames = 0;
+        d.viewSaveAsRequestFrames = 0;
         ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.32f, 0.27f, 0.10f, 0.35f));
         ImGui::BeginChild("##UnsavedQueryStrip", ImVec2(0, ImGui::GetFrameHeightWithSpacing() + 4.0f), true,
                           ImGuiWindowFlags_NoScrollbar);
@@ -745,12 +754,26 @@ void SmatchetUI::drawActiveProjectUnsavedStrip(ActiveProjectDrawCtx& ctx) {
         const float saveAsW = ImGui::CalcTextSize("Save as new...").x + ImGui::GetStyle().FramePadding.x * 2.0f + 8.0f;
         const float discardW = ImGui::CalcTextSize("Discard").x + ImGui::GetStyle().FramePadding.x * 2.0f + 8.0f;
         const float spacing = ImGui::GetStyle().ItemSpacing.x;
-        const float cluster = saveW + saveAsW + discardW + spacing * 2.0f;
+        const std::string saveKeyName = BoundHotkeyDisplay(d.cfg.Keybindings.Bindings, "view.save_active");
+        const std::string saveAsKeyName = BoundHotkeyDisplay(d.cfg.Keybindings.Bindings, "view.save_as_new");
+        // Each button prints its key while the three still fit beside the message; a narrow pane keeps the plain
+        // buttons (the key stays in the tooltip) so Discard is never pushed out of the strip.
+        const auto hintWidth = [](const std::string& key) {
+            return key.empty() ? 0.0f : ImGui::GetFontSize() + ImGui::CalcTextSize(key.c_str()).x;
+        };
+        const float plainCluster = saveW + saveAsW + discardW + spacing * 2.0f;
+        const float hintedCluster = plainCluster + hintWidth(saveKeyName) + hintWidth(saveAsKeyName);
         const float avail = ImGui::GetContentRegionAvail().x;
+        const bool showHints = avail >= hintedCluster;
+        const float cluster = showHints ? hintedCluster : plainCluster;
         if (avail > cluster) {
             ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (avail - cluster));
         }
-        if (ImGui::Button("Save")) {
+        const bool saveClicked = smatchet::ui::KeyHintButton("Save", showHints ? saveKeyName.c_str() : nullptr);
+        if (ImGui::IsItemHovered() && !saveKeyName.empty()) {
+            ImGui::SetTooltip("Save the query to this view (%s)", saveKeyName.c_str());
+        }
+        if (saveClicked || saveKey) {
             // applyQueryToPaneView already committed the new Jql straight into this same
             // live ViewDefinition* (ViewState.GetActiveViewMutable(), same target the grid
             // renders from) — there is no separate buffer to reconcile. Save just persists.
@@ -758,13 +781,20 @@ void SmatchetUI::drawActiveProjectUnsavedStrip(ActiveProjectDrawCtx& ctx) {
             d.cfg.SelectedFields = activeViewForGrid->Fields;
             d.viewsDirty = false;
             d.viewsHasOriginalSnapshot = false;
-            ConfigManager::Save(d.cfg);
+            // Off the frame thread, like SyncWithCurrentView and Views::Save: a synchronous config write here
+            // is a UI-thread file write (Pillar 2).
+            smatchet::config_save::EnqueueTrackerConfig(d.cfg);
             ViewState.Save();
             SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.view_saved", "View saved"),
                                                   activeViewForGrid->Name, ToastType::Success, 1500);
         }
         ImGui::SameLine();
-        if (ImGui::Button("Save as new...")) {
+        const bool saveAsClicked =
+            smatchet::ui::KeyHintButton("Save as new...", showHints ? saveAsKeyName.c_str() : nullptr);
+        if (ImGui::IsItemHovered() && !saveAsKeyName.empty()) {
+            ImGui::SetTooltip("Save the query as a new view (%s)", saveAsKeyName.c_str());
+        }
+        if (saveAsClicked || saveAsKey) {
             activeProjectState_.openSaveAsNewModal = true;
         }
         ImGui::SameLine();

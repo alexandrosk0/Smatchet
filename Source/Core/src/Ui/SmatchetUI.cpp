@@ -25,7 +25,9 @@
 #include "SmatchetAttachmentPreviewUi.h"
 #include "SmatchetTheme.h"
 #include "SmatchetUiDensity.h"
+#include "Ui/ActionKeysPure.h"
 #include "Ui/PaneKeysPure.h"
+#include "Ui/SmatchetScriptsKeyboard.h"
 #include "Ui/TouchInputRouter.h"
 #include "Ui/SmatchetDialogScope.h"
 #include "Ui/SmatchetFileDrop.h"
@@ -1210,7 +1212,55 @@ bool TabKeySuppressed(const UiDrawSession& d, const ImGuiIO& io, const std::stri
     }
     return false;
 }
+
+// Where the keyboard was, for the app-wide action keys (Ui/ActionKeysPure.h). Every window stamp is from the
+// last frame a window drew, since dispatch runs before any window does.
+smatchet::ui::ActionKeyContext BuildActionKeyContext(const UiDrawSession& d, const ImGuiIO& io, int frame) {
+    smatchet::ui::ActionKeyContext at;
+    at.scriptsHasKeyboard = d.scriptsKeyboard.HeldAt(frame);
+    at.typing = io.WantTextInput || at.scriptsHasKeyboard;
+    const bool desktop = d.effectiveUiMode != EffectiveUiMode::Mobile && !d.mobileDockSeeded;
+    // lastPaneFocusReport is written only by the desktop pane host, so in the mobile shell it is stale.
+    at.focusedPaneHasKeyboard = desktop && !d.lastPaneFocusReport.empty() && d.lastPaneFocusReport == d.focusedPaneId;
+    at.viewUnsaved = d.viewsDirty;
+    at.viewsDashboardHasKeyboard = d.viewsDashboardKeyboard.HeldAt(frame);
+    return at;
+}
+
+// One frame older: a request the window that owns its action never consumed (that window is not drawn) dies.
+void CountDownActionRequests(UiDrawSession& d) {
+    for (int* frames : {&d.viewSaveRequestFrames, &d.viewSaveAsRequestFrames, &d.viewsDashboardNewRequestFrames,
+                        &d.viewsDashboardApplyRequestFrames}) {
+        if (*frames > 0) {
+            --*frames;
+        }
+    }
+}
+
+bool IsPlainF5(const smatchet::ui::ImGuiBugHotkey& hk) {
+    return hk.key == ImGuiKey_F5 && !hk.ctrl && !hk.shift && !hk.alt && !hk.super;
+}
+
+bool IsCtrlShiftV(const smatchet::ui::ImGuiBugHotkey& hk) {
+    return hk.key == ImGuiKey_V && hk.ctrl && hk.shift && !hk.alt && !hk.super;
+}
+
+// Whether a matched binding leaves this press to something else: a tab key or an action key outside the place
+// it acts in (Ui/PaneKeysPure.h, Ui/ActionKeysPure.h), or Ctrl+Shift+V pasting into a text field.
+bool BindingYields(const UiDrawSession& d, const ImGuiIO& io, const std::string& commandId,
+                   const smatchet::ui::ImGuiBugHotkey& hk, const smatchet::ui::ActionKeyContext& actionAt,
+                   bool pasteAsPlain) {
+    return TabKeySuppressed(d, io, commandId) ||
+           !smatchet::ui::ActionKeyAllowed(commandId.c_str(), IsPlainF5(hk), actionAt) ||
+           (pasteAsPlain && IsCtrlShiftV(hk));
+}
 } // namespace
+
+namespace smatchet {
+namespace ui {
+void NoteScriptsWindowKeyboard() { g_ui.scriptsKeyboard.Note(::ImGui::GetFrameCount()); }
+} // namespace ui
+} // namespace smatchet
 
 void SmatchetUI::dispatchKeybindings(AppController& app, UiDrawSession& d) {
 #if defined(SMATCHET_BUILD_UI_TESTS)
@@ -1225,6 +1275,7 @@ void SmatchetUI::dispatchKeybindings(AppController& app, UiDrawSession& d) {
         rebuildKeybindingCache(d);
     }
     const ImGuiIO& io = ::ImGui::GetIO();
+    CountDownActionRequests(d);
     // P2-M4: while a rebind control is capturing, the combo being pressed is INPUT to
     // the capture, not a command — without this, pressing a combo during capture also
     // executes its old binding on the same frame.
@@ -1233,6 +1284,11 @@ void SmatchetUI::dispatchKeybindings(AppController& app, UiDrawSession& d) {
     }
     const int frame = ::ImGui::GetFrameCount();
     const bool modalUp = smatchet::ui::AnyModalDialogOpen();
+    const smatchet::ui::ActionKeyContext actionAt = BuildActionKeyContext(d, io, frame);
+    // Ctrl+Shift+V over a text field is "paste as plain text", as in a browser (audit #150): no binding on that
+    // chord runs, and after the loop the field is shown Ctrl+V.
+    const bool pasteAsPlain = smatchet::ui::PastesAsPlainText(actionAt.typing, io.KeyCtrl, io.KeyShift, io.KeyAlt,
+                                                              io.KeySuper, ::ImGui::IsKeyDown(ImGuiKey_V));
     bool consumedWheel = false;
     bool wheelAccumulated = false;
     bool wheelFired = false;
@@ -1267,7 +1323,7 @@ void SmatchetUI::dispatchKeybindings(AppController& app, UiDrawSession& d) {
         if (!typingSafe && io.WantTextInput) {
             continue;
         }
-        if (TabKeySuppressed(d, io, pk.commandId)) {
+        if (BindingYields(d, io, pk.commandId, pk.hk, actionAt, pasteAsPlain)) {
             continue;
         }
         // Alias de-dup: an action's alternative combos are separate cache entries and
@@ -1312,6 +1368,14 @@ void SmatchetUI::dispatchKeybindings(AppController& app, UiDrawSession& d) {
         ::ImGuiIO& mutIo = ::ImGui::GetIO();
         mutIo.MouseWheel = 0.0f;
         mutIo.MouseWheelH = 0.0f;
+    }
+    if (pasteAsPlain) {
+        // Every frame the chord is down, key repeat included: Dear ImGui's InputText reads io.KeyMods and the
+        // script editor reads io.KeyShift, and both then see Ctrl+V. The chord is read from the physical keys
+        // again next frame, so nothing is left reduced once Shift is released.
+        ::ImGuiIO& mutIo = ::ImGui::GetIO();
+        mutIo.KeyMods &= ~ImGuiMod_Shift;
+        mutIo.KeyShift = false;
     }
 }
 

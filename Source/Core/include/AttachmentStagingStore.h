@@ -12,6 +12,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <string>
@@ -35,7 +36,17 @@ struct StageResult {
     std::string AbsPath; ///< the staged copy (UTF-8)
     std::string FileName;
     std::uint64_t SizeBytes = 0;
-    std::string Error; ///< user-facing reason when !Ok; never a source path
+    std::string Sha256; ///< 64 lowercase hex digits, of the bytes that were copied
+    std::string Error;  ///< user-facing reason when !Ok; never a source path
+};
+
+/// A staged copy checked and held open for one upload (OpenVerified).
+struct VerifiedStagedFile {
+    std::string AbsPath;
+    /// Keeps the checked file open. On Windows that file cannot be written, renamed or deleted until this is released;
+    /// on POSIX it only keeps the checked inode alive. The uploader opens AbsPath again, so a process that can write
+    /// to the store could still redirect the path in between (swap the entry folder, or on POSIX the file).
+    std::shared_ptr<void> Hold;
 };
 
 /* PILLAR2_WORKER_ONLY */ // est-latency: copy <= ~2 s per 100 MiB local; a network path is unbounded
@@ -47,10 +58,11 @@ class AttachmentStagingStore {
     /// Fixed caps (tests).
     AttachmentStagingStore(std::string userDataDir, std::int64_t sessionStartSec, StagingLimits limits);
 
-    /// The staged ids that queue rows reference; space eviction never removes them. Without a provider
-    /// the store evicts nothing (it refuses instead). The provider runs on the staging worker while the store
+    /// Fills the staged ids that queue rows reference; space eviction never removes them. Without a provider, or
+    /// when it returns false (the rows could not be read), the store evicts nothing and refuses the new file
+    /// instead. The provider runs on the staging worker while the store
     /// holds its reserve lock, so it must not call back into the store.
-    void SetReferencedIdsProvider(std::function<std::set<std::string>()> provider);
+    void SetReferencedIdsProvider(std::function<bool(std::set<std::string>&)> provider);
 
     /// Copy the regular file at `srcUtf8`. Refuses an unsafe path (ClassifySourcePath), a directory, a
     /// symbolic link or junction, a file over MaxFileBytes (also one that grows past it while copied), and a
@@ -64,6 +76,13 @@ class AttachmentStagingStore {
 
     /// The staged copy of `stagedId`, if it is still there and its size matches staged.json.
     bool Resolve(const std::string& stagedId, std::string& outAbsPath, std::uint64_t& outSizeBytes);
+
+    /// Open the staged copy of `stagedId` without following a link and check that it has one name, is exactly
+    /// `expectedSize` bytes and hashes to `expectedSha256`. The expected values come from the queue row or the
+    /// draft, never from staged.json, which sits beside the file. False when the file is gone or differs. Keep
+    /// `out.Hold` until the upload has finished.
+    bool OpenVerified(const std::string& stagedId, std::uint64_t expectedSize, const std::string& expectedSha256,
+                      VerifiedStagedFile& out);
 
     /// Delete the entry of `stagedId` (only an id-shaped directory under the store root).
     void Remove(const std::string& stagedId);
@@ -110,7 +129,7 @@ class AttachmentStagingStore {
     mutable std::mutex mutex_; ///< guards reservedBytes_, inFlight_, referencedProvider_ and the id counter
     std::uint64_t reservedBytes_ = 0;
     std::set<std::string> inFlight_; ///< ids being copied; their bytes are counted in reservedBytes_
-    std::function<std::set<std::string>()> referencedProvider_;
+    std::function<bool(std::set<std::string>&)> referencedProvider_;
     std::uint64_t idCounter_ = 0;
 };
 

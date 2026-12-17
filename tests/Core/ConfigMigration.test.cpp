@@ -377,7 +377,8 @@ TEST_CASE("ConfigMigration menu shortcuts: seeds the new bindings into a pre-exi
     CHECK(cfg.Keybindings.FindBindingIndex("ui.zoom.in", "{}") >= 0);
     CHECK(cfg.Keybindings.FindBindingIndex("ui.zoom.out", "{}") >= 0);
     CHECK(cfg.Keybindings.FindBindingIndex("ui.zoom.reset", "{}") >= 0);
-    CHECK(cfg.Keybindings.FindBindingIndex("ui.open_view", "{}") >= 0);
+    // ui.open_view has no default key any more (Ctrl+Shift+V pastes as plain text), so nothing seeds it.
+    CHECK(cfg.Keybindings.FindBindingIndex("ui.open_view", "{}") < 0);
     CHECK(cfg.Keybindings.FindBindingIndex("grid.clear_selection", "{}") >= 0);
     CHECK(cfg.Keybindings.FindBindingIndex("view.toggle.log", "{\"action\":\"show\"}") >= 0);
     CHECK(cfg.Keybindings.FindBindingIndex("view.toggle.backend_audit", "{\"action\":\"show\"}") >= 0);
@@ -1728,4 +1729,151 @@ TEST_CASE("ConfigMigration tab keys: a fresh profile gets the rows once and keep
     const TrackerConfig second = ConfigManager::Load();
     CHECK(second.MigratedTabKeysV1 == true);
     CHECK(CountCommand(second.Keybindings, "pane.new") == 0);
+}
+
+// --- App-wide action keys — one-shot migration (migrated_global_keys_v1) ---
+//
+// INPUT_UX_AUDIT.md #147-#151, #157. Three steps: seed the new rows, add Ctrl+K to a palette row that still holds
+// exactly Ctrl+Shift+P, and drop the shipped ui.open_view row (Ctrl+Shift+V pastes as plain text now). A row the
+// user changed, disabled or cleared is never touched, and a chord another command holds is never taken.
+
+TEST_CASE("ConfigMigration global keys: seeds the refresh, new issue, save and dashboard rows") {
+    smatchet_tests::TestEnvGuard env;
+    const std::string pre = R"json({"tracker_type":"Jira","keybindings":{"bindings":[
+        {"command_id":"view.sidebar.primary","hotkey":"Ctrl+B","args_json":"{\"action\":\"toggle\"}","enabled":true}
+    ]}})json";
+    WriteConfigRaw(env, pre);
+
+    const TrackerConfig cfg = ConfigManager::Load();
+
+    CHECK(cfg.MigratedGlobalKeysV1 == true);
+    CHECK(HotkeysOf(cfg.Keybindings, "view.refresh_active", "{}") == std::vector<std::string>{"F5", "Ctrl+R"});
+    CHECK(HotkeysOf(cfg.Keybindings, "view.refresh_active", "{\"full\":true}") ==
+          std::vector<std::string>{"Ctrl+Shift+R", "Ctrl+F5"});
+    CHECK(HotkeysOf(cfg.Keybindings, "issue.new_draft", "{}") == std::vector<std::string>{"Ctrl+N"});
+    CHECK(HotkeysOf(cfg.Keybindings, "view.save_active", "{}") == std::vector<std::string>{"Ctrl+S"});
+    CHECK(HotkeysOf(cfg.Keybindings, "view.save_as_new", "{}") == std::vector<std::string>{"Ctrl+Shift+S"});
+    CHECK(HotkeysOf(cfg.Keybindings, "view.dashboard.new_view", "{}") == std::vector<std::string>{"Alt+N"});
+    CHECK(HotkeysOf(cfg.Keybindings, "view.dashboard.apply", "{}") == std::vector<std::string>{"Ctrl+Enter"});
+    CHECK(CountCommand(cfg.Keybindings, "view.refresh_active") == 2);
+}
+
+TEST_CASE("ConfigMigration global keys: the palette row gains Ctrl+K only while it is exactly the shipped one") {
+    {
+        smatchet_tests::TestEnvGuard env;
+        WriteConfigRaw(env, R"json({"tracker_type":"Jira","keybindings":{"bindings":[
+            {"command_id":"ui.command_palette","hotkey":"Ctrl+Shift+P","args_json":"{}","enabled":true}
+        ]}})json");
+        const TrackerConfig cfg = ConfigManager::Load();
+        CHECK(HotkeysOf(cfg.Keybindings, "ui.command_palette", "{}") ==
+              std::vector<std::string>{"Ctrl+Shift+P", "Ctrl+K"});
+    }
+    {
+        smatchet_tests::TestEnvGuard env; // the user moved it: theirs to keep
+        WriteConfigRaw(env, R"json({"tracker_type":"Jira","keybindings":{"bindings":[
+            {"command_id":"ui.command_palette","hotkey":"Ctrl+Shift+O","args_json":"{}","enabled":true}
+        ]}})json");
+        const TrackerConfig cfg = ConfigManager::Load();
+        CHECK(HotkeysOf(cfg.Keybindings, "ui.command_palette", "{}") == std::vector<std::string>{"Ctrl+Shift+O"});
+    }
+    {
+        smatchet_tests::TestEnvGuard env; // the user cleared it: stays cleared
+        WriteConfigRaw(env, R"json({"tracker_type":"Jira","keybindings":{"bindings":[
+            {"command_id":"ui.command_palette","hotkey":"","hotkeys":[],"args_json":"{}","enabled":true}
+        ]}})json");
+        const TrackerConfig cfg = ConfigManager::Load();
+        CHECK(HotkeysOf(cfg.Keybindings, "ui.command_palette", "{}").empty());
+    }
+    {
+        smatchet_tests::TestEnvGuard env; // Ctrl+K is the user's on another command: not taken
+        WriteConfigRaw(env, R"json({"tracker_type":"Jira","keybindings":{"bindings":[
+            {"command_id":"ui.command_palette","hotkey":"Ctrl+Shift+P","args_json":"{}","enabled":true},
+            {"command_id":"view.toggle.log","hotkey":"Ctrl+K","args_json":"{\"action\":\"show\"}","enabled":true}
+        ]}})json");
+        const TrackerConfig cfg = ConfigManager::Load();
+        CHECK(HotkeysOf(cfg.Keybindings, "ui.command_palette", "{}") == std::vector<std::string>{"Ctrl+Shift+P"});
+        CHECK(CountEnabledWithHotkey(cfg.Keybindings, "Ctrl+K") == 1);
+    }
+}
+
+TEST_CASE("ConfigMigration global keys: only the untouched ui.open_view row loses Ctrl+Shift+V") {
+    {
+        smatchet_tests::TestEnvGuard env;
+        WriteConfigRaw(env, R"json({"tracker_type":"Jira","keybindings":{"bindings":[
+            {"command_id":"ui.open_view","hotkey":"Ctrl+Shift+V","args_json":"{}","enabled":true}
+        ]}})json");
+        const TrackerConfig cfg = ConfigManager::Load();
+        CHECK(CountCommand(cfg.Keybindings, "ui.open_view") == 0);
+        CHECK(CountEnabledWithHotkey(cfg.Keybindings, "Ctrl+Shift+V") == 0);
+    }
+    {
+        smatchet_tests::TestEnvGuard env; // rebound by the user
+        WriteConfigRaw(env, R"json({"tracker_type":"Jira","keybindings":{"bindings":[
+            {"command_id":"ui.open_view","hotkey":"Ctrl+Shift+W","args_json":"{}","enabled":true}
+        ]}})json");
+        const TrackerConfig cfg = ConfigManager::Load();
+        CHECK(HotkeysOf(cfg.Keybindings, "ui.open_view", "{}") == std::vector<std::string>{"Ctrl+Shift+W"});
+    }
+    {
+        smatchet_tests::TestEnvGuard env; // switched off by the user: the row stays, still off
+        WriteConfigRaw(env, R"json({"tracker_type":"Jira","keybindings":{"bindings":[
+            {"command_id":"ui.open_view","hotkey":"Ctrl+Shift+V","args_json":"{}","enabled":false}
+        ]}})json");
+        const TrackerConfig cfg = ConfigManager::Load();
+        CHECK(CountCommand(cfg.Keybindings, "ui.open_view") == 1);
+    }
+}
+
+TEST_CASE("ConfigMigration global keys: a binding or a chord the user already has is kept") {
+    smatchet_tests::TestEnvGuard env;
+    const std::string pre = R"json({"tracker_type":"Jira","keybindings":{"bindings":[
+        {"command_id":"view.refresh_active","hotkey":"F6","args_json":"{}","enabled":true},
+        {"command_id":"view.toggle.log","hotkey":"Ctrl+N","args_json":"{\"action\":\"show\"}","enabled":true}
+    ]}})json";
+    WriteConfigRaw(env, pre);
+
+    const TrackerConfig cfg = ConfigManager::Load();
+
+    // The user's own refresh binding stays as it is; the full-download row is a separate identity and is seeded.
+    CHECK(HotkeysOf(cfg.Keybindings, "view.refresh_active", "{}") == std::vector<std::string>{"F6"});
+    CHECK(HotkeysOf(cfg.Keybindings, "view.refresh_active", "{\"full\":true}") ==
+          std::vector<std::string>{"Ctrl+Shift+R", "Ctrl+F5"});
+    // Ctrl+N is theirs: issue.new_draft has no other chord, so no row is added, and the chord fires one command.
+    CHECK(CountCommand(cfg.Keybindings, "issue.new_draft") == 0);
+    CHECK(CountEnabledWithHotkey(cfg.Keybindings, "Ctrl+N") == 1);
+}
+
+TEST_CASE("ConfigMigration global keys: flag set on disk skips the migration (removed stays removed)") {
+    smatchet_tests::TestEnvGuard env;
+    const std::string pre = R"json({"tracker_type":"Jira","migrated_global_keys_v1":true,"keybindings":{"bindings":[
+        {"command_id":"ui.command_palette","hotkey":"Ctrl+Shift+P","args_json":"{}","enabled":true},
+        {"command_id":"ui.open_view","hotkey":"Ctrl+Shift+V","args_json":"{}","enabled":true}
+    ]}})json";
+    WriteConfigRaw(env, pre);
+
+    const TrackerConfig cfg = ConfigManager::Load();
+
+    CHECK(cfg.MigratedGlobalKeysV1 == true);
+    CHECK(CountCommand(cfg.Keybindings, "view.save_active") == 0);
+    CHECK(HotkeysOf(cfg.Keybindings, "ui.command_palette", "{}") == std::vector<std::string>{"Ctrl+Shift+P"});
+    CHECK(CountCommand(cfg.Keybindings, "ui.open_view") == 1);
+}
+
+TEST_CASE("ConfigMigration global keys: a fresh profile gets the rows once and keeps a cleared one cleared") {
+    smatchet_tests::TestEnvGuard env;
+    WriteConfigRaw(env, "");
+
+    TrackerConfig first = ConfigManager::Load();
+    REQUIRE(HotkeysOf(first.Keybindings, "issue.new_draft", "{}") == std::vector<std::string>{"Ctrl+N"});
+    CHECK(HotkeysOf(first.Keybindings, "ui.command_palette", "{}") ==
+          std::vector<std::string>{"Ctrl+Shift+P", "Ctrl+K"});
+    CHECK(CountCommand(first.Keybindings, "ui.open_view") == 0);
+    const int idx = first.Keybindings.FindBindingIndex("issue.new_draft", "{}");
+    first.Keybindings.Bindings.erase(first.Keybindings.Bindings.begin() + idx);
+    ConfigManager::Save(first);
+    ConfigManager::InvalidateCache();
+
+    const TrackerConfig second = ConfigManager::Load();
+    CHECK(second.MigratedGlobalKeysV1 == true);
+    CHECK(CountCommand(second.Keybindings, "issue.new_draft") == 0);
 }
