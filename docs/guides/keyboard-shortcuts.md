@@ -213,8 +213,8 @@ lose it. Sending, saving or choosing **Discard** erases it.
 A confirmed action can be taken back from its notification for a few seconds: clearing
 the Assistant conversation, deleting a view, or discarding a conflicted edit in the
 offline queue. The notification has an **Undo**
-button, and `Ctrl+Z` does the same while no text field has the caret and no dialog is
-open. Dismissing the notification, or letting it go, makes the action final. Clear is
+button, and `Ctrl+Z` does the same while no text field has the caret, no dialog is
+open and no grid pane has the keyboard (a focused grid's `Ctrl+Z` undoes its own edits). Dismissing the notification, or letting it go, makes the action final. Clear is
 unavailable while a reply is coming in.
 
 Dragging a side bar or the bottom panel into the edge of the window shows "release to hide";
@@ -415,7 +415,7 @@ While a text cell is being edited:
 
 Moving after a save skips cells you cannot edit (read-only columns and issues), and opens no editor: press `Enter`, `F2` or just type to edit the next cell. With nothing editable that way, the active cell stays. Saving an unchanged value writes nothing and still moves. On a duration cell `Tab` keeps its old behaviour (it leaves the cell and saves), and the picker of a date cell opens on `F2` / `Enter` / typing without taking the typed text.
 
-Every saved grid edit also shows a **Saved** toast with an **Undo** button (about 6 seconds); `Ctrl+Z` presses it while it is up, and after it is gone `Ctrl+Z` on the grid undoes from the pane's last 50 edits. An edit that has not finished saving answers "Still saving" and stays undoable. An undo that finds the field changed meanwhile (by someone else, or by sync) reports a conflict instead of overwriting it. The cell's right-click menu has the same action as "Undo <field> on <issue> (Ctrl+Z)". Dates, cascading fields and option lists the editors write as text are not recorded. A cell whose save the tracker rejected reopens with the value you typed and the tracker's message under it (`Esc` drops it).
+Every saved grid edit also shows a **Saved** toast with an **Undo** button (about 6 seconds); `Ctrl+Z` on the grid undoes this pane's newest edit (the toast's Undo button does the same for its own edit), and never undoes a toast from another pane or window; the 50 newest edits of the pane stay undoable after the toast is gone. An edit that has not finished saving answers "Still saving" and stays undoable. An undo that finds the field changed meanwhile (by someone else, or by sync) reports a conflict instead of overwriting it. The cell's right-click menu has the same action as "Undo <field> on <issue> (Ctrl+Z)". Dates, cascading fields and option lists the editors write as text are not recorded. A cell whose save the tracker rejected reopens with the value you typed and the tracker's message under it (`Esc` drops it).
 
 ### Columns and sort rules
 

@@ -50,6 +50,21 @@ int FirstOfMonthWeekday0Sun(int year, int month);
  */
 ParsedJiraDateTime TodayUtcParsed(bool includeTime);
 
+/** Days since 1970-01-01 of a proleptic Gregorian date (H. Hinnant's days_from_civil); any year, no platform time
+ * functions. */
+long long DaysFromCivil(int y, int m, int d);
+
+/** The inverse of DaysFromCivil: the calendar date `z` days after 1970-01-01. */
+void CivilFromDays(long long z, int& year, int& month, int& day);
+
+/**
+ * Rewrites a date-time that carries a non-zero zone offset (`10:20:30+0200`) as the same instant in UTC
+ * (`08:20:30Z`), the zone the date picker labels its time in. A value with no time of day, no zone suffix
+ * or a zero offset is left alone. Plain calendar arithmetic, so any year converts (dates before 1970 too).
+ * Returns false (value untouched) for a month or day that does not exist.
+ */
+bool ConvertToUtcWall(ParsedJiraDateTime& p);
+
 /**
  * Today's date on the user's own calendar (local time, not UTC), for "today" / "tomorrow" / "fri" typed
  * into a date field: late in the evening west of Greenwich the UTC date is already tomorrow. Returns
@@ -113,6 +128,17 @@ bool ParseFriendlyTime(const std::string& s, int& outH, int& outM);
  * raw-ISO fallback branch).
  */
 void InitDatePickerWorking(const std::string& currentValue, bool isDateOnly, ParsedJiraDateTime& working, int& viewYear,
+                           int& viewMonth, bool& forceTextMode);
+
+/**
+ * Seeds the full date-time picker, whose time is labelled UTC: InitDatePickerWorking, then a zoned seed is
+ * rewritten as the same instant in UTC (ConvertToUtcWall). A date-time seed that parses but names a date that
+ * does not exist (`2026-13-01T10:20:30+0200`) cannot be converted, and keeping it would write its retained
+ * zone offset to every row, so it is dropped and the picker starts on today (UTC) like an empty seed. (A day
+ * that does not exist in a real month, `2026-02-30`, is clamped by InitDatePickerWorking first and converts.)
+ * `isDateOnly` seeds and the raw-ISO fallback (`forceTextMode`) are left as InitDatePickerWorking made them.
+ */
+void InitFullPickerWorking(const std::string& currentValue, bool isDateOnly, ParsedJiraDateTime& working, int& viewYear,
                            int& viewMonth, bool& forceTextMode);
 
 /** Decision output of PlanDateTimeCommit: whether to queue, and the values to queue. */

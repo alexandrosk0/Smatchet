@@ -7,6 +7,7 @@
 #include "TicketGridModel.h"
 #include "Tracker/NewIssueInheritFields.h"
 #include "TrackerFieldSchema.h"
+#include "Tracker/TrackerFieldValueParseExplain.h" // CivilDate
 
 #include <cstdint>
 #include <memory>
@@ -47,6 +48,9 @@ struct GridKeyCellMenuCtx {
     const std::string* paneCacheKey = nullptr; ///< AppController::PaneCacheBackendKey of the pane (data cells)
     /// The project `catalog` (and so `field`) was fetched for, "" = unscoped (ActiveProjectDrawCtx::catalogProjectKey)
     const std::string* catalogProjectKey = nullptr;
+    /// Drawn column of the clicked cell (data cells; -1 on the key cell). Last member: the pane builds the ctx
+    /// positionally (SmatchetActiveProjectGridTable.cpp).
+    int clickedCol = -1;
 };
 
 // SMATCHET_DEVIATION(rule=duplication; reason=declaration mirrors its definition's long parameter list, not a copy-paste clone; owner=grid-engine; revisit=2027-10-13)
@@ -270,6 +274,9 @@ bool RedoNewestGridEntry(AppController& app, UiDrawSession& d, const std::string
 void RequestBulkFieldEdit(AppController& app, UiDrawSession& d, const std::string& paneId,
                           std::vector<smatchet::grid::bulk::BulkColumnWrite> columns, int skipped, bool readOnlyMode,
                           int notUndoable = 0);
+
+/// Today's local calendar day for reading typed dates ("today", "+3d"); an empty CivilDate when the clock cannot say.
+TrackerParseExplain::CivilDate GridToday();
 
 /// Draws the pane's two bulk dialogs: the context menu's "Set <Field> for N rows" popup, and the "Apply to N rows?"
 /// confirm of a parked keyboard write that came from `pane`. Call once per pane draw.

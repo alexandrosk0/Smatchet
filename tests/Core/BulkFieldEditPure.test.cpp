@@ -93,6 +93,31 @@ TEST_CASE("Summarize of an empty job is Done with zero rows") {
     CHECK(s.Done);
 }
 
+TEST_CASE("BulkSkippedText names each skipped row with its reason, capped, and is empty when none was skipped") {
+    BulkFieldEditJob job;
+    job.Rows.push_back(MakeRow("A-1", "x", BulkRowState::Saved));
+    CHECK(BulkSkippedText(job, 3).empty());
+
+    BulkRow unchanged = MakeRow("A-2", "x", BulkRowState::Skipped);
+    unchanged.Message = "already has this value";
+    job.Rows.push_back(unchanged);
+    job.Rows.push_back(MakeRow("A-3", "x", BulkRowState::Skipped)); // no reason given
+    job.Rows.push_back(MakeRow("A-4", "x", BulkRowState::Failed));  // failed rows are not skipped rows
+
+    const std::string all = BulkSkippedText(job, 5);
+    CHECK(all.find("A-2: already has this value") != std::string::npos);
+    CHECK(all.find("\nA-3") != std::string::npos);
+    CHECK(all.find("A-3:") == std::string::npos); // no dangling colon without a reason
+    CHECK(all.find("A-1") == std::string::npos);
+    CHECK(all.find("A-4") == std::string::npos);
+    CHECK(all.find("more") == std::string::npos);
+
+    const std::string capped = BulkSkippedText(job, 1);
+    CHECK(capped.find("A-2") != std::string::npos);
+    CHECK(capped.find("A-3") == std::string::npos);
+    CHECK(capped.find("+ 1 more") != std::string::npos); // the rest are counted
+}
+
 TEST_CASE("SetRowState finds a row by issue id and keeps the first final outcome") {
     BulkFieldEditJob job;
     job.Rows.push_back(MakeRow("A-1", "x"));
