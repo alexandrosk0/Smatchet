@@ -832,6 +832,17 @@ void RegisterComboConflictRowIdentity(ImGuiTestEngine* engine) {
         ctx->ItemClick("**/###kbConflictCancel");
         ctx->Yield(2);
         IM_CHECK(!g_conflictTable[0].Enabled);
+
+        // 4. Keep both drops a capture armed on another row's slot too.
+        IM_CHECK(CaptureInConflictCell(ctx, "**/Ctrl+Alt+Y##rebindkbchip", ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_Y));
+        ctx->Yield(2);
+        g_conflictCapturingKey = "anotherrow\x1f"
+                                 "1";
+        ctx->ItemClick("**/###kbConflictKeepBoth");
+        ctx->Yield(2);
+        IM_CHECK(g_conflictCapturingKey.empty());
+        IM_CHECK(g_conflictTable[0].Enabled);
+        IM_CHECK(g_conflictTable[1].HasHotkey("Ctrl+Alt+Y"));
     };
 }
 
