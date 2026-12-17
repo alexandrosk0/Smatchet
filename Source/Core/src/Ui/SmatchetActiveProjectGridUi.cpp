@@ -336,6 +336,9 @@ void SmatchetUI::drawActiveProjectWindow(AppController& app, UiDrawSession& d, G
             selectCurrentDockedTab();
         }
         if (!paneVisible) {
+            // A bulk write the Edit menu left for this pane would otherwise wait for the tab to be shown again and
+            // then write whatever the clipboard holds by then.
+            pane.gridState.ClearBulkCommand();
             ImGui::End();
             return;
         }

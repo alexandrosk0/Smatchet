@@ -272,21 +272,9 @@ bool ApplyUndoRedoKeys(ActiveProjectDrawCtx& ctx, bool shift, bool ctrl, bool al
     return true;
 }
 
-// Ctrl+X's copy half: what Ctrl+C copies, or the active cell when no selection is left (Esc keeps the active cell).
-void CopyForCut(const ActiveProjectDrawCtx& ctx) {
-    const SpreadsheetState& gs = ctx.pane.gridState;
-    GridRectSelection activeCell;
-    activeCell.Active = gs.ActiveRow >= 0 && gs.ActiveCol >= 0;
-    activeCell.AnchorRow = activeCell.ExtentRow = gs.ActiveRow;
-    activeCell.AnchorCol = activeCell.ExtentCol = gs.ActiveCol;
-    CopyGridRectAsTsv(ctx.tickets, ctx.pane.filteredIndices, ctx.columns, ctx.catalogIndex,
-                      gs.RectSel.HasAnySelection() ? gs.RectSel : activeCell);
-}
-
-// The bulk command a key press stands for: Ctrl+V pastes, Ctrl+D fills down, Ctrl+X cuts and Delete clears.
-// `deleteTaken`: a focused control (a facet chip) has its own use for Delete.
-GridBulkCommand BulkCommandFromKeys(const ActiveProjectDrawCtx& ctx, bool shift, bool ctrl, bool alt,
-                                    bool deleteTaken) {
+// The bulk command a key press stands for: Ctrl+V pastes, Ctrl+D fills down, Ctrl+X cuts (copy, then clear) and Delete
+// clears. `deleteTaken`: a focused control (a facet chip) has its own use for Delete.
+GridBulkCommand BulkCommandFromKeys(bool shift, bool ctrl, bool alt, bool deleteTaken) {
     if (shift || alt) {
         return GridBulkCommand::None;
     }
@@ -301,8 +289,7 @@ GridBulkCommand BulkCommandFromKeys(const ActiveProjectDrawCtx& ctx, bool shift,
         return GridBulkCommand::FillDown;
     }
     if (ImGui::IsKeyPressed(ImGuiKey_X, false)) {
-        CopyForCut(ctx);
-        return GridBulkCommand::Clear;
+        return GridBulkCommand::Cut;
     }
     return GridBulkCommand::None;
 }
@@ -312,7 +299,7 @@ bool ApplyGridChords(ActiveProjectDrawCtx& ctx, bool shift, bool ctrl, bool alt,
     if (ApplyUndoRedoKeys(ctx, shift, ctrl, alt)) {
         return true;
     }
-    const GridBulkCommand command = BulkCommandFromKeys(ctx, shift, ctrl, alt, deleteTaken);
+    const GridBulkCommand command = BulkCommandFromKeys(shift, ctrl, alt, deleteTaken);
     if (command == GridBulkCommand::None) {
         return false;
     }

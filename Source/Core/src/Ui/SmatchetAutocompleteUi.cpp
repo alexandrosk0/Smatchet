@@ -319,7 +319,8 @@ static void HandleAcpAlwaysEvent(ImGuiInputTextCallbackData* data, TrackerQueryA
     if (st != nullptr) {
         const bool enterDown =
             ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false);
-        const bool tabDown = ImGui::IsKeyPressed(ImGuiKey_Tab, false);
+        // Ctrl+Tab is the next-tab key (pane.next), not a request to take the suggestion.
+        const bool tabDown = !ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Tab, false);
         const SmatchetAutocompleteDetail::AcpCommitDecision commit =
             SmatchetAutocompleteDetail::ResolveAcpCommit(n, st->jqlAcpListSelected, enterDown, tabDown);
         st->jqlAcpListSelected = commit.selected;

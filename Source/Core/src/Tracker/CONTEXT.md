@@ -23,7 +23,7 @@ The role that fetches a project's field catalog, per-issue edit metadata, and co
 The role that builds create/update payloads and performs issue create, field update, attachment, and sprint-assignment writes.
 
 **ITrackerCollaboration**:
-The role that handles comments, watchers, votes, worklogs, and user search. Nullable — a backend that returns `nullptr` here (e.g. `PlaneClient` today) supports none of these; callers hide the features (UI gates on the null-check), never crash.
+The role that handles comments, watchers, votes, worklogs, and user search. Nullable — a backend that returns `nullptr` here supports none of these; callers hide the features (UI gates on the null-check), never crash. Every in-tree client returns itself (`PlaneClient::Collaboration()` included); a feature one of them lacks is refused per call or gated by a capability flag.
 
 **ITrackerActivity**:
 The role that produces a user's tracker activity feed and group membership (`TrackerActivityEntry` rows, group rosters). Nullable, separate from **ITrackerCollaboration** so a backend can support activity without claiming comments/watchers/votes ([ADR-0021](../../../../docs/adr/0021-itracker-activity-sixth-role.md); lands with the User Info Window plan).
@@ -57,6 +57,9 @@ The closed set of reasons a typed value cannot be used (`TrackerParseExplain::Pa
 
 **TrackerActivityEntry**:
 One row of a user's tracker activity feed — timestamp, issue key, issue URL, summary, action label, details. Transient (in-memory), rebuilt per User-Info-Window open and dropped by `ClearUserActivity`; never persisted (it is **not** a `CachedTicket`). Sourced per-backend through **ITrackerActivity**, always scoped to one project/repo — never instance-wide (Jira: JQL `assignee was/reporter was` window + `project =` clause + changelog scan; Plane: issue history; GitHub: repo issue events); a `nullptr`-Activity backend yields an empty feed.
+
+**Mention token**:
+The text `[@Display Name](mention:<id>)` inside Markdown, where `<id>` is the tracker's opaque account id (1-128 bytes of `[A-Za-z0-9:._~-]`). Backend-neutral: it lives in local drafts, the offline queue and the composer buffers as plain text, and only the converters read it — `MarkdownToAdf` writes an ADF `mention` node, `MarkdownToHtml` writes plain `@Display Name`, and `AdfToMarkdown` writes the token back only when asked (the long-text editor), so a mention survives an edit. A link, not a new syntax: md4c already parses it, as it does `attachment:<id>`. Helpers: `Ui/MarkdownMentionPure.h`. _Avoid_: "mention node" for the text form — that is the ADF node Jira stores.
 
 **Group roster**:
 The in-memory map of group name → member names, loaded on demand from the active backend's **ITrackerActivity** role (`GroupMemberCache`); group membership lives on Activity, not **ITrackerCollaboration**. Transient — no SQLite, no schema. _Avoid_: "group catalog" (collides with **Field catalog**, which is the project field schema).

@@ -228,6 +228,8 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         Core/GridCursorPure.test.cpp
         # Grid undo history (Ui/GridUndoPure.h): bounded stack, landed/failed settling, newest-take, inverse (input UX Wave 3). Header-only.
         Core/GridUndoPure.test.cpp
+        # Edit menu enabled state (Ui/EditMenuPure.h): which Edit items are on (audit #159). Header-only.
+        Core/EditMenuPure.test.cpp
         # Copy-on-write sink list behind the automation error / Lua log sinks (#2307); its concurrent
         # register-vs-invoke case is a TSan target. Header-only.
         Core/StringSinkList.test.cpp
@@ -1188,6 +1190,8 @@ add_executable(SmatchetTests
     Core/GridCursorPure.test.cpp
     # Grid undo history (Ui/GridUndoPure.h), header-only; no extra production .cpp.
     Core/GridUndoPure.test.cpp
+    # Edit menu enabled state (Ui/EditMenuPure.h): which Edit items are on (audit #159). Header-only.
+    Core/EditMenuPure.test.cpp
     # ViewDefinition::Columns — the ordered-column-list model replacing ColumnOrder +
     # ColumnWidths + an independently-mutable Fields (column-view-save-simplification).
     # Header-only pure helpers over ViewDefinition; no extra production .cpp to link.
@@ -2208,6 +2212,9 @@ add_executable(SmatchetTests
     # report, min-1 invariant, "+" duplicate, cross-backend view self-repair gate).
     # The _detail TU is ImGui-free (mirrors SmatchetGridHeaderUi_detail.cpp).
     Core/GridPaneRequests.test.cpp
+    # INPUT_UX_AUDIT.md #143-#146 — the tab-key dispatch rules (Ui/PaneKeysPure.h, header-only) and the
+    # closed-pane reopen stack (the _detail TU above).
+    Core/PaneKeysPure.test.cpp
     # pane-backend-picker Slice 1 — PaneAddRequest struct + ApplyPaneAddAndCloseRequestsCore
     # extended for cross-backend: ResolveNewPaneView resolution order + cross-backend
     # branch (no snapshot inherit). The _detail TU is already linked above.

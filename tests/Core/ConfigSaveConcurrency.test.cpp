@@ -12,6 +12,7 @@
 //
 // Driven through TestEnvGuard which redirects ConfigManager at a private temp config dir.
 
+#include "../support/DataSyncFaultScope.h"
 #include "../support/TestEnvGuard.h"
 
 #include "ConfigManager.h"
@@ -703,7 +704,9 @@ TEST_CASE("Update folds a queued snapshot in rather than clobbering it") {
 
     // A Load()-modify-Save() here would read the pre-enqueue file and revert `Domain`. Update reads
     // INSIDE the write lock, after the queued snapshot has been flushed.
-    const TrackerConfig written = ConfigManager::Update([](TrackerConfig& cfg) { cfg.ReadOnlyMode = true; });
+    bool stored = false;
+    const TrackerConfig written = ConfigManager::Update([](TrackerConfig& cfg) { cfg.ReadOnlyMode = true; }, &stored);
+    CHECK(stored);
     CHECK(written.Domain == "ui-edit");
     CHECK(written.ReadOnlyMode == true);
 
@@ -729,7 +732,9 @@ TEST_CASE("Update persists its mutation with no worker running, and an empty mut
 
     // An empty std::function writes nothing and just reports the current config — callers built on
     // a maybe-null mutation must not be able to trigger a spurious whole-image rewrite.
-    const TrackerConfig same = ConfigManager::Update(nullptr);
+    bool stored = true;
+    const TrackerConfig same = ConfigManager::Update(nullptr, &stored);
+    CHECK_FALSE(stored); // nothing was written
     CHECK(same.Domain == "seed-domain");
     CHECK(same.ReadOnlyMode == true);
 }
@@ -765,15 +770,6 @@ TEST_CASE("Update repairs pinned fields on the way to disk, like every other Tra
 // WriteConfigJson fails and leaves the file as it was: the disk-full / I/O-error path a user hits.
 namespace {
 
-// Forces every Durable write to fail while alive; restores normal writes on every way out.
-struct DataSyncFaultScope {
-    DataSyncFaultScope() { smatchet::fileio::SetDataSyncFaultForTest(smatchet::fileio::DataSyncFaultForTest::IoError); }
-    DataSyncFaultScope(const DataSyncFaultScope&) = delete;
-    DataSyncFaultScope& operator=(const DataSyncFaultScope&) = delete;
-    ~DataSyncFaultScope() { Clear(); }
-    void Clear() { smatchet::fileio::SetDataSyncFaultForTest(smatchet::fileio::DataSyncFaultForTest::None); }
-};
-
 // Short retry backoff for the test (20 / 80 / 320 ms instead of 1 / 4 / 16 s), restored on exit.
 struct FastRetryScope {
     FastRetryScope() { smatchet::config_save::SetRetryBaseDelayForTest(std::chrono::milliseconds(20)); }
@@ -805,6 +801,8 @@ void SeedDomain(const char* domain) {
     ConfigManager::Save(seed);
     (void)ConfigManager::TakeConfigWriteFailureNotice(); // start each case with no notice pending
 }
+
+using smatchet_tests::DataSyncFaultScope;
 
 } // namespace
 
@@ -1051,7 +1049,9 @@ TEST_CASE("a failed synchronous Save or Update is handed to the worker and retri
     }
     SUBCASE("Update") {
         DataSyncFaultScope fault;
-        ConfigManager::Update([](TrackerConfig& cfg) { cfg.ReadOnlyMode = true; }); // nothing queued; fails
+        bool stored = true;
+        ConfigManager::Update([](TrackerConfig& cfg) { cfg.ReadOnlyMode = true; }, &stored); // nothing queued; fails
+        CHECK_FALSE(stored);
         CHECK(ConfigManager::TakeConfigWriteFailureNotice());
         fault.Clear();
         CHECK(WaitForConfigOnDisk([]() {
@@ -1059,6 +1059,40 @@ TEST_CASE("a failed synchronous Save or Update is handed to the worker and retri
             return c.ReadOnlyMode && c.Domain == "before";
         }));
     }
+}
+
+TEST_CASE("Load never leaves an image from before a write in the cache") {
+    smatchet_tests::TestEnvGuard env;
+    std::atomic<bool> stop{false};
+    std::vector<std::thread> readers;
+    for (int i = 0; i < 4; ++i) {
+        readers.emplace_back([&stop]() {
+            while (!stop.load()) {
+                (void)ConfigManager::Load();
+            }
+        });
+    }
+    int landed = 0;
+    int stale = 0;
+    for (int i = 0; i < 60; ++i) {
+        const std::string domain = "write-" + std::to_string(i);
+        bool stored = false;
+        ConfigManager::Update([&domain](TrackerConfig& cfg) { cfg.Domain = domain; }, &stored);
+        if (!stored) {
+            continue; // under this load Windows sometimes refuses to replace the file; not what is tested
+        }
+        ++landed;
+        // Long enough for a reader that began before the write to store what it read.
+        std::this_thread::sleep_for(std::chrono::milliseconds(3));
+        stale += ConfigManager::Load().Domain == domain ? 0 : 1;
+    }
+    stop.store(true);
+    for (std::thread& t : readers) {
+        t.join();
+    }
+    CHECK(landed > 0);
+    CHECK(stale == 0);
+    (void)ConfigManager::TakeConfigWriteFailureNotice(); // a refused write above may have raised it
 }
 
 TEST_CASE("a Save or Update that throws still keeps the failed queued snapshot (#2641)") {

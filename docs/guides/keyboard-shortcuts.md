@@ -320,6 +320,12 @@ window. Where a dialog's row in the tables above differs, the row describes what
 | Search settings | `Ctrl+Shift+,` | `preferences.search.focus` |
 | Next view | `Ctrl+PageDown` | `view.next` |
 | Previous view | `Ctrl+PageUp` | `view.previous` |
+| Close the tab (focused grid pane) | `Ctrl+W`, `Ctrl+F4` | `pane.close` |
+| New tab | `Ctrl+T` | `pane.new` |
+| Next tab | `Ctrl+Tab` | `pane.next` |
+| Previous tab | `Ctrl+Shift+Tab` | `pane.prev` |
+| Go to tab 1 to 8 (in `pane.list` order: the order the tabs were opened, not where you dragged them) | `Ctrl+1` … `Ctrl+8` | `pane.focus` with `index` |
+| Go to the last tab | `Ctrl+9` | `pane.focus` with `last` |
 | Search issues (focused grid pane) | `Ctrl+F`, `/` | `grid.search.focus` |
 
 `/` on its own does nothing while you are typing in a field, so it never takes a
@@ -385,6 +391,8 @@ The ticket grid keeps one **active cell**, drawn with a focus ring. Click a cell
 | `Ctrl+D` | Fill down: copy the top row of the selected range into the rows below it, column by column. |
 | `Delete` | Clear the selected cells (the range, every column of the selected rows, else the active cell). |
 | `Ctrl+X` | Cut: copy the selection as `Ctrl+C` does, then clear it. |
+
+**The Edit menu** has the same actions for the mouse: **Undo**, **Redo**, **Cut**, **Copy**, **Paste** and **Select All**, each with its key shown. They act on the focused grid pane and run exactly what the key runs. An item is greyed out when its key would do nothing: Undo and Redo with nothing to undo or redo in the pane, Cut and Copy and Paste with no selection or active cell (Copy needs a selection), and Undo, Redo, Cut and Paste in read-only mode. These keys are fixed, so the menu hints do not change when you rebind other shortcuts. **File > Exit** quits (`Alt+F4` does the same; the embedded Unreal overlay has no Exit, only its Close button). Select All lives in Edit only; the Selection menu keeps Clear Selection.
 
 While a text cell is being edited:
 
@@ -456,7 +464,17 @@ binding.
 
 The settings-search and view-stepping shortcuts (`preferences.search.focus`, `view.next`, `view.previous`)
 are added the same way, once, to a config saved before they existed; a binding you already gave one of
-those commands is kept as it is.
+those commands is kept as it is. So are the tab keys (`pane.close`, `pane.new`, `pane.next`, `pane.prev`
+and the `pane.focus` rows, `migrated_tab_keys_v1`); a chord another of your bindings already holds is
+left to that binding.
+
+**Tabs and views.** A tab is a grid pane; a view is a saved query. `Ctrl+W` closes the tab, not the
+view: the saved view stays in the view list, and `pane.reopen` (palette, no default key, because
+`Ctrl+Shift+T` is Quick Create) brings the last five closed tabs back. `Ctrl+W` does nothing while you are
+typing in a field, while a dialog is open, or while another window such as Preferences has the keyboard,
+and on the only tab it shows a short notice instead. `Ctrl+Tab` and `Ctrl+Shift+Tab` step through the tabs in
+the order they were opened and replace Dear ImGui's window switcher. `Ctrl+PageDown` and `Ctrl+PageUp` still step through saved
+views inside the current tab (`view.next` / `view.previous`), so the two pairs do different things.
 
 Configs that already ran #2276's wheel migration (`migrated_multi_hotkey_zoom_v2`)
 but still hold only a *partial* default set — the common case is just `Ctrl+=` /

@@ -40,6 +40,7 @@ class JiraClient : public ITrackerBackend,
     ITrackerIssueMutations* Mutations() override;
     ITrackerCollaboration* Collaboration() override;
     ITrackerActivity* Activity() override;
+    bool SupportsMentions() const override { return true; }
     std::string GetTrackerType() const override { return "Jira"; }
     TrackerReachabilityProbeResult ProbeReachability(const TrackerConfig& cfg) override;
     bool FetchUsers(const TrackerConfig& cfg, std::vector<TrackerUser>& outUsers, std::string& outError);
