@@ -2,7 +2,8 @@
 // § Verification. S3: the Template picker fills an empty Quick Create description and appends after typed text;
 // Ctrl+P swaps the box for the rendered preview and back, caret and text intact. S4: typing `@name` lists people;
 // the keys, a click, the live search, the offline list and the inline New Issue row. The people tests need the
-// offline-first fixture backend (the script sets it) and skip without it.
+// offline-first fixture backend (the script sets it): they fail when the fixture is asked for and its backend is
+// missing, and skip only when SMATCHET_TEST_JIRA_BACKEND_FIXTURE is unset.
 //
 // Run: bash scripts/dev/test-ui-description-composer.sh (UI_TEST_FILTER=DescriptionComposer).
 
