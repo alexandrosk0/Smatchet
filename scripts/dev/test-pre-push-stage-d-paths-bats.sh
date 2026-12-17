@@ -8,7 +8,8 @@
 # Covers the local CI delta-gate (stage D) of the pre-push hook on path bytes:
 # a changed file whose name holds a non-ASCII byte or a newline must still
 # trigger the C++ lint, doc, clang-format and shell-lint checks, and reach
-# clang-format as its exact name. Emits the canonical
+# clang-format as its exact name; and on scope: a push made of ref deletes and
+# refs/locks/* writes only is never refused. Emits the canonical
 # `Passed: N  Failed: M` line test-all.sh greps for.
 #
 # Exit codes follow the test-script convention (scripts/dev/test-all.sh header):
