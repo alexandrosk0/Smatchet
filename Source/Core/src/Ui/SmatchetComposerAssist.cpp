@@ -1,18 +1,24 @@
-// The composer helper — see Ui/SmatchetComposerAssist.h. Bar (Template picker, Preview toggle, hint) and the cached
-// Markdown preview. Dual-target: ImGui only, no GLFW / Win32.
+// The composer helper — see Ui/SmatchetComposerAssist.h. Bar (Template picker, Preview toggle, hint), the cached
+// Markdown preview and the people popup. Dual-target: ImGui only, no GLFW / Win32.
 
 #include "Ui/SmatchetComposerAssist.h"
 
+#include "CacheBackendKeyPure.h"
 #include "ConfigManager.h"
 #include "FilterDropdown.h"
+#include "Logger.h"
+#include "OfflineFirstPure.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetToast.h"
 #include "Ui/DescriptionTemplatePure.h"
 #include "Ui/SmatchetSubmitKeys.h"
 
-#include "imgui_internal.h" // ClearActiveID, InputTextDeactivatedState
+#include "imgui_internal.h" // ClearActiveID, InputTextDeactivatedState, SetKeyOwner, PlatformImeData
 
+#include <algorithm>
 #include <cstring>
+#include <exception>
+#include <iterator>
 
 namespace smatchet {
 namespace ui {
@@ -55,8 +61,10 @@ void WriteBuffer(const ComposerAssistState& state, char* buf, std::size_t bufSiz
 
 // Apply one template by the replace-or-append rule. True when the buffer changed.
 bool ApplyPicked(ComposerAssistState& state, const CommentTemplate& t, char* buf, std::size_t bufSize) {
+    // A template is offered on every site, so an account id in it could be another site's.
+    const std::string body = smatchet::ui::mention::DowngradeMentionTokens(t.Text);
     std::string next;
-    const dt::ApplyOutcome outcome = dt::ApplyTemplate(buf, state.lastAppliedTemplate, t.Text, bufSize, next);
+    const dt::ApplyOutcome outcome = dt::ApplyTemplate(buf, state.lastAppliedTemplate, body, bufSize, next);
     if (outcome == dt::ApplyOutcome::TooLong) {
         SmatchetToastManager::Instance().Push(
             SmatchetLocalization::T("composer.template_not_applied", "Template not applied"),
@@ -66,7 +74,7 @@ bool ApplyPicked(ComposerAssistState& state, const CommentTemplate& t, char* buf
         return false;
     }
     WriteBuffer(state, buf, bufSize, next);
-    state.lastAppliedTemplate = t.Text;
+    state.lastAppliedTemplate = body;
     state.planValid = false;
     return true;
 }
@@ -111,6 +119,230 @@ bool DrawTemplatePicker(ComposerAssistState& state, const std::vector<CommentTem
     return changed;
 }
 
+constexpr ImGuiKey kMentionRowKeys[] = {ImGuiKey_UpArrow, ImGuiKey_DownArrow, ImGuiKey_Enter, ImGuiKey_KeypadEnter,
+                                        ImGuiKey_Tab};
+
+ImGuiID MentionKeyOwner(const ComposerAssistState& state) { return ImHashStr("composer_people", 0, state.inputId); }
+
+void CloseMentionPopup(MentionPopupState& m) {
+    m.Open = false;
+    m.TextFull = false;
+}
+
+void AcceptMentionRow(MentionPopupState& m, std::size_t row) {
+    if (row >= m.Rows.size()) {
+        return;
+    }
+    m.Splice = MakeMentionSplice(m.Trigger, m.Rows[row]);
+    CloseMentionPopup(m);
+}
+
+// Take the open popup's keys before the box and the host read theirs, and act on them. The lock hides a key from
+// owner-less reads too. Up and Down cannot be hidden from the box, which takes them back while it is active: the input
+// callback puts the caret back instead.
+void ClaimMentionKeys(ComposerAssistState& state, bool inputHasCaret) {
+    MentionPopupState& m = state.mention;
+    m.Claim = MentionKeyClaim();
+    m.PinCaret = false;
+    if (!m.Open || !inputHasCaret) {
+        return;
+    }
+    m.Claim = DecideMentionKeys(m.Open, m.Rows.size(), ImGui::GetIO().KeyMods != ImGuiMod_None);
+    const ImGuiID owner = MentionKeyOwner(state);
+    if (m.Claim.Rows) {
+        for (ImGuiKey key : kMentionRowKeys) {
+            ImGui::SetKeyOwner(key, owner, ImGuiInputFlags_LockThisFrame);
+        }
+        const int delta = (ImGui::IsKeyPressed(ImGuiKey_DownArrow, ImGuiInputFlags_Repeat, owner) ? 1 : 0) -
+                          (ImGui::IsKeyPressed(ImGuiKey_UpArrow, ImGuiInputFlags_Repeat, owner) ? 1 : 0);
+        if (delta != 0) {
+            m.Highlight = MoveMentionHighlight(m.Highlight, delta, m.Rows.size());
+            m.PinCaret = true;
+        }
+        if (ImGui::IsKeyPressed(ImGuiKey_Enter, ImGuiInputFlags_None, owner) ||
+            ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, ImGuiInputFlags_None, owner) ||
+            ImGui::IsKeyPressed(ImGuiKey_Tab, ImGuiInputFlags_None, owner)) {
+            AcceptMentionRow(m, m.Highlight);
+        }
+    }
+    if (m.Claim.Escape) {
+        ImGui::SetKeyOwner(ImGuiKey_Escape, owner, ImGuiInputFlags_LockThisFrame);
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape, ImGuiInputFlags_None, owner)) {
+            m.Dismissed = true;
+            m.DismissedAt = m.Trigger.At;
+            CloseMentionPopup(m);
+        }
+    }
+}
+
+int ComposerInputCallback(ImGuiInputTextCallbackData* data) {
+    MentionPopupState& m = static_cast<ComposerAssistState*>(data->UserData)->mention;
+    const auto setCaret = [data](int at) { data->CursorPos = data->SelectionStart = data->SelectionEnd = at; };
+    if (m.PinCaret) {
+        m.PinCaret = false;
+        setCaret((std::min)(m.Caret, data->BufTextLen));
+    }
+    if (m.Splice.Pending) {
+        const std::size_t len = static_cast<std::size_t>(data->BufTextLen);
+        if (MentionSpliceMatches(m.Splice, data->Buf, len)) {
+            if (MentionSpliceFits(m.Splice, len, static_cast<std::size_t>(data->BufSize))) {
+                const int begin = static_cast<int>(m.Splice.Begin);
+                data->DeleteChars(begin, static_cast<int>(m.Splice.End - m.Splice.Begin));
+                data->InsertChars(begin, m.Splice.Text.c_str());
+                setCaret(begin + static_cast<int>(m.Splice.Text.size()));
+            } else {
+                m.TextFull = true;
+            }
+        }
+        m.Splice = MentionSplice();
+    }
+    m.Caret = data->CursorPos;
+    m.TriggerFrame = ImGui::GetFrameCount();
+    m.Trigger = MentionTrigger();
+    if (m.Supported && !data->HasSelection()) {
+        m.Trigger = FindMentionTrigger(data->Buf, static_cast<std::size_t>(data->BufTextLen),
+                                       static_cast<std::size_t>(data->CursorPos));
+    }
+    return 0;
+}
+
+// Start the live search for the current query when it is due: one at a time, on a worker.
+void MaybeStartMentionSearch(const MentionPane& pane, MentionPopupState& m, const std::string& searchKey) {
+    const bool running = !m.RunningKey.empty() && m.Search && m.Search->Get(m.RunningKey).InFlight;
+    if (!MentionSearchDue(m.Query.size(), ImGui::GetTime() - m.QueryChangedAt, running)) {
+        return;
+    }
+    // A full cache is replaced, but not while it holds the answer on screen.
+    if (!m.Search || (m.Search->Size() > kMaxMentionCacheKeys && !m.Search->Get(searchKey).HasValue)) {
+        m.Search = std::make_shared<MentionPopupState::SearchCache>();
+    }
+    MentionPopupState::SearchCache::Ticket ticket;
+    if (!m.Search->TryBeginFetch(searchKey, pane.Connectivity, smatchet::offline::Clock::now(), ticket)) {
+        return;
+    }
+    m.RunningKey = searchKey;
+    const std::shared_ptr<MentionPopupState::SearchCache> cache = m.Search;
+    const std::string backendKey = m.BackendKey;
+    const std::string query = m.Query;
+    const auto search = pane.Search;
+    try {
+        pane.LaunchWorker([search, cache, ticket, backendKey, query]() {
+            try {
+                smatchet::offline::RunKeyedFetch(*cache, ticket, [&]() { return search(backendKey, query); });
+            } catch (const std::exception& ex) {
+                LOG_WARN("ComposerAssist: people search did not complete: %s", ex.what()); // recorded as a failure
+            }
+        });
+    } catch (const std::exception& ex) {
+        // No worker could be started: record the failure, so the query backs off instead of staying in flight.
+        LOG_WARN("ComposerAssist: people search could not start: %s", ex.what());
+        cache->CompleteFailure(ticket, TrackerErrorUnknown("people search could not start"),
+                               smatchet::offline::Clock::now());
+    }
+}
+
+const char* MentionCueText(MentionCue cue) {
+    switch (cue) {
+    case MentionCue::Searching:
+        return SmatchetLocalization::T("composer.people_searching", "Searching people...");
+    case MentionCue::SavedOnly:
+        return SmatchetLocalization::T("composer.people_offline", "Offline: showing saved people.");
+    case MentionCue::SearchFailed:
+        return SmatchetLocalization::T("composer.people_search_failed",
+                                       "The people search failed. Only saved people are listed.");
+    case MentionCue::NoSavedMatch:
+        return SmatchetLocalization::T("composer.people_offline_no_match", "Offline: no saved person matches.");
+    case MentionCue::NothingSaved:
+        return SmatchetLocalization::T("composer.people_not_saved", "Offline: the people list is not saved yet.");
+    case MentionCue::KeepTyping:
+        return SmatchetLocalization::T("composer.people_keep_typing", "Keep typing to search people.");
+    case MentionCue::NoMatch:
+        return SmatchetLocalization::T("composer.people_no_match", "No match.");
+    case MentionCue::None:
+        break;
+    }
+    return nullptr;
+}
+
+// Re-rank when the query, the saved people or the arrival of a live answer changed.
+void UpdateMentionRows(MentionPopupState& m, const std::vector<TrackerUser>& roster,
+                       const std::vector<TrackerUser>* found) {
+    const bool withAnswer = found != nullptr;
+    if (m.RosterData == roster.data() && m.RosterSize == roster.size() && m.RankedWithAnswer == withAnswer) {
+        return;
+    }
+    m.RosterData = roster.data();
+    m.RosterSize = roster.size();
+    m.RankedWithAnswer = withAnswer;
+    // Keep the highlight on the same person when an answer adds rows around them.
+    const std::string current = m.Highlight < m.Rows.size() ? m.Rows[m.Highlight].AccountId : std::string();
+    m.Rows = RankMentionCandidates(m.Query, roster, found, m.Scratch);
+    const auto same = std::find_if(m.Rows.begin(), m.Rows.end(),
+                                   [&current](const MentionCandidate& c) { return c.AccountId == current; });
+    m.Highlight = same != m.Rows.end() ? static_cast<std::size_t>(same - m.Rows.begin()) : 0;
+}
+
+// Below the caret's line, or above it where there is no room below.
+ImVec2 MentionPopupPos(MentionPopupState& m, const ImVec2& size) {
+    const ImGuiContext& g = *ImGui::GetCurrentContext();
+    // The box leaves its caret position here for the IME. A press on a row deactivates the box and leaves none: the
+    // last one is kept, so the row stays under the pointer.
+    if (g.PlatformImeData.WantVisible) {
+        m.Anchor = g.PlatformImeData.InputPos;
+        m.AnchorHeight = g.PlatformImeData.InputLineHeight;
+        m.AnchorSet = true;
+    }
+    const ImVec2 top = m.AnchorSet ? m.Anchor : ImGui::GetItemRectMin();
+    const float lineHeight = m.AnchorSet ? m.AnchorHeight : ImGui::GetItemRectSize().y;
+    const ImGuiViewport* viewport = ImGui::GetWindowViewport();
+    const ImVec2 workMax(viewport->WorkPos.x + viewport->WorkSize.x, viewport->WorkPos.y + viewport->WorkSize.y);
+    ImVec2 pos(top.x, top.y + lineHeight + ImGui::GetStyle().ItemSpacing.y);
+    if (pos.y + size.y > workMax.y) {
+        pos.y = top.y - size.y - ImGui::GetStyle().ItemSpacing.y;
+    }
+    pos.x = (std::max)(viewport->WorkPos.x, (std::min)(pos.x, workMax.x - size.x));
+    pos.y = (std::max)(viewport->WorkPos.y, pos.y);
+    return pos;
+}
+
+void DrawMentionRows(ComposerAssistState& state, const char* cue) {
+    MentionPopupState& m = state.mention;
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float lines = static_cast<float>(m.Rows.size() + (cue != nullptr ? 1 : 0));
+    // Wide enough for the whole cue: it says when the rows are only the saved people.
+    const float cueWidth = cue != nullptr ? ImGui::CalcTextSize(cue).x + style.WindowPadding.x * 2.0f : 0.0f;
+    const ImVec2 size(
+        (std::min)((std::max)(ImGui::GetFontSize() * 20.0f, cueWidth), ImGui::GetWindowViewport()->WorkSize.x),
+        lines * ImGui::GetTextLineHeightWithSpacing() + style.WindowPadding.y * 2.0f);
+    ImGui::SetNextWindowPos(MentionPopupPos(m, size), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(size, ImGuiCond_Always);
+    std::size_t clicked = m.Rows.size();
+    if (ImGui::Begin("##composer_people", nullptr,
+                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                         ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav)) {
+        ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
+        for (std::size_t i = 0; i < m.Rows.size(); ++i) {
+            ImGui::PushID(static_cast<int>(i));
+            ImGui::Selectable("##person", i == m.Highlight);
+            // On the press, not the release: the press takes the caret out of the box, which closes the popup.
+            if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
+                clicked = i;
+            }
+            ImGui::SameLine(0.0f, 0.0f);
+            ImGui::TextUnformatted(m.Rows[i].DisplayName.c_str());
+            ImGui::PopID();
+        }
+        if (cue != nullptr) {
+            ImGui::TextDisabled("%s", cue);
+        }
+    }
+    ImGui::End();
+    if (clicked < m.Rows.size()) {
+        AcceptMentionRow(m, clicked);
+        state.focusInputPending = true; // the callback inserts the person once the box is active again
+    }
+}
+
 } // namespace
 
 void BeginFrame(ComposerAssistState& state) {
@@ -123,6 +355,7 @@ void BeginFrame(ComposerAssistState& state) {
     if ((inputHasCaret || previewHasFocus) && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_P)) {
         TogglePreview(state);
     }
+    ClaimMentionKeys(state, inputHasCaret && !state.previewOn);
 }
 
 bool DrawBar(ComposerAssistState& state, const ComposerOptions& opts, const std::vector<CommentTemplate>& templates,
@@ -201,7 +434,102 @@ void NoteInput(ComposerAssistState& state) {
     state.inputActive = ImGui::IsItemActive();
 }
 
+bool PopupOwnsKey(const ComposerAssistState& state, ImGuiKey key) {
+    if (key == ImGuiKey_Escape) {
+        return state.mention.Claim.Escape;
+    }
+    return state.mention.Claim.Rows &&
+           std::find(std::begin(kMentionRowKeys), std::end(kMentionRowKeys), key) != std::end(kMentionRowKeys);
+}
+
+ImGuiInputTextCallback InputCallback() { return &ComposerInputCallback; }
+
+void* CallbackUserData(ComposerAssistState& state) { return &state; }
+
+void LatchPane(ComposerAssistState& state, const std::string& backendKey, bool supportsMentions) {
+    MentionPopupState& m = state.mention;
+    if (m.BackendKey.empty()) {
+        m.BackendKey = backendKey;
+    }
+    m.Supported = m.Supported || (supportsMentions && !backendKey.empty() && backendKey == m.BackendKey);
+}
+
+bool MentionIdle(const ComposerAssistState& state) {
+    const MentionPopupState& m = state.mention;
+    const bool callbackRan = m.TriggerFrame == ImGui::GetFrameCount();
+    return !m.Open && !(callbackRan && (m.Trigger.Active || m.Dismissed));
+}
+
+void DrawMentionPopup(const MentionPane& pane, ComposerAssistState& state, const ComposerOptions& opts) {
+    MentionPopupState& m = state.mention;
+    if (!opts.mentions || pane.SavedPeople == nullptr) {
+        return;
+    }
+    LatchPane(state, pane.BackendKey, pane.SupportsMentions);
+    const bool callbackRan = m.TriggerFrame == ImGui::GetFrameCount();
+    const bool seen = callbackRan && m.Trigger.Active;
+    // Esc holds for its `@` until the caret leaves that name, not merely while the box is without the caret.
+    if (callbackRan && (!seen || m.Trigger.At != m.DismissedAt)) {
+        m.Dismissed = false;
+    }
+    // A press on a row takes the caret out of the box before the row sees it: keep the popup for that frame.
+    const bool pressed = m.Open && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+    // The saved people are the focused pane's: after a focus change they are another site's.
+    if (!seen || m.Dismissed || m.Splice.Pending || !(state.inputActive || pressed) ||
+        pane.BackendKey != m.BackendKey) {
+        CloseMentionPopup(m);
+        return;
+    }
+    if (!m.Open || m.Query != m.Trigger.Query) {
+        m.TextFull = m.TextFull && m.Query == m.Trigger.Query; // it stands until the query changes
+        m.AnchorSet = m.Open && m.AnchorSet;
+        m.Open = true;
+        m.Query = m.Trigger.Query;
+        m.QueryChangedAt = ImGui::GetTime();
+        m.Highlight = 0;
+        m.Rows.clear();
+        m.RosterData = nullptr;
+        m.RosterSize = static_cast<std::size_t>(-1); // not ranked yet
+    }
+    const std::string searchKey = MentionSearchKey(m.BackendKey, m.Query);
+    MaybeStartMentionSearch(pane, m, searchKey);
+    const MentionPopupState::SearchCache::Entry answer =
+        m.Search ? m.Search->Get(searchKey) : MentionPopupState::SearchCache::Entry();
+    UpdateMentionRows(m, *pane.SavedPeople, answer.HasValue ? &answer.Payload : nullptr);
+
+    MentionCueInputs in;
+    in.HasRows = !m.Rows.empty();
+    in.RosterEmpty = pane.SavedPeople->empty();
+    in.Offline = smatchet::offline::IsOfflineState(pane.Connectivity);
+    in.QuerySearchable = m.Query.size() >= kMinMentionSearchBytes;
+    in.AnswerLive = answer.Live;
+    in.SearchFailed = answer.LastAttemptFailed;
+    const char* cue =
+        m.TextFull ? SmatchetLocalization::T("composer.people_text_full", "The text is full: the mention does not fit.")
+                   : MentionCueText(DecideMentionCue(in));
+    // Taken now so that the next frame's Esc or Tab is the popup's before ImGui's own navigation looks at it.
+    ImGui::SetKeyOwner(ImGuiKey_Escape, MentionKeyOwner(state));
+    if (!m.Rows.empty() && ImGui::GetIO().KeyMods == ImGuiMod_None) { // Shift+Tab still moves back
+        ImGui::SetKeyOwner(ImGuiKey_Tab, MentionKeyOwner(state));
+    }
+    DrawMentionRows(state, cue);
+}
+
+std::string TextForSend(const ComposerAssistState& state, const std::string& text, const std::string& sendBackendKey,
+                        const TrackerConfig& cfg) {
+    return MentionTextForSend(text, state.mention.Supported, state.mention.BackendKey, sendBackendKey,
+                              cache_keys::ActiveJiraSiteCacheKey(cfg));
+}
+
 void Reset(ComposerAssistState& state) {
+    MentionPopupState& m = state.mention;
+    m.BackendKey.clear();
+    m.Supported = false;
+    m.Trigger = MentionTrigger();
+    m.Splice = MentionSplice();
+    m.Claim = MentionKeyClaim();
+    m.Dismissed = false;
+    CloseMentionPopup(m);
     state.lastAppliedTemplate.clear();
     state.previewOn = false;
     state.previewFocused = false;

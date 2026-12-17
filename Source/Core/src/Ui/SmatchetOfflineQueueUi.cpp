@@ -14,6 +14,7 @@
 #include "SmatchetLocalization.h"
 #include "SmatchetUiSession.h"
 #include "SmatchetToast.h"
+#include "Ui/ComposerMentionPure.h"
 #include "Ui/DialogKeysPure.h"
 #include "Ui/SmatchetSubmitKeys.h"
 #include "Ui/SmatchetOfflineQueueActionsUi.h"
@@ -166,7 +167,16 @@ static void ArmOfflineQueuePanelStatus(UiDrawSession& d, const std::string& msg)
     d.offlineQueuePanelStatusClearAt = std::chrono::steady_clock::now() + std::chrono::seconds(15);
 }
 
-static void OpenDeadLetterRowAsNewIssueDraft(UiDrawSession& d, const DeadPendingCreate& row) {
+// A queued description keeps its mention tokens only in a row of the pane it was queued for.
+static void KeepMentionsOfPane(IssueDraft& draft, const std::string& rowKey, const std::string& paneKey) {
+    const auto it = draft.FieldValues.find("description");
+    if (it != draft.FieldValues.end()) {
+        it->second = smatchet::ui::composer::MentionTextFromStore(it->second, rowKey, paneKey);
+    }
+}
+
+static void OpenDeadLetterRowAsNewIssueDraft(UiDrawSession& d, const DeadPendingCreate& row,
+                                             const std::string& paneKey) {
     if (d.newIssueCreateInFlight && d.newIssueCreateFuture.valid() &&
         d.newIssueCreateFuture.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
         ArmDeadLetterPanelStatus(d, "Open as draft: wait for the in-flight Create to finish, or cancel from the grid.");
@@ -200,6 +210,7 @@ static void OpenDeadLetterRowAsNewIssueDraft(UiDrawSession& d, const DeadPending
         parsed.FieldValues["project"] = parsed.ProjectKey;
     }
 
+    KeepMentionsOfPane(parsed, row.BackendKey, paneKey);
     d.newIssueDraft = std::move(parsed);
     d.newIssueDraftActive = true;
     d.newIssueDraftEditBufs.clear();
@@ -215,7 +226,8 @@ static void OpenDeadLetterRowAsNewIssueDraft(UiDrawSession& d, const DeadPending
     ArmDeadLetterPanelStatus(d, buf);
 }
 
-static void OpenPendingCreateRowAsNewIssueDraft(UiDrawSession& d, const PendingCreate& row) {
+static void OpenPendingCreateRowAsNewIssueDraft(UiDrawSession& d, const PendingCreate& row,
+                                                const std::string& paneKey) {
     if (d.newIssueCreateInFlight && d.newIssueCreateFuture.valid() &&
         d.newIssueCreateFuture.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
         ArmOfflineQueuePanelStatus(d,
@@ -250,6 +262,7 @@ static void OpenPendingCreateRowAsNewIssueDraft(UiDrawSession& d, const PendingC
         parsed.FieldValues["project"] = parsed.ProjectKey;
     }
 
+    KeepMentionsOfPane(parsed, row.BackendKey, paneKey);
     d.newIssueDraft = std::move(parsed);
     d.newIssueDraftActive = true;
     d.newIssueDraftEditBufs.clear();
@@ -523,6 +536,7 @@ static PendingCreate UnifiedOfflineToPendingCreate(const UnifiedOfflineRow& u) {
     pc.LastError = u.lastError;
     pc.CreatedAtEpochSec = u.createdEpoch;
     pc.Payload = u.payload;
+    pc.BackendKey = u.backendKey;
     return pc;
 }
 
@@ -536,6 +550,7 @@ static DeadPendingCreate UnifiedOfflineToDeadPendingCreate(const UnifiedOfflineR
     dc.ArchivedAtEpochSec = u.archivedEpoch;
     dc.TerminalReason = u.terminalReason;
     dc.Payload = u.payload;
+    dc.BackendKey = u.backendKey;
     return dc;
 }
 
@@ -937,7 +952,8 @@ static void OnContextCopyTsv(const std::vector<UnifiedOfflineRow>& picks) {
     }
 }
 
-static void OnContextOpenDraft(UiDrawSession& d, const std::vector<UnifiedOfflineRow>& picks) {
+static void OnContextOpenDraft(UiDrawSession& d, const std::vector<UnifiedOfflineRow>& picks,
+                               const std::string& paneKey) {
     const UnifiedOfflineRow* pick = nullptr;
     for (const auto& p : picks) {
         if (p.kind == UnifiedOfflineKind::PendingCreate || p.kind == UnifiedOfflineKind::DeadCreate) {
@@ -946,9 +962,9 @@ static void OnContextOpenDraft(UiDrawSession& d, const std::vector<UnifiedOfflin
     }
     if (pick) {
         if (pick->kind == UnifiedOfflineKind::PendingCreate) {
-            OpenPendingCreateRowAsNewIssueDraft(d, UnifiedOfflineToPendingCreate(*pick));
+            OpenPendingCreateRowAsNewIssueDraft(d, UnifiedOfflineToPendingCreate(*pick), paneKey);
         } else {
-            OpenDeadLetterRowAsNewIssueDraft(d, UnifiedOfflineToDeadPendingCreate(*pick));
+            OpenDeadLetterRowAsNewIssueDraft(d, UnifiedOfflineToDeadPendingCreate(*pick), paneKey);
         }
     }
 }
@@ -1041,7 +1057,7 @@ static void DrawOfflineRowContextMenu(OfflineDrawCtx& ctx, const UnifiedOfflineR
     if (hasCreates) {
         std::string act = (picks.size() == 1) ? "Open draft Issue Editor..." : "Open latest draft...";
         if (ImGui::MenuItem(act.c_str())) {
-            OnContextOpenDraft(d, picks);
+            OnContextOpenDraft(d, picks, ctx.app.FocusedCacheBackendKey());
         }
     }
 
