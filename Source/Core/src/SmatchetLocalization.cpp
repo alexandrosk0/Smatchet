@@ -1105,7 +1105,14 @@ const TranslationEntry kEntries[] = {
     {"toast.prefs_saved.syncing", "Syncing issues with the new tracker settings.",
      u8"Synchronisation des tickets avec les nouveaux paramètres du tracker."},
     {"toast.prefs_nothing_to_save", "Nothing to save", u8"Rien à enregistrer"},
-    {"prefs.save_sync.nothing_to_save", "Nothing to save", u8"Rien à enregistrer"},
+    {"toast.prefs_nothing_to_save.body", "Settings save as soon as you change them.",
+     u8"Les paramètres sont enregistrés dès que vous les modifiez."},
+    {"prefs.save_sync.nothing_to_save",
+     "All changes are saved. Most settings save as soon as you change them; Save & Sync is only for Tracker "
+     "connection, MCP server and Assistant edits.",
+     u8"Toutes les modifications sont enregistrées. La plupart des paramètres sont enregistrés dès que vous les "
+     u8"modifiez ; Enregistrer et synchroniser ne sert qu'aux modifications de la connexion au tracker, du serveur "
+     u8"MCP et de l'Assistant."},
     {"toast.jira_extra_rejected", "Jira site not saved", u8"Site Jira non enregistré"},
     {"toast.jira_extra_rejected.body", "Empty or duplicate extra Jira domains were dropped.",
      u8"Les domaines Jira supplémentaires vides ou en double ont été ignorés."},
