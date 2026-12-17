@@ -90,8 +90,10 @@ std::string JoinCsv(const std::vector<std::string>& values) {
 // checkbox back to what it showed, or saving new credentials for the current site, kept the command's value for the
 // next start. Only an edit counts: a save that leaves the field alone keeps the command's value.
 #if defined(SMATCHET_WITH_MCP)
-// Call before the edits are copied into `d.cfg`.
-std::vector<std::string> EditedMcpRestartConfigKeys(const UiDrawSession& d, bool portCommittable) {
+// Call before the edits are copied into `d.cfg`. `tokenCommittable` false: the remote bind waits for the token field,
+// so the server never opens to the network under the token being replaced.
+std::vector<std::string> EditedMcpRestartConfigKeys(const UiDrawSession& d, bool portCommittable,
+                                                    bool tokenCommittable) {
     std::vector<std::string> keys;
     if (d.mcpEnabled != d.cfg.McpEnabled) {
         keys.push_back("mcp_enabled");
@@ -99,7 +101,7 @@ std::vector<std::string> EditedMcpRestartConfigKeys(const UiDrawSession& d, bool
     if (portCommittable && d.mcpPort != d.cfg.McpPort) {
         keys.push_back("mcp_port");
     }
-    if (d.mcpAllowRemote != d.cfg.McpAllowRemote) {
+    if (tokenCommittable && d.mcpAllowRemote != d.cfg.McpAllowRemote) {
         keys.push_back("mcp_allow_remote");
     }
     if (d.mcpAllowLuaExecution != d.cfg.McpAllowLuaExecution) {
@@ -1606,18 +1608,18 @@ void DrawMcpSectionBody(AppController& app, UiDrawSession& d) {
         const bool portCommittable = !portEditing;
         const bool tokenCommittable = !tokenEditing;
         const bool dirty = (d.mcpEnabled != d.cfg.McpEnabled) || (portCommittable && d.mcpPort != d.cfg.McpPort) ||
-                           (d.mcpAllowRemote != d.cfg.McpAllowRemote) ||
+                           (tokenCommittable && d.mcpAllowRemote != d.cfg.McpAllowRemote) ||
                            (d.mcpAllowLuaExecution != d.cfg.McpAllowLuaExecution) ||
                            (tokenCommittable && tokenBufStr != d.cfg.McpAuthToken);
         if (dirty) {
-            const std::vector<std::string> edited = EditedMcpRestartConfigKeys(d, portCommittable);
+            const std::vector<std::string> edited = EditedMcpRestartConfigKeys(d, portCommittable, tokenCommittable);
             d.cfg.McpEnabled = d.mcpEnabled;
             if (portCommittable) {
                 d.cfg.McpPort = d.mcpPort;
             }
-            d.cfg.McpAllowRemote = d.mcpAllowRemote;
             d.cfg.McpAllowLuaExecution = d.mcpAllowLuaExecution;
-            if (tokenCommittable) {
+            if (tokenCommittable) { // the bind and its token change together
+                d.cfg.McpAllowRemote = d.mcpAllowRemote;
                 d.cfg.McpAuthToken = tokenBufStr;
             }
             ConfigManager::ChooseConfigKeys(d.cfg, edited);
@@ -1738,7 +1740,8 @@ void SmatchetUI::onPreferencesSaveAndSync(AppController& app, UiDrawSession& d) 
     ApplyInheritFieldsBuf(d.newIssueInheritFieldsGitHubBuf, d.cfg.NewIssueInheritFieldIdsGitHub);
     ApplyInheritFieldsBuf(d.newIssueInheritFieldsLinearBuf, d.cfg.NewIssueInheritFieldIdsLinear);
 #if defined(SMATCHET_WITH_MCP)
-    const std::vector<std::string> mcpEdited = EditedMcpRestartConfigKeys(d, /*portCommittable=*/true);
+    const std::vector<std::string> mcpEdited =
+        EditedMcpRestartConfigKeys(d, /*portCommittable=*/true, /*tokenCommittable=*/true);
     d.cfg.McpEnabled = d.mcpEnabled;
     d.cfg.McpPort = d.mcpPort;
     d.cfg.McpAllowRemote = d.mcpAllowRemote;

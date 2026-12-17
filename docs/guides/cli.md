@@ -436,7 +436,7 @@ Smatchet.exe cmd scenario.run --name=priority-grid-scroll --frames=300 --yes
 
 `config.set` writes to `smatchet_config.json` and, in a running app, also updates the settings the UI holds in memory, so the change applies at once and the UI's next settings save keeps it. A key that a `SMATCHET_*` environment variable overrides keeps the variable's value.
 
-Keys marked *restart required* are only written to the file. The running app keeps using the old value until it restarts, and its settings saves leave the new value in the file; `config.get` reports the new value. Preferences shows these settings at their running value; saving their group there before the restart (the MCP settings, or Save & Sync for the tracker connection) keeps what Preferences shows and drops the value `config.set` wrote, once that save reaches the file.
+Keys marked *restart required* are only written to the file. The running app keeps using the old value until it restarts, and its settings saves leave the new value in the file; `config.get` reports the new value. Preferences shows these settings at their running value. Editing one there before the restart keeps what Preferences shows and drops the value `config.set` wrote, once that save reaches the file: an MCP setting counts on its own (changing only the port keeps a pending `mcpAllowLuaExecution`), while an edit of the tracker connection (site, login, type) counts for all of its keys, so new credentials never go to a site `config.set` left pending. A setting Preferences saves without an edit keeps the value `config.set` wrote.
 
 ### Allowlisted keys
 
@@ -444,9 +444,9 @@ Keys that require a plugin or app restart to take effect are noted.
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
-| `logMinLevel` | string | `info` | `trace`/`debug`/`info`/`warn`/`error`. Applies to the open window at once, so from the CLI, MCP or Lua it takes `--yes` |
-| `logTrackerHttpBodies` | bool | `false` | Log truncated HTTP bodies at Trace. Applies to the open window at once, so from the CLI, MCP or Lua it takes `--yes` |
-| `readOnlyMode` | bool | `false` | Disable all tracker mutations. Applies to the open window at once, so from the CLI, MCP or Lua it takes `--yes` like `app.set_readonly` |
+| `logMinLevel` | string | `info` | `trace`/`debug`/`info`/`warn`/`error`. Applies to the open window at once, so it needs confirmation from the CLI (`--yes`), MCP (`"__confirm": true` in the arguments) or Lua (`__confirm = true`) |
+| `logTrackerHttpBodies` | bool | `false` | Log truncated HTTP bodies at Trace. Applies to the open window at once, so it needs confirmation from the CLI (`--yes`), MCP (`"__confirm": true` in the arguments) or Lua (`__confirm = true`) |
+| `readOnlyMode` | bool | `false` | Disable all tracker mutations. Applies to the open window at once, so like `app.set_readonly` it needs confirmation from the CLI (`--yes`), MCP (`"__confirm": true` in the arguments) or Lua (`__confirm = true`) |
 | `enableFieldOverflowTooltips` | bool | `true` | Show overflow tooltips on hover |
 | `showPerformance` | bool | `false` | Show Performance Monitor panel |
 | `showLogWindow` | bool | `false` | Show Runtime Log panel |

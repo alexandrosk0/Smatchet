@@ -20,6 +20,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
@@ -324,9 +326,12 @@ std::map<std::string, PendingKey>& PendingKeysLocked() {
 // a choice is made on the UI thread.
 struct RunningValues {
     std::mutex Mutex;
-    std::string Path; // the config file they belong to
+    std::condition_variable Settled; // notified when the last open SettleWindow closes
+    std::string Path;                // the config file they belong to
     std::map<std::string, nlohmann::json> ByKey;
     std::map<std::string, nlohmann::json> Chosen;
+    unsigned Settling = 0; // open SettleWindows
+    std::uint64_t Seq = 0; // counts SettleWindow opens and closes
 };
 
 RunningValues& RunningValuesRef() {
@@ -455,6 +460,56 @@ void CommitSettledLocked(const Settled& settled) {
     }
 }
 
+void BumpSettling(bool open) {
+    RunningValues& values = RunningValuesRef();
+    bool closed = false;
+    {
+        std::lock_guard<std::mutex> lock(values.Mutex);
+        values.Settling = open ? values.Settling + 1 : values.Settling - 1;
+        ++values.Seq;
+        closed = values.Settling == 0;
+    }
+    if (closed) {
+        values.Settled.notify_all();
+    }
+}
+
+// Open from just before a whole-image write that changes running values (`settled`) until `CommitSettledLocked` has
+// changed them. `Load` lays the running values over the file it read; inside this window it cannot tell which side
+// of the write it read, and could pair a site with the other side's token, so it waits for the window to close
+// (ReadWithRunningValues in ConfigManager_Load.cpp).
+std::function<void()>& WrittenHookRef() {
+    static std::function<void()> s_hook;
+    return s_hook;
+}
+
+class SettleWindow {
+  public:
+    explicit SettleWindow(const Settled& settled) : open_(!settled.Keys.empty() || !settled.Running.empty()) {
+        if (open_) {
+            BumpSettling(true);
+        }
+    }
+    ~SettleWindow() {
+        if (open_) {
+            BumpSettling(false);
+        }
+    }
+    SettleWindow(const SettleWindow&) = delete;
+    SettleWindow& operator=(const SettleWindow&) = delete;
+
+    // After the file write landed: retire what it replaces.
+    void Commit(const Settled& settled) const {
+        if (open_ && WrittenHookRef()) {
+            WrittenHookRef()();
+        }
+        CommitSettledLocked(settled);
+    }
+
+  private:
+    bool open_;
+};
+
 // Whole-image tracker write. The caller must already hold GetConfigRmwMutexRef(): every entry
 // point below takes it once and then sequences its writes inside that one critical section, which
 // is what totally orders a queued snapshot against the caller's own image (#2191).
@@ -563,9 +618,14 @@ nlohmann::json BuildTrackerConfigJsonLocked(const TrackerConfig& configIn, Conse
 
 bool WriteTrackerConfigLocked(const TrackerConfig& configIn, ConsentSource consent = ConsentSource::Disk) {
     Settled settled;
-    const bool ok = ConfigManager::WriteConfigJson(BuildTrackerConfigJsonLocked(configIn, consent, settled));
-    if (ok) {
-        CommitSettledLocked(settled);
+    const nlohmann::json j = BuildTrackerConfigJsonLocked(configIn, consent, settled);
+    bool ok = false;
+    {
+        const SettleWindow window(settled);
+        ok = ConfigManager::WriteConfigJson(j);
+        if (ok) {
+            window.Commit(settled);
+        }
     }
 
     // Invalidate the cache only after the new file has been written, still under the
@@ -644,10 +704,13 @@ bool SaveSecretMigration(const TrackerConfig& migrated, const nlohmann::json& re
     return ok;
 }
 
-bool ApplyRunningValues(nlohmann::json& j) {
+bool ApplyRunningValues(nlohmann::json& j, std::uint64_t* seq) {
     const std::string path = ConfigManager::GetConfigPath();
     RunningValues& values = RunningValuesRef();
     std::lock_guard<std::mutex> lock(values.Mutex);
+    if (seq != nullptr) {
+        *seq = values.Seq;
+    }
     if (values.ByKey.empty() || values.Path != path) {
         return false;
     }
@@ -655,6 +718,22 @@ bool ApplyRunningValues(nlohmann::json& j) {
         j[kv.first] = kv.second;
     }
     return true;
+}
+
+void SetSettleWindowWrittenHookForTest(std::function<void()> hook) { WrittenHookRef() = std::move(hook); }
+
+std::uint64_t RunningValuesSeq(bool& settling) {
+    RunningValues& values = RunningValuesRef();
+    std::lock_guard<std::mutex> lock(values.Mutex);
+    settling = values.Settling != 0;
+    return values.Seq;
+}
+
+std::uint64_t WaitForSettledRunningValues(std::chrono::steady_clock::time_point deadline, bool& settled) {
+    RunningValues& values = RunningValuesRef();
+    std::unique_lock<std::mutex> lock(values.Mutex);
+    settled = values.Settled.wait_until(lock, deadline, [&values] { return values.Settling == 0; });
+    return values.Seq;
 }
 
 bool HasRunningValues() {
@@ -678,12 +757,14 @@ bool UpdateConfigJsonLocked(const std::function<void(nlohmann::json&)>& mutate, 
     TrackerConfig pending;
     const bool hasPending = takePending && smatchet::config_save_queue::TakePending(pending);
     Settled settled;
+    std::unique_ptr<SettleWindow> window;
     try {
         nlohmann::json j = hasPending ? BuildTrackerConfigJsonLocked(pending, ConsentSource::Disk, settled)
                                       : ConfigManager::LoadMergedConfigJson();
         if (mutate) {
             mutate(j);
         }
+        window = std::make_unique<SettleWindow>(settled);
         ok = ConfigManager::WriteConfigJson(j);
     } catch (...) { // catch-all-ok: rethrown below; only puts the taken snapshot back on the way out.
         // The throw (e.g. a raw value that is not valid UTF-8 failing the dump) belongs to this call,
@@ -704,8 +785,10 @@ bool UpdateConfigJsonLocked(const std::function<void(nlohmann::json&)>& mutate, 
         throw;
     }
     if (ok) {
-        CommitSettledLocked(settled);
-    } else if (hasPending) {
+        window->Commit(settled);
+    }
+    window.reset();
+    if (!ok && hasPending) {
         // Nothing landed, so the snapshot's later write reverts nothing; this call reports false.
         smatchet::config_save_queue::RequeueFailed(pending, /*newChange=*/false);
     }
@@ -736,14 +819,14 @@ bool ConfigManager::SetConfigKey(const std::string& jsonKey, const nlohmann::jso
     std::map<std::string, PendingKey>& keys = PendingKeysLocked();
     const auto known = keys.find(jsonKey);
     const bool isKnown = known != keys.end();
-    nlohmann::json saved = isKnown ? known->second.stale
+    nlohmann::json stale = isKnown ? known->second.stale
                                    : ImageToJsonLocked(smatchet::config_detail::LoadTrackerConfigForUpdate(),
                                                        ConsentSource::Disk)[jsonKey];
-    nlohmann::json runningNow;
-    if (effect == KeyEffect::Restart && isKnown && RunningValueOf(jsonKey, runningNow)) {
-        saved = runningNow; // what the process runs: a choice an earlier command took as stale is not it yet
+    // What the process runs. Not `stale` once an earlier command took a choice not saved yet as its stale value.
+    nlohmann::json runs = stale;
+    if (effect == KeyEffect::Restart && isKnown) {
+        RunningValueOf(jsonKey, runs);
     }
-    nlohmann::json stale = saved;
     { // a Preferences choice not saved yet is what the live config holds, so a snapshot carries it
         const std::map<std::string, nlohmann::json> chosen = ChosenValues();
         const auto choice = chosen.find(jsonKey);
@@ -755,7 +838,7 @@ bool ConfigManager::SetConfigKey(const std::string& jsonKey, const nlohmann::jso
     // own save lands (CommitSettledLocked), as it would without this command.
     std::unique_ptr<RunningValueForWrite> running;
     if (effect == KeyEffect::Restart && !isKnown) {
-        running = std::make_unique<RunningValueForWrite>(jsonKey, saved);
+        running = std::make_unique<RunningValueForWrite>(jsonKey, runs);
     }
     // A snapshot queued since the drain above is newer than `stale`; taking it here would let it settle the key
     // before this write, so it waits for the worker.
@@ -770,7 +853,7 @@ bool ConfigManager::SetConfigKey(const std::string& jsonKey, const nlohmann::jso
     // A file-only key is kept even when the value matches the old one: the live config's copy (the active view's query)
     // may differ, and a whole save would write that. A restart key written to the value the process runs is done, but
     // not one written to a choice not saved yet: `Load` gets that with the rest of its save.
-    if (effect == KeyEffect::Restart && stale == value && saved == value) {
+    if (effect == KeyEffect::Restart && stale == value && runs == value) {
         ClearRunningValue(jsonKey);
         keys.erase(jsonKey);
         InvalidateCache(); // a load since the write's own invalidation may have cached the running value

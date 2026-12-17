@@ -9,6 +9,7 @@
 // segregated from any other "Utf8ToWide" / "FileExists" that the project may
 // grow elsewhere. The defining TU is `ConfigManager_PathUtils.cpp`.
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -132,8 +133,15 @@ void NoteConfigWriteOutcome(bool ok);
 // snapshot whose write fails here goes back to the worker (TrackerConfigSaveQueue.h).
 bool SaveSecretMigration(const TrackerConfig& migrated, const nlohmann::json& readFrom);
 // Put the running value of every key written with ConfigManager::KeyEffect::Restart into `j`, the file content a
-// `Load` read. Returns true when there was any.
-bool ApplyRunningValues(nlohmann::json& j);
+// `Load` read. Returns true when there was any. `seq`, when given, gets RunningValuesSeq's count as of that overlay.
+bool ApplyRunningValues(nlohmann::json& j, std::uint64_t* seq = nullptr);
+// Counts the openings and closings of whole-image writes that change running values; `settling` is true while one
+// is open. A read of the file and an overlay that saw the same count, with none open, come from the same side.
+std::uint64_t RunningValuesSeq(bool& settling);
+// RunningValuesSeq once no such write is open, waiting until `deadline` at most; `settled` false: one still was.
+// Test seam: runs inside such a write, after its file write landed and before the running values it replaces retire.
+void SetSettleWindowWrittenHookForTest(std::function<void()> hook);
+std::uint64_t WaitForSettledRunningValues(std::chrono::steady_clock::time_point deadline, bool& settled);
 // True when ApplyRunningValues would change a load.
 bool HasRunningValues();
 // Guards the base-directory globals (runtime-asset + user-data dirs) so a background reader

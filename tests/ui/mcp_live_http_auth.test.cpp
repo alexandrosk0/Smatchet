@@ -44,6 +44,7 @@
 #include <httplib.h>
 
 #include <atomic>
+#include <cstdlib>
 #include <chrono>
 #include <fstream>
 #include <memory>
@@ -149,10 +150,24 @@ void RegisterStartWithTest(ImGuiTestEngine* engine) {
             ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
             return;
         }
+        // Loopback only: this server's token is in the source. The environment's bind wins over StartWith.
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4996) // getenv: cross-platform — _dupenv_s is MSVC-only
+#endif
+        const bool envBind = std::getenv("SMATCHET_MCP_ALLOW_REMOTE") != nullptr;
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+        const TrackerConfig loaded = ConfigManager::Load();
+        if (envBind || loaded.McpAllowRemote) {
+            ctx->LogInfo("SKIP: the profile or SMATCHET_MCP_ALLOW_REMOTE binds MCP to the network");
+            return;
+        }
         LiveMcpFixture fx;
         SnapshotInstanceJson(fx);
-        const TrackerConfig loaded = ConfigManager::Load();
         TrackerConfig shown = loaded;
+        shown.McpAllowRemote = false;
         shown.McpAllowLuaExecution = !loaded.McpAllowLuaExecution;
         shown.McpAuthToken = "bucket-e-start-with-token"; // the token saved with the change, not the file's
         const int port = StartOnFreePort(fx, *app, &shown);

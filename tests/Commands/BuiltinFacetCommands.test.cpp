@@ -53,6 +53,7 @@
 #include <functional>
 #include <future>
 #include <memory>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -2249,6 +2250,22 @@ TEST_CASE("config.set of a key with a Preferences choice not saved yet survives 
     CHECK(ConfigManager::Load().McpPort == 9000); // what the process now runs
 }
 
+TEST_CASE("the later of two commands over an unsaved Preferences choice survives the save of that choice") {
+    smatchet_tests::TestEnvGuard env;
+    LiveConfigRig rig;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterConfigCommands(reg, rig.Live());
+    const int running = ConfigManager::Load().McpPort;
+    rig.Config.McpPort = 9000; // edited in Preferences; its debounced save is not queued yet
+    ConfigManager::ChooseConfigKeys(rig.Config, {"mcp_port"});
+    REQUIRE(reg.Dispatch("config.set", {{"key", "mcpPort"}, {"value", "8005"}}, AutomationCtx()).Ok);
+    REQUIRE(reg.Dispatch("config.set", {{"key", "mcpPort"}, {"value", "8010"}}, AutomationCtx()).Ok);
+    CHECK(ConfigManager::Load().McpPort == running);
+    SaveUnrelatedChange(rig.Config); // the debounced save
+    CHECK(ConfigManager::LoadSaved().McpPort == 8010);
+    CHECK(ConfigManager::Load().McpPort == 9000);
+}
+
 TEST_CASE("new credentials saved in Preferences for the current site never go to a site a command left pending") {
     smatchet_tests::TestEnvGuard env;
     ConfigManager::Update([](TrackerConfig& cfg) {
@@ -2300,6 +2317,50 @@ TEST_CASE("a site chosen in Preferences reaches loads only with the credentials 
     const TrackerConfig after = ConfigManager::Load();
     CHECK(after.Domain == "new.atlassian.net");
     CHECK(after.ApiToken == "new-token");
+}
+
+TEST_CASE("a load during the save that settles a waiting site reads one side of that save") {
+    smatchet_tests::TestEnvGuard env;
+    ConfigManager::Update([](TrackerConfig& cfg) {
+        cfg.TrackerType = "Jira";
+        cfg.Domain = "old.atlassian.net";
+        cfg.ApiToken = "old-token";
+    });
+    LiveConfigRig rig;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterConfigCommands(reg, rig.Live());
+    REQUIRE(reg.Dispatch("config.set", {{"key", "domain"}, {"value", "other.example.com"}}, AutomationCtx()).Ok);
+    rig.Config.Domain = "new.atlassian.net"; // Save & Sync
+    rig.Config.ApiToken = "new-token";
+    ConfigManager::ChooseConfigKeys(rig.Config,
+                                    {"domain", "email", "tracker_type", "plane_url", "plane_workspace_slug"});
+    ConfigManager::InvalidateCache();
+
+    // Stop the save inside its window: the new file written, the running site not retired yet.
+    std::promise<void> inWindow;
+    std::promise<void> release;
+    std::shared_future<void> released = release.get_future().share();
+    smatchet::config_detail::SetSettleWindowWrittenHookForTest([&inWindow, released] {
+        inWindow.set_value();
+        released.wait();
+    });
+    std::future<void> save = std::async(std::launch::async, [&rig] { SaveUnrelatedChange(rig.Config); });
+    std::future<TrackerConfig> load;
+    const bool reached = inWindow.get_future().wait_for(std::chrono::seconds(10)) == std::future_status::ready;
+    if (reached) {
+        load = std::async(std::launch::async, [] { return ConfigManager::Load(); });
+        CHECK(load.wait_for(std::chrono::milliseconds(50)) == std::future_status::timeout); // waits for the save
+    }
+    release.set_value();
+    save.get();
+    smatchet::config_detail::SetSettleWindowWrittenHookForTest(nullptr);
+    REQUIRE(reached);
+    const TrackerConfig read = load.get();
+    CHECK(read.Domain == "new.atlassian.net");
+    CHECK(read.ApiToken == "new-token");
+    bool stillSettling = true;
+    smatchet::config_detail::RunningValuesSeq(stillSettling);
+    CHECK_FALSE(stillSettling);
 }
 
 TEST_CASE("config.set rejects a non-integer for an integer key, and a damaged int never resets the fields after it") {
