@@ -1877,3 +1877,44 @@ TEST_CASE("ConfigMigration global keys: a fresh profile gets the rows once and k
     CHECK(second.MigratedGlobalKeysV1 == true);
     CHECK(CountCommand(second.Keybindings, "issue.new_draft") == 0);
 }
+
+// --- Keyboard shortcuts page — one-shot seed (migrated_shortcuts_help_v1) ---
+//
+// INPUT_UX_AUDIT.md #158: F1 and ? open the shortcut list. An older config gets the row once; a chord another
+// command already holds is never taken.
+
+TEST_CASE("ConfigMigration shortcuts help: seeds F1 and ? on an older config") {
+    smatchet_tests::TestEnvGuard env;
+    WriteConfigRaw(env, R"json({"tracker_type":"Jira","migrated_global_keys_v1":true,"keybindings":{"bindings":[
+        {"command_id":"view.sidebar.primary","hotkey":"Ctrl+B","args_json":"{\"action\":\"toggle\"}","enabled":true}
+    ]}})json");
+
+    const TrackerConfig cfg = ConfigManager::Load();
+
+    CHECK(cfg.MigratedShortcutsHelpV1 == true);
+    CHECK(HotkeysOf(cfg.Keybindings, "app.shortcuts.open", "{}") == std::vector<std::string>{"F1", "Shift+/"});
+}
+
+TEST_CASE("ConfigMigration shortcuts help: a chord the user already has is kept") {
+    smatchet_tests::TestEnvGuard env;
+    WriteConfigRaw(env, R"json({"tracker_type":"Jira","keybindings":{"bindings":[
+        {"command_id":"view.toggle.log","hotkey":"F1","args_json":"{\"action\":\"show\"}","enabled":true}
+    ]}})json");
+
+    const TrackerConfig cfg = ConfigManager::Load();
+
+    CHECK(HotkeysOf(cfg.Keybindings, "app.shortcuts.open", "{}") == std::vector<std::string>{"Shift+/"});
+    CHECK(CountEnabledWithHotkey(cfg.Keybindings, "F1") == 1);
+}
+
+TEST_CASE("ConfigMigration shortcuts help: flag set on disk skips the seed (removed stays removed)") {
+    smatchet_tests::TestEnvGuard env;
+    WriteConfigRaw(env, R"json({"tracker_type":"Jira","migrated_shortcuts_help_v1":true,"keybindings":{"bindings":[
+        {"command_id":"view.sidebar.primary","hotkey":"Ctrl+B","args_json":"{\"action\":\"toggle\"}","enabled":true}
+    ]}})json");
+
+    const TrackerConfig cfg = ConfigManager::Load();
+
+    CHECK(cfg.MigratedShortcutsHelpV1 == true);
+    CHECK(CountCommand(cfg.Keybindings, "app.shortcuts.open") == 0);
+}

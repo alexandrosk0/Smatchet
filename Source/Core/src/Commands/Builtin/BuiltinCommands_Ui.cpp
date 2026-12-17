@@ -131,6 +131,22 @@ void RegisterUiInteractionCommands(CommandRegistry& reg, IMainThreadPoster& post
         reg.Register(std::move(c));
     }
     {
+        Command c = MakeCommand("app.shortcuts.open",
+                                "Open Preferences on the keyboard shortcuts page with the caret in its filter.",
+                                [&poster](const nlohmann::json& /*args*/, const CommandContext& /*ctx*/) {
+                                    return RunOnUiThreadAsCommandResult(poster, []() {
+                                        smatchet::ui::OpenShortcutEditor(g_ui);
+                                        nlohmann::json out;
+                                        out["requested"] = true;
+                                        return CommandResult::Success(std::move(out));
+                                    });
+                                });
+        c.Destructive = false;
+        c.Idempotent = true; // a second request before the next frame lands on the same box
+        c.AsyncSafe = true;
+        reg.Register(std::move(c));
+    }
+    {
         Command c = MakeCommand("grid.clear_selection", "Clear the focused grid pane's rectangular selection.",
                                 [&poster](const nlohmann::json& /*args*/, const CommandContext& /*ctx*/) {
                                     return RunOnUiThreadAsCommandResult(poster, []() {

@@ -126,6 +126,7 @@ const TranslationEntry kEntries[] = {
     {"menu.bulk_import", "Bulk import...", u8"Import en lot..."},
     {"menu.bulk_export", "Bulk export...", u8"Export en lot..."},
     {"menu.about", "About Smatchet...", u8"À propos de Smatchet..."},
+    {"menu.keyboard_shortcuts", "Keyboard Shortcuts...", u8"Raccourcis clavier..."},
 
     // About modal (docs/plans/shipped/about-dialog-help-menu.md). Section headers and
     // buttons only — the DATA values (sha, compiler, paths, dep names) deliberately

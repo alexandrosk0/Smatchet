@@ -368,6 +368,8 @@ struct TrackerConfig {
     // untouched ui.open_view row (Ctrl+Shift+V became "paste as plain text"). Same contract as
     // MigratedTabKeysV1; a row the user changed or cleared is never touched.
     bool MigratedGlobalKeysV1 = false;
+    /// One-shot seed of the Keyboard Shortcuts key, app.shortcuts.open on F1 and ? (migrated_shortcuts_help_v1).
+    bool MigratedShortcutsHelpV1 = false;
     // One-shot migration flag: seeds the grid search focus binding ("grid.search.focus",
     // Ctrl+F and /) into a config saved by an older build. Same replace-not-merge rationale
     // as MigratedMenuShortcutsV1; a user who later removes the binding keeps it removed.
