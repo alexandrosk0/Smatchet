@@ -1191,6 +1191,9 @@ struct UiDrawSession {
     std::string lastPaneAddCreatedId;
     /// The Jira link gesture (paste or drop of issue links): its stage, plan, consent and first-fetch watches.
     smatchet::linkgesture::Session linkGesture;
+    /// Panes closed this session, newest last, at most kClosedPaneStackCap. `pane.reopen` pops one. Filled by
+    /// the host after the close sweep (ApplyPaneAddAndCloseRequests); never persisted.
+    std::vector<ClosedPaneDescriptor> closedPaneStack;
     /// Set by the pane-window host (RAII) to the pane currently being drawn so
     /// shared grid helpers (header toolbar, cell support, new-issue draft) reach
     /// the CURRENT pane through `pane()` without signature churn. Null outside

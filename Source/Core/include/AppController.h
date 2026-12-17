@@ -739,6 +739,29 @@ class AppController : public IAppThreading,
     /// so existing setups keep working) and mark it initialized. No-op afterwards. Runs at startup.
     void SeedLuaScriptConsentIfNeeded();
 
+    /// Setup scripts (basenames, e.g. "SmatchetHooks.lua") the consent gate refused this session.
+    /// The Scripting window lists them with an Approve button; a refused setup script is a quiet
+    /// notice, not a Lua error. Thread-safe.
+    std::vector<std::string> PendingLuaScriptApprovals() const;
+    /// Releases the in-progress claim ApproveAndRunLuaSetupScriptAsync took for `scriptName`.
+    /// Takes only the pending-list mutex (safe from a task destructor under the dispatcher lock).
+    void ReleaseLuaApprovalClaim(const std::string& scriptName);
+    void NotePendingLuaScriptApproval(const std::string& scriptName);
+    void ClearPendingLuaScriptApproval(const std::string& scriptName);
+
+    /// The Approve button: approves `scriptName` at its current content off the UI thread (file
+    /// read + hash + config write), then runs exactly those approved bytes as a setup script on the
+    /// main thread — no file I/O on the frame. The row leaves the pending list at once (so a second
+    /// click cannot start a second approve); on failure it comes back and the reason goes to the
+    /// Lua error sinks (the Scripting window's error panel).
+    void ApproveAndRunLuaSetupScriptAsync(const std::string& scriptName);
+
+    /// Main-thread half of ApproveAndRunLuaSetupScriptAsync: run `bytes` (already approved, read
+    /// from `resolvedPath`) as the setup script `scriptName`, unless a revoke landed since the
+    /// approval (`revokeGenerationAtApprove` no longer current). No file I/O. No-op without Lua.
+    void RunApprovedLuaSetupScript(const std::string& scriptName, const std::string& resolvedPath,
+                                   const std::string& bytes, std::uint64_t revokeGenerationAtApprove);
+
     /**
      * Resolve a URL or local path for field icons / Lua `imgui.image`.
      * Allows http(s) URLs; local files must lie under the Lua scripts directory or the runtime asset directory.
@@ -1416,6 +1439,14 @@ class AppController : public IAppThreading,
     /// SearchUsersByQuery with the error kind kept (Transport when the tracker is unreachable), so a lookup can
     /// say "offline" instead of "no such user" (Quality Pillar 6). Blocks on the network: workers only.
     Result<std::vector<TrackerUser>, TrackerError> SearchUsersByQueryTyped(const std::string& query) const;
+    /// SearchUsersByQueryTyped bound to one pane: the focused pane is latched once and the search is refused
+    /// (InvalidRequest, no request sent) unless its cache backend key equals `expectedCacheBackendKey` — the key
+    /// the caller latched when it opened, and unless the configuration still names that Jira site. A focus change or
+    /// a site switch between keystroke and send must not answer with another site's account ids, since a wrong id in
+    /// a mention notifies the wrong person. Blocks on the network: workers only.
+    Result<std::vector<TrackerUser>, TrackerError>
+    SearchUsersForBackendTyped(const std::string& expectedCacheBackendKey, const std::string& query) const;
+    bool FocusedBackendSupportsMentions() const override;
     Result<std::vector<TrackerUser>> FetchUsersByAccountIds(const std::vector<std::string>& accountIds) const override;
 
     /// issue-comments PR-A — off-UI read wrapper around
@@ -2185,6 +2216,19 @@ class AppController : public IAppThreading,
     /// Atomically set by the background automation worker on Lua error; consumed once per
     /// frame by LuaConsolePlugin::OnDraw to open + focus the Scripting window.
     std::atomic<bool> scriptingWindowOpenRequested_{false};
+    /// Basenames of setup scripts the consent gate refused (see PendingLuaScriptApprovals).
+    mutable std::mutex pendingLuaApprovalsMutex_;
+    std::vector<std::string> pendingLuaApprovals_;
+    /// Basenames with an Approve-and-run in progress (claimed until it runs, fails or is dropped).
+    /// Hidden from PendingLuaScriptApprovals, and a second Approve for one of them does nothing.
+    std::vector<std::string> luaApprovalsInFlight_;
+    /// RunLuaSetupScript / RunApprovedLuaSetupScript shared tail: register `scriptName` as an
+    /// active setup script and run `bytes` on the main Lua state. Defined only in the Lua build
+    /// (AppController_LuaBindings.cpp), as is ReportLuaSetupError_: never call either from a TU
+    /// that also compiles with SMATCHET_WITH_LUA_AUTOMATION off.
+    void RunLuaSetupChunk_(const std::string& scriptName, const std::string& resolvedPath, const std::string& bytes);
+    /// A setup-script failure: file log, Lua console sink, error sinks, Scripting window request.
+    void ReportLuaSetupError_(const std::string& detail);
     // Phase 0 (appcontroller-god-object-decomposition): the 7 optional host callbacks are grouped
     // into one HostCallbacks struct (Types/HostCallbacks.h). The 7 public setters above are
     // unchanged and assign into this member; consumers read through it. Publish-once discipline
@@ -2343,6 +2387,11 @@ class AppController : public IAppThreading,
     Result<T, TrackerError>
     callFocusedCollaboration_(const char* what, const std::string& subject,
                               const std::function<Result<T, TrackerError>(ITrackerCollaboration&)>& call) const;
+    /// callFocusedCollaboration_ on an already-latched pane context (the backend is latched from `ctx`).
+    template <typename T>
+    Result<T, TrackerError>
+    callCollaborationOn_(const GridLiveContext& ctx, const char* what, const std::string& subject,
+                         const std::function<Result<T, TrackerError>(ITrackerCollaboration&)>& call) const;
     // Kept as a delegator: the adapter's ITicketSyncDeps::PushOfflineReplayTimersDuringTransportOutage
     // override forwards here, and AppController routes it on into the connectivity service (which adds
     // the transport-down delay + the null-queue-guarded deps push).

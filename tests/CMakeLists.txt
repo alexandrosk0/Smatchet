@@ -228,6 +228,8 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         Core/GridCursorPure.test.cpp
         # Grid undo history (Ui/GridUndoPure.h): bounded stack, landed/failed settling, newest-take, inverse (input UX Wave 3). Header-only.
         Core/GridUndoPure.test.cpp
+        # Edit menu enabled state (Ui/EditMenuPure.h): which Edit items are on (audit #159). Header-only.
+        Core/EditMenuPure.test.cpp
         # Copy-on-write sink list behind the automation error / Lua log sinks (#2307); its concurrent
         # register-vs-invoke case is a TSan target. Header-only.
         Core/StringSinkList.test.cpp
@@ -360,6 +362,9 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/AttachmentCachePure.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/AttachmentDiskCache.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/AttachmentUncachedStore.cpp"
+        # The attachment staging store (input-ux-w3-attachments-drop-paste S2): its POSIX no-follow branches.
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/AttachmentStagingPure.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/AttachmentStagingStore.cpp"
         # --- ConnectivityMonitorService (AppController god-object decomposition Phase 3): the
         #     tracker connectivity-probe FSM. UI-thread-only by contract (no mutex) but it owns the
         #     ONE cross-thread handle in the service — the std::async reachability probe future.
@@ -478,6 +483,8 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         # The attachment disk cache (S13) and the shared download body cap.
         Core/AttachmentCachePure.test.cpp
         Core/AttachmentDiskCache.test.cpp
+        Core/AttachmentStagingPure.test.cpp
+        Core/AttachmentStagingStore.test.cpp
         Core/CappedBodyAccumulator.test.cpp
         # The cold-start timeline marks (set once, ordered spans, missing marks); a cross-thread race case runs here.
         Core/StartupTimeline.test.cpp
@@ -1183,6 +1190,8 @@ add_executable(SmatchetTests
     Core/GridCursorPure.test.cpp
     # Grid undo history (Ui/GridUndoPure.h), header-only; no extra production .cpp.
     Core/GridUndoPure.test.cpp
+    # Edit menu enabled state (Ui/EditMenuPure.h): which Edit items are on (audit #159). Header-only.
+    Core/EditMenuPure.test.cpp
     # ViewDefinition::Columns — the ordered-column-list model replacing ColumnOrder +
     # ColumnWidths + an independently-mutable Fields (column-view-save-simplification).
     # Header-only pure helpers over ViewDefinition; no extra production .cpp to link.
@@ -1590,6 +1599,9 @@ add_executable(SmatchetTests
     Core/AttachmentCachePure.test.cpp
     Core/AttachmentUncachedStore.test.cpp
     Core/AttachmentDiskCache.test.cpp
+    # input-ux-w3-attachments-drop-paste S2 — staging store decisions + file work.
+    Core/AttachmentStagingPure.test.cpp
+    Core/AttachmentStagingStore.test.cpp
     Core/CappedBodyAccumulator.test.cpp
     Core/StartupTimeline.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/StartupTimeline.cpp"
@@ -1878,6 +1890,8 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/AttachmentCachePure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/AttachmentDiskCache.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/AttachmentUncachedStore.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/AttachmentStagingPure.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/AttachmentStagingStore.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerHttpUtils.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerHttpPure.cpp"
     # Slice D of docs/plans/http-fault-injection.md — the retry+classify engine
@@ -2198,6 +2212,9 @@ add_executable(SmatchetTests
     # report, min-1 invariant, "+" duplicate, cross-backend view self-repair gate).
     # The _detail TU is ImGui-free (mirrors SmatchetGridHeaderUi_detail.cpp).
     Core/GridPaneRequests.test.cpp
+    # INPUT_UX_AUDIT.md #143-#146 — the tab-key dispatch rules (Ui/PaneKeysPure.h, header-only) and the
+    # closed-pane reopen stack (the _detail TU above).
+    Core/PaneKeysPure.test.cpp
     # pane-backend-picker Slice 1 — PaneAddRequest struct + ApplyPaneAddAndCloseRequestsCore
     # extended for cross-backend: ResolveNewPaneView resolution order + cross-backend
     # branch (no snapshot inherit). The _detail TU is already linked above.

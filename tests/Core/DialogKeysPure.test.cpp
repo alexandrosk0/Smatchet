@@ -255,6 +255,14 @@ TEST_CASE("GlobalShortcutAllowedUnderModal: everything that changes state is mut
     CHECK_FALSE(GlobalShortcutAllowedUnderModal(nullptr));
 }
 
+TEST_CASE("GlobalShortcutAllowedUnderModal: the tab keys stay off under a dialog") {
+    // pane.close under a Delete view? confirm would take a tab behind the dialog's back.
+    for (const char* id : {"pane.close", "pane.new", "pane.next", "pane.prev", "pane.focus", "pane.reopen"}) {
+        INFO(id);
+        CHECK_FALSE(GlobalShortcutAllowedUnderModal(id));
+    }
+}
+
 TEST_CASE("GlobalShortcutAllowedUnderModal: the zoom match needs the whole 'ui.zoom.' segment") {
     CHECK_FALSE(GlobalShortcutAllowedUnderModal("ui.zoom"));
     CHECK_FALSE(GlobalShortcutAllowedUnderModal("ui.zoomer.in"));

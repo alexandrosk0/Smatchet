@@ -25,6 +25,7 @@
 #include "SmatchetAttachmentPreviewUi.h"
 #include "SmatchetTheme.h"
 #include "SmatchetUiDensity.h"
+#include "Ui/PaneKeysPure.h"
 #include "Ui/TouchInputRouter.h"
 #include "Ui/SmatchetDialogScope.h"
 #include "Ui/SmatchetFileDrop.h"
@@ -1188,6 +1189,27 @@ bool WheelNotchReady(float& accum, bool& accumulatedThisFrame, float wheelDelta,
     }
     return wheelDir > 0 ? accum >= 1.0f : accum <= -1.0f;
 }
+
+// True when a tab key (Ui/PaneKeysPure.h) must not run this frame. Ctrl+W must not close a tab mid-edit,
+// or one the user cannot see because Preferences, the Log or the Assistant has the keyboard: a grid pane
+// window had it on the last frame when lastPaneFocusReport names a pane. Closing the only tab is refused
+// here with a notice, instead of the silent error result pane.close gives a CLI caller.
+bool TabKeySuppressed(const UiDrawSession& d, const ImGuiIO& io, const std::string& commandId) {
+    const bool desktop = d.effectiveUiMode != EffectiveUiMode::Mobile && !d.mobileDockSeeded;
+    if (!smatchet::ui::PaneKeyAllowed(commandId.c_str(), io.WantTextInput, !d.lastPaneFocusReport.empty(), desktop)) {
+        return true;
+    }
+    if (commandId == "pane.close" && d.gridPanes.size() <= 1) {
+        const std::string title = SmatchetLocalization::T("tabs.only_one.title", "Tab not closed");
+        const std::string body = SmatchetLocalization::T("tabs.only_one.body", "This is the only tab.");
+        SmatchetToastManager& toasts = SmatchetToastManager::Instance();
+        if (!toasts.HasLive(title, body)) {
+            toasts.Push(title, body, ToastType::Info, 2500);
+        }
+        return true;
+    }
+    return false;
+}
 } // namespace
 
 void SmatchetUI::dispatchKeybindings(AppController& app, UiDrawSession& d) {
@@ -1243,6 +1265,9 @@ void SmatchetUI::dispatchKeybindings(AppController& app, UiDrawSession& d) {
         const bool typingSafe =
             pk.hk.ctrl || pk.hk.alt || pk.hk.super || (pk.hk.key >= ImGuiKey_F1 && pk.hk.key <= ImGuiKey_F12);
         if (!typingSafe && io.WantTextInput) {
+            continue;
+        }
+        if (TabKeySuppressed(d, io, pk.commandId)) {
             continue;
         }
         // Alias de-dup: an action's alternative combos are separate cache entries and

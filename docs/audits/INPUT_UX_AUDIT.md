@@ -1716,12 +1716,12 @@ Supplement of 2026-12-14, added after the 142 findings above. It is a static rea
 
 | Shortcut | Chrome or standard behaviour | Smatchet today | Finding |
 |---|---|---|---|
-| Ctrl+W | Close tab | Nothing; `pane.close` unbound | #143 |
-| Ctrl+T | New tab | Nothing; `pane.new` unbound | #144 |
-| Ctrl+Shift+T | Reopen closed tab | Quick Create issue | #146 |
-| Ctrl+Tab, Ctrl+Shift+Tab | Next, previous tab | Dear ImGui window switcher (inferred), not tab order | #145 |
-| Ctrl+PageDown, Ctrl+PageUp | Next, previous tab | Next, previous saved view in the same tab | #145, #65 |
-| Ctrl+1 to Ctrl+9 | Nth tab, last tab | Nothing | #145 |
+| Ctrl+W | Close tab | Closes the focused tab (`pane.close`); not while typing, not under a dialog, not from another window | ok (#143) |
+| Ctrl+T | New tab | New tab (`pane.new`) | ok (#144) |
+| Ctrl+Shift+T | Reopen closed tab | Quick Create issue; `pane.reopen` is on the palette, unbound | ok (#146) |
+| Ctrl+Tab, Ctrl+Shift+Tab | Next, previous tab | Next, previous tab (`pane.next`, `pane.prev`); Dear ImGui's window switcher is off | ok (#145) |
+| Ctrl+PageDown, Ctrl+PageUp | Next, previous tab | Next, previous saved view in the same tab (kept on purpose, #65) | ok (#145, #65) |
+| Ctrl+1 to Ctrl+9 | Nth tab, last tab | Tab 1 to 8, last tab (`pane.focus`); a missing tab does nothing | ok (#145) |
 | Alt+Left, Alt+Right | Back, forward | n/a: no view history | #145 |
 | Ctrl+F | Find | Focus grid search (also `/`) | ok (#60) |
 | Ctrl+L, Ctrl+K | Focus address or search bar; palette in Linear and Slack | Nothing | #157 |
@@ -1765,9 +1765,9 @@ Re-derived on 2026-12-06 against `origin/develop` 1c877f693 by reading the code 
 
 | | Done | Partly | Open |
 |---|---:|---:|---:|
-| All 159 findings | 96 | 16 | 47 |
+| All 159 findings | 100 | 17 | 42 |
 
-The 2026-12-14 supplement added #143 to #159 (§ 7.14). #154 to #156 are Done (`docs/plans/shipped/input-ux-grid-edit-keys.md`); the other 14 are Open and share one debt entry, `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md`. The other Done and Partly counts are as re-derived on 2026-12-06.
+The 2026-12-14 supplement added #143 to #159 (§ 7.14). #143 to #146 (the tab keys) are Done, from `docs/plans/active/tab-keys-wave.md`; #154 to #156 are Done (`docs/plans/shipped/input-ux-grid-edit-keys.md`); #159 is Partly (File > Exit and the Edit menu are in; the New Issue and Save items follow the `global-action-keys` plan, which adds their commands); the other 9 are Open and share one debt entry, `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md`. The other Done and Partly counts are as re-derived on 2026-12-06.
 
 Not done yet, by owner:
 
@@ -1822,10 +1822,6 @@ Not done yet, by owner:
 | #139 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #140 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #142 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #143 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
-| #144 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
-| #145 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
-| #146 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
 | #147 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
 | #148 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
 | #149 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
@@ -1835,7 +1831,7 @@ Not done yet, by owner:
 | #153 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
 | #157 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
 | #158 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
-| #159 | Open | `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
+| #159 | Partly | The `global-action-keys` plan (the New Issue and Save menu items; Exit, Undo, Redo, Cut, Copy, Paste and Select All shipped with `docs/plans/input-ux-menu-edit-items.md`) and `docs/self-improvement/categories/debt/2026-12-14-shortcut-parity-audit-findings.md` |
 
 Closed on 2026-12-06 by the clean-up PR (#2660): #53 (a filled field loses its missing mark and the banner shrinks to the fields still empty), #58 (Quick Create says which of summary and project is missing, on the disabled button and on a blocked key), #59 (shortcut-guide rows for the new issue row and Quick Create), #121 (the toolbar editor asks before discarding edits).
 Closed on 2026-12-08 by the command-palette PR (#2665): #17 (an argument form whose fields are hinted by each parameter's description, with combos for enum and true/false values, Back to the list and a Run that says which values are missing), #18 (an outside click closes the palette unless the form holds entered values), #19 (Up/Down wrap, PageUp/PageDown and Ctrl+Home/Ctrl+End move through the list), #21 (an empty result says so and offers to search all commands), #22 (a plain Enter on a destructive row explains that Shift is needed), #25 (the list is grouped into Recent and All commands).

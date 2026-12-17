@@ -1654,3 +1654,78 @@ TEST_CASE("ConfigMigration chord repair: a fresh profile's own double binding is
     CHECK(HotkeysOf(second.Keybindings, "view.next", "{}") == std::vector<std::string>{"Ctrl+PageDown"});
     CHECK(HotkeysOf(second.Keybindings, "view.toggle.performance", "{}") == std::vector<std::string>{"Ctrl+PageDown"});
 }
+
+// --- Tab keys — one-shot seed migration (migrated_tab_keys_v1) ---
+//
+// INPUT_UX_AUDIT.md #143-#145 gave the grid tabs default keys. A config saved before they existed carries a
+// keybindings block without them; from_json replaces the table, so only the one-shot seed brings them in.
+// The nine pane.focus rows differ only in their args, so the seed keys on (command id, args).
+
+TEST_CASE("ConfigMigration tab keys: seeds close, new, next, previous and the nine focus rows") {
+    smatchet_tests::TestEnvGuard env;
+    const std::string pre = R"json({"tracker_type":"Jira","keybindings":{"bindings":[
+        {"command_id":"view.sidebar.primary","hotkey":"Ctrl+B","args_json":"{\"action\":\"toggle\"}","enabled":true}
+    ]}})json";
+    WriteConfigRaw(env, pre);
+
+    const TrackerConfig cfg = ConfigManager::Load();
+
+    CHECK(cfg.MigratedTabKeysV1 == true);
+    CHECK(HotkeysOf(cfg.Keybindings, "pane.close", "{}") == std::vector<std::string>{"Ctrl+W", "Ctrl+F4"});
+    CHECK(HotkeysOf(cfg.Keybindings, "pane.new", "{}") == std::vector<std::string>{"Ctrl+T"});
+    CHECK(HotkeysOf(cfg.Keybindings, "pane.next", "{}") == std::vector<std::string>{"Ctrl+Tab"});
+    CHECK(HotkeysOf(cfg.Keybindings, "pane.prev", "{}") == std::vector<std::string>{"Ctrl+Shift+Tab"});
+    for (int n = 1; n <= 8; ++n) {
+        const std::string args = "{\"index\":" + std::to_string(n) + "}";
+        INFO(args);
+        CHECK(HotkeysOf(cfg.Keybindings, "pane.focus", args.c_str()) ==
+              std::vector<std::string>{"Ctrl+" + std::to_string(n)});
+    }
+    CHECK(HotkeysOf(cfg.Keybindings, "pane.focus", "{\"last\":true}") == std::vector<std::string>{"Ctrl+9"});
+    CHECK(CountCommand(cfg.Keybindings, "pane.focus") == 9);
+    CHECK(CountCommand(cfg.Keybindings, "pane.reopen") == 0); // Ctrl+Shift+T stays Quick Create
+}
+
+TEST_CASE("ConfigMigration tab keys: a chord the user gave another command is not seeded") {
+    smatchet_tests::TestEnvGuard env;
+    const std::string pre = R"json({"tracker_type":"Jira","keybindings":{"bindings":[
+        {"command_id":"view.toggle.log","hotkey":"Ctrl+W","args_json":"{\"action\":\"show\"}","enabled":true}
+    ]}})json";
+    WriteConfigRaw(env, pre);
+
+    const TrackerConfig cfg = ConfigManager::Load();
+
+    // Ctrl+W is the user's; pane.close still gets its other chord, and Ctrl+W fires one command.
+    CHECK(HotkeysOf(cfg.Keybindings, "pane.close", "{}") == std::vector<std::string>{"Ctrl+F4"});
+    CHECK(CountEnabledWithHotkey(cfg.Keybindings, "Ctrl+W") == 1);
+}
+
+TEST_CASE("ConfigMigration tab keys: flag set on disk skips the seed (removed stays removed)") {
+    smatchet_tests::TestEnvGuard env;
+    const std::string pre = R"json({"tracker_type":"Jira","migrated_tab_keys_v1":true,"keybindings":{"bindings":[
+        {"command_id":"view.sidebar.primary","hotkey":"Ctrl+B","args_json":"{\"action\":\"toggle\"}","enabled":true}
+    ]}})json";
+    WriteConfigRaw(env, pre);
+
+    const TrackerConfig cfg = ConfigManager::Load();
+
+    CHECK(cfg.MigratedTabKeysV1 == true);
+    CHECK(CountCommand(cfg.Keybindings, "pane.close") == 0);
+    CHECK(CountCommand(cfg.Keybindings, "pane.focus") == 0);
+}
+
+TEST_CASE("ConfigMigration tab keys: a fresh profile gets the rows once and keeps a cleared one cleared") {
+    smatchet_tests::TestEnvGuard env;
+    WriteConfigRaw(env, "");
+
+    TrackerConfig first = ConfigManager::Load();
+    REQUIRE(HotkeysOf(first.Keybindings, "pane.new", "{}") == std::vector<std::string>{"Ctrl+T"});
+    const int idx = first.Keybindings.FindBindingIndex("pane.new", "{}");
+    first.Keybindings.Bindings.erase(first.Keybindings.Bindings.begin() + idx);
+    ConfigManager::Save(first);
+    ConfigManager::InvalidateCache();
+
+    const TrackerConfig second = ConfigManager::Load();
+    CHECK(second.MigratedTabKeysV1 == true);
+    CHECK(CountCommand(second.Keybindings, "pane.new") == 0);
+}

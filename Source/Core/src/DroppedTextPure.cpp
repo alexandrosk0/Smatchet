@@ -96,6 +96,43 @@ std::uint32_t ChooseDropEffect(std::uint32_t allowed, DropKind kind) {
     return 0u;
 }
 
+TextFormat ChooseTextFormat(bool hasUrlW, bool hasUnicodeText) {
+    if (hasUrlW) {
+        return TextFormat::UrlW;
+    }
+    return hasUnicodeText ? TextFormat::UnicodeText : TextFormat::None;
+}
+
+HoverDecision DecideHover(DropKind kind, std::uint32_t allowed, bool textAcceptable) {
+    HoverDecision decision;
+    if (kind == DropKind::Text) {
+        decision.Effect = textAcceptable ? ChooseDropEffect(allowed, kind) : 0u;
+        return decision; // a text drop never touches the file-drop seam
+    }
+    decision.Effect = ChooseDropEffect(allowed, kind);
+    decision.Seam = decision.Effect != 0u ? FileSeamCall::Over : FileSeamCall::Leave;
+    return decision;
+}
+
+DropDecision DecideDrop(DropKind kind, std::uint32_t offered, bool textAcceptable) {
+    DropDecision decision;
+    if (kind == DropKind::Text) {
+        const std::uint32_t effect = textAcceptable ? ChooseDropEffect(offered, kind) : 0u;
+        if (effect != 0u) {
+            decision.Read = DropRead::Text;
+            decision.Effect = effect;
+        }
+        return decision;
+    }
+    decision.SeamAfter = FileSeamCall::Leave;
+    const std::uint32_t effect = ChooseDropEffect(offered, kind);
+    if (kind == DropKind::Files && effect != 0u) {
+        decision.Read = DropRead::Files;
+        decision.Effect = effect;
+    }
+    return decision;
+}
+
 bool DecodeUtf16TextBlock(const unsigned char* data, std::size_t size, std::string& outUtf8, bool& outTruncated) {
     outUtf8.clear();
     outTruncated = false;

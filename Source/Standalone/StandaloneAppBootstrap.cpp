@@ -37,6 +37,7 @@
 #include "VsyncControl.h"
 
 #include "Logger.h"
+#include "Ui/NavWindowingKeys.h"
 #include "imgui.h"
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl3.h"
@@ -297,6 +298,7 @@ void ConfigureGlfwWindowHints(BootstrapContext& ctx) {
 // Set up the ImGui context: ini path (migrating the layout schema when stale), config flags,
 // dark theme, and the extended-glyph default font.
 void SetupImGuiContext() {
+    // SMATCHET_DEVIATION(rule=duplication; reason=the ini-path + layout-schema-migration + config-flags boot block is a pre-existing clone of main.cpp's BootSetupImGui (the two Standalone entry points share this boot shape by construction) - the one-line pane-tab Ctrl+Tab release call added to both re-hashed the window, not a new copy-paste; owner=orchestrator; revisit=2027-06-30)
     ImGuiIO& io = ImGui::GetIO();
     static std::string s_imguiIniPath = ConfigManager::GetImGuiSettingsPath();
     // Every boot path that sets io.IniFilename runs this migration; list at ConfigManager::kCurrentLayoutSchemaVersion.
@@ -313,6 +315,7 @@ void SetupImGuiContext() {
     io.IniFilename = s_imguiIniPath.c_str();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
+    smatchet::ui::ReleaseNavWindowingKeysForPaneTabs(ImGui::GetCurrentContext());
 
     ImGui::StyleColorsDark();
     SmatchetApplyImGuiDefaultFontWithExtendedGlyphs(io);

@@ -636,6 +636,65 @@ void RegisterFieldPrefixOffersFieldEnterFiltersTitles(ImGuiTestEngine* engine) {
     };
 }
 
+// Tab takes the highlighted suggestion and nothing when no row is highlighted.
+void RegisterTabTakesHighlightedSuggestion(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSearch", "Suggest_TabTakesOnlyAHighlightedRow");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = PrepareGridSearch(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        std::shared_ptr<ITrackerBackend> hold;
+        smatchet_tests::FakeTrackerClient* fake = SeedStatusField(ctx, app, hold);
+        if (fake == nullptr) {
+            return;
+        }
+        ReplaceGridSearch(ctx, "sta");
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return GridSearchListShowing(); }));
+        ctx->KeyPress(ImGuiKey_Tab);
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(g_ui.focusedPane().gridSearchBuf, "sta");
+
+        ReplaceGridSearch(ctx, "sta");
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return GridSearchListShowing(); }));
+        ctx->KeyPress(ImGuiKey_DownArrow);
+        ctx->KeyPress(ImGuiKey_Tab);
+        IM_CHECK_NO_RET(
+            YieldUntil(ctx, [] { return std::string(g_ui.focusedPane().gridSearchBuf).compare(0, 6, "status") == 0; }));
+
+        ReplaceGridSearch(ctx, ""); // teardown
+        g_ui.focusedPane().gridSearchBuf[0] = '\0';
+        RestoreEmptyCatalog(ctx, app, fake);
+    };
+}
+
+// What Ctrl+Tab does while a suggestion is highlighted.
+void RegisterCtrlTabOnHighlightedSuggestion(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSearch", "Suggest_CtrlTabOnHighlightedRow");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = PrepareGridSearch(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        std::shared_ptr<ITrackerBackend> hold;
+        smatchet_tests::FakeTrackerClient* fake = SeedStatusField(ctx, app, hold);
+        if (fake == nullptr) {
+            return;
+        }
+        ReplaceGridSearch(ctx, "sta");
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return GridSearchListShowing(); }));
+        ctx->KeyPress(ImGuiKey_DownArrow);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Tab);
+        ctx->Yield(5); // a fixed wait, so "the row was not taken" can be asserted the same way
+        IM_CHECK_STR_EQ_NO_RET(g_ui.focusedPane().gridSearchBuf, "sta");
+        IM_CHECK_NO_RET(g_ui.gridSearchAcp.jqlAcpListSelected == 0); // Down arrived; Ctrl+Tab took nothing
+
+        ReplaceGridSearch(ctx, ""); // teardown
+        g_ui.focusedPane().gridSearchBuf[0] = '\0';
+        RestoreEmptyCatalog(ctx, app, fake);
+    };
+}
+
 // Case 9 — Esc while the list shows closes it and keeps the text and the caret; a second Esc clears the box.
 void RegisterEscClosesListThenClears(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSearch", "Suggest_EscClosesListKeepsText_SecondEscClears");
@@ -768,6 +827,8 @@ extern "C" void SmatchetRegisterGridSearchApplyTests(ImGuiTestEngine* engine) {
     RegisterEscClosesListThenClears(engine);
     RegisterEmptyBoxListsRecentQueries(engine);
     RegisterCloseMatchesHint(engine);
+    RegisterTabTakesHighlightedSuggestion(engine);
+    RegisterCtrlTabOnHighlightedSuggestion(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS
