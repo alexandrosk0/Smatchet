@@ -28,8 +28,8 @@
 #
 # (B) skips silently when: branch is develop / main / detached HEAD; `gh` not on
 # PATH; no PR for the branch; PR state OPEN; no pushed update targets a branch
-# ref. (A) and (B) both ignore ref DELETES; (E) exempts them too; (C) and (D)
-# skip a delete-only push.
+# ref. (A) and (B) both ignore ref DELETES; (E) exempts them too; (C) skips a
+# delete-only push; (D) skips a push of ref deletes and refs/locks/* writes only.
 #
 # (E) REVIEW-VERDICT MARKER — refuse a push carrying a non-protected
 #     refs/heads/* update whose pushed sha has no `$GIT_DIR/review-verdict-<sha>`
@@ -87,18 +87,26 @@ push_updates="$(cat)"
 zero_sha="0000000000000000000000000000000000000000"
 
 # DELETE-ONLY push: at least one record and every one a ref delete. It carries no
-# commits, so (C) and (D) do not judge it. Empty stdin is NOT delete-only: only a
-# synthetic caller supplies no records, and it stays judged.
-_records=0; _writes=0
+# commits, so (C) and (D) do not judge it. LOCK-OR-DELETE-ONLY push: every record
+# a delete or a refs/locks/* write; (D) does not judge it either. Empty stdin is
+# neither: only a synthetic caller supplies no records, and it stays judged.
+_records=0; _writes=0; _non_lock_writes=0
 while read -r _local_ref local_sha remote_ref _remote_sha; do
     [ -n "$remote_ref" ] || continue
     _records=$((_records + 1))
-    [ "$local_sha" = "$zero_sha" ] || _writes=1   # anything but a DELETE
+    [ "$local_sha" = "$zero_sha" ] && continue   # a ref DELETE
+    _writes=1
+    case "$remote_ref" in
+        refs/locks/*) ;;
+        *) _non_lock_writes=1 ;;
+    esac
 done <<PUSH_UPDATES
 $push_updates
 PUSH_UPDATES
 delete_only=0
 if [ "$_records" -gt 0 ] && [ "$_writes" -eq 0 ]; then delete_only=1; fi
+lock_or_delete_only=0
+if [ "$_records" -gt 0 ] && [ "$_non_lock_writes" -eq 0 ]; then lock_or_delete_only=1; fi
 
 # (A) Direct-push-to-protected-branch hard-stop. A non-delete update whose
 # REMOTE ref is develop/main is a direct push to a protected branch (catches
@@ -239,11 +247,12 @@ esac
 #     must never wedge a push on its OWN breakage or on a slow box).
 #     Override (sanctioned, logged): SMATCHET_SKIP_PRESHIP_GATE=1.
 #
-#     Scope: a delete-only push is not judged, as in (C). The gate reads the
-#     checked-out branch, so it refused a lock release or an old-branch delete
-#     over failures the push does not carry. Checked before the override: there
-#     is nothing to skip, so no autonomy grant is logged.
-if [ "$delete_only" -eq 1 ]; then
+#     Scope: a push of ref deletes and refs/locks/* writes only is not judged
+#     (lock claim / update / release, old-branch delete). The gate reads the
+#     checked-out branch, so it refused these over failures the push does not
+#     carry. (C) still judges lock writes. Checked before the override: there is
+#     nothing to skip, so no autonomy grant is logged.
+if [ "$lock_or_delete_only" -eq 1 ]; then
     :
 elif [ "${SMATCHET_SKIP_PRESHIP_GATE:-0}" = "1" ]; then
     echo "pre-push: SMATCHET_SKIP_PRESHIP_GATE=1 — skipping the local CI delta-gate." >&2
