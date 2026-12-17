@@ -7,9 +7,6 @@ VS Code, Linear and Jira, Excel and Sheets, Gmail and Slack. No plan owns the re
 - **Guide and help:** #158 F1 and Help, Keyboard Shortcuts, and #152 the guide table.
 - **Fixed keys:** #153 one fixed-chord table for the conflict check and the System shortcuts list.
 
-- **New-issue gate:** `issue.new_draft` checks only the Read-only preference, not a tracker-error banner, which
-  hides the **+ New Issue** button.
-
 #147 to #151, #157 and #159 shipped with the `global-action-keys` plan.
 
 Concrete next action:

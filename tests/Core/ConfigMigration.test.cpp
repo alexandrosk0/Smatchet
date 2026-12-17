@@ -1918,3 +1918,19 @@ TEST_CASE("ConfigMigration shortcuts help: flag set on disk skips the seed (remo
     CHECK(cfg.MigratedShortcutsHelpV1 == true);
     CHECK(CountCommand(cfg.Keybindings, "app.shortcuts.open") == 0);
 }
+
+TEST_CASE("ConfigMigration shortcuts help: a fresh profile gets the row once and keeps a removed one removed") {
+    smatchet_tests::TestEnvGuard env;
+    WriteConfigRaw(env, "");
+
+    TrackerConfig first = ConfigManager::Load();
+    REQUIRE(HotkeysOf(first.Keybindings, "app.shortcuts.open", "{}") == std::vector<std::string>{"F1", "Shift+/"});
+    const int idx = first.Keybindings.FindBindingIndex("app.shortcuts.open", "{}");
+    first.Keybindings.Bindings.erase(first.Keybindings.Bindings.begin() + idx);
+    ConfigManager::Save(first);
+    ConfigManager::InvalidateCache();
+
+    const TrackerConfig second = ConfigManager::Load();
+    CHECK(second.MigratedShortcutsHelpV1 == true);
+    CHECK(CountCommand(second.Keybindings, "app.shortcuts.open") == 0);
+}

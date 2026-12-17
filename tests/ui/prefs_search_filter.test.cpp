@@ -420,6 +420,34 @@ void RegisterPrefsSearchKeys(ImGuiTestEngine* engine) {
         scope.Close(ctx);
     };
 
+    // app.shortcuts.open from inside the search box: the query goes, and the box does not write it back.
+    t = IM_REGISTER_TEST(engine, "PrefsSearchFilter", "ShortcutsCommand_DropsAQueryBeingTyped");
+    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { ArmPreferencesFrame(); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        SearchKeysCase scope;
+        scope.KeepBottomPanelAlive(ctx);
+        if (OpenForSearchKeys(ctx) && FocusSearchWithChord(ctx)) {
+            ctx->KeyChars("vsy");
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.prefsFilter.Active(); }, 30));
+            const smatchet::cmd::CommandResult r = RunCommand(ctx, app, "app.shortcuts.open");
+            IM_CHECK_NO_RET(r.Ok);
+            const bool cleared = YieldUntil(ctx, [] { return g_ui.prefsSearchBuf[0] == '\0'; }, 60);
+            if (!cleared) {
+                ctx->LogError("app.shortcuts.open left the settings query in place");
+            }
+            IM_CHECK_NO_RET(cleared);
+            ctx->Yield(3); // a deactivated box writes its saved copy back on a later draw if that copy was kept
+            IM_CHECK_NO_RET(g_ui.prefsSearchBuf[0] == '\0');
+            IM_CHECK_NO_RET(g_ui.preferencesCategory == PreferencesCategory::Shortcuts);
+        }
+        scope.Close(ctx);
+    };
+
     // A query is about one visit: closing Preferences clears it.
     t = IM_REGISTER_TEST(engine, "PrefsSearchFilter", "ClosingPreferences_ClearsTheQuery");
     t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { ArmPreferencesFrame(); };

@@ -125,6 +125,7 @@ to one of them is flagged. A key listed under a window acts only while that wind
 | Anywhere | `Esc Esc` | Exit Zen mode |
 | Anywhere | `Ctrl+Z` | Undo the action of the newest notification |
 | Anywhere | `Ctrl+V` / `Shift+Insert` | Open the Jira links on the clipboard |
+| Anywhere | `Esc` | Close a small tool window (Annotate, user profile) |
 | Anywhere | `Alt+F4` | Quit (standalone app) |
 | Text fields | `Ctrl+A` | Select all |
 | Text fields | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` / `Shift+Insert` | Copy, cut, paste |
@@ -148,24 +149,33 @@ to one of them is flagged. A key listed under a window acts only while that wind
 | Ticket grid | `Ctrl+Z` | Undo a grid edit |
 | Ticket grid | `Ctrl+Y` / `Ctrl+Shift+Z` | Redo a grid edit |
 | Ticket grid | `Esc` | Clear the selection |
+| Ticket grid | `Enter` / `Shift+Enter` / `Tab` / `Shift+Tab` / `Esc` | While editing a text cell: save and move, or drop the change |
+| Ticket grid | `Enter` / `Space` / `Delete` | Filter chip: open its list, remove it |
 | Preferences | `Ctrl+S` | Save & Sync |
+| Preferences | `Enter` | Test the connection, or go to the first search result |
+| Preferences | `Esc` | Clear the settings search |
 | Views dashboard | `Up` / `Down` / `Enter` | Pick a view in the search box and open it |
+| Views dashboard | `Alt+Up` / `Alt+Down` | Move the focused row |
 | Scripts & Actions | `Ctrl+Enter` / `F5` | Run the open script |
 | Scripts & Actions | `Ctrl+Space` | Open the suggestion list |
 | Annotate | `Ctrl+Enter` | Process the callstack |
 | New issue row | `Ctrl+Enter` | Create the issue |
 | New issue row | `Ctrl+P` | Show or hide the description preview |
+| New issue row | `Esc` | Leave the field, or close the row |
 | Assistant | `Enter` | Send the message |
 | Assistant | `Ctrl+Enter` | New line |
 | Assistant | `Esc` | Stop the reply, else leave the box |
 | Offline queue | `Enter` | Open the merge-conflict resolver |
+| Offline queue | `Ctrl+C` | Copy the selected rows |
 | Command palette | `Up` / `Down` / `PageUp` / `PageDown` / `Ctrl+Home` / `Ctrl+End` | Move through the list |
 | Command palette | `Enter` / `Shift+Enter` / `Esc` | Run (Shift+Enter for a destructive command), close |
+| Open lists | `Up` / `Down` / `Tab` / `Enter` / `Esc` | Suggestion list: move, accept, close |
+| Open lists | `Up` / `Down` / `PageUp` / `PageDown` / `Space` / `Enter` / `Esc` | Column filter list: move, tick, apply, close |
+| Date picker | `PageUp` / `PageDown` / `Home` / `End` / `T` | Previous or next month (Shift: year), first or last day, today |
 | Dialogs | `Ctrl+Enter` | Submit the form |
 | Dialogs | `Esc` | Cancel or close |
 | Dialogs | `Ctrl+P` | Long-text editor and Quick Create: preview |
 | Dialogs | `Alt+M` / `Alt+T` | Merge-conflict resolver: Use Mine, Use Theirs |
-| Dialogs | `PageUp` / `PageDown` / `Home` / `End` / `T` | Date picker: previous or next month, first or last day, today |
 
 ### How some of them behave
 

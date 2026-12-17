@@ -43,6 +43,7 @@
 #include "SmatchetToast.h"
 #include "SmatchetTheme.h"
 #include "Ui/SmatchetInput.h"
+#include "Ui/SmatchetPrefsSearchFocus.h"
 #include "Ui/SmatchetSecretInput.h"
 #include "Ui/SmatchetHotkeyCapture.h"
 #include "Ui/SmatchetInlineError.h"
@@ -160,6 +161,7 @@ constexpr int kPrefsSearchFocusFrames = 30;
 
 // The same request for the shortcut page's filter box (OpenShortcutEditor), with the same expiry.
 int s_shortcutFilterFocusRequestFrame = -1;
+bool s_shortcutFilterWantsCaret = false;
 
 // The search box's id as of its last draw. Lets the next frame tell, before the box draws, whether an Esc
 // was aimed at it: ImGui's nav cancel has usually taken the caret out by then.
@@ -189,9 +191,11 @@ void OpenShortcutEditor(UiDrawSession& d) {
     d.showPreferences = true;
     d.requestPreferencesFocus = true;
     d.preferencesCategory = PreferencesCategory::Shortcuts;
-    // A settings search hides the page's filter box and narrows its table.
-    d.prefsSearchBuf[0] = '\0';
+    // A settings search hides the page's filter box and narrows its table. F1 can come from inside that box.
+    SmatchetInput::ClearSearch(s_prefsSearchInputId, d.prefsSearchBuf);
     s_shortcutFilterFocusRequestFrame = ::ImGui::GetFrameCount();
+    // Not in the mobile shell: focusing a text field there raises the on-screen keyboard.
+    s_shortcutFilterWantsCaret = d.effectiveUiMode != EffectiveUiMode::Mobile;
 }
 bool ShortcutFilterFocusPending() {
     if (s_shortcutFilterFocusRequestFrame >= 0 &&
@@ -205,7 +209,7 @@ bool TakeShortcutFilterFocusRequest() {
         return false;
     }
     s_shortcutFilterFocusRequestFrame = -1;
-    return true;
+    return s_shortcutFilterWantsCaret;
 }
 #if defined(SMATCHET_BUILD_UI_TESTS)
 int PrefsSearchFirstMatchFocusCountForTest() { return s_prefsFirstMatchFocusCount; }

@@ -60,6 +60,44 @@ CommandResult AdjustFontSize(IMainThreadPoster& poster, int delta, bool reset) {
     });
 }
 
+// The commands that open Preferences and hand it the caret.
+void RegisterPreferencesCommands(CommandRegistry& reg, IMainThreadPoster& poster) {
+    {
+        Command c = MakeCommand("preferences.search.focus",
+                                "Open Preferences (raising it if open) and put the caret in its settings search box.",
+                                [&poster](const nlohmann::json& /*args*/, const CommandContext& /*ctx*/) {
+                                    return RunOnUiThreadAsCommandResult(poster, []() {
+                                        g_ui.showPreferences = true;
+                                        g_ui.requestPreferencesFocus = true;
+                                        smatchet::ui::RequestPrefsSearchFocus();
+                                        nlohmann::json out;
+                                        out["requested"] = true;
+                                        return CommandResult::Success(std::move(out));
+                                    });
+                                });
+        c.Destructive = false;
+        c.Idempotent = true; // a second request before the next frame lands on the same box
+        c.AsyncSafe = true;
+        reg.Register(std::move(c));
+    }
+    {
+        Command c = MakeCommand("app.shortcuts.open",
+                                "Open Preferences on the keyboard shortcuts page with the caret in its filter.",
+                                [&poster](const nlohmann::json& /*args*/, const CommandContext& /*ctx*/) {
+                                    return RunOnUiThreadAsCommandResult(poster, []() {
+                                        smatchet::ui::OpenShortcutEditor(g_ui);
+                                        nlohmann::json out;
+                                        out["requested"] = true;
+                                        return CommandResult::Success(std::move(out));
+                                    });
+                                });
+        c.Destructive = false;
+        c.Idempotent = true; // a second request before the next frame lands on the same box
+        c.AsyncSafe = true;
+        reg.Register(std::move(c));
+    }
+}
+
 } // namespace
 
 void RegisterUiInteractionCommands(CommandRegistry& reg, IMainThreadPoster& poster) {
@@ -112,40 +150,7 @@ void RegisterUiInteractionCommands(CommandRegistry& reg, IMainThreadPoster& post
         c.AsyncSafe = true;
         reg.Register(std::move(c));
     }
-    {
-        Command c = MakeCommand("preferences.search.focus",
-                                "Open Preferences (raising it if open) and put the caret in its settings search box.",
-                                [&poster](const nlohmann::json& /*args*/, const CommandContext& /*ctx*/) {
-                                    return RunOnUiThreadAsCommandResult(poster, []() {
-                                        g_ui.showPreferences = true;
-                                        g_ui.requestPreferencesFocus = true;
-                                        smatchet::ui::RequestPrefsSearchFocus();
-                                        nlohmann::json out;
-                                        out["requested"] = true;
-                                        return CommandResult::Success(std::move(out));
-                                    });
-                                });
-        c.Destructive = false;
-        c.Idempotent = true; // a second request before the next frame lands on the same box
-        c.AsyncSafe = true;
-        reg.Register(std::move(c));
-    }
-    {
-        Command c = MakeCommand("app.shortcuts.open",
-                                "Open Preferences on the keyboard shortcuts page with the caret in its filter.",
-                                [&poster](const nlohmann::json& /*args*/, const CommandContext& /*ctx*/) {
-                                    return RunOnUiThreadAsCommandResult(poster, []() {
-                                        smatchet::ui::OpenShortcutEditor(g_ui);
-                                        nlohmann::json out;
-                                        out["requested"] = true;
-                                        return CommandResult::Success(std::move(out));
-                                    });
-                                });
-        c.Destructive = false;
-        c.Idempotent = true; // a second request before the next frame lands on the same box
-        c.AsyncSafe = true;
-        reg.Register(std::move(c));
-    }
+    RegisterPreferencesCommands(reg, poster);
     {
         Command c = MakeCommand("grid.clear_selection", "Clear the focused grid pane's rectangular selection.",
                                 [&poster](const nlohmann::json& /*args*/, const CommandContext& /*ctx*/) {

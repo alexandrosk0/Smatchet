@@ -28,7 +28,9 @@ shortcut page's filter box, and is seeded into older configs once (`migrated_sho
 - New command `app.shortcuts.open` (no args), registered in `BuiltinCommands_Ui.cpp`; runs from palette, CLI, MCP, Lua.
 - Config: new bool `migrated_shortcuts_help_v1` (additive), in `ConfigManager` load / save / fresh-profile marking.
 - Defaults: one new row, `app.shortcuts.open` = `F1`, `Shift+/`.
-- `SmatchetPrefsSearchFocus.h`: add `RequestShortcutFilterFocus()` beside `RequestPrefsSearchFocus()`.
+- `SmatchetPrefsSearchFocus.h`: add `OpenShortcutEditor(UiDrawSession&)`, `ShortcutFilterFocusPending()` and
+  `TakeShortcutFilterFocusRequest()` beside `RequestPrefsSearchFocus()`.
+- `PreferencesSectionChrome.h`: add `ExpandPrefsSection(UiDrawSession&, const char* sectionId)`.
 
 ## Files to modify
 
@@ -44,6 +46,8 @@ shortcut page's filter box, and is seeded into older configs once (`migrated_sho
 8. `Source/Core/src/Ui/SmatchetUI_MainMenu.cpp` — Help, Keyboard Shortcuts.
 9. `Source/Core/src/Ui/SmatchetUI.cpp` — a bare or Shift-only combo also stays out of the Scripts editor.
 10. `Source/Core/src/SmatchetLocalization.cpp` — new strings.
+    Also `Source/Core/src/Ui/SmatchetPreferencesUi.cpp` (the focus hand-off), `SmatchetPreferencesUi_Shell.cpp` and
+    `include/Ui/PreferencesSectionChrome.h` (open the collapsed shortcut section), and `src/Ui/AGENTS.md`.
 11. `docs/guides/keyboard-shortcuts.md` — intro, complete default table, Fixed keys table.
 12. `tests/Core/KeybindingsConfig.test.cpp`, `tests/Core/ConfigMigration.test.cpp`, `tests/ui/` — tests (existing files;
     no `tests/CMakeLists.txt` edit).
@@ -112,6 +116,10 @@ None.
 ## Implementation log
 
 ## Deviations from plan
+
+- `Ui/SmatchetInput.{h,cpp}` gained `ClearSearch` (review finding: F1 from inside the settings search box would have
+  had its query written back). Claim both files with the re-claim before the first push.
+- Plan-lock narrowed while PR #2741 and templates S4 go first; their shared files are re-claimed after both merge.
 
 ## Verification (actual)
 

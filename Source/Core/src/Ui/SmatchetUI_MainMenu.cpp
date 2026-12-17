@@ -8,7 +8,6 @@
 // consumers. Order matters: `imgui_internal.h` must be pulled BEFORE the
 // macro redefinition.
 
-#include "Ui/SmatchetPrefsSearchFocus.h"
 #include "SmatchetUI.h"
 #include "AppController.h"
 #include "Commands/CommandPaletteUi.h"
@@ -20,6 +19,7 @@
 #include "SmatchetGridUiSupport.h"
 #include "SmatchetImGuiFonts.h"
 #include "SmatchetTheme.h"
+#include "Ui/SmatchetPrefsSearchFocus.h"
 #include "SmatchetToast.h"
 #include "SmatchetBottomPanelDrag.h"
 #include "Ui/StatusBarAutoHidePure.h"
@@ -967,7 +967,7 @@ void SmatchetUI::drawMenuBarHelpMenu(MainMenuDrawCtx& ctx) {
     UiDrawSession& d = ctx.d;
     if (ImGui::BeginMenu("Help")) {
         // Outside the tracker-locked bracket: the keys are worth reading before the first connection.
-        if (ImGui::MenuItem("Keyboard Shortcuts...", MenuShortcut(ctx, "app.shortcuts.open", "F1").c_str())) {
+        if (ImGui::MenuItem("Keyboard Shortcuts...", MenuShortcut(ctx, "app.shortcuts.open", "").c_str())) {
             smatchet::ui::OpenShortcutEditor(d);
         }
         if (ctx.trackerLocked)

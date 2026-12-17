@@ -15,6 +15,7 @@ void RequestPrefsSearchFocus();
 
 /// Help, Keyboard Shortcuts and `app.shortcuts.open` (F1, ?): open Preferences on the shortcut page, with any
 /// settings search cleared, and ask for the caret in the page's filter box. Same expiry as the search request.
+/// The mobile shell opens the page the same way but gets no caret, which would raise the on-screen keyboard.
 void OpenShortcutEditor(UiDrawSession& d);
 /// True while that request waits for the filter box, so the page can expand its section first.
 bool ShortcutFilterFocusPending();
