@@ -2202,6 +2202,10 @@ TEST_CASE("config.set of a key with a Preferences choice not saved yet survives 
     LiveConfigRig rig;
     CommandRegistry reg;
     smatchet::cmd::RegisterConfigCommands(reg, rig.Live());
+    SUBCASE("the first command for the key") {}
+    SUBCASE("a key a command already left pending") {
+        REQUIRE(reg.Dispatch("config.set", {{"key", "mcpPort"}, {"value", "8001"}}, AutomationCtx()).Ok);
+    }
     rig.Config.McpPort = 9000; // edited in Preferences; its debounced save is not queued yet
     ConfigManager::ChooseConfigKeys(rig.Config, {"mcp_port"});
     REQUIRE(reg.Dispatch("config.set", {{"key", "mcpPort"}, {"value", "8005"}}, AutomationCtx()).Ok);

@@ -720,7 +720,7 @@ bool ConfigManager::SetConfigKey(const std::string& jsonKey, const nlohmann::jso
     nlohmann::json stale = isKnown ? known->second.stale
                                    : ImageToJsonLocked(smatchet::config_detail::LoadTrackerConfigForUpdate(),
                                                        ConsentSource::Disk)[jsonKey];
-    if (!isKnown) { // a Preferences choice not saved yet is what the live config holds, so a snapshot carries it
+    { // a Preferences choice not saved yet is what the live config holds, so a snapshot carries it
         const std::map<std::string, nlohmann::json> chosen = ChosenValues();
         const auto choice = chosen.find(jsonKey);
         if (choice != chosen.end()) {
