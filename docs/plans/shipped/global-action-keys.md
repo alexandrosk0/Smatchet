@@ -1,8 +1,10 @@
 # Plan — global action keys (refresh, new issue, save view, paste, palette)
+<!-- plan-date: 2026-12-16 -->
+<!-- index-summary: App-wide refresh, new-issue, save-view, palette and paste-as-plain-text keys (INPUT_UX_AUDIT #147-#151, #157). -->
 
 > **Slug**: `global-action-keys` (matches this file's basename without `.md`).
 >
-> **Status**: `active`.
+> **Status**: `shipped`
 
 ## Context
 
@@ -192,7 +194,7 @@ synchronous config write on save. No new chord collides with a default binding.
 ## Verification (actual)
 
 - **Test-first:** the `ViewsEditorHeader` group was green (5/5) on unmodified product code before the change.
-- **Bucket A:** 5409 test cases passed, 1 skipped, with `ActionKeysPure.test.cpp` and the new config cases.
+- **Bucket A:** 5414 test cases passed, 1 skipped, with `ActionKeysPure.test.cpp` and the new config cases.
 - **Bucket E:** `global_action_keys.test.cpp` 8/8 (one case on the mobile Views page); the other groups that press the affected keys passed, the
   `TrackerFirstRun` / `TextField` pair through `test-ui-tracker-first-run-setup.sh` (it needs an unseeded profile).
 - **Build gate:** `SmatchetStandalone` and `SmatchetCore_DX12` built with `ninja-iter-msvc`.

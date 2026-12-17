@@ -1,5 +1,5 @@
 // global_action_keys.test.cpp — bucket-E (ImGui Test Engine) coverage for the app-wide action keys
-// (docs/plans/active/global-action-keys.md, INPUT_UX_AUDIT.md #147-#151, #157). Each case presses the real key
+// (docs/plans/shipped/global-action-keys.md, INPUT_UX_AUDIT.md #147-#151, #157). Each case presses the real key
 // through SmatchetUI::dispatchKeybindings -> command registry -> the window that consumes it; none calls a
 // handler directly.
 //

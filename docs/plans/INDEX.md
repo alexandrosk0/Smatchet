@@ -262,6 +262,7 @@ The table below is **auto-generated** by `agents/scripts/core/test-plan-index.sh
 | [`input-ux-w4-keyboard-remainders`](shipped/input-ux-w4-keyboard-remainders.md) | 2026-12-14 | Plan — Input UX: keyboard paths for the sort editor, the filter popups and the grid columns |
 | [`grid-undo-claims-ctrl-z`](shipped/grid-undo-claims-ctrl-z.md) | 2026-12-15 | Plan — the focused grid owns Ctrl+Z |
 | [`input-ux-menu-edit-items`](shipped/input-ux-menu-edit-items.md) | 2026-12-15 | Plan — Input UX: File > Exit and the standard Edit menu (#159) |
+| [`global-action-keys`](shipped/global-action-keys.md) | 2026-12-16 | App-wide refresh, new-issue, save-view, palette and paste-as-plain-text keys (INPUT_UX_AUDIT #147-#151, #157). |
 <!-- END auto-plan-index -->
 
 ### Notes
