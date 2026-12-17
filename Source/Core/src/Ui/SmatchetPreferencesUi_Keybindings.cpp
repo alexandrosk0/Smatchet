@@ -19,6 +19,7 @@
 #include "Commands/CommandRegistry.h"
 #include "Config/KeybindingsConfig.h"
 #include "ConfigManager.h"
+#include "FilterDropdown.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetToolbarUi_detail.h"
 #include "SmatchetUI.h"
@@ -32,6 +33,7 @@
 
 #include "imgui.h"
 
+#include <cfloat>
 #include <cstddef>
 #include <cstdio>
 #include <string>
@@ -232,9 +234,8 @@ bool CommandHasRow(const std::vector<Keybinding>& binds, const std::string& comm
 // "Add shortcut for a command..." popup: a filterable list of every registry command
 // that has no row yet. Picking one appends an unbound+enabled row (the user then
 // captures a combo into it via the inline rebind control). Returns true if a row was
-// appended so the caller marks the table dirty. Mirrors the toolbar command picker
-// (InputTextWithHint filter + scrollable child + Selectable). The popup must be drawn
-// every frame (BeginPopup) for OpenPopup to keep it open.
+// appended so the caller marks the table dirty. The popup must be drawn every frame
+// (BeginPopup) for OpenPopup to keep it open.
 bool DrawAddCommandPopup(IAppCommands& app, std::vector<Keybinding>& binds) {
     // Snapshot the full command registry ONCE per popup-open, not every frame the popup is drawn:
     // App.Commands().All() copies the whole command vector, and BeginPopup returns true on every
@@ -253,59 +254,37 @@ bool DrawAddCommandPopup(IAppCommands& app, std::vector<Keybinding>& binds) {
     }
     prevOpen = isOpen;
 
+    ImGui::SetNextWindowSizeConstraints(ImVec2(ImGui::GetFontSize() * 28.0f, 0.0f), ImVec2(FLT_MAX, FLT_MAX));
     if (!ImGui::BeginPopup("###kbAddCommandPopup")) {
         return false;
     }
-    static std::string addFilter;
-    char buf[160];
-    std::snprintf(buf, sizeof(buf), "%s", addFilter.c_str());
-    ImGui::SetNextItemWidth(340.0f);
-    if (ImGui::InputTextWithHint("###kbAddSearch",
-                                 SmatchetLocalization::T("keybindings.editor.addSearchHint", "Search commands..."), buf,
-                                 sizeof(buf))) {
-        addFilter = buf;
-    }
-    const std::string addFilterLower = PreferencesFilter::ToLowerFold(addFilter);
-
-    bool added = false;
-    ImGui::BeginChild("###kbAddList", ImVec2(360.0f, 280.0f), true);
-    const std::vector<smatchet::cmd::Command>& all = cachedAll;
-    const smatchet::textmatch::Query addQuery = smatchet::textmatch::MakeQuery(addFilterLower);
-    const std::vector<std::string> noCombos;
-    bool anyShown = false;
-    for (const smatchet::cmd::Command& c : all) {
+    // The commands with no row yet, in the shared filter list: type to find, Up / Down, Enter.
+    std::vector<smatchet::dropdown::Item> items;
+    items.reserve(cachedAll.size());
+    for (const smatchet::cmd::Command& c : cachedAll) {
         if (CommandHasRow(binds, c.Name)) {
             continue; // already listed in the table
         }
-        const std::string label = !c.Summary.empty() ? c.Summary : c.Name;
-        if (!RowMatchesFilter(addQuery, label, c.Name, noCombos)) {
-            continue;
-        }
-        anyShown = true;
-        ImGui::PushID(c.Name.c_str());
-        if (ImGui::Selectable(label.c_str())) {
-            Keybinding nb;
-            nb.CommandId = c.Name;
-            nb.Hotkeys.clear(); // unbound row — user captures the combo inline
-            nb.ArgsJson = "{}";
-            nb.Enabled = true;
-            binds.push_back(nb);
-            added = true;
-            ImGui::CloseCurrentPopup();
-        }
-        if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("%s", c.Name.c_str());
-        }
-        ImGui::PopID();
-        if (added) {
-            break; // binds was mutated; stop iterating the now-stale-vs-row list
-        }
+        smatchet::dropdown::Item item;
+        item.Id = c.Name.c_str();
+        item.Label = !c.Summary.empty() ? c.Summary.c_str() : c.Name.c_str();
+        item.Secondary = c.Name.c_str();
+        items.push_back(item);
     }
-    if (!anyShown) {
-        ImGui::TextDisabled("%s", SmatchetLocalization::T("keybindings.editor.addNoneLeft",
-                                                          "All commands already have a shortcut row."));
+    smatchet::dropdown::Options options;
+    options.Hint = SmatchetLocalization::T("keybindings.editor.addSearchHint", "Search commands...");
+    options.EmptyText =
+        SmatchetLocalization::T("keybindings.editor.addNoneLeft", "All commands already have a shortcut row.");
+    const smatchet::dropdown::Event event = smatchet::dropdown::DrawBody(items, options);
+    const bool added = event.Kind == smatchet::dropdown::EventKind::Picked;
+    if (added) {
+        Keybinding nb;
+        nb.CommandId = event.Id;
+        nb.Hotkeys.clear(); // unbound row — user captures the combo inline
+        nb.ArgsJson = "{}";
+        nb.Enabled = true;
+        binds.push_back(nb);
     }
-    ImGui::EndChild();
     ImGui::EndPopup();
     return added;
 }
