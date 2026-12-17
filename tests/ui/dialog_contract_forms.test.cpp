@@ -30,6 +30,7 @@
 #include "Commands/Scenarios/UiTestScenario.h" // SmatchetActiveUiTestAppController
 #include "SmatchetUiSession.h"
 #include "Ui/SmatchetDialogScope.h"
+#include "Ui/SmatchetToast.h" // DismissAllLive: a toast must not sit over the toolbar editor's buttons
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -328,7 +329,14 @@ bool DesktopToolbarShown(ImGuiTestContext* ctx) {
     return true;
 }
 
+// Every case runs in one app process, so a toast an earlier case raised can still cover a button here.
+void ClearLiveToasts(ImGuiTestContext* ctx) {
+    SmatchetToastManager::Instance().DismissAllLive();
+    ctx->Yield(2);
+}
+
 bool OpenToolbarEditor(ImGuiTestContext* ctx) {
+    ClearLiveToasts(ctx);
     g_ui.appUpdateModalOpen = false;
     // The toolbar's own context menu: it stays reachable while the first-launch gate disables the Windows menu.
     ctx->MouseMove("//##SmatchetToolbar");
@@ -382,6 +390,7 @@ void CheckToolbarEditorKeys(ImGuiTestContext* ctx) {
     ctx->Yield(4);
     IM_CHECK(WindowIsLive(kToolbarTitle));
     IM_CHECK(!WindowIsLive(kToolbarDiscardTitle));
+    ClearLiveToasts(ctx);
     ctx->SetRef(kToolbarTitle);
     ctx->ItemClick("**/Cancel");
     IM_CHECK(YieldUntil(ctx, [] { return WindowIsLive(kToolbarDiscardTitle); }, 10));

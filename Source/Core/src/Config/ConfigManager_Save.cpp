@@ -279,6 +279,12 @@ void SaveLuaConsentFields(nlohmann::json& j, const TrackerConfig& config, Consen
     j["lua_script_consent_enforced"] = config.LuaScriptConsentEnforced;
 }
 
+void CopyLuaConsentFields(const TrackerConfig& from, TrackerConfig& to) {
+    to.ApprovedLuaScripts = from.ApprovedLuaScripts;
+    to.LuaScriptConsentInitialized = from.LuaScriptConsentInitialized;
+    to.LuaScriptConsentEnforced = from.LuaScriptConsentEnforced;
+}
+
 // Whole-image tracker write. The caller must already hold GetConfigRmwMutexRef(): every entry
 // point below takes it once and then sequences its writes inside that one critical section, which
 // is what totally orders a queued snapshot against the caller's own image (#2191).
@@ -522,9 +528,11 @@ TrackerConfig ConfigManager::Update(const std::function<void(TrackerConfig&)>& m
     TrackerConfig failedPending;
     const bool pendingFailed = DrainPendingTrackerLocked(failedPending);
     TrackerConfig cfg;
+    TrackerConfig consentOnDisk; // only its Lua consent fields are used
     bool ok = false;
     try {
         cfg = smatchet::config_detail::LoadTrackerConfigForUpdate();
+        CopyLuaConsentFields(cfg, consentOnDisk);
         mutate(cfg);
         ok = WriteTrackerConfigLocked(cfg, ConsentSource::Image);
     } catch (...) { // catch-all-ok: rethrown; only keeps the failed queued snapshot on the way out.
@@ -537,11 +545,22 @@ TrackerConfig ConfigManager::Update(const std::function<void(TrackerConfig&)>& m
     if (outStored != nullptr) {
         *outStored = ok;
     }
+    if (!ok) {
+        // A consent change is never retried: the caller was told it was not stored (`outStored`), and
+        // a file without the consent keys takes them from the retried image (SaveLuaConsentFields).
+        CopyLuaConsentFields(consentOnDisk, cfg);
+    }
     if (pendingFailed) {
         // The snapshot never landed, so `cfg` (read from disk) lacks it. Queue it back with this
         // mutation applied (`mutate` is plain field assignment, see the header), so its later write
         // is the same image a successful drain-then-update would have left (#2641).
+        // Consent fields: what this call stored, else the snapshot's own. Never the disk image's when
+        // the write failed: a lost config file reads as defaults, and storing "not initialized" would
+        // make the next launch approve every script present.
+        TrackerConfig consentToKeep;
+        CopyLuaConsentFields(ok ? cfg : failedPending, consentToKeep);
         mutate(failedPending);
+        CopyLuaConsentFields(consentToKeep, failedPending);
         smatchet::config_save_queue::RequeueFailed(failedPending, /*newChange=*/true);
         return failedPending; // the image the config converges to, not the disk image that lacks the snapshot
     }

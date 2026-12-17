@@ -252,6 +252,23 @@ TEST_CASE("LuaScriptLibraryService reports an approve or a revoke that could not
     (void)ConfigManager::TakeConfigWriteFailureNotice();
 }
 
+TEST_CASE("Revoking a script that moved and changed also drops the older version's approval") {
+    Fixture f;
+    const std::string path = f.Script("a.lua", "print('v2')");
+    const std::string otherPath = f.Script("b.lua", "print('v1')");
+    const std::string oldSha = smatchet::lua_consent::FingerprintLuaScript("print('v1')");
+    ConfigManager::Update([&](TrackerConfig& cfg) {
+        cfg.ApprovedLuaScripts = {{"C:/old-install/Scripts/a.lua", oldSha}, {otherPath, oldSha}};
+    });
+
+    REQUIRE(f.service.RevokeLuaScript("a.lua").has_value());
+
+    WriteFile(f.scripts.File("a.lua"), "print('v1')"); // the older version comes back
+    std::string reason;
+    CHECK_FALSE(f.service.IsLuaScriptConsented(path, false, reason));
+    CHECK(f.service.IsLuaScriptConsented(otherPath, false, reason)); // approved under its own name
+}
+
 // The UI keeps one TrackerConfig for the whole session and saves all of it on any settings change.
 TEST_CASE("A whole-image Save from before an approve or a revoke does not undo it") {
     Fixture f;
