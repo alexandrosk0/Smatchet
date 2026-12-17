@@ -26,6 +26,7 @@
 #include "Config/TrackerConfigSaveQueue.h"
 #include "ConfigManager.h"
 #include "ConfigSaveWorker.h"
+#include "ConfigManager_Internal.h"
 #include "ITrackerCollaboration.h" // TrackerIssueVotes — FakeUsers::FetchIssueVotes returns Result<TrackerIssueVotes>
 #include "Interfaces/IAppAttachments.h"
 #include "Interfaces/IAppAutomation.h"
@@ -2081,6 +2082,18 @@ TEST_CASE("config.set jqlQuery keeps its value however the active view's query c
     CHECK(FileValue("jql") == "project = C");
 }
 
+TEST_CASE("config.set jqlQuery of the saved value is kept while the active view shows another query") {
+    smatchet_tests::TestEnvGuard env;
+    ConfigManager::Update([](TrackerConfig& cfg) { cfg.JqlQuery = "project = A"; });
+    LiveConfigRig rig;
+    rig.Config.JqlQuery = "project = B"; // the active view's query, not saved yet
+    CommandRegistry reg;
+    smatchet::cmd::RegisterConfigCommands(reg, rig.Live());
+    REQUIRE(reg.Dispatch("config.set", {{"key", "jqlQuery"}, {"value", "project = A"}}, AutomationCtx()).Ok);
+    SaveUnrelatedChange(rig.Config);
+    CHECK(FileValue("jql") == "project = A");
+}
+
 TEST_CASE("config.get never waits for another thread's config write") {
     smatchet_tests::TestEnvGuard env;
     LiveConfigRig rig;
@@ -2113,6 +2126,24 @@ TEST_CASE("config.get never waits for another thread's config write") {
             CHECK((*got.Data)["mcpPort"] == 8123);
         }
     }
+}
+
+TEST_CASE("config.get with a restart value pending reads the file only once per write") {
+    smatchet_tests::TestEnvGuard env;
+    LiveConfigRig rig;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterConfigCommands(reg, rig.Live());
+    REQUIRE(reg.Dispatch("config.set", {{"key", "mcpPort"}, {"value", "8124"}}, AutomationCtx()).Ok);
+    REQUIRE(reg.Dispatch("config.get", {{"key", "mcpPort"}}, AutomationCtx()).Ok); // reads the file once
+    std::unique_lock<std::mutex> ioLock(smatchet::config_detail::GetIoMutexRef()); // as a file write in progress
+    std::future<CommandResult> get = std::async(
+        std::launch::async, [&reg]() { return reg.Dispatch("config.get", {{"key", "mcpPort"}}, AutomationCtx()); });
+    const bool returned = get.wait_for(std::chrono::seconds(10)) == std::future_status::ready;
+    ioLock.unlock(); // lets a regressed, waiting config.get finish too
+    CHECK(returned);
+    const CommandResult got = get.get();
+    REQUIRE(got.Ok);
+    CHECK((*got.Data)["mcpPort"] == 8124);
 }
 
 // Preferences shows a restart key at its running value. Saving the group there is the user's choice for that value.
@@ -2163,6 +2194,18 @@ TEST_CASE("a Preferences choice ends with the next whole save, and a later comma
     REQUIRE(reg.Dispatch("config.set", {{"key", "mcpPort"}, {"value", "8005"}}, AutomationCtx()).Ok);
     CHECK(ConfigManager::Load().McpPort == running);
     SaveUnrelatedChange(rig.Config);
+    CHECK(ConfigManager::LoadSaved().McpPort == 8005);
+}
+
+TEST_CASE("config.set of a key with a Preferences choice not saved yet survives the save of that choice") {
+    smatchet_tests::TestEnvGuard env;
+    LiveConfigRig rig;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterConfigCommands(reg, rig.Live());
+    rig.Config.McpPort = 9000; // edited in Preferences; its debounced save is not queued yet
+    ConfigManager::ChooseConfigKeys(rig.Config, {"mcp_port"});
+    REQUIRE(reg.Dispatch("config.set", {{"key", "mcpPort"}, {"value", "8005"}}, AutomationCtx()).Ok);
+    SaveUnrelatedChange(rig.Config); // the debounced save, before the command's live apply runs
     CHECK(ConfigManager::LoadSaved().McpPort == 8005);
 }
 

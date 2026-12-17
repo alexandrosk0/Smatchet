@@ -877,6 +877,10 @@ struct UiDrawSession {
     bool mcpAllowLuaExecution = false;
     char mcpAuthTokenBuf[512]{};
     bool preferencesBuffersLoaded = false;
+    /** A tracker connection field (site, login, type) was edited since the buffers loaded, even if typed back. */
+    bool trackerConnectionTouched = false;
+    /** Those fields as the last frame drew them; empty until the first frame after a load or a save. */
+    std::string trackerConnectionLastFrame;
     /** Integrations tab: brief "saved" line after MCP fields persist. */
     std::chrono::steady_clock::time_point mcpPrefsSavedHintUntil{};
 

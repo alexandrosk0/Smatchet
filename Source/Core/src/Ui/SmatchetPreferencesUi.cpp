@@ -117,9 +117,22 @@ bool TrackerConnectionEdited(const UiDrawSession& d) {
     const std::string firstEmail = d.cfg.JiraBackends.empty() ? d.cfg.Email : d.cfg.JiraBackends[0].Email;
     const std::string firstToken = d.cfg.JiraBackends.empty() ? d.cfg.ApiToken : d.cfg.JiraBackends[0].ApiToken;
     return firstDomain != d.domainBuf || firstEmail != d.emailBuf || firstToken != d.tokenBuf ||
-           ConfigManager::NormalizeViewsBackendKey(std::string(d.trackerTypeBuf)) != d.cfg.TrackerType ||
+           ConfigManager::NormalizeViewsBackendKey(std::string(d.trackerTypeBuf)) !=
+               ConfigManager::NormalizeViewsBackendKey(d.cfg.TrackerType) ||
            d.cfg.PlaneUrl != d.planeUrlBuf || d.cfg.PlaneWorkspaceSlug != d.planeWorkspaceBuf ||
            d.cfg.PlaneApiKey != d.planeApiKeyBuf;
+}
+
+// The connection fields as one string. A change between frames is an edit: a pane switch moves the live tracker type,
+// never these buffers.
+std::string TrackerConnectionBuffers(const UiDrawSession& d) {
+    std::string out;
+    for (const char* buf : {d.domainBuf, d.emailBuf, d.tokenBuf, d.trackerTypeBuf, d.planeUrlBuf, d.planeWorkspaceBuf,
+                            d.planeApiKeyBuf}) {
+        out += buf;
+        out += '\x1f';
+    }
+    return out;
 }
 
 const std::vector<std::string>& TrackerRestartConfigKeys() {
@@ -381,6 +394,8 @@ void SmatchetUI::loadPreferencesBuffers(UiDrawSession& d) {
     CopyStringToBuffer(d.mcpAuthTokenBuf, d.cfg.McpAuthToken);
 #endif
     d.preferencesBuffersLoaded = true;
+    d.trackerConnectionTouched = false;
+    d.trackerConnectionLastFrame.clear();
 }
 
 namespace {
@@ -896,6 +911,11 @@ bool DrawTrackerBackendConfig(UiDrawSession& d, int currentItem) {
     } else {
         enterPressed = DrawTrackerLinearConfig(d, chrome);
     }
+    const std::string connection = TrackerConnectionBuffers(d); // an edit typed back is still the user's choice
+    if (!d.trackerConnectionLastFrame.empty() && connection != d.trackerConnectionLastFrame) {
+        d.trackerConnectionTouched = true;
+    }
+    d.trackerConnectionLastFrame = connection;
     if (chrome) {
         ImGui::Spacing();
     }
@@ -1674,7 +1694,9 @@ void SmatchetUI::onPreferencesSaveAndSync(AppController& app, UiDrawSession& d) 
     // change (or the first-run unlock below) needs the catalog refetch and the backend re-sync; a
     // save that only touched MCP, the Assistant or the inherit lists writes the config and stops.
     const bool trackerChanged = TrackerPrefsFieldsDiffer(d);
-    const bool connectionEdited = TrackerConnectionEdited(d);
+    const bool connectionEdited = d.trackerConnectionTouched || TrackerConnectionEdited(d);
+    d.trackerConnectionTouched = false;
+    d.trackerConnectionLastFrame.clear(); // the buffers are reloaded below
     const std::size_t submittedExtras = d.extraJiraRows.size();
     const std::string previousJiraSiteKey = smatchet::cache_keys::ActiveJiraSiteCacheKey(d.cfg);
     CopyTrackerBuffersToConfig(d, d.cfg);

@@ -720,6 +720,13 @@ bool ConfigManager::SetConfigKey(const std::string& jsonKey, const nlohmann::jso
     nlohmann::json stale = isKnown ? known->second.stale
                                    : ImageToJsonLocked(smatchet::config_detail::LoadTrackerConfigForUpdate(),
                                                        ConsentSource::Disk)[jsonKey];
+    if (!isKnown) { // a Preferences choice not saved yet is what the live config holds, so a snapshot carries it
+        const std::map<std::string, nlohmann::json> chosen = ChosenValues();
+        const auto choice = chosen.find(jsonKey);
+        if (choice != chosen.end()) {
+            stale = choice->second;
+        }
+    }
     std::unique_ptr<RunningValueForWrite> running;
     if (effect == KeyEffect::Restart && !isKnown) { // before the write, so no `Load` in between takes the new value
         running = std::make_unique<RunningValueForWrite>(jsonKey, stale);
@@ -735,7 +742,9 @@ bool ConfigManager::SetConfigKey(const std::string& jsonKey, const nlohmann::jso
     DropChoice(jsonKey); // this write is newer than a Preferences choice still waiting for its save
     InvalidateCache();   // a load since the write's own invalidation may have cached the choice
     const std::uint64_t number = ++lastNumber;
-    if (effect != KeyEffect::Live && stale == value) {
+    // A file-only key is kept even when the value matches the old one: the live config's copy (the active view's query)
+    // may differ, and a whole save would write that.
+    if (effect == KeyEffect::Restart && stale == value) {
         ClearRunningValue(jsonKey);
         keys.erase(jsonKey);
     } else {
@@ -753,14 +762,49 @@ bool ConfigManager::SetConfigKey(const std::string& jsonKey, const nlohmann::jso
     return true;
 }
 
+namespace {
+
+// The file's values while `Load` holds values back, kept until the next invalidation like `Load`'s own cache.
+struct SavedImageCache {
+    std::mutex Mutex; // leaf, taken under the config cache mutex
+    std::uint64_t Generation = 0;
+    bool Valid = false;
+    TrackerConfig Config;
+};
+
+SavedImageCache& SavedImageCacheRef() {
+    static SavedImageCache cache;
+    return cache;
+}
+
+} // namespace
+
 TrackerConfig ConfigManager::LoadSaved() {
-    // Not under the write lock: `config.get` runs on the UI thread, and a file write is atomic (the I/O lock orders
-    // the read). With nothing held back, `Load` gives the file's values, from the cache when it can; a cold `Load` that
-    // migrates a legacy secret is the one case that still takes the write lock, once.
+    // `config.get` runs on the UI thread, so this reads the file only when a write has changed it since the last read,
+    // as `Load` does, and never under the write lock. With nothing held back, `Load` gives the file's values; a cold
+    // `Load` that migrates a legacy secret is the one case that still takes the write lock, once.
     if (!smatchet::config_detail::HasRunningValues()) {
         return Load();
     }
-    return smatchet::config_detail::LoadTrackerConfigForUpdate();
+    SavedImageCache& cache = SavedImageCacheRef();
+    std::uint64_t generation = 0;
+    {
+        std::lock_guard<std::mutex> lock(smatchet::config_detail::GetCacheMutexRef());
+        generation = smatchet::config_detail::GetConfigCacheGenerationRef();
+        std::lock_guard<std::mutex> cacheLock(cache.Mutex);
+        if (cache.Valid && cache.Generation == generation) {
+            return cache.Config;
+        }
+    }
+    TrackerConfig saved = smatchet::config_detail::LoadTrackerConfigForUpdate();
+    std::lock_guard<std::mutex> lock(smatchet::config_detail::GetCacheMutexRef());
+    if (smatchet::config_detail::GetConfigCacheGenerationRef() == generation) { // no write since the read began
+        std::lock_guard<std::mutex> cacheLock(cache.Mutex);
+        cache.Generation = generation;
+        cache.Valid = true;
+        cache.Config = saved;
+    }
+    return saved;
 }
 
 void ConfigManager::ChooseConfigKeys(const TrackerConfig& live, const std::vector<std::string>& jsonKeys) {
