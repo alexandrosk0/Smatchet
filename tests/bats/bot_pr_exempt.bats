@@ -91,7 +91,7 @@ sys.stdout.write("\n".join(out).rstrip("\n") + "\n")'
 @test "selftest passes" {
     run bash "$SCRIPT" --selftest
     [ "$status" -eq 0 ]
-    [[ "$output" == *"PASS (13/13)"* ]]
+    [[ "$output" == *"PASS (18/18)"* ]]
 }
 
 @test "CLI: wrong argument count is a usage error (exit 2)" {
@@ -131,6 +131,10 @@ sys.stdout.write("\n".join(out).rstrip("\n") + "\n")'
     f="$REPO_ROOT/agent-layer/.github/workflows/auto-bump.yml"
     [ -f "$f" ] || skip "agent-layer submodule not checked out"
     grep -qE '^\s*BUMP_BRANCH:\s*bot/agent-layer-bump\s*$' "$f"
+    # ...and carries the host's docs/mirrored-paths.txt entries in the same
+    # commit, which is why the exemption reads that list from the base branch.
+    grep -qF 'host/docs/mirrored-paths.txt' "$f"
+    grep -qF 'git -C host add -- "$mp"' "$f"
 }
 
 @test "drift: no workflow pushes a bot/ branch the script does not know" {
@@ -176,6 +180,7 @@ sys.stdout.write("\n".join(out).rstrip("\n") + "\n")'
     [[ "$output" == *'git show "origin/$BASE_REF:scripts/dev/bot-pr-exempt.sh"'* ]]
     [[ "$output" != *'bash scripts/dev/bot-pr-exempt.sh'* ]]
     [[ "$output" == *'--no-renames'* ]]
+    [[ "$output" == *'git show "origin/$BASE_REF:docs/mirrored-paths.txt"'* ]]
 }
 
 # ---- end to end: run the workflow's decide step against a fixture repo ------
@@ -190,6 +195,9 @@ _fixture() {
     cp "$SCRIPT" "$O/scripts/dev/bot-pr-exempt.sh"
     echo locks > "$O/docs/plans/active/_plan-locks.generated.md"
     echo code > "$O/Source/a.cpp"
+    printf '# list\nscripts/dev/test-all.sh\n' > "$O/docs/mirrored-paths.txt"
+    echo runner > "$O/scripts/dev/test-all.sh"
+    echo docs > "$O/scripts/dev/test-docs.sh"
     git -C "$O" add -A; git -C "$O" commit -qm base
     git clone -q "$O" "$C"
     git -C "$C" config user.email t@t; git -C "$C" config user.name t
@@ -271,6 +279,42 @@ _run_decide() {
     echo regenerated > "$C/docs/plans/active/_plan-locks.generated.md"
     git -C "$C" commit -qam regen
     _run_decide bot/plan-locks-sync someone/fork
+    [ "$status" -eq 0 ]
+    [ -z "$DECIDE_OUT" ]
+}
+
+# _bump_gitlink — stage an agent-layer gitlink change, as auto-bump does.
+_bump_gitlink() {
+    git -C "$C" update-index --add --cacheinfo "160000,$(git -C "$C" rev-parse HEAD),agent-layer"
+}
+
+@test "e2e: layer bump carrying a base-listed mirrored script -> exempt=true" {
+    _fixture
+    _bump_gitlink
+    echo runner-v2 > "$C/scripts/dev/test-all.sh"
+    git -C "$C" commit -qam bump
+    _run_decide bot/agent-layer-bump o/r
+    [ "$status" -eq 0 ]
+    [ "$DECIDE_OUT" = "exempt=true" ]
+}
+
+@test "e2e: layer bump that also lists a script in its own mirrored-paths.txt -> base list wins, not exempt" {
+    _fixture
+    _bump_gitlink
+    printf 'scripts/dev/test-all.sh\nscripts/dev/test-docs.sh\n' > "$C/docs/mirrored-paths.txt"
+    echo docs-v2 > "$C/scripts/dev/test-docs.sh"
+    git -C "$C" commit -qam widen
+    _run_decide bot/agent-layer-bump o/r
+    [ "$status" -eq 0 ]
+    [ -z "$DECIDE_OUT" ]
+}
+
+@test "e2e: renaming product code INTO an allowed path -> not exempt (needs --no-renames)" {
+    _fixture
+    mkdir -p "$C/docs/perf/baselines"
+    git -C "$C" mv Source/a.cpp docs/perf/baselines/x.ci-windows-latest.json
+    git -C "$C" commit -qm smuggle
+    _run_decide bot/perf-baseline-bump-1 o/r
     [ "$status" -eq 0 ]
     [ -z "$DECIDE_OUT" ]
 }

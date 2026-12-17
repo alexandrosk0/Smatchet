@@ -586,7 +586,13 @@ jobs:
             echo "Cannot list the PR's changed paths; not exempt."
             exit 0
           fi
-          if bash "$script" "$HEAD_REF" "$HEAD_REPO" "$GITHUB_REPOSITORY" "$files"; then
+          # The layer bump also carries the host's mirrored copies; the BASE
+          # list of them (absent = gitlink only) bounds what it may touch.
+          mirrored=()
+          if git show "origin/$BASE_REF:docs/mirrored-paths.txt" > "$RUNNER_TEMP/mirrored-paths.txt" 2>/dev/null; then
+            mirrored=("$RUNNER_TEMP/mirrored-paths.txt")
+          fi
+          if bash "$script" "$HEAD_REF" "$HEAD_REPO" "$GITHUB_REPOSITORY" "$files" "${mirrored[@]}"; then
             echo "exempt=true" >> "$GITHUB_OUTPUT"
           fi
 
