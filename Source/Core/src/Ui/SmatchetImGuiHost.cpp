@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "imgui.h"
+#include "Ui/NavWindowingKeys.h"
 #include "imgui_internal.h" // ImGuiContext::InputEventsTrail (per-frame activity sample)
 #include "Logger.h"
 #include "StartupTimeline.h"
@@ -507,6 +508,7 @@ bool SmatchetImGuiHost::initImGuiContextAndBackend(const InitOptions& options, s
     }
     io.IniFilename = ImplData->ImGuiIniPath.c_str();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    smatchet::ui::ReleaseNavWindowingKeysForPaneTabs(ImGui::GetCurrentContext());
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
     ImGui::StyleColorsDark();
     // Initial palette before cfg is loaded; SmatchetUI::Draw re-applies once cfg is available.

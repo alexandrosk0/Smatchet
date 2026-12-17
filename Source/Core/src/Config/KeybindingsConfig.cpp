@@ -387,6 +387,25 @@ KeybindingsConfig KeybindingsConfig::Defaults() {
     c.Bindings.push_back(MakeBinding("Ctrl+Shift+,", "preferences.search.focus", "{}"));
     c.Bindings.push_back(MakeBinding("Ctrl+PageDown", "view.next", "{}"));
     c.Bindings.push_back(MakeBinding("Ctrl+PageUp", "view.previous", "{}"));
+    // Tab keys (INPUT_UX_AUDIT.md #143-#145), seeded into older configs by migrated_tab_keys_v1. "Close view"
+    // means close the focused grid pane, never delete a saved view; dispatchKeybindings runs pane.close only
+    // when a pane window has the keyboard and no text field has the caret (Ui/PaneKeysPure.h). Ctrl+Tab is
+    // free for these because the host turns off Dear ImGui's window switcher (SmatchetImGuiHost.cpp).
+    // Ctrl+PageUp and Ctrl+PageDown stay on saved views above (#65). pane.reopen has no default key:
+    // Ctrl+Shift+T is Quick Create.
+    c.Bindings.push_back(MakeBindingMulti({"Ctrl+W", "Ctrl+F4"}, "pane.close", "{}"));
+    c.Bindings.push_back(MakeBinding("Ctrl+T", "pane.new", "{}"));
+    c.Bindings.push_back(MakeBinding("Ctrl+Tab", "pane.next", "{}"));
+    c.Bindings.push_back(MakeBinding("Ctrl+Shift+Tab", "pane.prev", "{}"));
+    c.Bindings.push_back(MakeBinding("Ctrl+1", "pane.focus", "{\"index\":1}"));
+    c.Bindings.push_back(MakeBinding("Ctrl+2", "pane.focus", "{\"index\":2}"));
+    c.Bindings.push_back(MakeBinding("Ctrl+3", "pane.focus", "{\"index\":3}"));
+    c.Bindings.push_back(MakeBinding("Ctrl+4", "pane.focus", "{\"index\":4}"));
+    c.Bindings.push_back(MakeBinding("Ctrl+5", "pane.focus", "{\"index\":5}"));
+    c.Bindings.push_back(MakeBinding("Ctrl+6", "pane.focus", "{\"index\":6}"));
+    c.Bindings.push_back(MakeBinding("Ctrl+7", "pane.focus", "{\"index\":7}"));
+    c.Bindings.push_back(MakeBinding("Ctrl+8", "pane.focus", "{\"index\":8}"));
+    c.Bindings.push_back(MakeBinding("Ctrl+9", "pane.focus", "{\"last\":true}"));
     return c;
 }
 
