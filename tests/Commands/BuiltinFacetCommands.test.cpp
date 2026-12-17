@@ -2340,10 +2340,16 @@ TEST_CASE("a load during the save that settles a waiting site reads one side of 
     std::promise<void> inWindow;
     std::promise<void> release;
     std::shared_future<void> released = release.get_future().share();
-    smatchet::config_detail::SetSettleWindowWrittenHookForTest([&inWindow, released] {
-        inWindow.set_value();
-        released.wait();
+    std::atomic<bool> hooked{false};
+    smatchet::config_detail::SetSettleWindowWrittenHookForTest([&inWindow, &hooked, released] {
+        if (!hooked.exchange(true)) { // the first window only
+            inWindow.set_value();
+            released.wait();
+        }
     });
+    struct HookReset {
+        ~HookReset() { smatchet::config_detail::SetSettleWindowWrittenHookForTest(nullptr); }
+    } hookReset;
     std::future<void> save = std::async(std::launch::async, [&rig] { SaveUnrelatedChange(rig.Config); });
     std::future<TrackerConfig> load;
     const bool reached = inWindow.get_future().wait_for(std::chrono::seconds(10)) == std::future_status::ready;
@@ -2353,7 +2359,6 @@ TEST_CASE("a load during the save that settles a waiting site reads one side of 
     }
     release.set_value();
     save.get();
-    smatchet::config_detail::SetSettleWindowWrittenHookForTest(nullptr);
     REQUIRE(reached);
     const TrackerConfig read = load.get();
     CHECK(read.Domain == "new.atlassian.net");

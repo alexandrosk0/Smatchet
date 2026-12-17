@@ -1221,12 +1221,12 @@ nlohmann::json ReadWithRunningValues(bool skipRunningValues, bool& hasSetupConfi
         hasSetupConfig = !ConfigManager::LoadJsonFile(ConfigManager::GetConfigPath()).empty();
         std::uint64_t after = before;
         hasRunningValues = !skipRunningValues && smatchet::config_detail::ApplyRunningValues(j, &after);
-        if (skipRunningValues || after == before) {
+        if (skipRunningValues || (settled && after == before)) {
             return j;
         }
         if (!settled || std::chrono::steady_clock::now() >= deadline) {
-            LOG_WARN("ConfigManager: a config save kept changing the values a restart applies; this load may pair "
-                     "settings from before and after it");
+            LOG_WARN("ConfigManager: a config save did not finish replacing the values a restart applies in time; "
+                     "this load may pair settings from before and after it");
             return j;
         }
     }
