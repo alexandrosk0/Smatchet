@@ -1039,9 +1039,37 @@ void RegisterCommentsPostFromPreview(ImGuiTestEngine* engine) {
     };
 }
 
+// S5: a quick-comment template belongs to no site, so a mention token in it opens as a plain name, even on a pane
+// with mentions, and is posted that way.
+void RegisterCommentsPrefillPlainName(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DescriptionComposer", "People_CommentsTemplatePrefillPlainName");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        PeopleFixture people(ctx);
+        if (!people.Ready()) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        smatchet::drafts::ResetForTests();
+        OpenCommentsModal(people.App(), "OFF-1", "cc [@Bob Offline](mention:acc-bob)", CommentsOpenFocus::Composer);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return GetCommentsModalSnapshotForTests().ComposerActive; }, 60));
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(GetCommentsModalSnapshotForTests().PostDraft.c_str(), "cc @Bob Offline");
+        const std::size_t postsBefore = people.Fake().AddCommentCalls().size();
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+        IM_CHECK_NO_RET(WaitPostSettled(ctx));
+        IM_CHECK_EQ_NO_RET(people.Fake().AddCommentCalls().size(), postsBefore + 1);
+        if (people.Fake().AddCommentCalls().size() == postsBefore + 1) {
+            IM_CHECK_STR_EQ_NO_RET(people.Fake().AddCommentCalls().back().Body.c_str(), "cc @Bob Offline");
+        }
+        CloseCommentsWithEsc(ctx);
+        smatchet::drafts::ResetForTests();
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterDescriptionComposerTests(ImGuiTestEngine* engine) {
+    RegisterCommentsPrefillPlainName(engine);
     RegisterCommentsQueuedOffline(engine);
     RegisterCommentsPostFromPreview(engine);
     RegisterPeopleInComments(engine);
