@@ -244,6 +244,7 @@ std::string ToJson(const IssueDraft& draft) {
                        };
                        if (!att.StagedId.empty()) {
                            item["stagedId"] = att.StagedId;
+                           item["sha256"] = att.Sha256;
                        }
                        return item;
                    });
@@ -294,6 +295,7 @@ bool FromJson(const std::string& json, IssueDraft& outDraft, std::string& outErr
                 att.FileName = item.value("fileName", std::string());
                 att.SizeBytes = item.value("sizeBytes", static_cast<std::uint64_t>(0));
                 att.StagedId = item.value("stagedId", std::string());
+                att.Sha256 = item.value("sha256", std::string());
                 if (!att.AbsPath.empty() || !att.StagedId.empty()) {
                     outDraft.StagedAttachments.push_back(std::move(att));
                 }

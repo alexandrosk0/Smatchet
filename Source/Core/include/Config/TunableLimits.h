@@ -72,7 +72,7 @@ namespace limits {
     X(AttachmentDownloadTimeoutMs, "attachment_download_timeout_ms", 120000, 5000, 3600000)                            \
     X(AttachmentUploadMaxMiB, "attachment_upload_max_mib", 100, 1, 2048)                                               \
     X(AttachmentUploadMaxFiles, "attachment_upload_max_files", 20, 1, 200)                                             \
-    X(AttachmentUploadTimeoutMs, "attachment_upload_timeout_ms", 300000, 5000, 3600000)                                \
+    X(AttachmentUploadTimeoutMs, "attachment_upload_timeout_ms", 300000, 5000, 900000)                                 \
     X(AttachmentStagingStoreMaxMiB, "attachment_staging_store_max_mib", 2048, 64, 65536)                               \
     X(ClipboardImageMaxMegapixels, "clipboard_image_max_megapixels", 64, 1, 64)                                        \
     /* ---- Tier B: cache + history sizes ---- */                                                                      \
