@@ -132,3 +132,18 @@ TEST_CASE("SameLocalPath: compares lexically") {
     CHECK_FALSE(SameLocalPath("/a/B/x.db", "/a/b/x.db"));
 #endif
 }
+
+TEST_CASE("IsDefaultCacheFile: only the file a start with no configured path opens") {
+    using smatchet::persistence::IsDefaultCacheFile;
+#if defined(_WIN32)
+    const std::string dir = "C:/Users/me/Smatchet";
+#else
+    const std::string dir = "/home/me/smatchet";
+#endif
+    CHECK(IsDefaultCacheFile(dir + "/" + SmatchetDefaults::kDefaultDbPath, dir));
+    CHECK_FALSE(IsDefaultCacheFile(dir + "/other.sqlite", dir));
+    CHECK_FALSE(IsDefaultCacheFile(dir + "/sub/" + SmatchetDefaults::kDefaultDbPath, dir));
+    CHECK_FALSE(IsDefaultCacheFile(":memory:", dir));
+    CHECK_FALSE(IsDefaultCacheFile("", dir));
+    CHECK_FALSE(IsDefaultCacheFile(std::string("/x/") + SmatchetDefaults::kDefaultDbPath, ""));
+}

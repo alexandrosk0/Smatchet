@@ -1,6 +1,9 @@
 #include "GridContextDepsAdapter.h"
 
 #include "AppController.h"
+#include "AppControllerImpl.h" // the attachment staging store
+// The pImpl's inline constructor needs the Lua automation host complete in every TU that includes it.
+#include "LuaAutomationHost.h"
 #include "ConnectivityMonitorService.h"
 #include "GridLiveContext.h"
 #include "Sync/OfflineQueueService.h"
@@ -117,6 +120,57 @@ void GridContextDepsAdapter::RefreshLocalData(std::uint64_t capturedBackendGener
 
 void GridContextDepsAdapter::RequestDeferredLiveTrackerBackendSuccessNotify() {
     app_.requestDeferredLiveTrackerBackendSuccessNotify_();
+}
+
+bool GridContextDepsAdapter::OpenStagedAttachment(const std::string& stagedId, std::uint64_t expectedSize,
+                                                  const std::string& expectedSha256, StagedUploadFile& out) {
+    smatchet::staging::VerifiedStagedFile file;
+    if (!app_.impl_->attachmentStaging_ ||
+        !app_.impl_->attachmentStaging_->OpenVerified(stagedId, expectedSize, expectedSha256, file)) {
+        return false;
+    }
+    out.AbsPath = std::move(file.AbsPath);
+    out.Hold = std::move(file.Hold);
+    return true;
+}
+
+bool GridContextDepsAdapter::StageAttachmentFromPath(StagedAttachment& file, std::string& outError) {
+    if (!app_.impl_->attachmentStaging_) {
+        outError = "Attachments cannot be saved right now.";
+        return false;
+    }
+    const smatchet::staging::StageResult staged = app_.impl_->attachmentStaging_->StageFromPath(
+        file.AbsPath, smatchet::staging::StageOrigin::Create, &app_.shuttingDown_);
+    if (!staged.Ok) {
+        outError = staged.Error;
+        return false;
+    }
+    file.StagedId = staged.StagedId;
+    file.AbsPath = staged.AbsPath;
+    file.FileName = staged.FileName;
+    file.SizeBytes = staged.SizeBytes;
+    file.Sha256 = staged.Sha256;
+    return true;
+}
+
+void GridContextDepsAdapter::RemoveStagedAttachment(const std::string& stagedId) {
+    if (app_.impl_->attachmentStaging_) {
+        app_.impl_->attachmentStaging_->Remove(stagedId);
+    }
+}
+
+CreateLeftoverOutcome GridContextDepsAdapter::QueueCreateLeftovers(const std::string& backendKey,
+                                                                   const std::string& issueKey,
+                                                                   const IssueCreateResult& result) {
+    // Always there: WireCoreServices makes it before any create can run.
+    return app_.pendingActions_->QueueCreateLeftovers(backendKey, issueKey, result);
+}
+
+void GridContextDepsAdapter::NotifyReplayedCreateAttachmentFailures(const std::string& issueKey,
+                                                                    const std::string& summary) {
+    app_.PostToMainThread([issueKey, summary]() {
+        SmatchetToastManager::Instance().Push("Created " + issueKey, summary, ToastType::Warning, 8000);
+    });
 }
 
 // Declared in both IOfflineQueueDeps and ITicketSyncDeps; this single override satisfies both.

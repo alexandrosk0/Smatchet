@@ -39,6 +39,8 @@ bool IsDriveAbsolute(const std::string& p) {
 
 bool IsStagedId(const std::string& s) { return IsLowerHex(s, kStagedIdBytes * 2); }
 
+bool IsSha256Hex(const std::string& s) { return IsLowerHex(s, 64); }
+
 std::string StagedIdFromBytes(const unsigned char* bytes, std::size_t n) {
     if (bytes == nullptr || n != kStagedIdBytes) {
         return std::string();
@@ -144,7 +146,7 @@ bool ParseStagedMeta(const std::string& json, StagedMeta& out) {
     m.SizeBytes = size->get<std::uint64_t>();
     m.Sha256 = sha->get<std::string>();
     if (!IsStagedId(m.Id) || m.FileName.empty() || smatchet::attachments::SanitizeFileName(m.FileName) != m.FileName ||
-        StagedDataFileName(m.FileName) != m.FileName || !IsLowerHex(m.Sha256, 64)) {
+        StagedDataFileName(m.FileName) != m.FileName || !IsSha256Hex(m.Sha256)) {
         return false;
     }
     const auto origin = j.find("origin");

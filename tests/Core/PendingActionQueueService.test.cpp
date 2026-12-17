@@ -21,6 +21,8 @@
 #include <chrono>
 #include <fstream>
 #include <functional>
+#include <memory>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -407,25 +409,28 @@ TEST_CASE("PendingActionQueueService replay stops at the first transport failure
     CHECK(rows[1].Attempts == 0); // untouched: the tracker was unreachable
 }
 
-TEST_CASE("PendingActionQueueService replay archives a cancelled comment and sends the next one") {
+TEST_CASE("PendingActionQueueService replay archives a cancelled comment and ends the pass") {
     OfflineQueueTestEnvGuard env;
     Rig rig;
     const std::int64_t first = rig.QueueComment("first", PendingActionState::kPending);
-    rig.QueueComment("second", PendingActionState::kPending);
+    const std::int64_t second = rig.QueueComment("second", PendingActionState::kPending);
     TrackerError cancelled;
     cancelled.Kind = TrackerErrorKind::Cancelled;
     cancelled.Detail = "Cancelled.";
     rig.Tracker().EnqueueAddCommentResult(cancelled);
     rig.ReplayNow();
-    CHECK(rig.Tracker().AddCommentCalls().size() == 2);
-    CHECK(rig.Cache().LoadPendingActions().empty());
+    CHECK(rig.Tracker().AddCommentCalls().size() == 1);
+    const std::vector<PendingActionRecord> rows = rig.Cache().LoadPendingActions();
+    REQUIRE(rows.size() == 1);
+    CHECK(rows[0].Id == second);
+    CHECK(rows[0].Attempts == 0);
     const std::vector<DeadPendingAction> dead = rig.Cache().LoadDeadPendingActions();
     REQUIRE(dead.size() == 1);
     CHECK(dead[0].Row.Id == first);
     CHECK(dead[0].TerminalReason == "replay_rejected");
 }
 
-TEST_CASE("PendingActionQueueService replay spends an attempt on a cancelled check and sends the next comment") {
+TEST_CASE("PendingActionQueueService replay spends no attempt on a cancelled check and ends the pass") {
     OfflineQueueTestEnvGuard env;
     Rig rig;
     const std::int64_t first = rig.QueueComment("maybe posted", PendingActionState::kAmbiguous);
@@ -435,24 +440,26 @@ TEST_CASE("PendingActionQueueService replay spends an attempt on a cancelled che
     cancelled.Detail = "Cancelled.";
     rig.Tracker().SetIssueCommentsError(cancelled);
     rig.ReplayNow();
-    REQUIRE(rig.Tracker().AddCommentCalls().size() == 1);
-    CHECK(rig.Tracker().AddCommentCalls()[0].Body == "second");
+    CHECK(rig.Tracker().AddCommentCalls().empty());
     const std::vector<PendingActionRecord> rows = rig.Cache().LoadPendingActions();
-    REQUIRE(rows.size() == 1);
+    REQUIRE(rows.size() == 2);
     CHECK(rows[0].Id == first);
     CHECK(rows[0].State == PendingActionState::kAmbiguous);
-    CHECK(rows[0].Attempts == 1);
+    CHECK(rows[0].Attempts == 0);
 }
 
-TEST_CASE("PendingActionQueueService replay leaves every row alone when the tracker has no collaboration support") {
+TEST_CASE("PendingActionQueueService replay keeps a comment and archives an unknown kind when the tracker has no "
+          "collaboration support") {
     OfflineQueueTestEnvGuard env;
     Rig rig;
     rig.deps.BackendImpl->EnableCollaboration(false);
     rig.QueueComment("waiting", PendingActionState::kPending);
     rig.Cache().EnqueuePendingAction("Jira", "made_up_kind", "ABC-1", "{}", PendingActionState::kPending);
     rig.ReplayNow();
-    CHECK(rig.Cache().LoadPendingActions().size() == 2);
-    CHECK(rig.Cache().LoadDeadPendingActions().empty());
+    CHECK(rig.Cache().LoadPendingActions().size() == 1);
+    const std::vector<DeadPendingAction> dead = rig.Cache().LoadDeadPendingActions();
+    REQUIRE(dead.size() == 1);
+    CHECK(dead[0].TerminalReason == "unknown_kind");
 }
 
 TEST_CASE("PendingActionQueueService replay never resends an interrupted worklog; it asks for review") {
@@ -771,4 +778,448 @@ TEST_CASE("PendingActionQueueService replay: of two passes that read the same ex
     REQUIRE(rows.size() == 1);
     CHECK(rows[0].State == PendingActionState::kSending); // the winner's live claim stands, untouched
     CHECK(rows[0].LastError == "winner");
+}
+
+namespace {
+
+const std::string kIdA(32, 'a');
+const std::string kIdB(32, 'b');
+const std::string kSha(64, '0');
+const char* const kAttachmentWire = "attachment_add";
+
+// A tracker that accepts attachments, with two files staged.
+struct AttachmentRig : Rig {
+    AttachmentRig() {
+        Tracker().SetSupportsAttachments(true);
+        Tracker().SetUploadCreatedAtSec(kQueuedAt);
+        Stage(kIdA, "a.png");
+        Stage(kIdB, "b.png");
+    }
+    void Stage(const std::string& id, const std::string& name) {
+        deps.Staged[id] = FakeOfflineQueueDeps::StagedFile{"/staged/" + id + "/" + name, 0, kSha};
+    }
+    static std::string Payload(const std::string& id, const std::string& name) {
+        smatchet::pendingaction::AttachmentActionPayload p;
+        p.StagedId = id;
+        p.FileName = name;
+        p.Sha256 = kSha;
+        p.CreatedAtSec = kQueuedAt;
+        return smatchet::pendingaction::BuildAttachmentActionPayload(p);
+    }
+    static std::vector<PendingAttachmentRef> TwoFiles() {
+        PendingAttachmentRef a;
+        a.StagedId = kIdA;
+        a.FileName = "a.png";
+        a.Sha256 = kSha;
+        PendingAttachmentRef b = a;
+        b.StagedId = kIdB;
+        b.FileName = "b.png";
+        return {a, b};
+    }
+    std::int64_t QueueFile(const std::string& id, const std::string& name, const char* state) {
+        return Cache().EnqueuePendingAction("Jira", kAttachmentWire, "ABC-1", Payload(id, name), state);
+    }
+};
+
+TrackerError Rejected() { return TrackerErrorInvalidRequest("too large"); }
+
+} // namespace
+
+TEST_CASE("PendingActionQueueService attachments: a live upload removes its staged copy, an offline one keeps it") {
+    OfflineQueueTestEnvGuard env;
+    AttachmentRig rig;
+    const PendingActionSubmitResult sent = rig.svc.SubmitOrQueue(
+        PendingActionKind::AttachmentAdd, rig.Target(TrackerConnectivityState::AuthenticatedReachable), "ABC-1",
+        AttachmentRig::Payload(kIdA, "a.png"));
+    CHECK(sent.K == PendingActionSubmitResult::Kind::Sent);
+    CHECK(rig.Tracker().UploadAttachmentCalls().size() == 1);
+    CHECK(rig.deps.RemovedStagedIds == std::vector<std::string>{kIdA});
+    CHECK(rig.deps.LastStagedHold.expired());
+
+    const PendingActionSubmitResult queued =
+        rig.svc.SubmitOrQueue(PendingActionKind::AttachmentAdd, rig.Target(TrackerConnectivityState::TransportDown),
+                              "ABC-1", AttachmentRig::Payload(kIdB, "b.png"));
+    CHECK(queued.K == PendingActionSubmitResult::Kind::Queued);
+    CHECK(rig.Tracker().UploadAttachmentCalls().size() == 1);
+    CHECK(rig.deps.Staged.count(kIdB) == 1);
+    rig.ReplayNow();
+    CHECK(rig.Tracker().UploadAttachmentCalls().size() == 2);
+    CHECK(rig.Cache().LoadPendingActions().empty());
+    CHECK(rig.deps.Staged.empty());
+}
+
+TEST_CASE("PendingActionQueueService attachments: a backend without support is refused, never queued") {
+    OfflineQueueTestEnvGuard env;
+    AttachmentRig rig;
+    rig.Tracker().SetSupportsAttachments(false);
+    const PendingActionSubmitResult r =
+        rig.svc.SubmitOrQueue(PendingActionKind::AttachmentAdd, rig.Target(TrackerConnectivityState::TransportDown),
+                              "ABC-1", AttachmentRig::Payload(kIdA, "a.png"));
+    CHECK(r.K == PendingActionSubmitResult::Kind::Failed);
+    CHECK(rig.Cache().LoadPendingActions().empty());
+    // A row that is already there is left alone, with no attempt spent.
+    rig.QueueFile(kIdA, "a.png", PendingActionState::kPending);
+    rig.ReplayNow();
+    REQUIRE(rig.Cache().LoadPendingActions().size() == 1);
+    CHECK(rig.Cache().LoadPendingActions()[0].Attempts == 0);
+}
+
+TEST_CASE("PendingActionQueueService attachments: a changed or missing staged copy is never uploaded") {
+    OfflineQueueTestEnvGuard env;
+    AttachmentRig rig;
+    rig.deps.Staged[kIdA].Sha256 = std::string(64, 'f');
+    rig.QueueFile(kIdA, "a.png", PendingActionState::kPending);
+    rig.ReplayNow();
+    CHECK(rig.Tracker().UploadAttachmentCalls().empty());
+    CHECK(rig.Cache().LoadPendingActions().empty());
+    const std::vector<DeadPendingAction> dead = rig.Cache().LoadDeadPendingActions();
+    REQUIRE(dead.size() == 1);
+    CHECK(dead[0].TerminalReason == "replay_rejected");
+}
+
+TEST_CASE("PendingActionQueueService attachments: an ambiguous upload is looked up before it is sent again") {
+    OfflineQueueTestEnvGuard env;
+    SUBCASE("it landed: retired, not resent") {
+        AttachmentRig rig;
+        TrackerIssueAttachment landed;
+        landed.FileName = "a.png";
+        landed.CreatedAtSec = kQueuedAt;
+        rig.Tracker().ListedAttachments("ABC-1").push_back(landed);
+        rig.QueueFile(kIdA, "a.png", PendingActionState::kAmbiguous);
+        rig.ReplayNow();
+        CHECK(rig.Tracker().UploadAttachmentCalls().empty());
+        CHECK(rig.Cache().LoadPendingActions().empty());
+        CHECK(rig.deps.RemovedStagedIds == std::vector<std::string>{kIdA});
+    }
+    SUBCASE("it did not land: sent once") {
+        AttachmentRig rig;
+        rig.QueueFile(kIdA, "a.png", PendingActionState::kAmbiguous);
+        rig.ReplayNow();
+        CHECK(rig.Tracker().UploadAttachmentCalls().size() == 1);
+        CHECK(rig.Cache().LoadPendingActions().empty());
+    }
+    SUBCASE("the tracker cannot list: review, never a blind resend") {
+        AttachmentRig rig;
+        rig.Tracker().EnqueueListAttachmentsResult(TrackerErrorInvalidRequest("not supported"));
+        rig.QueueFile(kIdA, "a.png", PendingActionState::kAmbiguous);
+        rig.ReplayNow();
+        CHECK(rig.Tracker().UploadAttachmentCalls().empty());
+        REQUIRE(rig.Cache().LoadPendingActions().size() == 1);
+        CHECK(rig.Cache().LoadPendingActions()[0].State == PendingActionState::kNeedsReview);
+        CHECK(rig.deps.Staged.count(kIdA) == 1);
+    }
+    SUBCASE("the check fails: still ambiguous, not resent") {
+        AttachmentRig rig;
+        rig.Tracker().EnqueueListAttachmentsResult(TrackerErrorTransport("timeout"));
+        rig.QueueFile(kIdA, "a.png", PendingActionState::kAmbiguous);
+        rig.ReplayNow();
+        CHECK(rig.Tracker().UploadAttachmentCalls().empty());
+        REQUIRE(rig.Cache().LoadPendingActions().size() == 1);
+        CHECK(rig.Cache().LoadPendingActions()[0].State == PendingActionState::kAmbiguous);
+    }
+}
+
+TEST_CASE("PendingActionQueueService comment with attachments: online sends the files, then the comment") {
+    OfflineQueueTestEnvGuard env;
+    AttachmentRig rig;
+    std::vector<AttachmentSubmitOutcome> perFile;
+    const PendingActionSubmitResult r =
+        rig.svc.SubmitOrQueueCommentWithAttachments(rig.Target(TrackerConnectivityState::AuthenticatedReachable),
+                                                    "ABC-1", "see files", AttachmentRig::TwoFiles(), &perFile);
+    CHECK(r.K == PendingActionSubmitResult::Kind::Sent);
+    CHECK(rig.Tracker().UploadAttachmentCalls().size() == 2);
+    CHECK(rig.Tracker().AddCommentCalls().size() == 1);
+    REQUIRE(perFile.size() == 2);
+    CHECK(perFile[0].K == PendingActionSubmitResult::Kind::Sent);
+    CHECK(perFile[1].StagedId == kIdB);
+}
+
+TEST_CASE("PendingActionQueueService comment with attachments: a queued file makes the comment wait for it") {
+    OfflineQueueTestEnvGuard env;
+    AttachmentRig rig;
+    rig.Tracker().EnqueueUploadAttachmentResult(TrackerErrorTransport("timeout")); // a.png: reply lost, it landed
+    const PendingActionSubmitResult r =
+        rig.svc.SubmitOrQueueCommentWithAttachments(rig.Target(TrackerConnectivityState::AuthenticatedReachable),
+                                                    "ABC-1", "see files", AttachmentRig::TwoFiles(), nullptr);
+    CHECK(r.K == PendingActionSubmitResult::Kind::Queued);
+    CHECK(r.QueuedAfterNetworkFailure);
+    CHECK(rig.Tracker().AddCommentCalls().empty());
+    // Both files and the comment: after the first failure the second file is queued without waiting for a timeout.
+    CHECK(rig.Cache().LoadPendingActions().size() == 3);
+    CHECK(rig.Tracker().UploadAttachmentCalls().size() == 1);
+
+    // A file parked for review does not hold the comment.
+    const std::vector<PendingActionRecord> before = rig.Cache().LoadPendingActions();
+    for (const PendingActionRecord& row : before) {
+        if (row.Kind == kAttachmentWire) {
+            rig.Cache().UpdatePendingAction(row.Id, PendingActionState::kNeedsReview, 0, "");
+        }
+    }
+    rig.ReplayNow();
+    CHECK(rig.Tracker().AddCommentCalls().size() == 1);
+}
+
+TEST_CASE("PendingActionQueueService comment with attachments: the comment is sent in the pass after its file") {
+    OfflineQueueTestEnvGuard env;
+    AttachmentRig rig;
+    // The comment's row comes first, so the pass meets it while its file is still waiting.
+    rig.Cache().EnqueuePendingAction("Jira", "comment_add", "ABC-1",
+                                     smatchet::pendingaction::BuildCommentActionPayload("hi", kQueuedAt, {kIdA}),
+                                     PendingActionState::kPending);
+    rig.QueueFile(kIdA, "a.png", PendingActionState::kPending);
+    rig.ReplayNow();
+    CHECK(rig.Tracker().UploadAttachmentCalls().size() == 1);
+    CHECK(rig.Tracker().AddCommentCalls().empty());
+    REQUIRE(rig.Cache().LoadPendingActions().size() == 1);
+    CHECK(rig.Cache().LoadPendingActions()[0].Attempts == 0);
+    rig.ReplayNow();
+    CHECK(rig.Tracker().AddCommentCalls().size() == 1);
+    CHECK(rig.Cache().LoadPendingActions().empty());
+}
+
+TEST_CASE("PendingActionQueueService comment with attachments: a refused file stops the comment") {
+    OfflineQueueTestEnvGuard env;
+    AttachmentRig rig;
+    rig.Tracker().EnqueueUploadAttachmentResult(TrackerError::Ok());
+    rig.Tracker().EnqueueUploadAttachmentResult(Rejected());
+    std::vector<AttachmentSubmitOutcome> perFile;
+    const PendingActionSubmitResult r =
+        rig.svc.SubmitOrQueueCommentWithAttachments(rig.Target(TrackerConnectivityState::AuthenticatedReachable),
+                                                    "ABC-1", "see files", AttachmentRig::TwoFiles(), &perFile);
+    CHECK(r.K == PendingActionSubmitResult::Kind::Failed);
+    CHECK(r.Error.find("b.png") != std::string::npos);
+    CHECK(rig.Tracker().AddCommentCalls().empty());
+    REQUIRE(perFile.size() == 2);
+    CHECK(perFile[0].K == PendingActionSubmitResult::Kind::Sent);
+    CHECK(perFile[1].K == PendingActionSubmitResult::Kind::Failed);
+    CHECK(rig.deps.Staged.count(kIdB) == 1); // the composer still owns it
+}
+
+TEST_CASE("PendingActionQueueService attachments: another process's long upload is not taken over") {
+    OfflineQueueTestEnvGuard env;
+    AttachmentRig rig;
+    // Claimed 200 s ago: past a comment's lease (120 s), inside an upload's (420 s).
+    const std::int64_t id = rig.QueueFile(kIdA, "a.png", PendingActionState::kPending);
+    rig.Cache().InjectForeignClaim(id, 200);
+    rig.ReplayNow();
+    CHECK(rig.Tracker().UploadAttachmentCalls().empty());
+    CHECK(rig.Tracker().ListAttachmentsCallCount() == 0);
+    REQUIRE(rig.Cache().LoadPendingActions().size() == 1);
+    CHECK(rig.Cache().LoadPendingActions()[0].State == PendingActionState::kSending);
+}
+
+TEST_CASE("PendingActionQueueService::QueueCreateLeftovers queues, archives or names every file") {
+    OfflineQueueTestEnvGuard env;
+    AttachmentRig rig;
+    IssueCreateResult result;
+    result.Ok = true;
+    AttachmentUploadLeftover retry;
+    retry.Attachment.StagedId = kIdB;
+    retry.Attachment.FileName = "b.png";
+    retry.Attachment.Sha256 = kSha;
+    retry.Error = TrackerErrorTransport("timeout");
+    retry.StartedAtSec = kQueuedAt; // long before it is queued: the duplicate check must look from here
+    AttachmentUploadLeftover refused = retry;
+    refused.Error = Rejected();
+    result.AttachmentLeftovers = {retry, refused};
+    AttachmentUploadLeftover fromPath;
+    fromPath.Attachment.FileName = "c.txt";
+    fromPath.Attachment.AbsPath = "/home/me/c.txt"; // not staged, and the fake refuses to stage it
+    fromPath.Error = TrackerErrorTransport("timeout");
+    result.AttachmentLeftovers.push_back(fromPath);
+
+    const CreateLeftoverOutcome outcome = rig.svc.QueueCreateLeftovers("Jira", "ABC-9", result);
+    CHECK(outcome.Queued == 1);
+    CHECK(outcome.Rejected == 1);
+    CHECK(outcome.Lost == std::vector<std::string>{"c.txt"});
+    const std::vector<PendingActionRecord> rows = rig.Cache().LoadPendingActions();
+    REQUIRE(rows.size() == 1);
+    CHECK(rows[0].State == PendingActionState::kAmbiguous);
+    CHECK(rows[0].IssueKey == "ABC-9");
+    smatchet::pendingaction::AttachmentActionPayload queued;
+    REQUIRE(smatchet::pendingaction::ParseAttachmentActionPayload(rows[0].PayloadJson, queued));
+    CHECK(queued.CreatedAtSec == kQueuedAt);
+    const std::vector<DeadPendingAction> dead = rig.Cache().LoadDeadPendingActions();
+    REQUIRE(dead.size() == 1);
+    CHECK(dead[0].TerminalReason == "upload_rejected");
+    CHECK(dead[0].Row.State == PendingActionState::kPending); // a restore may send it: it never landed
+
+    // A file that cannot be queued is named, not dropped in silence.
+    rig.Cache().EnqueuePendingActionThrows = true;
+    IssueCreateResult one;
+    one.AttachmentLeftovers = {retry};
+    CHECK(rig.svc.QueueCreateLeftovers("Jira", "ABC-9", one).Lost == std::vector<std::string>{"b.png"});
+}
+
+TEST_CASE("PendingActionQueueService attachments: a quit between uploads keeps every file queued") {
+    OfflineQueueTestEnvGuard env;
+    AttachmentRig rig;
+    TrackerError cancelled;
+    cancelled.Kind = TrackerErrorKind::Cancelled;
+    cancelled.Detail = "Cancelled.";
+    rig.Tracker().EnqueueUploadAttachmentResult(cancelled);
+    rig.QueueFile(kIdA, "a.png", PendingActionState::kPending);
+    rig.QueueFile(kIdB, "b.png", PendingActionState::kPending);
+    rig.ReplayNow();
+    CHECK(rig.Tracker().UploadAttachmentCalls().size() == 1); // the pass stopped
+    const std::vector<PendingActionRecord> rows = rig.Cache().LoadPendingActions();
+    REQUIRE(rows.size() == 2);
+    CHECK(rows[0].State == PendingActionState::kPending);
+    CHECK(rows[0].Attempts == 0);
+    CHECK(rig.Cache().LoadDeadPendingActions().empty());
+}
+
+TEST_CASE("PendingActionQueueService attachments: a file queued for another Jira site is not sent to this one") {
+    OfflineQueueTestEnvGuard env;
+    AttachmentRig rig;
+    const std::string otherSite = "Jira@old.example.com#0123456789ab"; // the pane has not synced since the switch
+    rig.deps.CacheBackendKeyImpl = otherSite;
+    rig.Cache().EnqueuePendingAction(otherSite, kAttachmentWire, "ABC-1", AttachmentRig::Payload(kIdA, "a.png"),
+                                     PendingActionState::kPending);
+    rig.ReplayNow();
+    CHECK(rig.Tracker().UploadAttachmentCalls().empty());
+    REQUIRE(rig.Cache().LoadPendingActions().size() == 1);
+    CHECK(rig.Cache().LoadPendingActions()[0].Attempts == 0);
+    // A live submit is saved instead of sent.
+    const PendingActionSubmitResult r = rig.svc.SubmitOrQueue(
+        PendingActionKind::AttachmentAdd, rig.Target(TrackerConnectivityState::AuthenticatedReachable), "ABC-1",
+        AttachmentRig::Payload(kIdB, "b.png"));
+    CHECK(r.K == PendingActionSubmitResult::Kind::Queued);
+    CHECK(rig.Tracker().UploadAttachmentCalls().empty());
+}
+
+namespace {
+
+// A cache whose action rows cannot be deleted, or whose failed creates cannot be read.
+class BrokenCache : public smatchet_tests::FakeSyncCache {
+  public:
+    bool DeleteThrows = false;
+    bool LoadThrows = false;
+    void DeletePendingAction(std::int64_t id) override {
+        if (DeleteThrows) {
+            throw std::runtime_error("scripted delete failure");
+        }
+        FakeSyncCache::DeletePendingAction(id);
+    }
+    std::vector<DeadPendingCreate> LoadDeadPendingCreates() override {
+        if (LoadThrows) {
+            throw std::runtime_error("scripted load failure");
+        }
+        return FakeSyncCache::LoadDeadPendingCreates();
+    }
+};
+
+} // namespace
+
+TEST_CASE("PendingActionQueueService attachments: the copy stays while its row could not be deleted") {
+    OfflineQueueTestEnvGuard env;
+    AttachmentRig rig;
+    std::unique_ptr<BrokenCache> cache(new BrokenCache());
+    cache->DeleteThrows = true;
+    rig.deps.CacheImpl = std::move(cache);
+    rig.QueueFile(kIdA, "a.png", PendingActionState::kPending);
+    rig.ReplayNow();
+    CHECK(rig.Tracker().UploadAttachmentCalls().size() == 1);
+    CHECK(rig.deps.RemovedStagedIds.empty());
+}
+
+TEST_CASE("PendingActionQueueService attachments: a site switch while the copy is checked stops the upload") {
+    OfflineQueueTestEnvGuard env;
+    AttachmentRig rig;
+    rig.deps.OnOpenStaged = []() {
+        TrackerConfig cfg = ConfigManager::Load();
+        cfg.Domain = "new.example.com";
+        ConfigManager::Save(cfg);
+    };
+    rig.QueueFile(kIdA, "a.png", PendingActionState::kPending);
+    rig.ReplayNow();
+    CHECK(rig.Tracker().UploadAttachmentCalls().empty());
+    REQUIRE(rig.Cache().LoadPendingActions().size() == 1);
+    CHECK(rig.Cache().LoadPendingActions()[0].State == PendingActionState::kPending);
+}
+
+TEST_CASE("PendingActionQueueService attachments: a possibly sent file with no start time goes to review") {
+    OfflineQueueTestEnvGuard env;
+    AttachmentRig rig;
+    smatchet::pendingaction::AttachmentActionPayload p;
+    p.StagedId = kIdA;
+    p.FileName = "a.png";
+    p.Sha256 = kSha;
+    rig.Cache().EnqueuePendingAction("Jira", kAttachmentWire, "ABC-1",
+                                     smatchet::pendingaction::BuildAttachmentActionPayload(p),
+                                     PendingActionState::kAmbiguous);
+    rig.ReplayNow();
+    CHECK(rig.Tracker().UploadAttachmentCalls().empty());
+    REQUIRE(rig.Cache().LoadPendingActions().size() == 1);
+    CHECK(rig.Cache().LoadPendingActions()[0].State == PendingActionState::kNeedsReview);
+}
+
+TEST_CASE("PendingActionQueueService::QueueCreateLeftovers archives a refusal that may have landed as ambiguous") {
+    OfflineQueueTestEnvGuard env;
+    AttachmentRig rig;
+    AttachmentUploadLeftover leftover;
+    leftover.Attachment.StagedId = kIdA;
+    leftover.Attachment.FileName = "a.png";
+    leftover.Attachment.Sha256 = kSha;
+    leftover.Error.Kind = TrackerErrorKind::Parse; // a success status whose body could not be read
+    leftover.Error.Detail = "bad body";
+    IssueCreateResult result;
+    result.AttachmentLeftovers = {leftover};
+    CHECK(rig.svc.QueueCreateLeftovers("Jira", "ABC-9", result).Rejected == 1);
+    const std::vector<DeadPendingAction> dead = rig.Cache().LoadDeadPendingActions();
+    REQUIRE(dead.size() == 1);
+    CHECK(dead[0].Row.State == PendingActionState::kAmbiguous);
+}
+
+TEST_CASE(
+    "PendingActionQueueService::QueueCreateLeftovers reports a refused file it could not archive as needing review") {
+    OfflineQueueTestEnvGuard env;
+    AttachmentRig rig;
+    AttachmentUploadLeftover leftover;
+    leftover.Attachment.StagedId = kIdA;
+    leftover.Attachment.FileName = "a.png";
+    leftover.Attachment.Sha256 = kSha;
+    leftover.Error = Rejected();
+    IssueCreateResult result;
+    result.AttachmentLeftovers = {leftover};
+    rig.deps.CacheImpl->UpdatePendingActionThrowsForState = PendingActionState::kPending;
+    const CreateLeftoverOutcome outcome = rig.svc.QueueCreateLeftovers("Jira", "ABC-9", result);
+    CHECK(outcome.NeedsReview == 1);
+    CHECK(outcome.Queued == 0);
+    CHECK(outcome.Rejected == 0);
+    REQUIRE(rig.Cache().LoadPendingActions().size() == 1);
+    CHECK(rig.Cache().LoadPendingActions()[0].State == PendingActionState::kNeedsReview);
+}
+
+TEST_CASE("CollectStagedReferences reports a table it could not read") {
+    OfflineQueueTestEnvGuard env;
+    BrokenCache cache;
+    cache.LoadThrows = true;
+    std::set<std::string> ids;
+    CHECK_FALSE(smatchet::sync::CollectStagedReferences(cache, ids));
+}
+
+TEST_CASE("CollectStagedReferences finds ids in queued and failed actions and creates") {
+    OfflineQueueTestEnvGuard env;
+    AttachmentRig rig;
+    const std::string idC(32, 'c');
+    const std::string idD(32, 'd');
+    rig.QueueFile(kIdA, "a.png", PendingActionState::kPending);
+    const std::int64_t failed = rig.QueueFile(kIdB, "b.png", PendingActionState::kPending);
+    rig.Cache().ArchivePendingAction(failed, "replay_rejected", "no");
+    rig.Cache().EnqueuePendingAction("Jira", "comment_add", "ABC-1",
+                                     smatchet::pendingaction::BuildCommentActionPayload("hi", kQueuedAt, {idC}),
+                                     PendingActionState::kPending);
+    IssueDraft draft;
+    StagedAttachment file;
+    file.StagedId = idD;
+    draft.StagedAttachments.push_back(file);
+    rig.Cache().EnqueuePendingCreate("Jira", IssueDraftHelpers::ToJson(draft));
+    const std::string idE(32, 'e');
+    draft.StagedAttachments[0].StagedId = idE;
+    const std::int64_t deadCreate = rig.Cache().EnqueuePendingCreate("Jira", IssueDraftHelpers::ToJson(draft));
+    rig.Cache().ArchivePendingCreate(deadCreate, "max_attempts", "no");
+    std::set<std::string> ids;
+    REQUIRE(smatchet::sync::CollectStagedReferences(rig.Cache(), ids));
+    CHECK(ids == std::set<std::string>{kIdA, kIdB, idC, idD, idE});
 }

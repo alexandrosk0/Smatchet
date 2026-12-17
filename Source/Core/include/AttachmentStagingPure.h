@@ -29,6 +29,9 @@ constexpr std::size_t kStagedIdBytes = 16;
 /// True when `s` is exactly 32 lowercase hex digits. Only such directories are ever deleted.
 bool IsStagedId(const std::string& s);
 
+/// A SHA-256 digest as the store writes it: 64 lowercase hex digits.
+bool IsSha256Hex(const std::string& s);
+
 /// Lowercase hex of `n` bytes; "" unless `n == kStagedIdBytes`.
 std::string StagedIdFromBytes(const unsigned char* bytes, std::size_t n);
 

@@ -7,6 +7,7 @@
 
 #include "ITrackerCollaboration.h" // TrackerIssueComment
 #include "PendingActionTypes.h"
+#include "Tracker/TrackerAttachmentTypes.h"
 #include "TrackerError.h"
 
 #include <cstdint>
@@ -23,6 +24,12 @@ constexpr std::int64_t kCommentDedupeWindowSec = 300;
 /// How long a `sending` claim is honoured for a send with this overall tracker timeout: the request, one retry and
 /// slack for the outcome write, clamped to [120 s, kMaxSendingClaimLeaseSec].
 std::int64_t SendingClaimLeaseSec(std::int64_t trackerOverallTimeoutMs);
+
+/// The same for an attachment upload, which has its own, longer timeout: the upload (sent once) on top of the lease
+/// above, which covers the requests around it. Clamped to kMaxSendingClaimLeaseSec: the largest upload timeout (900 s)
+/// fits with a tracker timeout up to 150 s; beyond that the clamp leaves less slack around the upload. Too short a
+/// lease would let a second Smatchet upload the file again while this one is still sending it.
+std::int64_t AttachmentClaimLeaseSec(std::int64_t uploadTimeoutMs, std::int64_t trackerOverallTimeoutMs);
 
 /// True when `record` is `sending`, was claimed by another process (not this connection's token) and its claim is still
 /// inside `leaseSec`: that process is sending it right now, so this one must not touch it. A clock that moved
@@ -54,8 +61,10 @@ std::string NormalizeCommentForDedupe(const std::string& text);
 bool CommentAlreadyPosted(const std::vector<TrackerIssueComment>& fetched, const std::string& body,
                           std::int64_t queuedAtSec);
 
-/// The CommentAdd payload: {"body": <Markdown text>, "created": <epoch seconds when queued>}.
-std::string BuildCommentActionPayload(const std::string& body, std::int64_t createdAtSec);
+/// The CommentAdd payload: {"body": <Markdown text>, "created": <epoch seconds when queued>}, plus
+/// "awaitStaged": [<staged id>...] when the comment must wait for queued attachment uploads.
+std::string BuildCommentActionPayload(const std::string& body, std::int64_t createdAtSec,
+                                      const std::vector<std::string>& awaitStagedIds = std::vector<std::string>());
 
 /// Inverse of BuildCommentActionPayload (bounded parse). False when malformed or the body is empty.
 bool ParseCommentActionPayload(const std::string& json, std::string& outBody, std::int64_t& outCreatedAtSec);
@@ -74,6 +83,38 @@ std::string BuildWorklogActionPayload(const WorklogActionPayload& worklog);
 
 /// Inverse of BuildWorklogActionPayload (bounded parse). False when malformed or timeSpent is empty.
 bool ParseWorklogActionPayload(const std::string& json, WorklogActionPayload& out);
+
+/// The staged ids a CommentAdd payload waits for (empty when it waits for none). False when the payload is
+/// malformed or an id is not a staged id.
+bool ParseCommentAwaitStaged(const std::string& json, std::vector<std::string>& outIds);
+
+/// True while one of `awaitIds` still has an attachment row of `backendKey` in `liveRows` that may yet be
+/// uploaded (pending, sending or ambiguous). A file that needs review, failed or left the queue does not
+/// hold the comment.
+bool CommentWaitsForAttachments(const std::vector<std::string>& awaitIds,
+                                const std::vector<PendingActionRecord>& liveRows, const std::string& backendKey);
+
+/// The AttachmentAdd payload. It names the staged copy by id, never by path, and carries the size and
+/// SHA-256 recorded when the file was queued, so replay does not have to trust staged.json.
+struct AttachmentActionPayload {
+    std::string StagedId;
+    std::string FileName;
+    std::uint64_t SizeBytes = 0;
+    std::string Sha256; ///< 64 lowercase hex digits
+    std::int64_t CreatedAtSec = 0;
+};
+
+/// {"stagedId", "fileName", "size", "sha256", "created"}.
+std::string BuildAttachmentActionPayload(const AttachmentActionPayload& attachment);
+
+/// Inverse of BuildAttachmentActionPayload (bounded parse). False when malformed, or when the staged id,
+/// the file name, the size or the SHA-256 is missing or not well-formed.
+bool ParseAttachmentActionPayload(const std::string& json, AttachmentActionPayload& out);
+
+/// True when `listed` holds an attachment with the same file name and size, created no earlier than
+/// kCommentDedupeWindowSec before the upload was queued: an ambiguous upload that did land.
+bool AttachmentAlreadyUploaded(const std::vector<TrackerIssueAttachment>& listed,
+                               const AttachmentActionPayload& attachment);
 
 /// The WatchAdd payload: watching takes no arguments.
 constexpr const char* kWatchActionPayload = "{}";

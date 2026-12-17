@@ -943,14 +943,14 @@ TEST_CASE("ConfigManager Load clamps limits into range and ignores non-integer v
     smatchet::limits::Set(smatchet::limits::LimitsConfig());
 }
 
-TEST_CASE("Limits: attachment_upload_timeout_ms is capped at 60 minutes") {
+TEST_CASE("Limits: attachment_upload_timeout_ms is capped at 15 minutes") {
     smatchet::limits::LimitsConfig cfg;
-    cfg.AttachmentUploadTimeoutMs = 3600000;
+    cfg.AttachmentUploadTimeoutMs = 900000;
     smatchet::limits::ClampAll(cfg);
-    CHECK(cfg.AttachmentUploadTimeoutMs == 3600000);
-    cfg.AttachmentUploadTimeoutMs = 3600001;
+    CHECK(cfg.AttachmentUploadTimeoutMs == 900000);
+    cfg.AttachmentUploadTimeoutMs = 900001;
     smatchet::limits::ClampAll(cfg);
-    CHECK(cfg.AttachmentUploadTimeoutMs == 3600000);
+    CHECK(cfg.AttachmentUploadTimeoutMs == 900000);
 }
 
 TEST_CASE("Limits: defaults equal the constants they replaced (pinned to literals)") {

@@ -5,10 +5,13 @@
 // This TU holds the cache status, the startup open and reopen, the shutdown flush, the
 // test seams and the retention sweep. The recreate / repair cluster (and the file-local
 // RemoveLocalCacheDbFiles helper only it uses) lives in AppController_LocalCacheRebuild.cpp.
-// This TU never touches the pImpl, so it does not need the companion-TU subsystem superset.
+// It reaches the pImpl only for the attachment staging store.
 // clang-format off
 // SMATCHET_DEVIATION(rule=app-controller-fan-in; reason=behavior-preserving TU split of AppController.cpp, a companion TU defining the AppController local-cache database methods needs the full class definition and adds no new coupling; owner=orchestrator; revisit=when AppController.h is narrowed per ADR-0020 / debt.md)
 #include "AppController.h"
+#include "AppControllerImpl.h"
+// The pImpl's inline constructor needs the Lua automation host complete in every TU that includes it.
+#include "LuaAutomationHost.h"
 #include "LeftViewHistoryService.h"
 // clang-format on
 
@@ -19,6 +22,7 @@
 #include "Persistence/LocalCacheLocationMigration.h"
 #include "Logger.h"
 #include "Persistence/CacheRetentionPolicyPure.h"
+#include "Persistence/LocalCacheDbPathPure.h"
 #include "SmatchetLocalization.h"
 #include "StartupTimeline.h"
 // GridLiveContext::ticketSync_ and offlineQueue_ are member unique_ptrs that AppController.h only
@@ -38,6 +42,7 @@
 #include <exception>
 #include <functional>
 #include <memory>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -566,6 +571,7 @@ void AppController::FinishStartupCacheOpen_(StartupCacheOpenOutcome outcome, boo
     }
     cacheRecreating_.store(false); // down before the follow-up sync starts
     SeedCacheRetentionSchedule_();
+    impl_->StartStagedAttachmentSweep(); // after the gate above is down: the sweep does nothing while it is up
     if (isReopen && outcome.Opened) {
         LOG_INFO("AppController: the local cache is open on its file again.");
         SyncWithBackendMode(nullptr, nullptr, smatchet::sync::SyncMode::Full);
@@ -856,6 +862,44 @@ void AppController::MaybeStartCacheRetentionSweep_() {
     } catch (const std::exception& ex) {
         retentionSweepRunning_.store(false);
         LOG_WARN("AppController: the cache retention sweep did not start: %s", ex.what());
+    }
+}
+
+bool AppController::Impl::CollectStagedReferences(std::set<std::string>& out) {
+    const smatchet::persistence::LocalCacheStatus status = app_.GetLocalCacheStatus();
+    // The store belongs to the user-data folder, so a run on another database (`--db-path`, SMATCHET_DB_PATH, memory)
+    // cannot tell which copies the usual database still needs.
+    if (!smatchet::persistence::IsDefaultCacheFile(status.Path, ConfigManager::GetUserDataDirectory())) {
+        return false;
+    }
+    // A cache rebuilt in this launch may have lost queue rows that a repair can still bring back, and an older cache
+    // file left beside this one may hold queue rows of its own.
+    if (status.State != smatchet::persistence::LocalCacheState::Ready || status.UsingLegacyPath ||
+        !status.OtherLegacyCaches.empty() || status.RepairSuggested ||
+        (status.LastRecovery.Rebuilt && status.LastRecovery.FromThisLaunch) || app_.cacheRecreating_.load()) {
+        return false;
+    }
+    const std::shared_ptr<LocalCacheManager> cache = std::atomic_load(&app_.Cache);
+    return cache && !cache->CorruptionSuspected() && smatchet::sync::CollectStagedReferences(*cache, out);
+}
+
+void AppController::Impl::StartStagedAttachmentSweep() {
+    if (!attachmentStaging_) {
+        return;
+    }
+    try {
+        app_.LaunchBackgroundTask([this]() {
+            /* PILLAR2_WORKER_ONLY */ // est-latency: four small table reads and one directory scan, ~20 ms
+            std::set<std::string> referenced;
+            if (!CollectStagedReferences(referenced)) {
+                LOG_TRACE("staged attachments: sweep skipped (the queues cannot be read in full)");
+                return;
+            }
+            const std::size_t removed = attachmentStaging_->SweepOrphans(referenced, TimeNowPure::NowUnixSeconds());
+            LOG_TRACE("staged attachments: sweep removed %zu, %zu referenced", removed, referenced.size());
+        });
+    } catch (const std::exception& ex) {
+        LOG_WARN("AppController: the staged attachment sweep did not start: %s", ex.what());
     }
 }
 
