@@ -248,6 +248,31 @@ std::string BulkSummaryText(const BulkSummary& s) {
     return out;
 }
 
+std::string BulkSkippedText(const BulkFieldEditJob& job, std::size_t maxLines) {
+    std::string out;
+    std::size_t skipped = 0;
+    for (const BulkRow& row : job.Rows) {
+        if (row.State != BulkRowState::Skipped) {
+            continue;
+        }
+        if (skipped < maxLines) {
+            out += "\n" + row.IssueId;
+            if (!row.Message.empty()) {
+                out += ": " + row.Message;
+            }
+        }
+        ++skipped;
+    }
+    if (skipped == 0) {
+        return std::string();
+    }
+    if (skipped > maxLines) {
+        out += "\n";
+        out += SmatchetLocalization::Format("grid.bulk.skip_more", "+ %d more", static_cast<int>(skipped - maxLines));
+    }
+    return SmatchetLocalization::T("grid.bulk.toast_skipped", "Skipped:") + out;
+}
+
 ToastType BulkSummaryToastType(const BulkSummary& s) {
     if (s.Failed > 0) {
         return (s.Saved + s.Queued) > 0 ? ToastType::Warning : ToastType::Error;
