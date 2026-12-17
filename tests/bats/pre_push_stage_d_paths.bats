@@ -49,10 +49,26 @@ STUBEOF
     printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/clang-format"
     printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/shellcheck"
     chmod +x "$STUB"/*
+    # Keep the harness's own files out of commit_file's `git add -A`, so a
+    # test commit changes only the path under test.
+    printf 'stub/\ngcf-args\n' >> "$FIX/.git/info/exclude"
 }
 
 teardown() {
     cd / && rm -rf "$FIX"
+}
+
+# last_commit_names — the paths the last commit changed, '|'-terminated.
+last_commit_names() {
+    git -C "$FIX" diff -z --name-only HEAD~1 HEAD | tr '\0' '|'
+}
+
+# require_exact_name <path> — skip when this filesystem cannot hold the name
+# byte for byte. NTFS stores no control character or invalid UTF-8, so Git Bash
+# swaps in a look-alike and the case would test a different name.
+require_exact_name() {
+    [ "$(last_commit_names)" = "$1|" ] \
+        || skip "filesystem cannot store this file name byte for byte"
 }
 
 # commit_file <path> — add and commit one changed file on the feature branch.
@@ -66,6 +82,11 @@ run_hook() {
     ( cd "$FIX" && env SMATCHET_ALLOW_MERGED_PR_PUSH=1 SMATCHET_SKIP_REVIEW_MARKER=1 \
         SMATCHET_ALLOW_UNLOCKED_PUSH=1 SMATCHET_SKIP_PRESHIP_GATE=0 \
         PATH="$STUB:$PATH" bash "$HOOK" origin url </dev/null )
+}
+
+@test "require_exact_name compares only the path under test (it must not skip everywhere)" {
+    commit_file 'Source/plain.cpp'
+    [ "$(last_commit_names)" = 'Source/plain.cpp|' ]
 }
 
 @test "a non-ASCII C++ path triggers the lint gate and reaches clang-format by its exact name" {
@@ -83,6 +104,7 @@ run_hook() {
     # Argument delivery only: the real git-clang-format cannot format such a
     # file (git always C-quotes a newline in patch headers), an upstream limit.
     commit_file $'Source/Core/src/a\nb.cpp'
+    require_exact_name $'Source/Core/src/a\nb.cpp'
     run run_hook
     [ "$status" -eq 1 ]
     [[ "$output" == *"clang-format reflow"* ]]
@@ -113,6 +135,7 @@ run_hook() {
     LC_ALL=C.UTF-8 bash -c '[[ $'"'"'\351'"'"' =~ ^.$ ]]' 2>/dev/null \
         && skip "C.UTF-8 missing or byte-lenient: nothing to test"
     commit_file $'Source/\351.cpp'
+    require_exact_name $'Source/\351.cpp'
     run env LC_ALL=C.UTF-8 bash -c "$(declare -f run_hook); FIX='$FIX' STUB='$STUB' HOOK='$HOOK' run_hook"
     [ "$status" -eq 1 ]
     [ "$(tr '\0' '|' < "$ARGS")" = $'Source/\351.cpp|' ]
