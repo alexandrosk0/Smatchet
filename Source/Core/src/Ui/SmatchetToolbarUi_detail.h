@@ -5,7 +5,6 @@
 // stay layout-only and the value-formatting / index math / shortcut resolution is
 // bucket-A testable. See docs/plans/shipped/decompose-top-20-monoliths.md.
 
-#include <algorithm>
 #include <cstddef>
 #include <string>
 #include <tuple>
@@ -14,11 +13,9 @@
 
 #include <nlohmann/json.hpp>
 
-#include "Commands/FuzzyMatch.h"
 #include "Config/KeybindingsConfig.h" // BoundHotkeyDisplayAll — tooltip shortcut resolution
 #include "Config/ToolbarConfig.h"
 #include "Json/BoundedJsonParse.h"
-#include "TextMatchPure.h"
 #include "Ui/SmatchetIconPickerUi.h" // SmatchetToolbarIconGlyph
 
 namespace smatchet {
@@ -135,76 +132,6 @@ inline bool ArgsTextRuns(const std::string& text) {
     }
     nlohmann::json unused;
     return ParseToolbarArgsJson(text, unused) == ArgsJsonStatus::Ok;
-}
-
-// Indices into `names`, filtered and ranked for the editor's command list. `haystacks[i]` is the text
-// entry i is matched against (its name plus its title); a missing entry falls back to the name. The query
-// is trimmed. An empty query keeps every entry in its given order. Otherwise the match is the shared
-// matcher's (TextMatchPure.h): case-folded words in any order, letters in order only when no entry holds
-// every word as written, best score first, ties by name.
-inline std::vector<int> RankCommandMatches(const std::vector<std::string>& names,
-                                           const std::vector<std::string>& haystacks, const std::string& rawQuery) {
-    const std::string query = TrimAscii(rawQuery);
-    std::vector<int> out;
-    std::vector<int> scores(names.size(), 1);
-    out.reserve(names.size());
-    for (std::size_t i = 0; i < names.size(); ++i) {
-        if (!query.empty()) {
-            scores[i] = smatchet::cmd::FuzzyScore(query, i < haystacks.size() ? haystacks[i] : names[i]);
-        }
-        if (scores[i] > 0) {
-            out.push_back(static_cast<int>(i));
-        }
-    }
-    if (!query.empty()) {
-        // The shared exact-first rule: when an entry holds every word as written (FuzzyScore puts those above
-        // kMaxScore), entries that only hold the letters in order are left out.
-        const auto exact = [&scores](int i) { return scores[static_cast<std::size_t>(i)] > textmatch::kMaxScore; };
-        if (std::any_of(out.begin(), out.end(), exact)) {
-            out.erase(std::remove_if(out.begin(), out.end(), [&exact](int i) { return !exact(i); }), out.end());
-        }
-        std::stable_sort(out.begin(), out.end(), [&](int a, int b) {
-            const std::size_t ia = static_cast<std::size_t>(a);
-            const std::size_t ib = static_cast<std::size_t>(b);
-            if (scores[ia] != scores[ib]) {
-                return scores[ia] > scores[ib];
-            }
-            return names[ia] < names[ib];
-        });
-    }
-    return out;
-}
-
-// The matched letters to mark in a listed command's name. The name alone is matched first, so a word the name
-// contains is marked there even when the title scores it higher. When the name alone does not match, the
-// ranges come from the haystack RankCommandMatches ranks with (the name, a space, the title), kept where they
-// fall inside the name; a word that matched only in the title marks nothing. A blank query marks nothing.
-inline void CommandNameMatchRanges(const std::string& haystack, std::size_t nameLen, const std::string& rawQuery,
-                                   textmatch::Scratch& scratch, std::vector<textmatch::ByteRange>& out) {
-    out.clear();
-    const std::string query = TrimAscii(rawQuery);
-    if (query.empty()) {
-        return;
-    }
-    const textmatch::Query parsed = textmatch::MakeQuery(query);
-    std::vector<textmatch::ByteRange> ranges[1];
-    textmatch::Field field;
-    field.Text = haystack.data();
-    field.Len = (std::min)(nameLen, haystack.size());
-    if (!textmatch::MatchFields(parsed, &field, 1, textmatch::Mode::Fuzzy, scratch, ranges).Matched()) {
-        field.Len = haystack.size();
-        if (!textmatch::MatchFields(parsed, &field, 1, textmatch::Mode::Fuzzy, scratch, ranges).Matched()) {
-            return;
-        }
-    }
-    for (const textmatch::ByteRange& r : ranges[0]) {
-        if (r.Begin >= nameLen) {
-            continue;
-        }
-        textmatch::ByteRange kept = r;
-        kept.End = (std::min)(kept.End, nameLen);
-        out.push_back(kept);
-    }
 }
 
 // The editor's icon-name line says "No such icon" when a name is typed that resolves to no glyph (audit #125).

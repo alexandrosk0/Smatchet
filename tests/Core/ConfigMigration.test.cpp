@@ -677,6 +677,46 @@ TEST_CASE("ConfigMigration action keys: flag set on disk skips the seed (removed
     CHECK(cfg.Keybindings.FindBindingIndex("preferences.search.focus", "{}") < 0);
 }
 
+// --- Grid column and sort-rule keys — one-shot seed migration (migrated_grid_column_keys_v1) ---
+
+TEST_CASE("ConfigMigration grid column keys: seeds once, keeps a held chord with its owner") {
+    smatchet_tests::TestEnvGuard env;
+    const std::string pre = R"json({"tracker_type":"Jira","keybindings":{"bindings":[
+        {"command_id":"view.sidebar.primary","hotkey":"Alt+Left","args_json":"{\"action\":\"toggle\"}","enabled":true}
+    ]}})json";
+    WriteConfigRaw(env, pre);
+
+    const TrackerConfig cfg = ConfigManager::Load();
+
+    CHECK(cfg.MigratedGridColumnKeysV1 == true);
+    CHECK(cfg.Keybindings.FindBindingIndex("grid.column.move_left", "{}") < 0); // the user's chord stays theirs
+    const struct {
+        const char* command;
+        const char* hotkey;
+    } expected[] = {{"grid.column.move_right", "Alt+Right"},
+                    {"grid.column.narrow", "Alt+-"},
+                    {"grid.column.widen", "Alt+="},
+                    {"grid.sort.edit", "Shift+Alt+S"}};
+    for (const auto& e : expected) {
+        const int idx = cfg.Keybindings.FindBindingIndex(e.command, "{}");
+        REQUIRE_MESSAGE(idx >= 0, e.command);
+        CHECK(cfg.Keybindings.Bindings[static_cast<std::size_t>(idx)].PrimaryHotkey() == e.hotkey);
+    }
+}
+
+TEST_CASE("ConfigMigration grid column keys: flag set on disk skips the seed (removed stays removed)") {
+    smatchet_tests::TestEnvGuard env;
+    const std::string pre =
+        R"json({"tracker_type":"Jira","migrated_grid_column_keys_v1":true,"keybindings":{"bindings":[]}})json";
+    WriteConfigRaw(env, pre);
+
+    const TrackerConfig cfg = ConfigManager::Load();
+
+    CHECK(cfg.MigratedGridColumnKeysV1 == true);
+    CHECK(cfg.Keybindings.FindBindingIndex("grid.column.widen", "{}") < 0);
+    CHECK(cfg.Keybindings.FindBindingIndex("grid.sort.edit", "{}") < 0);
+}
+
 // Dispatch fires every enabled binding whose chord matches a key press, so the seed must not put a
 // default onto a chord an enabled binding for another command already holds (#2507).
 

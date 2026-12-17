@@ -354,6 +354,14 @@ KeybindingsConfig KeybindingsConfig::Defaults() {
     c.Bindings.push_back(MakeBinding("Ctrl+7", "pane.focus", "{\"index\":7}"));
     c.Bindings.push_back(MakeBinding("Ctrl+8", "pane.focus", "{\"index\":8}"));
     c.Bindings.push_back(MakeBinding("Ctrl+9", "pane.focus", "{\"last\":true}"));
+    // Grid columns and sort rules from the keyboard (docs/plans/input-ux-w4-keyboard-remainders.md). The
+    // column keys act on the active cell's column; the grid's cursor keys ignore every Alt chord. Seeded into
+    // older configs once by migrated_grid_column_keys_v1.
+    c.Bindings.push_back(MakeBinding("Alt+Left", "grid.column.move_left", "{}"));
+    c.Bindings.push_back(MakeBinding("Alt+Right", "grid.column.move_right", "{}"));
+    c.Bindings.push_back(MakeBinding("Alt+-", "grid.column.narrow", "{}"));
+    c.Bindings.push_back(MakeBinding("Alt+=", "grid.column.widen", "{}"));
+    c.Bindings.push_back(MakeBinding("Shift+Alt+S", "grid.sort.edit", "{}"));
     return c;
 }
 

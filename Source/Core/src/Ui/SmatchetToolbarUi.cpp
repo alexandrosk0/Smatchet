@@ -4,6 +4,7 @@
 #include "Ui/SmatchetToolbarUi.h"
 
 #include <algorithm>
+#include <cfloat>
 #include <string>
 #include <utility>
 #include <vector>
@@ -16,6 +17,7 @@
 #include "Config/ConfigManager.h"
 #include "Config/KeybindingsConfig.h" // BoundHotkeyDisplay — surface bound combo on button tooltips
 #include "ConfigSaveWorker.h"
+#include "FilterDropdown.h"
 #include "ITrackerConnectivity.h"
 #include "IconsFontAwesome6.h"
 #include "Logger.h"
@@ -24,7 +26,6 @@
 #include "Ui/SmatchetDialogScope.h"
 #include "Ui/SmatchetImGuiFonts.h"
 #include "Ui/SmatchetInput.h"
-#include "Ui/SmatchetMatchHighlight.h"
 #include "Ui/SmatchetSubmitKeys.h"
 #include "Ui/SubmitKeysPure.h"
 #include "Ui/SmatchetTheme.h"
@@ -234,12 +235,12 @@ namespace {
 
 // Puts the caret in the next field once, after Add command / Add Lua, not while the Enter that pressed the
 // button is still down (it would repeat into the field).
-void TakeCaretForNewButton(bool& pending) {
+bool TakeNewButtonCaret(bool& pending) {
     if (!pending || ImGui::IsKeyDown(ImGuiKey_Enter) || ImGui::IsKeyDown(ImGuiKey_KeypadEnter)) {
-        return;
+        return false;
     }
     pending = false;
-    ImGui::SetKeyboardFocusHere();
+    return true;
 }
 
 // Single source of the Customize Toolbar popup title: OpenPopup and BeginPopupModal must build
@@ -494,16 +495,14 @@ void SmatchetToolbarUi::SyncEditorOpenRequest(AppController& app, TrackerConfig&
     caretToNewButton_ = false;
     pendingListFocus_ = -1; // a cursor move left over from the last editing session must not land in this one
     cmdNames_.clear();
-    cmdHaystacks_.clear();
+    cmdTitles_.clear();
     const std::vector<smatchet::cmd::Command> all = app.Commands().All();
     cmdNames_.reserve(all.size());
-    cmdHaystacks_.reserve(all.size());
+    cmdTitles_.reserve(all.size());
     for (const smatchet::cmd::Command& c : all) {
         cmdNames_.push_back(c.Name);
-        cmdHaystacks_.push_back(c.Name + " " + c.Title);
+        cmdTitles_.push_back(c.Title);
     }
-    cmdSearch_[0] = '\0';
-    cmdFilterValid_ = false;
     argsCheck_.clear();
     // WindowTitle appends "###SmatchetToolbarEditor" so the popup ID is stable across languages
     // (both OpenPopup and BeginPopupModal build the identical translated string).
@@ -755,53 +754,38 @@ int SmatchetToolbarUi::FirstInvalidArgsIndex(const std::vector<ToolbarButton>& b
     return -1;
 }
 
-// The command id field and the registry list to pick from. The filter matches like the command palette:
-// case-insensitive, the typed characters in order, best match first.
+// The command id field, and the button that opens the registry's command list: the shared filter list (type to
+// find, Up / Down, Enter). A new Command button opens it with the caret in its filter.
 void SmatchetToolbarUi::DrawEditorCommandPicker(ToolbarButton& b) {
     // DR23: std::string-backed — no truncation of a long command id.
     InputTextStdString(SmatchetLocalization::T("toolbar.editor.command_id", "Command id"), b.CommandId);
-    ImGui::TextDisabled("%s", SmatchetLocalization::T("toolbar.editor.pick_command", "Pick a command:"));
-    ImGui::SetNextItemWidth(-1.0f);
-    TakeCaretForNewButton(caretToNewButton_);
-    ImGui::InputTextWithHint("##cmdsearch",
-                             SmatchetLocalization::T("toolbar.editor.filter_commands", "Filter commands..."),
-                             cmdSearch_, sizeof(cmdSearch_));
-    const std::string q(cmdSearch_);
-    if (!cmdFilterValid_ || q != cmdFilterKey_) {
-        cmdFiltered_ = smatchet::toolbar_editor::RankCommandMatches(cmdNames_, cmdHaystacks_, q);
-        cmdRanges_.resize(cmdFiltered_.size());
-        for (std::size_t row = 0; row < cmdFiltered_.size(); ++row) {
-            const std::size_t idx = static_cast<std::size_t>(cmdFiltered_[row]);
-            const std::string& haystack = idx < cmdHaystacks_.size() ? cmdHaystacks_[idx] : cmdNames_[idx];
-            smatchet::toolbar_editor::CommandNameMatchRanges(haystack, cmdNames_[idx].size(), q, cmdScratch_,
-                                                             cmdRanges_[row]);
-        }
-        cmdFilterKey_ = q;
-        cmdFilterValid_ = true;
+    const bool clicked = ImGui::Button(SmatchetLocalization::T("toolbar.editor.pick_command", "Pick a command..."));
+    const bool forNewButton = TakeNewButtonCaret(caretToNewButton_);
+    if (clicked || forNewButton) {
+        ImGui::OpenPopup("##cmdpick");
     }
-    ImGui::BeginChild("##cmdlist", ImVec2(0.0f, 90.0f), true);
-    if (cmdFiltered_.empty()) {
-        ImGui::TextDisabled("%s", SmatchetLocalization::T("toolbar.editor.no_command_match", "No matching commands."));
+    if (forNewButton) {
+        ImGui::SetNextWindowPos(ImVec2(ImGui::GetItemRectMin().x, ImGui::GetItemRectMax().y));
     }
-    for (std::size_t row = 0; row < cmdFiltered_.size(); ++row) {
-        const std::string& n = cmdNames_[static_cast<std::size_t>(cmdFiltered_[row])];
-        const std::vector<smatchet::textmatch::ByteRange>& marks = cmdRanges_[row];
-        // The row keeps its label (its ID and test refs); with marks, its text is drawn again with them on top.
-        if (!marks.empty()) {
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-        }
-        const ImVec2 textPos = ImGui::GetCursorScreenPos(); // where Selectable draws its label
-        const bool picked = ImGui::Selectable(n.c_str(), b.CommandId == n);
-        if (!marks.empty()) {
-            ImGui::PopStyleColor();
-            SmatchetMatchHighlight::DrawText(ImGui::GetWindowDrawList(), textPos, ImGui::GetColorU32(ImGuiCol_Text),
-                                             n.c_str(), n.c_str() + n.size(), marks.data(), marks.size());
-        }
-        if (picked) {
-            b.CommandId = n;
-        }
+    ImGui::SetNextWindowSizeConstraints(ImVec2(ImGui::GetFontSize() * 28.0f, 0.0f), ImVec2(FLT_MAX, FLT_MAX));
+    if (!ImGui::BeginPopup("##cmdpick")) {
+        return;
     }
-    ImGui::EndChild();
+    std::vector<smatchet::dropdown::Item> items(cmdNames_.size());
+    for (std::size_t i = 0; i < cmdNames_.size(); ++i) {
+        items[i].Id = cmdNames_[i].c_str();
+        items[i].Label = cmdNames_[i].c_str();
+        items[i].Secondary = cmdTitles_[i].c_str();
+        items[i].Checked = cmdNames_[i] == b.CommandId;
+    }
+    smatchet::dropdown::Options options;
+    options.Hint = SmatchetLocalization::T("toolbar.editor.filter_commands", "Filter commands...");
+    options.EmptyText = SmatchetLocalization::T("toolbar.editor.no_command_match", "No matching commands.");
+    const smatchet::dropdown::Event event = smatchet::dropdown::DrawBody(items, options);
+    if (event.Kind == smatchet::dropdown::EventKind::Picked) {
+        b.CommandId = event.Id;
+    }
+    ImGui::EndPopup();
 }
 
 // The args field, checked as it is typed. The red frame uses the status from before this frame's edit, so
@@ -873,7 +857,9 @@ void SmatchetToolbarUi::DrawEditorFieldEditor(EditorCtx& ctx) {
 
             // DR23: std::string-backed — no truncation of a long tooltip.
             if (b.Kind == ToolbarButtonKind::Lua) {
-                TakeCaretForNewButton(caretToNewButton_);
+                if (TakeNewButtonCaret(caretToNewButton_)) {
+                    ImGui::SetKeyboardFocusHere();
+                }
             }
             InputTextStdString(SmatchetLocalization::T("toolbar.editor.tooltip", "Tooltip"), b.Tooltip);
         }

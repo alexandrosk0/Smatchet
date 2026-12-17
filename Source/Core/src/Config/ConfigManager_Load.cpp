@@ -282,6 +282,8 @@ const char* const kGridSearchFocusIds[] = {"grid.search.focus"};
 const char* const kZoomIds[] = {"ui.zoom.in", "ui.zoom.out", "ui.zoom.reset"};
 const char* const kActionKeyIds[] = {"preferences.search.focus", "view.next", "view.previous"};
 const char* const kTabKeyIds[] = {"pane.close", "pane.new", "pane.next", "pane.prev", "pane.focus"};
+const char* const kGridColumnKeyIds[] = {"grid.column.move_left", "grid.column.move_right", "grid.column.narrow",
+                                         "grid.column.widen", "grid.sort.edit"};
 
 struct SeededCommandIds {
     const char* flagKey;
@@ -300,6 +302,7 @@ const SeededCommandIds kSeededCommandIds[] = {
     {"migrated_multi_hotkey_zoom_v3", kZoomIds, std::extent<decltype(kZoomIds)>::value},
     {"migrated_action_keys_v1", kActionKeyIds, std::extent<decltype(kActionKeyIds)>::value},
     {"migrated_tab_keys_v1", kTabKeyIds, std::extent<decltype(kTabKeyIds)>::value},
+    {"migrated_grid_column_keys_v1", kGridColumnKeyIds, std::extent<decltype(kGridColumnKeyIds)>::value},
 };
 
 bool IsSeededId(const char* const* ids, std::size_t count, const std::string& commandId) {
@@ -757,6 +760,33 @@ void MigrateTabKeysV1(const nlohmann::json& j, TrackerConfig& cfg) {
     cfg.MigratedTabKeysV1 = true;
 }
 
+// One-shot migration: seed the grid column and sort-rule keys into a config saved before those commands
+// existed, under the same rules as MigrateActionKeysV1.
+void MigrateGridColumnKeysV1(const nlohmann::json& j, TrackerConfig& cfg) {
+    cfg.MigratedGridColumnKeysV1 = j.value("migrated_grid_column_keys_v1", false);
+    if (cfg.MigratedGridColumnKeysV1) {
+        return;
+    }
+    const KeybindingsConfig defaults = KeybindingsConfig::Defaults();
+    int seeded = 0;
+    for (const char* commandId : kGridColumnKeyIds) {
+        const int di = defaults.FindBindingIndex(commandId, "{}");
+        if (di < 0 || cfg.Keybindings.FindBindingIndex(commandId, "{}") >= 0) {
+            continue;
+        }
+        if (SeedDefaultRowSkippingHeldChords(cfg.Keybindings, defaults.Bindings[static_cast<std::size_t>(di)],
+                                             "migrated_grid_column_keys_v1")) {
+            ++seeded;
+        }
+    }
+    if (seeded > 0) {
+        LOG_INFO("ConfigManager: seeded %d grid column / sort keybinding(s) into an existing config "
+                 "(migrated_grid_column_keys_v1)",
+                 seeded);
+    }
+    cfg.MigratedGridColumnKeysV1 = true;
+}
+
 // A profile with no config JSON starts from TrackerConfig's own defaults, which already hold every row
 // and alias the one-shot keybinding migrations above would add. Those migrations run in LoadListFields,
 // and LoadImpl reaches it only for a non-empty JSON, so without this pass their flags are first saved as
@@ -775,6 +805,7 @@ void MarkKeybindingMigrationsAppliedForFreshProfile(TrackerConfig& cfg) {
     cfg.MigratedMultiHotkeyZoomV3 = true;
     cfg.MigratedActionKeysV1 = true;
     cfg.MigratedTabKeysV1 = true;
+    cfg.MigratedGridColumnKeysV1 = true;
     // Nothing ran before these flags, so there is no collision for RepairMigratedChordCollisionsV1 to undo.
     cfg.RepairedMigratedChordCollisionsV1 = true;
 }
@@ -963,6 +994,7 @@ void LoadListFields(const nlohmann::json& j, TrackerConfig& cfg) {
     // After the zoom passes, which only touch zoom rows; seeds whole rows copied from Defaults().
     MigrateActionKeysV1(j, cfg);
     MigrateTabKeysV1(j, cfg);
+    MigrateGridColumnKeysV1(j, cfg);
     // Last, after every seed and widening (see the function for why).
     RepairMigratedChordCollisionsV1(j, cfg);
 }

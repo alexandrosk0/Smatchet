@@ -730,3 +730,40 @@ TEST_CASE("View switcher scope: views are picked by Name, never by id, and each 
     CHECK(views[rows[0].Index].Id == "v-1a2b");
     CHECK(views[rows[2].Index].Id == "v-77aa");
 }
+
+TEST_CASE("MoveDrawnColumn: one place at a time, the first column frozen") {
+    std::vector<std::string> keys = {"id", "field:summary", "field:status"};
+    const std::vector<std::string> original = keys;
+    CHECK_FALSE(MoveDrawnColumn(keys, "id", 1));             // the frozen column never moves
+    CHECK_FALSE(MoveDrawnColumn(keys, "field:summary", -1)); // nothing moves before it
+    CHECK_FALSE(MoveDrawnColumn(keys, "field:status", 1));   // already last
+    CHECK_FALSE(MoveDrawnColumn(keys, "field:absent", 1));
+    CHECK_FALSE(MoveDrawnColumn(keys, "field:summary", 0));
+    CHECK(keys == original);
+    CHECK(MoveDrawnColumn(keys, "field:summary", 1));
+    CHECK(keys == std::vector<std::string>{"id", "field:status", "field:summary"});
+    CHECK(MoveDrawnColumn(keys, "field:summary", -1));
+    CHECK(keys == original);
+}
+
+TEST_CASE("StepColumnWidth: one step wider or narrower, held to the limits") {
+    CHECK(StepColumnWidth(180.0f, 1, 26.0f, 39.0f) == 206.0f);
+    CHECK(StepColumnWidth(180.0f, -1, 26.0f, 39.0f) == 154.0f);
+    CHECK(StepColumnWidth(50.0f, -1, 26.0f, 39.0f) == 39.0f);
+    CHECK(StepColumnWidth(kMaxViewColumnWidthPx, 1, 26.0f, 39.0f) == kMaxViewColumnWidthPx);
+}
+
+TEST_CASE("MoveSortRule: swaps with the neighbour and reports where the rule ended") {
+    std::vector<ViewSortSpec> specs(2);
+    specs[0].ColumnKey = "id";
+    specs[1].ColumnKey = "field:status";
+    CHECK(MoveSortRule(specs, 0, -1) == 0); // already first
+    CHECK(MoveSortRule(specs, 1, 1) == 1);  // already last
+    CHECK(MoveSortRule(specs, -1, 1) == -1);
+    CHECK(MoveSortRule(specs, 2, -1) == -1);
+    CHECK(specs[0].ColumnKey == "id");
+    CHECK(MoveSortRule(specs, 1, -1) == 0);
+    CHECK(specs[0].ColumnKey == "field:status");
+    CHECK(MoveSortRule(specs, 0, 1) == 1);
+    CHECK(specs[0].ColumnKey == "id");
+}
