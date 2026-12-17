@@ -15,6 +15,8 @@
 
 #include "AppController.h"
 #include "AttachmentStagingStore.h"
+#include "AttachmentStagingTickets.h"
+#include "ClipboardAttachmentSource.h"
 #include "FieldEditPipelineService.h" // UnsentFieldEdits (the edits a quit left unsent, queued after the worker join)
 #include "Interfaces/IAppTicketMutations.h" // UnrunFieldEditJob (a job a quit destroyed unrun, queued after the join)
 #include "ILuaScriptLibraryDeps.h"
@@ -60,6 +62,13 @@ struct AppController::Impl {
     bool CollectStagedReferences(std::set<std::string>& out);
     /// UI thread, once the cache is open: a worker deletes old staged copies that no queue row refers to.
     void StartStagedAttachmentSweep();
+    /// The clipboard the staging tickets read: the platform's, or a test source. Swapped on the UI thread; a worker
+    /// copies the pointer under the mutex and reads outside it.
+    std::mutex clipboardSourceMutex_;
+    std::shared_ptr<smatchet::IClipboardAttachmentSource> clipboardSource_;
+    /// The tickets behind IAppAttachmentStaging, made once beside attachmentStaging_ (the backend reads it).
+    std::unique_ptr<smatchet::staging::IStagingTicketBackend> stagingTicketBackend_;
+    std::unique_ptr<smatchet::staging::AttachmentStagingTickets> stagingTickets_;
 
     /// The grid edits a quit left unsent (#2448): stashed by the UI-thread drain, queued by ~AppController after
     /// JoinBackgroundTasks.
