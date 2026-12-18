@@ -501,6 +501,56 @@ void RegisterPrefsSearchKeys(ImGuiTestEngine* engine) {
         scope.Close(ctx);
     };
 
+    // Help, Keyboard Shortcuts... does what F1 does.
+    t = IM_REGISTER_TEST(engine, "PrefsSearchFilter", "ShortcutsKey_HelpMenuItemOpensTheList");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        SearchKeysCase scope;
+        scope.KeepBottomPanelAlive(ctx);
+        ctx->PopupCloseAll();
+        scope.Close(ctx);
+        g_ui.appUpdateModalOpen = false;
+        g_ui.preferencesCategory = PreferencesCategory::Appearance;
+        const bool barLive = YieldUntil(ctx, [] { return WindowIsLive("##MainMenuBar"); }, 120);
+        IM_CHECK_NO_RET(barLive);
+        if (barLive) {
+            ctx->MenuClick("//##MainMenuBar/Help/Keyboard Shortcuts...");
+            const bool landed = YieldUntil(ctx, [] { return ShortcutFilterHasCaret(); }, 120);
+            if (!landed) {
+                ctx->LogError("Help, Keyboard Shortcuts... did not put the caret in the shortcut filter");
+            }
+            IM_CHECK_NO_RET(landed);
+            IM_CHECK_NO_RET(g_ui.preferencesCategory == PreferencesCategory::Shortcuts);
+        }
+        scope.Close(ctx);
+    };
+
+    // The touch layout opens the page but leaves the caret out, so no on-screen keyboard comes up.
+    t = IM_REGISTER_TEST(engine, "PrefsSearchFilter", "ShortcutsKey_MobileOpensWithoutTheCaret");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        // A session of its own: the live one stays in Desktop mode.
+        UiDrawSession mobile;
+        mobile.effectiveUiMode = EffectiveUiMode::Mobile;
+        smatchet::ui::OpenShortcutEditor(mobile);
+        IM_CHECK_NO_RET(mobile.showPreferences);
+        IM_CHECK_NO_RET(mobile.preferencesCategory == PreferencesCategory::Shortcuts);
+        IM_CHECK_NO_RET(smatchet::ui::ShortcutFilterFocusPending());
+        IM_CHECK_NO_RET(!smatchet::ui::TakeShortcutFilterFocusRequest());
+        IM_CHECK_NO_RET(!smatchet::ui::ShortcutFilterFocusPending()); // spent, not left for a later frame
+
+        UiDrawSession desktop;
+        desktop.effectiveUiMode = EffectiveUiMode::Desktop;
+        smatchet::ui::OpenShortcutEditor(desktop);
+        IM_CHECK_NO_RET(smatchet::ui::TakeShortcutFilterFocusRequest());
+    };
+
     // "?" (Shift+/) opens the list, but not while a field or the Scripts editor has the caret.
     t = IM_REGISTER_TEST(engine, "PrefsSearchFilter", "ShortcutsKey_QuestionMark_WaitsForNoCaret");
     t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { ArmPreferencesFrame(); };
