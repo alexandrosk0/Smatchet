@@ -19,6 +19,7 @@
 #include "FakeNetworkSwitch.h"
 #include "ITrackerActivity.h"
 #include "ITrackerBackend.h"
+#include "IssueDraft.h"
 #include "ITrackerCollaboration.h"
 #include "ITrackerConnectivity.h"
 #include "ITrackerFieldCatalog.h"
@@ -494,9 +495,10 @@ class FakeTrackerClient : public ITrackerBackend,
         return Result<nlohmann::json, TrackerError>::Ok(nlohmann::json{{"values", std::move(arr)}});
     }
 
-    Result<nlohmann::json, TrackerError> BuildCreatePayload(const IssueDraft& /*draft*/,
+    Result<nlohmann::json, TrackerError> BuildCreatePayload(const IssueDraft& draft,
                                                             const std::vector<TrackerField>& /*catalog*/) override {
         ++buildCreatePayloadCalls_;
+        lastCreateFieldValues_ = draft.FieldValues;
         if (!buildCreatePayloadOk_) {
             return Result<nlohmann::json, TrackerError>::Err(TrackerErrorInvalidRequest(buildCreatePayloadError_));
         }
@@ -515,6 +517,12 @@ class FakeTrackerClient : public ITrackerBackend,
     std::string ResolveDisplayValue(const std::string& /*fieldId*/, const TrackerField* /*field*/,
                                     const std::string& value) const override {
         return value;
+    }
+
+    /// Opt-in browse links (a fixture's "browseUrlBase"): empty keeps the default, a tracker with no link to give.
+    void SetBrowseUrlBase(std::string base) { browseUrlBase_ = std::move(base); }
+    std::string BuildBrowseUrl(const TrackerConfig& /*cfg*/, const std::string& issueKey) const override {
+        return browseUrlBase_.empty() ? std::string() : browseUrlBase_ + issueKey;
     }
 
     // --- ITrackerFieldCatalog editmeta + per-project component surface ------------------------
@@ -837,6 +845,21 @@ class FakeTrackerClient : public ITrackerBackend,
         return PopWriteReply(addWatcherReplies_);
     }
 
+    bool SupportsMentions() const override { return supportsMentions_.load(std::memory_order_acquire); }
+
+    Result<std::vector<TrackerUser>, TrackerError> SearchUsersByQuery(const TrackerConfig& cfg,
+                                                                      const std::string& query) override {
+        RequestedDomainLog::Record(cfg.Domain);
+        userSearchCallCount_.fetch_add(1, std::memory_order_release);
+        if (NetworkDown()) {
+            return Result<std::vector<TrackerUser>, TrackerError>::Err(network_->MakeError());
+        }
+        std::lock_guard<std::mutex> lock(userSearchMutex_);
+        const auto it = userSearchResults_.find(query);
+        return Result<std::vector<TrackerUser>, TrackerError>::Ok(
+            it == userSearchResults_.end() ? std::vector<TrackerUser>() : it->second);
+    }
+
     // --- Scripting helpers (call recording) --------------------------------------------------
 
     std::size_t CreateIssueCallCount() const { return createIssueCalls_.size(); }
@@ -899,6 +922,8 @@ class FakeTrackerClient : public ITrackerBackend,
     void SetOnKeyedTokenSampled(std::function<void(bool)> hook) { onKeyedTokenSampled_ = std::move(hook); }
     std::size_t FetchChildrenOfKeysCallCount() const { return fetchChildrenOfKeysCalls_; }
     std::size_t BuildCreatePayloadCallCount() const { return buildCreatePayloadCalls_; }
+    /// Field values of the last draft BuildCreatePayload was given. Read it once that create has settled.
+    const std::unordered_map<std::string, std::string>& LastCreateFieldValues() const { return lastCreateFieldValues_; }
     std::size_t BuildUpdatePayloadCallCount() const { return buildUpdatePayloadCalls_; }
     std::size_t BuildFieldPayloadCallCount() const { return buildFieldPayloadCalls_; }
 
@@ -1241,6 +1266,14 @@ class FakeTrackerClient : public ITrackerBackend,
     }
     const std::vector<AddWorklogCall>& AddWorklogCalls() const { return addWorklogCalls_; }
     void EnqueueAddWorklogResult(TrackerError error) { addWorklogReplies_.push_back(std::move(error)); }
+    void SetSupportsMentions(bool on) { supportsMentions_.store(on, std::memory_order_release); }
+    /// What SearchUsersByQuery returns for exactly `query`; any other query finds nobody.
+    void SetUserSearchResult(const std::string& query, std::vector<TrackerUser> users) {
+        std::lock_guard<std::mutex> lock(userSearchMutex_);
+        userSearchResults_[query] = std::move(users);
+    }
+    /// SearchUsersByQuery calls so far, those made while the network is down included. Safe from any thread.
+    std::size_t UserSearchCallCount() const { return userSearchCallCount_.load(std::memory_order_acquire); }
     /// Issue keys AddIssueWatcher was called for, in order.
     const std::vector<std::string>& AddWatcherCalls() const { return addWatcherCalls_; }
     void EnqueueAddWatcherResult(TrackerError error) { addWatcherReplies_.push_back(std::move(error)); }
@@ -1264,6 +1297,7 @@ class FakeTrackerClient : public ITrackerBackend,
         }
         fetchChildrenOfKeysCalls_ = 0;
         buildCreatePayloadCalls_ = 0;
+        lastCreateFieldValues_.clear();
         buildUpdatePayloadCalls_ = 0;
         buildFieldPayloadCalls_ = 0;
         fetchFieldCatalogCalls_ = 0;
@@ -1280,6 +1314,7 @@ class FakeTrackerClient : public ITrackerBackend,
     }
 
   private:
+    std::string browseUrlBase_;
     /// The next scripted reply for a collaboration write, else success.
     static TrackerError PopWriteReply(std::deque<TrackerError>& replies) {
         if (replies.empty()) {
@@ -1402,6 +1437,7 @@ class FakeTrackerClient : public ITrackerBackend,
     nlohmann::json buildCreatePayloadResult_ = nlohmann::json::object();
     std::string buildCreatePayloadError_;
     std::size_t buildCreatePayloadCalls_ = 0;
+    std::unordered_map<std::string, std::string> lastCreateFieldValues_;
 
     bool buildUpdatePayloadOk_ = true;
     nlohmann::json buildUpdatePayloadResult_ = nlohmann::json::object();
@@ -1478,6 +1514,10 @@ class FakeTrackerClient : public ITrackerBackend,
     std::deque<TrackerError> addWorklogReplies_;
     std::vector<std::string> addWatcherCalls_;
     std::deque<TrackerError> addWatcherReplies_;
+    std::atomic<bool> supportsMentions_{false};
+    std::atomic<std::size_t> userSearchCallCount_{0};
+    std::mutex userSearchMutex_;
+    std::unordered_map<std::string, std::vector<TrackerUser>> userSearchResults_;
 };
 
 } // namespace smatchet_tests

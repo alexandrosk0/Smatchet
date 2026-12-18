@@ -18,6 +18,7 @@
 #include <memory>
 #include <random>
 #include <system_error>
+#include <thread>
 #include <utility>
 
 #if defined(_WIN32)
@@ -209,7 +210,9 @@ class SourceFile {
     SourceFile& operator=(const SourceFile&) = delete;
     ~SourceFile() { Close(); }
 
-    bool Open(const std::string& pathUtf8, std::string& outError);
+    /// With `exclusive`, the file must have a single name and, on Windows, nothing else may write, rename or
+    /// delete it while it is open.
+    bool Open(const std::string& pathUtf8, std::string& outError, bool exclusive = false);
     /// Bytes read (0 at the end); -1 on a read error.
     long long Read(unsigned char* buf, std::size_t n);
     std::uint64_t Size() const { return size_; }
@@ -234,7 +237,7 @@ bool SameFile(HANDLE a, HANDLE b) {
            ia.nFileIndexLow == ib.nFileIndexLow;
 }
 
-bool SourceFile::Open(const std::string& pathUtf8, std::string& outError) {
+bool SourceFile::Open(const std::string& pathUtf8, std::string& outError, bool exclusive) {
     const std::wstring wide = smatchet::fileio::Utf8ToWide(pathUtf8);
     if (wide.empty()) {
         outError = "The file name could not be read.";
@@ -264,14 +267,16 @@ bool SourceFile::Open(const std::string& pathUtf8, std::string& outError) {
     }
     // Then open for reading normally, so a cloud placeholder hydrates, and make sure it is the same file and
     // a file on disk (not a pipe or a device reached through a UNC path).
-    h_ = CreateFileW(wide.c_str(), GENERIC_READ, share, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN | sqos,
-                     nullptr);
+    h_ = CreateFileW(wide.c_str(), GENERIC_READ, exclusive ? FILE_SHARE_READ : share, nullptr, OPEN_EXISTING,
+                     FILE_FLAG_SEQUENTIAL_SCAN | sqos, nullptr);
     if (h_ == INVALID_HANDLE_VALUE) {
         CloseHandle(probe);
         outError = "The file could not be opened.";
         return false;
     }
-    const bool same = SameFile(probe, h_) && GetFileType(h_) == FILE_TYPE_DISK;
+    BY_HANDLE_FILE_INFORMATION info{};
+    const bool oneName = !exclusive || (GetFileInformationByHandle(h_, &info) && info.nNumberOfLinks == 1);
+    const bool same = oneName && SameFile(probe, h_) && GetFileType(h_) == FILE_TYPE_DISK;
     CloseHandle(probe);
     LARGE_INTEGER size{};
     if (!same || !GetFileSizeEx(h_, &size) || size.QuadPart < 0) {
@@ -300,7 +305,7 @@ void SourceFile::Close() {
 
 #else
 
-bool SourceFile::Open(const std::string& pathUtf8, std::string& outError) {
+bool SourceFile::Open(const std::string& pathUtf8, std::string& outError, bool exclusive) {
     // O_NONBLOCK so a FIFO cannot block the open; it is cleared once the descriptor is known to be a file.
     fd_ = ::open(pathUtf8.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
     if (fd_ < 0) {
@@ -309,7 +314,7 @@ bool SourceFile::Open(const std::string& pathUtf8, std::string& outError) {
         return false;
     }
     struct stat st{};
-    if (::fstat(fd_, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) {
+    if (::fstat(fd_, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 || (exclusive && st.st_nlink != 1)) {
         const bool isDir = S_ISDIR(st.st_mode);
         Close();
         outError = isDir ? "Folders cannot be attached." : "Only regular files can be attached.";
@@ -498,7 +503,7 @@ AttachmentStagingStore::AttachmentStagingStore(std::string userDataDir, std::int
 
 StagingLimits AttachmentStagingStore::Limits() const { return fixedLimits_ ? limits_ : StagingLimits::FromTunables(); }
 
-void AttachmentStagingStore::SetReferencedIdsProvider(std::function<std::set<std::string>()> provider) {
+void AttachmentStagingStore::SetReferencedIdsProvider(std::function<bool(std::set<std::string>&)> provider) {
     std::lock_guard<std::mutex> lock(mutex_);
     referencedProvider_ = std::move(provider);
 }
@@ -631,7 +636,7 @@ std::vector<StagedEntryInfo> AttachmentStagingStore::ScanEntries(const std::set<
 bool AttachmentStagingStore::ReserveSpace(const std::string& id, std::uint64_t bytes, std::string& outError) {
     std::lock_guard<std::mutex> serial(reserveMutex_);
     const std::uint64_t capBytes = Limits().StoreCapBytes;
-    std::function<std::set<std::string>()> provider;
+    std::function<bool(std::set<std::string>&)> provider;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         provider = referencedProvider_;
@@ -656,8 +661,9 @@ bool AttachmentStagingStore::ReserveSpace(const std::string& id, std::uint64_t b
             inFlight_.insert(id);
             return true;
         }
-        if (attempt == 0 && provider) {
-            EvictForSpaceSerialized(provider(), sessionStartSec_, bytes);
+        std::set<std::string> referenced;
+        if (attempt == 0 && provider && provider(referenced)) {
+            EvictForSpaceSerialized(referenced, sessionStartSec_, bytes);
         }
     }
     outError = "Attachments waiting to be sent already use " + MiBText(capBytes) + "; send or remove some first.";
@@ -760,6 +766,7 @@ StageResult AttachmentStagingStore::StageFromPathImpl(const std::string& srcUtf8
     r.AbsPath = dataPath;
     r.FileName = fileName;
     r.SizeBytes = copied;
+    r.Sha256 = meta.Sha256;
     return r;
 }
 
@@ -829,6 +836,7 @@ StageResult AttachmentStagingStore::StageFromBytesImpl(const std::vector<unsigne
     r.AbsPath = dataPath;
     r.FileName = name;
     r.SizeBytes = size;
+    r.Sha256 = meta.Sha256;
     return r;
 }
 
@@ -866,6 +874,52 @@ bool AttachmentStagingStore::Resolve(const std::string& stagedId, std::string& o
         LOG_WARN("AttachmentStagingStore::Resolve failed: %s", ex.what());
         return false;
     }
+}
+
+bool AttachmentStagingStore::OpenVerified(const std::string& stagedId, std::uint64_t expectedSize,
+                                          const std::string& expectedSha256, VerifiedStagedFile& out) {
+    std::string path;
+    std::uint64_t size = 0;
+    if (!Resolve(stagedId, path, size) || size != expectedSize) {
+        return false;
+    }
+    const auto file = std::make_shared<SourceFile>();
+    std::string error;
+    // A virus scanner or a sync tool can hold the copy for a moment: that is not a changed file.
+    constexpr int kOpenTries = 4;
+    bool opened = file->Open(path, error, /*exclusive=*/true);
+    for (int i = 1; !opened && i < kOpenTries; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        opened = file->Open(path, error, /*exclusive=*/true);
+    }
+    if (!opened || file->Size() != expectedSize) {
+        LOG_WARN("AttachmentStagingStore: %s could not be opened for upload: %s", stagedId.c_str(), error.c_str());
+        return false;
+    }
+    smatchet::hashing::Sha256Stream hash;
+    std::vector<unsigned char> buf(kCopyChunkBytes);
+    std::uint64_t total = 0;
+    for (;;) {
+        const long long got = file->Read(buf.data(), buf.size());
+        if (got < 0) {
+            return false;
+        }
+        if (got == 0) {
+            break;
+        }
+        total += static_cast<std::uint64_t>(got);
+        if (total > expectedSize) {
+            return false;
+        }
+        hash.Update(buf.data(), static_cast<std::size_t>(got));
+    }
+    if (total != expectedSize || hash.FinalHex() != expectedSha256) {
+        LOG_WARN("AttachmentStagingStore: %s is not the file that was staged; not uploading it", stagedId.c_str());
+        return false;
+    }
+    out.AbsPath = path;
+    out.Hold = file;
+    return true;
 }
 
 void AttachmentStagingStore::Remove(const std::string& stagedId) {

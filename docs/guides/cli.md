@@ -203,7 +203,10 @@ derived from it (same order, ids only) and kept for existing consumers.
 | `view.switcher` | — | Open the app's command palette on the saved views, picked by name (`Enter` runs `view.activate`). `{opened: true}` |
 | `view.next` | — | Switch to the next view in the view list (wraps) + trigger sync. `{activated}`. Default key `Ctrl+PageDown`. With unapplied edits in the Views editor it asks "Discard changes?" instead and returns `{activated: null, pendingConfirm}` |
 | `view.previous` | — | Switch to the previous view (wraps) + trigger sync. `{activated}`. Default key `Ctrl+PageUp`. Asks first on unapplied editor edits, like `view.next` |
-| `view.refresh_active` | — | Re-sync active view from tracker |
+| `view.refresh_active` | `full` (bool, default false) | Re-run the active view's query and refresh its tickets (what F5 does); `full=true` downloads every ticket again (Ctrl+Shift+R) |
+| `view.save_active` / `view.save_as_new` | — | Save the active view's unsaved query change, or open the Save as new dialog for it. Fails when there is no unsaved change. `{requested: true}` |
+| `view.dashboard.new_view` / `view.dashboard.apply` | — | New view, or Apply & Sync, in the open Views dashboard. Fails when the dashboard is closed. `{requested: true}` |
+| `issue.new_draft` | — | Start a new-issue draft row in the focused grid pane (what Ctrl+N does). Fails in read-only mode. `{requested: true}` |
 | `view.create` | `name` *(required)*, `jql?`, `fields?` *(JSON array)*, `columns?` *(JSON array, see below)*, `triggerSync?` | Create a new view (auto-activated). `columns` takes precedence over `fields` when both are given. Dry-run supported. |
 | `view.update` | `name?`, `jql?`, `fields?` *(JSON array)*, `columns?` *(JSON array, see below)* | Edit the currently active view in place. Omitted keys preserve current value. `columns` takes precedence over `fields` when both are given; `fields` alone keeps each surviving field's position/width and appends new ones. Dry-run supported. |
 | `view.set_column_order` | `order` *(required, JSON array of keys)*, `id?` | Reorder columns without touching which exist or their widths. A key not naming an existing column is reported in `ignored`, not dropped; a column omitted from `order` keeps its position, appended after the ordered ones. Defaults to the active view. Dry-run supported. |
@@ -262,13 +265,14 @@ applied by the host on the next frame — so a `pane.new` / `pane.close` takes e
 | Command | Params | Notes |
 |---|---|---|
 | `pane.list` | — | All open panes: `{id, title, backendKey, viewId, focused}` + `focusedId` |
-| `pane.focus` | `id` *(required)* | Focus a pane by id (activates its saved view) |
+| `pane.focus` | `id?`, `index?`, `last?` *(give exactly one)* | Focus a pane by id, by 1-based tab position, or the last one (activates its saved view). A position past the last pane fails with not-found |
 | `pane.next` | — | Focus the next pane (wraps past the last) |
 | `pane.prev` | — | Focus the previous pane (wraps past the first) |
 | `pane.new` | — | Open a new pane duplicating the focused pane |
 | `pane.duplicate` | — | Alias of `pane.new` |
 | `pane.split` | `direction?` *(left/right/up/down — advisory)* | Opens a new pane; drag its tab to a window edge to split (native ImGui docking decides geometry) |
 | `pane.close` | `id?` | Close a pane (focused pane when omitted). Refuses the last remaining pane |
+| `pane.reopen` | — | Reopen the most recently closed pane (the last five are kept, newest first) on its backend and view, with its renamed label. Fails when none has been closed this session |
 | `pane.rename` | `title` *(required)*, `id?` | Pin a custom tab label. Session-scoped override — not persisted across launch |
 
 ```bash

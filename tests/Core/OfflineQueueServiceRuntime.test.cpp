@@ -15,11 +15,14 @@
 #include "../support/OfflineQueueTestEnv.h"
 
 #include "BackendAuditTrail.h"
+#include "Config/CacheBackendKeyPure.h"
 #include "ConfigManager.h"
 #include "IssueCreatePipeline.h" // kAmbiguousCreateReason
+#include "PendingActionPolicyPure.h"
 #include "IssueDraft.h"
 #include "OfflineQueueReplayPolicy.h"
 #include "OfflineQueueService.h"
+#include "Sync/PendingActionQueueService.h"
 
 #include <doctest/doctest.h>
 
@@ -28,6 +31,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -1525,4 +1529,584 @@ TEST_CASE("OfflineQueueTestEnvGuard removes its temp dir even with audit writes 
     // The queued lines were written inside the temp dir, never redirected to the working directory.
     REQUIRE(BackendAuditTrail::WaitForPendingWrites(std::chrono::seconds(5)));
     CHECK(CountProbeAuditLines() == cwdProbesBefore);
+}
+
+// ---------------------------------------------------------------------------
+// A queued create with attachments: every file is uploaded from a copy in the store.
+// ---------------------------------------------------------------------------
+namespace {
+
+StagedAttachment StagedDraftFile(const std::string& id, const std::string& name) {
+    StagedAttachment file;
+    file.StagedId = id;
+    file.AbsPath = "/somewhere/else/" + name; // stored with the draft, never trusted on replay
+    file.FileName = name;
+    file.Sha256 = std::string(64, '0');
+    return file;
+}
+
+StagedAttachment StoredDraftFile(const std::string& path, const std::string& name) {
+    StagedAttachment file;
+    file.AbsPath = path;
+    file.FileName = name;
+    return file;
+}
+
+void ReplayDraftOnce(FakeOfflineQueueDeps& deps, const IssueDraft& draft) {
+    PrimeCreatePipelineHappy(deps);
+    deps.BackendImpl->SetSupportsAttachments(true);
+    deps.BackendImpl->EnqueueCreateIssueSuccess("PROJ-42");
+    OfflineQueueService svc(deps);
+    REQUIRE(svc.QueueCreateOffline(draft) > 0);
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineCreates();
+}
+
+void ReplayDraft(FakeOfflineQueueDeps& deps, const IssueDraft& draft) {
+    ReplayDraftOnce(deps, draft);
+    CHECK(deps.CacheImpl->LoadPendingCreates().empty());
+}
+
+void ReplayCreateWithFile(FakeOfflineQueueDeps& deps, const StagedAttachment& file) {
+    IssueDraft draft = MakeBasicCreateDraft();
+    draft.StagedAttachments.push_back(file);
+    ReplayDraftOnce(deps, draft);
+}
+
+} // namespace
+
+TEST_CASE("OfflineQueueServiceRuntime: a replayed create uploads the checked staged copy, not the stored path") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    const std::string id(32, 'a');
+    deps.Staged[id] = FakeOfflineQueueDeps::StagedFile{"/staged/a.png", 0, std::string(64, '0')};
+    IssueDraft draft = MakeBasicCreateDraft();
+    draft.StagedAttachments.push_back(StagedDraftFile(id, "a.png"));
+    ReplayDraft(deps, draft);
+
+    REQUIRE(deps.BackendImpl->UploadAttachmentCalls().size() == 1u);
+    CHECK(deps.BackendImpl->UploadAttachmentCalls()[0].Path == "/staged/a.png");
+    CHECK(deps.LastStagedHold.expired());
+    REQUIRE(deps.LeftoverCalls.size() == 1u);
+    CHECK(deps.LeftoverCalls[0].IssueKey == "PROJ-42");
+    CHECK(deps.LeftoverCalls[0].PendingCreatesThen == 1u); // leftovers get their rows before the create's goes
+    CHECK(deps.RemovedStagedIds == std::vector<std::string>{id});
+    CHECK(deps.AttachmentFailureNotices.empty());
+}
+
+// A draft queued twice names one staged copy in two rows: the first create keeps the copy for the second, and the
+// second deletes it.
+TEST_CASE("OfflineQueueServiceRuntime: two queued creates naming one staged copy both get the file") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    const std::string id(32, 'a');
+    deps.Staged[id] = FakeOfflineQueueDeps::StagedFile{"/staged/a.png", 0, std::string(64, '0')};
+    PrimeCreatePipelineHappy(deps);
+    deps.BackendImpl->SetSupportsAttachments(true);
+    deps.BackendImpl->EnqueueCreateIssueSuccess("PROJ-42");
+    deps.BackendImpl->EnqueueCreateIssueSuccess("PROJ-43");
+    IssueDraft draft = MakeBasicCreateDraft();
+    draft.StagedAttachments.push_back(StagedDraftFile(id, "a.png"));
+    OfflineQueueService svc(deps);
+    REQUIRE(svc.QueueCreateOffline(draft) > 0);
+    REQUIRE(svc.QueueCreateOffline(draft) > 0);
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineCreates();
+
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 2u);
+    CHECK(deps.BackendImpl->UploadAttachmentCalls().size() == 2u);
+    CHECK(deps.RemovedStagedIds == std::vector<std::string>{id});
+    CHECK(deps.AttachmentFailureNotices.empty());
+    CHECK(deps.CacheImpl->LoadPendingCreates().empty());
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a staged copy that changed is reported, never uploaded") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    const std::string id(32, 'a');
+    deps.Staged[id] = FakeOfflineQueueDeps::StagedFile{"/staged/a.png", 0, std::string(64, 'f')};
+    IssueDraft draft = MakeBasicCreateDraft();
+    draft.StagedAttachments.push_back(StagedDraftFile(id, "a.png"));
+    ReplayDraft(deps, draft);
+
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 1u);
+    CHECK(deps.BackendImpl->UploadAttachmentCalls().empty());
+    REQUIRE(deps.AttachmentFailureNotices.size() == 1u);
+    CHECK(deps.AttachmentFailureNotices[0].first == "PROJ-42");
+    CHECK(deps.AttachmentFailureNotices[0].second.find("somewhere") == std::string::npos);
+}
+
+namespace {
+
+// A cache whose create row cannot be deleted.
+class StuckCreateCache : public smatchet_tests::FakeSyncCache {
+  public:
+    void DeletePendingCreate(std::int64_t) override { throw std::runtime_error("scripted delete failure"); }
+};
+
+} // namespace
+
+TEST_CASE("OfflineQueueServiceRuntime: the uploaded copies stay while the create row does") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    deps.CacheImpl = std::make_unique<StuckCreateCache>();
+    const std::string id(32, 'a');
+    deps.Staged[id] = FakeOfflineQueueDeps::StagedFile{"/staged/a.png", 0, std::string(64, '0')};
+    PrimeCreatePipelineHappy(deps);
+    deps.BackendImpl->SetSupportsAttachments(true);
+    deps.BackendImpl->EnqueueCreateIssueSuccess("PROJ-42");
+    IssueDraft draft = MakeBasicCreateDraft();
+    draft.StagedAttachments.push_back(StagedDraftFile(id, "a.png"));
+    OfflineQueueService svc(deps);
+    REQUIRE(svc.QueueCreateOffline(draft) > 0);
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineCreates();
+    CHECK(deps.BackendImpl->UploadAttachmentCalls().size() == 1u);
+    CHECK(deps.RemovedStagedIds.empty());
+    CHECK(deps.Staged.count(id) == 1u);
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: the notice says a failed file is waiting, so it is not attached twice") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    const std::string id(32, 'a');
+    deps.Staged[id] = FakeOfflineQueueDeps::StagedFile{"/staged/a.png", 0, std::string(64, '0')};
+    PendingActionQueueService actions(deps);
+    deps.OnLeftovers = [&actions](const std::string& key, const std::string& issue, const IssueCreateResult& r) {
+        return actions.QueueCreateLeftovers(key, issue, r);
+    };
+    deps.BackendImpl->EnqueueUploadAttachmentResult(TrackerErrorTransport("timeout"));
+    IssueDraft draft = MakeBasicCreateDraft();
+    draft.StagedAttachments.push_back(StagedDraftFile(id, "a.png"));
+    ReplayDraft(deps, draft);
+    REQUIRE(deps.AttachmentFailureNotices.size() == 1u);
+    CHECK(deps.AttachmentFailureNotices[0].second.find("offline queue") != std::string::npos);
+    CHECK(deps.CacheImpl->LoadPendingActions().size() == 1u);
+    CHECK(deps.Staged.count(id) == 1u);
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a site switch while the files are copied stops the create") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    deps.NextStagedId = std::string(32, 'c');
+    deps.OnOpenStaged = []() {
+        TrackerConfig cfg = ConfigManager::Load();
+        cfg.Domain = "new.example.com";
+        ConfigManager::Save(cfg);
+    };
+    PrimeCreatePipelineHappy(deps);
+    deps.BackendImpl->SetSupportsAttachments(true);
+    deps.BackendImpl->EnqueueCreateIssueSuccess("PROJ-42");
+    IssueDraft draft = MakeBasicCreateDraft();
+    StagedAttachment file;
+    file.AbsPath = "/home/me/c.txt";
+    file.FileName = "c.txt";
+    draft.StagedAttachments.push_back(file);
+    OfflineQueueService svc(deps);
+    REQUIRE(svc.QueueCreateOffline(draft) > 0);
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineCreates();
+    CHECK(deps.LeftoverCalls.empty()); // no issue was created
+    CHECK(deps.RemovedStagedIds == std::vector<std::string>{deps.NextStagedId});
+    const std::vector<PendingCreate> rows = deps.CacheImpl->LoadPendingCreates();
+    REQUIRE(rows.size() == 1u);
+    CHECK(rows[0].Attempts == 0);
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a site switch stops the create even when every file was refused") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    deps.OnStage = []() {
+        TrackerConfig cfg = ConfigManager::Load();
+        cfg.Domain = "new.example.com";
+        ConfigManager::Save(cfg);
+    };
+    ReplayCreateWithFile(deps, StoredDraftFile("/home/me/c.txt", "c.txt"));
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 0u);
+    const std::vector<PendingCreate> rows = deps.CacheImpl->LoadPendingCreates();
+    REQUIRE(rows.size() == 1u);
+    CHECK(rows[0].Attempts == 0);
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a quit while the files are copied keeps every queued create") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    const std::string copied(32, 'c');
+    deps.NextStagedId = copied;
+    int stageCalls = 0;
+    deps.OnStage = [&]() {
+        if (++stageCalls == 2) { // the second copy is cancelled
+            deps.ShuttingDownImpl = true;
+            deps.NextStagedId.clear();
+        }
+    };
+    PrimeCreatePipelineHappy(deps);
+    deps.BackendImpl->SetSupportsAttachments(true);
+    deps.BackendImpl->EnqueueCreateIssueSuccess("PROJ-42");
+    IssueDraft withFiles = MakeBasicCreateDraft();
+    withFiles.StagedAttachments.push_back(StoredDraftFile("/home/me/a.txt", "a.txt"));
+    withFiles.StagedAttachments.push_back(StoredDraftFile("/home/me/b.txt", "b.txt"));
+    OfflineQueueService svc(deps);
+    REQUIRE(svc.QueueCreateOffline(withFiles) > 0);
+    REQUIRE(svc.QueueCreateOffline(MakeBasicCreateDraft()) > 0); // not sent either: the pass ends
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineCreates();
+
+    CHECK(stageCalls == 2);
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 0u);
+    CHECK(deps.BackendImpl->UploadAttachmentCalls().empty());
+    CHECK(deps.AttachmentFailureNotices.empty());
+    CHECK(deps.RemovedStagedIds == std::vector<std::string>{copied});
+    const std::vector<PendingCreate> rows = deps.CacheImpl->LoadPendingCreates();
+    REQUIRE(rows.size() == 2u);
+    CHECK(rows[0].Attempts == 0);
+    CHECK(rows[1].Attempts == 0);
+    const std::string payloads = rows[0].Payload + rows[1].Payload;
+    CHECK(payloads.find("/home/me/a.txt") != std::string::npos);
+    CHECK(payloads.find("/home/me/b.txt") != std::string::npos);
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: copies made for a replay go when its create fails") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    deps.NextStagedId = std::string(32, 'c');
+    PrimeCreatePipelineHappy(deps);
+    deps.BackendImpl->SetSupportsAttachments(true);
+    TrackerError refused = TrackerErrorTransport("no route");
+    refused.RequestNotSent = true;
+    deps.BackendImpl->EnqueueCreateIssueFailure(refused);
+    IssueDraft draft = MakeBasicCreateDraft();
+    StagedAttachment file;
+    file.AbsPath = "/home/me/c.txt";
+    file.FileName = "c.txt";
+    draft.StagedAttachments.push_back(file);
+    OfflineQueueService svc(deps);
+    REQUIRE(svc.QueueCreateOffline(draft) > 0);
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineCreates();
+    CHECK(deps.RemovedStagedIds == std::vector<std::string>{deps.NextStagedId});
+    const std::vector<PendingCreate> rows = deps.CacheImpl->LoadPendingCreates();
+    REQUIRE(rows.size() == 1u);
+    CHECK(rows[0].Attempts == 1);
+    CHECK(rows[0].Payload.find("/home/me/c.txt") != std::string::npos); // the next attempt copies it again
+}
+
+TEST_CASE("IssueCreatePipeline: files after a site switch are leftovers that were never sent") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    PrimeCreatePipelineHappy(deps);
+    deps.BackendImpl->SetSupportsAttachments(true);
+    deps.BackendImpl->EnqueueCreateIssueSuccess("PROJ-42");
+    IssueDraft draft = MakeBasicCreateDraft();
+    for (const char c : {'a', 'b'}) {
+        StagedAttachment file = StagedDraftFile(std::string(32, c), "f.png");
+        file.AbsPath = std::string("/staged/") + c + ".png";
+        draft.StagedAttachments.push_back(file);
+    }
+    int asked = 0;
+    const IssueCreateResult result =
+        IssueCreatePipeline::Run(*deps.BackendImpl, nullptr, "Jira", draft, RequiredFieldSet(),
+                                 std::vector<TrackerField>(), [&asked]() { return ++asked == 1; });
+    REQUIRE(result.Ok);
+    CHECK(deps.BackendImpl->UploadAttachmentCalls().size() == 1u);
+    REQUIRE(result.AttachmentLeftovers.size() == 1u);
+    CHECK(result.AttachmentLeftovers[0].Error.ProvablyNotApplied());
+    CHECK(std::string(smatchet::pendingaction::StateAfterFailedSend(
+              PendingActionKind::AttachmentAdd, result.AttachmentLeftovers[0].Error)) == PendingActionState::kPending);
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a file the store refuses is reported, not uploaded") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    IssueDraft draft = MakeBasicCreateDraft();
+    StagedAttachment file;
+    file.AbsPath = "relative/secret.txt";
+    file.FileName = "secret.txt";
+    draft.StagedAttachments.push_back(file);
+    ReplayDraft(deps, draft);
+
+    CHECK(deps.BackendImpl->UploadAttachmentCalls().empty());
+    REQUIRE(deps.AttachmentFailureNotices.size() == 1u);
+    CHECK(deps.AttachmentFailureNotices[0].second.find("secret.txt") != std::string::npos);
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a replayed create uploads a copy of its file, never the stored path") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    deps.NextStagedId = std::string(32, 'c');
+    ReplayCreateWithFile(deps, StoredDraftFile("/home/me/c.txt", "c.txt"));
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 1u);
+    REQUIRE(deps.BackendImpl->UploadAttachmentCalls().size() == 1u);
+    CHECK(deps.BackendImpl->UploadAttachmentCalls()[0].Path == "/staged/c.txt");
+    CHECK(deps.RemovedStagedIds == std::vector<std::string>{deps.NextStagedId});
+    CHECK(deps.AttachmentFailureNotices.empty());
+    CHECK(deps.CacheImpl->LoadPendingCreates().empty());
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a replayed create leaves the queue when its file fails, and the failure is "
+          "audited, handed on and shown") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    deps.NextStagedId = std::string(32, 'c');
+    deps.BackendImpl->EnqueueUploadAttachmentResult(TrackerErrorTransport("timeout"));
+    ReplayCreateWithFile(deps, StoredDraftFile("/home/me/c.txt", "c.txt"));
+    CHECK(deps.BackendImpl->UploadAttachmentCalls().size() == 1u);
+    CHECK(deps.CacheImpl->LoadPendingCreates().empty());
+    CHECK(deps.CacheImpl->LoadDeadPendingCreates().empty());
+    CHECK(deps.LeftoverCalls.size() == 1u);
+    CHECK(deps.AttachmentFailureNotices.size() == 1u);
+    CHECK(WaitForAuditLines("attachment_failure_summary", 1) == 1u);
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a create with files queued for another Jira site waits") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.Domain = "new.example.com";
+    ConfigManager::Save(cfg);
+    deps.CacheBackendKeyImpl = "Jira@old.example.com#0123456789ab"; // the pane has not synced since the switch
+    const std::string id(32, 'a');
+    deps.Staged[id] = FakeOfflineQueueDeps::StagedFile{"/staged/a.png", 0, std::string(64, '0')};
+    ReplayCreateWithFile(deps, StagedDraftFile(id, "a.png"));
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 0u);
+    CHECK(deps.BackendImpl->UploadAttachmentCalls().empty());
+    CHECK(deps.LeftoverCalls.empty());
+    const std::vector<PendingCreate> rows = deps.CacheImpl->LoadPendingCreates();
+    REQUIRE(rows.size() == 1u);
+    CHECK(rows[0].Attempts == 0);
+    CHECK(deps.Staged.count(id) == 1u);
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a replayed create never uploads the stored path of a file with a staged id") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    StagedAttachment file = StoredDraftFile("/somewhere/else/a.png", "a.png");
+    file.StagedId = std::string(32, 'a'); // not in the store
+    ReplayCreateWithFile(deps, file);
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 1u);
+    CHECK(deps.BackendImpl->UploadAttachmentCalls().empty());
+    CHECK(deps.AttachmentFailureNotices.size() == 1u);
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a replayed create skips a file with no path and no staged id") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    ReplayCreateWithFile(deps, StoredDraftFile("", "lost.txt"));
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 1u);
+    CHECK(deps.BackendImpl->UploadAttachmentCalls().empty());
+    CHECK(deps.CacheImpl->LoadPendingCreates().empty());
+    REQUIRE(WaitForAuditLines("offline_replay_create", 1) >= 1u);
+    CHECK(WaitForAuditLines("attachment_failure_summary", 1, 200) == 0u);
+}
+
+// ---- RunLiveCreate (S5): a live create's staged files ----
+
+namespace {
+
+IssueCreateResult RunLive(FakeOfflineQueueDeps& deps, OfflineQueueService& svc, const IssueDraft& draft) {
+    return svc.RunLiveCreate(*deps.BackendImpl, deps.CacheImpl.get(), "Jira", draft, RequiredFieldSet(),
+                             std::vector<TrackerField>());
+}
+
+} // namespace
+
+TEST_CASE("OfflineQueueServiceRuntime: a live create uploads a staged file from its checked copy, then deletes it") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    const std::string id(32, 'a');
+    deps.Staged[id] = FakeOfflineQueueDeps::StagedFile{"/staged/a.png", 0, std::string(64, '0')};
+    PrimeCreatePipelineHappy(deps);
+    deps.BackendImpl->SetSupportsAttachments(true);
+    deps.BackendImpl->EnqueueCreateIssueSuccess("PROJ-42");
+    IssueDraft draft = MakeBasicCreateDraft();
+    draft.StagedAttachments.push_back(StagedDraftFile(id, "a.png"));
+    OfflineQueueService svc(deps);
+    const IssueCreateResult result = RunLive(deps, svc, draft);
+
+    REQUIRE(result.Ok);
+    REQUIRE(deps.BackendImpl->UploadAttachmentCalls().size() == 1u);
+    CHECK(deps.BackendImpl->UploadAttachmentCalls()[0].Path == "/staged/a.png"); // never the stored path
+    CHECK(deps.LastStagedHold.expired());                                        // released once the upload is over
+    CHECK(deps.RemovedStagedIds == std::vector<std::string>{id});
+    CHECK(deps.LeftoverCalls.empty());
+    CHECK(draft.StagedAttachments[0].AbsPath == "/somewhere/else/a.png"); // the caller's draft is not changed
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a live create keeps a copy a queued create still names") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    const std::string id(32, 'a');
+    deps.Staged[id] = FakeOfflineQueueDeps::StagedFile{"/staged/a.png", 0, std::string(64, '0')};
+    PrimeCreatePipelineHappy(deps);
+    deps.BackendImpl->SetSupportsAttachments(true);
+    deps.BackendImpl->EnqueueCreateIssueSuccess("PROJ-42");
+    IssueDraft draft = MakeBasicCreateDraft();
+    draft.StagedAttachments.push_back(StagedDraftFile(id, "a.png"));
+    OfflineQueueService svc(deps);
+    REQUIRE(svc.QueueCreateOffline(draft) > 0); // "Open as draft" leaves the queued row in place
+    const IssueCreateResult result = RunLive(deps, svc, draft);
+
+    REQUIRE(result.Ok);
+    CHECK(deps.BackendImpl->UploadAttachmentCalls().size() == 1u);
+    CHECK(deps.RemovedStagedIds.empty());
+    CHECK(deps.Staged.count(id) == 1u);
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a live create never uploads a changed copy, and queues what it left") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    const std::string id(32, 'a');
+    deps.Staged[id] = FakeOfflineQueueDeps::StagedFile{"/staged/a.png", 0, std::string(64, 'f')};
+    PrimeCreatePipelineHappy(deps);
+    deps.BackendImpl->SetSupportsAttachments(true);
+    deps.BackendImpl->EnqueueCreateIssueSuccess("PROJ-42");
+    deps.OnLeftovers = [](const std::string&, const std::string&, const IssueCreateResult&) {
+        CreateLeftoverOutcome queued;
+        queued.Queued = 1;
+        return queued;
+    };
+    IssueDraft draft = MakeBasicCreateDraft();
+    draft.StagedAttachments.push_back(StagedDraftFile(id, "a.png"));
+    OfflineQueueService svc(deps);
+    const IssueCreateResult result = RunLive(deps, svc, draft);
+
+    REQUIRE(result.Ok);
+    CHECK(deps.BackendImpl->UploadAttachmentCalls().empty());
+    REQUIRE(result.AttachmentFailures.size() == 1u);
+    CHECK(result.AttachmentFailures[0].first == "a.png"); // the name, never the staged id
+    CHECK(result.AttachmentsQueued == 1u);
+    CHECK(AttachmentFailureSummary(result).find("Waiting in the offline queue to be sent: 1.") != std::string::npos);
+    REQUIRE(result.AttachmentLeftovers.size() == 1u);
+    REQUIRE(deps.LeftoverCalls.size() == 1u);
+    CHECK(deps.LeftoverCalls[0].IssueKey == "PROJ-42");
+    CHECK(deps.LeftoverCalls[0].BackendKey == "Jira");
+    CHECK(deps.RemovedStagedIds.empty());
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a live create uploads a file without a staged id from its own path") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    PrimeCreatePipelineHappy(deps);
+    deps.BackendImpl->SetSupportsAttachments(true);
+    deps.BackendImpl->EnqueueCreateIssueSuccess("PROJ-42");
+    IssueDraft draft = MakeBasicCreateDraft();
+    draft.StagedAttachments.push_back(StoredDraftFile("/picked/b.txt", "b.txt"));
+    OfflineQueueService svc(deps);
+    const IssueCreateResult result = RunLive(deps, svc, draft);
+
+    REQUIRE(result.Ok);
+    REQUIRE(deps.BackendImpl->UploadAttachmentCalls().size() == 1u);
+    CHECK(deps.BackendImpl->UploadAttachmentCalls()[0].Path == "/picked/b.txt");
+    CHECK(deps.RemovedStagedIds.empty());
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a live create that fails keeps every staged copy") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    const std::string id(32, 'a');
+    deps.Staged[id] = FakeOfflineQueueDeps::StagedFile{"/staged/a.png", 0, std::string(64, '0')};
+    PrimeCreatePipelineHappy(deps);
+    deps.BackendImpl->SetSupportsAttachments(true);
+    deps.BackendImpl->EnqueueCreateIssueFailure("Summary is required");
+    IssueDraft draft = MakeBasicCreateDraft();
+    draft.StagedAttachments.push_back(StagedDraftFile(id, "a.png"));
+    OfflineQueueService svc(deps);
+    const IssueCreateResult result = RunLive(deps, svc, draft);
+
+    CHECK_FALSE(result.Ok);
+    CHECK(deps.BackendImpl->UploadAttachmentCalls().empty());
+    CHECK(deps.RemovedStagedIds.empty());
+    CHECK(deps.LeftoverCalls.empty());
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a live create that fails on the network keeps the copies for the queued draft") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    const std::string id(32, 'a');
+    deps.Staged[id] = FakeOfflineQueueDeps::StagedFile{"/staged/a.png", 0, std::string(64, '0')};
+    PrimeCreatePipelineHappy(deps);
+    deps.BackendImpl->SetSupportsAttachments(true);
+    deps.BackendImpl->EnqueueCreateIssueFailure(TrackerErrorTransport("Connection refused"));
+    IssueDraft draft = MakeBasicCreateDraft();
+    draft.StagedAttachments.push_back(StagedDraftFile(id, "a.png"));
+    OfflineQueueService svc(deps);
+    const IssueCreateResult result = RunLive(deps, svc, draft);
+
+    CHECK_FALSE(result.Ok);
+    CHECK(deps.RemovedStagedIds.empty());
+    REQUIRE(svc.QueueCreateOffline(draft) > 0); // what LaunchIssueCreate_ does next
+    const std::vector<PendingCreate> rows = deps.CacheImpl->LoadPendingCreates();
+    REQUIRE(rows.size() == 1u);
+    CHECK(rows[0].Payload.find(id) != std::string::npos); // the queued draft still names the staged copy
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a live create holds its files once the active Jira site changed") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    const std::string id(32, 'a');
+    deps.Staged[id] = FakeOfflineQueueDeps::StagedFile{"/staged/a.png", 0, std::string(64, '0')};
+    PrimeCreatePipelineHappy(deps);
+    deps.BackendImpl->SetSupportsAttachments(true);
+    deps.BackendImpl->EnqueueCreateIssueSuccess("PROJ-42");
+    const std::string siteKey = smatchet::cache_keys::ActiveJiraSiteCacheKey(ConfigManager::Load());
+    deps.OnOpenStaged = []() { // the user switches sites while the create is under way
+        TrackerConfig cfg = ConfigManager::Load();
+        cfg.Domain = "new.example.com";
+        ConfigManager::Save(cfg);
+    };
+    IssueDraft draft = MakeBasicCreateDraft();
+    draft.StagedAttachments.push_back(StagedDraftFile(id, "a.png"));
+    OfflineQueueService svc(deps);
+    const IssueCreateResult result = svc.RunLiveCreate(*deps.BackendImpl, deps.CacheImpl.get(), siteKey, draft,
+                                                       RequiredFieldSet(), std::vector<TrackerField>());
+
+    REQUIRE(result.Ok);
+    CHECK(deps.BackendImpl->UploadAttachmentCalls().empty());
+    REQUIRE(deps.LeftoverCalls.size() == 1u);
+    CHECK(deps.LeftoverCalls[0].BackendKey == siteKey); // queued for the site the issue was made on
+    CHECK(deps.RemovedStagedIds.empty());
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a live create on a tracker without attachments opens no copy") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    const std::string id(32, 'a');
+    deps.Staged[id] = FakeOfflineQueueDeps::StagedFile{"/staged/a.png", 0, std::string(64, '0')};
+    int opened = 0;
+    deps.OnOpenStaged = [&opened]() { ++opened; };
+    PrimeCreatePipelineHappy(deps);
+    deps.BackendImpl->SetSupportsAttachments(false);
+    deps.BackendImpl->EnqueueCreateIssueSuccess("PROJ-42");
+    IssueDraft draft = MakeBasicCreateDraft();
+    draft.StagedAttachments.push_back(StagedDraftFile(id, "a.png"));
+    OfflineQueueService svc(deps);
+    const IssueCreateResult result = RunLive(deps, svc, draft);
+
+    REQUIRE(result.Ok);
+    CHECK(opened == 0);
+    CHECK(deps.BackendImpl->UploadAttachmentCalls().empty());
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a live create with files is refused once the active Jira site changed") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    const std::string id(32, 'a');
+    deps.Staged[id] = FakeOfflineQueueDeps::StagedFile{"/staged/a.png", 0, std::string(64, '0')};
+    PrimeCreatePipelineHappy(deps);
+    deps.BackendImpl->SetSupportsAttachments(true);
+    deps.BackendImpl->EnqueueCreateIssueSuccess("PROJ-42");
+    const std::string siteKey = smatchet::cache_keys::ActiveJiraSiteCacheKey(ConfigManager::Load());
+    TrackerConfig cfg = ConfigManager::Load(); // switched before the grid loaded the new site
+    cfg.Domain = "new.example.com";
+    ConfigManager::Save(cfg);
+    IssueDraft draft = MakeBasicCreateDraft();
+    draft.StagedAttachments.push_back(StagedDraftFile(id, "a.png"));
+    OfflineQueueService svc(deps);
+    const IssueCreateResult result = svc.RunLiveCreate(*deps.BackendImpl, deps.CacheImpl.get(), siteKey, draft,
+                                                       RequiredFieldSet(), std::vector<TrackerField>());
+
+    CHECK_FALSE(result.Ok);
+    CHECK_FALSE(IsOfflineQueueableFailure(result)); // the user creates it again; it is not queued for the old site
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 0u);
+    CHECK(deps.RemovedStagedIds.empty());
 }

@@ -1,12 +1,18 @@
 #include "Sync/PendingActionQueueService.h"
 
+#include "AttachmentCachePure.h"
+#include "AttachmentStagingPure.h"
 #include "BackendAuditTrail.h"
+#include "Config/CacheBackendKeyPure.h"
 #include "Config/TunableLimits.h"
 #include "ConfigManager.h"
 #include "IOfflineQueueDeps.h"
 #include "ISyncCache.h"
 #include "ITrackerBackend.h"
 #include "ITrackerCollaboration.h"
+#include "ITrackerIssueMutations.h"
+#include "IssueCreatePipeline.h"
+#include "IssueDraft.h"
 #include "Logger.h"
 #include "OfflineFirstPure.h"
 #include "OfflineQueueReplayPolicy.h"
@@ -18,6 +24,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cstddef>
 #include <ctime>
 #include <exception>
 #include <functional>
@@ -33,26 +40,92 @@ namespace pendingaction = smatchet::pendingaction;
 constexpr std::chrono::seconds kReplayDelay{5};
 constexpr std::chrono::seconds kReplayBackoff{30};
 
-// How long another process's `sending` claim is honoured, from the tracker timeout in force.
-std::int64_t ClaimLeaseSec() {
-    return pendingaction::SendingClaimLeaseSec(
-        static_cast<std::int64_t>(smatchet::limits::Get().TrackerOverallTimeoutMs));
+// How long another process's `sending` claim is honoured, from the timeouts in force.
+struct ClaimLeases {
+    std::int64_t ActionSec;
+    std::int64_t AttachmentSec;
+    std::int64_t For(const PendingActionRecord& row) const {
+        return row.Kind == PendingActionKindWire(PendingActionKind::AttachmentAdd) ? AttachmentSec : ActionSec;
+    }
+};
+
+ClaimLeases CurrentClaimLeases() {
+    const auto trackerMs = static_cast<std::int64_t>(smatchet::limits::Get().TrackerOverallTimeoutMs);
+    const auto uploadMs = static_cast<std::int64_t>(smatchet::limits::Get().AttachmentUploadTimeoutMs);
+    return ClaimLeases{pendingaction::SendingClaimLeaseSec(trackerMs),
+                       pendingaction::AttachmentClaimLeaseSec(uploadMs, trackerMs)};
 }
 
 // A row this pass may work on: this pane's, not parked for review, and not being sent right now by another process.
 bool IsReplayable(const PendingActionRecord& row, const std::string& backendKey, std::int64_t nowSec,
-                  std::int64_t leaseSec) {
+                  const ClaimLeases& leases) {
     return row.BackendKey == backendKey && row.State != PendingActionState::kNeedsReview &&
-           !pendingaction::IsForeignLiveClaim(row, nowSec, leaseSec);
+           !pendingaction::IsForeignLiveClaim(row, nowSec, leases.For(row));
 }
 
 nlohmann::json AuditExtra(const PendingActionRecord& row) {
     return nlohmann::json{{"pending_action_id", row.Id}, {"kind", row.Kind}};
 }
 
+// True when the backend has the interface this kind is sent through.
+bool CanSend(PendingActionKind kind, const ITrackerCollaboration* collab, const ITrackerIssueMutations* mutations) {
+    return kind == PendingActionKind::AttachmentAdd ? mutations != nullptr && mutations->SupportsAttachments()
+                                                    : collab != nullptr;
+}
+
+TrackerError UnsupportedKindError(PendingActionKind kind) {
+    TrackerError err = TrackerErrorInvalidRequest(kind == PendingActionKind::AttachmentAdd
+                                                      ? "This tracker does not accept attachments from Smatchet."
+                                                      : "Tracker backend does not support collaboration features.");
+    err.RequestNotSent = true;
+    return err;
+}
+
+// True when this backend can send the row; an unknown kind passes, so replay archives it.
+bool BackendCanSend(const PendingActionRecord& row, const ITrackerCollaboration* collab,
+                    const ITrackerIssueMutations* mutations) {
+    PendingActionKind kind;
+    return !ParsePendingActionKind(row.Kind, kind) || CanSend(kind, collab, mutations);
+}
+
+// Every attachment request reads the configuration again, so after a switch to another Jira site, and before the pane
+// has synced with it, the file would go to that site's issue of the same key. Checked when a row is picked up, after
+// the tracker's attachment list is read, and right before the upload.
+bool IsOffSiteUpload(PendingActionKind kind, const std::string& backendKey) {
+    namespace keys = smatchet::cache_keys;
+    return kind == PendingActionKind::AttachmentAdd &&
+           keys::IsOffActiveJiraSite(backendKey, keys::ActiveJiraSiteCacheKey(ConfigManager::Load()));
+}
+
+// Upload the staged copy a queued attachment names, after checking it is still the file that was queued. The
+// check's handle stays open until the upload returns.
+TrackerError UploadStaged(ITrackerIssueMutations& mutations, IOfflineQueueDeps& deps, const std::string& backendKey,
+                          const std::string& issueKey, const std::string& payloadJson) {
+    pendingaction::AttachmentActionPayload attachment;
+    StagedUploadFile file;
+    if (!pendingaction::ParseAttachmentActionPayload(payloadJson, attachment) ||
+        !deps.OpenStagedAttachment(attachment.StagedId, attachment.SizeBytes, attachment.Sha256, file)) {
+        TrackerError err = TrackerErrorInvalidRequest("The saved copy of the file is missing or was changed.");
+        err.RequestNotSent = true;
+        return err;
+    }
+    if (IsOffSiteUpload(PendingActionKind::AttachmentAdd, backendKey)) {
+        TrackerError held = TrackerErrorTransport("The tracker site changed before this file was sent.");
+        held.RequestNotSent = true;
+        return held;
+    }
+    const Result<TrackerIssueAttachment, TrackerError> uploaded =
+        mutations.UploadIssueAttachment(issueKey, file.AbsPath);
+    return uploaded.has_value() ? TrackerError::Ok() : uploaded.error();
+}
+
 // The one place an action reaches the tracker, for both live sends and replay.
-TrackerError Dispatch(ITrackerCollaboration& collab, const TrackerConfig& cfg, PendingActionKind kind,
+TrackerError Dispatch(ITrackerCollaboration* collab, ITrackerIssueMutations* mutations, IOfflineQueueDeps& deps,
+                      const TrackerConfig& cfg, PendingActionKind kind, const std::string& backendKey,
                       const std::string& issueKey, const std::string& payloadJson) {
+    if (!CanSend(kind, collab, mutations)) {
+        return UnsupportedKindError(kind);
+    }
     switch (kind) {
     case PendingActionKind::CommentAdd: {
         std::string body;
@@ -60,24 +133,105 @@ TrackerError Dispatch(ITrackerCollaboration& collab, const TrackerConfig& cfg, P
         if (!pendingaction::ParseCommentActionPayload(payloadJson, body, queuedAt)) {
             return TrackerErrorInvalidRequest("The saved comment could not be read.");
         }
-        return collab.AddIssueCommentPlain(cfg, issueKey, body);
+        return collab->AddIssueCommentPlain(cfg, issueKey, body);
     }
     case PendingActionKind::WorklogAdd: {
         pendingaction::WorklogActionPayload worklog;
         if (!pendingaction::ParseWorklogActionPayload(payloadJson, worklog)) {
             return TrackerErrorInvalidRequest("The saved worklog could not be read.");
         }
-        return collab.AddWorklog(cfg, issueKey, worklog.TimeSpent, worklog.TimeRemaining, worklog.AdjustEstimate,
-                                 worklog.Description, worklog.Started);
+        return collab->AddWorklog(cfg, issueKey, worklog.TimeSpent, worklog.TimeRemaining, worklog.AdjustEstimate,
+                                  worklog.Description, worklog.Started);
     }
     case PendingActionKind::WatchAdd:
-        return collab.AddIssueWatcher(cfg, issueKey);
+        return collab->AddIssueWatcher(cfg, issueKey);
+    case PendingActionKind::AttachmentAdd:
+        return UploadStaged(*mutations, deps, backendKey, issueKey, payloadJson);
     }
     // Every kind returns above; this only satisfies compilers that cannot prove the switch exhaustive.
     return TrackerErrorInvalidRequest("Unknown action kind.");
 }
 
+void CollectFromAction(const PendingActionRecord& row, std::set<std::string>& out) {
+    pendingaction::AttachmentActionPayload attachment;
+    std::vector<std::string> awaited;
+    if (pendingaction::ParseAttachmentActionPayload(row.PayloadJson, attachment)) {
+        out.insert(attachment.StagedId);
+    } else if (pendingaction::ParseCommentAwaitStaged(row.PayloadJson, awaited)) {
+        out.insert(awaited.begin(), awaited.end());
+    }
+}
+
+void CollectFromCreate(const std::string& payload, std::set<std::string>& out) {
+    IssueDraft draft;
+    std::string error;
+    if (!IssueDraftHelpers::FromJson(payload, draft, error)) {
+        return; // such a row is archived, never sent
+    }
+    for (const StagedAttachment& file : draft.StagedAttachments) {
+        if (smatchet::staging::IsStagedId(file.StagedId)) {
+            out.insert(file.StagedId);
+        }
+    }
+}
+
 } // namespace
+
+namespace smatchet {
+namespace sync {
+
+bool CollectStagedReferences(ISyncCache& cache, std::set<std::string>& out) {
+    // A row can move while this runs: archived (pending to failed), restored (failed to pending), or a create's file
+    // given its own upload row before the create goes. Pending is read on both sides of failed, and creates before
+    // actions, so a row is seen on one side of its move.
+    const auto pendingCreates = [&]() {
+        for (const PendingCreate& row : cache.LoadPendingCreates()) {
+            CollectFromCreate(row.Payload, out);
+        }
+    };
+    const auto pendingActions = [&]() {
+        for (const PendingActionRecord& row : cache.LoadPendingActions()) {
+            CollectFromAction(row, out);
+        }
+    };
+    try {
+        pendingCreates();
+        for (const DeadPendingCreate& dead : cache.LoadDeadPendingCreates()) {
+            CollectFromCreate(dead.Payload, out);
+        }
+        pendingCreates();
+        pendingActions();
+        for (const DeadPendingAction& dead : cache.LoadDeadPendingActions()) {
+            CollectFromAction(dead.Row, out);
+        }
+        pendingActions();
+        return true;
+    } catch (const std::exception& ex) {
+        LOG_ERROR("CollectStagedReferences: reading the queues failed: %s", ex.what());
+        return false;
+    }
+}
+
+void RemoveStagedCopiesNoLongerNamed(ISyncCache* cache, IOfflineQueueDeps& deps,
+                                     const std::vector<std::string>& stagedIds) {
+    if (stagedIds.empty()) {
+        return;
+    }
+    std::set<std::string> named;
+    if (cache == nullptr || !CollectStagedReferences(*cache, named)) {
+        LOG_WARN("RemoveStagedCopiesNoLongerNamed: the queues could not be read; %zu staged file(s) left to the sweep",
+                 stagedIds.size());
+        return;
+    }
+    for (const std::string& id : stagedIds) {
+        if (named.count(id) == 0) {
+            deps.RemoveStagedAttachment(id);
+        }
+    }
+}
+
+} // namespace sync
+} // namespace smatchet
 
 PendingActionQueueService::PendingActionQueueService(IOfflineQueueDeps& deps)
     : deps_(deps), snapshot_("PendingActionQueueService", deps, [](ISyncCache& cache, PendingActionsSnapshot& next) {
@@ -106,15 +260,17 @@ PendingActionQueueService::SubmitOutcome PendingActionQueueService::SubmitOrQueu
     // Checked before queueing too: replay needs the same interface, so a row queued for a backend without it
     // would wait forever. `target.Backend` keeps the interface alive for the whole call.
     ITrackerCollaboration* const collab = target.Backend ? target.Backend->Collaboration() : nullptr;
-    if (collab == nullptr) {
-        out.Error = "Tracker backend does not support collaboration features.";
+    ITrackerIssueMutations* const mutations = target.Backend ? target.Backend->Mutations() : nullptr;
+    if (!CanSend(kind, collab, mutations)) {
+        out.Error = UnsupportedKindError(kind).Detail;
         return out;
     }
-    if (route == smatchet::offline::WriteRoute::QueueImmediately) {
+    if (route == smatchet::offline::WriteRoute::QueueImmediately || IsOffSiteUpload(kind, target.BackendKey)) {
         return Enqueue(kind, target.BackendKey, issueKey, payloadJson, PendingActionState::kPending);
     }
-    const TrackerError err = Dispatch(*collab, cfg, kind, issueKey, payloadJson);
+    const TrackerError err = Dispatch(collab, mutations, deps_, cfg, kind, target.BackendKey, issueKey, payloadJson);
     if (err.IsOk()) {
+        RemoveUploadedCopy(kind, payloadJson);
         out.K = SubmitOutcome::Kind::Sent;
         deps_.RequestDeferredLiveTrackerBackendSuccessNotify();
         return out;
@@ -186,6 +342,133 @@ PendingActionQueueService::Enqueue(PendingActionKind kind, const std::string& ba
     return out;
 }
 
+PendingActionQueueService::SubmitOutcome PendingActionQueueService::SubmitOrQueueCommentWithAttachments(
+    const PendingActionTarget& target, const std::string& issueKey, const std::string& body,
+    const std::vector<PendingAttachmentRef>& files, std::vector<AttachmentSubmitOutcome>* outPerFile) {
+    SubmitOutcome out;
+    std::vector<AttachmentSubmitOutcome> perFile(files.size());
+    for (std::size_t i = 0; i < files.size(); ++i) {
+        perFile[i].StagedId = files[i].StagedId;
+    }
+    const ScopeExit publish([&]() {
+        if (outPerFile != nullptr) {
+            *outPerFile = perFile;
+        }
+    });
+    // Checked before any file goes out, so a comment that can never be sent does not leave its files behind.
+    if (body.empty() || issueKey.empty()) {
+        out.Error = "Nothing to send (the action is incomplete).";
+        return out;
+    }
+    if (!target.Backend || target.Backend->Collaboration() == nullptr) {
+        out.Error = UnsupportedKindError(PendingActionKind::CommentAdd).Detail;
+        return out;
+    }
+    const std::int64_t nowSec = static_cast<std::int64_t>(std::time(nullptr));
+    std::vector<std::string> awaited;
+    bool networkFailure = false;
+    PendingActionTarget fileTarget = target;
+    for (std::size_t i = 0; i < files.size(); ++i) {
+        pendingaction::AttachmentActionPayload attachment;
+        attachment.StagedId = files[i].StagedId;
+        attachment.FileName = files[i].FileName;
+        attachment.SizeBytes = files[i].SizeBytes;
+        attachment.Sha256 = files[i].Sha256;
+        attachment.CreatedAtSec = nowSec;
+        const SubmitOutcome sent = SubmitOrQueue(PendingActionKind::AttachmentAdd, fileTarget, issueKey,
+                                                 pendingaction::BuildAttachmentActionPayload(attachment));
+        perFile[i].K = sent.K;
+        perFile[i].Error = sent.Error;
+        if (sent.K == SubmitOutcome::Kind::Failed) {
+            out.Error = files[i].FileName + ": " + sent.Error;
+            return out;
+        }
+        if (sent.K == SubmitOutcome::Kind::Queued) {
+            awaited.push_back(files[i].StagedId);
+            if (sent.QueuedAfterNetworkFailure) {
+                networkFailure = true;
+                fileTarget.Connectivity = TrackerConnectivityState::TransportDown; // no timeout per remaining file
+            }
+        }
+    }
+    const std::string payload = pendingaction::BuildCommentActionPayload(body, nowSec, awaited);
+    if (awaited.empty()) {
+        return SubmitOrQueue(PendingActionKind::CommentAdd, target, issueKey, payload);
+    }
+    out = Enqueue(PendingActionKind::CommentAdd, target.BackendKey, issueKey, payload, PendingActionState::kPending);
+    out.QueuedAfterNetworkFailure = networkFailure && out.K == SubmitOutcome::Kind::Queued;
+    return out;
+}
+
+CreateLeftoverOutcome PendingActionQueueService::QueueCreateLeftovers(const std::string& backendKey,
+                                                                      const std::string& issueKey,
+                                                                      const IssueCreateResult& result) {
+    CreateLeftoverOutcome outcome;
+    for (const AttachmentUploadLeftover& leftover : result.AttachmentLeftovers) {
+        StagedAttachment file = leftover.Attachment;
+        const auto lose = [&](const std::string& why) {
+            outcome.Lost.push_back(smatchet::attachments::SanitizeFileName(file.FileName));
+            LOG_WARN("PendingActionQueueService: an attachment of %s could not be kept for a retry: %s",
+                     issueKey.c_str(), why.c_str());
+        };
+        std::string error;
+        if (file.StagedId.empty() && !deps_.StageAttachmentFromPath(file, error)) {
+            lose(error);
+            continue;
+        }
+        pendingaction::AttachmentActionPayload attachment;
+        attachment.StagedId = file.StagedId;
+        attachment.FileName = file.FileName;
+        attachment.SizeBytes = file.SizeBytes;
+        attachment.Sha256 = file.Sha256;
+        // The start of the upload, not now: the check for a file that landed looks from this time on.
+        attachment.CreatedAtSec =
+            leftover.StartedAtSec > 0 ? leftover.StartedAtSec : static_cast<std::int64_t>(std::time(nullptr));
+        const std::string payload = pendingaction::BuildAttachmentActionPayload(attachment);
+        pendingaction::AttachmentActionPayload readBack;
+        if (!pendingaction::ParseAttachmentActionPayload(payload, readBack)) {
+            lose("its saved record is incomplete"); // replay, the wait rule and the sweep could not read the row
+            continue;
+        }
+        const char* state = pendingaction::StateAfterFailedSend(PendingActionKind::AttachmentAdd, leftover.Error);
+        const bool rejected = state[0] == '\0';
+        // A rejected file is parked until it is archived below, so no replay pass sends it.
+        const SubmitOutcome queued = Enqueue(PendingActionKind::AttachmentAdd, backendKey, issueKey, payload,
+                                             rejected ? PendingActionState::kNeedsReview : state);
+        if (queued.K != SubmitOutcome::Kind::Queued) {
+            lose(queued.Error);
+            continue;
+        }
+        if (!rejected) {
+            ++outcome.Queued;
+            continue;
+        }
+        ++(ArchiveRejectedUpload(queued.QueueId, leftover.Error) ? outcome.Rejected : outcome.NeedsReview);
+    }
+    return outcome;
+}
+
+bool PendingActionQueueService::ArchiveRejectedUpload(std::int64_t id, const TrackerError& refusal) {
+    const std::shared_ptr<ISyncCache> cache = deps_.CacheShared();
+    if (!cache) {
+        return false; // the row stays in `needs_review`, where the user can act on it
+    }
+    bool archived = false;
+    try {
+        // The archived state is where a restore resumes: send it, or check the tracker first when it may have landed.
+        cache->UpdatePendingAction(
+            id, refusal.ProvablyNotApplied() ? PendingActionState::kPending : PendingActionState::kAmbiguous, 0,
+            refusal.Detail);
+        cache->ArchivePendingAction(id, "upload_rejected", refusal.Detail);
+        archived = true;
+    } catch (const std::exception& ex) {
+        LOG_ERROR("PendingActionQueueService: archiving rejected attachment id=%lld failed: %s",
+                  static_cast<long long>(id), ex.what());
+    }
+    PublishSnapshot(*cache);
+    return archived;
+}
+
 void PendingActionQueueService::Tick() {
     const std::shared_ptr<ISyncCache> cache = deps_.CacheShared();
     if (!cache) {
@@ -201,17 +484,21 @@ void PendingActionQueueService::Tick() {
     const std::string backendKey = deps_.CacheBackendKey();
     const std::shared_ptr<const PendingActionsSnapshot> snap = Snapshot();
     const std::int64_t nowSec = static_cast<std::int64_t>(std::time(nullptr));
-    const std::int64_t leaseSec = ClaimLeaseSec();
-    if (backendKey.empty() ||
-        std::none_of(snap->Pending.begin(), snap->Pending.end(),
-                     [&](const PendingActionRecord& row) { return IsReplayable(row, backendKey, nowSec, leaseSec); })) {
-        return;
-    }
-    if (ConfigManager::Load().ReadOnlyMode) {
+    const ClaimLeases leases = CurrentClaimLeases();
+    if (backendKey.empty() || snap->Pending.empty()) {
         return;
     }
     const std::shared_ptr<ITrackerCollaboration> collab = deps_.CollaborationShared();
-    if (!collab) {
+    const std::shared_ptr<ITrackerIssueMutations> mutations = deps_.MutationsShared();
+    if (!collab && !mutations) {
+        return;
+    }
+    if (std::none_of(snap->Pending.begin(), snap->Pending.end(), [&](const PendingActionRecord& row) {
+            return IsReplayable(row, backendKey, nowSec, leases) && BackendCanSend(row, collab.get(), mutations.get());
+        })) {
+        return;
+    }
+    if (ConfigManager::Load().ReadOnlyMode) {
         return;
     }
     {
@@ -222,7 +509,7 @@ void PendingActionQueueService::Tick() {
         replayInFlight_ = true;
     }
     try {
-        deps_.LaunchBackgroundTask([this, cache, collab, backendKey]() {
+        deps_.LaunchBackgroundTask([this, cache, collab, mutations, backendKey]() {
             std::chrono::seconds nextDelay = kReplayBackoff;
             // Clears the in-flight latch on every exit, a throw included, so replay can never stop.
             ScopeExit endPass([this, &nextDelay]() {
@@ -231,7 +518,10 @@ void PendingActionQueueService::Tick() {
                 nextReplayAt_ = nextAt;
                 replayInFlight_ = false;
             });
-            nextDelay = RunReplayPass(*cache, *collab, backendKey);
+            SendInterfaces send;
+            send.Collab = collab.get();
+            send.Mutations = mutations.get();
+            nextDelay = RunReplayPass(*cache, send, backendKey);
         });
     } catch (const std::exception& ex) {
         LOG_WARN("PendingActionQueueService: could not start a replay pass: %s", ex.what());
@@ -258,7 +548,7 @@ void PendingActionQueueService::RestartReplayTimersNow(std::chrono::steady_clock
     nextReplayAt_ = now;
 }
 
-std::chrono::seconds PendingActionQueueService::RunReplayPass(ISyncCache& cache, ITrackerCollaboration& collab,
+std::chrono::seconds PendingActionQueueService::RunReplayPass(ISyncCache& cache, const SendInterfaces& send,
                                                               const std::string& backendKey) {
     std::vector<PendingActionRecord> rows;
     try {
@@ -270,17 +560,22 @@ std::chrono::seconds PendingActionQueueService::RunReplayPass(ISyncCache& cache,
     const TrackerConfig cfg = ConfigManager::Load();
     ReplayTally tally;
     const std::int64_t nowSec = static_cast<std::int64_t>(std::time(nullptr));
-    const std::int64_t leaseSec = ClaimLeaseSec();
-    LOG_TRACE("cache.queue: action replay pass: %zu row(s) loaded, key='%s', lease=%lld s", rows.size(),
-              backendKey.c_str(), static_cast<long long>(leaseSec));
+    const ClaimLeases leases = CurrentClaimLeases();
+    LOG_TRACE("cache.queue: action replay pass: %zu row(s) loaded, key='%s', lease=%lld s (upload %lld s)", rows.size(),
+              backendKey.c_str(), static_cast<long long>(leases.ActionSec),
+              static_cast<long long>(leases.AttachmentSec));
     for (const PendingActionRecord& row : rows) {
-        if (!IsReplayable(row, backendKey, nowSec, leaseSec)) {
+        if (!IsReplayable(row, backendKey, nowSec, leases)) {
             continue;
         }
         LOG_TRACE("cache.queue: action replay id=%lld kind=%s issue=%s state=%s attempts=%d",
                   static_cast<long long>(row.Id), row.Kind.c_str(), row.IssueKey.c_str(), row.State.c_str(),
                   row.Attempts);
-        ReplayOne(cache, collab, cfg, row, tally);
+        if (WaitsForAttachments(cache, row)) {
+            LOG_TRACE("cache.queue: comment id=%lld waits for its attachments", static_cast<long long>(row.Id));
+            continue;
+        }
+        ReplayOne(cache, send, cfg, row, tally);
         if (tally.TransportDown) {
             break; // the tracker is unreachable: leave the rest untouched instead of spending their attempts
         }
@@ -293,15 +588,24 @@ std::chrono::seconds PendingActionQueueService::RunReplayPass(ISyncCache& cache,
         LOG_INFO("PendingActionQueueService: replay finished successes=%d failures=%d", tally.Successes,
                  tally.Failures);
     }
-    return tally.Failures > 0 && tally.Successes == 0 ? kReplayBackoff : kReplayDelay;
+    return (tally.Failures > 0 || tally.OffSite) && tally.Successes == 0 ? kReplayBackoff : kReplayDelay;
 }
 
-void PendingActionQueueService::ReplayOne(ISyncCache& cache, ITrackerCollaboration& collab, const TrackerConfig& cfg,
+void PendingActionQueueService::ReplayOne(ISyncCache& cache, const SendInterfaces& send, const TrackerConfig& cfg,
                                           const PendingActionRecord& row, ReplayTally& tally) {
     PendingActionKind kind;
     if (!ParsePendingActionKind(row.Kind, kind)) {
         Archive(cache, row, "unknown_kind", "Unknown action kind '" + row.Kind + "'.");
         ++tally.Failures;
+        return;
+    }
+    if (!CanSend(kind, send.Collab, send.Mutations)) {
+        return; // this backend cannot send it now; the row stays, no attempt spent
+    }
+    if (IsOffSiteUpload(kind, row.BackendKey)) {
+        LOG_TRACE("cache.queue: attachment id=%lld belongs to another Jira site; left queued",
+                  static_cast<long long>(row.Id));
+        tally.OffSite = true;
         return;
     }
     if (OfflineQueueReplayPolicy::ShouldArchive(row.Attempts)) {
@@ -336,17 +640,15 @@ void PendingActionQueueService::ReplayOne(ISyncCache& cache, ITrackerCollaborati
         // A worklog cannot be matched reliably on the tracker, so it is never resent blind.
         LOG_TRACE("cache.queue: action id=%lld is ambiguous (%s): a worklog goes to review",
                   static_cast<long long>(row.Id), row.State.c_str());
-        try {
-            cache.UpdatePendingAction(row.Id, PendingActionState::kNeedsReview, row.Attempts,
-                                      "Sent, but the response was lost. Check the issue before sending it again.");
-        } catch (const std::exception& ex) {
-            LOG_ERROR("PendingActionQueueService: marking id=%lld for review failed: %s",
-                      static_cast<long long>(row.Id), ex.what());
-            ++tally.Failures;
-        }
+        MoveToReview(cache, row, "Sent, but the response was lost. Check the issue before sending it again.", tally);
         return;
     }
-    if (maybeSent && kind == PendingActionKind::CommentAdd && ResolveAmbiguousComment(cache, collab, row, tally)) {
+    if (maybeSent && kind == PendingActionKind::CommentAdd &&
+        ResolveAmbiguousComment(cache, *send.Collab, row, tally)) {
+        return;
+    }
+    if (maybeSent && kind == PendingActionKind::AttachmentAdd &&
+        ResolveAmbiguousAttachment(cache, *send.Mutations, row, tally)) {
         return;
     }
     // Claim the stored row before sending. The compare-and-set skips a row discarded or changed since
@@ -371,7 +673,8 @@ void PendingActionQueueService::ReplayOne(ISyncCache& cache, ITrackerCollaborati
     }
     LOG_TRACE("cache.queue: action id=%lld claimed (%s); sending", static_cast<long long>(row.Id),
               alreadyClaimed ? "expired claim taken over" : "claimed now");
-    const TrackerError err = Dispatch(collab, cfg, kind, row.IssueKey, row.PayloadJson);
+    const TrackerError err =
+        Dispatch(send.Collab, send.Mutations, deps_, cfg, kind, row.BackendKey, row.IssueKey, row.PayloadJson);
     LOG_TRACE("cache.queue: action id=%lld send %s", static_cast<long long>(row.Id), err.IsOk() ? "ok" : "failed");
     BackendAuditTrail::AppendResult("offline_replay_action", "offline_action_replay", row.IssueKey,
                                     std::to_string(row.Id), err.IsOk(), err.Detail, AuditExtra(row));
@@ -386,6 +689,52 @@ void PendingActionQueueService::ReplayOne(ISyncCache& cache, ITrackerCollaborati
         // The row stays `sending`, so the next pass checks the tracker rather than sending again.
         LOG_ERROR("PendingActionQueueService: removing sent id=%lld failed: %s", static_cast<long long>(row.Id),
                   ex.what());
+        return;
+    }
+    RemoveUploadedCopy(kind, row.PayloadJson); // only now: a row that is still stored may need the file again
+}
+
+void PendingActionQueueService::MoveToReview(ISyncCache& cache, const PendingActionRecord& row, const std::string& why,
+                                             ReplayTally& tally) {
+    try {
+        cache.UpdatePendingAction(row.Id, PendingActionState::kNeedsReview, row.Attempts, why);
+    } catch (const std::exception& ex) {
+        LOG_ERROR("PendingActionQueueService: marking id=%lld for review failed: %s", static_cast<long long>(row.Id),
+                  ex.what());
+        ++tally.Failures;
+    }
+}
+
+void PendingActionQueueService::RemoveUploadedCopy(PendingActionKind kind, const std::string& payloadJson) {
+    // A comment that waited on files names their copies until it is sent, so the copies an upload left behind go
+    // with the comment's row.
+    pendingaction::AttachmentActionPayload attachment;
+    std::vector<std::string> ids;
+    if (kind == PendingActionKind::AttachmentAdd &&
+        pendingaction::ParseAttachmentActionPayload(payloadJson, attachment)) {
+        ids.push_back(attachment.StagedId);
+    } else if (kind == PendingActionKind::CommentAdd) {
+        pendingaction::ParseCommentAwaitStaged(payloadJson, ids);
+    }
+    if (!ids.empty()) {
+        const std::shared_ptr<ISyncCache> cache = deps_.CacheShared();
+        smatchet::sync::RemoveStagedCopiesNoLongerNamed(cache.get(), deps_, ids);
+    }
+}
+
+bool PendingActionQueueService::WaitsForAttachments(ISyncCache& cache, const PendingActionRecord& row) {
+    std::vector<std::string> awaited;
+    if (row.Kind != PendingActionKindWire(PendingActionKind::CommentAdd) ||
+        !pendingaction::ParseCommentAwaitStaged(row.PayloadJson, awaited) || awaited.empty()) {
+        return false;
+    }
+    try {
+        // Read again, not the list the pass started with: an earlier row of this pass may have been the file.
+        return pendingaction::CommentWaitsForAttachments(awaited, cache.LoadPendingActions(), row.BackendKey);
+    } catch (const std::exception& ex) {
+        LOG_ERROR("PendingActionQueueService: checking the attachments of id=%lld failed: %s",
+                  static_cast<long long>(row.Id), ex.what());
+        return true;
     }
 }
 
@@ -413,28 +762,80 @@ bool PendingActionQueueService::ResolveAmbiguousComment(ISyncCache& cache, ITrac
     if (!alreadyPosted) {
         return false;
     }
+    if (RetireAlreadyApplied(cache, row, tally)) {
+        RemoveUploadedCopy(PendingActionKind::CommentAdd, row.PayloadJson); // the files it waited on
+    }
+    return true;
+}
+
+bool PendingActionQueueService::ResolveAmbiguousAttachment(ISyncCache& cache, ITrackerIssueMutations& mutations,
+                                                           const PendingActionRecord& row, ReplayTally& tally) {
+    pendingaction::AttachmentActionPayload attachment;
+    if (!pendingaction::ParseAttachmentActionPayload(row.PayloadJson, attachment)) {
+        return false; // the send path archives an unreadable payload
+    }
+    if (attachment.CreatedAtSec <= 0) {
+        // With no start time any older file of that name and size would count as this one.
+        MoveToReview(cache, row, "Sent, but the response was lost. Check the issue before sending it again.", tally);
+        return true;
+    }
+    const Result<std::vector<TrackerIssueAttachment>, TrackerError> listed =
+        mutations.ListIssueAttachments(row.IssueKey);
+    if (IsOffSiteUpload(PendingActionKind::AttachmentAdd, row.BackendKey)) {
+        // The list may be the other site's, so it proves nothing. The row stays as it is for a later pass.
+        tally.OffSite = true;
+        return true;
+    }
+    if (!listed.has_value()) {
+        const TrackerError& err = listed.error();
+        if (err.Kind == TrackerErrorKind::InvalidRequest) {
+            // The tracker cannot answer the question, so nothing ever proves a resend safe.
+            MoveToReview(cache, row, "Sent, but the response was lost. Check the issue before sending it again.",
+                         tally);
+        } else {
+            RecordFailure(cache, row, err, pendingaction::StateAfterFailedDedupeCheck(err), tally);
+        }
+        return true;
+    }
+    const bool landed = pendingaction::AttachmentAlreadyUploaded(listed.value(), attachment);
+    LOG_TRACE("cache.queue: ambiguous attachment id=%lld on %s: %s among %zu tracker attachment(s)",
+              static_cast<long long>(row.Id), row.IssueKey.c_str(), landed ? "found" : "not found",
+              listed.value().size());
+    if (!landed) {
+        return false;
+    }
+    if (RetireAlreadyApplied(cache, row, tally)) {
+        smatchet::sync::RemoveStagedCopiesNoLongerNamed(&cache, deps_, {attachment.StagedId});
+    }
+    return true;
+}
+
+bool PendingActionQueueService::RetireAlreadyApplied(ISyncCache& cache, const PendingActionRecord& row,
+                                                     ReplayTally& tally) {
     try {
         cache.DeletePendingAction(row.Id);
     } catch (const std::exception& ex) {
-        LOG_ERROR("PendingActionQueueService: removing already-posted id=%lld failed: %s",
-                  static_cast<long long>(row.Id), ex.what());
+        LOG_ERROR("PendingActionQueueService: removing already-sent id=%lld failed: %s", static_cast<long long>(row.Id),
+                  ex.what());
         ++tally.Failures;
-        return true;
+        return false;
     }
     ++tally.Successes;
     nlohmann::json extra = AuditExtra(row);
     extra["dedup"] = true;
     BackendAuditTrail::AppendResult("offline_replay_action", "offline_action_replay", row.IssueKey,
                                     std::to_string(row.Id), true, std::string(), extra);
-    LOG_INFO("PendingActionQueueService: comment id=%lld on %s had already been posted; not sending it again",
-             static_cast<long long>(row.Id), row.IssueKey.c_str());
+    LOG_INFO("PendingActionQueueService: %s id=%lld on %s had already reached the tracker; not sending it again",
+             row.Kind.c_str(), static_cast<long long>(row.Id), row.IssueKey.c_str());
     return true;
 }
 
 void PendingActionQueueService::RecordFailure(ISyncCache& cache, const PendingActionRecord& row,
                                               const TrackerError& error, const char* retryState, ReplayTally& tally) {
     ++tally.Failures;
-    if (error.IsTransport()) {
+    // A cancel means the app is closing: like a lost connection, it ends the pass.
+    const bool cancelled = error.Kind == TrackerErrorKind::Cancelled;
+    if (error.IsTransport() || cancelled) {
         tally.TransportDown = true;
     }
     if (retryState[0] == '\0') {
@@ -455,7 +856,7 @@ void PendingActionQueueService::RecordFailure(ISyncCache& cache, const PendingAc
         Archive(cache, row, "replay_rejected", error.Detail);
         return;
     }
-    const int attempts = row.Attempts + 1;
+    const int attempts = cancelled ? row.Attempts : row.Attempts + 1;
     try {
         cache.UpdatePendingAction(row.Id, retryState, attempts, error.Detail);
     } catch (const std::exception& ex) {

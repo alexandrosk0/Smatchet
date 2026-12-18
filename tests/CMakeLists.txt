@@ -365,6 +365,7 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         # The attachment staging store (input-ux-w3-attachments-drop-paste S2): its POSIX no-follow branches.
         "${CMAKE_SOURCE_DIR}/Source/Core/src/AttachmentStagingPure.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/AttachmentStagingStore.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/AttachmentStagingTickets.cpp"
         # --- ConnectivityMonitorService (AppController god-object decomposition Phase 3): the
         #     tracker connectivity-probe FSM. UI-thread-only by contract (no mutex) but it owns the
         #     ONE cross-thread handle in the service — the std::async reachability probe future.
@@ -485,6 +486,7 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         Core/AttachmentDiskCache.test.cpp
         Core/AttachmentStagingPure.test.cpp
         Core/AttachmentStagingStore.test.cpp
+        Core/AttachmentStagingTickets.test.cpp
         Core/CappedBodyAccumulator.test.cpp
         # The cold-start timeline marks (set once, ordered spans, missing marks); a cross-thread race case runs here.
         Core/StartupTimeline.test.cpp
@@ -1186,6 +1188,9 @@ add_executable(SmatchetTests
     # Key-cell "Copy N selected rows as CSV": row -> ticket-index mapping + RFC 4180 line join
     # (GridCopyPure.h) and CsvEscapeField (StringUtil.h). Header-only; no extra production .cpp.
     Core/GridCopyPure.test.cpp
+    # Rows a grid gesture acts on: the range's member rows and the bulk-edit menu's rows (Ui/GridSelectionRowsPure.h).
+    # Header-only; no extra production .cpp.
+    Core/GridSelectionRowsPure.test.cpp
     # Grid cell-cursor math (Ui/GridCursorPure.h), header-only; no extra production .cpp.
     Core/GridCursorPure.test.cpp
     # Grid undo history (Ui/GridUndoPure.h), header-only; no extra production .cpp.
@@ -1265,6 +1270,7 @@ add_executable(SmatchetTests
     Core/OfflineFieldConflictPolicy.test.cpp
     Core/ConfigManager.test.cpp
     Core/DescriptionTemplatePure.test.cpp
+    Core/ComposerMentionPure.test.cpp
     Core/JiraBackendInstancesPure.test.cpp
     Core/CacheBackendKeyPure.test.cpp
     # TestEnvGuard extras persist. Same contract as ConfigManager.test.cpp and
@@ -1602,6 +1608,8 @@ add_executable(SmatchetTests
     # input-ux-w3-attachments-drop-paste S2 — staging store decisions + file work.
     Core/AttachmentStagingPure.test.cpp
     Core/AttachmentStagingStore.test.cpp
+    # S5 — the staging tickets behind IAppAttachmentStaging.
+    Core/AttachmentStagingTickets.test.cpp
     Core/CappedBodyAccumulator.test.cpp
     Core/StartupTimeline.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/StartupTimeline.cpp"
@@ -1892,6 +1900,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/AttachmentUncachedStore.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/AttachmentStagingPure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/AttachmentStagingStore.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/AttachmentStagingTickets.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerHttpUtils.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerHttpPure.cpp"
     # Slice D of docs/plans/http-fault-injection.md — the retry+classify engine
@@ -2212,6 +2221,11 @@ add_executable(SmatchetTests
     # report, min-1 invariant, "+" duplicate, cross-backend view self-repair gate).
     # The _detail TU is ImGui-free (mirrors SmatchetGridHeaderUi_detail.cpp).
     Core/GridPaneRequests.test.cpp
+    # INPUT_UX_AUDIT.md #143-#146 — the tab-key dispatch rules (Ui/PaneKeysPure.h, header-only) and the
+    # closed-pane reopen stack (the _detail TU above).
+    Core/PaneKeysPure.test.cpp
+    # INPUT_UX_AUDIT.md #147-#151, #157 — the app-wide action keys' dispatch rules (Ui/ActionKeysPure.h, header-only).
+    Core/ActionKeysPure.test.cpp
     # pane-backend-picker Slice 1 — PaneAddRequest struct + ApplyPaneAddAndCloseRequestsCore
     # extended for cross-backend: ResolveNewPaneView resolution order + cross-backend
     # branch (no snapshot inherit). The _detail TU is already linked above.
@@ -2727,6 +2741,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/AppControllerFieldCatalog.posix.test.cpp
         # A Jira site switch re-arms every pane still on the previous Jira site to sync on the new one (#2446).
         Core/AppControllerJiraSiteSwitch.posix.test.cpp
+        # The mention popup's people search never reaches, or credits its answer to, another site than the latched one.
+        Core/AppControllerPaneBoundSearch.posix.test.cpp
         # File-backed by design (named in .coderabbit.yaml's test rules): the cache recreate deletes and reopens
         # the database file, so this TU opens a real file inside the test env's temp directory.
         Core/AppControllerCacheRecreate.posix.test.cpp

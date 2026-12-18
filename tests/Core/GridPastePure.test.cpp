@@ -14,6 +14,7 @@ using smatchet::grid::paste::CanRestore;
 using smatchet::grid::paste::ClearVerdict;
 using smatchet::grid::paste::CopyRecord;
 using smatchet::grid::paste::ExactAt;
+using smatchet::grid::paste::IsBulkFreeValueField;
 using smatchet::grid::paste::IsFreeValueField;
 using smatchet::grid::paste::IsOwnCopy;
 using smatchet::grid::paste::PasteValueInput;
@@ -299,6 +300,65 @@ TEST_CASE("ResolveCellText: a duration is read the tolerant way and written in i
     CHECK_FALSE(ok);
     CHECK(Resolve(estimate, In(""), &ok) == Values{""}); // clears the estimate
     CHECK(ok);
+}
+
+TEST_CASE("IsBulkFreeValueField: typed bulk edit takes date, date-time, text, number and duration fields") {
+    TrackerField date;
+    date.Id = "duedate";
+    date.Type = "date";
+    date.Family = TrackerFieldFamily::Date;
+    CHECK(IsBulkFreeValueField(date));
+    TrackerField dateTime = date;
+    dateTime.Id = "customfield_10020";
+    dateTime.Type = "datetime";
+    CHECK(IsBulkFreeValueField(dateTime));
+    CHECK(IsBulkFreeValueField(TextField()));
+    TrackerField number;
+    number.Id = "customfield_10030";
+    number.Family = TrackerFieldFamily::Number;
+    CHECK(IsBulkFreeValueField(number));
+    TrackerField duration;
+    duration.Id = "timeoriginalestimate";
+    CHECK(IsBulkFreeValueField(duration));
+}
+
+TEST_CASE("IsBulkFreeValueField: leaves out read-only, rich text and choice fields") {
+    TrackerField readOnly = TextField();
+    readOnly.ReadOnly = true;
+    CHECK_FALSE(IsBulkFreeValueField(readOnly));
+    TrackerField description = TextField();
+    description.Id = "description";
+    CHECK_FALSE(IsBulkFreeValueField(description));
+    TrackerField withOptions = TextField();
+    TrackerFieldOption option;
+    option.Id = "1";
+    option.Value = "One";
+    withOptions.AllowedValueOptions.push_back(option);
+    CHECK_FALSE(IsBulkFreeValueField(withOptions)); // a choice field takes the picker
+    CHECK_FALSE(IsBulkFreeValueField(PriorityField()));
+    TrackerField cascading;
+    cascading.Id = "customfield_10040";
+    cascading.Family = TrackerFieldFamily::CascadingSelect;
+    CHECK_FALSE(IsBulkFreeValueField(cascading));
+}
+
+TEST_CASE("ResolveCellText: a date-time keeps each row's own time of day") {
+    TrackerField dateTime;
+    dateTime.Id = "customfield_10020";
+    dateTime.Type = "datetime";
+    dateTime.Family = TrackerFieldFamily::DateTime;
+    PasteValueInput a;
+    a.Text = "2026-12-01";
+    a.Current = "2026-11-01T08:00:00.000+0000";
+    PasteValueInput b = a;
+    b.Current = "2026-11-02T17:30:00.000+0000";
+    Values outA;
+    Values outB;
+    REQUIRE(ResolveCellText(dateTime, a, Today(), outA));
+    REQUIRE(ResolveCellText(dateTime, b, Today(), outB));
+    REQUIRE(outA.size() == 1);
+    REQUIRE(outB.size() == 1);
+    CHECK(outA.front() != outB.front());
 }
 
 TEST_CASE("ResolveCellClear: an emptiable field queues what its editor queues for no value") {

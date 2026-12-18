@@ -121,6 +121,7 @@ class AiAssistantController;
 #include "Interfaces/IAppOfflineQueue.h"
 #include "Interfaces/IAppPendingActions.h"
 #include "Interfaces/IAppMeta.h"
+#include "Interfaces/IAppAttachmentStaging.h"
 #include "Interfaces/IAppAttachments.h"
 #include "Interfaces/IAppScenarios.h"
 #include "Interfaces/IAppUsers.h"
@@ -137,6 +138,7 @@ class ITrackerBackendFactory;
 class ILookupCache;
 class ISyncCache;
 namespace smatchet {
+class IClipboardAttachmentSource;
 class LeftViewHistoryService;
 struct LeftViewCapture;
 struct LeftViewRecord;
@@ -192,7 +194,8 @@ class AppController : public IAppThreading,
                       public IAppScenarioHost,
                       public IAppSync,
                       public IAppFields,
-                      public IAppPendingActions {
+                      public IAppPendingActions,
+                      public IAppAttachmentStaging {
     /// `GridContextDepsAdapter` implements `IOfflineQueueDeps` + `ITicketSyncDeps` against
     /// this AppController + one `GridLiveContext` and forwards every method either to the
     /// per-context state (`Backend`, `ActiveTickets*`) or to AppController-shared state
@@ -679,6 +682,18 @@ class AppController : public IAppThreading,
                                       std::string* outError = nullptr, bool* outFellBackToUrl = nullptr);
     bool DownloadAttachmentForPreview(const std::string& url, const std::string& filename, const std::string& mimeType,
                                       std::string* outError) override; // default (=nullptr) lives on IAppAttachments
+
+    // ---- IAppAttachmentStaging (AppController_Attachments.cpp): tickets over the staging store ----
+    std::uint64_t StageFilesAsync(const std::vector<std::string>& sourcePathsUtf8,
+                                  smatchet::staging::StageOrigin origin) override;
+    std::uint64_t StageClipboardAsync() override;
+    bool PollStaged(std::uint64_t ticket, std::vector<StagedAttachmentEvent>& out) override;
+    std::uint64_t ResolveStagedAsync(const std::vector<std::string>& stagedIds) override;
+    void DiscardStaged(const std::vector<std::string>& stagedIds) override;
+    smatchet::ClipboardAttachmentProbe ProbeClipboard() const override;
+    bool FocusedBackendSupportsAttachments() const override;
+    /// Tests: read the clipboard through `source` instead of the platform's.
+    void SetClipboardAttachmentSourceForTests(std::unique_ptr<smatchet::IClipboardAttachmentSource> source);
     std::string GetAppVersion() const override;
     std::string GetGitHubReleaseRepo() const override;
     AppUpdateInfo CheckForAppUpdate(bool includePrerelease) const override; // default (=false) lives on IAppMeta
@@ -1236,6 +1251,10 @@ class AppController : public IAppThreading,
     PendingActionTarget LatchPendingActionTargetForPane(const std::string& paneId) const override;
     PendingActionSubmitResult SubmitOrQueueComment(const PendingActionTarget& target, const std::string& issueKey,
                                                    const std::string& body) override;
+    PendingActionSubmitResult
+    SubmitOrQueueCommentWithAttachments(const PendingActionTarget& target, const std::string& issueKey,
+                                        const std::string& body, const std::vector<PendingAttachmentRef>& files,
+                                        std::vector<AttachmentSubmitOutcome>* outPerFile) override;
     PendingActionSubmitResult SubmitOrQueueWorklog(const PendingActionTarget& target, const std::string& issueId,
                                                    const std::string& timeSpent, const std::string& timeRemaining,
                                                    const std::string& adjustEstimate,
@@ -1439,6 +1458,14 @@ class AppController : public IAppThreading,
     /// SearchUsersByQuery with the error kind kept (Transport when the tracker is unreachable), so a lookup can
     /// say "offline" instead of "no such user" (Quality Pillar 6). Blocks on the network: workers only.
     Result<std::vector<TrackerUser>, TrackerError> SearchUsersByQueryTyped(const std::string& query) const;
+    /// SearchUsersByQueryTyped bound to one pane: the focused pane is latched once and the search is refused
+    /// (InvalidRequest, no request sent) unless its cache backend key equals `expectedCacheBackendKey` — the key
+    /// the caller latched when it opened, and unless the configuration still names that Jira site. A focus change or
+    /// a site switch between keystroke and send must not answer with another site's account ids, since a wrong id in
+    /// a mention notifies the wrong person. Blocks on the network: workers only.
+    Result<std::vector<TrackerUser>, TrackerError>
+    SearchUsersForBackendTyped(const std::string& expectedCacheBackendKey, const std::string& query) const;
+    bool FocusedBackendSupportsMentions() const override;
     Result<std::vector<TrackerUser>> FetchUsersByAccountIds(const std::vector<std::string>& accountIds) const override;
 
     /// issue-comments PR-A — off-UI read wrapper around
@@ -1761,6 +1788,12 @@ class AppController : public IAppThreading,
     /// CreateIssueAsync / CreateOrQueueIssueAsync body; `queueOnNetworkFailure` selects the latter.
     std::future<IssueCreateResult> LaunchIssueCreate_(const IssueDraft& draft, smatchet::ui::CancelToken cancel,
                                                       bool queueOnNetworkFailure);
+    /// Makes the staging tickets and the platform clipboard source, once, right after the staging store.
+    void InitAttachmentStagingTickets_();
+    /// Runs `submit` on the pending-action service ("still starting" without one) and asks for a connectivity probe
+    /// when it queued after a network failure.
+    PendingActionSubmitResult
+    SubmitThroughPendingActions_(const std::function<PendingActionSubmitResult(PendingActionQueueService&)>& submit);
     /// UpdateTicket's body for `ctx`, gated on `capturedGeneration` (the #1081 capture-then-check). Patches
     /// the row in memory at once and queues the SQLite save (then the saved row's apply to the grid) on `ticketSaves_`.
     void UpdateTicketInContext_(GridLiveContext& ctx, std::uint64_t capturedGeneration, const CachedTicket& ticket);
@@ -2379,6 +2412,11 @@ class AppController : public IAppThreading,
     Result<T, TrackerError>
     callFocusedCollaboration_(const char* what, const std::string& subject,
                               const std::function<Result<T, TrackerError>(ITrackerCollaboration&)>& call) const;
+    /// callFocusedCollaboration_ on an already-latched pane context (the backend is latched from `ctx`).
+    template <typename T>
+    Result<T, TrackerError>
+    callCollaborationOn_(const GridLiveContext& ctx, const char* what, const std::string& subject,
+                         const std::function<Result<T, TrackerError>(ITrackerCollaboration&)>& call) const;
     // Kept as a delegator: the adapter's ITicketSyncDeps::PushOfflineReplayTimersDuringTransportOutage
     // override forwards here, and AppController routes it on into the connectivity service (which adds
     // the transport-down delay + the null-queue-guarded deps push).

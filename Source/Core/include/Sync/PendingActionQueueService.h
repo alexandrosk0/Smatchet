@@ -1,12 +1,12 @@
 #pragma once
 
 // PendingActionQueueService — the offline queue for tracker actions other than issue creates and
-// field edits (Quality Pillar 6): comments, worklogs and watching an issue. One generic queue keyed by
-// kind (PendingActionTypes.h) in the pending_actions tables, next to OfflineQueueService's create /
-// field-edit queues and driven the same way: a write made while the tracker is unreachable is saved
-// at once and replayed on reconnect; online, a failed send that the tracker may still accept is saved
-// too. Replay is exactly-once where the tracker lets us check: a comment whose send was interrupted
-// is looked up before it is sent again (PendingActionPolicyPure.h).
+// field edits (Quality Pillar 6): comments, worklogs, watching an issue and attachment uploads. One generic queue keyed
+// by kind (PendingActionTypes.h) in the pending_actions tables, next to OfflineQueueService's create / field-edit
+// queues and driven the same way: a write made while the tracker is unreachable is saved at once and replayed on
+// reconnect; online, a failed send that the tracker may still accept is saved too. Replay is exactly-once where the
+// tracker lets us check: a comment whose send was interrupted is looked up before it is sent again
+// (PendingActionPolicyPure.h).
 //
 // Threads: SubmitOrQueue runs on the caller's worker. Tick and the timer calls run on the UI thread.
 // Replay and every SQLite read or write run on workers launched through IOfflineQueueDeps. The UI
@@ -23,14 +23,35 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
 class IOfflineQueueDeps;
 class ISyncCache;
 class ITrackerCollaboration;
+class ITrackerIssueMutations;
+struct CreateLeftoverOutcome;
+struct IssueCreateResult;
 struct TrackerConfig;
 struct TrackerError;
+
+namespace smatchet {
+namespace sync {
+/// Adds to `out` every staged id a queued or failed create, attachment upload or comment still refers to
+/// (pending_creates, pending_actions and both failed tables). Worker only: reads SQLite. False when a table could
+/// not be read; the set is then incomplete and must not be used to delete anything.
+bool CollectStagedReferences(ISyncCache& cache, std::set<std::string>& out);
+
+/// Worker only. Delete each copy in `stagedIds` that no queued or failed row names any more. A draft queued twice
+/// names one copy in two rows, so the row that used a copy cannot delete it alone. Call after the caller's own row is
+/// gone. When the rows cannot be read nothing is deleted; the startup sweep removes the copies later. Unlike the sweep
+/// (AppController::Impl::CollectStagedReferences) it does not check which cache file this is: it only removes ids its
+/// caller just used, which are random and named by no other user-data folder.
+void RemoveStagedCopiesNoLongerNamed(ISyncCache* cache, IOfflineQueueDeps& deps,
+                                     const std::vector<std::string>& stagedIds);
+} // namespace sync
+} // namespace smatchet
 
 class PendingActionQueueService {
   public:
@@ -48,6 +69,20 @@ class PendingActionQueueService {
     /// send returns Failed with the tracker's message.
     SubmitOutcome SubmitOrQueue(PendingActionKind kind, const PendingActionTarget& target, const std::string& issueKey,
                                 const std::string& payloadJson);
+
+    /// Worker; blocks on the network when online. Submits each file, then the comment. When a file had to be
+    /// queued the comment is queued too and waits for it, even while online. A file the tracker refuses stops
+    /// the call: the comment is not sent and the result names the file. `outPerFile` (may be null) gets one
+    /// entry per file, in order; a Sent or Queued file has been handed off and must not be submitted again.
+    SubmitOutcome SubmitOrQueueCommentWithAttachments(const PendingActionTarget& target, const std::string& issueKey,
+                                                      const std::string& body,
+                                                      const std::vector<PendingAttachmentRef>& files,
+                                                      std::vector<AttachmentSubmitOutcome>* outPerFile);
+
+    /// Worker. Queue the files a created issue did not get (`result.AttachmentLeftovers`). A file the tracker refused
+    /// is queued and archived at once (`upload_rejected`), so it shows in the failed list instead of disappearing.
+    CreateLeftoverOutcome QueueCreateLeftovers(const std::string& backendKey, const std::string& issueKey,
+                                               const IssueCreateResult& result);
 
     /// UI thread, every frame. Loads the snapshot once a cache exists, then — when the snapshot holds
     /// a row this context can replay and the replay timer has passed — launches one replay pass.
@@ -72,22 +107,42 @@ class PendingActionQueueService {
     void RequestSnapshotRefresh();
 
   private:
+    /// The tracker interfaces a pass sends through. Either may be null.
+    struct SendInterfaces {
+        ITrackerCollaboration* Collab = nullptr;
+        ITrackerIssueMutations* Mutations = nullptr;
+    };
     struct ReplayTally {
         int Successes = 0;
         int Failures = 0;
         bool TransportDown = false; ///< a send failed on the network: the pass stops there
+        bool OffSite = false;       ///< an upload was held because another Jira site is active
     };
 
     SubmitOutcome Enqueue(PendingActionKind kind, const std::string& backendKey, const std::string& issueKey,
                           const std::string& payloadJson, const char* state);
     /// One replay pass over this context's rows (worker). Returns the delay before the next pass.
-    std::chrono::seconds RunReplayPass(ISyncCache& cache, ITrackerCollaboration& collab, const std::string& backendKey);
-    void ReplayOne(ISyncCache& cache, ITrackerCollaboration& collab, const TrackerConfig& cfg,
+    std::chrono::seconds RunReplayPass(ISyncCache& cache, const SendInterfaces& send, const std::string& backendKey);
+    void ReplayOne(ISyncCache& cache, const SendInterfaces& send, const TrackerConfig& cfg,
                    const PendingActionRecord& row, ReplayTally& tally);
+    /// True when a queued comment must wait because a file it refers to is still being uploaded.
+    static bool WaitsForAttachments(ISyncCache& cache, const PendingActionRecord& row);
     /// An interrupted comment: true when it already reached the tracker and the row was retired, or
     /// when the check itself failed and was recorded; false when the comment should be sent now.
     bool ResolveAmbiguousComment(ISyncCache& cache, ITrackerCollaboration& collab, const PendingActionRecord& row,
                                  ReplayTally& tally);
+    /// An interrupted upload, the same contract; an upload that cannot be checked is moved to `needs_review`.
+    bool ResolveAmbiguousAttachment(ISyncCache& cache, ITrackerIssueMutations& mutations,
+                                    const PendingActionRecord& row, ReplayTally& tally);
+    /// The tracker already has this action: delete the row and audit it. False when the delete failed.
+    bool RetireAlreadyApplied(ISyncCache& cache, const PendingActionRecord& row, ReplayTally& tally);
+    /// Park a row for the user.
+    void MoveToReview(ISyncCache& cache, const PendingActionRecord& row, const std::string& why, ReplayTally& tally);
+    /// Move a just-queued upload the tracker had already refused to the failed list.
+    /// False when it could not be moved: the row is then still in the queue.
+    bool ArchiveRejectedUpload(std::int64_t id, const TrackerError& refusal);
+    /// Delete the staged copy of an upload whose row is gone; nothing for any other kind.
+    void RemoveUploadedCopy(PendingActionKind kind, const std::string& payloadJson);
     /// Record a failed send or check: archive when `retryState` is "" (final), else store it with one
     /// more attempt (archiving at the attempt cap).
     void RecordFailure(ISyncCache& cache, const PendingActionRecord& row, const TrackerError& error,

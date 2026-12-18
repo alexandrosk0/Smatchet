@@ -43,6 +43,7 @@
 #include "SmatchetToast.h"
 #include "SmatchetTheme.h"
 #include "Ui/SmatchetInput.h"
+#include "Ui/SmatchetPrefsSearchFocus.h"
 #include "Ui/SmatchetSecretInput.h"
 #include "Ui/SmatchetHotkeyCapture.h"
 #include "Ui/SmatchetInlineError.h"
@@ -158,6 +159,10 @@ PrefsOpenFocus s_prefsOpenFocus;
 int s_prefsSearchFocusRequestFrame = -1;
 constexpr int kPrefsSearchFocusFrames = 30;
 
+// The same request for the shortcut page's filter box (OpenShortcutEditor), with the same expiry.
+int s_shortcutFilterFocusRequestFrame = -1;
+bool s_shortcutFilterWantsCaret = false;
+
 // The search box's id as of its last draw. Lets the next frame tell, before the box draws, whether an Esc
 // was aimed at it: ImGui's nav cancel has usually taken the caret out by then.
 ImGuiID s_prefsSearchInputId = 0;
@@ -182,6 +187,30 @@ void FocusNextPrefsItem() {
 namespace smatchet {
 namespace ui {
 void RequestPrefsSearchFocus() { s_prefsSearchFocusRequestFrame = ::ImGui::GetFrameCount(); }
+void OpenShortcutEditor(UiDrawSession& d) {
+    d.showPreferences = true;
+    d.requestPreferencesFocus = true;
+    d.preferencesCategory = PreferencesCategory::Shortcuts;
+    // A settings search hides the page's filter box and narrows its table. F1 can come from inside that box.
+    SmatchetInput::ClearSearch(s_prefsSearchInputId, d.prefsSearchBuf);
+    s_shortcutFilterFocusRequestFrame = ::ImGui::GetFrameCount();
+    // Not in the mobile shell: focusing a text field there raises the on-screen keyboard.
+    s_shortcutFilterWantsCaret = d.effectiveUiMode != EffectiveUiMode::Mobile;
+}
+bool ShortcutFilterFocusPending() {
+    if (s_shortcutFilterFocusRequestFrame >= 0 &&
+        ::ImGui::GetFrameCount() - s_shortcutFilterFocusRequestFrame > kPrefsSearchFocusFrames) {
+        s_shortcutFilterFocusRequestFrame = -1; // the box never drew for it
+    }
+    return s_shortcutFilterFocusRequestFrame >= 0;
+}
+bool TakeShortcutFilterFocusRequest() {
+    if (!ShortcutFilterFocusPending() || ::ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup)) {
+        return false;
+    }
+    s_shortcutFilterFocusRequestFrame = -1;
+    return s_shortcutFilterWantsCaret;
+}
 #if defined(SMATCHET_BUILD_UI_TESTS)
 int PrefsSearchFirstMatchFocusCountForTest() { return s_prefsFirstMatchFocusCount; }
 #endif
@@ -194,6 +223,7 @@ void SmatchetUI::resetPreferencesWindowState(UiDrawSession& d) {
     // A query is about one visit: the next open starts on the full settings, not a stale filtered pane.
     d.prefsSearchBuf[0] = '\0';
     s_prefsSearchFocusRequestFrame = -1;
+    s_shortcutFilterFocusRequestFrame = -1;
     d.mcpPrefsSavedHintUntil = {};
     // Tracker "Test connection" verdict is close-scoped: reopening must not show a stale
     // "Connected" for credentials edited since. The generation bump makes any still-running
@@ -1757,6 +1787,9 @@ namespace {
 //   frame or the last one. A box that lost the caret that way writes its edited text back when it next
 //   draws, from ImGui's saved copy of the deactivated field; dropping that copy keeps the clear.
 bool DrawPrefsSearchBoxInput(UiDrawSession& d) {
+    if (smatchet::ui::ShortcutFilterFocusPending()) {
+        s_prefsOpenFocus = PrefsOpenFocus{}; // the shortcut filter wins over this open's own focus pick
+    }
     if (s_prefsSearchFocusRequestFrame >= 0) {
         if (ImGui::GetFrameCount() - s_prefsSearchFocusRequestFrame > kPrefsSearchFocusFrames) {
             s_prefsSearchFocusRequestFrame = -1; // the window never came up for it
@@ -2036,7 +2069,9 @@ void SmatchetUI::drawPreferencesWindow(AppController& app, UiDrawSession& d, boo
                                                   std::string(), ToastType::Success, 1500);
         } else {
             SmatchetToastManager::Instance().Push(
-                SmatchetLocalization::T("toast.prefs_nothing_to_save", "Nothing to save"), std::string(),
+                SmatchetLocalization::T("toast.prefs_nothing_to_save", "Nothing to save"),
+                SmatchetLocalization::T("toast.prefs_nothing_to_save.body",
+                                        "Settings save as soon as you change them."),
                 ToastType::Info, 1500);
         }
     }

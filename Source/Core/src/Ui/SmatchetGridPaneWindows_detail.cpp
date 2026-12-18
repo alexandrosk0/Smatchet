@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace SmatchetGridPaneWindows {
@@ -89,6 +90,12 @@ ApplyPaneAddAndCloseRequestsCore(std::vector<GridPane>& panes, std::string& focu
     for (size_t i = 0; i < panes.size();) {
         if (!panes[i].open && panes.size() > 1) {
             const bool wasFocused = (panes[i].id == focusedPaneId);
+            ClosedPaneDescriptor closed;
+            closed.backendKey = panes[i].backendKey;
+            closed.viewId = panes[i].viewId;
+            closed.title = panes[i].title;
+            closed.titleOverridden = panes[i].titleOverridden;
+            outcome.Closed.push_back(std::move(closed));
             panes.erase(panes.begin() + static_cast<std::ptrdiff_t>(i));
             if (wasFocused) {
                 focusedPaneId = panes.front().id;
@@ -147,6 +154,12 @@ ApplyPaneAddAndCloseRequestsCore(std::vector<GridPane>& panes, std::string& focu
                 dup.snapshotRevision = src->snapshotRevision;
             }
         }
+        if (!addRequest.targetTitle.empty()) {
+            // A reopened tab keeps the label the user gave it; without the flag the steady-state
+            // view-name sync would overwrite it on the first frame.
+            dup.title = addRequest.targetTitle;
+            dup.titleOverridden = true;
+        }
         outcome.CreatedPaneId = dup.id;
         panes.push_back(dup); // invalidates `src` — done reading it above
         focusedPaneId = panes.back().id;
@@ -156,6 +169,24 @@ ApplyPaneAddAndCloseRequestsCore(std::vector<GridPane>& panes, std::string& focu
     }
 
     return outcome;
+}
+
+void PushClosedPanes(std::vector<ClosedPaneDescriptor>& stack, const std::vector<ClosedPaneDescriptor>& closed) {
+    for (const ClosedPaneDescriptor& c : closed) {
+        stack.push_back(c);
+        if (stack.size() > kClosedPaneStackCap) {
+            stack.erase(stack.begin());
+        }
+    }
+}
+
+bool PopClosedPane(std::vector<ClosedPaneDescriptor>& stack, ClosedPaneDescriptor& out) {
+    if (stack.empty()) {
+        return false;
+    }
+    out = std::move(stack.back());
+    stack.pop_back();
+    return true;
 }
 
 bool PaneViewSelfRepairAllowed(const std::string& paneBackendKey, const std::string& cfgBackendKey) {

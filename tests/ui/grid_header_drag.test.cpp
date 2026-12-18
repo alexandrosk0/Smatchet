@@ -707,12 +707,178 @@ void RegisterGridHeaderRemoveColumnClickedPaneOnly(ImGuiTestEngine* engine) {
     };
 }
 
+// ---- Keyboard: columns (grid.column.*) and sort rules (grid.sort.edit) ------------------------
+
+// Presses `key` with `mods` already held, the way a person does (see gesture_keys.test.cpp).
+void PressHeld(ImGuiTestContext* ctx, ImGuiKeyChord mods, ImGuiKey key) {
+    ctx->KeyDown(mods);
+    ctx->Yield();
+    ctx->KeyPress(key);
+    ctx->Yield(2);
+    ctx->KeyUp(mods);
+    ctx->Yield();
+}
+
+// The fixture-backend grid, synced and with the keyboard. False when this run cannot drive it.
+bool ArmKeyboardGrid(ImGuiTestContext* ctx, AppController** outApp) {
+    AppController* app = SmatchetActiveUiTestAppController();
+    if (!SmatchetUiTestHasJiraFixture() || app == nullptr) {
+        ctx->LogInfo("SKIP: fixture backend absent or app not booted");
+        return false;
+    }
+    app->SyncWithBackend();
+    IM_CHECK_NO_RET(StepUntil(ctx, 600, [&] { return !app->IsSyncPendingOrActive(); }));
+    ctx->SetRef(kGridWindow);
+    const bool focused = FocusGrid(ctx);
+    IM_CHECK_NO_RET(focused);
+    *outApp = app;
+    return focused;
+}
+
+void CheckColumnKeys(ImGuiTestContext* ctx, AppController* app, const std::vector<std::string>& original) {
+    const std::string moved = original[1];
+    // A click on the first row's key cell makes it the active cell; Right steps onto the first movable column.
+    ImGuiTable* table = LiveTicketGrid();
+    const float rowY = HeaderRowY(*table) + ImGui::GetFrameHeight() * 1.5f;
+    ctx->MouseMoveToPos(ImVec2(ColumnCenterX(*table, 0), rowY));
+    ctx->MouseClick(ImGuiMouseButton_Left);
+    ctx->Yield(2);
+    ctx->KeyPress(ImGuiKey_RightArrow);
+    ctx->Yield(2);
+    const float width = WidthsByKey(*LiveTicketGrid())[moved];
+
+    const std::vector<std::string> swapped = SwapKeys(original, 1, 2);
+    PressHeld(ctx, ImGuiMod_Alt, ImGuiKey_RightArrow);
+    IM_CHECK_NO_RET(StepUntil(ctx, 60, [&] { return DrawnKeys() == swapped; }));
+    PressHeld(ctx, ImGuiMod_Alt, ImGuiKey_LeftArrow);
+    IM_CHECK_NO_RET(StepUntil(ctx, 60, [&] { return DrawnKeys() == original; }));
+    PressHeld(ctx, ImGuiMod_Alt, ImGuiKey_LeftArrow); // nothing moves before the frozen key column
+    IM_CHECK_NO_RET(DrawnKeys() == original);
+
+    PressHeld(ctx, ImGuiMod_Alt, ImGuiKey_Equal);
+    IM_CHECK_NO_RET(StepUntil(ctx, 60, [&] { return WidthsByKey(*LiveTicketGrid())[moved] > width + 1.0f; }));
+    PressHeld(ctx, ImGuiMod_Alt, ImGuiKey_Minus);
+    IM_CHECK_NO_RET(
+        StepUntil(ctx, 60, [&] { return std::fabs(WidthsByKey(*LiveTicketGrid())[moved] - width) <= 1.0f; }));
+
+    // The "column" arg names a column without the active cell; one the grid does not draw is refused.
+    IM_CHECK_NO_RET(!RunCommand(ctx, app, "grid.column.widen", {{"column", "field:no_such_field"}}).Ok);
+    IM_CHECK_NO_RET(RunCommand(ctx, app, "grid.column.move_right", {{"column", moved}}).Ok);
+    IM_CHECK_NO_RET(StepUntil(ctx, 60, [&] { return DrawnKeys() == swapped; }));
+    RestoreActiveViewColumns(ctx, app, original);
+    IM_CHECK_NO_RET(StepUntil(ctx, 120, [&] { return DrawnKeys() == original; }));
+}
+
+void RegisterGridColumnKeys(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "JiraDeterministic", "GridColumnKeys_MoveAndResize");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = nullptr;
+        WhisperBannerScope bannerScope;
+        if (!ArmKeyboardGrid(ctx, &app)) {
+            return;
+        }
+        const std::vector<std::string> original = DrawnKeys();
+        if (original.size() < 3) {
+            ctx->LogInfo("SKIP: fixture view has fewer than 3 columns (%d)", static_cast<int>(original.size()));
+            return;
+        }
+        CheckColumnKeys(ctx, app, original);
+    };
+}
+
+// The key of the column that sorts at `rank` (0 = first), "" when none does.
+std::string SortKeyAt(int rank) {
+    const ImGuiTable* table = LiveTicketGrid();
+    const std::vector<std::string>& keys = DrawnKeys();
+    for (int i = 0; table != nullptr && i < table->ColumnsCount && i < static_cast<int>(keys.size()); ++i) {
+        if (table->Columns[i].SortOrder == rank) {
+            return keys[static_cast<size_t>(i)];
+        }
+    }
+    return std::string();
+}
+
+// "+ Add Sort Rule" from the keyboard: the button has the cursor, the filter takes the typing, Enter picks.
+void AddSortRuleByKeys(ImGuiTestContext* ctx, const char* column) {
+    ctx->KeyPress(ImGuiKey_Enter);
+    ctx->Yield(3);
+    ctx->KeyChars(column);
+    ctx->Yield(2);
+    ctx->KeyPress(ImGuiKey_Enter);
+    ctx->Yield(3);
+}
+
+void CheckSortKeys(ImGuiTestContext* ctx) {
+    PressHeld(ctx, ImGuiMod_Alt | ImGuiMod_Shift, ImGuiKey_S);
+    ctx->Yield(2);
+    IM_CHECK_NO_RET(GImGui->OpenPopupStack.Size == 1);
+    AddSortRuleByKeys(ctx, "summary");
+    IM_CHECK_NO_RET(StepUntil(ctx, 60, [] { return SortKeyAt(0) == "field:summary"; }));
+
+    ctx->KeyPress(ImGuiKey_DownArrow); // from the new rule to the Add button
+    ctx->Yield(2);
+    AddSortRuleByKeys(ctx, "status");
+    IM_CHECK_NO_RET(StepUntil(ctx, 60, [] { return SortKeyAt(1) == "field:status"; }));
+
+    // With the cursor on the Add button no rule is selected, so Delete removes nothing.
+    ctx->KeyPress(ImGuiKey_DownArrow);
+    ctx->Yield(2);
+    ctx->KeyPress(ImGuiKey_Delete);
+    ctx->Yield(3);
+    IM_CHECK_STR_EQ_NO_RET(SortKeyAt(1).c_str(), "field:status");
+    ctx->KeyPress(ImGuiKey_UpArrow); // back to the rule just added
+    ctx->Yield(2);
+
+    // Move it first, then remove it.
+    PressHeld(ctx, ImGuiMod_Alt, ImGuiKey_UpArrow);
+    IM_CHECK_NO_RET(StepUntil(ctx, 60, [] { return SortKeyAt(0) == "field:status"; }));
+    IM_CHECK_STR_EQ_NO_RET(SortKeyAt(1).c_str(), "field:summary");
+    ctx->KeyPress(ImGuiKey_Delete);
+    IM_CHECK_NO_RET(StepUntil(ctx, 60, [] { return SortKeyAt(0) == "field:summary" && SortKeyAt(1).empty(); }));
+
+    // The mouse path stays: the rule's X removes it.
+    ctx->SetRef("//$FOCUSED");
+    ctx->ItemClick("$$0/X");
+    IM_CHECK_NO_RET(StepUntil(ctx, 60, [] { return SortKeyAt(0).empty(); }));
+}
+
+void RegisterGridSortKeys(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "JiraDeterministic", "GridSortRules_ByKeyboard");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = nullptr;
+        WhisperBannerScope bannerScope;
+        if (!ArmKeyboardGrid(ctx, &app)) {
+            return;
+        }
+        if (IndexOfKey("field:summary") < 0 || IndexOfKey("field:status") < 0 || !SortKeyAt(0).empty()) {
+            ctx->LogInfo("SKIP: fixture view lacks summary/status or already sorts");
+            return;
+        }
+        CheckSortKeys(ctx);
+        // Leave no sort behind for the later tests, whichever check failed.
+        for (int left = 4; left > 0 && !SortKeyAt(0).empty(); --left) {
+            ImGui::ClosePopupsOverWindow(nullptr, false);
+            ctx->Yield(2);
+            ctx->SetRef(kGridWindow);
+            ctx->ItemClick("Sort By \xE2\x86\x95");
+            ctx->Yield(2);
+            ctx->SetRef("//$FOCUSED");
+            ctx->ItemClick("$$0/X");
+            ctx->Yield(2);
+        }
+        ImGui::ClosePopupsOverWindow(nullptr, false);
+        ctx->Yield(2);
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterGridHeaderDragTests(ImGuiTestEngine* engine) {
     RegisterGridHeaderDragAcrossScroll(engine);
     RegisterGridHeaderRemoveColumn(engine);
     RegisterGridHeaderRemoveColumnClickedPaneOnly(engine);
+    RegisterGridColumnKeys(engine);
+    RegisterGridSortKeys(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

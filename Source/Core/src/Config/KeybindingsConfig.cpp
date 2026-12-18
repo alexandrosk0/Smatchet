@@ -266,6 +266,58 @@ bool KeybindingsConfig::RemoveBinding(const std::string& commandId, const std::s
     return true;
 }
 
+const Keybinding* FindDefaultBinding(const std::string& commandId, const std::string& argsJson) {
+    static const KeybindingsConfig s_defaults = KeybindingsConfig::Defaults();
+    const int idx = s_defaults.FindBindingIndex(commandId, argsJson);
+    return idx < 0 ? nullptr : &s_defaults.Bindings[static_cast<std::size_t>(idx)];
+}
+
+bool KeybindingDiffersFromDefault(const Keybinding& b) {
+    const Keybinding* def = FindDefaultBinding(b.CommandId, b.ArgsJson);
+    if (def == nullptr) {
+        return false;
+    }
+    if (def->Enabled != b.Enabled || def->Hotkeys.size() != b.Hotkeys.size()) {
+        return true;
+    }
+    for (std::size_t i = 0; i < b.Hotkeys.size(); ++i) {
+        if (!def->HasHotkey(b.Hotkeys[i])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool ResetKeybindingToDefault(Keybinding& b) {
+    const Keybinding* def = FindDefaultBinding(b.CommandId, b.ArgsJson);
+    if (def == nullptr) {
+        return false;
+    }
+    b.Hotkeys = def->Hotkeys;
+    b.Enabled = def->Enabled;
+    return true;
+}
+
+bool RestoreRemovedHotkeys(Keybinding& b, const std::vector<std::string>& before,
+                           const std::vector<std::string>& after) {
+    if (b.Hotkeys == after) {
+        const bool changed = b.Hotkeys != before;
+        b.Hotkeys = before;
+        return changed;
+    }
+    bool changed = false;
+    for (std::size_t i = 0; i < before.size(); ++i) {
+        bool wasRemoved = true;
+        for (std::size_t j = 0; j < after.size() && wasRemoved; ++j) {
+            wasRemoved = after[j] != before[i];
+        }
+        if (wasRemoved && b.AddHotkey(before[i])) {
+            changed = true;
+        }
+    }
+    return changed;
+}
+
 KeybindingsConfig KeybindingsConfig::Defaults() {
     KeybindingsConfig c;
     // Panel visibility — toggle persisted cfg slots (was: handlePanelVisibilityShortcuts).
@@ -284,7 +336,7 @@ KeybindingsConfig KeybindingsConfig::Defaults() {
     // App-level chrome (was: drawChromeAndModeToggles / F11 / Ctrl+Shift+P / bug poll).
     c.Bindings.push_back(MakeBinding("Ctrl+Alt+D", "app.dock_debug.toggle", "{}"));
     c.Bindings.push_back(MakeBinding("F11", "app.fullscreen.toggle", "{}"));
-    c.Bindings.push_back(MakeBinding("Ctrl+Shift+P", "ui.command_palette", "{}"));
+    c.Bindings.push_back(MakeBindingMulti({"Ctrl+Shift+P", "Ctrl+K"}, "ui.command_palette", "{}"));
     c.Bindings.push_back(MakeBinding("Ctrl+Shift+B", "app.bug_report.open", "{}"));
     // Menu-bar shortcuts that previously had hints but no working binding
     // (docs/plans/keybindings-menu-shortcuts-fix.md). Zoom + open-view +
@@ -300,7 +352,7 @@ KeybindingsConfig KeybindingsConfig::Defaults() {
         MakeBindingMulti({"Ctrl+=", "Ctrl+Shift+=", "Ctrl+NumAdd", "Ctrl+MouseWheelUp"}, "ui.zoom.in", "{}"));
     c.Bindings.push_back(MakeBindingMulti({"Ctrl+-", "Ctrl+NumSubtract", "Ctrl+MouseWheelDown"}, "ui.zoom.out", "{}"));
     c.Bindings.push_back(MakeBindingMulti({"Ctrl+0", "Ctrl+Num0"}, "ui.zoom.reset", "{}"));
-    c.Bindings.push_back(MakeBinding("Ctrl+Shift+V", "ui.open_view", "{}"));
+    // ui.open_view has no default key: Ctrl+Shift+V is "paste as plain text" in every text field, as in a browser.
     c.Bindings.push_back(MakeBinding("Ctrl+Shift+G", "grid.clear_selection", "{}"));
     // Jump into the focused pane's issue search box. The bare "/" is held back while a text
     // field is active (SmatchetUI::dispatchKeybindings' typing gate), so it never eats a typed
@@ -335,6 +387,49 @@ KeybindingsConfig KeybindingsConfig::Defaults() {
     c.Bindings.push_back(MakeBinding("Ctrl+Shift+,", "preferences.search.focus", "{}"));
     c.Bindings.push_back(MakeBinding("Ctrl+PageDown", "view.next", "{}"));
     c.Bindings.push_back(MakeBinding("Ctrl+PageUp", "view.previous", "{}"));
+    // Tab keys (INPUT_UX_AUDIT.md #143-#145), seeded into older configs by migrated_tab_keys_v1. "Close view"
+    // means close the focused grid pane, never delete a saved view; dispatchKeybindings runs pane.close only
+    // when a pane window has the keyboard and no text field has the caret (Ui/PaneKeysPure.h). Ctrl+Tab is
+    // free for these because the host turns off Dear ImGui's window switcher (SmatchetImGuiHost.cpp).
+    // Ctrl+PageUp and Ctrl+PageDown stay on saved views above (#65). pane.reopen has no default key:
+    // Ctrl+Shift+T is Quick Create.
+    c.Bindings.push_back(MakeBindingMulti({"Ctrl+W", "Ctrl+F4"}, "pane.close", "{}"));
+    c.Bindings.push_back(MakeBinding("Ctrl+T", "pane.new", "{}"));
+    c.Bindings.push_back(MakeBinding("Ctrl+Tab", "pane.next", "{}"));
+    c.Bindings.push_back(MakeBinding("Ctrl+Shift+Tab", "pane.prev", "{}"));
+    c.Bindings.push_back(MakeBinding("Ctrl+1", "pane.focus", "{\"index\":1}"));
+    c.Bindings.push_back(MakeBinding("Ctrl+2", "pane.focus", "{\"index\":2}"));
+    c.Bindings.push_back(MakeBinding("Ctrl+3", "pane.focus", "{\"index\":3}"));
+    c.Bindings.push_back(MakeBinding("Ctrl+4", "pane.focus", "{\"index\":4}"));
+    c.Bindings.push_back(MakeBinding("Ctrl+5", "pane.focus", "{\"index\":5}"));
+    c.Bindings.push_back(MakeBinding("Ctrl+6", "pane.focus", "{\"index\":6}"));
+    c.Bindings.push_back(MakeBinding("Ctrl+7", "pane.focus", "{\"index\":7}"));
+    c.Bindings.push_back(MakeBinding("Ctrl+8", "pane.focus", "{\"index\":8}"));
+    c.Bindings.push_back(MakeBinding("Ctrl+9", "pane.focus", "{\"last\":true}"));
+    // Grid columns and sort rules from the keyboard (docs/plans/input-ux-w4-keyboard-remainders.md). The
+    // column keys act on the active cell's column; the grid's cursor keys ignore every Alt chord. Seeded into
+    // older configs once by migrated_grid_column_keys_v1.
+    c.Bindings.push_back(MakeBinding("Alt+Left", "grid.column.move_left", "{}"));
+    c.Bindings.push_back(MakeBinding("Alt+Right", "grid.column.move_right", "{}"));
+    c.Bindings.push_back(MakeBinding("Alt+-", "grid.column.narrow", "{}"));
+    c.Bindings.push_back(MakeBinding("Alt+=", "grid.column.widen", "{}"));
+    c.Bindings.push_back(MakeBinding("Shift+Alt+S", "grid.sort.edit", "{}"));
+    // App-wide action keys (INPUT_UX_AUDIT.md #147-#151, #157), seeded into older configs by
+    // migrated_global_keys_v1. Refresh follows the browser: F5 / Ctrl+R re-download what changed, Ctrl+Shift+R /
+    // Ctrl+F5 re-download everything. The save keys act only while a grid pane has the keyboard and its
+    // unsaved-query strip shows, the Views dashboard keys only while that window has it
+    // (Ui/ActionKeysPure.h, applied in SmatchetUI::dispatchKeybindings). Ctrl+N moved from the Views
+    // dashboard's fixed "new view" to Alt+N: Ctrl+N is "new issue" everywhere now.
+    c.Bindings.push_back(MakeBindingMulti({"F5", "Ctrl+R"}, "view.refresh_active", "{}"));
+    c.Bindings.push_back(MakeBindingMulti({"Ctrl+Shift+R", "Ctrl+F5"}, "view.refresh_active", "{\"full\":true}"));
+    c.Bindings.push_back(MakeBinding("Ctrl+N", "issue.new_draft", "{}"));
+    c.Bindings.push_back(MakeBinding("Ctrl+S", "view.save_active", "{}"));
+    c.Bindings.push_back(MakeBinding("Ctrl+Shift+S", "view.save_as_new", "{}"));
+    c.Bindings.push_back(MakeBinding("Alt+N", "view.dashboard.new_view", "{}"));
+    c.Bindings.push_back(MakeBinding("Ctrl+Enter", "view.dashboard.apply", "{}"));
+    // The shortcut list (INPUT_UX_AUDIT.md #158): F1, and "?" while no text field has the caret. Seeded into older
+    // configs once by migrated_shortcuts_help_v1.
+    c.Bindings.push_back(MakeBindingMulti({"F1", "Shift+/"}, "app.shortcuts.open", "{}"));
     return c;
 }
 

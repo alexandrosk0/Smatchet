@@ -171,7 +171,6 @@ using smatchet::toolbar_editor::ArgsJsonStatus;
 using smatchet::toolbar_editor::ArgsTextRuns;
 using smatchet::toolbar_editor::EditorRowLabelWithArgsCue;
 using smatchet::toolbar_editor::ParseToolbarArgsJson;
-using smatchet::toolbar_editor::RankCommandMatches;
 using smatchet::toolbar_editor::TrimAscii;
 
 TEST_CASE("TrimAscii: strips both ends and keeps inner whitespace") {
@@ -232,20 +231,6 @@ TEST_CASE("ParseToolbarArgsJson: nesting past the parser's depth cap is TooDeep"
     CHECK(out == nlohmann::json::object());
 }
 
-TEST_CASE("RankCommandMatches: an empty or whitespace-only query keeps every entry in order") {
-    const std::vector<std::string> names = {"c.z", "a.x", "b.y"};
-    const std::vector<int> all = {0, 1, 2};
-    CHECK(RankCommandMatches(names, names, "") == all);
-    CHECK(RankCommandMatches(names, names, "   ") == all);
-}
-
-TEST_CASE("RankCommandMatches: the match ignores case") {
-    const std::vector<std::string> names = {"tracker.refresh", "view.list"};
-    const std::vector<int> first = {0};
-    CHECK(RankCommandMatches(names, names, "REFRESH") == first);
-    CHECK(RankCommandMatches(names, names, "Tracker.Refresh") == first);
-}
-
 TEST_CASE("EditorRowLabelWithArgsCue: only a bad-args row carries the cue") {
     CHECK(EditorRowLabelWithArgsCue("[ ]  Refresh", false, "(args not valid)") == "[ ]  Refresh");
     CHECK(EditorRowLabelWithArgsCue("[ ]  Refresh", true, "(args not valid)") == "[ ]  Refresh  (args not valid)");
@@ -262,118 +247,7 @@ TEST_CASE("ArgsTextRuns: empty text and JSON objects run, anything else does not
     CHECK_FALSE(ArgsTextRuns("7"));
 }
 
-TEST_CASE("RankCommandMatches: characters in order match, not only a substring") {
-    const std::vector<std::string> names = {"tracker.refresh", "view.list"};
-    const std::vector<int> first = {0};
-    const std::vector<int> second = {1};
-    CHECK(RankCommandMatches(names, names, "trref") == first);
-    CHECK(RankCommandMatches(names, names, "vwlst") == second);
-    CHECK(RankCommandMatches(names, names, "zzz").empty());
-}
-
-TEST_CASE("RankCommandMatches: the query is trimmed") {
-    const std::vector<std::string> names = {"tracker.refresh", "view.list"};
-    CHECK(RankCommandMatches(names, names, "  refresh  ") == RankCommandMatches(names, names, "refresh"));
-    CHECK(RankCommandMatches(names, names, "  refresh  ").size() == 1);
-}
-
-TEST_CASE("RankCommandMatches: the title in the haystack matches too") {
-    const std::vector<std::string> names = {"view.dash", "view.list"};
-    const std::vector<std::string> haystacks = {"view.dash Views dashboard", "view.list List views"};
-    const std::vector<int> first = {0};
-    CHECK(RankCommandMatches(names, haystacks, "dashboard") == first);
-    // A haystack list shorter than the names falls back to the name.
-    const std::vector<std::string> shortHaystacks = {"view.dash Views dashboard"};
-    const std::vector<int> second = {1};
-    CHECK(RankCommandMatches(names, shortHaystacks, "list") == second);
-}
-
-TEST_CASE("RankCommandMatches: best score first, equal scores by name") {
-    const std::vector<std::string> names = {"view.list.refresh.all.panes", "refresh"};
-    const std::vector<int> ranked = RankCommandMatches(names, names, "refresh");
-    REQUIRE(ranked.size() == 2);
-    const int s0 = smatchet::cmd::FuzzyScore("refresh", names[static_cast<std::size_t>(ranked[0])]);
-    const int s1 = smatchet::cmd::FuzzyScore("refresh", names[static_cast<std::size_t>(ranked[1])]);
-    CHECK(s0 >= s1);
-    CHECK(ranked[0] == 1);
-
-    // Same shape, same length: the scores tie, so the name decides.
-    const std::vector<std::string> tied = {"b.run", "a.run"};
-    REQUIRE(smatchet::cmd::FuzzyScore("run", tied[0]) == smatchet::cmd::FuzzyScore("run", tied[1]));
-    const std::vector<int> byName = {1, 0};
-    CHECK(RankCommandMatches(tied, tied, "run") == byName);
-}
-
-TEST_CASE("RankCommandMatches: words in any order, any case, exact matches before letters in order") {
-    const std::vector<std::string> names = {"view.list", "tracker.refresh", "view.refresh.layout"};
-    const std::vector<std::string> haystacks = {"view.list List views", "tracker.refresh Refresh tracker",
-                                                "view.refresh.layout Refresh layout"};
-    const std::vector<int> listOnly = {0};
-    CHECK(RankCommandMatches(names, haystacks, "views LIST") == listOnly);
-    // Both refresh commands hold "refresh" as written; "tracker" narrows to one.
-    CHECK(RankCommandMatches(names, haystacks, "REFRESH").size() == 2);
-    const std::vector<int> trackerOnly = {1};
-    CHECK(RankCommandMatches(names, haystacks, "refresh tracker") == trackerOnly);
-    // "rfl" is in no haystack as written: letters in order still find the layout command.
-    const std::vector<int> layout = {2};
-    CHECK(RankCommandMatches(names, haystacks, "rfl lay") == layout);
-}
-
-TEST_CASE("RankCommandMatches: an exact match leaves out letters-in-order ones") {
-    const std::vector<std::string> names = {"task.return", "task.run"};
-    const std::vector<int> runOnly = {1};
-    CHECK(RankCommandMatches(names, names, "run") == runOnly);   // r..u..n in "return" is left out
-    CHECK(RankCommandMatches(names, names, "tsrn").size() == 2); // no exact entry: both by letters in order
-}
-
-using smatchet::toolbar_editor::CommandNameMatchRanges;
 using smatchet::toolbar_editor::IconNameMatchesNoIcon;
-
-namespace {
-
-// The marked bytes of `name` as text, ranges joined by '|': "list" for one range, "v|l" for two.
-std::string MarkedText(const std::string& name, const std::vector<smatchet::textmatch::ByteRange>& ranges) {
-    std::string out;
-    for (const smatchet::textmatch::ByteRange& r : ranges) {
-        if (!out.empty()) {
-            out += '|';
-        }
-        out += name.substr(r.Begin, r.End - r.Begin);
-    }
-    return out;
-}
-
-} // namespace
-
-TEST_CASE("CommandNameMatchRanges: marks the matched letters of the name only") {
-    const std::string name = "view.list";
-    const std::string haystack = name + " List views";
-    smatchet::textmatch::Scratch scratch;
-    std::vector<smatchet::textmatch::ByteRange> ranges;
-
-    CommandNameMatchRanges(haystack, name.size(), "LIST", scratch, ranges);
-    CHECK(MarkedText(name, ranges) == "list"); // a word as written, any case
-
-    CommandNameMatchRanges(haystack, name.size(), "  vwlst ", scratch, ranges);
-    CHECK(!ranges.empty()); // letters in order, the query trimmed
-    for (const smatchet::textmatch::ByteRange& r : ranges) {
-        CHECK(r.End <= name.size());
-    }
-
-    CommandNameMatchRanges("app.quit Quit Smatchet", 8, "smatchet", scratch, ranges);
-    CHECK(ranges.empty()); // matched only in the title: nothing in the name to mark
-
-    // A later segment of the name loses the word-end bonus the title's "Comment" gets; the name is still marked.
-    const std::string comments = "issue.comments";
-    CommandNameMatchRanges(comments + " Comment on issue", comments.size(), "comment", scratch, ranges);
-    CHECK(MarkedText(comments, ranges) == "comment");
-
-    CommandNameMatchRanges(haystack, name.size(), "   ", scratch, ranges);
-    CHECK(ranges.empty()); // a blank filter marks nothing
-
-    CommandNameMatchRanges(haystack, name.size(), "zzzzqq", scratch, ranges);
-    CHECK(ranges.empty());
-}
 
 TEST_CASE("IconNameMatchesNoIcon: a typed name with no glyph, never a blank one") {
     CHECK(IconNameMatchesNoIcon("no-such-icon", ""));

@@ -43,6 +43,39 @@ struct PaneAddRequest {
     /// The site is one global setting, so a switch moves every Jira pane; the new pane never
     /// inherits the source pane's rows, which belong to the previous site.
     std::string targetJiraDomain;
+    /// Tab label for the new pane; empty = derive it from the view as usual. Set by `pane.reopen` so a
+    /// tab the user renamed keeps its label. Applied with `titleOverridden`, like `pane.rename`.
+    std::string targetTitle;
+};
+
+/// What a closed pane leaves behind so `pane.reopen` can bring it back: its identity (backend and view)
+/// and its tab label, not its rows, scroll position or selection. Plain strings, so this header stays free
+/// of ImGui and the stack that holds these is testable without a UI loop.
+struct ClosedPaneDescriptor {
+    std::string backendKey;
+    std::string viewId;
+    std::string title;
+    bool titleOverridden = false; ///< true when the label was pinned by `pane.rename`
+};
+
+/// How many closed panes `pane.reopen` can step back through.
+constexpr std::size_t kClosedPaneStackCap = 5;
+
+/// How many ImGui frames after it was posted a keyboard request left on a pane is still acted on.
+constexpr int kGridKeyRequestLifeFrames = 3;
+
+/// True while a request posted in frame `requestFrame` (-1 = none) is still to be acted on in `currentFrame`, so a
+/// request for a pane that is not drawing expires instead of firing when the pane next shows.
+inline bool GridKeyRequestLive(int requestFrame, int currentFrame) {
+    return requestFrame >= 0 && currentFrame - requestFrame <= kGridKeyRequestLifeFrames;
+}
+
+/// What a grid.column.* command asks of a pane's grid table.
+struct GridColumnRequest {
+    enum class Op { MoveLeft, MoveRight, Narrow, Widen };
+    Op Kind = Op::MoveLeft;
+    std::string Column; ///< Column key; empty = the active cell's column, taken only while the grid has the keyboard.
+    int Frame = -1;     ///< ImGui frame the command ran in; -1 = no request.
 };
 
 /// Search-box capacity; matches JqlEditorState::buf so a typed query is never truncated.
@@ -129,6 +162,15 @@ struct GridPane {
     std::string facetOtherLabel; ///< that chip's button label, with its "###" id
     /// Frames left to open this pane's "+ Filter" menu (the grid.search.add_filter command); consumed by the chip row.
     int gridFacetMenuFramesLeft = 0;
+    /// Set by grid.sort.edit: the ImGui frame it ran in, so the header opens its Sort By popup (GridKeyRequestLive);
+    /// -1 = no request.
+    int sortPopupRequestFrame = -1;
+    /// Row of the Sort By popup's rule list that ui.list.* act on, -1 for none.
+    int selectedSortRule = -1;
+    /// Row of that list that takes the keyboard cursor on the next frame (after a move or a removal), -1 for none.
+    int pendingSortRuleFocus = -1;
+    /// A grid.column.* request waiting for this pane's grid table.
+    GridColumnRequest columnRequest;
     /// Parent-issue hierarchy projection (populated only when the view's StoryGroupSort is on;
     /// empty otherwise so the row draw stays branch-free on the common path).
     std::vector<int> cachedDepths;                   ///< indexed by ticket index → nesting depth

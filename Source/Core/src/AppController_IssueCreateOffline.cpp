@@ -119,6 +119,21 @@ void PruneDraftAgainstTickets(IssueDraft& draft, const std::shared_ptr<const std
     }
 }
 
+// Before the queue service exists: a staged file is not uploaded at all, because only the service opens its checked
+// copy and the path stored beside a staged id is never trusted.
+IssueCreateResult RunCreateWithoutStagedFiles(ITrackerIssueMutations& mutations, ISyncCache* cache,
+                                              const std::string& backendKey, const IssueDraft& draft,
+                                              const RequiredFieldSet& required,
+                                              const std::vector<TrackerField>& catalog) {
+    IssueDraft unstaged = draft;
+    for (StagedAttachment& file : unstaged.StagedAttachments) {
+        if (!file.StagedId.empty()) {
+            file.AbsPath.clear();
+        }
+    }
+    return IssueCreatePipeline::Run(mutations, cache, backendKey, unstaged, required, catalog);
+}
+
 } // namespace
 
 std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraft& draft,
@@ -186,8 +201,12 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
             promise->set_value(std::move(cancelled));
             return;
         }
+        // Staged files go through their checked copies, and the files the issue did not get are queued
+        // (OfflineQueueService::RunLiveCreate).
         IssueCreateResult result =
-            IssueCreatePipeline::Run(*mutations, cache, cacheBackendKey, draftCopy, required, *catalogCopy);
+            offlineQueue_
+                ? offlineQueue_->RunLiveCreate(*mutations, cache, cacheBackendKey, draftCopy, required, *catalogCopy)
+                : RunCreateWithoutStagedFiles(*mutations, cache, cacheBackendKey, draftCopy, required, *catalogCopy);
         if (queueOnNetworkFailure && IsOfflineQueueableFailure(result) && !cancel.IsCancelled() && offlineQueue_) {
             // Pillar 6: unreachable tracker — queue the (pruned) draft for replay, off the UI thread,
             // under the namespace latched at submit.
@@ -396,12 +415,18 @@ PendingActionTarget AppController::LatchPendingActionTargetForPane(const std::st
 PendingActionSubmitResult AppController::SubmitPendingAction(PendingActionKind kind, const PendingActionTarget& target,
                                                              const std::string& issueKey,
                                                              const std::string& payloadJson) {
+    return SubmitThroughPendingActions_(
+        [&](PendingActionQueueService& service) { return service.SubmitOrQueue(kind, target, issueKey, payloadJson); });
+}
+
+PendingActionSubmitResult AppController::SubmitThroughPendingActions_(
+    const std::function<PendingActionSubmitResult(PendingActionQueueService&)>& submit) {
     if (!pendingActions_) {
         PendingActionSubmitResult notReady;
         notReady.Error = "Smatchet is still starting; try again in a moment.";
         return notReady;
     }
-    PendingActionSubmitResult result = pendingActions_->SubmitOrQueue(kind, target, issueKey, payloadJson);
+    PendingActionSubmitResult result = submit(*pendingActions_);
     if (result.QueuedAfterNetworkFailure) {
         // The live send just failed on the network: probe now rather than after the probe interval.
         PostToMainThread([this]() { RequestTrackerProbeNow(); });
@@ -416,6 +441,14 @@ PendingActionSubmitResult AppController::SubmitOrQueueComment(const PendingActio
         std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     return SubmitPendingAction(PendingActionKind::CommentAdd, target, issueKey,
                                smatchet::pendingaction::BuildCommentActionPayload(body, nowSec));
+}
+
+PendingActionSubmitResult AppController::SubmitOrQueueCommentWithAttachments(
+    const PendingActionTarget& target, const std::string& issueKey, const std::string& body,
+    const std::vector<PendingAttachmentRef>& files, std::vector<AttachmentSubmitOutcome>* outPerFile) {
+    return SubmitThroughPendingActions_([&](PendingActionQueueService& service) {
+        return service.SubmitOrQueueCommentWithAttachments(target, issueKey, body, files, outPerFile);
+    });
 }
 
 PendingActionSubmitResult AppController::SubmitOrQueueWorklog(const PendingActionTarget& target,

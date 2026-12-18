@@ -13,6 +13,7 @@
 #include "Tracker/TrackerFieldSchema.h"
 #include "Ui/ToastHistoryPure.h" // ToastType
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -97,6 +98,10 @@ BulkSummary Summarize(const BulkFieldEditJob& job);
 /// counts; shared by the grid's summary toast and the ticket.set_field_bulk worker's toast.
 std::string BulkSummaryText(const BulkSummary& s);
 ToastType BulkSummaryToastType(const BulkSummary& s);
+
+/// Which rows were skipped and why: a "Skipped:" heading, then one "<issue>: <reason>" line per skipped row in row
+/// order, at most `maxLines` of them and then "+ N more". Empty when no row was skipped.
+std::string BulkSkippedText(const BulkFieldEditJob& job, std::size_t maxLines);
 
 /// Sets the final state of `issueId`'s row. False when the job has no such row. A row that is already final
 /// (Saved / Queued / Failed / Skipped) is left as it is, so a late duplicate report cannot flip it.

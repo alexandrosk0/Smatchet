@@ -59,7 +59,9 @@ struct MergeResult;
 }
 struct TrackerField;
 struct CachedTicket;
+struct IssueCreateResult;
 struct IssueDraft; // formerly via AppController.h; used only by const-ref here (core-include-dag Phase 3)
+struct RequiredFieldSet;
 struct PendingCreate;
 struct DeadPendingCreate;
 struct PendingFieldEditRecord;
@@ -100,6 +102,15 @@ class OfflineQueueService {
     /// given, sets it to the localized "being recreated, retry in a moment" message.
     std::int64_t QueueCreateOffline(const IssueDraft& draft, const std::string& backendKey = std::string(),
                                     std::string* outError = nullptr);
+
+    /// Worker only. A live create through IssueCreatePipeline::Run. Each file with a staged id is uploaded from its
+    /// checked copy (OpenStagedAttachment), never from the path stored beside it; a file without one is a path the
+    /// user picked for this create and is uploaded as it is. Once the issue exists, the files it did not get are
+    /// queued (QueueCreateLeftovers) and the copies it uploaded are deleted unless a queued row still names them.
+    /// `draft` is not changed, so a caller that queues it after a network failure queues the staged ids.
+    IssueCreateResult RunLiveCreate(ITrackerIssueMutations& mutations, ISyncCache* cache, const std::string& backendKey,
+                                    const IssueDraft& draft, const RequiredFieldSet& required,
+                                    const std::vector<TrackerField>& catalog);
 
     /// Move selected dead-letter rows back to the active offline queue (attempts reset to 0).
     /// Each row keeps its ORIGINAL `backend_key` (multi-grid Slice 1c) — never the focused
@@ -310,6 +321,13 @@ class OfflineQueueService {
     void ReplayOneCreate(const PendingCreate& pc, ISyncCache* cache, ITrackerIssueMutations* mutations,
                          const std::vector<TrackerField>& catalog, const std::string& backendKey,
                          IOfflineQueueDeps& depsRef, CreateReplayTally& tally);
+    /// The issue exists: queue the files it did not get, delete its row, then drop the uploaded copies.
+    void FinishReplayedCreate(const PendingCreate& pc, ISyncCache& cache, const std::string& backendKey,
+                              const IssueCreateResult& result, IOfflineQueueDeps& depsRef, CreateReplayTally& tally);
+    /// A replayed create that failed: spends an attempt, or moves the row to the failed list when the create may have
+    /// landed or the attempts are used up.
+    void RecordFailedCreate(const PendingCreate& pc, ISyncCache& cache, const IssueCreateResult& result,
+                            CreateReplayTally& tally);
 
     // --- RunLegacyProjectSweep per-row helper ---------------------------------------------
     /// Running counters for one legacy-project sweep pass.

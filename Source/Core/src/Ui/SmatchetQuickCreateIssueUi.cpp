@@ -45,7 +45,8 @@ namespace {
 const std::size_t kSummaryBufCap = 1024u;
 const std::size_t kQcDescBufCap = 64u * 1024u;
 
-// The description box's composer (Template picker, Ctrl+P preview). Session-only; reset on open and on close.
+// The description box's composer (Template picker, Ctrl+P preview, people popup). Session-only; reset on open and on
+// close.
 smatchet::ui::composer::ComposerAssistState s_quickCreateComposer;
 
 std::string BufText(const std::vector<char>& buf) {
@@ -83,7 +84,11 @@ constexpr const char* kQuickCreateSummaryDraftSurface = "quickcreate.summary";
 constexpr const char* kQuickCreateDescriptionDraftSurface = "quickcreate.description";
 // Set when a create of the kept text failed in a way that may still have created the issue.
 constexpr const char* kQuickCreateMaybeCreatedSurface = "quickcreate.maybe_created";
+// The pane the kept description was written for: its mention tokens hold that site's account ids.
+constexpr const char* kQuickCreateMentionSiteSurface = "quickcreate.mention_site";
 constexpr const char* kQuickCreateDraftScope = "popup";
+// The pane the running create was sent to. The offline fallback queues under it, whatever pane has the focus by then.
+std::string s_quickCreateSendKey;
 
 // The text last handed to the draft store, to notice a change without allocating each frame.
 std::string s_quickCreateSyncedSummary;
@@ -112,6 +117,9 @@ void SyncQuickCreateDraft(const UiDrawSession& d) {
         s_quickCreateSyncedDescription = description;
         smatchet::drafts::Put(kQuickCreateDescriptionDraftSurface, kQuickCreateDraftScope,
                               s_quickCreateSyncedDescription);
+        smatchet::drafts::Put(kQuickCreateMentionSiteSurface, kQuickCreateDraftScope,
+                              s_quickCreateSyncedDescription.empty() ? std::string()
+                                                                     : s_quickCreateComposer.mention.BackendKey);
         changed = true;
     }
     if (changed && s_quickCreateSyncedSummary.empty() && s_quickCreateSyncedDescription.empty()) {
@@ -128,6 +136,7 @@ void EraseQuickCreateDraft() {
     smatchet::drafts::Erase(kQuickCreateSummaryDraftSurface, kQuickCreateDraftScope);
     smatchet::drafts::Erase(kQuickCreateDescriptionDraftSurface, kQuickCreateDraftScope);
     smatchet::drafts::Erase(kQuickCreateMaybeCreatedSurface, kQuickCreateDraftScope);
+    smatchet::drafts::Erase(kQuickCreateMentionSiteSurface, kQuickCreateDraftScope);
     s_quickCreateSyncedSummary.clear();
     s_quickCreateSyncedDescription.clear();
 }
@@ -149,7 +158,7 @@ void TakeOverQuickCreateDraft() {
 // (`summary=` / `description=` arguments are what the caller wants in the fields). Then neither comes back,
 // and the kept entry stays as it is until the user edits a field; then the edited text replaces it whole
 // (TakeOverQuickCreateDraft).
-void RestoreQuickCreateDraft(UiDrawSession& d, bool openPassedText) {
+void RestoreQuickCreateDraft(const AppController& app, UiDrawSession& d, bool openPassedText) {
     s_quickCreateDraftRestored = false;
     s_quickCreateSyncSuspended = openPassedText;
     if (openPassedText) {
@@ -161,7 +170,11 @@ void RestoreQuickCreateDraft(UiDrawSession& d, bool openPassedText) {
         s_quickCreateDraftRestored = true;
     }
     if (smatchet::drafts::Get(kQuickCreateDescriptionDraftSurface, kQuickCreateDraftScope, kept)) {
-        AssignBuf(d.quickCreateDescBuf, kQcDescBufCap, kept.Text);
+        smatchet::drafts::DraftEntry site;
+        const bool siteKnown = smatchet::drafts::Get(kQuickCreateMentionSiteSurface, kQuickCreateDraftScope, site);
+        AssignBuf(d.quickCreateDescBuf, kQcDescBufCap,
+                  smatchet::ui::composer::MentionTextFromStore(kept.Text, siteKnown ? site.Text : std::string(),
+                                                               app.FocusedCacheBackendKey()));
         d.quickCreateDescUserEdited = true; // typed by the user: the context prefill must not replace it
         s_quickCreateDraftRestored = true;
     }
@@ -242,6 +255,8 @@ void ClearOpenArgs(UiDrawSession& d) {
 void SeedOnOpen(AppController& app, UiDrawSession& d) {
     // Closed with the window's X (not ResetAndClose): the next open starts on the box, not the preview.
     smatchet::ui::composer::Reset(s_quickCreateComposer);
+    smatchet::ui::composer::LatchPane(s_quickCreateComposer, app.FocusedCacheBackendKey(),
+                                      app.FocusedBackendSupportsMentions());
     const IssueDraft heuristics = app.BuildDraftFromLastTicket(d.cfg);
     d.quickCreateDraft = IssueDraft{};
     d.quickCreateDraft.ProjectKey = heuristics.ProjectKey;
@@ -274,7 +289,7 @@ void SeedOnOpen(AppController& app, UiDrawSession& d) {
     AssignBuf(d.quickCreateDescBuf, kQcDescBufCap, d.quickCreateArgDescription);
     // A description passed via args is caller content — the context prefill must not replace it.
     d.quickCreateDescUserEdited = !d.quickCreateArgDescription.empty();
-    RestoreQuickCreateDraft(d, !d.quickCreateArgSummary.empty() || !d.quickCreateArgDescription.empty());
+    RestoreQuickCreateDraft(app, d, !d.quickCreateArgSummary.empty() || !d.quickCreateArgDescription.empty());
     ClearOpenArgs(d);
     d.quickCreateError.clear();
     d.quickCreateInFlight = false;
@@ -331,7 +346,9 @@ QuickCreateKeys ReadQuickCreateKeys() {
     }
     keys.Submit = ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Enter) ||
                   ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_KeypadEnter);
-    keys.Escape = !keys.Submit && !s_quickCreatePopupOpenLastFrame && ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+    keys.Escape = !keys.Submit && !s_quickCreatePopupOpenLastFrame &&
+                  !smatchet::ui::composer::PopupOwnsKey(s_quickCreateComposer, ImGuiKey_Escape) &&
+                  ImGui::IsKeyPressed(ImGuiKey_Escape, false);
     const bool fieldActive =
         g.ActiveId != 0 && g.ActiveIdWindow != nullptr && g.ActiveIdWindow->RootWindow == g.CurrentWindow->RootWindow;
     if (fieldActive && (keys.Submit || keys.Escape)) {
@@ -376,7 +393,7 @@ void PollCreateFuture(AppController& app, UiDrawSession& d) {
     if (IsOfflineQueueableFailure(r)) {
         // The tracker provably did not create it — stage the draft in the offline queue instead.
         std::string queueRefusal;
-        if (app.QueueCreateOffline(d.quickCreateDraft, queueRefusal) > 0) {
+        if (app.QueueCreateOffline(d.quickCreateDraft, s_quickCreateSendKey, queueRefusal) > 0) {
             SmatchetToastManager::Instance().Push(
                 SmatchetLocalization::T("toast.quick_create", "Quick create"),
                 SmatchetLocalization::T("quickcreate.queued_offline", "Offline detected; queued for replay."),
@@ -401,8 +418,10 @@ void PollCreateFuture(AppController& app, UiDrawSession& d) {
 }
 
 void OnSubmit(AppController& app, UiDrawSession& d) {
+    s_quickCreateSendKey = app.FocusedCacheBackendKey();
     d.quickCreateDraft.FieldValues["summary"] = BufText(d.quickCreateSummaryBuf);
-    const std::string description = BufText(d.quickCreateDescBuf);
+    const std::string description = smatchet::ui::composer::TextForSend(
+        s_quickCreateComposer, BufText(d.quickCreateDescBuf), s_quickCreateSendKey, d.cfg);
     if (description.empty()) {
         d.quickCreateDraft.FieldValues.erase("description");
     } else {
@@ -584,7 +603,7 @@ void DrawActions(AppController& app, UiDrawSession& d, const QuickCreateKeys& ke
 
 // The description: the composer bar (Template picker, Preview toggle, Markdown hint) over the box or its preview.
 // A template counts as the user's text, so the context prefill never overwrites it.
-void DrawQuickCreateDescription(UiDrawSession& d) {
+void DrawQuickCreateDescription(AppController& app, UiDrawSession& d) {
     namespace composer = smatchet::ui::composer;
     const auto onEdited = [&d] {
         d.quickCreateDescUserEdited = true;
@@ -595,6 +614,7 @@ void DrawQuickCreateDescription(UiDrawSession& d) {
     composer::ComposerOptions opts;
     opts.templates = true;
     opts.preview = true;
+    opts.mentions = true;
     if (composer::DrawBar(s_quickCreateComposer, opts, d.cfg.DescriptionTemplates, d.quickCreateDescBuf.data(),
                           d.quickCreateDescBuf.size(), d.quickCreateDraft.ProjectKey)) {
         onEdited();
@@ -607,11 +627,13 @@ void DrawQuickCreateDescription(UiDrawSession& d) {
     if (composer::ConsumeFocusInput(s_quickCreateComposer)) {
         ImGui::SetKeyboardFocusHere();
     }
-    if (ImGui::InputTextMultiline("##quickcreate_desc", d.quickCreateDescBuf.data(), d.quickCreateDescBuf.size(),
-                                  size)) {
+    if (ImGui::InputTextMultiline("##quickcreate_desc", d.quickCreateDescBuf.data(), d.quickCreateDescBuf.size(), size,
+                                  ImGuiInputTextFlags_CallbackAlways, composer::InputCallback(),
+                                  composer::CallbackUserData(s_quickCreateComposer))) {
         onEdited();
     }
     composer::NoteInput(s_quickCreateComposer);
+    composer::DrawMentionPopup(app, s_quickCreateComposer, opts);
 }
 
 } // namespace
@@ -648,7 +670,7 @@ void SmatchetQuickCreateIssueUi_Draw(AppController& app, UiDrawSession& d) {
         return;
     }
     SmatchetWindowExpand::DrawToggle(d);
-    // Ctrl+P (preview) first: the composer reads its key before the popup's own.
+    // First: the composer reads its keys (Ctrl+P, the people popup's) before this window's own.
     smatchet::ui::composer::BeginFrame(s_quickCreateComposer);
     const QuickCreateKeys keys = ReadQuickCreateKeys();
 
@@ -680,7 +702,7 @@ void SmatchetQuickCreateIssueUi_Draw(AppController& app, UiDrawSession& d) {
     if (d.quickCreateDescBuf.size() < kQcDescBufCap) {
         d.quickCreateDescBuf.assign(kQcDescBufCap, '\0');
     }
-    DrawQuickCreateDescription(d);
+    DrawQuickCreateDescription(app, d);
 
     DrawActions(app, d, keys, summaryEnter);
     if (d.showQuickCreateIssue) {

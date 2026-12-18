@@ -36,8 +36,9 @@
 #include "AsyncLoadGatePure.h"       // LaunchIntoSlot / TakeFromSlot for the cached-projects read
 #include "Sync/PendingOverlayPure.h" // PendingOverlay (the grid's pending-edit cue)
 #include "Ui/CachedProjectsPure.h"   // RemoveForgottenProjects (a stale read must not resurrect a Forget)
+#include "Ui/ActionKeysPure.h"       // KeyboardStamp (which window had the keyboard on the last frame)
 #include "Ui/BulkFieldEditPure.h"    // BulkFieldEditJob (the bulk field-edit jobs of this session)
-#include "Ui/DialogScopeState.h"     // the keyboard state of the bulk confirm dialog
+#include "Ui/DialogScopeState.h"     // the keyboard state of the bulk confirm dialog and the bulk picker
 #include "Ui/GridUndoPure.h"         // History (the grid's undoable cell writes)
 #include "Ui/LinkGestureSession.h"   // Session (the Jira link gesture's stages and first-fetch watches)
 #include "SmatchetFocusRequest.h"
@@ -179,6 +180,8 @@ struct BulkEditPopupRequest {
     std::vector<std::string> Picked;           ///< multi-value fields: the ticked option ids
     std::vector<std::string> PendingValues;    ///< the values waiting for the confirm step
     bool Clear = false;                        ///< the pending apply clears the field
+    std::string FreeText;                      ///< date / text / number / duration fields: the typed value ("" clears)
+    smatchet::ui::DialogScopeState Scope;      ///< the picker dialog's keyboard state (Esc cancels, the caret returns)
     std::vector<std::string> LabelSuggestions; ///< labels fields: every label seen in the pane's tickets
     /// The status field only: one transitions query per row the job will touch, taken when the popup opens (project,
     /// issue type and current status of the row), so the picker offers the moves every one of them allows.
@@ -1008,6 +1011,20 @@ struct UiDrawSession {
     /// "unsaved" state is the derived ViewDraftHasUnsavedEdits(viewDraft, *activeView)
     /// compare, computed fresh every frame, never stored.
     bool viewsDirty = false;
+    /// Frame-counted requests from the view.save_active / view.save_as_new / view.dashboard.* commands (the
+    /// app-wide action keys, Ui/ActionKeysPure.h). The window that owns the action (the unsaved-query strip,
+    /// the Views dashboard) consumes its request the frame it draws; SmatchetUI::dispatchKeybindings counts
+    /// the rest down once a frame, so a request whose window is not drawn dies in a few frames instead of
+    /// firing when that window next opens. Commands set kActionRequestFrames; 0 is no request.
+    static constexpr int kActionRequestFrames = 3;
+    int viewSaveRequestFrames = 0;
+    int viewSaveAsRequestFrames = 0;
+    int viewsDashboardNewRequestFrames = 0;
+    int viewsDashboardApplyRequestFrames = 0;
+    /// The last frame the Views dashboard window, and the Scripts & Actions window, had the keyboard.
+    /// Dispatch runs before any window draws, so it reads these a frame late (KeyboardStamp::HeldAt).
+    smatchet::ui::KeyboardStamp viewsDashboardKeyboard;
+    smatchet::ui::KeyboardStamp scriptsKeyboard;
     int viewsKeyboardReorderRow = -1;
     // Sidebar search filter for the saved-views list.
     char viewsSidebarSearchBuf[128]{};
@@ -1191,6 +1208,9 @@ struct UiDrawSession {
     std::string lastPaneAddCreatedId;
     /// The Jira link gesture (paste or drop of issue links): its stage, plan, consent and first-fetch watches.
     smatchet::linkgesture::Session linkGesture;
+    /// Panes closed this session, newest last, at most kClosedPaneStackCap. `pane.reopen` pops one. Filled by
+    /// the host after the close sweep (ApplyPaneAddAndCloseRequests); never persisted.
+    std::vector<ClosedPaneDescriptor> closedPaneStack;
     /// Set by the pane-window host (RAII) to the pane currently being drawn so
     /// shared grid helpers (header toolbar, cell support, new-issue draft) reach
     /// the CURRENT pane through `pane()` without signature churn. Null outside

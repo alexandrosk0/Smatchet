@@ -210,6 +210,64 @@ void RegisterIconPickerOpensWithCaret(ImGuiTestEngine* engine) {
     };
 }
 
+// The arrows highlight a cell while the caret stays in the filter, and Enter picks it.
+void RegisterIconPickerArrowsSelect(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "IconPicker", "ArrowsHighlightACellAndEnterPicksIt");
+    t->GuiFunc = [](ImGuiTestContext*) { DrawIconPickerHost(); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        IM_CHECK(OpenIconPicker(ctx));
+        const std::vector<SmatchetToolbarIconEntry>& catalog = SmatchetToolbarIconCatalog();
+        // Nothing typed: the grid is the catalog in order, so two steps right is its second icon.
+        ctx->KeyPress(ImGuiKey_RightArrow, 2);
+        ctx->Yield();
+        IM_CHECK(KeyboardIsInPickerFilter());
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(2);
+        IM_CHECK_EQ(g_iconPicker.picks, 1);
+        IM_CHECK_STR_EQ(g_iconPicker.pickedName.c_str(), catalog[1].Name);
+
+        // With a query of several matches, Down reaches the grid and Up lets go of it again.
+        IM_CHECK(OpenIconPicker(ctx));
+        ctx->KeyChars("arrow-up");
+        ctx->Yield();
+        ctx->KeyPress(ImGuiKey_DownArrow);
+        ctx->KeyPress(ImGuiKey_UpArrow);
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(2);
+        IM_CHECK_EQ(g_iconPicker.picks, 0);
+        IM_CHECK(IconPickerIsOpen());
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(2);
+
+        // With a cell highlighted Left moves the highlight and leaves the caret at the end of the query.
+        IM_CHECK(OpenIconPicker(ctx));
+        ctx->KeyChars("arrow");
+        ctx->Yield();
+        ctx->KeyPress(ImGuiKey_DownArrow);
+        ctx->KeyPress(ImGuiKey_RightArrow);
+        ctx->KeyPress(ImGuiKey_LeftArrow, 3);
+        ctx->KeyChars("s");
+        ctx->Yield(2);
+        const ImGuiContext& g = *ImGui::GetCurrentContext();
+        const ImGuiInputTextState* field = ImGui::GetInputTextState(g.ActiveId);
+        IM_CHECK(field != nullptr);
+        if (field != nullptr) {
+            IM_CHECK_STR_EQ(field->TextA.Data, "arrows");
+        }
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(2);
+
+        IM_CHECK(OpenIconPicker(ctx));
+        ctx->KeyChars("arrow-up");
+        ctx->Yield();
+        ctx->KeyPress(ImGuiKey_DownArrow);
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(2);
+        IM_CHECK_EQ(g_iconPicker.picks, 1);
+        IM_CHECK(std::strstr(g_iconPicker.pickedName.c_str(), "arrow-up") != nullptr);
+    };
+}
+
 // Several matches: Enter does not guess which icon was meant.
 void RegisterIconPickerEnterOnSeveralMatches(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "IconPicker", "EnterOnSeveralMatchesPicksNothing");
@@ -294,6 +352,7 @@ void RegisterIconPickerLongQueryIsKeptWhole(ImGuiTestEngine* engine) {
 extern "C" void SmatchetRegisterToolbarAppendCacheCueTests(ImGuiTestEngine* engine) {
     RegisterVisibleWhileLoading(engine);
     RegisterIconPickerOpensWithCaret(engine);
+    RegisterIconPickerArrowsSelect(engine);
     RegisterIconPickerEnterOnSeveralMatches(engine);
     RegisterIconPickerEnterOnEmptyList(engine);
     RegisterIconPickerEscClosesWithoutPick(engine);

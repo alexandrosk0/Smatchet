@@ -477,6 +477,30 @@ bool HasCombo(const char* cmd, const char* combo) {
     return idx >= 0 && g_ui.cfg.Keybindings.Bindings[static_cast<std::size_t>(idx)].HasHotkey(combo);
 }
 
+// A combo that is also a fixed key is warned about in the popup; a free one is not (#153).
+void RegisterQuickBindFixedKeyWarning(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "Keybindings", "QuickBindPopupWarnsOnAFixedKey");
+    t->GuiFunc = DrawQuickBindHost;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const KeybindingsConfig original = g_ui.cfg.Keybindings;
+        const char* kCmd = "app.dock_debug.toggle";
+        g_ui.cfg.Keybindings.RemoveBinding(kCmd, "{}");
+        if (OpenQuickBind(ctx, kCmd)) {
+            const int clean = smatchet::ui::FixedKeyWarningCountForTest();
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_J);
+            ctx->Yield(3);
+            IM_CHECK_NO_RET(smatchet::ui::FixedKeyWarningCountForTest() == clean);
+            ctx->ItemClick("**/Click to rebind##rebindquickbind");
+            ctx->Yield(2);
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_V); // paste as plain text
+            ctx->Yield(3);
+            IM_CHECK_NO_RET(smatchet::ui::FixedKeyWarningCountForTest() > clean);
+        }
+        CloseQuickBindIfLive(ctx);
+        g_ui.cfg.Keybindings = original;
+    };
+}
+
 void RegisterQuickBindCaptureThenSet(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "Keybindings", "QuickBindPopupCaptureThenSetBinds");
     t->GuiFunc = DrawQuickBindHost;
@@ -661,15 +685,304 @@ void RegisterComboChipsAddAndRemove(ImGuiTestEngine* engine) {
     };
 }
 
+// --- Test H: a captured combo another action uses asks first (INPUT_UX_AUDIT #78) ---------
+// The REAL cell in a floating replica over a two-row table. Capturing the other row's combo into
+// "+ Add" writes nothing and shows Replace / Keep both / Cancel. Cancel leaves both rows as they
+// were; Replace puts the combo on this row and takes it off the other one.
+std::vector<Keybinding> g_conflictTable;
+std::string g_conflictCapturingKey;
+
+void DrawConflictReplica(ImGuiTestContext*) {
+    DismissAppUpdateModal();
+    if (SmatchetActiveUiTestAppController() == nullptr || g_conflictTable.size() < 2) {
+        return;
+    }
+    ImGui::SetNextWindowSize(ImVec2(640.0f, 220.0f), ImGuiCond_Appearing);
+    if (ImGui::Begin("SmatchetTest::KeybindingConflictCell")) {
+        SmatchetPreferencesUiDetail::DrawKeybindingCombosCellForTest(g_conflictTable[0], "conflictrow",
+                                                                     g_conflictCapturingKey, &g_conflictTable);
+    }
+    ImGui::End();
+}
+
+// The question lives in the editor's one pending slot, which the real Preferences window drops on every frame its
+// Shortcuts section does not draw: keep that window closed while the replica runs. Restores on every exit.
+struct ConflictReplicaScope {
+    explicit ConflictReplicaScope(ImGuiTestContext* ctx)
+        : reachableBackup(g_ui.cfg.BackendHasBeenReachable), prefsBackup(g_ui.showPreferences) {
+        g_ui.cfg.BackendHasBeenReachable = true;
+        g_ui.showPreferences = false;
+        YieldUntil(ctx, [] { return !g_ui.preferencesBuffersLoaded; }, 60);
+        Clear();
+    }
+    ~ConflictReplicaScope() {
+        Clear();
+        g_ui.cfg.BackendHasBeenReachable = reachableBackup;
+        g_ui.showPreferences = prefsBackup;
+    }
+    ConflictReplicaScope(const ConflictReplicaScope&) = delete;
+    ConflictReplicaScope& operator=(const ConflictReplicaScope&) = delete;
+
+    static void Clear() {
+        SmatchetPreferencesUiDetail::ResetKeybindingsCaptureState();
+        g_conflictTable.clear();
+        g_conflictCapturingKey.clear();
+    }
+
+    bool reachableBackup;
+    bool prefsBackup;
+};
+
+Keybinding ConflictRow(const char* commandId, const char* argsJson, const char* hotkey) {
+    Keybinding b;
+    b.CommandId = commandId;
+    b.ArgsJson = argsJson;
+    b.Hotkeys.push_back(hotkey);
+    return b;
+}
+
+// Arms the capture behind `armRef`, presses `chord`, and waits for the capture to end.
+bool CaptureInConflictCell(ImGuiTestContext* ctx, const char* armRef, ImGuiKeyChord chord) {
+    ctx->ItemClick(armRef);
+    const bool armed = YieldUntil(ctx, [] { return !g_conflictCapturingKey.empty(); }, 60);
+    IM_CHECK_RETV(armed, false);
+    ctx->KeyPress(chord);
+    return YieldUntil(ctx, [] { return g_conflictCapturingKey.empty(); }, 60);
+}
+
+void RegisterComboConflictAsksFirst(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "Keybindings", "CapturedConflictAsksBeforeWriting");
+    t->GuiFunc = DrawConflictReplica;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        ConflictReplicaScope scope(ctx);
+        g_conflictTable.push_back(ConflictRow("ui.zoom.in", "{}", "Ctrl+="));
+        g_conflictTable.push_back(ConflictRow("ui.zoom.out", "{}", "Ctrl+Alt+Y"));
+        ctx->SetRef("SmatchetTest::KeybindingConflictCell");
+        ctx->Yield(2);
+
+        const auto captureIntoAdd = [ctx]() {
+            return CaptureInConflictCell(ctx, "**/###kbAddCombo", ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_Y);
+        };
+
+        // 1. Captured, held: neither row changed, and the question is up.
+        IM_CHECK_NO_RET(captureIntoAdd());
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(g_conflictTable[0].Hotkeys.size() == 1);
+        IM_CHECK_NO_RET(g_conflictTable[1].HasHotkey("Ctrl+Alt+Y"));
+        IM_CHECK_NO_RET(ctx->ItemExists("**/###kbConflictReplace"));
+
+        // 2. Cancel: still unchanged, question gone.
+        ctx->ItemClick("**/###kbConflictCancel");
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(!ctx->ItemExists("**/###kbConflictReplace"));
+        IM_CHECK_NO_RET(g_conflictTable[0].Hotkeys.size() == 1);
+        IM_CHECK_NO_RET(g_conflictTable[1].HasHotkey("Ctrl+Alt+Y"));
+
+        // 3. Keep both: this row gets the combo and the other row keeps it (the table-wide line then warns).
+        IM_CHECK_NO_RET(captureIntoAdd());
+        ctx->Yield(2);
+        ctx->ItemClick("**/###kbConflictKeepBoth");
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(g_conflictTable[0].HasHotkey("Ctrl+Alt+Y"));
+        IM_CHECK_NO_RET(g_conflictTable[1].HasHotkey("Ctrl+Alt+Y"));
+        g_conflictTable[0].Hotkeys.assign(1, "Ctrl+=");
+
+        // 4. Again, Replace: this row gets the combo, the other row loses it.
+        IM_CHECK_NO_RET(captureIntoAdd());
+        ctx->Yield(2);
+        ctx->ItemClick("**/###kbConflictReplace");
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(g_conflictTable[0].HasHotkey("Ctrl+Alt+Y"));
+        IM_CHECK_NO_RET(g_conflictTable[0].HasHotkey("Ctrl+="));
+        IM_CHECK_NO_RET(!g_conflictTable[1].HasHotkey("Ctrl+Alt+Y"));
+    };
+}
+
+// The same question where the rows are easy to mix up: two rows with one command id, a row that is switched off,
+// and a capture still armed on another row when Replace shortens the table.
+void RegisterComboConflictRowIdentity(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "Keybindings", "CapturedConflictTellsRowsApart");
+    t->GuiFunc = DrawConflictReplica;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        ConflictReplicaScope scope(ctx);
+        ctx->SetRef("SmatchetTest::KeybindingConflictCell");
+
+        // 1. Two pane.focus rows differ only in their args: the conflict reports the other row's args, and Replace
+        //    takes the combo off that row.
+        g_conflictTable.push_back(ConflictRow("pane.focus", "{\"index\":1}", "Ctrl+1"));
+        g_conflictTable.push_back(ConflictRow("pane.focus", "{\"index\":3}", "Ctrl+3"));
+        ctx->Yield(2);
+        std::string otherArgs = "stale";
+        IM_CHECK_STR_EQ(
+            smatchet::ui::FindKeybindingConflict(g_conflictTable, "Ctrl+3", "pane.focus", "{\"index\":1}", &otherArgs)
+                .c_str(),
+            "pane.focus");
+        IM_CHECK_STR_EQ(otherArgs.c_str(), "{\"index\":3}");
+        IM_CHECK_STR_EQ(smatchet::ui::FindKeybindingConflict(g_conflictTable, "Ctrl+Alt+Y", "pane.focus",
+                                                             "{\"index\":1}", &otherArgs)
+                            .c_str(),
+                        "");
+        IM_CHECK_STR_EQ(otherArgs.c_str(), "");
+        IM_CHECK(CaptureInConflictCell(ctx, "**/###kbAddCombo", ImGuiMod_Ctrl | ImGuiKey_3));
+        ctx->Yield(2);
+        IM_CHECK(ctx->ItemExists("**/###kbConflictReplace"));
+
+        // 2. A capture armed on another row's slot is dropped by Replace: that row's slots have moved.
+        g_conflictCapturingKey = "anotherrow\x1f"
+                                 "1";
+        ctx->ItemClick("**/###kbConflictReplace");
+        ctx->Yield(2);
+        IM_CHECK(g_conflictCapturingKey.empty());
+        IM_CHECK(g_conflictTable[0].HasHotkey("Ctrl+3"));
+        IM_CHECK(g_conflictTable[1].Hotkeys.empty());
+
+        // 3. A switched-off row that still lists the combo: capturing it again would switch the row on, so it asks.
+        g_conflictTable[0] = ConflictRow("ui.zoom.in", "{}", "Ctrl+Alt+Y");
+        g_conflictTable[0].Enabled = false;
+        g_conflictTable[1] = ConflictRow("ui.zoom.out", "{}", "Ctrl+Alt+Y");
+        ctx->Yield(2);
+        IM_CHECK(CaptureInConflictCell(ctx, "**/Ctrl+Alt+Y##rebindkbchip", ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_Y));
+        ctx->Yield(2);
+        IM_CHECK(ctx->ItemExists("**/###kbConflictCancel"));
+        IM_CHECK(!g_conflictTable[0].Enabled);
+        ctx->ItemClick("**/###kbConflictCancel");
+        ctx->Yield(2);
+        IM_CHECK(!g_conflictTable[0].Enabled);
+
+        // 4. Keep both drops a capture armed on another row's slot too.
+        IM_CHECK(CaptureInConflictCell(ctx, "**/Ctrl+Alt+Y##rebindkbchip", ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_Y));
+        ctx->Yield(2);
+        g_conflictCapturingKey = "anotherrow\x1f"
+                                 "1";
+        ctx->ItemClick("**/###kbConflictKeepBoth");
+        ctx->Yield(2);
+        IM_CHECK(g_conflictCapturingKey.empty());
+        IM_CHECK(g_conflictTable[0].Enabled);
+        IM_CHECK(g_conflictTable[1].HasHotkey("Ctrl+Alt+Y"));
+
+        // 5. The two refresh rows share a command id and differ in their args, like pane.focus: the conflict reports
+        //    the full-download row's args, and Replace takes the combo off that row only.
+        const char* const kFull = "{\"full\":true}";
+        g_conflictTable[0] = ConflictRow("view.refresh_active", "{}", "F5");
+        g_conflictTable[1] = ConflictRow("view.refresh_active", kFull, "Ctrl+F5");
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ(
+            smatchet::ui::FindKeybindingConflict(g_conflictTable, "Ctrl+F5", "view.refresh_active", "{}", &otherArgs)
+                .c_str(),
+            "view.refresh_active");
+        IM_CHECK_STR_EQ(otherArgs.c_str(), kFull);
+        IM_CHECK(CaptureInConflictCell(ctx, "**/###kbAddCombo", ImGuiMod_Ctrl | ImGuiKey_F5));
+        ctx->Yield(2);
+        ctx->ItemClick("**/###kbConflictReplace");
+        ctx->Yield(2);
+        IM_CHECK(g_conflictTable[0].HasHotkey("F5"));
+        IM_CHECK(g_conflictTable[0].HasHotkey("Ctrl+F5"));
+        IM_CHECK(g_conflictTable[1].Hotkeys.empty());
+
+        // 6. Kept on both refresh rows, each row's warning line names the other row, args included.
+        g_conflictTable[1].Hotkeys.assign(1, "Ctrl+F5");
+        std::vector<std::string> conflictIds;
+        std::vector<std::string> offending;
+        std::vector<std::string> conflictArgs;
+        smatchet::ui::ComputeKeybindingRowConflicts(g_conflictTable, conflictIds, offending, &conflictArgs);
+        IM_CHECK_STR_EQ(conflictIds[0].c_str(), "view.refresh_active");
+        IM_CHECK_STR_EQ(conflictArgs[0].c_str(), kFull);
+        IM_CHECK_STR_EQ(conflictArgs[1].c_str(), "{}");
+        IM_CHECK_STR_EQ(offending[1].c_str(), "Ctrl+F5");
+    };
+}
+
+// The row for `commandId` in the live table, nullptr when there is none.
+const Keybinding* RowFor(const char* commandId) {
+    for (const Keybinding& b : g_ui.cfg.Keybindings.Bindings) {
+        if (b.CommandId == commandId) {
+            return &b;
+        }
+    }
+    return nullptr;
+}
+
+// Scrolls Preferences until `ref` is on screen. ImGui records no label for a clipped item, so a wildcard ref
+// cannot name one that is below the fold, and where the fold falls depends on the profile's layout.
+bool ScrollPreferencesTo(ImGuiTestContext* ctx, const char* ref) {
+    const ImGuiID prefs = ImHashStr("Preferences");
+    for (int step = 0; step < 24; ++step) {
+        if (ctx->ItemExists(ref)) {
+            return true;
+        }
+        for (ImGuiWindow* w : GImGui->Windows) {
+            if (w != nullptr && w->WasActive && w->RootWindow->ID == prefs && w->ScrollMax.y > w->Scroll.y) {
+                ImGui::SetScrollY(w, w->Scroll.y + w->InnerRect.GetHeight() * 0.5f);
+            }
+        }
+        ctx->Yield(2);
+    }
+    return ctx->ItemExists(ref);
+}
+
+// --- Test I: "Add shortcut for a command..." appends an unbound row for the picked command ----------------
+void RegisterAddCommandPopupPick(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "Keybindings", "AddCommandPopupAppendsAnUnboundRow");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr - app not booted");
+            return;
+        }
+        const KeybindingsConfig original = g_ui.cfg.Keybindings;
+        DismissAppUpdateModal();
+        IM_CHECK_NO_RET(RowFor("app.quit") == nullptr);
+        const bool prefsLive = OpenPreferences(ctx);
+        IM_CHECK_NO_RET(prefsLive);
+        if (!prefsLive) {
+            g_ui.showPreferences = false;
+            return;
+        }
+        g_ui.preferencesCategory = PreferencesCategory::Shortcuts;
+        ctx->Yield(3);
+        ctx->SetRef("Preferences");
+        const char* kAdd = "**/Add shortcut for a command...";
+        IM_CHECK_NO_RET(ScrollPreferencesTo(ctx, kAdd));
+        ctx->ItemClick(kAdd);
+        const bool open = YieldUntil(ctx, [] { return GImGui->OpenPopupStack.Size > 0; }, 60);
+        IM_CHECK_NO_RET(open);
+        if (open) {
+            ctx->Yield(3); // the list's filter takes the caret
+            ctx->KeyChars("app.quit");
+            ctx->Yield(2);
+            ctx->KeyPress(ImGuiKey_Enter);
+            ctx->Yield(3);
+            const Keybinding* added = RowFor("app.quit");
+            IM_CHECK_NO_RET(added != nullptr && added->Hotkeys.empty());
+        }
+        ImGui::ClosePopupsOverWindow(nullptr, false);
+        g_ui.cfg.Keybindings = original;
+        g_ui.showPreferences = false;
+        ctx->Yield(2);
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterKeybindingsEditorRebindTests(ImGuiTestEngine* engine) {
+    RegisterComboConflictAsksFirst(engine);
+    RegisterComboConflictRowIdentity(engine);
+    RegisterAddCommandPopupPick(engine);
     RegisterEditorTabRendersWithLiveConflict(engine);
     RegisterDefaultComboDispatchesToCommand(engine);
     RegisterZoomComboAdjustsFontSize(engine);
     RegisterZoomAliasCombosAdjustFontSize(engine);
     RegisterRebindThenNewComboFires(engine);
     RegisterCaptureWidgetClickCaptureCommit(engine);
+    RegisterQuickBindFixedKeyWarning(engine);
     RegisterQuickBindCaptureThenSet(engine);
     RegisterQuickBindReplaceTakesComboOff(engine);
     RegisterComboChipsAddAndRemove(engine);

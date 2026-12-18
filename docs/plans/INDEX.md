@@ -244,6 +244,7 @@ The table below is **auto-generated** by `agents/scripts/core/test-plan-index.sh
 | [`input-ux-w2-tolerant-parsing`](shipped/input-ux-w2-tolerant-parsing.md) | 2026-11-19 | input UX Wave 2 piece 4.5 — one parse-and-explain layer (durations, dates, issue URLs, site URLs, queries) with a shared inline error under the field, plus a toast on every remaining silent failure |
 | [`input-ux-w2-drafts-undo`](shipped/input-ux-w2-drafts-undo.md) | 2026-11-20 | Plan — Input UX Wave 2, piece 4.3: drafts and undo |
 | [`input-ux-w2-gesture-keys`](shipped/input-ux-w2-gesture-keys.md) | 2026-11-20 | Plan — Input UX Wave 2, piece 4.6: keyboard equivalents for pointer gestures |
+| [`input-ux-w3-description-templates`](shipped/input-ux-w3-description-templates.md) | 2026-11-21 | Plan — Input UX Wave 3: templates, preview and mentions in descriptions |
 | [`input-ux-w3-filter-without-jql`](shipped/input-ux-w3-filter-without-jql.md) | 2026-11-21 | Plan — input UX Wave 3: filter without JQL |
 | [`input-ux-w3-grid-spreadsheet`](shipped/input-ux-w3-grid-spreadsheet.md) | 2026-11-21 | Plan — input UX Wave 3: the grid as a spreadsheet |
 | [`input-ux-w2-conflict-discard-undo`](shipped/input-ux-w2-conflict-discard-undo.md) | 2026-11-23 | Plan — Input UX Wave 2 leftover: Undo on the conflict resolver's "Discard my edit" |
@@ -257,9 +258,14 @@ The table below is **auto-generated** by `agents/scripts/core/test-plan-index.sh
 | [`cache-hardening`](shipped/cache-hardening.md) | 2026-11-27 | umbrella — stable absolute SQLite cache path (retained across restarts), serialized cache connection, bounded/stale-safe lookup + editmeta + file/image caches, loss-free shutdown flush |
 | [`input-ux-w2-dialog-contract-esc-sites`](shipped/input-ux-w2-dialog-contract-esc-sites.md) | 2026-11-27 | Plan — Input UX Wave 2: the four Esc sites the dialog contract left (audit § 4.1, § 3) |
 | [`cache-hardening-followups`](shipped/cache-hardening-followups.md) | 2026-11-30 | cache-hardening follow-ups — priority-icon streaming cap + origin fuzzer + attack-surface entry, cold-start timing + perf map rule, off-UI-thread palette ticket.create (#2580), LocalCacheDb / LocalCacheManager TU splits, TRACE logging pass |
+| [`input-ux-prefs-remainders`](shipped/input-ux-prefs-remainders.md) | 2026-12-12 | Plan — Input UX: remaining Preferences findings (#76, #78, #81, #82, #83) |
 | [`autonomy-mode`](shipped/autonomy-mode.md) | 2026-12-14 | Plan — Autonomous mode (auto-granted human approvals) |
 | [`input-ux-grid-edit-keys`](shipped/input-ux-grid-edit-keys.md) | 2026-12-14 | Plan — grid edit keys: redo, clear / cut, edge jumps |
+| [`input-ux-w4-keyboard-remainders`](shipped/input-ux-w4-keyboard-remainders.md) | 2026-12-14 | Plan — Input UX: keyboard paths for the sort editor, the filter popups and the grid columns |
+| [`grid-undo-claims-ctrl-z`](shipped/grid-undo-claims-ctrl-z.md) | 2026-12-15 | Plan — the focused grid owns Ctrl+Z |
 | [`input-ux-menu-edit-items`](shipped/input-ux-menu-edit-items.md) | 2026-12-15 | Plan — Input UX: File > Exit and the standard Edit menu (#159) |
+| [`global-action-keys`](shipped/global-action-keys.md) | 2026-12-16 | App-wide refresh, new-issue, save-view, palette and paste-as-plain-text keys (INPUT_UX_AUDIT #147-#151, #157). |
+| [`shortcut-fixed-keys-help`](shipped/shortcut-fixed-keys-help.md) | 2026-12-17 | Plan — fixed-key table, shortcut guide and Help entry |
 <!-- END auto-plan-index -->
 
 ### Notes

@@ -11,7 +11,9 @@
 // the full-json door is closed here; the .cpp that defines BuildFieldsPayload includes json.hpp.
 #include <nlohmann/json_fwd.hpp>
 
+#include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -23,6 +25,9 @@ class ISyncCache;
 struct AttachmentUploadLeftover {
     StagedAttachment Attachment;
     TrackerError Error;
+    /// When the failed upload was started (0: it was not). The check for a file that landed although its reply was
+    /// lost looks from here, so it must never be a later time.
+    std::int64_t StartedAtSec = 0;
 };
 
 /**
@@ -49,6 +54,9 @@ struct IssueCreateResult {
     std::vector<AttachmentUploadLeftover> AttachmentLeftovers;
     /// Staged ids of the files that were uploaded; the caller removes their staged copies.
     std::vector<std::string> UploadedStagedIds;
+    /// How many of the files in AttachmentFailures wait in the offline queue to be sent
+    /// (OfflineQueueService::RunLiveCreate queues them); AttachmentFailureSummary says so.
+    std::size_t AttachmentsQueued = 0;
     /** On create: new row. On update: merged ticket written to SQLite when cache is non-null. */
     CachedTicket SeededTicket;
     /// > 0 when the tracker could not be reached and the draft was saved to the offline queue instead
@@ -115,10 +123,14 @@ CachedTicket SeedCachedTicketFromDraft(const IssueDraft& draft, const std::vecto
  * `ConfigManager::NormalizeViewsBackendKey` output; ignored when `cache` is null).
  * Attachment failures do NOT flip `Ok` to false when the issue was created - they are
  * reported in `AttachmentFailures` so callers can choose to retry or warn.
+ *
+ * `mayUpload`, when set, is asked before each attachment upload; once it says no, the remaining files are
+ * reported as leftovers that were never sent.
  */
 IssueCreateResult Run(ITrackerIssueMutations& client, ISyncCache* cache, const std::string& cacheBackendKey,
                       const IssueDraft& draft, const RequiredFieldSet& required,
-                      const std::vector<TrackerField>& catalog);
+                      const std::vector<TrackerField>& catalog,
+                      const std::function<bool()>& mayUpload = std::function<bool()>());
 
 } // namespace IssueCreatePipeline
 

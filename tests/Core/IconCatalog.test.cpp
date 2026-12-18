@@ -12,7 +12,7 @@
 
 TEST_CASE("Generated catalog holds the full FA6 set with every row populated") {
     const std::vector<SmatchetToolbarIconEntry>& cat = SmatchetToolbarIconCatalog();
-    CHECK(cat.size() > 1000);  // full FA6 catalog, not the curated ~50
+    CHECK(cat.size() > 1000); // full FA6 catalog, not the curated ~50
     for (const SmatchetToolbarIconEntry& e : cat) {
         REQUIRE(e.Name != nullptr);
         REQUIRE(e.Glyph != nullptr);
@@ -36,4 +36,22 @@ TEST_CASE("Lookup result matches the catalog entry's glyph") {
     const std::vector<SmatchetToolbarIconEntry>& cat = SmatchetToolbarIconCatalog();
     const std::string g = SmatchetToolbarIconGlyph(cat.front().Name);
     CHECK(g == std::string(cat.front().Glyph));
+}
+
+TEST_CASE("SmatchetStepIconGrid moves a highlight over a grid with a short last row") {
+    typedef SmatchetIconGridStep Step;
+    // 10 cells, 4 wide: rows 0-3, 4-7, 8-9.
+    CHECK(SmatchetStepIconGrid(-1, 10, 4, Step::Down) == 0);
+    CHECK(SmatchetStepIconGrid(-1, 10, 4, Step::Right) == 0);
+    CHECK(SmatchetStepIconGrid(-1, 10, 4, Step::Up) == -1);
+    CHECK(SmatchetStepIconGrid(0, 10, 4, Step::Left) == 0);
+    CHECK(SmatchetStepIconGrid(9, 10, 4, Step::Right) == 9);
+    CHECK(SmatchetStepIconGrid(1, 10, 4, Step::Down) == 5);
+    CHECK(SmatchetStepIconGrid(5, 10, 4, Step::Up) == 1);
+    CHECK(SmatchetStepIconGrid(1, 10, 4, Step::Up) == -1);
+    CHECK(SmatchetStepIconGrid(7, 10, 4, Step::Down) == 9); // the short row: its last cell
+    CHECK(SmatchetStepIconGrid(8, 10, 4, Step::Down) == 8); // already on the last row
+    CHECK(SmatchetStepIconGrid(3, 0, 4, Step::Down) == -1);
+    CHECK(SmatchetStepIconGrid(3, 10, 0, Step::Down) == -1);
+    CHECK(SmatchetStepIconGrid(12, 10, 4, Step::Right) == 0); // out of range starts over
 }

@@ -2,6 +2,8 @@
 
 #include "ConfigManager.h"        // TrackerConfig (mutated in Draw)
 #include "SmatchetLocalization.h" // SmatchetLocalization::T
+#include "Ui/FixedShortcutsPure.h"
+#include "Ui/SmatchetToast.h" // SmatchetToastManager::SetUndoShortcutBlocker
 
 #include "imgui.h"
 #include "imgui_internal.h" // NavId / NavCursorVisible: Enter sets only when the keyboard is not on another button
@@ -32,6 +34,15 @@ ImGuiKey FirstBindableKeyPressedThisFrame() {
 // Frame stamp of the most recent frame any rebind control spent in capture mode.
 int g_hotkeyCaptureArmedFrame = -10;
 
+namespace {
+// Every arm point: stamp the frame, and hold the toast's Ctrl+Z meanwhile (a Ctrl+Z pressed to bind it is the
+// combo being captured, not an undo of the newest toast).
+void MarkHotkeyCaptureArmed() {
+    g_hotkeyCaptureArmedFrame = ImGui::GetFrameCount();
+    SmatchetToastManager::SetUndoShortcutBlocker(&HotkeyCaptureArmedRecently);
+}
+} // namespace
+
 // A combo whose keys plain typing can produce would fire mid-sentence (bind "K" and
 // every k in a comment triggers the command). Shift does NOT count as a modifier here:
 // Shift+letter types a capital, and dispatch (SmatchetUI::dispatchKeybindings) treats
@@ -48,6 +59,8 @@ bool HotkeyNeedsModifier(const ImGuiBugHotkey& hk) {
 } // namespace
 
 bool HotkeyCaptureArmedRecently() { return ImGui::GetFrameCount() - g_hotkeyCaptureArmedFrame <= 1; }
+
+void NoteHotkeyCaptureArmed() { MarkHotkeyCaptureArmed(); }
 
 bool CaptureImGuiHotkeyThisFrame(ImGuiBugHotkey& out) {
     const ImGuiIO& io = ImGui::GetIO();
@@ -107,11 +120,11 @@ bool DrawHotkeyRebindControl(const char* idSuffix, const std::string& display, b
             // Stamp now: dispatchKeybindings runs before this widget next frame, and
             // HotkeyCaptureArmedRecently must suppress Ctrl+wheel zoom so capture
             // can read the delta (otherwise the zoom binding clears MouseWheel first).
-            g_hotkeyCaptureArmedFrame = ImGui::GetFrameCount();
+            MarkHotkeyCaptureArmed();
             s_showNeedsModifierWarning = false; // fresh capture, fresh slate
         }
     } else {
-        g_hotkeyCaptureArmedFrame = ImGui::GetFrameCount();
+        MarkHotkeyCaptureArmed();
         ImGui::TextColored(
             ImVec4(0.95f, 0.85f, 0.30f, 1.0f), "%s",
             SmatchetLocalization::T("keybindings.editor.capturing", "Press a key combo... (Esc to cancel)"));
@@ -143,7 +156,11 @@ bool DrawHotkeyRebindControl(const char* idSuffix, const std::string& display, b
 }
 
 std::string FindKeybindingConflict(const std::vector<Keybinding>& bindings, const std::string& candidateHotkey,
-                                   const std::string& selfCommandId, const std::string& selfArgsJson) {
+                                   const std::string& selfCommandId, const std::string& selfArgsJson,
+                                   std::string* outArgsJson) {
+    if (outArgsJson != nullptr) {
+        outArgsJson->clear();
+    }
     ImGuiBugHotkey cand;
     if (!ParseImGuiHotkey(candidateHotkey, cand)) {
         return std::string(); // unparseable candidate -> nothing to conflict against
@@ -163,6 +180,9 @@ std::string FindKeybindingConflict(const std::vector<Keybinding>& bindings, cons
                 continue;
             }
             if (SameCombo(existing, cand)) {
+                if (outArgsJson != nullptr) {
+                    *outArgsJson = b.ArgsJson;
+                }
                 return b.CommandId;
             }
         }
@@ -194,10 +214,14 @@ int RemoveComboFromOtherActions(std::vector<Keybinding>& bindings, const std::st
 
 void ComputeKeybindingRowConflicts(const std::vector<Keybinding>& bindings,
                                    std::vector<std::string>& outConflictCommandIds,
-                                   std::vector<std::string>& outOffendingCombos) {
+                                   std::vector<std::string>& outOffendingCombos,
+                                   std::vector<std::string>* outConflictArgsJson) {
     const std::size_t n = bindings.size();
     outConflictCommandIds.assign(n, std::string());
     outOffendingCombos.assign(n, std::string());
+    if (outConflictArgsJson != nullptr) {
+        outConflictArgsJson->assign(n, std::string());
+    }
 
     // Parse every enabled row's combos exactly once. `specIndex` remembers which
     // Hotkeys entry each parsed struct came from, so the offending-combo report
@@ -234,6 +258,9 @@ void ComputeKeybindingRowConflicts(const std::vector<Keybinding>& bindings,
                 for (std::size_t m = 0; m < parsed[j].combos.size(); ++m) {
                     if (SameCombo(parsed[i].combos[k], parsed[j].combos[m])) {
                         outConflictCommandIds[i] = bindings[j].CommandId;
+                        if (outConflictArgsJson != nullptr) {
+                            (*outConflictArgsJson)[i] = bindings[j].ArgsJson;
+                        }
                         outOffendingCombos[i] = bindings[i].Hotkeys[parsed[i].specIndex[k]];
                         found = true;
                         break;
@@ -241,6 +268,48 @@ void ComputeKeybindingRowConflicts(const std::vector<Keybinding>& bindings,
                 }
             }
         }
+    }
+}
+
+const char* FixedShortcutActionText(const FixedShortcut& fixed) {
+    return SmatchetLocalization::T((std::string("keybindings.fixed.") + fixed.Id).c_str(), fixed.Action);
+}
+
+const char* FixedShortcutScopeText(FixedScope scope) {
+    // In FixedScope order. A translation key of its own, so renaming a place in English keeps its translation.
+    static const char* const kKeys[] = {
+        "anywhere",      "text_field", "grid",          "preferences",     "views_dashboard", "scripts",     "annotate",
+        "new_issue_row", "assistant",  "offline_queue", "command_palette", "lists",           "date_picker", "dialog"};
+    static_assert(sizeof(kKeys) / sizeof(kKeys[0]) == static_cast<std::size_t>(FixedScope::Dialog) + 1U,
+                  "one translation key per scope");
+    const std::string key = std::string("keybindings.scope.") + kKeys[static_cast<std::size_t>(scope)];
+    return SmatchetLocalization::T(key.c_str(), FixedScopeName(scope));
+}
+
+#if defined(SMATCHET_BUILD_UI_TESTS)
+namespace {
+int s_fixedKeyWarningCount = 0;
+} // namespace
+int FixedKeyWarningCountForTest() { return s_fixedKeyWarningCount; }
+#endif
+
+void DrawFixedKeyWarning(const Keybinding& row, bool wrap) {
+    static const KeybindingsConfig kDefaults = KeybindingsConfig::Defaults();
+    const FixedShortcutClash clash = FindFixedShortcutClash(row, kDefaults);
+    if (clash.Fixed == nullptr) {
+        return;
+    }
+#if defined(SMATCHET_BUILD_UI_TESTS)
+    ++s_fixedKeyWarningCount;
+#endif
+    if (wrap) {
+        ImGui::PushTextWrapPos(0.0f);
+    }
+    ImGui::TextColored(ImVec4(0.95f, 0.55f, 0.35f, 1.0f), "%s %s %s (%s)", clash.Combo.c_str(),
+                       SmatchetLocalization::T("keybindings.editor.fixedClash", "is also used by"),
+                       FixedShortcutActionText(*clash.Fixed), FixedShortcutScopeText(clash.Fixed->Scope));
+    if (wrap) {
+        ImGui::PopTextWrapPos();
     }
 }
 
@@ -296,7 +365,7 @@ bool QuickBindPopup::Draw(TrackerConfig& cfg) {
         // on the next frame reaches the capture instead of dispatching.
         capturing_ = true;
         s_showNeedsModifierWarning = false;
-        g_hotkeyCaptureArmedFrame = ImGui::GetFrameCount();
+        MarkHotkeyCaptureArmed();
         ImGui::OpenPopup(kPopupId);
         pendingOpen_ = false;
     }
@@ -324,6 +393,11 @@ bool QuickBindPopup::Draw(TrackerConfig& cfg) {
         if (drawConflictRow(cfg, armed)) {
             changed = true;
         }
+        Keybinding draftRow; // a fixed key is taken whether or not another action holds the combo
+        draftRow.CommandId = commandId_;
+        draftRow.ArgsJson = argsJson_;
+        draftRow.Hotkeys.push_back(draft_);
+        DrawFixedKeyWarning(draftRow, false);
 
         // "Set" replaces the whole combo set, so an action carrying alternatives must
         // say so before the user loses them here — the full editor is where a single

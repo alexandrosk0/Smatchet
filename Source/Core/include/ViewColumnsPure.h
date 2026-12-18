@@ -211,6 +211,44 @@ inline std::vector<std::string> ReorderViewColumns(const std::vector<std::string
     return ignored;
 }
 
+/// Moves `key` one place (`direction` < 0 left, > 0 right) in `drawnKeys`, the grid's columns in drawn order.
+/// The first drawn column is frozen while the grid scrolls, so it never moves and nothing moves before it.
+/// False, leaving the order as it was, when `key` is not drawn or cannot move that way.
+inline bool MoveDrawnColumn(std::vector<std::string>& drawnKeys, const std::string& key, int direction) {
+    const auto it = std::find(drawnKeys.begin(), drawnKeys.end(), key);
+    if (it == drawnKeys.end() || it == drawnKeys.begin() || direction == 0) {
+        return false;
+    }
+    const std::size_t from = static_cast<std::size_t>(it - drawnKeys.begin());
+    if (direction < 0 ? from == 1 : from + 1 == drawnKeys.size()) {
+        return false;
+    }
+    std::swap(drawnKeys[from], drawnKeys[direction < 0 ? from - 1 : from + 1]);
+    return true;
+}
+
+/// The width one keyboard step gives a column of width `current`: `step` wider (`direction` > 0) or narrower,
+/// held between `minPx` and kMaxViewColumnWidthPx.
+inline float StepColumnWidth(float current, int direction, float step, float minPx) {
+    const float next = current + (direction < 0 ? -step : step);
+    return std::min(kMaxViewColumnWidthPx, std::max(minPx, next));
+}
+
+/// Moves sort rule `index` one place up (`direction` < 0) or down. Returns the index the rule ends at (`index`
+/// itself at an end of the list), -1 when `index` is no rule.
+inline int MoveSortRule(std::vector<ViewSortSpec>& specs, int index, int direction) {
+    const int count = static_cast<int>(specs.size());
+    if (index < 0 || index >= count) {
+        return -1;
+    }
+    const int target = index + (direction < 0 ? -1 : 1);
+    if (target < 0 || target >= count) {
+        return index;
+    }
+    std::swap(specs[static_cast<std::size_t>(index)], specs[static_cast<std::size_t>(target)]);
+    return target;
+}
+
 /// True when `key` names a column of `view` the user may take off it: any "field:<id>" column,
 /// wherever it sits. As in the Views editor's Fields tab, the synthetic "id" column is the one
 /// locked row (NormalizeViewDefinition would put it straight back), no field is mandatory, and

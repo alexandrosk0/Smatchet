@@ -7,9 +7,13 @@
 
 #include <nlohmann/json.hpp>
 
+#include "Config/FixedShortcuts.h"
 #include "Config/KeybindingsConfig.h"
+#include "Ui/FixedShortcutsPure.h"
 
 #include <cstddef>
+#include <fstream>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -42,7 +46,7 @@ const ExpectedBinding kExpectedDefaults[] = {
     {{"Ctrl+,"}, "view.toggle.preferences", "{\"action\":\"show\"}"},
     {{"Ctrl+Alt+D"}, "app.dock_debug.toggle", "{}"},
     {{"F11"}, "app.fullscreen.toggle", "{}"},
-    {{"Ctrl+Shift+P"}, "ui.command_palette", "{}"},
+    {{"Ctrl+Shift+P", "Ctrl+K"}, "ui.command_palette", "{}"},
     {{"Ctrl+Shift+B"}, "app.bug_report.open", "{}"},
     // Menu-bar shortcuts wired by keybindings-menu-shortcuts-fix.md.
     // Zoom carries alias combos (docs/plans/keybindings-multi-combo.md): "Ctrl and +"
@@ -51,7 +55,7 @@ const ExpectedBinding kExpectedDefaults[] = {
     {{"Ctrl+=", "Ctrl+Shift+=", "Ctrl+NumAdd", "Ctrl+MouseWheelUp"}, "ui.zoom.in", "{}"},
     {{"Ctrl+-", "Ctrl+NumSubtract", "Ctrl+MouseWheelDown"}, "ui.zoom.out", "{}"},
     {{"Ctrl+0", "Ctrl+Num0"}, "ui.zoom.reset", "{}"},
-    {{"Ctrl+Shift+V"}, "ui.open_view", "{}"},
+    // ui.open_view has no default key: Ctrl+Shift+V pastes as plain text in every text field.
     {{"Ctrl+Shift+G"}, "grid.clear_selection", "{}"},
     // Grid search focus (input UX audit #60); seeded into existing configs via
     // migrated_grid_search_focus_hotkey_v1.
@@ -81,6 +85,37 @@ const ExpectedBinding kExpectedDefaults[] = {
     {{"Ctrl+Shift+,"}, "preferences.search.focus", "{}"},
     {{"Ctrl+PageDown"}, "view.next", "{}"},
     {{"Ctrl+PageUp"}, "view.previous", "{}"},
+    // Tab keys (INPUT_UX_AUDIT.md #143-#145); seeded into existing configs via migrated_tab_keys_v1.
+    {{"Ctrl+W", "Ctrl+F4"}, "pane.close", "{}"},
+    {{"Ctrl+T"}, "pane.new", "{}"},
+    {{"Ctrl+Tab"}, "pane.next", "{}"},
+    {{"Ctrl+Shift+Tab"}, "pane.prev", "{}"},
+    {{"Ctrl+1"}, "pane.focus", "{\"index\":1}"},
+    {{"Ctrl+2"}, "pane.focus", "{\"index\":2}"},
+    {{"Ctrl+3"}, "pane.focus", "{\"index\":3}"},
+    {{"Ctrl+4"}, "pane.focus", "{\"index\":4}"},
+    {{"Ctrl+5"}, "pane.focus", "{\"index\":5}"},
+    {{"Ctrl+6"}, "pane.focus", "{\"index\":6}"},
+    {{"Ctrl+7"}, "pane.focus", "{\"index\":7}"},
+    {{"Ctrl+8"}, "pane.focus", "{\"index\":8}"},
+    {{"Ctrl+9"}, "pane.focus", "{\"last\":true}"},
+    // Grid columns and sort rules from the keyboard (docs/plans/input-ux-w4-keyboard-remainders.md); seeded
+    // into existing configs via migrated_grid_column_keys_v1.
+    {{"Alt+Left"}, "grid.column.move_left", "{}"},
+    {{"Alt+Right"}, "grid.column.move_right", "{}"},
+    {{"Alt+-"}, "grid.column.narrow", "{}"},
+    {{"Alt+="}, "grid.column.widen", "{}"},
+    {{"Shift+Alt+S"}, "grid.sort.edit", "{}"},
+    // App-wide action keys (INPUT_UX_AUDIT.md #147-#151, #157); seeded into existing configs via
+    // migrated_global_keys_v1.
+    {{"F5", "Ctrl+R"}, "view.refresh_active", "{}"},
+    {{"Ctrl+Shift+R", "Ctrl+F5"}, "view.refresh_active", "{\"full\":true}"},
+    {{"Ctrl+N"}, "issue.new_draft", "{}"},
+    {{"Ctrl+S"}, "view.save_active", "{}"},
+    {{"Ctrl+Shift+S"}, "view.save_as_new", "{}"},
+    {{"Alt+N"}, "view.dashboard.new_view", "{}"},
+    {{"Ctrl+Enter"}, "view.dashboard.apply", "{}"},
+    {{"F1", "Shift+/"}, "app.shortcuts.open", "{}"},
 };
 
 } // namespace
@@ -486,6 +521,24 @@ TEST_CASE("KeybindingsConfig Defaults() puts no chord on two identities") {
     }
 }
 
+// "Close view" means close the focused pane, never delete a saved view (INPUT_UX_AUDIT.md #143): no default
+// key may run a command that deletes anything, and pane.reopen stays unbound because Ctrl+Shift+T is
+// Quick Create.
+TEST_CASE("KeybindingsConfig Defaults() binds no deleting command, and not pane.reopen") {
+    const KeybindingsConfig d = KeybindingsConfig::Defaults();
+    for (const Keybinding& b : d.Bindings) {
+        INFO(b.CommandId);
+        CHECK(b.CommandId.find("delete") == std::string::npos);
+        CHECK(b.CommandId != "pane.reopen");
+    }
+    const int close = d.FindBindingIndex("pane.close", "{}");
+    REQUIRE(close >= 0);
+    CHECK(d.Bindings[static_cast<std::size_t>(close)].HasHotkey("Ctrl+W"));
+    CHECK(d.FindBindingIndex("issue.quick_create.open", "{}") >= 0);
+    CHECK(d.Bindings[static_cast<std::size_t>(d.FindBindingIndex("issue.quick_create.open", "{}"))].HasHotkey(
+        "Ctrl+Shift+T"));
+}
+
 namespace {
 Keybinding MakeRow(const char* commandId, std::vector<std::string> hotkeys, const char* argsJson = "{}",
                    bool enabled = true) {
@@ -598,4 +651,205 @@ TEST_CASE("RepairSeededChordCollisions compares combos as exact strings") {
 
     CHECK(RepairSeededChordCollisions(kb, defaults, {"ui.zoom.in"}, nullptr) == 0);
     CHECK(kb.Bindings[0].Hotkeys == std::vector<std::string>{"Ctrl+Shift+="});
+}
+
+// INPUT_UX_AUDIT #78: the per-row Reset shows only where a row drifted from its built-in default, and
+// restores just that row; the Undo of Clear / "x" puts the removed combos back.
+TEST_CASE("FindDefaultBinding: built-in actions resolve, user-added rows do not") {
+    const KeybindingsConfig defaults = KeybindingsConfig::Defaults();
+    REQUIRE(!defaults.Bindings.empty());
+    const Keybinding& first = defaults.Bindings.front();
+    const Keybinding* found = FindDefaultBinding(first.CommandId, first.ArgsJson);
+    REQUIRE(found != nullptr);
+    CHECK(found->Hotkeys == first.Hotkeys);
+    CHECK(FindDefaultBinding("no.such.command", "{}") == nullptr);
+    CHECK(FindDefaultBinding(first.CommandId, "{\"never\":\"used\"}") == nullptr); // args are part of the key
+}
+
+TEST_CASE("KeybindingDiffersFromDefault and ResetKeybindingToDefault") {
+    const KeybindingsConfig defaults = KeybindingsConfig::Defaults();
+    const int zoomIn = defaults.FindBindingIndex("ui.zoom.in", "{}");
+    REQUIRE(zoomIn >= 0);
+    const Keybinding def = defaults.Bindings[static_cast<std::size_t>(zoomIn)];
+    Keybinding row = def;
+    CHECK_FALSE(KeybindingDiffersFromDefault(row));
+
+    // Same combos in another order still match the default.
+    REQUIRE(row.Hotkeys.size() > 1);
+    std::swap(row.Hotkeys.front(), row.Hotkeys.back());
+    CHECK(row.Hotkeys != def.Hotkeys);
+    CHECK_FALSE(KeybindingDiffersFromDefault(row));
+
+    row.Hotkeys.push_back("Ctrl+Alt+Shift+F9");
+    CHECK(KeybindingDiffersFromDefault(row));
+    CHECK(ResetKeybindingToDefault(row));
+    CHECK(row.Hotkeys == def.Hotkeys);
+    CHECK_FALSE(KeybindingDiffersFromDefault(row));
+
+    row.Enabled = !def.Enabled;
+    CHECK(KeybindingDiffersFromDefault(row));
+    CHECK(ResetKeybindingToDefault(row));
+    CHECK(row.Enabled == def.Enabled);
+
+    row.Hotkeys.clear();
+    CHECK(KeybindingDiffersFromDefault(row)); // a cleared default row offers Reset
+
+    Keybinding custom;
+    custom.CommandId = "no.such.command";
+    custom.Hotkeys.push_back("Ctrl+F9");
+    CHECK_FALSE(KeybindingDiffersFromDefault(custom)); // no default, no Reset
+    CHECK_FALSE(ResetKeybindingToDefault(custom));
+    CHECK(custom.Hotkeys.size() == 1);
+
+    // Rows that share a command id resolve by their args.
+    const Keybinding* tab3 = FindDefaultBinding("pane.focus", "{\"index\":3}");
+    const Keybinding* lastTab = FindDefaultBinding("pane.focus", "{\"last\":true}");
+    REQUIRE(tab3 != nullptr);
+    REQUIRE(lastTab != nullptr);
+    CHECK(tab3->PrimaryHotkey() == "Ctrl+3");
+    CHECK(lastTab->PrimaryHotkey() == "Ctrl+9");
+}
+
+TEST_CASE("RestoreRemovedHotkeys: whole set back in order, or the missing combos when the row moved on") {
+    Keybinding row;
+    row.CommandId = "ui.zoom.in";
+    const std::vector<std::string> before = {"Ctrl+=", "Ctrl+Shift+=", "Ctrl+NumAdd"};
+
+    // Undo of an "x" on the middle chip: the row still holds exactly what the removal left.
+    row.Hotkeys = {"Ctrl+=", "Ctrl+NumAdd"};
+    CHECK(RestoreRemovedHotkeys(row, before, row.Hotkeys));
+    CHECK(row.Hotkeys == before);
+
+    // Undo of Clear after the user added a combo meanwhile: the removed ones come back, nothing is lost.
+    row.Hotkeys = {"Ctrl+F9"};
+    CHECK(RestoreRemovedHotkeys(row, before, std::vector<std::string>()));
+    CHECK(row.Hotkeys.size() == 4);
+    CHECK(row.Hotkeys.front() == "Ctrl+F9");
+    CHECK(row.HasHotkey("Ctrl+Shift+="));
+
+    // Nothing to restore.
+    row.Hotkeys = before;
+    CHECK_FALSE(RestoreRemovedHotkeys(row, before, before));
+}
+
+namespace {
+
+Keybinding FixedRow(const char* commandId, const char* combo) {
+    Keybinding b;
+    b.CommandId = commandId;
+    b.ArgsJson = "{}";
+    b.Hotkeys = {combo};
+    return b;
+}
+
+const char* FixedIdFor(const Keybinding& row) {
+    static const KeybindingsConfig kDefaults = KeybindingsConfig::Defaults();
+    const smatchet::ui::FixedShortcutClash clash = smatchet::ui::FindFixedShortcutClash(row, kDefaults);
+    return clash.Fixed != nullptr ? clash.Fixed->Id : "";
+}
+
+std::vector<std::string> SplitOn(const std::string& text, const std::string& separator) {
+    std::vector<std::string> out;
+    std::size_t start = 0;
+    for (std::size_t end = text.find(separator); end != std::string::npos; end = text.find(separator, start)) {
+        out.push_back(text.substr(start, end - start));
+        start = end + separator.size();
+    }
+    out.push_back(text.substr(start));
+    return out;
+}
+
+// The lines of one "## " section of the keyboard guide, without CR.
+std::vector<std::string> GuideSection(const std::string& heading) {
+    std::ifstream in(std::string(SMATCHET_TESTS_REPO_ROOT) + "/docs/guides/keyboard-shortcuts.md");
+    REQUIRE(in.good());
+    std::vector<std::string> lines;
+    std::string line;
+    bool inside = false;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        if (line.compare(0, 3, "## ") == 0) {
+            inside = line == heading;
+        } else if (inside) {
+            lines.push_back(line);
+        }
+    }
+    return lines;
+}
+
+} // namespace
+
+TEST_CASE("Fixed keys: every combo the clash check is meant to read parses") {
+    const smatchet::ui::FixedShortcutList list = smatchet::ui::FixedShortcuts();
+    for (std::size_t i = 0; i < list.Count; ++i) {
+        const smatchet::ui::FixedShortcut& f = list.Items[i];
+        const std::string keys = f.ClashKeys != nullptr ? f.ClashKeys : f.Keys;
+        if (keys.empty()) {
+            continue;
+        }
+        CAPTURE(f.Id);
+        CHECK(smatchet::ui::ParseFixedKeys(keys.c_str()).size() == SplitOn(keys, " / ").size());
+    }
+}
+
+TEST_CASE("Fixed keys: a rebind onto one is reported, a shipped default is not") {
+    CHECK(std::string(FixedIdFor(FixedRow("view.next", "Shift+Ctrl+V"))) == "text_paste_plain");
+    CHECK(std::string(FixedIdFor(FixedRow("view.next", "Ctrl+Alt+Y"))).empty());
+
+    Keybinding off = FixedRow("view.next", "Ctrl+Shift+V");
+    off.Enabled = false;
+    CHECK(std::string(FixedIdFor(off)).empty());
+
+    // Ctrl+S saves the view by default and Save & Sync inside Preferences: shipped that way, another command is not.
+    CHECK(std::string(FixedIdFor(FixedRow("view.save_active", "Ctrl+S"))).empty());
+    CHECK_FALSE(std::string(FixedIdFor(FixedRow("view.next", "Ctrl+S"))).empty());
+
+    // A dialog's keys matter only to a command that still runs while a dialog is up.
+    CHECK(std::string(FixedIdFor(FixedRow("view.next", "Alt+M"))).empty());
+    CHECK_FALSE(std::string(FixedIdFor(FixedRow("ui.zoom.in", "Alt+M"))).empty());
+}
+
+TEST_CASE("Keyboard guide: the Fixed keys table is the FixedShortcuts table") {
+    std::vector<std::string> rows;
+    for (const std::string& line : GuideSection("## Fixed keys")) {
+        if (line.compare(0, 4, "### ") == 0) {
+            break;
+        }
+        if (line.compare(0, 2, "| ") == 0 && line.compare(0, 8, "| Where ") != 0) {
+            rows.push_back(line);
+        }
+    }
+    const smatchet::ui::FixedShortcutList list = smatchet::ui::FixedShortcuts();
+    REQUIRE(rows.size() == list.Count);
+    for (std::size_t i = 0; i < list.Count; ++i) {
+        const smatchet::ui::FixedShortcut& f = list.Items[i];
+        std::string keys;
+        for (const std::string& key : SplitOn(f.Keys, " / ")) {
+            keys += (keys.empty() ? "`" : " / `") + key + "`";
+        }
+        CHECK(rows[i] ==
+              std::string("| ") + smatchet::ui::FixedScopeName(f.Scope) + " | " + keys + " | " + f.Action + " |");
+    }
+}
+
+TEST_CASE("Keyboard guide: the Default bindings table names every default combo") {
+    const std::vector<std::string> lines = GuideSection("## Default bindings");
+    for (const Keybinding& b : KeybindingsConfig::Defaults().Bindings) {
+        // Tabs 2 to 7 are written as "Ctrl+1 ... Ctrl+8".
+        if (b.CommandId == "pane.focus" && b.PrimaryHotkey() > "Ctrl+1" && b.PrimaryHotkey() < "Ctrl+8") {
+            continue;
+        }
+        for (const std::string& combo : b.Hotkeys) {
+            bool listed = false;
+            for (const std::string& line : lines) {
+                listed = listed || (line.find("`" + combo + "`") != std::string::npos &&
+                                    line.find("`" + b.CommandId + "`") != std::string::npos);
+            }
+            CAPTURE(b.CommandId);
+            CAPTURE(combo);
+            CHECK(listed);
+        }
+    }
 }

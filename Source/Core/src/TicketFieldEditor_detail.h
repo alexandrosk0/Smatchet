@@ -4,6 +4,7 @@
 // TicketFieldEditor.cpp, TicketFieldEditor_Modal.cpp and TicketFieldEditor_Worklog.cpp.
 
 #include "TrackerFieldSchema.h"
+#include "Ui/DurationFieldInput.h"
 #include "imgui.h" // ImGuiInputTextFlags / ImGuiInputTextCallback
 #include <string>
 #include <vector>
@@ -15,12 +16,8 @@ struct SpreadsheetState;
 struct PendingFieldEdit;
 struct PendingActionTarget;
 
-// Defined in TicketFieldEditor.cpp: the duration input with its suggestions popup (inline grid cells
-// and the worklog dialog, TicketFieldEditor_Worklog.cpp).
-bool DrawDurationFieldWithSuggestions(const char* label, char* buf, size_t bufSize, ImGuiInputTextFlags flags = 0,
-                                      ImGuiInputTextCallback callback = nullptr, void* callbackUserData = nullptr,
-                                      bool* outManuallyEdited = nullptr, bool forceOpenPopup = false,
-                                      bool* outExplicitSubmit = nullptr, bool typeToEditFocus = false);
+// DrawDurationFieldWithSuggestions (inline grid cells, the worklog dialog and the bulk-edit popup) is declared in
+// Ui/DurationFieldInput.h.
 
 // Defined in TicketFieldEditor_Modal.cpp with external linkage.
 // `owner` is the pane this open acts for (LatchDrawingPaneTarget), latched once here: the kept draft is

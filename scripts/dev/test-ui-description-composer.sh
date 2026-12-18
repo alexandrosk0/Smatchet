@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # test-ui-description-composer.sh — bucket-E driver for the description composer
-# (docs/plans/active/input-ux-w3-description-templates.md): the Template picker
-# above the Quick Create description, and Ctrl+P preview and back. Invokes
+# (docs/plans/shipped/input-ux-w3-description-templates.md): the Template picker
+# above the Quick Create description, Ctrl+P preview and back, and the people
+# popup (which needs the offline-first fixture backend set below). Invokes
 # `ui_test.run` against an ephemeral spawn, parses the JSON envelope, and
 # reports Passed / Failed.
 #
@@ -40,7 +41,14 @@ echo "[test-ui-description-composer] launching ephemeral Smatchet (port $TEST_PO
 # 2026-12-11-bucket-e-timeout-520-does-not-bound-spawn-child). A killed run prints no envelope and
 # fails below like any other. Override the bound via UI_TEST_TIMEOUT.
 RUN_TIMEOUT="${UI_TEST_TIMEOUT:-240}"
-ui_test_capture "$RUN_TIMEOUT" "$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes \
+FIXTURE="${SMATCHET_TEST_JIRA_BACKEND_FIXTURE:-tests/fixtures/jira_backend/offline-first.json}"
+if [ ! -f "$FIXTURE" ]; then
+    echo "FAIL: fixture $FIXTURE not found (the people tests would skip)" >&2
+    exit 1
+fi
+# The queued-create test needs the offline queue, so the run gets the throwaway in-memory local cache.
+export SMATCHET_UITEST_WITH_LOCAL_CACHE=1
+SMATCHET_TEST_JIRA_BACKEND_FIXTURE="$FIXTURE" ui_test_capture "$RUN_TIMEOUT" "$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes \
     --mcp-port="$TEST_PORT"
 RAW_OUTPUT="$UI_TEST_OUTPUT"
 

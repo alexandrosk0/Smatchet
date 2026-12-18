@@ -69,7 +69,7 @@ first key for an account with no access) are tracked in
 sheet was marked durable and no standing QA checklist exists, so no step drained.
 
 **Not built here:** the Windows OLE link drag, the standalone host wiring, the attachments-plan edit
-([DEF-02](../DEFERRED.md)).
+([DEF-02](03-windows-link-drag.md)).
 
 ## Key decisions & reasons
 
@@ -140,7 +140,7 @@ and no first-fetch report; a new `Links:` pane takes no whole-site cold-start se
 - **Accepted residual:** a bare key can switch to an earlier-added additional site with no dialog when only
   that site is known to have the project ([IDEA-01](../IDEAS.md)).
 
-**Windows follow-up design (C8, for [DEF-02](../DEFERRED.md)).** `Win32FileDropTarget` (an `IDropTarget`
+**Windows follow-up design (C8, for [DEF-02](03-windows-link-drag.md)).** `Win32FileDropTarget` (an `IDropTarget`
 with `std::make_unique` ownership, `Release` never deletes, revoke before window destruction, release
 without deleting if OLE still holds it) gains sink members `Text(std::string, bool truncatedAtSource)`,
 `Blocked()` (Core is inside a frame) and `TextBlocked()` (modal open / gesture in progress), wired in the
@@ -197,7 +197,7 @@ pinned httplib commit; the manual QA used a worktree-local cache.
 
 ## Spawned work
 
-- Deferred: [DEF-02](../DEFERRED.md) Windows OLE link drag; [DEF-03](../DEFERRED.md) a `Links:` view that
+- Deferred: [DEF-02](03-windows-link-drag.md) Windows OLE link drag; [DEF-03](../DEFERRED.md) a `Links:` view that
   remembers its site; [DEF-04](../DEFERRED.md) `.url` / `.webloc` / `.desktop` shortcut files;
   [DEF-05](../DEFERRED.md) in-process `DoDragDrop` source for the Windows UI lane;
   [DEF-06](../DEFERRED.md) a drop consumer that uploads a path must show it and ask first.

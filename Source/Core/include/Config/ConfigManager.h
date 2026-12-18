@@ -357,6 +357,19 @@ struct TrackerConfig {
     // Same replace-not-merge rationale as MigratedMenuShortcutsV1; a binding the user already gave
     // one of those commands is kept, and a user who later removes one keeps it removed.
     bool MigratedActionKeysV1 = false;
+    // One-shot migration flag: seeds the tab keys (pane.close, pane.new, pane.next, pane.prev, pane.focus
+    // by position) into a config saved by an older build. Same contract as MigratedActionKeysV1.
+    bool MigratedTabKeysV1 = false;
+    /// One-shot seed of the grid column and sort-rule keys (migrated_grid_column_keys_v1).
+    bool MigratedGridColumnKeysV1 = false;
+    // One-shot migration flag: seeds the app-wide action keys (view.refresh_active F5 / Ctrl+R and its
+    // full-download row, issue.new_draft, view.save_active, view.save_as_new, view.dashboard.new_view and
+    // .apply), adds Ctrl+K to a command-palette row that still holds only Ctrl+Shift+P, and drops an
+    // untouched ui.open_view row (Ctrl+Shift+V became "paste as plain text"). Same contract as
+    // MigratedTabKeysV1; a row the user changed or cleared is never touched.
+    bool MigratedGlobalKeysV1 = false;
+    /// One-shot seed of the Keyboard Shortcuts key, app.shortcuts.open on F1 and ? (migrated_shortcuts_help_v1).
+    bool MigratedShortcutsHelpV1 = false;
     // One-shot migration flag: seeds the grid search focus binding ("grid.search.focus",
     // Ctrl+F and /) into a config saved by an older build. Same replace-not-merge rationale
     // as MigratedMenuShortcutsV1; a user who later removes the binding keeps it removed.
