@@ -360,8 +360,8 @@ VoidResult LuaScriptLibraryService::ApproveLuaScriptReturningBytes(const std::st
         LOG_INFO("Lua consent: approve of %s not stored; a revoke overlapped it", resolved.c_str());
         return VoidResult::Err("a revoke happened while approving; approve again to trust this script");
     }
-    // Update returns the mutated image even when the write fails, so ask it whether the write
-    // landed. The consent check cannot tell: it passes everything while enforcement is off.
+    // Ask Update itself whether the write landed: a failed approval is dropped, never retried later.
+    // The consent check cannot tell: it passes everything while enforcement is off.
     if (!stored) {
         LOG_WARN("Lua consent: approval of %s could not be saved", resolved.c_str());
         return VoidResult::Err("the approval could not be saved to smatchet_config.json; try again");
