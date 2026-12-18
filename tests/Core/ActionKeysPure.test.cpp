@@ -6,6 +6,7 @@
 
 using smatchet::ui::ActionKeyAllowed;
 using smatchet::ui::ActionKeyContext;
+using smatchet::ui::KeybindingRowSuffix;
 using smatchet::ui::KeyboardStamp;
 using smatchet::ui::PastesAsPlainText;
 using smatchet::ui::RefreshRowSuffix;
@@ -81,6 +82,14 @@ TEST_CASE("only the full refresh row gets a suffix") {
     CHECK(RefreshRowSuffix("view.refresh_active", "{ \"full\": true }") == " (full download)");
     CHECK(RefreshRowSuffix("view.refresh_active", "{\"full\":false,\"x\":true}").empty());
     CHECK(RefreshRowSuffix("view.next", "{\"full\":true}").empty());
+}
+
+TEST_CASE("a shortcut row's suffix tells rows of one command apart") {
+    CHECK(KeybindingRowSuffix("view.refresh_active", "{\"full\":true}") == " (full download)");
+    CHECK(KeybindingRowSuffix("view.refresh_active", "{}").empty());
+    CHECK(KeybindingRowSuffix("pane.focus", "{\"index\":3}") == " (tab 3)");
+    CHECK(KeybindingRowSuffix("pane.focus", "{\"last\":true}") == " (last tab)");
+    CHECK(KeybindingRowSuffix("ui.zoom.in", "{}").empty());
 }
 
 TEST_CASE("a button tooltip names every key bound to its command, and none for a cleared row") {

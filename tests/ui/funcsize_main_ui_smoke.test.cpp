@@ -170,12 +170,20 @@ void RegisterMainMenuBarRenderSmoke(ImGuiTestEngine* engine) {
 // language-stable ID).
 const char* const kToolbarEditorTitle = "Customize Toolbar###SmatchetToolbarEditor";
 
+// A live toast sits over the bottom right of the window, where the editor's footer buttons are, and takes the
+// mouse click meant for them. Which toast is up depends on runner speed, so clear them all before such a click.
+void ClearToasts(ImGuiTestContext* ctx) {
+    SmatchetToastManager::Instance().DismissAllLive();
+    ctx->Yield(2); // the toast's hit window goes away the frame after it stops being drawn
+}
+
 // Closes the editor through its Cancel button: Save would persist the toolbar into
 // later tests.
 void CloseToolbarEditor(ImGuiTestContext* ctx) {
     if (!WindowIsLive(kToolbarEditorTitle)) {
         return;
     }
+    ClearToasts(ctx);
     ctx->SetRef(kToolbarEditorTitle);
     ctx->ItemClick("Cancel");
     YieldUntil(ctx, [] { return !WindowIsLive(kToolbarEditorTitle); }, 60);
@@ -204,6 +212,7 @@ bool OpenToolbarEditor(ImGuiTestContext* ctx) {
     // ImGui::Button is glyph-labelled with a non-deterministic id). Right-click the toolbar window's
     // void area to open "##ToolbarCtx" (BeginPopupContextWindow), then click
     // the leaf — both production code paths that set requestEditorOpen_.
+    ClearToasts(ctx);
     ctx->MouseMove("//##SmatchetToolbar");
     ctx->MouseClick(ImGuiMouseButton_Right);
     ctx->ItemClick("//$FOCUSED/Customize Toolbar...");
@@ -318,6 +327,7 @@ void RegisterToolbarEditorCommandPick(ImGuiTestEngine* engine) {
         ctx->Yield(2);
 
         const std::size_t count = before.Buttons.size() + 1;
+        ClearToasts(ctx);
         ctx->ItemClick("Save");
         ctx->Yield(3);
         IM_CHECK_NO_RET(g_ui.cfg.Toolbar.Buttons.size() == count);

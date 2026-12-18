@@ -11,11 +11,12 @@
 // gives the box the caret when ConsumeFocusInput says so, draws the box, and calls NoteInput right after it.
 // For the people popup the box also carries ImGuiInputTextFlags_CallbackAlways, InputCallback() and
 // CallbackUserData(state) (without the flag an accepted row inserts nothing), DrawMentionPopup follows NoteInput, the
-// host skips its own read of a key PopupOwnsKey names, and every text it sends goes through TextForSend. Text it puts
-// into the box from a store (a kept draft, a queued create) goes through MentionTextFromStore first, and the host
-// calls LatchPane as the box opens, so the latched pane is the one that text was checked against. A token the user
-// pastes or types by hand is taken as the latched pane's: nothing in the text says which site it came from.
-// Plan: input-ux-w3-description-templates, Shared UI contract.
+// host skips its own read of a key PopupOwnsKey names, and every text it sends goes through TextForSend (or, when the
+// send runs on a worker, through MentionTextForSend there with the pane's latched mention state, so the configuration
+// is read off the UI thread). Text it puts into the box from a store (a kept draft, a queued create) goes through
+// MentionTextFromStore first, and the host calls LatchPane as the box opens, so the latched pane is the one that text
+// was checked against. A token the user pastes or types by hand is taken as the latched pane's: nothing in the text
+// says which site it came from. Plan: input-ux-w3-description-templates, Shared UI contract.
 
 #include "KeyedLookupCache.h"
 #include "MarkdownPreviewRender.h"

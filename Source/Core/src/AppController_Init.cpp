@@ -222,6 +222,7 @@ void AppController::WireCoreServices() {
         impl_->attachmentStaging_->SetReferencedIdsProvider(
             [this](std::set<std::string>& out) { return impl_->CollectStagedReferences(out); });
     }
+    InitAttachmentStagingTickets_();
     // EditMetaCacheService — every editmeta delegator (CanEditFieldForIssue, EnsureIssueEditMetaLoaded,
     // the warm-start path, …) needs a live target from the first tick (Phase 1). Holds the adapter ref.
     if (!editMeta_) {

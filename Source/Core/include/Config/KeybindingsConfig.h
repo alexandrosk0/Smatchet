@@ -91,6 +91,27 @@ struct KeybindingsConfig {
     friend void from_json(const nlohmann::json& j, KeybindingsConfig& c);
 };
 
+/** The built-in binding for (commandId, argsJson) in KeybindingsConfig::Defaults(), or null when
+    the action has no default (a row the user added). The defaults table is built once and kept,
+    so the editor can ask this for every visible row each frame. Pure; no ImGui. */
+const Keybinding* FindDefaultBinding(const std::string& commandId, const std::string& argsJson);
+
+/** True when `b` has a built-in default and its combos (as a set, order ignored) or its On flag
+    differ from it: the Preferences shortcut editor shows a per-row Reset only then
+    (INPUT_UX_AUDIT #78). False for a row with no default. */
+bool KeybindingDiffersFromDefault(const Keybinding& b);
+
+/** Put the default combos and On flag back on `b`. False (and `b` untouched) when the action has
+    no default. */
+bool ResetKeybindingToDefault(Keybinding& b);
+
+/** Undo of a Clear or an "x" in the shortcut editor: `before` and `after` are the row's combos
+    around the removal. When the row still holds exactly `after`, `before` comes back whole, order
+    included. When it changed since, the removed combos are added back at the end, skipping any it
+    already has. Returns true when the row changed. */
+bool RestoreRemovedHotkeys(Keybinding& b, const std::vector<std::string>& before,
+                           const std::vector<std::string>& after);
+
 /** Display hotkey to surface for a command id on menus / tooltips / palette rows:
     the PrimaryHotkey of the first enabled, bound binding for commandId, preferring
     the default-args ("{}") binding, else any. Empty string when unbound. Pure (no

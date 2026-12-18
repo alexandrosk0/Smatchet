@@ -277,6 +277,10 @@ std::string Stringify(const Hotkey& hk) {
     return out;
 }
 
+bool IsAcceptableGlobalHotkey(const Hotkey& hk) {
+    return hk.vk != 0 && (hk.mods & (mod::kControl | mod::kAlt | mod::kWin)) != 0;
+}
+
 } // namespace hotkey
 } // namespace whisper
 } // namespace smatchet
