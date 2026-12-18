@@ -11,8 +11,9 @@
 #include <string>
 #include <vector>
 
-#include "KeybindingsConfig.h" // Keybinding
-#include "Ui/ImGuiHotkey.h"    // ImGuiBugHotkey
+#include "Config/FixedShortcuts.h" // FixedShortcut
+#include "KeybindingsConfig.h"     // Keybinding
+#include "Ui/ImGuiHotkey.h"        // ImGuiBugHotkey
 
 struct TrackerConfig; // full definition only needed in the .cpp (mutates Keybindings)
 
@@ -84,6 +85,19 @@ void ComputeKeybindingRowConflicts(const std::vector<Keybinding>& bindings,
                                    std::vector<std::string>& outConflictCommandIds,
                                    std::vector<std::string>& outOffendingCombos,
                                    std::vector<std::string>* outConflictArgsJson = nullptr);
+
+/// The translated action and place of a fixed key, for the editor's list and its warning.
+const char* FixedShortcutActionText(const FixedShortcut& fixed);
+const char* FixedShortcutScopeText(FixedScope scope);
+
+/// The editor's warning when one of `row`'s combos is also a fixed key (Ui/FixedShortcutsPure.h); draws nothing
+/// otherwise. `wrap` breaks the line at the window or column edge; an auto-sized popup passes false.
+void DrawFixedKeyWarning(const Keybinding& row, bool wrap);
+
+#if defined(SMATCHET_BUILD_UI_TESTS)
+/// Bucket-E seam: how many fixed-key warnings have been drawn; a plain text line has no id to look up.
+int FixedKeyWarningCountForTest();
+#endif
 
 /// Small modal owned by SmatchetUI. The toolbar / command-palette "Set shortcut..."
 /// context action calls Open() with a target command id; SmatchetUI calls Draw()

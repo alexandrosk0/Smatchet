@@ -29,6 +29,7 @@
 #include "Ui/PaneKeysPure.h"
 #include "Ui/PreferencesFilter.h"
 #include "Ui/SmatchetHotkeyCapture.h"
+#include "Ui/SmatchetPrefsSearchFocus.h"
 #include "Ui/SmatchetDialogScope.h"
 #include "Ui/SmatchetTheme.h"
 #include "SmatchetToast.h"
@@ -558,6 +559,9 @@ void DrawKeybindingsSectionBody(SmatchetUI& ui, IAppCommands& app, UiDrawSession
         char searchBuf[160];
         std::snprintf(searchBuf, sizeof(searchBuf), "%s", filter.c_str());
         ImGui::SetNextItemWidth(280.0f);
+        if (smatchet::ui::TakeShortcutFilterFocusRequest()) {
+            ImGui::SetKeyboardFocusHere();
+        }
         if (ImGui::InputTextWithHint("###kbSearch",
                                      SmatchetLocalization::T("keybindings.editor.searchHint", "Filter shortcuts..."),
                                      searchBuf, sizeof(searchBuf))) {
@@ -634,6 +638,7 @@ void DrawKeybindingsSectionBody(SmatchetUI& ui, IAppCommands& app, UiDrawSession
             if (removal.happened) {
                 PushShortcutRemovedUndo(ui, d, b, removal.before);
             }
+            smatchet::ui::DrawFixedKeyWarning(b, true);
 
             ImGui::TableSetColumnIndex(2);
             if (DrawBindingRowActions(ui, d, b, rowKey, capturingKey)) {
@@ -667,19 +672,36 @@ void DrawKeybindingsSectionBody(SmatchetUI& ui, IAppCommands& app, UiDrawSession
     }
 }
 
-// Shortcuts > System shortcuts body: the fixed, non-rebindable chords. Its own section now —
-// the inner CollapsingHeader it used to carry is the PrefsSection header.
+#if defined(SMATCHET_BUILD_UI_TESTS)
+int s_systemShortcutLines = 0; // headings and rows drawn, for SystemShortcutLinesDrawnForTest
+#endif
+
+// Shortcuts > System shortcuts body: every fixed, non-rebindable key (Config/FixedShortcuts.h) under its place.
 void DrawSystemShortcutsSectionBody() {
-    DrawSystemShortcutRow(SmatchetLocalization::T("keybindings.system.zenToggle", "Toggle Zen mode"), "Ctrl+M, Z");
-    DrawSystemShortcutRow(SmatchetLocalization::T("keybindings.system.zenExit", "Exit Zen mode"), "Esc Esc");
-    DrawSystemShortcutRow(SmatchetLocalization::T("keybindings.system.paletteNav", "Command palette navigation"),
-                          "Up / Down / Enter / Esc");
+    const smatchet::ui::FixedShortcutList fixed = smatchet::ui::FixedShortcuts();
+    for (std::size_t i = 0; i < fixed.Count; ++i) {
+        const smatchet::ui::FixedShortcut& row = fixed.Items[i];
+        if (i == 0 || row.Scope != fixed.Items[i - 1].Scope) {
+            ImGui::SeparatorText(smatchet::ui::FixedShortcutScopeText(row.Scope));
+#if defined(SMATCHET_BUILD_UI_TESTS)
+            ++s_systemShortcutLines;
+#endif
+        }
+        DrawSystemShortcutRow(smatchet::ui::FixedShortcutActionText(row), row.Keys);
+#if defined(SMATCHET_BUILD_UI_TESTS)
+        ++s_systemShortcutLines;
+#endif
+    }
 }
 
 } // namespace
 
 void DrawKeybindingsPreferencesTab(SmatchetUI& ui, IAppCommands& app, UiDrawSession& d) {
     bool bodyRan = false;
+    // F1 / "?" put the caret in the filter box, so its section has to be open (OpenShortcutEditor).
+    if (smatchet::ui::ShortcutFilterFocusPending()) {
+        SmatchetPreferencesUiDetail::ExpandPrefsSection(d, "shortcuts.keyboard");
+    }
     SmatchetPreferencesUiDetail::PrefsSection(d, "shortcuts.keyboard", [&] {
         // One descriptor covers the whole table (its rows are dynamic command
         // entries); gated at the call site because the body owns capture state.
@@ -709,6 +731,8 @@ void ResetKeybindingsCaptureState() {
 }
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
+int SystemShortcutLinesDrawnForTest() { return s_systemShortcutLines; }
+
 // Test seam: the combo-chip cell lives inside the docked Preferences window's clipped
 // content region, where ItemClick is unreliable in the headless suite. Bucket-E hosts
 // the real function in a floating replica window through this thin forwarder rather

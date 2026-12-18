@@ -19,7 +19,9 @@
 #include "Commands/CommandRegistry.h"
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "SmatchetUiSession.h"
+#include "Config/FixedShortcuts.h"
 #include "Ui/SmatchetPrefsSearchFocus.h"
+#include "../../Source/Core/src/Ui/SmatchetPreferencesUi_detail.h"
 
 #include "imgui.h"
 #include "imgui_internal.h" // ImGuiWindow, FindWindowByName, ImHashStr — real-window/id probes
@@ -215,6 +217,11 @@ ImGuiID PrefsSearchId() {
 
 bool PrefsSearchHasCaret() {
     const ImGuiID id = PrefsSearchId();
+    return id != 0 && ImGui::GetCurrentContext()->ActiveId == id;
+}
+
+bool ShortcutFilterHasCaret() {
+    const ImGuiID id = SettingItemId("shortcuts.keyboard", "###kbSearch");
     return id != 0 && ImGui::GetCurrentContext()->ActiveId == id;
 }
 
@@ -444,6 +451,106 @@ void RegisterPrefsSearchKeys(ImGuiTestEngine* engine) {
             ctx->Yield(3); // a deactivated box writes its saved copy back on a later draw if that copy was kept
             IM_CHECK_NO_RET(g_ui.prefsSearchBuf[0] == '\0');
             IM_CHECK_NO_RET(g_ui.preferencesCategory == PreferencesCategory::Shortcuts);
+        }
+        scope.Close(ctx);
+    };
+
+    // F1 from inside the search box (#158): the list opens with the query gone and the caret in the page's filter.
+    t = IM_REGISTER_TEST(engine, "PrefsSearchFilter", "ShortcutsKey_F1_LandsInTheShortcutFilter");
+    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { ArmPreferencesFrame(); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        SearchKeysCase scope;
+        scope.KeepBottomPanelAlive(ctx);
+        if (OpenForSearchKeys(ctx) && FocusSearchWithChord(ctx)) {
+            ctx->KeyChars("vsy");
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.prefsFilter.Active(); }, 30));
+            ctx->KeyPress(ImGuiKey_F1);
+            const bool landed = YieldUntil(ctx, [] { return ShortcutFilterHasCaret(); }, 120);
+            if (!landed) {
+                ctx->LogError("F1 did not put the caret in the shortcut filter");
+            }
+            IM_CHECK_NO_RET(landed);
+            IM_CHECK_NO_RET(g_ui.prefsSearchBuf[0] == '\0');
+            IM_CHECK_NO_RET(g_ui.preferencesCategory == PreferencesCategory::Shortcuts);
+        }
+        scope.Close(ctx);
+    };
+
+    // F1 with Preferences closed and the section collapsed opens both.
+    t = IM_REGISTER_TEST(engine, "PrefsSearchFilter", "ShortcutsKey_F1_ExpandsACollapsedSection");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        SearchKeysCase scope;
+        scope.KeepBottomPanelAlive(ctx);
+        ctx->PopupCloseAll();
+        scope.Close(ctx);
+        g_ui.appUpdateModalOpen = false;
+        g_ui.prefsCollapsedSections.insert("shortcuts.keyboard");
+        g_ui.prefsCollapsedLoaded = true;
+        ctx->KeyPress(ImGuiKey_F1);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return ShortcutFilterHasCaret(); }, 120));
+        IM_CHECK_NO_RET(g_ui.prefsCollapsedSections.count("shortcuts.keyboard") == 0);
+        g_ui.prefsCollapsedSections.erase("shortcuts.keyboard");
+        scope.Close(ctx);
+    };
+
+    // "?" (Shift+/) opens the list, but not while a field or the Scripts editor has the caret.
+    t = IM_REGISTER_TEST(engine, "PrefsSearchFilter", "ShortcutsKey_QuestionMark_WaitsForNoCaret");
+    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { ArmPreferencesFrame(); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        SearchKeysCase scope;
+        scope.KeepBottomPanelAlive(ctx);
+        if (OpenForSearchKeys(ctx) && FocusSearchWithChord(ctx)) {
+            ctx->KeyPress(ImGuiMod_Shift | ImGuiKey_Slash);
+            ctx->Yield(5);
+            IM_CHECK_NO_RET(g_ui.preferencesCategory == PreferencesCategory::Appearance);
+            ImGui::ClearActiveID();
+            // The stamp the Scripts window leaves while it has the keyboard, held for the whole press.
+            g_ui.scriptsKeyboard.Frame = ImGui::GetFrameCount() + 1000000;
+            ctx->KeyPress(ImGuiMod_Shift | ImGuiKey_Slash);
+            ctx->Yield(5);
+            IM_CHECK_NO_RET(g_ui.preferencesCategory == PreferencesCategory::Appearance);
+            g_ui.scriptsKeyboard.Frame = -1;
+            ctx->KeyPress(ImGuiMod_Shift | ImGuiKey_Slash);
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return ShortcutFilterHasCaret(); }, 120));
+        }
+        scope.Close(ctx);
+    };
+
+    // The System shortcuts section draws every fixed key, under one heading per place (#153).
+    t = IM_REGISTER_TEST(engine, "PrefsSearchFilter", "ShortcutsPage_ListsEveryFixedKey");
+    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { ArmPreferencesFrame(); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        SearchKeysCase scope;
+        scope.KeepBottomPanelAlive(ctx);
+        const smatchet::ui::FixedShortcutList list = smatchet::ui::FixedShortcuts();
+        int lines = static_cast<int>(list.Count);
+        for (std::size_t i = 0; i < list.Count; ++i) {
+            lines += (i == 0 || list.Items[i].Scope != list.Items[i - 1].Scope) ? 1 : 0;
+        }
+        const int before = SmatchetPreferencesUiDetail::SystemShortcutLinesDrawnForTest();
+        g_ui.preferencesCategory = PreferencesCategory::Shortcuts;
+        if (OpenPreferences(ctx)) {
+            IM_CHECK_NO_RET(YieldUntil(
+                ctx, [before] { return SmatchetPreferencesUiDetail::SystemShortcutLinesDrawnForTest() > before; },
+                120));
+            // Whole passes only: each frame that draws the section draws all of it.
+            IM_CHECK_NO_RET((SmatchetPreferencesUiDetail::SystemShortcutLinesDrawnForTest() - before) % lines == 0);
         }
         scope.Close(ctx);
     };
