@@ -1,8 +1,9 @@
 # Plan — fixed-key table, shortcut guide and Help entry
+<!-- plan-date: 2026-12-17 -->
 
 > **Slug**: `shortcut-fixed-keys-help`
 >
-> **Status**: `active`
+> **Status**: `shipped`
 
 ## Context
 
@@ -45,7 +46,7 @@ shortcut page's filter box, and is seeded into older configs once (`migrated_sho
 7. `Source/Core/src/Commands/Builtin/BuiltinCommands_Ui.cpp`, `include/Ui/SmatchetPrefsSearchFocus.h` — command.
 8. `Source/Core/src/Ui/SmatchetUI_MainMenu.cpp` — Help, Keyboard Shortcuts.
 9. `Source/Core/src/Ui/SmatchetUI.cpp` — a bare or Shift-only combo also stays out of the Scripts editor.
-10. `Source/Core/src/SmatchetLocalization.cpp` — new strings.
+10. `Source/Core/src/SmatchetLocalization.cpp` — new strings (not done: see Deviations).
     Also `Source/Core/src/Ui/SmatchetPreferencesUi.cpp` (the focus hand-off), `SmatchetPreferencesUi_Shell.cpp` and
     `include/Ui/PreferencesSectionChrome.h` (open the collapsed shortcut section), and `src/Ui/AGENTS.md`.
 11. `docs/guides/keyboard-shortcuts.md` — intro, complete default table, Fixed keys table.
@@ -126,6 +127,8 @@ None.
 - `Ui/SmatchetInput.{h,cpp}` gained `ClearSearch` (review finding: F1 from inside the settings search box would have
   had its query written back). Claim both files with the re-claim before the first push.
 - Plan-lock narrowed while PR #2741 and templates S4 go first; their shared files are re-claimed after both merge.
+- The French entries for the new texts were not added: `SmatchetLocalization.cpp` stayed under another branch's plan-lock for
+  the whole effort. The texts fall back to English; debt entry `2026-12-17-fixed-key-strings-not-translated.md`.
 - `app.shortcuts.open` drops any settings search query, and leaves the caret alone on the touch layout.
 - The `issue.new_draft` bullet moved to `docs/self-improvement/categories/debt/2026-12-17-new-draft-ignores-tracker-banner.md`.
 - Guide and table tests are in `tests/Core/KeybindingsConfig.test.cpp`; seed tests in `ConfigMigration.test.cpp`.
@@ -133,6 +136,16 @@ None.
   scroll, and the test engine's lookup of a gone item then leaves the table off screen.
 
 ## Verification (actual)
+
+- **Bucket A**: unit suite 5525 / 5525 on the final head (every table chord parses; matcher cases; seed migration; the
+  guide's Fixed keys and Default bindings tables against the header and `Defaults()`).
+- **Bucket E** (throwaway profile): PrefsSearchFilter 13/13 (F1 lands in the filter, expands a collapsed section, `?`
+  waits for no caret, Help menu item, touch layout without the caret, System shortcuts lists every table row),
+  KeybindingsTable 6/6 (fixed-key warning), Keybinding* 20/20 (quick-bind popup warning), GlobalActionKeys 8/8.
+- **Build gate**: `ninja-iter-msvc` SmatchetStandalone + SmatchetCore_DX12 rc=0; `test-docs.sh` 19/19;
+  `test-lint-rules.sh --diff origin/develop` clean (advisory `tu-line-ceiling` and comment-ratio only).
+- **Review**: four rounds of the code-review agent; each High was a missing test and was fixed before push.
+- **Manual residue**: none.
 
 ## Archive
 
