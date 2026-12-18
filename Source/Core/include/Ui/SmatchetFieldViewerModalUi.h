@@ -17,6 +17,8 @@ class IFieldViewerContent {
     virtual ~IFieldViewerContent() = default;
     /// Window header text (without the issue id), e.g. "Comments", "History".
     virtual std::string Title() const = 0;
+    /// Called every frame before the shell reads its own keys (Esc), so content can take a key first.
+    virtual void BeforeKeys() {}
     /// Fills the region above the Close row. Must not call `OpenFieldViewer` / `OpenFieldViewerForField`
     /// / `OpenCommentsModal`: replacing the viewer destroys the content while it is still drawing.
     virtual void DrawBody(AppController& app, bool readOnlyMode) = 0;

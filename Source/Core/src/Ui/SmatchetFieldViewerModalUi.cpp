@@ -115,6 +115,7 @@ void RenderFieldViewerModal(AppController& app, bool readOnlyMode) {
         // the first Esc only leaves that field and what was typed stays; with nothing unsaved, Esc closes
         // even from a field; with the discard confirm up the keys are the confirm's (this dialog does not
         // hold the keyboard then). Ctrl+Enter is left to the content (the comments box posts with it).
+        s_Viewer.Content->BeforeKeys(); // the content's own key claims (the comments people popup's Esc) come first
         const smatchet::ui::DialogKeys dialogKeys =
             smatchet::ui::DialogReadKeys(s_viewerDialog, !s_Viewer.Content->HasUnsavedInput(), /*readSubmit=*/false);
         // Room for the Close row (separator + button) under the content's body. The body child keeps

@@ -15,6 +15,7 @@
 #include "Json/BoundedJsonParse.h"
 #include "Logger.h"
 #include "Sync/CacheRecreatingMessage.h"
+#include "Sync/PendingActionQueueService.h"
 #include "SmatchetLocalization.h"
 #include "MarkdownConvert.h"
 #include "OfflineFieldConflictPolicy.h"
@@ -1434,6 +1435,18 @@ struct ReplayAttachments {
     std::vector<std::string> NewStagedIds;                    ///< copies made for this replay only
 };
 
+// Points `file` at its checked staged copy and keeps that copy open in `holds`; a missing or changed copy gets no path,
+// which the pipeline reports as not available. The path stored beside a staged id is never used.
+void OpenCheckedCopy(IOfflineQueueDeps& deps, StagedAttachment& file, std::vector<std::shared_ptr<void>>& holds) {
+    StagedUploadFile opened;
+    if (deps.OpenStagedAttachment(file.StagedId, file.SizeBytes, file.Sha256, opened)) {
+        file.AbsPath = opened.AbsPath;
+        holds.push_back(opened.Hold);
+    } else {
+        file.AbsPath.clear();
+    }
+}
+
 // Every file is uploaded from its checked staged copy, and a stored path is never uploaded directly: a file with no
 // staged id (queued from Lua or bulk import, or before staging existed) is copied into the store first, which refuses
 // links, folders, network paths and files over the size cap.
@@ -1459,13 +1472,7 @@ ReplayAttachments PrepareReplayAttachments(IssueDraft& draft, IOfflineQueueDeps&
             }
             ready.NewStagedIds.push_back(file.StagedId);
         }
-        StagedUploadFile opened;
-        if (deps.OpenStagedAttachment(file.StagedId, file.SizeBytes, file.Sha256, opened)) {
-            file.AbsPath = opened.AbsPath;
-            ready.Holds.push_back(opened.Hold);
-        } else {
-            file.AbsPath.clear(); // the pipeline reports it as not available
-        }
+        OpenCheckedCopy(deps, file, ready.Holds);
         kept.push_back(std::move(file));
     }
     draft.StagedAttachments = std::move(kept);
@@ -1522,6 +1529,51 @@ bool IsOffSite(const std::string& backendKey) {
 
 } // namespace
 
+IssueCreateResult OfflineQueueService::RunLiveCreate(ITrackerIssueMutations& mutations, ISyncCache* cache,
+                                                     const std::string& backendKey, const IssueDraft& draft,
+                                                     const RequiredFieldSet& required,
+                                                     const std::vector<TrackerField>& catalog) {
+    // The create request reads the active site, not `backendKey`: once they differ, the issue would be made on one site
+    // and its held files queued for the other, where the same key names another issue.
+    if (!draft.StagedAttachments.empty() && IsOffSite(backendKey)) {
+        IssueCreateResult refused;
+        refused.Error = "The Jira site changed after this draft was opened. Wait for the grid to load the new site, "
+                        "then create it again.";
+        return refused;
+    }
+    IssueDraft sending = draft;
+    std::vector<std::shared_ptr<void>> holds; // each checked copy stays open until the uploads are over
+    const bool uploads = mutations.SupportsAttachments();
+    for (StagedAttachment& file : sending.StagedAttachments) {
+        if (file.StagedId.empty()) {
+            continue;
+        }
+        if (uploads) {
+            OpenCheckedCopy(deps_, file, holds);
+        } else {
+            file.AbsPath.clear(); // never the stored path; the pipeline reports each file
+        }
+    }
+    // Uploads read the configuration for every request: a file is held, and queued under this site, once the active
+    // Jira site is no longer the one the create was made for.
+    IssueCreateResult result = IssueCreatePipeline::Run(mutations, cache, backendKey, sending, required, catalog,
+                                                        [&backendKey]() { return !IsOffSite(backendKey); });
+    holds.clear();
+    if (!result.Ok) {
+        return result; // the draft, or the row it is queued as, still owns its files
+    }
+    if (!result.AttachmentLeftovers.empty()) {
+        const CreateLeftoverOutcome leftovers = QueueLeftoversNoThrow(deps_, backendKey, result);
+        result.AttachmentsQueued = leftovers.Queued;
+        LOG_INFO("OfflineQueueService: %s created with %zu file(s) not uploaded: queued=%zu failed=%zu review=%zu "
+                 "lost=%zu",
+                 result.IssueKey.c_str(), result.AttachmentLeftovers.size(), leftovers.Queued, leftovers.Rejected,
+                 leftovers.NeedsReview, leftovers.Lost.size());
+    }
+    smatchet::sync::RemoveStagedCopiesNoLongerNamed(cache, deps_, result.UploadedStagedIds);
+    return result;
+}
+
 void OfflineQueueService::FinishReplayedCreate(const PendingCreate& pc, ISyncCache& cache,
                                                const std::string& backendKey, const IssueCreateResult& result,
                                                IOfflineQueueDeps& depsRef, CreateReplayTally& tally) {
@@ -1531,7 +1583,7 @@ void OfflineQueueService::FinishReplayedCreate(const PendingCreate& pc, ISyncCac
     const bool deleted =
         RunCreateCacheMutation("delete_pending_create", pc.Id, [&]() { cache.DeletePendingCreate(pc.Id); }, tally);
     if (deleted) {
-        RemoveStagedCopies(depsRef, result.UploadedStagedIds);
+        smatchet::sync::RemoveStagedCopiesNoLongerNamed(&cache, depsRef, result.UploadedStagedIds);
     }
     if (!result.AttachmentFailures.empty()) {
         depsRef.NotifyReplayedCreateAttachmentFailures(result.IssueKey, ReplayedAttachmentsMessage(result, leftovers));
