@@ -28,7 +28,8 @@
 #
 # (B) skips silently when: branch is develop / main / detached HEAD; `gh` not on
 # PATH; no PR for the branch; PR state OPEN; no pushed update targets a branch
-# ref. (A) and (B) both ignore ref DELETES; (E) exempts them too.
+# ref. (A) and (B) both ignore ref DELETES; (E) exempts them too; (C) and (D)
+# skip a delete-only push.
 #
 # (E) REVIEW-VERDICT MARKER — refuse a push carrying a non-protected
 #     refs/heads/* update whose pushed sha has no `$GIT_DIR/review-verdict-<sha>`
@@ -83,11 +84,26 @@ fi
 # keyed on HEAD only, so a marked checkout could push an unmarked sibling ref).
 push_updates="$(cat)"
 
+zero_sha="0000000000000000000000000000000000000000"
+
+# DELETE-ONLY push: at least one record and every one a ref delete. It carries no
+# commits, so (C) and (D) do not judge it. Empty stdin is NOT delete-only: only a
+# synthetic caller supplies no records, and it stays judged.
+_records=0; _writes=0
+while read -r _local_ref local_sha remote_ref _remote_sha; do
+    [ -n "$remote_ref" ] || continue
+    _records=$((_records + 1))
+    [ "$local_sha" = "$zero_sha" ] || _writes=1   # anything but a DELETE
+done <<PUSH_UPDATES
+$push_updates
+PUSH_UPDATES
+delete_only=0
+if [ "$_records" -gt 0 ] && [ "$_writes" -eq 0 ]; then delete_only=1; fi
+
 # (A) Direct-push-to-protected-branch hard-stop. A non-delete update whose
 # REMOTE ref is develop/main is a direct push to a protected branch (catches
 # `git push`, `git push origin HEAD:develop`, and `git push origin
 # local:develop` alike — more robust than the current branch).
-zero_sha="0000000000000000000000000000000000000000"
 protected_push=""
 while read -r _local_ref local_sha remote_ref _remote_sha; do
     [ -n "$remote_ref" ] || continue
@@ -138,12 +154,19 @@ fi
 #     open-PR feature-branch case below, so a (C) after it is dead code for
 #     exactly the contended push it must guard.
 #
+#     Scope: a push made of ref DELETES only is not judged. It carries no
+#     commits, so it cannot race another branch's files, and judging it refused
+#     the owner's own lock-release.sh (Smatchet PR #2781). Any other record,
+#     refs/locks/* writes included, is still judged: a colliding branch must not
+#     get to rewrite a lock. Empty stdin stays judged: only a synthetic caller
+#     supplies no records.
+#
 #     ADVISORY / FAIL-OPEN: the script runs `set -euo pipefail` (fail-CLOSED),
 #     so the whole probe runs under a scoped `set +e` and ANY unknown (stale
 #     origin/develop, unreachable lock ref, missing lib, parse error) ALLOWS
 #     the push — it never rejects on uncertainty.
 _pl_slug=""; _pl_file=""
-if [ "${SMATCHET_ALLOW_UNLOCKED_PUSH:-0}" != "1" ]; then
+if [ "${SMATCHET_ALLOW_UNLOCKED_PUSH:-0}" != "1" ] && [ "$delete_only" -eq 0 ]; then
     _planlock_probe() {
         [ -n "$repo_root" ] || return 0
         [ -f "$layer_root/agents/scripts/core/lock-table-cache.sh" ] || return 0
@@ -215,7 +238,14 @@ esac
 #     infra / missing-tool / unresolvable-base / timeout uncertainty (the gate
 #     must never wedge a push on its OWN breakage or on a slow box).
 #     Override (sanctioned, logged): SMATCHET_SKIP_PRESHIP_GATE=1.
-if [ "${SMATCHET_SKIP_PRESHIP_GATE:-0}" = "1" ]; then
+#
+#     Scope: a delete-only push is not judged, as in (C). The gate reads the
+#     checked-out branch, so it refused a lock release or an old-branch delete
+#     over failures the push does not carry. Checked before the override: there
+#     is nothing to skip, so no autonomy grant is logged.
+if [ "$delete_only" -eq 1 ]; then
+    :
+elif [ "${SMATCHET_SKIP_PRESHIP_GATE:-0}" = "1" ]; then
     echo "pre-push: SMATCHET_SKIP_PRESHIP_GATE=1 — skipping the local CI delta-gate." >&2
     # Autonomous mode (agent-layer/docs/agent-rules/autonomy-mode.md): the
     # override was auto-granted, so log the grant. Best-effort — the push never

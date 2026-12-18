@@ -1320,7 +1320,9 @@ void SmatchetUI::dispatchKeybindings(AppController& app, UiDrawSession& d) {
         // e.g. a legacy bare "K" binding) must not fire while a text field is active.
         const bool typingSafe =
             pk.hk.ctrl || pk.hk.alt || pk.hk.super || (pk.hk.key >= ImGuiKey_F1 && pk.hk.key <= ImGuiKey_F12);
-        if (!typingSafe && io.WantTextInput) {
+        // actionAt.typing, not io.WantTextInput alone: the Scripts editor has the caret without setting it, and a
+        // ? typed there must not open the shortcut list.
+        if (!typingSafe && actionAt.typing) {
             continue;
         }
         if (BindingYields(d, io, pk.commandId, pk.hk, actionAt, pasteAsPlain)) {

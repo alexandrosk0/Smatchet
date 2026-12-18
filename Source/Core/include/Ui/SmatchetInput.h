@@ -120,6 +120,10 @@ MultilineResult Multiline(const char* label, std::string& value, const ImVec2& s
 /// Returns true when it cleared the query.
 bool ClearSearchOnEscape(ImGuiID searchId, char* buf);
 
+/// Empties a search box from outside its draw, also while it holds the caret: ImGui writes an active (or just
+/// deactivated) field's own copy back over a buffer changed behind it. `searchId` 0 only clears the buffer.
+void ClearSearch(ImGuiID searchId, char* buf);
+
 /// A whole number in [lo, hi] typed into a box, with "(lo-hi)" shown after it. The value changes only
 /// when the edit ends (Enter, Tab, a click elsewhere, or a step button): a half-typed number is never
 /// clamped under the caret, saved or acted on. A typed value outside the range is clamped as it is

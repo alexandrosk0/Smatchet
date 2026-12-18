@@ -427,6 +427,9 @@ KeybindingsConfig KeybindingsConfig::Defaults() {
     c.Bindings.push_back(MakeBinding("Ctrl+Shift+S", "view.save_as_new", "{}"));
     c.Bindings.push_back(MakeBinding("Alt+N", "view.dashboard.new_view", "{}"));
     c.Bindings.push_back(MakeBinding("Ctrl+Enter", "view.dashboard.apply", "{}"));
+    // The shortcut list (INPUT_UX_AUDIT.md #158): F1, and "?" while no text field has the caret. Seeded into older
+    // configs once by migrated_shortcuts_help_v1.
+    c.Bindings.push_back(MakeBindingMulti({"F1", "Shift+/"}, "app.shortcuts.open", "{}"));
     return c;
 }
 

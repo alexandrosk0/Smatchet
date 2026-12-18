@@ -524,24 +524,114 @@ jobs:
   # `user.type == 'Bot'`: a future bot that opens *product* PRs must stay gated
   # by default. Guarded by tests/bats/capture_intent.bats.
   #
-  # WORKFLOW-GENERATED PRs are exempt on the same reasoning, but keyed on the
-  # HEAD BRANCH rather than the login: a PR opened by a workflow through a
-  # fine-grained PAT is authored by the PAT's *human* owner (locks-render.yml's
-  # `bot/plan-locks-sync` shows as `alexandrosk0`), so a login allow-list can
-  # never catch it — #1942 sat permanently red on a body no human wrote and no
-  # human can keep written (locks-render force-pushes and re-opens the PR on a
-  # schedule; any hand-added `## Intent` is transient). `bot/` is the reserved
-  # namespace for workflow-generated branches, and the head must be in THIS repo
-  # — a fork can name a branch `bot/anything`, and while skipping a lint is not a
-  # privileged action, the exemption should still not be forgeable from outside.
-  # Product PRs never live under `bot/`, so the default stays gated.
-  pr-intent-lint:
-    name: Intent section
+  # WORKFLOW-GENERATED PRs are exempt on the same reasoning, but the login
+  # cannot identify them: a workflow opens its PR through a fine-grained PAT, so
+  # GitHub records the PAT's *human* owner as the author (locks-render.yml's
+  # `bot/plan-locks-sync` shows as `alexandrosk0`). #1942 sat permanently red on
+  # a body no human wrote and no human can keep written (locks-render
+  # force-pushes and re-opens the PR on a schedule). The `Bot PR exemption` job
+  # below decides it, and it no longer trusts the `bot/` prefix alone: any
+  # same-repo branch named `bot/anything` used to skip both PR-body lints, so
+  # product code on such a branch shipped with no Intent and no test-first
+  # evidence. scripts/dev/bot-pr-exempt.sh exempts a PR only when its head is a
+  # KNOWN generator branch (exact name or exact pattern) from this repository
+  # AND every changed path is one that generator writes. Fail-closed: any error,
+  # or a missing decision, leaves the lints running.
+  #
+  # The decision script is read from the BASE-branch tip (`git show`), never the
+  # PR's checkout, so a PR cannot widen the exemption it is judged by. Changed
+  # paths are the merge-base..head diff with renames split (`--no-renames`), so a
+  # rename out of a generator path still lists the old path. Guarded by
+  # tests/bats/bot_pr_exempt.bats.
+  bot-pr-exempt:
+    name: Bot PR exemption
     if: >-
       github.event_name == 'pull_request'
       && github.event.pull_request.user.login != 'dependabot[bot]'
-      && !(startsWith(github.event.pull_request.head.ref, 'bot/')
-      && github.event.pull_request.head.repo.full_name == github.repository)
+      && startsWith(github.event.pull_request.head.ref, 'bot/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      exempt: ${{ steps.decide.outputs.exempt }}
+    steps:
+      - name: Checkout (full history — merge-base and changed paths)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Decide whether this is a known workflow-generated PR
+        id: decide
+        # Branch names are untrusted input: env only, always quoted. `exempt` is
+        # written ONLY on an explicit exempt verdict; every other path (no script
+        # at the base, no merge-base, a diff error, a non-exempt verdict, a
+        # checker fault) leaves it unset, which the lint jobs read as "run".
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          set -uo pipefail
+          script="$RUNNER_TEMP/bot-pr-exempt.sh"
+          files="$RUNNER_TEMP/changed-paths.txt"
+          if ! git show "origin/$BASE_REF:scripts/dev/bot-pr-exempt.sh" > "$script" 2>/dev/null; then
+            echo "No bot-pr-exempt.sh on $BASE_REF; not exempt."
+            exit 0
+          fi
+          mb="$(git merge-base "origin/$BASE_REF" "$HEAD_SHA" 2>/dev/null || true)"
+          if [ -z "$mb" ] || ! git diff --no-renames --name-only "$mb" "$HEAD_SHA" > "$files"; then
+            echo "Cannot list the PR's changed paths; not exempt."
+            exit 0
+          fi
+          # The layer bump also carries the host's mirrored copies. A carried path
+          # counts only when the PR moves the gitlink, the path is on the BASE
+          # docs/mirrored-paths.txt, the NEW pin is on the layer's tracked branch
+          # (BASE .gitmodules URL + branch: a fetchable commit is not a reviewed
+          # one, e.g. any layer PR's refs/pull/N/head), and the path's mode + blob
+          # at the head equal the same path at that pin. Content, not just names:
+          # test-mirrored-paths.sh is no backstop here, since it sources the
+          # mirrored project-config.sh the same PR could edit. One blobless fetch
+          # (commits + trees) answers both. Any failure leaves the list empty
+          # (gitlink only).
+          carry="$RUNNER_TEMP/bump-carry.txt"
+          : > "$carry"
+          if grep -qxF agent-layer "$files" \
+            && git show "origin/$BASE_REF:docs/mirrored-paths.txt" > "$RUNNER_TEMP/mirrored-paths.txt" 2>/dev/null; then
+            pin="$(git ls-tree "$HEAD_SHA" agent-layer | awk '$2 == "commit" { print $3 }')"
+            url="$(git config --blob "origin/$BASE_REF:.gitmodules" submodule.agent-layer.url 2>/dev/null || true)"
+            lbranch="$(git config --blob "origin/$BASE_REF:.gitmodules" submodule.agent-layer.branch 2>/dev/null || echo develop)"
+            layer="$RUNNER_TEMP/layer-pin"
+            if [ -n "$pin" ] && [ -n "$url" ] && git init -q "$layer" \
+              && git -C "$layer" fetch -q --filter=blob:none "$url" "refs/heads/$lbranch" 2>/dev/null \
+              && git -C "$layer" merge-base --is-ancestor "$pin" FETCH_HEAD 2>/dev/null; then
+              { grep -vE '^[[:space:]]*(#|$)' "$RUNNER_TEMP/mirrored-paths.txt" || true; } \
+                | while IFS= read -r mp; do
+                    # mode + blob id: content AND exec bit must match the pin.
+                    hb="$(git ls-tree "$HEAD_SHA" -- "$mp" | awk '$2 == "blob" { print $1, $3 }')"
+                    lb="$(git -C "$layer" ls-tree "$pin" -- "$mp" | awk '$2 == "blob" { print $1, $3 }')"
+                    if [ -n "$hb" ] && [ "$hb" = "$lb" ]; then printf '%s\n' "$mp"; fi
+                  done > "$carry"
+            else
+              echo "Cannot verify the agent-layer pin on the layer's $lbranch; mirrored copies not carried."
+            fi
+          fi
+          if bash "$script" "$HEAD_REF" "$HEAD_REPO" "$GITHUB_REPOSITORY" "$files" "$carry"; then
+            echo "exempt=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  pr-intent-lint:
+    name: Intent section
+    needs: bot-pr-exempt
+    # `!cancelled()`, not the implicit success(): the job must still run when
+    # `Bot PR exemption` was skipped (not a bot/ branch) or failed (fail-closed).
+    if: >-
+      !cancelled()
+      && github.event_name == 'pull_request'
+      && github.event.pull_request.user.login != 'dependabot[bot]'
+      && needs.bot-pr-exempt.outputs.exempt != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
@@ -631,15 +721,18 @@ jobs:
   # the flag false on develop returns every open PR to WARN-only at once (a
   # `::warning::`, never red). The name must NOT
   # contain "advisory" (the merge-gates poller exempts advisory-named checks). Same
-  # bot/workflow exemptions as `Intent section`, for the same reasons. Runs on
+  # Dependabot and `Bot PR exemption` skips as `Intent section`. Runs on
   # `edited` too (the workflow's pull_request types), so fixing the body re-checks.
   pr-test-first:
     name: Test-first (characterization)
+    needs: bot-pr-exempt
+    # `!cancelled()`, not the implicit success(): the job must still run when
+    # `Bot PR exemption` was skipped (not a bot/ branch) or failed (fail-closed).
     if: >-
-      github.event_name == 'pull_request'
+      !cancelled()
+      && github.event_name == 'pull_request'
       && github.event.pull_request.user.login != 'dependabot[bot]'
-      && !(startsWith(github.event.pull_request.head.ref, 'bot/')
-      && github.event.pull_request.head.repo.full_name == github.repository)
+      && needs.bot-pr-exempt.outputs.exempt != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
