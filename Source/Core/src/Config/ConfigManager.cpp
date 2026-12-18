@@ -536,6 +536,44 @@ bool ConfigManager::IsStringConfigKey(const std::string& jsonKey) {
     return false;
 }
 
+namespace {
+
+template <typename T> bool CopyMember(T TrackerConfig::* member, const TrackerConfig& from, TrackerConfig& to) {
+    if (to.*member == from.*member) {
+        return false;
+    }
+    to.*member = from.*member;
+    return true;
+}
+
+// Sets `changed` and returns true when `jsonKey` is in `fields`.
+template <typename T, std::size_t N>
+bool CopyTableKey(const FieldDesc<T> (&fields)[N], const std::string& jsonKey, const TrackerConfig& from,
+                  TrackerConfig& to, bool& changed) {
+    for (const FieldDesc<T>& field : fields) {
+        if (jsonKey == field.key) {
+            changed = CopyMember(field.member, from, to);
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+bool ConfigManager::CopyConfigKey(const std::string& jsonKey, const TrackerConfig& from, TrackerConfig& to) {
+    if (jsonKey == "log_tracker_http_bodies") {
+        return CopyMember(&TrackerConfig::LogTrackerHttpBodies, from, to); // outside the table, as in IsBoolConfigKey
+    }
+    bool changed = false;
+    if (!CopyTableKey(kStringFields, jsonKey, from, to, changed) &&
+        !CopyTableKey(kBoolFields, jsonKey, from, to, changed) &&
+        !CopyTableKey(kIntFields, jsonKey, from, to, changed)) {
+        LOG_ERROR("ConfigManager: CopyConfigKey does not know the key '%s'", jsonKey.c_str());
+    }
+    return changed;
+}
+
 // ConfigManager — Save(TrackerConfig).
 
 // Repair a corrupt/hand-edited mobile-nav config in place. Runs on every load + after a

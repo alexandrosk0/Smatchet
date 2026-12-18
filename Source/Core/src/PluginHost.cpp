@@ -191,7 +191,9 @@ void PluginHost::SyncMcpPluginWithConfig(AppController& app, const TrackerConfig
         }
 
         if (needFresh) {
-            plugins_.push_back(std::make_unique<McpPlugin>(port));
+            auto mcp = std::make_unique<McpPlugin>(port);
+            mcp->StartWith(cfg); // what Preferences shows, not the running value `Load` still gives
+            plugins_.push_back(std::move(mcp));
             if (on_start_completed_) {
                 auto& p = plugins_.back();
                 try {

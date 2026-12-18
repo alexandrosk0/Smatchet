@@ -20,6 +20,12 @@ class McpPlugin : public IPlugin, public IPluginMcpStatus {
   public:
     explicit McpPlugin(int port = SmatchetDefaults::Mcp::kDefaultPort);
     ~McpPlugin() override;
+    /// Start with the remote bind, Lua execution and auth token of `live`, the settings this restart is for, in place
+    /// of `ConfigManager::Load()`'s: a change made in Preferences reaches the file only with its debounced save, and
+    /// `Load` gives a restart key's running value until the next start. The bind and its token come from the same
+    /// config, so a restart never opens remote access under the token being replaced. The port comes from the
+    /// constructor.
+    void StartWith(const TrackerConfig& live);
 
     const char* Id() const override { return "mcp"; }
     void OnStart(AppController& app) override;
