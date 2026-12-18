@@ -138,12 +138,29 @@ fi
 #     open-PR feature-branch case below, so a (C) after it is dead code for
 #     exactly the contended push it must guard.
 #
+#     Scope: a push made of ref DELETES only is not judged. It carries no
+#     commits, so it cannot race another branch's files, and judging it refused
+#     the owner's own lock-release.sh (Smatchet PR #2781). Any other record,
+#     refs/locks/* writes included, is still judged: a colliding branch must not
+#     get to rewrite a lock. Empty stdin stays judged: only a synthetic caller
+#     supplies no records.
+#
 #     ADVISORY / FAIL-OPEN: the script runs `set -euo pipefail` (fail-CLOSED),
 #     so the whole probe runs under a scoped `set +e` and ANY unknown (stale
 #     origin/develop, unreachable lock ref, missing lib, parse error) ALLOWS
 #     the push — it never rejects on uncertainty.
+_pl_records=0; _pl_writes=0
+while read -r _local_ref local_sha remote_ref _remote_sha; do
+    [ -n "$remote_ref" ] || continue
+    _pl_records=$((_pl_records + 1))
+    [ "$local_sha" = "$zero_sha" ] || _pl_writes=1   # anything but a DELETE
+done <<PUSH_UPDATES
+$push_updates
+PUSH_UPDATES
+
 _pl_slug=""; _pl_file=""
-if [ "${SMATCHET_ALLOW_UNLOCKED_PUSH:-0}" != "1" ]; then
+if [ "${SMATCHET_ALLOW_UNLOCKED_PUSH:-0}" != "1" ] \
+        && { [ "$_pl_records" -eq 0 ] || [ "$_pl_writes" -eq 1 ]; }; then
     _planlock_probe() {
         [ -n "$repo_root" ] || return 0
         [ -f "$layer_root/agents/scripts/core/lock-table-cache.sh" ] || return 0
