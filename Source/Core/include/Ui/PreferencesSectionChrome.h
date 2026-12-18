@@ -20,6 +20,8 @@ namespace SmatchetPreferencesUiDetail {
 /// template below is the only sanctioned call shape (a Begin/End pair never
 /// spans two functions — SmatchetUI.h contract).
 bool PrefsSectionBegin(UiDrawSession& d, const char* sectionId);
+/// Opens a collapsed section and persists that, for a command that must land inside it.
+void ExpandPrefsSection(UiDrawSession& d, const char* sectionId);
 void PrefsSectionEnd(UiDrawSession& d, const char* sectionId);
 
 template <typename BodyFn> inline void PrefsSection(UiDrawSession& d, const char* sectionId, BodyFn&& body) {

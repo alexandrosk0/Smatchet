@@ -287,6 +287,8 @@ const char* const kGridColumnKeyIds[] = {"grid.column.move_left", "grid.column.m
 const char* const kGlobalKeyIds[] = {"view.refresh_active", "issue.new_draft",         "view.save_active",
                                      "view.save_as_new",    "view.dashboard.new_view", "view.dashboard.apply"};
 
+const char* const kShortcutsHelpIds[] = {"app.shortcuts.open"};
+
 struct SeededCommandIds {
     const char* flagKey;
     const char* const* ids;
@@ -306,6 +308,7 @@ const SeededCommandIds kSeededCommandIds[] = {
     {"migrated_tab_keys_v1", kTabKeyIds, std::extent<decltype(kTabKeyIds)>::value},
     {"migrated_grid_column_keys_v1", kGridColumnKeyIds, std::extent<decltype(kGridColumnKeyIds)>::value},
     {"migrated_global_keys_v1", kGlobalKeyIds, std::extent<decltype(kGlobalKeyIds)>::value},
+    {"migrated_shortcuts_help_v1", kShortcutsHelpIds, std::extent<decltype(kShortcutsHelpIds)>::value},
 };
 
 bool IsSeededId(const char* const* ids, std::size_t count, const std::string& commandId) {
@@ -790,6 +793,24 @@ void MigrateGridColumnKeysV1(const nlohmann::json& j, TrackerConfig& cfg) {
     cfg.MigratedGridColumnKeysV1 = true;
 }
 
+// One-shot migration: seed the Keyboard Shortcuts keys (F1 and ?, INPUT_UX_AUDIT.md #158) into a config saved before
+// app.shortcuts.open existed, under the same rules as MigrateActionKeysV1.
+void MigrateShortcutsHelpV1(const nlohmann::json& j, TrackerConfig& cfg) {
+    cfg.MigratedShortcutsHelpV1 = j.value("migrated_shortcuts_help_v1", false);
+    if (cfg.MigratedShortcutsHelpV1) {
+        return;
+    }
+    const KeybindingsConfig defaults = KeybindingsConfig::Defaults();
+    const int di = defaults.FindBindingIndex("app.shortcuts.open", "{}");
+    if (di >= 0 && cfg.Keybindings.FindBindingIndex("app.shortcuts.open", "{}") < 0 &&
+        SeedDefaultRowSkippingHeldChords(cfg.Keybindings, defaults.Bindings[static_cast<std::size_t>(di)],
+                                         "migrated_shortcuts_help_v1")) {
+        LOG_INFO(
+            "ConfigManager: seeded the Keyboard Shortcuts key into an existing config (migrated_shortcuts_help_v1)");
+    }
+    cfg.MigratedShortcutsHelpV1 = true;
+}
+
 // True when `row` is the row a build shipped and the user never touched: enabled, and holding exactly `only`.
 bool RowIsShippedDefault(const Keybinding& row, const char* only) {
     return row.Enabled && row.Hotkeys.size() == 1U && row.Hotkeys[0] == only;
@@ -860,6 +881,7 @@ void MarkKeybindingMigrationsAppliedForFreshProfile(TrackerConfig& cfg) {
     cfg.MigratedTabKeysV1 = true;
     cfg.MigratedGridColumnKeysV1 = true;
     cfg.MigratedGlobalKeysV1 = true;
+    cfg.MigratedShortcutsHelpV1 = true;
     // Nothing ran before these flags, so there is no collision for RepairMigratedChordCollisionsV1 to undo.
     cfg.RepairedMigratedChordCollisionsV1 = true;
 }
@@ -1050,6 +1072,7 @@ void LoadListFields(const nlohmann::json& j, TrackerConfig& cfg) {
     MigrateTabKeysV1(j, cfg);
     MigrateGridColumnKeysV1(j, cfg);
     MigrateGlobalKeysV1(j, cfg);
+    MigrateShortcutsHelpV1(j, cfg);
     // Last, after every seed and widening (see the function for why).
     RepairMigratedChordCollisionsV1(j, cfg);
 }

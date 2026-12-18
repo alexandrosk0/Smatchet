@@ -19,6 +19,7 @@
 #include "SmatchetGridUiSupport.h"
 #include "SmatchetImGuiFonts.h"
 #include "SmatchetTheme.h"
+#include "Ui/SmatchetPrefsSearchFocus.h"
 #include "SmatchetToast.h"
 #include "SmatchetBottomPanelDrag.h"
 #include "Ui/StatusBarAutoHidePure.h"
@@ -965,6 +966,10 @@ void SmatchetUI::drawMenuBarHelpMenu(MainMenuDrawCtx& ctx) {
     AppController& app = ctx.app;
     UiDrawSession& d = ctx.d;
     if (ImGui::BeginMenu("Help")) {
+        // Outside the tracker-locked bracket: the keys are worth reading before the first connection.
+        if (ImGui::MenuItem("Keyboard Shortcuts...", MenuShortcut(ctx, "app.shortcuts.open", "").c_str())) {
+            smatchet::ui::OpenShortcutEditor(d);
+        }
         if (ctx.trackerLocked)
             ImGui::BeginDisabled();
         if (ImGui::MenuItem("Check for Updates...", nullptr, false, !d.appUpdateCheckInFlight)) {

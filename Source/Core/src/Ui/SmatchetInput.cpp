@@ -242,19 +242,27 @@ bool BoundedInt(const char* label, int& value, int lo, int hi, int step, const c
 }
 
 bool ClearSearchOnEscape(ImGuiID searchId, char* buf) {
-    ImGuiContext& g = *ImGui::GetCurrentContext();
+    const ImGuiContext& g = *ImGui::GetCurrentContext();
     if (searchId == 0 || (g.ActiveId != searchId && g.ActiveIdPreviousFrame != searchId) ||
         !ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
         return false;
     }
+    ClearSearch(searchId, buf);
+    return true;
+}
+
+void ClearSearch(ImGuiID searchId, char* buf) {
     buf[0] = '\0';
+    if (searchId == 0) {
+        return;
+    }
+    ImGuiContext& g = *ImGui::GetCurrentContext();
     if (g.ActiveId == searchId) {
         ImGui::ClearActiveID();
     }
     if (g.InputTextDeactivatedState.ID == searchId) {
         g.InputTextDeactivatedState.ClearFreeMemory();
     }
-    return true;
 }
 
 } // namespace SmatchetInput
