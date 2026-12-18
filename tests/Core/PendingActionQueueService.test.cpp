@@ -825,6 +825,56 @@ TrackerError Rejected() { return TrackerErrorInvalidRequest("too large"); }
 
 } // namespace
 
+// Two queued uploads naming one staged copy: the first keeps the copy for the second, and the second deletes it.
+TEST_CASE("PendingActionQueueService attachments: two queued uploads naming one staged copy are both sent") {
+    OfflineQueueTestEnvGuard env;
+    AttachmentRig rig;
+    rig.QueueFile(kIdA, "a.png", PendingActionState::kPending);
+    rig.QueueFile(kIdA, "a.png", PendingActionState::kPending);
+    rig.ReplayNow();
+    CHECK(rig.Tracker().UploadAttachmentCalls().size() == 2);
+    CHECK(rig.deps.RemovedStagedIds == std::vector<std::string>{kIdA});
+    CHECK(rig.Cache().LoadPendingActions().empty());
+    CHECK(rig.Cache().LoadDeadPendingActions().empty());
+}
+
+TEST_CASE("PendingActionQueueService comment with attachments: a file's copy is kept until its comment is sent") {
+    OfflineQueueTestEnvGuard env;
+    AttachmentRig rig;
+    rig.Cache().EnqueuePendingAction("Jira", "comment_add", "ABC-1",
+                                     smatchet::pendingaction::BuildCommentActionPayload("hi", kQueuedAt, {kIdA}),
+                                     PendingActionState::kPending);
+    rig.QueueFile(kIdA, "a.png", PendingActionState::kPending);
+    rig.ReplayNow();
+    CHECK(rig.Tracker().UploadAttachmentCalls().size() == 1);
+    CHECK(rig.deps.RemovedStagedIds.empty()); // the waiting comment still names it
+    rig.ReplayNow();
+    CHECK(rig.Tracker().AddCommentCalls().size() == 1);
+    CHECK(rig.deps.RemovedStagedIds == std::vector<std::string>{kIdA});
+}
+
+TEST_CASE("PendingActionQueueService comment with attachments: a comment found already posted lets its files go") {
+    OfflineQueueTestEnvGuard env;
+    AttachmentRig rig;
+    rig.Cache().EnqueuePendingAction("Jira", "comment_add", "ABC-1",
+                                     smatchet::pendingaction::BuildCommentActionPayload("hi", kQueuedAt, {kIdA}),
+                                     PendingActionState::kAmbiguous);
+    rig.Tracker().SetIssueComments("ABC-1", {ServerComment("hi", kQueuedAt + 2)});
+    rig.ReplayNow();
+    CHECK(rig.Tracker().AddCommentCalls().empty());
+    CHECK(rig.Cache().LoadPendingActions().empty());
+    CHECK(rig.deps.RemovedStagedIds == std::vector<std::string>{kIdA});
+}
+
+TEST_CASE("PendingActionQueueService attachments: a copy is kept when the queues cannot be read") {
+    OfflineQueueTestEnvGuard env;
+    AttachmentRig rig;
+    smatchet::sync::RemoveStagedCopiesNoLongerNamed(nullptr, rig.deps, {kIdA});
+    CHECK(rig.deps.RemovedStagedIds.empty());
+    smatchet::sync::RemoveStagedCopiesNoLongerNamed(&rig.Cache(), rig.deps, {kIdA, kIdB});
+    CHECK(rig.deps.RemovedStagedIds == std::vector<std::string>{kIdA, kIdB});
+}
+
 TEST_CASE("PendingActionQueueService attachments: a live upload removes its staged copy, an offline one keeps it") {
     OfflineQueueTestEnvGuard env;
     AttachmentRig rig;

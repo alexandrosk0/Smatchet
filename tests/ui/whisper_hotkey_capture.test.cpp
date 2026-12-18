@@ -172,17 +172,21 @@ void RegisterWeakCombos(ImGuiTestEngine* engine) {
         ReplicaScope scope(ctx);
         IM_CHECK(!g_ui.preferencesBuffersLoaded); // the real Preferences window is closed
 
-        // A bare key is refused, and the refusal ends the capture.
+        // A bare key is refused, and the capture stays armed for another try.
         IM_CHECK(Arm(ctx));
         PressInto(ctx, ImGuiKey_F9);
         IM_CHECK_STR_EQ(Hotkey().c_str(), kDefaultHotkey);
-        IM_CHECK(!CaptureArmed(ctx));
+        IM_CHECK(CaptureArmed(ctx));
 
-        // Shift counts as a modifier: Shift alone with a key is accepted.
-        IM_CHECK(Arm(ctx));
+        // Shift alone is not enough either (it would fire while typing capitals): refused, still armed.
         PressInto(ctx, ImGuiMod_Shift | ImGuiKey_F9);
+        IM_CHECK_STR_EQ(Hotkey().c_str(), kDefaultHotkey);
+        IM_CHECK(CaptureArmed(ctx));
+
+        // The next acceptable combo is written and ends the capture.
+        PressInto(ctx, ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_F9);
         IM_CHECK(!CaptureArmed(ctx));
-        IM_CHECK_STR_EQ(Hotkey().c_str(), "Shift+F9");
+        IM_CHECK_STR_EQ(Hotkey().c_str(), "Ctrl+Shift+F9");
 
         IM_CHECK(Arm(ctx));
         PressInto(ctx, ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_Space);
@@ -191,7 +195,7 @@ void RegisterWeakCombos(ImGuiTestEngine* engine) {
 }
 
 void RegisterKeySet(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "WhisperHotkey", "NavigationKeysAreNotCaptured");
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "WhisperHotkey", "NavigationKeysAreCaptured");
     t->GuiFunc = DrawReplica;
     t->TestFunc = [](ImGuiTestContext* ctx) {
         if (!CanRun(ctx)) {
@@ -200,14 +204,15 @@ void RegisterKeySet(ImGuiTestEngine* engine) {
         ReplicaScope scope(ctx);
         IM_CHECK(!g_ui.preferencesBuffersLoaded); // the real Preferences window is closed
 
-        // The page reads letters, digits, F1 to F12, Space, Tab and Enter. Any other key does nothing: the capture
-        // stays armed and the combo stays.
+        // The page reads the key set every shortcut capture reads, navigation keys included.
         IM_CHECK(Arm(ctx));
         PressInto(ctx, ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_Home);
-        IM_CHECK(CaptureArmed(ctx));
-        IM_CHECK_STR_EQ(Hotkey().c_str(), kDefaultHotkey);
-        PressInto(ctx, ImGuiKey_Escape);
         IM_CHECK(!CaptureArmed(ctx));
+        IM_CHECK_STR_EQ(Hotkey().c_str(), "Ctrl+Alt+Home");
+
+        IM_CHECK(Arm(ctx));
+        PressInto(ctx, ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_Space);
+        IM_CHECK_STR_EQ(Hotkey().c_str(), kDefaultHotkey);
     };
 }
 
@@ -222,15 +227,20 @@ void RegisterInAppDispatch(ImGuiTestEngine* engine) {
         IM_CHECK(!g_ui.preferencesBuffersLoaded); // the real Preferences window is closed
         const bool dockDebugBefore = g_ui.showDockDebug;
 
-        // Ctrl+Alt+D is the default combo of app.dock_debug.toggle. Pressed into the capture it is captured, and the
-        // Shortcuts action runs as well.
+        // Ctrl+Alt+D is the default combo of app.dock_debug.toggle: with no capture armed it runs.
+        PressInto(ctx, ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_D);
+        const bool dockDebugToggled = g_ui.showDockDebug != dockDebugBefore;
+        g_ui.showDockDebug = dockDebugBefore;
+        IM_CHECK(dockDebugToggled);
+
+        // Pressed into the capture it is only captured: the Shortcuts actions stand down while the page listens.
         IM_CHECK(Arm(ctx));
         PressInto(ctx, ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_D);
         const bool dockDebugAfter = g_ui.showDockDebug;
         g_ui.showDockDebug = dockDebugBefore;
         IM_CHECK_STR_EQ(Hotkey().c_str(), "Ctrl+Alt+D");
         IM_CHECK(!CaptureArmed(ctx));
-        IM_CHECK(dockDebugAfter != dockDebugBefore);
+        IM_CHECK_EQ(dockDebugAfter, dockDebugBefore);
 
         IM_CHECK(Arm(ctx));
         PressInto(ctx, ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_Space);
