@@ -95,7 +95,8 @@ row, then guide, audit, debt entry.
 ## Verification
 
 - **Test-first**: covered — `tests/Core/KeybindingsConfig.test.cpp` (defaults), `tests/Core/ConfigMigration.test.cpp`
-  (seeds), `tests/ui/keybindings_editor_rebind.test.cpp` (editor).
+  (seeds), `tests/ui/keybindings_editor_rebind.test.cpp`, `tests/ui/keybindings_editor_table.test.cpp` (editor),
+  `tests/ui/prefs_search_filter.test.cpp` (shortcut page).
 - **Bucket A**: every table chord parses; matcher (default combo exempt, modal scope, clash); seed migration; the
   guide's Fixed keys and Default bindings tables against the header and `Defaults()`.
 - **Bucket E**: F1 opens Preferences on Shortcuts with the filter focused; a rebind onto a fixed key shows the warning.
@@ -115,11 +116,21 @@ None.
 
 ## Implementation log
 
+- Table (`Config/FixedShortcuts.h`), matcher (`Ui/FixedShortcutsPure.h`), command `app.shortcuts.open`, Help entry,
+  one-shot seed (`migrated_shortcuts_help_v1`), guide with Default bindings and Fixed keys tables.
+- After PR 2741: warning in the editor row and the quick-bind popup, System shortcuts drawn from the table, filter
+  caret, default row `F1` / `Shift+/`.
+
 ## Deviations from plan
 
 - `Ui/SmatchetInput.{h,cpp}` gained `ClearSearch` (review finding: F1 from inside the settings search box would have
   had its query written back). Claim both files with the re-claim before the first push.
 - Plan-lock narrowed while PR #2741 and templates S4 go first; their shared files are re-claimed after both merge.
+- `app.shortcuts.open` drops any settings search query, and leaves the caret alone on the touch layout.
+- The `issue.new_draft` bullet moved to `docs/self-improvement/categories/debt/2026-12-17-new-draft-ignores-tracker-banner.md`.
+- Guide and table tests are in `tests/Core/KeybindingsConfig.test.cpp`; seed tests in `ConfigMigration.test.cpp`.
+- The keybindings-table UI test collapses System shortcuts in its replica window: the longer section makes it
+  scroll, and the test engine's lookup of a gone item then leaves the table off screen.
 
 ## Verification (actual)
 
