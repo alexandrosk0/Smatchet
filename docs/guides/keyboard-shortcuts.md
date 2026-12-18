@@ -1,10 +1,11 @@
 # Keyboard shortcuts
 
-Every in-app keyboard shortcut in Smatchet is **rebindable**. Bindings map a key
-combo to a *command* (the same command id the palette, CLI, MCP, and Lua all
-dispatch) — so rebinding a shortcut changes only the keystroke, never what the
-command does. This page covers where to rebind, how conflicts are handled, where
-a bound combo shows up, and which shortcuts are *not* rebindable.
+Smatchet has two kinds of keys. A **command shortcut** maps a key combo to a *command* (the same command id the
+palette, CLI, MCP and Lua all dispatch), and you can rebind it: rebinding changes only the keystroke, never what the
+command does. A **fixed key** belongs to one window or widget and cannot be moved. This page lists both.
+
+Press **F1** or **?**, or pick **Help → Keyboard Shortcuts...**, to open the list in Preferences with the caret in
+its filter box.
 
 ## Rebind from Preferences
 
@@ -17,8 +18,12 @@ a bound combo shows up, and which shortcuts are *not* rebindable.
   capture widget shows the live combo as you hold modifiers.
 - **On** toggles a binding off without forgetting its combos — an off binding
   never fires but keeps its assignments for when you turn it back on.
-- **Clear** removes **every** combo on the row, leaving the command unbound.
+- **Clear** removes **every** combo on the row, leaving the command unbound (an
+  **Undo** toast puts them back).
+- **Reset** appears on a row that differs from its shipped default and restores
+  just that row.
 - **Reset all to defaults** restores the shipped default set (table below).
+- **System shortcuts**, under the list, shows the fixed keys, grouped by the window that reads them.
 
 ### Several combos for one command
 
@@ -28,7 +33,8 @@ physical keystroke from `Ctrl+=` on most layouts and the numeric keypad `+` is a
 third.
 
 - **+ Add** on a row captures another combo and appends it.
-- The **x** beside a chip drops just that combo; the others stay.
+- The **x** beside a chip drops just that combo; the others stay (an **Undo**
+  toast puts it back).
 - **Clear** (in the row's right-hand column) drops all of them at once.
 
 Menus and the command palette show only the **first** combo — their shortcut
@@ -51,14 +57,18 @@ captured combo the command's *only* combo — if the command already has several
 the popup lists them first so you know what you are replacing. Use the Preferences
 editor to add a combo without dropping the others.
 
-## Conflicts are warned, not blocked
+## Conflicts ask before they are written
 
-A combo bound to two commands is flagged inline — the editor shows
-*"conflicts with <other action>"* and the quick-bind popup shows *"Already bound
-to: <other action>"*. The bind is still allowed: Smatchet **warns, it does not
-block**. The last-pressed-wins behaviour is intentional so you can deliberately
-move a combo from one command to another in two steps (bind the new one, the old
-one surfaces as the conflict, then clear it).
+A combo captured in the editor that another action already uses is not written
+yet: the row asks *"<combo> is used by <other action>."* with **Replace** (move
+the combo here, off the other action), **Keep both** (both actions keep it and
+both fire) and **Cancel**. A combo kept on two actions stays flagged inline with
+*"conflicts with <other action>"*. The quick-bind popup shows *"Already bound
+to: <other action>"* with **Replace**, and **Set** keeps both.
+
+A combo that a **fixed key** also uses is flagged the same way, naming the fixed action and where it acts. Both can
+then answer the key, depending on what has the keyboard. The default bindings that share a key on purpose (`Ctrl+S`,
+`F5`, `Delete`, `Ctrl+Enter`) are not flagged.
 
 Several combos per command are supported — a command can carry any number of
 alternative combos, and all of them fire it. Multi-key **chords** (press-then-press
@@ -108,19 +118,70 @@ that command appears:
 These read live from your bindings, so a rebind is reflected everywhere the next
 frame — no restart.
 
-## System shortcuts (not rebindable)
+## Fixed keys
 
-A few modal / sequence shortcuts stay fixed and appear in a read-only **System
-shortcuts** section of the editor:
+These keys are not rebindable. The editor's **System shortcuts** section shows the same list, and binding a command
+to one of them is flagged. A key listed under a window acts only while that window has the keyboard.
 
-| Shortcut | Action |
-|---|---|
-| `Ctrl+M`, then `Z` | Toggle Zen mode |
-| `Esc` `Esc` | Exit Zen mode |
-| `Up` / `Down` / `Enter` / `Esc` | Command-palette navigation (see below) |
-| `Up` / `Down`, then `Enter` | Views sidebar search: pick a view and open it (see below) |
+| Where | Keys | Action |
+|---|---|---|
+| Anywhere | `Ctrl+M, then Z` | Toggle Zen mode |
+| Anywhere | `Esc Esc` | Exit Zen mode |
+| Anywhere | `Ctrl+Z` | Undo the action of the newest notification |
+| Anywhere | `Ctrl+V` / `Shift+Insert` | Open the Jira links on the clipboard |
+| Anywhere | `Esc` | Close a small tool window (Annotate, user profile) |
+| Anywhere | `Alt+F4` | Quit (standalone app) |
+| Text fields | `Ctrl+A` | Select all |
+| Text fields | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` / `Shift+Insert` | Copy, cut, paste |
+| Text fields | `Ctrl+Shift+V` | Paste as plain text |
+| Text fields | `Ctrl+Z` / `Ctrl+Y` / `Ctrl+Shift+Z` | Undo, redo |
+| Text fields | `Ctrl+Left` / `Ctrl+Right` / `Ctrl+Backspace` / `Ctrl+Delete` | Move or delete by word |
+| Ticket grid | `Up` / `Down` / `Left` / `Right` | Move the active cell (Shift grows the range) |
+| Ticket grid | `Home` / `End` | First or last cell of the row |
+| Ticket grid | `Ctrl+Home` / `Ctrl+End` / `Ctrl+Shift+Home` / `Ctrl+Shift+End` | First or last cell of the grid |
+| Ticket grid | `PageUp` / `PageDown` | Move one page |
+| Ticket grid | `Ctrl+Up` / `Ctrl+Down` / `Ctrl+Left` / `Ctrl+Right` | Jump to the edge of the column or row (Shift grows the range) |
+| Ticket grid | `F2` / `Enter` | Edit the active cell |
+| Ticket grid | `Ctrl+A` | Select every row |
+| Ticket grid | `Shift+Space` | Select the active cell's row |
+| Ticket grid | `Ctrl+Space` | Select the active cell's column |
+| Ticket grid | `Ctrl+C` | Copy the selection |
+| Ticket grid | `Ctrl+X` | Cut the selection |
+| Ticket grid | `Ctrl+V` | Paste |
+| Ticket grid | `Ctrl+D` | Fill down |
+| Ticket grid | `Delete` | Clear the selected cells |
+| Ticket grid | `Ctrl+Z` | Undo a grid edit |
+| Ticket grid | `Ctrl+Y` / `Ctrl+Shift+Z` | Redo a grid edit |
+| Ticket grid | `Esc` | Clear the selection |
+| Ticket grid | `Enter` / `Shift+Enter` / `Tab` / `Shift+Tab` / `Esc` | While editing a text cell: save and move, or drop the change |
+| Ticket grid | `Enter` / `Space` / `Delete` | Filter chip: open its list, remove it |
+| Preferences | `Ctrl+S` | Save & Sync |
+| Preferences | `Enter` | Test the connection, or go to the first search result |
+| Preferences | `Esc` | Clear the settings search |
+| Views dashboard | `Up` / `Down` / `Enter` | Pick a view in the search box and open it |
+| Views dashboard | `Alt+Up` / `Alt+Down` | Move the focused row |
+| Scripts & Actions | `Ctrl+Enter` / `F5` | Run the open script |
+| Scripts & Actions | `Ctrl+Space` | Open the suggestion list |
+| Annotate | `Ctrl+Enter` | Process the callstack |
+| New issue row | `Ctrl+Enter` | Create the issue |
+| New issue row | `Ctrl+P` | Show or hide the description preview |
+| New issue row | `Esc` | Leave the field, or close the row |
+| Assistant | `Enter` | Send the message |
+| Assistant | `Ctrl+Enter` | New line |
+| Assistant | `Esc` | Stop the reply, else leave the box |
+| Offline queue | `Enter` | Open the merge-conflict resolver |
+| Offline queue | `Ctrl+C` | Copy the selected rows |
+| Command palette | `Up` / `Down` / `PageUp` / `PageDown` / `Ctrl+Home` / `Ctrl+End` | Move through the list |
+| Command palette | `Enter` / `Shift+Enter` / `Esc` | Run (Shift+Enter for a destructive command), close |
+| Open lists | `Up` / `Down` / `Tab` / `Enter` / `Esc` | Suggestion list: move, accept, close |
+| Open lists | `Up` / `Down` / `PageUp` / `PageDown` / `Space` / `Enter` / `Esc` | Column filter list: move, tick, apply, close |
+| Date picker | `PageUp` / `PageDown` / `Home` / `End` / `T` | Previous or next month (Shift: year), first or last day, today |
+| Dialogs | `Ctrl+Enter` | Submit the form |
+| Dialogs | `Esc` | Cancel or close |
+| Dialogs | `Ctrl+P` | Long-text editor and Quick Create: preview |
+| Dialogs | `Alt+M` / `Alt+T` | Merge-conflict resolver: Use Mine, Use Theirs |
 
-These are multi-key or modal-local and are out of scope for v1 rebinding.
+### How some of them behave
 
 In the command palette, `Up` and `Down` wrap from the last row to the first and back,
 `PageUp` / `PageDown` move by a screenful of rows, and `Ctrl+Home` / `Ctrl+End` jump to
@@ -210,11 +271,12 @@ Typed text that has not been sent is saved as you type, off the UI thread, in
 Assistant message box and a typed merge resolution), so a restart or a crash does not
 lose it. Sending, saving or choosing **Discard** erases it.
 
-A confirmed action can be taken back from its notification for a few seconds: clearing
-the Assistant conversation, deleting a view, or discarding a conflicted edit in the
-offline queue. The notification has an **Undo**
+Some actions can be taken back from their notification for a few seconds: clearing
+the Assistant conversation, deleting a view, discarding a conflicted edit in the
+offline queue, or removing a shortcut's combos in Preferences (Clear, or a combo's "x"). The notification has an **Undo**
 button, and `Ctrl+Z` does the same while no text field has the caret, no dialog is
-open and no grid pane has the keyboard (a focused grid's `Ctrl+Z` undoes its own edits). Dismissing the notification, or letting it go, makes the action final. Clear is
+open, no shortcut capture is listening (there `Ctrl+Z` is the combo being bound) and no grid pane has the keyboard
+(a focused grid's `Ctrl+Z` undoes its own edits). Dismissing the notification, or letting it go, makes the action final. The Assistant's Clear is
 unavailable while a reply is coming in.
 
 Dragging a side bar or the bottom panel into the edge of the window shows "release to hide";
@@ -325,6 +387,13 @@ the cell) and `Ctrl+L` for the search box (`Ctrl+F` already does that).
 | Primary Side Bar | `Ctrl+B` | `view.sidebar.primary` |
 | Secondary Side Bar | `Ctrl+Alt+B` | `view.sidebar.secondary` |
 | Panel (bottom) | `Ctrl+J` | `view.panel.bottom` |
+| Open Project View | `Ctrl+O` | `view.toggle.views_dashboard` with `via` |
+| Views Dashboard | `Ctrl+Shift+E` | `view.toggle.views_dashboard` |
+| Log | `Ctrl+Shift+U` | `view.toggle.log` |
+| Backend audit | `Ctrl+Shift+M` | `view.toggle.backend_audit` |
+| Annotate | `Ctrl+Shift+N` | `view.toggle.source_annotate` |
+| Notifications | `Ctrl+Shift+Y` | `view.toggle.notifications` |
+| Clear the grid selection | `Ctrl+Shift+G` | `grid.clear_selection` |
 | Assistant | `Ctrl+Shift+A` | `view.assistant` |
 | Performance | `Ctrl+Shift+F` | `view.toggle.performance` |
 | Plan docs | `Ctrl+Shift+D` | `view.toggle.plan_doc_viewer` |
@@ -336,6 +405,7 @@ the cell) and `Ctrl+L` for the search box (`Ctrl+F` already does that).
 | Dock-debug overlay | `Ctrl+Alt+D` | `app.dock_debug.toggle` |
 | Full Screen | `F11` | `app.fullscreen.toggle` |
 | Command Palette | `Ctrl+Shift+P`, `Ctrl+K` | `ui.command_palette` |
+| Keyboard shortcuts (this list) | `F1`, `Shift+/` (the `?` key on a US layout) | `app.shortcuts.open` |
 | Report a bug | `Ctrl+Shift+B` | `app.bug_report.open` |
 | Zoom In | `Ctrl+=`, `Ctrl+Shift+=` (i.e. `Ctrl++`), `Ctrl+NumAdd`, `Ctrl+MouseWheelUp` | `ui.zoom.in` |
 | Zoom Out | `Ctrl+-`, `Ctrl+NumSubtract`, `Ctrl+MouseWheelDown` | `ui.zoom.out` |
@@ -371,8 +441,8 @@ the cell) and `Ctrl+L` for the search box (`Ctrl+F` already does that).
 | New view (Views dashboard) | `Alt+N` | `view.dashboard.new_view` |
 | Apply & Sync (Views dashboard) | `Ctrl+Enter` | `view.dashboard.apply` |
 
-`/` on its own does nothing while you are typing in a field, so it never takes a
-typed slash; `Ctrl+F` works from anywhere.
+`/` and `?` on their own do nothing while you are typing in a field, so they never take a
+typed character; `Ctrl+F` and `F1` work from anywhere.
 
 While the search box has the caret it can show a list under it. An empty box lists
 the recent queries applied from a search box on that tracker. On a Jira pane, text
@@ -529,6 +599,9 @@ command palette only while its binding is still exactly the shipped `Ctrl+Shift+
 rebound, disabled or added to that row, it stays as you left it. The Views dashboard's `Ctrl+N` for a new view
 is now `Alt+N`, because `Ctrl+N` is **New Issue** everywhere; it was also firing on `Ctrl+Shift+N` and
 inside text fields, which it no longer does.
+
+The shortcut-list keys (`F1`, `Shift+/` for `app.shortcuts.open`) are added once, too
+(`migrated_shortcuts_help_v1`); a chord one of your bindings already holds is left to it.
 
 **Tabs and views.** A tab is a grid pane; a view is a saved query. `Ctrl+W` closes the tab, not the
 view: the saved view stays in the view list, and `pane.reopen` (palette, no default key, because

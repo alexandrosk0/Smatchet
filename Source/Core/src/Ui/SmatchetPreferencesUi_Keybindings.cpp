@@ -29,14 +29,17 @@
 #include "Ui/PaneKeysPure.h"
 #include "Ui/PreferencesFilter.h"
 #include "Ui/SmatchetHotkeyCapture.h"
+#include "Ui/SmatchetPrefsSearchFocus.h"
 #include "Ui/SmatchetDialogScope.h"
 #include "Ui/SmatchetTheme.h"
+#include "SmatchetToast.h"
 
 #include "imgui.h"
 
 #include <cfloat>
 #include <cstddef>
 #include <cstdio>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -52,6 +55,12 @@ std::string CommandLabel(IAppCommands& app, const std::string& commandId) {
         return c->Summary;
     }
     return commandId;
+}
+
+// The label a row shows, searches by and is named by in a conflict: the command's summary plus what tells rows of
+// one command apart.
+std::string RowLabel(IAppCommands& app, const std::string& commandId, const std::string& argsJson) {
+    return CommandLabel(app, commandId) + smatchet::ui::KeybindingRowSuffix(commandId, argsJson);
 }
 
 // True when `word` (folded) occurs, through the fold, in any of `texts`.
@@ -86,6 +95,108 @@ bool RowMatchesFilter(const smatchet::textmatch::Query& query, const std::string
     return true;
 }
 
+// A captured combo another action already uses waits here for the user's choice (INPUT_UX_AUDIT #78) instead
+// of being written first and warned about after. One at a time: the slot it was captured into, the combo and
+// the action that holds it.
+struct PendingComboConflict {
+    std::string rowKey;    // empty = nothing pending
+    int slot = -1;         // the chip it replaces, or -1 for "+ Add"
+    std::string combo;     // the captured combo
+    std::string otherId;   // CommandId of the action already using it
+    std::string otherArgs; // and its ArgsJson: rows can share a CommandId
+};
+PendingComboConflict s_kbPendingConflict;
+// Which capture control holds capture in the Keybindings editor (rowKey + unit separator + slot); see
+// ResetKeybindingsCaptureState.
+std::string s_kbCapturingKey;
+
+// Clear and the per-row Reset change how many combos a row holds. Slots are identified by index, so an armed
+// capture on this row (or a pending question about one of its slots) would land on a different combo: drop both,
+// as the chip "x" does.
+void DropRowCaptureState(const std::string& rowKey, std::string& capturingKey) {
+    if (capturingKey.compare(0, rowKey.size() + 1, rowKey + "\x1f") == 0) {
+        capturingKey.clear();
+    }
+    if (s_kbPendingConflict.rowKey == rowKey) {
+        s_kbPendingConflict = PendingComboConflict{};
+    }
+}
+
+// An explicit "x" on a chip, reported to the caller for its Undo toast. The collapse of a duplicate combo is
+// not a user removal and reports nothing.
+struct ComboCellRemoval {
+    bool happened = false;
+    std::vector<std::string> before;
+};
+
+// Writes `combo` into slot `slot` of `b` (or appends it for slot -1), collapsing a combo the row already has in
+// another slot rather than duplicating it. Returns true when the row changed.
+bool ApplyCapturedCombo(Keybinding& b, int slot, const std::string& combo) {
+    if (combo.empty()) {
+        return false;
+    }
+    if (slot < 0 || static_cast<std::size_t>(slot) >= b.Hotkeys.size()) {
+        const bool grew = b.AddHotkey(combo);
+        b.Enabled = b.Enabled || grew;
+        return grew;
+    }
+    const std::size_t h = static_cast<std::size_t>(slot);
+    if (b.HasHotkey(combo) && combo != b.Hotkeys[h]) {
+        b.Hotkeys.erase(b.Hotkeys.begin() + static_cast<std::ptrdiff_t>(h));
+    } else {
+        b.Hotkeys[h] = combo;
+    }
+    b.Enabled = true; // committing a combo re-enables a disabled row
+    return true;
+}
+
+// The inline "<combo> is used by <X>. Replace / Keep both / Cancel" row under a cell whose capture hit another
+// action. Replace takes the combo off every other action; Keep both writes it anyway (both then fire, and the
+// table-wide conflict line says so). Both drop an armed capture: Replace can shorten the row it is armed on, and
+// slots are identified by index. Returns true when the bindings changed.
+bool DrawPendingConflictRow(Keybinding& b, std::vector<Keybinding>* table, const std::string& otherLabel,
+                            std::string& capturingKey) {
+    PendingComboConflict& p = s_kbPendingConflict;
+    ImGui::PushStyleColor(ImGuiCol_Text, SmatchetTheme::GetActiveSemanticColors().WarningText);
+    ImGui::TextWrapped("%s", SmatchetLocalization::Format("keybindings.editor.conflictAsk", "%s is used by %s.",
+                                                          p.combo.c_str(), otherLabel.c_str()));
+    ImGui::PopStyleColor();
+    bool mutated = false;
+    if (ImGui::SmallButton(
+            SmatchetLocalization::T("keybindings.editor.conflictReplace", "Replace###kbConflictReplace"))) {
+        mutated = ApplyCapturedCombo(b, p.slot, p.combo);
+        if (table != nullptr) {
+            mutated =
+                smatchet::ui::RemoveComboFromOtherActions(*table, p.combo, b.CommandId, b.ArgsJson) > 0 || mutated;
+        }
+        capturingKey.clear();
+        p = PendingComboConflict{};
+    } else {
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("%s", SmatchetLocalization::T("keybindings.editor.conflictReplaceTip",
+                                                            "Use it here and take it off the other action"));
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton(
+                SmatchetLocalization::T("keybindings.editor.conflictKeepBoth", "Keep both###kbConflictKeepBoth"))) {
+            mutated = ApplyCapturedCombo(b, p.slot, p.combo);
+            capturingKey.clear();
+            p = PendingComboConflict{};
+        } else {
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("%s", SmatchetLocalization::T("keybindings.editor.conflictKeepBothTip",
+                                                                "Both actions run on this combo"));
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton(
+                    SmatchetLocalization::T("keybindings.editor.conflictCancel", "Cancel###kbConflictCancel"))) {
+                p = PendingComboConflict{};
+            }
+        }
+    }
+    return mutated;
+}
+
 // The Shortcut cell for one action: a chip per alternative combo, then "+ Add".
 // Each chip's LABEL is its own rebind button (click it to re-capture that slot in
 // place), with an "x" beside it to drop the slot — so the one-click rebind the
@@ -94,16 +205,41 @@ bool RowMatchesFilter(const smatchet::textmatch::Query& query, const std::string
 //
 // `capturingKey` is the shared "which control holds capture" latch, scoped per SLOT
 // (rowKey + unit separator + slot) because a row now hosts several capture controls.
-// The warn-only conflict is PRECOMPUTED by the caller (ComputeKeybindingRowConflicts,
-// once per frame for the whole table) — a per-row lookup here re-parsed every combo
-// of every row for each visible row, each frame. Both strings empty = clean row.
+// `table` (when given) is the whole binding table: a captured combo another action uses is held for the
+// user's choice instead of written (#78), and Replace edits the other rows. `app` names that action; null
+// shows its command id. The warn-only conflict line is PRECOMPUTED by the caller
+// (ComputeKeybindingRowConflicts, once per frame for the whole table) — a per-row lookup here re-parsed
+// every combo of every row for each visible row, each frame. Both strings empty = clean row.
 bool DrawBindingCombosCell(Keybinding& b, const std::string& rowKey, std::string& capturingKey,
-                           const std::string& offendingCombo, const std::string& conflictLabel) {
+                           std::vector<Keybinding>* table, IAppCommands* app, const std::string& offendingCombo,
+                           const std::string& conflictLabel, ComboCellRemoval* removal) {
     bool mutated = false;
+    // A capture that hits another action parks here instead of being written.
+    const auto commitOrHold = [&](int slot, const std::string& combo) {
+        std::string otherArgs;
+        const std::string other =
+            table != nullptr ? smatchet::ui::FindKeybindingConflict(*table, combo, b.CommandId, b.ArgsJson, &otherArgs)
+                             : std::string();
+        // A combo the row already has is no new clash, unless the row is off: committing to a chip turns it on.
+        if (!other.empty() && (!b.HasHotkey(combo) || (!b.Enabled && slot >= 0))) {
+            s_kbPendingConflict.rowKey = rowKey;
+            s_kbPendingConflict.slot = slot;
+            s_kbPendingConflict.combo = combo;
+            s_kbPendingConflict.otherId = other;
+            s_kbPendingConflict.otherArgs = otherArgs;
+            return;
+        }
+        if (s_kbPendingConflict.rowKey == rowKey) {
+            s_kbPendingConflict = PendingComboConflict{}; // a fresh capture replaces the question
+        }
+        mutated = ApplyCapturedCombo(b, slot, combo) || mutated;
+    };
 
     // Deferred erase: dropping a chip mid-loop would invalidate both the iteration and
     // ImGui's id sequence for the rest of the row.
     int pendingRemove = -1;
+    std::string pendingCommit;
+    int pendingCommitSlot = -1;
     for (std::size_t h = 0; h < b.Hotkeys.size(); ++h) {
         ImGui::PushID(static_cast<int>(h));
         const std::string slotKey = rowKey + "\x1f" + std::to_string(static_cast<unsigned long long>(h));
@@ -117,15 +253,9 @@ bool DrawBindingCombosCell(Keybinding& b, const std::string& rowKey, std::string
             capturingKey.clear(); // it just cancelled/committed
         }
         if (committed && !out.empty()) {
-            // Replace this slot, unless the captured combo already sits in another slot
-            // of the same row — then collapse rather than duplicate.
-            if (b.HasHotkey(out) && out != b.Hotkeys[h]) {
-                pendingRemove = static_cast<int>(h);
-            } else {
-                b.Hotkeys[h] = out;
-            }
-            b.Enabled = true; // committing a combo re-enables a disabled row
-            mutated = true;
+            // Applied after the loop: a collapse erases a slot, and the loop is still walking them.
+            pendingCommit = out;
+            pendingCommitSlot = static_cast<int>(h);
         }
         if (!capturing) {
             ImGui::SameLine();
@@ -140,12 +270,22 @@ bool DrawBindingCombosCell(Keybinding& b, const std::string& rowKey, std::string
         ImGui::PopID();
     }
     if (pendingRemove >= 0) {
+        if (removal != nullptr) {
+            removal->happened = true;
+            removal->before = b.Hotkeys;
+        }
         b.Hotkeys.erase(b.Hotkeys.begin() + static_cast<std::ptrdiff_t>(pendingRemove));
         // Slots are identified by INDEX, so an erase renumbers every chip after the
         // removed one. An armed capture on a later slot would silently re-target a
-        // different combo, so drop it rather than let it land somewhere unexpected.
+        // different combo, so drop it rather than let it land somewhere unexpected,
+        // and the same for a question about one of this row's slots.
         capturingKey.clear();
+        if (s_kbPendingConflict.rowKey == rowKey) {
+            s_kbPendingConflict = PendingComboConflict{};
+        }
         mutated = true;
+    } else if (!pendingCommit.empty()) {
+        commitOrHold(pendingCommitSlot, pendingCommit);
     }
 
     // "+ Add" — an extra alternative for this action; the same capture control, armed
@@ -165,10 +305,18 @@ bool DrawBindingCombosCell(Keybinding& b, const std::string& rowKey, std::string
         } else if (capturingKey == addKey) {
             capturingKey.clear();
         }
-        if (committed && b.AddHotkey(out)) {
-            b.Enabled = true;
-            mutated = true;
+        if (committed && !out.empty()) {
+            commitOrHold(-1, out);
         }
+    }
+
+    if (s_kbPendingConflict.rowKey == rowKey) {
+        const std::string otherLabel =
+            app != nullptr
+                ? RowLabel(*app, s_kbPendingConflict.otherId, s_kbPendingConflict.otherArgs)
+                : s_kbPendingConflict.otherId +
+                      smatchet::ui::KeybindingRowSuffix(s_kbPendingConflict.otherId, s_kbPendingConflict.otherArgs);
+        mutated = DrawPendingConflictRow(b, table, otherLabel, capturingKey) || mutated;
     }
 
     // Warn-only conflict, naming WHICH combo collides — with several combos on a row,
@@ -179,6 +327,38 @@ bool DrawBindingCombosCell(Keybinding& b, const std::string& rowKey, std::string
                            conflictLabel.c_str());
     }
     return mutated;
+}
+
+// "Shortcut cleared" with Undo, for Clear and a chip's "x" (#78). The undo finds the row again by its action key
+// and puts the combos back (RestoreRemovedHotkeys); a row deleted meanwhile is left alone.
+void PushShortcutRemovedUndo(SmatchetUI& ui, UiDrawSession& d, const Keybinding& row,
+                             const std::vector<std::string>& before) {
+    SmatchetUI* const uiPtr = &ui;
+    UiDrawSession* const dp = &d;
+    const std::string commandId = row.CommandId;
+    const std::string argsJson = row.ArgsJson;
+    const std::vector<std::string> after = row.Hotkeys;
+    SmatchetToastManager::Instance().PushUndoable(
+        SmatchetLocalization::T("keybindings.editor.clearedToast", "Shortcut cleared"),
+        before.size() - after.size() > 1U
+            ? SmatchetLocalization::T("keybindings.editor.clearedToastAll", "Every combo for this action was removed.")
+            : SmatchetLocalization::T("keybindings.editor.clearedToastOne", "The combo was removed."),
+        8000,
+        [uiPtr, dp, commandId, argsJson, before, after]() {
+            const int idx = dp->cfg.Keybindings.FindBindingIndex(commandId, argsJson);
+            if (idx < 0) {
+                return;
+            }
+            if (RestoreRemovedHotkeys(dp->cfg.Keybindings.Bindings[static_cast<std::size_t>(idx)], before, after)) {
+                // The restore re-inserts chips at their old slots: an armed slot capture or a pending question
+                // on this row would now point at a different combo.
+                DropRowCaptureState(commandId + "\x1f" + argsJson, s_kbCapturingKey);
+                uiPtr->MarkKeybindingsDirty();
+                MarkPrefsDirty(*dp);
+                dp->prefsKeybindRowsMatchDirty = true;
+            }
+        },
+        std::function<void()>());
 }
 
 // "Reset all to defaults" + its confirm modal. P2-M5: this tab autosaves (debounced
@@ -206,6 +386,7 @@ bool DrawResetDefaultsConfirm(UiDrawSession& d, std::string& capturingKey) {
         if (smatchet::ui::ConfirmFooter(s_resetDialog, spec) == smatchet::dialogkeys::ConfirmPick::Primary) {
             d.cfg.Keybindings = KeybindingsConfig::Defaults();
             capturingKey.clear();
+            s_kbPendingConflict = PendingComboConflict{};
             reset = true;
             ImGui::CloseCurrentPopup();
         }
@@ -296,7 +477,64 @@ bool DrawAddCommandPopup(IAppCommands& app, std::vector<Keybinding>& binds) {
 // when the Keybindings page stops drawing — otherwise the state survives and re-arms
 // that row when the page is reopened.
 std::string s_kbFilter;
-std::string s_kbCapturingKey;
+
+// "Back to the default: <combos>" for the per-row Reset tooltip.
+std::string FormatDefaultCombos(const Keybinding& b) {
+    const Keybinding* def = FindDefaultBinding(b.CommandId, b.ArgsJson);
+    std::string combos;
+    if (def != nullptr) {
+        for (std::size_t k = 0; k < def->Hotkeys.size(); ++k) {
+            combos += (k == 0 ? "" : " / ") + def->Hotkeys[k];
+        }
+    }
+    return combos.empty() ? std::string("(none)") : combos;
+}
+
+// Column 2 of a binding row: the On checkbox, Clear (with Undo), and the per-row Reset shown only where the row has
+// drifted from its built-in default (#78), so restoring one shortcut no longer means resetting all of them. Returns
+// true when the row changed.
+bool DrawBindingRowActions(SmatchetUI& ui, UiDrawSession& d, Keybinding& b, const std::string& rowKey,
+                           std::string& capturingKey) {
+    bool mutated = false;
+    if (ImGui::Checkbox(SmatchetLocalization::T("keybindings.editor.enabled", "On"), &b.Enabled)) {
+        mutated = true;
+    }
+    ImGui::SameLine();
+    const bool canClear = !b.Hotkeys.empty();
+    if (!canClear) {
+        ImGui::BeginDisabled(true);
+    }
+    if (ImGui::SmallButton(SmatchetLocalization::T("keybindings.editor.clear", "Clear"))) {
+        const std::vector<std::string> before = b.Hotkeys;
+        b.Hotkeys.clear(); // keep the row listed (unbound) so it stays rebindable
+        DropRowCaptureState(rowKey, capturingKey);
+        mutated = true;
+        PushShortcutRemovedUndo(ui, d, b, before);
+    }
+    if (!canClear) {
+        ImGui::EndDisabled();
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        // Clear drops EVERY combo — worth saying now that a row can hold several.
+        ImGui::SetTooltip(
+            "%s", SmatchetLocalization::T("keybindings.editor.clearTooltip", "Remove every combo for this action"));
+    }
+    if (!KeybindingDiffersFromDefault(b)) {
+        return mutated;
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton(SmatchetLocalization::T("keybindings.editor.resetRow", "Reset###kbResetRow"))) {
+        ResetKeybindingToDefault(b);
+        DropRowCaptureState(rowKey, capturingKey);
+        mutated = true;
+    }
+    if (ImGui::IsItemHovered()) {
+        const std::string combos = FormatDefaultCombos(b);
+        ImGui::SetTooltip("%s", SmatchetLocalization::Format("keybindings.editor.resetRowTooltip",
+                                                             "Back to the default: %s", combos.c_str()));
+    }
+    return mutated;
+}
 
 void DrawKeybindingsSectionBody(SmatchetUI& ui, IAppCommands& app, UiDrawSession& d) {
     std::string& filter = s_kbFilter;
@@ -321,6 +559,9 @@ void DrawKeybindingsSectionBody(SmatchetUI& ui, IAppCommands& app, UiDrawSession
         char searchBuf[160];
         std::snprintf(searchBuf, sizeof(searchBuf), "%s", filter.c_str());
         ImGui::SetNextItemWidth(280.0f);
+        if (smatchet::ui::TakeShortcutFilterFocusRequest()) {
+            ImGui::SetKeyboardFocusHere();
+        }
         if (ImGui::InputTextWithHint("###kbSearch",
                                      SmatchetLocalization::T("keybindings.editor.searchHint", "Filter shortcuts..."),
                                      searchBuf, sizeof(searchBuf))) {
@@ -356,14 +597,13 @@ void DrawKeybindingsSectionBody(SmatchetUI& ui, IAppCommands& app, UiDrawSession
         // once, and the rows below just render their precomputed result.
         std::vector<std::string> conflictIds;
         std::vector<std::string> offendingCombos;
-        smatchet::ui::ComputeKeybindingRowConflicts(binds, conflictIds, offendingCombos);
+        std::vector<std::string> conflictArgs;
+        smatchet::ui::ComputeKeybindingRowConflicts(binds, conflictIds, offendingCombos, &conflictArgs);
 
         const smatchet::textmatch::Query query = smatchet::textmatch::MakeQuery(filterLower);
         for (std::size_t i = 0; i < binds.size(); ++i) {
             Keybinding& b = binds[i];
-            const std::string label = CommandLabel(app, b.CommandId) +
-                                      smatchet::ui::PaneFocusRowSuffix(b.CommandId, b.ArgsJson) +
-                                      smatchet::ui::RefreshRowSuffix(b.CommandId, b.ArgsJson);
+            const std::string label = RowLabel(app, b.CommandId, b.ArgsJson);
             if (!RowMatchesFilter(query, label, b.CommandId, b.Hotkeys)) {
                 continue;
             }
@@ -389,31 +629,20 @@ void DrawKeybindingsSectionBody(SmatchetUI& ui, IAppCommands& app, UiDrawSession
             ImGui::TableSetColumnIndex(1);
             const std::string rowKey = b.CommandId + "\x1f" + b.ArgsJson;
             const std::string conflictLabel =
-                conflictIds[i].empty() ? std::string() : CommandLabel(app, conflictIds[i]);
-            if (DrawBindingCombosCell(b, rowKey, capturingKey, offendingCombos[i], conflictLabel)) {
+                conflictIds[i].empty() ? std::string() : RowLabel(app, conflictIds[i], conflictArgs[i]);
+            ComboCellRemoval removal;
+            if (DrawBindingCombosCell(b, rowKey, capturingKey, &binds, &app, offendingCombos[i], conflictLabel,
+                                      &removal)) {
                 mutated = true;
             }
+            if (removal.happened) {
+                PushShortcutRemovedUndo(ui, d, b, removal.before);
+            }
+            smatchet::ui::DrawFixedKeyWarning(b, true);
 
             ImGui::TableSetColumnIndex(2);
-            if (ImGui::Checkbox(SmatchetLocalization::T("keybindings.editor.enabled", "On"), &b.Enabled)) {
+            if (DrawBindingRowActions(ui, d, b, rowKey, capturingKey)) {
                 mutated = true;
-            }
-            ImGui::SameLine();
-            const bool canClear = !b.Hotkeys.empty();
-            if (!canClear) {
-                ImGui::BeginDisabled(true);
-            }
-            if (ImGui::SmallButton(SmatchetLocalization::T("keybindings.editor.clear", "Clear"))) {
-                b.Hotkeys.clear(); // keep the row listed (unbound) so it stays rebindable
-                mutated = true;
-            }
-            if (!canClear) {
-                ImGui::EndDisabled();
-            }
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-                // Clear drops EVERY combo — worth saying now that a row can hold several.
-                ImGui::SetTooltip("%s", SmatchetLocalization::T("keybindings.editor.clearTooltip",
-                                                                "Remove every combo for this action"));
             }
 
             ImGui::PopID();
@@ -443,19 +672,36 @@ void DrawKeybindingsSectionBody(SmatchetUI& ui, IAppCommands& app, UiDrawSession
     }
 }
 
-// Shortcuts > System shortcuts body: the fixed, non-rebindable chords. Its own section now —
-// the inner CollapsingHeader it used to carry is the PrefsSection header.
+#if defined(SMATCHET_BUILD_UI_TESTS)
+int s_systemShortcutLines = 0; // headings and rows drawn, for SystemShortcutLinesDrawnForTest
+#endif
+
+// Shortcuts > System shortcuts body: every fixed, non-rebindable key (Config/FixedShortcuts.h) under its place.
 void DrawSystemShortcutsSectionBody() {
-    DrawSystemShortcutRow(SmatchetLocalization::T("keybindings.system.zenToggle", "Toggle Zen mode"), "Ctrl+M, Z");
-    DrawSystemShortcutRow(SmatchetLocalization::T("keybindings.system.zenExit", "Exit Zen mode"), "Esc Esc");
-    DrawSystemShortcutRow(SmatchetLocalization::T("keybindings.system.paletteNav", "Command palette navigation"),
-                          "Up / Down / Enter / Esc");
+    const smatchet::ui::FixedShortcutList fixed = smatchet::ui::FixedShortcuts();
+    for (std::size_t i = 0; i < fixed.Count; ++i) {
+        const smatchet::ui::FixedShortcut& row = fixed.Items[i];
+        if (i == 0 || row.Scope != fixed.Items[i - 1].Scope) {
+            ImGui::SeparatorText(smatchet::ui::FixedShortcutScopeText(row.Scope));
+#if defined(SMATCHET_BUILD_UI_TESTS)
+            ++s_systemShortcutLines;
+#endif
+        }
+        DrawSystemShortcutRow(smatchet::ui::FixedShortcutActionText(row), row.Keys);
+#if defined(SMATCHET_BUILD_UI_TESTS)
+        ++s_systemShortcutLines;
+#endif
+    }
 }
 
 } // namespace
 
 void DrawKeybindingsPreferencesTab(SmatchetUI& ui, IAppCommands& app, UiDrawSession& d) {
     bool bodyRan = false;
+    // F1 / "?" put the caret in the filter box, so its section has to be open (OpenShortcutEditor).
+    if (smatchet::ui::ShortcutFilterFocusPending()) {
+        SmatchetPreferencesUiDetail::ExpandPrefsSection(d, "shortcuts.keyboard");
+    }
     SmatchetPreferencesUiDetail::PrefsSection(d, "shortcuts.keyboard", [&] {
         // One descriptor covers the whole table (its rows are dynamic command
         // entries); gated at the call site because the body owns capture state.
@@ -469,6 +715,7 @@ void DrawKeybindingsPreferencesTab(SmatchetUI& ui, IAppCommands& app, UiDrawSess
         // Section collapsed (or filtered out) mid-capture — drop the armed row, matching
         // the old inactive-tab early-return semantics.
         s_kbCapturingKey.clear();
+        s_kbPendingConflict = PendingComboConflict{};
     }
     SmatchetPreferencesUiDetail::PrefsSection(d, "shortcuts.system", [&] {
         if (d.prefsFilter.ShowSetting("shortcuts.system.list")) {
@@ -478,18 +725,25 @@ void DrawKeybindingsPreferencesTab(SmatchetUI& ui, IAppCommands& app, UiDrawSess
 }
 
 namespace SmatchetPreferencesUiDetail {
-void ResetKeybindingsCaptureState() { s_kbCapturingKey.clear(); }
+void ResetKeybindingsCaptureState() {
+    s_kbCapturingKey.clear();
+    s_kbPendingConflict = PendingComboConflict{};
+}
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
+int SystemShortcutLinesDrawnForTest() { return s_systemShortcutLines; }
+
 // Test seam: the combo-chip cell lives inside the docked Preferences window's clipped
 // content region, where ItemClick is unreliable in the headless suite. Bucket-E hosts
 // the real function in a floating replica window through this thin forwarder rather
 // than reimplementing the chip layout in the test (which would then not be a test of
 // this code at all). Same shape as the SmatchetUiTestMarkKeybindingsDirty seam.
-bool DrawKeybindingCombosCellForTest(Keybinding& b, const std::string& rowKey, std::string& capturingKey) {
-    // No conflict strings: the replica hosts a single synthetic row, and the conflict
-    // hint is precomputed table-wide by the real editor (ComputeKeybindingRowConflicts).
-    return DrawBindingCombosCell(b, rowKey, capturingKey, std::string(), std::string());
+bool DrawKeybindingCombosCellForTest(Keybinding& b, const std::string& rowKey, std::string& capturingKey,
+                                     std::vector<Keybinding>* table) {
+    // No conflict strings: the replica hosts a synthetic row, and the conflict hint is precomputed table-wide
+    // by the real editor (ComputeKeybindingRowConflicts). `table` (when given, and holding `b`) drives the
+    // capture-time conflict question.
+    return DrawBindingCombosCell(b, rowKey, capturingKey, table, nullptr, std::string(), std::string(), nullptr);
 }
 #endif
 
@@ -501,7 +755,8 @@ bool AnyKeybindingRowMatchesQuery(IAppCommands& app, UiDrawSession& d) {
         smatchet::textmatch::MakeQuery(PreferencesFilter::ToLowerFold(std::string(d.prefsSearchBuf)));
     const std::vector<Keybinding>& binds = d.cfg.Keybindings.Bindings;
     for (std::size_t i = 0; i < binds.size(); ++i) {
-        if (RowMatchesFilter(query, CommandLabel(app, binds[i].CommandId), binds[i].CommandId, binds[i].Hotkeys)) {
+        if (RowMatchesFilter(query, RowLabel(app, binds[i].CommandId, binds[i].ArgsJson), binds[i].CommandId,
+                             binds[i].Hotkeys)) {
             return true;
         }
     }

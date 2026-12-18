@@ -266,6 +266,58 @@ bool KeybindingsConfig::RemoveBinding(const std::string& commandId, const std::s
     return true;
 }
 
+const Keybinding* FindDefaultBinding(const std::string& commandId, const std::string& argsJson) {
+    static const KeybindingsConfig s_defaults = KeybindingsConfig::Defaults();
+    const int idx = s_defaults.FindBindingIndex(commandId, argsJson);
+    return idx < 0 ? nullptr : &s_defaults.Bindings[static_cast<std::size_t>(idx)];
+}
+
+bool KeybindingDiffersFromDefault(const Keybinding& b) {
+    const Keybinding* def = FindDefaultBinding(b.CommandId, b.ArgsJson);
+    if (def == nullptr) {
+        return false;
+    }
+    if (def->Enabled != b.Enabled || def->Hotkeys.size() != b.Hotkeys.size()) {
+        return true;
+    }
+    for (std::size_t i = 0; i < b.Hotkeys.size(); ++i) {
+        if (!def->HasHotkey(b.Hotkeys[i])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool ResetKeybindingToDefault(Keybinding& b) {
+    const Keybinding* def = FindDefaultBinding(b.CommandId, b.ArgsJson);
+    if (def == nullptr) {
+        return false;
+    }
+    b.Hotkeys = def->Hotkeys;
+    b.Enabled = def->Enabled;
+    return true;
+}
+
+bool RestoreRemovedHotkeys(Keybinding& b, const std::vector<std::string>& before,
+                           const std::vector<std::string>& after) {
+    if (b.Hotkeys == after) {
+        const bool changed = b.Hotkeys != before;
+        b.Hotkeys = before;
+        return changed;
+    }
+    bool changed = false;
+    for (std::size_t i = 0; i < before.size(); ++i) {
+        bool wasRemoved = true;
+        for (std::size_t j = 0; j < after.size() && wasRemoved; ++j) {
+            wasRemoved = after[j] != before[i];
+        }
+        if (wasRemoved && b.AddHotkey(before[i])) {
+            changed = true;
+        }
+    }
+    return changed;
+}
+
 KeybindingsConfig KeybindingsConfig::Defaults() {
     KeybindingsConfig c;
     // Panel visibility — toggle persisted cfg slots (was: handlePanelVisibilityShortcuts).
@@ -375,6 +427,9 @@ KeybindingsConfig KeybindingsConfig::Defaults() {
     c.Bindings.push_back(MakeBinding("Ctrl+Shift+S", "view.save_as_new", "{}"));
     c.Bindings.push_back(MakeBinding("Alt+N", "view.dashboard.new_view", "{}"));
     c.Bindings.push_back(MakeBinding("Ctrl+Enter", "view.dashboard.apply", "{}"));
+    // The shortcut list (INPUT_UX_AUDIT.md #158): F1, and "?" while no text field has the caret. Seeded into older
+    // configs once by migrated_shortcuts_help_v1.
+    c.Bindings.push_back(MakeBindingMulti({"F1", "Shift+/"}, "app.shortcuts.open", "{}"));
     return c;
 }
 

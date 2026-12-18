@@ -1,5 +1,5 @@
 // keybindings_editor_table.test.cpp — bucket-E coverage for the Preferences shortcut table: what a capture, Clear and a
-// combo's "x" do to the bindings (docs/audits/INPUT_UX_AUDIT.md #78).
+// combo's "x" do to the bindings, and their Undo (docs/audits/INPUT_UX_AUDIT.md #78).
 //
 // The page is the real DrawKeybindingsPreferencesTab, drawn into a floating replica window: ItemClick is unreliable
 // inside the docked Preferences window in the headless suite. The replica has a session and a SmatchetUI of its own, so
@@ -14,6 +14,7 @@
 #include "SmatchetLocalization.h"
 #include "SmatchetUI.h"
 #include "SmatchetUiSession.h"
+#include "Ui/SmatchetHotkeyCapture.h"
 #include "Ui/SmatchetToast.h"
 #include "../../Source/Core/src/Ui/SmatchetPreferencesUi_detail.h"
 
@@ -99,6 +100,10 @@ struct TableScope {
         SmatchetPreferencesUiDetail::ResetKeybindingsCaptureState();
         g_table = std::make_unique<TableState>();
         g_table->session.cfg.Keybindings.Bindings = std::move(rows);
+        // System shortcuts, under the table, is long enough to make the replica scroll, and the engine's lookup of an
+        // item that is gone leaves it at the end: the table is then not drawn and an armed capture reads no keys.
+        g_table->session.prefsCollapsedSections.insert("shortcuts.system");
+        g_table->session.prefsCollapsedLoaded = true;
         ctx->Yield(3);
         ctx->SetRef(kTableWindow);
     }
@@ -169,20 +174,34 @@ void RegisterConflictingCapture(ImGuiTestEngine* engine) {
         TableScope scope(ctx, {Row("ui.zoom.in", {"Ctrl+="}), Row("ui.zoom.out", {"Alt+Ctrl+Y"})});
         IM_CHECK(!g_ui.preferencesBuffersLoaded); // the real Preferences window is closed
 
-        // It is written at once; the other action keeps it too (the table then only warns).
+        // Nothing is written until the user picks: Replace / Keep both / Cancel.
         ArmChip(ctx, "Ctrl+=");
         Press(ctx, kCtrlAltY);
+        IM_CHECK_EQ(TableScope::At(0).Hotkeys.size(), static_cast<std::size_t>(1));
+        IM_CHECK_STR_EQ(TableScope::At(0).Hotkeys[0].c_str(), "Ctrl+=");
+        IM_CHECK(TableScope::At(1).HasHotkey("Alt+Ctrl+Y"));
+        IM_CHECK(!g_table->session.prefsDirty);
+        IM_CHECK(ctx->ItemExists("**/###kbConflictKeepBoth"));
+
+        // Keep both writes it, and the other action keeps it too (the table then only warns).
+        Click(ctx, "###kbConflictKeepBoth");
         IM_CHECK_EQ(TableScope::At(0).Hotkeys.size(), static_cast<std::size_t>(1));
         IM_CHECK_STR_EQ(TableScope::At(0).Hotkeys[0].c_str(), "Ctrl+Alt+Y");
         IM_CHECK(TableScope::At(1).HasHotkey("Alt+Ctrl+Y"));
         IM_CHECK(g_table->session.prefsDirty);
+        IM_CHECK(!ctx->ItemExists("**/###kbConflictKeepBoth"));
 
-        // Capturing the row's own combo again turns a switched-off row on, with the other action still on that combo.
+        // Capturing the row's own combo again would turn a switched-off row on while the other action is still on
+        // that combo, so it asks too; Cancel leaves the row off.
         TableScope::At(0).Enabled = false;
         ctx->Yield(2);
         ArmChip(ctx, "Ctrl+Alt+Y");
         Press(ctx, kCtrlAltY);
-        IM_CHECK(TableScope::At(0).Enabled);
+        IM_CHECK(!TableScope::At(0).Enabled);
+        IM_CHECK(ctx->ItemExists("**/###kbConflictCancel"));
+        Click(ctx, "###kbConflictCancel");
+        IM_CHECK(!ctx->ItemExists("**/###kbConflictCancel"));
+        IM_CHECK(!TableScope::At(0).Enabled);
         IM_CHECK(TableScope::At(1).HasHotkey("Alt+Ctrl+Y"));
     };
 }
@@ -223,22 +242,24 @@ void RegisterClear(ImGuiTestEngine* engine) {
         TableScope scope(ctx, {Row("ui.zoom.in", {"Ctrl+=", "Ctrl+NumAdd"})});
         IM_CHECK(!g_ui.preferencesBuffersLoaded); // the real Preferences window is closed
 
-        // Clear drops every combo and keeps the row. Ctrl+Z does not bring them back.
+        // Clear drops every combo and keeps the row. Its toast's Undo (Ctrl+Z) puts them back in their order.
         ClickClear(ctx);
         IM_CHECK_EQ(g_table->session.cfg.Keybindings.Bindings.size(), static_cast<std::size_t>(1));
         IM_CHECK(TableScope::At(0).Hotkeys.empty());
         IM_CHECK(g_table->session.prefsDirty);
         Press(ctx, ImGuiMod_Ctrl | ImGuiKey_Z);
-        IM_CHECK(TableScope::At(0).Hotkeys.empty());
+        IM_CHECK_EQ(TableScope::At(0).Hotkeys.size(), static_cast<std::size_t>(2));
+        IM_CHECK(TableScope::At(0).Hotkeys == std::vector<std::string>({"Ctrl+=", "Ctrl+NumAdd"}));
 
-        // A capture armed on "+ Add" survives Clear: the next combo lands in the cleared row.
+        // Clear drops a capture armed on the row's "+ Add": the next combo lands nowhere.
         TableScope::At(0).Hotkeys = {"Ctrl+="};
         ctx->Yield(2);
         ArmAdd(ctx);
         ClickClear(ctx);
         IM_CHECK(TableScope::At(0).Hotkeys.empty());
+        IM_CHECK(ctx->ItemExists("**/###kbAddCombo"));
         Press(ctx, kCtrlAltY);
-        IM_CHECK(TableScope::At(0).HasHotkey("Ctrl+Alt+Y"));
+        IM_CHECK(TableScope::At(0).Hotkeys.empty());
     };
 }
 
@@ -252,11 +273,12 @@ void RegisterRemoveCombo(ImGuiTestEngine* engine) {
         TableScope scope(ctx, {Row("ui.zoom.in", {"Ctrl+="})});
         IM_CHECK(!g_ui.preferencesBuffersLoaded); // the real Preferences window is closed
 
-        // "x" drops the combo. Ctrl+Z does not bring it back.
+        // "x" drops the combo. Its toast's Undo (Ctrl+Z) puts it back.
         Click(ctx, "x###kbDropCombo");
         IM_CHECK(TableScope::At(0).Hotkeys.empty());
         Press(ctx, ImGuiMod_Ctrl | ImGuiKey_Z);
-        IM_CHECK(TableScope::At(0).Hotkeys.empty());
+        IM_CHECK_EQ(TableScope::At(0).Hotkeys.size(), static_cast<std::size_t>(1));
+        IM_CHECK(TableScope::At(0).HasHotkey("Ctrl+="));
 
         // "x" drops a capture armed on the row: the slots have moved, so it would land on another combo. (An armed chip
         // has no "x" of its own, so the first one left belongs to the first chip.)
@@ -281,14 +303,18 @@ void RegisterKeysDuringCapture(ImGuiTestEngine* engine) {
         TableScope scope(ctx, {Row("ui.zoom.in", {"Ctrl+="})});
         IM_CHECK(!g_ui.preferencesBuffersLoaded); // the real Preferences window is closed
 
-        // Ctrl+Z pressed into a capture is captured, and the newest toast's Undo runs as well.
+        // Ctrl+Z pressed into a capture is only captured: the newest toast's Undo stays put. Once the capture has
+        // ended, Ctrl+Z is the toast's Undo again.
         bool undone = false;
         ArmAdd(ctx);
         SmatchetToastManager::Instance().PushUndoable(
             "KeybindingsTable", "undoable", 60000, [&undone] { undone = true; }, std::function<void()>());
         Press(ctx, ImGuiMod_Ctrl | ImGuiKey_Z);
+        const bool undoneByCapture = undone;
+        Press(ctx, ImGuiMod_Ctrl | ImGuiKey_Z);
         SmatchetToastManager::Instance().DismissAllLive(); // before `undone` can go out of scope
         IM_CHECK(TableScope::At(0).HasHotkey("Ctrl+Z"));
+        IM_CHECK(!undoneByCapture);
         IM_CHECK(undone);
 
         // Ctrl+Alt+D is the default combo of app.dock_debug.toggle. Pressed into a capture it is only captured.
@@ -307,6 +333,29 @@ void RegisterKeysDuringCapture(ImGuiTestEngine* engine) {
     };
 }
 
+// A combo that is also a fixed key is written, and the row says what else reads it (#153).
+void RegisterFixedKeyWarning(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "KeybindingsTable", "WarnsWhenAComboIsAlsoAFixedKey");
+    t->GuiFunc = DrawTable;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!AppReady(ctx)) {
+            return;
+        }
+        TableScope scope(ctx, {Row("ui.zoom.in", {"Ctrl+="})});
+
+        const int clean = smatchet::ui::FixedKeyWarningCountForTest();
+        ctx->Yield(3);
+        IM_CHECK_EQ(smatchet::ui::FixedKeyWarningCountForTest(), clean);
+
+        ArmChip(ctx, "Ctrl+=");
+        Press(ctx, ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_V); // paste as plain text, in every text field
+        IM_CHECK(TableScope::At(0).HasHotkey("Ctrl+Shift+V"));
+        const int before = smatchet::ui::FixedKeyWarningCountForTest();
+        ctx->Yield(3);
+        IM_CHECK(smatchet::ui::FixedKeyWarningCountForTest() > before);
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterKeybindingsEditorTableTests(ImGuiTestEngine* engine) {
@@ -315,6 +364,7 @@ extern "C" void SmatchetRegisterKeybindingsEditorTableTests(ImGuiTestEngine* eng
     RegisterClear(engine);
     RegisterRemoveCombo(engine);
     RegisterKeysDuringCapture(engine);
+    RegisterFixedKeyWarning(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

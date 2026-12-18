@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Ui/PaneKeysPure.h"
+
 #include <cstring>
 #include <string>
 
@@ -77,6 +79,12 @@ inline std::string RefreshRowSuffix(const std::string& commandId, const std::str
     }
     const bool full = commandId == "view.refresh_active" && compact.find("\"full\":true") != std::string::npos;
     return full ? std::string(" (full download)") : std::string();
+}
+
+/// What follows the command's summary for a row in the shortcut editor, so rows of one command read apart: the
+/// table row and the "<combo> is used by <action>" question both use it.
+inline std::string KeybindingRowSuffix(const std::string& commandId, const std::string& argsJson) {
+    return PaneFocusRowSuffix(commandId, argsJson) + RefreshRowSuffix(commandId, argsJson);
 }
 
 } // namespace ui

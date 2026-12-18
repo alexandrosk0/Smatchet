@@ -73,6 +73,12 @@ struct Hotkey {
 //     `PageDown`, `Insert`, `Delete`.
 bool Parse(const std::string& descriptor, Hotkey& out, std::string& outError);
 
+// True when `hk` is safe to register as an OS-global hotkey: a real key plus Ctrl, Alt or Win.
+// Shift alone does not count — a global Shift+letter fires while the user types capitals — and a
+// bare key collides with every keypress. The push-to-talk capture rejects anything else and stays
+// armed (INPUT_UX_AUDIT #81).
+bool IsAcceptableGlobalHotkey(const Hotkey& hk);
+
 // Inverse of Parse — build a canonical descriptor string from a Hotkey. Token
 // order: `Ctrl`, `Alt`, `Shift`, `Win`, `<key>`. Single-letter keys are
 // upper-cased. Function keys come back as `F<n>`. Named keys round-trip to the

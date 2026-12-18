@@ -30,6 +30,15 @@ class IAppPendingActions {
     virtual PendingActionSubmitResult SubmitOrQueueComment(const PendingActionTarget& target,
                                                            const std::string& issueKey, const std::string& body) = 0;
 
+    /// Comment on `issueKey` with staged files: each file is uploaded, or queued, first. A file the tracker refuses
+    /// stops the call with Failed naming it, and the comment is not posted. When any file was queued the comment is
+    /// queued too and waits for it. `outPerFile` (may be null) tells the composer which files were handed off (Sent or
+    /// Queued: forget them) and which to keep. Blocks on the network while online — call it from a worker.
+    virtual PendingActionSubmitResult
+    SubmitOrQueueCommentWithAttachments(const PendingActionTarget& target, const std::string& issueKey,
+                                        const std::string& body, const std::vector<PendingAttachmentRef>& files,
+                                        std::vector<AttachmentSubmitOutcome>* outPerFile) = 0;
+
     /// The queued and failed actions as last loaded; never null. No SQLite.
     virtual std::shared_ptr<const PendingActionsSnapshot> GetPendingActionsSnapshot() const = 0;
 
