@@ -150,6 +150,13 @@ bool CategoryIsEmptyUnderFilter(UiDrawSession& d, bool filtering, const char* sc
 
 } // namespace
 
+void ExpandPrefsSection(UiDrawSession& d, const char* sectionId) {
+    EnsureCollapsedSectionsLoaded(d);
+    if (d.prefsCollapsedSections.erase(sectionId) > 0) {
+        PersistCollapsedSections(d);
+    }
+}
+
 bool PrefsSectionBegin(UiDrawSession& d, const char* sectionId) {
     ImGui::PushID(sectionId);
     if (d.prefsFilter.Active() && !d.prefsFilter.SectionHasMatch(sectionId)) {

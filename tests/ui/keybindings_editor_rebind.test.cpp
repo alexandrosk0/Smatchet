@@ -477,6 +477,30 @@ bool HasCombo(const char* cmd, const char* combo) {
     return idx >= 0 && g_ui.cfg.Keybindings.Bindings[static_cast<std::size_t>(idx)].HasHotkey(combo);
 }
 
+// A combo that is also a fixed key is warned about in the popup; a free one is not (#153).
+void RegisterQuickBindFixedKeyWarning(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "Keybindings", "QuickBindPopupWarnsOnAFixedKey");
+    t->GuiFunc = DrawQuickBindHost;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const KeybindingsConfig original = g_ui.cfg.Keybindings;
+        const char* kCmd = "app.dock_debug.toggle";
+        g_ui.cfg.Keybindings.RemoveBinding(kCmd, "{}");
+        if (OpenQuickBind(ctx, kCmd)) {
+            const int clean = smatchet::ui::FixedKeyWarningCountForTest();
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_J);
+            ctx->Yield(3);
+            IM_CHECK_NO_RET(smatchet::ui::FixedKeyWarningCountForTest() == clean);
+            ctx->ItemClick("**/Click to rebind##rebindquickbind");
+            ctx->Yield(2);
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_V); // paste as plain text
+            ctx->Yield(3);
+            IM_CHECK_NO_RET(smatchet::ui::FixedKeyWarningCountForTest() > clean);
+        }
+        CloseQuickBindIfLive(ctx);
+        g_ui.cfg.Keybindings = original;
+    };
+}
+
 void RegisterQuickBindCaptureThenSet(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "Keybindings", "QuickBindPopupCaptureThenSetBinds");
     t->GuiFunc = DrawQuickBindHost;
@@ -958,6 +982,7 @@ extern "C" void SmatchetRegisterKeybindingsEditorRebindTests(ImGuiTestEngine* en
     RegisterZoomAliasCombosAdjustFontSize(engine);
     RegisterRebindThenNewComboFires(engine);
     RegisterCaptureWidgetClickCaptureCommit(engine);
+    RegisterQuickBindFixedKeyWarning(engine);
     RegisterQuickBindCaptureThenSet(engine);
     RegisterQuickBindReplaceTakesComboOff(engine);
     RegisterComboChipsAddAndRemove(engine);

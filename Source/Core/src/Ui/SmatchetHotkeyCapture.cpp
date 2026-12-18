@@ -2,7 +2,8 @@
 
 #include "ConfigManager.h"        // TrackerConfig (mutated in Draw)
 #include "SmatchetLocalization.h" // SmatchetLocalization::T
-#include "Ui/SmatchetToast.h"     // SmatchetToastManager::SetUndoShortcutBlocker
+#include "Ui/FixedShortcutsPure.h"
+#include "Ui/SmatchetToast.h" // SmatchetToastManager::SetUndoShortcutBlocker
 
 #include "imgui.h"
 #include "imgui_internal.h" // NavId / NavCursorVisible: Enter sets only when the keyboard is not on another button
@@ -270,6 +271,48 @@ void ComputeKeybindingRowConflicts(const std::vector<Keybinding>& bindings,
     }
 }
 
+const char* FixedShortcutActionText(const FixedShortcut& fixed) {
+    return SmatchetLocalization::T((std::string("keybindings.fixed.") + fixed.Id).c_str(), fixed.Action);
+}
+
+const char* FixedShortcutScopeText(FixedScope scope) {
+    // In FixedScope order. A translation key of its own, so renaming a place in English keeps its translation.
+    static const char* const kKeys[] = {
+        "anywhere",      "text_field", "grid",          "preferences",     "views_dashboard", "scripts",     "annotate",
+        "new_issue_row", "assistant",  "offline_queue", "command_palette", "lists",           "date_picker", "dialog"};
+    static_assert(sizeof(kKeys) / sizeof(kKeys[0]) == static_cast<std::size_t>(FixedScope::Dialog) + 1U,
+                  "one translation key per scope");
+    const std::string key = std::string("keybindings.scope.") + kKeys[static_cast<std::size_t>(scope)];
+    return SmatchetLocalization::T(key.c_str(), FixedScopeName(scope));
+}
+
+#if defined(SMATCHET_BUILD_UI_TESTS)
+namespace {
+int s_fixedKeyWarningCount = 0;
+} // namespace
+int FixedKeyWarningCountForTest() { return s_fixedKeyWarningCount; }
+#endif
+
+void DrawFixedKeyWarning(const Keybinding& row, bool wrap) {
+    static const KeybindingsConfig kDefaults = KeybindingsConfig::Defaults();
+    const FixedShortcutClash clash = FindFixedShortcutClash(row, kDefaults);
+    if (clash.Fixed == nullptr) {
+        return;
+    }
+#if defined(SMATCHET_BUILD_UI_TESTS)
+    ++s_fixedKeyWarningCount;
+#endif
+    if (wrap) {
+        ImGui::PushTextWrapPos(0.0f);
+    }
+    ImGui::TextColored(ImVec4(0.95f, 0.55f, 0.35f, 1.0f), "%s %s %s (%s)", clash.Combo.c_str(),
+                       SmatchetLocalization::T("keybindings.editor.fixedClash", "is also used by"),
+                       FixedShortcutActionText(*clash.Fixed), FixedShortcutScopeText(clash.Fixed->Scope));
+    if (wrap) {
+        ImGui::PopTextWrapPos();
+    }
+}
+
 void QuickBindPopup::Open(const std::string& commandId, const std::string& displayName, const std::string& argsJson) {
     commandId_ = commandId;
     displayName_ = displayName;
@@ -350,6 +393,11 @@ bool QuickBindPopup::Draw(TrackerConfig& cfg) {
         if (drawConflictRow(cfg, armed)) {
             changed = true;
         }
+        Keybinding draftRow; // a fixed key is taken whether or not another action holds the combo
+        draftRow.CommandId = commandId_;
+        draftRow.ArgsJson = argsJson_;
+        draftRow.Hotkeys.push_back(draft_);
+        DrawFixedKeyWarning(draftRow, false);
 
         // "Set" replaces the whole combo set, so an action carrying alternatives must
         // say so before the user loses them here — the full editor is where a single
