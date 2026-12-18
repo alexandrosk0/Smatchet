@@ -1,8 +1,9 @@
 # Plan — Input UX Wave 3: templates, preview and mentions in descriptions
+<!-- plan-date: 2026-11-21 -->
 
 > **Slug**: `input-ux-w3-description-templates` (matches this file's basename without `.md`).
 >
-> **Status**: `active`
+> **Status**: `shipped`
 >
 > **Source**: [`docs/audits/INPUT_UX_AUDIT.md`](../../audits/INPUT_UX_AUDIT.md) § 5.3 Wave 3, bullet 4, finding **#55** (§ 7.5, Medium, effort L, `no-templates-preview-mentions`).
 >
@@ -405,7 +406,8 @@ Run 2026-11-20 against `Source/Core/src/Tracker/CONTEXT.md`, `docs/CONTEXT.md`, 
 - db8767373 (#2722) · S1 mention token: `Ui/MarkdownMentionPure.h`; `MarkdownToAdf` → ADF `mention` node, `MarkdownToHtml` → plain `@Name`, `AdfToMarkdown(…, emitMentionTokens)` opt-in used by the long-text seed and round-trip preview, preview never opens a `mention:` href.
 - b5361c06f (#2731) · S3 description templates and preview: `TrackerConfig::DescriptionTemplates` (`description_templates`, two built-ins, optional `project_key`), Preferences > Editing > Description templates, `Ui/DescriptionTemplatePure.h` (`TemplatesForProject`, `ApplyTemplate`), `Ui/SmatchetComposerAssist.{h,cpp}` (Template picker, Preview toggle, Markdown hint, cached preview), wired into the New Issue row and Quick Create.
 - ecabae968 (#2762) · S2 capability flag and pane-bound search: `ITrackerCollaboration::SupportsMentions()` (default `false`, `JiraClient` `true`), `IAppUsers::FocusedBackendSupportsMentions()`, `AppController::SearchUsersForBackendTyped` with its refusal decision `collab::PaneBoundSearchPrecondition`; `Tracker/CONTEXT.md` gains **Mention token** and the corrected **ITrackerCollaboration** line (deferred from S1 and S3).
-- S4 (branch `feat/w3-tpl-s4`; squash sha recorded by the next slice's PR) · people popup on the create surfaces: `Ui/ComposerMentionPure.h`, the popup, key claims, callback and `TextForSend` in `Ui/SmatchetComposerAssist.{h,cpp}`, wired into the New Issue row and Quick Create.
+- d817cb35b (#2782) · S4 people popup on the create surfaces: `Ui/ComposerMentionPure.h`, the popup, key claims, callback and `TextForSend` in `Ui/SmatchetComposerAssist.{h,cpp}`, wired into the New Issue row and Quick Create.
+- S5 (this PR) · comments post box: `SubmitMultilineInput` passes a callback through (adding `CallbackAlways` itself), the Comments viewer gets the composer bar (Preview), the people popup and the send downgrade on post (`MentionTextForSend` on the post worker, so the configuration is read off the UI thread), latched as the viewer opens; the plan moves to `shipped/`.
 
 ## Deviations from plan
 *(populated post-ship — what changed, removed, or deferred relative to the original plan, with one-line rationale per item)*
@@ -434,6 +436,12 @@ Run 2026-11-20 against `Source/Core/src/Tracker/CONTEXT.md`, `docs/CONTEXT.md`, 
 - **S4 — the pane is latched as the box opens, not at its first popup draw** (review finding, high): `LatchPane` joins the host contract. The New Issue row resets its composer wherever the row closes, because "Open as draft" closes and reopens it between two draws, and latches at its first active frame, also in a view without a description column. Whether the tracker has mentions is read again until it says yes.
 - **S4 — a mention token in a description template is inserted as a plain name** (review finding): templates are offered on every site. A token pasted by hand cannot be told apart and counts as the open pane's.
 - **S4 — the "empty roster does not say No match" check is bucket A** (`DecideMentionCue`), not bucket E: the cue is plain text with no item the UI tests can look up.
+- **S5 — the field viewer shell gains `IFieldViewerContent::BeforeKeys()`** (write set grew by `SmatchetFieldViewerModalUi.{h,cpp}`). The shell reads Esc before the content draws, so without a hook the people popup's Esc would leave the box or close the viewer. Comments calls the composer's `BeginFrame` there.
+- **S5 — no Template picker in the comments box**: quick comment templates keep their own menu. A template opened into the box goes through `MentionTextFromStore`, so a mention in it lands as a plain name; the kept draft is scoped to the pane and keeps its mentions.
+- **S5 — Ctrl+Enter in the comments preview posts**, as it does in the box.
+- **S5 — the send-side check runs on the post worker** (review finding, critical): it needs the configuration, and `ConfigManager::Load()` reads the file after any Save. The UI thread hands the worker the latched key and the mention flag; the worker computes the text with `MentionTextForSend`.
+- **S5 — `SmatchetLocalization.cpp` left the write set**: the slice adds no strings (the bar and popup strings came with S3 and S4).
+- **S5 — the comments cases live in `description_composer.test.cpp`**, beside the people fixture, not in `field_viewer_modal.test.cpp`.
 
 ## Verification (actual)
 *(populated post-ship — what was actually tested + result, passed / failed / not-run)*
@@ -443,16 +451,4 @@ Run 2026-11-20 against `Source/Core/src/Tracker/CONTEXT.md`, `docs/CONTEXT.md`, 
 - **S2** — bucket A: `PaneBoundSearchPrecondition` cases in `tests/Core/CollaborationPreconditionPure.test.cpp` (match passes; mismatch → `InvalidRequest` with a message; empty latched key never matches; byte-exact compare; a config naming another Jira site refused, another tracker's pane unaffected by it) and `SupportsMentions` defaulting to false; full `SmatchetTests` 5347 / 5347 passed. Dual-target build (`ninja-iter-msvc`) and `ninja-test-msvc`; `pre-ship.sh` clean (dup and function-size gates clean); opus code review (first pass: 1 medium and 2 low fixed, 3 low accepted; review of the merged head: 1 high fixed, the config-site check above). `SearchUsersForBackendTyped` and `FocusedBackendSupportsMentions` have no caller until S4, whose bucket-E test covers them end to end. Local `test-all.sh` was stopped partway through the agent-layer bats: by then those suites had 28 `not ok` cases plus an adapter-drift FAIL, all in agent-layer scripts this diff does not touch (stale `.claude/` hardlinks, symlink and leaf-path cases on this Windows host); CI runs the full set.
 
 - **S4** — bucket A: new `tests/Core/ComposerMentionPure.test.cpp`. `tests/Core/AppControllerPaneBoundSearch.posix.test.cpp` covers the wiring of S2's `SearchUsersForBackendTyped` (S2 review finding); it runs only in the Linux CI lane. Bucket E: ten people cases and the key-claim probe in `tests/ui/description_composer.test.cpp` (keys, click, live search, offline list, no mention support, New Issue row, what each create surface sends, restored draft), on the `offline-first` fixture; a missing fixture backend fails them. After the review: a row without a description column, and "Open as draft" through the real queue menu (same site, another site, over an open row); removing each of the three fixes they pin made them fail. Not covered: Quick Create's offline fallback when the focus moves to another pane while the create runs.
-
-## Archive (post-ship — DO IN THIS PR, never a follow-up)
-*The `git mv` is the step that reliably gets dropped. Bind it to the impl-log write: in the SAME PR that populates the three sections above —*
-1. *flip the § Status header to `shipped`,*
-2. *`git mv docs/plans/active/<slug>.md docs/plans/shipped/<slug>.md`,*
-   > **Keep the literal `<slug>` placeholder in this committed step — do NOT
-   > expand it to this plan's real filename.** Run the literal command with your
-   > slug substituted at the shell — never bake the expansion into the file.
-3. *regen the index: `bash agents/scripts/core/test-plan-index.sh --fix`.*
-
-*No ref-sweep — references use the tier-less form `docs/plans/<slug>.md` (the gates resolve it against any tier), so the move can't break them. Write new plan references tier-less.*
-
-*(Delete this `## Archive` block as part of step 2 — once moved to `shipped/`, the file is reference material and the checklist has served its purpose.)*
+- **S5** — bucket E, `tests/ui/description_composer.test.cpp`: `People_CommentsPostBox` (typing `@o`, Down, Enter inserts the token; Esc with the list up closes only the list; the token survives replacing the viewer and reopening it; the posted body carries it), `People_CommentsPostPlainNameWithoutMentions` (a hand-typed token goes out as `@Name` when the tracker has no mentions), `People_CommentsQueuedOfflineKeepsPerson` (offline, the saved people list; the queued comment carries the token and the box empties), `People_CommentsPostFromPreview` (Ctrl+Enter in the preview posts) and `People_CommentsTemplatePrefillPlainName` (a quick-comment template's mention token opens and posts as a plain name; added after the review found the prefill downgrade untested). Removing the callback, the `BeforeKeys` claim, the send-side downgrade or the preview's post each made them fail. The existing comments cases in `scripts/dev/test-ui-offline-first.sh` stay green. The reopen case waits three frames after the caret lands before Ctrl+Enter, as `Comments_DraftSurvivesReplaceAndComesBack` does; a Ctrl+Enter on the first frames after a programmatic reopen was not posted, and whether that predates this slice was not checked (backlogged: `docs/self-improvement/categories/test/2026-12-17-comments-ctrl-enter-lost-after-programmatic-reopen.md`).

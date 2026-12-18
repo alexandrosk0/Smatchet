@@ -49,18 +49,20 @@ void DrawDimTextInLastItem(const ImVec2& pos, const char* text, float wrapWidth)
 } // namespace
 
 bool SubmitMultilineInput(const char* label, char* buf, std::size_t bufSize, const ImVec2& size,
-                          const char* placeholder, ImGuiInputTextFlags extraFlags, bool dictation) {
+                          const char* placeholder, ImGuiInputTextFlags extraFlags, bool dictation,
+                          ImGuiInputTextCallback callback, void* callbackUserData) {
     if (buf == nullptr || bufSize == 0) {
         return false;
     }
     const ImGuiInputTextFlags flags =
         (extraFlags & ~(ImGuiInputTextFlags_AllowTabInput | ImGuiInputTextFlags_CtrlEnterForNewLine)) |
-        ImGuiInputTextFlags_EnterReturnsTrue;
+        ImGuiInputTextFlags_EnterReturnsTrue | (callback != nullptr ? ImGuiInputTextFlags_CallbackAlways : 0);
     // The localized wrapper translates the label and registers the buffer for dictation; without
     // dictation only the label is translated.
-    const bool submitted = dictation ? SmatchetLocalizedImGui::InputTextMultiline(label, buf, bufSize, size, flags)
+    const bool submitted = dictation ? SmatchetLocalizedImGui::InputTextMultiline(label, buf, bufSize, size, flags,
+                                                                                  callback, callbackUserData)
                                      : ::ImGui::InputTextMultiline(SmatchetLocalization::LabelFromSource(label), buf,
-                                                                   bufSize, size, flags);
+                                                                   bufSize, size, flags, callback, callbackUserData);
     if (placeholder != nullptr && placeholder[0] != '\0' && submitkeys::ShowsPlaceholder(buf)) {
         const ImGuiStyle& style = ::ImGui::GetStyle();
         const ImVec2 min = ::ImGui::GetItemRectMin();

@@ -1,21 +1,27 @@
 // Bucket-E (ImGui Test Engine) for the description composer — plan input-ux-w3-description-templates
 // § Verification. S3: the Template picker fills an empty Quick Create description and appends after typed text;
 // Ctrl+P swaps the box for the rendered preview and back, caret and text intact. S4: typing `@name` lists people;
-// the keys, a click, the live search, the offline list and the inline New Issue row. The people tests need the
-// offline-first fixture backend (the script sets it): they fail when the fixture is asked for and its backend is
-// missing, and skip only when SMATCHET_TEST_JIRA_BACKEND_FIXTURE is unset.
+// the keys, a click, the live search, the offline list and the inline New Issue row. S5: the same people in the
+// Comments post box. The people tests need the offline-first fixture backend (the script sets it): they fail when
+// the fixture is asked for and its backend is missing, and skip only when SMATCHET_TEST_JIRA_BACKEND_FIXTURE is
+// unset.
 //
 // Run: bash scripts/dev/test-ui-description-composer.sh (UI_TEST_FILTER=DescriptionComposer).
 
 #include "AppController.h"
+#include "CachedTicketTypes.h"
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "ConfigManager.h"
 #include "DraftStore.h"
 #include "FakeNetworkSwitch.h"
 #include "FakeTrackerClient.h"
 #include "IssueDraft.h"
+#include "PendingActionPolicyPure.h"
+#include "PendingActionTypes.h"
+#include "SmatchetCommentsModalUi.h"
 #include "SmatchetUiSession.h"
 #include "TicketGridModel.h"
+#include "Ui/SmatchetFieldViewerModalUi.h"
 #include "Ui/SmatchetGridUiSupport.h"
 #include "UiTestWriteScope.h"
 
@@ -821,9 +827,253 @@ void RegisterPeopleQueuedCreate(ImGuiTestEngine* engine) {
     };
 }
 
+// Opens OFF-1's comments with the caret in the post box. False when the caret did not land.
+bool OpenCommentsWithCaret(ImGuiTestContext* ctx, PeopleFixture& people) {
+    OpenCommentsModal(people.App(), "OFF-1", std::string(), CommentsOpenFocus::Composer);
+    const bool caret = YieldUntil(ctx, [] { return GetCommentsModalSnapshotForTests().ComposerActive; }, 60);
+    ctx->Yield(3);
+    return caret;
+}
+
+// Esc until the viewer is gone (the box is empty, so no discard question).
+void CloseCommentsWithEsc(ImGuiTestContext* ctx) {
+    for (int i = 0; i < 4 && GetFieldViewerSnapshotForTests().Active; ++i) {
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(3);
+    }
+    IM_CHECK_NO_RET(!GetFieldViewerSnapshotForTests().Active);
+}
+
+// Waits until the post in flight has settled and emptied the box. False when it did not.
+bool WaitPostSettled(ImGuiTestContext* ctx) {
+    return YieldUntil(
+        ctx,
+        [] {
+            const CommentsModalSnapshot snap = GetCommentsModalSnapshotForTests();
+            return !snap.PostInFlight && snap.PostDraft.empty();
+        },
+        600);
+}
+
+// S5: the Comments post box lists people as Quick Create does. Down then Enter inserts the person (the box gives the
+// composer its callback); Esc with the list up closes only the list; the person survives closing and reopening the
+// viewer (the kept draft); the posted comment carries the mention.
+void RegisterPeopleInComments(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DescriptionComposer", "People_CommentsPostBox");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        PeopleFixture people(ctx);
+        if (!people.Ready()) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope; // a read-only profile disables the post box
+        smatchet::drafts::ResetForTests();
+        const auto caretInBox = [] { return GetCommentsModalSnapshotForTests().ComposerActive; };
+        const auto draft = [] { return GetCommentsModalSnapshotForTests().PostDraft; };
+        OpenCommentsModal(people.App(), "OFF-1", std::string(), CommentsOpenFocus::Composer);
+        IM_CHECK_NO_RET(YieldUntil(ctx, caretInBox, 60));
+
+        ctx->KeyChars("hi @o");
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(PeopleOpen());
+        ctx->KeyPress(ImGuiKey_DownArrow);
+        ctx->Yield();
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(2);
+        const std::string withPerson = "hi [@Bob Offline](mention:acc-bob) ";
+        IM_CHECK_STR_EQ_NO_RET(draft().c_str(), withPerson.c_str());
+        IM_CHECK_NO_RET(!PeopleOpen());
+        IM_CHECK_NO_RET(caretInBox());
+
+        // Esc with the list up is the list's: the viewer, the caret and the text stay.
+        ctx->KeyChars("@an");
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(PeopleOpen());
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(!PeopleOpen());
+        IM_CHECK_NO_RET(GetFieldViewerSnapshotForTests().Active);
+        IM_CHECK_NO_RET(caretInBox());
+        IM_CHECK_STR_EQ_NO_RET(draft().c_str(), (withPerson + "@an").c_str());
+        ctx->KeyPress(ImGuiKey_Backspace, 3);
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(draft().c_str(), withPerson.c_str());
+
+        // Another issue replaces the viewer; back on OFF-1 the kept draft still holds the person.
+        OpenCommentsModal(people.App(), "OFF-2", std::string(), CommentsOpenFocus::Composer);
+        ctx->Yield(5);
+        IM_CHECK_NO_RET(draft().empty());
+        OpenCommentsModal(people.App(), "OFF-1", std::string(), CommentsOpenFocus::Composer);
+        IM_CHECK_NO_RET(YieldUntil(ctx, caretInBox, 60));
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(draft().c_str(), withPerson.c_str());
+        IM_CHECK_NO_RET(GetCommentsModalSnapshotForTests().DraftRestored);
+
+        const std::size_t postsBefore = people.Fake().AddCommentCalls().size();
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+        IM_CHECK_NO_RET(WaitPostSettled(ctx));
+        IM_CHECK_EQ_NO_RET(people.Fake().AddCommentCalls().size(), postsBefore + 1);
+        if (people.Fake().AddCommentCalls().size() == postsBefore + 1) {
+            IM_CHECK_STR_EQ_NO_RET(people.Fake().AddCommentCalls().back().IssueKey.c_str(), "OFF-1");
+            IM_CHECK_STR_EQ_NO_RET(people.Fake().AddCommentCalls().back().Body.c_str(), withPerson.c_str());
+        }
+
+        // The box is empty again: Esc closes the viewer.
+        CloseCommentsWithEsc(ctx);
+        smatchet::drafts::ResetForTests();
+    };
+}
+
+// S5: a tracker without mentions gets a plain name. A token typed by hand into the post box goes out as `@Name`.
+void RegisterCommentsPlainWithoutMentions(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DescriptionComposer", "People_CommentsPostPlainNameWithoutMentions");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        PeopleFixture people(ctx);
+        if (!people.Ready()) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        smatchet::drafts::ResetForTests();
+        people.Fake().SetSupportsMentions(false);
+        OpenCommentsModal(people.App(), "OFF-1", std::string(), CommentsOpenFocus::Composer);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return GetCommentsModalSnapshotForTests().ComposerActive; }, 60));
+        ctx->Yield(3);
+        ctx->KeyChars("cc [@Bob Offline](mention:acc-bob)");
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(!PeopleOpen());
+        const std::size_t postsBefore = people.Fake().AddCommentCalls().size();
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+        IM_CHECK_NO_RET(WaitPostSettled(ctx));
+        IM_CHECK_EQ_NO_RET(people.Fake().AddCommentCalls().size(), postsBefore + 1);
+        if (people.Fake().AddCommentCalls().size() == postsBefore + 1) {
+            IM_CHECK_STR_EQ_NO_RET(people.Fake().AddCommentCalls().back().Body.c_str(), "cc @Bob Offline");
+        }
+        CloseCommentsWithEsc(ctx);
+        smatchet::drafts::ResetForTests();
+    };
+}
+
+// S5: offline, the comment is saved to the queue with the person in it, and the box empties.
+void RegisterCommentsQueuedOffline(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DescriptionComposer", "People_CommentsQueuedOfflineKeepsPerson");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        PeopleFixture people(ctx);
+        if (!people.Ready()) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        smatchet::drafts::ResetForTests();
+        smatchet_tests::ScopedFakeNetworkReset reset;
+        smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
+        IM_CHECK_NO_RET(people.WaitForConnectivity(ctx, TrackerConnectivityState::TransportDown));
+        IM_CHECK_NO_RET(OpenCommentsWithCaret(ctx, people));
+        ctx->KeyChars("hi @o");
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(PeopleOpen()); // the saved people, offline
+        ctx->KeyPress(ImGuiKey_DownArrow);
+        ctx->Yield();
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(2);
+        const std::string withPerson = "hi [@Bob Offline](mention:acc-bob) ";
+        IM_CHECK_STR_EQ_NO_RET(GetCommentsModalSnapshotForTests().PostDraft.c_str(), withPerson.c_str());
+
+        const std::size_t postsBefore = people.Fake().AddCommentCalls().size();
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+        IM_CHECK_NO_RET(WaitPostSettled(ctx));
+        IM_CHECK_EQ_NO_RET(people.Fake().AddCommentCalls().size(), postsBefore);
+        std::vector<std::int64_t> queuedIds;
+        std::string queuedBody;
+        const std::shared_ptr<const PendingActionsSnapshot> snap = people.App().GetPendingActionsSnapshot();
+        if (snap) {
+            for (const PendingActionRecord& r : snap->Pending) {
+                std::string body;
+                std::int64_t created = 0;
+                if (r.Kind != "comment_add" || r.IssueKey != "OFF-1") {
+                    continue;
+                }
+                queuedIds.push_back(r.Id); // discarded below even when a check fails, so nothing replays later
+                if (smatchet::pendingaction::ParseCommentActionPayload(r.PayloadJson, body, created)) {
+                    queuedBody = body;
+                }
+            }
+        }
+        IM_CHECK_EQ_NO_RET(queuedIds.size(), static_cast<std::size_t>(1));
+        IM_CHECK_STR_EQ_NO_RET(queuedBody.c_str(), withPerson.c_str());
+        // Not replayed into the next test once the network is back.
+        people.App().DiscardPendingActions(queuedIds);
+        CloseCommentsWithEsc(ctx);
+        // Online again before the next test: a post there must be sent, not queued.
+        smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::Up);
+        IM_CHECK_NO_RET(people.WaitForConnectivity(ctx, TrackerConnectivityState::AuthenticatedReachable));
+        smatchet::drafts::ResetForTests();
+    };
+}
+
+// S5: Ctrl+Enter in the comments preview posts what the box holds, as it does in the box.
+void RegisterCommentsPostFromPreview(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DescriptionComposer", "People_CommentsPostFromPreview");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        PeopleFixture people(ctx);
+        if (!people.Ready()) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        smatchet::drafts::ResetForTests();
+        IM_CHECK_NO_RET(OpenCommentsWithCaret(ctx, people));
+        ctx->KeyChars("from the preview");
+        ctx->Yield(2);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_P);
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(!GetCommentsModalSnapshotForTests().ComposerActive);
+        IM_CHECK_STR_EQ_NO_RET(GetCommentsModalSnapshotForTests().PostDraft.c_str(), "from the preview");
+        const std::size_t postsBefore = people.Fake().AddCommentCalls().size();
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+        IM_CHECK_NO_RET(WaitPostSettled(ctx));
+        IM_CHECK_EQ_NO_RET(people.Fake().AddCommentCalls().size(), postsBefore + 1);
+        if (people.Fake().AddCommentCalls().size() == postsBefore + 1) {
+            IM_CHECK_STR_EQ_NO_RET(people.Fake().AddCommentCalls().back().Body.c_str(), "from the preview");
+        }
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_P); // back to the box
+        ctx->Yield(3);
+        CloseCommentsWithEsc(ctx);
+        smatchet::drafts::ResetForTests();
+    };
+}
+
+// S5: a quick-comment template belongs to no site, so a mention token in it opens as a plain name, even on a pane
+// with mentions, and is posted that way.
+void RegisterCommentsPrefillPlainName(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DescriptionComposer", "People_CommentsTemplatePrefillPlainName");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        PeopleFixture people(ctx);
+        if (!people.Ready()) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        smatchet::drafts::ResetForTests();
+        OpenCommentsModal(people.App(), "OFF-1", "cc [@Bob Offline](mention:acc-bob)", CommentsOpenFocus::Composer);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return GetCommentsModalSnapshotForTests().ComposerActive; }, 60));
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(GetCommentsModalSnapshotForTests().PostDraft.c_str(), "cc @Bob Offline");
+        const std::size_t postsBefore = people.Fake().AddCommentCalls().size();
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+        IM_CHECK_NO_RET(WaitPostSettled(ctx));
+        IM_CHECK_EQ_NO_RET(people.Fake().AddCommentCalls().size(), postsBefore + 1);
+        if (people.Fake().AddCommentCalls().size() == postsBefore + 1) {
+            IM_CHECK_STR_EQ_NO_RET(people.Fake().AddCommentCalls().back().Body.c_str(), "cc @Bob Offline");
+        }
+        CloseCommentsWithEsc(ctx);
+        smatchet::drafts::ResetForTests();
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterDescriptionComposerTests(ImGuiTestEngine* engine) {
+    RegisterCommentsPrefillPlainName(engine);
+    RegisterCommentsQueuedOffline(engine);
+    RegisterCommentsPostFromPreview(engine);
+    RegisterPeopleInComments(engine);
+    RegisterCommentsPlainWithoutMentions(engine);
     RegisterPeopleKeys(engine);
     RegisterPeopleLiveSearch(engine);
     RegisterPeopleOffline(engine);
