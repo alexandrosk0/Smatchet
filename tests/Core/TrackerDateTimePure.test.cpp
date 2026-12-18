@@ -501,6 +501,112 @@ TEST_CASE("TodayLocalDate — a plausible calendar date") {
     CHECK(((d >= 1) && (d <= DaysInMonth(y, m))));
 }
 
+namespace {
+ParsedJiraDateTime MakeDt(int y, int mo, int d, int h = 0, int mi = 0, int s = 0, bool wall = false) {
+    ParsedJiraDateTime p;
+    p.Year = y;
+    p.Month = mo;
+    p.Day = d;
+    p.Hour = h;
+    p.Minute = mi;
+    p.Second = s;
+    p.HasWallTime = wall;
+    return p;
+}
+} // namespace
+
+TEST_CASE("ApplyCompactDatePick — clamps the day, keeps the existing time, always formats") {
+    SUBCASE("day 31 picked in a 30-day month clamps to 30") {
+        const ParsedJiraDateTime picked = MakeDt(2026, 4, 31);
+        const ParsedJiraDateTime existing = MakeDt(2026, 3, 5, 10, 30, 0, true);
+        CHECK(TrackerDateTimePure::ApplyCompactDatePick(picked, existing, true) == "2026-04-30");
+    }
+    SUBCASE("date-time keeps the time of the existing value, not the picker's working copy") {
+        const ParsedJiraDateTime picked = MakeDt(2026, 5, 7, 1, 2, 3, true);
+        const ParsedJiraDateTime existing = MakeDt(2026, 5, 1, 10, 30, 0, true);
+        const std::string out = TrackerDateTimePure::ApplyCompactDatePick(picked, existing, false);
+        CHECK(out.rfind("2026-05-07T10:30:00", 0) == 0);
+    }
+    SUBCASE("picking the day that is already set still yields a value (annotate re-scan relies on it)") {
+        const ParsedJiraDateTime same = MakeDt(2026, 5, 1, 10, 30, 0, true);
+        CHECK_FALSE(TrackerDateTimePure::ApplyCompactDatePick(same, same, false).empty());
+    }
+    SUBCASE("date-only output carries no time") {
+        const std::string out =
+            TrackerDateTimePure::ApplyCompactDatePick(MakeDt(2026, 1, 9), MakeDt(2026, 1, 1, 8, 0, 0, true), true);
+        CHECK(out == "2026-01-09");
+    }
+    SUBCASE("leap day clamps in a non-leap year") {
+        CHECK(TrackerDateTimePure::ApplyCompactDatePick(MakeDt(2026, 2, 31), MakeDt(2026, 2, 1), true) == "2026-02-28");
+    }
+}
+
+TEST_CASE("WithWallTime — seconds zeroed, HasWallTime set, date untouched") {
+    const ParsedJiraDateTime out = TrackerDateTimePure::WithWallTime(MakeDt(2026, 5, 7, 9, 9, 9, false), 15, 45);
+    CHECK(out.Hour == 15);
+    CHECK(out.Minute == 45);
+    CHECK(out.Second == 0);
+    CHECK(out.HasWallTime);
+    CHECK(((out.Year == 2026) && (out.Month == 5) && (out.Day == 7)));
+    const ParsedJiraDateTime reset = TrackerDateTimePure::WithWallTime(MakeDt(2026, 5, 7, 9, 9, 9, true), 0, 0);
+    CHECK(((reset.Hour == 0) && (reset.Minute == 0) && (reset.Second == 0) && reset.HasWallTime));
+}
+
+TEST_CASE("TimeSlotLabel — 12-hour label, hour not padded, minutes padded") {
+    CHECK(TrackerDateTimePure::TimeSlotLabel(0, 0) == "12:00 AM");
+    CHECK(TrackerDateTimePure::TimeSlotLabel(0, 30) == "12:30 AM");
+    CHECK(TrackerDateTimePure::TimeSlotLabel(1, 0) == "1:00 AM");
+    CHECK(TrackerDateTimePure::TimeSlotLabel(11, 30) == "11:30 AM");
+    CHECK(TrackerDateTimePure::TimeSlotLabel(12, 0) == "12:00 PM");
+    CHECK(TrackerDateTimePure::TimeSlotLabel(12, 30) == "12:30 PM");
+    CHECK(TrackerDateTimePure::TimeSlotLabel(13, 0) == "1:00 PM");
+    CHECK(TrackerDateTimePure::TimeSlotLabel(23, 30) == "11:30 PM");
+}
+
+TEST_CASE("TimeSlotLabel — every slot round-trips through ParseFriendlyTime") {
+    for (int h = 0; h < 24; ++h) {
+        for (int m : {0, 30}) {
+            int ph = -1, pm = -1;
+            REQUIRE(ParseFriendlyTime(TrackerDateTimePure::TimeSlotLabel(h, m), ph, pm));
+            CHECK(ph == h);
+            CHECK(pm == m);
+        }
+    }
+}
+
+TEST_CASE("NormalizeFooterTime — date-only zeroes; date-time clamps") {
+    SUBCASE("date-only zeroes the time and drops HasWallTime") {
+        ParsedJiraDateTime w = MakeDt(2026, 5, 7, 10, 20, 30, true);
+        TrackerDateTimePure::NormalizeFooterTime(w, true, 10, 20, 30);
+        CHECK(((w.Hour == 0) && (w.Minute == 0) && (w.Second == 0)));
+        CHECK_FALSE(w.HasWallTime);
+    }
+    SUBCASE("date-time takes the values and sets HasWallTime") {
+        ParsedJiraDateTime w = MakeDt(2026, 5, 7);
+        TrackerDateTimePure::NormalizeFooterTime(w, false, 9, 8, 7);
+        CHECK(((w.Hour == 9) && (w.Minute == 8) && (w.Second == 7)));
+        CHECK(w.HasWallTime);
+    }
+    SUBCASE("out-of-range values clamp to 23:59:59 and 0:0:0") {
+        ParsedJiraDateTime w = MakeDt(2026, 5, 7);
+        TrackerDateTimePure::NormalizeFooterTime(w, false, 99, 99, 99);
+        CHECK(((w.Hour == 23) && (w.Minute == 59) && (w.Second == 59)));
+        TrackerDateTimePure::NormalizeFooterTime(w, false, -5, -1, -9);
+        CHECK(((w.Hour == 0) && (w.Minute == 0) && (w.Second == 0)));
+    }
+    SUBCASE("date untouched") {
+        ParsedJiraDateTime w = MakeDt(2026, 5, 7);
+        TrackerDateTimePure::NormalizeFooterTime(w, false, 1, 2, 3);
+        CHECK(((w.Year == 2026) && (w.Month == 5) && (w.Day == 7)));
+    }
+}
+
+TEST_CASE("TypedDateBlocksApply — only text that is non-empty and does not read blocks Apply") {
+    CHECK_FALSE(TrackerDateTimePure::TypedDateBlocksApply(true, false)); // reads
+    CHECK_FALSE(TrackerDateTimePure::TypedDateBlocksApply(false, true)); // empty
+    CHECK(TrackerDateTimePure::TypedDateBlocksApply(false, false));      // unreadable
+}
+
 TEST_CASE("ConvertToUtcWall — a zoned date-time becomes the same instant in UTC") {
     ParsedJiraDateTime p;
     REQUIRE(TryParseJiraDateTime("2026-12-01T10:20:30.000+0200", p));

@@ -363,4 +363,52 @@ bool ParseFriendlyTime(const std::string& s, int& outH, int& outM) {
     return false;
 }
 
+std::string ApplyCompactDatePick(ParsedJiraDateTime picked, const ParsedJiraDateTime& existing, bool isDateOnly) {
+    ClampDayToMonth(picked, picked.Year, picked.Month);
+    picked.Hour = existing.Hour;
+    picked.Minute = existing.Minute;
+    picked.Second = existing.Second;
+    picked.HasWallTime = existing.HasWallTime;
+    return FormatJiraDateOrDateTimeForApi(isDateOnly, picked);
+}
+
+ParsedJiraDateTime WithWallTime(ParsedJiraDateTime parsed, int hour, int minute) {
+    parsed.Hour = hour;
+    parsed.Minute = minute;
+    parsed.Second = 0;
+    parsed.HasWallTime = true;
+    return parsed;
+}
+
+std::string TimeSlotLabel(int hour, int minute) {
+    int displayH = hour;
+    const char* ampm = "AM";
+    if (displayH >= 12) {
+        ampm = "PM";
+        if (displayH > 12) {
+            displayH -= 12;
+        }
+    }
+    if (displayH == 0) {
+        displayH = 12;
+    }
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "%d:%02d %s", displayH, minute, ampm);
+    return buf;
+}
+
+void NormalizeFooterTime(ParsedJiraDateTime& working, bool isDateOnly, int hour, int minute, int second) {
+    if (isDateOnly) {
+        working.HasWallTime = false;
+        working.Hour = 0;
+        working.Minute = 0;
+        working.Second = 0;
+        return;
+    }
+    working.HasWallTime = true;
+    working.Hour = (std::max)(0, (std::min)(23, hour));
+    working.Minute = (std::max)(0, (std::min)(59, minute));
+    working.Second = (std::max)(0, (std::min)(59, second));
+}
+
 } // namespace TrackerDateTimePure

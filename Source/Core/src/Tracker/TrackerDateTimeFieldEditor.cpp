@@ -111,6 +111,30 @@ std::string DatePreviewText(const TrackerParseExplain::DateParse& parsed) {
                                         TrackerParseExplain::FormatIsoDate(parsed.Date).c_str());
 }
 
+// Feedback for a typed date: the "= 2026-11-20" preview when it reads, the reason when it does not, nothing
+// when empty. Inline (the grid picker's row) when `belowRect` is null, otherwise an overlay under that rect
+// (the generic field, which has no room of its own). `unreadable` is TypedDateBlocksApply of the parse.
+struct FeedbackRect {
+    ImVec2 Min;
+    ImVec2 Max;
+};
+void DrawTypedDateFeedback(const TrackerParseExplain::DateParse& parsed, bool unreadable,
+                           const FeedbackRect* belowRect) {
+    if (unreadable) {
+        if (belowRect) {
+            smatchet::ui::DrawInlineParseErrorBelowRect(parsed.Message, belowRect->Min, belowRect->Max);
+        } else {
+            smatchet::ui::DrawInlineParseError(parsed.Message);
+        }
+    } else if (parsed.Ok) {
+        if (belowRect) {
+            smatchet::ui::DrawInlineParseHintBelowRect(DatePreviewText(parsed), belowRect->Min, belowRect->Max);
+        } else {
+            smatchet::ui::DrawInlineParseHint(DatePreviewText(parsed));
+        }
+    }
+}
+
 // The "Type a date" row of the grid's date picker (#40): the same tolerant reading as the generic field.
 // Apply stays off while the text there does not read, so a half-typed date is never applied by accident.
 struct TypedDateRow {
@@ -131,7 +155,7 @@ bool DrawTypedDateRow(ParsedJiraDateTime& working, int& viewYear, int& viewMonth
         g_typedDateRow.Buf, sizeof(g_typedDateRow.Buf), ImGuiInputTextFlags_EnterReturnsTrue);
     const bool edited = ImGui::IsItemEdited();
     const TrackerParseExplain::DateParse parsed = ParseTypedDate(g_typedDateRow.Buf);
-    g_typedDateRow.BlocksApply = !parsed.Ok && !parsed.Empty;
+    g_typedDateRow.BlocksApply = TrackerDateTimePure::TypedDateBlocksApply(parsed.Ok, parsed.Empty);
     if (enter && g_typedDateRow.BlocksApply) {
         ImGui::SetKeyboardFocusHere(-1); // Enter on text that does not read: the caret stays in the row to fix it
     }
@@ -143,10 +167,8 @@ bool DrawTypedDateRow(ParsedJiraDateTime& working, int& viewYear, int& viewMonth
             viewYear = working.Year;
             viewMonth = working.Month;
         }
-        smatchet::ui::DrawInlineParseHint(DatePreviewText(parsed));
-    } else if (g_typedDateRow.BlocksApply) {
-        smatchet::ui::DrawInlineParseError(parsed.Message);
     }
+    DrawTypedDateFeedback(parsed, g_typedDateRow.BlocksApply, nullptr);
     return enter && parsed.Ok;
 }
 
@@ -484,11 +506,11 @@ PickerAction DrawDayGrid(ParsedJiraDateTime& working, int& viewYear, int& viewMo
 // row, shown in full (non-dropdown) mode.
 PickerAction DrawTimeAndActionFooter(ParsedJiraDateTime& working, bool isDateOnly, char* textModeBuffer,
                                      size_t textModeBufferSize, bool& forceTextMode, bool allowClear) {
+    int h = working.Hour;
+    int m = working.Minute;
+    int sec = working.Second;
     if (!isDateOnly) {
         ImGui::Separator();
-        int h = working.Hour;
-        int m = working.Minute;
-        int sec = working.Second;
         ImGui::TextUnformatted("Time (UTC wall)");
         ImGui::SetNextItemWidth(60.0f);
         ImGui::DragInt("##h", &h, 0.25f, 0, 23, "%02d h");
@@ -498,16 +520,8 @@ PickerAction DrawTimeAndActionFooter(ParsedJiraDateTime& working, bool isDateOnl
         ImGui::SameLine();
         ImGui::SetNextItemWidth(60.0f);
         ImGui::DragInt("##s", &sec, 0.25f, 0, 59, "%02d s");
-        working.HasWallTime = true;
-        working.Hour = (std::max)(0, (std::min)(23, h));
-        working.Minute = (std::max)(0, (std::min)(59, m));
-        working.Second = (std::max)(0, (std::min)(59, sec));
-    } else {
-        working.HasWallTime = false;
-        working.Hour = 0;
-        working.Minute = 0;
-        working.Second = 0;
     }
+    TrackerDateTimePure::NormalizeFooterTime(working, isDateOnly, h, m, sec);
 
     ImGui::Separator();
     const bool applyBlocked = g_typedDateRow.BlocksApply;
@@ -593,6 +607,20 @@ struct TypedDateState {
 };
 TypedDateState g_typedDate;
 
+// The working state of one open date picker. The grid cell editor, the compact (dropdown) picker and the bulk
+// popup's full picker each own one, so opening one never disturbs another's edit in progress.
+struct PickerSession {
+    ParsedJiraDateTime Working{};
+    int ViewYear = 2000;
+    int ViewMonth = 1;
+    bool ForceTextMode = false;
+    bool Seeded = false;   ///< compact picker: Working was copied from the field since the popup opened
+    char RawBuf[128] = ""; ///< raw-ISO text buffer, compact and bulk (the grid uses SpreadsheetState::EditBuffer)
+};
+PickerSession g_gridSession;
+PickerSession g_compactSession;
+PickerSession g_bulkSession;
+
 constexpr int kRefocusFrames = 3;
 constexpr std::size_t kTypedDateBufSize = 64;
 
@@ -605,14 +633,11 @@ bool ResolveTypedDate(ImGuiID dateId, bool enterPressed, bool active, bool deact
         return false;
     }
     const TrackerParseExplain::DateParse parsed = ParseTypedDate(typed.Text);
-    const bool unreadable = !parsed.Ok && !parsed.Empty;
+    const bool unreadable = TrackerDateTimePure::TypedDateBlocksApply(parsed.Ok, parsed.Empty);
     const bool refocusing = typed.RefocusFrames > 0;
     if (active || refocusing) {
-        if (unreadable) {
-            smatchet::ui::DrawInlineParseErrorBelowRect(parsed.Message, rectMin, rectMax);
-        } else if (parsed.Ok) {
-            smatchet::ui::DrawInlineParseHintBelowRect(DatePreviewText(parsed), rectMin, rectMax);
-        }
+        const FeedbackRect rect{rectMin, rectMax};
+        DrawTypedDateFeedback(parsed, unreadable, &rect);
     }
     if (active) {
         typed.RefocusFrames = 0; // the caret is back
@@ -674,10 +699,7 @@ void RenderDateTimeFieldEditor(const CachedTicket& ticket, const TrackerField& f
 
     const auto queue = [&](const std::vector<std::string>& values) { queueEdit(ticket.id, field, values); };
 
-    static ParsedJiraDateTime s_working{};
-    static int s_viewYear = 2000;
-    static int s_viewMonth = 1;
-    static bool s_forceTextMode = false;
+    PickerSession& session = g_gridSession;
 
     if (!state.IsEditingField(ticket.id, field.Id)) {
         // Use caller-supplied format params when available; only Load() when called from non-hot paths.
@@ -699,8 +721,8 @@ void RenderDateTimeFieldEditor(const CachedTicket& ticket, const TrackerField& f
     const bool editJustStarted = state.EditJustStarted;
     if (editJustStarted) {
         ResetTypedDateRow();
-        TrackerDateTimePure::InitDatePickerWorking(currentValue, isDateOnly, s_working, s_viewYear, s_viewMonth,
-                                                   s_forceTextMode);
+        TrackerDateTimePure::InitDatePickerWorking(currentValue, isDateOnly, session.Working, session.ViewYear,
+                                                   session.ViewMonth, session.ForceTextMode);
         if (SmatchetTouchEdit::kMobileTouchBuild) {
             // Touch: anchoring the picker at the touch point pins it to a screen edge and can clip the
             // Apply / Clear / Cancel footer off-screen (phone trap). Center it on the display instead.
@@ -727,9 +749,10 @@ void RenderDateTimeFieldEditor(const CachedTicket& ticket, const TrackerField& f
         const bool backPressed = smatchet::ui::DialogReadKeys(s_pickerDialog, true, /*readSubmit=*/false).Esc ==
                                  smatchet::dialogkeys::EscapeAction::Cancel;
 
-        PickerAction action = DrawCalendarPicker(s_working, s_viewYear, s_viewMonth, s_forceTextMode, isDateOnly,
-                                                 currentValue, state.EditBuffer, sizeof(state.EditBuffer),
-                                                 InputTextCallback_ClearSelectOnEditOpen, static_cast<void*>(&state));
+        PickerAction action =
+            DrawCalendarPicker(session.Working, session.ViewYear, session.ViewMonth, session.ForceTextMode, isDateOnly,
+                               currentValue, state.EditBuffer, sizeof(state.EditBuffer),
+                               InputTextCallback_ClearSelectOnEditOpen, static_cast<void*>(&state));
 
         const bool applyPressed = (action == PickerAction::Apply);
         const bool clearPressed = (action == PickerAction::Clear);
@@ -741,7 +764,7 @@ void RenderDateTimeFieldEditor(const CachedTicket& ticket, const TrackerField& f
         // (lifted byte-identical; tests/Core/TrackerDateTimePure.test.cpp pins it).
         if (applyPressed || clearPressed) {
             const TrackerDateTimePure::DateTimeCommitPlan plan = TrackerDateTimePure::PlanDateTimeCommit(
-                applyPressed, clearPressed, isDateOnly, s_working, currentValue);
+                applyPressed, clearPressed, isDateOnly, session.Working, currentValue);
             if (plan.Queue) {
                 queue(plan.Values);
             }
@@ -768,28 +791,25 @@ void RenderDateTimeFieldEditor(const CachedTicket& ticket, const TrackerField& f
 
 FullPickerOutcome DrawFullDateTimePicker(const std::string& seedValue, bool isDateTime, bool restart,
                                          std::string& outValue, bool allowClear) {
-    static ParsedJiraDateTime s_working{};
-    static int s_viewYear = 2000;
-    static int s_viewMonth = 1;
-    static bool s_forceTextMode = false;
-    static char s_rawBuf[128] = "";
+    PickerSession& session = g_bulkSession;
     const bool isDateOnly = !isDateTime;
     if (restart) {
         ResetTypedDateRow();
-        std::snprintf(s_rawBuf, sizeof(s_rawBuf), "%s", seedValue.c_str()); // the raw-ISO editor starts on the value
+        std::snprintf(session.RawBuf, sizeof(session.RawBuf), "%s",
+                      seedValue.c_str()); // the raw-ISO editor starts on the value
         // The footer labels its time as UTC, and the value is written to many rows: the picker starts on the
         // seed's own instant in UTC, so the time the user edits is the time that is written.
-        TrackerDateTimePure::InitFullPickerWorking(seedValue, isDateOnly, s_working, s_viewYear, s_viewMonth,
-                                                   s_forceTextMode);
+        TrackerDateTimePure::InitFullPickerWorking(seedValue, isDateOnly, session.Working, session.ViewYear,
+                                                   session.ViewMonth, session.ForceTextMode);
     }
-    const PickerAction action =
-        DrawCalendarPicker(s_working, s_viewYear, s_viewMonth, s_forceTextMode, isDateOnly, seedValue, s_rawBuf,
-                           sizeof(s_rawBuf), nullptr, nullptr, /*isDropdown=*/false, allowClear);
+    const PickerAction action = DrawCalendarPicker(
+        session.Working, session.ViewYear, session.ViewMonth, session.ForceTextMode, isDateOnly, seedValue,
+        session.RawBuf, sizeof(session.RawBuf), nullptr, nullptr, /*isDropdown=*/false, allowClear);
     switch (action) {
     case PickerAction::Apply: {
         // The same canonical form the cell editor queues (the day clamped to its month).
         const TrackerDateTimePure::DateTimeCommitPlan plan =
-            TrackerDateTimePure::PlanDateTimeCommit(true, false, isDateOnly, s_working, std::string());
+            TrackerDateTimePure::PlanDateTimeCommit(true, false, isDateOnly, session.Working, std::string());
         outValue = plan.Values.empty() ? std::string() : plan.Values.front();
         return FullPickerOutcome::Apply;
     }
@@ -808,46 +828,34 @@ FullPickerOutcome DrawFullDateTimePicker(const std::string& seedValue, bool isDa
 // sets valueChanged; retains the existing time-of-day from `parsed`.
 void DrawGenericCalendarDropdown(const ParsedJiraDateTime& parsed, bool isDateTime, std::string& ioValue,
                                  bool& valueChanged) {
-    static bool s_initWorking = false;
+    PickerSession& session = g_compactSession;
 
     if (!ImGui::IsPopupOpen("calendar_dropdown")) {
-        s_initWorking = false;
+        session.Seeded = false;
     }
 
     ImGui::SetNextWindowSize(ImVec2(236.0f, 0.0f));
     if (ImGui::BeginPopup("calendar_dropdown")) {
-        static ParsedJiraDateTime s_genWorking{};
-        static int s_genViewYear = 2000;
-        static int s_genViewMonth = 1;
-        static bool s_genForceTextMode = false;
-        if (!s_initWorking) {
-            s_genWorking = parsed;
-            s_genViewYear = parsed.Year;
-            s_genViewMonth = parsed.Month;
-            s_genForceTextMode = false;
-            s_initWorking = true;
+        if (!session.Seeded) {
+            session.Working = parsed;
+            session.ViewYear = parsed.Year;
+            session.ViewMonth = parsed.Month;
+            session.ForceTextMode = false;
+            session.Seeded = true;
         }
 
-        static char genRawBuf[128] = "";
-
         PickerAction action =
-            DrawCalendarPicker(s_genWorking, s_genViewYear, s_genViewMonth, s_genForceTextMode, !isDateTime, ioValue,
-                               genRawBuf, sizeof(genRawBuf), nullptr, nullptr, true);
+            DrawCalendarPicker(session.Working, session.ViewYear, session.ViewMonth, session.ForceTextMode, !isDateTime,
+                               ioValue, session.RawBuf, sizeof(session.RawBuf), nullptr, nullptr, true);
 
         if (action == PickerAction::Apply) {
-            ClampDayToMonth(s_genWorking, s_genWorking.Year, s_genWorking.Month);
-            // Retain existing time
-            s_genWorking.Hour = parsed.Hour;
-            s_genWorking.Minute = parsed.Minute;
-            s_genWorking.Second = parsed.Second;
-            s_genWorking.HasWallTime = parsed.HasWallTime;
-
-            ioValue = FormatJiraDateOrDateTimeForApi(!isDateTime, s_genWorking);
+            // Clamp the day and retain the existing time (TrackerDateTimePure::ApplyCompactDatePick).
+            ioValue = TrackerDateTimePure::ApplyCompactDatePick(session.Working, parsed, !isDateTime);
             valueChanged = true;
-            s_initWorking = false;
+            session.Seeded = false;
             ImGui::CloseCurrentPopup();
         } else if (action == PickerAction::Cancel) {
-            s_initWorking = false;
+            session.Seeded = false;
             ImGui::CloseCurrentPopup();
         }
 
@@ -867,10 +875,7 @@ void DrawGenericTimeColumn(float colWidth, ParsedJiraDateTime& parsed, bool isDa
     if (ImGui::InputText("##FriendlyTime", timeBuf, timeBufSize)) {
         int h = 0, m = 0;
         if (ParseFriendlyTime(timeBuf, h, m)) {
-            parsed.Hour = h;
-            parsed.Minute = m;
-            parsed.Second = 0;
-            parsed.HasWallTime = true;
+            parsed = TrackerDateTimePure::WithWallTime(parsed, h, m);
             ioValue = FormatJiraDateOrDateTimeForApi(!isDateTime, parsed);
             valueChanged = true;
         }
@@ -880,10 +885,7 @@ void DrawGenericTimeColumn(float colWidth, ParsedJiraDateTime& parsed, bool isDa
     }
     ImGui::SameLine();
     if (ImGui::Button("✖", ImVec2(24.0f, 0.0f))) {
-        parsed.Hour = 0;
-        parsed.Minute = 0;
-        parsed.Second = 0;
-        parsed.HasWallTime = true;
+        parsed = TrackerDateTimePure::WithWallTime(parsed, 0, 0);
         ioValue = FormatJiraDateOrDateTimeForApi(!isDateTime, parsed);
         valueChanged = true;
     }
@@ -894,25 +896,11 @@ void DrawGenericTimeColumn(float colWidth, ParsedJiraDateTime& parsed, bool isDa
     if (ImGui::BeginPopup("time_dropdown")) {
         for (int h = 0; h < 24; ++h) {
             for (int m : {0, 30}) {
-                int displayH = h;
-                const char* ampm = "AM";
-                if (displayH >= 12) {
-                    ampm = "PM";
-                    if (displayH > 12)
-                        displayH -= 12;
-                }
-                if (displayH == 0)
-                    displayH = 12;
-
-                char timeStr[16];
-                std::snprintf(timeStr, sizeof(timeStr), "%d:%02d %s", displayH, m, ampm);
+                const std::string timeStr = TrackerDateTimePure::TimeSlotLabel(h, m);
 
                 const bool isSelected = (parsed.Hour == h && parsed.Minute == m);
-                if (ImGui::Selectable(timeStr, isSelected)) {
-                    parsed.Hour = h;
-                    parsed.Minute = m;
-                    parsed.Second = 0;
-                    parsed.HasWallTime = true;
+                if (ImGui::Selectable(timeStr.c_str(), isSelected)) {
+                    parsed = TrackerDateTimePure::WithWallTime(parsed, h, m);
                     ioValue = FormatJiraDateOrDateTimeForApi(!isDateTime, parsed);
                     valueChanged = true;
                     ImGui::CloseCurrentPopup();
