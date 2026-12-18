@@ -340,16 +340,47 @@ elif [ -n "$repo_root" ]; then
             if [ "${#ci_cpp_files[@]}" -gt 0 ]; then
                 ci_fmt_bad=0
                 ci_fmt_note=""
-                if command -v git-clang-format >/dev/null 2>&1; then
+                # git-clang-format is a `#!/usr/bin/env python3` script. On Windows
+                # `python3` is often the Microsoft Store alias stub (on PATH, exits
+                # 49), so the tool never ran and this step failed open on every
+                # push. Then run it with a working `python` / `py`; with neither,
+                # fall through to the whole-file check below.
+                ci_gcf="$(command -v git-clang-format 2>/dev/null || true)"
+                ci_gcf_py=""
+                if [ -n "$ci_gcf" ]; then
+                    case "$(head -n 1 -- "$ci_gcf" 2>/dev/null | tr -d '\0\r')" in
+                        '#!'*env*python3*)
+                            if ! python3 -c '' >/dev/null 2>&1; then
+                                for ci_py in python py; do
+                                    if "$ci_py" -c '' >/dev/null 2>&1; then
+                                        ci_gcf_py="$ci_py"
+                                        break
+                                    fi
+                                done
+                                [ -n "$ci_gcf_py" ] || ci_gcf=""
+                            fi
+                            ;;
+                    esac
+                fi
+                if [ -n "$ci_gcf" ]; then
                     ci_fmt_rc=0
+                    ci_gcf_cmd=(clang-format)
+                    # An alias, so `-c core.quotePath=false` below still reaches the script.
+                    [ -z "$ci_gcf_py" ] \
+                        || ci_gcf_cmd=(-c 'alias.smatchet-gcf=!"$SMATCHET_GCF_PY" "$SMATCHET_GCF"' smatchet-gcf)
                     # core.quotePath=false reaches git-clang-format's own `git
                     # diff-tree`: it parses the `+++ b/<name>` headers, and a
                     # C-quoted non-ASCII header read as "no modified files" (exit
                     # 0, a silent pass). A newline in a name stays quoted there
                     # whatever the setting, an upstream limit of the tool.
-                    ( cd "$repo_root" && git -c core.quotePath=false clang-format --diff "$ci_base" HEAD -- "${ci_cpp_files[@]}" ) \
+                    ( cd "$repo_root" && SMATCHET_GCF_PY="$ci_gcf_py" SMATCHET_GCF="$ci_gcf" \
+                        git -c core.quotePath=false "${ci_gcf_cmd[@]}" --diff "$ci_base" HEAD -- "${ci_cpp_files[@]}" ) \
                         >/dev/null 2>&1 || ci_fmt_rc=$?
-                    [ "$ci_fmt_rc" -eq 1 ] && ci_fmt_bad=1
+                    if [ "$ci_fmt_rc" -eq 1 ]; then
+                        ci_fmt_bad=1
+                    elif [ "$ci_fmt_rc" -ne 0 ]; then
+                        echo "pre-push: NOTE — clang-format check did not run (git clang-format exit $ci_fmt_rc)." >&2
+                    fi
                 else
                     for ci_f in "${ci_cpp_files[@]}"; do
                         ( cd "$repo_root" && clang-format --dry-run --Werror -- "$ci_f" ) >/dev/null 2>&1 \

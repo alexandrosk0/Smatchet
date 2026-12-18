@@ -62,3 +62,58 @@ run_hook() {
     [ "$status" -eq 1 ]
     [[ "$output" == *"clang-format reflow"* ]]
 }
+
+# stub_tool <name> <exit code> — a stand-in under .git/ (never committed) that
+# only exits.
+stub_tool() {
+    mkdir -p .git/stub
+    printf '#!/usr/bin/env bash\nexit %s\n' "$2" > ".git/stub/$1"
+    chmod +x ".git/stub/$1"
+}
+
+# The fallback only applies to a launcher that asks `env` for python3.
+require_env_python3_launcher() {
+    head -n 1 -- "$(command -v git-clang-format)" | grep -q 'env.*python3' \
+        || skip "git-clang-format does not launch through env python3"
+}
+
+commit_bad_hunk() {
+    printf 'int  main( ){return   0;}\nint sub(int a,int b){return a-b ;}\n' \
+        > Source/Core/src/foo.cpp
+    git add -A && git commit -qm bad-delta
+}
+
+@test "a python3 that cannot run does not turn the format gate into a silent pass" {
+    # Windows ships a Microsoft Store `python3` alias that exits 49, which
+    # git-clang-format's `env python3` launcher resolves to.
+    require_tools
+    require_env_python3_launcher
+    python -c '' >/dev/null 2>&1 || py -c '' >/dev/null 2>&1 || skip "no python / py to fall back to"
+    stub_tool python3 49
+    commit_bad_hunk
+    PATH="$PWD/.git/stub:$PATH" run run_hook
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"clang-format reflow"* ]]
+    [[ "$output" != *"whole-file"* ]]
+}
+
+@test "with no runnable python at all, the whole-file check still refuses" {
+    require_tools
+    require_env_python3_launcher
+    stub_tool python3 49
+    stub_tool python 49
+    stub_tool py 49
+    commit_bad_hunk
+    PATH="$PWD/.git/stub:$PATH" run run_hook
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"clang-format reflow [whole-file"* ]]
+}
+
+@test "a git-clang-format that fails to run is reported, not silent (fail-open)" {
+    require_tools
+    stub_tool git-clang-format 2
+    commit_bad_hunk
+    PATH="$PWD/.git/stub:$PATH" run run_hook
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"clang-format check did not run (git clang-format exit 2)"* ]]
+}
