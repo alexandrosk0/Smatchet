@@ -4,15 +4,19 @@
 
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
+#include "Commands/IMainThreadPoster.h"
 
 // fan-in Phase 5: depend on the narrow IAppMeta facet, not the full AppController.h.
 #include "Interfaces/IAppMeta.h"
 #include "Types/AppUpdateTypes.h" // AppUpdateInfo, named directly by the app.check_updates handler
 #include <nlohmann/json.hpp>      // this TU constructs nlohmann::json directly.
 #include "ConfigManager.h"
+#include "ConfigSaveWorker.h"
 #include "Diagnostics/AboutInfo.h"
 
+#include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <utility>
 
@@ -88,9 +92,61 @@ void AddAboutFields(nlohmann::json& out, IAppMeta& app) {
     out["deps"] = std::move(deps);
 }
 
+/// Number of the newest app.set_readonly write, taken under the config write lock so that the numbers follow
+/// the order in which the writes reach the file.
+std::atomic<std::uint64_t> g_lastReadOnlyWrite{0};
+
+/// Change read-only mode in the file AND in the UI's live config. The UI writes its whole live copy on
+/// the next unrelated settings change, so a file-only write would be undone by that save, and the menu
+/// tick and grid would keep showing the old mode until a restart.
+/// The file is written on the calling thread, before success is reported, because the write guards read
+/// it. Off the UI thread the live copy follows in a posted task that nobody waits for: a host with a
+/// hidden overlay dispatches commands while nothing drains the posts, so a wait there would never end.
+/// A post can therefore run after a newer app.set_readonly; it then does nothing.
+CommandResult SetReadOnlyMode(IMainThreadPoster& poster, TrackerConfig& liveConfig, const bool& liveConfigLoaded,
+                              bool on) {
+    const std::uint64_t enqueuesBefore = smatchet::config_save::TrackerConfigEnqueueCount();
+    std::uint64_t thisWrite = 0;
+    // Update re-reads under the config write lock, so this single-field command cannot revert a
+    // concurrent UI save (#2191).
+    ConfigManager::Update([on, &thisWrite](TrackerConfig& cfg) {
+        cfg.ReadOnlyMode = on;
+        thisWrite = ++g_lastReadOnlyWrite; // Update may run this twice; the last number wins, under one lock
+    });
+    ConfigManager::InvalidateCache();
+    if (poster.IsOnUiThread()) {
+        liveConfig.ReadOnlyMode = on; // no UI save can run between the write above and this line
+    } else {
+        (void)ConfigManager::Load(); // refill the cache here, so the check below costs the frame no file read
+        poster.PostCompletionToMainThread([&liveConfig, &liveConfigLoaded, on, enqueuesBefore, thisWrite]() {
+            if (!liveConfigLoaded) {
+                return; // the first load reads the file, which already holds the mode
+            }
+            if (g_lastReadOnlyWrite.load() != thisWrite) {
+                return; // a newer command decided the mode, and brings the live copy in line itself
+            }
+            liveConfig.ReadOnlyMode = on;
+            // Only when a UI save since the write above carried the old mode, whether it already reached the
+            // file or is still queued (Update writes a queued one first). Rare, so the frame pays for the write
+            // only then. One field, never the live copy: that would undo keys other commands changed in the file.
+            if (smatchet::config_save::TrackerConfigEnqueueCount() != enqueuesBefore ||
+                ConfigManager::Load().ReadOnlyMode != on) {
+                ConfigManager::Update([on, thisWrite](TrackerConfig& cfg) {
+                    if (g_lastReadOnlyWrite.load() == thisWrite) { // again, now that no newer command can write
+                        cfg.ReadOnlyMode = on;
+                    }
+                });
+                ConfigManager::InvalidateCache();
+            }
+        });
+    }
+    return CommandResult::Success({{"readOnlyMode", on}});
+}
+
 } // namespace
 
-void RegisterAppCommands(CommandRegistry& reg, IAppMeta& app) {
+void RegisterAppCommands(CommandRegistry& reg, IAppMeta& app, IMainThreadPoster& poster, TrackerConfig& liveConfig,
+                         const bool& liveConfigLoaded) {
     {
         Command c = MakeCommand("app.version", "Application version + build metadata.",
                                 [&app](const nlohmann::json&, const CommandContext&) {
@@ -137,19 +193,15 @@ void RegisterAppCommands(CommandRegistry& reg, IAppMeta& app) {
     }
 
     {
-        Command c = MakeCommand("app.set_readonly", "Enable or disable read-only mode (persists to config).",
-                                [](const nlohmann::json& args, const CommandContext& ctx) {
-                                    const bool on = args.value("on", false);
-                                    if (ctx.DryRun) {
-                                        return CommandResult::Success({{"wouldDo", {{"readOnlyMode", on}}}});
-                                    }
-                                    // Update re-reads under the config write lock, so this
-                                    // single-field command cannot revert a concurrent UI save
-                                    // (#2191).
-                                    ConfigManager::Update([on](TrackerConfig& cfg) { cfg.ReadOnlyMode = on; });
-                                    ConfigManager::InvalidateCache();
-                                    return CommandResult::Success({{"readOnlyMode", on}});
-                                });
+        Command c = MakeCommand(
+            "app.set_readonly", "Enable or disable read-only mode (persists to config).",
+            [&poster, &liveConfig, &liveConfigLoaded](const nlohmann::json& args, const CommandContext& ctx) {
+                const bool on = args.value("on", false);
+                if (ctx.DryRun) {
+                    return CommandResult::Success({{"wouldDo", {{"readOnlyMode", on}}}});
+                }
+                return SetReadOnlyMode(poster, liveConfig, liveConfigLoaded, on);
+            });
         c.Destructive = true;
         c.DryRunSupported = true;
         c.Params = {

@@ -26,6 +26,7 @@
 // clang-format on
 
 #include "Logger.h"
+#include "SmatchetUiSession.h" // g_ui.cfg, the live config app.set_readonly keeps in step
 
 #if !defined(SMATCHET_WITH_AI)
 namespace smatchet {
@@ -49,7 +50,7 @@ void RegisterBuiltinCommands(CommandRegistry& reg, AppController& app) {
     // scattered in the original are merged into a single bucket TU; within
     // each bucket the original within-category order is preserved.
     RegisterMetaCommands(reg);
-    RegisterAppCommands(reg, app);
+    RegisterAppCommands(reg, app, app, g_ui.cfg, g_ui.cfgInitialized);
     RegisterConfigCommands(reg);
     RegisterPerfCommands(reg, app);
     RegisterTicketsCommands(reg, app);

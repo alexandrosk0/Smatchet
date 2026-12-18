@@ -22,6 +22,8 @@
 #include "Sync/SyncSessionStats.h"
 
 #include "ConfigManager.h"
+#include "Config/TrackerConfigSaveQueue.h"
+#include "ConfigSaveWorker.h"
 #include "ITrackerCollaboration.h" // TrackerIssueVotes — FakeUsers::FetchIssueVotes returns Result<TrackerIssueVotes>
 #include "Interfaces/IAppAttachments.h"
 #include "Interfaces/IAppAutomation.h"
@@ -472,6 +474,14 @@ struct TogglePoster : IMainThreadPoster {
         ++Posts;
         fn();
     }
+};
+
+// A worker-thread caller whose posted task has not run yet: kept, so a test can act in between.
+struct HeldPostPoster : IMainThreadPoster {
+    std::function<void()> Held;
+    bool OnUi = false;
+    bool IsOnUiThread() const override { return OnUi; }
+    void PostToMainThread(std::function<void()> fn) override { Held = std::move(fn); }
 };
 
 // The one-shot in-process CLI: the command runs on the UI thread, but no frame loop ever drains the posted tasks,
@@ -925,7 +935,10 @@ TEST_CASE("app.* — version, gated quit, update check, read-only persist round-
     smatchet_tests::TestEnvGuard env; // app.set_readonly writes through the real ConfigManager
     FakeMeta meta;
     CommandRegistry reg;
-    smatchet::cmd::RegisterAppCommands(reg, meta);
+    InlinePoster poster;
+    TrackerConfig liveConfig;
+    const bool liveConfigLoaded = true;
+    smatchet::cmd::RegisterAppCommands(reg, meta, poster, liveConfig, liveConfigLoaded);
 
     {
         const CommandResult r = reg.Dispatch("app.version", {}, AutomationCtx());
@@ -968,11 +981,205 @@ TEST_CASE("app.* — version, gated quit, update check, read-only persist round-
         REQUIRE(dry.Ok);
         CHECK((*dry.Data)["wouldDo"]["readOnlyMode"] == true);
         CHECK_FALSE(ConfigManager::Load().ReadOnlyMode); // dry-run must not persist
+        CHECK_FALSE(liveConfig.ReadOnlyMode);            // nor touch the live copy
 
         const CommandResult r = reg.Dispatch("app.set_readonly", {{"on", true}}, AutomationCtx(/*confirmed*/ true));
         REQUIRE(r.Ok);
         CHECK(ConfigManager::Load().ReadOnlyMode);
     }
+}
+
+// The UI loads its config once and writes the whole copy back on any settings change, so a command that
+// changed only the file was silently undone by the next unrelated change.
+TEST_CASE("app.set_readonly survives the UI's next whole-config save") {
+    smatchet_tests::TestEnvGuard env;
+    FakeMeta meta;
+    TogglePoster poster;
+    CommandRegistry reg;
+    TrackerConfig liveConfig = ConfigManager::Load();
+    const bool loaded = true;
+    smatchet::cmd::RegisterAppCommands(reg, meta, poster, liveConfig, loaded);
+
+    for (const bool onUi : {true, false}) {
+        poster.OnUi = onUi; // true: palette / toolbar; false: MCP / CLI / Lua worker
+        for (const bool on : {true, false}) {
+            CAPTURE(onUi);
+            CAPTURE(on);
+            REQUIRE(liveConfig.ReadOnlyMode != on);
+            REQUIRE(reg.Dispatch("app.set_readonly", {{"on", on}}, AutomationCtx(/*confirmed*/ true)).Ok);
+            CHECK(liveConfig.ReadOnlyMode == on);
+
+            liveConfig.FontSizePt += 1; // an unrelated settings change
+            ConfigManager::Save(liveConfig);
+            ConfigManager::InvalidateCache();
+            CHECK(ConfigManager::Load().ReadOnlyMode == on);
+            CHECK(ConfigManager::Load().FontSizePt == liveConfig.FontSizePt);
+        }
+    }
+}
+
+TEST_CASE("app.set_readonly off the UI thread returns without waiting and wins over a UI save in between") {
+    smatchet_tests::TestEnvGuard env;
+    FakeMeta meta;
+    HeldPostPoster poster;
+    CommandRegistry reg;
+    TrackerConfig liveConfig = ConfigManager::Load();
+    const bool loaded = true;
+    smatchet::cmd::RegisterAppCommands(reg, meta, poster, liveConfig, loaded);
+
+    REQUIRE(reg.Dispatch("app.set_readonly", {{"on", true}}, AutomationCtx(/*confirmed*/ true)).Ok);
+    REQUIRE(poster.Held);
+    CHECK(ConfigManager::Load().ReadOnlyMode); // the write guards see it before any frame runs
+    CHECK_FALSE(liveConfig.ReadOnlyMode);      // the UI's copy is never touched from this thread
+
+    ConfigManager::Save(liveConfig); // a UI save gets in first and puts the old mode back
+    ConfigManager::InvalidateCache();
+    REQUIRE_FALSE(ConfigManager::Load().ReadOnlyMode);
+
+    poster.Held();
+    ConfigManager::InvalidateCache();
+    CHECK(liveConfig.ReadOnlyMode);
+    CHECK(ConfigManager::Load().ReadOnlyMode);
+}
+
+TEST_CASE("app.set_readonly held back does not undo a newer app.set_readonly") {
+    smatchet_tests::TestEnvGuard env;
+    FakeMeta meta;
+    HeldPostPoster poster;
+    CommandRegistry reg;
+    TrackerConfig liveConfig = ConfigManager::Load();
+    const bool loaded = true;
+    smatchet::cmd::RegisterAppCommands(reg, meta, poster, liveConfig, loaded);
+    const auto dispatch = [&](bool onUi, bool on) {
+        poster.OnUi = onUi;
+        return reg.Dispatch("app.set_readonly", {{"on", on}}, AutomationCtx(/*confirmed*/ true)).Ok;
+    };
+
+    for (const bool newerOnUi : {true, false}) { // the newer command: palette, or a second worker
+        CAPTURE(newerOnUi);
+        REQUIRE(dispatch(/*onUi*/ false, false));
+        const std::function<void()> older = std::move(poster.Held);
+        REQUIRE(older);
+        poster.Held = nullptr;
+        REQUIRE(dispatch(newerOnUi, true));
+
+        older();
+        ConfigManager::InvalidateCache();
+        CHECK(ConfigManager::Load().ReadOnlyMode); // the write guards never see the older mode come back
+        if (poster.Held) {
+            poster.Held();
+        }
+        ConfigManager::InvalidateCache();
+        CHECK(liveConfig.ReadOnlyMode);
+        CHECK(ConfigManager::Load().ReadOnlyMode);
+    }
+}
+
+TEST_CASE("app.set_readonly repairs the mode after a UI save without undoing a key changed since that save") {
+    smatchet_tests::TestEnvGuard env;
+    FakeMeta meta;
+    HeldPostPoster poster;
+    CommandRegistry reg;
+    TrackerConfig liveConfig = ConfigManager::Load();
+    const bool loaded = true;
+    smatchet::cmd::RegisterAppCommands(reg, meta, poster, liveConfig, loaded);
+
+    REQUIRE(reg.Dispatch("app.set_readonly", {{"on", true}}, AutomationCtx(/*confirmed*/ true)).Ok);
+    REQUIRE(poster.Held);
+    smatchet::config_save::EnqueueTrackerConfig(liveConfig); // a UI save carries the old mode
+    ConfigManager::Update([](TrackerConfig& cfg) { cfg.Domain = "acme.atlassian.net"; }); // config.set's shape
+    ConfigManager::InvalidateCache();
+    REQUIRE_FALSE(ConfigManager::Load().ReadOnlyMode);
+
+    poster.Held();
+    ConfigManager::InvalidateCache();
+    CHECK(liveConfig.ReadOnlyMode);
+    CHECK(ConfigManager::Load().ReadOnlyMode);
+    CHECK(ConfigManager::Load().Domain == "acme.atlassian.net");
+}
+
+// One snapshot waiting in the save queue, as the running worker would hold it.
+static bool g_snapshotQueued = false;
+static TrackerConfig g_queuedSnapshot;
+static bool TakeQueuedSnapshot(TrackerConfig& out) {
+    if (!g_snapshotQueued) {
+        return false;
+    }
+    g_snapshotQueued = false;
+    out = g_queuedSnapshot;
+    return true;
+}
+
+struct SnapshotHookGuard {
+    SnapshotHookGuard() { smatchet::config_save_queue::SetTakePendingHook(&TakeQueuedSnapshot); }
+    ~SnapshotHookGuard() {
+        smatchet::config_save_queue::SetTakePendingHook(nullptr);
+        g_snapshotQueued = false;
+    }
+};
+
+TEST_CASE("app.set_readonly wins over a UI snapshot that is queued but not yet in the file") {
+    smatchet_tests::TestEnvGuard env;
+    FakeMeta meta;
+    HeldPostPoster poster;
+    CommandRegistry reg;
+    TrackerConfig liveConfig = ConfigManager::Load();
+    const bool loaded = true;
+    smatchet::cmd::RegisterAppCommands(reg, meta, poster, liveConfig, loaded);
+
+    REQUIRE(reg.Dispatch("app.set_readonly", {{"on", true}}, AutomationCtx(/*confirmed*/ true)).Ok);
+    REQUIRE(poster.Held);
+    liveConfig.FontSizePt += 1;
+    smatchet::config_save::EnqueueTrackerConfig(liveConfig);
+    // No worker runs here, so the enqueue saved at once. Put the file back and the snapshot in the queue: the
+    // file then looks settled, and only the enqueue count gives the waiting snapshot away.
+    ConfigManager::Update([&](TrackerConfig& cfg) {
+        cfg.ReadOnlyMode = true;
+        cfg.FontSizePt = liveConfig.FontSizePt - 1;
+    });
+    g_queuedSnapshot = liveConfig;
+    g_snapshotQueued = true;
+    const SnapshotHookGuard hook;
+
+    poster.Held();
+    ConfigManager::FlushPendingTrackerSave(); // the worker's own write, if the snapshot is still queued
+    ConfigManager::InvalidateCache();
+    CHECK_FALSE(g_snapshotQueued);
+    CHECK(ConfigManager::Load().ReadOnlyMode);
+    CHECK(ConfigManager::Load().FontSizePt == liveConfig.FontSizePt); // the UI's own change is kept
+}
+
+TEST_CASE("app.set_readonly keeps a key another command changed only in the file") {
+    smatchet_tests::TestEnvGuard env;
+    FakeMeta meta;
+    TogglePoster poster;
+    CommandRegistry reg;
+    TrackerConfig liveConfig = ConfigManager::Load();
+    const bool loaded = true;
+    smatchet::cmd::RegisterAppCommands(reg, meta, poster, liveConfig, loaded);
+    ConfigManager::Update([](TrackerConfig& cfg) { cfg.Domain = "acme.atlassian.net"; }); // config.set's shape
+
+    REQUIRE(reg.Dispatch("app.set_readonly", {{"on", true}}, AutomationCtx(/*confirmed*/ true)).Ok);
+    CHECK(poster.Posts == 1);
+    CHECK(liveConfig.ReadOnlyMode);
+    CHECK(ConfigManager::Load().ReadOnlyMode);
+    CHECK(ConfigManager::Load().Domain == "acme.atlassian.net");
+}
+
+TEST_CASE("app.set_readonly before the UI loaded its config leaves the other settings in the file alone") {
+    smatchet_tests::TestEnvGuard env;
+    ConfigManager::Update([](TrackerConfig& cfg) { cfg.Domain = "acme.atlassian.net"; });
+    FakeMeta meta;
+    TogglePoster poster;
+    CommandRegistry reg;
+    TrackerConfig liveConfig; // still the defaults
+    const bool loaded = false;
+    smatchet::cmd::RegisterAppCommands(reg, meta, poster, liveConfig, loaded);
+
+    REQUIRE(reg.Dispatch("app.set_readonly", {{"on", true}}, AutomationCtx(/*confirmed*/ true)).Ok);
+    CHECK(poster.Posts == 1);
+    CHECK(ConfigManager::Load().ReadOnlyMode);
+    CHECK(ConfigManager::Load().Domain == "acme.atlassian.net");
 }
 
 TEST_CASE("attach.* — open forwards the triple; failed preview download is HandlerError") {
