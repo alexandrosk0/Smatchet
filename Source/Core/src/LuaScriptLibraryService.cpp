@@ -402,6 +402,9 @@ VoidResult LuaScriptLibraryService::RevokeLuaScript(const std::string& scriptNam
                 // version run again.
                 cfg.ApprovedLuaScripts =
                     smatchet::lua_consent::WithoutApprovalsForBasename(cfg.ApprovedLuaScripts, resolved);
+                // An explicit decision, like an approve: a seed still owed (its write failed) must not
+                // approve this script again at the next launch.
+                cfg.LuaScriptConsentInitialized = true;
             },
             &stored);
     }
@@ -468,8 +471,7 @@ void LuaScriptLibraryService::SeedLuaScriptConsentIfNeeded() {
         },
         &stored);
     if (!stored) {
-        LOG_WARN("Lua consent: the one-time seed could not be saved; existing scripts need approval until the next "
-                 "launch seeds them");
+        LOG_WARN("Lua consent: the one-time seed could not be saved; existing scripts are not trusted until approved");
         return;
     }
     LOG_INFO("Lua consent: one-time seed — trusted %zu pre-existing script(s); new/changed scripts now require "

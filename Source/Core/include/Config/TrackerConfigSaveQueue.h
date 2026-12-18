@@ -55,7 +55,8 @@ bool TakePending(TrackerConfig& out);
 //   - `Update`: the failed snapshot with the update's mutation applied, so its later write carries
 //     both; with nothing queued, its own image when its own write fails.
 //     Exception: the Lua consent fields. A consent change whose Update failed is dropped, not
-//     retried, and a retried whole image leaves those fields as the file has them.
+//     retried, and a retried whole image leaves those fields as the file has them. Only "initialized",
+//     once set, is stored by every later write (ConfigManager_Internal.h, NoteLuaConsentInitialized).
 //   - `UpdateConfigJson`: writes the snapshot and its own keys as ONE image, and hands the snapshot
 //     back only when that single write fails, so a retry can never revert a key it set.
 //   - the secret migration: the failed snapshot.

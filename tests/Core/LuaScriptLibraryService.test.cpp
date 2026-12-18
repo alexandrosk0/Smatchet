@@ -321,6 +321,18 @@ TEST_CASE("LuaScriptLibraryService seeds the scripts present at adoption exactly
     CHECK(f.service.ListApprovedLuaScriptPaths().size() == 2u);
 }
 
+TEST_CASE("LuaScriptLibraryService seed does not approve a script revoked before any seed was stored") {
+    Fixture f;
+    const std::string a = f.Script("a.lua", "-- a");
+    REQUIRE_FALSE(ConfigManager::Load().LuaScriptConsentInitialized);
+    REQUIRE(f.service.RevokeLuaScript("a.lua").has_value());
+
+    f.service.SeedLuaScriptConsentIfNeeded();
+    std::string reason;
+    CHECK_FALSE(f.service.IsLuaScriptConsented(a, false, reason));
+    CHECK(f.service.ListApprovedLuaScriptPaths().empty());
+}
+
 TEST_CASE("LuaScriptLibraryService seed does nothing once an explicit approval settled the boundary") {
     Fixture f;
     const std::string a = f.Script("a.lua", "-- a");

@@ -986,8 +986,8 @@ class ConfigManager {
     /// this write. Correct only for a caller whose `config` derives from the same live object the worker's snapshots do
     /// (the UI's `d.cfg`). A caller that builds its image from a fresh `Load()` must use `Update()` instead, or it will
     /// clobber concurrent edits it never read. The Lua consent fields (ApprovedLuaScripts,
-    /// LuaScriptConsentInitialized, LuaScriptConsentEnforced) are kept as the file has them, when it has any: only
-    /// `Update()` (or `UpdateConfigJson()`) changes them, so a stale image cannot undo a revoke.
+    /// LuaScriptConsentInitialized, LuaScriptConsentEnforced) are kept as the file has them, when it has an
+    /// approval list: only `Update()` (or `UpdateConfigJson()`) changes them, so a stale image cannot undo a revoke.
     static void Save(const TrackerConfig& config);
 
     /// Read-modify-write the persisted `TrackerConfig` under the config write lock: flush any
@@ -1002,8 +1002,10 @@ class ConfigManager {
     /// the config-save worker (#2641), so it must be a pure function of its argument. When this
     /// call's own write fails, the mutated image goes to the worker to retry. The Lua consent fields
     /// are the exception: a failed change to them is dropped, from the retry and from the returned
-    /// image, so a caller changing them must check `outStored`. With a failed queued snapshot, the
-    /// returned image is that snapshot with `mutate` applied (what will be written).
+    /// image, so a caller changing them must check `outStored`. Setting
+    /// LuaScriptConsentInitialized is still stored by the next config write that lands, so the next
+    /// launch does not approve every script present. With a failed queued snapshot, the returned
+    /// image is that snapshot with `mutate` applied (what will be written).
     /// `outStored`, when given, is set to whether this call's own write reached the disk. A caller
     /// that must know a change is saved uses it: the returned image does not say.
     /// False also when `mutate` is empty or throws.

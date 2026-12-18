@@ -26,6 +26,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -1082,11 +1083,18 @@ TEST_CASE("a consent change whose Update failed is not stored by the retry") {
         TrackerConfig edited;
         edited.TrackerType = "Jira";
         edited.Domain = "queued";
-        // The retry must keep the snapshot's own decision, not fall back to the defaults of a file
-        // without the keys: "not initialized" would approve every script at the next launch.
+        // The retry must keep the snapshot's own approvals, not the empty list of a file without the keys.
         edited.ApprovedLuaScripts = {{"C:/Scripts/own.lua", "own-sha"}};
         edited.LuaScriptConsentInitialized = true;
         snapshotHasConsent = true;
+        smatchet::config_save::EnqueueTrackerConfig(edited);
+        REQUIRE(WaitForWriteFailureNotice());
+        expectedDomain = "queued";
+    }
+    SUBCASE("a queued snapshot without a consent decision failed too") {
+        TrackerConfig edited;
+        edited.TrackerType = "Jira";
+        edited.Domain = "queued";
         smatchet::config_save::EnqueueTrackerConfig(edited);
         REQUIRE(WaitForWriteFailureNotice());
         expectedDomain = "queued";
@@ -1102,13 +1110,13 @@ TEST_CASE("a consent change whose Update failed is not stored by the retry") {
         },
         &stored);
     REQUIRE_FALSE(stored);
-    const auto onlyTheSnapshotsConsent = [snapshotHasConsent](const TrackerConfig& c) {
+    const auto onlyTheSnapshotsApprovals = [snapshotHasConsent](const TrackerConfig& c) {
         const bool listOk = snapshotHasConsent ? (c.ApprovedLuaScripts.size() == 1u &&
                                                   c.ApprovedLuaScripts[0].Path == "C:/Scripts/own.lua")
                                                : c.ApprovedLuaScripts.empty();
-        return listOk && c.LuaScriptConsentInitialized == snapshotHasConsent && c.LuaScriptConsentEnforced;
+        return listOk && c.LuaScriptConsentEnforced;
     };
-    CHECK(onlyTheSnapshotsConsent(returned));
+    CHECK(onlyTheSnapshotsApprovals(returned));
     fault.Clear();
 
     // The rest of the change is retried as usual.
@@ -1116,7 +1124,76 @@ TEST_CASE("a consent change whose Update failed is not stored by the retry") {
         const TrackerConfig c = ConfigManager::Load();
         return c.ReadOnlyMode && c.Domain == expectedDomain;
     }));
-    CHECK(onlyTheSnapshotsConsent(ConfigManager::Load()));
+    CHECK(onlyTheSnapshotsApprovals(ConfigManager::Load()));
+    // Stored as not initialized, the next launch would approve every script present, the one whose
+    // approval just failed included.
+    CHECK(ConfigManager::Load().LuaScriptConsentInitialized);
+}
+
+TEST_CASE("after a failed consent change, whichever write lands next stores consent as initialized") {
+    smatchet_tests::TestEnvGuard env;
+    FastRetryScope fastRetry;
+    SeedDomain("before"); // writes the consent keys, "not initialized", as the first launch's layout migration does
+    const TrackerConfig uiImage = ConfigManager::Load();
+    REQUIRE_FALSE(uiImage.LuaScriptConsentInitialized);
+    StopWorkerOnExit stopWorker;
+    smatchet::config_save::Start();
+    DataSyncFaultScope fault;
+
+    bool stored = true;
+    ConfigManager::Update(
+        [](TrackerConfig& cfg) {
+            cfg.ApprovedLuaScripts = {{"C:/Scripts/a.lua", "sha"}};
+            cfg.LuaScriptConsentInitialized = true;
+        },
+        &stored);
+    REQUIRE_FALSE(stored);
+
+    SUBCASE("the worker's retry") { fault.Clear(); }
+    SUBCASE("a newer UI snapshot that replaced the retry") {
+        smatchet::config_save::EnqueueTrackerConfig(uiImage);
+        fault.Clear();
+    }
+    SUBCASE("a UI save") {
+        fault.Clear();
+        ConfigManager::Save(uiImage);
+    }
+    SUBCASE("an update of another field") {
+        fault.Clear();
+        ConfigManager::Update([](TrackerConfig& cfg) { cfg.ReadOnlyMode = true; });
+    }
+    SUBCASE("a raw key write") {
+        fault.Clear();
+        REQUIRE(ConfigManager::UpdateConfigJson([](nlohmann::json& j) { j["some_key"] = 1; }));
+    }
+    REQUIRE(WaitForConfigOnDisk([]() { return ConfigManager::Load().LuaScriptConsentInitialized; }));
+    CHECK(ConfigManager::Load().ApprovedLuaScripts.empty());
+}
+
+TEST_CASE("a raw write that recreates a lost config file does not cost the next save its Lua approvals") {
+    smatchet_tests::TestEnvGuard env;
+    SeedDomain("before");
+    bool stored = false;
+    ConfigManager::Update(
+        [](TrackerConfig& cfg) {
+            cfg.ApprovedLuaScripts = {{"C:/Scripts/a.lua", "sha"}};
+            cfg.LuaScriptConsentInitialized = true;
+            cfg.LuaScriptConsentEnforced = false;
+        },
+        &stored);
+    REQUIRE(stored);
+    const TrackerConfig uiImage = ConfigManager::Load();
+
+    REQUIRE(std::remove(ConfigManager::GetConfigPath().c_str()) == 0);
+    REQUIRE(ConfigManager::UpdateConfigJson([](nlohmann::json& j) { j["some_key"] = 1; }));
+    CHECK(ConfigManager::Load().LuaScriptConsentInitialized);
+    ConfigManager::Save(uiImage);
+
+    const TrackerConfig after = ConfigManager::Load();
+    CHECK(after.LuaScriptConsentInitialized);
+    CHECK_FALSE(after.LuaScriptConsentEnforced);
+    REQUIRE(after.ApprovedLuaScripts.size() == 1u);
+    CHECK(after.ApprovedLuaScripts[0].Path == "C:/Scripts/a.lua");
 }
 
 TEST_CASE("Load never leaves an image from before a write in the cache") {

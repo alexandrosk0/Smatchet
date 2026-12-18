@@ -122,6 +122,13 @@ std::mutex& GetCacheMutexRef();
 // (ConfigManager::TakeConfigWriteFailureNotice, #2641). WriteConfigJson and the views writer call it.
 void NoteConfigWriteOutcome(bool ok);
 
+// Lua script consent: the user's decision (or the one-time seed) set "initialized" for the config file at
+// `path`. From then on every write of that file in this process stores it as initialized, even when the
+// write that carried the decision failed. Left at "not initialized", the next launch would approve every
+// script then present, new or changed ones included. Applied in WriteConfigJson, so no image built
+// earlier (a UI snapshot, a retry) can store the old value.
+void NoteLuaConsentInitialized(const std::string& path);
+
 // The legacy-secret migration re-save of a Load (Win32 / Android): `migrated` is the image that Load
 // built from the file content `readFrom`. Under the RMW lock, a queued worker snapshot wins — it is
 // newer than the file this Load read, and writing it re-seals every secret — and a file another writer
