@@ -10,17 +10,23 @@
 
 ## In-flight locks (1 active)
 
-### `cr-gate-v1-findings-layout`
+### `att-w3-s7a-draft-chips`
 
-- **Owner**: `claude-session`
-- **Branch**: `claude/hopeful-williams-749d31`
-- **Originating plan**: `docs/plans/cr-gate-v1-findings-layout.md` (not on this branch yet)
-- **Started**: 2026-12-05T20:47:46Z
-- **Updated**: 2026-12-05T20:54:28Z
-- **Write set** (5 paths):
-  - `.github/actions/cr-finding-gate/action.yml`
-  - `.github/workflows/cr-finding-gate.yml`
-  - `tests/bats/cr_finding_gate.bats`
-  - `tests/fixtures/github/cr_review_v1_layout_pr2620.txt`
-  - `docs/plans/active/cr-gate-v1-findings-layout.md`
+- **Owner**: `orchestrator`
+- **Branch**: `feat/att-s7a-draft-chips`
+- **Started**: 2026-12-17T23:39:38Z
+- **Updated**: 2026-12-17T23:42:26Z
+- **Write set** (12 paths):
+  - `Source/Core/include/Ui/SmatchetAttachmentChips.h`
+  - `Source/Core/src/Ui/SmatchetAttachmentChips.cpp`
+  - `Source/Core/src/Ui/SmatchetNewIssueDraftUi.cpp`
+  - `Source/Core/src/GridContextDepsAdapter.cpp`
+  - `Source/Core/src/SmatchetLocalization.cpp`
+  - `Source/Standalone/StandaloneAppBootstrap.cpp`
+  - `Source/Standalone/main.cpp`
+  - `tests/ui/attachment_draft_row.test.cpp`
+  - `tests/ui/CMakeLists.txt`
+  - `tests/ui/ui_tests_registry.cpp`
+  - `scripts/dev/test-ui-attachment-draft-row.sh`
+  - `docs/plans/active/input-ux-w3-attachments-drop-paste.md`
 
