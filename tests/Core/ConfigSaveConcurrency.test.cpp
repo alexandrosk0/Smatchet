@@ -1231,7 +1231,15 @@ TEST_CASE("a consent change whose Update threw still settles consent with the ne
     }));
     REQUIRE_FALSE(ConfigManager::Load().LuaScriptConsentInitialized);
 
-    const TrackerConfig written = ConfigManager::Update([](TrackerConfig& cfg) { cfg.ReadOnlyMode = true; });
+    bool clearInMutate = false;
+    SUBCASE("an unrelated update") {}
+    SUBCASE("an update that clears it") { clearInMutate = true; }
+    const TrackerConfig written = ConfigManager::Update([clearInMutate](TrackerConfig& cfg) {
+        cfg.ReadOnlyMode = true;
+        if (clearInMutate) {
+            cfg.LuaScriptConsentInitialized = false;
+        }
+    });
     CHECK(written.LuaScriptConsentInitialized); // the returned image is what was written
     CHECK(ConfigManager::Load().LuaScriptConsentInitialized);
 }

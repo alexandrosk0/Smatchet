@@ -546,11 +546,12 @@ TrackerConfig ConfigManager::Update(const std::function<void(TrackerConfig&)>& m
     bool ok = false;
     try {
         cfg = smatchet::config_detail::LoadTrackerConfigForUpdate();
-        if (smatchet::config_detail::IsLuaConsentInitializedNoted(GetConfigPath())) {
-            cfg.LuaScriptConsentInitialized = true; // what this write stores, whatever the file says now
-        }
+        // While a failed write still owes "initialized", this write stores it whatever the file or `mutate` says.
+        const bool owesInitialized = smatchet::config_detail::IsLuaConsentInitializedNoted(GetConfigPath());
+        cfg.LuaScriptConsentInitialized = cfg.LuaScriptConsentInitialized || owesInitialized;
         CopyLuaConsentFields(cfg, consentOnDisk);
         mutate(cfg);
+        cfg.LuaScriptConsentInitialized = cfg.LuaScriptConsentInitialized || owesInitialized;
         ok = WriteTrackerConfigLocked(cfg, ConsentSource::Image);
     } catch (...) { // catch-all-ok: rethrown; keeps settled consent and the failed queued snapshot on the way out.
         NoteConsentIfNewlySettled(cfg, consentOnDisk);
