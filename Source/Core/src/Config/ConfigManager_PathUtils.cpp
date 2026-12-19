@@ -803,7 +803,8 @@ std::atomic<bool>& ConfigWriteFailureNoticePendingRef() {
     return pending;
 }
 
-// Config file whose Lua consent is settled in this process (NoteLuaConsentInitialized). Guarded by GetIoMutexRef().
+// Config file whose failed Lua consent write must still settle it (NoteLuaConsentInitialized).
+// Guarded by GetIoMutexRef().
 std::string& LuaConsentInitializedPathRef() {
     static std::string path;
     return path;
@@ -829,6 +830,16 @@ void NoteLuaConsentInitialized(const std::string& path) {
     LuaConsentInitializedPathRef() = path;
 }
 
+bool IsLuaConsentInitializedNoted(const std::string& path) {
+    std::lock_guard<std::mutex> lock(GetIoMutexRef());
+    return LuaConsentInitializedPathRef() == path;
+}
+
+bool HasLuaConsentKeys(const nlohmann::json& j) {
+    return j.contains("approved_lua_scripts") || j.contains("lua_script_consent_initialized") ||
+           j.contains("lua_script_consent_enforced");
+}
+
 } // namespace config_detail
 } // namespace smatchet
 
@@ -851,13 +862,17 @@ bool ConfigManager::WriteConfigJson(const nlohmann::json& j) {
     // leaves the caller's json untouched; the copy is cheap on this infrequent (non-per-frame) path.
     nlohmann::json sanitized = j;
     smatchet::config_detail::SanitizeHeaderBoundConfigKeys(sanitized);
-    if (LuaConsentInitializedPathRef() == path) {
+    const bool settlesLuaConsent =
+        LuaConsentInitializedPathRef() == path && smatchet::config_detail::HasLuaConsentKeys(sanitized);
+    if (settlesLuaConsent) {
         sanitized["lua_script_consent_initialized"] = true;
     }
     const std::string content = sanitized.dump(4);
     const bool ok = AtomicWriteTextFile(path, content);
     if (!ok) {
         LOG_ERROR("ConfigManager: atomic write failed for '%s'", path.c_str());
+    } else if (settlesLuaConsent) {
+        LuaConsentInitializedPathRef().clear(); // the file holds it now
     }
     smatchet::config_detail::NoteConfigWriteOutcome(ok);
     return ok;

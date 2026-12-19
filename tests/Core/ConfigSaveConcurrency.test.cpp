@@ -1186,7 +1186,9 @@ TEST_CASE("a raw write that recreates a lost config file does not cost the next 
 
     REQUIRE(std::remove(ConfigManager::GetConfigPath().c_str()) == 0);
     REQUIRE(ConfigManager::UpdateConfigJson([](nlohmann::json& j) { j["some_key"] = 1; }));
-    CHECK(ConfigManager::Load().LuaScriptConsentInitialized);
+    // No consent decision without the approvals that belong to it: if the app exits here, the next
+    // launch seeds the existing scripts, as for any config file that was deleted.
+    CHECK_FALSE(ConfigManager::Load().LuaScriptConsentInitialized);
     ConfigManager::Save(uiImage);
 
     const TrackerConfig after = ConfigManager::Load();
@@ -1194,6 +1196,104 @@ TEST_CASE("a raw write that recreates a lost config file does not cost the next 
     CHECK_FALSE(after.LuaScriptConsentEnforced);
     REQUIRE(after.ApprovedLuaScripts.size() == 1u);
     CHECK(after.ApprovedLuaScripts[0].Path == "C:/Scripts/a.lua");
+}
+
+TEST_CASE("after a failed consent change, a raw write to a lost config file stores no consent") {
+    smatchet_tests::TestEnvGuard env; // no worker: nothing retries the failed change
+    SeedDomain("before");
+    TrackerConfig uiImage = ConfigManager::Load();
+    uiImage.ApprovedLuaScripts = {{"C:/Scripts/a.lua", "sha"}};
+    {
+        DataSyncFaultScope fault;
+        bool stored = true;
+        ConfigManager::Update([](TrackerConfig& cfg) { cfg.LuaScriptConsentInitialized = true; }, &stored);
+        REQUIRE_FALSE(stored);
+    }
+    REQUIRE(std::remove(ConfigManager::GetConfigPath().c_str()) == 0);
+    ConfigManager::InvalidateCache();
+
+    REQUIRE(ConfigManager::UpdateConfigJson([](nlohmann::json& j) { j["some_key"] = 1; }));
+    CHECK_FALSE(ConfigManager::Load().LuaScriptConsentInitialized);
+
+    ConfigManager::Save(uiImage);
+    const TrackerConfig after = ConfigManager::Load();
+    CHECK(after.LuaScriptConsentInitialized);
+    REQUIRE(after.ApprovedLuaScripts.size() == 1);
+    CHECK(after.ApprovedLuaScripts[0].Path == "C:/Scripts/a.lua");
+}
+
+TEST_CASE("a consent change whose Update threw still settles consent with the next write") {
+    smatchet_tests::TestEnvGuard env;
+    SeedDomain("before");
+    CHECK_THROWS(ConfigManager::Update([](TrackerConfig& cfg) {
+        cfg.LuaScriptConsentInitialized = true;
+        throw std::runtime_error("after the decision");
+    }));
+    REQUIRE_FALSE(ConfigManager::Load().LuaScriptConsentInitialized);
+
+    const TrackerConfig written = ConfigManager::Update([](TrackerConfig& cfg) { cfg.ReadOnlyMode = true; });
+    CHECK(written.LuaScriptConsentInitialized); // the returned image is what was written
+    CHECK(ConfigManager::Load().LuaScriptConsentInitialized);
+}
+
+TEST_CASE("an update that recreates a lost config file does not store consent as settled") {
+    smatchet_tests::TestEnvGuard env;
+    SeedDomain("before");
+    const auto approve = []() {
+        bool stored = false;
+        ConfigManager::Update(
+            [](TrackerConfig& cfg) {
+                cfg.ApprovedLuaScripts = {{"C:/Scripts/a.lua", "sha"}};
+                cfg.LuaScriptConsentInitialized = true;
+            },
+            &stored);
+        return stored;
+    };
+    SUBCASE("after a consent change that was stored") {}
+    SUBCASE("after a failed consent change that was stored later") {
+        DataSyncFaultScope fault;
+        REQUIRE_FALSE(approve());
+    }
+    REQUIRE(approve());
+    SUBCASE("then an unrelated update failed") {
+        DataSyncFaultScope fault;
+        bool stored = true;
+        ConfigManager::Update([](TrackerConfig& cfg) { cfg.ReadOnlyMode = true; }, &stored);
+        REQUIRE_FALSE(stored);
+    }
+    SUBCASE("then an unrelated update threw") {
+        CHECK_THROWS(ConfigManager::Update([](TrackerConfig&) { throw std::runtime_error("unrelated"); }));
+    }
+
+    REQUIRE(std::remove(ConfigManager::GetConfigPath().c_str()) == 0);
+    ConfigManager::InvalidateCache();
+    ConfigManager::Update([](TrackerConfig& cfg) { cfg.ReadOnlyMode = true; });
+
+    // The approvals are gone with the file, so the next launch must seed the existing scripts again.
+    CHECK(ConfigManager::Load().ReadOnlyMode);
+    CHECK_FALSE(ConfigManager::Load().LuaScriptConsentInitialized);
+}
+
+TEST_CASE("a whole-image save never overrides consent keys in a file without an approval list") {
+    smatchet_tests::TestEnvGuard env;
+    SeedDomain("before");
+    ConfigManager::Update([](TrackerConfig& cfg) {
+        cfg.ApprovedLuaScripts = {{"C:/Scripts/revoked.lua", "sha"}};
+        cfg.LuaScriptConsentInitialized = true;
+        cfg.LuaScriptConsentEnforced = false;
+    });
+    const TrackerConfig staleUiImage = ConfigManager::Load();
+    REQUIRE(ConfigManager::UpdateConfigJson([](nlohmann::json& j) {
+        j.erase("approved_lua_scripts");
+        j["lua_script_consent_enforced"] = true;
+    }));
+
+    ConfigManager::Save(staleUiImage);
+
+    const TrackerConfig after = ConfigManager::Load();
+    CHECK(after.ApprovedLuaScripts.empty());
+    CHECK(after.LuaScriptConsentEnforced);
+    CHECK(after.LuaScriptConsentInitialized);
 }
 
 TEST_CASE("Load never leaves an image from before a write in the cache") {

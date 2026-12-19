@@ -263,11 +263,9 @@ enum class ConsentSource {
 // A whole image (the UI's live config, or its queued snapshot) was loaded earlier and never learns
 // of an approve or a revoke, which go through Update. Writing its copy would put a revoked script's
 // approval back, or drop one just given, on the next unrelated settings change. So it keeps the
-// file's values, and supplies its own only when the file has no approval list (new or lost file). The
-// list decides, not the other two keys: every whole image writes it, while a raw write to a lost file
-// stores "initialized" alone (NoteLuaConsentInitialized).
+// file's values, and supplies its own only when the file has none (new or lost file).
 void SaveLuaConsentFields(nlohmann::json& j, const TrackerConfig& config, ConsentSource consent) {
-    if (consent == ConsentSource::Disk && j.contains("approved_lua_scripts")) {
+    if (consent == ConsentSource::Disk && smatchet::config_detail::HasLuaConsentKeys(j)) {
         return;
     }
     nlohmann::json approvals = nlohmann::json::array();
@@ -518,6 +516,18 @@ void ConfigManager::FlushPendingTrackerSave() {
     }
 }
 
+namespace {
+
+// After a failed Update: `cfg` settled Lua consent and the file does not hold that yet. A file that
+// already does owes nothing, and if it is lost its approvals are lost too (NoteLuaConsentInitialized).
+void NoteConsentIfNewlySettled(const TrackerConfig& cfg, const TrackerConfig& consentOnDisk) {
+    if (cfg.LuaScriptConsentInitialized && !consentOnDisk.LuaScriptConsentInitialized) {
+        smatchet::config_detail::NoteLuaConsentInitialized(ConfigManager::GetConfigPath());
+    }
+}
+
+} // namespace
+
 TrackerConfig ConfigManager::Update(const std::function<void(TrackerConfig&)>& mutate, bool* outStored) {
     if (outStored != nullptr) {
         *outStored = false;
@@ -536,13 +546,14 @@ TrackerConfig ConfigManager::Update(const std::function<void(TrackerConfig&)>& m
     bool ok = false;
     try {
         cfg = smatchet::config_detail::LoadTrackerConfigForUpdate();
+        if (smatchet::config_detail::IsLuaConsentInitializedNoted(GetConfigPath())) {
+            cfg.LuaScriptConsentInitialized = true; // what this write stores, whatever the file says now
+        }
         CopyLuaConsentFields(cfg, consentOnDisk);
         mutate(cfg);
-        if (cfg.LuaScriptConsentInitialized && !consentOnDisk.LuaScriptConsentInitialized) {
-            smatchet::config_detail::NoteLuaConsentInitialized(GetConfigPath()); // holds even if the write below fails
-        }
         ok = WriteTrackerConfigLocked(cfg, ConsentSource::Image);
-    } catch (...) { // catch-all-ok: rethrown; only keeps the failed queued snapshot on the way out.
+    } catch (...) { // catch-all-ok: rethrown; keeps settled consent and the failed queued snapshot on the way out.
+        NoteConsentIfNewlySettled(cfg, consentOnDisk);
         // This call failed on its own; the user's queued change must not go with it (#2641).
         if (pendingFailed) {
             smatchet::config_save_queue::RequeueFailed(failedPending, /*newChange=*/false);
@@ -554,8 +565,9 @@ TrackerConfig ConfigManager::Update(const std::function<void(TrackerConfig&)>& m
     }
     if (!ok) {
         // A consent change is never retried: the caller was told it was not stored (`outStored`), and
-        // a file without an approval list takes them from the retried image (SaveLuaConsentFields).
-        // "Initialized" is the exception: WriteConfigJson stores it with the next write that lands.
+        // a file without the consent keys takes them from the retried image (SaveLuaConsentFields).
+        // "Initialized" is the exception: WriteConfigJson stores it with the next consent keys written.
+        NoteConsentIfNewlySettled(cfg, consentOnDisk);
         CopyLuaConsentFields(consentOnDisk, cfg);
     }
     if (pendingFailed) {
