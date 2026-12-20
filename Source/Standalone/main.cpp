@@ -116,6 +116,11 @@ extern UiDrawSession g_ui;
 
 // GLFW Error Callback
 static void glfw_error_callback(int error, const char* description) {
+    // ImGui's own paste asks GLFW for clipboard text, and GLFW raises "format unavailable" when the clipboard holds
+    // an image or files instead: an expected answer, not an error.
+    if (error == GLFW_FORMAT_UNAVAILABLE) {
+        return;
+    }
     ::fprintf(stderr, "GLFW Error %d: %s\n", error, description); // pre-logger-init — LOG_* unavailable
 }
 

@@ -2,6 +2,7 @@
 #include "SmatchetNewIssueDraftUi_detail.h"
 
 #include "AppController.h"
+#include "ClipboardImagePure.h"
 #include "ConfigManager.h"
 #include "DraftStore.h"
 #include "FilterDropdown.h"
@@ -9,7 +10,9 @@
 #include "IssueDraft.h"
 #include "Json/BoundedJsonParse.h"
 #include "Logger.h"
+#include "Ui/SmatchetAttachmentChips.h"
 #include "Ui/SmatchetComposerAssist.h"
+#include "Ui/SmatchetFileDrop.h"
 #include "ProjectResolver.h"
 #include "RecentSelections.h"
 #include "TrackerGridFieldDisplay.h"
@@ -52,6 +55,24 @@ ImGuiID s_draftTextActiveId = 0;
 // Esc in a draft field with text in the draft asks before discarding. The key reader runs before
 // the Id cell, so it leaves this set and the Id cell opens the popup inside its own id stack.
 bool s_openDiscardConfirmPending = false;
+// The row's files still being prepared, the ones that failed, and the chip labels. The ready files are the draft's
+// own StagedAttachments.
+smatchet::ui::AttachmentChipStrip s_rowChips;
+
+// Every way to send the row (Create, Enter, Ctrl+Enter, Queue offline) waits while a file is still being prepared: the
+// send would leave it behind.
+bool RowFilesPreparing() { return smatchet::ui::AnyChipPreparing(s_rowChips); }
+
+const char* WaitPreparingText() {
+    return SmatchetLocalization::T("attachments.wait_preparing", "Wait until the files are ready");
+}
+
+// The "wait" banner a refused send left goes once there is nothing left to wait for.
+void ClearWaitBannerWhenReady(UiDrawSession& d) {
+    if (!d.gridEditError.empty() && !RowFilesPreparing() && d.gridEditError == WaitPreparingText()) {
+        d.gridEditError.clear();
+    }
+}
 
 // The text each draft edit buffer held when it was created. FieldValues cannot stand in for it:
 // a plain text field copies its buffer into FieldValues on every keystroke.
@@ -320,12 +341,11 @@ void DiscardNewIssueDraft(UiDrawSession& d) {
     d.gridEditSuccess.clear();
 }
 
-static std::string FormatBytesUi(std::uint64_t bytes) {
-    if (bytes < 1024)
-        return std::to_string(bytes) + " B";
-    if (bytes < 1024 * 1024)
-        return std::to_string(bytes / 1024) + " KB";
-    return std::to_string(bytes / (1024 * 1024)) + " MB";
+// Cancel, "Discard draft" and Esc: the staged copies of the row's files go too (DiscardStaged keeps a copy a queue
+// row still names). Never called while the create runs: Cancel is disabled and Esc waits for it.
+void DiscardNewIssueDraftAndFiles(AppController& app, UiDrawSession& d) {
+    smatchet::ui::DiscardChips(app, s_rowChips, d.newIssueDraft.StagedAttachments);
+    DiscardNewIssueDraft(d);
 }
 
 void PrepareNewIssueDraftForSubmit(UiDrawSession& d) {
@@ -348,6 +368,7 @@ void PrepareNewIssueDraftForSubmit(UiDrawSession& d) {
 // The draft is in the offline queue: close it and say so.
 void FinishQueuedNewIssueDraft(UiDrawSession& d, const std::string& okMessage) {
     EraseOpenRowDraftAndReset(); // the queue holds it now
+    smatchet::ui::ForgetChips(s_rowChips);
     d.gridEditError.clear();
     d.gridEditSuccess = okMessage.empty() ? "Queued offline." : okMessage;
     d.newIssueDraftActive = false;
@@ -372,6 +393,11 @@ IssueDraft NewIssueDraftForSend(const AppController& app, const UiDrawSession& d
 
 // The "Queue offline" button: the user chose to queue after a failed create.
 bool QueueNewIssueDraftOffline(AppController& app, UiDrawSession& d, const std::string& okMessage) {
+    if (RowFilesPreparing()) {
+        d.gridEditSuccess.clear();
+        d.gridEditError = WaitPreparingText();
+        return false;
+    }
     PrepareNewIssueDraftForSubmit(d);
     std::string queueRefusal;
     const std::int64_t qid = app.QueueCreateOffline(NewIssueDraftForSend(app, d), queueRefusal);
@@ -391,6 +417,11 @@ bool QueueNewIssueDraftOffline(AppController& app, UiDrawSession& d, const std::
  *  surface triggers the create. Caller is responsible for gating on `!disabled` and
  *  `!projectMissing` — the helper itself does no precondition checks. */
 void TrySubmitNewIssueDraft(AppController& app, UiDrawSession& d) {
+    if (RowFilesPreparing()) {
+        d.gridEditSuccess.clear();
+        d.gridEditError = WaitPreparingText();
+        return;
+    }
     PrepareNewIssueDraftForSubmit(d);
     d.gridEditError.clear();
     d.newIssueQueueFallbackVisible = false;
@@ -453,41 +484,9 @@ std::vector<char>& EnsureDraftEditBuf(UiDrawSession& d, const std::string& field
     return buf;
 }
 
-bool DraftHasStagedPath(const IssueDraft& draft, const ghc::filesystem::path& absPath) {
-    std::error_code ec;
-    for (const auto& a : draft.StagedAttachments) {
-        if (a.AbsPath.empty()) {
-            continue;
-        }
-        if (ghc::filesystem::equivalent(absPath, ghc::filesystem::path(a.AbsPath), ec)) {
-            return true;
-        }
-        ec.clear();
-    }
-    return false;
-}
-
-bool TryAppendStagedFromAbsPath(IssueDraft& draft, const std::string& absUtf8) {
-    namespace fs = ghc::filesystem;
-    std::error_code ec;
-    const fs::path p(absUtf8);
-    if (!fs::is_regular_file(p, ec)) {
-        return false;
-    }
-    if (DraftHasStagedPath(draft, p)) {
-        return false;
-    }
-    StagedAttachment sa;
-    sa.AbsPath = absUtf8;
-    sa.FileName = p.filename().string();
-    sa.SizeBytes = fs::file_size(p, ec);
-    draft.StagedAttachments.push_back(std::move(sa));
-    return true;
-}
-
 // The issue exists but some files did not reach it: one message with the key and the first failure. The
-// error banner replaces the success banner, so the key goes in it too. Revisit the wording when S3 queues
-// leftovers for retry.
+// error banner replaces the success banner, so the key goes in it too. AttachmentFailureSummary also says how many
+// files wait in the offline queue.
 void ReportCreatedWithAttachmentFailures(UiDrawSession& d, const IssueCreateResult& r) {
     if (!r.Ok || r.AttachmentFailures.empty()) {
         return;
@@ -510,6 +509,7 @@ void PollNewIssueCreateResult(UiDrawSession& d) {
             ReportCreatedWithAttachmentFailures(d, r);
         } else if (r.Ok) {
             ResetRowDraftKeep();
+            smatchet::ui::ForgetChips(s_rowChips);
             d.newIssueMissingFieldIds.clear();
             d.newIssueDraftActive = false;
             d.newIssueDraft = IssueDraft{};
@@ -628,43 +628,75 @@ std::unordered_set<std::string> BuildDraftRequiredFieldIds(AppController& app, c
     return requiredIds;
 }
 
-// ID-column cell for the active draft row: Create / Queue-offline / Cancel / attachment controls
-// plus the staged-attachment chip strip. Mirrors the legacy inline block verbatim.
-// Horizontally-scrolling chip strip of staged attachments (filename + size, per-chip remove).
-// Extracted from DrawDraftIdColumnCell under the function-size cap; behaviour-identical. Called only
-// when StagedAttachments is non-empty.
-void DrawDraftAttachmentChipStrip(UiDrawSession& d, bool disabled) {
-    if (disabled)
-        ImGui::BeginDisabled();
-    constexpr float kChipStripH = 54.0f;
-    ImGui::BeginChild("##newissueattstrip", ImVec2(0.0f, kChipStripH), true, ImGuiWindowFlags_HorizontalScrollbar);
-    for (size_t i = 0; i < d.newIssueDraft.StagedAttachments.size();) {
-        const auto& att = d.newIssueDraft.StagedAttachments[i];
-        ImGui::PushID(static_cast<int>(i));
-        std::string label = att.FileName;
-        if (label.size() > 36) {
-            std::string temp = label.substr(0, 16) + "..." + label.substr(label.size() - 16);
-            label = std::move(temp);
-        }
-        const std::string chip = label + " (" + FormatBytesUi(att.SizeBytes) + ")";
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted(chip.c_str());
-        ImGui::SameLine();
-        if (ImGui::SmallButton("x##rma")) {
-            d.newIssueDraft.StagedAttachments.erase(d.newIssueDraft.StagedAttachments.begin() +
-                                                    static_cast<std::ptrdiff_t>(i));
-            ImGui::PopID();
-            continue;
-        }
-        ImGui::SameLine();
-        ImGui::Dummy(ImVec2(8.0f, 1.0f));
-        ImGui::SameLine();
-        ImGui::PopID();
-        ++i;
+// The draft row's drop zone: the table's horizontal extent by the ID cell's height (the row's tallest cell), clipped to
+// what the table shows, so a row scrolled under the header takes no drop aimed elsewhere. Call right after the ID
+// cell's EndGroup, so the last item is that cell.
+void HandleDraftRowDrop(AppController& app, const UiDrawSession& d) {
+    ImRect zone(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+    const ImGuiTable* table = ImGui::GetCurrentTable();
+    if (table != nullptr) {
+        zone.Min.x = table->OuterRect.Min.x;
+        zone.Max.x = table->OuterRect.Max.x;
+        zone.ClipWithFull(table->BgClipRect); // below the frozen header row once rows scroll under it
     }
-    ImGui::EndChild();
-    if (disabled)
-        ImGui::EndDisabled();
+    if (zone.IsInverted()) {
+        return;
+    }
+    std::vector<std::string> dropped;
+    if (!smatchet::ui::FileDropZone("new issue row", zone.Min.x, zone.Min.y, zone.Max.x, zone.Max.y, dropped)) {
+        return;
+    }
+    if (!app.FocusedBackendSupportsAttachments()) {
+        smatchet::ui::ToastAttachmentsUnsupported();
+        return;
+    }
+    if (d.newIssueCreateInFlight) {
+        smatchet::ui::ToastAttachmentsWaitForSend();
+        return;
+    }
+    smatchet::ui::StageChipFiles(app, s_rowChips, dropped, smatchet::staging::StageOrigin::Drop);
+}
+
+void RunDraftAttachmentPicker(AppController& app, UiDrawSession& d) {
+    app.RequestOpenFilePaths(true, d.cfg.LastImportDirectory, [&app](const std::vector<std::string>& paths) {
+        smatchet::ui::StageChipFiles(app, s_rowChips, paths, smatchet::staging::StageOrigin::Picker);
+    });
+}
+
+// "Add attachment..." and "Clear all": only on a tracker that takes attachments. Drawn inside the cell's in-flight
+// disabled block.
+void DrawDraftAttachmentButtons(AppController& app, UiDrawSession& d, const ImVec2& buttonSize) {
+    if (ImGui::Button("Add attachment...", buttonSize)) {
+        RunDraftAttachmentPicker(app, d);
+    }
+    if (!d.newIssueDraft.StagedAttachments.empty() || RowFilesPreparing()) {
+        if (ImGui::Button("Clear all##clratt", buttonSize)) {
+            smatchet::ui::DiscardChips(app, s_rowChips, d.newIssueDraft.StagedAttachments);
+        }
+    }
+}
+
+// The Cancel / Esc question once anything is typed or attached.
+void DrawDraftDiscardConfirm(AppController& app, UiDrawSession& d) {
+    if (s_openDiscardConfirmPending) {
+        s_openDiscardConfirmPending = false;
+        ImGui::OpenPopup("Discard draft?##newissue_cancel_confirm");
+    }
+    if (!ImGui::BeginPopup("Discard draft?##newissue_cancel_confirm")) {
+        return;
+    }
+    ImGui::TextUnformatted(SmatchetLocalization::T("draft.cancel_confirm",
+                                                   "Discard this draft? Typed fields and staged "
+                                                   "attachments will be lost."));
+    if (ImGui::Button("Discard draft")) {
+        DiscardNewIssueDraftAndFiles(app, d);
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Keep editing")) {
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
 }
 
 void DrawDraftIdColumnCell(AppController& app, UiDrawSession& d) {
@@ -673,29 +705,26 @@ void DrawDraftIdColumnCell(AppController& app, UiDrawSession& d) {
     ImGui::TextDisabled("[new]");
 
     const bool disabled = d.newIssueCreateInFlight;
-    const auto runAttachmentPicker = [&]() {
-        app.RequestOpenFilePaths(true, d.cfg.LastImportDirectory, [&d](const std::vector<std::string>& paths) {
-            for (const auto& path : paths) {
-                TryAppendStagedFromAbsPath(d.newIssueDraft, path);
-            }
-        });
-    };
+    const bool attachmentsOn = app.FocusedBackendSupportsAttachments();
 
     const ImVec2 draftActionBtn(ImGui::GetContentRegionAvail().x, 0.0f);
     if (disabled)
         ImGui::BeginDisabled();
-    // Submit requires an explicit project pick. Disable + tooltip when empty.
+    // Submit requires an explicit project pick and every file prepared. Disable + tooltip otherwise.
     const bool projectMissing = d.newIssueDraft.ProjectKey.empty();
-    if (projectMissing) {
+    const bool preparing = RowFilesPreparing();
+    if (projectMissing || preparing) {
         ImGui::BeginDisabled();
     }
     if (ImGui::Button("Create", draftActionBtn)) {
         TrySubmitNewIssueDraft(app, d);
     }
-    if (projectMissing) {
+    if (projectMissing || preparing) {
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-            ImGui::SetTooltip("%s", SmatchetLocalization::T("draft.project.submit_disabled_tooltip", "Pick a project"));
+            ImGui::SetTooltip("%s", projectMissing ? SmatchetLocalization::T("draft.project.submit_disabled_tooltip",
+                                                                             "Pick a project")
+                                                   : WaitPreparingText());
         }
     } else if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
         ImGui::SetTooltip(
@@ -706,72 +735,48 @@ void DrawDraftIdColumnCell(AppController& app, UiDrawSession& d) {
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.82f, 0.35f, 1.0f));
         ImGui::TextUnformatted("Create failed. Queue instead?");
         ImGui::PopStyleColor();
-    }
-    if (canOfferFallbackQueue && ImGui::Button("Queue offline", draftActionBtn)) {
-        if (!QueueNewIssueDraftOffline(app, d, "Queued offline after create failure.")) {
+        ImGui::BeginDisabled(preparing);
+        if (ImGui::Button("Queue offline", draftActionBtn) &&
+            !QueueNewIssueDraftOffline(app, d, "Queued offline after create failure.")) {
             d.gridEditSuccess.clear();
             d.gridEditError = "Create failed (" + d.newIssueQueueFallbackError + ") and queue offline failed.";
         }
+        ImGui::EndDisabled();
     }
     // P2-H4: Cancel is instant only while the draft is still empty seed data. Once the
     // user has typed a summary/description or staged attachments, the click routes
     // through a Discard/Keep confirm — up to 64 KB of writing should not die to one
     // stray click next to Create.
     if (ImGui::Button("Cancel", draftActionBtn)) {
-        if (NewIssueDraftHasUserContent(d)) {
+        if (NewIssueDraftHasUserContent(d) || preparing) {
             ImGui::OpenPopup("Discard draft?##newissue_cancel_confirm");
         } else {
-            DiscardNewIssueDraft(d);
+            DiscardNewIssueDraftAndFiles(app, d);
         }
     }
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
         ImGui::SetTooltip("%s",
                           SmatchetLocalization::T("draft.cancel_tooltip", "Discard the draft (Esc in any field)"));
     }
-    if (s_openDiscardConfirmPending) {
-        s_openDiscardConfirmPending = false;
-        ImGui::OpenPopup("Discard draft?##newissue_cancel_confirm");
-    }
-    if (ImGui::BeginPopup("Discard draft?##newissue_cancel_confirm")) {
-        ImGui::TextUnformatted(SmatchetLocalization::T("draft.cancel_confirm",
-                                                       "Discard this draft? Typed fields and staged "
-                                                       "attachments will be lost."));
-        if (ImGui::Button("Discard draft")) {
-            DiscardNewIssueDraft(d);
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Keep editing")) {
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::EndPopup();
-    }
-    if (ImGui::Button("Add attachment...", draftActionBtn)) {
-        runAttachmentPicker();
-    }
-    if (!d.newIssueDraft.StagedAttachments.empty()) {
-        if (ImGui::Button("Clear all##clratt", draftActionBtn)) {
-            d.newIssueDraft.StagedAttachments.clear();
-        }
+    DrawDraftDiscardConfirm(app, d);
+    if (attachmentsOn) {
+        DrawDraftAttachmentButtons(app, d, draftActionBtn);
     }
     if (disabled)
         ImGui::EndDisabled();
 
-    if (!d.newIssueDraft.StagedAttachments.empty()) {
-        DrawDraftAttachmentChipStrip(d, disabled);
-    }
+    smatchet::ui::DrawChipStrip("##newissueattstrip", app, s_rowChips, d.newIssueDraft.StagedAttachments, disabled);
 
     ImGui::EndGroup();
+    HandleDraftRowDrop(app, d);
     if (d.newIssueScrollDraftRowIntoViewPending) {
         // Anchor scroll to ID column (tall); end-of-row cursor is last column (short).
         ImGui::SetScrollHereY(1.0f);
         d.newIssueScrollDraftRowIntoViewPending = false;
     }
-    if (ImGui::BeginPopupContextItem("newissue_draft_att_ctx")) {
-        if (ImGui::MenuItem("Add attachment...")) {
-            if (!d.newIssueCreateInFlight) {
-                runAttachmentPicker();
-            }
+    if (attachmentsOn && ImGui::BeginPopupContextItem("newissue_draft_att_ctx")) {
+        if (ImGui::MenuItem("Add attachment...") && !d.newIssueCreateInFlight) {
+            RunDraftAttachmentPicker(app, d);
         }
         ImGui::EndPopup();
     }
@@ -1054,14 +1059,39 @@ void HandleDraftRowKeys(AppController& app, UiDrawSession& d) {
             d.gridEditError = SmatchetLocalization::T("draft.project.submit_disabled_tooltip", "Pick a project");
             return;
         }
-        TrySubmitNewIssueDraft(app, d);
+        TrySubmitNewIssueDraft(app, d); // waits while a file is preparing
         return;
     }
-    if (DraftHasTypedText(d)) {
+    if (DraftHasTypedText(d) || !d.newIssueDraft.StagedAttachments.empty() || RowFilesPreparing()) {
         s_openDiscardConfirmPending = true;
         return;
     }
-    DiscardNewIssueDraft(d);
+    DiscardNewIssueDraftAndFiles(app, d);
+}
+
+// Ctrl+V or Shift+Insert in a draft text field with copied files or an image on the clipboard: they become chips.
+// Text on the clipboard wins (DecidePasteRoute), so a text paste is never turned into a file; ImGui pastes it.
+void HandleDraftRowPaste(AppController& app, const UiDrawSession& d) {
+    if (s_draftTextActiveId == 0 || GImGui->ActiveId != s_draftTextActiveId) {
+        return;
+    }
+    if (!ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_V) &&
+        !ImGui::IsKeyChordPressed(ImGuiMod_Shift | ImGuiKey_Insert)) {
+        return;
+    }
+    const smatchet::PasteRoute route = smatchet::DecidePasteRoute(app.ProbeClipboard());
+    if (route != smatchet::PasteRoute::Files && route != smatchet::PasteRoute::Image) {
+        return;
+    }
+    if (!app.FocusedBackendSupportsAttachments()) {
+        smatchet::ui::ToastAttachmentsUnsupported();
+        return;
+    }
+    if (d.newIssueCreateInFlight) {
+        smatchet::ui::ToastAttachmentsWaitForSend();
+        return;
+    }
+    smatchet::ui::StageChipClipboard(app, s_rowChips);
 }
 
 } // namespace
@@ -1083,7 +1113,12 @@ bool KeepNewIssueRowDraftOnClose(const UiDrawSession& d) {
     return !s_rowDraftSynced.empty();
 }
 
-void ForgetNewIssueRowDraft() { ResetRowDraftKeep(); }
+void ForgetNewIssueRowDraft() {
+    ResetRowDraftKeep();
+    // The row is closed and reopened in one call ("Open as draft"): what the old draft was preparing must not land in
+    // the new one.
+    smatchet::ui::ForgetChips(s_rowChips);
+}
 
 void RenderNewIssueDraftRow(AppController& app, UiDrawSession& d, const std::vector<TicketGridColumn>& columns,
                             const TrackerConfig& cfg, const CachedTicket* lastVisibleTicket) {
@@ -1091,6 +1126,11 @@ void RenderNewIssueDraftRow(AppController& app, UiDrawSession& d, const std::vec
     const std::vector<TrackerField>& catalog = *catalogSnapshot;
 
     PollNewIssueCreateResult(d);
+    if (!d.newIssueDraftActive) {
+        smatchet::ui::ForgetChips(s_rowChips); // closed without a discard: its files stay with whatever kept them
+    }
+    smatchet::ui::PollChips(app, s_rowChips, d.newIssueDraft.StagedAttachments);
+    ClearWaitBannerWhenReady(d);
 
     // Match one line of text + table cell Y padding.
     const float kNewIssueRowH = ImGui::GetTextLineHeight() + ImGui::GetStyle().CellPadding.y * 2.0f;
@@ -1110,6 +1150,7 @@ void RenderNewIssueDraftRow(AppController& app, UiDrawSession& d, const std::vec
     MaybeRefetchCatalogForProjectChange(app, d, cfg);
 
     HandleDraftRowKeys(app, d);
+    HandleDraftRowPaste(app, d);
     if (!d.newIssueDraftActive) {
         DrawNewIssueInactiveCell(app, d, cfg, lastVisibleTicket);
         return;
