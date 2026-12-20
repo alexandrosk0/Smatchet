@@ -244,6 +244,7 @@ The table below is **auto-generated** by `agents/scripts/core/test-plan-index.sh
 | [`input-ux-w2-tolerant-parsing`](shipped/input-ux-w2-tolerant-parsing.md) | 2026-11-19 | input UX Wave 2 piece 4.5 — one parse-and-explain layer (durations, dates, issue URLs, site URLs, queries) with a shared inline error under the field, plus a toast on every remaining silent failure |
 | [`input-ux-w2-drafts-undo`](shipped/input-ux-w2-drafts-undo.md) | 2026-11-20 | Plan — Input UX Wave 2, piece 4.3: drafts and undo |
 | [`input-ux-w2-gesture-keys`](shipped/input-ux-w2-gesture-keys.md) | 2026-11-20 | Plan — Input UX Wave 2, piece 4.6: keyboard equivalents for pointer gestures |
+| [`input-ux-w3-description-templates`](shipped/input-ux-w3-description-templates.md) | 2026-11-21 | Plan — Input UX Wave 3: templates, preview and mentions in descriptions |
 | [`input-ux-w3-filter-without-jql`](shipped/input-ux-w3-filter-without-jql.md) | 2026-11-21 | Plan — input UX Wave 3: filter without JQL |
 | [`input-ux-w3-grid-spreadsheet`](shipped/input-ux-w3-grid-spreadsheet.md) | 2026-11-21 | Plan — input UX Wave 3: the grid as a spreadsheet |
 | [`input-ux-w2-conflict-discard-undo`](shipped/input-ux-w2-conflict-discard-undo.md) | 2026-11-23 | Plan — Input UX Wave 2 leftover: Undo on the conflict resolver's "Discard my edit" |
@@ -264,6 +265,7 @@ The table below is **auto-generated** by `agents/scripts/core/test-plan-index.sh
 | [`grid-undo-claims-ctrl-z`](shipped/grid-undo-claims-ctrl-z.md) | 2026-12-15 | Plan — the focused grid owns Ctrl+Z |
 | [`input-ux-menu-edit-items`](shipped/input-ux-menu-edit-items.md) | 2026-12-15 | Plan — Input UX: File > Exit and the standard Edit menu (#159) |
 | [`global-action-keys`](shipped/global-action-keys.md) | 2026-12-16 | App-wide refresh, new-issue, save-view, palette and paste-as-plain-text keys (INPUT_UX_AUDIT #147-#151, #157). |
+| [`shortcut-fixed-keys-help`](shipped/shortcut-fixed-keys-help.md) | 2026-12-17 | Plan — fixed-key table, shortcut guide and Help entry |
 <!-- END auto-plan-index -->
 
 ### Notes

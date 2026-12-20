@@ -7,9 +7,13 @@
 
 #include <nlohmann/json.hpp>
 
+#include "Config/FixedShortcuts.h"
 #include "Config/KeybindingsConfig.h"
+#include "Ui/FixedShortcutsPure.h"
 
 #include <cstddef>
+#include <fstream>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -111,6 +115,7 @@ const ExpectedBinding kExpectedDefaults[] = {
     {{"Ctrl+Shift+S"}, "view.save_as_new", "{}"},
     {{"Alt+N"}, "view.dashboard.new_view", "{}"},
     {{"Ctrl+Enter"}, "view.dashboard.apply", "{}"},
+    {{"F1", "Shift+/"}, "app.shortcuts.open", "{}"},
 };
 
 } // namespace
@@ -725,4 +730,126 @@ TEST_CASE("RestoreRemovedHotkeys: whole set back in order, or the missing combos
     // Nothing to restore.
     row.Hotkeys = before;
     CHECK_FALSE(RestoreRemovedHotkeys(row, before, before));
+}
+
+namespace {
+
+Keybinding FixedRow(const char* commandId, const char* combo) {
+    Keybinding b;
+    b.CommandId = commandId;
+    b.ArgsJson = "{}";
+    b.Hotkeys = {combo};
+    return b;
+}
+
+const char* FixedIdFor(const Keybinding& row) {
+    static const KeybindingsConfig kDefaults = KeybindingsConfig::Defaults();
+    const smatchet::ui::FixedShortcutClash clash = smatchet::ui::FindFixedShortcutClash(row, kDefaults);
+    return clash.Fixed != nullptr ? clash.Fixed->Id : "";
+}
+
+std::vector<std::string> SplitOn(const std::string& text, const std::string& separator) {
+    std::vector<std::string> out;
+    std::size_t start = 0;
+    for (std::size_t end = text.find(separator); end != std::string::npos; end = text.find(separator, start)) {
+        out.push_back(text.substr(start, end - start));
+        start = end + separator.size();
+    }
+    out.push_back(text.substr(start));
+    return out;
+}
+
+// The lines of one "## " section of the keyboard guide, without CR.
+std::vector<std::string> GuideSection(const std::string& heading) {
+    std::ifstream in(std::string(SMATCHET_TESTS_REPO_ROOT) + "/docs/guides/keyboard-shortcuts.md");
+    REQUIRE(in.good());
+    std::vector<std::string> lines;
+    std::string line;
+    bool inside = false;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        if (line.compare(0, 3, "## ") == 0) {
+            inside = line == heading;
+        } else if (inside) {
+            lines.push_back(line);
+        }
+    }
+    return lines;
+}
+
+} // namespace
+
+TEST_CASE("Fixed keys: every combo the clash check is meant to read parses") {
+    const smatchet::ui::FixedShortcutList list = smatchet::ui::FixedShortcuts();
+    for (std::size_t i = 0; i < list.Count; ++i) {
+        const smatchet::ui::FixedShortcut& f = list.Items[i];
+        const std::string keys = f.ClashKeys != nullptr ? f.ClashKeys : f.Keys;
+        if (keys.empty()) {
+            continue;
+        }
+        CAPTURE(f.Id);
+        CHECK(smatchet::ui::ParseFixedKeys(keys.c_str()).size() == SplitOn(keys, " / ").size());
+    }
+}
+
+TEST_CASE("Fixed keys: a rebind onto one is reported, a shipped default is not") {
+    CHECK(std::string(FixedIdFor(FixedRow("view.next", "Shift+Ctrl+V"))) == "text_paste_plain");
+    CHECK(std::string(FixedIdFor(FixedRow("view.next", "Ctrl+Alt+Y"))).empty());
+
+    Keybinding off = FixedRow("view.next", "Ctrl+Shift+V");
+    off.Enabled = false;
+    CHECK(std::string(FixedIdFor(off)).empty());
+
+    // Ctrl+S saves the view by default and Save & Sync inside Preferences: shipped that way, another command is not.
+    CHECK(std::string(FixedIdFor(FixedRow("view.save_active", "Ctrl+S"))).empty());
+    CHECK_FALSE(std::string(FixedIdFor(FixedRow("view.next", "Ctrl+S"))).empty());
+
+    // A dialog's keys matter only to a command that still runs while a dialog is up.
+    CHECK(std::string(FixedIdFor(FixedRow("view.next", "Alt+M"))).empty());
+    CHECK_FALSE(std::string(FixedIdFor(FixedRow("ui.zoom.in", "Alt+M"))).empty());
+}
+
+TEST_CASE("Keyboard guide: the Fixed keys table is the FixedShortcuts table") {
+    std::vector<std::string> rows;
+    for (const std::string& line : GuideSection("## Fixed keys")) {
+        if (line.compare(0, 4, "### ") == 0) {
+            break;
+        }
+        if (line.compare(0, 2, "| ") == 0 && line.compare(0, 8, "| Where ") != 0) {
+            rows.push_back(line);
+        }
+    }
+    const smatchet::ui::FixedShortcutList list = smatchet::ui::FixedShortcuts();
+    REQUIRE(rows.size() == list.Count);
+    for (std::size_t i = 0; i < list.Count; ++i) {
+        const smatchet::ui::FixedShortcut& f = list.Items[i];
+        std::string keys;
+        for (const std::string& key : SplitOn(f.Keys, " / ")) {
+            keys += (keys.empty() ? "`" : " / `") + key + "`";
+        }
+        CHECK(rows[i] ==
+              std::string("| ") + smatchet::ui::FixedScopeName(f.Scope) + " | " + keys + " | " + f.Action + " |");
+    }
+}
+
+TEST_CASE("Keyboard guide: the Default bindings table names every default combo") {
+    const std::vector<std::string> lines = GuideSection("## Default bindings");
+    for (const Keybinding& b : KeybindingsConfig::Defaults().Bindings) {
+        // Tabs 2 to 7 are written as "Ctrl+1 ... Ctrl+8".
+        if (b.CommandId == "pane.focus" && b.PrimaryHotkey() > "Ctrl+1" && b.PrimaryHotkey() < "Ctrl+8") {
+            continue;
+        }
+        for (const std::string& combo : b.Hotkeys) {
+            bool listed = false;
+            for (const std::string& line : lines) {
+                listed = listed || (line.find("`" + combo + "`") != std::string::npos &&
+                                    line.find("`" + b.CommandId + "`") != std::string::npos);
+            }
+            CAPTURE(b.CommandId);
+            CAPTURE(combo);
+            CHECK(listed);
+        }
+    }
 }

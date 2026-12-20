@@ -17,6 +17,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <climits>
 #include <cstdlib>
 #include <cstring>
@@ -287,6 +288,8 @@ const char* const kGridColumnKeyIds[] = {"grid.column.move_left", "grid.column.m
 const char* const kGlobalKeyIds[] = {"view.refresh_active", "issue.new_draft",         "view.save_active",
                                      "view.save_as_new",    "view.dashboard.new_view", "view.dashboard.apply"};
 
+const char* const kShortcutsHelpIds[] = {"app.shortcuts.open"};
+
 struct SeededCommandIds {
     const char* flagKey;
     const char* const* ids;
@@ -306,6 +309,7 @@ const SeededCommandIds kSeededCommandIds[] = {
     {"migrated_tab_keys_v1", kTabKeyIds, std::extent<decltype(kTabKeyIds)>::value},
     {"migrated_grid_column_keys_v1", kGridColumnKeyIds, std::extent<decltype(kGridColumnKeyIds)>::value},
     {"migrated_global_keys_v1", kGlobalKeyIds, std::extent<decltype(kGlobalKeyIds)>::value},
+    {"migrated_shortcuts_help_v1", kShortcutsHelpIds, std::extent<decltype(kShortcutsHelpIds)>::value},
 };
 
 bool IsSeededId(const char* const* ids, std::size_t count, const std::string& commandId) {
@@ -790,6 +794,24 @@ void MigrateGridColumnKeysV1(const nlohmann::json& j, TrackerConfig& cfg) {
     cfg.MigratedGridColumnKeysV1 = true;
 }
 
+// One-shot migration: seed the Keyboard Shortcuts keys (F1 and ?, INPUT_UX_AUDIT.md #158) into a config saved before
+// app.shortcuts.open existed, under the same rules as MigrateActionKeysV1.
+void MigrateShortcutsHelpV1(const nlohmann::json& j, TrackerConfig& cfg) {
+    cfg.MigratedShortcutsHelpV1 = j.value("migrated_shortcuts_help_v1", false);
+    if (cfg.MigratedShortcutsHelpV1) {
+        return;
+    }
+    const KeybindingsConfig defaults = KeybindingsConfig::Defaults();
+    const int di = defaults.FindBindingIndex("app.shortcuts.open", "{}");
+    if (di >= 0 && cfg.Keybindings.FindBindingIndex("app.shortcuts.open", "{}") < 0 &&
+        SeedDefaultRowSkippingHeldChords(cfg.Keybindings, defaults.Bindings[static_cast<std::size_t>(di)],
+                                         "migrated_shortcuts_help_v1")) {
+        LOG_INFO(
+            "ConfigManager: seeded the Keyboard Shortcuts key into an existing config (migrated_shortcuts_help_v1)");
+    }
+    cfg.MigratedShortcutsHelpV1 = true;
+}
+
 // True when `row` is the row a build shipped and the user never touched: enabled, and holding exactly `only`.
 bool RowIsShippedDefault(const Keybinding& row, const char* only) {
     return row.Enabled && row.Hotkeys.size() == 1U && row.Hotkeys[0] == only;
@@ -860,6 +882,7 @@ void MarkKeybindingMigrationsAppliedForFreshProfile(TrackerConfig& cfg) {
     cfg.MigratedTabKeysV1 = true;
     cfg.MigratedGridColumnKeysV1 = true;
     cfg.MigratedGlobalKeysV1 = true;
+    cfg.MigratedShortcutsHelpV1 = true;
     // Nothing ran before these flags, so there is no collision for RepairMigratedChordCollisionsV1 to undo.
     cfg.RepairedMigratedChordCollisionsV1 = true;
 }
@@ -1050,6 +1073,7 @@ void LoadListFields(const nlohmann::json& j, TrackerConfig& cfg) {
     MigrateTabKeysV1(j, cfg);
     MigrateGridColumnKeysV1(j, cfg);
     MigrateGlobalKeysV1(j, cfg);
+    MigrateShortcutsHelpV1(j, cfg);
     // Last, after every seed and widening (see the function for why).
     RepairMigratedChordCollisionsV1(j, cfg);
 }
@@ -1319,6 +1343,37 @@ bool RunLegacySecretMigration(const TrackerConfig& cfg, const nlohmann::json& j,
 }
 #endif
 
+namespace {
+
+// The merged file with the running values laid over it, both from the same side of a whole-image write that changes
+// running values (ConfigManager_Save.cpp, SettleWindow): a read between that file write and the retirement of the
+// running values it replaces would pair one side's tracker site with the other side's token. Such a window lasts one
+// config file write; a read that finds one open waits for it to close. `skipRunningValues` (a read for a write, or of
+// the file alone): nothing is laid over the file, so there is nothing to pair.
+nlohmann::json ReadWithRunningValues(bool skipRunningValues, bool& hasSetupConfig, bool& hasRunningValues) {
+    // A window still open after this is a stuck writer: read as things stand rather than stall the caller.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    for (;;) {
+        bool settled = true;
+        const std::uint64_t before =
+            skipRunningValues ? 0 : smatchet::config_detail::WaitForSettledRunningValues(deadline, settled);
+        nlohmann::json j = ConfigManager::LoadMergedConfigJson();
+        hasSetupConfig = !ConfigManager::LoadJsonFile(ConfigManager::GetConfigPath()).empty();
+        std::uint64_t after = before;
+        hasRunningValues = !skipRunningValues && smatchet::config_detail::ApplyRunningValues(j, &after);
+        if (skipRunningValues || (settled && after == before)) {
+            return j;
+        }
+        if (!settled || std::chrono::steady_clock::now() >= deadline) {
+            LOG_WARN("ConfigManager: a config save did not finish replacing the values a restart applies in time; "
+                     "this load may pair settings from before and after it");
+            return j;
+        }
+    }
+}
+
+} // namespace
+
 /// The shared Load body. `forWriteLock` is set only by `LoadTrackerConfigForUpdate` (#2191), and
 /// turns off the two behaviors that are wrong for a read taken INSIDE the config write lock: the
 /// Load cache (stale by construction there) and the legacy-secret migration re-`Save` (a re-entry
@@ -1337,8 +1392,11 @@ TrackerConfig LoadImpl(const ConfigManager::CliOverrides& cli, bool forWriteLock
         }
     }
 
-    nlohmann::json j = ConfigManager::LoadMergedConfigJson();
-    const bool hasSetupConfig = !ConfigManager::LoadJsonFile(ConfigManager::GetConfigPath()).empty();
+    // A key that waits for a restart keeps its running value here too: a tracker call loads the config per request,
+    // and would otherwise reach the new site while the grid still shows the old one.
+    bool hasSetupConfig = false;
+    bool hasRunningValues = false;
+    nlohmann::json j = ReadWithRunningValues(forWriteLock, hasSetupConfig, hasRunningValues);
     TrackerConfig cfg;
     cfg.DbPath = SmatchetDefaults::kDefaultDbPath;
     cfg.TrackerType = SmatchetDefaults::kDefaultBackendType;
@@ -1410,7 +1468,8 @@ TrackerConfig LoadImpl(const ConfigManager::CliOverrides& cli, bool forWriteLock
     //   override-applied values while disk holds pre-override values. That divergence is intentional and matches
     //   pre-split behavior. The standing limitation that any subsequent re-save with this cfg would write
     //   override values to disk is a pre-existing concern outside the scope of this migration.
-    if (migrate.Any() && !forWriteLock && !RunLegacySecretMigration(cfg, j, migrate)) {
+    // With running values in `j` it is not the file's content: the migration waits for the next start.
+    if (migrate.Any() && !forWriteLock && !hasRunningValues && !RunLegacySecretMigration(cfg, j, migrate)) {
         // The file now holds a newer image (a queued snapshot, or another writer's): caching this one
         // would hand later Load() callers values the disk no longer has.
         canUseCache = false;

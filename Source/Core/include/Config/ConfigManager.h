@@ -368,6 +368,8 @@ struct TrackerConfig {
     // untouched ui.open_view row (Ctrl+Shift+V became "paste as plain text"). Same contract as
     // MigratedTabKeysV1; a row the user changed or cleared is never touched.
     bool MigratedGlobalKeysV1 = false;
+    /// One-shot seed of the Keyboard Shortcuts key, app.shortcuts.open on F1 and ? (migrated_shortcuts_help_v1).
+    bool MigratedShortcutsHelpV1 = false;
     // One-shot migration flag: seeds the grid search focus binding ("grid.search.focus",
     // Ctrl+F and /) into a config saved by an older build. Same replace-not-merge rationale
     // as MigratedMenuShortcutsV1; a user who later removes the binding keeps it removed.
@@ -967,6 +969,47 @@ class ConfigManager {
     /// is unsequenced against the other writers and can revert a snapshot that lands in between.
     /// Returns false when this call's own write failed (#2641).
     static bool UpdateConfigJson(const std::function<void(nlohmann::json&)>& mutate);
+    /// When a key written by `SetConfigKey` takes effect in the running application.
+    enum class KeyEffect {
+        Live,     ///< The caller also updates the UI's live config, through `ApplyKeyWrite`.
+        FileOnly, ///< The UI sets its own value of the key; only the file, and what loads it, changes. A whole-config
+                  ///< save keeps the written value until another `SetConfigKey` of the key.
+        Restart,  ///< The live config and this process's `Load` keep the old value until the process restarts.
+    };
+    enum class KeyApply {
+        Applied,
+        Superseded, ///< A newer write or a newer choice replaced this one; nothing changed.
+        Busy,
+    };
+    /// One `SetConfigKey` write.
+    struct KeyWrite {
+        std::string JsonKey;
+        std::uint64_t Number = 0; ///< Later writes of a key have higher numbers.
+        TrackerConfig Image;      ///< What a fresh `Load` gives after the write (clamps and env overrides applied).
+    };
+    /// Write one key of the plain string / bool / int tables to the file, under the config write lock. The UI's live
+    /// config does not know of it yet and is saved whole, so a later `Save` whose image still carries the live
+    /// config's old value writes `value` instead: until `ApplyKeyWrite` for `KeyEffect::Live`, until the restart for
+    /// the others. A `Save` with any other value is a newer choice (made in Preferences, or a pane switch
+    /// for the tracker type) and wins. Returns false, leaving `outWrite` alone, when the file could not be written.
+    static bool SetConfigKey(const std::string& jsonKey, const nlohmann::json& value, KeyEffect effect,
+                             KeyWrite* outWrite = nullptr);
+    /// What the next start loads: `Load` without the running values of `KeyEffect::Restart` keys. Environment
+    /// overrides and clamps apply. Never waits for the config write lock.
+    static TrackerConfig LoadSaved();
+    /// UI thread. Give `live` the value of a `KeyEffect::Live` write, and let its later saves carry whatever value
+    /// `live` then has. Pass null when the live config is not loaded yet: its first load reads the file. Never waits
+    /// for another thread's config write: on `Busy` nothing changed, try again in a later frame.
+    static KeyApply ApplyKeyWrite(const KeyWrite& write, TrackerConfig* live);
+    /// UI thread, never waits. The user edited these keys in Preferences to the values `live` holds: the next whole
+    /// save of the live config that reaches the file writes them and drops a value a command wrote for them before.
+    /// Until then `Load` is unchanged, so a choice is never seen apart from the rest of its save (new credentials for
+    /// a new site). A later `SetConfigKey` of a key replaces its choice. For the `KeyEffect::Restart` keys, which the
+    /// live config holds at their running value until a restart: what Preferences shows is what the user chose.
+    static void ChooseConfigKeys(const TrackerConfig& live, const std::vector<std::string>& jsonKeys);
+    /// Copy the one field behind `jsonKey` (plain string / bool / int tables) from `from` to `to`. Returns true when
+    /// that changed `to`.
+    static bool CopyConfigKey(const std::string& jsonKey, const TrackerConfig& from, TrackerConfig& to);
 
     /// True once per failure episode: the first config write that fails after a successful one (or
     /// since start) raises it, and taking it lowers it. Lock-free; safe to poll from the UI thread

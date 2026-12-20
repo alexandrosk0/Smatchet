@@ -14,6 +14,7 @@
 #include "SmatchetLocalization.h"
 #include "SmatchetUI.h"
 #include "SmatchetUiSession.h"
+#include "Ui/SmatchetHotkeyCapture.h"
 #include "Ui/SmatchetToast.h"
 #include "../../Source/Core/src/Ui/SmatchetPreferencesUi_detail.h"
 
@@ -99,6 +100,10 @@ struct TableScope {
         SmatchetPreferencesUiDetail::ResetKeybindingsCaptureState();
         g_table = std::make_unique<TableState>();
         g_table->session.cfg.Keybindings.Bindings = std::move(rows);
+        // System shortcuts, under the table, is long enough to make the replica scroll, and the engine's lookup of an
+        // item that is gone leaves it at the end: the table is then not drawn and an armed capture reads no keys.
+        g_table->session.prefsCollapsedSections.insert("shortcuts.system");
+        g_table->session.prefsCollapsedLoaded = true;
         ctx->Yield(3);
         ctx->SetRef(kTableWindow);
     }
@@ -328,6 +333,29 @@ void RegisterKeysDuringCapture(ImGuiTestEngine* engine) {
     };
 }
 
+// A combo that is also a fixed key is written, and the row says what else reads it (#153).
+void RegisterFixedKeyWarning(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "KeybindingsTable", "WarnsWhenAComboIsAlsoAFixedKey");
+    t->GuiFunc = DrawTable;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!AppReady(ctx)) {
+            return;
+        }
+        TableScope scope(ctx, {Row("ui.zoom.in", {"Ctrl+="})});
+
+        const int clean = smatchet::ui::FixedKeyWarningCountForTest();
+        ctx->Yield(3);
+        IM_CHECK_EQ(smatchet::ui::FixedKeyWarningCountForTest(), clean);
+
+        ArmChip(ctx, "Ctrl+=");
+        Press(ctx, ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_V); // paste as plain text, in every text field
+        IM_CHECK(TableScope::At(0).HasHotkey("Ctrl+Shift+V"));
+        const int before = smatchet::ui::FixedKeyWarningCountForTest();
+        ctx->Yield(3);
+        IM_CHECK(smatchet::ui::FixedKeyWarningCountForTest() > before);
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterKeybindingsEditorTableTests(ImGuiTestEngine* engine) {
@@ -336,6 +364,7 @@ extern "C" void SmatchetRegisterKeybindingsEditorTableTests(ImGuiTestEngine* eng
     RegisterClear(engine);
     RegisterRemoveCombo(engine);
     RegisterKeysDuringCapture(engine);
+    RegisterFixedKeyWarning(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS
