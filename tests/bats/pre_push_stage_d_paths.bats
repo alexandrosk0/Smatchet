@@ -7,6 +7,9 @@
 # missed it and its checks were skipped; a name holding a newline split in two.
 # Stage C (the plan-lock probe) was fixed the same way in #2759.
 #
+# Also covers which ref updates stage D judges: a push made of ref deletes only
+# carries no commits and is never refused (the last three cases).
+#
 # Drives the real hook against a throwaway fixture repo. The fixture has no
 # agent-layer/, so the hook reads the gate scripts from the fixture itself:
 # each is planted as a stub that exits 1 (a violation), so a refused push names
@@ -137,4 +140,52 @@ run_hook() {
     run run_hook
     [ "$status" -eq 0 ]
     [[ "$output" != *"REFUSING"* ]]
+}
+
+# --- a push made of ref DELETES only is not judged (same scope as stage C) ----
+
+ZERO="0000000000000000000000000000000000000000"
+SHA="1111111111111111111111111111111111111111"
+
+# push_records <refline>... — stage D with git-style update records on stdin.
+push_records() {
+    printf '%s\n' "$@" | ( cd "$FIX" && env SMATCHET_ALLOW_MERGED_PR_PUSH=1 \
+        SMATCHET_SKIP_REVIEW_MARKER=1 SMATCHET_ALLOW_UNLOCKED_PUSH=1 \
+        SMATCHET_SKIP_PRESHIP_GATE=0 PATH="$STUB:$PATH" bash "$HOOK" origin url )
+}
+
+@test "a delete-only push is not judged (lock release, old branch)" {
+    commit_file docs/x.md
+    run push_records "(delete) $ZERO refs/locks/mine $SHA" "(delete) $ZERO refs/heads/old $SHA"
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"REFUSING"* ]]
+}
+
+@test "a delete pushed together with a branch update is still judged" {
+    commit_file docs/x.md
+    run push_records "(delete) $ZERO refs/locks/mine $SHA" "refs/heads/feature $SHA refs/heads/feature $ZERO"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"local CI delta-gate"* ]]
+}
+
+# End to end through a real `git push`: the hook's stdin is git's own.
+@test "a real git push deletes a lock ref while the branch has a failing doc check" {
+    commit_file docs/x.md
+    git init -q --bare "$FIX/remote.git"
+    git -C "$FIX" remote add origin "$FIX/remote.git"
+    git -C "$FIX" push -q origin HEAD:refs/locks/mine
+    cp "$HOOK" "$FIX/.git/hooks/pre-push"
+    chmod +x "$FIX/.git/hooks/pre-push"
+    real_push() {
+        env SMATCHET_SKIP_REVIEW_MARKER=1 SMATCHET_ALLOW_UNLOCKED_PUSH=1 \
+            SMATCHET_SKIP_PRESHIP_GATE=0 PATH="$STUB:$PATH" \
+            git -C "$FIX" -c core.hooksPath="$FIX/.git/hooks" push origin "$@"
+    }
+    run real_push :refs/locks/mine
+    [ "$status" -eq 0 ]
+    [ -z "$(git -C "$FIX/remote.git" for-each-ref refs/locks/)" ]
+    # The hook really ran: the same setup refuses the branch push.
+    run real_push HEAD:refs/heads/feature
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"local CI delta-gate"* ]]
 }
