@@ -369,6 +369,8 @@ class AppController : public IAppThreading,
     /// through the interface without depending on AppController (core-include-dag
     /// Phase 2 — severs the Commands -> AppController include back-edge).
     void PostToMainThread(std::function<void()> fn) override;
+    /// IMainThreadPoster. Same, for a task that must not be lost: an overflow of droppable posts never evicts it.
+    void PostCompletionToMainThread(std::function<void()> fn) override;
 
     /// Unified Command System registry. See docs/plans/shipped/command-system-plan.md.
     /// Lifetime: created in `Initialize`; the same instance feeds the CLI, the

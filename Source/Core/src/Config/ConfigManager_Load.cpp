@@ -17,6 +17,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <climits>
 #include <cstdlib>
 #include <cstring>
@@ -1342,6 +1343,37 @@ bool RunLegacySecretMigration(const TrackerConfig& cfg, const nlohmann::json& j,
 }
 #endif
 
+namespace {
+
+// The merged file with the running values laid over it, both from the same side of a whole-image write that changes
+// running values (ConfigManager_Save.cpp, SettleWindow): a read between that file write and the retirement of the
+// running values it replaces would pair one side's tracker site with the other side's token. Such a window lasts one
+// config file write; a read that finds one open waits for it to close. `skipRunningValues` (a read for a write, or of
+// the file alone): nothing is laid over the file, so there is nothing to pair.
+nlohmann::json ReadWithRunningValues(bool skipRunningValues, bool& hasSetupConfig, bool& hasRunningValues) {
+    // A window still open after this is a stuck writer: read as things stand rather than stall the caller.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    for (;;) {
+        bool settled = true;
+        const std::uint64_t before =
+            skipRunningValues ? 0 : smatchet::config_detail::WaitForSettledRunningValues(deadline, settled);
+        nlohmann::json j = ConfigManager::LoadMergedConfigJson();
+        hasSetupConfig = !ConfigManager::LoadJsonFile(ConfigManager::GetConfigPath()).empty();
+        std::uint64_t after = before;
+        hasRunningValues = !skipRunningValues && smatchet::config_detail::ApplyRunningValues(j, &after);
+        if (skipRunningValues || (settled && after == before)) {
+            return j;
+        }
+        if (!settled || std::chrono::steady_clock::now() >= deadline) {
+            LOG_WARN("ConfigManager: a config save did not finish replacing the values a restart applies in time; "
+                     "this load may pair settings from before and after it");
+            return j;
+        }
+    }
+}
+
+} // namespace
+
 /// The shared Load body. `forWriteLock` is set only by `LoadTrackerConfigForUpdate` (#2191), and
 /// turns off the two behaviors that are wrong for a read taken INSIDE the config write lock: the
 /// Load cache (stale by construction there) and the legacy-secret migration re-`Save` (a re-entry
@@ -1360,8 +1392,11 @@ TrackerConfig LoadImpl(const ConfigManager::CliOverrides& cli, bool forWriteLock
         }
     }
 
-    nlohmann::json j = ConfigManager::LoadMergedConfigJson();
-    const bool hasSetupConfig = !ConfigManager::LoadJsonFile(ConfigManager::GetConfigPath()).empty();
+    // A key that waits for a restart keeps its running value here too: a tracker call loads the config per request,
+    // and would otherwise reach the new site while the grid still shows the old one.
+    bool hasSetupConfig = false;
+    bool hasRunningValues = false;
+    nlohmann::json j = ReadWithRunningValues(forWriteLock, hasSetupConfig, hasRunningValues);
     TrackerConfig cfg;
     cfg.DbPath = SmatchetDefaults::kDefaultDbPath;
     cfg.TrackerType = SmatchetDefaults::kDefaultBackendType;
@@ -1433,7 +1468,8 @@ TrackerConfig LoadImpl(const ConfigManager::CliOverrides& cli, bool forWriteLock
     //   override-applied values while disk holds pre-override values. That divergence is intentional and matches
     //   pre-split behavior. The standing limitation that any subsequent re-save with this cfg would write
     //   override values to disk is a pre-existing concern outside the scope of this migration.
-    if (migrate.Any() && !forWriteLock && !RunLegacySecretMigration(cfg, j, migrate)) {
+    // With running values in `j` it is not the file's content: the migration waits for the next start.
+    if (migrate.Any() && !forWriteLock && !hasRunningValues && !RunLegacySecretMigration(cfg, j, migrate)) {
         // The file now holds a newer image (a queued snapshot, or another writer's): caching this one
         // would hand later Load() callers values the disk no longer has.
         canUseCache = false;

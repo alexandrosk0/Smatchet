@@ -438,7 +438,9 @@ Smatchet.exe cmd scenario.run --name=priority-grid-scroll --frames=300 --yes
 
 ## Config overrides
 
-`config.set` writes to `smatchet_config.json` with immediate cache invalidation. Changes take effect on the next `ConfigManager::Load()` call inside the running app (next sync, next command invocation, etc.).
+`config.set` writes to `smatchet_config.json` and, in a running app, also updates the settings the UI holds in memory, so the change applies at once and the UI's next settings save keeps it. A key that a `SMATCHET_*` environment variable overrides keeps the variable's value.
+
+Keys marked *restart required* are only written to the file. The running app keeps using the old value until it restarts, and its settings saves leave the new value in the file; `config.get` reports the new value. Preferences shows these settings at their running value. Editing one there before the restart keeps what Preferences shows and drops the value `config.set` wrote, once that save reaches the file: an MCP setting counts on its own (changing only the port keeps a pending `mcpAllowLuaExecution`), while an edit of the tracker connection (site, login, type) counts for all of its keys, so new credentials never go to a site `config.set` left pending. A setting Preferences saves without an edit keeps the value `config.set` wrote.
 
 ### Allowlisted keys
 
@@ -446,22 +448,22 @@ Keys that require a plugin or app restart to take effect are noted.
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
-| `logMinLevel` | string | `info` | `trace`/`debug`/`info`/`warn`/`error` |
-| `logTrackerHttpBodies` | bool | `false` | Log truncated HTTP bodies at Trace |
-| `readOnlyMode` | bool | `false` | Disable all tracker mutations |
+| `logMinLevel` | string | `info` | `trace`/`debug`/`info`/`warn`/`error`. Applies to the open window at once, so it needs confirmation from the CLI (`--yes`), MCP (`"__confirm": true` in the arguments) or Lua (`__confirm = true`) |
+| `logTrackerHttpBodies` | bool | `false` | Log truncated HTTP bodies at Trace. Applies to the open window at once, so it needs confirmation from the CLI (`--yes`), MCP (`"__confirm": true` in the arguments) or Lua (`__confirm = true`) |
+| `readOnlyMode` | bool | `false` | Disable all tracker mutations. Applies to the open window at once, so like `app.set_readonly` it needs confirmation from the CLI (`--yes`), MCP (`"__confirm": true` in the arguments) or Lua (`__confirm = true`) |
 | `enableFieldOverflowTooltips` | bool | `true` | Show overflow tooltips on hover |
 | `showPerformance` | bool | `false` | Show Performance Monitor panel |
 | `showLogWindow` | bool | `false` | Show Runtime Log panel |
-| `jqlQuery` | string | `assignee=currentUser()` | JQL for next sync |
-| `domain` | string | — | First Jira instance origin/URL *(reconnect required)*. Extra Jira sites live in `jira_backends`; `active_jira_domain` selects which origin Views - Jira talks to. |
-| `email` | string | — | Tracker email *(reconnect required)* |
+| `jqlQuery` | string | `assignee=currentUser()` | JQL for a sync without a view. A running window syncs the query of its active view instead, and its settings saves keep the value written here |
+| `domain` | string | — | First Jira instance origin/URL *(restart required)*. Extra Jira sites live in `jira_backends`; `active_jira_domain` selects which origin Views - Jira talks to. |
+| `email` | string | — | Tracker email *(restart required)* |
 | `trackerType` | string | `Jira` | `Jira`, `Plane`, `GitHub`, or `Linear` *(restart required)* |
-| `planeUrl` | string | — | Plane API origin *(reconnect required)* |
-| `planeWorkspaceSlug` | string | — | Plane workspace slug *(reconnect required)* |
-| `mcpEnabled` | bool | `false` | Start MCP plugin *(plugin restart required)* |
-| `mcpPort` | int | `42360` | MCP listen port *(plugin restart required)* |
-| `mcpAllowRemote` | bool | `false` | Bind all interfaces *(plugin restart required)* |
-| `mcpAllowLuaExecution` | bool | `false` | Allow `run_lua` in MCP *(plugin restart required)* |
+| `planeUrl` | string | — | Plane API origin *(restart required)* |
+| `planeWorkspaceSlug` | string | — | Plane workspace slug *(restart required)* |
+| `mcpEnabled` | bool | `false` | Start MCP plugin *(restart required)* |
+| `mcpPort` | int | `42360` | MCP listen port *(restart required)* |
+| `mcpAllowRemote` | bool | `false` | Bind all interfaces *(restart required)* |
+| `mcpAllowLuaExecution` | bool | `false` | Allow `run_lua` in MCP *(restart required)* |
 | `vsync` | bool | `true` | Vertical sync, applied immediately to a running instance. Accepts only a boolean: `true`, `false`, `on`, `off`, `1` or `0`; anything else is refused with a validation error and nothing is written (the same rule as every boolean key) |
 
 **Credentials are not in this table** — pass them via environment variables (see below).

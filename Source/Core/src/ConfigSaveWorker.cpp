@@ -198,6 +198,15 @@ void RequeueFailedTracker(const TrackerConfig& failed, bool newChange) {
     s.cv.notify_one(); // a caller other than the worker: let the loop re-arm its retry deadline
 }
 
+/// The `config_save_queue` patch hook, called with the config write lock HELD: so this too only touches `s.mtx`.
+void PatchPendingTracker(const std::function<void(TrackerConfig&)>& patch) {
+    auto& s = State();
+    std::lock_guard<std::mutex> lk(s.mtx);
+    if (s.trackerDirty) {
+        patch(s.trackerPending);
+    }
+}
+
 /// A raw-key batch whose write failed goes back into the slot, key by key, unless a newer value of
 /// that key was enqueued meanwhile (latest wins). Raw keys are merged into the file, never written as
 /// a whole image, so there is no ordering hazard to guard here.
@@ -374,6 +383,7 @@ void Start() {
     s.workerExited = false;
     smatchet::config_save_queue::SetTakePendingHook(&TakePendingTracker);
     smatchet::config_save_queue::SetRequeueFailedHook(&RequeueFailedTracker);
+    smatchet::config_save_queue::SetPatchPendingHook(&PatchPendingTracker);
     s.thread = std::thread(WorkerLoop);
     s.workerId = s.thread.get_id();
 }
@@ -436,6 +446,7 @@ void Stop() {
     // to drain the tracker slot first, in order (#2191).
     smatchet::config_save_queue::SetTakePendingHook(nullptr);
     smatchet::config_save_queue::SetRequeueFailedHook(nullptr);
+    smatchet::config_save_queue::SetPatchPendingHook(nullptr);
     {
         std::lock_guard<std::mutex> lk(s.mtx);
         ResetRetryStateLocked(s);

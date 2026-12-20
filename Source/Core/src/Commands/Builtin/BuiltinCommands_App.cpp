@@ -88,9 +88,19 @@ void AddAboutFields(nlohmann::json& out, IAppMeta& app) {
     out["deps"] = std::move(deps);
 }
 
+CommandResult SetReadOnlyMode(const builtin_detail::LiveConfig& live, bool on) {
+    if (!builtin_detail::WriteLiveConfigKey(live, "read_only_mode", on)) {
+        return CommandResult::Failure(ErrorCode::HandlerError,
+                                      "app.set_readonly: the settings file could not be written (see the log)");
+    }
+    return CommandResult::Success({{"readOnlyMode", on}});
+}
+
 } // namespace
 
-void RegisterAppCommands(CommandRegistry& reg, IAppMeta& app) {
+void RegisterAppCommands(CommandRegistry& reg, IAppMeta& app, IMainThreadPoster& poster, TrackerConfig& liveConfig,
+                         const bool& liveConfigLoaded) {
+    const builtin_detail::LiveConfig live{poster, liveConfig, liveConfigLoaded, nullptr};
     {
         Command c = MakeCommand("app.version", "Application version + build metadata.",
                                 [&app](const nlohmann::json&, const CommandContext&) {
@@ -138,17 +148,12 @@ void RegisterAppCommands(CommandRegistry& reg, IAppMeta& app) {
 
     {
         Command c = MakeCommand("app.set_readonly", "Enable or disable read-only mode (persists to config).",
-                                [](const nlohmann::json& args, const CommandContext& ctx) {
+                                [live](const nlohmann::json& args, const CommandContext& ctx) {
                                     const bool on = args.value("on", false);
                                     if (ctx.DryRun) {
                                         return CommandResult::Success({{"wouldDo", {{"readOnlyMode", on}}}});
                                     }
-                                    // Update re-reads under the config write lock, so this
-                                    // single-field command cannot revert a concurrent UI save
-                                    // (#2191).
-                                    ConfigManager::Update([on](TrackerConfig& cfg) { cfg.ReadOnlyMode = on; });
-                                    ConfigManager::InvalidateCache();
-                                    return CommandResult::Success({{"readOnlyMode", on}});
+                                    return SetReadOnlyMode(live, on);
                                 });
         c.Destructive = true;
         c.DryRunSupported = true;
