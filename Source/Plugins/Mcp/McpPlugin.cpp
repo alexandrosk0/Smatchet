@@ -77,6 +77,26 @@ long long NowMonotonicMs() {
 
 struct McpPlugin::Impl {
     AppController* app = nullptr;
+    bool hasStartSettings = false; // StartWith
+    bool startAllowRemote = false;
+    bool startAllowLuaExecution = false;
+    std::string startAuthToken;
+    void ApplyStartSettings(TrackerConfig& cfg) const {
+        if (hasStartSettings) {
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4996) // getenv: cross-platform — _dupenv_s is MSVC-only
+#endif
+            if (std::getenv("SMATCHET_MCP_ALLOW_REMOTE") == nullptr) { // the environment wins, as in Load
+                cfg.McpAllowRemote = startAllowRemote;
+            }
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+            cfg.McpAllowLuaExecution = startAllowLuaExecution;
+            cfg.McpAuthToken = startAuthToken;
+        }
+    }
     // Shutdown signaling for SSE chunked-content providers. Heartbeat lambdas
     // wait on shutdownCv with a 1s timeout instead of sleeping unconditionally
     // so OnStop() can reclaim worker threads within microseconds rather than
@@ -153,6 +173,16 @@ bool McpPlugin::LuaExecutionEnabledMatches(const bool enabled) const {
         return true;
     }
     return impl_->allow_lua_execution == enabled;
+}
+
+void McpPlugin::StartWith(const TrackerConfig& live) {
+    if (!impl_) {
+        return;
+    }
+    impl_->hasStartSettings = true;
+    impl_->startAllowRemote = live.McpAllowRemote;
+    impl_->startAllowLuaExecution = live.McpAllowLuaExecution;
+    impl_->startAuthToken = live.McpAuthToken;
 }
 
 bool McpPlugin::NeedsRestart(const TrackerConfig& cfg) const {
@@ -234,7 +264,9 @@ void McpPlugin::OnStart(AppController& app) {
     // Reset shutdown signal in case this plugin instance is being restarted
     // after a prior OnStop()/OnStart() cycle.
     impl_->shuttingDown.store(false);
-    const TrackerConfig cfg = ConfigManager::Load();
+    TrackerConfig cfg = ConfigManager::Load();
+    impl_->ApplyStartSettings(cfg);
+    impl_->hasStartSettings = false; // a later start of this instance reads the file again
     impl_->bind_host = cfg.McpAllowRemote ? SmatchetDefaults::Mcp::kBindAny : SmatchetDefaults::Mcp::kBindLocalhost;
     // Spawn-handshake token adoption. An ephemeral instance launched by the CLI
     // --spawn parent has no persisted mcp_auth_token, yet McpRequireTokenOnLoopback

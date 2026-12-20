@@ -941,13 +941,13 @@ static bool RenderOneFrame(GLFWwindow* window, SmatchetUI& mainWindow, AppContro
 static void PersistWindowState(GLFWwindow* window, int persistWindowedX, int persistWindowedY, int persistWindowedW,
                                int persistWindowedH) {
     const bool maximized = (glfwGetWindowAttrib(window, GLFW_MAXIMIZED) != 0) || g_ui.cfg.FullScreen;
-    TrackerConfig saveCfg = ConfigManager::Load();
-    saveCfg.WindowX = persistWindowedX;
-    saveCfg.WindowY = persistWindowedY;
-    saveCfg.WindowWidth = persistWindowedW;
-    saveCfg.WindowHeight = persistWindowedH;
-    saveCfg.WindowMaximized = maximized;
-    ConfigManager::Save(saveCfg);
+    ConfigManager::Update([=](TrackerConfig& saveCfg) {
+        saveCfg.WindowX = persistWindowedX;
+        saveCfg.WindowY = persistWindowedY;
+        saveCfg.WindowWidth = persistWindowedW;
+        saveCfg.WindowHeight = persistWindowedH;
+        saveCfg.WindowMaximized = maximized;
+    });
 }
 
 // Run the main render loop until the window closes, then persist windowed

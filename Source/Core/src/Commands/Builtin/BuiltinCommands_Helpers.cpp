@@ -3,6 +3,8 @@
 
 #include "BuiltinCommands_Internal.h"
 
+#include "Commands/IMainThreadPoster.h"
+#include "ConfigManager.h"
 #include "StringUtil.h"
 
 #include <algorithm>
@@ -171,6 +173,35 @@ ParamSpec PString(std::string name, std::string desc, bool required) {
     p.Type = ParamType::String;
     p.Required = required;
     return p;
+}
+
+namespace {
+
+// UI thread. A busy config lock means another command's file write: try again in the next frame, so that the frame
+// never waits for a disk. The pending entry keeps UI saves right until then.
+void ApplyLiveKeyWrite(const LiveConfig& live, const ConfigManager::KeyWrite& write) {
+    // An unloaded copy still holds the defaults; its first load reads the file.
+    const ConfigManager::KeyApply result = ConfigManager::ApplyKeyWrite(write, live.Loaded ? &live.Config : nullptr);
+    if (result == ConfigManager::KeyApply::Busy) {
+        live.Poster.PostCompletionToMainThread([live, write]() { ApplyLiveKeyWrite(live, write); });
+    } else if (result == ConfigManager::KeyApply::Applied && live.Loaded && live.OnKeyApplied) {
+        live.OnKeyApplied(write.JsonKey);
+    }
+}
+
+} // namespace
+
+bool WriteLiveConfigKey(const LiveConfig& live, const std::string& jsonKey, const nlohmann::json& value) {
+    ConfigManager::KeyWrite write;
+    if (!ConfigManager::SetConfigKey(jsonKey, value, ConfigManager::KeyEffect::Live, &write)) {
+        return false;
+    }
+    if (live.Poster.IsOnUiThread()) {
+        ApplyLiveKeyWrite(live, write);
+    } else {
+        live.Poster.PostCompletionToMainThread([live, write]() { ApplyLiveKeyWrite(live, write); });
+    }
+    return true;
 }
 
 } // namespace builtin_detail
