@@ -256,3 +256,22 @@ push_records() {
     [ "$status" -ne 0 ]
     [[ "$output" == *"local CI delta-gate"* ]]
 }
+
+# The preship-skip ledger (autonomy mode) records a skipped gate. A push (D)
+# does not judge has nothing to skip, so it logs no grant.
+@test "the skip override logs a grant for a branch push and none for a lock-only push" {
+    GRANTS="$FIX/grants"
+    printf '#!/usr/bin/env bash\nif [ "$1" = status ]; then echo on; else echo "$*" >> "%s"; fi\n' \
+        "$GRANTS" > "$FIX/agents/scripts/core/autonomy-mode.sh"
+    skip_push() {
+        printf '%s\n' "$@" | ( cd "$FIX" && env SMATCHET_ALLOW_MERGED_PR_PUSH=1 \
+            SMATCHET_SKIP_REVIEW_MARKER=1 SMATCHET_ALLOW_UNLOCKED_PUSH=1 \
+            SMATCHET_SKIP_PRESHIP_GATE=1 PATH="$STUB:$PATH" bash "$HOOK" origin url )
+    }
+    run skip_push "$SHA $SHA refs/locks/mine $SHA"
+    [ "$status" -eq 0 ]
+    [ ! -e "$GRANTS" ]
+    run skip_push "refs/heads/feature $SHA refs/heads/feature $ZERO"
+    [ "$status" -eq 0 ]
+    [ "$(grep -c 'grant preship-skip' "$GRANTS")" -eq 1 ]
+}
