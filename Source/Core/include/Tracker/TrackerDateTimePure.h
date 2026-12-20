@@ -160,6 +160,31 @@ struct DateTimeCommitPlan {
 DateTimeCommitPlan PlanDateTimeCommit(bool applyPressed, bool clearPressed, bool isDateOnly,
                                       ParsedJiraDateTime& working, const std::string& currentValue);
 
+/**
+ * Compact date dropdown's Apply (lifted byte-identical from DrawGenericCalendarDropdown): clamp the picked
+ * day into its month, keep the time-of-day of `existing` (the field's current value, not the picker's
+ * working copy), and format for the API. Always yields a value, even when the day is unchanged.
+ */
+std::string ApplyCompactDatePick(ParsedJiraDateTime picked, const ParsedJiraDateTime& existing, bool isDateOnly);
+
+/**
+ * `parsed` with its time set to `hour`:`minute`:00 and `HasWallTime` true — what the compact picker's time
+ * field, "reset" button and 30-minute slots all do before formatting.
+ */
+ParsedJiraDateTime WithWallTime(ParsedJiraDateTime parsed, int hour, int minute);
+
+/** 30-minute dropdown slot label "H:MM AM/PM" (hour not zero-padded; 0 -> 12 AM, 12 -> 12 PM). */
+std::string TimeSlotLabel(int hour, int minute);
+
+/**
+ * The full picker's footer time rule: date-only fields zero the time and drop `HasWallTime`; date-time
+ * fields take `hour`/`minute`/`second` clamped to 0-23 / 0-59 / 0-59 and set `HasWallTime`.
+ */
+void NormalizeFooterTime(ParsedJiraDateTime& working, bool isDateOnly, int hour, int minute, int second);
+
+/** True when typed date text is non-empty and does not read — the full picker's Apply stays off then. */
+inline bool TypedDateBlocksApply(bool parsedOk, bool parsedEmpty) { return !parsedOk && !parsedEmpty; }
+
 } // namespace TrackerDateTimePure
 
 #endif
