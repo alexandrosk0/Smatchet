@@ -493,6 +493,7 @@ Questions 1 to 4 were decided by the user on 2026-11-21 and question 5 was settl
 - S7a · the row's drop zone is clipped to the table's visible body (`BgClipRect`, which ends at the frozen header row), so a row scrolled under the header takes no drop aimed at the header.
 - S7a · the S3 replay toast's title is localized (`attachments.replay_created_title`); its text, `AttachmentFailureSummary`, is built in Core and stays English.
 - S7a · `main.cpp`'s callback runs before the logger, so it drops the format-unavailable message; `StandaloneAppBootstrap.cpp` logs it at debug level.
+- S7a · the paste keys (Ctrl+V / Shift+Insert) have a "New issue row" entry in `Config/FixedShortcuts.h` and in `docs/guides/keyboard-shortcuts.md`, as the Ui leaf has asked since #2792 merged; S7b adds the same for the comments window.
 *(populated post-ship — what changed, removed, or deferred relative to the original plan, with one-line rationale per item)*
 - S6: the modal block uses `ImGui::FindBlockingModal` (not `GetTopMostPopupModal`): mid-frame, a modal not yet begun this frame is only seen through `Active || WasActive`, and that call also exempts the modal's own window stack (opus review High finding).
 - S6: the drop point is the last point GLFW's cursor-position callback reported (`boot_detail::RecordCursorPos`, called from `TouchBridgeCursorPos`), not `glfwGetCursorPos`: GLFW passes the drop point through that callback just before the drop, while `glfwGetCursorPos` reads the live OS cursor. So S6 also edits `Source/Standalone/StandaloneTouchBridge.cpp`.
