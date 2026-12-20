@@ -637,6 +637,10 @@ void AppController::PostToMainThread(std::function<void()> fn) {
     mainThreadDispatcher.PostToMainThread(std::move(fn));
 }
 
+void AppController::PostCompletionToMainThread(std::function<void()> fn) {
+    mainThreadDispatcher.PostCompletionToMainThread(std::move(fn));
+}
+
 #if defined(SMATCHET_WITH_AI)
 bool AppController::HasAiAssistantController() const { return impl_->aiAssistant_ != nullptr; }
 

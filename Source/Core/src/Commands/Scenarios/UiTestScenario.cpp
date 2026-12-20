@@ -11,6 +11,7 @@
 #include "Commands/Scenarios/UiTestOutcomeFormat.h"
 #include "ConfigManager.h"
 #include "Logger.h"
+#include "SmatchetUiSession.h"
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 #include "imgui.h"
@@ -256,6 +257,9 @@ void UiTestScenario::OnStart(IAppScenarioHost& app, const nlohmann::json& args, 
     if (UiTestWantsLocalCache()) {
         // Bucket-E test functions need the concrete pointer via SmatchetActiveUiTestAppController().
         if (RequireConcreteController(app).EnsureLocalCacheForUiTest()) {
+            // The seam clears read-only in the config file only; without this the UI's own copy would
+            // write the first-run default back on its next save, mid-run.
+            g_ui.cfg.ReadOnlyMode = ConfigManager::Load().ReadOnlyMode;
             LOG_INFO("ui_test.run: SMATCHET_UITEST_WITH_LOCAL_CACHE=1 — live local cache ensured");
         } else {
             LOG_WARN("ui_test.run: SMATCHET_UITEST_WITH_LOCAL_CACHE=1 but cache init failed");

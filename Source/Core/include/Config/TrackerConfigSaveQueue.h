@@ -1,6 +1,8 @@
 #ifndef SMATCHET_CONFIG_TRACKER_CONFIG_SAVE_QUEUE_H
 #define SMATCHET_CONFIG_TRACKER_CONFIG_SAVE_QUEUE_H
 
+#include <functional>
+
 // The coalescing config-save worker's pending-`TrackerConfig` slot, exposed to the Config layer as
 // a take-one hook (#2191).
 //
@@ -72,6 +74,17 @@ void SetRequeueFailedHook(RequeueFailedFn fn);
 /// Hand a snapshot whose write failed back to the worker. A no-op when no hook is installed (no
 /// worker: the write was synchronous and the visible failure cue is all there is).
 void RequeueFailed(const TrackerConfig& failed, bool newChange);
+
+/// Change the queued snapshot in place, if one is waiting. `ConfigManager::ApplyKeyWrite` uses it: the snapshot was
+/// copied from the live config before that took the new value. Same locking rule as above; keep `patch` to plain field
+/// assignment.
+using PatchPendingFn = void (*)(const std::function<void(TrackerConfig&)>& patch);
+
+/// Install (non-null) or clear (null) the patch hook; installed and cleared with the take hook.
+void SetPatchPendingHook(PatchPendingFn fn);
+
+/// Patch the queued snapshot through the installed hook. A no-op when no hook is installed or nothing is queued.
+void PatchPending(const std::function<void(TrackerConfig&)>& patch);
 
 } // namespace config_save_queue
 } // namespace smatchet
