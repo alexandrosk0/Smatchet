@@ -11,6 +11,7 @@
   - PR #2481, #2528, #2537: path overlaps waived by name; `git merge-tree` was not replayed for these, and #2537's body says its lock holder's branch was not on origin. See the 2026-11-28 entry in [`postmortems.md`](../../postmortems.md).
   - PR #2620: `input-ux-w3-filter-s5`, three files, user-approved; replayed `git merge-tree` against the holder's head (#2629, `db252cfaa`) is clean. See the 2026-12-08 PR #2620 entry in [`postmortems.md`](../../postmortems.md).
   - PR #2695: `input-ux-w3-tpl-s1-mention`, two files (`MarkdownPreviewRender.cpp`, `MarkdownPreviewPlan.test.cpp`), user-approved with a merge-second agreement; the holder had no PR yet, so `git merge-tree` could not be replayed. The holder's #2722 opened later the same day with #2695 already merged in. See the 2026-12-11 entry in [`postmortems.md`](../../postmortems.md).
+  - PR #2730: `input-ux-w3-tpl-s2-mentions-flag`, one file (`AppController.h`), user-approved; replayed `git merge-tree` against the holder's head (#2762, `201b53da7`) is clean. See the 2026-12-16 entry in [`postmortems.md`](../../postmortems.md).
 - **Status**: open
 
 ## What happened
