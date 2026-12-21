@@ -34,6 +34,29 @@
 
 <!-- Latest first. Append new entries at the top. -->
 
+## 2026-12-16 · PR #2730 · red check: `Plan-lock gate`; override: `plan-lock-out-of-band`
+
+### What escaped
+#2730 (Lua script approvals trusted by content; quiet first-run consent notice) merged to `develop` at 2026-12-16T22:49:10Z as `4c7255f2e`, head `fba75f744`, with `Plan-lock gate` red on the merged head. `All checks green (block-on-any-red)` passed with the plan-lock failure downgraded by the label.
+
+The gate failed on one path, `Source/Core/include/AppController.h`, in the write set of lock `input-ux-w3-tpl-s2-mentions-flag` (branch `feat/w3-tpl-s2`, claimed 2026-12-14T22:41:00Z). #2730's edits to that file were committed on 2026-12-12 (UTC), before the claim. The user approved one push past the local lock guard and then the label, added at 12:58:28Z; the body's `plan-lock-disposition:` line names the lock.
+
+The holder's PR #2762 is open. Its edits to the file add people-search and mention members, away from the Lua consent members. Replayed `git merge-tree` of #2762's head `201b53da7` is clean against both #2730's head and the merged `develop`.
+
+### Root cause
+Locks claim whole files, and `AppController.h` is widely shared. The gate compares paths only, so it reds on a crossing that merges clean. The claim was also made over a file that an earlier branch had already changed, and `lock-claim.sh` does not say so.
+
+Provenance: the `Plan-lock gate` job log (job `153441479215`), label timeline, merge metadata and lock `claim.json` were read on 2026-12-16; `git merge-tree` replayed at `develop` `4c7255f2e`.
+
+### Preventing gate
+None — override legitimate (user-approved, recorded on the PR, and the replayed merge against the holder's head is clean). The path-only overlap class is the existing merge-tree proposal (P2). Naming open PRs at claim time is the existing P3 entry.
+
+### Eval case
+None — not agent-reviewable (lock ownership is not something a code reviewer scores, and no defect is known to have shipped).
+
+### Filed as
+- [`categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md`](categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md) (existing, P2; **Observed on** updated)
+
 ## 2026-12-11 · PR #2642, #2659, #2693, #2695 · override: `cr-out-of-band` on all four (with a `cr-disposition:` label); red check: `Plan-lock gate` on #2695, overridden by `plan-lock-out-of-band`
 
 ### What escaped

@@ -1041,12 +1041,14 @@ class ConfigManager {
     /// nothing and just returns the current config. `mutate` may run TWICE, on two images: when a
     /// queued snapshot's write failed, it is also applied to that snapshot before it goes back to
     /// the config-save worker (#2641), so it must be a pure function of its argument. When this
-    /// call's own write fails, the mutated image goes to the worker to retry as a whole image, so a
-    /// change to the Lua consent fields is normally not retried (see `Save`): a caller changing
-    /// those must check `outStored`. With a failed queued
-    /// snapshot, the returned image is that snapshot with `mutate` applied (what will be written).
+    /// call's own write fails, the mutated image goes to the worker to retry. The Lua consent fields
+    /// are the exception: a failed change to them is dropped, from the retry and from the returned
+    /// image, so a caller changing them must check `outStored`. A failed
+    /// LuaScriptConsentInitialized is still stored by the next write that holds the consent keys, so the next
+    /// launch does not approve every script present. With a failed queued snapshot, the returned
+    /// image is that snapshot with `mutate` applied (what will be written).
     /// `outStored`, when given, is set to whether this call's own write reached the disk. A caller
-    /// that must know a change is saved uses it: the returned image is the same either way.
+    /// that must know a change is saved uses it: the returned image does not say.
     /// False also when `mutate` is empty or throws.
     static TrackerConfig Update(const std::function<void(TrackerConfig&)>& mutate, bool* outStored = nullptr);
 

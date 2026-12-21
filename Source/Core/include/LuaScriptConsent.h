@@ -179,11 +179,11 @@ inline std::vector<LuaScriptApproval> WithoutApproval(std::vector<LuaScriptAppro
     return out;
 }
 
-// Every approval whose script has the same file name as `path`, at any folder, removed. Used when a
-// revoke cannot read the script it is revoking: its content is unknown, so a copy approved under an
-// old install folder cannot be matched by fingerprint, and content matching (IsLuaScriptContentApproved)
-// is bound to the file name. Dropping them all is the only way the revoke still holds when those
-// bytes come back at the new path. Pure.
+// Every approval whose script has the same file name as `path`, at any folder, removed. Part of
+// every revoke: an approval stored under an old install folder for an older version (or for a script
+// that cannot be read now) is missed by WithoutApproval, and content matching
+// (IsLuaScriptContentApproved) is bound to the file name, not the folder. Dropping them all is the
+// only way the revoke still holds when those bytes come back at the new path. Pure.
 inline std::vector<LuaScriptApproval> WithoutApprovalsForBasename(std::vector<LuaScriptApproval> approvals,
                                                                   const std::string& path) {
     const std::string key = LuaScriptBasenameKey(path);

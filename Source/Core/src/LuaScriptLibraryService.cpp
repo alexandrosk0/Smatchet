@@ -360,8 +360,8 @@ VoidResult LuaScriptLibraryService::ApproveLuaScriptReturningBytes(const std::st
         LOG_INFO("Lua consent: approve of %s not stored; a revoke overlapped it", resolved.c_str());
         return VoidResult::Err("a revoke happened while approving; approve again to trust this script");
     }
-    // Update returns the mutated image even when the write fails, so ask it whether the write
-    // landed. The consent check cannot tell: it passes everything while enforcement is off.
+    // Ask Update itself whether the write landed: a failed approval is dropped, never retried later.
+    // The consent check cannot tell: it passes everything while enforcement is off.
     if (!stored) {
         LOG_WARN("Lua consent: approval of %s could not be saved", resolved.c_str());
         return VoidResult::Err("the approval could not be saved to smatchet_config.json; try again");
@@ -380,13 +380,12 @@ VoidResult LuaScriptLibraryService::RevokeLuaScript(const std::string& scriptNam
     // Approval is trusted by content, so revoke the bytes now at this path too: after an install
     // moved, the stored approval sits under the OLD folder and a path-only revoke would match nothing.
     // Hashed before the write transaction (no file I/O under the config write lock).
+    // Unreadable (moved away, locked) leaves it empty; the file-name step below covers that.
     std::string currentSha;
-    bool currentKnown = false;
     {
         std::string bytes;
         if (ReadLuaScriptBytesCapped(resolved, bytes)) {
             currentSha = smatchet::lua_consent::FingerprintLuaScript(bytes);
-            currentKnown = true;
         }
     }
     bool stored = false;
@@ -395,15 +394,17 @@ VoidResult LuaScriptLibraryService::RevokeLuaScript(const std::string& scriptNam
         // never runs (see RevokeGate). A failed write only costs a skipped run the user can retry.
         const smatchet::lua_consent::RevokeGate::Scope revoking(revokeGate_);
         ConfigManager::Update(
-            [&resolved, &currentSha, currentKnown](TrackerConfig& cfg) { // read-inside-the-write-lock (#2191)
+            [&resolved, &currentSha](TrackerConfig& cfg) { // read-inside-the-write-lock (#2191)
                 cfg.ApprovedLuaScripts =
                     smatchet::lua_consent::WithoutApproval(cfg.ApprovedLuaScripts, resolved, currentSha);
-                if (!currentKnown) {
-                    // Unreadable now (moved away, locked): its content is unknown, so revoke every
-                    // approval with this file name rather than leave a copy elsewhere able to match.
-                    cfg.ApprovedLuaScripts =
-                        smatchet::lua_consent::WithoutApprovalsForBasename(cfg.ApprovedLuaScripts, resolved);
-                }
+                // Then every approval with this file name: one stored under an old install folder for
+                // an older version matches neither this path nor the bytes here now, yet would let that
+                // version run again.
+                cfg.ApprovedLuaScripts =
+                    smatchet::lua_consent::WithoutApprovalsForBasename(cfg.ApprovedLuaScripts, resolved);
+                // An explicit decision, like an approve: a seed still owed (its write failed) must not
+                // approve this script again at the next launch.
+                cfg.LuaScriptConsentInitialized = true;
             },
             &stored);
     }
@@ -413,8 +414,7 @@ VoidResult LuaScriptLibraryService::RevokeLuaScript(const std::string& scriptNam
         return VoidResult::Err("the revoke could not be saved to smatchet_config.json, so the script may still be "
                                "approved; try again");
     }
-    LOG_INFO("Lua consent: revoked approval for script path=%s%s", resolved.c_str(),
-             currentKnown ? "" : " (unreadable: every approval with this file name revoked)");
+    LOG_INFO("Lua consent: revoked every approval with the file name of path=%s", resolved.c_str());
     return VoidOk();
 }
 
@@ -471,8 +471,7 @@ void LuaScriptLibraryService::SeedLuaScriptConsentIfNeeded() {
         },
         &stored);
     if (!stored) {
-        LOG_WARN("Lua consent: the one-time seed could not be saved; existing scripts need approval until the next "
-                 "launch seeds them");
+        LOG_WARN("Lua consent: the one-time seed could not be saved; existing scripts are not trusted until approved");
         return;
     }
     LOG_INFO("Lua consent: one-time seed — trusted %zu pre-existing script(s); new/changed scripts now require "
