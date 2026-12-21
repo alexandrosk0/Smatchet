@@ -7,3 +7,6 @@
 {"ts":"2026-12-17T18:29:18Z","kind":"merge","target":"PR #2782 (own PR, templates S4) head 38bd6aba6","reason":"merge-gates GATES_PASSED on current head; coordinator 'merge when green' for templates slices; via safe-merge.sh --match-head-commit","session":"","branch":"feat/w3-tpl-s4","source":"config","schema":1}
 {"ts":"2026-12-17T18:29:42Z","kind":"merge","target":"PR #2782","reason":"gate poll GATES_PASSED under autonomous mode","session":"","branch":"feat/w3-tpl-s4","source":"config","schema":1}
 {"ts":"2026-12-17T14:59:21Z","kind":"merge","target":"PR #2781","reason":"gate poll GATES_PASSED under autonomous mode","session":"","branch":"claude/global-keys-41ca3c","source":"config","schema":1}
+{"ts":"2026-12-17T23:36:43Z","kind":"merge","target":"PR #2784","reason":"gate poll GATES_PASSED under autonomous mode","session":"","branch":"claude/ledger-2781-rows","source":"config","schema":1}
+{"ts":"2026-12-18T02:22:32Z","kind":"merge","target":"PR #2785","reason":"gate poll GATES_PASSED under autonomous mode","session":"","branch":"claude/ledger-2781-rows","source":"config","schema":1}
+{"ts":"2026-12-18T20:04:31Z","kind":"merge","target":"PR #2787","reason":"gate poll GATES_PASSED under autonomous mode","session":"","branch":"claude/ledger-2781-rows","source":"config","schema":1}
