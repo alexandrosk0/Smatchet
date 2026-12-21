@@ -18,6 +18,7 @@
 #include "LocalCacheManager.h"
 #include "Logger.h"
 #include "NetworkUsageTracker.h"
+#include "SmatchetLocalization.h"
 #include "SmatchetToast.h"
 
 #include <chrono>
@@ -169,7 +170,9 @@ CreateLeftoverOutcome GridContextDepsAdapter::QueueCreateLeftovers(const std::st
 void GridContextDepsAdapter::NotifyReplayedCreateAttachmentFailures(const std::string& issueKey,
                                                                     const std::string& summary) {
     app_.PostToMainThread([issueKey, summary]() {
-        SmatchetToastManager::Instance().Push("Created " + issueKey, summary, ToastType::Warning, 8000);
+        SmatchetToastManager::Instance().Push(
+            SmatchetLocalization::Format("attachments.replay_created_title", "Created %s", issueKey.c_str()), summary,
+            ToastType::Warning, 8000);
     });
 }
 

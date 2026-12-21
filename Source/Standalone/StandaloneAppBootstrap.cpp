@@ -110,6 +110,12 @@ using boot_detail::PackRgbDropAlpha;
 using boot_detail::ResolveStandaloneUserDataDir;
 
 static void glfw_error_callback(int error, const char* description) {
+    // ImGui's own paste asks GLFW for clipboard text, and GLFW raises "format unavailable" when the clipboard holds
+    // an image or files instead: an expected answer, not an error.
+    if (error == GLFW_FORMAT_UNAVAILABLE) {
+        LOG_DEBUG("GLFW %d: %s", error, description);
+        return;
+    }
     LOG_ERROR("GLFW Error %d: %s", error, description);
 }
 
