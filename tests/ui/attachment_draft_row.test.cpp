@@ -95,17 +95,22 @@ class RowFixture {
 };
 
 bool s_drawRowHost = false;
+bool s_rowHostDescription = false; // adds a description column, whose box is taller than the ID cell
 
 void DrawRowHost(ImGuiTestContext*) {
     AppController* app = SmatchetActiveUiTestAppController();
     if (!s_drawRowHost || app == nullptr) {
         return;
     }
-    std::vector<TicketGridColumn> cols(2);
+    std::vector<TicketGridColumn> cols(s_rowHostDescription ? 3 : 2);
     cols[0].ColumnKind = TicketGridColumn::Kind::Id;
     cols[0].FieldId = "id";
     cols[1].ColumnKind = TicketGridColumn::Kind::FieldValue;
     cols[1].FieldId = "summary";
+    if (s_rowHostDescription) {
+        cols[2].ColumnKind = TicketGridColumn::Kind::FieldValue;
+        cols[2].FieldId = "description";
+    }
     ImGui::SetNextWindowSize(ImVec2(900.0f, 400.0f), ImGuiCond_Appearing);
     if (ImGui::Begin(kRowHost, nullptr, ImGuiWindowFlags_NoSavedSettings)) {
         if (ImGui::BeginTable("row_host", static_cast<int>(cols.size()), ImGuiTableFlags_Borders)) {
@@ -1252,6 +1257,40 @@ void RegisterDropZoneIsTheVisibleRow(ImGuiTestEngine* engine) {
     };
 }
 
+// The drop zone is as tall as the row's tallest cell: the description box reaches well below the ID cell's last button.
+// A drop only reaches zones drawn inside the app's frame, so this case reads the zone the row registered instead.
+void RegisterDropZoneIsTheWholeRowHeight(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AttachmentDraftRow", "Drop_ZoneIsTheWholeRowHeight");
+    t->GuiFunc = DrawRowHost;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        RowFixture row(ctx);
+        if (!row.Ready()) {
+            return;
+        }
+        ClearRow(row.App());
+        s_rowHostDescription = true;
+        if (OpenRow(ctx, "Tall row")) {
+            ctx->Yield(2);
+            ctx->SetRef(kRowHost);
+            const ImGuiTable* table = ImGui::TableFindByID(ctx->GetID("row_host"));
+            const ImGuiTestItemInfo add = ctx->ItemInfo("**/Add attachment...", ImGuiTestOpFlags_NoError);
+            float minY = 0.0f;
+            float maxY = 0.0f;
+            const bool registered = NewIssueRowDropZoneForTests(minY, maxY);
+            IM_CHECK_NO_RET(table != nullptr && add.ID != 0 && registered);
+            if (table != nullptr && add.ID != 0 && registered) {
+                // The row's bottom, once the table closed it, is the description box's foot.
+                const float rowBottom = table->OuterRect.Max.y;
+                IM_CHECK_GT_NO_RET(rowBottom, add.RectFull.Max.y + ImGui::GetFrameHeightWithSpacing());
+                IM_CHECK_LE_NO_RET(minY, add.RectFull.Min.y);
+                IM_CHECK_GE_NO_RET(maxY, rowBottom - 1.0f);
+            }
+        }
+        s_rowHostDescription = false;
+        CloseRow(ctx, row.App());
+    };
+}
+
 // True when `s` is whole UTF-8 sequences: no lead byte without its continuation bytes, no stray continuation byte.
 bool WholeUtf8(const std::string& s) {
     std::size_t i = 0;
@@ -1324,4 +1363,5 @@ extern "C" void SmatchetRegisterAttachmentDraftRowTests(ImGuiTestEngine* engine)
     RegisterPickerAddsChip(engine);
     RegisterContextMenuPicker(engine);
     RegisterDropZoneIsTheVisibleRow(engine);
+    RegisterDropZoneIsTheWholeRowHeight(engine);
 }

@@ -628,17 +628,24 @@ std::unordered_set<std::string> BuildDraftRequiredFieldIds(AppController& app, c
     return requiredIds;
 }
 
-// The draft row's drop zone: the table's horizontal extent by the ID cell's height (the row's tallest cell), clipped to
-// what the table shows, so a row scrolled under the header takes no drop aimed elsewhere. Call right after the ID
-// cell's EndGroup, so the last item is that cell.
+ImRect s_lastDropZone;
+bool s_lastDropZoneSet = false;
+
+// The draft row's drop zone: the table's width by the whole row's height (the description box is taller than the ID
+// cell), clipped to what the table shows, so a row scrolled under the header takes no drop aimed elsewhere. Call after
+// the row's last cell, while the row is still open: the table has not yet folded that cell into RowPosY2, so the
+// window's furthest cursor gives the bottom.
 void HandleDraftRowDrop(AppController& app, const UiDrawSession& d) {
-    ImRect zone(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
     const ImGuiTable* table = ImGui::GetCurrentTable();
-    if (table != nullptr) {
-        zone.Min.x = table->OuterRect.Min.x;
-        zone.Max.x = table->OuterRect.Max.x;
-        zone.ClipWithFull(table->BgClipRect); // below the frozen header row once rows scroll under it
+    const ImGuiWindow* window = ImGui::GetCurrentWindowRead();
+    if (table == nullptr || window == nullptr) {
+        return;
     }
+    const float bottom = std::max(table->RowPosY2, window->DC.CursorMaxPos.y + table->RowCellPaddingY);
+    ImRect zone(table->OuterRect.Min.x, table->RowPosY1, table->OuterRect.Max.x, bottom);
+    zone.ClipWithFull(table->BgClipRect); // below the frozen header row once rows scroll under it
+    s_lastDropZone = zone;
+    s_lastDropZoneSet = true;
     if (zone.IsInverted()) {
         return;
     }
@@ -768,7 +775,6 @@ void DrawDraftIdColumnCell(AppController& app, UiDrawSession& d) {
     smatchet::ui::DrawChipStrip("##newissueattstrip", app, s_rowChips, d.newIssueDraft.StagedAttachments, disabled);
 
     ImGui::EndGroup();
-    HandleDraftRowDrop(app, d);
     if (d.newIssueScrollDraftRowIntoViewPending) {
         // Anchor scroll to ID column (tall); end-of-row cursor is last column (short).
         ImGui::SetScrollHereY(1.0f);
@@ -1113,6 +1119,12 @@ bool KeepNewIssueRowDraftOnClose(const UiDrawSession& d) {
     return !s_rowDraftSynced.empty();
 }
 
+bool NewIssueRowDropZoneForTests(float& minY, float& maxY) {
+    minY = s_lastDropZone.Min.y;
+    maxY = s_lastDropZone.Max.y;
+    return s_lastDropZoneSet;
+}
+
 void ForgetNewIssueRowDraft() {
     ResetRowDraftKeep();
     // The row is closed and reopened in one call ("Open as draft"): what the old draft was preparing must not land in
@@ -1175,6 +1187,7 @@ void RenderNewIssueDraftRow(AppController& app, UiDrawSession& d, const std::vec
 
         DrawDraftFieldColumnCell(app, d, catalog, cfg, column, missing, requiredIds);
     }
+    HandleDraftRowDrop(app, d);
 
     if (d.newIssueScrollDraftRowIntoViewPending) {
         // Pending scroll is handled after ID column EndGroup; if no Id column, clear stale flag.
