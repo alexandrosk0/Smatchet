@@ -716,6 +716,89 @@ static void RegisterCtrlTabHeld(ImGuiTestEngine* engine) {
     };
 }
 
+// ---------------------------------------------------------------------------
+// GridPanes / CloseAgain — Ctrl+W repeatedly: after each close the focused pane is the tab on screen and
+// holds the keyboard, so the next Ctrl+W closes what the user sees.
+// ---------------------------------------------------------------------------
+static bool PaneTabShown(const std::string& paneId) {
+    const GridPane* pane = FindGridPaneById(g_ui.gridPanes, paneId);
+    if (pane == nullptr) {
+        return false;
+    }
+    const ImGuiWindow* window = ImGui::FindWindowByName(pane->cachedWindowName.c_str());
+    return window != nullptr && window->Active && (!window->DockIsActive || window->DockTabIsVisible);
+}
+
+static std::string DescribePanes() {
+    std::string out = "focused=" + g_ui.focusedPaneId + " keyboard=" + g_ui.lastPaneFocusReport;
+    out += std::string(" nav=") + (GImGui->NavWindow != nullptr ? GImGui->NavWindow->Name : "-") + " panes:";
+    for (const GridPane& pane : g_ui.gridPanes) {
+        out += " " + pane.id + (PaneTabShown(pane.id) ? "(shown)" : "");
+    }
+    return out;
+}
+
+// Presses Ctrl+W and checks that one pane went, and that the pane now focused is on screen with the keyboard.
+static bool CloseFocusedTabByKey(ImGuiTestContext* ctx) {
+    const std::size_t before = g_ui.gridPanes.size();
+    const std::string closing = g_ui.focusedPaneId;
+    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_W);
+    const bool closed = YieldUntil(ctx, [&] { return g_ui.gridPanes.size() == before - 1; }, 30);
+    ctx->Yield(10);
+    ctx->LogInfo("after Ctrl+W on %s: %s", closing.c_str(), DescribePanes().c_str());
+    IM_CHECK_NO_RET(closed);
+    IM_CHECK_NO_RET(FindGridPaneById(g_ui.gridPanes, closing) == nullptr);
+    IM_CHECK_NO_RET(g_ui.lastPaneFocusReport == g_ui.focusedPaneId);
+    IM_CHECK_NO_RET(PaneTabShown(g_ui.focusedPaneId));
+    return closed;
+}
+
+// Opens tabs until there are `count`, waiting for focus to follow each new one.
+static bool OpenTabsByKey(ImGuiTestContext* ctx, std::size_t count) {
+    while (g_ui.gridPanes.size() < count) {
+        const std::size_t before = g_ui.gridPanes.size();
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_T);
+        if (!YieldUntil(ctx, [&] { return g_ui.gridPanes.size() == before + 1; })) {
+            return false;
+        }
+        const std::string added = g_ui.gridPanes.back().id;
+        if (!YieldUntilHeld(ctx, [&] { return g_ui.focusedPaneId == added; })) {
+            return false;
+        }
+        ctx->Yield(10);
+    }
+    return true;
+}
+
+static void RegisterCloseAgain(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "CloseAgain");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (BootSyncPrimaryLive(ctx) == nullptr) {
+            return;
+        }
+
+        // The last tab, then the one that takes its place.
+        IM_CHECK_NO_RET(OpenTabsByKey(ctx, 4));
+        CloseFocusedTabByKey(ctx);
+        CloseFocusedTabByKey(ctx);
+
+        // A tab in the middle.
+        IM_CHECK_NO_RET(OpenTabsByKey(ctx, 4));
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_2);
+        const std::string second = g_ui.gridPanes[1].id;
+        IM_CHECK_NO_RET(YieldUntilHeld(ctx, [&] { return g_ui.focusedPaneId == second; }));
+        ctx->Yield(10);
+        CloseFocusedTabByKey(ctx);
+        CloseFocusedTabByKey(ctx);
+
+        while (g_ui.gridPanes.size() > 1) { // teardown
+            g_ui.gridPanes.back().open = false;
+            ctx->Yield(3);
+        }
+        g_ui.closedPaneStack.clear();
+    };
+}
+
 extern "C" void SmatchetRegisterGridPaneWindowsTests(ImGuiTestEngine* engine) {
     RegisterGridPaneNewSplitFocusClose(engine);
     RegisterNonFocusedVisiblePaneSyncs(engine);
@@ -724,6 +807,7 @@ extern "C" void SmatchetRegisterGridPaneWindowsTests(ImGuiTestEngine* engine) {
     RegisterTabKeys(engine);
     RegisterPaneFocusById(engine);
     RegisterCtrlTabHeld(engine);
+    RegisterCloseAgain(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS
