@@ -137,6 +137,42 @@ TEST_CASE("Pane requests: closing the focused pane of three with no keyboard his
     CHECK(focusedPaneId == "main");
 }
 
+TEST_CASE("Pane requests: closing the focused pane focuses the one that had the keyboard before it") {
+    using SmatchetGridPaneWindows::detail::NotePaneKeyboard;
+    std::vector<GridPane> panes;
+    panes.push_back(MakePane("main", "Jira", "v_a"));
+    panes.push_back(MakePane("pane-2", "Jira", "v_b"));
+    panes.push_back(MakePane("pane-3", "Jira", "v_c"));
+    panes.push_back(MakePane("pane-4", "Jira", "v_d"));
+    NotePaneKeyboard(panes, "main");
+    NotePaneKeyboard(panes, "pane-3");
+    NotePaneKeyboard(panes, "pane-2");
+    NotePaneKeyboard(panes, "pane-2"); // held over frames: the order does not change
+    PaneAddRequest addRequest;
+    const std::unordered_map<std::string, ViewWorkspaceState> emptyBuckets;
+    std::string focusedPaneId = "pane-2";
+
+    panes[1].open = false;
+    SmatchetGridPaneWindows::detail::ApplyPaneAddAndCloseRequestsCore(panes, focusedPaneId, addRequest, emptyBuckets);
+    CHECK(focusedPaneId == "pane-3");
+
+    // Closing that one walks further back.
+    panes[1].open = false;
+    SmatchetGridPaneWindows::detail::ApplyPaneAddAndCloseRequestsCore(panes, focusedPaneId, addRequest, emptyBuckets);
+    CHECK(focusedPaneId == "main");
+}
+
+TEST_CASE("Pane requests: the keyboard order ignores an unknown pane id") {
+    std::vector<GridPane> panes;
+    panes.push_back(MakePane("main", "Jira", "v_a"));
+    panes.push_back(MakePane("pane-2", "Jira", "v_b"));
+
+    SmatchetGridPaneWindows::detail::NotePaneKeyboard(panes, "gone");
+
+    CHECK(panes[0].keyboardOrder == 0);
+    CHECK(panes[1].keyboardOrder == 0);
+}
+
 TEST_CASE("Pane cycling: NextPaneId / PrevPaneId wrap around the render order (Slice 4)") {
     std::vector<GridPane> panes;
     panes.push_back(MakePane("main", "Jira", "v_a"));

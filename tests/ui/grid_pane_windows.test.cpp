@@ -770,6 +770,79 @@ static bool OpenTabsByKey(ImGuiTestContext* ctx, std::size_t count) {
     return true;
 }
 
+// The Log was used before the tab: ImGui's own restore would hand the keyboard back to it.
+static void RegisterCloseAfterLog(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "CloseAfterLog");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (BootSyncPrimaryLive(ctx) == nullptr) {
+            return;
+        }
+        IM_CHECK_NO_RET(OpenTabsByKey(ctx, 3));
+        const bool logWasOpen = g_ui.showLogWindow;
+        g_ui.showLogWindow = true;
+        g_ui.requestLogFocus = true;
+        IM_CHECK_NO_RET(YieldUntilHeld(ctx, [&] { return g_ui.lastPaneFocusReport.empty(); }));
+        const ImGuiWindow* last = ImGui::FindWindowByName(g_ui.gridPanes.back().cachedWindowName.c_str());
+        IM_CHECK_NO_RET(last != nullptr);
+        if (last != nullptr) {
+            ctx->WindowFocus(last->ID);
+            IM_CHECK_NO_RET(YieldUntilHeld(ctx, [&] { return g_ui.lastPaneFocusReport == g_ui.gridPanes.back().id; }));
+            CloseFocusedTabByKey(ctx);
+            CloseFocusedTabByKey(ctx);
+        }
+        g_ui.showLogWindow = logWasOpen;
+        while (g_ui.gridPanes.size() > 1) { // teardown
+            g_ui.gridPanes.back().open = false;
+            ctx->Yield(3);
+        }
+        g_ui.closedPaneStack.clear();
+    };
+}
+
+// GridPanes / CloseKeepsLog — while the Log has the keyboard, Ctrl+W does nothing, and a tab closed some other way
+// (pane.close from a script or the CLI) takes nothing away from the Log.
+static void RegisterCloseKeepsLog(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "CloseKeepsLog");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (BootSyncPrimaryLive(ctx) == nullptr) {
+            return;
+        }
+        IM_CHECK_NO_RET(OpenTabsByKey(ctx, 3));
+        const bool logWasOpen = g_ui.showLogWindow;
+        g_ui.showLogWindow = true;
+        g_ui.requestLogFocus = true;
+        IM_CHECK_NO_RET(YieldUntilHeld(ctx, [&] { return g_ui.lastPaneFocusReport.empty(); }));
+        const ImGuiWindow* log = GImGui->NavWindow;
+
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_W);
+        ctx->Yield(5);
+        IM_CHECK_NO_RET(g_ui.gridPanes.size() == 3);
+
+        // A background tab, then the focused one.
+        const std::string background = g_ui.gridPanes[1].id;
+        for (const std::string& closing : {background, std::string()}) {
+            GridPane* pane = FindGridPaneById(g_ui.gridPanes, closing.empty() ? g_ui.focusedPaneId : closing);
+            IM_CHECK_NO_RET(pane != nullptr);
+            if (pane == nullptr) {
+                break;
+            }
+            const std::size_t before = g_ui.gridPanes.size();
+            pane->open = false;
+            IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return g_ui.gridPanes.size() == before - 1; }));
+            ctx->Yield(10);
+            ctx->LogInfo("after closing: %s", DescribePanes().c_str());
+            IM_CHECK_NO_RET(GImGui->NavWindow == log);
+            IM_CHECK_NO_RET(g_ui.lastPaneFocusReport.empty());
+        }
+        g_ui.showLogWindow = logWasOpen;
+        while (g_ui.gridPanes.size() > 1) { // teardown, also after a failed close above
+            g_ui.gridPanes.back().open = false;
+            ctx->Yield(3);
+        }
+        g_ui.closedPaneStack.clear();
+    };
+}
+
 static void RegisterCloseAgain(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "CloseAgain");
     t->TestFunc = [](ImGuiTestContext* ctx) {
@@ -799,6 +872,33 @@ static void RegisterCloseAgain(ImGuiTestEngine* engine) {
     };
 }
 
+// ---------------------------------------------------------------------------
+// GridPanes / AddReplacesLatch — a click on "+" does not inherit the label of a pane.reopen armed in the same frame.
+// ---------------------------------------------------------------------------
+static void RegisterAddReplacesLatch(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "AddReplacesLatch");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (BootSyncPrimaryLive(ctx) == nullptr) {
+            return;
+        }
+        ctx->SetRef(kPrimary);
+        // What a reopen leaves behind until the host applies it. No sourceId, so the host does not consume it.
+        g_ui.paneAddRequest.targetTitle = "Reopened label";
+        ctx->ItemClick("+##PaneAdd");
+        const bool added = YieldUntil(ctx, [&] { return g_ui.gridPanes.size() == 2; });
+        IM_CHECK_NO_RET(added);
+        if (!added) {
+            g_ui.paneAddRequest = PaneAddRequest(); // a label left armed would reach the next test's pane
+            return;
+        }
+        IM_CHECK_NO_RET(g_ui.gridPanes[1].title != "Reopened label");
+        IM_CHECK_NO_RET(!g_ui.gridPanes[1].titleOverridden);
+
+        g_ui.gridPanes.back().open = false; // teardown
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return g_ui.gridPanes.size() == 1; }));
+    };
+}
+
 extern "C" void SmatchetRegisterGridPaneWindowsTests(ImGuiTestEngine* engine) {
     RegisterGridPaneNewSplitFocusClose(engine);
     RegisterNonFocusedVisiblePaneSyncs(engine);
@@ -808,6 +908,9 @@ extern "C" void SmatchetRegisterGridPaneWindowsTests(ImGuiTestEngine* engine) {
     RegisterPaneFocusById(engine);
     RegisterCtrlTabHeld(engine);
     RegisterCloseAgain(engine);
+    RegisterCloseAfterLog(engine);
+    RegisterCloseKeepsLog(engine);
+    RegisterAddReplacesLatch(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS
