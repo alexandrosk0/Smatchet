@@ -158,3 +158,24 @@ TEST_CASE("NormaliseTrackerSiteFields — values already in plain form and empty
     CHECK(empty.Domain.empty());
     CHECK(empty.GitHubBaseUrl.empty());
 }
+
+TEST_CASE("ForgetWithheldTokensReplaced — only an entered token ends the withheld state of its own field") {
+    using SmatchetPreferencesUiDetail::ForgetWithheldTokensReplaced;
+    TrackerConfig cfg;
+    cfg.ApiTokenWithheld = true;
+    cfg.PlaneApiKeyWithheld = true;
+    ForgetWithheldTokensReplaced(cfg); // both fields empty
+    CHECK(cfg.ApiTokenWithheld);
+    CHECK(cfg.PlaneApiKeyWithheld);
+
+    cfg.ApiToken = "new";
+    ForgetWithheldTokensReplaced(cfg);
+    CHECK_FALSE(cfg.ApiTokenWithheld);
+    CHECK(cfg.PlaneApiKeyWithheld);
+
+    cfg.ApiToken.clear(); // removed again: it stays removed
+    cfg.PlaneApiKey = "new";
+    ForgetWithheldTokensReplaced(cfg);
+    CHECK_FALSE(cfg.ApiTokenWithheld);
+    CHECK_FALSE(cfg.PlaneApiKeyWithheld);
+}

@@ -70,6 +70,7 @@ class CommandContractSweepScenario : public IScenario {
         CommandContext automationCtx;
         automationCtx.ScenarioHost = &app;
         automationCtx.Source = CommandSource::Mcp; // automation posture: audit-logged, no confirm bypass
+        automationCtx.McpLuaAllowed = true;        // so the Lua commands reach the confirm gate this sweep probes
 
         int checked = 0;
         int skippedNoProbe = 0;

@@ -551,6 +551,28 @@ void SaveUnrelatedChange(TrackerConfig& liveConfig) {
     ConfigManager::InvalidateCache();
 }
 
+// Logs at Info for a test, then empties the log and restores the level.
+struct InfoLogScope {
+    InfoLogScope() { Logger::Instance().SetMinLevel(LogLevel::Info); }
+    ~InfoLogScope() {
+        Logger::Instance().Clear();
+        Logger::Instance().SetMinLevel(Saved);
+    }
+    InfoLogScope(const InfoLogScope&) = delete;
+    InfoLogScope& operator=(const InfoLogScope&) = delete;
+    const LogLevel Saved = Logger::Instance().GetMinLevel();
+};
+
+std::vector<std::string> WarningsContaining(const std::string& text) {
+    std::vector<std::string> out;
+    for (const LogEntry& entry : Logger::Instance().GetEntriesSnapshot()) {
+        if (entry.level == LogLevel::Warn && entry.message.find(text) != std::string::npos) {
+            out.push_back(entry.message);
+        }
+    }
+    return out;
+}
+
 // The value of an allowlisted key as the file holds it.
 nlohmann::json FileValue(const std::string& jsonKey) { return ConfigManager::LoadMergedConfigJson()[jsonKey]; }
 
@@ -1838,7 +1860,8 @@ TEST_CASE("config.set survives the UI's next whole-config save for every allowli
                 reg.Dispatch("config.set", {{"key", key}, {"value", value}},
                              AutomationCtx(/*confirmed*/ key == "readOnlyMode" || key == "logMinLevel" ||
                                            key == "logTrackerHttpBodies" || key == "mcpAllowRemote" ||
-                                           key == "mcpAllowLuaExecution"));
+                                           key == "mcpAllowLuaExecution" || key == "domain" || key == "planeUrl" ||
+                                           key == "trackerType"));
             REQUIRE(set.Ok);
             const nlohmann::json expected = (*set.Data)["value"];
 
@@ -1939,7 +1962,9 @@ TEST_CASE("config.set of a restart key keeps the running value for this process'
     LiveConfigRig rig;
     CommandRegistry reg;
     smatchet::cmd::RegisterConfigCommands(reg, rig.Live());
-    REQUIRE(reg.Dispatch("config.set", {{"key", "domain"}, {"value", "new.atlassian.net"}}, AutomationCtx()).Ok);
+    REQUIRE(reg.Dispatch("config.set", {{"key", "domain"}, {"value", "new.atlassian.net"}},
+                         AutomationCtx(/*confirmed*/ true))
+                .Ok);
 
     // A tracker call loads the config per request: it must not reach the new site from the old site's grid.
     CHECK(ConfigManager::Load().Domain == "old.atlassian.net");
@@ -1989,7 +2014,9 @@ TEST_CASE("config.set domain keeps the first Jira site's new host while an extra
     REQUIRE(rig.Config.Domain == "second.atlassian.net");
     CommandRegistry reg;
     smatchet::cmd::RegisterConfigCommands(reg, rig.Live());
-    REQUIRE(reg.Dispatch("config.set", {{"key", "domain"}, {"value", "new.atlassian.net"}}, AutomationCtx()).Ok);
+    REQUIRE(reg.Dispatch("config.set", {{"key", "domain"}, {"value", "new.atlassian.net"}},
+                         AutomationCtx(/*confirmed*/ true))
+                .Ok);
     SaveUnrelatedChange(rig.Config);
     CHECK(FileValue("domain") == "new.atlassian.net");
     CHECK(ConfigManager::Load().Domain == "second.atlassian.net");
@@ -2102,22 +2129,9 @@ TEST_CASE("config.set logs a warning naming who turned the MCP LAN bind or run_l
     LiveConfigRig rig;
     CommandRegistry reg;
     smatchet::cmd::RegisterConfigCommands(reg, rig.Live());
-    struct MinLevelRestore {
-        const LogLevel Saved = Logger::Instance().GetMinLevel();
-        ~MinLevelRestore() { Logger::Instance().SetMinLevel(Saved); }
-    } restore;
-    Logger::Instance().SetMinLevel(LogLevel::Info);
+    const InfoLogScope logScope;
     // The warnings about a key turned on, one per saved change.
-    const auto warnings = []() {
-        std::vector<std::string> out;
-        for (const LogEntry& entry : Logger::Instance().GetEntriesSnapshot()) {
-            if (entry.level == LogLevel::Warn &&
-                entry.message.find("turned on for the next start") != std::string::npos) {
-                out.push_back(entry.message);
-            }
-        }
-        return out;
-    };
+    const auto warnings = []() { return WarningsContaining("turned on for the next start"); };
 
     for (const std::string key : {"mcpAllowRemote", "mcpAllowLuaExecution"}) {
         CAPTURE(key);
@@ -2157,11 +2171,12 @@ TEST_CASE("config.set logs a warning naming who turned the MCP LAN bind or run_l
     Logger::Instance().Clear();
 }
 
-TEST_CASE("config.set of the tracker site or type from automation") {
+TEST_CASE("config.set of the tracker site or type needs a confirmation from automation, not from the palette") {
     smatchet_tests::TestEnvGuard env;
     LiveConfigRig rig;
     CommandRegistry reg;
     smatchet::cmd::RegisterConfigCommands(reg, rig.Live());
+    const InfoLogScope logScope;
     struct SiteKey {
         std::string Cmd;
         std::string Json;
@@ -2172,35 +2187,72 @@ TEST_CASE("config.set of the tracker site or type from automation") {
                                        {"trackerType", "tracker_type", "Plane"}};
     for (const SiteKey& key : keys) {
         CAPTURE(key.Cmd);
-        for (const CommandSource source : {CommandSource::Cli, CommandSource::Mcp, CommandSource::Lua}) {
-            CommandContext ctx = AutomationCtx();
+        const nlohmann::json args = {{"key", key.Cmd}, {"value", key.Value}};
+        const nlohmann::json original = FileValue(key.Json);
+        const auto set = [&](CommandContext ctx, CommandSource source) {
             ctx.Source = source;
-            CHECK(reg.Dispatch("config.set", {{"key", key.Cmd}, {"value", key.Value}}, ctx).Ok);
-            CHECK(FileValue(key.Json) == key.Value);
+            Logger::Instance().Clear();
+            return reg.Dispatch("config.set", args, ctx);
+        };
+        const std::vector<std::pair<CommandSource, std::string>> automation = {
+            {CommandSource::Cli, "source=cli"}, {CommandSource::Mcp, "source=mcp"}, {CommandSource::Lua, "source=lua"}};
+        const auto warnings = [&key]() { return WarningsContaining("config.set: '" + key.Cmd + "' changed"); };
+        for (const std::pair<CommandSource, std::string>& source : automation) {
+            CAPTURE(source.second);
+            const CommandResult refused = set(AutomationCtx(), source.first);
+            REQUIRE_FALSE(refused.Ok);
+            CHECK(refused.Error.Code == ErrorCode::ConfirmRequired);
+            CHECK(set(AutomationCtx(/*confirmed*/ false, /*dryRun*/ true), source.first).Ok);
+            CHECK(FileValue(key.Json) == original); // neither wrote anything
+            CHECK(warnings().empty());
         }
+        for (const std::pair<CommandSource, std::string>& source : automation) {
+            CAPTURE(source.second);
+            REQUIRE(set(AutomationCtx(/*confirmed*/ true), source.first).Ok);
+            CHECK(FileValue(key.Json) == key.Value);
+            const std::vector<std::string> logged = warnings();
+            REQUIRE(logged.size() == 1u);
+            CHECK(logged[0].find(source.second) != std::string::npos);
+        }
+        CHECK(set(AutomationCtx(), CommandSource::Palette).Ok); // the user at the keyboard
     }
 }
 
-TEST_CASE("the stored token at the next start after config.set changed the site") {
+TEST_CASE("config.set of the site leaves the stored token out of the next start until it is entered again") {
     smatchet_tests::TestEnvGuard env;
-    ConfigManager::Update([](TrackerConfig& cfg) {
-        cfg.Domain = "old.atlassian.net";
-        cfg.ApiToken = "jira-token";
-        cfg.PlaneUrl = "https://api.plane.so";
-        cfg.PlaneApiKey = "plane-key";
-    });
-    LiveConfigRig rig;
-    CommandRegistry reg;
-    smatchet::cmd::RegisterConfigCommands(reg, rig.Live());
-    const CommandContext confirmed = AutomationCtx(/*confirmed*/ true);
-    REQUIRE(reg.Dispatch("config.set", {{"key", "domain"}, {"value", "new.example.com"}}, confirmed).Ok);
-    REQUIRE(reg.Dispatch("config.set", {{"key", "planeUrl"}, {"value", "https://new.example.com"}}, confirmed).Ok);
+    struct Backend {
+        std::string Cmd;
+        std::string TrackerConfig::*Url;
+        std::string TrackerConfig::*Token;
+        std::string Site;
+    };
+    const std::vector<Backend> backends = {
+        {"domain", &TrackerConfig::Domain, &TrackerConfig::ApiToken, "https://old.example.com"},
+        {"planeUrl", &TrackerConfig::PlaneUrl, &TrackerConfig::PlaneApiKey, "https://api.plane.so"}};
+    for (const Backend& b : backends) {
+        CAPTURE(b.Cmd);
+        ConfigManager::Update([&b](TrackerConfig& cfg) {
+            cfg.*b.Url = b.Site;
+            cfg.*b.Token = "stored-token";
+        });
+        LiveConfigRig rig;
+        CommandRegistry reg;
+        smatchet::cmd::RegisterConfigCommands(reg, rig.Live());
+        const auto setSite = [&](const std::string& site) {
+            REQUIRE(
+                reg.Dispatch("config.set", {{"key", b.Cmd}, {"value", site}}, AutomationCtx(/*confirmed*/ true)).Ok);
+        };
+        setSite("https://new.example.com");
 
-    const TrackerConfig next = ConfigManager::LoadSaved(); // what the next start loads
-    CHECK(next.Domain == "new.example.com");
-    CHECK(next.ApiToken == "jira-token");
-    CHECK(next.PlaneUrl == "https://new.example.com");
-    CHECK(next.PlaneApiKey == "plane-key");
+        CHECK(ConfigManager::Load().*b.Token == "stored-token"); // the running app still talks to the old site
+        CHECK((ConfigManager::LoadSaved().*b.Token).empty());    // what the next start loads
+        SaveUnrelatedChange(rig.Config);                         // a whole-config save does not move the token over
+        CHECK((ConfigManager::LoadSaved().*b.Token).empty());
+        CHECK(ConfigManager::LoadSaved().*b.Url == "https://new.example.com");
+
+        setSite(b.Site); // the token was kept, not deleted
+        CHECK(ConfigManager::LoadSaved().*b.Token == "stored-token");
+    }
 }
 
 TEST_CASE("a pending restart key keeps its running value when the save that would settle it fails") {
@@ -2429,7 +2481,9 @@ TEST_CASE("new credentials saved in Preferences for the current site never go to
     LiveConfigRig rig;
     CommandRegistry reg;
     smatchet::cmd::RegisterConfigCommands(reg, rig.Live());
-    REQUIRE(reg.Dispatch("config.set", {{"key", "domain"}, {"value", "other.example.com"}}, AutomationCtx()).Ok);
+    REQUIRE(reg.Dispatch("config.set", {{"key", "domain"}, {"value", "other.example.com"}},
+                         AutomationCtx(/*confirmed*/ true))
+                .Ok);
 
     rig.Config.ApiToken = "rotated-token"; // Save & Sync for the site Preferences shows
     ConfigManager::ChooseConfigKeys(rig.Config,
@@ -2452,7 +2506,9 @@ TEST_CASE("a site chosen in Preferences reaches loads only with the credentials 
     smatchet::cmd::RegisterConfigCommands(reg, rig.Live());
     SUBCASE("no command waits for the restart") {}
     SUBCASE("a command left another site waiting for the restart") {
-        REQUIRE(reg.Dispatch("config.set", {{"key", "domain"}, {"value", "other.example.com"}}, AutomationCtx()).Ok);
+        REQUIRE(reg.Dispatch("config.set", {{"key", "domain"}, {"value", "other.example.com"}},
+                             AutomationCtx(/*confirmed*/ true))
+                    .Ok);
     }
     rig.Config.Domain = "new.atlassian.net"; // Save & Sync, its debounced save not written yet
     rig.Config.ApiToken = "new-token";
@@ -2464,7 +2520,9 @@ TEST_CASE("a site chosen in Preferences reaches loads only with the credentials 
     // A command writing the chosen site itself, before that save, does not publish it early either, nor does a retry.
     for (int attempt = 0; attempt < 2; ++attempt) {
         CAPTURE(attempt);
-        REQUIRE(reg.Dispatch("config.set", {{"key", "domain"}, {"value", "new.atlassian.net"}}, AutomationCtx()).Ok);
+        REQUIRE(reg.Dispatch("config.set", {{"key", "domain"}, {"value", "new.atlassian.net"}},
+                             AutomationCtx(/*confirmed*/ true))
+                    .Ok);
         CHECK(ConfigManager::Load().Domain == "old.atlassian.net");
     }
     SaveUnrelatedChange(rig.Config);
@@ -2483,7 +2541,9 @@ TEST_CASE("a load during the save that settles a waiting site reads one side of 
     LiveConfigRig rig;
     CommandRegistry reg;
     smatchet::cmd::RegisterConfigCommands(reg, rig.Live());
-    REQUIRE(reg.Dispatch("config.set", {{"key", "domain"}, {"value", "other.example.com"}}, AutomationCtx()).Ok);
+    REQUIRE(reg.Dispatch("config.set", {{"key", "domain"}, {"value", "other.example.com"}},
+                         AutomationCtx(/*confirmed*/ true))
+                .Ok);
     rig.Config.Domain = "new.atlassian.net"; // Save & Sync
     rig.Config.ApiToken = "new-token";
     ConfigManager::ChooseConfigKeys(rig.Config,

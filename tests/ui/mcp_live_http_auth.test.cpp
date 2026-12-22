@@ -208,6 +208,7 @@ void RegisterLiveHttpAuthTest(ImGuiTestEngine* engine) {
             cfg.McpAuthToken = kTestToken;
             cfg.McpRequireTokenOnLoopback = true;
             cfg.McpAllowRemote = false; // loopback bind → Host/Origin gate armed
+            cfg.McpAllowLuaExecution = false;
             ConfigManager::Save(cfg);
         }
 
@@ -226,6 +227,15 @@ void RegisterLiveHttpAuthTest(ImGuiTestEngine* engine) {
             IM_CHECK(httpRes.error() == httplib::Error::Success);
             IM_CHECK_EQ(httpRes->status, 200);
             IM_CHECK(httpRes->body.find("tools") != std::string::npos);
+            // Lua execution is off: nothing that evaluates Lua is offered, and a call by name is refused.
+            IM_CHECK(httpRes->body.find(R"("name":"debug.lua_)") == std::string::npos);
+            IM_CHECK(httpRes->body.find(R"("name":"run_lua")") == std::string::npos);
+            httpRes = cli.Post("/mcp/tools/call", h,
+                               R"({"name":"debug.lua_eval","arguments":{"code":"return 1","__confirm":true}})",
+                               "application/json");
+            IM_CHECK(httpRes.error() == httplib::Error::Success);
+            IM_CHECK_EQ(httpRes->status, 200);
+            IM_CHECK(httpRes->body.find("mcpAllowLuaExecution") != std::string::npos);
         }
 
         // 2. No token → 401 + WWW-Authenticate challenge.

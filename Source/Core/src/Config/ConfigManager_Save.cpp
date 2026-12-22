@@ -850,7 +850,12 @@ bool ConfigManager::SetConfigKey(const std::string& jsonKey, const nlohmann::jso
     }
     // A snapshot queued since the drain above is newer than `stale`; taking it here would let it settle the key
     // before this write, so it waits for the worker.
-    if (!UpdateConfigJsonLocked([&](nlohmann::json& j) { j[jsonKey] = value; }, /*takePending=*/false)) {
+    if (!UpdateConfigJsonLocked(
+            [&](nlohmann::json& j) {
+                smatchet::config_detail::RecordSecretSiteBeforeChange(j, jsonKey);
+                j[jsonKey] = value;
+            },
+            /*takePending=*/false)) {
         return false;
     }
     if (running) {

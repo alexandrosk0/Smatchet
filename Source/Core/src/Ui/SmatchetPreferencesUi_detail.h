@@ -177,6 +177,13 @@ inline void TrimTrackerCredentialFields(TrackerConfig& cfg) {
     }
 }
 
+/// A token entered here replaces the one a changed site left unused (TrackerConfig::ApiTokenWithheld), so a later save
+/// must not bring that one back. An empty field leaves it stored. Runs after the trim above.
+inline void ForgetWithheldTokensReplaced(TrackerConfig& cfg) {
+    cfg.ApiTokenWithheld = cfg.ApiTokenWithheld && cfg.ApiToken.empty();
+    cfg.PlaneApiKeyWithheld = cfg.PlaneApiKeyWithheld && cfg.PlaneApiKey.empty();
+}
+
 /// Audit #80 — what the user pasted into a site field, read the tolerant way: a Jira board URL becomes its host,
 /// a Plane app URL its API base plus the workspace, a GitHub repository URL the API base plus owner and repo.
 /// Runs after TrimTrackerCredentialFields on save, so a value the user never left the field to rewrite is
