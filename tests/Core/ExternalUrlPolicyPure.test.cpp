@@ -3,9 +3,16 @@
 #include <doctest/doctest.h>
 
 #include <cstddef>
+#include <fstream>
+#include <iterator>
 #include <string>
 
 namespace {
+
+std::string ReadRepoFile(const char* relativePath) {
+    std::ifstream in(std::string(SMATCHET_TESTS_REPO_ROOT) + "/" + relativePath, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
 
 using smatchet::urlpolicy::CheckExternalUrl;
 using smatchet::urlpolicy::ExternalUrlVerdict;
@@ -133,6 +140,11 @@ TEST_CASE("ExternalUrlPolicy: ordinary web and mail links are allowed") {
         {"mailto:a@example.com?cc=b@example.com&subject=attach%20the%20log&body=see%20file",
          ExternalUrlVerdict::Allowed},
         {"mailto:a@example.com#attach=x", ExternalUrlVerdict::Allowed},
+        // Characters a launcher may misread are allowed by the policy.
+        {"https://example.com/a\"b?q=<x>|{y}^`z", ExternalUrlVerdict::Allowed},
+        // Format characters outside the host cannot disguise where a link goes.
+        {"https://example.com/\xD9\x85\xDB\x8C\xE2\x80\x8C\xD8\xAE", ExternalUrlVerdict::Allowed}, // ZWNJ in a path
+        {"https://example.com/?q=\xE2\x80\x8F#\xE2\x80\x8B", ExternalUrlVerdict::Allowed},
     };
     CheckTable(rows, sizeof(rows) / sizeof(rows[0]));
 }
@@ -161,4 +173,15 @@ TEST_CASE("ExternalUrlPolicy: every verdict has a stable name") {
     for (const ExternalUrlVerdict v : all) {
         CHECK(std::string(ExternalUrlVerdictName(v)) != "unknown");
     }
+}
+
+// The Unreal plugin compiles a committed copy of the header, refreshed only when the DX12 libs are
+// packaged. A policy change that forgets it would leave the plugin on the older, looser check.
+TEST_CASE("ExternalUrlPolicy: the Unreal plugin's copy of the header matches the Core one") {
+    const std::string core = ReadRepoFile("Source/Core/include/ExternalUrlPolicyPure.h");
+    const std::string plugin =
+        ReadRepoFile("Source/UnrealPlugins/SmatchetImGuiPlugin/ThirdParty/Smatchet/include/ExternalUrlPolicyPure.h");
+    REQUIRE_FALSE(core.empty());
+    const bool same = core == plugin;
+    CHECK_MESSAGE(same, "copy Source/Core/include/ExternalUrlPolicyPure.h over the plugin's ThirdParty copy");
 }
