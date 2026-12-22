@@ -33,31 +33,18 @@
 
 namespace SmatchetProjectPicker {
 
-void ResolveBackendKindAndEndpoint(const TrackerConfig& cfg, std::string& outBackendKind, std::string& outEndpoint) {
-    // The pair the snapshot cache indexes each catalog under, so the list shows this tracker's projects.
-    FieldCatalogCache::FieldCatalogIndexIdentity id = FieldCatalogCache::BuildFieldCatalogIndexIdentity(cfg);
-    outBackendKind = std::move(id.backend);
-    outEndpoint = std::move(id.endpoint);
-}
-
 namespace {
 
-// What the popup lists of the tracker's project list this frame.
-struct ProjectListView {
-    std::vector<RemoteProject> Projects; // live or saved rows; empty while there is nothing to show
-    smatchet::offline::DataFreshness Freshness = smatchet::offline::DataFreshness::Fresh;
-};
-
 // Above the list: the freshness cue for the tracker's project list, the error when there is nothing to
-// show, and Retry / Refresh. Returns the rows to list. Runs inside the active BeginCombo scope.
-ProjectListView DrawProjectListStatus(State& state, AppController& app) {
-    ProjectListView view;
+// show, and Retry / Refresh. Returns how fresh the list is. Runs inside the active BeginCombo scope.
+smatchet::offline::DataFreshness DrawProjectListStatus(State& state, AppController& app) {
+    bool haveProjects = false;
     std::string fetchError;
     bool failed = false;
     bool fromSaved = false;
     {
         std::lock_guard<std::mutex> lk(state.fetchMutex);
-        view.Projects = state.fetchedAll;
+        haveProjects = !state.fetchedAll.Get().empty();
         fetchError = state.fetchError;
         failed = state.fetchFailed;
         fromSaved = state.fetchFromSaved;
@@ -65,16 +52,16 @@ ProjectListView DrawProjectListStatus(State& state, AppController& app) {
     const bool inFlight = state.fetchInFlight.load();
     const bool done = state.fetchDone.load();
     smatchet::offline::FreshnessInputs in;
-    in.HasCache = !view.Projects.empty() || fromSaved || (done && !failed);
+    in.HasCache = haveProjects || fromSaved || (done && !failed);
     in.Live = done && !failed && !fromSaved;
     in.InFlight = inFlight;
     in.LastAttemptFailed = failed;
     in.Connectivity = app.GetLastTrackerConnectivityState();
-    view.Freshness = smatchet::offline::ClassifyFreshness(in);
-    const bool showRows = smatchet::offline::ShouldRenderContent(view.Freshness);
+    const smatchet::offline::DataFreshness freshness = smatchet::offline::ClassifyFreshness(in);
+    const bool showRows = smatchet::offline::ShouldRenderContent(freshness);
     const float cursorBefore = ImGui::GetCursorPosY();
     // Pillar 6: saved or stale rows stay visible under the cue; the failure is its tooltip.
-    DataFreshnessCue::Draw(view.Freshness, fetchError.empty() ? nullptr : fetchError.c_str());
+    DataFreshnessCue::Draw(freshness, fetchError.empty() ? nullptr : fetchError.c_str());
     if (failed && !inFlight) {
         // P2-M11: with nothing to show, the error itself is the content — a bad or expired token
         // must never read as an empty project list. Retry re-kicks the load next frame.
@@ -99,81 +86,48 @@ ProjectListView DrawProjectListStatus(State& state, AppController& app) {
     if (ImGui::GetCursorPosY() != cursorBefore) {
         ImGui::Separator();
     }
-    if (!showRows) {
-        view.Projects.clear();
-    }
-    return view;
+    return freshness;
 }
 
-// One row of the popup: the key a pick stores and the text shown.
-struct ProjectRow {
-    std::string Key;
-    std::string Label;
-};
-
-// The rows of the popup: the tracker's projects, then the projects whose field catalog is saved on this
-// machine (the ones opened before) that the tracker's list does not hold, so those stay pickable
-// before the list loads and while offline.
-std::vector<ProjectRow> BuildProjectRows(State& state, const std::vector<RemoteProject>& projects,
-                                         const std::string& backendKind, const std::string& endpoint) {
-    std::vector<ProjectRow> rows;
-    rows.reserve(projects.size());
-    for (const auto& p : projects) {
-        ProjectRow row;
-        row.Key = detail::AllProjectKey(p, backendKind);
-        if (!detail::AllProjectPasses(row.Key, p, std::string())) {
-            continue;
-        }
-        row.Label = detail::MakeRowLabel(p, backendKind);
-        rows.push_back(std::move(row));
-    }
-    const std::size_t listed = rows.size();
-    std::lock_guard<std::mutex> lk(state.cachedMutex);
-    for (const auto& e : state.cached) { // at most the catalog cache's cap (16) small rows
-        if (!detail::RecentEntryPasses(e, backendKind, endpoint, std::string())) {
-            continue;
-        }
-        const bool known = std::any_of(rows.begin(), rows.begin() + static_cast<std::ptrdiff_t>(listed),
-                                       [&e](const ProjectRow& row) { return row.Key == e.projectKey; });
-        if (!known) {
-            rows.push_back(ProjectRow{e.projectKey, e.projectKey});
-        }
-    }
-    return rows;
+// The popup's rows for the tracker, valid until the next call.
+const std::vector<detail::ProjectRow>& RefreshProjectRows(State& state, bool showProjects) {
+    std::lock_guard<std::mutex> fetchLock(state.fetchMutex);
+    std::lock_guard<std::mutex> cachedLock(state.cachedMutex);
+    return state.rows.Rows(state.fetchedAll, state.cached, showProjects, state.identity);
 }
 
 // Before any pick is recorded for a tracker (first run of a build with recent picks, or a new
 // connection), its Recent section starts from the projects whose catalog is saved on this machine,
 // the ones opened before, most recently used first. Looked at once per scope, when the tracker's
 // project list and the saved-catalog read are both here; the dropdown reads its recents when it opens,
-// so the section shows from the next open. Only projects in `projects`, the focused tracker's own list,
-// are taken: the scope is that tracker's, while the saved catalogs are matched on the form's connection,
-// and in a split over two trackers those can differ.
-void SeedRecentsFromSavedCatalogs(State& state, const std::string& backendKey,
-                                  const std::vector<RemoteProject>& projects, const std::string& backendKind,
-                                  const std::string& endpoint) {
-    if (backendKey.empty() || projects.empty()) {
-        return; // no tracker yet, or its list is not here yet
+// so the section shows from the next open. Only projects in the tracker's own list are taken: a saved
+// catalog can outlive its project.
+void SeedRecentsFromSavedCatalogs(State& state, const std::string& backendKey) {
+    if (backendKey.empty()) {
+        return; // no tracker yet
     }
     const std::string scope = smatchet::recents::MakeScopeKey(backendKey, "project");
     if (state.recentsSeedScope == scope) {
         return;
     }
     std::vector<FieldCatalogCache::CachedProjectEntry> saved;
+    std::vector<std::string> listed;
     {
-        std::lock_guard<std::mutex> lk(state.cachedMutex);
-        if (!state.cachedLoaded) {
+        // Checked before anything is copied: this runs on every open frame until both lists are here.
+        std::lock_guard<std::mutex> fetchLock(state.fetchMutex);
+        std::lock_guard<std::mutex> cachedLock(state.cachedMutex);
+        const std::vector<RemoteProject>& projects = state.fetchedAll.Get();
+        if (projects.empty() || !state.cachedLoaded) {
             return;
         }
-        saved = state.cached; // at most the catalog cache's cap (16)
+        saved = state.cached.Get(); // at most the catalog cache's cap (16)
+        listed.reserve(projects.size());
+        for (const auto& p : projects) {
+            listed.push_back(detail::AllProjectKey(p, state.identity.backend));
+        }
     }
-    std::vector<std::string> listed;
-    listed.reserve(projects.size());
-    for (const auto& p : projects) {
-        listed.push_back(detail::AllProjectKey(p, backendKind));
-    }
-    const std::vector<std::string> keys =
-        detail::RecentSeedKeys(std::move(saved), backendKind, endpoint, listed, smatchet::recents::kMaxPerScope);
+    const std::vector<std::string> keys = detail::RecentSeedKeys(
+        std::move(saved), state.identity.backend, state.identity.endpoint, listed, smatchet::recents::kMaxPerScope);
     state.recentsSeedScope = scope;
     if (keys.empty() || !smatchet::recents::SharedGet(scope).empty()) {
         return;
@@ -196,7 +150,7 @@ void StartAllProjectsFetch(State& state, AppController& app) {
             // projects under another. A load still running for the old tracker is superseded (the
             // generation bump discards its result) and the focused tracker's list loads now.
             ++state.fetchGeneration;
-            state.fetchedAll.clear();
+            state.fetchedAll.Set({});
             state.fetchError.clear();
             state.fetchFailed = false;
             state.fetchFromSaved = false;
@@ -251,8 +205,8 @@ void StartAllProjectsFetch(State& state, AppController& app) {
             }
             // A failed retry with nothing saved keeps the rows already shown (now marked stale):
             // a failure never wipes a list the user has.
-            if (!outcome.Failed || outcome.FromSaved || statePtr->fetchedAll.empty()) {
-                statePtr->fetchedAll = std::move(outcome.Projects);
+            if (!outcome.Failed || outcome.FromSaved || statePtr->fetchedAll.Get().empty()) {
+                statePtr->fetchedAll.Set(std::move(outcome.Projects));
                 // A list served from the lookup lifetime is a saved copy too: it never reads as live.
                 statePtr->fetchFromSaved = smatchet::projects::IsSavedProjectCopy(outcome);
             }
@@ -287,7 +241,7 @@ void StartCachedProjectsLoad(State& state, AppController& app) {
             if (statePtr->cachedGeneration != generation) {
                 return; // a newer read (the popup reopened) owns the rows
             }
-            statePtr->cached = std::move(rows);
+            statePtr->cached.Set(std::move(rows));
             statePtr->cachedLoaded = true;
         });
     } catch (const std::exception& ex) {
@@ -296,8 +250,7 @@ void StartCachedProjectsLoad(State& state, AppController& app) {
     }
 }
 
-bool Draw(const char* idScope, State& state, AppController& app, const std::string& backendKind,
-          const std::string& endpoint, std::string& selectedKey) {
+bool Draw(const char* idScope, State& state, AppController& app, const TrackerConfig& cfg, std::string& selectedKey) {
     ImGui::PushID(idScope);
     bool changed = false;
 
@@ -305,14 +258,22 @@ bool Draw(const char* idScope, State& state, AppController& app, const std::stri
     const std::string preview = selectedKey.empty() ? std::string(placeholder) : selectedKey;
 
     if (ImGui::BeginCombo("##projectpicker", preview.c_str(), ImGuiComboFlags_HeightLargest)) {
+        const std::string backendKey = app.FocusedCacheBackendKey();
+        if (!state.popupWasOpen || state.identityKey != backendKey) {
+            // The list, the recents and the create all belong to the focused tracker, so the row keys and the
+            // saved-catalog rows are read for that one too, whichever tracker `cfg` has active.
+            state.identity = detail::IdentityForCacheKey(cfg, backendKey);
+            state.identityKey = backendKey;
+        }
         if (!state.popupWasOpen) {
             StartCachedProjectsLoad(state, app); // once per open, never per frame (Pillar 2)
         }
         state.popupWasOpen = true;
         StartAllProjectsFetch(state, app); // returns at once when the list is loaded or loading
 
-        const ProjectListView view = DrawProjectListStatus(state, app);
-        const std::vector<ProjectRow> rows = BuildProjectRows(state, view.Projects, backendKind, endpoint);
+        const smatchet::offline::DataFreshness freshness = DrawProjectListStatus(state, app);
+        const std::vector<detail::ProjectRow>& rows =
+            RefreshProjectRows(state, smatchet::offline::ShouldRenderContent(freshness));
         std::vector<smatchet::dropdown::Item> items;
         items.reserve(rows.size());
         for (const auto& row : rows) {
@@ -324,14 +285,13 @@ bool Draw(const char* idScope, State& state, AppController& app, const std::stri
         }
         // The last picks come from the shared store, per tracker instance, and are listed even when
         // the project list has not loaded (offline, first open): a recent project is always one pick away.
-        const std::string backendKey = app.FocusedCacheBackendKey();
         const std::string recentsScope = smatchet::recents::MakeScopeKey(backendKey, "project");
-        SeedRecentsFromSavedCatalogs(state, backendKey, view.Projects, backendKind, endpoint);
+        SeedRecentsFromSavedCatalogs(state, backendKey);
         smatchet::dropdown::Options options = smatchet::dropdown::SingleSelect(recentsScope);
         options.RecentsMinOptions = -1; // always: the last picks are the point, however short the list
         options.RecentsShowUnknown = true;
         // "No projects found." only ever describes a live, empty list; otherwise the cue above explains.
-        options.EmptyText = view.Freshness == smatchet::offline::DataFreshness::Fresh
+        options.EmptyText = freshness == smatchet::offline::DataFreshness::Fresh
                                 ? SmatchetLocalization::T("draft.project.none", "No projects found.")
                                 : "";
         const smatchet::dropdown::Event ev = smatchet::dropdown::DrawBody(items, options);

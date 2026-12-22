@@ -8,11 +8,70 @@
 #include "TrackerFieldSchema.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
+
+struct TrackerConfig;
 
 namespace SmatchetProjectPicker {
 namespace detail {
+
+/** One row of the popup: the key a pick stores and the text shown. */
+struct ProjectRow {
+    std::string Key;
+    std::string Label;
+};
+
+/** The (backend, endpoint) pair the saved catalogs of the tracker keyed `cacheBackendKey`
+ *  (AppController::FocusedCacheBackendKey) are indexed under, read from `cfg`. The focused pane's tracker need
+ *  not be the one `cfg` has active, so its kind and its Jira site come from the key. An empty key takes
+ *  `cfg` as it is. A key for an instance `cfg` no longer describes (the settings changed and the pane has not synced
+ *  since) gets an endpoint no saved catalog has, so another instance's projects are never listed for it. */
+FieldCatalogCache::FieldCatalogIndexIdentity IdentityForCacheKey(const TrackerConfig& cfg,
+                                                                 const std::string& cacheBackendKey);
+
+/** The rows of the popup: the tracker's projects, then the projects whose field catalog is saved on this
+ *  machine (the ones opened before) that the tracker's list does not hold, so those stay pickable
+ *  before the list loads and while offline. */
+std::vector<ProjectRow> BuildProjectRows(const std::vector<RemoteProject>& projects,
+                                         const std::vector<FieldCatalogCache::CachedProjectEntry>& saved,
+                                         const std::string& backendKind, const std::string& endpoint);
+
+/** A value with a revision that every change of it moves, so a copy derived from it knows when it is stale. */
+template <typename T> class Revisioned {
+  public:
+    const T& Get() const { return value_; }
+    std::uint64_t Revision() const { return revision_; }
+    void Set(T value) {
+        value_ = std::move(value);
+        ++revision_;
+    }
+
+  private:
+    T value_;
+    std::uint64_t revision_ = 1; // a reader that starts at 0 has never seen this value
+};
+
+/** The popup's rows, built again only when something they are made from changed: a site can have thousands of
+ *  projects, and the picker asks on every frame the popup is open. */
+class ProjectRowCache {
+  public:
+    /** The rows for these lists; `showProjects` false leaves the tracker's own projects out (nothing to trust
+     *  yet). The reference is valid until the next call. */
+    const std::vector<ProjectRow>& Rows(const Revisioned<std::vector<RemoteProject>>& projects,
+                                        const Revisioned<std::vector<FieldCatalogCache::CachedProjectEntry>>& saved,
+                                        bool showProjects, const FieldCatalogCache::FieldCatalogIndexIdentity& tracker);
+
+  private:
+    std::vector<ProjectRow> rows_;
+    std::uint64_t projectsRevision_ = 0;
+    std::uint64_t savedRevision_ = 0;
+    bool showProjects_ = false;
+    std::string backend_;
+    std::string endpoint_;
+};
 
 /** Substring test through the shared matcher's UTF-8 case fold (TextMatchPure.h). Empty needle always matches. */
 bool ContainsCi(const std::string& haystack, const std::string& needle);

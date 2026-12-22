@@ -735,7 +735,7 @@ namespace {
 // True when `state` lists a project with `key`, read under the picker's own lock.
 bool PickerListsProject(SmatchetProjectPicker::State& state, const std::string& key) {
     std::lock_guard<std::mutex> lk(state.fetchMutex);
-    return std::any_of(state.fetchedAll.begin(), state.fetchedAll.end(),
+    return std::any_of(state.fetchedAll.Get().begin(), state.fetchedAll.Get().end(),
                        [&key](const RemoteProject& p) { return p.key == key; });
 }
 

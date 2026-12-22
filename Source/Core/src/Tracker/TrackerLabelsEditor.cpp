@@ -61,7 +61,7 @@ bool IsLabelsField(const std::string& fieldId) { return ToLowerAsciiCopy(fieldId
 
 void RenderLabelsFieldEditor(const AppController& app, const CachedTicket& ticket, const TrackerField& field,
                              const std::string& currentValue, const QueueLabelEditFn& queueEdit,
-                             SpreadsheetState& state, bool singleClickToEdit) {
+                             SpreadsheetState& state, const std::string& cacheBackendKey, bool singleClickToEdit) {
     const auto queue = [&queueEdit, &ticket, &field](const std::vector<std::string>& values) {
         queueEdit(ticket.id, field, values);
     };
@@ -86,8 +86,8 @@ void RenderLabelsFieldEditor(const AppController& app, const CachedTicket& ticke
     ImGui::SetNextItemWidth(-FLT_MIN);
     if (ImGui::BeginCombo(comboId.c_str(), preview.c_str(),
                           ImGuiComboFlags_NoArrowButton | ImGuiComboFlags_HeightLargest)) {
-        DrawLabelsComboBody(selectedLabels, suggestions,
-                            smatchet::recents::MakeScopeKey(app.FocusedCacheBackendKey(), field.Id), queue);
+        DrawLabelsComboBody(selectedLabels, suggestions, smatchet::recents::MakeScopeKey(cacheBackendKey, field.Id),
+                            queue);
         ImGui::EndCombo();
     }
 }
