@@ -13,3 +13,5 @@
 {"ts":"2026-12-17T23:36:43Z","kind":"merge","target":"PR #2784","reason":"gate poll GATES_PASSED under autonomous mode","session":"","branch":"claude/ledger-2781-rows","source":"config","schema":1}
 {"ts":"2026-12-18T02:22:32Z","kind":"merge","target":"PR #2785","reason":"gate poll GATES_PASSED under autonomous mode","session":"","branch":"claude/ledger-2781-rows","source":"config","schema":1}
 {"ts":"2026-12-18T20:04:31Z","kind":"merge","target":"PR #2787","reason":"gate poll GATES_PASSED under autonomous mode","session":"","branch":"claude/ledger-2781-rows","source":"config","schema":1}
+{"ts":"2026-12-17T05:31:15Z","kind":"override-label","target":"PR #2777","reason":"CodeRabbit skipped review (auto reviews off, repo under 10 stars); opus code-review ran instead, head 732d11137","session":"","branch":"claude/gesture-rest-8fe2db","source":"config","schema":1}
+{"ts":"2026-12-17T06:57:46Z","kind":"merge","target":"PR #2777","reason":"gate poll GATES_PASSED under autonomous mode","session":"","branch":"claude/gesture-rest-8fe2db","source":"config","schema":1}
