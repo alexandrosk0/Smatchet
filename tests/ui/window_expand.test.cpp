@@ -174,7 +174,7 @@ int DisplayIndex(const char* title) {
 // visibility flag and re-arm the focus request every frame until the tab
 // activates (an inactive dock tab's Begin() returns false, so the window never
 // becomes live). Returns false if it never came up.
-bool OpenWindow(ImGuiTestContext* ctx, bool UiDrawSession::*openFlag, bool UiDrawSession::*focusFlag,
+bool OpenWindow(ImGuiTestContext* ctx, bool UiDrawSession::* openFlag, bool UiDrawSession::* focusFlag,
                 const char* title) {
     g_ui.*openFlag = true;
     return YieldUntil(ctx, [&] {
