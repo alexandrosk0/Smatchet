@@ -54,9 +54,11 @@ echo "  fixture: $FIXTURE"
 # child that outlives the CLI cannot hold a `$(...)` pipe open forever (infra
 # 2026-12-11-bucket-e-timeout-520-does-not-bound-spawn-child). A killed run prints no envelope and
 # fails below like any other. Override the bound via UI_TEST_TIMEOUT.
-RUN_TIMEOUT="${UI_TEST_TIMEOUT:-240}"
+# --timeout: without it the CLI allows the whole group 40 s (600 frames), which slow software GL can outgrow.
+SPAWN_TIMEOUT_MS="${UI_TEST_SPAWN_TIMEOUT_MS:-180000}"
+RUN_TIMEOUT="${UI_TEST_TIMEOUT:-$((SPAWN_TIMEOUT_MS / 1000 + 180))}"
 SMATCHET_TEST_JIRA_BACKEND_FIXTURE="$FIXTURE" ui_test_capture "$RUN_TIMEOUT" \
-    "$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes \
+    "$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes --timeout="$SPAWN_TIMEOUT_MS" \
     --mcp-port="$TEST_PORT"
 RAW_OUTPUT="$UI_TEST_OUTPUT"
 

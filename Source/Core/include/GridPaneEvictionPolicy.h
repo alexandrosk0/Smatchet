@@ -8,6 +8,7 @@
 // re-seeds losslessly (Deliverable 1). Pure so it is unit-testable without an AppController, a
 // SQLite cache, or an ImGui frame — mirrors CacheEvictionPolicy.h.
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -60,5 +61,9 @@ inline std::string ChooseHiddenPaneToEvict(const std::vector<HiddenPaneEvictionC
     }
     return victim ? victim->paneId : std::string();
 }
+
+/// TEST SEAM: how long a pane stays hidden before its live context is retired (30 s in production); zero restores that.
+/// UI thread only, as the retirement pass is. Defined in AppController_PaneContexts.cpp. No production caller.
+void SetHiddenPaneGraceForTest(std::chrono::milliseconds grace);
 
 } // namespace smatchet

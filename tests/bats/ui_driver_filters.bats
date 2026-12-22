@@ -124,7 +124,7 @@ _mk_driver() {
 
 @test "a reintroduced orphan driver (a real driver repointed at a dead suite) fails the gate" {
     cp "$DEV/test-ui-grid-search-apply.sh" "$FIX/dev/test-ui-omnibar-search-apply.sh"
-    sed -i 's/UI_TEST_FILTER:-GridSearch}/UI_TEST_FILTER:-Omnibar}/' "$FIX/dev/test-ui-omnibar-search-apply.sh"
+    sed -i 's/UI_TEST_FILTER:-[^}]*}/UI_TEST_FILTER:-Omnibar}/' "$FIX/dev/test-ui-omnibar-search-apply.sh"
     grep -q 'UI_TEST_FILTER:-Omnibar}' "$FIX/dev/test-ui-omnibar-search-apply.sh"
     cp "$DEV/test-ui-window-expand.sh" "$FIX/dev/"
     run check_driver_filters "$FIX/dev" "$UI_TESTS"
