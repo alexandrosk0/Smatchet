@@ -2741,6 +2741,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         # config.set through the real AppController poster into the UI session (#2770), and the completion post.
         Commands/ConfigSetLiveUi.posix.test.cpp
         Core/AppControllerFieldCatalog.posix.test.cpp
+        # The project picker's listing while the pane switches tracker: the old backend outlives the request.
+        Core/ProjectPickerLiveSwap.posix.test.cpp
         # A Jira site switch re-arms every pane still on the previous Jira site to sync on the new one (#2446).
         Core/AppControllerJiraSiteSwitch.posix.test.cpp
         # The mention popup's people search never reaches, or credits its answer to, another site than the latched one.
