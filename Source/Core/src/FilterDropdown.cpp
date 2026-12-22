@@ -866,7 +866,8 @@ Event DrawBody(const Item* items, int count, const Options& options) {
     ImGui::Dummy(ImVec2(0.0f, ImGui::GetStyle().ItemSpacing.y * 0.25f));
 
     const std::string filterLower = pure::NormalizeFilter(st.Filter);
-    if (filterLower != st.AppliedFilterLower) {
+    const bool filterChanged = filterLower != st.AppliedFilterLower;
+    if (filterChanged) {
         st.AppliedFilterLower = filterLower;
         st.AppliedQuery = textmatch::MakeQuery(filterLower);
         st.NeedDefaultHighlight = true;
@@ -875,6 +876,7 @@ Event DrawBody(const Item* items, int count, const Options& options) {
     }
     BuildRowsForFrame(st, items, count, options, filterLower, hasScope);
     const bool sameRow = UpdateHighlight(st, count, options, filterLower, popupFocused, maxRows);
+    const int keyboardRow = st.Highlight; // before the mouse, which may take the highlight as the rows are drawn
 
     const int rowCount = static_cast<int>(st.Rows.size());
     if (rowCount > 0) {
@@ -883,12 +885,14 @@ Event DrawBody(const Item* items, int count, const Options& options) {
     if (!pure::HasOptionRows(st.Rows)) {
         DrawEmptyState(options, !filterLower.empty(), width); // also under a lone clear row
     }
-    // The Space was meant for the row shown as highlighted when it was pressed. When the rebuild put another row
-    // there, or typed text arrived with it, it toggles nothing.
-    const bool spaceToggles = spacePressed && sameRow && pure::SpaceTogglesRow(filterLower.empty(), st.KeyNavigated);
+    // The Space was meant for the row shown as highlighted when it was pressed, or for the one an arrow key of the same
+    // frame moved to; a mouse move in that frame does not take it over. When the shown row left the list, or typed text
+    // arrived with the Space, it toggles nothing.
+    const bool spaceToggles = spacePressed && !filterChanged && sameRow;
     const bool acts = spaceToggles || EnterActsOnRow(st, options, enterPressed, count, filterLower);
-    if (acts && ev.Kind == EventKind::None && st.Highlight >= 0 && st.Highlight < rowCount) {
-        ev = ActivateRow(st, st.Rows[static_cast<std::size_t>(st.Highlight)], items, count);
+    const int actedRow = spaceToggles ? keyboardRow : st.Highlight;
+    if (acts && ev.Kind == EventKind::None && actedRow >= 0 && actedRow < rowCount) {
+        ev = ActivateRow(st, st.Rows[static_cast<std::size_t>(actedRow)], items, count);
     }
     pure::IdentityOfRow(st.Rows, st.Views.data(), count, &st.Recents, st.Highlight, st.HighlightIdentity);
     if (options.ShowFooter) {
