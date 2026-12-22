@@ -1407,20 +1407,15 @@ jobs:
     name: Bucket-E UI tests (Mesa headless GL)
     needs: windows-msvc
     runs-on: windows-2022
-    # 30 -> 45 -> 50: build (~9.6m warm, ~12.5m cold on run 44917896468; 11.6m and 15.4m on runs
-    # 48128395802 / 48126334405) + the retry-on-collapse test step (attempts=3, each
-    # up to ~310 s typical, <= ~500 s worst case, capped by `timeout -k 5 520`: the 400 s --timeout deadline plus the
-    # spawn's ready/dispatch/quit bounds; the cap and the taskkill reap after it bound the attempt's whole process tree)
-    # can exceed 30m on a slow runner — on develop run
-    # 28289436753 the ui_test.run step ran 20.1m on top of the ~9.6m build and hit
-    # the 30-min cap (cancelled). A timeout is retried like a collapse, so three
-    # worst-case attempts (~26m) on a ~17m pre-test path came to ~44m against 45:
-    # 50m lets all 3 retry attempts complete on the software-GL slow path, at the
-    # ~45-50 ceiling. Coverage unchanged.
+    # Covers a slow build plus three attempts killed at their outer bound, so a dead harness still
+    # reaches lane-integrity instead of being cancelled without a verdict. Slowest time before the
+    # test step: 1176 s (run 50923365877; usually 620-930 s). Three attempts at `timeout -k 5 600`:
+    # 1815 s. Together ~50 min. tests/bats/bucket_e_attempt_bound.bats fails when a bound is raised
+    # past this cap.
     # No job-level continue-on-error (all-gates-blocking flip): infra steps
     # (checkout / build / Mesa install / lane-integrity) red the check for real.
     # The RUN step below keeps its step-level mask BY DESIGN — see its comment.
-    timeout-minutes: 50
+    timeout-minutes: 55
 
     steps:
       - name: Checkout
@@ -1550,6 +1545,7 @@ jobs:
 
           attempts=3
           status=broken; passed=0; failed=1
+          deadline_hits=0
           for attempt in $(seq 1 "$attempts"); do
             # frames=5400, not 3600. Without an explicit --timeout, --spawn
             # derives its wall-clock budget from the frame count:
@@ -1582,16 +1578,19 @@ jobs:
             # 48126334405, each with 425/425 passed in the child log but
             # {"code":"timeout"} from the parent. --timeout=400000 keeps ~30%
             # headroom over that.
+            # 56 runs of 2026-12-17..22 then used 290-394 s of it (slowest clean run
+            # 371.6 s, 93%). --timeout=480000 keeps ~29% over that one. Every attempt now prints its
+            # share of the deadline and warns from 85%, so the next raise need not start with a red lane.
             # --frames stays 5400: it is inert for ui_test.run once --timeout is set (it only
             # feeds the "[spawn] scenario running" log line); --timeout alone bounds the suite.
-            # The outer bound is 520 s (`timeout -k 5`, so the parent is KILLed by 525 s): worst
+            # The outer bound is 600 s (`timeout -k 5`, so the parent is KILLed by 605 s): worst
             # case for one attempt is the deadline plus the spawn's ready wait (30 s), dispatch
-            # (32 s) and quit POST (32 s), ~500 s, plus a few seconds of probe slack (attach
+            # (32 s) and quit POST (32 s), ~575 s, plus a few seconds of probe slack (attach
             # probe, ready-probe overshoot). It stays above that deadline so the harness, not
             # coreutils, reports the failure. `timeout` kills only the parent; the taskkill after
-            # the capture reaps the rest of the tree, so three worst-case attempts stay ~27 min.
-            attempt_bound_secs=520
-            deadline_ms=400000
+            # the capture reaps the rest of the tree, so three worst-case attempts stay ~30 min.
+            attempt_bound_secs=600
+            deadline_ms=480000
             echo "bucket-E: attempt ${attempt}/${attempts} — ui_test.run --all --frames=5400 --timeout=${deadline_ms} --spawn --yes"
             # A fresh profile per attempt: a finished or killed attempt persists its dock
             # layout (imgui.ini), config and SQLite cache, and the next attempt would boot
@@ -1603,19 +1602,28 @@ jobs:
             attempt_home="$(mktemp -d)" || { echo "::error::bucket-E: mktemp -d failed; cannot isolate the attempt profile" >&2; exit 1; }
             attempt_home_native="$(cygpath -m "$attempt_home" 2>/dev/null || printf '%s' "$attempt_home")"
             # ui_test_capture always returns 0 (status in UI_TEST_RC), so `bash -e` cannot end the loop here.
+            attempt_started=$SECONDS
             SMATCHET_USER_DATA="$attempt_home_native" SMATCHET_DB_PATH="$attempt_home_native/Smatchet_LocalCache.sqlite" \
               ui_test_capture "$attempt_bound_secs" ./Smatchet.exe cmd ui_test.run --all --frames=5400 --timeout="$deadline_ms" --spawn --yes
             rc="$UI_TEST_RC"
             out="$UI_TEST_OUTPUT"
+            attempt_secs=$((SECONDS - attempt_started))
+            attempt_pct=$((attempt_secs * 100000 / deadline_ms))
+            deadline_hit=0
+            echo "bucket-E: attempt ${attempt}/${attempts} used ${attempt_secs}s of the $((deadline_ms / 1000))s --timeout deadline (${attempt_pct}%, spawn and quit included)."
             if ui_test_timed_out; then
               # Killed at the outer bound: no envelope, so the parse below falls back to the child
               # log's `Tests Result` line when it has one (accepted as ok/fail, as on the CLI's own
               # deadline path) and otherwise records a collapse (status=broken) that the loop retries.
               echo "::warning::bucket-E: attempt ${attempt}/${attempts} hit the ${attempt_bound_secs}s per-attempt bound (rc=${rc}); killed, reaping its process tree."
             elif grep -q 'scenario did not finish within expected time' <<<"$out"; then
-              # The CLI's own deadline. Named here so an outgrown --timeout is not read as test failures;
-              # the parse below still takes real counts from the child log when it finished late.
+              # The CLI's own deadline. Named here so an outgrown --timeout is not read as test failures.
+              # The parse below takes no counts for it: the parent's error envelope wins over the child log.
+              deadline_hit=1
+              deadline_hits=$((deadline_hits + 1))
               echo "::warning::bucket-E: attempt ${attempt}/${attempts} hit the ${deadline_ms} ms --timeout deadline (rc=${rc}): the CLI stopped waiting before the suite reported. Read the counts below for any test failure; if every attempt does this, the suite has outgrown the deadline."
+            elif [ "$attempt_pct" -ge 85 ]; then
+              echo "::warning::bucket-E: attempt ${attempt}/${attempts} used ${attempt_pct}% of its --timeout deadline. Raise deadline_ms (and attempt_bound_secs with it) or shorten the suite before it trips."
             fi
             # The parent has returned or been killed, so any surviving Smatchet.exe is this
             # attempt's orphaned --spawn child (a deadline trip or a kill leaves it running).
@@ -1654,14 +1662,28 @@ jobs:
               if [ "$passed" = "0" ] && [ "$failed" != "0" ]; then status=broken
               elif [ "$failed" != "0" ]; then status=fail; fi
             fi
+            # A deadline trip without counts is not a collapse: the suite ran and was cut off. One slow
+            # runner is worth a retry; a second trip means the suite no longer fits, and a third
+            # attempt would only spend another eight minutes on the same answer.
+            if [ "$status" = "broken" ] && [ "$deadline_hit" -eq 1 ]; then
+              status=timeout
+              late="$(grep -a 'Tests Result:' "$attempt_childlog" 2>/dev/null | tail -1 | tr -d '\r' || true)"
+              echo "::warning::bucket-E: attempt ${attempt}/${attempts} child log at the deadline: ${late:-no 'Tests Result' line, so the suite had not finished}"
+              if [ "$deadline_hits" -ge 2 ]; then
+                echo "::warning::bucket-E: ${deadline_hits} attempts hit the ${deadline_ms} ms deadline; not retrying."
+                break
+              fi
+            fi
             # A COLLAPSE is the transient class: Passed==0 with failures, OR a parse
             # miss (both land on status=broken above). Anything that produced Passed>0
             # (status=ok|fail) booted + ran — accept it and stop retrying.
-            if [ "$status" != "broken" ]; then
+            if [ "$status" != "broken" ] && [ "$status" != "timeout" ]; then
               echo "bucket-E: attempt ${attempt}/${attempts} accepted (status=${status} passed=${passed} failed=${failed})."
               break
             fi
-            if [ "$attempt" -lt "$attempts" ]; then
+            if [ "$attempt" -lt "$attempts" ] && [ "$status" = "timeout" ]; then
+              echo "::warning::bucket-E: attempt ${attempt}/${attempts} was cut off by the deadline, retrying once"
+            elif [ "$attempt" -lt "$attempts" ]; then
               echo "::warning::bucket-E transient collapse on attempt ${attempt}/${attempts}, retrying"
             fi
           done
@@ -1695,23 +1717,27 @@ jobs:
           fi
           status="$(sed -n 's/^status=\([a-z]*\).*/\1/p' "$SMATCHET_LANE_STATUS_FILE")"
           echo "bucket-E lane-status: $(cat "$SMATCHET_LANE_STATUS_FILE")"
-          # Fail-closed: only an explicit ok|fail|broken is a valid sentinel.
+          # Fail-closed: only an explicit ok|fail|broken|timeout is a valid sentinel.
           # Unknown/empty status means a corrupt or partial sentinel write
           # (itself a dead-harness symptom) — treat it as a broken lane, not OK.
           case "$status" in
-            ok|fail|broken) ;;
+            ok|fail|broken|timeout) ;;
             *)
               echo "::error::lane-integrity — bucket-E wrote an invalid/empty status sentinel: '$status'. Fail-closed." >&2
               exit 1
               ;;
           esac
-          if [ "$status" = "broken" ]; then
+          if [ "$status" = "broken" ] || [ "$status" = "timeout" ]; then
             # Machine-readable broken-lane marker (bucket-lane-status-broken-sentinel-
             # auditable, PR-3): surface the broken verdict beyond the log annotation so
             # the audit layer (postmortem-owed.sh broken_lanes registry) can classify a
             # RED-because-BROKEN lane as an auditable WARN, not an owed gate-escape.
             if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
               printf 'BROKEN-LANE: %s\n' "Bucket-E UI tests (Mesa headless GL)" >> "$GITHUB_STEP_SUMMARY"
+            fi
+            if [ "$status" = "timeout" ]; then
+              echo "::error::lane-integrity — bucket-E ran out of time: the CLI got no result before its --timeout deadline. The run step's 'child log at the deadline' lines say whether the suite had finished, and with which failures; compare its 'used N s' lines with deadline_ms." >&2
+              exit 1
             fi
             echo "::error::lane-integrity — bucket-E is BROKEN (Passed:0 Failed>0). Every UI test failed: dead harness, not a regression." >&2
             exit 1
