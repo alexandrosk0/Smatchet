@@ -679,7 +679,7 @@ TEST_CASE("pane-owned persistence: a pane seeded on a recycled id drops the clos
 }
 
 // The "+" caret and pane.add (#2733): the pane-creation chokepoint itself, with no link gesture and no seeded ids.
-TEST_CASE("pane-owned persistence: a pane added on a recycled id and the closed pane's rows (#2733)") {
+TEST_CASE("pane-owned persistence: a pane added on a recycled id does not start with the closed pane's rows (#2733)") {
     smatchet_tests::OfflineQueueTestEnvGuard env;
     smatchet_tests::ScopedFakeNetworkReset network;
     TempDb db;
@@ -745,10 +745,12 @@ TEST_CASE("pane-owned persistence: a pane added on a recycled id and the closed 
     REQUIRE(d.lastPaneAddCreatedId == "pane-2");
     REQUIRE(d.gridPanes.back().viewId == "view-b");
 
-    // Today the new pane starts with the closed pane's rows, sync latch and last query.
-    CHECK(PaneRowIds(app, "pane-2") == Ids({"OLD-1", "OLD-2"}));
-    CHECK(app.IsPaneSyncLive("pane-2"));
-    CHECK(app.GetPaneLastSyncedJql("pane-2") == "closed pane query");
+    CHECK(PaneRowIds(app, "pane-2").empty());  // the closed pane's rows are gone before the new pane first draws
+    CHECK_FALSE(app.IsPaneSyncLive("pane-2")); // and its own sync kick is armed
+    CHECK(app.GetPaneLastSyncedJql("pane-2").empty());
+    bool present = false;
+    CHECK(Owned(app, key, "pane-2", present).empty());
+    CHECK_FALSE(present); // no history: neither the closed pane's ids nor its tombstone
 }
 
 // The closed pane had synced cleanly on another site. The new pane's focus-switch sync then swaps the backend (the

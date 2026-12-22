@@ -1314,7 +1314,6 @@ void AppController::SeedNewPaneOwnedTicketIds(const std::string& paneId, const T
     if (siteKey.empty()) {
         return;
     }
-    resetLeftoverPaneContext_(paneId);
     SetPaneOwnedTicketIds(siteKey, paneId, ids);
 }
 
@@ -1358,10 +1357,14 @@ void AppController::resetLeftoverPaneContext_(const std::string& paneId) {
              paneId.c_str());
 }
 
+// Runs for every new pane, whatever opened it, so this is also where the closed pane's leftover context goes (#2733).
+// Reset first: it moves the backend generation, which drops work captured for the closed pane, and a row save past that
+// check adds no id once the set is erased (Add needs a recorded set). UI thread.
 void AppController::ErasePaneOwnedTicketIds(const std::string& paneId) {
     if (paneId.empty()) {
         return;
     }
+    resetLeftoverPaneContext_(paneId);
     {
         // The erase and its mark are one step under the dirty lock: a restore running meanwhile either seeded the
         // recycled id before (and this erases it) or sees the mark and skips it, and a drain whose snapshot this

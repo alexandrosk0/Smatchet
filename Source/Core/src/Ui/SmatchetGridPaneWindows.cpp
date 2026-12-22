@@ -136,10 +136,11 @@ bool ApplyPaneAddAndCloseRequests(AppController& app, UiDrawSession& d,
     }
     detail::PushClosedPanes(d.closedPaneStack, outcome.Closed);
     if (!outcome.CreatedPaneId.empty()) {
-        // Pane ids are recycled, so a brand-new pane can land on a closed pane's id and inherit
-        // its retirement tombstone — which would answer "recorded, empty" to the seed lookup and
-        // leave the new pane permanently blank offline (only a completed non-empty full sync
-        // clears a tombstone). Erase, don't tombstone: a new pane has no history.
+        // Pane ids are recycled, so a brand-new pane can land on a closed pane's id. It must inherit
+        // neither that pane's leftover context (its rows would show until the new pane's first answer,
+        // and for as long as the tracker is offline) nor its retirement tombstone, which would answer
+        // "recorded, empty" to the seed lookup and leave the new pane blank offline (only a completed
+        // non-empty full sync clears a tombstone). Erase, don't tombstone: a new pane has no history.
         app.ErasePaneOwnedTicketIds(outcome.CreatedPaneId);
         SeedLinkGesturePane(app, d, outcome.CreatedPaneId);
     }
