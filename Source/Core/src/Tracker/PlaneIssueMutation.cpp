@@ -245,6 +245,18 @@ Result<nlohmann::json, TrackerError> PlaneClient::BuildFieldPayload(const Tracke
     return Result<nlohmann::json, TrackerError>::Ok(std::move(outPayload));
 }
 
+namespace {
+
+/// The catalog's name for an option id; the id itself when the catalog does not list it. A pane that took its catalog
+/// from another pane of the same site has the options, but a client that never fetched its own lists.
+std::string OptionNameOrId(const TrackerField& field, const std::string& id) {
+    const auto it = std::find_if(field.AllowedValueOptions.begin(), field.AllowedValueOptions.end(),
+                                 [&id](const TrackerFieldOption& opt) { return opt.Id == id; });
+    return it != field.AllowedValueOptions.end() ? it->Value : id;
+}
+
+} // namespace
+
 std::string PlaneClient::ResolveDisplayValue(const std::string& fieldId, const TrackerField* field,
                                              const std::string& value) const {
     std::lock_guard<std::recursive_mutex> lock(planeCacheMutex_);
@@ -253,6 +265,7 @@ std::string PlaneClient::ResolveDisplayValue(const std::string& fieldId, const T
             std::find_if(cachedStates_.begin(), cachedStates_.end(), [&](const auto& s) { return s.Id == value; });
         if (sIt != cachedStates_.end())
             return sIt->Name;
+        return field ? OptionNameOrId(*field, value) : value;
     }
 
     if (!field) {
@@ -263,12 +276,10 @@ std::string PlaneClient::ResolveDisplayValue(const std::string& fieldId, const T
             std::find_if(cachedCycles_.begin(), cachedCycles_.end(), [&](const auto& c) { return c.Id == value; });
         if (cIt != cachedCycles_.end())
             return cIt->Name;
+        return OptionNameOrId(*field, value);
     }
     if (field->Id == "issuetype") {
-        auto optIt = std::find_if(field->AllowedValueOptions.begin(), field->AllowedValueOptions.end(),
-                                  [&](const auto& opt) { return opt.Id == value; });
-        if (optIt != field->AllowedValueOptions.end())
-            return optIt->Value;
+        return OptionNameOrId(*field, value);
     }
     if (field->Id == "assignee" || field->IsUserType) {
         if (value.empty()) {

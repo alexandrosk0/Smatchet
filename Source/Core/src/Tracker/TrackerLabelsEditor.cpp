@@ -2,6 +2,7 @@
 // SMATCHET_DEVIATION(rule=no-appcontroller-include-in-domain; reason=the labels editor reads the active-tickets snapshot, resolves display values and the backend key through the AppController it is handed, and no single narrower IApp* interface covers all three; owner=tracker; revisit=2027-05-28)
 #include "AppController.h"
 #include "FilterDropdown.h"
+#include "GridListEdit.h"
 #include "RecentSelections.h"
 #include "StringUtil.h"
 #include "TrackerOptionDropdown.h"
@@ -60,19 +61,16 @@ namespace TrackerLabelsEditor {
 bool IsLabelsField(const std::string& fieldId) { return ToLowerAsciiCopy(fieldId) == "labels"; }
 
 void RenderLabelsFieldEditor(const AppController& app, const CachedTicket& ticket, const TrackerField& field,
-                             const std::string& currentValue, const QueueLabelEditFn& queueEdit,
-                             SpreadsheetState& state, const std::string& cacheBackendKey, bool singleClickToEdit) {
+                             const std::string& currentValue, const std::string& preview,
+                             const QueueLabelEditFn& queueEdit, SpreadsheetState& state,
+                             std::vector<PendingFieldEdit>& pendingEdits, const std::string& cacheBackendKey,
+                             bool singleClickToEdit) {
     const auto queue = [&queueEdit, &ticket, &field](const std::vector<std::string>& values) {
         queueEdit(ticket.id, field, values);
     };
 
-    std::vector<std::string> selectedLabels = SortAndUniqueLabels(ParseCsv(currentValue));
     const std::vector<std::string> suggestions = CollectLabelSuggestions(app, ticket, currentValue);
 
-    const std::string preview = app.ResolveDisplayValue(field.Id, &field, currentValue);
-    if (preview.empty() && !currentValue.empty()) {
-        // Fallback if ResolveDisplayValue returns empty for non-empty value (should not happen with robust backends)
-    }
     const std::string comboId = "##LabelsMultiSelect_" + ticket.id + "_" + field.Id;
     const std::string editorKey = ticket.id + "::" + field.Id;
     const float cellAvail = ImGui::GetContentRegionAvail().x;
@@ -86,6 +84,8 @@ void RenderLabelsFieldEditor(const AppController& app, const CachedTicket& ticke
     ImGui::SetNextItemWidth(-FLT_MIN);
     if (ImGui::BeginCombo(comboId.c_str(), preview.c_str(),
                           ImGuiComboFlags_NoArrowButton | ImGuiComboFlags_HeightLargest)) {
+        const std::vector<std::string> selectedLabels = smatchet::gridlist::OpenValues(
+            state, editorKey, SortAndUniqueLabels(ParseCsv(currentValue)), ImGui::GetFrameCount(), pendingEdits);
         DrawLabelsComboBody(selectedLabels, suggestions, smatchet::recents::MakeScopeKey(cacheBackendKey, field.Id),
                             queue);
         ImGui::EndCombo();

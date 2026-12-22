@@ -154,7 +154,7 @@ N/A — this plan adds a widget, it extracts nothing.
 ## Deviations from plan
 - The multi-select and Labels cell editors were wired up and then reverted in the same PR: their
   commit closes the combo on the first queued edit, so a run cannot survive there. Backlogged as
-  [`2026-09-20-cell-editor-commit-closes-combo-mid-gesture.md`](../../self-improvement/categories/debt/2026-09-20-cell-editor-commit-closes-combo-mid-gesture.md).
+  [`2026-09-20-cell-editor-commit-closes-combo-mid-gesture.md`](../../self-improvement/categories/applied.md).
 
 ## Verification (actual)
 - PR #2230 merged 2026-09-21 with its Bucket-E UI tests lane (which runs

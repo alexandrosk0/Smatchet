@@ -13,9 +13,8 @@
 
 // Drag-to-paint checkbox — a drop-in replacement for ImGui::Checkbox in any LIST of
 // checkboxes. Views > Fields is the one consumer today; the multi-select and Labels cell
-// editors are blocked on docs/self-improvement/categories/debt/
-// 2026-09-20-cell-editor-commit-closes-combo-mid-gesture.md (their commit closes the combo
-// mid-gesture). A plain click
+// editors could use it too, since their dropdown now stays open while ticks collect
+// (GridListEdit.h). A plain click
 // toggles the row exactly like ImGui::Checkbox does; pressing and DRAGGING across the
 // neighbouring rows paints them all to the value the press produced — drag from a checked
 // row to clear a run, from an unchecked row to set one. Ticking twenty fields one click at

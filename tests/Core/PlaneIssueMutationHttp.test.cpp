@@ -221,3 +221,20 @@ TEST_CASE("Plane comments — post converts markdown to comment_html; fetch maps
         CHECK(comments.error().Kind == TrackerErrorKind::NotFound);
     }
 }
+
+TEST_CASE("PlaneClient: a client that fetched no lists of its own names values from the catalog") {
+    // A second pane on a site takes the first pane's catalog and never fetches its own states and cycles.
+    PlaneClient client;
+    TrackerFieldOption option;
+    option.Id = "uuid-1";
+    option.Value = "Named";
+    TrackerField field;
+    field.AllowedValueOptions.push_back(option);
+    for (const char* id : {"sprint", "status", "issuetype"}) {
+        CAPTURE(id);
+        field.Id = id;
+        CHECK(client.ResolveDisplayValue(id, &field, "uuid-1") == "Named");
+        CHECK(client.ResolveDisplayValue(id, &field, "uuid-2") == "uuid-2");
+    }
+    CHECK(client.ResolveDisplayValue("status", nullptr, "uuid-1") == "uuid-1");
+}
