@@ -228,10 +228,10 @@ EOF
 @test "a suite that failed tests and then missed the deadline has its result line shown" {
     _need_stub_host
     _mk_workspace
-    printf 'Tests Result: Errors (424/425 passed)\r\n' > "$SANDBOX/child.log"
+    printf 'Tests Result: Errors (424/425 passed)\r\n' > "$SANDBOX/ws/build/ninja-ui-test-msvc/child.log"
     cat > "$SANDBOX/ws/build/ninja-ui-test-msvc/Smatchet.exe" <<'EOF'
 #!/usr/bin/env bash
-echo "[spawn] child stdout/stderr -> $SANDBOX/child.log"
+echo "[spawn] child stdout/stderr -> child.log"
 echo '{"command":"ui_test.run","error":{"code":"timeout","message":"--spawn: scenario did not finish within expected time."},"ok":false}' >&2
 exit 8
 EOF
