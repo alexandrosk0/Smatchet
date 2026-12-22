@@ -17,6 +17,8 @@
 
 #include "ConfigManager.h" // for TrackerConfig (used by GetCachedConfigRef)
 
+#include <nlohmann/json.hpp>
+
 namespace smatchet {
 namespace config_detail {
 
@@ -50,6 +52,36 @@ bool EnsureDirectoryExists(const std::string& path);
 void CreateDirectories(const std::string& rawPath);
 void EnsureParentDirectoryForFile(const std::string& path);
 bool FileExists(const std::string& path);
+
+// -------- reading a config-folder JSON file --------------------------------------------
+
+// Why a read gave no usable JSON object. "No file" and "a file that could not be read" must never look the same to a
+// writer: the write replaces the whole file, so a base of `{}` for a file that exists loses everything in it (#2646).
+enum class ConfigFileState {
+    Missing,    // there is no such file
+    Loaded,     // Json is its content
+    Damaged,    // read in full, but it is not a JSON object; Raw holds its bytes (empty for an empty file)
+    Unreadable, // it exists and its content is unknown: open, size or read failed, or it is over the size cap
+};
+
+struct ConfigFileRead {
+    nlohmann::json Json = nlohmann::json::object(); // always an object; empty unless Loaded
+    ConfigFileState State = ConfigFileState::Missing;
+    std::string Raw; // Damaged only
+};
+
+// Blocking. Takes GetIoMutexRef() and the file lock. Every state but Missing and Loaded is logged and, for the user
+// config file, a Damaged one latches the startup warning (ConfigManager::TakeStartupConfigWarning).
+ConfigFileRead ReadConfigFile(const std::string& path);
+
+// The default-settings layer with `user` laid over it.
+nlohmann::json MergeOverDefaultSettings(const nlohmann::json& user);
+
+// The merged config as the base of a read-modify-write; the caller holds GetConfigRmwMutexRef(). Returns false, with
+// the failure logged and noted for the UI (NoteConfigWriteOutcome), when the write must not happen: the user config
+// is Unreadable, or it is Damaged and no copy of it could be kept. A Damaged file is copied beside itself
+// (`<file>.corrupt-<unix time>`, owner only) before this returns true, so the write that replaces it loses nothing.
+bool LoadConfigWriteBase(nlohmann::json& out);
 
 // -------- secret protection (DPAPI on Windows, passthrough elsewhere) -----------------
 
@@ -155,6 +187,9 @@ std::uint64_t WaitForSettledRunningValues(std::chrono::steady_clock::time_point 
 // Test seam: runs inside such a write, after its file write landed and before the running values it replaces retire.
 // Read without a lock: set it only while no save runs.
 void SetSettleWindowWrittenHookForTest(std::function<void()> hook);
+// Test seam: runs in SetConfigKey after the key's file write landed and before the image for `outWrite` is read. Same
+// rule as above.
+void SetKeyWrittenHookForTest(std::function<void()> hook);
 // True when ApplyRunningValues would change a load.
 bool HasRunningValues();
 // Guards the base-directory globals (runtime-asset + user-data dirs) so a background reader

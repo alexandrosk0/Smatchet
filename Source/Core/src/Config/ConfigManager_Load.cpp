@@ -6,6 +6,7 @@
 #include "ConfigManager_Internal.h"
 
 #include "Logger.h"
+#include "UiThreadAffinity.h"
 #include "NewIssueInheritDefaults.h"
 #include "SmatchetDefaults.h"
 #include "JiraBackendInstancesPure.h"
@@ -1239,8 +1240,8 @@ void ApplyOverridesAndClamps(const ConfigManager::CliOverrides& cli, TrackerConf
 // ConfigManager — annotate-analysis persistence.
 
 AnnotateAnalysisConfig ConfigManager::LoadAnnotateAnalysis() {
-    nlohmann::json j = LoadMergedConfigJson();
     AnnotateAnalysisConfig b;
+    nlohmann::json j = LoadMergedConfigJson(&b.FromUnreadableFile);
     if (!j.contains("annotate_analysis") || !j["annotate_analysis"].is_object()) {
         return b;
     }
@@ -1350,15 +1351,19 @@ namespace {
 // running values it replaces would pair one side's tracker site with the other side's token. Such a window lasts one
 // config file write; a read that finds one open waits for it to close. `skipRunningValues` (a read for a write, or of
 // the file alone): nothing is laid over the file, so there is nothing to pair.
-nlohmann::json ReadWithRunningValues(bool skipRunningValues, bool& hasSetupConfig, bool& hasRunningValues) {
+nlohmann::json ReadWithRunningValues(bool skipRunningValues, bool& hasSetupConfig, bool& hasRunningValues,
+                                     bool& unreadable) {
     // A window still open after this is a stuck writer: read as things stand rather than stall the caller.
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     for (;;) {
         bool settled = true;
         const std::uint64_t before =
             skipRunningValues ? 0 : smatchet::config_detail::WaitForSettledRunningValues(deadline, settled);
-        nlohmann::json j = ConfigManager::LoadMergedConfigJson();
-        hasSetupConfig = !ConfigManager::LoadJsonFile(ConfigManager::GetConfigPath()).empty();
+        const smatchet::config_detail::ConfigFileRead user =
+            smatchet::config_detail::ReadConfigFile(ConfigManager::GetConfigPath());
+        unreadable = user.State == smatchet::config_detail::ConfigFileState::Unreadable;
+        hasSetupConfig = !user.Json.empty();
+        nlohmann::json j = smatchet::config_detail::MergeOverDefaultSettings(user.Json);
         std::uint64_t after = before;
         hasRunningValues = !skipRunningValues && smatchet::config_detail::ApplyRunningValues(j, &after);
         if (skipRunningValues || (settled && after == before)) {
@@ -1374,6 +1379,54 @@ nlohmann::json ReadWithRunningValues(bool skipRunningValues, bool& hasSetupConfi
 
 } // namespace
 
+// How long a Load off the UI thread keeps the defaults it returned for an unreadable config file. Callers load per
+// frame and per tracker request, so without a cached image each of them would touch the disk for as long as the file
+// stays unreadable. The UI thread keeps them until the cache is invalidated or a worker's read replaces them: it never
+// reads a file that may be on a drive that stopped answering just to try again.
+constexpr std::chrono::seconds kUnreadableImageLife{2};
+
+// When the cached image, if it is flagged FromUnreadableFile, stops being served. Guarded by GetCacheMutexRef().
+std::chrono::steady_clock::time_point& UnreadableImageExpiryRef() {
+    static std::chrono::steady_clock::time_point expiry;
+    return expiry;
+}
+
+// Makes `cfg` the image later loads get. `readGeneration` is the cache generation when its read began.
+void KeepLoadedImage(const TrackerConfig& cfg, std::uint64_t readGeneration) {
+    std::lock_guard<std::mutex> lock(GetCacheMutexRef());
+    std::uint64_t& generation = smatchet::config_detail::GetConfigCacheGenerationRef();
+    // A write since this read began makes this image old: its caller gets it, but it is not kept.
+    if (readGeneration != generation) {
+        return;
+    }
+    if (GetHasCachedConfigRef() && GetCachedConfigRef().FromUnreadableFile && !cfg.FromUnreadableFile) {
+        // The file answers again: LoadSaved's own image of it may hold defaults as well, so drop that one.
+        ++generation;
+    }
+    GetCachedConfigRef() = cfg;
+    GetHasCachedConfigRef() = true;
+    UnreadableImageExpiryRef() = std::chrono::steady_clock::now() + kUnreadableImageLife;
+}
+
+// What a profile with no user settings starts with, unless the default-settings layer says otherwise.
+void ApplyNoSetupDefaults(const nlohmann::json& j, bool hasSetupConfig, bool unreadable, TrackerConfig& cfg) {
+    if (hasSetupConfig) {
+        return;
+    }
+    if (!j.contains("read_only_mode")) {
+        cfg.ReadOnlyMode = true;
+    }
+    if (unreadable) {
+        // Not a first run: the startup notice explains it (#2646). Nor an old layout: the version is unknown and cannot
+        // be saved, so the boot-time layout migration would reset the user's imgui.ini on every start.
+        cfg.LayoutSchemaVersion = ConfigManager::kCurrentLayoutSchemaVersion;
+        return;
+    }
+    if (!j.contains("show_preferences_window")) {
+        cfg.ShowPreferencesWindow = true;
+    }
+}
+
 /// The shared Load body. `forWriteLock` is set only by `LoadTrackerConfigForUpdate` (#2191), and
 /// turns off the two behaviors that are wrong for a read taken INSIDE the config write lock: the
 /// Load cache (stale by construction there) and the legacy-secret migration re-`Save` (a re-entry
@@ -1387,7 +1440,8 @@ TrackerConfig LoadImpl(const ConfigManager::CliOverrides& cli, bool forWriteLock
         cacheGeneration = smatchet::config_detail::GetConfigCacheGenerationRef();
         // cppcheck-suppress knownConditionTrueFalse ; cache flag is set by Invalidate/Store paths cppcheck does not
         // model
-        if (GetHasCachedConfigRef()) {
+        if (GetHasCachedConfigRef() && (!GetCachedConfigRef().FromUnreadableFile || UiThreadAffinity::IsOnUiThread() ||
+                                        std::chrono::steady_clock::now() < UnreadableImageExpiryRef())) {
             return GetCachedConfigRef();
         }
     }
@@ -1396,8 +1450,10 @@ TrackerConfig LoadImpl(const ConfigManager::CliOverrides& cli, bool forWriteLock
     // and would otherwise reach the new site while the grid still shows the old one.
     bool hasSetupConfig = false;
     bool hasRunningValues = false;
-    nlohmann::json j = ReadWithRunningValues(forWriteLock, hasSetupConfig, hasRunningValues);
+    bool unreadable = false;
+    nlohmann::json j = ReadWithRunningValues(forWriteLock, hasSetupConfig, hasRunningValues, unreadable);
     TrackerConfig cfg;
+    cfg.FromUnreadableFile = unreadable;
     cfg.DbPath = SmatchetDefaults::kDefaultDbPath;
     cfg.TrackerType = SmatchetDefaults::kDefaultBackendType;
     cfg.McpPort = SmatchetDefaults::Mcp::kDefaultPort;
@@ -1436,12 +1492,7 @@ TrackerConfig LoadImpl(const ConfigManager::CliOverrides& cli, bool forWriteLock
     // as the first instance and drop that site from jira_backends.
     smatchet::jira_backends::AdoptLoadedExtras(cfg);
 
-    if (!hasSetupConfig && !j.contains("read_only_mode")) {
-        cfg.ReadOnlyMode = true;
-    }
-    if (!hasSetupConfig && !j.contains("show_preferences_window")) {
-        cfg.ShowPreferencesWindow = true;
-    }
+    ApplyNoSetupDefaults(j, hasSetupConfig, unreadable, cfg);
 
     // AgentsMdGlobalPath default-at-Load (vs default-at-construct): blank in-memory state means
     // "user has not picked a path"; only here do we know the platform shared dir. Resolving at
@@ -1489,12 +1540,7 @@ TrackerConfig LoadImpl(const ConfigManager::CliOverrides& cli, bool forWriteLock
     smatchet::jira_backends::ApplyActiveLiveFields(cfg);
 
     if (canUseCache) {
-        std::lock_guard<std::mutex> lock(GetCacheMutexRef());
-        // A write since this read began makes this image old: return it, but do not keep it.
-        if (cacheGeneration == smatchet::config_detail::GetConfigCacheGenerationRef()) {
-            GetCachedConfigRef() = cfg;
-            GetHasCachedConfigRef() = true;
-        }
+        KeepLoadedImage(cfg, cacheGeneration);
     }
 
     return cfg;

@@ -684,16 +684,23 @@ void SmatchetUI::drawPerFrameTicksAndHandlers(AppController& app, UiDrawSession&
         }
         // One-shot corrupt-config notice (previously log-only: settings reverted to defaults
         // with zero UI signal). Same startup seam as the legacy banner; UI thread only.
-        const std::string badConfigName = ConfigManager::TakeStartupConfigWarning();
-        if (!badConfigName.empty()) {
-            SmatchetToastManager::Instance().Push(
-                SmatchetLocalization::T("toast.settings", "Settings"),
-                SmatchetLocalization::Format(
-                    "config.parse_failed",
-                    "Your settings file (%s) could not be read, so defaults are in use. Fix the file, or open "
-                    "Preferences and Save to rewrite it.",
-                    badConfigName.c_str()),
-                ToastType::Warning, 12000);
+        const ConfigManager::StartupConfigWarning badConfig = ConfigManager::TakeStartupConfigWarning(d.cfg);
+        if (!badConfig.FileName.empty()) {
+            const std::string text =
+                badConfig.Unreadable
+                    ? SmatchetLocalization::Format(
+                          "config.unreadable",
+                          "Your settings file (%s) could not be opened, so defaults are in use. To protect it, "
+                          "changes to settings are not saved in this session. Make sure no other program holds the "
+                          "file and that you have access to it, then restart Smatchet.",
+                          badConfig.FileName.c_str())
+                    : SmatchetLocalization::Format(
+                          "config.parse_failed",
+                          "Your settings file (%s) could not be read, so defaults are in use. Fix the file, or open "
+                          "Preferences and Save to rewrite it.",
+                          badConfig.FileName.c_str());
+            SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.settings", "Settings"), text,
+                                                  ToastType::Warning, 12000);
         }
     }
     // Never fire the startup update check in an ephemeral CLI-spawned session. The check is
