@@ -35,7 +35,6 @@ A re-check of every finding in `docs/audits/INPUT_UX_AUDIT.md` against `origin/d
 
 **Cross-cutting keyboard and dialogs**
 
-- **#85** (partly done, effort S): Ui/SmatchetBulkFieldEditPopup.cpp:645,665 still raw BeginPopupModal with no Esc handling (the "closed with Esc" comments are wrong, ImGui modals ignore Esc); migrate to BeginDialog/ConfirmFooter. (The QuickBind popup's Esc landed with #77 in #2681.)
 - **#90** (partly done, effort L): Confirms were kept in front of undoable actions (view-delete confirm still says "This cannot be undone", SmatchetViewsDashboardUi.cpp:1082); queued-row discard (SmatchetOfflineQueueUi.cpp:1944, _Actions.cpp:218) and layout reset (SmatchetUI_MainMenu.cpp:509) have no Undo; needs a Sync/ archive-restore entry point.
 - **#91** (partly done, effort M): Per-TU Esc reads remain: TicketFieldEditor.cpp:658 (repeat on), Ui/SmatchetUserInfoUi.cpp:87 (repeat on), SmatchetBugReportUi.cpp:352, SmatchetQuickCreateIssueUi.cpp:313, AnnotateAnalysisUi_Window.cpp:1219, Commands/CommandPaletteUi.cpp:367,510; route through DialogReadKeys or pass repeat=false.
 - **#94** (partly done, effort S): Safe-button wording still varies: "Keep" (SmatchetOfflineQueueUi.cpp:1944, _Actions.cpp:218, SmatchetLeftViewHistoryUi.cpp:242, SmatchetNotificationCenterUi.cpp:74), "Keep my shortcuts" (SmatchetPreferencesUi_Keybindings.cpp:201), "Keep writing" (SmatchetCommentsModalUi.cpp:735); unify to Cancel or "Keep editing".
@@ -82,4 +81,4 @@ Concrete next action:
 One PR per surface, each with a bucket-E case beside the surface's existing tests. Delete each bullet as its finding lands and move the finding to Done in § 9 of the audit; archive this entry when it is empty.
 
 Status: open
-Last-reviewed: 2026-12-09
+Last-reviewed: 2026-12-22

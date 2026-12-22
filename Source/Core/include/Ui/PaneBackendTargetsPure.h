@@ -4,10 +4,10 @@
 // ImGui, no I/O; reads only the in-memory config, so bucket-A covers which rows show and whether the
 // caret renders at all.
 //
-// One row per credentialed tracker kind, except Jira with two or more sites, which gets one row per
-// site ("New Jira · <host> pane"). The Jira site is still one global setting (ActiveJiraDomain):
-// picking another site's row switches it, the same path as the Views - Jira Domain combo, so every
-// Jira pane follows. Side-by-side panes on two Jira sites are #2445.
+// One row per credentialed tracker kind, except Jira with two or more usable sites, which gets one row
+// per site ("New Jira · <host> pane"), also while the active site itself has no token. The Jira site is
+// still one global setting (ActiveJiraDomain): picking another site's row switches it, the same path as
+// the Views - Jira Domain combo, so every Jira pane follows. Side-by-side panes on two Jira sites are #2445.
 
 #include "Config/ConfigManager.h"
 

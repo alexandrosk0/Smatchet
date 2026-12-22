@@ -40,9 +40,11 @@
 #include "SmatchetGridUiSupport.h" // ComputeGridSortSignature
 #include "SmatchetLocalization.h"
 #include "SmatchetUiSession.h"
+#include "TicketGridModel.h"
 #include "Ui/BulkFieldEditPure.h"
 #include "Ui/SmatchetToast.h"
 #include "UiTestWriteScope.h"
+#include "../../Source/Core/src/Ui/SmatchetActiveProjectGridUi_Internal.h" // GridCellEditable, ActiveProjectDrawCtx
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -756,6 +758,17 @@ static void RegisterConfirmStep(ImGuiTestEngine* engine) {
             IM_CHECK_NO_RET(preview.Skipped == static_cast<int>(expectedSkipped.size()));
         }
 
+        // Esc cancels the confirm step: nothing is sent, the rows stay selected, and the same pick brings it back.
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(!g_ui.bulkEditPopupRequest.Active);
+        IM_CHECK_NO_RET(FindJob(jobId) == nullptr);
+        IM_CHECK_NO_RET(IdsAtRows(Pane().gridState.RectSel.Rows) == selectedIds);
+        IM_CHECK_NO_RET(env.Fake->UpdateIssueFieldsCallCount() == callsBefore);
+        BULK_REQUIRE(OpenBulkPopup(ctx, "Priority", kFixtureRows, 2));
+        PickByTyping(ctx, "High");
+        BULK_REQUIRE(g_ui.bulkEditPopupRequest.CurrentStage == BulkEditPopupRequest::Stage::Confirm);
+
         const std::string applyRef =
             std::string("//$FOCUSED/") + SmatchetLocalization::Label("grid.bulk.apply", "Apply", "bulk_confirm_apply");
         IM_CHECK_NO_RET(ctx->ItemInfo(applyRef.c_str(), ImGuiTestOpFlags_NoError).ID != 0);
@@ -1181,6 +1194,108 @@ static void RegisterLabelsRemoveMode(ImGuiTestEngine* engine) {
         SelectRows({});
     };
 }
+
+// BulkFieldEdit/CellMenu_EscClosesItAndKeepsTheSelection: ImGui closes a plain popup before the grid sees the frame, so
+// the grid must not read the same Esc as "clear the selection". The next Esc, with nothing open, does clear it.
+static void RegisterCellMenuEsc(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "CellMenu_EscClosesItAndKeepsTheSelection");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        ctx->SetRef(kGridWindow);
+        const std::set<int> rows = FirstRows(3);
+        SelectRows(rows);
+        const auto popupOpen = [] {
+            return ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+        };
+        BULK_REQUIRE(RightClickCell(ctx, kPriorityKey, 1));
+        BULK_REQUIRE(popupOpen());
+
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(!popupOpen());
+        IM_CHECK_NO_RET(Pane().gridState.RectSel.Rows == rows);
+
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(Pane().gridState.RectSel.Rows.empty());
+    };
+}
+
+// BulkFieldEdit/CellEditable_AsksThePanesOwnTracker: two trackers can hold the same issue id. The one that forbids the
+// edit decides only for a pane that shows it, whichever pane has the focus.
+static void RegisterCellEditableAsksOwnTracker(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "CellEditable_AsksThePanesOwnTracker");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        const std::string deniedId = "SMAT-12";
+        env.Fake->SetIssueEditMetaSuccess(deniedId, {{kPriorityField, false}});
+        BULK_REQUIRE(env.App->EnsureIssueEditMetaLoaded(deniedId).has_value());
+
+        GridPane pane;
+        pane.filteredIndices = {0};
+        std::vector<CachedTicket> tickets(1);
+        tickets[0].id = deniedId;
+        std::vector<TicketGridColumn> columns(1);
+        columns[0].ColumnKind = TicketGridColumn::Kind::FieldValue;
+        columns[0].FieldId = kPriorityField;
+        columns[0].Plan = TicketGridColumn::RenderPlan::SingleSelect;
+        columns[0].NeedsAllowEditsCheck = true;
+        const TrackerFieldCatalogIndex catalog(std::vector<TrackerField>{});
+        const TrackerConnectivityBannerForUi banner{};
+        std::vector<PendingFieldEdit> pendingEdits;
+        bool sortChanged = false;
+        bool cellClicked = false;
+        bool insideTable = false;
+        std::uint64_t sortSig = 0;
+        ActiveProjectDrawCtx draw{*env.App, g_ui,  pane,        tickets,      catalog,     columns,     banner, nullptr,
+                                  false,    false, sortChanged, pendingEdits, cellClicked, insideTable, sortSig};
+
+        // The focused pane's tracker forbids the edit ...
+        draw.cacheBackendKey = env.App->FocusedCacheBackendKey();
+        IM_CHECK_NO_RET(!GridCellEditable(draw, 0, 0));
+        // ... and says nothing about the same id in a pane on another tracker.
+        draw.cacheBackendKey = "Jira|other-site.example.invalid";
+        IM_CHECK_NO_RET(GridCellEditable(draw, 0, 0));
+    };
+}
+
+#if defined(SMATCHET_WITH_LUA_AUTOMATION)
+// BulkFieldEdit/LuaCell_TakesTheDrawingPanesPermission: a Lua cell renderer is told read_only from the answer of the
+// pane that draws it, and never from the focused pane's tracker, which here forbids the edit.
+static void RegisterLuaCellPermission(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "LuaCell_TakesTheDrawingPanesPermission");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        const std::string field = "lua_permission_probe";
+        CachedTicket ticket;
+        ticket.id = "SMAT-9999"; // not a grid row: its other fields stay forbidden for the rest of the run
+        env.Fake->SetIssueEditMetaSuccess(ticket.id, {{field, false}});
+        BULK_REQUIRE(env.App->EnsureIssueEditMetaLoaded(ticket.id).has_value());
+        IM_CHECK_NO_RET(!env.App->CanEditFieldForIssue(ticket.id, field));
+
+        // The renderer draws nothing; it takes the cell only when the cell is editable, so the return value tells.
+        std::string error;
+        std::string summary;
+        BULK_REQUIRE(env.App->ExecuteLuaConsoleSnippet(
+            "register_field_display_cached('" + field +
+                "', function(id, field_id, raw, width, read_only) return not read_only end)",
+            error, summary));
+        IM_CHECK_NO_RET(env.App->TryRenderCachedLuaField(field, ticket, "x", 80.0f, nullptr, true));
+        IM_CHECK_NO_RET(!env.App->TryRenderCachedLuaField(field, ticket, "x", 80.0f, nullptr, false));
+        IM_CHECK_NO_RET(
+            env.App->ExecuteLuaConsoleSnippet("unregister_field_display_cached('" + field + "')", error, summary));
+    };
+}
+#endif
 
 // BulkFieldEdit/GridSearchFocusRequestKeepsDialogOpen: grid.search.focus (Ctrl+F or /) asks the grid header to take the
 // caret. While a popup is open the request is dropped: focusing the grid window would close the bulk dialog.
@@ -1956,6 +2071,7 @@ static void RegisterKeyCellCopy(ImGuiTestEngine* engine) {
 extern "C" void SmatchetRegisterBulkFieldEditTests(ImGuiTestEngine* engine) {
     RegisterCommandPath(engine);
     RegisterGridSearchFocusKeepsModal(engine);
+    RegisterCellMenuEsc(engine);
     RegisterMenuItemVisibility(engine);
     RegisterMenuItemRange(engine);
     RegisterPickRange(engine);
@@ -1964,6 +2080,11 @@ extern "C" void SmatchetRegisterBulkFieldEditTests(ImGuiTestEngine* engine) {
     RegisterKeyCellCopy(engine);
     RegisterPickSavesEveryRow(engine);
     RegisterConfirmStep(engine);
+    // After the cases that save the first rows: it leaves SMAT-12 read-only for the rest of the run.
+    RegisterCellEditableAsksOwnTracker(engine);
+#if defined(SMATCHET_WITH_LUA_AUTOMATION)
+    RegisterLuaCellPermission(engine);
+#endif
     RegisterOfflineQueues(engine);
     RegisterShutdownHandOff(engine);
     RegisterLabelsModeToggle(engine);

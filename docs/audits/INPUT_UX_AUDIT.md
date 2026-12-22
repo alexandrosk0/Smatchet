@@ -1765,7 +1765,7 @@ Re-derived on 2026-12-06 against `origin/develop` 1c877f693 by reading the code 
 
 | | Done | Partly | Open |
 |---|---:|---:|---:|
-| All 159 findings | 112 | 17 | 30 |
+| All 159 findings | 113 | 16 | 30 |
 
 The 2026-12-14 supplement added #143 to #159 (§ 7.14). #143 to #146 (the tab keys) are Done, from `docs/plans/active/tab-keys-wave.md`; #154 to #156 are Done (`docs/plans/shipped/input-ux-grid-edit-keys.md`); #147 to #151, #157 and #159 are Done, from the `global-action-keys` plan (#159's Exit and Edit menu shipped with `docs/plans/input-ux-menu-edit-items.md`, its New Issue and Save items with the commands of this plan); #152, #153 and #158 are Done (`docs/plans/shipped/shortcut-fixed-keys-help.md`). The other Done and Partly counts are as re-derived on 2026-12-06.
 
@@ -1791,7 +1791,6 @@ Not done yet, by owner:
 | #57 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #64 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #70 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #85 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #90 | Partly | `docs/self-improvement/categories/debt/2026-11-22-drafts-undo-deferred.md` and `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #91 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #93 | Open | `docs/self-improvement/categories/debt/2026-11-22-dialog-contract-deferred.md` |

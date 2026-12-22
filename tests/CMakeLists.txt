@@ -179,6 +179,8 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         # match over the ticket id + every displayable field value (raw JSON payloads are skipped;
         # user fields arrive as display names). Self-contained, no extra closure to link.
         Core/TicketGridFilterPure.test.cpp
+        # The shared matcher the filter above and every picker match through (TextMatchPure.h).
+        Core/TextMatchPure.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/TicketGridFilterPure.cpp"
         # The grid's "every cell read-only because of the field catalog" test and the cue it shows
         # above the table (TicketGridModel.h). Header-only decisions; no production .cpp to link.
@@ -1181,6 +1183,8 @@ add_executable(SmatchetTests
     # match over the ticket id + every displayable field value (raw JSON payloads are skipped;
     # user fields arrive as display names). Self-contained, no extra closure to link.
     Core/TicketGridFilterPure.test.cpp
+    # The shared matcher the filter above and every picker match through (TextMatchPure.h).
+    Core/TextMatchPure.test.cpp
     # Ticket-grid column display-order consistency + visual-order permutation predicates,
     # lifted out of SmatchetActiveProjectGridTable.cpp. Header-only pure predicates over
     # plain vectors; no extra production .cpp to link.

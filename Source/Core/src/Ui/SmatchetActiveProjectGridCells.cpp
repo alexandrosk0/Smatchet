@@ -88,6 +88,23 @@ static void PromoteActiveRowToSelection(GridPane& pane, RectSelT& sel, const std
     }
 }
 
+// Whether the tracker lets this user write the field on this issue, asked of the pane's own tracker: with another pane
+// focused, the focused tracker's answer is about other issues. The row's own type is passed, so nothing scans the
+// ticket list per cell.
+bool PaneAllowsFieldEdit(const ActiveProjectDrawCtx& ctx, const CachedTicket& ticket, const std::string& fieldId,
+                         const TrackerField* fieldMeta) {
+    return ctx.app.CanEditFieldForIssueWithType(ctx.cacheBackendKey, ticket.id, fieldId, fieldMeta,
+                                                ToLowerAsciiCopy(TrimCopy(ticket.GetFieldValueRef("issuetype"))));
+}
+
+// Esc was pressed and nothing else took it. A dialog over the grid counts as the grid window being focused, so without
+// this the Esc that cancels the dialog also clears the selection it is about. A plain popup (a cell's right-click menu)
+// is already closed by ImGui when the frame starts, so what was open last frame counts too.
+bool EscapeIsTheGrids(const GridPane& pane) {
+    return ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !pane.gridState.EditBusyLastFrame &&
+           !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+}
+
 // --- Comments-cell hover tooltip ------------------------------------------------------------
 // The tooltip text is NEVER built during a frame: it is the precomputed fieldValues["comment"]
 // blob (Jira search mapper at load / UpdateCachedCommentsFromThread post-back), referenced
@@ -501,8 +518,8 @@ void SmatchetUI::drawActiveProjectGridValueCell(ActiveProjectDrawCtx& ctx, const
                                      ticket.GetFieldRichValue(column.FieldId), &app, &d, readOnlyMode, &ticket,
                                      &ctx.cellMenu);
     } else {
-        const bool allowEditsForCell = !readOnlyMode && column.NeedsAllowEditsCheck &&
-                                       app.CanEditFieldForIssue(ticket.id, column.FieldId, fieldMeta);
+        const bool allowEditsForCell =
+            !readOnlyMode && column.NeedsAllowEditsCheck && PaneAllowsFieldEdit(ctx, ticket, column.FieldId, fieldMeta);
         ImGui::BeginGroup();
         BindRejectedCellFeedback(ctx.pane.gridState, d.cellFeedbackByKey, cellKey);
         TicketFieldEditor::RenderFieldCell(
@@ -565,7 +582,7 @@ bool GridCellEditable(ActiveProjectDrawCtx& ctx, int row, int col) {
         return false;
     }
     const CachedTicket& ticket = ctx.tickets[shown[static_cast<size_t>(row)]];
-    return ctx.app.CanEditFieldForIssue(ticket.id, column.FieldId, ctx.catalogIndex.Find(column.FieldId));
+    return PaneAllowsFieldEdit(ctx, ticket, column.FieldId, ctx.catalogIndex.Find(column.FieldId));
 }
 
 // Makes anchor..extent (shown row, drawn column; inclusive, any order) the pane's cell range, snapshotting the
@@ -805,7 +822,7 @@ void SmatchetUI::drawActiveProjectGridRectSelKeys(ActiveProjectDrawCtx& ctx) {
             if (!io.WantTextInput && effCtrl && ImGui::IsKeyPressed(ImGuiKey_C, false)) {
                 CopyGridRectAsTsv(tickets, pane.filteredIndices, columns, catalogIndex, sel);
             }
-            if (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+            if (!io.WantTextInput && EscapeIsTheGrids(pane)) {
                 sel.ClearAll();
             }
         }

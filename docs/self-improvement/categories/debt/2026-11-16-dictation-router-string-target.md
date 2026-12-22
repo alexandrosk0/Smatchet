@@ -12,6 +12,9 @@ description take dictation today and so were not moved to `std::string` by the s
 restored by the same router change. So did the Annotate settings rows (p4 / p4vc executables, AI chat URL,
 the Timelapse and Changelist command templates, path remaps) in `AnnotateAnalysisUi_Preferences.cpp`.
 
+The long-text editor registers its buffer without a caret (`TicketFieldEditor_Modal.cpp`), so dictation there still goes
+to the end of the text; every plain text field takes it at the caret or over the selection.
+
 Concrete next action:
 Give `IDictationHost` / `DictationInsertionRouter` a string target: register a `std::string*` plus its item id
 and splice by `resize` + `memmove`, re-reading the string every time (never caching `c_str()`), and unregister
@@ -20,4 +23,4 @@ move the composers. Cover it in `tests/Core/DictationInsertionRouter.test.cpp` (
 grows between register and splice) and the AI-assistant dictation bucket-E test.
 
 Status: open
-Last-reviewed: 2026-11-16
+Last-reviewed: 2026-12-22
