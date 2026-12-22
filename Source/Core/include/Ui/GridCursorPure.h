@@ -10,6 +10,7 @@
 
 #include "StringUtil.h" // UnguardSpreadsheetFormula
 
+#include <algorithm>
 #include <cstddef>
 #include <string>
 #include <utility>
@@ -170,15 +171,46 @@ struct RangeMask {
     const std::vector<char>* ColIn = nullptr;
 };
 
+// The first member row and column of `mask`: where a block pasted over a range starts, whichever corner the active cell
+// is on. Invalid when the range has no member.
+inline CellPos RangeTopLeft(const RangeMask& mask) {
+    if (mask.RowIn == nullptr || mask.ColIn == nullptr) {
+        return CellPos{-1, -1};
+    }
+    const auto isMember = [](char in) { return in != 0; };
+    const std::vector<char>::const_iterator row = std::find_if(mask.RowIn->begin(), mask.RowIn->end(), isMember);
+    const std::vector<char>::const_iterator col = std::find_if(mask.ColIn->begin(), mask.ColIn->end(), isMember);
+    if (row == mask.RowIn->end() || col == mask.ColIn->end()) {
+        return CellPos{-1, -1};
+    }
+    return CellPos{static_cast<int>(row - mask.RowIn->begin()), static_cast<int>(col - mask.ColIn->begin())};
+}
+
 struct PasteCell {
     int Row = -1;
     int Col = -1;
     std::string Text;
 };
 
-// The most cells one paste plans. Every planned cell is read and pre-flighted on the UI thread before the confirm
-// shows, so a whole-sheet block is cut here and the rest counted as dropped.
+// The most cells one paste, fill down, Ctrl+Enter or clear plans. Every planned cell is read and pre-flighted on the UI
+// thread before the confirm shows, so a whole-sheet block is cut here and the rest counted as dropped.
 constexpr std::size_t kMaxPasteCells = 2000;
+
+/// Counts the cells one keyboard bulk write (Ctrl+D, Ctrl+Enter, Delete) plans, up to kMaxPasteCells.
+class CellBudget {
+  public:
+    /// True when one more cell may be planned. `always` cells are planned past the cap, and count too.
+    bool Take(bool always = false) {
+        if (m_planned >= kMaxPasteCells && !always) {
+            return false;
+        }
+        ++m_planned;
+        return true;
+    }
+
+  private:
+    std::size_t m_planned = 0;
+};
 
 struct PastePlan {
     std::vector<PasteCell> Cells;

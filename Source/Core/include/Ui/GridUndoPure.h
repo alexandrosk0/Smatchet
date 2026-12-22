@@ -19,7 +19,9 @@ namespace smatchet {
 namespace grid {
 namespace undo {
 
-// Landed = saved online or queued offline.
+// Landed = saved online or queued offline, and shown in the grid. A write the tracker or the queue took but the grid
+// could not show is Failed on purpose: the cell still shows the old value, so an undo would read it as changed by
+// someone else and refuse.
 enum class ChangeState { Pending, Landed, Failed };
 
 struct CellChange {

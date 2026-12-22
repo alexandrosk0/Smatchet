@@ -123,7 +123,18 @@ bool ResolveChoice(const TrackerField& field, bulk::BulkFieldKind kind, const st
     return true;
 }
 
-// A plain decimal number: an optional sign, digits, at most one point, and at least one digit.
+// The exponent that starts at `at` ("e-05", "E+16"): a sign is optional, at least one digit is not, and nothing
+// follows.
+bool ReadsAsExponent(const std::string& text, std::size_t at) {
+    ++at; // the 'e'
+    if (at < text.size() && (text[at] == '+' || text[at] == '-')) {
+        ++at;
+    }
+    return at < text.size() && text.find_first_not_of("0123456789", at) == std::string::npos;
+}
+
+// A decimal number: an optional sign, digits with at most one point (at least one digit), and an optional exponent. A
+// tracker's very large or very small number is stored with one ("1e-05"), so a copied cell must read back.
 bool ReadsAsNumber(const std::string& text) {
     std::size_t at = (!text.empty() && (text[0] == '+' || text[0] == '-')) ? 1 : 0;
     bool digit = false;
@@ -135,7 +146,7 @@ bool ReadsAsNumber(const std::string& text) {
         } else if (c == '.' && !point) {
             point = true;
         } else {
-            return false;
+            return digit && (c == 'e' || c == 'E') && ReadsAsExponent(text, at);
         }
     }
     return digit;
@@ -155,6 +166,23 @@ bool ResolveNumber(const std::string& raw, std::vector<std::string>& out) {
 
 bool IsOwnCopy(const CopyRecord& copy, const std::string& clipboard) {
     return !copy.Tsv.empty() && WithoutCarriageReturns(copy.Tsv) == WithoutCarriageReturns(clipboard);
+}
+
+std::string WithoutFinalBlankLines(const std::string& clipboard) {
+    // `kept` is the length up to and including the last line break worth keeping: walk back over the breaks that end
+    // the text, and stop at the first one that ends a line with something on it.
+    std::size_t kept = clipboard.size();
+    while (kept > 0 && clipboard[kept - 1] == '\n') {
+        std::size_t lineEnd = kept - 1;
+        if (lineEnd > 0 && clipboard[lineEnd - 1] == '\r') {
+            --lineEnd;
+        }
+        if (lineEnd == 0 || clipboard[lineEnd - 1] != '\n') {
+            break;
+        }
+        kept = lineEnd;
+    }
+    return clipboard.substr(0, kept);
 }
 
 std::string ExactAt(const CopyRecord& copy, int row, int col) {

@@ -59,6 +59,13 @@
 
 namespace {
 
+// Space was pressed this frame and is the grid's: not while a toolbar control holds the
+// keyboard cursor, nor in the frame the key opened that control's popup.
+bool GridTakesSpace() {
+    return ImGui::IsKeyPressed(ImGuiKey_Space, false) && !GridToolbarHasKeyboardCursor() &&
+           !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+}
+
 // Shift+Space gesture: promote the row containing the active cell to a whole-row
 // selection (added to whatever is already selected). Extracted from
 // drawActiveProjectGridRectSelKeys to keep that helper under the function-size cap.
@@ -811,7 +818,7 @@ void SmatchetUI::drawActiveProjectGridRectSelKeys(ActiveProjectDrawCtx& ctx) {
         }
         // Shift+Space: promote the row containing the active cell to a whole-
         // row selection (in addition to whatever is already selected).
-        if (windowFocused && !io.WantTextInput && effShift && !effCtrl && ImGui::IsKeyPressed(ImGuiKey_Space, false)) {
+        if (windowFocused && !io.WantTextInput && effShift && !effCtrl && GridTakesSpace()) {
             PromoteActiveRowToSelection(pane, sel, tickets, gridSortSig);
         }
     }

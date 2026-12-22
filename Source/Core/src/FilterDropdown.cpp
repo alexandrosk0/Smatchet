@@ -81,6 +81,38 @@ void ForgetRowLabelRanges(BodyState& st) {
     st.RowLabelRangesReady.assign(st.Rows.size(), 0u);
 }
 
+// TypeIntoNextOpen's text and the frame it came in. UI thread only, like the rest of this file.
+struct PendingTyped {
+    std::string Text;
+    int Frame = 0;
+};
+PendingTyped s_pendingTyped;
+
+// Puts the pending text before this frame's typed characters, where the search row takes both. Text no dropdown opened
+// for in time is dropped.
+void DeliverPendingTyped(int frame) {
+    constexpr int kMaxWaitFrames = 5;
+    if (s_pendingTyped.Text.empty()) {
+        return;
+    }
+    if (frame - s_pendingTyped.Frame <= kMaxWaitFrames) {
+        ImGuiIO& io = ImGui::GetIO();
+        const ImVector<ImWchar> typedNow = io.InputQueueCharacters;
+        io.InputQueueCharacters.resize(0);
+        const char* at = s_pendingTyped.Text.c_str();
+        const char* const end = at + s_pendingTyped.Text.size();
+        while (at < end) {
+            unsigned int c = 0;
+            at += ImTextCharFromUtf8(&c, at, end);
+            io.InputQueueCharacters.push_back(static_cast<ImWchar>(c));
+        }
+        for (int i = 0; i < typedNow.Size; ++i) {
+            io.InputQueueCharacters.push_back(typedNow[i]);
+        }
+    }
+    s_pendingTyped.Text.clear();
+}
+
 BodyState& StateForWindow(ImGuiID windowId) {
     // Dropdowns do not nest more than a couple deep (a picker inside a modal inside a popup); the slot
     // used longest ago is recycled.
@@ -826,6 +858,11 @@ bool EnterDoneInModal(const Options& options, bool enterPressed, const Event& ev
 
 } // namespace
 
+void TypeIntoNextOpen(const std::string& utf8) {
+    s_pendingTyped.Text = utf8;
+    s_pendingTyped.Frame = ImGui::GetFrameCount();
+}
+
 Event DrawBody(const Item* items, int count, const Options& options) {
     Event ev;
     if (items == nullptr || count < 0) {
@@ -837,6 +874,7 @@ Event DrawBody(const Item* items, int count, const Options& options) {
     const bool appearing = ImGui::IsWindowAppearing() || st.LastFrame < frame - 1;
     if (appearing) {
         ResetForOpen(st);
+        DeliverPendingTyped(frame);
     }
     st.LastFrame = frame;
 

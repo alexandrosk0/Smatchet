@@ -115,6 +115,7 @@ void GoToCell(SpreadsheetState& gs, const GridShownRowIds& shownIds, const GridD
     gs.ScrollToRow = row;
     gs.ScrollToCol = col;
     sel.SortSignature = sig;
+    ImGui::SetNavCursorVisible(false); // the keyboard is on this cell now, not on a toolbar control Tab had reached
 }
 
 // The cell move an edit exit stands for, indexed by GridEditExit (None, Down, Up, Right, Left).
@@ -152,8 +153,8 @@ void ApplyEditExit(ActiveProjectDrawCtx& ctx, const GridShownRowIds& shownIds, c
 // The text a key press types into a cell: the printable characters of this frame's input queue. Nothing while Ctrl or
 // Alt is held alone (a shortcut, not text; both together is AltGr, which types), and no Space with Shift (that is the
 // promote-row-to-selection chord).
-std::string TypedSeed(const ImGuiIO& io, bool shift) {
-    if (io.KeyCtrl != io.KeyAlt || io.InputQueueCharacters.Size == 0) {
+std::string TypedSeed(const ImGuiIO& io, bool shift, bool ctrl) {
+    if (ctrl != io.KeyAlt || io.InputQueueCharacters.Size == 0) {
         return std::string();
     }
     ImVector<ImWchar> kept;
@@ -176,8 +177,9 @@ std::string TypedSeed(const ImGuiIO& io, bool shift) {
 // each open through their own code). A key for a cell whose request is still pending extends that request
 // (SpreadsheetState::RequestKeyEdit). Returns true when the key was taken: a request made or extended, or an F2 / Enter
 // spent on a pending one.
+// `toolbarHasCursor`: Enter and Space belong to the toolbar control that shows the focus ring.
 bool RequestEditFromKeys(ActiveProjectDrawCtx& ctx, const GridDrawnColumnFieldIds& columnIds, const ImGuiIO& io,
-                         bool shift, bool ctrl, bool alt) {
+                         bool shift, bool ctrl, bool alt, bool toolbarHasCursor) {
     SpreadsheetState& gs = ctx.pane.gridState;
     if (gs.ActiveIssueId.empty() || !GridCellEditable(ctx, gs.ActiveRow, gs.ActiveCol)) {
         return false;
@@ -186,13 +188,13 @@ bool RequestEditFromKeys(ActiveProjectDrawCtx& ctx, const GridDrawnColumnFieldId
     std::string seed;
     if (!ctrl && !alt && !shift && ImGui::IsKeyPressed(ImGuiKey_F2, ImGuiInputFlags_None, CursorKeysOwner())) {
         kind = GridEditStart::CaretAtEnd;
-    } else if (!ctrl && !alt && !shift &&
+    } else if (!ctrl && !alt && !shift && !toolbarHasCursor &&
                (ImGui::IsKeyPressed(ImGuiKey_Enter, ImGuiInputFlags_None, CursorKeysOwner()) ||
                 ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, ImGuiInputFlags_None, CursorKeysOwner()))) {
         kind = GridEditStart::SelectAll;
     } else {
-        seed = TypedSeed(io, shift);
-        if (!seed.empty()) {
+        seed = TypedSeed(io, shift, ctrl);
+        if (!seed.empty() && !(toolbarHasCursor && seed[0] == ' ')) {
             kind = GridEditStart::Typed;
         }
     }
@@ -330,6 +332,14 @@ bool SelectActiveColumn(SpreadsheetState& gs, const GridShownRowIds& shownIds, c
 
 } // namespace
 
+bool GridToolbarHasKeyboardCursor() {
+    const ImGuiContext& g = *ImGui::GetCurrentContext();
+    // By id: the cursor keys run after EndTable, so there is no current table here.
+    const ImGuiTable* table = ImGui::TableFindByID(ImGui::GetID("TicketGrid"));
+    return g.NavCursorVisible && g.NavId != 0 && g.NavWindow != nullptr && table != nullptr &&
+           table->InnerWindow != nullptr && g.NavWindow != table->InnerWindow && g.NavId != table->InnerWindow->ChildId;
+}
+
 void SmatchetUI::drawActiveProjectGridCursorKeys(ActiveProjectDrawCtx& ctx) {
     GridPane& pane = ctx.pane;
     SpreadsheetState& gs = pane.gridState;
@@ -354,6 +364,10 @@ void SmatchetUI::drawActiveProjectGridCursorKeys(ActiveProjectDrawCtx& ctx) {
     }
     if (ctx.columns.empty() || pane.filteredIndices.empty()) {
         gs.PendingEditExit = GridEditExit::None;
+        // Ctrl+Enter's value belongs to one issue, not to a shown row: it is sent although a filter hides them all.
+        if (gs.BulkCommand == GridBulkCommand::ApplyValue) {
+            RunGridBulkCommand(ctx);
+        }
         gs.ClearBulkCommand();
         return;
     }
@@ -401,18 +415,21 @@ void SmatchetUI::drawActiveProjectGridCursorKeys(ActiveProjectDrawCtx& ctx) {
     for (const CursorKey& k : kCursorKeys) {
         ImGui::SetKeyOwner(k.Key, owner);
     }
+    const bool toolbarHasCursor = GridToolbarHasKeyboardCursor();
     for (const ImGuiKey key : kEditKeys) {
-        ImGui::SetKeyOwner(key, owner);
+        if (!toolbarHasCursor || key == ImGuiKey_F2) {
+            ImGui::SetKeyOwner(key, owner);
+        }
     }
 
     const bool shift = ImGuiEffectiveKeyShift();
     const bool ctrl = ImGuiEffectiveKeyCtrl();
     const bool alt = io.KeyAlt;
     if (ApplyGridChords(ctx, shift, ctrl, alt, deleteTaken) ||
-        SelectActiveColumn(gs, shownIds, columnIds, rowCount, colCount, sig, shift, ctrl, alt)) {
+        (!toolbarHasCursor && SelectActiveColumn(gs, shownIds, columnIds, rowCount, colCount, sig, shift, ctrl, alt))) {
         return;
     }
-    if (!busyLastFrame && RequestEditFromKeys(ctx, columnIds, io, shift, ctrl, alt)) {
+    if (!busyLastFrame && RequestEditFromKeys(ctx, columnIds, io, shift, ctrl, alt, toolbarHasCursor)) {
         return;
     }
     ApplyCursorMoveKeys(ctx, shownIds, columnIds, rowCount, colCount, sig, shift, ctrl, alt);
