@@ -165,6 +165,7 @@ to one of them is flagged. A key listed under a window acts only while that wind
 | Annotate | `Ctrl+Enter` | Process the callstack |
 | New issue row | `Ctrl+Enter` | Create the issue |
 | New issue row | `Ctrl+P` | Show or hide the description preview |
+| New issue row | `Ctrl+V` / `Shift+Insert` | Attach the copied files or image |
 | New issue row | `Esc` | Leave the field, or close the row |
 | Assistant | `Enter` | Send the message |
 | Assistant | `Ctrl+Enter` | New line |
@@ -248,7 +249,7 @@ focus:
 | Merge-conflict resolver | `Esc` | Leave the field, keeping the text. With nothing typed, close. `Esc` never discards a typed resolution: use **Cancel** |
 | Merge-conflict resolver | `Alt+M` / `Alt+T` | **Use Mine** / **Use Theirs** |
 | New issue row | `Enter` in **Summary**, or `Ctrl+Enter` in any field | Create the issue (needs a project; without one the row says so) |
-| New issue row | `Esc` in a field | With nothing typed, close the row; with text typed, leave the field and ask before discarding. A field marked missing loses its mark as soon as it holds a value |
+| New issue row | `Esc` in a field | With nothing typed or attached, close the row; otherwise leave the field and ask before discarding. A field marked missing loses its mark as soon as it holds a value |
 | Quick Create | `Enter` in **Summary**, or `Ctrl+Enter` | Create the issue. With no summary or no project, the popup says which is missing (so does the disabled **Create** button on hover) |
 | Quick Create | `Esc` | Close at once when nothing is typed; otherwise ask before discarding |
 | Report a bug | `Ctrl+Enter` | Submit |

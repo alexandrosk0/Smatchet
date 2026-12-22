@@ -37,6 +37,7 @@ extern "C" void SmatchetRegisterSpawnWarmupDeterministicGateTests(ImGuiTestEngin
 extern "C" void SmatchetRegisterAnnotatePrefsPersistFlowTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterDataDependentWindowsSmokeTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterDescriptionComposerTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterAttachmentDraftRowTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterPlanDocViewerExternalOpenTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterNotificationCenterTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterLocalCacheNoticeTests(ImGuiTestEngine* engine);
@@ -136,6 +137,7 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
     SmatchetRegisterAnnotatePrefsPersistFlowTests(engine);
     SmatchetRegisterDataDependentWindowsSmokeTests(engine);
     SmatchetRegisterDescriptionComposerTests(engine);
+    SmatchetRegisterAttachmentDraftRowTests(engine);
     SmatchetRegisterPlanDocViewerExternalOpenTests(engine);
     SmatchetRegisterNotificationCenterTests(engine);
     SmatchetRegisterLocalCacheNoticeTests(engine);

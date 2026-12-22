@@ -121,6 +121,8 @@ std::string NewIssueRowDraftScope(const AppController& app);
 bool KeepNewIssueRowDraftOnClose(const UiDrawSession& d);
 /// The row was closed by something other than its own buttons: the next row decides afresh whether it is kept.
 void ForgetNewIssueRowDraft();
+/// Tests: the vertical extent of the file-drop zone the draft row registered on its last drawn frame. False before any.
+bool NewIssueRowDropZoneForTests(float& minY, float& maxY);
 
 // Consolidated Shared Utilities
 bool ImGuiEffectiveKeyCtrl();

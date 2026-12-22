@@ -143,6 +143,8 @@ inline FixedShortcutList FixedShortcuts() {
 
         {FixedScope::NewIssueRow, "new_issue_create", "Create the issue", "Ctrl+Enter", nullptr},
         {FixedScope::NewIssueRow, "new_issue_preview", "Show or hide the description preview", "Ctrl+P", nullptr},
+        {FixedScope::NewIssueRow, "new_issue_attach_paste", "Attach the copied files or image", "Ctrl+V / Shift+Insert",
+         nullptr},
         {FixedScope::NewIssueRow, "new_issue_close", "Leave the field, or close the row", "Esc", nullptr},
 
         {FixedScope::Assistant, "assistant_send", "Send the message", "Enter", nullptr},
