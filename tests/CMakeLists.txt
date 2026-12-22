@@ -709,6 +709,8 @@ add_executable(SmatchetTests
     # #2633 - every "Preferences > Category > Section" path in a Source/ string literal names a page the
     # Preferences window renders (reads Ui/PreferencesSchema.cpp as text; SMATCHET_TESTS_REPO_ROOT below).
     Core/PreferencesPathHints.test.cpp
+    # Source scan: g_ui is declared once, in SmatchetUiSession.h.
+    Core/UiSessionDeclaration.test.cpp
     # #2671 - no u8 literal in Source/ holds a \x or octal escape >= 0x80 (MSVC re-encodes it as a code point); the
     # French recording labels are the exact bytes. Shares tests/_helpers/source_literal_scan.h with the test above.
     Core/U8HexEscapeGuard.test.cpp

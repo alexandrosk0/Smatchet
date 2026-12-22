@@ -86,8 +86,6 @@
 #include "WhisperPlugin.h"
 #endif
 
-extern UiDrawSession g_ui;
-
 namespace smatchet {
 namespace standalone {
 BootstrapContext::BootstrapContext() = default;

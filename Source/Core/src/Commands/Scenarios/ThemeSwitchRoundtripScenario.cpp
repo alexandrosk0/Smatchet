@@ -33,12 +33,6 @@
 
 #include <string>
 
-// Same singleton extern shim as DockGapSentinelScenario.cpp + BuiltinCommands_
-// Debug.cpp — the SmatchetUiSession.h-side extern is gated on
-// SMATCHET_WITH_LUA_AUTOMATION while g_ui itself is defined unconditionally
-// in SmatchetUI.cpp.
-extern UiDrawSession g_ui;
-
 namespace smatchet {
 namespace cmd {
 
