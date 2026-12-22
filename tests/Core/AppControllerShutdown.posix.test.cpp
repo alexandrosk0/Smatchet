@@ -19,11 +19,13 @@
 #include "ConfigManager.h"
 #include "LocalCacheManager.h"
 #include "LookupPayloadsPure.h"
+#include "SmatchetUiSession.h"
 
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <future>
 #include <memory>
 #include <string>
 #include <thread>
@@ -41,7 +43,39 @@ void LaunchChain(AppController& app, const std::shared_ptr<std::atomic<long>>& r
     });
 }
 
+using UserSearchResult = JqlEditorState::JqlUserSearchResult;
+
+// A user search still running at quit.
+std::future<UserSearchResult> StartSlowSearch(const std::shared_ptr<std::atomic<int>>& ended) {
+    return std::async(std::launch::async, [ended]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        ended->fetch_add(1);
+        return UserSearchResult();
+    });
+}
+
 } // namespace
+
+// Each query box runs two searches: the suggestion search and the account-id lookup. Quitting joins the grid box's and
+// leaves the Views editor's running.
+TEST_CASE("~AppController joins the user searches of the grid box, not those of the Views editor") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    const auto ended = std::make_shared<std::atomic<int>>(0);
+    {
+        const std::unique_ptr<AppController> app = std::make_unique<AppController>();
+        for (JqlEditorState* box : {&g_ui.gridSearchAcp, &g_ui.viewJqlEditor}) {
+            box->jqlAcpUserSearchFuture = StartSlowSearch(ended);
+            box->jqlIdResolveFuture = StartSlowSearch(ended);
+        }
+    } // ~AppController
+    CHECK_FALSE(g_ui.gridSearchAcp.jqlAcpUserSearchFuture.valid());
+    CHECK_FALSE(g_ui.gridSearchAcp.jqlIdResolveFuture.valid());
+    REQUIRE(g_ui.viewJqlEditor.jqlAcpUserSearchFuture.valid());
+    REQUIRE(g_ui.viewJqlEditor.jqlIdResolveFuture.valid());
+    g_ui.viewJqlEditor.jqlAcpUserSearchFuture.get();
+    g_ui.viewJqlEditor.jqlIdResolveFuture.get();
+    CHECK(ended->load() == 4);
+}
 
 TEST_CASE("~AppController joins tasks that background workers launch while shutdown begins (#2308)") {
     smatchet_tests::OfflineQueueTestEnvGuard env;

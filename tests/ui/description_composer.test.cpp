@@ -23,6 +23,7 @@
 #include "TicketGridModel.h"
 #include "Ui/SmatchetFieldViewerModalUi.h"
 #include "Ui/SmatchetGridUiSupport.h"
+#include "Ui/SmatchetToast.h"
 #include "UiTestWriteScope.h"
 
 #include "imgui.h"
@@ -30,7 +31,10 @@
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
+#include <algorithm>
 #include <cstdlib>
+#include <functional>
+#include <future>
 #include <memory>
 #include <string>
 #include <vector>
@@ -691,7 +695,9 @@ const char* const kRowHost = "Composer row host";
 
 // Queues a create whose description mentions Bob for the site `backendKey`, then opens it with the queue row's menu
 // item. The tracker is down meanwhile, so the row is not replayed; it is deleted again before the tracker is back.
-bool OpenQueuedCreateAsDraft(ImGuiTestContext* ctx, PeopleFixture& people, const std::string& backendKey) {
+// `beforeClick` runs while the mouse button is down on the menu item, so what it does is new to the frame that opens.
+bool OpenQueuedCreateAsDraft(ImGuiTestContext* ctx, PeopleFixture& people, const std::string& backendKey,
+                             const std::function<void()>& beforeClick = std::function<void()>()) {
     smatchet_tests::ScopedFakeNetworkReset reset;
     smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
     IM_CHECK_RETV(people.WaitForConnectivity(ctx, TrackerConnectivityState::TransportDown), false);
@@ -723,7 +729,12 @@ bool OpenQueuedCreateAsDraft(ImGuiTestContext* ctx, PeopleFixture& people, const
     if (row != nullptr) {
         ctx->ItemClick(row, ImGuiMouseButton_Right);
         ctx->Yield(2);
-        ctx->ItemClick("//$FOCUSED/Open draft Issue Editor...");
+        ctx->MouseMove("//$FOCUSED/Open draft Issue Editor...");
+        ctx->MouseDown();
+        if (beforeClick) {
+            beforeClick();
+        }
+        ctx->MouseUp();
         ctx->Yield(2);
     }
     people.App().DeletePendingCreates({id});
@@ -821,6 +832,47 @@ void RegisterPeopleQueuedCreate(ImGuiTestEngine* engine) {
             IM_CHECK_STR_EQ_NO_RET(SendRow(ctx, people, kGridHost).c_str(), "Ask @Bob Offline");
         }
 
+        ImGui::ClearActiveID();
+        ClearRow(people.App());
+        ctx->Yield(2);
+    };
+}
+
+// The row's own create finishes in the very frame "Open as draft" replaces the row: its result is dropped with the row
+// and reported nowhere.
+void RegisterQueuedCreateOverAFinishedOne(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DescriptionComposer", "QueuedCreate_OpenedAsTheRowsCreateFinishes");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        PeopleFixture people(ctx);
+        if (!people.Ready()) {
+            return;
+        }
+        people.App().SyncWithBackend();
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&people] { return !people.App().IsSyncPendingOrActive(); }, 600));
+        BucketE::UiTestWriteScope writable;
+        ClearRow(people.App());
+        ctx->Yield(2);
+        SmatchetToastManager::Instance().ClearHistory();
+        std::promise<IssueCreateResult> running;
+        const auto startAndFinish = [&running] {
+            g_ui.newIssueCreateFuture = running.get_future();
+            g_ui.newIssueCreateInFlight = true;
+            IssueCreateResult created;
+            created.Ok = true;
+            created.IssueKey = "OFF-77";
+            running.set_value(created);
+        };
+        IM_CHECK_NO_RET(OpenQueuedCreateAsDraft(ctx, people, people.App().FocusedCacheBackendKey(), startAndFinish));
+        IM_CHECK_NO_RET(!g_ui.newIssueCreateInFlight);
+        IM_CHECK_NO_RET(g_ui.newIssueDraftActive); // the queued draft, not a row the finished create closed
+        const auto reported = [] {
+            const std::vector<ToastHistoryEntry>& history = SmatchetToastManager::Instance().History();
+            return g_ui.gridEditSuccess.find("OFF-77") != std::string::npos ||
+                   std::any_of(history.begin(), history.end(), [](const ToastHistoryEntry& entry) {
+                       return entry.Message.find("OFF-77") != std::string::npos;
+                   });
+        };
+        IM_CHECK_NO_RET(!YieldUntil(ctx, reported, 60));
         ImGui::ClearActiveID();
         ClearRow(people.App());
         ctx->Yield(2);
@@ -1084,6 +1136,7 @@ extern "C" void SmatchetRegisterDescriptionComposerTests(ImGuiTestEngine* engine
     RegisterPeopleSendsPlainName(engine);
     RegisterPeopleRowWithoutColumn(engine);
     RegisterPeopleQueuedCreate(engine);
+    RegisterQueuedCreateOverAFinishedOne(engine);
     RegisterKeyClaimProbe(engine);
     RegisterTemplatePicker(engine);
     RegisterPreviewToggle(engine);

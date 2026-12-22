@@ -45,11 +45,13 @@
 #include "Commands/Scenarios/UiTestScenario.h" // SmatchetActiveUiTestAppController
 #include "FakeTrackerClient.h"                 // SetFetchIssuesError: the tracker refuses the next fetch
 #include "GridPane.h"                          // GridPane, CachedTicket, gridSearchBuf, gridState
+#include "Interfaces/IAppUsers.h"
 #include "ITrackerBackend.h"
-#include "RecentSelections.h"      // the recent-queries list, inside a test scope
-#include "SmatchetGridUiSupport.h" // GridSearchFiltersRows
-#include "SmatchetLocalization.h"  // the close-matches line, in the test's language
-#include "SmatchetUiSession.h"     // UiDrawSession, focusedPane(), cfg
+#include "RecentSelections.h"       // the recent-queries list, inside a test scope
+#include "SmatchetAutocompleteUi.h" // TrackerQueryAcp_TickDebouncedUserSearch
+#include "SmatchetGridUiSupport.h"  // GridSearchFiltersRows
+#include "SmatchetLocalization.h"   // the close-matches line, in the test's language
+#include "SmatchetUiSession.h"      // UiDrawSession, focusedPane(), cfg
 #include "Tracker/TrackerFieldValueParseExplain.h"
 #include "Ui/SmatchetInlineError.h" // InlineErrorTextForTests: the line under the box
 
@@ -59,8 +61,13 @@
 #include "imgui_te_engine.h"
 
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
 #include <cstdlib>
+#include <functional>
+#include <future>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -813,6 +820,92 @@ void RegisterCloseMatchesHint(ImGuiTestEngine* engine) {
     };
 }
 
+// Stands in for AppController in the people search: like the tracker layer, it answers for whichever pane is focused
+// when the search runs. The worker reads what the UI thread writes, hence the lock.
+class FakeFocusedPaneUsers : public IAppUsers {
+  public:
+    Result<std::vector<TrackerUser>> FetchIssueWatchers(const std::string&) const override {
+        return Result<std::vector<TrackerUser>>::Err("not used");
+    }
+    Result<TrackerIssueVotes> FetchIssueVotes(const std::string&) const override {
+        return Result<TrackerIssueVotes>::Err("not used");
+    }
+    Result<std::vector<TrackerUser>> FetchUsersByAccountIds(const std::vector<std::string>&) const override {
+        return Result<std::vector<TrackerUser>>::Err("not used");
+    }
+    Result<std::vector<TrackerUser>> SearchUsersByQuery(const std::string& query) const override {
+        std::unique_lock<std::mutex> lock(Mutex);
+        ++Asked;
+        Cv.wait_for(lock, std::chrono::seconds(10), [this] { return !Hold; });
+        if (Refuse) {
+            return Result<std::vector<TrackerUser>>::Err("search not sent");
+        }
+        TrackerUser user;
+        user.AccountId = Focused + ":" + query;
+        user.DisplayName = "Ana";
+        return Result<std::vector<TrackerUser>>::Ok({user});
+    }
+    void Set(const std::string& focused, bool hold, bool refuse = false) {
+        std::lock_guard<std::mutex> lock(Mutex);
+        Focused = focused;
+        Hold = hold;
+        Refuse = refuse;
+        Cv.notify_all();
+    }
+    int AskedCount() const {
+        std::lock_guard<std::mutex> lock(Mutex);
+        return Asked;
+    }
+
+  private:
+    mutable std::mutex Mutex;
+    mutable std::condition_variable Cv;
+    mutable int Asked = 0;
+    std::string Focused = "Jira@one";
+    bool Hold = false;
+    bool Refuse = false;
+};
+
+// The people search of a query box asks the pane that is focused when its worker runs: a focus change meanwhile puts
+// the other pane's account ids in this box. A failed search is shown, and not sent again.
+void RegisterUserSearchAsksTheFocusedPane(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSearch", "Suggest_UserSearchAsksTheFocusedPane");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        FakeFocusedPaneUsers users;
+        JqlEditorState box; // after `users`: its running search is joined before they go
+        QuerySuggestMeta meta;
+        meta.UserValueToken = true;
+        meta.UserSearchPrefix = "ana";
+        const auto tick = [&] {
+            TrackerQueryAcp_TickDebouncedUserSearch(users, box, meta, TrackerQuerySuggestKind::JiraJql, false);
+        };
+        users.Set("Jira@one", true);
+        IM_CHECK(YieldUntil(ctx, [&] {
+            tick();
+            return users.AskedCount() == 1;
+        }));
+        users.Set("Jira@two", false); // the user clicks into another pane while the worker runs
+        IM_CHECK(YieldUntil(ctx, [&] {
+            tick();
+            return !box.jqlAcpAsyncUserItems.empty();
+        }));
+        IM_CHECK_EQ(static_cast<int>(box.jqlAcpSearchResolvedUsers.size()), 1);
+        IM_CHECK_STR_EQ(box.jqlAcpSearchResolvedUsers[0].AccountId.c_str(), "Jira@two:ana");
+
+        users.Set("Jira@one", false, true);
+        meta.UserSearchPrefix = "bob";
+        IM_CHECK(YieldUntil(ctx, [&] {
+            tick();
+            return !box.jqlAcpAsyncUserError.empty();
+        }));
+        for (int i = 0; i < 30; ++i) {
+            tick();
+            ctx->Yield();
+        }
+        IM_CHECK_EQ(users.AskedCount(), 2);
+    };
+}
+
 // Registration entry point — called once from SmatchetRegisterAllUiTests (ui_tests_registry.cpp)
 // to enroll the grid-search apply-path tests into the engine.
 extern "C" void SmatchetRegisterGridSearchApplyTests(ImGuiTestEngine* engine) {
@@ -829,6 +922,7 @@ extern "C" void SmatchetRegisterGridSearchApplyTests(ImGuiTestEngine* engine) {
     RegisterCloseMatchesHint(engine);
     RegisterTabTakesHighlightedSuggestion(engine);
     RegisterCtrlTabOnHighlightedSuggestion(engine);
+    RegisterUserSearchAsksTheFocusedPane(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS
