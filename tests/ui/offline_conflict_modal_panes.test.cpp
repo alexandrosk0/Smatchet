@@ -140,8 +140,8 @@ AppController* EnterConflictHost(ImGuiTestContext* ctx) {
         // The group's driver (test-ui-offline-conflict-modal.sh) says the cache is required: a run that
         // lost the opt-in fails, rather than passing with every case skipped.
         if (EnvSet("SMATCHET_UITEST_REQUIRE_LOCAL_CACHE")) {
-            IM_ERRORF("required gate missing: SMATCHET_UITEST_REQUIRE_LOCAL_CACHE is set but "
-                      "SMATCHET_UITEST_WITH_LOCAL_CACHE is not, so no case can reach the resolver");
+            IM_ERRORF("%s", "required gate missing: SMATCHET_UITEST_REQUIRE_LOCAL_CACHE is set but "
+                            "SMATCHET_UITEST_WITH_LOCAL_CACHE is not, so no case can reach the resolver");
             return nullptr;
         }
         ctx->LogInfo("SKIP: SMATCHET_UITEST_WITH_LOCAL_CACHE not set — no live local cache, so "
