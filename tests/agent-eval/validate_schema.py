@@ -9,6 +9,9 @@
 #   properties, additionalProperties:false, items, enum, const, minItems,
 #   minLength, minimum, exclusiveMinimum, allOf, if/then.
 #
+# One rule is not expressible in those keywords: an eval case's inline diff must
+# change something (check_case_diff).
+#
 # Usage:   python tests/agent-eval/validate_schema.py <schema.json> <doc.json>
 # Exit:    0 valid · 1 schema violation · 2 usage / IO error.
 
@@ -113,6 +116,25 @@ def validate(root: dict, schema: Any, val: Any, path: List[str]) -> None:
             validate(root, sub, val, path)
 
 
+def check_case_diff(doc: Any) -> None:
+    """An eval case's inline diff must have at least one added or removed line.
+
+    The reviewer reports what the diff introduces and drops pre-existing bugs, so
+    on a context-only diff a correct reviewer may demote the seeded defect, and a
+    no-defect case's bait is not in changed code. A one-line value is a path to a
+    .diff fixture and is not opened here.
+    """
+    if not isinstance(doc, dict) or "referenceOutcome" not in doc:
+        return
+    diff = doc.get("diff")
+    if not isinstance(diff, str) or "\n" not in diff:
+        return
+    for line in diff.splitlines():
+        if line[:1] in ("+", "-") and not line.startswith(("+++ ", "--- ")):
+            return
+    fail("no added or removed line: the diff is context only", ["diff"])
+
+
 def main(argv: List[str]) -> int:
     if len(argv) != 2:
         print("usage: validate_schema.py <schema.json> <doc.json>", file=sys.stderr)
@@ -127,6 +149,7 @@ def main(argv: List[str]) -> int:
         return 2
     try:
         validate(schema, schema, doc, [])
+        check_case_diff(doc)
     except SchemaViolation as exc:
         print(f"SCHEMA VIOLATION: {exc}", file=sys.stderr)
         return 1

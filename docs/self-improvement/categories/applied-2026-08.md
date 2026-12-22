@@ -95,13 +95,6 @@ Triggered-follow-up: when=pr-count:base=develop;since=2026-08-30;n=15; action=re
   Resolution: verified-in-tree 2026-10-04 (backlog-sweep-2026-10) — the never-reviewed nudge rung is no longer reached (only stale-clean has call sites) and the OSS state posts a terminal failure naming the human step. Hypothesis, not mechanism: bot-authored nudges drew no review in the observed cases while human ones did (one bot nudge on #2036 did draw a reply) — see the observation-vs-mechanism rule in AGENT_SELF_IMPROVEMENT.md § Workflow.
   Status: applied (2026-10-04)
 
-- 2026-08-20 · orchestrator · [process] · P2 — UI feature sourced from a runtime-populated cache shipped non-functional in its headline flow (#2148 → #2149): trace the cache's producers (incl. empty/error paths), prefer interaction-time data capture, and never merge past an outstanding visual-validation pause on a bare "merge"
-  Details: The #2148 `reads as` echo named accountIds only via `GetAvailableUsers()` + session search results; the catalog's user list is legitimately empty (warning-only fetch failure, cache-restored catalog), so the headline flow (select user → see name) rendered nothing. Green everywhere: pure tests stocked the catalog by construction, bucket-C/E goldens don't cover the query editor. The autocomplete row the user clicked carried both id and name the whole time — capture at the interaction point needed no cache and no network (what #2149 does). The visual-validation exception (AGENTS.md pause 5) was flagged open on every status update yet a bare "merge" executed without restating it.
-  Concrete next action: (1) one sentence in `docs/agent-rules/ship-loops.md` § Visual-validation exception: a pending visual verdict survives a bare "merge" — restate the unverified behavior and require an explicit merge-anyway. (2) review-checklist line (code-review agent prompt or `docs/agent-rules/cpp-rules.md` § Quality): UI output read from an app-owned cache ⇒ PR body enumerates the cache's producers + the empty-state behavior; "renders nothing" is a finding unless intended. (3) promote the postmortem's eval case (postmortems.md 2026-08-20) into the subagent-eval suite.
-  Resolution: applied 2026-10-04 (backlog-sweep-2026-10) — (1) was already in docs/agent-rules/ship-loops.md § Visual-validation exception ('An outstanding visual verdict survives a bare merge'); (2) review-checklist line 'Cache-sourced UI output' added to agents/core/code-review.md; (3) eval case tests/agent-eval/code-review/cr-reads-as-empty-user-catalog.json (schema-valid; scoring it needs a live harness run, not done here).
-  Status: applied (2026-10-04; was: open)
-  Last-reviewed: 2026-10-04
-
 # IPlugin per-plugin-type accessor — dormant watch (fires on a second gated virtual)
 
 - **Category**: debt · **Priority**: P3 (watch, no queued work) · **Filed**: 2026-08-29 (migrated
@@ -129,6 +122,13 @@ lived in the retired ledger.
 Closed by `docs/plans/whisper-prefs-plugin-surface.md` slice S1: the gated `TryGetMcpStatusSnapshot`
 virtual left `IPlugin`, which now answers `QueryCapability(PluginCapabilityId)` and has no
 feature-gated member. `McpPlugin` serves the `McpStatus` capability, and `PluginHost` queries it.
+
+- 2026-08-20 · orchestrator · [process] · P2 — UI feature sourced from a runtime-populated cache shipped non-functional in its headline flow (#2148 → #2149): trace the cache's producers (incl. empty/error paths), prefer interaction-time data capture, and never merge past an outstanding visual-validation pause on a bare "merge"
+  Details: The #2148 `reads as` echo named accountIds only via `GetAvailableUsers()` + session search results; the catalog's user list is legitimately empty (warning-only fetch failure, cache-restored catalog), so the headline flow (select user → see name) rendered nothing. Green everywhere: pure tests stocked the catalog by construction, bucket-C/E goldens don't cover the query editor. The autocomplete row the user clicked carried both id and name the whole time — capture at the interaction point needed no cache and no network (what #2149 does). The visual-validation exception (AGENTS.md pause 5) was flagged open on every status update yet a bare "merge" executed without restating it.
+  Concrete next action: (1) one sentence in `docs/agent-rules/ship-loops.md` § Visual-validation exception: a pending visual verdict survives a bare "merge" — restate the unverified behavior and require an explicit merge-anyway. (2) review-checklist line (code-review agent prompt or `docs/agent-rules/cpp-rules.md` § Quality): UI output read from an app-owned cache ⇒ PR body enumerates the cache's producers + the empty-state behavior; "renders nothing" is a finding unless intended. (3) promote the postmortem's eval case (postmortems.md 2026-08-20) into the subagent-eval suite.
+  Resolution: applied 2026-10-04 (backlog-sweep-2026-10) — (1) was already in docs/agent-rules/ship-loops.md § Visual-validation exception ('An outstanding visual verdict survives a bare merge'); (2) review-checklist line 'Cache-sourced UI output' added to agents/core/code-review.md; (3) eval case tests/agent-eval/code-review/cr-reads-as-empty-user-catalog.json (schema-valid; scoring it needs a live harness run, not done here).
+  Status: applied (2026-10-04; was: open)
+  Last-reviewed: 2026-10-04
 
 # `cr-finding-gate` posts an unbounded `pending` that no enforcement layer blocks on
 
@@ -785,6 +785,48 @@ already did the hard part: with a checksum this strict, a second source costs no
 supply-chain risk and removes a single point of failure from five required jobs.
   Resolution: applied 2026-10-05 (backlog-sweep-2026-10, PR #2296) — the font is committed, so the fetch-fontawesome action now only verifies assets/fonts/fa-solid-900.ttf against the pinned FA_SHA256 (scripts/dev/verify-fontawesome.sh, fails closed with a named ::error); no network, no single source; all six call sites unchanged.
   Status: applied (2026-10-04)
+
+- 2026-08-18 · claude-code · [test] · P2 — `scripts/dev/test-lua-error-log.sh` wedges `test-all.sh` **forever**: the `--spawn` ephemeral child inherits the command-substitution pipe, so `$(...)` never returns after the parent CLI exits
+
+  Hit twice on one machine, on two branches, in two worktrees, at the same time:
+
+  | run | script PID / start | orphaned child | wedged for |
+  |---|---|---|---|
+  | `fix-four-issue-d17ba9` (`claude/fix-2110-…`) | 2183048 @ 13:58:24 | `Smatchet.exe --ephemeral --mcp-port 57444` PID 35540 @ 13:58:26, parent 41888 already gone | ~45 min, until killed by hand |
+  | `optimistic-carson-c7a325` (different branch) | 1309386 @ 23:20:06 | `Smatchet.exe --ephemeral --mcp-port 50502` PID 51676 @ 23:20:08, parent 50776 gone | **~15 h**, still wedged |
+
+  The two-second child-follows-script signature is identical in both, which rules out any one
+  branch's diff as the cause.
+
+  **Mechanism** (not a guess — killing the orphan released the wedge instantly, and the suite
+  advanced to the bats phase within seconds). `run_test()` is
+  `OUT=$(…"$EXE" cmd debug.lua_log_test --spawn --yes 2>&1)`. Command substitution reads the pipe
+  until **every** write end closes. `--spawn` (`Source/Standalone/CliSpawn.cpp:306`) launches
+  `"<exe>" --ephemeral --mcp-port <port>` with the parent's handles inherited, so the ephemeral
+  child holds a write end too. When the child fails to exit — the `--spawn`-hangs-on-~half-of-runs
+  flake the root `AGENTS.md` already documents for the advisory mobile lane — the parent CLI can
+  exit normally and bash *still* blocks, with no timeout and no output, indefinitely. `set -euo
+  pipefail` cannot see it; the script's own zero-run floor never runs.
+
+  This is fail-open shape **H** (hang), the sibling of the zero-run floor the script already
+  guards: a suite that never finishes is indistinguishable from a slow one, and on a shared dev
+  box it silently holds a worktree hostage overnight.
+
+  **Fix shape** — two independent teeth, both cheap:
+  1. Wrap each `run_test` in `timeout` (e.g. `timeout 60 "$EXE" cmd …`) so a stuck child fails the
+     assertion instead of the suite, and make a timeout a `FAILED` row, not a silent skip.
+  2. Redirect the spawn's inherited stdout so the grandchild cannot hold the substitution pipe —
+     `… --spawn --yes 2>&1 </dev/null` plus capturing via a temp file, or have `CliSpawn.cpp` not
+     inherit stdout/stderr handles for the ephemeral child at all (the CLI parent already relays
+     the result over MCP, so the child's console output is not what the script reads).
+
+  Tooth 2 is the real fix; tooth 1 keeps the harness honest either way. The same inheritance
+  applies to every `--spawn` caller, so the audit is worth running past
+  `grep -rn -- '--spawn' scripts/ tests/`.
+
+Re-scoped 2026-10-04 (backlog-sweep-2026-10): the script-side fix landed for test-lua-error-log.sh and the three timeout-wrapped drivers (backlog-sweep PR #2296: timeout + capture to a file with stdin from /dev/null; a timeout is a FAILED row). Remaining: the other --spawn callers (the remaining test-ui-*.sh RAW_OUTPUT=$(...) captures, test-screenshot-diff.sh, perf-run.sh, and test-all.sh's own $(bash "$script")) still capture through a pipe, and the product-side fix (CliSpawn.cpp not inheriting stdout/stderr into the ephemeral child) is Windows C++.
+
+Applied 2026-12-22. Already fixed at the source by #2709: `LaunchEphemeralInstance` goes through `SpawnDetached`, so the `--spawn` child inherits only its own stdio (a handle list on Windows, a descriptor sweep on POSIX) and cannot hold a caller's `$(...)` pipe open. `tests/Core/ChildProcessSpawn.test.cpp` pins it: a lingering child, and EOF on the parent's pipe while it lives. The callers that still capture through a pipe are therefore safe from this wedge.
 
 - 2026-08-17 · orchestrator · [infra] · P2 — the merge-gate poller collapses duplicate check-runs by name; GitHub does not, so a concurrency-cancelled twin reports GATES_PASSED and then 405s the merge
   Details: Hit on PR #2071 (head `90504efe0875`), a docs-only diff where every check

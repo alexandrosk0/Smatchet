@@ -12,4 +12,8 @@
 
 ## Concrete next action
 
-Add at least six labelled entries, one miss, one partial and one hit per case where possible. The eval's recorded outputs are suitable sources: a catalog miss (correctness ≈ 0), a catalog hit at Low instead of High, a dpapi demotion to info, an env-cred merged-bullet hit, and a clean recentlru run. Pin each one's result JSON under `docs/agent-eval/calibration/code-review/`. Until then, `agent-eval-score.py` should print a note that judge deltas under 0.1 need a detection check behind them.
+Add at least six labelled entries, one miss, one partial and one hit per case where possible. The eval's recorded outputs are suitable sources: a catalog miss (correctness ≈ 0), a catalog hit at Low instead of High, a dpapi demotion to info, an env-cred merged-bullet hit, and a clean recentlru run. Pin each one's result JSON under `docs/agent-eval/calibration/code-review/`.
+
+`agent-eval-score.py` prints a note when a judge delta is under 0.1, so a small delta is not read as a result.
+
+Last-reviewed: 2026-12-22. The labels are left for a human: the set measures the judge against human scores, so an agent must not write them, and recording fresh outputs needs live model calls.

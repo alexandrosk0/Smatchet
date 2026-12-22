@@ -17,7 +17,7 @@
 # SMATCHET_ALLOW_STALE_EXE / CI skip / relative exe path); ui_test_reap_lingering
 # (grace for a normal teardown, kill + warning after it, no-op off Windows); ui_test_capture
 # (wedge-proof against an inherited pipe, timeout -> 124, TERM-ignoring child
-# -> 137); the timeout-as-FAILED-row contract in a
+# -> 137); ui_test_probe (found / absent / no answer, and the drivers on it); the timeout-as-FAILED-row contract in a
 # migrated driver and scripts/dev/test-lua-error-log.sh; and an end-to-end run
 # of every driver against a passing stub.
 #
@@ -778,4 +778,126 @@ _env_stub() {
             > "$FIX/out" 2>&1 < /dev/null || rc=$?
         [ "$rc" -eq "$want" ] || { echo "envelope $env: exit $rc, wanted $want"; cat "$FIX/out"; false; }
     done
+}
+
+# ---------------------------------------------------------------------------
+# ui_test_probe: "feature off" (SKIP) is never confused with "no answer" (FAIL)
+# ---------------------------------------------------------------------------
+
+# _probe <stub> [timeout] — run the probe for "whisper.status"; status in $status.
+_probe() {
+    run bash -c '. "$LIB"; UI_TEST_TAG=probe; ui_test_probe "$1" "\"whisper.status\"" "$2" cmd commands.list --spawn' \
+        _ "${2:-10}" "$1"
+}
+
+# _mk_answer_stub <path> <exit-code> <stdout> [stderr] — a fake exe with a fixed answer; records its env.
+_mk_answer_stub() {
+    {
+        printf '#!/usr/bin/env bash\n'
+        printf 'env | grep "^SMATCHET_USER_DATA=" > "%s"\n' "$FIX/answer.env"
+        printf 'printf "%%s\\n" %q >&2\n' "${4:-}"
+        printf 'printf "%%s\\n" %q\n' "$3"
+        printf 'exit %s\n' "$2"
+    } > "$1"
+    chmod +x "$1"
+}
+
+@test "probe: 0 when the exe lists the needle, 1 when it answers without it" {
+    _mk_answer_stub "$FIX/on" 0 '{"ok":true,"data":{"commands":[{"name":"whisper.status"}]}}'
+    _probe "$FIX/on"
+    [ "$status" -eq 0 ]
+    _mk_answer_stub "$FIX/off" 0 '{"ok":true,"data":{"commands":[{"name":"app.quit"}]}}'
+    _probe "$FIX/off"
+    [ "$status" -eq 1 ]
+}
+
+@test "probe: 2 on a non-zero exit, an ok:false envelope, no envelope, or a timeout" {
+    _mk_answer_stub "$FIX/rc" 3 '{"ok":true,"data":{"commands":[{"name":"whisper.status"}]}}'
+    _probe "$FIX/rc"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"probe failed (exit 3)"* ]]
+    _mk_answer_stub "$FIX/notok" 0 '{"ok":false,"error":{"message":"HTTP 401"}}'
+    _probe "$FIX/notok"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"no ok:true envelope"* ]]
+    [[ "$output" == *"HTTP 401"* ]]
+    _mk_answer_stub "$FIX/silent" 0 ''
+    _probe "$FIX/silent"
+    [ "$status" -eq 2 ]
+    _mk_hang_stub "$FIX/hang"
+    _probe "$FIX/hang" 1
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"no answer within 1s"* ]]
+}
+
+@test "capture: UI_TEST_STDERR_FILE keeps stderr out of UI_TEST_OUTPUT" {
+    _mk_answer_stub "$FIX/both" 0 'the envelope' '[spawn] noise'
+    run bash -c '. "$LIB"; UI_TEST_STDERR_FILE="$FIX/err"; ui_test_capture 10 "$FIX/both"; printf "<%s>" "$UI_TEST_OUTPUT"'
+    [ "$status" -eq 0 ]
+    [ "$output" = "<the envelope>" ]
+    grep -qx '\[spawn\] noise' "$FIX/err"
+}
+
+@test "the probing scenario drivers FAIL when the probe gets no answer, SKIP only when the feature is absent" {
+    PYTHON="$(_py)" || skip "no working python"
+    export PYTHON
+    cd "$REPO_ROOT"
+    local d rc
+    _mk_answer_stub "$FIX/rejected" 1 '{"ok":false}' '--spawn: ephemeral instance rejected the MCP auth token (HTTP 401)'
+    _mk_answer_stub "$FIX/off" 0 '{"ok":true,"data":{"commands":[],"scenarios":[]}}'
+    _mk_hang_stub "$FIX/hang"
+    for d in test-whisper-ai-assistant-autosend.sh test-whisper-roundtrip.sh test-ai-assistant.sh; do
+        echo "== $d"
+        rc=0; SMATCHET_EXE="$FIX/rejected" bash "scripts/dev/$d" > "$FIX/out" 2>&1 < /dev/null || rc=$?
+        cat "$FIX/out"
+        [ "$rc" -eq 1 ]
+        grep -q 'FAIL: could not ask' "$FIX/out"
+        grep -q 'HTTP 401' "$FIX/out"
+        ! grep -q 'SKIP' "$FIX/out" || false
+        # The run used a throwaway profile, removed on exit.
+        [ -s "$FIX/answer.env" ]
+        [ ! -e "$(sed 's/^SMATCHET_USER_DATA=//' "$FIX/answer.env")" ]
+
+        rc=0; SMATCHET_EXE="$FIX/off" bash "scripts/dev/$d" > "$FIX/out" 2>&1 < /dev/null || rc=$?
+        cat "$FIX/out"
+        [ "$rc" -eq 0 ]
+        grep -q 'SKIP' "$FIX/out"
+
+        SMATCHET_EXE="$FIX/hang" SMATCHET_PROBE_TIMEOUT_SECS=1 \
+            _run_bounded 30 "$FIX/out" bash "scripts/dev/$d"
+        cat "$FIX/out"
+        [ "$RC" -eq 1 ]
+        grep -q 'no answer within 1s' "$FIX/out"
+    done
+}
+
+@test "the probing scenario drivers FAIL a run that was killed after it printed a passing envelope" {
+    PYTHON="$(_py)" || skip "no working python"
+    export PYTHON
+    cd "$REPO_ROOT"
+    local d rc
+    # Answers the probe, then "passes" the scenario but exits 124, what `timeout` reports for a kill.
+    cat > "$FIX/late" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+    *scenario.run*) echo '{"ok":true,"data":{"passed":true}}'; exit 124 ;;
+esac
+echo '{"ok":true,"data":{"commands":[{"name":"whisper.status"}],"scenarios":["ai-assistant-send-s2-s4-s5"]}}'
+STUB
+    chmod +x "$FIX/late"
+    for d in test-whisper-ai-assistant-autosend.sh test-whisper-roundtrip.sh test-ai-assistant.sh; do
+        echo "== $d"
+        rc=0; SMATCHET_EXE="$FIX/late" bash "scripts/dev/$d" > "$FIX/out" 2>&1 < /dev/null || rc=$?
+        cat "$FIX/out"
+        [ "$rc" -eq 1 ]
+        grep -q 'ran past its 180 s limit' "$FIX/out"
+    done
+}
+
+@test "capture: the combined mode shares one handle (2>&1), never opens its file twice" {
+    # Two opens of one file overwrite each other in a native Windows child; Linux hides it, so pin the text.
+    local body
+    body="$(sed -n '/^ui_test_capture()/,/^}/p' "$LIB")"
+    [[ "$body" == *'>"$out_file" 2>&1 </dev/null'* ]]
+    ! grep -q '2>>\?"$out_file"' <<<"$body" || false
 }
