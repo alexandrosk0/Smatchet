@@ -15,6 +15,7 @@
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 #include "imgui.h"
+#include "imgui_internal.h" // ImGuiContext::TestEngineHookItems
 #include "imgui_te_engine.h"
 #include "imgui_te_context.h"
 #include "Ui/TouchInputRouter.h"
@@ -189,6 +190,18 @@ bool HasQueuedOrRunningUiTest(ImGuiTestEngine* engine) {
 }
 #endif
 
+#if defined(SMATCHET_BUILD_UI_TESTS)
+// Destroys a stopped engine. The app draws on after the scenario, and the engine leaves the context's item hooks on
+// when a lookup from a test's last frames (ItemInfo of an absent item) is still pending: the next item drawn would then
+// call into the engine that is gone.
+void DestroyEngine(ImGuiTestEngine* engine) {
+    ImGuiTestEngine_DestroyContext(engine);
+    if (ImGuiContext* const uiCtx = ImGui::GetCurrentContext()) {
+        uiCtx->TestEngineHookItems = false;
+    }
+}
+#endif
+
 } // namespace
 
 UiTestScenario::UiTestScenario() = default;
@@ -197,7 +210,7 @@ UiTestScenario::~UiTestScenario() {
     if (engine_ != nullptr) {
         // Defensive -- OnFinish / OnCancel should have torn down already.
         ImGuiTestEngine_Stop(engine_);
-        ImGuiTestEngine_DestroyContext(engine_);
+        DestroyEngine(engine_);
         engine_ = nullptr;
     }
     g_active_engine.store(nullptr, std::memory_order_release);
@@ -398,7 +411,7 @@ nlohmann::json UiTestScenario::OnFinish(IAppScenarioHost& /*app*/) {
         ImGuiTestEngine_Stop(engine_);
         g_active_engine.store(nullptr, std::memory_order_release);
         g_active_app.store(nullptr, std::memory_order_release);
-        ImGuiTestEngine_DestroyContext(engine_);
+        DestroyEngine(engine_);
         engine_ = nullptr;
     } else {
         // No engine at OnFinish (creation failed in OnStart, or already torn
@@ -447,7 +460,7 @@ void UiTestScenario::OnCancel(IAppScenarioHost& /*app*/) {
         ImGuiTestEngine_Stop(engine_);
         g_active_engine.store(nullptr, std::memory_order_release);
         g_active_app.store(nullptr, std::memory_order_release);
-        ImGuiTestEngine_DestroyContext(engine_);
+        DestroyEngine(engine_);
         engine_ = nullptr;
     }
 #endif

@@ -70,9 +70,10 @@ class CommandRegistry {
     /// Most-recent-first names (up to `limit`).
     std::vector<std::string> Recents(size_t limit = 16) const;
 
-    /// Persist recents deque to `<userData>/cmd_recents.json`.
+    /// Hands the recents to the config-save worker (key `command_recents`), so the frame thread never waits on the
+    /// disk; a newer save always lands last.
     void SaveRecents() const;
-    /// Load recents deque from `<userData>/cmd_recents.json` (silently ignores missing file).
+    /// Load the recents from the config, or from the older `<userData>/cmd_recents.json` when the config has none.
     void LoadRecents();
 
   private:

@@ -764,7 +764,7 @@ void SmatchetUI::drawPerFrameTicksAndHandlers(AppController& app, UiDrawSession&
             std::vector<std::string> paths;
             std::string lastDir;
             if (SmatchetWin32PickOpenFilePaths(hwnd, allowMultiple, initialDirectoryUtf8, &lastDir, paths)) {
-                if (!lastDir.empty()) {
+                if (PickSetsImportFolder(allowMultiple, lastDir)) {
                     g_ui.cfg.LastImportDirectory = std::move(lastDir);
                     ConfigManager::Save(g_ui.cfg);
                 }

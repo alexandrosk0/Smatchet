@@ -5,6 +5,7 @@
 #include "Commands/FuzzyMatch.h"
 #include "Commands/ParamBoundsPure.h"
 #include "ConfigManager.h"
+#include "ConfigSaveWorker.h"
 #include "TunableLimits.h"
 #include "Json/BoundedJsonParse.h"
 #include "JsonParseUtil.h"
@@ -14,6 +15,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <exception>
+#include <memory>
 #include <stdexcept>
 #include <utility>
 
@@ -414,7 +417,37 @@ std::vector<std::string> CommandRegistry::Recents(size_t limit) const {
     return out;
 }
 
-static std::string RecentsPath() { return ConfigManager::GetUserDataDirectory() + "cmd_recents.json"; }
+// Top-level key of the merged config JSON that holds the recent command names, newest first.
+static const char* const kRecentsConfigKey = "command_recents";
+
+// Where the recents lived before they moved into the config file; read once, never written.
+static std::string LegacyRecentsPath() { return ConfigManager::GetUserDataDirectory() + "cmd_recents.json"; }
+
+// The legacy file's document, or null when it is missing or unreadable.
+static nlohmann::json ReadLegacyRecents() {
+    const std::unique_ptr<std::FILE, int (*)(std::FILE*)> f(std::fopen(LegacyRecentsPath().c_str(), "rb"),
+                                                            &std::fclose);
+    if (!f) {
+        return nlohmann::json();
+    }
+    std::string content;
+    char buf[512];
+    std::size_t n = 0;
+    // The recents list is a short array of strings (capped at CommandRecentsMax). Bound
+    // the read at 64 KiB so a corrupt/hostile file can't balloon the heap before
+    // the bounded parse — well above any legitimate recents document.
+    constexpr std::size_t kRecentsReadCap = 64 * 1024;
+    while (content.size() <= kRecentsReadCap && (n = std::fread(buf, 1, sizeof(buf), f.get())) > 0) {
+        content.append(buf, n);
+    }
+    std::string parseErr;
+    nlohmann::json j = json_safe::ParseBounded(content, parseErr);
+    if (!parseErr.empty()) {
+        LOG_DEBUG("CommandRegistry: recents JSON parse failed; starting empty");
+        return nlohmann::json();
+    }
+    return j;
+}
 
 void CommandRegistry::SaveRecents() const {
     std::vector<std::string> snap;
@@ -422,55 +455,27 @@ void CommandRegistry::SaveRecents() const {
         std::lock_guard<std::mutex> lk(mutex_);
         snap.assign(recents_.begin(), recents_.end());
     }
-    const std::string path = RecentsPath();
-    std::FILE* f = std::fopen(path.c_str(), "wb");
-    if (!f) {
-        LOG_WARN("CommandRegistry::SaveRecents: cannot open %s", path.c_str());
-        return;
-    }
-    nlohmann::json j = snap;
-    const std::string s = j.dump();
-    std::fwrite(s.data(), 1, s.size(), f);
-    std::fclose(f);
+    smatchet::config_save::EnqueueConfigJsonKey(kRecentsConfigKey, nlohmann::json(snap));
 }
 
 void CommandRegistry::LoadRecents() {
-    const std::string path = RecentsPath();
-    std::FILE* f = std::fopen(path.c_str(), "rb");
-    if (!f)
-        return;
-    std::string content;
-    char buf[512];
-    size_t n;
-    // The recents list is a short array of strings (capped at CommandRecentsMax). Bound
-    // the read at 64 KiB so a corrupt/hostile file can't balloon the heap before
-    // the bounded parse — well above any legitimate recents document.
-    constexpr size_t kRecentsReadCap = 64 * 1024;
-    while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) {
-        content.append(buf, n);
-        if (content.size() > kRecentsReadCap)
-            break;
-    }
-    std::fclose(f);
     try {
-        std::string parseErr;
-        const nlohmann::json j = json_safe::ParseBounded(content, parseErr);
-        if (!parseErr.empty()) {
-            LOG_DEBUG("CommandRegistry: recents JSON parse failed; starting empty");
+        const nlohmann::json config = ConfigManager::LoadMergedConfigJson();
+        const auto it = config.is_object() ? config.find(kRecentsConfigKey) : config.end();
+        const nlohmann::json names = it != config.end() ? *it : ReadLegacyRecents();
+        if (!names.is_array()) {
             return;
         }
-        if (!j.is_array())
-            return;
         std::lock_guard<std::mutex> lk(mutex_);
         recents_.clear();
-        const size_t recentsMax = static_cast<size_t>(limits::Get().CommandRecentsMax);
-        for (const auto& item : j) {
+        const std::size_t recentsMax = static_cast<std::size_t>(limits::Get().CommandRecentsMax);
+        for (const auto& item : names) {
             if (item.is_string() && recents_.size() < recentsMax) {
                 recents_.push_back(item.get<std::string>());
             }
         }
-    } catch (...) {
-        LOG_DEBUG("CommandRegistry: recents JSON parse failed; starting empty");
+    } catch (const std::exception& e) {
+        LOG_WARN("CommandRegistry: recent commands not loaded: %s", e.what());
     }
 }
 
