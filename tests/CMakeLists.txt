@@ -123,6 +123,9 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         Core/LocalCacheDbPathPure.test.cpp
         # Shared http/https/mailto policy for links handed to the OS open verb — header-only, no I/O.
         Core/ExternalUrlPolicyPure.test.cpp
+        # The xdg-open / open launcher shared by links and attachments (#2702): POSIX child reaping.
+        Core/SystemOpener.test.cpp
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/SystemOpener.cpp"
         # Cache status vocabulary + recovery record + startup notice wording (Persistence/LocalCacheStatusPure.h).
         Core/LocalCacheStatusPure.test.cpp
         # Desktop touchscreen gestures (TouchGesturePure.h: tap / long-press / pan / fling) and
@@ -1748,6 +1751,9 @@ add_executable(SmatchetTests
     # Shared http/https/mailto policy for every link handed to the OS open verb (Markdown preview,
     # AppController::OpenUrl, Unreal host callback). Header-only pure helper, no production .cpp to link.
     Core/ExternalUrlPolicyPure.test.cpp
+    # The xdg-open / open launcher AttachmentAppUpdateService.cpp (linked below) starts viewers through.
+    Core/SystemOpener.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/SystemOpener.cpp"
     # Comments-modal generation-token stale-guard (monotonic Gen across opens +
     # post-refetch supersession). Header-only pure helper, no production .cpp to link.
     Core/SmatchetCommentsModalGenPure.test.cpp
@@ -2294,6 +2300,8 @@ add_executable(SmatchetTests
     # malformed-skip). ImGuiHotkey.cpp links against the already-linked ImGuiLib;
     # KeybindingsConfig.cpp pulls only nlohmann (already linked).
     Core/ImGuiHotkey.test.cpp
+    # ImGui's default shell opener stays compiled out (#2703).
+    Core/ImGuiShellOpenDisabled.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/ImGuiHotkey.cpp"
     Core/KeybindingsConfig.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/KeybindingsConfig.cpp"
@@ -2740,6 +2748,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Commands/TicketCreateOffUiThread.posix.test.cpp
         # config.set through the real AppController poster into the UI session (#2770), and the completion post.
         Commands/ConfigSetLiveUi.posix.test.cpp
+        # Links and attachments handed to a stand-in xdg-open: argument, launch failure, reaping (#2702, #2703).
+        Core/ExternalOpen.posix.test.cpp
         Core/AppControllerFieldCatalog.posix.test.cpp
         # A Jira site switch re-arms every pane still on the previous Jira site to sync on the new one (#2446).
         Core/AppControllerJiraSiteSwitch.posix.test.cpp

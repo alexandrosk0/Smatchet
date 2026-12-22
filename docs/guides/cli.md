@@ -364,7 +364,7 @@ Smatchet.exe cmd ticket.create --projectKey=PROJ --summary="Fix auth bug" --offl
 
 | Command | Params | Notes |
 |---|---|---|
-| `attach.open` | `url`, `filename` *(both required)*, `mimeType?` | Destructive (`--yes`). Downloads + opens in viewer. |
+| `attach.open` | `url`, `filename` *(both required)*, `mimeType?` | Destructive (`--yes`). Downloads + opens in viewer. A link the app will not open (not a well-formed `http`, `https` or `mailto` URL) fails with `validation-error`. |
 | `attach.download_preview` | `url`, `filename` *(both required)*, `mimeType?` | Download to temp file for in-app preview. |
 
 ---
