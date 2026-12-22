@@ -75,9 +75,10 @@ struct TrackerDownloadResult {
 };
 
 /// One GET for a file download (an attachment). A single attempt, so a large body is never fetched
-/// twice. Redirects are followed (a tracker serves attachment bytes from its media host) with
-/// cont_send_cred=false, so libcurl sends the credentials to the original host only; the caller checks
-/// the host it landed on (`Http.Response.url`) before using the body. The body is capped at `maxBytes`
+/// twice. Redirects are followed (a tracker serves attachment bytes from its media host), but only the
+/// original scheme, host and port receive the `Authorization` header, and a redirect from https to http
+/// is not followed: it comes back as its 3xx status. The caller checks the host it landed on
+/// (`Http.Response.url`) before using the body. The body is capped at `maxBytes`
 /// (the transfer aborts past it). The tracker TLS options, the traffic count and the request log apply
 /// as for every other tracker request.
 TrackerDownloadResult TrackerDownloadLogged(const char* clientName, const std::string& url, const cpr::Header& headers,

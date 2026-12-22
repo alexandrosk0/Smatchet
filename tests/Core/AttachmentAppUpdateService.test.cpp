@@ -238,3 +238,26 @@ TEST_CASE("an attachment is downloaded only from the configured Jira site or Atl
     CheckAttachmentHost("https://evilacme.atlassian.net/a.png", kHostRefused);
     CheckAttachmentHost("https://evil.example/@acme.atlassian.net/a.png", kHostRefused);
 }
+
+TEST_CASE("an attachment URL whose host is ambiguous is refused before anything is sent" *
+          doctest::test_suite("[high-risk]")) {
+    smatchet_tests::TestEnvGuard env;
+    // Everything up to the last '@' is a user name and password, not the host the request goes to.
+    CheckAttachmentHost("https://acme.atlassian.net:x@evil.example/a.png", kHostRefused);
+    CheckAttachmentHost("https://acme.atlassian.net:443@evil.example:8443/a.png", kHostRefused);
+    CheckAttachmentHost("https://api.media.atlassian.com:x@evil.example", kHostRefused);
+    CheckAttachmentHost("https://acme.atlassian.net:x@evil.example?y=1", kHostRefused);
+    CheckAttachmentHost("https://a:b@acme.atlassian.net:x@evil.example/", kHostRefused);
+    CheckAttachmentHost("https://user:pass@acme.atlassian.net/a.png", kHostRefused); // the right host, still refused
+    // URL parsers disagree on where these hosts end. curl stops at a NUL and skips a third slash.
+    std::string nul = "https://evil.example";
+    nul.push_back('\0');
+    CheckAttachmentHost(nul + ".acme.atlassian.net/a.png", kHostRefused);
+    CheckAttachmentHost("https:///evil.example/a.png", kHostRefused);
+    CheckAttachmentHost("https://[acme.atlassian.net].evil.example/a.png", kHostRefused);
+    CheckAttachmentHost("https://acme.atlassian.net:.evil.example/a.png", kHostRefused);
+    CheckAttachmentHost("https://evil.example\\.acme.atlassian.net/a.png", kHostRefused);
+    CheckAttachmentHost("https://evil.example%2F.acme.atlassian.net/a.png", kHostRefused);
+    CheckAttachmentHost("https://evil.example\t.acme.atlassian.net/a.png", kHostRefused);
+    CheckAttachmentHost("https://evil.example .acme.atlassian.net/a.png", kHostRefused);
+}
