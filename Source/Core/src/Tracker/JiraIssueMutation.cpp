@@ -548,7 +548,8 @@ JiraClient::AttachFilesToIssue(const std::string& issueKey, const std::vector<st
     const TrackerConfig loaded = ConfigManager::Load();
     TrackerConfig siteCfg;
     TrackerError siteError;
-    const TrackerConfig& cfg = AuthedSiteConfig(loaded, siteCfg, siteError);
+    // Checked once up front; each upload below selects its site configuration itself.
+    AuthedSiteConfig(loaded, siteCfg, siteError);
     if (!siteError.IsOk()) {
         BackendAuditTrail::AppendResult("issue_attach_files", "jira_client", issueKey, auditOp, false,
                                         siteError.Detail);
