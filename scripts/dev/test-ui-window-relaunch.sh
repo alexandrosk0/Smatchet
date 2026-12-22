@@ -67,7 +67,7 @@ launch() {
 }
 
 # The [Window][Log] block of the profile's imgui.ini. CR goes first: with CRLF line ends no line is empty.
-log_settings() { { tr -d '\r' <"$UI_TEST_HOME/imgui.ini" | sed -n '/^\[Window\]\[Log\]/,/^$/p'; } 2>/dev/null; }
+log_settings() { { tr -d '\r' <"$UI_TEST_HOME/imgui.ini" | sed -n '/^\[Window\]\[Log\]/,/^$/p'; } 2>/dev/null || true; }
 
 launch quit "${FILTER}Quit" "$TEST_PORT" 1 0
 
