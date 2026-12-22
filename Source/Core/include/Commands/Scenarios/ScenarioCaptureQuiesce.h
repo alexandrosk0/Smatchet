@@ -29,8 +29,9 @@ namespace cmd {
 void QuiesceCaptureFrame();
 
 // Undo the update-check suppression QuiesceCaptureFrame() applied, restoring the
-// values that were live before the first quiesce of this scenario run. Call from
-// every caller's OnFinish AND OnCancel (the runner invokes exactly one of them).
+// values that were live before the first quiesce of this scenario run. Every caller
+// needs it on both ends (the runner invokes exactly one of them): called directly in
+// OnCancel, passed to QueuePostCaptureRestore in OnFinish.
 //
 // Without this, an in-process `scenario.run` on a long-lived instance would leave
 // UpdateCheckEnabled=false + appUpdateStartupCheckStarted=true for the rest of the
@@ -77,7 +78,9 @@ void RestoreCaptureQuiesce();
 void QueuePostCaptureRestore(std::function<void()> fn);
 
 // Drain the QueuePostCaptureRestore queue. Called once per frame from
-// SmatchetUI::drawPreWindowOverlays, ahead of the scenario tick.
+// SmatchetUI::drawPreWindowOverlays, ahead of the scenario tick, and by
+// ScenarioRunner::Start so a new run never starts on the previous run's pins.
+// Both are defined in ScenarioRunner.cpp.
 void RunPendingPostCaptureRestore();
 
 } // namespace cmd

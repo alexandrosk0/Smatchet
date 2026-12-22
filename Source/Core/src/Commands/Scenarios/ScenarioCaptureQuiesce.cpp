@@ -37,11 +37,6 @@ struct QuiescedSession {
 
 QuiescedSession g_savedSession;
 
-// Unwind callbacks staged by QueuePostCaptureRestore, drained one frame later by
-// RunPendingPostCaptureRestore. File-static for the same reason as the snapshot
-// above: the state is global (g_ui) and every touch is on the UI thread.
-std::vector<std::function<void()>> g_pendingPostCaptureRestores;
-
 } // namespace
 
 void QuiesceCaptureFrame() {
@@ -115,26 +110,6 @@ void RestoreCaptureQuiesce() {
     config_repair::UnregisterTrackerConfigRepair(g_savedSession.configRepairToken);
     g_savedSession.configRepairToken = 0;
     g_savedSession.armed = false;
-}
-
-void QueuePostCaptureRestore(std::function<void()> fn) {
-    if (fn) {
-        g_pendingPostCaptureRestores.push_back(std::move(fn));
-    }
-}
-
-void RunPendingPostCaptureRestore() {
-    if (g_pendingPostCaptureRestores.empty()) {
-        return;
-    }
-    // Swap out before running: a callback is free to queue another one (or to
-    // start a fresh scenario), and mutating the vector we are iterating would
-    // invalidate the iterator.
-    std::vector<std::function<void()>> pending;
-    pending.swap(g_pendingPostCaptureRestores);
-    for (size_t i = 0; i < pending.size(); ++i) {
-        pending[i]();
-    }
 }
 
 } // namespace cmd

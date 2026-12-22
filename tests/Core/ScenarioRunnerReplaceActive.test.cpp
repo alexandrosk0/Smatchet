@@ -22,6 +22,8 @@
 
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
+#include "Commands/Scenarios/ProbeScenario.h"
+#include "Commands/Scenarios/ScenarioCaptureQuiesce.h"
 #include "TestEnvGuard.h"
 
 #include <nlohmann/json.hpp>
@@ -188,4 +190,33 @@ TEST_CASE("A scenario owning a joinable worker joins it in its destructor (no st
 
     CHECK(probe->workerJoined.load());
     CHECK(probe->onCancelCalls.load() == 0); // proves the join came from the destructor path
+}
+
+TEST_CASE("ScenarioRunner::Start releases the pins of a scenario that finished this frame before the next OnStart") {
+    smatchet_tests::TestEnvGuard env;
+    ScenarioRunner runner;
+    NullScenarioHost host;
+    CommandContext ctx;
+    ctx.ScenarioHost = &host;
+
+    // A screenshot scenario's OnFinish leaves its pin on for the captured frame and queues the release.
+    bool pinned = true;
+    int releases = 0;
+    smatchet::cmd::QueuePostCaptureRestore([&pinned, &releases]() {
+        pinned = false;
+        ++releases;
+    });
+
+    bool pinnedAtStart = true;
+    runner.RegisterFactory("reads-the-pin", [&pinned, &pinnedAtStart]() -> std::unique_ptr<IScenario> {
+        return smatchet::cmd::MakeProbeScenario(
+            "reads-the-pin", nullptr, [&pinned, &pinnedAtStart](IAppScenarioHost&) { pinnedAtStart = pinned; }, 1);
+    });
+    REQUIRE(runner.Start("reads-the-pin", nlohmann::json::object(), ctx).Ok);
+    CHECK_FALSE(pinnedAtStart);
+    CHECK(releases == 1);
+
+    smatchet::cmd::RunPendingPostCaptureRestore(); // the next frame's drain finds nothing left
+    CHECK(releases == 1);
+    runner.Cancel();
 }

@@ -130,10 +130,10 @@ class CodeSyntaxColoringScenario : public IScenario {
         // handler consumes the request and writes the PNG.
         g_ui.requestScreenshotPath = screenshotPath_;
         g_ui.requestScreenshot = true;
-        // Unwind the shared update-check suppression once the capture is staged
+        // Unwind the shared update-check suppression once the captured frame is drawn
         // (see ScenarioCaptureQuiesce.h) so an in-process run leaves the session's
         // update checks exactly as it found them.
-        RestoreCaptureQuiesce();
+        QueuePostCaptureRestore(RestoreCaptureQuiesce);
 
         nlohmann::json out;
         out["scenario"] = Name();
