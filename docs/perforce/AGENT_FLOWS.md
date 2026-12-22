@@ -182,6 +182,8 @@ For all of these, ship via git/GitHub. The Perforce layer is purely for agentic-
 
 When `SMATCHET_AGENT_VCS=p4`, the orchestrator follows a P4-gated ship-loop instead of the default git ship-loop. Documented at [`AGENTS.md`](../../AGENTS.md) § P4-gated ship-loop; this section is the full phase sequence + invariants. Plan: [`docs/plans/shipped/p4-gated-ship-loop.md`](../plans/shipped/p4-gated-ship-loop.md). ADR: [`docs/adr/0008-p4-gated-ship-loop.md`](../adr/0008-p4-gated-ship-loop.md).
 
+**Autonomous mode** ([`autonomy-mode.md`](../../agent-layer/docs/agent-rules/autonomy-mode.md)): none of the `AskUserQuestion` steps below is asked. Use the small-change loop on `//smatchet/main`; if `p4 info` fails, use the git ship-loop, log a `pause` grant and say so in the first message and the final report. A clean `code-review` pass plus a logged `pause` grant takes the place of the shelf approval; record it as that grant, never as a user approval. That pass is not a visual sign-off: for a visual change follow the *Visual verdict* default in `autonomy-mode.md`.
+
 ### Session-init in p4-mode
 
 ```bash

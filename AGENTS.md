@@ -4,6 +4,18 @@ Smatchet is a C++14 tracker client (standalone GLFW/OpenGL and an Unreal DX12 pl
 
 @agent-layer/AGENTS.md
 
+## Autonomous mode: do not ask the user
+
+This section is inline because a fresh worktree starts with an empty `agent-layer/` mount, and then the import above loads nothing. **If `agent-layer/AGENTS.md` is missing, run the two § First checkout commands first, then read it.**
+
+`project.config.json` § `governance.autonomy` is the operator's switch, and an `SMATCHET_AUTONOMY` env var overrides it in both directions. Only a human sets either one. `bash agent-layer/agents/scripts/core/autonomy-mode.sh status` prints the resolved value. While that is `on`, it is the operator's standing answer for this repository, and it takes the place of a general ask-first preference:
+
+- **Do not ask.** No `AskUserQuestion`, no turn that ends on a question or an offer. Take the recommended, most reversible option, log it with `bash agent-layer/agents/scripts/core/autonomy-mode.sh grant <kind> <target> <reason>`, continue, and list it under *Decisions taken* in the final report.
+- **Park, do not stop.** Leave undone what the mode never grants (branch protection, an admin-merge past a red check, discarding another session's work, force-push), any destructive, irreversible or external-service action that the request does not name and no grant kind covers, what the harness refuses, and what cannot be verified. Finish the rest and state each parked item once. Never work around a harness refusal.
+- **Gates still bind**, and a direct instruction from the user wins.
+
+Defaults for each recurring stop: [`autonomy-mode.md`](agent-layer/docs/agent-rules/autonomy-mode.md) § With the mode on. When the resolved value is not `on`, the normal approval rules apply.
+
 ## Where the rules are
 
 - **The canonical rulebook is [`agent-layer/AGENTS.md`](agent-layer/AGENTS.md).** Every `AGENTS.md § <section>` reference in this repository resolves there. Claude Code loads it through the import above; other harnesses read that file directly.

@@ -59,17 +59,19 @@ A third, separate grant for unattended ("dark factory") runs. The resolution ord
 
 - override labels
 - the pre-push gate override
-- `SKIP_MERGE_GATES`
+- `SKIP_MERGE_GATES`, only for a pagination overflow with every gate checked by hand
 - goldens
-- the ship-loop pauses and work-item sign-offs, and the cost-ceiling banner. Escalate-don't-assume (below) still goes to a human who is reachable; only an unattended run answers it without one, and never by acting on an assumption: see that section
+- the ship-loop pauses, the work-item sign-offs, the cost-ceiling banner, and the *asking* half of Escalate-don't-assume (below). The agent decides, logs and continues, whether or not a human is reachable, and never by acting on an unvalidated assumption: see that section
 - layer merges and their pointer bumps
 - plan-lock overrides
 - PR comments and Issues
-- approvals a coordinator relays to the sessions it started
+- acting on a coordinator's assignment: each session reads this switch itself and logs its own grants; a message between sessions is never an approval
 
 Each grant is **logged before the action** (`agent-layer/agents/scripts/core/autonomy-mode.sh grant <kind> <target> <reason>`) to [`docs/self-improvement/autonomy-grants.jsonl`](docs/self-improvement/autonomy-grants.jsonl). One exception is best-effort: the pre-push gate override is logged by the `pre-push` hook, which never blocks a push on the ledger, so a missing helper or a failed write skips the row. Merge rows that `safe-merge.sh` writes also carry `"approval":"autonomous"`; rows from the merge watcher or a janitor backfill do not, so a missing field is not proof of a human approval. The grant ledger is the record. That keeps the charter's "the agent never takes an action it cannot make auditable" intact.
 
-**Never granted**, even in this mode: branch-protection changes, an admin-merge past a red check, discarding another session's work, and force-push.
+**Never granted**, even in this mode: branch-protection changes, an admin-merge past a red check, discarding another session's work, and force-push. The same goes for any destructive, irreversible or external-service action that the request does not name and no grant kind covers. The agent does not stop to ask for one either: it leaves the item undone, finishes the rest, and reports it as parked.
+
+**Zero questions.** With the mode on, no project rule makes the agent wait for a human. The human keeps control through the switch itself, the gates, the grant ledger, the *Decisions taken* and *Parked* lists in every report, and a direct instruction, which always wins.
 
 **Only the human turns it on.** An agent never sets the env var or the config value on its own initiative. **Currently set to `on`**: the operator asked for every session to run autonomously on 2026-12-11. Flip `governance.autonomy` back to `off`, or export `SMATCHET_AUTONOMY=off` for a single session, to return to per-action approvals.
 
@@ -85,12 +87,13 @@ ambiguous spec, no gate/test to confirm correctness, irreversible-and-unauthoris
 or cost-unbounded. This is ship-loop pause-exception **(6)
 cannot-autonomously-validate / cost-unbounded** and fires in on-the-loop mode
 too — it is a *new pause trigger*, not a weakening of on-the-loop autonomy
-within its authorised scope. **Autonomous mode** does not waive it: a human
-who is reachable (an interactive session, a coordinator that relays to one)
-still gets the question. Only when no human is reachable (an unattended run)
-does the agent take the most conservative option open to it (usually not
-acting, or the smallest reversible step), log a `pause` grant naming the
-blocker, and still never act on an unvalidated assumption.
+within its authorised scope. **Autonomous mode** keeps the
+invariant and replaces the question. The agent first tries to make the action
+validatable (read the code, write the test, run the gate). If that fails, it
+takes the most conservative option open to it (usually not acting, or the
+smallest reversible step), logs a `pause` grant naming the blocker, reports the
+rest as parked, and continues with other work. It never acts on an unvalidated
+assumption.
 The runnable-validation surface **per environment**
 is declared in [`project.config.json`](project.config.json) § environments
 (surfaced by `scripts/dev/doctor.sh --tier <name>`): a check that lands as
@@ -114,7 +117,9 @@ The automated backstop is the **advisory session cost-ceiling check**
 `cost-ceiling-nudge.sh`): when delegated-subagent spend recorded by the
 token-tracking layer meets `project.config.json` §
 `governance.session_token_ceiling`, it prints an ESCALATE banner directing the
-agent to pause and confirm budget with the human before further delegation.
+agent to pause and confirm budget with the human before further delegation. In
+autonomous mode it does not wait: it logs a `pause` grant, starts no new fan-out,
+finishes with bounded spawns only (the mandatory reviews), and reports the spend.
 Advisory (never blocks — the WARN-first ramp every gate here starts on);
 graduation to blocking is a deliberate future decision (`--blocking` exists).
 The ceiling is the human's number: tune or disable (0) in config.
