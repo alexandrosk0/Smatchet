@@ -45,6 +45,14 @@
         "model": { "type": "string" },
         "promptRootRef": { "type": "string", "description": "Commit SHA / worktree label of the prompt-root, if known." },
         "capturedAt": { "type": "string", "description": "ISO-8601 capture time (informational)." },
+        "eraCommit": {
+          "type": "string",
+          "description": "Host commit whose docs were laid over the case's repoRef for the run (agent-eval-run.sh --checkout). Absent when the harness ran in the caller's directory."
+        },
+        "layerPin": {
+          "type": "string",
+          "description": "agent-layer commit extracted at agent-layer/ in that checkout; empty when the era commit has no layer."
+        },
         "trialsRequested": { "type": "integer", "minimum": 1 },
         "parserByTrial": {
           "type": "array",
