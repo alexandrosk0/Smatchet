@@ -507,3 +507,46 @@ Pick the next PR from the groups above. Delete each bullet as its PR lands, and 
 
 Status: applied (flipped at archival)
 Last-reviewed: 2026-12-17
+
+- 2026-11-16 · input-ux-w2-text-field · [debt] · P2 — Dictation cannot target a std::string field, so composers stay on fixed buffers
+
+Details:
+`DictationInsertionRouter` splices dictated text into a registered `char*` with a registered capacity and
+keeps a sticky shadow of that pointer (`DictationInsertionRouter.h`, CPP_CODE_AUDIT #21). A `std::string`
+moves its storage when it grows, so registering one would let the shadow splice into freed memory.
+`SmatchetInput::Text` and `Multiline` therefore register nothing, and `SmatchetInput::TextBuf` (fixed
+buffer) keeps the hook. The comment box, worklog description, AI composer, Quick Create and new-issue
+description take dictation today and so were not moved to `std::string` by the shared text field
+(INPUT_UX_AUDIT.md #2, #102). The comment-template detail editor in Preferences (Title, ID and Body,
+`SmatchetPreferencesUi_Templates.cpp`) was moved, and so lost dictation: waived in the plan's Risks, to be
+restored by the same router change. So did the Annotate settings rows (p4 / p4vc executables, AI chat URL,
+the Timelapse and Changelist command templates, path remaps) in `AnnotateAnalysisUi_Preferences.cpp`.
+
+Concrete next action:
+Give `IDictationHost` / `DictationInsertionRouter` a string target: register a `std::string*` plus its item id
+and splice by `resize` + `memmove`, re-reading the string every time (never caching `c_str()`), and unregister
+it when the widget is blurred. Then let `SmatchetInput::Text` and `Multiline` register their string, and
+move the composers. Cover it in `tests/Core/DictationInsertionRouter.test.cpp` (including a string that
+grows between register and splice) and the AI-assistant dictation bucket-E test.
+
+Resolution: the router keeps the item id of a focused std::string field and the text waiting for it, never a pointer
+(`RegisterStringTarget`, `TakeStringTargetText`, `UnregisterStringTarget`). `SmatchetInput::Text` and `Multiline`
+append that text themselves on their next draw, so the comment-template editor and the Annotate rows take dictation
+again. Tests: three router cases in `tests/Core/DictationInsertionRouter.test.cpp` and the bucket-E
+`TextField/StringFieldsTakeDictation`. Moving the composers to `Multiline` is tracked in
+`2026-11-16-text-field-migration-blocked-surfaces.md`.
+Status: applied (2026-12-22; was: open)
+Last-reviewed: 2026-12-22
+
+- 2026-05-28 · deep-audit · [debt] · P3 — Three minor architecture/coupling cleanups (code-health)
+  Details: (1) Extracted services still depend on `AppController`'s nested result structs: `Source/Core/include/Sync/OfflineQueueService.h:32` `#include`s the full `AppController.h` and returns `AppController::DeadLetterRestoreSummary` / `*DeleteSummary` (:65-93) — behaviour is inverted via `IOfflineQueueDeps` but the data contract still lives on the god-object, so the service header can't compile standalone. (2) `Source/Core/src/PluginHost.cpp:124` constructs `McpPlugin` by name (`make_unique<McpPlugin>(port)`), the one core spot `IPlugin` isn't fully inverted — build-gated + ADR-0002-governed + dual-target-safe, but Source/Core isn't strictly plugin-agnostic. (3) `Source/Core/src/Tracker/DefaultTrackerBackendFactory.cpp:19-25` hides a synchronous `ConfigManager::Load()` disk-read inside `Create("github")` while the Jira/Plane branches construct arg-less — asymmetric, bakes credentials into the instance. All verified (deep-audit, adversarially confirmed).
+  Concrete next action: (1) relocate the queue/dead-letter result structs to `Source/Core/include/Sync/OfflineQueueTypes.h` + re-export aliases on AppController for back-compat; (2) register a `PluginHost::SetMcpPluginFactory(...)` callback wired from bootstrap (mirror `ITrackerBackendFactory`); (3) pass a `TrackerConfig` snapshot into `Create(type, const TrackerConfig&)` or have `GitHubClient` read config lazily like Jira/Plane. Each ~1 h, independent.
+  Update (2026-06-20 · backlog triple-check re-verify): items (1) and (3) have SHIPPED; only (2) remains. (1) `Source/Core/include/Sync/OfflineQueueTypes.h` now exists and `OfflineQueueService.h:32` `#include`s it (NOT `AppController.h` — verified absent from the include list) and returns global `::DeadLetterRestoreSummary` — shipped by **#1282** (`feat(core): DAG-ify Source/Core include graph`, merge 907257d1, 2026-06-15). (3) `DefaultTrackerBackendFactory.cpp` is now built from the caller's live cfg with the `ConfigManager::Load()` disk-read removed (`:23` "Built from the CALLER's live cfg, never a ConfigManager::Load() disk re-read") — shipped by **#983** (`fix(tracker): thread live config into backend factory`, merge 525bbe90, 2026-06-07). REMAINING (why still tracked): only (2) — no `PluginHost::SetMcpPluginFactory` exists; `PluginHost.cpp` still constructs `McpPlugin` by name (build-gated, ADR-0002-governed, dual-target-safe), the one core spot `IPlugin` isn't fully inverted.
+  Update (2026-12-06 · debt sweep): (2) re-verified still open and DEFERRED, not attempted. `PluginHost.cpp:7` includes `McpPlugin.h` and `SyncMcpPluginWithConfig` calls `std::make_unique<McpPlugin>(port)` under `#if defined(SMATCHET_WITH_MCP)`; the three bootstrap sites that already build an `McpPlugin` are `StandaloneAppBootstrap.cpp:406`, `SmatchetImGuiHost.cpp:555` (the Unreal DX12 host) and, for the Sync path only, `PluginHost` itself — Android's `android_main.cpp` registers none. The factory must be wired at all three hosts, and an unset factory must not silently turn MCP sync into a no-op. Neither Linux preset compiles it (`ninja-test-linux` and `posix-core-check` both build with `SMATCHET_WITH_MCP=OFF`; `PluginHost.cpp` needs `AppController`, so it is not in the doctest rig either). A hand-configured Linux full-app build with MCP ON can compile it (`docs/plans/shipped/whisper-prefs-plugin-surface.md`), but the DX12 host `SmatchetImGuiHost.cpp` is Windows-only, and ADR-0002 governs the plugin/shim link graph. Per `AI_POLICY.md` § Escalate, don't assume: do it where the MCP-ON standalone and DX12 targets build, with the factory wired at every host and a test that an unset factory logs an error.
+  Resolution: the last item, (2), shipped: `PluginHost::SetMcpPluginFactory` is set by both programs that link the
+  plugin (`StandaloneAppBootstrap.cpp`, `SmatchetImGuiHost.cpp`) with `McpPlugin::CreateStartingWith`, and the core
+  no longer includes `McpPlugin.h`. Without a factory the failure is logged and shown in the MCP activity list.
+  Test: bucket-E `PluginSurface/McpFactory_StartsRestartsAndStops`. Android registers no MCP plugin, and still has
+  none.
+  Status: applied (2026-12-22; was: partially applied)
+  Last-reviewed: 2026-12-22

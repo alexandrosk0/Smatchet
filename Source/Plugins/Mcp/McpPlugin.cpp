@@ -42,6 +42,7 @@
 #include <cstdint>
 #include <iterator>
 #include <memory>
+#include <utility>
 #include <mutex>
 
 namespace {
@@ -173,6 +174,12 @@ bool McpPlugin::LuaExecutionEnabledMatches(const bool enabled) const {
         return true;
     }
     return impl_->allow_lua_execution == enabled;
+}
+
+std::unique_ptr<IPlugin> McpPlugin::CreateStartingWith(int port, const TrackerConfig& live) {
+    auto plugin = std::make_unique<McpPlugin>(port);
+    plugin->StartWith(live);
+    return std::unique_ptr<IPlugin>(std::move(plugin));
 }
 
 void McpPlugin::StartWith(const TrackerConfig& live) {

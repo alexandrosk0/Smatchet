@@ -252,7 +252,7 @@ Risks:
 Non-goals:
 
 - No WYSIWYG editing (the audit rules it out for ImGui).
-- No replacement of the fixed buffers with `SmatchetInput::Multiline` (blocked on the dictation router's string target, debt `2026-11-16-dictation-router-string-target`).
+- No replacement of the fixed buffers with `SmatchetInput::Multiline` (at the time blocked on the dictation router's string target, which shipped 2026-12-22).
 - No change to `SmatchetAutocompleteUi.cpp` — it belongs to the filter-without-JQL plan's surface.
 - No grid, attachment, or query-box behaviour.
 

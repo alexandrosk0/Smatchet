@@ -968,7 +968,7 @@ void RunHotkeyRelease_Mock_Worker(WhisperPlugin::PhaseEState* state) {
             // Config is re-read here so the scenario can flip the pref between
             // press and release without restarting the plugin.
             const TrackerConfig cfgPost = ConfigManager::Load();
-            const bool isAiFocus = g_dictationRouter.IsFocusedTargetAiAssistant();
+            const bool isAiFocus = g_dictationRouter.IsFocusedTargetAiAssistant(activeId);
             const bool endsPunct = EndsWithSentencePunctuation(text);
             if (cfgPost.WhisperAutoSendOnPunctuation && isAiFocus && endsPunct) {
                 LOG_DEBUG("Whisper hotkey (mock): auto-send on punctuation triggered for AI "
@@ -1070,7 +1070,7 @@ void RunHotkeyRelease_Worker(WhisperPlugin::PhaseEState* state) {
             g_dictationRouter.InsertIntoFocusedInputText(text, activeId);
             LOG_DEBUG("Whisper hotkey: inserted %zu bytes of transcription", text.size());
             const TrackerConfig cfgPost = ConfigManager::Load();
-            const bool isAiFocus = g_dictationRouter.IsFocusedTargetAiAssistant();
+            const bool isAiFocus = g_dictationRouter.IsFocusedTargetAiAssistant(activeId);
             const bool endsPunct = EndsWithSentencePunctuation(text);
             if (cfgPost.WhisperAutoSendOnPunctuation && isAiFocus && endsPunct) {
                 LOG_DEBUG("Whisper hotkey: auto-send on punctuation triggered for AI Assistant");
