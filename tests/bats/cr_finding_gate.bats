@@ -59,6 +59,8 @@
 # mode this whole branch exists to remove.
 # ----------------------------------------------------------------------------
 
+bats_require_minimum_version 1.5.0
+
 setup() {
     REPO_ROOT="$(git rev-parse --show-toplevel)"
     export REPO_ROOT
@@ -850,7 +852,7 @@ $(incr_body)"
     # comment); a furniture-only re-review B on the same head must not pass.
     local extra
     extra='[{"author":{"login":"coderabbitai"},"submittedAt":"2026-11-11T12:00:00Z","commit":{"oid":"HEAD"},
-             "body":"**Actionable comments posted: 2**\n⚠️ Outside diff range comments (2)","comments":'"$NO_COMMENTS"'}]'
+             "body":"**Actionable comments posted: 2**","comments":'"$NO_COMMENTS"'}]'
     incr_case "$(incr_payload "$(incr_body)" "$NO_COMMENTS" "$extra")" fail-closed
     extra="$(jq -n --arg b "$(followups_body)" --argjson c "$NO_COMMENTS" \
       '[{author:{login:"coderabbitai"},submittedAt:"2026-11-11T12:00:00Z",commit:{oid:"HEAD"},body:$b,comments:$c}]')"
@@ -869,12 +871,40 @@ $(incr_body)"
     setup_jq; setup_decide
     local section b
     for section in 'Inline comments:' 'Review comments at @Source/x.cpp:' \
-                   '⚠️ Outside diff range comments (1)' '♻️ Duplicate comments (1)' \
+                   'See the outside diff range note' '♻️ Duplicate comments (1)' \
                    '<!-- autofix_checkbox_start -->'; do
         b="$(incr_body)
 $section"
         incr_case "$(incr_payload "$b" "$NO_COMMENTS")" fail-closed
     done
+}
+
+outside_fail() { echo "failure: CodeRabbit posted $1 outside-diff finding(s) in its review body; fix and push, or cr-out-of-band + cr-disposition:<reason>"; }
+
+@test "outside-diff findings in a review body fail the gate, whatever the count header says" {
+    setup_decide
+    local section='> <summary>⚠️ Outside diff range comments (2)</summary><blockquote>' extra
+    [ "$(real_decide "$(incr_payload "**Actionable comments posted: 0**
+$section" "$NO_COMMENTS")")" = "$(outside_fail 2)" ]
+    [ "$(real_decide "$(incr_payload "$(incr_body)
+$section" "$NO_COMMENTS")")" = "$(outside_fail 2)" ]
+    [ "$(real_decide "$(incr_payload "Nitpick comments (1)
+$section" "$NO_COMMENTS")")" = "$(outside_fail 2)" ]
+    # A clean later review on the same head does not hide an earlier one.
+    extra="$(jq -n --arg b "$section" --argjson c "$NO_COMMENTS" \
+      '[{author:{login:"coderabbitai[bot]"},submittedAt:"2026-11-11T12:00:00Z",commit:{oid:"HEAD"},body:$b,comments:$c}]')"
+    [ "$(real_decide "$(incr_payload "**Actionable comments posted: 0**" "$NO_COMMENTS" "$extra")")" = "$(outside_fail 2)" ]
+}
+
+@test "outside-diff: an old head's section, a zero count and quoted text do not fail the gate" {
+    setup_decide
+    local clean='success: CodeRabbit: 0 actionable findings on current head' extra
+    extra="$(jq -n --argjson c "$NO_COMMENTS" \
+      '[{author:{login:"coderabbitai"},submittedAt:"2026-11-11T12:00:00Z",commit:{oid:"OLD"},body:"Outside diff range comments (3)",comments:$c}]')"
+    [ "$(real_decide "$(incr_payload "**Actionable comments posted: 0**" "$NO_COMMENTS" "$extra")")" = "$clean" ]
+    [ "$(real_decide "$(incr_payload "**Actionable comments posted: 0**
+Outside diff range comments (0)
+the parser reads Outside diff range comments (4) here" "$NO_COMMENTS")")" = "$clean" ]
 }
 
 @test "shape 4 negative: generic furniture without the Commits range line stays fail-closed" {
@@ -2083,6 +2113,9 @@ run_mcf() {
     # The same when the API lists the commits newest first (backdated dates):
     # walked in the API's order, P1 would come first and carry.
     [ "$(MCF_API_REVERSE=1 run_mcf "$m")" = blocked ]
+    # Findings posted only in the review body (outside_fail's wording) stop it too.
+    pass_status "$p3" failure 'github-actions[bot]' "$(outside_fail 2 | sed 's/^failure: //')"
+    [ "$(run_mcf "$m")" = blocked ]
     # Non-vacuity: without P3's verdict the same merge carries from P1.
     echo '[]' > "$STATUS_DIR/$p3"; echo '[]' > "$STATUS_DIR/$p2"
     [ "$(run_mcf "$m")" = "carried:$P1" ]
@@ -3115,7 +3148,7 @@ v1_unthreaded_fail() { printf 'failure: CodeRabbit posted %s actionable finding(
     b=$(sed -e 's#actionable-findings-layout:v1#actionable-findings-layout:v2#' \
             -e '/actionable-inline:/s#</a>#</a> Body lacks the Actionable comments posted: 0 header the gate parses.#' \
           "$REPO_ROOT/$V1_FIXTURE" | v1_file)
-    ! grep -q 'actionable-findings-layout:v1' "$b"
+    run ! grep -q 'actionable-findings-layout:v1' "$b"
     grep -q 'Actionable comments posted: 0' "$b"
     v1_retry "$(v1_payload "$b" "$(v1_threads "$(v1_thread false)")")"
     # Only the inline markers left (layout marker renamed away): still unsettled.
