@@ -605,7 +605,7 @@ All `userVisible:false`, all fixed in the Batch 26 host PRs unless marked. Liste
 - `docs/plans/offline-first.md` — 1 LOW — #2238:139 (F67)
 - `docs/self-improvement/categories/debt/2026-09-20-cell-editor-commit-closes-combo-mid-gesture.md` — 1 LOW — #2230:12 (F102)
 - `docs/self-improvement/categories/debt/2026-09-30-internal-command-dispatch-from-args-json.md` — 1 LOW — #2272:7 (F77)
-- `docs/self-improvement/categories/debt/2026-10-01-dock-window-layout-repair-helpers.md` — 1 LOW — #2275:12 (F81)
+- `docs/self-improvement/categories/applied.md` (dock-window layout repair helpers, 2026-10-01) — 1 LOW — #2275:12 (F81)
 - `docs/self-improvement/categories/infra/2026-10-04-native-auto-merge-merges-past-a-red-non-required-check.md` — 1 MEDIUM — #2292:45 (F106)
 - `docs/self-improvement/categories/process/2026-08-18-merge-snapshot-ledger-28-pr-hole.md` — 1 LOW — #2295:90 (F104)
 - `docs/self-improvement/categories/process/2026-09-07-rerunning-a-body-reading-gate-replays-a-frozen-payload.md` — 1 LOW — #2204:72 (F95)

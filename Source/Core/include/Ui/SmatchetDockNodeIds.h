@@ -34,9 +34,15 @@ ImGuiID EnsureDockSlotAlive(ImGuiID slot);
 // no node is created on a miss.
 bool DockNodeIsWithinSlot(ImGuiID nodeId, ImGuiID slot);
 
-// The passive half of the pattern above: dock the next window into `slot` on FIRST USE only.
-// No-op when the slot is dead (EnsureDockSlotAlive) or while a mouse button is held, since a
-// dock write mid-drag fights the drag the user is performing.
+// Dock the next window into `slot`: every time when `force`, else on FIRST USE only. Returns
+// false, with nothing written, when the slot is dead (EnsureDockSlotAlive) — a caller holding a
+// "dock it again" request consumes the request only on true, so it still fires once the node is
+// back. The first-use write is skipped while a mouse button is held or released this frame: the
+// window's dock id is 0 while it floats, so the write would override the drop target of the drag
+// the user is performing. Use this instead of calling SetNextWindowDockID with a slot constant.
+bool DockNextWindow(ImGuiID slot, bool force);
+
+// DockNextWindow for a window that never forces its slot.
 void DockNextWindowOnFirstUse(ImGuiID slot);
 
 // Iteration over every registered layout key (windows that have a default dock slot).

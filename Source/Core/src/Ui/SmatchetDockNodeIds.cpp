@@ -74,13 +74,20 @@ bool DockNodeIsWithinSlot(ImGuiID nodeId, ImGuiID slot) {
     return false;
 }
 
-void DockNextWindowOnFirstUse(ImGuiID slot) {
+bool DockNextWindow(ImGuiID slot, bool force) {
     const ImGuiID live = EnsureDockSlotAlive(slot);
-    if (live == 0 || ImGui::IsMouseDown(0) || ImGui::IsMouseReleased(0)) {
-        return;
+    if (live == 0) {
+        return false;
     }
-    ImGui::SetNextWindowDockID(live, ImGuiCond_FirstUseEver);
+    if (force) {
+        ImGui::SetNextWindowDockID(live, ImGuiCond_Always);
+    } else if (!ImGui::IsMouseDown(0) && !ImGui::IsMouseReleased(0)) {
+        ImGui::SetNextWindowDockID(live, ImGuiCond_FirstUseEver);
+    }
+    return true;
 }
+
+void DockNextWindowOnFirstUse(ImGuiID slot) { DockNextWindow(slot, false); }
 
 size_t DefaultDockLayoutKeyCount() { return sizeof(kEntries) / sizeof(kEntries[0]); }
 
