@@ -45,9 +45,10 @@ struct BodyState {
     bool ScrollToHighlight = false;      // bring the highlighted row into view
     bool OpeningEnterHeld = false;       // the Enter that opened the popup is still down: not a pick
     bool OpeningSpaceHeld = false;       // the Space that opened the popup is still down: not a toggle
-    bool KeyNavigated = false;           // an arrow key moved the highlight since the filter last changed
-    bool SpaceConsumed = false;          // a Space used as the toggle key is still down: its characters are dropped
-    bool ToggledThisFilter = false;      // multi-select: a row was toggled or created since the filter last changed
+    bool KeyNavigated =
+        false; // an arrow key moved the highlight; ends when the filter changes or the mouse picks another row
+    bool SpaceConsumed = false;     // a Space used as the toggle key is still down: its characters are dropped
+    bool ToggledThisFilter = false; // multi-select: a row was toggled or created since the filter last changed
     bool RecentsLoaded = false;
     std::vector<std::string> Recents;  // newest first, for Options::RecentsScope
     std::vector<pure::ItemView> Views; // scratch, reused across frames
@@ -467,6 +468,9 @@ void DrawOptionRow(BodyState& st, int rowIndex, const pure::Row& row, const Item
     // list does not fight the arrow keys.
     const bool mouseActed = io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f || io.MouseWheel != 0.0f || pressed;
     if (hovered && mouseActed) {
+        if (st.Highlight != rowIndex) {
+            st.KeyNavigated = false; // the mouse chose this row, so an earlier arrow key no longer vouches for it
+        }
         st.Highlight = rowIndex;
         st.UserMovedHighlight = true;
     }
@@ -665,7 +669,8 @@ void BuildRowsForFrame(BodyState& st, const Item* items, int count, const Option
 // opens and when the filter changes; until the user has moved it, it is the default of every frame's
 // list (options arriving or being replaced under an open popup). Once moved it follows its row by
 // identity, so a rebuilt list never leaves it on a different option. Then the arrow and page keys move it.
-void UpdateHighlight(BodyState& st, int count, const Options& options, const std::string& filterLower,
+// Returns whether, before those keys, the highlight still is on the row it was drawn on last frame.
+bool UpdateHighlight(BodyState& st, int count, const Options& options, const std::string& filterLower,
                      bool popupFocused, int maxRows) {
     const int rowCount = static_cast<int>(st.Rows.size());
     const pure::ItemView* views = st.Views.data();
@@ -686,8 +691,9 @@ void UpdateHighlight(BodyState& st, int count, const Options& options, const std
         st.ScrollToHighlight = next.Reveal;
     }
     st.LastRowCount = rowCount;
+    const bool sameRow = pure::IsSameRow(st.Rows, views, count, &st.Recents, st.HighlightIdentity, st.Highlight);
     if (!popupFocused) {
-        return;
+        return sameRow;
     }
     int move = 0;
     if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, true)) {
@@ -714,6 +720,7 @@ void UpdateHighlight(BodyState& st, int count, const Options& options, const std
             st.ScrollToHighlight = true;
         }
     }
+    return sameRow;
 }
 
 // The scrolling list of rows. Sets `ev` when a row is clicked.
@@ -778,9 +785,9 @@ bool FinishEvent(BodyState& st, const Item* items, const Options& options, bool 
 }
 
 // Tick-box lists: does the Space pressed this frame toggle the highlighted row? It does while the filter is
-// empty or after an arrow key moved the highlight; otherwise the Space is filter text. The Space that opened
-// the popup toggles nothing. Takes the toggling Space's characters out of the queue, for as long as the key
-// is down and the frame after (key repeat, and a character that ImGui's input trickling delivers late).
+// empty or while an arrow key's row is highlighted (KeyNavigated); otherwise the Space is filter text. The Space that
+// opened the popup toggles nothing. Takes the toggling Space's characters out of the queue, for as long as the key is
+// down and the frame after (key repeat, and a character that ImGui's input trickling delivers late).
 bool SpaceToggles(BodyState& st, const Options& options, bool popupFocused, bool appearing) {
     const ImGuiIO& io = ImGui::GetIO();
     const bool down = ImGui::IsKeyDown(ImGuiKey_Space);
@@ -853,7 +860,8 @@ Event DrawBody(const Item* items, int count, const Options& options) {
     // That press, and its key repeat for as long as it is held, opens the popup and nothing more.
     const bool enterDown = ImGui::IsKeyDown(ImGuiKey_Enter) || ImGui::IsKeyDown(ImGuiKey_KeypadEnter);
     st.OpeningEnterHeld = enterDown && (appearing || st.OpeningEnterHeld);
-    const bool spaceToggles = SpaceToggles(st, options, popupFocused, appearing);
+    // Decided before the rows are rebuilt, because the filter field below must not get the toggling Space.
+    const bool spacePressed = SpaceToggles(st, options, popupFocused, appearing);
     const bool enterPressed = DrawSearchRow(st, options, width, frame, popupFocused) && !st.OpeningEnterHeld;
     ImGui::Dummy(ImVec2(0.0f, ImGui::GetStyle().ItemSpacing.y * 0.25f));
 
@@ -866,7 +874,7 @@ Event DrawBody(const Item* items, int count, const Options& options) {
         st.ToggledThisFilter = false;
     }
     BuildRowsForFrame(st, items, count, options, filterLower, hasScope);
-    UpdateHighlight(st, count, options, filterLower, popupFocused, maxRows);
+    const bool sameRow = UpdateHighlight(st, count, options, filterLower, popupFocused, maxRows);
 
     const int rowCount = static_cast<int>(st.Rows.size());
     if (rowCount > 0) {
@@ -875,6 +883,9 @@ Event DrawBody(const Item* items, int count, const Options& options) {
     if (!pure::HasOptionRows(st.Rows)) {
         DrawEmptyState(options, !filterLower.empty(), width); // also under a lone clear row
     }
+    // The Space was meant for the row shown as highlighted when it was pressed. When the rebuild put another row
+    // there, or typed text arrived with it, it toggles nothing.
+    const bool spaceToggles = spacePressed && sameRow && pure::SpaceTogglesRow(filterLower.empty(), st.KeyNavigated);
     const bool acts = spaceToggles || EnterActsOnRow(st, options, enterPressed, count, filterLower);
     if (acts && ev.Kind == EventKind::None && st.Highlight >= 0 && st.Highlight < rowCount) {
         ev = ActivateRow(st, st.Rows[static_cast<std::size_t>(st.Highlight)], items, count);
