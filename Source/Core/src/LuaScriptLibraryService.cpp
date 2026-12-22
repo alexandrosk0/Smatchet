@@ -317,13 +317,30 @@ bool LuaScriptLibraryService::ReadScriptBytesCapped(const std::string& resolvedP
 VoidResult LuaScriptLibraryService::ApproveLuaScript(const std::string& scriptName) {
     std::string resolved;
     std::string bytes;
-    return ApproveLuaScriptReturningBytes(scriptName, RevokeSnapshot(), resolved, bytes);
+    return ApproveLuaScriptImpl(scriptName, RevokeSnapshot(), /*onlyHeldBackVersion=*/false, resolved, bytes);
 }
 
 VoidResult LuaScriptLibraryService::ApproveLuaScriptReturningBytes(const std::string& scriptName,
                                                                    std::uint64_t revokeSnapshot,
                                                                    std::string& outResolvedPath,
                                                                    std::string& outBytes) {
+    return ApproveLuaScriptImpl(scriptName, revokeSnapshot, /*onlyHeldBackVersion=*/true, outResolvedPath, outBytes);
+}
+
+bool LuaScriptLibraryService::CheckSetupScriptConsent(const std::string& resolvedPath, const std::string& bytes,
+                                                      std::string& outReason) {
+    if (IsLuaScriptBytesConsented(resolvedPath, bytes, /*interactive=*/false, outReason)) {
+        return true;
+    }
+    const std::string sha = smatchet::lua_consent::FingerprintLuaScript(bytes);
+    std::lock_guard<std::mutex> lock(heldBackMutex_);
+    heldBack_[resolvedPath] = sha;
+    return false;
+}
+
+VoidResult LuaScriptLibraryService::ApproveLuaScriptImpl(const std::string& scriptName, std::uint64_t revokeSnapshot,
+                                                         bool onlyHeldBackVersion, std::string& outResolvedPath,
+                                                         std::string& outBytes) {
     const std::string resolved = ResolveLuaScriptPath(scriptName);
     if (resolved.empty()) {
         return VoidResult::Err("Invalid or unresolvable script name: " + scriptName);
@@ -333,6 +350,24 @@ VoidResult LuaScriptLibraryService::ApproveLuaScriptReturningBytes(const std::st
         return VoidResult::Err("Script could not be read: " + resolved);
     }
     const std::string sha = smatchet::lua_consent::FingerprintLuaScript(bytes);
+    if (onlyHeldBackVersion) {
+        // The row asked the user to review the version the gate held back. Other bytes on disk now (an
+        // edit by another program, or by the user in the Scripting editor) were never shown as the
+        // version to approve: refuse once, and make them the version the next click approves.
+        bool changed = false;
+        {
+            std::lock_guard<std::mutex> lock(heldBackMutex_);
+            std::string& heldBack = heldBack_[resolved];
+            changed = heldBack != sha;
+            heldBack = sha;
+        }
+        if (changed) {
+            LOG_INFO("Lua consent: %s changed since it was held back; not approved", resolved.c_str());
+            return VoidResult::Err(
+                scriptName +
+                " changed since it was held back for approval; use Reload from disk to review it, then approve again");
+        }
+    }
 
     // Update, not Load-modify-Save: the read happens inside the config write lock, so a UI config
     // change landing between the two can no longer be clobbered by this one-field edit (#2191).
