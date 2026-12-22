@@ -32,3 +32,5 @@ Keep the synchronous path for sources that do not offer async mode.
 Before building it, run `spike-hunter` with the slow-source test double from `docs/self-improvement/categories/tooling/2026-12-11-native-drag-drop-ui-lane.md`, to measure the real stall.
 
 **Done when**: a drop from an async-capable source never blocks the UI thread for longer than a frame (the bucket-A test double asserts `GetData` runs off the owner thread), and the synchronous fallback still logs when it is slow.
+
+Last-reviewed: 2026-12-22 (needs Windows: the stall is measured with a native OLE drag first)
