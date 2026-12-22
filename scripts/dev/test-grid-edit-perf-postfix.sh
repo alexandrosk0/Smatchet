@@ -17,6 +17,9 @@
 
 set -euo pipefail
 
+# shellcheck source=scripts/dev/lib/ui-test-driver.sh
+. "$(dirname "$0")/lib/ui-test-driver.sh"
+
 EXE="${SMATCHET_EXE:-build/ninja-iter-msvc/Smatchet.exe}"
 PY="${PYTHON:-python}"
 COUNT="${GRID_EDIT_BURST_COUNT:-200}"
@@ -28,7 +31,8 @@ if [ ! -f "$EXE" ]; then
 fi
 
 echo "[test-grid-edit-perf-postfix] launching ephemeral Smatchet, driving $COUNT synthetic edits..."
-RAW_OUTPUT="$("$EXE" cmd debug.grid.edit-burst --count="$COUNT" --spawn --yes 2>&1 || true)"
+ui_test_capture_or_fail "${UI_TEST_TIMEOUT:-240}" "$EXE" cmd debug.grid.edit-burst --count="$COUNT" --spawn --yes || exit 1
+RAW_OUTPUT="$UI_TEST_OUTPUT"
 
 echo "$RAW_OUTPUT" | tail -25
 

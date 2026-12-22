@@ -67,6 +67,13 @@
 #       `timeout` kills only <cmd>: a `--spawn` child it left running is the
 #       caller's to reap (CI: `taskkill //F //IM Smatchet.exe //T`; infra
 #       2026-12-11-bucket-e-timeout-520-does-not-bound-spawn-child).
+#       Set UI_TEST_STDERR_FILE to send stderr there instead of merging it, for a
+#       caller whose stdout line must not have `[spawn]` lines cut into it.
+#   ui_test_capture_or_fail <timeout-secs> <cmd> [args...]
+#       ui_test_capture for a driver with nothing to salvage from a killed run:
+#       on a timeout it prints the output's tail, a FAIL line and
+#       `Passed: 0  Failed: 1`, and returns 1; the driver does `|| exit 1`. It
+#       never retries: the killed run's child may still hold the port.
 #   ui_test_reap_lingering [grace-secs]
 #       Windows CI only (a no-op without tasklist/taskkill). The --spawn CLI posts
 #       app.quit and returns without waiting for its child, so give a healthy child
@@ -203,19 +210,22 @@ ui_test_isolate_home() {
 
 # shellcheck disable=SC2034 # UI_TEST_OUTPUT is this function's result, read by the sourcing driver
 ui_test_capture() {
-    local secs="$1" out_file
+    local secs="$1" out_file err_file="${UI_TEST_STDERR_FILE:-}"
     shift
     UI_TEST_OUTPUT=""
     UI_TEST_RC=0
     out_file="$(mktemp 2>/dev/null || echo "${TMPDIR:-/tmp}/smatchet-ui-test-capture-$$")"
+    # Truncate first, then append to both: with a shared file neither stream overwrites the other.
+    : >"$out_file"
+    if [ -n "$err_file" ]; then : >"$err_file"; else err_file="$out_file"; fi
     if command -v timeout >/dev/null 2>&1; then
-        timeout -k 5 "$secs" "$@" >"$out_file" 2>&1 </dev/null || UI_TEST_RC=$?
+        timeout -k 5 "$secs" "$@" >>"$out_file" 2>>"$err_file" </dev/null || UI_TEST_RC=$?
         if ui_test_timed_out; then
             echo "[$(_ui_test_tag)] WARN: hard timeout — '$*' ran past ${secs}s and was killed (exit $UI_TEST_RC)." >&2
         fi
     else
         echo "[$(_ui_test_tag)] WARN: 'timeout' not found — running without a wall-clock guard." >&2
-        "$@" >"$out_file" 2>&1 </dev/null || UI_TEST_RC=$?
+        "$@" >>"$out_file" 2>>"$err_file" </dev/null || UI_TEST_RC=$?
     fi
     UI_TEST_OUTPUT="$(cat "$out_file" 2>/dev/null || true)"
     # An orphaned grandchild may still hold the file open (Windows refuses the
@@ -241,6 +251,18 @@ ui_test_reap_lingering() {
 }
 
 ui_test_timed_out() { [ "${UI_TEST_RC:-0}" -eq 124 ] || [ "${UI_TEST_RC:-0}" -eq 137 ]; }
+
+ui_test_capture_or_fail() {
+    ui_test_capture "$@"
+    ui_test_timed_out || return 0
+    printf '%s\n' "$UI_TEST_OUTPUT" | tail -40
+    # The caller's own replay of the stderr file is skipped by its `|| exit`; the [spawn] lines
+    # there name the child's log.
+    if [ -n "${UI_TEST_STDERR_FILE:-}" ]; then tail -n 50 "$UI_TEST_STDERR_FILE" >&2 || true; fi
+    echo "FAIL: the run exceeded its ${1}s hard timeout (hung spawn?) and was killed." >&2
+    echo "Passed: 0  Failed: 1"
+    return 1
+}
 
 ui_test_require_int() {
     local name="$1" value="${2-}" ok=1

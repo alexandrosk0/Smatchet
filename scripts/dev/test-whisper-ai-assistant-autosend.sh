@@ -34,6 +34,9 @@ set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
+# shellcheck source=scripts/dev/lib/ui-test-driver.sh
+. scripts/dev/lib/ui-test-driver.sh
+
 EXE="${SMATCHET_EXE:-build/ninja-iter-msvc/Smatchet.exe}"
 TEST_PORT="${SMATCHET_TEST_PORT:-$((40000 + RANDOM % 20000))}"
 
@@ -44,7 +47,8 @@ fi
 
 # Same probe shape as test-whisper-roundtrip.sh — whisper.status is registered
 # only when the plugin is compiled in.
-PROBE_OUTPUT=$(SMATCHET_TEST_PORT="$TEST_PORT" "$EXE" cmd commands.list --spawn 2>/dev/null || true)
+SMATCHET_TEST_PORT="$TEST_PORT" ui_test_capture_or_fail "${UI_TEST_TIMEOUT:-240}" "$EXE" cmd commands.list --spawn || exit 1
+PROBE_OUTPUT="$UI_TEST_OUTPUT"
 if ! grep -q '"whisper.status"' <<<"$PROBE_OUTPUT"; then
     echo "[whisper-ai-assistant-autosend] SKIP: whisper.status not registered (SMATCHET_WITH_WHISPER=OFF)."
     exit 0
@@ -58,7 +62,9 @@ echo "[whisper-ai-assistant-autosend] Running whisper-ai-assistant-autosend scen
 # and replay it for the log after the envelope.
 SPAWN_ERR=$(mktemp)
 trap 'rm -f "$SPAWN_ERR"' EXIT
-RESULT=$(SMATCHET_TEST_PORT="$TEST_PORT" "$EXE" cmd scenario.run --name=whisper-ai-assistant-autosend --yes --spawn 2>"$SPAWN_ERR" || true)
+SMATCHET_TEST_PORT="$TEST_PORT" UI_TEST_STDERR_FILE="$SPAWN_ERR" \
+    ui_test_capture_or_fail "${UI_TEST_TIMEOUT:-240}" "$EXE" cmd scenario.run --name=whisper-ai-assistant-autosend --yes --spawn || exit 1
+RESULT="$UI_TEST_OUTPUT"
 
 echo "$RESULT" | tail -200
 if [ -s "$SPAWN_ERR" ]; then

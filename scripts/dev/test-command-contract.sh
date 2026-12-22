@@ -23,6 +23,9 @@ set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
+# shellcheck source=scripts/dev/lib/ui-test-driver.sh
+. scripts/dev/lib/ui-test-driver.sh
+
 EXE="${SMATCHET_EXE:-build/ninja-iter-msvc/Smatchet.exe}"
 TEST_PORT="${SMATCHET_TEST_PORT:-$((40000 + RANDOM % 20000))}"
 
@@ -37,7 +40,9 @@ echo "[command-contract] Running command-contract-sweep scenario via $EXE ..."
 # envelope mid-line (same pitfall test-whisper-roundtrip.sh documents).
 SPAWN_ERR=$(mktemp)
 trap 'rm -f "$SPAWN_ERR"' EXIT
-RESULT=$(SMATCHET_TEST_PORT="$TEST_PORT" "$EXE" cmd scenario.run --name=command-contract-sweep --yes --spawn 2>"$SPAWN_ERR" || true)
+SMATCHET_TEST_PORT="$TEST_PORT" UI_TEST_STDERR_FILE="$SPAWN_ERR" \
+    ui_test_capture_or_fail "${UI_TEST_TIMEOUT:-240}" "$EXE" cmd scenario.run --name=command-contract-sweep --yes --spawn || exit 1
+RESULT="$UI_TEST_OUTPUT"
 
 echo "$RESULT" | tail -100
 if [ -s "$SPAWN_ERR" ]; then

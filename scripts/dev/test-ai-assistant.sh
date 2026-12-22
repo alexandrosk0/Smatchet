@@ -27,6 +27,9 @@ set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
+# shellcheck source=scripts/dev/lib/ui-test-driver.sh
+. scripts/dev/lib/ui-test-driver.sh
+
 EXE="${SMATCHET_EXE:-build/ninja-iter-msvc/Smatchet.exe}"
 TEST_PORT="${SMATCHET_TEST_PORT:-$((40000 + RANDOM % 20000))}"
 PY="${PYTHON:-python}"
@@ -42,7 +45,8 @@ if ! command -v "$PY" >/dev/null 2>&1; then
 fi
 
 # Probe: the scenario is registered only when SMATCHET_WITH_AI is compiled in.
-PROBE_OUTPUT=$(SMATCHET_TEST_PORT="$TEST_PORT" "$EXE" cmd scenario.list --spawn 2>/dev/null || true)
+SMATCHET_TEST_PORT="$TEST_PORT" ui_test_capture_or_fail "${UI_TEST_TIMEOUT:-240}" "$EXE" cmd scenario.list --spawn || exit 1
+PROBE_OUTPUT="$UI_TEST_OUTPUT"
 if ! grep -q 'ai-assistant-send-s2-s4-s5' <<<"$PROBE_OUTPUT"; then
     echo "[ai-assistant] SKIP: ai-assistant-send-s2-s4-s5 not registered (SMATCHET_WITH_AI=OFF)."
     exit 0
@@ -51,8 +55,10 @@ fi
 echo "[ai-assistant] Running ai-assistant-send-s2-s4-s5 scenario via $EXE ..."
 SPAWN_ERR=$(mktemp)
 trap 'rm -f "$SPAWN_ERR"' EXIT
-RESULT=$(SMATCHET_TEST_PORT="$TEST_PORT" "$EXE" cmd scenario.run \
-    --name=ai-assistant-send-s2-s4-s5 --yes --spawn 2>"$SPAWN_ERR" || true)
+SMATCHET_TEST_PORT="$TEST_PORT" UI_TEST_STDERR_FILE="$SPAWN_ERR" \
+    ui_test_capture_or_fail "${UI_TEST_TIMEOUT:-240}" "$EXE" cmd scenario.run \
+    --name=ai-assistant-send-s2-s4-s5 --yes --spawn || exit 1
+RESULT="$UI_TEST_OUTPUT"
 
 echo "$RESULT" | tail -200
 if [ -s "$SPAWN_ERR" ]; then

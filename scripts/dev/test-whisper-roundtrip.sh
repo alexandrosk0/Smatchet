@@ -32,6 +32,9 @@ set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
+# shellcheck source=scripts/dev/lib/ui-test-driver.sh
+. scripts/dev/lib/ui-test-driver.sh
+
 EXE="${SMATCHET_EXE:-build/ninja-iter-msvc/Smatchet.exe}"
 TEST_PORT="${SMATCHET_TEST_PORT:-$((40000 + RANDOM % 20000))}"
 
@@ -44,7 +47,8 @@ fi
 # only when the plugin is compiled in; on the OFF build the command list
 # excludes it and Dispatch returns NotFound. We use the cheap commands.list
 # query so this works without the scenario.
-PROBE_OUTPUT=$(SMATCHET_TEST_PORT="$TEST_PORT" "$EXE" cmd commands.list --spawn 2>/dev/null || true)
+SMATCHET_TEST_PORT="$TEST_PORT" ui_test_capture_or_fail "${UI_TEST_TIMEOUT:-240}" "$EXE" cmd commands.list --spawn || exit 1
+PROBE_OUTPUT="$UI_TEST_OUTPUT"
 if ! grep -q '"whisper.status"' <<<"$PROBE_OUTPUT"; then
     echo "[whisper-roundtrip] SKIP: whisper.status not registered in this exe (SMATCHET_WITH_WHISPER=OFF)."
     exit 0
@@ -83,7 +87,9 @@ run_variant() {
     # per-line json.loads parse below fails. Capture stderr to a side file and
     # replay it for the log after the envelope.
     local result
-    result=$(SMATCHET_TEST_PORT="$TEST_PORT" "$EXE" cmd scenario.run --name=whisper-dictation-roundtrip "$@" --yes --spawn 2>"$SPAWN_ERR" || true)
+    SMATCHET_TEST_PORT="$TEST_PORT" UI_TEST_STDERR_FILE="$SPAWN_ERR" \
+        ui_test_capture_or_fail "${UI_TEST_TIMEOUT:-240}" "$EXE" cmd scenario.run --name=whisper-dictation-roundtrip "$@" --yes --spawn || exit 1
+    result="$UI_TEST_OUTPUT"
 
     # Pretty-print for the test log. The result envelope is the last JSON object
     # in stdout; we accept either pretty or one-line shape.

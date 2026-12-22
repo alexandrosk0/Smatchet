@@ -506,6 +506,73 @@ EOF
     grep -qx TIMED_OUT "$FIX/out"
 }
 
+@test "UI_TEST_STDERR_FILE keeps stderr out of UI_TEST_OUTPUT" {
+    cat > "$FIX/drv.sh" <<'EOF'
+. "$LIB"
+echo stale > "$FIX/err"
+UI_TEST_STDERR_FILE="$FIX/err" ui_test_capture 30 bash -c 'echo to-out; echo to-err >&2'
+echo "OUT=[$UI_TEST_OUTPUT]"
+echo "ERR=[$(cat "$FIX/err")]"
+ui_test_capture 30 bash -c 'echo to-out; echo to-err >&2'
+echo "MERGED=[${UI_TEST_OUTPUT//$'\n'/,}]"
+EOF
+    _run_bounded 30 "$FIX/out" bash "$FIX/drv.sh"
+    cat "$FIX/out"
+    grep -qx 'OUT=\[to-out\]' "$FIX/out"
+    grep -qx 'ERR=\[to-err\]' "$FIX/out"
+    grep -qx 'MERGED=\[to-out,to-err\]' "$FIX/out"
+}
+
+@test "capture_or_fail prints the separate stderr of a killed run" {
+    cat > "$FIX/drv.sh" <<'EOF'
+. "$LIB"
+UI_TEST_STDERR_FILE="$FIX/err" ui_test_capture_or_fail 1 \
+    bash -c 'echo to-out; echo "[spawn] child log at X" >&2; exec sleep 300' || exit 7
+echo UNREACHED
+EOF
+    _run_bounded 30 "$FIX/out" bash "$FIX/drv.sh"
+    cat "$FIX/out"
+    [ "$RC" -eq 7 ]
+    grep -qx 'to-out' "$FIX/out"
+    grep -qxF '[spawn] child log at X' "$FIX/out"
+    grep -qx 'Passed: 0  Failed: 1' "$FIX/out"
+}
+
+@test "every script using capture_or_fail reports a hung run as FAILED at its bound, on the first attempt" {
+    PYTHON="$(_py)" || skip "no working python"
+    export PYTHON
+    _mk_hang_stub "$FIX/hang"
+    cd "$REPO_ROOT"
+    local d name n=0 bad=0 pids=()
+    for d in scripts/dev/test-*.sh; do
+        grep -q '^[^#]*ui_test_capture_or_fail ' "$d" || continue
+        n=$((n + 1))
+        name="$(basename "$d")"
+        (
+            rc=0
+            CI="" SMATCHET_DEBUG_LOG="" UI_TEST_TIMEOUT=1 SMATCHET_EXE="$FIX/hang" SMATCHET_TEST_PORT=0 \
+                timeout 40 bash "$d" > "$FIX/hung.$name" 2>&1 < /dev/null 3>&- || rc=$?
+            echo "$rc" > "$FIX/rc.$name"
+        ) 3>&- &
+        pids+=("$!")
+        # Eight at a time.
+        if [ "${#pids[@]}" -eq 8 ]; then wait "${pids[@]}"; pids=(); fi
+    done
+    [ "${#pids[@]}" -eq 0 ] || wait "${pids[@]}"
+    for d in "$FIX"/rc.*; do
+        name="${d##*/rc.}"
+        case "$(cat "$d")" in
+            1 | 2) ;;
+            *) echo "FAIL: $name exited $(cat "$d") on a hung run"; bad=1 ;;
+        esac
+        [ "$(grep -c 'WARN: hard timeout' "$FIX/hung.$name")" -eq 1 ] || { echo "FAIL: $name: expected one timed-out run"; bad=1; }
+        grep -qx 'Passed: 0  Failed: 1' "$FIX/hung.$name" || { echo "FAIL: $name printed no failed row"; bad=1; }
+    done
+    echo "ran $n script(s)"
+    [ "$n" -ge 30 ]
+    [ "$bad" -eq 0 ]
+}
+
 # _mk_win_stubs <polls-alive> — stub tasklist (lists Smatchet.exe for the first <polls-alive>
 # calls, or on every call when negative) and taskkill (logs its argv) in $FIX/bin.
 _mk_win_stubs() {

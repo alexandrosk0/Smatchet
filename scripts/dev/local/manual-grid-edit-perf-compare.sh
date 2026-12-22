@@ -10,6 +10,9 @@
 
 set -euo pipefail
 
+# shellcheck source=scripts/dev/lib/ui-test-driver.sh
+. "$(dirname "$0")/../lib/ui-test-driver.sh"
+
 EXE="${SMATCHET_EXE:-build/ninja-iter-msvc/Smatchet.exe}"
 PY="${PYTHON:-python}"
 COUNT="${1:-200}"
@@ -24,7 +27,8 @@ printf "%-6s %-12s %-12s %-12s %-12s\n" "run" "mean_ms" "p50_ms" "p95_ms" "p99_m
 printf "%-6s %-12s %-12s %-12s %-12s\n" "---" "-------" "------" "------" "------"
 
 for i in $(seq 1 "$RUNS"); do
-    RAW="$("$EXE" cmd debug.grid.edit-burst --count="$COUNT" --spawn --yes 2>&1 || true)"
+    ui_test_capture "${UI_TEST_TIMEOUT:-240}" "$EXE" cmd debug.grid.edit-burst --count="$COUNT" --spawn --yes
+    RAW="$UI_TEST_OUTPUT"
     JSON_LINE="$(echo "$RAW" | grep -oE '\{.*\}' | tail -1 || true)"
     if [ -z "$JSON_LINE" ]; then
         printf "%-6s %s\n" "$i" "PARSE_FAILED"

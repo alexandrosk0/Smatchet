@@ -29,6 +29,9 @@
 
 set -euo pipefail
 
+# shellcheck source=scripts/dev/lib/ui-test-driver.sh
+. "$(dirname "$0")/lib/ui-test-driver.sh"
+
 EXE="${SMATCHET_EXE:-build/ninja-iter-msvc/Smatchet.exe}"
 PY="${PYTHON:-python}"
 
@@ -57,7 +60,8 @@ run_spawn_phase() {
     echo "[test-spawn-mcp-default-auth] ($label) launching ephemeral Smatchet via app.version --spawn ..."
 
     local raw json_line ok errcode
-    raw="$("$EXE" cmd app.version --spawn --yes 2>&1 || true)"
+    ui_test_capture "${UI_TEST_TIMEOUT:-120}" "$EXE" cmd app.version --spawn --yes
+    raw="$UI_TEST_OUTPUT"
     echo "$raw" | tail -25
 
     json_line="$(echo "$raw" | grep -oE '\{.*\}' | tail -1 || true)"
