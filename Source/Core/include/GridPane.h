@@ -296,6 +296,10 @@ struct GridPane {
     /// read as "+ did nothing". Counted down over several frames because the dock node's tab
     /// bar does not exist yet on the frame the window first docks.
     int selectTabFrames = 0;
+
+    /// Which pane had the keyboard more recently: the larger number wins, 0 = never. Closing the focused pane
+    /// hands focus to the largest one left. Runtime-only.
+    std::uint64_t keyboardOrder = 0;
 };
 
 /// Linear pane lookup (pane counts are single-digit; no map needed). Returns
