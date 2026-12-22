@@ -4,7 +4,7 @@
 - **Priority**: P2
 - **Date**: 2026-11-27
 - **Observed on**: PR #2523 (merged 2026-11-27), three `safe-merge.sh` runs in one session.
-- **Status**: open
+- **Status**: open (first proposed fix shipped in the-unwilling-agentic-bunch#43, pinned here by the bump to `d6323b3`; the other two not re-checked)
 
 ## What happened
 
