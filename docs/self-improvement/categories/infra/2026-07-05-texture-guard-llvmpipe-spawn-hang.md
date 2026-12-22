@@ -1,44 +1,22 @@
-- 2026-07-05 · claude-code · [infra] · P2 — mobile-texture-guard `--spawn` scenario hangs under llvmpipe (CI lane held advisory)
+- 2026-07-05 · claude-code · [infra] · P2 — mobile-texture-guard CI lane is advisory until its corrected command has a record of green runs
 
-  Details: the `Mobile texture-guard smoke (Mesa headless GL)` CI job runs
-  `./Smatchet.exe scenario.run --name=mobile-texture-guard --frames=8 --spawn --yes`
-  under `GALLIUM_DRIVER=llvmpipe` on `windows-2022`. On a large fraction of runs the
-  spawned child **hangs** — `timeout 240`/`300` fires with `rc=124` and no JSON
-  envelope is ever emitted (parse-miss). Pre-flip conclusion window: ~3 success /
-  ~half failing-or-cancelled over 13 develop pushes; RED on the #1619 and #1620 PR
-  heads and the first post-flip develop push. Retry-on-flake does NOT help: all 3
-  attempts hung the full inner timeout on the reproducing run, so it is a
-  deterministic-ish deadlock, not a transient CI flake.
+  Details: the `Mobile texture-guard smoke (Mesa headless GL, advisory)` job was held advisory because its
+  `--spawn` run "hung under llvmpipe". It did not. The step ran
+  `./Smatchet.exe scenario.run --name=mobile-texture-guard … --spawn`, without the `cmd` token that puts the exe in
+  CLI mode (`Source/Standalone/CliCommandRunner.cpp`), so it booted the GUI, never started the scenario, and was
+  killed at the 300 s bound. Evidence, 2026-12-22: every one of the 155 executions of the job in the
+  `build-and-test.yml` runs since 2026-12-11 failed, and the log of job 157223388009 has the GL boot lines but no
+  `[spawn] launching` line. Fixed 2026-12-22: the step runs `./Smatchet.exe cmd scenario.run …`, and
+  `tests/bats/workflow_test_commands.bats` fails any `--spawn` call without `cmd`.
 
-  The all-gates-blocking flip (2026-07-05) tried to graduate this lane to blocking;
-  the reliability data forced it back to **advisory** — the one PR-lane user of the
-  merge-gate poller's `advisory`-name escape (`Mobile texture-guard smoke (Mesa
-  headless GL, advisory)` + a step-level `continue-on-error`). Every OTHER unmasked
-  Mesa lane (bucket-C, bucket-E ×2, launch-smoke) verified reliable (zero real
-  failures over the same window — they carry retry-on-collapse + a lane-integrity
-  sentinel that fail-closes on a missing sentinel; texture-guard has neither).
+  Concrete next action: re-graduate the lane once it has about 10 consecutive green runs on the corrected command
+  (the step outcome, not the job conclusion: the mask keeps the job green; a failing step uploads the
+  `mobile-texture-guard-exe-*` artifact). Drop the step's `continue-on-error` and the ", advisory" name suffix, and
+  update `docs/guides/testing-surface.md` plus the layer's `AGENTS.md` § Merge gates and
+  `docs/agent-rules/merge-gates.md`, which name this lane as the one user of the `advisory` escape. If the scenario
+  itself fails, that is a texture-guard defect to file as a GitHub Issue.
 
-  Suspected cause (unconfirmed — needs a debug-instrument investigation): the forced-fault render
-  path (`SMATCHET_ENABLE_TEXTURE_FAULT_INJECTION=ON`, the 3 #1122 fault states —
-  atlas-grow orphan / EGL-context-loss re-arm / rearm-disabled) deadlocks or
-  live-locks under the software-GL (llvmpipe) backend on Windows, so the scenario's
-  OnFinish JSON never lands and `--spawn` never returns. The real EGL/GLES path on
-  device does not exhibit this (the guard shipped + is exercised elsewhere).
+  Cross-ref: `docs/plans/shipped/all-gates-blocking.md` § Deviations.
 
-  Concrete next action:
-  1. Reproduce locally under Mesa software-GL (the `install-mesa-gl` composite +
-     `GALLIUM_DRIVER=llvmpipe`) against a `ninja-ui-test-msvc` build; capture the
-     hung child's stack (the job uploads `mobile-texture-guard-exe-*` on the masked
-     step's failure for exactly this).
-  2. Fix the deadlock (or add a scenario-side hard timeout that emits a `failed`
-     envelope instead of hanging, so the lane can fail-fast rather than time out).
-  3. Give the lane deterministic teeth (a launch-smoke pre-step or a
-     lane-integrity/no-envelope sentinel like bucket-C/E) so a hang reds a
-     harness-alive signal without a full-suite false-green.
-  4. Re-graduate to blocking: drop the step mask + the ", advisory" name suffix once
-     the lane is green N consecutive runs; update AGENTS.md § Merge gates +
-     docs/agent-rules/merge-gates.md (the advisory-token user list) accordingly.
-
-  Cross-ref: `docs/plans/shipped/all-gates-blocking.md` § Deviations; the sibling
-  reliable Mesa lanes' retry-on-collapse discipline in `.github/workflows/build-and-test.yml`
-  (`bucket-e-ui-tests`, `bucket-c-screenshot-diff`).
+  Status: open — needs the run record
+  Last-reviewed: 2026-12-22

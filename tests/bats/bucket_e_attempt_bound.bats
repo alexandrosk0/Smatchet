@@ -179,8 +179,30 @@ _run_step() {
     [ "$ELAPSED" -lt 40 ]
     grep -q 'bucket-E: attempt 1/3 hit the 2s per-attempt bound' <<<"$OUT"
     grep -q 'bucket-E: attempt 2/3 accepted (status=ok passed=7 failed=0)' <<<"$OUT"
+    # Counted, not `! grep`: errexit ignores a negated command that is not the test's last line.
+    [ "$(grep -c 'ms --timeout deadline' <<<"$OUT")" -eq 0 ]
     [ "$(wc -l < "$SANDBOX/taskkill.log")" -eq 2 ]
     grep -qx 'status=ok passed=7 failed=0' "$SANDBOX/ws/build/tmp/lane-status"
+}
+
+@test "an attempt that trips the CLI's --timeout deadline is named as a deadline, not a test failure" {
+    _need_stub_host
+    _mk_workspace
+    # The parent's own deadline envelope on every attempt: no counts, so the lane still ends broken.
+    cat > "$SANDBOX/ws/build/ninja-ui-test-msvc/Smatchet.exe" <<'EOF'
+#!/usr/bin/env bash
+echo '{"command":"ui_test.run","error":{"code":"timeout","message":"--spawn: scenario did not finish within expected time."},"ok":false}' >&2
+exit 8
+EOF
+    chmod +x "$SANDBOX/ws/build/ninja-ui-test-msvc/Smatchet.exe"
+    _run_step 60
+    echo "$OUT"
+    [ "$RC" -eq 8 ]
+    [ "$(grep -c '^::warning::bucket-E: attempt ./3 hit the 400000 ms --timeout deadline (rc=8)' <<<"$OUT")" -eq 3 ]
+    [ "$(grep -c 'per-attempt bound' <<<"$OUT")" -eq 0 ]
+    grep -qx 'status=broken passed=0 failed=1' "$SANDBOX/ws/build/tmp/lane-status"
+    # The message this keys on is the CLI's own wording.
+    grep -q 'scenario did not finish within expected time' "$REPO_ROOT/Source/Standalone/CliDispatch.cpp"
 }
 
 @test "lint: no workflow or CI-invoked script captures a --spawn run through a pipe" {
