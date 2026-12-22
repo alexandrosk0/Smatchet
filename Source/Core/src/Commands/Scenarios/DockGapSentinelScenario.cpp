@@ -106,11 +106,9 @@ class DockGapSentinelScenario : public IScenario {
 
         g_ui.requestScreenshotPath = screenshotPath_;
         g_ui.requestScreenshot = true;
-        // Undo the update-check suppression now that the capture is staged — the
-        // restored values cannot re-open the modal on this frame (the check is an
-        // async round-trip that lands frames later), and leaving them suppressed
-        // would outlive an in-process run.
-        RestoreCaptureQuiesce();
+        // Undo the update-check suppression once the captured frame is drawn (an
+        // in-process run must not leave it suppressed); OnFinish itself runs before it.
+        QueuePostCaptureRestore(RestoreCaptureQuiesce);
 
         nlohmann::json out;
         out["scenario"] = Name();

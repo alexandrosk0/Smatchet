@@ -95,13 +95,6 @@ Triggered-follow-up: when=pr-count:base=develop;since=2026-08-30;n=15; action=re
   Resolution: verified-in-tree 2026-10-04 (backlog-sweep-2026-10) — the never-reviewed nudge rung is no longer reached (only stale-clean has call sites) and the OSS state posts a terminal failure naming the human step. Hypothesis, not mechanism: bot-authored nudges drew no review in the observed cases while human ones did (one bot nudge on #2036 did draw a reply) — see the observation-vs-mechanism rule in AGENT_SELF_IMPROVEMENT.md § Workflow.
   Status: applied (2026-10-04)
 
-- 2026-08-20 · orchestrator · [process] · P2 — UI feature sourced from a runtime-populated cache shipped non-functional in its headline flow (#2148 → #2149): trace the cache's producers (incl. empty/error paths), prefer interaction-time data capture, and never merge past an outstanding visual-validation pause on a bare "merge"
-  Details: The #2148 `reads as` echo named accountIds only via `GetAvailableUsers()` + session search results; the catalog's user list is legitimately empty (warning-only fetch failure, cache-restored catalog), so the headline flow (select user → see name) rendered nothing. Green everywhere: pure tests stocked the catalog by construction, bucket-C/E goldens don't cover the query editor. The autocomplete row the user clicked carried both id and name the whole time — capture at the interaction point needed no cache and no network (what #2149 does). The visual-validation exception (AGENTS.md pause 5) was flagged open on every status update yet a bare "merge" executed without restating it.
-  Concrete next action: (1) one sentence in `docs/agent-rules/ship-loops.md` § Visual-validation exception: a pending visual verdict survives a bare "merge" — restate the unverified behavior and require an explicit merge-anyway. (2) review-checklist line (code-review agent prompt or `docs/agent-rules/cpp-rules.md` § Quality): UI output read from an app-owned cache ⇒ PR body enumerates the cache's producers + the empty-state behavior; "renders nothing" is a finding unless intended. (3) promote the postmortem's eval case (postmortems.md 2026-08-20) into the subagent-eval suite.
-  Resolution: applied 2026-10-04 (backlog-sweep-2026-10) — (1) was already in docs/agent-rules/ship-loops.md § Visual-validation exception ('An outstanding visual verdict survives a bare merge'); (2) review-checklist line 'Cache-sourced UI output' added to agents/core/code-review.md; (3) eval case tests/agent-eval/code-review/cr-reads-as-empty-user-catalog.json (schema-valid; scoring it needs a live harness run, not done here).
-  Status: applied (2026-10-04; was: open)
-  Last-reviewed: 2026-10-04
-
 # IPlugin per-plugin-type accessor — dormant watch (fires on a second gated virtual)
 
 - **Category**: debt · **Priority**: P3 (watch, no queued work) · **Filed**: 2026-08-29 (migrated
@@ -129,6 +122,13 @@ lived in the retired ledger.
 Closed by `docs/plans/whisper-prefs-plugin-surface.md` slice S1: the gated `TryGetMcpStatusSnapshot`
 virtual left `IPlugin`, which now answers `QueryCapability(PluginCapabilityId)` and has no
 feature-gated member. `McpPlugin` serves the `McpStatus` capability, and `PluginHost` queries it.
+
+- 2026-08-20 · orchestrator · [process] · P2 — UI feature sourced from a runtime-populated cache shipped non-functional in its headline flow (#2148 → #2149): trace the cache's producers (incl. empty/error paths), prefer interaction-time data capture, and never merge past an outstanding visual-validation pause on a bare "merge"
+  Details: The #2148 `reads as` echo named accountIds only via `GetAvailableUsers()` + session search results; the catalog's user list is legitimately empty (warning-only fetch failure, cache-restored catalog), so the headline flow (select user → see name) rendered nothing. Green everywhere: pure tests stocked the catalog by construction, bucket-C/E goldens don't cover the query editor. The autocomplete row the user clicked carried both id and name the whole time — capture at the interaction point needed no cache and no network (what #2149 does). The visual-validation exception (AGENTS.md pause 5) was flagged open on every status update yet a bare "merge" executed without restating it.
+  Concrete next action: (1) one sentence in `docs/agent-rules/ship-loops.md` § Visual-validation exception: a pending visual verdict survives a bare "merge" — restate the unverified behavior and require an explicit merge-anyway. (2) review-checklist line (code-review agent prompt or `docs/agent-rules/cpp-rules.md` § Quality): UI output read from an app-owned cache ⇒ PR body enumerates the cache's producers + the empty-state behavior; "renders nothing" is a finding unless intended. (3) promote the postmortem's eval case (postmortems.md 2026-08-20) into the subagent-eval suite.
+  Resolution: applied 2026-10-04 (backlog-sweep-2026-10) — (1) was already in docs/agent-rules/ship-loops.md § Visual-validation exception ('An outstanding visual verdict survives a bare merge'); (2) review-checklist line 'Cache-sourced UI output' added to agents/core/code-review.md; (3) eval case tests/agent-eval/code-review/cr-reads-as-empty-user-catalog.json (schema-valid; scoring it needs a live harness run, not done here).
+  Status: applied (2026-10-04; was: open)
+  Last-reviewed: 2026-10-04
 
 # `cr-finding-gate` posts an unbounded `pending` that no enforcement layer blocks on
 
@@ -3887,6 +3887,72 @@ the existing exit-2 "binary missing" check so every driver inherits it.
 Open.
   Resolution: applied 2026-10-05 (backlog-sweep-2026-10, PR #2296) — scripts/dev/is-exe-fresh.sh takes repeatable --src dirs (Source/ + tests/ui/) and names the newest offending file; the shared driver helper exits 2 on a stale exe (opt-out SMATCHET_ALLOW_STALE_EXE=1, skipped under CI where the exe is a downloaded artifact) and every exe-launching driver calls it.
   Status: applied (2026-10-04)
+
+# Screenshot scenarios still unwind state inline in `OnFinish`, before the captured frame draws
+
+- **Category**: debt
+- **Priority**: P2
+- **Date**: 2026-08-06
+- **Source**: PR #1952 (bucket-C determinism) — root-cause of the four `user-info-*` L_inf 240 failures
+
+## What
+
+`ScenarioRunner::Tick` runs from `SmatchetUI::drawPreWindowOverlays`, which is
+near the TOP of `SmatchetUI::Draw` — before any window draws. So a scenario's
+`OnFinish` (which stages `g_ui.requestScreenshot` for the post-swap handler) runs
+*ahead of* the rendering of the very frame that gets captured. Any state a
+scenario unwinds inline in `OnFinish` is therefore unwound **into the capture**.
+
+This bit `UserInfoScreenshotScenario`: its inline `restoreState()` reset
+`WhisperSetupCompleted` and cleared the identity pins, and the captured PNG showed
+the first-run whisper-consent banner over an empty User Info body (L_inf 240 vs a
+tolerance of 4). It was latent for as long as `StandaloneAppBootstrap.cpp` ran a
+*second* `Scenarios().Tick` after `SmatchetDrawFrameWithSeh` — that post-render
+tick absorbed `OnFinish`, so the unwind genuinely did land after the frame.
+Removing the duplicate tick (this PR, and the fix the
+`scenario-runner-ticks-twice-per-frame` entry asks for) exposed it.
+
+Fixed for `UserInfoScreenshotScenario` via `QueuePostCaptureRestore()` in
+`Commands/Scenarios/ScenarioCaptureQuiesce.h`, drained one frame later at the top
+of `drawPreWindowOverlays`.
+
+## Residue
+
+The three ambient bucket-C scenarios still restore inline in `OnFinish`:
+
+- `CommandPaletteFuzzyScenario.cpp` — `g_ui.cfg.BackendHasBeenReachable` +
+  `RestoreCaptureQuiesce()`
+- `DockGapSentinelScenario.cpp` — `RestoreCaptureQuiesce()`
+- `CodeSyntaxColoringScenario.cpp` — `RestoreCaptureQuiesce()`
+
+They pass today (their restored fields either only gate surfaces already drawn
+earlier in the same frame, or feed an async check that cannot land within the
+frame), so this is latent, not live — which is exactly why it should be closed
+before someone reorders `SmatchetUI::Draw` and it becomes another 240-L_inf
+bisect. Not folded into #1952 because touching a green, byte-matching capture
+path costs a golden re-approval round for no observed defect.
+
+## Fix
+
+Move every `OnFinish` unwind in `Source/Core/src/Commands/Scenarios/*Scenario*.cpp`
+behind `QueuePostCaptureRestore(...)`, keeping the `OnCancel` paths inline (no
+capture is pending there). Then state the rule once in
+`Source/Core/src/Commands/AGENTS.md`: **a screenshot scenario's `OnFinish` runs
+before the captured frame is drawn — stage the capture there, restore afterwards.**
+
+A gate is plausible but not obviously cheap: a grep rule flagging a
+`restore`/`Restore` call in an `OnFinish` body of a TU that also writes
+`g_ui.requestScreenshot` would cover the class. Worth scoping when the fix lands.
+
+Resolution: The three scenarios, and the theme round-trip one, restore through `QueuePostCaptureRestore`. The palette
+and theme scenarios also register a `config_repair` hook, because the field they pin is persisted. The rule is stated in
+`Source/Core/src/Commands/AGENTS.md`. `tests/Commands/ScenarioPinnedConfig.posix.test.cpp` runs the four scenarios
+through finish and cancel, and `tests/Core/ScenarioCaptureSizing.test.cpp` fails on the usual spellings of an inline
+restore in a screenshot scenario's `OnFinish`. The defect was live in `command-palette-fuzzy`: its capture showed the restored first-run page
+behind the palette, so its golden needs a new approved capture. The other six bucket-C captures were byte-identical
+before and after on Linux.
+Status: applied (2026-12-22; was: open)
+Last-reviewed: 2026-12-22
 
 # CR finding gate wedges on an empty-body CodeRabbit review
 

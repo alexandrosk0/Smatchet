@@ -2740,7 +2740,7 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Commands/TicketCreateOffUiThread.posix.test.cpp
         # config.set through the real AppController poster into the UI session (#2770), and the completion post.
         Commands/ConfigSetLiveUi.posix.test.cpp
-        # What the screenshot scenarios leave in the session and in a config save after they finish or are cancelled.
+        # The screenshot scenarios' pinned config fields: held through the capture, never saved, then released.
         Commands/ScenarioPinnedConfig.posix.test.cpp
         Core/AppControllerFieldCatalog.posix.test.cpp
         # A Jira site switch re-arms every pane still on the previous Jira site to sync on the new one (#2446).

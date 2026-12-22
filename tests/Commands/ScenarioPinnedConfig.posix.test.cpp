@@ -1,5 +1,5 @@
-// The session state the screenshot scenarios pin: when it is put back after OnFinish or a cancel, and what a config
-// save issued in between would write.
+// The session state the screenshot scenarios pin: it outlives OnFinish (the captured frame is drawn after it), never
+// reaches a config save, and is gone after the queued restore or a cancel.
 
 #include <doctest/doctest.h>
 
@@ -33,7 +33,8 @@ TrackerConfig SavedImage() {
     return image;
 }
 
-// Puts the session fields the scenarios touch back, whatever the case did.
+// Puts back the config fields the scenarios pin and drops their capture and palette requests, whatever the case did.
+// The window-size and clear-colour requests stay set: no test in this binary reads them.
 struct SessionFields {
     bool Reachable = g_ui.cfg.BackendHasBeenReachable;
     bool UpdateCheckEnabled = g_ui.cfg.UpdateCheckEnabled;
@@ -61,7 +62,7 @@ void Start(smatchet::cmd::IScenario& scenario, AppController& app) {
 
 } // namespace
 
-TEST_CASE("command-palette-fuzzy: the forced reachable latch, in the session and in a config save") {
+TEST_CASE("command-palette-fuzzy: the forced reachable latch is never saved and is released after the capture") {
     smatchet_tests::TestEnvGuard env;
     const SessionFields fields;
     AppController app;
@@ -70,17 +71,23 @@ TEST_CASE("command-palette-fuzzy: the forced reachable latch, in the session and
     std::unique_ptr<smatchet::cmd::IScenario> scenario = MakeCommandPaletteFuzzyScenario();
     Start(*scenario, app);
     CHECK(g_ui.cfg.BackendHasBeenReachable);
-    CHECK(SavedImage().BackendHasBeenReachable); // a save during the run writes the forced value
+    CHECK_FALSE(SavedImage().BackendHasBeenReachable);
 
-    SUBCASE("finish: released inside OnFinish, before the captured frame is drawn") { scenario->OnFinish(app); }
+    SUBCASE("finish: the pin outlives OnFinish and the scenario itself") {
+        scenario->OnFinish(app);
+        scenario.reset();
+        CHECK(g_ui.cfg.BackendHasBeenReachable);
+        CHECK_FALSE(SavedImage().BackendHasBeenReachable);
+        smatchet::cmd::RunPendingPostCaptureRestore();
+    }
     SUBCASE("cancel") { scenario->OnCancel(app); }
 
     CHECK_FALSE(g_ui.cfg.BackendHasBeenReachable);
-    g_ui.cfg.BackendHasBeenReachable = true;
+    g_ui.cfg.BackendHasBeenReachable = true; // the tracker answered: the hook must be gone, or this is lost
     CHECK(SavedImage().BackendHasBeenReachable);
 }
 
-TEST_CASE("theme-switch-roundtrip: the scenario's theme, in the session and in a config save") {
+TEST_CASE("theme-switch-roundtrip: the scenario's themes are never saved and the user's comes back after the capture") {
     smatchet_tests::TestEnvGuard env;
     const SessionFields fields;
     AppController app;
@@ -89,18 +96,20 @@ TEST_CASE("theme-switch-roundtrip: the scenario's theme, in the session and in a
     std::unique_ptr<smatchet::cmd::IScenario> scenario = MakeThemeSwitchRoundtripScenario();
     Start(*scenario, app);
     CHECK(g_ui.cfg.Theme == ThemeId::SmatchetDark);
-    CHECK(SavedImage().Theme == ThemeId::SmatchetDark); // a save during the run writes the scenario's theme
+    CHECK(SavedImage().Theme == ThemeId::NortonCommander);
 
-    SUBCASE("finish: the user's theme never comes back") {
+    SUBCASE("finish: the captured frame still shows the scenario's theme") {
         scenario->OnFinish(app);
         scenario.reset();
-        smatchet::cmd::RunPendingPostCaptureRestore();
         CHECK(g_ui.cfg.Theme == ThemeId::SmatchetDark);
+        CHECK(SavedImage().Theme == ThemeId::NortonCommander);
+        smatchet::cmd::RunPendingPostCaptureRestore();
     }
-    SUBCASE("cancel") {
-        scenario->OnCancel(app);
-        CHECK(g_ui.cfg.Theme == ThemeId::NortonCommander);
-    }
+    SUBCASE("cancel") { scenario->OnCancel(app); }
+
+    CHECK(g_ui.cfg.Theme == ThemeId::NortonCommander);
+    g_ui.cfg.Theme = ThemeId::SmatchetDark; // the user picks another theme: the hook must be gone
+    CHECK(SavedImage().Theme == ThemeId::SmatchetDark);
 }
 
 TEST_CASE("screenshot scenarios: the update-check suppression is lifted after the run") {
@@ -115,7 +124,8 @@ TEST_CASE("screenshot scenarios: the update-check suppression is lifted after th
         for (const bool cancel : {false, true}) {
             g_ui.cfg.UpdateCheckEnabled = true;
             std::unique_ptr<smatchet::cmd::IScenario> scenario = make();
-            CAPTURE(scenario->Name());
+            const std::string name = scenario->Name(); // a copy: CAPTURE reads it on a failure, after the reset below
+            CAPTURE(name);
             CAPTURE(cancel);
             Start(*scenario, app);
             smatchet::cmd::QuiesceCaptureFrame(); // each OnFrame makes this call; there is no ImGui frame here
@@ -125,7 +135,11 @@ TEST_CASE("screenshot scenarios: the update-check suppression is lifted after th
             if (cancel) {
                 scenario->OnCancel(app);
             } else {
-                scenario->OnFinish(app); // lifts it at once, before the captured frame is drawn
+                scenario->OnFinish(app);
+                scenario.reset();
+                CHECK_FALSE(g_ui.cfg.UpdateCheckEnabled); // still held for the captured frame
+                CHECK(SavedImage().UpdateCheckEnabled);
+                smatchet::cmd::RunPendingPostCaptureRestore();
             }
 
             CHECK(g_ui.cfg.UpdateCheckEnabled);
@@ -135,7 +149,7 @@ TEST_CASE("screenshot scenarios: the update-check suppression is lifted after th
     }
 }
 
-TEST_CASE("ScenarioRunner::Start: a restore still queued by a scenario that finished earlier in the same frame") {
+TEST_CASE("ScenarioRunner::Start: releases the pins of a scenario that finished earlier in the same frame") {
     smatchet_tests::TestEnvGuard env;
     AppController app;
     smatchet::cmd::CommandContext ctx;
@@ -148,17 +162,17 @@ TEST_CASE("ScenarioRunner::Start: a restore still queued by a scenario that fini
         ++releases;
     });
 
-    bool pinnedAtStart = false;
+    bool pinnedAtStart = true;
     smatchet::cmd::ScenarioRunner runner;
     runner.RegisterFactory("reads-the-pin", [&pinned, &pinnedAtStart]() -> std::unique_ptr<smatchet::cmd::IScenario> {
         return smatchet::cmd::MakeProbeScenario(
             "reads-the-pin", nullptr, [&pinned, &pinnedAtStart](IAppScenarioHost&) { pinnedAtStart = pinned; }, 1);
     });
     REQUIRE(runner.Start("reads-the-pin", nlohmann::json::object(), ctx).Ok);
-    CHECK(pinnedAtStart); // the new scenario starts on the previous one's pins
-    CHECK(releases == 0);
+    CHECK_FALSE(pinnedAtStart); // released before the new scenario's OnStart reads the session
+    CHECK(releases == 1);
 
-    smatchet::cmd::RunPendingPostCaptureRestore(); // the next frame's drain
+    smatchet::cmd::RunPendingPostCaptureRestore(); // the next frame's drain finds nothing left
     CHECK(releases == 1);
     runner.Cancel();
 }
