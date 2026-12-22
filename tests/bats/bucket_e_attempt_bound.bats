@@ -15,7 +15,7 @@
 # and 3 never started, and the job sat silent until its 50-minute cap.
 #
 # The cases below run the REAL step script (extracted from the workflow with
-# PyYAML, its 520 s bound rewritten to 2 s) against a stub `Smatchet.exe` that
+# PyYAML, its 600 s bound rewritten to 2 s) against a stub `Smatchet.exe` that
 # backgrounds a long `sleep` holding its stdout (the hung child) and then hangs
 # itself, with a stub `taskkill` on PATH that records each call and kills the
 # stub's orphans. They assert the attempt is killed at its bound, logged as a
@@ -118,12 +118,24 @@ EOF
     chmod +x "$SANDBOX/ws/build/ninja-ui-test-msvc/Smatchet.exe"
 }
 
+# _run_lane_integrity — the blocking step that reads the sentinel; sets RC and OUT.
+_run_lane_integrity() {
+    _extract_step "Lane-integrity — bucket-E did not pass-nothing" "$SANDBOX/lane.sh"
+    RC=0
+    OUT="$(SMATCHET_LANE_STATUS_FILE="$SANDBOX/ws/build/tmp/lane-status" GITHUB_STEP_SUMMARY="$SANDBOX/summary" \
+        bash -eo pipefail "$SANDBOX/lane.sh" 2>&1)" || RC=$?
+}
+
 # _run_step <cap-secs> — run the extracted step the way Actions does (bash -eo pipefail) from
-# its working directory, with the 520 s bound cut to 2 s; sets RC, ELAPSED and OUT.
+# its working directory, with the 600 s bound cut to 2 s; sets RC, ELAPSED and OUT.
 _run_step() {
     _extract_step "Run bucket-E ImGui Test Engine scenario" "$SANDBOX/step.sh"
-    grep -q '^ *attempt_bound_secs=520$' "$SANDBOX/step.sh"
-    sed -i 's/^\( *\)attempt_bound_secs=520$/\1attempt_bound_secs=2/' "$SANDBOX/step.sh"
+    grep -q '^ *attempt_bound_secs=600$' "$SANDBOX/step.sh"
+    sed -i 's/^\( *\)attempt_bound_secs=600$/\1attempt_bound_secs=2/' "$SANDBOX/step.sh"
+    if [ -n "${DEADLINE_MS:-}" ]; then
+        grep -q '^ *deadline_ms=480000$' "$SANDBOX/step.sh"
+        sed -i "s/^\( *\)deadline_ms=480000$/\1deadline_ms=$DEADLINE_MS/" "$SANDBOX/step.sh"
+    fi
     local start=$SECONDS
     RC=0
     (
@@ -188,7 +200,8 @@ _run_step() {
 @test "an attempt that trips the CLI's --timeout deadline is named as a deadline, not a test failure" {
     _need_stub_host
     _mk_workspace
-    # The parent's own deadline envelope on every attempt: no counts, so the lane still ends broken.
+    # The parent's own deadline envelope on every attempt: no counts, so the lane still ends red,
+    # after one retry instead of two.
     cat > "$SANDBOX/ws/build/ninja-ui-test-msvc/Smatchet.exe" <<'EOF'
 #!/usr/bin/env bash
 echo '{"command":"ui_test.run","error":{"code":"timeout","message":"--spawn: scenario did not finish within expected time."},"ok":false}' >&2
@@ -198,11 +211,77 @@ EOF
     _run_step 60
     echo "$OUT"
     [ "$RC" -eq 8 ]
-    [ "$(grep -c '^::warning::bucket-E: attempt ./3 hit the 400000 ms --timeout deadline (rc=8)' <<<"$OUT")" -eq 3 ]
+    [ "$(grep -c '^::warning::bucket-E: attempt ./3 hit the 480000 ms --timeout deadline (rc=8)' <<<"$OUT")" -eq 2 ]
+    [ "$(grep -c 'transient collapse' <<<"$OUT")" -eq 0 ]
     [ "$(grep -c 'per-attempt bound' <<<"$OUT")" -eq 0 ]
-    grep -qx 'status=broken passed=0 failed=1' "$SANDBOX/ws/build/tmp/lane-status"
+    grep -qx 'status=timeout passed=0 failed=1' "$SANDBOX/ws/build/tmp/lane-status"
+    [ "$(grep -c "child log at the deadline: no 'Tests Result' line" <<<"$OUT")" -eq 2 ]
+    _run_lane_integrity
+    echo "$OUT"
+    [ "$RC" -eq 1 ]
+    grep -q '::error::lane-integrity — bucket-E ran out of time' <<<"$OUT"
+    grep -qx 'BROKEN-LANE: Bucket-E UI tests (Mesa headless GL)' "$SANDBOX/summary"
     # The message this keys on is the CLI's own wording.
     grep -q 'scenario did not finish within expected time' "$REPO_ROOT/Source/Standalone/CliDispatch.cpp"
+}
+
+@test "a suite that failed tests and then missed the deadline has its result line shown" {
+    _need_stub_host
+    _mk_workspace
+    printf 'Tests Result: Errors (424/425 passed)\r\n' > "$SANDBOX/child.log"
+    cat > "$SANDBOX/ws/build/ninja-ui-test-msvc/Smatchet.exe" <<'EOF'
+#!/usr/bin/env bash
+echo "[spawn] child stdout/stderr -> $SANDBOX/child.log"
+echo '{"command":"ui_test.run","error":{"code":"timeout","message":"--spawn: scenario did not finish within expected time."},"ok":false}' >&2
+exit 8
+EOF
+    chmod +x "$SANDBOX/ws/build/ninja-ui-test-msvc/Smatchet.exe"
+    _run_step 60
+    echo "$OUT"
+    [ "$RC" -eq 8 ]
+    [ "$(grep -c 'child log at the deadline: Tests Result: Errors (424/425 passed)$' <<<"$OUT")" -eq 2 ]
+}
+
+@test "the job cap covers three attempts killed at the outer bound after a slow build" {
+    _need_yaml
+    cap="$("$PY3" -c 'import sys,yaml
+print(yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["jobs"]["bucket-e-ui-tests"]["timeout-minutes"])' "$WF")"
+    bound="$(sed -n 's/^ *attempt_bound_secs=\([0-9]*\)$/\1/p' "$WF")"
+    # 1200 s: the slowest build seen before this step (1176 s, run 50923365877). 60 s: the steps after it.
+    [ $((3 * (bound + 5) + 1200 + 60)) -le $((cap * 60)) ]
+}
+
+@test "a deadline trip on attempt 1 is retried and a clean attempt 2 is accepted" {
+    _need_stub_host
+    _mk_workspace
+    _mk_exe 0
+    sed -i '3a if [ ! -e "$SANDBOX/tripped" ]; then : > "$SANDBOX/tripped"; echo "scenario did not finish within expected time" >&2; exit 8; fi' \
+        "$SANDBOX/ws/build/ninja-ui-test-msvc/Smatchet.exe"
+    _run_step 60
+    echo "$OUT"
+    [ "$RC" -eq 0 ]
+    grep -q 'attempt 1/3 was cut off by the deadline, retrying once' <<<"$OUT"
+    grep -qx 'status=ok passed=7 failed=0' "$SANDBOX/ws/build/tmp/lane-status"
+    _run_lane_integrity
+    [ "$RC" -eq 0 ]
+    [ ! -s "$SANDBOX/summary" ]
+}
+
+@test "every attempt prints its share of the deadline, and a green one warns from 85%" {
+    _need_stub_host
+    _mk_workspace
+    _mk_exe 0
+    _run_step 60
+    echo "$OUT"
+    grep -qE '^bucket-E: attempt 1/3 used [0-9]+s of the 480s --timeout deadline \([0-9]+%' <<<"$OUT"
+    [ "$(grep -c 'of its --timeout deadline' <<<"$OUT")" -eq 0 ]
+    # The same run against a deadline it nearly fills: one second or more of 1 s.
+    sed -i '2i sleep 1.1' "$SANDBOX/ws/build/ninja-ui-test-msvc/Smatchet.exe"
+    DEADLINE_MS=1000 _run_step 60
+    echo "$OUT"
+    [ "$RC" -eq 0 ]
+    grep -qE '^::warning::bucket-E: attempt 1/3 used [0-9]+% of its --timeout deadline' <<<"$OUT"
+    grep -q 'attempt 1/3 accepted (status=ok' <<<"$OUT"
 }
 
 @test "lint: no workflow or CI-invoked script captures a --spawn run through a pipe" {
