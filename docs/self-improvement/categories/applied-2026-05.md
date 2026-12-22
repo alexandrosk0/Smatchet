@@ -493,6 +493,13 @@
   Status: wont-fix (2026-06-21 decision — keep the macro) — the `#define ImGui SmatchetLocalizedImGui` is a deliberate, documented localization mechanism; replacing it with `using namespace` is unsound (cannot redirect qualified `ImGui::` names → would silently bypass localization across 40 TUs), and a full call-site conversion is a large risky sweep with no functional gain. Decision: keep the macro.
   Last-reviewed: 2026-06-21
 
+- 2026-05-18 · orchestrator · [tooling] · P3 — `git worktree remove --force` leaves the directory on disk on Windows
+  Details: End-of-session cleanup removed 35 agent worktrees via `git worktree unlock` + `git worktree remove --force` against each path. Git's metadata was correctly cleared (subsequent `git worktree list` showed only the main checkout), but every directory under `.claude/worktrees/agent-*` persisted on disk — 38 stale dirs requiring a manual `rm -rf agent-*` sweep. Likely cause: open file handles (lint hook caches, MSYS2 stat handles, antivirus scanning) prevent `RemoveDirectoryW` even with `--force`; git unregisters the worktree but logs no error when on-disk removal fails. Net effect: `worktree list` looks clean while disk usage remains, which is easy to miss for weeks.
+  Concrete next action: wrap the `worktree remove` step in the git-janitor skill's end-of-session checklist (`agent-layer/agents/_shared/skills/git-janitor/REFERENCE.md`) with a follow-up `for d in .claude/worktrees/agent-*; do [ -d "$d" ] && rm -rf "$d"; done` sweep — and emit a clear log line per directory deleted so the post-cleanup output reflects on-disk reality, not just git metadata. ~10 min doc + tiny script tweak.
+  Status: applied
+  Last-reviewed: 2026-05-18
+  Resolution (2026-12-22): documented in the janitor's REFERENCE.md by the layer's #58. Effective with the agent-layer bump.
+
 - 2026-05-17 · code-review · [infra] · P3 — Worker-side per-chunk dispatcher post coalescing for AI stream
   Details: `AiAssistantController::RunRequest`'s `onDelta` posts one task to `MainThreadDispatcher` per provider chunk. OpenAI streams 5–10 chunks/s, Anthropic ~30/s, Ollama ~50+/s for fast local models. The dispatcher queue stays drained but the per-frame `assistantStreamBuf.append` cost + redraw cost is proportional to chunk rate. Coalesce on the worker into 50–100 ms windows before posting; one task per window appends the concatenated chunks.
   Concrete next action: add a small per-turn `std::string pendingChunks_` + `std::chrono::steady_clock::time_point lastPostAt_` on the worker side; flush when (a) pendingChunks_.size() > 4 KB OR (b) 80 ms elapsed since `lastPostAt_` OR (c) `isFinal`. Wire through `onDelta`. ~1 h.
@@ -943,6 +950,13 @@
   Status: applied (2026-10-04; was: parked)
   Trap-sweep note (2026-06-20): adjacent PR #743 added stale-branch-sweep ordering to git-janitor.md; this entry's own deliverable (the gh-pr-merge --delete-branch collision call-out + AGENTS.md cross-note) remains absent.
   Last-reviewed: 2026-10-04
+
+- 2026-05-16 · test-author · [tooling] · P3 — Phase 7 mutation-sanity demo (bootstrap → mutate → revert)
+  Details: Per AGENTS.md plan-revision contract + plan-locks packet, each high-risk verification should ship a mutation-sanity recipe: introduce a deliberate one-pixel offset in the production path, observe the gate fail, then revert before commit. Phase 7's two new scenarios + bash gate need the **first golden capture on the user's machine** before mutation-sanity can be meaningful — a freshly-bootstrapped golden is byte-equal to its own capture, so the mutation has to follow the bootstrap. `scripts/dev/test-screenshot-diff.sh` documents the recipe inline in its header.
+  Concrete next action: dedicated demo session: (1) `bash scripts/dev/test-screenshot-diff.sh --bootstrap` to capture clean goldens, (2) nudge ImGui dock-spacing or palette padding by 1px in `SmatchetUI.cpp` / `SmatchetTheme.cpp`, (3) rerun the gate, observe diff helper reporting `L∞ > 4`, (4) revert before commit. Estimated cost ~20 min when adjacent to the next dev session that touches dock layout.
+  Status: applied
+  Last-reviewed: 2026-05-18
+  Resolution (2026-12-22): overtaken: the golden lane blocks since #2711 and has caught real pixel changes (#2629, #2639).
 
 - 2026-05-15 · git-janitor · [tooling] — `git pull --rebase --empty=drop` unsupported on shipped git version
   Resolution: `agents/core/git-janitor.md` § Bringing `develop` to latest now uses `git pull --ff-only`. The agent's contract bans direct pushes to `develop`, so local develop is always upstream-tracking post-merge — FF is the correct op and the rebase path was dead code.
