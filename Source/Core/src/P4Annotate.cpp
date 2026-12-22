@@ -55,7 +55,7 @@ bool P4RunCommand(const AnnotateAnalysisConfig& cfg, const std::vector<std::stri
     opts.argv0 = exe;
     opts.args = args;
     const smatchet::limits::LimitsConfig lim = smatchet::limits::Get();
-    opts.timeoutMs = timeoutMs > 0 ? std::min(timeoutMs, lim.P4ProcessTimeoutMs) : lim.P4ProcessTimeoutMs;
+    opts.timeoutMs = timeoutMs > 0 ? (std::min)(timeoutMs, lim.P4ProcessTimeoutMs) : lim.P4ProcessTimeoutMs;
     // Don't hand p4 the parent's secret-bearing env vars (GH_TOKEN, API keys,
     // tracker PATs, etc.) — p4 needs none of them (audit #15). P4PORT / P4USER
     // / P4CLIENT / P4CONFIG, PATH, locale and HOME all survive the scrub, so the
