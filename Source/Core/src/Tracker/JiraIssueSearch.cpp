@@ -562,7 +562,7 @@ JiraClient::FetchIssuesForKeys(const TrackerConfig& cfg, const std::vector<std::
 }
 
 Result<std::vector<CachedTicket>, TrackerError>
-JiraClient::FetchIssuesForKeysCancellable(const TrackerConfig& cfg, const std::vector<std::string>& issueKeys,
+JiraClient::FetchIssuesForKeysCancellable(const TrackerConfig& callerCfg, const std::vector<std::string>& issueKeys,
                                           const ViewsStore& viewStore, const CancelCallback& shouldCancel) {
     using FetchResult = Result<std::vector<CachedTicket>, TrackerError>;
     std::vector<CachedTicket> outTickets;
@@ -570,8 +570,11 @@ JiraClient::FetchIssuesForKeysCancellable(const TrackerConfig& cfg, const std::v
     if (issueKeys.empty()) {
         return FetchResult::Ok(std::move(outTickets));
     }
-    if (!EnsureTrackerAuthConfig(cfg, outError)) {
-        return FetchResult::Err(TrackerErrorAuth(outError));
+    TrackerConfig siteCfg;
+    TrackerError siteError;
+    const TrackerConfig& cfg = AuthedSiteConfig(callerCfg, siteCfg, siteError);
+    if (!siteError.IsOk()) {
+        return FetchResult::Err(siteError);
     }
 
     const std::vector<std::string> keys = DedupeIssueKeys(issueKeys);
@@ -1089,10 +1092,12 @@ Result<std::vector<TrackerIssueComment>, TrackerError> JiraClient::FetchIssueCom
     }
     // No cfg parameter on this interface — resolve from the settled on-disk config
     // (mirrors GitHubClient::FetchIssueComments / the cfg-less Jira read pattern).
-    const TrackerConfig cfg = ConfigManager::Load();
-    std::string outError;
-    if (!EnsureTrackerAuthConfig(cfg, outError)) {
-        return CommentsResult::Err(TrackerErrorAuth(outError));
+    const TrackerConfig loaded = ConfigManager::Load();
+    TrackerConfig siteCfg;
+    TrackerError siteError;
+    const TrackerConfig& cfg = AuthedSiteConfig(loaded, siteCfg, siteError);
+    if (!siteError.IsOk()) {
+        return CommentsResult::Err(siteError);
     }
     const std::string base = NormalizeBaseUrl(cfg.Domain);
     const cpr::Header headers = BuildTrackerHeaders(cfg);

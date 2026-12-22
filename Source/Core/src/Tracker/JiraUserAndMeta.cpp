@@ -190,10 +190,13 @@ Result<std::vector<TrackerUser>, TrackerError> JiraClient::FetchIssueWatchers(co
     return WatchersResult::Ok(std::move(outWatchers));
 }
 
-TrackerError JiraClient::AddIssueWatcher(const TrackerConfig& cfg, const std::string& issueKey) {
+TrackerError JiraClient::AddIssueWatcher(const TrackerConfig& callerCfg, const std::string& issueKey) {
     std::string outError;
-    if (!EnsureTrackerAuthConfig(cfg, outError)) {
-        return TrackerErrorAuth(outError);
+    TrackerConfig siteCfg;
+    TrackerError siteError;
+    const TrackerConfig& cfg = AuthedSiteConfig(callerCfg, siteCfg, siteError);
+    if (!siteError.IsOk()) {
+        return siteError;
     }
     if (issueKey.empty()) {
         outError = "Issue key is empty.";
@@ -256,11 +259,17 @@ TrackerError JiraClient::AddIssueWatcher(const TrackerConfig& cfg, const std::st
 }
 
 Result<std::unordered_map<std::string, bool>, TrackerError>
-JiraClient::FetchIssueEditMeta(const TrackerConfig& cfg, const std::string& issueKeyOrId) {
+JiraClient::FetchIssueEditMeta(const TrackerConfig& callerCfg, const std::string& issueKeyOrId) {
     using EditMetaResult = Result<std::unordered_map<std::string, bool>, TrackerError>;
     std::unordered_map<std::string, bool> outFieldIdCanEdit;
     std::string outError;
 
+    TrackerConfig siteCfg;
+    TrackerError siteError;
+    const TrackerConfig& cfg = SiteConfig(callerCfg, siteCfg, siteError);
+    if (!siteError.IsOk()) {
+        return EditMetaResult::Err(siteError);
+    }
     if (!EnsureTrackerAuthConfig(cfg, outError)) {
         return EditMetaResult::Err(TrackerErrorInvalidRequest(std::move(outError)));
     }

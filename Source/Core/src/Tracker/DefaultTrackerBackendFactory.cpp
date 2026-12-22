@@ -31,5 +31,6 @@ std::unique_ptr<ITrackerBackend> DefaultTrackerBackendFactory::Create(const std:
         // never a disk re-read that races the debounced prefs save.
         return std::make_unique<LinearClient>(cfg.LinearBaseUrl, cfg.LinearApiKey);
     }
-    return std::make_unique<JiraClient>();
+    // Bound to the caller's live site, so a write still in flight when the active site changes stays on it (#2734).
+    return std::make_unique<JiraClient>(cfg);
 }

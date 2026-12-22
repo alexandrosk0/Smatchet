@@ -585,8 +585,14 @@ Result<TrackerProjectComponents, TrackerError> JiraClient::FetchProjectComponent
 
 // Standard Jira API fetch method; error handling patterns match other fetch methods.
 Result<std::vector<TrackerFieldOption>, TrackerError>
-JiraClient::FetchIssueTransitions(const TrackerConfig& cfg, const std::string& issueKeyOrId) {
+JiraClient::FetchIssueTransitions(const TrackerConfig& callerCfg, const std::string& issueKeyOrId) {
     std::string outError;
+    TrackerConfig siteCfg;
+    TrackerError siteError;
+    const TrackerConfig& cfg = SiteConfig(callerCfg, siteCfg, siteError);
+    if (!siteError.IsOk()) {
+        return Result<std::vector<TrackerFieldOption>, TrackerError>::Err(siteError);
+    }
     if (!EnsureTrackerAuthConfig(cfg, outError)) {
         return Result<std::vector<TrackerFieldOption>, TrackerError>::Err(
             TrackerErrorInvalidRequest(std::move(outError)));
