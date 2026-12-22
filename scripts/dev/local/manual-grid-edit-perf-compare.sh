@@ -5,7 +5,7 @@
 # tuning the cell-edit pipeline or comparing two builds.
 #
 # Usage:
-#   bash scripts/dev/manual-grid-edit-perf-compare.sh [iterations [runs]]
+#   bash scripts/dev/local/manual-grid-edit-perf-compare.sh [iterations [runs]]
 # Defaults: iterations=200, runs=5.
 
 set -euo pipefail
@@ -28,6 +28,11 @@ printf "%-6s %-12s %-12s %-12s %-12s\n" "---" "-------" "------" "------" "-----
 
 for i in $(seq 1 "$RUNS"); do
     ui_test_capture "${UI_TEST_TIMEOUT:-240}" "$EXE" cmd debug.grid.edit-burst --count="$COUNT" --spawn --yes
+    # A killed child may still hold the MCP port, and its partial output is not a timing row.
+    if ui_test_timed_out; then
+        printf "%-6s %s\n" "$i" "TIMED_OUT"
+        exit 1
+    fi
     RAW="$UI_TEST_OUTPUT"
     JSON_LINE="$(echo "$RAW" | grep -oE '\{.*\}' | tail -1 || true)"
     if [ -z "$JSON_LINE" ]; then
