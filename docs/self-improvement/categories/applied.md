@@ -507,3 +507,310 @@ Pick the next PR from the groups above. Delete each bullet as its PR lands, and 
 
 Status: applied (flipped at archival)
 Last-reviewed: 2026-12-17
+
+# The reviewer's commands and the full suite both skip `test-docs.sh`, so a broken citation in a script comment reaches the gate review
+
+- **Category**: tooling
+- **Priority**: P2
+- **Date**: 2026-11-04
+- **Observed on**: the `agent-layer` pin to the-unwilling-agentic-bunch#19 (Smatchet#2389). A new comment in `scripts/dev/check-layer-pin.sh` cited the "First checkout" heading with the section-sign form the doc-anchors gate resolves against the layer's `AGENTS.md`, but only the host root `AGENTS.md` has that heading.
+- **Status**: applied (2026-12-22; was: open)
+
+## What happened
+
+The widened layer doc-anchors gate now checks `<path>.md § <heading>` citations in scripts, JSON and YAML as well as Markdown, and it failed on that comment. Two routine checks missed it before the code-review gate caught it:
+
+- `scripts/dev/test-all.sh --ci` lists `test-docs` in `CI_SKIP_RE`, so the full suite (2885 passed) never ran the doc gates.
+- `docs/guides/review-checklist.md` never names `scripts/dev/test-docs.sh`, so a reviewer following the checklist's static-analysis commands would not run it either.
+
+The citation also passed an earlier `test-docs.sh` run, because the new script was still untracked and the gate scans tracked files.
+
+## Concrete next action
+
+Add `bash scripts/dev/test-docs.sh` to the static-analysis block of `docs/guides/review-checklist.md` for any diff that touches `*.md`, `*.sh`, `*.json`, `*.yml` or the `agent-layer` gitlink. Note beside it that the gate scans tracked files only, so it must run after `git add`. Consider having `scripts/dev/pre-ship.sh` run `test-docs.sh` on the staged tree whenever the diff touches those paths.
+
+## Resolution
+
+The static-analysis block of `docs/guides/review-checklist.md` runs `test-docs.sh` for diffs that touch those files, with the note about tracked files. `pre-ship.sh` already runs the suite, so only the reviewer missed it.
+
+Last-reviewed: 2026-12-22
+
+# The UI-driver count-guard ratchet accepts a guard that never executes (dead-branch guard)
+
+- **Category**: tooling
+- **Priority**: P3
+- **Date**: 2026-12-05
+- **Observed on**: CodeRabbit review of PR #2616 (`tests/bats/ui_driver_filters.bats`, `driver_count_problems`); triaged as valid and deferred.
+- **Status**: applied (2026-12-22; was: open)
+
+## What happened
+
+`driver_count_problems` holds every `scripts/dev/test-*.sh` that launches `"$EXE" ... ui_test.run` to the count guard `ui_test_require_counts "$PASSED" "$FAILED" || exit/return N`. It checks only that such a line exists in the non-comment body and that no numeric compare of `PASSED`/`FAILED`/`TESTED` appears on an earlier line. A guard inside `if false; then ... fi`, in a function that is never called, or after an early `exit` satisfies it, so a driver with `PASSED=None FAILED=0` could still exit 0 while the ratchet reports no problem. No driver has that shape today: all call the guard at top level (or, in `test-ui-views-columns-reorder.sh`, directly inside `evaluate_ui_json`). Other known limits: only scripts containing the literal `"$EXE"` are checked, and the compare detection is a regex on the variable names `PASSED`/`FAILED`/`TESTED`.
+
+## Concrete next action
+
+Tighten the ratchet structurally, not by regex alone:
+
+- Require the guard at top-level indentation (no leading whitespace, not inside `if`/`for`/`while`/`case`/a function body), or directly inside the driver's named parser function, which the ratchet names explicitly and requires to be called.
+- `test-ui-views-columns-reorder.sh` is the complication: its guard sits inside `evaluate_ui_json` (indented, in a function) and the function is invoked from the main body and from `--selftest`. The rule needs an explicit allowance for "guard inside the function that the main path calls before its numeric compare", for example by requiring the function name to appear as a call at top level after the `JSON_LINE` extraction.
+- Add negative bats fixtures: guard inside `if false; then ... fi`, guard in an uncalled function, guard after `exit`; plus positive fixtures for the top-level shape and the parser-function shape.
+- Optional: widen the "launches the exe" test beyond the literal `"$EXE"` (for example `"${EXE}"` or a wrapper) and the compare detection beyond the three variable names.
+
+## Resolution
+
+`reachable_code` in `tests/bats/ui_driver_filters.bats` drops a guard that is indented or follows an unindented `exit` before the ratchet looks. A guard counts inside `evaluate_ui_json` or `run_fixture` (the second driver of that shape, `test-ui-jira-link-gesture.sh`) only directly in its body, and only when the function is called. The three negative shapes from this entry and two more are fixtures. The optional widening past the literal `"$EXE"` was not done.
+
+Last-reviewed: 2026-12-22
+
+# Most hook `timeout` values in the Claude Code settings template are milliseconds, but Claude Code reads seconds
+
+- **Category**: tooling
+- **Priority**: P2
+- **Date**: 2026-11-04
+- **Observed on**: the layer's `guard-plan-lock.sh` timeout fix in `agent-layer/docs/harness/claude-code/settings.json.tmpl`, where its `3000` became `30`.
+- **Status**: applied (2026-12-22; was: open)
+
+## What happened
+
+Claude Code reads a command hook's `"timeout"` in seconds. Most hooks in `agent-layer/docs/harness/claude-code/settings.json.tmpl`, the template `setup-harness.sh claude-code` renders into `.claude/settings.json`, carry millisecond-sized values instead: 2000, 3000, 5000, 10000, 15000, 30000, 60000 and 120000. So the effective limits are 1000 times what each author meant:
+
+- the `PostToolUse` `Edit|Write` `lint-cpp.sh` hook (`60000`) can hold one tool call for about 16.7 hours;
+- `autoregister-pr.sh` and `lint-portable-purity.sh` (`30000`) can each hold one for about 8.3 hours;
+- the `Stop` hook `lint-cpp-drain.sh` (`120000`) can hold the end of a turn for about 33 hours.
+
+A hook that hangs (a stuck `git` or `gh` call, a network wait, a lock) therefore stalls the session instead of timing out. Only the `guard-plan-lock.sh` entry has been corrected to seconds so far.
+
+## Concrete next action
+
+In the layer, convert every remaining `"timeout"` in `docs/harness/claude-code/settings.json.tmpl` to seconds (each value / 1000: 3000 → 3, 10000 → 10, 60000 → 60, 120000 → 120, and so on). Then check each hook's real worst-case runtime against its new limit, since a millisecond-sized budget that was always far too long may hide a hook that needs more than value / 1000 seconds (for example `lint-cpp-drain.sh` over a large drain, or `pre-ship-stop-gate.sh`), and raise any that do, with the reason in the commit message. Pin the unit with a check: a layer test that fails on any hook `timeout` above a seconds-sized ceiling (for example 600), so a millisecond value cannot come back. Bump the host pin and re-run `setup-harness.sh claude-code` so `.claude/settings.json` picks the new values up.
+
+## Resolution
+
+Fixed in the agent-layer repo by its PR #31 (all hook timeouts are in seconds, the largest 900), which the pinned layer already has. Its PR #53 adds the missing check: a bats case that fails on any hook timeout above 900.
+
+Last-reviewed: 2026-12-22
+
+# The review-ack gate never treats Unreal plugin C++ as substantive
+
+- **Category**: tooling
+- **Priority**: P2
+- **Date**: 2026-11-27
+- **Observed on**: the #2500 fix in `Source/UnrealPlugins/SmatchetImGuiPlugin/Source/SmatchetImGuiPlugin/Private/` (branch `claude/batch28-unreal-pen`).
+- **Status**: applied (2026-12-22; was: open)
+
+## What happened
+
+`RA_CPP_GLOBS` in `agent-layer/agents/scripts/core/lib/review-ack.sh` lists `Source/Core`, `Source/Plugins`, `Source/Standalone` and `tests` only. A diff that changes only Unreal plugin C++ is therefore never substantive: pre-commit check B and `pre-ship.sh --ack-review` ask for no review artifact, and `pre-ship.sh --review-fingerprint` prints the sha256 of empty input (`e3b0c442…b855`), which a reviewer could stamp into `.review-findings.json` while it attests to nothing. The #2500 change was reviewed anyway (three skeptic lenses plus a gate code-review run), but nothing required it.
+
+Two smaller gaps showed up in the same run: `--review-fingerprint` only prints the value although agent briefs describe it as writing `.review-findings.json`, and it fails hard (`cannot read …/review-ack.sh (incomplete checkout?)`) in a nested worktree whose `agent-layer` submodule was never initialized.
+
+## Concrete next action
+
+- Add `Source/UnrealPlugins/*.cpp` and `Source/UnrealPlugins/*.h` to `RA_CPP_GLOBS`, excluding `*/ThirdParty/*`, with a bats case for a plugin-only diff.
+- Make `--review-fingerprint` warn (or exit non-zero) when the hashed diff is empty.
+- Align the code-review agent brief with what `--review-fingerprint` does: it prints the fingerprint, and the reviewer writes the file.
+
+## Resolution
+
+Fixed in the agent-layer repo by its PR #32, which the pinned layer already has: `RA_CPP_GLOBS` covers Unreal plugin sources, with plugin-only cases in `review_ack_gate.bats` and `preship_review_artifact.bats`. The host PR that archives this entry makes `--review-fingerprint` warn when it hashed nothing.
+
+Last-reviewed: 2026-12-22
+
+# `archive-backlog-entry.sh` dies with "Argument list too long" on Windows before archiving anything
+
+- **Category**: tooling
+- **Priority**: P2
+- **Date**: 2026-11-28
+- **Observed on**: archiving `debt/2026-11-26-legacy-find-field-by-id-pinned-accessor.md` from the nested worktree `build/wt-b28b` (Git Bash, Python 3.14).
+- **Status**: applied (2026-12-22; was: open)
+
+## What happened
+
+`bash agent-layer/agents/scripts/core/archive-backlog-entry.sh --dry-run <entry>` printed its `-> applied.md (re-depth prefix 'debt/')` line, then failed at line 98 with `/c/Python314/python: Argument list too long`. Line 98 is the `"$PY" - "$@"` call in `archive_py`, so one of its modes is handed more argv than Windows allows (about 32 KB for a whole command line), most likely the repo-wide file list for the inbound scan. Even `--dry-run` fails, so the script cannot archive any entry on this host. The entry was archived by hand (body appended under the `Latest first` marker in `applied.md`, source `git rm`'d). That was safe only because the body had no relative links and its one referrer was the generated `_plan-locks.generated.md`.
+
+## Concrete next action
+
+- Pass the file list to `archive_py` on stdin or through a temporary file instead of argv, and add a bats case that runs the inbound scan over more than 32 KB of path names.
+
+Update 2026-12-01: hit again with the same error at line 98 while archiving `test/2026-11-28-catalog-restore-settle-single-drain.md` for PR #2589 (Git Bash, Python 3.14). Archived by hand again; safe only because the body had no relative links and nothing referred to it.
+
+## Resolution
+
+Fixed in the agent-layer repo by its PR #32, which the pinned layer already has: the file list no longer goes through argv, and `archive_backlog_entry.bats` scans a path list longer than the Windows limit. Not re-run on Windows here.
+
+Last-reviewed: 2026-12-22
+
+# `BASELINE_FAN_IN` (70) and the AGENTS.md fan-in row disagree with the measured includer count (71)
+
+- **Category**: tooling
+- **Priority**: P3
+- **Date**: 2026-11-29
+- **Observed on**: closing `docs/plans/deferred/ui-panels-iapp-facets-reopen.md`; `appcontroller_fan_in_audit.py` on `origin/develop` @ `061a7d7`.
+- **Status**: applied (2026-12-22; was: fix)
+
+## What happened
+
+`BASELINE_FAN_IN = 70` in `agent-layer/agents/scripts/core/appcontroller_fan_in_audit.py` and the `app-controller-fan-in` row in `AGENTS.md` ("currently 70") say 70, but the tree has 71 `AppController.h` includers. The gate passes because the ratchet is a merge-base delta, not the constant, so the number is descriptive only.
+
+## Concrete next action
+
+- Decide whether the constant becomes explicit historical-floor wording or tracks the count down. Do not raise it: the rule is ratchet-down only. The fix lands in the agent-layer repo, not in the Smatchet tree.
+
+## Resolution
+
+Fixed in the agent-layer repo by its PR #30, which the pinned layer already has: the hard-coded count is gone and the cap is the includer set at the merge-base.
+
+Last-reviewed: 2026-12-22
+
+# Bucket-E headless lane: two WindowExpand dock-node cases fail intermittently on identical code
+
+- **Category**: tooling
+- **Priority**: P2
+- **Date**: 2026-11-17
+- **Observed on**: PR #2440, `Bucket-E UI tests (Mesa headless GL)`, workflow run 44003734158, head `4adb75f`. First attempt 249 of 251; a re-run of the failed job on the same head passed. The previous head, `933b940`, has the same code and passed 251 of 251.
+- **Status**: applied (2026-12-22; was: fix)
+- **Recurred**: 2026-12-04, PR #2596 (see § Recurrence 2026-12-04). Priority raised P3 to P2: the case has now failed on code-identical heads in at least three separate runs (#2440, develop run 44917896468 via the retry-profile entry, #2596), each costing a manual re-run of a blocking lane.
+
+## What happened
+
+Two cases failed on the first attempt, both on a dock-node or window-sweep precondition:
+
+- `WindowExpand/SplitterDragAfterMinimizeKeepsDocking`, `window_expand.test.cpp:708`, `'swept'` (the helper that sweeps the splitter did not report a sweep).
+- `WindowExpand/ScriptingWindowContributesTabBarToggle`, `window_expand.test.cpp:792`, `'win != nullptr && win->DockNode != nullptr'`.
+
+Neither case touches the piece-4.6 code. `SmatchetRegisterWindowExpandTests` is registered before `SmatchetRegisterGestureKeysTests` in `tests/ui/ui_tests_registry.cpp`, so the gesture-key cleanup cannot have leaked state into them, and every `GestureKeys` case passed in the same run. The identical code passed twice (the earlier head, and the re-run), so the cause is timing or dock realisation in the headless software-GL lane, the same property that stops the panel-resize case from running there (see `2026-11-17-bucket-e-headless-lane-realises-no-edge-panel`).
+
+A first-attempt failure on a code-identical head makes the lane's per-test verdicts, which are blocking, cost a manual re-run each time it recurs.
+
+## Recurrence 2026-12-04
+
+- **PR #2596**, head `e7f5f23a0c38`, check `Bucket-E UI tests (Mesa headless GL)`. The PR changes one `agent-layer` gitlink line (a docs/pin-only change), so it cannot affect a UI test.
+- 1 of 396 UI tests failed: `WindowExpand/SplitterDragAfterMinimizeKeepsDocking` (log line `[0122] ... test failed.`).
+- Reported sequence on identical code: one attempt passed 396/396, a later attempt failed 1/396, and one `rerun-failed-jobs` then passed. Unverified: whether the "attempts" are the in-step retry loop (`attempts=3` in `.github/workflows/build-and-test.yml`) or GitHub job attempts.
+- No base comparison: the develop commit's Bucket-E run was skipped.
+- Unverified: which assertion failed (`swept`, `anyMoved`, `docked` or the node-id check). The child-log artifact could not be downloaded from the sandbox (the proxy blocks that host), so only the log line above is known.
+- Not a product bug per ADR-0014: no user-observable defect is evidenced, only a non-deterministic test verdict on unchanged code, so this stays backlog rather than a GitHub Issue. No open Issue names the case (searched 2026-12-04).
+
+Hypotheses (not observed):
+
+- Frame-count dependence under Mesa llvmpipe: after the drag and minimize steps the case waits a fixed number of frames, `ctx->Yield(3)` after `MouseUp` and `ctx->Yield(4)` after the minimize (both in `tests/ui/window_expand.test.cpp`, replaced on the fix branch), before reading the dock node, while the expand and minimize waits themselves use bounded `YieldUntil`.
+- Ordering or state dependence on minimize/restore, or on a profile left by an earlier attempt: `2026-11-18-bucket-e-retry-reuses-profile` records this case failing after a killed attempt, and `.github/workflows/build-and-test.yml` has no `SMATCHET_USER_DATA` per-attempt profile (grep 2026-12-04), so the retry-profile entry's cause is not fixed as far as that grep shows (unverified in a run).
+
+## Diagnosis 2026-12-05
+
+Read from the Actions logs of PR #2596 (run 47114232479, head `e7f5f23a0c38`; job attempt 1 failed, job attempt 2 passed):
+
+- The failing assertion is `window_expand.test.cpp:696 'anyMoved'`, three times in one test run (Log control sweep, Log post-minimize sweep, Views post-minimize sweep). `swept`, `docked`, `StillDocked` and the node-id check passed. Three separate sweeps failing the same way points at state, not a one-frame race, and the `Yield(3)`/`Yield(4)` counts do not gate that assertion.
+- The "attempts" are the workflow's in-step retry loop. In-step attempt 1 ran the whole suite (child log `396/396 passed`) but the parent logged "transient collapse on attempt 1/3, retrying" (no parsable JSON envelope). In-step attempt 2 then failed 395/396. In the job-attempt-2 run, in-step attempt 1 was accepted at 396/396.
+- The retry loop gave attempt 2 the profile attempt 1 persisted (no per-attempt `SMATCHET_USER_DATA`): the same mechanism as `../infra/2026-11-18-bucket-e-retry-reuses-profile.md`. The sweeps in the failing run had a different split count from the passing run.
+
+Scope of the evidence: `anyMoved` was observed failing on in-step retries (#2596, develop run 44917896468). #2440 failed different assertions (`swept`, `win->DockNode != nullptr`) on what may have been a first attempt, and whether that run was an in-step or a job attempt is unverified, so the profile mechanism may not explain it.
+
+Fix on the branch: a fresh `SMATCHET_USER_DATA`/`SMATCHET_DB_PATH` per in-step attempt; the splitter case waits on settled dock geometry and the observed node resize (bounded `YieldUntil`) instead of `Yield(3)`/`Yield(4)`, and counts either drag direction toward `anyMoved`. Not reproducible locally (Windows lane, software GL, ImGui test engine), so confirmation is CI evidence: a Bucket-E run where an in-step retry happens and the case passes, and no recurrence over subsequent runs.
+
+Remaining (not fixed here): a fully successful attempt is treated as a collapse when the parent prints no JSON envelope (child log says 396/396, parent says collapse), which is what triggers the retry at all. Find why the `--spawn` parent loses the envelope after `app.quit` and make the lane accept a child log that reports a full pass, or fail with a clear reason.
+
+## Concrete next action
+
+Done on the fix branch (confirm with CI evidence, then archive): the per-attempt profile, and the two fixed `Yield` counts replaced by bounded `YieldUntil` waits. The failed attempt's `imgui.ini` is now uploaded with the child log, so a recurrence can be checked against profile state.
+
+Still open:
+
+- On the next occurrence, capture the child log and the `imgui-attempt-N.ini` artifact (which assertion, the `SplitterDrag[...]` `moved=` and `docked=` lines) before re-running; add the failing assertion here.
+- Find why the `--spawn` parent loses its JSON envelope on a fully passing attempt (see § Diagnosis).
+- `bucket-e-jira-fixture-mesa-gl` and bucket-C have their own retry loops and were not checked for the same shared-profile hazard (unverified).
+- If a case still fails on a head that did not touch docking after this lands, give the two cases the same headless precondition skip `reset_layout_docking.test.cpp` uses (a logged skip when no dock node is realised). Do not widen it beyond the dock-node precondition: the cases still guard real regressions on a real-GL run.
+
+## Resolution
+
+No recurrence. The logs of the 56 bucket-E jobs that ran from 2026-12-17 to 2026-12-22 show no `WindowExpand` failure; the two red jobs failed on other tests, and every job finished on its first attempt. So no in-step retry was seen, and nothing here proves that the fresh profile cures one. Why a passing attempt once lost its JSON envelope was never found either; the job still warns when that happens (`no ui_test.run envelope`).
+
+Last-reviewed: 2026-12-22
+
+# Bucket-E: a fully passing attempt is treated as a collapse when the --spawn parent prints no JSON envelope
+
+- **Category**: tooling
+- **Priority**: P2
+- **Date**: 2026-12-05
+- **Observed on**: PR #2596, run 47114232479, job attempt 1 (job 144305139161), head `e7f5f23a0c38`.
+- **Status**: applied (2026-12-22; was: open)
+
+## What happened
+
+In-step attempt 1 of the `Bucket-E UI tests (Mesa headless GL)` run step ran the whole suite: the spawned child's log ends `[ui_test] Tests Result: OK (396/396 passed)`. The step then logged `bucket-E transient collapse on attempt 1/3, retrying`, because the parent's output held no parsable `ui_test.run` JSON envelope (the parse-miss branch in `.github/workflows/build-and-test.yml` sets `status=broken`). The parent's log shows only `[spawn] sending app.quit ...` after `scenario running`, then the child log.
+
+That false collapse is what causes the retry at all. The retry is where the shared-profile hazard fires (fixed in #2615 by a fresh per-attempt `SMATCHET_USER_DATA`), but each false collapse still costs a full extra attempt (about 4.5 minutes of a 45-minute job cap) and can turn one clean pass into a failure on the retry.
+
+## Evidence (job log 144305139161, read back in the fix PR)
+
+- Attempt 1 parent output: `launching ephemeral instance`, `child stdout/stderr -> <path>`, `waiting for MCP ready`, `scenario running`, `sending app.quit ...`, then nothing. No envelope, no `terminate` / `handler-error` line.
+- Attempt 2 parent output: the same five lines, then the single-line `{"command":"ui_test.run","data":{...},"ok":true}` AFTER `sending app.quit ...`. The envelope reaches the captured output only at process exit.
+- Why: `EmitEnvelope` wrote with `fprintf(stdout)` and never flushed, while every `[spawn]` line goes to stderr. Under `out="$(... 2>&1)"` stdout is fully buffered, so the envelope sat in the stdio buffer until exit. `SpawnAndRun` printed `sending app.quit` only after `SpawnAndRunHandleAsync` returned `kExitOk`, which is after the envelope was formatted and `fprintf`ed. So in attempt 1 the envelope existed in the parent's buffer and never reached the pipe.
+- Non-flushing exits in the parent: `CliTerminateHandler` (`_Exit(4)`) and `SmatchetCrashHandler.cpp` (`_Exit(3)` on terminate, `_Exit(2)` on SIGSEGV/SIGABRT). `_Exit` does not flush stdio. `CliTerminateHandler` prints a handler-error line to stderr first and attempt 1 shows none; the crash handler's output is not in the captured log, so a teardown crash after `app.quit` stays the leading hypothesis. The new `rc=` line would read 2, 3 or 4.
+- The inline parser took the span from the FIRST `{` to the LAST `}` of the whole captured output, so any JSON error object or `}` around the envelope would also have failed `json.loads`. Not observed in the real output (its non-envelope lines hold no braces); closed anyway.
+
+## Fixed in the fix PR
+
+- Parent: `EmitEnvelope` flushes stdout once after every branch (moved with the `Safe*` readers into `Source/Standalone/CliEnvelope.cpp` so `tests/Core/CliEnvelopeEmit.test.cpp` can pin it without linking `CliArgs.cpp`). Error envelopes go to unbuffered stderr and need nothing.
+- Lane: counts are read by `scripts/ci/bucket-e-parse-counts.py` (tests: `tests/bats/bucket_e_parse_counts.bats`). It finds the envelope by its `{"command":"ui_test.run"` marker; with no envelope it falls back to the child log's last `[ui_test] Tests Result: OK|Errors (P/T passed)` line and prints a `::warning::` so the miss stays visible. `OK (0/0)`, contradictory lines, no log and no result line stay `status=broken`.
+- Diagnostics: each attempt logs `parent rc=<n> captured_bytes=<n>`.
+
+## Still open
+
+- Root cause of attempt 1 is UNCONFIRMED. A flush that was missing explains why an envelope could be lost, but not what stopped the parent from flushing it at exit. The parent exit status was never logged. Next miss: read `bucket-E: attempt N/3 parent rc=...` plus the `::warning::` line. A non-zero rc (e.g. an access-violation code) means the parent died in teardown after `app.quit`; `rc=0` with captured bytes but no envelope points elsewhere (the result-file race, the 30 s waits, interleaving).
+- Prove the fix: a CI run in which a parse miss occurs and is recovered (or no longer occurs over several runs). Then archive this entry.
+- Not checked, same hazard: the `Bucket-E Jira fixture-backend` (`bucket-e-jira-fixture-mesa-gl`) and bucket-C steps have their own retry loops and may share one profile across attempts; other steps parse a `ui_test`/scenario envelope with the same greedy `re.search(r'\{.*\}', ...)` (`test-theme-roundtrip.sh`, `test-lua-error-log.sh`, `test-screenshot-diff.sh`, the mobile-texture-guard step).
+
+## Concrete next action
+
+- When a run shows the `::warning::bucket-E: no ui_test.run envelope` line, read that attempt's `parent rc=` line and settle the root cause (see Still open); until then keep this entry open.
+
+## Open items from #2615
+
+- Evidence is still missing that the fresh per-attempt profile cures the retry failure: the one Bucket-E run on the merged head passed on attempt 1, so no in-step retry has run. Archive `tooling/2026-11-17-bucket-e-windowexpand-dock-flake` and `infra/2026-11-18-bucket-e-retry-reuses-profile` after a run shows an in-step retry passing and no recurrence over the following runs. `imgui-attempt-N.ini` is now uploaded with the child log for diagnosis.
+- Two Low review nits were left open: the `DragSplitter` comment says the settle wait can pass "one frame after the release" when it can pass one frame after the first wait times out (up to `kSettleFrames`); the workflow header and upload-step comments, and the dock-flake entry's "failed attempt's imgui.ini", still describe the artifact as the child log only, while every attempt's `imgui-attempt-N.ini` is uploaded.
+
+## Resolution
+
+The lost envelope did not come back: none of the 56 bucket-E jobs from 2026-12-17 to 2026-12-22 printed the `no ui_test.run envelope` warning, and each one ended with parent rc 0 on its first attempt. The root cause stays unknown, and no in-step retry ran in that window. The warning stays in the job, so a recurrence is visible and can be filed with its log. The two wording nits (the `DragSplitter` comment, the artifact comments) were left. The greedy envelope parse in other steps is now `tooling/2026-12-22-greedy-envelope-parse.md`.
+
+Last-reviewed: 2026-12-22
+
+# Coverage lane: the config_save "flushes on Stop" test failed once on identical code
+
+- **Category**: tooling
+- **Priority**: P3
+- **Date**: 2026-12-05
+- **Observed on**: 2026-11-20, PR #2440, head `ccc653a`, check `Coverage (windows-2022 + OpenCppCoverage)`, workflow run 44751074667, job 136338805874. A re-run of the failed job on the same head passed (job 136345458491). The same test passed on the earlier heads of that PR.
+- **Status**: applied (2026-12-22; was: open)
+
+## What happened
+
+1 of 4,351 doctests failed under OpenCppCoverage; the other 4,350 and the 55 Lua tests passed:
+
+- `tests/Core/ConfigSaveConcurrency.test.cpp:99`, `config_save worker persists both config kinds and flushes on Stop`.
+- `ConfigSaveConcurrency.test.cpp:118`: `CHECK( ConfigManager::LoadAnnotateAnalysis().ChangelistCacheMaxEntries == 256 )` read back `512`, the default. The check before it, `ConfigManager::Load().TrackerType == "Plane"` (line 117), passed. So the tracker write landed and the annotate write did not.
+
+The failed job produced no `coverage.xml`, so the Coverage check went red and the "All checks green" roll-up with it. The PR changed nothing in the config-save worker.
+
+## Likely cause (not observed)
+
+`Source/Core/src/ConfigSaveWorker.cpp` `Stop()` waits at most `kStopDrainBudget` (250 ms, polled every 5 ms) for queued writes, then drops whatever is still pending and logs `config_save: drain budget exhausted; dropping pending config write(s)` (`LOG_WARN`). The worker writes the slots one after another. A binary instrumented by OpenCppCoverage runs much slower (the whole suite took about five minutes), so the annotate write may have been still queued when the 250 ms elapsed. That matches "tracker written, annotate default".
+
+Unverified: the job log was read only for the assertion text; the warning line was not searched for in the failed run's output, so the budget-exhaustion hypothesis rests on the code and the symptom only.
+
+## Why this is backlog, not a GitHub Issue
+
+The test passed on re-run and no user-visible defect was observed, so per ADR-0014 this is a non-deterministic test verdict. One adjacent question is a product one and is flagged for a human: on a heavily loaded machine, a config write queued shortly before quit can be dropped after 250 ms (with only a `LOG_WARN`). Whether that deserves an Issue depends on how realistic it is for users; ambiguous, so it stays here.
+
+## Concrete next action
+
+- On the next occurrence, search the failed job's log for `drain budget exhausted` before re-running, and record the result here (confirms or rules out the hypothesis).
+- If confirmed, make the test independent of wall-clock time: wait until the worker is idle (or poll for the saved value with a bounded timeout) before asserting, instead of relying on `Stop()` to finish inside 250 ms. Do not raise the product budget just to quiet a test.
+- If the cause is something else, add it here with the failing assertion.
+
+## Resolution
+
+Fixed by #2531, whose tests wait for the write, and by #2655, after which `Stop()` never drops a queued write.
+
+Last-reviewed: 2026-12-22

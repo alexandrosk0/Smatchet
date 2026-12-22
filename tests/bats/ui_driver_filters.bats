@@ -218,6 +218,38 @@ RATCHET_PENDING=()
 # _noncomment <file> — the file minus whole-line comments.
 _noncomment() { grep -vE '^[[:space:]]*#' "$1" || true; }
 
+# The functions that may hold the count guard, because their driver parses more than one run through
+# them: evaluate_ui_json (test-ui-views-columns-reorder.sh, also driven by its --selftest) and
+# run_fixture (test-ui-jira-link-gesture.sh, once per fixture).
+COUNT_PARSER_FNS='evaluate_ui_json|run_fixture'
+
+# reachable_code — stdin minus the lines on which a count guard would not run: each guard call that
+# is indented or sits between an unindented `if`/loop/`case` and its end, and everything after an
+# unindented `exit`, calls included. A guard directly in the body of a COUNT_PARSER_FNS function stays when that function is
+# called unindented, or directly in an unindented `for` loop. Dropped lines become empty, so line
+# numbers still match. Not caught: an early `return` above the guard inside a named function.
+reachable_code() {
+    awk -v fns="$COUNT_PARSER_FNS" '
+        { line[NR] = $0 }
+        /^for / { loop = 1 }
+        /^done/ { loop = 0 }
+        /^exit([[:space:]]|$)/ { over = 1 }
+        !over && $0 ~ ("^" (loop ? "(    )?" : "") "(" fns ")([[:space:]]|$)") { name = $1; called[name] = 1 }
+        END {
+            for (i = 1; i <= NR; i++) {
+                l = line[i]
+                if (l ~ ("^(" fns ")\\(\\)")) { fn = l; sub(/\(\).*/, "", fn) }
+                else if (l ~ /^}/) fn = ""
+                if (l ~ /^(if|for|while|until|case)[[:space:]]/ && l !~ /(fi|done|esac)$/) block = 1
+                else if (l ~ /^(fi|done|esac)/) block = 0
+                if (dead || (block && l ~ /^ui_test_require_counts/)) l = ""
+                else if (l ~ /^[[:space:]]+ui_test_require_counts/ && !(fn != "" && (fn in called) && l ~ /^    ui/)) l = ""
+                else if (l ~ /^exit([[:space:]]|$)/) dead = 1
+                print l
+            }
+        }'
+}
+
 # driver_count_problems <name> <body> — a driver that launches the exe must run the parsed
 # ui_test.run counts through ui_test_require_counts before any arithmetic compare of them
 # (tooling 2026-11-29-ui-test-drivers-do-not-guard-counts-as-integers: a null / string count
@@ -225,7 +257,10 @@ _noncomment() { grep -vE '^[[:space:]]*#' "$1" || true; }
 driver_count_problems() {
     local name="$1" body="$2" guard first
     # The guard must name the PASSED and FAILED counts (any case: evaluate_ui_json uses lowercase) and
-    # fail the driver with `|| exit N` / `|| return N`; a bare call or other args fall through.
+    # fail the driver with `|| exit N` / `|| return N`; a bare call or other args fall through. It must
+    # sit where every run reaches it: unindented (so inside no `if`, loop or function) with no earlier
+    # unindented exit, or in one of COUNT_PARSER_FNS (reachable_code drops the rest).
+    body="$(reachable_code <<<"$body")"
     # shellcheck disable=SC2016 # the literal text "$PASSED" is the pattern
     guard="$(grep -nEi '^[[:space:]]*ui_test_require_counts[[:space:]]+"\$\{?passed\}?"[[:space:]]+"\$\{?failed\}?"[[:space:]]*\|\|[[:space:]]*(exit|return)[[:space:]]+[1-9]' <<<"$body" | head -n 1 | cut -d: -f1 || true)"
     if [ -z "$guard" ]; then
@@ -386,6 +421,37 @@ L_RUN='RAW="$("$EXE" cmd ui_test.run)"'
     echo "$output"
     [ "$status" -eq 1 ]
     grep -q "NO-COUNT-GUARD: test-ui-wrongargs.sh" <<<"$output"
+}
+
+@test "the count ratchet reds on a guard no run reaches" {
+    local pre=("$L_SRC" "$L_STALE" 'ui_test_isolate_home' "$L_RUN")
+    _mk_raw_driver "$FIX/dev/test-ui-if-false.sh" "${pre[@]}" 'if false; then' "    $L_COUNTS" 'fi'
+    _mk_raw_driver "$FIX/dev/test-ui-uncalled.sh" "${pre[@]}" 'check() {' "    $L_COUNTS" '}'
+    _mk_raw_driver "$FIX/dev/test-ui-after-exit.sh" "${pre[@]}" 'exit 0' "$L_COUNTS"
+    _mk_raw_driver "$FIX/dev/test-ui-parser-uncalled.sh" "${pre[@]}" 'evaluate_ui_json() {' "    $L_COUNTS" '}'
+    _mk_raw_driver "$FIX/dev/test-ui-parser-if.sh" "${pre[@]}" 'evaluate_ui_json() {' '    if false; then' \
+        "        $L_COUNTS" '    fi' '}' 'evaluate_ui_json "$JSON"'
+    _mk_raw_driver "$FIX/dev/test-ui-parser-after-exit.sh" "${pre[@]}" 'evaluate_ui_json() {' "    $L_COUNTS" '}' \
+        'exit 0' 'evaluate_ui_json "$JSON"'
+    _mk_raw_driver "$FIX/dev/test-ui-if-false-flat.sh" "${pre[@]}" 'if false; then' "$L_COUNTS" 'fi'
+    run check_driver_preambles "$FIX/dev"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [ "$(grep -c '^NO-COUNT-GUARD: ' <<<"$output")" -eq 7 ]
+}
+
+@test "the count ratchet passes a guard inside the parser function the main path calls" {
+    # shellcheck disable=SC2016
+    _mk_raw_driver "$FIX/dev/test-ui-parser.sh" "$L_SRC" "$L_STALE" 'ui_test_isolate_home' "$L_RUN" \
+        'evaluate_ui_json() {' '    ui_test_require_counts "$passed" "$failed" || return 1' \
+        '    if [ "$failed" -eq 0 ]; then return 0; fi' '}' 'evaluate_ui_json "$JSON" && rc=0 || rc=$?' 'exit "$rc"'
+    # shellcheck disable=SC2016
+    _mk_raw_driver "$FIX/dev/test-ui-loop.sh" "$L_SRC" "$L_STALE" 'ui_test_isolate_home' 'run_fixture() {' \
+        "    $L_RUN" '    ui_test_require_counts "$PASSED" "$FAILED" || return 1' '}' \
+        'for name in a b; do' '    run_fixture "$name" || rc=1' 'done' 'exit "$rc"'
+    run check_driver_preambles "$FIX/dev"
+    echo "$output"
+    [ "$status" -eq 0 ]
 }
 
 @test "every script under scripts/dev that launches ui_test.run guards its counts, whatever its name" {
