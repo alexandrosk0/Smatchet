@@ -385,7 +385,8 @@ void DrawJqlQueryEditorEmbedded(AppController& app, UiDrawSession& d, JqlEditorS
     }
     ImGui::SetItemTooltip("Clear query");
 
-    TrackerQueryAcp_TickDebouncedUserSearch(app, st, jqlMeta, jqlCb.kind, app.IsTrackerOffline());
+    // This editor belongs to the focused pane's view.
+    TrackerQueryAcp_TickPaneUserSearch(app, app.FocusedCacheBackendKey(), st, jqlMeta, jqlCb.kind);
     // Name the ids already IN the query (saved view, restored session, pasted clause) —
     // the search above only fires while typing a value token, so it never covers these.
     // Jira-only: it is the one backend with a by-accountId lookup.

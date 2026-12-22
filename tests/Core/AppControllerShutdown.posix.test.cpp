@@ -56,9 +56,9 @@ std::future<UserSearchResult> StartSlowSearch(const std::shared_ptr<std::atomic<
 
 } // namespace
 
-// Each query box runs two searches: the suggestion search and the account-id lookup. Quitting joins the grid box's and
-// leaves the Views editor's running.
-TEST_CASE("~AppController joins the user searches of the grid box, not those of the Views editor") {
+// The searches read the app's tracker, so a query box's worker must end before the app does. Both boxes run two: the
+// suggestion search and the account-id lookup.
+TEST_CASE("~AppController joins the user searches of the grid box and the Views editor") {
     smatchet_tests::OfflineQueueTestEnvGuard env;
     const auto ended = std::make_shared<std::atomic<int>>(0);
     {
@@ -68,13 +68,11 @@ TEST_CASE("~AppController joins the user searches of the grid box, not those of 
             box->jqlIdResolveFuture = StartSlowSearch(ended);
         }
     } // ~AppController
-    CHECK_FALSE(g_ui.gridSearchAcp.jqlAcpUserSearchFuture.valid());
-    CHECK_FALSE(g_ui.gridSearchAcp.jqlIdResolveFuture.valid());
-    REQUIRE(g_ui.viewJqlEditor.jqlAcpUserSearchFuture.valid());
-    REQUIRE(g_ui.viewJqlEditor.jqlIdResolveFuture.valid());
-    g_ui.viewJqlEditor.jqlAcpUserSearchFuture.get();
-    g_ui.viewJqlEditor.jqlIdResolveFuture.get();
     CHECK(ended->load() == 4);
+    for (JqlEditorState* box : {&g_ui.gridSearchAcp, &g_ui.viewJqlEditor}) {
+        CHECK_FALSE(box->jqlAcpUserSearchFuture.valid());
+        CHECK_FALSE(box->jqlIdResolveFuture.valid());
+    }
 }
 
 TEST_CASE("~AppController joins tasks that background workers launch while shutdown begins (#2308)") {

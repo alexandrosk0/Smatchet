@@ -45,10 +45,9 @@
 #include "Commands/Scenarios/UiTestScenario.h" // SmatchetActiveUiTestAppController
 #include "FakeTrackerClient.h"                 // SetFetchIssuesError: the tracker refuses the next fetch
 #include "GridPane.h"                          // GridPane, CachedTicket, gridSearchBuf, gridState
-#include "Interfaces/IAppUsers.h"
 #include "ITrackerBackend.h"
 #include "RecentSelections.h"       // the recent-queries list, inside a test scope
-#include "SmatchetAutocompleteUi.h" // TrackerQueryAcp_TickDebouncedUserSearch
+#include "SmatchetAutocompleteUi.h" // TrackerQueryAcp_TickPaneUserSearch
 #include "SmatchetGridUiSupport.h"  // GridSearchFiltersRows
 #include "SmatchetLocalization.h"   // the close-matches line, in the test's language
 #include "SmatchetUiSession.h"      // UiDrawSession, focusedPane(), cfg
@@ -820,30 +819,31 @@ void RegisterCloseMatchesHint(ImGuiTestEngine* engine) {
     };
 }
 
-// Stands in for AppController in the people search: like the tracker layer, it answers for whichever pane is focused
-// when the search runs. The worker reads what the UI thread writes, hence the lock.
-class FakeFocusedPaneUsers : public IAppUsers {
+// Stands in for AppController in the people search: which pane is focused, and the tracker layer's rule that only the
+// focused pane is searched. The worker reads what the UI thread writes, hence the lock.
+class FakePaneSearchApp {
   public:
-    Result<std::vector<TrackerUser>> FetchIssueWatchers(const std::string&) const override {
-        return Result<std::vector<TrackerUser>>::Err("not used");
+    std::string FocusedCacheBackendKey() const {
+        std::lock_guard<std::mutex> lock(Mutex);
+        return Focused;
     }
-    Result<TrackerIssueVotes> FetchIssueVotes(const std::string&) const override {
-        return Result<TrackerIssueVotes>::Err("not used");
-    }
-    Result<std::vector<TrackerUser>> FetchUsersByAccountIds(const std::vector<std::string>&) const override {
-        return Result<std::vector<TrackerUser>>::Err("not used");
-    }
-    Result<std::vector<TrackerUser>> SearchUsersByQuery(const std::string& query) const override {
+    bool IsTrackerOffline() const { return false; }
+    Result<std::vector<TrackerUser>, TrackerError> SearchUsersForBackendTyped(const std::string& key,
+                                                                              const std::string& query) const {
+        using Found = Result<std::vector<TrackerUser>, TrackerError>;
         std::unique_lock<std::mutex> lock(Mutex);
-        ++Asked;
+        Asked.push_back(key);
         Cv.wait_for(lock, std::chrono::seconds(10), [this] { return !Hold; });
-        if (Refuse) {
-            return Result<std::vector<TrackerUser>>::Err("search not sent");
+        if (key != Focused || Refuse) {
+            TrackerError refused;
+            refused.Kind = TrackerErrorKind::InvalidRequest;
+            refused.Detail = "search not sent";
+            return Found::Err(refused);
         }
         TrackerUser user;
-        user.AccountId = Focused + ":" + query;
+        user.AccountId = key + ":" + query;
         user.DisplayName = "Ana";
-        return Result<std::vector<TrackerUser>>::Ok({user});
+        return Found::Ok({user});
     }
     void Set(const std::string& focused, bool hold, bool refuse = false) {
         std::lock_guard<std::mutex> lock(Mutex);
@@ -852,7 +852,7 @@ class FakeFocusedPaneUsers : public IAppUsers {
         Refuse = refuse;
         Cv.notify_all();
     }
-    int AskedCount() const {
+    std::vector<std::string> AskedKeys() const {
         std::lock_guard<std::mutex> lock(Mutex);
         return Asked;
     }
@@ -860,39 +860,77 @@ class FakeFocusedPaneUsers : public IAppUsers {
   private:
     mutable std::mutex Mutex;
     mutable std::condition_variable Cv;
-    mutable int Asked = 0;
+    mutable std::vector<std::string> Asked;
     std::string Focused = "Jira@one";
     bool Hold = false;
     bool Refuse = false;
 };
 
-// The people search of a query box asks the pane that is focused when its worker runs: a focus change meanwhile puts
-// the other pane's account ids in this box. A failed search is shown, and not sent again.
-void RegisterUserSearchAsksTheFocusedPane(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSearch", "Suggest_UserSearchAsksTheFocusedPane");
+// The people search of a query box asks for the box's own pane. When the focus leaves while the search runs, the
+// refusal is not shown as the answer: nothing is sent for the other pane, and the search goes out again on return.
+void RegisterUserSearchLatchesItsPane(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSearch", "Suggest_UserSearchLatchesThePaneItStartedFrom");
     t->TestFunc = [](ImGuiTestContext* ctx) {
-        FakeFocusedPaneUsers users;
-        JqlEditorState box; // after `users`: its running search is joined before they go
+        FakePaneSearchApp app;
+        JqlEditorState box; // after `app`: its running search is joined before the app goes
         QuerySuggestMeta meta;
         meta.UserValueToken = true;
         meta.UserSearchPrefix = "ana";
         const auto tick = [&] {
-            TrackerQueryAcp_TickDebouncedUserSearch(users, box, meta, TrackerQuerySuggestKind::JiraJql, false);
+            TrackerQueryAcp_TickPaneUserSearch(app, "Jira@one", box, meta, TrackerQuerySuggestKind::JiraJql);
         };
-        users.Set("Jira@one", true);
+        app.Set("Jira@one", true);
+        tick(); // arms the search
+        IM_CHECK(app.AskedKeys().empty());
         IM_CHECK(YieldUntil(ctx, [&] {
             tick();
-            return users.AskedCount() == 1;
+            return app.AskedKeys().size() == 1;
         }));
-        users.Set("Jira@two", false); // the user clicks into another pane while the worker runs
+        // The user clicks into another pane while the worker runs. The grid box is not ticked without the caret, so
+        // nothing on the UI thread sees the focus leave.
+        app.Set("Jira@two", false);
+        IM_CHECK(box.jqlAcpUserSearchFuture.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
+        ctx->Yield(5);
+        tick(); // the caret is back a frame before the focused pane is
+        IM_CHECK(box.jqlAcpAsyncUserError.empty() && box.jqlAcpAsyncUserItems.empty());
+        for (int i = 0; i < 30; ++i) {
+            tick();
+            ctx->Yield();
+        }
+        IM_CHECK_EQ(static_cast<int>(app.AskedKeys().size()), 1); // held while the other pane has the focus
+        IM_CHECK(box.jqlAcpAsyncUserError.empty() && box.jqlAcpAsyncUserItems.empty());
+
+        app.Set("Jira@one", false);
         IM_CHECK(YieldUntil(ctx, [&] {
             tick();
             return !box.jqlAcpAsyncUserItems.empty();
         }));
+        const std::vector<std::string> asked = app.AskedKeys();
+        IM_CHECK_EQ(static_cast<int>(asked.size()), 2);
+        IM_CHECK_STR_EQ(asked[0].c_str(), "Jira@one");
+        IM_CHECK_STR_EQ(asked[1].c_str(), "Jira@one");
         IM_CHECK_EQ(static_cast<int>(box.jqlAcpSearchResolvedUsers.size()), 1);
-        IM_CHECK_STR_EQ(box.jqlAcpSearchResolvedUsers[0].AccountId.c_str(), "Jira@two:ana");
+        IM_CHECK_STR_EQ(box.jqlAcpSearchResolvedUsers[0].AccountId.c_str(), "Jira@one:ana");
 
-        users.Set("Jira@one", false, true);
+        // The same, coming back by the pane's tab: the first tick already sees the pane focused.
+        app.Set("Jira@one", true);
+        meta.UserSearchPrefix = "cat";
+        IM_CHECK(YieldUntil(ctx, [&] {
+            tick();
+            return app.AskedKeys().size() == 3;
+        }));
+        app.Set("Jira@two", false);
+        IM_CHECK(box.jqlAcpUserSearchFuture.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
+        app.Set("Jira@one", false);
+        IM_CHECK(YieldUntil(ctx, [&] {
+            tick();
+            IM_CHECK_RETV(box.jqlAcpAsyncUserError.empty(), true);
+            return !box.jqlAcpAsyncUserItems.empty();
+        }));
+        IM_CHECK_EQ(static_cast<int>(app.AskedKeys().size()), 4);
+
+        // A refusal with the pane focused all along is an answer: shown, and not asked again in a loop.
+        app.Set("Jira@one", false, true);
         meta.UserSearchPrefix = "bob";
         IM_CHECK(YieldUntil(ctx, [&] {
             tick();
@@ -902,7 +940,7 @@ void RegisterUserSearchAsksTheFocusedPane(ImGuiTestEngine* engine) {
             tick();
             ctx->Yield();
         }
-        IM_CHECK_EQ(users.AskedCount(), 2);
+        IM_CHECK_EQ(static_cast<int>(app.AskedKeys().size()), 5);
     };
 }
 
@@ -922,7 +960,7 @@ extern "C" void SmatchetRegisterGridSearchApplyTests(ImGuiTestEngine* engine) {
     RegisterCloseMatchesHint(engine);
     RegisterTabTakesHighlightedSuggestion(engine);
     RegisterCtrlTabOnHighlightedSuggestion(engine);
-    RegisterUserSearchAsksTheFocusedPane(engine);
+    RegisterUserSearchLatchesItsPane(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

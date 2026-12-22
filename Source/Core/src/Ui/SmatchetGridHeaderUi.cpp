@@ -509,7 +509,7 @@ bool DrawGridSearchSuggestions(const AppController& app, UiDrawSession& d, const
                                const ImVec2& rectMin, const ImVec2& rectSize, bool boxHot) {
     namespace gs = smatchet::gridsearch;
     JqlEditorState& acp = d.gridSearchAcp;
-    TrackerQueryAcp_TickDebouncedUserSearch(app, acp, meta, kind, app.IsTrackerOffline());
+    TrackerQueryAcp_TickPaneUserSearch(app, d.gridSearchAcpCacheKey, acp, meta, kind);
     if (!boxHot || acp.jqlAcpListDismissed || built != modeNow || modeNow == gs::GridSearchSuggestMode::Off) {
         return false;
     }

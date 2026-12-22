@@ -838,8 +838,8 @@ void RegisterPeopleQueuedCreate(ImGuiTestEngine* engine) {
     };
 }
 
-// The row's own create finishes in the very frame "Open as draft" replaces the row: its result is dropped with the row
-// and reported nowhere.
+// The row's own create finishes in the very frame "Open as draft" replaces the row: its result is still reported and
+// settled, not thrown away with the row.
 void RegisterQueuedCreateOverAFinishedOne(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "DescriptionComposer", "QueuedCreate_OpenedAsTheRowsCreateFinishes");
     t->TestFunc = [](ImGuiTestContext* ctx) {
@@ -872,7 +872,7 @@ void RegisterQueuedCreateOverAFinishedOne(ImGuiTestEngine* engine) {
                        return entry.Message.find("OFF-77") != std::string::npos;
                    });
         };
-        IM_CHECK_NO_RET(!YieldUntil(ctx, reported, 60));
+        IM_CHECK_NO_RET(YieldUntil(ctx, reported, 60));
         ImGui::ClearActiveID();
         ClearRow(people.App());
         ctx->Yield(2);
