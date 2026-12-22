@@ -51,15 +51,20 @@ class LuaScriptLibraryService {
                                    std::string& outReason);
     /// The approve command: approves the script's bytes on disk now.
     VoidResult ApproveLuaScript(const std::string& scriptName);
-    /// The Approve and run button: approves only the version the setup gate held back for the user to
-    /// review (CheckSetupScriptConsent), and hands back the resolved path and the exact bytes it
+    /// The Approve and run button: approves only `heldBackVersion`, the version that was held back when
+    /// the user clicked (HeldBackVersion), and hands back the resolved path and the exact bytes it
     /// fingerprinted and approved, so a caller can run them without reading the file again. A script
     /// that changed since, including an edit saved from the Scripting editor, or one with nothing held
     /// back in this process, is refused once and its current bytes become the version to approve.
     /// Also refuses (and stores nothing) when a revoke overlapped or followed `revokeSnapshot` (see
     /// RevokeSnapshot), so an approve that started before a revoke cannot put the revoked approval back.
-    VoidResult ApproveLuaScriptReturningBytes(const std::string& scriptName, std::uint64_t revokeSnapshot,
-                                              std::string& outResolvedPath, std::string& outBytes);
+    VoidResult ApproveLuaScriptReturningBytes(const std::string& scriptName, const std::string& heldBackVersion,
+                                              std::uint64_t revokeSnapshot, std::string& outResolvedPath,
+                                              std::string& outBytes);
+    /// Fingerprint of the version of `scriptName` held back now; empty when none is. Taken at the click,
+    /// so a reload that holds a newer version back before the worker runs cannot change what the click
+    /// approves. Thread-safe, no file I/O.
+    std::string HeldBackVersion(const std::string& scriptName) const;
     /// The setup gate: IsLuaScriptBytesConsented (non-interactive), and on a refusal records `bytes` as
     /// the version held back for the user to review, replacing any earlier one. Approve and run
     /// approves only that version. Thread-safe.
@@ -83,11 +88,12 @@ class LuaScriptLibraryService {
     bool MayRunApprovedFrom(std::uint64_t snapshot) const { return revokeGate_.MayRunApprovedFrom(snapshot); }
 
   private:
-    VoidResult ApproveLuaScriptImpl(const std::string& scriptName, std::uint64_t revokeSnapshot,
-                                    bool onlyHeldBackVersion, std::string& outResolvedPath, std::string& outBytes);
+    /// `onlyVersion`: the one fingerprint to approve; null approves whatever is on disk.
+    VoidResult ApproveLuaScriptImpl(const std::string& scriptName, const std::string* onlyVersion,
+                                    std::uint64_t revokeSnapshot, std::string& outResolvedPath, std::string& outBytes);
 
     ILuaScriptLibraryDeps& deps_;
     smatchet::lua_consent::RevokeGate revokeGate_;
-    std::mutex heldBackMutex_;                    // leaf: guards heldBack_ only
+    mutable std::mutex heldBackMutex_;            // leaf: guards heldBack_ only
     std::map<std::string, std::string> heldBack_; // resolved path -> fingerprint of the version held back
 };

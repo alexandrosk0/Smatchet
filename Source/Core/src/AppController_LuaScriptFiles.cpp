@@ -113,6 +113,8 @@ void AppController::ApproveAndRunLuaSetupScriptAsync(const std::string& scriptNa
     // lands before the worker gets going still refuses this approve; a click after the revoke
     // snapshots past it and is stored as usual.
     const std::uint64_t revokeSnapshot = luaScriptLibrary().RevokeSnapshot();
+    // Likewise the version held back now: a reload before the worker runs must not swap it.
+    const std::string heldBackVersion = luaScriptLibrary().HeldBackVersion(scriptName);
     {
         // One approve per script at a time. The claim outlives the pending row: a Run that reloads
         // the hooks while this approve is in progress can put the row back, but it stays hidden and
@@ -130,11 +132,11 @@ void AppController::ApproveAndRunLuaSetupScriptAsync(const std::string& scriptNa
     // or thread creation throwing) still releases the claim and brings the row back.
     auto guard = std::make_shared<LuaApprovalTaskGuard>(this, scriptName);
     try {
-        LaunchBackgroundTask([this, guard, scriptName, revokeSnapshot]() {
+        LaunchBackgroundTask([this, guard, scriptName, heldBackVersion, revokeSnapshot]() {
             std::string resolved;
             std::string bytes;
-            const VoidResult approved =
-                luaScriptLibrary().ApproveLuaScriptReturningBytes(scriptName, revokeSnapshot, resolved, bytes);
+            const VoidResult approved = luaScriptLibrary().ApproveLuaScriptReturningBytes(
+                scriptName, heldBackVersion, revokeSnapshot, resolved, bytes);
             if (!approved) {
                 const std::string msg = "[LUA setup] approving " + scriptName + " failed: " + approved.error();
                 LOG_WARN("%s", msg.c_str());
