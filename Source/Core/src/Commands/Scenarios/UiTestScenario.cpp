@@ -116,6 +116,23 @@ std::vector<UiTestOutcomeRow> ExtractUiTestFailureRows(ImGuiTestEngine* engine) 
     return rows;
 }
 
+// Count the cases that passed by skipping (a "SKIP: ..." line in their log).
+UiTestSkipCounts CountUiTestSkips(ImGuiTestEngine* engine) {
+    UiTestSkipCounts counts;
+    if (engine == nullptr) {
+        return counts;
+    }
+    ImVector<ImGuiTest*> tests;
+    ImGuiTestEngine_GetTestList(engine, &tests);
+    for (int i = 0; i < tests.Size; ++i) {
+        ImGuiTest* test = tests[i];
+        if (test != nullptr && test->Output.Status == ImGuiTestStatus_Success) {
+            counts.Add(ClassifyUiTestSkip(test->Output.Log.GetText()));
+        }
+    }
+    return counts;
+}
+
 // Dump EVERY registered test's verbose Output.Log (not only failures) to `path`.
 // Unlike the stdout summary (failures-only, truncated to 2000 chars) this is the
 // full per-test trace the bucket-E bash drivers `cat` on failure. Best-effort:
@@ -164,8 +181,8 @@ void DumpAllUiTestLogs(ImGuiTestEngine* engine, const std::string& path) {
 // FormatUiTestOutcome so the whole block is ONE write -- the single strict-zone
 // printf exemption site for this TU.
 void EmitUiTestOutcome(int tested, int passed, const std::string& filter, bool queued,
-                       const std::vector<UiTestOutcomeRow>& failures) {
-    const std::string text = FormatUiTestOutcome(tested, passed, filter, queued, failures);
+                       const std::vector<UiTestOutcomeRow>& failures, int skipped = 0) {
+    const std::string text = FormatUiTestOutcome(tested, passed, filter, queued, failures, skipped);
     std::fprintf(stdout, "%s", text.c_str()); // CLI stdout -- spawn-log diagnostic capture (LOG_* can't reach the
                                               // spawn-redirected child stdout)
     std::fflush(stdout);
@@ -206,21 +223,30 @@ UiTestScenario::~UiTestScenario() {
 }
 
 namespace {
-// Opt-in: when SMATCHET_UITEST_WITH_LOCAL_CACHE=1, stand up a throwaway in-memory
-// LocalCacheManager so the offline-queue service constructs and the offline-queue
-// UI's populated path (DataDependentWindowsSmoke case 8) self-activates. Default
-// OFF — existing scenarios see no behaviour change.
-bool UiTestWantsLocalCache() {
+// True when the environment variable is exactly "1".
+bool EnvFlagIsOne(const char* name) {
 #ifdef _MSC_VER
 #pragma warning(push)
 #pragma warning(disable : 4996) // getenv: cross-platform — _dupenv_s is MSVC-only
 #endif
-    const char* v = std::getenv("SMATCHET_UITEST_WITH_LOCAL_CACHE");
+    const char* v = std::getenv(name);
 #ifdef _MSC_VER
 #pragma warning(pop)
 #endif
     return v != nullptr && v[0] == '1' && v[1] == '\0';
 }
+
+// Opt-in: when SMATCHET_UITEST_WITH_LOCAL_CACHE=1, stand up a throwaway in-memory
+// LocalCacheManager so the offline-queue service constructs and the offline-queue
+// UI's populated path (DataDependentWindowsSmoke case 8) self-activates. Default
+// OFF — existing scenarios see no behaviour change.
+bool UiTestWantsLocalCache() { return EnvFlagIsOne("SMATCHET_UITEST_WITH_LOCAL_CACHE"); }
+
+#if defined(SMATCHET_BUILD_UI_TESTS)
+// Opt-in, exported by every bucket-E driver (scripts/dev/lib/ui-test-driver.sh): a run in which
+// every case skipped reports failed, not passed.
+bool UiTestFailsHollowRun() { return EnvFlagIsOne("SMATCHET_UITEST_FAIL_HOLLOW_RUN"); }
+#endif
 } // namespace
 
 void UiTestScenario::OnStart(IAppScenarioHost& app, const nlohmann::json& args, std::string& outErr) {
@@ -394,7 +420,17 @@ nlohmann::json UiTestScenario::OnFinish(IAppScenarioHost& /*app*/) {
         // Mirror the outcome to stdout (captured by the --spawn child-log) BEFORE
         // tearing the engine down. Extract the failure rows here (the only
         // ImGui-touching step), then emit via the pure formatter with one write.
-        EmitUiTestOutcome(tested_, passed_, filter_, startedQueue_, ExtractUiTestFailureRows(engine_));
+        std::vector<UiTestOutcomeRow> failureRows = ExtractUiTestFailureRows(engine_);
+        const UiTestSkipCounts skips = CountUiTestSkips(engine_);
+        if (UiTestFailsHollowRun() && IsHollowUiTestRun(tested_, passed_, skips)) {
+            const char* const why = "every case skipped, so nothing was tested; the SKIP lines in the per-test log "
+                                    "(--outLog) name the missing fixture, variable or capability";
+            failureRows.push_back(UiTestOutcomeRow{"hollow-run", filter_, why});
+            out["failures"].push_back({{"category", "hollow-run"}, {"name", filter_}, {"log", why}});
+            passed_ = 0;
+        }
+        out["skipped"] = skips.Total();
+        EmitUiTestOutcome(tested_, passed_, filter_, startedQueue_, failureRows, skips.Total());
         ImGuiTestEngine_Stop(engine_);
         g_active_engine.store(nullptr, std::memory_order_release);
         g_active_app.store(nullptr, std::memory_order_release);

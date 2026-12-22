@@ -507,3 +507,59 @@ Pick the next PR from the groups above. Delete each bullet as its PR lands, and 
 
 Status: applied (flipped at archival)
 Last-reviewed: 2026-12-17
+
+# OfflineConflictModalPanes reports a pass with every case skipped
+
+- **Category**: test
+- **Priority**: P2
+- **Date**: 2026-11-27
+- **Observed on**: a Linux bucket-E run for the dialog-contract Esc-sites follow-up (`ui_test.run --name=OfflineConflictModalPanes --spawn`).
+- **Status**: applied (2026-12-22)
+
+## What happened
+
+`tests/ui/offline_conflict_modal_panes.test.cpp` (`EnterConflictHost`) logs `SKIP: SMATCHET_UITEST_WITH_LOCAL_CACHE not set …` and returns when the local-cache opt-in is missing. The test engine counts a case that returns early as passed, so a run without the variable reports `passed 19 / failed 0` while no case touched the resolver. A first baseline and a mutation run both read as green or as "survived" for that reason; the group only executed once `SMATCHET_UITEST_WITH_LOCAL_CACHE=1` was exported.
+
+Nothing in the result says a case skipped: the count of skipped cases is only in the per-test log, which the spawn driver does not print.
+
+## Concrete next action
+
+- Make the skip visible in the result: either fail the case when a required env variable is missing and the run is not under the software-GL carve-out, or have the driver (`scripts/dev/test-ui-*.sh`, `scripts/dev/lib/ui-test-driver.sh`) count `SKIP:` lines in the spawn log and print `skipped N` next to the pass count.
+- Export `SMATCHET_UITEST_WITH_LOCAL_CACHE=1` in whichever driver runs this group, so a local run covers the resolver by default. Half done 2026-11-27: `scripts/dev/test-ui-offline-conflict-modal.sh` runs the group with the variable set (20/20 locally). It is not in CI yet: two cases fail deterministically under Mesa in the `bucket-e-jira-fixture-mesa-gl` job (`test/2026-11-27-conflict-modal-panes-two-cases-fail-under-mesa.md`), so the driver joins that job's hard-gate loop once those are fixed. The two other actions stay open.
+- Check the other groups that begin with a `SKIP:` guard (`data_dependent_windows_smoke.test.cpp` uses the same variable) for the same fail-open shape.
+
+## Progress 2026-11-28
+
+`test-ui-offline-conflict-modal.sh` exports `SMATCHET_UITEST_REQUIRE_LOCAL_CACHE=1`, and `EnterConflictHost` then fails the case (`IM_ERRORF`, "required gate missing") instead of skipping when `SMATCHET_UITEST_WITH_LOCAL_CACHE` is missing. The shared result envelope is unchanged; a driver-level `skipped N` count stays a separate action.
+
+Applied 2026-12-22. The generic part is done for every driver: a run in which every case skipped fails, and the result carries a `skipped` count (`UiTestOutcomeFormat`, `UiTestScenario`, `scripts/dev/lib/ui-test-driver.sh`). `DataDependentWindowsSmoke` is covered by the same rule. The driver now also runs in CI.
+
+# Two OfflineConflictModalPanes cases fail under Mesa in CI
+
+- **Category**: test
+- **Priority**: P2
+- **Date**: 2026-11-27
+- **Observed on**: the `Bucket-E Jira fixture-backend (Mesa GL, hard)` job of PR #2531 (run 46066840748), driver `scripts/dev/test-ui-offline-conflict-modal.sh`, both attempts.
+- **Status**: applied (2026-12-22)
+
+## What happened
+
+With `SMATCHET_UITEST_WITH_LOCAL_CACHE=1` the group runs for real. Locally (hardware GL, Windows) all 20 cases pass. On the Windows llvmpipe runner 18 of 20 pass and the same two fail on both attempts:
+
+- `Text_CancelKeepsWhatWasTyped`: the `Cancel` click lands while a toast window (`##toast_hit_1`) covers it — the engine logs `Failed to move window '##toast_hit_1'! While trying to make space to click … over window 'ResolveMergeConflict'` and `Window 'ResolveMergeConflict' is not active (after aiming)`. The reopen succeeds, but the typed draft is not restored (`SmatchetOfflineConflictDraftRestoredForTest()` false; the text is the untouched conflict instead of `X` + conflict).
+- `ConflictRow_ClickAndSpaceDoNotOpen`: `ItemClick '**/Conflict'` cannot hover the row — hovered id is 0 in `Smatchet - Active Project` although the row is found at the targeted position.
+
+Both point at window state the driver does not control: the wrapped `test-ui-jira-deterministic-backend.sh` starts an unseeded profile (a fresh profile's toasts, and possibly its first-run banners, stay up; the log shows only the toast), unlike the `--seed` click-driving siblings. Whether the draft-not-restored result is only a consequence of the misdirected click, or a real Cancel-path bug when the modal is not the active window, is not established.
+
+## Concrete next action
+
+- Run the group under Mesa locally or in a scratch CI run with the profile seeded (or toasts dismissed before each case) and see whether both cases pass.
+- If `Text_CancelKeepsWhatWasTyped` still fails with the modal not active, treat it as a product bug (Cancel through an inactive modal loses the draft) and file a GitHub Issue.
+- Then add `test-ui-offline-conflict-modal` to the hard-gate loop of the `bucket-e-jira-fixture-mesa-gl` job.
+
+## Progress 2026-11-28
+
+- `Text_CancelKeepsWhatWasTyped`: root cause found, and it was a product bug. The engine moves the covering toast with `WindowMove` → `WindowFocus` → `ImGui::FocusWindow(toast)`, which runs `ClosePopupsOverWindow` and closes the resolver without Cancel, so the typed draft was dropped. The product's own `SetWindowFocus` (MCP `pane.focus` / `pane.next` / `pane.prev`) closes it the same way. `DrawOfflineConflictModal` now keeps the draft on the open-to-closed transition; the new case `Text_ClosedFromOutsideKeepsWhatWasTyped` covers both paths. `RunKeyboardCase` dismisses live toasts before each case.
+- `ConflictRow_ClickAndSpaceDoNotOpen`: not fixed. The case now logs `row-diag` lines (row and window rects, the host clip and scroll, and every window under the aim point with the reason the hover search passes over it) so the next CI run names the cause. The CI log points at geometry, not a held ActiveId: the hovered window is the root host, not the table child.
+
+Applied 2026-12-22. Root cause of the open case: the CI desktop is 1024 pixels wide, and the conflict row spans every column of the table, scrolled-out ones too. `ItemClick` aims at the middle of that rect, which in a narrow window lies to the right of the table, over the host window. Reproduced on Linux by forcing a 1024x720 window (1 of 21 failed, the same case); the case now clicks the visible part of the row and passes there. `test-ui-offline-conflict-modal` is in the hard-gate loop of the `bucket-e-jira-fixture-mesa-gl` job. The same narrow window showed that `DiscardChangesConfirm_MouseClickOnCancelWorks` could click through a toast; it now dismisses toasts first.

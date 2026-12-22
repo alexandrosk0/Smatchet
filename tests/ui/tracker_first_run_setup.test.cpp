@@ -64,7 +64,8 @@
 // Private companion header of the Preferences split TUs, not on this target's include path.
 #include "../../Source/Core/src/Ui/SmatchetPreferencesUi_detail.h" // DrawCommentTemplateBodyField
 
-#include "ui_test_skip.h" // SmatchetUiTestIsHeadlessSoftwareGl
+#include "prefs_test_fixture.h" // OpenPreferences, ArmPreferencesFrame, YieldUntil, WindowIsLive
+#include "ui_test_skip.h"       // SmatchetUiTestIsHeadlessSoftwareGl
 
 #include "imgui.h"
 #include "imgui_internal.h" // ImGuiWindow, FindWindowByName — the proven real-window probe
@@ -84,54 +85,22 @@ extern UiDrawSession g_ui;
 
 namespace {
 
-template <typename Pred> bool YieldUntil(ImGuiTestContext* ctx, Pred pred, int maxFrames = 300) {
-    for (int i = 0; i < maxFrames; ++i) {
-        ctx->Yield();
-        if (pred()) {
-            return true;
-        }
-    }
-    return false;
-}
-
-bool WindowIsLive(const char* title) {
-    const ImGuiWindow* win = ImGui::FindWindowByName(title);
-    return win != nullptr && win->Active;
-}
-
-// Open Preferences and tick until its window is live. Re-arms the focus latch
-// every frame because the draw fn consumes it in one frame (the docked-window
-// open recipe funcsize_preferences_tabs.test.cpp established).
-bool OpenPreferences(ImGuiTestContext* ctx) {
-    g_ui.showPreferences = true;
-    g_ui.requestPreferencesFocus = true;
-    ctx->SetRef("Preferences");
-    return YieldUntil(ctx, [&] {
-        g_ui.requestPreferencesFocus = true;
-        return WindowIsLive("Preferences");
-    });
-}
+using prefs_test::OpenPreferences;
+using prefs_test::WindowIsLive;
+using prefs_test::YieldUntil;
 
 // Tracker is the default PreferencesCategory, so it is selected on open with no
 // click needed, and the dispatch switch draws its body every frame the window
 // is live — observing the category is the "the body is ticking" signal.
 bool TrackerTabBodyRan() { return g_ui.preferencesCategory == PreferencesCategory::Tracker; }
 
-// The draw fn consumes requestPreferencesFocus in one frame, and ItemInfo / NavMoveTo yield
-// frames internally, so a test that resolves a body widget re-arms it from its GuiFunc on EVERY
-// frame; otherwise the body (and the widget being looked up) stops being submitted mid-lookup.
+// Set while a test resolves a widget in the Tracker body (prefs_test_fixture.h, trap 1).
 bool g_keepTrackerBodyLive = false;
 
 void KeepTrackerBodyLive() {
-    if (!g_keepTrackerBodyLive) {
-        return;
+    if (g_keepTrackerBodyLive) {
+        prefs_test::ArmPreferencesFrame();
     }
-    g_ui.requestPreferencesFocus = true;
-    // A persisted collapse of the backend section would skip the button entirely.
-    g_ui.prefsCollapsedSections.erase("tracker.backend");
-    g_ui.prefsCollapsedLoaded = true;
-    // The update-available modal owns nav, so no widget under it could be activated.
-    g_ui.appUpdateModalOpen = false;
 }
 
 // The engine's `**/label` wildcard does not resolve into the PrefsBody child window, so build the
