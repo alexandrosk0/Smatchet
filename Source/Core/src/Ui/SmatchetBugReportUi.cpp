@@ -74,7 +74,7 @@ void LaunchSubmit(IAppThreading& app, IAppMeta& meta, UiDrawSession& d, const st
     app.LaunchBackgroundTask([&app, &meta, &d, opts]() {
         const smatchet::diagnostics::SubmitResult r = smatchet::diagnostics::SubmitBugReport(meta, opts);
         auto shared = std::make_shared<smatchet::diagnostics::SubmitResult>(r);
-        app.PostToMainThread([&d, shared]() {
+        app.PostCompletionToMainThread([&d, shared]() {
             d.bugReportResult = shared;
             d.bugReportInFlight = false;
             if (shared->Ok) {
@@ -237,7 +237,7 @@ void DrawEgressPreview(IAppThreading& app, IAppMeta& meta, UiDrawSession& d) {
             }
             auto text =
                 std::make_shared<std::string>(smatchet::diagnostics::BuildMarkdownBody(opts, bundle, attachNote));
-            app.PostToMainThread([&d, text]() {
+            app.PostCompletionToMainThread([&d, text]() {
                 // Don't clobber if the user started editing while we generated.
                 if (!d.bugReportPreviewUserEdited) {
                     const std::size_t cap = text->size() + 16384u;

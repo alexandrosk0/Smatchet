@@ -114,7 +114,7 @@ void MaybeStartExecutableCheck(const AnnotatePrefsHost& host, ExecutableCheckRow
             } catch (const std::exception& e) {
                 check.Message = std::string("Could not check: ") + e.what();
             }
-            threading->PostToMainThread([rowPtr, gen, check]() {
+            threading->PostCompletionToMainThread([rowPtr, gen, check]() {
                 if (rowPtr->gen != gen) {
                     return;
                 }

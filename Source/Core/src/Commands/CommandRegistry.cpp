@@ -13,7 +13,9 @@
 #include <cstdio>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <stdexcept>
 #include <utility>
 
@@ -22,7 +24,17 @@
 namespace smatchet {
 namespace cmd {
 
-CommandRegistry::CommandRegistry() = default;
+namespace {
+
+// Process-wide, so no two registries ever report the same revision.
+std::uint64_t NextRevision() noexcept {
+    static std::atomic<std::uint64_t> s_next{1};
+    return s_next.fetch_add(1, std::memory_order_relaxed);
+}
+
+} // namespace
+
+CommandRegistry::CommandRegistry() : revision_(NextRevision()) {}
 CommandRegistry::~CommandRegistry() = default;
 
 void CommandRegistry::Register(Command cmd) {
@@ -45,6 +57,7 @@ void CommandRegistry::Register(Command cmd) {
         }
     }
     byName_.emplace(cmd.Name, std::move(cmd));
+    revision_.store(NextRevision(), std::memory_order_release);
 }
 
 bool CommandRegistry::HasExact(const std::string& name) const {
