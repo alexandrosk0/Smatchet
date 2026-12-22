@@ -32,7 +32,7 @@ struct DraftEntry {
 /// Bounds on what the store keeps. An entry is its text, base and key bytes together.
 struct DraftLimits {
     std::size_t MaxEntries = 200;
-    std::size_t MaxEntryBytes = 160u * 1024u; // a full long-text buffer (64 KiB) plus its base, with room
+    std::size_t MaxEntryBytes = 1024u * 1024u; // both sides of a long text conflict, plus the base they started from
     std::size_t MaxTotalBytes = 4u * 1024u * 1024u;
     std::size_t MaxSurfaceBytes = 64;
     std::size_t MaxScopeBytes = 512;

@@ -2,6 +2,8 @@
 
 #include "TrackerDateTimePure.h"
 
+#include <cstdlib>
+#include <ctime>
 #include <string>
 
 using TrackerDateTimePure::ClampDayToMonth;
@@ -733,3 +735,46 @@ TEST_CASE("InitFullPickerWorking — a zoned seed starts in UTC, a seed that can
     TrackerDateTimePure::InitFullPickerWorking("not a date", false, w, vy, vm, text);
     CHECK(text);
 }
+
+#if !defined(_WIN32)
+TEST_CASE("EmptyPickerSeed — a date-only field opens on the user's own day, not the UTC one") {
+    using TrackerDateTimePure::EmptyPickerSeed;
+    struct ZoneScope {
+        std::string Old;
+        bool Had = false;
+        ZoneScope() {
+            if (const char* tz = std::getenv("TZ")) {
+                Old = tz;
+                Had = true;
+            }
+        }
+        static void Set(const char* tz) {
+            ::setenv("TZ", tz, 1);
+            ::tzset();
+        }
+        ~ZoneScope() {
+            if (Had) {
+                ::setenv("TZ", Old.c_str(), 1);
+            } else {
+                ::unsetenv("TZ");
+            }
+            ::tzset();
+        }
+    } zone;
+    // UTC+14 and UTC-11: whatever the time is, at least one of them is not on the UTC date.
+    int differs = 0;
+    for (const char* tz : {"EAST-14", "WEST11"}) {
+        ZoneScope::Set(tz);
+        int y = 0, m = 0, d = 0;
+        REQUIRE(TrackerDateTimePure::TodayLocalDate(y, m, d));
+        const ParsedJiraDateTime seed = EmptyPickerSeed(true);
+        CHECK(seed.Year == y);
+        CHECK(seed.Month == m);
+        CHECK(seed.Day == d);
+        CHECK_FALSE(seed.HasWallTime);
+        differs += seed.Day != TodayUtcParsed(false).Day ? 1 : 0;
+        CHECK(EmptyPickerSeed(false).Day == TodayUtcParsed(true).Day); // edited as UTC, so it stays UTC
+    }
+    CHECK(differs >= 1);
+}
+#endif

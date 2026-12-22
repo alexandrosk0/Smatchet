@@ -458,3 +458,23 @@ TEST_CASE("CallstackParser::ParseCallstackText survives adversarial inputs" * do
         }
     }
 }
+
+TEST_CASE("CheckPathRemap names the rules that never apply") {
+    const std::vector<PathRemapRule> rules = {
+        {"", "D:/a"},         // 0: no From
+        {"", ""},             // 1: a row just added
+        {"C:\\src", "D:/a"},  // 2: rule 4 has the same From, as ApplyPathRemaps compares them
+        {"/home/a", "x"},     // 3
+        {" c:/SRC ", "E:/b"}, // 4
+        {"/home/A", "y"},     // 5: outside a drive, case counts
+        {"C:/src/", "z"},     // 6: one longer than rule 4, so it wins over it
+    };
+    CHECK(CheckPathRemap(rules, 0) == PathRemapProblem::NoFrom);
+    CHECK(CheckPathRemap(rules, 1) == PathRemapProblem::None);
+    CHECK(CheckPathRemap(rules, 2) == PathRemapProblem::Repeated);
+    for (std::size_t i = 3; i < rules.size(); ++i) {
+        CHECK(CheckPathRemap(rules, i) == PathRemapProblem::None);
+    }
+    // The rule it calls repeated is the one that loses.
+    CHECK(ApplyPathRemaps("C:/src", rules) == "E:/b");
+}

@@ -50,6 +50,12 @@ int FirstOfMonthWeekday0Sun(int year, int month);
  */
 ParsedJiraDateTime TodayUtcParsed(bool includeTime);
 
+/**
+ * What an empty picker opens on. A date-only field gets today on the user's own calendar: near midnight, far from UTC,
+ * the UTC day is the user's yesterday or tomorrow. A date-time field is edited as UTC, so it gets the UTC time now.
+ */
+ParsedJiraDateTime EmptyPickerSeed(bool isDateOnly);
+
 /** Days since 1970-01-01 of a proleptic Gregorian date (H. Hinnant's days_from_civil); any year, no platform time
  * functions. */
 long long DaysFromCivil(int y, int m, int d);
