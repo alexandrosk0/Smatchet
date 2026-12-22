@@ -88,8 +88,13 @@ for candidate in (buf, buf[buf.find("{"):] if "{" in buf else ""):
 print(ok)
 ')
 else
-    # Fallback: match the pretty-printed report line.
-    if grep -q '"ok": true' <<<"$RESULT"; then
+    # No Python: the envelope carries two "ok" keys, its own (true whenever a report
+    # came back, violations or not) and the sweep's data.ok. One "ok": true alone
+    # therefore proves nothing: both must be true and neither false. Whitespace is
+    # optional because the CLI prints compact JSON unless given --pretty.
+    ok_true=$(grep -oE '"ok"[[:space:]]*:[[:space:]]*true' <<<"$RESULT" | wc -l || true)
+    ok_false=$(grep -oE '"ok"[[:space:]]*:[[:space:]]*false' <<<"$RESULT" | wc -l || true)
+    if [ "$ok_true" -ge 2 ] && [ "$ok_false" -eq 0 ]; then
         OK="true"
     fi
 fi
