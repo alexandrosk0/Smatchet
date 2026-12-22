@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -288,6 +289,13 @@ inline std::string FindViewName(const ViewsStore& store, const std::string& id, 
 
 void SyncWithCurrentView(AppController& app, UiDrawSession& d, const ViewsStore& store, bool pushHistory);
 
+/// Loads the Views editor's draft and its text buffers from a saved view, dropping any edit in progress.
+void LoadBuffersFromView(UiDrawSession& d, const ViewDefinition& view);
+
+/// Brings the draft in line with the active view before anything reads it (a view switch reloads it, else it is
+/// rebased), keeping what the user edited.
+void SyncViewsEditorDraft(UiDrawSession& d, const ViewDefinition& active);
+
 /// Snapshot the active view's full ViewDefinition into UiDrawSession on the first transition
 /// into dirty state. GRID-side only now (column-view-save-simplification): layout
 /// (widths/order/sort/hide-parents/story-group) autosaves and never snapshots; the sole
@@ -328,3 +336,20 @@ bool HandleRowReorder(int rowIndex, std::vector<std::string>& order, int* keyboa
 void TickDragDropAutoScroll();
 
 } // namespace SmatchetViewsDashboardUiDetail
+
+// Shared per-frame state for the drawViewsDashboardWindow section helpers (function-size
+// decomposition). SmatchetUI::buildViewsCtx makes it once per frame, action closures included, so the
+// tab bodies stay layout-only; it is passed by reference into each section helper.
+struct ViewsDashboardDrawCtx {
+    AppController& app;
+    UiDrawSession& d;
+    const ViewsStore& store;
+    const ViewDefinition* activeView;
+    // Sidebar layout, computed once in the orchestrator and consumed by drawViewsSidebar.
+    float sidebarWidth;
+    std::function<void()> applyAndSync;
+    std::function<void()> discardChanges;
+    std::function<void()> createNewView;
+    std::function<void(const std::string&)> requestActivate;
+    std::function<void(const std::string&)> activateView;
+};
