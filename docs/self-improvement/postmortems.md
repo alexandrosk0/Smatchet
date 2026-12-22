@@ -362,7 +362,7 @@ None. Lock ownership and a recorded test-delta waiver are not something a code r
 ### Filed as
 - [`categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md`](categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md) (existing, P2; **Observed on** updated)
 - [`categories/tooling/2026-11-28-lock-claim-does-not-name-open-prs-editing-the-claimed-files.md`](categories/tooling/2026-11-28-lock-claim-does-not-name-open-prs-editing-the-claimed-files.md) (new, P3)
-- [`categories/test/2026-11-28-transitions-prune-hook-has-no-call-site-test.md`](categories/test/2026-11-28-transitions-prune-hook-has-no-call-site-test.md) (new, P3)
+- [`categories/test/2026-11-28-transitions-prune-hook-has-no-call-site-test.md`](categories/applied.md) (new, P3)
 
 ## 2026-11-28 · PR #2516, #2517, #2520, #2523, #2525, #2526, #2527, #2530, #2531, #2532, #2534, #2536, #2537, #2539, #2540, #2541, #2542, #2543, #2544, #2545, #2546, #2548, #2550, #2551 · override: `cr-out-of-band` on all 24 (with `cr-disposition:cr-auto-review-disabled`)
 

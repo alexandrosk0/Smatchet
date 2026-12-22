@@ -28,8 +28,11 @@
   2. Done (#2359): the grid's result apply is `AppController::ApplyGridFieldCatalogResult`, and
      `AppControllerFieldCatalog.posix.test.cpp` tests clear, then a failed result for FOO, then FOO's
      snapshot restored.
-  3. Add a snapshot-load seam, for example a `FieldCatalogCache` loader hook that tests can override, so a
-     test can apply a catalog during the unlocked load and assert the restore and banner skip it.
+  3. Done 2026-12-22, no seam needed: the snapshot read runs on a queue now, so `AppControllerFieldCatalog.posix.test.cpp`
+     applies a live catalog after the failure queued its restore and before the restore lands. The live catalog stays
+     and the banner is decided on it; dropping the "still empty" check in `FinishCatalogError` makes the test fail.
+
+  Left: action 1, the TSan rig.
 
   Status: open
-  Last-reviewed: 2026-10-21
+  Last-reviewed: 2026-12-22
