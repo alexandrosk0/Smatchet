@@ -192,3 +192,49 @@ TEST_CASE("PurgeLocalAttachmentCache removes every downloaded copy of the curren
     smatchet::attachments::LocalAttachment hit;
     CHECK_FALSE(cache->Lookup("Jira@a.atlassian.net#aaaaaaaaaaaa", "https://a.atlassian.net/1", hit));
 }
+
+// ---------------------------------------------------------------------------
+// The host allowlist in front of the authenticated download.
+// ---------------------------------------------------------------------------
+namespace {
+
+const char* const kHostRefused = "Attachment host is not allowlisted.";
+// What a URL that passed the host check reports here: no API token is configured, so nothing is ever sent.
+const char* const kHostAccepted = "Missing Jira credentials/domain.";
+
+// The error `url` ends with on both ways to a download: the in-app preview and the system viewer.
+void CheckAttachmentHost(const std::string& url, const std::string& expected) {
+    CAPTURE(url);
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.Domain = "acme.atlassian.net";
+    cfg.ApiToken.clear();
+    ConfigManager::Save(cfg);
+    ConfigManager::InvalidateCache();
+    REQUIRE(ConfigManager::Load().ApiToken.empty());
+
+    FakeAttachmentAppUpdateDeps deps;
+    deps.HostImpl.AttachmentPreview = [](const std::string&, const std::string&, const std::string&,
+                                         const std::string&) { return true; };
+    AttachmentAppUpdateService svc(deps);
+    std::string previewError;
+    CHECK_FALSE(svc.DownloadAttachmentForPreview(url, "a.png", "image/png", &previewError));
+    CHECK(previewError == expected);
+    std::string viewerError;
+    CHECK_FALSE(svc.OpenAttachmentInSystemViewer(url, "a.png", "image/png", &viewerError, nullptr));
+    CHECK(viewerError == expected);
+}
+
+} // namespace
+
+TEST_CASE("an attachment is downloaded only from the configured Jira site or Atlassian's media host") {
+    smatchet_tests::TestEnvGuard env;
+    CheckAttachmentHost("https://acme.atlassian.net/rest/api/3/attachment/content/1", kHostAccepted);
+    CheckAttachmentHost("https://ACME.atlassian.net:443/a.png?x=a@b", kHostAccepted);
+    CheckAttachmentHost("https://media.acme.atlassian.net/a.png", kHostAccepted);
+    CheckAttachmentHost("https://api.media.atlassian.com/file/1/binary", kHostAccepted);
+
+    CheckAttachmentHost("https://evil.example/a.png", kHostRefused);
+    CheckAttachmentHost("https://acme.atlassian.net.evil.example/a.png", kHostRefused);
+    CheckAttachmentHost("https://evilacme.atlassian.net/a.png", kHostRefused);
+    CheckAttachmentHost("https://evil.example/@acme.atlassian.net/a.png", kHostRefused);
+}
