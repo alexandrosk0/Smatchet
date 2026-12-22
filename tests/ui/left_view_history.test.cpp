@@ -18,8 +18,6 @@
 #include <cstring>
 #include <string>
 
-extern UiDrawSession g_ui;
-
 namespace {
 
 const char* const kWindowTitle = "Issues That Left Views###LeftViewHistory";

@@ -57,11 +57,6 @@
 
 #include <cstdlib>
 
-// g_ui — the shared bag of UI-thread state. The active-project grid reads its
-// requestActiveProjectFocus latch to bring the docked window forward, exactly
-// like the Windows menu does.
-extern UiDrawSession g_ui;
-
 namespace {
 
 // Yield frames until predicate returns true or the frame budget is exhausted.

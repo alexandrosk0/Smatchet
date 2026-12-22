@@ -26,8 +26,6 @@
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
-extern UiDrawSession g_ui;
-
 namespace {
 
 template <typename Pred> bool YieldUntil(ImGuiTestContext* ctx, Pred pred, int maxFrames = 300) {

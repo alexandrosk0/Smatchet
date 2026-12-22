@@ -34,8 +34,6 @@
 #include <nlohmann/json.hpp>
 #include <string>
 
-extern UiDrawSession g_ui;
-
 namespace {
 
 const char* const kDisplaySection = "appearance.display";

@@ -31,8 +31,6 @@
 #include <utility>
 #include <vector>
 
-extern UiDrawSession g_ui;
-
 // Ui/AnnotateAnalysisUi.cpp: the live window's annotate state. Constructing a SmatchetUI points it at the new window's
 // state and destroying one nulls it.
 extern AnnotateAnalysisUi::AnnotateState* s_stateInstance;

@@ -64,8 +64,6 @@
 #include <string>
 #include <vector>
 
-extern UiDrawSession g_ui;
-
 namespace {
 
 // Pump the test engine up to maxFrames, returning true as soon as pred() holds (false on timeout)

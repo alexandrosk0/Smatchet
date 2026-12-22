@@ -54,8 +54,6 @@
 
 #include <nlohmann/json.hpp> // Command.h is json_fwd now; this TU constructs nlohmann::json::object()
 
-extern UiDrawSession g_ui;
-
 namespace {
 
 // Sentinel command names — unique enough that no real command collides, and a

@@ -60,9 +60,6 @@
 #include <memory>
 #include <string>
 
-// g_ui — the shared bag of UI-thread visibility flags / modal trigger state.
-extern UiDrawSession g_ui;
-
 namespace {
 
 // Yield frames until predicate returns true or the frame budget is exhausted.

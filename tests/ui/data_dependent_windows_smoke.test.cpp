@@ -123,11 +123,6 @@
 #include <string>
 #include <vector>
 
-// g_ui — the shared bag of UI-thread visibility flags. ViewToggleCommands.cpp
-// flips these same fields to open/close panels; we set them directly here to
-// avoid threading a command dispatch through the test.
-extern UiDrawSession g_ui;
-
 namespace {
 
 // Yield frames until predicate returns true or the frame budget is exhausted.

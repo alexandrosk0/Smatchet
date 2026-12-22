@@ -39,10 +39,6 @@
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
-// g_ui — the shared bag of UI-thread visibility flags, flipped by
-// ViewToggleCommands.cpp for the same windows the Windows menu opens.
-extern UiDrawSession g_ui;
-
 namespace {
 
 const char* const kLogWindow = "Log";

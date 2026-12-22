@@ -46,11 +46,6 @@
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
-// g_ui — the shared bag of UI-thread visibility flags (see the pilot file for
-// the rationale). We set showPreferences / requestPreferencesFocus directly,
-// exactly as the Windows menu / view.toggle command does.
-extern UiDrawSession g_ui;
-
 namespace {
 
 template <typename Pred> bool YieldUntil(ImGuiTestContext* ctx, Pred pred, int maxFrames = 300) {

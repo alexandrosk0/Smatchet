@@ -78,10 +78,6 @@
 #include <string>
 #include <vector>
 
-// g_ui — the shared bag of UI-thread state. Set showPreferences /
-// requestPreferencesFocus directly, exactly as the Windows menu does.
-extern UiDrawSession g_ui;
-
 namespace {
 
 template <typename Pred> bool YieldUntil(ImGuiTestContext* ctx, Pred pred, int maxFrames = 300) {

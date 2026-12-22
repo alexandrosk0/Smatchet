@@ -58,8 +58,6 @@
 #include <utility>
 #include <vector>
 
-extern UiDrawSession g_ui;
-
 // Seams in Ui/AnnotateAnalysisUi_Preferences.cpp (SMATCHET_BUILD_UI_TESTS only).
 extern "C" void SmatchetUiTestDrawAnnotatePathRemaps();
 extern "C" void SmatchetUiTestAnnotateRemapsBegin();

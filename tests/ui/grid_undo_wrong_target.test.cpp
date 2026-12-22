@@ -31,8 +31,6 @@
 #include <string>
 #include <vector>
 
-extern UiDrawSession g_ui;
-
 namespace {
 
 constexpr std::size_t kUndoFixtureRows = 60;
