@@ -21,7 +21,7 @@ Coverage: **133 PRs as 133 units — 94 reviewed (60 with findings, 34 clean), 3
 
 > **Young-slice caveat.** The range spans merges 0 to 15 days old, so nearly every introduced line is alive.
 
-> **Single-pass caveat.** A repeat review of one chunk found one of four known problems, so a clean result here means one careful read, not proof of absence.
+**Single-pass caveat.** A repeat review of one chunk found one of four known problems, so a clean result here means one careful read, not proof of absence.
 
 **Severity note.** The CRITICAL findings are all file work on the UI thread, which the review checklist fixes at CRITICAL. In practice they need a slow disk or a large file to be noticed, so their Issues are P2.
 
