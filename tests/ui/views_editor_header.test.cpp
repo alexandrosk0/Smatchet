@@ -1295,7 +1295,7 @@ void RegisterEditorTabs(ImGuiTestEngine* engine) {
     };
 }
 
-// Today's behaviour: dragging the splitter changes the width on screen and saves nothing.
+// The sidebar's width is the user's: dragging the splitter saves it for the next launch.
 void CheckSidebarSplitter(ImGuiTestContext* ctx, AppController* app) {
     ViewsDashboardStateGuard guard;
     g_ui.cfg.UiMode = UiMode::Desktop;
@@ -1310,13 +1310,13 @@ void CheckSidebarSplitter(ImGuiTestContext* ctx, AppController* app) {
     const float dragged = g_ui.cfg.ViewsSidebarWidth;
     IM_CHECK_LT_NO_RET(dragged, shown - 5.0f);
     IM_CHECK_NO_RET(
-        !WaitWallClock(ctx, [&] { return ImFabs(ConfigManager::LoadSaved().ViewsSidebarWidth - dragged) < 0.5f; }));
+        WaitWallClock(ctx, [&] { return ImFabs(ConfigManager::LoadSaved().ViewsSidebarWidth - dragged) < 0.5f; }));
     g_ui.cfg.ViewsSidebarWidth = before;
     ConfigManager::Update([before](TrackerConfig& c) { c.ViewsSidebarWidth = before; });
 }
 
 void RegisterSidebarSplitter(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "ViewsEditorHeader", "SidebarSplitter_DragIsNotSaved");
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "ViewsEditorHeader", "SidebarSplitter_DragIsSaved");
     t->TestFunc = [](ImGuiTestContext* ctx) {
         AppController* app = SmatchetActiveUiTestAppController();
         if (app == nullptr) {

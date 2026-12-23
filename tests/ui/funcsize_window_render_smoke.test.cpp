@@ -346,7 +346,7 @@ void RegisterLuaSuggestionKeys(ImGuiTestEngine* engine) {
 }
 
 void RegisterLuaSuggestionEscape(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "LuaConsole", "Autocomplete_EscClosesThePopup");
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "LuaConsole", "Autocomplete_EscStaysShutForTheWord");
     t->TestFunc = [](ImGuiTestContext* ctx) {
         WithLuaEditor(ctx, [ctx] {
             TypeLuaWord(ctx, "to");
@@ -354,25 +354,30 @@ void RegisterLuaSuggestionEscape(ImGuiTestEngine* engine) {
             ctx->KeyPress(ImGuiKey_Escape);
             ctx->Yield(2);
             IM_CHECK_NO_RET(LuaSuggestionRows() == nullptr);
-            IM_CHECK_NO_RET(!LuaEditorFocused()); // today Esc also takes the keyboard out of the editor
-            const ImRect box = LuaEditorWindow()->InnerRect;
-            ctx->MouseMoveToPos(ImVec2(box.GetCenter().x, box.Max.y - 10.0f));
-            ctx->MouseClick();
-            ctx->KeyPress(ImGuiKey_End);
+            IM_CHECK_NO_RET(LuaEditorFocused()); // Esc closes the list only: the user is still typing
             ctx->KeyChars("s");
-            // Leaving the editor forgets the Esc, so today more letters of the same word open the popup again.
-            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return LuaSuggestionRows() != nullptr; }));
-            IM_CHECK_STR_EQ_NO_RET(LuaEditorText(ctx).c_str(), "tos");
+            const double until = ImGui::GetTime() + 0.5; // well past the popup's typing delay (0.15 s)
+            bool reopened = false;
+            while (ImGui::GetTime() < until) {
+                ctx->Yield();
+                reopened = reopened || LuaSuggestionRows() != nullptr;
+            }
+            IM_CHECK_NO_RET(!reopened);
+            IM_CHECK_STR_EQ_NO_RET(LuaEditorText(ctx).c_str(), "tos"); // the letter went to the end of that word
             ctx->KeyPress(ImGuiKey_End);
 
-            // The next word opens it too.
+            // The next word opens it again, and Ctrl+Space opens it on an empty word.
             for (const char* c : {" ", "p", "a", "i"}) {
                 ctx->KeyChars(c); // a frame each: the popup has to see the first word end
                 ctx->Yield();
             }
             IM_CHECK_NO_RET(YieldUntil(ctx, [] { return LuaSuggestionRows() != nullptr; }));
-            ctx->KeyPress(ImGuiKey_Tab); // Esc would leave the editor again
+            ctx->KeyPress(ImGuiKey_Escape);
+            ctx->KeyChars(" ");
             ctx->Yield(2);
+            IM_CHECK_NO_RET(LuaSuggestionRows() == nullptr);
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Space);
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return LuaSuggestionRows() != nullptr; }, 30));
         });
     };
 }

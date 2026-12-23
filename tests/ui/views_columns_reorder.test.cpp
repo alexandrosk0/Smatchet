@@ -129,9 +129,10 @@ void RegisterOneVariant(ImGuiTestEngine* engine, const char* name, ColumnsReorde
     };
 }
 
-// Alt+Up / Alt+Down on the clicked row: today Alt+Up moves it one place and Alt+Down carries it to the end.
+// Alt+Up / Alt+Down on the clicked row: one press moves it one place, the selection goes with it, and it stops at
+// both ends.
 void RegisterAltArrows(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "Views", "ColumnsReorder_AltArrows");
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "Views", "ColumnsReorder_AltArrowsMoveOneRow");
     t->UserData = &g_state_keys;
     t->GuiFunc = [](ImGuiTestContext*) {
         ImGui::SetNextWindowSize(ImVec2(420, 180), ImGuiCond_Appearing);
@@ -152,6 +153,7 @@ void RegisterAltArrows(ImGuiTestEngine* engine) {
         };
         ctx->ItemClick("$$0/id");
         press(ImGuiKey_UpArrow, {"id", "summary", "status"}, 0); // already first
+        press(ImGuiKey_DownArrow, {"summary", "id", "status"}, 1);
         press(ImGuiKey_DownArrow, {"summary", "status", "id"}, 2);
         press(ImGuiKey_DownArrow, {"summary", "status", "id"}, 2); // already last
         press(ImGuiKey_UpArrow, {"summary", "id", "status"}, 1);
