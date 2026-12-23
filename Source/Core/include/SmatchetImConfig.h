@@ -14,6 +14,10 @@
 // here so test-engine TUs (which compile through IMGUI_USER_CONFIG) see it too.
 #define IMGUI_USE_WCHAR32 1
 
+// Leaves out ImGui's own Platform_OpenInShellFn (ShellExecuteA / system()), so an ImGui helper such as
+// TextLinkOpenURL cannot open a link around the scheme policy: every link goes through ExternalUrlOpen::Open.
+#define IMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS
+
 // ImGui Test Engine bucket-E hookup. Only enabled when the CMake gate
 // SMATCHET_BUILD_UI_TESTS is ON. Default builds (ninja-iter-msvc, ninja-debug-msvc,
 // ninja-publish-msvc) leave this OFF — production exe carries zero test surface.
