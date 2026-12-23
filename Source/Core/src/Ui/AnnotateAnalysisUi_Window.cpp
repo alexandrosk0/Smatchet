@@ -1108,7 +1108,7 @@ void DrawAnnotateAssignModal(AnnotateDrawCtx& ctx) {
     }
     CloseOnEsc(s_assignDialog);
     const TrackerConnectivityBannerForUi jiraBanner = app.GetTrackerConnectivityBannerForUi(nullptr);
-    const TrackerConfig cfg = ConfigManager::Load();
+    const TrackerConfig& cfg = g_ui.cfg; // the session's copy: this runs every frame, so no disk read here
     ImGui::TextUnformatted(State().assignTitle.c_str());
     ImGui::Separator();
     if (cfg.ReadOnlyMode) {

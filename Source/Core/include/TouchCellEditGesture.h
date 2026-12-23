@@ -35,6 +35,18 @@ constexpr bool kMobileTouchBuild = true;
 constexpr bool kMobileTouchBuild = false;
 #endif
 
+// The value the editors branch on: the constant above, except in a UI-test build, where a desktop run can switch the
+// touch rules on (tests/ui/duration_inline_edit_commit.test.cpp, group TouchCellEditor). UI thread only.
+#if defined(SMATCHET_BUILD_UI_TESTS)
+inline bool& TouchRulesForTests() {
+    static bool on = false;
+    return on;
+}
+inline bool TouchBuild() { return kMobileTouchBuild || TouchRulesForTests(); }
+#else
+constexpr bool TouchBuild() { return kMobileTouchBuild; }
+#endif
+
 // Long-press hold threshold to open a cell editor on the touch build (seconds). A quick tap selects
 // the cell / scrolls the grid; a stationary hold past this opens the editor (the standard Android
 // disambiguator, since touch has no double-click).
@@ -48,7 +60,7 @@ constexpr float kCellLongPressOpenSeconds = 0.5f;
 //                           (an empty cell that opens on a single click). Ignored on the touch build,
 //                           where long-press is the sole open gesture.
 inline bool ShouldOpenCellEditorOnGesture(bool cellSelectableClicked, bool openOnClick) {
-    if (kMobileTouchBuild) {
+    if (TouchBuild()) {
         // IsItemHovered() refers to the cell Selectable drawn immediately before this call.
         const ImGuiIO& io = ImGui::GetIO();
         // keyboard-equivalent: native(the drag test only tells scroll from long-press)

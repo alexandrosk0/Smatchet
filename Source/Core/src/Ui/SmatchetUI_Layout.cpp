@@ -409,9 +409,11 @@ void DrainUiDrawSessionFuturesBeforeAppTeardown(AppController& app) {
     DrainFutureJoinQuiet(d.appUpdateFuture);
     d.appUpdateCheckInFlight = false;
 
-    // The grid search box's user search and id lookup run on workers that read the app's tracker.
-    DrainFutureJoinQuiet(d.gridSearchAcp.jqlAcpUserSearchFuture);
-    DrainFutureJoinQuiet(d.gridSearchAcp.jqlIdResolveFuture);
+    // The query boxes' user search and id lookup run on workers that read the app's tracker.
+    for (JqlEditorState* box : {&d.gridSearchAcp, &d.viewJqlEditor}) {
+        DrainFutureJoinQuiet(box->jqlAcpUserSearchFuture);
+        DrainFutureJoinQuiet(box->jqlIdResolveFuture);
+    }
 
     DrainFutureJoinQuiet(d.fieldCatalogFuture);
     d.fieldCatalogLoading = false;

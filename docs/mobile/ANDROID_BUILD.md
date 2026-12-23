@@ -433,7 +433,7 @@ Build with the arm64 ABI present (full both-ABI build, or `-Pandroid.injected.bu
 ### Existing job — `mobile-android-ndk` (blocking)
 
 - **Name:** `Mobile — Android NDK arm64-v8a (.so configure+link)`
-- **Runner:** `ubuntu-latest` · **timeout:** 45 min · **permissions:** `contents: read`
+- **Runner:** `ubuntu-26.04` · **timeout:** 45 min · **permissions:** `contents: read`
 - **Gating:** `needs: changes` and runs only when `needs.changes.outputs.code == 'true'`. The change-detector treats `*.md`, `docs/*`, `agents/*`, etc. as docs-class (no build); a `Source/Mobile/**` change hits the catch-all and sets `code=true`, so this job runs. (An empty/failed diff defaults `code=true`, fail-safe.)
 - **Blocking:** a branch-protection required context on `develop` + poller-blocked under block-on-any-red (see § Mobile CI jobs below).
 
@@ -478,7 +478,7 @@ Three jobs now cover the Android target — all **blocking** since the all-gates
 
 - **`mobile-android-ndk`** — configure + link of the `arm64-v8a` `SmatchetMobile` `.so` (validates Slice-1 TLS backend); stops at link.
 - **`mobile-android-apk`** — `./gradlew assembleDebug -Pandroid.injected.build.abi=arm64-v8a`; packages the release-ABI APK (`needs: mobile-android-ndk`, restores its OpenSSL/_deps cache).
-- **`mobile-emulator-smoke`** (`mobile-emulator-smoke.yml`) — `assembleDebug` for `x86_64`, boots an x86_64 emulator (`reactivecircus/android-emulator-runner`), installs the APK, and asserts the native shell reaches its first-frame marker (`.github/scripts/mobile-emulator-smoke.sh`) — the only job that runs the app, not just builds it.
+- **`mobile-emulator-smoke`** (`mobile-emulator-smoke.yml`) — `assembleDebug` for `x86_64`, boots an x86_64 emulator (`reactivecircus/android-emulator-runner`), installs the APK, and asserts the native shell reaches its first-frame marker and then lives through a turn to landscape and back (`.github/scripts/mobile-emulator-smoke.sh`) — the only job that runs the app, not just builds it.
 
 ---
 

@@ -396,6 +396,24 @@ cmd_list() {
     [ "$any" -eq 1 ] || echo "No worktrees."
 }
 
+# refuse_stranded_rows <worktree> — die when it holds merge-snapshot rows develop lacks, or when that
+# cannot be told (a half-written row, no jq, no readable ledger on develop). They
+# record a merge's gate state at the time and cannot be rebuilt, and --force would drop them.
+refuse_stranded_rows() {
+    local script rows rc=0
+    script="$(layer_of "$REPO_ROOT")/agents/scripts/core/merge-snapshot-holes.sh"
+    # A layer pin older than the check has no such mode.
+    { [ -d "$1" ] && grep -q -- '--stranded)' "$script" 2>/dev/null; } || return 0
+    [ "${SMATCHET_DROP_STRANDED_ROWS:-0}" != 1 ] || return 0
+    rows="$(bash "$script" --stranded "$1")" || rc=$?
+    case "$rc" in
+        0) ;;
+        3) printf '%s\n' "$rows" >&2
+           die "$1 holds the only copy of these merge-snapshot rows. Commit them to develop's ledger first, or set SMATCHET_DROP_STRANDED_ROWS=1 to lose them." ;;
+        *) die "could not tell whether $1 holds unsaved merge-snapshot rows (exit $rc; reason above). Look at its docs/self-improvement/merge-snapshots.jsonl, then set SMATCHET_DROP_STRANDED_ROWS=1 to remove it anyway." ;;
+    esac
+}
+
 cmd_rm() {
     [ -n "$SLUG" ] || die "rm requires a <slug>: worktree.sh rm <slug>"
     local path branch_name flag
@@ -405,6 +423,7 @@ cmd_rm() {
         assert_safe_slug "$SLUG"
         path="$TREES_ROOT/$SLUG"
     fi
+    refuse_stranded_rows "$path"
     if [ "$FORCE" -eq 1 ]; then
         git -C "$REPO_ROOT" worktree remove --force "$path" || die "worktree remove failed"
     else

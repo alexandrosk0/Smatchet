@@ -118,7 +118,7 @@ void RegisterLiveHostProbeVariant(ImGuiTestEngine* engine) {
         const bool preSide = NodeIsDockedNonOrphan(kPrimarySideBar); // 0x04 Assistant
 
         if (!preCentral && !preViews && !preSide) {
-            ctx->LogInfo("skip: no canonical node realized pre-reset — headless/non-default host layout");
+            ctx->LogInfo("SKIP: no canonical node realized pre-reset — headless/non-default host layout");
             return;
         }
 

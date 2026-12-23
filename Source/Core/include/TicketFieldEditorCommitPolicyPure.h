@@ -81,7 +81,7 @@ inline bool ShouldEndInlineEdit(bool escapePressed, bool explicitSubmit, bool de
 // selects the cell / scrolls; a stationary hold past longPressThresholdSeconds over the cell opens
 // the editor; a hold that drifts past the drag threshold is a scroll, not an edit-open. Split out
 // here so the gesture rule is unit-tested rather than re-derived in the ImGui glue — the caller
-// (TicketFieldEditor.cpp, only when kMobileInlineEditBuild) feeds ImGui state in:
+// (TicketFieldEditor.cpp, only when SmatchetTouchEdit::TouchBuild()) feeds ImGui state in:
 //   cellHovered  - ImGui::IsItemHovered() for the cell Selectable drawn immediately before.
 //   primaryDown  - io.MouseDown[0] (the touch contact, mapped to the primary button on Android).
 //   heldSeconds  - io.MouseDownDuration[0], ImGui's own per-frame hold timer (no custom clock).
