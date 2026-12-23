@@ -168,6 +168,31 @@ TEST_CASE("FieldEditPipelineService::CommitOrQueue saves a regular edit online a
     CHECK(rig.fieldDeps.Enqueued.empty());
 }
 
+TEST_CASE("FieldEditPipelineService::CommitOrQueue sends an online assignee edit without re-reading the issue") {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    rig.editMetaDeps.Fake()->SetDefaultIssueEditMetaSuccess({{"assignee", true}});
+    TrackerField assignee;
+    assignee.Id = "assignee";
+    assignee.Name = "Assignee";
+    CachedTicket server; // someone added Bob after the pane last synced
+    server.id = "ABC-1";
+    server.fieldValues["assignee"] = "alice, bob";
+    rig.fieldDeps.Fake()->SetFetchIssuesForKeysResult(true, {server});
+
+    SUBCASE("a single-person field, as on Jira, needs no re-read") { assignee.Family = TrackerFieldFamily::UserSingle; }
+    SUBCASE("current gap: a several-people field overwrites Bob unseen") {
+        assignee.Family = TrackerFieldFamily::UserMulti;
+    }
+    FieldEditCommitRequest request = MakeCommit(assignee, {"carol"}, kOnline);
+    request.OriginalValue = "alice";
+
+    const FieldEditCommitOutcome o = rig.CommitAndApply(request);
+    CHECK(o.Kind == FieldEditCommitKind::SavedOnline);
+    CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 1);
+    CHECK(rig.fieldDeps.Fake()->FetchIssuesForKeysCallCount() == 0);
+}
+
 TEST_CASE("FieldEditPipelineService::CommitOrQueue reports an edit editmeta denies and never queues it") {
     OfflineQueueTestEnvGuard env;
     Rig rig;
