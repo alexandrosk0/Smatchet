@@ -8,10 +8,10 @@
 #include "McpServerStatus.h"
 #include "PluginHost.h"
 #include "McpServerInfoTextPure.h"
-#include "SmatchetDockNodeIds.h"
 #include "SmatchetUiSession.h"
 #include "SmatchetWindowExpand.h"
 #include "Ui/GestureKeys.h"
+#include "Ui/SmatchetToolWindowLayout.h"
 
 #include "imgui.h"
 #include "SmatchetLocalizedImGui.h"
@@ -73,86 +73,15 @@ void SaveMcpWindowLayoutDebounced(UiDrawSession& d) {
     ConfigManager::Save(d.cfg);
 }
 
-// SMATCHET_DEVIATION(rule=duplication; reason=window clamp/save/prepare helpers twin the Lua console's; debt 2026-10-01-dock-window-layout-repair-helpers; owner=ui-host; revisit=2027-03-31)
-ImVec2 ClampMcpWindowPos(const ImVec2& pos, const ImVec2& size) {
-    const ImGuiViewport* vp = ImGui::GetMainViewport();
-    if (!vp) {
-        return pos;
-    }
-    const float maxX = (std::max)(vp->WorkPos.x, vp->WorkPos.x + vp->WorkSize.x - size.x);
-    const float maxY = (std::max)(vp->WorkPos.y, vp->WorkPos.y + vp->WorkSize.y - size.y);
-    return ImVec2((std::max)(vp->WorkPos.x, (std::min)(pos.x, maxX)),
-                  (std::max)(vp->WorkPos.y, (std::min)(pos.y, maxY)));
-}
-
-void PrepareMcpWindowLayout(UiDrawSession& d) {
-    // 0 when the bottom panel no longer exists — see EnsureDockSlotAlive. Docking to it then
-    // would mint an orphan node instead of failing, so the write is skipped and the window
-    // stays visibly floating.
-    const ImGuiID slot = SmatchetDockNodeIds::EnsureDockSlotAlive(SmatchetDockNodeIds::kBottomPanel);
-    const bool docked = slot != 0;
-    // The pending entry is only consumed when there is a live slot to honour it; on a dead slot
-    // it is left in place so the redock still fires once the node comes back. Same policy as
-    // PrepareLuaWindowLayout and repairTopLevelWindow — all three latches agree.
-    const bool requested = d.pendingReDockWindows.count("mcp") > 0 || d.layoutForceDefaultsFrames > 0;
-    if (docked) {
-        if (requested) {
-            d.pendingReDockWindows.erase("mcp");
-            ImGui::SetNextWindowDockID(slot, ImGuiCond_Always);
-        } else if (!ImGui::IsMouseDown(0) && !ImGui::IsMouseReleased(0)) {
-            ImGui::SetNextWindowDockID(slot, ImGuiCond_FirstUseEver);
-        }
-    }
-    // The forced dock owns the geometry; an Always pos write alongside it sets PosUndock and
-    // cancels the dock outright (taking the node with it if this was its last tab). Only the
-    // floating fallback may force a rect.
-    const bool forceRect = requested && !docked;
-    // Structural twin of PrepareLuaWindowLayout's default-rect/clamp block; see the note above
-    // ClampMcpWindowPos for why unifying the two would couple independent subsystems.
-    // SMATCHET_DEVIATION(rule=duplication; reason=twin of PrepareLuaWindowLayout; debt 2026-10-01-dock-window-layout-repair-helpers; owner=ui-host; revisit=2027-03-31)
-    const ImGuiViewport* vp = ImGui::GetMainViewport();
-    if (!vp) {
-        ImGui::SetNextWindowSize(ImVec2(480.0f, 520.0f), ImGuiCond_FirstUseEver);
-        return;
-    }
-    const ImVec2 size((std::min)(520.0f, (std::max)(420.0f, vp->WorkSize.x * 0.34f)),
-                      (std::min)(640.0f, (std::max)(420.0f, vp->WorkSize.y * 0.70f)));
-    const ImVec2 pos(vp->WorkPos.x + vp->WorkSize.x - size.x - 24.0f, vp->WorkPos.y + 48.0f);
-    const ImGuiCond cond = forceRect ? ImGuiCond_Always : ImGuiCond_FirstUseEver;
-    ImGui::SetNextWindowPos(ClampMcpWindowPos(pos, size), cond);
-    ImGui::SetNextWindowSize(size, cond);
-}
-
-void RepairMcpWindowLayout(UiDrawSession& d) {
-    // An expanded window is deliberately undocked and is pinned to the work area every
-    // frame by SmatchetWindowExpand::BeginWindow. Without the second test the branch below
-    // reads "undocked" as "broken": it arms the re-dock latch to fire after the minimize
-    // and force-writes pos/size against that pin. Same guard as RepairLuaWindowLayout.
-    if (ImGui::IsWindowDocked() || SmatchetWindowExpand::IsCurrentWindowExpanded(d)) {
-        return;
-    }
-    if (!ImGui::IsMouseDown(0) && !ImGui::IsMouseReleased(0)) {
-        d.pendingReDockWindows.insert("mcp");
-    }
-    const ImGuiViewport* vp = ImGui::GetMainViewport();
-    if (!vp) {
-        return;
-    }
-    ImVec2 size = ImGui::GetWindowSize();
-    const ImVec2 pos = ImGui::GetWindowPos();
-    const bool bad = size.x < 360.0f || size.y < 320.0f || pos.x > vp->WorkPos.x + vp->WorkSize.x - 96.0f ||
-                     pos.y > vp->WorkPos.y + vp->WorkSize.y - 72.0f || pos.x + size.x < vp->WorkPos.x + 96.0f ||
-                     pos.y + size.y < vp->WorkPos.y + 72.0f || d.layoutForceDefaultsFrames > 0;
-    if (!bad) {
-        return;
-    }
-    size.x = (std::min)((std::max)(size.x, 420.0f), vp->WorkSize.x * 0.92f);
-    size.y = (std::min)((std::max)(size.y, 420.0f), vp->WorkSize.y * 0.88f);
-    ImGui::SetWindowPos(
-        ClampMcpWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x - size.x - 24.0f, vp->WorkPos.y + 48.0f), size),
-        ImGuiCond_Always);
-    ImGui::SetWindowSize(size, ImGuiCond_Always);
-}
+const SmatchetToolWindowLayout::Spec kMcpWindow = {
+    "mcp",                  // LayoutKey
+    ImVec2(0.34f, 0.70f),   // ViewportShare
+    ImVec2(420.0f, 420.0f), // MinSize
+    ImVec2(520.0f, 640.0f), // MaxSize
+    ImVec2(480.0f, 520.0f), // NoViewportSize
+    ImVec2(360.0f, 320.0f), // RepairBelow
+    true,                   // FollowsLayoutReset
+};
 
 } // namespace
 
@@ -272,7 +201,7 @@ void SmatchetDrawMcpServerWindow(const AppController& app, UiDrawSession& d) {
         return;
     }
 
-    PrepareMcpWindowLayout(d);
+    SmatchetToolWindowLayout::Prepare(d, kMcpWindow);
 
     if (d.requestMcpServerFocus) {
         ImGui::SetNextWindowFocus();
@@ -281,7 +210,7 @@ void SmatchetDrawMcpServerWindow(const AppController& app, UiDrawSession& d) {
                                                      d.requestMcpServerFocus)) {
         return;
     }
-    RepairMcpWindowLayout(d);
+    SmatchetToolWindowLayout::Repair(d, kMcpWindow);
 
     SmatchetDrawMcpServerPanel(app, d.cfg, d);
 
