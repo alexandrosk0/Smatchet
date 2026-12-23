@@ -428,6 +428,42 @@ Move the two calls into a small Core helper that takes the configured level stri
 
 Applied 2026-12-04. The two calls moved into `AppController::InitializeAtConfiguredLogLevel(cfg, dbPath, backendType)` (`Source/Core/src/AppController_Init.cpp`), which applies `cfg.LogMinLevel` to the Logger and then calls `Initialize`. It is an `AppController` member, so it adds no `AppController.h` includer. `StandaloneAppBootstrap::InitAppAndPlugins`, which both standalone entry paths (the GUI `main` and the CLI `standalone::Initialize`) go through, now calls it. The Unreal host (`SmatchetImGuiHost`) and Android keep calling `Initialize` directly, so their behaviour is unchanged. `Initialize` turned out to run headless in `SmatchetCommandsTests` with a fake backend factory, `OfflineQueueTestEnvGuard` and a temp-dir cache, so no narrower seam was needed. Two doctests in `tests/Core/CacheTraceLogging.posix.test.cpp` write `log_min_level` into the test config and load it through `ConfigManager::Load`. With `trace` and a starting level of Info, a `cache.open: path plan: configured='` line is captured at Trace. With `info` and a stale Trace level, no path plan line is written. Mutation checks: setting the level after `Initialize`, dropping the call, ignoring `cfg.LogMinLevel`, and renaming the `log_min_level` config key each fail the tests. Remaining gap: a bootstrap edited back to a bare `Initialize` call is not caught, because the standalone TU is not linked into a test binary.
 
+# No test runs the keybinding seed migrations together on one load
+
+- **Category**: test
+- **Priority**: P3
+- **Date**: 2026-11-18
+- **Observed on**: PR #2443 (input UX 4.4 action keys), review of its develop merge; PR #2440 (input UX 4.6 gesture keys), review of its develop merge.
+- **Status**: applied
+
+## What happened
+
+Three one-time keybinding seed migrations now run in `ConfigManager_Load.cpp`: `MigrateGridSearchFocusKeybindingV1` (`migrated_grid_search_focus_hotkey_v1`, from #2435) and `MigrateActionKeysV1` (`migrated_action_keys_v1`, `preferences.search.focus` / `view.next` / `view.previous`, from #2443). A third, `MigrateGestureKeybindingsV1` (`migrated_gesture_keys_v1`, the seven `ui.list.*` / `ui.splitter.*` / `view.panel.*` rows, from #2440), runs first: `LoadListFields` calls the gesture seed, then the grid-search seed, then (after the zoom passes) the action-keys seed. `tests/Core/ConfigMigration.test.cpp` tests each on its own. Nothing loads a config that needs all three, so an ordering or flag mix-up between them would not be caught.
+
+## Concrete next action
+
+Add a doctest case to `tests/Core/ConfigMigration.test.cpp`: write a pre-migration config missing all eleven rows, load it, assert each of `grid.search.focus`, `preferences.search.focus`, `view.next`, `view.previous` and the seven gesture rows (`ui.list.move_up`, `ui.list.move_down`, `ui.list.remove`, `ui.splitter.grow`, `ui.splitter.shrink`, `view.panel.grow`, `view.panel.shrink`) appears exactly once and all three flags are set; then Save, Load again, and assert no row was seeded a second time.
+
+Applied 2026-12-22. `ConfigMigration.test.cpp` has a case that loads a configuration with every keybinding seed pending: one load adds each default row that a seed carries once, with all its combos, and rows removed afterwards stay removed on the next load. The case walks `KeybindingsConfig::Defaults()`, so a new default row fails it until a seed adds the row to older configurations.
+
+# No test covers the transitions prune call in `AppController::PruneEditMetaCacheToActiveTickets`
+
+- **Category**: test
+- **Priority**: P3
+- **Date**: 2026-11-28
+- **Observed on**: PR #2537, merged under `tests-out-of-band`; see the 2026-11-28 entry in [`postmortems.md`](../postmortems.md).
+- **Status**: applied
+
+## What happened
+
+#2537 made `AppController::PruneEditMetaCacheToActiveTickets` also call `IssueTransitionsCacheService::PruneLiveToActiveTickets`. The callee has tests in `tests/Core/IssueTransitionsCacheService.test.cpp`. Nothing under `tests/` calls the `AppController` method, so removing the new call would leave the suite green. The authoring host could not build an `AppController` posix test.
+
+## Concrete next action
+
+Add an `AppController` posix test that seeds a live transitions entry for an issue outside the active tickets, calls the prune hook, and asserts the entry is gone while an active issue's entry stays.
+
+Applied 2026-12-22. `AppControllerTransitionsPrune.posix.test.cpp` drives `AppController::PruneEditMetaCacheToActiveTickets` with more live sets than the cap and one issue listed by a pane: only that issue stays live. Removing the `PruneLiveToActiveTickets` call makes the test fail.
+
 # The Whisper Preferences page stats the model files on every frame
 
 - **Category**: debt
@@ -508,41 +544,6 @@ Pick the next PR from the groups above. Delete each bullet as its PR lands, and 
 Status: applied (flipped at archival)
 Last-reviewed: 2026-12-17
 
-# No test runs the keybinding seed migrations together on one load
-
-- **Category**: test
-- **Priority**: P3
-- **Date**: 2026-11-18
-- **Observed on**: PR #2443 (input UX 4.4 action keys), review of its develop merge; PR #2440 (input UX 4.6 gesture keys), review of its develop merge.
-- **Status**: applied
-
-## What happened
-
-Three one-time keybinding seed migrations now run in `ConfigManager_Load.cpp`: `MigrateGridSearchFocusKeybindingV1` (`migrated_grid_search_focus_hotkey_v1`, from #2435) and `MigrateActionKeysV1` (`migrated_action_keys_v1`, `preferences.search.focus` / `view.next` / `view.previous`, from #2443). A third, `MigrateGestureKeybindingsV1` (`migrated_gesture_keys_v1`, the seven `ui.list.*` / `ui.splitter.*` / `view.panel.*` rows, from #2440), runs first: `LoadListFields` calls the gesture seed, then the grid-search seed, then (after the zoom passes) the action-keys seed. `tests/Core/ConfigMigration.test.cpp` tests each on its own. Nothing loads a config that needs all three, so an ordering or flag mix-up between them would not be caught.
-
-## Concrete next action
-
-Add a doctest case to `tests/Core/ConfigMigration.test.cpp`: write a pre-migration config missing all eleven rows, load it, assert each of `grid.search.focus`, `preferences.search.focus`, `view.next`, `view.previous` and the seven gesture rows (`ui.list.move_up`, `ui.list.move_down`, `ui.list.remove`, `ui.splitter.grow`, `ui.splitter.shrink`, `view.panel.grow`, `view.panel.shrink`) appears exactly once and all three flags are set; then Save, Load again, and assert no row was seeded a second time.
-
-Applied 2026-12-22. `ConfigMigration.test.cpp` has a case that loads a configuration with every keybinding seed pending: one load adds each default row that a seed carries once, with all its combos, and rows removed afterwards stay removed on the next load. The case walks `KeybindingsConfig::Defaults()`, so a new default row fails it until a seed adds the row to older configurations.
-
-# No test covers the transitions prune call in `AppController::PruneEditMetaCacheToActiveTickets`
-
-- **Category**: test
-- **Priority**: P3
-- **Date**: 2026-11-28
-- **Observed on**: PR #2537, merged under `tests-out-of-band`; see the 2026-11-28 entry in [`postmortems.md`](../postmortems.md).
-- **Status**: applied
-
-## What happened
-
-#2537 made `AppController::PruneEditMetaCacheToActiveTickets` also call `IssueTransitionsCacheService::PruneLiveToActiveTickets`. The callee has tests in `tests/Core/IssueTransitionsCacheService.test.cpp`. Nothing under `tests/` calls the `AppController` method, so removing the new call would leave the suite green. The authoring host could not build an `AppController` posix test.
-
-## Concrete next action
-
-Add an `AppController` posix test that seeds a live transitions entry for an issue outside the active tickets, calls the prune hook, and asserts the entry is gone while an active issue's entry stays.
-
-Applied 2026-12-22. `AppControllerTransitionsPrune.posix.test.cpp` drives `AppController::PruneEditMetaCacheToActiveTickets` with more live sets than the cap and one issue listed by a pane: only that issue stays live. Removing the `PruneLiveToActiveTickets` call makes the test fail.
 - 2026-11-28 · cache-hardening · [debt] · P2 — An `ambiguous` pending comment is checked against the tracker BEFORE it is claimed, so a failed check by one Smatchet can undo another's live claim
 
 Details:
