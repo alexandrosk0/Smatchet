@@ -258,6 +258,20 @@ So a REST blip in step 2 is reported as `BLOCK: plan CI-proof skipped …`, with
 
 Make step 2 match step 1: drop the `|| true`, and when the `statuses` read fails, print `UNDECIDED\t the commit statuses for "<check>" (<path>) could not be read`, set `undecided=1` and `continue`. Add a fixture to `agent-layer/tests/bats/merge_gates.bats` with a stubbed `gh` whose `check-runs` call returns an empty list and whose `statuses` call fails. Assert rc 2 (undecided), not rc 1.
 
+# P4 path rows: review leftovers (debt)
+
+**Priority:** P3 · **Filed:** 2026-12-11 · **Source:** code review of the p4/p4vc path-row change (INPUT_UX_AUDIT #82/#128)
+
+The Perforce executable rows in Preferences now have Browse, an existence check and a worker-run `p4 -V`. The review's Mediums were fixed (latch cleared on a failed launch or a throwing check; no probe for the unset default; only a file named `p4` is run). Left over:
+
+- **Browse side effects.** The Win32 open-file handler saves the picked folder as `cfg.LastImportDirectory`, so the next attachment picker opens in the Perforce folder; the dialog also opens with no initial folder instead of the current executable's folder.
+- **Verdict vs field.** The verdict line describes the saved value; while the field holds an unsaved edit or a parse error it can disagree. Hide it when the field text differs from the saved value.
+- **`gen` is dead.** No new check starts while one is in flight, so the generation check never discards a result. Drop it, or let a value change start a new check and keep `gen` to discard the stale one.
+- **Probe timeout.** A file named `p4` that hangs still holds "Checking..." (and app exit) for `P4ProcessTimeoutMs` (120 s). A short probe timeout needs a `timeoutMs` parameter on `P4RunCommand` (keeping the single spawn site).
+- **Localization.** "Browse..." and "Checking..." have no catalog entries (neighbouring row labels have none either).
+
+Status: applied (2026-12-22; was: open; the two missing catalog rows wait with the others in `2026-12-11-shortcut-capture-follow-ups`)
+
 # The plan CI-proof parser is hand-copied between the host's pre-push check and the layer's merge gate
 
 - **Category**: tooling
@@ -508,16 +522,27 @@ Pick the next PR from the groups above. Delete each bullet as its PR lands, and 
 Status: applied (flipped at archival)
 Last-reviewed: 2026-12-17
 
-# P4 path rows: review leftovers (debt)
+- 2026-11-28 · cache-hardening · [debt] · P2 — An `ambiguous` pending comment is checked against the tracker BEFORE it is claimed, so a failed check by one Smatchet can undo another's live claim
 
-**Priority:** P3 · **Filed:** 2026-12-11 · **Source:** code review of the p4/p4vc path-row change (INPUT_UX_AUDIT #82/#128)
+Details:
+`PendingActionQueueService::ReplayOne` takes a row read as `sending` over first (SQ-5, `TakeOverPendingActionClaim`),
+but a row read as `ambiguous` still runs the tracker check (`ResolveAmbiguousComment`) before the `ambiguous` to `sending`
+compare-and-set. If that check fails (a transport error), its failure write (`RecordFailure` then `UpdatePendingAction`)
+matches on the row id only. With two Smatchet processes on one cache file:
 
-The Perforce executable rows in Preferences now have Browse, an existence check and a worker-run `p4 -V`. The review's Mediums were fixed (latch cleared on a failed launch or a throwing check; no probe for the unset default; only a file named `p4` is run). Left over:
+1. both load the row as `ambiguous`;
+2. A's check passes, A claims the row and starts sending;
+3. B's check fails and B writes `ambiguous` over A's live claim;
+4. about 30 s later (B's backoff) B checks again, A's slow send has not landed, B's compare-and-set wins and B sends it
+   again.
 
-- **Browse side effects.** The Win32 open-file handler saves the picked folder as `cfg.LastImportDirectory`, so the next attachment picker opens in the Perforce folder; the dialog also opens with no initial folder instead of the current executable's folder.
-- **Verdict vs field.** The verdict line describes the saved value; while the field holds an unsaved edit or a parse error it can disagree. Hide it when the field text differs from the saved value.
-- **`gen` is dead.** No new check starts while one is in flight, so the generation check never discards a result. Drop it, or let a value change start a new check and keep `gen` to discard the stale one.
-- **Probe timeout.** A file named `p4` that hangs still holds "Checking..." (and app exit) for `P4ProcessTimeoutMs` (120 s). A short probe timeout needs a `timeoutMs` parameter on `P4RunCommand` (keeping the single spawn site).
-- **Localization.** "Browse..." and "Checking..." have no catalog entries (neighbouring row labels have none either).
+It needs a transport failure on one side plus a send slower than the 30 s backoff (the tracker timeout goes up to 600 s),
+and it predates SQ-5. Fix: claim `ambiguous` rows first as well (`ambiguous` to `sending`), do the tracker check holding
+the claim, delete the row if the comment is found, and release it back to `ambiguous` when the check fails. That changes
+the order of the offline-first replay for every ambiguous comment, so it needs its own slice and tests (a two-service
+race over one `FakeSyncCache`, as in the SQ-5 take-over test). Until then the Sync leaf invariant says "never twice" only
+for rows read as `sending`.
 
-Status: applied (2026-12-22; was: open; the two missing catalog rows wait with the others in `2026-12-11-shortcut-capture-follow-ups`)
+Found by the SQ-5 code review (cache-hardening plan, `docs/plans/cache-hardening.md`).
+
+Status: applied (2026-12-22; was: open)
