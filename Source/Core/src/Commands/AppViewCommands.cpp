@@ -173,7 +173,7 @@ bool ViewsDashboardOnScreen(const UiDrawSession& d) {
     return d.effectiveUiMode == EffectiveUiMode::Mobile ? d.mobilePage == MobilePage::Views : d.showViewsDashboard;
 }
 
-CommandResult RequestFrames(IMainThreadPoster& app, int UiDrawSession::* latch,
+CommandResult RequestFrames(IMainThreadPoster& app, int UiDrawSession::*latch,
                             bool (*precondition)(const UiDrawSession&), const char* refusal) {
     return RunOnUiThreadAsCommandResult(app, [latch, precondition, refusal]() {
         if (!precondition(g_ui)) {

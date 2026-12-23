@@ -91,7 +91,7 @@ bool WindowIsLive(const char* title) {
 // focus-request flag every frame until the window is live activates the tab
 // (the draw fn consumes the flag in one frame, so we re-arm in the predicate),
 // exactly mirroring how the Windows-menu open path brings a docked panel forward.
-void RunWindowRenderSmoke(ImGuiTestContext* ctx, bool UiDrawSession::* openFlag, bool UiDrawSession::* focusFlag,
+void RunWindowRenderSmoke(ImGuiTestContext* ctx, bool UiDrawSession::*openFlag, bool UiDrawSession::*focusFlag,
                           const char* windowTitle, const char* childItemRef) {
     const AppController* app = SmatchetActiveUiTestAppController();
     if (app == nullptr) {
