@@ -358,6 +358,9 @@ struct JqlEditorState {
     /// stale completion (user typed a new query) is discarded.
     struct JqlUserSearchResult {
         bool Ok = false;
+        /// The box's pane had lost the focus when the search ended: a failure is no answer, and the search is sent
+        /// again.
+        bool PaneLeft = false;
         std::vector<TrackerUser> Users;
         std::string Error;
     };

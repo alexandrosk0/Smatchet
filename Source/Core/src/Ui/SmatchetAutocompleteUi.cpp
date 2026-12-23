@@ -28,6 +28,7 @@
 #include <future>
 #include <string>
 #include <unordered_set>
+#include <utility>
 
 namespace {
 
@@ -620,9 +621,9 @@ void TrackerQueryAcp_TickAccountIdResolve(const IAppUsers& userSearch, const std
     st.jqlIdResolveInFlight = true;
 }
 
-void TrackerQueryAcp_TickDebouncedUserSearch(const IAppUsers& userSearch, JqlEditorState& st,
-                                             const QuerySuggestMeta& meta, TrackerQuerySuggestKind kind,
-                                             bool trackerOffline) {
+void TrackerQueryAcp_TickDebouncedUserSearch(const std::function<PaneUserSearch()>& latchSearch, bool paneFocused,
+                                             JqlEditorState& st, const QuerySuggestMeta& meta,
+                                             TrackerQuerySuggestKind kind, bool trackerOffline) {
     st.jqlAcpPopupMin = ImVec2(); // closed until TrackerQueryAcp_DrawPopup says otherwise this frame
     st.jqlAcpPopupMax = ImVec2();
     st.jqlAcpUserSearchPaused = false;
@@ -662,7 +663,9 @@ void TrackerQueryAcp_TickDebouncedUserSearch(const IAppUsers& userSearch, JqlEdi
         st.jqlAcpUserSearchInFlightId = 0;
         // Drop stale results when the user typed past this request (armed id moved on).
         if (completedId == st.jqlAcpUserSearchArmedId) {
-            if (!result.Ok) {
+            if (!result.Ok && result.PaneLeft) {
+                st.jqlAcpUserSearchFireAt = ImGui::GetTime(); // sent again once the pane has the focus
+            } else if (!result.Ok) {
                 st.jqlAcpAsyncUserError = result.Error;
                 st.jqlAcpAsyncUserItems.clear();
             } else {
@@ -678,7 +681,7 @@ void TrackerQueryAcp_TickDebouncedUserSearch(const IAppUsers& userSearch, JqlEdi
     }
     const SmatchetAutocompleteDetail::AcpUserSearchStep step = SmatchetAutocompleteDetail::ResolveUserSearchStep(
         ImGui::GetTime(), st.jqlAcpUserSearchFireAt, st.jqlAcpUserSearchArmedId != st.jqlAcpUserSearchRequestId,
-        trackerOffline, st.jqlAcpUserSearchInFlightId != 0);
+        trackerOffline || !paneFocused, st.jqlAcpUserSearchInFlightId != 0);
     if (step == SmatchetAutocompleteDetail::AcpUserSearchStep::Drop) {
         st.jqlAcpUserSearchFireAt = 0.0;
     }
@@ -696,16 +699,24 @@ void TrackerQueryAcp_TickDebouncedUserSearch(const IAppUsers& userSearch, JqlEdi
     }
 
     // Dispatch to worker thread via std::async — Jira/Plane user search HTTP must not block
-    // the UI thread (Pillar 2 — finding #3). The captured facet ref aliases the app object,
-    // which outlives any UI frame, so the ref capture is safe; the future is consumed on the
-    // UI thread above.
+    // the UI thread (Pillar 2 — finding #3). The search is latched here, on the UI thread, so the
+    // worker asks the tracker this box belongs to; the future is consumed on the UI thread above.
     const std::string capturedQ = q;
     const uint64_t inFlightId = st.jqlAcpUserSearchArmedId;
     st.jqlAcpUserSearchInFlightId = inFlightId;
     st.jqlAcpUserSearchFireAt = 0.0;
-    st.jqlAcpUserSearchFuture = std::async(std::launch::async, [&userSearch, capturedQ]() {
+    const PaneUserSearch search = latchSearch();
+    st.jqlAcpUserSearchFuture = std::async(std::launch::async, [search, capturedQ]() {
         JqlEditorState::JqlUserSearchResult r;
-        UnpackResult(userSearch.SearchUsersByQuery(capturedQ), r.Ok, r.Users, r.Error);
+        PaneUserSearchOutcome outcome = search(capturedQ);
+        Result<std::vector<TrackerUser>, TrackerError>& found = outcome.Found;
+        r.PaneLeft = outcome.PaneLeft;
+        r.Ok = found.has_value();
+        if (r.Ok) {
+            r.Users = std::move(found.value());
+        } else {
+            r.Error = found.error().Detail;
+        }
         return r;
     });
 }

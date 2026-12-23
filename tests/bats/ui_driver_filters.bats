@@ -413,3 +413,84 @@ L_RUN='RAW="$("$EXE" cmd ui_test.run)"'
     echo "$output"
     [ "$status" -eq 0 ]
 }
+
+# ---------------------------------------------------------------------------
+# test-command-contract.sh: not a bucket-E driver, same profile hazard. A stub
+# exe records what the gate would have launched with.
+# ---------------------------------------------------------------------------
+
+@test "the command-contract gate launches in a throwaway profile, on its own port" {
+    # shellcheck disable=SC2016 # the stub's variables expand when the stub runs
+    printf '%s\n' '#!/usr/bin/env bash' \
+        '{ echo "args=$*"; echo "home=$SMATCHET_USER_DATA"; echo "db=$SMATCHET_DB_PATH"' \
+        '  echo "local=$LOCALAPPDATA"; echo "seed=$(cat "$SMATCHET_USER_DATA/smatchet_config.json")"; } >"$STUB_SEEN"' \
+        "echo '{\"data\":{\"ok\":true},\"ok\":true}'" >"$FIX/stub-exe"
+    chmod +x "$FIX/stub-exe"
+
+    run env -u SMATCHET_UI_TEST_HOME STUB_SEEN="$FIX/seen" SMATCHET_EXE="$FIX/stub-exe" \
+        SMATCHET_USER_DATA="$FIX/real-profile" SMATCHET_TEST_PORT=45123 \
+        bash "$DEV/test-command-contract.sh"
+    echo "$output"
+    [ "$status" -eq 0 ]
+
+    cat "$FIX/seen"
+    local home
+    home="$(sed -n 's/^home=//p' "$FIX/seen")"
+    [ -n "$home" ]
+    [ "$home" != "$FIX/real-profile" ]
+    grep -qF -- '--mcp-port=45123' "$FIX/seen"
+    grep -qxF "db=$home/Smatchet_LocalCache.sqlite" "$FIX/seen"
+    grep -qxF "local=$home" "$FIX/seen"
+    grep -q '^seed=.*"read_only_mode": false' "$FIX/seen"
+    [ ! -e "$home" ]
+}
+
+# _contract_gate_without_python <stdout> — run the gate against a stub exe that
+# prints <stdout>, with resolve_py finding no interpreter.
+_contract_gate_without_python() {
+    printf '%s\n' "$1" >"$FIX/stub-out"
+    # shellcheck disable=SC2016 # the stub's variable expands when the stub runs
+    printf '%s\n' '#!/usr/bin/env bash' 'cat "$STUB_OUT"' >"$FIX/stub-exe"
+    chmod +x "$FIX/stub-exe"
+    run env -u SMATCHET_UI_TEST_HOME STUB_OUT="$FIX/stub-out" SMATCHET_EXE="$FIX/stub-exe" \
+        SMATCHET_RESOLVE_PY_FORCE_NONE=1 bash "$DEV/test-command-contract.sh"
+    echo "$output"
+}
+
+@test "without Python the command-contract gate passes a clean report, compact or indented" {
+    _contract_gate_without_python \
+        '{"command":"scenario.run","data":{"checked":77,"ok":true,"violations":[]},"ok":true}'
+    [ "$status" -eq 0 ]
+
+    _contract_gate_without_python '{
+  "command": "scenario.run",
+  "data": {
+    "checked": 77,
+    "ok": true,
+    "violations": []
+  },
+  "ok": true
+}'
+    [ "$status" -eq 0 ]
+}
+
+@test "without Python the command-contract gate fails violations, a bare envelope and no output" {
+    # The envelope's own ok stays true when the sweep reports violations.
+    _contract_gate_without_python \
+        '{"command":"scenario.run","data":{"ok":false,"violations":[{"command":"x"}]},"ok":true}'
+    [ "$status" -eq 1 ]
+
+    _contract_gate_without_python '{
+  "data": {
+    "ok": false
+  },
+  "ok": true
+}'
+    [ "$status" -eq 1 ]
+
+    _contract_gate_without_python '{"command":"scenario.run","data":{},"ok":true}'
+    [ "$status" -eq 1 ]
+
+    _contract_gate_without_python ''
+    [ "$status" -eq 1 ]
+}

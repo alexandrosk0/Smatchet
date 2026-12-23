@@ -1,12 +1,13 @@
 // AppController::ResyncPanesOffActiveJiraSite (#2446): after the active Jira site switches, every pane context still on
-// the previous Jira site is re-armed to sync again on the new one, so no pane keeps one site's rows while its writes
-// reach the other (the Jira client reads the saved configuration for every request). Panes of another tracker, panes
+// the previous Jira site is re-armed to sync again on the new one, so no pane keeps one site's rows while its field
+// catalog and lookups follow the other. Panes of another tracker, panes
 // already on the active site and (when asked) the focused pane are left alone, and nothing is cleared here: the
 // re-sync's backend swap replaces the rows with the active site's cached ones (Pillar 6). Linked into
 // SmatchetCommandsTests: it needs the real (headless) AppController, which only the posix-core-check archive provides.
 
 #include <doctest/doctest.h>
 
+#include "../support/FakeTrackerClient.h"
 #include "../support/OfflineQueueTestEnv.h"
 
 #include "AppController.h"
@@ -14,12 +15,14 @@
 #include "Config/JiraBackendInstancesPure.h"
 #include "ConfigManager.h"
 #include "GridLiveContext.h"
+#include "ITrackerBackendFactory.h"
 
 #include <chrono>
 #include <cstddef>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -115,4 +118,48 @@ TEST_CASE("Jira site switch (#2446): the focused pane is left to its caller's ow
         CHECK(app.ResyncPanesOffActiveJiraSite(cfg, /*skipFocused=*/false) == 1u);
         CHECK_FALSE(focused->initialSyncKicked);
     }
+}
+
+namespace {
+
+/// Fake Jira clients; counts how many were built. UI thread only.
+class CountingJiraFactory : public ITrackerBackendFactory {
+  public:
+    int Creates = 0;
+    std::unique_ptr<ITrackerBackend> Create(const std::string& /*trackerType*/, const TrackerConfig& /*cfg*/) override {
+        ++Creates;
+        return std::unique_ptr<ITrackerBackend>(new smatchet_tests::FakeTrackerClient("Jira"));
+    }
+};
+
+} // namespace
+
+TEST_CASE("Jira site switch (#2734): a switch before the first sync replaces the client built at startup") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Jira";
+    cfg.Domain = "first.atlassian.net";
+    cfg.Email = "a@example.com";
+    cfg.ApiToken = "token";
+    ConfigManager::Save(cfg);
+
+    AppController app;
+    std::unique_ptr<CountingJiraFactory> owned = std::make_unique<CountingJiraFactory>();
+    CountingJiraFactory* const factory = owned.get();
+    app.SetBackendFactory(std::move(owned));
+    app.SetLegacyCacheImportEnabled(false);
+    app.Initialize(":memory:", "Jira");
+    REQUIRE(app.WaitForLocalCacheOpen(std::chrono::seconds(20)));
+    REQUIRE(factory->Creates == 1);
+
+    TrackerConfig live = ConfigManager::Load();
+    int expected = 1;
+    SUBCASE("same site: the startup client stays") {}
+    SUBCASE("another site: the client bound to the first one is replaced") {
+        live.Domain = "second.atlassian.net";
+        expected = 2;
+    }
+    const ViewsStore views;
+    app.SyncWithBackend(&live, &views);
+    CHECK(factory->Creates == expected);
 }

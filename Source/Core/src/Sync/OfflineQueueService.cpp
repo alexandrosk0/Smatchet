@@ -1520,8 +1520,8 @@ CreateLeftoverOutcome QueueLeftoversNoThrow(IOfflineQueueDeps& deps, const std::
     }
 }
 
-// An upload reads the configuration for its site again, so a create with files waits while the active Jira site is
-// not the one it was queued for (the pane has not synced with the new site yet). Asked again before each upload.
+// A create with files waits while the active Jira site (or the account on it) is not the one it was queued for (the
+// pane has not synced with the new site yet). Asked again before each upload.
 bool IsOffSite(const std::string& backendKey) {
     namespace keys = smatchet::cache_keys;
     return keys::IsOffActiveJiraSite(backendKey, keys::ActiveJiraSiteCacheKey(ConfigManager::Load()));
@@ -1533,8 +1533,8 @@ IssueCreateResult OfflineQueueService::RunLiveCreate(ITrackerIssueMutations& mut
                                                      const std::string& backendKey, const IssueDraft& draft,
                                                      const RequiredFieldSet& required,
                                                      const std::vector<TrackerField>& catalog) {
-    // The create request reads the active site, not `backendKey`: once they differ, the issue would be made on one site
-    // and its held files queued for the other, where the same key names another issue.
+    // The files would be held and queued for `backendKey` while the user already works on another site, so the create
+    // is refused before anything is sent.
     if (!draft.StagedAttachments.empty() && IsOffSite(backendKey)) {
         IssueCreateResult refused;
         refused.Error = "The Jira site changed after this draft was opened. Wait for the grid to load the new site, "
@@ -1554,7 +1554,7 @@ IssueCreateResult OfflineQueueService::RunLiveCreate(ITrackerIssueMutations& mut
             file.AbsPath.clear(); // never the stored path; the pipeline reports each file
         }
     }
-    // Uploads read the configuration for every request: a file is held, and queued under this site, once the active
+    // A file is held, and queued under this site, once the active
     // Jira site is no longer the one the create was made for.
     IssueCreateResult result = IssueCreatePipeline::Run(mutations, cache, backendKey, sending, required, catalog,
                                                         [&backendKey]() { return !IsOffSite(backendKey); });
