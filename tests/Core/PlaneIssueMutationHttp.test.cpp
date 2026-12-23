@@ -84,6 +84,21 @@ TEST_CASE("Plane update — PATCH wire shape, visual-key cache, and error taxono
         REQUIRE(bodies.size() == 1);
         CHECK(nlohmann::json::parse(bodies[0]) == fields);
     }
+    SUBCASE("current gap: a cycle edit PATCHes the work-item instead of using the cycle's own route") {
+        HttpRequestCapture capture;
+        fx.ScriptHandler(
+            kItemPath,
+            [&capture](const httplib::Request& req) {
+                capture.Push(req.body);
+                return nlohmann::json{{"id", kIssueUuid}};
+            },
+            "PATCH");
+        TrackerField sprint;
+        sprint.Id = "sprint";
+        CHECK(client.UpdateField(kIssueUuid, sprint, {"c1"}).IsOk());
+        REQUIRE(capture.Snapshot().size() == 1);
+        CHECK(nlohmann::json::parse(capture.Snapshot()[0]) == nlohmann::json{{"cycle", "c1"}});
+    }
     SUBCASE("visual key not in the key→UUID cache is InvalidRequest with the refresh hint") {
         const TrackerError err = client.UpdateIssueFields("SMT-7", nlohmann::json{{"name", "x"}});
         CHECK(err.Kind == TrackerErrorKind::InvalidRequest);
@@ -130,6 +145,60 @@ TEST_CASE("Plane create — visual key derivation, key→UUID cache write, creat
         REQUIRE_FALSE(created.has_value());
         CHECK(created.error().Kind == TrackerErrorKind::InvalidRequest);
         CHECK(created.error().Detail.find("may not be blank") != std::string::npos);
+    }
+}
+
+TEST_CASE("Plane BuildFieldPayload — the body each grid edit sends") {
+    // Pure on an empty cache: no HTTP, no ConfigManager.
+    PlaneClient client;
+    const auto build = [&client](const char* fieldId, const std::vector<std::string>& values) {
+        TrackerField field;
+        field.Id = fieldId;
+        const auto payload = client.BuildFieldPayload(field, values);
+        REQUIRE(payload.has_value());
+        return payload.value();
+    };
+
+    SUBCASE("title, status and labels use Plane's own names") {
+        CHECK(build("summary", {"t"}) == nlohmann::json{{"name", "t"}});
+        CHECK(build("status", {"state-uuid"}) == nlohmann::json{{"state", "state-uuid"}});
+        CHECK(build("labels", {"l1", "l2"}) == nlohmann::json{{"labels", nlohmann::json::array({"l1", "l2"})}});
+    }
+    SUBCASE("a set priority is sent as is") {
+        CHECK(build("priority", {"high"}) == nlohmann::json{{"priority", "high"}});
+    }
+    SUBCASE("current gap: clearing the priority sends medium or an empty text, never none") {
+        CHECK(build("priority", {}) == nlohmann::json{{"priority", "medium"}});
+        CHECK(build("priority", {""}) == nlohmann::json{{"priority", ""}});
+    }
+    SUBCASE("current gap: the assignee goes out under `assignee`, not `assignees`, and only the first one") {
+        CHECK(build("assignee", {"u1", "u2"}) == nlohmann::json{{"assignee", "u1"}});
+        CHECK(build("assignee", {}) == nlohmann::json{{"assignee", nullptr}});
+    }
+}
+
+TEST_CASE("Plane draft payloads — current gaps: names Plane does not document, and values nobody entered") {
+    PlaneClient client;
+    IssueDraft draft;
+
+    SUBCASE("a create sends assignee, type and the parent's visible key, and leaves the labels out") {
+        draft.IssueTypeId = "type-uuid";
+        draft.ParentKey = "SMT-3";
+        draft.FieldValues["summary"] = "t";
+        draft.FieldValues["assignee"] = "u1";
+        draft.FieldValues["labels"] = "l1";
+        const auto payload = client.BuildCreatePayload(draft, {});
+        REQUIRE(payload.has_value());
+        const nlohmann::json expected = {
+            {"name", "t"}, {"priority", "medium"}, {"type", "type-uuid"}, {"parent", "SMT-3"}, {"assignee", "u1"}};
+        CHECK(payload.value() == expected);
+    }
+    SUBCASE("an update of the status alone also empties the title and resets the priority") {
+        draft.FieldValues["status"] = "state-uuid";
+        const auto payload = client.BuildUpdatePayload(draft, {});
+        REQUIRE(payload.has_value());
+        const nlohmann::json expected = {{"name", ""}, {"priority", "medium"}, {"state", "state-uuid"}};
+        CHECK(payload.value() == expected);
     }
 }
 
@@ -199,6 +268,12 @@ TEST_CASE("Plane comments — post converts markdown to comment_html; fetch maps
         // MarkdownConvert renders to Plane's HTML subset — the text and the emphasis
         // must survive; the exact tag shape is the converter's contract, not ours.
         CHECK(body["comment_html"].get<std::string>().find("bold") != std::string::npos);
+    }
+    SUBCASE("current gap: a comment on an issue the grid has not loaded is refused for good") {
+        const TrackerError err = client.AddIssueCommentPlain(cfg, "SMT-7", "text");
+        CHECK(err.Kind == TrackerErrorKind::InvalidRequest);
+        CHECK_FALSE(err.IsRetryable());
+        CHECK(fx.RequestCount(kCommentsPath) == 0);
     }
     SUBCASE("missing config is a fail-fast Auth error with zero HTTP calls") {
         TrackerConfig blank;

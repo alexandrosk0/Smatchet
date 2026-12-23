@@ -356,7 +356,7 @@ TEST_CASE("GitHub create through the pipeline — a draft status closes the issu
 }
 
 TEST_CASE("GitHub create through the pipeline — current gap: refused without an issue type GitHub does not have") {
-    // RequiredFieldSet's own default asks for a type, and offline replay relies on this check alone.
+    // RequiredFieldSet's own default asks for a type.
     smatchet_tests::TestEnvGuard guard;
     JiraCatalogHttpFixture fx;
     SaveLoopbackGitHubConfig(fx);

@@ -187,6 +187,26 @@ TEST_CASE("MapPlaneWorkItemJsonToCachedTicket — assignee_details display_name 
     CHECK(GetField(t, "assignee") == "Alice From Details");
 }
 
+TEST_CASE("MapPlaneWorkItemJsonToCachedTicket — current gap: only the first of several assignees is shown") {
+    nlohmann::json issue;
+    issue["id"] = "u";
+    issue["sequence_id"] = 1;
+    const std::vector<UserDisplayLookup> users = {{"acct-alice", "Alice"}, {"acct-bob", "Bob"}};
+
+    SUBCASE("expanded user objects, as Plane CE answers expand=assignees") {
+        issue["assignees"] = nlohmann::json::array(
+            {{{"id", "acct-alice"}, {"display_name", "Alice"}}, {{"id", "acct-bob"}, {"display_name", "Bob"}}});
+    }
+    SUBCASE("plain ids") { issue["assignees"] = nlohmann::json::array({"acct-alice", "acct-bob"}); }
+    SUBCASE("ids with a separate assignee_details list") {
+        issue["assignees"] = nlohmann::json::array({"acct-alice", "acct-bob"});
+        issue["assignee_details"] = nlohmann::json::array({{{"display_name", "Alice"}}, {{"display_name", "Bob"}}});
+    }
+
+    const CachedTicket t = MapPlaneWorkItemJsonToCachedTicket(issue, "P", users);
+    CHECK(GetField(t, "assignee") == "Alice");
+}
+
 TEST_CASE("MapPlaneWorkItemJsonToCachedTicket — assignee id passthrough when no details and no lookup hit") {
     nlohmann::json issue;
     issue["id"] = "u";

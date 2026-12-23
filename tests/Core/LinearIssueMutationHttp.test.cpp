@@ -12,6 +12,7 @@
 #include "JiraCatalogHttpFixture.h"
 #include "LinearClient.h"
 #include "TestEnvGuard.h"
+#include "TrackerFieldSchema.h"
 
 #include <doctest/doctest.h>
 
@@ -289,6 +290,97 @@ TEST_CASE("Linear comment — resolve hop + commentCreate wire shape (markdown v
         CHECK(err.Kind == TrackerErrorKind::Auth);
         CHECK(fx.RequestCount(kGraphQlPath) == 0);
     }
+}
+
+TEST_CASE("Linear comment — current gap: every failure reads as a rejected request, so none can be queued") {
+    JiraCatalogHttpFixture fx;
+    TrackerConfig cfg;
+    cfg.LinearBaseUrl = LoopbackGraphQlUrl(fx);
+    cfg.LinearApiKey = "live-key";
+    LinearClient client("http://bogus.invalid", "ctor-key");
+    std::size_t expectedPosts = 1; // a failed lookup of the issue id stops before the comment
+
+    SUBCASE("an unreachable host") {
+        cfg.LinearBaseUrl = "http://127.0.0.1:1/graphql";
+        expectedPosts = 0;
+    }
+    SUBCASE("HTTP 503 while finding the issue id") { fx.ScriptStatus(kGraphQlPath, 503, "POST"); }
+    SUBCASE("an expired key (HTTP 401)") { fx.ScriptStatus(kGraphQlPath, 401, "POST"); }
+    SUBCASE("HTTP 503 on the comment itself, which may have been posted") {
+        fx.ScriptHandler(
+            kGraphQlPath,
+            [&fx](const httplib::Request&) {
+                fx.ScriptStatus(kGraphQlPath, 503, "POST"); // answers the next POST
+                return nlohmann::json{{"data", {{"issue", {{"id", kIssueUuid}}}}}};
+            },
+            "POST");
+        expectedPosts = 2;
+    }
+
+    const TrackerError err = client.AddIssueCommentPlain(cfg, "ENG-123", "text");
+    CHECK(err.Kind == TrackerErrorKind::InvalidRequest);
+    CHECK_FALSE(err.IsRetryable());
+    CHECK_FALSE(err.Detail.empty());
+    CHECK(static_cast<std::size_t>(fx.RequestCount(kGraphQlPath)) == expectedPosts);
+}
+
+TEST_CASE("Linear comment — GraphQL errors on a 200 are a rejection that carries Linear's message") {
+    JiraCatalogHttpFixture fx;
+    TrackerConfig cfg;
+    cfg.LinearBaseUrl = LoopbackGraphQlUrl(fx);
+    cfg.LinearApiKey = "live-key";
+    LinearClient client("http://bogus.invalid", "ctor-key");
+    LinearGraphQlScript script;
+    script.MutationResponse = nlohmann::json{{"errors", {{{"message", "comment: forbidden"}}}}};
+    script.Install(fx);
+
+    const TrackerError err = client.AddIssueCommentPlain(cfg, "ENG-123", "text");
+    CHECK(err.Kind == TrackerErrorKind::InvalidRequest);
+    CHECK(err.Detail.find("comment: forbidden") != std::string::npos);
+    CHECK(fx.RequestCount(kGraphQlPath) == 2);
+}
+
+TEST_CASE("Linear FetchFieldCatalog — the fields and options the grid can edit") {
+    JiraCatalogHttpFixture fx;
+    TrackerConfig cfg;
+    cfg.LinearBaseUrl = LoopbackGraphQlUrl(fx);
+    cfg.LinearApiKey = "live-key";
+    cfg.LinearTeamId = "team-uuid";
+    LinearClient client("http://bogus.invalid", "ctor-key");
+    const auto nodes = [](const nlohmann::json& node) {
+        return nlohmann::json{{"nodes", nlohmann::json::array({node})}};
+    };
+    const nlohmann::json team = {{"id", "team-uuid"},
+                                 {"key", "ENG"},
+                                 {"name", "Eng"},
+                                 {"states", nodes({{"id", "s1"}, {"name", "Todo"}, {"type", "unstarted"}})},
+                                 {"labels", nodes({{"id", "l1"}, {"name", "bug"}})},
+                                 {"members", nodes({{"id", "u1"}, {"name", "alice"}, {"displayName", "Alice"}})},
+                                 {"projects", nodes({{"id", "p1"}, {"name", "Launch"}})}};
+    HttpRequestCapture capture;
+    fx.ScriptHandler(
+        kGraphQlPath,
+        [&capture, team](const httplib::Request& req) {
+            capture.Push(req.body);
+            return nlohmann::json{{"data", {{"team", team}}}};
+        },
+        "POST");
+
+    const auto catalog = client.FetchFieldCatalog(cfg, "ENG");
+    REQUIRE(catalog.has_value());
+    std::vector<std::string> ids;
+    for (const TrackerField& field : catalog.value().Fields) {
+        ids.push_back(field.Id);
+        if (field.Id == "assignee") {
+            CHECK(field.AllowedValues == std::vector<std::string>{"Alice"});
+        }
+    }
+    // Current gap: no summary or description, although UpdateIssueFields can write both.
+    CHECK(ids == std::vector<std::string>{"status", "assignee", "labels", "priority", "project"});
+    // Current gap: no page size, so a long option list is cut at Linear's default page.
+    REQUIRE(capture.Snapshot().size() == 1);
+    const nlohmann::json request = nlohmann::json::parse(capture.Snapshot()[0]);
+    CHECK(request["query"].get<std::string>().find("first:") == std::string::npos);
 }
 
 TEST_CASE("Linear ListProjectsTyped — teams on success; a failure keeps its kind") {
