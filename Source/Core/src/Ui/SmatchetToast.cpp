@@ -210,9 +210,10 @@ void SmatchetToastManager::ResolveUndoShortcut() {
     if (claimed) {
         return;
     }
-    // Ctrl+Z belongs to a text field while one is being typed in, to a modal while one is up, and to a
-    // shortcut capture while one is armed (it is the combo being bound, not an undo).
-    if (ImGui::GetIO().WantTextInput || ImGui::GetTopMostPopupModal() != nullptr ||
+    // Ctrl+Z belongs to a text field while one is being typed in, to a popup (a modal, a menu, a dropdown) while one
+    // is open, and to a shortcut capture while one is armed (it is the combo being bound, not an undo).
+    if (ImGui::GetIO().WantTextInput ||
+        ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel) ||
         (s_undoShortcutBlocker != nullptr && s_undoShortcutBlocker())) {
         return;
     }

@@ -364,6 +364,9 @@ struct SpreadsheetState {
     const std::string* CellRejectedValue = nullptr;
     const std::string* CellRejectedMessage = nullptr;
     std::string EditRejectedMessage;
+    /** The rejected value the open editor was reseeded with, empty otherwise. A click away that leaves it untouched
+     * ends the edit without sending the value the tracker already refused. */
+    std::string EditRejectedSeed;
     /** The cell whose editor was reseeded from a rejected value. Kept past the edit's end so the grid can tell an Esc
      *  (the rejected value is dropped) from a commit (the next save replaces the feedback anyway). */
     std::string EditRejectedIssueId;
@@ -442,6 +445,7 @@ struct SpreadsheetState {
         PendingGridInputTextSelectAll = false;
         EditInitialValue.clear();
         EditRejectedMessage.clear();
+        EditRejectedSeed.clear();
     }
 
     void StartEditing(const std::string& id, int col, const std::string& val) {
@@ -459,6 +463,8 @@ struct SpreadsheetState {
         EditingColumn = -1;
         EditJustStarted = true;
         PendingGridInputTextDeselect = true;
+        PendingGridInputTextSelectAll = false; // Enter asks for it after this call
+        EditRejectedSeed.clear();              // another cell's; the caller sets this cell's after this call
         CopyToEditBuffer(val);
     }
 

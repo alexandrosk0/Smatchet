@@ -76,6 +76,10 @@ struct Event {
     std::string Id;
 };
 
+/// Text typed on whatever opens a dropdown (the grid's active cell): the next body that opens within a few frames takes
+/// it as if it had been typed into its filter.
+void TypeIntoNextOpen(const std::string& utf8);
+
 /// Draws the body inside the current popup window and returns what the user did this frame.
 Event DrawBody(const Item* items, int count, const Options& options);
 Event DrawBody(const std::vector<Item>& items, const Options& options);

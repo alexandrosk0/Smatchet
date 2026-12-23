@@ -79,6 +79,19 @@ Values Resolve(const TrackerField& field, const PasteValueInput& in, bool* ok) {
 
 } // namespace
 
+TEST_CASE("WithoutFinalBlankLines: only blank lines at the end go") {
+    using smatchet::grid::paste::WithoutFinalBlankLines;
+    CHECK(WithoutFinalBlankLines("abc") == "abc");
+    CHECK(WithoutFinalBlankLines("abc\n") == "abc\n");
+    CHECK(WithoutFinalBlankLines("abc\n\n") == "abc\n");
+    CHECK(WithoutFinalBlankLines("abc\r\n\r\n\r\n") == "abc\r\n");
+    CHECK(WithoutFinalBlankLines("a\n\nb\n\n") == "a\n\nb\n");   // a blank line in the middle is a row
+    CHECK(WithoutFinalBlankLines("a\tb\n\t\n") == "a\tb\n\t\n"); // two empty cells are a row
+    CHECK(WithoutFinalBlankLines("") == "");
+    CHECK(WithoutFinalBlankLines("\n\n") == "\n"); // one empty cell, as another spreadsheet copies it
+    CHECK(WithoutFinalBlankLines("\r\n") == "\r\n");
+}
+
 TEST_CASE("IsOwnCopy: the clipboard still holds the copied text, carriage returns aside") {
     CopyRecord copy;
     copy.Tsv = "a\tb\nc\td\n";
@@ -144,8 +157,17 @@ TEST_CASE("ResolveCellText: a number column takes a plain number, trimmed, and r
     CHECK_FALSE(ok);
     CHECK(Resolve(points, In("-"), &ok).empty());
     CHECK_FALSE(ok);
-    CHECK(Resolve(points, In("1e3"), &ok).empty());
-    CHECK_FALSE(ok);
+    // The form a tracker stores a very large or very small number in, so a copied cell pastes back.
+    for (const char* number : {"1e3", "1e-05", "-2.5E+16", ".5e2"}) {
+        CAPTURE(number);
+        CHECK(Resolve(points, In(number), &ok) == Values{number});
+        CHECK(ok);
+    }
+    for (const char* text : {"1e", "1e+", "e5", ".e5", "-e5", "1e5.0", "1e5e5", "1e 5"}) {
+        CAPTURE(text);
+        CHECK(Resolve(points, In(text), &ok).empty());
+        CHECK_FALSE(ok);
+    }
 }
 
 TEST_CASE("ResolveCellText: read-only, rich-text and option-less choice fields take no paste") {
