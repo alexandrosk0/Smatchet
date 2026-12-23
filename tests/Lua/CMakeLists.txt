@@ -32,6 +32,8 @@ add_executable(SmatchetLuaTests
     # binding TUs. Header-only inline (sol2 + nlohmann already on this target);
     # no extra production .cpp to link.
     LuaJsonConvert.test.cpp
+    # The table create_issue returns for a live create (Lua/LuaIssueCreateResult.h). Header-only.
+    LuaIssueCreateResult.test.cpp
     # Phase 6b: link the lifted, ImGui-free production TU directly so the
     # round-trip test exercises the real `smatchet::lua::InitLuaCore` body
     # (per the Phase-5 mcp-pure recipe -- production .cpp on the test target's
@@ -114,6 +116,8 @@ target_include_directories(SmatchetLuaTests PRIVATE
 
 target_include_directories(SmatchetLuaTests SYSTEM PRIVATE
     "${sol2_SOURCE_DIR}/single"
+    # Headers only, never linked: IssueCreateResult's header reaches LocalCacheManager.h, which names SQLiteCpp types.
+    "$<TARGET_PROPERTY:SQLiteCpp,INTERFACE_INCLUDE_DIRECTORIES>"
 )
 
 # Link against the production Lua static lib (Smatchet_Lua_Internal -- the

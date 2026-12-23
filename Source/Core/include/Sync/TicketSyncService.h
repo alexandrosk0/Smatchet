@@ -131,6 +131,11 @@ class TicketSyncService {
     void SyncWithBackend(const TrackerConfig* configOverride, const ViewsStore* viewsOverride,
                          smatchet::sync::SyncMode mode = smatchet::sync::SyncMode::Delta);
 
+    /// UI thread, before the first sync. `cacheKey` is the key of the site the context's backend was built for outside
+    /// this service (the startup client), so a first sync that names another site rebuilds the client instead of
+    /// keeping one bound to the site the user left (#2734).
+    void NoteInstalledBackendKey(const std::string& cacheKey) { lastAppliedCacheKey_ = cacheKey; }
+
     /// Count of streaming sessions started by this service. A change-monitor probe captures it when it
     /// is issued and drops its result when it moved: a sync that began in between writes newer rows
     /// than the probe saw. Any thread.
@@ -523,8 +528,8 @@ class TicketSyncService {
     /// Wall-clock the current empty streak has persisted, or zero when no streak is open.
     std::chrono::milliseconds EmptyStreakElapsed() const;
 
-    /// Cache key (tracker site and account, #2268) the live client was last synced for; empty
-    /// until the first sync. A same-kind change of site or account recreates the client and
-    /// clears the in-memory tickets when this differs.
+    /// Cache key (tracker site and account, #2268) the live client was built or last synced for; empty
+    /// until the first sync of a context that starts without a client. A same-kind change of site or account recreates
+    /// the client and clears the in-memory tickets when this differs.
     std::string lastAppliedCacheKey_;
 };

@@ -1,5 +1,7 @@
 #include "JiraClient.h"
 
+#include "CacheBackendKeyPure.h"
+#include "JiraBackendInstancesPure.h"
 #include "TimeNowPure.h"
 
 #include "Json/BoundedJsonParse.h"
@@ -56,6 +58,38 @@ constexpr const char* kJiraProjectListUnreadable = "The Jira project list could 
 constexpr size_t kJiraListProjectsCap = 200;
 
 } // namespace
+
+JiraClient::JiraClient(const TrackerConfig& cfg)
+    : siteHost_(smatchet::jira_backends::NormalizeJiraHost(smatchet::cache_keys::LiveJiraDomain(cfg))) {}
+
+const TrackerConfig& JiraClient::SiteConfig(const TrackerConfig& cfg, TrackerConfig& storage,
+                                            TrackerError& outError) const {
+    namespace sites = smatchet::jira_backends;
+    outError = TrackerError::Ok();
+    const std::string liveHost = sites::NormalizeJiraHost(cfg.Domain);
+    // An unconfigured tracker (no live domain) is reported by the caller's own auth check.
+    if (siteHost_.empty() || liveHost.empty() || liveHost == siteHost_) {
+        return cfg;
+    }
+    storage = cfg;
+    if (sites::SelectActive(storage, siteHost_)) {
+        return storage;
+    }
+    LOG_WARN("JiraClient: request for site '%s' not sent: that site is no longer configured.", siteHost_.c_str());
+    outError = TrackerErrorTransport("The Jira site " + siteHost_ + " is no longer configured; nothing was sent.");
+    outError.RequestNotSent = true;
+    return cfg;
+}
+
+const TrackerConfig& JiraClient::AuthedSiteConfig(const TrackerConfig& cfg, TrackerConfig& storage,
+                                                  TrackerError& outError) const {
+    const TrackerConfig& chosen = SiteConfig(cfg, storage, outError);
+    std::string missing;
+    if (outError.IsOk() && !EnsureTrackerAuthConfig(chosen, missing)) {
+        outError = TrackerErrorAuth(missing);
+    }
+    return chosen;
+}
 
 void JiraClient::InvalidateListProjectsCache() {
     std::lock_guard<std::mutex> lock(listProjectsMutex_);
