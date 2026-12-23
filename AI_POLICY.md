@@ -53,7 +53,11 @@ autonomous mode on, it covers only a PR this session opened or owns, or one the
 user's request names. It does not
 grant merging past a real blocker, and a rate-limited / capped review bot is an
 out-of-band downgrade (`*-out-of-band` label), not a licence to skip a genuine
-finding. Revoke by setting `governance.auto_merge: off`.
+finding. Revoke by setting `governance.auto_merge: off` **and** turning autonomous
+mode off (`governance.autonomy: off`): autonomous mode implies this grant for the
+PRs it covers, so either one left on keeps merges unprompted. An environment value
+wins over the config, so also clear or set to `off` any exported
+`SMATCHET_AUTOMERGE` and `SMATCHET_AUTONOMY`.
 
 ## Autonomous mode (human-selected; committed on, fallback off)
 
