@@ -47,8 +47,8 @@ struct ScopedHiddenPaneGrace {
     ScopedHiddenPaneGrace& operator=(const ScopedHiddenPaneGrace&) = delete;
 };
 
-// Waits until no closed pane has a live context left. A new pane takes a closed pane's id, and with it that pane's
-// context, until the context is retired (issue #2733).
+// Waits until no closed pane has a live context left. A new pane on a closed pane's id drops that pane's rows and sync
+// state, but keeps its client and field catalog until the context is retired: another case's scripted answers.
 inline bool RetireClosedPanes(ImGuiTestContext* ctx, AppController& app) {
     const ScopedHiddenPaneGrace grace(1);
     return YieldUntil(ctx, [&app] {
@@ -96,9 +96,9 @@ class GitHubPane {
             const GridPane* pane = FindGridPaneById(g_ui.gridPanes, id_);
             return pane != nullptr && pane->backendKey == "GitHub" && !pane->cachedWindowName.empty() &&
                    pane->selectTabFrames == 0 && g_ui.focusedPaneId == id_ && g_ui.cfg.TrackerType == "GitHub" &&
-                   !app.IsSyncPendingOrActive();
+                   FocusedGitHubClient(app) != nullptr && !app.IsSyncPendingOrActive();
         });
-        backend_ = ready ? app.BackendShared() : nullptr;
+        backend_ = ready ? FocusedGitHubClient(app) : nullptr;
         return Client() != nullptr;
     }
 
@@ -177,6 +177,14 @@ class GitHubPane {
     }
 
   private:
+    // The focused pane's client, once it is the GitHub one. A new pane has no client until the worker of its first sync
+    // has read the views, and no sync is pending meanwhile; before the pane has a context, the first pane answers.
+    static std::shared_ptr<ITrackerBackend> FocusedGitHubClient(const AppController& app) {
+        std::shared_ptr<ITrackerBackend> backend = app.BackendShared();
+        const bool gitHub = backend != nullptr && backend->Connectivity().GetTrackerType() == "GitHub";
+        return gitHub ? backend : nullptr;
+    }
+
     std::string id_;
     std::string homeId_;
     std::string homeTracker_;
