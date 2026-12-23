@@ -14,3 +14,4 @@
 {"ts":"2026-12-18T02:22:32Z","kind":"merge","target":"PR #2785","reason":"gate poll GATES_PASSED under autonomous mode","session":"","branch":"claude/ledger-2781-rows","source":"config","schema":1}
 {"ts":"2026-12-18T20:04:31Z","kind":"merge","target":"PR #2787","reason":"gate poll GATES_PASSED under autonomous mode","session":"","branch":"claude/ledger-2781-rows","source":"config","schema":1}
 {"ts":"2026-12-23T00:49:31Z","kind":"pr-comment","target":"PR #2837","reason":"trigger CodeRabbit: pointer-bump PR may carry no override label, and auto-review is off for this repo","session":"","branch":"claude/cranky-tharp-05dfa7","source":"config","schema":1}
+{"ts":"2026-12-23T01:05:37Z","kind":"pr-comment","target":"PR #2837","reason":"re-trigger CodeRabbit on the pushed fixes","session":"","branch":"claude/cranky-tharp-05dfa7","source":"config","schema":1}
