@@ -8,6 +8,8 @@
 # unchanged, and Escape cancels — plus the positive commit (type → Enter). Pairs with the pure-unit
 # suite tests/Core/TicketFieldEditorCommitPolicyPure.test.cpp.
 #
+# Also runs TouchCellEditor (same file): how every cell editor opens, saves and is dismissed under the phone rules.
+#
 # Spawn-warmup retry: the headless `--spawn` runner intermittently launches the ephemeral app
 # "cold" — the test-engine context misses its warmup window and the ENTIRE queued test set fails
 # 0-of-N (a whole-suite wipeout, distinct from a genuine partial failure). This is the documented
@@ -29,8 +31,11 @@ EXE="${SMATCHET_EXE:-build/ninja-ui-test-msvc/Smatchet.exe}"
 PY="${PYTHON:-python}"
 TEST_PORT="${SMATCHET_TEST_PORT:-58741}"
 # imgui_test_engine's filter is substring-match with optional ^ (anchor-start) / $ (anchor-end) —
-# NOT a glob. "DurationInlineEdit" is the test category, matching all four registered variants.
-FILTER="${UI_TEST_FILTER:-DurationInlineEdit}"
+# NOT a glob. "DurationInlineEdit" is the desktop cell and worklog-dialog category, "TouchCellEditor" the phone one.
+FILTER="${UI_TEST_FILTER:-DurationInlineEdit,TouchCellEditor}"
+# Wall-clock budget of the --spawn run. Without --timeout the CLI derives about 40 s from the frame count, and this suite
+# comes close to that on a busy machine.
+SPAWN_TIMEOUT_MS="${UI_TEST_SPAWN_TIMEOUT_MS:-120000}"
 # Number of cold-spawn warmup retries before giving up (override for slow machines).
 MAX_ATTEMPTS="${UI_TEST_WARMUP_RETRIES:-8}"
 
@@ -59,7 +64,7 @@ attempt=1
 while [ "$attempt" -le "$MAX_ATTEMPTS" ]; do
     PORT=$((TEST_PORT + attempt - 1))
     echo "[test-ui-duration-inline-edit] attempt $attempt/$MAX_ATTEMPTS — launching ephemeral Smatchet (port $PORT)..."
-    RAW_OUTPUT="$("$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes \
+    RAW_OUTPUT="$("$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes --timeout="$SPAWN_TIMEOUT_MS" \
         --mcp-port="$PORT" 2>&1 || true)"
     echo "$RAW_OUTPUT" | tail -8
 

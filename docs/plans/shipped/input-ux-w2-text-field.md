@@ -3,7 +3,7 @@
 
 > **Slug**: `input-ux-w2-text-field` (matches this file's basename without `.md`).
 >
-> **Status**: `shipped` — Wave 2 piece 4.2, PR #2438 (squash `8866a7117`); the view rename (#5) followed in PR #2463 (squash `81b0bc3ab`). Leftovers: `docs/self-improvement/categories/debt/2026-11-16-text-field-migration-blocked-surfaces.md` and `2026-11-16-dictation-router-string-target.md`.
+> **Status**: `shipped` — Wave 2 piece 4.2, PR #2438 (squash `8866a7117`); the view rename (#5) followed in PR #2463 (squash `81b0bc3ab`). Leftovers: `docs/self-improvement/categories/debt/2026-11-16-text-field-migration-blocked-surfaces.md`; the router string target shipped 2026-12-22 (`docs/self-improvement/categories/applied.md`).
 >
 > **Mandatory rules cross-link**: see `AGENTS.md` § Project rules § Plan location, § Plan-doc safety, § Plan revision after implementation, § Plan stress-test, § Plan template, § Plan-doc perf-gate section.
 
@@ -140,7 +140,7 @@ Write set (plan-lock claim). Every path below is outside every other branch's li
 18. `Source/Core/src/Ui/AGENTS.md`: one Before-you-edit bullet: new text fields use `SmatchetInput`. It also carries the dictation caveat for `std::string` fields.
 19. `docs/plans/input-ux-w2-text-field.md`: this plan.
 20. `docs/self-improvement/categories/debt/2026-11-16-text-field-migration-blocked-surfaces.md`: the deferred surfaces and the test relocation owed once the locks release.
-21. `docs/self-improvement/categories/debt/2026-11-16-dictation-router-string-target.md`: the router string-target follow-up.
+21. The router string-target follow-up (shipped, `docs/self-improvement/categories/applied.md`).
 22. `.github/workflows/build-and-test.yml`: the bucket-E `--timeout` rises from 160000 to 230000 ms (comment updated). Added after the first CI runs: see § Deviations.
 23. `docs/self-improvement/categories/tooling/2026-11-17-bucket-e-lane-retry-and-headroom.md`: the lane's retry and headroom findings.
 

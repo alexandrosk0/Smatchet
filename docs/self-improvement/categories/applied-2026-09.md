@@ -81,6 +81,33 @@ protected them.
    `SMATCHET_DEVIATION(` but no closing `)` emits `deviation-overdue` ("marker must be one line"),
    like an empty `revisit=`. Add a `--selftest` case and a bats case.
 
+- 2026-09-30 · deviation renewal · [debt] · P3 — tracker clients repeat the same GET / ParseBounded / error-classification idiom
+
+  Details: the Jira, GitHub, Plane and Linear clients each spell out the same sequence for a JSON GET:
+  `TrackerGetLogged`, a non-200 check that logs and maps a 2xx-other status to
+  `TrackerErrorUnknown(detail, status)` and every other status through `TrackerErrorFromHttpStatus`,
+  then `json_safe::ParseBounded` with a `TrackerErrorParse` on failure. `dup_audit.py` reports it as
+  cross-file clones. The earlier markers said de-duplicating would couple independent subsystems; it
+  would not, because all of these live in `Tracker/` and already share `TrackerHttpUtils`.
+
+  Update 2026-10-04: the 2xx-other guard, which had been added to each copy separately (DR20), is now
+  the existing `ClassifyRejectedHttpStatus` (`TrackerError.h`) at all 15 hand-rolled sites. That
+  removed three exemptions (`GitHubClient.cpp`, `JiraIssueSearch.cpp`, `LinearClient.cpp`). The rest
+  carry `rule=duplication` markers naming this entry, `revisit=2027-04-30`, in
+  `GitHubActivityFeed.cpp` ×2, `JiraUserAndMeta.cpp` ×2 (one is the shortened GET-reject prologue
+  shared with `JiraActivityFeed.cpp`), `PlaneActivityFeed.cpp` and `TrackerFieldCatalog.cpp`. The
+  `FetchGroupMembers` opening marker in `JiraUserAndMeta.cpp` names this entry too, at `revisit=2027-05-14`.
+
+  Concrete next action: add one helper next to `TrackerGetLogged` in `TrackerHttpUtils`, e.g.
+  `Result<nlohmann::json, TrackerError> TrackerGetJsonClassified(const char* tag, const std::string& url, const cpr::Header& headers, const char* what)`,
+  which returns the classified error for every failure exit. Move the call sites onto it one client
+  at a time, each with its existing HTTP-fixture tests, and delete the exemption at each moved site.
+  Resolution: `TrackerGetJson` / `TrackerGetJsonOrLogError` in `Tracker/TrackerHttpUtils.h` do the GET, classify a
+  rejected reply and parse the body, each failure with its error kind. The Jira, GitHub and Plane activity feeds,
+  the Jira user and group lookups and the Jira field-catalog helpers use them; their duplication markers are gone.
+  Status: applied (2026-12-22; was: open)
+  Last-reviewed: 2026-12-22
+
 - 2026-09-29 · offline-first calibration (S13) · [debt] · P3 — the bulk-import hydration prefetch retries a failed fetch every frame
 
   Details: `Ui/SmatchetBulkTicketsUi.cpp` calls `app.PrefetchIssueTicketsForKeys(keysNeedingHydration)`
@@ -365,6 +392,23 @@ slug can be closed the same way: open (and merge or close) a PR whose body
 carries `lock-slug: <slug>`. No push access to `refs/locks/*` required.
   Resolution: verified-in-tree 2026-10-04 (backlog-sweep-2026-10) — lock-staleness-sweep.sh's stale-lock Issue body offers the lock-slug PR path for agents without ref-write access; the sweep also gains a workflow_dispatch release path in this sweep.
   Status: applied (2026-10-04)
+
+- 2026-09-10 · orchestrator · [test] · P3 — Views - Jira domain picker has no bucket-E case (Linux cloud agent cannot launch Smatchet.exe)
+
+  Multiple Jira backend domains landed with bucket-A coverage (host normalize, inherit, cache
+  key, Save/Load extras, same-kind host recreate). The domain combo and extra-sites editor are
+  standard ImGui in `SmatchetViewsDashboardUi.cpp` / `SmatchetPreferencesUi.cpp`. This Linux
+  container cannot run the MSVC UI-test rig, so the ship-loop visual-validation exception
+  (`docs/agent-rules/ship-loops.md` § Visual-validation exception) stays a named manual residue.
+
+  Concrete next action: add a `preferences_tracker_switch`-style bucket-E scenario that adds a
+  second Jira domain in Preferences → Tracker, opens Views - Jira, switches the Domain combo,
+  and asserts the live origin + cache namespace follow. Gate it on the Windows UI-test preset.
+
+  Status: applied (2026-12-22)
+  Last-reviewed: 2026-09-10
+
+  Applied 2026-12-22. `JiraDeterministic/JiraSitePicker_SwitchesTheLiveSite` in `tests/ui/preferences_tracker_switch.test.cpp` picks the second site in the Views window and checks the live origin, the saved config and that the sync asked the new site. `JiraDeterministic/ExtraJiraSiteIsAddedSavedAndRemoved` in `tests/ui/tracker_first_run_setup.test.cpp` adds a site in Preferences, refuses duplicates, saves and removes it. The cache namespace is not asserted (doctest-covered).
 
 - 2026-09-07 · code-review · [debt] · P2 — worker-side missing-parent fetch gates on the ACTIVE view; the grid projection gates per pane
 

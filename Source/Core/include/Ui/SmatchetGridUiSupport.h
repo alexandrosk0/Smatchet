@@ -107,6 +107,9 @@ void GridSelectAllRows(GridPane& pane, const std::vector<CachedTicket>& tickets)
 
 std::string BuildGridContextSignature(const ViewDefinition* view, const std::string& jqlQuery);
 void CancelUnfinishedNewIssueForGridChange(UiDrawSession& d);
+/// Folds a finished "+ New Issue" create into the draft row, its kept draft and the grid banners; nothing while none is
+/// ready. The row calls it every frame; whoever replaces the row's draft calls it first.
+void PollNewIssueCreateResult(UiDrawSession& d);
 /// True when the new-issue draft row holds user-entered work worth guarding: a
 /// non-whitespace summary or description, or staged attachments (P2-H4). Inherited
 /// seed fields (assignee, priority, ...) alone do not count as content.

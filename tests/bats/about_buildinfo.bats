@@ -16,6 +16,8 @@
 #
 # Requires: cmake, git.
 
+bats_require_minimum_version 1.5.0
+
 setup() {
     REPO_ROOT="$(git rev-parse --show-toplevel)"
     export REPO_ROOT
@@ -187,9 +189,9 @@ EOF
     # The credits box must match the binary the user is actually running.
     local off="${BATS_TEST_TMPDIR}/off.txt"
     collect_manifest "${off}"
-    ! grep -q '^whisper.cpp|' "${off}"
-    ! grep -q '^Lua|' "${off}"
-    ! grep -q '^GLFW|' "${off}"
+    run ! grep -q '^whisper.cpp|' "${off}"
+    run ! grep -q '^Lua|' "${off}"
+    run ! grep -q '^GLFW|' "${off}"
 
     local on="${BATS_TEST_TMPDIR}/on.txt"
     collect_manifest "${on}" \
