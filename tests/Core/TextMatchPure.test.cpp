@@ -1,10 +1,5 @@
 // Bucket-A doctest cases for the shared matcher (Source/Core/include/TextMatchPure.h,
-// docs/plans/input-ux-w2-one-matcher.md). Included by exactly one registered test TU
-// (tests/Core/TicketGridFilterPure.test.cpp, which runs in both the Linux subset and SmatchetTests):
-// a tests/Core/TextMatchPure.test.cpp of its own needs tests/CMakeLists.txt, plan-locked when this
-// landed (debt 2026-11-19-one-matcher-deferred). Move these into one when the lock clears.
-
-#pragma once
+// docs/plans/input-ux-w2-one-matcher.md).
 
 #include "TextMatchPure.h"
 

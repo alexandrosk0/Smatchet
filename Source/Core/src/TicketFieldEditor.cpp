@@ -1382,7 +1382,7 @@ void TicketFieldEditor::RenderFieldCell(AppController& app, const CachedTicket& 
     // the Lua provider on a recorder which builds an opcode list we cache. See
     // docs/plans/shipped/lua-recorded-cmd-list.md and AppController::TryRenderCachedLuaField.
     // Passing `allowEdits` through means draw:input_text can't bypass grid-level edit-
-    // disabled states — read-only folds catalog + editmeta + allowEdits.
+    // disabled states — read-only folds catalog + allowEdits, which holds the editmeta answer.
     const bool handledByLua =
         app.TryRenderCachedLuaField(column.FieldId, ticket, currentValue, availWidth, field, allowEdits);
     if (handledByLua) {

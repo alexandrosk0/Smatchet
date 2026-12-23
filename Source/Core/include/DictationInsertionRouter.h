@@ -52,6 +52,13 @@ class DictationInsertionRouter : public IDictationHost {
     /// The text waiting for the string field `itemId`, once; empty when there is none.
     std::string TakeStringTargetText(unsigned int itemId);
 
+    /// Record where the caret is in the registered `buf`, as byte offsets into its text: the next splice
+    /// replaces [selStart, selEnd) and lands there. Equal offsets are a plain caret; a negative one means the
+    /// caret is unknown, and the splice goes to the end of the text. The offsets describe the text as it was
+    /// drawn, so they apply to the registration only, never to the sticky shadow, and a splice moves them past
+    /// its own text. No-op for a buffer that is not registered. A `Cursor` given at registration wins.
+    void SetInputTextSelection(const char* buf, int selStart, int selEnd);
+
     /// UI-thread variant of `InsertIntoFocusedInputText` that takes the
     /// caller's snapshot of `ImGui::GetActiveID()`. Prefers the registered
     /// entry whose `ItemId` matches `activeId` and falls back to the first
@@ -153,10 +160,22 @@ class DictationInsertionRouter : public IDictationHost {
     /// when InputText runs later in the same frame. One function drains it:
     /// `SmatchetLocalizedImGui::ApplyPendingDictationReload()`, which
     /// `SmatchetUI` calls at the top of its draw and again after the in-frame
-    /// dispatcher drain, before the panels draw. It calls
-    /// `ImGui::GetInputTextState(id)->ReloadUserBufAndMoveToEnd()`, which is
-    /// right whichever field the id names. Returns 0 when no reload is pending.
+    /// dispatcher drain, before the panels draw. It has that widget re-read its
+    /// buffer with the caret at `ConsumedReloadCaret()`, which is right
+    /// whichever field the id names. Returns 0 when no reload is pending.
     unsigned int ConsumePendingReloadItemId();
+
+    /// Byte offset just after the text of the splice that armed the last reload: where the reloaded widget
+    /// puts its caret. Meaningful after `ConsumePendingReloadItemId` returned non-zero. UI thread.
+    int ConsumedReloadCaret() const;
+
+    /// Whether the last insert put its text at the end of the field. False when it went in the middle, or was
+    /// dropped. Auto-send asks it: a sentence dictated into the middle of a message does not finish the message.
+    bool LastInsertEndedTheText() const;
+
+    /// Auto-send after the insert of `text`: when `enabled`, the target is the AI Assistant input, `text` ends a
+    /// sentence and it landed at the end of the message, fire the send callback. Returns whether it did. UI thread.
+    bool SendIfDictationEndedTheMessage(const std::string& text, bool enabled);
 
     /// Test-and-clear the last non-zero id `ConsumePendingReloadItemId`
     /// returned. The central drain consumes the pending id before a scenario
@@ -176,12 +195,15 @@ class DictationInsertionRouter : public IDictationHost {
         unsigned int ItemId = 0;
         // A `RegisterStringTarget` entry (Buf is null): text waiting for the field to take it.
         std::string Pending;
+        // Selection as of the widget's last draw (SetInputTextSelection), or -1 when unknown.
+        int SelStart = -1;
+        int SelEnd = -1;
     };
 
     /// The first entry with a buffer to splice into, or null. Caller holds mutex_.
     Entry* FirstBufferEntry();
 
-    /// Splice `text` into entry `e` at its cursor (or end), UTF-8-safe and capacity-bounded,
+    /// Splice `text` into entry `e` at its cursor, over its selection, or at the end, UTF-8-safe and capacity-bounded,
     /// then arm pendingReloadItemId_ so the focused InputText reloads. Caller holds mutex_.
     void SpliceTextIntoEntry(Entry& e, const std::string& text, bool usedShadowTarget);
 
@@ -231,11 +253,14 @@ class DictationInsertionRouter : public IDictationHost {
     // owning widget is currently active in ImGui (the typical Whisper-dictation
     // path — the AI Assistant chat input is focused while the user holds the
     // hotkey). Drained by `ConsumePendingReloadItemId` on the UI thread the
-    // following frame so the InputText draw can call
-    // `ReloadUserBufAndMoveToEnd()` and pick up the splice. Atomic so the
+    // following frame so the InputText draw re-reads
+    // its buffer and picks up the splice. Atomic so the
     // splice path (which already holds entries mutex_) can set it without an
     // additional lock; drain is single-reader on the UI thread.
     std::atomic<unsigned int> pendingReloadItemId_{0u};
+    bool lastInsertEndedTheText_ = false; // guarded by mutex_
+    // Where that widget's caret goes, stored before the id is armed.
+    std::atomic<int> reloadCaret_{0};
     // The last non-zero id ConsumePendingReloadItemId returned, for
     // TakeLastConsumedReloadItemIdForTest.
     std::atomic<unsigned int> lastConsumedReloadItemId_{0u};

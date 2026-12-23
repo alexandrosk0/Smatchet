@@ -1,13 +1,12 @@
 #include "SmatchetLocalizedImGui.h"
 
-#include "imgui_internal.h" // ImGuiInputTextState::ReloadUserBufAndMoveToEnd
+#include "imgui_internal.h" // ImGuiInputTextState: the caret, and the reload
 
 // Out-of-line definition of the dictation focus-hook, moved off the hot,
 // ~45-includer SmatchetLocalizedImGui.h header (debt 2026-05-18). The three routed
 // InputText wrappers in that header call this once per draw; keeping the body here
 // means the ImGui item-state queries (IsItemActive / IsItemFocused / GetItemID) and
 // the router splice compile in one TU instead of every TU that includes the header.
-// Behaviour is byte-for-byte identical to the prior inline body.
 
 namespace SmatchetLocalizedImGui {
 
@@ -21,6 +20,15 @@ void HookDictationOnLastItem(char* buf, std::size_t buf_size) {
         // `unsigned int` parameter to keep imgui.h out of the router header.
         const ImGuiID itemId = ::ImGui::GetItemID();
         g_dictationRouter.RegisterInputTextWithItemId(buf, buf_size, nullptr, static_cast<unsigned int>(itemId));
+        // Only an active field has a caret the user can see; a focused one gets the text at its end.
+        const ImGuiInputTextState* state = ::ImGui::IsItemActive() ? ::ImGui::GetInputTextState(itemId) : nullptr;
+        if (state == nullptr) {
+            g_dictationRouter.SetInputTextSelection(buf, -1, -1);
+        } else if (state->HasSelection()) {
+            g_dictationRouter.SetInputTextSelection(buf, state->GetSelectionStart(), state->GetSelectionEnd());
+        } else {
+            g_dictationRouter.SetInputTextSelection(buf, state->GetCursorPos(), state->GetCursorPos());
+        }
     } else {
         g_dictationRouter.UnregisterInputText(buf);
     }
@@ -56,10 +64,10 @@ void ApplyPendingDictationReload() {
         return;
     }
     // Null when that widget has no text state (never active, or another field took the caret since): nothing
-    // then holds a stale copy to write back. MoveToEnd puts the caret after the dictated text, where the
-    // router spliced it.
+    // then holds a stale copy to write back. The caret goes just after the dictated text; ImGui clamps it.
     if (ImGuiInputTextState* state = ::ImGui::GetInputTextState(static_cast<ImGuiID>(pendingReloadId))) {
-        state->ReloadUserBufAndMoveToEnd();
+        state->ReloadUserBufAndKeepSelection();
+        state->ReloadSelectionStart = state->ReloadSelectionEnd = g_dictationRouter.ConsumedReloadCaret();
     }
 }
 

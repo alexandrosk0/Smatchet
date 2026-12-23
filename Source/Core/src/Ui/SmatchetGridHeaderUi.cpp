@@ -298,8 +298,8 @@ void ArmPaneAdd(UiDrawSession& d, const std::string& sourceId) {
 // Header "+" / "▾" split-button (pane-backend-picker Slice 2; moved from the pane
 // strip to the left of the view selector). Bare "+" always duplicates this pane (no
 // backend arg = same-backend path). "▾" caret renders only when the picker has ≥2 rows
-// (PaneBackendTargetsPure: one per credentialed backend, one per Jira site when there are
-// 2+ sites); a Jira site row switches the global active site before the pane opens.
+// (PaneBackendTargetsPure: one per credentialed backend, one per Jira site when 2+ sites
+// are usable); a Jira site row switches the global active site before the pane opens.
 // Selecting a backend (with no specific view) opens its default/active view; an
 // optional view submenu lists saved views. The host applies requests after the pane
 // loop (never mutates gridPanes mid-iteration).
@@ -765,7 +765,7 @@ void DrawHeaderViewToolbar(AppController& app, UiDrawSession& d, ViewDefinition*
     GridPane& pane = d.pane();
     ImGui::Separator();
     // "+" (new grid pane) sits immediately left of the view selector; its backend
-    // picker caret rides along when ≥2 backends are credentialed. Suppressed on the
+    // picker caret rides along when the picker has ≥2 rows. Suppressed on the
     // embedded (mobile) draw: mobile is single-pane and its shell never runs
     // ApplyPaneAddAndCloseRequests, so a click would latch a paneAddRequest that only
     // a later desktop frame could (stale) apply.

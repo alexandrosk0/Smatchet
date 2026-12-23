@@ -1,6 +1,6 @@
 // whisper_ai_assistant_autosend.test.cpp — bucket-E coverage for the
 // AI Assistant chat-input reload fix: the AI Assistant chat input must call
-// ImGuiInputTextState::ReloadUserBufAndMoveToEnd before its
+// ImGuiInputTextState::ReloadUserBufAndKeepSelection before its
 // InputTextMultiline draw whenever the dictation router has armed a pending
 // reload for the focused widget — otherwise ImGui silently overwrites the
 // freshly-spliced buf with its stale internal state->TextA.
@@ -11,7 +11,7 @@
 //      the router's `InsertIntoFocusedInputText` call) is normally CLOBBERED
 //      by ImGui on the next frame's InputText draw — that's the bug.
 //   2. With the bf9ce67f fix in place (drain ConsumePendingReloadItemId +
-//      call ImGuiInputTextState::ReloadUserBufAndMoveToEnd BEFORE the
+//      call ImGuiInputTextState::ReloadUserBufAndKeepSelection BEFORE the
 //      InputText draw), the splice SURVIVES and the buffer reads back what
 //      the splice wrote.
 //
@@ -20,14 +20,14 @@
 //     + auto-context blocks + per-turn model snapshot, none of which can be
 //     stood up in a UI-test harness without a tracker backend. The bug we
 //     gate is purely in the InputText path (active widget → splice arms
-//     pendingReloadItemId_ → next-frame drain + ReloadUserBufAndMoveToEnd →
+//     pendingReloadItemId_ → next-frame drain + ReloadUserBufAndKeepSelection →
 //     buffer survives the InputTextMultiline draw).
 //   - Mirrors the proven Replica pattern from ai_assistant_enter_send.test.cpp
 //     and ai_assistant_panel_dock_swap.test.cpp.
 //
 // Drift warning — IF YOU CHANGE SmatchetLocalizedImGui::ApplyPendingDictationReload
 // (Source/Core/src/SmatchetDictationHook.cpp: ConsumePendingReloadItemId +
-// ImGui::GetInputTextState + ReloadUserBufAndMoveToEnd, called from SmatchetUI
+// ImGui::GetInputTextState + ReloadUserBufAndKeepSelection, called from SmatchetUI
 // before the panels draw), UPDATE THIS REPLICA to match.
 
 #if defined(SMATCHET_BUILD_UI_TESTS) && defined(SMATCHET_WITH_AI) && defined(SMATCHET_WITH_WHISPER)
@@ -50,7 +50,7 @@ struct AutosendReplicaState {
     static constexpr int kBufCap = 256;
     char inputBuf[kBufCap] = {0};
     // When true, the replica's GuiFunc executes the production fix (drain +
-    // ReloadUserBufAndMoveToEnd). When false, the fix is skipped — the test
+    // ReloadUserBufAndKeepSelection). When false, the fix is skipped — the test
     // explicitly inspects what happens without the fix.
     bool enableReloadFix = true;
     // Latched the first time GuiFunc observes a non-zero pending reload id.
@@ -89,7 +89,8 @@ void DrawAutosendReplica(AutosendReplicaState& s) {
         if (pendingId != 0u) {
             s.lastReloadIdSeen = pendingId;
             if (ImGuiInputTextState* state = ImGui::GetInputTextState(pendingId)) {
-                state->ReloadUserBufAndMoveToEnd();
+                state->ReloadUserBufAndKeepSelection();
+                state->ReloadSelectionStart = state->ReloadSelectionEnd = g_router.ConsumedReloadCaret();
             }
         }
     }
@@ -150,7 +151,7 @@ void RegisterFixGuardVariant(ImGuiTestEngine* engine) {
         IM_CHECK_STR_EQ(s->inputBuf, mockText.c_str());
 
         // Pump frames — GuiFunc drains the pending reload id and calls
-        // ReloadUserBufAndMoveToEnd before the next InputTextMultiline draw.
+        // ReloadUserBufAndKeepSelection before the next InputTextMultiline draw.
         ctx->Yield();
         ctx->Yield();
 

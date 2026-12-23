@@ -62,6 +62,16 @@ void DictationInsertionRouter::UnregisterStringTarget(unsigned int /*itemId*/) {
 
 std::string DictationInsertionRouter::TakeStringTargetText(unsigned int /*itemId*/) { return std::string(); }
 
+void DictationInsertionRouter::SetInputTextSelection(const char* /*buf*/, int /*selStart*/, int /*selEnd*/) {}
+
+int DictationInsertionRouter::ConsumedReloadCaret() const { return 0; }
+
+bool DictationInsertionRouter::LastInsertEndedTheText() const { return false; }
+
+bool DictationInsertionRouter::SendIfDictationEndedTheMessage(const std::string& /*text*/, bool /*enabled*/) {
+    return false;
+}
+
 std::size_t DictationInsertionRouter::RegisteredCountForTest() const { return 0; }
 
 void DictationInsertionRouter::RegisterAiAssistantInputText(char* /*buf*/, std::size_t /*cap*/, int* /*cursor*/) {
