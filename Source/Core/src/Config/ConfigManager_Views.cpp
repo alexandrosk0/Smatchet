@@ -430,7 +430,7 @@ PersistentViewsFile ConfigManager::LoadPersistentViewsFromDisk() {
     }
 }
 
-void ConfigManager::SavePersistentViewsToDisk(const PersistentViewsFile& disk) {
+bool ConfigManager::SavePersistentViewsToDisk(const PersistentViewsFile& disk) {
     const std::string viewsPath = GetViewsPath();
     nlohmann::json j;
     j["version"] = 2;
@@ -455,7 +455,9 @@ void ConfigManager::SavePersistentViewsToDisk(const PersistentViewsFile& disk) {
         // The UI's write-failure cue (#2641). Failure only: the episode is the settings file's, so a
         // views write that lands must not end it while settings writes keep failing.
         smatchet::config_detail::NoteConfigWriteOutcome(false);
+        return false;
     }
+    return true;
 }
 
 void ConfigManager::EnsureViewBucketBootstrapped(PersistentViewsFile& disk, const std::string& backendKey,

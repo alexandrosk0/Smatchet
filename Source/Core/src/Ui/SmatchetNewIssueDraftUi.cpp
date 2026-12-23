@@ -495,58 +495,6 @@ void ReportCreatedWithAttachmentFailures(UiDrawSession& d, const IssueCreateResu
     d.gridEditError = "Created " + r.IssueKey + ", but " + AttachmentFailureSummary(r);
 }
 
-// Poll the async create future (if ready) and fold its result into the draft/banner state.
-void PollNewIssueCreateResult(UiDrawSession& d) {
-    if (d.newIssueCreateInFlight && d.newIssueCreateFuture.valid() &&
-        d.newIssueCreateFuture.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-        IssueCreateResult r = d.newIssueCreateFuture.get();
-        d.newIssueCreateInFlight = false;
-        // Created or queued, also when a view change closed the row meanwhile: the kept entry must not come
-        // back on the next "+ New Issue", or the issue would be filed twice.
-        SettleRowDraftCreate(r, d.newIssueDiscardAsyncCreateResult);
-        if (d.newIssueDiscardAsyncCreateResult) {
-            d.newIssueDiscardAsyncCreateResult = false;
-            ReportCreatedWithAttachmentFailures(d, r);
-        } else if (r.Ok) {
-            ResetRowDraftKeep();
-            smatchet::ui::ForgetChips(s_rowChips);
-            d.newIssueMissingFieldIds.clear();
-            d.newIssueDraftActive = false;
-            d.newIssueDraft = IssueDraft{};
-            d.newIssueDraftEditBufs.clear();
-            d.newIssueQueueFallbackVisible = false;
-            d.newIssueQueueFallbackError.clear();
-            d.gridEditError.clear();
-            d.gridEditSuccess = "Created " + r.IssueKey + ".";
-            ReportCreatedWithAttachmentFailures(d, r);
-        } else if (r.QueuedOfflineId > 0) {
-            FinishQueuedNewIssueDraft(d, "Offline detected; queued offline.");
-        } else {
-            d.newIssueMissingFieldIds = r.MissingFieldIds;
-            if (IsOfflineQueueableFailure(r)) {
-                // The tracker was unreachable and the automatic queue write failed: offer it again.
-                d.gridEditSuccess.clear();
-                d.gridEditError = "Create failed (" + r.Error + ") and queue offline failed.";
-                d.newIssueQueueFallbackVisible = true;
-                d.newIssueQueueFallbackError = r.Error;
-            } else {
-                d.newIssueQueueFallbackVisible = false;
-                d.newIssueQueueFallbackError.clear();
-                d.gridEditSuccess.clear();
-                std::string banner = r.Error;
-                const std::string lower = ToLowerAsciiCopy(banner);
-                if (lower.find("create issue failed") == std::string::npos) {
-                    banner.insert(0, "Create issue failed: ");
-                }
-                if (IsAmbiguousCreateFailure(r)) {
-                    banner.append(" ").append(kAmbiguousCreateHint);
-                }
-                d.gridEditError = std::move(banner);
-            }
-        }
-    }
-}
-
 // Inactive-row "+ New issue" cell: seeds a fresh draft from the last visible ticket.
 void DrawNewIssueInactiveCell(AppController& app, UiDrawSession& d, const TrackerConfig& cfg,
                               const CachedTicket* lastVisibleTicket) {
@@ -1101,6 +1049,58 @@ void HandleDraftRowPaste(AppController& app, const UiDrawSession& d) {
 }
 
 } // namespace
+
+// Poll the async create future (if ready) and fold its result into the draft/banner state.
+void PollNewIssueCreateResult(UiDrawSession& d) {
+    if (d.newIssueCreateInFlight && d.newIssueCreateFuture.valid() &&
+        d.newIssueCreateFuture.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        IssueCreateResult r = d.newIssueCreateFuture.get();
+        d.newIssueCreateInFlight = false;
+        // Created or queued, also when a view change closed the row meanwhile: the kept entry must not come
+        // back on the next "+ New Issue", or the issue would be filed twice.
+        SettleRowDraftCreate(r, d.newIssueDiscardAsyncCreateResult);
+        if (d.newIssueDiscardAsyncCreateResult) {
+            d.newIssueDiscardAsyncCreateResult = false;
+            ReportCreatedWithAttachmentFailures(d, r);
+        } else if (r.Ok) {
+            ResetRowDraftKeep();
+            smatchet::ui::ForgetChips(s_rowChips);
+            d.newIssueMissingFieldIds.clear();
+            d.newIssueDraftActive = false;
+            d.newIssueDraft = IssueDraft{};
+            d.newIssueDraftEditBufs.clear();
+            d.newIssueQueueFallbackVisible = false;
+            d.newIssueQueueFallbackError.clear();
+            d.gridEditError.clear();
+            d.gridEditSuccess = "Created " + r.IssueKey + ".";
+            ReportCreatedWithAttachmentFailures(d, r);
+        } else if (r.QueuedOfflineId > 0) {
+            FinishQueuedNewIssueDraft(d, "Offline detected; queued offline.");
+        } else {
+            d.newIssueMissingFieldIds = r.MissingFieldIds;
+            if (IsOfflineQueueableFailure(r)) {
+                // The tracker was unreachable and the automatic queue write failed: offer it again.
+                d.gridEditSuccess.clear();
+                d.gridEditError = "Create failed (" + r.Error + ") and queue offline failed.";
+                d.newIssueQueueFallbackVisible = true;
+                d.newIssueQueueFallbackError = r.Error;
+            } else {
+                d.newIssueQueueFallbackVisible = false;
+                d.newIssueQueueFallbackError.clear();
+                d.gridEditSuccess.clear();
+                std::string banner = r.Error;
+                const std::string lower = ToLowerAsciiCopy(banner);
+                if (lower.find("create issue failed") == std::string::npos) {
+                    banner.insert(0, "Create issue failed: ");
+                }
+                if (IsAmbiguousCreateFailure(r)) {
+                    banner.append(" ").append(kAmbiguousCreateHint);
+                }
+                d.gridEditError = std::move(banner);
+            }
+        }
+    }
+}
 
 std::string NewIssueRowDraftScope(const AppController& app) {
     const std::string key = app.FocusedCacheBackendKey();
