@@ -25,4 +25,7 @@
   (unavailable in the cloud/CI authoring environment — code-read inference only so far).
 
   Status: open
-  Last-reviewed: 2026-06-20
+  Note (2026-12-22): still open, needs a person. The touch-target and TalkBack checks need an Android device or
+  emulator. The darker accent colour is shared with the desktop app, so it changes golden images that a person must
+  approve.
+  Last-reviewed: 2026-12-22
