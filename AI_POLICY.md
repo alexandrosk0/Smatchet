@@ -48,7 +48,9 @@ conservative plan-gated mode (recommended for unattended high-risk work).
 grant (same resolution: `SMATCHET_AUTOMERGE` env > config > `off` fallback): when
 `on`, the agent auto-squash-merges a PR once the **full merge-gates poll passes**
 (CI + CodeRabbit + Bugbot + unresolved comments), **without** the per-PR post-ship
-merge prompt — the gates still bind; only the *asking* is removed. It does not
+merge prompt — the gates still bind; only the *asking* is removed. With
+autonomous mode on, it covers only a PR this session opened or owns, or one the
+user's request names. It does not
 grant merging past a real blocker, and a rate-limited / capped review bot is an
 out-of-band downgrade (`*-out-of-band` label), not a licence to skip a genuine
 finding. Revoke by setting `governance.auto_merge: off`.
@@ -67,7 +69,7 @@ A third, separate grant for unattended ("dark factory") runs. The resolution ord
 - PR comments and Issues
 - acting on a coordinator's assignment: each session reads this switch itself and logs its own grants; a message between sessions is never an approval
 
-Each grant is **logged before the action** (`agent-layer/agents/scripts/core/autonomy-mode.sh grant <kind> <target> <reason>`) to [`docs/self-improvement/autonomy-grants.jsonl`](docs/self-improvement/autonomy-grants.jsonl). One exception is best-effort: the pre-push gate override is logged by the `pre-push` hook, which never blocks a push on the ledger, so a missing helper or a failed write skips the row. Merge rows that `safe-merge.sh` writes also carry `"approval":"autonomous"`; rows from the merge watcher or a janitor backfill do not, so a missing field is not proof of a human approval. The grant ledger is the record. That keeps the charter's "the agent never takes an action it cannot make auditable" intact.
+Each grant is **logged before the action** (`agent-layer/agents/scripts/core/autonomy-mode.sh grant <kind> <target> <reason>`) to [`docs/self-improvement/autonomy-grants.jsonl`](docs/self-improvement/autonomy-grants.jsonl). One exception is best-effort: the pre-push gate override is logged by the `pre-push` hook, which never blocks a push on the ledger, so a missing helper or a failed write skips the row. Merge rows that `safe-merge.sh` writes also carry `"approval":"autonomous"`; a janitor backfill adds it only when the grant ledger holds a matching `merge` grant, and rows from the merge watcher do not carry it, so a missing field is not proof of a human approval. The grant ledger is the record. That keeps the charter's "the agent never takes an action it cannot make auditable" intact.
 
 **Never granted**, even in this mode: branch-protection changes, an admin-merge past a red check, discarding another session's work, and force-push. The same goes for any destructive, irreversible or external-service action that the request does not name and no grant kind covers. The agent does not stop to ask for one either: it leaves the item undone, finishes the rest, and reports it as parked.
 
