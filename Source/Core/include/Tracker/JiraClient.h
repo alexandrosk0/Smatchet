@@ -34,6 +34,13 @@ class JiraClient : public ITrackerBackend,
                    public ITrackerCollaboration,
                    public ITrackerActivity {
   public:
+    /// Bound to no site: every request goes to the site its configuration names.
+    JiraClient() = default;
+    /// Bound to the Jira site live in `cfg` (#2734): writes, and the reads that decide one, keep going to that site
+    /// with the credentials saved for it after the user switches the active site. Bound to no site when `cfg` names
+    /// none.
+    explicit JiraClient(const TrackerConfig& cfg);
+
     ITrackerIssueReader& Reader() override;
     ITrackerConnectivity& Connectivity() override;
     ITrackerFieldCatalog* FieldCatalog() override;
@@ -265,9 +272,20 @@ class JiraClient : public ITrackerBackend,
 
     // Per-instance project-list cache (5 min TTL). Mutated under listProjectsMutex_.
   private:
+    /// Normalized host of the site this client is bound to; empty when bound to none. Never changes, so any thread
+    /// may read it.
+    const std::string siteHost_;
+    /// The configuration to send a site-bound request with: `cfg` itself while it names this client's site, else
+    /// `storage` filled with this site selected. When the site is no longer configured, `outError` is set (Transport,
+    /// RequestNotSent: the write can wait in the offline queue under its own site) and nothing may be sent.
+    const TrackerConfig& SiteConfig(const TrackerConfig& cfg, TrackerConfig& storage, TrackerError& outError) const;
+    /// SiteConfig, and an Auth error when the chosen configuration has no domain or API token.
+    const TrackerConfig& AuthedSiteConfig(const TrackerConfig& cfg, TrackerConfig& storage,
+                                          TrackerError& outError) const;
+
     std::vector<RemoteProject> cachedProjects_;
     std::int64_t cachedProjectsAtUnix_ = 0;
-    /// The site and account the cached list was read for: the client is not rebuilt when the active site changes,
+    /// The site and account the cached list was read for: this list follows the active site, not `siteHost_`,
     /// so a list is served only to the site and account that fetched it.
     std::string cachedProjectsSite_;
     std::mutex listProjectsMutex_;
