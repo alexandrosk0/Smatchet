@@ -136,6 +136,28 @@ Resolution: applied 2026-10-06 (backlog-sweep-2026-10, PR #2296) — header-only
 Status: applied (2026-10-06; was: open)
 Last-reviewed: 2026-10-06
 
+- 2026-10-03 · deviation renewal (markers expiring 2026-12-31) · [debt] · P3 — Jira and Plane collect streamed batches with the same three lambdas
+
+Details:
+The non-streaming entry points in `JiraIssueSearch.cpp` and `PlaneIssueSearch.cpp` (`FetchIssues` and the
+change probe behind `FetchIssuesChangedSince`) all turn the streamed fetch back into one vector the same
+way. Each declares a `results` vector, an `onBatch` lambda that move-appends each batch into it, and a
+`shouldCancel` lambda that never cancels. It then calls the backend's streamed fetch and fills the same
+out-params from the summary. `dup_audit.py` reports these as clones, exempted at
+`JiraIssueSearch.cpp` (`FetchIssues`, the change probe) and `PlaneIssueSearch.cpp` (the change probe).
+
+Concrete next action:
+Add one `Tracker/` helper that runs a streamed fetch to completion and returns the tickets with its
+summary. Take the fetch as a callable, so each backend still passes its own streamed implementation.
+Move the three call sites onto it with their HTTP-fixture tests, then delete the three exemptions
+(`revisit=2027-07-31`).
+
+Resolution: `Tracker/StreamedFetchCollect.h` has `CollectStreamedTickets` and the `StreamedIssueReader` base, which
+implements `FetchIssues` over `FetchIssuesStreamed`. `JiraClient` and `PlaneClient` derive from it, and their
+changed-since probes use the collector. The role interface is unchanged.
+Status: applied (2026-12-22; was: open)
+Last-reviewed: 2026-12-22
+
 - 2026-10-03 · deviation renewal (wrapped-marker sweep) · [debt] · P3 — two UI translation units sit well past the 1,200-line advisory ceiling
 
 Details:
@@ -163,28 +185,6 @@ Resolution: Fixed: both files are under 1,200 lines and their markers are gone. 
 app-update, keybinding and field-catalog blocks to `SmatchetUI_AppUpdate.cpp`, `SmatchetUI_Keybindings.cpp` and
 `SmatchetUI_Catalog.cpp`; `SmatchetViewsDashboardUi.cpp` gave its view actions and its mobile hosts to
 `_actions.cpp` and `_mobile.cpp`. Two settings saves in the moved code also went to the background save worker.
-- 2026-10-03 · deviation renewal (markers expiring 2026-12-31) · [debt] · P3 — Jira and Plane collect streamed batches with the same three lambdas
-
-Details:
-The non-streaming entry points in `JiraIssueSearch.cpp` and `PlaneIssueSearch.cpp` (`FetchIssues` and the
-change probe behind `FetchIssuesChangedSince`) all turn the streamed fetch back into one vector the same
-way. Each declares a `results` vector, an `onBatch` lambda that move-appends each batch into it, and a
-`shouldCancel` lambda that never cancels. It then calls the backend's streamed fetch and fills the same
-out-params from the summary. `dup_audit.py` reports these as clones, exempted at
-`JiraIssueSearch.cpp` (`FetchIssues`, the change probe) and `PlaneIssueSearch.cpp` (the change probe).
-
-Concrete next action:
-Add one `Tracker/` helper that runs a streamed fetch to completion and returns the tickets with its
-summary. Take the fetch as a callable, so each backend still passes its own streamed implementation.
-Move the three call sites onto it with their HTTP-fixture tests, then delete the three exemptions
-(`revisit=2027-07-31`).
-
-Resolution: `Tracker/StreamedFetchCollect.h` has `CollectStreamedTickets` and the `StreamedIssueReader` base, which
-implements `FetchIssues` over `FetchIssuesStreamed`. `JiraClient` and `PlaneClient` derive from it, and their
-changed-since probes use the collector. The role interface is unchanged.
-Status: applied (2026-12-22; was: open)
-Last-reviewed: 2026-12-22
-
 - 2026-10-03 · deviation renewal (markers expiring 2026-12-31) · [debt] · P3 — GitHub and Linear clients repeat the same fetch and edit plumbing
 
 Details:
