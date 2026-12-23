@@ -19,8 +19,7 @@ EXE="${SMATCHET_EXE:-build/ninja-ui-test-msvc/Smatchet.exe}"
 PY="${PYTHON:-python}"
 TEST_PORT="${SMATCHET_TEST_PORT:-58733}"
 # imgui_test_engine's filter is substring-match with optional ^ / $ / comma —
-# NOT a glob. "AnnotatePrefs" matches both registered variants
-# (EditPersistsAndReloads / EditClampsThenPersists).
+# NOT a glob. "AnnotatePrefs" matches every case of the group.
 FILTER="${UI_TEST_FILTER:-AnnotatePrefs}"
 
 if [ ! -f "$EXE" ]; then
