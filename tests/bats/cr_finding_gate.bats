@@ -3115,7 +3115,7 @@ v1_unthreaded_fail() { printf 'failure: CodeRabbit posted %s actionable finding(
     b=$(sed -e 's#actionable-findings-layout:v1#actionable-findings-layout:v2#' \
             -e '/actionable-inline:/s#</a>#</a> Body lacks the Actionable comments posted: 0 header the gate parses.#' \
           "$REPO_ROOT/$V1_FIXTURE" | v1_file)
-    ! grep -q 'actionable-findings-layout:v1' "$b"
+    ! grep -q 'actionable-findings-layout:v1' "$b" || false
     grep -q 'Actionable comments posted: 0' "$b"
     v1_retry "$(v1_payload "$b" "$(v1_threads "$(v1_thread false)")")"
     # Only the inline markers left (layout marker renamed away): still unsettled.
