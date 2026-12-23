@@ -64,8 +64,11 @@ endif()
 # is a no-op when SMATCHET_SANITIZER is off (cmake/Sanitizers.cmake), so this one
 # block serves both the nightly TSan lane and the plain per-PR test lane, and the
 # subset can never silently diverge between them.
+# Exception: posix-core-check keeps the full rig under tsan too. SmatchetCommandsTests links that
+# preset's core archive, and the nightly TSan lane runs its AppController cases.
 option(SMATCHET_CORE_TEST_SUBSET "Build only the curated ImGui-free Core unit-test subset (SmatchetTsanTests target), no sanitizer" OFF)
-if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan") OR SMATCHET_CORE_TEST_SUBSET))
+if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
+   ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan") OR SMATCHET_CORE_TEST_SUBSET))
     add_executable(SmatchetTsanTests
         test_main.cpp
         # --- Pure-logic units (no threads) — prove the subset compiles + links
