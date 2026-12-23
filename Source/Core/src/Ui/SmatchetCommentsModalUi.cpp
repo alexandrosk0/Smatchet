@@ -736,9 +736,9 @@ void ApplyCommentPostResult(AppController& app, const std::string& issueId, int 
         // A later open held this post's files: the ones that did not go out are the composer's again.
         std::vector<StagedAttachment>& held = s_CommentsState.HeldByPost;
         for (std::size_t i = 0; i < held.size();) {
-            const bool ours =
-                std::any_of(posted.Files.begin(), posted.Files.end(),
-                            [&held, i](const StagedAttachment& f) { return f.StagedId == held[i].StagedId; });
+            const std::string& heldId = held[i].StagedId;
+            const bool ours = std::any_of(posted.Files.begin(), posted.Files.end(),
+                                          [&heldId](const StagedAttachment& f) { return f.StagedId == heldId; });
             if (!ours) {
                 ++i;
                 continue;
