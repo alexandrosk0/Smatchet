@@ -123,6 +123,9 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         Core/LocalCacheDbPathPure.test.cpp
         # Shared http/https/mailto policy for links handed to the OS open verb — header-only, no I/O.
         Core/ExternalUrlPolicyPure.test.cpp
+        # The xdg-open / open launcher shared by links and attachments (#2702): POSIX child reaping.
+        Core/SystemOpener.test.cpp
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/SystemOpener.cpp"
         # Cache status vocabulary + recovery record + startup notice wording (Persistence/LocalCacheStatusPure.h).
         Core/LocalCacheStatusPure.test.cpp
         # Desktop touchscreen gestures (TouchGesturePure.h: tap / long-press / pan / fling) and
@@ -1748,6 +1751,9 @@ add_executable(SmatchetTests
     # Shared http/https/mailto policy for every link handed to the OS open verb (Markdown preview,
     # AppController::OpenUrl, Unreal host callback). Header-only pure helper, no production .cpp to link.
     Core/ExternalUrlPolicyPure.test.cpp
+    # The xdg-open / open launcher AttachmentAppUpdateService.cpp (linked below) starts viewers through.
+    Core/SystemOpener.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/SystemOpener.cpp"
     # Comments-modal generation-token stale-guard (monotonic Gen across opens +
     # post-refetch supersession). Header-only pure helper, no production .cpp to link.
     Core/SmatchetCommentsModalGenPure.test.cpp
@@ -2127,6 +2133,8 @@ add_executable(SmatchetTests
     # input-ux-w3-attachments-drop-paste S1 — multipart upload classification + JiraClient attachment
     # upload / list over the same loopback fixture (cfg-less paths under TestEnvGuard).
     Core/JiraAttachmentHttp.test.cpp
+    # A Jira client keeps its writes on the site it was built for after the active site changes (#2734).
+    Core/JiraClientSiteBinding.test.cpp
     # backend-impl-coverage-recovery (debt.md 2026-06-07) — extend the JiraCatalogHttpFixture
     # pattern to the search / user-meta / comment-worklog paths of the JiraClient impl TUs that
     # entered the coverage denominator largely uncovered (the JiraIssueSearch / JiraUserAndMeta /
@@ -2194,6 +2202,8 @@ add_executable(SmatchetTests
     Core/PlaneIssueMutationHttp.test.cpp
     Core/LinearIssueMutationHttp.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearClient.cpp"
+    # JiraClientSiteBinding.test.cpp builds its client through the factory; the four clients it names are linked above.
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/DefaultTrackerBackendFactory.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearIssueMutation.cpp"
     # build-quality-velocity-hardening #32 — flaky-test quarantine mechanism self-test.
     # Demonstrates SMATCHET_QUARANTINED_TEST_CASE / SMATCHET_QT_CHECK env-flip behaviour.
@@ -2294,6 +2304,8 @@ add_executable(SmatchetTests
     # malformed-skip). ImGuiHotkey.cpp links against the already-linked ImGuiLib;
     # KeybindingsConfig.cpp pulls only nlohmann (already linked).
     Core/ImGuiHotkey.test.cpp
+    # ImGui's default shell opener stays compiled out (#2703).
+    Core/ImGuiShellOpenDisabled.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/ImGuiHotkey.cpp"
     Core/KeybindingsConfig.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/KeybindingsConfig.cpp"
@@ -2740,9 +2752,13 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Commands/TicketCreateOffUiThread.posix.test.cpp
         # config.set through the real AppController poster into the UI session (#2770), and the completion post.
         Commands/ConfigSetLiveUi.posix.test.cpp
+        # Links and attachments handed to a stand-in xdg-open: argument, launch failure, reaping (#2702, #2703).
+        Core/ExternalOpen.posix.test.cpp
         Core/AppControllerFieldCatalog.posix.test.cpp
         # A Jira site switch re-arms every pane still on the previous Jira site to sync on the new one (#2446).
         Core/AppControllerJiraSiteSwitch.posix.test.cpp
+        # The same file runs in SmatchetTests: this is the binary that runs on Linux.
+        Core/JiraClientSiteBinding.test.cpp
         # The mention popup's people search never reaches, or credits its answer to, another site than the latched one.
         Core/AppControllerPaneBoundSearch.posix.test.cpp
         # File-backed by design (named in .coderabbit.yaml's test rules): the cache recreate deletes and reopens
@@ -2773,6 +2789,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         # The field-icon resolve orchestration through the grid entry point with the fetch, clock and launcher
         # seams: a dropped or throwing launch releases its in-flight key, and the backoff expires on a fake clock.
         Core/SmatchetFieldIconResolve.posix.test.cpp
+        # The attachment download over real redirects: which server receives the tracker credentials.
+        Core/TrackerDownloadRedirect.posix.test.cpp
     )
     target_include_directories(SmatchetCommandsTests PRIVATE
         "${CMAKE_SOURCE_DIR}/Source/Core/include"

@@ -81,6 +81,522 @@ closes the false-positive class.
   Resolution: verified-in-tree 2026-10-04 (backlog-sweep-2026-10) — dup_audit.py grandfathers clones between files whose normalized token streams are unchanged at base and head (the boundary-drift case), with selftest coverage; nothing left to do.
   Status: applied (2026-10-04)
 
+# `postmortem-owed.sh` judges a merged PR by a `CR findings` context posted after the merge
+
+- **Category**: tooling
+- **Priority**: P3
+- **Date**: 2026-11-03
+- **Observed on**: PR #2370 (merged 2026-11-01T14:43:38Z) and PR #2376 (merged 2026-11-02T00:57:38Z). Both are in the 2026-11-03 `cr-out-of-band` entry in [`postmortems.md`](../postmortems.md).
+- **Status**: applied (2026-12-22; was: open)
+
+## What happened
+
+Both PRs merged through the gate poller with `cr-out-of-band` and a `cr-disposition:` label. When the PR was closed, the labels came off:
+- #2370: `unlabeled` at 14:44:05Z, 27 s after the merge;
+- #2376: `unlabeled` at 00:58:03Z, 25 s after the merge.
+
+Each `unlabeled` event re-ran `CR finding gate`, which posted a new `pending` `CR findings (0 actionable)` context on the merged head, at 14:47:47Z and 01:01:13Z.
+
+Run from a checkout whose `merge-snapshots.jsonl` lacked those PRs' rows (#2374 had not merged there yet), the SessionStart nudge reported both as `cr-context-not-green: PENDING`. Neither merge crossed a pending CR context: at merge time the newest one was `success` ("cr-out-of-band + cr-disposition set — gate overridden", 14:28:34Z and 00:55:08Z).
+
+## Why
+
+In `agent-layer/agents/scripts/core/postmortem-owed.sh`, field 9 of `JQ_ROWS` selects the latest `CR findings` StatusContext on the head by `createdAt`, with no `mergedAt` bound. Field 7 (`required-never-terminal`) already keeps only runs that existed at the merge, and its comment explains why: a post-merge re-run is not evidence about the merge.
+
+Today the snapshot's `overrideLabels` usually masks the bug. But a PR whose CR context was green at the merge and was re-run afterwards, without a waiver and without a snapshot row, reads as an escape.
+
+## Proposed fix
+
+In the layer, filter field 9 like field 7. Keep only `CR findings` contexts whose `createdAt` is at or before `mergedAt`, and keep a context with no timestamp, because unknown is not the same as after. Pin it with a bats case: a merged head with a `success` context before the merge and a `pending` one after it is not flagged. The control case, `pending` before the merge, is still flagged.
+
+**Enumerator + replay**: the enumerator is the head's status list (`GET repos/alexandrosk0/Smatchet/commits/<head>/statuses`, `CR findings` contexts), with `mergedAt` from `gh pr view`. Replayed on #2370 (`20548836c`) and #2376 (`0e24e946f`), the bounded pick is `success` on both, so neither is flagged. On #2371 (`772a5b854`) and #2380 (`c52ceeb58`), the pre-merge pick is still `pending`, so both stay flagged, correctly.
+
+## Resolution
+
+Fixed in the agent-layer repo by its PR #48: a `CR findings` context created after the merge no longer counts; one with no timestamp still does.
+
+Last-reviewed: 2026-12-22
+
+# `postmortem-owed.sh` flags a `plan-lock-out-of-band` label whose gate passed on the merged head
+
+- **Category**: tooling
+- **Priority**: P3
+- **Date**: 2026-11-20
+- **Observed on**: PR #2443 (merged 2026-11-20T00:43:43Z as `8cf3bb91a`), in the 2026-11-20 entry in [`postmortems.md`](../postmortems.md); PR #2440 (merged 2026-11-20T15:30:36Z as `79baaa7a4`) and PR #2441 (merged 2026-11-20T04:45:35Z as `3d1ff166f`), both with `Plan-lock gate` green on the merged head, in the [later 2026-11-20 entry](../postmortems.md#2026-11-20--pr-2440-2441--override-cr-out-of-band--plan-lock-out-of-band-on-both-coderabbit-skipped-on-both-merged-heads-plan-lock-gate-green-on-both); PR #2494 (merged 2026-11-25T20:27:03Z as `62dbf3d08`), `Plan-lock gate` green on the merged head, in the [2026-11-26 entry](../postmortems.md#2026-11-26--pr-2488-2494--override-plan-lock-out-of-band-on-both-red-check-plan-lock-gate-on-2488-cr-out-of-band-on-2494).
+- **Status**: applied (2026-12-22; was: open)
+
+## What happened
+
+#2443 got `plan-lock-out-of-band` at 2026-11-19T13:19:28Z. At that point `Plan-lock gate` was red: two workflow files overlapped `ci-mobile-ubuntu-24-04-pin`, the lock #2454 held for the same runner pin. #2443 then reverted its own copy of the pin, #2454 merged, and the lock was released. `Plan-lock gate` on #2443's merged head (`6cf8ae608`) passed, so at merge the label waived nothing.
+
+The SessionStart nudge still listed `PR #2443 — override: plan-lock-out-of-band`. That cost a postmortem with nothing to analyse.
+
+## Why
+
+`snapshot_trigger` in `agent-layer/agents/scripts/core/postmortem-owed.sh` emits `override: <label>` for every entry in the row's `overrideLabels`, whatever `redChecks` says. The live fallback works the same way from the PR's labels.
+
+For `plan-lock-out-of-band`, the check is known: the label waives `Plan-lock gate` and nothing else. The row's `redChecks` already says whether that check was red. `safe-admin-merge.sh`'s `downgraded_red_checks` puts `Plan-lock gate` there when it is red, as #2432's row shows.
+
+## Proposed fix
+
+In `snapshot_trigger`, drop the `override: plan-lock-out-of-band` part when `redChecks` does not contain `Plan-lock gate`, and only for a row whose `gates` is `GATES_PASSED`. That verdict is written at the decision instant, so its `redChecks` is lossless.
+
+Keep the trigger in two cases:
+- for a `BACKFILLED` row, whose `redChecks` was read from the live rollup after the merge (lossy, ADR-0017);
+- on the live-fallback path.
+
+Leave `cr-out-of-band` as it is. The CodeRabbit signal is spread over a check run, a status context and review states, and `redChecks` does not capture all of it. #2451 and #2454 both record `redChecks: []` under a real waiver.
+
+Pin the change with a bats case. A `GATES_PASSED` row with `overrideLabels: ["plan-lock-out-of-band"]` and `redChecks: []` yields no trigger. The same row with `redChecks: ["Plan-lock gate"]`, or as `BACKFILLED`, still yields `override: plan-lock-out-of-band`.
+
+**Enumerator + replay**: the enumerator is the rows of `docs/self-improvement/merge-snapshots.jsonl` where `overrideLabels` contains `plan-lock-out-of-band`.
+- #2432's `GATES_PASSED` row has `Plan-lock gate` in `redChecks`, so it stays flagged, which is correct.
+- #2443's row is `BACKFILLED`, so this fix would still flag it. Only a merge through a sanctioned actor (`safe-merge.sh`, the merge-watcher) gets the precision, which is one more reason to merge through one.
+
+## Resolution
+
+Fixed in the agent-layer repo by its PR #48: the `plan-lock-out-of-band` trigger is dropped only for a `GATES_PASSED` row whose `redChecks` lacks the plan-lock gate. Backfilled rows and the live fallback keep it.
+
+Last-reviewed: 2026-12-22
+
+# `postmortem-owed.sh` drops a `cr-out-of-band` waiver that turned its own gate green
+
+- **Category**: tooling
+- **Priority**: P2
+- **Date**: 2026-11-29
+- **Observed on**: PR #2561, #2563, #2566, #2567, #2571, #2572 and #2574, in the 2026-11-29 entry in [`postmortems.md`](../postmortems.md). Again on 2026-12-05: `postmortem-owed.sh --list` named only #2618 of the twenty-one waived merges in the 2026-12-05 entry in [`postmortems.md`](../postmortems.md), including #2616, #2619 and #2621, which have rows carrying `cr-out-of-band`. Again on 2026-12-08: after a GitHub 502 the fallback to the last 30 merges no longer reached #2620, merged 2026-12-05 past a red `Plan-lock gate` with no ledger entry (see the 2026-12-08 PR #2620 entry in [`postmortems.md`](../postmortems.md)). Again on 2026-12-11: a GitHub 504 sent the fetch to the last 30 merges, which no longer reached #2642 or #2659, both merged under `cr-out-of-band` with no ledger entry (see the 2026-12-11 entry in [`postmortems.md`](../postmortems.md)).
+- **Status**: applied (2026-12-22; was: open)
+
+## What happened
+
+All seven merged under `cr-out-of-band`. On each head the newest `CR findings (0 actionable)` status was `success` with the description `cr-out-of-band + cr-disposition set — gate overridden`.
+
+Run at `agent-layer` `4b71217`, against `postmortems.md` as `develop` had it:
+- with merge-snapshot rows for the seven, the script listed #2566, #2567, #2572 and #2574, and not #2561, #2563 or #2571;
+- with an empty snapshot ledger (`SNAPSHOT_LEDGER` pointed at an empty file), it reported no gate escape over the window.
+
+The SessionStart nudge reads the checkout's ledger, which often has no row yet for a recent merge.
+
+## Why
+
+Two places in `agent-layer/agents/scripts/core/postmortem-owed.sh` read a `success` on `CR findings` as the gate ruling green on its own:
+- the Core-scoped de-noise branch in the trigger-1 loop, which drops a sole `override: cr-out-of-band` trigger on a PR with no `Source/Core/src/*.cpp` change;
+- the `cr-out-of-band` arm of `override_is_moot`, on the live-fallback path, whatever the diff touches.
+
+The waiver is what posts that `success`. So in the normal case, where the label works, the script concludes that it dismissed nothing. #2561, #2563 and #2571 fit the first place. The empty-ledger run fits the second.
+
+## Proposed fix
+
+Treat the status as the gate's own ruling only when the label did not cause it: a `success` whose description ends `gate overridden` is load-bearing. Read the description with the conclusion, in both places, and keep the trigger when it cannot be read.
+
+Bats cases, each with a PR that has no Core source change and the same PR with one:
+- label present, status `success` overridden: listed, on the snapshot path and on the live path;
+- label present, status `success` from a real clean review: not listed.
+
+**Enumerator + replay**: the rows of `docs/self-improvement/merge-snapshots.jsonl` whose `overrideLabels` contains `cr-out-of-band`. On the seven above, the fixed script lists all seven with and without their rows.
+
+## Resolution
+
+Fixed in the agent-layer repo by its PR #48: a success status that the label itself produced (`gate overridden`) keeps the trigger, on the snapshot and the live path.
+
+Last-reviewed: 2026-12-22
+
+# The merge gate cannot see a required workflow's run that was cancelled before any job started, so GitHub stays BLOCKED with every gate green
+
+- **Category**: tooling
+- **Priority**: P2
+- **Date**: 2026-11-11
+- **Observed on**: PR #2402 (head `f7c41fab5c`). `merge-gates.sh` and `safe-admin-merge.sh` both reported every gating check green, while GitHub's `mergeStateStatus` stayed `BLOCKED` for hours.
+- **Status**: applied (2026-12-22; was: open)
+
+## What happened
+
+The `Perf PR-fast` workflow ran three times for the head's `pull_request` event on 2026-11-09. One run (42677019167) was cancelled by its concurrency group before any job started. It left a completed/cancelled check suite with zero check runs. The other two runs reported `Perf PR-fast (windows-2022)` as `skipped`.
+
+The gate reads check runs, so the zero-job run is invisible to it:
+
+- `merge-gates.sh` printed `GATES_PASSED`, with CI at 22/22. Its duplicate check-name WARN named only `Independent review (enforcement surface)`, a non-required check whose newer run was green.
+- `safe-admin-merge.sh` printed `GREEN … genuine stale-BLOCKED carve-out`. Then `gh pr merge --admin` failed with `Required status check "Perf PR-fast (windows-2022)" is expected`. That was the first message that named the blocker.
+- All 23 required contexts were reported on the head and passing or skipped. There were no rulesets, threads or required reviews.
+
+Re-running 42677019167 created its jobs: `Detect` succeeded and `Perf PR-fast` was skipped. `mergeStateStatus` went to `CLEAN`, and the armed auto-merge landed the PR within seconds. Earlier re-runs of the other two Perf runs had not cleared it.
+
+## Concrete next action
+
+In `merge-gates.sh`, when GitHub reports `BLOCKED` and every gate passes, list the head's check suites over REST (`commits/<sha>/check-suites`). Flag any `github-actions` suite that is `completed` with `conclusion: cancelled` and `latest_check_runs_count: 0`. Resolve its run id from `actions/runs?check_suite_id=<id>` and print `gh run rerun <run-id>` in the BLOCK line, beside the duplicate check-name WARN. Add the zero-job shape to `docs/agent-rules/merge-gates.md` § Duplicate check-name divergence, with a bats fixture in `tests/bats/merge_gates.bats`.
+
+## Second shape: suites stuck `queued` with zero runs (PRs #2401, #2408, #2412)
+
+On 2026-11-11T20:34Z, `labeled` events on #2401, #2408 and #2412 each created eight `github-actions` check suites that never started: `status: queued`, `latest_check_runs_count: 0`. They belonged to the label-triggered workflows (`Perf PR-fast`, `Coverage gate (test-delta)`, `CR finding gate`, `All checks green`).
+
+- GitHub refused `gh run cancel` and `--force` on all of them with HTTP 409 `Cannot cancel a workflow run that has not been queued yet`, and a queued run cannot be re-run.
+- `mergeStateStatus` stayed `BLOCKED` with every required context green on the head. `safe-admin-merge.sh` printed `GREEN … genuine stale-BLOCKED carve-out`, then `gh pr merge --admin` failed with `3 of 23 required status checks are expected`.
+- The only route found was a new head. #2412 got one from a push, and #2401 and #2408 from `gh pr update-branch`; the normal gate poll then merged each PR.
+
+The next action above should cover this shape too: flag a `queued` suite with zero runs that is older than a few minutes, and print `gh pr update-branch <pr>` rather than `gh run rerun`, since a run that never started can be neither cancelled nor re-run.
+
+## Third shape: a usage-capped Bugbot leaves its check run `queued` (PR #2410)
+
+On 2026-11-12T20:13Z `Cursor Bugbot` posted `Bugbot couldn't run - usage limit reached` on #2410 head `64a65ceb6b`, but its `Bugbot Review` check run stayed `queued`. `merge-gates.sh` passes a usage-capped Bugbot by its no-wedge rule; the `All checks green (block-on-any-red)` roll-up does not. It listed `PENDING  Cursor Bugbot (queued)` and failed after its 10200s budget (`still pending after 10200s — a timeout is red`). A `gh pr update-branch` gave Bugbot a fresh attempt, which finished `skipping`.
+
+Next action for this shape: in `.github/workflows/all-checks-green.yml` (and its poll script), treat a `Cursor Bugbot` check run that is still `queued` after the settle window as terminal when the PR carries a `cursor[bot]` `usage limit reached` comment newer than the head commit, mirroring `merge-gates.sh`'s no-wedge rule, with a bats fixture. ([postmortem](../postmortems.md#2026-11-13--pr-2410--override-cr-out-of-band--cr-dispositioncr-auto-review-disabled-after-coderabbit-reviewed-the-last-code-commit-and-only-develop-merge-ins-followed))
+
+## Resolution
+
+Fixed in the agent-layer repo by its PR #50. When `BLOCKED` is all that is left, the gate names cancelled suites, zero-job cancelled suites and suites stuck in `queued`, each with the command that clears it. `all-checks-green.sh` treats a usage-capped Bugbot whose run stays queued as finished, unless the context is required.
+
+Last-reviewed: 2026-12-22
+
+# `merge-gates.sh` does not name the cancelled check suite behind an all-green but BLOCKED PR
+
+- **Category**: tooling
+- **Priority**: P2
+- **Date**: 2026-11-25
+- **Observed on**: PR #2483 (head `c1b80e7df`, merged 2026-11-25T13:58:03Z as `1c0d9d6ef`), earlier on #2468 and #2482; in the 2026-11-25 entry in [`postmortems.md`](../postmortems.md); later on #2494 and #2496, in the [2026-11-26 entry](../postmortems.md#2026-11-26--pr-2488-2494--override-plan-lock-out-of-band-on-both-red-check-plan-lock-gate-on-2488-cr-out-of-band-on-2494)
+- **Status**: applied (2026-12-22; was: open)
+
+## What happened
+
+#2483 sat at `mergeStateStatus: BLOCKED` for about a day. Every required context was `success`, `statusCheckRollup.state` was `SUCCESS`, there were no review threads and no required reviews, and GitHub refused a plain squash merge ("base branch policy prohibits the merge"). The poll printed the same line each round: `BLOCK: GitHub mergeStateStatus=BLOCKED`, and it already warns about named stale contexts.
+
+The blocker was two attempt-1 workflow runs, `Perf PR-fast` (45394384422) and `All checks green` (45394384325), cancelled by workflow concurrency when overlapping label and body events fired runs together. Later attempts passed, but the cancelled check suites (122829554677, 122829554299) stayed on the head. Neither showed up in the PR's check list, which collapses runs by name. They were found with `GET /commits/<sha>/check-suites`. Re-running the two runs one at a time cleared the state to CLEAN, and the PR merged with no rebase and no new CI.
+
+## Why
+
+`merge-gates.sh` reads the aggregated rollup, where the passing attempt hides the cancelled one. Its stale-context warning lists check names from the collapsed rollup, so it can miss a suite whose cancelled attempt is the only trace.
+
+## Proposed fix
+
+When the poll ends with `mergeStateStatus=BLOCKED` while the rollup is all green, list the head's check suites with `conclusion=cancelled` and print each suite's workflow run id and the command that clears it (`gh run rerun <id>`, one at a time, because concurrency cancels simultaneous reruns). Pin it with a bats case over a fixture of a green rollup plus one cancelled suite.
+
+**Enumerator + replay**: the head's `check-suites` response, filtered to `conclusion == "cancelled"`. On #2483's head it yields exactly the two suites above.
+
+## Resolution
+
+Fixed in the agent-layer repo by its PR #50, together with the zero-job case of 2026-11-11.
+
+Last-reviewed: 2026-12-22
+
+# A merge-snapshot row stays uncommitted in whichever worktree armed the merge
+
+- **Category**: tooling
+- **Priority**: P2
+- **Date**: 2026-11-26
+- **Observed on**: PR #2423, #2431, #2436, #2447, #2485, #2488, #2492, #2497, #2498: each had a complete row in a worktree's working copy and none on `develop` (2026-11-26). Related, archived in `applied-2026-06.md`: `merge-snapshot-ledger-uncommitted-on-shared-tree-loss-risk`. Later the same day: #2382 and #2519, in the [backfill entry](../postmortems.md#2026-11-26--pr-2367-2373-2377-2383-2388-2393-2399-2519--override-cr-out-of-band-on-all-eight-with-cr-dispositioncr-auto-review-disabled). On 2026-11-28 `develop` lacked rows for 34 merges: six sat uncommitted in two worktrees (#2480, #2516, #2528, #2530, #2531, #2541), and seven came from a session poller that calls `gh pr merge` and writes no row. Later that day `develop` also lacked rows for #2547, #2552, #2554, #2555, #2556, #2557, #2559, #2562, #2564 and #2565. On 2026-11-29 it lacked rows for #2561, #2563, #2566, #2567, #2568, #2570, #2571, #2572, #2573 and #2574; the rows for #2563 and #2567 sat uncommitted in one worktree. On 2026-12-05 `develop` lacked rows for 33 merges between #2569 and #2626; the rows for #2575, #2589 and #2609 sat uncommitted in worktrees, and #2618 was merged by a session poller that writes no row.
+- **Status**: applied (2026-12-22; was: open)
+
+## What happened
+
+`develop` had no snapshot row for 21 PRs merged between 2026-11-13 and 2026-11-26. For nine of them the merge actor had written the row (`mergeActor: orchestrator-automerge`, with `crState`), but only into the `docs/self-improvement/merge-snapshots.jsonl` working copy of the worktree it ran from: `awaiting-instructions-4d76da`, `review-other-sessions-5e4cdd`, `views-grid-ui-issues-7f7751`, `quizzical-franklin-25dc39` and `sharp-maxwell-2d04ea`. Nobody committed them. Removing or resetting any of those worktrees would have dropped the rows, and a backfill would then record `redChecks` from the live rollup instead of the decision instant.
+
+## Why
+
+The writer appends to a file in the caller's tree and stops there. Getting the row to `develop` is a separate manual step that the session which armed the merge often never takes, and the `merge-snapshot holes` nudge reads `develop` only, for a 6 h window.
+
+## Proposed fix
+
+Make the harvest find stranded rows: a `git-janitor` step (and the SessionStart nudge) that reads `git diff HEAD -- docs/self-improvement/merge-snapshots.jsonl` in every `git worktree list` entry and reports rows whose `pr` + `mergeCommit` are absent from `origin/develop`, so the next ledger PR copies them instead of backfilling. The worktree removal paths should refuse, or save the rows first, when such a row exists. Pin it with a bats case over a fixture repo with one linked worktree holding an uncommitted row.
+
+**Enumerator + replay**: the loop above, over this host's worktrees on 2026-11-26, yields the nine PRs listed, plus a row for #2382 (merged 2026-11-03), which is also absent from `develop`.
+
+## Resolution
+
+Fixed in the agent-layer repo by its PR #53: `merge-snapshot-holes.sh` names rows that only a worktree holds, in the SessionStart nudge and in `--list`, and `--stranded <worktree>` answers for a caller about to remove one. git-janitor's steps and the host's `worktree.sh rm` refuse on it.
+
+Last-reviewed: 2026-12-22
+
+# A stale `merge-gates.sh` only warns, so an in-session poller merges on out-of-date gate logic
+
+- **Category**: tooling
+- **Priority**: P1
+- **Date**: 2026-11-26
+- **Observed on**: PR #2490, #2494, #2496, #2515 (merged 2026-11-25 and 2026-11-26), in the 2026-11-26 entry in [`postmortems.md`](../postmortems.md). Related, archived as applied: `2026-08-06-gate-tooling-run-from-stale-session-branch`.
+- **Status**: applied (2026-12-22; was: open)
+
+## What happened
+
+A coordinator session polled and merged from its own long-lived worktree, whose `agent-layer` checkout was still at `75e1728`. `develop` moved the pin to `4334c2b` in #2492, adding the plan CI-proof gate to `merge-gates.sh`. Four later merges were judged without that gate and returned `GATES_PASSED`.
+
+## Why
+
+The freshness check exists and reports `stale` for that checkout, but `MERGE_GATES_FRESHNESS` defaults to `warn`, so the poll still passes. The session's poller script printed only the `Poll` summary line when the gates passed, which dropped the warning. Nothing makes a caller that is about to merge ask for `block`.
+
+## Proposed fix
+
+Refuse `GATES_PASSED` on a stale checkout by default (`block`), keeping `warn` as the explicit opt-out for read-only status polls. If a global default flip is too broad, have `merge-gates.sh` emit the staleness verdict on the `GATE_SNAPSHOT` / `GATE_HEAD` output and have every merge actor, including a hand-written poller, require it to be `fresh`. Pin it with a bats case that sets the fingerprint test seam to differing blobs and no `MERGE_GATES_FRESHNESS`, and asserts no `GATES_PASSED`.
+
+**Enumerator + replay**: `script_freshness_verdict` over the gate file set. On the coordinator's checkout it yields `stale`; on a worktree at `origin/develop` `97dd196cd` it yields `fresh`.
+
+## Resolution
+
+Fixed in the agent-layer repo by its PR #50: `MERGE_GATES_FRESHNESS` defaults to `block`, and `warn` is the opt-out for a status poll.
+
+Last-reviewed: 2026-12-22
+
+# `merge-gates.sh` reports an Actions outage while a required check's job is still queued behind its parent
+
+- **Category**: tooling
+- **Priority**: P2
+- **Date**: 2026-11-27
+- **Observed on**: PR #2523 (merged 2026-11-27), three `safe-merge.sh` runs in one session.
+- **Status**: applied (2026-12-22; was: open)
+
+## What happened
+
+1. The first `safe-merge.sh` run ended `ESCALATE: ACTIONS UNAVAILABLE` (rc 7). Three required contexts (`Sanitizer (ASAN via MSVC)`, `Sanitizer (UBSan via Clang)`, `Bucket launch-smoke (Mesa GL)`) had no check run yet because they are jobs that `needs:` the still-running `Windows + MSVC` job. The probe's verdict was "3 required context(s) absent on head for 15 consecutive polls AND zero workflow runs created repo-wide since" the poll began. The head's own run had been created before that, and was still running, so a quiet repo read as GitHub Actions being down. `MERGE_GATES_OUTAGE_POLLS=60` only made the run wait longer before the same verdict.
+2. Adding the `cr-out-of-band` and `cr-disposition:*` labels started duplicate workflow runs that GitHub cancelled at once. One cancelled run owned the `Test-delta gate` check, so `mergeStateStatus` stayed `BLOCKED` with every check green until that run was re-run by hand (`gh run rerun <id>`).
+3. After re-running one failed job (a known flake), the aggregate `All checks green (block-on-any-red)` check stayed red from the first attempt and needed its own re-run.
+
+## Why
+
+The outage probe looks only at runs created since the poll began. It does not ask whether a run already in progress on the head will still create the missing checks, so it cannot tell "not created yet because the parent job has not finished" from "never going to be created". The gate poll also reads cancelled duplicate runs as final instead of looking for the newest run of each check.
+
+## Proposed fix
+
+- In the outage probe, before declaring an outage, list the head's workflow runs (`gh api repos/{o}/{r}/actions/runs?head_sha=<sha>`); if any is `in_progress` or `queued`, treat missing required contexts as pending.
+- When `mergeStateStatus` is `BLOCKED` with all checks green, report the cancelled runs on the head by name and id, so the operator re-runs the right one instead of searching.
+- Note in `merge-gates.md` that a job re-run leaves the aggregate check stale and needs its own re-run.
+
+**Enumerator + replay**: PR #2523, head `03fee57107f4`: the first `safe-merge.sh` run returned rc 7 while the head's `build-and-test` run was still `in_progress`.
+
+## Resolution
+
+The false outage exit (part 1) was fixed by the agent-layer repo's PR #43, the other two parts by its PR #50: cancelled runs are named, and `merge-gates.md` says a job re-run leaves the aggregate check stale.
+
+Last-reviewed: 2026-12-22
+
+# `SMATCHET_DEVIATION` accepts free prose in `revisit=`, so a marker can never fall due
+
+- **Category**: tooling
+- **Priority**: P3
+- **Date**: 2026-11-27
+- **Observed on**: PR #2523 (merged 2026-11-27), the two duplication markers in `BuiltinCommands_Fields.cpp` (`revisit=when a shared command-registration builder lands`). The gate code review flagged it LOW.
+- **Status**: applied (2026-12-22; was: open)
+
+## What happened
+
+`deviation-malformed` checks that a marker is whole on one line with `rule`, `reason`, `owner` and `revisit`, but not what `revisit` holds. `deviation-overdue` can only fire on a date. A `revisit=` written as a condition is accepted and is never overdue, so the marker never comes back for review. Existing markers in the tree already use this form, so the new ones copied it.
+
+## Proposed fix
+
+Require `revisit=` to start with an ISO date (`YYYY-MM-DD`), optionally followed by the condition in prose (`revisit=2027-03-01 or when a shared command-registration builder lands`). Grandfather today's prose markers in a baseline and make the rule delta-gated, so only new markers must carry a date. Pin it in the lint bats suite with one dated and one prose marker.
+
+**Enumerator + replay**: `grep -rn "SMATCHET_DEVIATION(" Source | grep -v "revisit=[0-9]\{4\}-"` lists the markers that can never fall due.
+
+## Resolution
+
+Fixed in the agent-layer repo by its PR #52, as a warning and not a failure: `deviation-undated` names an added marker whose `revisit=` is neither a date nor `never`. Existing prose markers are left alone because only added lines are read.
+
+Last-reviewed: 2026-12-22
+
+# The duplication gate flags built-in command registration boilerplate after any retype in it
+
+- **Category**: tooling
+- **Priority**: P3
+- **Date**: 2026-11-27
+- **Observed on**: PR #2523 (merged 2026-11-27), `Source/Core/src/Commands/Builtin/BuiltinCommands_Fields.cpp`.
+- **Status**: applied (2026-12-22; was: open)
+
+## What happened
+
+Retyping one local (`const TrackerField*` to `std::shared_ptr<const TrackerField>`) in the `fields.get` and `fields.icon_for` handlers re-hashed their windows, and `dup_audit.py --diff origin/develop` reported new clones against `BuiltinCommands_Attach.cpp`. The shared lines are the `MakeCommand` registration shape every command bucket writes by construction: read args, one lookup, fill `Params`, `Register`. A shared helper would couple independent command buckets, so both blocks got a `SMATCHET_DEVIATION(rule=duplication)` marker.
+
+The marker placement was also a trap: a marker above the block, with a `// clang-format on` line between it and the clone start, did not suppress the finding. It only worked once the off / marker / on triple sat inside the block, after the opening `{`.
+
+## Proposed fix
+
+- In `dup_audit.py`, skip comment-only lines (including `clang-format off/on`) when looking for the nearest line above a clone, so a marker wrapped for clang-format still counts.
+- Consider a per-path normaliser that masks the `MakeCommand(...)` registration skeleton in `Commands/Builtin/*.cpp`, or a shared registration builder, so a type change inside a handler does not surface the boilerplate as a new clone.
+
+**Enumerator + replay**: `python agent-layer/agents/scripts/core/dup_audit.py --diff origin/develop` on PR #2523's head without the markers.
+
+## Resolution
+
+Fixed in the agent-layer repo by its PR #52: a marker whole on one line counts through the comment lines directly above the clone. The optional `MakeCommand` normaliser was not added: it would hide real clones in the command files.
+
+Last-reviewed: 2026-12-22
+
+# The ledger's override-label projection drops `bugbot-out-of-band`
+
+- **Category**: tooling
+- **Priority**: P2
+- **Date**: 2026-11-28
+- **Observed on**: the merge-snapshot rows for PR #2559 and #2562. Both PRs carried `cr-out-of-band` and `bugbot-out-of-band`; the projection returned only `cr-out-of-band`. Again on 2026-11-29 for #2572 and #2574, corrected the same way.
+- **Status**: applied (2026-12-22; was: open)
+
+## What happened
+
+`override_labels_csv` in `agent-layer/agents/scripts/core/safe-admin-merge.sh` keeps the labels listed in `merge_gates.override_labels` of the resolved config, plus a hardcoded fallback set. In the backfill run `MERGE_GATES_CONFIG_FILE` pointed at the host `project.config.json`, whose list has no `bugbot-out-of-band`. The fallback set has none either. The layer's own `project.config.json` does list it.
+
+`postmortem-owed.sh` resolves the host list too, through `scripts/dev/project-config.sh`, with no fallback set. So for a merge with no snapshot row it does not see this label.
+
+`merge-gates.sh` honours the label, and `safe-merge.sh` and `git-janitor.sh` build their rows with this projection, so their rows can lose a waiver. The two rows above were corrected by hand to match the labels on GitHub.
+
+## Concrete next action
+
+Add `bugbot-out-of-band` to the fallback set in `override_labels_csv` and to `merge_gates.override_labels` in the host `project.config.json`.
+
+Bats coverage: a view carrying `bugbot-out-of-band` keeps it with the config unreadable and with a config that omits it. Also assert that every label the gate filter honours is in the fallback set, so the next new label cannot be dropped the same way.
+
+## Resolution
+
+Fixed in the agent-layer repo by its PR #50 (the fallback set) and by the host PR that adds `bugbot-out-of-band` to `merge_gates.override_labels`.
+
+Last-reviewed: 2026-12-22
+
+# A plan-lock claim does not name open PRs that already edit the claimed files
+
+- **Category**: tooling
+- **Priority**: P3
+- **Date**: 2026-11-28
+- **Observed on**: PR #2528, which opened on 2026-11-27 and by its merge on 2026-11-28 recorded waivers for two locks claimed that day over files it already edited, in the 2026-11-28 entry in [`postmortems.md`](../postmortems.md).
+- **Status**: applied (2026-12-22; was: open)
+
+## What happened
+
+`lock-claim.sh` records a write set without asking which open PRs already change those files. The older PR learns of the claim when its own gate next judges it, and then needs a waiver or has to wait for work that started after it.
+
+## Concrete next action
+
+After a successful claim, list the open PRs whose changed files intersect the write set (`gh pr list --state open --json number,headRefName,files`), excluding the claiming branch, and print them as a WARN with the overlapping paths. Keep it advisory, and skip it with a notice when `gh` is unavailable.
+
+Bats coverage: a fake `gh` reporting one open PR with an overlapping file yields the WARN and a zero exit; a disjoint one yields no output.
+
+## Resolution
+
+Fixed in the agent-layer repo by its PR #53: after a claim, `open-pr-overlap.sh` names open PRs that already edit the claimed files. It is advisory and has a 30 s total limit.
+
+Last-reviewed: 2026-12-22
+
+# `sort-applied-md.sh` treats an unknown flag as a normal run and rewrites `applied.md`
+
+- **Category**: tooling
+- **Priority**: P3
+- **Date**: 2026-12-04
+- **Observed on**: a read-only code-review agent reviewing PR #2589.
+- **Status**: applied (2026-12-22; was: open)
+
+## What happened
+
+The reviewer ran `bash agent-layer/agents/scripts/core/sort-applied-md.sh --help` to read its usage. The script only checks `"${1:-}" = "--check"`, so `--help` fell through to the default mode and re-sorted `docs/self-improvement/categories/applied.md` in place. The agent noticed and restored the file with `git checkout`, so nothing shipped. A read-only reviewer should not be able to change the tree by asking a script for usage.
+
+Other layer scripts may share the shape (a mutating default reached by any unrecognised argument). That was not audited.
+
+## Concrete next action
+
+- Make `sort-applied-md.sh` accept only no arguments or `--check`, print usage on `-h` / `--help` and exit 0, and exit 2 with usage on anything else. Add a bats case that runs it with `--help` and an unknown flag against a fixture and asserts the file is unchanged.
+- Sweep `agent-layer/agents/scripts/core/*.sh` for scripts whose default mode writes files and that do not reject unknown arguments, and apply the same pattern.
+
+## Resolution
+
+Fixed in the agent-layer repo by its PR #53: five scripts that write by default print usage on `--help` and exit 2 on anything unknown, before doing anything.
+
+Last-reviewed: 2026-12-22
+
+# `historical-review-ledger-reconcile.sh` reads a shipped plan as a superseded finding
+
+- **Category**: tooling
+- **Priority**: P3
+- **Date**: 2026-12-11
+- **Observed on**: the 2026-12-11 reconcile in [`historical-review-findings.md`](../historical-review-findings.md), findings F72 (#2461) and F76, F77 (#2465).
+- **Status**: applied (2026-12-22; was: open)
+
+## What happened
+
+The reconcile marked #2461 and #2465 `LIKELY-SUPERSEDED (fully superseded at develop)`. Both cite a plan under `docs/plans/active/` that has since moved to `docs/plans/shipped/`. The cited lines are unchanged in the shipped copies, so all three findings are still open.
+
+Every one of the 67 open rows also carried `[dedup-hint: closed-issue/develop mention — verify]`. Each PR number appears somewhere on develop, so the hint was set on every row and told nothing apart.
+
+## Why
+
+The supersession probe is per PR, not per finding: the reconcile runs `historical-review-survivors.sh --pr <pr>` and reports `FULLY SUPERSEDED` when no line the PR introduced survives at develop. A path missing at develop counts as gone (`gone_paths`), and only renames inside the same commit are followed (`RENAME_ADDED`). A later plan archive (`git mv` from `active/` to `shipped/`) removes the path, so every line looks gone. The dedup hint comes from `finding-already-fixed.sh "<pr>" "#<pr>"`: a closed Issue that mentions the number, or any develop commit that changed the number of occurrences of `#<pr>` (`git log -S`). The batch that records a finding writes `#<pr>` into the findings ledger, so that commit alone sets the hint for every swept PR.
+
+## Concrete next action
+
+- In `historical-review-survivors.sh`, follow later renames when testing survival, for example by resolving the path with `git log --follow --name-only` from the PR's merge commit to develop, or by trying the other plan tiers for a `docs/plans/<tier>/<slug>.md` path.
+- Exclude commits that touch only `docs/self-improvement/historical-review-findings.md` (and other self-improvement ledgers) from the `git log -S` probe, or drop the hint when it fires on every row.
+- Add a bats case: a finding on a plan that moved `active/` → `shipped/` with the line unchanged stays `OPEN`.
+
+## Resolution
+
+Fixed in the agent-layer repo by its PR #53: survival follows a plan between tiers and a renamed file from the commit that moved it, and the `git log -S` probe leaves out the self-improvement ledgers.
+
+Last-reviewed: 2026-12-22
+
+# `test_doc_anchors.py` skips tier-less `docs/plans/<slug>.md § X` citations, so the section name in a plan cross-reference is never checked
+
+- **Category**: tooling
+- **Priority**: P3
+- **Date**: 2026-11-04
+- **Observed on**: the DX12 readback plan's `docs/plans/dx12-standalone-win-arm64.md § …` citations (Smatchet#2389), where a wrong section name sat unchecked through several review rounds.
+- **Status**: applied (2026-12-22; was: open)
+
+## What happened
+
+`agent-layer/docs/agent-rules/process-rules.md` § Archive on revision requires plan cross-references in the tier-less form `docs/plans/<slug>.md`, so a plan can move between active, shipped and deferred without a reference sweep. `test-markdown-links.sh` resolves that form to whichever tier holds the file (`plan_tierless_target`). `test_doc_anchors.py` does not: a tier-less path names no existing file, so the citation is counted under "Skipped (path names no existing file)" (48 in Smatchet today), and its section name is never checked. A wrong section therefore passes, and so does a dangling plan path.
+
+## Concrete next action
+
+In the layer, teach `cited_files` in `agents/scripts/core/test_doc_anchors.py` the same tier resolution as `test-markdown-links.sh` (`docs/plans/<slug>.md` → the first of `active/`, `shipped/`, `deferred/` that holds `<slug>.md`), with bats cases for a good and a broken tier-less citation. Then add a WARN, delta-scoped to changed lines, for a citation whose path resolves to no file at all, so a typo in the path is reported instead of skipped.
+
+## Resolution
+
+Fixed in the agent-layer repo by its PR #52: a tier-less plan citation is resolved in `active/`, `shipped/` or `deferred/`, and an added citation of a plan that exists nowhere gets a warning.
+
+Last-reviewed: 2026-12-22
+
+# The review ack's fingerprint covers only the first-party C++ diff, so a post-review edit to a gate script, workflow, doc or the layer pin leaves the ack fresh
+
+- **Category**: tooling
+- **Priority**: P2
+- **Date**: 2026-11-04
+- **Observed on**: Smatchet#2389. After the code-review gate's High finding, `scripts/dev/check-layer-pin.sh` changed, and the recorded fingerprint (`a3377c35…`) did not move.
+- **Status**: applied (2026-12-22; was: open)
+
+## What happened
+
+`ra_fingerprint` in `agent-layer/agents/scripts/core/lib/review-ack.sh` hashes `git diff -- "${RA_CPP_GLOBS[@]}"` only (`Source/Core`, `Source/Plugins`, `Source/Standalone`, `tests`), in both staged and branch mode. `.review-findings.json` and `.review-ack` are pinned to that hash, so an edit made after the review to any other file still matches the ack:
+
+- a gate or hook script;
+- a CI workflow;
+- `project.config.json`;
+- the `agent-layer` gitlink, which swaps every gate script at once;
+- docs.
+
+`record-review-verdict.sh` and `pre-ship.sh --ack-review` then accept the stale review. Here the edit was the reviewed fix, so no harm was done, but nothing distinguished it from an unreviewed change.
+
+## Concrete next action
+
+In the layer, add a second component to the fingerprint: a hash of the non-C++ diff over the review-enforcement surface (`RA_ENFORCEMENT_GLOBS`, which already lists those paths), or of the whole diff. `.review-findings.json` and the ack then go stale on any post-review edit there. Keep the C++-only "substantive" test as it is, since it decides whether proof is required at all. Add bats cases for both: an edit to `scripts/dev/*.sh` after the ack must refuse the verdict, and an edit to a doc outside the surface must not, if the whole-diff variant is not chosen. Until then, document in `agents/core/code-review.md` § Gate artifacts that only the C++ diff is pinned.
+
+## Resolution
+
+Fixed in the agent-layer repo by its PR #51: the fingerprint also covers the review-enforcement files, so an edit there after the review makes the ack stale.
+
+Last-reviewed: 2026-12-22
+
+# The review gates never read `.review-findings.json` `outcome`, so a partial review can still open the push gate
+
+- **Category**: tooling
+- **Priority**: P2
+- **Date**: 2026-11-04
+- **Observed on**: the gate review of the layer's code-review prompt fix that came out of the code-review eval (pre-#18 prompt against the thinned one).
+- **Status**: applied (2026-12-22; was: open)
+
+## What happened
+
+The layer's code-review prompt now forbids recording the ack or writing the review artifact when a review ended `partial` because it skipped a Read-first criterion (the skill, the checklist, a touched leaf). Only the prompt enforces that. The layer's `record-review-verdict.sh` and the host's `scripts/dev/pre-ship.sh --ack-review` read the artifact through one shared parser, `ra_findings_fingerprint` in `agent-layer/agents/scripts/core/lib/review-ack.sh`; it checks the fingerprint against the diff and never reads anything else. A reviewer that skips the criteria and writes the artifact anyway opens the push gate exactly as a full review does. The eval measured that skip in 6/16 trials of the thinned prompt.
+
+## Concrete next action
+
+A two-repo change. In the layer: have the code-review prompt write a `criteria_skipped` list (empty when every Read-first criterion was applied) into the artifact, add an `ra_findings_criteria_skipped` reader beside `ra_findings_fingerprint` in `lib/review-ack.sh`, and have `record-review-verdict.sh` refuse a substantive diff whose list is non-empty, naming the skipped criteria. Key on that field, not on `outcome`: a review can end `partial` for other reasons (a missing analyzer) and still be a valid gate review. Accept a missing field for one release with a WARN so older artifacts do not wedge. Then, in the host, pin the layer and call the same reader from `scripts/dev/pre-ship.sh --ack-review`. Add bats cases for an empty list, a non-empty list and a missing field.
+
+## Resolution
+
+Fixed in the agent-layer repo by its PR #51 (the `criteria_skipped` list, its reader and `record-review-verdict.sh`) and by the host PR that makes `pre-ship.sh --ack-review` read it. A missing list is only a warning for now.
+
+Last-reviewed: 2026-12-22
+
 # The grid search box still inlines the Esc-clears-search block
 
 - **Category**: debt
@@ -507,3 +1023,28 @@ Pick the next PR from the groups above. Delete each bullet as its PR lands, and 
 
 Status: applied (flipped at archival)
 Last-reviewed: 2026-12-17
+
+- 2026-11-28 · cache-hardening · [debt] · P2 — An `ambiguous` pending comment is checked against the tracker BEFORE it is claimed, so a failed check by one Smatchet can undo another's live claim
+
+Details:
+`PendingActionQueueService::ReplayOne` takes a row read as `sending` over first (SQ-5, `TakeOverPendingActionClaim`),
+but a row read as `ambiguous` still runs the tracker check (`ResolveAmbiguousComment`) before the `ambiguous` to `sending`
+compare-and-set. If that check fails (a transport error), its failure write (`RecordFailure` then `UpdatePendingAction`)
+matches on the row id only. With two Smatchet processes on one cache file:
+
+1. both load the row as `ambiguous`;
+2. A's check passes, A claims the row and starts sending;
+3. B's check fails and B writes `ambiguous` over A's live claim;
+4. about 30 s later (B's backoff) B checks again, A's slow send has not landed, B's compare-and-set wins and B sends it
+   again.
+
+It needs a transport failure on one side plus a send slower than the 30 s backoff (the tracker timeout goes up to 600 s),
+and it predates SQ-5. Fix: claim `ambiguous` rows first as well (`ambiguous` to `sending`), do the tracker check holding
+the claim, delete the row if the comment is found, and release it back to `ambiguous` when the check fails. That changes
+the order of the offline-first replay for every ambiguous comment, so it needs its own slice and tests (a two-service
+race over one `FakeSyncCache`, as in the SQ-5 take-over test). Until then the Sync leaf invariant says "never twice" only
+for rows read as `sending`.
+
+Found by the SQ-5 code review (cache-hardening plan, `docs/plans/cache-hardening.md`).
+
+Status: applied (2026-12-22; was: open)
