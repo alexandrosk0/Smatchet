@@ -41,6 +41,8 @@ name: All checks green
 #     push, label change, body edit, reopen and ready-for-review, so its start is the
 #     signal that a finished verdict is out of date and must go back to pending. Its
 #     completion also covers label and body changes (the out-of-band waivers).
+#     It is a required job, so a waiver taken back blocks from the moment the gate is
+#     queued, and its first step puts this check back to pending before it can pass.
 #   - A `CR finding gate` run started by a PR comment posts its status on the PR head
 #     but belongs to develop's head; `resolve` maps it back through its run name.
 #   - check_run / status from other apps (Bugbot, CodeQL results, CodeRabbit). Best
@@ -48,11 +50,16 @@ name: All checks green
 #     Actions runs.
 #   - schedule: the backstop for an event that never came. `resolve` lists the open PR
 #     heads with no workflow run left to finish whose verdict is missing, pending or
-#     older than another check's result, and `evaluate` judges those once. It holds a runner for seconds.
+#     older than another check's or status's result, and `evaluate` judges those once.
+#     It holds a runner for seconds.
 # To re-evaluate at once: toggle any PR label, or run this workflow with the head SHA.
 #
 # Known limit: re-running a NON-required check after the verdict went green is judged
 # when the re-run ends; `requested` does not fire for re-runs.
+# The same holds for another app's check that starts again: only `completed` is watched.
+# A commit status that goes pending is judged as soon as an evaluation gets a runner.
+# A label removed with GITHUB_TOKEN, or while the PR has merge conflicts, starts no
+# workflow: the old verdict stands until the next event (the sweep reads no labels).
 # If develop moves behind a merge queue, publish this context for merge_group heads
 # first: nothing here evaluates them, so every queue entry would wait forever.
 
@@ -166,7 +173,7 @@ jobs:
       ((needs.resolve.outputs.shas != '' && needs.resolve.outputs.shas != '[]') ||
        (needs.resolve.result == 'skipped' &&
         (github.event_name == 'workflow_dispatch' ||
-         (github.event_name == 'status' && github.event.state != 'pending') ||
+         github.event_name == 'status' ||
          (github.event_name == 'check_run' && github.event.check_run.app.slug != 'github-actions') ||
          (github.event_name == 'workflow_run' &&
           !contains(fromJSON('["push", "schedule", "issue_comment"]'), github.event.workflow_run.event) &&
@@ -185,7 +192,6 @@ jobs:
       group: >-
         all-checks-green-${{
         (github.event.action == 'requested' && github.event.workflow_run.name != 'CR finding gate' && github.run_id)
-        || (github.event_name == 'status' && github.event.state == 'pending' && github.run_id)
         || matrix.sha }}
       cancel-in-progress: false
     permissions:
