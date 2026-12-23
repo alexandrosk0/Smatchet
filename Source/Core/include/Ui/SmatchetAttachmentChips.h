@@ -50,15 +50,24 @@ void StageChipClipboard(IAppAttachmentStaging& staging, AttachmentChipStrip& str
 /// ticket's files are discarded.
 void PollChips(IAppAttachmentStaging& staging, AttachmentChipStrip& strip, std::vector<StagedAttachment>& files);
 bool AnyChipPreparing(const AttachmentChipStrip& strip);
+/// The height DrawChipStrip takes when it draws: the strip and the spacing after it.
+float ChipStripHeight();
 /// Draws the strip under the current cursor. A removed ready file is discarded (DiscardStaged); a removed failed chip
 /// is only forgotten. Returns true when anything is drawn.
 bool DrawChipStrip(const char* id, IAppAttachmentStaging& staging, AttachmentChipStrip& strip,
                    std::vector<StagedAttachment>& files, bool disabled);
+/// Polls each ticket in `tickets` (files being prepared that nothing will show any more): the copies of one that has
+/// landed are discarded and it leaves the list.
+void DrainOrphanTickets(IAppAttachmentStaging& staging, std::vector<std::uint64_t>& tickets);
 /// The surface handed its files off (submitted or queued): forget them and never discard them.
 void ForgetChips(AttachmentChipStrip& strip);
 /// The surface was discarded before any hand-off: discard every staged file in `files` and every file still being
 /// prepared, then forget them. `files` is cleared.
 void DiscardChips(IAppAttachmentStaging& staging, AttachmentChipStrip& strip, std::vector<StagedAttachment>& files);
+/// Ctrl+V or Shift+Insert was pressed this frame with copied files or an image, and no text, on the clipboard (text
+/// wins: ImGui pastes it). Call right after the text field that has the caret. On a tracker that takes no attachments
+/// it says so with a toast and returns false.
+bool FilePastePressed(const IAppAttachmentStaging& staging);
 /// A drop or paste on a surface whose tracker takes no attachments: say so, so the file is not lost silently.
 void ToastAttachmentsUnsupported();
 /// A drop while the surface is sending: say to try again once it is done.

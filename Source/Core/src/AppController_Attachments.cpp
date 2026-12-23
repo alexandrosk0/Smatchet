@@ -11,6 +11,7 @@
 
 #include <atomic>
 #include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -67,6 +68,14 @@ class AppStagingTicketBackend final : public smatchet::staging::IStagingTicketBa
         return impl_.attachmentStaging_->StageFromBytes(bytes, fileName, origin);
     }
     bool Resolve(const std::string& stagedId, std::string& outAbsPath, std::uint64_t& outSizeBytes) override {
+        std::shared_future<void> hold;
+        {
+            std::lock_guard<std::mutex> lock(impl_.resolveHoldMutex_);
+            hold = impl_.resolveHold_;
+        }
+        if (hold.valid()) {
+            hold.wait(); // tests only, on the staging worker
+        }
         return impl_.attachmentStaging_ && impl_.attachmentStaging_->Resolve(stagedId, outAbsPath, outSizeBytes);
     }
     void RemoveIfUnreferenced(const std::string& stagedId) override {
@@ -165,4 +174,9 @@ bool AppController::FocusedBackendSupportsAttachments() const {
 void AppController::SetClipboardAttachmentSourceForTests(std::unique_ptr<smatchet::IClipboardAttachmentSource> source) {
     std::lock_guard<std::mutex> lock(impl_->clipboardSourceMutex_);
     impl_->clipboardSource_ = std::move(source);
+}
+
+void AppController::HoldStagedResolveForTests(std::shared_future<void> gate) {
+    std::lock_guard<std::mutex> lock(impl_->resolveHoldMutex_);
+    impl_->resolveHold_ = std::move(gate);
 }
