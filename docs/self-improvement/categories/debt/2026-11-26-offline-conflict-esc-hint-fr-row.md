@@ -18,4 +18,4 @@ When the lock on `SmatchetLocalization.cpp` lifts, add an English + French row f
 `bash agent-layer/agents/scripts/project/test-localization-drift.sh --diff origin/develop`.
 
 Status: open
-Last-reviewed: 2026-11-26
+Last-reviewed: 2026-12-22 (needs `SmatchetLocalization.cpp`, under the `att-w3-s7b-comments` plan-lock)
