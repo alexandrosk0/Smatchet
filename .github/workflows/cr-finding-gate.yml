@@ -1,5 +1,10 @@
 name: CR finding gate
 
+# A comment-triggered run belongs to develop's head, not the PR's, so its name is
+# the only link back to the PR. all-checks-green.yml parses this exact form to
+# re-evaluate the PR this run just posted a status on. Empty = GitHub's default.
+run-name: "${{ github.event_name == 'issue_comment' && format('CR finding gate: comment on #{0}', github.event.issue.number) || '' }}"
+
 # Promotes CodeRabbit's "0 actionable findings" semantics to a required
 # server-side StatusContext: `CR findings (0 actionable)`. Plan:
 # gate-enforcement-hardening § Slice 3.
