@@ -11,6 +11,263 @@
 > auto-fixed. User-visible product defects should be elevated to GitHub Issues
 > (ADR-0014); the rest is tech-debt. Newest batch on top.
 
+## Batch 33 — #2677–#2845 + late #2585, #2635, #2648, #2656, #2662, #2663, #2665, #2667 (133-unit sweep, 2026-12-23) — 0 fixed, 197 open
+
+Coverage: **133 PRs as 133 units — 94 reviewed (60 with findings, 34 clean), 32 with no review surface, 7 fully superseded, 0 errored, 0 died.** Net: **3 CRITICAL, 6 HIGH, 36 MEDIUM, 152 LOW** (197 findings, 97 `userVisible`). 32 were filed as Issues (ADR-0014), each named on its row below. **The frontier is now #1–#2845 contiguous for PRs merged when the work-list was cut (2026-12-23, develop at `bd670e901`); the next sweep resumes from #2846, plus #2796, #2802, #2805, #2806, #2808, #2810, #2813, #2816, #2817, #2818, #2819, #2820, #2823, #2824, #2825, #2827, #2828, #2829, #2830, #2831, #2832, #2835, #2837, #2839, #2840, #2842, #2843, #2844 (open below the frontier at the cut).**
+
+**Range.** Work-list computed by `historical-review-worklist.sh --range 2677 2845 --json` against the GitHub merged list: *{authoritative: 125, scraped: 125, missed: [], covered: 125, units: 125}*, plus the eight PRs Batch 32 carried forward, all merged since. CodeRabbit had reviewed the merged code of 10 of the 133 PRs in full and 6 in part; for the other 117 no review was found, so this batch is the first independent read of most of it.
+
+**Method.** `git blame` at the baseline attributed every surviving line to its PR. The lines were split along file boundaries into 80 chunks (47 product, 5 gate scripts, 19 tests, 9 docs). Each chunk got an independent review by a top model at high effort (13 of the first 16 product chunks got two or more), then an adversarial check of every finding, then two skeptics on each CRITICAL or HIGH. 80 of 80 chunks returned. The checks refuted 4 raw findings and adjusted 54. The main code path behind every filed Issue was also read by hand at the baseline. Nothing was reproduced by running the app, and no build or test suite was run.
+
+> **Young-slice caveat.** The range spans merges 0 to 15 days old, so nearly every introduced line is alive.
+
+> **Single-pass caveat.** A repeat review of one chunk found one of four known problems, so a clean result here means one careful read, not proof of absence.
+
+**Severity note.** The CRITICAL findings are all file work on the UI thread, which the review checklist fixes at CRITICAL. In practice they need a slow disk or a large file to be noticed, so their Issues are P2.
+
+**Headlines.** Opening a downloaded attachment runs programs and scripts without a warning (#2888). A replayed offline create can be sent again when its queue row cannot be deleted (#2892). A create that fails inside its task closes the app and can lead to a duplicate issue (#2900). Leaving a tab saves an unconfirmed search over the view's saved query (#2918). A pane stays empty offline after a Jira site switch although its rows are cached (#2899). On the test side, most attachment-row and description-composer UI cases are skipped in CI and count as passed.
+
+### Actionable set — CRITICAL, HIGH and MEDIUM (45)
+
+Problem and fix, shortened. The full text of all 197 is in [`historical-review-findings-2026-08-16.jsonl`](historical-review-findings-2026-08-16.jsonl) (`batch: batch-33`, keyed by `pr` + `file` + `line`, with a `disposition` field and the check's evidence in `verify`).
+
+**CRITICAL (3)**
+- **F1 · #2730 (4c7255f2) · `Source/Core/src/AppController_LuaBindings.cpp:696`** · **userVisible** — RunLuaSetupScript does a stat, a full file read (up to 8 MiB) and a SHA-256 on the UI thread, reachable from the Scripting window's Run button draw path. The checklist fixes this class at Critical. Pre-existing before #2730, which rewrote the read but left it on the frame. **Fix:** Read and hash on a LaunchBackgroundTask worker (as ApproveAndRunLuaSetupScriptAsync does) and post the bytes to the main thread for the consent decision and RunLuaSetupChunk_ → **Issue #2905 (P2).**
+- **F2 · #2775 (1866d254) · `Source/Core/src/Commands/Builtin/BuiltinCommands_Config.cpp:301`** · **userVisible** — config.set and tickets.monitor run their config file read-modify-write on the calling thread; from the command palette that is the UI thread inside an ImGui draw. **Fix:** When the handler runs on the UI thread with a frame loop, do SetConfigKey on a worker (config-save worker or LaunchBackgroundTask), post ApplyLiveKeyWrite and the outcome (toast) back to the UI thread and return at … → **Issue #2891 (P2).**
+- **F3 · #2662 (fed1c233) · `Source/Core/src/LuaScriptLibraryService.cpp:130`** · **userVisible** — ListLuaScriptFiles is a synchronous directory walk reached from the Scripting window's draw path roughly three times a second while the Scripts tab is visible. Critical by the checklist's fixed class **Fix:** Fix in the caller (LuaConsolePlugin.cpp:255-265): enumerate in a LaunchBackgroundTask worker and swap scriptList_ from a completion post, or rescan only on explicit events (window open, save, Reload) instead of a frame … → **Issue #2906 (P2).**
+
+**HIGH (6)**
+- **F4 · #2667 (af1d456c) · `Source/Core/include/PaneSyncKickPolicy.h:41`** · **userVisible** — A sync kick whose request is queued behind the pane's running session drops its cache seed (installed key A != seed key B) and nothing re-publishes it when the queued sync later installs B's backend and clears the roster. **Fix:** Keep the seed's site key (or the rows) on the context when the installed site differs and publish from the backend-installed completion (notePaneBackendInstalled_ -> resume on the UI thread, which runs after … → **Issue #2899 (P1).**
+- **F5 · #2804 (d3626971) · `Source/Core/src/AttachmentAppUpdateService.cpp:381`** · **userVisible** — A downloaded attachment with a tracker-user-chosen name and extension is handed to the OS default handler with no file-type policy and no download mark, so the link policy from the same PRs is bypassed for files. **Fix:** Classify the stored file name in a pure helper next to SanitizeFileName (allow-list of passive document, image and archive types, or a deny-list of executable, script, shortcut and location-file types) → **Issue #2888 (P1).**
+- **F6 · #2740 (ec8c01b6) · `Source/Core/src/Tracker/TrackerLabelsEditor.cpp:70`** · **userVisible** — RenderLabelsFieldEditor builds the suggestion list (CollectLabelSuggestions: a scan of every ticket in GetActiveTicketsSnapshot with a by-value GetFieldValue copy and a ParseCsv allocation per ticket, then a case-folding sort of the pooled labels) before the ArmThenPopupCellGate early return. **Fix:** Move the CollectLabelSuggestions call below the ArmThenPopupCellGate return, inside the BeginCombo branch, so only the one open combo pays it (and use GetFieldValueRef in the scan) → **Issue #2889 (P1).**
+- **F7 · #2767 (ce7f52c6) · `docs/plans/active/tab-keys-wave.md:128`** · **userVisible** — The plan closes audit #143's open question with 'closing a pane drops neither ... No guard is added'. In fact closing the focused tab while the unsaved-query strip is up silently commits the unconfirmed query to the saved view and removes the way back. **Fix:** Fix the code at the shared path: in viewsActivateView, before ViewState.Activate, when viewsDirty and viewsOriginalSnapshot.Id is the outgoing active view, put the snapshot Jql back (or ask), then clear viewsDirty and … → **Issue #2918 (P1).**
+- **F8 · #2797 (11e178fb) · `scripts/dev/test-ui-attachment-draft-row.sh:51`** — No workflow runs scripts/dev/test-ui-attachment-draft-row.sh, the only place the AttachmentDraftRow group gets the offline-first fixture backend. In the bucket-E `ui_test.run --all` lane (no fixture env) 19 of the 20 registered cases (not 16) log SKIP and return, so they count as passed without running. **Fix:** Enrol the driver in a fixture-backed hard bucket-E step (plan S8). The existing hard loop exports SMATCHET_TEST_JIRA_BACKEND_FIXTURE=basic-grid.json, which line 44's default would inherit, so give the driver its own …
+- **F9 · #2782 (d817cb35) · `scripts/dev/test-ui-description-composer.sh:51`** — Same hole as the attachment driver: the DescriptionComposer people-popup cases (People_* on the create surfaces from #2782 and the Comments post box from #2791) need the offline-first fixture this driver sets, and no workflow runs the driver. **Fix:** Enrol the driver in a hard bucket-E step with offline-first.json, with a driver-owned fixture variable so the loop's exported basic-grid.json cannot replace it (line 44 currently inherits the ambient …
+
+**MEDIUM (36)**
+- **F10 · #2779 (eed665f0) · `Source/Core/src/Sync/OfflineQueueService.cpp:1584`** · **userVisible** — As claimed. After IssueCreatePipeline::Run returns Ok, FinishReplayedCreate deletes the pending_creates row through RunCreateCacheMutation; when the delete throws, the function counts a failure and returns (OfflineQueueService.cpp:1583-1594). **Fix:** As proposed, in two layers. Keep an in-process set of pending-create ids whose create returned Ok, and have ReplayOneCreate only retry the delete for those (never the pipeline). → **Issue #2892 (P1).**
+- **F11 · #2662 (fed1c233) · `Source/Core/src/Tracker/TrackerFieldValueParser_Changelog.cpp:134`** · **userVisible** — ParseChangelogHistory cuts fromValue/toValue with a byte-level resize(200) and ParseChangelog cuts the raw fallback with resize(16000). A cut inside a multi-byte UTF-8 sequence stores invalid UTF-8 in fieldValues["history"]; any strict nlohmann dump() of that string throws type_error.316. **Fix:** Replace both value cuts with TruncateUtf8WithEllipsis(value, maxValueLength) and the raw fallback cut with TruncateUtf8WithEllipsis(raw, kMaxRawChangelogChars) (StringUtil.h:47) → **Issue #2890 (P1).**
+- **F12 · #2838 (6846b172) · `Source/Core/src/Ui/SmatchetNewIssueDraftUi.cpp:1057`** · **userVisible** — PollNewIssueCreateResult calls get() before clearing the in-flight latch and without a try/catch. When the create worker throws, the background-task firewall abandons it, the promise dies unset and get() throws std::future_error (broken_promise) on the UI thread. **Fix:** In PollNewIssueCreateResult move the future into a local and clear d.newIssueCreateInFlight before get() → **Issue #2900 (P1).**
+- **F13 · #2751 (b0d7ed00) · `Source/Core/include/Ui/GridUndoPure.h:60`** · **userVisible** — History::Push enforces kMaxEntries (50) by erasing entries.begin() only, so a group (the entries one command recorded, taken back together by TakeNewest + TakeMate) is evicted one entry at a time. **Fix:** Evict by group: when the cap drops an entry with a non-zero GroupId, drop every entry of that group on that stack (or count the cap in commands, with a separate bound on entries per group so one wide command cannot … → **Issue #2911 (P2).**
+- **F14 · #2779 (eed665f0) · `Source/Core/src/AppController_LocalCacheDb.cpp:872`** · **userVisible** — The staging store is one folder per user-data directory, and only the default cache file is treated as its owner for deletion, but a run on another database (--db-path, SMATCHET_DB_PATH, config db_path) can still stage copies and queue rows that name them. **Fix:** Make ownership symmetric: refuse to stage and queue staged attachments when the open cache is not the default file, or give a non-default database its own store root (or an owner marker in staged.json) so a run sweeps … → **Issue #2894 (P2).**
+- **F15 · #2814 (30fce24b) · `Source/Core/src/AppController_LuaBindings.cpp:707`** · **userVisible** — A hooks reload re-bases the held-back fingerprint to the bytes now on disk, so Approve and run approves and runs a version the editor never showed, with no refusal. After a refusal, a second click approves the changed bytes even if the user never reloaded them. **Fix:** Pass the fingerprint of the editor's loaded text into ApproveAndRunLuaSetupScriptAsync and refuse unless the worker's bytes match it → **Issue #2901 (P2).**
+- **F16 · #2730 (4c7255f2) · `Source/Core/src/AppController_LuaScriptFiles.cpp:143`** · **userVisible** — The approve worker pushes into LuaConsole::ErrorItems through the error sink with no synchronization while the UI thread reads and iterates that vector each frame: a data race, and a use-after-free when the push_back reallocates. The root cause is the sink at LuaConsolePlugin.cpp:688, which breaks the errorSinks_ contract **Fix:** Fix the sink once so every worker caller is covered: make the LuaConsolePlugin error sink post to the main thread, or give LuaConsole a mutex-guarded pending queue drained at the top of Draw. → **Issue #2902 (P2).**
+- **F17 · #2709 (bafdbbda) · `Source/Core/src/ChildProcessSpawn.cpp:146`** · **userVisible** — On Windows, SpawnDetached builds the --spawn child's environment as a narrow block from GetEnvironmentStringsA (OEM code page per Microsoft's documentation) and passes it to CreateProcessA without CREATE_UNICODE_ENVIRONMENT, which decodes it with the ANSI code page. **Fix:** Build the block from GetEnvironmentStringsW as UTF-16, compare names case-insensitively in wide form, append extraEnv converted from UTF-8, and pass it with CREATE_UNICODE_ENVIRONMENT through CreateProcessW with … → **Issue #2908 (P2).**
+- **F18 · #2713 (a5b865df) · `Source/Core/src/ClipboardImagePure.cpp:183`** · **userVisible** — ParseDibHeader places the pixels of a BI_BITFIELDS DIB with a 52/56/108/124-byte header directly after the header. A CF_DIBV5 that Windows synthesizes with BI_BITFIELDS (from CF_BITMAP or a 40-byte BI_BITFIELDS CF_DIB) repeats the three colour masks as 12 bytes between the header and the pixels, so the block is 12 bytes longer … **Fix:** In ParseDibHeader, for BI_BITFIELDS with headerSize > 40: when size >= headerSize + colorsUsed*4 + 12 + stride*height and the 12 bytes after the header equal the header's red, green and blue masks, add 12 to the pixel … → **Issue #2909 (P2).**
+- **F19 · #2662 (fed1c233) · `Source/Core/src/LuaScriptLibraryService.cpp:123`** · **userVisible** — On Windows the scripts root is ANSI bytes, the listing decodes it as UTF-8 through ghc and returns UTF-8 names, and the reads open with a narrow ANSI ifstream. A non-ASCII root breaks the listing silently; a non-ASCII file name breaks the read. **Fix:** One encoding for these paths: publish a UTF-8 asset directory from the bootstrap (GetModuleFileNameW converted to UTF-8), build paths with ghc::filesystem::u8path and open with ghc::filesystem::ifstream. → **Issue #2904 (P2).**
+- **F20 · #2730 (4c7255f2) · `Source/Core/src/LuaScriptLibraryService.cpp:498`** · **userVisible** — A script path that is not valid UTF-8 reaches approved_lua_scripts unchecked, the strict dump throws type_error.316, Update rethrows, and none of the three consent callers catches. The `stored` flag they rely on is never reached. **Fix:** Catch around the three consent Update calls (Err for approve and revoke, WARN and continue for the seed) and skip or reject a path that is not valid UTF-8 before it enters ApprovedLuaScripts, or serialise with a … → **Issue #2903 (P2).**
+- **F21 · #2751 (b0d7ed00) · `Source/Core/src/SmatchetGridFieldEditPipeline.cpp:1276`** · **userVisible** — A second Ctrl+Z (or Ctrl+Y) on the same cell, pressed before the first one's inverse write has been applied, takes the next entry, reads the not-yet-updated cell as a foreign change, drops the step for good and shows 'Not undone / Not redone: The value changed since it was saved'. **Fix:** Before taking, answer StillSaving when the pane has a Pending entry on the other stack: add a History query (for example PanePending(paneId, stack)) and check it in RunNewestEntry and in UndoGridEntryById, which reaches … → **Issue #2893 (P2).**
+- **F22 · #2710 (7f442dd6) · `Source/Core/src/Tracker/JiraIssueMutation.cpp:684`** · **userVisible** — The upload's only abort path is this client's `mutationCancel_` token, read here and polled by the progress callback in `TrackerPostMultipartFileLogged`; otherwise the transfer runs to `cpr::Timeout{attachment_upload_timeout_ms}` (300 s default, 900 s max). **Fix:** Call SetMutationCancelToken(app_.automationShutdownCancel_) on the incoming backend's Mutations() in GridContextDepsAdapter::SetBackend (GridContextDepsAdapter.cpp:197), and move automationShutdownCancel_->store(true) … → **Issue #2895 (P2).**
+- **F23 · #2751 (b0d7ed00) · `Source/Core/src/Ui/GridPastePure.cpp:215`** · **userVisible** — ResolveCellClear decides Required from TrackerField::IsRequired plus four hard-coded fields (summary, project, status, issue type). IsRequired is written only by the Plane catalog **Fix:** Pass the row's required field ids into the verdict: look up the issue type's RequiredFieldIds (app.GetTrackerIssueTypeCreateMeta(), matched by project and issue type as BuildDraftRequiredFieldIds does) in RunClear and … → **Issue #2910 (P2).**
+- **F24 · #2751 (b0d7ed00) · `Source/Core/src/Ui/SmatchetGridFacetChipsUi.cpp:438`** · **userVisible** — DeleteKeyElsewhere is raised only in a frame where a facet chip is the focused item. Chip ids depend on the index alone (PushID(i) + "...###facet_chip"), so after Delete removes the chip at the last index (or the only chip) no item carries the focused id, the flag stays false while the pane window keeps keyboard focus, and the … **Fix:** After a Delete removal, hand keyboard focus to the neighbouring chip (or the + Filter button when none is left) and keep DeleteKeyElsewhere raised until that focus lands → **Issue #2913 (P2).**
+- **F25 · #2725 (0252ad04) · `Source/Core/src/Ui/SmatchetPreferencesUi.cpp:2164`** · **userVisible** — The first-run Connect save stands down only on the single frame the close gate arms the guard modal. prefsTrackerCloseGuardOpen is cleared in that same frame, so a green Connect probe that lands on any later frame saves every staged edit underneath the open 'Unsaved changes' modal, and Discard no longer discards anything. **Fix:** Stand down for the whole time the modal is up, not just the arming frame: test ImGui::IsPopupOpen("Unsaved changes###PrefsTrackerCloseGuard") in addition to the arm flag (or hold a session flag from the gate until the … → **Issue #2914 (P2).**
+- **F26 · #2760 (cea267a5) · `Source/Core/src/Ui/SmatchetUI_MainMenu.cpp:396`** · **userVisible** — Edit > Copy maps the focused pane's row selection through pane.filteredIndices, which the pane built against its own latched snapshot, but reads the cells from the snapshot the menu bar fetched this frame. When the two snapshots differ in row positions, the clipboard holds the cells of other issues. **Fix:** Copy from the snapshot the indices were built against: pass *pane.ticketsSnapshot (null-checked) instead of ctx.tickets, or leave a copy request on the pane for its draw to run after the remap, as Cut and Paste do (and … → **Issue #2915 (P2).**
+- **F27 · #2741 (7b335bf9) · `Source/Plugins/Whisper/WhisperPreferencesPage.cpp:339`** · **userVisible** — An armed push-to-talk capture has no focus / text-input gate and no longer ends on a refused key, so an abandoned capture commits the next Ctrl/Alt/Win chord typed anywhere while the page draws as the OS-global hotkey, saves it and re-registers the swallowing hook. **Fix:** Gate the capture on the Preferences window having focus and no active text item (io.WantTextInput / GetActiveID), and disarm when focus leaves the row; keep stay-armed for a refused key pressed into the capture itself. → **Issue #2907 (P2).**
+- **F28 · #2811 (41f26af3) · `tests/Core/LinearIssueSearchHttp.test.cpp:241`** · **userVisible** — A cancelled Linear fetch keeps downloading every remaining page. LinearClient::FetchIssuesStreamed gives shouldCancel only to StreamedPageEmitter, which drops the rows; FetchIssuesViaGraphQl has no cancel parameter, does not check between pages and does not pass a token to TrackerPostLogged. **Fix:** Add a cancel callback to FetchIssuesViaGraphQl, check it before each page, pass it to TrackerPostLogged, and leave FullSyncCompleted false when it fired. Do the same for GitHub's FetchIssuesViaRestApi. → **Issue #2919 (P2).**
+- **F29 · #2767 (ce7f52c6) · `Source/Core/src/Commands/PaneCommands.cpp:101`** · **userVisible** — pane.focus has no Required parameter since #2767, so the palette never opens its argument form for it and always dispatches it with empty args; the handler then fails with 'Give exactly one of id, index or last.' The command is still listed in the palette, which lists every registered command. **Fix:** Give the palette a declarative way to know a command cannot run bare (a flag on Command, or an 'at least one of' parameter group) and open the argument form for it → **Issue #2916 (P3).**
+- **F30 · #2775 (1866d254) · `Source/Core/src/Config/ConfigManager_Save.cpp:428`** · **userVisible** — A failed ConfigManager::Update hands its file-read image to the save worker; the retry is written as ConsentSource::Disk, so KeepPendingKeysLocked takes the image's target value as a newer UI choice and settles the pending key although the live config never learned of it. **Fix:** Mark an Update-originated requeue as file-derived (flag on the queued snapshot) and write its retry without KeepPendingKeysLocked, as ConsentSource::Image does → **Issue #2896 (P3).**
+- **F31 · #2695 (3d6644d2) · `Source/Core/src/Ui/ExternalUrlOpen.cpp:35`** · **userVisible** — On the attachment URL fallback the worker cannot learn whether the link opened, the refusal or failure toast is skipped off the UI thread, and the UI then claims the file was opened in the browser. **Fix:** Return the Open result through AppController::OpenUrl and the deps seam, set fellBackToUrl only when the launch started, and toast the launch failure from the PostToMainThread completion otherwise. → **Issue #2897 (P3).**
+- **F32 · #2751 (b0d7ed00) · `Source/Core/src/Ui/SmatchetActiveProjectGridKeys.cpp:324`** · **userVisible** — SelectActiveColumn (Ctrl+Space) empties sel.Rows but leaves the identity mirror (KeepIssueIds / KeepRows / PrimaryIssueId) holding the rows the user just deselected. The mirror is only dropped by the next frame's SyncRows **Fix:** Drop the mirror with the rows at the three key-handler sites: after sel.Rows.clear() at Keys.cpp:324 and :238, and after sel.ClearAll() at Keys.cpp:112, call sel.SyncRows(rowCount, shownIds) (Rows is empty, so it clears … → **Issue #2912 (P3).**
+- **F33 · #2781 (41f2b401) · `Source/Core/src/Ui/SmatchetViewsDashboardUi.cpp:1657`** · **userVisible** — Ctrl+Enter (view.dashboard.apply) pressed while the Views dashboard's inline title field is being edited saves the view under its old name and throws the typed name away. **Fix:** In viewsApplyAndSync (before MergeDraftEditsOntoSaved at :1361), when d.viewsTitleEditing is set, copy the edge-trimmed d.viewNameBuf into d.viewDraft.Name → **Issue #2917 (P3).**
+- **F34 · #2778 (52b37647) · `docs/guides/keyboard-shortcuts.md:522`** · **userVisible** — The guide says Ctrl+Z on the grid never undoes a toast from another pane or window. That is false when the focused grid shows no rows: the key handler returns before it claims the chord, so the toast manager undoes the newest toast of any pane. Line 280 makes the same promise for a focused grid. **Fix:** In drawActiveProjectGridCursorKeys, run the eligibility check and ApplyUndoRedoKeys before the empty-grid return, since undo and redo need no shown row. → **Issue #2920 (P3).**
+- **F35 · #2635 (511ede9d) · `.github/actions/cr-finding-gate/action.yml:1151`** — Real fail-open, but the root cause is older than #2635 and the severity is MEDIUM. decide() reads reviews(first:100) (oldest first) and never checks reviews.pageInfo.hasNextPage before the two reads that pick the arm: n_reviews (line 864, older code) and the v1_on_sha layout probe (lines 1151-1163, #2635). **Fix:** Read `reviews.pageInfo.hasNextPage == false` once after the fetch and refuse both success paths when it is not true: the n_reviews==0 / cr_ctx SUCCESS pass (line 1097) and the v1_on_sha=false header parse (line 1167) …
+- **F36 · #2745 (a085bfef) · `.github/workflows/doc-validation.yml:784`** — The Test-first (characterization) step judges a PR by the MERGE-BASE copy of project.config.json (.github/workflows/doc-validation.yml:772-773 for the rule config, :781 for `blocking`) and reds only when that copy AND the develop tip both say blocking=true (:784). **Fix:** Read both the rule config and `blocking` from the base-branch tip (`git show origin/$BASE_REF:project.config.json`): the PR can neither edit nor choose it, and one develop commit still rolls every open PR back to WARN.
+- **F37 · #2721 (9fa08625) · `AI_POLICY.md:88`** — The charter contradicts the layer rules on ship-loop exception 6 under autonomous mode. AI_POLICY.md:88-93 (and line 64) says a reachable human still gets the escalation question and only an unattended run answers it itself. **Fix:** Make the two agree. Open PR #2837 does it by dropping the carve-out from AI_POLICY.md and bumping the layer to 5b2c5f3, whose rules say the procedure applies whether or not a human is reachable.
+- **F38 · #2695 (3d6644d2) · `Source/Core/src/Ui/ExternalUrlOpen.cpp:95`** · **userVisible** — ExternalUrlOpen::Open is called from ImGui click handlers on the UI thread (MarkdownPreviewRender.cpp:710, AppController::OpenUrl) and launches synchronously: ShellExecuteW at :95, and on POSIX system_opener::Launch at :113, which takes g_childrenMutex and calls posix_spawnp while holding it (SystemOpener.cpp:81-85). **Fix:** Measure the Windows call; move it to a worker if it exceeds the Pillar 2 bound, else record the argument in the plan. In SystemOpener, spawn outside g_childrenMutex and lock only to record the pid.
+- **F39 · #2738 (eefbe66e) · `Source/Core/src/Win32FileDropTarget.cpp:344`** · **userVisible** — Drop blocks the UI thread inside the drag source's IDataObject::GetData (file list at line 344, text at line 377) for as long as the source takes, with no bound and no cue drawn by the app; a slow call is only logged afterwards. Real, but already accepted in the plan and tracked as open debt. **Fix:** As the debt entry proposes: use IDataObjectAsyncCapability when the source offers it, marshal the data object to a worker, call GetData and the parser there and post the result back through the existing seam
+- **F40 · #2662 (fed1c233) · `docs/plans/active/duration-parser-unification.md:21`** — The plan's edit-path premise is stale. Since #2441 the worklog dialog reads typed durations with the tolerant layer and sends the canonical text, so `1.5h` is accepted as `1h 30m`; the `sVal <= 0` check and the "Invalid Time spent format" message are gone. #2662 rewrote line 21 later and only re-pointed the file path. **Fix:** Rewrite lines 21, 32, 40, 61 and 106: typed input is canonicalised by TrackerParseExplain (#2441) and stays out of scope.
+- **F41 · #2822 (bd670e90) · `docs/self-improvement/categories/applied.md:116`** — 17 tooling entries were archived in applied.md as 'applied (2026-12-22)', fixed by agent-layer PRs #43/#48/#50/#51/#52/#53, but the host still pins the layer at e673658 (layer PR #42), which contains none of them. **Fix:** Land a pointer bump to layer commit 3850367 or later (open PR #2837 pins 5b2c5f3 and #2870 pins 20a18a035, both contain all six layer PRs; #2856 pins c1e6a55, which has only #43 and is not enough).
+- **F42 · #2708 (a2a9e8dd) · `scripts/dev/lib/ui-test-driver.sh:231`** — ui_test_reap_lingering is documented as "Windows CI only" (lines 70-74) but its only guard is that tasklist and taskkill exist, which is true on every Windows machine. It then force-kills every process named Smatchet.exe with its tree (line 237), not the child this run spawned. **Fix:** Make the function match its contract: return early unless CI is set, or better reap only the spawned child (record its PID, or match the process by the run's --mcp-port / SMATCHET_USER_DATA) instead of the image name.
+- **F43 · #2719 (a6b132a5) · `tests/Core/AppControllerPaneOwnedPersist.posix.test.cpp:537`** — OfflineAwareBackendFactory ignores trackerType and returns a default FakeTrackerClient, whose GetTrackerType() is "fake". TicketSyncService::SwapBackendIfTrackerChanged compares that with the config's "Jira", so every sync session on these panes, same site included, swaps the backend, bumps backendGeneration_ and clears … **Fix:** Create the fake with the requested type: new smatchet_tests::FakeTrackerClient(trackerType). Optionally also wait for the first session to settle before the id is reused.
+- **F44 · #2713 (a5b865df) · `tests/Core/Win32ClipboardAttachments.test.cpp:242`** — The pixels of the PNG that Read() returns are never checked. The case checks only the PNG header and the 2x2 size (lines 227-231). The pixel-equality check re-reads the raw CF_DIBV5 block and decodes both sides with ParseDibHeader/DibToRgba, so it never looks at image.PngBytes. No other test covers EncodePngWic **Fix:** Decode image.PngBytes with WIC to 32bpp RGBA in the test and compare with writtenRgba (move the comparison after writtenRgba is filled).
+- **F45 · #2797 (11e178fb) · `tests/ui/attachment_draft_row.test.cpp:490`** — The text half of Paste_ImageAddsAChipTextDoesNot cannot fail. The fake clipboard reports text plus an image, but its Read() returns a default ClipboardReadResult (Kind::None), so StagedAttachments stays empty even when the row wrongly stages the clipboard. **Fix:** Give the text-case fake a real image result (kOnePixelPng) so a wrong route produces a chip, also check that no x##rmp chip appears, put known text on the ImGui clipboard and assert that Summary contains it.
+
+### LOW (152), indexed by file
+
+63 are `userVisible`, marked UV; they stay in this ledger and were not filed as Issues. The problem and fix for each are in [`historical-review-findings-2026-08-16.jsonl`](historical-review-findings-2026-08-16.jsonl).
+
+- `Source/Core/include/AttachmentStagingStore.h` — 1 LOW — #2753:95 (F46)
+- `Source/Core/include/ExternalUrlPolicyPure.h` — 2 LOW — #2695:88 (F47, UV), #2804:121 (F48, UV)
+- `Source/Core/include/LuaScriptConsent.h` — 1 LOW — #2730:170 (F49, UV)
+- `Source/Core/src/AdfToMarkdown.cpp` — 1 LOW — #2722:233 (F50, UV)
+- `Source/Core/src/AppController_Attachments.cpp` — 1 LOW — #2783:75 (F51, UV)
+- `Source/Core/src/AppController_LocalCacheDb.cpp` — 1 LOW — #2779:873 (F52, UV)
+- `Source/Core/src/AppController_LuaBindings.cpp` — 1 LOW — #2730:708 (F53, UV)
+- `Source/Core/src/AttachmentStagingPure.cpp` — 2 LOW — #2753:121 (F54, UV), #2753:206 (F55, UV)
+- `Source/Core/src/AttachmentStagingStore.cpp` — 3 LOW — #2753:454 (F56, UV), #2753:669 (F57, UV), #2753:720 (F58, UV)
+- `Source/Core/src/Commands/AppViewCommands.cpp` — 1 LOW — #2781:197 (F59, UV)
+- `Source/Core/src/Commands/Builtin/BuiltinCommands_Config.cpp` — 1 LOW — #2803:206 (F60, UV)
+- `Source/Core/src/Commands/CommandPaletteUi.cpp` — 1 LOW — #2665:735 (F61, UV)
+- `Source/Core/src/Commands/ViewCommands.cpp` — 1 LOW — #2742:330 (F62, UV)
+- `Source/Core/src/Config/KeybindingsConfig.cpp` — 2 LOW — #2741:295 (F63, UV), #2777:416 (F64)
+- `Source/Core/src/KnownJiraProjects.cpp` — 1 LOW — #2719:109 (F65, UV)
+- `Source/Core/src/PendingActionPolicyPure.cpp` — 1 LOW — #2779:89 (F66, UV)
+- `Source/Core/src/Persistence/CONTEXT.md` — 1 LOW — #2753:49 (F67)
+- `Source/Core/src/SmatchetGridFieldEditPipeline.cpp` — 1 LOW — #2751:1308 (F68, UV)
+- `Source/Core/src/SmatchetLocalization.cpp` — 1 LOW — #2797:976 (F69, UV)
+- `Source/Core/src/SubprocessCapture.cpp` — 1 LOW — #2709:718 (F70)
+- `Source/Core/src/Sync/OfflineQueueService.cpp` — 1 LOW — #2779:1467 (F71, UV)
+- `Source/Core/src/Sync/PendingActionQueueService.cpp` — 2 LOW — #2779:415 (F72, UV), #2779:459 (F73, UV)
+- `Source/Core/src/Tracker/JiraIssueMutation.cpp` — 4 LOW — #2710:619 (F74, UV), #2710:678 (F75, UV), #2710:704 (F76), #2710:735 (F77, UV)
+- `Source/Core/src/Tracker/JiraLinkGesturePure.cpp` — 2 LOW — #2719:104 (F78, UV), #2719:609 (F79, UV)
+- `Source/Core/src/Tracker/TrackerFieldValueParser_Changelog.cpp` — 1 LOW — #2662:173 (F80, UV)
+- `Source/Core/src/Tracker/TrackerHttpUtils.cpp` — 1 LOW — #2710:429 (F81, UV)
+- `Source/Core/src/Ui/AGENTS.md` — 2 LOW — #2778:66 (F82), #2710:87 (F83)
+- `Source/Core/src/Ui/AnnotateAnalysisUi_Preferences.cpp` — 4 LOW — #2726:99 (F84, UV), #2726:110 (F85, UV), #2726:117 (F86, UV), #2726:141 (F87, UV)
+- `Source/Core/src/Ui/ExternalUrlOpen.cpp` — 2 LOW — #2804:113 (F88, UV), #2804:117 (F89, UV)
+- `Source/Core/src/Ui/SmatchetActiveProjectGridTable.cpp` — 1 LOW — #2777:647 (F90, UV)
+- `Source/Core/src/Ui/SmatchetAttachmentChips.cpp` — 1 LOW — #2797:236 (F91, UV)
+- `Source/Core/src/Ui/SmatchetAutocompleteUi.cpp` — 1 LOW — #2838:706 (F92, UV)
+- `Source/Core/src/Ui/SmatchetCommentsModalUi.cpp` — 1 LOW — #2791:657 (F93, UV)
+- `Source/Core/src/Ui/SmatchetComposerAssist.cpp` — 1 LOW — #2782:220 (F94, UV)
+- `Source/Core/src/Ui/SmatchetGridPaneWindows.cpp` — 1 LOW — #2719:297 (F95, UV)
+- `Source/Core/src/Ui/SmatchetHotkeyCapture.cpp` — 1 LOW — #2681:366 (F96, UV)
+- `Source/Core/src/Ui/SmatchetLinkGestureUi.cpp` — 2 LOW — #2719:720 (F97, UV), #2719:859 (F98, UV)
+- `Source/Core/src/Ui/SmatchetNewIssueDraftUi.cpp` — 2 LOW — #2838:1062 (F99, UV), #2797:1132 (F100, UV)
+- `Source/Core/src/Ui/SmatchetPreferencesUi.cpp` — 2 LOW — #2681:1397 (F101, UV), #2725:1499 (F102, UV)
+- `Source/Core/src/Ui/SmatchetPreferencesUi_Shell.cpp` — 1 LOW — #2719:324 (F103, UV)
+- `Source/Core/src/Ui/SmatchetUI_MainMenu.cpp` — 2 LOW — #2781:331 (F104, UV), #2742:1029 (F105, UV)
+- `Source/Core/src/Win32FileDropTarget.cpp` — 2 LOW — #2738:161 (F106, UV), #2756:209 (F107, UV)
+- `Source/Mobile/AndroidApp/app/build.gradle` — 1 LOW — #2705:76 (F108)
+- `Source/Plugins/LuaConsole/LuaAutocompletePure.h` — 1 LOW — #2688:176 (F109, UV)
+- `Source/Plugins/Whisper/WhisperPreferencesPage.cpp` — 4 LOW — #2741:294 (F110, UV), #2741:295 (F111, UV), #2741:295 (F112, UV), #2741:339 (F113, UV)
+- `Source/Standalone/main.cpp` — 1 LOW — #2797:121 (F114, UV)
+- `Source/UnrealPlugins/SmatchetImGuiPlugin/Source/SmatchetImGuiPlugin/Private/SmatchetImGuiPluginModule.cpp` — 1 LOW — #2695:67 (F115, UV)
+- `docs/adr/0027-attachments-staged-by-copy.md` — 1 LOW — #2753:14 (F116)
+- `docs/audits/INPUT_UX_AUDIT.md` — 1 LOW — #2737:1729 (F117)
+- `docs/guides/bulk-edit.md` — 1 LOW — #2707:59 (F118)
+- `docs/plans/active/cr-gate-v1-findings-layout.md` — 1 LOW — #2635:5 (F119)
+- `docs/plans/active/duration-parser-unification.md` — 1 LOW — #2662:58 (F120)
+- `docs/plans/active/external-link-scheme-guard.md` — 3 LOW — #2695:5 (F121), #2695:60 (F122), #2695:61 (F123)
+- `docs/plans/active/input-ux-w3-attachments-drop-paste.md` — 1 LOW — #2797:480 (F124)
+- `docs/plans/active/tab-keys-wave.md` — 5 LOW — #2767:5 (F125), #2767:57 (F126, UV), #2767:87 (F127), #2767:124 (F128), #2767:152 (F129)
+- `docs/plans/active/testing-surface-roadmap.md` — 1 LOW — #2718:12 (F130)
+- `docs/plans/shipped/autonomy-mode.md` — 1 LOW — #2748:180 (F131)
+- `docs/plans/shipped/input-ux-w3-description-templates.md` — 1 LOW — #2722:82 (F132)
+- `docs/plans/shipped/input-ux-w4-keyboard-remainders.md` — 1 LOW — #2777:134 (F133)
+- `docs/plans/shipped/shortcut-fixed-keys-help.md` — 1 LOW — #2792:11 (F134)
+- `docs/self-improvement/categories/applied.md` — 1 LOW — #2822:596 (F135)
+- `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` — 1 LOW — #2686:38 (F136)
+- `docs/self-improvement/categories/debt/2026-12-11-ole-drop-getdata-async.md` — 1 LOW — #2738:32 (F137)
+- `docs/self-improvement/categories/debt/2026-12-16-composer-bold-italic-shortcuts.md` — 1 LOW — #2782:4 (F138)
+- `docs/self-improvement/categories/test/2026-12-11-new-issue-row-composer-has-no-bucket-e-case.md` — 1 LOW — #2791:10 (F139)
+- `docs/self-improvement/categories/tooling/2026-12-14-tab-keys-test-gaps.md` — 1 LOW — #2800:13 (F140)
+- `docs/self-improvement/postmortems.md` — 2 LOW — #2677:111 (F141), #2822:485 (F142)
+- `docs/work/DEFERRED.md` — 1 LOW — #2772:23 (F143)
+- `project.config.json` — 1 LOW — #2736:115 (F144)
+- `scripts/dev/perf-scenario-map.json` — 1 LOW — #2731:68 (F145)
+- `scripts/dev/test-android-gradle-cache-drift.sh` — 1 LOW — #2705:102 (F146)
+- `scripts/dev/test-command-contract.sh` — 1 LOW — #2798:56 (F147)
+- `scripts/dev/test-first-run-fresh-profile.sh` — 1 LOW — #2730:67 (F148)
+- `scripts/dev/test-screenshot-diff.sh` — 1 LOW — #2708:303 (F149)
+- `scripts/dev/test-ui-shortcut-capture.sh` — 1 LOW — #2776:37 (F150)
+- `scripts/git-hooks/pre-push` — 1 LOW — #2759:214 (F151)
+- `tests/Commands/ConfigSetLiveUi.posix.test.cpp` — 1 LOW — #2775:86 (F152)
+- `tests/Core/AppControllerFieldCatalog.posix.test.cpp` — 1 LOW — #2667:2356 (F153)
+- `tests/Core/AttachmentStagingPure.test.cpp` — 2 LOW — #2753:25 (F154), #2753:209 (F155)
+- `tests/Core/AttachmentStagingStore.test.cpp` — 2 LOW — #2753:88 (F156), #2753:218 (F157)
+- `tests/Core/ChildProcessSpawn.test.cpp` — 1 LOW — #2709:276 (F158)
+- `tests/Core/ConfigMigration.test.cpp` — 1 LOW — #2781:1823 (F159)
+- `tests/Core/ConfigSaveConcurrency.test.cpp` — 1 LOW — #2815:1538 (F160)
+- `tests/Core/GridPastePure.test.cpp` — 1 LOW — #2746:361 (F161)
+- `tests/Core/JiraAttachmentHttp.test.cpp` — 1 LOW — #2710:132 (F162)
+- `tests/Core/JiraLinkGesturePure.test.cpp` — 2 LOW — #2719:668 (F163), #2719:865 (F164)
+- `tests/Core/KeybindingsConfig.test.cpp` — 1 LOW — #2792:847 (F165)
+- `tests/Core/KnownJiraProjects.test.cpp` — 1 LOW — #2719:344 (F166)
+- `tests/Core/KnownJiraProjectsLocalCache.posix.test.cpp` — 1 LOW — #2719:110 (F167)
+- `tests/Core/OfflineQueueServiceRuntime.test.cpp` — 1 LOW — #2783:1963 (F168)
+- `tests/Core/PendingActionQueueService.test.cpp` — 1 LOW — #2783:980 (F169)
+- `tests/Core/TrackerDateTimePure.test.cpp` — 2 LOW — #2746:632 (F170), #2746:730 (F171)
+- `tests/Core/ViewsAddOrFindInBucket.test.cpp` — 1 LOW — #2719:202 (F172)
+- `tests/Core/Win32ClipboardAttachments.test.cpp` — 2 LOW — #2713:184 (F173), #2713:220 (F174)
+- `tests/Core/Win32FileDropTarget.test.cpp` — 2 LOW — #2738:352 (F175), #2756:568 (F176)
+- `tests/bats/bucket_e_attempt_bound.bats` — 1 LOW — #2708:224 (F177)
+- `tests/bats/coverage_changed_lines.bats` — 2 LOW — #2736:33 (F178), #2736:42 (F179)
+- `tests/fuzz/corpus/jira_link_gesture/bare_key_known` — 1 LOW — #2719:1 (F180)
+- `tests/fuzz/corpus/jira_link_gesture/hostile_hosts` — 1 LOW — #2719:1 (F181)
+- `tests/fuzz/fuzz_dropped_text.cpp` — 1 LOW — #2719:51 (F182)
+- `tests/fuzz/fuzz_jira_link_gesture.cpp` — 1 LOW — #2719:177 (F183)
+- `tests/support/RequestedDomainLog.h` — 1 LOW — #2719:4 (F184)
+- `tests/ui/attachment_draft_row.test.cpp` — 1 LOW — #2797:867 (F185)
+- `tests/ui/bulk_field_edit.test.cpp` — 3 LOW — #2693:919 (F186), #2746:1871 (F187), #2746:1951 (F188)
+- `tests/ui/command_palette_inline_typing.test.cpp` — 1 LOW — #2742:392 (F189)
+- `tests/ui/global_action_keys.test.cpp` — 2 LOW — #2781:350 (F190), #2781:350 (F191)
+- `tests/ui/grid_spreadsheet_keys.test.cpp` — 1 LOW — #2760:1801 (F192)
+- `tests/ui/jira_link_gesture.test.cpp` — 2 LOW — #2719:815 (F193), #2719:1169 (F194)
+- `tests/ui/mcp_live_http_auth.test.cpp` — 1 LOW — #2775:145 (F195)
+- `tests/ui/tracker_first_run_setup.test.cpp` — 1 LOW — #2681:1335 (F196)
+- `tests/ui/views_editor_header.test.cpp` — 1 LOW — #2781:917 (F197)
+
+### Open list — one row per PR with an open finding
+
+**STILL OPEN (NOT DONE) — Batch 33, alive at develop `bd670e901` on 2026-12-23:**
+- **#2635** — F35, F119
+- **#2662** — F3, F11, F19, F40, F80, F120
+- **#2665** — F61
+- **#2667** — F4, F153
+- **#2677** — F141
+- **#2681** — F96, F101, F196
+- **#2686** — F136
+- **#2688** — F109
+- **#2693** — F186
+- **#2695** — F31, F38, F47, F115, F121, F122, F123
+- **#2705** — F108, F146
+- **#2707** — F118
+- **#2708** — F42, F149, F177
+- **#2709** — F17, F70, F158
+- **#2710** — F22, F74, F75, F76, F77, F81, F83, F162
+- **#2713** — F18, F44, F173, F174
+- **#2718** — F130
+- **#2719** — F43, F65, F78, F79, F95, F97, F98, F103, F163, F164, F166, F167, F172, F180, F181, F182, F183, F184, F193, F194
+- **#2721** — F37
+- **#2722** — F50, F132
+- **#2725** — F25, F102
+- **#2726** — F84, F85, F86, F87
+- **#2730** — F1, F16, F20, F49, F53, F148
+- **#2731** — F145
+- **#2736** — F144, F178, F179
+- **#2737** — F117
+- **#2738** — F39, F106, F137, F175
+- **#2740** — F6
+- **#2741** — F27, F63, F110, F111, F112, F113
+- **#2742** — F62, F105, F189
+- **#2745** — F36
+- **#2746** — F161, F170, F171, F187, F188
+- **#2748** — F131
+- **#2751** — F13, F21, F23, F24, F32, F68
+- **#2753** — F46, F54, F55, F56, F57, F58, F67, F116, F154, F155, F156, F157
+- **#2756** — F107, F176
+- **#2759** — F151
+- **#2760** — F26, F192
+- **#2767** — F7, F29, F125, F126, F127, F128, F129
+- **#2772** — F143
+- **#2775** — F2, F30, F152, F195
+- **#2776** — F150
+- **#2777** — F64, F90, F133
+- **#2778** — F34, F82
+- **#2779** — F10, F14, F52, F66, F71, F72, F73
+- **#2781** — F33, F59, F104, F159, F190, F191, F197
+- **#2782** — F9, F94, F138
+- **#2783** — F51, F168, F169
+- **#2791** — F93, F139
+- **#2792** — F134, F165
+- **#2797** — F8, F45, F69, F91, F100, F114, F124, F185
+- **#2798** — F147
+- **#2800** — F140
+- **#2803** — F60
+- **#2804** — F5, F48, F88, F89
+- **#2811** — F28
+- **#2814** — F15
+- **#2815** — F160
+- **#2822** — F41, F135, F142
+- **#2838** — F12, F92, F99
+
+**Clean (34, surviving lines read in full, no finding kept):** #2648, #2663, #2678, #2682, #2690, #2691, #2692, #2699, #2701, #2706, #2714, #2724, #2727, #2728, #2729, #2732, #2739, #2743, #2762, #2765, #2769, #2774, #2784, #2785, #2786, #2787, #2788, #2790, #2807, #2809, #2812, #2833, #2834, #2836.
+
+**No review surface (32):** #2656, #2679, #2680, #2683, #2684, #2685, #2689, #2694, #2696, #2704, #2712, #2715, #2716, #2720, #2735, #2744, #2747, #2749, #2750, #2754, #2757, #2766, #2768, #2771, #2773, #2780, #2789, #2793, #2794, #2795, #2799, #2845 — data rows, generated tables or submodule-pointer bumps only.
+
+**Fully superseded (7):** #2585, #2687, #2711, #2723, #2752, #2755, #2763.
+
 ## Reconcile (2026-12-11) — NOT a batch; the frontier is unchanged
 
 **Reconcile.** `historical-review-ledger-reconcile.sh --reconcile` (develop at `bafdbbdaf`) read 67 open
