@@ -11,7 +11,7 @@ Already tracked elsewhere: the inline line under the grid search box (#63) is in
 in place (group `TolerantParse`, archived 2026-12-22).
 
 Concrete next action:
-The p4 probes as their own PR (worker thread, no UI-thread `p4`); the bare-number preference when a user asks for it.
+Add the preference when a user asks for it.
 
 Status: open
-Last-reviewed: 2026-12-06
+Last-reviewed: 2026-12-22 (waits for a user to ask; the p4 probes named here before are done)
