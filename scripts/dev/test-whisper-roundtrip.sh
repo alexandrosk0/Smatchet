@@ -59,7 +59,7 @@ if [ "$PROBE_RC" -eq 1 ]; then
     echo "[whisper-roundtrip] SKIP: whisper.status not registered in this exe (SMATCHET_WITH_WHISPER=OFF)."
     exit 0
 elif [ "$PROBE_RC" -ne 0 ]; then
-    echo "[whisper-roundtrip] FAIL: could not ask $EXE what it supports (commands.list --spawn)"
+    echo "[whisper-roundtrip] FAIL: could not ask $EXE what it supports (commands.list)"
     echo "Passed: 0  Failed: 1"
     exit 1
 fi

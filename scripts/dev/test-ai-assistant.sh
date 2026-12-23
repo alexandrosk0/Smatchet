@@ -61,7 +61,7 @@ if [ "$PROBE_RC" -eq 1 ]; then
     echo "[ai-assistant] SKIP: ai-assistant-send-s2-s4-s5 not registered (SMATCHET_WITH_AI=OFF)."
     exit 0
 elif [ "$PROBE_RC" -ne 0 ]; then
-    echo "[ai-assistant] FAIL: could not ask $EXE what it supports (scenario.list --spawn)"
+    echo "[ai-assistant] FAIL: could not ask $EXE what it supports (scenario.list)"
     echo "Passed: 0  Failed: 1"
     exit 1
 fi
