@@ -215,7 +215,7 @@ void RunEditPersistReload(ImGuiTestContext* ctx, const char* typed, int expectPe
 
     s->snapshotOk = BeginConfigSnapshot(*s);
     if (!s->snapshotOk) {
-        ctx->LogInfo("skip: could not resolve/snapshot host config path (host-coupling)");
+        ctx->LogInfo("SKIP: could not resolve/snapshot host config path (host-coupling)");
         return;
     }
 
