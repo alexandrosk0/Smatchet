@@ -522,6 +522,9 @@ if(NOT DEFINED FETCHCONTENT_UPDATES_DISCONNECTED)
 endif()
 
 include(FetchContent)
+# Before the third-party libraries, so they are built with the mitigations too.
+include(cmake/Hardening.cmake)
+smatchet_enable_hardening()
 include(cmake/SmatchetThirdParty.cmake)
 include(cmake/Sanitizers.cmake)
 include(cmake/SmatchetDepManifest.cmake)

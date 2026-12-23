@@ -107,6 +107,14 @@ bool ShouldUpgradeCleartextBase(const std::string& rawBase) {
     return !IsLoopbackHost(s);
 }
 
+std::string UpgradeCleartextBase(const std::string& rawBase) {
+    if (!ShouldUpgradeCleartextBase(rawBase)) {
+        return rawBase;
+    }
+    const std::string trimmed = TrimCopyIsspace(rawBase);
+    return "https://" + trimmed.substr(7); // 7 == strlen("http://"), which ShouldUpgrade matched
+}
+
 long ParseRetryAfterSeconds(const std::string& value) {
     const std::string s = TrimCopyIsspace(value);
     // Delta-seconds form only: 1-6 digits (999999 s ≈ 11.5 days is already far past any

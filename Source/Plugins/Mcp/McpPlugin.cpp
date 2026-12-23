@@ -16,6 +16,7 @@
 #endif
 #include "ConfigManager.h"
 #include "Commands/Command.h"
+#include "LocalCommandLineSession.h" // is this the instance the local command line started
 #include "Json/BoundedJsonParse.h" // smatchet::json_safe::ParseBounded — depth/node-bounded ingress parse (#1271)
 #include "JsonParseUtil.h"         // ParseJsonIntFieldLoose — range-checked int reads of client JSON
 #include "McpJsonRpcPure.h"
@@ -53,7 +54,7 @@ using ::smatchet::mcp::pure::CanAcceptSseConnection;
 using ::smatchet::mcp::pure::ConstantTimeStringEquals;
 using ::smatchet::mcp::pure::ExtractHostFromUrl;
 using ::smatchet::mcp::pure::ExtractJsonRpcErrorMessage;
-using ::smatchet::mcp::pure::IsAllowedAttachmentHost;
+using ::smatchet::mcp::pure::IsAllowedAttachmentHostForTracker;
 using ::smatchet::mcp::pure::IsLoopbackAddress;
 using ::smatchet::mcp::pure::IsMcpHostOriginAllowed;
 using ::smatchet::mcp::pure::LooksLikeHttpUrl;
@@ -65,6 +66,20 @@ using ::smatchet::mcp::pure::UrlHasAmbiguousAuthority;
 void AppendMcpActivityLine(AppController* app, const std::string& line) {
     if (app != nullptr) {
         app->AppendMcpActivity(line);
+    }
+}
+
+// One tools/list entry per registry command this caller can actually run. A LocalUserOnly command is
+// left out for an MCP client: the registry would refuse it, and a tool an agent cannot call is one it
+// should not be shown. The command line's own ephemeral instance lists everything.
+void AppendRegistryToolEntries(const std::vector<smatchet::cmd::Command>& commands, nlohmann::json& out) {
+    const bool localCommandLine = smatchet::session::LaunchedByLocalCommandLine();
+    for (const smatchet::cmd::Command& c : commands) {
+        if (c.LocalUserOnly && !localCommandLine) {
+            continue;
+        }
+        out.push_back(
+            nlohmann::json{{"name", c.Name}, {"description", c.Summary}, {"inputSchema", c.BuildJsonSchema()}});
     }
 }
 
@@ -450,7 +465,7 @@ void McpPlugin::HandleAttachmentProxy(const httplib::Request& req, httplib::Resp
     // One config for the allow-list and the credentials: after a site switch the previous site must not receive the
     // new site's token.
     const TrackerConfig currentCfg = ConfigManager::Load();
-    if (!IsAllowedAttachmentHost(targetHost, NormalizeDomain(currentCfg.Domain))) {
+    if (!IsAllowedAttachmentHostForTracker(targetHost, NormalizeDomain(currentCfg.Domain), currentCfg.TrackerType)) {
         res.status = 403;
         res.set_content("Attachment host is not allowlisted.", "text/plain");
         return;
@@ -556,10 +571,7 @@ void McpPlugin::RegisterToolsListRoute() {
         // Unified Command System — registered commands take precedence and define
         // canonical names. Legacy `list_active_tickets` / `search_active_tickets`
         // surface via the registry's alias table; we don't double-list them.
-        const auto registryCommands = impl_->app->Commands().All();
-        std::transform(registryCommands.begin(), registryCommands.end(), std::back_inserter(j), [](const auto& c) {
-            return nlohmann::json{{"name", c.Name}, {"description", c.Summary}, {"inputSchema", c.BuildJsonSchema()}};
-        });
+        AppendRegistryToolEntries(impl_->app->Commands().All(), j);
 #if defined(SMATCHET_WITH_LUA_AUTOMATION)
         const auto luaTools = impl_->app->GetLuaBindingHost()->GetLuaMcpTools();
         if (impl_->allow_lua_execution) {
@@ -615,6 +627,7 @@ void McpPlugin::DispatchRegistryToolsCall(const std::string& name, const nlohman
     cctx.ScenarioHost = impl_->app;
     cctx.Threading = impl_->app;
     cctx.Source = smatchet::cmd::CommandSource::Mcp;
+    cctx.FromLocalCommandLine = smatchet::session::LaunchedByLocalCommandLine();
     cctx.ConfirmedDestructive = arguments.value("__confirm", false);
     cctx.DryRun = arguments.value("__dry_run", false);
     cctx.TimeoutMs = ParseJsonIntFieldLoose(arguments, "__timeout_ms");
@@ -637,6 +650,7 @@ void McpPlugin::EmitUnknownToolsCallEnvelope(const std::string& name, const nloh
     cctx.ScenarioHost = impl_->app;
     cctx.Threading = impl_->app;
     cctx.Source = smatchet::cmd::CommandSource::Mcp;
+    cctx.FromLocalCommandLine = smatchet::session::LaunchedByLocalCommandLine();
     smatchet::cmd::CommandResult cr = impl_->app->Commands().Dispatch(name, arguments, cctx);
     const nlohmann::json envelope = cr.ToWireJson(name, false);
     res.set_content(nlohmann::json{{"content", {{{"type", "text"}, {"text", envelope.dump()}}}}}.dump(),
@@ -740,6 +754,7 @@ void McpPlugin::HandleToolsCall(const httplib::Request& req, httplib::Response& 
             cctx.ScenarioHost = impl_->app;
             cctx.Threading = impl_->app;
             cctx.Source = smatchet::cmd::CommandSource::Mcp;
+            cctx.FromLocalCommandLine = smatchet::session::LaunchedByLocalCommandLine();
             smatchet::cmd::CommandResult cr = impl_->app->Commands().Dispatch(name, arguments, cctx);
             const nlohmann::json envelope = cr.ToWireJson(name, false);
             res.set_content(nlohmann::json{{"content", {{{"type", "text"}, {"text", envelope.dump()}}}}}.dump(),
@@ -865,6 +880,7 @@ void McpPlugin::HandleJsonRpcRegistryCall(const std::string& name, const nlohman
     cctx.ScenarioHost = impl_->app;
     cctx.Threading = impl_->app;
     cctx.Source = smatchet::cmd::CommandSource::Mcp;
+    cctx.FromLocalCommandLine = smatchet::session::LaunchedByLocalCommandLine();
     cctx.ConfirmedDestructive = args.value("__confirm", false);
     cctx.DryRun = args.value("__dry_run", false);
     cctx.TimeoutMs = ParseJsonIntFieldLoose(args, "__timeout_ms");
@@ -999,10 +1015,7 @@ nlohmann::json McpPlugin::BuildToolCatalogJson() const {
     // Unified Command System — canonical command catalog. Legacy names
     // `list_active_tickets` / `search_active_tickets` are aliases on the matching
     // registry commands, so they route through tools/call without a duplicate entry.
-    const auto registryCommands = impl_->app->Commands().All();
-    std::transform(registryCommands.begin(), registryCommands.end(), std::back_inserter(toolList), [](const auto& c) {
-        return nlohmann::json{{"name", c.Name}, {"description", c.Summary}, {"inputSchema", c.BuildJsonSchema()}};
-    });
+    AppendRegistryToolEntries(impl_->app->Commands().All(), toolList);
 
 #if defined(SMATCHET_WITH_LUA_AUTOMATION)
     if (impl_->allow_lua_execution) {

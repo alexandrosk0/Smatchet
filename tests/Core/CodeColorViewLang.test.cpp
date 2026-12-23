@@ -301,3 +301,29 @@ TEST_CASE_FIXTURE(ImGuiCtxFixture, "SmatchetTheme::GetThemeRevision — monotoni
     const std::uint64_t r3 = SmatchetTheme::GetThemeRevision();
     CHECK(r3 > r2);
 }
+
+TEST_CASE("CodeColorView::Tokenize — one very long token neither overflows the stack nor stalls" *
+          doctest::test_suite("[high-risk]")) {
+    // A fenced code block is written by whoever filed the ticket. std::regex matches by recursion, so
+    // one 200,000-character "word" or string used to exhaust the stack on the draw path.
+    ResetCacheForTest();
+    for (const CodeLang lang : {CodeLang::Python, CodeLang::Bash, CodeLang::Json, CodeLang::Markdown, CodeLang::Lua,
+                                CodeLang::Sql, CodeLang::CPlusPlus}) {
+        CAPTURE(static_cast<int>(lang));
+        for (const std::string& src :
+             {std::string(200000, 'a'), "\"" + std::string(200000, 'x'), std::string(200000, '9'),
+              "$" + std::string(200000, 'V'), std::string(200000, '\\')}) {
+            std::vector<Token> toks;
+            Tokenize(src.data(), src.size(), lang, toks);
+            REQUIRE(!toks.empty());
+            // The tokens tile the input: no gap, no overlap, nothing past the end.
+            int expectedStart = 0;
+            for (const Token& t : toks) {
+                REQUIRE(t.start == expectedStart);
+                REQUIRE(t.length > 0);
+                expectedStart += t.length;
+            }
+            CHECK(expectedStart == static_cast<int>(src.size()));
+        }
+    }
+}

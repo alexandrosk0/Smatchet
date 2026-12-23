@@ -350,6 +350,7 @@ static void RegisterDebugLuaLogTestCommand(CommandRegistry& reg, IAppDebug& app,
         });
     c.Destructive = true;
     c.Idempotent = false;
+    c.LocalUserOnly = true; // runs on the main Lua state; MCP has run_lua, behind its own setting
     c.Params = {PString("code", "Lua code to evaluate (snippet form, sandboxed).", true)};
     reg.Register(std::move(c));
 }
@@ -381,6 +382,9 @@ static void RegisterDebugLuaEvalCommand(CommandRegistry& reg, IAppDebug& app, IM
                     });
     c.Destructive = true;
     c.Idempotent = false;
+    // Runs on the main Lua state. An MCP client has run_lua for this, off unless the user turns on
+    // mcp_allow_lua_execution; a Lua script calling it would leave its own isolated state.
+    c.LocalUserOnly = true;
     c.Params = {PString("code", "Lua code to evaluate.", true)};
     reg.Register(std::move(c));
 }
@@ -589,6 +593,7 @@ static void RegisterDebugCrashCommand(CommandRegistry& reg) {
         PString("kind", "Crash kind: segv (default) | abort | throw."),
     };
     c.Destructive = true;
+    c.LocalUserOnly = true; // taking the process down is the user's call, not an agent's or a script's
     c.Idempotent = false;
     c.DryRunSupported = true;
     reg.Register(std::move(c));

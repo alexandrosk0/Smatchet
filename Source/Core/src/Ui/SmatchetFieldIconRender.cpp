@@ -860,12 +860,14 @@ bool TryGetInlineFieldIconTexture(const AppController& app, const TrackerField& 
 #if defined(SMATCHET_WITH_LUA_AUTOMATION)
     std::string mapPath;
     if (app.TryGetFieldIconMapTarget(field.Id, &field, rawValue, mapPath)) {
+        // An empty result is a refusal (a path outside the scripts folder, or one that does not
+        // resolve): the raw path is never loaded in its place.
         const std::string resolved = app.ResolveFieldIconAssetPath(mapPath);
-        const std::string& loadPath = resolved.empty() ? mapPath : resolved;
-        if (LoadTextureForResolvedPath(app, loadPath, outIcon, outError)) {
-            return true;
+        if (resolved.empty()) {
+            outError = "Icon path is not an allowed asset path.";
+            return false;
         }
-        return false;
+        return LoadTextureForResolvedPath(app, resolved, outIcon, outError);
     }
 #endif
     if (field.Id != "priority") {

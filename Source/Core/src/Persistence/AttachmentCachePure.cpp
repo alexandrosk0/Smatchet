@@ -68,6 +68,22 @@ bool IsPlainExtension(const std::string& extension) {
     });
 }
 
+// The byte length (3) of a Unicode text-direction control starting at name[i], or 0. These are U+200E,
+// U+200F, U+202A..U+202E and U+2066..U+2069. A file manager applies them when it shows a name, so
+// `invoice<U+202E>fdp.exe` is displayed as `invoiceexe.pdf`: the name on disk must not carry one.
+// U+202F (narrow no-break space, in macOS screenshot names) is one code point past the range and stays.
+std::size_t BidiControlLengthAt(const std::string& name, std::size_t i) {
+    if (i + 2 >= name.size() || static_cast<unsigned char>(name[i]) != 0xE2u) {
+        return 0;
+    }
+    const unsigned char b1 = static_cast<unsigned char>(name[i + 1]);
+    const unsigned char b2 = static_cast<unsigned char>(name[i + 2]);
+    const bool mark = b1 == 0x80u && (b2 == 0x8Eu || b2 == 0x8Fu);    // U+200E, U+200F
+    const bool embedding = b1 == 0x80u && b2 >= 0xAAu && b2 <= 0xAEu; // U+202A..U+202E
+    const bool isolate = b1 == 0x81u && b2 >= 0xA6u && b2 <= 0xA9u;   // U+2066..U+2069
+    return (mark || embedding || isolate) ? 3 : 0;
+}
+
 } // namespace
 
 std::string EntryKeyForUrl(const std::string& url) { return smatchet::hashing::Sha256Hex(url); }
@@ -84,7 +100,13 @@ bool IsEntryKey(const std::string& name) {
 std::string SanitizeFileName(const std::string& name) {
     std::string out;
     out.reserve(name.size());
-    for (const char ch : name) {
+    for (std::size_t i = 0; i < name.size(); ++i) {
+        const std::size_t bidi = BidiControlLengthAt(name, i);
+        if (bidi != 0) {
+            i += bidi - 1; // dropped, so the stored name reads in the order its bytes are in
+            continue;
+        }
+        const char ch = name[i];
         const unsigned char c = static_cast<unsigned char>(ch);
         if (c < 0x20u || c == 0x7Fu) {
             continue;

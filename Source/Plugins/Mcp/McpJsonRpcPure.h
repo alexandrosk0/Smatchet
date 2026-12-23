@@ -64,8 +64,8 @@ bool IsLoopbackHostHeader(const std::string& hostHeader);
 // Origin policy for the MCP loopback server. A legitimate local MCP client / the
 // same-origin tooling sends NO Origin (empty -> accept) or, at most, a loopback
 // Origin; a malicious cross-origin browser page carries the attacker's Origin.
-// Accepts: empty, the literal "null" (sandboxed/file origins send this), or an
-// http/https Origin whose host is a loopback literal. Rejects everything else.
+// Accepts: empty, or an http/https Origin whose host is a loopback literal. Rejects
+// everything else, including the literal "null" a sandboxed iframe or file:// page sends.
 bool IsAllowedMcpOrigin(const std::string& originHeader);
 
 // Combined fail-closed Host/Origin decision for the Authorize path. Returns true
@@ -78,6 +78,12 @@ bool IsMcpHostOriginAllowed(const std::string& hostHeader, const std::string& or
 bool ConstantTimeStringEquals(const std::string& a, const std::string& b);
 
 bool IsAllowedAttachmentHost(const std::string& host, const std::string& trackerDomain);
+
+// IsAllowedAttachmentHost, with Atlassian's media host allowed only when the configured tracker is
+// Jira: the request carries the tracker's credential, and another tracker's token has no business
+// at an Atlassian host. `trackerType` is TrackerConfig::TrackerType ("Jira", any letter case).
+bool IsAllowedAttachmentHostForTracker(const std::string& host, const std::string& trackerDomain,
+                                       const std::string& trackerType);
 
 // Max concurrent SSE streams the MCP server accepts. Each SSE stream parks a worker in the
 // heartbeat wait-loop for its whole lifetime; the httplib pool is 8 (StartServerThread), so

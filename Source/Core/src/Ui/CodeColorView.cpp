@@ -16,6 +16,7 @@
 #include <mutex>
 #include <regex>
 #include <unordered_map>
+#include <vector>
 
 namespace smatchet {
 namespace code_color {
@@ -368,24 +369,54 @@ bool ScanLdTokenize(const char* begin, const char*& p, const char* end, const Te
 }
 
 // Step 5 — regex-fallback path. Picks the longest match across all patterns.
-bool ScanRegexFallback(const char* begin, const char*& p, const char* end, const TextEditor::LanguageDefinition& ld,
-                       std::vector<Token>& outTokens) {
-    const char* best_end = nullptr;
-    TextEditor::PaletteIndex best_idx = TextEditor::PaletteIndex::Default;
+//
+// The text is a fenced code block from a ticket, so another person wrote it. std::regex matches by
+// recursion (one stack frame per character on libstdc++), so a single long token overflowed the
+// stack, and compiling every pattern again for every token made a large block cost seconds. The
+// patterns are therefore compiled once per Tokenize call, and a match only ever looks at the next
+// kRegexMatchWindow bytes: a longer token is coloured in pieces, which only affects its colour.
+
+constexpr std::size_t kRegexMatchWindow = 512;
+
+struct CompiledTokenPattern {
+    std::regex Regex;
+    TextEditor::PaletteIndex Palette;
+};
+
+std::vector<CompiledTokenPattern> CompileTokenPatterns(const TextEditor::LanguageDefinition& ld) {
+    std::vector<CompiledTokenPattern> compiled;
+    compiled.reserve(ld.mTokenRegexStrings.size());
     for (const auto& kv : ld.mTokenRegexStrings) {
         try {
-            std::regex re(kv.first);
+            compiled.push_back(CompiledTokenPattern{std::regex(kv.first), kv.second});
+        } catch (const std::regex_error&) {
+            // A pattern of the language definition that does not compile is skipped.
+            LOG_WARN("CodeColorView: regex compile failed for LD pattern");
+        }
+    }
+    return compiled;
+}
+
+bool ScanRegexFallback(const char* begin, const char*& p, const char* end,
+                       const std::vector<CompiledTokenPattern>& patterns, const TextEditor::LanguageDefinition& ld,
+                       std::vector<Token>& outTokens) {
+    const char* const windowEnd = (static_cast<std::size_t>(end - p) > kRegexMatchWindow) ? p + kRegexMatchWindow : end;
+    const char* best_end = nullptr;
+    TextEditor::PaletteIndex best_idx = TextEditor::PaletteIndex::Default;
+    for (const CompiledTokenPattern& pattern : patterns) {
+        try {
             std::cmatch m;
-            if (std::regex_search(p, end, m, re, std::regex_constants::match_continuous) && m.position(0) == 0) {
+            if (std::regex_search(p, windowEnd, m, pattern.Regex, std::regex_constants::match_continuous) &&
+                m.position(0) == 0) {
                 const char* match_end = p + m.length(0);
                 if (best_end == nullptr || match_end > best_end) {
                     best_end = match_end;
-                    best_idx = kv.second;
+                    best_idx = pattern.Palette;
                 }
             }
         } catch (const std::regex_error&) {
-            // Pathological LD regex — log once + skip. Defensive.
-            LOG_WARN("CodeColorView: regex compile failed for LD pattern");
+            // The matcher gave up (error_complexity / error_stack): this pattern does not match here.
+            LOG_WARN("CodeColorView: regex match abandoned for LD pattern");
         }
     }
     if (best_end == nullptr || best_end <= p) {
@@ -403,6 +434,7 @@ bool ScanRegexFallback(const char* begin, const char*& p, const char* end, const
 
 void TokenizeWithLd(const char* begin, const char* end, const TextEditor::LanguageDefinition& ld,
                     std::vector<Token>& outTokens) {
+    const std::vector<CompiledTokenPattern> patterns = CompileTokenPatterns(ld);
     const char* p = begin;
     while (p < end) {
         if (ScanWhitespace(begin, p, end, outTokens)) {
@@ -417,7 +449,7 @@ void TokenizeWithLd(const char* begin, const char* end, const TextEditor::Langua
         if (ScanLdTokenize(begin, p, end, ld, outTokens)) {
             continue;
         }
-        if (ScanRegexFallback(begin, p, end, ld, outTokens)) {
+        if (ScanRegexFallback(begin, p, end, patterns, ld, outTokens)) {
             continue;
         }
 

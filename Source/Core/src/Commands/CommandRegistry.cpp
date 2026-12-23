@@ -359,6 +359,19 @@ CommandResult CommandRegistry::Dispatch(const std::string& name, const nlohmann:
         return r;
     }
 
+    // (4b) local-user-only guard. After the confirm guard, so an unconfirmed destructive call still
+    // gets the same confirm-required answer as any other; a confirmed one is refused here, because
+    // the caller confirming its own call is the thing this stops. A dry run is refused too.
+    if (snapshot.LocalUserOnly && IsRemoteControl(ctx)) {
+        LOG_WARN("CommandRegistry: refused local-user-only command '%s' from source=%s", snapshot.Name.c_str(),
+                 CommandSourceString(ctx.Source));
+        return CommandResult::Failure(
+            ErrorCode::Forbidden, "Command '" + snapshot.Name + "' can only be run by the person using this computer.",
+            "Run it from the command palette, or from the command line with --spawn. It is not available "
+            "to MCP clients (a command line attached to an open window included) or to Lua scripts, and "
+            "no flag changes that.");
+    }
+
     // (5) dry-run-unsupported guard.
     if (ctx.DryRun && !snapshot.DryRunSupported) {
         CommandResult r = CommandResult::Failure(

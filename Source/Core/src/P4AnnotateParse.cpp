@@ -32,6 +32,20 @@ void StripP4UserDomain(std::string& user) {
 
 bool ParseAnnotateTextLine(const std::string& line, std::string& outCl, std::string& outUser, std::string& outAnnotDate,
                            std::string& outCode) {
+    // std::regex matches by recursion, one level per character on some standard libraries, so a very
+    // long source line (minified code, a data blob) could exhaust the stack. The revision, user and
+    // date sit at the start of the line: match that part and hand the rest back as code unchanged.
+    const std::size_t kMaxRegexLineBytes = 4096;
+    if (line.size() > kMaxRegexLineBytes) {
+        const bool matched =
+            ParseAnnotateTextLine(line.substr(0, kMaxRegexLineBytes), outCl, outUser, outAnnotDate, outCode);
+        if (matched) {
+            outCode.append(line, kMaxRegexLineBytes, std::string::npos);
+        } else {
+            outCode = line;
+        }
+        return matched;
+    }
     outCl.clear();
     outUser.clear();
     outAnnotDate.clear();

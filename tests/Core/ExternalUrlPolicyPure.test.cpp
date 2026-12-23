@@ -129,7 +129,6 @@ TEST_CASE("ExternalUrlPolicy: ordinary web and mail links are allowed") {
         {"HtTp://example.com", ExternalUrlVerdict::Allowed},
         {"https://acme.atlassian.net/browse/PROJ-123", ExternalUrlVerdict::Allowed},
         {"https://example.com:8443/a/b?c=d&e=%20f", ExternalUrlVerdict::Allowed},
-        {"https://user:pw@example.com/", ExternalUrlVerdict::Allowed},
         {"http://[::1]:8080/", ExternalUrlVerdict::Allowed},
         {"http://127.0.0.1/", ExternalUrlVerdict::Allowed},
         {"https://example.com?q=1", ExternalUrlVerdict::Allowed},
@@ -257,4 +256,25 @@ TEST_CASE("ExternalUrlPolicy: the Unreal plugin's copy of the header matches the
     REQUIRE_FALSE(core.empty());
     const bool same = core == plugin;
     CHECK_MESSAGE(same, "copy Source/Core/include/ExternalUrlPolicyPure.h over the plugin's ThirdParty copy");
+}
+
+TEST_CASE("ExternalUrlPolicy: a link with a user-info part before the host is refused" *
+          doctest::test_suite("[high-risk]")) {
+    // The text before '@' is not where the link goes; it only looks like it.
+    const char* const refused[] = {
+        "https://user:pw@example.com/",
+        "https://accounts.example.com@203.0.113.7/login",
+        "https://github.com@evil.example/alexandrosk0/Smatchet",
+        "http://trusted.example%2F@evil.example/",
+        "https://a@b@evil.example/",
+        "https://@evil.example/",
+    };
+    for (const char* url : refused) {
+        CAPTURE(url);
+        CHECK(CheckExternalUrl(url).verdict == ExternalUrlVerdict::DeceptiveHost);
+    }
+    // An '@' after the authority is ordinary: a path, a query or a fragment may carry one.
+    CHECK(CheckExternalUrl("https://example.com/@user/repo").verdict == ExternalUrlVerdict::Allowed);
+    CHECK(CheckExternalUrl("https://example.com/search?q=a@b.example").verdict == ExternalUrlVerdict::Allowed);
+    CHECK(CheckExternalUrl("https://example.com#a@b").verdict == ExternalUrlVerdict::Allowed);
 }

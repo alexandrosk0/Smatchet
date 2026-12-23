@@ -166,3 +166,20 @@ TEST_CASE("BuildToolCallSummary lists sorted-iteration arg keys + allow-listed v
     CHECK(s.find("arg_keys=[") != std::string::npos);
     CHECK(s.find("issue_key=PROJ-1") != std::string::npos);
 }
+
+TEST_CASE("the Atlassian media exception applies to a Jira connection only" * doctest::test_suite("[high-risk]")) {
+    using smatchet::mcp::pure::IsAllowedAttachmentHostForTracker;
+    const std::string media = "api.media.atlassian.com";
+    CHECK(IsAllowedAttachmentHostForTracker(media, "tracker.atlassian.net", "Jira"));
+    CHECK(IsAllowedAttachmentHostForTracker(media, "tracker.atlassian.net", "jira"));
+    // The request carries the tracker's credential: a Plane, GitHub or Linear token is never sent there.
+    CHECK_FALSE(IsAllowedAttachmentHostForTracker(media, "plane.example.com", "Plane"));
+    CHECK_FALSE(IsAllowedAttachmentHostForTracker(media, "api.github.com", "GitHub"));
+    CHECK_FALSE(IsAllowedAttachmentHostForTracker(media, "api.linear.app", "Linear"));
+    CHECK_FALSE(IsAllowedAttachmentHostForTracker(media, "plane.example.com", ""));
+    // The tracker's own host and its subdomains are unaffected by the tracker type.
+    CHECK(IsAllowedAttachmentHostForTracker("plane.example.com", "plane.example.com", "Plane"));
+    CHECK(IsAllowedAttachmentHostForTracker("files.plane.example.com", "plane.example.com", "Plane"));
+    CHECK_FALSE(IsAllowedAttachmentHostForTracker("evil.example.org", "plane.example.com", "Plane"));
+    CHECK_FALSE(IsAllowedAttachmentHostForTracker("", "plane.example.com", "Plane"));
+}

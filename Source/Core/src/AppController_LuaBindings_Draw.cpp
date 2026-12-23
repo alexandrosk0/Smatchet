@@ -729,7 +729,7 @@ bool AppController::ScenarioRegisterLuaCachedProvider(const std::string& fieldId
                     continue;
                 }
                 try {
-                    sol::protected_function_result r = lua.script_file(path);
+                    sol::protected_function_result r = lua.script_file(path, kLuaSourceTextOnly);
                     if (!r.valid()) {
                         sol::error e = r;
                         loadErr = path + ": " + e.what();
@@ -1011,7 +1011,7 @@ std::string AppController::ExecuteLuaSnippetForMcp(const std::string& code, cons
     sol::environment sandbox = CreateSandboxEnvironment(callState);
     sandbox["args"] = JsonToLua(callState, args);
 
-    sol::load_result script = callState.load(code, "mcp.run_lua.snippet");
+    sol::load_result script = callState.load(code, "mcp.run_lua.snippet", kLuaSourceTextOnly);
     if (!script.valid()) {
         sol::error err = script;
         outError = err.what();
@@ -1057,7 +1057,7 @@ bool AppController::ExecuteLuaConsoleSnippet(const std::string& code, std::strin
 
     sol::state& lua = impl_->lua; // pImpl #19b: the sol::state member now lives in AppController::Impl
     sol::environment sandbox = CreateSandboxEnvironment(lua);
-    sol::load_result script = lua.load(code, "lua_console.oneshot");
+    sol::load_result script = lua.load(code, "lua_console.oneshot", kLuaSourceTextOnly);
     if (!script.valid()) {
         sol::error err = script;
         outError = err.what();
@@ -1148,7 +1148,7 @@ std::string AppController::ExecuteLuaScriptForMcp(const std::string& scriptName,
     sol::environment sandbox = CreateSandboxEnvironment(callState);
     sandbox["args"] = JsonToLua(callState, args);
 
-    sol::load_result script = callState.load_file(path);
+    sol::load_result script = callState.load_file(path, kLuaSourceTextOnly);
     if (!script.valid()) {
         sol::error err = script;
         outError = err.what();

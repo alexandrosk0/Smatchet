@@ -24,6 +24,11 @@ void ParseHttpAuthority(const std::string& base, size_t hostStart, size_t hostEn
 
 /// Cloud Plane SPA is app.plane.so; REST is api.plane.so. Any path on app URL is UI, not API — strip to origin.
 /// Host:port supported (e.g. app.plane.so:443). Self-hosted URLs pass through unchanged (except trim).
+/// The scheme is left as written.
+std::string MapPlaneCloudHostToApi(std::string base);
+
+/// MapPlaneCloudHostToApi, then a cleartext http:// address to a host other than this machine is
+/// upgraded to https:// so the API key is never sent unencrypted. Every Plane request builds on this.
 std::string NormalizePlaneApiBase(std::string base);
 
 /// Safely extract a JSON field as a string regardless of its actual type (int, bool, null, etc.).

@@ -86,6 +86,12 @@ bool IsLoopbackHost(const std::string& host);
 // (e.g. "http://corp-jira.example.com"). Pure: no I/O.
 bool ShouldUpgradeCleartextBase(const std::string& rawBase);
 
+// The base a credentialed request is sent to: `rawBase` with a cleartext `http://` scheme replaced
+// by `https://` when ShouldUpgradeCleartextBase says so, otherwise `rawBase` unchanged. Every
+// tracker client (Jira, GitHub, Linear, Plane) passes its configured base through this, so no
+// token or password travels unencrypted to a host that is not this machine. Pure: no I/O.
+std::string UpgradeCleartextBase(const std::string& rawBase);
+
 // Parse an HTTP `Retry-After` header value in its delta-seconds form ("120") into
 // seconds. Returns -1 for anything else — the HTTP-date form, negatives, garbage, or
 // digit runs too long to be a real throttle window (the trackers we talk to — GitHub
