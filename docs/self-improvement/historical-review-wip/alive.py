@@ -23,7 +23,7 @@ json.dump(alive,open(W+'/alive.json','w')); json.dump(sha2pr,open(W+'/sha2pr.jso
 print('prs with alive',len(alive),'unattributed lines',sum(un.values()),'commits',len(un))
 for s,c in un.most_common(12): print(c,subprocess.run(['git','log','-1','--format=%h %ad %s','--date=short',s],capture_output=True,text=True).stdout.strip())
 def cls(f):
-    if f.startswith('docs/self-improvement/merge-snapshots') or f.endswith('_plan-locks.generated.md') or f.endswith(('.svg','.lock','.snap')) or 'ThirdParty/' in f or f.startswith('tests/golden') or f.endswith('.jsonl') or 'baseline' in f: return 'data'
+    if f.startswith('docs/self-improvement/merge-snapshots') or f.endswith('_plan-locks.generated.md') or f.endswith(('.svg','.lock','.snap')) or 'ThirdParty/' in f or (f.startswith('tests/golden') and not f.endswith('README.md')) or f.endswith('.jsonl') or ('baseline' in f and not f.endswith(('.sh','.py','.cpp','.h')) and '/categories/' not in f): return 'data'
     if f.startswith('Source/') and f.endswith(('.cpp','.h','.hpp','.lua','.inl','.mm','.cs')): return 'product'
     if f.startswith(('tests/',)): return 'tests'
     if f.endswith('.md'): return 'docs'
