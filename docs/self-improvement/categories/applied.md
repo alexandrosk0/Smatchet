@@ -374,6 +374,40 @@ Route the three clock reads through one `NowMs()` function with a test override 
 
 Applied 2026-12-04 (branch `fi-icon-launchclaim-clock`). The failure map, `IconInBackoff` and the priority memo's `NegativeAtMs` now read one `NowMs()`, overridable through `SetIconClockForTest` (an atomic function pointer; production pays one atomic load). `tests/ui/priority_icon_bad_bytes.test.cpp` advances a fake clock past the window and asserts exactly one more fetch (bucket-E; not built in the Linux container, CI's lane is its proof). A headless twin, `Field icon: a failed fetch is retried exactly once after the five-minute backoff` in `tests/Core/SmatchetFieldIconResolve.posix.test.cpp`, drives the same path without ImGui. Mutation-checked: dropping the clock override, or making the backoff never expire, fails it.
 
+# The Lua console autocomplete popup has no bucket-E case
+
+- **Category**: test
+- **Priority**: P2
+- **Date**: 2026-12-11
+- **Status**: applied (2026-12-22)
+
+## What happened
+
+Input UX audit #105 (PR #2688) made the Lua console's autocomplete open as you type and take Up/Down/Tab/Enter/Esc. The decisions are covered in bucket A (`tests/Plugins/LuaConsole/LuaAutocompletePure.test.cpp` for the prefix, ranking, open/close and key rules; `tests/Core/TextEditorReplaceBeforeCaret.test.cpp` for the one-step undo of an accept). The ImGui wiring in `LuaConsolePlugin::DrawAutocompletePopup` / `HandleAutocompleteKeys` is not covered: drawing the popup under the caret, key ownership (`SetKeyOwner`) so the editor does not also act on Up/Down/Tab/Enter, and clicking a row. An independent review of that PR found a regression only this layer would show: a click on a row moved focus to the popup's child window, the editor read as unfocused the next frame, and the popup closed before the release could insert the row. It is fixed with `ImGuiItemFlags_NoFocus` on the rows, but that fix has only been checked by reading the code against the pinned Dear ImGui source, not by running it. The PR's manual check (type `to`, then Up/Down/Tab/Esc, click a row, Ctrl+Space on an empty word) is still undone.
+
+## Concrete next action
+
+Add a bucket-E case under `tests/ui/` (ImGui Test Engine; see the `test-authoring` skill). It opens the Lua console, types `to` into `##lua_text_editor`, and waits past `kAutoOpenDebounceSeconds`. It then asserts the popup lists `tostring`, presses Down then Tab and checks the text is `tostring`, presses Ctrl+Z and checks it is `to` again, clicks a row and checks it was inserted with the editor still focused, and presses Esc and checks the popup stays shut while the user keeps typing.
+
+Applied 2026-12-22. Three bucket-E cases (group `LuaConsole` in `tests/ui/funcsize_window_render_smoke.test.cpp`) drive the popup: Up/Down/Enter/Tab go to the list and not the editor, Esc keeps it shut for the word, a click inserts and the editor keeps the keyboard. They found a bug, fixed here: Esc closed the list but also moved the keyboard focus out of the editor, because ImGui acts on Esc before the popup claimed it.
+
+# The New Issue row's description composer has no bucket-E case
+
+- **Category**: test
+- **Priority**: P2
+- **Date**: 2026-12-11
+- **Status**: applied (2026-12-22)
+
+## What happened
+
+Slice S3 of `docs/plans/input-ux-w3-description-templates.md` put the composer bar (Template picker, Ctrl+P preview) on two hosts: Quick Create and the grid's New Issue row. `tests/ui/description_composer.test.cpp` covers Quick Create only. The row has its own key handling in `HandleDraftRowKeys` (`SmatchetNewIssueDraftUi.cpp`): Esc discards the draft and Ctrl+Enter submits it, and S3 made both work while the preview has the focus. The opus review of S3 found the preview-focus check first covered the whole grid window, so Esc in the grid filter or in the Template combo would have discarded the draft. It was fixed by scoping the check to the preview child, but only Quick Create's side is exercised by a test. The row needs a description column in the view and a draft row open, which the Quick Create test does not set up.
+
+## Concrete next action
+
+Add a bucket-E case beside the Quick Create ones (reuse the draft-row fixtures in `tests/ui/data_dependent_windows_smoke.test.cpp`: `RenderNewIssueDraftRow`, `RowDraftScope`). Open a draft row with a description column. Pick a template and check `FieldValues["description"]`. Turn the preview on with Ctrl+P and press Esc with the Template combo open: the combo closes and the draft stays. Then press Esc with the preview focused: the discard flow starts. Finally, Ctrl+P typed in the grid filter must not toggle the preview.
+
+Applied 2026-12-22. `DescriptionComposer/NewIssueRow_TemplatePreviewAndEsc` (`tests/ui/description_composer.test.cpp`) picks a template in the row, shows the preview, and checks that Esc in the Template list or in another field closes only that, while Esc with the preview focused asks to discard.
+
 # Orphaned config temp files are never swept
 
 - **Category**: debt
@@ -508,39 +542,6 @@ Pick the next PR from the groups above. Delete each bullet as its PR lands, and 
 Status: applied (flipped at archival)
 Last-reviewed: 2026-12-17
 
-# The Lua console autocomplete popup has no bucket-E case
-
-- **Category**: test
-- **Priority**: P2
-- **Date**: 2026-12-11
-- **Status**: applied (2026-12-22)
-
-## What happened
-
-Input UX audit #105 (PR #2688) made the Lua console's autocomplete open as you type and take Up/Down/Tab/Enter/Esc. The decisions are covered in bucket A (`tests/Plugins/LuaConsole/LuaAutocompletePure.test.cpp` for the prefix, ranking, open/close and key rules; `tests/Core/TextEditorReplaceBeforeCaret.test.cpp` for the one-step undo of an accept). The ImGui wiring in `LuaConsolePlugin::DrawAutocompletePopup` / `HandleAutocompleteKeys` is not covered: drawing the popup under the caret, key ownership (`SetKeyOwner`) so the editor does not also act on Up/Down/Tab/Enter, and clicking a row. An independent review of that PR found a regression only this layer would show: a click on a row moved focus to the popup's child window, the editor read as unfocused the next frame, and the popup closed before the release could insert the row. It is fixed with `ImGuiItemFlags_NoFocus` on the rows, but that fix has only been checked by reading the code against the pinned Dear ImGui source, not by running it. The PR's manual check (type `to`, then Up/Down/Tab/Esc, click a row, Ctrl+Space on an empty word) is still undone.
-
-## Concrete next action
-
-Add a bucket-E case under `tests/ui/` (ImGui Test Engine; see the `test-authoring` skill). It opens the Lua console, types `to` into `##lua_text_editor`, and waits past `kAutoOpenDebounceSeconds`. It then asserts the popup lists `tostring`, presses Down then Tab and checks the text is `tostring`, presses Ctrl+Z and checks it is `to` again, clicks a row and checks it was inserted with the editor still focused, and presses Esc and checks the popup stays shut while the user keeps typing.
-
-Applied 2026-12-22. Three bucket-E cases (group `LuaConsole` in `tests/ui/funcsize_window_render_smoke.test.cpp`) drive the popup: Up/Down/Enter/Tab go to the list and not the editor, Esc keeps it shut for the word, a click inserts and the editor keeps the keyboard. They found a bug, fixed here: Esc closed the list but also moved the keyboard focus out of the editor, because ImGui acts on Esc before the popup claimed it.
-
-# The New Issue row's description composer has no bucket-E case
-
-- **Category**: test
-- **Priority**: P2
-- **Date**: 2026-12-11
-- **Status**: applied (2026-12-22)
-
-## What happened
-
-Slice S3 of `docs/plans/input-ux-w3-description-templates.md` put the composer bar (Template picker, Ctrl+P preview) on two hosts: Quick Create and the grid's New Issue row. `tests/ui/description_composer.test.cpp` covers Quick Create only. The row has its own key handling in `HandleDraftRowKeys` (`SmatchetNewIssueDraftUi.cpp`): Esc discards the draft and Ctrl+Enter submits it, and S3 made both work while the preview has the focus. The opus review of S3 found the preview-focus check first covered the whole grid window, so Esc in the grid filter or in the Template combo would have discarded the draft. It was fixed by scoping the check to the preview child, but only Quick Create's side is exercised by a test. The row needs a description column in the view and a draft row open, which the Quick Create test does not set up.
-
-## Concrete next action
-
-Add a bucket-E case beside the Quick Create ones (reuse the draft-row fixtures in `tests/ui/data_dependent_windows_smoke.test.cpp`: `RenderNewIssueDraftRow`, `RowDraftScope`). Open a draft row with a description column. Pick a template and check `FieldValues["description"]`. Turn the preview on with Ctrl+P and press Esc with the Template combo open: the combo closes and the draft stays. Then press Esc with the preview focused: the discard flow starts. Finally, Ctrl+P typed in the grid filter must not toggle the preview.
-
-Applied 2026-12-22. `DescriptionComposer/NewIssueRow_TemplatePreviewAndEsc` (`tests/ui/description_composer.test.cpp`) picks a template in the row, shows the preview, and checks that Esc in the Template list or in another field closes only that, while Esc with the preview focused asks to discard.
 - 2026-11-28 · cache-hardening · [debt] · P2 — An `ambiguous` pending comment is checked against the tracker BEFORE it is claimed, so a failed check by one Smatchet can undo another's live claim
 
 Details:
