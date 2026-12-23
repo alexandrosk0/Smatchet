@@ -56,7 +56,7 @@ Read build/hist33/chunks/${c.dir}/${c.id}.md in full (${Math.round(c.bytes / 102
 
 ${LENS[lens]}
 
-Read every surviving line. Report a defect only where you can name a concrete input or state that leads to a wrong result, and only at a line tagged with a PR number in the chunk. Check your own claim against the code before you report it: look for the guard, caller or test that would make it wrong. No style notes, no guesses, no praise. An empty list is a good answer when the code is right.
+Read every surviving line. Report a defect only where you can name a concrete input or state that leads to a wrong result, and only at a line tagged with a PR number in the chunk. Check your own claim against the code before you report it: look for the guard, caller or test that would make it wrong. No style notes, no guesses, no praise. An empty list is a good answer when the code is right. Report a defect even if a comment, plan or backlog entry already mentions it, and say where: a later check decides whether it is a duplicate.
 
 ${SEV}
 

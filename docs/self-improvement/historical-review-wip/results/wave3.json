@@ -1,0 +1,840 @@
+{
+  "chunks": [
+    {
+      "id": "Ap-006",
+      "findings": [
+        {
+          "id": "Ap-006.c-high-1",
+          "lens": "correctness/high",
+          "severity": "LOW",
+          "file": "Source/Core/src/Tracker/TrackerHttpUtils.cpp",
+          "line": 429,
+          "pr": 2710,
+          "problem": "A local read failure is only recognised on the buffered path (Windows, non-ASCII path), where ReadFileBounded sets NotSent. On the default path (every Linux upload, every ASCII Windows path) the file is handed to libcurl by name (cpr::File) with no readability check, and neither TrackerPostMultipartFileLogged nor ClassifyMultipartUploadFailure (lines 450-460) has a branch for libcurl's local read error. The upload comes back with status 0 (or 100) and a non-connect error code, so it is classified Transport without RequestNotSent, or 'Upload interrupted; the file may have reached the tracker.' The PR's stated contract ('A local read failure is final and not sent', InvalidRequest + RequestNotSent) therefore does not hold on the common path. No test covers it: the only local-failure cases in tests/Core/JiraAttachmentHttp.test.cpp set NotSent by hand or use a missing file, which the caller rejects earlier.",
+          "scenario": "A file that passes JiraClient::UploadIssueAttachment's is_regular_file + file_size checks but cannot be opened for reading: mode 000 on Linux, or on Windows an ASCII path locked by another process (sharing violation) or longer than MAX_PATH. libcurl fails with a read error -> TrackerErrorKind::Transport, RequestNotSent=false. The live path treats it as a retryable network failure and queues it; replay treats the row as ambiguous (lists the issue's attachments, does not find it, resends) until the attempt cap dead-letters it with a network-style reason. The user is told the tracker was unreachable or that the file may have landed, when nothing was sent and a retry cannot succeed. Reasoned from the code and libcurl's formpost behaviour; not reproduced at runtime.",
+          "fix": "Before the POST on the unbuffered path, open the file for reading (ghc::filesystem::ifstream) and return NotSent + LocalError on failure; additionally map a status-0 reply whose curl code is CURLE_READ_ERROR with uploaded_bytes == 0 to the NotSent classification. Add an HTTP-level test with an unreadable file.",
+          "userVisible": true,
+          "securitySensitive": false,
+          "verdict": "CONFIRMED",
+          "check": {
+            "id": "Ap-006.c-high-1",
+            "verdict": "CONFIRMED",
+            "severity": "LOW",
+            "line": 429,
+            "userVisible": true,
+            "evidence": "Source/Core/src/Tracker/TrackerHttpUtils.cpp:400-404 sets NotSent only when PathNeedsByteBuffer() is true (Windows non-ASCII); the default branch at :429 hands the path to cpr::File with no open/read check. ClassifyMultipartUploadFailure (:440-461) has no branch for a libcurl read error: status 0 + uploaded_bytes 0 falls through to ClassifyRejectedTrackerResponse, and ResponseProvesRequestNotSent (TrackerHttpClient.cpp:32-36) accepts only host/proxy resolution and connection failures, so RequestNotSent stays false. The caller's guards are stat-only (JiraIssueMutation.cpp:664-671 is_regular_file + file_size). Header contract TrackerHttpUtils.h:128-132 says a local read failure is InvalidRequest with RequestNotSent. tests/Core/JiraAttachmentHttp.test.cpp:76-130 sets NotSent by hand; no unreadable-file case. Narrowing facts the finding missed: at the baseline every queued upload goes through a verified, held-open staged copy (PendingActionQueueService.cpp:102-119 UploadStaged/OpenStagedAttachment; OfflineQueueService.cpp:1438-1453 'a stored path is never uploaded directly ... copied into the store first'), so the 'replay resends until the attempt cap dead-letters it' part does not follow for staged rows; a raw path replayed later is re-staged and refused there. The detail string also carries libcurl's own message (JiraIssueMutation.cpp:691-693 DescribeRejectedResponse), so the user sees 'Failed to open/read local data' text, but under a retryable, possibly-sent error kind.",
+            "proof": "build/hist33/probe/Ap-006/curlprobe.c (curl_formadd CURLFORM_FILE + CURLFORM_FILENAME, the form API cpr 1.9.x uses, against system libcurl 8.5.0) posted to a local Python server (server.py) as uid 65534. Readable 0644 file: 'formadd=0 perform=0 (No error) http=200 size_upload=4310'. Mode 000 file that stats as a 4096-byte regular file: 'formadd=0 perform=26 (Failed to open/read local data from file/application) http=0 size_upload=0', server log 'server got 0 bytes; first line: <no request bytes>'. So nothing is sent, and the reply shape (status 0, 0 bytes, CURLE_READ_ERROR) is one the classifier does not treat as not-sent. Not verified: the bundled cpr 1.9.2 / libcurl sources are not in this checkout (cpr's mapping of CURLE_READ_ERROR to a cpr::ErrorCode was not read; any value other than the three connect/resolve codes gives the same result), TrackerErrorFromHttpStatus(0) was not opened, and the Windows lazy-open case (sharing violation) was not reproduced.",
+            "scenario": "Corrected: reachable only when a path that stats as a regular file cannot be opened at send time on the by-name branch: a raw user path handed to UploadIssueAttachment without staging (the Lua create_issue / bulk-import live create path, not traced end to end), or a staged copy that becomes unreadable or is removed between OpenVerified and libcurl's open. The UI attach paths stage (copy and hash) the file first, so an unreadable source fails at staging with a local error. Result when it does happen: a Transport-class error without RequestNotSent for a request that never left the machine, so the file is kept as a retryable leftover instead of being reported final.",
+            "fix": "On the by-name branch open the file for reading before the POST and return NotSent + LocalError 'The file could not be read.' on failure; also classify status 0 + uploaded_bytes 0 + a libcurl read error as the local-read case. Add an HTTP-level doctest with a mode-000 file (POSIX, skipped when running as root)."
+          }
+        },
+        {
+          "id": "Ap-006.r-high-1",
+          "lens": "runtime/high",
+          "severity": "MEDIUM",
+          "file": "Source/Core/src/Tracker/TrackerHttpUtils.cpp",
+          "line": 429,
+          "pr": 2710,
+          "problem": "TrackerPostMultipartFileLogged only proves the file is readable on the buffered branch (Windows, non-ASCII path: ReadFileBounded sets NotSent/LocalError at line 401). On the streamed branch (every POSIX path, every ASCII Windows path) the path is handed to cpr::File and libcurl opens it lazily during the transfer, so a local open/read failure never sets NotSent. ClassifyMultipartUploadFailure then returns Transport (line 457 'Upload interrupted; the file may have reached the tracker.' when the multipart preamble was counted in uploaded_bytes, otherwise line 460 ClassifyRejectedTrackerResponse on status 0, where ResponseProvesRequestNotSent only accepts resolve/connect failures so RequestNotSent stays false). The stated contract (PR intent and the header comment at TrackerHttpUtils.h:128-132) is that a local read failure is final InvalidRequest with RequestNotSent.",
+          "scenario": "Linux: attach a regular file the user can stat but not read (mode 000, or another user's 0600 file in a listable directory). Windows: an ASCII-path file another process holds open without read sharing, or any file deleted between JiraClient::UploadIssueAttachment's is_regular_file/file_size checks (JiraIssueMutation.cpp:664-669, stat only) and the send. The caller's checks pass, cpr::Post fails with a libcurl read error and status 0, and the user gets a retryable Transport error saying the file may have reached the tracker, for a file that never left the machine; a retry repeats the same failure. tests/Core/JiraAttachmentHttp.test.cpp covers only the missing-file caller check and the buffered branch. libcurl/cpr sources are not in this checkout, so the exact curl error code and whether preamble bytes are counted were not confirmed; both outcomes classify as Transport.",
+          "fix": "On the streamed branch open the file for reading before the POST (ghc::filesystem::ifstream on u8path, read one byte or check is_open) and return NotSent with LocalError 'The file could not be read.' on failure; additionally map a libcurl read error with no HTTP status to the local-read classification in ClassifyMultipartUploadFailure.",
+          "userVisible": true,
+          "securitySensitive": false,
+          "verdict": "ADJUSTED",
+          "check": {
+            "id": "Ap-006.r-high-1",
+            "verdict": "ADJUSTED",
+            "severity": "LOW",
+            "line": 429,
+            "sameAs": "Ap-006.c-high-1",
+            "userVisible": true,
+            "evidence": "Same defect as Ap-006.c-high-1 (TrackerHttpUtils.cpp:400-404 vs :429; classifier :440-461; TrackerHttpClient.cpp:32-36). Severity lowered from MEDIUM: at the baseline the queue and UI attach paths upload a verified staged copy that the app itself wrote, hashed and holds open (PendingActionQueueService.cpp:102-119, OfflineQueueService.cpp:1438-1453), so the user-file cases in the scenario (mode 000, another user's 0600 file, a file locked by another process) fail at staging, not at this POST. Message corrected: for a mode-000 file libcurl sends nothing (size_upload 0, status 0), so the result is line 460 ClassifyRejectedTrackerResponse (Transport-class, RequestNotSent false, detail carrying libcurl's read-error text), not the line 457 'Upload interrupted; the file may have reached the tracker.' text; that text would need preamble bytes to be counted, which the probe did not show on POSIX.",
+            "proof": "Same probe as Ap-006.c-high-1: mode 000 file -> 'perform=26 (Failed to open/read local data from file/application) http=0 size_upload=0', server received 0 request bytes.",
+            "fix": "As Ap-006.c-high-1."
+          }
+        },
+        {
+          "id": "Ap-006.r-high-2",
+          "lens": "runtime/high",
+          "severity": "MEDIUM",
+          "file": "Source/Core/src/Tracker/TrackerLabelsEditor.cpp",
+          "line": 70,
+          "pr": 2740,
+          "problem": "RenderLabelsFieldEditor builds the suggestion list (CollectLabelSuggestions: a scan of every ticket in GetActiveTicketsSnapshot with a by-value GetFieldValue copy and a ParseCsv allocation per ticket, then a case-folding sort of the pooled labels) before the ArmThenPopupCellGate early return. TicketFieldEditor::DispatchEditorByPlan (TicketFieldEditor.cpp:1431) calls this for every visible editable Labels cell on every frame, so the full-cache scan runs once per visible labels cell per frame on the UI thread although only the one armed cell with an open combo uses the result. The scan predates #2740; the PR rewrote this line (dropped the copy_if merge) and left it ahead of the gate. docs/audits/INPUT_UX_AUDIT.md:600 mentions the ticket scan as the suggestion source, not its per-frame cost.",
+          "scenario": "Grid with a Labels column, edits allowed, 40 visible rows and 5,000 cached tickets: each frame performs about 200,000 GetFieldValue copies and ParseCsv calls plus 40 sorts of the label pool, with no popup open. Frame time grows with cache size times visible rows and exceeds the 6.94 ms Pillar-1 budget on large projects (scrolling and typing lag while the Labels column is shown). Not measured here; derived from the call chain.",
+          "fix": "Move the CollectLabelSuggestions call after the ArmThenPopupCellGate return, inside the BeginCombo branch (only the armed cell needs it), or cache the pooled label set per ticket-snapshot generation.",
+          "userVisible": true,
+          "securitySensitive": false,
+          "verdict": "ADJUSTED",
+          "check": {
+            "id": "Ap-006.r-high-2",
+            "verdict": "ADJUSTED",
+            "severity": "HIGH",
+            "line": 70,
+            "userVisible": true,
+            "evidence": "Source/Core/src/Tracker/TrackerLabelsEditor.cpp:70 calls CollectLabelSuggestions (:28-38: one GetFieldValue copy + ParseCsv per ticket of GetActiveTicketsSnapshot, then SortAndUniqueLabels whose comparator lower-cases both sides per comparison, TrackerLabelsPure.cpp:43-58) before the ArmThenPopupCellGate early return at :82-85; the result is used only inside BeginCombo at :87-91. Call chain has no guard: SmatchetActiveProjectGridCells.cpp:504-511 calls TicketFieldEditor::RenderFieldCell for every clipped-in editable cell each frame (rows virtualised by ImGuiListClipper, SmatchetActiveProjectGridTable.cpp:1323), RenderFieldCell (TicketFieldEditor.cpp:1351-1390) falls through to DispatchEditorByPlan, whose RenderPlan::Labels case (:1426-1437) calls RenderLabelsFieldEditor whenever allowEdits is true. 'labels' is in the default views (ConfigManager_Views.cpp:243, :259, :271), so this is the default grid, not an opt-in column. Ui/AGENTS.md § Steady-state perf: 'Per-cell grid code allocates nothing per row'. The scan-before-gate order predates #2740 (git show ec8c01b6e: the removed 'std::vector<std::string> suggestions = CollectLabelSuggestions(app, ticket, currentValue);' plus copy_if/sort was replaced by line 70 in the same position), so the PR kept, not introduced, the cost. Severity raised from MEDIUM: the measured cost is far above the reviewer's estimate and breaks the 6.94 ms budget at a few hundred tickets. No open Issue, ledger row, categories/ entry or open PR records it (PR #2820 touches the file but only changes the recents scope key argument).",
+            "proof": "build/hist33/probe/Ap-006/labels_bench.cpp: the body of CollectLabelSuggestions compiled against the real CachedTicketTypes.h and TrackerLabelsPure.cpp (g++ -std=c++14 -O2), 40 visible label cells, 20 fields per ticket. Every ticket with two labels: 'tickets=500 -> 32.40 ms per frame', 'tickets=2000 -> 132.08 ms per frame', 'tickets=5000 -> 358.10 ms per frame (8.953 ms per cell)'. One ticket in five labelled: 500 -> 5.34 ms, 2000 -> 47.26 ms, 5000 -> 144.78 ms. Almost no labels: 5000 -> 58.30 ms. Standalone on this machine, not an in-app SMATCHET_UI_PERF_SCOPE capture; absolute numbers will differ on other hardware, the scaling (tickets x visible label cells per frame) will not.",
+            "scenario": "Default view (it includes the labels column) on a tracker where the user may edit labels, with a few hundred or more cached tickets: every frame pays one full-cache scan and sort per visible labels cell with no popup open, so scrolling and typing lag; at several thousand tickets the frame time passes 100 ms.",
+            "fix": "Move the CollectLabelSuggestions call below the ArmThenPopupCellGate return, inside the BeginCombo branch, so only the one open combo pays it (and use GetFieldValueRef in the scan); or cache the pooled label set per snapshot revision. Add a perf scenario with a labels column and a large roster."
+          },
+          "votes": [
+            {
+              "refuted": false,
+              "severity": "HIGH",
+              "reason": "Not refuted: the defect is reachable on a normal path at the baseline (8db87084d), and the measured cost supports HIGH.\n\n**Path, call by call**\n- `/home/user/Smatchet/Source/Standalone/main.cpp:816-822`: the loop uses `glfwPollEvents` unless minimised, so the grid is drawn every frame, not only on input.\n- `/home/user/Smatchet/Source/Core/src/Ui/SmatchetActiveProjectGridCells.cpp:504-511`: every clipped-in cell computes `allowEditsForCell = !readOnlyMode && column.NeedsAllowEditsCheck && app.CanEditFieldForIssue(...)` and calls `TicketFieldEditor::RenderFieldCell`.\n  - `ReadOnlyMode` defaults to false (`Config/ConfigManager.h:203`).\n  - `NeedsAllowEditsCheck` is true for the Labels plan (`TicketGridModel.cpp:128`, `:217`).\n  - `CanEditFieldImpl` returns true when no editmeta is loaded (`Persistence/EditMetaCacheService.cpp:350-395`), and GitHub sets `outFieldIdCanEdit[\"labels\"] = true` (`GitHubClient.cpp:526`).\n- `/home/user/Smatchet/Source/Core/src/TicketFieldEditor.cpp:1351-1390`: nothing intercepts a labels cell before `DispatchEditorByPlan`.\n  - The only bundled Lua cached renderer is for \"progress\" (`scripts/SmatchetHooks.lua:70`).\n  - `TryDrawFieldValueIcon` returns false for non-priority fields when edits are allowed.\n  - `TryRenderSpecialColumnPlan` handles only the Special* plans.\n- `TicketFieldEditor.cpp:1426-1437`: `RenderPlan::Labels` with `allowEdits` calls `RenderLabelsFieldEditor` unconditionally.\n- The plan is Labels for any non-ReadOnly field whose id is \"labels\" (`TicketGridModel.cpp:70-72`); GitHub adds it with default `ReadOnly=false` (`GitHubClient.cpp:408-425`, `TrackerFieldSchema.h:60`).\n- `/home/user/Smatchet/Source/Core/src/Tracker/TrackerLabelsEditor.cpp:70`: `CollectLabelSuggestions` runs before the `ArmThenPopupCellGate` early return at `:82-85`; `suggestions` is read only at `:89` inside `BeginCombo`.\n- `CollectLabelSuggestions` (`:28-38`) locks and takes the focused pane's full roster (`AppController.cpp:460-472`), does a by-value `GetFieldValue` copy plus `ParseCsv` per ticket, then `SortAndUniqueLabels`, whose comparator makes two `ToLowerAsciiCopy` copies per comparison (`TrackerLabelsPure.cpp:43-58`).\n- There is no cache, revision key or armed-state guard anywhere on this path.\n\n**Default exposure**\n- \"labels\" is in the seeded default views for Plane, GitHub and Linear (`Config/ConfigManager_Views.cpp:243`, `:259`, `:271-272`).\n- The Jira default view (`:284-285`) does not include it, so the claim's \"default view\" wording is true for three backends; a Jira user must add the column.\n\n**Measurement**\nI recompiled the verifier's benchmark at `-O2` against the real `CachedTicketTypes.h` and `TrackerLabelsPure.cpp` (two labels per ticket, 30 visible label cells, on this VM):\n\n| Tickets | ms per frame |\n|---|---|\n| 100 | 4.3 |\n| 300 | 13.7 |\n| 1000 | 61 |\n| 3000 | 172 |\n| 10000 | 783 |\n\n- With only one ticket in four labelled: 300 tickets cost 3.9 ms, 1000 cost 17 ms, 3000 cost 70 ms.\n- With 10 visible rows: 300 tickets cost 5.4 ms, 1000 cost 17 ms.\n- A faster desktop CPU might halve these; the 6.94 ms budget is still broken at a few hundred labelled tickets and 100 ms is passed at a few thousand.\n\n**Severity**\n- The review checklist's fixed-severity table has no row for per-cell CPU cost; the Critical row is sync I/O only, so the general guide applies.\n- This is a steady-state breach of the Pillar 1 invariant and of the Ui leaf rule \"Per-cell grid code allocates nothing per row\", on the default grid for three backends, with no popup open and no unusual state or timing.\n- That is a missed leaf invariant users will hit as scroll and typing lag, which is HIGH rather than MEDIUM.\n- It is not CRITICAL: there is no crash or data loss, and a hard freeze needs several thousand tickets.\n\n**Attribution**\n`git show ec8c01b6e` confirms #2740 removed the old `CollectLabelSuggestions` + `copy_if` + re-sort lines and added line 70 in the same pre-gate position, so the PR kept the cost rather than introducing it.\n\n**Not checked, for economy**\n- The Plane and Linear catalog entries for labels (GitHub alone establishes reachability).\n- Any hard cap on roster size.\n- An in-app `SMATCHET_UI_PERF_SCOPE` capture (the numbers are from a standalone benchmark of the same functions, not a built app).\n- Whether an open Issue or backlog entry already tracks it.",
+              "proof": "Probe: /home/user/Smatchet/build/hist33/probe/Ap-006/labels_bench.cpp (the verifier's source, mirroring TrackerLabelsEditor.cpp:28-38 with the real CachedTicket and TrackerLabelsPure), rebuilt by me as /home/user/Smatchet/build/hist33/probe/Ap-006/labels_bench_refute. That binary is the only file I added; the other files in that directory were already there and I left them untouched.\n\nBuild:\ng++ -std=c++14 -O2 -DNDEBUG -ISource/Core/include -ISource/Core/include/Tracker -ISource/Core/include/Ui -ISource/Core/src labels_bench.cpp Source/Core/src/Tracker/TrackerLabelsPure.cpp\n\nOutput (args: tickets, visible cells, label every Nth ticket):\ntickets=100 visible_label_cells=30 -> 4.31 ms per frame (0.144 ms per cell)\ntickets=300 visible_label_cells=30 -> 13.69 ms per frame (0.456 ms per cell)\ntickets=1000 visible_label_cells=30 -> 61.14 ms per frame (2.038 ms per cell)\ntickets=3000 visible_label_cells=30 -> 171.69 ms per frame (5.723 ms per cell)\ntickets=10000 visible_label_cells=30 -> 783.16 ms per frame (26.105 ms per cell)\nsparse (1 in 4 labelled): 300 -> 3.94 ms; 1000 -> 17.13 ms; 3000 -> 70.31 ms\n10 visible rows: 300 -> 5.37 ms; 1000 -> 16.96 ms\n\nLoad-bearing code at baseline, /home/user/Smatchet/Source/Core/src/Tracker/TrackerLabelsEditor.cpp:\n  :70  const std::vector<std::string> suggestions = CollectLabelSuggestions(app, ticket, currentValue);\n  :82-85  if (!SmatchetTouchEdit::ArmThenPopupCellGate(...)) { return; }\n  :89  DrawLabelsComboBody(selectedLabels, suggestions, ...)   // only use, inside BeginCombo\n\nCaller with no guard, /home/user/Smatchet/Source/Core/src/TicketFieldEditor.cpp:1426-1437: case RenderPlan::Labels: if (!allowEdits) {plain text} else TrackerLabelsEditor::RenderLabelsFieldEditor(...)."
+            },
+            {
+              "refuted": false,
+              "severity": "HIGH",
+              "reason": "Not refuted: the defect is real and HIGH stands. I looked for anything that limits the impact and found nothing that brings it below HIGH.\n\n**What I confirmed in the code**\n- `/home/user/Smatchet/Source/Core/src/Tracker/TrackerLabelsEditor.cpp:70` runs `CollectLabelSuggestions` (:28-38) unconditionally; the `ArmThenPopupCellGate` early return is at :82-85 and the only consumer is inside `BeginCombo` at :87-91.\n- No upstream guard stops the call. `RenderFieldCell` (`/home/user/Smatchet/Source/Core/src/TicketFieldEditor.cpp:1351-1390`) only diverts for a Lua cached display, a field icon map (skipped when edits are allowed) or a special plan; none applies to an editable labels cell. `DispatchEditorByPlan` :1426-1437 then calls the editor whenever `allowEdits` is true.\n- `allowEdits` is true by default. `ReadOnlyMode` defaults to false (`ConfigManager.h:203`), and `EditMetaCacheService::CanEditFieldImpl` (`EditMetaCacheService.cpp:398-400`) returns true when no editmeta is loaded.\n- Nothing caches or throttles the scan. `GetActiveTicketsSnapshot` (`AppController.cpp:460-472`) takes a mutex per call, the pooled result is not memoised by snapshot revision, and the standalone loop polls events every frame (`Source/Standalone/main.cpp:817-822`, the 30 Hz wait is minimized-only).\n- No perf gate covers it. Neither `BuiltinCommands_Perf.cpp` nor `tests/_mocks` mentions labels, so Perf PR-fast would not catch it.\n- No documented decision accepts the cost. `docs/audits/INPUT_UX_AUDIT.md:596-602` (#42) is about suggestion completeness, not per-frame cost.\n- It breaks the Ui leaf invariant \"Per-cell grid code allocates nothing per row\" (`Source/Core/src/Ui/AGENTS.md:48`) and the checklist § Hot paths (`docs/guides/review-checklist.md:59-61`).\n\n**Measured cost**\nA probe using the verbatim `TrackerLabelsPure.cpp:13-72` bodies and the same scan loop, built `-O2`, assuming 40 visible labels cells, gives 26.8 ms/frame at 300 tickets and 360 ms/frame at 3000 tickets (1.5 labels per ticket). Full table in the proof field. Even if a desktop is 3x faster than this sandbox, the 6.94 ms budget is broken at about 300 tickets and the 100 ms freeze threshold is crossed at a few thousand.\n\n**Why not lower, and why not CRITICAL**\n- The only recovery is hiding the labels column or switching to read-only mode, and nothing cues the user to do that.\n- It is CPU work, not sync I/O, so the checklist's Critical row (sync I/O on a render path) does not apply.\n- It degrades with roster size: lag at hundreds of tickets, a freeze only at thousands of labelled tickets. No crash or data loss.\n\n**Corrections to the claim (none change the verdict)**\n- The labels column is in the default view for Plane, GitHub and Linear only (`ConfigManager_Views.cpp:243, 259, 271`). The generic/Jira default view (:284-285) has no labels column, so Jira users hit it only after adding the column.\n- Plane is the worst case: its default view has an empty query (:242), so it loads the whole project.\n- The other default queries are `assignee=currentUser()`, where rosters are often under 100 tickets and the cost is roughly 1-8 ms/frame — borderline rather than a freeze.\n- The scan-before-gate order predates #2740. `git show ec8c01b6e` shows the PR replaced the old call plus `copy_if` plus a second sort with line 70 in the same position, so it slightly reduced the cost but left it ahead of the gate.\n\n**Not checked (economy)**\n- Did not build or run the real app or the perf harness.\n- 40 visible cells is an assumption, not a measured clipper count.\n- Did not look for a roster-size cap in sync.\n- Did not query GitHub for an open fix PR.\n- Read only the relevant windows of the review skill, the checklist and the Ui leaf, and did not read the Tracker leaf. This was not a gate review, so no review artifact or ack was written.",
+              "proof": "Probe source and binary: `/home/user/Smatchet/build/hist33/probe/Ap-006/probe.cpp` and `/home/user/Smatchet/build/hist33/probe/Ap-006/probe`.\n\nBuild and run:\n`g++ -std=c++14 -O2 -I/home/user/Smatchet/Source/Core/include probe.cpp -o probe && ./probe 40`\n\nThe probe copies `TrackerLabelsPure.cpp:13-72` verbatim (via `sed`) and reproduces the `CollectLabelSuggestions` loop from `TrackerLabelsEditor.cpp:28-38`. Each synthetic `CachedTicket` has 20 other fields; labels are drawn from a pool of 40 distinct values. The ms/frame column multiplies the per-call cost by 40 visible labels cells.\n\n| Tickets | Avg labels/ticket | us per call | ms per frame (40 cells) |\n|---|---|---|---|\n| 50 | 0.5 | 18.8 | 0.75 |\n| 100 | 0.5 | 40.6 | 1.62 |\n| 300 | 0.5 | 168.3 | 6.73 |\n| 500 | 0.5 | 232.9 | 9.32 |\n| 1000 | 0.5 | 690.6 | 27.63 |\n| 3000 | 0.5 | 2919.6 | 116.79 |\n| 5000 | 0.5 | 8807.4 | 352.30 |\n| 50 | 1.5 | 90.1 | 3.60 |\n| 100 | 1.5 | 195.9 | 7.84 |\n| 300 | 1.5 | 669.0 | 26.76 |\n| 500 | 1.5 | 1257.9 | 50.32 |\n| 1000 | 1.5 | 2418.5 | 96.74 |\n| 3000 | 1.5 | 9008.7 | 360.35 |\n| 5000 | 1.5 | 16830.5 | 673.22 |\n| 50 | 3.0 | 216.1 | 8.65 |\n| 100 | 3.0 | 446.2 | 17.85 |\n| 300 | 3.0 | 1314.1 | 52.56 |\n| 500 | 3.0 | 2239.1 | 89.57 |\n| 1000 | 3.0 | 5040.5 | 201.62 |\n| 3000 | 3.0 | 16444.6 | 657.78 |\n| 5000 | 3.0 | 20486.3 | 819.45 |\n\nBudget for comparison: 6.94 ms steady-state, 100 ms freeze threshold (`project.config.json` § perf). Timings are from this sandbox; absolute numbers on a desktop may be lower, but the growth with roster size and the multiplication by visible cells are properties of the code."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "Ap-007",
+      "findings": [
+        {
+          "id": "Ap-007.c-high-1",
+          "lens": "correctness/high",
+          "severity": "CRITICAL",
+          "file": "Source/Core/src/Ui/ExternalUrlOpen.cpp",
+          "line": 95,
+          "pr": 2695,
+          "problem": "On Windows the link launch (ShellExecuteW) runs synchronously on the UI thread inside the ImGui draw: MarkdownPreviewRender.cpp:710 calls ExternalUrlOpen::Open from the click test in render code, and the 'Open URL externally' button calls AppController::OpenUrl the same way. Source/Core/src/Ui/AGENTS.md lists a child-process spawn reachable from a render path as a Critical review finding (work must go to a worker), and docs/guides/review-checklist.md fixes that class at Critical. The plan's Pillar 2 callout (docs/plans/active/external-link-scheme-guard.md) argues only the posix_spawnp branch; the Windows branch has no such argument. Severity is the rule-fixed one: the stall length was not measured here (Linux checkout, code inspection only).",
+          "scenario": "Windows, user clicks a link in a ticket description preview: the frame waits inside ShellExecuteW while the shell resolves the handler and starts it (cold default-browser start, antivirus scan of the launch, a handler registered with DDE, a mail client for mailto:). The UI shows no cue and does not redraw until the call returns.",
+          "fix": "Hand the checked, encoded URL to a worker (LaunchBackgroundTask or a small opener thread with a join contract) and post the failure toast back with PostToMainThread; keep the policy check and the refusal toast on the UI thread.",
+          "userVisible": true,
+          "securitySensitive": false,
+          "verdict": "ADJUSTED",
+          "check": {
+            "id": "Ap-007.c-high-1",
+            "verdict": "ADJUSTED",
+            "severity": "MEDIUM",
+            "line": 95,
+            "sameAs": "Ap-007.r-high-2",
+            "userVisible": true,
+            "evidence": "Facts hold: Source/Core/src/Ui/ExternalUrlOpen.cpp:95 calls ShellExecuteW inline; Source/Core/src/Ui/MarkdownPreviewRender.cpp:708-710 calls ExternalUrlOpen::Open from the click test inside the draw; Source/Core/src/AppController_HostIntegration.cpp:61-74 does the same when no host handler is set. No worker, guard or test moves it off the UI thread. Severity corrected from CRITICAL: (1) the launch is not waited for, and the merged plan docs/plans/active/external-link-scheme-guard.md:44,50 plus Source/Core/include/SystemOpener.h:10 ('links open on the UI thread') record the decision that a no-wait launch stays in the click handler, although only for POSIX; (2) the behaviour predates #2695: in the parent of merge 3d6644d2e, AppController_HostIntegration.cpp:187 and MarkdownPreviewRender.cpp:717 already called ShellExecuteA on the UI thread, so #2695 moved it and did not add it; (3) the stall length is unmeasured (Linux checkout). Source/Core/src/Ui/AGENTS.md:17 does list any child-process spawn, and docs/guides/review-checklist.md:14,47 would make a hit Critical if that row is held to cover a no-wait ShellExecuteW; a Windows timing of a cold first click is what is missing to settle that. Coverage: checklist severity rows and the Ui leaf were read by keyword window, the review skill file was not read; open-issues.md, open-prs.md, the historical jsonl and categories/ were searched by keyword only.",
+            "problem": "On Windows the link launch (ShellExecuteW) runs synchronously inside the ImGui draw with no cue; the Pillar 2 argument in the plan covers only posix_spawnp. Carried over from before #2695, not introduced by it.",
+            "scenario": "Windows, first link click of a session or a slow association lookup (shell extension, AV scan of the launch): the frame waits inside ShellExecuteW. Focus normally moves to the browser at that moment, which hides a short stall.",
+            "fix": "Measure ShellExecuteW on a cold click first. If it exceeds the 100 ms Pillar 2 bound, launch from a worker (COM initialised apartment-threaded on that thread, as ShellExecute expects) and post the failure toast back with PostToMainThread; keep the policy check and refusal toast inline. Otherwise add the Windows argument to the plan's Pillar 2 callout.",
+            "proof": "Not provable on this Linux checkout. git show 3d6644d2e^:Source/Core/src/AppController_HostIntegration.cpp | grep ShellExecute printed line 187 ShellExecuteA; the same for MarkdownPreviewRender.cpp printed line 717."
+          }
+        },
+        {
+          "id": "Ap-007.c-high-3",
+          "lens": "correctness/high",
+          "severity": "MEDIUM",
+          "file": "Source/Core/src/Ui/ExternalUrlOpen.cpp",
+          "line": 35,
+          "pr": 2695,
+          "problem": "A refusal or a failed launch on a worker thread produces no toast, and AppController::OpenUrl returns void, so a worker caller cannot learn that nothing opened. The attachment 'Open selected' path is such a caller: it runs OpenAttachmentInSystemViewer on a LaunchBackgroundTask worker, sets *outFellBackToUrl = true and calls deps_.OpenUrl(url) (AttachmentAppUpdateService.cpp:354-359), and the UI then toasts \"Download failed (...) - opened \\\"<file>\\\" in your browser instead.\" (SmatchetAttachmentPreviewUi.cpp:1037) whatever OpenUrl did.",
+          "scenario": "Attachment download fails and the URL cannot be opened either: a Linux machine without xdg-open, an Android build, a ShellExecuteW error, or an attachment URL the policy refuses (a space, no https scheme). The toast says the file was opened in the browser; nothing opened, and the 'Link not opened' toast is skipped because the call is off the UI thread.",
+          "fix": "Make AppController::OpenUrl / the deps OpenUrl seam return the Open result (or a verdict) and have OpenAttachmentInSystemViewer report fellBackToUrl only when the launch started; otherwise toast the launch failure from the PostToMainThread completion.",
+          "userVisible": true,
+          "securitySensitive": false,
+          "verdict": "CONFIRMED",
+          "check": {
+            "id": "Ap-007.c-high-3",
+            "verdict": "CONFIRMED",
+            "severity": "MEDIUM",
+            "line": 35,
+            "userVisible": true,
+            "evidence": "Source/Core/src/Ui/ExternalUrlOpen.cpp:34-37 returns without a toast off the UI thread, and the comment at :31-33 accounts only for Lua and MCP callers. Source/Core/src/AppController_HostIntegration.cpp:61-74: OpenUrl is void and drops Open's result; Source/Core/src/AppController_LeftViewHistory.cpp:91 wires deps.OpenUrl to it. Source/Core/src/AttachmentAppUpdateService.cpp:353-360 sets *outFellBackToUrl = true and calls deps_.OpenUrl(url) on the LaunchBackgroundTask worker started at Source/Core/src/Ui/SmatchetAttachmentPreviewUi.cpp:1024; the completion at :1036-1041 toasts 'Download failed (...) - opened \"<file>\" in your browser instead.' whatever happened. No guard or test ties the toast to the launch result. The most reachable case is Android: system_opener::Launch always returns false there (Source/Core/src/SystemOpener.cpp:110) and an offline cache miss already takes this fallback (AttachmentAppUpdateService.cpp:264-266). A better anchor for the fix is AttachmentAppUpdateService.cpp:359. No Issue, ledger row or open PR found for it.",
+            "problem": "On the attachment URL fallback the worker cannot learn whether the link opened, the refusal or failure toast is skipped off the UI thread, and the UI then claims the file was opened in the browser.",
+            "scenario": "Attachment download fails and the URL launch fails or is refused too (Android build, Linux without xdg-open, a ShellExecuteW error, a URL the policy refuses): the toast says it opened in the browser; nothing opened.",
+            "fix": "Return the Open result through AppController::OpenUrl and the deps seam, set fellBackToUrl only when the launch started, and toast the launch failure from the PostToMainThread completion otherwise."
+          }
+        },
+        {
+          "id": "Ap-007.c-high-4",
+          "lens": "correctness/high",
+          "severity": "LOW",
+          "file": "Source/Core/src/Ui/ExternalUrlOpen.cpp",
+          "line": 113,
+          "pr": 2804,
+          "problem": "On Linux and macOS the launch counts as successful once the opener process is spawned. An opener that exits non-zero because it has no handler is only logged by the per-frame reaper (SystemOpener.cpp WarnIfOpenerFailed, a LOG_WARN with no URL or path), so Open returns true and no toast is shown. The same holds for attachments (AttachmentAppUpdateService.cpp:376/381): launchOk is true, so the UI skips its 'Downloaded ... but couldn't open it' toast. Windows reports the same state (ShellExecuteW <= 32) with a toast. SystemOpener.h documents that Launch says nothing about what the opener does afterwards.",
+          "scenario": "Linux desktop with xdg-open installed but no mail client or no handler for the file type: the user clicks a mailto: link or 'Open selected', xdg-open exits with status 3 or 4, and nothing happens on screen.",
+          "fix": "Have the reaper post a 'could not open' toast (with the target kept beside the pid) when an opener exits non-zero within a short window after launch.",
+          "userVisible": true,
+          "securitySensitive": false,
+          "verdict": "CONFIRMED",
+          "check": {
+            "id": "Ap-007.c-high-4",
+            "verdict": "CONFIRMED",
+            "severity": "LOW",
+            "line": 113,
+            "userVisible": true,
+            "evidence": "Source/Core/src/SystemOpener.cpp:85-92: Launch returns true once posix_spawnp returns 0; :47-54 WarnIfOpenerFailed only logs, with no target, and its comment says this is 'the only trace'. Source/Core/src/Ui/ExternalUrlOpen.cpp:113-115 and Source/Core/src/AttachmentAppUpdateService.cpp:376,381 treat that as success, so SmatchetAttachmentPreviewUi.cpp:1033 returns before the 'couldn't open it' toast. Not refuted, but a documented limit: Source/Core/include/SystemOpener.h:15-16 says Launch 'says nothing about what the opener does afterwards', so this is an accepted design gap, not a regression (the fork/exec launcher before #2804 reported nothing at all). No Issue or backlog entry found.",
+            "problem": "On Linux and macOS an opener that starts and then exits non-zero (no handler) leaves only a LOG_WARN; no toast for links or attachments, while Windows reports the same state.",
+            "scenario": "Linux desktop with xdg-open but no handler for mailto: or the file type: the click does nothing visible.",
+            "fix": "Keep the target beside the pid and have the reaper post a 'could not open' toast to the main thread when an opener exits non-zero shortly after launch.",
+            "proof": "build/hist33/probe/Ap-007/spawn_probe.cpp (g++ -std=c++14): 'opener that exits non-zero: posix_spawnp rc=0 (Launch would return true), exit status=1'; 'missing opener: posix_spawnp rc=2 (No such file or directory) (Launch would return false)'. xdg-open itself is not installed here, so its exit codes 3 and 4 were not run."
+          }
+        },
+        {
+          "id": "Ap-007.c-high-5",
+          "lens": "correctness/high",
+          "severity": "LOW",
+          "file": "Source/Core/src/Ui/ExternalUrlOpen.cpp",
+          "line": 117,
+          "pr": 2804,
+          "problem": "The Android branch logs that 'the host sets the URL handler', but the in-repo Android host (Source/Mobile/Android/android_main.cpp) never calls SetOpenUrlHandler (no OpenUrl reference anywhere under Source/Mobile), and the Markdown preview calls ExternalUrlOpen::Open directly without consulting a host handler. system_opener::Launch always returns false on Android.",
+          "scenario": "Android build: every link tap (Markdown link, 'Open URL externally', attachment URL fallback) ends in the 'The system could not open the link' toast; no link can be opened.",
+          "fix": "Wire an OpenUrl handler in the Android host (an ACTION_VIEW intent through JNI) and route the Markdown preview through the host handler when one is set.",
+          "userVisible": true,
+          "securitySensitive": false,
+          "verdict": "CONFIRMED",
+          "check": {
+            "id": "Ap-007.c-high-5",
+            "verdict": "CONFIRMED",
+            "severity": "LOW",
+            "line": 117,
+            "userVisible": true,
+            "evidence": "Source/Core/src/SystemOpener.cpp:5-8 excludes Android from the POSIX branch and :110 returns false always. Source/Mobile/Android/android_main.cpp:404-411 creates the AppController and sets only SetRequestAppQuitHandler; a case-insensitive grep for 'openurl' and 'ACTION_VIEW' under Source/Mobile finds nothing, so hostCallbacks_.OpenUrl is empty and AppController_HostIntegration.cpp:74 falls to ExternalUrlOpen::Open. Source/Core/src/Ui/MarkdownPreviewRender.cpp:710 calls Open directly and never consults a host handler (the plan records that at docs/plans/active/external-link-scheme-guard.md:64). So every Android link tap reaches ExternalUrlOpen.cpp:117-125: a log line that wrongly says the host sets the handler, then the generic failure toast. Kept LOW: a missing feature with a truthful toast, not a regression (the earlier fork/exec of xdg-open failed silently on Android). No Issue, docs/mobile note or categories/ entry found.",
+            "problem": "The in-repo Android host sets no OpenUrl handler and the Markdown preview bypasses host handlers, so no link can be opened on Android; the log message at :117 states the opposite.",
+            "scenario": "Android build: any link tap ends in 'The system could not open the link'.",
+            "fix": "Set an OpenUrl handler in android_main.cpp (ACTION_VIEW intent through JNI) and route the Markdown preview through the host handler when one is set; correct the log text."
+          }
+        },
+        {
+          "id": "Ap-007.r-high-2",
+          "lens": "runtime/high",
+          "severity": "MEDIUM",
+          "file": "Source/Core/src/Ui/ExternalUrlOpen.cpp",
+          "line": 95,
+          "pr": 2695,
+          "problem": "ExternalUrlOpen::Open is called from ImGui click handlers on the UI thread (MarkdownPreviewRender.cpp:710, AppController::OpenUrl) and launches synchronously: ShellExecuteW at :95, and on POSIX system_opener::Launch at :113, which takes g_childrenMutex and calls posix_spawnp while holding it (SystemOpener.cpp:81-85). Source/Core/src/Ui/AGENTS.md § UI-thread non-blocking lists any child-process spawn as work for a worker thread and forbids waiting on a mutex another thread holds across such a call; docs/guides/review-checklist.md § UI thread classes a hit as Critical. docs/plans/active/external-link-scheme-guard.md:44 accepts the POSIX spawn as 'the only cost on the UI thread'; it does not cover ShellExecuteW or the mutex wait. Rated MEDIUM because the stall was not measured here (Linux checkout, no Windows run).",
+          "scenario": "Windows: the first link click of a session, or a default handler resolved through a slow shell extension, AV scan or cold browser, makes ShellExecuteW return only after the association lookup and process start; the frame is blocked for that time with no cue. Linux/macOS: a worker is inside Launch for \"Open selected\" (attachment) and holds g_childrenMutex in posix_spawnp, whose vfork-style child walks PATH; with a stalled network directory on PATH the UI thread's own link click blocks on the mutex or in its own spawn until the mount answers.",
+          "fix": "Run the launch on a worker (LaunchBackgroundTask) and post the failure toast back with PostToMainThread; the policy check and refusal toast can stay inline. In SystemOpener, spawn outside g_childrenMutex and take the lock only to record the pid.",
+          "userVisible": true,
+          "securitySensitive": false,
+          "verdict": "CONFIRMED",
+          "check": {
+            "id": "Ap-007.r-high-2",
+            "verdict": "CONFIRMED",
+            "severity": "MEDIUM",
+            "line": 95,
+            "userVisible": true,
+            "evidence": "Windows half: as in Ap-007.c-high-1 (ExternalUrlOpen.cpp:95 inline in the draw via MarkdownPreviewRender.cpp:710 and AppController_HostIntegration.cpp:74; present before #2695 as ShellExecuteA; stall unmeasured; the plan argues POSIX only). POSIX half: Source/Core/src/SystemOpener.cpp:81-85 does hold g_childrenMutex across posix_spawnp, and a UI-thread Launch takes that lock with lock_guard while the frame reaper at :100 uses try_to_lock, so the wait is real but short: the probe measured the spawn at about 0.3 ms median and 0.7 ms max with 1 GiB resident, and the stalled-PATH-mount case is contrived. docs/plans/active/external-link-scheme-guard.md:44 accepts the spawn itself on the UI thread, so the POSIX half alone would be LOW. MEDIUM stands for the unargued, unmeasured Windows call; docs/guides/review-checklist.md:14,47 would raise it to Critical only if a measured stall shows the no-wait launch blocks the frame.",
+            "fix": "Measure the Windows call; move it to a worker if it exceeds the Pillar 2 bound, else record the argument in the plan. In SystemOpener, spawn outside g_childrenMutex and lock only to record the pid.",
+            "proof": "build/hist33/probe/Ap-007/spawn_probe.cpp: 'posix_spawnp cost with 1 GiB resident: median=0.297 ms p99=0.553 ms max=0.729 ms' over 200 launches. ShellExecuteW not measurable here."
+          }
+        },
+        {
+          "id": "Ap-007.r-high-3",
+          "lens": "runtime/high",
+          "severity": "LOW",
+          "file": "Source/Core/src/AttachmentAppUpdateService.cpp",
+          "line": 381,
+          "pr": 2804,
+          "problem": "launchOk is true as soon as posix_spawnp starts the opener. When the opener then exits non-zero (xdg-open 3 = no tool found, 4 = action failed; macOS `open` 1 = no application for the type) the only trace is the LOG_WARN in SystemOpener's reap. OpenAttachmentInSystemViewer has already returned true, so the caller (SmatchetAttachmentPreviewUi.cpp:1033) returns without the \"Downloaded ... but couldn't open it\" toast. The same holds for links at Ui/ExternalUrlOpen.cpp:113. SystemOpener.h:15-16 documents the limit; the PR summary promises reported failed launches only for a missing opener.",
+          "scenario": "Linux desktop with no handler registered for the attachment's type (or a minimal session where xdg-open finds no browser): the user clicks \"Open selected\", the file downloads, xdg-open exits 3 or 4, nothing opens and no toast or error appears.",
+          "fix": "Have ReapFinished hand a non-zero exit of a recently started opener to a callback posted to the main thread, which raises the existing attachment.open.launch_failed / openurl.failed.generic toast.",
+          "userVisible": true,
+          "securitySensitive": false,
+          "verdict": "CONFIRMED",
+          "check": {
+            "id": "Ap-007.r-high-3",
+            "verdict": "CONFIRMED",
+            "severity": "LOW",
+            "line": 381,
+            "sameAs": "Ap-007.c-high-4",
+            "userVisible": true,
+            "evidence": "Same defect as Ap-007.c-high-4, seen from the attachment caller: AttachmentAppUpdateService.cpp:376,381 set launchOk from Launch, which is true once posix_spawnp succeeds (SystemOpener.cpp:85-92); a later non-zero exit is only logged (:47-54), and SmatchetAttachmentPreviewUi.cpp:1033 skips the failure toast. Documented limit at Source/Core/include/SystemOpener.h:15-16.",
+            "fix": "As in Ap-007.c-high-4.",
+            "proof": "Same probe: a spawned program that exits 1 still gives posix_spawnp rc=0."
+          }
+        }
+      ]
+    },
+    {
+      "id": "Ap-008",
+      "findings": [
+        {
+          "id": "Ap-008.c-high-1",
+          "lens": "correctness/high",
+          "severity": "MEDIUM",
+          "file": "Source/Core/src/Sync/OfflineQueueService.cpp",
+          "line": 1467,
+          "pr": 2779,
+          "problem": "PrepareReplayAttachments treats every StageAttachmentFromPath failure as a refusal of the file: the file is moved to Refused and dropped from the draft, the create is then sent, its row is deleted, and Refused entries go to AttachmentFailures only (never AttachmentLeftovers), so nothing queues the file. StageFromPath also fails for reasons that say nothing about the file: the staging store is at StoreCapBytes (ReserveSpace), the store is not available (attachmentStaging_ null: 'Attachments cannot be saved right now.'), or the source cannot be opened at that moment. Only the quit case is exempted (line 1716). Before this PR the replay uploaded the stored path directly, so these creates kept their files.",
+          "scenario": "A create queued from bulk import or Lua with a path-only attachment (no staged id) replays while the staging store is full of other queued uploads (a common state right after a long offline period, when create replay and upload replay drain together). ReserveSpace refuses the copy, the issue is created without the file, the pending_create row is deleted and the file is never retried; the only trace is an 8 s toast and a LOG_WARN, although the tracker was reachable and the file was fine.",
+          "fix": "Have StageResult say whether the failure is a verdict on the file (link, folder, network path, over the per-file cap) or a local, retryable condition (store full, store unavailable). On a retryable one, return from ReplayOneCreate before IssueCreatePipeline::Run with the row left queued and no attempt spent, as the IsShuttingDown branch at line 1716 already does, and remove the copies made so far.",
+          "userVisible": true,
+          "securitySensitive": false,
+          "verdict": "ADJUSTED",
+          "check": {
+            "id": "Ap-008.c-high-1",
+            "verdict": "ADJUSTED",
+            "severity": "LOW",
+            "line": 1467,
+            "userVisible": true,
+            "problem": "The mechanics are as claimed, but the store-full case is a recorded decision, not an oversight, and the other two causes named do not hold. PrepareReplayAttachments (OfflineQueueService.cpp:1453-1480) drops every path-only file whose StageAttachmentFromPath fails; ReplayOneCreate still sends the create (1719), appends the dropped files to AttachmentFailures only (1725), and FinishReplayedCreate queues AttachmentLeftovers only and deletes the row (1582-1584). So a path-only file that could not be copied because the staging store had no room is not attached and not queued, although the tracker was reachable. The user gets a warning toast naming the file and the reason, and the audit row carries attachment_failure_summary; the source file on disk is untouched.",
+            "evidence": "Documented decision: docs/plans/active/input-ux-w3-attachments-drop-paste.md:542 (S3 deviations) says 'Files the store refuses (a link, a folder, a network path, over the size cap, no room) are reported, not uploaded. A copy cancelled by a quit is not a refusal'. 'No room' is listed on purpose; line 350 of the plan describes the refusal message. Reachability of the three causes: (1) store full: AttachmentStagingStore.cpp:636-670 ReserveSpace evicts unreferenced copies from earlier sessions first, then fails; the cap default is 2048 MiB (TunableLimits.h:76, min 64) with a 100 MiB per-file cap (TunableLimits.h:73), so it needs about 2 GiB of referenced or this-session copies. The scenario's 'common state' is overstated. (2) store unavailable: attachmentStaging_ is assigned once in AppController_Init.cpp:220 before the queue services and never reset, so GridContextDepsAdapter.cpp:139-141 is not reachable from a replay pass. (3) source cannot be opened: before #2779 the direct upload from the same path failed too and the file was only reported (pre-PR ReplayOneCreate, eed665f0e^:OfflineQueueService.cpp:1479-1495), so this is no regression. Path-only files do reach the queue: IssueTableSerializer.cpp:86-96 builds them for bulk import, and LaunchIssueCreate_ queues the draft as is (AppController_IssueCreateOffline.cpp:214). Only the quit and off-site cases are exempted (OfflineQueueService.cpp:1716). The checklist row 'a write lost offline = High' (docs/guides/review-checklist.md:17) was considered and not applied: the create is sent, and the file is reported by name with its reason under a recorded decision, not silently lost. No open Issue, ledger row, categories entry or open PR covers it (PR #2872 touches the file but not these lines). Not checked, for economy: the Lua create_issue route to a path-only attachment (only bulk import was traced) and EvictForSpace beyond its selection predicate.",
+            "proof": "Scratch doctest /home/user/Smatchet/build/hist33/probe/Ap-008/probe.test.cpp (the runtime test TU plus two cases, compiled with the TU's own compile command and linked against the existing SmatchetTsanTests objects into build/hist33/probe/Ap-008/probe_tests; nothing in build/ninja-test-linux was changed). Case 'Ap-008 probe c-high-1' queues a create with one path-only file, makes StageAttachmentFromPath fail, and forwards leftovers to the real PendingActionQueueService. Printed: 'createCalls=1 uploads=0 pendingCreates=0 pendingActions=0 leftoversInResult=0 notices=1 notice=1 attachment(s) not uploaded: report.pdf: The file could not be opened.' 2 cases, 6 assertions passed.",
+            "scenario": "A bulk import row with a pipe-separated local path in its attachments column is created while the tracker is unreachable and queued. At replay the staging store already holds about 2048 MiB of copies that queue rows reference (or that were staged this session). The copy is refused for no room, the issue is created without the file, the row is deleted, and the user sees an 8 s warning toast with 'Attachments waiting to be sent already use 2048 MiB; send or remove some first.' Freeing space later does not send the file; the user has to attach it by hand.",
+            "fix": "If the decision is revisited: give StageResult a reason kind, and on 'no room' leave the create queued with its files instead of sending it. Do not make that wait attempt-free as the finding proposes: a store filled by needs_review rows never drains, so the row would wait with no bound and sidestep the kMaxReplayAttempts cap. Spend an attempt (RecordFailedCreate with the store-full text) so the row reaches the failed list with its file after 5 passes, and remove the copies made so far. Otherwise leave the behaviour and add 'no room' to the comment at OfflineQueueService.cpp:1450-1452, which lists the refusals but omits it."
+          }
+        },
+        {
+          "id": "Ap-008.r-high-1",
+          "lens": "runtime/high",
+          "severity": "MEDIUM",
+          "file": "Source/Core/src/Sync/OfflineQueueService.cpp",
+          "line": 1584,
+          "pr": 2779,
+          "problem": "FinishReplayedCreate runs after the tracker has already created the issue. When cache.DeletePendingCreate throws (LocalCacheManager::DeletePendingCreate rethrows every SQLite error), RunCreateCacheMutation returns false, the function only counts a failure and returns, and the pending_creates row stays as it was: no attempt is spent, no issue key or 'created' mark is written, and nothing in memory remembers the id. The next TickOfflineCreates pass (30 s later, because Failures > 0 and Successes == 0) runs IssueCreatePipeline::Run for the same row again. The leftover upload rows were already queued by QueueLeftoversNoThrow before the delete, so they are queued a second time for the second issue too. Because attempts are never incremented on this path, the kMaxReplayAttempts cap does not stop it. The comment at lines 1580-1581 ('a row that could not be deleted is replayed and needs them') accepts the replay; the leaf invariant 'Never resend a write that may have landed' (Source/Core/src/Sync/AGENTS.md) forbids it. The logic was moved into this helper by #2779 and probably predates it.",
+          "scenario": "One queued offline create; the tracker comes back; replay POSTs it and Jira returns the new key. The DELETE on pending_creates then fails (database locked by a second running Smatchet past the busy timeout, disk full, or a read-only cache file). Result: the row is still pending with the same attempt count, and every later replay pass creates another copy of the issue on the tracker (and re-queues its files) for as long as the delete keeps failing.",
+          "fix": "Make a created row unsendable before relying on the delete: keep an in-process set of pending-create ids whose create succeeded and have ReplayOneCreate retry only the delete for them, and/or persist the created issue key on the row (or archive it with a 'created' reason) so a later pass or the next start never calls the create pipeline for it again. Queue the leftovers only once per created issue.",
+          "userVisible": true,
+          "securitySensitive": false,
+          "verdict": "CONFIRMED",
+          "check": {
+            "id": "Ap-008.r-high-1",
+            "verdict": "CONFIRMED",
+            "severity": "MEDIUM",
+            "line": 1584,
+            "userVisible": true,
+            "problem": "As claimed. After IssueCreatePipeline::Run returns Ok, FinishReplayedCreate deletes the pending_creates row through RunCreateCacheMutation; when the delete throws, the function counts a failure and returns (OfflineQueueService.cpp:1583-1594). The row is left unchanged: attempts not incremented, no issue key or marker written, no in-memory record. ReplayOneCreate's only gates are the attempt cap, payload parse and the off-site check (1664-1703), so the next pass runs the create pipeline for the same row again, and re-uploads its files, because the staged copies are kept on purpose for that replay (1580-1581, 1585-1587). Since attempts never move, OfflineQueueReplayPolicy::ShouldArchive never stops it. This contradicts the Sync leaf invariants 'Never resend a write that may have landed' and 'Replay attempts are capped'. The behaviour predates #2779 (same shape at eed665f0e^:OfflineQueueService.cpp:1479-1495); #2779 moved it into this helper, added the comment that accepts the replay, added the leftover queueing before the delete, and added a test that pins keeping the copies for it.",
+            "evidence": "LocalCacheManager::DeletePendingCreate rethrows every SQLite error and has no RunTxn_ retry (LocalCacheManager_PendingQueues.cpp:90-102). RunCreateCacheMutation turns the throw into false (OfflineQueueService.cpp:1411-1427). TickOfflineCreates has no gate on cache writability, only ReadOnlyMode and the snapshot (1738-1751), and reschedules after 30 s when Failures > 0 and Successes == 0, or 5 s when another row succeeded (1829-1834). The authors know the consequence: the comment at 1507 says 'a throw would create it again', and tests/Core/OfflineQueueServiceRuntime.test.cpp:1641-1668 ('the uploaded copies stay while the create row does') covers one pass with a cache whose delete throws but never asserts what the second pass sends. IssueCreatePipeline has no idempotency or duplicate check on this path. Not recorded in build/hist33/known/open-issues.md, the historical-findings ledger rows for this file (row 417 is an unrelated estimate finding) or docs/self-improvement/categories; open PR #2872 changes 11 lines of the file, none of them here. Not checked: a real injected SQLite failure (the throw was scripted in the fake cache).",
+            "proof": "Scratch doctest /home/user/Smatchet/build/hist33/probe/Ap-008/probe.test.cpp, case 'Ap-008 probe r-high-1', compiled with the runtime test TU's own compile command and linked against the existing SmatchetTsanTests objects into build/hist33/probe/Ap-008/probe_tests (build/ninja-test-linux untouched): one queued create with one staged file, the existing StuckCreateCache (DeletePendingCreate throws), three replay passes. Printed: 'pass=1 createCalls=1 uploads=1 leftoverCalls=1 rows=1 attempts=0 lastError=', 'pass=2 createCalls=2 uploads=2 leftoverCalls=2 rows=1 attempts=0', 'pass=3 createCalls=3 uploads=3 leftoverCalls=3 rows=1 attempts=0'. CHECK(CreateIssueCallCount() == 3) passed.",
+            "scenario": "One queued offline create. The tracker returns and replay creates the issue. The DELETE on pending_creates then fails: SQLITE_BUSY past the busy timeout while a second running Smatchet holds a write, a full disk, or a cache file that became read-only. A one-off failure yields one duplicate issue 30 s later; a failure that persists yields another duplicate, with its files uploaded again, on every pass, with no attempt cap, until the delete works or the app closes, and again after a restart.",
+            "fix": "As proposed, in two layers. Keep an in-process set of pending-create ids whose create returned Ok, and have ReplayOneCreate only retry the delete for those (never the pipeline). For a restart, persist the outcome before or with the delete, in one transaction where possible: write the created issue key on the row, or archive it with a 'created' reason so it lands in the failed list instead of being resent. If that write fails too, the in-process set still stops this session, and the row should be treated like an ambiguous create (kAmbiguousCreateReason) on the next start. Queue leftovers once per created issue. Add a test that runs a second pass over StuckCreateCache and asserts CreateIssueCallCount() stays 1."
+          }
+        }
+      ]
+    },
+    {
+      "id": "Ap-009",
+      "findings": [
+        {
+          "id": "Ap-009.c-high-1",
+          "lens": "correctness/high",
+          "severity": "LOW",
+          "file": "Source/Core/src/Sync/PendingActionQueueService.cpp",
+          "line": 459,
+          "pr": 2779,
+          "problem": "ArchiveRejectedUpload makes two separate writes: UpdatePendingAction first rewrites the parked needs_review row to pending (or ambiguous) with attempts 0, then ArchivePendingAction moves it to the failed list. If the archive throws after the update succeeded, the row stays in the live queue as pending, not needs_review. The function returns false, QueueCreateLeftovers counts the file as NeedsReview, and the notice says 'In the offline queue, needs your review'. The inline comment at line 454 and the header (line 153) both assume the row is still parked.",
+          "scenario": "A create succeeds but the tracker refuses one file (for example over the upload limit). The leftover is enqueued as needs_review, UpdatePendingAction sets it to pending, then ArchivePendingAction fails (SQLITE_BUSY past the bounded retry while a second Smatchet process holds the write lock, or a full disk on the insert into pending_actions_dead). The next replay pass claims the pending row and uploads the refused file again without the user acting, while the notice told the user it waits for their review.",
+          "fix": "Do the state rewrite and the archive in one transaction (for example an archive variant that takes the state to store), or on an archive failure write the row back to needs_review before returning false.",
+          "userVisible": true,
+          "securitySensitive": false,
+          "verdict": "CONFIRMED",
+          "check": {
+            "id": "Ap-009.c-high-1",
+            "verdict": "CONFIRMED",
+            "severity": "LOW",
+            "line": 459,
+            "userVisible": true,
+            "problem": "ArchiveRejectedUpload rewrites the parked needs_review row to pending/ambiguous with attempts 0 (UpdatePendingAction) and then archives it in a separate write (ArchivePendingAction, its own transaction). When the archive throws after the update succeeded, the row stays in the live queue as pending, the function returns false, and QueueCreateLeftovers counts it as NeedsReview. The next replay pass uploads the refused file again without the user acting.",
+            "scenario": "Needs the archive to fail right after the update on the same connection succeeded (SQLITE_FULL on the insert into pending_actions_dead, or a second process holding the write lock past the bounded retry). The damage is small: a file refused as too large is refused again and archived as replay_rejected by RecordFailure; a refusal that may have landed is stored ambiguous and is checked against the tracker before any resend.",
+            "evidence": "Source/Core/src/Sync/PendingActionQueueService.cpp:457-462 two writes inside one try; :454 and Source/Core/include/Sync/PendingActionQueueService.h:152-153 say the row is still parked; Source/Core/src/Persistence/LocalCacheManager_PendingActions.cpp:147-157 (update is a plain statement) and :203-222 (archive is a separate RunTxn_ that throws). The only test of a failed archive (tests/Core/PendingActionQueueService.test.cpp:1378-1396) makes the update throw, so the row stays needs_review; the archive-throws path has no test. No open Issue, ledger row, backlog entry or open PR covers it (PR 2872 touches the file but only the replay-pause check in Tick).",
+            "proof": "Scratch doctest /home/user/Smatchet/build/hist33/probe/Ap-009/probe.test.cpp (FakeSyncCache subclass whose ArchivePendingAction throws), compiled with the test TU's flags and linked against the existing SmatchetTsanTests objects into the probe directory (build/ninja-test-linux untouched). Printed: 'PROBE1 NeedsReview=1 Rejected=0 Queued=0 rows=1 state=pending attempts=0' and, after one replay pass, 'upload calls=1 live rows=0 dead rows=0' (the refused file was sent again).",
+            "fix": "Archive with the target state in one transaction (an archive variant that takes the state to store), or write the row back to needs_review when the archive throws before returning false. Add a test where ArchivePendingAction throws."
+          }
+        },
+        {
+          "id": "Ap-009.c-high-2",
+          "lens": "correctness/high",
+          "severity": "LOW",
+          "file": "Source/Core/src/PendingActionPolicyPure.cpp",
+          "line": 89,
+          "pr": 2779,
+          "problem": "The 'stopped by a quit keeps its attempt' rule keys on TrackerErrorKind::Cancelled, but ClassifyMultipartUploadFailure (TrackerHttpUtils.cpp:453-457) returns Cancelled only when no byte was uploaded; a quit during the transfer comes back as Transport ('Upload interrupted; the file may have reached the tracker'). So this branch never sees a mid-transfer quit, its kAmbiguous arm is unreachable (Cancelled is always ProvablyNotApplied), and RecordFailure (cancelled ? row.Attempts : row.Attempts + 1) spends an attempt. The PR intent and Sync/AGENTS.md both say an upload stopped by a quit stays queued with no attempt spent.",
+          "scenario": "A large queued attachment is being replayed and the user quits while bytes are flowing. The row is stored ambiguous with attempts + 1. Doing this on five sessions (a slow link, a file that takes minutes) reaches kMaxReplayAttempts: the file is archived as max_attempts, and a comment that waited for it is then posted without the file, although the tracker never refused it.",
+          "fix": "Carry the quit through the interrupted-upload error (a flag on the Transport error, or consult deps_.IsShuttingDown() in RecordFailure) so a send interrupted by shutdown keeps its attempt count while still being stored ambiguous.",
+          "userVisible": true,
+          "securitySensitive": false,
+          "verdict": "CONFIRMED",
+          "check": {
+            "id": "Ap-009.c-high-2",
+            "verdict": "CONFIRMED",
+            "severity": "LOW",
+            "line": 89,
+            "userVisible": true,
+            "problem": "The quit rule keys on TrackerErrorKind::Cancelled, which ClassifyMultipartUploadFailure returns only when no byte was uploaded. A quit during the transfer comes back as Transport, so the row is stored ambiguous and RecordFailure spends an attempt. The kAmbiguous arm of the Cancelled branch is unreachable because ProvablyNotApplied() is always true for Cancelled.",
+            "scenario": "Reaching the cap needs five interrupted sends of the same row (kMaxReplayAttempts = 5; mid-transfer quits and ordinary network drops both count). The row then goes to the failed list as max_attempts, where the user can restore it, and a comment that waited on it is posted without the file. Storing the row ambiguous is intended (plan test list: 'an aborted upload is ambiguous, never pending'); only the spent attempt contradicts the PR intent and the Sync leaf sentence 'An upload stopped by a quit (Cancelled) stays queued with no attempt spent'.",
+            "evidence": "Source/Core/src/Tracker/TrackerHttpUtils.cpp:412-416 (progress callback aborts on the cancel token mid-transfer) and :452-457 (Cancelled only when uploaded_bytes <= 0, otherwise Transport); tests/Core/JiraAttachmentHttp.test.cpp:123-129 pins 'a cancel after bytes left is Transport'; Source/Core/include/TrackerError.h:63-70 (Cancelled is always ProvablyNotApplied); Source/Core/src/PendingActionPolicyPure.cpp:89-92; Source/Core/src/Sync/PendingActionQueueService.cpp:877 and :897-907 (attempts + 1 unless Kind == Cancelled, archive at the cap). The token is raised on shutdown: Source/Core/src/AppController.cpp:400, Source/Core/src/AppController_Init.cpp:474, Source/Core/src/Tracker/JiraIssueMutation.cpp:684-695. Not a duplicate of r-high-1 (same line, different defect); no open Issue, ledger row, backlog entry or open PR covers it.",
+            "proof": "Same probe binary. Printed: 'PROBE2 StateAfterFailedSend(AttachmentAdd, Transport-interrupted)=ambiguous  Cancelled=pending Cancelled.ProvablyNotApplied=1' and 'PROBE2 pass 1: live=1 state=ambiguous attempts=1 dead=0'. The five-pass archive was not reproduced (the fake tracker listed the file as landed on pass 2); it follows from RecordFailure :897-907 by reading.",
+            "fix": "In RecordFailure, keep the attempt count when the app is shutting down (deps_.IsShuttingDown()) or when the interrupted-upload error carries a cancel flag, while still storing the row ambiguous. Drop the unreachable kAmbiguous arm or make it reachable."
+          }
+        },
+        {
+          "id": "Ap-009.r-high-1",
+          "lens": "runtime/high",
+          "severity": "LOW",
+          "file": "Source/Core/src/PendingActionPolicyPure.cpp",
+          "line": 89,
+          "pr": 2779,
+          "problem": "The quit carve-out in StateAfterFailedSend is limited to AttachmentAdd. For CommentAdd / WorklogAdd / WatchAdd a TrackerErrorKind::Cancelled error falls through to `!error.IsRetryable()` and returns \"\" (final). Replay then archives the row as `replay_rejected` (RecordFailure) and a live SubmitOrQueue returns Failed without queueing, although NoteIfUnreachable (PendingActionQueueService.cpp:719) treats the same cancel as 'the app is closing, like a lost connection'. The behaviour is pinned by tests/Core/PendingActionQueueService.test.cpp:414 ('replay archives a cancelled comment and ends the pass'). Dormant today for Jira and Plane: their comment sends go through TrackerPostLogged with no cancel token and never return Cancelled; other collaboration sends were not checked.",
+          "scenario": "A collaboration send returns Kind == Cancelled during shutdown (the retry loop's 'Cancelled before attempt N', TrackerHttpClient.cpp:130) while a queued comment is being replayed -> the row is moved to the failed list with reason replay_rejected instead of staying pending; after the next start it is not sent until the user finds it in the Offline Queue panel and restores it.",
+          "fix": "Apply the Cancelled branch to every kind: return kPending when ProvablyNotApplied (RecordFailure already spends no attempt on a cancel), kAmbiguous otherwise, and update the pinning test.",
+          "userVisible": true,
+          "securitySensitive": false,
+          "verdict": "REFUTED",
+          "check": {
+            "id": "Ap-009.r-high-1",
+            "verdict": "REFUTED",
+            "severity": "LOW",
+            "line": 89,
+            "userVisible": false,
+            "problem": "The behaviour is as described (a Cancelled comment, worklog or watch is final and is archived as replay_rejected), but it is a recorded decision, not a defect in the reviewed lines, and no production send reaches it.",
+            "evidence": "docs/plans/active/input-ux-w3-attachments-drop-paste.md:555 (Deviations, S3): 'only attachments stay queued after a cancelled send. A comment, worklog or watch cancelled by a quit still goes to the failed list, as before this slice.' Pinned by tests/Core/PendingActionQueueService.test.cpp:413-432. The row reaches the failed list and can be restored, as the Sync leaf requires. Unreachable today: the shutdown token is read only by UpdateIssueFields, the create path and the attachment upload (Source/Core/src/Tracker/JiraIssueMutation.cpp:255, :605, :684, :729; Source/Core/src/Tracker/PlaneIssueMutation.cpp:61); JiraClient::AddWorklog (:380) and the comment and watch sends take no cancel token, and a grep of the GitHub and Linear clients finds none.",
+            "proof": "Probe printed \"PROBE3 StateAfterFailedSend(CommentAdd, Cancelled)=''\", which matches the pinned test: the behaviour exists and is the documented one."
+          }
+        },
+        {
+          "id": "Ap-009.r-high-2",
+          "lens": "runtime/high",
+          "severity": "LOW",
+          "file": "Source/Core/src/Sync/PendingActionQueueService.cpp",
+          "line": 415,
+          "pr": 2779,
+          "problem": "QueueCreateLeftovers has to stage a path-only leftover (no StagedId) before it can queue it, and StageAttachmentFromPath refuses once the app is closing (GridContextDepsAdapter.cpp:142 passes &app_.shuttingDown_ as the copy's cancel flag; CopyToPart checks it before the first chunk). OfflineQueueService::RunLiveCreate uploads path-only files straight from their path (`if (file.StagedId.empty()) continue;`) and has no IsShuttingDown guard like the replay path, so a path-only upload cut short by a quit ends in `lose(error)`: no pending_actions row, only a LOG_WARN. The rule 'an upload stopped by a quit stays queued with no attempt spent' never applies because no row is written.",
+          "scenario": "Lua or bulk import creates an issue online with an attachment given by path; the user quits while the file uploads and the shutdown token stops it (Cancelled, or Transport 'Upload interrupted') -> AddAttachmentLeftover -> QueueCreateLeftovers -> StageAttachmentFromPath fails because the copy is cancelled -> the file is counted Lost. The issue exists without the file and nothing replays it after restart.",
+          "fix": "Stage path-only files in RunLiveCreate before the create is sent (as create replay does), so a leftover always has a staged id and can be queued during shutdown; or skip the cancel flag for this copy.",
+          "userVisible": true,
+          "securitySensitive": false,
+          "verdict": "ADJUSTED",
+          "check": {
+            "id": "Ap-009.r-high-2",
+            "verdict": "ADJUSTED",
+            "severity": "LOW",
+            "line": 415,
+            "userVisible": true,
+            "problem": "A live create uploads a path-only file straight from its path, and its leftover must be copied into the store before it can be queued. That copy takes &app_.shuttingDown_ as its cancel flag, so a leftover produced while the app is closing can be refused ('Cancelled.') and counted Lost: no pending_actions row, only a LOG_WARN. Corrected cause: this is a race, not a certain loss. The upload is aborted by automationShutdownCancel_, which ~AppController raises before the automation-worker join, the UI-future drain and FlushQueuesBeforeShutdownFlag_; shuttingDown_ is set only after those. The copy is refused only when shuttingDown_ is set before the copy finishes (it is checked between chunks).",
+            "scenario": "Bulk import (or another live create on a background task) creates an issue with a path-only attachment; the user quits while the file uploads; the upload is aborted, and the worker starts copying the file for the queue while the main thread reaches shuttingDown_.store(true). A large file or a fast flush loses the race: the issue exists without the file and nothing replays it. A copy that finishes first is queued normally. Before S5 a live create queued no leftovers at all, so this is a gap in the new safety net, not a regression; the source file is untouched. The checklist's High row for 'a write lost offline' does not apply as written: the loss needs a quit, and an offline failure without a quit is staged and queued.",
+            "evidence": "Source/Core/src/Sync/OfflineQueueService.cpp:1548-1550 (path-only files skipped, no IsShuttingDown guard; replay has one at :1716 and :1806); Source/Core/src/Tracker/IssueCreatePipeline.cpp:213-220 (failed upload becomes a leftover); Source/Core/src/Sync/PendingActionQueueService.cpp:415-418 (lose on a failed copy); Source/Core/src/GridContextDepsAdapter.cpp:143-144 (&app_.shuttingDown_); Source/Core/src/AttachmentStagingStore.cpp:427-430 (cancel checked before every chunk); Source/Core/src/AppController.cpp:400 (automationShutdownCancel_) versus :436 (shuttingDown_); Source/Core/src/AppController_IssueCreateOffline.cpp:192-208 (live create runs on a background task, joined after the flag). Path-only live files are real: plan :553 names bulk import and Lua. The backlog entry docs/self-improvement/categories/debt/2026-12-17-staged-copy-and-live-create-site-races.md covers other S5 gaps, not this one; no open Issue or open PR fixes it.",
+            "proof": "Not run: by reading only. Not checked: whether a Lua create blocks the automation worker until the create returns, in which case the join holds shuttingDown_ back and that copy always succeeds.",
+            "fix": "Stage path-only files in RunLiveCreate before the create is sent, as create replay does, so every leftover already has a staged id; or pass no cancel flag for the leftover copy. Add a test with IsShuttingDown set and a path-only leftover."
+          }
+        }
+      ]
+    },
+    {
+      "id": "Ap-010",
+      "findings": [
+        {
+          "id": "Ap-010.c-high-1",
+          "lens": "correctness/high",
+          "severity": "MEDIUM",
+          "file": "Source/Core/src/SmatchetGridFieldEditPipeline.cpp",
+          "line": 1276,
+          "pr": 2751,
+          "problem": "RunNewestEntry takes the pane's next entry while the inverse of the previous undo/redo is still unsaved. TakeNewest only looks for Pending changes on the stack it takes from; the in-flight inverse is recorded (Pending) on the other stack, so it is not seen. FilterUndoConflicts then compares the entry's base with the cell's display, which still shows the value from before the in-flight inverse (the local apply happens only in ApplyCommitResultOnUiThread), reads that as a foreign change, drops the change, and RunInverse returns with the entry already taken off the history and its context erased. The step is lost for good and the toast wrongly says the value changed since it was saved.",
+          "scenario": "Cell C: edit a->b (E1 lands), edit b->c (E2 lands). Ctrl+Z: E2 taken, inverse 'write b' is dispatched, its record sits Pending on the redo stack, the cell still shows c. Ctrl+Z again before that commit result is applied (one HTTP round trip, or longer while the pump is held): TakeNewest(Undo) returns E1 as Taken, FilterUndoConflicts sees shown 'c' != base 'b' -> toast 'Not undone: The value changed since it was saved', E1 is gone. After the first undo lands the cell shows b and Ctrl+Z says 'Nothing to undo'; a can never be restored by undo. Ctrl+Y pressed twice quickly after two undos of the same cell loses the second redo step the same way ('Not redone'). The undo half of this probably predates #2751 (FilterUndoConflicts is older); the redo half is new with it.",
+          "fix": "Before taking, treat a Pending entry of the same pane on the other stack (an inverse still saving) as StillSaving: e.g. have RunNewestEntry (or History::TakeNewest) check both stacks for a Pending entry of paneId and show PushStillSavingToast without taking anything. Add a GridUndoPure doctest for two takes in a row with the first inverse unsettled.",
+          "userVisible": true,
+          "securitySensitive": false,
+          "verdict": "CONFIRMED",
+          "check": {
+            "id": "Ap-010.c-high-1",
+            "verdict": "CONFIRMED",
+            "severity": "MEDIUM",
+            "line": 1276,
+            "userVisible": true,
+            "evidence": "Source/Core/include/Ui/GridUndoPure.h:125-141 TakeNewest reads only Entries(stack): IsPending(e) and GroupPending(e.GroupId, stack) never look at the other stack. Source/Core/src/SmatchetGridFieldEditPipeline.cpp:259-270 RecordInverse pushes the inverse on the other stack with Changes copied from Inverse(), whose State is the default Pending (GridUndoPure.h:293-311). :275-290 RunInverse erases the entry's context and calls CommitUndo before FilterUndoConflicts, and returns on an empty result, with the entry already off the history (:1276-1278). :204-218 FilterUndoConflicts drops a change when DisplayOf (the ticket snapshot, :66-83) differs from the base. The display changes only in ApplyCommitResultOnUiThread via ApplyFieldEditResultBool (:381-440); EnqueueGridFieldEdits (:608-624) only records and queues, and the pump sends one edit at a time (:725-727). No guard at the callers: SmatchetActiveProjectGridKeys.cpp:258-273, SmatchetUI_MainMenu.cpp:385-388, SmatchetGridUiSupport.cpp:346 call straight in; UndoBlockedByReadOnly checks only cfg.ReadOnlyMode. The window is one commit round trip, and unbounded while a tracker error banner holds the pump. It needs two recorded edits of the same cell; different cells are not affected. Plans input-ux-grid-edit-keys.md:16,30 and input-ux-w3-grid-spreadsheet.md:75-76 only state 'nothing while the entry or a group mate is pending'; no decision covers the other stack. tests/Core/GridUndoPure.test.cpp:89,249 pin StillSaving on the same stack only. The undo half predates #2751 (FilterUndoConflicts is from #2494); #2751 added the redo half and the line. Not a duplicate: open Issues have no grid undo entry; ledger row 598 (same file) is a perf finding; debt/2026-11-25-grid-undo-review-leftovers.md lists a different quick-edit defect; open PR #2824 touches the file but only adds a LOG_DEBUG at this switch. Coverage: not run under the UI test build; ApplyFieldEditResultBool body, the adversarial-code-review skill and the full checklist were not read (economy); the checklist has no undo row (grep).",
+            "proof": "build/hist33/probe/Ap-010/probe.cpp (g++ -std=c++14 -I Source/Core/include), real History with the pipeline's take / filter / record steps mirrored by hand. Printed: 'Ctrl+Z #1: Taken entry 2, inverse writes b, recorded 3 Pending on the other stack'; 'Ctrl+Z #2 (inverse #1 unsettled): Taken entry 1, shown=c base=b -> CONFLICT toast, entry dropped (undo=0 redo=1)'; 'Ctrl+Z #3 (after it landed): Empty -> Nothing to undo'; final shown=b. Redo half: 'Ctrl+Y #2 (redo #1 unsettled): Taken entry 3, shown=a base=b -> CONFLICT toast, entry dropped'; 'Ctrl+Y #3: Empty -> Nothing to redo'; final shown=b.",
+            "problem": "A second Ctrl+Z (or Ctrl+Y) on the same cell, pressed before the first one's inverse write has been applied, takes the next entry, reads the not-yet-updated cell as a foreign change, drops the step for good and shows 'Not undone / Not redone: The value changed since it was saved'.",
+            "scenario": "Cell: a->b, b->c, both saved. Ctrl+Z, then Ctrl+Z again within the commit round trip (or while a tracker error banner holds the pump): the second press shows the conflict toast and E1 is gone; the cell ends at b and 'Nothing to undo' follows. Two quick Ctrl+Y after two undos loses the second redo step the same way.",
+            "fix": "Before taking, answer StillSaving when the pane has a Pending entry on the other stack: add a History query (for example PanePending(paneId, stack)) and check it in RunNewestEntry and in UndoGridEntryById, which reaches RunTaken the same way. Add a GridUndoPure doctest for two takes in a row with the first inverse unsettled, in each direction."
+          }
+        },
+        {
+          "id": "Ap-010.c-high-2",
+          "lens": "correctness/high",
+          "severity": "LOW",
+          "file": "Source/Core/src/SmatchetGridFieldEditPipeline.cpp",
+          "line": 1308,
+          "pr": 2751,
+          "problem": "UndoGridEntryById answers 'Still saving - try again when the change has landed' when a group mate of the toast's entry is still pending, but the toast manager has already erased the toast and taken its ledger entry before calling the callback (SmatchetToast.cpp:495-498, UndoLedgerPure.h Undo). The Undo button the message tells the user to try again is gone and nothing was undone.",
+          "scenario": "Delete or paste over one row and two columns: ApplyColumns queues two single-cell edits in one group. The first lands and shows 'Success [Undo]' while the second is still in flight. Click Undo on that toast: the toast disappears, a 'Still saving' toast appears, the first cell keeps its new value. Only Ctrl+Z in the grid (or the second edit's own toast, once it lands) can still undo the pair.",
+          "fix": "Do not consume the toast when the group is still saving: either push a new undoable toast for the entry again after PushStillSavingToast (and store its id in the entry's GridUndoContext::ToastUndoId), or only put the Undo button on a single-edit toast once GroupPending(GroupOf(entry)) is false.",
+          "userVisible": true,
+          "securitySensitive": false,
+          "verdict": "CONFIRMED",
+          "check": {
+            "id": "Ap-010.c-high-2",
+            "verdict": "CONFIRMED",
+            "severity": "LOW",
+            "line": 1308,
+            "userVisible": true,
+            "evidence": "Source/Core/src/Ui/SmatchetToast.cpp:495-498 erases the toast and then calls m_undo.Undo(undoId); Source/Core/include/Ui/UndoLedgerPure.h:42-51 Undo takes the ledger entry before running UndoFn. UndoFn is UndoGridEntryById (SmatchetGridFieldEditPipeline.cpp:337-347), which at :1308-1311 pushes the 'Still saving / Try again when the change has landed.' toast and returns with nothing taken. The state is reachable: Source/Core/src/Ui/SmatchetGridBulkRequest.cpp:75-86 ApplyColumns queues each one-row column as an ordinary single-cell edit inside one BeginGroup/EndGroup; the pump sends one edit at a time (pipeline :725-727), so the first lands and gets its own Undo toast (PushSavedToast :362-371, 6000 ms) while its group mate is still Pending. The entry stays in the history, so Ctrl+Z, the Edit menu, or the second edit's toast once it lands still undo the pair: one click is lost and the message points at a button that is gone. Window is one commit round trip (longer while the pump is held). Not a duplicate: no open Issue, ledger row or backlog entry; open PR #2824 does not touch this branch or the toast click path (its SmatchetToast.cpp hunk is ResolveUndoShortcut only).",
+            "proof": "build/hist33/probe/Ap-010/probe (same program): 'e1 landed, e2 pending: GroupPending(GroupOf(e1))=1 -> UndoGridEntryById returns after PushStillSavingToast; Contains(e1)=1 Size=2'. The toast erase before the callback is by reading SmatchetToast.cpp:495-498.",
+            "problem": "Clicking Undo on the first cell's toast while its group mate is still saving consumes the toast and its Undo button, undoes nothing, and tells the user to try again on a button that no longer exists.",
+            "scenario": "Delete or paste over one row and two columns. The first cell's 'Success [Undo]' toast shows while the second cell is in flight; click Undo: the toast goes, 'Still saving' appears, both cells keep their new values.",
+            "fix": "Keep the button when the group is still saving: push the undoable toast for the entry again after PushStillSavingToast and store its id in GridUndoContext::ToastUndoId, or put the Undo button on a grouped single-edit toast only once GroupPending(GroupOf(entry)) is false."
+          }
+        }
+      ]
+    },
+    {
+      "id": "Ap-011",
+      "findings": []
+    },
+    {
+      "id": "Ap-012",
+      "findings": [
+        {
+          "id": "Ap-012.c-high-1",
+          "lens": "correctness/high",
+          "severity": "MEDIUM",
+          "file": "Source/Core/src/AppController_LocalCacheDb.cpp",
+          "line": 872,
+          "pr": 2779,
+          "problem": "Impl::CollectStagedReferences treats the default cache file as the only owner of <user data>/staged_attachments, but staging and queueing are not gated the same way: a run on another database (--db-path, SMATCHET_DB_PATH, a hand-written db_path) can stage a file and queue an attachment_add row or a create with files into that other database. IsDefaultCacheFile is consulted nowhere else. A later run on the default database then reads only its own four queue tables, sees that copy as unreferenced, and deletes it: the startup sweep (line 898) once it is older than the 7-day grace, and the space eviction (the provider wired in AppController_Init.cpp:222, same function) with no grace at all for anything staged before the session started.",
+          "scenario": "Start with SMATCHET_DB_PATH=work.sqlite (same user-data folder), paste an image into a comment while offline: the row is queued in work.sqlite and its copy sits in the shared store. Eight days later (or sooner, when the store is at attachment_staging_store_max_mib and a new file is staged) start without the override: the sweep or eviction removes the copy. Back on work.sqlite the replay gets 'The saved copy of the file is missing or was changed.' (PendingActionQueueService.cpp:108) and the pasted image, which existed only in the store, is gone.",
+          "fix": "Make ownership symmetric: either refuse to stage/queue staged attachments when the open cache is not the default file, or keep a per-database store (or an owner marker in staged.json naming the cache file) so a run only sweeps and evicts copies its own database staged.",
+          "userVisible": true,
+          "securitySensitive": false,
+          "verdict": "ADJUSTED",
+          "check": {
+            "id": "Ap-012.c-high-1",
+            "verdict": "ADJUSTED",
+            "severity": "MEDIUM",
+            "line": 872,
+            "userVisible": true,
+            "evidence": "Source/Core/src/AppController_LocalCacheDb.cpp:868-884: the provider returns false unless the open file is the default one, then returns only the open cache's rows (Source/Core/src/Sync/PendingActionQueueService.cpp:183-213 reads the four queue tables of that one cache). Staging has no such check: Source/Core/src/AppController_Attachments.cpp:55-67 (StageFromPath/StageFromBytes) and Source/Core/src/GridContextDepsAdapter.cpp:143 call the store unconditionally, and the store root is always ConfigManager::GetUserDataDirectory() (Source/Core/src/AppController_Init.cpp:219-223). IsDefaultCacheFile has one caller in Source/. SweepOrphans deletes any id not in the set once 7 days old (Source/Core/src/AttachmentStagingPure.cpp:172-191, kStagedOrphanGraceSec); SelectEvictionsForSpace deletes any unnamed id created before this session, with no grace (AttachmentStagingPure.cpp:196-224), but only when the store is over its cap (Source/Core/src/AttachmentStagingStore.cpp:636-670). Replay then fails at PendingActionQueueService.cpp:103-110. The plan's decision row (docs/plans/active/input-ux-w3-attachments-drop-paste.md:544) does not cover this: it only stops a non-default run deleting the default database's files. Partial guard only: status.OtherLegacyCaches (line 878) blocks the sweep when the other file has the default name in the working directory, the exe directory or the shared user-data directory (Source/Core/include/Persistence/LocalCacheDbPathPure.h:84-135); any other name or location is not seen. The test harness is unaffected (it sets SMATCHET_USER_DATA to a temp directory). No test pins the cross-database case (IsDefaultCacheFile appears only in tests/Core/LocalCacheDbPathPure.test.cpp). No open Issue, ledger row or backlog entry records it; open PR #2816 adds 14 lines to AppController_Attachments.cpp, none touching this check, and widens the exposure by adding comment drop/paste.",
+            "problem": "The staging store is one folder per user-data directory, and only the default cache file is treated as its owner for deletion, but a run on another database (--db-path, SMATCHET_DB_PATH, config db_path) can still stage copies and queue rows that name them. A later run on the default database sees those copies as unreferenced and deletes them: the startup sweep after 7 days, or space eviction with no grace once the store is at its cap.",
+            "scenario": "Corrected entry point: at the baseline only the new-issue row stages files (Source/Core/src/Ui/SmatchetNewIssueDraftUi.cpp through SmatchetAttachmentChips.cpp:195/202); the comments window stages nothing until open PR #2816. Run with SMATCHET_DB_PATH=work.sqlite and the usual user-data folder, create an issue with a pasted image while offline (create row with staged ids queued in work.sqlite), quit. Start without the override 8 or more days after the copy was made (or with the store at attachment_staging_store_max_mib and a new file being staged): the copy is deleted. Back on work.sqlite the replayed create cannot open the copy, the issue is created without the file, and a pasted image that existed only in the store is lost.",
+            "fix": "Make ownership symmetric: refuse to stage and queue staged attachments when the open cache is not the default file, or give a non-default database its own store root (or an owner marker in staged.json) so a run sweeps and evicts only copies its own database staged.",
+            "proof": "/home/user/Smatchet/build/hist33/probe/Ap-012/probe.cpp (g++ -std=c++14, linked with Source/Core/src/AttachmentStagingPure.cpp and a stub for SanitizeFileName) printed: IsDefault(default)=1 IsDefault(work.sqlite)=0 IsDefault(:memory:)=0; sweep day6 (default refs): 0; sweep day8 (default refs): 1; sweep day8 (owner refs): 0; evict 1s later (default refs): 1; evict 1s later (owner refs): 0. This exercises the selection logic with the default database's empty reference set; the two-launch end-to-end path was traced by reading, not run."
+          }
+        },
+        {
+          "id": "Ap-012.c-high-2",
+          "lens": "correctness/high",
+          "severity": "LOW",
+          "file": "Source/Core/src/AppController_LocalCacheDb.cpp",
+          "line": 873,
+          "pr": 2779,
+          "problem": "On a non-default cache file CollectStagedReferences always returns false, and every cleanup path of copies that were never queued depends on it: the startup sweep (line 894), the space eviction provider (AttachmentStagingStore::ReserveSpace evicts only when the provider returns true) and the draft discard (AppController_Attachments.cpp:74 RemoveIfUnreferenced returns early, with a comment that the sweep will remove it, which never runs here). A user who always runs with SMATCHET_DB_PATH / --db-path / db_path therefore never has a discarded or interrupted copy removed.",
+          "scenario": "SMATCHET_DB_PATH set permanently. Drop a file on the new-issue row, then Discard draft: the copy stays on disk indefinitely although the UI says it was discarded. Once such copies total attachment_staging_store_max_mib (2048 MiB default) every further attach is refused with 'Attachments waiting to be sent already use 2048 MiB; send or remove some first.' although nothing is waiting and nothing in the UI can remove them.",
+          "fix": "Let a discard of an id staged in this session remove the copy when this session's own open cache does not name it, and tie the sweep/eviction authority to the database that staged the copy (see the finding at line 872) instead of to the default path only.",
+          "userVisible": true,
+          "securitySensitive": false,
+          "verdict": "CONFIRMED",
+          "check": {
+            "id": "Ap-012.c-high-2",
+            "verdict": "CONFIRMED",
+            "severity": "LOW",
+            "line": 873,
+            "userVisible": true,
+            "evidence": "Source/Core/src/AppController_LocalCacheDb.cpp:872-874 returns false on every non-default file. All three cleanup paths for never-queued copies depend on it: the sweep (lines 892-897 skip), eviction (Source/Core/src/AttachmentStagingStore.cpp:665 runs only when the provider returns true) and discard (Source/Core/src/AppController_Attachments.cpp:72-80 returns early; its comment 'the sweep removes it once nothing names it' is untrue here). At the cap ReserveSpace returns 'Attachments waiting to be sent already use ...; send or remove some first.' (AttachmentStagingStore.cpp:669). Copies of rows that were sent are still removed on a non-default file (RemoveStagedCopiesNoLongerNamed, Source/Core/src/Sync/PendingActionQueueService.cpp:215-231, does not check the file), so only discarded or interrupted copies build up. The missing cleanup is a recorded decision: docs/plans/active/input-ux-w3-attachments-drop-paste.md:544 'A user who always runs with another database gets no cleanup of discarded files.' That row does not mention the end state (attach refused at the cap with a message naming nothing the user can remove).",
+            "knownAs": "docs/plans/active/input-ux-w3-attachments-drop-paste.md:544 (S3 deviation row: accepted, no cleanup of discarded files on another database)",
+            "problem": "On a non-default cache file no discarded or interrupted staged copy is ever removed; once they total the store cap every further attach is refused with a message telling the user to send or remove files that no queue or UI shows.",
+            "scenario": "SMATCHET_DB_PATH set permanently; drop files on the new-issue row and discard the draft repeatedly. The copies stay. After 2048 MiB (default) of them every attach is refused until the folder is cleared by hand.",
+            "fix": "Let a discard remove a copy staged in this session when the open cache does not name it (as RemoveStagedCopiesNoLongerNamed already does without the default-file check), and correct the comment at AppController_Attachments.cpp:75.",
+            "proof": "Same probe: IsDefault(work.sqlite)=0 and IsDefault(:memory:)=0, so the provider returns false before any read; the three callers were checked by reading."
+          }
+        },
+        {
+          "id": "Ap-012.r-high-1",
+          "lens": "runtime/high",
+          "severity": "MEDIUM",
+          "file": "Source/Core/src/AppController_LocalCacheDb.cpp",
+          "line": 872,
+          "pr": 2779,
+          "problem": "The attachment staging store is one folder per user-data directory, shared by every database a launch may open (--db-path, SMATCHET_DB_PATH, config db_path), but CollectStagedReferences only ever answers for the default cache file. Staging and queueing are not refused on another database, so the guard is one-sided: (a) a session on another database gets false from every caller (startup sweep, the store's eviction provider wired in AppController_Init.cpp:222, and AppStagingTicketBackend::RemoveIfUnreferenced in AppController_Attachments.cpp:74), so no discarded draft copy is ever removed there; (b) a session on the default database returns true with only its own rows, so SweepOrphans (after 7 days) and EvictForSpace (any copy created before this session, as soon as space is needed) delete staged copies that attachment_add / create rows in the other database still name.",
+          "scenario": "(b) Run with SMATCHET_DB_PATH=other.sqlite, attach a file to a comment while offline (row queued in other.sqlite, copy in <user-data>/staging), quit. Run normally: stage files until the store needs room, or wait 7 days and start once. The copy is removed as unreferenced. Run with other.sqlite again: UploadStaged fails OpenStagedAttachment and the row ends as 'The saved copy of the file is missing or was changed.' - the queued upload is lost. (a) With SMATCHET_DB_PATH set permanently, every file dropped on a draft and then removed stays in the store; at attachment_staging_store_max_mib (default 2048) every new attach is refused with 'Attachments waiting to be sent already use ...; send or remove some first' while nothing is queued, and nothing in the app can clear it.",
+          "fix": "Tie the store to the database it serves: derive the staging root from the opened cache file (for example a folder beside a non-default file), or refuse to stage and queue attachments while IsDefaultCacheFile is false. Failing that, let a non-default session remove copies its own open cache does not name (as RemoveStagedCopiesNoLongerNamed already does) instead of returning false.",
+          "userVisible": true,
+          "securitySensitive": false,
+          "verdict": "ADJUSTED",
+          "check": {
+            "id": "Ap-012.r-high-1",
+            "verdict": "ADJUSTED",
+            "severity": "MEDIUM",
+            "line": 872,
+            "userVisible": true,
+            "sameAs": "Ap-012.c-high-1",
+            "evidence": "Part (b) is the same defect as Ap-012.c-high-1 (same line, cause and deletion paths at Source/Core/src/AppController_LocalCacheDb.cpp:868-884). Part (a) is the same as Ap-012.c-high-2 and is the accepted decision at docs/plans/active/input-ux-w3-attachments-drop-paste.md:544. Corrections: the scenario's 'attach a file to a comment' is not reachable at the baseline (the comments window stages nothing until open PR #2816; the new-issue row is the entry point), and the store folder is <user data>/staged_attachments (Source/Core/include/AttachmentStagingPure.h:20), not 'staging'.",
+            "knownAs": "part (a) only: docs/plans/active/input-ux-w3-attachments-drop-paste.md:544",
+            "fix": "As for Ap-012.c-high-1.",
+            "proof": "See Ap-012.c-high-1. Coverage note: not checked for economy: the exact notice text a replayed create shows for a missing copy, the Persistence leaf beyond a grep for staging terms (no match), and the full #2816 diff beyond the three files named here. The verdicts are also written to /home/user/Smatchet/build/hist33/results/Ap-012.verify.json."
+          }
+        }
+      ]
+    },
+    {
+      "id": "Ap-013",
+      "findings": [
+        {
+          "id": "Ap-013.c-high-1",
+          "lens": "correctness/high",
+          "severity": "LOW",
+          "file": "Source/Core/src/Commands/Builtin/BuiltinCommands_Config.cpp",
+          "line": 206,
+          "pr": 2803,
+          "problem": "WidensMcpExposure (and so RequireConfirmFromAutomation and the LOG_WARN audit line) only looks at mcpAllowRemote and mcpAllowLuaExecution. mcpEnabled is in the same allowlist (line 149) with no confirmation, so automation can still turn on the LAN bind or the run_lua tool for the next start unconfirmed when the allow flag is already stored and the server is merely switched off. The stated intent of #2803 (config.set must not turn on MCP run_lua or the LAN bind for the next start without confirmation) is not met for that state.",
+          "scenario": "smatchet_config.json holds mcp_allow_remote=true (or mcp_allow_lua_execution=true) and mcp_enabled=false (the user turned the server off). A Lua script or CLI call runs config.set key=mcpEnabled value=true without --yes / __confirm -> RequireConfirmFromAutomation returns Success, the key is saved, only the LOG_INFO 'takes effect at the next start' line is written (no source-naming warning), and the next start listens on the LAN / publishes run_lua.",
+          "fix": "Treat turning mcpEnabled on as widening when the saved config (ConfigManager::LoadSaved) has mcp_allow_remote or mcp_allow_lua_execution set, or simply require confirmation for mcpEnabled=true from automation; cover it with a test beside the existing confirm tests.",
+          "userVisible": true,
+          "securitySensitive": false,
+          "verdict": "CONFIRMED",
+          "check": {
+            "id": "Ap-013.c-high-1",
+            "verdict": "CONFIRMED",
+            "severity": "LOW",
+            "line": 206,
+            "userVisible": true,
+            "evidence": "Source/Core/src/Commands/Builtin/BuiltinCommands_Config.cpp:205-207 WidensMcpExposure matches only mcpAllowRemote / mcpAllowLuaExecution; :149 mcpEnabled is an allowlisted kRestart key; :216-242 RequireConfirmFromAutomation has no mcpEnabled branch; :318-321 the source-naming LOG_WARN is keyed on the same predicate, so an mcpEnabled write logs only the LOG_INFO at :322-324. Next start: Source/Core/src/PluginHost.cpp:174 starts the plugin on cfg.McpEnabled and Source/Plugins/Mcp/McpPlugin.cpp:270 binds kBindAny when cfg.McpAllowRemote (run_lua follows McpAllowLuaExecution, McpPlugin.cpp:96/195). The state is reachable: Preferences commits enabled and the allow flags independently (Source/Core/src/Ui/SmatchetPreferencesUi.cpp:105-108, 1650-1652), so switching the server off leaves a stored allow flag. No guard, test or documented decision covers it: the #2801 tests (tests/Commands/BuiltinFacetCommands.test.cpp:2074-2160) loop over the two allow keys only, and the table at :1857-1859 pins mcpEnabled as unconfirmed; docs/guides/cli.md:69 shows mcpEnabled=true without --yes as the normal enable example. Limits that keep it LOW: the allow flag was set earlier by the user (or by a confirmed call), the callers are in practice CLI and Lua (an MCP client cannot be the one switching a stopped server on), and the PR states the check stops an unnoticed change, not a hostile caller. No duplicate: no open Issue, ledger row or categories/ entry; open PR #2872 touches the same helper (adds domain / planeUrl / trackerType) but leaves mcpEnabled unconfirmed. Coverage note: closed Issue #2801's own text was not fetched; the adversarial-code-review skill file was not read in full for economy.",
+            "proof": "build/hist33/probe/Ap-013/widen.cpp (verbatim copy of the predicate and the automation branch; g++ -std=c++14) printed: 'mcpAllowRemote value=true automation,unconfirmed -> confirmRequired=1 auditWarn=1', 'mcpAllowLuaExecution value=true ... confirmRequired=1 auditWarn=1', 'mcpEnabled value=true automation,unconfirmed -> confirmRequired=0 auditWarn=0', 'mcpPort value=8123 ... confirmRequired=0 auditWarn=0'.",
+            "problem": "config.set asks automation to confirm, and audit-logs, only the two MCP allow flags. With mcp_allow_remote or mcp_allow_lua_execution already stored and mcp_enabled=false, an unconfirmed config.set mcpEnabled=true from CLI or Lua makes the next start bind the LAN or publish run_lua, with no source-naming warning.",
+            "scenario": "Config holds mcp_allow_remote=true (or mcp_allow_lua_execution=true) and mcp_enabled=false. A Lua script or CLI call runs config.set key=mcpEnabled value=true without --yes / __confirm: it succeeds, logs only the 'takes effect at the next start' info line, and the next start listens on 0.0.0.0 / exposes run_lua.",
+            "fix": "In RequireConfirmFromAutomation (and the audit LOG_WARN) treat mcpEnabled=true as widening when ConfigManager::LoadSaved() has McpAllowRemote or McpAllowLuaExecution set (or require confirmation for every automation turn-on of mcpEnabled and update docs/guides/cli.md:69 and the key hint); add the case beside the #2801 tests and adjust the unconfirmed set at tests/Commands/BuiltinFacetCommands.test.cpp:1857 for that state."
+          }
+        },
+        {
+          "id": "Ap-013.r-high-1",
+          "lens": "runtime/high",
+          "severity": "CRITICAL",
+          "file": "Source/Core/src/Commands/Builtin/BuiltinCommands_Config.cpp",
+          "line": 301,
+          "pr": 2775,
+          "problem": "config.set (and tickets.monitor at line 391, same helper) does its file write on the calling thread, and for the command palette that thread is the UI thread inside an ImGui draw: CommandPaletteUi::Draw -> drainPendingDispatch -> Dispatch -> RunConfigSet -> WriteLiveConfigKey / ConfigManager::SetConfigKey. SetConfigKey takes GetConfigRmwMutexRef with a blocking lock_guard, then under it writes the queued whole-config snapshot (DrainPendingTrackerLocked), loads the config from disk twice (LoadTrackerConfigForUpdate for the stale value and again for KeyWrite::Image), rebuilds the whole image (ImageToJsonLocked, another file read) and does the atomic write. WriteConfigJson's own gate, UiThreadAffinity::WarnIfOnUiThread, logs a Pillar-2 violation error for it. The same PR made ApplyKeyWrite use try_lock 'because the holder may be writing the file and this is the UI thread', but the write itself still blocks. The palette write on the UI thread predates #2775 (it called UpdateConfigJson: one read, one write); #2775 kept it and added the snapshot drain and the two extra full loads under the lock. The class is known: WriteConfigJson's comment names live violators (#565/#732, 'Slice 1b'). Severity is the checklist's fixed row 'Sync I/O reachable from any ImGui render path'; on a fast local disk the effect is a short hitch.",
+          "scenario": "The user changes a setting (the config-save worker starts writing the snapshot and holds the config write lock), then runs 'config.set showLogWindow true' or 'tickets.monitor on' from the command palette. The frame blocks on the lock until the worker's disk write ends, then does about four config file reads and one or two atomic writes before the frame continues. With the profile on a slow or stalled disk (network home, antivirus scan) the window freezes for that long with no cue, and every such palette run logs the Pillar-2 violation error.",
+          "fix": "When the caller is on the UI thread, run SetConfigKey on a worker (the config-save worker or the command thread pool) and post ApplyLiveKeyWrite and the command result back, as the off-thread path already does; or have palette dispatch run file-writing commands off the UI thread. Keep the synchronous write only for CLI, MCP and off-thread Lua callers.",
+          "userVisible": true,
+          "securitySensitive": false,
+          "verdict": "CONFIRMED",
+          "check": {
+            "id": "Ap-013.r-high-1",
+            "verdict": "CONFIRMED",
+            "severity": "CRITICAL",
+            "line": 301,
+            "userVisible": true,
+            "evidence": "Path is inline on the UI thread: Source/Core/src/Commands/CommandPaletteUi.cpp:602 (Draw) -> :379-391 drainPendingDispatch -> Source/Core/src/Commands/CommandRegistry.cpp:373 snapshot.Handler(...) (no worker hop, no ScopedAllowInlineRead; the only one in Source is Views.cpp:24) -> BuiltinCommands_Config.cpp:301-303 -> Builtin/BuiltinCommands_Helpers.cpp:194-196 WriteLiveConfigKey -> ConfigManager::SetConfigKey. Source/Core/src/Config/ConfigManager_Save.cpp:817 takes GetConfigRmwMutexRef with a blocking lock_guard (the same mutex ConfigManager::Save holds across its disk write, :668); then :821 DrainPendingTrackerLocked (a whole-image write when a snapshot is queued, :653-660); :831 LoadTrackerConfigForUpdate (ConfigManager_Load.cpp:1382 turns the Load cache off for it; :1360-1361 read the files) plus ImageToJsonLocked -> LoadMergedConfigJson (:528; ConfigManager_PathUtils.cpp:764-766 is two uncached LoadJsonFile calls); :856 UpdateConfigJsonLocked = LoadMergedConfigJson + WriteConfigJson (:773-778); :878 a second LoadTrackerConfigForUpdate for KeyWrite::Image. WriteConfigJson's own gate fires on this path: ConfigManager_PathUtils.cpp:851-855 WarnIfOnUiThread -> UiThreadAffinity.cpp:34-41 LOG_ERROR 'Pillar-2 violation' (UI thread registered at AppController_Init.cpp:323). The same file's ApplyKeyWrite uses try_to_lock 'because the holder may be writing the file and this is the UI thread' (:955-956), so the blocking wait in SetConfigKey is not an accepted design. tickets.monitor (:391) uses the same helper; a Restart key from the palette takes SetConfigKey without the last load. Before #2775 the palette already wrote on this thread (1866d2549^ BuiltinCommands_Config.cpp:245 and :322 called ConfigManager::UpdateConfigJson: one merged read, one write); #2775 kept that and added the snapshot drain and the extra full loads under the lock, as the finding says. Severity is the fixed row at docs/guides/review-checklist.md:14 ('Sync I/O reachable from any ImGui render path (Pillar 2)' = Critical; :47 'a Critical correctness finding, not a perf nit'); Source/Core/src/Ui/AGENTS.md:18 and :25 list synchronous file I/O on the UI thread and a mutex held across file I/O that the UI thread waits on. Practical effect on a local disk is a short hitch; a visible freeze needs a slow or stalled profile disk or a worker write in flight. Not a duplicate: open Issue #2826 is the same palette-inline class for ticket.* tracker requests only; ledger row 281 (debug.dump_self) is another command; open PRs #2872, #2875, #2829 do not change this path (#2872's diff to the file adds confirmation keys only; the other two do not touch the two command files). Coverage note: whether LoadImpl also reaches the OS secret store on this path, and the closed Issues #565/#732, were not checked for economy.",
+            "proof": "Read-proven only. build/ninja-test-linux holds only tests/SmatchetTsanTests, whose --list-test-cases shows no config.set / tickets.monitor / UiThreadAffinity command tests, so the Pillar-2 log line could not be captured at runtime without a build, which the task forbids.",
+            "problem": "config.set and tickets.monitor run their config file read-modify-write on the calling thread; from the command palette that is the UI thread inside an ImGui draw. SetConfigKey blocks on the config write lock (held by the config-save worker across its disk write), then does a possible snapshot write, about four uncached config loads and an atomic write before the frame continues, and WriteConfigJson logs a Pillar-2 violation error each time.",
+            "scenario": "The user changes a setting (the config-save worker is writing and holds the config write lock), then runs 'config.set showLogWindow true' or 'tickets.monitor on' from the palette: the frame waits for the worker's write and then for the command's own reads and write. On a slow or stalled profile disk the window freezes for that long with no cue.",
+            "fix": "When the handler runs on the UI thread with a frame loop, do SetConfigKey on a worker (config-save worker or LaunchBackgroundTask), post ApplyLiveKeyWrite and the outcome (toast) back to the UI thread and return at once, as StartCreateInBackground does for ticket.create; keep the synchronous write for CLI, MCP and off-thread Lua. The tests that pin a synchronous on-UI result (tests/Commands/BuiltinFacetCommands.test.cpp:1846-1860, the onUi loop) then need to pump the posted completion. app.set_readonly (Builtin/BuiltinCommands_App.cpp:92) shares the helper and gets the same fix."
+          },
+          "votes": [
+            {
+              "refuted": false,
+              "severity": "CRITICAL",
+              "reason": "Not refuted. The palette runs `config.set` and `tickets.monitor` inline on the UI thread, and both do a blocking config read-modify-write there. I traced it call by call at baseline 8db87084d and found no hop, guard or filter that breaks the path.\n\nThree things I looked for to refute it, and did not find:\n- **A palette filter.** The palette lists `Commands().All()` with only a category-prefix filter, so both commands are reachable from Ctrl+Shift+P through the arg form. Neither is destructive, and the confirm step applies to automation sources only.\n- **An exemption.** The only `ScopedAllowInlineRead` in `Source/` is `Views.cpp:24`; the Commands leaf says nothing on threading; the checklist row carries no exception.\n- **A try-lock on this path.** `SetConfigKey` takes the config write lock with a blocking `lock_guard`, while `ApplyKeyWrite` in the same file uses `try_to_lock` with the comment \"the holder may be writing the file and this is the UI thread\".\n\nSeverity stays CRITICAL because `docs/guides/review-checklist.md:14` fixes \"Sync I/O reachable from any ImGui render path (Pillar 2)\" at Critical, and line 47 says a hit is \"a Critical correctness finding, not a perf nit\".\n\nCaveats that do not lower the fixed severity:\n- **Deliberate design.** `BuiltinCommands_Internal.h:89-93` says the file is written on the calling thread on purpose \"because the write guards and the workers read it\", and `tests/Commands/BuiltinFacetCommands.test.cpp:1839` pins the on-UI case (\"true: palette\").\n- **Older than #2775.** `1866d2549^` already called `ConfigManager::UpdateConfigJson` inline at lines 245 and 322 (one merged read, one write). #2775 kept that and added the snapshot drain and extra full loads under the lock.\n- **Practical effect.** On a healthy local disk this is a short hitch plus a \"Pillar-2 violation\" LOG_ERROR per run. A visible freeze needs a slow or stalled profile disk, or a worker write in flight.\n\nCoverage, left unchecked for economy:\n- No probe was built: only `SmatchetTsanTests` exists under `build/ninja-test-linux`, and the pinning test's rig does not call `UiThreadAffinity::SetUiThread`, so it would not show the log line.\n- Whether `LoadImpl` reaches the OS secret store on this path.\n- Whether the 2-second `WaitForSettledRunningValues` deadline in `ReadWithRunningValues` can apply under the write lock.\n- `app.set_readonly` at `Builtin/BuiltinCommands_App.cpp:92`.\n- The verifier's duplicate check against Issue #2826 and PRs #2872, #2875, #2829 was not re-run.",
+              "proof": "Static trace only, at 8db87084d; nothing was built or run.\n\n1. `Source/Core/src/Commands/CommandPaletteUi.cpp:602` — `Draw` calls `drainPendingDispatch(app)` at the top of the frame.\n2. `CommandPaletteUi.cpp:379-391` — builds a ctx with `Source = CommandSource::Palette` and calls `app.Commands().Dispatch(...)` directly.\n3. `Source/Core/src/Commands/CommandRegistry.cpp:373` — `r = snapshot.Handler(argsResolved, ctx);` on the same thread.\n4. `Source/Core/src/Commands/Builtin/BuiltinCommands_Config.cpp:301-303` — `WriteLiveConfigKey(live, found->json, val)` for Live keys, `ConfigManager::SetConfigKey(...)` otherwise; `:391` is the same helper for `tickets.monitor`.\n5. `Source/Core/src/Commands/Builtin/BuiltinCommands_Helpers.cpp:194-196` — `WriteLiveConfigKey` calls `ConfigManager::SetConfigKey(jsonKey, value, KeyEffect::Live, &write)` before any thread check.\n6. `Source/Core/src/Config/ConfigManager_Save.cpp:817` — `std::lock_guard<std::mutex> rmwLock(GetConfigRmwMutexRef());` (blocking).\n   - `:668` — `ConfigManager::Save` holds the same mutex across `WriteTrackerConfigLocked`; the config-save worker calls it at `Source/Core/src/ConfigSaveWorker.cpp:580` and `FlushPendingTrackerSave` at `:348`.\n   - `:821` — `DrainPendingTrackerLocked` writes a queued whole-image snapshot (`:653-660`).\n   - `:831` — `LoadTrackerConfigForUpdate()` plus `ImageToJsonLocked`; `Source/Core/src/Config/ConfigManager_Load.cpp:1382` turns the Load cache off for it, and `:1360-1361` read the files.\n   - `:856` — `UpdateConfigJsonLocked` = `LoadMergedConfigJson` + `WriteConfigJson` (`:773-778`); `ConfigManager_PathUtils.cpp:764-766` is two `LoadJsonFile` calls.\n   - `:878` — a second `LoadTrackerConfigForUpdate()` for `outWrite->Image`.\n7. `Source/Core/src/Config/ConfigManager_PathUtils.cpp:851-855` — `WriteConfigJson` calls `UiThreadAffinity::WarnIfOnUiThread(\"ConfigManager::WriteConfigJson\")`; its own comment says it \"must never run on the UI render thread (#565/#732). Warn-only for now\".\n8. `Source/Core/src/UiThreadAffinity.cpp:34-41` — logs `LOG_ERROR(\"Pillar-2 violation: blocking I/O '%s' invoked on the UI thread ...\")`; the UI thread is registered at `Source/Core/src/AppController_Init.cpp:323`.\n\nContrast in the same file: `ConfigManager_Save.cpp:955-956` — `ApplyKeyWrite` uses `std::try_to_lock` with \"`try_lock`, because the holder may be writing the file and this is the UI thread.\"\n\nReachability: `CommandPaletteUi.cpp:205` lists `app.Commands().All()`; `BuiltinCommands_Config.cpp:341` sets `c.Destructive = false` for `config.set`.\n\nRule text: `docs/guides/review-checklist.md:14` and `:47`; `Source/Core/src/Ui/AGENTS.md:17` (synchronous file I/O on the UI thread) and `:25` (a mutex held across file I/O that the UI thread waits on).\n\nPre-#2775: `git show 1866d2549^:Source/Core/src/Commands/Builtin/BuiltinCommands_Config.cpp` has `ConfigManager::UpdateConfigJson(` at lines 245 and 322."
+            },
+            {
+              "refuted": false,
+              "severity": "CRITICAL",
+              "reason": "Not refuted. The path is real, nothing limits it, and the class has a fixed severity.\n\n**What holds**\n- The palette runs the handler inline in its draw: `CommandPaletteUi::drainPendingDispatch` calls `Dispatch`, which calls `snapshot.Handler` with no worker hop.\n- `config.set` and `tickets.monitor` both reach `ConfigManager::SetConfigKey` on that thread, through `WriteLiveConfigKey` or directly for non-Live keys.\n- `SetConfigKey` takes the config write lock with a blocking `lock_guard`. `ConfigManager::Save` holds the same lock across its disk write.\n- Under the lock it does about ten whole-file reads and one or two durable writes (`FlushFileBuffers` plus write-through rename).\n- `WriteConfigJson` logs the \"Pillar-2 violation\" error on this path. Its own comment says it \"must never run on the UI render thread\".\n\n**Mitigations I looked for and did not find**\n- No waiver: no `SMATCHET_DEVIATION`, no `ScopedAllowInlineRead`, nothing in the Commands leaf or ADR-0019 exempting palette handlers.\n- No cue and no recovery: the frame is simply blocked, so no \"Saving…\" indicator can draw.\n- No timeout on the cross-process file lock. `ScopedFileLock::Acquire` uses `LockFileEx` without `LOCKFILE_FAIL_IMMEDIATELY` and `flock(LOCK_EX)` on POSIX, so another Smatchet process stalled while holding the lock blocks the UI thread without bound. The original finding did not mention this.\n- The same PR treats this as a defect elsewhere. Its commit message says \"config.get (LoadSaved) no longer waits for the config write lock on the UI thread\", and `ApplyKeyWrite` uses `try_to_lock` \"because the holder may be writing the file and this is the UI thread\".\n- The only contrary text is a shipped plan (`vsync-toggle.md:65`) saying `config.set` \"already writes config off the hot path\". That is a per-frame claim, not a waiver.\n\n**Severity**\n- The checklist row \"Sync I/O reachable from any ImGui render path (Pillar 2)\" is fixed at Critical with no exception text. The Ui leaf lists both synchronous file I/O on the UI thread and a mutex held across file I/O that the UI thread waits on.\n- Judged on impact alone it would be lower. On a healthy local disk this is a one-off hitch per explicit command, not a freeze; the proxy probe measured about 1.4 ms median on this box. The config lives in `%LOCALAPPDATA%`, so a network profile disk is unlikely.\n- A visible freeze needs a slow or stalled disk, an antivirus hold, a worker write in flight, or a stalled lock holder in another process.\n- The ledger rated the same class at HIGH for `debug.dump_self` (row 281). Either way the severity is not below HIGH.\n\n**Other caveats**\n- The palette already wrote the config on the UI thread before #2775. The PR added the snapshot drain and the extra loads under the lock; it did not introduce the class.\n\n**Not checked, for economy**\n- Whether `LoadTrackerConfigForUpdate` skips the 2-second running-values wait in `ReadWithRunningValues`.\n- The body of `UnprotectSecretFieldFromConfig` (comments say DPAPI).\n- The `app.set_readonly` call site, Issues #565/#732/#2826, and open PRs.\n- No Windows timing was taken.",
+              "proof": "Call chain, read at baseline 8db87084d:\n- `Source/Core/src/Commands/CommandPaletteUi.cpp:379-391` — `drainPendingDispatch` calls `app.Commands().Dispatch(...)` inline; it runs at the top of `Draw` (:596-602).\n- `Source/Core/src/Commands/CommandRegistry.cpp:373` — `r = snapshot.Handler(argsResolved, ctx);`\n- `Source/Core/src/Commands/Builtin/BuiltinCommands_Config.cpp:301-303` (`config.set`) and `:391` (`tickets.monitor`) — call `WriteLiveConfigKey` or `ConfigManager::SetConfigKey`.\n- `Source/Core/src/Commands/Builtin/BuiltinCommands_Helpers.cpp:194-196` — `WriteLiveConfigKey` calls `SetConfigKey` synchronously before the `IsOnUiThread()` branch. The comment at :180-181 says \"so that the frame never waits for a disk\"; that is true only of the later `ApplyLiveKeyWrite` step.\n- `Source/Core/src/Config/ConfigManager_Save.cpp:817` — `std::lock_guard<std::mutex> rmwLock(GetConfigRmwMutexRef());` in `SetConfigKey`. The same mutex is held across the disk write in `ConfigManager::Save` (:668-677).\n- Same file: `:821` snapshot drain (a whole-image write when one is queued), `:831` `LoadTrackerConfigForUpdate` plus `ImageToJsonLocked` (:528 `LoadMergedConfigJson`), `:856` `UpdateConfigJsonLocked` (merged read plus `WriteConfigJson`), `:878` second `LoadTrackerConfigForUpdate`.\n- `Source/Core/src/Config/ConfigManager_PathUtils.cpp:764-766` — `LoadMergedConfigJson` is two `LoadJsonFile` calls. `:851-855` — `WriteConfigJson` calls `WarnIfOnUiThread`; comment: \"it must never run on the UI render thread (#565/#732). Warn-only for now\".\n- `Source/Core/src/UiThreadAffinity.cpp:34-41` — `LOG_ERROR(\"Pillar-2 violation: blocking I/O ...\")`.\n- `Source/Core/src/FileIo.cpp:484` — `LockFileEx(h, LOCKFILE_EXCLUSIVE_LOCK, 0, MAXDWORD, MAXDWORD, &ov)`: blocking, no timeout. POSIX branch uses `flock(fd_, LOCK_EX)`. `:133` `FlushFileBuffers`, `:192` `MoveFileExW`, `:343` `MOVEFILE_WRITE_THROUGH`.\n- `Source/Core/src/Config/ConfigManager_Save.cpp:955-956` — `ApplyKeyWrite`: \"`try_lock`, because the holder may be writing the file and this is the UI thread\".\n\nSeverity sources:\n- `docs/guides/review-checklist.md:14` — \"Sync I/O reachable from any ImGui render path (Pillar 2) | Critical\"; § UI thread: \"A hit is a Critical correctness finding, not a perf nit.\"\n- `Source/Core/src/Ui/AGENTS.md` § UI-thread non-blocking — lists synchronous file I/O on the UI thread and \"Holding a `std::mutex` across an HTTP / SQLite / p4 / file-I/O call from any thread (the UI thread waiting on that mutex = a spike)\".\n- `docs/self-improvement/historical-review-findings-2026-08-16.jsonl` row 281 — same class (`debug.dump_self` inline from the palette) recorded as HIGH.\n\nProbe: `/home/user/Smatchet/build/hist33/probe/Ap-013/rmw_cost.py` models the I/O only (10 reads and parses of a 9.8 KB config, then flock, temp write, fsync, rename, directory fsync), 300 runs on ext4:\n- one write: median 1.39 ms, p95 2.36 ms, max 5.34 ms\n- queued snapshot plus write: median 2.36 ms, p95 3.85 ms, max 6.13 ms\n- 144 Hz frame budget is 6.94 ms\n\nThe probe does not model DPAPI, the `TrackerConfig` build, lock waits or Windows `FlushFileBuffers`/antivirus cost. It shows a healthy disk gives a hitch, not a freeze; the unbounded cases are the lock waits and a stalled disk."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "Ap-014",
+      "findings": [
+        {
+          "id": "Ap-014.c-high-1",
+          "lens": "correctness/high",
+          "severity": "MEDIUM",
+          "file": "Source/Core/src/Config/ConfigManager_Save.cpp",
+          "line": 428,
+          "pr": 2775,
+          "problem": "KeepPendingKeysLocked treats every whole image written with ConsentSource::Disk as a copy of the UI's live config: a pending key whose value differs from `stale` is taken as a newer UI choice and settled (pending entry erased, running value cleared). But ConfigManager::Update hands its own image back to the worker when its write fails (`RequeueFailed(cfg, newChange=true)`, line ~1052), and that image was read from the file (LoadTrackerConfigForUpdate), so it carries the command's target value, not the live one. When the worker retries it through DrainPendingTrackerLocked -> WriteTrackerConfigLocked(pending) (default Disk), value == target != stale, so the key is settled although the live config never learned of it. SaveSecretMigration avoids exactly this for its file-read image (comment at line 708); the Update retry path does not.",
+          "scenario": "`config.set domain=new.example` (Restart key: pending for the session, Load keeps the running value). Later any ConfigManager::Update (Lua approve/revoke, window-state persist) hits one failed disk write with no snapshot queued; its file-read image is requeued and the retry 1 s later lands. KeepPendingKeysLocked sees domain == target != stale, pushes it to settled.Keys; CommitSettledLocked erases the pending key and clears the running value. From then on Load() returns the new domain mid-session (tracker requests go to the new site while the grid shows the old one, the state KeyEffect::Restart exists to prevent), and the next UI settings save writes the live old domain back, silently undoing the config.set that reported written:true. Same for a Live key if the failed Update falls between SetConfigKey and ApplyKeyWrite: ApplyKeyWrite returns Superseded, the live copy keeps the old value and the next UI save reverts the file.",
+          "fix": "Do not let a file-read image settle pending keys: mark an Update-originated requeue (a flag on the queued snapshot, or a separate hand-back that is written with the Image/keep-pending path), or in KeepPendingKeysLocked treat value == target as 'image came from the file' and keep the pending entry and running value.",
+          "userVisible": true,
+          "securitySensitive": false,
+          "verdict": "CONFIRMED",
+          "check": {
+            "id": "Ap-014.c-high-1",
+            "verdict": "CONFIRMED",
+            "severity": "MEDIUM",
+            "line": 428,
+            "userVisible": true,
+            "evidence": "Source/Core/src/Config/ConfigManager_Save.cpp:424-436 KeepPendingKeysLocked settles every non-sticky pending key whose image value != stale. Source/Core/src/Config/ConfigManager_Save.cpp:621-623 runs it for every ConsentSource::Disk image; Source/Core/src/Config/ConfigManager_Save.cpp:655-661 DrainPendingTrackerLocked writes the queued snapshot with the default Disk. ConfigManager::Update (Source/Core/src/Config/ConfigManager_Save.cpp:1005-1055) builds cfg from LoadTrackerConfigForUpdate, which is LoadImpl(CliOverrides(), forWriteLock=true) and skips the running values (ConfigManager_Load.cpp:1399, 1510), so cfg holds the command's target; its first write uses ConsentSource::Image, but on failure with nothing queued it calls RequeueFailed(cfg, newChange=true) (Source/Core/src/Config/ConfigManager_Save.cpp:1052). The worker retries through ConfigManager::FlushPendingTrackerSave (ConfigSaveWorker.cpp:348) -> DrainPendingTrackerLocked -> Disk -> the key is settled and CommitSettledLocked (Source/Core/src/Config/ConfigManager_Save.cpp:440-446) erases the pending entry and the running value. No guard: the queue carries no origin flag (TrackerConfigSaveQueue.h:72), and the hand-back policy there (lines 57-58) documents the Update image going back without mentioning pending keys. SaveSecretMigration (Source/Core/src/Config/ConfigManager_Save.cpp:708) avoids the same trap for its file-read image. No test covers it: no file under tests/ references SetConfigKey. Not fixed by open PR #2872 (adds RecordSecretSiteBeforeChange only) or #2829 (signature changes; KeepPendingKeysLocked and the Update requeue untouched). The Live-key variant (failed Update between SetConfigKey and a posted ApplyKeyWrite) follows from the same erase but was read, not run.",
+            "proof": "Doctest probe build/hist33/probe/Ap-014/probe.cpp, compiled with the ConfigSaveConcurrency.test.cpp command line and linked against the prebuilt non-test objects of build/ninja-test-linux (nothing in that directory was rebuilt), run as ./probe -tc=\"probe*\". Control (Update lands first time): after config.set domain file=new.example Load()=old.example; after Update file=new.example Load()=old.example; after a whole Save of the live copy file=new.example. Fault case (DataSyncFaultScope around Update, stored=0, worker retry lands): Load()=new.example mid-session, and the following whole Save of the live copy (Domain old.example) leaves file=old.example: the config.set is undone.",
+            "problem": "A failed ConfigManager::Update hands its file-read image to the save worker; the retry is written as ConsentSource::Disk, so KeepPendingKeysLocked takes the image's target value as a newer UI choice and settles the pending key although the live config never learned of it.",
+            "scenario": "config.set of a Restart key (domain), then any Update whose single write fails with no snapshot queued (Lua approve/revoke, window-state persist at main.cpp:949) and whose retry lands: Load() returns the new domain without a restart, and the next UI settings save writes the old domain back over the command's value.",
+            "fix": "Mark an Update-originated requeue as file-derived (flag on the queued snapshot) and write its retry without KeepPendingKeysLocked, as ConsentSource::Image does; or copy each pending key's stale value into cfg before RequeueFailed. Add a doctest: SetConfigKey + faulted Update + retry, then assert Load() keeps the running value and a whole save keeps the target."
+          }
+        },
+        {
+          "id": "Ap-014.c-high-2",
+          "lens": "correctness/high",
+          "severity": "LOW",
+          "file": "Source/Core/src/Config/ConfigManager_Save.cpp",
+          "line": 831,
+          "pr": 2775,
+          "problem": "SetConfigKey takes `stale` (\"what a save of the live config writes for the key\") from LoadTrackerConfigForUpdate(), which loads with default CliOverrides (environment overrides only). The UI's live config is the boot config loaded with the process's CLI overrides (Standalone main.cpp:636 LoadBootConfig(cli)), so for the keys a CLI flag overrides (tracker_type, mcp_port, mcp_allow_remote) the live value differs from `stale`. The next whole save of the live config then looks like a newer UI choice and wins.",
+          "scenario": "App started with `--mcp-port 9999` (file holds 8080). `config.set mcpPort 7000` returns written:true; stale is recorded as 8080. The next unrelated settings change saves the live config with mcp_port 9999 != stale, KeepPendingKeysLocked settles the key and the file gets 9999: the command's 7000 is gone, which is the 'undone by the UI's next settings save' bug the PR set out to close for every allowlist key.",
+          "fix": "Compute `stale` from an image loaded with the same CLI overrides the live config was booted with (or record the live value through the LiveConfig seam), so a save that still carries the CLI-overridden value keeps the command's target.",
+          "userVisible": true,
+          "securitySensitive": false,
+          "verdict": "REFUTED",
+          "check": {
+            "id": "Ap-014.c-high-2",
+            "verdict": "REFUTED",
+            "severity": "LOW",
+            "line": 831,
+            "userVisible": false,
+            "evidence": "The premise is wrong: the UI's live config is not the CLI-loaded boot config. Source/Core/src/Ui/SmatchetUI.cpp:512 sets g_ui.cfg = ConfigManager::Load() with no CLI overrides, and LiveConfig.Config is that g_ui.cfg (BuiltinCommands_Internal.h:76-78). A Load(cli) with overrides neither reads nor fills the Load cache (ConfigManager_Load.cpp:1318-1319, 1383, 1491-1497), so the later Load() reads the file's value. The CLI image at Source/Standalone/main.cpp:636 and StandaloneAppBootstrap.cpp:620 is const and only read (InitAppAndPlugins takes const TrackerConfig&, StandaloneAppBootstrap.cpp:389); the only whole saves in Source/Standalone (main.cpp:545, StandaloneAppBootstrap.cpp:316) save a plain Load(). No assignment to g_ui.cfg.McpPort / McpAllowRemote / TrackerType exists in Source. So with --mcp-port 9999 the live copy holds the file's 8080, which equals the recorded stale value, and the next whole save keeps the command's 7000. Both sides apply the same environment overrides. Not checked: whether a pane created from --backend later writes the live tracker type through an alias (that would be the documented 'pane switch is a newer choice' rule at Source/Core/src/Config/ConfigManager_Save.cpp:413-414).",
+            "proof": "Probe case 'CLI-overridden key' in build/hist33/probe/Ap-014/probe.cpp shows the mechanism exists only if a caller saves a Load(cli) image: file 8080 -> config.set 7000 -> Save(Load(cli) image) -> file 9999. No production caller saves such an image (greps above), so the path is not reachable from the app.",
+            "problem": "Claimed: stale is computed without the CLI overrides the live config was booted with. The live config is loaded without CLI overrides, so stale matches it.",
+            "fix": "None needed. Optional: a comment at SetConfigKey that the live config is loaded without CLI overrides, so a future host that seeds its live copy from Load(cli) does not break this."
+          }
+        },
+        {
+          "id": "Ap-014.r-high-1",
+          "lens": "runtime/high",
+          "severity": "CRITICAL",
+          "file": "Source/Core/src/Config/ConfigManager_Save.cpp",
+          "line": 817,
+          "pr": 2775,
+          "problem": "ConfigManager::SetConfigKey takes the config write lock with a blocking lock_guard and then does synchronous disk I/O on the calling thread: DrainPendingTrackerLocked (a whole-image write), LoadTrackerConfigForUpdate twice (lines 831 and 878: file read, parse, secret decode), and UpdateConfigJsonLocked (read plus atomic write under ScopedFileLock). WriteLiveConfigKey (BuiltinCommands_Helpers.cpp:194-203) calls it on the UI thread: it has an explicit IsOnUiThread() branch right after the call. The same PR makes ApplyKeyWrite use try_lock 'because the holder may be writing the file and this is the UI thread' (line 955), but the write that precedes it on that same thread waits for the same lock unconditionally. The checklist fixes sync I/O reachable from an ImGui render path at Critical. The class is already acknowledged: WriteConfigJson's WarnIfOnUiThread gate (ConfigManager_PathUtils.cpp ~853, 'warn-only for now') and the WriteLiveConfigKey comment in BuiltinCommands_Internal.h:88 ('written on the calling thread'). Before #2775 app.set_readonly did one ConfigManager::Update (one read, one write); now it is three reads and one or two writes, and tickets.monitor and config.set share the path.",
+          "scenario": "The user clicks the toolbar read-only lock button (SmatchetToolbarUi.cpp:179 dispatches app.set_readonly inside the frame), or runs config.set / tickets.monitor from the palette, while the save worker or a Lua approve holds the config write lock during a slow or retried file write (antivirus, a second instance holding the file lock, a network profile). The frame blocks until that write finishes and then for its own three reads and one or two writes.",
+          "fix": "When the caller is the UI thread, hand the SetConfigKey call to a worker (the config save worker or a background task) and finish with PostCompletionToMainThread, as ApplyLiveKeyWrite already does for the live copy; report the result from the completion instead of the frame.",
+          "userVisible": true,
+          "securitySensitive": false,
+          "verdict": "ADJUSTED",
+          "check": {
+            "id": "Ap-014.r-high-1",
+            "verdict": "ADJUSTED",
+            "severity": "MEDIUM",
+            "line": 817,
+            "userVisible": true,
+            "evidence": "Real: Source/Core/src/Config/ConfigManager_Save.cpp:817 takes GetConfigRmwMutexRef() with a blocking lock_guard, then on the caller's thread drains a queued snapshot (819-823), loads a whole image for stale (830-832), runs UpdateConfigJsonLocked (read + WriteConfigJson with ScopedFileLock, 850) and loads another image for outWrite (878). WriteLiveConfigKey (Source/Core/src/Commands/Builtin/BuiltinCommands_Helpers.cpp:194-203) calls it on the calling thread; the default toolbar 'lock' button (Source/Core/src/Config/ToolbarConfig.cpp:89) dispatches app.set_readonly inside the frame (Source/Core/src/Ui/SmatchetToolbarUi.cpp:179) and CommandRegistry::Dispatch calls the handler synchronously (CommandRegistry.cpp:373). ApplyKeyWrite uses try_lock for exactly this reason (ConfigManager_Save.cpp:953-958). Severity corrected from CRITICAL: (1) the class predates #2775: the removed handler called ConfigManager::Update (same blocking lock, one read, one write) on the same thread (git show 1866d2549 -- BuiltinCommands_App.cpp); #2775 raised the cost per click, it did not introduce the block. (2) It is a recorded decision: BuiltinCommands_Internal.h:88-89 'The file is written on the calling thread, before success is reported, because the write guards and the workers read it', and WriteConfigJson's warn-only UI-thread gate (ConfigManager_PathUtils.cpp:851-855). (3) One-shot per explicit click, a few ms when uncontended; a >100 ms block needs the write lock held by a slow or retried write. The checklist row 'Sync I/O reachable from any ImGui render path' nominally reads Critical; the same class at another site was verified LOW and kept as debt (historical-review-findings row 569, docs/self-improvement/categories/debt/2026-11-16-jira-site-switch-blocking-save.md, P3). This path has no debt entry or Issue of its own (#2826 covers ticket.* network round trips only). Not fixed by PR #2872 or #2829.",
+            "proof": "Probe build/hist33/probe/Ap-014/probe2.cpp (same build recipe, run as ./probe2 -tc=\"probe*\"): uncontended SetConfigKey(read_only_mode, Live, &write) took 5533 us in a temp dir on Linux; with another thread holding the write lock for 400 ms (Update whose mutate sleeps), ApplyKeyWrite returned Busy in 5 us while SetConfigKey returned after 407 ms.",
+            "problem": "SetConfigKey waits unconditionally for the config write lock and does three image reads plus one or two file writes on the calling thread, which is the UI thread for the toolbar read-only button, palette config.set and tickets.monitor. Pre-existing class, made heavier by #2775.",
+            "scenario": "Click the toolbar read-only lock while the save worker or a Lua approve holds the config write lock during a slow write: the frame waits for that write and then for its own reads and write. Uncontended it is a short hitch on the click.",
+            "fix": "Keep the write-before-success contract off the UI thread: when IsOnUiThread(), run SetConfigKey on a worker and finish through PostCompletionToMainThread (report from the completion), or at least reuse one loaded image for stale and outWrite. Record it as a debt entry next to 2026-11-16-jira-site-switch-blocking-save if deferred."
+          }
+        },
+        {
+          "id": "Ap-014.r-high-2",
+          "lens": "runtime/high",
+          "severity": "MEDIUM",
+          "file": "Source/Core/src/Config/ConfigManager_Save.cpp",
+          "line": 434,
+          "pr": 2775,
+          "problem": "KeepPendingKeysLocked treats every whole image written with ConsentSource::Disk as a copy of the UI's live config: a pending key whose value differs from the recorded stale value is taken as 'a newer choice' and settled (pending entry erased, running value cleared). ConfigManager::Update hands a FILE-derived image to the save worker when its own write fails (line ~1052, RequeueFailed(cfg, true), where cfg came from LoadTrackerConfigForUpdate and so already holds the command's target value). The worker's retry writes that image through WriteTrackerConfigLocked with the default ConsentSource::Disk, so the pending key is settled although the live config still holds the old value. The comment at line 621 ('an Update image was read from the file, so it has the new values') covers only Update's first write, not its retry.",
+          "scenario": "config.set domain new.example (KeyEffect::Restart: pending stale=old, target=new, running value old). Later an Update fails on a transient disk error (Lua approve, revoke or seed, or main.cpp:949) and the worker's retry one second later lands. The image carries domain=new, which is not the stale value, so the key is settled and ClearRunningValue runs. From then on Load() in the running process returns the new domain without a restart (tracker calls go to the new site with the current credentials while the grid shows the old one), and the next UI settings save writes the live config's old domain back, silently undoing the config.set. A KeyEffect::Live key still waiting for ApplyKeyWrite (a host whose posts are not drained) is lost the same way: ApplyKeyWrite then returns Superseded.",
+          "fix": "Do not let a file-derived image settle pending keys: have Update's failure path requeue the image marked as file-derived so its retry skips KeepPendingKeysLocked (as ConsentSource::Image does), or copy each pending key's stale value into cfg before RequeueFailed so the retry sees a live-shaped image and keeps the target.",
+          "userVisible": true,
+          "securitySensitive": false,
+          "verdict": "CONFIRMED",
+          "check": {
+            "id": "Ap-014.r-high-2",
+            "verdict": "CONFIRMED",
+            "severity": "MEDIUM",
+            "line": 434,
+            "userVisible": true,
+            "sameAs": "Ap-014.c-high-1",
+            "evidence": "Same defect as Ap-014.c-high-1, same function (Source/Core/src/Config/ConfigManager_Save.cpp:424-436; line 434 is the settled.Keys.push_back branch, line 428 its condition) and same trigger (Update's RequeueFailed(cfg, true) at ConfigManager_Save.cpp:1052, retried by the worker as ConsentSource::Disk). The comment at ConfigManager_Save.cpp:621 covers only Update's first write. See that verdict for the traced path and the checks for guards, tests and open PRs. Coverage note for the whole chunk: only the four cited paths were read (ConfigManager_Save.cpp 280-1095, the Load/queue/worker/command helpers they depend on); the rest of the chunk's lines, the Config leaf AGENTS.md and the adversarial-review skill text were not read, to keep the call count down; static analysis was not run (not a gate review).",
+            "proof": "Same probe run as Ap-014.c-high-1: after the faulted Update and its retry, Load()=new.example and the next whole save of the live copy leaves file=old.example; the control run keeps old.example / new.example.",
+            "fix": "As Ap-014.c-high-1."
+          }
+        }
+      ]
+    },
+    {
+      "id": "Ap-015",
+      "findings": [
+        {
+          "id": "Ap-015.c-high-1",
+          "lens": "correctness/high",
+          "severity": "LOW",
+          "file": "Source/Core/src/Config/KeybindingsConfig.cpp",
+          "line": 296,
+          "pr": 2741,
+          "problem": "The per-row Reset added by #2741 writes the default combos and On flag back (ResetKeybindingToDefault, called from DrawBindingRowActions in Source/Core/src/Ui/SmatchetPreferencesUi_Keybindings.cpp:526-529) with no check whether another enabled row now holds one of those combos. The Replace / Keep both / Cancel question that #2741 puts in front of every captured combo is skipped, so a clash is written unasked. The Undo path has the same gap: RestoreRemovedHotkeys (line 314) adds a removed combo back even when another row captured it during the 8 s toast. Only the inline 'conflicts with' line shows afterwards. docs/guides/keyboard-shortcuts.md 'Conflicts ask before they are written' scopes the promise to captured combos, so this may be read as accepted; no comment, plan or test names the Reset or Undo case.",
+          "scenario": "Capture Ctrl+W on a custom action and answer Replace: pane.close keeps only Ctrl+F4 and now shows Reset. Click Reset on pane.close: Ctrl+W is back on pane.close and still on the custom action, with no question. One Ctrl+W press in a grid pane then runs the custom action and closes the tab (dispatchKeybindings fires every matching action). Same result with Clear on row A, capture of the freed combo on row B (no question, since nothing holds it), then Ctrl+Z on the 'Shortcut cleared' toast.",
+          "fix": "In the Reset and Undo callers, look up each combo about to be restored with the editor's existing conflict search and route a hit through the same Replace / Keep both / Cancel question (or restore only the combos no other enabled row holds and say which were left out).",
+          "userVisible": true,
+          "securitySensitive": false,
+          "verdict": "CONFIRMED",
+          "check": {
+            "id": "Ap-015.c-high-1",
+            "verdict": "CONFIRMED",
+            "severity": "LOW",
+            "line": 295,
+            "userVisible": true,
+            "evidence": "Source/Core/src/Config/KeybindingsConfig.cpp:290-298 ResetKeybindingToDefault(Keybinding& b) and :300-318 RestoreRemovedHotkeys(Keybinding& b, before, after) receive one row only, so they cannot see another row's combos. Their callers add no lookup: Source/Core/src/Ui/SmatchetPreferencesUi_Keybindings.cpp:526-529 (Reset button: ResetKeybindingToDefault, DropRowCaptureState, mutated=true) and :347-358 (Undo closure: FindBindingIndex, RestoreRemovedHotkeys, mark dirty). The Replace / Keep both / Cancel question is raised only in commitOrHold at :218-231, the capture path. Replace removes the combo from the other row (SmatchetHotkeyCapture.cpp:193-212), which makes that row differ from its default and show Reset (:522). Dispatch runs every matching action (SmatchetUI.cpp:1331-1336 'distinct actions on one keystroke still all fire'). No guard, test or documented decision covers it: docs/guides/keyboard-shortcuts.md:60-66 scopes the promise to 'a combo captured in the editor'; docs/audits/INPUT_UX_AUDIT.md:930-936 (#78) asks for the question 'before committing in DrawBindingCombosCell' only; tests/Core/KeybindingsConfig.test.cpp:669-732 pin single-row behaviour; the UI tests (keybindings_editor_rebind/table) exercise the question on capture only. The clash is still flagged afterwards by the inline 'conflicts with' line, and Reset's tooltip names the combos it restores, so LOW stands. The On checkbox (:499) is a third path with the same gap (pre-existing, not from #2741). Not in open-issues.md, the historical jsonl, or categories/; open PRs #2813/#2817/#2825/#2835 touch nearby files but none adds a check. Coverage note: the toast manager's Ctrl+Z routing and 8 s lifetime were taken from the PushUndoable call (8000 ms) and the PR text, not traced further.",
+            "proof": "build/hist33/probe/Ap-015/probe.cpp, linked against the real KeybindingsConfig.cpp (clang++ -std=gnu++14) plus the existing Logger object. Output: 'after Replace: holders of Ctrl+W = 1; pane.close differs from default = 1' then 'Reset returned 1; holders of Ctrl+W = 2' (pane.close and the custom row, both enabled). Undo case: 'after Clear+capture: holders of Ctrl+J = 1' then 'Undo returned 1; holders of Ctrl+J = 2'.",
+            "problem": "Per-row Reset and the 'Shortcut cleared' Undo write combos back with no check against other enabled rows, so a clash that the capture path would have asked about is written unasked and only flagged afterwards.",
+            "scenario": "Capture Ctrl+W on another action and answer Replace; pane.close then shows Reset; click it and Ctrl+W is on both enabled rows, so one press runs both. Or: Clear row A, capture the freed combo on row B, then Undo the toast within 8 s.",
+            "fix": "In the two UI callers (SmatchetPreferencesUi_Keybindings.cpp:526 and :352), run FindKeybindingConflict for each combo about to be restored and either route a hit through the existing pending-conflict question or restore only the free combos and name the ones left out. Add a UI test for Reset-into-clash and Undo-into-clash."
+          }
+        },
+        {
+          "id": "Ap-015.r-high-1",
+          "lens": "runtime/high",
+          "severity": "LOW",
+          "file": "Source/Core/src/Config/KeybindingsConfig.cpp",
+          "line": 416,
+          "pr": 2777,
+          "problem": "The default chord Shift+Alt+S for grid.sort.edit fires while a text field has the caret. dispatchKeybindings treats every Alt chord as typing-safe (Source/Core/src/Ui/SmatchetUI.cpp:1321), ActionKeyAllowed has no rule for grid.sort.edit (Source/Core/include/Ui/ActionKeysPure.h), and the header opens the Sort By popup on the request with no WantTextInput check (Source/Core/src/Ui/SmatchetGridHeaderUi.cpp:854-860). The sibling defaults are guarded: Alt+N (view.dashboard.new_view) requires !typing, and grid.column.* drops its request while WantTextInput is set (SmatchetActiveProjectGridTable.cpp RequestedColumnIndex). On the Linux GLFW build AltGr is the right Alt key, which the stock imgui_impl_glfw reports as io.KeyAlt, so a Shift+AltGr+S character is this chord. The backend source is fetched at build time and is not in the checkout, so that half is from the stock backend, not read here.",
+          "scenario": "Linux standalone, Polish (or US-International) layout, a view open in the focused pane. The user types a capital S-acute (Shift+AltGr+S) in a comment, the search box or a grid cell editor. The Sort By popup opens under the toolbar button and takes keyboard focus, so the text field is deactivated in the middle of typing.",
+          "fix": "Gate grid.sort.edit on !at.typing in ActionKeyAllowed, as view.dashboard.new_view is, or have the header drop sortPopupRequestFrame while io.WantTextInput is set, as RequestedColumnIndex does for the column keys.",
+          "userVisible": true,
+          "securitySensitive": false,
+          "verdict": "ADJUSTED",
+          "check": {
+            "id": "Ap-015.r-high-1",
+            "verdict": "ADJUSTED",
+            "severity": "LOW",
+            "line": 416,
+            "userVisible": false,
+            "evidence": "The code facts hold: KeybindingsConfig.cpp:416 binds Shift+Alt+S to grid.sort.edit; SmatchetUI.cpp:1320-1326 treats any Alt chord as typing-safe; ActionKeysPure.h:34-51 has no rule for grid.sort.edit; GestureKeyCommands.cpp:177-183 stamps sortPopupRequestFrame unconditionally; SmatchetGridHeaderUi.cpp:854-860 opens the popup with no WantTextInput check (the column keys do check it, SmatchetActiveProjectGridTable.cpp:595). What needs correcting is reach. MatchHotkey compares modifiers exactly (ImGuiHotkey.cpp:312), and on Windows AltGr is Ctrl+Alt, so a Shift+AltGr+S character never matches Shift+Alt+S there; the plan records exactly this decision (docs/plans/shipped/input-ux-w4-keyboard-remainders.md:93 'AltGr is Ctrl+Alt, so none of them collides with it'; same assumption at SmatchetActiveProjectGridKeys.cpp:152-155). README.md:38 says Linux / macOS are 'not shipped ... no supported desktop build or packaging'. The finding's scenario is Linux standalone only, so it is dormant for users: the plan's AltGr statement is wrong for a non-Windows GLFW build, but no shipped build is affected. On Windows the chord types nothing, so firing it from a text field is a deliberate press and matches the documented Alt-chord rule. No test covers the typing case (tests/ui/grid_header_drag.test.cpp:812 presses the chord with no text field active). Not settled from the checkout: the stock imgui_impl_glfw modifier code (v1.92.7-docking, fetched at build time; absent from .fetchcontent-src), and whether SmatchetImGuiHost.cpp:793 (which sets io.KeyAlt from either Alt key) runs in the standalone. Also unchecked for economy: whether a grid cell editor commits or discards when the popup takes focus. Not in open-issues.md, the historical jsonl or categories/; open PR #2817 edits ActionKeysPure.h but adds no typing rule for this command.",
+            "proof": "build/hist33/probe/Ap-015/ak.cpp (clang++ -std=gnu++14 -ISource/Core/include) printed 'typing: grid.sort.edit allowed=1, view.dashboard.new_view allowed=0', which proves the gate half. The Linux AltGr half was not run: no standalone build or GLFW backend source is present.",
+            "problem": "grid.sort.edit has no typing guard, so on a non-Windows GLFW build, where the AltGr key reports as Alt alone, a Shift+AltGr+S character would open the Sort By popup mid-typing. Windows, the only shipped platform, is not affected because AltGr is Ctrl+Alt there.",
+            "scenario": "Unshipped Linux standalone build with a layout that has a Shift+AltGr+S character (Polish, US-International): typing it in a text field opens the Sort By popup and takes focus. Not reachable on Windows.",
+            "fix": "Hardening for when a non-Windows desktop build ships: return !at.typing for grid.sort.edit in ActionKeyAllowed (or drop sortPopupRequestFrame while io.WantTextInput is set), add a pure test for it, and correct the plan's 'AltGr is Ctrl+Alt' note to say it holds on Windows only."
+          }
+        }
+      ]
+    },
+    {
+      "id": "Ap-016",
+      "findings": []
+    }
+  ],
+  "usedModels": {
+    "review:Ap-006:runtime:high": "fable/high",
+    "review:Ap-007:runtime:high": "fable/high",
+    "review:Ap-007:correctness:high": "fable/high",
+    "review:Ap-006:correctness:high": "fable/high",
+    "review:Ap-008:correctness:high": "fable/high",
+    "review:Ap-008:runtime:high": "fable/high",
+    "review:Ap-011:product:high": "fable/high",
+    "review:Ap-010:runtime:high": "fable/high",
+    "review:Ap-009:correctness:high": "fable/high",
+    "review:Ap-010:correctness:high": "fable/high",
+    "review:Ap-009:runtime:high": "fable/high",
+    "review:Ap-012:correctness:high": "fable/high",
+    "review:Ap-012:runtime:high": "fable/high",
+    "review:Ap-013:runtime:high": "fable/high",
+    "review:Ap-014:correctness:high": "fable/high",
+    "review:Ap-013:correctness:high": "fable/high",
+    "review:Ap-015:correctness:high": "fable/high",
+    "review:Ap-014:runtime:high": "fable/high",
+    "review:Ap-016:product:high": "fable/high",
+    "review:Ap-015:runtime:high": "fable/high",
+    "verify-review:Ap-007": "fable/high",
+    "verify-review:Ap-010": "fable/high",
+    "verify-review:Ap-006": "fable/high",
+    "verify-review:Ap-008": "fable/high",
+    "verify-review:Ap-012": "fable/high",
+    "verify-review:Ap-009": "fable/high",
+    "verify-review:Ap-013": "fable/high",
+    "skeptic-review:Ap-007.c-high-2:1": "fable/high",
+    "verify-review:Ap-015": "fable/high",
+    "skeptic-review:Ap-006.r-high-2:1": "fable/high",
+    "skeptic-review:Ap-007.c-high-2:2": "fable/high",
+    "skeptic-review:Ap-006.r-high-2:2": "fable/high",
+    "skeptic-review:Ap-013.r-high-1:1": "fable/high",
+    "verify-review:Ap-014": "fable/high",
+    "skeptic-review:Ap-013.r-high-1:2": "fable/high"
+  }
+}
