@@ -97,6 +97,9 @@ protected them.
   `app-controller-fan-in` gate). Use it from both call sites and delete the toolbar exemption.
   Resolution: already fixed on develop when checked. The toolbar and the keybinding dispatch both call
   `smatchet::ui::DispatchCommandWithArgsText`, and the toolbar's duplication exemption is gone.
+  Status: applied (2026-12-22; was: open)
+  Last-reviewed: 2026-12-22
+
 - 2026-09-30 · deviation renewal · [debt] · P3 — tracker clients repeat the same GET / ParseBounded / error-classification idiom
 
   Details: the Jira, GitHub, Plane and Linear clients each spell out the same sequence for a JSON GET:
