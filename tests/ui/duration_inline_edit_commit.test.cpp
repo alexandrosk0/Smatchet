@@ -74,7 +74,7 @@
 #include <thread>
 #include <vector>
 
-extern "C" void SmatchetUiTestMarkKeybindingsDirty(); // Ui/SmatchetUI.cpp, UI-test builds only
+extern "C" void SmatchetUiTestMarkKeybindingsDirty(); // Ui/SmatchetUI_Keybindings.cpp, UI-test builds only
 
 namespace {
 
