@@ -56,6 +56,32 @@ std::string PrevPaneId(const std::vector<GridPane>& panes, const std::string& cu
 
 namespace detail {
 
+namespace {
+
+/// The pane that had the keyboard most recently; the first pane when none has had it. `panes` is not empty.
+const std::string& LastUsedPaneId(const std::vector<GridPane>& panes) {
+    return std::max_element(panes.begin(), panes.end(),
+                            [](const GridPane& a, const GridPane& b) { return a.keyboardOrder < b.keyboardOrder; })
+        ->id;
+}
+
+} // namespace
+
+void NotePaneKeyboard(std::vector<GridPane>& panes, const std::string& paneId) {
+    GridPane* holder = nullptr;
+    std::uint64_t newestOther = 0;
+    for (auto& pane : panes) {
+        if (pane.id == paneId) {
+            holder = &pane;
+        } else {
+            newestOther = std::max(newestOther, pane.keyboardOrder);
+        }
+    }
+    if (holder != nullptr && holder->keyboardOrder <= newestOther) {
+        holder->keyboardOrder = newestOther + 1;
+    }
+}
+
 std::string ResolveNewPaneView(const std::string& backendKey, const std::string& requestedViewId,
                                const std::unordered_map<std::string, ViewWorkspaceState>& viewBuckets) {
     const auto it = viewBuckets.find(backendKey);
@@ -98,7 +124,7 @@ ApplyPaneAddAndCloseRequestsCore(std::vector<GridPane>& panes, std::string& focu
             outcome.Closed.push_back(std::move(closed));
             panes.erase(panes.begin() + static_cast<std::ptrdiff_t>(i));
             if (wasFocused) {
-                focusedPaneId = panes.front().id;
+                focusedPaneId = LastUsedPaneId(panes);
                 outcome.FocusReassigned = true;
             }
             outcome.Changed = true;

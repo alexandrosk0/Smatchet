@@ -81,6 +81,32 @@ closes the false-positive class.
   Resolution: verified-in-tree 2026-10-04 (backlog-sweep-2026-10) — dup_audit.py grandfathers clones between files whose normalized token streams are unchanged at base and head (the boundary-drift case), with selftest coverage; nothing left to do.
   Status: applied (2026-10-04)
 
+- 2026-11-17 · dropdown-recents-w1 · [debt] · P3 — FilterDropdown: mouse movement does not clear `KeyNavigated`, and a Space press can toggle the wrong row for one frame
+
+Details:
+PR #2432 (shared dropdown recents + type-to-filter + tick-box Space/Enter) merged with two CodeRabbit second-round
+findings deferred on purpose (owner direction: get the PR in, defer what is left). Both are in
+`Source/Core/src/FilterDropdown.cpp`:
+
+- Mouse move never clears `st.KeyNavigated`, so after an arrow-key move the keyboard highlight keeps
+  winning over a hovered row until the filter text changes. Hover should hand the highlight back to the mouse.
+- One-frame Space race (thread `discussion_r4586638903`): if the keyboard-navigated row disappears on the frame
+  Space is pressed, `SpaceToggles` has already returned true before `st.KeyNavigated` is cleared (about
+  line 583), and the toggle at about line 767 then acts on the replacement default row even when it does
+  not match the filter. The toggle decision has to be evaluated against the updated highlight.
+
+A prepared patch for both is `dropdown-2432-deferred-cr-fixes.patch` in the side-session notes folder of session
+`local_05cefdbc-3277-4e93-89b8-32d4d9a66166` (outside the repo, machine-local; re-derive from the two
+descriptions above if it is gone).
+
+Concrete next action:
+Apply the patch (or re-implement), add a bucket-E case to `scripts/dev/test-ui-filter-dropdown.sh`
+(arrow to a row, hover another, Space toggles the hovered one; filter the navigated row away and press Space in
+the same frame toggles nothing that fails the filter), run the dropdown and bulk-field-edit suites.
+
+Status: applied (flipped at archival)
+Last-reviewed: 2026-11-17
+
 # The grid search box still inlines the Esc-clears-search block
 
 - **Category**: debt
@@ -508,28 +534,27 @@ Pick the next PR from the groups above. Delete each bullet as its PR lands, and 
 Status: applied (flipped at archival)
 Last-reviewed: 2026-12-17
 
-- 2026-11-17 · dropdown-recents-w1 · [debt] · P3 — FilterDropdown: mouse movement does not clear `KeyNavigated`, and a Space press can toggle the wrong row for one frame
+- 2026-11-28 · cache-hardening · [debt] · P2 — An `ambiguous` pending comment is checked against the tracker BEFORE it is claimed, so a failed check by one Smatchet can undo another's live claim
 
 Details:
-PR #2432 (shared dropdown recents + type-to-filter + tick-box Space/Enter) merged with two CodeRabbit second-round
-findings deferred on purpose (owner direction: get the PR in, defer what is left). Both are in
-`Source/Core/src/FilterDropdown.cpp`:
+`PendingActionQueueService::ReplayOne` takes a row read as `sending` over first (SQ-5, `TakeOverPendingActionClaim`),
+but a row read as `ambiguous` still runs the tracker check (`ResolveAmbiguousComment`) before the `ambiguous` to `sending`
+compare-and-set. If that check fails (a transport error), its failure write (`RecordFailure` then `UpdatePendingAction`)
+matches on the row id only. With two Smatchet processes on one cache file:
 
-- Mouse move never clears `st.KeyNavigated`, so after an arrow-key move the keyboard highlight keeps
-  winning over a hovered row until the filter text changes. Hover should hand the highlight back to the mouse.
-- One-frame Space race (thread `discussion_r4586638903`): if the keyboard-navigated row disappears on the frame
-  Space is pressed, `SpaceToggles` has already returned true before `st.KeyNavigated` is cleared (about
-  line 583), and the toggle at about line 767 then acts on the replacement default row even when it does
-  not match the filter. The toggle decision has to be evaluated against the updated highlight.
+1. both load the row as `ambiguous`;
+2. A's check passes, A claims the row and starts sending;
+3. B's check fails and B writes `ambiguous` over A's live claim;
+4. about 30 s later (B's backoff) B checks again, A's slow send has not landed, B's compare-and-set wins and B sends it
+   again.
 
-A prepared patch for both is `dropdown-2432-deferred-cr-fixes.patch` in the side-session notes folder of session
-`local_05cefdbc-3277-4e93-89b8-32d4d9a66166` (outside the repo, machine-local; re-derive from the two
-descriptions above if it is gone).
+It needs a transport failure on one side plus a send slower than the 30 s backoff (the tracker timeout goes up to 600 s),
+and it predates SQ-5. Fix: claim `ambiguous` rows first as well (`ambiguous` to `sending`), do the tracker check holding
+the claim, delete the row if the comment is found, and release it back to `ambiguous` when the check fails. That changes
+the order of the offline-first replay for every ambiguous comment, so it needs its own slice and tests (a two-service
+race over one `FakeSyncCache`, as in the SQ-5 take-over test). Until then the Sync leaf invariant says "never twice" only
+for rows read as `sending`.
 
-Concrete next action:
-Apply the patch (or re-implement), add a bucket-E case to `scripts/dev/test-ui-filter-dropdown.sh`
-(arrow to a row, hover another, Space toggles the hovered one; filter the navigated row away and press Space in
-the same frame toggles nothing that fails the filter), run the dropdown and bulk-field-edit suites.
+Found by the SQ-5 code review (cache-hardening plan, `docs/plans/cache-hardening.md`).
 
-Status: applied (flipped at archival)
-Last-reviewed: 2026-11-17
+Status: applied (2026-12-22; was: open)
