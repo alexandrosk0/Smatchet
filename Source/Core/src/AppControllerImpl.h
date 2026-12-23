@@ -27,6 +27,7 @@
 #include "AppController_LuaTypes.h" // smatchet::lua::ImCmd / ... — uses sol::, so MUST follow ILuaBindingHost.h
 #endif
 
+#include <future>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -66,6 +67,8 @@ struct AppController::Impl {
     /// copies the pointer under the mutex and reads outside it.
     std::mutex clipboardSourceMutex_;
     std::shared_ptr<smatchet::IClipboardAttachmentSource> clipboardSource_;
+    std::mutex resolveHoldMutex_;
+    std::shared_future<void> resolveHold_; // tests only: HoldStagedResolveForTests
     /// The tickets behind IAppAttachmentStaging, made once beside attachmentStaging_ (the backend reads it).
     std::unique_ptr<smatchet::staging::IStagingTicketBackend> stagingTicketBackend_;
     std::unique_ptr<smatchet::staging::AttachmentStagingTickets> stagingTickets_;
