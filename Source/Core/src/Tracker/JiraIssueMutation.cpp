@@ -287,10 +287,13 @@ TrackerError JiraClient::UpdateIssueFields(const std::string& issueId, const nlo
         auditAction, "jira_client", issueId, auditOp,
         nlohmann::json{{"diff", BackendAuditTrail::MakeFieldDiffUnknownBefore(fieldsAudited)}});
 
-    TrackerConfig cfg = ConfigManager::Load();
-    if (!EnsureTrackerAuthConfig(cfg, outError)) {
-        BackendAuditTrail::AppendResult(auditAction, "jira_client", issueId, auditOp, false, outError);
-        return TrackerErrorAuth(outError);
+    const TrackerConfig loaded = ConfigManager::Load();
+    TrackerConfig siteCfg;
+    TrackerError siteError;
+    const TrackerConfig& cfg = AuthedSiteConfig(loaded, siteCfg, siteError);
+    if (!siteError.IsOk()) {
+        BackendAuditTrail::AppendResult(auditAction, "jira_client", issueId, auditOp, false, siteError.Detail);
+        return siteError;
     }
     if (issueId.empty()) {
         outError = "Issue id is empty.";
@@ -325,15 +328,18 @@ TrackerError JiraClient::UpdateIssueFields(const std::string& issueId, const nlo
     return TrackerError::Ok();
 }
 
-TrackerError JiraClient::AddIssueCommentPlain(const TrackerConfig& cfg, const std::string& issueKey,
+TrackerError JiraClient::AddIssueCommentPlain(const TrackerConfig& callerCfg, const std::string& issueKey,
                                               const std::string& plainText) {
     std::string outError;
     const std::string auditOp = BackendAuditTrail::MakeOperationId("comment");
     BackendAuditTrail::AppendBegin("issue_add_comment", "jira_client", issueKey, auditOp,
                                    nlohmann::json{{"comment_text", plainText}});
-    if (!EnsureTrackerAuthConfig(cfg, outError)) {
-        BackendAuditTrail::AppendResult("issue_add_comment", "jira_client", issueKey, auditOp, false, outError);
-        return TrackerErrorAuth(outError);
+    TrackerConfig siteCfg;
+    TrackerError siteError;
+    const TrackerConfig& cfg = AuthedSiteConfig(callerCfg, siteCfg, siteError);
+    if (!siteError.IsOk()) {
+        BackendAuditTrail::AppendResult("issue_add_comment", "jira_client", issueKey, auditOp, false, siteError.Detail);
+        return siteError;
     }
     if (issueKey.empty()) {
         outError = "Issue key is empty.";
@@ -371,9 +377,10 @@ TrackerError JiraClient::AddIssueCommentPlain(const TrackerConfig& cfg, const st
     return TrackerError::Ok();
 }
 
-TrackerError JiraClient::AddWorklog(const TrackerConfig& cfg, const std::string& issueKey, const std::string& timeSpent,
-                                    const std::string& timeRemaining, const std::string& adjustEstimate,
-                                    const std::string& workDescription, const std::string& startedDate) {
+TrackerError JiraClient::AddWorklog(const TrackerConfig& callerCfg, const std::string& issueKey,
+                                    const std::string& timeSpent, const std::string& timeRemaining,
+                                    const std::string& adjustEstimate, const std::string& workDescription,
+                                    const std::string& startedDate) {
     std::string outError;
     const std::string auditOp = BackendAuditTrail::MakeOperationId("worklog");
     nlohmann::json auditData = nlohmann::json{{"time_spent", timeSpent},
@@ -383,10 +390,13 @@ TrackerError JiraClient::AddWorklog(const TrackerConfig& cfg, const std::string&
                                               {"started", startedDate}};
     BackendAuditTrail::AppendBegin("issue_add_worklog", "jira_client", issueKey, auditOp, auditData);
 
-    if (!EnsureTrackerAuthConfig(cfg, outError)) {
-        BackendAuditTrail::AppendResult("issue_add_worklog", "jira_client", issueKey, auditOp, false, outError,
+    TrackerConfig siteCfg;
+    TrackerError siteError;
+    const TrackerConfig& cfg = AuthedSiteConfig(callerCfg, siteCfg, siteError);
+    if (!siteError.IsOk()) {
+        BackendAuditTrail::AppendResult("issue_add_worklog", "jira_client", issueKey, auditOp, false, siteError.Detail,
                                         auditData);
-        return TrackerErrorAuth(outError);
+        return siteError;
     }
     if (issueKey.empty()) {
         outError = "Issue key is empty.";
@@ -439,13 +449,15 @@ TrackerError JiraClient::AddWorklog(const TrackerConfig& cfg, const std::string&
 Result<std::string, TrackerError> JiraClient::CreateIssue(const nlohmann::json& fields) {
     std::string outError;
     const std::string auditOp = BackendAuditTrail::MakeOperationId("issue-create");
+    const TrackerConfig loaded = ConfigManager::Load();
+    TrackerConfig siteCfg;
+    TrackerError siteError;
+    const TrackerConfig& cfg = AuthedSiteConfig(loaded, siteCfg, siteError);
     BackendAuditTrail::AppendBegin("issue_create", "jira_client", std::string(), auditOp,
                                    nlohmann::json{{"diff", BackendAuditTrail::MakeFieldDiffUnknownBefore(fields)}});
-
-    TrackerConfig cfg = ConfigManager::Load();
-    if (!EnsureTrackerAuthConfig(cfg, outError)) {
-        BackendAuditTrail::AppendResult("issue_create", "jira_client", std::string(), auditOp, false, outError);
-        return Result<std::string, TrackerError>::Err(TrackerErrorAuth(outError));
+    if (!siteError.IsOk()) {
+        BackendAuditTrail::AppendResult("issue_create", "jira_client", std::string(), auditOp, false, siteError.Detail);
+        return Result<std::string, TrackerError>::Err(siteError);
     }
     if (!fields.is_object() || fields.empty()) {
         outError = "Create issue payload is empty.";
@@ -533,10 +545,15 @@ JiraClient::AttachFilesToIssue(const std::string& issueKey, const std::vector<st
     BackendAuditTrail::AppendBegin("issue_attach_files", "jira_client", issueKey, auditOp,
                                    nlohmann::json{{"files", fileNames}, {"file_count", fileNames.size()}});
 
-    TrackerConfig cfg = ConfigManager::Load();
-    if (!EnsureTrackerAuthConfig(cfg, outError)) {
-        BackendAuditTrail::AppendResult("issue_attach_files", "jira_client", issueKey, auditOp, false, outError);
-        return AttachResult::Err(TrackerErrorAuth(outError));
+    const TrackerConfig loaded = ConfigManager::Load();
+    TrackerConfig siteCfg;
+    TrackerError siteError;
+    // Checked once up front; each upload below selects its site configuration itself.
+    AuthedSiteConfig(loaded, siteCfg, siteError);
+    if (!siteError.IsOk()) {
+        BackendAuditTrail::AppendResult("issue_attach_files", "jira_client", issueKey, auditOp, false,
+                                        siteError.Detail);
+        return AttachResult::Err(siteError);
     }
     if (issueKey.empty()) {
         outError = "Issue key is empty.";
@@ -633,9 +650,12 @@ Result<TrackerIssueAttachment, TrackerError> JiraClient::UploadIssueAttachment(c
                                         nlohmann::json{{"filename", fileName}});
         return UploadResult::Err(std::move(err));
     };
-    TrackerConfig cfg = ConfigManager::Load();
-    if (!EnsureTrackerAuthConfig(cfg, outError)) {
-        return fail(TrackerErrorAuth(outError));
+    const TrackerConfig loaded = ConfigManager::Load();
+    TrackerConfig siteCfg;
+    TrackerError siteError;
+    const TrackerConfig& cfg = AuthedSiteConfig(loaded, siteCfg, siteError);
+    if (!siteError.IsOk()) {
+        return fail(siteError);
     }
     if (issueKey.empty()) {
         return fail(TrackerErrorInvalidRequest("Issue key is empty."));
@@ -696,10 +716,12 @@ Result<TrackerIssueAttachment, TrackerError> JiraClient::UploadIssueAttachment(c
 Result<std::vector<TrackerIssueAttachment>, TrackerError>
 JiraClient::ListIssueAttachments(const std::string& issueKey) {
     using ListResult = Result<std::vector<TrackerIssueAttachment>, TrackerError>;
-    std::string outError;
-    TrackerConfig cfg = ConfigManager::Load();
-    if (!EnsureTrackerAuthConfig(cfg, outError)) {
-        return ListResult::Err(TrackerErrorAuth(outError));
+    const TrackerConfig loaded = ConfigManager::Load();
+    TrackerConfig siteCfg;
+    TrackerError siteError;
+    const TrackerConfig& cfg = AuthedSiteConfig(loaded, siteCfg, siteError);
+    if (!siteError.IsOk()) {
+        return ListResult::Err(siteError);
     }
     if (issueKey.empty()) {
         return ListResult::Err(TrackerErrorInvalidRequest("Issue key is empty."));
@@ -738,17 +760,21 @@ TrackerError JiraClient::AddIssueToSprint(const std::string& issueKey, const std
     return TrackerError::Ok();
 }
 
-bool JiraClient::AddIssueToSprint(const TrackerConfig& cfg, const std::string& issueKey, const std::string& sprintId,
-                                  std::string& outError, TrackerError* outClassified) {
+bool JiraClient::AddIssueToSprint(const TrackerConfig& callerCfg, const std::string& issueKey,
+                                  const std::string& sprintId, std::string& outError, TrackerError* outClassified) {
     outError.clear();
     const std::string auditOp = BackendAuditTrail::MakeOperationId("sprint");
     BackendAuditTrail::AppendBegin("issue_add_to_sprint", "jira_client", issueKey, auditOp,
                                    nlohmann::json{{"sprint_id", sprintId}});
-    if (!EnsureTrackerAuthConfig(cfg, outError)) {
+    TrackerConfig siteCfg;
+    TrackerError siteError;
+    const TrackerConfig& cfg = AuthedSiteConfig(callerCfg, siteCfg, siteError);
+    if (!siteError.IsOk()) {
+        outError = siteError.Detail;
         BackendAuditTrail::AppendResult("issue_add_to_sprint", "jira_client", issueKey, auditOp, false, outError,
                                         nlohmann::json{{"sprint_id", sprintId}});
         if (outClassified)
-            *outClassified = TrackerErrorAuth(outError);
+            *outClassified = siteError;
         return false;
     }
     if (issueKey.empty()) {

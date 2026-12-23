@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <utility>
 
 namespace {
 
@@ -191,6 +192,49 @@ void DictationInsertionRouter::UnregisterInputText(char* buf) {
     entries_.erase(it, entries_.end());
 }
 
+void DictationInsertionRouter::RegisterStringTarget(unsigned int itemId) {
+    if (itemId == 0) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const Entry& e : entries_) {
+        if (e.Buf == nullptr && e.ItemId == itemId) {
+            return;
+        }
+    }
+    Entry e;
+    e.ItemId = itemId;
+    entries_.push_back(std::move(e));
+}
+
+void DictationInsertionRouter::UnregisterStringTarget(unsigned int itemId) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = std::remove_if(entries_.begin(), entries_.end(),
+                             [itemId](const Entry& e) { return e.Buf == nullptr && e.ItemId == itemId; });
+    entries_.erase(it, entries_.end());
+}
+
+std::string DictationInsertionRouter::TakeStringTargetText(unsigned int itemId) {
+    std::string text;
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (Entry& e : entries_) {
+        if (e.Buf == nullptr && e.ItemId == itemId) {
+            text.swap(e.Pending);
+            break;
+        }
+    }
+    return text;
+}
+
+DictationInsertionRouter::Entry* DictationInsertionRouter::FirstBufferEntry() {
+    for (Entry& e : entries_) {
+        if (e.Buf != nullptr) {
+            return &e;
+        }
+    }
+    return nullptr;
+}
+
 void DictationInsertionRouter::Insert(const std::string& text) {
     // Top-level insertion path — splice into the first registered buffer.
     // Phase D contract: callers reaching this path have one active target
@@ -198,14 +242,12 @@ void DictationInsertionRouter::Insert(const std::string& text) {
     // which already picks the focused buffer; Insert remains as a back-stop
     // entry point for tests and future single-target callers).
     std::lock_guard<std::mutex> lock(mutex_);
-    if (entries_.empty()) {
+    Entry* const target = FirstBufferEntry();
+    if (target == nullptr) {
         LOG_DEBUG("DictationInsertionRouter::Insert: no registered target; dropping %zu bytes", text.size());
         return;
     }
-    Entry& e = entries_.front();
-    if (e.Buf == nullptr || e.Cap == 0) {
-        return;
-    }
+    Entry& e = *target;
     std::size_t existing = BoundedStrlen(e.Buf, e.Cap);
     if (existing == e.Cap) {
         // Buffer lacks a NUL terminator within its registered capacity; force
@@ -301,10 +343,11 @@ void DictationInsertionRouter::InsertIntoFocusedInputText(const std::string& tex
     //
     // Selection: prefer the registered entry whose ItemId matches `activeId`
     // (caller passes `ImGui::GetActiveID()`); fall back to `entries_.front()`
-    // when no entry matches (legacy contract — headless test driver, scenario
+    // (the first one with a buffer) when no entry matches (legacy contract — headless test driver, scenario
     // runner, or pre-#246 callers passing activeId=0).
     std::lock_guard<std::mutex> lock(mutex_);
     lastInsertEndedTheText_ = false;
+    lastInsertWasForAiAssistant_ = false;
     Entry* selected = nullptr;
     if (activeId != 0) {
         for (Entry& candidate : entries_) {
@@ -314,8 +357,15 @@ void DictationInsertionRouter::InsertIntoFocusedInputText(const std::string& tex
             }
         }
     }
-    if (selected == nullptr && !entries_.empty()) {
-        selected = &entries_.front();
+    if (selected != nullptr && selected->Buf == nullptr) {
+        // A std::string field: it takes the text itself on its next draw, so nothing here points into it.
+        selected->Pending += text;
+        LOG_DEBUG("DictationInsertionRouter: %zu bytes wait for the string field itemId=%u", text.size(),
+                  selected->ItemId);
+        return;
+    }
+    if (selected == nullptr) {
+        selected = FirstBufferEntry();
     }
     // Sticky-shadow fallback when entries_ is empty (wrapper-hook blur
     // unregistered the widget between hotkey-release and transcription
@@ -351,6 +401,10 @@ void DictationInsertionRouter::InsertIntoFocusedInputText(const std::string& tex
               activeId, entries_.size(), static_cast<const void*>(selected->Buf), selected->ItemId,
               selected->Buf == aiAssistantBuf_ ? 1 : 0, text.size());
     const bool usedShadowTarget = (selected == &shadowEntry);
+    // No item id: only the panel registered the input, the widget did not have the keyboard. Another active id:
+    // the user dictated into a field the router does not know, and the text only fell back to this one.
+    lastInsertWasForAiAssistant_ = !usedShadowTarget && selected->Buf == aiAssistantBuf_ && selected->ItemId != 0u &&
+                                   (activeId == 0u || activeId == selected->ItemId);
     SpliceTextIntoEntry(*selected, text, usedShadowTarget);
 }
 
@@ -452,12 +506,19 @@ void DictationInsertionRouter::RegisterAiAssistantInputText(char* buf, std::size
     aiAssistantBuf_ = buf;
 }
 
-bool DictationInsertionRouter::IsFocusedTargetAiAssistant() const {
+bool DictationInsertionRouter::IsFocusedTargetAiAssistant(unsigned int activeId) const {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (entries_.empty() || aiAssistantBuf_ == nullptr) {
+    if (activeId != 0u && std::any_of(entries_.begin(), entries_.end(), [activeId](const Entry& e) {
+            return e.Buf == nullptr && e.ItemId == activeId;
+        })) {
+        return false; // InsertIntoFocusedInputText gave the text to that string field
+    }
+    // A string field never counts as the front: the fallback splice never picks one.
+    const auto it = std::find_if(entries_.begin(), entries_.end(), [](const Entry& e) { return e.Buf != nullptr; });
+    if (it == entries_.end() || aiAssistantBuf_ == nullptr) {
         return false;
     }
-    const Entry& front = entries_.front();
+    const Entry& front = *it;
     if (front.Buf != aiAssistantBuf_) {
         return false;
     }
@@ -492,8 +553,14 @@ void DictationInsertionRouter::TriggerAiAssistantSend() {
 }
 
 bool DictationInsertionRouter::SendIfDictationEndedTheMessage(const std::string& text, bool enabled) {
-    if (!enabled || !EndsWithSentencePunctuation(text) || !LastInsertEndedTheText() || !IsFocusedTargetAiAssistant()) {
+    if (!enabled || !EndsWithSentencePunctuation(text)) {
         return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!lastInsertEndedTheText_ || !lastInsertWasForAiAssistant_) {
+            return false;
+        }
     }
     TriggerAiAssistantSend();
     return true;

@@ -76,21 +76,11 @@ using TicketFieldEditorCommitPolicyPure::InlineEditLoadedTruncated;
 using TicketFieldEditorCommitPolicyPure::ShouldCommitInlineFieldEdit;
 using TicketFieldEditorCommitPolicyPure::ShouldEndInlineEdit;
 
-// Compile-time: is this the mobile/touch build? On mobile an inline field edit commits only on
-// explicit submit (Enter / IME "Done"); focus-loss cancels with no PUT (WS4 item 16 stray-PUT fix,
-// see TicketFieldEditorCommitPolicyPure.h). The NDK toolchain auto-defines __ANDROID__; Source/Core
-// has no other mobile gate today.
-#if defined(__ANDROID__)
-constexpr bool kMobileInlineEditBuild = true;
-#else
-constexpr bool kMobileInlineEditBuild = false;
-#endif
-
 // P1.3 mobile interaction model (#1018 item 23): the cell-editor open gesture (long-press on the
 // touch build, click / double-click on desktop) lives in TouchCellEditGesture.h so all five cell
 // editors share one rule — the inline text cell here plus the SingleSelect / MultiSelect / Cascading
 // combos, and the Labels / DateTime editors in their own TUs. Pulled in unqualified for the call
-// sites below; desktop codegen stays byte-identical (kMobileTouchBuild is constexpr-false there).
+// sites below; desktop codegen stays byte-identical (TouchBuild() is constexpr-false there, outside UI-test builds).
 using SmatchetTouchEdit::ArmThenPopupCellGate;
 using SmatchetTouchEdit::ShouldOpenCellEditorOnGesture;
 
@@ -603,7 +593,7 @@ void ConcludeInlineEdit(const std::string& issueId, const TrackerField& field, S
         state.BulkValue = state.EditBuffer;
         state.ClearEditing();
     } else if (!end.LoadedTruncated && ShouldCommitInlineFieldEdit(end.ExplicitSubmit, end.Deactivated,
-                                                                   kMobileInlineEditBuild, end.ValueChanged)) {
+                                                                   SmatchetTouchEdit::TouchBuild(), end.ValueChanged)) {
         QueueEdit(issueId, field, {state.EditBuffer}, pendingEdits, originalValue);
         state.ClearEditing();
         state.PendingEditExit = end.ExitAfter;

@@ -7,8 +7,6 @@
 
 #include "SmatchetUiSession.h" // UiDrawSession + the global g_ui
 
-extern UiDrawSession g_ui;
-
 namespace {
 
 // Thin forwarder: every accessor returns the corresponding live g_ui field. Stateless, so the

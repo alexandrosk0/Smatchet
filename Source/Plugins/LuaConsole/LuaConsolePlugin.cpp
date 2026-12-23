@@ -592,6 +592,9 @@ void LuaConsolePlugin::DrawAutocompletePopup() {
         return;
     }
     acPopupWasOpen_ = true;
+    // ImGui acts on Esc at the start of a frame, before HandleAutocompleteKeys can claim it, and would move the focus
+    // out of the editor. Owned from the frame before, the key only closes this popup.
+    ImGui::SetKeyOwner(ImGuiKey_Escape, ImGui::GetID("##lua_ac_escape"));
     int accepted = -1;
     if (acRows_.empty()) {
         ImGui::TextDisabled("(no matches)");

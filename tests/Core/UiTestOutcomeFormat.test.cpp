@@ -10,8 +10,12 @@
 #include <string>
 #include <vector>
 
+using smatchet::cmd::ClassifyUiTestSkip;
 using smatchet::cmd::FormatUiTestOutcome;
+using smatchet::cmd::IsHollowUiTestRun;
 using smatchet::cmd::UiTestOutcomeRow;
+using smatchet::cmd::UiTestSkip;
+using smatchet::cmd::UiTestSkipCounts;
 
 namespace {
 bool Contains(const std::string& haystack, const std::string& needle) {
@@ -61,4 +65,42 @@ TEST_CASE("FormatUiTestOutcome -- counts say failure but no rows -> defensive no
     CHECK(Contains(out, "failed=2"));
     CHECK(Contains(out, "[ui_test] failure reported by counts but no Error-status test found"));
     CHECK(Contains(out, "[ui_test] Tests Result: Errors (1/3 passed)"));
+}
+
+TEST_CASE("ClassifyUiTestSkip -- a SKIP line is a skip, by reason") {
+    CHECK(ClassifyUiTestSkip(nullptr) == UiTestSkip::None);
+    CHECK(ClassifyUiTestSkip("") == UiTestSkip::None);
+    CHECK(ClassifyUiTestSkip("[00012] -- clicked Save\n") == UiTestSkip::None);
+    CHECK(ClassifyUiTestSkip("[00012] -- SKIP: SMATCHET_TEST_JIRA_BACKEND_FIXTURE not set\n") == UiTestSkip::Unmet);
+    CHECK(ClassifyUiTestSkip("[00012] -- SKIP: render/timing-dependent under headless software GL (see "
+                             "ui_test_skip.h)\n") == UiTestSkip::SoftwareGl);
+    // The carve-out text on a later line does not excuse an earlier unmet skip.
+    CHECK(ClassifyUiTestSkip("[1] SKIP: app not booted\n[2] note: headless software GL\n") == UiTestSkip::Unmet);
+}
+
+TEST_CASE("IsHollowUiTestRun -- only a run whose every pass was a skip is hollow") {
+    UiTestSkipCounts skips;
+    CHECK_FALSE(IsHollowUiTestRun(0, 0, skips));
+    CHECK_FALSE(IsHollowUiTestRun(3, 3, skips));
+
+    skips.Add(UiTestSkip::Unmet);
+    skips.Add(UiTestSkip::None);
+    CHECK(skips.Total() == 1);
+    CHECK_FALSE(IsHollowUiTestRun(2, 2, skips)); // one case ran
+    CHECK(IsHollowUiTestRun(1, 1, skips));
+    CHECK_FALSE(IsHollowUiTestRun(2, 1, skips)); // already red
+
+    skips.Add(UiTestSkip::SoftwareGl);
+    CHECK(IsHollowUiTestRun(2, 2, skips)); // mixed, but nothing ran
+
+    UiTestSkipCounts carveOut;
+    carveOut.Add(UiTestSkip::SoftwareGl);
+    CHECK_FALSE(IsHollowUiTestRun(1, 1, carveOut)); // expected under software GL
+}
+
+TEST_CASE("FormatUiTestOutcome -- skipped cases are named next to the pass count") {
+    CHECK(Contains(FormatUiTestOutcome(5, 5, "X", true, {}, 2), "[ui_test] skipped: 2 of 5 (counted as passed)"));
+    // A run failed for being hollow does not call its skips passed.
+    CHECK(Contains(FormatUiTestOutcome(2, 0, "X", true, {}, 2), "[ui_test] skipped: 2 of 2\n"));
+    CHECK_FALSE(Contains(FormatUiTestOutcome(5, 5, "X", true, {}, 0), "skipped"));
 }

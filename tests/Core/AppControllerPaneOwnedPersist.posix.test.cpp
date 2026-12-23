@@ -19,6 +19,8 @@
 #include "Persistence/ISyncCache.h"
 #include "Persistence/LocalCacheStatusPure.h"
 #include "Sync/PaneOwnedIdsPayloadPure.h"
+#include "Ui/SmatchetGridPaneWindows.h"
+#include "Ui/SmatchetUiSession.h"
 
 #include <SQLiteCpp/SQLiteCpp.h>
 
@@ -32,6 +34,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -673,6 +676,81 @@ TEST_CASE("pane-owned persistence: a pane seeded on a recycled id drops the clos
     bool present = false;
     CHECK(Owned(app, key, "pane-2", present) == Ids({"LG-7"}));
     CHECK(present);
+}
+
+// The "+" caret and pane.add (#2733): the pane-creation chokepoint itself, with no link gesture and no seeded ids.
+TEST_CASE("pane-owned persistence: a pane added on a recycled id does not start with the closed pane's rows (#2733)") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    smatchet_tests::ScopedFakeNetworkReset network;
+    TempDb db;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Jira";
+    cfg.Domain = "added-pane.example.atlassian.net";
+    cfg.Email = "added-pane@example.invalid";
+    const std::string key = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    REQUIRE_FALSE(key.empty());
+    {
+        LocalCacheManager seed(db.Path);
+        seed.SaveTickets(key, {Row("OLD-1"), Row("OLD-2")});
+    }
+    AppController app;
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    app.SetBackendFactory(std::unique_ptr<ITrackerBackendFactory>(new OfflineAwareBackendFactory()));
+    smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
+
+    // pane-2 shows its two rows offline.
+    app.ErasePaneOwnedTicketIds("pane-2");
+    app.SeedNewPaneOwnedTicketIds("pane-2", cfg, "Jira", {"OLD-1", "OLD-2"});
+    REQUIRE(app.EnsurePaneContextLive("pane-2", "Jira") != nullptr);
+    app.EnsurePaneLiveSyncStarted("pane-2", cfg, std::string());
+    REQUIRE(PumpUntil(app, [&]() {
+        app.TickAllContexts();
+        return PaneRowIds(app, "pane-2") == Ids({"OLD-1", "OLD-2"});
+    }));
+
+    // The failed session settles, then the pane records a kick, so the latch below is not a race with that session.
+    const auto settle = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    (void)PumpUntil(app, [&]() {
+        app.TickAllContexts();
+        return std::chrono::steady_clock::now() > settle;
+    });
+    app.RecordPaneSyncKick("pane-2", "closed pane query");
+    REQUIRE(app.IsPaneSyncLive("pane-2"));
+
+    const std::unique_ptr<UiDrawSession> session = std::make_unique<UiDrawSession>();
+    UiDrawSession& d = *session;
+    d.cfg = cfg;
+    d.gridPanes.assign(2, GridPane());
+    d.gridPanes[0].id = "main";
+    d.gridPanes[1].id = "pane-2";
+    for (GridPane& pane : d.gridPanes) {
+        pane.backendKey = "Jira";
+        pane.viewId = "view-a";
+    }
+    d.focusedPaneId = "main";
+    std::unordered_map<std::string, ViewWorkspaceState> buckets;
+    ViewDefinition viewA;
+    viewA.Id = "view-a";
+    ViewDefinition viewB;
+    viewB.Id = "view-b";
+    buckets["Jira"].Views = {viewA, viewB};
+
+    // The tab is closed, then a new one is opened on another view: it gets the same id.
+    d.gridPanes[1].open = false;
+    REQUIRE(SmatchetGridPaneWindows::ApplyPaneAddAndCloseRequests(app, d, buckets));
+    REQUIRE(d.gridPanes.size() == 1u);
+    d.paneAddRequest.sourceId = "main";
+    d.paneAddRequest.targetViewId = "view-b";
+    REQUIRE(SmatchetGridPaneWindows::ApplyPaneAddAndCloseRequests(app, d, buckets));
+    REQUIRE(d.lastPaneAddCreatedId == "pane-2");
+    REQUIRE(d.gridPanes.back().viewId == "view-b");
+
+    CHECK(PaneRowIds(app, "pane-2").empty());  // the closed pane's rows are gone before the new pane first draws
+    CHECK_FALSE(app.IsPaneSyncLive("pane-2")); // and its own sync kick is armed
+    CHECK(app.GetPaneLastSyncedJql("pane-2").empty());
+    bool present = false;
+    CHECK(Owned(app, key, "pane-2", present).empty());
+    CHECK_FALSE(present); // no history: neither the closed pane's ids nor its tombstone
 }
 
 // The closed pane had synced cleanly on another site. The new pane's focus-switch sync then swaps the backend (the

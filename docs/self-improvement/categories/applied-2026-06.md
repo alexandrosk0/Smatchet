@@ -108,6 +108,51 @@
   Status: applied (2026-10-04; was: applied (2026-07-12 — `tests/ui/mobile_view_quick_switcher.test.cpp` adds two bucket-E cases driving the real band via `--spawn` (authored + verified locally, since the harness boots fine on a real GPU — the "blocked on the CI Mesa lane" premise only ever applied to CI's llvmpipe): **case 3** the band's `+##MobileNewView` button exists on the Grid page and is absent on a non-Grid page (the `gridPage` gate); **case 1** a clean (non-dirty) tab tap resolves without raising the shell-level discard modal. Registered in `ui_tests_registry.cpp` → auto-runs under CI's `ui_test.run --all`. **Case 2** (dirty tab tap latches `viewsShowDiscardConfirm`) is NOT re-driven: `d.viewsDirty` is recomputed to false each frame by the grid draw path unless a real edit is pending, so a synthetic flag can't reach the band's `viewsRequestActivate`; the dirty → shell-level-modal end-behavior is already covered deterministically by `mobile_views_confirm_modal.test.cpp` (#1117).))
   Last-reviewed: 2026-10-04
 
+# Bucket-E: mobile touch cell-editor long-press / commit / discard matrix
+
+**Category**: test · **Priority**: P2 · **Raised**: 2026-06-23 · **Slice**: P1.3 (mobile-app-fuller-integration)
+
+## What
+
+The P1.3 touch cell editors (long-press open + arm-then-popup + explicit-commit policy) were
+emulator-verified by hand for two discard paths only (inline-text `Escape`, SingleSelect combo tap-away).
+The full behavioural matrix is still manual:
+
+- **Open gesture** — long-press past `kCellLongPressOpenSeconds` opens/arms each of the five editors
+  (inline text, SingleSelect, MultiSelect, Cascading, Labels) + the DateTime modal; a quick tap does **not**
+  open (it selects/scrolls).
+- **Commit** — Save / Apply on each editor issues exactly one queued field-edit (and the no-op-PUT
+  suppression via `valueChanged` fires when the value is unchanged).
+- **Discard** — Cancel / Back / tap-away on each editor issues **zero** queued edit (the stray-PUT proof,
+  extended to all four non-text editors + DateTime).
+- **DateTime centering** — the modal opens phone-centered (`SetNextWindowPos(displayCenter)`) on the touch
+  build vs `MousePos` on desktop.
+
+## Why automate
+
+Hand-verifying five editors × {open, commit, discard} per slice is slow and non-deterministic (IME timing,
+screenshot scaling). The pure seams (`ShouldOpenCellEditorByLongPress`, `ShouldCommitTouchPopupEdit`,
+`ShouldCloseTouchPopupEdit`) are already unit-tested; the gap is the **ImGui glue** that wires them —
+which the doctest rig refuses (ImGui surface). That is exactly bucket-E (ImGui Test Engine) territory.
+
+## Action plan
+
+Write an ImGui Test Engine case that drives each editor via simulated long-press + click:
+1. arm + open each editor, assert the popup/modal id is open;
+2. Apply → assert one `QueueFieldEdit` with the canonical value; unchanged-value Apply → assert none
+   (no-op suppression);
+3. Cancel / Back / tap-away → assert zero `QueueFieldEdit`;
+4. assert the DateTime modal pos == display center on the `kMobileTouchBuild` path.
+
+## Blocker
+
+Bucket-E mobile coverage is **CI-blocked today**: the Mesa-GL bucket-C/E lanes can't boot the CI exe
+(AGENTS.md § Merge gates — `Bucket-` dropped from the gate 2026-06-15). Land the case so it runs locally +
+is ready when the lane is restored. Shares the blocker with the P1.2 view-switcher bucket-E entry
+(`2026-06-23-mobile-view-switcher-bucket-e.md`).
+
+Applied 2026-12-22. Group `TouchCellEditor` in `tests/ui/duration_inline_edit_commit.test.cpp` runs all six editors through `RenderFieldCell` with the touch rules on (a switch compiled only into UI-test builds): long-press opens, tap, double tap and drag do not; saving queues exactly one edit; Back, a tap elsewhere and Cancel queue none; the date picker opens centered. Saving an unchanged text or date queues nothing. The pickers (single and multi select, cascading, labels) do queue the value again when the current one is picked, on desktop too; only status guards against it. That is existing behaviour and was left as it is.
+
 - 2026-06-21 · build-doctor (self-improvement merge-tooling run) · [process] · P2 — armed / autonomous merges must route through `agents/scripts/core/safe-merge.sh`, never a bare `gh pr merge --squash --auto` / direct REST `PUT .../merge`
   Details: A bare `gh pr merge --squash --auto` waits only on GitHub-*required* check contexts. The CodeRabbit, user-comment, and conversation-resolution gates are NOT GitHub-required, so bare `--auto` is wrong in BOTH timing directions: (1) it can COMPLETE the merge BEFORE CodeRabbit even posts its async review — merging past a real CR finding (the #1332 merge-beats-review race class, on the non-admin path); and (2) it WEDGES forever on a stuck CR-findings / `require_conversation_resolution` BLOCKED state — it neither merges nor explains why. `safe-merge.sh` runs the FULL merge-gates poll (CR + user-comment + conversation) before arming `--auto` ONLY on `GATES_PASSED`, and refuses on any block-allowlist RED lacking its named `*-out-of-band` override label; `scripts/dev/pr-blocked-why.sh <pr>` names the precise blocker for the wedge case. The rule existed implicitly (the wrappers shipped) but the race+wedge rationale was not captured as an explicit dogfood rule in the ship-loop / merge-gate docs.
   Concrete next action: codified — added the explicit "armed/autonomous merges MUST go through safe-merge.sh" dogfood rule (`dogfood-safe-merge`) with the race+wedge rationale to `docs/agent-rules/ship-loops.md` (§ Autonomous ship-loop default, do-not-pause item 3) AND `docs/agent-rules/merge-gates.md` (§ Sanctioned non-admin merge path). `safe-admin-merge.sh` remains the narrow stale-BLOCKED carve-out.
@@ -1289,6 +1334,14 @@
   Status: applied (2026-06-21 P3 sweep — shipped #1529)
   Last-reviewed: 2026-06-21
 
+- 2026-06-13 · build-doctor · [test] · P2 — booted-Android-emulator lane deferred for the #1122 texture-guard class (headless gate shipped)
+  Details: Issue #1133 shipped the headless `mobile-texture-guard` Mesa-GL smoke gate (advisory job `mobile-texture-guard-smoke` in `build-and-test.yml`), which covers the SHARED ImTextureData state-machine crash class via the promoted `GuardImGuiDynamicTextures` + the compile-gated `SmatchetTextureFaultInjector`. The fault hooks were left wired into `Source/Mobile/Android/android_main.cpp` precisely so a future emulator lane reuses the same injector. NOT covered: a bug that manifests ONLY through the real Android EGL surface lifecycle (not the shared texture state machine) would escape the headless gate. A booted KVM-accelerated emulator driving `am broadcast` rotation against a real APK is the follow-up — blocked on a hardware-accelerated mobile CI runner (none exists today).
+  Concrete next action: when a KVM/HAXM-accelerated runner is available, add an emulator job that installs the debug APK, forces CONFIG_CHANGED via `am broadcast`/rotation, and drives the SAME `SMATCHET_ENABLE_TEXTURE_FAULT_INJECTION` hooks already present in `android_main.cpp`; assert no SIGABRT + the guard recovery log via logcat. Plan: `docs/plans/shipped/mobile-ci-smoke-gate.md` § Out of scope.
+  Re-scoped 2026-10-04 (backlog-sweep-2026-10): the premise is out of date: a KVM emulator lane exists (.github/workflows/mobile-emulator-smoke.yml boots the APK on an x86_64 emulator and asserts first frame), and the fault-injector hooks are no longer called from android_main.cpp (only GuardImGuiDynamicTextures is). The residual is a rotation / CONFIG_CHANGED leg in .github/scripts/mobile-emulator-smoke.sh, validatable only on that live CI lane.
+  Applied 2026-12-23. `.github/scripts/mobile-emulator-smoke.sh` now turns the emulator to landscape and back after the first frame. It waits until the system server reports each turn for the app's activity, then requires the same process to still be running. `tests/bats/mobile_emulator_smoke.bats` runs the script against a stub `adb` and shows that a crash, a restart under a new pid, and a turn the app never receives each fail. The fault injector stays out: it is a separate build flag, and the headless texture-guard lane covers it.
+  Status: applied (2026-12-23)
+  Last-reviewed: 2026-12-23
+
 - 2026-06-12 · orchestrator (fast-lane-docs) · [tooling] · P2 — docs-only PRs sat in the merge-watcher's CR-NONE grace for the full code-diff window (~10 cycles ≈ 10 min) even though CodeRabbit's "Review skipped" is terminal on a docs-only diff — pure dead wait, the real source of docs-PR merge-latency variance (`merge-watcher-pure-docs-cr-none-grace`)
   Details: arrived as a plan ("Fast-lane docs merge") proposing a new `fast-lane-docs.yml` workflow + `docs-fast-lane` label + a classic `SMATCHET_ADMIN_PAT` admin-bypass secret, premised on docs PRs triggering "the full CI suite — 13+ minutes, 6 required checks". Triple-check against develop **falsified that premise**: docs-class diffs already skip the heavy Windows/MSVC builds via the Pattern-C `changes` detect job (a skipped required job counts as success), and all 6 required checks report green in ≤91 s. The measured 0 → 6 min → 88 min latency variance was 100 % the watcher re-counting `MERGE_WATCH_CR_NONE_GRACE_CYCLES` (default 10) across real poll cycles — applied uniformly even to pure-docs PRs where CR's skip is terminal (no inline review is ever coming). The plan's admin-PAT + CR-skip hole + guard bug were all avoidable.
   Resolution: **applied — `ac00ed43`** (feat/fast-lane-docs). Root-cause fix in `agents/scripts/core/merge-watcher.py`: new `MERGE_WATCH_CR_NONE_GRACE_CYCLES_PURE_DOCS` knob (default 1, floored at 1) selected in `maybe_pass_cr_none_grace` when `_pr_diff_is_pure_docs(pr, clone)` is true — every changed path matches `is-pure-docs-diff.sh`'s allow-list (`docs/`, `backlog/`, `agents/scripts/`, any `*.md`, mirrored in `_PURE_DOCS_ALLOW`), queried via `gh pr view --json files`, fail-safe to the full code window on any gh error. Shrinks the watcher's WAIT only — does **not** bypass CR or branch protection (the required `CR finding gate` status check still gates the squash); complements merge-gates.sh's `crReviewSkipped` immediate-pass by covering the interval before CR posts its terminal `Review skipped` description. A `[pure-docs]`/`[code]` tag on the grace-action line keeps it observable. Tests: 5 new bats cases in `tests/bats/merge_watcher.bats` (threshold/floor, allow-list parity with is-pure-docs-diff.sh, detector all-docs/mixed/gh-down, fast-pass at threshold 1, code-diff still waits the full window). Doc: watcher counterpart documented in `docs/agent-rules/merge-gates.md` beside `MERGE_GATES_CR_GRACE_POLLS`. Net effect: pure-docs PR merges in ~1 poll once required checks are green, without the plan's admin-PAT / CR-skip / guard flaws. Two pre-existing `handle_pass` bats failures (PATH `gh`-stub, Windows-only) confirmed unrelated (identical on the committed tree). Cross-ref: PR #976 (motivating docs-only stall), merge-gates.md line 16 (`crReviewSkipped`).
@@ -2129,3 +2182,10 @@
   Concrete next action: take ONE `TrackerConfig` snapshot at turn start, thread it through `RefreshProviderForTurn`/`ResolveModelAndEffort`/`BuildChatPayload` (helpers already take params — now cheap).
   Status: applied (2026-06-20 roadmap campaign — shipped #1515)
   Last-reviewed: 2026-06-20
+
+- 2026-06-11 · code-review · [test] · P2 — no bucket-E coverage for the Views-editor field-selection lifecycle (the #views-field-uncheck bug class)
+  Details: The #1143 fix is pinned by a pure serialize round-trip test, but the lifecycle that CARRIED the bug — seed-on-activate, reseed-on-view-switch, toggle-a-field-in-a->1023-byte-catalog → switch view → switch back → checkbox still checked, and clear-all → Apply persists empty Fields — has no automated coverage (it needed a live interactive repro to find). A bucket-E ImGui Test Engine flow (or a scenario asserting `view.Fields` membership after a toggle+frame advance) would make this class auto-reproducible and guard the set-authority invariant.
+  Concrete next action: wire a bucket-E case (`test-authoring` skill): open Views dashboard, mock a near-full field catalog, toggle a late-sorting field, advance frames, assert the checkbox + the persisted set retain it; plus a view-switch non-leak assertion.
+  Update 2026-07-12 (bucket-E authored locally): `tests/ui/views_field_selection.test.cpp` covers the reseed/set-authority half via `g_ui` alone — `ReseedDropsStaleAndRestoresViewFields` renders the mobile Views drawer (`drawMobileDrawerViews`, the reseed render path reachable through a single `mobileDrawerOpen` flag, same `d.editingViewId != activeView->Id` guard the desktop dashboard uses), captures the seeded `selectedFieldSet`, then pollutes it with a stale marker + forces a reseed (`editingViewId` off the active id) and asserts `LoadBuffersFromView` CLEARS the marker and restores `selectedFieldSet` to EXACTLY the view's Fields (the #views-field-uncheck locus — the buffer is re-derived from the authoritative view, never a leaked stale entry). Verified locally: `ui_test.run --name=ViewsFieldSelection --spawn` → 1/1. RESIDUAL: the full toggle → **Apply-persist** (`ViewState.UpdateActive` via the "Apply & Sync" button) → switch → switch-back round-trip is NOT driven — it needs the editor's Apply UI flow + distinct-Fields seeding (no ViewState write accessor from a test); the reseed/clear invariant that carried the bug is now guarded.
+  Status: applied 2026-12-22. `GridSpreadsheet/ViewsEditor_FieldTicksSurviveSwitch` (`tests/ui/views_editor_header.test.cpp`) ticks the last field of the catalog, applies, switches view and back, answers the unsaved-changes question both ways, clears every field, and checks the views file each time it was saved. The 1023-byte buffer the bug came from no longer exists: the ticks are read from the draft's columns.
+  Last-reviewed: 2026-12-22
