@@ -416,7 +416,7 @@ void OpenTrackerUserProfileForP4User(const AppController& app, const std::string
                     }
                 }
             }
-            appMut.PostToMainThread([&appMut, capturedUser, generation, lookup]() {
+            appMut.PostCompletionToMainThread([&appMut, capturedUser, generation, lookup]() {
                 if (!HasLiveStateInstance() || State().profileLookupGeneration != generation) {
                     return;
                 }
@@ -458,7 +458,7 @@ void PrepareAssignModal(const AppController& app, const AnnotateRow& row, const 
     try {
         appMut.LaunchBackgroundTask([&appMut, pu, generation]() {
             const P4UserSearch search = SearchTrackerForP4User(appMut, pu);
-            appMut.PostToMainThread([&appMut, pu, generation, search]() {
+            appMut.PostCompletionToMainThread([&appMut, pu, generation, search]() {
                 if (!HasLiveStateInstance() || State().assignLookupGeneration != generation) {
                     return;
                 }

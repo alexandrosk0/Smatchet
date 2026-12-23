@@ -5,6 +5,7 @@
 #include <doctest/doctest.h>
 
 #include "Commands/Command.h"
+#include "Commands/CommandLabelCache.h"
 #include "Commands/CommandRegistry.h"
 
 #include <nlohmann/json.hpp>
@@ -16,6 +17,7 @@
 
 using smatchet::cmd::Command;
 using smatchet::cmd::CommandContext;
+using smatchet::cmd::CommandLabelCache;
 using smatchet::cmd::CommandRegistry;
 using smatchet::cmd::CommandResult;
 
@@ -79,4 +81,60 @@ TEST_CASE("CommandRegistry: FindLocked races Register safely and its pointers st
     const Command* last = reg.FindLocked("test.concurrent.499");
     REQUIRE(last != nullptr);
     CHECK(last->Summary == "concurrent 499");
+}
+
+TEST_CASE("CommandRegistry: the revision changes with every Register and is never shared by two registries") {
+    CommandRegistry first;
+    CommandRegistry second;
+    CHECK(first.Revision() != 0);
+    CHECK(first.Revision() != second.Revision());
+
+    const auto before = first.Revision();
+    first.Register(MakeCommand("test.a", "a"));
+    const auto after = first.Revision();
+    CHECK(after != before);
+    CHECK(after != second.Revision());
+
+    (void)first.FindLocked("test.a");
+    CHECK_THROWS(first.Register(MakeCommand("test.a", "again")));
+    CHECK(first.Revision() == after); // a lookup and a rejected Register change nothing
+}
+
+TEST_CASE("CommandLabelCache: labels follow the registry they are asked for") {
+    CommandRegistry reg;
+    reg.Register(MakeCommand("test.known", "Known command"));
+    reg.Register(MakeCommand("test.blank", ""));
+    CommandLabelCache labels;
+    const std::string* const cached = &labels.Label(reg, "test.known");
+    CHECK(*cached == "Known command");
+    CHECK(&labels.Label(reg, "test.known") == cached); // the reference stays valid across a repeat
+    CHECK(labels.Label(reg, "test.blank") == "test.blank");
+    CHECK(labels.Label(reg, "test.later") == "test.later");
+
+    // A command registered after its id was first drawn replaces the cached fallback.
+    reg.Register(MakeCommand("test.later", "Later command"));
+    CHECK(labels.Label(reg, "test.later") == "Later command");
+
+    CommandRegistry other;
+    other.Register(MakeCommand("test.known", "Other command"));
+    CHECK(labels.Label(other, "test.known") == "Other command");
+    CHECK(labels.Label(reg, "test.known") == "Known command");
+}
+
+TEST_CASE("CommandLabelCache: a reader never misses a command registered on another thread") {
+    CommandRegistry reg;
+    CommandLabelCache labels;
+    CHECK(labels.Label(reg, "test.concurrent.199") == "test.concurrent.199");
+    std::atomic<bool> done(false);
+    std::thread writer([&reg, &done] {
+        for (int i = 0; i < 200; ++i) {
+            reg.Register(MakeCommand("test.concurrent." + std::to_string(i), "label " + std::to_string(i)));
+        }
+        done.store(true, std::memory_order_release);
+    });
+    while (!done.load(std::memory_order_acquire)) {
+        (void)labels.Label(reg, "test.concurrent.199");
+    }
+    writer.join();
+    CHECK(labels.Label(reg, "test.concurrent.199") == "label 199");
 }

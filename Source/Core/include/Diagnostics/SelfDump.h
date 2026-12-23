@@ -9,7 +9,7 @@
 //
 // The crash pipeline only fires on a crash, so a process that WEDGES without crashing
 // produced no evidence at all. A minidump carries every thread's stack, and
-// agents/scripts/core/dump-triage.sh already reads one.
+// agent-layer/agents/scripts/core/dump-triage.sh already reads one.
 //
 // Same split as CrashSink: Source/Core holds the platform-free surface, the OS writer
 // lives in Source/Standalone where dbghelp is already linked. Keeping Win32 out of
