@@ -214,6 +214,8 @@ After cleanup, gate the change against the checked-in baseline registry. This is
 # Run a fresh snapshot through the canonical driver (harness-agnostic).
 # Capture the result-path on stdout's last line so the diff command can
 # reference it without a literal <timestamp> placeholder.
+# It measures on a throwaway profile; SMATCHET_UI_TEST_HOME=<dir> picks another: give it a
+# copy, because the run writes to it.
 FRESH_JSON="$(bash scripts/dev/perf-run.sh <scenario-id> | tail -n1)"
 
 # Diff against the checked-in baseline.
