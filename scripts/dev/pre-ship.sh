@@ -402,7 +402,12 @@ preship_ita_untracked() {
 # pass there would move the very diff it is fingerprinting.
 if [ "$print_fingerprint" -eq 1 ]; then
     preship_ita_untracked quiet
-    ra_fingerprint branch "$base_ref"
+    fp="$(ra_fingerprint branch "$base_ref")"
+    printf '%s\n' "$fp"
+    # Stamping the hash of nothing would attest to a review of nothing.
+    if [ "$fp" = "$(printf '' | sha256sum | cut -d' ' -f1)" ]; then
+        echo "pre-ship: WARN — the diff holds nothing this fingerprint covers; a review stamped with it attests to nothing." >&2
+    fi
     exit 0
 fi
 
@@ -721,7 +726,27 @@ pre-ship: FAIL — the code-review artifact is stale (.review-findings.json).
 EOF
         return 1
     fi
-    return 0
+    preship_require_full_criteria
+}
+
+# preship_require_full_criteria — rc 1 when the reviewer recorded that it skipped some of its
+# own read-first criteria: a fresh stamp on a partial review is not a gate review. An artifact
+# without the field is a WARN, and a layer pin older than the reader skips the check.
+preship_require_full_criteria() {
+    local skipped
+    declare -F ra_findings_criteria_skipped >/dev/null || return 0
+    if ! skipped="$(ra_findings_criteria_skipped)"; then
+        echo "pre-ship: WARN — .review-findings.json has no criteria_skipped list, so a partial review cannot be told from a full one." >&2
+        return 0
+    fi
+    [ -n "$skipped" ] || return 0
+    {
+        echo "pre-ship: FAIL — the code review skipped criteria it must read first:"
+        printf '%s\n' "$skipped" | sed 's/^/    - /'
+        echo "  Have the reviewer read them, finish the review and re-write .review-findings.json."
+        echo "  (Emergency bypass: SMATCHET_SKIP_REVIEW_GATE=1 — logged, discouraged.)"
+    } >&2
+    return 1
 }
 
 if [ "$ack_review" -eq 1 ]; then
