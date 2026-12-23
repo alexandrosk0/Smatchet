@@ -179,7 +179,7 @@ int DisplayIndex(const char* title) {
 // visibility flag and re-arm the focus request every frame until the tab
 // activates (an inactive dock tab's Begin() returns false, so the window never
 // becomes live). Returns false if it never came up.
-bool OpenWindow(ImGuiTestContext* ctx, bool UiDrawSession::*openFlag, bool UiDrawSession::*focusFlag,
+bool OpenWindow(ImGuiTestContext* ctx, bool UiDrawSession::* openFlag, bool UiDrawSession::* focusFlag,
                 const char* title) {
     g_ui.*openFlag = true;
     return YieldUntil(ctx, [&] {
@@ -857,8 +857,8 @@ void RegisterSplitterDragAfterMinimizeKeepsDocking(ImGuiTestEngine* engine) {
 // The MCP Server and Scripting windows re-arm their redock while they float, so undocking one from the
 // bottom panel lasts only until the mouse is released.
 #if defined(SMATCHET_WITH_MCP) || defined(SMATCHET_WITH_LUA_AUTOMATION)
-void CheckFloatedWindowReturnsToBottomPanel(ImGuiTestContext* ctx, bool UiDrawSession::*openFlag,
-                                            bool UiDrawSession::*focusFlag, const char* title, const char* layoutKey) {
+void CheckFloatedWindowReturnsToBottomPanel(ImGuiTestContext* ctx, bool UiDrawSession::* openFlag,
+                                            bool UiDrawSession::* focusFlag, const char* title, const char* layoutKey) {
     const bool wasOpen = g_ui.*openFlag;
     const bool opened = OpenWindow(ctx, openFlag, focusFlag, title);
     IM_CHECK_NO_RET(opened);
