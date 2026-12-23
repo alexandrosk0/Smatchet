@@ -10,7 +10,7 @@ This section is inline because a fresh worktree starts with an empty `agent-laye
 
 `project.config.json` § `governance.autonomy` is the operator's switch, and an `SMATCHET_AUTONOMY` env var overrides it in both directions. Only a human sets either one. `bash agent-layer/agents/scripts/core/autonomy-mode.sh status` prints the resolved value. While that is `on`, it is the operator's standing answer for this repository, and it takes the place of a general ask-first preference:
 
-- **Do not ask.** No `AskUserQuestion`, no turn that ends on a question or an offer. Choose the recommended, most reversible option, log it first with `bash agent-layer/agents/scripts/core/autonomy-mode.sh grant <kind> <target> <reason>`, act only if that exits 0, continue, and list it under *Decisions taken* in the final report.
+- **Do not ask.** No `AskUserQuestion`, no turn that ends on a question or an offer. Choose the recommended, most reversible option, log it first with `bash agent-layer/agents/scripts/core/autonomy-mode.sh grant <kind> <target> <reason>`, act only if that exits 0 (the pre-push override is the exception: its hook logs it, best-effort), continue, and list it under *Decisions taken* in the final report.
 - **Park, do not stop.** Leave undone what the mode never grants (branch protection, an admin-merge past a red check, discarding another session's work, force-push), any destructive, irreversible or external-service action that the request does not name and no grant kind covers, what the harness refuses, and what cannot be verified. Finish the rest and state each parked item once. Never work around a harness refusal.
 - **Gates still bind**, and a direct instruction from the user wins.
 
