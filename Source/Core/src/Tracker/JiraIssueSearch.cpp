@@ -14,6 +14,7 @@
 #include "Tracker/JiraErrorMessagePure.h"
 #include "Json/BoundedJsonParse.h"
 #include "Logger.h"
+#include "Tracker/StreamedFetchCollect.h"
 #include "StringUtil.h"
 
 #include <algorithm>
@@ -465,31 +466,6 @@ JiraRunSearchPageLoop(const std::string& baseSearchUrl, const cpr::Header& heade
 
 } // namespace
 
-// SMATCHET_DEVIATION(rule=duplication; reason=collect-all-batches FetchIssues wrapper twin of Plane; debt 2026-10-03-fetch-issues-collect-wrapper; owner=tracker; revisit=2027-07-31)
-std::vector<CachedTicket> JiraClient::FetchIssues(bool* outFullSyncCompleted, const TrackerConfig* configOverride,
-                                                  const ViewsStore* viewsOverride, std::string* outFetchError,
-                                                  std::string* outWarning, TrackerError* outFetchErrorStructured) {
-    std::vector<CachedTicket> results;
-    auto onBatch = [&](std::vector<CachedTicket>&& batch) {
-        results.insert(results.end(), std::make_move_iterator(batch.begin()), std::make_move_iterator(batch.end()));
-    };
-    auto shouldCancel = []() { return false; };
-    TrackerIssueFetchSummary summary = FetchIssuesStreamed(onBatch, shouldCancel, configOverride, viewsOverride);
-    if (outFullSyncCompleted) {
-        *outFullSyncCompleted = summary.FullSyncCompleted;
-    }
-    if (outFetchError) {
-        *outFetchError = summary.FetchError;
-    }
-    if (outFetchErrorStructured) {
-        *outFetchErrorStructured = summary.Error;
-    }
-    if (outWarning) {
-        *outWarning = summary.Warning;
-    }
-    return results;
-}
-
 TrackerIssueFetchSummary JiraClient::FetchIssuesStreamed(const BatchCallback& onBatch,
                                                          const CancelCallback& shouldCancel,
                                                          const TrackerConfig* configOverride,
@@ -837,16 +813,13 @@ JiraClient::FetchIssuesChangedSince(const TrackerConfig& cfg, const ViewsStore& 
         return JiraFetchIssueCommentsPages(base, headers, issueKey, outComments);
     };
 
-    // SMATCHET_DEVIATION(rule=duplication; reason=collect-all-batches change probe twin of Plane; debt 2026-10-03-fetch-issues-collect-wrapper; owner=tracker-backend; revisit=2027-07-31)
-    std::vector<CachedTicket> results;
-    auto onBatch = [&](std::vector<CachedTicket>&& batch) {
-        results.insert(results.end(), std::make_move_iterator(batch.begin()), std::make_move_iterator(batch.end()));
-    };
-    auto shouldCancel = []() { return false; };
     TrackerIssueFetchSummary summary;
-    const JiraPageLoopResult loop =
-        JiraRunSearchPageLoop(baseSearchUrl, headers, selectedFields, fetchIssueComments, onBatch, shouldCancel,
-                              summary, smatchet::search_guards::ProbeCaps());
+    JiraPageLoopResult loop;
+    std::vector<CachedTicket> results =
+        smatchet::tracker::CollectStreamedTickets([&](const BatchCallback& onBatch, const CancelCallback& neverCancel) {
+            loop = JiraRunSearchPageLoop(baseSearchUrl, headers, selectedFields, fetchIssueComments, onBatch,
+                                         neverCancel, summary, smatchet::search_guards::ProbeCaps());
+        });
 
     if (!summary.FetchError.empty()) {
         return FetchResult::Err(summary.Error.Kind != TrackerErrorKind::None ? summary.Error
@@ -1076,7 +1049,6 @@ Result<bool, TrackerError> JiraClient::ProbeIssueExists(const TrackerConfig& cfg
         return ProbeResult::Err(TrackerErrorInvalidRequest("ProbeIssueExists: empty issue key"));
     }
 
-    // SMATCHET_DEVIATION(rule=duplication; reason=Jira endpoint prologue (auth, key guard, url, GET) shared with FetchIssueEditMeta; the shared tracker GET helper is debt 2026-09-30-tracker-get-parse-error-handling-helper; owner=tracker-backend; revisit=2027-04-30)
     const std::string base = NormalizeBaseUrl(cfg.Domain);
     const cpr::Header headers = BuildTrackerHeaders(cfg);
     const std::string url = base + "/rest/api/3/issue/" + UrlEncode(issueKey) + "?fields=*none";
