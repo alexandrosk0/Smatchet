@@ -241,6 +241,43 @@ void RegisterToolbarListKeys(ImGuiTestEngine* engine) {
         YieldUntil(ctx, [&] { return Tips(h) == "AC"; }, 20);
         IM_CHECK_STR_EQ(Tips(h).c_str(), "AC");
 
+        // Undo delete puts the row back where it was and selects it, once.
+        ctx->ItemClick("Undo delete");
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ(Tips(h).c_str(), "ABC");
+        IM_CHECK_EQ(h.toolbar.EditorSelectedForTest(), 1);
+        IM_CHECK(!ctx->ItemExists("Undo delete"));
+
+        // A new button goes in after the selected one, not at the end.
+        ctx->ItemClick("Add separator");
+        ctx->Yield(2);
+        IM_CHECK_EQ(h.toolbar.EditorSelectedForTest(), 2);
+        IM_CHECK_EQ(static_cast<int>(h.toolbar.EditorButtonsForTest().size()), 4);
+        IM_CHECK(h.toolbar.EditorButtonsForTest()[2].Kind == ToolbarButtonKind::Separator);
+        ctx->ItemClick("Delete");
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ(Tips(h).c_str(), "ABC");
+
+        // Picking the command of a new button names it, in place of the "New button" placeholder.
+        ctx->ItemClick("Add command");
+        ctx->Yield(4); // the picker opens with the caret in its filter
+        ctx->KeyCharsReplace("app.about.open");
+        ctx->Yield(2);
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(3);
+        const int added = h.toolbar.EditorSelectedForTest();
+        IM_CHECK_STR_EQ(h.toolbar.EditorButtonsForTest()[static_cast<std::size_t>(added)].CommandId.c_str(),
+                        "app.about.open");
+        IM_CHECK_STR_NE(h.toolbar.EditorButtonsForTest()[static_cast<std::size_t>(added)].Tooltip.c_str(),
+                        "New button");
+        ctx->ItemClick("Delete");
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ(Tips(h).c_str(), "ABC");
+        ctx->ItemClick("**/$$1/###row");
+        ctx->KeyPress(ImGuiKey_Delete);
+        YieldUntil(ctx, [&] { return Tips(h) == "AC"; }, 20);
+        IM_CHECK_STR_EQ(Tips(h).c_str(), "AC");
+
         // Alt+Up on the first row has nowhere to go: nothing moves, nothing throws.
         ctx->ItemClick("**/$$0/###row");
         ctx->Yield(2);
@@ -629,6 +666,16 @@ void RegisterPathRemapKeys(ImGuiTestEngine* engine) {
         ctx->ItemInputValue("Preview", "E:/other/a.cpp");
         ctx->Yield(2);
         IM_CHECK_STR_EQ(SmatchetUiTestAnnotateRemapPreview(), "No rule changes this path.");
+
+        // Remove has a one-step undo that puts the rule back on its row.
+        ctx->ItemClick("$$0/Remove");
+        ctx->Yield(2);
+        IM_CHECK_EQ(SmatchetUiTestAnnotateRemapCount(), 1);
+        ctx->ItemClick("Undo remove");
+        ctx->Yield(2);
+        IM_CHECK_EQ(SmatchetUiTestAnnotateRemapCount(), 2);
+        IM_CHECK_STR_EQ(SmatchetUiTestAnnotateRemapFrom(0), "C:/src");
+        IM_CHECK(!ctx->ItemExists("Undo remove"));
 
         ctx->Yield(2);
     };

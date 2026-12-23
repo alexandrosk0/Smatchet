@@ -1765,7 +1765,7 @@ Re-derived on 2026-12-06 against `origin/develop` 1c877f693 by reading the code 
 
 | | Done | Partly | Open |
 |---|---:|---:|---:|
-| All 159 findings | 112 | 17 | 30 |
+| All 159 findings | 125 | 17 | 17 |
 
 The 2026-12-14 supplement added #143 to #159 (§ 7.14). #143 to #146 (the tab keys) are Done, from `docs/plans/active/tab-keys-wave.md`; #154 to #156 are Done (`docs/plans/shipped/input-ux-grid-edit-keys.md`); #147 to #151, #157 and #159 are Done, from the `global-action-keys` plan (#159's Exit and Edit menu shipped with `docs/plans/input-ux-menu-edit-items.md`, its New Issue and Save items with the commands of this plan); #152, #153 and #158 are Done (`docs/plans/shipped/shortcut-fixed-keys-help.md`). The other Done and Partly counts are as re-derived on 2026-12-06.
 
@@ -1784,7 +1784,7 @@ Not done yet, by owner:
 | #42 | Partly | `docs/self-improvement/categories/debt/2026-11-19-one-matcher-deferred.md` |
 | #44 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #46 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #47 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #47 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #52 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #54 | Open | `docs/plans/active/input-ux-w3-attachments-drop-paste.md` |
 | #55 | Partly | `docs/self-improvement/categories/debt/2026-12-16-composer-bold-italic-shortcuts.md` |
@@ -1804,22 +1804,9 @@ Not done yet, by owner:
 | #104 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #106 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #107 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #112 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #113 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #114 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #122 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #123 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #124 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #126 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #129 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #130 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #133 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #134 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #135 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #137 | Open | `docs/plans/active/input-ux-w3-attachments-drop-paste.md` |
-| #139 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #140 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #142 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #140 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 
 Closed on 2026-12-06 by the clean-up PR (#2660): #53 (a filled field loses its missing mark and the banner shrinks to the fields still empty), #58 (Quick Create says which of summary and project is missing, on the disabled button and on a blocked key), #59 (shortcut-guide rows for the new issue row and Quick Create), #121 (the toolbar editor asks before discarding edits).
 Closed on 2026-12-08 by the command-palette PR (#2665): #17 (an argument form whose fields are hinted by each parameter's description, with combos for enum and true/false values, Back to the list and a Run that says which values are missing), #18 (an outside click closes the palette unless the form holds entered values), #19 (Up/Down wrap, PageUp/PageDown and Ctrl+Home/Ctrl+End move through the list), #21 (an empty result says so and offers to search all commands), #22 (a plain Enter on a destructive row explains that Shift is needed), #25 (the list is grouped into Recent and All commands).
@@ -1830,4 +1817,5 @@ Closed on 2026-12-11 by the palette launcher and view switcher PR: #23 (the menu
 Closed on 2026-12-14 by the keyboard remainders PR: #71 (the sort rules are a keyboard list: `ui.list.*` move and remove a rule, **+ Add Sort Rule** is a filter list, `grid.sort.edit` opens the popup, and column headers say what a click and Shift+click do), #119 (the toolbar command list and the Keybindings *Add shortcut* popup are the shared filter list: type, Up/Down, Enter), #138 (`grid.column.move_left` / `move_right` / `narrow` / `widen`; the panels half shipped earlier).
 Closed on 2026-12-17 by the shortcut-capture PR: #78 (a captured combo another action uses is held with Replace / Keep both / Cancel before anything is written, a row that differs from its default gets its own Reset, and Clear and a combo's "x" show an Undo toast), #81 (the push-to-talk capture uses the shared capture: a bare key or Shift alone is refused with the reason while capture stays armed, and a combo a Shortcuts action uses is named, since push-to-talk then takes it).
 Closed on 2026-12-17 by the fixed-key table PR: #152 (the guide has a complete Default bindings table and a Fixed keys table, both compared with `Defaults()` and `Config/FixedShortcuts.h` by tests, and its intro says which keys move), #153 (the editor row and the quick-bind popup warn "also used by" a fixed key from that one table, a combo the row's own default holds stays quiet, and System shortcuts is drawn from it), #158 (Help, Keyboard Shortcuts... and `app.shortcuts.open` open Preferences on the shortcut page with the caret in its filter, bound to F1 and `?`, seeded into older configs once as `migrated_shortcuts_help_v1`).
+Closed on 2026-12-22 by the settings-editors PR: #112 and #113 (the conflict resolver opens a long text whole, blocks Save on any leftover marker line and has Keep both), #122, #123, #124 and #126 (the toolbar editor), #129, #130, #133, #134 and #135 (the Annotate settings), #139 and #142 (file drops). One part of #133 was declined: a new remap row is still saved while its From is empty, which is harmless because an empty rule never applies.
 Partly on 2026-12-17 by the description-templates plan (S1 to S5): #55 (description templates with an optional project key, a Ctrl+P Markdown preview, and an inline `@` people list whose mention token reaches Jira as a real mention, in the New Issue row, Quick Create and the Comments post box). The Ctrl+B / Ctrl+I formatting shortcuts remain, in `docs/self-improvement/categories/debt/2026-12-16-composer-bold-italic-shortcuts.md`.

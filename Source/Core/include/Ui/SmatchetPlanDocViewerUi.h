@@ -25,8 +25,8 @@ void DrawPlanDocViewer(UiDrawSession& d);
 // Open an arbitrary markdown file (absolute path, UTF-8) in the Plan Docs
 // viewer: adds it to the picker's session-dropped group (deduped by
 // normalized path), selects it, and shows + focuses the window. No file I/O
-// here (Pillar 2) — the viewer's per-frame async load reads it; an
-// unreadable path surfaces the viewer's normal error body.
+// here (Pillar 2) — the viewer's per-frame async load reads it; a path it cannot
+// read leaves the picker again and a toast says so.
 void PlanDocViewerOpenExternalFile(UiDrawSession& d, const std::string& absPathUtf8);
 
 // Batch form shared by the drop callback and the "Open..." dialog: every path
@@ -35,11 +35,16 @@ void PlanDocViewerOpenExternalFile(UiDrawSession& d, const std::string& absPathU
 void PlanDocViewerOpenExternalFiles(UiDrawSession& d, const std::vector<std::string>& absPathsUtf8);
 
 // Entry point for an OS file drop. Every .md / .markdown path (extension matched
-// case-insensitively) opens through PlanDocViewerOpenExternalFiles; when anything
+// case-insensitively) opens as in PlanDocViewerOpenExternalFiles, except that while a text
+// field has the caret the window stays closed and a toast offers to open it; when anything
 // else was in the drop, one toast says what was not opened and why. No file I/O.
 // UI (main) thread only; safe outside an ImGui frame, which is where the drop
 // callback runs.
 void PlanDocViewerOpenDroppedPaths(UiDrawSession& d, const std::vector<std::string>& pathsUtf8);
+
+#if defined(SMATCHET_BUILD_UI_TESTS)
+std::string PlanDocViewerSelectedPathForTest();
+#endif
 
 } // namespace smatchet
 
