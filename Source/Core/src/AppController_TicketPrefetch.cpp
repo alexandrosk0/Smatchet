@@ -49,7 +49,7 @@ void AppController::PrefetchIssueTicketsForKeys(const std::vector<std::string>& 
     // Latch the focused pane once, here: the worker fetches from this pane's backend and saves into its
     // cache namespace even if focus moves before it runs, so one tracker's tickets never land under
     // another's key. Nothing is held across the fetch; the old pane may be retired meanwhile (ADR-0012).
-    const GridLiveContext& pane = focusedContext();
+    const LatchedBackend latched = focusedContext().LatchBackend();
     std::vector<std::string> keys;
     if (includeAlreadyActive) {
         keys = issueKeys;
@@ -67,7 +67,7 @@ void AppController::PrefetchIssueTicketsForKeys(const std::vector<std::string>& 
             }
         }
     }
-    PrefetchIssueTicketsFrom(std::atomic_load(&pane.Backend), pane.CacheBackendKeyCopy(), keys);
+    PrefetchIssueTicketsFrom(latched.Backend, latched.CacheKey, keys);
 }
 
 void AppController::PrefetchIssueTicketsFrom(const std::shared_ptr<ITrackerBackend>& backend,

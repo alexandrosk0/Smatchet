@@ -53,33 +53,21 @@ void PrimeCreateHappy(FakeOfflineQueueDeps& deps) {
     deps.Fields = {f};
 }
 
-/// Switches the pane from tracker "Jira" to "GitHub" right after the armed tick has read its cache key: what a switch
-/// on the UI thread does to a tick that offline.replay_now runs on an MCP thread.
-class SwitchDuringTickDeps : public FakeOfflineQueueDeps {
-  public:
-    void Arm() { armed_ = true; }
-    std::shared_ptr<FakeTrackerClient> OldClient{BackendImpl};
-    std::shared_ptr<FakeTrackerClient> NewClient{std::make_shared<FakeTrackerClient>()};
-
-    std::string CacheBackendKey() const override {
-        const std::string key = FakeOfflineQueueDeps::CacheBackendKey();
-        SwitchIfArmed();
-        return key;
-    }
-
-  private:
-    void SwitchIfArmed() const {
-        if (armed_) {
-            armed_ = false;
-            live_ = NewClient;
-        }
-    }
-    std::shared_ptr<ITrackerIssueReader> ReaderShared() const override { return live_; }
-    std::shared_ptr<ITrackerIssueMutations> MutationsShared() const override { return live_; }
-
-    mutable bool armed_ = false;
-    mutable std::shared_ptr<FakeTrackerClient> live_{BackendImpl};
+/// The tracker the rows were queued for, and the one the pane is switched to in the middle of the tick.
+struct SwitchedTrackers {
+    std::shared_ptr<FakeTrackerClient> Old;
+    std::shared_ptr<FakeTrackerClient> New;
 };
+
+/// From now on the pane switches to another tracker as soon as its cache key has been read.
+SwitchedTrackers SwitchOnBackendKeyRead(FakeOfflineQueueDeps& deps) {
+    const SwitchedTrackers trackers{deps.BackendImpl, std::make_shared<FakeTrackerClient>()};
+    deps.OnBackendKeyRead = [&deps, trackers]() {
+        deps.BackendImpl = trackers.New;
+        deps.CacheBackendKeyImpl = "GitHub";
+    };
+    return trackers;
+}
 
 } // namespace
 
@@ -164,38 +152,41 @@ TEST_CASE("offline field-edit replay survives a swap-to-null (context-retirement
     CHECK(oldWeak.expired());
 }
 
-TEST_CASE("offline create replay: a tracker switch between the tick's reads" * doctest::test_suite("[high-risk]")) {
+TEST_CASE(
+    "offline create replay (#2871): a tracker switch during the tick never sends the old tracker's row to the new one" *
+    doctest::test_suite("[high-risk]")) {
     OfflineQueueTestEnvGuard guard;
-    SwitchDuringTickDeps deps;
+    FakeOfflineQueueDeps deps;
     PrimeCreateHappy(deps);
-    deps.NewClient->SetBuildCreatePayloadResult(true, nlohmann::json{{"fields", {{"summary", "X"}}}});
-    deps.OldClient->EnqueueCreateIssueSuccess("PROJ-9");
-    deps.NewClient->EnqueueCreateIssueSuccess("OTHER-1");
-
     OfflineQueueService svc(deps);
     REQUIRE(svc.QueueCreateOffline(MakeDraft("queued for the old tracker")) > 0);
     svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
-    deps.Arm();
+
+    const SwitchedTrackers trackers = SwitchOnBackendKeyRead(deps);
+    trackers.Old->EnqueueCreateIssueSuccess("PROJ-9");
+    trackers.New->SetBuildCreatePayloadResult(true, nlohmann::json{{"fields", {{"summary", "X"}}}});
+    trackers.New->EnqueueCreateIssueSuccess("OTHER-1");
     svc.TickOfflineCreates();
 
-    CHECK(deps.OldClient->CreateIssueCallCount() == 0u);
-    CHECK(deps.NewClient->CreateIssueCallCount() == 1u); // today's gap: the old tracker's issue lands on the new one
+    CHECK(trackers.Old->CreateIssueCallCount() == 1u);
+    CHECK(trackers.New->CreateIssueCallCount() == 0u);
 }
 
-TEST_CASE("offline field-edit replay: a tracker switch between the tick's reads" * doctest::test_suite("[high-risk]")) {
+TEST_CASE("offline field-edit replay (#2871): a tracker switch during the tick never sends the old tracker's row to "
+          "the new one" *
+          doctest::test_suite("[high-risk]")) {
     OfflineQueueTestEnvGuard guard;
-    SwitchDuringTickDeps deps;
-    deps.OldClient->EnqueueUpdateIssueFieldsSuccess();
-    deps.NewClient->EnqueueUpdateIssueFieldsSuccess();
-
+    FakeOfflineQueueDeps deps;
     OfflineQueueService svc(deps);
     std::string err;
     REQUIRE(svc.QueueFieldEditOffline("PROJ-1", "summary", "{\"summary\":\"v\"}", err, std::string()) > 0);
     svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
-    deps.Arm();
+
+    const SwitchedTrackers trackers = SwitchOnBackendKeyRead(deps);
+    trackers.Old->EnqueueUpdateIssueFieldsSuccess();
+    trackers.New->EnqueueUpdateIssueFieldsSuccess();
     svc.TickOfflineFieldEdits();
 
-    CHECK(deps.OldClient->UpdateIssueFieldsCallCount() == 0u);
-    CHECK(deps.NewClient->UpdateIssueFieldsCallCount() ==
-          1u); // today's gap: the edit overwrites the new tracker's issue
+    CHECK(trackers.Old->UpdateIssueFieldsCallCount() == 1u);
+    CHECK(trackers.New->UpdateIssueFieldsCallCount() == 0u);
 }

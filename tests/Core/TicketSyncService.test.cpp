@@ -847,14 +847,14 @@ namespace {
 class InstallKeyDeps : public FakeTicketSyncDeps {
   public:
     std::vector<std::string> KeysAtInstall;
-    void SetBackend(std::unique_ptr<ITrackerBackend> backend) override {
-        FakeTicketSyncDeps::SetBackend(std::move(backend));
+    void SetBackend(std::unique_ptr<ITrackerBackend> backend, const std::string& cacheKey) override {
+        FakeTicketSyncDeps::SetBackend(std::move(backend), cacheKey);
         KeysAtInstall.push_back(CacheBackendKey());
     }
 };
 } // namespace
 
-TEST_CASE("TicketSyncService site switch: the cache key in force when the new client is installed") {
+TEST_CASE("TicketSyncService site switch (#2871): the new client is installed together with its own site's cache key") {
     InstallKeyDeps deps;
     UseScriptedFactory(deps);
     TicketSyncService svc(deps);
@@ -876,7 +876,8 @@ TEST_CASE("TicketSyncService site switch: the cache key in force when the new cl
     const std::string keyB = deps.CacheBackendKey();
     CHECK(keyB != keyA);
     REQUIRE(deps.KeysAtInstall.size() == 2);
-    CHECK(deps.KeysAtInstall[1] == keyA); // today's gap: site B's client is live under site A's key
+    CHECK(deps.KeysAtInstall[0] == keyA);
+    CHECK(deps.KeysAtInstall[1] == keyB); // never site B's client under site A's key, not even for a moment
 }
 
 TEST_CASE("TicketSyncService same-kind config change performs no backend swap and keeps active tickets") {

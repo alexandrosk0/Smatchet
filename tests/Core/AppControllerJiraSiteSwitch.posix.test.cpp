@@ -14,15 +14,21 @@
 #include "Config/CacheBackendKeyPure.h"
 #include "Config/JiraBackendInstancesPure.h"
 #include "ConfigManager.h"
+#include "GridContextDepsAdapter.h"
 #include "GridLiveContext.h"
+#include "ISyncCache.h"
 #include "ITrackerBackendFactory.h"
+#include "IssueCreatePipeline.h"
+#include "IssueDraft.h"
 
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -202,17 +208,161 @@ TEST_CASE("Jira site switch: after it, a write target names the new client and t
     CHECK(after.BackendGeneration != before.BackendGeneration);
 }
 
-TEST_CASE("Jira site switch: the shutdown cancel token reaches the startup client only") {
+TEST_CASE("Jira site switch (#2895): the new client gets the shutdown cancel token, which quitting raises") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    std::shared_ptr<std::atomic<bool>> token;
+    {
+        AppController app;
+        RecordingJiraFactory* const factory = StartOnFirstSite(app);
+        REQUIRE(factory->Built[0]->Token != nullptr);
+
+        TrackerConfig live = ConfigManager::Load();
+        live.Domain = "second.atlassian.net";
+        const ViewsStore views;
+        app.SyncWithBackend(&live, &views);
+        REQUIRE(factory->Built.size() == 2u);
+        token = factory->Built[1]->Token;
+        REQUIRE(token != nullptr);
+        CHECK(token == factory->Built[0]->Token);
+        CHECK_FALSE(token->load());
+    }
+    CHECK(token->load()); // a field write or an upload blocked in the new client is aborted at quit
+}
+
+TEST_CASE("Jira site switch (#2871): a write or replay latched on another thread never mixes two sites") {
     smatchet_tests::OfflineQueueTestEnvGuard env;
     AppController app;
-    RecordingJiraFactory* const factory = StartOnFirstSite(app);
-    REQUIRE(factory->Built[0]->Token != nullptr);
-    CHECK_FALSE(factory->Built[0]->Token->load());
+    GridLiveContext* const pane = app.EnsurePaneContextLive("switching", "Jira");
+    REQUIRE(pane != nullptr);
+    // Each fake client reports the key of the site it was built for as its tracker type, so a mixed pair shows.
+    const std::string sites[2] = {"Jira@first.atlassian.net", "Jira@second.atlassian.net"};
+    GridContextDepsAdapter adapter(app, *pane);
+    const auto install = [&](const std::string& site) {
+        adapter.SetBackend(std::make_unique<smatchet_tests::FakeTrackerClient>(site), site);
+    };
+    install(sites[0]);
 
-    TrackerConfig live = ConfigManager::Load();
-    live.Domain = "second.atlassian.net";
-    const ViewsStore views;
-    app.SyncWithBackend(&live, &views);
-    REQUIRE(factory->Built.size() == 2u);
-    CHECK(factory->Built[1]->Token == nullptr); // today's gap: a write blocked in this client outlives a quit
+    std::atomic<bool> reading{false};
+    std::atomic<bool> stop{false};
+    std::size_t mixed = 0;
+    std::thread reader([&]() { // as an MCP command does while the UI thread switches sites
+        while (!stop.load()) {
+            const PendingActionTarget target = app.LatchPendingActionTargetForPane("switching");
+            if (!target.Backend || target.Backend->Connectivity().GetTrackerType() != target.BackendKey) {
+                ++mixed;
+            }
+            const LatchedReplayBackend replay = adapter.LatchReplayBackend(); // offline.replay_now over MCP
+            const auto* const client = dynamic_cast<const smatchet_tests::FakeTrackerClient*>(replay.Mutations.get());
+            if (client == nullptr || client->GetTrackerType() != replay.CacheKey) {
+                ++mixed;
+            }
+            reading.store(true);
+        }
+    });
+    while (!reading.load()) {
+        std::this_thread::yield();
+    }
+    constexpr std::size_t kSwitches = 4000; // every replaced client stays in the graveyard until the app goes
+    for (std::size_t i = 1; i <= kSwitches; ++i) {
+        install(sites[i % 2]);
+    }
+    stop.store(true);
+    reader.join();
+    CHECK(mixed == 0u);
+}
+
+namespace {
+
+/// A client that lets the test act at the moment a create has taken it but has not sent anything yet, and counts the
+/// ticket re-reads it serves.
+class SwitchingCreateClient : public smatchet_tests::FakeTrackerClient {
+  public:
+    std::function<void()> OnMutations; ///< runs once, on the thread that starts the create
+    std::atomic<int> Rereads{0};
+    SwitchingCreateClient() : FakeTrackerClient("Jira") {
+        SetBuildCreatePayloadResult(true, nlohmann::json{{"fields", {{"summary", "X"}}}});
+    }
+
+    ITrackerIssueMutations* Mutations() override {
+        if (OnMutations) {
+            const std::function<void()> act = std::move(OnMutations);
+            OnMutations = nullptr;
+            act();
+        }
+        return FakeTrackerClient::Mutations();
+    }
+    Result<std::vector<CachedTicket>, TrackerError> FetchIssuesForKeys(const TrackerConfig& cfg,
+                                                                       const std::vector<std::string>& issueKeys,
+                                                                       const ViewsStore& views) override {
+        Result<std::vector<CachedTicket>, TrackerError> result =
+            FakeTrackerClient::FetchIssuesForKeys(cfg, issueKeys, views);
+        ++Rereads;
+        return result;
+    }
+};
+
+/// `app`'s focused pane on "site-a", which switches to "site-b" while the create that uses it is being started.
+struct SwitchDuringCreate {
+    SwitchingCreateClient* First = nullptr;
+    SwitchingCreateClient* Second = nullptr;
+
+    explicit SwitchDuringCreate(AppController& app) {
+        StartOnFirstSite(app);
+        std::unique_ptr<SwitchingCreateClient> first = std::make_unique<SwitchingCreateClient>();
+        First = first.get();
+        GridContextDepsAdapter(app).SetBackend(std::move(first), "site-a");
+        First->OnMutations = [this, &app]() {
+            std::unique_ptr<SwitchingCreateClient> second = std::make_unique<SwitchingCreateClient>();
+            Second = second.get();
+            GridContextDepsAdapter(app).SetBackend(std::move(second), "site-b");
+        };
+    }
+};
+
+IssueDraft DraftForCreate() {
+    IssueDraft draft;
+    draft.ProjectKey = "PROJ";
+    draft.IssueTypeId = "10001";
+    draft.IssueTypeName = "Story";
+    draft.FieldValues["summary"] = "X";
+    return draft;
+}
+
+} // namespace
+
+TEST_CASE("Issue create (#2871): a site switch while it starts queues the unsent draft under the client's own site") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    AppController app;
+    SwitchDuringCreate pane(app);
+    // Refused before anything was created: a dropped connection would not be queued, as the issue may exist by then.
+    pane.First->EnqueueCreateIssueFailure(TrackerErrorRateLimited("slow down"));
+
+    const IssueCreateResult result = app.CreateOrQueueIssueAsync(DraftForCreate()).get();
+    REQUIRE(pane.Second != nullptr); // the switch happened
+    INFO("create error: ", result.Error);
+    REQUIRE(result.QueuedOfflineId > 0);
+    const std::shared_ptr<ISyncCache> cache = GridContextDepsAdapter(app).CacheShared();
+    REQUIRE(cache);
+    const std::vector<PendingCreate> queued = cache->LoadPendingCreates();
+    REQUIRE(queued.size() == 1u);
+    CHECK(queued[0].BackendKey == "site-a");
+}
+
+TEST_CASE(
+    "Issue create (#2871): the new issue is read back from the tracker that created it, not the one switched to") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    AppController app;
+    SwitchDuringCreate pane(app);
+    pane.First->EnqueueCreateIssueSuccess("PROJ-9");
+
+    const IssueCreateResult result = app.CreateIssueAsync(DraftForCreate()).get();
+    REQUIRE(pane.Second != nullptr);
+    REQUIRE(result.Ok);
+    const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (pane.First->Rereads.load() + pane.Second->Rereads.load() == 0 &&
+           std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK(pane.First->Rereads.load() == 1);
+    CHECK(pane.Second->Rereads.load() == 0);
 }
