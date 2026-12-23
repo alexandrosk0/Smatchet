@@ -12,12 +12,12 @@
 
 namespace {
 
-// The clients send a base address given as http:// to https:// instead unless it is this machine, so the
-// credential never travels unencrypted. A self-hosted tracker that only answers on http:// then fails with
-// a TLS error; this line in the log is what says why.
+// The clients send a base address given as http://, or without a scheme, to https:// instead unless it is this machine,
+// so the credential never travels unencrypted. A self-hosted tracker that only answers on http:// then fails with a TLS
+// error; this line in the log is what says why.
 void WarnIfCleartextBase(const char* tracker, const std::string& configuredBase) {
     if (TrackerHttpPure::ShouldUpgradeCleartextBase(configuredBase)) {
-        LOG_WARN("%s: the configured address starts with http:// and is not this machine. Requests go to "
+        LOG_WARN("%s: the configured address does not start with https:// and is not this machine. Requests go to "
                  "https:// on the same host and port instead; change the address to https://.",
                  tracker);
     }

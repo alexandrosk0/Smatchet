@@ -51,6 +51,10 @@
     "p4_streams": [],
     "protected_branches": ["bug-report-assets"]
   },
+  "plan_locks": {
+    "_doc": "generated_paths: files a generator owns. A plan-lock overlap on one of them never blocks (merge develop and re-run the generator). Exact repo-relative paths only.",
+    "generated_paths": ["docs/plans/active/_plan-locks.generated.md"]
+  },
   "branch_protection": {
     "branch": "develop",
     "required_contexts": [
@@ -102,7 +106,7 @@
   },
   "merge_gates": {
     "cr_bot_logins": ["coderabbitai[bot]", "coderabbitai"],
-    "override_labels": ["tests-out-of-band", "perf-out-of-band", "cr-out-of-band", "coverage-out-of-band", "intent-out-of-band", "plan-lock-out-of-band", "plan-proof-out-of-band"]
+    "override_labels": ["tests-out-of-band", "perf-out-of-band", "cr-out-of-band", "bugbot-out-of-band", "coverage-out-of-band", "intent-out-of-band", "plan-lock-out-of-band", "plan-proof-out-of-band"]
   },
   "coverage": {
     "_doc": "Numeric line-coverage gate (coverage.yml). threshold = blocking floor; excluded = paths carved out of the measured surface (UI is bucket-E/screenshot-tested, not ctest-testable). Graduated advisory->blocking 2026-06-04; first real measurement 67%, floor set at 65 with a raise-to-70 ramp. Ramp COMPLETE 2026-07-14: backend-impl HTTP-fixture tests (JiraUserAndMeta/JiraIssueSearch/JiraIssueMutation) lifted the measured rate to 71%, floor raised 65->70 (categories/test.md; roadmap PR-14). See docs/plans/shipped/coverage-threshold-graduation.md.",

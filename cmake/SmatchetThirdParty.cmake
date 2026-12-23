@@ -138,6 +138,18 @@ function(smatchet_prepare_cpr)
                 endif()
             endif()
         endif()
+
+        # FindOpenSSL links the private libraries pkg-config lists for a static openssl. By default that is the
+        # HOST's openssl.pc: a host OpenSSL built with zstd and jitterentropy (Ubuntu 26.04) put
+        # `-lzstd -l:libjitterentropy.a` on the NDK link line. Let pkg-config see only the target OpenSSL. Not
+        # CMAKE_DISABLE_FIND_PACKAGE_PkgConfig: before CMake 3.31 FindOpenSSL calls pkg_check_modules unguarded.
+        # The results are cached, so a build tree configured before this needs a fresh configure.
+        set(_smatchet_target_pkgconfig "${CMAKE_BINARY_DIR}/no-host-pkgconfig")
+        if(OPENSSL_ROOT_DIR)
+            set(_smatchet_target_pkgconfig "${OPENSSL_ROOT_DIR}/lib/pkgconfig")
+        endif()
+        set(ENV{PKG_CONFIG_LIBDIR} "${_smatchet_target_pkgconfig}")
+        set(ENV{PKG_CONFIG_PATH} "")
     endif()
     # Smatchet uses libcurl for HTTPS transport but does not need zlib-backed
     # transfer decoding in the standalone runtime.

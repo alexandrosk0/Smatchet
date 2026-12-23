@@ -27,9 +27,9 @@ void ParseHttpAuthority(const std::string& base, size_t hostStart, size_t hostEn
 /// The scheme is left as written.
 std::string MapPlaneCloudHostToApi(std::string base);
 
-/// MapPlaneCloudHostToApi, then a cleartext http:// address to a host other than this machine is
-/// upgraded to https:// so the API key is never sent unencrypted. Every Plane request builds on this.
-std::string NormalizePlaneApiBase(std::string base);
+/// An address to a host other than this machine that is http:// or has no scheme gets https:// so the API key is
+/// never sent unencrypted; then MapPlaneCloudHostToApi. Every Plane request builds on this.
+std::string NormalizePlaneApiBase(const std::string& base);
 
 /// Safely extract a JSON field as a string regardless of its actual type (int, bool, null, etc.).
 std::string JsonFieldToString(const nlohmann::json& obj, const char* key);

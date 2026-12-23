@@ -428,18 +428,21 @@ Smatchet.exe cmd scenario.run --name=priority-grid-scroll --frames=300 --yes
 |---|---|---|
 | `debug.log` | `message` *(required)*, `level?` (trace/debug/info/warn/error) | Emit a Logger entry from the agent. Useful as breadcrumbs. |
 | `debug.log_tail` | `lines?` (1–300, default 100), `minLevel?` (trace/debug/info/warn/error), `contains?` | `{lines:[{tsMonotonic,level,message}], returned, totalMatched, ringSize, truncated}`. `tsMonotonic` is seconds since process start (monotonic), not wall clock. Reads the in-memory log ring (last 1000 entries), oldest-first, already redacted. Filtering runs **before** the tail, so `--lines=10 --contains=sync` returns the 10 most recent sync entries. |
-| `debug.lua_eval` | `code` *(required)* | Destructive (`--yes`) and [local-user-only](#local-user-only-commands-and-settings): run it with `--spawn`. Evaluate a Lua snippet; returns `{result}`. |
+| `debug.lua_eval` | `code` *(required)* | Destructive (`--yes`) and [local-user-only](#local-user-only-commands-and-settings). Evaluate a Lua snippet; returns `{result}`. From the command line it needs `--spawn` and `mcpAllowLuaExecution` turned on, because the CLI reaches the spawned instance over MCP. |
+| `debug.lua_log_test` | `code` *(required)* | Destructive (`--yes`) and local-user-only. Run a Lua snippet and return what reached the log and error sinks. Same rules as `debug.lua_eval`. |
 | `debug.mcp_status` | — | `{mcpEnabled, hasClientActivity, lastActivityMsAgo, activityLog:[...]}` |
 | `debug.thread_dump` | — | `{hardwareConcurrency, note, selfDumpAvailable}`. No inline stacks — use `debug.dump_self` for those. |
 | `debug.dump_self` | — | `{wrote, available, path}`, or `{wrote:false, available:false, reason}` where no writer exists (Unreal/DX12, Android). Writes `<userData>agent-dumps/ondemand-<epochMs>-<pid>.dmp` with every thread's stack; triage with `bash agent-layer/agents/scripts/core/dump-triage.sh <path>`. Supports `--dry-run`. |
 
-**Diagnosing a hang.** `debug.log_tail`, `debug.dump_self`, `debug.log` and `debug.mcp_status` run inline on the calling thread, so they still answer while the UI thread is wedged. `debug.dock.dump`, `debug.dock.reset`, `debug.window.resize`, `debug.window.screenshot` and `debug.grid.edit-burst` marshal to the UI thread and will block indefinitely — do not reach for them first when the app is unresponsive. `debug.lua_eval` is inline too but is **not** a safe probe here: it is destructive (`--yes`) and runs the shared Lua state on the calling thread, so during a hang it can race whatever the wedged thread was doing.
+**Lua over MCP.** `debug.lua_eval` and `debug.lua_log_test` run Lua the caller sends, so over MCP they obey the same setting as the `run_lua` tool: **Preferences → Connections → MCP server → Allow MCP run_lua tool (dangerous)**, or `mcpAllowLuaExecution` with a restart. While it is off they return `HandlerError`, confirmed or not, and `tools/list` leaves them out. The CLI hands a command to the running app, or to the instance `--spawn` starts, over MCP, so the setting of that instance applies to it. The command palette and Lua scripts do not depend on it.
+
+**Diagnosing a hang.** `debug.log_tail`, `debug.dump_self`, `debug.log` and `debug.mcp_status` run inline on the calling thread, so they still answer while the UI thread is wedged. `debug.dock.dump`, `debug.dock.reset`, `debug.window.resize`, `debug.window.screenshot`, `debug.grid.edit-burst` and `debug.lua_eval` marshal to the UI thread and will block indefinitely — do not reach for them first when the app is unresponsive.
 
 ---
 
 ## Local-user-only commands and settings
 
-Some actions are reserved for the person at the keyboard. An MCP client or a Lua script that asks for one gets `{"ok":false,"error":{"code":"forbidden",...}}` (exit code **5**), and no flag or confirmation changes that. This is what stops an AI agent that has been steered by text it read from widening its own access or pointing Smatchet, and its credentials, at another server.
+Some actions are reserved for the person at the keyboard. An MCP client or a Lua script that asks for one gets `{"ok":false,"error":{"code":"forbidden",...}}` (exit code **5**), and no flag or confirmation changes that. (Two refusals come before it: `confirm-required` for a destructive command without a confirmation, and `handler-error` for `debug.lua_eval` / `debug.lua_log_test` while `mcpAllowLuaExecution` is off.) This is what stops an AI agent that has been steered by text it read from widening its own access or pointing Smatchet, and its credentials, at another server.
 
 A command line **attached to an open window** talks to that window over MCP, so it is refused as well: the window cannot tell your shell from an agent's. Run these with `--spawn` (a private instance your command line starts), or use the window itself (Preferences, the command palette).
 
@@ -450,7 +453,9 @@ A command line **attached to an open window** talks to that window over MCP, so 
 | `app.set_readonly` | Turning read-only mode **off** (turning it on is open to every caller) |
 | `config.set` | `domain`, `email`, `trackerType`, `planeUrl`, `planeWorkspaceSlug`, `mcpPort` (any value); turning **on** `mcpEnabled`, `mcpAllowRemote`, `mcpAllowLuaExecution`, `logTrackerHttpBodies`; turning **off** `readOnlyMode`. A `--dry-run` of one of these is refused the same way |
 
-These commands are also left out of the MCP tool list.
+The commands in the first row are also left out of the MCP tool list.
+
+`debug.lua_eval` and `debug.lua_log_test` need `mcpAllowLuaExecution` turned on as well as `--spawn`. The settings that decide where the tracker token goes (`domain`, `planeUrl`, `trackerType`) also need `--yes`.
 
 ```bash
 Smatchet.exe cmd config.set --key=mcpPort --value=8765 --spawn --yes
@@ -475,16 +480,20 @@ Keys that require a plugin or app restart to take effect are noted.
 | `showPerformance` | bool | `false` | Show Performance Monitor panel |
 | `showLogWindow` | bool | `false` | Show Runtime Log panel |
 | `jqlQuery` | string | `assignee=currentUser()` | JQL for a sync without a view. A running window syncs the query of its active view instead, and its settings saves keep the value written here |
-| `domain` | string | — | First Jira instance origin/URL *(restart required, [local-user-only](#local-user-only-commands-and-settings))*. Extra Jira sites live in `jira_backends`; `active_jira_domain` selects which origin Views - Jira talks to. |
+| `domain` | string | — | First Jira instance origin/URL *(restart required, [local-user-only](#local-user-only-commands-and-settings))*. Decides where the stored token goes (see [Changing the tracker site](#changing-the-tracker-site)), so the command line also needs `--yes`. Extra Jira sites live in `jira_backends`; `active_jira_domain` selects which origin Views - Jira talks to. |
 | `email` | string | — | Tracker email *(restart required, local-user-only)* |
-| `trackerType` | string | `Jira` | `Jira`, `Plane`, `GitHub`, or `Linear` *(restart required, local-user-only)* |
-| `planeUrl` | string | — | Plane API origin *(restart required, local-user-only)* |
+| `trackerType` | string | `Jira` | `Jira`, `Plane`, `GitHub`, or `Linear` *(restart required, local-user-only)*. Decides which tracker gets `SMATCHET_TRACKER_TOKEN`, so the command line also needs `--yes` |
+| `planeUrl` | string | — | Plane API origin with its scheme, such as `https://api.plane.so` *(restart required, local-user-only)*. Without a scheme it is called over `https://`, unless it is this machine, and counts as another site. Decides where the stored API key goes (see [Changing the tracker site](#changing-the-tracker-site)), so the command line also needs `--yes` |
 | `planeWorkspaceSlug` | string | — | Plane workspace slug *(restart required, local-user-only)* |
 | `mcpEnabled` | bool | `false` | Start MCP plugin *(restart required)*. Turning it on is local-user-only |
 | `mcpPort` | int | `42360` | MCP listen port *(restart required, local-user-only)* |
 | `mcpAllowRemote` | bool | `false` | Bind all interfaces *(restart required)*. Turning it on is local-user-only and needs `--yes`; turning it off is open to every caller |
-| `mcpAllowLuaExecution` | bool | `false` | Allow `run_lua` in MCP *(restart required)*. Turning it on is local-user-only and needs `--yes`; turning it off is open to every caller |
+| `mcpAllowLuaExecution` | bool | `false` | Allow `run_lua` over MCP, and `debug.lua_eval` / `debug.lua_log_test` from a `--spawn` command line *(restart required)*. Turning it on is local-user-only and needs `--yes`; turning it off is open to every caller |
 | `vsync` | bool | `true` | Vertical sync, applied immediately to a running instance. Accepts only a boolean: `true`, `false`, `on`, `off`, `1` or `0`; anything else is refused with a validation error and nothing is written (the same rule as every boolean key) |
+
+#### Changing the tracker site
+
+The app remembers which site (scheme, host and port) each stored Jira token and Plane API key was saved for. If `domain` or `planeUrl` names another site at the next start, the token is not sent there: the app starts without it and logs a warning. Enter the token again in **Preferences → Tracker** to use it with the new site. It stays in the file until then, so setting the old site back restores it at the next start. (Saving any setting while `SMATCHET_TRACKER_TOKEN` is set stores that token in its place.) A token from `SMATCHET_TRACKER_TOKEN` is always used as given, and a stored token is sent to the site `SMATCHET_TRACKER_BASE_URL` names. Queued offline changes wait until the token is entered. Extra Jira sites (`jira_backends`) keep their own tokens, since `config.set` cannot change those sites; an extra site without a token of its own uses the first site's, so it goes without one too. If you edit the config file by hand to change both the site and the token, also delete `token_site` (Jira) or `plane_api_key_site` (Plane), or the new token is left unused. A token saved by an older version has no recorded site; it gets one the next time the app saves its settings, or when `config.set` changes the site.
 
 **Credentials are not in this table** — pass them via environment variables (see below).
 
@@ -499,6 +508,7 @@ Smatchet.exe cmd sync.incremental --yes
 
 # Preview a change without applying
 Smatchet.exe cmd config.set --key=mcpPort --value=8765 --dry-run --spawn
+Smatchet.exe cmd config.set --key=domain --value=acme.atlassian.net --yes --spawn
 ```
 
 ---

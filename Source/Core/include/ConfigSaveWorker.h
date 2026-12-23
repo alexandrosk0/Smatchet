@@ -23,7 +23,8 @@
 /// the next enqueue of any kind or `Stop()` writes it; a synchronous settings save also writes a parked tracker
 /// snapshot. A write that fails once `Stop()` has begun is logged and lost (never retried), so a failing disk
 /// cannot hold the shutdown open. A snapshot or raw-key batch whose write THREW (a bad value, not the disk) is
-/// dropped and logged. Any failed write of the settings or views file also raises
+/// dropped and logged, and so is an image that holds defaults because the config file could not be read (#2646).
+/// Any failed write of the settings or views file also raises
 /// `ConfigManager::TakeConfigWriteFailureNotice`, which the UI shows as a toast. The tracker hand-back runs inside
 /// the config write lock (Config/TrackerConfigSaveQueue.h), so the retry can never land after a newer write
 /// (#2191). A retried views snapshot re-reads the file first, so a `ToolbarAppend` written meanwhile is kept.

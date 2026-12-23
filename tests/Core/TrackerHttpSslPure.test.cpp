@@ -155,5 +155,22 @@ TEST_CASE("UpgradeCleartextBase: a credentialed base never stays on cleartext ht
     CHECK(UpgradeCleartextBase("http://127.0.0.1:8080/api") == "http://127.0.0.1:8080/api");
     CHECK(UpgradeCleartextBase("http://localhost:3000") == "http://localhost:3000");
     CHECK(UpgradeCleartextBase("").empty());
-    CHECK(UpgradeCleartextBase("api.github.com") == "api.github.com");
+    CHECK(UpgradeCleartextBase("  ") == "  ");
+    CHECK(UpgradeCleartextBase("///") == "///"); // names no host
+}
+
+TEST_CASE("UpgradeCleartextBase: a base without a scheme is cleartext to libcurl, so it gets https too") {
+    using TrackerHttpPure::UpgradeCleartextBase;
+    CHECK(UpgradeCleartextBase("ghe.corp.example.com") == "https://ghe.corp.example.com");
+    CHECK(UpgradeCleartextBase(" plane.example.com:8443/api ") == "https://plane.example.com:8443/api");
+    // A "://" behind the host is not a scheme.
+    CHECK(UpgradeCleartextBase("plane.example.com/a://b") == "https://plane.example.com/a://b");
+    CHECK(UpgradeCleartextBase("plane.example.com?u=http://x") == "https://plane.example.com?u=http://x");
+    // This machine stays as written.
+    CHECK(UpgradeCleartextBase("localhost:3000") == "localhost:3000");
+    CHECK(UpgradeCleartextBase("127.0.0.1:8080/api") == "127.0.0.1:8080/api");
+    CHECK(UpgradeCleartextBase("[::1]:8080") == "[::1]:8080");
+    // Only the real host decides what "this machine" is.
+    CHECK(UpgradeCleartextBase("localhost.example.com") == "https://localhost.example.com");
+    CHECK(UpgradeCleartextBase("http://x@localhost:1@plane.example.com") == "https://x@localhost:1@plane.example.com");
 }

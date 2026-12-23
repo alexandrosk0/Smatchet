@@ -17,7 +17,10 @@
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
+#include "Commands/Scenarios/UiTestScenario.h"
+
 #include "imgui.h"
+#include "imgui_internal.h" // ImGuiContext::TestEngine, TestEngineHookItems
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
@@ -120,12 +123,44 @@ void RegisterDeferredQueueVariant(ImGuiTestEngine* engine) {
     };
 }
 
+// The end of a run: the app draws its next frame with no engine, so the context must not call into one. Uses a second
+// context and engine, because the running engine cannot destroy itself.
+void RegisterTeardownVariant(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "SpawnWarmup", "Teardown_TurnsItemHookOff");
+
+    t->TestFunc = [](ImGuiTestContext* /*ctx*/) {
+        ImGuiContext* const appCtx = ImGui::GetCurrentContext();
+        ImGuiTestEngine* const appEngine = SmatchetActiveUiTestEngine();
+        ImGuiContext* const ctx = ImGui::CreateContext();
+        ImGui::SetCurrentContext(ctx);
+        ImGuiTestEngine* second = ImGuiTestEngine_CreateContext();
+        ImGuiTestEngine_GetIO(second).ConfigSavedSettings = false;
+        ImGuiTestEngine_Start(second, ctx);
+        const bool wasBound = ctx->TestEngine == second;
+        ctx->TestEngineHookItems = true; // what the engine sets while an item lookup is live
+
+        smatchet::cmd::DestroyUiTestEngine(second);
+
+        const bool unbound = ctx->TestEngine == nullptr;
+        const bool hookOff = !ctx->TestEngineHookItems;
+        ImGui::DestroyContext(ctx);
+        ImGui::SetCurrentContext(appCtx);
+
+        IM_CHECK(wasBound);
+        IM_CHECK(second == nullptr);
+        IM_CHECK(unbound);
+        IM_CHECK(hookOff);
+        IM_CHECK(SmatchetActiveUiTestEngine() == appEngine); // the running engine stays the active one
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterSpawnWarmupDeterministicGateTests(ImGuiTestEngine* engine) {
     RegisterWarmupGateVariant(engine);
     RegisterWarmupGateBudgetCeilingVariant(engine);
     RegisterDeferredQueueVariant(engine);
+    RegisterTeardownVariant(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

@@ -698,6 +698,9 @@ class AppController : public IAppThreading,
     bool FocusedBackendSupportsAttachments() const override;
     /// Tests: read the clipboard through `source` instead of the platform's.
     void SetClipboardAttachmentSourceForTests(std::unique_ptr<smatchet::IClipboardAttachmentSource> source);
+    /// Tests: each staged-file check (ResolveStagedAsync) waits on its worker until `gate` is ready. Pass a
+    /// default-constructed future to stop holding; the gate must open before the app closes.
+    void HoldStagedResolveForTests(std::shared_future<void> gate);
     std::string GetAppVersion() const override;
     std::string GetGitHubReleaseRepo() const override;
     AppUpdateInfo CheckForAppUpdate(bool includePrerelease) const override; // default (=false) lives on IAppMeta

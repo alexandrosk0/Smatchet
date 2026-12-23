@@ -17,6 +17,8 @@
 
 #include "ConfigManager.h" // for TrackerConfig (used by GetCachedConfigRef)
 
+#include <nlohmann/json.hpp>
+
 namespace smatchet {
 namespace config_detail {
 
@@ -50,6 +52,36 @@ bool EnsureDirectoryExists(const std::string& path);
 void CreateDirectories(const std::string& rawPath);
 void EnsureParentDirectoryForFile(const std::string& path);
 bool FileExists(const std::string& path);
+
+// -------- reading a config-folder JSON file --------------------------------------------
+
+// Why a read gave no usable JSON object. "No file" and "a file that could not be read" must never look the same to a
+// writer: the write replaces the whole file, so a base of `{}` for a file that exists loses everything in it (#2646).
+enum class ConfigFileState {
+    Missing,    // there is no such file
+    Loaded,     // Json is its content
+    Damaged,    // read in full, but it is not a JSON object; Raw holds its bytes (empty for an empty file)
+    Unreadable, // it exists and its content is unknown: open, size or read failed, or it is over the size cap
+};
+
+struct ConfigFileRead {
+    nlohmann::json Json = nlohmann::json::object(); // always an object; empty unless Loaded
+    ConfigFileState State = ConfigFileState::Missing;
+    std::string Raw; // Damaged only
+};
+
+// Blocking. Takes GetIoMutexRef() and the file lock. Every state but Missing and Loaded is logged and, for the user
+// config file, a Damaged one latches the startup warning (ConfigManager::TakeStartupConfigWarning).
+ConfigFileRead ReadConfigFile(const std::string& path);
+
+// The default-settings layer with `user` laid over it.
+nlohmann::json MergeOverDefaultSettings(const nlohmann::json& user);
+
+// The merged config as the base of a read-modify-write; the caller holds GetConfigRmwMutexRef(). Returns false, with
+// the failure logged and noted for the UI (NoteConfigWriteOutcome), when the write must not happen: the user config
+// is Unreadable, or it is Damaged and no copy of it could be kept. A Damaged file is copied beside itself
+// (`<file>.corrupt-<unix time>`, owner only) before this returns true, so the write that replaces it loses nothing.
+bool LoadConfigWriteBase(nlohmann::json& out);
 
 // -------- secret protection (DPAPI on Windows, passthrough elsewhere) -----------------
 
@@ -155,6 +187,9 @@ std::uint64_t WaitForSettledRunningValues(std::chrono::steady_clock::time_point 
 // Test seam: runs inside such a write, after its file write landed and before the running values it replaces retire.
 // Read without a lock: set it only while no save runs.
 void SetSettleWindowWrittenHookForTest(std::function<void()> hook);
+// Test seam: runs in SetConfigKey after the key's file write landed and before the image for `outWrite` is read. Same
+// rule as above.
+void SetKeyWrittenHookForTest(std::function<void()> hook);
 // True when ApplyRunningValues would change a load.
 bool HasRunningValues();
 // Guards the base-directory globals (runtime-asset + user-data dirs) so a background reader
@@ -219,6 +254,28 @@ void SaveScalarFields(nlohmann::json& j, const TrackerConfig& config);
 void LoadScalarFields(const nlohmann::json& j, TrackerConfig& cfg);
 void SaveSecretsAndPurgeLegacy(nlohmann::json& j, const TrackerConfig& config);
 void LoadSecretFields(const nlohmann::json& j, TrackerConfig& cfg, SecretMigrationFlags& migrate);
+
+// A stored tracker token belongs to the site it was saved for, recorded beside it (`token_site`,
+// `plane_api_key_site`). When `domain` or `plane_url` changes without the token being saved with it (config.set, an
+// edited file), the token is not used until the user enters it again. An extra Jira site (`jira_backends`) with its own
+// token is not covered; one that inherits the first site's token goes without it too. Nor is a site given by
+// SMATCHET_TRACKER_BASE_URL covered.
+//
+// The part of a tracker URL that decides where and how a request goes: scheme and authority. `defaultScheme` is the one
+// a URL without a scheme is recorded with. The clients send every base to https:// unless it is this machine, whatever
+// the record says; Plane's stays "http://" because that is what stored records hold.
+// Everything up to the first '/' counts (port, user info, any odd character), so two URLs that could reach different
+// hosts never compare equal; a harmless difference in spelling only costs entering the token again.
+std::string SecretSiteOf(const std::string& url, const char* defaultScheme = "https://");
+// Empties each loaded token whose recorded site is not the loaded one, and flags it withheld. A token without a
+// record (saved by an older version) is left alone.
+void WithholdSecretsOfOtherSites(const nlohmann::json& j, TrackerConfig& cfg);
+// Call after the environment and CLI overrides are applied: a token is no longer withheld when the environment supplies
+// it, or supplies the site it goes to. `log`: warn about each one still withheld.
+void SettleWithheldSecrets(const nlohmann::json& j, TrackerConfig& cfg, bool log);
+// Call before `urlKey` is overwritten in `j`: records the present site for a stored token that has no record yet.
+void RecordSecretSiteBeforeChange(nlohmann::json& j, const std::string& urlKey);
+
 void LoadJiraBackendExtras(const nlohmann::json& j, TrackerConfig& cfg, SecretMigrationFlags& migrate);
 void SaveJiraBackendExtras(nlohmann::json& j, const TrackerConfig& config);
 

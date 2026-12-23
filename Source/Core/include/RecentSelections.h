@@ -70,7 +70,9 @@ extern const char* const kConfigJsonKey;
 
 /// Fills the process-wide store from the merged config JSON (reads `kConfigJsonKey`) and turns on saving
 /// for RecordAndPersist. Called once at AppController init. A missing or malformed value loads as empty.
-void LoadSharedFromConfigJson(const nlohmann::json& mergedConfig);
+/// `configUnreadable` (ConfigManager::LoadMergedConfigJson): the user's picks are unknown, so saving stays off for the
+/// session; the first pick would otherwise replace the saved ones once the file is readable again (#2646).
+void LoadSharedFromConfigJson(const nlohmann::json& mergedConfig, bool configUnreadable = false);
 
 /// Records a pick in the process-wide store. When saving is on and the pick changed the store, the whole
 /// store is handed to the config-save worker (smatchet::config_save::EnqueueConfigJsonKey), so the caller

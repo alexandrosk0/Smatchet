@@ -22,9 +22,6 @@
 #include <string>
 #include <utility>
 
-// Same g_ui singleton extern used by BuiltinCommands_Debug.cpp / ViewToggleCommands.cpp.
-extern UiDrawSession g_ui;
-
 namespace smatchet {
 namespace cmd {
 

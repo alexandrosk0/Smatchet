@@ -59,3 +59,7 @@ Triggered-follow-up: when=pr-count:base=develop;since=2026-10-04;n=20; action=ch
 Follow-up check (2026-10-18): partly. merge-gates now re-checks a red Plan-lock gate against the live lock table before honouring `plan-lock-out-of-band` (#2296, layer #6), `refs/locks/gate-selftest-msys-execbit` is gone and Issue #2215 is closed. Items 2 (re-check a stale green) and 3 (scheduled re-run in plan-lock-gate.yml) are still open.
 
 Re-scoped 2026-10-04 (backlog-sweep-2026-10): item 1 landed (backlog-sweep PR #2296: when plan-lock-out-of-band is in force the poller re-runs plan_lock_gate_decide against the current lock table; a clean result refuses the override as 'stale red — re-run'); item 4 is moot (the orphan lock is gone, #2215 closed). Remaining: item 2 (re-check a stale GREEN Plan-lock gate against locks claimed after it ran — needs a design decision: a diff + refs/locks fetch on every pass decision, and a new block on a green check with no escape) and item 3 (a scheduled/dispatch re-run in plan-lock-gate.yml).
+
+Progress (2026-12-22): item 3 landed. `.github/workflows/plan-lock-gate-recheck.yml` runs `scripts/dev/plan-lock-gate-recheck.sh` daily and on dispatch; it re-runs a red `Plan-lock gate` on every open PR, then a red `All checks green` (`tests/bats/plan_lock_gate_recheck.bats`).
+
+Last-reviewed: 2026-12-22 — only item 2 is open (re-check a stale green against locks claimed after it ran). It needs a user decision: it adds a new block on a green check, and what clears that block has to be chosen first.

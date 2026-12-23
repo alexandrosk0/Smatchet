@@ -493,8 +493,10 @@ const TranslationEntry kEntries[] = {
      u8"cadence d'images (usage CPU/GPU plus élevé)."},
 
     // Tracker tab — shortened tooltips + (?) help bodies.
-    {"prefs.tracker.read_only.short", "Disables all tracker-changing actions.",
-     u8"Désactive toute action modifiant le tracker."},
+    {"prefs.tracker.read_only.short", "Disables all tracker-changing actions. Saves as soon as you change it.",
+     u8"Désactive toute action modifiant le tracker. Enregistré dès que vous le changez."},
+    {"prefs.tracker.read_only.autosaved", "Saved automatically, no Save & Sync needed.",
+     u8"Enregistré automatiquement, sans Enregistrer et synchroniser."},
     {"prefs.tracker.read_only.help",
      "Disables tracker-changing actions such as field edits, issue creation, "
      "comments, worklogs, and offline write replay. Enabled by default on first "
@@ -742,6 +744,13 @@ const TranslationEntry kEntries[] = {
      "Save to rewrite it.",
      u8"Votre fichier de paramètres (%s) n'a pas pu être lu ; les valeurs par défaut sont utilisées. Corrigez le "
      u8"fichier, ou ouvrez les Préférences et enregistrez pour le réécrire."},
+    {"config.unreadable",
+     "Your settings file (%s) could not be opened, so defaults are in use. To protect it, "
+     "changes to settings are not saved in this session. Make sure no other program holds the "
+     "file and that you have access to it, then restart Smatchet.",
+     u8"Votre fichier de paramètres (%s) n'a pas pu être ouvert ; les valeurs par défaut sont utilisées. Pour le "
+     u8"protéger, les modifications des paramètres ne sont pas enregistrées pendant cette session. Vérifiez "
+     u8"qu'aucun autre programme n'utilise le fichier et que vous y avez accès, puis redémarrez Smatchet."},
     {"config.write_failed",
      "Some settings could not be saved to disk (see the log). If this persists, check free disk space and that the "
      "settings files are not locked.",
@@ -972,6 +981,7 @@ const TranslationEntry kEntries[] = {
     {"attachments.chip.preparing_many", "%zu files", u8"%zu fichiers"},
     {"attachments.chip.pasted", "Pasted", u8"Collé"},
     {"attachments.chip.not_attached", "Not attached", u8"Non joint"},
+    {"attachments.chip.gone", "The file is no longer available", u8"Le fichier n'est plus disponible"},
     {"attachments.chip.remove", "Remove this attachment", u8"Retirer cette pièce jointe"},
     {"attachments.chip.dismiss", "Dismiss", u8"Ignorer"},
     {"attachments.toast.title", "Attachments", u8"Pièces jointes"},

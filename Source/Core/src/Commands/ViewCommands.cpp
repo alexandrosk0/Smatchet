@@ -23,10 +23,6 @@
 #include <unordered_map>
 #include <vector>
 
-// The shared UI-thread session; the file-static definition lives in SmatchetUI.cpp (see
-// BuiltinCommands_Ui.cpp). view.next / view.previous read the Views editor's draft from it.
-extern UiDrawSession g_ui;
-
 // The include block + namespace-open + first-JSON-builder-function shape below matches
 // PaneCommands.cpp's own opening token-for-token — every Commands/*.cpp command-group file
 // follows this identical prologue by the registered idiom (see the "Before you edit" section

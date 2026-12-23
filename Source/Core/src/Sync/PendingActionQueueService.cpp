@@ -498,7 +498,8 @@ void PendingActionQueueService::Tick() {
         })) {
         return;
     }
-    if (ConfigManager::Load().ReadOnlyMode) {
+    const TrackerConfig cfg = ConfigManager::Load();
+    if (cfg.ReadOnlyMode || smatchet::cache_keys::WaitsForWithheldToken(cfg, backendKey)) {
         return;
     }
     {

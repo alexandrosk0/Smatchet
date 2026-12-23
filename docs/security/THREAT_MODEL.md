@@ -56,7 +56,7 @@ Attachments are downloaded only from the configured tracker's host over HTTPS, w
 
 ### 2. The tracker connection
 
-All tracker clients use HTTPS; a base address configured as `http://` to anything but this machine is upgraded to `https://` before a credential is sent. Certificates are verified against the platform's trusted roots. Redirects are not followed for credentialed API requests, and credentials are never forwarded to a redirect target.
+All tracker clients use HTTPS; a base address configured as `http://`, or without a scheme, to anything but this machine is upgraded to `https://` before a credential is sent. Certificates are verified against the platform's trusted roots. Redirects are not followed for credentialed API requests, and credentials are never forwarded to a redirect target.
 
 A hostile tracker server can still return any content (see boundary 1), make the client request any path on the tracker's own host, and withhold or falsify data. It cannot make the client send the credential to another host.
 
@@ -88,7 +88,7 @@ The update check asks GitHub for this repository's releases. An installer is dow
 
 ### 6. Secrets and data at rest
 
-Credentials are stored in the user's configuration file: encrypted with the Windows user's DPAPI key on Windows and with the Android Keystore on Android; on Linux and macOS in a file readable only by the user (mode 0600). The cache, attachments, logs and crash dumps are ordinary files in the user's profile. Log lines pass through redaction for tokens, authorization headers, credentials in URLs and e-mail addresses before they are written.
+A Jira token or Plane key is used only for the site it was saved for; after the site changes it has to be entered again. Credentials are stored in the user's configuration file: encrypted with the Windows user's DPAPI key on Windows and with the Android Keystore on Android; on Linux and macOS in a file readable only by the user (mode 0600). The cache, attachments, logs and crash dumps are ordinary files in the user's profile. Log lines pass through redaction for tokens, authorization headers, credentials in URLs and e-mail addresses before they are written.
 
 *Residual risk:* anything running as the user can read these files; on Linux and macOS the credentials are not encrypted. Full-disk encryption and normal endpoint controls are assumed. Ticket content in the cache, logs and crash dumps is not redacted.
 

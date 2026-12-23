@@ -21,6 +21,7 @@
 
 using smatchet::cmd::CommandSource;
 using smatchet::cmd::IsAutomationSource;
+using smatchet::cmd::RefusesLuaOverMcp;
 using smatchet::cmd::RequiresExplicitConfirm;
 
 TEST_CASE("RequiresExplicitConfirm: MCP destructive unconfirmed is blocked (#3)") {
@@ -51,8 +52,8 @@ TEST_CASE("RequiresExplicitConfirm: Palette destructive confirmed is allowed") {
 }
 
 TEST_CASE("RequiresExplicitConfirm: non-destructive command is always allowed for every source") {
-    const CommandSource all[] = {CommandSource::Cli,    CommandSource::Palette,  CommandSource::Mcp,
-                                 CommandSource::Lua,    CommandSource::Unreal,   CommandSource::Internal};
+    const CommandSource all[] = {CommandSource::Cli, CommandSource::Palette, CommandSource::Mcp,
+                                 CommandSource::Lua, CommandSource::Unreal,  CommandSource::Internal};
     for (CommandSource s : all) {
         CHECK(RequiresExplicitConfirm(s, /*destructive=*/false, /*confirmed=*/false, /*dryRun=*/false) == false);
     }
@@ -104,4 +105,18 @@ TEST_CASE("IsRemoteControl: an MCP client and a Lua script are remote control; t
 
 TEST_CASE("the forbidden error code has a stable wire name") {
     CHECK(std::string(smatchet::cmd::ErrorCodeString(smatchet::cmd::ErrorCode::Forbidden)) == "forbidden");
+}
+
+TEST_CASE("RefusesLuaOverMcp: only a Lua-evaluating command over MCP with the setting off") {
+    CHECK(RefusesLuaOverMcp(CommandSource::Mcp, /*evaluatesLua=*/true, /*mcpLuaAllowed=*/false));
+    CHECK_FALSE(RefusesLuaOverMcp(CommandSource::Mcp, true, /*mcpLuaAllowed=*/true));
+    CHECK_FALSE(RefusesLuaOverMcp(CommandSource::Mcp, /*evaluatesLua=*/false, false));
+    for (const CommandSource s : {CommandSource::Cli, CommandSource::Palette, CommandSource::Lua, CommandSource::Unreal,
+                                  CommandSource::Internal}) {
+        CHECK_FALSE(RefusesLuaOverMcp(s, true, false));
+    }
+}
+
+TEST_CASE("CommandContext: Lua over MCP is off unless the server says otherwise") {
+    CHECK_FALSE(smatchet::cmd::CommandContext().McpLuaAllowed);
 }

@@ -52,6 +52,7 @@ nlohmann's DOM parser is iterative, but destroying a deeply nested tree recurses
 - Auth tokens (Jira API token, Plane PAT, GitHub / Linear tokens, the P4 password) never reach a `LOG_*` call site; run `gitleaks` over the diff.
 - Tokens are never serialized into views, scenarios, the audit trail, or error envelopes returned to MCP.
 - Config dump commands (`config.get`) redact token-bearing fields.
+- A stored Jira token or Plane API key is loaded only for the site recorded beside it (`WithholdSecretsOfOtherSites`); flag a path that changes `domain` / `plane_url` without `RecordSecretSiteBeforeChange`, or a client that reads a URL differently from `SecretSiteOf`. Extra Jira sites and `SMATCHET_TRACKER_BASE_URL` are outside this rule.
 
 **Deserialization and parsing**
 - Untrusted JSON through `json_safe::ParseBounded` (above); never `.at()` without a presence check, never crash on a missing key.
@@ -64,6 +65,7 @@ nlohmann's DOM parser is iterative, but destroying a deeply nested tree recurses
 - A new binding exposing filesystem, process or network access is default-deny and needs an explicit rationale.
 
 **MCP server hardening**
+- A command that runs Lua from its arguments sets `EvaluatesLua`, so it is refused over MCP while `mcpAllowLuaExecution` is off.
 - The default listen address stays loopback; flag any change to the default or to the `McpAllowRemote` gate.
 - The loopback Host / Origin check stays ahead of authentication.
 - No CORS wildcard when cross-origin is enabled.

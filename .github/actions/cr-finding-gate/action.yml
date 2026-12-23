@@ -531,7 +531,7 @@ runs:
                    | jq -r --arg ctx "$CONTEXT" '
                        [add // [] | .[] | select(.context == $ctx)] as $s
                        | ([$s[] | select((.creator.login // "") == "github-actions[bot]" and .state == "failure"
-                                         and ((.description // "") | test("actionable finding")))]
+                                         and ((.description // "") | test("(actionable|outside-diff) finding")))]
                           | length > 0 | tostring),
                          ([$s[] | select(.state == "success" or .state == "failure")][0] as $v
                           | (if $v == null then "none"
@@ -1150,6 +1150,35 @@ runs:
             ' 2>/dev/null) || body=""
           body="${body//$'\r'/}"
 
+          # Findings CodeRabbit could only put in a review body, under "Outside
+          # diff range comments (N)": GitHub refuses an inline comment on a line
+          # outside the diff, so such a finding has no thread and no count header,
+          # and a body with a genuine "posted: 0" can still carry them. Checked
+          # before any parse that can post success. Every on-head review counts and
+          # the largest count wins, so a later review cannot hide an earlier one.
+          # The heading matches only at the start of a line, behind CodeRabbit's
+          # quote marks and markup, so finding text that quotes it does not count.
+          # Same rule as $croutside in merge-gates.d/10-gate-filter.sh.
+          local n_outside_diff
+          n_outside_diff=$(printf '%s' "$resp" | CR_SHA="$SHA" jq -r '
+            .data.repository.pullRequest as $pr
+            | ($ENV.CR_SHA // "") as $oid
+            | [ $pr.reviews.nodes[]
+                | select((.author.login == "coderabbitai" or .author.login == "coderabbitai[bot]")
+                         and (.commit.oid // "") == $oid)
+                | [ (.body // "") | split("\n")[]
+                    | capture("^[>[:space:]]*(<details>)?[[:space:]]*(<summary>)?(<strong>)?(\\*\\*)?[[:space:]]*(\u26a0\ufe0f?)?[[:space:]]*Outside diff range comments? \\((?<n>[0-9]{1,6})\\)"; "i")
+                    | .n | tonumber ] | add // 0 ] | max // 0
+            ' 2>/dev/null) || n_outside_diff=""
+          n_outside_diff="${n_outside_diff//$'\r'/}"
+          if ! [[ "$n_outside_diff" =~ ^[0-9]+$ ]]; then
+            echo "CR finding gate: CodeRabbit reviews on ${SHA:0:12} could not be read for outside-diff findings; retrying"
+            return 1
+          fi
+          if [ "$n_outside_diff" -gt 0 ]; then
+            post failure "CodeRabbit posted ${n_outside_diff} outside-diff finding(s) in its review body; fix and push, or cr-out-of-band + cr-disposition:<reason>"; exit 0
+          fi
+
           # A v1-layout review anywhere on SHA routes to the shape-6 arm below
           # BEFORE the header parse, for two reasons. A v1 body has no real
           # "Actionable comments posted: N" line, so the substring grep would
@@ -1256,9 +1285,9 @@ runs:
             #     `coderabbit-review-publication v1 publication=<id> ...
             #     batch=<i>/<n>` splits one review across n review objects, and
             #     until all n are on SHA the rest of its findings are unseen.
-            # "Additional comments" (body-only, marked unverified) are not
-            # counted, the same as the pre-v1 header, which never counted the
-            # outside-diff or nitpick body sections. Keyed on the exact v1
+            # "Additional comments" (body-only, marked unverified) and nitpick
+            # sections are not counted, the same as the pre-v1 header.
+            # Outside-diff findings are, above (n_outside_diff). Keyed on the exact v1
             # marker on any CodeRabbit review on SHA (v1_on_sha, above); a
             # later layout's marker retries there, before any count is parsed.
             if [ "$v1_on_sha" = true ]; then

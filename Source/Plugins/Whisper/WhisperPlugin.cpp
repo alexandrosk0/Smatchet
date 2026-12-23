@@ -970,7 +970,7 @@ void RunHotkeyRelease_Mock_Worker(WhisperPlugin::PhaseEState* state) {
             // Config is re-read here so the scenario can flip the pref between
             // press and release without restarting the plugin.
             const TrackerConfig cfgPost = ConfigManager::Load();
-            const bool isAiFocus = g_dictationRouter.IsFocusedTargetAiAssistant();
+            const bool isAiFocus = g_dictationRouter.IsFocusedTargetAiAssistant(activeId);
             const bool endsPunct = EndsWithSentencePunctuation(text);
             if (cfgPost.WhisperAutoSendOnPunctuation && isAiFocus && endsPunct) {
                 LOG_DEBUG("Whisper hotkey (mock): auto-send on punctuation triggered for AI "
@@ -1072,7 +1072,7 @@ void RunHotkeyRelease_Worker(WhisperPlugin::PhaseEState* state) {
             g_dictationRouter.InsertIntoFocusedInputText(text, activeId);
             LOG_DEBUG("Whisper hotkey: inserted %zu bytes of transcription", text.size());
             const TrackerConfig cfgPost = ConfigManager::Load();
-            const bool isAiFocus = g_dictationRouter.IsFocusedTargetAiAssistant();
+            const bool isAiFocus = g_dictationRouter.IsFocusedTargetAiAssistant(activeId);
             const bool endsPunct = EndsWithSentencePunctuation(text);
             if (cfgPost.WhisperAutoSendOnPunctuation && isAiFocus && endsPunct) {
                 LOG_DEBUG("Whisper hotkey: auto-send on punctuation triggered for AI Assistant");
@@ -1093,6 +1093,7 @@ smatchet::cmd::Command BuildSimulatePressCommand(WhisperPlugin::PhaseEState* sta
 
     Command c;
     c.Name = "whisper.simulate-press";
+    c.DeveloperOnly = true;
     c.Category = "whisper";
     c.Summary = "Simulate a hotkey press for bucket-E testing (no hardware key required).";
     c.Description = "Test-helper that triggers the Phase E onPress callback directly. Does not require the "
@@ -1132,6 +1133,7 @@ smatchet::cmd::Command BuildSimulateReleaseCommand(WhisperPlugin::PhaseEState* s
 
     Command c;
     c.Name = "whisper.simulate-release";
+    c.DeveloperOnly = true;
     c.Category = "whisper";
     c.Summary = "Simulate a hotkey release for bucket-E testing.";
     c.Description = "Test-helper that triggers the Phase E onRelease callback directly. Drains any PCM "

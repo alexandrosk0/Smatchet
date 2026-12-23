@@ -175,5 +175,6 @@ TEST_CASE("NormalizeLinearApiUrl — the API key is never sent over cleartext ht
     using smatchet::linear::NormalizeLinearApiUrl;
     CHECK(NormalizeLinearApiUrl("http://linear.corp.example.com/graphql/") ==
           "https://linear.corp.example.com/graphql");
+    CHECK(NormalizeLinearApiUrl("linear.corp.example.com/graphql") == "https://linear.corp.example.com/graphql");
     CHECK(NormalizeLinearApiUrl("http://127.0.0.1:18081/graphql") == "http://127.0.0.1:18081/graphql");
 }

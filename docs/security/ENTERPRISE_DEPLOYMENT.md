@@ -79,7 +79,7 @@ One is useful to set deliberately: `SMATCHET_UPDATE_CHECK=0` turns the startup u
 
 A minimal allow-list for a read-and-edit deployment is the tracker host alone (plus `api.media.atlassian.com` for Jira). Everything else in the table can be blocked at the proxy without breaking the core.
 
-Credentials are sent only to the configured tracker over HTTPS; a tracker address given as `http://` is upgraded to `https://` unless it is this machine. Redirects are not followed for API requests. Certificate validation uses the operating system's trust store, so a TLS-inspecting proxy works only if its root certificate is deployed to workstations.
+Credentials are sent only to the configured tracker over HTTPS; a tracker address given as `http://`, or without a scheme, is upgraded to `https://` unless it is this machine. Redirects are not followed for API requests. Certificate validation uses the operating system's trust store, so a TLS-inspecting proxy works only if its root certificate is deployed to workstations.
 
 ### Inbound
 

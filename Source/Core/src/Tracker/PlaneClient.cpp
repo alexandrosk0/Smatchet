@@ -86,9 +86,10 @@ std::string JsonFieldToString(const nlohmann::json& obj, const char* key) {
     return v.dump(); // fallback: JSON serialization
 }
 
-std::string NormalizePlaneApiBase(std::string base) {
+std::string NormalizePlaneApiBase(const std::string& base) {
     // The API key rides on every request: never send it unencrypted to a host that is not this machine.
-    return TrackerHttpPure::UpgradeCleartextBase(MapPlaneCloudHostToApi(std::move(base)));
+    // First, so an address without a scheme gets one before the cloud host is looked for behind it.
+    return MapPlaneCloudHostToApi(TrackerHttpPure::UpgradeCleartextBase(base));
 }
 
 bool ResolvePlaneProject(const std::string& planeApi, const TrackerConfig& cfg, const std::string& projectKey,

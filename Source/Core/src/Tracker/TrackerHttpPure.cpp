@@ -25,8 +25,9 @@ std::string HostFromBase(const std::string& rawBase) {
     if (pathCut != std::string::npos) {
         s = s.substr(0, pathCut);
     }
-    // Drop userinfo (user:pass@host).
-    const std::size_t at = s.find('@');
+    // Drop userinfo (user:pass@host). The last '@' ends it, as libcurl reads it: with the first one,
+    // "x@localhost:1@host" would pass for this machine.
+    const std::size_t at = s.rfind('@');
     if (at != std::string::npos) {
         s = s.substr(at + 1);
     }
@@ -98,11 +99,28 @@ bool IsLoopbackHost(const std::string& host) {
     return false;
 }
 
+namespace {
+
+constexpr std::size_t kHttpPrefixLen = 7; // strlen("http://")
+
+bool HasHttpPrefix(const std::string& trimmed) {
+    return ToLowerAsciiCopy(trimmed.substr(0, kHttpPrefixLen)) == "http://";
+}
+
+// "scheme://" in front of the authority. A "://" further on (in a path or a query) is not a scheme.
+bool HasScheme(const std::string& trimmed) {
+    const std::size_t sep = trimmed.find("://");
+    return sep != std::string::npos && sep > 0 && trimmed.find_first_of("/?#") == sep + 1;
+}
+
+} // namespace
+
 bool ShouldUpgradeCleartextBase(const std::string& rawBase) {
     const std::string s = TrimCopyIsspace(rawBase);
-    // Case-insensitive "http://" prefix check; https:// and anything else => no upgrade.
-    if (ToLowerAsciiCopy(s).compare(0, 7, "http://") != 0) {
-        return false;
+    // libcurl sends a URL without a scheme over http://, so "tracker.example.com" is as cleartext as
+    // "http://tracker.example.com".
+    if (HasScheme(s) ? !HasHttpPrefix(s) : HostFromBase(s).empty()) {
+        return false; // another scheme, or nothing that names a host
     }
     return !IsLoopbackHost(s);
 }
@@ -112,7 +130,7 @@ std::string UpgradeCleartextBase(const std::string& rawBase) {
         return rawBase;
     }
     const std::string trimmed = TrimCopyIsspace(rawBase);
-    return "https://" + trimmed.substr(7); // 7 == strlen("http://"), which ShouldUpgrade matched
+    return "https://" + (HasHttpPrefix(trimmed) ? trimmed.substr(kHttpPrefixLen) : trimmed);
 }
 
 long ParseRetryAfterSeconds(const std::string& value) {
