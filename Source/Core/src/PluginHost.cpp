@@ -4,7 +4,6 @@
 #include "Logger.h"
 
 #if defined(SMATCHET_WITH_MCP)
-#include "McpPlugin.h"
 #include "PluginMcpStatusCapability.h"
 #endif
 
@@ -12,6 +11,7 @@
 #include <cstring>
 #include <exception>
 #include <string>
+#include <utility>
 
 void PluginHost::Register(std::unique_ptr<IPlugin> plugin) {
     if (plugin) {
@@ -163,6 +163,22 @@ McpServerStatus PluginHost::GetMcpServerStatus() const {
     return McpServerStatus();
 }
 
+void PluginHost::SetMcpPluginFactory(McpPluginFactory factory) { mcpFactory_ = std::move(factory); }
+
+void PluginHost::RememberMcpSpawnToken(IPlugin& mcp) {
+    IPluginMcpStatus* cap = QueryPluginCapability<IPluginMcpStatus>(mcp);
+    const std::string adopted = cap != nullptr ? cap->AdoptedSpawnToken() : std::string();
+    if (!adopted.empty()) {
+        mcpSpawnToken_ = adopted;
+    }
+}
+
+void PluginHost::HandOverMcpSpawnToken(IPlugin& mcp) const {
+    if (IPluginMcpStatus* cap = QueryPluginCapability<IPluginMcpStatus>(mcp)) {
+        cap->InheritSpawnToken(mcpSpawnToken_);
+    }
+}
+
 void PluginHost::SyncMcpPluginWithConfig(AppController& app, const TrackerConfig& cfg) {
     if (pinnedMcpPort_ != 0 && (!cfg.McpEnabled || cfg.McpPort != pinnedMcpPort_)) {
         TrackerConfig pinned = cfg;
@@ -179,11 +195,7 @@ void PluginHost::SyncMcpPluginWithConfig(AppController& app, const TrackerConfig
     const size_t mcpIndex = mcpIt != plugins_.end() ? static_cast<size_t>(mcpIt - plugins_.begin()) : plugins_.size();
     bool hasMcp = mcpIndex < plugins_.size();
     if (hasMcp) {
-        IPluginMcpStatus* cap = QueryPluginCapability<IPluginMcpStatus>(*plugins_[mcpIndex]);
-        const std::string adopted = cap != nullptr ? cap->AdoptedSpawnToken() : std::string();
-        if (!adopted.empty()) {
-            mcpSpawnToken_ = adopted;
-        }
+        RememberMcpSpawnToken(*plugins_[mcpIndex]);
     }
     const int port = (cfg.McpPort >= 1 && cfg.McpPort <= 65535) ? cfg.McpPort : SmatchetDefaults::Mcp::kDefaultPort;
 
@@ -191,6 +203,21 @@ void PluginHost::SyncMcpPluginWithConfig(AppController& app, const TrackerConfig
         bool needFresh = !hasMcp;
         if (hasMcp) {
             needFresh = plugins_[mcpIndex]->NeedsRestart(cfg);
+        }
+
+        if (needFresh && !mcpFactory_) {
+            LOG_ERROR("PluginHost: the MCP server cannot start: this program registered no MCP plugin factory");
+            app.AppendMcpActivity("MCP: could not start (this build has no MCP plugin).");
+            return;
+        }
+
+        // Built before the old one is stopped, so a factory that fails leaves the running server alone. The
+        // settings are what Preferences shows, not the running value `Load` still gives.
+        std::unique_ptr<IPlugin> fresh = needFresh ? mcpFactory_(port, cfg) : nullptr;
+        if (needFresh && !fresh) {
+            LOG_ERROR("PluginHost: the MCP plugin factory returned nothing (port %d)", port);
+            app.AppendMcpActivity("MCP: could not start (the plugin was not created).");
+            return;
         }
 
         if (needFresh && hasMcp) {
@@ -207,14 +234,10 @@ void PluginHost::SyncMcpPluginWithConfig(AppController& app, const TrackerConfig
         }
 
         if (needFresh) {
-            auto mcp = std::make_unique<McpPlugin>(port);
-            mcp->StartWith(cfg); // what Preferences shows, not the running value `Load` still gives
-            plugins_.push_back(std::move(mcp));
+            plugins_.push_back(std::move(fresh));
             if (on_start_completed_) {
                 auto& p = plugins_.back();
-                if (IPluginMcpStatus* cap = QueryPluginCapability<IPluginMcpStatus>(*p)) {
-                    cap->InheritSpawnToken(mcpSpawnToken_);
-                }
+                HandOverMcpSpawnToken(*p);
                 try {
                     p->OnStart(app);
                 } catch (const std::exception& ex) {

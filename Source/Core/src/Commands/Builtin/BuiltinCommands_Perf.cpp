@@ -33,8 +33,6 @@
 #include <ghc/filesystem.hpp>
 namespace fs = ghc::filesystem;
 
-extern UiDrawSession g_ui;
-
 namespace smatchet {
 namespace cmd {
 
@@ -68,6 +66,7 @@ void RegisterPerfSnapshotCommand(CommandRegistry& reg) {
                             });
     c.Description = "Returns array of UI perf rows ({name, lastTotalMs, avgPerCallMs, maxMs, calls, lifetimeHits, "
                     "emaAvgMs, p99Ms}).";
+    c.DeveloperOnly = true;
     reg.Register(std::move(c));
 }
 
@@ -105,6 +104,7 @@ void RegisterPerfMemoryCommand(CommandRegistry& reg, AppController& app) {
     c.Description = "Returns {rssBytes, dispatcherQueueLen, dispatcherLastDrainTasks, dispatcherLastDrainDeferred, "
                     "iconCacheEntries, iconCacheApproxBytes, activeTicketCount, pendingThumbnailUploads, "
                     "planCacheApproxBytes}. Gauges, not invariants.";
+    c.DeveloperOnly = true;
     reg.Register(std::move(c));
 }
 
@@ -120,6 +120,7 @@ void RegisterPerfFrameCountCommand(CommandRegistry& reg) {
                                 out["totalCalls"] = totalCalls;
                                 return CommandResult::Success(std::move(out));
                             });
+    c.DeveloperOnly = true;
     reg.Register(std::move(c));
 }
 
@@ -178,6 +179,7 @@ void RegisterPerfDumpCommand(CommandRegistry& reg) {
         });
     c.Params = {
         PString("outPath", "Output file path, confined under <userData>/perf/ (default: perf-snapshot-<ts>.json).")};
+    c.DeveloperOnly = true;
     reg.Register(std::move(c));
 }
 
@@ -187,6 +189,7 @@ void RegisterPerfResetCommand(CommandRegistry& reg) {
                                 UiPerfMonitor::Instance().Reset();
                                 return CommandResult::Success({{"reset", true}});
                             });
+    c.DeveloperOnly = true;
     reg.Register(std::move(c));
 }
 
@@ -359,6 +362,7 @@ void RegisterDebugGridEditBurstCommand(CommandRegistry& reg, AppController& app)
     c.Params = std::move(params);
     c.Destructive = false; // No persistent side-effects when --spawn + no backend.
     c.Idempotent = false;
+    c.DeveloperOnly = true;
     reg.Register(std::move(c));
 }
 

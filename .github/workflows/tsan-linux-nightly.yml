@@ -42,7 +42,6 @@ on:
 
 permissions:
   contents: read
-  issues: write
 
 concurrency:
   group: tsan-linux-nightly-${{ github.ref }}
@@ -117,23 +116,93 @@ jobs:
           fi
           echo '```' >> "$GITHUB_STEP_SUMMARY"
 
+  # The real AppController's threaded paths under TSan. The subset above links only curated
+  # TUs; these tests need a headless AppController, which only the posix-core-check archive
+  # provides, so the whole core is built with -fsanitize=thread. That takes too long for the
+  # PR trigger: nightly and manual runs only.
+  tsan-appcontroller:
+    name: TSan Linux AppController (Clang)
+    if: ${{ github.event_name != 'pull_request' }}
+    # Still pinned to ubuntu-24.04: the packages below name its clang version, and this lane has not
+    # been run on ubuntu-26.04 yet (backlog: infra/2026-12-23-tsan-appcontroller-ubuntu-26-04-port).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Install clang + X11/GL dev headers (glfw configure-time deps)
+        uses: ./.github/actions/apt-install
+        with:
+          packages: clang lld libclang-rt-18-dev xorg-dev libgl1-mesa-dev
+
+      - name: Cache FetchContent sources
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .fetchcontent-src
+          key: ${{ runner.os }}-fetchcontent-tsan-app-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          restore-keys: |
+            ${{ runner.os }}-fetchcontent-
+
+      - name: Configure posix-core-check with TSan
+        run: cmake --preset posix-core-check -B build/posix-tsan -DSMATCHET_BUILD_TESTS=ON -DSMATCHET_SANITIZER=tsan
+
+      - name: Build SmatchetCommandsTests (Clang ThreadSanitizer)
+        run: cmake --build build/posix-tsan --target SmatchetCommandsTests
+
+      - name: Run the field-catalog cases
+        env:
+          TSAN_OPTIONS: "halt_on_error=1 second_deadlock_stack=1"
+        run: |
+          set -o pipefail
+          # A deadlock must fail this step (exit 124): a job cut off by timeout-minutes is
+          # cancelled, which failure() does not report.
+          timeout 600 ./build/posix-tsan/tests/SmatchetCommandsTests \
+            --source-file='*AppControllerFieldCatalog.posix.test.cpp' 2>&1 | tee tsan-appcontroller.log
+          # A renamed file would match nothing and pass: require that cases ran.
+          grep -Eq 'test cases: +[1-9]' tsan-appcontroller.log
+
+      - name: Surface TSan report in job summary
+        if: failure()
+        run: |
+          echo "## TSan Linux AppController failure (Clang ThreadSanitizer)" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          if [ -f tsan-appcontroller.log ]; then
+            grep -A 40 -E 'WARNING: ThreadSanitizer|SUMMARY: ThreadSanitizer|ERROR:' tsan-appcontroller.log \
+              | head -160 >> "$GITHUB_STEP_SUMMARY" || true
+          fi
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+  report-nightly-failure:
+    name: Report nightly TSan failure
+    needs: [tsan-linux, tsan-appcontroller]
+    if: ${{ failure() && github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
       - name: Open or update issue on nightly failure
-        if: ${{ failure() && github.event_name == 'schedule' }}
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}  # this job has no checkout
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -uo pipefail
-          title="TSan Linux nightly failed (data race on develop)"
+          title="TSan Linux nightly failed (race, test or build break on develop)"
           existing=$(gh issue list --state open --search "$title in:title" \
                        --json number --jq '.[0].number' 2>/dev/null || true)
-          body="The nightly Linux Clang ThreadSanitizer subset build on \`develop\` failed.
+          body="A nightly Linux Clang ThreadSanitizer job on \`develop\` failed.
 
           Run: ${RUN_URL}
 
-          See the job summary for the ThreadSanitizer report. This is the only
-          real data-race gate (TSan has no Windows toolchain) — a race regression
-          has landed on develop in the curated threading subset (hardening #10)."
+          See the job summary for the ThreadSanitizer report. If it has none, a test
+          or the build failed instead. This is the only real data-race gate (TSan has
+          no Windows toolchain). It covers the curated threading subset (hardening #10) and
+          AppController's field-catalog paths."
           if [ -n "$existing" ] && [ "$existing" != "null" ]; then
             gh issue comment "$existing" --body "Recurred: ${RUN_URL}" || true
           else

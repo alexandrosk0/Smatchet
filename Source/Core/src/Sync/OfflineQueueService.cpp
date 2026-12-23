@@ -36,6 +36,13 @@
 
 namespace {
 
+// True while no queued write for `backendKey` may be sent: the user made the app read-only, or its tracker's stored
+// token is withheld (a refusal would archive the row).
+bool IsReplayPaused(const std::string& backendKey) {
+    const TrackerConfig cfg = ConfigManager::Load();
+    return cfg.ReadOnlyMode || smatchet::cache_keys::WaitsForWithheldToken(cfg, backendKey);
+}
+
 // Shared RAII exit guard (ScopeExit.h): TickOfflineCreates / TickOfflineFieldEdits reset
 // offlineReplayInFlight_ through it so the latch clears on exception unwind too (CPP_CODE_AUDIT.md #6).
 using smatchet::ScopeExit;
@@ -938,7 +945,7 @@ void OfflineQueueService::TickOfflineFieldEdits() {
     if (!EnsureSnapshotLoaded()) {
         return;
     }
-    if (ConfigManager::Load().ReadOnlyMode) {
+    if (IsReplayPaused(deps_.CacheBackendKey())) {
         return;
     }
     // Capture-then-check token (issue #1081), latched with the backend key at work-capture time and
@@ -1735,7 +1742,7 @@ void OfflineQueueService::TickOfflineCreates() {
     if (!EnsureSnapshotLoaded()) {
         return;
     }
-    if (ConfigManager::Load().ReadOnlyMode) {
+    if (IsReplayPaused(deps_.CacheBackendKey())) {
         return;
     }
     // Capture key + generation TOGETHER at work-capture time (issue #1081): the captured key

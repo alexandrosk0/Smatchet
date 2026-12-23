@@ -149,11 +149,11 @@ void RegisterModelChangeClearsHistoryVariant(ImGuiTestEngine* engine) {
     t->TestFunc = [](ImGuiTestContext* ctx) {
         AppController* app = SmatchetActiveUiTestAppController();
         if (app == nullptr) {
-            ctx->LogInfo("skip: SmatchetActiveUiTestAppController() returned nullptr");
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr");
             return;
         }
         if (!app->HasAiAssistantController()) {
-            ctx->LogInfo("skip: AppController has no AiAssistantController in this build");
+            ctx->LogInfo("SKIP: AppController has no AiAssistantController in this build");
             return;
         }
         AiAssistantController& ctrl = app->GetAiAssistantController();

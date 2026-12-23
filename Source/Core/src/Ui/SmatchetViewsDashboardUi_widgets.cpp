@@ -17,6 +17,7 @@
 
 #include "Ui/TouchInputRouter.h"
 #include "imgui.h"
+#include "imgui_internal.h" // MarkItemEdited
 #include "SmatchetLocalizedImGui.h"
 // Routes all ImGui::* calls in this TU through the localization/wrapper namespace.
 #define ImGui SmatchetLocalizedImGui
@@ -56,31 +57,26 @@ void SyncWithCurrentView(AppController& app, UiDrawSession& d, const ViewsStore&
     app.SyncWithBackend(&d.cfg, &store);
 }
 
-void DrawHorizontalSplitter(const char* id, UiDrawSession& d, float* widthLeft, float minLeft, float maxLeft) {
+bool DrawHorizontalSplitter(const char* id, float* widthLeft, float minLeft, float maxLeft) {
     if (!widthLeft) {
-        return;
+        return false;
     }
     ImGui::InvisibleButton(id, ImVec2(6.0f, -FLT_MIN));
     if (ImGui::IsItemHovered()) {
         ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
     }
-    if (ImGui::IsItemActive()) {
-        *widthLeft += ImGui::GetIO().MouseDelta.x;
-        if (*widthLeft < minLeft) {
-            *widthLeft = minLeft;
-        }
-        if (*widthLeft > maxLeft) {
-            *widthLeft = maxLeft;
-        }
+    if (ImGui::IsItemActive() && ImGui::GetIO().MouseDelta.x != 0.0f) {
+        *widthLeft = (std::max)(minLeft, (std::min)(maxLeft, *widthLeft + ImGui::GetIO().MouseDelta.x));
+        // An invisible button never counts as edited by itself, so the release would go unreported.
+        ImGui::MarkItemEdited(ImGui::GetItemID());
     }
-    if (ImGui::IsItemDeactivatedAfterEdit()) {
-        ConfigManager::Save(d.cfg);
-    }
+    const bool finished = ImGui::IsItemDeactivatedAfterEdit();
     ImVec2 pMin = ImGui::GetItemRectMin();
     ImVec2 pMax = ImGui::GetItemRectMax();
     pMin.x += 2.0f;
     pMax.x -= 2.0f;
     ImGui::GetWindowDrawList()->AddRectFilled(pMin, pMax, ImGui::GetColorU32(ImGuiCol_Separator));
+    return finished;
 }
 
 void DrawDragHandle(const char* id, int rowIndex, const char* payloadType) {
@@ -155,6 +151,12 @@ bool HandleRowReorder(int rowIndex, std::vector<std::string>& order, int* keyboa
     if (!keyboardFocusRow || *keyboardFocusRow != rowIndex) {
         return mutated;
     }
+    // A row moved down is drawn again as the next row of this same frame, with the key still pressed: without
+    // this, one press would carry it to the end of the list.
+    static int s_lastKeyMoveFrame = -1;
+    if (s_lastKeyMoveFrame == ImGui::GetFrameCount()) {
+        return mutated;
+    }
     const ImGuiIO& io = ImGui::GetIO();
     if (!io.KeyAlt) {
         return mutated;
@@ -165,10 +167,12 @@ bool HandleRowReorder(int rowIndex, std::vector<std::string>& order, int* keyboa
     if (ImGui::IsKeyPressed(ImGuiKey_UpArrow) && rowIndex > 0) {
         std::swap(order[static_cast<size_t>(rowIndex)], order[static_cast<size_t>(rowIndex - 1)]);
         *keyboardFocusRow = rowIndex - 1;
+        s_lastKeyMoveFrame = ImGui::GetFrameCount();
         mutated = true;
     } else if (ImGui::IsKeyPressed(ImGuiKey_DownArrow) && rowIndex + 1 < static_cast<int>(order.size())) {
         std::swap(order[static_cast<size_t>(rowIndex)], order[static_cast<size_t>(rowIndex + 1)]);
         *keyboardFocusRow = rowIndex + 1;
+        s_lastKeyMoveFrame = ImGui::GetFrameCount();
         mutated = true;
     }
     return mutated;

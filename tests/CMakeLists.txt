@@ -64,8 +64,11 @@ endif()
 # is a no-op when SMATCHET_SANITIZER is off (cmake/Sanitizers.cmake), so this one
 # block serves both the nightly TSan lane and the plain per-PR test lane, and the
 # subset can never silently diverge between them.
+# Exception: posix-core-check keeps the full rig under tsan too. SmatchetCommandsTests links that
+# preset's core archive, and the nightly TSan lane runs its AppController cases.
 option(SMATCHET_CORE_TEST_SUBSET "Build only the curated ImGui-free Core unit-test subset (SmatchetTsanTests target), no sanitizer" OFF)
-if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan") OR SMATCHET_CORE_TEST_SUBSET))
+if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
+   ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan") OR SMATCHET_CORE_TEST_SUBSET))
     add_executable(SmatchetTsanTests
         test_main.cpp
         # --- Pure-logic units (no threads) — prove the subset compiles + links
@@ -520,6 +523,7 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         Core/AnnotateContextCommentPure.test.cpp
         Core/OfflineQueueBackendSwap.test.cpp
         Core/ConfigSaveConcurrency.test.cpp
+        Core/ConfigUnreadableFile.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/OfflineQueueService.cpp"
         # Pending-action queue (Pillar 6 offline comments): service + its pure policy.
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/PendingActionQueueService.cpp"
@@ -712,6 +716,8 @@ add_executable(SmatchetTests
     # #2633 - every "Preferences > Category > Section" path in a Source/ string literal names a page the
     # Preferences window renders (reads Ui/PreferencesSchema.cpp as text; SMATCHET_TESTS_REPO_ROOT below).
     Core/PreferencesPathHints.test.cpp
+    # Source scan: g_ui is declared once, in SmatchetUiSession.h.
+    Core/UiSessionDeclaration.test.cpp
     # #2671 - no u8 literal in Source/ holds a \x or octal escape >= 0x80 (MSVC re-encodes it as a code point); the
     # French recording labels are the exact bytes. Shares tests/_helpers/source_literal_scan.h with the test above.
     Core/U8HexEscapeGuard.test.cpp
@@ -721,6 +727,7 @@ add_executable(SmatchetTests
     # Header-only closure — no extra .cpp link (the header pulls only std).
     Core/LocalizationFormatGuard.test.cpp
     Core/ConfigSaveConcurrency.test.cpp
+    Core/ConfigUnreadableFile.test.cpp
     Core/MainThreadDispatcherDrain.test.cpp
     Core/StringSinkList.test.cpp
     Core/CacheEvictionPolicy.test.cpp
@@ -1035,6 +1042,7 @@ add_executable(SmatchetTests
     Core/JqlQuoteAware.test.cpp
     Core/PlanePagination.test.cpp
     Core/CommandPaletteFilterReset.test.cpp
+    Core/PaletteRowsPure.test.cpp
     Core/IconNegativeCacheBackoff.test.cpp
     Core/ResultExceptionSafety.test.cpp
     Core/McpSpawnTokenRetention.test.cpp
@@ -1279,6 +1287,8 @@ add_executable(SmatchetTests
     # TestEnvGuard extras persist. Same contract as ConfigManager.test.cpp and
     # ConfigSecretPersist.test.cpp in this target. Not a bucket-E UI case.
     Core/JiraBackendInstancesPersist.test.cpp
+    # A stored tracker token is used only for the site it was saved for.
+    Core/ConfigSecretSite.test.cpp
     # audit H2 — pure POSIX secret-at-rest loose-permission decision (IsLooseConfigFileMode,
     # defined in ConfigManager_PathUtils.cpp which is already linked below). No extra .cpp.
     Core/ConfigSecretFilePerms.test.cpp
@@ -2752,9 +2762,13 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Commands/TicketCreateOffUiThread.posix.test.cpp
         # config.set through the real AppController poster into the UI session (#2770), and the completion post.
         Commands/ConfigSetLiveUi.posix.test.cpp
+        # The screenshot scenarios' pinned config fields: held through the capture, never saved, then released.
+        Commands/ScenarioPinnedConfig.posix.test.cpp
         # Links and attachments handed to a stand-in xdg-open: argument, launch failure, reaping (#2702, #2703).
         Core/ExternalOpen.posix.test.cpp
         Core/AppControllerFieldCatalog.posix.test.cpp
+        # A settings file that cannot be read at startup: saved recent picks survive, and the toast text (#2646).
+        Core/AppControllerUnreadableConfig.posix.test.cpp
         # A Jira site switch re-arms every pane still on the previous Jira site to sync on the new one (#2446).
         Core/AppControllerJiraSiteSwitch.posix.test.cpp
         # The same file runs in SmatchetTests: this is the binary that runs on Linux.
@@ -2791,6 +2805,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/SmatchetFieldIconResolve.posix.test.cpp
         # The attachment download over real redirects: which server receives the tracker credentials.
         Core/TrackerDownloadRedirect.posix.test.cpp
+        # The controller's edit-meta prune also bounds the live transitions map (#2537): the call site itself.
+        Core/AppControllerTransitionsPrune.posix.test.cpp
     )
     target_include_directories(SmatchetCommandsTests PRIVATE
         "${CMAKE_SOURCE_DIR}/Source/Core/include"
