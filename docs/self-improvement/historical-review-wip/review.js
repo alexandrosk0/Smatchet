@@ -46,7 +46,7 @@ const LENS = {
   tooling: `These are build, CI, gate and developer scripts. Look for gates that pass when they should fail, or fail when they should pass; skipped or swallowed errors, wrong exit codes, pipelines that hide a failure; quoting, word splitting, untrusted input in shell or workflow expressions, permissions and secrets in workflows; races between jobs; behaviour that differs between bash on Linux, macOS and Git for Windows; destructive commands on the wrong target; and code that does not do what its comments or the PR intent say.`,
   docs: `These are documents. Look for statements that are wrong against the code at the baseline, instructions that would not work or would do harm, broken links and paths, contradictions with another governing document, and records that claim something is done, tracked or tested when it is not. Do not report style, wording or stale line numbers in historical records.`,
 }
-const reviewPrompt = (c, lens) => `You are reviewing code that is already merged, looking for defects that are still in it.
+const reviewPrompt = (c, lens, eff) => `You are reviewing code that is already merged, looking for defects that are still in it.
 
 Read build/hist33/chunks/${c.dir}/${c.id}.md in full (${Math.round(c.bytes / 1024)} KB; read it in parts if needed). It names the PRs with their stated intent, the rule documents for these files, and every surviving line to review. Read the rule documents it names and docs/guides/review-checklist.md. Then open the surrounding code, the callers and the callees as far as you need to be sure what each surviving line really does.
 
@@ -58,7 +58,7 @@ ${SEV}
 
 ${RULES}
 
-Before you return, write the same JSON object to build/hist33/results/${c.id}.${lens}.json.`
+Before you return, write the same JSON object to build/hist33/results/${c.id}.${lens}.${eff}.json.`
 const verifyPrompt = (c, list) => `Independent reviewers reported the findings below on merged code. Decide for each one whether it is real, by trying to refute it against the code at the baseline.
 
 The reviewed lines are in build/hist33/chunks/${c.dir}/${c.id}.md. For each finding: open the cited code and everything the claim depends on, trace the path that is supposed to fail from its real entry point, and look for a guard, a caller contract, a documented decision or a test that makes the claim wrong. REFUTED = the claim is wrong or cannot happen. ADJUSTED = real, but the severity, line, cause or fix needs correcting; give the corrected fields. UNCERTAIN = you could not settle it; say what is missing. Judge the severity yourself.
@@ -100,10 +100,15 @@ async function ask(prompt, tiers, opts) {
 }
 const RANK = { CRITICAL: 3, HIGH: 2, MEDIUM: 1, LOW: 0 }
 const out = await parallel(cfg.chunks.map(c => async () => {
-  const lenses = c.lenses || LENSES[c.kind], tiers = TIER[c.kind]
-  const rs = await parallel(lenses.map(l => () => ask(reviewPrompt(c, l), tiers, { label: `review:${c.id}:${l}`, phase: 'Review', schema: FINDINGS })))
+  // each lens runs once per effort in cfg.efforts (default: the tier's own effort)
+  const base = TIER[c.kind], efforts = cfg.efforts || [base[0].effort]
+  const runs = (c.lenses || LENSES[c.kind]).flatMap(l => efforts.map(e => ({ l, e })))
+  const lenses = runs.map(x => `${x.l}/${x.e}`)
+  const at = e => base.map(t => ({ ...t, effort: e }))
+  const tiers = at(cfg.checkEffort || base[0].effort)
+  const rs = await parallel(runs.map(({ l, e }) => () => ask(reviewPrompt(c, l, e), at(e), { label: `review:${c.id}:${l}:${e}`, phase: 'Review', schema: FINDINGS })))
   const failed = lenses.filter((_, i) => !rs[i])
-  const list = rs.flatMap((r, i) => r ? r.findings.map((f, j) => ({ id: `${c.id}.${lenses[i][0]}${j + 1}`, lens: lenses[i], ...f })) : [])
+  const list = rs.flatMap((r, i) => r ? r.findings.map((f, j) => ({ id: `${c.id}.${runs[i].l[0]}-${runs[i].e}-${j + 1}`, lens: lenses[i], ...f })) : [])
   const coverage = rs.map((r, i) => `${lenses[i]}: ${r ? r.coverage : 'NO RESULT'}`)
   if (!list.length) return { id: c.id, failed, coverage, findings: [] }
   const v = await ask(verifyPrompt(c, list), tiers, { label: `verify-review:${c.id}`, phase: 'Verify', schema: VERDICTS })
