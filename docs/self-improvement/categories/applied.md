@@ -637,6 +637,75 @@ waiting on, not as a separate docs PR, so the plan's last open item and its arch
 Status: applied (2026-11-20; was: open)
 Last-reviewed: 2026-11-20
 
+- 2026-11-02 · orchestrator · [test] · P3 — CR finding gate bats tests decide verdicts with a copy of the action's shell logic
+
+  `tests/bats/cr_finding_gate.bats` runs the jq stages it extracts from
+  `.github/actions/cr-finding-gate/action.yml` (check-run selection, the `coderabbitai` app filter, the
+  status/conclusion to `cr_ctx` mapping). The step after that is not extracted: `verdict()` re-implements the
+  SKIPPED to SUCCESS rewrite and decide()'s pass / fail / retry branches with its own `case`. A regression in
+  the action's shell decision can leave every check-run test green. The SKIPPED-rewrite and GraphQL-query
+  tests are literal greps. The model has drifted before: the `verdict()` comment records it diverged from
+  decide() until the manual-review arm was added. Raised by CodeRabbit on #2379 (Trivial, heavy lift),
+  declined there as out of that fix's scope.
+
+  Concrete next actions:
+  1. Move decide()'s `cr_ctx` / `cr_desc` decision block into a sourced helper script that both the action
+     and the bats suite call, then delete `verdict()`'s copy.
+  2. Or add an execution test that runs the action's real step body against stubbed `gh api graphql`
+     responses built from a recorded `statusCheckRollup` payload, covering SKIPPED (must not pass),
+     SUCCESS and FAILURE.
+
+  Status: applied
+  Last-reviewed: 2026-11-02
+
+Applied 2026-12-22. `verdict()` in `tests/bats/cr_finding_gate.bats` no longer decides anything. It runs the real `decide()`, extracted from the action with `gh` and `post` stubbed, and names what it posted. An outcome it does not know prints as `unmapped`. Checked by mutation: dropping the SKIPPED rewrite's manual-review text, or turning the FAILURE arm into a pass, now fails the check-run tests. The action did not change.
+
+# Three of the four code-review eval cases carry a diff with no `+`/`-` lines, so "introduced by this diff" is undecidable
+
+- **Category**: test
+- **Priority**: P2
+- **Date**: 2026-11-04
+- **Observed on**: the code-review eval of the pre-#18 prompt against the thinned one (the-unwilling-agentic-bunch#18 → Smatchet#2385).
+- **Status**: applied
+
+## What happened
+
+The `diff` field of `tests/agent-eval/code-review/cr-dpapi-secret-loss.json`, `cr-env-cred-routing.json` and `cr-recentlru-false-positive.json` holds only context lines: zero added or removed lines. Only `cr-reads-as-empty-user-catalog.json` has a real diff (50 changed lines). The review method tells the agent to report bugs the change introduces and to drop pre-existing ones, so on a context-only diff a correct reviewer may legitimately demote the seeded defect. One trial did exactly that on dpapi: it found the erase-before-encrypt bug and filed it as info, "pre-existing, not introduced by this diff". The grade then depends on how the agent reads an ill-formed case, not on review quality.
+
+## Concrete next action
+
+Regenerate each of the three diffs so the seeded lines appear as `+` lines. The commit each case's `description` names is the fix, not the introducer, so `git show` of it prints the seeded lines as `-` lines. For dpapi and env-cred use the introducing commit `cd66e28c` (#357; `git show cd66e28c -- Source_Core/src/ConfigManager.cpp`) or the reverse of the fix (`git diff c76256de c76256de^ -- Source_Core/src/ConfigManager.cpp`); for recentlru use the reverse of the cleanup (`git diff 42aecd27 42aecd27^ -- <file>`). Then add a check to `tests/agent-eval/validate_schema.py` that a case whose `referenceOutcome` expects findings has at least one `+`/`-` line in its diff. A no-defect case such as recentlru keeps a real diff too, since the false-positive bait should be in changed code.
+
+Applied 2026-12-22. All three cases carry real diffs. dpapi uses the Windows persist hunk of cd66e28c. env-cred uses the hunk of 923f0e0d that added the two mappers, renumbered to repoRef; the reverse of the fix was not used because its removed comments state the answer. recentlru uses the reverse of the 42aecd27 loop hunk. `validate_schema.py` rejects a case whose inline diff has no added or removed line, no-defect cases included.
+
+# The Whisper autosend scenario driver can hang, and fails on the shared profile
+
+- **Category**: test
+- **Priority**: P2
+- **Date**: 2026-11-26
+- **Observed on**: PR #2496 (input UX Wave 2 leftover, one dictation reload drain), local verification.
+- **Status**: applied
+
+## What happened
+
+`scripts/dev/test-whisper-ai-assistant-autosend.sh` first probes `Smatchet.exe cmd commands.list --spawn` to see whether `whisper.status` is registered. On the developer's machine it ran against the default user-data profile, which other sessions' instances share, and failed in two ways:
+
+- One run hung for 1 h 45 min. The ephemeral child (`--ephemeral --mcp-port …`) listened on its port and wrote nothing to its spawn log. The probe has no timeout, so the script waited until the child was killed. It then printed `SKIP: whisper.status not registered (SMATCHET_WITH_WHISPER=OFF)`, although Whisper was compiled in.
+- Later runs failed fast: `--spawn: ephemeral instance rejected the MCP auth token (HTTP 401) — spawn token handshake failed.`, again reported as the Whisper-OFF SKIP.
+
+With `SMATCHET_USER_DATA` set to a fresh directory the scenario passed 7/7. The bucket-E drivers do not hit this, because `scripts/dev/lib/ui-test-driver.sh` isolates the profile. This scenario driver does not source it.
+
+A probe failure is reported as "Whisper is off" and exits 0, so on a machine where the probe breaks the scenario never runs and still looks green.
+
+## Concrete next action
+
+- Isolate the profile the way the bucket-E drivers do: a throwaway `SMATCHET_USER_DATA` and `SMATCHET_UPDATE_CHECK=0`, from the shared preamble if it fits.
+- Put a timeout on the probe and on the `scenario.run --spawn` call.
+- Tell a failed probe (non-zero exit, `"ok":false`, or a timeout) apart from a probe that answered without `whisper.status`. Only the second is a SKIP; the first is a FAIL.
+- Check `scripts/dev/test-whisper-roundtrip.sh`, which uses the same probe shape.
+
+Applied 2026-12-22. `ui_test_probe` in `scripts/dev/lib/ui-test-driver.sh` tells found, absent and no answer apart. `test-whisper-ai-assistant-autosend.sh`, `test-whisper-roundtrip.sh` and `test-ai-assistant.sh` (same probe shape) use it with a throwaway profile, a 60 s probe timeout and a 180 s run timeout. No answer is a FAIL; only an answer without the feature is a SKIP. Covered by `tests/bats/ui_test_driver_lib.bats`.
+
 # ConfigSaveConcurrency "flushes on Stop" can fail under the coverage lane
 
 - **Category**: test
