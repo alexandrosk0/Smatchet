@@ -84,6 +84,10 @@ std::size_t BidiControlLengthAt(const std::string& name, std::size_t i) {
     return (mark || embedding || isolate) ? 3 : 0;
 }
 
+// SanitizeFileName's rule. `dropDirectionControls` false is the rule as it was before direction controls
+// were dropped, which IsStoredUploadFileName needs to recognise a name saved by an earlier version.
+std::string SanitizeFileNameImpl(const std::string& name, bool dropDirectionControls);
+
 } // namespace
 
 std::string EntryKeyForUrl(const std::string& url) { return smatchet::hashing::Sha256Hex(url); }
@@ -97,11 +101,17 @@ bool IsEntryKey(const std::string& name) {
                                             [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
 }
 
-std::string SanitizeFileName(const std::string& name) {
+std::string SanitizeFileName(const std::string& name) { return SanitizeFileNameImpl(name, true); }
+
+bool IsStoredUploadFileName(const std::string& name) { return SanitizeFileNameImpl(name, false) == name; }
+
+namespace {
+
+std::string SanitizeFileNameImpl(const std::string& name, bool dropDirectionControls) {
     std::string out;
     out.reserve(name.size());
     for (std::size_t i = 0; i < name.size(); ++i) {
-        const std::size_t bidi = BidiControlLengthAt(name, i);
+        const std::size_t bidi = dropDirectionControls ? BidiControlLengthAt(name, i) : 0;
         if (bidi != 0) {
             i += bidi - 1; // dropped, so the stored name reads in the order its bytes are in
             continue;
@@ -134,6 +144,8 @@ std::string SanitizeFileName(const std::string& name) {
     }
     return out;
 }
+
+} // namespace
 
 std::string StoredFileName(const std::string& filename, const std::string& extension) {
     std::string name = SanitizeFileName(filename);

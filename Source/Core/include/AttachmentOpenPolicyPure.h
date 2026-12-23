@@ -76,6 +76,7 @@ inline AttachmentOpenVerdict ClassifyAttachmentForOpen(const std::string& fileNa
     // ps1, msi, jar, ...), macro-capable office formats (doc, xls, ppt, rtf, docm, xlsm, pptm), markup a
     // browser would run from a local path (html, htm, svg, xml, mht), and disk images (iso, img, vhd).
     static const char* const kDisplayOnly[] = {
+        // SMATCHET_DEVIATION(rule=duplication; reason=a table of string literals that only resembles the code-colouring keyword tables token for token; the lists are unrelated; owner=persistence; revisit=never)
         // images
         "png",
         "jpg",

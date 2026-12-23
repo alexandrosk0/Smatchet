@@ -249,13 +249,17 @@ TEST_CASE("ExternalUrlPolicy: the launch form is checked as well as the link") {
 
 // The Unreal plugin compiles a committed copy of the header, refreshed only when the DX12 libs are
 // packaged. A policy change that forgets it would leave the plugin on the older, looser check.
-TEST_CASE("ExternalUrlPolicy: the Unreal plugin's copy of the header matches the Core one") {
-    const std::string core = ReadRepoFile("Source/Core/include/ExternalUrlPolicyPure.h");
-    const std::string plugin =
-        ReadRepoFile("Source/UnrealPlugins/SmatchetImGuiPlugin/ThirdParty/Smatchet/include/ExternalUrlPolicyPure.h");
-    REQUIRE_FALSE(core.empty());
-    const bool same = core == plugin;
-    CHECK_MESSAGE(same, "copy Source/Core/include/ExternalUrlPolicyPure.h over the plugin's ThirdParty copy");
+// It also only sees its own include folder: a policy header it includes must have a copy there at all.
+TEST_CASE("ExternalUrlPolicy: the Unreal plugin's copies of the policy headers match the Core ones") {
+    for (const char* header : {"ExternalUrlPolicyPure.h", "AttachmentOpenPolicyPure.h"}) {
+        CAPTURE(header);
+        const std::string core = ReadRepoFile((std::string("Source/Core/include/") + header).c_str());
+        const std::string plugin = ReadRepoFile(
+            (std::string("Source/UnrealPlugins/SmatchetImGuiPlugin/ThirdParty/Smatchet/include/") + header).c_str());
+        REQUIRE_FALSE(core.empty());
+        const bool same = core == plugin;
+        CHECK_MESSAGE(same, "copy the Core header over the plugin's ThirdParty copy");
+    }
 }
 
 TEST_CASE("ExternalUrlPolicy: a link with a user-info part before the host is refused" *

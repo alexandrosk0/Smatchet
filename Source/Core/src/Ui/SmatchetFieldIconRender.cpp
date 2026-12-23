@@ -931,11 +931,11 @@ bool TryDrawFieldValueIcon(const AppController& app, const std::string& fieldId,
     std::string pathOrUrl;
     // Icon maps replace the whole cell; never steal focus from editable SingleSelect / other editors.
     if (!allowCellEdits && app.TryGetFieldIconMapTarget(fieldId, field, rawValue, pathOrUrl)) {
+        // An empty result is a refusal: the raw path is never loaded in its place, the cell keeps its text.
         const std::string resolved = app.ResolveFieldIconAssetPath(pathOrUrl);
-        const std::string& loadPath = resolved.empty() ? pathOrUrl : resolved;
         std::string err;
         SmatchetLoadedIconTexture icon;
-        if (LoadTextureForResolvedPath(app, loadPath, icon, err)) {
+        if (!resolved.empty() && LoadTextureForResolvedPath(app, resolved, icon, err)) {
             const float maxEdge = ImGui::GetFrameHeight();
             DrawLoadedIconWithLazyTooltip(icon, maxEdge, tooltipsEnabled, [&]() {
                 return field ? DisplayValueForTrackerDateField(fieldId, field, rawValue) : std::string(rawValue);
