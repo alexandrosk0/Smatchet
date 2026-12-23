@@ -196,7 +196,7 @@ bool UiTestWithLocalCache() {
 //                 uses the full buffer; for windows with "###id" only the suffix
 //                 matters for FindWindowByName).
 // `childItemRef` — bare item label (resolved relative to SetRef(windowTitle)).
-void RunWindowRenderSmoke(ImGuiTestContext* ctx, bool UiDrawSession::* openFlag, bool UiDrawSession::* focusFlag,
+void RunWindowRenderSmoke(ImGuiTestContext* ctx, bool UiDrawSession::*openFlag, bool UiDrawSession::*focusFlag,
                           const char* windowTitle, const char* childItemRef) {
     const AppController* app = SmatchetActiveUiTestAppController();
     if (app == nullptr) {
@@ -1397,47 +1397,55 @@ void RegisterQuickCreateSaysWhatIsMissing(ImGuiTestEngine* engine) {
     };
 }
 
-// A window that is on screen and is neither the quick-create popup nor one of its popups.
-ImGuiWindow* UnrelatedLiveWindow(ImGuiWindow* quickCreate) {
-    for (ImGuiWindow* w : GImGui->Windows) {
-        if (w != nullptr && w->WasActive && (w->Flags & ImGuiWindowFlags_Popup) == 0 &&
-            w->RootWindow != quickCreate->RootWindow) {
-            return w;
+// The popup of a window that is not quick-create, opened without taking the keyboard.
+const char* kOtherWindow = "Quick-create test: other window";
+const char* kOtherPopup = "other_popup";
+bool g_otherWindowShown = false;
+bool g_otherPopupRequested = false;
+bool g_otherPopupDrawn = false;
+
+void OtherWindowGuiFunc(ImGuiTestContext* /*ctx*/) {
+    g_otherPopupDrawn = false;
+    if (!g_otherWindowShown) {
+        return;
+    }
+    if (ImGui::Begin(kOtherWindow, nullptr, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing)) {
+        if (g_otherPopupRequested) {
+            g_otherPopupRequested = false;
+            ImGui::OpenPopup(kOtherPopup);
+        }
+        if (ImGui::BeginPopup(kOtherPopup, ImGuiWindowFlags_NoFocusOnAppearing)) {
+            g_otherPopupDrawn = true;
+            ImGui::TextUnformatted("popup of another window");
+            ImGui::EndPopup();
         }
     }
-    return nullptr;
+    ImGui::End();
 }
 
 // A popup that belongs to another window is open: Esc in quick-create still closes quick-create. Only the popups
 // quick-create opened itself (a dropdown, the discard question) hold the Esc back for the frame that closes them.
 void RegisterQuickCreateEscIgnoresOtherWindowsPopups(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "DataDependentWindowsSmoke", "QuickCreate_EscIgnoresOtherWindowsPopups");
+    t->GuiFunc = OtherWindowGuiFunc;
     t->TestFunc = [](ImGuiTestContext* ctx) {
         g_ui.quickCreateArgSummary.clear();
         g_ui.quickCreateArgDescription.clear();
-        IM_CHECK_NO_RET(OpenQuickCreateWithCaret(ctx));
-        ImGuiWindow* quickCreate = ImGui::FindWindowByName("Quick Create Issue");
-        IM_CHECK_NO_RET(quickCreate != nullptr);
-        ImGuiWindow* other = quickCreate ? UnrelatedLiveWindow(quickCreate) : nullptr;
-        IM_CHECK_NO_RET(other != nullptr);
-        if (other == nullptr) {
-            g_ui.showQuickCreateIssue = false;
-            return;
-        }
-        const int popupsBefore = GImGui->OpenPopupStack.Size;
-        // The popup entry of the other window, as OpenPopup would leave it.
-        ImGuiPopupData fake;
-        fake.PopupId = ImGui::GetID("##quickcreate_test_other_window_popup");
-        fake.Window = other;
-        fake.OpenFrameCount = GImGui->FrameCount;
-        GImGui->OpenPopupStack.push_back(fake);
+        g_otherWindowShown = true;
         ctx->Yield(2);
+        IM_CHECK_NO_RET(OpenQuickCreateWithCaret(ctx));
+        g_otherPopupRequested = true;
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(g_otherPopupDrawn); // open beside quick-create, which kept the keyboard
+        const ImGuiWindow* quickCreate = ImGui::FindWindowByName("Quick Create Issue");
+        IM_CHECK_NO_RET(quickCreate != nullptr && GImGui->NavWindow != nullptr &&
+                        GImGui->NavWindow->RootWindow == quickCreate->RootWindow);
         ctx->KeyPress(ImGuiKey_Escape);
         ctx->Yield(2);
         IM_CHECK_NO_RET(!g_ui.showQuickCreateIssue);
-        ClosePopupsAbove(popupsBefore);
         g_ui.showQuickCreateIssue = false;
-        ctx->Yield();
+        g_otherWindowShown = false;
+        ctx->Yield(2);
     };
 }
 

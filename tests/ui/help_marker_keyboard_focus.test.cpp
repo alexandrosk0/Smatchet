@@ -26,7 +26,9 @@
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
+#include "IconsFontAwesome6.h"
 #include "SmatchetHelpMarker.h"
+#include "SmatchetImGuiFonts.h" // SmatchetSetFaIconsLoadedForTests
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -234,10 +236,37 @@ void RegisterHoverInsideDisabledBlockTest(ImGuiTestEngine* engine) {
     };
 }
 
+// Variant 4 — without the Font Awesome atlas the marker draws "(?)" instead of a missing-glyph box, and help
+// still works. The glyph is painted, not submitted, so its size on the marker's item is what tells them apart.
+void RegisterFallbackGlyphTest(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "HelpMarker", "NoIconFont_DrawsTextGlyphAndKeepsHelp");
+    t->UserData = &g_state;
+    t->GuiFunc = HelpMarkerGuiFunc;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        auto* s = static_cast<HelpMarkerFocusState*>(ctx->Test->UserData);
+        s->useRealMarker = true;
+        s->renderInDisabledBlock = false;
+        const bool before = SmatchetAreFaIconsLoaded();
+        for (const bool icons : {true, false}) {
+            SmatchetSetFaIconsLoadedForTests(icons);
+            ResetHelpMarkerStateAndSettle(ctx, s);
+            const ImVec2 glyph = ImGui::CalcTextSize(icons ? ICON_FA_CIRCLE_QUESTION : "(?)");
+            const ImVec2 drawn = ctx->ItemInfo(s->markerId).RectFull.GetSize();
+            IM_CHECK_NO_RET(ImFabs(drawn.x - glyph.x) < 0.5f && ImFabs(drawn.y - glyph.y) < 0.5f);
+        }
+        FocusMarkerViaKeyboard(ctx, s->markerId);
+        IM_CHECK_NO_RET(s->tooltipSubmittedThisFrame);
+        SmatchetSetFaIconsLoadedForTests(before);
+        // The two glyphs must differ in size, or the checks above prove nothing.
+        IM_CHECK_NO_RET(ImGui::CalcTextSize(ICON_FA_CIRCLE_QUESTION).x != ImGui::CalcTextSize("(?)").x);
+    };
+}
+
 void RegisterTests(ImGuiTestEngine* engine) {
     RegisterKeyboardFocusRealMarkerTest(engine);
     RegisterPreFixReplicaTest(engine);
     RegisterHoverInsideDisabledBlockTest(engine);
+    RegisterFallbackGlyphTest(engine);
 }
 
 } // namespace
