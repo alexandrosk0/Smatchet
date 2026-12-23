@@ -57,8 +57,12 @@ std::string DescribeCacheBackendKey(const std::string& key);
 /// never sent to another site. An empty key matches nothing (replay never sends such a row either).
 bool IsHeldCacheKey(const std::string& rowKey, const std::vector<std::string>& liveKeys);
 
-/// The key of the active Jira site `cfg` names (`ActiveJiraDomain`, else `Domain`), whatever tracker is active: the
-/// site every Jira request goes to, since the Jira client reads the global configuration for each request.
+/// The Jira domain `cfg` is live on: `Domain`, else `ActiveJiraDomain`, else the first configured site's. Empty when
+/// no Jira site is configured.
+std::string LiveJiraDomain(const TrackerConfig& cfg);
+
+/// The key of the active Jira site `cfg` names (`LiveJiraDomain`), whatever tracker is active: the site a sync started
+/// now would use. A Jira client built for another site keeps sending its writes there (`JiraClient::SiteConfig`).
 std::string ActiveJiraSiteCacheKey(const TrackerConfig& cfg);
 
 /// True when a pane keyed `paneKey` is a Jira pane on another site (or account) than `activeJiraKey`
