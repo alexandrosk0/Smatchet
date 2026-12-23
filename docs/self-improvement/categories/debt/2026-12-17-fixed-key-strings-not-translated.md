@@ -19,4 +19,4 @@ every `keybindings.fixed.<id>` and `keybindings.scope.*` key resolves under fr-F
 key is added.
 
 Status: open
-Last-reviewed: 2026-12-17
+Last-reviewed: 2026-12-22 (needs `SmatchetLocalization.cpp`, under the `att-w3-s7b-comments` plan-lock)
