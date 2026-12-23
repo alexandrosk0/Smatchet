@@ -46,6 +46,9 @@ class PluginHost {
 #if defined(SMATCHET_WITH_MCP)
     /** Add/remove MCP plugin when config changes (UI thread; after first OnStart). */
     void SyncMcpPluginWithConfig(AppController& app, const TrackerConfig& cfg);
+    /// For an instance launched with `--ephemeral`: its MCP server stays on, on `port`, whatever the settings say.
+    /// The process that spawned it knows only that port, and the saved settings describe the user's own instance.
+    void PinMcpEndpoint(int port) { pinnedMcpPort_ = port; }
     McpServerStatus GetMcpServerStatus() const;
 #endif
 
@@ -56,6 +59,8 @@ class PluginHost {
     std::vector<std::string> disabledPages_;   ///< plugin Ids whose preferences page threw
     std::vector<std::string> disabledBanners_; ///< plugin Ids whose banner threw
 #if defined(SMATCHET_WITH_MCP)
+    int pinnedMcpPort_ = 0;     ///< PinMcpEndpoint; 0 = the settings decide
+    std::string mcpSpawnToken_; ///< token an MCP plugin adopted, for the one that replaces it
     bool on_start_completed_ = false;
 #endif
 };

@@ -17,6 +17,8 @@
 // restores both the persisted config (OnStart re-reads ConfigManager::Load()
 // for the auth token) and instance.json (OnStart of the test plugin overwrites
 // it; OnStop deletes it — either would orphan the rig's own discovery file).
+// The one exception is SpawnedInstance_LaunchPinsEndpoint: it syncs the rig's
+// own host to prove that an --ephemeral launch keeps its server.
 //
 // ASSERTED OVER REAL HTTP (loopback bind, token configured,
 // require_token_on_loopback ON — the secure defaults):
@@ -37,6 +39,7 @@
 #include "McpJsonRpcPure.h"
 #include "McpPlugin.h"
 #include "PluginHost.h"
+#include "Ui/SmatchetUiSession.h"
 
 #include "imgui.h"
 #include "imgui_te_context.h"
@@ -138,6 +141,18 @@ int StartOnFreePort(LiveMcpFixture& fx, AppController& app, const TrackerConfig*
     return 0;
 }
 
+// The environment's bind wins over McpPlugin::StartWith, so a test whose token is in the source skips when it is set.
+bool EnvironmentSetsBind() {
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4996) // getenv: cross-platform — _dupenv_s is MSVC-only
+#endif
+    return std::getenv("SMATCHET_MCP_ALLOW_REMOTE") != nullptr;
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+}
+
 // A Preferences change of an MCP restart setting reaches the file only with its debounced save, and Load() gives a
 // restart key's running value while a config.set of it waits for the next start. The restart Preferences drives must
 // still run what Preferences shows: turning Lua execution off there must turn it off now, and a new token saved with
@@ -151,17 +166,9 @@ void RegisterStartWithTest(ImGuiTestEngine* engine) {
             ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
             return;
         }
-        // Loopback only: this server's token is in the source. The environment's bind wins over StartWith.
-#ifdef _MSC_VER
-#pragma warning(push)
-#pragma warning(disable : 4996) // getenv: cross-platform — _dupenv_s is MSVC-only
-#endif
-        const bool envBind = std::getenv("SMATCHET_MCP_ALLOW_REMOTE") != nullptr;
-#ifdef _MSC_VER
-#pragma warning(pop)
-#endif
+        // Loopback only: this server's token is in the source.
         const TrackerConfig loaded = ConfigManager::Load();
-        if (envBind || loaded.McpAllowRemote) {
+        if (EnvironmentSetsBind() || loaded.McpAllowRemote) {
             ctx->LogInfo("SKIP: the profile or SMATCHET_MCP_ALLOW_REMOTE binds MCP to the network");
             return;
         }
@@ -412,10 +419,10 @@ int StartSpawnedHost(std::unique_ptr<PluginHost>& host, AppController& app, cons
     return 0;
 }
 
-// Pins what a restart does to a `--spawn` child's token today: PluginHost replaces the plugin instance, the token kept
-// in the old one is lost, and the parent process gets 401 from then on.
+// Drives the real restart: PluginHost replaces the plugin instance, so a token kept only in the old one is lost and
+// the parent process gets 401 for every later request, its quit included.
 void RegisterSpawnedRestartTest(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "McpLiveHttp", "SpawnedInstance_RestartLosesToken");
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "McpLiveHttp", "SpawnedInstance_KeepsTokenAndEndpoint");
 
     t->TestFunc = [](ImGuiTestContext* ctx) {
         AppController* app = SmatchetActiveUiTestAppController();
@@ -425,6 +432,10 @@ void RegisterSpawnedRestartTest(ImGuiTestEngine* engine) {
         }
         const char* const kSpawnToken = "bucket-e-spawn-token";
         TrackerConfig cfg = ConfigManager::Load();
+        if (EnvironmentSetsBind() || !cfg.McpRequireTokenOnLoopback) {
+            ctx->LogInfo("SKIP: SMATCHET_MCP_ALLOW_REMOTE is set, or loopback needs no token here");
+            return;
+        }
         cfg.McpAuthToken.clear();
         cfg.McpAllowRemote = false;
         cfg.McpEnabled = true;
@@ -441,7 +452,7 @@ void RegisterSpawnedRestartTest(ImGuiTestEngine* engine) {
         // A setting that restarts the server.
         cfg.McpAllowLuaExecution = !cfg.McpAllowLuaExecution;
         host->SyncMcpPluginWithConfig(*app, cfg);
-        IM_CHECK_EQ(ToolsListStatus(port, kSpawnToken), 401);
+        IM_CHECK_EQ(ToolsListStatus(port, kSpawnToken), 200);
         IM_CHECK_EQ(ToolsListStatus(port, nullptr), 401);
 
         // Off and on again.
@@ -450,13 +461,47 @@ void RegisterSpawnedRestartTest(ImGuiTestEngine* engine) {
         IM_CHECK(!host->GetMcpServerStatus().PluginRegistered);
         cfg.McpEnabled = true;
         host->SyncMcpPluginWithConfig(*app, cfg);
-        IM_CHECK_EQ(ToolsListStatus(port, kSpawnToken), 401);
+        IM_CHECK_EQ(ToolsListStatus(port, kSpawnToken), 200);
 
-        // A token the operator sets wins.
+        // A token the operator sets still wins.
         cfg.McpAuthToken = kTestToken;
         host->SyncMcpPluginWithConfig(*app, cfg);
         IM_CHECK_EQ(ToolsListStatus(port, kTestToken), 200);
         IM_CHECK_EQ(ToolsListStatus(port, kSpawnToken), 401);
+        cfg.McpAuthToken.clear();
+
+        // Launched with --ephemeral: the saved settings say MCP is off, on another port. The server stays put.
+        host->PinMcpEndpoint(port);
+        cfg.McpEnabled = false;
+        cfg.McpPort = port + 1;
+        host->SyncMcpPluginWithConfig(*app, cfg);
+        IM_CHECK_EQ(host->GetMcpServerStatus().ListenPort, port);
+        IM_CHECK_EQ(ToolsListStatus(port, kSpawnToken), 200);
+    };
+}
+
+// The instance running this test was itself launched with --ephemeral, and its profile has MCP off: saving that profile
+// must leave the server its parent talks to running.
+void RegisterEphemeralLaunchPinTest(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "McpLiveHttp", "SpawnedInstance_LaunchPinsEndpoint");
+
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        PluginHost* host = app != nullptr ? app->RuntimePluginHost() : nullptr;
+        if (host == nullptr || !g_ui.ephemeralSession) {
+            ctx->LogInfo("SKIP: not an --ephemeral launch");
+            return;
+        }
+        const int port = host->GetMcpServerStatus().ListenPort;
+        TrackerConfig cfg = ConfigManager::Load();
+        cfg.McpEnabled = false;
+        host->SyncMcpPluginWithConfig(*app, cfg);
+        const McpServerStatus after = host->GetMcpServerStatus();
+        cfg.McpEnabled = true; // when the pin is broken, give the parent its server back so it can still quit us
+        cfg.McpPort = port;
+        host->SyncMcpPluginWithConfig(*app, cfg);
+        IM_CHECK(after.ServerRunning);
+        IM_CHECK_EQ(after.ListenPort, port);
     };
 }
 
@@ -467,6 +512,7 @@ extern "C" void SmatchetRegisterMcpLiveHttpAuthTests(ImGuiTestEngine* engine) {
     RegisterStartWithTest(engine);
     RegisterAttachmentProxySiteTest(engine);
     RegisterSpawnedRestartTest(engine);
+    RegisterEphemeralLaunchPinTest(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS && SMATCHET_WITH_MCP

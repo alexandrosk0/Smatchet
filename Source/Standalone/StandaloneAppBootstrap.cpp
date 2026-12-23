@@ -413,6 +413,9 @@ bool InitAppAndPlugins(BootstrapContext& ctx, const TrackerConfig& cfg, const bo
             const int mcpPort =
                 (cfg.McpPort >= 1 && cfg.McpPort <= 65535) ? cfg.McpPort : SmatchetDefaults::Mcp::kDefaultPort;
             ctx.pluginHost->Register(std::make_unique<McpPlugin>(mcpPort));
+            if (forceMcp) {
+                ctx.pluginHost->PinMcpEndpoint(mcpPort);
+            }
         }
 #else
         (void)forceMcp; // MCP compiled out — forceMcp has no consumer in this build.

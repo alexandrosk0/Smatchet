@@ -164,11 +164,27 @@ McpServerStatus PluginHost::GetMcpServerStatus() const {
 }
 
 void PluginHost::SyncMcpPluginWithConfig(AppController& app, const TrackerConfig& cfg) {
+    if (pinnedMcpPort_ != 0 && (!cfg.McpEnabled || cfg.McpPort != pinnedMcpPort_)) {
+        TrackerConfig pinned = cfg;
+        pinned.McpEnabled = true;
+        pinned.McpPort = pinnedMcpPort_;
+        LOG_INFO("PluginHost: spawned instance: MCP stays on, on port %d, whatever the settings say", pinnedMcpPort_);
+        SyncMcpPluginWithConfig(app, pinned);
+        return;
+    }
+
     const auto mcpIt = std::find_if(plugins_.begin(), plugins_.end(), [](const std::unique_ptr<IPlugin>& p) {
         return p && std::strcmp(p->Id(), "mcp") == 0;
     });
     const size_t mcpIndex = mcpIt != plugins_.end() ? static_cast<size_t>(mcpIt - plugins_.begin()) : plugins_.size();
     bool hasMcp = mcpIndex < plugins_.size();
+    if (hasMcp) {
+        IPluginMcpStatus* cap = QueryPluginCapability<IPluginMcpStatus>(*plugins_[mcpIndex]);
+        const std::string adopted = cap != nullptr ? cap->AdoptedSpawnToken() : std::string();
+        if (!adopted.empty()) {
+            mcpSpawnToken_ = adopted;
+        }
+    }
     const int port = (cfg.McpPort >= 1 && cfg.McpPort <= 65535) ? cfg.McpPort : SmatchetDefaults::Mcp::kDefaultPort;
 
     if (cfg.McpEnabled) {
@@ -196,6 +212,9 @@ void PluginHost::SyncMcpPluginWithConfig(AppController& app, const TrackerConfig
             plugins_.push_back(std::move(mcp));
             if (on_start_completed_) {
                 auto& p = plugins_.back();
+                if (IPluginMcpStatus* cap = QueryPluginCapability<IPluginMcpStatus>(*p)) {
+                    cap->InheritSpawnToken(mcpSpawnToken_);
+                }
                 try {
                     p->OnStart(app);
                 } catch (const std::exception& ex) {

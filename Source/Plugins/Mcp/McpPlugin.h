@@ -45,6 +45,8 @@ class McpPlugin : public IPlugin, public IPluginMcpStatus {
         out = GetStatus();
         return true;
     }
+    std::string AdoptedSpawnToken() const override;
+    void InheritSpawnToken(const std::string& token) override;
 
     McpServerStatus GetStatus() const;
     /** Compare bound auth token to current config (for restart-on-change). */

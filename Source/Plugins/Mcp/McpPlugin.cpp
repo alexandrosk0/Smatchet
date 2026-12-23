@@ -121,9 +121,10 @@ struct McpPlugin::Impl {
     bool routes_installed = false;
     std::string bind_host = SmatchetDefaults::Mcp::kBindLocalhost;
     std::string auth_token;
-    // Spawn token adopted from SMATCHET_MCP_SPAWN_TOKEN on a prior OnStart (finding DR12a).
-    // Retained because the env var is scrubbed after first adoption, so a restart re-adopts
-    // this value instead of coming back tokenless and 401ing every parent request.
+    // Spawn token adopted from SMATCHET_MCP_SPAWN_TOKEN by this instance, or by the one it
+    // replaces (InheritSpawnToken). Retained because the env var is scrubbed after first
+    // adoption, so a restart re-adopts this value instead of coming back tokenless and
+    // 401ing every parent request (finding DR12a).
     std::string adopted_spawn_token;
     std::vector<std::string> export_fields;
     bool allow_lua_execution = false;
@@ -172,6 +173,14 @@ bool McpPlugin::LuaExecutionEnabledMatches(const bool enabled) const {
         return true;
     }
     return impl_->allow_lua_execution == enabled;
+}
+
+std::string McpPlugin::AdoptedSpawnToken() const { return impl_ ? impl_->adopted_spawn_token : std::string(); }
+
+void McpPlugin::InheritSpawnToken(const std::string& token) {
+    if (impl_) {
+        impl_->adopted_spawn_token = token;
+    }
 }
 
 void McpPlugin::StartWith(const TrackerConfig& live) {
@@ -276,10 +285,10 @@ void McpPlugin::OnStart(AppController& app) {
     // other local caller still needs the token (the secure default is preserved --
     // this strengthens the child, never weakens it). Only when no token is already
     // configured: never override an operator-set mcp_auth_token. The adopted token is retained
-    // in impl_->adopted_spawn_token so a later restart (SyncMcpPluginWithConfig) re-adopts it
-    // even though the env var below is scrubbed after the first read (finding DR12a) -- otherwise
-    // the restart would come back tokenless under require_token_on_loopback and 401 every parent
-    // request.
+    // in impl_->adopted_spawn_token, and SyncMcpPluginWithConfig hands it to the instance that
+    // replaces this one, so a restart re-adopts it even though the env var below is scrubbed after
+    // the first read (finding DR12a) -- otherwise the restart would come back tokenless under
+    // require_token_on_loopback and 401 every parent request.
 #ifdef _MSC_VER
 #pragma warning(push)
 #pragma warning(disable : 4996) // getenv: cross-platform — _dupenv_s is MSVC-only
