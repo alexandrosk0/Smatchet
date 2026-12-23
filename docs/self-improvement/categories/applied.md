@@ -199,6 +199,20 @@ Write the bucket-E test (or a rig doctest that drives `LaunchIconResolve` throug
 
 Resolution: applied 2026-11-28 (cache-hardening wave, follow-up PR to #2548). (1) `AppController::SetLocalDataRefreshCounterForTest` counts each grid re-read the cache refresh makes; `AppControllerShutdown.posix` now asserts `0` re-reads after the tail flush runs a stranded `UpdateTicket` save. Mutation-checked: with the `shuttingDown_` early return in `SaveTicketThenRefresh_` disabled the case fails (`1 == 0`). (2) Bucket-E case `OfflineFirst/UsersRoster_SavesInOrder` added to `tests/ui/offline_first.test.cpp` (twenty stale rosters then the fixture roster; the restored roster is the newest and no stale account appears). It does not build or run in the Linux container; CI's bucket-E lane is its proof.
 
+- 2026-12-11 · input-ux-prefs-remainders · [debt] · P3 — After "Skip for now", tracker hotkeys still fire although their menu items are greyed out
+
+Details:
+"Skip for now (read-only)" (INPUT_UX_AUDIT #83) lifts the first-run menu lock for the session but leaves
+`BackendHasBeenReachable` false, so `SmatchetUI_MainMenu.cpp` greys out Open Project View, Import Issues,
+Bulk Import and MCP Server. Their shortcuts (Ctrl+O, Ctrl+Shift+I, Ctrl+Shift+K) still go through
+`dispatchKeybindings` in `SmatchetUI.cpp` to the registry commands, which do not check reachability; only
+`ui.command_palette` gates itself. Before the skip the gap existed too, but the forced Preferences window hid it.
+
+Fix: gate the same commands in the dispatcher (or in the commands' own enable predicate) on the reachability flag
+the menu reads, so a hotkey and its menu item agree. Found by the code review of the first-run PR.
+
+Status: applied (2026-12-22; was: open)
+
 # The plan CI-proof gate reads the `_*.md` meta-files in `docs/plans/active/` as plans
 
 - **Category**: tooling
@@ -508,16 +522,27 @@ Pick the next PR from the groups above. Delete each bullet as its PR lands, and 
 Status: applied (flipped at archival)
 Last-reviewed: 2026-12-17
 
-- 2026-12-11 · input-ux-prefs-remainders · [debt] · P3 — After "Skip for now", tracker hotkeys still fire although their menu items are greyed out
+- 2026-11-28 · cache-hardening · [debt] · P2 — An `ambiguous` pending comment is checked against the tracker BEFORE it is claimed, so a failed check by one Smatchet can undo another's live claim
 
 Details:
-"Skip for now (read-only)" (INPUT_UX_AUDIT #83) lifts the first-run menu lock for the session but leaves
-`BackendHasBeenReachable` false, so `SmatchetUI_MainMenu.cpp` greys out Open Project View, Import Issues,
-Bulk Import and MCP Server. Their shortcuts (Ctrl+O, Ctrl+Shift+I, Ctrl+Shift+K) still go through
-`dispatchKeybindings` in `SmatchetUI.cpp` to the registry commands, which do not check reachability; only
-`ui.command_palette` gates itself. Before the skip the gap existed too, but the forced Preferences window hid it.
+`PendingActionQueueService::ReplayOne` takes a row read as `sending` over first (SQ-5, `TakeOverPendingActionClaim`),
+but a row read as `ambiguous` still runs the tracker check (`ResolveAmbiguousComment`) before the `ambiguous` to `sending`
+compare-and-set. If that check fails (a transport error), its failure write (`RecordFailure` then `UpdatePendingAction`)
+matches on the row id only. With two Smatchet processes on one cache file:
 
-Fix: gate the same commands in the dispatcher (or in the commands' own enable predicate) on the reachability flag
-the menu reads, so a hotkey and its menu item agree. Found by the code review of the first-run PR.
+1. both load the row as `ambiguous`;
+2. A's check passes, A claims the row and starts sending;
+3. B's check fails and B writes `ambiguous` over A's live claim;
+4. about 30 s later (B's backoff) B checks again, A's slow send has not landed, B's compare-and-set wins and B sends it
+   again.
+
+It needs a transport failure on one side plus a send slower than the 30 s backoff (the tracker timeout goes up to 600 s),
+and it predates SQ-5. Fix: claim `ambiguous` rows first as well (`ambiguous` to `sending`), do the tracker check holding
+the claim, delete the row if the comment is found, and release it back to `ambiguous` when the check fails. That changes
+the order of the offline-first replay for every ambiguous comment, so it needs its own slice and tests (a two-service
+race over one `FakeSyncCache`, as in the SQ-5 take-over test). Until then the Sync leaf invariant says "never twice" only
+for rows read as `sending`.
+
+Found by the SQ-5 code review (cache-hardening plan, `docs/plans/cache-hardening.md`).
 
 Status: applied (2026-12-22; was: open)
