@@ -1290,7 +1290,8 @@ void DrawTouchHost(ImGuiTestContext*) {
                                                &g_touch->fields[i], value, ImGui::GetContentRegionAvail().x,
                                                /*tooltipsEnabled=*/false, /*allowEdits=*/true, g_touch->state,
                                                g_touch->pendingEdits, g_touch->async, "ISO", 0,
-                                               /*singleClickToEdit=*/false, std::string());
+                                               /*singleClickToEdit=*/false, std::string(),
+                                               app->FocusedCacheBackendKey());
         }
         const ImVec2 pos = ImGui::GetWindowPos();
         const ImVec2 size = ImGui::GetWindowSize();

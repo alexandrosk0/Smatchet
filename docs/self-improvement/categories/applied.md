@@ -1739,6 +1739,7 @@ rows or the tracker change; the fetched list is no longer copied per frame. The 
 dropdown's own item list, which holds pointers into those rows. No 5,000-project timing was taken.
 Status: applied (2026-12-22; was: open)
 Last-reviewed: 2026-12-22
+
 - 2026-11-16 · input-ux-w2-text-field · [debt] · P2 — Dictation cannot target a std::string field, so composers stay on fixed buffers
 
 Details:
