@@ -41,3 +41,10 @@ shape: post only the `SaveTicket` to a worker, keep the issue-#1081 key/generati
 latched key into the worker; the in-memory ticket update and `RefreshLocalData()` stay on the UI thread. Note from the
 2026-10-04 triage: `RefreshLocalDataCheckedImpl_` also reads `Cache->GetAllTickets` on the UI thread per edit, so the
 save cannot move alone without that read moving too.
+
+Note (2026-12-22): still true: `UpdateTicket` saves on the calling thread. Moving the save means moving the
+whole-cache read in `RefreshLocalDataCheckedImpl_` too, and it changes which thread may touch what in
+`AppController`. That needs a plan first; `AppController.h` is also held by the plan-lock `att-w3-s7b-comments`.
+
+Status: open
+Last-reviewed: 2026-12-22

@@ -22,4 +22,6 @@
     `Source/Core/include/SmatchetLocalizedImGui.h`; `Source/Core/src/SmatchetLocalization.cpp`;
     `docs/plans/shipped/preferences-ia-resegmentation-and-search.md` § Out of scope + § Deviations.
   Status: open
-  Last-reviewed: 2026-08-06
+  Note (2026-12-22): still true. The French column goes into `SmatchetLocalization.cpp`, which the attachments work
+  holds under a plan-lock (`att-w3-s7b-comments`), so this waits for that lock.
+  Last-reviewed: 2026-12-22
