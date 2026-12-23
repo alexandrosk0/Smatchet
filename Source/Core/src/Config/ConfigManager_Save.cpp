@@ -1129,18 +1129,18 @@ TrackerConfig ConfigManager::Update(const std::function<void(TrackerConfig&)>& m
     return cfg;
 }
 
-void ConfigManager::SaveAnnotateAnalysis(const AnnotateAnalysisConfig& b) {
+bool ConfigManager::SaveAnnotateAnalysis(const AnnotateAnalysisConfig& b) {
     // Serialize the read-modify-write (see ConfigManager::Save for rationale + lock-order note).
     std::lock_guard<std::mutex> rmwLock(GetConfigRmwMutexRef());
     if (b.FromUnreadableFile) { // defaults, not the user's annotate settings (#2646)
         // Always noted: an annotate save carries a change that is now lost, and the startup warning speaks for the main
         // config.
         NoteUnreadableImageRefused(ConsentSource::Image);
-        return;
+        return false;
     }
     nlohmann::json j;
     if (!smatchet::config_detail::LoadConfigWriteBase(j)) {
-        return; // the file exists but cannot be read: a write would replace everything in it (#2646)
+        return false; // the file exists but cannot be read: a write would replace everything in it (#2646)
     }
     nlohmann::json ba = nlohmann::json::object();
     ba["p4_exe"] = b.P4Executable;
@@ -1175,5 +1175,5 @@ void ConfigManager::SaveAnnotateAnalysis(const AnnotateAnalysisConfig& b) {
     putRgba("cl_tooltip_title", b.UiColors.ClTooltipTitle);
     ba["ui_colors"] = std::move(uc);
     j["annotate_analysis"] = std::move(ba);
-    WriteConfigJson(j);
+    return WriteConfigJson(j);
 }

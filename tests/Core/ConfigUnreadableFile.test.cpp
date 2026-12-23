@@ -101,6 +101,26 @@ struct StopWorkerOnExit {
     ~StopWorkerOnExit() { smatchet::config_save::Stop(); }
 };
 
+struct RetryBaseDelayScope {
+    explicit RetryBaseDelayScope(std::chrono::milliseconds base) {
+        smatchet::config_save::SetRetryBaseDelayForTest(base);
+    }
+    RetryBaseDelayScope(const RetryBaseDelayScope&) = delete;
+    RetryBaseDelayScope& operator=(const RetryBaseDelayScope&) = delete;
+    ~RetryBaseDelayScope() { smatchet::config_save::SetRetryBaseDelayForTest(std::chrono::milliseconds(0)); }
+};
+
+template <class Condition> bool WaitFor(Condition condition) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!condition()) {
+        if (std::chrono::steady_clock::now() > deadline) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return true;
+}
+
 } // namespace
 
 TEST_CASE("an unreadable config latches the startup warning and is not taken for a first run (#2646)") {
@@ -197,7 +217,7 @@ TEST_CASE("no write replaces a config that cannot be read (#2646)") {
     SUBCASE("SetConfigKey") {
         CHECK_FALSE(ConfigManager::SetConfigKey("domain", "other.example", ConfigManager::KeyEffect::Live));
     }
-    SUBCASE("SaveAnnotateAnalysis") { ConfigManager::SaveAnnotateAnalysis(AnnotateAnalysisConfig()); }
+    SUBCASE("SaveAnnotateAnalysis") { CHECK_FALSE(ConfigManager::SaveAnnotateAnalysis(AnnotateAnalysisConfig())); }
 
     CHECK(StillTheUsersFile());
     CHECK(ConfigManager::TakeConfigWriteFailureNotice()); // the user is told
@@ -355,19 +375,54 @@ TEST_CASE("annotate settings loaded from an unreadable config are never saved ov
 
     live.ShowRawCallstack = true;
     ClearNotices();
-    ConfigManager::SaveAnnotateAnalysis(live);
+    CHECK_FALSE(ConfigManager::SaveAnnotateAnalysis(live));
     CHECK(ReadConfigFileBytes(ConfigManager::GetConfigPath()) == saved);
     CHECK(ConfigManager::TakeConfigWriteFailureNotice());
     CHECK(ConfigManager::UpdateConfigJson([](nlohmann::json& j) { j["one_key"] = 1; })); // ends the failure episode
-    ConfigManager::SaveAnnotateAnalysis(live);
+    CHECK_FALSE(ConfigManager::SaveAnnotateAnalysis(live));
     CHECK(ConfigManager::TakeConfigWriteFailureNotice()); // the next dropped edit is announced too
 
     AnnotateAnalysisConfig good = ConfigManager::LoadAnnotateAnalysis();
     CHECK_FALSE(good.FromUnreadableFile);
     CHECK(good.P4Executable == "my-p4");
     good.ShowRawCallstack = true;
-    ConfigManager::SaveAnnotateAnalysis(good);
+    CHECK(ConfigManager::SaveAnnotateAnalysis(good));
     CHECK(ConfigManager::LoadAnnotateAnalysis().ShowRawCallstack);
+}
+
+TEST_CASE("a queued annotate save: defaults from an unreadable config are not retried, a real change is (#2646)") {
+    smatchet_tests::TestEnvGuard env;
+    WriteConfigFile(R"({"domain":"mine.example","annotate_analysis":{"p4_exe":"my-p4"}})");
+    const std::uintmax_t savedSize = fs::file_size(ConfigManager::GetConfigPath());
+    AnnotateAnalysisConfig good = ConfigManager::LoadAnnotateAnalysis();
+    good.ShowRawCallstack = true;
+    fs::resize_file(ConfigManager::GetConfigPath(), kOverCap);
+    const AnnotateAnalysisConfig defaults = ConfigManager::LoadAnnotateAnalysis();
+    REQUIRE(defaults.FromUnreadableFile);
+    ClearNotices();
+    const RetryBaseDelayScope retryDelay(std::chrono::milliseconds(200));
+    const StopWorkerOnExit stopWorker{};
+    smatchet::config_save::Start();
+
+    SUBCASE("defaults") {
+        fs::resize_file(ConfigManager::GetConfigPath(), savedSize);
+        smatchet::config_save::EnqueueAnnotateConfig(defaults);
+        REQUIRE(WaitFor([] { return ConfigManager::TakeConfigWriteFailureNotice(); }));
+        // A good write ends the failure episode, so a retry of the refused image would raise a second notice.
+        REQUIRE(ConfigManager::UpdateConfigJson([](nlohmann::json& j) { j["one_key"] = 1; }));
+        std::this_thread::sleep_for(std::chrono::milliseconds(700)); // past the first retry
+        CHECK_FALSE(ConfigManager::TakeConfigWriteFailureNotice());
+        smatchet::config_save::Stop();
+        CHECK(ConfigManager::LoadAnnotateAnalysis().P4Executable == "my-p4");
+    }
+    SUBCASE("a change made to settings that did load") {
+        smatchet::config_save::EnqueueAnnotateConfig(good);
+        REQUIRE(WaitFor([] { return ConfigManager::TakeConfigWriteFailureNotice(); }));
+        CHECK(fs::file_size(ConfigManager::GetConfigPath()) == kOverCap);
+        fs::resize_file(ConfigManager::GetConfigPath(), savedSize); // no further enqueue: only the retry can write it
+        CHECK(WaitFor([] { return ConfigManager::LoadAnnotateAnalysis().ShowRawCallstack; }));
+        CHECK(ConfigOnDisk().value("domain", "") == "mine.example");
+    }
 }
 
 TEST_CASE("a damaged config that cannot be copied is not replaced, and retries make one copy (#2646)") {

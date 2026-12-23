@@ -25,7 +25,7 @@ that recorded each finding put `#<pr>` on develop; the hint does not separate an
 
 **Probe gap.** The supersession probe follows the cited path only, not a plan archive move. A plan
 finding whose plan shipped reads as superseded until someone opens the shipped copy. Filed as
-[`categories/tooling/2026-12-11-historical-review-reconcile-misreads-plan-archive-moves.md`](categories/tooling/2026-12-11-historical-review-reconcile-misreads-plan-archive-moves.md).
+[`categories/tooling/2026-12-11-historical-review-reconcile-misreads-plan-archive-moves.md`](categories/applied.md).
 
 **Live open findings.** No row dropped; 67 open rows remain, the same rows the 2026-12-06 reconcile and Batch 32 left open. The next sweep resumes after Batch 32.
 

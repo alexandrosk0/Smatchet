@@ -473,6 +473,10 @@ std::string AppController::InitBackends(TrackerConfig& cfgOut) {
         if (ITrackerIssueMutations* mutations = ctx.Backend->Mutations()) {
             mutations->SetMutationCancelToken(automationShutdownCancel_);
         }
+        // The site this client is bound to: the user can switch sites before the first sync runs.
+        if (ctx.ticketSync_) {
+            ctx.ticketSync_->NoteInstalledBackendKey(ctx.CacheBackendKeyCopy());
+        }
         LOG_INFO("AppController: %s backend initialized.", ctx.Backend->Connectivity().GetTrackerType().c_str());
     }
 

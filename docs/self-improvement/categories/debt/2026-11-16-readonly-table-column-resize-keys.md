@@ -13,4 +13,8 @@ Concrete next action:
   the focused table's current column, and add `ImGuiTableFlags_Resizable` to the script's pattern with each table marked.
 
 Status: open
-Last-reviewed: 2026-11-16
+Note (2026-12-22): no longer waits on the grid column commands: `grid.column.widen` and `grid.column.narrow`
+shipped. New default keys must be listed in `docs/guides/keyboard-shortcuts.md` (a test checks it), and the
+plan-lock `att-w3-s7b-comments` holds that file, so this waits for that lock. The left view
+history also sets `ImGuiTableFlags_Resizable`.
+Last-reviewed: 2026-12-22

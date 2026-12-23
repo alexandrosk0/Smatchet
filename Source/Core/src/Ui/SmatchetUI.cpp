@@ -32,6 +32,7 @@
 #include "Ui/SmatchetDialogScope.h"
 #include "Ui/SmatchetFileDrop.h"
 #include "Ui/SmatchetLinkGesture.h"
+#include "Ui/StartupConfigWarningText.h"
 #include "Logger.h"
 #include "Sync/CatalogRestorePure.h"
 #include "Sync/LookupFreshnessPure.h"
@@ -684,22 +685,10 @@ void SmatchetUI::drawPerFrameTicksAndHandlers(AppController& app, UiDrawSession&
         }
         // One-shot corrupt-config notice (previously log-only: settings reverted to defaults
         // with zero UI signal). Same startup seam as the legacy banner; UI thread only.
-        const ConfigManager::StartupConfigWarning badConfig = ConfigManager::TakeStartupConfigWarning(d.cfg);
-        if (!badConfig.FileName.empty()) {
-            const std::string text =
-                badConfig.Unreadable
-                    ? SmatchetLocalization::Format(
-                          "config.unreadable",
-                          "Your settings file (%s) could not be opened, so defaults are in use. To protect it, "
-                          "changes to settings are not saved in this session. Make sure no other program holds the "
-                          "file and that you have access to it, then restart Smatchet.",
-                          badConfig.FileName.c_str())
-                    : SmatchetLocalization::Format(
-                          "config.parse_failed",
-                          "Your settings file (%s) could not be read, so defaults are in use. Fix the file, or open "
-                          "Preferences and Save to rewrite it.",
-                          badConfig.FileName.c_str());
-            SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.settings", "Settings"), text,
+        const std::string badConfigText =
+            smatchet::ui::StartupConfigWarningText(ConfigManager::TakeStartupConfigWarning(d.cfg));
+        if (!badConfigText.empty()) {
+            SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.settings", "Settings"), badConfigText,
                                                   ToastType::Warning, 12000);
         }
     }

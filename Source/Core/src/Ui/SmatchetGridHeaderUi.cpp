@@ -288,6 +288,13 @@ void DrawSortByPopupBody(UiDrawSession& d, ViewDefinition*& activeViewForGrid,
     }
 }
 
+// Starts a new pane-add request from `sourceId`, replacing the whole latch: a field-by-field write would keep a
+// stale targetTitle from a pane.reopen armed earlier in the same frame.
+void ArmPaneAdd(UiDrawSession& d, const std::string& sourceId) {
+    d.paneAddRequest = PaneAddRequest();
+    d.paneAddRequest.sourceId = sourceId;
+}
+
 // Header "+" / "▾" split-button (pane-backend-picker Slice 2; moved from the pane
 // strip to the left of the view selector). Bare "+" always duplicates this pane (no
 // backend arg = same-backend path). "▾" caret renders only when the picker has ≥2 rows
@@ -299,7 +306,7 @@ void DrawSortByPopupBody(UiDrawSession& d, ViewDefinition*& activeViewForGrid,
 void DrawNewPaneMenu(UiDrawSession& d, const GridPane& pane,
                      const std::unordered_map<std::string, ViewWorkspaceState>& diskBackends) {
     if (ImGui::Button("+##PaneAdd")) {
-        d.paneAddRequest.sourceId = pane.id;
+        ArmPaneAdd(d, pane.id);
     }
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("%s", SmatchetLocalization::T("pane.add.tooltip",
@@ -333,7 +340,7 @@ void DrawNewPaneMenu(UiDrawSession& d, const GridPane& pane,
                 for (const auto& v : ws.Views) {
                     const bool isActive = (v.Id == ws.ActiveViewId);
                     if (ImGui::MenuItem(v.Name.c_str(), nullptr, isActive)) {
-                        d.paneAddRequest.sourceId = pane.id;
+                        ArmPaneAdd(d, pane.id);
                         d.paneAddRequest.targetBackendKey = target.BackendKey;
                         d.paneAddRequest.targetViewId = v.Id;
                         d.paneAddRequest.targetJiraDomain = target.SwitchToJiraDomain;
@@ -342,7 +349,7 @@ void DrawNewPaneMenu(UiDrawSession& d, const GridPane& pane,
                 ImGui::EndMenu();
             } else if (!hasViews) {
                 if (ImGui::MenuItem(target.Label.c_str())) {
-                    d.paneAddRequest.sourceId = pane.id;
+                    ArmPaneAdd(d, pane.id);
                     d.paneAddRequest.targetBackendKey = target.BackendKey;
                     d.paneAddRequest.targetJiraDomain = target.SwitchToJiraDomain;
                 }
@@ -509,7 +516,7 @@ bool DrawGridSearchSuggestions(const AppController& app, UiDrawSession& d, const
                                const ImVec2& rectMin, const ImVec2& rectSize, bool boxHot) {
     namespace gs = smatchet::gridsearch;
     JqlEditorState& acp = d.gridSearchAcp;
-    TrackerQueryAcp_TickDebouncedUserSearch(app, acp, meta, kind, app.IsTrackerOffline());
+    TrackerQueryAcp_TickPaneUserSearch(app, d.gridSearchAcpCacheKey, acp, meta, kind);
     if (!boxHot || acp.jqlAcpListDismissed || built != modeNow || modeNow == gs::GridSearchSuggestMode::Off) {
         return false;
     }

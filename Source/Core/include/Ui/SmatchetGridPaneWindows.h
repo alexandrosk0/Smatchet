@@ -93,6 +93,10 @@ PaneRequestApplyOutcome
 ApplyPaneAddAndCloseRequestsCore(std::vector<GridPane>& panes, std::string& focusedPaneId, PaneAddRequest& addRequest,
                                  const std::unordered_map<std::string, ViewWorkspaceState>& viewBuckets);
 
+/// Records that `paneId`'s window has the keyboard, so it counts as the most recently used pane. An unknown id
+/// changes nothing. Pure.
+void NotePaneKeyboard(std::vector<GridPane>& panes, const std::string& paneId);
+
 /// Records the panes a close sweep erased on the reopen stack (newest last), dropping the oldest entry
 /// once the stack holds kClosedPaneStackCap. Pure.
 void PushClosedPanes(std::vector<ClosedPaneDescriptor>& stack, const std::vector<ClosedPaneDescriptor>& closed);
