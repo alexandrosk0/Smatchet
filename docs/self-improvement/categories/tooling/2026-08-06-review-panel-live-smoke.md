@@ -16,6 +16,6 @@
     LANDS a non-empty outfile. Never in CI (needs vendor logins + spends real tokens); value is a
     one-command reproducible check before relying on a fresh harness version. Est ~0.5 d.
   Cross-ref: `agents/scripts/core/run-review.sh`; `tests/bats/run_review.bats`;
-    `docs/plans/absorb-whip-process.md` § Phase 2; `project.config.json` § review-panel.
+    `docs/plans/shipped/absorb-whip-process.md` § Files to modify (Phase 2); `project.config.json` § review-panel.
   Status: open
   Last-reviewed: 2026-08-06

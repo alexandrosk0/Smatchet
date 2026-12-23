@@ -56,6 +56,7 @@ void RegisterUiTestCommands(CommandRegistry& reg, IAppScenarios& app, IMainThrea
                               "failures). Empty = no dump. Used by the bucket-E bash drivers for failure "
                               "diagnosis."),
         };
+        c.DeveloperOnly = true;
         reg.Register(std::move(c));
     }
 }

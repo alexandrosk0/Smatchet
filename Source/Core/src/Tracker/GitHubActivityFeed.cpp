@@ -58,32 +58,21 @@ GitHubClient::FetchUserActivity(const TrackerConfig& cfg, const std::string& acc
     const cpr::Header headers = smatchet::github::BuildGitHubHeaders(auth.Pat);
     const std::string eventsBase = auth.BaseUrl + "/repos/" + owner + "/" + repo + "/issues/events";
 
-    std::string outError;
     const int kMaxPages = smatchet::limits::Get().GitHubActivityMaxPages; // bounded scan, not a full sync
     for (int page = 1; page <= kMaxPages; ++page) {
         if (activityCancel_.load()) {
             break; // window closed — return what we have
         }
         const std::string pageUrl = eventsBase + "?per_page=100&page=" + std::to_string(page);
-        // SMATCHET_DEVIATION(rule=duplication; reason=tracker GET/ParseBounded error-handling idiom; debt 2026-09-30-tracker-get-parse-error-handling-helper; owner=tracker-backend; revisit=2027-04-30)
-        auto resp = TrackerGetLogged("GitHubClient", pageUrl, headers);
-        if (resp.status_code != 200) {
-            outError = "issue-events fetch failed: HTTP " + std::to_string(resp.status_code);
-            LOG_ERROR("GitHubClient: %s account=%s", outError.c_str(), TruncateForLog(accountId, 40).c_str());
-            return FeedResult::Err(ClassifyRejectedHttpStatus(resp.status_code, outError));
+        const auto fetched = TrackerGetJsonOrLogError("GitHubClient", pageUrl, headers, "issue-events fetch",
+                                                      "account=" + TruncateForLog(accountId, 40));
+        if (!fetched) {
+            return FeedResult::Err(fetched.error());
         }
-        std::string parseErr;
-        // SMATCHET_DEVIATION(rule=duplication; reason=tracker GET/ParseBounded error-handling idiom; debt 2026-09-30-tracker-get-parse-error-handling-helper; owner=tracker-backend; revisit=2027-04-30)
-        nlohmann::json events = smatchet::json_safe::ParseBounded(resp.text, parseErr);
-        if (!parseErr.empty()) {
-            outError = std::string("issue-events parse error: ") + parseErr;
-            LOG_ERROR("GitHubClient: %s", outError.c_str());
-            return FeedResult::Err(TrackerErrorParse(outError));
-        }
+        const nlohmann::json& events = fetched.value();
         if (!events.is_array()) {
-            outError = "issue-events: expected array.";
-            LOG_ERROR("GitHubClient: %s body=%s", outError.c_str(), RedactHttpBodyForLog(resp.text).c_str());
-            return FeedResult::Err(TrackerErrorParse(outError));
+            LOG_ERROR("GitHubClient: issue-events: expected array, got %s", events.type_name());
+            return FeedResult::Err(TrackerErrorParse("issue-events: expected array."));
         }
         progress.Total.fetch_add(static_cast<int>(events.size()));
         std::vector<TrackerActivityEntry> entries =

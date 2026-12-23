@@ -11,6 +11,7 @@
 
 #include "HttpRequestCapture.h"
 #include "JiraCatalogHttpFixture.h"
+#include "LinearClient.h"
 #include "LinearIssueSearch.h"
 
 #include <doctest/doctest.h>
@@ -206,4 +207,50 @@ TEST_CASE("Linear key fetch — or-disjunction wire shape and result mapping") {
     CHECK(orClauses[1]["number"]["eq"].get<int>() == 9);
     CHECK(body["variables"]["first"].get<int>() == 2);
     CHECK(body["variables"]["after"].is_null());
+}
+
+TEST_CASE("LinearClient::FetchIssuesStreamed — the class shim posts each page and fills the summary") {
+    JiraCatalogHttpFixture fx;
+    LinearClient client("http://bogus.invalid", "ctor-key");
+    TrackerConfig cfg;
+    cfg.TrackerType = "Linear";
+    cfg.LinearBaseUrl = LoopbackUrl(fx);
+    cfg.LinearApiKey = "live-key";
+    cfg.LinearTeamKey = "LIN";
+    std::vector<size_t> batchSizes;
+    const auto onBatch = [&batchSizes](std::vector<CachedTicket>&& batch) { batchSizes.push_back(batch.size()); };
+
+    SUBCASE("two pages, two batches") {
+        fx.ScriptHandler(
+            kGraphQlPath,
+            [](const httplib::Request& req) {
+                if (req.body.find("cursor-2") != std::string::npos) {
+                    return IssuesPage(nlohmann::json::array({IssueNode(3, "third")}), false, "");
+                }
+                return IssuesPage(nlohmann::json::array({IssueNode(1, "first"), IssueNode(2, "second")}), true,
+                                  "cursor-2");
+            },
+            "POST");
+        const TrackerIssueFetchSummary summary =
+            client.FetchIssuesStreamed(onBatch, []() { return false; }, &cfg, nullptr);
+        CHECK(summary.FetchError.empty());
+        CHECK(summary.FullSyncCompleted);
+        CHECK(summary.FetchedCount == 3);
+        CHECK(batchSizes == std::vector<size_t>{2, 1});
+    }
+    SUBCASE("cancelled: the page is counted but not posted") {
+        fx.ScriptJson(kGraphQlPath, IssuesPage(nlohmann::json::array({IssueNode(1, "first")}), false, ""), "POST");
+        const TrackerIssueFetchSummary summary =
+            client.FetchIssuesStreamed(onBatch, []() { return true; }, &cfg, nullptr);
+        CHECK(batchSizes.empty());
+        CHECK(summary.FetchedCount == 1);
+    }
+    SUBCASE("a refused page: text and kind reach the summary") {
+        fx.ScriptStatus(kGraphQlPath, 401, "POST");
+        const TrackerIssueFetchSummary summary =
+            client.FetchIssuesStreamed(onBatch, []() { return false; }, &cfg, nullptr);
+        CHECK(batchSizes.empty());
+        CHECK_FALSE(summary.FetchError.empty());
+        CHECK(summary.Error.Kind == TrackerErrorKind::Auth);
+    }
 }
