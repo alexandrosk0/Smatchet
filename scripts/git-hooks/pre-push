@@ -206,12 +206,15 @@ if [ "${SMATCHET_ALLOW_UNLOCKED_PUSH:-0}" != "1" ] && [ "$delete_only" -eq 0 ]; 
         # push went through (the same fix as Layer C, agent-layer PR #40).
         # Process substitution, not a heredoc (which cannot carry NULs) and not
         # a pipe (whose loop runs in a subshell, losing the _pl_* assignments).
+        # --no-renames lists a move as delete + add: rename detection prints only
+        # the new name, so moving a file OUT of a locked path went unseen here
+        # (Layer C reads the diff the same way).
         # A failed diff yields no names: fail-open, like the rest of the probe.
         while IFS= read -r -d '' f || [ -n "$f" ]; do
             [ -n "$f" ] || continue
             slug="$(ltc_covering_slug "$f" other "$cur" "$cutoff" 2>/dev/null)"
             if [ -n "$slug" ]; then _pl_slug="$slug"; _pl_file="$f"; return 0; fi
-        done < <(git -C "$repo_root" -c core.quotePath=false diff -z --name-only "$mb"..HEAD 2>/dev/null)
+        done < <(git -C "$repo_root" -c core.quotePath=false diff -z --no-renames --name-only "$mb"..HEAD 2>/dev/null)
         return 0
     }
     set +e
