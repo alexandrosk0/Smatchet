@@ -1057,7 +1057,9 @@ class ConfigManager {
     /// which is what keeps it ordered against synchronous saves (#2191).
     static void FlushPendingTrackerSave();
     static AnnotateAnalysisConfig LoadAnnotateAnalysis();
-    static void SaveAnnotateAnalysis(const AnnotateAnalysisConfig& b);
+    /// Read-modify-write of the `annotate_analysis` block. False when the write did not reach the disk
+    /// (logged, and raised through TakeConfigWriteFailureNotice).
+    static bool SaveAnnotateAnalysis(const AnnotateAnalysisConfig& b);
 
     static TrackerConfig Load(const CliOverrides& cli = CliOverrides());
 
@@ -1099,7 +1101,9 @@ class ConfigManager {
     static bool BackendCredentialsPresent(const TrackerConfig& cfg, const std::string& backendKey);
 
     static PersistentViewsFile LoadPersistentViewsFromDisk();
-    static void SavePersistentViewsToDisk(const PersistentViewsFile& disk);
+    /// Whole-file write of smatchet_views.json. False when it did not reach the disk (logged, and raised
+    /// through TakeConfigWriteFailureNotice).
+    static bool SavePersistentViewsToDisk(const PersistentViewsFile& disk);
     static void EnsureViewBucketBootstrapped(PersistentViewsFile& disk, const std::string& backendKey,
                                              const TrackerConfig& cfg, bool& outDirty);
     static ViewsStore ViewWorkspaceToViewsStore(const ViewWorkspaceState& ws);

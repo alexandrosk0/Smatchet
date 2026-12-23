@@ -146,10 +146,11 @@ bool ApplyPaneAddAndCloseRequests(AppController& app, UiDrawSession& d,
         }
     }
     if (!outcome.CreatedPaneId.empty()) {
-        // Pane ids are recycled, so a brand-new pane can land on a closed pane's id and inherit
-        // its retirement tombstone — which would answer "recorded, empty" to the seed lookup and
-        // leave the new pane permanently blank offline (only a completed non-empty full sync
-        // clears a tombstone). Erase, don't tombstone: a new pane has no history.
+        // Pane ids are recycled, so a brand-new pane can land on a closed pane's id. It must inherit
+        // neither that pane's leftover context (its rows would show until the new pane's first answer,
+        // and for as long as the tracker is offline) nor its retirement tombstone, which would answer
+        // "recorded, empty" to the seed lookup and leave the new pane blank offline (only a completed
+        // non-empty full sync clears a tombstone). Erase, don't tombstone: a new pane has no history.
         app.ErasePaneOwnedTicketIds(outcome.CreatedPaneId);
         SeedLinkGesturePane(app, d, outcome.CreatedPaneId);
     }
@@ -376,8 +377,8 @@ bool ServiceLinkWatch(AppController& app, UiDrawSession& d, smatchet::linkgestur
 
 bool SmatchetUI::linkGestureSiteSwitchSafe(AppController& app, UiDrawSession& d) {
     (void)app;
-    // The Jira client reads the saved site per request, so a write that is still being sent would go to the new
-    // site. The session knows these; a comment, transition or upload in flight has no flag here yet.
+    // A write that is still being sent stays on the site its client was built for (#2734), but its result would land
+    // on a pane that already shows the new site, so a link does not switch sites under one the session knows of.
     if (d.hasInFlightEdit || d.newIssueCreateInFlight || d.quickCreateInFlight || d.pendingBulkConfirm.Active) {
         return false;
     }

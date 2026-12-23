@@ -3,6 +3,7 @@
 #include "AiErrorRedact.h"
 #include "AttachmentCachePure.h"
 #include "CappedBodyAccumulator.h"
+#include "Json/BoundedJsonParse.h"
 #include "Logger.h"
 #include "NetworkUsageTracker.h"
 #include "StringUtil.h"
@@ -16,6 +17,7 @@
 #include <ghc/filesystem.hpp>
 #include <iterator>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 constexpr std::size_t kMaxTrackerHttpBodyLogBytes = 65536;
@@ -192,6 +194,33 @@ cpr::Response TrackerGetLogged(const char* clientName, const std::string& url, c
     // hardening develop added inline), so routing through it keeps that security hardening centralized.
     return ExecuteTrackerGet(clientName, url, headers, nullptr, static_cast<std::int32_t>(connectTimeoutMs),
                              static_cast<std::int32_t>(overallTimeoutMs));
+}
+
+Result<nlohmann::json, TrackerError> TrackerGetJson(const char* clientName, const std::string& url,
+                                                    const cpr::Header& headers, const std::string& what,
+                                                    const cpr::Parameters& params) {
+    using JsonResult = Result<nlohmann::json, TrackerError>;
+    const cpr::Response response = TrackerGetLogged(clientName, url, headers, params);
+    if (response.status_code != 200) {
+        return JsonResult::Err(ClassifyRejectedTrackerResponse(response, DescribeRejectedResponse(what, response)));
+    }
+    std::string parseError;
+    nlohmann::json body = smatchet::json_safe::ParseBounded(response.text, parseError);
+    if (!parseError.empty()) {
+        return JsonResult::Err(TrackerErrorParse(what + " parse error: " + parseError));
+    }
+    return JsonResult::Ok(std::move(body));
+}
+
+Result<nlohmann::json, TrackerError> TrackerGetJsonOrLogError(const char* clientName, const std::string& url,
+                                                              const cpr::Header& headers, const std::string& what,
+                                                              const std::string& logContext,
+                                                              const cpr::Parameters& params) {
+    Result<nlohmann::json, TrackerError> fetched = TrackerGetJson(clientName, url, headers, what, params);
+    if (!fetched) {
+        LOG_ERROR("%s: %s %s", clientName, fetched.error().Detail.c_str(), logContext.c_str());
+    }
+    return fetched;
 }
 
 cpr::Response TrackerPostLogged(const char* clientName, const std::string& url, const cpr::Header& headers,

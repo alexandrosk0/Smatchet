@@ -1054,7 +1054,7 @@ TrackerConfig ConfigManager::Update(const std::function<void(TrackerConfig&)>& m
     return cfg;
 }
 
-void ConfigManager::SaveAnnotateAnalysis(const AnnotateAnalysisConfig& b) {
+bool ConfigManager::SaveAnnotateAnalysis(const AnnotateAnalysisConfig& b) {
     // Serialize the read-modify-write (see ConfigManager::Save for rationale + lock-order note).
     std::lock_guard<std::mutex> rmwLock(GetConfigRmwMutexRef());
     nlohmann::json j = LoadMergedConfigJson();
@@ -1091,5 +1091,5 @@ void ConfigManager::SaveAnnotateAnalysis(const AnnotateAnalysisConfig& b) {
     putRgba("cl_tooltip_title", b.UiColors.ClTooltipTitle);
     ba["ui_colors"] = std::move(uc);
     j["annotate_analysis"] = std::move(ba);
-    WriteConfigJson(j);
+    return WriteConfigJson(j);
 }
