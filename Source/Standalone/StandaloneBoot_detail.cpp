@@ -51,11 +51,6 @@
 #include <system_error>
 #include <utility>
 
-// g_ui is defined in SmatchetUI.cpp; the header-side extern is gated on
-// SMATCHET_WITH_LUA_AUTOMATION, so declare it unconditionally here — the same shim the
-// scenario TUs use.
-extern UiDrawSession g_ui;
-
 namespace smatchet {
 namespace standalone {
 namespace boot_detail {

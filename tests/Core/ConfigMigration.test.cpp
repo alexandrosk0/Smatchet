@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -1933,4 +1934,69 @@ TEST_CASE("ConfigMigration shortcuts help: a fresh profile gets the row once and
     const TrackerConfig second = ConfigManager::Load();
     CHECK(second.MigratedShortcutsHelpV1 == true);
     CHECK(CountCommand(second.Keybindings, "app.shortcuts.open") == 0);
+}
+
+// --- Every keybinding seed on one load ---
+//
+// The cases above run one seed each. A config older than all of them needs every seed in the same load, in the
+// order LoadListFields calls them, and each must set its own flag.
+
+namespace {
+
+int CountIdentity(const KeybindingsConfig& kb, const Keybinding& row) {
+    return static_cast<int>(std::count_if(kb.Bindings.begin(), kb.Bindings.end(), [&row](const Keybinding& b) {
+        return b.CommandId == row.CommandId && b.ArgsJson == row.ArgsJson;
+    }));
+}
+
+// Default rows older than the first seed: a config that lacks one removed it, so no load adds it back.
+bool IsNeverSeeded(const std::string& commandId) {
+    static const char* const kIds[] = {
+        "view.sidebar.primary",    "view.sidebar.secondary",      "view.panel.bottom",       "view.assistant",
+        "view.toggle.performance", "view.toggle.plan_doc_viewer", "view.toggle.bulk_import", "view.toggle.bulk_export",
+        "view.toggle.mcp_server",  "view.toggle.scripts",         "view.toggle.preferences", "app.dock_debug.toggle",
+        "app.fullscreen.toggle",   "ui.command_palette",          "app.bug_report.open"};
+    return std::any_of(std::begin(kIds), std::end(kIds), [&commandId](const char* id) { return commandId == id; });
+}
+
+} // namespace
+
+TEST_CASE("ConfigMigration all key seeds: one load adds every seeded default row once, a removed row stays removed") {
+    smatchet_tests::TestEnvGuard env;
+    WriteConfigRaw(env, R"json({"tracker_type":"Jira","keybindings":{"bindings":[
+        {"command_id":"view.sidebar.primary","hotkey":"Ctrl+B","args_json":"{\"action\":\"toggle\"}","enabled":true}
+    ]}})json");
+
+    TrackerConfig cfg = ConfigManager::Load();
+
+    // Every default row, so a row added later fails here until a seed carries it to older configs (or it is listed
+    // in IsNeverSeeded).
+    const KeybindingsConfig defaults = KeybindingsConfig::Defaults();
+    int seededRows = 0;
+    for (const Keybinding& def : defaults.Bindings) {
+        if (IsNeverSeeded(def.CommandId)) {
+            continue;
+        }
+        ++seededRows;
+        INFO(def.CommandId, " ", def.ArgsJson);
+        CHECK(CountIdentity(cfg.Keybindings, def) == 1);
+        // No chord lost to another seed: the row keeps every combo it ships with.
+        CHECK(HotkeysOf(cfg.Keybindings, def.CommandId.c_str(), def.ArgsJson.c_str()) == def.Hotkeys);
+    }
+    CHECK(seededRows > 0);
+
+    // Each seed saved its own flag: with the seeded rows removed, a seed that ran again would add them back.
+    std::vector<Keybinding>& rows = cfg.Keybindings.Bindings;
+    rows.erase(
+        std::remove_if(rows.begin(), rows.end(), [](const Keybinding& b) { return !IsNeverSeeded(b.CommandId); }),
+        rows.end());
+    REQUIRE_FALSE(rows.empty());
+    ConfigManager::Save(cfg);
+    ConfigManager::InvalidateCache();
+    const TrackerConfig second = ConfigManager::Load();
+    REQUIRE_FALSE(second.Keybindings.Bindings.empty()); // or the loop below checks nothing
+    for (const Keybinding& b : second.Keybindings.Bindings) {
+        INFO(b.CommandId, " ", b.ArgsJson);
+        CHECK(IsNeverSeeded(b.CommandId));
+    }
 }

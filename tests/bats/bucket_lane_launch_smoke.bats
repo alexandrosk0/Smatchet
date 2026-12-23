@@ -20,6 +20,8 @@
 # Requires: bash, python (the driver's `extract` helper), bats.
 # ----------------------------------------------------------------------------
 
+bats_require_minimum_version 1.5.0
+
 setup() {
     REPO_ROOT="$(git rev-parse --show-toplevel)"
     export REPO_ROOT
@@ -340,7 +342,7 @@ PY
     [ -s "$SMATCHET_GOLDEN_REPORT_FILE" ]
     grep -q "$(printf '\tfail-dimension\t')" "$SMATCHET_GOLDEN_REPORT_FILE"
     # No row may claim the generic pixel-regression verdict on this run.
-    ! grep -q "$(printf '\tfail\t')" "$SMATCHET_GOLDEN_REPORT_FILE"
+    run ! grep -q "$(printf '\tfail\t')" "$SMATCHET_GOLDEN_REPORT_FILE"
     # The sentinel L_inf rides along so the summary can show why nothing compared.
     while IFS=$'\t' read -r scen verdict linf tol mtime age; do
         [ "$verdict" = "fail-dimension" ] || continue

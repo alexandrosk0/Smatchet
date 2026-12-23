@@ -10,10 +10,14 @@
 # is mutation-free; this script asserts the scenario's JSON report carries ok=true.
 #
 # Self-guard: skips silently when the exe is missing (build not run yet).
+# Runs in a throwaway profile (scripts/dev/lib/ui-test-driver.sh), never the
+# developer's real one.
 #
 # Env overrides:
-#   SMATCHET_EXE         path to Smatchet.exe (default build/ninja-iter-msvc/...)
-#   SMATCHET_TEST_PORT   MCP port for --spawn (default random in [40000, 60000))
+#   SMATCHET_EXE           path to Smatchet.exe (default build/ninja-iter-msvc/...)
+#   SMATCHET_TEST_PORT     port probed for a running instance before --spawn
+#                          launches one (default random in [40000, 60000))
+#   SMATCHET_UI_TEST_HOME  pin the profile dir and keep it (to read the app log)
 #
 # Exit codes:
 #   0 — scenario ok=true (or SKIP — no exe)
@@ -31,13 +35,25 @@ if [ ! -x "$EXE" ] && [ ! -f "$EXE" ]; then
     exit 0
 fi
 
+# Throwaway profile. Without SMATCHET_USER_DATA the CLI parent does not see the
+# developer's saved MCP token but the spawned app does, so the handshake fails
+# (HTTP 401), and app startup writes config migrations into the real profile.
+# shellcheck source=scripts/dev/lib/ui-test-driver.sh
+. scripts/dev/lib/ui-test-driver.sh
+ui_test_isolate_home --seed
+
 echo "[command-contract] Running command-contract-sweep scenario via $EXE ..."
 # scenario.run is Destructive in the registry, so the CLI envelope demands --yes.
+# --mcp-port names a port nothing should be listening on: --spawn first attaches to
+# whatever answers on the resolved port (by default, a Smatchet already running on
+# this machine) and launches its own instance only when nothing does.
 # stderr stays out of RESULT so spawn log lines cannot interleave into the JSON
-# envelope mid-line (same pitfall test-whisper-roundtrip.sh documents).
-SPAWN_ERR=$(mktemp)
-trap 'rm -f "$SPAWN_ERR"' EXIT
-RESULT=$(SMATCHET_TEST_PORT="$TEST_PORT" "$EXE" cmd scenario.run --name=command-contract-sweep --yes --spawn 2>"$SPAWN_ERR" || true)
+# envelope mid-line (same pitfall test-whisper-roundtrip.sh documents). It goes
+# inside the throwaway profile, so the isolation's EXIT trap removes it.
+# LOCALAPPDATA / APPDATA move for the exe alone: its log goes there rather than to
+# SMATCHET_USER_DATA, while the report parser below keeps the real ones.
+SPAWN_ERR="$UI_TEST_HOME/spawn-stderr.log"
+RESULT=$(LOCALAPPDATA="$UI_TEST_HOME" APPDATA="$UI_TEST_HOME" "$EXE" cmd scenario.run --name=command-contract-sweep --mcp-port="$TEST_PORT" --yes --spawn 2>"$SPAWN_ERR" || true)
 
 echo "$RESULT" | tail -100
 if [ -s "$SPAWN_ERR" ]; then
@@ -72,8 +88,13 @@ for candidate in (buf, buf[buf.find("{"):] if "{" in buf else ""):
 print(ok)
 ')
 else
-    # Fallback: match the pretty-printed report line.
-    if grep -q '"ok": true' <<<"$RESULT"; then
+    # No Python: the envelope carries two "ok" keys, its own (true whenever a report
+    # came back, violations or not) and the sweep's data.ok. One "ok": true alone
+    # therefore proves nothing: both must be true and neither false. Whitespace is
+    # optional because the CLI prints compact JSON unless given --pretty.
+    ok_true=$(grep -oE '"ok"[[:space:]]*:[[:space:]]*true' <<<"$RESULT" | wc -l || true)
+    ok_false=$(grep -oE '"ok"[[:space:]]*:[[:space:]]*false' <<<"$RESULT" | wc -l || true)
+    if [ "$ok_true" -ge 2 ] && [ "$ok_false" -eq 0 ]; then
         OK="true"
     fi
 fi

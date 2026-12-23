@@ -6,6 +6,7 @@
 #include "LinearIssueSearch.h"
 #include "LinearQueryFromJql.h"
 #include "Logger.h"
+#include "Tracker/StreamedFetchCollect.h"
 #include "TrackerFieldSchema.h"
 #include "TrackerHttpClient.h"
 #include "TrackerHttpUtils.h"
@@ -321,45 +322,13 @@ TrackerIssueFetchSummary LinearClient::FetchIssuesStreamed(const BatchCallback& 
         return summary;
     }
 
-    std::string fetchError;
-    TrackerError fetchErrorStructured;
-    std::string fetchWarning;
-    bool fullSyncCompleted = false;
-    std::size_t pageCount = 0;
-    std::size_t totalEmitted = 0;
-
-    auto onPage = [&](const std::vector<CachedTicket>& page, bool isLast) {
-        ++pageCount;
-        totalEmitted += page.size();
-        LOG_INFO("LinearClient::FetchIssuesStreamed: emitting page #%zu size=%zu isLast=%d", pageCount, page.size(),
-                 isLast ? 1 : 0);
-        if (!onBatch) {
-            return;
-        }
-        if (shouldCancel && shouldCancel()) {
-            return;
-        }
-        if (page.empty()) {
-            return;
-        }
-        // The fetcher returns const& pages; per-batch copy is cheap (≤50 tickets)
-        // and avoids duplicating the fetcher signature for a movable buffer.
-        std::vector<CachedTicket> batch = page;
-        onBatch(std::move(batch));
-    };
-
     const std::string viewQuery = ActiveViewQueryFromStore(viewsOverride, cfg);
-    smatchet::linear::FetchIssuesViaGraphQl(auth.ApiUrl, auth.ApiKey, cfg.LinearTeamId, cfg.LinearTeamKey, viewQuery,
-                                            &fullSyncCompleted, &fetchError, &fetchWarning, onPage,
-                                            &fetchErrorStructured);
-
-    summary.FetchedCount = totalEmitted;
-    summary.FullSyncCompleted = fullSyncCompleted;
-    summary.FetchError = fetchError;
-    summary.Error = fetchErrorStructured;
-    summary.Warning = fetchWarning;
-    LOG_INFO("LinearClient::FetchIssuesStreamed: done pages=%zu total=%zu fullSync=%d err='%s'", pageCount,
-             totalEmitted, fullSyncCompleted ? 1 : 0, fetchError.c_str());
+    smatchet::tracker::StreamedPageEmitter emitter("LinearClient", onBatch, shouldCancel);
+    smatchet::linear::FetchIssuesViaGraphQl(
+        auth.ApiUrl, auth.ApiKey, cfg.LinearTeamId, cfg.LinearTeamKey, viewQuery, &summary.FullSyncCompleted,
+        &summary.FetchError, &summary.Warning,
+        [&emitter](const std::vector<CachedTicket>& page, bool isLast) { emitter.Emit(page, isLast); }, &summary.Error);
+    emitter.Finish(summary);
     return summary;
 }
 
@@ -369,9 +338,10 @@ LinearClient::FetchIssuesForKeys(const TrackerConfig& cfg, const std::vector<std
     // Single batched `or:[{team,number}]` query per call (issue #979 — live-cfg
     // credentials). The team scope is embedded per-key in the filter, so the
     // configured team isn't consulted here.
+    using KeysResult = Result<std::vector<CachedTicket>, TrackerError>;
     const smatchet::linear::LinearRequestAuth auth = ResolveAuth(&cfg);
     if (auth.ApiKey.empty()) {
-        return Result<std::vector<CachedTicket>, TrackerError>::Err(TrackerErrorAuth(kApiKeyMissingError));
+        return KeysResult::Err(TrackerErrorAuth(kApiKeyMissingError));
     }
     return smatchet::linear::FetchIssuesForKeysViaGraphQl(auth.ApiUrl, auth.ApiKey, issueKeys);
 }

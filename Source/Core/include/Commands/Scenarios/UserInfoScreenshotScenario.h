@@ -53,8 +53,8 @@
 #include "Commands/Scenarios/ScenarioScreenshotPath.h"
 #include "SmatchetUiModeIds.h"
 
-// NOTE: the Ui-layer includes (SmatchetUiSession.h + Ui/SmatchetToast.h) and the
-// g_ui extern live in the .cpp, NOT this header. A Commands/Scenarios *header*
+// NOTE: the Ui-layer includes (SmatchetUiSession.h, which declares g_ui, and
+// Ui/SmatchetToast.h) live in the .cpp, NOT this header. A Commands/Scenarios *header*
 // that includes a Ui header is an include-cycle layer back-edge (the gate is
 // header->header by design; a .cpp->Ui edge is the sanctioned Scenario seam the
 // sibling screenshot scenarios use). The Ui-touching method bodies are therefore

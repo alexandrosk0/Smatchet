@@ -89,6 +89,8 @@ std::string JiraAccountEmail(const TrackerConfig& cfg, const std::string& domain
     return cfg.JiraBackends.empty() ? std::string() : cfg.JiraBackends[0].Email;
 }
 
+} // namespace
+
 std::string LiveJiraDomain(const TrackerConfig& cfg) {
     if (!cfg.Domain.empty()) {
         return cfg.Domain;
@@ -98,8 +100,6 @@ std::string LiveJiraDomain(const TrackerConfig& cfg) {
     }
     return cfg.JiraBackends.empty() ? std::string() : cfg.JiraBackends[0].Domain;
 }
-
-} // namespace
 
 std::string TrackerCacheBackendKey(const TrackerConfig& cfg) {
     const std::string kind = ConfigManager::NormalizeViewsBackendKey(cfg.TrackerType);
@@ -206,6 +206,12 @@ std::string ActiveJiraSiteCacheKey(const TrackerConfig& cfg) {
 
 bool IsOffActiveJiraSite(const std::string& paneKey, const std::string& activeJiraKey) {
     return !paneKey.empty() && CacheBackendKeyKind(paneKey) == "Jira" && paneKey != activeJiraKey;
+}
+
+bool WaitsForWithheldToken(const TrackerConfig& cfg, const std::string& key) {
+    const std::string kind = CacheBackendKeyKind(key);
+    return (kind == "Jira" && cfg.ApiTokenWithheld && cfg.ApiToken.empty()) ||
+           (kind == "Plane" && cfg.PlaneApiKeyWithheld && cfg.PlaneApiKey.empty());
 }
 
 } // namespace cache_keys

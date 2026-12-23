@@ -15,7 +15,7 @@
 # and 3 never started, and the job sat silent until its 50-minute cap.
 #
 # The cases below run the REAL step script (extracted from the workflow with
-# PyYAML, its 520 s bound rewritten to 2 s) against a stub `Smatchet.exe` that
+# PyYAML, its 680 s bound rewritten to 2 s) against a stub `Smatchet.exe` that
 # backgrounds a long `sleep` holding its stdout (the hung child) and then hangs
 # itself, with a stub `taskkill` on PATH that records each call and kills the
 # stub's orphans. They assert the attempt is killed at its bound, logged as a
@@ -119,11 +119,11 @@ EOF
 }
 
 # _run_step <cap-secs> — run the extracted step the way Actions does (bash -eo pipefail) from
-# its working directory, with the 520 s bound cut to 2 s; sets RC, ELAPSED and OUT.
+# its working directory, with the 680 s bound cut to 2 s; sets RC, ELAPSED and OUT.
 _run_step() {
     _extract_step "Run bucket-E ImGui Test Engine scenario" "$SANDBOX/step.sh"
-    grep -q '^ *attempt_bound_secs=520$' "$SANDBOX/step.sh"
-    sed -i 's/^\( *\)attempt_bound_secs=520$/\1attempt_bound_secs=2/' "$SANDBOX/step.sh"
+    grep -q '^ *attempt_bound_secs=680$' "$SANDBOX/step.sh"
+    sed -i 's/^\( *\)attempt_bound_secs=680$/\1attempt_bound_secs=2/' "$SANDBOX/step.sh"
     local start=$SECONDS
     RC=0
     (

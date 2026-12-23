@@ -2,6 +2,7 @@
 
 #include "SmatchetDefaults.h"
 #include "StringUtil.h"
+#include "UrlAuthorityPure.h"
 
 #include <algorithm>
 #include <cctype>
@@ -134,7 +135,7 @@ std::string ExtractHostFromUrl(const std::string& url) {
     // Strip a leading userinfo segment ending at '@' -- curl/cpr connect to the
     // host AFTER the last '@', so the real connect-host is what must face the
     // allow-list. The attachment proxy already rejects userinfo outright via
-    // UrlHasUserinfo, but stripping here keeps this helper honest for any other
+    // UrlHasAmbiguousAuthority, but stripping here keeps this helper honest for any other
     // caller, so a userinfo-then-host authority cannot be read as the userinfo.
     const size_t atPos = hostAndPort.rfind('@');
     if (atPos != std::string::npos) {
@@ -157,7 +158,7 @@ std::string ExtractHostFromUrl(const std::string& url) {
     return ToLowerAscii(hostAndPort);
 }
 
-bool UrlHasUserinfo(const std::string& url) {
+bool UrlHasAmbiguousAuthority(const std::string& url) {
     const size_t schemeSep = url.find("://");
     if (schemeSep == std::string::npos) {
         return false;
@@ -166,7 +167,7 @@ bool UrlHasUserinfo(const std::string& url) {
     const size_t authEnd = url.find_first_of("/?#", authStart);
     const std::string authority =
         (authEnd == std::string::npos) ? url.substr(authStart) : url.substr(authStart, authEnd - authStart);
-    return authority.find('@') != std::string::npos;
+    return smatchet::url_authority::IsAmbiguous(authority);
 }
 
 bool IsLoopbackAddress(const std::string& remoteAddr) {

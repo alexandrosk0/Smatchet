@@ -240,45 +240,46 @@ Separately, `lock-claim.sh` should drop write-set entries under `.claude/worktre
 
   Resolution (2026-12-22): fixed by the layer's #47: an overlap that merges cleanly is a warning. Effective with the agent-layer bump.
 
-# Plan locks claim the generated `docs/plans/INDEX.md`, so every plan archive or move collides with any open plan's lock
+- 2026-10-06 · orchestrator · [test] · P3 — Field-catalog race tests never run under TSan, and the failure handler's lock re-checks have no injection seam
 
-- **Category**: tooling
-- **Priority**: P2
-- **Date**: 2026-10-05
-- **Observed on**:
-  - PR #2309: merged 2026-10-05T18:56:37Z under `plan-lock-out-of-band`, over lock `hook-tree-resolution`.
-  - PR #2213: the same overlap, over lock `gate-selftest-msys-execbit`; see its [postmortem](../postmortems.md#2026-10-04--pr-2213--override-bare-plan-lock-out-of-band-over-a-12-day-stale-plan-lock-gate-red-that-a-re-run-would-have-cleared).
-- **Status**: open
+  `tests/Core/AppControllerFieldCatalog.posix.test.cpp` drives the real `AppController` catalog paths
+  (refresh supersede, the grid's latched catalog apply, pane kind and site matching). It links only into
+  `SmatchetCommandsTests`, because only the posix-core-check archive provides a headless `AppController`.
+  `SmatchetTsanTests` runs other catalog cases, but none of these, so the TSan lane never exercises
+  `RefreshFieldCatalog` racing `SetFieldCatalog`.
 
-## What happened
+  Separately, `HandleFieldCatalogErrorInto` (`Source/Core/src/AppController_CatalogAndFieldEdit.cpp`) loads
+  the offline snapshot unlocked, then re-checks under the catalog mutex:
+  - the write guard;
+  - whether the catalog is still empty;
+  - the banner decision on the live catalog.
 
-`docs/plans/INDEX.md` is generated. `bash agent-layer/agents/scripts/core/test-plan-index.sh --fix` rewrites it from the plan tiers, and the required `test-plan-index` check fails any PR whose `INDEX.md` does not match `docs/plans/{active,deferred,shipped}/`. So every PR that adds, archives or moves a plan must change it.
+  No test can land a write inside that window. The "superseded failure" case is caught earlier by the
+  caller's own pre-check, so reverting the in-handler checks leaves every test green (adversarial review
+  of the backlog sweep, round 4).
 
-A plan lock's write set lists the plan's own lifecycle paths, and plan locks routinely list `docs/plans/INDEX.md` too, because the owning session will archive its plan at the end. `plan-lock-gate.sh` compares paths only. While any one such lock is open, every other PR that touches a plan reads red on `Plan-lock gate`. Its only way through is an override, or waiting for an unrelated plan to finish.
+  The grid's own catalog apply now runs through `AppController::ApplyGridFieldCatalogResult` (#2359), which
+  the posix test drives directly: the latched pane, the fetch's configuration and project, and an offline
+  failure after a clear restoring that project's snapshot. Only the UI glue around it (`SmatchetUI.cpp`'s
+  `fieldCatalogFuture` handling and `StartFieldCatalogFetchAsync`'s worker) stays unlinked. The old two-call
+  path (`SetCurrentCatalogProject` then `SetFieldCatalog`) is gone.
 
-#2309 archived the offline-first plan (`git mv` to `shipped/`, then `test-plan-index.sh --fix`). Its one red was:
+  Concrete next actions:
+  1. Give the TSan rig a headless `AppController` (link the posix-core-check archive, or a reduced one) and
+     add `AppControllerFieldCatalog.posix.test.cpp` to it.
+  2. Done (#2359): the grid's result apply is `AppController::ApplyGridFieldCatalogResult`, and
+     `AppControllerFieldCatalog.posix.test.cpp` tests clear, then a failed result for FOO, then FOO's
+     snapshot restored.
+  3. Done 2026-12-22, no seam needed: the snapshot read runs on a queue now, so `AppControllerFieldCatalog.posix.test.cpp`
+     applies a live catalog after the failure queued its restore and before the restore lands. The live catalog stays
+     and the banner is decided on it; dropping the "still empty" check in `FinishCatalogError` makes the test fail.
 
-```text
-plan-lock-gate: 'docs/plans/INDEX.md' overlaps the write set of plan-lock 'hook-tree-resolution', held by a different branch.
-```
+  Left: action 1, the TSan rig.
 
-The lock was live, about a day old, held by `fix/hook-tree-resolution`, and that branch was not on GitHub. The overlap could not be avoided without dropping the archive from the PR. A generated file loses nothing to a concurrent change: the second PR to merge reruns the generator. The maintainer chose `plan-lock-out-of-band`, which was applied at 18:52:31Z and removed after the merge at 18:56:40Z.
+  Status: applied (2026-12-22)
+  Last-reviewed: 2026-12-22
 
-## Concrete next action
-
-Treat generated paths as never lockable:
-
-- `lock-claim.sh` and `lock-claim-update.sh` drop them from a write set and say so.
-- `plan-lock-gate.sh` drops them from both the PR's changed files and every lock's write set before it compares.
-
-Keep the list in `project.config.json` (for example `plan_locks.generated_paths: ["docs/plans/INDEX.md", "docs/plans/active/_plan-locks.generated.md"]`), so the portable scripts read it rather than hard-code it. Bats coverage:
-
-- a lock claiming `INDEX.md` does not redden a PR that only regenerates it;
-- a real overlap elsewhere in the same PR still does.
-
-Replayed on #2309, the gate is green and no override is needed. Replayed on #2213, it is green too, independent of that entry's stale-lock re-check.
-
-  Resolution (2026-12-22): the layer's #47 reads `plan_locks.generated_paths`; the host list is in `project.config.json` (#2843). Effective with the agent-layer bump.
+  Applied 2026-12-22. Action 1: `cmake --preset posix-core-check -DSMATCHET_BUILD_TESTS=ON -DSMATCHET_SANITIZER=tsan` now builds `SmatchetCommandsTests` with ThreadSanitizer, and the nightly TSan workflow runs its field-catalog cases in a job of their own. On Linux the 74 cases ran with no race reported; with the catalog mutex removed from the apply, the same run reports data races and use-after-free.
 
 # `postmortem-owed.sh`'s batched GraphQL fetch times out at the default window, and the failure reads as "last 20 merges clean"
 
@@ -547,3 +548,53 @@ are also unreliable to search, because per-entry blocks sit under whichever mont
 The prologue-filter PR worked around it by archiving with a copy of the script outside
 `agent-layer/agents/scripts/core/`: `ROTATE` is resolved next to the script, so the copy skips rotation. It
 then ran `test-markdown-links.sh --all` itself.
+- 2026-10-03 · deviation renewal (markers expiring 2026-12-31) · [debt] · P3 — Jira and Plane collect streamed batches with the same three lambdas
+
+Details:
+The non-streaming entry points in `JiraIssueSearch.cpp` and `PlaneIssueSearch.cpp` (`FetchIssues` and the
+change probe behind `FetchIssuesChangedSince`) all turn the streamed fetch back into one vector the same
+way. Each declares a `results` vector, an `onBatch` lambda that move-appends each batch into it, and a
+`shouldCancel` lambda that never cancels. It then calls the backend's streamed fetch and fills the same
+out-params from the summary. `dup_audit.py` reports these as clones, exempted at
+`JiraIssueSearch.cpp` (`FetchIssues`, the change probe) and `PlaneIssueSearch.cpp` (the change probe).
+
+Concrete next action:
+Add one `Tracker/` helper that runs a streamed fetch to completion and returns the tickets with its
+summary. Take the fetch as a callable, so each backend still passes its own streamed implementation.
+Move the three call sites onto it with their HTTP-fixture tests, then delete the three exemptions
+(`revisit=2027-07-31`).
+
+Resolution: `Tracker/StreamedFetchCollect.h` has `CollectStreamedTickets` and the `StreamedIssueReader` base, which
+implements `FetchIssues` over `FetchIssuesStreamed`. `JiraClient` and `PlaneClient` derive from it, and their
+changed-since probes use the collector. The role interface is unchanged.
+Status: applied (2026-12-22; was: open)
+Last-reviewed: 2026-12-22
+
+- 2026-10-03 · deviation renewal (markers expiring 2026-12-31) · [debt] · P3 — GitHub and Linear clients repeat the same fetch and edit plumbing
+
+Details:
+`GitHubClient.cpp` and `LinearClient.cpp` carry several token-identical stretches that `dup_audit.py`
+reports as clones. The exemptions sit in `GitHubClient.cpp`:
+- the constructor's auth logging;
+- the degrade-to-warning tail of the field-catalog fetch;
+- the streamed-page emit lambda in `FetchIssuesStreamed` and the summary fill around it;
+- the `UpdateField` routing (build the single-field payload, then `UpdateIssueFields`), which Jira repeats too.
+
+They are not interface boilerplate: each is logic that both backends run the same way, and a fix to one
+copy has to be made in the other by hand. All of it lives in `Tracker/` beside the shared `TrackerHttpUtils`,
+so a shared helper couples no independent subsystems.
+
+Concrete next action:
+1. Extract the streamed-page emitter and summary fill into a small `Tracker/` helper used by both
+   `FetchIssuesStreamed` implementations.
+2. Give `ITrackerIssueMutations::UpdateField` a default body that builds the payload and calls
+   `UpdateIssueFields`, and drop the per-client copies that match it.
+
+Cover both with the existing GitHub and Linear HTTP-fixture tests, then delete the five exemptions
+(`revisit=2027-06-30`).
+
+Re-scoped 2026-10-06 (backlog-sweep-2026-10): part (2) is done: ITrackerIssueMutations::UpdateField has a default body that routes through UpdateIssueFields, and the GitHub/Linear/Jira/Plane copies are gone (PR #2296). Remaining part (1): extract the streamed-page emitter and summary fill shared by the GitHub and Linear FetchIssuesStreamed, plus the constructor auth-logging and degrade-to-warning twins; four plumbing-twins markers remain in GitHubClient.cpp.
+Resolution: the page emit and summary code both clients repeated is `StreamedPageEmitter` in
+`Tracker/StreamedFetchCollect.h`; the duplication markers that named this entry are gone.
+Status: applied (2026-12-22; was: open)
+Last-reviewed: 2026-12-22
