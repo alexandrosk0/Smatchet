@@ -39,6 +39,9 @@ set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
+# shellcheck source=scripts/dev/lib/ui-test-driver.sh
+. scripts/dev/lib/ui-test-driver.sh
+
 EXE="${SMATCHET_EXE:-build/ninja-iter-msvc/Smatchet.exe}"
 PY="${PYTHON:-python}"
 PORT_FRESH="${SMATCHET_TEST_PORT_FRESH:-$((40000 + RANDOM % 10000))}"
@@ -74,13 +77,14 @@ run_capture() {
     # docking + panel state. theme-switch-roundtrip's internal warmupA/B/Return
     # are 6/6/6 by default which fits.
     local out
-    out=$("$EXE" cmd scenario.run \
+    ui_test_capture_or_fail "${UI_TEST_TIMEOUT:-240}" "$EXE" cmd scenario.run \
         --name="$scen" \
         --frames=24 \
         --warmupFrames=20 \
         --screenshotPath="$out_png" \
         --mcp-port="$port" \
-        --spawn --yes "${extra_args_arr[@]}" 2>&1 || true)
+        --spawn --yes "${extra_args_arr[@]}" || exit 1
+    out="$UI_TEST_OUTPUT"
     echo "$out" | tail -10
     # Deterministic poll — same shape as test-screenshot-diff.sh.
     for _ in $(seq 1 40); do

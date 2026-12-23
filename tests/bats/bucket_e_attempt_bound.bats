@@ -21,8 +21,8 @@
 # stub's orphans. They assert the attempt is killed at its bound, logged as a
 # timeout, reaped, and retried like a collapse, and that the step's wall-clock
 # stays bounded. A control case shows the old `$(…)` shape wedging on the same
-# stub. A lint case holds every workflow and every CI-invoked --spawn script to
-# a file-backed capture.
+# stub. A lint case holds every workflow and every script under scripts/ to a
+# file-backed capture of a --spawn run.
 #
 # selftest: asserts-failure — the hang cases assert the timeout / broken path
 # and a bounded wall-clock, not just a pass.
@@ -284,7 +284,7 @@ print(yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["jobs"]["bucket-e-ui-t
     grep -q 'attempt 1/3 accepted (status=ok' <<<"$OUT"
 }
 
-@test "lint: no workflow or CI-invoked script captures a --spawn run through a pipe" {
+@test "lint: no workflow or script captures a --spawn run through a pipe" {
     _need_yaml
     run "$PY3" - "$REPO_ROOT" <<'EOF'
 import glob, os, re, sys, yaml
@@ -319,50 +319,69 @@ def logical_lines(text):
     if buf:
         yield buf
 
+def commands(text, cap=40):
+    """logical_lines, plus the following lines while a `$(` / `<(` is still open (up to <cap>).
+
+    Not followed across lines: a backtick capture, and a `$(` holding a `case` pattern's bare `)`."""
+    lines, i = list(logical_lines(text)), 0
+    while i < len(lines):
+        n = 1
+        while n < cap and i + n < len(lines) and walk("\n".join(lines[i:i + n]))[1]:
+            n += 1
+        joined = "\n".join(lines[i:i + n])
+        if walk(joined)[1]:  # never closed within the cap: judge this line alone
+            joined, n = lines[i], 1
+        yield joined
+        i += n
+
 def violations(text):
     """A --spawn CLI run (outside quotes) inside an open $( / <( / backtick, or piped on."""
-    found = []
-    for line in logical_lines(text):
-        if "--spawn" not in line or not EXE.search(line):
-            continue
-        # stack holds (opener, quote state to restore on its close); a `$(` opens a fresh
-        # quoting context even inside double quotes.
-        stack, quote, i = [], None, 0
-        spawn_at = None
-        while i < len(line):
-            c = line[i]
-            if quote == "'":
-                quote = None if c == "'" else quote
-            elif quote == '"' and c == '"':
-                quote = None
-            elif quote in (None, '"') and line.startswith("$(", i):
-                stack.append(("$(", quote)); quote = None; i += 1
-            elif quote == '"':
-                pass
-            elif c in "'\"":
-                quote = c
-            elif c == "#" and (i == 0 or line[i - 1] in " \t"):
+    return [hit for cmd in commands(text) if "--spawn" in cmd and EXE.search(cmd) for hit in walk(cmd)[0]]
+
+def walk(line):
+    """(violations in <line>, whether a `$(` / `<(` is still open at its end)."""
+    hit = False
+    # stack holds (opener, quote state to restore on its close); a `$(` opens a fresh
+    # quoting context even inside double quotes.
+    stack, quote, i = [], None, 0
+    spawn_at = None
+    while i < len(line):
+        c = line[i]
+        if quote == "'":
+            quote = None if c == "'" else quote
+        elif quote == '"' and c == '"':
+            quote = None
+        elif quote in (None, '"') and line.startswith("$(", i):
+            stack.append(("$(", quote)); quote = None; i += 1
+        elif quote == '"':
+            pass
+        elif c in "'\"":
+            quote = c
+        elif c == "#" and (i == 0 or line[i - 1] in " \t\n"):
+            nl = line.find("\n", i)
+            if nl < 0:
                 break
-            elif line.startswith("<(", i):
-                stack.append(("<(", None)); i += 1
-            elif c == "(":
-                stack.append(("(", None))
-            elif c == ")" and stack:
-                quote = stack.pop()[1]
-            elif c == "`":
-                stack.append(("`", None))
-            elif line.startswith("--spawn", i) and spawn_at is None:
-                spawn_at = i
-                if any(op in ("$(", "<(", "`") for op, _ in stack):
-                    found.append(line.strip()); break
-            elif spawn_at is not None and quote is None and c == "|" and not line.startswith("||", i) \
-                    and (i == 0 or line[i - 1] != "|"):
-                found.append(line.strip()); break
-            elif spawn_at is not None and quote is None and c in ";&" and not line.startswith("&&", i) \
-                    and not line.startswith(">&", i - 1) and not line.startswith("2>&", i - 2):
-                spawn_at = None
-            i += 1
-    return found
+            i = nl
+        elif line.startswith("<(", i):
+            stack.append(("<(", None)); i += 1
+        elif c == "(":
+            stack.append(("(", None))
+        elif c == ")" and stack:
+            quote = stack.pop()[1]
+        elif c == "`":
+            stack.append(("`", None))
+        elif line.startswith("--spawn", i):
+            spawn_at = i
+            if any(op in ("$(", "<(", "`") for op, _ in stack):
+                hit = True
+        elif spawn_at is not None and quote is None and c == "|" and not line.startswith("||", i) \
+                and (i == 0 or line[i - 1] != "|"):
+            hit = True
+        elif spawn_at is not None and quote is None and c in ";&\n" and not line.startswith("&&", i) \
+                and not line.startswith(">&", i - 1) and not line.startswith("2>&", i - 2):
+            spawn_at = None
+        i += 1
+    return [" ".join(line.split())] if hit else [], any(op in ("$(", "<(") for op, _ in stack)
 
 bad, to_scan = [], set()
 for wf in sorted(glob.glob(os.path.join(root, ".github/workflows/*.yml"))):
@@ -375,7 +394,9 @@ for wf in sorted(glob.glob(os.path.join(root, ".github/workflows/*.yml"))):
             to_scan |= scripts_run_by(run_text)
             for v in violations(run_text):
                 bad.append("%s :: %s :: %s" % (os.path.basename(wf), step.get("name", jname), v))
-# Every script a workflow runs, following `exec bash "$(dirname "$0")/x.sh"` hand-offs.
+# Every script under scripts/, so a driver only developers run is held to the same rule.
+to_scan |= {os.path.relpath(p, root) for p in glob.glob(os.path.join(root, "scripts/**/*.sh"), recursive=True)}
+# Plus every script a workflow runs, following `exec bash "$(dirname "$0")/x.sh"` hand-offs.
 seen, spawning = set(), []
 while to_scan:
     s = to_scan.pop()
@@ -389,8 +410,8 @@ while to_scan:
         spawning.append(s)
         for v in violations(text):
             bad.append("%s :: %s" % (s, v))
-print("scanned %d workflow-run script(s) that start a --spawn CLI" % len(spawning))
-if os.path.isdir(os.path.join(root, "scripts")):
+print("scanned %d script(s) that start a --spawn CLI" % len(spawning))
+if os.path.isdir(os.path.join(root, "Source")):
     # The real repo: the discovery must still see the lanes this file was written for.
     for must in ("scripts/dev/test-ui-jira-deterministic-backend.sh", "scripts/dev/test-ui-grid-spreadsheet.sh",
                  "scripts/dev/test-screenshot-diff.sh", "scripts/dev/perf-run.sh",
@@ -423,10 +444,26 @@ jobs:
       - name: piped
         run: |
           "$SMATCHET_EXE" cmd app.version --spawn --yes 2>&1 | tee log
+      - name: multiline
+        run: |
+          # the `$(` spans lines with no backslash: it's one command
+          out="$(
+            "$EXE" cmd app.version --spawn --yes 2>&1
+          )"
       - name: fine
         run: |
           echo "launch: $EXE cmd app.version --spawn --yes"
           ui_test_capture 45 "$EXE" cmd app.version --spawn --yes || true
+          n="$(
+            wc -l < log
+          )"
+          "$EXE" cmd app.quit --spawn --yes
+          echo done | cat
+EOF
+    mkdir -p "$SANDBOX/repo/scripts/dev"
+    cat > "$SANDBOX/repo/scripts/dev/test-ui-dev-only.sh" <<'EOF'
+RAW_OUTPUT="$("$EXE" cmd ui_test.run --spawn --yes \
+    --mcp-port=1 2>&1 || true)"
 EOF
     # Re-run the lint case's scanner against the scratch repo.
     sed -n '/^@test "lint: no workflow/,/^}/p' "$BATS_TEST_FILENAME" \
@@ -434,7 +471,9 @@ EOF
     run "$PY3" "$SANDBOX/lint.py" "$SANDBOX/repo"
     echo "$output"
     [ "$status" -eq 1 ]
-    [ "$(grep -c '^PIPED --spawn CAPTURE' <<<"$output")" -eq 3 ]
+    [ "$(grep -c '^PIPED --spawn CAPTURE' <<<"$output")" -eq 5 ]
+    grep -q ':: multiline ::' <<<"$output"
+    grep -q 'scripts/dev/test-ui-dev-only.sh ::' <<<"$output"
     grep -q ':: subst ::' <<<"$output"
     grep -q ':: procsubst ::' <<<"$output"
     grep -q ':: piped ::' <<<"$output"

@@ -18,10 +18,11 @@
 #   SMATCHET_TEST_PORT     port probed for a running instance before --spawn
 #                          launches one (default random in [40000, 60000))
 #   SMATCHET_UI_TEST_HOME  pin the profile dir and keep it (to read the app log)
+#   UI_TEST_TIMEOUT        seconds before a hung run is killed (default 240)
 #
 # Exit codes:
 #   0 — scenario ok=true (or SKIP — no exe)
-#   1 — scenario ok=false / dispatch failure / parse failure
+#   1 — scenario ok=false / dispatch failure / parse failure, or the run timed out
 
 set -euo pipefail
 
@@ -53,7 +54,9 @@ echo "[command-contract] Running command-contract-sweep scenario via $EXE ..."
 # LOCALAPPDATA / APPDATA move for the exe alone: its log goes there rather than to
 # SMATCHET_USER_DATA, while the report parser below keeps the real ones.
 SPAWN_ERR="$UI_TEST_HOME/spawn-stderr.log"
-RESULT=$(LOCALAPPDATA="$UI_TEST_HOME" APPDATA="$UI_TEST_HOME" "$EXE" cmd scenario.run --name=command-contract-sweep --mcp-port="$TEST_PORT" --yes --spawn 2>"$SPAWN_ERR" || true)
+LOCALAPPDATA="$UI_TEST_HOME" APPDATA="$UI_TEST_HOME" UI_TEST_STDERR_FILE="$SPAWN_ERR" \
+    ui_test_capture_or_fail "${UI_TEST_TIMEOUT:-240}" "$EXE" cmd scenario.run --name=command-contract-sweep --mcp-port="$TEST_PORT" --yes --spawn || exit 1
+RESULT="$UI_TEST_OUTPUT"
 
 echo "$RESULT" | tail -100
 if [ -s "$SPAWN_ERR" ]; then

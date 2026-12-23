@@ -64,8 +64,9 @@ attempt=1
 while [ "$attempt" -le "$MAX_ATTEMPTS" ]; do
     PORT=$((TEST_PORT + attempt - 1))
     echo "[test-ui-duration-inline-edit] attempt $attempt/$MAX_ATTEMPTS — launching ephemeral Smatchet (port $PORT)..."
-    RAW_OUTPUT="$("$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes --timeout="$SPAWN_TIMEOUT_MS" \
-        --mcp-port="$PORT" 2>&1 || true)"
+    ui_test_capture_or_fail "${UI_TEST_TIMEOUT:-240}" "$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes --timeout="$SPAWN_TIMEOUT_MS" \
+        --mcp-port="$PORT" || exit 1
+    RAW_OUTPUT="$UI_TEST_OUTPUT"
     echo "$RAW_OUTPUT" | tail -8
 
     JSON_LINE="$(echo "$RAW_OUTPUT" | grep -oE '\{.*\}' | tail -1 || true)"
