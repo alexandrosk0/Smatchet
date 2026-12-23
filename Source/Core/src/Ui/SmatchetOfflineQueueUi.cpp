@@ -175,19 +175,24 @@ static void KeepMentionsOfPane(IssueDraft& draft, const std::string& rowKey, con
     }
 }
 
-static void OpenDeadLetterRowAsNewIssueDraft(UiDrawSession& d, const DeadPendingCreate& row,
-                                             const std::string& paneKey) {
+// Both "Open as draft" paths (a waiting create and a failed one) take the "+ New Issue" row over. False, with a status
+// line, while the row's own create is still running; a create that has just finished settles its row first.
+static bool ReleaseRowForQueuedDraft(UiDrawSession& d, void (*armStatus)(UiDrawSession&, const std::string&)) {
     if (d.newIssueCreateInFlight && d.newIssueCreateFuture.valid() &&
         d.newIssueCreateFuture.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
-        ArmDeadLetterPanelStatus(d, "Open as draft: wait for the in-flight Create to finish, or cancel from the grid.");
+        armStatus(d, "Open as draft: wait for the in-flight Create to finish, or cancel from the grid.");
+        return false;
+    }
+    PollNewIssueCreateResult(d);
+    CancelUnfinishedNewIssueForGridChange(d);
+    return true;
+}
+
+static void OpenDeadLetterRowAsNewIssueDraft(UiDrawSession& d, const DeadPendingCreate& row,
+                                             const std::string& paneKey) {
+    if (!ReleaseRowForQueuedDraft(d, ArmDeadLetterPanelStatus)) {
         return;
     }
-    if (d.newIssueCreateInFlight && d.newIssueCreateFuture.valid()) {
-        (void)d.newIssueCreateFuture.get();
-        d.newIssueCreateInFlight = false;
-        d.newIssueDiscardAsyncCreateResult = false;
-    }
-    CancelUnfinishedNewIssueForGridChange(d);
 
     IssueDraft parsed;
     std::string err;
@@ -228,18 +233,9 @@ static void OpenDeadLetterRowAsNewIssueDraft(UiDrawSession& d, const DeadPending
 
 static void OpenPendingCreateRowAsNewIssueDraft(UiDrawSession& d, const PendingCreate& row,
                                                 const std::string& paneKey) {
-    if (d.newIssueCreateInFlight && d.newIssueCreateFuture.valid() &&
-        d.newIssueCreateFuture.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
-        ArmOfflineQueuePanelStatus(d,
-                                   "Open as draft: wait for the in-flight Create to finish, or cancel from the grid.");
+    if (!ReleaseRowForQueuedDraft(d, ArmOfflineQueuePanelStatus)) {
         return;
     }
-    if (d.newIssueCreateInFlight && d.newIssueCreateFuture.valid()) {
-        (void)d.newIssueCreateFuture.get();
-        d.newIssueCreateInFlight = false;
-        d.newIssueDiscardAsyncCreateResult = false;
-    }
-    CancelUnfinishedNewIssueForGridChange(d);
 
     IssueDraft parsed;
     std::string err;

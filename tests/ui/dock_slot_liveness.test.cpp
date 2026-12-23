@@ -29,12 +29,17 @@
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
+#include "Commands/Scenarios/UiTestScenario.h" // SmatchetActiveUiTestAppController
 #include "SmatchetDockNodeIds.h"
+#include "SmatchetUI.h"
+#include "SmatchetUiSession.h"
 
 #include "imgui.h"
 #include "imgui_internal.h" // ImGuiDockNode::ParentNode, DockBuilder*, NextWindowData
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
+
+#include <functional>
 
 namespace {
 
@@ -175,11 +180,90 @@ void RegisterDockNextWindowOnFirstUseVariant(ImGuiTestEngine* engine) {
     };
 }
 
+// ---------------------------------------------------------------------------
+// Variant 3: the whole path. A re-dock request against a dead bottom panel leaves
+// the window FLOATING and keeps the request. The request is watched on the Log window:
+// nothing arms it again while the panel is dead, where MCP Server arms its own on every
+// floating frame. `DockNode == nullptr` is the assertion that matters: the
+// pre-fix orphan root is a dock node, so an "is it docked" check would pass.
+// ---------------------------------------------------------------------------
+#if defined(SMATCHET_WITH_MCP)
+void RegisterRedockAgainstDeadPanelVariant(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DockSlotLiveness", "RedockRequest_DeadPanelFloatsAndKeepsTheRequest");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        using SmatchetDockNodeIds::EnsureDockSlotAlive;
+        using SmatchetDockNodeIds::kBottomPanel;
+        const char* const kTitle = "MCP Server";
+        const auto step = [ctx](int frames, const std::function<bool()>& done) {
+            for (int i = 0; i < frames && !done(); ++i) {
+                ctx->Yield();
+            }
+            return done();
+        };
+        const auto nodeOf = [](const char* title) -> const ImGuiDockNode* {
+            const ImGuiWindow* win = ImGui::FindWindowByName(title);
+            return (win != nullptr && win->Active) ? win->DockNode : nullptr;
+        };
+
+        const bool logBefore = g_ui.showLogWindow;
+        // Start from the default layout, whatever an earlier case left behind.
+        SmatchetUI_ResetLayoutToDefault(g_ui);
+        IM_CHECK(step(60, [] { return !g_ui.pendingLayoutReset && g_ui.layoutForceDefaultsFrames == 0; }));
+        g_ui.showMcpServerWindow = true;
+        g_ui.requestMcpServerFocus = true;
+        g_ui.showLogWindow = true;
+        IM_CHECK(step(60, [&] { return nodeOf(kTitle) != nullptr && nodeOf("Log") != nullptr; }));
+        IM_CHECK(EnsureDockSlotAlive(kBottomPanel) == kBottomPanel);
+
+        // The panel dies, as when its last tab is dragged out.
+        // DockBuilderRemoveNode empties only a root node, so a panel's windows are undocked here first.
+        for (ImGuiWindow* docked : GImGui->Windows) {
+            if (docked->DockNode != nullptr && docked->DockNode->ID == kBottomPanel) {
+                ImGui::DockContextProcessUndockWindow(GImGui, docked);
+            }
+        }
+        ImGui::DockBuilderRemoveNode(kBottomPanel);
+        IM_CHECK_NO_RET(EnsureDockSlotAlive(kBottomPanel) == 0);
+        g_ui.pendingReDockWindows = {"mcp", "log"};
+        ctx->Yield(6);
+        const ImGuiWindow* win = ImGui::FindWindowByName(kTitle);
+        IM_CHECK_NO_RET(win != nullptr && win->Active);
+        IM_CHECK_NO_RET(nodeOf(kTitle) == nullptr); // floating, not in a minted orphan
+        IM_CHECK_NO_RET(nodeOf("Log") == nullptr);
+        IM_CHECK_NO_RET(ImGui::DockBuilderGetNode(kBottomPanel) == nullptr); // and none was minted
+        IM_CHECK_NO_RET(g_ui.pendingReDockWindows.count("log") == 1);        // the request is kept
+        if (win != nullptr) {
+            const ImGuiViewport* vp = ImGui::GetMainViewport();
+            IM_CHECK_NO_RET(win->Pos.x >= vp->WorkPos.x && win->Pos.y >= vp->WorkPos.y);
+            IM_CHECK_NO_RET(win->Pos.x + win->SizeFull.x <= vp->WorkPos.x + vp->WorkSize.x + 1.0f);
+        }
+
+        // The default layout brings the panel back, and the window docks into it again.
+        SmatchetUI_ResetLayoutToDefault(g_ui);
+        IM_CHECK_NO_RET(step(60, [] { return !g_ui.pendingLayoutReset && g_ui.layoutForceDefaultsFrames == 0; }));
+        g_ui.showMcpServerWindow = true; // the reset closes it
+        g_ui.requestMcpServerFocus = true;
+        IM_CHECK_NO_RET(step(60, [&] { return nodeOf(kTitle) != nullptr && nodeOf(kTitle)->ID == kBottomPanel; }));
+        IM_CHECK_NO_RET(g_ui.pendingReDockWindows.count("mcp") == 0);
+        g_ui.showMcpServerWindow = false;
+        g_ui.showLogWindow = logBefore;
+        ctx->Yield(2);
+    };
+}
+#endif
+
 } // namespace
 
 extern "C" void SmatchetRegisterDockSlotLivenessTests(ImGuiTestEngine* engine) {
     RegisterEnsureDockSlotAliveVariant(engine);
     RegisterDockNextWindowOnFirstUseVariant(engine);
+#if defined(SMATCHET_WITH_MCP)
+    RegisterRedockAgainstDeadPanelVariant(engine);
+#endif
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

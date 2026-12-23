@@ -704,7 +704,7 @@ void AppController::RunLuaSetupScript(const std::string& scriptPath) {
     // An unreadable one is a real error (approving it could never succeed).
     {
         std::string consentReason;
-        if (!luaScriptLibrary().IsLuaScriptBytesConsented(path, bytes, /*interactive=*/false, consentReason)) {
+        if (!luaScriptLibrary().CheckSetupScriptConsent(path, bytes, consentReason)) {
             NotePendingLuaScriptApproval(scriptPath);
             const std::string notice = "[LUA setup] " + scriptPath +
                                        " is waiting for your approval (Scripting > Scripts > Approve). " +

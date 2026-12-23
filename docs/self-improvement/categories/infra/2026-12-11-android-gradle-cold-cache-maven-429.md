@@ -21,4 +21,4 @@ So every PR that triggers the lane resolves the full AGP classpath and Robolectr
 2. Make the Robolectric artifact fetch offline-capable: set `robolectric.offline=true` with the `android-all` jars resolved through Gradle, so they land in the Gradle cache instead of `MavenArtifactFetcher`'s direct HTTP download.
 3. Optional: retry the resolve step with backoff on HTTP 429 before failing the job.
 
-Same class (lanes that skip on develop hide environment breaks until a PR trips them): [`2026-11-19-mobile-lanes-ubuntu-26-04-port.md`](2026-11-19-mobile-lanes-ubuntu-26-04-port.md).
+Same class (lanes that skip on develop hide environment breaks until a PR trips them): [`2026-11-19-mobile-lanes-ubuntu-26-04-port.md`](../applied.md).

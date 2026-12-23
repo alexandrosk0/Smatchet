@@ -27,8 +27,8 @@ namespace {
 // side-effects). `focusLatch`, when set, is raised ONLY on action=="show" — so a
 // plain menu/palette toggle does not steal window focus, while an explicit reveal
 // shortcut (Ctrl+Shift+F etc.) does. This keeps the pre-migration behavior exact.
-CommandResult ToggleFlag(IMainThreadPoster& app, bool UiDrawSession::* flag, void (*onOpen)(UiDrawSession&),
-                         bool UiDrawSession::* focusLatch, const std::string& action) {
+CommandResult ToggleFlag(IMainThreadPoster& app, bool UiDrawSession::*flag, void (*onOpen)(UiDrawSession&),
+                         bool UiDrawSession::*focusLatch, const std::string& action) {
     return RunOnUiThreadAsCommandResult(app, [flag, onOpen, focusLatch, action]() {
         bool& v = g_ui.*flag;
         bool open;
@@ -55,8 +55,8 @@ CommandResult ToggleFlag(IMainThreadPoster& app, bool UiDrawSession::* flag, voi
 }
 
 void RegisterToggle(CommandRegistry& reg, IMainThreadPoster& app, const char* name, const char* label,
-                    bool UiDrawSession::* flag, void (*onOpen)(UiDrawSession&),
-                    bool UiDrawSession::* focusLatch = nullptr, const char* alias = nullptr) {
+                    bool UiDrawSession::*flag, void (*onOpen)(UiDrawSession&),
+                    bool UiDrawSession::*focusLatch = nullptr, const char* alias = nullptr) {
     Command c;
     c.Name = name;
     c.Category = "view";

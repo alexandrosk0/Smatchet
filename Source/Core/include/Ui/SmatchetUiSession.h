@@ -358,6 +358,9 @@ struct JqlEditorState {
     /// stale completion (user typed a new query) is discarded.
     struct JqlUserSearchResult {
         bool Ok = false;
+        /// The box's pane had lost the focus when the search ended: a failure is no answer, and the search is sent
+        /// again.
+        bool PaneLeft = false;
         std::vector<TrackerUser> Users;
         std::string Error;
     };
@@ -829,6 +832,8 @@ struct UiDrawSession {
 
     NavigationHistory navHistory;
 
+    /// Read-only mode was toggled since Preferences opened: its row says the change is already saved (#2849).
+    bool prefsReadOnlyToggled = false;
     char domainBuf[128]{};
     char emailBuf[128]{};
     char tokenBuf[512]{};

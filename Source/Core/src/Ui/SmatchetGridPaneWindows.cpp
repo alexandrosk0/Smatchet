@@ -125,6 +125,7 @@ bool ApplyPaneAddAndCloseRequests(AppController& app, UiDrawSession& d,
     // only forwards the focus-reassignment report into the session latch the host
     // consumes next frame as a real focus switch (review HIGH-2).
     const bool hadAddRequest = !d.paneAddRequest.sourceId.empty();
+    const std::string keyboardPaneId = d.lastPaneFocusReport;
     const detail::PaneRequestApplyOutcome outcome =
         detail::ApplyPaneAddAndCloseRequestsCore(d.gridPanes, d.focusedPaneId, d.paneAddRequest, viewBuckets);
     // The link gesture reads which pane its request made (empty: none was made).
@@ -135,11 +136,21 @@ bool ApplyPaneAddAndCloseRequests(AppController& app, UiDrawSession& d,
         d.gridPaneFocusReassigned = true;
     }
     detail::PushClosedPanes(d.closedPaneStack, outcome.Closed);
+    // The pane that had the keyboard is gone: hand it to the pane taking over and show that tab. Left alone, ImGui
+    // gives the keyboard to whatever window was used before (the Log, a side panel), where Ctrl+W does nothing.
+    if (outcome.CreatedPaneId.empty() && !keyboardPaneId.empty() &&
+        FindGridPaneById(d.gridPanes, keyboardPaneId) == nullptr) {
+        if (GridPane* successor = FindGridPaneById(d.gridPanes, d.focusedPaneId)) {
+            successor->selectTabFrames = 4;
+            d.requestActiveProjectFocus = true;
+        }
+    }
     if (!outcome.CreatedPaneId.empty()) {
-        // Pane ids are recycled, so a brand-new pane can land on a closed pane's id and inherit
-        // its retirement tombstone — which would answer "recorded, empty" to the seed lookup and
-        // leave the new pane permanently blank offline (only a completed non-empty full sync
-        // clears a tombstone). Erase, don't tombstone: a new pane has no history.
+        // Pane ids are recycled, so a brand-new pane can land on a closed pane's id. It must inherit
+        // neither that pane's leftover context (its rows would show until the new pane's first answer,
+        // and for as long as the tracker is offline) nor its retirement tombstone, which would answer
+        // "recorded, empty" to the seed lookup and leave the new pane blank offline (only a completed
+        // non-empty full sync clears a tombstone). Erase, don't tombstone: a new pane has no history.
         app.ErasePaneOwnedTicketIds(outcome.CreatedPaneId);
         SeedLinkGesturePane(app, d, outcome.CreatedPaneId);
     }
@@ -216,6 +227,10 @@ void SmatchetUI::drawGridPaneWindows(AppController& app, UiDrawSession& d) {
     const std::string focusReport = d.paneWindowFocusedThisFrame;
     const bool rawFocusMoved = !focusReport.empty() && focusReport != d.focusedPaneId;
     const bool windowFocusMoved = rawFocusMoved && focusReport == d.lastPaneFocusReport;
+    // Same two-frame rule for the last-used order a close falls back on.
+    if (!focusReport.empty() && focusReport == d.lastPaneFocusReport) {
+        SmatchetGridPaneWindows::detail::NotePaneKeyboard(d.gridPanes, focusReport);
+    }
     d.lastPaneFocusReport = focusReport;
     const bool focusSwitched = windowFocusMoved || d.gridPaneFocusReassigned;
     d.gridPaneFocusReassigned = false; // consume-once
@@ -362,8 +377,8 @@ bool ServiceLinkWatch(AppController& app, UiDrawSession& d, smatchet::linkgestur
 
 bool SmatchetUI::linkGestureSiteSwitchSafe(AppController& app, UiDrawSession& d) {
     (void)app;
-    // The Jira client reads the saved site per request, so a write that is still being sent would go to the new
-    // site. The session knows these; a comment, transition or upload in flight has no flag here yet.
+    // A write that is still being sent stays on the site its client was built for (#2734), but its result would land
+    // on a pane that already shows the new site, so a link does not switch sites under one the session knows of.
     if (d.hasInFlightEdit || d.newIssueCreateInFlight || d.quickCreateInFlight || d.pendingBulkConfirm.Active) {
         return false;
     }

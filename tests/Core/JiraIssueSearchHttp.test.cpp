@@ -18,6 +18,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -623,4 +624,103 @@ TEST_CASE("JiraClient::FetchChildRosterOfKeys — parent-in query returns the ch
     REQUIRE(res.value().Entries.size() == 1u);
     CHECK(res.value().Entries[0].Updated == "T9");
     CHECK(res.value().Complete);
+}
+
+TEST_CASE("JiraClient::FetchIssues — collects the streamed pages and fills every out-param") {
+    JiraCatalogHttpFixture fx;
+    JiraClient client;
+    const TrackerConfig cfg = fx.Config();
+    const ViewsStore views;
+    bool fullSync = false;
+    std::string fetchError = "stale";
+    std::string warning = "stale";
+    TrackerError structured = TrackerErrorUnknown("stale");
+
+    SUBCASE("two pages: tickets in order, error and warning cleared") {
+        fx.ScriptHandler(kSearchPath, [](const httplib::Request& req) {
+            const bool second = !req.get_param_value("nextPageToken").empty();
+            nlohmann::json page{
+                {"isLast", second},
+                {"issues", nlohmann::json::array({nlohmann::json{{"key", second ? "SMT-2" : "SMT-1"},
+                                                                 {"fields", nlohmann::json::object()}}})}};
+            if (!second) {
+                page["nextPageToken"] = "page-2";
+            }
+            return page;
+        });
+        const std::vector<CachedTicket> tickets =
+            client.FetchIssues(&fullSync, &cfg, &views, &fetchError, &warning, &structured);
+        REQUIRE(tickets.size() == 2);
+        CHECK(tickets[0].id == "SMT-1");
+        CHECK(tickets[1].id == "SMT-2");
+        CHECK(fullSync);
+        CHECK(fetchError.empty());
+        CHECK(warning.empty());
+        CHECK(structured.IsOk());
+    }
+    SUBCASE("a refused page: no tickets, text and kind both set") {
+        fullSync = true;
+        fx.ScriptStatus(kSearchPath, 401);
+        CHECK(client.FetchIssues(&fullSync, &cfg, &views, &fetchError, &warning, &structured).empty());
+        CHECK_FALSE(fullSync);
+        CHECK(fetchError != "stale");
+        CHECK_FALSE(fetchError.empty());
+        CHECK(structured.Kind == TrackerErrorKind::Auth);
+    }
+}
+
+TEST_CASE("JiraClient::FetchIssuesChangedSince — returns the collected page; a refused one keeps its kind") {
+    JiraCatalogHttpFixture fx;
+    JiraClient client;
+    const ViewsStore views;
+    SUBCASE("a terminal page") {
+        fx.ScriptJson(kSearchPath,
+                      nlohmann::json{{"isLast", true},
+                                     {"issues", nlohmann::json::array({nlohmann::json{
+                                                    {"key", "SMT-7"}, {"fields", nlohmann::json::object()}}})}});
+        const auto r = client.FetchIssuesChangedSince(fx.Config(), views, std::chrono::seconds(60), {});
+        REQUIRE(r.has_value());
+        REQUIRE(r.value().size() == 1);
+        CHECK(r.value()[0].id == "SMT-7");
+    }
+    SUBCASE("401") {
+        fx.ScriptStatus(kSearchPath, 401);
+        const auto r = client.FetchIssuesChangedSince(fx.Config(), views, std::chrono::seconds(60), {});
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().Kind == TrackerErrorKind::Auth);
+    }
+}
+
+TEST_CASE("JiraClient::FetchUserActivity — a failed page keeps its kind; the scan stops at the page cap") {
+    JiraCatalogHttpFixture fx;
+    JiraClient client;
+    TrackerActivityProgress progress;
+    const auto fetch = [&]() {
+        return client.FetchUserActivity(fx.Config(), "acc-1", "2026-06-01", "2026-06-07", "SMT", progress);
+    };
+    SUBCASE("403 is Auth and names the request") {
+        fx.ScriptStatus(kSearchPath, 403);
+        const auto r = fetch();
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().Kind == TrackerErrorKind::Auth);
+        CHECK(r.error().HttpStatus == 403);
+        CHECK(r.error().Detail.find("activity search") == 0);
+    }
+    SUBCASE("invalid JSON is Parse") {
+        fx.ScriptRaw(kSearchPath, 200, "<html>", "text/html");
+        const auto r = fetch();
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().Kind == TrackerErrorKind::Parse);
+        CHECK(r.error().Detail.find("activity search parse error: ") == 0);
+    }
+    SUBCASE("a server that always has a next page is read up to the cap") {
+        const smatchet_tests::ScopedLimits limits(
+            [](smatchet::limits::LimitsConfig& l) { l.JiraActivityMaxPages = 2; });
+        const int cap = smatchet::limits::Get().JiraActivityMaxPages; // Set() clamps to the allowed range
+        fx.ScriptJson(kSearchPath, nlohmann::json{{"issues", nlohmann::json::array()}, {"nextPageToken", "more"}});
+        const auto r = fetch();
+        REQUIRE(r.has_value());
+        CHECK(r.value().empty());
+        CHECK(fx.RequestCount(kSearchPath) == cap);
+    }
 }

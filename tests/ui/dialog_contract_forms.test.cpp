@@ -28,7 +28,10 @@
 #include "Commands/CommandPaletteUi.h"
 #include "Commands/CommandRegistry.h"
 #include "Commands/Scenarios/UiTestScenario.h" // SmatchetActiveUiTestAppController
+#include "Diagnostics/AboutInfo.h"
+#include "SmatchetLocalization.h"
 #include "SmatchetUiSession.h"
+#include "TrackerSetupPure.h"
 #include "Ui/SmatchetDialogScope.h"
 #include "Ui/SmatchetToast.h" // SmatchetToastManager::DismissAllLive
 
@@ -39,7 +42,9 @@
 
 #include <nlohmann/json.hpp> // Command.h is json_fwd; this TU constructs nlohmann::json::object()
 
+#include <chrono>
 #include <cstring>
+#include <future>
 #include <string>
 #include <utility>
 
@@ -283,6 +288,70 @@ void CheckAboutKeys(ImGuiTestContext* ctx) {
     IM_CHECK(!g_ui.showAbout);
 }
 
+// The text of one read-only About value, read the way a user copies it: click, select all, copy.
+std::string CopyAboutValue(ImGuiTestContext* ctx, const char* ref) {
+    ImGui::SetClipboardText("");
+    ctx->ItemClick(ref);
+    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_C);
+    const char* text = ImGui::GetClipboardText();
+    return text != nullptr ? text : "";
+}
+
+// `app.about.open` shows the modal with real facts, an empty fact shows the placeholder, and the report copies.
+void CheckAboutCommandAndContents(ImGuiTestContext* ctx) {
+    AppController* app = SmatchetActiveUiTestAppController();
+    g_ui.appUpdateModalOpen = false;
+    // The handler hops to the UI thread and blocks on it, so it runs on a worker while this test steps frames.
+    std::future<bool> opened = std::async(std::launch::async, [app] {
+        smatchet::cmd::CommandContext cmdCtx;
+        return app->Commands().Dispatch("app.about.open", nlohmann::json::object(), cmdCtx).Ok;
+    });
+    while (opened.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
+        ctx->Yield();
+    }
+    IM_CHECK(opened.get());
+    IM_CHECK(YieldUntil(ctx, [] { return WindowIsLive(kAboutTitle); }, 60));
+    ctx->Yield(10); // the popup-open guard runs every frame; a wrong id would dismiss it here
+    IM_CHECK(WindowIsLive(kAboutTitle));
+    IM_CHECK(ImGui::GetTopMostPopupModal() == ImGui::FindWindowByName(kAboutTitle));
+    IM_CHECK(g_ui.aboutInfo != nullptr);
+    IM_CHECK(!g_ui.aboutInfo->Version.empty());
+    IM_CHECK(!g_ui.aboutInfo->Deps.empty());
+
+    ctx->SetRef(kAboutTitle);
+    IM_CHECK_STR_EQ(CopyAboutValue(ctx, "##about.version").c_str(), g_ui.aboutInfo->Version.c_str());
+    g_ui.aboutInfo->Runtime.Tracker.clear();
+    ctx->Yield(2);
+    const std::string placeholder = SmatchetLocalization::TranslateSource("unknown");
+    IM_CHECK_STR_EQ(CopyAboutValue(ctx, "AboutRuntimeFacts/tracker/##value").c_str(), placeholder.c_str());
+
+    ctx->ItemClick("Copy to Clipboard");
+    const std::string report = ImGui::GetClipboardText();
+    IM_CHECK(report.find(g_ui.aboutInfo->Version) != std::string::npos);
+
+    ctx->ItemClick("Close");
+    IM_CHECK(YieldUntil(ctx, [] { return !WindowIsLive(kAboutTitle); }, 30));
+    ctx->Yield();
+    IM_CHECK(g_ui.aboutInfo == nullptr); // the next open reads the facts again
+}
+
+// Help > About with the menus unlocked. The locked half is TrackerFirstRun/HelpAboutOpensWhileMenusAreLocked: the lock
+// only holds in a run whose tracker never answers.
+void CheckAboutInHelpMenu(ImGuiTestContext* ctx) {
+    const bool skippedBefore = g_ui.trackerSetupSkipped;
+    g_ui.appUpdateModalOpen = false;
+    g_ui.trackerSetupSkipped = true;
+    ctx->Yield(2);
+    IM_CHECK_NO_RET(!TrackerSetupPure::FirstRunMenuLocked(g_ui.cfg, g_ui.trackerSetupSkipped));
+    ctx->SetRef("##MainMenuBar");
+    ctx->MenuClick("Help/About Smatchet...");
+    IM_CHECK_NO_RET(YieldUntil(ctx, [] { return WindowIsLive(kAboutTitle); }, 60));
+    ctx->KeyPress(ImGuiKey_Escape);
+    IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !WindowIsLive(kAboutTitle); }, 30));
+    g_ui.trackerSetupSkipped = skippedBefore;
+}
+
 void OpenUpdatePrompt(ImGuiTestContext* ctx) {
     g_ui.appUpdateInfo = AppUpdateInfo();
     g_ui.appUpdateInfo.Ok = true;
@@ -450,6 +519,24 @@ extern "C" void SmatchetRegisterDialogContractFormTests(ImGuiTestEngine* engine)
     t->TestFunc = [](ImGuiTestContext* ctx) {
         if (AppBooted(ctx)) {
             CheckAboutKeys(ctx);
+        }
+    };
+
+    t = IM_REGISTER_TEST(engine, "DialogContract", "AboutCommandShowsFactsAndCopies");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (AppBooted(ctx)) {
+            CheckAboutCommandAndContents(ctx);
+            if (g_ui.showAbout || WindowIsLive(kAboutTitle)) { // a failed check returns with the modal up
+                ctx->KeyPress(ImGuiKey_Escape);
+                YieldUntil(ctx, [] { return !WindowIsLive(kAboutTitle); }, 30);
+            }
+        }
+    };
+
+    t = IM_REGISTER_TEST(engine, "DialogContract", "AboutOpensFromHelp");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (AppBooted(ctx)) {
+            CheckAboutInHelpMenu(ctx);
         }
     };
 

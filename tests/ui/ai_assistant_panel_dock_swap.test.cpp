@@ -137,12 +137,12 @@ void RegisterLiveHostProbeVariant(ImGuiTestEngine* engine) {
 
         const ImGuiWindow* win = ImGui::FindWindowByName("Smatchet Assistant");
         if (win == nullptr) {
-            ctx->LogInfo("skip: 'Smatchet Assistant' window not found in this layout");
+            ctx->LogInfo("SKIP: 'Smatchet Assistant' window not found in this layout");
             return;
         }
         const ImGuiID baselineDockId = win->DockId;
         if (baselineDockId == 0) {
-            ctx->LogInfo("skip: panel has no dock-id (host layout not docking it)");
+            ctx->LogInfo("SKIP: panel has no dock-id (host layout not docking it)");
             return;
         }
 
@@ -150,7 +150,7 @@ void RegisterLiveHostProbeVariant(ImGuiTestEngine* engine) {
         const ImGuiID targetDockId =
             startOnRight ? SmatchetDockNodeIds::kPrimarySideBar : SmatchetDockNodeIds::kSecondarySideBar;
         if (ImGui::DockBuilderGetNode(targetDockId) == nullptr) {
-            ctx->LogInfo("skip: target dock node 0x%08X not registered in this layout", targetDockId);
+            ctx->LogInfo("SKIP: target dock node 0x%08X not registered in this layout", targetDockId);
             return;
         }
 
@@ -166,11 +166,11 @@ void RegisterLiveHostProbeVariant(ImGuiTestEngine* engine) {
 
         const ImGuiWindow* postWin = ImGui::FindWindowByName("Smatchet Assistant");
         if (postWin == nullptr) {
-            ctx->LogInfo("skip: post-swap window lookup failed (panel may have been closed)");
+            ctx->LogInfo("SKIP: post-swap window lookup failed (panel may have been closed)");
             return;
         }
         if (postWin->DockId != targetDockId) {
-            ctx->LogInfo("skip: post-swap DockId=0x%08X != target=0x%08X (host layout overrode the swap)",
+            ctx->LogInfo("SKIP: post-swap DockId=0x%08X != target=0x%08X (host layout overrode the swap)",
                          postWin->DockId, targetDockId);
             return;
         }

@@ -17,6 +17,47 @@
 
 <!-- Latest first. Appended by rotate-applied-md.sh only. -->
 
+- 2026-10-06 · orchestrator · [test] · P3 — Field-catalog race tests never run under TSan, and the failure handler's lock re-checks have no injection seam
+
+  `tests/Core/AppControllerFieldCatalog.posix.test.cpp` drives the real `AppController` catalog paths
+  (refresh supersede, the grid's latched catalog apply, pane kind and site matching). It links only into
+  `SmatchetCommandsTests`, because only the posix-core-check archive provides a headless `AppController`.
+  `SmatchetTsanTests` runs other catalog cases, but none of these, so the TSan lane never exercises
+  `RefreshFieldCatalog` racing `SetFieldCatalog`.
+
+  Separately, `HandleFieldCatalogErrorInto` (`Source/Core/src/AppController_CatalogAndFieldEdit.cpp`) loads
+  the offline snapshot unlocked, then re-checks under the catalog mutex:
+  - the write guard;
+  - whether the catalog is still empty;
+  - the banner decision on the live catalog.
+
+  No test can land a write inside that window. The "superseded failure" case is caught earlier by the
+  caller's own pre-check, so reverting the in-handler checks leaves every test green (adversarial review
+  of the backlog sweep, round 4).
+
+  The grid's own catalog apply now runs through `AppController::ApplyGridFieldCatalogResult` (#2359), which
+  the posix test drives directly: the latched pane, the fetch's configuration and project, and an offline
+  failure after a clear restoring that project's snapshot. Only the UI glue around it (`SmatchetUI.cpp`'s
+  `fieldCatalogFuture` handling and `StartFieldCatalogFetchAsync`'s worker) stays unlinked. The old two-call
+  path (`SetCurrentCatalogProject` then `SetFieldCatalog`) is gone.
+
+  Concrete next actions:
+  1. Give the TSan rig a headless `AppController` (link the posix-core-check archive, or a reduced one) and
+     add `AppControllerFieldCatalog.posix.test.cpp` to it.
+  2. Done (#2359): the grid's result apply is `AppController::ApplyGridFieldCatalogResult`, and
+     `AppControllerFieldCatalog.posix.test.cpp` tests clear, then a failed result for FOO, then FOO's
+     snapshot restored.
+  3. Done 2026-12-22, no seam needed: the snapshot read runs on a queue now, so `AppControllerFieldCatalog.posix.test.cpp`
+     applies a live catalog after the failure queued its restore and before the restore lands. The live catalog stays
+     and the banner is decided on it; dropping the "still empty" check in `FinishCatalogError` makes the test fail.
+
+  Left: action 1, the TSan rig.
+
+  Status: applied (2026-12-22)
+  Last-reviewed: 2026-12-22
+
+  Applied 2026-12-22. Action 1: `cmake --preset posix-core-check -DSMATCHET_BUILD_TESTS=ON -DSMATCHET_SANITIZER=tsan` now builds `SmatchetCommandsTests` with ThreadSanitizer, and the nightly TSan workflow runs its field-catalog cases in a job of their own. On Linux the 74 cases ran with no race reported; with the catalog mutex removed from the apply, the same run reports data races and use-after-free.
+
 # `postmortem-owed.sh`'s batched GraphQL fetch times out at the default window, and the failure reads as "last 20 merges clean"
 
 - **Category**: tooling
@@ -135,3 +176,54 @@ Concrete next action:
 Resolution: applied 2026-10-06 (backlog-sweep-2026-10, PR #2296) — header-only Source/Core/include/AiWirePure.h (smatchet::ai::pure) holds JoinUrl (exactly one '/' between base and path), ResolveBaseUrlOr (trailing '/' trimmed; a configured malformed base never falls back to the default host), BuildChatMessages (system + history: Ollama, OpenAI) and BuildHistoryMessages (Anthropic); the three clients use it, OpenAI's /v1 trim stays at its call site, both OllamaClient duplication markers are gone. Request URLs are identical before/after across 55 base×endpoint cases except bases ending in '//', which now join correctly; wire bodies byte-identical. Covered by tests/Core/AiWirePure.test.cpp.
 Status: applied (2026-10-06; was: open)
 Last-reviewed: 2026-10-06
+
+- 2026-10-03 · deviation renewal (markers expiring 2026-12-31) · [debt] · P3 — Jira and Plane collect streamed batches with the same three lambdas
+
+Details:
+The non-streaming entry points in `JiraIssueSearch.cpp` and `PlaneIssueSearch.cpp` (`FetchIssues` and the
+change probe behind `FetchIssuesChangedSince`) all turn the streamed fetch back into one vector the same
+way. Each declares a `results` vector, an `onBatch` lambda that move-appends each batch into it, and a
+`shouldCancel` lambda that never cancels. It then calls the backend's streamed fetch and fills the same
+out-params from the summary. `dup_audit.py` reports these as clones, exempted at
+`JiraIssueSearch.cpp` (`FetchIssues`, the change probe) and `PlaneIssueSearch.cpp` (the change probe).
+
+Concrete next action:
+Add one `Tracker/` helper that runs a streamed fetch to completion and returns the tickets with its
+summary. Take the fetch as a callable, so each backend still passes its own streamed implementation.
+Move the three call sites onto it with their HTTP-fixture tests, then delete the three exemptions
+(`revisit=2027-07-31`).
+
+Resolution: `Tracker/StreamedFetchCollect.h` has `CollectStreamedTickets` and the `StreamedIssueReader` base, which
+implements `FetchIssues` over `FetchIssuesStreamed`. `JiraClient` and `PlaneClient` derive from it, and their
+changed-since probes use the collector. The role interface is unchanged.
+Status: applied (2026-12-22; was: open)
+Last-reviewed: 2026-12-22
+
+- 2026-10-03 · deviation renewal (markers expiring 2026-12-31) · [debt] · P3 — GitHub and Linear clients repeat the same fetch and edit plumbing
+
+Details:
+`GitHubClient.cpp` and `LinearClient.cpp` carry several token-identical stretches that `dup_audit.py`
+reports as clones. The exemptions sit in `GitHubClient.cpp`:
+- the constructor's auth logging;
+- the degrade-to-warning tail of the field-catalog fetch;
+- the streamed-page emit lambda in `FetchIssuesStreamed` and the summary fill around it;
+- the `UpdateField` routing (build the single-field payload, then `UpdateIssueFields`), which Jira repeats too.
+
+They are not interface boilerplate: each is logic that both backends run the same way, and a fix to one
+copy has to be made in the other by hand. All of it lives in `Tracker/` beside the shared `TrackerHttpUtils`,
+so a shared helper couples no independent subsystems.
+
+Concrete next action:
+1. Extract the streamed-page emitter and summary fill into a small `Tracker/` helper used by both
+   `FetchIssuesStreamed` implementations.
+2. Give `ITrackerIssueMutations::UpdateField` a default body that builds the payload and calls
+   `UpdateIssueFields`, and drop the per-client copies that match it.
+
+Cover both with the existing GitHub and Linear HTTP-fixture tests, then delete the five exemptions
+(`revisit=2027-06-30`).
+
+Re-scoped 2026-10-06 (backlog-sweep-2026-10): part (2) is done: ITrackerIssueMutations::UpdateField has a default body that routes through UpdateIssueFields, and the GitHub/Linear/Jira/Plane copies are gone (PR #2296). Remaining part (1): extract the streamed-page emitter and summary fill shared by the GitHub and Linear FetchIssuesStreamed, plus the constructor auth-logging and degrade-to-warning twins; four plumbing-twins markers remain in GitHubClient.cpp.
+Resolution: the page emit and summary code both clients repeated is `StreamedPageEmitter` in
+`Tracker/StreamedFetchCollect.h`; the duplication markers that named this entry are gone.
+Status: applied (2026-12-22; was: open)
+Last-reviewed: 2026-12-22

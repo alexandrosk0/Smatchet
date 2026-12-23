@@ -119,6 +119,8 @@ const CfgKey* ConfigSetKeyTable() {
     constexpr ConfigManager::KeyEffect kLive = ConfigManager::KeyEffect::Live;
     constexpr ConfigManager::KeyEffect kFileOnly = ConfigManager::KeyEffect::FileOnly;
     constexpr ConfigManager::KeyEffect kRestart = ConfigManager::KeyEffect::Restart;
+    static const char* const kSiteHint = "restart required to reconnect; a stored token is not sent to a changed site "
+                                         "until it is entered again; from CLI, MCP or Lua requires --yes";
     static const CfgKey kKeys[] = {
         {"readOnlyMode", "read_only_mode", "from CLI, MCP or Lua requires --yes, like app.set_readonly", kLive},
         {"logMinLevel", "log_min_level", "from CLI, MCP or Lua requires --yes", kLive},
@@ -131,12 +133,12 @@ const CfgKey* ConfigSetKeyTable() {
         {"loadParentIssues", "load_parent_issues", "takes effect on next sync", kLive},
         {"defaultLongTextEditorPreview", "default_long_text_editor_preview", "", kLive},
         {"jqlQuery", "jql", "a running window syncs its active view's query instead", kFileOnly},
-        {"domain", "domain", "restart required to reconnect", kRestart},
+        {"domain", "domain", kSiteHint, kRestart},
         {"email", "email", "restart required to reconnect", kRestart},
         // projectKey / planeProjectId writable keys no longer exist. Project is now
         // per-operation. Pass it on ticket.create (required) or pick via the in-app picker.
-        {"trackerType", "tracker_type", "restart required", kRestart},
-        {"planeUrl", "plane_url", "restart required to reconnect", kRestart},
+        {"trackerType", "tracker_type", "restart required; from CLI, MCP or Lua requires --yes", kRestart},
+        {"planeUrl", "plane_url", kSiteHint, kRestart},
         {"planeWorkspaceSlug", "plane_workspace_slug", "restart required to reconnect", kRestart},
         // User Info window keys — previously UI-only-settable; this closes the
         // CLI/MCP/Lua parity gap. String + int fields read back through ConfigManager's
@@ -148,8 +150,10 @@ const CfgKey* ConfigSetKeyTable() {
         {"vcsFeedLayout", "vcs_feed_layout", "unified|separate; applies immediately", kLive},
         {"mcpEnabled", "mcp_enabled", "restart required", kRestart},
         {"mcpPort", "mcp_port", "restart required", kRestart},
-        {"mcpAllowRemote", "mcp_allow_remote", "restart required", kRestart},
-        {"mcpAllowLuaExecution", "mcp_allow_lua_execution", "restart required", kRestart},
+        {"mcpAllowRemote", "mcp_allow_remote", "restart required; turning it on from CLI, MCP or Lua requires --yes",
+         kRestart},
+        {"mcpAllowLuaExecution", "mcp_allow_lua_execution",
+         "restart required; turning it on from CLI, MCP or Lua requires --yes", kRestart},
         // Ticket-change monitor (docs/plans/ticket-change-monitor.md). The enabled flag
         // is also flippable via the ergonomic `tickets.monitor on|off`; the interval is set
         // here. Both take effect on the next monitor tick (no restart).
@@ -194,6 +198,61 @@ CommandResult NormalizeNonIntegerValue(const CfgKey& found, const std::string& k
             return CommandResult::Failure(ErrorCode::ValidationError, "Value for '" + key + "' must be a boolean.",
                                           "Use: true, false, on, off, 1, 0");
         }
+    }
+    return CommandResult::Success(nlohmann::json::object());
+}
+
+// True for a value that widens what the MCP server exposes from the next start (the LAN bind, the run_lua tool).
+// `val` is the normalized value: a real boolean for a boolean key.
+bool WidensMcpExposure(const std::string& key, const nlohmann::json& val) {
+    return (key == "mcpAllowRemote" || key == "mcpAllowLuaExecution") && val != nlohmann::json(false);
+}
+
+// True for a key that decides where the next start sends the tracker token. For trackerType that is the
+// SMATCHET_TRACKER_TOKEN one, which goes to whichever tracker is selected.
+bool RedirectsTrackerToken(const std::string& key) {
+    return key == "domain" || key == "planeUrl" || key == "trackerType";
+}
+
+// Keys automation must confirm. The palette is the user at the keyboard. readOnlyMode is the read-only guard (as
+// app.set_readonly); the log keys decide what the log records, request and response bodies included, and a script must
+// not widen that unseen. Those apply to the open window at once. Turning on mcpAllowRemote or mcpAllowLuaExecution
+// widens what the next start exposes (the LAN bind, the MCP run_lua tool), so an MCP client or a script must ask for it
+// explicitly and the log records who did (#2801). The caller supplies the confirmation itself, as for every destructive
+// command: this stops an unnoticed change, not a hostile caller. Turning either off only narrows it: no confirmation.
+// The tracker's site and type decide where the next start sends the tracker token, so they are confirmed too.
+// `val` is the normalized value: a real boolean for a boolean key.
+CommandResult RequireConfirmFromAutomation(const std::string& key, const nlohmann::json& val,
+                                           const CommandContext& ctx) {
+    if (!IsAutomationSource(ctx.Source) || ctx.ConfirmedDestructive) {
+        return CommandResult::Success(nlohmann::json::object());
+    }
+    if (key == "readOnlyMode") {
+        return CommandResult::Failure(ErrorCode::ConfirmRequired,
+                                      "Setting 'readOnlyMode' changes the open window's read-only guard and "
+                                      "requires explicit confirmation.",
+                                      "Re-run with --yes (or use app.set_readonly).");
+    }
+    if (key == "logMinLevel" || key == "logTrackerHttpBodies") {
+        return CommandResult::Failure(ErrorCode::ConfirmRequired,
+                                      "Setting '" + key +
+                                          "' changes what the open window logs and requires explicit confirmation.",
+                                      "Re-run with --yes.");
+    }
+    if (WidensMcpExposure(key, val)) {
+        return CommandResult::Failure(
+            ErrorCode::ConfirmRequired,
+            "Turning on '" + key +
+                "' widens what the MCP server exposes from the next start and requires explicit "
+                "confirmation.",
+            "Re-run with --yes (CLI), \"__confirm\": true (MCP) or __confirm = true (Lua).");
+    }
+    if (RedirectsTrackerToken(key)) {
+        return CommandResult::Failure(
+            ErrorCode::ConfirmRequired,
+            "Setting '" + key +
+                "' changes where the tracker token is sent from the next start and requires explicit confirmation.",
+            "Re-run with --yes (CLI), \"__confirm\": true (MCP) or __confirm = true (Lua).");
     }
     return CommandResult::Success(nlohmann::json::object());
 }
@@ -251,22 +310,9 @@ CommandResult RunConfigSet(const LiveConfig& live, const nlohmann::json& args, c
     if (ctx.DryRun) {
         return CommandResult::Success({{"wouldDo", {{"cmdKey", key}, {"jsonKey", found->json}, {"value", val}}}});
     }
-    // These keys change the open window at once, so automation confirms them. The palette is the user at the keyboard.
-    // readOnlyMode is the read-only guard (as app.set_readonly); the log keys decide what the log records, request and
-    // response bodies included, and a script must not widen that unseen.
-    if (IsAutomationSource(ctx.Source) && !ctx.ConfirmedDestructive) {
-        if (key == "readOnlyMode") {
-            return CommandResult::Failure(ErrorCode::ConfirmRequired,
-                                          "Setting 'readOnlyMode' changes the open window's read-only guard and "
-                                          "requires explicit confirmation.",
-                                          "Re-run with --yes (or use app.set_readonly).");
-        }
-        if (key == "logMinLevel" || key == "logTrackerHttpBodies") {
-            return CommandResult::Failure(ErrorCode::ConfirmRequired,
-                                          "Setting '" + key +
-                                              "' changes what the open window logs and requires explicit confirmation.",
-                                          "Re-run with --yes.");
-        }
+    const CommandResult confirmed = RequireConfirmFromAutomation(key, val, ctx);
+    if (!confirmed.Ok) {
+        return confirmed;
     }
     const bool written = found->effect == ConfigManager::KeyEffect::Live
                              ? WriteLiveConfigKey(live, found->json, val)
@@ -284,6 +330,14 @@ CommandResult RunConfigSet(const LiveConfig& live, const nlohmann::json& args, c
                                           ? "config.set: applied live, but the settings file could not be "
                                             "written (see the log)"
                                           : "config.set: the settings file could not be written (see the log)");
+    }
+    if (WidensMcpExposure(key, val)) {
+        LOG_WARN("config.set: '%s' turned on for the next start (source=%s)", found->cmd,
+                 CommandSourceString(ctx.Source));
+    }
+    if (RedirectsTrackerToken(key)) {
+        LOG_WARN("config.set: '%s' changed for the next start (source=%s)", found->cmd,
+                 CommandSourceString(ctx.Source));
     }
     if (found->effect == ConfigManager::KeyEffect::Restart) {
         LOG_INFO("config.set: '%s' is saved and takes effect at the next start", found->cmd);
@@ -315,7 +369,11 @@ void RegisterConfigSetCommand(CommandRegistry& reg, const LiveConfig& live) {
             // String type: bare values like `debug` and `true` both work.
             // The handler parses JSON (for bools/ints) then falls back to treating
             // the input as a plain string so users don't need to escape quotes.
-            PString("value", "New value — plain string, bool (true/false), or integer.", true),
+            PString("value",
+                    "New value — plain string, bool (true/false), or integer. From CLI, MCP or Lua, "
+                    "readOnlyMode, logMinLevel, logTrackerHttpBodies, domain, planeUrl, trackerType and turning on "
+                    "mcpAllowRemote or mcpAllowLuaExecution also need confirmation (--yes / __confirm).",
+                    true),
         };
         reg.Register(std::move(c));
     }

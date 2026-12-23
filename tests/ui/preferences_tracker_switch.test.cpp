@@ -28,14 +28,19 @@
 
 #include "AppController.h"
 #include "Commands/Scenarios/UiTestScenario.h" // SmatchetActiveUiTestAppController
+#include "Config/JiraBackendInstancesPure.h"
 #include "ConfigManager.h"
+#include "FakeTrackerClient.h" // the fixture backend's type, and the domains it was asked for
 #include "ITrackerBackend.h"
+#include "SmatchetUiSession.h"
 
 #include "imgui.h"
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
+#include <algorithm>
 #include <cstdlib>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -139,7 +144,94 @@ static void RegisterTrackerSwitchSwapsBackend(ImGuiTestEngine* engine) {
     };
 }
 
+static std::size_t IssueFetches(const std::shared_ptr<ITrackerBackend>& backend) {
+    const auto* fake = dynamic_cast<const smatchet_tests::FakeTrackerClient*>(backend.get());
+    return fake != nullptr ? fake->FetchIssuesCallCount() : 0;
+}
+
+// ---------------------------------------------------------------------------
+// JiraSitePicker_SwitchesTheLiveSite
+// Two Jira sites configured: the Views window shows the Domain picker, and choosing the
+// second site makes it the live origin (session and saved config) and syncs from it.
+// ---------------------------------------------------------------------------
+static void RegisterJiraSitePickerSwitchesTheLiveSite(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "JiraDeterministic", "JiraSitePicker_SwitchesTheLiveSite");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!FixtureEnvSet()) {
+            ctx->LogInfo("SKIP: SMATCHET_TEST_JIRA_BACKEND_FIXTURE not set — fixture backend absent");
+            return;
+        }
+        AppController* app = SmatchetActiveUiTestAppController();
+        IM_CHECK(app != nullptr);
+        const std::shared_ptr<ITrackerBackend> backend = app->BackendShared();
+        if (dynamic_cast<smatchet_tests::FakeTrackerClient*>(backend.get()) == nullptr) {
+            ctx->LogInfo("SKIP: the fixture backend did not start, and this case must not reach a real host");
+            return;
+        }
+        const TrackerConfig cfgBefore = g_ui.cfg;
+        const bool viewsBefore = g_ui.showViewsDashboard;
+        const char* const firstSite = "first.invalid";
+        const char* const secondSite = "second.invalid";
+
+        g_ui.appUpdateModalOpen = false;
+        g_ui.cfg.TrackerType = "Jira";
+        g_ui.cfg.Domain = firstSite;
+        g_ui.cfg.ActiveJiraDomain.clear();
+        g_ui.cfg.JiraBackends.clear();
+        smatchet::jira_backends::EnsureHydrated(g_ui.cfg);
+        JiraBackendInstance second;
+        second.Domain = secondSite;
+        const bool added = smatchet::jira_backends::AddExtra(g_ui.cfg, second);
+        IM_CHECK_NO_RET(added);
+
+        g_ui.showViewsDashboard = true;
+        g_ui.requestViewsDashboardFocus = true;
+        const bool live = added && YieldUntil(ctx, [] {
+                              const ImGuiWindow* win = ImGui::FindWindowByName("###SmatchetViewsDashboard");
+                              return win != nullptr && win->Active;
+                          });
+        ctx->SetRef("###SmatchetViewsDashboard");
+        const bool drawn = live && YieldUntil(ctx, [&] { return ctx->ItemExists("##ViewsJiraDomain"); });
+        IM_CHECK_NO_RET(drawn);
+        if (drawn) {
+            IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return !app->IsSyncPendingOrActive(); }));
+            const std::shared_ptr<ITrackerBackend> oldBackend = app->BackendShared();
+            const std::size_t fetchesBefore = IssueFetches(oldBackend);
+            smatchet_tests::RequestedDomainLog::Reset();
+            ctx->ItemClick("##ViewsJiraDomain");
+            ctx->ItemClick((std::string("//$FOCUSED/") + secondSite).c_str());
+            ctx->Yield(2);
+            IM_CHECK_STR_EQ_NO_RET(g_ui.cfg.ActiveJiraDomain.c_str(), secondSite);
+            IM_CHECK_STR_EQ_NO_RET(g_ui.cfg.Domain.c_str(), secondSite); // the live origin requests go to
+            const TrackerConfig saved = ConfigManager::Load();
+            IM_CHECK_STR_EQ_NO_RET(saved.ActiveJiraDomain.c_str(), secondSite);
+            IM_CHECK_STR_EQ_NO_RET(saved.Domain.c_str(), secondSite);
+            // The rows were loaded before the pick too, so only the requests show a sync. The field catalog is fetched
+            // again as well, so count the issue fetches, and check that no request went to the old site.
+            IM_CHECK_NO_RET(YieldUntil(ctx, [&] {
+                if (app->IsSyncPendingOrActive()) {
+                    return false; // the worker still writes the count
+                }
+                const std::shared_ptr<ITrackerBackend> now = app->BackendShared();
+                return IssueFetches(now) > (now == oldBackend ? fetchesBefore : 0);
+            }));
+            const std::vector<std::string> asked = smatchet_tests::RequestedDomainLog::Snapshot();
+            IM_CHECK_NO_RET(std::find(asked.begin(), asked.end(), secondSite) != asked.end());
+            IM_CHECK_NO_RET(std::find(asked.begin(), asked.end(), firstSite) == asked.end());
+            IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return !app->IsSyncPendingOrActive(); }));
+            IM_CHECK_NO_RET(HasTicket(app->GetActiveTickets(), "SMAT-1"));
+        }
+
+        g_ui.showViewsDashboard = viewsBefore;
+        g_ui.cfg = cfgBefore;
+        ConfigManager::Save(g_ui.cfg);
+        app->SyncWithBackend(&g_ui.cfg);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return !app->IsSyncPendingOrActive(); }));
+    };
+}
+
 extern "C" void SmatchetRegisterPreferencesTrackerSwitchTests(ImGuiTestEngine* engine) {
+    RegisterJiraSitePickerSwitchesTheLiveSite(engine);
     RegisterTrackerSwitchSwapsBackend(engine);
 }
 
