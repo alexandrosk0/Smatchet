@@ -462,7 +462,7 @@ jobs:
         run: |
           set -euo pipefail
           test -d out/release/assets
-          python scripts/dev/gen-sbom.py --output "out/release/assets/Smatchet-${PARAM_TAG}-sbom.cdx.json"
+          python scripts/dev/gen-sbom.py --app-version "${PARAM_TAG}" --output "out/release/assets/Smatchet-${PARAM_TAG}-sbom.cdx.json"
 
       - name: Generate SHA256SUMS.txt
         shell: bash

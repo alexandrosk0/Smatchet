@@ -690,6 +690,11 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     file(WRITE "${cpr_SOURCE_DIR}/CMakeLists.txt" "${_cpr_cml}")
 endif()
 add_subdirectory("${cpr_SOURCE_DIR}" "${cpr_BINARY_DIR}" EXCLUDE_FROM_ALL)
+# cpr 1.9.2 builds its multipart upload on libcurl's form API, which the pinned libcurl marks
+# deprecated (it still works). cpr compiles with -Werror on GCC, so the notice would be fatal.
+# CURL_DISABLE_DEPRECATION is libcurl's own switch for this; it is scoped to cpr's sources.
+target_compile_definitions(cpr PRIVATE CURL_DISABLE_DEPRECATION)
+smatchet_check_curl_version()
 endif() # SMATCHET_BUILD_APP — cpr/curl (app-only HTTP)
 
 smatchet_fetch_status("Fetching SQLiteCpp...")
