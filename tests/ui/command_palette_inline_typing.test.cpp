@@ -245,6 +245,41 @@ void EnsureRankingCommands(AppController& app) {
     }
 }
 
+// #2851: diagnostics commands are listed among the user commands when nothing is typed.
+bool PaletteLists(const char* commandId) {
+    for (int i = 0; i < g_state.palette.FilteredCount(); ++i) {
+        if (std::strcmp(g_state.palette.FilteredName(i), commandId) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void RegisterDiagnosticsCommandsListed(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "CommandPalette", "DiagnosticsCommands_ListedWithEmptyFilter");
+    t->UserData = &g_state;
+    t->GuiFunc = [](ImGuiTestContext* ctx) { DrawPaletteHarness(ctx); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        g_state.app = app;
+        g_state.palette.SetFilterText("");
+        g_state.palette.Open();
+        g_state.opened = true;
+        ctx->Yield(2);
+        IM_CHECK(app->Commands().HasExact("debug.log_tail"));
+        IM_CHECK(PaletteLists("debug.log_tail"));
+
+        g_state.palette.Close();
+        g_state.opened = false;
+        g_state.app = nullptr;
+        ctx->Yield();
+    };
+}
+
 void RegisterSharedMatcherRanksAndMarks(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "CommandPalette", "OneMatcher_InitialsRankAndMarkTheTitle");
     t->UserData = &g_state;
@@ -408,6 +443,7 @@ void RegisterMenuBarLauncherOpensPalette(ImGuiTestEngine* engine) {
 extern "C" void SmatchetRegisterCommandPaletteInlineTypingTests(ImGuiTestEngine* engine) {
     RegisterTypingNarrowsFilterPreEnter(engine);
     RegisterPreseedThenTypeAppends(engine);
+    RegisterDiagnosticsCommandsListed(engine);
     RegisterSharedMatcherRanksAndMarks(engine);
     RegisterViewSwitcherListsViewsByName(engine);
     RegisterMenuBarLauncherOpensPalette(engine);
