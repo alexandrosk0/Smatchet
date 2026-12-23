@@ -177,6 +177,13 @@ inline void TrimTrackerCredentialFields(TrackerConfig& cfg) {
     }
 }
 
+/// A token entered here replaces the one a changed site left unused (TrackerConfig::ApiTokenWithheld), so a later save
+/// must not bring that one back. An empty field leaves it stored. Runs after the trim above.
+inline void ForgetWithheldTokensReplaced(TrackerConfig& cfg) {
+    cfg.ApiTokenWithheld = cfg.ApiTokenWithheld && cfg.ApiToken.empty();
+    cfg.PlaneApiKeyWithheld = cfg.PlaneApiKeyWithheld && cfg.PlaneApiKey.empty();
+}
+
 /// Audit #80 — what the user pasted into a site field, read the tolerant way: a Jira board URL becomes its host,
 /// a Plane app URL its API base plus the workspace, a GitHub repository URL the API base plus owner and repo.
 /// Runs after TrimTrackerCredentialFields on save, so a value the user never left the field to rewrite is
@@ -221,6 +228,29 @@ inline void NormaliseTrackerSiteFields(TrackerConfig& cfg) {
             cfg.GitHubRepo = owner.Repo;
         }
     }
+}
+
+/// True when the Jira Domain text means something else than the saved value (#2848). SiteInputText rewrites the text
+/// to the bare host once the caret leaves, so a site saved as "https://acme.atlassian.net/" must not read as edited
+/// when an edit is typed back. Only the spellings the client itself accepts in a saved value count as the same (an
+/// `https://` prefix, trailing slashes, letter case of the host): the client uses the saved text as it is, so a saved
+/// page URL replaced by its host is a repair the user has to be able to save. Pure.
+inline bool JiraDomainTextDiffers(const std::string& saved, const std::string& typed) {
+    if (saved == typed) {
+        return false;
+    }
+    using TrackerInputNormalise::NormaliseSiteField;
+    using TrackerInputNormalise::SiteField;
+    const TrackerInputNormalise::SiteUrlParse savedSite = NormaliseSiteField(saved, SiteField::JiraDomain);
+    const TrackerInputNormalise::SiteUrlParse typedSite = NormaliseSiteField(typed, SiteField::JiraDomain);
+    if (!savedSite.Ok || !typedSite.Ok || savedSite.Value != typedSite.Value) {
+        return true;
+    }
+    std::string plain = saved.compare(0, 8, "https://") == 0 ? saved.substr(8) : saved;
+    while (!plain.empty() && plain.back() == '/') {
+        plain.pop_back();
+    }
+    return ToLowerAsciiCopy(plain) != ToLowerAsciiCopy(savedSite.Value);
 }
 
 #if defined(SMATCHET_WITH_AI)

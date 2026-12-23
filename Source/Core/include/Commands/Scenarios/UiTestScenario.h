@@ -31,6 +31,14 @@ struct ImGuiTestEngine; // opaque
 namespace smatchet {
 namespace cmd {
 
+#if defined(SMATCHET_BUILD_UI_TESTS)
+/// Stops and destroys `engine` (set to null) while the app's ImGui context lives on. The engine unbinds itself but
+/// leaves the context's item hook on when a lookup is still live (lookups outlast a run by a few frames), so the next
+/// ImGui::Begin would report its item to a null engine and crash; this turns the hook off. Call on the UI thread, with
+/// the engine's context current.
+void DestroyUiTestEngine(ImGuiTestEngine*& engine);
+#endif
+
 class UiTestScenario : public IScenario {
   public:
     UiTestScenario();

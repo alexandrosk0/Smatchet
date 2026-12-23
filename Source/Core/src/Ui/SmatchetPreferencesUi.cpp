@@ -369,6 +369,7 @@ void SmatchetUI::loadPreferencesBuffers(UiDrawSession& d) {
     const std::string firstDomain = d.cfg.JiraBackends.empty() ? d.cfg.Domain : d.cfg.JiraBackends[0].Domain;
     const std::string firstEmail = d.cfg.JiraBackends.empty() ? d.cfg.Email : d.cfg.JiraBackends[0].Email;
     const std::string firstToken = d.cfg.JiraBackends.empty() ? d.cfg.ApiToken : d.cfg.JiraBackends[0].ApiToken;
+    d.prefsReadOnlyToggled = false;
     CopyStringToBuffer(d.domainBuf, firstDomain);
     CopyStringToBuffer(d.emailBuf, firstEmail);
     CopyStringToBuffer(d.tokenBuf, firstToken);
@@ -607,13 +608,21 @@ int DrawTrackerBackendSelection(UiDrawSession& d) {
     if (d.prefsFilter.ShowSetting("tracker.backend.read_only")) {
         if (ImGui::Checkbox("Read-only mode", &d.cfg.ReadOnlyMode)) {
             MarkPrefsDirty(d);
+            d.prefsReadOnlyToggled = true;
         }
-        ImGui::SetItemTooltip("Disables all tracker-changing actions.");
+        ImGui::SetItemTooltip("Disables all tracker-changing actions. Saves as soon as you change it.");
         ImGui::SameLine();
         SmatchetHelpMarker::Render("prefs.tracker.read_only.help",
                                    "Disables tracker-changing actions such as field edits, issue creation, "
                                    "comments, worklogs, and offline write replay. Enabled by default on first "
                                    "launch before setup.");
+        // The section's hint says Save & Sync applies it, which is not true of this one row (#2849). Nothing is
+        // saved over a config file that could not be read (#2646).
+        if (d.prefsReadOnlyToggled && !d.cfg.FromUnreadableFile) {
+            ImGui::SameLine();
+            ImGui::TextDisabled("%s", SmatchetLocalization::T("prefs.tracker.read_only.autosaved",
+                                                              "Saved automatically, no Save & Sync needed."));
+        }
         ImGui::Spacing();
     }
 
@@ -1104,6 +1113,7 @@ void CopyTrackerCredentialBuffers(const UiDrawSession& d, TrackerConfig& cfg) {
     cfg.LinearWorkspaceUrl = d.linearWorkspaceUrlBuf;
     SmatchetPreferencesUiDetail::TrimTrackerCredentialFields(cfg);
     SmatchetPreferencesUiDetail::NormaliseTrackerSiteFields(cfg);
+    SmatchetPreferencesUiDetail::ForgetWithheldTokensReplaced(cfg);
     if (cfg.GitHubBaseUrl.empty()) {
         cfg.GitHubBaseUrl = "https://api.github.com";
     }
@@ -1330,6 +1340,7 @@ void DrawTrackerTestConnection(AppController& app, UiDrawSession& d, bool enterR
 // base-URL compares mirror loadPreferencesBuffers' seeded defaults and the backend key
 // compares normalized, so an untouched window always reads clean.
 bool TrackerPrefsFieldsDiffer(const UiDrawSession& d) {
+    using SmatchetPreferencesUiDetail::JiraDomainTextDiffers;
     const std::string githubBaseSaved =
         d.cfg.GitHubBaseUrl.empty() ? std::string("https://api.github.com") : d.cfg.GitHubBaseUrl;
     const std::string linearBaseSaved =
@@ -1337,7 +1348,7 @@ bool TrackerPrefsFieldsDiffer(const UiDrawSession& d) {
     const std::string firstDomain = d.cfg.JiraBackends.empty() ? d.cfg.Domain : d.cfg.JiraBackends[0].Domain;
     const std::string firstEmail = d.cfg.JiraBackends.empty() ? d.cfg.Email : d.cfg.JiraBackends[0].Email;
     const std::string firstToken = d.cfg.JiraBackends.empty() ? d.cfg.ApiToken : d.cfg.JiraBackends[0].ApiToken;
-    if (firstDomain != d.domainBuf || firstEmail != d.emailBuf || firstToken != d.tokenBuf) {
+    if (JiraDomainTextDiffers(firstDomain, d.domainBuf) || firstEmail != d.emailBuf || firstToken != d.tokenBuf) {
         return true;
     }
     const std::size_t extraCount = d.cfg.JiraBackends.size() > 0 ? d.cfg.JiraBackends.size() - 1 : 0;
@@ -1347,7 +1358,8 @@ bool TrackerPrefsFieldsDiffer(const UiDrawSession& d) {
     for (std::size_t i = 0; i < extraCount; ++i) {
         const JiraBackendInstance& saved = d.cfg.JiraBackends[i + 1];
         const UiDrawSession::JiraBackendEditRow& row = d.extraJiraRows[i];
-        if (saved.Domain != row.domain || saved.Email != row.email || saved.ApiToken != row.token) {
+        if (JiraDomainTextDiffers(saved.Domain, row.domain) || saved.Email != row.email ||
+            saved.ApiToken != row.token) {
             return true;
         }
     }
@@ -2012,8 +2024,8 @@ void SmatchetUI::drawPreferencesConnectionsTab(AppController& app, UiDrawSession
         host.threading = &app;
         if (d.openFileDialogAvailable) {
             AppController* appPtr = &app;
-            host.pickFile = [appPtr](std::function<void(std::vector<std::string>)> done) {
-                appPtr->RequestOpenFilePaths(false, std::string(), std::move(done));
+            host.pickFile = [appPtr](const std::string& startDir, std::function<void(std::vector<std::string>)> done) {
+                appPtr->RequestOpenFilePaths(false, startDir, std::move(done));
             };
         }
         DrawAnnotatePrefsSectionForwarded(AnnotateAnalysisUi::AnnotatePrefsSection::Perforce, *app.GetAvailableFields(),

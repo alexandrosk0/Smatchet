@@ -283,6 +283,23 @@ carries `lock-slug: <slug>`. No push access to `refs/locks/*` required.
   Resolution: verified-in-tree 2026-10-04 (backlog-sweep-2026-10) — lock-staleness-sweep.sh's stale-lock Issue body offers the lock-slug PR path for agents without ref-write access; the sweep also gains a workflow_dispatch release path in this sweep.
   Status: applied (2026-10-04)
 
+- 2026-09-10 · orchestrator · [test] · P3 — Views - Jira domain picker has no bucket-E case (Linux cloud agent cannot launch Smatchet.exe)
+
+  Multiple Jira backend domains landed with bucket-A coverage (host normalize, inherit, cache
+  key, Save/Load extras, same-kind host recreate). The domain combo and extra-sites editor are
+  standard ImGui in `SmatchetViewsDashboardUi.cpp` / `SmatchetPreferencesUi.cpp`. This Linux
+  container cannot run the MSVC UI-test rig, so the ship-loop visual-validation exception
+  (`docs/agent-rules/ship-loops.md` § Visual-validation exception) stays a named manual residue.
+
+  Concrete next action: add a `preferences_tracker_switch`-style bucket-E scenario that adds a
+  second Jira domain in Preferences → Tracker, opens Views - Jira, switches the Domain combo,
+  and asserts the live origin + cache namespace follow. Gate it on the Windows UI-test preset.
+
+  Status: applied (2026-12-22)
+  Last-reviewed: 2026-09-10
+
+  Applied 2026-12-22. `JiraDeterministic/JiraSitePicker_SwitchesTheLiveSite` in `tests/ui/preferences_tracker_switch.test.cpp` picks the second site in the Views window and checks the live origin, the saved config and that the sync asked the new site. `JiraDeterministic/ExtraJiraSiteIsAddedSavedAndRemoved` in `tests/ui/tracker_first_run_setup.test.cpp` adds a site in Preferences, refuses duplicates, saves and removes it. The cache namespace is not asserted (doctest-covered).
+
 - 2026-09-07 · code-review · [debt] · P2 — worker-side missing-parent fetch gates on the ACTIVE view; the grid projection gates per pane
 
   Details: `TicketSyncService::FetchMissingParentsIntoQueue` decides whether to skip the keyed parent fetch

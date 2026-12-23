@@ -14,6 +14,8 @@
 #include "Ui/SmatchetTheme.h"
 #include "Commands/IAppThreading.h"
 
+#include <ghc/filesystem.hpp>
+
 #include <algorithm>
 #include <exception>
 #include <functional>
@@ -81,8 +83,8 @@ struct ExecutableCheckRow {
     std::string checkedValue; // the value the last check ran for
     bool started = false;
     bool inFlight = false;
-    int gen = 0;
     bool ok = false;
+    bool fileFound = false;
     std::string message;
 };
 ExecutableCheckRow s_p4ExeCheck;
@@ -102,24 +104,23 @@ void MaybeStartExecutableCheck(const AnnotatePrefsHost& host, ExecutableCheckRow
     row.started = true;
     row.inFlight = true;
     row.checkedValue = value;
-    const int gen = ++row.gen;
     ExecutableCheckRow* const rowPtr = &row;
     IAppThreading* const threading = host.threading;
     const AnnotateAnalysisConfig cfgCopy = State().annotateCfg;
     try {
-        threading->LaunchBackgroundTask([threading, rowPtr, gen, cfgCopy, value, runVersion]() {
+        threading->LaunchBackgroundTask([threading, rowPtr, cfgCopy, value, runVersion]() {
             P4ExecutableCheck check;
             try {
                 check = CheckP4Executable(cfgCopy, value, runVersion);
             } catch (const std::exception& e) {
                 check.Message = std::string("Could not check: ") + e.what();
             }
-            threading->PostCompletionToMainThread([rowPtr, gen, check]() {
-                if (rowPtr->gen != gen) {
-                    return;
-                }
+            threading->PostCompletionToMainThread([rowPtr, check]() {
+                // One check per row at a time, so this is the answer the row is waiting for; a value saved
+                // meanwhile differs from checkedValue, which starts the next check.
                 rowPtr->inFlight = false;
                 rowPtr->ok = check.Ok;
+                rowPtr->fileFound = check.FileFound;
                 rowPtr->message = check.Message;
             });
         });
@@ -128,8 +129,31 @@ void MaybeStartExecutableCheck(const AnnotatePrefsHost& host, ExecutableCheckRow
         LOG_WARN("Perforce executable check not started: %s", e.what());
         row.inFlight = false;
         row.ok = false;
+        row.fileFound = false;
         row.message = "Could not check this path.";
     }
+}
+
+// The verdict line to show, or null. It is about the saved path, so it is hidden while the field holds something else
+// (an edit in progress, a parse error).
+const char* VerdictLine(const ExecutableCheckRow& row, const std::string& text, const std::string& cfgField) {
+    if (text != cfgField) {
+        return nullptr;
+    }
+    if (row.inFlight) {
+        return "Checking...";
+    }
+    return row.started && row.checkedValue == cfgField && !row.message.empty() ? row.message.c_str() : nullptr;
+}
+
+// The folder Browse opens in: the saved executable's, once the worker's check has found that file. Otherwise none: the
+// picker looks its start folder up on this thread, which an unreachable network path would hold.
+std::string PickerStartDir(const ExecutableCheckRow& row, const std::string& cfgField) {
+    if (!row.started || row.inFlight || !row.fileFound || row.checkedValue != cfgField ||
+        !TrackerInputNormalise::PathHasDirectoryPart(cfgField)) {
+        return std::string();
+    }
+    return ghc::filesystem::path(cfgField).parent_path().string();
 }
 
 // The line under an executable row: Browse (where the host has a picker) and the check's verdict.
@@ -138,28 +162,28 @@ void DrawExecutableRowTail(const AnnotatePrefsHost& host, const char* browseId, 
     const bool drewBrowse = static_cast<bool>(host.pickFile);
     if (drewBrowse && ImGui::SmallButton(browseId)) {
         // The picker may block until it closes (Win32), then answers; a cancel answers with nothing.
-        host.pickFile([&text, &cfgField, reason](std::vector<std::string> paths) {
+        host.pickFile(PickerStartDir(row, cfgField), [&text, &cfgField, reason](std::vector<std::string> paths) {
             if (paths.empty() || !HasLiveStateInstance()) {
                 return;
             }
             const TrackerInputNormalise::PathParse parsed = TrackerInputNormalise::NormaliseExecutablePath(paths[0]);
-            if (parsed.Ok && parsed.Value != cfgField) {
-                text = parsed.Value;
+            if (!parsed.Ok) {
+                return;
+            }
+            text = parsed.Value; // also when it is the saved path: a rejected text in the field goes
+            if (parsed.Value != cfgField) {
                 cfgField = parsed.Value;
                 PersistAnnotateCfg(reason);
             }
         });
     }
-    const char* line = nullptr;
-    ImVec4 col = ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
-    if (row.inFlight) {
-        line = "Checking...";
-    } else if (row.started && row.checkedValue == cfgField && !row.message.empty()) {
-        const SmatchetThemeSemanticColors& sem = SmatchetTheme::GetActiveSemanticColors();
-        line = row.message.c_str();
-        col = row.ok ? sem.SuccessText : sem.ErrorText;
-    }
+    const char* const line = VerdictLine(row, text, cfgField);
     if (line != nullptr) {
+        ImVec4 col = ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
+        if (!row.inFlight) {
+            const SmatchetThemeSemanticColors& sem = SmatchetTheme::GetActiveSemanticColors();
+            col = row.ok ? sem.SuccessText : sem.ErrorText;
+        }
         if (drewBrowse) {
             ImGui::SameLine();
         }
@@ -520,6 +544,7 @@ extern "C" const char* SmatchetUiTestAnnotateRemapFrom(int i) {
 // row's verdict once its check has come back.
 namespace {
 std::string g_uiTestP4ExeStash;
+std::string g_uiTestP4PickerStartDir;
 } // namespace
 
 extern "C" void SmatchetUiTestDrawAnnotatePerforceFields(IAppThreading* threading, const char* pickedPath) {
@@ -528,7 +553,8 @@ extern "C" void SmatchetUiTestDrawAnnotatePerforceFields(IAppThreading* threadin
     host.threading = threading;
     const std::string picked = pickedPath != nullptr ? pickedPath : "";
     if (!picked.empty()) {
-        host.pickFile = [picked](std::function<void(std::vector<std::string>)> done) {
+        host.pickFile = [picked](const std::string& startDir, std::function<void(std::vector<std::string>)> done) {
+            g_uiTestP4PickerStartDir = startDir;
             done(std::vector<std::string>(1, picked));
         };
     }
@@ -547,11 +573,16 @@ extern "C" void SmatchetUiTestAnnotateP4ExeEnd() {
     AnnotateInternal::PersistAnnotateCfg("ui_test_restore");
 }
 
+extern "C" const char* SmatchetUiTestAnnotateP4PickerStartDir() { return g_uiTestP4PickerStartDir.c_str(); }
+
 extern "C" const char* SmatchetUiTestAnnotateP4Exe() { return State().annotateCfg.P4Executable.c_str(); }
 
 extern "C" const char* SmatchetUiTestAnnotateP4ExeVerdict() {
     const AnnotateInternal::ExecutableCheckRow& row = AnnotateInternal::s_p4ExeCheck;
-    const bool current = row.started && !row.inFlight && row.checkedValue == State().annotateCfg.P4Executable;
-    return current ? row.message.c_str() : "";
+    const char* const line = AnnotateInternal::VerdictLine(row, State().p4Exe, State().annotateCfg.P4Executable);
+    return line != nullptr ? line : "";
 }
+
+// Text in the field that is not saved, as while the user types.
+extern "C" void SmatchetUiTestAnnotateP4ExeSetText(const char* text) { State().p4Exe = text; }
 #endif

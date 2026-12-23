@@ -42,6 +42,7 @@
 #include <cstdint>
 #include <iterator>
 #include <memory>
+#include <utility>
 #include <mutex>
 
 namespace {
@@ -60,7 +61,7 @@ using ::smatchet::mcp::pure::LooksLikeHttpUrl;
 using ::smatchet::mcp::pure::NormalizeDomain;
 using ::smatchet::mcp::pure::ResolveSseCorsOrigin;
 using ::smatchet::mcp::pure::TruncateOneLine;
-using ::smatchet::mcp::pure::UrlHasUserinfo;
+using ::smatchet::mcp::pure::UrlHasAmbiguousAuthority;
 
 void AppendMcpActivityLine(AppController* app, const std::string& line) {
     if (app != nullptr) {
@@ -125,7 +126,6 @@ struct McpPlugin::Impl {
     // Retained because the env var is scrubbed after first adoption, so a restart re-adopts
     // this value instead of coming back tokenless and 401ing every parent request.
     std::string adopted_spawn_token;
-    std::string tracker_domain;
     std::vector<std::string> export_fields;
     bool allow_lua_execution = false;
     bool require_token_on_loopback = true;
@@ -173,6 +173,12 @@ bool McpPlugin::LuaExecutionEnabledMatches(const bool enabled) const {
         return true;
     }
     return impl_->allow_lua_execution == enabled;
+}
+
+std::unique_ptr<IPlugin> McpPlugin::CreateStartingWith(int port, const TrackerConfig& live) {
+    auto plugin = std::make_unique<McpPlugin>(port);
+    plugin->StartWith(live);
+    return std::unique_ptr<IPlugin>(std::move(plugin));
 }
 
 void McpPlugin::StartWith(const TrackerConfig& live) {
@@ -310,7 +316,6 @@ void McpPlugin::OnStart(AppController& app) {
     impl_->toolsCallRateRefillPerSec = cfg.McpToolsCallRateRefillPerSec;
     impl_->toolsCallBucket.Tokens = static_cast<double>(impl_->toolsCallRateBurst);
     impl_->toolsCallBucket.LastRefillMs = NowMonotonicMs();
-    impl_->tracker_domain = NormalizeDomain(cfg.Domain);
     if (cfg.McpExportFields.empty()) {
         impl_->export_fields = {
             "summary", "status", "priority", "assignee", "updated", "created", "labels", "issuetype",
@@ -439,23 +444,25 @@ void McpPlugin::HandleAttachmentProxy(const httplib::Request& req, httplib::Resp
         res.set_content("Attachment proxy requires https URLs.", "text/plain");
         return;
     }
-    // Reject userinfo (`user:pass@host`) outright. cpr connects to the host after
-    // the last '@', so a `https://allowed.tracker:x@evil.com/` URL would otherwise
-    // pass the allow-list (keyed on the userinfo-looking prefix) while the fetch --
-    // carrying the Basic-auth tracker credential -- hits the attacker's host.
-    if (UrlHasUserinfo(targetUrl)) {
+    // Refuse an authority curl could read differently from the allow-list below. A
+    // `https://allowed.tracker:x@evil.com/` or `https://evil.com%00.allowed.tracker/` query value (decoded to a NUL,
+    // which ends the URL for curl) would otherwise pass it while the fetch, carrying the Basic-auth tracker credential,
+    // hits the attacker's host.
+    if (UrlHasAmbiguousAuthority(targetUrl)) {
         res.status = 400;
-        res.set_content("Attachment URL must not contain userinfo.", "text/plain");
+        res.set_content("Attachment URL must name a plain host with an optional port.", "text/plain");
         return;
     }
     const std::string targetHost = ExtractHostFromUrl(targetUrl);
-    if (!IsAllowedAttachmentHost(targetHost, impl_->tracker_domain)) {
+    // One config for the allow-list and the credentials: after a site switch the previous site must not receive the
+    // new site's token.
+    const TrackerConfig currentCfg = ConfigManager::Load();
+    if (!IsAllowedAttachmentHost(targetHost, NormalizeDomain(currentCfg.Domain))) {
         res.status = 403;
         res.set_content("Attachment host is not allowlisted.", "text/plain");
         return;
     }
 
-    const TrackerConfig currentCfg = ConfigManager::Load();
     if (currentCfg.Email.empty() || currentCfg.ApiToken.empty() || currentCfg.Domain.empty()) {
         res.status = 500;
         res.set_content("Missing Tracker configuration (email/token/domain).", "text/plain");
@@ -552,25 +559,7 @@ void McpPlugin::RegisterToolsListRoute() {
         if (!Authorize(req, res))
             return;
         LOG_TRACE("MCP: GET /mcp/tools/list remote=%s", req.remote_addr.c_str());
-        nlohmann::json j = nlohmann::json::array();
-        // Unified Command System — registered commands take precedence and define
-        // canonical names. Legacy `list_active_tickets` / `search_active_tickets`
-        // surface via the registry's alias table; we don't double-list them.
-        const auto registryCommands = impl_->app->Commands().All();
-        std::transform(registryCommands.begin(), registryCommands.end(), std::back_inserter(j), [](const auto& c) {
-            return nlohmann::json{{"name", c.Name}, {"description", c.Summary}, {"inputSchema", c.BuildJsonSchema()}};
-        });
-#if defined(SMATCHET_WITH_LUA_AUTOMATION)
-        const auto luaTools = impl_->app->GetLuaBindingHost()->GetLuaMcpTools();
-        if (impl_->allow_lua_execution) {
-            j.push_back(BuildRunLuaToolEntry());
-        }
-        std::transform(luaTools.begin(), luaTools.end(), std::back_inserter(j), [](const auto& t) {
-            return nlohmann::json{
-                {"name", t.name}, {"description", t.description}, {"inputSchema", t.parametersSchema}};
-        });
-#endif
-        res.set_content(nlohmann::json{{"tools", j}}.dump(), "application/json");
+        res.set_content(nlohmann::json{{"tools", BuildToolCatalogJson()}}.dump(), "application/json");
     });
 }
 
@@ -616,6 +605,7 @@ void McpPlugin::DispatchRegistryToolsCall(const std::string& name, const nlohman
     cctx.Threading = impl_->app;
     cctx.Source = smatchet::cmd::CommandSource::Mcp;
     cctx.ConfirmedDestructive = arguments.value("__confirm", false);
+    cctx.McpLuaAllowed = impl_->allow_lua_execution;
     cctx.DryRun = arguments.value("__dry_run", false);
     cctx.TimeoutMs = ParseJsonIntFieldLoose(arguments, "__timeout_ms");
     smatchet::cmd::CommandResult cr = impl_->app->Commands().Dispatch(name, arguments, cctx);
@@ -866,6 +856,7 @@ void McpPlugin::HandleJsonRpcRegistryCall(const std::string& name, const nlohman
     cctx.Threading = impl_->app;
     cctx.Source = smatchet::cmd::CommandSource::Mcp;
     cctx.ConfirmedDestructive = args.value("__confirm", false);
+    cctx.McpLuaAllowed = impl_->allow_lua_execution;
     cctx.DryRun = args.value("__dry_run", false);
     cctx.TimeoutMs = ParseJsonIntFieldLoose(args, "__timeout_ms");
     smatchet::cmd::CommandResult cr = impl_->app->Commands().Dispatch(name, args, cctx);
@@ -999,10 +990,14 @@ nlohmann::json McpPlugin::BuildToolCatalogJson() const {
     // Unified Command System — canonical command catalog. Legacy names
     // `list_active_tickets` / `search_active_tickets` are aliases on the matching
     // registry commands, so they route through tools/call without a duplicate entry.
-    const auto registryCommands = impl_->app->Commands().All();
-    std::transform(registryCommands.begin(), registryCommands.end(), std::back_inserter(toolList), [](const auto& c) {
-        return nlohmann::json{{"name", c.Name}, {"description", c.Summary}, {"inputSchema", c.BuildJsonSchema()}};
-    });
+    // A command that Dispatch would refuse (RefusesLuaOverMcp) is hidden, like `run_lua` below.
+    for (const smatchet::cmd::Command& c : impl_->app->Commands().All()) {
+        if (smatchet::cmd::RefusesLuaOverMcp(smatchet::cmd::CommandSource::Mcp, c.EvaluatesLua,
+                                             impl_->allow_lua_execution)) {
+            continue;
+        }
+        toolList.push_back({{"name", c.Name}, {"description", c.Summary}, {"inputSchema", c.BuildJsonSchema()}});
+    }
 
 #if defined(SMATCHET_WITH_LUA_AUTOMATION)
     if (impl_->allow_lua_execution) {

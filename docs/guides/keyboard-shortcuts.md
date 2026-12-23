@@ -193,6 +193,9 @@ A command that needs arguments replaces the search box with a short form: a valu
 fixed set is picked from a list, `Enter` runs it once every required value is filled in,
 and `Esc` goes back to the command list (with a list open, `Esc` closes the list first).
 
+Diagnostics and test commands (`debug.*`, `scenario.*`, `perf.snapshot` and the like) are not
+listed in the palette until you type the start of their id with its dot, such as `debug.`.
+
 The command box in the menu bar is a launcher: a click on it (or `Ctrl+Shift+P`) opens the
 palette, and the typing goes into the palette's own search box. The bar has no text field
 of its own, so the query is only ever in one place.

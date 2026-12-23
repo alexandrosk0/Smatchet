@@ -30,3 +30,7 @@ Then time the same drop with a source whose `GetData` sleeps, to pin the slow-so
 A second variant covers a text drop (work item 03-windows-link-drag): the helper's `IDataObject` holds `UniformResourceLocatorW` (and again `CF_UNICODETEXT`) with a Jira issue link, and the case asserts that a `Links:` view opens in a new pane through the text seam, with no file-drop hover or leave posted.
 
 **Done when**: the case runs in the Windows UI lane, and it is green on a hosted runner, or it is marked advisory with the reason.
+
+Update 2026-12-22: still open. Needs an interactive Windows desktop for `DoDragDrop` and `SendInput`; whether a hosted runner offers one has to be tried on Windows.
+
+Last-reviewed: 2026-12-22
