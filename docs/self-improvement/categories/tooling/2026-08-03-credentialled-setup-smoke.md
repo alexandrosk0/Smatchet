@@ -21,3 +21,5 @@
     (`onPreferencesSaveAndSync` — the fingerprint-gated `ReadOnlyMode` clear this lane would pin).
   Status: open
   Last-reviewed: 2026-08-03
+
+  Last-reviewed: 2026-12-22 — the smoke can only be checked with a live tracker account, so it needs a developer with credentials.

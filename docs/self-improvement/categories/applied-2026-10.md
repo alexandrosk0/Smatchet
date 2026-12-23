@@ -17,6 +17,229 @@
 
 <!-- Latest first. Appended by rotate-applied-md.sh only. -->
 
+# `All checks green` fails fast on a concurrency-cancelled run before the newer run of that workflow has registered
+
+- **Category**: tooling
+- **Priority**: P3
+- **Date**: 2026-10-23
+- **Observed on**: PR #2364, head `1f0554a2`.
+  - Adding `cr-out-of-band` and `cr-disposition:cr-auto-review-disabled` together (02:48 UTC) fired `perf-pr-fast.yml` twice.
+  - Run 39891559599 (#4126) was cancelled by the workflow's concurrency group at 02:48:17; run 39891559948 (#4127) passed `Perf PR-fast (windows-2022)` at 02:48:29.
+  - `All checks green` run 39891559984 read the head at 02:48:28, before #4127's check run was listed. It saw only the cancelled one and ended `RED Perf PR-fast (windows-2022) (cancelled)` at once.
+  - A plain re-run of the aggregate was the whole recovery: the newest run was already green.
+- **Status**: fixed: the layer fix merged as the-unwilling-agentic-bunch#11 (`43273a6`); the host pointer moves to it in the bump PR that carries this line
+
+## Why
+
+`agent-layer/agents/scripts/core/all-checks-green.sh` exits 1 on the first blocking red (header: "first blocking red -> exit 1 at once (fail fast)"), and `cancelled` counts as red. Only an all-green verdict gets the `ACG_SETTLE_SECONDS` re-poll.
+
+A run cancelled by a `cancel-in-progress` concurrency group always has a newer run of the same workflow behind it, but that run's check runs can appear a few seconds later. In that window, the cancelled run is the newest one the aggregate can see, so its red is not yet GitHub's verdict.
+
+This is the opposite shape from `2026-10-14-all-checks-green-cancelled-concurrency-twin-hides-green-run.md`. There, the cancelled run was the newer one and the red was correct. Here, the cancelled run is the older one and the red is premature.
+
+## Proposed fix
+
+In the layer script, treat a newest-per-name check that concluded `cancelled` as pending, not red, until it has stayed the newest for one settle interval (`ACG_SETTLE_SECONDS`). Then fail as today. Any other red stays fail-fast.
+
+A bats case should pin both shapes:
+- cancelled, then a newer green run appears within the grace: green;
+- cancelled with no successor after the grace: red, still pointing to the re-run recovery.
+
+The cost is at most one settle interval of extra wait on a truly cancelled check.
+
+  Resolution (2026-12-22): fixed by the layer's #11.
+
+# `All checks green` stays red on a cancelled concurrency twin in a newer suite (correctly), but its red line did not say how to clear it
+
+- **Category**: tooling
+- **Priority**: P3
+- **Date**: 2026-10-14 (corrected 2026-10-18)
+- **Observed on**:
+  - PR #2296, head `f30fa442`. Adding two labels at once (`cr-out-of-band`, `cr-disposition:cr-auto-review-disabled`, 18:10 UTC 2026-10-13) fired `perf-pr-fast.yml` twice. Run 38444613130 went on to pass `Detect perf-relevant changes` and `Perf PR-fast (windows-2022)`. Run 38444613295, created a moment later, was cancelled within a second by the workflow's concurrency group.
+  - `All checks green` (run 38444613478) failed at 18:10 and again on a manual re-run at 20:33, both times naming only those two checks as `RED … (cancelled)`. Every other check on the head was green.
+  - It passed at 21:24 only after the cancelled run 38444613295 was itself re-run (`rerun_workflow_run`) and succeeded.
+- **Status**: fixed: the layer fix merged as the-unwilling-agentic-bunch#9 (`b60c11c`); the host pointer moves to it in alexandrosk0/Smatchet#2367
+
+## Correction
+
+The first version of this entry (#2343) called the aggregate's red a false red and proposed skipping a cancelled run when a non-cancelled run of the same name exists. That was wrong, and the proposed rule is unsafe:
+
+- `Perf PR-fast (windows-2022)` is a required context (`project.config.json` § `branch_protection.required_contexts`).
+- GitHub's required-check evaluation reads the newest workflow run for a check name. That is what made PR #2071 unmergeable with `405 Required status check "Perf PR-fast (windows-2022)" is cancelled` while the poller read green (`applied-2026-08.md`, the entry the poller's suite-aware dedup came from).
+- So on #2296 the cancelled twin blocked the merge on GitHub's side too, and the aggregate's red was correct. Skipping the cancelled run would have reported green on a PR GitHub refuses to merge, recreating #2071's false green in the aggregate.
+
+The recovery used on #2296, re-running the workflow run that owns the cancelled check, is the documented one: `agent-layer/docs/agent-rules/merge-gates.md` § "The `405 ... is cancelled` recovery".
+
+## What was actually missing
+
+The aggregate's red line said only `(cancelled)`. Re-running the aggregate cannot clear that state, and nothing on the line pointed at the recovery, so the obvious next step (re-run the red aggregate) was wasted. The merge-gate poller already warns about this shape before a merge; the aggregate did not.
+
+Two labels added at once produce the shape routinely: each `labeled` event starts every workflow that triggers on it, and a `cancel-in-progress` concurrency group may cancel the run in the newer suite. The CodeRabbit and plan-lock waivers each take two labels.
+
+## Fix
+
+In the layer (`agent-layer/agents/scripts/core/all-checks-green.sh`), when a check's newest run is cancelled and an older run of the same name in a different suite did not end cancelled, the verdict stays red, and the line reads `cancelled in a newer workflow run, which GitHub evaluates; re-run that run: <its URL>`, pointing to the documented recovery. The check-runs fetch now carries `details_url` for that. Two bats cases pin it (the hint, and the plain `(cancelled)` line for a lone cancelled run or one over an older cancelled twin), and `merge-gates.md` describes the aggregate's line and the two-label trigger.
+
+Not changed: the per-name pick itself. It matches GitHub's evaluation and must stay that way.
+
+  Resolution (2026-12-22): fixed by the layer's #9.
+
+# `test-markdown-links.sh` crashes on Windows when a changed doc holds a character cp1252 cannot decode
+
+- **Category**: tooling
+- **Priority**: P2
+- **Date**: 2026-10-07
+- **Observed on**: pre-ship for alexandrosk0/Smatchet#2330 on Windows. A new backlog entry quoted the warning-sign emoji, whose UTF-8 encoding contains byte 0x8f. cp1252 has no character for 0x8f.
+- **Status**: open
+
+## What happened
+
+`_added_lines()` in `agent-layer/agents/scripts/core/test-markdown-links.sh` runs `git diff` through `subprocess.run(..., text=True)`. That decodes the output with the locale encoding, which is cp1252 on Windows. Byte 0x8f, or any other byte cp1252 leaves undefined, raises `UnicodeDecodeError` in the reader thread. `.stdout` comes back as `None`, and the next line dies with `AttributeError: 'NoneType' object has no attribute 'splitlines'`.
+
+The check therefore fails, and pre-ship refuses the push. This is fail-closed, but it blocks a legitimate Windows push. CI on Linux (UTF-8) is not affected.
+
+## Concrete next action
+
+Decode git output as UTF-8 in every `subprocess.run` in the checker: `encoding="utf-8", errors="replace"` in place of `text=True`. Sweep the layer's other Python-in-bash checkers for the same `text=True` pattern on git output.
+
+Bats coverage: a changed fixture doc containing U+26A0 U+FE0F runs clean with `PYTHONIOENCODING` unset and a cp1252 locale (or with the subprocess encoding forced).
+
+  Resolution (2026-12-22): every `text=True` subprocess call in the layer's scripts now decodes as UTF-8, with a guard in `markdown_links.bats` (#58). The host's six are fixed in #2843.
+
+# The merge-gate poller passes a CodeRabbit review whose findings are all "outside the diff"
+
+- **Category**: tooling
+- **Priority**: P1
+- **Date**: 2026-10-07
+- **Observed on**: alexandrosk0/the-unwilling-agentic-bunch#5. At head 6a2fb92, `merge-gates.sh` reported `GATES_PASSED` with `CodeRabbit: COMMENTED (no Actionable header)`. CodeRabbit's review at that head carried **four "Outside diff range" findings, two of them Major**:
+  - `review-ack.sh` branch mode skipped untracked files;
+  - `safe-admin-merge.sh` let a bare `cr-out-of-band` waive the CodeRabbit wait.
+  All four were real and are fixed in that PR.
+- **Status**: open
+
+## What happened
+
+When a finding lands on lines outside the PR's diff, CodeRabbit cannot post it inline. It puts it in the review body under an `Outside diff range comments (N)` block (headed with a warning emoji), and omits the `**Actionable comments posted: N**` header.
+
+The poller reads two signals:
+- that header, for the actionable count;
+- unresolved review threads (`cr_open`).
+
+Outside-diff findings produce neither. The review reads as a clean `COMMENTED`, and the PR passes the CodeRabbit gate with open Major findings. Auto-merge (`governance.auto_merge: on`) would have merged it.
+
+## Concrete next action
+
+In the CodeRabbit arm of `merge-gates.d/10-gate-filter.sh` (agent layer), parse the current-head review body for `Outside diff range comments (N)` with N > 0. Treat it like `COMMENTED + N > 0`: block, with `cr-out-of-band` + `cr-disposition` as the only waiver.
+
+Mirror this in the host CR finding gate (`.github/actions/cr-finding-gate/action.yml`), which derives the actionable count the same way.
+
+Bats coverage, in `merge_gates.bats` and `cr_finding_gate.bats`, using a fixture review body that has only an outside-diff block:
+- it blocks;
+- the same body without the block passes;
+- a body with both an `Actionable comments posted: 1` header and an outside-diff block counts both.
+
+  Resolution (2026-12-22): the poller half is the layer's #49, the CR finding gate half is in #2843. Both count findings CodeRabbit posts only in a review body.
+
+# `safe-admin-merge.sh` waives the CodeRabbit wait even when CodeRabbit never ran on the head
+
+- **Category**: tooling
+- **Priority**: P2
+- **Date**: 2026-10-07
+- **Observed on**: the code-review pass over alexandrosk0/the-unwilling-agentic-bunch#5. That PR made `evaluate_cr` require `cr-disposition` alongside `cr-out-of-band`.
+- **Status**: open
+
+## What happened
+
+The merge-gate poller refuses a `cr-out-of-band` downgrade when there is no evidence that CodeRabbit ran on the head (`merge-gates.md` § `cr-out-of-band`, the merge-pipeline-04 residual).
+
+`safe-admin-merge.sh` does not call the poller. Its `evaluate_cr` passes on `cr-out-of-band` + `cr-disposition` even when the rollup has no CodeRabbit row at all. Selftest CASE10's fixture is exactly that shape. So the admin-merge path can skip a review that never happened, where the poller would wait for it.
+
+## Concrete next action
+
+Make `evaluate_cr` take the poller's rule. The waiver passes only when a CodeRabbit row is present on the head, in any state; with no CR row it falls through to the grace backstop or BLOCK. Alternatively, share one jq predicate between the poller and `safe-admin-merge.sh`.
+
+Update CASE10 to carry a CR row. Add a case that the waiver with no CR row does not pass. Add matching cases in `safe_admin_merge.bats`.
+
+  Resolution (2026-12-22): fixed by the layer's #49: the waiver needs a check named exactly `CodeRabbit` that ran.
+
+# A bare `! cmd` or a `[ … ] && [ … ]` chain in the middle of a bats test cannot fail it
+
+- **Category**: tooling
+- **Priority**: P2
+- **Date**: 2026-10-06
+- **Observed on**: the historical-review Batch 26 PR and agent-layer PR alexandrosk0/the-unwilling-agentic-bunch#5. The code-review agent found three inert assertions; bats 1.13 confirms a mid-test `!` that should fail passes. All three are fixed in those PRs:
+  - `tests/bats/cr_finding_gate.bats` had two `! printf … | grep` rejection checks;
+  - the layer's `safe_admin_merge.bats` had `[ "$status" -eq 0 ] && [ -z "$output" ]`.
+- **Status**: open
+
+## What happened
+
+bats runs each test under `set -e`, but bash does not exit on a negated pipeline, or on a failure anywhere in an `&&` / `||` list except its last command. So:
+
+- `! printf … | grep -q …` in the middle of a test never fails it. It only counts as the test's last command.
+- In `[ "$status" -eq 0 ] && [ -z "$output" ]`, only the right-hand check is enforced.
+
+Both look like assertions in review, so a test can pass while checking less than it claims. Two of the three cases here were the rejection half of a predicate test, which is the half that guards against a fail-open.
+
+## Concrete next action
+
+Add a rule to the shell-lint / bats lint lane, delta-gated on changed `.bats` files, that flags:
+
+- a line inside a `@test` body that starts with `!` (after indentation) and is not the body's last command, unless it ends in `|| false` or is written `run ! …`;
+- a `[ … ] && [ … ]` or `[[ … ]] && [[ … ]]` chain as a statement inside a `@test` body, as opposed to an `if` condition. Helpers and `setup` are out of scope, where `[ -f x ] && rm x` is normal.
+
+The suggested fix in the message is `run ! …` (bats ≥ 1.5, with `bats_require_minimum_version 1.5.0`), `|| false`, or one check per line.
+
+Then sweep the existing suites in both repos with the rule in report-only mode, and fix or grandfather each hit.
+
+Bats coverage for the rule: a fixture `.bats` with each inert shape is flagged, and the `|| false`, `run !` and one-per-line forms are not.
+
+  Resolution (2026-12-22): the layer has the gate (`test-bats-inert.sh`, #58), and the host's five inert assertions are fixed (#2843).
+
+# `Plan-lock gate` reds on a path overlap that a clean merge of the two pushed heads already shows is harmless
+
+- **Category**: tooling
+- **Priority**: P2
+- **Date**: 2026-10-06
+- **Observed on**:
+  - PR #2313: merged under `plan-lock-out-of-band` over lock `shutdown-cancel-all-pane-syncs`, which overlapped `AppController.h`, `AppController_LocalCacheDb.cpp` and `tests/support/FakeTrackerClient.h`. See its [postmortem](../postmortems.md#2026-10-06--pr-2313--override-plan-lock-out-of-band-over-a-live-lock-whose-three-overlapping-files-merged-clean-in-disjoint-hunks).
+  - PR #2372: `fieldcatalog-snapshot`, four files, holder-agreed. See its [postmortem](../postmortems.md#2026-11-03--pr-2372--override-plan-lock-out-of-band-over-the-live-fieldcatalog-snapshot-lock-with-the-holders-agreement).
+  - PR #2375, #2385, #2389: five lock crossings (`status-bar-row-count`, `build-dir-gitignore-guard`, `fieldcatalog-snapshot`, `require-all-checks-green` twice), each disjoint-hunk; replayed `git merge-tree` against every holder's PR head is clean. See their [postmortem](../postmortems.md#2026-11-10--pr-2375-2385-2389--override-plan-lock-out-of-band-over-path-only-overlaps-that-git-merge-tree-shows-clean-plus-a-moot-tests-out-of-band-on-2385-and-2389).
+  - PR #2430, #2433: `bulk-edit-rows` crossings (#2434 open and pushed); replayed `git merge-tree` against #2434's head at each merge is clean, so #2433 would have needed no override. #2430's other crossing, `input-ux-wave1-palette`, is a real conflict and stays red, correctly. #2432 crossed `pane-picker-jira-sites` while its branch was not on origin. See their [postmortem](../postmortems.md#2026-11-19--pr-2430-2432-2433--override-plan-lock-out-of-band-over-four-lock-crossings-two-of-them-merge-clean-against-the-holders-open-pr-plus-cr-out-of-band-on-all-three).
+  - PR #2481, #2528, #2537: path overlaps waived by name; `git merge-tree` was not replayed for these, and #2537's body says its lock holder's branch was not on origin. See the 2026-11-28 entry in [`postmortems.md`](../postmortems.md).
+  - PR #2620: `input-ux-w3-filter-s5`, three files, user-approved; replayed `git merge-tree` against the holder's head (#2629, `db252cfaa`) is clean. See the 2026-12-08 PR #2620 entry in [`postmortems.md`](../postmortems.md).
+  - PR #2695: `input-ux-w3-tpl-s1-mention`, two files (`MarkdownPreviewRender.cpp`, `MarkdownPreviewPlan.test.cpp`), user-approved with a merge-second agreement; the holder had no PR yet, so `git merge-tree` could not be replayed. The holder's #2722 opened later the same day with #2695 already merged in. See the 2026-12-11 entry in [`postmortems.md`](../postmortems.md).
+  - PR #2730: `input-ux-w3-tpl-s2-mentions-flag`, one file (`AppController.h`), user-approved; replayed `git merge-tree` against the holder's head (#2762, `201b53da7`) is clean. See the 2026-12-16 entry in [`postmortems.md`](../postmortems.md).
+- **Status**: open
+
+## What happened
+
+Plan locks claim whole files, and `plan-lock-gate.sh` compares paths only. A lock that lists a widely shared file therefore reds every other PR that touches it while the lock lives, however far apart the two edits are. `Source/Core/include/AppController.h` (include fan-in baseline 70) and `tests/support/FakeTrackerClient.h` are such files.
+
+#2313 added members and private methods to `AppController.h`, one line to the cache-recreate path in `AppController_LocalCacheDb.cpp` (reread the queue view from the new file), and scripted-fetch helpers to `FakeTrackerClient.h`. The lock holder, alexandrosk0/Smatchet#2291, changed other lines of the same three files. Both branches were on origin, and `git merge-tree --write-tree` of the two heads was clean in either order. That check had to be run by hand and recorded as a `plan-lock-disposition:`, and the merge still spent an override, while #2291 sat idle and red.
+
+## Concrete next action
+
+In `plan-lock-gate.sh`, after the path overlap is found and only for a lock whose `branch` is on origin:
+
+- fetch that branch's head;
+- run `git merge-tree --write-tree <PR head> <lock branch head>`;
+- when the merge is clean, report the overlap as a WARN naming the slug, the files and both heads, and do not fail the job.
+
+It stays red when the merge conflicts, when the lock's branch is not on origin (its edits are unseen, so the claim has to stand in for them), and when the lock is not attributable. The comparison basis stays the declared write set: the merge only relaxes an overlap the write set already found, so the gate does not start reacting to other open PRs.
+
+Bats coverage:
+
+- a disjoint edit to a claimed file merges clean and passes with a WARN;
+- an overlapping hunk in the same file stays red;
+- a claim whose branch is absent from origin stays red.
+
+Replayed on #2313, the gate gives three WARNs and no red.
+
+Separately, `lock-claim.sh` should drop write-set entries under `.claude/worktrees/<id>/`. `shutdown-cancel-all-pane-syncs` lists every path twice, once with that prefix, and those entries can never match a repo path.
+
+  Resolution (2026-12-22): fixed by the layer's #47: an overlap that merges cleanly is a warning. Effective with the agent-layer bump.
+
 - 2026-10-06 · orchestrator · [test] · P3 — Field-catalog race tests never run under TSan, and the failure handler's lock re-checks have no injection seam
 
   `tests/Core/AppControllerFieldCatalog.posix.test.cpp` drives the real `AppController` catalog paths
@@ -186,6 +409,112 @@ Re-scoped 2026-10-04 (backlog-sweep-2026-10): the aggregate workflow 'All checks
 The escape this entry predicted happened three times in five minutes, through a direct `gh pr merge N --squash` that does not arm auto-merge and so is outside the arm guard. #2380 (00:17:34Z), #2368 (00:21:56Z) and #2371 (00:22:37Z) merged with `All checks green (block-on-any-red)` red and `CR findings (0 actionable)` pending or failed. There was no override label and no merge-snapshot row. GitHub allowed each because all 22 required contexts were green.
 
 A required aggregate refuses all three: it was red on each head before its merge. Applied the same day with the maintainer's OK: `setup-branch-protection.sh` re-run on a green develop tip (`158060025`), the live list confirmed at 23 contexts, and the config edit in #2387. Ledger: `postmortems.md` 2026-11-03 "#2380, #2368, #2371".
+# Plan-lock release-on-close keys only on a `lock-slug:` PR-body line, so a merged PR that omits it orphans its lock and forces an override on the next PR
+
+- **Category**: tooling
+- **Priority**: P2
+- **Date**: 2026-10-04
+- **Observed on**:
+  - PR #2286 orphaned lock `crash-retire-terminate-prefs-enddisabled` when it merged 2026-10-04T01:59:46Z.
+  - PR #2280 then merged at 04:47:49Z with `Plan-lock gate` red under `plan-lock-out-of-band`. The orphan was one of the two overlaps that label waived.
+  - PR #2164 is a second instance. It merged 2026-09-13T21:24:01Z with no `lock-slug:` line and orphaned `gate-selftest-msys-execbit`, which is still on origin on 2026-10-04 with stale-lock Issue #2215 open. See [`2026-10-04-stale-plan-lock-red-overridden-instead-of-rerun.md`](tooling/2026-10-04-stale-plan-lock-red-overridden-instead-of-rerun.md).
+- **Status**: open
+
+## What happened
+
+`.github/workflows/lock-cleanup.yml` deletes `refs/locks/<slug>` on PR close only when the PR body contains a `lock-slug: <slug>` line. Otherwise it is a no-op, by design (header, `:3-10`). #2286's body had no such line. Its close-time run (`Release refs/locks/<slug> on PR close`, 01:59:52Z) logged `No 'lock-slug: <slug>' line found in PR body; no release.`
+
+The lock stayed held by `fix/retire-pane-terminate-and-prefs-enddisabled`, a branch that had already merged and been deleted. Its write set included `tests/ui/tracker_first_run_setup.test.cpp`, the test #2286 added. That test was red on `develop`. The fix landed in #2280 (`f12f4bc2`, 03:25:40Z), and #2280's next `Plan-lock gate` run (03:29:58Z) failed on the orphan:
+
+```text
+plan-lock-gate: 'tests/ui/tracker_first_run_setup.test.cpp' overlaps the write set of plan-lock
+'crash-retire-terminate-prefs-enddisabled', held by a different branch.
+```
+
+The only way through was the whole-gate `plan-lock-out-of-band` label (applied 03:29:33Z). That label also waived a second, unrelated overlap on the same run. `tests/CMakeLists.txt` was in the write set of the live lock `sanitizer-nightly-run-tests`, and no disposition mentioned it. See the follow-up on [`2026-09-12-plan-lock-out-of-band-waives-the-whole-gate-with-no-disposition-trail.md`](process/2026-09-12-plan-lock-out-of-band-waives-the-whole-gate-with-no-disposition-trail.md).
+
+The `lock-slug:` line is required by prose only. [`ship-loops.md`](../../../agent-layer/docs/agent-rules/ship-loops.md) § Release wiring says the `open PR` step "MUST write a `lock-slug: <slug>` line". It also says that without it "the merged PR orphans its lock and Layers B/C false-block later overlapping PRs". This is that failure, and no gate stops a PR from opening, or merging, without the line. The only backstop is `lock-staleness-sweep.sh`, which has a 14-day cutoff and opens an Issue. It does not delete anything.
+
+## Why it matters
+
+An orphaned lock is a false gate. It blocks the PR that touches the file next, which is usually the one fixing a problem the lock's own PR shipped. That PR's only exit is a hatch that clears every overlap at once (#2160's open entry). So each orphan lowers the cost of waiving the gate, including for overlaps that are real.
+
+The data needed to release the lock correctly is already in the lock itself. Every `refs/locks/<slug>` commit carries a `claim.json` with a `branch` field (`lock-claim.sh`, `LOCK_BRANCH`). The cleanup workflow ignores it.
+
+## Concrete next action
+
+1. **Release by branch match as well as by body line.** In `lock-cleanup.yml`, after the existing `lock-slug:` step, add a fallback step that runs on every close:
+   - enumerate `GET repos/{repo}/git/matching-refs/locks/`;
+   - read each ref's `claim.json` (`GET repos/{repo}/contents/claim.json?ref=<ref sha>`);
+   - delete every lock whose `branch` equals `github.event.pull_request.head.ref`.
+
+   Guards:
+   - only when `pull_request.head.repo.full_name == github.repository` (a fork's branch name can collide);
+   - never when the body carries `holds-lock:` (stacked intermediates must keep the shared lock);
+   - a lock whose `branch` is `develop` or `main` is never matched. No PR head is an integration branch, and those locks are the edit-hook shims a worktree session has to claim under `develop`, because `.claude/hooks/guard-plan-lock.sh` takes the branch from the main checkout.
+2. **Make the missing line visible before merge.** In `check-pr-intent.sh` and the `Intent section` job, WARN (not fail) when a live lock's `branch` equals the PR head and the body has no `lock-slug:` or `holds-lock:` line. Action (1) makes this cosmetic for the release, but the line remains the documented contract.
+
+**Enumerator + replay**: the enumerator is `refs/locks/*` on origin, matched on `claim.json` `.branch` against the closed PR's `head.ref`.
+
+- **#2286 closes (01:59:46Z).** Its head ref is `fix/retire-pane-terminate-and-prefs-enddisabled`. Lock `crash-retire-terminate-prefs-enddisabled` is held by that branch (#2280's 03:22:20Z comment names it). So action (1) deletes the lock at about 01:59:52Z, in the same run that logged the no-op.
+- **#2280's 03:29Z `Plan-lock gate` run** then flags only `tests/CMakeLists.txt` against `sanitizer-nightly-run-tests`.
+
+The bats companion lives in `tests/bats/` (or the lock primitives suite). Given a sandbox remote with two locks, branches `feat/x` and `feat/y`, closing a no-`lock-slug:` PR whose head is `feat/x` deletes only `feat/x`'s lock. Adding `holds-lock:` to the body deletes neither.
+
+Triggered-follow-up: when=pr-count:base=develop;since=2026-10-04;n=20; action=check whether lock-cleanup.yml releases by claim.json branch, and count locks held by a branch whose PR is already closed; baseline=1 orphan (crash-retire-terminate-prefs-enddisabled, #2286) that forced a plan-lock-out-of-band override on #2280, 2026-10-04; fired=2026-10-05 (lock-cleanup.yml now releases by claim.json branch — lock-release-on-close.sh)
+
+Follow-up check (2026-10-25): `lock-cleanup.yml` releases by the `claim.json` branch (`lock-release-on-close.sh`), and no lock is held by a branch whose PR is closed. One lock is orphaned another way: `bucket-e-grid-tests-ci` (claimed 2026-10-16 by `fix/bucket-e-gridsearch-gridpanes-ci`) names a branch that was deleted without a PR ever being opened, so no `pull_request: closed` event can release it. It blocked a `.gitignore` push (alexandrosk0/Smatchet#2367 dropped that line). `lock-staleness.yml` flags it as an Issue once it is 14 days old (2026-10-30); the lock owner decides rescue, abandon or extend. A branch-deleted release path (`on: delete`) would close the gap sooner.
+
+Re-scoped 2026-10-04 (backlog-sweep-2026-10): action 1 landed (backlog-sweep PR #2296: lock-cleanup.yml runs agent-layer/agents/scripts/core/lock-release-on-close.sh --branch, releasing every lock whose claim.json branch is the closed PR's head; skips forks, protected branches and holds-lock: bodies). Remaining: action 2, a pre-merge WARN in check-pr-intent.sh / the Intent section job when a live lock's branch equals the PR head and the body has no lock-slug:/holds-lock: line — now only a contract nudge, since action 1 releases such locks at close.
+
+  Resolution (2026-12-22): fixed by the layer's #47: a lock whose branch is gone no longer blocks, and a PR that closes without its `lock-slug:` line gets a warning.
+
+# Plan-lock edit hook resolves every worktree session against the main tree's branch
+
+- **Category**: tooling
+- **Priority**: P1
+- **Date**: 2026-10-04
+- **Observed on**: the shutdown-cancel-all-pane-syncs branch, writing `.review-findings.json` in
+  the worktree `.claude/worktrees/pensive-stonebraker-d3db80`
+- **Status**: open
+
+## What happened
+
+`.claude/hooks/guard-plan-lock.sh` (the PreToolUse `Write`/`Edit` guard) takes its project root
+from `CLAUDE_PROJECT_DIR`. For a session running in a worktree under `.claude/worktrees/<id>/`, that
+variable is the main tree (`C:/Dev/Smatchet`, on `develop`). The hook therefore:
+
+- reads `mybr` as `develop` instead of the worktree's branch, and
+- computes the path as `.claude/worktrees/<id>/<file>` instead of `<file>`.
+
+It allows a write only when a lock whose `branch` equals `mybr` covers `rel`, so a worktree session
+can never satisfy it. Even after `lock-claim.sh` claimed `refs/locks/shutdown-cancel-all-pane-syncs`
+for the worktree's branch with both path forms in the write set, the `Write` was refused, naming
+branch `develop`. The read-only code-review agent hit the same refusal on the same file, so review
+step 7 (`agents/core/code-review.md`) could not complete. The artifact was finally written with a
+Bash heredoc, which this hook does not guard.
+
+A related quirk: `lock-release.sh` deletes the ref with a push, and the pre-push plan-lock check
+judges the current branch's diff against the very lock being released, so releasing a stale lock
+that overlaps your diff needs `SMATCHET_ALLOW_UNLOCKED_PUSH=1`.
+
+## Why it matters
+
+The worktree-per-session rule (AGENTS.md § Concurrent sessions) is the sanctioned way to work, and
+in it this guard cannot be satisfied by doing the right thing (claiming a lock). It can only be
+routed around, which teaches agents to bypass it and leaves the guard protecting nothing. It also
+blocks gitignored review artifacts (`.review-findings.json`, `.review-ack`) that no other session
+can collide on.
+
+## Concrete next action
+
+In `guard-plan-lock.sh`, resolve the root from the edited file's own worktree
+(`git -C "$(dirname "$FP")" rev-parse --show-toplevel`), not `CLAUDE_PROJECT_DIR`, and take `mybr`
+from that same worktree. Exempt gitignored paths (`git check-ignore -q`). Add a bats case: a
+worktree on branch B holding a lock for path P may write P. In `lock-release.sh`, skip the pre-push
+collision stage for a pure `refs/locks/*` delete.
+
+  Resolution (2026-12-22): fixed. The hook resolves the edited file's own worktree and branch and skips gitignored paths, with cases in the layer's `guard_plan_lock.bats`.
 
 - 2026-10-03 · deviation renewal (markers expiring 2026-12-31) · [debt] · P3 — the HTML and ADF Markdown engines each keep their own copy of the image-span and text-skip logic
 
@@ -257,6 +586,47 @@ Resolution: applied 2026-10-06 (backlog-sweep-2026-10, PR #2296) — header-only
 Status: applied (2026-10-06; was: open)
 Last-reviewed: 2026-10-06
 
+# `applied.md` rotation: the head duplicates its partitions, and per-entry blocks rotate under the wrong month
+
+- **Category**: tooling
+- **Priority**: P2
+- **Date**: 2026-10-03
+- **Observed on**: archiving the include-prologue tooling entry with
+  `agent-layer/agents/scripts/core/archive-backlog-entry.sh` (the `dup_audit.py` prologue-filter PR)
+- **Status**: open
+
+## What happened
+
+`archive-backlog-entry.sh` runs `rotate-applied-md.sh` after every append. On 2026-10-03 that
+rotation turned a one-entry archival into a diff of about +3,600 / −6,300 lines across six files.
+The diff looks like lost content but is not, for two reasons.
+
+**The head duplicates its partitions.** `docs/self-improvement/categories/applied.md` still holds
+248 of its 249 entries dated 2026-05 and all 268 dated 2026-06, and every one of them is already
+present verbatim in `applied-2026-05.md` / `applied-2026-06.md`. The rotation's duplicate-drop
+removes them from the head, which accounts for the line drop. Some earlier rotation wrote the
+partitions without trimming the head, or a merge put the entries back.
+
+**Per-entry blocks rotate under the wrong month.** The script splits entries with
+`entry_re = ^- (\d{4})-(\d{2})-\d{2} `, which matches only the old monolith format. An entry
+archived from a per-entry file starts with `# <title>` and carries its date as
+`- **Date**: YYYY-MM-DD`, so it is glued onto the dated block above it and rotates with that one.
+9 such blocks were in the head that day. The entry being archived, dated 2026-08-16, landed in
+`applied-2026-07.md`.
+
+A smaller follow-on: `archive-backlog-entry.sh` repoints inbound links at `applied.md`, and the
+rotation then moves the entry into a partition. The link still resolves, but to a file that no
+longer holds the entry.
+
+## Why it matters
+
+Every archival now drags a multi-thousand-line diff of unrelated history into whatever PR it lands
+in. That burns review quota and makes a real loss impossible to spot by eye. The month partitions
+are also unreliable to search, because per-entry blocks sit under whichever month preceded them.
+
+The prologue-filter PR worked around it by archiving with a copy of the script outside
+`agent-layer/agents/scripts/core/`: `ROTATE` is resolved next to the script, so the copy skips rotation. It
+then ran `test-markdown-links.sh --all` itself.
 - 2026-10-03 · deviation renewal (markers expiring 2026-12-31) · [debt] · P3 — Jira and Plane collect streamed batches with the same three lambdas
 
 Details:

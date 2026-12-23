@@ -55,7 +55,7 @@ None — override legitimate (user-approved, recorded on the PR, and the replaye
 None — not agent-reviewable (lock ownership is not something a code reviewer scores, and no defect is known to have shipped).
 
 ### Filed as
-- [`categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md`](categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md) (existing, P2; **Observed on** updated)
+- [`categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md`](categories/applied-2026-10.md) (existing, P2; **Observed on** updated)
 
 ## 2026-12-11 · PR #2642, #2659, #2693, #2695 · override: `cr-out-of-band` on all four (with a `cr-disposition:` label); red check: `Plan-lock gate` on #2695, overridden by `plan-lock-out-of-band`
 
@@ -92,7 +92,7 @@ None. Review availability and lock ownership are not something a code reviewer s
 
 ### Filed as
 - [`categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md`](categories/applied-2026-08.md) (existing, P1; **Observed on** updated)
-- [`categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md`](categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md) (existing, P2; **Observed on** updated)
+- [`categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md`](categories/applied-2026-10.md) (existing, P2; **Observed on** updated)
 - [`categories/tooling/2026-11-29-postmortem-owed-drops-a-waiver-that-greened-its-own-gate.md`](categories/applied.md) (existing, P2; **Observed on** updated)
 
 ## 2026-12-08 · PR #2631, #2640, #2655, #2657, #2672, #2674, #2675 · override: `cr-out-of-band` on all seven (with a `cr-disposition:` label); red check: `CodeRabbit` on #2631, #2640, #2655, #2674
@@ -155,7 +155,7 @@ None — override legitimate (user-approved, recorded on the PR, and the replaye
 None. Lock ownership is not something a code reviewer scores, and no defect is known to have shipped.
 
 ### Filed as
-- [`categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md`](categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md) (existing, P2; **Observed on** updated)
+- [`categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md`](categories/applied-2026-10.md) (existing, P2; **Observed on** updated)
 - [`categories/tooling/2026-11-29-postmortem-owed-drops-a-waiver-that-greened-its-own-gate.md`](categories/applied.md) (existing, P2; **Observed on** updated)
 
 ## 2026-12-05 · PR #2569, #2575, #2576, #2578, #2581, #2582, #2583, #2584, #2586, #2587, #2588, #2593, #2594, #2599, #2610, #2612, #2613, #2616, #2618, #2619, #2621 · override: `cr-out-of-band` on all twenty-one (with `cr-disposition:cr-auto-review-disabled`), plus `bugbot-out-of-band` on seven and `tests-out-of-band` on #2569
@@ -360,7 +360,7 @@ Provenance: merge metadata, labels and PR bodies were read from the GitHub API o
 None. Lock ownership and a recorded test-delta waiver are not something a code reviewer scores, and no defect is known to have shipped.
 
 ### Filed as
-- [`categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md`](categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md) (existing, P2; **Observed on** updated)
+- [`categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md`](categories/applied-2026-10.md) (existing, P2; **Observed on** updated)
 - [`categories/tooling/2026-11-28-lock-claim-does-not-name-open-prs-editing-the-claimed-files.md`](categories/applied.md) (new, P3)
 - [`categories/test/2026-11-28-transitions-prune-hook-has-no-call-site-test.md`](categories/applied.md) (new, P3)
 
@@ -797,7 +797,7 @@ Provenance: the gate verdicts come from the CI job logs above. The merge-tree re
 ### Preventing gate
 None — the override was legitimate for all four crossings. Each has a per-slug disposition and the user's OK, and the holder sequenced and resolved the one real conflict.
 
-The class gate for the two merge-clean crossings is already filed: [`categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md`](categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md), which settles a pushed lock's overlap with `git merge-tree`.
+The class gate for the two merge-clean crossings is already filed: [`categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md`](categories/applied-2026-10.md), which settles a pushed lock's overlap with `git merge-tree`.
 - Replayed here, it WARNs on both. #2433 would have needed no override at all.
 - #2430 would still have been red on `input-ux-wave1-palette`, which is correct.
 - That brings the overrides it would have removed to six.
@@ -810,7 +810,7 @@ The CodeRabbit waivers belong to the existing P1 entry's class, and the three PR
 None — not agent-reviewable. These are lock-granularity and review-availability gate decisions, and no defect is known to have shipped on the overlaps.
 
 ### Filed as
-- [`categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md`](categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md) (existing, P2; **Observed on** updated)
+- [`categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md`](categories/applied-2026-10.md) (existing, P2; **Observed on** updated)
 - [`categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md`](categories/applied-2026-08.md) (existing, P1; **Observed on** updated)
 
 ## 2026-11-13 · PR #2410 · override: `cr-out-of-band` + `cr-disposition:cr-auto-review-disabled` after CodeRabbit reviewed the last code commit and only develop merge-ins followed
@@ -1095,7 +1095,7 @@ The `tests-out-of-band` labels were not load-bearing. `scripts/dev/coverage-delt
 ### Preventing gate
 None — override legitimate. Each crossing is a disjoint-hunk overlap, recorded per slug in the PR body, and the merge is clean when replayed.
 
-The class gate is already filed, [`categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md`](categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md): settle a pushed lock's overlap with `git merge-tree`, not by path. Replayed on these three, it reports WARNs and no red, because every holder's branch was on origin. With #2313 and #2372 that makes five overrides it would have removed.
+The class gate is already filed, [`categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md`](categories/applied-2026-10.md): settle a pushed lock's overlap with `git merge-tree`, not by path. Replayed on these three, it reports WARNs and no red, because every holder's branch was on origin. With #2313 and #2372 that makes five overrides it would have removed.
 
 These three are added to that entry's **Observed on** list. Its priority (P2) is left for the next triage.
 
@@ -1103,7 +1103,7 @@ These three are added to that entry's **Observed on** list. Its priority (P2) is
 None — not agent-reviewable. These are lock-granularity gate decisions, and the code on the overlaps holds no defect.
 
 ### Filed as
-[`categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md`](categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md) (existing, P2; **Observed on** updated)
+[`categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md`](categories/applied-2026-10.md) (existing, P2; **Observed on** updated)
 
 ## 2026-11-03 · PR #2380, #2368, #2371 · direct merges past a red `All checks green (block-on-any-red)` and a never-green `CR findings (0 actionable)`, because neither is a required context
 
@@ -1196,13 +1196,13 @@ Both statements below are true at once:
 This is the path-only overlap class from the 2026-10-06 #2313 entry, its fifth occurrence.
 
 ### Preventing gate
-None — override legitimate (maintainer-approved, holder-agreed, disposition recorded in the PR body). The class's gate is already filed: [`categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md`](categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md) (settle a pushed lock's overlap by `git merge-tree`, not by path). This entry is one more data point for it.
+None — override legitimate (maintainer-approved, holder-agreed, disposition recorded in the PR body). The class's gate is already filed: [`categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md`](categories/applied-2026-10.md) (settle a pushed lock's overlap by `git merge-tree`, not by path). This entry is one more data point for it.
 
 ### Eval case
 None — not agent-reviewable (a lock-granularity gate decision, not a code defect).
 
 ### Filed as
-[`categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md`](categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md) (existing, P2)
+[`categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md`](categories/applied-2026-10.md) (existing, P2)
 
 ## 2026-10-06 · PR #2313 · override: `plan-lock-out-of-band` over a live lock whose three overlapping files merged clean in disjoint hunks
 
@@ -1249,7 +1249,7 @@ Replayed on #2313, the gate reports three WARNs and no red, and no override is n
 none — not agent-reviewable. The gap is in the lock gate's path-only comparison. #2313's diff is a set of offline-first debt fixes with no defect a review agent would score for this.
 
 ### Filed as
-[`categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md`](categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md) (P2)
+[`categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md`](categories/applied-2026-10.md) (P2)
 
 ## 2026-10-05 · PR #2309 · override: `plan-lock-out-of-band` over a live lock whose only overlap was the generated `docs/plans/INDEX.md`
 
@@ -1336,7 +1336,7 @@ none — not agent-reviewable. The gap is in the gate's own lifecycle: a time- a
 
 ### Filed as
 - [`categories/tooling/2026-10-04-stale-plan-lock-red-overridden-instead-of-rerun.md`](categories/tooling/2026-10-04-stale-plan-lock-red-overridden-instead-of-rerun.md) (P2 — merge-time re-evaluation; also records the live orphan `gate-selftest-msys-execbit` / Issue #2215 for operator release)
-- [`categories/tooling/2026-10-04-lock-release-on-close-keys-only-on-a-body-line.md`](categories/tooling/2026-10-04-lock-release-on-close-keys-only-on-a-body-line.md) (#2164 added as a second orphan instance)
+- [`categories/tooling/2026-10-04-lock-release-on-close-keys-only-on-a-body-line.md`](categories/applied-2026-10.md) (#2164 added as a second orphan instance)
 - [`categories/process/2026-09-12-plan-lock-out-of-band-waives-the-whole-gate-with-no-disposition-trail.md`](categories/applied-2026-09.md) § Follow-up measurement — 2026-10-04
 
 ## 2026-10-04 · PR #2280 · override: `plan-lock-out-of-band` over a lock orphaned by a merged PR — and the same label silently waived a second, undispositioned overlap
@@ -1378,7 +1378,7 @@ COMPANION — tighten the still-open #2160 gate: the `plan-lock-disposition:` tr
 none — not agent-reviewable. It is a plan-lock lifecycle and merge-gate label-contract gap in CI wiring. #2280's diff was correct, and no defect in it is something a review agent would score.
 
 ### Filed as
-- [`categories/tooling/2026-10-04-lock-release-on-close-keys-only-on-a-body-line.md`](categories/tooling/2026-10-04-lock-release-on-close-keys-only-on-a-body-line.md) (P2 — branch-matched release on close)
+- [`categories/tooling/2026-10-04-lock-release-on-close-keys-only-on-a-body-line.md`](categories/applied-2026-10.md) (P2 — branch-matched release on close)
 - [`categories/process/2026-09-12-plan-lock-out-of-band-waives-the-whole-gate-with-no-disposition-trail.md`](categories/applied-2026-09.md) § Follow-up measurement — 2026-10-04 (per-slug disposition; #2213 recorded; follow-up stamped `fired=2026-10-04`)
 
 ## 2026-10-04 · PR #2286 · merged past a red `Bucket-E UI tests (Mesa headless GL)` via native auto-merge armed by a harness tool, and the escape detector reported the window clean
@@ -1711,7 +1711,7 @@ about `gh`'s `@` expansion, so a reviewer who checks the flag semantics catches
 both the false comment and the fix.
 
 ### Filed as
-This entry + [`tooling/2026-08-18-merge-gate-argv-exceeds-windows-exec-cap.md`](categories/tooling/2026-08-18-merge-gate-argv-exceeds-windows-exec-cap.md)
+This entry + [`tooling/2026-08-18-merge-gate-argv-exceeds-windows-exec-cap.md`](categories/applied-2026-08.md)
 (the missing Windows lane for shared shell tooling).
 
 ## 2026-08-07 · PR #1962 · Merged past a CodeRabbit review that never happened (`cr-out-of-band` + `cr-disposition:cr-rate-limited`), and the escape detector reported the window clean
@@ -4141,5 +4141,5 @@ Prerequisite for both: regenerating the seven stale goldens, which is approval-g
 `docs/agent-rules/golden-image-approval.md`.
 
 ### Filed as
-This entry + [`tooling/2026-08-06-bucket-c-golden-mask-hides-stale-goldens.md`](categories/tooling/2026-08-06-bucket-c-golden-mask-hides-stale-goldens.md)
+This entry + [`tooling/2026-08-06-bucket-c-golden-mask-hides-stale-goldens.md`](categories/applied-2026-08.md)
 (the report-don't-discard gate) + PR #1962 (the determinism work the instance ratchet rests on).
