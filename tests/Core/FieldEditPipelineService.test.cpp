@@ -739,3 +739,39 @@ TEST_CASE("QueueUnsentFieldEdits with nothing unsent queues nothing") {
     CHECK(summary.NotQueued == 0);
     CHECK(rig.fieldDeps.Enqueued.empty());
 }
+
+TEST_CASE("UseWriteAsConflictBase compares with the written value, drops the older rich base and keeps the order") {
+    FieldEditCommitRequest req;
+    req.OriginalValue = "shown";
+    req.OriginalRichValue = "{\"type\":\"doc\"}";
+    UseWriteAsConflictBase(req, "written");
+    CHECK(req.OriginalValue == "written");
+    CHECK(req.OriginalRichValue.empty());
+    CHECK(req.HasOriginalValue);
+    CHECK(req.QueueBehindPending);
+}
+
+TEST_CASE("FieldEditPipelineService::CommitOrQueue keeps a write that takes an edit back behind the queued edit" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    rig.editMetaDeps.Fake()->SetDefaultIssueEditMetaSuccess({{"status", true}});
+    REQUIRE(rig.svc.CommitOrQueue(MakeStatusCommit(kOffline)).Kind == FieldEditCommitKind::QueuedOffline);
+
+    FieldEditCommitRequest back = MakeStatusCommit(kOnline);
+    back.QueueBehindPending = true;
+
+    SUBCASE("the cell is still queued: queued after it, so replay ends at the newer value") {
+        const FieldEditCommitOutcome o = rig.svc.CommitOrQueue(back);
+        CHECK(o.Kind == FieldEditCommitKind::QueuedOffline);
+        CHECK_FALSE(o.QueuedAfterTransportFailure);
+        CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 0);
+        CHECK(rig.fieldDeps.Enqueued.size() == 2);
+    }
+    SUBCASE("another cell of the issue is queued: this one is sent now") {
+        rig.fieldDeps.Enqueued.front().FieldId = "summary";
+        const FieldEditCommitOutcome o = rig.svc.CommitOrQueue(back);
+        CHECK(o.Kind == FieldEditCommitKind::SavedOnline);
+        CHECK(rig.fieldDeps.Enqueued.size() == 1);
+    }
+}

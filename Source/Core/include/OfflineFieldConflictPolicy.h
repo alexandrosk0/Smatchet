@@ -10,6 +10,8 @@
 // ids, ADF) and plays no part in the detection decision; it is shown in the resolve
 // modal for the user's benefit only.
 
+#include "Sync/RemoteVersionPure.h"
+
 #include <cstddef>
 #include <string>
 
@@ -62,6 +64,12 @@ inline bool ServerMovedFromBase(const std::string& base, const std::string& thei
     return baseTrimmed != TrimWhitespace(theirs);
 }
 
+/// True when two scalar values are the same value: equal once trimmed, or two date-time stamps of one instant
+/// (a tracker may return the stamp we wrote in another zone, which is not a change).
+inline bool SameFieldValue(const std::string& a, const std::string& b) {
+    return smatchet::sync::IsSameRemoteVersion(TrimWhitespace(a), TrimWhitespace(b));
+}
+
 /// Presence-aware scalar move detection (ADR-0016). When `hasBase` is true the base was CAPTURED
 /// — even a blank base is a real reference, so a server value that differs from it (including
 /// blank→non-blank) is a move worth asking about. When `hasBase` is false there is no reference
@@ -72,7 +80,7 @@ inline bool ServerMovedFromCapturedBase(bool hasBase, const std::string& base, c
     if (!hasBase) {
         return false;
     }
-    return TrimWhitespace(base) != TrimWhitespace(theirs);
+    return !SameFieldValue(base, theirs);
 }
 
 } // namespace OfflineFieldConflictPolicy

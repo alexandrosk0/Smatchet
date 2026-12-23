@@ -48,9 +48,9 @@ void SmatchetToastManager::PushOpensCenter(const std::string& title, const std::
 
 std::uint64_t SmatchetToastManager::PushUndoable(const std::string& title, const std::string& message, int durationMs,
                                                  std::function<void()> undo, std::function<void()> commit,
-                                                 bool opensCenter) {
+                                                 bool opensCenter, ToastType type, ToastRowAction rowAction) {
     const std::uint64_t undoId = m_undo.Add(std::move(undo), std::move(commit));
-    PushImpl(title, message, ToastType::Success, durationMs, ToastRowAction(), false, undoId, opensCenter);
+    PushImpl(title, message, type, durationMs, std::move(rowAction), false, undoId, opensCenter);
     return undoId;
 }
 
