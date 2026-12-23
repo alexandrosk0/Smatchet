@@ -120,10 +120,9 @@ run_capture "Capture A: skipSwitch=true (baseline)" "theme-switch-roundtrip" \
     "$PORT_FRESH" "$FRESH" "--skipSwitch=true"
 
 # Capture B: skipSwitch=false (default) => SmatchetDark -> NortonCommander
-# -> SmatchetDark. The scenario leaves the theme on SmatchetDark before the
-# screenshot fires (see ThemeSwitchRoundtripScenario.cpp OnFinish —
-# DELIBERATELY does not restore savedTheme_ so the screenshot captures the
-# post-round-trip state).
+# -> SmatchetDark. The scenario holds SmatchetDark through the captured frame and
+# puts the user's theme back one frame later (ThemeSwitchRoundtripScenario.cpp
+# OnFinish), so the screenshot shows the post-round-trip state.
 run_capture "Capture B: round-trip (full switch)" "theme-switch-roundtrip" \
     "$PORT_RT" "$RT"
 

@@ -22,18 +22,16 @@
 # Env overrides:
 #   SMATCHET_EXE         path to Smatchet.exe (default build/ninja-iter-msvc/...)
 #   SMATCHET_TEST_PORT   MCP port for --spawn (default random in [40000, 60000))
+#   SMATCHET_PROBE_TIMEOUT_SECS  feature-probe timeout (default 60)
 #
 # Exit codes:
 #   0 — both variants passed and ran as asked (or SKIP — no exe / feature off)
-#   1 — a variant reported passed=false, ran the other variant, or failed to
-#       dispatch / parse
+#   1 — a variant reported passed=false, ran the other variant, failed to
+#       dispatch / parse or ran past its timeout, or the feature probe got no answer
 
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
-
-# shellcheck source=scripts/dev/lib/ui-test-driver.sh
-. scripts/dev/lib/ui-test-driver.sh
 
 EXE="${SMATCHET_EXE:-build/ninja-iter-msvc/Smatchet.exe}"
 TEST_PORT="${SMATCHET_TEST_PORT:-$((40000 + RANDOM % 20000))}"
@@ -43,19 +41,28 @@ if [ ! -x "$EXE" ] && [ ! -f "$EXE" ]; then
     exit 0
 fi
 
-# Probe the build for SMATCHET_WITH_WHISPER. `whisper.status` is registered
-# only when the plugin is compiled in; on the OFF build the command list
-# excludes it and Dispatch returns NotFound. We use the cheap commands.list
-# query so this works without the scenario.
-SMATCHET_TEST_PORT="$TEST_PORT" ui_test_capture_or_fail "${UI_TEST_TIMEOUT:-240}" "$EXE" cmd commands.list --spawn || exit 1
-PROBE_OUTPUT="$UI_TEST_OUTPUT"
-if ! grep -q '"whisper.status"' <<<"$PROBE_OUTPUT"; then
+# shellcheck source=scripts/dev/lib/ui-test-driver.sh
+. scripts/dev/lib/ui-test-driver.sh
+# A throwaway profile: the developer's own one is shared with other running
+# instances, whose instance.json token makes the spawn handshake fail (HTTP 401).
+ui_test_isolate_home --seed
+export SMATCHET_TEST_PORT="$TEST_PORT"
+# Keep stderr out of the captured stdout: the JSON envelope is one long line, and
+# "[spawn] ..." lines interleaved into it break the per-line parse below.
+SPAWN_ERR="$UI_TEST_HOME/spawn-stderr.log"
+UI_TEST_STDERR_FILE="$SPAWN_ERR"
+
+# whisper.status is registered only when the plugin is compiled in.
+PROBE_RC=0
+ui_test_probe "${SMATCHET_PROBE_TIMEOUT_SECS:-60}" '"whisper.status"' "$EXE" cmd commands.list --spawn || PROBE_RC=$?
+if [ "$PROBE_RC" -eq 1 ]; then
     echo "[whisper-roundtrip] SKIP: whisper.status not registered in this exe (SMATCHET_WITH_WHISPER=OFF)."
     exit 0
+elif [ "$PROBE_RC" -ne 0 ]; then
+    echo "[whisper-roundtrip] FAIL: could not ask $EXE what it supports (commands.list)"
+    echo "Passed: 0  Failed: 1"
+    exit 1
 fi
-
-SPAWN_ERR=$(mktemp)
-trap 'rm -f "$SPAWN_ERR"' EXIT
 
 # resolve-py.sh is agent-layer content:
 # the agent-layer/ mount once it holds the layer's project-config.sh (plan
@@ -81,15 +88,8 @@ run_variant() {
     echo "[whisper-roundtrip] Running whisper-dictation-roundtrip ($label) via $EXE ..."
     # scenario.run is marked Destructive in the registry (it can mutate persistent
     # UI state for some scenarios), so the CLI envelope demands an explicit --yes.
-    # Keep stderr OUT of the result: the JSON envelope is a single ~8KB stdout line
-    # (beyond the pipe's atomic-write size), so with 2>&1 the spawn helper's
-    # "[spawn] ..." stderr lines interleave MID-LINE into the JSON and the
-    # per-line json.loads parse below fails. Capture stderr to a side file and
-    # replay it for the log after the envelope.
-    local result
-    SMATCHET_TEST_PORT="$TEST_PORT" UI_TEST_STDERR_FILE="$SPAWN_ERR" \
-        ui_test_capture_or_fail "${UI_TEST_TIMEOUT:-240}" "$EXE" cmd scenario.run --name=whisper-dictation-roundtrip "$@" --yes --spawn || exit 1
-    result="$UI_TEST_OUTPUT"
+    ui_test_capture 180 "$EXE" cmd scenario.run --name=whisper-dictation-roundtrip "$@" --yes --spawn
+    local result="$UI_TEST_OUTPUT"
 
     # Pretty-print for the test log. The result envelope is the last JSON object
     # in stdout; we accept either pretty or one-line shape.
@@ -97,6 +97,10 @@ run_variant() {
     if [ -s "$SPAWN_ERR" ]; then
         echo "[whisper-roundtrip] --- spawn stderr ---"
         tail -50 "$SPAWN_ERR"
+    fi
+    if ui_test_timed_out; then
+        echo "[whisper-roundtrip] FAIL: the $label variant ran past its 180 s limit and was killed" >&2
+        exit 1
     fi
 
     # Extract `data.passed` using a portable POSIX-ish path: prefer python's json

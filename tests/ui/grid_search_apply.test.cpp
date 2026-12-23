@@ -53,6 +53,7 @@
 #include "SmatchetUiSession.h"      // UiDrawSession, focusedPane(), cfg
 #include "Tracker/TrackerFieldValueParseExplain.h"
 #include "Ui/SmatchetInlineError.h" // InlineErrorTextForTests: the line under the box
+#include "two_tracker_panes.h"      // a GitHub pane beside the Jira one
 
 #include "imgui.h"
 #include "imgui_internal.h" // ImGuiWindow, FindWindowByName
@@ -304,8 +305,8 @@ std::vector<std::string> FocusedVisibleKeys() {
 
 // Replace the text of the (possibly still active) search box with `text`: select all, then type. An
 // active InputText keeps its own copy of the text, so zeroing gridSearchBuf behind it would not clear it.
-void ReplaceGridSearch(ImGuiTestContext* ctx, const char* text) {
-    ctx->SetRef(kPrimaryWindow);
+void ReplaceGridSearch(ImGuiTestContext* ctx, const char* text, const char* window = kPrimaryWindow) {
+    ctx->SetRef(window);
     ctx->ItemInput("##GridFilter");
     ctx->KeyCharsReplace(text);
     ctx->Yield();
@@ -819,6 +820,87 @@ void RegisterCloseMatchesHint(ImGuiTestEngine* engine) {
     };
 }
 
+// A GitHub pane says before Enter which part of a query its translator will ignore; the same text on a Jira pane has
+// nothing ignored. So the box validates against its own pane's tracker, not a fixed one.
+void RegisterGitHubPaneNamesIgnoredClauses(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSearch", "GitHubPane_NamesTheClausesItIgnores");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = PrepareGridSearch(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        using TrackerParseExplain::ParseMessageId;
+        const char* kQuery = "status = open OR labels = bug";
+        ReplaceGridSearch(ctx, kQuery);
+        ctx->Yield(5);
+        IM_CHECK_STR_EQ_NO_RET(g_ui.focusedPane().gridSearchBuf, kQuery);
+        IM_CHECK_NO_RET(g_ui.focusedPane().gridSearchTyped.Id != ParseMessageId::QueryClausesDropped);
+        ReplaceGridSearch(ctx, "");
+        g_ui.focusedPane().gridSearchBuf[0] = '\0';
+        ctx->KeyPress(ImGuiKey_Escape);
+
+        two_tracker::GitHubPane gitHub;
+        const bool open = gitHub.Open(ctx, *app);
+        IM_CHECK_NO_RET(open);
+        if (open) {
+            smatchet::ui::ResetInlineErrorForTests();
+            ReplaceGridSearch(ctx, kQuery, (std::string("//") + gitHub.WindowName()).c_str());
+            IM_CHECK_STR_EQ_NO_RET(g_ui.focusedPane().gridSearchBuf, kQuery);
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] {
+                const TrackerParseExplain::ParseMessage& typed = g_ui.focusedPane().gridSearchTyped;
+                return typed.Id == ParseMessageId::QueryClausesDropped &&
+                       smatchet::ui::InlineErrorTextForTests() == TrackerParseExplain::DescribeParseMessage(typed);
+            }));
+            ctx->KeyPress(ImGuiKey_Escape);
+        }
+        IM_CHECK_NO_RET(gitHub.Close(ctx, *app));
+        smatchet::ui::ResetInlineErrorForTests();
+    };
+}
+
+// On a GitHub pane Enter puts the query into that pane's view, and the empty box lists it as recent under GitHub's
+// own key: the Jira pane's box does not offer it.
+void RegisterGitHubPaneEnterAppliesAndRecents(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSearch", "GitHubPane_EnterAppliesAndEmptyBoxListsIt");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = PrepareGridSearch(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        const char* kQuery = "is:closed label:zqxrecent";
+        const auto recentOf = [app](const std::string& paneId) {
+            return smatchet::recents::SharedGet(smatchet::recents::MakeScopeKey(app->PaneCacheBackendKey(paneId),
+                                                                                smatchet::recents::kQueryScopeFieldId));
+        };
+        const std::string jiraPane = g_ui.focusedPaneId;
+        const std::string jiraQuery = g_ui.cfg.JqlQuery;
+        smatchet::recents::BeginSharedTestScope();
+        two_tracker::GitHubPane gitHub;
+        const bool open = gitHub.Open(ctx, *app);
+        IM_CHECK_NO_RET(open);
+        if (open) {
+            const std::string window = std::string("//") + gitHub.WindowName();
+            ReplaceGridSearch(ctx, kQuery, window.c_str());
+            ctx->KeyPress(ImGuiKey_Enter);
+            IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return g_ui.cfg.JqlQuery == kQuery; }));
+            IM_CHECK_STR_EQ_NO_RET(g_ui.cfg.TrackerType.c_str(), "GitHub");
+            const std::vector<std::string> recent = recentOf(gitHub.Id());
+            IM_CHECK_NO_RET(!recent.empty() && recent.front() == kQuery);
+            IM_CHECK_NO_RET(recentOf(jiraPane).empty());
+
+            ReplaceGridSearch(ctx, "", window.c_str());
+            IM_CHECK_NO_RET(YieldUntil(ctx, [&] {
+                const std::vector<QuerySuggestion>& rows = g_ui.gridSearchRecentsBuild.Items;
+                return GridSearchListShowing() && !rows.empty() && rows.front().Insert == kQuery;
+            }));
+            ctx->KeyPress(ImGuiKey_Escape);
+        }
+        IM_CHECK_NO_RET(gitHub.Close(ctx, *app));
+        smatchet::recents::EndSharedTestScope();
+        IM_CHECK_STR_EQ_NO_RET(g_ui.cfg.JqlQuery.c_str(), jiraQuery.c_str()); // the Jira view kept its query
+    };
+}
+
 // Stands in for AppController in the people search: which pane is focused, and the tracker layer's rule that only the
 // focused pane is searched. The worker reads what the UI thread writes, hence the lock.
 class FakePaneSearchApp {
@@ -960,6 +1042,8 @@ extern "C" void SmatchetRegisterGridSearchApplyTests(ImGuiTestEngine* engine) {
     RegisterCloseMatchesHint(engine);
     RegisterTabTakesHighlightedSuggestion(engine);
     RegisterCtrlTabOnHighlightedSuggestion(engine);
+    RegisterGitHubPaneNamesIgnoredClauses(engine);
+    RegisterGitHubPaneEnterAppliesAndRecents(engine);
     RegisterUserSearchLatchesItsPane(engine);
 }
 

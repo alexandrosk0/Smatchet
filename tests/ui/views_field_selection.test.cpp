@@ -14,9 +14,9 @@
 // dashboard uses, reachable here through a single g_ui flag. A fresh backend key (cfg.TrackerType
 // flip) bootstraps a non-empty default workspace so GetActiveView() is non-null.
 //
-// This covers the reseed/clear half of the lifecycle deterministically via g_ui. The toggle ->
-// Apply-persist -> switch -> switch-back round-trip additionally needs the "Apply & Sync" UI flow
-// (ViewState.UpdateActive) and is left as a residual (see the backlog entry).
+// This covers the reseed/clear half of the lifecycle deterministically via g_ui. The tick -> Apply & Sync ->
+// switch -> switch-back round trip is GridSpreadsheet/ViewsEditor_FieldTicksSurviveSwitch
+// (views_editor_header.test.cpp).
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 

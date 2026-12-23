@@ -7,12 +7,36 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 
 namespace smatchet {
 namespace cmd {
 
+UiTestSkip ClassifyUiTestSkip(const char* logText) {
+    const char* skip = (logText != nullptr) ? std::strstr(logText, "SKIP: ") : nullptr;
+    if (skip == nullptr) {
+        return UiTestSkip::None;
+    }
+    // Only the reason on the SKIP line itself counts, not text later in the log.
+    const char* const end = std::strchr(skip, '\n');
+    const char* const reason = std::strstr(skip, "headless software GL");
+    return (reason != nullptr && (end == nullptr || reason < end)) ? UiTestSkip::SoftwareGl : UiTestSkip::Unmet;
+}
+
+void UiTestSkipCounts::Add(UiTestSkip skip) {
+    if (skip == UiTestSkip::SoftwareGl) {
+        ++softwareGl;
+    } else if (skip == UiTestSkip::Unmet) {
+        ++unmet;
+    }
+}
+
+bool IsHollowUiTestRun(int tested, int passed, const UiTestSkipCounts& skips) {
+    return tested > 0 && passed == tested && skips.unmet > 0 && skips.Total() >= passed;
+}
+
 std::string FormatUiTestOutcome(int tested, int passed, const std::string& filter, bool queued,
-                                const std::vector<UiTestOutcomeRow>& failures) {
+                                const std::vector<UiTestOutcomeRow>& failures, int skipped) {
     std::string out;
     out.reserve(256);
 
@@ -40,8 +64,14 @@ std::string FormatUiTestOutcome(int tested, int passed, const std::string& filte
         out += "[ui_test] failure reported by counts but no Error-status test found\n";
     }
 
-    std::snprintf(line, sizeof(line), "[ui_test] Tests Result: %s (%d/%d passed)\n", (tested == passed) ? "OK" : "Errors",
-                  passed, tested);
+    if (skipped > 0) {
+        std::snprintf(line, sizeof(line), "[ui_test] skipped: %d of %d%s\n", skipped, tested,
+                      skipped <= passed ? " (counted as passed)" : "");
+        out += line;
+    }
+
+    std::snprintf(line, sizeof(line), "[ui_test] Tests Result: %s (%d/%d passed)\n",
+                  (tested == passed) ? "OK" : "Errors", passed, tested);
     out += line;
 
     return out;

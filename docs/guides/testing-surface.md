@@ -72,7 +72,7 @@ and each cost hours to re-derive:
   `Begin()` returns false and no body widget is drawn. Arming from the test coroutine is not enough —
   `ItemExists` / `ItemClick` / `ItemInfo` yield frames internally, and those run
   un-armed. Re-arm from **`GuiFunc`**, which runs every frame while the test is
-  active (`ArmPreferencesFrame` in [`prefs_search_filter.test.cpp`](../../tests/ui/prefs_search_filter.test.cpp)
+  active (`ArmPreferencesFrame` in [`prefs_test_fixture.h`](../../tests/ui/prefs_test_fixture.h)
   also clears persisted collapsed sections, whose bodies never run).
 - **An open `Update Available###AppUpdateAvailable` modal inhibits everything
   beneath it** — it owns `g.NavWindow` and nulls the hovered window, including over
@@ -81,7 +81,7 @@ and each cost hours to re-derive:
   Drivers that call `ui_test_isolate_home` from the shared preamble
   ([`scripts/dev/lib/ui-test-driver.sh`](../../scripts/dev/lib/ui-test-driver.sh))
   export `SMATCHET_UPDATE_CHECK=0`, so the startup check never opens it. A test that
-  must run without that clears `g_ui.appUpdateModalOpen` every frame from `GuiFunc`
+  must run without that calls `DismissAppUpdateModal` (same header) every frame from `GuiFunc`
   — `ctx->PopupCloseAll()` closes it once but does not stop it reopening.
 
 The same preamble boots each driver against a throwaway profile (`--seed` for a
@@ -90,6 +90,14 @@ configured one; pin it with `SMATCHET_UI_TEST_HOME`), hard-fails a stale exe
 an orphaned `--spawn` child cannot wedge the run;
 [`ui_driver_filters.bats`](../../tests/bats/ui_driver_filters.bats) holds every
 `test-ui-*.sh` to it and to a default filter that names a registered test.
+
+A case that cannot run logs `SKIP: <reason>` and returns, and the engine counts it as
+passed. The result therefore carries a `skipped` count, and under a driver
+(`SMATCHET_UITEST_FAIL_HOLLOW_RUN=1`, exported by the preamble) a run in which every case
+skipped **fails**; skips under headless software GL are exempt. To check what the app writes
+at exit, use the quit-then-relaunch shape of
+[`test-ui-window-relaunch.sh`](../../scripts/dev/test-ui-window-relaunch.sh): two launches on
+one profile.
 
 ### 2.2 Unit rig — doctest facts
 
