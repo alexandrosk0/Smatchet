@@ -741,7 +741,10 @@ runs:
         # merge-gates.sh (a repo without CR must not be blocked by this gate).
         # Probe at the PR head SHA first, so a PR that ADDS .coderabbit.y*ml is
         # evaluated against its own state. A PR that removes it is caught by the
-        # default-branch probe below: it cannot waive its own review.
+        # default-branch probe below. That closes the delete-the-config route only: a PR
+        # can still narrow what CodeRabbit reads by editing the config, and this action runs
+        # from the PR's own checkout. A diff that touches .coderabbit.y*ml or this action
+        # therefore needs the owner's review (AGENTS.md, "Outside contributions").
         #
         # H12 (fail-closed): a confirmed HTTP 404 means the file is truly absent
         # → cr_installed=false. ANY other non-zero exit (auth, network, 5xx,

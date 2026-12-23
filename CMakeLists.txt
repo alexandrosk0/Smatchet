@@ -657,6 +657,11 @@ FetchContent_MakeAvailable(json)
 if(SMATCHET_BUILD_APP)
 smatchet_fetch_status("Fetching cpr (C++ Requests)...")
 smatchet_prepare_cpr()
+# Declared before cpr's own declaration of libcurl is reached: FetchContent keeps the first
+# declaration of a name. Called here, not from smatchet_prepare_cpr(), which also runs in
+# `cmake -P` script mode (tests/fixtures/android-openssl/probe.cmake) where FetchContent is not
+# available.
+smatchet_declare_curl()
 # Pinned to the exact commit the 1.9.2 tag resolves to (reproducible builds /
 # supply chain) — same content the floating tag points to today, zero behaviour
 # change. 1.9.2 is a lightweight tag (points straight at the commit); resolved
@@ -699,18 +704,20 @@ endif() # SMATCHET_BUILD_APP — cpr/curl (app-only HTTP)
 
 smatchet_fetch_status("Fetching SQLiteCpp...")
 smatchet_prepare_sqlitecpp()
-# Pinned to the exact commit the 3.3.1 annotated tag resolves to (reproducible
-# builds / supply chain) — same content the floating tag points to today, zero
-# behaviour change. 3.3.1 is an annotated tag; resolved to its underlying commit
-# via: git ls-remote https://github.com/SRombauts/SQLiteCpp.git 'refs/tags/3.3.1^{}'
+# Pinned to the exact commit of the 3.4.0 tag (reproducible builds / supply chain):
+#   git ls-remote https://github.com/SRombauts/SQLiteCpp.git 'refs/tags/3.4.0*'
+# SQLiteCpp bundles the SQLite amalgamation, so this pin is also the SQLite version (3.53.4).
+# After a bump, update the SQLite entries in cmake/SmatchetDepManifest.cmake and
+# scripts/dev/gen-sbom.py (the generator refuses a fetched SQLite it does not record).
 # GIT_SUBMODULES "" — SQLiteCpp vendors googletest as a `.gitmodules` submodule
 # (test-only; we build with tests off). Two reasons to skip it: it spares a
 # googletest clone we never link, AND it avoids the same fresh-worktree/CI
 # cold-cache failure as json/cpr above — FetchContent's unconditional
 # `git submodule update --init` dies on `git-sh-setup: file not found` under the
 # vcvars64-stripped PATH ("Failed to update submodules in: .../sqlitecpp-src").
-FetchContent_Declare(sqlitecpp GIT_REPOSITORY https://github.com/SRombauts/SQLiteCpp.git GIT_TAG fe6086c12679d8744c02fa03e83e75feca2413d8  # SQLiteCpp 3.3.1
+FetchContent_Declare(sqlitecpp GIT_REPOSITORY https://github.com/SRombauts/SQLiteCpp.git GIT_TAG df0a28ca9733f687ab7ce77f070c0df84368a45e  # SQLiteCpp 3.4.0
     GIT_SUBMODULES "")
+smatchet_unpatch_checkout_before_pin_change(sqlitecpp)
 FetchContent_GetProperties(sqlitecpp)
 if(NOT sqlitecpp_POPULATED)
     FetchContent_Populate(sqlitecpp)

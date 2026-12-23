@@ -142,7 +142,6 @@ function(smatchet_prepare_cpr)
     # Smatchet uses libcurl for HTTPS transport but does not need zlib-backed
     # transfer decoding in the standalone runtime.
     set(CURL_ZLIB OFF CACHE BOOL "Disable optional curl zlib support" FORCE)
-    smatchet_declare_curl()
 endfunction()
 
 # libcurl pin. cpr 1.9.2 bundles libcurl 7.80.0 (November 2021), which has a long list of
@@ -284,6 +283,54 @@ function(smatchet_patch_cpr_after_fetch cpr_source_dir)
     endif()
 endfunction()
 
+# For a git dependency whose checkout this build patches in place: call before FetchContent_Populate.
+# When an existing checkout (a local one, or a CI cache restored by its fallback key) is not at the
+# pinned commit, FetchContent's update step stashes the patched files, moves to the new commit and
+# re-applies the stash. That conflicts as soon as upstream changed the same lines, and the configure
+# fails. The patches are applied again after populate, so they are dropped from the old checkout first.
+# Only tracked files are restored, and only when the commit is about to change. The pinned commit is
+# read from the dependency's own `FetchContent_Declare(<name> ... GIT_TAG <sha>` line in the root
+# CMakeLists.txt (the line the SBOM generator reads too), so it is written in one place only.
+function(smatchet_unpatch_checkout_before_pin_change name)
+    file(STRINGS "${CMAKE_SOURCE_DIR}/CMakeLists.txt" _declare_line
+         REGEX "^FetchContent_Declare\\(${name} .*GIT_TAG [0-9a-fA-F]+")
+    if(NOT _declare_line MATCHES "GIT_TAG ([0-9a-fA-F]+)")
+        return()
+    endif()
+    set(_pinned_commit "${CMAKE_MATCH_1}")
+    string(TOUPPER "${name}" _upper_name)
+    if(FETCHCONTENT_SOURCE_DIR_${_upper_name})
+        return() # a checkout the developer supplied is never touched
+    endif()
+    set(_checkout "${FETCHCONTENT_BASE_DIR}/${name}-src")
+    if(NOT EXISTS "${_checkout}/.git")
+        return()
+    endif()
+    find_package(Git QUIET)
+    if(NOT GIT_FOUND)
+        return()
+    endif()
+    execute_process(
+        COMMAND "${GIT_EXECUTABLE}" -C "${_checkout}" rev-parse HEAD
+        OUTPUT_VARIABLE _head
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET
+        RESULT_VARIABLE _head_result)
+    if(NOT _head_result EQUAL 0 OR _head STREQUAL _pinned_commit)
+        return()
+    endif()
+    execute_process(
+        COMMAND "${GIT_EXECUTABLE}" -C "${_checkout}" checkout -- .
+        RESULT_VARIABLE _restore_result
+        OUTPUT_QUIET
+        ERROR_QUIET)
+    if(_restore_result EQUAL 0)
+        message(STATUS "${name}: pin changed, restored the patched files of the previous checkout before updating.")
+    else()
+        message(WARNING "${name}: could not restore the patched files in ${_checkout}; delete that directory if the update fails.")
+    endif()
+endfunction()
+
 function(smatchet_prepare_sqlitecpp)
     set(SQLITECPP_RUN_CPPLINT OFF CACHE BOOL "Disable linting" FORCE)
     set(SQLITECPP_RUN_CPPCHECK OFF CACHE BOOL "Disable cppcheck" FORCE)
@@ -308,8 +355,8 @@ function(smatchet_patch_sqlitecpp_after_populate sqlitecpp_source_dir)
     endif()
 
     # MinGW/GCC: fixed-width integer typedefs no longer leak from libstdc++
-    # transitive includes; SQLiteCpp 3.3.1 uses int32_t/int64_t/... without
-    # <cstdint> in Statement.h. Load-bearing on MinGW/GCC (compile failure if
+    # transitive includes; SQLiteCpp up to 3.3.1 used int32_t/int64_t/... without
+    # <cstdint> in Statement.h (later releases include it, and the guard below skips them). Load-bearing on MinGW/GCC (compile failure if
     # dropped) → routed through smatchet_patch_or_die.
     #
     # The outer `NOT MATCHES "#include <cstdint>"` is a real idempotency guard

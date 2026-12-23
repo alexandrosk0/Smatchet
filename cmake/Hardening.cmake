@@ -66,11 +66,25 @@ macro(smatchet_enable_hardening)
         if(SMATCHET_HAS_CF_PROTECTION)
             add_compile_options(-fcf-protection=full)
         endif()
-        # -U first: some distributions predefine _FORTIFY_SOURCE, and redefining a macro is an error
-        # under -Werror. Optimized configurations only: glibc rejects _FORTIFY_SOURCE at -O0.
-        add_compile_options(
-            "$<$<CONFIG:Release,RelWithDebInfo,MinSizeRel>:-U_FORTIFY_SOURCE>"
-            "$<$<CONFIG:Release,RelWithDebInfo,MinSizeRel>:-D_FORTIFY_SOURCE=2>")
+        # Some distributions' compilers predefine _FORTIFY_SOURCE for optimized builds, at level 2 or
+        # at the stricter 3. Such a toolchain is left alone, so a level 3 is never lowered. Elsewhere
+        # level 2 is set: -U first, because redefining a macro is an error under -Werror, and for
+        # optimized configurations only, because glibc rejects _FORTIFY_SOURCE at -O0.
+        include(CheckCXXSourceCompiles)
+        set(_smatchet_saved_required_flags "${CMAKE_REQUIRED_FLAGS}")
+        set(CMAKE_REQUIRED_FLAGS "${CMAKE_REQUIRED_FLAGS} -O2")
+        check_cxx_source_compiles("
+            #if !defined(_FORTIFY_SOURCE) || _FORTIFY_SOURCE < 2
+            #error not predefined
+            #endif
+            int main() { return 0; }"
+            SMATCHET_TOOLCHAIN_PREDEFINES_FORTIFY)
+        set(CMAKE_REQUIRED_FLAGS "${_smatchet_saved_required_flags}")
+        if(NOT SMATCHET_TOOLCHAIN_PREDEFINES_FORTIFY)
+            add_compile_options(
+                "$<$<CONFIG:Release,RelWithDebInfo,MinSizeRel>:-U_FORTIFY_SOURCE>"
+                "$<$<CONFIG:Release,RelWithDebInfo,MinSizeRel>:-D_FORTIFY_SOURCE=2>")
+        endif()
         set(CMAKE_POSITION_INDEPENDENT_CODE ON)
         include(CheckPIESupported)
         check_pie_supported(OUTPUT_VARIABLE _smatchet_pie_output LANGUAGES C CXX)

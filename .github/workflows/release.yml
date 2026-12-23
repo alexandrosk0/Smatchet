@@ -36,7 +36,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag to release (defaults to the triggering ref for a tag push; required for manual runs)"
+        description: "Tag to release (defaults to the triggering ref for a tag push; required for manual runs). A publishing run must be started from the tag itself: pick it under 'Use workflow from'."
         required: false
         default: ""
       publish:
@@ -192,6 +192,46 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # First thing after checkout, before any script or action from the tagged
+      # commit runs and before a signing credential is set up. It covers every
+      # run that signs or publishes.
+      #
+      # What it is for: a tag can be pushed at any commit by whoever holds push
+      # access, and the tag-equals-CMake-version guard is satisfied by that
+      # commit's own CMakeLists.txt. This stops a release from a commit that is
+      # not on the default branch (a stale branch, a mistaken tag).
+      # What it is not: on a tag push this workflow file itself comes from the
+      # tagged commit, so a deliberately hostile commit could remove the step.
+      # The `release` environment's required reviewer, its secrets and the
+      # `v*` tag ruleset are what stand in the way of that (SECURITY.md,
+      # "Release integrity").
+      - name: Refuse a tag that is not on the default branch
+        if: ${{ steps.params.outputs.publish == 'true' || steps.params.outputs.sign == 'true' }}
+        shell: bash
+        env:
+          PARAM_TAG: ${{ steps.params.outputs.tag }}
+          PARAM_PUBLISH: ${{ steps.params.outputs.publish }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          # The provenance attestation records the ref and commit this RUN was
+          # started from. A manual run started from a branch would attest that
+          # branch's tip while the binaries are built from the tag, and a
+          # consumer checking the attestation would rightly reject it.
+          if [ "${PARAM_PUBLISH}" = "true" ] && [ "${GITHUB_REF}" != "refs/tags/${PARAM_TAG}" ]; then
+            echo "::error::This run was started from '${GITHUB_REF}', not from the tag. Start a publishing run from the tag itself: push the tag, or choose the tag under 'Use workflow from' (gh workflow run release.yml --ref ${PARAM_TAG} -f tag=${PARAM_TAG})."
+            exit 1
+          fi
+          head_commit="$(git rev-parse HEAD)"
+          if ! git fetch origin "+refs/heads/${DEFAULT_BRANCH}:refs/remotes/origin/${DEFAULT_BRANCH}"; then
+            echo "::error::Failed to fetch '${DEFAULT_BRANCH}' from origin; cannot prove '${PARAM_TAG}' is on it."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$head_commit" "refs/remotes/origin/${DEFAULT_BRANCH}"; then
+            echo "::error::'${PARAM_TAG}' ($head_commit) is not on '${DEFAULT_BRANCH}'; refusing to sign or publish a commit outside the reviewed history."
+            exit 1
+          fi
+
       - name: Setup MSVC dev environment
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
 
@@ -321,7 +361,6 @@ jobs:
           PARAM_TAG: ${{ steps.params.outputs.tag }}
           PARAM_SIGN: ${{ steps.params.outputs.sign }}
           PARAM_PUBLISH: ${{ steps.params.outputs.publish }}
-          PARAM_DRAFT: ${{ steps.params.outputs.draft }}
           PARAM_PRERELEASE: ${{ steps.params.outputs.prerelease }}
           PARAM_ALLOW_UNSIGNED: ${{ steps.params.outputs.allow_unsigned }}
           # Passed straight through rather than via GITHUB_OUTPUT: notes are
@@ -330,7 +369,6 @@ jobs:
           # into the script body.
           PARAM_NOTES: ${{ github.event.inputs.notes }}
           PARAM_RELEASE_NAME: ${{ github.event.inputs.release_name }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           # Belt-and-braces tag guard for --publish runs. The "Tag not found
           # locally" failures this originally chased were NOT a missing ref: the
@@ -365,21 +403,6 @@ jobs:
             fi
             if [ "$head_commit" != "$tag_commit" ]; then
               echo "Checked-out HEAD ($head_commit) does not match tag '${PARAM_TAG}' ($tag_commit) after re-fetch; refusing to publish against a possibly wrong commit." >&2
-              exit 1
-            fi
-            # A release is cut from reviewed history only. A tag can be pushed
-            # at ANY commit by whoever holds push access (a leaked token, a
-            # hijacked automation), and the tag-equals-CMake-version guard is
-            # satisfied by that commit's own CMakeLists.txt. Requiring the tag
-            # commit to be on the default branch means a signed release can
-            # only contain code that went through the merge gates. Fails closed
-            # when the branch cannot be fetched.
-            if ! git fetch origin "+refs/heads/${DEFAULT_BRANCH}:refs/remotes/origin/${DEFAULT_BRANCH}"; then
-              echo "Failed to fetch '${DEFAULT_BRANCH}' from origin; cannot prove tag '${PARAM_TAG}' is on it. Refusing to publish." >&2
-              exit 1
-            fi
-            if ! git merge-base --is-ancestor "$tag_commit" "refs/remotes/origin/${DEFAULT_BRANCH}"; then
-              echo "Tag '${PARAM_TAG}' ($tag_commit) is not on '${DEFAULT_BRANCH}'; refusing to sign and publish a commit outside the reviewed history." >&2
               exit 1
             fi
           fi
@@ -423,7 +446,16 @@ jobs:
             # release-github.sh independently refuses --publish without --sign;
             # forward the same knowing override the workflow already gated on.
             if [ "${PARAM_ALLOW_UNSIGNED:-}" = "true" ]; then release_args+=(--allow-unsigned-publish); fi
-            if [ "${PARAM_DRAFT:-}" = "true" ]; then release_args+=(--draft); fi
+            # Always created as a draft. It becomes public in the last step,
+            # after the checksums, the SBOM and the attestations exist, so a
+            # release nobody can verify is never visible (to users or to the
+            # in-app updater), even when a later step fails.
+            release_args+=(--draft)
+            # A draft left behind by a failed run was never public: this run
+            # may replace its assets. A published release is never overwritten.
+            if [ "$(gh release view "$PARAM_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || true)" = "true" ]; then
+              release_args+=(--clobber)
+            fi
             if [ "${PARAM_PRERELEASE:-}" = "true" ]; then release_args+=(--prerelease); fi
           fi
           echo "release-github.sh ${release_args[*]}"
@@ -492,7 +524,11 @@ jobs:
 
       - name: Attest the SBOM against the installer and portable builds
         if: ${{ steps.params.outputs.publish == 'true' }}
-        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        # actions/attest directly, not the attest-sbom wrapper: the wrapper's
+        # v4.1.0 splits the checksum list on the runner's own line ending
+        # (CRLF on Windows), so the LF list written above would be read as one
+        # subject. This version splits on either.
+        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1
         with:
           subject-checksums: out/release/assets/SHA256SUMS.txt
           sbom-path: out/release/assets/Smatchet-${{ steps.params.outputs.tag }}-sbom.cdx.json
@@ -509,6 +545,17 @@ jobs:
             "out/release/assets/SHA256SUMS.txt" \
             "out/release/assets/Smatchet-${PARAM_TAG}-sbom.cdx.json" \
             --repo "$GITHUB_REPOSITORY" --clobber
+
+      # Last: everything a consumer needs to verify the release is in place.
+      - name: Make the release public
+        if: ${{ steps.params.outputs.publish == 'true' && steps.params.outputs.draft != 'true' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PARAM_TAG: ${{ steps.params.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release edit "$PARAM_TAG" --repo "$GITHUB_REPOSITORY" --draft=false
 
       - name: Upload release assets (for inspection)
         if: always()

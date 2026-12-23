@@ -130,8 +130,8 @@ _RE_CURL_COMMIT = re.compile(r'^set\(SMATCHET_CURL_GIT_COMMIT\s+"([0-9a-f]{40})"
 # from the fetched header when the tree has been configured and must match the table below, so a
 # SQLiteCpp bump that changes SQLite cannot leave a stale entry behind. The commit is the
 # `version-<x.y.z>` tag of https://github.com/sqlite/sqlite, the key the OSV scan matches on.
-SQLITE_BUNDLED_VERSION = "3.43.0"
-SQLITE_BUNDLED_COMMIT = "995f96f8e11036c909b1dec14049999bc23421c6"
+SQLITE_BUNDLED_VERSION = "3.53.4"
+SQLITE_BUNDLED_COMMIT = "b09c88c14082339b66c7b7158d609a771e64ca69"
 SQLITE_HEADER = ".fetchcontent-src/sqlitecpp-src/sqlite3/sqlite3.h"
 _RE_SQLITE_VERSION = re.compile(r'^#define\s+SQLITE_VERSION\s+"([\d.]+)"', re.M)
 

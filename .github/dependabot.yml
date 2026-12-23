@@ -25,7 +25,17 @@ updates:
       prefix: "ci"
     open-pull-requests-limit: 5
     # One consolidated PR per run instead of up to 11 — less review churn for a solo maintainer.
+    # Two groups, because the auto-merge job holds any PR that bumps an action not published by
+    # GitHub (dependabot-auto-merge.yml): one group for all would let a single third-party bump
+    # hold every official one with it.
     groups:
-      github-actions:
+      github-published:
+        patterns:
+          - "actions/*"
+          - "github/*"
+      third-party:
         patterns:
           - "*"
+        exclude-patterns:
+          - "actions/*"
+          - "github/*"
