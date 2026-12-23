@@ -210,22 +210,26 @@ ui_test_isolate_home() {
 
 # shellcheck disable=SC2034 # UI_TEST_OUTPUT is this function's result, read by the sourcing driver
 ui_test_capture() {
-    local secs="$1" out_file err_file="${UI_TEST_STDERR_FILE:-}"
+    local secs="$1" out_file err_file="${UI_TEST_STDERR_FILE:-}" run
     shift
     UI_TEST_OUTPUT=""
     UI_TEST_RC=0
     out_file="$(mktemp 2>/dev/null || echo "${TMPDIR:-/tmp}/smatchet-ui-test-capture-$$")"
-    # Truncate first, then append to both: with a shared file neither stream overwrites the other.
-    : >"$out_file"
-    if [ -n "$err_file" ]; then : >"$err_file"; else err_file="$out_file"; fi
     if command -v timeout >/dev/null 2>&1; then
-        timeout -k 5 "$secs" "$@" >>"$out_file" 2>>"$err_file" </dev/null || UI_TEST_RC=$?
-        if ui_test_timed_out; then
-            echo "[$(_ui_test_tag)] WARN: hard timeout — '$*' ran past ${secs}s and was killed (exit $UI_TEST_RC)." >&2
-        fi
+        run=(timeout -k 5 "$secs" "$@")
     else
         echo "[$(_ui_test_tag)] WARN: 'timeout' not found — running without a wall-clock guard." >&2
-        "$@" >>"$out_file" 2>>"$err_file" </dev/null || UI_TEST_RC=$?
+        run=("$@")
+    fi
+    # Merged output needs `2>&1`: opening the file twice, even with `>>`, gives a native Windows exe
+    # two offsets, and its stderr then overwrites the JSON on stdout.
+    if [ -n "$err_file" ]; then
+        "${run[@]}" >"$out_file" 2>"$err_file" </dev/null || UI_TEST_RC=$?
+    else
+        "${run[@]}" >"$out_file" 2>&1 </dev/null || UI_TEST_RC=$?
+    fi
+    if [ "${run[0]}" = timeout ] && ui_test_timed_out; then
+        echo "[$(_ui_test_tag)] WARN: hard timeout — '$*' ran past ${secs}s and was killed (exit $UI_TEST_RC)." >&2
     fi
     UI_TEST_OUTPUT="$(cat "$out_file" 2>/dev/null || true)"
     # An orphaned grandchild may still hold the file open (Windows refuses the

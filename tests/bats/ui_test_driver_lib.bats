@@ -523,6 +523,31 @@ EOF
     grep -qx 'MERGED=\[to-out,to-err\]' "$FIX/out"
 }
 
+# A native Windows exe started from MSYS bash drops the append mode of an inherited handle, so two
+# separate opens of one file give stdout and stderr their own offsets and each overwrites the other.
+# The stub clears O_APPEND to do the same here.
+@test "merged stdout and stderr share one handle, so neither overwrites the other without append mode" {
+    PYTHON="$(_py)" || skip "no working python"
+    "$PYTHON" -c 'import fcntl' 2>/dev/null || skip "no fcntl"
+    cat > "$FIX/noappend.py" <<'EOF'
+import fcntl, os
+for fd in (1, 2):
+    fcntl.fcntl(fd, fcntl.F_SETFL, fcntl.fcntl(fd, fcntl.F_GETFL) & ~os.O_APPEND)
+os.write(2, b"[spawn] launching\n")
+os.write(1, b'{"captureRequested":true,"ok":true}\n')
+os.write(2, b"[spawn] sending app.quit ...\n")
+EOF
+    export PYTHON
+    cat > "$FIX/drv.sh" <<'EOF'
+. "$LIB"
+ui_test_capture 30 "$PYTHON" "$FIX/noappend.py"
+printf '%s\n' "$UI_TEST_OUTPUT"
+EOF
+    _run_bounded 30 "$FIX/out" bash "$FIX/drv.sh"
+    cat "$FIX/out"
+    [ "$(cat "$FIX/out")" = $'[spawn] launching\n{"captureRequested":true,"ok":true}\n[spawn] sending app.quit ...' ]
+}
+
 @test "capture_or_fail prints the separate stderr of a killed run" {
     cat > "$FIX/drv.sh" <<'EOF'
 . "$LIB"
