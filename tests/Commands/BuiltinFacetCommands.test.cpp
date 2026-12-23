@@ -1306,6 +1306,24 @@ TEST_CASE("attach.* — open forwards the triple; failed preview download is Han
     }
 }
 
+TEST_CASE("attach.open — a link the policy refuses fails visibly and is never opened") {
+    FakeAttachments att;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterAttachCommands(reg, att);
+    const char* const refused[] = {"file:///etc/passwd", "a.png", "https://exa\xE2\x80\x8Bmple.com/a.png",
+                                   "mailto:a@b.example?su\"b=x"}; // refused only once encoded
+    const char* const reasons[] = {"scheme-not-allowed", "no-scheme", "deceptive-host", "mailto-attachment"};
+    for (int i = 0; i < 4; ++i) {
+        CAPTURE(refused[i]);
+        const nlohmann::json args = {{"url", refused[i]}, {"filename", "a.png"}};
+        const CommandResult r = reg.Dispatch("attach.open", args, AutomationCtx(/*confirmed*/ true));
+        REQUIRE_FALSE(r.Ok);
+        CHECK(r.Error.Code == ErrorCode::ValidationError);
+        CHECK(r.Error.Message.find(reasons[i]) != std::string::npos);
+        CHECK(att.OpenedUrl.empty());
+    }
+}
+
 TEST_CASE("ticket.* mutations — catalog lookup, dry-run diff, worklog formatting, create paths") {
     FakeMutations mut;
     CommandRegistry reg;
