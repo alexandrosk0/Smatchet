@@ -17,6 +17,7 @@
 #include "GridLiveContext.h"
 #include "ITrackerBackendFactory.h"
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <memory>
@@ -122,20 +123,28 @@ TEST_CASE("Jira site switch (#2446): the focused pane is left to its caller's ow
 
 namespace {
 
-/// Fake Jira clients; counts how many were built. UI thread only.
-class CountingJiraFactory : public ITrackerBackendFactory {
+/// A fake Jira client that keeps the shutdown cancel token it was given (null: none).
+class TokenKeepingClient : public smatchet_tests::FakeTrackerClient {
   public:
-    int Creates = 0;
+    std::shared_ptr<std::atomic<bool>> Token;
+    TokenKeepingClient() : FakeTrackerClient("Jira") {}
+    void SetMutationCancelToken(std::shared_ptr<std::atomic<bool>> token) override { Token = std::move(token); }
+};
+
+/// Fake Jira clients, in build order. The pointers live as long as the controller: a replaced client is retired, not
+/// freed (ADR-0012). UI thread only.
+class RecordingJiraFactory : public ITrackerBackendFactory {
+  public:
+    std::vector<TokenKeepingClient*> Built;
     std::unique_ptr<ITrackerBackend> Create(const std::string& /*trackerType*/, const TrackerConfig& /*cfg*/) override {
-        ++Creates;
-        return std::unique_ptr<ITrackerBackend>(new smatchet_tests::FakeTrackerClient("Jira"));
+        std::unique_ptr<TokenKeepingClient> client = std::make_unique<TokenKeepingClient>();
+        Built.push_back(client.get());
+        return std::unique_ptr<ITrackerBackend>(std::move(client));
     }
 };
 
-} // namespace
-
-TEST_CASE("Jira site switch (#2734): a switch before the first sync replaces the client built at startup") {
-    smatchet_tests::OfflineQueueTestEnvGuard env;
+/// Starts `app` on first.atlassian.net and returns its factory, which has built the startup client.
+RecordingJiraFactory* StartOnFirstSite(AppController& app) {
     TrackerConfig cfg = ConfigManager::Load();
     cfg.TrackerType = "Jira";
     cfg.Domain = "first.atlassian.net";
@@ -143,17 +152,25 @@ TEST_CASE("Jira site switch (#2734): a switch before the first sync replaces the
     cfg.ApiToken = "token";
     ConfigManager::Save(cfg);
 
-    AppController app;
-    std::unique_ptr<CountingJiraFactory> owned = std::make_unique<CountingJiraFactory>();
-    CountingJiraFactory* const factory = owned.get();
+    std::unique_ptr<RecordingJiraFactory> owned = std::make_unique<RecordingJiraFactory>();
+    RecordingJiraFactory* const factory = owned.get();
     app.SetBackendFactory(std::move(owned));
     app.SetLegacyCacheImportEnabled(false);
     app.Initialize(":memory:", "Jira");
     REQUIRE(app.WaitForLocalCacheOpen(std::chrono::seconds(20)));
-    REQUIRE(factory->Creates == 1);
+    REQUIRE(factory->Built.size() == 1u);
+    return factory;
+}
+
+} // namespace
+
+TEST_CASE("Jira site switch (#2734): a switch before the first sync replaces the client built at startup") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    AppController app;
+    RecordingJiraFactory* const factory = StartOnFirstSite(app);
 
     TrackerConfig live = ConfigManager::Load();
-    int expected = 1;
+    std::size_t expected = 1;
     SUBCASE("same site: the startup client stays") {}
     SUBCASE("another site: the client bound to the first one is replaced") {
         live.Domain = "second.atlassian.net";
@@ -161,5 +178,41 @@ TEST_CASE("Jira site switch (#2734): a switch before the first sync replaces the
     }
     const ViewsStore views;
     app.SyncWithBackend(&live, &views);
-    CHECK(factory->Creates == expected);
+    CHECK(factory->Built.size() == expected);
+}
+
+TEST_CASE("Jira site switch: after it, a write target names the new client and the new site") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    AppController app;
+    RecordingJiraFactory* const factory = StartOnFirstSite(app);
+    const PendingActionTarget before = app.LatchPendingActionTarget();
+    CHECK(before.Backend.get() == factory->Built[0]);
+    CHECK(before.BackendKey == smatchet::cache_keys::TrackerCacheBackendKey(ConfigManager::Load()));
+
+    TrackerConfig live = ConfigManager::Load();
+    live.Domain = "second.atlassian.net";
+    const ViewsStore views;
+    app.SyncWithBackend(&live, &views);
+    REQUIRE(factory->Built.size() == 2u);
+
+    const PendingActionTarget after = app.LatchPendingActionTarget();
+    CHECK(after.Backend.get() == factory->Built[1]);
+    CHECK(after.BackendKey == smatchet::cache_keys::TrackerCacheBackendKey(live));
+    CHECK(after.BackendKey != before.BackendKey);
+    CHECK(after.BackendGeneration != before.BackendGeneration);
+}
+
+TEST_CASE("Jira site switch: the shutdown cancel token reaches the startup client only") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    AppController app;
+    RecordingJiraFactory* const factory = StartOnFirstSite(app);
+    REQUIRE(factory->Built[0]->Token != nullptr);
+    CHECK_FALSE(factory->Built[0]->Token->load());
+
+    TrackerConfig live = ConfigManager::Load();
+    live.Domain = "second.atlassian.net";
+    const ViewsStore views;
+    app.SyncWithBackend(&live, &views);
+    REQUIRE(factory->Built.size() == 2u);
+    CHECK(factory->Built[1]->Token == nullptr); // today's gap: a write blocked in this client outlives a quit
 }
