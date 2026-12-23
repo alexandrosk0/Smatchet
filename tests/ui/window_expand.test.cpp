@@ -29,7 +29,8 @@
 
 #include "AppController.h"
 #include "Commands/Scenarios/UiTestScenario.h"
-#include "Logger.h"     // splitter-drag case reports its phases to the app log
+#include "Logger.h" // splitter-drag case reports its phases to the app log
+#include "SmatchetDockNodeIds.h"
 #include "SmatchetUI.h" // selectDockedTab — SetNextWindowFocus cannot raise a docked tab (imgui#2304)
 #include "SmatchetUiSession.h"
 #include "SmatchetWindowExpand.h"
@@ -38,6 +39,9 @@
 #include "imgui_internal.h" // ImGuiWindow, FindWindowByName, ImFabs, g.Windows display order
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
+
+#include <cstdlib>
+#include <cstring>
 
 // g_ui — the shared bag of UI-thread visibility flags, flipped by
 // ViewToggleCommands.cpp for the same windows the Windows menu opens.
@@ -930,6 +934,63 @@ void RegisterScriptingWindowHasToggle(ImGuiTestEngine* engine) {
 
 #endif // SMATCHET_WITH_LUA_AUTOMATION
 
+// --- what the app writes at exit: quit, relaunch, look -----------------------
+// The only two cases that span two launches. scripts/dev/test-ui-window-relaunch.sh runs one,
+// waits for the app to exit, and runs the other on the same profile, so the second reads the
+// imgui.ini the first wrote. SMATCHET_UITEST_RELAUNCH_STEP says which launch this is; without
+// it both skip, because in one process they would prove nothing.
+bool IsRelaunchStep(ImGuiTestContext* ctx, const char* step) {
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4996) // getenv: cross-platform — _dupenv_s is MSVC-only
+#endif
+    const char* v = std::getenv("SMATCHET_UITEST_RELAUNCH_STEP");
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+    if (v != nullptr && std::strcmp(v, step) == 0) {
+        return true;
+    }
+    ctx->LogInfo("SKIP: SMATCHET_UITEST_RELAUNCH_STEP is not '%s' — run scripts/dev/test-ui-window-relaunch.sh", step);
+    return false;
+}
+
+// The home the user chose for Log: the central node, not its default bottom panel. Losing the
+// placement at exit would bring it back in the bottom panel.
+const ImGuiID kChosenHome = SmatchetDockNodeIds::kCentralNode;
+
+void RegisterRelaunchQuitWhileExpanded(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "RelaunchLayout", "RelaunchQuit_LeavesLogExpanded");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!IsRelaunchStep(ctx, "quit") || BootedAppOrSkip(ctx) == nullptr) {
+            return;
+        }
+        // No session guard: this launch must exit with the window still expanded.
+        IM_CHECK(OpenWindow(ctx, &UiDrawSession::showLogWindow, &UiDrawSession::requestLogFocus, kLogWindow));
+        // From here only the exit may write imgui.ini. The rate alone does not stop a save the boot already armed: that
+        // one would land with Log docked and pass for the exit's.
+        ImGui::GetIO().IniSavingRate = 3600.0f;
+        GImGui->SettingsDirtyTimer = 0.0f;
+        ImGui::DockBuilderDockWindow(kLogWindow, kChosenHome);
+        IM_CHECK(YieldUntil(ctx, [] { return Capture(kLogWindow).dockId == kChosenHome; }));
+        SmatchetWindowExpand::ToggleWindow(g_ui, kLogWindow);
+        IM_CHECK(YieldUntil(ctx, [] { return CoversWorkArea(kLogWindow); }));
+    };
+}
+
+void RegisterRelaunchRestoresHome(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "RelaunchLayout", "RelaunchBoot_LogIsBackInItsChosenNode");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!IsRelaunchStep(ctx, "relaunch") || BootedAppOrSkip(ctx) == nullptr) {
+            return;
+        }
+        IM_CHECK(OpenWindow(ctx, &UiDrawSession::showLogWindow, &UiDrawSession::requestLogFocus, kLogWindow));
+        ctx->Yield(kSettleFrames); // the re-dock repair pass gets its chance to move it
+        IM_CHECK(!CoversWorkArea(kLogWindow));
+        IM_CHECK_EQ(Capture(kLogWindow).dockId, static_cast<unsigned int>(kChosenHome));
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterWindowExpandTests(ImGuiTestEngine* engine) {
@@ -946,6 +1007,8 @@ extern "C" void SmatchetRegisterWindowExpandTests(ImGuiTestEngine* engine) {
 #if defined(SMATCHET_WITH_LUA_AUTOMATION)
     RegisterScriptingWindowHasToggle(engine);
 #endif
+    RegisterRelaunchQuitWhileExpanded(engine);
+    RegisterRelaunchRestoresHome(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

@@ -140,8 +140,8 @@ AppController* EnterConflictHost(ImGuiTestContext* ctx) {
         // The group's driver (test-ui-offline-conflict-modal.sh) says the cache is required: a run that
         // lost the opt-in fails, rather than passing with every case skipped.
         if (EnvSet("SMATCHET_UITEST_REQUIRE_LOCAL_CACHE")) {
-            IM_ERRORF("required gate missing: SMATCHET_UITEST_REQUIRE_LOCAL_CACHE is set but "
-                      "SMATCHET_UITEST_WITH_LOCAL_CACHE is not, so no case can reach the resolver");
+            IM_ERRORF("%s", "required gate missing: SMATCHET_UITEST_REQUIRE_LOCAL_CACHE is set but "
+                            "SMATCHET_UITEST_WITH_LOCAL_CACHE is not, so no case can reach the resolver");
             return nullptr;
         }
         ctx->LogInfo("SKIP: SMATCHET_UITEST_WITH_LOCAL_CACHE not set — no live local cache, so "
@@ -785,107 +785,22 @@ void CaseRowEnterOpensResolver(ImGuiTestContext* ctx, const KeyboardCase& c) {
     IM_CHECK_NO_RET(ImGui::GetFocusID() == rowId);
 }
 
-const char* WindowName(const ImGuiWindow* w) { return w != nullptr ? w->Name : "<none>"; }
-
-void LogWindowGeometry(ImGuiTestContext* ctx, const char* tag, const char* role, const ImGuiWindow* w) {
-    if (w == nullptr) {
-        ctx->LogInfo("row-diag %s: %s window <none>", tag, role);
-        return;
-    }
-    ctx->LogInfo("row-diag %s: %s '%s' pos (%.1f,%.1f) size (%.1f,%.1f) outerClipped (%.1f,%.1f)-(%.1f,%.1f) "
-                 "clip (%.1f,%.1f)-(%.1f,%.1f) innerClip (%.1f,%.1f)-(%.1f,%.1f) scroll (%.1f,%.1f) max "
-                 "(%.1f,%.1f) wasActive %d hidden %d noMouse %d viewport 0x%08X",
-                 tag, role, w->Name, w->Pos.x, w->Pos.y, w->Size.x, w->Size.y, w->OuterRectClipped.Min.x,
-                 w->OuterRectClipped.Min.y, w->OuterRectClipped.Max.x, w->OuterRectClipped.Max.y, w->ClipRect.Min.x,
-                 w->ClipRect.Min.y, w->ClipRect.Max.x, w->ClipRect.Max.y, w->InnerClipRect.Min.x,
-                 w->InnerClipRect.Min.y, w->InnerClipRect.Max.x, w->InnerClipRect.Max.y, w->Scroll.x, w->Scroll.y,
-                 w->ScrollMax.x, w->ScrollMax.y, w->WasActive ? 1 : 0, w->Hidden ? 1 : 0,
-                 (w->Flags & ImGuiWindowFlags_NoMouseInputs) != 0 ? 1 : 0,
-                 w->Viewport != nullptr ? static_cast<unsigned>(w->Viewport->ID) : 0u);
-}
-
-// The reason ImGui's hover search (FindHoveredWindowEx) passes over `w`, or "" when it would take it.
-const char* HoverSkipReason(const ImGuiContext& g, const ImGuiWindow* w) {
-    if (!w->WasActive) {
-        return "not active";
-    }
-    if (w->Hidden) {
-        return "hidden";
-    }
-    if ((w->Flags & ImGuiWindowFlags_NoMouseInputs) != 0) {
-        return "no mouse inputs";
-    }
-    if (w->Viewport != g.MouseViewport) {
-        return "other viewport";
-    }
-    return "";
-}
-
-// Why the mouse does or does not reach the row where the test engine aims (the centre of its clipped rect):
-// the row, its window and the host, then, top to bottom, every window whose clipped rect holds the aim point
-// with the reason the hover search passes over it. Returns the window that search would pick there (the
-// moving window first, as ImGui does).
-const ImGuiWindow* LogRowHoverDiagnostics(ImGuiTestContext* ctx, const char* ref, const char* tag) {
-    const ImGuiContext& g = *ImGui::GetCurrentContext();
-    const ImGuiTestItemInfo info = ctx->ItemInfo(ref, ImGuiTestOpFlags_NoError);
-    const ImVec2 aim = info.RectClipped.GetCenter();
-    const ImGuiViewport* mainVp = ImGui::GetMainViewport();
-    ctx->LogInfo("row-diag %s: item 0x%08X full (%.1f,%.1f)-(%.1f,%.1f) clipped (%.1f,%.1f)-(%.1f,%.1f) aim "
-                 "(%.1f,%.1f) main viewport (%.0fx%.0f) mouse viewport 0x%08X",
-                 tag, info.ID, info.RectFull.Min.x, info.RectFull.Min.y, info.RectFull.Max.x, info.RectFull.Max.y,
-                 info.RectClipped.Min.x, info.RectClipped.Min.y, info.RectClipped.Max.x, info.RectClipped.Max.y, aim.x,
-                 aim.y, mainVp->Size.x, mainVp->Size.y,
-                 g.MouseViewport != nullptr ? static_cast<unsigned>(g.MouseViewport->ID) : 0u);
-    LogWindowGeometry(ctx, tag, "row window", info.Window);
-    LogWindowGeometry(ctx, tag, "host", ImGui::FindWindowByName(kHostTitle));
-    ctx->LogInfo("row-diag %s: activeId 0x%08X in '%s' nav '%s' hovered '%s' moving '%s' popups %d toasts %d", tag,
-                 g.ActiveId, WindowName(g.ActiveIdWindow), WindowName(g.NavWindow), WindowName(g.HoveredWindow),
-                 WindowName(g.MovingWindow), g.OpenPopupStack.Size,
-                 static_cast<int>(SmatchetToastManager::Instance().LiveCount()));
-
-    const ImGuiWindow* picked = nullptr;
-    if (g.MovingWindow != nullptr && (g.MovingWindow->Flags & ImGuiWindowFlags_NoMouseInputs) == 0) {
-        picked = g.MovingWindow;
-    }
-    const ImVec2 pad(ImMax(g.Style.TouchExtraPadding.x, g.Style.WindowBorderHoverPadding),
-                     ImMax(g.Style.TouchExtraPadding.y, g.Style.WindowBorderHoverPadding));
-    int listed = 0;
-    for (int i = g.Windows.Size - 1; i >= 0 && listed < 12; --i) {
-        const ImGuiWindow* w = g.Windows[i];
-        if (!w->OuterRectClipped.ContainsWithPad(aim, pad)) {
-            continue;
-        }
-        const char* skip = HoverSkipReason(g, w);
-        ++listed;
-        ctx->LogInfo("row-diag %s: under aim [%d] '%s'%s%s", tag, i, w->Name, skip[0] != '\0' ? " skipped: " : "",
-                     skip);
-        if (picked == nullptr && skip[0] == '\0') {
-            picked = w;
-        }
-    }
-    ctx->LogInfo("row-diag %s: hover search picks '%s'; the engine's FindHoveredWindowAtPos says '%s'", tag,
-                 WindowName(picked), WindowName(ctx->FindHoveredWindowAtPos(aim)));
-    return picked;
-}
-
 // A single click and Space only place the cursor on the row, as before.
 void CaseRowClickAndSpaceDoNotOpen(ImGuiTestContext* ctx, const KeyboardCase& c) {
     const char* rowRef = MarkConflictAndFindRow(ctx, c);
     if (rowRef == nullptr) {
         return;
     }
-    // Under Mesa in CI this click has hovered the host window instead of the row's table window. These lines
-    // name the window the hover search picks at the aim point, and why the row's own window was passed over.
-    const ImGuiWindow* rowWindow = ctx->ItemInfo(rowRef).Window;
-    const ImGuiWindow* picked = LogRowHoverDiagnostics(ctx, rowRef, "before click");
-    if (picked != rowWindow) {
-        ctx->LogWarning("row-diag: before the click the aim point is over '%s', not the row's window '%s'",
-                        WindowName(picked), WindowName(rowWindow));
-    }
-    ctx->ItemClick(rowRef);
-    if (ctx->IsError()) {
-        LogRowHoverDiagnostics(ctx, rowRef, "after failed click");
-    }
+    // Not ItemClick: it aims at the middle of the row's rect, and the row spans every column, scrolled-out ones too. In
+    // a narrow window (a 1024-pixel CI desktop) that point is past the table's right edge.
+    ctx->ScrollToItemY(rowRef);
+    const ImGuiTestItemInfo row = ctx->ItemInfo(rowRef);
+    ImRect visible = row.RectClipped;
+    visible.ClipWith(row.Window->InnerClipRect);
+    ctx->MouseMoveToPos(visible.GetCenter());
+    ctx->Yield();
+    IM_CHECK_NO_RET(GImGui->HoveredId == row.ID);
+    ctx->MouseClick(ImGuiMouseButton_Left);
     ctx->Yield(5);
     IM_CHECK_NO_RET(!WindowIsLive(kModalTitle));
 

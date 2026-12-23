@@ -1389,20 +1389,21 @@ jobs:
     name: Bucket-E UI tests (Mesa headless GL)
     needs: windows-msvc
     runs-on: windows-2022
-    # 30 -> 45 -> 50: build (~9.6m warm, ~12.5m cold on run 44917896468; 11.6m and 15.4m on runs
+    # 30 -> 45 -> 50 -> 65: build (~9.6m warm, ~12.5m cold on run 44917896468; 11.6m and 15.4m on runs
     # 48128395802 / 48126334405) + the retry-on-collapse test step (attempts=3, each
-    # up to ~310 s typical, <= ~500 s worst case, capped by `timeout -k 5 520`: the 400 s --timeout deadline plus the
+    # up to ~430 s typical, <= ~660 s worst case, capped by `timeout -k 5 680`: the 560 s --timeout deadline plus the
     # spawn's ready/dispatch/quit bounds; the cap and the taskkill reap after it bound the attempt's whole process tree)
     # can exceed 30m on a slow runner — on develop run
     # 28289436753 the ui_test.run step ran 20.1m on top of the ~9.6m build and hit
     # the 30-min cap (cancelled). A timeout is retried like a collapse, so three
     # worst-case attempts (~26m) on a ~17m pre-test path came to ~44m against 45:
-    # 50m lets all 3 retry attempts complete on the software-GL slow path, at the
-    # ~45-50 ceiling. Coverage unchanged.
+    # 50m let all 3 retry attempts complete on the software-GL slow path. The
+    # deadline has since gone to 560 s: three worst-case attempts (~34m) on a
+    # ~20m pre-test path come to ~54m, so the cap is 65m. Coverage unchanged.
     # No job-level continue-on-error (all-gates-blocking flip): infra steps
     # (checkout / build / Mesa install / lane-integrity) red the check for real.
     # The RUN step below keeps its step-level mask BY DESIGN — see its comment.
-    timeout-minutes: 50
+    timeout-minutes: 65
 
     steps:
       - name: Checkout
@@ -1559,18 +1560,20 @@ jobs:
             # parent wall-clock on a PR run (48128395802); 425 tests exceeded the
             # 300 s deadline (~310 s parent wall-clock) on all three attempts of run
             # 48126334405, each with 425/425 passed in the child log but
-            # {"code":"timeout"} from the parent. --timeout=400000 keeps ~30%
-            # headroom over that.
+            # {"code":"timeout"} from the parent. --timeout=400000 kept ~30%
+            # headroom over that. The suite then grew to 567 tests, which used 333 s
+            # (job 158017597912), and the UI tests added since need up to ~100 s more:
+            # --timeout=560000 keeps ~30% headroom over ~430 s.
             # --frames stays 5400: it is inert for ui_test.run once --timeout is set (it only
             # feeds the "[spawn] scenario running" log line); --timeout alone bounds the suite.
-            # The outer bound is 520 s (`timeout -k 5`, so the parent is KILLed by 525 s): worst
+            # The outer bound is 680 s (`timeout -k 5`, so the parent is KILLed by 685 s): worst
             # case for one attempt is the deadline plus the spawn's ready wait (30 s), dispatch
-            # (32 s) and quit POST (32 s), ~500 s, plus a few seconds of probe slack (attach
+            # (32 s) and quit POST (32 s), ~660 s, plus a few seconds of probe slack (attach
             # probe, ready-probe overshoot). It stays above that deadline so the harness, not
             # coreutils, reports the failure. `timeout` kills only the parent; the taskkill after
-            # the capture reaps the rest of the tree, so three worst-case attempts stay ~27 min.
-            attempt_bound_secs=520
-            echo "bucket-E: attempt ${attempt}/${attempts} — ui_test.run --all --frames=5400 --timeout=400000 --spawn --yes"
+            # the capture reaps the rest of the tree, so three worst-case attempts stay ~34 min.
+            attempt_bound_secs=680
+            echo "bucket-E: attempt ${attempt}/${attempts} — ui_test.run --all --frames=5400 --timeout=560000 --spawn --yes"
             # A fresh profile per attempt: a finished or killed attempt persists its dock
             # layout (imgui.ini), config and SQLite cache, and the next attempt would boot
             # on that instead of a first-launch layout (WindowExpand/SplitterDrag... failed
@@ -1582,7 +1585,7 @@ jobs:
             attempt_home_native="$(cygpath -m "$attempt_home" 2>/dev/null || printf '%s' "$attempt_home")"
             # ui_test_capture always returns 0 (status in UI_TEST_RC), so `bash -e` cannot end the loop here.
             SMATCHET_USER_DATA="$attempt_home_native" SMATCHET_DB_PATH="$attempt_home_native/Smatchet_LocalCache.sqlite" \
-              ui_test_capture "$attempt_bound_secs" ./Smatchet.exe cmd ui_test.run --all --frames=5400 --timeout=400000 --spawn --yes
+              ui_test_capture "$attempt_bound_secs" ./Smatchet.exe cmd ui_test.run --all --frames=5400 --timeout=560000 --spawn --yes
             rc="$UI_TEST_RC"
             out="$UI_TEST_OUTPUT"
             if ui_test_timed_out; then
@@ -1903,8 +1906,9 @@ jobs:
       # filter that matched nothing. test-ui-left-view-history overrides the basic-grid.json fixture
       # below with its own left-view-history.json. test-ui-data-dependent-windows runs the
       # DataDependentWindowsSmoke group, whose new-issue draft-row cases (keys, the kept draft) skip
-      # without the fixture. test-ui-offline-conflict-modal is not in this loop yet: two of its cases
-      # fail under Mesa (docs/self-improvement/categories/test/2026-11-27-conflict-modal-panes-two-cases-fail-under-mesa.md).
+      # without the fixture. test-ui-offline-conflict-modal needs the fixture's SMAT-1 plus a throwaway
+      # local cache, which its driver switches on itself. test-ui-window-relaunch launches the app three times on one
+      # profile and checks the dock layout the first launch saved at exit.
       - name: Run grid search + grid panes + left-view history + data-dependent windows bucket-E (hard)
         if: ${{ !cancelled() }}
         shell: bash
@@ -1916,7 +1920,7 @@ jobs:
         run: |
           set -uo pipefail
           failed=0
-          for driver in test-ui-grid-search-apply test-ui-grid-pane-windows test-ui-left-view-history test-ui-bulk-field-edit test-ui-grid-spreadsheet test-ui-data-dependent-windows test-ui-jira-link-gesture; do
+          for driver in test-ui-grid-search-apply test-ui-grid-pane-windows test-ui-left-view-history test-ui-bulk-field-edit test-ui-grid-spreadsheet test-ui-data-dependent-windows test-ui-jira-link-gesture test-ui-offline-conflict-modal test-ui-window-relaunch; do
             attempts=2
             rc=1
             for attempt in $(seq 1 "$attempts"); do

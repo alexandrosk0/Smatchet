@@ -70,7 +70,7 @@ _py() {
 _mk_env_stub() {
     cat > "$1" <<'EOF'
 #!/usr/bin/env bash
-env | grep -E '^(SMATCHET_USER_DATA|SMATCHET_UPDATE_CHECK|SMATCHET_DB_PATH|LOCALAPPDATA|APPDATA|XDG_CONFIG_HOME)=' \
+env | grep -E '^(SMATCHET_USER_DATA|SMATCHET_UPDATE_CHECK|SMATCHET_UITEST_FAIL_HOLLOW_RUN|SMATCHET_DB_PATH|LOCALAPPDATA|APPDATA|XDG_CONFIG_HOME)=' \
     | sort > "${STUB_ENV_OUT:-/dev/null}.$$"
 # STUB_LOG_MODE: clean (default) | nomarker (no line of the gesture) | none (no log at all);
 # STUB_LOG_EXTRA: one more line for the log.
@@ -165,6 +165,22 @@ EOF
     home="$(sed -n 's/^HOME_DIR=//p' <<<"$output")"
     [ -n "$home" ]
     grep -qx "SMATCHET_DB_PATH=$home/Smatchet_LocalCache.sqlite" "$FIX"/env.*
+}
+
+@test "isolate_home asks the exe to fail a run whose every case skipped; a driver may switch it off after" {
+    _mk_env_stub "$FIX/stub"
+    cat > "$FIX/drv.sh" <<'EOF'
+. "$LIB"
+ui_test_isolate_home
+STUB_ENV_OUT="$FIX/env.on" "$FIX/stub" >/dev/null
+export SMATCHET_UITEST_FAIL_HOLLOW_RUN=0
+STUB_ENV_OUT="$FIX/env.off" "$FIX/stub" >/dev/null
+EOF
+    run bash "$FIX/drv.sh"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx "SMATCHET_UITEST_FAIL_HOLLOW_RUN=1" "$FIX"/env.on*
+    grep -qx "SMATCHET_UITEST_FAIL_HOLLOW_RUN=0" "$FIX"/env.off*
 }
 
 @test "isolate_home --seed writes the configured-profile seed" {
@@ -606,6 +622,15 @@ STUB
     grep -qE "Passed: 4  Failed: [1-9]" "$FIX/out"
 }
 
+@test "every bucket-E case spells a skip the way the runner counts it" {
+    # ClassifyUiTestSkip (UiTestOutcomeFormat.cpp) reads "SKIP: "; any other case counts as a test that ran.
+    cd "$REPO_ROOT"
+    local found
+    found="$(grep -rniE 'Log(Info|Warning|Debug|Error)\([^)]*"skip(ped)?:' tests/ui --include='*.cpp' --include='*.h' | grep -v '"SKIP: ' || true)"
+    [ -z "$found" ] || { echo "write these as \"SKIP: <reason>\":"; echo "$found"; return 1; }
+    [ "$(grep -rlF '"SKIP: ' tests/ui | wc -l)" -ge 20 ]
+}
+
 @test "every bucket-E driver runs green against a passing stub and leaves no throwaway profile behind" {
     PYTHON="$(_py)" || skip "no working python"
     export PYTHON
@@ -614,6 +639,8 @@ STUB
     local d name n=0 bad=0 home
     for d in scripts/dev/test-ui-*.sh; do
         case "$d" in *-bats.sh) continue ;; esac
+        # Needs an exe that writes imgui.ini at exit: its own cases below.
+        [ "$(basename "$d")" != test-ui-window-relaunch.sh ] || continue
         grep -q 'lib/ui-test-driver.sh\|ui-test-home: opt-out' "$d" || continue
         name="$(basename "$d")"
         rm -f "$FIX"/env.*
@@ -624,6 +651,8 @@ STUB
             bash "$d" > "$FIX/out.$name" 2>&1 < /dev/null; then
             echo "FAIL: $name exited non-zero against a passing stub"; tail -5 "$FIX/out.$name"; bad=1; continue
         fi
+        # The drivers that keep the real profile owe this one too.
+        grep -qx "SMATCHET_UITEST_FAIL_HOLLOW_RUN=1" "$FIX"/env.* || { echo "FAIL: $name lets an all-skipped run pass"; bad=1; }
         if grep -qE '^[[:space:]]*ui_test_isolate_home' "$d" || grep -q 'exec bash' "$d"; then
             home="$(sed -n 's/^SMATCHET_USER_DATA=//p' "$FIX"/env.* 2>/dev/null | head -n 1)"
             [ -n "$home" ] || { echo "FAIL: $name ran the exe without SMATCHET_USER_DATA"; bad=1; continue; }
@@ -634,6 +663,50 @@ STUB
     echo "ran $n driver(s)"
     [ "$n" -ge 10 ]
     [ "$bad" -eq 0 ]
+}
+
+# _relaunch <saved DockId> [<passed> <failed> of the stepless launch, default 0 2] — runs the relaunch driver against a
+# stub that passes one case in each stepped launch and, on the quit launch, saves Log with that dock id (CRLF, as
+# Windows writes it) beside another window docked in the central node. Output lands in $FIX/out.rl; the launches' steps and filters in $FIX/rl.
+_relaunch() {
+    cat > "$FIX/rlstub" <<'EOF'
+#!/usr/bin/env bash
+name=""
+for a in "$@"; do case "$a" in --name=*) name="${a#--name=}" ;; esac; done
+echo "$SMATCHET_UITEST_RELAUNCH_STEP $name $SMATCHET_USER_DATA" >> "$FIX/rl"
+if [ "$SMATCHET_UITEST_RELAUNCH_STEP" = quit ]; then
+    printf '[Window][Log]\r\nPos=0,0\r\nDockId=%s,1\r\n\r\n[Window][Other]\r\nDockId=0x00000002,0\r\n\r\n' "$STUB_DOCK_ID" > "$SMATCHET_USER_DATA/imgui.ini"
+fi
+counts='"passed":1,"failed":0'
+[ "$SMATCHET_UITEST_RELAUNCH_STEP" != none ] || counts="\"passed\":$STUB_NONE_PASSED,\"failed\":$STUB_NONE_FAILED"
+printf '%s\n' "{\"ok\":true,\"command\":\"ui_test.run\",\"data\":{$counts}}"
+EOF
+    chmod +x "$FIX/rlstub"
+    rm -f "$FIX/rl"
+    local rc=0
+    CI="" STUB_DOCK_ID="$1" STUB_NONE_PASSED="${2:-0}" STUB_NONE_FAILED="${3:-2}" UI_TEST_INI_WAIT_SECS=1 SMATCHET_EXE="$FIX/rlstub" SMATCHET_TEST_PORT=0 \
+        bash scripts/dev/test-ui-window-relaunch.sh > "$FIX/out.rl" 2>&1 < /dev/null || rc=$?
+    return "$rc"
+}
+
+@test "the relaunch driver boots on one profile, and fails on another saved dock node or on a hollow run that passed" {
+    PYTHON="$(_py)" || skip "no working python"
+    export PYTHON
+    cd "$REPO_ROOT"
+    local rc=0
+    _relaunch 0x00000002 || rc=$?
+    [ "$rc" -eq 0 ] || { cat "$FIX/out.rl"; false; }
+    [ "$(cut -d' ' -f1,2 "$FIX/rl" | paste -sd,)" = "quit RelaunchQuit,relaunch RelaunchBoot,none Relaunch" ]
+    [ "$(cut -d' ' -f3 "$FIX/rl" | sort -u | wc -l)" -eq 1 ]
+
+    rc=0; _relaunch 0x00000009 || rc=$?
+    [ "$rc" -eq 1 ] || { cat "$FIX/out.rl"; false; }
+    grep -q "did not save Log's own dock node" "$FIX/out.rl"
+    [ "$(wc -l < "$FIX/rl")" -eq 1 ]
+
+    rc=0; _relaunch 0x00000002 2 0 || rc=$?
+    [ "$rc" -eq 1 ] || { cat "$FIX/out.rl"; false; }
+    grep -q "launch 'none': passed=2 failed=0" "$FIX/out.rl"
 }
 
 # _lg_scan <log-mode> <extra-log-line> — runs the link-gesture driver against the stub; its output lands in

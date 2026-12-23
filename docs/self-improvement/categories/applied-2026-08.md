@@ -3184,7 +3184,7 @@ cannot be silently reintroduced.
   Caught as a High on the [PR #1966](https://github.com/alexandrosk0/Smatchet/pull/1966)
   plan-doc addendum, and traced back into the already-pushed
   [PR #1984](https://github.com/alexandrosk0/Smatchet/pull/1984) entry it summarised
-  ([`categories/test/2026-08-07-booted-app-or-skip-fails-open.md`](test/2026-08-07-booted-app-or-skip-fails-open.md)).
+  ([`categories/test/2026-08-07-booted-app-or-skip-fails-open.md`](applied-2026-08.md)).
   That entry stated the bucket-E guard "fails **open** at 56 call sites" and, four paragraphs
   later, that "**6** sites already fail **closed**". Both numbers came from the same
   `grep -c "AppController\* app = SmatchetActiveUiTestAppController();"` match set — the six
@@ -3336,6 +3336,84 @@ cannot be silently reintroduced.
   helper when that branch merges rather than letting two idioms coexist.
   Resolution: applied 2026-10-05 (backlog-sweep-2026-10, PR #2296) — the two isolation idioms (platform-dir shadowing and SMATCHET_USER_DATA) are one helper, scripts/dev/lib/ui-test-driver.sh, used by 29 of 30 drivers (one reasoned opt-out), enforced by the ratchet in tests/bats/ui_driver_filters.bats; helper bats in tests/bats/ui_test_driver_lib.bats.
   Status: applied (2026-10-04)
+
+- 2026-08-07 · claude-code · [test] · P2 — the bucket-E "no app booted → skip" guard fails **open** at 50 of its 56 call sites, so a fully-unbooted run reports all-green instead of red
+
+  Nearly every bucket-E case that needs a live app opens with the same guard and *skips* when
+  the app is not up. Verbatim from `tests/ui/ai_chat_panel.test.cpp:138-142`:
+
+  ```cpp
+  const AppController* app = SmatchetActiveUiTestAppController();
+  if (app == nullptr) {
+      ctx->LogInfo("SKIP: app not booted");
+      return;
+  }
+  ```
+
+  **56** sites match `AppController* app = SmatchetActiveUiTestAppController();` across **28**
+  files under `tests/ui/` (119 references to the accessor across 31 files in total). The log
+  message wording varies; the shape does not. On the
+  [PR #1966](https://github.com/alexandrosk0/Smatchet/pull/1966) branch the same shape is
+  wrapped in a `BootedAppOrSkip` helper local to one test file; that helper does not exist on
+  `develop`, and wrapping it does not change the semantics below.
+
+  Individually the guard is correct — a case that cannot run should not fail. Collectively it
+  is a hole: if the app never boots at all, **every** such case skips, the runner prints
+  `passed=N failed=0`, and the JSON envelope reports `ok:true`. A green result is therefore
+  consistent with zero real coverage.
+
+  It is not universal, and the exceptions are the precedent for the fix: **6** sites already
+  fail **closed**, surfacing the unbooted app as a real failure —
+  `tests/ui/jira_deterministic_backend.test.cpp:70,108,147`,
+  `tests/ui/linear_deterministic_backend.test.cpp:70,113`,
+  `tests/ui/preferences_tracker_switch.test.cpp:110`, all
+  `IM_CHECK_NO_RET(app != nullptr);` before the return. Whatever reasoning made those six
+  fail closed applies to the other **50**.
+
+  Those six are *inside* the 56, not additional to it — 56 is the count of the assignment shape,
+  which every site shares regardless of what it does next. A first draft of this entry said the
+  guard fails open "at 56 sites" and, four paragraphs later, that six of them fail closed; the
+  two numbers were derived from one grep whose match set contains both populations, so the entry
+  contradicted itself in its own text (6 + 56 ≠ 56). Review caught it. The generalisable check —
+  when a claim reads "N do X, M do not-X" off one grep, assert the two sets are disjoint before
+  writing the numbers down — is filed separately at
+  the 2026-08-07 two-counts-from-one-grep-must-be-disjoint entry, archived in
+  [`categories/applied.md`](applied.md).
+
+  The mechanism is in [`Source/Core/src/Commands/Scenarios/UiTestScenario.cpp`](../../../Source/Core/src/Commands/Scenarios/UiTestScenario.cpp)
+  lines 381 and 402-403: `passed_` comes from `ImGuiTestEngine_GetResult` and
+  `out["failed"]` is `max(0, tested_ - passed_)`. A `TestFunc` that returns early without a
+  failing `IM_CHECK` ends in `Success`, so it lands in `passed` and contributes zero to
+  `failed`. The existing zero-run floor (`PASSED == FAILED == 0` → FAIL, e.g.
+  [`scripts/dev/test-ui-grid-pane-windows.sh`](../../../scripts/dev/test-ui-grid-pane-windows.sh)
+  lines 86-92, the check itself on 88 and its `exit 1` on 91) therefore can never trip on an
+  all-skipped run.
+
+  Proposed fix, in the shared bucket-E harness rather than per-case:
+
+  1. Count skips separately from passes and surface `skipped` in the JSON envelope. The hook
+     is already in place — 59 `ctx->LogInfo("SKIP…")` lines exist under `tests/ui/`, so a
+     scenario-side counter keyed on that call (or a small `SmatchetUiTestSkip(ctx, reason)`
+     wrapper replacing the raw `LogInfo`) needs no per-case rewrite of the guard logic.
+  2. Raise the floor from "zero cases ran" to **"zero cases ran *for real*"** — fail when
+     `passed > 0 && passed == skipped`, i.e. nothing actually exercised product code.
+  3. Have the per-feature runner scripts (`scripts/dev/test-ui-*.sh`) assert
+     `skipped == 0` by default, with an explicit opt-out for suites that legitimately skip
+     on a capability check.
+
+  Found while verifying the `WindowExpand` and `Dock` suites for
+  [PR #1966](https://github.com/alexandrosk0/Smatchet/pull/1966) /
+  [PR #1984](https://github.com/alexandrosk0/Smatchet/pull/1984) — both were genuinely
+  green, but the only reason I could say so is that I separately confirmed the exe was
+  newer than every edited source and that the scenario log showed frames running. That
+  confirmation should be the harness's job, not the reviewer's.
+
+  Related, on the [PR #1966](https://github.com/alexandrosk0/Smatchet/pull/1966) branch (so
+  not linkable from here until it merges): `categories/test/2026-08-07-window-expand-overlap-and-redock-guards.md`,
+  which covers the complementary gap — those 9 cases are green but none of them exercises
+  the code the PR changed.
+
+  Applied 2026-12-22. The scenario counts cases that logged a `SKIP: ` line, returns the number as `skipped`, and, under `SMATCHET_UITEST_FAIL_HOLLOW_RUN=1`, fails a run in which every case skipped (a `hollow-run` failure row). `scripts/dev/lib/ui-test-driver.sh` exports the variable, so every driver has the floor without a per-driver check. Skips under headless software GL are exempt. Item 3 (`skipped == 0` per driver) was not adopted: several groups skip one case on a capability check, and the count is now printed.
 
 - 2026-08-06 · orchestrator · [process] · P1 — gate tooling invoked from a long-lived session branch runs a **months-old** copy of the gate logic and manufactures phantom blocks: `merge-gates.sh` run out of the integration tree (branch `claude/peaceful-faraday-6jm1w5` @ `ff0ee7a6`) predated the CR auto-exemption on `develop`, so it hard-blocked a PR that current `develop` passes — and the block was misdiagnosed as a product-gate defect, nearly costing a spurious ledger entry
   Details: While auditing PR #1953 I ran
@@ -3930,6 +4008,50 @@ Open.
   Resolution: applied 2026-10-05 (backlog-sweep-2026-10, PR #2296) — scripts/dev/is-exe-fresh.sh takes repeatable --src dirs (Source/ + tests/ui/) and names the newest offending file; the shared driver helper exits 2 on a stale exe (opt-out SMATCHET_ALLOW_STALE_EXE=1, skipped under CI where the exe is a downloaded artifact) and every exe-launching driver calls it.
   Status: applied (2026-10-04)
 
+- 2026-08-06 · orchestrator · [test] · P2 — two undocumented bucket-E harness traps cost ~2h each this slice: (a) the **docked Preferences body stops being submitted** unless `g_ui.requestPreferencesFocus` is re-armed from `GuiFunc` on *every* frame, and (b) an open **`Update Available###AppUpdateAvailable`** modal silently blocks hover / nav / item-registration for every widget beneath it — including widgets in unrelated *floating replica* windows
+  Details: Surfaced writing `tests/ui/prefs_search_filter.test.cpp` + `prefs_schema_coverage.test.cpp`
+    (slice 3 of `preferences-ia-resegmentation-and-search`), and again re-triaging two pre-existing
+    reds in `tests/ui/keybindings_editor_rebind.test.cpp` (tests E/F).
+    (a) `beginPreferencesWindow` (`Source/Core/src/Ui/SmatchetPreferencesUi.cpp:185-204`) consumes the
+    `requestPreferencesFocus` latch in one frame. Arming it from the test *coroutine* is not enough:
+    `ItemExists` / `ItemClick` / `ItemInfo` yield frames internally, and those frames run un-armed, so
+    `Begin()` returns false, the whole body stops drawing, and no ref ever resolves — the failure reads
+    as "the widget does not exist" / "78 always-drawn descriptors were never drawn", not as "the window
+    closed". `GuiFunc` runs on every frame while a test is active and is the only correct arming site.
+    (b) The update modal owns `g.NavWindow` and nulls `HoveredWindow`. Symptoms are three different
+    messages for one cause: a silently-never-landing `ItemClick` (hover check), `"Unable to set NavId"`
+    on `ItemNavActivate`, and items not registering at all. It is **not** scoped to the window under the
+    modal — keybindings E/F fail on widgets in their own `Begin("SmatchetTest::…")` replica windows.
+    `ImGui::BeginPopupModal(name, &p_open, …)` closes when `*p_open == false`, so clearing
+    `g_ui.appUpdateModalOpen` every frame dismisses it for the run; `ctx->PopupCloseAll()` clears
+    leftovers from sibling tests but does **not** stop this one reopening.
+    This supersedes the claim at `tests/ui/ai_prefs_autosave_flow.test.cpp:155-165` that Preferences
+    sub-items are simply unreachable in bucket-E — they are reachable, with the two arms above.
+    (c) Trap (b) has a **profile-level kill switch** that removes the whole failure class without any
+    per-TU code: run the harness against an isolated `SMATCHET_USER_DATA` directory whose config
+    carries `"update_check_enabled": false`, and the modal never opens in the first place. This is
+    strictly better than per-test dismissal for local triage — the affected suite is much wider than
+    the three TUs above (`AiPrefs*`, `AiPrefsTab*`, `AnnotatePrefs`, `Keybindings`, `Preferences` all
+    fail intermittently on it), and a full `scripts/dev/test-all.sh` run without it produced 84 reds
+    that were entirely environmental.
+  Concrete next action: promote both to a shared bucket-E fixture rather than a copy in every TU
+    (Pillar 5 — the arming block is already duplicated across three test TUs). Cheapest shape: a
+    `tests/ui/prefs_test_fixture.h` exposing `ArmPreferencesFrame()` + `DismissAppUpdateModal()` for
+    `GuiFunc` bodies, and a one-paragraph "docked windows and modals" section in
+    `docs/agent-rules/` (or the bucket-E how-to) so the next author does not re-derive it. Est ~2h.
+    Separately (and cheaper, ~30m): have the bucket-E runner seed its throwaway profile with
+    `"update_check_enabled": false` by default, so trap (b) cannot reach any suite.
+  Cross-ref: `tests/ui/prefs_search_filter.test.cpp` (the documented arming comment, lines 36-61);
+    `tests/ui/prefs_schema_coverage.test.cpp`; `tests/ui/keybindings_editor_rebind.test.cpp`
+    (`DismissAppUpdateModal()` in tests E/F); `Source/Core/src/Ui/SmatchetPreferencesUi.cpp:185-204`
+    (the focus latch); `Source/Core/src/Ui/SmatchetUI.cpp:164,174` (modal open sites);
+    `docs/plans/shipped/preferences-ia-resegmentation-and-search.md` § Verification.
+  Re-scoped 2026-10-04 (backlog-sweep-2026-10): part (c) landed (backlog-sweep PR #2296: the shared driver helper exports SMATCHET_UPDATE_CHECK=0) and docs/guides/testing-surface.md § 2.1 documents both traps. Remaining: promote the duplicated ArmPreferencesFrame / DismissAppUpdateModal blocks (prefs_search_filter, prefs_schema_coverage, keybindings_editor_rebind test TUs) into a shared tests/ui/prefs_test_fixture.h — bucket-E C++ that only a Windows UI-test build can validate.
+  Status: applied (2026-12-22)
+  Last-reviewed: 2026-10-04
+
+  Applied 2026-12-22. `tests/ui/prefs_test_fixture.h` holds `ArmPreferencesFrame`, `DismissAppUpdateModal` and `OpenPreferences`; `funcsize_preferences_tabs`, `keybindings_editor_rebind`, `prefs_schema_coverage`, `prefs_search_filter` and `tracker_first_run_setup` use it. A few other files still clear `appUpdateModalOpen` by hand, as one line.
+
 # CR finding gate wedges on an empty-body CodeRabbit review
 
 - **Category**: process
@@ -4408,6 +4530,54 @@ by `scan_file_rules`, enforced whole-tree by `compute_wide_violations`) landed. 
 `SMATCHET_DEVIATION(` that does not close on its own line or lacks `rule=` / `reason=` / `owner=` /
 `revisit=`. Covered by `tests/fixtures/lint_rules/deviation-malformed.cpp` and four `lint_rules.bats`
 cases, each field check pinned by a mutation that fails them.
+
+# No bucket-E primitive can assert what the app persisted to `imgui.ini` at shutdown
+
+- **Category**: test
+- **Priority**: P1
+- **Date**: 2026-08-05
+- **Status**: applied (2026-12-22)
+
+## What happened
+
+The window-expand feature (`Source/Core/src/Ui/SmatchetWindowExpand.cpp`) overrides a
+window's dock id and geometry per frame. That override IS the window's live state, and
+`WindowSettingsHandler_WriteAll` snapshots `Pos`/`Size`/`DockId` off the live window —
+emitting the `DockId=` line only `if (settings->DockId != 0)`. So the `io.IniSavingRate`
+auto-save, and the unconditional save in `DestroyContext`, persist an expanded window as
+floating + fullscreen. On relaunch `SmatchetUI_Layout`'s `pendingReDockWindows` path
+force-redocks it within ~2 frames — to its **default** slot, so a customised dock placement
+is lost.
+
+The code review that caught this also confirmed the gap: **no test bucket can observe it.**
+Bucket A is ImGui-free, bucket E runs inside one process lifetime, bucket C compares frames
+of a single boot. The behaviour is documented in the header instead, and the fix deferred,
+because untested shutdown-time code that rewrites `imgui.ini` is riskier than the
+self-recovering limitation.
+
+## Why it matters
+
+"State the app wrote at exit" is invisible to every gate we have. Any feature that overrides
+window geometry, dock ids or visibility per frame inherits the same blind spot, and the only
+signal is a user noticing their layout drifted after a restart — exactly the class of bug
+the bucket-E investment was meant to keep out of human verification.
+
+## Proposed fix
+
+1. A bucket-E harness primitive: boot the exe against an isolated user-data dir (see
+   [`2026-08-05-bucket-e-inherits-developer-imgui-ini.md`](applied.md)),
+   drive it, shut it down cleanly, then **relaunch against the `imgui.ini` it produced** and
+   assert the restored layout. Use the `test-authoring` skill.
+2. With that in place, either make the expand transition ini-safe (write the pre-expand
+   placement into the window's settings entry rather than leaving the override live), or
+   drop the expansion during shutdown so the saved state is the home slot.
+3. A line in `Source/Core/src/Ui/AGENTS.md`: any per-frame override of window
+   geometry / dock id / visibility is persisted verbatim by ImGui's settings writer — say
+   what the app writes at exit, or make the override not be the live state.
+
+Re-scoped 2026-10-04 (backlog-sweep-2026-10): items 2 and 3 have shipped — FreezeExpandedSettings (Source/Core/src/Ui/SmatchetWindowExpand.cpp) makes the expand transition ini-safe, and the persisted-override rule is in Source/Core/src/Ui/AGENTS.md. Only item 1 (the boot → quit → relaunch-against-the-produced-imgui.ini harness primitive) remains; it needs the exe.
+
+Applied 2026-12-22. Item 1 is `scripts/dev/test-ui-window-relaunch.sh`: it quits with Log expanded after docking it in the central node, checks the node the app saved in `imgui.ini`, and launches again on the same profile to check that Log is back there. Turning `FreezeExpandedSettings` off makes it fail. It runs in the hard-gate loop of the `bucket-e-jira-fixture-mesa-gl` job.
 
 - 2026-08-04 · claude-code · [tooling] · P2 — A required check cancelled *while pending* wedges the gate-poller for its full budget with no actionable signal
 

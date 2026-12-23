@@ -33,6 +33,12 @@
 #                                     swallow hover / nav / item registration
 #                                     (ConfigManager env override; test
 #                                     2026-08-06-bucket-e-prefs-body-and-modal-inhibition (c));
+#         SMATCHET_UITEST_FAIL_HOLLOW_RUN=1
+#                                   — a run whose every case logged "SKIP: ..." and
+#                                     returned reports failed, not passed (the
+#                                     software-GL carve-out is exempt). Set it to 0
+#                                     after the call in a driver whose whole filter
+#                                     may legitimately skip.
 #         SMATCHET_DB_PATH=<dir>/Smatchet_LocalCache.sqlite
 #                                   — the SQLite cache. Its default is the RELATIVE
 #                                     kDefaultDbPath, which opens in the child's
@@ -204,6 +210,7 @@ ui_test_isolate_home() {
     fi
     export UI_TEST_HOME
     export SMATCHET_USER_DATA="$UI_TEST_HOME" SMATCHET_UPDATE_CHECK=0
+    export SMATCHET_UITEST_FAIL_HOLLOW_RUN=1
     export SMATCHET_DB_PATH="$UI_TEST_HOME/Smatchet_LocalCache.sqlite"
     if [ "$shadow" -eq 1 ]; then
         export LOCALAPPDATA="$UI_TEST_HOME" APPDATA="$UI_TEST_HOME" XDG_CONFIG_HOME="$UI_TEST_HOME"
