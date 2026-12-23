@@ -175,6 +175,9 @@ serve the MCP and Lua windows, each with its own numbers; the three duplication 
 `repairTopLevelWindow` stays separate: its rect rule comes from a table of windows and it returns without snapping,
 so sharing it would couple two different rules. Covered by `WindowExpand/FloatedToolWindowReturnsToBottomPanel`
 (written against the old code first) and `ToolWindowLayout_FloatingRect`.
+Status: applied (2026-12-22; was: open)
+Last-reviewed: 2026-12-22
+
 - 2026-10-03 · deviation renewal (markers expiring 2026-12-31) · [debt] · P3 — Jira and Plane collect streamed batches with the same three lambdas
 
 Details:
