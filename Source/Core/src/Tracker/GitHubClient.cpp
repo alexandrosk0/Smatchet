@@ -20,6 +20,7 @@
 #include "Sync/JqlChangedSincePure.h"
 #include "TimeNowPure.h"
 #include "TrackerFieldPayloadPure.h"
+#include "Tracker/StreamedFetchCollect.h"
 #include "TrackerFieldSchema.h"
 #include "TrackerHttpClient.h"
 #include "TrackerHttpPure.h"
@@ -103,7 +104,6 @@ ITrackerActivity* GitHubClient::Activity() { return this; }
 GitHubClient::GitHubClient(const std::string& baseUrl, const std::string& pat)
     : baseUrl_(baseUrl.empty() ? std::string("https://api.github.com") : baseUrl), pat_(pat),
       lastLoggedPatBytes_(pat.size()) {
-    // SMATCHET_DEVIATION(rule=duplication; reason=ctor auth logging twin of LinearClient; debt 2026-10-03-github-linear-client-plumbing-twins; owner=tracker; revisit=2027-06-30)
     LOG_INFO("GitHubClient: ctor baseUrl='%s' pat_bytes=%zu", baseUrl_.c_str(), pat_.size());
 }
 
@@ -185,7 +185,6 @@ GitHubClient::FetchProjectV2ValuesForSync(const smatchet::github::GitHubRequestA
         return empty;
     }
     appendWarning(capWarning);
-    // SMATCHET_DEVIATION(rule=duplication; reason=degrade-to-warning tail twin of LinearClient; debt 2026-10-03-github-linear-client-plumbing-twins; owner=tracker; revisit=2027-06-30)
     return std::move(values.value());
 }
 
@@ -307,12 +306,6 @@ TrackerIssueFetchSummary GitHubClient::FetchIssuesStreamed(const BatchCallback& 
     TrackerIssueFetchSummary summary;
     const TrackerConfig cfg = configOverride ? *configOverride : ConfigManager::Load();
 
-    std::string fetchError;
-    std::string fetchWarning;
-    bool fullSyncCompleted = false;
-    std::size_t pageCount = 0;
-    std::size_t totalEmitted = 0;
-
     const smatchet::github::GitHubRequestAuth auth = ResolveAuth(&cfg); // issue #979 — live-cfg credentials
 
     // Projects v2 enrichment — fetched BEFORE the page stream starts so each page can
@@ -320,47 +313,19 @@ TrackerIssueFetchSummary GitHubClient::FetchIssuesStreamed(const BatchCallback& 
     // be amended). Degrades to a warning; never fails the sync.
     std::map<std::string, std::vector<std::pair<std::string, std::string>>> pv2Values;
     if (ProjectV2Configured(cfg, auth)) {
-        pv2Values = FetchProjectV2ValuesForSync(auth, cfg, &fetchWarning);
+        pv2Values = FetchProjectV2ValuesForSync(auth, cfg, &summary.Warning);
     }
 
-    // SMATCHET_DEVIATION(rule=duplication; reason=streamed-page emit twin of LinearClient; debt 2026-10-03-github-linear-client-plumbing-twins; owner=tracker; revisit=2027-06-30)
-    auto onPage = [&](const std::vector<CachedTicket>& page, bool isLast) {
-        ++pageCount;
-        totalEmitted += page.size();
-        LOG_INFO("GitHubClient::FetchIssuesStreamed: emitting page #%zu size=%zu isLast=%d", pageCount, page.size(),
-                 isLast ? 1 : 0);
-        if (!onBatch) {
-            return;
-        }
-        if (shouldCancel && shouldCancel()) {
-            return;
-        }
-        if (page.empty()) {
-            return;
-        }
-        // Copy into a movable buffer — the per-page helper returns const& so we
-        // can't move directly. Per-batch copy is cheap (≤100 tickets) and the
-        // alternative is duplicating the helper's signature.
-        std::vector<CachedTicket> batch = page;
-        for (auto& ticket : batch) {
-            MergeProjectV2ValuesIntoTicket(ticket, pv2Values);
-        }
-        onBatch(std::move(batch));
-    };
-
-    TrackerError fetchErrorStructured;
-    // SMATCHET_DEVIATION(rule=duplication; reason=streamed fetch summary fill twin of LinearClient; debt 2026-10-03-github-linear-client-plumbing-twins; owner=tracker; revisit=2027-06-30)
-    smatchet::github::FetchIssuesViaRestApi(auth.BaseUrl, auth.Pat, cfg.GitHubOwner, cfg.GitHubRepo, cfg.JqlQuery,
-                                            &fullSyncCompleted, &fetchError, &fetchWarning, onPage,
-                                            &fetchErrorStructured);
-
-    summary.FetchedCount = totalEmitted;
-    summary.FullSyncCompleted = fullSyncCompleted;
-    summary.FetchError = fetchError;
-    summary.Error = fetchErrorStructured;
-    summary.Warning = fetchWarning;
-    LOG_INFO("GitHubClient::FetchIssuesStreamed: done pages=%zu total=%zu fullSync=%d err='%s'", pageCount,
-             totalEmitted, fullSyncCompleted ? 1 : 0, fetchError.c_str());
+    smatchet::tracker::StreamedPageEmitter emitter("GitHubClient", onBatch, shouldCancel);
+    smatchet::github::FetchIssuesViaRestApi(
+        auth.BaseUrl, auth.Pat, cfg.GitHubOwner, cfg.GitHubRepo, cfg.JqlQuery, &summary.FullSyncCompleted,
+        &summary.FetchError, &summary.Warning,
+        [&](const std::vector<CachedTicket>& page, bool isLast) {
+            emitter.Emit(page, isLast,
+                         [&](CachedTicket& ticket) { MergeProjectV2ValuesIntoTicket(ticket, pv2Values); });
+        },
+        &summary.Error);
+    emitter.Finish(summary);
     return summary;
 }
 

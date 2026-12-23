@@ -1837,8 +1837,8 @@ void SmatchetUI::onPreferencesSaveAndSync(AppController& app, UiDrawSession& d) 
     }
     if (jiraSiteChanged) {
         // Removing the active extra site, or editing the active site's host or account, moves the active Jira site.
-        // The Jira client reads the saved configuration per request, so persist before any pane syncs (the debounced
-        // save would leave writes on the previous site for a while), as switchActiveJiraSite does (#2446).
+        // Jira lookups that take no configuration read the saved one, so persist before any pane syncs (the debounced
+        // save would leave them on the previous site for a while), as switchActiveJiraSite does (#2446).
         LOG_INFO("Preferences: active Jira site changed on save; saving now and syncing every pane on it (#2446)");
         ConfigManager::Save(d.cfg);
     }
