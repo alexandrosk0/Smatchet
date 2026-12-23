@@ -535,8 +535,8 @@ class SmatchetUI {
     /// SmatchetViewsDashboardUi_LinkView.cpp.
     std::string addOrReuseLinkView(UiDrawSession& d, const smatchet::jira_links::GesturePlan& plan, bool& outReused);
     /// True when no grid edit is queued for a Jira pane (or for no pane), none is in flight, no issue create is
-    /// being sent and no bulk write waits for its confirm: the active Jira site may change without one of them
-    /// going to the new site. Defined in SmatchetGridPaneWindows.cpp.
+    /// being sent and no bulk write waits for its confirm: the active Jira site may change without the
+    /// result of one of them landing on a pane that already shows the new site. Defined in SmatchetGridPaneWindows.cpp.
     bool linkGestureSiteSwitchSafe(AppController& app, UiDrawSession& d);
     /// A link gesture found no unsent write at the top of the frame; one queued or sent since must not follow the
     /// site switch. Drops the gesture's pane request when the switch is no longer safe (the gesture then waits
