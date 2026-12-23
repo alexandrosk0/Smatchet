@@ -191,7 +191,7 @@ bool UiTestWithLocalCache() {
 //                 uses the full buffer; for windows with "###id" only the suffix
 //                 matters for FindWindowByName).
 // `childItemRef` — bare item label (resolved relative to SetRef(windowTitle)).
-void RunWindowRenderSmoke(ImGuiTestContext* ctx, bool UiDrawSession::*openFlag, bool UiDrawSession::*focusFlag,
+void RunWindowRenderSmoke(ImGuiTestContext* ctx, bool UiDrawSession::* openFlag, bool UiDrawSession::* focusFlag,
                           const char* windowTitle, const char* childItemRef) {
     const AppController* app = SmatchetActiveUiTestAppController();
     if (app == nullptr) {
