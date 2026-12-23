@@ -1,6 +1,7 @@
 #include "Ui/SmatchetAttachmentChips.h"
 
 #include "AttachmentCachePure.h"
+#include "ClipboardImagePure.h"
 #include "Interfaces/IAppAttachmentStaging.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetTheme.h"
@@ -204,10 +205,10 @@ void StageChipClipboard(IAppAttachmentStaging& staging, AttachmentChipStrip& str
     strip.Pending.push_back(std::move(chip));
 }
 
-void PollChips(IAppAttachmentStaging& staging, AttachmentChipStrip& strip, std::vector<StagedAttachment>& files) {
+void DrainOrphanTickets(IAppAttachmentStaging& staging, std::vector<std::uint64_t>& tickets) {
     std::vector<StagedAttachmentEvent> events;
-    for (std::size_t i = 0; i < strip.Orphaned.size();) {
-        if (!staging.PollStaged(strip.Orphaned[i], events)) {
+    for (std::size_t i = 0; i < tickets.size();) {
+        if (!staging.PollStaged(tickets[i], events)) {
             ++i;
             continue;
         }
@@ -218,8 +219,13 @@ void PollChips(IAppAttachmentStaging& staging, AttachmentChipStrip& strip, std::
             }
         }
         staging.DiscardStaged(ids);
-        strip.Orphaned.erase(strip.Orphaned.begin() + static_cast<std::ptrdiff_t>(i));
+        tickets.erase(tickets.begin() + static_cast<std::ptrdiff_t>(i));
     }
+}
+
+void PollChips(IAppAttachmentStaging& staging, AttachmentChipStrip& strip, std::vector<StagedAttachment>& files) {
+    DrainOrphanTickets(staging, strip.Orphaned);
+    std::vector<StagedAttachmentEvent> events;
     for (std::size_t i = 0; i < strip.Pending.size();) {
         if (!staging.PollStaged(strip.Pending[i].Ticket, events)) {
             ++i;
@@ -245,7 +251,25 @@ void PollChips(IAppAttachmentStaging& staging, AttachmentChipStrip& strip, std::
     }
 }
 
+bool FilePastePressed(const IAppAttachmentStaging& staging) {
+    if (!ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_V) &&
+        !ImGui::IsKeyChordPressed(ImGuiMod_Shift | ImGuiKey_Insert)) {
+        return false;
+    }
+    const PasteRoute route = DecidePasteRoute(staging.ProbeClipboard());
+    if (route != PasteRoute::Files && route != PasteRoute::Image) {
+        return false;
+    }
+    if (!staging.FocusedBackendSupportsAttachments()) {
+        ToastAttachmentsUnsupported();
+        return false;
+    }
+    return true;
+}
+
 bool AnyChipPreparing(const AttachmentChipStrip& strip) { return !strip.Pending.empty(); }
+
+float ChipStripHeight() { return kChipStripHeight + ImGui::GetStyle().ItemSpacing.y; }
 
 bool DrawChipStrip(const char* id, IAppAttachmentStaging& staging, AttachmentChipStrip& strip,
                    std::vector<StagedAttachment>& files, bool disabled) {
