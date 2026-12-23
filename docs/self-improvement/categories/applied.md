@@ -389,6 +389,91 @@ Applied 2026-12-04 (branch `fi-icon-launchclaim-clock`). The failure map, `IconI
 
 Add a startup sweep of the config folder using `fileio::IsTempSiblingOf` for each config file name, with a grace age so a concurrent writer's live temp is never removed.
 
+- 2026-11-26 · input-ux-w2-dictation-drain · [debt] · P3 — Dictation appends at the end of a field, not at the caret
+
+Details:
+`docs/plans/shipped/input-ux-w2-dictation-drain.md` (Wave 2 leftover, PR #2496) made dictated text survive the
+next keystroke in every routed field. It kept insertion where it was, at the end of the text: the plan lists
+"splice at the caret" as a non-goal.
+
+- The router's splice (`DictationInsertionRouter_Whisper.cpp`, `insertAt`) inserts at the registered entry's
+  cursor only when the entry has one. `SmatchetLocalizedImGui::HookDictationOnLastItem`
+  registers every routed field with a null cursor, so text goes to the end.
+- `SmatchetLocalizedImGui::ApplyPendingDictationReload` then calls `ReloadUserBufAndMoveToEnd`, which puts the
+  caret after the end of the text, which is right only for an append.
+
+So a user who places the caret mid-sentence and dictates gets the words at the end of the field.
+
+Why debt and not a GitHub Issue: appending has been the insertion behaviour since dictation shipped, and the plan
+kept it on purpose. Nothing regressed and no text is lost. If a user reports it as a bug, open an Issue
+(`area:` the dictation subsystem) and link it here.
+
+Concrete next action:
+Have the hook pass the active widget's caret (`ImGuiInputTextState::GetCursorPos()`, or the selection when there
+is one) to the router. Splice there and replace a selection. Reload with the caret after the inserted text
+(`ReloadUserBufAndKeepSelection` with the selection set to that point), not at the end. Extend
+`OfflineFirst/Comments_DictatedTextIsKeptAsDraft` with a caret-in-the-middle case.
+
+Status: applied (2026-12-22; was: open)
+
+- 2026-11-24 · left-view-history-stale-ci-step-name · [debt] · P3 — An active plan quotes a CI step name that PR #2486 renamed
+
+Details:
+`docs/plans/active/left-view-history-grid.md` (§ Deviations, the "CI wiring for the bucket-E driver, landed late"
+bullet) quotes the `.github/workflows/build-and-test.yml` step as "Run grid search + grid panes + left-view history
+bucket-E (hard)". PR #2486 (Input UX Wave 2 create drafts, merged as 4eed00a06) added the data-dependent windows
+driver to that step and renamed it to "Run grid search + grid panes + left-view history + data-dependent windows
+bucket-E (hard)". That plan sits under another plan's lock, so it was not edited from here. Nothing breaks; a reader
+searching the workflow for the quoted name finds no match.
+
+Concrete next action: the next time `left-view-history-grid` updates its plan, change the quoted step name to the
+current one (or drop the quote and name the driver `test-ui-left-view-history` only).
+
+Status: applied (2026-12-22; was: open)
+Last-reviewed: 2026-12-22
+
+- 2026-11-17 · dropdown-recents-w1 · [debt] · P3 — Deferred review findings from PR #2432 (4 Medium, 9 Low): coverage gaps and small contract drift
+
+Details:
+The pre-merge adversarial code review of PR #2432 (head 9e03b4a0b00e) returned 13 findings, 0 critical, 0 high.
+All were deferred on purpose. Grouped by theme:
+
+Test coverage:
+- No bucket-E case for the bulk-edit multi-value (tick-box) picker in `Source/Core/src/Ui/SmatchetBulkFieldEditPopup.cpp`.
+- No bucket-E case for the splice caller, for the footer hints, or for the seeding glue.
+
+Duplication / structure:
+- `ResolveOptionList` duplicates what `PickRowComponents` already does (DRY, Pillar 5).
+- `DrawActions` is at 27 branches (cap 30) and `RegisterSetFieldBulkCommand` is 109 lines (cap 120): split before the next feature touches them.
+
+Dialog and popup contract:
+- The bulk confirm dialog sits outside the #2437 dialog contract; the #2435 discard confirms are outside it too.
+- Ctrl+F calls `SetWindowFocus`, which closes non-modal popups.
+- `HostIsModal` is not documented in `Source/Core/include/FilterDropdown.h` and needs a contract note there, and Enter in a modal-hosted tick-box dropdown does nothing.
+- The quick-create `IsPopupOpen` check looks at any window, not just the quick-create popup.
+
+Behaviour edges:
+- `CanEditFieldForIssue` reads the focused pane's backend key rather than the issue's own backend.
+- The 160-byte UTF-8 trim was flagged in review (Low); re-read it and confirm it cannot split a multi-byte sequence.
+- The #2434 deferrals have no backlog entries of their own.
+
+Checked 2026-12-22. Landed now: the bulk confirm uses the shared dialog and closes on Esc, and grid cells ask their own
+pane's tracker whether a field may be edited. Landed earlier: the tick-box bulk cases (`BulkFieldEdit/Labels_*`), the
+footer-hint case, one shared components list, the `HostIsModal` note with Enter meaning Done, Ctrl+F leaving open popups
+alone, and the UTF-8 trim that steps back to a character start. Quick create has no `IsPopupOpen` check any more, and the
+two long functions are under their caps, which the size gate enforces.
+
+Left out: separate cases for the splice caller and the seeding glue (only their pure parts are tested), and the #2434
+deferrals, which never got entries and were not looked up again. The two draft discard confirms that still draw their
+own buttons (New Issue, Quick Create) are listed in `debt/2026-11-22-dialog-contract-deferred.md`.
+
+Concrete next action:
+Take them in the order coverage, DRY, contract notes. Delete each bullet as it lands; close this entry when empty.
+The bulk-edit follow-ups belong to the `bulk-edit-finish` session, so check with it before touching the bulk popup.
+
+Status: applied (2026-12-22; was: open)
+Last-reviewed: 2026-12-22
+
 # No `test-ui-*.sh` driver checks that the ui_test.run counts are integers
 
 - **Category**: tooling
@@ -508,87 +593,27 @@ Pick the next PR from the groups above. Delete each bullet as its PR lands, and 
 Status: applied (flipped at archival)
 Last-reviewed: 2026-12-17
 
-- 2026-11-26 · input-ux-w2-dictation-drain · [debt] · P3 — Dictation appends at the end of a field, not at the caret
+- 2026-11-28 · cache-hardening · [debt] · P2 — An `ambiguous` pending comment is checked against the tracker BEFORE it is claimed, so a failed check by one Smatchet can undo another's live claim
 
 Details:
-`docs/plans/shipped/input-ux-w2-dictation-drain.md` (Wave 2 leftover, PR #2496) made dictated text survive the
-next keystroke in every routed field. It kept insertion where it was, at the end of the text: the plan lists
-"splice at the caret" as a non-goal.
+`PendingActionQueueService::ReplayOne` takes a row read as `sending` over first (SQ-5, `TakeOverPendingActionClaim`),
+but a row read as `ambiguous` still runs the tracker check (`ResolveAmbiguousComment`) before the `ambiguous` to `sending`
+compare-and-set. If that check fails (a transport error), its failure write (`RecordFailure` then `UpdatePendingAction`)
+matches on the row id only. With two Smatchet processes on one cache file:
 
-- The router's splice (`DictationInsertionRouter_Whisper.cpp`, `insertAt`) inserts at the registered entry's
-  cursor only when the entry has one. `SmatchetLocalizedImGui::HookDictationOnLastItem`
-  registers every routed field with a null cursor, so text goes to the end.
-- `SmatchetLocalizedImGui::ApplyPendingDictationReload` then calls `ReloadUserBufAndMoveToEnd`, which puts the
-  caret after the end of the text, which is right only for an append.
+1. both load the row as `ambiguous`;
+2. A's check passes, A claims the row and starts sending;
+3. B's check fails and B writes `ambiguous` over A's live claim;
+4. about 30 s later (B's backoff) B checks again, A's slow send has not landed, B's compare-and-set wins and B sends it
+   again.
 
-So a user who places the caret mid-sentence and dictates gets the words at the end of the field.
+It needs a transport failure on one side plus a send slower than the 30 s backoff (the tracker timeout goes up to 600 s),
+and it predates SQ-5. Fix: claim `ambiguous` rows first as well (`ambiguous` to `sending`), do the tracker check holding
+the claim, delete the row if the comment is found, and release it back to `ambiguous` when the check fails. That changes
+the order of the offline-first replay for every ambiguous comment, so it needs its own slice and tests (a two-service
+race over one `FakeSyncCache`, as in the SQ-5 take-over test). Until then the Sync leaf invariant says "never twice" only
+for rows read as `sending`.
 
-Why debt and not a GitHub Issue: appending has been the insertion behaviour since dictation shipped, and the plan
-kept it on purpose. Nothing regressed and no text is lost. If a user reports it as a bug, open an Issue
-(`area:` the dictation subsystem) and link it here.
-
-Concrete next action:
-Have the hook pass the active widget's caret (`ImGuiInputTextState::GetCursorPos()`, or the selection when there
-is one) to the router. Splice there and replace a selection. Reload with the caret after the inserted text
-(`ReloadUserBufAndKeepSelection` with the selection set to that point), not at the end. Extend
-`OfflineFirst/Comments_DictatedTextIsKeptAsDraft` with a caret-in-the-middle case.
+Found by the SQ-5 code review (cache-hardening plan, `docs/plans/cache-hardening.md`).
 
 Status: applied (2026-12-22; was: open)
-
-- 2026-11-24 · left-view-history-stale-ci-step-name · [debt] · P3 — An active plan quotes a CI step name that PR #2486 renamed
-
-Details:
-`docs/plans/active/left-view-history-grid.md` (§ Deviations, the "CI wiring for the bucket-E driver, landed late"
-bullet) quotes the `.github/workflows/build-and-test.yml` step as "Run grid search + grid panes + left-view history
-bucket-E (hard)". PR #2486 (Input UX Wave 2 create drafts, merged as 4eed00a06) added the data-dependent windows
-driver to that step and renamed it to "Run grid search + grid panes + left-view history + data-dependent windows
-bucket-E (hard)". That plan sits under another plan's lock, so it was not edited from here. Nothing breaks; a reader
-searching the workflow for the quoted name finds no match.
-
-Concrete next action: the next time `left-view-history-grid` updates its plan, change the quoted step name to the
-current one (or drop the quote and name the driver `test-ui-left-view-history` only).
-
-Status: applied (2026-12-22; was: open)
-Last-reviewed: 2026-12-22
-
-- 2026-11-17 · dropdown-recents-w1 · [debt] · P3 — Deferred review findings from PR #2432 (4 Medium, 9 Low): coverage gaps and small contract drift
-
-Details:
-The pre-merge adversarial code review of PR #2432 (head 9e03b4a0b00e) returned 13 findings, 0 critical, 0 high.
-All were deferred on purpose. Grouped by theme:
-
-Test coverage:
-- No bucket-E case for the bulk-edit multi-value (tick-box) picker in `Source/Core/src/Ui/SmatchetBulkFieldEditPopup.cpp`.
-- No bucket-E case for the splice caller, for the footer hints, or for the seeding glue.
-
-Duplication / structure:
-- `ResolveOptionList` duplicates what `PickRowComponents` already does (DRY, Pillar 5).
-- `DrawActions` is at 27 branches (cap 30) and `RegisterSetFieldBulkCommand` is 109 lines (cap 120): split before the next feature touches them.
-
-Dialog and popup contract:
-- The bulk confirm dialog sits outside the #2437 dialog contract; the #2435 discard confirms are outside it too.
-- Ctrl+F calls `SetWindowFocus`, which closes non-modal popups.
-- `HostIsModal` is not documented in `Source/Core/include/FilterDropdown.h` and needs a contract note there, and Enter in a modal-hosted tick-box dropdown does nothing.
-- The quick-create `IsPopupOpen` check looks at any window, not just the quick-create popup.
-
-Behaviour edges:
-- `CanEditFieldForIssue` reads the focused pane's backend key rather than the issue's own backend.
-- The 160-byte UTF-8 trim was flagged in review (Low); re-read it and confirm it cannot split a multi-byte sequence.
-- The #2434 deferrals have no backlog entries of their own.
-
-Checked 2026-12-22. Landed now: the bulk confirm uses the shared dialog and closes on Esc, and grid cells ask their own
-pane's tracker whether a field may be edited. Landed earlier: the tick-box bulk cases (`BulkFieldEdit/Labels_*`), the
-footer-hint case, one shared components list, the `HostIsModal` note with Enter meaning Done, Ctrl+F leaving open popups
-alone, and the UTF-8 trim that steps back to a character start. Quick create has no `IsPopupOpen` check any more, and the
-two long functions are under their caps, which the size gate enforces.
-
-Left out: separate cases for the splice caller and the seeding glue (only their pure parts are tested), and the #2434
-deferrals, which never got entries and were not looked up again. The two draft discard confirms that still draw their
-own buttons (New Issue, Quick Create) are listed in `debt/2026-11-22-dialog-contract-deferred.md`.
-
-Concrete next action:
-Take them in the order coverage, DRY, contract notes. Delete each bullet as it lands; close this entry when empty.
-The bulk-edit follow-ups belong to the `bulk-edit-finish` session, so check with it before touching the bulk popup.
-
-Status: applied (2026-12-22; was: open)
-Last-reviewed: 2026-12-22
