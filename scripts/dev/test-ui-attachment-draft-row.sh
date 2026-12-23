@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # test-ui-attachment-draft-row.sh — bucket-E driver for the new-issue draft row's
-# attachments (docs/plans/active/input-ux-w3-attachments-drop-paste.md § Verification,
+# attachments (docs/plans/input-ux-w3-attachments-drop-paste.md § Verification,
 # S7a): the banner after a create whose files did not all upload, the chip strip and
 # the Cancel question. The cases need the offline-first fixture backend set below.
 # Invokes `ui_test.run` against an ephemeral spawn, parses the JSON envelope, and

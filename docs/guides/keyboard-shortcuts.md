@@ -268,6 +268,11 @@ focus:
 | Save view as new | `Enter` in the name, or `Ctrl+Enter` | Save |
 | Save view as new | `Esc` | Cancel. With a name of your own typed and the caret in it, the first `Esc` only leaves the field |
 
+Files attached to a comment or to the new-issue row show as chips. `Tab` and `Shift+Tab` reach a
+chip's **x**; `Enter` or `Space` removes the file. In the new-issue row the same two keys press any
+button you have moved to with `Tab`, such as **Create**. An arrow key goes back to the grid's
+cells, where `Enter` edits the active cell again.
+
 A submit button names its key at its right edge (**Post Comment** `Ctrl+Enter`, **Save**
 `Ctrl+Enter`), the way a menu item names its shortcut, and a composer's placeholder sits
 inside the empty box.

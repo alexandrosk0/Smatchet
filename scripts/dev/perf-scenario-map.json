@@ -59,6 +59,17 @@
       "scenarios": ["attachment-preview-open"]
     },
     {
+      "area": "attachments on the new-issue row and in the comments window (drop zones, chips)",
+      "globs": [
+        "Source/Core/src/Ui/SmatchetNewIssueDraftUi.cpp",
+        "Source/Core/src/Ui/SmatchetCommentsModalUi.cpp",
+        "Source/Core/src/Ui/SmatchetFileDrop.cpp",
+        "Source/Core/src/Ui/SmatchetAttachmentChips.cpp"
+      ],
+      "scenarios": ["idle", "priority-grid-scroll"],
+      "note": "The drop router runs every frame (idle) and the new-issue row is drawn inside the grid (priority-grid-scroll). No scenario opens the comments window."
+    },
+    {
       "area": "long-text field editor and markdown preview",
       "globs": [
         "Source/Core/src/TicketFieldEditor.cpp",
