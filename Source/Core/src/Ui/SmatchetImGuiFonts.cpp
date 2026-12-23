@@ -574,6 +574,10 @@ void SmatchetPopRedactionFonts() {
 
 bool SmatchetAreFaIconsLoaded() { return g_FaIconsLoaded.load(std::memory_order_acquire); }
 
+#if defined(SMATCHET_BUILD_UI_TESTS)
+void SmatchetSetFaIconsLoadedForTests(bool loaded) { g_FaIconsLoaded.store(loaded, std::memory_order_release); }
+#endif
+
 void SmatchetApplyImGuiDefaultFontWithExtendedGlyphs(ImGuiIO& io) { SmatchetApplyImGuiFont(io, "Segoe UI", 16.0f); }
 
 void SmatchetRequestFontReload(const std::string& fontName, float fontSizePixels) {

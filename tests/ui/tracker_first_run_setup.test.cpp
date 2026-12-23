@@ -46,7 +46,10 @@
 //     verified pin, Ctrl+S with nothing staged starts no sync, and a save that changes no tracker
 //     field commits without a backend re-sync. Plus the bounded number box (#84) in "TextField".
 //
-// No backend, no network, no fixture env: the explainer reads only d.cfg and the
+//  6. First-run setup end to end (group "JiraDeterministic", fixture boot only): a green probe,
+//     the save it allows and the read-only unlock.
+//
+// 1-5: no backend, no network, no fixture env: the explainer reads only d.cfg and the
 // pin is set/cleared by UI-thread code. Registered under its own group so
 // scripts/dev/test-ui-tracker-first-run-setup.sh can filter it.
 
@@ -55,6 +58,9 @@
 #include "AppController.h"
 #include "Commands/Scenarios/UiTestScenario.h" // SmatchetActiveUiTestAppController
 #include "ConfigManager.h"
+#include "FakeNetworkSwitch.h"
+#include "FakeTrackerClient.h" // the fixture boot's tracker
+#include "ITrackerBackend.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetUiSession.h"
 #include "TrackerSetupPure.h"
@@ -76,6 +82,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -176,7 +183,7 @@ void CloseAndRestore(ImGuiTestContext* ctx, const TrackerConfig& cfgBackup, Pref
 // BackendHasBeenReachable alone decides the predicate.
 void FillJiraCredentials(TrackerConfig& cfg) {
     cfg.TrackerType = "Jira";
-    cfg.Domain = "example.atlassian.net";
+    cfg.Domain = "example.invalid";
     cfg.Email = "ui-test@example.com";
     cfg.ApiToken = "ui-test-token";
 }
@@ -1492,6 +1499,245 @@ static void RegisterConnectSavesVerified(ImGuiTestEngine* engine) {
 }
 
 // ---------------------------------------------------------------------------
+// JiraDeterministic_GreenProbeUnlocksOnlyWhatItVerified
+// First-run setup against the fixture's tracker, whose probe is green. Twice from a fresh first run:
+//   - a dry run shows the verdict and saves nothing; a token edited after it is saved, but read-only stays;
+//   - Connect probes the token on screen, saves it and unlocks.
+// Runs only on a fixture boot, so the probe can never reach a real host.
+// ---------------------------------------------------------------------------
+namespace {
+
+bool AppQuiet(const AppController& app) {
+    return !app.IsSyncPendingOrActive() && !g_ui.triggerCatalogRefetch && !g_ui.fieldCatalogLoading;
+}
+
+// Puts Preferences on the Tracker page of an app that never reached its tracker. The live client reports the
+// tracker down, or the app would latch it as reachable by itself; the probe builds a client of its own, which
+// answers green.
+bool OpenFirstRunPreferences(ImGuiTestContext* ctx, AppController& app) {
+    using smatchet_tests::FakeNetworkMode;
+    if (!YieldUntil(ctx, [&app] { return AppQuiet(app); }, 1200) || !ClosePreferences(ctx)) {
+        return false;
+    }
+    // Down first: a client that is down does not read the scripted answer, so no worker reads it while it changes.
+    smatchet_tests::GlobalFakeNetwork().Set(FakeNetworkMode::TransportDown);
+    const bool down = YieldUntil(
+        ctx,
+        [&app] {
+            app.RequestTrackerProbeNow();
+            return app.GetLastTrackerConnectivityState() == TrackerConnectivityState::TransportDown;
+        },
+        1200);
+    const std::shared_ptr<ITrackerBackend> live = app.BackendShared();
+    auto* client = dynamic_cast<smatchet_tests::FakeTrackerClient*>(live.get());
+    if (down && client != nullptr) {
+        client->SetReachabilityResult(TrackerReachabilityProbeKind::TransportDown);
+    }
+    smatchet_tests::GlobalFakeNetwork().Set(FakeNetworkMode::Up);
+    if (!down || client == nullptr) {
+        return false;
+    }
+    FillJiraCredentials(g_ui.cfg);
+    g_ui.cfg.JiraBackends.clear();
+    g_ui.cfg.ReadOnlyMode = true;
+    g_ui.cfg.BackendHasBeenReachable = false;
+    g_ui.preferencesCategory = PreferencesCategory::Tracker;
+    g_ui.prefsSearchBuf[0] = '\0';
+    g_keepTrackerBodyLive = true;
+    if (!OpenPreferences(ctx) || !YieldUntil(ctx, [] { return g_ui.preferencesBuffersLoaded; })) {
+        return false;
+    }
+    ctx->Yield(2);
+    return TrackerSetupPure::NeedsSetup(g_ui.cfg) && TrackerTestConnectionButtonId() != 0;
+}
+
+void ActivatePrefsButton(ImGuiTestContext* ctx, ImGuiID id) {
+    ImGui::ClearActiveID(); // a text field being edited keeps the activation key
+    ctx->Yield(2);
+    ctx->SetInputMode(ImGuiInputSource_Keyboard);
+    ctx->ItemNavActivate(ImGuiTestRef(id));
+}
+
+void CheckDryRunThenEditedTokenStaysLocked(ImGuiTestContext* ctx, ImGuiID testId, ImGuiID connectId) {
+    // While a probe runs neither button takes another click.
+    g_ui.trackerPrefsTestInFlight = true;
+    ctx->Yield(2);
+    for (const ImGuiID id : {testId, connectId}) {
+        IM_CHECK_NO_RET((ctx->ItemInfo(ImGuiTestRef(id)).ItemFlags & ImGuiItemFlags_Disabled) != 0);
+    }
+    g_ui.trackerPrefsTestInFlight = false;
+    ctx->Yield(2);
+
+    ActivatePrefsButton(ctx, testId);
+    IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.trackerPrefsTestResultKind == 1; }));
+    IM_CHECK_STR_EQ_NO_RET(g_ui.trackerPrefsTestResult.c_str(),
+                           SmatchetLocalization::T("prefs.tracker.test.ok", "Connected - credentials verified."));
+    IM_CHECK_NO_RET(!g_ui.trackerPrefsTestVerifiedFingerprint.empty());
+    ctx->Yield(5);
+    IM_CHECK_NO_RET(g_ui.cfg.ReadOnlyMode); // a dry run saves nothing
+
+    std::snprintf(g_ui.tokenBuf, sizeof(g_ui.tokenBuf), "%s", "edited-after-green");
+    ctx->Yield(2);
+    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_S);
+    IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.cfg.ApiToken == "edited-after-green"; }, 60));
+    IM_CHECK_NO_RET(g_ui.cfg.ReadOnlyMode); // the verdict was for another token
+}
+
+} // namespace
+
+// Runs `body` on a fixture boot, then puts the saved configuration back and syncs from it.
+template <typename Body> static void RunOnFixtureTracker(ImGuiTestContext* ctx, Body body) {
+    AppController* app = SmatchetActiveUiTestAppController();
+    const std::shared_ptr<ITrackerBackend> backend = app != nullptr ? app->BackendShared() : nullptr;
+    if (dynamic_cast<smatchet_tests::FakeTrackerClient*>(backend.get()) == nullptr) {
+        ctx->LogInfo("SKIP: SMATCHET_TEST_JIRA_BACKEND_FIXTURE not set — no fixture backend to probe");
+        return;
+    }
+    const smatchet_tests::ScopedFakeNetworkReset networkReset;
+    IM_CHECK_NO_RET(YieldUntil(ctx, [app] { return AppQuiet(*app); }, 1200));
+    const TrackerConfig cfgBackup = g_ui.cfg;
+    const PreferencesCategory categoryBackup = g_ui.preferencesCategory;
+    const TrackerConfig diskBackup = ConfigManager::Load();
+    body(*app, cfgBackup, categoryBackup);
+    ctx->Yield(3);
+    YieldUntil(ctx, [] { return !g_ui.prefsDirty; }, 600);
+    ConfigManager::Save(diskBackup);
+    ConfigManager::InvalidateCache();
+    app->SyncWithBackend(&g_ui.cfg); // the saves above moved the app to the test's site
+    IM_CHECK_NO_RET(YieldUntil(ctx, [app] { return AppQuiet(*app); }, 1200));
+}
+
+static void CheckConnectSavesAndUnlocks(ImGuiTestContext* ctx, ImGuiID connectId) {
+    std::snprintf(g_ui.tokenBuf, sizeof(g_ui.tokenBuf), "%s", "verified-by-connect");
+    ActivatePrefsButton(ctx, connectId);
+    IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.cfg.ReadOnlyMode; }));
+    IM_CHECK_NO_RET(g_ui.cfg.BackendHasBeenReachable);
+    IM_CHECK_STR_EQ_NO_RET(g_ui.cfg.ApiToken.c_str(), "verified-by-connect");
+    IM_CHECK_NO_RET(YieldUntil(ctx, [] {
+        const TrackerConfig saved = ConfigManager::Load();
+        return !saved.ReadOnlyMode && saved.ApiToken == "verified-by-connect";
+    }));
+}
+
+static void RegisterGreenProbeUnlocks(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "JiraDeterministic", "GreenProbeUnlocksOnlyWhatItVerified");
+    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { KeepTrackerBodyLive(); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        RunOnFixtureTracker(
+            ctx, [ctx](AppController& app, const TrackerConfig& cfgBackup, PreferencesCategory categoryBackup) {
+                for (const bool connect : {false, true}) {
+                    const bool ready = OpenFirstRunPreferences(ctx, app);
+                    IM_CHECK_NO_RET(ready);
+                    const ImGuiID connectId =
+                        TrackerBackendSectionItemId(SmatchetLocalization::T("prefs.tracker.connect.button", "Connect"));
+                    if (ready && !connect) {
+                        CheckDryRunThenEditedTokenStaysLocked(ctx, TrackerTestConnectionButtonId(), connectId);
+                    } else if (ready) {
+                        CheckConnectSavesAndUnlocks(ctx, connectId);
+                    }
+                    std::snprintf(g_ui.tokenBuf, sizeof(g_ui.tokenBuf), "%s", g_ui.cfg.ApiToken.c_str());
+                    CloseAndRestore(ctx, cfgBackup, categoryBackup);
+                    ctx->Yield(3);
+                }
+            });
+    };
+}
+
+// ---------------------------------------------------------------------------
+// JiraDeterministic_ExtraJiraSiteIsAddedSavedAndRemoved
+// The "Additional Jira sites" rows: Enter in the add box makes a row, a site already listed is refused, saving
+// stores the site with an empty account (it signs in with the first site's), and Remove takes it out again.
+// ---------------------------------------------------------------------------
+static void CheckExtraJiraSiteRows(ImGuiTestContext* ctx) {
+    const auto typeSite = [ctx](const char* domain) {
+        ImGui::ClearActiveID();
+        ctx->Yield(2);
+        ctx->SetInputMode(ImGuiInputSource_Keyboard);
+        ctx->ItemNavActivate(ImGuiTestRef(TrackerBackendSectionItemId("##JiraAddDomain")));
+        ctx->Yield(2);
+        ctx->KeyCharsReplaceEnter(domain);
+        ctx->Yield(2);
+    };
+    const auto save = [ctx](std::size_t sites) {
+        ImGui::ClearActiveID();
+        ctx->Yield(2);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_S);
+        return YieldUntil(ctx, [sites] { return ConfigManager::Load().JiraBackends.size() == sites; }, 600);
+    };
+    typeSite("second.invalid");
+    IM_CHECK_EQ_NO_RET(g_ui.extraJiraRows.size(), static_cast<std::size_t>(1));
+    typeSite("https://SECOND.invalid/"); // the same host, written another way
+    typeSite("example.invalid");         // the first site
+    IM_CHECK_EQ_NO_RET(g_ui.extraJiraRows.size(), static_cast<std::size_t>(1));
+
+    IM_CHECK_NO_RET(save(2));
+    const std::vector<JiraBackendInstance> saved = ConfigManager::Load().JiraBackends;
+    IM_CHECK(saved.size() == 2);
+    IM_CHECK_STR_EQ_NO_RET(saved[1].Domain.c_str(), "second.invalid");
+    IM_CHECK_NO_RET(saved[1].Email.empty() && saved[1].ApiToken.empty());
+
+    const int row = 0;
+    const ImGuiID rowId = ImHashData(&row, sizeof(row), TrackerBackendSectionItemId(""));
+    ActivatePrefsButton(ctx,
+                        ImHashStr(SmatchetLocalization::T("prefs.tracker.jira_extras.remove", "Remove"), 0, rowId));
+    ctx->Yield(2);
+    IM_CHECK_NO_RET(g_ui.extraJiraRows.empty());
+    IM_CHECK_NO_RET(save(1));
+}
+
+static void RegisterExtraJiraSite(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "JiraDeterministic", "ExtraJiraSiteIsAddedSavedAndRemoved");
+    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { KeepTrackerBodyLive(); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        RunOnFixtureTracker(
+            ctx, [ctx](AppController& app, const TrackerConfig& cfgBackup, PreferencesCategory categoryBackup) {
+                const bool ready = OpenFirstRunPreferences(ctx, app);
+                IM_CHECK_NO_RET(ready);
+                if (ready) {
+                    CheckExtraJiraSiteRows(ctx);
+                }
+                g_ui.extraJiraRows.clear();
+                g_ui.extraJiraAddDomainBuf[0] = '\0';
+                g_ui.cfg.JiraBackends.resize((std::min)(g_ui.cfg.JiraBackends.size(), static_cast<std::size_t>(1)));
+                CloseAndRestore(ctx, cfgBackup, categoryBackup);
+            });
+    };
+}
+
+// Help > About stays reachable while the first-run lock disables the other menus.
+static void RegisterHelpAboutWhileLocked(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "TrackerFirstRun", "HelpAboutOpensWhileMenusAreLocked");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        const auto locked = [] { return TrackerSetupPure::FirstRunMenuLocked(g_ui.cfg, g_ui.trackerSetupSkipped); };
+        const auto aboutLive = [] {
+            const ImGuiWindow* about = ImGui::FindWindowByName("About Smatchet");
+            return about != nullptr && about->Active;
+        };
+        const bool reachableBackup = g_ui.cfg.BackendHasBeenReachable;
+        const bool skippedBackup = g_ui.trackerSetupSkipped;
+        const bool prefsBackup = g_ui.showPreferences;
+        g_ui.cfg.BackendHasBeenReachable = false;
+        g_ui.trackerSetupSkipped = false;
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(locked());
+        ctx->SetRef("##MainMenuBar");
+        ctx->MenuClick("Help/About Smatchet...");
+        IM_CHECK_NO_RET(YieldUntil(ctx, aboutLive, 60));
+        IM_CHECK_NO_RET(locked()); // still locked, so the menu was used in that state
+        ctx->KeyPress(ImGuiKey_Escape);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return !aboutLive(); }, 30));
+        g_ui.cfg.BackendHasBeenReachable = reachableBackup;
+        g_ui.trackerSetupSkipped = skippedBackup;
+        g_ui.showPreferences = prefsBackup; // the lock opens Preferences
+        ctx->Yield(2);
+    };
+}
+
+// ---------------------------------------------------------------------------
 // TrackerFirstRun_SkipLiftsTheLockForTheSessionOnly (audit #83)
 // "Skip for now (read-only)" in the first-run explainer latches a session flag: the window then closes
 // on X instead of being forced open again, and BackendHasBeenReachable is left alone, so everything
@@ -1561,6 +1807,9 @@ static void RegisterSkipLiftsLock(ImGuiTestEngine* engine) {
 extern "C" void SmatchetRegisterTrackerFirstRunSetupTests(ImGuiTestEngine* engine) {
     RegisterConnectWaitsForFields(engine);
     RegisterConnectSavesVerified(engine);
+    RegisterGreenProbeUnlocks(engine);
+    RegisterExtraJiraSite(engine);
+    RegisterHelpAboutWhileLocked(engine);
     RegisterSkipLiftsLock(engine);
     RegisterSaveAndSyncNeedsStagedWork(engine);
     RegisterTextFieldBoundedInt(engine);

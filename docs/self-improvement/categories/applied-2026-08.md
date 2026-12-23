@@ -827,6 +827,37 @@ supply-chain risk and removes a single point of failure from five required jobs.
 Re-scoped 2026-10-04 (backlog-sweep-2026-10): the script-side fix landed for test-lua-error-log.sh and the three timeout-wrapped drivers (backlog-sweep PR #2296: timeout + capture to a file with stdin from /dev/null; a timeout is a FAILED row). Remaining: the other --spawn callers (the remaining test-ui-*.sh RAW_OUTPUT=$(...) captures, test-screenshot-diff.sh, perf-run.sh, and test-all.sh's own $(bash "$script")) still capture through a pipe, and the product-side fix (CliSpawn.cpp not inheriting stdout/stderr into the ephemeral child) is Windows C++.
 
 Applied 2026-12-22. Already fixed at the source by #2709: `LaunchEphemeralInstance` goes through `SpawnDetached`, so the `--spawn` child inherits only its own stdio (a handle list on Windows, a descriptor sweep on POSIX) and cannot hold a caller's `$(...)` pipe open. `tests/Core/ChildProcessSpawn.test.cpp` pins it: a lingering child, and EOF on the parent's pipe while it lives. The callers that still capture through a pipe are therefore safe from this wedge.
+- 2026-08-18 · claude-code · [test] · P2 — the About modal has **no** bucket-C golden and **no** bucket-E case, so both About fixes in [PR #2111](https://github.com/alexandrosk0/Smatchet/pull/2111) shipped on a manual eye-check
+
+  `Source/Core/src/Ui/SmatchetAboutUi.cpp` is invisible to automated verification:
+  `tests/golden/` holds only code-syntax-coloring, command-palette-fuzzy, dock-gap-sentinel and
+  the four user-info PNGs, and no `tests/ui/*.test.cpp` opens the modal. That is what fired the
+  ship-loop visual-validation exception (`docs/agent-rules/ship-loops.md` § Visual-validation exception) and put a
+  human in the loop for a two-line guard change.
+
+  Two fixes landed with zero CI coverage:
+
+  1. **#2093 — the popup-open guard.** The dismissal check called
+     `IsPopupOpen(const char*, ImGuiPopupFlags_AnyPopupLevel)`, which `imgui.cpp` hard-asserts on;
+     it now hashes via `::ImGui::GetID()`. A bucket-E case that opens Help → About, steps a frame
+     and asserts the popup is still open would have caught both the assert **and** the
+     self-dismiss failure mode, and would pin the `ImHashStr` `###`-reset behaviour the fix
+     depends on — exactly the kind of upstream-internal assumption a vendored-ImGui bump breaks.
+  2. **#2066 — the translated `unknown` placeholder.** A bucket-A test pins the dictionary row,
+     but nothing asserts the modal actually *renders* it for an empty field value.
+
+  Shape: one bucket-E case — open the About modal via the menu path, `ImGuiTestEngine` step,
+  assert `IsPopupOpen` true after N frames, then assert the placeholder string appears in the
+  item list with a field forced empty. That single case retires the manual step for every future
+  About change, not just these two.
+
+  Folded in 2026-10-04 (backlog-sweep-2026-10): the duplicate entry test/2026-08-04-about-modal-bucket-e
+  (now in [applied.md](applied.md)) asked for the same bucket-E case plus two extra assertions, carried
+  here: (a) `app.about.open` → the About popup is the top-most modal with non-empty version and deps rows,
+  Escape closes it and releases the cached snapshot; (b) the Help-menu enablement matrix (About enabled in
+  every UI mode the menu is drawn in) and the copy-to-clipboard round-trip.
+
+  Applied 2026-12-22. `tests/ui/dialog_contract_forms.test.cpp` has `AboutCommandShowsFactsAndCopies` (`app.about.open`, the modal stays open, version and dependencies filled, an empty fact shows the placeholder, the report copies, closing drops the cached facts) and `AboutOpensFromHelp`, with the locked menu in `TrackerFirstRun/HelpAboutOpensWhileMenusAreLocked` (Help menu with the first-run lock on and off, Esc closes). There is no golden image: that needs a person to approve it, and the entry asked for a bucket-E case.
 
 - 2026-08-17 · orchestrator · [infra] · P2 — the merge-gate poller collapses duplicate check-runs by name; GitHub does not, so a concurrency-cancelled twin reports GATES_PASSED and then 405s the merge
   Details: Hit on PR #2071 (head `90504efe0875`), a docs-only diff where every check
@@ -3415,6 +3446,69 @@ cannot be silently reintroduced.
 
   Applied 2026-12-22. The scenario counts cases that logged a `SKIP: ` line, returns the number as `skipped`, and, under `SMATCHET_UITEST_FAIL_HOLLOW_RUN=1`, fails a run in which every case skipped (a `hollow-run` failure row). `scripts/dev/lib/ui-test-driver.sh` exports the variable, so every driver has the floor without a per-driver check. Skips under headless software GL are exempt. Item 3 (`skipped == 0` per driver) was not adopted: several groups skip one case on a capability check, and the count is now printed.
 
+- 2026-08-07 · claude-code · [test] · P2 — no bucket-E case covers "drag the last bottom-panel tab out, then restore", which is exactly the state [PR #1984](https://github.com/alexandrosk0/Smatchet/pull/1984) changed the behaviour of
+
+  `EnsureDockSlotAlive` makes a forced dock into a **dead** slot a no-op instead of
+  minting an orphan root node. The observable consequence: a bottom-panel window
+  whose slot (`kBottomPanel`, `0x0A`) no longer exists now snaps to
+  `DefaultLayoutRectFor` as a visible floating window, where before it appeared to
+  re-collect into a re-minted `0x0A` and only popped out on the next splitter drag.
+
+  The `Dock` bucket-E filter (6 tests) exercises the *live*-slot paths. Nothing
+  drives the slot to death first, so the new branch — the whole point of the change
+  — is uncovered by automation and was verified only by reasoning about
+  `DockBuilderGetNode` semantics plus the review's read of `imgui.cpp`.
+
+  Suggested shape (`test-authoring` skill):
+  1. Boot with the default layout, assert `DockBuilderGetNode(0x0A) != nullptr`.
+  2. Undock every tab in the bottom panel (ImGui Test Engine `ItemDragAndDrop` on
+     each tab out to a free viewport point, or `DockBuilderRemoveNode(0x0A)`
+     directly if the drag proves flaky).
+  3. Assert `EnsureDockSlotAlive(kBottomPanel) == 0`.
+  4. Trigger a redock request (`pendingReDockWindows` via the layout-reset command)
+     and assert the window is **floating at `DefaultLayoutRectFor`**, not parented
+     to a fresh root node — i.e. assert `window->DockNode == nullptr` rather than
+     merely `DockIsActive == false`.
+  5. Re-create the node, re-trigger, assert the latch was **retained** and the
+     window docks — the "consume only against a live slot" policy this PR made
+     uniform across all six pending-redock sites.
+
+  Step 4's assertion is the one that matters: the pre-fix code would have passed a
+  naive `IsDocked()` check, since an orphan root node *is* a dock node.
+
+Re-scoped 2026-10-04 (backlog-sweep-2026-10): largely covered — tests/ui/dock_slot_liveness.test.cpp asserts EnsureDockSlotAlive rejects dead and orphan-root slots and DockNextWindowOnFirstUse skips them (the 'orphan root is a dock node' trap). The residual is the end-to-end pendingReDockWindows → floating-at-DefaultLayoutRectFor path and latch retention, which is bucket-E only.
+
+  Applied 2026-12-22. `DockSlotLiveness/RedockRequest_DeadPanelFloatsAndKeepsTheRequest` in `tests/ui/dock_slot_liveness.test.cpp`: a re-dock request against a dead bottom panel leaves the window floating with no dock node, and the request is kept (watched on the Log window, which nothing arms again meanwhile). Resetting the layout brings the panel back and the window docks; that the kept request alone would dock it is not checked. The test removes the panel through the DockBuilder rather than by dragging tabs, and checks that the window lies in the work area, not its exact default rectangle.
+
+- 2026-08-07 · claude-code · [test] · P2 — the two highest-severity fixes in [PR #1966](https://github.com/alexandrosk0/Smatchet/pull/1966) ship with **zero** regression coverage; the 9 green bucket-E cases all predate them
+
+  `tests/ui/window_expand.test.cpp` registers `ExpandCoversWorkAreaThenMinimizeRestores`,
+  `SecondExpandMinimizesTheFirst`, `ClosedWhileExpandedSelfHeals`,
+  `TitleBarToggleClickMinimizes`, `TabBarToggleClickExpandsThenMinimizes`,
+  `StaleDockNodeRestoreFallsBackToFloating`, `MainGridPaneExpandsAndMinimizes`,
+  `SplitterDragAfterMinimizeKeepsDocking`, `ScriptingWindowContributesTabBarToggle`.
+  A 9/9 pass on that set is a **no-regression** signal only.
+
+  Two uncovered fixes, both automatable:
+
+  1. **Tab / toggle click overlap (MAJOR).** `ReserveTabBarSlot` submits a trailing tab
+     item so `TabBarLayout` shrinks the central section
+     (`ScrollingRectMaxX = BarRect.Max.x - sections[2].Width - sections[1].Spacing`) and a
+     central tab's *hit box* — not just its pixels — stops short of the toggle. No existing
+     case ever fills the bar, so nothing would notice if the reservation regressed.
+     Shape: dock two windows into one node so the tab bar is full, `ItemClick` at the toggle
+     rect, assert `ExpandedId` flipped **and** the selected tab did not change.
+  2. **The two re-dock guards.** `SmatchetMcpServerUi` / `SmatchetAiAssistantUi` skip their
+     `IsWindowDocked()`-driven redock latch while the window is expanded. Shape: expand the
+     MCP window, step a frame, assert `pendingReDockWindows` stayed empty; minimize, assert
+     the window returns to its node.
+
+  Case 1 additionally pins the behaviour of `ImGui::TabItemSpacing`, which
+  `ReserveTabBarSlot` now calls instead of a hand-rolled transparent `TabItemButton` — an
+  upstream internal API, so a vendored-ImGui bump is exactly when a regression would land.
+
+  Applied 2026-12-22. `tests/ui/window_expand.test.cpp` has `FullTabBarLeavesTheToggleClickable` (17 tabs in one bar, the toggle clicked at its left edge), `McpServerExpandDoesNotArmTheRedock` and `AssistantExpandDoesNotArmTheRedock`. Each failed on a build with its guard removed.
+
 - 2026-08-06 · orchestrator · [process] · P1 — gate tooling invoked from a long-lived session branch runs a **months-old** copy of the gate logic and manufactures phantom blocks: `merge-gates.sh` run out of the integration tree (branch `claude/peaceful-faraday-6jm1w5` @ `ff0ee7a6`) predated the CR auto-exemption on `develop`, so it hard-blocked a PR that current `develop` passes — and the block was misdiagnosed as a product-gate defect, nearly costing a spurious ledger entry
   Details: While auditing PR #1953 I ran
     `bash agents/scripts/core/merge-gates.sh 1953` from `C:/Dev/Smatchet` — the shared integration
@@ -4962,3 +5056,31 @@ Applied — see the Status header line for the disposition.
     a real crashing spawn child — deferred with the CliExitCodes contract test as the deterministic
     stand-in.)
   Last-reviewed: 2026-08-15
+
+- 2026-08-03 · orchestrator · [test] · P2 — the tracker **Test connection** probe has no fixture seam a bucket-E test can inject through, so the five most valuable first-run assertions (probe→green result string, in-flight disabled-button cue, Save-after-green clears `ReadOnlyMode`, edit-after-green invalidates the fingerprint, offline escape leaves read-only set) are **unwritable at the UI layer** and fall back to pure-logic + a human smoke
+  Details: Surfaced shipping slice 2 of `dev-onboarding-first-run-quickstart`. The plan's
+    § Verification listed 7 bucket-E items; 2 shipped (`tracker_first_run_setup.test.cpp`), 5 did not.
+    Root cause is a seam, not effort: #1833 shipped the probe as an **`AppController` member**, so a
+    bucket-E test holding only `SmatchetActiveUiTestAppController()` has no point to substitute a
+    fake backend at — it can drive the button but the probe then attempts a real network round-trip
+    the CI runner cannot satisfy. The plan had anticipated this and chosen a public
+    `AppController::BackendFactory()` accessor as the injection point; that decision was voided when
+    the re-audit found the probe already inside `AppController`, and no replacement seam was designed.
+    Net effect: an ImGui-Test-Engine lane that *looks* like it covers first-run setup covers two
+    render branches of it.
+  Concrete next action: give the probe a test-only backend seam. Cheapest shape that does not widen
+    `AppController.h`'s fan-in: an `ITrackerBackendFactory` override settable on `AppController`
+    behind `#if defined(SMATCHET_WITH_UI_TESTS)`, defaulting to the production factory — the bucket-E
+    TU installs a fixture that returns a canned `AuthenticatedReachable` / failure result without I/O.
+    Then port § Verification items 2-6 into `tracker_first_run_setup.test.cpp`. Prefer this over a
+    network-level fake (an httplib stub would pin transport, not the setup state machine, which is
+    what regressed-risk lives in). Est ~0.5-1d.
+  Cross-ref: `docs/plans/shipped/dev-onboarding-first-run-quickstart.md` § Verification bucket-E items
+    2-6 + § Deviations (the entry recording the descope); `tests/ui/tracker_first_run_setup.test.cpp`
+    (the 2 shipped tests); `Source/Core/src/Ui/SmatchetPreferencesUi.cpp` (probe dispatch +
+    `onPreferencesSaveAndSync`); `Source/Core/include/ITrackerBackendFactory.h`;
+    PR #1833 (shipped the probe as an `AppController` member, closing the planned accessor seam).
+  Status: applied (2026-12-22)
+  Last-reviewed: 2026-08-03
+
+  Applied 2026-12-22. The seam exists: on a fixture boot the probe builds its client from the scripted factory. `JiraDeterministic/GreenProbeUnlocksOnlyWhatItVerified` in `tests/ui/tracker_first_run_setup.test.cpp` covers the green result text, the buttons disabled while a probe runs, a token edited after the green result (saved, still read-only) and Connect saving and unlocking. The offline escape is `TrackerFirstRun/SkipLiftsTheLockForTheSessionOnly`. The new case failed on a build that ignored the fingerprint and on one where Connect did not save.
