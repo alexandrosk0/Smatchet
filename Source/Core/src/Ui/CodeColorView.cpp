@@ -15,7 +15,9 @@
 #include <memory>
 #include <mutex>
 #include <regex>
+#include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace smatchet {
@@ -373,50 +375,116 @@ bool ScanLdTokenize(const char* begin, const char*& p, const char* end, const Te
 // The text is a fenced code block from a ticket, so another person wrote it. std::regex matches by
 // recursion (one stack frame per character on libstdc++), so a single long token overflowed the
 // stack, and compiling every pattern again for every token made a large block cost seconds. The
-// patterns are therefore compiled once per Tokenize call, and a match only ever looks at the next
-// kRegexMatchWindow bytes: a longer token is coloured in pieces, which only affects its colour.
+// patterns are therefore compiled once per Tokenize call, and a regex match only ever looks at the
+// next kRegexMatchWindow bytes: a longer token is coloured in pieces, which only affects its colour.
 
 constexpr std::size_t kRegexMatchWindow = 512;
 
+// A quoted-literal pattern,  [L?] Q ( \\. | [^Q] )* Q  with Q a double or single quote, is the one
+// shape in the language definitions whose loop holds a group. The standard library matchers
+// recurse once per character on such a loop, and the Microsoft one stops with error_stack after a
+// few hundred levels, which a sanitizer build with its larger frames does not survive on a 1 MB
+// stack. These patterns are therefore matched by MatchQuotedLiteral, a linear scan that returns
+// what the pattern returns, at any length.
 struct CompiledTokenPattern {
     std::regex Regex;
-    TextEditor::PaletteIndex Palette;
+    TextEditor::PaletteIndex Palette = TextEditor::PaletteIndex::Default;
+    char Quote = '\0'; // not '\0': a quoted-literal pattern, matched by hand; Regex is unused
+    bool OptionalWidePrefix = false;
 };
+
+bool ParseQuotedLiteralPattern(const std::string& pattern, char& outQuote, bool& outOptionalWidePrefix) {
+    static const char* const kDoubleQuoted = "\\\"(\\\\.|[^\\\"])*\\\"";
+    static const char* const kSingleQuoted = "\\'(\\\\.|[^\\'])*\\'";
+    const std::size_t bodyAt = (pattern.compare(0, 2, "L?") == 0) ? 2 : 0;
+    if (pattern.compare(bodyAt, std::string::npos, kDoubleQuoted) == 0) {
+        outQuote = '"';
+    } else if (pattern.compare(bodyAt, std::string::npos, kSingleQuoted) == 0) {
+        outQuote = '\'';
+    } else {
+        return false;
+    }
+    outOptionalWidePrefix = (bodyAt != 0);
+    return true;
+}
+
+// The end of the quoted literal that starts at p, or nullptr. Same result as the regular expression:
+// the first quote that no backslash escapes closes the literal; when there is none, the pattern
+// backtracks to the last escaped quote and reads its backslash as an ordinary character.
+const char* MatchQuotedLiteral(const char* p, const char* end, char quote, bool optionalWidePrefix) {
+    if (optionalWidePrefix && p < end && *p == 'L') {
+        ++p;
+    }
+    if (p >= end || *p != quote) {
+        return nullptr;
+    }
+    const char* lastEscapedQuoteEnd = nullptr;
+    const char* q = p + 1;
+    while (q < end) {
+        if (*q == quote) {
+            return q + 1;
+        }
+        if (*q == '\\' && q + 1 < end) {
+            if (q[1] == quote) {
+                lastEscapedQuoteEnd = q + 2;
+            }
+            q += 2;
+        } else {
+            ++q;
+        }
+    }
+    return lastEscapedQuoteEnd;
+}
 
 std::vector<CompiledTokenPattern> CompileTokenPatterns(const TextEditor::LanguageDefinition& ld) {
     std::vector<CompiledTokenPattern> compiled;
     compiled.reserve(ld.mTokenRegexStrings.size());
     for (const auto& kv : ld.mTokenRegexStrings) {
-        try {
-            compiled.push_back(CompiledTokenPattern{std::regex(kv.first), kv.second});
-        } catch (const std::regex_error&) {
-            // A pattern of the language definition that does not compile is skipped.
-            LOG_WARN("CodeColorView: regex compile failed for LD pattern");
+        CompiledTokenPattern pattern;
+        pattern.Palette = kv.second;
+        if (!ParseQuotedLiteralPattern(kv.first, pattern.Quote, pattern.OptionalWidePrefix)) {
+            try {
+                pattern.Regex = std::regex(kv.first);
+            } catch (const std::regex_error&) {
+                // A pattern of the language definition that does not compile is skipped.
+                LOG_WARN("CodeColorView: regex compile failed for LD pattern");
+                continue;
+            }
         }
+        compiled.push_back(std::move(pattern));
     }
     return compiled;
+}
+
+// The end of this pattern's match at p, or nullptr.
+const char* MatchTokenPattern(const CompiledTokenPattern& pattern, const char* p, const char* end) {
+    if (pattern.Quote != '\0') {
+        return MatchQuotedLiteral(p, end, pattern.Quote, pattern.OptionalWidePrefix);
+    }
+    const char* const windowEnd = (static_cast<std::size_t>(end - p) > kRegexMatchWindow) ? p + kRegexMatchWindow : end;
+    try {
+        std::cmatch m;
+        if (std::regex_search(p, windowEnd, m, pattern.Regex, std::regex_constants::match_continuous) &&
+            m.position(0) == 0) {
+            return p + m.length(0);
+        }
+    } catch (const std::regex_error&) {
+        // The matcher gave up (error_complexity / error_stack): this pattern does not match here.
+        LOG_WARN("CodeColorView: regex match abandoned for LD pattern");
+    }
+    return nullptr;
 }
 
 bool ScanRegexFallback(const char* begin, const char*& p, const char* end,
                        const std::vector<CompiledTokenPattern>& patterns, const TextEditor::LanguageDefinition& ld,
                        std::vector<Token>& outTokens) {
-    const char* const windowEnd = (static_cast<std::size_t>(end - p) > kRegexMatchWindow) ? p + kRegexMatchWindow : end;
     const char* best_end = nullptr;
     TextEditor::PaletteIndex best_idx = TextEditor::PaletteIndex::Default;
     for (const CompiledTokenPattern& pattern : patterns) {
-        try {
-            std::cmatch m;
-            if (std::regex_search(p, windowEnd, m, pattern.Regex, std::regex_constants::match_continuous) &&
-                m.position(0) == 0) {
-                const char* match_end = p + m.length(0);
-                if (best_end == nullptr || match_end > best_end) {
-                    best_end = match_end;
-                    best_idx = pattern.Palette;
-                }
-            }
-        } catch (const std::regex_error&) {
-            // The matcher gave up (error_complexity / error_stack): this pattern does not match here.
-            LOG_WARN("CodeColorView: regex match abandoned for LD pattern");
+        const char* const match_end = MatchTokenPattern(pattern, p, end);
+        if (match_end != nullptr && (best_end == nullptr || match_end > best_end)) {
+            best_end = match_end;
+            best_idx = pattern.Palette;
         }
     }
     if (best_end == nullptr || best_end <= p) {

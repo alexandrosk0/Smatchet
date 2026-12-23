@@ -14,6 +14,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <regex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -325,5 +326,58 @@ TEST_CASE("CodeColorView::Tokenize — one very long token neither overflows the
             }
             CHECK(expectedStart == static_cast<int>(src.size()));
         }
+    }
+}
+
+TEST_CASE("CodeColorView::Tokenize — a quoted literal is matched like the pattern it replaces" *
+          doctest::test_suite("[high-risk]")) {
+    // Quoted-literal patterns are matched by a linear scan, not by std::regex. Every string of up to
+    // six characters after the opening quote must give the token the regular expression gives.
+    const std::regex pattern("\\\"(\\\\.|[^\\\"])*\\\"");
+    const char alphabet[] = {'"', '\\', 'a'};
+    ResetCacheForTest();
+    for (int length = 0; length <= 6; ++length) {
+        int combinations = 1;
+        for (int i = 0; i < length; ++i) {
+            combinations *= 3;
+        }
+        for (int value = 0; value < combinations; ++value) {
+            std::string src(1, '"');
+            for (int i = 0, rest = value; i < length; ++i, rest /= 3) {
+                src.push_back(alphabet[rest % 3]);
+            }
+            CAPTURE(src);
+            std::cmatch m;
+            const bool matches = std::regex_search(src.data(), src.data() + src.size(), m, pattern,
+                                                   std::regex_constants::match_continuous);
+            std::vector<Token> toks;
+            Tokenize(src.data(), src.size(), CodeLang::Json, toks);
+            REQUIRE(!toks.empty());
+            REQUIRE(toks[0].start == 0);
+            if (matches) {
+                CHECK(toks[0].palette == TokenPalette::String);
+                CHECK(toks[0].length == static_cast<int>(m.length(0)));
+            } else {
+                CHECK(toks[0].palette != TokenPalette::String);
+                CHECK(toks[0].length == 1);
+            }
+        }
+    }
+}
+
+TEST_CASE("CodeColorView::Tokenize — a very long string literal is one String token" *
+          doctest::test_suite("[high-risk]")) {
+    // The length of a literal no longer decides its colour: it is not cut at the regex window.
+    ResetCacheForTest();
+    const std::string body = std::string(100000, 'x') + "\\\"" + std::string(100000, 'y');
+    for (const CodeLang lang : {CodeLang::Python, CodeLang::Bash, CodeLang::Json, CodeLang::Lua, CodeLang::Sql}) {
+        CAPTURE(static_cast<int>(lang));
+        const std::string src = "\"" + body + "\"";
+        std::vector<Token> toks;
+        Tokenize(src.data(), src.size(), lang, toks);
+        REQUIRE(toks.size() == 1);
+        CHECK(toks[0].palette == TokenPalette::String);
+        CHECK(toks[0].start == 0);
+        CHECK(toks[0].length == static_cast<int>(src.size()));
     }
 }
