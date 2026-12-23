@@ -15,6 +15,7 @@
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 #include "imgui.h"
+#include "imgui_internal.h"
 #include "imgui_te_engine.h"
 #include "imgui_te_context.h"
 #include "Ui/TouchInputRouter.h"
@@ -208,17 +209,30 @@ bool HasQueuedOrRunningUiTest(ImGuiTestEngine* engine) {
 
 } // namespace
 
+#if defined(SMATCHET_BUILD_UI_TESTS)
+void DestroyUiTestEngine(ImGuiTestEngine*& engine) {
+    ImGuiContext* const uiCtx = ImGui::GetCurrentContext();
+    const bool bound = uiCtx != nullptr && uiCtx->TestEngine == engine;
+    ImGuiTestEngine_Stop(engine);
+    if (g_active_engine.load(std::memory_order_acquire) == engine) {
+        g_active_engine.store(nullptr, std::memory_order_release);
+        g_active_app.store(nullptr, std::memory_order_release);
+    }
+    ImGuiTestEngine_DestroyContext(engine);
+    engine = nullptr;
+    if (bound) {
+        uiCtx->TestEngineHookItems = false;
+    }
+}
+#endif
+
 UiTestScenario::UiTestScenario() = default;
 UiTestScenario::~UiTestScenario() {
 #if defined(SMATCHET_BUILD_UI_TESTS)
     if (engine_ != nullptr) {
         // Defensive -- OnFinish / OnCancel should have torn down already.
-        ImGuiTestEngine_Stop(engine_);
-        ImGuiTestEngine_DestroyContext(engine_);
-        engine_ = nullptr;
+        DestroyUiTestEngine(engine_);
     }
-    g_active_engine.store(nullptr, std::memory_order_release);
-    g_active_app.store(nullptr, std::memory_order_release);
 #endif
 }
 
@@ -431,11 +445,7 @@ nlohmann::json UiTestScenario::OnFinish(IAppScenarioHost& /*app*/) {
         }
         out["skipped"] = skips.Total();
         EmitUiTestOutcome(tested_, passed_, filter_, startedQueue_, failureRows, skips.Total());
-        ImGuiTestEngine_Stop(engine_);
-        g_active_engine.store(nullptr, std::memory_order_release);
-        g_active_app.store(nullptr, std::memory_order_release);
-        ImGuiTestEngine_DestroyContext(engine_);
-        engine_ = nullptr;
+        DestroyUiTestEngine(engine_);
     } else {
         // No engine at OnFinish (creation failed in OnStart, or already torn
         // down). Without this the spawn-log stays empty on that failure path.
@@ -480,11 +490,7 @@ void UiTestScenario::OnCancel(IAppScenarioHost& /*app*/) {
             rows.push_back(std::move(r));
         }
         EmitUiTestOutcome(tested, passed, filter_, startedQueue_, rows);
-        ImGuiTestEngine_Stop(engine_);
-        g_active_engine.store(nullptr, std::memory_order_release);
-        g_active_app.store(nullptr, std::memory_order_release);
-        ImGuiTestEngine_DestroyContext(engine_);
-        engine_ = nullptr;
+        DestroyUiTestEngine(engine_);
     }
 #endif
 }
