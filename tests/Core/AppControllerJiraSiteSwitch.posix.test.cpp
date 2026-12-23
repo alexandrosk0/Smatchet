@@ -8,6 +8,7 @@
 #include <doctest/doctest.h>
 
 #include "../support/FakeTrackerClient.h"
+#include "../support/JiraCatalogHttpFixture.h"
 #include "../support/OfflineQueueTestEnv.h"
 
 #include "AppController.h"
@@ -20,11 +21,15 @@
 #include "ITrackerBackendFactory.h"
 #include "IssueCreatePipeline.h"
 #include "IssueDraft.h"
+#include "JiraClient.h"
+
+#include <ghc/filesystem.hpp>
 
 #include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -229,6 +234,46 @@ TEST_CASE("Jira site switch (#2895): the new client gets the shutdown cancel tok
     CHECK(token->load()); // a field write or an upload blocked in the new client is aborted at quit
 }
 
+TEST_CASE("Jira site switch (#2895): quitting stops an upload blocked in the client the switch installed") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    // The server takes the upload and then never answers it until the test lets go.
+    std::promise<void> arrived;
+    std::promise<void> release;
+    const std::shared_future<void> released = release.get_future().share();
+    JiraCatalogHttpFixture site;
+    site.ScriptHandler(
+        "/rest/api/3/issue/SMT-1/attachments",
+        [&arrived, released](const httplib::Request&) {
+            arrived.set_value();
+            released.wait_for(std::chrono::seconds(60));
+            return nlohmann::json::array();
+        },
+        "POST");
+    const std::string file = ConfigManager::GetConfigPath() + ".upload.txt";
+    ghc::filesystem::ofstream(file, std::ios::binary) << "hello";
+
+    std::future<bool> uploaded;
+    std::unique_ptr<AppController> app = std::make_unique<AppController>();
+    StartOnFirstSite(*app);
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.Domain = site.Config().Domain;
+    ConfigManager::Save(cfg);
+    GridContextDepsAdapter(*app).SetBackend(std::make_unique<JiraClient>(cfg),
+                                            smatchet::cache_keys::TrackerCacheBackendKey(cfg));
+    const std::shared_ptr<ITrackerBackend> client = app->LatchPendingActionTarget().Backend;
+    REQUIRE(client != nullptr);
+    uploaded = std::async(std::launch::async, [client, file]() {
+        return client->Mutations()->UploadIssueAttachment("SMT-1", file).has_value();
+    });
+    const bool sent = arrived.get_future().wait_for(std::chrono::seconds(20)) == std::future_status::ready;
+    app.reset();
+    const bool stopped = uploaded.wait_for(std::chrono::seconds(20)) == std::future_status::ready;
+    release.set_value(); // before any check, so a failure cannot leave the server waiting
+    CHECK(sent);
+    CHECK(stopped);
+    CHECK_FALSE(uploaded.get());
+}
+
 TEST_CASE("Jira site switch (#2871): a write or replay latched on another thread never mixes two sites") {
     smatchet_tests::OfflineQueueTestEnvGuard env;
     AppController app;
@@ -278,7 +323,7 @@ namespace {
 class SwitchingCreateClient : public smatchet_tests::FakeTrackerClient {
   public:
     std::function<void()> OnMutations; ///< runs once, on the thread that starts the create
-    std::atomic<int> Rereads{0};
+    const std::shared_ptr<std::atomic<int>> Rereads = std::make_shared<std::atomic<int>>(0); ///< outlives the client
     SwitchingCreateClient() : FakeTrackerClient("Jira") {
         SetBuildCreatePayloadResult(true, nlohmann::json{{"fields", {{"summary", "X"}}}});
     }
@@ -296,25 +341,26 @@ class SwitchingCreateClient : public smatchet_tests::FakeTrackerClient {
                                                                        const ViewsStore& views) override {
         Result<std::vector<CachedTicket>, TrackerError> result =
             FakeTrackerClient::FetchIssuesForKeys(cfg, issueKeys, views);
-        ++Rereads;
+        ++*Rereads;
         return result;
     }
 };
 
-/// `app`'s focused pane on "site-a", which switches to "site-b" while the create that uses it is being started.
+/// `app`'s focused pane on `firstKey`, which switches to `secondKey` while the create that uses it is being started.
 struct SwitchDuringCreate {
     SwitchingCreateClient* First = nullptr;
     SwitchingCreateClient* Second = nullptr;
 
-    explicit SwitchDuringCreate(AppController& app) {
+    explicit SwitchDuringCreate(AppController& app, const std::string& firstKey = "site-a",
+                                const std::string& secondKey = "site-b") {
         StartOnFirstSite(app);
         std::unique_ptr<SwitchingCreateClient> first = std::make_unique<SwitchingCreateClient>();
         First = first.get();
-        GridContextDepsAdapter(app).SetBackend(std::move(first), "site-a");
-        First->OnMutations = [this, &app]() {
+        GridContextDepsAdapter(app).SetBackend(std::move(first), firstKey);
+        First->OnMutations = [this, &app, secondKey]() {
             std::unique_ptr<SwitchingCreateClient> second = std::make_unique<SwitchingCreateClient>();
             Second = second.get();
-            GridContextDepsAdapter(app).SetBackend(std::move(second), "site-b");
+            GridContextDepsAdapter(app).SetBackend(std::move(second), secondKey);
         };
     }
 };
@@ -359,10 +405,70 @@ TEST_CASE(
     REQUIRE(pane.Second != nullptr);
     REQUIRE(result.Ok);
     const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
-    while (pane.First->Rereads.load() + pane.Second->Rereads.load() == 0 &&
+    while (pane.First->Rereads->load() + pane.Second->Rereads->load() == 0 &&
            std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
-    CHECK(pane.First->Rereads.load() == 1);
-    CHECK(pane.Second->Rereads.load() == 0);
+    CHECK(pane.First->Rereads->load() == 1);
+    CHECK(pane.Second->Rereads->load() == 0);
+}
+
+TEST_CASE("Issue create (#2871): the read-back is skipped once the settings name another team than the ticket's") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    std::unique_ptr<AppController> app = std::make_unique<AppController>();
+    TrackerConfig cfg;
+    cfg.LinearTeamKey = "ENG";
+    const std::string eng = smatchet::cache_keys::ResolvePaneCacheKey(cfg, "Linear");
+    cfg.LinearTeamKey = "OPS";
+    const std::string ops = smatchet::cache_keys::ResolvePaneCacheKey(cfg, "Linear");
+    REQUIRE(eng != ops);
+    SwitchDuringCreate pane(*app, eng, ops);
+
+    // A Linear client reads with whatever address and API key the saved settings hold. The team in the cache key is
+    // the part of that site this test changes.
+    std::string savedTeam = "OPS";
+    int rereads = 0;
+    SUBCASE("moved to another team: no read, the draft's row stays") {}
+    SUBCASE("still the ticket's team: read as before") {
+        savedTeam = "ENG";
+        rereads = 1;
+    }
+    TrackerConfig saved = ConfigManager::Load();
+    saved.LinearTeamKey = savedTeam;
+    ConfigManager::Save(saved);
+    CachedTicket answer;
+    answer.id = "ENG-9";
+    answer.fieldValues["summary"] = "from the read-back";
+    pane.First->SetFetchIssuesForKeysResult(true, {answer});
+    pane.First->EnqueueCreateIssueSuccess("ENG-9");
+
+    REQUIRE(app->CreateIssueAsync(DraftForCreate()).get().Ok);
+    REQUIRE(pane.Second != nullptr);
+    const std::shared_ptr<ISyncCache> cache = GridContextDepsAdapter(*app).CacheShared();
+    REQUIRE(cache);
+    const std::shared_ptr<std::atomic<int>> reads = pane.First->Rereads;
+    GridContextDepsAdapter(*app).SetCacheBackendKey(
+        eng); // the in-flight question below is asked for the focused pane's site
+    const auto readBackIsOver = [&app]() {
+        const std::chrono::steady_clock::time_point deadline =
+            std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        while (app->IsBulkImportPrefetchInFlight("ENG-9") && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        return !app->IsBulkImportPrefetchInFlight("ENG-9");
+    };
+    REQUIRE(readBackIsOver()); // the create marked it in flight before it returned
+    if (rereads == 0) {
+        // Bulk Import asks every frame: the skip holds the key back for a while, even from a read that would now pass.
+        saved.LinearTeamKey = "ENG";
+        ConfigManager::Save(saved);
+        app->PrefetchIssueTicketsForKeys({"ENG-9"}, true);
+        REQUIRE(readBackIsOver());
+        CHECK(pane.Second->Rereads->load() == 0);
+    }
+    app.reset(); // joins the read-back's worker, which saves its rows after it releases the key
+    CHECK(reads->load() == rereads);
+    CachedTicket row; // the create itself saved the draft's row
+    REQUIRE(cache->TryGetTicket(eng, "ENG-9", row));
+    CHECK((row.GetFieldValue("summary") == "from the read-back") == (rereads == 1));
 }
