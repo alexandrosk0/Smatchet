@@ -24,6 +24,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <set>
@@ -470,19 +471,58 @@ TEST_CASE("builtins — debug.lua_eval runs on the UI thread, never on the dispa
     CHECK((result.Ok || result.Error.Message.find("Lua") != std::string::npos));
 }
 
-TEST_CASE("builtins — a confirmed debug Lua command reaches its handler from every source") {
+TEST_CASE("builtins — the debug Lua commands are refused over MCP unless mcpAllowLuaExecution is on") {
     BuiltinsFixture fx;
     for (const char* name : {"debug.lua_eval", "debug.lua_log_test"}) {
         CAPTURE(name);
-        for (const CommandSource source : {CommandSource::Cli, CommandSource::Palette, CommandSource::Mcp,
-                                           CommandSource::Lua, CommandSource::Unreal, CommandSource::Internal}) {
+        const auto dispatch = [&](CommandSource source, bool mcpLuaAllowed, bool confirmed, bool dryRun) {
             CommandContext ctx = fx.Ctx;
             ctx.Source = source;
-            ctx.ConfirmedDestructive = true;
+            ctx.McpLuaAllowed = mcpLuaAllowed;
+            ctx.ConfirmedDestructive = confirmed;
+            ctx.DryRun = dryRun;
+            return DispatchFromWorker(fx, name, nlohmann::json{{"code", "return 1"}}, ctx);
+        };
+        // A Lua build runs the snippet; a Lua-less build answers from the handler's own #else branch.
+        const auto reachedHandler = [](const CommandResult& r) {
+            return r.Ok || r.Error.Message == "Lua automation is not enabled in this build.";
+        };
+
+        for (const bool confirmed : {false, true}) {
+            for (const bool dryRun : {false, true}) {
+                CAPTURE(confirmed);
+                CAPTURE(dryRun);
+                const CommandResult r = dispatch(CommandSource::Mcp, false, confirmed, dryRun);
+                REQUIRE_FALSE(r.Ok);
+                CHECK(r.Error.Code == ErrorCode::HandlerError); // never ConfirmRequired: confirming cannot help
+                CHECK(r.Error.Message.find("mcpAllowLuaExecution") != std::string::npos);
+            }
+        }
+        const CommandResult unconfirmed = dispatch(CommandSource::Mcp, true, false, false);
+        REQUIRE_FALSE(unconfirmed.Ok);
+        CHECK(unconfirmed.Error.Code == ErrorCode::ConfirmRequired); // the setting does not replace the confirmation
+        CHECK(reachedHandler(dispatch(CommandSource::Mcp, true, true, false)));
+
+        for (const CommandSource source : {CommandSource::Cli, CommandSource::Palette, CommandSource::Lua,
+                                           CommandSource::Unreal, CommandSource::Internal}) {
             CAPTURE(smatchet::cmd::CommandSourceString(source));
-            const CommandResult r = DispatchFromWorker(fx, name, nlohmann::json{{"code", "return 1"}}, ctx);
-            // A Lua build runs the snippet; a Lua-less build answers from the handler's own #else branch.
-            CHECK((r.Ok || r.Error.Message == "Lua automation is not enabled in this build."));
+            CHECK(reachedHandler(dispatch(source, false, true, false)));
         }
     }
+}
+
+TEST_CASE("builtins — only the debug Lua commands evaluate Lua from their arguments") {
+    BuiltinsFixture fx;
+    std::vector<std::string> names;
+    for (const Command& c : fx.Reg.All()) {
+        const bool takesCode = std::any_of(c.Params.begin(), c.Params.end(),
+                                           [](const ParamSpec& p) { return p.Name == "code" || p.Name == "lua"; });
+        CAPTURE(c.Name);
+        CHECK(c.EvaluatesLua == takesCode); // a new command that takes code must set the flag too
+        if (c.EvaluatesLua) {
+            names.push_back(c.Name);
+        }
+    }
+    std::sort(names.begin(), names.end());
+    CHECK(names == std::vector<std::string>{"debug.lua_eval", "debug.lua_log_test"});
 }

@@ -1276,6 +1276,8 @@ add_executable(SmatchetTests
     # TestEnvGuard extras persist. Same contract as ConfigManager.test.cpp and
     # ConfigSecretPersist.test.cpp in this target. Not a bucket-E UI case.
     Core/JiraBackendInstancesPersist.test.cpp
+    # A stored tracker token is used only for the site it was saved for.
+    Core/ConfigSecretSite.test.cpp
     # audit H2 — pure POSIX secret-at-rest loose-permission decision (IsLooseConfigFileMode,
     # defined in ConfigManager_PathUtils.cpp which is already linked below). No extra .cpp.
     Core/ConfigSecretFilePerms.test.cpp

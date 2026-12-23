@@ -70,5 +70,9 @@ std::string ActiveJiraSiteCacheKey(const TrackerConfig& cfg);
 /// must sync again before it is used (#2446). A non-Jira key and an empty key are never off the active site.
 bool IsOffActiveJiraSite(const std::string& paneKey, const std::string& activeJiraKey);
 
+/// True when the tracker `key` belongs to has no token only because its stored one was saved for another site
+/// (`TrackerConfig::ApiTokenWithheld`). Queued writes wait then: sending them would only collect refusals.
+bool WaitsForWithheldToken(const TrackerConfig& cfg, const std::string& key);
+
 } // namespace cache_keys
 } // namespace smatchet

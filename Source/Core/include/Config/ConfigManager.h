@@ -97,6 +97,12 @@ struct TrackerConfig {
     std::vector<JiraBackendInstance> JiraBackends;
     std::string ActiveJiraDomain;
 
+    // In-memory only. `Load` left the stored ApiToken / PlaneApiKey out because it was saved for another site than
+    // Domain / PlaneUrl now names. A save then keeps the stored one instead of writing the empty value over it.
+    // Whoever accepts a new token from the user clears the flag, so that removing that one later removes it.
+    bool ApiTokenWithheld = false;
+    bool PlaneApiKeyWithheld = false;
+
     // Tracker Type: "Jira" or "Plane"
     std::string TrackerType = SmatchetDefaults::kDefaultBackendType;
 

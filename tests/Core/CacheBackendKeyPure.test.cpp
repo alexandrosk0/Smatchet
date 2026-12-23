@@ -24,6 +24,7 @@ using smatchet::cache_keys::JiraSiteCacheKey;
 using smatchet::cache_keys::LegacyCacheKeyRekeys;
 using smatchet::cache_keys::ResolvePaneCacheKey;
 using smatchet::cache_keys::TrackerCacheBackendKey;
+using smatchet::cache_keys::WaitsForWithheldToken;
 using smatchet::jira_backends::AddExtra;
 using smatchet::jira_backends::ApplyActiveLiveFields;
 using smatchet::jira_backends::EnsureHydrated;
@@ -173,6 +174,25 @@ TEST_CASE("CacheBackendKeyKind and DescribeCacheBackendKey read site and legacy 
     CHECK(DescribeCacheBackendKey("Plane@api.plane.so/ws") == "Plane \xC2\xB7 api.plane.so/ws");
     CHECK(DescribeCacheBackendKey("GitHub") == "GitHub");
     CHECK(DescribeCacheBackendKey("").empty());
+}
+
+TEST_CASE("WaitsForWithheldToken: only the tracker whose stored token was withheld, until one is there") {
+    TrackerConfig cfg;
+    CHECK_FALSE(WaitsForWithheldToken(cfg, "Jira@a.example.com#08168cd80dfd")); // no token, but none withheld
+    cfg.ApiTokenWithheld = true;
+    CHECK(WaitsForWithheldToken(cfg, "Jira@a.example.com#08168cd80dfd"));
+    CHECK(WaitsForWithheldToken(cfg, "Jira"));
+    for (const char* key : {"Plane@api.plane.so/ws", "GitHub@api.github.com/o/r", "Linear", ""}) {
+        CAPTURE(key);
+        CHECK_FALSE(WaitsForWithheldToken(cfg, key));
+    }
+    cfg.ApiToken = "entered"; // or an active extra site's own token
+    CHECK_FALSE(WaitsForWithheldToken(cfg, "Jira"));
+
+    cfg.PlaneApiKeyWithheld = true;
+    CHECK(WaitsForWithheldToken(cfg, "Plane@api.plane.so/ws"));
+    cfg.PlaneApiKey = "entered";
+    CHECK_FALSE(WaitsForWithheldToken(cfg, "Plane@api.plane.so/ws"));
 }
 
 TEST_CASE("IsHeldCacheKey holds a row whose site no live pane uses") {
