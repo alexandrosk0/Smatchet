@@ -185,6 +185,9 @@ Resolution: Fixed: both files are under 1,200 lines and their markers are gone. 
 app-update, keybinding and field-catalog blocks to `SmatchetUI_AppUpdate.cpp`, `SmatchetUI_Keybindings.cpp` and
 `SmatchetUI_Catalog.cpp`; `SmatchetViewsDashboardUi.cpp` gave its view actions and its mobile hosts to
 `_actions.cpp` and `_mobile.cpp`. Two settings saves in the moved code also went to the background save worker.
+Status: applied (2026-12-22; was: open)
+Last-reviewed: 2026-12-22
+
 - 2026-10-03 · deviation renewal (markers expiring 2026-12-31) · [debt] · P3 — GitHub and Linear clients repeat the same fetch and edit plumbing
 
 Details:
