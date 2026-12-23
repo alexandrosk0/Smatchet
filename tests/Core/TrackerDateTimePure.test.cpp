@@ -301,7 +301,7 @@ TEST_CASE("InitDatePickerWorking — parseable / empty / unparseable seed modes"
         CHECK(viewYear == 2026);
         CHECK(viewMonth == 3);
     }
-    SUBCASE("empty current value seeds today (UTC); wall time iff not date-only") {
+    SUBCASE("empty current value seeds today (local day for a date-only field); wall time iff not date-only") {
         ParsedJiraDateTime working{};
         int viewYear = 0, viewMonth = 0;
         bool forceTextMode = true;

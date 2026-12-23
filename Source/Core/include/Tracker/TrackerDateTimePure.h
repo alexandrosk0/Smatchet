@@ -129,9 +129,9 @@ bool ParseFriendlyTime(const std::string& s, int& outH, int& outM);
  * Seed the date-picker working state when an edit session starts (lifted byte-identical from
  * TrackerDateTimeFieldEditor.cpp's InitDatePickerWorking — gap map Tier 1 #4). Three modes:
  * parseable `currentValue` → working = parsed (day clamped to the view month); empty →
- * working = today (UTC; wall-time iff `!isDateOnly`); non-empty unparseable → only
- * `forceTextMode` flips true (working / view outputs untouched, matching the widget's
- * raw-ISO fallback branch).
+ * working = today (the user's local day when `isDateOnly`, else UTC with the wall time);
+ * non-empty unparseable → only `forceTextMode` flips true (working / view outputs untouched,
+ * matching the widget's raw-ISO fallback branch).
  */
 void InitDatePickerWorking(const std::string& currentValue, bool isDateOnly, ParsedJiraDateTime& working, int& viewYear,
                            int& viewMonth, bool& forceTextMode);
