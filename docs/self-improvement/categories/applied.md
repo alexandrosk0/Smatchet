@@ -1935,3 +1935,69 @@ for rows read as `sending`.
 Found by the SQ-5 code review (cache-hardening plan, `docs/plans/cache-hardening.md`).
 
 Status: applied (2026-12-22; was: open)
+# A checklist severity row whose scope or exception lives only in its `§` section is misread by the code-review row walk
+
+- **Category**: process
+- **Priority**: P2
+- **Date**: 2026-11-04
+- **Observed on**: Smatchet#2393. That PR pairs the empty-cache checklist row with layer the-unwilling-agentic-bunch#20, which makes the code-review agent walk the checklist's severity rows.
+- **Status**: applied — 2026-12-22, option 1, the-unwilling-agentic-bunch#56: step 4 of the `code-review` agent counts the section a row cites as part of the row. The code-review eval was not re-run: it needs live models.
+
+## What happened
+
+Layer `agent-layer/agents/core/code-review.md` (version 10), process step 4, walks each row of the checklist's `## Severity in this project` table against the lines the diff adds, changes or removes. A matched row is a finding "unless the row's own text names an exception". Two rows of `docs/guides/review-checklist.md` kept part of their rule only in the section their `(§ …)` points to:
+
+- **The empty-cache High row** had lost its "unless intended and stated" exception. That was one cause the code-review eval found; the other was reviewers skipping the Read-first files.
+- **The human-eyes verification Critical row** kept both its scope and its exception in § Verification residue. The scope is the test plan, PR body and linked plan, which are not diff lines. The exception is a bucket-E follow-up already tracked in the backlog.
+
+Read literally, the walk then files a false Critical on the tracked bucket-E case, which blocks the ack, or it falsely clears a residue that sits only in the PR body. Smatchet#2393 moved both rows' scope and exception inline. Nothing stops the next new row from repeating the pattern.
+
+## Concrete next action
+
+Pick one of these:
+
+1. **Change the layer** (`agents/core/code-review.md` step 4): a row includes the section its `(§ …)` names. That removes the inline-duplication pressure.
+2. **Add a host doc gate** that fails a severity-table row which cites a `§` section whose body states an exception ("Exception:", "unless") the row text lacks.
+
+Option 1 is the smaller change. Re-run the code-review eval's catalog case afterwards, because the eval measured the inline-row form.
+
+# A Perf PR-fast re-run was in flight when #2450 merged and failed after the merge
+
+- **Category**: process
+- **Priority**: P2
+- **Date**: 2026-11-21
+- **Observed on**: PR #2450 (merged 2026-11-20T21:41:34Z as `934601455`), in the 2026-11-21 entry in [`postmortems.md`](../postmortems.md)
+- **Status**: applied — 2026-12-22, no gate change needed. The failing step of job 136586334932 was the `concurrent-sync` scenario: `FAIL: warmup scenario.run did not produce …`, with "No regressions" in its table, so it was a harness failure and not a perf regression. The re-run started 86 seconds before the merge while an earlier run on the same head had passed. #2708 since moved the spawn output out of the pipe that hid the cause, and `All checks green (block-on-any-red)` waits for in-flight checks.
+
+## What happened
+
+`Perf PR-fast (windows-2022)` on #2450's merged head `dbd2e073e` has three runs. Two passed (02:47Z and 10:57Z). The third is a re-run of the 10:57Z run (run 44723562221): it started at 21:40:32Z, one minute before the merge, and finished `FAILURE` at 22:02:38Z, 21 minutes after it. The `postmortem-owed` nudge flagged `red-check: Perf PR-fast (windows-2022)`. The failing step was not identified: the tail of the failed-step log shows only checkout cleanup.
+
+## Why
+
+Unknown. Two readings fit: the merge poller read the rollup before the re-run replaced the earlier success, or the poller saw the re-run as pending and a path that does not wait for pending checks merged. The row in `merge-snapshots.jsonl` is `BACKFILLED` with `redChecks: []`, so the ledger cannot tell them apart (ADR-0017: backfilled projections are read from the live rollup after the merge).
+
+## Proposed fix
+
+1. Read the failed step of run 44723562221 (job 136586334932) and decide whether the failure is real or a runner flake.
+2. Find out who started the 21:40Z re-run and why, and which merge path ran at 21:41Z.
+3. If a re-run can start between the last poll and the merge, make the merge call re-read the rollup (the `--match-head-commit` guard does not cover a re-run on the same head).
+
+# An autonomous merge that lands late loses its `approval` stamp on the backfilled merge row
+
+- **Category**: infra
+- **Priority**: P3
+- **Date**: 2026-12-14
+- **Observed on**: CodeRabbit on alexandrosk0/Smatchet#2721 (thread on the `agent-layer` pointer), deferred from that PR as a heavy lift.
+- **Status**: applied — 2026-12-22, the-unwilling-agentic-bunch#55: `git-janitor.sh` stamps `approval: autonomous` on a backfilled row from a `merge` grant for that PR logged within the day before the merge; bats covers it.
+
+## What happens
+
+With autonomous mode on, `safe-merge.sh` exports `SNAPSHOT_APPROVAL=autonomous` and logs a `merge` grant before it arms the merge. It then waits about 120 seconds for the merge to land and writes the merge row. If the merge lands after that wait, the script exits without writing a row. A later `git-janitor.sh` backfill writes the row instead, but it runs in a different process that never saw `SNAPSHOT_APPROVAL`, so the row has no `approval` field. `merge-snapshot-append.sh`'s idempotency guard then stops any later correction.
+
+The audit trail itself survives: the `merge` grant row in `docs/self-improvement/autonomy-grants.jsonl` is written before the arm and names the PR. Only the convenience stamp on the merge row is lost. `AI_POLICY.md` and `autonomy-mode.md` already say a missing `approval` field is not proof of a human approval.
+
+## Concrete next action
+
+1. When the janitor backfills a merge row, look up a `merge` grant for the same PR in the grants ledger and set `approval: autonomous` from it. Alternatively, persist the approval next to the merge obligation that `safe-merge.sh` already files.
+2. Add a bats case: arm under autonomy, let the merge land after the wait, backfill, and assert that the row carries `approval`.
