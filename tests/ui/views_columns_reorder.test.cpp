@@ -45,6 +45,7 @@ struct ColumnsReorderState {
 
 ColumnsReorderState g_state_widthsOff;
 ColumnsReorderState g_state_widthsOn;
+ColumnsReorderState g_state_keys;
 
 void ResetState(ColumnsReorderState& s, bool seedWidths) {
     s.order = {"id", "summary", "status"};
@@ -128,9 +129,40 @@ void RegisterOneVariant(ImGuiTestEngine* engine, const char* name, ColumnsReorde
     };
 }
 
+// Alt+Up / Alt+Down on the clicked row: today Alt+Up moves it one place and Alt+Down carries it to the end.
+void RegisterAltArrows(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "Views", "ColumnsReorder_AltArrows");
+    t->UserData = &g_state_keys;
+    t->GuiFunc = [](ImGuiTestContext*) {
+        ImGui::SetNextWindowSize(ImVec2(420, 180), ImGuiCond_Appearing);
+        if (ImGui::Begin("SmatchetTest::ColumnsReorder")) {
+            DrawColumnsTabBody(g_state_keys);
+        }
+        ImGui::End();
+    };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        ResetState(g_state_keys, /*seedWidths=*/false);
+        ctx->Yield(2);
+        ctx->SetRef("SmatchetTest::ColumnsReorder");
+        const auto press = [ctx](ImGuiKey key, const std::vector<std::string>& order, int row) {
+            ctx->KeyPress(ImGuiMod_Alt | key);
+            ctx->Yield(2);
+            IM_CHECK_NO_RET(g_state_keys.order == order);
+            IM_CHECK_EQ_NO_RET(g_state_keys.keyboardFocusRow, row);
+        };
+        ctx->ItemClick("$$0/id");
+        press(ImGuiKey_UpArrow, {"id", "summary", "status"}, 0); // already first
+        press(ImGuiKey_DownArrow, {"summary", "status", "id"}, 2);
+        press(ImGuiKey_DownArrow, {"summary", "status", "id"}, 2); // already last
+        press(ImGuiKey_UpArrow, {"summary", "id", "status"}, 1);
+        press(ImGuiKey_UpArrow, {"id", "summary", "status"}, 0);
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterViewsColumnsReorderTests(ImGuiTestEngine* engine) {
+    RegisterAltArrows(engine);
     // Two variants: ColumnWidths cleared (TextDisabled branch does NOT fire)
     // and ColumnWidths seeded (TextDisabled branch DOES fire). Exercising
     // both characterises the hot lead — if only the widths-on variant

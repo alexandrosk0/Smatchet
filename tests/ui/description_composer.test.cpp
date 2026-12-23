@@ -31,6 +31,7 @@
 #include "imgui_te_engine.h"
 
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <vector>
@@ -525,6 +526,8 @@ void DrawRowHost(ImGuiTestContext*) {
         if (!s_rowHostHasDescription) {
             cols.pop_back();
         }
+        static char s_filter[32] = ""; // stands in for the grid's filter box above the table
+        ImGui::InputText("##row_host_filter", s_filter, sizeof(s_filter));
         if (ImGui::BeginTable("row_host", static_cast<int>(cols.size()), ImGuiTableFlags_Borders)) {
             RenderNewIssueDraftRow(*app, g_ui, cols, g_ui.cfg, nullptr);
             ImGui::EndTable();
@@ -593,6 +596,103 @@ void RegisterPeopleInNewIssueRow(ImGuiTestEngine* engine) {
         ClearRow(people.App());
         s_drawRowHost = false;
         g_ui.cfg.ReadOnlyMode = readOnlyBefore;
+        ctx->Yield(2);
+    };
+}
+
+bool DiscardConfirmOpen() {
+    const ImGuiPopupData* top = GImGui->OpenPopupStack.Size > 0 ? &GImGui->OpenPopupStack.back() : nullptr;
+    return top != nullptr && top->Window != nullptr && top->Window->ParentWindow != nullptr &&
+           std::strcmp(top->Window->ParentWindow->Name, "Composer row host") == 0;
+}
+
+// The row's own keys around the template picker and the preview. Quick Create has other key handling, so its cases
+// say nothing about the row.
+void RegisterRowTemplateAndPreviewKeys(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DescriptionComposer", "NewIssueRow_TemplatePreviewAndEsc");
+    t->GuiFunc = DrawRowHost;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: the app did not boot");
+            return;
+        }
+        ClearRow(*app);
+        const bool readOnlyBefore = g_ui.cfg.ReadOnlyMode;
+        g_ui.cfg.ReadOnlyMode = true; // see s_drawRowHost
+        g_ui.cfg.DescriptionTemplates = {{"tpl_one", "Alpha template", "ALPHA BODY", ""},
+                                         {"tpl_two", "Beta template", "BETA BODY", ""}};
+        s_drawRowHost = true;
+        ctx->Yield(2);
+        ctx->WindowFocus("//Composer row host");
+        g_ui.newIssueDraft.ProjectKey = "OFF";
+        g_ui.newIssueDraftActive = true;
+        g_ui.newIssueFocusSummaryPending = true;
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return GImGui->ActiveId != 0 && !g_ui.newIssueFocusSummaryPending; }, 60));
+        ctx->SetRef("Composer row host");
+
+        // A picked template is the draft's description, not only text on screen.
+        ctx->ItemClick("row_host/description/##composer_template");
+        ctx->Yield(2);
+        ctx->KeyChars("Beta");
+        ctx->Yield(2);
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(g_ui.newIssueDraft.FieldValues["description"].c_str(), "BETA BODY");
+
+        // Ctrl+P in the box shows the preview.
+        IM_CHECK_NO_RET(ctx->ItemExists("row_host/description/##input"));
+        ctx->ItemClick("row_host/description/##input");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_P);
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(!ctx->ItemExists("row_host/description/##input"));
+
+        // Esc in the open Template list closes the list only.
+        ctx->ItemClick("row_host/description/##composer_template");
+        ctx->Yield(2);
+        const int popups = GImGui->OpenPopupStack.Size;
+        IM_CHECK_NO_RET(popups > 0);
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(3);
+        IM_CHECK_EQ_NO_RET(GImGui->OpenPopupStack.Size, popups - 1);
+        IM_CHECK_NO_RET(g_ui.newIssueDraftActive);
+
+        // Ctrl+P and Esc typed in the filter box are not the row's.
+        ctx->ItemClick("##row_host_filter");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_P);
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(!ctx->ItemExists("row_host/description/##input"));
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(!DiscardConfirmOpen());
+        IM_CHECK_NO_RET(g_ui.newIssueDraftActive);
+
+        // Esc with the preview focused asks about the draft, as it does in the box.
+        const ImGuiWindow* preview = nullptr;
+        for (const ImGuiWindow* w : GImGui->Windows) {
+            if (w->Active && std::strstr(w->Name, "Composer row host") != nullptr &&
+                std::strstr(w->Name, "preview") != nullptr) {
+                preview = w;
+            }
+        }
+        IM_CHECK_NO_RET(preview != nullptr);
+        if (preview != nullptr) {
+            ctx->MouseMoveToPos(preview->InnerRect.GetCenter());
+            ctx->MouseClick();
+            ctx->Yield(2);
+            ctx->KeyPress(ImGuiKey_Escape);
+            ctx->Yield(3);
+            IM_CHECK_NO_RET(DiscardConfirmOpen());
+            IM_CHECK_NO_RET(g_ui.newIssueDraftActive); // asked, not discarded
+            ctx->KeyPress(ImGuiKey_Escape);
+            ctx->Yield(2);
+        }
+
+        ImGui::ClearActiveID();
+        ClearRow(*app);
+        s_drawRowHost = false;
+        g_ui.cfg.ReadOnlyMode = readOnlyBefore;
+        g_ui.cfg.DescriptionTemplates = GetDefaultDescriptionTemplates();
         ctx->Yield(2);
     };
 }
@@ -1080,6 +1180,7 @@ extern "C" void SmatchetRegisterDescriptionComposerTests(ImGuiTestEngine* engine
     RegisterPeopleOffWithoutMentions(engine);
     RegisterPeopleSend(engine);
     RegisterPeopleInNewIssueRow(engine);
+    RegisterRowTemplateAndPreviewKeys(engine);
     RegisterPeopleRestoredDraft(engine);
     RegisterPeopleSendsPlainName(engine);
     RegisterPeopleRowWithoutColumn(engine);
