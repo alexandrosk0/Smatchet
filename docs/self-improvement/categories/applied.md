@@ -101,6 +101,30 @@ Once `pane-picker-jira-sites` is released, replace the inline block before `##Gr
 
 Applied 2026-11-20 (input UX Wave 2 lock deferrals, branch `claude/vigorous-khayyam-8e2d16`): the grid search box calls `SmatchetInput::ClearSearchOnEscape(pane.gridSearchInputId, pane.gridSearchBuf)` and the inline block is gone; the `SMATCHET_DEVIATION(rule=duplication)` marker above the helper is deleted. Behaviour unchanged, covered by the existing `GridSearch` bucket-E Esc cases.
 
+# The subagent-eval runner never checks out the case's `repoRef`, so a prompt that delegates its criteria to repo files is measured without them
+
+- **Category**: tooling
+- **Priority**: P1
+- **Date**: 2026-11-04
+- **Observed on**: the code-review eval of the pre-#18 prompt against the thinned one (the-unwilling-agentic-bunch#18 → Smatchet#2385).
+- **Status**: applied (2026-12-22; was: open)
+
+## What happened
+
+`scripts/dev/agent-eval-run.sh` runs the harness exe in the caller's working directory. It exports `SMATCHET_AGENT_PROMPT_ROOT` for the prompt, but it never checks out the case's `repoRef`, and it provides neither the host docs nor the `agent-layer/` of the side under test. The thinned code-review prompt moved its review criteria into "Read first" files (the adversarial-code-review skill and the checklist named by `docs.review_checklist`). In a plain historical checkout those files are missing or from another era, so the eval measures a different prompt than production runs. The checkout era also has to match the side: the pre-#18 prompt with today's docs, or the reverse, mixes eras.
+
+The eval worked around this with a scratch overlay script. For each (side, case) it created a detached worktree at `repoRef`, overlaid that side's `AGENTS.md`, `CONTEXT-MAP.md`, `project.config.json`, `docs/guides/**` and leaf `AGENTS.md` files, extracted the side's layer pin at `agent-layer/`, and hid the overlay from `git status` (assume-unchanged plus a per-checkout excludes file). Runs 1 and 2, before the overlay, gave results that the production-faithful runs 3 and 4 did not reproduce.
+
+## Concrete next action
+
+Add `--checkout=<era-host-commit>` to `agent-eval-run.sh`. It creates a detached worktree at the case's `repoRef`, overlays the docs listed above from the era commit, extracts that commit's `agent-layer` gitlink at `agent-layer/`, hides the overlay from git, runs the trials with that worktree as the exe's working directory, and removes the worktree on exit. Record the era commit and layer pin in `runMeta`. Make it the default when the case has a `repoRef`, with the `--prompt-root` worktree's HEAD as the era commit, and document in `agent-layer/docs/agent-rules/subagent-eval.md` (the two-worktree recipe) that base and head each need their own era.
+
+## Resolution
+
+`scripts/dev/agent-eval-run.sh` runs each live trial in a throwaway repository at the case's `repoRef`, whose history ends there, with the rule docs and the `agent-layer/` mount taken from the `--prompt-root` side. `--checkout=<commit>|none` overrides it, and `runMeta.eraCommit` / `runMeta.layerPin` record what was used. `agent_eval_run.bats` covers it with stub harnesses. The recipe in `subagent-eval.md` is updated by the agent-layer repo's PR #53. No live model run was made, so existing scores were not re-measured. `cr-reads-as-empty-user-catalog.json` names a commit that a normal clone lacks: fetch it first, or the runner stops and says so.
+
+Last-reviewed: 2026-12-22
+
 - 2026-11-19 · input-ux-w2-action-keys · [debt] · P2 — Archive the `input-ux-w2-action-keys` plan (move to `shipped/` and add the INDEX row) once `docs/plans/INDEX.md` is free
 
 Details:
@@ -508,26 +532,27 @@ Pick the next PR from the groups above. Delete each bullet as its PR lands, and 
 Status: applied (flipped at archival)
 Last-reviewed: 2026-12-17
 
-# The subagent-eval runner never checks out the case's `repoRef`, so a prompt that delegates its criteria to repo files is measured without them
+- 2026-11-28 · cache-hardening · [debt] · P2 — An `ambiguous` pending comment is checked against the tracker BEFORE it is claimed, so a failed check by one Smatchet can undo another's live claim
 
-- **Category**: tooling
-- **Priority**: P1
-- **Date**: 2026-11-04
-- **Observed on**: the code-review eval of the pre-#18 prompt against the thinned one (the-unwilling-agentic-bunch#18 → Smatchet#2385).
-- **Status**: applied (2026-12-22; was: open)
+Details:
+`PendingActionQueueService::ReplayOne` takes a row read as `sending` over first (SQ-5, `TakeOverPendingActionClaim`),
+but a row read as `ambiguous` still runs the tracker check (`ResolveAmbiguousComment`) before the `ambiguous` to `sending`
+compare-and-set. If that check fails (a transport error), its failure write (`RecordFailure` then `UpdatePendingAction`)
+matches on the row id only. With two Smatchet processes on one cache file:
 
-## What happened
+1. both load the row as `ambiguous`;
+2. A's check passes, A claims the row and starts sending;
+3. B's check fails and B writes `ambiguous` over A's live claim;
+4. about 30 s later (B's backoff) B checks again, A's slow send has not landed, B's compare-and-set wins and B sends it
+   again.
 
-`scripts/dev/agent-eval-run.sh` runs the harness exe in the caller's working directory. It exports `SMATCHET_AGENT_PROMPT_ROOT` for the prompt, but it never checks out the case's `repoRef`, and it provides neither the host docs nor the `agent-layer/` of the side under test. The thinned code-review prompt moved its review criteria into "Read first" files (the adversarial-code-review skill and the checklist named by `docs.review_checklist`). In a plain historical checkout those files are missing or from another era, so the eval measures a different prompt than production runs. The checkout era also has to match the side: the pre-#18 prompt with today's docs, or the reverse, mixes eras.
+It needs a transport failure on one side plus a send slower than the 30 s backoff (the tracker timeout goes up to 600 s),
+and it predates SQ-5. Fix: claim `ambiguous` rows first as well (`ambiguous` to `sending`), do the tracker check holding
+the claim, delete the row if the comment is found, and release it back to `ambiguous` when the check fails. That changes
+the order of the offline-first replay for every ambiguous comment, so it needs its own slice and tests (a two-service
+race over one `FakeSyncCache`, as in the SQ-5 take-over test). Until then the Sync leaf invariant says "never twice" only
+for rows read as `sending`.
 
-The eval worked around this with a scratch overlay script. For each (side, case) it created a detached worktree at `repoRef`, overlaid that side's `AGENTS.md`, `CONTEXT-MAP.md`, `project.config.json`, `docs/guides/**` and leaf `AGENTS.md` files, extracted the side's layer pin at `agent-layer/`, and hid the overlay from `git status` (assume-unchanged plus a per-checkout excludes file). Runs 1 and 2, before the overlay, gave results that the production-faithful runs 3 and 4 did not reproduce.
+Found by the SQ-5 code review (cache-hardening plan, `docs/plans/cache-hardening.md`).
 
-## Concrete next action
-
-Add `--checkout=<era-host-commit>` to `agent-eval-run.sh`. It creates a detached worktree at the case's `repoRef`, overlays the docs listed above from the era commit, extracts that commit's `agent-layer` gitlink at `agent-layer/`, hides the overlay from git, runs the trials with that worktree as the exe's working directory, and removes the worktree on exit. Record the era commit and layer pin in `runMeta`. Make it the default when the case has a `repoRef`, with the `--prompt-root` worktree's HEAD as the era commit, and document in `agent-layer/docs/agent-rules/subagent-eval.md` (the two-worktree recipe) that base and head each need their own era.
-
-## Resolution
-
-`scripts/dev/agent-eval-run.sh` runs each live trial in a throwaway repository at the case's `repoRef`, whose history ends there, with the rule docs and the `agent-layer/` mount taken from the `--prompt-root` side. `--checkout=<commit>|none` overrides it, and `runMeta.eraCommit` / `runMeta.layerPin` record what was used. `agent_eval_run.bats` covers it with stub harnesses. The recipe in `subagent-eval.md` is updated by the agent-layer repo's PR #53. No live model run was made, so existing scores were not re-measured. `cr-reads-as-empty-user-catalog.json` names a commit that a normal clone lacks: fetch it first, or the runner stops and says so.
-
-Last-reviewed: 2026-12-22
+Status: applied (2026-12-22; was: open)
