@@ -39,6 +39,7 @@
 #include "Interfaces/IAppUsers.h"
 #include "IssueCreatePipeline.h"
 #include "IssueDraft.h"
+#include "Logger.h"
 #include "Sync/OfflineQueueTypes.h"
 #include "Tracker/TrackerFieldSchema.h"
 #include "VsyncControl.h"
@@ -1836,7 +1837,8 @@ TEST_CASE("config.set survives the UI's next whole-config save for every allowli
             const CommandResult set =
                 reg.Dispatch("config.set", {{"key", key}, {"value", value}},
                              AutomationCtx(/*confirmed*/ key == "readOnlyMode" || key == "logMinLevel" ||
-                                           key == "logTrackerHttpBodies"));
+                                           key == "logTrackerHttpBodies" || key == "mcpAllowRemote" ||
+                                           key == "mcpAllowLuaExecution"));
             REQUIRE(set.Ok);
             const nlohmann::json expected = (*set.Data)["value"];
 
@@ -2051,6 +2053,110 @@ TEST_CASE("config.set of a log key takes a confirmation from automation") {
     CHECK(rig.Config.LogMinLevel == "debug");
 }
 
+TEST_CASE("config.set turning on the MCP LAN bind or run_lua takes a confirmation from automation (#2801)") {
+    smatchet_tests::TestEnvGuard env;
+    LiveConfigRig rig;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterConfigCommands(reg, rig.Live());
+    CommandContext palette; // the user at the keyboard
+    palette.Source = CommandSource::Palette;
+
+    const std::vector<std::pair<std::string, std::string>> keys = {{"mcpAllowRemote", "mcp_allow_remote"},
+                                                                   {"mcpAllowLuaExecution", "mcp_allow_lua_execution"}};
+    for (const std::pair<std::string, std::string>& key : keys) {
+        CAPTURE(key.first);
+        const auto set = [&](const std::string& value, const CommandContext& ctx) {
+            return reg.Dispatch("config.set", {{"key", key.first}, {"value", value}}, ctx);
+        };
+        // Off needs no confirmation: it only narrows what the server exposes.
+        REQUIRE(set("false", AutomationCtx()).Ok);
+        CHECK(FileValue(key.second) == false);
+
+        for (const CommandSource source : {CommandSource::Cli, CommandSource::Mcp, CommandSource::Lua}) {
+            CommandContext ctx = AutomationCtx();
+            ctx.Source = source;
+            for (const char* on : {"true", "on", "1"}) { // every accepted spelling
+                CAPTURE(on);
+                const CommandResult refused = set(on, ctx);
+                REQUIRE_FALSE(refused.Ok);
+                CHECK(refused.Error.Code == ErrorCode::ConfirmRequired);
+            }
+        }
+        CHECK(FileValue(key.second) == false); // nothing was saved for the next start
+
+        CommandContext dry = AutomationCtx();
+        dry.DryRun = true;
+        CHECK(set("true", dry).Ok); // a dry run writes nothing, so it stays unconfirmed
+        CHECK(FileValue(key.second) == false);
+
+        REQUIRE(set("true", AutomationCtx(/*confirmed*/ true)).Ok);
+        CHECK(FileValue(key.second) == true);
+        REQUIRE(set("off", AutomationCtx()).Ok);
+        REQUIRE(set("true", palette).Ok);
+        CHECK(FileValue(key.second) == true);
+    }
+}
+
+TEST_CASE("config.set logs a warning naming who turned the MCP LAN bind or run_lua on (#2801)") {
+    smatchet_tests::TestEnvGuard env;
+    LiveConfigRig rig;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterConfigCommands(reg, rig.Live());
+    struct MinLevelRestore {
+        const LogLevel Saved = Logger::Instance().GetMinLevel();
+        ~MinLevelRestore() { Logger::Instance().SetMinLevel(Saved); }
+    } restore;
+    Logger::Instance().SetMinLevel(LogLevel::Info);
+    // The warnings about a key turned on, one per saved change.
+    const auto warnings = []() {
+        std::vector<std::string> out;
+        for (const LogEntry& entry : Logger::Instance().GetEntriesSnapshot()) {
+            if (entry.level == LogLevel::Warn &&
+                entry.message.find("turned on for the next start") != std::string::npos) {
+                out.push_back(entry.message);
+            }
+        }
+        return out;
+    };
+
+    for (const std::string key : {"mcpAllowRemote", "mcpAllowLuaExecution"}) {
+        CAPTURE(key);
+        const auto set = [&](const std::string& value, const CommandContext& ctx) {
+            Logger::Instance().Clear();
+            return reg.Dispatch("config.set", {{"key", key}, {"value", value}}, ctx).Ok;
+        };
+        const std::vector<std::pair<CommandSource, std::string>> sources = {{CommandSource::Cli, "source=cli"},
+                                                                            {CommandSource::Mcp, "source=mcp"},
+                                                                            {CommandSource::Lua, "source=lua"},
+                                                                            {CommandSource::Palette, "source=palette"}};
+        for (const std::pair<CommandSource, std::string>& source : sources) {
+            CAPTURE(source.second);
+            CommandContext ctx = AutomationCtx(/*confirmed*/ true);
+            ctx.Source = source.first;
+            REQUIRE(set("true", ctx));
+            const std::vector<std::string> logged = warnings();
+            REQUIRE(logged.size() == 1u);
+            CHECK(logged[0].find("'" + key + "'") != std::string::npos);
+            CHECK(logged[0].find(source.second) != std::string::npos);
+        }
+        // Nothing was turned on: off, a dry run, a refusal, a failed write.
+        REQUIRE(set("false", AutomationCtx()));
+        CHECK(warnings().empty());
+        CommandContext dry = AutomationCtx();
+        dry.DryRun = true;
+        REQUIRE(set("true", dry));
+        CHECK(warnings().empty());
+        REQUIRE_FALSE(set("true", AutomationCtx()));
+        CHECK(warnings().empty());
+        {
+            smatchet_tests::DataSyncFaultScope fault;
+            REQUIRE_FALSE(set("true", AutomationCtx(/*confirmed*/ true)));
+        }
+        CHECK(warnings().empty());
+    }
+    Logger::Instance().Clear();
+}
+
 TEST_CASE("a pending restart key keeps its running value when the save that would settle it fails") {
     smatchet_tests::TestEnvGuard env;
     LiveConfigRig rig;
@@ -2200,7 +2306,9 @@ TEST_CASE("a Preferences save of a restart key drops the value a command wrote f
     SUBCASE("toggled on and off before the save while a command's on waits") {
         ConfigManager::Update([](TrackerConfig& cfg) { cfg.McpAllowLuaExecution = false; });
         rig.Config.McpAllowLuaExecution = false;
-        REQUIRE(reg.Dispatch("config.set", {{"key", "mcpAllowLuaExecution"}, {"value", "true"}}, AutomationCtx()).Ok);
+        REQUIRE(reg.Dispatch("config.set", {{"key", "mcpAllowLuaExecution"}, {"value", "true"}},
+                             AutomationCtx(/*confirmed*/ true))
+                    .Ok);
         ConfigManager::ChooseConfigKeys(rig.Config, mcpKeys);    // the checkbox shows off
         CHECK_FALSE(ConfigManager::Load().McpAllowLuaExecution); // the running value
     }
