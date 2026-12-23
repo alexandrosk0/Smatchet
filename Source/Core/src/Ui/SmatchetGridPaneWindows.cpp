@@ -125,6 +125,7 @@ bool ApplyPaneAddAndCloseRequests(AppController& app, UiDrawSession& d,
     // only forwards the focus-reassignment report into the session latch the host
     // consumes next frame as a real focus switch (review HIGH-2).
     const bool hadAddRequest = !d.paneAddRequest.sourceId.empty();
+    const std::string keyboardPaneId = d.lastPaneFocusReport;
     const detail::PaneRequestApplyOutcome outcome =
         detail::ApplyPaneAddAndCloseRequestsCore(d.gridPanes, d.focusedPaneId, d.paneAddRequest, viewBuckets);
     // The link gesture reads which pane its request made (empty: none was made).
@@ -135,6 +136,15 @@ bool ApplyPaneAddAndCloseRequests(AppController& app, UiDrawSession& d,
         d.gridPaneFocusReassigned = true;
     }
     detail::PushClosedPanes(d.closedPaneStack, outcome.Closed);
+    // The pane that had the keyboard is gone: hand it to the pane taking over and show that tab. Left alone, ImGui
+    // gives the keyboard to whatever window was used before (the Log, a side panel), where Ctrl+W does nothing.
+    if (outcome.CreatedPaneId.empty() && !keyboardPaneId.empty() &&
+        FindGridPaneById(d.gridPanes, keyboardPaneId) == nullptr) {
+        if (GridPane* successor = FindGridPaneById(d.gridPanes, d.focusedPaneId)) {
+            successor->selectTabFrames = 4;
+            d.requestActiveProjectFocus = true;
+        }
+    }
     if (!outcome.CreatedPaneId.empty()) {
         // Pane ids are recycled, so a brand-new pane can land on a closed pane's id and inherit
         // its retirement tombstone — which would answer "recorded, empty" to the seed lookup and
@@ -216,6 +226,10 @@ void SmatchetUI::drawGridPaneWindows(AppController& app, UiDrawSession& d) {
     const std::string focusReport = d.paneWindowFocusedThisFrame;
     const bool rawFocusMoved = !focusReport.empty() && focusReport != d.focusedPaneId;
     const bool windowFocusMoved = rawFocusMoved && focusReport == d.lastPaneFocusReport;
+    // Same two-frame rule for the last-used order a close falls back on.
+    if (!focusReport.empty() && focusReport == d.lastPaneFocusReport) {
+        SmatchetGridPaneWindows::detail::NotePaneKeyboard(d.gridPanes, focusReport);
+    }
     d.lastPaneFocusReport = focusReport;
     const bool focusSwitched = windowFocusMoved || d.gridPaneFocusReassigned;
     d.gridPaneFocusReassigned = false; // consume-once
