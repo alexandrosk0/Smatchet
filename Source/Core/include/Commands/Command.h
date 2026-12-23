@@ -198,7 +198,7 @@ struct Command {
     /// is the start of its dotted id ("debug."). Every other surface (CLI, MCP, Lua, scenarios, keybindings) is
     /// unaffected.
     bool DeveloperOnly = false;
-    bool EvaluatesLua = false;    ///< runs Lua code given in its arguments; see RefusesLuaOverMcp
+    bool EvaluatesLua = false; ///< runs Lua code given in its arguments; see RefusesLuaOverMcp
 
     /// Back-compat names. e.g. "list_active_tickets" -> "tickets.list_active".
     std::vector<std::string> Aliases;
