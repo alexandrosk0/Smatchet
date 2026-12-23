@@ -22,6 +22,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -66,6 +67,18 @@ class WindowsAudioCapture {
     /// Returns 0.0 before the first chunk arrives and stays at 0.0 after
     /// Stop() until the next Start().
     float GetLastPeakAmplitude() const noexcept;
+
+    /// Test stand-in for the capture device. While one is set, `Start` opens no device and starts no thread: it
+    /// fails with `startError` when that is not empty, else the session holds exactly `pcm`. The consent check is
+    /// skipped too, because no microphone is reached.
+    struct FakeDevice {
+        std::vector<std::int16_t> pcm;
+        std::string startError;
+    };
+
+    /// Process-wide; null puts the real device back. A session already started keeps what it started with.
+    /// Callable from any thread. Test code only: nothing in the product sets one.
+    static void SetFakeDeviceForTests(std::shared_ptr<const FakeDevice> fake);
 
   private:
     // Capture thread loop entry. Holds the COM init for the entire lifetime

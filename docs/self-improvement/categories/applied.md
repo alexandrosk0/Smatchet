@@ -1512,6 +1512,22 @@ the seed append, a bucket-E case that types into a dropdown cell and asserts the
 
 Status: applied (2026-12-22; was: open)
 Last-reviewed: 2026-11-25
+# Whisper preferences hardware probes have no bucket-E seam
+
+- **Category**: test
+- **Priority**: P3
+- **Date**: 2026-11-28
+- **Status**: applied (2026-12-22)
+
+## What happened
+
+`docs/plans/whisper-prefs-plugin-surface.md` moves the Whisper preferences page and the first-run banner into `Source/Plugins/Whisper`. Its § Verification covers the page and banner structure with bucket-E tests (`tests/ui/funcsize_preferences_tabs.test.cpp`, `tests/ui/whisper_setup_banner.test.cpp`). Four probes still depend on real hardware or network and stay manual: hotkey hot-rebind (Win32 hook), the microphone test (WASAPI), and the cloud and local transcription round trips.
+
+## Concrete next action
+
+Add a bucket-E test that drives the Whisper page with `WhisperPlugin::SetMockTranscription` and a fake capture seam in `WindowsAudioCapture`, so the mic test and the transcription round trip run without a device or the network. Then cover hotkey hot-rebind with a seam over `GlobalHotkey_Win32` (register / unregister calls recorded by a fake). The existing `WhisperDictationScenario` already uses the mock transcription seam and is the starting point.
+
+Applied 2026-12-22. Three stand-ins: a capture device (`WindowsAudioCapture::SetFakeDeviceForTests`), an OS key hook that records register / unregister calls and lets the test fire the key (`GlobalHotkey_Win32::SetFakeHookForTests`), and the existing `WhisperPlugin::SetMockTranscription`, which the page's end-to-end test now honours. `tests/ui/whisper_hotkey_capture.test.cpp` covers the hot rebind (order of calls, live callbacks, refusal shown and cleared), the microphone test (no device, working, all-zero samples) and the end-to-end test (no key, no device, transcript). `scripts/dev/test-ui-shortcut-capture.sh` runs them. No test covers WASAPI itself, the real hook's registration or key events, or a real cloud or local transcription.
 
 # `IAppFields.h` / `IAppSync.h` Pillar-1 comments claim concrete-`AppController&` callers keep "static binding", which is wrong
 

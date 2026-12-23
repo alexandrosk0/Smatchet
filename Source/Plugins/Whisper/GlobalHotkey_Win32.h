@@ -29,6 +29,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace smatchet {
 namespace whisper {
@@ -68,8 +69,32 @@ class GlobalHotkey_Win32 {
     // reason to instantiate or touch it.
     struct Impl;
 
+    /// Test stand-in for the OS hook. While one is set, `Register` installs no hook: it writes the call down and
+    /// keeps the callbacks, so a test can read what was registered and fire the key itself.
+    struct FakeHook {
+        std::vector<std::string> calls; // "register <combo>" / "unregister <combo>", in order
+        std::string registerError;      // not empty: `Register` fails with it
+        PressCallback onPress;          // the live registration's callbacks; empty when there is none
+        ReleaseCallback onRelease;
+    };
+
+    /// Process-wide; null puts the OS hook back. A registration made while a fake was set stays with that fake
+    /// until it is unregistered. Set it, and read or write the fake, only on the thread that calls `Register` and
+    /// `Unregister` (the UI thread). Test code only: nothing in the product sets one.
+    static void SetFakeHookForTests(std::shared_ptr<FakeHook> fake);
+
   private:
+    bool RegisterOsHook(const hotkey::Hotkey& hk, PressCallback onPress, ReleaseCallback onRelease,
+                        std::string& outError);
+    void UnregisterOsHook();
+    bool IsOsHookRegistered() const noexcept;
+
     std::unique_ptr<Impl> impl_;
+
+    // The fake that holds this listener's registration, and its combo; null when the OS hook is in charge.
+    std::shared_ptr<FakeHook> fakeOwner_;
+    std::string fakeCombo_;
+    std::atomic<bool> fakeRegistered_{false}; // `IsRegistered` is read off the UI thread (whisper.status)
 };
 
 /// True while the foreground window belongs to this process: the user is in Smatchet, or in the
