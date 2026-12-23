@@ -364,7 +364,7 @@ Smatchet.exe cmd ticket.create --projectKey=PROJ --summary="Fix auth bug" --offl
 
 | Command | Params | Notes |
 |---|---|---|
-| `attach.open` | `url`, `filename` *(both required)*, `mimeType?` | Destructive (`--yes`). Downloads + opens in viewer. |
+| `attach.open` | `url`, `filename` *(both required)*, `mimeType?` | Destructive (`--yes`). Downloads + opens in viewer. A link the app will not open (not a well-formed `http`, `https` or `mailto` URL) fails with `validation-error`. |
 | `attach.download_preview` | `url`, `filename` *(both required)*, `mimeType?` | Download to temp file for in-app preview. |
 
 ---
@@ -462,8 +462,8 @@ Keys that require a plugin or app restart to take effect are noted.
 | `planeWorkspaceSlug` | string | — | Plane workspace slug *(restart required)* |
 | `mcpEnabled` | bool | `false` | Start MCP plugin *(restart required)* |
 | `mcpPort` | int | `42360` | MCP listen port *(restart required)* |
-| `mcpAllowRemote` | bool | `false` | Bind all interfaces *(restart required)* |
-| `mcpAllowLuaExecution` | bool | `false` | Allow `run_lua` in MCP *(restart required)* |
+| `mcpAllowRemote` | bool | `false` | Bind all interfaces *(restart required)*. Turning it on needs confirmation from the CLI (`--yes`), MCP (`"__confirm": true` in the arguments) or Lua (`__confirm = true`); turning it off does not |
+| `mcpAllowLuaExecution` | bool | `false` | Allow `run_lua` in MCP *(restart required)*. Turning it on needs confirmation from the CLI (`--yes`), MCP (`"__confirm": true` in the arguments) or Lua (`__confirm = true`); turning it off does not |
 | `vsync` | bool | `true` | Vertical sync, applied immediately to a running instance. Accepts only a boolean: `true`, `false`, `on`, `off`, `1` or `0`; anything else is refused with a validation error and nothing is written (the same rule as every boolean key) |
 
 **Credentials are not in this table** — pass them via environment variables (see below).

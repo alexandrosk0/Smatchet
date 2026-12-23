@@ -41,6 +41,7 @@
 #include "SmatchetTicketChangeNotifications.h"
 
 #include "Logger.h"
+#include "SystemOpener.h"
 #include "UiPerfMonitor.h" // SMATCHET_UI_PERF_SCOPE in TickAllContexts (multi-grid concurrent-sync perf scope)
 
 #include <algorithm>
@@ -700,7 +701,8 @@ void AppController::SyncPaneWithBackend(const std::string& paneId, const Tracker
 
 void AppController::TickAllContexts() {
     SMATCHET_UI_PERF_SCOPE("AppController::TickAllContexts");
-    PollStartupCatalogRestore(); // a no-op once the saved field catalog has been installed
+    smatchet::system_opener::ReapFinished(); // link and attachment openers that have exited
+    PollStartupCatalogRestore();             // a no-op once the saved field catalog has been installed
     const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
     // One frame tick — panes drawn this frame stamp lastVisibleFrame with it; the LRU cap
     // classifies visibility by frame recency (see paneFrameClock_).
@@ -1314,7 +1316,6 @@ void AppController::SeedNewPaneOwnedTicketIds(const std::string& paneId, const T
     if (siteKey.empty()) {
         return;
     }
-    resetLeftoverPaneContext_(paneId);
     SetPaneOwnedTicketIds(siteKey, paneId, ids);
 }
 
@@ -1358,10 +1359,14 @@ void AppController::resetLeftoverPaneContext_(const std::string& paneId) {
              paneId.c_str());
 }
 
+// Runs for every new pane, whatever opened it, so this is also where the closed pane's leftover context goes (#2733).
+// Reset first: it moves the backend generation, which drops work captured for the closed pane, and a row save past that
+// check adds no id once the set is erased (Add needs a recorded set). UI thread.
 void AppController::ErasePaneOwnedTicketIds(const std::string& paneId) {
     if (paneId.empty()) {
         return;
     }
+    resetLeftoverPaneContext_(paneId);
     {
         // The erase and its mark are one step under the dirty lock: a restore running meanwhile either seeded the
         // recycled id before (and this erases it) or sees the mark and skips it, and a drain whose snapshot this
