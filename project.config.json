@@ -53,7 +53,7 @@
   },
   "plan_locks": {
     "_doc": "generated_paths: files a generator owns. A plan-lock overlap on one of them never blocks (merge develop and re-run the generator). Exact repo-relative paths only.",
-    "generated_paths": ["docs/plans/INDEX.md", "docs/plans/active/_plan-locks.generated.md"]
+    "generated_paths": ["docs/plans/active/_plan-locks.generated.md"]
   },
   "branch_protection": {
     "branch": "develop",
