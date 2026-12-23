@@ -320,6 +320,35 @@ The failure needs other tasks queued ahead of the catalog install and a pass tha
 
 Once `batch28-grid-drafts` releases the file, include `../support/DrainDispatcher.h` there and call `smatchet_tests::DrainAll(app.mainThreadDispatcher)` in `SettleCatalogRestore`.
 
+- 2026-11-25 · input-ux-w3-grid-spreadsheet · [debt] · P2 — Grid key-edit (Wave 3, S2) review mediums: Enter/Space claimed with no editable cell, typed characters lost, dropdown type-to-edit untested
+
+Details:
+The code-review of S2 (PR #2483, `SmatchetActiveProjectGridKeys.cpp`) found three Medium items that merged unchanged:
+
+- **Enter / Space / F2 / KeypadEnter are owner-claimed every eligible frame** (`kEditKeys`, `SmatchetActiveProjectGridKeys.cpp`
+  near the claim at line ~305), even with no active cell or a read-only one. ImGui nav activation needs no key owner, so Enter or
+  Space on any other focusable item in the grid window (toolbar, ID selectable) does nothing. Claim the keys only when the active
+  cell passes `GridCellEditable`.
+- **Fast typing can lose characters.** While a `KeyEdit` request waits (an off-screen cell scrolls in, up to 3 frames) a second
+  typed character overwrites `KeyEditSeed`, so the first is lost; a character landing in the frame the editor opens, before the
+  InputText is active, is dropped. The test only covers `qr` typed in one frame. Append to the pending seed when the request
+  targets the same cell.
+- **Dropdown type-to-edit test gap** (`tests/ui/grid_spreadsheet_keys.test.cpp` near line 747): the case asserts only that the popup
+  opens; nothing pins that the re-queued character (`AddInputCharactersUTF8`) reaches the dropdown filter, which
+  `docs/guides/keyboard-shortcuts.md` promises.
+
+Five Low nits came with it: `GridCellEditable` runs every eligible frame before any key is known pressed; `StartEditingField`
+does not reset `PendingGridInputTextSelectAll`; `InlineEditTabPressed` ignores Ctrl (Ctrl+Tab in a cell editor commits and
+moves, and blocks ImGui window switching); `TypedSeed` reads `io.KeyCtrl` / `io.KeyAlt` instead of `ImGuiEffectiveKeyCtrl`
+(Unreal host); the editable RenderPlan set is listed twice (`GridCellEditable` and `StartEditFromKey`).
+
+Concrete next action:
+One PR on `SmatchetActiveProjectGridKeys.cpp` / `TicketFieldEditor.cpp` / `SpreadsheetState.h`: the editable-gated owner claim,
+the seed append, a bucket-E case that types into a dropdown cell and asserts the filter text, then the Low nits.
+
+Status: applied (2026-12-22; was: open)
+Last-reviewed: 2026-11-25
+
 # `IAppFields.h` / `IAppSync.h` Pillar-1 comments claim concrete-`AppController&` callers keep "static binding", which is wrong
 
 - **Category**: tooling
@@ -508,31 +537,27 @@ Pick the next PR from the groups above. Delete each bullet as its PR lands, and 
 Status: applied (flipped at archival)
 Last-reviewed: 2026-12-17
 
-- 2026-11-25 · input-ux-w3-grid-spreadsheet · [debt] · P2 — Grid key-edit (Wave 3, S2) review mediums: Enter/Space claimed with no editable cell, typed characters lost, dropdown type-to-edit untested
+- 2026-11-28 · cache-hardening · [debt] · P2 — An `ambiguous` pending comment is checked against the tracker BEFORE it is claimed, so a failed check by one Smatchet can undo another's live claim
 
 Details:
-The code-review of S2 (PR #2483, `SmatchetActiveProjectGridKeys.cpp`) found three Medium items that merged unchanged:
+`PendingActionQueueService::ReplayOne` takes a row read as `sending` over first (SQ-5, `TakeOverPendingActionClaim`),
+but a row read as `ambiguous` still runs the tracker check (`ResolveAmbiguousComment`) before the `ambiguous` to `sending`
+compare-and-set. If that check fails (a transport error), its failure write (`RecordFailure` then `UpdatePendingAction`)
+matches on the row id only. With two Smatchet processes on one cache file:
 
-- **Enter / Space / F2 / KeypadEnter are owner-claimed every eligible frame** (`kEditKeys`, `SmatchetActiveProjectGridKeys.cpp`
-  near the claim at line ~305), even with no active cell or a read-only one. ImGui nav activation needs no key owner, so Enter or
-  Space on any other focusable item in the grid window (toolbar, ID selectable) does nothing. Claim the keys only when the active
-  cell passes `GridCellEditable`.
-- **Fast typing can lose characters.** While a `KeyEdit` request waits (an off-screen cell scrolls in, up to 3 frames) a second
-  typed character overwrites `KeyEditSeed`, so the first is lost; a character landing in the frame the editor opens, before the
-  InputText is active, is dropped. The test only covers `qr` typed in one frame. Append to the pending seed when the request
-  targets the same cell.
-- **Dropdown type-to-edit test gap** (`tests/ui/grid_spreadsheet_keys.test.cpp` near line 747): the case asserts only that the popup
-  opens; nothing pins that the re-queued character (`AddInputCharactersUTF8`) reaches the dropdown filter, which
-  `docs/guides/keyboard-shortcuts.md` promises.
+1. both load the row as `ambiguous`;
+2. A's check passes, A claims the row and starts sending;
+3. B's check fails and B writes `ambiguous` over A's live claim;
+4. about 30 s later (B's backoff) B checks again, A's slow send has not landed, B's compare-and-set wins and B sends it
+   again.
 
-Five Low nits came with it: `GridCellEditable` runs every eligible frame before any key is known pressed; `StartEditingField`
-does not reset `PendingGridInputTextSelectAll`; `InlineEditTabPressed` ignores Ctrl (Ctrl+Tab in a cell editor commits and
-moves, and blocks ImGui window switching); `TypedSeed` reads `io.KeyCtrl` / `io.KeyAlt` instead of `ImGuiEffectiveKeyCtrl`
-(Unreal host); the editable RenderPlan set is listed twice (`GridCellEditable` and `StartEditFromKey`).
+It needs a transport failure on one side plus a send slower than the 30 s backoff (the tracker timeout goes up to 600 s),
+and it predates SQ-5. Fix: claim `ambiguous` rows first as well (`ambiguous` to `sending`), do the tracker check holding
+the claim, delete the row if the comment is found, and release it back to `ambiguous` when the check fails. That changes
+the order of the offline-first replay for every ambiguous comment, so it needs its own slice and tests (a two-service
+race over one `FakeSyncCache`, as in the SQ-5 take-over test). Until then the Sync leaf invariant says "never twice" only
+for rows read as `sending`.
 
-Concrete next action:
-One PR on `SmatchetActiveProjectGridKeys.cpp` / `TicketFieldEditor.cpp` / `SpreadsheetState.h`: the editable-gated owner claim,
-the seed append, a bucket-E case that types into a dropdown cell and asserts the filter text, then the Low nits.
+Found by the SQ-5 code review (cache-hardening plan, `docs/plans/cache-hardening.md`).
 
 Status: applied (2026-12-22; was: open)
-Last-reviewed: 2026-11-25
