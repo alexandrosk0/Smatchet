@@ -59,14 +59,17 @@ class TicketFieldEditor {
   public:
     /// `catalogProjectKey` is the project the catalog `field` came from was fetched for ("" = unscoped), resolved
     /// once per pane per frame by the caller: a components cell offers that catalog's options for its row only
-    /// when the row belongs to that project. The default (unscoped) never lends them.
+    /// when the row belongs to that project. An empty key (unscoped) never lends them.
+    /// `cacheBackendKey` is the drawn pane's AppController::PaneCacheBackendKey: the recent picks of a cell are
+    /// that pane's tracker's, whichever pane holds the focus.
+    // SMATCHET_DEVIATION(rule=duplication; reason=a member declaration and its out-of-line definition share the parameter list by necessity; owner=grid-ui; revisit=never)
     static void RenderFieldCell(AppController& app, const CachedTicket& ticket, const TicketGridColumn& column,
                                 int columnIndex, const TrackerField* field, const std::string& currentValue,
                                 float availWidth, bool tooltipsEnabled, bool allowEdits, SpreadsheetState& state,
                                 std::vector<PendingFieldEdit>& pendingEdits,
-                                TrackerGridFieldAsyncState& trackerGridAsync, const std::string& dateFormatOption = {},
-                                int thresholdDays = 0, bool singleClickToEdit = true,
-                                const std::string& catalogProjectKey = std::string());
+                                TrackerGridFieldAsyncState& trackerGridAsync, const std::string& dateFormatOption,
+                                int thresholdDays, bool singleClickToEdit, const std::string& catalogProjectKey,
+                                const std::string& cacheBackendKey);
 
     /// Renders the floating modal used to edit ADF / long-text fields (Jira description/environment,
     /// Plane description, etc.). Must be called once per frame from a stable top-level location so the
@@ -83,5 +86,6 @@ class TicketFieldEditor {
                                      const TrackerField* field, const std::string& currentValue, float availWidth,
                                      bool tooltipsEnabled, bool allowEdits, SpreadsheetState& state,
                                      std::vector<PendingFieldEdit>& pendingEdits, const std::string& dateFormatOption,
-                                     int thresholdDays, bool singleClickToEdit, const std::string& catalogProjectKey);
+                                     int thresholdDays, bool singleClickToEdit, const std::string& catalogProjectKey,
+                                     const std::string& cacheBackendKey);
 };

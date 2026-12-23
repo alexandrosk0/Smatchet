@@ -20,6 +20,7 @@
 // upstream if a specific width is desired.
 
 #include "FieldCatalogCache.h"
+#include "SmatchetProjectPicker_detail.h"
 #include "TrackerFieldSchema.h"
 
 #include <atomic>
@@ -36,20 +37,13 @@ struct TrackerConfig;
 
 namespace SmatchetProjectPicker {
 
-/** Resolve the (backendKind, endpoint) identity pair the picker's saved-catalog filter
- *  keys on, from the active tracker config: backendKind matches
- *  FieldCatalogCache::CachedProjectEntry.backend; endpoint is the per-backend connection
- *  identity (Jira: domain; Plane: url|workspace; Linear: url|team). Shared by every
- *  Draw call site so the identity grammar can't drift between surfaces. */
-void ResolveBackendKindAndEndpoint(const TrackerConfig& cfg, std::string& outBackendKind, std::string& outEndpoint);
-
 /** Async fetch state for the project list. Picker state can be heap-owned by the
  *  caller (so the picker survives draw cycles), or stack-owned if the caller manages lifetime. */
 struct State {
     // Fetched-from-server "all projects" list. Protected by `fetchMutex` because the fetch
-    // thread writes into it; the UI thread reads under lock and copies once per frame.
+    // thread writes into it; the UI thread reads under lock.
     std::mutex fetchMutex;
-    std::vector<RemoteProject> fetchedAll;
+    detail::Revisioned<std::vector<RemoteProject>> fetchedAll;
     std::atomic<bool> fetchInFlight{false};
     std::atomic<bool> fetchDone{false}; // true once a fetch returned (even if empty)
     std::string fetchError;
@@ -65,12 +59,17 @@ struct State {
     // cachedMutex guards the rows and cachedGeneration, which every read bumps so that a stale read
     // publishes nothing. popupWasOpen is the UI thread's open-edge latch.
     std::mutex cachedMutex;
-    std::vector<FieldCatalogCache::CachedProjectEntry> cached;
+    detail::Revisioned<std::vector<FieldCatalogCache::CachedProjectEntry>> cached;
     std::uint64_t cachedGeneration = 0;
     bool cachedLoaded = false; // guarded by cachedMutex: a read has landed (cached may still be empty)
     bool popupWasOpen = false;
     // UI thread: the recents scope whose Recent section was last offered its start from `cached`.
     std::string recentsSeedScope;
+    // UI thread: how the focused tracker's saved catalogs are indexed, resolved on open and when the focused
+    // tracker (identityKey) changes.
+    FieldCatalogCache::FieldCatalogIndexIdentity identity;
+    std::string identityKey;
+    detail::ProjectRowCache rows; // UI thread
 };
 
 /** Start loading the project list for `state` on the app's background-task pool, unless a load is
@@ -94,12 +93,11 @@ void StartCachedProjectsLoad(State& state, AppController& app);
  *                        supplies the active backend via `app.BackendShared()`. The project-list
  *                        fetch captures that shared_ptr so it survives a live tracker swap (ADR 0012).
  *                        Its focused cache-backend key scopes the recent picks.
- *  @param backendKind    "Jira" or "Plane" — matches FieldCatalogCache::CachedProjectEntry.backend.
- *  @param endpoint       Normalized endpoint string used to filter saved-catalog entries to the
- *                        current connection (Jira: domain; Plane: planeUrl + "|" + workspaceSlug).
+ *                        The rows, their keys and the saved-catalog projects are that tracker's.
+ *  @param cfg            The tracker configuration, read for the focused tracker's connection when the popup
+ *                        opens. It may have another tracker active.
  *  @param selectedKey    In/out: the currently selected project key. Empty == "(pick one)".
  *  @returns true iff the user picked / changed the selection this frame. */
-bool Draw(const char* idScope, State& state, AppController& app, const std::string& backendKind,
-          const std::string& endpoint, std::string& selectedKey);
+bool Draw(const char* idScope, State& state, AppController& app, const TrackerConfig& cfg, std::string& selectedKey);
 
 } // namespace SmatchetProjectPicker

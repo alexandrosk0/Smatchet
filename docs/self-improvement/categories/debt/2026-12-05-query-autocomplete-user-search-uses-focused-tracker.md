@@ -11,7 +11,7 @@ the worker's read: if focus moves to a pane on another tracker instance then, th
 first box's state keeps the rows when the caret comes back (its owner key did not change). A pick there could
 put the other instance's account id in a query sent to the first one. Same class as
 `2026-10-04-pane-display-value-resolution-uses-focused-backend.md` and
-`2026-11-13-dropdown-recents-scope-uses-focused-backend.md`.
+the 2026-11-13 dropdown-recents entry (fixed, in [`applied.md`](../applied.md)).
 
 Fixed 2026-12-22 for the search: each box passes its own pane's cache backend key (`TrackerQueryAcp_TickPaneUserSearch`),
 sends nothing while another pane has the focus, and sends again a search the tracker layer refused because the focus had
