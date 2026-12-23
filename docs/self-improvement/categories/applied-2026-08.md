@@ -3949,7 +3949,7 @@ and theme scenarios also register a `config_repair` hook, because the field they
 `Source/Core/src/Commands/AGENTS.md`. `tests/Commands/ScenarioPinnedConfig.posix.test.cpp` runs the four scenarios
 through finish and cancel, and `tests/Core/ScenarioCaptureSizing.test.cpp` fails on the usual spellings of an inline
 restore in a screenshot scenario's `OnFinish`. The defect was live in `command-palette-fuzzy`: its capture showed the restored first-run page
-behind the palette, so its golden needs a new approved capture. The other six bucket-C captures were byte-identical
+behind the palette. Its golden is now the approved capture from CI run 51209326804. The other six bucket-C captures were byte-identical
 before and after on Linux.
 Status: applied (2026-12-22; was: open)
 Last-reviewed: 2026-12-22
