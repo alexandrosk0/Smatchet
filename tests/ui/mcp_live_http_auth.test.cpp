@@ -36,6 +36,7 @@
 #include "ConfigManager.h"
 #include "McpJsonRpcPure.h"
 #include "McpPlugin.h"
+#include "PluginHost.h"
 
 #include "imgui.h"
 #include "imgui_te_context.h"
@@ -355,12 +356,117 @@ void RegisterAttachmentProxySiteTest(ImGuiTestEngine* engine) {
     };
 }
 
+void SetSpawnTokenEnv(const char* value) {
+#if defined(_WIN32)
+    _putenv_s("SMATCHET_MCP_SPAWN_TOKEN", value); // empty value deletes the var on Windows
+#else
+    if (*value == '\0') {
+        ::unsetenv("SMATCHET_MCP_SPAWN_TOKEN");
+    } else {
+        ::setenv("SMATCHET_MCP_SPAWN_TOKEN", value, 1);
+    }
+#endif
+}
+
+struct SpawnTokenEnvGuard {
+    explicit SpawnTokenEnvGuard(const char* value) { SetSpawnTokenEnv(value); }
+    ~SpawnTokenEnvGuard() { SetSpawnTokenEnv(""); }
+};
+
+// The status of a tools/list request, retried while the server is still binding; 0 when it never answers.
+int ToolsListStatus(int port, const char* token) {
+    for (int i = 0; i < 30; ++i) {
+        httplib::Client cli = MakeClient(port);
+        httplib::Headers h;
+        if (token != nullptr) {
+            h.emplace("X-Smatchet-Token", token);
+        }
+        httplib::Result httpRes = cli.Get("/mcp/tools/list", h);
+        if (httpRes) {
+            return httpRes->status;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    return 0;
+}
+
+// Starts `host` the way a `--spawn` child starts: one MCP plugin, its token in the environment. Returns the port, or 0.
+int StartSpawnedHost(std::unique_ptr<PluginHost>& host, AppController& app, const TrackerConfig& cfg,
+                     const char* token) {
+    const int kCandidatePorts[] = {39847, 46901, 53011};
+    for (size_t p = 0; p < sizeof(kCandidatePorts) / sizeof(kCandidatePorts[0]); ++p) {
+        SetSpawnTokenEnv(token);
+        host = std::make_unique<PluginHost>();
+        auto plugin = std::make_unique<McpPlugin>(kCandidatePorts[p]);
+        plugin->StartWith(cfg);
+        host->Register(std::move(plugin));
+        host->OnStart(app);
+        for (int i = 0; i < 300 && !host->GetMcpServerStatus().ServerRunning; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        if (host->GetMcpServerStatus().ServerRunning) {
+            return kCandidatePorts[p];
+        }
+        host->OnStop();
+    }
+    return 0;
+}
+
+// Pins what a restart does to a `--spawn` child's token today: PluginHost replaces the plugin instance, the token kept
+// in the old one is lost, and the parent process gets 401 from then on.
+void RegisterSpawnedRestartTest(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "McpLiveHttp", "SpawnedInstance_RestartLosesToken");
+
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        const char* const kSpawnToken = "bucket-e-spawn-token";
+        TrackerConfig cfg = ConfigManager::Load();
+        cfg.McpAuthToken.clear();
+        cfg.McpAllowRemote = false;
+        cfg.McpEnabled = true;
+
+        LiveMcpFixture fx; // restores the rig's instance.json after the host below stops
+        SnapshotInstanceJson(fx);
+        const SpawnTokenEnvGuard env("");
+        std::unique_ptr<PluginHost> host;
+        const int port = StartSpawnedHost(host, *app, cfg, kSpawnToken);
+        IM_CHECK(port != 0);
+        cfg.McpPort = port;
+        IM_CHECK_EQ(ToolsListStatus(port, kSpawnToken), 200);
+
+        // A setting that restarts the server.
+        cfg.McpAllowLuaExecution = !cfg.McpAllowLuaExecution;
+        host->SyncMcpPluginWithConfig(*app, cfg);
+        IM_CHECK_EQ(ToolsListStatus(port, kSpawnToken), 401);
+        IM_CHECK_EQ(ToolsListStatus(port, nullptr), 401);
+
+        // Off and on again.
+        cfg.McpEnabled = false;
+        host->SyncMcpPluginWithConfig(*app, cfg);
+        IM_CHECK(!host->GetMcpServerStatus().PluginRegistered);
+        cfg.McpEnabled = true;
+        host->SyncMcpPluginWithConfig(*app, cfg);
+        IM_CHECK_EQ(ToolsListStatus(port, kSpawnToken), 401);
+
+        // A token the operator sets wins.
+        cfg.McpAuthToken = kTestToken;
+        host->SyncMcpPluginWithConfig(*app, cfg);
+        IM_CHECK_EQ(ToolsListStatus(port, kTestToken), 200);
+        IM_CHECK_EQ(ToolsListStatus(port, kSpawnToken), 401);
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterMcpLiveHttpAuthTests(ImGuiTestEngine* engine) {
     RegisterLiveHttpAuthTest(engine);
     RegisterStartWithTest(engine);
     RegisterAttachmentProxySiteTest(engine);
+    RegisterSpawnedRestartTest(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS && SMATCHET_WITH_MCP
