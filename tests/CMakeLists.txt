@@ -523,6 +523,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         Core/AnnotateContextCommentPure.test.cpp
         Core/OfflineQueueBackendSwap.test.cpp
         Core/ConfigSaveConcurrency.test.cpp
+        Core/ConfigUnreadableFile.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/OfflineQueueService.cpp"
         # Pending-action queue (Pillar 6 offline comments): service + its pure policy.
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/PendingActionQueueService.cpp"
@@ -724,6 +725,7 @@ add_executable(SmatchetTests
     # Header-only closure — no extra .cpp link (the header pulls only std).
     Core/LocalizationFormatGuard.test.cpp
     Core/ConfigSaveConcurrency.test.cpp
+    Core/ConfigUnreadableFile.test.cpp
     Core/MainThreadDispatcherDrain.test.cpp
     Core/StringSinkList.test.cpp
     Core/CacheEvictionPolicy.test.cpp
@@ -2761,6 +2763,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         # Links and attachments handed to a stand-in xdg-open: argument, launch failure, reaping (#2702, #2703).
         Core/ExternalOpen.posix.test.cpp
         Core/AppControllerFieldCatalog.posix.test.cpp
+        # A settings file that cannot be read at startup: saved recent picks survive, and the toast text (#2646).
+        Core/AppControllerUnreadableConfig.posix.test.cpp
         # A Jira site switch re-arms every pane still on the previous Jira site to sync on the new one (#2446).
         Core/AppControllerJiraSiteSwitch.posix.test.cpp
         # The same file runs in SmatchetTests: this is the binary that runs on Linux.

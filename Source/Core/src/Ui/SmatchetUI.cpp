@@ -32,6 +32,7 @@
 #include "Ui/SmatchetDialogScope.h"
 #include "Ui/SmatchetFileDrop.h"
 #include "Ui/SmatchetLinkGesture.h"
+#include "Ui/StartupConfigWarningText.h"
 #include "Logger.h"
 #include "Sync/CatalogRestorePure.h"
 #include "Sync/LookupFreshnessPure.h"
@@ -684,16 +685,11 @@ void SmatchetUI::drawPerFrameTicksAndHandlers(AppController& app, UiDrawSession&
         }
         // One-shot corrupt-config notice (previously log-only: settings reverted to defaults
         // with zero UI signal). Same startup seam as the legacy banner; UI thread only.
-        const std::string badConfigName = ConfigManager::TakeStartupConfigWarning();
-        if (!badConfigName.empty()) {
-            SmatchetToastManager::Instance().Push(
-                SmatchetLocalization::T("toast.settings", "Settings"),
-                SmatchetLocalization::Format(
-                    "config.parse_failed",
-                    "Your settings file (%s) could not be read, so defaults are in use. Fix the file, or open "
-                    "Preferences and Save to rewrite it.",
-                    badConfigName.c_str()),
-                ToastType::Warning, 12000);
+        const std::string badConfigText =
+            smatchet::ui::StartupConfigWarningText(ConfigManager::TakeStartupConfigWarning(d.cfg));
+        if (!badConfigText.empty()) {
+            SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.settings", "Settings"), badConfigText,
+                                                  ToastType::Warning, 12000);
         }
     }
     // Never fire the startup update check in an ephemeral CLI-spawned session. The check is

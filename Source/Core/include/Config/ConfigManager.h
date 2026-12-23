@@ -85,6 +85,11 @@ struct JiraBackendInstance {
 };
 
 struct TrackerConfig {
+    // Set by Load when the config file exists but could not be read, so these values are defaults, not the user's
+    // (#2646). Never persisted. An image that carries it is never written: the file may be readable again by then,
+    // and the write would replace every setting and secret in it.
+    bool FromUnreadableFile = false;
+
     std::string DbPath = SmatchetDefaults::kDefaultDbPath;
     std::string Domain;   // e.g., "yourcompany.atlassian.net" — live resolved origin
     std::string Email;    // e.g., "dev@company.com" — live resolved (inherit from first if extra)
@@ -791,6 +796,9 @@ struct AnnotateUiThemeColors {
 
 /** Settings for the Annotate Analysis tool (stored under `annotate_analysis` in smatchet_config.json). */
 struct AnnotateAnalysisConfig {
+    // As TrackerConfig::FromUnreadableFile: these are defaults, and SaveAnnotateAnalysis refuses them. Never persisted.
+    bool FromUnreadableFile = false;
+
     /**
      * Runner seam for `p4` invocations (slice 3 of autonomous-debugging-no-creds).
      * Tests install a `tests/support/FakeP4Runner.h` lambda to drive
@@ -952,12 +960,19 @@ class ConfigManager {
 
     static nlohmann::json LoadJsonFile(const std::string& path);
 
-    /// One-shot startup notice: returns the user config file NAME (empty when none) if the
-    /// config existed but failed to parse this session, so defaults are silently in use.
-    /// Previously log-only — the user lost settings with zero UI signal. The UI consumes
-    /// this once at startup and raises a toast; clears on read.
-    static std::string TakeStartupConfigWarning();
-    static nlohmann::json LoadMergedConfigJson();
+    /// Why defaults are silently in use although the user config file exists. `FileName` is empty when they are not.
+    struct StartupConfigWarning {
+        std::string FileName;
+        bool Unreadable = false; ///< True: it could not be read, and this session saves nothing over it (#2646).
+                                 ///< False: its content is damaged; the next save replaces it and keeps a copy.
+    };
+    /// One-shot startup notice for the session's `live` config. The UI takes it once at startup and raises a toast;
+    /// the damaged-file latch clears on read. "Unreadable" is decided by `live` alone: a read that failed for
+    /// another caller, after or before the live config loaded well, put no defaults in use.
+    static StartupConfigWarning TakeStartupConfigWarning(const TrackerConfig& live);
+    /// The user config over the default-settings layer. `outUnreadable`, when given, tells whether the user config
+    /// exists but could not be read, so what is returned says nothing about the user's settings.
+    static nlohmann::json LoadMergedConfigJson(bool* outUnreadable = nullptr);
     static std::string NormalizeUiLanguageCode(const std::string& code);
     /// Atomically replace the config file with `j`. Returns false when the write failed (the file on
     /// disk is left as it was); a failure is logged and raises the one-per-episode notice that
@@ -1029,6 +1044,8 @@ class ConfigManager {
     /// clobber concurrent edits it never read. The Lua consent fields (ApprovedLuaScripts,
     /// LuaScriptConsentInitialized, LuaScriptConsentEnforced) are kept as the file has them, when it has any: only
     /// `Update()` (or `UpdateConfigJson()`) changes them, so a stale image cannot undo a revoke.
+    /// Writes nothing, and raises the write-failure notice, when the config file exists but cannot be read, or when
+    /// `config` was loaded while it could not (TrackerConfig::FromUnreadableFile).
     static void Save(const TrackerConfig& config);
 
     /// Read-modify-write the persisted `TrackerConfig` under the config write lock: flush any
@@ -1058,7 +1075,8 @@ class ConfigManager {
     static void FlushPendingTrackerSave();
     static AnnotateAnalysisConfig LoadAnnotateAnalysis();
     /// Read-modify-write of the `annotate_analysis` block. False when the write did not reach the disk
-    /// (logged, and raised through TakeConfigWriteFailureNotice).
+    /// (logged, and raised through TakeConfigWriteFailureNotice), or `b` holds defaults because the config
+    /// could not be read when it was loaded: that image is never written, so do not retry it.
     static bool SaveAnnotateAnalysis(const AnnotateAnalysisConfig& b);
 
     static TrackerConfig Load(const CliOverrides& cli = CliOverrides());
