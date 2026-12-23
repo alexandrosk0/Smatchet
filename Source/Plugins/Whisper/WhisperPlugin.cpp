@@ -1091,6 +1091,7 @@ smatchet::cmd::Command BuildSimulatePressCommand(WhisperPlugin::PhaseEState* sta
 
     Command c;
     c.Name = "whisper.simulate-press";
+    c.DeveloperOnly = true;
     c.Category = "whisper";
     c.Summary = "Simulate a hotkey press for bucket-E testing (no hardware key required).";
     c.Description = "Test-helper that triggers the Phase E onPress callback directly. Does not require the "
@@ -1130,6 +1131,7 @@ smatchet::cmd::Command BuildSimulateReleaseCommand(WhisperPlugin::PhaseEState* s
 
     Command c;
     c.Name = "whisper.simulate-release";
+    c.DeveloperOnly = true;
     c.Category = "whisper";
     c.Summary = "Simulate a hotkey release for bucket-E testing.";
     c.Description = "Test-helper that triggers the Phase E onRelease callback directly. Drains any PCM "

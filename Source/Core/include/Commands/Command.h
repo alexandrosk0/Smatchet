@@ -183,6 +183,10 @@ struct Command {
     bool Idempotent = true;
     bool AsyncSafe = true;        ///< false => spawn-mode driver must wait on PendingAsyncResult()
     bool DryRunSupported = false; ///< honors ctx.DryRun by computing diff without mutating
+    /// A diagnostics or test command: the palette leaves it out of its list and its recents until the typed text
+    /// is the start of its dotted id ("debug."). Every other surface (CLI, MCP, Lua, scenarios, keybindings) is
+    /// unaffected.
+    bool DeveloperOnly = false;
 
     /// Back-compat names. e.g. "list_active_tickets" -> "tickets.list_active".
     std::vector<std::string> Aliases;

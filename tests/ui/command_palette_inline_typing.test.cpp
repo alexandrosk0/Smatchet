@@ -245,7 +245,10 @@ void EnsureRankingCommands(AppController& app) {
     }
 }
 
-// #2851: diagnostics commands are listed among the user commands when nothing is typed.
+// #2851: a developer command is absent from the plain list, the recents and a word query, and listed once the
+// typed text starts its dotted id.
+const char* kCmdDeveloper = "zqxdev.palette_probe";
+
 bool PaletteLists(const char* commandId) {
     for (int i = 0; i < g_state.palette.FilteredCount(); ++i) {
         if (std::strcmp(g_state.palette.FilteredName(i), commandId) == 0) {
@@ -255,8 +258,8 @@ bool PaletteLists(const char* commandId) {
     return false;
 }
 
-void RegisterDiagnosticsCommandsListed(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "CommandPalette", "DiagnosticsCommands_ListedWithEmptyFilter");
+void RegisterDeveloperCommandsHidden(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "CommandPalette", "DeveloperCommands_ListedOnlyByDottedId");
     t->UserData = &g_state;
     t->GuiFunc = [](ImGuiTestContext* ctx) { DrawPaletteHarness(ctx); };
     t->TestFunc = [](ImGuiTestContext* ctx) {
@@ -265,13 +268,49 @@ void RegisterDiagnosticsCommandsListed(ImGuiTestEngine* engine) {
             ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
             return;
         }
+        smatchet::cmd::CommandRegistry& reg = app->Commands();
+        if (!reg.HasExact(kCmdDeveloper)) {
+            smatchet::cmd::Command c;
+            c.Name = kCmdDeveloper;
+            c.Category = "zqxdev";
+            c.Summary = "Synthetic developer probe";
+            c.DeveloperOnly = true;
+            c.Handler = [](const nlohmann::json&, const smatchet::cmd::CommandContext&) {
+                return smatchet::cmd::CommandResult::Success(nlohmann::json::object());
+            };
+            reg.Register(std::move(c));
+        }
+        // Run it once, so it is the newest recent.
+        IM_CHECK(reg.Dispatch(kCmdDeveloper, nlohmann::json::object(), smatchet::cmd::CommandContext()).Ok);
+        const std::vector<std::string> recents = reg.Recents(1);
+        IM_CHECK_EQ(static_cast<int>(recents.size()), 1);
+        IM_CHECK_STR_EQ(recents[0].c_str(), kCmdDeveloper);
+
         g_state.app = app;
         g_state.palette.SetFilterText("");
         g_state.palette.Open();
         g_state.opened = true;
         ctx->Yield(2);
-        IM_CHECK(app->Commands().HasExact("debug.log_tail"));
-        IM_CHECK(PaletteLists("debug.log_tail"));
+        IM_CHECK_GT(g_state.palette.FilteredCount(), 0);
+        IM_CHECK(!PaletteLists(kCmdDeveloper));
+#if defined(SMATCHET_WITH_WHISPER)
+        for (const char* simulate : {"whisper.simulate-press", "whisper.simulate-release"}) {
+            IM_CHECK(reg.HasExact(simulate));
+            IM_CHECK(!PaletteLists(simulate));
+        }
+#endif
+
+        ctx->SetRef("##cmdpalette");
+        ctx->ItemInput("##cmdq");
+        ctx->KeyChars("zqxdev"); // letters-in-order matches of other commands may still be listed
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ(g_state.palette.FilterText(), "zqxdev");
+        IM_CHECK(!PaletteLists(kCmdDeveloper));
+
+        ctx->KeyCharsReplace("zqxdev.");
+        ctx->Yield(2);
+        IM_CHECK_EQ(g_state.palette.FilteredCount(), 1);
+        IM_CHECK_STR_EQ(g_state.palette.FilteredName(0), kCmdDeveloper);
 
         g_state.palette.Close();
         g_state.opened = false;
@@ -443,7 +482,7 @@ void RegisterMenuBarLauncherOpensPalette(ImGuiTestEngine* engine) {
 extern "C" void SmatchetRegisterCommandPaletteInlineTypingTests(ImGuiTestEngine* engine) {
     RegisterTypingNarrowsFilterPreEnter(engine);
     RegisterPreseedThenTypeAppends(engine);
-    RegisterDiagnosticsCommandsListed(engine);
+    RegisterDeveloperCommandsHidden(engine);
     RegisterSharedMatcherRanksAndMarks(engine);
     RegisterViewSwitcherListsViewsByName(engine);
     RegisterMenuBarLauncherOpensPalette(engine);

@@ -118,7 +118,6 @@
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
-#include <cmath>   // fabs
 #include <cstdlib> // getenv — fixture-env gate (case 7)
 #include <future>
 #include <string>
@@ -380,8 +379,8 @@ void RegisterPerformanceWindowRenderSmoke(ImGuiTestEngine* engine) {
                              "Performance", "PerformanceTabs/CPU");
     };
 
-    // The FPS overlay drawn alongside it sits 12 px above the bottom of the display, over the status bar (#2852).
-    ImGuiTest* overlay = IM_REGISTER_TEST(engine, "DataDependentWindowsSmoke", "FpsOverlay_SitsAtDisplayBottom");
+    // The FPS overlay drawn alongside it stays inside the work area, so it never covers the status bar (#2852).
+    ImGuiTest* overlay = IM_REGISTER_TEST(engine, "DataDependentWindowsSmoke", "FpsOverlay_StaysAboveStatusBar");
     overlay->TestFunc = [](ImGuiTestContext* ctx) {
         if (SmatchetActiveUiTestAppController() == nullptr) {
             ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
@@ -397,8 +396,7 @@ void RegisterPerformanceWindowRenderSmoke(ImGuiTestEngine* engine) {
             const ImGuiViewport* vp = ImGui::GetMainViewport();
             const float workBottom = vp->WorkPos.y + vp->WorkSize.y;
             IM_CHECK_LT_NO_RET(workBottom, vp->Pos.y + vp->Size.y); // a status bar is there to cover
-            IM_CHECK_NO_RET(std::fabs(win->Pos.y + win->Size.y - (vp->Pos.y + vp->Size.y - 12.0f)) <= 1.5f);
-            IM_CHECK_LT_NO_RET(workBottom, win->Pos.y + win->Size.y);
+            IM_CHECK_LE_NO_RET(win->Pos.y + win->Size.y, workBottom);
         }
         g_ui.showPerformance = showBackup;
         ctx->Yield();

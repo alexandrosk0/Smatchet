@@ -448,3 +448,19 @@ TEST_CASE("builtins — debug.lua_eval runs on the UI thread, never on the dispa
     // build reports the feature as absent — never a dispatch-shutdown error.
     CHECK((result.Ok || result.Error.Message.find("Lua") != std::string::npos));
 }
+
+TEST_CASE("builtins — diagnostics and test commands are marked developer-only, user commands are not (#2851)") {
+    BuiltinsFixture fx;
+    const std::vector<Command> all = fx.Reg.All();
+    REQUIRE_FALSE(all.empty());
+    std::size_t marked = 0;
+    for (const Command& c : all) {
+        CAPTURE(c.Name);
+        const bool developer = c.Category == "debug" || c.Category == "scenario" || c.Category == "ui_test" ||
+                               c.Category == "ai" || (c.Category == "perf" && c.Name != "perf.toggle_panel") ||
+                               c.Name == "app.dock_debug.toggle";
+        CHECK(c.DeveloperOnly == developer);
+        marked += c.DeveloperOnly ? 1U : 0U;
+    }
+    CHECK(marked > 0U);
+}

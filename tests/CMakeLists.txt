@@ -1032,6 +1032,7 @@ add_executable(SmatchetTests
     Core/JqlQuoteAware.test.cpp
     Core/PlanePagination.test.cpp
     Core/CommandPaletteFilterReset.test.cpp
+    Core/PaletteRowsPure.test.cpp
     Core/IconNegativeCacheBackoff.test.cpp
     Core/ResultExceptionSafety.test.cpp
     Core/McpSpawnTokenRetention.test.cpp

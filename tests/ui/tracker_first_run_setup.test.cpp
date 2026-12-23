@@ -1248,12 +1248,12 @@ static void RegisterTextFieldBoundedInt(ImGuiTestEngine* engine) {
 }
 
 // ---------------------------------------------------------------------------
-// TrackerFirstRun_UndoneDomainEditStaysStagedAndReadOnlyToggleDoesNot (#2848, #2849)
-// A Domain saved as a full URL is rewritten to its host once an edit is typed back, and the page then counts it as an
-// edit although the site is the same. Read-only mode saves at once, so its toggle stages nothing.
+// TrackerFirstRun_UndoneDomainEditAndReadOnlyToggleStageNothing (#2848, #2849)
+// A Domain saved as a full URL is rewritten to its host once an edit is typed back: the same site, so nothing is
+// staged. Read-only mode saves at once, so its toggle stages nothing either and its row says the change is saved.
 // ---------------------------------------------------------------------------
 static void RegisterUndoneEditStagesNothing(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "TrackerFirstRun", "UndoneDomainEditStaysStagedAndReadOnlyToggleDoesNot");
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "TrackerFirstRun", "UndoneDomainEditAndReadOnlyToggleStageNothing");
     t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { KeepTrackerBodyLive(); };
     t->TestFunc = [](ImGuiTestContext* ctx) {
         AppController* app = SmatchetActiveUiTestAppController();
@@ -1294,15 +1294,15 @@ static void RegisterUndoneEditStagesNothing(ImGuiTestEngine* engine) {
             ctx->ItemClick(PrefsSearchBoxId()); // leave the field
             ctx->Yield(2);
             IM_CHECK_STR_EQ_NO_RET(g_ui.domainBuf, "probe.invalid");
-            IM_CHECK_NO_RET(PrefsSaveAndSyncHasWork(g_ui)); // the same site, still read as an edit
-            std::snprintf(g_ui.domainBuf, sizeof(g_ui.domainBuf), "%s", g_ui.cfg.Domain.c_str());
             IM_CHECK_NO_RET(!PrefsSaveAndSyncHasWork(g_ui));
 
             const bool readOnlyBefore = g_ui.cfg.ReadOnlyMode;
             const ImGuiID readOnlyId = TrackerCredentialFieldId("Read-only mode");
+            IM_CHECK_NO_RET(!g_ui.prefsReadOnlyToggled);
             ctx->ItemClick(readOnlyId);
             ctx->Yield(2);
             IM_CHECK_NO_RET(g_ui.cfg.ReadOnlyMode != readOnlyBefore);
+            IM_CHECK_NO_RET(g_ui.prefsReadOnlyToggled); // the row's "Saved automatically" note
             IM_CHECK_NO_RET(!PrefsSaveAndSyncHasWork(g_ui));
             ctx->ItemClick(readOnlyId);
             YieldUntil(ctx, [] { return !g_ui.prefsDirty; }, 600); // let the autosave land before the restore
