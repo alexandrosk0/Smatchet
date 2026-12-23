@@ -847,9 +847,9 @@ void SmatchetUI::drawPreWindowOverlays(AppController& app, UiDrawSession& d) {
     SmatchetQuickCreateIssueUi_Draw(app, g_ui);
 
     // Deferred scenario unwinds staged by the previous frame's OnFinish. Runs
-    // BEFORE the tick below (and so before a new scenario can start), and — the
-    // point of the deferral — after the post-swap handler captured the frame that
-    // OnFinish staged. See ScenarioCaptureQuiesce.h § QueuePostCaptureRestore.
+    // BEFORE the tick below (a scenario started before that point drains them
+    // itself, in ScenarioRunner::Start), and — the point of the deferral — after the post-swap handler captured the
+    // frame that OnFinish staged. See ScenarioCaptureQuiesce.h § QueuePostCaptureRestore.
     smatchet::cmd::RunPendingPostCaptureRestore();
 
     // Scenario tick: drive the active scenario one frame and propagate scroll state
