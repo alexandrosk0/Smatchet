@@ -206,6 +206,25 @@ jobs:
           submodules: recursive
           sparse-checkout: agent-layer
 
+      # The script publishes pending itself when it cannot read the head, but it does
+      # not exist if the checkout failed. Uses nothing from the checkout. The next
+      # evaluation takes over this run (external_id acg:*).
+      - name: Checkout failed - put the aggregate back to pending
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ matrix.sha }}
+          SELF: All checks green (block-on-any-red)
+          DETAILS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          gh api -X POST "repos/$REPO/check-runs" \
+            -f name="$SELF" -f head_sha="$SHA" -f status=in_progress -f external_id=acg:error -f details_url="$DETAILS_URL" \
+            -f 'output[title]=Evaluation did not start' \
+            -f 'output[summary]=The checkout of the gate script failed. The aggregate stays pending until the next evaluation; re-run the job to retry.' \
+            --jq '"published pending: check run \(.id), app \(.app.id)"'
+
       - name: Evaluate every other check once and publish the verdict
         env:
           AGENT_LAYER_ROOT: agent-layer
