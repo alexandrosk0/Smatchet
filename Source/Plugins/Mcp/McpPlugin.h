@@ -26,6 +26,8 @@ class McpPlugin : public IPlugin, public IPluginMcpStatus {
     /// config, so a restart never opens remote access under the token being replaced. The port comes from the
     /// constructor.
     void StartWith(const TrackerConfig& live);
+    /// A plugin on `port` that starts with `live` (StartWith): what the host programs give PluginHost as its factory.
+    static std::unique_ptr<IPlugin> CreateStartingWith(int port, const TrackerConfig& live);
 
     const char* Id() const override { return "mcp"; }
     void OnStart(AppController& app) override;

@@ -14,5 +14,12 @@ Concrete next action:
   that write (or hand the sync the in-memory config so the Load cache is not consulted). Cover it with
   the bucket-E `GridPanes/TwoJiraSitesRowOpensPaneOnSite` case, which exercises the switch.
 
+2026-12-22 review: still true, and left as it is on purpose. Queueing the write opens a window in which the grid
+shows the new site while every cfg-less Jira request, field edits included, still goes to the old one: a possible
+write to the wrong site in exchange for one short file write per click. Waiting for a flush before the sync does not
+close it, because other requests do not wait. A safe version makes `ConfigManager::Load()` answer from the queued
+snapshot (secrets and restart-only keys included), which changes what every caller reads. That is a design decision
+for a human. `onPreferencesSaveAndSync` in `SmatchetPreferencesUi.cpp` has the same save for the same reason.
+
 Status: open
-Last-reviewed: 2026-11-16
+Last-reviewed: 2026-12-22

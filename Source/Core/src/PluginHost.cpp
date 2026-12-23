@@ -4,7 +4,6 @@
 #include "Logger.h"
 
 #if defined(SMATCHET_WITH_MCP)
-#include "McpPlugin.h"
 #include "PluginMcpStatusCapability.h"
 #endif
 
@@ -12,6 +11,7 @@
 #include <cstring>
 #include <exception>
 #include <string>
+#include <utility>
 
 void PluginHost::Register(std::unique_ptr<IPlugin> plugin) {
     if (plugin) {
@@ -163,6 +163,8 @@ McpServerStatus PluginHost::GetMcpServerStatus() const {
     return McpServerStatus();
 }
 
+void PluginHost::SetMcpPluginFactory(McpPluginFactory factory) { mcpFactory_ = std::move(factory); }
+
 void PluginHost::SyncMcpPluginWithConfig(AppController& app, const TrackerConfig& cfg) {
     const auto mcpIt = std::find_if(plugins_.begin(), plugins_.end(), [](const std::unique_ptr<IPlugin>& p) {
         return p && std::strcmp(p->Id(), "mcp") == 0;
@@ -175,6 +177,21 @@ void PluginHost::SyncMcpPluginWithConfig(AppController& app, const TrackerConfig
         bool needFresh = !hasMcp;
         if (hasMcp) {
             needFresh = plugins_[mcpIndex]->NeedsRestart(cfg);
+        }
+
+        if (needFresh && !mcpFactory_) {
+            LOG_ERROR("PluginHost: the MCP server cannot start: this program registered no MCP plugin factory");
+            app.AppendMcpActivity("MCP: could not start (this build has no MCP plugin).");
+            return;
+        }
+
+        // Built before the old one is stopped, so a factory that fails leaves the running server alone. The
+        // settings are what Preferences shows, not the running value `Load` still gives.
+        std::unique_ptr<IPlugin> fresh = needFresh ? mcpFactory_(port, cfg) : nullptr;
+        if (needFresh && !fresh) {
+            LOG_ERROR("PluginHost: the MCP plugin factory returned nothing (port %d)", port);
+            app.AppendMcpActivity("MCP: could not start (the plugin was not created).");
+            return;
         }
 
         if (needFresh && hasMcp) {
@@ -191,9 +208,7 @@ void PluginHost::SyncMcpPluginWithConfig(AppController& app, const TrackerConfig
         }
 
         if (needFresh) {
-            auto mcp = std::make_unique<McpPlugin>(port);
-            mcp->StartWith(cfg); // what Preferences shows, not the running value `Load` still gives
-            plugins_.push_back(std::move(mcp));
+            plugins_.push_back(std::move(fresh));
             if (on_start_completed_) {
                 auto& p = plugins_.back();
                 try {

@@ -70,9 +70,11 @@ class CommandRegistry {
     /// Most-recent-first names (up to `limit`).
     std::vector<std::string> Recents(size_t limit = 16) const;
 
-    /// Persist recents deque to `<userData>/cmd_recents.json`.
+    /// Hands the recents to the config-save worker (key `command_recents`), so the frame thread never waits on the
+    /// disk; a newer save always lands last. Does nothing when the last LoadRecents could not read the config.
     void SaveRecents() const;
-    /// Load recents deque from `<userData>/cmd_recents.json` (silently ignores missing file).
+    /// Load the recents from the config, or from the older `<userData>/cmd_recents.json` when the config has none.
+    /// When the config file exists but cannot be read, the saved names are unknown, so saving stays off (#2646).
     void LoadRecents();
 
   private:
@@ -85,6 +87,7 @@ class CommandRegistry {
     std::unordered_map<std::string, Command> byName_;
     std::unordered_map<std::string, std::string> aliasToName_;
     std::deque<std::string> recents_;
+    bool persistRecents_ = true; ///< false after a load from an unreadable config; guarded by `mutex_`
 };
 
 } // namespace cmd
