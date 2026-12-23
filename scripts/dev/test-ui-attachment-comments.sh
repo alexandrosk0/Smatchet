@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # test-ui-attachment-comments.sh — bucket-E driver for the comments window's
-# attachments (docs/plans/active/input-ux-w3-attachments-drop-paste.md § Verification,
+# attachments (docs/plans/input-ux-w3-attachments-drop-paste.md § Verification,
 # S7b): a drop anywhere on the window, a paste in the post box, posting with files,
 # a refused file, and the chips kept with the comment's draft. The cases need the
 # offline-first fixture backend set below.

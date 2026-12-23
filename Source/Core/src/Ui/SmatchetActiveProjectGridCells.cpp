@@ -730,6 +730,58 @@ void SmatchetUI::handleActiveProjectCellRectSel(ActiveProjectDrawCtx& ctx, int r
     DrawCellSelectionMarks(ctx, rowIdx, colIdx, isIdCol, issueId, hitMin, hitMax);
 }
 
+namespace {
+
+// Whether ImGui's keyboard focus is on an item of the window being drawn (not of a popup over it).
+bool NavInCurrentWindow() {
+    const ImGuiWindow* nav = GImGui->NavWindow;
+    return nav != nullptr && nav->RootWindow == GImGui->CurrentWindow->RootWindow;
+}
+
+// ImGui presses the focused item on Enter or Space whatever modifier is held. With one held the chord is the grid's
+// (Ctrl+Space, Shift+Space) or a text field's (Ctrl+Enter), so it must not press a control of the new-issue row too.
+// Tab and a focus request put the caret in a field through the same ids, often with the modifier still held (Shift+Tab,
+// Ctrl+N): those stay.
+void DropModifiedActivation() {
+    ImGuiContext& g = *ImGui::GetCurrentContext();
+    const ImGuiActivateFlags focusMove = ImGuiActivateFlags_FromTabbing | ImGuiActivateFlags_FromFocusApi;
+    if (g.NavActivateId == 0 || (g.NavActivateFlags & focusMove) != 0) {
+        return;
+    }
+    if ((g.IO.KeyCtrl || g.IO.KeyShift || g.IO.KeyAlt) && NavInCurrentWindow()) {
+        g.NavActivateId = 0;
+        g.NavActivateDownId = 0;
+        g.NavActivatePressedId = 0;
+    }
+}
+
+// Decides whether Enter, Space and Delete are the new-issue row's this frame. `onRowControl`: the focused item is one
+// of the row's.
+void NoteRowControlFocus(SpreadsheetState& gs, bool onRowControl) {
+    const ImGuiContext& g = *ImGui::GetCurrentContext();
+    const bool inWindow = NavInCurrentWindow();
+    if (inWindow && !g.IO.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Tab)) {
+        gs.RowTabFrame = g.FrameCount;
+        gs.LeftRowControlId = 0;
+    }
+    if (inWindow && g.NavId != 0 && g.NavId != gs.LeftRowControlId) {
+        gs.LeftRowControlId = 0;
+    }
+    if (!onRowControl) {
+        return;
+    }
+    gs.RowControlFocused = true;
+    if (!g.NavCursorVisible && g.FrameCount - gs.RowTabFrame > 2) {
+        gs.LeftRowControlId = g.NavId; // an arrow key or a click went to the cells
+    }
+    if (g.NavCursorVisible && gs.LeftRowControlId == 0) {
+        gs.ActivateKeysElsewhere = true;
+        gs.DeleteKeyElsewhere = true;
+    }
+}
+
+} // namespace
+
 void SmatchetUI::drawActiveProjectGridNewIssue(ActiveProjectDrawCtx& ctx) {
     AppController& app = ctx.app;
     UiDrawSession& d = ctx.d;
@@ -750,7 +802,13 @@ void SmatchetUI::drawActiveProjectGridNewIssue(ActiveProjectDrawCtx& ctx) {
                 lastVisibleTicket = &tickets[lastIndex];
             }
         }
+        DropModifiedActivation();
+        // The item with the keyboard is marked alive as it is drawn: alive only since this call, it is one of the
+        // row's.
+        const ImGuiContext& g = *ImGui::GetCurrentContext();
+        const bool aliveBefore = g.NavIdIsAlive;
         RenderNewIssueDraftRow(app, d, columns, d.cfg, lastVisibleTicket);
+        NoteRowControlFocus(ctx.pane.gridState, !aliveBefore && g.NavIdIsAlive);
     }
 }
 

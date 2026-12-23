@@ -168,7 +168,7 @@ Large items that change how a surface works. Each wants its own plan.
 
 - Grid as a spreadsheet: active cell, type-to-edit, Enter-down and Tab-right, cell ranges, paste, bulk apply, undo (**#26**, **#27**, **#28**, #29, #30). Plan: `docs/plans/shipped/input-ux-w3-grid-spreadsheet.md`, four slices, all shipped. **Slice 1 shipped:** the active cell, the arrow / Home / End / Page keys, a click that selects without editing, Shift+click / Shift+arrow ranges, and rows, ranges and the active cell kept by issue id across a sync, re-sort or filter (#30, #32, and the navigation half of #29). **Slice 2 shipped:** F2, Enter and type-to-edit open the active cell's editor (a dropdown cell opens its popup), and Enter / Shift+Enter / Tab / Shift+Tab save and move the active cell over editable cells, with no editor opened on the neighbour (#26, and the editing half of #29). **Slice 3 shipped:** Ctrl+Z and the "saved" toast's Undo put a saved grid edit back (one bulk set undoes row by row), the rejected text comes back in the editor with the tracker's message under it, and the noisy per-edit toast is now the one undoable toast (#28 undo, #31, #33, #34). **Slice 4 shipped:** Ctrl+V pastes one value onto the active cell or over a range and a copied block from the active cell, Ctrl+D fills the top row of a range down, and Ctrl+Enter in an editor writes its value to the column of every selected row; all three go through the bulk write (skips counted, one undo per column, a confirm above 10 cells) (#27 rest, #28 paste).
 - Filter without JQL: suggestions and facet chips in the grid search box, inline query errors (**#61**, **#63**, #68). Plan: `docs/plans/shipped/input-ux-w3-filter-without-jql.md`, all slices shipped.
-- Attachments by drop and paste on drafts and comments (#54, **#137**). Plan: `docs/plans/active/input-ux-w3-attachments-drop-paste.md`, no slice shipped yet.
+- Attachments by drop and paste on drafts and comments (#54, **#137**). Plan: `docs/plans/shipped/input-ux-w3-attachments-drop-paste.md`, all slices shipped.
 - Templates, preview and mentions in descriptions (#55). Plan: `docs/plans/shipped/input-ux-w3-description-templates.md`, all slices shipped; the Ctrl+B / Ctrl+I formatting shortcuts are deferred to `docs/self-improvement/categories/debt/2026-12-16-composer-bold-italic-shortcuts.md`.
 
 ### 5.4 Wave 4: shortcut parity (supplement)
@@ -1765,9 +1765,9 @@ Re-derived on 2026-12-06 against `origin/develop` 1c877f693 by reading the code 
 
 | | Done | Partly | Open |
 |---|---:|---:|---:|
-| All 159 findings | 112 | 17 | 30 |
+| All 159 findings | 114 | 17 | 28 |
 
-The 2026-12-14 supplement added #143 to #159 (§ 7.14). #143 to #146 (the tab keys) are Done, from `docs/plans/active/tab-keys-wave.md`; #154 to #156 are Done (`docs/plans/shipped/input-ux-grid-edit-keys.md`); #147 to #151, #157 and #159 are Done, from the `global-action-keys` plan (#159's Exit and Edit menu shipped with `docs/plans/input-ux-menu-edit-items.md`, its New Issue and Save items with the commands of this plan); #152, #153 and #158 are Done (`docs/plans/shipped/shortcut-fixed-keys-help.md`). The other Done and Partly counts are as re-derived on 2026-12-06.
+The 2026-12-14 supplement added #143 to #159 (§ 7.14). #143 to #146 (the tab keys) are Done, from `docs/plans/active/tab-keys-wave.md`; #154 to #156 are Done (`docs/plans/shipped/input-ux-grid-edit-keys.md`); #147 to #151, #157 and #159 are Done, from the `global-action-keys` plan (#159's Exit and Edit menu shipped with `docs/plans/input-ux-menu-edit-items.md`, its New Issue and Save items with the commands of this plan); #152, #153 and #158 are Done (`docs/plans/shipped/shortcut-fixed-keys-help.md`); #54 and #137 are Done (`docs/plans/shipped/input-ux-w3-attachments-drop-paste.md`). The other Done and Partly counts are as re-derived on 2026-12-06.
 
 Not done yet, by owner:
 
@@ -1786,7 +1786,6 @@ Not done yet, by owner:
 | #46 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #47 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #52 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #54 | Open | `docs/plans/active/input-ux-w3-attachments-drop-paste.md` |
 | #55 | Partly | `docs/self-improvement/categories/debt/2026-12-16-composer-bold-italic-shortcuts.md` |
 | #57 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #64 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
@@ -1816,7 +1815,6 @@ Not done yet, by owner:
 | #133 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #134 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #135 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #137 | Open | `docs/plans/active/input-ux-w3-attachments-drop-paste.md` |
 | #139 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #140 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #142 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |

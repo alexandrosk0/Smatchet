@@ -47,6 +47,16 @@ ImGuiID CursorKeysOwner() {
 // Enter (or Space) as "activate the focused item" under the cell that is about to open its own editor.
 const ImGuiKey kEditKeys[] = {ImGuiKey_Enter, ImGuiKey_KeypadEnter, ImGuiKey_F2, ImGuiKey_Space};
 
+// Those of them that press a control: left to the new-issue row while the keyboard cursor is on one of its controls.
+bool IsActivateKey(ImGuiKey key) {
+    return key == ImGuiKey_Enter || key == ImGuiKey_KeypadEnter || key == ImGuiKey_Space;
+}
+
+bool AnyActivateKeyDown() {
+    return ImGui::IsKeyDown(ImGuiKey_Enter) || ImGui::IsKeyDown(ImGuiKey_KeypadEnter) ||
+           ImGui::IsKeyDown(ImGuiKey_Space);
+}
+
 struct CursorKey {
     ImGuiKey Key;
     cursor::Move Plain;
@@ -208,7 +218,7 @@ bool RequestEditFromKeys(ActiveProjectDrawCtx& ctx, const GridDrawnColumnFieldId
 // One arrow / Home / End / Page key press this frame, if any, applied to the active cell or (Shift) to the range.
 void ApplyCursorMoveKeys(ActiveProjectDrawCtx& ctx, const GridShownRowIds& shownIds,
                          const GridDrawnColumnFieldIds& columnIds, int rowCount, int colCount, std::uint64_t sig,
-                         bool shift, bool ctrl, bool alt) {
+                         bool shift, bool ctrl, bool alt, bool rowControlFocused) {
     SpreadsheetState& gs = ctx.pane.gridState;
     GridRectSelection& sel = gs.RectSel;
     const ImGuiID owner = CursorKeysOwner();
@@ -248,6 +258,9 @@ void ApplyCursorMoveKeys(ActiveProjectDrawCtx& ctx, const GridShownRowIds& shown
                 return;
             }
             GoToCell(gs, shownIds, columnIds, to.Row, to.Col, rowCount, colCount, sig);
+        }
+        if (rowControlFocused) {
+            ImGui::SetNavCursorVisible(false); // the user is on the cells now: the next Enter edits, it presses nothing
         }
         break; // one move per frame, so a held key repeats at ImGui's key-repeat rate
     }
@@ -328,6 +341,28 @@ bool SelectActiveColumn(SpreadsheetState& gs, const GridShownRowIds& shownIds, c
     return true;
 }
 
+// Whether Enter and Space are the new-issue row's this frame, as its draw left it on `gs` (reset here): plain keys
+// only, and a key the row took stays its own until it is up.
+bool RowTakesActivateKeys(SpreadsheetState& gs) {
+    const bool modified = ImGuiEffectiveKeyShift() || ImGuiEffectiveKeyCtrl() || ImGui::GetIO().KeyAlt;
+    const bool plain = gs.ActivateKeysElsewhere && !modified;
+    gs.ActivateKeysElsewhere = false;
+    gs.ActivateKeyHeldElsewhere = AnyActivateKeyDown() && (plain || gs.ActivateKeyHeldElsewhere);
+    return plain || gs.ActivateKeyHeldElsewhere;
+}
+
+void ClaimGridKeys(bool activateTaken) {
+    const ImGuiID owner = CursorKeysOwner();
+    for (const CursorKey& k : kCursorKeys) {
+        ImGui::SetKeyOwner(k.Key, owner);
+    }
+    for (const ImGuiKey key : kEditKeys) {
+        if (!activateTaken || !IsActivateKey(key)) {
+            ImGui::SetKeyOwner(key, owner);
+        }
+    }
+}
+
 } // namespace
 
 void SmatchetUI::drawActiveProjectGridCursorKeys(ActiveProjectDrawCtx& ctx) {
@@ -335,6 +370,9 @@ void SmatchetUI::drawActiveProjectGridCursorKeys(ActiveProjectDrawCtx& ctx) {
     SpreadsheetState& gs = pane.gridState;
     const bool deleteTaken = gs.DeleteKeyElsewhere; // set by this frame's draw of the control that has the focus
     gs.DeleteKeyElsewhere = false;
+    const bool rowControlFocused = gs.RowControlFocused; // likewise, by the new-issue row
+    gs.RowControlFocused = false;
+    const bool activateTaken = RowTakesActivateKeys(gs);
     // A key-edit request waits a few frames for its cell: the cell may first have to be scrolled into view (the active
     // cell can be off-screen after a re-sort or a mouse scroll), and then be laid out. One no cell took by then is
     // dropped (the cell is read-only or its column is hidden).
@@ -397,13 +435,7 @@ void SmatchetUI::drawActiveProjectGridCursorKeys(ActiveProjectDrawCtx& ctx) {
 
     // Claim every cursor and edit key under the grid's owner id (it must be set before ImGui's nav reads the key on the
     // NEXT frame, so it is renewed each frame the grid is eligible; ImGui releases a key's owner once the key is up).
-    const ImGuiID owner = CursorKeysOwner();
-    for (const CursorKey& k : kCursorKeys) {
-        ImGui::SetKeyOwner(k.Key, owner);
-    }
-    for (const ImGuiKey key : kEditKeys) {
-        ImGui::SetKeyOwner(key, owner);
-    }
+    ClaimGridKeys(activateTaken);
 
     const bool shift = ImGuiEffectiveKeyShift();
     const bool ctrl = ImGuiEffectiveKeyCtrl();
@@ -412,8 +444,8 @@ void SmatchetUI::drawActiveProjectGridCursorKeys(ActiveProjectDrawCtx& ctx) {
         SelectActiveColumn(gs, shownIds, columnIds, rowCount, colCount, sig, shift, ctrl, alt)) {
         return;
     }
-    if (!busyLastFrame && RequestEditFromKeys(ctx, columnIds, io, shift, ctrl, alt)) {
+    if (!busyLastFrame && !gs.ActivateKeyHeldElsewhere && RequestEditFromKeys(ctx, columnIds, io, shift, ctrl, alt)) {
         return;
     }
-    ApplyCursorMoveKeys(ctx, shownIds, columnIds, rowCount, colCount, sig, shift, ctrl, alt);
+    ApplyCursorMoveKeys(ctx, shownIds, columnIds, rowCount, colCount, sig, shift, ctrl, alt, rowControlFocused);
 }
