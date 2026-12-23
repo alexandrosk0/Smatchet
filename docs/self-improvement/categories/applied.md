@@ -39,6 +39,79 @@ moved to `FindFieldSnapshotById`; `AppController::FindFieldById`, its `thread_lo
 Status: applied (2026-11-28; was: open)
 Last-reviewed: 2026-11-28
 
+- 2026-11-12 · claude-code · [infra] · P1 — A delta-gated required lane skips the PR that reconfigures it, and the skip counts as a pass, so a lane change is first executed on someone else's PR
+  Details: #2400 (`2e1f9a0de`) turned on UBSan and the instrumented doctest rig for the required `Sanitizer (UBSan via Clang)` check. It changed `cmake/Sanitizers.cmake`, `CMakePresets.json`, both sanitizer workflows, seven `tests/Core/*.test.cpp` files and `tests/support/StubAiClient.h`, but no `Source/Core` or `Source/Plugins` C++. The `changes` job in `.github/workflows/build-and-test.yml` sets `source_core_cpp` only for those two trees, so the lane concluded `skipped` on #2400's head (`866c18161`), and a skipped required check is a pass to branch protection and to `merge-gates.sh`. The plan named exactly this risk and this proof: "The runner's LLVM 20.1.8 may behave differently from local LLVM 22.1.6; CI on this PR is the proof" (`docs/plans/shipped/clang-cl-ubsan-lanes.md`, § Risks / non-goals; § Verification asks for the lane green "on this PR"). The lane also skipped on the develop push of `2e1f9a0de` and on the next two develop merges (#2392, #2414), none of which touched Core C++. `sanitizer-nightly.yml`'s clang job is build-only by design, so its 2026-11-10 run on `2e1f9a0de` went green without executing an instrumented binary. The new config first ran on #2407, #2409 and #2410 (2026-11-11), and crashed every one of them in `LaunchIntoSlot` (`AsyncLoadGatePure.h:86`) because clang-cl 20.1.8 miscompiles the ASan frame around a catch funclet. Three unrelated PRs were blocked on a red they did not cause until #2415.
+  Already shipped by #2415: the `changes` job now also flips `source_core_cpp` on `cmake/Sanitizers.cmake` and `.github/actions/setup-pinned-llvm/*` (replayed on #2400's file list, the lane would have run, since #2400 touched `cmake/Sanitizers.cmake`); the clang-cl lanes run a pinned LLVM 22.1.6 with a version check, and `Sanitizers.cmake` refuses clang-cl < 22 under asan, so runner-image drift fails at configure instead of at run time.
+  Concrete next action: (1) Finish the trigger set. Of #2400's own files, `CMakePresets.json` (the asan presets), `.github/workflows/build-and-test.yml` (the lane's job definition), `.github/workflows/sanitizer-nightly.yml` and `tests/**` (the rig the lane runs) still do not flip `source_core_cpp`, so a PR that only edits the asan presets, the lane's steps or the tests it runs still skips the sanitizer lanes. Add them to the `case` in the `changes` job (for the workflow file, a narrower test such as `git diff -U0 <range> -- .github/workflows/build-and-test.yml | grep -q sanitizer` keeps unrelated workflow edits from paying for two 25–30 minute Windows jobs). (2) Pin it with a bats case that feeds the `changes` job's detect script each lane-input path and asserts `source_core_cpp=true`, plus a docs-only path that asserts `false`, so the trigger set cannot silently shrink. (3) Build and run the instrumented rig in `sanitizer-nightly.yml`'s clang job. Today it builds the app only and executes nothing; the plan's § Approach said to turn on `SMATCHET_SANITIZE_TESTS` in the nightly clang configure line too, and that line still lacks it. With a run there, a lane-config change that every PR skips is still executed on develop within a day. (4) When a plan's `## Verification` names a CI check as the proof for the PR ("CI: \"<check>\" green on this PR"), have `pre-ship.sh` or the plan-doc lint check the PR's own `changes`-job outputs (or, at merge, the check run on the head) and refuse when that check is `skipped`: the proof the plan asked for did not run. Replayed on #2400 this blocks at merge with `Sanitizer (UBSan via Clang): skipped`.
+  Status: applied — the `cmake/Sanitizers.cmake` and toolchain-pin halves shipped in #2415; (1)–(4) shipped on branch `claude/sanitizer-lane-trigger-set-m5v3x2`. (1) The `changes` job's classification moved to `scripts/ci/detect-changes.sh`, which also flips `source_core_cpp` on `CMakePresets.json`, the CMakeLists that include `Sanitizers.cmake` or call `smatchet_apply_sanitizers()` (root, `Source/Core`, `Source/Plugins`, `Source/Standalone`), `sanitizer-nightly.yml`, `tests/**` (except `tests/bats/**` and `tests/agent-eval/**`, which no compiled target reads) and on a `build-and-test.yml` diff that touches the sanitizer lanes: a changed line that mentions "sanitizer", or a changed line inside a job whose id or `name:` says sanitizer, so a changed step in the lane counts even when the line itself does not say "sanitizer". (2) `tests/bats/detect_changes.bats` pins every lane-input path to `true`, docs-only and an unrelated workflow edit to `false`, the fail-safe, and the wiring (the workflow calls the script and has no inline copy of the logic). (3) `sanitizer-nightly.yml`'s clang job configures with `SMATCHET_BUILD_TESTS` and `SMATCHET_SANITIZE_TESTS`, builds `SmatchetTests`, checks it is ASan- and UBSan-instrumented, runs it, and refuses a run that reports no test case. (4) `scripts/dev/plan-ci-proof-check.sh`, run by `pre-ship.sh`, refuses a diff that adds a `## Verification` line naming a delta-gated check as its proof "on this PR" when the classifier says that check will skip (an unchanged proof line, or a plan moved to `shipped/`, is not re-checked). `--live` also reads the PR head through `gh` and refuses on `SKIPPED`. The merge-time half of (4) is the layer's plan CI-proof gate (the-unwilling-agentic-bunch#23): `poll_merge_gates` blocks a PR that adds a proof line whose check SKIPPED or never ran on the head, with `plan-proof-out-of-band` as the waiver, listed in this repo's `merge_gates.override_labels`. The host check now reads every proof on a line and ignores fenced code blocks, as the gate does. Not covered: `safe-admin-merge.sh` and the `All checks green` aggregate do not apply the gate.
+  Last-reviewed: 2026-11-23
+
+# A bucket-E retry after a deadline trip reuses the killed attempt's profile
+
+- **Category**: infra
+- **Priority**: P2
+- **Date**: 2026-11-18
+- **Observed on**: PR #2439 (input UX drafts and undo), bucket-E run 43947572618 and its re-runs.
+- **Status**: applied 2026-12-22 — #2615 gives each attempt a fresh `SMATCHET_USER_DATA` and `SMATCHET_DB_PATH`; an attempt that trips the CLI's `--timeout` now logs a `::warning::` that names the deadline (case in `tests/bats/bucket_e_attempt_bound.bats`). No recurrence: of 142 Bucket-E jobs with a verdict between 2026-12-11 and 2026-12-22, all 142 were decided on attempt 1, so no in-step retry has been seen live; the retry path is covered by the bats cases
+
+## What happened
+
+The suite outgrew the 160 s `--timeout` on llvmpipe (~163 s), so attempts 1 and 2 tripped the deadline and were killed. The retry loop then ran attempt 3 with the same user profile the killed attempts had written to (no `SMATCHET_USER_DATA` per attempt), so it booted on a non-default dock layout. It finished in time but failed `WindowExpand/SplitterDragAfterMinimizeKeepsDocking` and `WindowExpand/ScriptingWindowContributesTabBarToggle` (Log and Scripting not docked), and `ResetLayout/LiveHostProbe` logged "no canonical node realized". The failure read as a docking regression in the PR when the real cause was the deadline. The same pattern was seen earlier on #2433 and passed on a re-run.
+
+The deadline was raised to 230 s on develop (#2438's CI change), which removed the trigger only until the suite grew again: develop run 44917896468 (2026-11-21, 338 tests) hit 230 s on all three attempts, and the retries failed `WindowExpand/SplitterDragAfterMinimizeKeepsDocking` (`anyMoved`) the same way. #2470 raised it to 300 s, the third raise of the same knob; the contamination is still there.
+
+## Concrete next action
+
+In `.github/workflows/build-and-test.yml` (bucket-E run step), give each attempt a fresh profile: `export SMATCHET_USER_DATA="$RUNNER_TEMP/bucket-e-home-$attempt"` (and `SMATCHET_DB_PATH` under it) before `ui_test.run`. Also print a clear `::warning::` naming the deadline when an attempt ends in "did not finish", so a timeout is never mistaken for test failures on the next attempt.
+
+# Android APK lane downloads its whole Gradle classpath cold on every PR, so a Maven Central 429 reddens unrelated PRs
+
+- **Category**: infra
+- **Priority**: P2
+- **Date**: 2026-12-11
+- **Observed on**: alexandrosk0/Smatchet#2690, #2701 and #2688 on 2026-12-11. `Mobile — Android APK (Gradle assembleDebug arm64-v8a)` and `Mobile — Android emulator smoke` failed resolving the AGP classpath and the Robolectric test artifacts: Maven Central (`repo.maven.apache.org`) answered HTTP 429 Too Many Requests for every `.pom`, e.g. `Could not resolve org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.9.20`. None of the three PRs touches a mobile, Android or Gradle file. The one allowed re-run failed the same way on #2688.
+- **Status**: applied — fixed by #2705: the android-gradle-cache-warm workflow seeds both Android lane entries on develop (push + Mon/Thu schedule + dispatch), Robolectric's android-all jar resolves through Gradle (robolectric-deps.properties), and the warm-up retries dependency downloads with backoff on 429. Drift gate: `scripts/dev/test-android-gradle-cache-drift.sh`.
+
+## What happened
+
+The job has a `Cache Gradle dependencies` step (`actions/cache` on `~/.gradle/caches` + `~/.gradle/wrapper`, key from the AndroidApp Gradle files). That cache is never warm for a PR:
+
+- The Mobile lanes skip on develop pushes, so develop never saves the cache.
+- A GitHub Actions cache saved on one PR's ref is visible only to that ref and to the base branch. It is not visible to other PRs.
+
+So every PR that triggers the lane resolves the full AGP classpath and Robolectric's runtime artifacts cold from Maven Central. When Maven Central rate-limits the hosted runners' egress, every such PR goes red at once, and the merge gate blocks on a check the diff does not touch.
+
+## Concrete next action
+
+1. Warm the Gradle cache on develop: run the APK job's dependency-resolution step (e.g. `./gradlew --no-daemon dependencies` for the AGP classpath, plus the Robolectric fetch) on develop pushes or on a schedule, so the base-branch cache exists for every PR to restore from.
+2. Make the Robolectric artifact fetch offline-capable: set `robolectric.offline=true` with the `android-all` jars resolved through Gradle, so they land in the Gradle cache instead of `MavenArtifactFetcher`'s direct HTTP download.
+3. Optional: retry the resolve step with backoff on HTTP 429 before failing the job.
+
+Same class (lanes that skip on develop hide environment breaks until a PR trips them): [`2026-11-19-mobile-lanes-ubuntu-26-04-port.md`](applied.md).
+
+- 2026-11-17 · input-ux-w2-text-field · [tooling] · P2 — The bucket-E lane has ~2 s of wall-clock headroom, folds a timeout into "transient collapse", and retries on the killed attempt's profile
+
+Details:
+`.github/workflows/build-and-test.yml` (Bucket-E UI tests) runs `ui_test.run --all --frames=5400 --timeout=<ms> --spawn`. Three things made PR #2438 (14 new UI tests) red for a reason none of its tests showed:
+
+1. **Headroom.** Develop's last green run took 157.9 s of the 160 s limit (243 tests, ~33 ms per frame). Any PR that adds ~60 frames of UI test crosses it. Nothing reports elapsed time against the limit on green runs, so the erosion was invisible until a PR tripped it.
+2. **A timeout is read as a collapse.** On `{"code":"timeout"}` the parent prints no `data.passed` / `data.failed`; the lane's parse-miss path sets `status=broken passed=0 failed=1` and retries, the same way as the first-frame render collapse it was written for. The deadline's quit aborts whichever test is running, so each attempt shows a different "failing" test.
+3. **Retries are not independent.** The spawned app reads and writes `%LOCALAPPDATA%\Smatchet\imgui.ini` and `smatchet_config.json`; the loop does not reset them, so attempt 2 boots on the layout saved by the killed attempt 1. Attempts 2 and 3 of PR #2438 failed `PrefsSearchFilter/*` and `WindowExpand/*` (windows not docked), which pass on develop. Unproven: the saved layout is the best candidate.
+
+PR #2438 raised `--timeout` to 230000 (the documented knob). The deeper fixes are not in that PR. It recurred on 2026-11-21 (develop run 44917896468: 338 tests, ~233 s, all three attempts timed out) and #2470 raised it to 300000, the third raise; item (a), an elapsed-vs-deadline warning on green runs, would have flagged the 206-224 s PR runs first. It recurred again on 2026-12-08 (PR #2681, run 48126334405: 425 tests exceeded the 300 s deadline on all three attempts with 425/425 passed in the child log); #2681 raised it to 400000, the fourth raise, with the outer `timeout` 420 → 520 and the job cap 45 → 50 min. Because item (b) is still open, every raise grows the job's worst case by three times the change.
+
+Concrete next action:
+In the bucket-E step: (a) print elapsed time against `--timeout` on every attempt and warn above ~85 %; (b) report `error.code == "timeout"` as its own status instead of `broken`, and do not retry it blindly; (c) delete `imgui.ini` and the config file from the throwaway profile before each attempt (the local `scripts/dev/lib/ui-test-driver.sh` already uses a throwaway profile). Cover (b) and (c) in `tests/bats/` for the lane script if it is extracted, or with a workflow-lint check.
+
+Resolution: applied 2026-12-22. (a) Every attempt of the bucket-E step prints its elapsed time against the deadline and
+warns from 85%. (b) A deadline trip without counts is its own `status=timeout`, retried once; lane-integrity still fails
+on it and says the suite ran out of time. (c) Each attempt already ran on a fresh profile (#2615). The deadline rose from
+400 s to 480 s: 56 runs of 2026-12-17..22 used up to 93% of it on a clean pass (superseded before merge by #2880's raise to
+560 s, which the suite's growth needs). Pinned in
+`tests/bats/bucket_e_attempt_bound.bats`.
+Status: applied (2026-12-22; was: open)
+Last-reviewed: 2026-12-22
+
 # dup_audit delta gate false-flags a clone in UNCHANGED files (winnow boundary drift)
 
 **Category**: tooling · **Priority**: P2 · **Status**: applied (fixed in the N12 slice-3 PR)

@@ -18,7 +18,7 @@ Cause (confirmed by reading the code and by a reproduction): `timeout` signals o
 2. Log a line when an attempt is killed by the outer bound, so a hang reads as a timeout in the step log rather than as silence followed by a job cancel.
 3. Add a bats or workflow-lint check that the attempt's process tree is reaped on the deadline path, not only after a normal return.
 
-Related: [`2026-11-18-bucket-e-retry-reuses-profile.md`](2026-11-18-bucket-e-retry-reuses-profile.md) (same retry loop).
+Related: [`2026-11-18-bucket-e-retry-reuses-profile.md`](../applied.md) (same retry loop).
 
 ## Fix
 

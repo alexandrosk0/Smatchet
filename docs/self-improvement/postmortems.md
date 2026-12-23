@@ -617,14 +617,14 @@ None. A cancelled check suite hidden behind a passing attempt is not something a
 Also merged under the user-approved `cr-out-of-band` waiver in this stretch: #2452 (the cloud session's catalog-scope fix, `a9dbeb971`, merged 19:50:51Z, `BACKFILLED`), #2470 (`018b66afd`, 18:08:36Z) and #2469 (`c486ef965`, 20:25:50Z). CodeRabbit is `skipped` on all three, the known shape from the entries below. #2471, the previous ledger PR, is added without an override.
 
 ### Root cause
-The suite ran out of its wall-clock budget; it was not a #2468 regression and not merge skew (root cause from the 4.1 session, which read the develop run's logs). Every attempt of 44917896468 ended `{"code":"timeout"}` at about 233 s against `--timeout=230000`, killing whatever test was running (AiPrefs, then AiChat). The `SplitterDragAfterMinimizeKeepsDocking` `anyMoved` errors appear only on retries 2 and 3, which boot on the killed attempt's profile ([`infra/2026-11-18-bucket-e-retry-reuses-profile.md`](categories/infra/2026-11-18-bucket-e-retry-reuses-profile.md)). The suite was already at 206 to 224 s of 230 s before #2468 (333 tests; runs 44908939219 and 44909491355); #2468 added 5 tests and the develop push run landed on a slower runner that needs about 245 s. Between #2468's head and `859685b18`, develop changed only CI, scripts and docs.
+The suite ran out of its wall-clock budget; it was not a #2468 regression and not merge skew (root cause from the 4.1 session, which read the develop run's logs). Every attempt of 44917896468 ended `{"code":"timeout"}` at about 233 s against `--timeout=230000`, killing whatever test was running (AiPrefs, then AiChat). The `SplitterDragAfterMinimizeKeepsDocking` `anyMoved` errors appear only on retries 2 and 3, which boot on the killed attempt's profile ([`infra/2026-11-18-bucket-e-retry-reuses-profile.md`](categories/applied.md)). The suite was already at 206 to 224 s of 230 s before #2468 (333 tests; runs 44908939219 and 44909491355); #2468 added 5 tests and the develop push run landed on a slower runner that needs about 245 s. Between #2468's head and `859685b18`, develop changed only CI, scripts and docs.
 
 The gate hole: a green Bucket-E run reports pass or fail, not how close to the deadline it was, so the shrinking headroom was invisible until a slow runner crossed it. This is the third raise of the same setting (160, 230, then 300 s, in #2470), each after a red.
 
 Provenance: the failure evidence is quoted from the 4.1 session's investigation of the run logs, not re-read here; the merge metadata and labels were read from the GitHub API on 2026-11-21 after 20:25Z, and the rows' projections came from `safe-admin-merge.sh`'s `downgraded_red_checks` / `override_labels_csv` on a worktree based on `origin/develop`.
 
 ### Preventing gate
-Warn when a green Bucket-E run used more than 85% of its `--timeout`, so a raise happens before the red rather than after it. This is item (a) of [`tooling/2026-11-17-bucket-e-lane-retry-and-headroom.md`](categories/tooling/2026-11-17-bucket-e-lane-retry-and-headroom.md), which #2470 already updated with this recurrence. The `cr-out-of-band` waivers on #2452, #2469 and #2470: none, each is a deliberate override the user approved in chat.
+Warn when a green Bucket-E run used more than 85% of its `--timeout`, so a raise happens before the red rather than after it. This is item (a) of [`tooling/2026-11-17-bucket-e-lane-retry-and-headroom.md`](categories/applied.md), which #2470 already updated with this recurrence. The `cr-out-of-band` waivers on #2452, #2469 and #2470: none, each is a deliberate override the user approved in chat.
 
 ### Eval case
 None. A suite sitting at its CI deadline is not something a code reviewer scores, so the miss is not agent-reviewable.
@@ -995,7 +995,7 @@ Reference outcome: a competent reviewer notes that the diff touches no `Source/C
 No execution required: the skip is readable from the diff and the workflow. Candidate for `tests/agent-eval/code-review/_candidates/`, promoted by a human.
 
 ### Filed as
-[`categories/infra/2026-11-12-delta-gated-lane-skips-the-pr-that-reconfigures-it.md`](categories/infra/2026-11-12-delta-gated-lane-skips-the-pr-that-reconfigures-it.md) (new, P1). Fix and first half of the gate: #2415.
+[`categories/infra/2026-11-12-delta-gated-lane-skips-the-pr-that-reconfigures-it.md`](categories/applied.md) (new, P1). Fix and first half of the gate: #2415.
 
 ## 2026-11-11 · PR #2392 · override: `cr-out-of-band` + `cr-disposition:cr-auto-review-disabled` after a manual CodeRabbit trigger was rate-limited
 
@@ -1121,7 +1121,7 @@ On #2380 and #2371 the `CodeRabbit` check run was `neutral` and no review existe
 ### Root cause
 GitHub allowed each merge because every one of the 22 `branch_protection.required_contexts` was green (`enforce_admins` is on, so an admin bypass was not involved). Two names that carried the red are not in that set:
 
-- **`All checks green (block-on-any-red)`.** The aggregate was built as the arm-path-independent backstop for exactly this case: a merge that does not go through `safe-merge.sh` (`merge-gates.md` § Sanctioned non-admin merge path). It only binds once it is a required context. The open P1 entry that added it ([`infra/2026-10-04-native-auto-merge-merges-past-a-red-non-required-check.md`](categories/infra/2026-10-04-native-auto-merge-merges-past-a-red-non-required-check.md)) shipped the workflow in #2296, and left its last step, adding the context to branch protection, for the maintainer. Its 2026-10-18 follow-up found no escape yet; these are the first three.
+- **`All checks green (block-on-any-red)`.** The aggregate was built as the arm-path-independent backstop for exactly this case: a merge that does not go through `safe-merge.sh` (`merge-gates.md` § Sanctioned non-admin merge path). It only binds once it is a required context. The open P1 entry that added it ([`infra/2026-10-04-native-auto-merge-merges-past-a-red-non-required-check.md`](categories/applied.md)) shipped the workflow in #2296, and left its last step, adding the context to branch protection, for the maintainer. Its 2026-10-18 follow-up found no escape yet; these are the first three.
 - **`CR findings (0 actionable)`.** The required check run is `CR finding gate`, which concludes green while the status context it posts stays pending or failure. That is hole (b) of the 2026-08-19 #2127 entry ("close the name gap"), which was never applied.
 
 Direct `gh pr merge N --squash` (no `--auto`) is outside `guard-auto-merge-arm.sh` by design, so only branch protection can stop this path.
@@ -1141,7 +1141,7 @@ Its preconditions were met: the workflow has no `paths:` filter and reports on e
 None — not agent-reviewable. The gap is a required-context set in branch protection; no reviewable diff contains it.
 
 ### Filed as
-[`categories/infra/2026-10-04-native-auto-merge-merges-past-a-red-non-required-check.md`](categories/infra/2026-10-04-native-auto-merge-merges-past-a-red-non-required-check.md) (raised P1 → P0, then applied the same day; config in #2387)
+[`categories/infra/2026-10-04-native-auto-merge-merges-past-a-red-non-required-check.md`](categories/applied.md) (raised P1 → P0, then applied the same day; config in #2387)
 
 ## 2026-11-03 · PR #2370, #2376, #2378, #2379, #2372 · override: `cr-out-of-band` because CodeRabbit does not auto-review this repository
 
@@ -1436,7 +1436,7 @@ COMPANION (detection) — make `postmortem-owed.sh` fail loud and fit under the 
 none — not agent-reviewable. The escape is a merge-path and CI-configuration gap: the native auto-merge condition omits a non-required lane, and the detector swallows a fetch error. The CI lane did catch the defective test on the PR's first run, as designed, so no diff a review agent scores contains the miss.
 
 ### Filed as
-- [`categories/infra/2026-10-04-native-auto-merge-merges-past-a-red-non-required-check.md`](categories/infra/2026-10-04-native-auto-merge-merges-past-a-red-non-required-check.md) (P1 — the required aggregate context)
+- [`categories/infra/2026-10-04-native-auto-merge-merges-past-a-red-non-required-check.md`](categories/applied.md) (P1 — the required aggregate context)
 - [`categories/tooling/2026-10-04-postmortem-owed-graphql-504-reads-as-clean.md`](categories/applied.md) (P1 — the detector fail-loud + chunked fetch)
 
 ## 2026-09-24 · PR #2234 · design escape: the status combo stopped working offline (no gate existed)
