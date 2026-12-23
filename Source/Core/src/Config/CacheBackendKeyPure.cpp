@@ -89,6 +89,8 @@ std::string JiraAccountEmail(const TrackerConfig& cfg, const std::string& domain
     return cfg.JiraBackends.empty() ? std::string() : cfg.JiraBackends[0].Email;
 }
 
+} // namespace
+
 std::string LiveJiraDomain(const TrackerConfig& cfg) {
     if (!cfg.Domain.empty()) {
         return cfg.Domain;
@@ -98,8 +100,6 @@ std::string LiveJiraDomain(const TrackerConfig& cfg) {
     }
     return cfg.JiraBackends.empty() ? std::string() : cfg.JiraBackends[0].Domain;
 }
-
-} // namespace
 
 std::string TrackerCacheBackendKey(const TrackerConfig& cfg) {
     const std::string kind = ConfigManager::NormalizeViewsBackendKey(cfg.TrackerType);

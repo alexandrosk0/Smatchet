@@ -34,7 +34,9 @@
 #include "SemanticVersionPure.h"
 #include "SmatchetLocalization.h"
 #include "StringUtil.h"
+#include "SystemOpener.h"
 #include "TrackerHttpUtils.h"
+#include "UrlAuthorityPure.h"
 
 #include <cpr/cpr.h>
 
@@ -43,8 +45,6 @@
 #include <shellapi.h>
 #include <wintrust.h> // WinVerifyTrust / WINTRUST_DATA — requires windows.h first
 #include <softpub.h>  // WINTRUST_ACTION_GENERIC_VERIFY_V2 — requires wintrust.h first
-#elif defined(__APPLE__) || defined(__linux__)
-#include <unistd.h>
 #endif
 
 // File-local helpers moved verbatim from AppController_Attachments.cpp (attachment download path)
@@ -57,6 +57,7 @@ std::string NormalizeDomain(const std::string& rawDomain) {
     if (schemeSep != std::string::npos) {
         value = value.substr(schemeSep + 3);
     }
+    // SMATCHET_DEVIATION(rule=duplication; reason=older copy of the MCP plugin host helpers, which treat userinfo differently, and Core cannot depend on a plugin; owner=orchestrator; revisit=2027-07-20)
     const size_t slashPos = value.find('/');
     if (slashPos != std::string::npos) {
         value.resize(slashPos);
@@ -72,6 +73,8 @@ std::string NormalizeDomain(const std::string& rawDomain) {
     return ToLowerAsciiCopy(value);
 }
 
+// The lower-case host of `url`, without port or brackets. Empty, which every caller refuses, when there is none
+// or it is ambiguous.
 std::string ExtractHostFromUrl(const std::string& url) {
     const size_t schemeSep = url.find("://");
     if (schemeSep == std::string::npos) {
@@ -80,9 +83,10 @@ std::string ExtractHostFromUrl(const std::string& url) {
     const size_t hostStart = schemeSep + 3;
     const size_t hostEnd = url.find_first_of("/?#", hostStart);
     const std::string hostPort = url.substr(hostStart, hostEnd - hostStart);
-    if (hostPort.empty()) {
+    if (hostPort.empty() || smatchet::url_authority::IsAmbiguous(hostPort)) {
         return std::string();
     }
+    // SMATCHET_DEVIATION(rule=duplication; reason=older copy of the MCP plugin host helpers, which treat userinfo differently, and Core cannot depend on a plugin; owner=orchestrator; revisit=2027-07-20)
     if (hostPort.front() == '[') {
         const size_t closePos = hostPort.find(']');
         if (closePos == std::string::npos) {
@@ -94,6 +98,7 @@ std::string ExtractHostFromUrl(const std::string& url) {
     return ToLowerAsciiCopy(colonPos == std::string::npos ? hostPort : hostPort.substr(0, colonPos));
 }
 
+// SMATCHET_DEVIATION(rule=duplication; reason=the MCP plugin keeps its own copy and Core cannot depend on a plugin; owner=orchestrator; revisit=2027-07-20)
 bool IsAllowedJiraAttachmentHost(const std::string& host, const std::string& jiraDomain) {
     if (host.empty() || jiraDomain.empty()) {
         return false;
@@ -107,23 +112,6 @@ bool IsAllowedJiraAttachmentHost(const std::string& host, const std::string& jir
     }
     return host == "api.media.atlassian.com";
 }
-
-#if defined(__APPLE__) || defined(__linux__)
-bool LaunchCommandNoShell(const char* exe, const std::string& arg) {
-    if (!exe || arg.empty()) {
-        return false;
-    }
-    const pid_t child = fork();
-    if (child < 0) {
-        return false;
-    }
-    if (child == 0) {
-        execlp(exe, exe, arg.c_str(), static_cast<char*>(nullptr));
-        _exit(127);
-    }
-    return true;
-}
-#endif
 
 // The bytes of an allowlisted attachment. The caller has checked the URL (HTTPS, allowlisted host); this
 // adds the size cap, the check of the host the redirects landed on, and the error kind (an unreachable
@@ -390,12 +378,12 @@ bool AttachmentAppUpdateService::OpenAttachmentInSystemViewer(const std::string&
                   TruncateForLog(outFilePath, 300).c_str(), static_cast<int>(reinterpret_cast<intptr_t>(shellResult)));
     }
 #elif defined(__APPLE__)
-    launchOk = LaunchCommandNoShell("open", outFilePath);
+    launchOk = smatchet::system_opener::Launch("open", outFilePath);
     if (!launchOk) {
         LOG_ERROR("OpenAttachmentInSystemViewer: open failed path=%s", TruncateForLog(outFilePath, 300).c_str());
     }
 #else
-    launchOk = LaunchCommandNoShell("xdg-open", outFilePath);
+    launchOk = smatchet::system_opener::Launch("xdg-open", outFilePath);
     if (!launchOk) {
         LOG_ERROR("OpenAttachmentInSystemViewer: xdg-open failed path=%s", TruncateForLog(outFilePath, 300).c_str());
     }
