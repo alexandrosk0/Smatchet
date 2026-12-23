@@ -9,7 +9,9 @@
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
+#include "AppController.h"
 #include "Commands/IAppThreading.h"
+#include "Commands/Scenarios/UiTestScenario.h" // SmatchetActiveUiTestAppController
 #include "Config/ConfigManager.h"
 #include "IPlugin.h"
 #include "PluginHost.h"
@@ -218,6 +220,75 @@ void RegisterMcpStatusVariant(ImGuiTestEngine* engine) {
 }
 #endif
 
+#if defined(SMATCHET_WITH_MCP)
+// Stands in for the MCP server: same plugin id, asks for a restart when told to, counts its stops.
+class FakeMcpPlugin final : public IPlugin {
+  public:
+    explicit FakeMcpPlugin(int* stops) : stops_(stops) {}
+    const char* Id() const override { return "mcp"; }
+    void OnStop() override { ++*stops_; }
+    bool NeedsRestart(const TrackerConfig&) const override { return true; }
+
+  private:
+    int* stops_;
+};
+
+// Preferences turns the server on, restarts it and turns it off through the factory the program registered. With no
+// factory, or one that returns nothing, a running server is left alone.
+void RegisterMcpFactoryVariant(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "PluginSurface", "McpFactory_StartsRestartsAndStops");
+    t->TestFunc = [](ImGuiTestContext*) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        IM_CHECK(app != nullptr);
+        const auto lastActivity = [app]() {
+            const std::vector<std::string> log = app->CopyMcpActivityLog();
+            return log.empty() ? std::string() : log.back();
+        };
+        int stops = 0;
+        std::vector<int> ports;
+        PluginHost host;
+        TrackerConfig cfg;
+        cfg.McpEnabled = true;
+        cfg.McpPort = 4321;
+
+        host.SyncMcpPluginWithConfig(*app, cfg); // no factory: said, nothing started
+        IM_CHECK(lastActivity().find("no MCP plugin") != std::string::npos);
+        cfg.McpEnabled = false;
+        host.SyncMcpPluginWithConfig(*app, cfg);
+        IM_CHECK_EQ(stops, 0);
+
+        cfg.McpEnabled = true;
+        host.SetMcpPluginFactory([&](int port, const TrackerConfig& live) {
+            IM_CHECK_NO_RET(live.McpEnabled);
+            ports.push_back(port);
+            return std::unique_ptr<IPlugin>(std::make_unique<FakeMcpPlugin>(&stops));
+        });
+        host.SyncMcpPluginWithConfig(*app, cfg);
+        IM_CHECK_EQ(ports.size(), 1u);
+        IM_CHECK_EQ(ports.back(), 4321);
+        IM_CHECK_EQ(stops, 0);
+
+        cfg.McpPort = 5432;
+        host.SyncMcpPluginWithConfig(*app, cfg);
+        IM_CHECK_EQ(ports.size(), 2u);
+        IM_CHECK_EQ(ports.back(), 5432);
+        IM_CHECK_EQ(stops, 1);
+
+        host.SetMcpPluginFactory([](int, const TrackerConfig&) { return std::unique_ptr<IPlugin>(); });
+        host.SyncMcpPluginWithConfig(*app, cfg);
+        IM_CHECK(lastActivity().find("not created") != std::string::npos);
+        host.SetMcpPluginFactory(nullptr);
+        host.SyncMcpPluginWithConfig(*app, cfg);
+        IM_CHECK_EQ(stops, 1); // still running
+
+        cfg.McpEnabled = false;
+        host.SyncMcpPluginWithConfig(*app, cfg);
+        IM_CHECK_EQ(stops, 2);
+        IM_CHECK_EQ(ports.size(), 2u);
+    };
+}
+#endif
+
 } // namespace
 
 extern "C" void SmatchetRegisterPluginSurfaceHostTests(ImGuiTestEngine* engine) {
@@ -225,6 +296,7 @@ extern "C" void SmatchetRegisterPluginSurfaceHostTests(ImGuiTestEngine* engine) 
     RegisterBannersVariant(engine);
 #if defined(SMATCHET_WITH_MCP)
     RegisterMcpStatusVariant(engine);
+    RegisterMcpFactoryVariant(engine);
 #endif
 }
 

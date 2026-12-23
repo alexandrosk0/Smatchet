@@ -19,21 +19,27 @@
 #include "TicketFieldEditor_detail.h" // SmatchetTest_RenderTextInlineEdit forwarder
 
 #include "CachedTicketTypes.h"
+#include "Commands/Scenarios/UiTestScenario.h" // SmatchetActiveUiTestAppController
+#include "ConfigManager.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetUiSession.h" // PendingFieldEdit
 #include "SpreadsheetState.h"
 #include "Tracker/TrackerDateTimePure.h"
 #include "Tracker/TrackerFieldValueParseExplain.h"
+#include "Tracker/TrackerInputNormalisePure.h"
 #include "TrackerDateTimeFieldEditor.h"
 #include "TrackerFieldSchema.h"
 #include "Ui/SmatchetInlineError.h"
 #include "Ui/SmatchetToast.h"
+
+#include "prefs_test_fixture.h" // OpenPreferences, ArmPreferencesFrame
 
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -391,6 +397,94 @@ void RegisterGridDatePickerTypedRow(ImGuiTestEngine* engine) {
     };
 }
 
+// -----------------------------------------------------------------------------------------------------------
+// The Perforce executable fields in Preferences (AnnotateAnalysisUi_Preferences.cpp, DrawCheckedSettingField)
+// -----------------------------------------------------------------------------------------------------------
+
+bool g_armPerforcePrefs = false;
+
+// A widget of the connections.perforce section. The engine's wildcard does not reach the Preferences body, so
+// this rebuilds the id chain the draw code uses: the PrefsBody child, the section id, the label.
+ImGuiID PerforceItemId(const char* label) {
+    for (const ImGuiWindow* win : GImGui->Windows) {
+        if (win->Active && std::strstr(win->Name, "PrefsBody") != nullptr) {
+            return ImHashStr(label, 0, ImHashStr("connections.perforce", 0, win->ID));
+        }
+    }
+    return 0;
+}
+
+// The saved value, as the next start of the app reads it. The save runs on a worker, so this waits for it.
+bool SavedP4ExeBecomes(ImGuiTestContext* ctx, const std::string& want) {
+    return YieldUntil(ctx, 300, [&want] { return ConfigManager::LoadAnnotateAnalysis().P4Executable == want; });
+}
+
+void RetypeP4Exe(ImGuiTestContext* ctx, const char* text) {
+    const ImGuiID id = PerforceItemId("p4 executable");
+    ctx->ItemClick(id);
+    IM_CHECK(YieldUntil(ctx, 20, [id] { return GImGui->ActiveId == id; }));
+    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+    ctx->KeyChars(text);
+    ctx->Yield(2);
+}
+
+void RegisterPerforcePathFieldCommits(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "TolerantParse", "PerforcePathField_CleansQuotesAndRefusesAFolder");
+    t->GuiFunc = [](ImGuiTestContext*) {
+        if (g_armPerforcePrefs) {
+            prefs_test::ArmPreferencesFrame();
+        }
+    };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        const std::string original = ConfigManager::LoadAnnotateAnalysis().P4Executable;
+        const PreferencesCategory categoryBefore = g_ui.preferencesCategory;
+        const bool shownBefore = g_ui.showPreferences;
+        g_ui.prefsSearchBuf[0] = '\0';
+        g_armPerforcePrefs = true;
+        const bool open = prefs_test::OpenPreferences(ctx);
+        IM_CHECK_NO_RET(open);
+        g_ui.preferencesCategory = PreferencesCategory::Connections;
+        ctx->Yield(5);
+        const bool drawn = open && ctx->ItemExists(PerforceItemId("p4 executable"));
+        IM_CHECK_NO_RET(drawn);
+        if (drawn) {
+            // "Copy as path" quotes come off, in the field and in the saved config.
+            const std::string clean = "C:\\NoSuchFolder\\p4.exe";
+            RetypeP4Exe(ctx, "\"C:\\NoSuchFolder\\p4.exe\"");
+            ctx->KeyPress(ImGuiKey_Enter);
+            IM_CHECK_NO_RET(SavedP4ExeBecomes(ctx, clean));
+            RetypeP4Exe(ctx, ""); // nothing typed yet: select all and copy what the field shows
+            ImGui::SetClipboardText("");
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_C);
+            IM_CHECK_STR_EQ_NO_RET(ImGui::GetClipboardText(), clean.c_str());
+
+            // A folder is explained under the field and never saved, also when the user clicks away.
+            smatchet::ui::ResetInlineErrorForTests();
+            const char* const folder = "C:\\NoSuchFolder\\";
+            RetypeP4Exe(ctx, folder);
+            const std::string reason =
+                DescribeParseMessage(TrackerInputNormalise::NormaliseExecutablePath(folder).Message);
+            IM_CHECK_NO_RET(!reason.empty());
+            IM_CHECK_STR_EQ_NO_RET(smatchet::ui::InlineErrorTextForTests().c_str(), reason.c_str());
+            ctx->ItemClick(PerforceItemId("p4vc executable")); // focus leaves the field
+            ctx->Yield(60);
+            IM_CHECK_STR_EQ_NO_RET(ConfigManager::LoadAnnotateAnalysis().P4Executable.c_str(), clean.c_str());
+
+            RetypeP4Exe(ctx, original.c_str());
+            ctx->KeyPress(ImGuiKey_Enter);
+            IM_CHECK_NO_RET(SavedP4ExeBecomes(ctx, original));
+        }
+        g_armPerforcePrefs = false;
+        g_ui.preferencesCategory = categoryBefore;
+        g_ui.showPreferences = shownBefore;
+        ctx->Yield(2);
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterTolerantParseInlineErrorTests(ImGuiTestEngine* engine) {
@@ -400,6 +494,7 @@ extern "C" void SmatchetRegisterTolerantParseInlineErrorTests(ImGuiTestEngine* e
     RegisterDateTomorrowPreviewsAndCommits(engine);               // 4: generic date field, "tomorrow"
     RegisterDateUnreadableExplainedValueKept(engine);             // 5: generic date field, "32/13"
     RegisterGridDatePickerTypedRow(engine);                       // 6: grid date picker "Type a date" row
+    RegisterPerforcePathFieldCommits(engine);                     // 7: Preferences > Perforce, a pasted path
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

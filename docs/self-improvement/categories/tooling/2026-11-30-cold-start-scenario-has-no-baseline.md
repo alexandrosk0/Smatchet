@@ -12,3 +12,7 @@ Cache-hardening follow-ups W2 (`docs/plans/cache-hardening-followups.md`) added 
 ## Concrete next action
 
 On a machine with a standalone build (Windows MSVC and Linux GL), run `bash scripts/dev/perf-run.sh cold-start` a few times per host, capture the baseline into `docs/perf/baselines/` with the perf-gatekeeper skill's baseline step, and record the three timings (`launch_to_first_frame_ms`, `launch_to_cache_publish_ms`, `cache_open_ms`) in the follow-up plan's § Verification (actual). Commit the CI-bootstrapped `cold-start.ci-windows-latest.json`, then calibrate a `perScenario` entry in `docs/perf/regression-policy.json` (a `min_baseline_calls` of 1 plus a relative `lastTotalMs` threshold sized from the observed run-to-run spread) so cold start actually gates.
+
+Update 2026-12-22: still open. A new baseline needs a person to confirm it. The numbers exist: the `perf-pr-fast-snapshots` artifact of the 2026-12-21 run at c88b9e9e holds `cold-start.ci-windows-latest.json`, with three runs of 74.77 / 75.32 / 73.77 ms to the first frame, 53.39 / 53.78 / 53.36 ms to the cache publish and 14.64 / 14.69 / 13.84 ms to open the cache. The spread is about 2 % for the first two and 6 % for the last. Artifacts expire, so take a recent run. Then add the `perScenario` entry.
+
+Last-reviewed: 2026-12-22

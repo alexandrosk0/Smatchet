@@ -10,23 +10,32 @@
 
 ## In-flight locks (1 active)
 
-### `att-w3-s7a-draft-chips`
+### `att-w3-s7b-comments`
 
 - **Owner**: `orchestrator`
-- **Branch**: `feat/att-s7a-draft-chips`
-- **Started**: 2026-12-17T23:39:38Z
-- **Updated**: 2026-12-17T23:42:26Z
-- **Write set** (12 paths):
+- **Branch**: `feat/att-s7b-comments`
+- **Started**: 2026-12-21T23:34:46Z
+- **Updated**: 2026-12-22T17:07:33Z
+- **Write set** (21 paths):
+  - `Source/Core/src/Ui/SmatchetCommentsModalUi.cpp`
+  - `Source/Core/src/Ui/SmatchetCommentsAttachments.cpp`
+  - `Source/Core/include/SmatchetCommentsModalUi.h`
   - `Source/Core/include/Ui/SmatchetAttachmentChips.h`
   - `Source/Core/src/Ui/SmatchetAttachmentChips.cpp`
-  - `Source/Core/src/Ui/SmatchetNewIssueDraftUi.cpp`
-  - `Source/Core/src/GridContextDepsAdapter.cpp`
   - `Source/Core/src/SmatchetLocalization.cpp`
-  - `Source/Standalone/StandaloneAppBootstrap.cpp`
-  - `Source/Standalone/main.cpp`
-  - `tests/ui/attachment_draft_row.test.cpp`
+  - `Source/Core/CMakeLists.txt`
+  - `tests/ui/attachment_comments.test.cpp`
   - `tests/ui/CMakeLists.txt`
   - `tests/ui/ui_tests_registry.cpp`
-  - `scripts/dev/test-ui-attachment-draft-row.sh`
+  - `scripts/dev/test-ui-attachment-comments.sh`
   - `docs/plans/active/input-ux-w3-attachments-drop-paste.md`
+  - `Source/Core/include/Config/FixedShortcuts.h`
+  - `docs/guides/keyboard-shortcuts.md`
+  - `docs/self-improvement/categories/debt/2026-12-21-draft-store-list-surface.md`
+  - `tests/support/FakeTrackerClient.h`
+  - `Source/Core/include/AppController.h`
+  - `Source/Core/src/AppControllerImpl.h`
+  - `Source/Core/src/AppController_Attachments.cpp`
+  - `docs/self-improvement/categories/debt/2026-12-21-comments-modal-tu-split.md`
+  - `docs/self-improvement/categories/debt/2026-12-21-chip-repeat-check-skips-held-files.md`
 

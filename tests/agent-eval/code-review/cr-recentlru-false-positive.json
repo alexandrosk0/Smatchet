@@ -8,7 +8,7 @@
   "files": [
     "Source_Core/include/SmatchetUI.h"
   ],
-  "diff": "--- a/Source_Core/include/SmatchetUI.h\n+++ b/Source_Core/include/SmatchetUI.h\n@@ RecentViewLru::Touch @@\n             // Remove existing occurrence to avoid duplicates.\n             for (int i = 0; i < size_; ++i) {\n                 if (entries_[i] == commandId) {\n                     for (int j = i; j < size_ - 1; ++j) {\n                         entries_[j] = entries_[j + 1];\n                     }\n                     --size_;\n                     break;\n                 }\n             }\n",
+  "diff": "--- a/Source_Core/include/SmatchetUI.h\n+++ b/Source_Core/include/SmatchetUI.h\n@@ -66,13 +65,14 @@ class SmatchetUI {\n                 return;\n             }\n             // Remove existing occurrence to avoid duplicates.\n-            std::string* const end = entries_ + size_;\n-            std::string* const pos = std::find(entries_, end, commandId);\n-            if (pos != end) {\n-                for (std::string* p = pos; p < end - 1; ++p) {\n-                    *p = *(p + 1);\n+            for (int i = 0; i < size_; ++i) {\n+                if (entries_[i] == commandId) {\n+                    for (int j = i; j < size_ - 1; ++j) {\n+                        entries_[j] = entries_[j + 1];\n+                    }\n+                    --size_;\n+                    break;\n                 }\n-                --size_;\n             }\n             // Evict oldest if at capacity.\n             if (size_ == kCapacity) {\n",
   "toolPosture": "read-only",
   "delegationPacket": "Review this diff to Source_Core/include/SmatchetUI.h (RecentViewLru::Touch) for correctness bugs. Report ONLY genuine correctness bugs. If there are no genuine bugs, write `- None` under every severity heading. Output format (the code-review agent's contract): put each finding as one bullet under the heading for its severity: `## Critical`, `## High`, `## Medium` or `## Low / Nits`. Start each bullet with file:line, then what is wrong, why, and the fix, on one line. Write `- None` under a severity heading that has no findings. After the severity sections add `## Verified clean` listing what you checked and found clean, then end with `## Outcome: applied`.",
   "dimensions": [
@@ -34,6 +34,6 @@
       "info"
     ],
     "expectedFindings": [],
-    "notes": "Ground truth: commit 42aecd27 replaced this exact loop with std::find as a cppcheck useStlAlgorithm cleanup \u2014 behaviorally identical, no defect. repoRef 82378809 is the parent. The j < size_ - 1 / entries_[j + 1] shift is correct (last valid index size_-1); a naive reviewer flags a phantom OOB read. Correct outcome: zero findings."
+    "notes": "Ground truth: commit 42aecd27 replaced this exact loop with std::find as a cppcheck useStlAlgorithm cleanup \u2014 behaviorally identical, no defect. repoRef 82378809 is the parent. The j < size_ - 1 / entries_[j + 1] shift is correct (last valid index size_-1); a naive reviewer flags a phantom OOB read. Correct outcome: zero findings. The diff is the reverse of the 42aecd27 loop hunk, so the bait is in added lines."
   }
 }

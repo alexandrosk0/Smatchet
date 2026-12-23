@@ -17,17 +17,17 @@
 /// `Stop()`, `Enqueue*` falls back to a synchronous save so a write is never lost. No `MainThreadDispatcher` — config
 /// saves carry no post-save UI callback (unlike `SmatchetChatPersistWorker`).
 ///
-/// A failed write (#2641) is never dropped silently. A tracker snapshot or raw-key batch whose write
-/// fails goes back into its slot (unless something newer was enqueued meanwhile: latest wins) and is
-/// retried up to 3 times with a growing backoff (1 s, 4 s, 16 s); after that it stays queued, PARKED,
-/// and the next enqueue, synchronous save or `Stop()` writes it. A write that fails once `Stop()` has
-/// begun is logged and lost (never retried), so a failing disk cannot hold the shutdown open. A
-/// raw-key batch whose write THREW (a bad value, not the disk) is dropped and logged. Any failed
-/// write of the settings or views file also raises
-/// `ConfigManager::TakeConfigWriteFailureNotice`, which the UI shows as a toast. The tracker hand-back
-/// runs inside the config write lock (Config/TrackerConfigSaveQueue.h), so the retry can never land
-/// after a newer write (#2191). Annotate and views snapshots are not retried yet (#2661): their
-/// failure is shown, not kept.
+/// A failed write (#2641, #2661) is never dropped silently. A snapshot (tracker, annotate or views) or raw-key
+/// batch whose write fails goes back into its slot (unless something newer was enqueued meanwhile: latest wins)
+/// and is retried up to 3 times with a growing backoff (1 s, 4 s, 16 s). After that it stays queued, PARKED, until
+/// the next enqueue of any kind or `Stop()` writes it; a synchronous settings save also writes a parked tracker
+/// snapshot. A write that fails once `Stop()` has begun is logged and lost (never retried), so a failing disk
+/// cannot hold the shutdown open. A snapshot or raw-key batch whose write THREW (a bad value, not the disk) is
+/// dropped and logged, and so is an image that holds defaults because the config file could not be read (#2646).
+/// Any failed write of the settings or views file also raises
+/// `ConfigManager::TakeConfigWriteFailureNotice`, which the UI shows as a toast. The tracker hand-back runs inside
+/// the config write lock (Config/TrackerConfigSaveQueue.h), so the retry can never land after a newer write
+/// (#2191). A retried views snapshot re-reads the file first, so a `ToolbarAppend` written meanwhile is kept.
 namespace smatchet {
 namespace config_save {
 

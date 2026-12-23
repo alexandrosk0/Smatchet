@@ -4,8 +4,11 @@
 #include "TunableLimits.h"
 #include "TrackerHttpClient.h"
 #include "TrackerHttpPure.h"
+#include "SmatchetResult.h"
+#include "TrackerError.h"
 
 #include <cpr/cpr.h>
+#include <nlohmann/json.hpp>
 
 #include <atomic>
 #include <cstddef>
@@ -52,6 +55,20 @@ cpr::Response TrackerGetLogged(const char* clientName, const std::string& url, c
                                const cpr::Parameters& params, const std::function<bool()>& cancelled = nullptr);
 cpr::Response TrackerGetLogged(const char* clientName, const std::string& url, const cpr::Header& headers,
                                long connectTimeoutMs, long overallTimeoutMs);
+/// One GET whose 200 body the caller needs as JSON. Every failure exit is classified and its Detail names
+/// `what`: a status other than 200 is "<what> failed: HTTP <status>" (ClassifyRejectedTrackerResponse, so a
+/// 2xx-other is never Ok and an unreachable host is Transport), a body that does not parse within the
+/// bounded-JSON limits is "<what> parse error: <reason>" (Parse). Logs only the request itself: the caller logs the
+/// error at the level the failure deserves (a failed optional enrichment is a warning, a failed read is an error).
+Result<nlohmann::json, TrackerError> TrackerGetJson(const char* clientName, const std::string& url,
+                                                    const cpr::Header& headers, const std::string& what,
+                                                    const cpr::Parameters& params = cpr::Parameters());
+/// TrackerGetJson that also logs a failure as an error, as "<clientName>: <detail> <logContext>". For a read whose
+/// failure the caller returns as it is. `logContext` ("account=...") is the caller's to truncate or redact.
+Result<nlohmann::json, TrackerError> TrackerGetJsonOrLogError(const char* clientName, const std::string& url,
+                                                              const cpr::Header& headers, const std::string& what,
+                                                              const std::string& logContext,
+                                                              const cpr::Parameters& params = cpr::Parameters());
 // PUT/PATCH/POST mutation helpers: `cancelled` (optional) is forwarded to the retry wrapper exactly
 // like the GET overloads above, so an in-flight tracker mutation aborts promptly when an automation
 // worker is asked to shut down (#1529 cancel plumbing extended to the mutation path). When null,
@@ -75,9 +92,10 @@ struct TrackerDownloadResult {
 };
 
 /// One GET for a file download (an attachment). A single attempt, so a large body is never fetched
-/// twice. Redirects are followed (a tracker serves attachment bytes from its media host) with
-/// cont_send_cred=false, so libcurl sends the credentials to the original host only; the caller checks
-/// the host it landed on (`Http.Response.url`) before using the body. The body is capped at `maxBytes`
+/// twice. Redirects are followed (a tracker serves attachment bytes from its media host), but only the
+/// original scheme, host and port receive the `Authorization` header, and a redirect from https to http
+/// is not followed: it comes back as its 3xx status. The caller checks the host it landed on
+/// (`Http.Response.url`) before using the body. The body is capped at `maxBytes`
 /// (the transfer aborts past it). The tracker TLS options, the traffic count and the request log apply
 /// as for every other tracker request.
 TrackerDownloadResult TrackerDownloadLogged(const char* clientName, const std::string& url, const cpr::Header& headers,
