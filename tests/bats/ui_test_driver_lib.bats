@@ -622,6 +622,15 @@ STUB
     grep -qE "Passed: 4  Failed: [1-9]" "$FIX/out"
 }
 
+@test "every bucket-E case spells a skip the way the runner counts it" {
+    # ClassifyUiTestSkip (UiTestOutcomeFormat.cpp) reads "SKIP: "; any other case counts as a test that ran.
+    cd "$REPO_ROOT"
+    local found
+    found="$(grep -rniE 'Log(Info|Warning|Debug|Error)\([^)]*"skip(ped)?:' tests/ui --include='*.cpp' --include='*.h' | grep -v '"SKIP: ' || true)"
+    [ -z "$found" ] || { echo "write these as \"SKIP: <reason>\":"; echo "$found"; return 1; }
+    [ "$(grep -rlF '"SKIP: ' tests/ui | wc -l)" -ge 20 ]
+}
+
 @test "every bucket-E driver runs green against a passing stub and leaves no throwaway profile behind" {
     PYTHON="$(_py)" || skip "no working python"
     export PYTHON
@@ -642,11 +651,12 @@ STUB
             bash "$d" > "$FIX/out.$name" 2>&1 < /dev/null; then
             echo "FAIL: $name exited non-zero against a passing stub"; tail -5 "$FIX/out.$name"; bad=1; continue
         fi
+        # The drivers that keep the real profile owe this one too.
+        grep -qx "SMATCHET_UITEST_FAIL_HOLLOW_RUN=1" "$FIX"/env.* || { echo "FAIL: $name lets an all-skipped run pass"; bad=1; }
         if grep -qE '^[[:space:]]*ui_test_isolate_home' "$d" || grep -q 'exec bash' "$d"; then
             home="$(sed -n 's/^SMATCHET_USER_DATA=//p' "$FIX"/env.* 2>/dev/null | head -n 1)"
             [ -n "$home" ] || { echo "FAIL: $name ran the exe without SMATCHET_USER_DATA"; bad=1; continue; }
             grep -qx "SMATCHET_UPDATE_CHECK=0" "$FIX"/env.* || { echo "FAIL: $name left the update check on"; bad=1; }
-            grep -qx "SMATCHET_UITEST_FAIL_HOLLOW_RUN=1" "$FIX"/env.* || { echo "FAIL: $name lets an all-skipped run pass"; bad=1; }
             [ ! -e "$home" ] || { echo "FAIL: $name left $home behind"; bad=1; }
         fi
     done
