@@ -378,6 +378,29 @@ void RegisterPerformanceWindowRenderSmoke(ImGuiTestEngine* engine) {
         RunWindowRenderSmoke(ctx, &UiDrawSession::showPerformance, &UiDrawSession::requestPerformanceFocus,
                              "Performance", "PerformanceTabs/CPU");
     };
+
+    // The FPS overlay drawn alongside it stays inside the work area, so it never covers the status bar (#2852).
+    ImGuiTest* overlay = IM_REGISTER_TEST(engine, "DataDependentWindowsSmoke", "FpsOverlay_StaysAboveStatusBar");
+    overlay->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        const bool showBackup = g_ui.showPerformance;
+        g_ui.showPerformance = true;
+        const bool live = YieldUntil(ctx, [] { return WindowIsLive("##SmatchetFpsOverlay"); });
+        IM_CHECK_NO_RET(live);
+        if (live) {
+            ctx->Yield(3); // let the auto-resize settle
+            const ImGuiWindow* win = ImGui::FindWindowByName("##SmatchetFpsOverlay");
+            const ImGuiViewport* vp = ImGui::GetMainViewport();
+            const float workBottom = vp->WorkPos.y + vp->WorkSize.y;
+            IM_CHECK_LT_NO_RET(workBottom, vp->Pos.y + vp->Size.y); // a status bar is there to cover
+            IM_CHECK_LE_NO_RET(win->Pos.y + win->Size.y, workBottom);
+        }
+        g_ui.showPerformance = showBackup;
+        ctx->Yield();
+    };
 }
 
 // ============================================================================

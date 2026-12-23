@@ -223,6 +223,29 @@ inline void NormaliseTrackerSiteFields(TrackerConfig& cfg) {
     }
 }
 
+/// True when the Jira Domain text means something else than the saved value (#2848). SiteInputText rewrites the text
+/// to the bare host once the caret leaves, so a site saved as "https://acme.atlassian.net/" must not read as edited
+/// when an edit is typed back. Only the spellings the client itself accepts in a saved value count as the same (an
+/// `https://` prefix, trailing slashes, letter case of the host): the client uses the saved text as it is, so a saved
+/// page URL replaced by its host is a repair the user has to be able to save. Pure.
+inline bool JiraDomainTextDiffers(const std::string& saved, const std::string& typed) {
+    if (saved == typed) {
+        return false;
+    }
+    using TrackerInputNormalise::NormaliseSiteField;
+    using TrackerInputNormalise::SiteField;
+    const TrackerInputNormalise::SiteUrlParse savedSite = NormaliseSiteField(saved, SiteField::JiraDomain);
+    const TrackerInputNormalise::SiteUrlParse typedSite = NormaliseSiteField(typed, SiteField::JiraDomain);
+    if (!savedSite.Ok || !typedSite.Ok || savedSite.Value != typedSite.Value) {
+        return true;
+    }
+    std::string plain = saved.compare(0, 8, "https://") == 0 ? saved.substr(8) : saved;
+    while (!plain.empty() && plain.back() == '/') {
+        plain.pop_back();
+    }
+    return ToLowerAsciiCopy(plain) != ToLowerAsciiCopy(savedSite.Value);
+}
+
 #if defined(SMATCHET_WITH_AI)
 /// The AI-related `TrackerConfig` fields the Assistant Preferences tab edits.
 /// Copies just these from `src` into `dst`, leaving every non-AI field of `dst`

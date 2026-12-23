@@ -493,8 +493,10 @@ const TranslationEntry kEntries[] = {
      u8"cadence d'images (usage CPU/GPU plus élevé)."},
 
     // Tracker tab — shortened tooltips + (?) help bodies.
-    {"prefs.tracker.read_only.short", "Disables all tracker-changing actions.",
-     u8"Désactive toute action modifiant le tracker."},
+    {"prefs.tracker.read_only.short", "Disables all tracker-changing actions. Saves as soon as you change it.",
+     u8"Désactive toute action modifiant le tracker. Enregistré dès que vous le changez."},
+    {"prefs.tracker.read_only.autosaved", "Saved automatically, no Save & Sync needed.",
+     u8"Enregistré automatiquement, sans Enregistrer et synchroniser."},
     {"prefs.tracker.read_only.help",
      "Disables tracker-changing actions such as field edits, issue creation, "
      "comments, worklogs, and offline write replay. Enabled by default on first "

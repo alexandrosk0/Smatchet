@@ -319,6 +319,7 @@ void RegisterAppViewCommands(CommandRegistry& reg, IMainThreadPoster& app) {
         c.Name = "app.dock_debug.toggle";
         c.Category = "app";
         c.Summary = "Toggle the dockspace debug overlay.";
+        c.DeveloperOnly = true;
         c.Destructive = false;
         c.Idempotent = false;
         c.AsyncSafe = true;

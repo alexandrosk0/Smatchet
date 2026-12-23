@@ -158,3 +158,22 @@ TEST_CASE("NormaliseTrackerSiteFields — values already in plain form and empty
     CHECK(empty.Domain.empty());
     CHECK(empty.GitHubBaseUrl.empty());
 }
+
+TEST_CASE("JiraDomainTextDiffers — another spelling of the saved site is no edit, another site is (#2848)") {
+    using SmatchetPreferencesUiDetail::JiraDomainTextDiffers;
+    CHECK_FALSE(JiraDomainTextDiffers("https://acme.atlassian.net/", "acme.atlassian.net"));
+    CHECK_FALSE(JiraDomainTextDiffers("acme.atlassian.net", "acme.atlassian.net"));
+    CHECK_FALSE(JiraDomainTextDiffers("ACME.atlassian.net", "acme.atlassian.net"));
+    CHECK_FALSE(JiraDomainTextDiffers("", ""));
+
+    CHECK(JiraDomainTextDiffers("https://acme.atlassian.net/", "other.atlassian.net"));
+    CHECK(JiraDomainTextDiffers("acme.atlassian.net", ""));
+    CHECK(JiraDomainTextDiffers("http://jira.corp", "jira.corp")); // http:// is kept
+    CHECK(JiraDomainTextDiffers("acme.atlassian.net", "acme$atlassian.net"));
+}
+
+TEST_CASE("JiraDomainTextDiffers — repairing a saved value the client cannot use counts as an edit") {
+    using SmatchetPreferencesUiDetail::JiraDomainTextDiffers;
+    CHECK(JiraDomainTextDiffers("https://acme.atlassian.net/jira/software/projects/ABC", "acme.atlassian.net"));
+    CHECK(JiraDomainTextDiffers(" acme.atlassian.net", "acme.atlassian.net"));
+}

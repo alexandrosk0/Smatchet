@@ -1224,6 +1224,74 @@ static void RegisterTextFieldBoundedInt(ImGuiTestEngine* engine) {
 }
 
 // ---------------------------------------------------------------------------
+// TrackerFirstRun_UndoneDomainEditAndReadOnlyToggleStageNothing (#2848, #2849)
+// A Domain saved as a full URL is rewritten to its host once an edit is typed back: the same site, so nothing is
+// staged. Read-only mode saves at once, so its toggle stages nothing either and its row says the change is saved.
+// ---------------------------------------------------------------------------
+static void RegisterUndoneEditStagesNothing(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "TrackerFirstRun", "UndoneDomainEditAndReadOnlyToggleStageNothing");
+    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { KeepTrackerBodyLive(); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        using SmatchetPreferencesUiDetail::PrefsSaveAndSyncHasWork;
+        const TrackerConfig cfgBackup = g_ui.cfg;
+        const PreferencesCategory categoryBackup = g_ui.preferencesCategory;
+        ConfigManager::InvalidateCache();
+        const TrackerConfig diskBackup = ConfigManager::Load();
+        const bool closed = ClosePreferences(ctx);
+        IM_CHECK_NO_RET(closed);
+        if (!closed) {
+            g_ui.cfg = cfgBackup;
+            return;
+        }
+        FillJiraCredentials(g_ui.cfg);
+        g_ui.cfg.JiraBackends.clear();
+        g_ui.cfg.Domain = "https://probe.invalid/";
+        g_ui.preferencesCategory = PreferencesCategory::Tracker;
+        g_ui.prefsSearchBuf[0] = '\0';
+        g_keepTrackerBodyLive = true;
+        const bool opened = OpenPreferences(ctx) && YieldUntil(ctx, [] {
+                                return g_ui.preferencesBuffersLoaded && TrackerCredentialFieldId("Domain") != 0;
+                            });
+        IM_CHECK_NO_RET(opened);
+        if (opened) {
+            ctx->Yield(2);
+            IM_CHECK_NO_RET(!PrefsSaveAndSyncHasWork(g_ui));
+            ctx->ItemClick(TrackerCredentialFieldId("Domain"));
+            ctx->KeyPress(ImGuiKey_End);
+            ctx->KeyChars("x");
+            ctx->Yield();
+            IM_CHECK_NO_RET(PrefsSaveAndSyncHasWork(g_ui)); // another site while the extra letter is there
+            ctx->KeyPress(ImGuiKey_Backspace);
+            ctx->ItemClick(PrefsSearchBoxId()); // leave the field
+            ctx->Yield(2);
+            IM_CHECK_STR_EQ_NO_RET(g_ui.domainBuf, "probe.invalid");
+            IM_CHECK_NO_RET(!PrefsSaveAndSyncHasWork(g_ui));
+
+            const bool readOnlyBefore = g_ui.cfg.ReadOnlyMode;
+            const ImGuiID readOnlyId = TrackerCredentialFieldId("Read-only mode");
+            IM_CHECK_NO_RET(!g_ui.prefsReadOnlyToggled);
+            ctx->ItemClick(readOnlyId);
+            ctx->Yield(2);
+            IM_CHECK_NO_RET(g_ui.cfg.ReadOnlyMode != readOnlyBefore);
+            IM_CHECK_NO_RET(g_ui.prefsReadOnlyToggled); // the row's "Saved automatically" note
+            IM_CHECK_NO_RET(!PrefsSaveAndSyncHasWork(g_ui));
+            ctx->ItemClick(readOnlyId);
+            YieldUntil(ctx, [] { return !g_ui.prefsDirty; }, 600); // let the autosave land before the restore
+        }
+        CloseAndRestore(ctx, cfgBackup, categoryBackup);
+        ctx->Yield(3);
+        YieldUntil(ctx, [] { return !g_ui.prefsDirty; }, 600);
+        ConfigManager::Save(diskBackup);
+        ConfigManager::InvalidateCache();
+    };
+}
+
+// ---------------------------------------------------------------------------
 // TrackerFirstRun_SaveAndSyncNeedsStagedWork (audit #75)
 // Save & Sync has work only while a page holds a staged edit (or a Test connection pin that would
 // unlock first-run setup);
@@ -1812,6 +1880,7 @@ extern "C" void SmatchetRegisterTrackerFirstRunSetupTests(ImGuiTestEngine* engin
     RegisterHelpAboutWhileLocked(engine);
     RegisterSkipLiftsLock(engine);
     RegisterSaveAndSyncNeedsStagedWork(engine);
+    RegisterUndoneEditStagesNothing(engine);
     RegisterTextFieldBoundedInt(engine);
     RegisterExplainerBranches(engine);
     RegisterVerifiedPinClearsOnClose(engine);

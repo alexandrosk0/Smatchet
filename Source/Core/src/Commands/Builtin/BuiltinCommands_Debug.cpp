@@ -92,6 +92,7 @@ static void RegisterDebugLogCommand(CommandRegistry& reg) {
         std::move(level),
         PString("message", "Log message text.", /*required*/ true),
     };
+    c.DeveloperOnly = true;
     reg.Register(std::move(c));
 }
 
@@ -117,6 +118,7 @@ static void RegisterDebugMcpStatusCommand(CommandRegistry& reg, IAppDebug& app) 
 #endif
                                 return CommandResult::Success(std::move(out));
                             });
+    c.DeveloperOnly = true;
     reg.Register(std::move(c));
 }
 
@@ -136,6 +138,7 @@ static void RegisterDebugThreadDumpCommand(CommandRegistry& reg) {
                             });
     c.Description = "Returns hardware_concurrency plus whether debug.dump_self can capture per-thread stacks on this "
                     "host. Full inline OS thread dump is not available cross-platform.";
+    c.DeveloperOnly = true;
     reg.Register(std::move(c));
 }
 
@@ -211,6 +214,7 @@ static void RegisterDebugLogTailCommand(CommandRegistry& reg) {
                     "contains=sync yields the 10 most recent sync entries. Examples: "
                     "`Smatchet.exe cmd debug.log_tail --lines=50` | "
                     "`Smatchet.exe cmd debug.log_tail --minLevel=warn --contains=tracker`.";
+    c.DeveloperOnly = true;
     reg.Register(std::move(c));
 }
 
@@ -297,6 +301,7 @@ static void RegisterDebugDumpSelfCommand(CommandRegistry& reg) {
         "`Smatchet.exe cmd debug.dump_self`.";
     c.Idempotent = false;
     c.DryRunSupported = true;
+    c.DeveloperOnly = true;
     reg.Register(std::move(c));
 }
 
@@ -351,6 +356,7 @@ static void RegisterDebugLuaLogTestCommand(CommandRegistry& reg, IAppDebug& app,
     c.Destructive = true;
     c.Idempotent = false;
     c.Params = {PString("code", "Lua code to evaluate (snippet form, sandboxed).", true)};
+    c.DeveloperOnly = true;
     reg.Register(std::move(c));
 }
 
@@ -382,6 +388,7 @@ static void RegisterDebugLuaEvalCommand(CommandRegistry& reg, IAppDebug& app, IM
     c.Destructive = true;
     c.Idempotent = false;
     c.Params = {PString("code", "Lua code to evaluate.", true)};
+    c.DeveloperOnly = true;
     reg.Register(std::move(c));
 }
 
@@ -456,6 +463,7 @@ static void RegisterDebugDockDumpCommand(CommandRegistry& reg, IMainThreadPoster
                                     return CommandResult::Success(std::move(out));
                                 });
                             });
+    c.DeveloperOnly = true;
     reg.Register(std::move(c));
 }
 
@@ -473,6 +481,7 @@ static void RegisterDebugDockResetCommand(CommandRegistry& reg, IMainThreadPoste
                             });
     c.Destructive = true;
     c.Idempotent = true;
+    c.DeveloperOnly = true;
     reg.Register(std::move(c));
 }
 
@@ -510,6 +519,7 @@ static void RegisterDebugWindowResizeCommand(CommandRegistry& reg, IMainThreadPo
     c.Params[0].Required = true;
     c.Params[1].Required = true;
     c.Idempotent = true;
+    c.DeveloperOnly = true;
     reg.Register(std::move(c));
 }
 
@@ -550,6 +560,7 @@ static void RegisterDebugWindowScreenshotCommand(CommandRegistry& reg, IMainThre
         PString("path", "Output file path (always written as PNG, whatever the extension).", /*required*/ true),
     };
     c.Idempotent = false;
+    c.DeveloperOnly = true;
     reg.Register(std::move(c));
 }
 
@@ -591,6 +602,7 @@ static void RegisterDebugCrashCommand(CommandRegistry& reg) {
     c.Destructive = true;
     c.Idempotent = false;
     c.DryRunSupported = true;
+    c.DeveloperOnly = true;
     reg.Register(std::move(c));
 }
 
