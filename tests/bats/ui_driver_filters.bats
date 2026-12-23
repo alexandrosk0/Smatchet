@@ -219,9 +219,10 @@ RATCHET_PENDING=()
 _noncomment() { grep -vE '^[[:space:]]*#' "$1" || true; }
 
 # The functions that may hold the count guard, because their driver parses more than one run through
-# them: evaluate_ui_json (test-ui-views-columns-reorder.sh, also driven by its --selftest) and
-# run_fixture (test-ui-jira-link-gesture.sh, once per fixture).
-COUNT_PARSER_FNS='evaluate_ui_json|run_fixture'
+# them: evaluate_ui_json (test-ui-views-columns-reorder.sh, also driven by its --selftest),
+# run_fixture (test-ui-jira-link-gesture.sh, once per fixture) and launch
+# (test-ui-window-relaunch.sh, once per launch on the same profile).
+COUNT_PARSER_FNS='evaluate_ui_json|run_fixture|launch'
 
 # reachable_code — stdin minus the lines on which a count guard would not run: each guard call that
 # is indented or sits between an unindented `if`/loop/`case` and its end, and everything after an
@@ -429,6 +430,7 @@ L_RUN='RAW="$("$EXE" cmd ui_test.run)"'
     _mk_raw_driver "$FIX/dev/test-ui-uncalled.sh" "${pre[@]}" 'check() {' "    $L_COUNTS" '}'
     _mk_raw_driver "$FIX/dev/test-ui-after-exit.sh" "${pre[@]}" 'exit 0' "$L_COUNTS"
     _mk_raw_driver "$FIX/dev/test-ui-parser-uncalled.sh" "${pre[@]}" 'evaluate_ui_json() {' "    $L_COUNTS" '}'
+    _mk_raw_driver "$FIX/dev/test-ui-launch-uncalled.sh" "${pre[@]}" 'launch() {' "    $L_COUNTS" '}'
     _mk_raw_driver "$FIX/dev/test-ui-parser-if.sh" "${pre[@]}" 'evaluate_ui_json() {' '    if false; then' \
         "        $L_COUNTS" '    fi' '}' 'evaluate_ui_json "$JSON"'
     _mk_raw_driver "$FIX/dev/test-ui-parser-after-exit.sh" "${pre[@]}" 'evaluate_ui_json() {' "    $L_COUNTS" '}' \
@@ -437,7 +439,7 @@ L_RUN='RAW="$("$EXE" cmd ui_test.run)"'
     run check_driver_preambles "$FIX/dev"
     echo "$output"
     [ "$status" -eq 1 ]
-    [ "$(grep -c '^NO-COUNT-GUARD: ' <<<"$output")" -eq 7 ]
+    [ "$(grep -c '^NO-COUNT-GUARD: ' <<<"$output")" -eq 8 ]
 }
 
 @test "the count ratchet passes a guard inside the parser function the main path calls" {
@@ -449,6 +451,10 @@ L_RUN='RAW="$("$EXE" cmd ui_test.run)"'
     _mk_raw_driver "$FIX/dev/test-ui-loop.sh" "$L_SRC" "$L_STALE" 'ui_test_isolate_home' 'run_fixture() {' \
         "    $L_RUN" '    ui_test_require_counts "$PASSED" "$FAILED" || return 1' '}' \
         'for name in a b; do' '    run_fixture "$name" || rc=1' 'done' 'exit "$rc"'
+    # shellcheck disable=SC2016
+    _mk_raw_driver "$FIX/dev/test-ui-launch.sh" "$L_SRC" "$L_STALE" 'ui_test_isolate_home' 'launch() {' \
+        "    $L_RUN" '    ui_test_require_counts "$passed" "$failed" || exit 1' \
+        '    if [ "$passed" -ne "$2" ]; then exit 1; fi' '}' 'launch quit 1' 'launch relaunch 1' 'exit 0'
     run check_driver_preambles "$FIX/dev"
     echo "$output"
     [ "$status" -eq 0 ]
