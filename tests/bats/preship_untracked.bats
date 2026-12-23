@@ -19,7 +19,8 @@ setup() {
     git -C "$FX" commit --quiet -m base
 }
 
-fp() { (cd "$FX" && AGENT_LAYER_ROOT="$FX" bash scripts/dev/pre-ship.sh --review-fingerprint "$@" base 2>&1); }
+# stdout only: it carries the fingerprint alone, and an empty diff adds a warning on stderr.
+fp() { (cd "$FX" && AGENT_LAYER_ROOT="$FX" bash scripts/dev/pre-ship.sh --review-fingerprint "$@" base); }
 
 @test "an untracked file with a non-ASCII name is fingerprinted, and left untracked" {
     local before after
