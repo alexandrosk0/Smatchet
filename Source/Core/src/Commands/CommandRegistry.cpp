@@ -463,6 +463,9 @@ void CommandRegistry::SaveRecents() const {
     std::vector<std::string> snap;
     {
         std::lock_guard<std::mutex> lk(mutex_);
+        if (!persistRecents_) {
+            return;
+        }
         snap.assign(recents_.begin(), recents_.end());
     }
     smatchet::config_save::EnqueueConfigJsonKey(kRecentsConfigKey, nlohmann::json(snap));
@@ -470,7 +473,12 @@ void CommandRegistry::SaveRecents() const {
 
 void CommandRegistry::LoadRecents() {
     try {
-        const nlohmann::json config = ConfigManager::LoadMergedConfigJson();
+        bool configUnreadable = false;
+        const nlohmann::json config = ConfigManager::LoadMergedConfigJson(&configUnreadable);
+        {
+            std::lock_guard<std::mutex> lk(mutex_);
+            persistRecents_ = !configUnreadable;
+        }
         const auto it = config.is_object() ? config.find(kRecentsConfigKey) : config.end();
         const nlohmann::json names = it != config.end() ? *it : ReadLegacyRecents();
         if (!names.is_array()) {

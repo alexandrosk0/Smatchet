@@ -123,8 +123,8 @@ jobs:
   tsan-appcontroller:
     name: TSan Linux AppController (Clang)
     if: ${{ github.event_name != 'pull_request' }}
-    # Pinned to ubuntu-24.04 like the POSIX core lane in build-and-test.yml: bundled cpr does not
-    # compile on ubuntu-26.04 yet (backlog: infra/2026-11-19-mobile-lanes-ubuntu-26-04-port).
+    # Still pinned to ubuntu-24.04: the packages below name its clang version, and this lane has not
+    # been run on ubuntu-26.04 yet (backlog: infra/2026-12-23-tsan-appcontroller-ubuntu-26-04-port).
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:

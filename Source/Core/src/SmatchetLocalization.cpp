@@ -744,6 +744,13 @@ const TranslationEntry kEntries[] = {
      "Save to rewrite it.",
      u8"Votre fichier de paramètres (%s) n'a pas pu être lu ; les valeurs par défaut sont utilisées. Corrigez le "
      u8"fichier, ou ouvrez les Préférences et enregistrez pour le réécrire."},
+    {"config.unreadable",
+     "Your settings file (%s) could not be opened, so defaults are in use. To protect it, "
+     "changes to settings are not saved in this session. Make sure no other program holds the "
+     "file and that you have access to it, then restart Smatchet.",
+     u8"Votre fichier de paramètres (%s) n'a pas pu être ouvert ; les valeurs par défaut sont utilisées. Pour le "
+     u8"protéger, les modifications des paramètres ne sont pas enregistrées pendant cette session. Vérifiez "
+     u8"qu'aucun autre programme n'utilise le fichier et que vous y avez accès, puis redémarrez Smatchet."},
     {"config.write_failed",
      "Some settings could not be saved to disk (see the log). If this persists, check free disk space and that the "
      "settings files are not locked.",

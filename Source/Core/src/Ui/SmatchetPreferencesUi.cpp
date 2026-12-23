@@ -616,8 +616,9 @@ int DrawTrackerBackendSelection(UiDrawSession& d) {
                                    "Disables tracker-changing actions such as field edits, issue creation, "
                                    "comments, worklogs, and offline write replay. Enabled by default on first "
                                    "launch before setup.");
-        // The section's hint says Save & Sync applies it, which is not true of this one row (#2849).
-        if (d.prefsReadOnlyToggled) {
+        // The section's hint says Save & Sync applies it, which is not true of this one row (#2849). Nothing is
+        // saved over a config file that could not be read (#2646).
+        if (d.prefsReadOnlyToggled && !d.cfg.FromUnreadableFile) {
             ImGui::SameLine();
             ImGui::TextDisabled("%s", SmatchetLocalization::T("prefs.tracker.read_only.autosaved",
                                                               "Saved automatically, no Save & Sync needed."));
