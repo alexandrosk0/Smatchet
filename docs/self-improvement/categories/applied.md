@@ -285,6 +285,95 @@ Resolve `AGENT_LAYER_ROOT` the way the other host wrappers do, through `scripts/
 
 Doing this also lets the `_*.md` fix in [`2026-11-25-plan-proof-gate-reads-plans-dir-meta-files-as-plans.md`](applied.md) land in one place.
 
+# Bucket E cannot draw a GitHub or Linear grid pane
+
+- **Category**: test
+- **Priority**: P3
+- **Date**: 2026-12-05
+- **Status**: applied (2026-12-22)
+
+## What happened
+
+Input UX Wave 3 S3 (`docs/plans/input-ux-w3-filter-without-jql.md`) planned a bucket-E case: an `OR` typed in a GitHub pane's search box shows the "will ignore part of the query" line before Enter. The UI-test harness has one deterministic backend, the Jira fixture (`SMATCHET_TEST_JIRA_BACKEND_FIXTURE`, `tests/support/ScriptedTrackerBackendFactory.h`). A pane's `backendKey` follows the app's tracker type (`syncFocusedPaneWithActiveView`), and an unfocused pane's key drives `EnsurePaneContextLive`, so a test cannot make one pane a GitHub pane without switching the whole app's tracker. The decision behind the line, `GridSearchQueryProblem` (`Source/Core/include/Ui/GridSearchBoxPure.h`), is covered in bucket A for GitHub, Linear, Plane and Jira; the line widget is covered in bucket E on a Jira pane. What no test covers is the wiring that passes a GitHub or Linear pane's backend key to it. S6's planned bucket-E case "two panes on different trackers" needs the same thing. So do the #2489 status-picker cases in [`2026-12-11-status-picker-split-has-no-two-tracker-bucket-e-case.md`](applied.md).
+
+## Concrete next action
+
+Let the UI-test boot add a second, non-Jira credentialed backend in the fixture (the factory already returns a bare `FakeTrackerClient(<kind>)` for any other kind), so the "+" pane menu offers a GitHub pane, and add the S3 case to `tests/ui/grid_search_apply.test.cpp` on that pane.
+
+Applied 2026-12-22. No boot change was needed: a tab added for another tracker (`pane.new {"backend":"GitHub"}`) gets the bare fake client. `tests/ui/two_tracker_panes.h` opens such a tab, gives its client a field catalog and closes it again. A new tab can take a closed tab's id and its rows (issue #2733), so the helper first retires every closed tab's context. The GitHub cases the plan left out are `GridSearch/GitHubPane_NamesTheClausesItIgnores` (fails when the box is given a fixed Jira backend), `GridSearch/GitHubPane_EnterAppliesAndEmptyBoxListsIt` and `GridFacetChips/GitHubPane_IsClosedIsAStatusChip`. Still bucket A only: the Linear and Plane cases and GitHub's single-select label picker (`tests/Core/GridFacetChipsPure.test.cpp`), whose decisions are pure functions of the backend.
+
+# No bucket-E case covers the status pickers in a split over two trackers
+
+- **Category**: test
+- **Priority**: P3
+- **Date**: 2026-12-11
+- **Observed on**: PR #2690 (Issue #2489). The code-review LOW finding was "the routing is tested only at the service level".
+- **Blocked by**: [`2026-12-05-bucket-e-has-no-github-or-linear-grid-pane.md`](applied.md)
+- **Status**: applied (2026-12-22)
+
+## What happened
+
+#2489 changed both status pickers so they ask the tracker of the row's own pane, not the focused pane's tracker:
+
+- the bulk "Set Status for N rows..." picker: `RefreshStatusPick` in `Source/Core/src/Ui/SmatchetBulkFieldEditPopup.cpp` latches `LatchPendingActionTargetForPane(req.PaneId)` once per pass;
+- the single-cell status combo: `RenderSingleSelectEditor` in `Source/Core/src/TicketFieldEditor.cpp` latches `LatchDrawingPaneTarget`.
+
+Bucket A covers the service's routing in `tests/Core/IssueTransitionsCacheService.test.cpp`:
+
+- the other pane's tracker is asked, and the focused one is not;
+- a retired pane starts no fetch;
+- a remembered workflow loads only under its own key.
+
+Bucket A does not reach the two UI call sites. If either one latched focus again, the suite would still pass.
+
+A bucket-E case needs two panes on two different trackers. The harness cannot build that yet:
+
+- It has one deterministic backend, the Jira fixture. `ScriptedTrackerBackendFactory` returns a bare `FakeTrackerClient(<kind>)` for any other kind, and that client has transitions off.
+- A pane's `backendKey` follows the app's tracker type, so a test cannot make one pane a GitHub pane on its own. The blocking entry above tracks this.
+
+There is a second difficulty. A real click on the other pane moves ImGui focus, and `pane.focus` calls `FocusWindow`, which closes the bulk modal. So the case has to get "rows in pane A, focus on pane B" in some way other than a click.
+
+## Concrete next action
+
+Once the blocking entry gives bucket E a credentialed non-Jira pane (e.g. `pane.new {"backend":"GitHub"}` against the fixture boot), add two cases to `tests/ui/bulk_field_edit.test.cpp`, reusing its `Setup` / `SelectRows` / `OpenBulkPopup` helpers and the fixture's `env.Fake`.
+
+1. **Bulk picker.** Primary pane on the Jira fixture, with transitions scripted for three rows as in `Status_OffersOnlyMovesEveryRowAllows`. A second pane on the bare GitHub `FakeTrackerClient` (no transitions). Open the status picker on the primary pane's rows, then make the GitHub pane the focused context without an ImGui `FocusWindow`; a small `AppController` test seam may be needed. Assert two things:
+   - `env.Fake->FetchIssueTransitionsCalls()` reaches 3;
+   - `StatusCache.Applicable && From == Live`.
+
+   Before #2489 the focused GitHub tracker answered "not applicable", so the picker fell back to the catalog list and no fetch ran.
+2. **Single-cell combo.** The same two panes. Open the status combo in a primary-pane cell while the GitHub pane holds focus, and assert that the Jira fixture received the fetch for that row.
+
+Both cases must fail on a build that latches the focused pane at either call site. Check this once by reverting the call-site latch locally before landing.
+
+Applied 2026-12-22. `tests/ui/bulk_field_edit.test.cpp` has both cases: `Status_AsksTheRowsTrackerWhileAnotherPaneIsFocused` (bulk picker) and `StatusCombo_AsksTheRowsTrackerWhileAnotherPaneIsFocused` (cell combo). Both failed on a build in which each call site latched the focused pane. No `AppController` seam was needed: the test holds `g_ui.focusedPaneId` on the GitHub pane while the popup is open.
+
+- 2026-11-23 · orchestrator · [test] · P2 — No bucket-E test drives the grid's catalog read-only cue and its Retry button
+  Details: When a grid pane's columns resolve no field in its catalog, `NoteAndCueCatalogReadOnly` (`Source/Core/src/Ui/SmatchetActiveProjectGridUi.cpp`) draws a cue above the table, with a tooltip. It offers Retry (`DrawCatalogCueRetry`) for the Unavailable cue, and for NotLoaded once the pane has a stored catalog request (`PaneCatalogFetchStatus::CanRetry`: a cold-start pane whose catalog fetch never ran has none, so it shows no Retry), and logs each cue change from `LogCatalogCueChange`. Those log lines start `Grid pane='<id>' cells are read-only for a catalog reason:`, followed by `field catalog still not available (` for a repeat of the same failure and `cells are editable again.` when the pane recovers. The cue decision (`ChooseGridCatalogCue`), the coverage helpers and the controller status (`GetPaneCatalogFetchStatus`, `IsGridCatalogFetchForPane`) have doctest coverage. Nothing covers the drawn part:
+  - the cue text and tooltip appear over a drawn table and never over the welcome, loading or error states;
+  - Retry appears only when the fetch can run again, and clicking it calls `RetryPaneFieldCatalog`;
+  - Retry moves to its own line in a narrow pane instead of being clipped;
+  - one log line is written per cue change.
+  So the test plan of alexandrosk0/Smatchet#2481 keeps two manual checks: a visual sign-off and a Windows app run that looks for those log lines.
+  Concrete next action: Add a bucket-E test under `tests/ui/`, registered in `tests/ui/ui_tests_registry.cpp` and `tests/ui/CMakeLists.txt`. It drives one grid pane, through the scenario seam the other `tests/ui/*` grid tests use, into each blocked state in turn: fetch running (Loading), fetch parked for the backend (AwaitingBackend), no catalog and no fetch (NotLoaded), then a failed fetch (Unavailable). In each state it asserts:
+  - the cue's text item is drawn above the table, and its tooltip opens on hover;
+  - `Retry` is present for Unavailable and for NotLoaded with a stored catalog request, absent for Loading, AwaitingBackend and a NotLoaded pane with no stored request, and clicking it starts the pane's catalog fetch;
+  - at a narrow pane width, `Retry`'s rect lies inside the window's content region;
+  - the captured log gains exactly one `Grid pane='<id>' cells are read-only for a catalog reason:` line per state change.
+  Once the test lands, drop the manual items from the test plan of the next change to the cue.
+  Status: applied (2026-12-22)
+  Last-reviewed: 2026-11-23
+
+  Applied 2026-12-22. `GridPanes/CatalogCueSaysWhyAndRetryRecovers` in `tests/ui/grid_pane_windows.test.cpp` drives a GitHub pane beside a healthy Jira pane through Unavailable, AwaitingBackend and None, and the Jira pane through Unresolved. It checks the tooltip, where Retry sits in a wide and in a narrow pane, that Retry shows only for Unavailable, that a click fetches again, and one log line per change. Not drawn by a test: Loading (the fake answers at once) and NotLoaded; both keep their doctest coverage of `ChooseGridCatalogCue`. No case checks that the cue stays away from the welcome, loading and error states: those replace the table, and the cue is drawn with the table. How the cue looks is still a judgement for a person.
+
+- 2026-06-07 · code-review (via orchestrator) · [test] · P2 — bucket-E coverage missing for multi-grid Slice-3 observable lifecycle (PR #975)
+  Details: PR #975 (multi-grid Slice 3 — N concurrent live contexts, per-context catalog, visibility lifecycle) ships with bucket-A unit coverage only. The two user-observable lifecycle behaviours have no headless ImGui-Test-Engine coverage: (1) a non-focused but VISIBLE pane goes live and receives ticket updates (`EnsurePaneLiveSyncStarted` one-shot kick + `TickAllContexts` streaming apply); (2) a hidden pane's context is retired after the grace window and a reshow regenerates a fresh context (fresh initial-sync kick, catalog starts empty). Regressions in either would be silent — nothing red-flags a pane that stops syncing or a retired context that never regenerates.
+  Concrete next action: use the `test-authoring` skill — two `tests/ui/*.test.cpp` bucket-E cases on the deterministic fake-tracker fixture: (a) open two panes, focus one, script a fetch for the non-focused visible pane, assert its grid rows update; (b) hide a pane past `kHiddenContextGrace` (or inject a short grace), assert context retirement (husk), reshow, assert a fresh context syncs from scratch. Cite PR #975.
+  Update 2026-07-12 (bucket-E authored locally): case (a) is covered — `tests/ui/grid_pane_windows.test.cpp` gains `NonFocusedVisiblePaneReceivesTickets`: boots the fixture, opens a 2nd pane via `+##PaneAdd`, refocuses the primary so pane 2 is non-focused-but-VISIBLE, and asserts `g_ui.gridPanes[1].ticketsSnapshot` fills from pane 2's OWN live context (the Slice-3 `EnsurePaneLiveSyncStarted` / `TickAllContexts` per-context sync — a regression that stopped a visible pane syncing is now caught). The shared boot preamble was extracted into a `BootSyncPrimaryLive` helper (both cases share it, no dup) which also suppresses the first-run `##WhisperSetupBanner` (`cfg.WhisperSetupCompleted = true`) that otherwise swallows the `+##PaneAdd` click on a clean profile — hardening the existing case too. Verified locally: `ui_test.run --name=GridPanes --spawn` → 2/2. RESIDUAL: case (b) — hide past `kHiddenContextGrace` → context retirement (husk) → reshow → fresh-context resync — needs grace-window timing injection and stays uncovered.
+  Status: applied (2026-12-22)
+  Last-reviewed: 2026-06-07
+  Applied 2026-12-22. Case (b) is `GridPanes/HiddenPaneRetiresAndComesBackFresh` in `tests/ui/grid_pane_windows.test.cpp`: a pane hidden behind another tab loses its live context after the grace window, and showing it again starts a fresh context that syncs from scratch. `SetHiddenPaneGraceForTest` (`Source/Core/include/GridPaneEvictionPolicy.h`) shortens the 30 s window. The case failed on a build whose retirement pass never retired.
+
 # Whisper model download checks consent against the disk copy of the config
 
 - **Category**: debt
@@ -508,94 +597,6 @@ Pick the next PR from the groups above. Delete each bullet as its PR lands, and 
 Status: applied (flipped at archival)
 Last-reviewed: 2026-12-17
 
-# Bucket E cannot draw a GitHub or Linear grid pane
-
-- **Category**: test
-- **Priority**: P3
-- **Date**: 2026-12-05
-- **Status**: applied (2026-12-22)
-
-## What happened
-
-Input UX Wave 3 S3 (`docs/plans/input-ux-w3-filter-without-jql.md`) planned a bucket-E case: an `OR` typed in a GitHub pane's search box shows the "will ignore part of the query" line before Enter. The UI-test harness has one deterministic backend, the Jira fixture (`SMATCHET_TEST_JIRA_BACKEND_FIXTURE`, `tests/support/ScriptedTrackerBackendFactory.h`). A pane's `backendKey` follows the app's tracker type (`syncFocusedPaneWithActiveView`), and an unfocused pane's key drives `EnsurePaneContextLive`, so a test cannot make one pane a GitHub pane without switching the whole app's tracker. The decision behind the line, `GridSearchQueryProblem` (`Source/Core/include/Ui/GridSearchBoxPure.h`), is covered in bucket A for GitHub, Linear, Plane and Jira; the line widget is covered in bucket E on a Jira pane. What no test covers is the wiring that passes a GitHub or Linear pane's backend key to it. S6's planned bucket-E case "two panes on different trackers" needs the same thing. So do the #2489 status-picker cases in [`2026-12-11-status-picker-split-has-no-two-tracker-bucket-e-case.md`](applied.md).
-
-## Concrete next action
-
-Let the UI-test boot add a second, non-Jira credentialed backend in the fixture (the factory already returns a bare `FakeTrackerClient(<kind>)` for any other kind), so the "+" pane menu offers a GitHub pane, and add the S3 case to `tests/ui/grid_search_apply.test.cpp` on that pane.
-
-Applied 2026-12-22. No boot change was needed: a tab added for another tracker (`pane.new {"backend":"GitHub"}`) gets the bare fake client. `tests/ui/two_tracker_panes.h` opens such a tab, gives its client a field catalog and closes it again. A new tab can take a closed tab's id and its rows (issue #2733), so the helper first retires every closed tab's context. The GitHub cases the plan left out are `GridSearch/GitHubPane_NamesTheClausesItIgnores` (fails when the box is given a fixed Jira backend), `GridSearch/GitHubPane_EnterAppliesAndEmptyBoxListsIt` and `GridFacetChips/GitHubPane_IsClosedIsAStatusChip`. Still bucket A only: the Linear and Plane cases and GitHub's single-select label picker (`tests/Core/GridFacetChipsPure.test.cpp`), whose decisions are pure functions of the backend.
-
-# No bucket-E case covers the status pickers in a split over two trackers
-
-- **Category**: test
-- **Priority**: P3
-- **Date**: 2026-12-11
-- **Observed on**: PR #2690 (Issue #2489). The code-review LOW finding was "the routing is tested only at the service level".
-- **Blocked by**: [`2026-12-05-bucket-e-has-no-github-or-linear-grid-pane.md`](applied.md)
-- **Status**: applied (2026-12-22)
-
-## What happened
-
-#2489 changed both status pickers so they ask the tracker of the row's own pane, not the focused pane's tracker:
-
-- the bulk "Set Status for N rows..." picker: `RefreshStatusPick` in `Source/Core/src/Ui/SmatchetBulkFieldEditPopup.cpp` latches `LatchPendingActionTargetForPane(req.PaneId)` once per pass;
-- the single-cell status combo: `RenderSingleSelectEditor` in `Source/Core/src/TicketFieldEditor.cpp` latches `LatchDrawingPaneTarget`.
-
-Bucket A covers the service's routing in `tests/Core/IssueTransitionsCacheService.test.cpp`:
-
-- the other pane's tracker is asked, and the focused one is not;
-- a retired pane starts no fetch;
-- a remembered workflow loads only under its own key.
-
-Bucket A does not reach the two UI call sites. If either one latched focus again, the suite would still pass.
-
-A bucket-E case needs two panes on two different trackers. The harness cannot build that yet:
-
-- It has one deterministic backend, the Jira fixture. `ScriptedTrackerBackendFactory` returns a bare `FakeTrackerClient(<kind>)` for any other kind, and that client has transitions off.
-- A pane's `backendKey` follows the app's tracker type, so a test cannot make one pane a GitHub pane on its own. The blocking entry above tracks this.
-
-There is a second difficulty. A real click on the other pane moves ImGui focus, and `pane.focus` calls `FocusWindow`, which closes the bulk modal. So the case has to get "rows in pane A, focus on pane B" in some way other than a click.
-
-## Concrete next action
-
-Once the blocking entry gives bucket E a credentialed non-Jira pane (e.g. `pane.new {"backend":"GitHub"}` against the fixture boot), add two cases to `tests/ui/bulk_field_edit.test.cpp`, reusing its `Setup` / `SelectRows` / `OpenBulkPopup` helpers and the fixture's `env.Fake`.
-
-1. **Bulk picker.** Primary pane on the Jira fixture, with transitions scripted for three rows as in `Status_OffersOnlyMovesEveryRowAllows`. A second pane on the bare GitHub `FakeTrackerClient` (no transitions). Open the status picker on the primary pane's rows, then make the GitHub pane the focused context without an ImGui `FocusWindow`; a small `AppController` test seam may be needed. Assert two things:
-   - `env.Fake->FetchIssueTransitionsCalls()` reaches 3;
-   - `StatusCache.Applicable && From == Live`.
-
-   Before #2489 the focused GitHub tracker answered "not applicable", so the picker fell back to the catalog list and no fetch ran.
-2. **Single-cell combo.** The same two panes. Open the status combo in a primary-pane cell while the GitHub pane holds focus, and assert that the Jira fixture received the fetch for that row.
-
-Both cases must fail on a build that latches the focused pane at either call site. Check this once by reverting the call-site latch locally before landing.
-
-Applied 2026-12-22. `tests/ui/bulk_field_edit.test.cpp` has both cases: `Status_AsksTheRowsTrackerWhileAnotherPaneIsFocused` (bulk picker) and `StatusCombo_AsksTheRowsTrackerWhileAnotherPaneIsFocused` (cell combo). Both failed on a build in which each call site latched the focused pane. No `AppController` seam was needed: the test holds `g_ui.focusedPaneId` on the GitHub pane while the popup is open.
-
-- 2026-11-23 · orchestrator · [test] · P2 — No bucket-E test drives the grid's catalog read-only cue and its Retry button
-  Details: When a grid pane's columns resolve no field in its catalog, `NoteAndCueCatalogReadOnly` (`Source/Core/src/Ui/SmatchetActiveProjectGridUi.cpp`) draws a cue above the table, with a tooltip. It offers Retry (`DrawCatalogCueRetry`) for the Unavailable cue, and for NotLoaded once the pane has a stored catalog request (`PaneCatalogFetchStatus::CanRetry`: a cold-start pane whose catalog fetch never ran has none, so it shows no Retry), and logs each cue change from `LogCatalogCueChange`. Those log lines start `Grid pane='<id>' cells are read-only for a catalog reason:`, followed by `field catalog still not available (` for a repeat of the same failure and `cells are editable again.` when the pane recovers. The cue decision (`ChooseGridCatalogCue`), the coverage helpers and the controller status (`GetPaneCatalogFetchStatus`, `IsGridCatalogFetchForPane`) have doctest coverage. Nothing covers the drawn part:
-  - the cue text and tooltip appear over a drawn table and never over the welcome, loading or error states;
-  - Retry appears only when the fetch can run again, and clicking it calls `RetryPaneFieldCatalog`;
-  - Retry moves to its own line in a narrow pane instead of being clipped;
-  - one log line is written per cue change.
-  So the test plan of alexandrosk0/Smatchet#2481 keeps two manual checks: a visual sign-off and a Windows app run that looks for those log lines.
-  Concrete next action: Add a bucket-E test under `tests/ui/`, registered in `tests/ui/ui_tests_registry.cpp` and `tests/ui/CMakeLists.txt`. It drives one grid pane, through the scenario seam the other `tests/ui/*` grid tests use, into each blocked state in turn: fetch running (Loading), fetch parked for the backend (AwaitingBackend), no catalog and no fetch (NotLoaded), then a failed fetch (Unavailable). In each state it asserts:
-  - the cue's text item is drawn above the table, and its tooltip opens on hover;
-  - `Retry` is present for Unavailable and for NotLoaded with a stored catalog request, absent for Loading, AwaitingBackend and a NotLoaded pane with no stored request, and clicking it starts the pane's catalog fetch;
-  - at a narrow pane width, `Retry`'s rect lies inside the window's content region;
-  - the captured log gains exactly one `Grid pane='<id>' cells are read-only for a catalog reason:` line per state change.
-  Once the test lands, drop the manual items from the test plan of the next change to the cue.
-  Status: applied (2026-12-22)
-  Last-reviewed: 2026-11-23
-
-  Applied 2026-12-22. `GridPanes/CatalogCueSaysWhyAndRetryRecovers` in `tests/ui/grid_pane_windows.test.cpp` drives a GitHub pane beside a healthy Jira pane through Unavailable, AwaitingBackend and None, and the Jira pane through Unresolved. It checks the tooltip, where Retry sits in a wide and in a narrow pane, that Retry shows only for Unavailable, that a click fetches again, and one log line per change. Not drawn by a test: Loading (the fake answers at once) and NotLoaded; both keep their doctest coverage of `ChooseGridCatalogCue`. No case checks that the cue stays away from the welcome, loading and error states: those replace the table, and the cue is drawn with the table. How the cue looks is still a judgement for a person.
-
-- 2026-06-07 · code-review (via orchestrator) · [test] · P2 — bucket-E coverage missing for multi-grid Slice-3 observable lifecycle (PR #975)
-  Details: PR #975 (multi-grid Slice 3 — N concurrent live contexts, per-context catalog, visibility lifecycle) ships with bucket-A unit coverage only. The two user-observable lifecycle behaviours have no headless ImGui-Test-Engine coverage: (1) a non-focused but VISIBLE pane goes live and receives ticket updates (`EnsurePaneLiveSyncStarted` one-shot kick + `TickAllContexts` streaming apply); (2) a hidden pane's context is retired after the grace window and a reshow regenerates a fresh context (fresh initial-sync kick, catalog starts empty). Regressions in either would be silent — nothing red-flags a pane that stops syncing or a retired context that never regenerates.
-  Concrete next action: use the `test-authoring` skill — two `tests/ui/*.test.cpp` bucket-E cases on the deterministic fake-tracker fixture: (a) open two panes, focus one, script a fetch for the non-focused visible pane, assert its grid rows update; (b) hide a pane past `kHiddenContextGrace` (or inject a short grace), assert context retirement (husk), reshow, assert a fresh context syncs from scratch. Cite PR #975.
-  Update 2026-07-12 (bucket-E authored locally): case (a) is covered — `tests/ui/grid_pane_windows.test.cpp` gains `NonFocusedVisiblePaneReceivesTickets`: boots the fixture, opens a 2nd pane via `+##PaneAdd`, refocuses the primary so pane 2 is non-focused-but-VISIBLE, and asserts `g_ui.gridPanes[1].ticketsSnapshot` fills from pane 2's OWN live context (the Slice-3 `EnsurePaneLiveSyncStarted` / `TickAllContexts` per-context sync — a regression that stopped a visible pane syncing is now caught). The shared boot preamble was extracted into a `BootSyncPrimaryLive` helper (both cases share it, no dup) which also suppresses the first-run `##WhisperSetupBanner` (`cfg.WhisperSetupCompleted = true`) that otherwise swallows the `+##PaneAdd` click on a clean profile — hardening the existing case too. Verified locally: `ui_test.run --name=GridPanes --spawn` → 2/2. RESIDUAL: case (b) — hide past `kHiddenContextGrace` → context retirement (husk) → reshow → fresh-context resync — needs grace-window timing injection and stays uncovered.
-  Status: applied (2026-12-22)
-  Last-reviewed: 2026-06-07
-  Applied 2026-12-22. Case (b) is `GridPanes/HiddenPaneRetiresAndComesBackFresh` in `tests/ui/grid_pane_windows.test.cpp`: a pane hidden behind another tab loses its live context after the grace window, and showing it again starts a fresh context that syncs from scratch. `SetHiddenPaneGraceForTest` (`Source/Core/include/GridPaneEvictionPolicy.h`) shortens the 30 s window. The case failed on a build whose retirement pass never retired.
 - 2026-11-28 · cache-hardening · [debt] · P2 — An `ambiguous` pending comment is checked against the tracker BEFORE it is claimed, so a failed check by one Smatchet can undo another's live claim
 
 Details:
