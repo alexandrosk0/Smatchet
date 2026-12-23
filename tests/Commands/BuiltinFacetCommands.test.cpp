@@ -2157,6 +2157,52 @@ TEST_CASE("config.set logs a warning naming who turned the MCP LAN bind or run_l
     Logger::Instance().Clear();
 }
 
+TEST_CASE("config.set of the tracker site or type from automation") {
+    smatchet_tests::TestEnvGuard env;
+    LiveConfigRig rig;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterConfigCommands(reg, rig.Live());
+    struct SiteKey {
+        std::string Cmd;
+        std::string Json;
+        std::string Value;
+    };
+    const std::vector<SiteKey> keys = {{"domain", "domain", "new.example.com"},
+                                       {"planeUrl", "plane_url", "https://plane.example.com"},
+                                       {"trackerType", "tracker_type", "Plane"}};
+    for (const SiteKey& key : keys) {
+        CAPTURE(key.Cmd);
+        for (const CommandSource source : {CommandSource::Cli, CommandSource::Mcp, CommandSource::Lua}) {
+            CommandContext ctx = AutomationCtx();
+            ctx.Source = source;
+            CHECK(reg.Dispatch("config.set", {{"key", key.Cmd}, {"value", key.Value}}, ctx).Ok);
+            CHECK(FileValue(key.Json) == key.Value);
+        }
+    }
+}
+
+TEST_CASE("the stored token at the next start after config.set changed the site") {
+    smatchet_tests::TestEnvGuard env;
+    ConfigManager::Update([](TrackerConfig& cfg) {
+        cfg.Domain = "old.atlassian.net";
+        cfg.ApiToken = "jira-token";
+        cfg.PlaneUrl = "https://api.plane.so";
+        cfg.PlaneApiKey = "plane-key";
+    });
+    LiveConfigRig rig;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterConfigCommands(reg, rig.Live());
+    const CommandContext confirmed = AutomationCtx(/*confirmed*/ true);
+    REQUIRE(reg.Dispatch("config.set", {{"key", "domain"}, {"value", "new.example.com"}}, confirmed).Ok);
+    REQUIRE(reg.Dispatch("config.set", {{"key", "planeUrl"}, {"value", "https://new.example.com"}}, confirmed).Ok);
+
+    const TrackerConfig next = ConfigManager::LoadSaved(); // what the next start loads
+    CHECK(next.Domain == "new.example.com");
+    CHECK(next.ApiToken == "jira-token");
+    CHECK(next.PlaneUrl == "https://new.example.com");
+    CHECK(next.PlaneApiKey == "plane-key");
+}
+
 TEST_CASE("a pending restart key keeps its running value when the save that would settle it fails") {
     smatchet_tests::TestEnvGuard env;
     LiveConfigRig rig;

@@ -58,6 +58,27 @@ struct BuiltinsFixture {
     }
 };
 
+// Dispatch from a worker, as MCP does, while this thread acts as the UI thread and drains what the handler posts.
+CommandResult DispatchFromWorker(BuiltinsFixture& fx, const std::string& name, const nlohmann::json& args,
+                                 const CommandContext& ctx) {
+    std::atomic<bool> done{false};
+    CommandResult result = CommandResult::Failure(ErrorCode::HandlerError, "not run");
+    std::thread worker([&] {
+        result = fx.Reg.Dispatch(name, args, ctx);
+        done.store(true);
+    });
+    for (int i = 0; i < 5000 && !done.load(); ++i) {
+        fx.App.mainThreadDispatcher.Drain();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    if (!done.load()) { // break the promise the worker waits on, so the join cannot hang
+        fx.App.mainThreadDispatcher.BeginShutdown();
+        fx.App.mainThreadDispatcher.Drain();
+    }
+    worker.join();
+    return result;
+}
+
 const ParamSpec* FirstRequired(const Command& c) {
     for (const ParamSpec& p : c.Params) {
         if (p.Required) {
@@ -447,4 +468,21 @@ TEST_CASE("builtins — debug.lua_eval runs on the UI thread, never on the dispa
     // The body itself ran on the UI thread: a Lua build evaluates the snippet, a Lua-less
     // build reports the feature as absent — never a dispatch-shutdown error.
     CHECK((result.Ok || result.Error.Message.find("Lua") != std::string::npos));
+}
+
+TEST_CASE("builtins — a confirmed debug Lua command reaches its handler from every source") {
+    BuiltinsFixture fx;
+    for (const char* name : {"debug.lua_eval", "debug.lua_log_test"}) {
+        CAPTURE(name);
+        for (const CommandSource source : {CommandSource::Cli, CommandSource::Palette, CommandSource::Mcp,
+                                           CommandSource::Lua, CommandSource::Unreal, CommandSource::Internal}) {
+            CommandContext ctx = fx.Ctx;
+            ctx.Source = source;
+            ctx.ConfirmedDestructive = true;
+            CAPTURE(smatchet::cmd::CommandSourceString(source));
+            const CommandResult r = DispatchFromWorker(fx, name, nlohmann::json{{"code", "return 1"}}, ctx);
+            // A Lua build runs the snippet; a Lua-less build answers from the handler's own #else branch.
+            CHECK((r.Ok || r.Error.Message == "Lua automation is not enabled in this build."));
+        }
+    }
 }
