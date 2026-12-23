@@ -254,6 +254,28 @@ void SaveScalarFields(nlohmann::json& j, const TrackerConfig& config);
 void LoadScalarFields(const nlohmann::json& j, TrackerConfig& cfg);
 void SaveSecretsAndPurgeLegacy(nlohmann::json& j, const TrackerConfig& config);
 void LoadSecretFields(const nlohmann::json& j, TrackerConfig& cfg, SecretMigrationFlags& migrate);
+
+// A stored tracker token belongs to the site it was saved for, recorded beside it (`token_site`,
+// `plane_api_key_site`). When `domain` or `plane_url` changes without the token being saved with it (config.set, an
+// edited file), the token is not used until the user enters it again. An extra Jira site (`jira_backends`) with its own
+// token is not covered; one that inherits the first site's token goes without it too. Nor is a site given by
+// SMATCHET_TRACKER_BASE_URL covered.
+//
+// The part of a tracker URL that decides where and how a request goes: scheme and authority. `defaultScheme` is the one
+// the tracker's client uses for a URL without a scheme: NormalizeBaseUrl adds "https://" for Jira, while the Plane
+// client passes such a URL on and libcurl reads it as "http://".
+// Everything up to the first '/' counts (port, user info, any odd character), so two URLs that could reach different
+// hosts never compare equal; a harmless difference in spelling only costs entering the token again.
+std::string SecretSiteOf(const std::string& url, const char* defaultScheme = "https://");
+// Empties each loaded token whose recorded site is not the loaded one, and flags it withheld. A token without a
+// record (saved by an older version) is left alone.
+void WithholdSecretsOfOtherSites(const nlohmann::json& j, TrackerConfig& cfg);
+// Call after the environment and CLI overrides are applied: a token is no longer withheld when the environment supplies
+// it, or supplies the site it goes to. `log`: warn about each one still withheld.
+void SettleWithheldSecrets(const nlohmann::json& j, TrackerConfig& cfg, bool log);
+// Call before `urlKey` is overwritten in `j`: records the present site for a stored token that has no record yet.
+void RecordSecretSiteBeforeChange(nlohmann::json& j, const std::string& urlKey);
+
 void LoadJiraBackendExtras(const nlohmann::json& j, TrackerConfig& cfg, SecretMigrationFlags& migrate);
 void SaveJiraBackendExtras(nlohmann::json& j, const TrackerConfig& config);
 

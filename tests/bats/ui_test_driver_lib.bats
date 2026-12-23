@@ -631,6 +631,28 @@ STUB
     [ "$(grep -rlF '"SKIP: ' tests/ui | wc -l)" -ge 20 ]
 }
 
+@test "test-lua-error-log.sh turns Lua over MCP on in a throwaway profile only" {
+    PYTHON="$(_py)" || skip "no working python"
+    export PYTHON
+    cat > "$FIX/stub" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$SMATCHET_USER_DATA" >> "$STUB_OUT.home"
+cat "$SMATCHET_USER_DATA/smatchet_config.json" >> "$STUB_OUT.config"
+printf '%s\n' '{"ok":true,"data":{}}'
+EOF
+    chmod +x "$FIX/stub"
+    cd "$REPO_ROOT"
+    mkdir "$FIX/own"
+    SMATCHET_USER_DATA="$FIX/own" STUB_OUT="$FIX/seen" SMATCHET_EXE="$FIX/stub" SMATCHET_TEST_PORT=0 \
+        bash scripts/dev/test-lua-error-log.sh > "$FIX/out" 2>&1 || true # the stub's empty data fails the assertions
+    cat "$FIX/out"
+    grep -q '"mcp_allow_lua_execution": true' "$FIX/seen.config"
+    run grep -qxF "$FIX/own" "$FIX/seen.home"
+    [ "$status" -eq 1 ]
+    [ -z "$(ls -A "$FIX/own")" ]
+    [ ! -e "$(head -1 "$FIX/seen.home")" ]
+}
+
 @test "every bucket-E driver runs green against a passing stub and leaves no throwaway profile behind" {
     PYTHON="$(_py)" || skip "no working python"
     export PYTHON

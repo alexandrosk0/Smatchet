@@ -351,6 +351,7 @@ static void RegisterDebugLuaLogTestCommand(CommandRegistry& reg, IAppDebug& app,
         });
     c.Destructive = true;
     c.Idempotent = false;
+    c.EvaluatesLua = true; // refused over MCP unless mcpAllowLuaExecution is on
     c.Params = {PString("code", "Lua code to evaluate (snippet form, sandboxed).", true)};
     c.DeveloperOnly = true;
     reg.Register(std::move(c));
@@ -383,6 +384,7 @@ static void RegisterDebugLuaEvalCommand(CommandRegistry& reg, IAppDebug& app, IM
                     });
     c.Destructive = true;
     c.Idempotent = false;
+    c.EvaluatesLua = true; // refused over MCP unless mcpAllowLuaExecution is on
     c.Params = {PString("code", "Lua code to evaluate.", true)};
     c.DeveloperOnly = true;
     reg.Register(std::move(c));

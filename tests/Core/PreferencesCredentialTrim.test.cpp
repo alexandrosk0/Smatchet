@@ -177,3 +177,24 @@ TEST_CASE("JiraDomainTextDiffers — repairing a saved value the client cannot u
     CHECK(JiraDomainTextDiffers("https://acme.atlassian.net/jira/software/projects/ABC", "acme.atlassian.net"));
     CHECK(JiraDomainTextDiffers(" acme.atlassian.net", "acme.atlassian.net"));
 }
+
+TEST_CASE("ForgetWithheldTokensReplaced — only an entered token ends the withheld state of its own field") {
+    using SmatchetPreferencesUiDetail::ForgetWithheldTokensReplaced;
+    TrackerConfig cfg;
+    cfg.ApiTokenWithheld = true;
+    cfg.PlaneApiKeyWithheld = true;
+    ForgetWithheldTokensReplaced(cfg); // both fields empty
+    CHECK(cfg.ApiTokenWithheld);
+    CHECK(cfg.PlaneApiKeyWithheld);
+
+    cfg.ApiToken = "new";
+    ForgetWithheldTokensReplaced(cfg);
+    CHECK_FALSE(cfg.ApiTokenWithheld);
+    CHECK(cfg.PlaneApiKeyWithheld);
+
+    cfg.ApiToken.clear(); // removed again: it stays removed
+    cfg.PlaneApiKey = "new";
+    ForgetWithheldTokensReplaced(cfg);
+    CHECK_FALSE(cfg.ApiTokenWithheld);
+    CHECK_FALSE(cfg.PlaneApiKeyWithheld);
+}

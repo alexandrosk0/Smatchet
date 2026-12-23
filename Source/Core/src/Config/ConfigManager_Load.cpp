@@ -1377,6 +1377,35 @@ nlohmann::json ReadWithRunningValues(bool skipRunningValues, bool& hasSetupConfi
     }
 }
 
+// Every field group of the file, each on its own; see the comment inside.
+void LoadFieldGroups(const nlohmann::json& j, TrackerConfig& cfg, SecretMigrationFlags& migrate) {
+    // Load each field group under its own try/catch so a single type-mismatched key (for
+    // example a string where a number is expected) can drop only that one group, never abort
+    // the secret or list groups that follow. A shared try/catch previously let one bad scalar
+    // skip secret loading, leaving the secrets empty, which a later save then persisted as
+    // empty and permanently wiped the stored tokens.
+    const auto loadGroup = [](const char* group, auto&& fn) {
+        try {
+            fn();
+        } catch (const std::exception& ex) {
+            LOG_ERROR("ConfigManager: Load() parse error in %s: %s", group, ex.what());
+        } catch (...) {
+            LOG_ERROR("ConfigManager: Load() parse error in %s (unknown)", group);
+        }
+    };
+    loadGroup("scalar fields", [&] { LoadScalarFields(j, cfg); });
+    loadGroup("secret fields", [&] { LoadSecretFields(j, cfg, migrate); });
+    // A group of its own: it must run even when the one above stopped half way.
+    loadGroup("secret sites", [&] { smatchet::config_detail::WithholdSecretsOfOtherSites(j, cfg); });
+    loadGroup("enum and clamped fields", [&] { LoadEnumAndClampedFields(j, cfg); });
+#if defined(SMATCHET_WITH_WHISPER)
+    loadGroup("whisper fields", [&] { LoadWhisperFields(j, cfg); });
+#endif
+    loadGroup("list fields", [&] { LoadListFields(j, cfg); });
+    loadGroup("lua consent fields", [&] { LoadLuaConsentFields(j, cfg); });
+    loadGroup("jira backend extras", [&] { LoadJiraBackendExtras(j, cfg, migrate); });
+}
+
 } // namespace
 
 // How long a Load off the UI thread keeps the defaults it returned for an unreadable config file. Callers load per
@@ -1460,29 +1489,7 @@ TrackerConfig LoadImpl(const ConfigManager::CliOverrides& cli, bool forWriteLock
     SecretMigrationFlags migrate;
 
     if (!j.empty()) {
-        // Load each field group under its own try/catch so a single type-mismatched key (for
-        // example a string where a number is expected) can drop only that one group, never abort
-        // the secret or list groups that follow. A shared try/catch previously let one bad scalar
-        // skip secret loading, leaving the secrets empty, which a later save then persisted as
-        // empty and permanently wiped the stored tokens.
-        const auto loadGroup = [](const char* group, auto&& fn) {
-            try {
-                fn();
-            } catch (const std::exception& ex) {
-                LOG_ERROR("ConfigManager: Load() parse error in %s: %s", group, ex.what());
-            } catch (...) {
-                LOG_ERROR("ConfigManager: Load() parse error in %s (unknown)", group);
-            }
-        };
-        loadGroup("scalar fields", [&] { LoadScalarFields(j, cfg); });
-        loadGroup("secret fields", [&] { LoadSecretFields(j, cfg, migrate); });
-        loadGroup("enum and clamped fields", [&] { LoadEnumAndClampedFields(j, cfg); });
-#if defined(SMATCHET_WITH_WHISPER)
-        loadGroup("whisper fields", [&] { LoadWhisperFields(j, cfg); });
-#endif
-        loadGroup("list fields", [&] { LoadListFields(j, cfg); });
-        loadGroup("lua consent fields", [&] { LoadLuaConsentFields(j, cfg); });
-        loadGroup("jira backend extras", [&] { LoadJiraBackendExtras(j, cfg, migrate); });
+        LoadFieldGroups(j, cfg, migrate);
     } else {
         MarkKeybindingMigrationsAppliedForFreshProfile(cfg);
     }
@@ -1529,6 +1536,7 @@ TrackerConfig LoadImpl(const ConfigManager::CliOverrides& cli, bool forWriteLock
 
     // Env-var + CLI overrides (applied post-disk-read), then the final post-override clamps.
     ApplyOverridesAndClamps(cli, cfg);
+    smatchet::config_detail::SettleWithheldSecrets(j, cfg, /*log=*/!forWriteLock);
     // Publish the tunable caps / timeouts so call sites without a config handle (pure helpers,
     // worker threads) read the same values via smatchet::limits::Get().
     smatchet::limits::Set(cfg.Limits);

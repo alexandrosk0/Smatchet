@@ -1112,6 +1112,7 @@ void CopyTrackerCredentialBuffers(const UiDrawSession& d, TrackerConfig& cfg) {
     cfg.LinearWorkspaceUrl = d.linearWorkspaceUrlBuf;
     SmatchetPreferencesUiDetail::TrimTrackerCredentialFields(cfg);
     SmatchetPreferencesUiDetail::NormaliseTrackerSiteFields(cfg);
+    SmatchetPreferencesUiDetail::ForgetWithheldTokensReplaced(cfg);
     if (cfg.GitHubBaseUrl.empty()) {
         cfg.GitHubBaseUrl = "https://api.github.com";
     }

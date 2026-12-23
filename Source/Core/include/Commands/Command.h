@@ -146,6 +146,14 @@ inline bool RequiresExplicitConfirm(CommandSource source, bool destructive, bool
     return !confirmed;
 }
 
+/// True when a command that evaluates Lua passed by the caller must be refused: it came over MCP while the server's
+/// "Allow MCP run_lua" setting is off. The MCP `run_lua` tool obeys the same setting. No other source is affected: the
+/// CLI's own process, the palette and Lua itself are not the surface the setting closes. A CLI command that attaches
+/// to a running instance arrives over MCP and is refused.
+inline bool RefusesLuaOverMcp(CommandSource source, bool evaluatesLua, bool mcpLuaAllowed) {
+    return evaluatesLua && source == CommandSource::Mcp && !mcpLuaAllowed;
+}
+
 struct CommandContext {
     /// Scenario drive path: the runner reads this facet when a scenario command
     /// starts and passes it to the scenario lifecycle hooks. Writers that hold
@@ -163,6 +171,9 @@ struct CommandContext {
     bool DryRun = false;
     /// Spawn-mode async wait ceiling. 0 = no cap. Surfaced as `__timeout_ms` over MCP.
     int TimeoutMs = 0;
+    /// Set by the MCP server from the `mcpAllowLuaExecution` value it runs with; no other source needs it. Off by
+    /// default, so an MCP context that does not say is refused (RefusesLuaOverMcp).
+    bool McpLuaAllowed = false;
     /// False when a successful run must not be listed in the registry's recents: the palette's view switcher
     /// runs view.activate with an id, and a recent "View Activate" row would ask for a raw id (it records
     /// view.switcher instead).
@@ -187,6 +198,7 @@ struct Command {
     /// is the start of its dotted id ("debug."). Every other surface (CLI, MCP, Lua, scenarios, keybindings) is
     /// unaffected.
     bool DeveloperOnly = false;
+    bool EvaluatesLua = false;    ///< runs Lua code given in its arguments; see RefusesLuaOverMcp
 
     /// Back-compat names. e.g. "list_active_tickets" -> "tickets.list_active".
     std::vector<std::string> Aliases;
