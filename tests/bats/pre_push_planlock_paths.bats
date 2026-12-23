@@ -99,3 +99,39 @@ run_hook() {
     [ "$status" -eq 0 ]
     [[ "$output" != *"plan-lock collision"* ]]
 }
+
+# rename_out <from> <to> — <from> exists on origin/develop; the feature branch
+# moves it, unchanged, so git's rename detection pairs the two names.
+rename_out() {
+    git -C "$FIX" checkout -q develop
+    commit_file "$1"
+    git -C "$FIX" update-ref refs/remotes/origin/develop HEAD
+    git -C "$FIX" checkout -q -B feature
+    # Renames on (git's default): the hook must not depend on the reader's config.
+    git -C "$FIX" config diff.renames true
+    ( cd "$FIX" && mkdir -p "$(dirname -- "$2")" && git mv -- "$1" "$2" && git commit -qm move )
+}
+
+@test "a file moved OUT of another branch's locked path pushes (characterization: the old name is not seen)" {
+    lock src-lock "docs/locked/"
+    rename_out docs/locked/a.md docs/free/a.md
+    run run_hook
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"plan-lock collision"* ]]
+}
+
+@test "a file moved INTO another branch's locked path refuses the push" {
+    lock dst-lock "docs/locked/"
+    rename_out docs/free/a.md docs/locked/a.md
+    run run_hook
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"dst-lock"* ]]
+}
+
+@test "a move between two unlocked paths still pushes (no false refusal)" {
+    lock other-lock "docs/locked/"
+    rename_out docs/free/a.md docs/also-free/a.md
+    run run_hook
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"plan-lock collision"* ]]
+}
