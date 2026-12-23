@@ -1195,6 +1195,20 @@ Applied 2026-12-22. Root cause of the open case: the CI desktop is 1024 pixels w
 
 Resolution: applied 2026-11-28 (cache-hardening wave, follow-up PR to #2548). (1) `AppController::SetLocalDataRefreshCounterForTest` counts each grid re-read the cache refresh makes; `AppControllerShutdown.posix` now asserts `0` re-reads after the tail flush runs a stranded `UpdateTicket` save. Mutation-checked: with the `shuttingDown_` early return in `SaveTicketThenRefresh_` disabled the case fails (`1 == 0`). (2) Bucket-E case `OfflineFirst/UsersRoster_SavesInOrder` added to `tests/ui/offline_first.test.cpp` (twenty stale rosters then the fixture roster; the restored roster is the newest and no stale account appears). It does not build or run in the Linux container; CI's bucket-E lane is its proof.
 
+- 2026-12-11 · input-ux-prefs-remainders · [debt] · P3 — After "Skip for now", tracker hotkeys still fire although their menu items are greyed out
+
+Details:
+"Skip for now (read-only)" (INPUT_UX_AUDIT #83) lifts the first-run menu lock for the session but leaves
+`BackendHasBeenReachable` false, so `SmatchetUI_MainMenu.cpp` greys out Open Project View, Import Issues,
+Bulk Import and MCP Server. Their shortcuts (Ctrl+O, Ctrl+Shift+I, Ctrl+Shift+K) still go through
+`dispatchKeybindings` in `SmatchetUI.cpp` to the registry commands, which do not check reachability; only
+`ui.command_palette` gates itself. Before the skip the gap existed too, but the forced Preferences window hid it.
+
+Fix: gate the same commands in the dispatcher (or in the commands' own enable predicate) on the reachability flag
+the menu reads, so a hotkey and its menu item agree. Found by the code review of the first-run PR.
+
+Status: applied (2026-12-22; was: open)
+
 # The plan CI-proof gate reads the `_*.md` meta-files in `docs/plans/active/` as plans
 
 - **Category**: tooling

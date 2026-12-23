@@ -155,6 +155,27 @@ TEST_CASE("ResolveEscape does not cancel on the Esc that closed a popup above th
     CHECK(ResolveEscape(true, true, /*dialogOwnedKeyboardLastFrame=*/false, false, false) == EscapeAction::None);
 }
 
+TEST_CASE("ZenEscapes: two quick presses leave Zen mode, a slow second one starts over") {
+    smatchet::dialogkeys::ZenEscapes esc;
+    CHECK_FALSE(esc.Step(true, false, 0.01f));
+    CHECK_FALSE(esc.Step(false, false, 0.2f));
+    CHECK(esc.Step(true, false, 0.2f));
+    CHECK_FALSE(esc.Step(true, false, 0.01f)); // the count started over
+    CHECK_FALSE(esc.Step(false, false, 0.6f));
+    CHECK_FALSE(esc.Step(true, false, 0.01f));
+    CHECK(esc.Step(true, false, 0.01f));
+}
+
+TEST_CASE("ZenEscapes: a press that closed a popup does not count, and clears one that did") {
+    smatchet::dialogkeys::ZenEscapes esc;
+    CHECK_FALSE(esc.Step(true, true, 0.01f));
+    CHECK_FALSE(esc.Step(true, true, 0.01f)); // two nested popups closed: still in Zen mode
+    CHECK_FALSE(esc.Step(true, false, 0.01f));
+    CHECK_FALSE(esc.Step(true, true, 0.01f)); // a popup opened between the two presses
+    CHECK_FALSE(esc.Step(true, false, 0.01f));
+    CHECK(esc.Step(true, false, 0.01f));
+}
+
 TEST_CASE("ResolveCaretRequest waits out a held Enter and a drag, and is dropped under a popup") {
     // Enter still held from the key that opened the dialog, or something being dragged: later.
     CHECK(ResolveCaretRequest(/*enterHeld=*/true, false, true) == CaretRequest::Wait);

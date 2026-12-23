@@ -33,6 +33,44 @@ inline EscapeAction ResolveEscape(bool escPressed, bool dialogOwnsKeyboard, bool
     return dialogOwnedKeyboardLastFrame ? EscapeAction::Cancel : EscapeAction::None;
 }
 
+/// Esc pressed twice in a row leaves Zen mode. An Esc that something else takes (a menu, a dropdown, a dialog, the
+/// command palette, a text field) starts the count over, so closing two popups does not also leave Zen mode.
+class ZenEscapes {
+  public:
+    /// One frame. `takenElsewhere`: one of those is open now, or was at the last frame (Esc closes a menu before any
+    /// window draws, so the frame of the press already shows none). True when Zen mode ends.
+    bool Step(bool escPressed, bool takenElsewhere, float deltaSec) {
+        m_sinceLastSec += deltaSec;
+        if (m_sinceLastSec > kWindowSec) {
+            Reset();
+        }
+        if (!escPressed) {
+            return false;
+        }
+        if (takenElsewhere) {
+            Reset();
+            return false;
+        }
+        m_sinceLastSec = 0.0f;
+        if (++m_count < 2) {
+            return false;
+        }
+        Reset();
+        return true;
+    }
+
+  private:
+    static constexpr float kWindowSec = 0.5f; ///< the second press must follow the first within this
+
+    void Reset() {
+        m_count = 0;
+        m_sinceLastSec = 0.0f;
+    }
+
+    int m_count = 0;
+    float m_sinceLastSec = 0.0f;
+};
+
 /// What becomes of a request to put the caret in a dialog's field.
 enum class CaretRequest : unsigned char {
     Wait, ///< keep the request for a later frame
