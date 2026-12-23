@@ -12,9 +12,7 @@ These were deferred while #2432 and #2434 held their files; both have merged, so
   post or a default binding on a scratch branch and confirm each case goes red.
 
 Already tracked elsewhere: column resize on read-only tables
-(`debt/2026-11-16-readonly-table-column-resize-keys.md`), the headless edge-panel gap
-(`tooling/2026-11-17-bucket-e-headless-lane-realises-no-edge-panel.md`), the WindowExpand dock flake
-(`tooling/2026-11-17-bucket-e-windowexpand-dock-flake`); #29 / #30 belong to Wave 3.
+(`debt/2026-11-16-readonly-table-column-resize-keys.md`); #29 / #30 belong to Wave 3.
 
 Concrete next action:
 One PR per bullet, each with a `GestureKeys/*` bucket-E case. Run the mutation check on a scratch branch. Delete each bullet as it lands.
