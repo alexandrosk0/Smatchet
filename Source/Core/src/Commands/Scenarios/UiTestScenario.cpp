@@ -188,16 +188,19 @@ bool HasQueuedOrRunningUiTest(ImGuiTestEngine* engine) {
     }
     return false;
 }
+#endif
 
-// Stops and destroys the engine while the app's ImGui context lives on. The engine unbinds itself but leaves the
-// context's item hook on when a lookup task is still live (they outlast a run by a few frames), so the next
-// ImGui::Begin would report its item to a null engine and crash.
-void DestroyEngine(ImGuiTestEngine*& engine) {
+} // namespace
+
+#if defined(SMATCHET_BUILD_UI_TESTS)
+void DestroyUiTestEngine(ImGuiTestEngine*& engine) {
     ImGuiContext* const uiCtx = ImGui::GetCurrentContext();
     const bool bound = uiCtx != nullptr && uiCtx->TestEngine == engine;
     ImGuiTestEngine_Stop(engine);
-    g_active_engine.store(nullptr, std::memory_order_release);
-    g_active_app.store(nullptr, std::memory_order_release);
+    if (g_active_engine.load(std::memory_order_acquire) == engine) {
+        g_active_engine.store(nullptr, std::memory_order_release);
+        g_active_app.store(nullptr, std::memory_order_release);
+    }
     ImGuiTestEngine_DestroyContext(engine);
     engine = nullptr;
     if (bound) {
@@ -206,14 +209,12 @@ void DestroyEngine(ImGuiTestEngine*& engine) {
 }
 #endif
 
-} // namespace
-
 UiTestScenario::UiTestScenario() = default;
 UiTestScenario::~UiTestScenario() {
 #if defined(SMATCHET_BUILD_UI_TESTS)
     if (engine_ != nullptr) {
         // Defensive -- OnFinish / OnCancel should have torn down already.
-        DestroyEngine(engine_);
+        DestroyUiTestEngine(engine_);
     }
 #endif
 }
@@ -408,7 +409,7 @@ nlohmann::json UiTestScenario::OnFinish(IAppScenarioHost& /*app*/) {
         // tearing the engine down. Extract the failure rows here (the only
         // ImGui-touching step), then emit via the pure formatter with one write.
         EmitUiTestOutcome(tested_, passed_, filter_, startedQueue_, ExtractUiTestFailureRows(engine_));
-        DestroyEngine(engine_);
+        DestroyUiTestEngine(engine_);
     } else {
         // No engine at OnFinish (creation failed in OnStart, or already torn
         // down). Without this the spawn-log stays empty on that failure path.
@@ -453,7 +454,7 @@ void UiTestScenario::OnCancel(IAppScenarioHost& /*app*/) {
             rows.push_back(std::move(r));
         }
         EmitUiTestOutcome(tested, passed, filter_, startedQueue_, rows);
-        DestroyEngine(engine_);
+        DestroyUiTestEngine(engine_);
     }
 #endif
 }

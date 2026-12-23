@@ -8,7 +8,7 @@
 
 ## What happened
 
-Filtered bucket-E runs crashed on the frame after the last test, because destroying the test engine left the ImGui item hook on. The fix is `DestroyEngine` in `Source/Core/src/Commands/Scenarios/UiTestScenario.cpp`. On Linux the run is in-process, so the drivers saw the missing result and failed. Two gaps remain, both read from the source and not reproduced:
+Filtered bucket-E runs crashed on the frame after the last test, because destroying the test engine left the ImGui item hook on. The fix is `DestroyUiTestEngine` in `Source/Core/src/Commands/Scenarios/UiTestScenario.cpp`. In a build without MCP the run is in-process, so the drivers saw the missing result and failed. Two gaps remain, the first read from the source only, the second reproduced in a small harness but not in the app:
 
 1. **The `--spawn` parent does not look at the child again once the result file exists.** `AwaitSpawnResultFile` returns `kExitOk` and the caller sends `app.quit` and returns `kExitOk` (`Source/Standalone/CliDispatch.cpp`). A child that dies in between is reported as a pass.
 2. **Cancelling in the middle of a test can assert before the teardown.** `UiTestScenario::OnCancel` calls `ImGuiTestEngine_GetResult`, which asserts while a test is running. In a build with asserts on, the timeout path then loses the partial results it exists to print.
