@@ -52,8 +52,8 @@
     "protected_branches": ["bug-report-assets"]
   },
   "plan_locks": {
-    "_doc": "generated_paths: files a generator owns. A plan-lock overlap on one of them never blocks (merge develop and re-run the generator). Exact repo-relative paths only.",
-    "generated_paths": ["docs/plans/active/_plan-locks.generated.md"]
+    "_doc": "generated_paths: files a generator owns. A plan-lock overlap on one of them never blocks (merge develop and re-run the generator). Exact repo-relative paths only. INDEX.md also has hand-written sections: for those only git conflicts protect.",
+    "generated_paths": ["docs/plans/INDEX.md", "docs/plans/active/_plan-locks.generated.md"]
   },
   "branch_protection": {
     "branch": "develop",

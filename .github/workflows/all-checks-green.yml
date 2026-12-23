@@ -121,6 +121,7 @@ jobs:
       actions: read
       checks: read
       pull-requests: read
+      statuses: read  # the sweep compares commit statuses too
     outputs:
       shas: ${{ steps.comment.outputs.shas || steps.sweep.outputs.shas }}
     steps:

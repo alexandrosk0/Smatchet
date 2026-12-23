@@ -50,3 +50,18 @@ run_step() { cd "$BATS_TEST_TMPDIR/empty" && PATH="$BATS_TEST_TMPDIR/bin:$PATH" 
     [ "$(cat "$BATS_TEST_TMPDIR/order")" = "actions/checkout|True" ]
     [ "$(cat "$BATS_TEST_TMPDIR/self")" = "$SELF|$SELF" ]
 }
+
+@test "each job holds exactly the scopes its reads need, and only evaluate can write" {
+    # A read refused for want of a scope skips that head in the sweep without an error.
+    run python3 - "$WF" <<'PY'
+import sys, yaml
+wf = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
+read = {k: "read" for k in ("contents", "actions", "checks", "pull-requests", "statuses")}
+want = {"resolve": read, "evaluate": {**read, "checks": "write"}}
+got = {name: job.get("permissions") for name, job in wf["jobs"].items()}
+print(got)
+sys.exit(wf["permissions"] != {} or {k: got[k] for k in want} != want or set(got) != set(want))
+PY
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
