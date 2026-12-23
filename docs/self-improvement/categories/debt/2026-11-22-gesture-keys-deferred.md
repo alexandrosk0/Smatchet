@@ -18,4 +18,4 @@ Concrete next action:
 One PR per bullet, each with a `GestureKeys/*` bucket-E case. Run the mutation check on a scratch branch. Delete each bullet as it lands.
 
 Status: open
-Last-reviewed: 2026-12-22
+Last-reviewed: 2026-12-22 (needs `Config/FixedShortcuts.h` and `keyboard-shortcuts.md`, under the `att-w3-s7b-comments` plan-lock)
