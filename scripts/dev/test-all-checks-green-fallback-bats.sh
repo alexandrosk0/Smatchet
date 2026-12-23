@@ -14,7 +14,7 @@
 # Exit codes follow the test-script convention (scripts/dev/test-all.sh header):
 #   0 — every bats test passed
 #   1 — at least one bats test failed, or no TAP result was parsed
-#   2 — bats binary missing
+#   2 — bats binary missing, or every test skipped
 
 set -uo pipefail
 
@@ -42,21 +42,26 @@ RC=$?
 
 echo "$OUT"
 
-PASSED=$(printf '%s\n' "$OUT" | grep -cE '^ok [0-9]+' || true)
+SKIPPED=$(printf '%s\n' "$OUT" | grep -ciE '^ok [0-9]+.*# skip' || true)
+PASSED=$(( $(printf '%s\n' "$OUT" | grep -cE '^ok [0-9]+' || true) - SKIPPED ))
 FAILED=$(printf '%s\n' "$OUT" | grep -cE '^not ok [0-9]+' || true)
 
-echo "Passed: ${PASSED}  Failed: ${FAILED}"
+echo "Passed: ${PASSED}  Failed: ${FAILED}  Skipped: ${SKIPPED}"
 
 # PASSED floor. A bats run that emits no TAP at all (vanished file, parse error,
 # a suite with zero @test cases, a harness that dies before the plan line) leaves
 # PASSED=FAILED=0, which a FAILED-only gate would report as green — the fail-open
 # shape.
-if [ "$PASSED" -eq 0 ] && [ "$FAILED" -eq 0 ]; then
+if [ "$PASSED" -eq 0 ] && [ "$FAILED" -eq 0 ] && [ "$SKIPPED" -eq 0 ]; then
     echo "test-all-checks-green-fallback-bats: no TAP results parsed from $BATS_FILE (expected >= 1)" >&2
     exit 1
 fi
 
 if [ "$FAILED" -gt 0 ] || [ "$RC" -ne 0 ]; then
     exit 1
+fi
+# Every test skipped (python3 or PyYAML missing) proves nothing.
+if [ "$PASSED" -eq 0 ]; then
+    exit 2
 fi
 exit 0
