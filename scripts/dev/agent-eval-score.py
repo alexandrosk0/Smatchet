@@ -241,7 +241,8 @@ def run_judge(
             argv,
             input=payload,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
         )
     except (OSError, ValueError) as exc:
         raise ScoreError(f"judge command failed to launch: {exc}")

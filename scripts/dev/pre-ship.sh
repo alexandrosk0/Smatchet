@@ -370,38 +370,13 @@ fi
 # forces the #1116 fail-closed path in an environment that DOES have python).
 PRESHIP_PY="$(ra_resolve_python || true)"
 
-# preship_ita_untracked [quiet] — register untracked files with `git add --intent-to-add`.
-#
-# Untracked files are INVISIBLE to every git-diff- and git-grep-based gate below
-# (`git diff <base>` skips them; `git grep` scans tracked only). Running pre-ship
-# before the first `git add` therefore false-passed comment-noise and
-# plan-ref-integrity on brand-new files (PR #953 — two CI-only failures). Intent-
-# to-add registers them in the index (content stays unstaged) so the gates see
-# exactly what CI will see — and so `ra_fingerprint` covers a brand-new .cpp
-# instead of stamping a diff that silently omits it.
-# `quiet` suppresses the stdout note so --review-fingerprint stays machine-readable.
-preship_ita_untracked() {
-    local quiet="${1:-}"
-    local untracked=()
-    mapfile -t untracked < <(git ls-files --others --exclude-standard)
-    [ "${#untracked[@]}" -gt 0 ] || return 0
-    [ "$quiet" = "quiet" ] ||
-        echo "pre-ship: git add --intent-to-add ${#untracked[@]} untracked file(s) so gates can see them"
-    git add --intent-to-add -- "${untracked[@]}"
-    # Undo the ita registrations on EVERY exit (pass or fail) — leaving them
-    # would make scratch files commit-eligible via a later `git commit -a` and
-    # flip their `git status` bucket from untracked to modified (CR-964 review).
-    # shellcheck disable=SC2064  # expand ${untracked[@]} NOW, not at trap time
-    trap "git restore --staged -- $(printf '%q ' "${untracked[@]}") 2>/dev/null || true" EXIT
-}
-
 # --review-fingerprint: print the fingerprint of the current diff and stop. This is the
 # reviewer's stamp — the code-review agent embeds it in .review-findings.json so the ack
 # can prove the review read THIS diff. Read-only and lint-free on purpose: it is called
 # from inside a review that is running concurrently with the gate, and a second mutating
 # pass there would move the very diff it is fingerprinting.
 if [ "$print_fingerprint" -eq 1 ]; then
-    preship_ita_untracked quiet
+    ra_ita_untracked quiet || exit 2
     fp="$(ra_fingerprint branch "$base_ref")"
     printf '%s\n' "$fp"
     # Stamping the hash of nothing would attest to a review of nothing.
@@ -449,7 +424,7 @@ preship_produce_verdict() {
     "$PRESHIP_PY" - "$jobf" "$base_ref" "${VERIFIER_DIFF_MAX_BYTES:-60000}" <<'PY' || { rm -f "$jobf"; return 1; }
 import json, subprocess, sys
 job_path, base_ref, cap = sys.argv[1], sys.argv[2], int(sys.argv[3])
-diff = subprocess.run(["git", "diff", f"{base_ref}...HEAD"], capture_output=True, text=True,
+diff = subprocess.run(["git", "diff", f"{base_ref}...HEAD"], capture_output=True, encoding="utf-8",
                       errors="replace").stdout
 note = ""
 if len(diff) > cap:
@@ -505,21 +480,14 @@ if [ "$gate_only" != "1" ]; then
         exit 2
     fi
 
-preship_ita_untracked
+# Registers untracked files so every git-diff-based gate below sees them.
+ra_ita_untracked || exit 2
 
 # First-party C++ changed vs the merge-base with <base-ref> (staged, unstaged, and
-# committed-on-branch). Restrict to the trees the gate scans; skip deletions.
+# committed-on-branch): the trees the review fingerprint covers. Skip deletions.
 mapfile -t changed < <(
-    git diff --name-only --diff-filter=d "$base_ref"...HEAD -- \
-        'Source/Core/*.cpp' 'Source/Core/*.h' \
-        'Source/Plugins/*.cpp' 'Source/Plugins/*.h' \
-        'Source/Standalone/*.cpp' 'Source/Standalone/*.h' \
-        'tests/*.cpp' 'tests/*.h' 2>/dev/null
-    git diff --name-only --diff-filter=d -- \
-        'Source/Core/*.cpp' 'Source/Core/*.h' \
-        'Source/Plugins/*.cpp' 'Source/Plugins/*.h' \
-        'Source/Standalone/*.cpp' 'Source/Standalone/*.h' \
-        'tests/*.cpp' 'tests/*.h' 2>/dev/null
+    git diff --name-only --diff-filter=d "$base_ref"...HEAD -- "${RA_CPP_GLOBS[@]}" 2>/dev/null
+    git diff --name-only --diff-filter=d -- "${RA_CPP_GLOBS[@]}" 2>/dev/null
 )
 
 # Deduplicate while preserving order, keeping only paths that still exist.
