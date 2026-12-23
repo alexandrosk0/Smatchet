@@ -121,6 +121,31 @@ waiting on, not as a separate docs PR, so the plan's last open item and its arch
 Status: applied (2026-11-20; was: open)
 Last-reviewed: 2026-11-20
 
+# Bucket-E under headless Mesa never realises an edge panel, so the keyboard panel-resize case cannot run there
+
+- **Category**: tooling
+- **Priority**: P3
+- **Date**: 2026-11-17
+- **Observed on**: PR #2440, `Bucket-E UI tests (Mesa headless GL)`, case `GestureKeys/PanelResize_KeysNudgeAVisiblePanel`. The case's own log line read `bottom node=0 parent=0 isVisible=0 windows=-1 showLog=1`, and no side bar was visible either.
+- **Status**: applied (2026-12-22; was: open)
+
+## What happened
+
+`view.panel.grow` / `view.panel.shrink` (piece 4.6) resize the bottom panel or a side bar through `SmatchetBottomPanelDrag::NudgePanelExtent`. The bucket-E case that presses the keys needs a realised, visible dock node. In the headless software-GL lane it has none: `DockBuilderGetNode(kBottomPanel)` is null at that point, and `SmatchetBottomPanelDrag::Expand` only sets show flags, so it cannot make one. `tests/ui/reset_layout_docking.test.cpp` already records the same property ("In Mesa-headless none are realized even when healthy") and skips on it.
+
+The case now skips with a logged reason when the headless lane realises no node, and fails on a real-GL run. The keys, the command and the panel handlers are therefore not exercised end to end in CI. What does run: the bounds of the nudge (`NudgeTargetExtent` doctests, Linux and MSVC), command registration and the default bindings (bucket-E case A), and the `panel=focused`-with-no-panel result.
+
+## Concrete next action
+
+- Add a bucket-E primitive that gives a test a live bottom panel under the headless lane: either a seam that builds the default dock tree for the test (the `DockBuilder` calls the default layout makes, then a settle), or a headless-realisable fixture node that `EdgePanelNode` accepts (a parent and a host window).
+- Then drop the skip in `PanelResize_KeysNudgeAVisiblePanel` and run the mutation check on `NudgePanelExtent`.
+
+## Resolution
+
+The case no longer skips. When the bottom dock node is missing it resets the layout to the default and opens the panel, which gives the headless lane a live panel (that repair came with an earlier change; only the skip was left). CI shows it works: in the bucket-E jobs of runs 50923365877 (develop) and 51124417601 the case resets the layout, resizes the bottom panel, and passes both key checks. The mutation check on `NudgePanelExtent` was not run: no Linux build of the UI tests exists.
+
+Last-reviewed: 2026-12-22
+
 # ConfigSaveConcurrency "flushes on Stop" can fail under the coverage lane
 
 - **Category**: test
@@ -508,27 +533,27 @@ Pick the next PR from the groups above. Delete each bullet as its PR lands, and 
 Status: applied (flipped at archival)
 Last-reviewed: 2026-12-17
 
-# Bucket-E under headless Mesa never realises an edge panel, so the keyboard panel-resize case cannot run there
+- 2026-11-28 · cache-hardening · [debt] · P2 — An `ambiguous` pending comment is checked against the tracker BEFORE it is claimed, so a failed check by one Smatchet can undo another's live claim
 
-- **Category**: tooling
-- **Priority**: P3
-- **Date**: 2026-11-17
-- **Observed on**: PR #2440, `Bucket-E UI tests (Mesa headless GL)`, case `GestureKeys/PanelResize_KeysNudgeAVisiblePanel`. The case's own log line read `bottom node=0 parent=0 isVisible=0 windows=-1 showLog=1`, and no side bar was visible either.
-- **Status**: applied (2026-12-22; was: open)
+Details:
+`PendingActionQueueService::ReplayOne` takes a row read as `sending` over first (SQ-5, `TakeOverPendingActionClaim`),
+but a row read as `ambiguous` still runs the tracker check (`ResolveAmbiguousComment`) before the `ambiguous` to `sending`
+compare-and-set. If that check fails (a transport error), its failure write (`RecordFailure` then `UpdatePendingAction`)
+matches on the row id only. With two Smatchet processes on one cache file:
 
-## What happened
+1. both load the row as `ambiguous`;
+2. A's check passes, A claims the row and starts sending;
+3. B's check fails and B writes `ambiguous` over A's live claim;
+4. about 30 s later (B's backoff) B checks again, A's slow send has not landed, B's compare-and-set wins and B sends it
+   again.
 
-`view.panel.grow` / `view.panel.shrink` (piece 4.6) resize the bottom panel or a side bar through `SmatchetBottomPanelDrag::NudgePanelExtent`. The bucket-E case that presses the keys needs a realised, visible dock node. In the headless software-GL lane it has none: `DockBuilderGetNode(kBottomPanel)` is null at that point, and `SmatchetBottomPanelDrag::Expand` only sets show flags, so it cannot make one. `tests/ui/reset_layout_docking.test.cpp` already records the same property ("In Mesa-headless none are realized even when healthy") and skips on it.
+It needs a transport failure on one side plus a send slower than the 30 s backoff (the tracker timeout goes up to 600 s),
+and it predates SQ-5. Fix: claim `ambiguous` rows first as well (`ambiguous` to `sending`), do the tracker check holding
+the claim, delete the row if the comment is found, and release it back to `ambiguous` when the check fails. That changes
+the order of the offline-first replay for every ambiguous comment, so it needs its own slice and tests (a two-service
+race over one `FakeSyncCache`, as in the SQ-5 take-over test). Until then the Sync leaf invariant says "never twice" only
+for rows read as `sending`.
 
-The case now skips with a logged reason when the headless lane realises no node, and fails on a real-GL run. The keys, the command and the panel handlers are therefore not exercised end to end in CI. What does run: the bounds of the nudge (`NudgeTargetExtent` doctests, Linux and MSVC), command registration and the default bindings (bucket-E case A), and the `panel=focused`-with-no-panel result.
+Found by the SQ-5 code review (cache-hardening plan, `docs/plans/cache-hardening.md`).
 
-## Concrete next action
-
-- Add a bucket-E primitive that gives a test a live bottom panel under the headless lane: either a seam that builds the default dock tree for the test (the `DockBuilder` calls the default layout makes, then a settle), or a headless-realisable fixture node that `EdgePanelNode` accepts (a parent and a host window).
-- Then drop the skip in `PanelResize_KeysNudgeAVisiblePanel` and run the mutation check on `NudgePanelExtent`.
-
-## Resolution
-
-The case no longer skips. When the bottom dock node is missing it resets the layout to the default and opens the panel, which gives the headless lane a live panel (that repair came with an earlier change; only the skip was left). CI shows it works: in the bucket-E jobs of runs 50923365877 (develop) and 51124417601 the case resets the layout, resizes the bottom panel, and passes both key checks. The mutation check on `NudgePanelExtent` was not run: no Linux build of the UI tests exists.
-
-Last-reviewed: 2026-12-22
+Status: applied (2026-12-22; was: open)

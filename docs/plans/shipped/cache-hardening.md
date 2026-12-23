@@ -611,7 +611,7 @@ Merge order on `develop` (squash shas). Pre-merge branch shas for each slice are
 - **SQ-2 grep check**: excludes `LocalCacheLocationMigration`, which works on its own connections (#2547).
 - **SQ-4**: the runtime SQLite version check skips `:memory:`, so a too-old SQLite still gets the session-only cache (#2547).
 - **SQ-5 interface change**: a new virtual `ISyncCache::TakeOverPendingActionClaim` was added, although the plan said there would be no virtual signature change. A state-only compare-and-set cannot take over an expired `sending` claim, so two processes could both win. `kMaxSendingClaimLeaseSec` lives in `PendingActionTypes.h` (#2547).
-- **SQ-5 known gap (backlog)**: an `ambiguous` comment is checked before it is claimed. Backlog: `categories/debt/2026-11-28-ambiguous-comment-check-before-claim.md`. "Own claim is replayed immediately" is not tested: by design, an older connection's own claim reads as foreign until its lease expires (#2547).
+- **SQ-5 known gap (closed 2026-12-22)**: an `ambiguous` comment was checked before it was claimed; the claim now comes first (archived in `categories/applied.md`). "Own claim is replayed immediately" is not tested: by design, an older connection's own claim reads as foreign until its lease expires (#2547).
 - **Q17**: approved by the user via the orchestrator; the `Sync/AGENTS.md:11` rewording shipped (#2547).
 
 **RP — sqlite-retention-perf**
