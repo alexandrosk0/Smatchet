@@ -86,18 +86,12 @@ void EnrichGlobalCatalogFields(const std::string& base, const cpr::Header& heade
     try {
         const auto priorityFieldIt = fieldIndexById.find("priority");
         if (priorityFieldIt != fieldIndexById.end()) {
-            auto priorityResp = TrackerGetLogged("JiraClient", base + "/rest/api/3/priority", headers);
-            if (priorityResp.status_code == 200) {
-                std::string parseErr;
-                auto priorityJson = smatchet::json_safe::ParseBounded(priorityResp.text, parseErr);
-                if (!parseErr.empty()) {
-                    LOG_WARN("JiraClient: priority catalog parse failed: %s", parseErr.c_str());
-                } else {
-                    TrackerFieldCatalogPure::BuildSimpleCatalogOptions(priorityJson,
-                                                                       outFields[priorityFieldIt->second]);
-                }
+            const auto fetched =
+                TrackerGetJson("JiraClient", base + "/rest/api/3/priority", headers, "priority catalog");
+            if (fetched) {
+                TrackerFieldCatalogPure::BuildSimpleCatalogOptions(fetched.value(), outFields[priorityFieldIt->second]);
             } else {
-                LOG_WARN("JiraClient: priority catalog enrichment failed. HTTP %d", priorityResp.status_code);
+                LOG_WARN("JiraClient: %s", fetched.error().Detail.c_str());
             }
         }
     } catch (const std::exception& ex) {
@@ -107,20 +101,15 @@ void EnrichGlobalCatalogFields(const std::string& base, const cpr::Header& heade
     try {
         const auto issueTypeFieldIt = fieldIndexById.find("issuetype");
         if (issueTypeFieldIt != fieldIndexById.end()) {
-            auto issueTypeResp = TrackerGetLogged("JiraClient", base + "/rest/api/3/issuetype", headers);
-            if (issueTypeResp.status_code == 200) {
-                std::string parseErr;
-                auto issueTypeJson = smatchet::json_safe::ParseBounded(issueTypeResp.text, parseErr);
-                if (!parseErr.empty()) {
-                    LOG_WARN("JiraClient: issuetype catalog parse failed: %s", parseErr.c_str());
-                } else if (issueTypeJson.is_array()) {
-                    TrackerField& issueTypeField = outFields[issueTypeFieldIt->second];
-                    TrackerFieldCatalogPure::BuildDedupedIssueTypeOptions(issueTypeJson, issueTypeField.AllowedValues,
-                                                                          issueTypeField.AllowedValueOptions);
-                    issueTypeField.Family = ClassifyTrackerFieldFamily(issueTypeField);
-                }
-            } else {
-                LOG_WARN("JiraClient: issuetype catalog enrichment failed. HTTP %d", issueTypeResp.status_code);
+            const auto fetched =
+                TrackerGetJson("JiraClient", base + "/rest/api/3/issuetype", headers, "issuetype catalog");
+            if (!fetched) {
+                LOG_WARN("JiraClient: %s", fetched.error().Detail.c_str());
+            } else if (fetched.value().is_array()) {
+                TrackerField& issueTypeField = outFields[issueTypeFieldIt->second];
+                TrackerFieldCatalogPure::BuildDedupedIssueTypeOptions(fetched.value(), issueTypeField.AllowedValues,
+                                                                      issueTypeField.AllowedValueOptions);
+                issueTypeField.Family = ClassifyTrackerFieldFamily(issueTypeField);
             }
         }
     } catch (const std::exception& ex) {
@@ -130,17 +119,11 @@ void EnrichGlobalCatalogFields(const std::string& base, const cpr::Header& heade
     try {
         const auto statusFieldIt = fieldIndexById.find("status");
         if (statusFieldIt != fieldIndexById.end()) {
-            auto statusResp = TrackerGetLogged("JiraClient", base + "/rest/api/3/status", headers);
-            if (statusResp.status_code == 200) {
-                std::string parseErr;
-                auto statusJson = smatchet::json_safe::ParseBounded(statusResp.text, parseErr);
-                if (!parseErr.empty()) {
-                    LOG_WARN("JiraClient: status catalog parse failed: %s", parseErr.c_str());
-                } else {
-                    TrackerFieldCatalogPure::BuildSimpleCatalogOptions(statusJson, outFields[statusFieldIt->second]);
-                }
+            const auto fetched = TrackerGetJson("JiraClient", base + "/rest/api/3/status", headers, "status catalog");
+            if (fetched) {
+                TrackerFieldCatalogPure::BuildSimpleCatalogOptions(fetched.value(), outFields[statusFieldIt->second]);
             } else {
-                LOG_WARN("JiraClient: status catalog enrichment failed. HTTP %d", statusResp.status_code);
+                LOG_WARN("JiraClient: %s", fetched.error().Detail.c_str());
             }
         }
     } catch (const std::exception& ex) {
@@ -157,23 +140,16 @@ void EnrichFromCreateMeta(const TrackerConfig& cfg, const std::string& projectKe
                           std::set<std::string>& outUniqueIssueTypes) {
     const std::string metaUrl = base + "/rest/api/3/issue/createmeta?projectKeys=" + UrlEncode(projectKey) +
                                 "&expand=projects.issuetypes.fields";
-    auto metaResponse = TrackerGetLogged("JiraClient", metaUrl, headers);
-    if (metaResponse.status_code == 200) {
+    const auto createMeta = TrackerGetJson("JiraClient", metaUrl, headers, "createmeta");
+    if (createMeta) {
         try {
-            // SMATCHET_DEVIATION(rule=duplication; reason=tracker GET/ParseBounded error-handling idiom; debt 2026-09-30-tracker-get-parse-error-handling-helper; owner=tracker-backend; revisit=2027-04-30)
-            std::string parseErr;
-            auto metaJson = smatchet::json_safe::ParseBounded(metaResponse.text, parseErr);
-            if (!parseErr.empty()) {
-                LOG_WARN("JiraClient: createmeta parse failed: %s", parseErr.c_str());
-            } else {
-                TrackerFieldCatalogPure::ApplyCreateMetaToCatalog(metaJson, projectKey, fieldIndexById, outFields,
-                                                                  outComponents, outIssueTypeMeta, outUniqueIssueTypes);
-            }
+            TrackerFieldCatalogPure::ApplyCreateMetaToCatalog(createMeta.value(), projectKey, fieldIndexById, outFields,
+                                                              outComponents, outIssueTypeMeta, outUniqueIssueTypes);
         } catch (const std::exception& ex) {
             LOG_WARN("JiraClient: createmeta parse failed: %s", ex.what());
         }
     } else {
-        LOG_WARN("JiraClient: createmeta enrichment failed. HTTP %d", metaResponse.status_code);
+        LOG_WARN("JiraClient: %s", createMeta.error().Detail.c_str());
     }
 
     try {
@@ -199,23 +175,17 @@ void EnrichIssueTypeFromProject(const std::string& projectKey, const std::string
     bool filledFromProject = false;
     try {
         const std::string projectUrl = base + "/rest/api/3/project/" + UrlEncode(projectKey);
-        auto projectResp = TrackerGetLogged("JiraClient", projectUrl, headers);
-        if (projectResp.status_code == 200) {
-            std::string parseErr;
-            auto projectJson = smatchet::json_safe::ParseBounded(projectResp.text, parseErr);
-            if (!parseErr.empty()) {
-                LOG_WARN("JiraClient: project issueTypes parse failed: %s", parseErr.c_str());
-            } else {
-                std::vector<TrackerFieldOption> opts;
-                if (TrackerFieldCatalogPure::BuildIssueTypeOptionsFromProjectJson(projectJson, opts)) {
-                    issueTypeField.AllowedValueOptions = std::move(opts);
-                    RefreshTrackerAllowedValuesFromOptions(issueTypeField);
-                    issueTypeField.Family = ClassifyTrackerFieldFamily(issueTypeField);
-                    filledFromProject = true;
-                }
+        const auto project = TrackerGetJson("JiraClient", projectUrl, headers, "project issueTypes");
+        if (project) {
+            std::vector<TrackerFieldOption> opts;
+            if (TrackerFieldCatalogPure::BuildIssueTypeOptionsFromProjectJson(project.value(), opts)) {
+                issueTypeField.AllowedValueOptions = std::move(opts);
+                RefreshTrackerAllowedValuesFromOptions(issueTypeField);
+                issueTypeField.Family = ClassifyTrackerFieldFamily(issueTypeField);
+                filledFromProject = true;
             }
         } else {
-            LOG_WARN("JiraClient: project fetch for issue types failed. HTTP %d", projectResp.status_code);
+            LOG_WARN("JiraClient: %s", project.error().Detail.c_str());
         }
     } catch (const std::exception& ex) {
         LOG_WARN("JiraClient: project issueTypes parse failed: %s", ex.what());
@@ -585,8 +555,14 @@ Result<TrackerProjectComponents, TrackerError> JiraClient::FetchProjectComponent
 
 // Standard Jira API fetch method; error handling patterns match other fetch methods.
 Result<std::vector<TrackerFieldOption>, TrackerError>
-JiraClient::FetchIssueTransitions(const TrackerConfig& cfg, const std::string& issueKeyOrId) {
+JiraClient::FetchIssueTransitions(const TrackerConfig& callerCfg, const std::string& issueKeyOrId) {
     std::string outError;
+    TrackerConfig siteCfg;
+    TrackerError siteError;
+    const TrackerConfig& cfg = SiteConfig(callerCfg, siteCfg, siteError);
+    if (!siteError.IsOk()) {
+        return Result<std::vector<TrackerFieldOption>, TrackerError>::Err(siteError);
+    }
     if (!EnsureTrackerAuthConfig(cfg, outError)) {
         return Result<std::vector<TrackerFieldOption>, TrackerError>::Err(
             TrackerErrorInvalidRequest(std::move(outError)));

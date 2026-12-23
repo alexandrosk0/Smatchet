@@ -88,9 +88,9 @@ bool BackendCanSend(const PendingActionRecord& row, const ITrackerCollaboration*
     return !ParsePendingActionKind(row.Kind, kind) || CanSend(kind, collab, mutations);
 }
 
-// Every attachment request reads the configuration again, so after a switch to another Jira site, and before the pane
-// has synced with it, the file would go to that site's issue of the same key. Checked when a row is picked up, after
-// the tracker's attachment list is read, and right before the upload.
+// After a switch to another Jira site, and before the pane has synced with it, a file waits for the site it was queued
+// for. A Jira client keeps to the site it was built for (#2734); this also covers a switch to another account there.
+// Checked when a row is picked up, after the tracker's attachment list is read, and right before the upload.
 bool IsOffSiteUpload(PendingActionKind kind, const std::string& backendKey) {
     namespace keys = smatchet::cache_keys;
     return kind == PendingActionKind::AttachmentAdd &&
