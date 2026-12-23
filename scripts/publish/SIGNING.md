@@ -152,7 +152,9 @@ Two rules of that workflow to know before a release:
 - **The release is a draft until it can be verified.** It is created as a draft and made public by
   the last step, after `SHA256SUMS.txt`, the SBOM and the attestations exist. If a run fails part
   way, the draft stays hidden; run the workflow again and it replaces the draft's files. A published
-  release is never overwritten.
+  release is never overwritten. A repeated run keeps the draft's title and notes; to change them,
+  edit the draft on the releases page or delete it before running again. The pre-release flag
+  always follows the run that publishes.
 
 It picks the signing identity itself: **Azure Trusted Signing** when the
 `SMATCHET_TRUSTED_SIGNING_*` repository *variables* are configured, otherwise the
@@ -248,8 +250,8 @@ the release as a prerelease. Sign every subsequent release.
 The in-app updater installs an update only when the installer's certificate subject is identical to the subject of the application that is running. This stops an installer signed by someone else's valid certificate. It also means the subject is part of the update contract:
 
 - **Do not switch credentials casually.** A PFX certificate and an Azure Trusted Signing profile have different subjects unless they were issued for exactly the same identity. The `auto` signing method in the release workflow switches to Trusted Signing as soon as the `SMATCHET_TRUSTED_SIGNING_*` variables exist, so set them only when you mean to change.
-- **A renewal can change the subject** when the organization name or address on the certificate changes. Compare the new subject with the previous release before publishing: `(Get-AuthenticodeSignature .\SmatchetStandalone.exe).SignerCertificate.Subject`.
-- **If the subject must change**, installed copies refuse the next update with "not signed by the publisher of this application" and tell the user to download it from the releases page. That is the intended behaviour, and it is a one-time manual update for every user. Say so in the release notes, and update the subject recorded in [`docs/security/VERIFYING_RELEASES.md`](../../docs/security/VERIFYING_RELEASES.md).
+- **A renewal can change the subject** when the organization name or address on the certificate changes. Compare the new subject with the previous release before publishing: `(Get-AuthenticodeSignature .\Smatchet.exe).SignerCertificate.Subject`, run once on the installed copy of the previous release and once on the newly built `Smatchet.exe`. The two lines must be identical.
+- **If the subject must change**, installed copies refuse the next update with "not signed by the publisher of this application" and tell the user to download it from the releases page. That is the intended behaviour, and it is a one-time manual update for every user. Say so in the release notes, with the new subject, so that the people who follow [`docs/security/VERIFYING_RELEASES.md`](../../docs/security/VERIFYING_RELEASES.md) and compare the subject with the one they recorded know the change is intended.
 
 ## Notes
 

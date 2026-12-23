@@ -129,12 +129,14 @@ jobs:
           outside=$(printf '%s' "$files" | jq -r '.[].filename' | grep -vE '^\.github/(workflows/[^/]+\.ya?ml|actions/.+/action\.ya?ml)$' || true)
           [ -z "$outside" ] || hold "the PR changes files other than workflows and actions"
           # What was judged must be what was tested and what will merge: the PR head is still the
-          # commit of the green run, and every commit on it is Dependabot's own, with GitHub's
-          # signature. A commit pushed to the branch by anyone else holds the PR.
+          # commit of the green run, and every commit on it is Dependabot's own: authored by the
+          # bot, committed by GitHub itself (web-flow) and carrying GitHub's signature. The author
+          # field alone is free text, and a signature alone can be any account's own key, so all
+          # three are required. A commit pushed to the branch by anyone else holds the PR.
           head=$(gh api "repos/${REPO}/pulls/${PR_NUM}" --jq '.head.sha' 2>/dev/null) || hold "the PR head could not be read"
           [ "$head" = "$HEAD_SHA" ] || hold "the PR head moved since the green run"
           commits=$(gh api "repos/${REPO}/pulls/${PR_NUM}/commits?per_page=100" 2>/dev/null) || hold "the commits could not be listed"
-          foreign=$(printf '%s' "$commits" | jq '[.[] | select(.author.login != "dependabot[bot]" or .commit.verification.verified != true)] | length') || hold "the commits could not be parsed"
+          foreign=$(printf '%s' "$commits" | jq '[.[] | select(.author.login != "dependabot[bot]" or .committer.login != "web-flow" or .commit.verification.verified != true)] | length') || hold "the commits could not be parsed"
           total=$(printf '%s' "$commits" | jq 'length') || hold "the commits could not be parsed"
           [ "$foreign" = "0" ] || hold "a commit is not a signed Dependabot commit"
           { [ "$total" -ge 1 ] && [ "$total" -lt 100 ]; } || hold "the PR has no commits or 100 and more"
@@ -198,6 +200,12 @@ jobs:
           SAFE_MERGE_SNAPSHOT_WAIT_SECONDS: "0"
         run: |
           set -uo pipefail
+          # The scope step judged HEAD_SHA. Nothing is armed for a head that moved since.
+          head_now=$(gh api "repos/${REPO}/pulls/${PR_NUM}" --jq '.head.sha' 2>/dev/null || true)
+          if [ "$head_now" != "$HEAD_SHA" ]; then
+            echo "::notice::PR #${PR_NUM} head is '${head_now:-unknown}', not the judged ${HEAD_SHA} — not arming auto-merge."
+            exit 0
+          fi
           echo "Routing Dependabot PR #${PR_NUM} through the sanctioned safe-merge.sh gate poll."
           # safe-merge.sh runs the FULL merge-gates poll (incl. the non-required
           # block-allowlist: Coverage / Sanitizer / Perf) and arms --squash --auto

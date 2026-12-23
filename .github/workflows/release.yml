@@ -553,9 +553,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PARAM_TAG: ${{ steps.params.outputs.tag }}
+          PARAM_PRERELEASE: ${{ steps.params.outputs.prerelease }}
         run: |
           set -euo pipefail
-          gh release edit "$PARAM_TAG" --repo "$GITHUB_REPOSITORY" --draft=false
+          # The pre-release flag is set from this run: a draft left by an earlier, failed run may
+          # carry another value, and its files were replaced, not the release itself. Title and
+          # notes of such a draft are kept (SIGNING.md).
+          prerelease=false
+          if [ "${PARAM_PRERELEASE:-}" = "true" ]; then prerelease=true; fi
+          gh release edit "$PARAM_TAG" --repo "$GITHUB_REPOSITORY" --prerelease="$prerelease" --draft=false
 
       - name: Upload release assets (for inspection)
         if: always()
