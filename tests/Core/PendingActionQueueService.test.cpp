@@ -25,6 +25,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 using smatchet_tests::FakeOfflineQueueDeps;
@@ -780,6 +781,113 @@ TEST_CASE("PendingActionQueueService replay: of two passes that read the same ex
     CHECK(rows[0].LastError == "winner");
 }
 
+TEST_CASE("PendingActionQueueService replay: an ambiguous comment another process claims first is neither checked nor "
+          "written") {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    const std::int64_t id = rig.QueueComment("raced", PendingActionState::kAmbiguous);
+    rig.Tracker().SetIssueCommentsError(TrackerErrorTransport("connection reset")); // a check would fail and write
+    // The other process claims the row between this pass's load (the second one) and its own claim.
+    rig.Cache().RunAfterNextLoadPendingActions(
+        [&]() { rig.Cache().RunAfterNextLoadPendingActions([&]() { rig.Cache().InjectForeignClaim(id, 10); }); });
+    rig.ReplayNow();
+    CHECK(rig.Tracker().FetchIssueCommentsCalls() == 0);
+    CHECK(rig.Tracker().AddCommentCalls().empty());
+    const std::vector<PendingActionRecord> rows = rig.Cache().LoadPendingActions();
+    REQUIRE(rows.size() == 1);
+    CHECK(rows[0].State == PendingActionState::kSending); // the other process's live claim stands
+    CHECK_FALSE(rows[0].ClaimIsOwn);
+    CHECK(rows[0].Attempts == 0);
+}
+
+TEST_CASE("PendingActionQueueService replay holds the claim while it checks an ambiguous comment") {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    const std::int64_t id = rig.QueueComment("maybe posted", PendingActionState::kAmbiguous);
+    rig.Tracker().SetIssueCommentsError(TrackerErrorServer("Service Unavailable", 503));
+    rig.ReplayNow();
+    const std::vector<std::pair<std::int64_t, std::string>> history = rig.Cache().PendingActionStateHistory();
+    REQUIRE(history.size() >= 2);
+    CHECK(history.front() == std::make_pair(id, std::string(PendingActionState::kSending)));
+    CHECK(history.back() == std::make_pair(id, std::string(PendingActionState::kAmbiguous))); // released again
+}
+
+TEST_CASE("PendingActionQueueService replay: a row lost during its tracker check is not sent or written") {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    const std::int64_t id = rig.QueueComment("slow check", PendingActionState::kAmbiguous);
+    rig.Tracker().SetIssueComments("ABC-1", {ServerComment("something else", kQueuedAt + 2)});
+    std::function<void()> lose;
+    bool discarded = false;
+    SUBCASE("taken over by another process") {
+        lose = [&]() { rig.Cache().InjectForeignClaim(id, 10); };
+    }
+    SUBCASE("discarded by the user") {
+        discarded = true;
+        lose = [&]() { rig.Cache().DeletePendingAction(id); };
+    }
+    // Loads: the snapshot refresh, the pass, then the claim renewal after the check.
+    rig.Cache().RunAfterNextLoadPendingActions([&]() {
+        rig.Cache().RunAfterNextLoadPendingActions([&]() { rig.Cache().RunAfterNextLoadPendingActions(lose); });
+    });
+    rig.ReplayNow();
+    CHECK(rig.Tracker().FetchIssueCommentsCalls() == 1);
+    CHECK(rig.Tracker().AddCommentCalls().empty());
+    const std::vector<PendingActionRecord> rows = rig.Cache().LoadPendingActions();
+    REQUIRE(rows.size() == (discarded ? 0U : 1U));
+    if (!discarded) {
+        CHECK(rows[0].State == PendingActionState::kSending);
+        CHECK_FALSE(rows[0].ClaimIsOwn);
+    }
+}
+
+TEST_CASE("PendingActionQueueService replay: an unreachable tracker ends the pass even when the checked row was lost") {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    const std::int64_t id = rig.QueueComment("slow check", PendingActionState::kAmbiguous);
+    rig.QueueComment("next in line", PendingActionState::kPending);
+    rig.Tracker().SetIssueCommentsError(TrackerErrorTransport("timeout"));
+    const std::function<void()> discard = [&]() { rig.Cache().DeletePendingAction(id); };
+    rig.Cache().RunAfterNextLoadPendingActions([&]() {
+        rig.Cache().RunAfterNextLoadPendingActions([&]() { rig.Cache().RunAfterNextLoadPendingActions(discard); });
+    });
+    rig.ReplayNow();
+    CHECK(rig.Tracker().FetchIssueCommentsCalls() == 1);
+    CHECK(rig.Tracker().AddCommentCalls().empty()); // the second row waits for a pass with a connection
+    const std::vector<PendingActionRecord> rows = rig.Cache().LoadPendingActions();
+    REQUIRE(rows.size() == 1);
+    CHECK(rows[0].State == PendingActionState::kPending);
+    CHECK(rows[0].Attempts == 0);
+}
+
+TEST_CASE("PendingActionQueueService replay: a worklog another process claims first is left to it") {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    const std::int64_t id =
+        rig.Cache().EnqueuePendingAction("Jira", PendingActionKindWire(PendingActionKind::WorklogAdd), "ABC-1",
+                                         "{\"timeSpent\":\"2h\"}", PendingActionState::kAmbiguous);
+    rig.Cache().RunAfterNextLoadPendingActions(
+        [&]() { rig.Cache().RunAfterNextLoadPendingActions([&]() { rig.Cache().InjectForeignClaim(id, 10); }); });
+    rig.ReplayNow();
+    const std::vector<PendingActionRecord> rows = rig.Cache().LoadPendingActions();
+    REQUIRE(rows.size() == 1);
+    CHECK(rows[0].State == PendingActionState::kSending); // not moved to review under the other's live claim
+    CHECK_FALSE(rows[0].ClaimIsOwn);
+}
+
+TEST_CASE("PendingActionQueueService replay archives a refused resend of an interrupted comment as ambiguous") {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    rig.QueueComment("interrupted, then refused", PendingActionState::kSending);
+    rig.Tracker().SetIssueComments("ABC-1", {ServerComment("something else", kQueuedAt + 2)});
+    rig.Tracker().EnqueueAddCommentResult(TrackerErrorInvalidRequest("Issue is closed", 400));
+    rig.ReplayNow();
+    CHECK(rig.Cache().LoadPendingActions().empty());
+    const std::vector<DeadPendingAction> dead = rig.Cache().LoadDeadPendingActions();
+    REQUIRE(dead.size() == 1);
+    CHECK(dead[0].Row.State == PendingActionState::kAmbiguous); // a restore checks the tracker, holding no claim
+}
+
 namespace {
 
 const std::string kIdA(32, 'a');
@@ -1117,6 +1225,52 @@ TEST_CASE("PendingActionQueueService attachments: a quit between uploads keeps e
     CHECK(rows[0].State == PendingActionState::kPending);
     CHECK(rows[0].Attempts == 0);
     CHECK(rig.Cache().LoadDeadPendingActions().empty());
+}
+
+TEST_CASE("PendingActionQueueService attachments: a row lost while the issue's files are listed is not sent") {
+    OfflineQueueTestEnvGuard env;
+    AttachmentRig rig;
+    const std::int64_t id = rig.QueueFile(kIdA, "a.png", PendingActionState::kAmbiguous);
+    std::function<void()> lose;
+    std::size_t rowsLeft = 1;
+    SUBCASE("taken over by another process") {
+        lose = [&]() { rig.Cache().InjectForeignClaim(id, 10); };
+    }
+    SUBCASE("discarded by the user") {
+        rowsLeft = 0;
+        lose = [&]() { rig.Cache().DeletePendingAction(id); };
+    }
+    rig.Cache().RunAfterNextLoadPendingActions([&]() {
+        rig.Cache().RunAfterNextLoadPendingActions([&]() { rig.Cache().RunAfterNextLoadPendingActions(lose); });
+    });
+    rig.ReplayNow();
+    CHECK(rig.Tracker().UploadAttachmentCalls().empty());
+    const std::vector<PendingActionRecord> rows = rig.Cache().LoadPendingActions();
+    REQUIRE(rows.size() == rowsLeft);
+    if (!rows.empty()) {
+        CHECK(rows[0].State == PendingActionState::kSending);
+        CHECK_FALSE(rows[0].ClaimIsOwn);
+    }
+}
+
+TEST_CASE("PendingActionQueueService attachments: a site switch while the issue's files are listed releases the row") {
+    OfflineQueueTestEnvGuard env;
+    AttachmentRig rig;
+    rig.QueueFile(kIdA, "a.png", PendingActionState::kAmbiguous);
+    const std::function<void()> switchSite = []() {
+        TrackerConfig cfg = ConfigManager::Load();
+        cfg.Domain = "new.example.com";
+        ConfigManager::Save(cfg);
+    };
+    rig.Cache().RunAfterNextLoadPendingActions([&]() {
+        rig.Cache().RunAfterNextLoadPendingActions([&]() { rig.Cache().RunAfterNextLoadPendingActions(switchSite); });
+    });
+    rig.ReplayNow();
+    CHECK(rig.Tracker().UploadAttachmentCalls().empty());
+    const std::vector<PendingActionRecord> rows = rig.Cache().LoadPendingActions();
+    REQUIRE(rows.size() == 1);
+    CHECK(rows[0].State == PendingActionState::kAmbiguous); // no claim is held over it
+    CHECK(rows[0].Attempts == 0);
 }
 
 TEST_CASE("PendingActionQueueService attachments: a file queued for another Jira site is not sent to this one") {
