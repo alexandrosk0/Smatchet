@@ -121,6 +121,12 @@ inline bool Combo(const char* label, int* current_item, const char* (*getter)(vo
 // merely draws a localized widget. Behaviour is identical to the prior inline body.
 void HookDictationOnLastItem(char* buf, std::size_t buf_size);
 
+// The same for a field over a std::string, in two halves around its draw. Before: appends the dictated text
+// waiting for the active field `itemId` to `value` and has ImGui reload the field; returns true when it changed
+// `value`. After: keeps the last item registered while it has the caret and drops it once it has not.
+bool TakeDictatedText(ImGuiID itemId, std::string& value);
+void HookStringDictationOnLastItem(ImGuiID itemId);
+
 // The one drain of the dictation router's pending reload (#2458). A splice into the active field writes its
 // buffer, but ImGui edits its own copy of an active field's text and would write that back on the next
 // keystroke; this asks the widget the router names to re-read its buffer. SmatchetUI calls it at the top of

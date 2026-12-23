@@ -82,23 +82,30 @@ struct P4ChangeSummary {
 /**
  * Run `p4` with given arguments (executable from config). Uses process environment (P4PORT, etc.).
  * Returns false if spawn fails; stderr may contain p4 messages.
+ * `timeoutMs` > 0 gives up sooner than the configured P4ProcessTimeoutMs, never later.
  */
 bool P4RunCommand(const AnnotateAnalysisConfig& cfg, const std::vector<std::string>& args, int& outExitCode,
-                  std::string& outStdout, std::string& outStderr);
+                  std::string& outStdout, std::string& outStderr, int timeoutMs = 0);
 
 /** What the Preferences p4 / p4vc path row says about the configured executable (INPUT_UX_AUDIT #82). */
 struct P4ExecutableCheck {
     bool Ok = false;
-    std::string Message; // "" = nothing to say (an empty p4vc path)
+    bool FileFound = false; // the path names an existing file, whether or not it runs
+    std::string Message;    // "" = nothing to say (an empty p4vc path)
 };
+
+/// How long the `p4 -V` of an executable check may run: a file named p4 that hangs must not hold the row (and exit).
+constexpr int kP4VersionProbeTimeoutMs = 10000;
 
 /**
  * Check an executable path from Preferences: a path with a directory part must name an existing file, and
  * with `runVersion` the program is run as `p4 -V` through P4RunCommand (so the P4RunOverride test seam
  * answers in tests) and must print its "Rev." line. An empty path means the default "p4" on PATH when
- * `runVersion`, and nothing to check otherwise. Worker thread only: it stats the file and spawns p4.
+ * `runVersion`, and nothing to check otherwise. `p4 -V` is stopped after `probeTimeoutMs`. Worker thread only: it stats
+ * the file and spawns p4.
  */
-P4ExecutableCheck CheckP4Executable(const AnnotateAnalysisConfig& cfg, const std::string& path, bool runVersion);
+P4ExecutableCheck CheckP4Executable(const AnnotateAnalysisConfig& cfg, const std::string& path, bool runVersion,
+                                    int probeTimeoutMs = kP4VersionProbeTimeoutMs);
 
 /** Annotate a single 1-based source line; may set Approximate on fallback. */
 P4LineAnnotate P4AnnotateLine(const AnnotateAnalysisConfig& cfg, const std::string& depotOrPath, int oneBasedLine,

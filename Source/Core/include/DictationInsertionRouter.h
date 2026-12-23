@@ -39,6 +39,19 @@ class DictationInsertionRouter : public IDictationHost {
     /// which returns `ImGuiID` (a `typedef unsigned int`).
     void RegisterInputTextWithItemId(char* buf, std::size_t cap, int* cursor, unsigned int itemId);
 
+    /// A focused field whose value is a `std::string`. The router keeps only the item id, never a pointer: a
+    /// string moves its storage as it grows and its owner can go away between two frames. Text inserted while
+    /// the field is the active item waits until the field is drawn next and takes it with
+    /// `TakeStringTargetText`. Such an entry is only ever picked by an exact `activeId` match, never as a
+    /// fallback. Re-registering a tracked id does nothing. UI thread, like every InputText hook.
+    void RegisterStringTarget(unsigned int itemId);
+
+    /// Drop the string field (it lost the caret), with any text still waiting for it.
+    void UnregisterStringTarget(unsigned int itemId);
+
+    /// The text waiting for the string field `itemId`, once; empty when there is none.
+    std::string TakeStringTargetText(unsigned int itemId);
+
     /// UI-thread variant of `InsertIntoFocusedInputText` that takes the
     /// caller's snapshot of `ImGui::GetActiveID()`. Prefers the registered
     /// entry whose `ItemId` matches `activeId` and falls back to the first
@@ -100,8 +113,9 @@ class DictationInsertionRouter : public IDictationHost {
     /// would use is the AI Assistant chat input. Today the router picks the
     /// first registered entry, so this returns whether that entry's buffer
     /// pointer matches the registered AI Assistant buffer. Cheap; safe to
-    /// call after every insertion on the UI thread.
-    bool IsFocusedTargetAiAssistant() const;
+    /// call after every insertion on the UI thread, with the `activeId` that insertion used: text that went to
+    /// a string field was not meant for the AI Assistant, even when its (hidden) panel is still registered.
+    bool IsFocusedTargetAiAssistant(unsigned int activeId = 0) const;
 
     /// Register a one-time send callback the router fires on auto-send. The
     /// callback runs on the UI thread (caller is responsible for being on
@@ -160,7 +174,12 @@ class DictationInsertionRouter : public IDictationHost {
         // call. `InsertIntoFocusedInputText(text, activeId)` prefers a matching
         // ItemId over the first-registered fallback.
         unsigned int ItemId = 0;
+        // A `RegisterStringTarget` entry (Buf is null): text waiting for the field to take it.
+        std::string Pending;
     };
+
+    /// The first entry with a buffer to splice into, or null. Caller holds mutex_.
+    Entry* FirstBufferEntry();
 
     /// Splice `text` into entry `e` at its cursor (or end), UTF-8-safe and capacity-bounded,
     /// then arm pendingReloadItemId_ so the focused InputText reloads. Caller holds mutex_.

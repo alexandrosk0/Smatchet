@@ -112,7 +112,6 @@ static bool g_MainWindowShownAfterFirstFrame = false;
 #include "ScreenshotCensor.h"      // log-a-bug-github — mosaic censor for the screenshot capture
 #include "Diagnostics/CrashSink.h" // log-a-bug-github phase 2 — crash marker + minidump survival
 #include "SmatchetCrashHandler.h"  // log-a-bug-github phase 2 — install OS crash handlers
-extern UiDrawSession g_ui;
 
 // GLFW Error Callback
 static void glfw_error_callback(int error, const char* description) {

@@ -132,6 +132,7 @@ void RegisterListModelsCommand(CommandRegistry& reg) {
         providerParam.Enum = {"openai", "anthropic", "ollama-openai", "ollama-native", "deepseek"};
         c.Params = {std::move(providerParam)};
         c.Idempotent = true;
+        c.DeveloperOnly = true;
         reg.Register(std::move(c));
     }
 }
@@ -210,6 +211,7 @@ void RegisterDumpRequestCommand(CommandRegistry& reg) {
             PString("model", "Optional model override; defaults to the provider's persisted ConfigManager value."),
         };
         c.Idempotent = true;
+        c.DeveloperOnly = true;
         reg.Register(std::move(c));
     }
 }
@@ -250,6 +252,7 @@ void RegisterProbeCommand(CommandRegistry& reg) {
         c.Params = {std::move(providerParam)};
         c.AsyncSafe = false;
         c.Idempotent = true;
+        c.DeveloperOnly = true;
         reg.Register(std::move(c));
     }
 }
@@ -409,6 +412,7 @@ void RegisterSendOnceCommand(CommandRegistry& reg) {
         };
         c.AsyncSafe = false;
         c.Idempotent = false;
+        c.DeveloperOnly = true;
         reg.Register(std::move(c));
     }
 }
@@ -436,6 +440,7 @@ void RegisterValidatePrefsCommand(CommandRegistry& reg) {
                 return CommandResult::Success(std::move(out));
             });
         c.Idempotent = true;
+        c.DeveloperOnly = true;
         reg.Register(std::move(c));
     }
 }

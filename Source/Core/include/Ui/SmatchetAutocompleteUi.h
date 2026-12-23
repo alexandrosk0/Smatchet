@@ -1,9 +1,12 @@
 #pragma once
 
+#include "ITrackerCollaboration.h" // Result, TrackerError, TrackerUser
 #include "QuerySuggestTypes.h"
 #include "imgui.h"
 
+#include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 struct ImGuiInputTextCallbackData;
@@ -114,12 +117,43 @@ std::string TrackerQueryAcp_CanonicalQueryForApply(const std::string& trackerTyp
 void TrackerQueryAcp_TickAccountIdResolve(const IAppUsers& userSearch, const std::vector<TrackerUser>& catalogUsers,
                                           bool trackerOffline, JqlEditorState& st);
 
+/// What one search gave, and whether its pane had lost the focus by the time it ended: a refusal is then no answer.
+struct PaneUserSearchOutcome {
+    Result<std::vector<TrackerUser>, TrackerError> Found;
+    bool PaneLeft;
+};
+/// A user search bound to one pane's tracker. Runs on a worker (it is an HTTP request).
+using PaneUserSearch = std::function<PaneUserSearchOutcome(const std::string& query)>;
+
 /** Debounced Jira user search on main thread; mutates st.jqlAcpAsyncUserItems / errors.
- *  userSearch is the narrow user-query facet of the app object. `kind` is the host's suggester (only
+ *  `latchSearch` is called on the UI thread only when a search is about to start: it returns the search bound to the
+ *  pane that owns `st`, so a pane focused later never answers with its own tracker's account ids. The tracker layer
+ *  only searches for the focused pane, so while `paneFocused` is false no search is sent, and one that failed after
+ *  the focus left goes out again once it is back.
+ *  `kind` is the host's suggester (only
  *  JiraJql searches users). While `trackerOffline` no search is sent, `st.jqlAcpUserSearchPaused` is
  *  set (the popup says the tracker is offline), and the search, a failed one included, goes out once
  *  the tracker is back (Quality Pillar 6). Call once per frame for the box that owns `st`: it also forgets the last
  *  frame's popup rectangle, which TrackerQueryAcp_DrawPopup records again. */
-void TrackerQueryAcp_TickDebouncedUserSearch(const IAppUsers& userSearch, JqlEditorState& st,
-                                             const QuerySuggestMeta& meta, TrackerQuerySuggestKind kind,
-                                             bool trackerOffline);
+void TrackerQueryAcp_TickDebouncedUserSearch(const std::function<PaneUserSearch()>& latchSearch, bool paneFocused,
+                                             JqlEditorState& st, const QuerySuggestMeta& meta,
+                                             TrackerQuerySuggestKind kind, bool trackerOffline);
+
+/// TrackerQueryAcp_TickDebouncedUserSearch for the box of the pane whose cache backend key is `paneKey`. The key is
+/// the box's own, copied before the worker starts: never the key of whichever pane is focused by then. A template, so
+/// this header needs no AppController.h.
+template <typename App>
+void TrackerQueryAcp_TickPaneUserSearch(const App& app, const std::string& paneKey, JqlEditorState& st,
+                                        const QuerySuggestMeta& meta, TrackerQuerySuggestKind kind) {
+    const auto latch = [&app, &paneKey]() -> PaneUserSearch {
+        const std::string key = paneKey;
+        return [&app, key](const std::string& query) {
+            /* PILLAR2_WORKER_ONLY */ // est-latency: 300ms
+            auto found = app.SearchUsersForBackendTyped(key, query);
+            // Asked here, not by the tick: a query box is not ticked while the user is in another pane.
+            return PaneUserSearchOutcome{std::move(found), app.FocusedCacheBackendKey() != key};
+        };
+    };
+    TrackerQueryAcp_TickDebouncedUserSearch(latch, app.FocusedCacheBackendKey() == paneKey, st, meta, kind,
+                                            app.IsTrackerOffline());
+}

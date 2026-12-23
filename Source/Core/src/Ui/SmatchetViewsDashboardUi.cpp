@@ -1065,9 +1065,12 @@ void SmatchetUI::drawViewsDashboardWindow(AppController& app, UiDrawSession& d, 
 
     // Splitter between sidebar and editor body.
     ImGui::SameLine(0.0f, 0.0f);
-    SmatchetViewsDashboardUiDetail::DrawHorizontalSplitter("##ViewsSidebarSplitter", d, &sidebarWidth, 160.0f,
-                                                           maxSidebar);
+    const bool resized = SmatchetViewsDashboardUiDetail::DrawHorizontalSplitter("##ViewsSidebarSplitter", &sidebarWidth,
+                                                                                160.0f, maxSidebar);
     d.cfg.ViewsSidebarWidth = sidebarWidth;
+    if (resized) {
+        smatchet::config_save::EnqueueTrackerConfig(d.cfg);
+    }
     ImGui::SameLine(0.0f, 0.0f);
 
     // -------- Editor pane --------

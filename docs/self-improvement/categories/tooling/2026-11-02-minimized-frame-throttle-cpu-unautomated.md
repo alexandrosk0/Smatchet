@@ -13,3 +13,7 @@ The standalone frame loop now waits for events at about 30 Hz while the window i
 ## Concrete next action
 
 The throttle lives on the GUI window path (`RunFrameLoop` in `Source/Standalone/main.cpp`), not the headless `--spawn` loop in `StandaloneAppBootstrap.cpp`, so the probe must drive the real window. Launch the GUI exe with `SMATCHET_AUTORUN_SCENARIO` pointing at a new scenario (or drive it over MCP) that calls `glfwIconifyWindow` (a new `window.minimize`-style debug command), have the bash driver sample the process CPU time over ~5 s (`GetProcessTimes` / `ps`), restore the window, and assert the minimized-phase CPU share stays under a fixed budget (for example < 10 % of one core).
+
+Update 2026-12-22: still open. Needs a real desktop window that a window manager can minimize, plus a new debug command to do it. A Linux cloud session has no GUI build of the app, so neither can be tried there.
+
+Last-reviewed: 2026-12-22

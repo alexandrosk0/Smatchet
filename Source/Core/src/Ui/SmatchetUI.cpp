@@ -25,6 +25,7 @@
 #include "Ui/SmatchetDialogScope.h"
 #include "Ui/SmatchetFileDrop.h"
 #include "Ui/SmatchetLinkGesture.h"
+#include "Ui/StartupConfigWarningText.h"
 #include "Logger.h"
 #include "TicketGridModel.h"
 #include "UiPerfMonitor.h"
@@ -380,16 +381,11 @@ void SmatchetUI::drawPerFrameTicksAndHandlers(AppController& app, UiDrawSession&
         }
         // One-shot corrupt-config notice (previously log-only: settings reverted to defaults
         // with zero UI signal). Same startup seam as the legacy banner; UI thread only.
-        const std::string badConfigName = ConfigManager::TakeStartupConfigWarning();
-        if (!badConfigName.empty()) {
-            SmatchetToastManager::Instance().Push(
-                SmatchetLocalization::T("toast.settings", "Settings"),
-                SmatchetLocalization::Format(
-                    "config.parse_failed",
-                    "Your settings file (%s) could not be read, so defaults are in use. Fix the file, or open "
-                    "Preferences and Save to rewrite it.",
-                    badConfigName.c_str()),
-                ToastType::Warning, 12000);
+        const std::string badConfigText =
+            smatchet::ui::StartupConfigWarningText(ConfigManager::TakeStartupConfigWarning(d.cfg));
+        if (!badConfigText.empty()) {
+            SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.settings", "Settings"), badConfigText,
+                                                  ToastType::Warning, 12000);
         }
     }
     // Never fire the startup update check in an ephemeral CLI-spawned session. The check is
@@ -460,7 +456,7 @@ void SmatchetUI::drawPerFrameTicksAndHandlers(AppController& app, UiDrawSession&
             std::vector<std::string> paths;
             std::string lastDir;
             if (SmatchetWin32PickOpenFilePaths(hwnd, allowMultiple, initialDirectoryUtf8, &lastDir, paths)) {
-                if (!lastDir.empty()) {
+                if (PickSetsImportFolder(allowMultiple, lastDir)) {
                     g_ui.cfg.LastImportDirectory = std::move(lastDir);
                     ConfigManager::Save(g_ui.cfg);
                 }
@@ -543,9 +539,9 @@ void SmatchetUI::drawPreWindowOverlays(AppController& app, UiDrawSession& d) {
     SmatchetQuickCreateIssueUi_Draw(app, g_ui);
 
     // Deferred scenario unwinds staged by the previous frame's OnFinish. Runs
-    // BEFORE the tick below (and so before a new scenario can start), and — the
-    // point of the deferral — after the post-swap handler captured the frame that
-    // OnFinish staged. See ScenarioCaptureQuiesce.h § QueuePostCaptureRestore.
+    // BEFORE the tick below (a scenario started before that point drains them
+    // itself, in ScenarioRunner::Start), and — the point of the deferral — after the post-swap handler captured the
+    // frame that OnFinish staged. See ScenarioCaptureQuiesce.h § QueuePostCaptureRestore.
     smatchet::cmd::RunPendingPostCaptureRestore();
 
     // Scenario tick: drive the active scenario one frame and propagate scroll state

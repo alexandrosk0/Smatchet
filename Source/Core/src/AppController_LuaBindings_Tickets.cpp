@@ -41,6 +41,7 @@
 #include <nlohmann/json.hpp>
 
 #include "Json/BoundedJsonParse.h"
+#include "Lua/LuaIssueCreateResult.h"
 
 #include "imgui.h"
 #include "Logger.h"
@@ -375,29 +376,6 @@ std::tuple<sol::object, std::string> AppController::Impl::LuaCreateIssueBind(sol
                 std::string("create_issue failed while waiting for result: unknown exception")};
     }
 
-    result["ok"] = r.Ok;
-    if (!r.IssueKey.empty()) {
-        result["issue_key"] = r.IssueKey;
-    }
-    result["error"] = r.Error;
-    if (!r.MissingFieldIds.empty()) {
-        sol::table miss = sv.create_table();
-        std::size_t i = 1;
-        for (const auto& id : r.MissingFieldIds) {
-            miss[i++] = id;
-        }
-        result["missing_field_ids"] = miss;
-    }
-    if (!r.AttachmentFailures.empty()) {
-        sol::table af = sv.create_table();
-        std::size_t i = 1;
-        for (const auto& p : r.AttachmentFailures) {
-            sol::table row = sv.create_table();
-            row["path"] = p.first;
-            row["reason"] = p.second;
-            af[i++] = row;
-        }
-        result["attachment_failures"] = af;
-    }
+    smatchet::lua::FillIssueCreateResultTable(sv, r, result);
     return {result, std::string()};
 }

@@ -74,6 +74,8 @@
 
 #include "SmatchetLocalization.h"
 
+#include "prefs_test_fixture.h" // OpenPreferences, ArmPreferencesFrame, YieldUntil, WindowIsLive
+
 #include "imgui.h"
 #include "imgui_internal.h" // ImGuiWindow, FindWindowByName — the proven real-window probe
 #include "imgui_te_context.h"
@@ -90,39 +92,10 @@ extern UiDrawSession g_ui;
 
 namespace {
 
-template <typename Pred> bool YieldUntil(ImGuiTestContext* ctx, Pred pred, int maxFrames = 300) {
-    for (int i = 0; i < maxFrames; ++i) {
-        ctx->Yield();
-        if (pred()) {
-            return true;
-        }
-    }
-    return false;
-}
-
-bool WindowIsLive(const char* title) {
-    const ImGuiWindow* win = ImGui::FindWindowByName(title);
-    return win != nullptr && win->Active;
-}
-
-// The app's update-available modal owns NavWindow and nulls HoveredWindow, so no
-// widget under it can be hovered, clicked or nav-activated — an ItemClick in a
-// replica window silently never lands. BeginPopupModal closes on a false p_open,
-// so clearing the flag every frame dismisses it for the run.
-void DismissAppUpdateModal() { g_ui.appUpdateModalOpen = false; }
-
-// Open Preferences and tick until its window is live (Active). Mirrors the pilot's
-// docked-window open recipe: re-arm the focus latch every frame until the docked
-// tab activates, since the draw fn consumes it in one frame.
-bool OpenPreferences(ImGuiTestContext* ctx) {
-    g_ui.showPreferences = true;
-    g_ui.requestPreferencesFocus = true;
-    ctx->SetRef("Preferences");
-    return YieldUntil(ctx, [&] {
-        g_ui.requestPreferencesFocus = true;
-        return WindowIsLive("Preferences");
-    });
-}
+using prefs_test::DismissAppUpdateModal;
+using prefs_test::OpenPreferences;
+using prefs_test::WindowIsLive;
+using prefs_test::YieldUntil;
 
 // --- Test A: editor body renders with a live conflict --------------------
 void RegisterEditorTabRendersWithLiveConflict(ImGuiTestEngine* engine) {

@@ -315,8 +315,8 @@ void DrawJqlQueryEditorEmbedded(AppController& app, UiDrawSession& d, JqlEditorS
                                 const char* hint = nullptr);
 
 /// Horizontal splitter (vertical divider line). *widthLeft is the left-pane width
-/// in pixels; *widthLeft is updated on drag and persisted on release.
-void DrawHorizontalSplitter(const char* id, UiDrawSession& d, float* widthLeft, float minLeft, float maxLeft);
+/// in pixels, updated on drag. Returns true on the frame a drag that moved it ends: the caller saves the width.
+bool DrawHorizontalSplitter(const char* id, float* widthLeft, float minLeft, float maxLeft);
 
 /// Renders a drag handle glyph (vertical dots) sized to a row of frame-height,
 /// changes the cursor on hover, and treats subsequent same-row item as a drag
