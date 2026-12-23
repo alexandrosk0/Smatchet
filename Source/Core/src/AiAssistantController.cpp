@@ -415,7 +415,7 @@ IAiClient::DeltaCallback AiAssistantController::MakeOnDelta(uint64_t turnGen) {
         coalesce->lastPostAt = now;
         std::string chunk;
         chunk.swap(coalesce->pending);
-        dispatcher->PostToMainThread([ui, turnGen, chunk, isFinal]() {
+        auto applyDelta = [ui, turnGen, chunk, isFinal]() {
             if (ui->AssistantTurnGen() != turnGen) {
                 return; // stale callback — Cancel or newer Submit raced us
             }
@@ -455,7 +455,13 @@ IAiClient::DeltaCallback AiAssistantController::MakeOnDelta(uint64_t turnGen) {
                 ui->AssistantStreamBuf().clear();
                 ui->SetAssistantInFlight(false);
             }
-        });
+        };
+        // Only the final delta releases the send button, so an overflow must never drop it.
+        if (isFinal) {
+            dispatcher->PostCompletionToMainThread(std::move(applyDelta));
+        } else {
+            dispatcher->PostToMainThread(std::move(applyDelta));
+        }
     };
 }
 
@@ -475,7 +481,7 @@ IAiClient::ErrorCallback AiAssistantController::MakeOnError(uint64_t turnGen) {
             LOG_ERROR("AiAssistantController: turn %llu errored httpStatus=%d message='%s'",
                       static_cast<unsigned long long>(turnGen), httpStatus, message.c_str());
         }
-        dispatcher->PostToMainThread([ui, turnGen, httpStatus, message, wasCancelled]() {
+        dispatcher->PostCompletionToMainThread([ui, turnGen, httpStatus, message, wasCancelled]() {
             if (ui->AssistantTurnGen() != turnGen) {
                 return;
             }

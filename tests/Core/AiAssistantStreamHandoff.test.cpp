@@ -113,8 +113,7 @@ void RunTurnThenOverflowQueue(AiAssistantController::State endState, smatchet_te
 
 } // namespace
 
-TEST_CASE("AiAssistantController: a finished turn releases the send button after a queue overflow" *
-          doctest::should_fail()) {
+TEST_CASE("AiAssistantController: a finished turn releases the send button after a queue overflow") {
     AiClientFactory::SetTestOverride(&MakeOneChunkStub);
     smatchet_tests::FakeAiAssistantUiState ui;
     RunTurnThenOverflowQueue(AiAssistantController::State::Idle, ui);
@@ -124,8 +123,7 @@ TEST_CASE("AiAssistantController: a finished turn releases the send button after
     CHECK(ui.history.size() == 1u);
 }
 
-TEST_CASE("AiAssistantController: a failed turn releases the send button after a queue overflow" *
-          doctest::should_fail()) {
+TEST_CASE("AiAssistantController: a failed turn releases the send button after a queue overflow") {
     AiClientFactory::SetTestOverride(&MakeFailingStub);
     smatchet_tests::FakeAiAssistantUiState ui;
     RunTurnThenOverflowQueue(AiAssistantController::State::Errored, ui);
