@@ -458,7 +458,7 @@ class CliTests(unittest.TestCase):
 
     def run_cli(self, *args):
         return subprocess.run(
-            [sys.executable, self.SCRIPT, *args], capture_output=True, text=True
+            [sys.executable, self.SCRIPT, *args], capture_output=True, encoding="utf-8", errors="replace"
         )
 
     def test_strict_outside_citations_rejected(self):

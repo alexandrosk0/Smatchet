@@ -91,7 +91,7 @@ N/A — new helper TU, no whale extraction.
 - **Build gate**: Linux `ninja-test-linux` Core subset. Dual-target MSVC is CI-only here (`linux-container` tier).
 - **Doc validation**: `scripts/dev/test-docs.sh`.
 - **Plan stress-test — `grill-with-docs`**: self-grilled against `docs/CONTEXT.md` + Tracker `CONTEXT.md` + ADR-0012/0018. Terms added: **Jira backend instance**, **Active Jira domain**. Cache namespace reuses ADR-0018 `<type>:<profileId>` rather than a new ADR. No new trust-boundary HTTP surface (same `JiraClient` + same tokens).
-- **Manual residue**: Views - Jira domain combo + Preferences extra-sites editor on a Windows desktop (cloud agent cannot launch `Smatchet.exe`). Follow-up: bucket-E `preferences_tracker_switch`-style case when a Windows UI-test session is available — `docs/self-improvement/categories/test/2026-09-10-multi-jira-domain-picker-bucket-e.md`.
+- **Manual residue**: Views - Jira domain combo + Preferences extra-sites editor on a Windows desktop (cloud agent cannot launch `Smatchet.exe`). Follow-up done 2026-12-22 for the Domain combo: bucket-E `JiraDeterministic/JiraSitePicker_SwitchesTheLiveSite`. The Preferences extra-sites editor: `JiraDeterministic/ExtraJiraSiteIsAddedSavedAndRemoved`.
 
 ## Out of scope (flagged, not designed)
 

@@ -22,3 +22,5 @@ The design assumes a browser offers `UniformResourceLocatorW` and `CF_UNICODETEX
 ## What would close it
 
 Run the steps once on Windows with the three browsers and record the result on the next PR that touches `Win32FileDropTarget`, or here; or automate the drag with the helper-process case the tooling entry proposes, including its text variant.
+
+Last-reviewed: 2026-12-22. Still open: the drag has to be done by hand on Windows from Chrome, Edge and Firefox, or automated by the blocking tooling entry.

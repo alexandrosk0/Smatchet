@@ -358,8 +358,12 @@ void DrainOnce(WorkerState& s) {
             s.trackerRetryAttempts = 0; // written (or taken by a synchronous save): the budget is spent on nothing
         }
     }
-    DrainSlot(s, s.annotate, "annotate settings",
-              [](const AnnotateAnalysisConfig& cfg) { return ConfigManager::SaveAnnotateAnalysis(cfg); });
+    DrainSlot(s, s.annotate, "annotate settings", [](const AnnotateAnalysisConfig& cfg) {
+        const bool saved = ConfigManager::SaveAnnotateAnalysis(cfg);
+        // Defaults from an unreadable config are refused every time (#2646): a retry would only repeat
+        // the notice.
+        return saved || cfg.FromUnreadableFile;
+    });
     DrainSlot(s, s.views, "views file", [](const PersistentViewsFile& file) { return WritePersistentViews(file); });
     if (!rawKeys.empty()) {
         bool ok = false;

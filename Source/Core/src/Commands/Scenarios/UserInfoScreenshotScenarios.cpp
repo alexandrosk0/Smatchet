@@ -10,7 +10,7 @@
 // config for an instant git fail, activity/groups compiled out under the headless
 // spawn, no clock-dependent content in frame). The Ui-touching method bodies are
 // defined HERE (not the header): a Commands/Scenarios header including a Ui header
-// is an include-cycle layer back-edge, so the Ui includes + g_ui extern live in
+// is an include-cycle layer back-edge, so the Ui includes live in
 // this .cpp (the sanctioned Scenario->Ui seam, like the sibling scenarios). Each
 // factory below supplies the name + layout + width/height pair; the bash driver
 // (scripts/dev/test-screenshot-diff.sh) diffs each capture against
@@ -23,12 +23,6 @@
 #include "Commands/Scenarios/ScenarioCaptureQuiesce.h"
 #include "Config/TrackerConfigSaveRepair.h" // persisted-field repair hook — see OnStart (#2047)
 #include "SmatchetUiSession.h"
-
-// g_ui — unconditional extern. Defined in SmatchetUI.cpp without a
-// SMATCHET_WITH_LUA_AUTOMATION guard; the header-side extern in SmatchetUiSession.h
-// is gated, so re-declare it here, matching the DockGapSentinelScenario /
-// CodeSyntaxColoringScenario shim.
-extern UiDrawSession g_ui;
 
 namespace smatchet {
 namespace cmd {

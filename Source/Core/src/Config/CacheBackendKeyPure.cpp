@@ -208,5 +208,11 @@ bool IsOffActiveJiraSite(const std::string& paneKey, const std::string& activeJi
     return !paneKey.empty() && CacheBackendKeyKind(paneKey) == "Jira" && paneKey != activeJiraKey;
 }
 
+bool WaitsForWithheldToken(const TrackerConfig& cfg, const std::string& key) {
+    const std::string kind = CacheBackendKeyKind(key);
+    return (kind == "Jira" && cfg.ApiTokenWithheld && cfg.ApiToken.empty()) ||
+           (kind == "Plane" && cfg.PlaneApiKeyWithheld && cfg.PlaneApiKey.empty());
+}
+
 } // namespace cache_keys
 } // namespace smatchet

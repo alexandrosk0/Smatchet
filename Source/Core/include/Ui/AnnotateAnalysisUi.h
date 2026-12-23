@@ -25,11 +25,12 @@ void OpenAnnotateAnalysisForGridIssue(const std::vector<TrackerField>& available
 
 /** What the Perforce preference rows need from the host beyond the config (INPUT_UX_AUDIT #82): a worker
  *  for the executable check, and the native open-file picker behind Browse. Either may be absent (no check,
- *  no Browse). `pickFile` calls its argument with the chosen paths, empty when the user cancelled, and must
- *  do so before it returns: the answer writes into the row the click came from. */
+ *  no Browse). `pickFile` opens in the folder it is given (empty: the picker's own choice) and calls its other argument
+ * with the chosen paths, empty when the user cancelled, and must do so before it returns: the answer writes into the
+ * row the click came from. */
 struct AnnotatePrefsHost {
     IAppThreading* threading = nullptr;
-    std::function<void(std::function<void(std::vector<std::string>)>)> pickFile;
+    std::function<void(const std::string& startDir, std::function<void(std::vector<std::string>)> done)> pickFile;
 };
 
 class AnnotateAnalysisUi {

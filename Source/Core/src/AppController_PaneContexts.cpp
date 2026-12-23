@@ -65,6 +65,9 @@ namespace {
 /// pane parked behind another all session frees its sync worker + ticket memory.
 const std::chrono::milliseconds kHiddenContextGrace(30000);
 
+/// The window in force: kHiddenContextGrace outside tests (SetHiddenPaneGraceForTest). UI thread only.
+std::chrono::milliseconds g_hiddenContextGrace = kHiddenContextGrace;
+
 // Salient field ids of the pane's catalog (UI thread, catalog mutex); empty while the catalog is not loaded.
 std::vector<std::string> ResolveSalientFieldIds(GridLiveContext& ctx) {
     std::lock_guard<std::mutex> lock(ctx.fieldCatalog.availableFieldsMutex_);
@@ -1072,6 +1075,10 @@ void AppController::evictHiddenPanesOverCap_() {
     }
 }
 
+void smatchet::SetHiddenPaneGraceForTest(std::chrono::milliseconds grace) {
+    g_hiddenContextGrace = grace.count() > 0 ? grace : kHiddenContextGrace;
+}
+
 void AppController::retireExpiredHiddenContexts_(std::chrono::steady_clock::time_point now) {
     // Issue #1457: hold the map mutex across the whole iterate + erase so the User Info worker's
     // snapshot-find never traverses a tree this loop is restructuring. Lock ordering is map-mutex
@@ -1084,7 +1091,7 @@ void AppController::retireExpiredHiddenContexts_(std::chrono::steady_clock::time
     while (it != gridContexts_.end()) {
         GridLiveContext& ctx = *it->second;
         const bool retirable = it->first != kDefaultPaneId && it->first != focusedPaneId_ && ctx.everVisible &&
-                               (now - ctx.lastVisibleAt) >= kHiddenContextGrace;
+                               (now - ctx.lastVisibleAt) >= g_hiddenContextGrace;
         if (!retirable || (ctx.ticketSync_ && ctx.ticketSync_->HasPendingWork())) {
             // Busy sync: postpone — the join inside ~TicketSyncService must stay instant
             // (Pillar 2: no UI-thread block). Retried next frame.
