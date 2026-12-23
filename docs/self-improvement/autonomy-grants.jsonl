@@ -14,4 +14,5 @@
 {"ts":"2026-12-18T02:22:32Z","kind":"merge","target":"PR #2785","reason":"gate poll GATES_PASSED under autonomous mode","session":"","branch":"claude/ledger-2781-rows","source":"config","schema":1}
 {"ts":"2026-12-18T20:04:31Z","kind":"merge","target":"PR #2787","reason":"gate poll GATES_PASSED under autonomous mode","session":"","branch":"claude/ledger-2781-rows","source":"config","schema":1}
 {"ts":"2026-12-21T23:14:38Z","kind":"merge","target":"PR #2797","reason":"GATES_PASSED on head 2a0fd1a3; user approved merging #2797 in this chat","session":"","branch":"feat/att-s7a-draft-chips","source":"config","schema":1}
+{"ts":"2026-12-22T17:43:14Z","kind":"merge","target":"PR #2800","reason":"gate poll GATES_PASSED under autonomous mode","session":"","branch":"claude/tab-close-focus","source":"config","schema":1}
 {"ts":"2026-12-22T19:06:16Z","kind":"override-label","target":"PR #2816","reason":"cr-out-of-band + cr-disposition:cr-auto-review-disabled: CodeRabbit skipped review (repo under 10 stars) and left no review; parent's standing waiver.","session":"","branch":"feat/att-s7b-comments","source":"config","schema":1}
