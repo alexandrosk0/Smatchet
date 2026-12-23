@@ -2022,8 +2022,8 @@ void SmatchetUI::drawPreferencesConnectionsTab(AppController& app, UiDrawSession
         host.threading = &app;
         if (d.openFileDialogAvailable) {
             AppController* appPtr = &app;
-            host.pickFile = [appPtr](std::function<void(std::vector<std::string>)> done) {
-                appPtr->RequestOpenFilePaths(false, std::string(), std::move(done));
+            host.pickFile = [appPtr](const std::string& startDir, std::function<void(std::vector<std::string>)> done) {
+                appPtr->RequestOpenFilePaths(false, startDir, std::move(done));
             };
         }
         DrawAnnotatePrefsSectionForwarded(AnnotateAnalysisUi::AnnotatePrefsSection::Perforce, *app.GetAvailableFields(),

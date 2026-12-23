@@ -15,7 +15,7 @@
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 #include "imgui.h"
-#include "imgui_internal.h"
+#include "imgui_internal.h" // ImGuiContext::TestEngineHookItems
 #include "imgui_te_engine.h"
 #include "imgui_te_context.h"
 #include "Ui/TouchInputRouter.h"
