@@ -36,6 +36,7 @@
 #include "StringUtil.h"
 #include "SystemOpener.h"
 #include "TrackerHttpUtils.h"
+#include "UrlAuthorityPure.h"
 
 #include <cpr/cpr.h>
 
@@ -56,6 +57,7 @@ std::string NormalizeDomain(const std::string& rawDomain) {
     if (schemeSep != std::string::npos) {
         value = value.substr(schemeSep + 3);
     }
+    // SMATCHET_DEVIATION(rule=duplication; reason=older copy of the MCP plugin host helpers, which treat userinfo differently, and Core cannot depend on a plugin; owner=orchestrator; revisit=2027-07-20)
     const size_t slashPos = value.find('/');
     if (slashPos != std::string::npos) {
         value.resize(slashPos);
@@ -71,6 +73,8 @@ std::string NormalizeDomain(const std::string& rawDomain) {
     return ToLowerAsciiCopy(value);
 }
 
+// The lower-case host of `url`, without port or brackets. Empty, which every caller refuses, when there is none
+// or it is ambiguous.
 std::string ExtractHostFromUrl(const std::string& url) {
     const size_t schemeSep = url.find("://");
     if (schemeSep == std::string::npos) {
@@ -79,9 +83,10 @@ std::string ExtractHostFromUrl(const std::string& url) {
     const size_t hostStart = schemeSep + 3;
     const size_t hostEnd = url.find_first_of("/?#", hostStart);
     const std::string hostPort = url.substr(hostStart, hostEnd - hostStart);
-    if (hostPort.empty()) {
+    if (hostPort.empty() || smatchet::url_authority::IsAmbiguous(hostPort)) {
         return std::string();
     }
+    // SMATCHET_DEVIATION(rule=duplication; reason=older copy of the MCP plugin host helpers, which treat userinfo differently, and Core cannot depend on a plugin; owner=orchestrator; revisit=2027-07-20)
     if (hostPort.front() == '[') {
         const size_t closePos = hostPort.find(']');
         if (closePos == std::string::npos) {

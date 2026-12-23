@@ -60,7 +60,7 @@ using ::smatchet::mcp::pure::LooksLikeHttpUrl;
 using ::smatchet::mcp::pure::NormalizeDomain;
 using ::smatchet::mcp::pure::ResolveSseCorsOrigin;
 using ::smatchet::mcp::pure::TruncateOneLine;
-using ::smatchet::mcp::pure::UrlHasUserinfo;
+using ::smatchet::mcp::pure::UrlHasAmbiguousAuthority;
 
 void AppendMcpActivityLine(AppController* app, const std::string& line) {
     if (app != nullptr) {
@@ -125,7 +125,6 @@ struct McpPlugin::Impl {
     // Retained because the env var is scrubbed after first adoption, so a restart re-adopts
     // this value instead of coming back tokenless and 401ing every parent request.
     std::string adopted_spawn_token;
-    std::string tracker_domain;
     std::vector<std::string> export_fields;
     bool allow_lua_execution = false;
     bool require_token_on_loopback = true;
@@ -310,7 +309,6 @@ void McpPlugin::OnStart(AppController& app) {
     impl_->toolsCallRateRefillPerSec = cfg.McpToolsCallRateRefillPerSec;
     impl_->toolsCallBucket.Tokens = static_cast<double>(impl_->toolsCallRateBurst);
     impl_->toolsCallBucket.LastRefillMs = NowMonotonicMs();
-    impl_->tracker_domain = NormalizeDomain(cfg.Domain);
     if (cfg.McpExportFields.empty()) {
         impl_->export_fields = {
             "summary", "status", "priority", "assignee", "updated", "created", "labels", "issuetype",
@@ -439,23 +437,25 @@ void McpPlugin::HandleAttachmentProxy(const httplib::Request& req, httplib::Resp
         res.set_content("Attachment proxy requires https URLs.", "text/plain");
         return;
     }
-    // Reject userinfo (`user:pass@host`) outright. cpr connects to the host after
-    // the last '@', so a `https://allowed.tracker:x@evil.com/` URL would otherwise
-    // pass the allow-list (keyed on the userinfo-looking prefix) while the fetch --
-    // carrying the Basic-auth tracker credential -- hits the attacker's host.
-    if (UrlHasUserinfo(targetUrl)) {
+    // Refuse an authority curl could read differently from the allow-list below. A
+    // `https://allowed.tracker:x@evil.com/` or `https://evil.com%00.allowed.tracker/` query value (decoded to a NUL,
+    // which ends the URL for curl) would otherwise pass it while the fetch, carrying the Basic-auth tracker credential,
+    // hits the attacker's host.
+    if (UrlHasAmbiguousAuthority(targetUrl)) {
         res.status = 400;
-        res.set_content("Attachment URL must not contain userinfo.", "text/plain");
+        res.set_content("Attachment URL must name a plain host with an optional port.", "text/plain");
         return;
     }
     const std::string targetHost = ExtractHostFromUrl(targetUrl);
-    if (!IsAllowedAttachmentHost(targetHost, impl_->tracker_domain)) {
+    // One config for the allow-list and the credentials: after a site switch the previous site must not receive the
+    // new site's token.
+    const TrackerConfig currentCfg = ConfigManager::Load();
+    if (!IsAllowedAttachmentHost(targetHost, NormalizeDomain(currentCfg.Domain))) {
         res.status = 403;
         res.set_content("Attachment host is not allowlisted.", "text/plain");
         return;
     }
 
-    const TrackerConfig currentCfg = ConfigManager::Load();
     if (currentCfg.Email.empty() || currentCfg.ApiToken.empty() || currentCfg.Domain.empty()) {
         res.status = 500;
         res.set_content("Missing Tracker configuration (email/token/domain).", "text/plain");

@@ -9,10 +9,11 @@
 #include <string>
 
 using smatchet::mcp::pure::ExtractHostFromUrl;
+using smatchet::mcp::pure::IsAllowedAttachmentHost;
 using smatchet::mcp::pure::IsLoopbackAddress;
 using smatchet::mcp::pure::LooksLikeHttpUrl;
 using smatchet::mcp::pure::NormalizeDomain;
-using smatchet::mcp::pure::UrlHasUserinfo;
+using smatchet::mcp::pure::UrlHasAmbiguousAuthority;
 
 TEST_CASE("LooksLikeHttpUrl recognises both schemes and rejects others") {
     CHECK(LooksLikeHttpUrl("http://example.com/"));
@@ -73,32 +74,55 @@ TEST_CASE("ExtractHostFromUrl returns lowercased host minus port for well-formed
     CHECK(ExtractHostFromUrl("http://[2001:db8::1]/") == "2001:db8::1");
 }
 
-TEST_CASE("UrlHasUserinfo flags the allow-list-bypass authority (security)" * doctest::test_suite("[high-risk]")) {
+TEST_CASE("UrlHasAmbiguousAuthority flags the allow-list-bypass authority (security)" *
+          doctest::test_suite("[high-risk]")) {
     // The attack: cpr/curl connect to the host AFTER the last '@'. A naive
     // allow-list that splits the authority on the first ':' reads the userinfo
     // prefix as the host. `https://allowed.example.net:x@evil.com/` would pass an
     // allow-list keyed on `allowed.example.net` while the fetch -- carrying the
     // Basic-auth tracker credential -- lands on `evil.com`. The proxy rejects any
     // userinfo URL outright via this predicate before host validation.
-    CHECK(UrlHasUserinfo("https://allowed.example.net:x@evil.com/"));
-    CHECK(UrlHasUserinfo("https://user:pass@allowed.example.com/"));
-    CHECK(UrlHasUserinfo("https://user@example.com"));     // no path; authority runs to end.
-    CHECK(UrlHasUserinfo("https://user@example.com?x=1")); // query terminates the authority.
-    CHECK(UrlHasUserinfo("https://a@b@example.com/"));     // multiple '@' still flagged.
+    CHECK(UrlHasAmbiguousAuthority("https://allowed.example.net:x@evil.com/"));
+    CHECK(UrlHasAmbiguousAuthority("https://user:pass@allowed.example.com/"));
+    CHECK(UrlHasAmbiguousAuthority("https://user@example.com"));     // no path; authority runs to end.
+    CHECK(UrlHasAmbiguousAuthority("https://user@example.com?x=1")); // query terminates the authority.
+    CHECK(UrlHasAmbiguousAuthority("https://a@b@example.com/"));     // multiple '@' still flagged.
 
     // No userinfo -> not flagged. A '@' in the PATH or QUERY must not false-trigger.
-    CHECK_FALSE(UrlHasUserinfo("https://example.com/"));
-    CHECK_FALSE(UrlHasUserinfo("https://example.com:8080/path"));
-    CHECK_FALSE(UrlHasUserinfo("https://example.com/path?to=a@b")); // '@' is past the authority.
-    CHECK_FALSE(UrlHasUserinfo("https://example.com/u@ser"));       // '@' in path segment.
-    CHECK_FALSE(UrlHasUserinfo("https://example.com#a@b"));         // '@' in fragment.
-    CHECK_FALSE(UrlHasUserinfo("no-scheme@example.com"));           // no "://" sep -> not a URL.
-    CHECK_FALSE(UrlHasUserinfo(""));
+    CHECK_FALSE(UrlHasAmbiguousAuthority("https://example.com/"));
+    CHECK_FALSE(UrlHasAmbiguousAuthority("https://example.com:8080/path"));
+    CHECK_FALSE(UrlHasAmbiguousAuthority("https://example.com/path?to=a@b")); // '@' is past the authority.
+    CHECK_FALSE(UrlHasAmbiguousAuthority("https://example.com/u@ser"));       // '@' in path segment.
+    CHECK_FALSE(UrlHasAmbiguousAuthority("https://example.com#a@b"));         // '@' in fragment.
+    CHECK_FALSE(UrlHasAmbiguousAuthority("no-scheme@example.com"));           // no "://" sep -> not a URL.
+    CHECK_FALSE(UrlHasAmbiguousAuthority(""));
+}
+
+TEST_CASE("UrlHasAmbiguousAuthority flags a host that curl ends somewhere else (security)" *
+          doctest::test_suite("[high-risk]")) {
+    // `?url=https://evil.com%00.allowed.example.net/` arrives decoded. The allow-list sees the whole string, curl
+    // only what is in front of the NUL.
+    std::string nul = "https://evil.com";
+    nul.push_back('\0');
+    nul += ".allowed.example.net/a.png";
+    CHECK(IsAllowedAttachmentHost(ExtractHostFromUrl(nul), "allowed.example.net")); // why the proxy asks first
+    CHECK(UrlHasAmbiguousAuthority(nul));
+
+    CHECK(UrlHasAmbiguousAuthority("https://evil.com\\.allowed.example.net/"));
+    CHECK(UrlHasAmbiguousAuthority("https://evil.com%00.allowed.example.net/"));
+    CHECK(UrlHasAmbiguousAuthority("https://evil.com\t.allowed.example.net/"));
+    CHECK(UrlHasAmbiguousAuthority("https://evil.com .allowed.example.net/"));
+    CHECK(UrlHasAmbiguousAuthority("https://[allowed.example.net].evil.com/"));
+    CHECK(UrlHasAmbiguousAuthority("https://[::1/"));
+    CHECK(UrlHasAmbiguousAuthority("https://allowed.example.net:.evil.com/"));
+    CHECK_FALSE(UrlHasAmbiguousAuthority("https://[::1]:8080/"));
+    CHECK_FALSE(UrlHasAmbiguousAuthority("https://allowed.example.net:/"));
+    CHECK_FALSE(UrlHasAmbiguousAuthority("https://allowed.example.net/a%20b\\c.png")); // only the host matters
 }
 
 TEST_CASE("ExtractHostFromUrl strips userinfo to the real connect-host (security)" *
           doctest::test_suite("[high-risk]")) {
-    // Defence-in-depth alongside UrlHasUserinfo: even if a userinfo URL reached
+    // Defence-in-depth alongside UrlHasAmbiguousAuthority: even if a userinfo URL reached
     // this helper, it must surface the REAL host (after the last '@') so the
     // allow-list judges the host cpr will actually dial -- never the userinfo.
     CHECK(ExtractHostFromUrl("https://allowed.example.net:x@evil.com/") == "evil.com");
