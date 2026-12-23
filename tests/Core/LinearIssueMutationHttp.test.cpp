@@ -8,6 +8,7 @@
 // they pin CURRENT behaviour of the shipped shell.
 
 #include "HttpRequestCapture.h"
+#include "IssueDraft.h"
 #include "JiraCatalogHttpFixture.h"
 #include "LinearClient.h"
 #include "TestEnvGuard.h"
@@ -229,6 +230,36 @@ TEST_CASE("Linear create — payload guard, identifier extraction, created-key-u
         REQUIRE(created.has_value());
         CHECK(created.value().empty());
     }
+}
+
+TEST_CASE("Linear BuildCreatePayload — the team comes from the configured team id only") {
+    JiraCatalogHttpFixture fx;
+    smatchet_tests::TestEnvGuard env;
+    SaveLoopbackLinearConfig(fx);
+    LinearClient client(LoopbackGraphQlUrl(fx), "fixture-key");
+    IssueDraft draft;
+    draft.ProjectKey = "ENG";
+    draft.FieldValues["summary"] = "new issue";
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.LinearTeamKey = "ENG";
+
+    SUBCASE("a team id lands in the payload") {
+        cfg.LinearTeamId = "team-uuid";
+        ConfigManager::Save(cfg);
+        const auto payload = client.BuildCreatePayload(draft, {});
+        REQUIRE(payload.has_value());
+        const nlohmann::json expected = {{"teamId", "team-uuid"}, {"title", "new issue"}};
+        CHECK(payload.value() == expected);
+    }
+    SUBCASE("current gap: a team key alone is refused, although setup accepts it") {
+        cfg.LinearTeamId.clear();
+        ConfigManager::Save(cfg);
+        const auto payload = client.BuildCreatePayload(draft, {});
+        REQUIRE_FALSE(payload.has_value());
+        CHECK(payload.error().Kind == TrackerErrorKind::InvalidRequest);
+        CHECK(payload.error().Detail.find("Team") != std::string::npos); // not the missing-title refusal
+    }
+    CHECK(fx.RequestCount(kGraphQlPath) == 0); // building a payload never touches the network
 }
 
 TEST_CASE("Linear comment — resolve hop + commentCreate wire shape (markdown verbatim)") {

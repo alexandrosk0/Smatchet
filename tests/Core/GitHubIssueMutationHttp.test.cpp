@@ -8,6 +8,8 @@
 #include "BackendAuditTrail.h"
 #include "GitHubClient.h"
 #include "HttpRequestCapture.h"
+#include "IssueCreatePipeline.h"
+#include "IssueDraft.h"
 #include "JiraCatalogHttpFixture.h"
 #include "TestEnvGuard.h"
 #include "TrackerFieldSchema.h"
@@ -281,4 +283,91 @@ TEST_CASE("GitHub BuildFieldPayload — catalog-id-keyed payloads for the edit p
         REQUIRE_FALSE(r);
         CHECK(r.error().Kind == TrackerErrorKind::InvalidRequest);
     }
+}
+
+TEST_CASE("GitHub create — which draft fields reach POST /issues") {
+    smatchet_tests::TestEnvGuard guard;
+    JiraCatalogHttpFixture fx;
+    SaveLoopbackGitHubConfig(fx);
+    GitHubClient client("http://bogus.invalid", "ctor-pat");
+    HttpRequestCapture capture;
+    fx.ScriptHandler(
+        "/repos/o/r/issues",
+        [&capture](const httplib::Request& req) {
+            capture.Push(req.body);
+            return nlohmann::json{{"number", 12}};
+        },
+        "POST");
+
+    IssueDraft draft;
+    draft.ProjectKey = "o/r";
+    draft.FieldValues["summary"] = "Title";
+    draft.FieldValues["description"] = "Body";
+    draft.FieldValues["labels"] = "bug, p1";
+    nlohmann::json expected = {{"title", "Title"}, {"body", "Body"}, {"labels", nlohmann::json::array({"bug", "p1"})}};
+
+    SUBCASE("title, body and labels are sent, the target repo only shapes the URL") {}
+    SUBCASE("current gap: the catalog's assignee and milestone are dropped") {
+        draft.FieldValues["assignee"] = "octocat";
+        draft.FieldValues["milestone"] = "v1.0";
+    }
+
+    const auto payload = client.BuildCreatePayload(draft, {});
+    REQUIRE(payload.has_value());
+    const auto created = client.CreateIssue(payload.value());
+    REQUIRE(created.has_value());
+    CHECK(created.value() == "o/r#12");
+    const std::vector<std::string> bodies = capture.Snapshot();
+    REQUIRE(bodies.size() == 1);
+    CHECK(nlohmann::json::parse(bodies[0]) == expected);
+}
+
+TEST_CASE("GitHub create through the pipeline — a draft status closes the issue after it is created") {
+    smatchet_tests::TestEnvGuard guard;
+    JiraCatalogHttpFixture fx;
+    SaveLoopbackGitHubConfig(fx);
+    GitHubClient client("http://bogus.invalid", "ctor-pat");
+    HttpRequestCapture created;
+    HttpRequestCapture patched;
+    const auto answerIssue7 = [](HttpRequestCapture& capture) {
+        return [&capture](const httplib::Request& req) {
+            capture.Push(req.body);
+            return nlohmann::json{{"number", 7}};
+        };
+    };
+    fx.ScriptHandler("/repos/o/r/issues", answerIssue7(created), "POST");
+    fx.ScriptHandler(kIssuePath, answerIssue7(patched), "PATCH");
+
+    IssueDraft draft;
+    draft.ProjectKey = "o/r";
+    draft.FieldValues["summary"] = "Title";
+    draft.FieldValues["status"] = "Closed";
+    RequiredFieldSet required;
+    required.RequiresIssueType = false; // this case is about the status step only
+    const auto result = IssueCreatePipeline::Run(client, nullptr, "github", draft, required, {});
+    CHECK(result.Ok);
+    CHECK(result.IssueKey == "o/r#7");
+
+    // POST /issues cannot create a closed issue, so the status must not travel in it.
+    REQUIRE(created.Snapshot().size() == 1);
+    CHECK_FALSE(nlohmann::json::parse(created.Snapshot()[0]).contains("state"));
+    REQUIRE(patched.Snapshot().size() == 1);
+    CHECK(nlohmann::json::parse(patched.Snapshot()[0]) == nlohmann::json{{"state", "closed"}});
+}
+
+TEST_CASE("GitHub create through the pipeline — current gap: refused without an issue type GitHub does not have") {
+    // RequiredFieldSet's own default asks for a type, and offline replay relies on this check alone.
+    smatchet_tests::TestEnvGuard guard;
+    JiraCatalogHttpFixture fx;
+    SaveLoopbackGitHubConfig(fx);
+    GitHubClient client("http://bogus.invalid", "ctor-pat");
+    fx.ScriptJson("/repos/o/r/issues", nlohmann::json{{"number", 7}}, "POST");
+
+    IssueDraft draft;
+    draft.ProjectKey = "o/r";
+    draft.FieldValues["summary"] = "Title";
+    const auto result = IssueCreatePipeline::Run(client, nullptr, "github", draft, RequiredFieldSet(), {});
+    CHECK_FALSE(result.Ok);
+    CHECK(result.MissingFieldIds == std::vector<std::string>{"__issuetype__"});
+    CHECK(fx.RequestCount("/repos/o/r/issues") == 0);
 }
