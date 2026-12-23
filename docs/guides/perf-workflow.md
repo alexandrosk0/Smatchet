@@ -235,7 +235,7 @@ bash scripts/dev/perf-baseline.sh bump <scenario-id>
 # → re-captures + overwrites docs/perf/baselines/<scenario-id>.dev.json
 ```
 
-The bump path requires explicit confirmation by default (or `--yes` for CI / scripted use). Always include the new baseline file in the same PR that lowered the numbers.
+The bump path requires explicit confirmation by default (or `--yes` for CI / scripted use). In autonomous mode follow the *Perf baseline bump* default in [`autonomy-mode.md`](../../agent-layer/docs/agent-rules/autonomy-mode.md). Always include the new baseline file in the same PR that lowered the numbers.
 
 ---
 
@@ -254,7 +254,7 @@ The bump path requires explicit confirmation by default (or `--yes` for CI / scr
 
 An intermittent stall is a single bad call hidden among thousands of fast ones. Anything that runs on the UI thread must finish in well under one frame, every time. The blocking-call checklist and its indirect spike sources live in [`Source/Core/src/Ui/AGENTS.md`](../../Source/Core/src/Ui/AGENTS.md) (*UI-thread non-blocking*), the UI-thread model and worker roster under its *Before you edit*; this section is the measurement procedure around them.
 
-1. **Characterise.** Ask how often, how long (ballpark ms) and which action triggers it. With a live repro, take a long capture during normal use (Path A2) — to steer, not to validate.
+1. **Characterise.** Ask (in autonomous mode, work out from the report, the logs and a long scenario capture) how often, how long (ballpark ms) and which action triggers it. With a live repro, take a long capture during normal use (Path A2) — to steer, not to validate.
 2. **Scan** the area the symptom implicates for the Ui leaf's blocking-call checklist and its indirect sources (dispatcher bursts, lock contention, Lua over budget, first-touch cold caches, background-apply bursts). Semantic search first, so you see what calls the suspected blocker. `bash scripts/dev/pillar2-scan.sh <files>` flags synchronous I/O in UI-reachable translation units that lacks a `/* PILLAR2_WORKER_ONLY */` + `// est-latency:` marker — a fast first pass, not a reachability proof.
 3. **Hypothesis.** Name the specific blocking call you suspect and which thread runs it today.
 4. **Instrument** (spec for `perf-instrument`): the frame and the drain are already scoped — read the `SmatchetUI::Draw` and `MainThreadDispatcher::Drain` rows rather than adding outer markers. Add a `perf_temp:` sub-scope to each suspect posted-lambda body and around every suspected blocking call site (`perf_temp:HttpGet`, `perf_temp:SqlExec`, `perf_temp:P4Annotate`, …).

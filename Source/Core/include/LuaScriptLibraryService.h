@@ -6,14 +6,16 @@
 // as one-line delegators.
 // Lifetime: owned by AppController::Impl and built in the AppController constructor — NOT in
 // WireCoreServices — because plugin OnEarlyInit resolves and lists scripts before Initialize (#2144).
-// Never reset. Stateless apart from the deps reference, so it needs no lock of its own; config reads and
-// writes are serialised by ConfigManager.
+// Never reset. Its only state besides the deps reference is the held-back fingerprints, guarded by their own
+// leaf mutex; config reads and writes are serialised by ConfigManager.
 // Threading: see ILuaScriptLibraryDeps.h.
 
 #include "LuaScriptConsent.h"
 #include "SmatchetResult.h"
 
 #include <cstdint>
+#include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -47,13 +49,26 @@ class LuaScriptLibraryService {
     /// bytes checked are exactly the bytes that run, and a check on the UI thread does not touch disk.
     bool IsLuaScriptBytesConsented(const std::string& resolvedPath, const std::string& bytes, bool interactive,
                                    std::string& outReason);
+    /// The approve command: approves the script's bytes on disk now.
     VoidResult ApproveLuaScript(const std::string& scriptName);
-    /// ApproveLuaScript that also hands back the resolved path and the exact bytes it fingerprinted
-    /// and approved, so a caller can run those bytes without reading the file again. Refuses (and
-    /// stores nothing) when a revoke overlapped or followed `revokeSnapshot` (see RevokeSnapshot),
-    /// so an approve that started before a revoke cannot put the revoked approval back.
-    VoidResult ApproveLuaScriptReturningBytes(const std::string& scriptName, std::uint64_t revokeSnapshot,
-                                              std::string& outResolvedPath, std::string& outBytes);
+    /// The Approve and run button: approves only `heldBackVersion`, the version that was held back when
+    /// the user clicked (HeldBackVersion), and hands back the resolved path and the exact bytes it
+    /// fingerprinted and approved, so a caller can run them without reading the file again. A script
+    /// that changed since, including an edit saved from the Scripting editor, or one with nothing held
+    /// back in this process, is refused once and its current bytes become the version to approve.
+    /// Also refuses (and stores nothing) when a revoke overlapped or followed `revokeSnapshot` (see
+    /// RevokeSnapshot), so an approve that started before a revoke cannot put the revoked approval back.
+    VoidResult ApproveLuaScriptReturningBytes(const std::string& scriptName, const std::string& heldBackVersion,
+                                              std::uint64_t revokeSnapshot, std::string& outResolvedPath,
+                                              std::string& outBytes);
+    /// Fingerprint of the version of `scriptName` held back now; empty when none is. Taken at the click,
+    /// so a reload that holds a newer version back before the worker runs cannot change what the click
+    /// approves. Thread-safe, no file I/O.
+    std::string HeldBackVersion(const std::string& scriptName) const;
+    /// The setup gate: IsLuaScriptBytesConsented (non-interactive), and on a refusal records `bytes` as
+    /// the version held back for the user to review, replacing any earlier one. Approve and run
+    /// approves only that version. Thread-safe.
+    bool CheckSetupScriptConsent(const std::string& resolvedPath, const std::string& bytes, std::string& outReason);
     VoidResult RevokeLuaScript(const std::string& scriptName);
     std::vector<std::string> ListApprovedLuaScriptPaths() const;
     /// One-time trust-on-adoption seed of the scripts present when the gate is first introduced.
@@ -73,6 +88,12 @@ class LuaScriptLibraryService {
     bool MayRunApprovedFrom(std::uint64_t snapshot) const { return revokeGate_.MayRunApprovedFrom(snapshot); }
 
   private:
+    /// `onlyVersion`: the one fingerprint to approve; null approves whatever is on disk.
+    VoidResult ApproveLuaScriptImpl(const std::string& scriptName, const std::string* onlyVersion,
+                                    std::uint64_t revokeSnapshot, std::string& outResolvedPath, std::string& outBytes);
+
     ILuaScriptLibraryDeps& deps_;
     smatchet::lua_consent::RevokeGate revokeGate_;
+    mutable std::mutex heldBackMutex_;            // leaf: guards heldBack_ only
+    std::map<std::string, std::string> heldBack_; // resolved path -> fingerprint of the version held back
 };
