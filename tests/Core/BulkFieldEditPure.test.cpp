@@ -118,6 +118,21 @@ TEST_CASE("BulkSkippedText names each skipped row with its reason, capped, and i
     CHECK(capped.find("+ 1 more") != std::string::npos); // the rest are counted
 }
 
+TEST_CASE("BulkAffectedText lists the issue keys per outcome, capped, and leaves skipped rows out") {
+    BulkFieldEditJob job;
+    CHECK(BulkAffectedText(job, 3).empty());
+    job.Rows.push_back(MakeRow("A-1", "x", BulkRowState::Skipped));
+    job.Rows.push_back(MakeRow("A-2", "x", BulkRowState::Pending));
+    CHECK(BulkAffectedText(job, 3).empty());
+
+    job.Rows.push_back(MakeRow("A-3", "x", BulkRowState::Saved));
+    job.Rows.push_back(MakeRow("A-4", "x", BulkRowState::Failed));
+    job.Rows.push_back(MakeRow("A-5", "x", BulkRowState::Queued));
+    job.Rows.push_back(MakeRow("A-6", "x", BulkRowState::Saved));
+    CHECK(BulkAffectedText(job, 3) == "Saved: A-3, A-6\nQueued: A-5\nFailed: A-4");
+    CHECK(BulkAffectedText(job, 1) == "Saved: A-3 + 1 more\nQueued: A-5\nFailed: A-4");
+}
+
 TEST_CASE("SetRowState finds a row by issue id and keeps the first final outcome") {
     BulkFieldEditJob job;
     job.Rows.push_back(MakeRow("A-1", "x"));

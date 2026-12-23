@@ -851,6 +851,8 @@ constexpr std::size_t kMaxKeptBulkJobs = 8;
 
 // The toast names this many skipped rows (as many as the popup's skip list shows); the rest are counted ("+ N more").
 constexpr std::size_t kMaxToastSkippedRows = 8;
+// The toast names this many issue keys per outcome (saved / queued / failed) before counting the rest.
+constexpr std::size_t kMaxToastAffectedKeys = 10;
 
 // One toast per finished job. "Queued" counts only rows the worker really enqueued (a row stays Pending until then).
 // A click on it opens the Notification Center, where the entry keeps its full text (and, after a failure, the action
@@ -858,6 +860,11 @@ constexpr std::size_t kMaxToastSkippedRows = 8;
 void PushBulkSummaryToast(UiDrawSession& d, const BulkFieldEditJob& job) {
     const smatchet::grid::bulk::BulkSummary summary = smatchet::grid::bulk::Summarize(job);
     std::string message = smatchet::grid::bulk::BulkSummaryText(summary);
+    // Which issues the counts stand for.
+    const std::string affected = smatchet::grid::bulk::BulkAffectedText(job, kMaxToastAffectedKeys);
+    if (!affected.empty()) {
+        message += "\n" + affected;
+    }
     std::set<std::string> failedIds;
     std::string firstError;
     for (const BulkRow& row : job.Rows) {

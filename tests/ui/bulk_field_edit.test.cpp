@@ -804,6 +804,10 @@ static void RegisterConfirmStep(ImGuiTestEngine* engine) {
             for (const std::string& id : expectedSkipped) {
                 IM_CHECK_NO_RET(toast->Message.find(id) != std::string::npos);
             }
+            // It also names the issues that were saved.
+            const std::string affected = smatchet::grid::bulk::BulkAffectedText(job, 10); // the toast's key cap
+            IM_CHECK_NO_RET(!affected.empty());
+            IM_CHECK_NO_RET(toast->Message.find(affected) != std::string::npos);
         }
         // A click on the toast opens the Notification Center.
         g_ui.showNotificationCenterWindow = false;
