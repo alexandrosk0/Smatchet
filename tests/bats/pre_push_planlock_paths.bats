@@ -4,7 +4,8 @@
 # byte. Read from plain `git diff --name-only`, a name holding a non-ASCII byte
 # came out C-quoted ("docs/\303\251.md") and matched no lock, so the push went
 # through; a name holding a newline split into two lines. Layer C (the CI gate)
-# was fixed the same way in agent-layer PR #40.
+# was fixed the same way in agent-layer PR #40. It must also see both names of a
+# move: rename detection lists only the new one, hiding a move out of a lock.
 #
 # Drives the real hook against a throwaway fixture repo with a synthetic lock
 # table (LTC_ROWS_OVERRIDE) held by another branch.
@@ -112,12 +113,14 @@ rename_out() {
     ( cd "$FIX" && mkdir -p "$(dirname -- "$2")" && git mv -- "$1" "$2" && git commit -qm move )
 }
 
-@test "a file moved OUT of another branch's locked path pushes (characterization: the old name is not seen)" {
+@test "a file moved OUT of another branch's locked path refuses the push, naming the old path" {
     lock src-lock "docs/locked/"
     rename_out docs/locked/a.md docs/free/a.md
     run run_hook
-    [ "$status" -eq 0 ]
-    [[ "$output" != *"plan-lock collision"* ]]
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"plan-lock collision"* ]]
+    [[ "$output" == *"docs/locked/a.md"* ]]
+    [[ "$output" == *"src-lock"* ]]
 }
 
 @test "a file moved INTO another branch's locked path refuses the push" {
