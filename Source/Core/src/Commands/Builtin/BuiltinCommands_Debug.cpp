@@ -43,10 +43,6 @@
 #include <unistd.h>
 #endif
 
-// Pulled from SmatchetUI.cpp via extern — same singleton pattern used by
-// ViewToggleCommands.cpp and the dock diagnostics block.
-extern UiDrawSession g_ui;
-
 namespace smatchet {
 namespace cmd {
 

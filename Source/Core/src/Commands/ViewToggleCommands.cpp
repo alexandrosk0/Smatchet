@@ -17,11 +17,6 @@
 
 #include <nlohmann/json.hpp>
 
-// Same singleton accessed by SmatchetUI.cpp — file-static definition lives
-// there. Pulling it in via extern avoids adding a getter on AppController for
-// what is essentially a bag of UI booleans.
-extern UiDrawSession g_ui;
-
 namespace smatchet {
 namespace cmd {
 

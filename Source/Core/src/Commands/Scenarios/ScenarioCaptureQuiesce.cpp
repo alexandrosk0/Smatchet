@@ -6,11 +6,8 @@
 
 #include <imgui.h>
 
-// g_ui — unconditional extern. Defined in SmatchetUI.cpp without a
-// SMATCHET_WITH_LUA_AUTOMATION guard; the header-side extern in
-// SmatchetUiSession.h is gated, so re-declare it here, matching the sibling
-// screenshot scenarios' shim.
-extern UiDrawSession g_ui;
+#include <utility>
+#include <vector>
 
 namespace smatchet {
 namespace cmd {

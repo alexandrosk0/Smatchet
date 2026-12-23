@@ -33,8 +33,6 @@
 #include <ghc/filesystem.hpp>
 namespace fs = ghc::filesystem;
 
-extern UiDrawSession g_ui;
-
 namespace smatchet {
 namespace cmd {
 
