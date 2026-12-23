@@ -2127,6 +2127,8 @@ add_executable(SmatchetTests
     # input-ux-w3-attachments-drop-paste S1 — multipart upload classification + JiraClient attachment
     # upload / list over the same loopback fixture (cfg-less paths under TestEnvGuard).
     Core/JiraAttachmentHttp.test.cpp
+    # A Jira client keeps its writes on the site it was built for after the active site changes (#2734).
+    Core/JiraClientSiteBinding.test.cpp
     # backend-impl-coverage-recovery (debt.md 2026-06-07) — extend the JiraCatalogHttpFixture
     # pattern to the search / user-meta / comment-worklog paths of the JiraClient impl TUs that
     # entered the coverage denominator largely uncovered (the JiraIssueSearch / JiraUserAndMeta /
@@ -2194,6 +2196,8 @@ add_executable(SmatchetTests
     Core/PlaneIssueMutationHttp.test.cpp
     Core/LinearIssueMutationHttp.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearClient.cpp"
+    # JiraClientSiteBinding.test.cpp builds its client through the factory; the four clients it names are linked above.
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/DefaultTrackerBackendFactory.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearIssueMutation.cpp"
     # build-quality-velocity-hardening #32 — flaky-test quarantine mechanism self-test.
     # Demonstrates SMATCHET_QUARANTINED_TEST_CASE / SMATCHET_QT_CHECK env-flip behaviour.
@@ -2743,6 +2747,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/AppControllerFieldCatalog.posix.test.cpp
         # A Jira site switch re-arms every pane still on the previous Jira site to sync on the new one (#2446).
         Core/AppControllerJiraSiteSwitch.posix.test.cpp
+        # The same file runs in SmatchetTests: this is the binary that runs on Linux.
+        Core/JiraClientSiteBinding.test.cpp
         # The mention popup's people search never reaches, or credits its answer to, another site than the latched one.
         Core/AppControllerPaneBoundSearch.posix.test.cpp
         # File-backed by design (named in .coderabbit.yaml's test rules): the cache recreate deletes and reopens
