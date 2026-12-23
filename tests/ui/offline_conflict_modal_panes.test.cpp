@@ -156,6 +156,12 @@ AppController* EnterConflictHost(ImGuiTestContext* ctx) {
         return nullptr;
     }
 
+    // The first-run Whisper setup banner (##WhisperSetupBanner) floats over the top of the window. On a short desktop
+    // the offline queue sits under it, and a click on one of its rows lands on the banner. The Notifications window
+    // covers the queue the same way when an earlier test left it open.
+    g_ui.cfg.WhisperSetupCompleted = true;
+    g_ui.showNotificationCenterWindow = false;
+
     // Make the host pane live: sync the fixture so tickets load + the docked
     // "Smatchet - Active Project" window activates (mirrors data_dependent case 8).
     app->SyncWithBackend();
@@ -197,6 +203,12 @@ std::int64_t QueueConflictHostEdit(ImGuiTestContext* ctx, AppController* app) {
         return WindowIsLive(kHostTitle);
     });
     IM_CHECK_NO_RET(stillLive);
+
+    // A toast left by start-up or an earlier case can sit over the resolver's buttons. The test engine then
+    // focuses the toast to move it out of the way, and that focus change closes the resolver. A click that lands
+    // on an error toast instead opens the Notifications window, which then covers the queue for every later case.
+    SmatchetToastManager::Instance().DismissAllLive();
+    ctx->Yield();
     return editId;
 }
 
@@ -297,10 +309,6 @@ void RunKeyboardCase(ImGuiTestContext* ctx, KeyboardCaseBody body) {
     if (c.EditId <= 0) {
         return;
     }
-    // A toast left by start-up or an earlier case can sit over the resolver's buttons. The test engine then
-    // focuses the toast to move it out of the way, and that focus change closes the resolver.
-    SmatchetToastManager::Instance().DismissAllLive();
-    ctx->Yield();
     // A case that cancels around typed text leaves that text kept for its queue id, and the next
     // case can be given the same id: each case starts with nothing kept.
     SmatchetOfflineConflictDraftsClearForTest();

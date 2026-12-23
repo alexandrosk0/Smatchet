@@ -2406,7 +2406,8 @@ jobs:
     needs: [changes, windows-msvc]
     if: ${{ needs.changes.outputs.source_core_cpp == 'true' }}
     runs-on: windows-2022
-    timeout-minutes: 45
+    # An uncached build alone takes about 37 minutes, then ctest runs: 45 cancelled the job in the middle of its tests.
+    timeout-minutes: 70
 
     steps:
       - name: Checkout

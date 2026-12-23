@@ -1069,13 +1069,20 @@ static void RegisterCatalogCue(ImGuiTestEngine* engine) {
             ctx->MouseMoveToPos(ImVec2(wide.RectFull.Min.x - 60.0f, wide.RectFull.GetCenter().y));
             IM_CHECK_NO_RET(YieldUntil(ctx, [] { return TooltipShown(); }, 60));
 
-            // Narrow: Retry moves to its own line instead of being clipped.
-            ImGui::SetWindowSize(window.c_str(), ImVec2(240.0f, 320.0f));
+            // Narrow: Retry moves to its own line instead of being clipped. 420 is the smallest width the app lets a
+            // grid pane keep, and whether the text and Retry fit beside each other there depends on the platform's
+            // font, so this window's text is enlarged until they cannot.
+            ImGuiWindow* paneWindow = ImGui::FindWindowByName(window.c_str());
+            IM_CHECK(paneWindow != nullptr);
+            const float savedFontScale = paneWindow->FontWindowScale;
+            paneWindow->FontWindowScale = 1.5f;
+            ImGui::SetWindowSize(window.c_str(), ImVec2(420.0f, 320.0f));
             ctx->Yield(3);
             const ImGuiTestItemInfo narrow = CatalogRetry(ctx, window);
             const ImGuiWindow* win = ImGui::FindWindowByName(window.c_str());
             IM_CHECK_NO_RET(win != nullptr && narrow.ID != 0 && win->InnerRect.Contains(narrow.RectFull));
             IM_CHECK_NO_RET(win != nullptr && narrow.RectFull.Min.x < win->InnerRect.Min.x + 40.0f);
+            paneWindow->FontWindowScale = savedFontScale;
             ImGui::SetWindowSize(window.c_str(), ImVec2(700.0f, 320.0f));
 
             // AwaitingBackend: the catalog wanted is another site's, whose backend is not installed yet.
