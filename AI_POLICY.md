@@ -57,12 +57,18 @@ finding. Revoke by setting `governance.auto_merge: off` **and** turning autonomo
 mode off (`governance.autonomy: off`): autonomous mode implies this grant for the
 PRs it covers, so either one left on keeps merges unprompted. An environment value
 wins over the config, so also clear or set to `off` any exported
-`SMATCHET_AUTOMERGE` and `SMATCHET_AUTONOMY`.
+`SMATCHET_AUTOMERGE` and `SMATCHET_AUTONOMY`. The config is read per checkout, so
+a worktree keeps the old value until it has the change. The switches do not recall
+a merge already in motion: stop any running `safe-merge.sh`, run
+`gh pr merge <pr> --disable-auto` on each armed PR and `merge-watch deauthorize <pr>`
+on each authorized watcher entry, and unset `SMATCHET_WATCH_ALL_PRS`, which
+authorizes new PRs independently of both switches.
 
 ## Autonomous mode (human-selected; committed on, fallback off)
 
 A third, separate grant for unattended ("dark factory") runs. The resolution order is the same as the other two grants: `SMATCHET_AUTONOMY` env first, then `project.config.json` § `governance.autonomy`, then the `off` fallback. An unknown value also counts as `off`. When the mode is **on**, the per-action human approvals the project rules require are **granted automatically**:
 
+- squash-merging a PR this session opened or owns, or one the user's request names, once its gate poll passes
 - override labels
 - the pre-push gate override
 - `SKIP_MERGE_GATES`, only for a pagination overflow with every gate checked by hand
@@ -79,7 +85,7 @@ Each grant is **logged before the action** (`agent-layer/agents/scripts/core/aut
 
 **Zero questions.** With the mode on, no project rule makes the agent wait for a human. The human keeps control through the switch itself, the gates, the grant ledger, the *Decisions taken* and *Parked* lists in every report, and a direct instruction, which always wins.
 
-**Only the human turns it on.** An agent never sets the env var or the config value on its own initiative. **Currently set to `on`**: the operator asked for every session to run autonomously on 2026-12-11. Flip `governance.autonomy` back to `off`, or export `SMATCHET_AUTONOMY=off` for a single session, to return to per-action approvals.
+**Only the human turns it on.** An agent never sets the env var or the config value on its own initiative. **Currently set to `on`**: the operator asked for every session to run autonomously on 2026-12-11. Flip `governance.autonomy` back to `off`, or export `SMATCHET_AUTONOMY=off` before starting a single session, to return to per-action approvals. Merges stay unprompted until the auto-merge grant is revoked too (§ Two loop modes, *Standing auto-merge grant*).
 
 The mode governs only the project's own approval policy. Claude Code's permission mode, allowlists and safety hooks stay the user's, and the user changes them separately. Mechanics, the grant table and the harness settings to change: [`agent-layer/docs/agent-rules/autonomy-mode.md`](agent-layer/docs/agent-rules/autonomy-mode.md).
 
