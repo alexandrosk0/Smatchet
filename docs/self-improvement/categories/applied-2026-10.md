@@ -37,6 +37,7 @@ Resolution: both help strings and the `SelfDump.h` comment name `agent-layer/age
 `tests/Commands/BuiltinCommandsDispatch.test.cpp` pins the path in both.
 Status: applied (2026-12-22; was: open)
 Last-reviewed: 2026-12-22
+
 - 2026-10-06 · orchestrator · [test] · P3 — Field-catalog race tests never run under TSan, and the failure handler's lock re-checks have no injection seam
 
   `tests/Core/AppControllerFieldCatalog.posix.test.cpp` drives the real `AppController` catalog paths
