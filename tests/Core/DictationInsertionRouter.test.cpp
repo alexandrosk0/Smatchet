@@ -610,6 +610,54 @@ TEST_CASE("DictationInsertionRouter::IsFocusedTargetAiAssistant: false when anot
     router.UnregisterInputText(other);
 }
 
+TEST_CASE("DictationInsertionRouter: a string field takes its text on its next draw, once") {
+    DictationInsertionRouter router;
+    router.RegisterStringTarget(7u);
+    router.RegisterStringTarget(7u); // drawn again: still one entry
+    CHECK(router.RegisteredCountForTest() == 1u);
+
+    router.InsertIntoFocusedInputText("one ", 7u);
+    router.InsertIntoFocusedInputText("two", 7u);
+    CHECK(router.ConsumePendingReloadItemId() == 0u); // the field reloads itself
+    CHECK(router.TakeStringTargetText(8u).empty());
+    CHECK(router.TakeStringTargetText(7u) == "one two");
+    CHECK(router.TakeStringTargetText(7u).empty());
+}
+
+TEST_CASE("DictationInsertionRouter: a string field that lost the caret drops its waiting text") {
+    DictationInsertionRouter router;
+    router.RegisterStringTarget(7u);
+    router.InsertIntoFocusedInputText("late", 7u);
+    router.UnregisterStringTarget(7u);
+    CHECK(router.RegisteredCountForTest() == 0u);
+    router.RegisterStringTarget(7u);
+    CHECK(router.TakeStringTargetText(7u).empty());
+    router.RegisterStringTarget(0u); // no id: not a target
+    CHECK(router.RegisteredCountForTest() == 1u);
+}
+
+TEST_CASE("DictationInsertionRouter: a string field is picked by its id only, buffers by the fallback") {
+    DictationInsertionRouter router;
+    char ai[32] = {0};
+    router.RegisterStringTarget(7u); // registered first
+    router.InsertIntoFocusedInputText("lost", 0u);
+    router.Insert("lost");
+    CHECK(router.TakeStringTargetText(7u).empty());
+
+    router.RegisterAiAssistantInputText(ai, sizeof(ai), nullptr);
+    router.InsertIntoFocusedInputText("field", 7u);
+    CHECK(std::string(ai).empty());
+    CHECK_FALSE(router.IsFocusedTargetAiAssistant());
+    router.InsertIntoFocusedInputText("a", 0u);
+    router.Insert("b");
+    CHECK(std::string(ai) == "ab");
+    router.RegisterInputTextWithItemId(ai, sizeof(ai), nullptr, 9u);
+    CHECK(router.IsFocusedTargetAiAssistant()); // the string entry in front does not hide it
+    CHECK(router.IsFocusedTargetAiAssistant(9u));
+    CHECK_FALSE(router.IsFocusedTargetAiAssistant(7u)); // the text went to the string field: no auto-send
+    CHECK(router.TakeStringTargetText(7u) == "field");
+}
+
 TEST_CASE("DictationInsertionRouter: a discard request stops the indicator and is taken once") {
     DictationInsertionRouter router;
     CHECK_FALSE(router.TakeDiscardRequest()); // nothing asked
@@ -659,6 +707,12 @@ TEST_CASE("DictationInsertionRouter stubs: every method is a no-op") {
     // four UI surfaces call g_dictationRouter unconditionally).
     g_dictationRouter.RegisterInputText(buf, sizeof(buf), &cursor);
     CHECK(g_dictationRouter.RegisteredCountForTest() == 0u);
+
+    router.RegisterStringTarget(7u);
+    router.InsertIntoFocusedInputText("ignored", 7u);
+    CHECK(router.TakeStringTargetText(7u).empty());
+    router.UnregisterStringTarget(7u);
+    CHECK(router.RegisteredCountForTest() == 0u);
 
     // The discard flag links and never reports a request.
     router.RequestDiscard();

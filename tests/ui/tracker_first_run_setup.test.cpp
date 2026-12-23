@@ -61,6 +61,7 @@
 #include "FakeNetworkSwitch.h"
 #include "FakeTrackerClient.h" // the fixture boot's tracker
 #include "ITrackerBackend.h"
+#include "DictationInsertionRouter.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetUiSession.h"
 #include "TrackerSetupPure.h"
@@ -650,6 +651,8 @@ struct TextFieldProbe {
     int bufCommits = 0;
     int mlSubmits = 0;
     int mlLeft = 0;
+    int addEdits = 0;
+    int mlEdits = 0;
     std::vector<std::string> addLog; // each value Enter added
 };
 
@@ -680,6 +683,7 @@ void DrawTextFieldProbe() {
     SmatchetInput::TextOptions addOpts;
     addOpts.refocusAfterEnter = true;
     const SmatchetInput::TextResult add = SmatchetInput::Text("##AddField", p.add, addOpts);
+    p.addEdits += add.edited ? 1 : 0;
     if (add.enterCommitted) {
         p.addLog.push_back(p.add);
         p.add.clear();
@@ -697,6 +701,7 @@ void DrawTextFieldProbe() {
         SmatchetInput::Multiline("##Composer", p.composer, ImVec2(300, 60), mlOpts);
     p.mlSubmits += ml.submitted ? 1 : 0;
     p.mlLeft += ml.leftField ? 1 : 0;
+    p.mlEdits += ml.edited ? 1 : 0;
 
     ImGui::Button("Sink##TextField"); // click target that takes the keyboard away from a field
     ImGui::End();
@@ -1028,6 +1033,60 @@ void DrawDialogFieldProbe() {
 }
 
 } // namespace
+
+#if defined(SMATCHET_WITH_WHISPER) // the router is a no-op stub without Whisper
+// Dictated text lands at the end of the std::string field that has the caret, while it is being edited, and typing
+// goes on after it. The other fields stay as they are.
+static void RegisterTextFieldTakesDictation(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "TextField", "StringFieldsTakeDictation");
+    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { DrawTextFieldProbe(); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        BeginTextFieldProbe(ctx);
+        // Longer than the string's first capacity, so the value has to move its storage.
+        const std::string spoken = " and a dictated sentence that is longer than any small string buffer";
+        const auto dictate = [ctx](const std::string& text) {
+            g_dictationRouter.InsertIntoFocusedInputText(text, ImGui::GetActiveID());
+            ctx->Yield(2);
+        };
+        ctx->ItemClick("##AddField");
+        ctx->KeyChars("typed");
+        ctx->Yield();
+        g_textProbe.addEdits = 0;
+        dictate(spoken);
+        IM_CHECK_EQ(g_textProbe.addEdits, 1); // callers save on `edited`
+        IM_CHECK_STR_EQ(g_textProbe.add.c_str(), ("typed" + spoken).c_str());
+        ctx->KeyChars("!");
+        ctx->Yield();
+        IM_CHECK_STR_EQ(g_textProbe.add.c_str(), ("typed" + spoken + "!").c_str());
+
+        ctx->ItemClick("##Composer");
+        ctx->KeyChars("line");
+        ctx->Yield();
+        g_textProbe.mlEdits = 0;
+        dictate(spoken);
+        IM_CHECK_EQ(g_textProbe.mlEdits, 1);
+        IM_CHECK_STR_EQ(g_textProbe.composer.c_str(), ("line" + spoken).c_str());
+        IM_CHECK_STR_EQ(g_textProbe.add.c_str(), ("typed" + spoken + "!").c_str());
+
+        // Dictated on the very frame Esc leaves the field: kept, with what was typed before it.
+        ctx->ItemClick("##Composer");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_End);
+        ctx->KeyChars("?");
+        ctx->Yield();
+        g_dictationRouter.InsertIntoFocusedInputText("late", ImGui::GetActiveID());
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ(g_textProbe.composer.c_str(), ("line" + spoken + "?late").c_str());
+
+        ctx->ItemClick("Sink##TextField"); // no field has the caret: the text goes nowhere, now or later
+        ctx->Yield();
+        dictate("lost");
+        ctx->ItemClick("##Composer");
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ(g_textProbe.composer.c_str(), ("line" + spoken + "?late").c_str());
+    };
+}
+#endif
 
 static void RegisterTextFieldInsideDialogScope(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "TextField", "EscTakenByTheDialogScopeKeepsTextAndReportsCommit");
@@ -1897,6 +1956,9 @@ extern "C" void SmatchetRegisterTrackerFirstRunSetupTests(ImGuiTestEngine* engin
     RegisterTextFieldMultilineKeys(engine);
     RegisterTextFieldTemplateBodyEscKeepsText(engine);
     RegisterTextFieldInsideDialogScope(engine);
+#if defined(SMATCHET_WITH_WHISPER)
+    RegisterTextFieldTakesDictation(engine);
+#endif
     RegisterPreferencesEmailEscReverts(engine);
     RegisterPreferencesEmailEnterTrims(engine);
 }

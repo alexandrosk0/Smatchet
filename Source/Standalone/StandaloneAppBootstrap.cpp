@@ -406,6 +406,7 @@ bool InitAppAndPlugins(BootstrapContext& ctx, const TrackerConfig& cfg, const bo
         });
 
 #if defined(SMATCHET_WITH_MCP)
+        ctx.pluginHost->SetMcpPluginFactory(&McpPlugin::CreateStartingWith);
         const bool wantMcp = cfg.McpEnabled || forceMcp;
         if (wantMcp) {
             const int mcpPort =
