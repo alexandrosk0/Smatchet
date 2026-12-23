@@ -95,16 +95,12 @@ if [ "${1:-}" = "--ci" ]; then TESTALL_CI=1; shift; fi
 #   doctor — dev-env doctor demanding the Windows C++ toolchain (cl.exe/clang-cl).
 #   plan-index / docs — need full git history (shallow-clone drifts); already
 #     gated on full history by doc-validation.yml (no coverage loss here).
-#   guard-head-drift-bats / guard-plan-lock-bats / session-registry-bats — one
-#     assertion each is sensitive to the headless CI checkout (git worktree /
-#     PID-liveness / run-as-non-root) in a way that does not reproduce locally
-#     (retried: non-root user + fresh detached-HEAD clone still all-green);
-#     tracked for hardening + un-skip (the rest of each suite passes).
 # Retired (now green headless): merge-watcher-bats + merge-watcher-integration-bats
 # (POSIX watcher-root sandboxing + seam stubs), pr-status-watch-bats (fixed by the
 # block-on-any-red rework), lint-rules-bats (fixture made a genuine blank-run),
-# bucket-lane-launch-smoke-bats (stub emits a real decodable PNG).
-CI_SKIP_RE='(test-p4-dual-vcs|test-doctor|test-plan-index|test-docs|test-guard-head-drift-bats|test-guard-plan-lock-bats|test-session-registry-bats)'
+# bucket-lane-launch-smoke-bats (stub emits a real decodable PNG),
+# guard-head-drift / guard-plan-lock / session-registry (green on the runner again).
+CI_SKIP_RE='(test-p4-dual-vcs|test-doctor|test-plan-index|test-docs)'
 # Host-SUT wrappers: they live under agents/scripts/** so the layer seed carries them
 # with their bats, but the subject-under-test is a host file the seed does not carry.
 # Skip only when Source/ is absent (standalone layer CI); host --ci keeps running
