@@ -41,6 +41,7 @@
 #include "SmatchetTicketChangeNotifications.h"
 
 #include "Logger.h"
+#include "SystemOpener.h"
 #include "UiPerfMonitor.h" // SMATCHET_UI_PERF_SCOPE in TickAllContexts (multi-grid concurrent-sync perf scope)
 
 #include <algorithm>
@@ -63,6 +64,9 @@ namespace {
 /// plan item 17). Long enough that tab-flipping never churns contexts; short enough that a
 /// pane parked behind another all session frees its sync worker + ticket memory.
 const std::chrono::milliseconds kHiddenContextGrace(30000);
+
+/// The window in force: kHiddenContextGrace outside tests (SetHiddenPaneGraceForTest). UI thread only.
+std::chrono::milliseconds g_hiddenContextGrace = kHiddenContextGrace;
 
 // Salient field ids of the pane's catalog (UI thread, catalog mutex); empty while the catalog is not loaded.
 std::vector<std::string> ResolveSalientFieldIds(GridLiveContext& ctx) {
@@ -700,7 +704,8 @@ void AppController::SyncPaneWithBackend(const std::string& paneId, const Tracker
 
 void AppController::TickAllContexts() {
     SMATCHET_UI_PERF_SCOPE("AppController::TickAllContexts");
-    PollStartupCatalogRestore(); // a no-op once the saved field catalog has been installed
+    smatchet::system_opener::ReapFinished(); // link and attachment openers that have exited
+    PollStartupCatalogRestore();             // a no-op once the saved field catalog has been installed
     const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
     // One frame tick — panes drawn this frame stamp lastVisibleFrame with it; the LRU cap
     // classifies visibility by frame recency (see paneFrameClock_).
@@ -1070,6 +1075,10 @@ void AppController::evictHiddenPanesOverCap_() {
     }
 }
 
+void smatchet::SetHiddenPaneGraceForTest(std::chrono::milliseconds grace) {
+    g_hiddenContextGrace = grace.count() > 0 ? grace : kHiddenContextGrace;
+}
+
 void AppController::retireExpiredHiddenContexts_(std::chrono::steady_clock::time_point now) {
     // Issue #1457: hold the map mutex across the whole iterate + erase so the User Info worker's
     // snapshot-find never traverses a tree this loop is restructuring. Lock ordering is map-mutex
@@ -1082,7 +1091,7 @@ void AppController::retireExpiredHiddenContexts_(std::chrono::steady_clock::time
     while (it != gridContexts_.end()) {
         GridLiveContext& ctx = *it->second;
         const bool retirable = it->first != kDefaultPaneId && it->first != focusedPaneId_ && ctx.everVisible &&
-                               (now - ctx.lastVisibleAt) >= kHiddenContextGrace;
+                               (now - ctx.lastVisibleAt) >= g_hiddenContextGrace;
         if (!retirable || (ctx.ticketSync_ && ctx.ticketSync_->HasPendingWork())) {
             // Busy sync: postpone — the join inside ~TicketSyncService must stay instant
             // (Pillar 2: no UI-thread block). Retried next frame.
@@ -1314,7 +1323,6 @@ void AppController::SeedNewPaneOwnedTicketIds(const std::string& paneId, const T
     if (siteKey.empty()) {
         return;
     }
-    resetLeftoverPaneContext_(paneId);
     SetPaneOwnedTicketIds(siteKey, paneId, ids);
 }
 
@@ -1358,10 +1366,14 @@ void AppController::resetLeftoverPaneContext_(const std::string& paneId) {
              paneId.c_str());
 }
 
+// Runs for every new pane, whatever opened it, so this is also where the closed pane's leftover context goes (#2733).
+// Reset first: it moves the backend generation, which drops work captured for the closed pane, and a row save past that
+// check adds no id once the set is erased (Add needs a recorded set). UI thread.
 void AppController::ErasePaneOwnedTicketIds(const std::string& paneId) {
     if (paneId.empty()) {
         return;
     }
+    resetLeftoverPaneContext_(paneId);
     {
         // The erase and its mark are one step under the dirty lock: a restore running meanwhile either seeded the
         // recycled id before (and this erases it) or sees the mark and skips it, and a drain whose snapshot this

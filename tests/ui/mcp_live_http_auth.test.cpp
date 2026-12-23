@@ -208,6 +208,7 @@ void RegisterLiveHttpAuthTest(ImGuiTestEngine* engine) {
             cfg.McpAuthToken = kTestToken;
             cfg.McpRequireTokenOnLoopback = true;
             cfg.McpAllowRemote = false; // loopback bind → Host/Origin gate armed
+            cfg.McpAllowLuaExecution = false;
             ConfigManager::Save(cfg);
         }
 
@@ -226,6 +227,15 @@ void RegisterLiveHttpAuthTest(ImGuiTestEngine* engine) {
             IM_CHECK(httpRes.error() == httplib::Error::Success);
             IM_CHECK_EQ(httpRes->status, 200);
             IM_CHECK(httpRes->body.find("tools") != std::string::npos);
+            // Lua execution is off: nothing that evaluates Lua is offered, and a call by name is refused.
+            IM_CHECK(httpRes->body.find(R"("name":"debug.lua_)") == std::string::npos);
+            IM_CHECK(httpRes->body.find(R"("name":"run_lua")") == std::string::npos);
+            httpRes = cli.Post("/mcp/tools/call", h,
+                               R"({"name":"debug.lua_eval","arguments":{"code":"return 1","__confirm":true}})",
+                               "application/json");
+            IM_CHECK(httpRes.error() == httplib::Error::Success);
+            IM_CHECK_EQ(httpRes->status, 200);
+            IM_CHECK(httpRes->body.find("mcpAllowLuaExecution") != std::string::npos);
         }
 
         // 2. No token → 401 + WWW-Authenticate challenge.
@@ -314,11 +324,53 @@ void RegisterLiveHttpAuthTest(ImGuiTestEngine* engine) {
     };
 }
 
+// The attachment proxy sends the tracker credentials, so its allow-list must be the site they belong to: a server
+// started before a site switch must not send the new site's token to the previous one. The
+// config has no email, so an allowed URL stops at "missing configuration" and nothing is ever sent.
+void RegisterAttachmentProxySiteTest(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "McpLiveHttp", "AttachmentProxy_FollowsSiteSwitch");
+
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        LiveMcpFixture fx;
+        SnapshotInstanceJson(fx);
+        fx.OriginalCfg = ConfigManager::Load();
+        fx.CfgSnapshotted = true;
+        TrackerConfig cfg = fx.OriginalCfg;
+        cfg.McpAuthToken = kTestToken;
+        cfg.McpAllowRemote = false;
+        cfg.Email.clear();
+        cfg.Domain = "old-site.invalid";
+        ConfigManager::Save(cfg);
+        const int port = StartOnFreePort(fx, *app, nullptr);
+        IM_CHECK(port != 0);
+        cfg.Domain = "new-site.invalid";
+        ConfigManager::Save(cfg);
+
+        const auto proxyStatus = [port](const char* encodedUrl) {
+            httplib::Client cli = MakeClient(port);
+            httplib::Headers h;
+            h.emplace("X-Smatchet-Token", kTestToken);
+            httplib::Result httpRes = cli.Get(std::string("/mcp/attachment_proxy?url=") + encodedUrl, h);
+            return httpRes ? httpRes->status : 0;
+        };
+        IM_CHECK_EQ(proxyStatus("https://old-site.invalid/a.png"), 403);
+        IM_CHECK_EQ(proxyStatus("https://new-site.invalid/a.png"), 500); // allowed, then no email to sign in with
+        IM_CHECK_EQ(proxyStatus("https://evil.invalid%00.new-site.invalid/a.png"), 400);
+        IM_CHECK_EQ(proxyStatus("https://new-site.invalid:x@evil.invalid/a.png"), 400);
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterMcpLiveHttpAuthTests(ImGuiTestEngine* engine) {
     RegisterLiveHttpAuthTest(engine);
     RegisterStartWithTest(engine);
+    RegisterAttachmentProxySiteTest(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS && SMATCHET_WITH_MCP

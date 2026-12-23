@@ -4,6 +4,7 @@
 
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
+#include "ExternalUrlPolicyPure.h"
 
 // fan-in Phase 5: depend on the narrow IAppAttachments facet, not the full AppController.h.
 #include "Interfaces/IAppAttachments.h"
@@ -18,6 +19,23 @@ namespace cmd {
 using builtin_detail::MakeCommand;
 using builtin_detail::PString;
 
+namespace {
+
+// Success when the link policy allows `url`. The open would refuse it anyway, but a caller off the UI thread
+// would only find that in the log.
+CommandResult CheckAttachmentLink(const std::string& url) {
+    std::string launchUrl;
+    const urlpolicy::ExternalUrlCheck check = urlpolicy::PrepareExternalUrlForLaunch(url, launchUrl);
+    if (check.verdict == urlpolicy::ExternalUrlVerdict::Allowed) {
+        return CommandResult::Success({});
+    }
+    const std::string reason = urlpolicy::ExternalUrlVerdictName(check.verdict);
+    return CommandResult::Failure(ErrorCode::ValidationError, "The attachment link was not opened: " + reason + ".",
+                                  "Pass a complete https:// or http:// URL.");
+}
+
+} // namespace
+
 void RegisterAttachCommands(CommandRegistry& reg, IAppAttachments& app) {
     {
         Command c = MakeCommand("attach.open", "Open a ticket attachment (downloads then launches viewer).",
@@ -25,6 +43,10 @@ void RegisterAttachCommands(CommandRegistry& reg, IAppAttachments& app) {
                                     const std::string url = args.value("url", std::string());
                                     const std::string filename = args.value("filename", std::string());
                                     const std::string mime = args.value("mimeType", std::string());
+                                    CommandResult link = CheckAttachmentLink(url);
+                                    if (!link.Ok) {
+                                        return link;
+                                    }
                                     app.OpenAttachment(url, filename, mime);
                                     return CommandResult::Success({{"opened", true}});
                                 });

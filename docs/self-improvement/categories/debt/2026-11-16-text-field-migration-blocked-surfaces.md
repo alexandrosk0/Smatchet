@@ -42,5 +42,10 @@ free, also move the view-rename start latch (`s_titleWasEditing`, a static in `d
 `UiDrawSession` beside `viewsTitleEditing` and reset both in `LoadBuffersFromView` (CodeRabbit nitpick on the
 lock-deferrals PR #2463).
 
+2026-12-22 review: dictation no longer stands in the way: `SmatchetInput::Text` and `Multiline` take dictated text
+(`DictationInsertionRouter::RegisterStringTarget`). So the composers still on a fixed buffer can move too: the
+comment box, worklog description, AI composer, Quick Create and new-issue description. The comment box, the test
+registry and both CMake test lists wait on the `att-w3-s7b-comments` plan-lock.
+
 Status: open
-Last-reviewed: 2026-12-06
+Last-reviewed: 2026-12-22

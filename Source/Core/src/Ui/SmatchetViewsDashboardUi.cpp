@@ -1229,9 +1229,12 @@ void SmatchetUI::drawViewsDashboardWindow(AppController& app, UiDrawSession& d, 
 
     // Splitter between sidebar and editor body.
     ImGui::SameLine(0.0f, 0.0f);
-    SmatchetViewsDashboardUiDetail::DrawHorizontalSplitter("##ViewsSidebarSplitter", d, &sidebarWidth, 160.0f,
-                                                           maxSidebar);
+    const bool resized = SmatchetViewsDashboardUiDetail::DrawHorizontalSplitter("##ViewsSidebarSplitter", &sidebarWidth,
+                                                                                160.0f, maxSidebar);
     d.cfg.ViewsSidebarWidth = sidebarWidth;
+    if (resized) {
+        smatchet::config_save::EnqueueTrackerConfig(d.cfg);
+    }
     ImGui::SameLine(0.0f, 0.0f);
 
     // -------- Editor pane --------
@@ -1299,8 +1302,8 @@ bool SmatchetUI::switchActiveJiraSite(AppController& app, UiDrawSession& d, cons
         d.triggerCatalogRefetch = true;
         app.SyncWithBackend(&d.cfg, &ViewState.GetStore());
     }
-    // Every other Jira pane still holds the previous site's rows, while its writes would now reach this site (the
-    // Jira client reads the saved configuration per request): sync each of them again on this site (#2446).
+    // Every other Jira pane still holds the previous site's rows and the client bound to it, while its field catalog
+    // and lookups already follow the active site: sync each of them again on this site (#2446).
     app.ResyncPanesOffActiveJiraSite(d.cfg, resyncFocused);
     return true;
 }

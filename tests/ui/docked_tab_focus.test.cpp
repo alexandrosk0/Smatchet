@@ -115,7 +115,7 @@ void RegisterDockedSiblingVariant(ImGuiTestEngine* engine) {
         s->requestFocusA = false;
 
         if ((ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_DockingEnable) == 0) {
-            ctx->LogInfo("skip: docking disabled in this host configuration");
+            ctx->LogInfo("SKIP: docking disabled in this host configuration");
             s->visible = false;
             return;
         }
@@ -139,7 +139,7 @@ void RegisterDockedSiblingVariant(ImGuiTestEngine* engine) {
             bar = TabBarOf(kTabA);
         }
         if (bar == nullptr) {
-            ctx->LogInfo("skip: dock node never realized a tab bar — headless host");
+            ctx->LogInfo("SKIP: dock node never realized a tab bar — headless host");
             ImGui::DockBuilderRemoveNode(nodeId);
             s->visible = false;
             return;
@@ -268,7 +268,7 @@ void RegisterToggleHelperVariant(ImGuiTestEngine* engine) {
         s->focusA = false;
 
         if ((ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_DockingEnable) == 0) {
-            ctx->LogInfo("skip: docking disabled in this host configuration");
+            ctx->LogInfo("SKIP: docking disabled in this host configuration");
             s->visible = false;
             return;
         }
@@ -300,7 +300,7 @@ void RegisterToggleHelperVariant(ImGuiTestEngine* engine) {
             bar = TabBarOf(kToggleA);
         }
         if (bar == nullptr) {
-            ctx->LogInfo("skip: dock node never realized a tab bar — headless host");
+            ctx->LogInfo("SKIP: dock node never realized a tab bar — headless host");
             return;
         }
 

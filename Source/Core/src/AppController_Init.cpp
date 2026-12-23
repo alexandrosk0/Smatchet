@@ -473,6 +473,10 @@ std::string AppController::InitBackends(TrackerConfig& cfgOut) {
         if (ITrackerIssueMutations* mutations = ctx.Backend->Mutations()) {
             mutations->SetMutationCancelToken(automationShutdownCancel_);
         }
+        // The site this client is bound to: the user can switch sites before the first sync runs.
+        if (ctx.ticketSync_) {
+            ctx.ticketSync_->NoteInstalledBackendKey(ctx.CacheBackendKeyCopy());
+        }
         LOG_INFO("AppController: %s backend initialized.", ctx.Backend->Connectivity().GetTrackerType().c_str());
     }
 
@@ -699,7 +703,9 @@ void AppController::InitCommands() {
     // Recent dropdown picks (RecentSelections.h): read once here; from now on a pick is saved through
     // the config-save worker, never on the frame thread. A failure leaves the list empty.
     try {
-        smatchet::recents::LoadSharedFromConfigJson(ConfigManager::LoadMergedConfigJson());
+        bool configUnreadable = false;
+        const nlohmann::json mergedConfig = ConfigManager::LoadMergedConfigJson(&configUnreadable);
+        smatchet::recents::LoadSharedFromConfigJson(mergedConfig, configUnreadable);
     } catch (const std::exception& ex) {
         LOG_WARN("AppController::Initialize: recent dropdown picks not loaded: %s", ex.what());
     }
