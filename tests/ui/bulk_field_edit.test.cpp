@@ -53,6 +53,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <future>
 #include <map>
 #include <memory>
@@ -1953,7 +1954,461 @@ static void RegisterKeyCellCopy(ImGuiTestEngine* engine) {
     };
 }
 
+namespace {
+
+// The "Revert last bulk edit" item of the data-cell menu, for a job over `rows` rows.
+std::string RevertBulkItemRef(int rows) {
+    return std::string("//$FOCUSED/") +
+           SmatchetLocalization::Format("grid.undo.menu_last_bulk", "Revert last bulk edit (%d rows)", rows);
+}
+
+// Right-clicks (`columnKey`, `row`) and takes the revert item. Returns the id the revert's job got, 0 when the menu
+// does not offer the item.
+std::uint64_t RevertLastBulkFromMenu(ImGuiTestContext* ctx, const std::string& columnKey, int row, int rows) {
+    if (!RightClickCell(ctx, columnKey, row)) {
+        return 0;
+    }
+    const std::string ref = RevertBulkItemRef(rows);
+    if (ctx->ItemInfo(ref.c_str(), ImGuiTestOpFlags_NoError).ID == 0) {
+        ctx->PopupCloseAll();
+        return 0;
+    }
+    const std::uint64_t jobId = g_ui.nextBulkJobId;
+    ctx->ItemClick(ref.c_str());
+    ctx->Yield(3);
+    return jobId;
+}
+
+// The cached value of `fieldId` for each of `ids`.
+std::map<std::string, std::string> FieldsOf(AppController& app, const std::set<std::string>& ids, const char* fieldId) {
+    std::map<std::string, std::string> values;
+    for (const std::string& id : ids) {
+        values[id] = FieldOf(app, id, fieldId);
+    }
+    return values;
+}
+
+} // namespace
+
+// BulkFieldEdit/Revert_MenuTakesBackTheLastBulkEdit: the menu item puts every row's own previous value back even after
+// a newer single edit, leaves that edit alone, and Ctrl+Y brings the bulk edit back.
+static void RegisterRevertFromMenu(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Revert_MenuTakesBackTheLastBulkEdit");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        ctx->SetRef(kGridWindow);
+        SmatchetToastManager::Instance().DismissAllLive();
+
+        const std::set<int> rows = EditableRows(4);
+        SelectRows(rows);
+        const std::set<std::string> ids = IdsAtRows(rows);
+        const std::map<std::string, std::string> before = FieldsOf(*env.App, ids, "summary");
+        const std::uint64_t jobId = TypeIntoBulkPopup(ctx, "Summary", 4, kSummaryKey, "Renamed for revert");
+        BULK_REQUIRE(FindJob(jobId) != nullptr);
+        BULK_REQUIRE(WaitJobDone(ctx, jobId));
+        const std::map<std::string, std::string> renamed = FieldsOf(*env.App, ids, "summary");
+
+        // A newer single edit on a row outside the job: the menu item still means the bulk edit.
+        SelectRows({});
+        int other = 0;
+        while (rows.count(other) != 0) {
+            ++other;
+        }
+        const std::string otherId = IdAtRow(other);
+        ImGui::SetClipboardText("Single edit after");
+        BULK_REQUIRE(RightClickCell(ctx, kSummaryKey, other));
+        ctx->ItemClick(
+            (std::string("//$FOCUSED/") + SmatchetLocalization::T("grid.paste.menu_paste", "Paste (Ctrl+V)")).c_str());
+        BULK_REQUIRE(StepUntil(ctx, 900, [&] { return FieldOf(*env.App, otherId, "summary") == "Single edit after"; }));
+        ctx->Yield(10);
+
+        const std::uint64_t revertJob = RevertLastBulkFromMenu(ctx, kSummaryKey, other, 4);
+        BULK_REQUIRE(revertJob != 0);
+        BULK_REQUIRE(FindJob(revertJob) != nullptr);
+        BULK_REQUIRE(WaitJobDone(ctx, revertJob));
+        IM_CHECK_NO_RET(FieldsOf(*env.App, ids, "summary") == before);
+        IM_CHECK_NO_RET(FieldOf(*env.App, otherId, "summary") == "Single edit after");
+
+        // Ctrl+Y on the grid redoes the reverted bulk edit. The key column takes the click: a click on a text cell can
+        // open its editor, which would take the keys.
+        ImVec2 pos;
+        BULK_REQUIRE(CellCenter(ctx, DrawnKeys().front(), *rows.begin(), &pos));
+        SmatchetToastManager::Instance().DismissAllLive();
+        ctx->MouseMoveToPos(pos);
+        ctx->Yield();
+        ctx->MouseClick(ImGuiMouseButton_Left);
+        ctx->Yield(3);
+        const std::uint64_t redoJob = g_ui.nextBulkJobId;
+        ctx->KeyPress(ImGuiKey_Y | ImGuiMod_Ctrl);
+        ctx->Yield(3);
+        BULK_REQUIRE(FindJob(redoJob) != nullptr);
+        BULK_REQUIRE(WaitJobDone(ctx, redoJob));
+        IM_CHECK_NO_RET(FieldsOf(*env.App, ids, "summary") == renamed);
+        SelectRows({});
+    };
+}
+
+// BulkFieldEdit/Revert_FailedJobToastTakesBackTheRowsThatSaved: a job with a failed row keeps the Undo button for the
+// rows that did save, and a click on the toast's body still opens the Notification Center.
+static void RegisterRevertFailedJob(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Revert_FailedJobToastTakesBackTheRowsThatSaved");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        ctx->SetRef(kGridWindow);
+
+        const std::set<int> rows = EditableRows(3);
+        SelectRows(rows);
+        const std::set<std::string> ids = IdsAtRows(rows);
+        const std::map<std::string, std::string> before = FieldsOf(*env.App, ids, "summary");
+        SmatchetToastManager::Instance().DismissAllLive();
+        env.Fake->EnqueueUpdateIssueFieldsFailure("refused by the test");
+        const std::uint64_t jobId = TypeIntoBulkPopup(ctx, "Summary", 3, kSummaryKey, "Partly renamed");
+        BULK_REQUIRE(FindJob(jobId) != nullptr);
+        BULK_REQUIRE(WaitJobDone(ctx, jobId));
+        const BulkSummary summary = smatchet::grid::bulk::Summarize(*FindJob(jobId));
+        IM_CHECK_NO_RET(summary.Failed == 1);
+        IM_CHECK_NO_RET(summary.Saved == 2);
+
+        const std::size_t callsBefore = env.Fake->UpdateIssueFieldsCallCount();
+        const std::uint64_t revertJob = g_ui.nextBulkJobId;
+        const std::size_t liveNow = SmatchetToastManager::Instance().LiveCount();
+        BULK_REQUIRE(liveNow >= 1);
+        ctx->ItemClick(("//##toast_hit_" + std::to_string(liveNow - 1) + "/undo").c_str());
+        ctx->Yield(3);
+        BULK_REQUIRE(FindJob(revertJob) != nullptr);
+        BULK_REQUIRE(WaitJobDone(ctx, revertJob));
+        IM_CHECK_NO_RET(env.Fake->UpdateIssueFieldsCallCount() == callsBefore + 2); // the failed row is not resent
+        IM_CHECK_NO_RET(FieldsOf(*env.App, ids, "summary") == before);
+
+        // A second failed job: a click on the body still opens the Notification Center.
+        SelectRows(rows);
+        SmatchetToastManager::Instance().DismissAllLive();
+        env.Fake->EnqueueUpdateIssueFieldsFailure("refused by the test");
+        const std::uint64_t secondJob = TypeIntoBulkPopup(ctx, "Summary", 3, kSummaryKey, "Partly renamed again");
+        BULK_REQUIRE(FindJob(secondJob) != nullptr);
+        BULK_REQUIRE(WaitJobDone(ctx, secondJob));
+        const std::size_t live = SmatchetToastManager::Instance().LiveCount();
+        BULK_REQUIRE(live >= 1);
+        const std::function<void()> selectFailed = SmatchetToastManager::Instance().History().back().RowAction;
+        g_ui.showNotificationCenterWindow = false;
+        ctx->ItemClick(("//##toast_hit_" + std::to_string(live - 1) + "/body").c_str());
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(g_ui.showNotificationCenterWindow);
+        BULK_REQUIRE(static_cast<bool>(selectFailed));
+        SelectRows({});
+        ctx->Yield(2);
+        selectFailed();
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(Pane().gridState.RectSel.Rows.size() == 1);
+        g_ui.showNotificationCenterWindow = false;
+        SelectRows({});
+    };
+}
+
+// BulkFieldEdit/Revert_DateTimeGivesEachRowItsOwnValueBack: odd fixture rows hold a start time and even rows none, so
+// the revert writes some times back and clears the others.
+static void RegisterRevertDateTime(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Revert_DateTimeGivesEachRowItsOwnValueBack");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        ctx->SetRef(kGridWindow);
+        const char* const kStartKey = "field:customfield_10100";
+        BULK_REQUIRE(
+            RunCommand(ctx, env.App, "view.update", {{"fields", nlohmann::json::array({"customfield_10100"})}}).Ok);
+        BULK_REQUIRE(StepUntil(ctx, 300, [&] { return IndexOfKey(kStartKey) >= 0; }));
+        ctx->Yield(10);
+
+        const std::set<int> rows = EditableRows(4);
+        SelectRows(rows);
+        const std::set<std::string> ids = IdsAtRows(rows);
+        const std::map<std::string, std::string> before = FieldsOf(*env.App, ids, "customfield_10100");
+        BULK_REQUIRE(OpenBulkPopup(ctx, "Start time", 4, 2, kStartKey));
+        ctx->ItemClick("//$FOCUSED/##typedDate");
+        ctx->KeyChars("2027-03-04");
+        ctx->Yield(2);
+        const std::uint64_t jobId = g_ui.nextBulkJobId;
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(3);
+        BULK_REQUIRE(FindJob(jobId) != nullptr);
+        BULK_REQUIRE(WaitJobDone(ctx, jobId));
+        for (const std::string& id : ids) {
+            IM_CHECK_NO_RET(FieldOf(*env.App, id, "customfield_10100").rfind("2027-03-04T", 0) == 0);
+        }
+
+        // One row shows the same instant written in another zone, as a sync may return it: not a change.
+        const std::string zonedId = *ids.begin();
+        const std::string written = FieldOf(*env.App, zonedId, "customfield_10100");
+        BULK_REQUIRE(written.find("T09:30:00.000+0000") != std::string::npos);
+        const std::string zoned = "2027-03-04T10:30:00.000+0100";
+        const std::shared_ptr<const TrackerField> startTime = env.App->FindFieldSnapshotById("customfield_10100");
+        BULK_REQUIRE(startTime != nullptr);
+        env.App->SubmitFieldEditWithBase(env.App->LatchPendingActionTargetForPane(Pane().id), zonedId, *startTime,
+                                         {zoned}, written, false);
+        BULK_REQUIRE(StepUntil(ctx, 300, [&] { return FieldOf(*env.App, zonedId, "customfield_10100") == zoned; }));
+
+        SelectRows({});
+        const std::uint64_t revertJob = RevertLastBulkFromMenu(ctx, kStartKey, 0, 4);
+        BULK_REQUIRE(revertJob != 0);
+        BULK_REQUIRE(FindJob(revertJob) != nullptr);
+        BULK_REQUIRE(WaitJobDone(ctx, revertJob));
+        IM_CHECK_NO_RET(smatchet::grid::bulk::Summarize(*FindJob(revertJob)).Saved == 4);
+        IM_CHECK_NO_RET(FieldsOf(*env.App, ids, "customfield_10100") == before);
+        BULK_REQUIRE(RunCommand(ctx, env.App, "view.update", {{"fields", nlohmann::json::array({"summary"})}}).Ok);
+    };
+}
+
+// BulkFieldEdit/Revert_OfflineQueuesTheOldValueAfterTheNewOne: reverting a job that is still waiting in the offline
+// queue adds the old value behind it, so replaying oldest first ends at the old value.
+static void RegisterRevertOffline(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Revert_OfflineQueuesTheOldValueAfterTheNewOne");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        smatchet_tests::ScopedFakeNetworkReset reset;
+        BucketE::UiTestWriteScope writeScope;
+        ctx->SetRef(kGridWindow);
+
+        const std::set<int> rows = EditableRows(3);
+        SelectRows(rows);
+        const std::set<std::string> ids = IdsAtRows(rows);
+        const std::map<std::string, std::string> before = FieldsOf(*env.App, ids, "summary");
+        const std::uint64_t jobId = g_ui.nextBulkJobId;
+        BULK_REQUIRE(OpenBulkPopup(ctx, "Summary", 3, 2, kSummaryKey));
+        smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
+        IM_CHECK_NO_RET(WaitForConnectivity(ctx, *env.App, TrackerConnectivityState::TransportDown));
+        ctx->KeyChars("Renamed offline");
+        ctx->Yield(2);
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(3);
+        BULK_REQUIRE(FindJob(jobId) != nullptr);
+        BULK_REQUIRE(WaitJobDone(ctx, jobId));
+
+        SelectRows({});
+        const std::uint64_t revertJob = RevertLastBulkFromMenu(ctx, kSummaryKey, 0, 3);
+        BULK_REQUIRE(revertJob != 0);
+        BULK_REQUIRE(FindJob(revertJob) != nullptr);
+        BULK_REQUIRE(WaitJobDone(ctx, revertJob));
+        IM_CHECK_NO_RET(smatchet::grid::bulk::Summarize(*FindJob(revertJob)).Queued == 3);
+
+        // Per issue: the new value first, the old value behind it.
+        std::map<std::string, std::vector<std::string>> queued;
+        std::vector<std::int64_t> queuedRowIds;
+        for (const PendingFieldEditRecord& rec : env.App->GetPendingFieldEdits()) {
+            if (rec.FieldId == "summary" && ids.count(rec.IssueKey) != 0) {
+                queued[rec.IssueKey].push_back(rec.FieldsPayloadJson);
+                queuedRowIds.push_back(rec.Id);
+            }
+        }
+        if (!queuedRowIds.empty()) {
+            env.App->DeletePendingFieldEdits(queuedRowIds); // never leak the rows into a retry or a later test
+        }
+        for (const std::string& id : ids) {
+            IM_CHECK_NO_RET(queued[id].size() == 2);
+            if (queued[id].size() == 2) {
+                IM_CHECK_NO_RET(queued[id][0].find("Renamed offline") != std::string::npos);
+                IM_CHECK_NO_RET(queued[id][1].find(before.at(id)) != std::string::npos);
+            }
+        }
+        smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::Up);
+        IM_CHECK_NO_RET(WaitForConnectivity(ctx, *env.App, TrackerConnectivityState::AuthenticatedReachable));
+    };
+}
+
+// The queued rows of `field` per issue, oldest first; deletes them, so none leaks into a retry or a later test.
+static std::map<std::string, std::vector<PendingFieldEditRecord>> TakeQueuedEdits(AppController& app,
+                                                                                  const char* field) {
+    std::map<std::string, std::vector<PendingFieldEditRecord>> queued;
+    std::vector<std::int64_t> rowIds;
+    for (const PendingFieldEditRecord& rec : app.GetPendingFieldEdits()) {
+        if (rec.FieldId == field) {
+            queued[rec.IssueKey].push_back(rec);
+            rowIds.push_back(rec.Id);
+        }
+    }
+    if (!rowIds.empty()) {
+        app.DeletePendingFieldEdits(rowIds);
+    }
+    return queued;
+}
+
+// BulkFieldEdit/Revert_QueuesBehindAQueuedEditWhileOnline: a cell with an edit still in the offline queue is not
+// written directly, or the replay would put the older value back. Both revert paths: the grid's and the command's.
+static void RegisterRevertBehindQueued(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Revert_QueuesBehindAQueuedEditWhileOnline");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        ctx->SetRef(kGridWindow);
+        const std::set<int> rows = EditableRows(3);
+        SelectRows(rows);
+        const std::set<std::string> ids = IdsAtRows(rows);
+        const std::map<std::string, std::string> before = FieldsOf(*env.App, ids, "summary");
+        const std::uint64_t jobId = TypeIntoBulkPopup(ctx, "Summary", 3, kSummaryKey, "Queued rename");
+        BULK_REQUIRE(FindJob(jobId) != nullptr);
+        BULK_REQUIRE(WaitJobDone(ctx, jobId));
+        SelectRows({});
+
+        const PendingActionTarget target = env.App->LatchPendingActionTargetForPane(Pane().id);
+        const std::shared_ptr<const TrackerField> summary = env.App->FindFieldSnapshotById("summary");
+        BULK_REQUIRE(summary != nullptr);
+        const std::string queuedId = *ids.begin();
+        env.App->QueueFieldEditWithoutSending(target, queuedId, *summary, {"Queued rename"});
+        ctx->Yield(3);
+
+        const std::size_t callsBefore = env.Fake->UpdateIssueFieldsCallCount();
+        const std::uint64_t revertJob = RevertLastBulkFromMenu(ctx, kSummaryKey, 0, 3);
+        BULK_REQUIRE(revertJob != 0);
+        BULK_REQUIRE(FindJob(revertJob) != nullptr);
+        BULK_REQUIRE(WaitJobDone(ctx, revertJob));
+        IM_CHECK_NO_RET(smatchet::grid::bulk::Summarize(*FindJob(revertJob)).Queued == 1);
+        IM_CHECK_NO_RET(env.Fake->UpdateIssueFieldsCallCount() == callsBefore + 2);
+        ctx->Yield(10);
+
+        // The command path's write (ticket.revert_bulk), on a row whose queued edit it must stay behind.
+        const std::string otherId = IdAtRow(*rows.rbegin() + 1);
+        env.App->QueueFieldEditWithoutSending(target, otherId, *summary, {"Still queued"});
+        ctx->Yield(3);
+        const std::size_t callsThen = env.Fake->UpdateIssueFieldsCallCount();
+        const PendingActionSubmitResult behind =
+            env.App->SubmitFieldEditWithBase(target, otherId, *summary, {"Taken back"}, "Still queued", false);
+        IM_CHECK_NO_RET(behind.K == PendingActionSubmitResult::Kind::Queued);
+        IM_CHECK_NO_RET(env.Fake->UpdateIssueFieldsCallCount() == callsThen);
+        const PendingActionSubmitResult sent =
+            env.App->SubmitFieldEditWithBase(target, *ids.rbegin(), *summary, {"Sent directly"}, "unused", false);
+        IM_CHECK_NO_RET(sent.K == PendingActionSubmitResult::Kind::Sent);
+        IM_CHECK_NO_RET(sent.HasAppliedDisplay && sent.AppliedDisplay == "Sent directly");
+        ctx->Yield(3);
+
+        std::map<std::string, std::vector<PendingFieldEditRecord>> queued = TakeQueuedEdits(*env.App, "summary");
+        IM_CHECK_NO_RET(queued[queuedId].size() == 2);
+        if (queued[queuedId].size() == 2) {
+            IM_CHECK_NO_RET(queued[queuedId][1].FieldsPayloadJson.find(before.at(queuedId)) != std::string::npos);
+        }
+        IM_CHECK_NO_RET(queued[otherId].size() == 2);
+        if (queued[otherId].size() == 2) {
+            IM_CHECK_NO_RET(queued[otherId][1].OriginalValue == "Still queued");
+        }
+        SelectRows({});
+    };
+}
+
+// BulkFieldEdit/Revert_LeavesACellWithAnUnsentNewerEdit: an edit that has not landed yet, waiting or in flight, is
+// not replaced.
+static void RegisterRevertSparesUnsentEdit(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Revert_LeavesACellWithAnUnsentNewerEdit");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        ctx->SetRef(kGridWindow);
+        const std::set<int> rows = EditableRows(3);
+        SelectRows(rows);
+        const std::set<std::string> ids = IdsAtRows(rows);
+        const std::uint64_t jobId = TypeIntoBulkPopup(ctx, "Summary", 3, kSummaryKey, "Renamed then edited");
+        BULK_REQUIRE(FindJob(jobId) != nullptr);
+        BULK_REQUIRE(WaitJobDone(ctx, jobId));
+        SelectRows({});
+        ctx->Yield(10);
+
+        const smatchet::grid::undo::Entry* bulk = g_ui.gridUndo.PeekNewestBulk(Pane().id);
+        BULK_REQUIRE(bulk != nullptr);
+        const std::shared_ptr<const TrackerField> summary = env.App->FindFieldSnapshotById("summary");
+        BULK_REQUIRE(summary != nullptr);
+        const std::string editedId = *ids.begin();
+        PendingFieldEdit newer;
+        newer.IssueId = editedId;
+        newer.Field = *summary;
+        newer.Values = {"Not sent yet"};
+        newer.Target = env.App->LatchPendingActionTargetForPane(Pane().id);
+        // One newer edit waiting and one in flight, held only until the revert has planned: both are removed again
+        // before any frame can send them.
+        const std::string flyingId = *ids.rbegin();
+        BULK_REQUIRE(!g_ui.hasInFlightEdit);
+        g_ui.inFlightEdit = newer;
+        g_ui.inFlightEdit.IssueId = flyingId;
+        g_ui.hasInFlightEdit = true;
+        g_ui.queuedFieldEdits.push_back(newer);
+        const std::uint64_t revertJob = g_ui.nextBulkJobId;
+        UndoGridEntryById(*env.App, g_ui, bulk->Id);
+        g_ui.hasInFlightEdit = false;
+        g_ui.inFlightEdit = PendingFieldEdit();
+        for (auto it = g_ui.queuedFieldEdits.begin(); it != g_ui.queuedFieldEdits.end(); ++it) {
+            if (it->BulkJobId == 0 && it->IssueId == editedId) {
+                g_ui.queuedFieldEdits.erase(it);
+                break;
+            }
+        }
+        ctx->Yield(3);
+        BULK_REQUIRE(FindJob(revertJob) != nullptr);
+        BULK_REQUIRE(WaitJobDone(ctx, revertJob));
+        IM_CHECK_NO_RET(FindJob(revertJob)->Rows.size() == 1);
+        IM_CHECK_NO_RET(FieldOf(*env.App, editedId, "summary") == "Renamed then edited");
+        IM_CHECK_NO_RET(FieldOf(*env.App, flyingId, "summary") == "Renamed then edited");
+    };
+}
+
+// BulkFieldEdit/Revert_SinglePastedDateUndoesWithCtrlZ: a single date edit is undoable like any other.
+static void RegisterRevertSingleDate(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Revert_SinglePastedDateUndoesWithCtrlZ");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        ctx->SetRef(kGridWindow);
+        BULK_REQUIRE(
+            RunCommand(ctx, env.App, "view.update", {{"fields", nlohmann::json::array({"summary", "duedate"})}}).Ok);
+        BULK_REQUIRE(StepUntil(ctx, 300, [] { return IndexOfKey(kDueKey) >= 0; }));
+        ctx->Yield(10);
+
+        const int row = *EditableRows(1).begin();
+        const std::string id = IdAtRow(row);
+        const std::string before = FieldOf(*env.App, id, "duedate");
+        ImGui::SetClipboardText("2027-05-06");
+        BULK_REQUIRE(RightClickCell(ctx, kDueKey, row));
+        ctx->ItemClick(
+            (std::string("//$FOCUSED/") + SmatchetLocalization::T("grid.paste.menu_paste", "Paste (Ctrl+V)")).c_str());
+        BULK_REQUIRE(StepUntil(ctx, 900, [&] { return FieldOf(*env.App, id, "duedate").find("2027-05-06") == 0; }));
+        ctx->Yield(10);
+
+        ImVec2 pos;
+        BULK_REQUIRE(CellCenter(ctx, DrawnKeys().front(), row, &pos));
+        SmatchetToastManager::Instance().DismissAllLive();
+        ctx->MouseMoveToPos(pos);
+        ctx->Yield();
+        ctx->MouseClick(ImGuiMouseButton_Left);
+        ctx->Yield(3);
+        ctx->KeyPress(ImGuiKey_Z | ImGuiMod_Ctrl);
+        BULK_REQUIRE(StepUntil(ctx, 900, [&] { return FieldOf(*env.App, id, "duedate") == before; }));
+        BULK_REQUIRE(RunCommand(ctx, env.App, "view.update", {{"fields", nlohmann::json::array({"summary"})}}).Ok);
+        SelectRows({});
+    };
+}
+
 extern "C" void SmatchetRegisterBulkFieldEditTests(ImGuiTestEngine* engine) {
+    RegisterRevertBehindQueued(engine);
+    RegisterRevertSparesUnsentEdit(engine);
+    RegisterRevertSingleDate(engine);
     RegisterCommandPath(engine);
     RegisterGridSearchFocusKeepsModal(engine);
     RegisterMenuItemVisibility(engine);
@@ -1975,6 +2430,10 @@ extern "C" void SmatchetRegisterBulkFieldEditTests(ImGuiTestEngine* engine) {
     RegisterStatusNoCommonMove(engine);
     RegisterStatusOfflineCatalog(engine);
     RegisterStatusFetchesPerGroup(engine);
+    RegisterRevertFromMenu(engine);
+    RegisterRevertFailedJob(engine);
+    RegisterRevertDateTime(engine);
+    RegisterRevertOffline(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

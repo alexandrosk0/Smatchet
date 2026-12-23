@@ -14,3 +14,5 @@
 {"ts":"2026-12-18T02:22:32Z","kind":"merge","target":"PR #2785","reason":"gate poll GATES_PASSED under autonomous mode","session":"","branch":"claude/ledger-2781-rows","source":"config","schema":1}
 {"ts":"2026-12-18T20:04:31Z","kind":"merge","target":"PR #2787","reason":"gate poll GATES_PASSED under autonomous mode","session":"","branch":"claude/ledger-2781-rows","source":"config","schema":1}
 {"ts":"2026-12-22T17:43:14Z","kind":"merge","target":"PR #2800","reason":"gate poll GATES_PASSED under autonomous mode","session":"","branch":"claude/tab-close-focus","source":"config","schema":1}
+{"ts":"2026-12-23T01:16:17Z","kind":"plan-lock-override","target":"att-w3-s7b-comments","reason":"claude/bulk-toast-keys adds 3 strings to SmatchetLocalization.cpp; additive, whichever merges second rebases","session":"","branch":"claude/bulk-toast-keys","source":"config","schema":1}
+{"ts":"2026-12-23T01:18:26Z","kind":"override-label","target":"PR 2868","reason":"plan-lock-out-of-band for att-w3-s7b-comments; disposition line in the PR body","session":"","branch":"claude/bulk-toast-keys","source":"config","schema":1}
