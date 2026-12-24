@@ -23,7 +23,7 @@ The MCP server in Smatchet acts as a bridge between your local Jira data and ext
 4. Check **Enable MCP server**.
 5. (Optional) Set a custom **MCP Port** (default is `42360`).
 6. (Optional) Set an **MCP auth token** for security.
-7. (Optional, default off) Enable **Allow MCP run_lua tool (dangerous)** if you want MCP clients to execute Lua snippets/scripts.
+7. (Optional, default off) Enable **Allow MCP run_lua tool (dangerous)** if you want MCP clients to execute Lua snippets/scripts and approve scripts to run. An approval stays when you turn the setting off again; `lua.revoke-script` takes it back.
 
 ### Connecting an AI Client
 Smatchet uses the **SSE (Server-Sent Events)** transport for MCP.
@@ -56,7 +56,7 @@ Smatchet exposes several core tools to connected AI agents by default:
 | `search_active_tickets` | Searches for a specific string within the IDs and field values of all loaded tickets. | `query` (string) |
 | `run_lua` (opt-in) | Executes sandboxed Lua from MCP. Hidden unless **Allow MCP run_lua tool (dangerous)** is enabled. | `mode` (`snippet`/`script`), plus `code` or `script`, optional `args` object |
 
-In addition, **every command in the unified command registry auto-publishes as an MCP tool** (its `inputSchema` is generated from the command's param specs). `debug.lua_eval` and `debug.lua_log_test` run Lua, so they appear only when `run_lua` does. This includes the `view.*` (saved-view CRUD, plus `view.refresh_active` with `full`, `view.save_active` / `view.save_as_new` and `view.dashboard.*`), `issue.new_draft` and `pane.*` (grid-pane scripting) groups — e.g. `pane.list`, `pane.focus` (one of `id`, `index`, `last`), `pane.next` / `pane.prev`, `pane.new` / `pane.duplicate` / `pane.split` (`direction?`), `pane.close` (`id?`), `pane.reopen`, and `pane.rename` (`title`, `id?`). Ticket writes include `ticket.set_field_bulk` (`ids` array, `field`, `value` / `values`, `mode?`), which sets one field on several tickets with a result for each row. Call `tools/list` against your running instance for the live, schema-complete set.
+In addition, **every command in the unified command registry auto-publishes as an MCP tool** (its `inputSchema` is generated from the command's param specs). `debug.lua_eval` and `debug.lua_log_test` run Lua, and `lua.approve-script` lets a script run, so they appear only when `run_lua` does. This includes the `view.*` (saved-view CRUD, plus `view.refresh_active` with `full`, `view.save_active` / `view.save_as_new` and `view.dashboard.*`), `issue.new_draft` and `pane.*` (grid-pane scripting) groups — e.g. `pane.list`, `pane.focus` (one of `id`, `index`, `last`), `pane.next` / `pane.prev`, `pane.new` / `pane.duplicate` / `pane.split` (`direction?`), `pane.close` (`id?`), `pane.reopen`, and `pane.rename` (`title`, `id?`). Ticket writes include `ticket.set_field_bulk` (`ids` array, `field`, `value` / `values`, `mode?`), which sets one field on several tickets with a result for each row. Call `tools/list` against your running instance for the live, schema-complete set.
 
 > **Destructive tools require explicit confirmation.** MCP is a non-UI automation source: authenticating with the loopback token grants *reach*, not *blanket destructive authority*. A destructive tool (e.g. `view.delete`, `cache.recreate`, `app.quit`) returns the structured envelope `{"ok":false,"error":{"code":"confirm-required"}}` unless the `arguments` object carries `"__confirm": true` — a deliberate per-call flag the server never auto-sets. Pass `"__dry_run": true` to preview without mutating. Every destructive call from MCP is audit-logged server-side (security audit 2026-06-13 #2/#3).
 
@@ -123,7 +123,7 @@ If you are building a custom integration or debugging, the following endpoints a
 - **LAN Access**: If you enable **Bind on all interfaces (LAN)** in Preferences, the server will listen on `0.0.0.0`. 
 - **Authentication**: We strongly recommend setting an **Auth Token** if LAN access is enabled. Clients must provide this token via the `X-Smatchet-Token` HTTP header.
 - **Instruction Limits**: All custom Lua tool callbacks are subject to a **100,000 instruction limit** to prevent AI-triggered infinite loops or hangs.
-- **run_lua Gating**: `run_lua` is disabled by default and only appears in `tools/list` after you enable the dangerous opt-in in Preferences -> Connections -> MCP server. Saving Preferences restarts MCP so the toggle applies immediately. The same setting covers the `debug.lua_eval` and `debug.lua_log_test` commands: while it is off they are not listed and a call is refused, also when the CLI makes it.
+- **run_lua Gating**: `run_lua` is disabled by default and only appears in `tools/list` after you enable the dangerous opt-in in Preferences -> Connections -> MCP server. Saving Preferences restarts MCP so the toggle applies immediately. The same setting covers the `debug.lua_eval`, `debug.lua_log_test` and `lua.approve-script` commands: while it is off they are not listed and a call is refused, also when the CLI makes it.
 
 ---
 

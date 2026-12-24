@@ -146,12 +146,12 @@ inline bool RequiresExplicitConfirm(CommandSource source, bool destructive, bool
     return !confirmed;
 }
 
-/// True when a command that evaluates Lua passed by the caller must be refused: it came over MCP while the server's
-/// "Allow MCP run_lua" setting is off. The MCP `run_lua` tool obeys the same setting. No other source is affected: the
-/// CLI's own process, the palette and Lua itself are not the surface the setting closes. A CLI command that attaches
-/// to a running instance arrives over MCP and is refused.
-inline bool RefusesLuaOverMcp(CommandSource source, bool evaluatesLua, bool mcpLuaAllowed) {
-    return evaluatesLua && source == CommandSource::Mcp && !mcpLuaAllowed;
+/// True when a command that runs Lua from its arguments, or approves a script to run, must be refused: it came over
+/// MCP while the server's "Allow MCP run_lua" setting is off. The MCP `run_lua` tool obeys the same setting. No other
+/// source is affected: the CLI's own process, the palette and Lua itself are not the surface the setting closes. A CLI
+/// command that attaches to a running instance arrives over MCP and is refused.
+inline bool RefusesLuaOverMcp(CommandSource source, bool gatedByMcpLua, bool mcpLuaAllowed) {
+    return gatedByMcpLua && source == CommandSource::Mcp && !mcpLuaAllowed;
 }
 
 struct CommandContext {
@@ -198,7 +198,7 @@ struct Command {
     /// is the start of its dotted id ("debug."). Every other surface (CLI, MCP, Lua, scenarios, keybindings) is
     /// unaffected.
     bool DeveloperOnly = false;
-    bool EvaluatesLua = false; ///< runs Lua code given in its arguments; see RefusesLuaOverMcp
+    bool GatedByMcpLua = false; ///< runs Lua given in its arguments, or approves a script; see RefusesLuaOverMcp
 
     /// Back-compat names. e.g. "list_active_tickets" -> "tickets.list_active".
     std::vector<std::string> Aliases;

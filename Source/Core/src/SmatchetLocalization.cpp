@@ -563,9 +563,11 @@ const TranslationEntry kEntries[] = {
      u8"Permet aux clients MCP d'exécuter du Lua. Désactivé par défaut."},
     {"prefs.integrations.mcp_lua.help",
      "Off by default. When enabled, MCP clients can execute Lua snippets or "
-     "Scripts/*.lua via the built-in run_lua tool.",
+     "Scripts/*.lua via the built-in run_lua tool, and approve scripts to run. An approval "
+     "stays when you turn this off again.",
      u8"Désactivé par défaut. Une fois activé, les clients MCP peuvent exécuter des extraits "
-     u8"Lua ou Scripts/*.lua via l'outil intégré run_lua."},
+     u8"Lua ou Scripts/*.lua via l'outil intégré run_lua, et approuver des scripts à exécuter. "
+     u8"Une approbation reste valable si vous désactivez ensuite cette option."},
 
     // Preferences footer — per-tab save-semantics line + (?) full explanation.
     {"prefs.footer.tracker.short", "Save & Sync writes this tab to disk and refreshes the tracker connection.",

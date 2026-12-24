@@ -180,6 +180,8 @@ This includes the `view.*` (saved-view CRUD, `view.refresh_active{full=true}`, `
 
 **Destructive commands require explicit confirmation.** Lua is a non-UI automation source: a command flagged destructive (e.g. `view.delete`, `cache.recreate`, `app.quit`) is **blocked** with `error.code = "confirm-required"` unless the args table carries `__confirm = true`. This must be a deliberate per-call flag — the binding never auto-confirms on your behalf (security audit 2026-06-13 #2/#3). Use `__dry_run = true` to preview without mutating.
 
+**An MCP tool that forwards its arguments to `commands.invoke` opens every command to the client.** The call then comes from your approved script, so the settings that limit MCP (such as **Allow MCP run_lua tool**) no longer apply. Call fixed command names from a tool.
+
 ```lua
 -- Destructive: must pass __confirm explicitly, else confirm-required.
 local r = commands.invoke("view.delete", { id = "abc", __confirm = true })

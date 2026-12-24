@@ -227,15 +227,18 @@ void RegisterLiveHttpAuthTest(ImGuiTestEngine* engine) {
             IM_CHECK(httpRes.error() == httplib::Error::Success);
             IM_CHECK_EQ(httpRes->status, 200);
             IM_CHECK(httpRes->body.find("tools") != std::string::npos);
-            // Lua execution is off: nothing that evaluates Lua is offered, and a call by name is refused.
+            // Lua execution is off: nothing that evaluates or approves Lua is offered, and a call by name is refused.
             IM_CHECK(httpRes->body.find(R"("name":"debug.lua_)") == std::string::npos);
             IM_CHECK(httpRes->body.find(R"("name":"run_lua")") == std::string::npos);
-            httpRes = cli.Post("/mcp/tools/call", h,
-                               R"({"name":"debug.lua_eval","arguments":{"code":"return 1","__confirm":true}})",
-                               "application/json");
-            IM_CHECK(httpRes.error() == httplib::Error::Success);
-            IM_CHECK_EQ(httpRes->status, 200);
-            IM_CHECK(httpRes->body.find("mcpAllowLuaExecution") != std::string::npos);
+            IM_CHECK(httpRes->body.find(R"("name":"lua.approve-script")") == std::string::npos);
+            for (const char* call :
+                 {R"({"name":"debug.lua_eval","arguments":{"code":"return 1","__confirm":true}})",
+                  R"({"name":"lua.approve-script","arguments":{"script":"SmatchetHooks.lua","__confirm":true}})"}) {
+                httpRes = cli.Post("/mcp/tools/call", h, call, "application/json");
+                IM_CHECK(httpRes.error() == httplib::Error::Success);
+                IM_CHECK_EQ(httpRes->status, 200);
+                IM_CHECK(httpRes->body.find("mcpAllowLuaExecution") != std::string::npos);
+            }
         }
 
         // 2. No token → 401 + WWW-Authenticate challenge.

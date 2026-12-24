@@ -992,7 +992,7 @@ nlohmann::json McpPlugin::BuildToolCatalogJson() const {
     // registry commands, so they route through tools/call without a duplicate entry.
     // A command that Dispatch would refuse (RefusesLuaOverMcp) is hidden, like `run_lua` below.
     for (const smatchet::cmd::Command& c : impl_->app->Commands().All()) {
-        if (smatchet::cmd::RefusesLuaOverMcp(smatchet::cmd::CommandSource::Mcp, c.EvaluatesLua,
+        if (smatchet::cmd::RefusesLuaOverMcp(smatchet::cmd::CommandSource::Mcp, c.GatedByMcpLua,
                                              impl_->allow_lua_execution)) {
             continue;
         }

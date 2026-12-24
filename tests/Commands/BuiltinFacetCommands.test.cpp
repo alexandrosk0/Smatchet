@@ -1728,7 +1728,7 @@ TEST_CASE("automation.* — id extraction shapes, empty-script guard, inline rel
     }
 }
 
-TEST_CASE("lua script approvals — every source approves, revokes and lists") {
+TEST_CASE("lua script approvals — every source revokes and lists; all but MCP approve") {
     for (const CommandSource source : {CommandSource::Cli, CommandSource::Palette, CommandSource::Mcp,
                                        CommandSource::Lua, CommandSource::Unreal, CommandSource::Internal}) {
         CAPTURE(smatchet::cmd::CommandSourceString(source));
@@ -1739,11 +1739,32 @@ TEST_CASE("lua script approvals — every source approves, revokes and lists") {
         CommandContext ctx;
         ctx.Source = source; // McpLuaAllowed stays off
 
-        CHECK(reg.Dispatch("lua.approve-script", {{"script", "Hooks.lua"}}, ctx).Ok);
-        CHECK(autom.LastApprovedScript == "Hooks.lua");
+        const bool approves = source != CommandSource::Mcp;
+        CHECK(reg.Dispatch("lua.approve-script", {{"script", "Hooks.lua"}}, ctx).Ok == approves);
+        CHECK(autom.LastApprovedScript == (approves ? "Hooks.lua" : ""));
+        // Taking trust away, or reading the list, never lets a script run.
         CHECK(reg.Dispatch("lua.revoke-script", {{"script", "Hooks.lua"}}, ctx).Ok);
         CHECK(autom.LastRevokedScript == "Hooks.lua");
         CHECK(reg.Dispatch("lua.list-script-approvals", {}, ctx).Ok);
+    }
+}
+
+TEST_CASE("lua.approve-script — refused over MCP while mcpAllowLuaExecution is off, confirmed or not") {
+    FakeAutomation autom;
+    InlinePoster poster;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterAutomationCommands(reg, autom, poster);
+    for (const bool confirmed : {false, true}) {
+        CAPTURE(confirmed);
+        CommandContext ctx;
+        ctx.Source = CommandSource::Mcp;
+        ctx.ConfirmedDestructive = confirmed;
+        const CommandResult r = reg.Dispatch("lua.approve-script", {{"script", "Hooks.lua"}}, ctx);
+        REQUIRE_FALSE(r.Ok);
+        CHECK(r.Error.Code == ErrorCode::HandlerError);
+        CHECK(r.Error.Message.find("mcpAllowLuaExecution") != std::string::npos);
+        CHECK(r.Error.Hint.find("command palette") != std::string::npos);
+        CHECK(autom.LastApprovedScript.empty()); // the approval never reached the app
     }
 }
 

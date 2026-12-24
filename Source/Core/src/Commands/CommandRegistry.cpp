@@ -355,14 +355,16 @@ CommandResult CommandRegistry::Dispatch(const std::string& name, const nlohmann:
                  ctx.DryRun ? 1 : 0);
     }
     // Before the confirm gate: confirming cannot help, so do not ask for it.
-    if (RefusesLuaOverMcp(ctx.Source, snapshot.EvaluatesLua, ctx.McpLuaAllowed)) {
+    if (RefusesLuaOverMcp(ctx.Source, snapshot.GatedByMcpLua, ctx.McpLuaAllowed)) {
         LOG_WARN("CommandRegistry: '%s' refused over MCP: mcpAllowLuaExecution is off", snapshot.Name.c_str());
-        return CommandResult::Failure(ErrorCode::HandlerError,
-                                      "Command '" + snapshot.Name +
-                                          "' runs Lua and is disabled over MCP by configuration "
-                                          "(mcpAllowLuaExecution is off).",
-                                      "A person can turn on 'Allow MCP run_lua tool' in Preferences. The CLI reaches a "
-                                      "running instance over MCP, so the setting applies to it too.");
+        return CommandResult::Failure(
+            ErrorCode::HandlerError,
+            "Command '" + snapshot.Name +
+                "' runs Lua or lets it run, and is disabled over MCP by configuration "
+                "(mcpAllowLuaExecution is off).",
+            "A person can run it from the command palette, or turn on 'Allow MCP run_lua tool' in "
+            "Preferences. The CLI reaches a running instance over MCP, so the setting applies "
+            "to it too.");
     }
     if (RequiresExplicitConfirm(ctx.Source, snapshot.Destructive, ctx.ConfirmedDestructive, ctx.DryRun)) {
         CommandResult r =

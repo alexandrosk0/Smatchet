@@ -266,7 +266,7 @@ struct TrackerConfig {
     bool McpAllowRemote = false;
     // Optional shared secret required via X-Smatchet-Token header.
     std::string McpAuthToken;
-    // Off by default: allow MCP clients to execute Lua code/snippets through built-in run_lua tool.
+    // Off by default: allow MCP clients to execute Lua (run_lua, debug.lua_*) and to approve scripts to run.
     bool McpAllowLuaExecution = false;
     // Security hardening (ON by default): require the auth token even for loopback
     // (127.0.0.1) callers. A tokenless loopback MCP server is reachable by ANY local

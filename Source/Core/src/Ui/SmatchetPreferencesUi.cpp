@@ -1638,9 +1638,11 @@ void DrawMcpSectionBody(AppController& app, UiDrawSession& d) {
         ImGui::Checkbox("Allow MCP run_lua tool (dangerous)", &d.mcpAllowLuaExecution);
         ImGui::SetItemTooltip("Lets MCP clients execute Lua. Off by default.");
         ImGui::SameLine();
-        SmatchetHelpMarker::Render("prefs.integrations.mcp_lua.help",
-                                   "Off by default. When enabled, MCP clients can execute Lua snippets or "
-                                   "Scripts/*.lua via the built-in run_lua tool.");
+        SmatchetHelpMarker::Render(
+            "prefs.integrations.mcp_lua.help",
+            "Off by default. When enabled, MCP clients can execute Lua snippets or "
+            "Scripts/*.lua via the built-in run_lua tool, and approve scripts to run. An approval "
+            "stays when you turn this off again.");
     }
     {
         // Checkboxes are one event per change and need no gate. Both the comparison AND the

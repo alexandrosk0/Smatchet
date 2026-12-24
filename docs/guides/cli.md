@@ -14,7 +14,7 @@ The Smatchet CLI exposes the full [unified Command System](docs/plans/command-sy
   - [commands](#commands) · [app](#app) · [sync](#sync) · [view](#view)
   - [tickets](#tickets) · [ticket](#ticket) · [fields](#fields) · [users](#users)
   - [attach](#attach) · [offline](#offline) · [config](#config)
-  - [perf](#perf) · [scenario](#scenario) · [debug](#debug)
+  - [perf](#perf) · [lua](#lua) · [scenario](#scenario) · [debug](#debug)
 - [Config overrides](#config-overrides)
 - [Environment variables](#environment-variables)
 - [Composability examples](#composability-examples)
@@ -402,6 +402,18 @@ Smatchet.exe cmd ticket.create --projectKey=PROJ --summary="Fix auth bug" --offl
 
 ---
 
+### lua
+
+A script under `Scripts/` runs only after it is approved at its current content, unless `lua_script_consent_enforced` is `false` in `smatchet_config.json`.
+
+| Command | Params | Notes |
+|---|---|---|
+| `lua.list-script-approvals` | — | `{approved:[...], count}`: the paths of the approved scripts |
+| `lua.approve-script` | `script` *(required)* | Approve a script at its current content; review it first. Refused over MCP, which includes the CLI, unless `mcpAllowLuaExecution` is on (see [debug](#debug)); the command palette always has it. |
+| `lua.revoke-script` | `script` *(required)* | Take the approval back, from any source |
+
+---
+
 ### scenario
 
 Automated multi-frame test scenarios driven inside the render loop.
@@ -433,7 +445,7 @@ Smatchet.exe cmd scenario.run --name=priority-grid-scroll --frames=300 --yes
 | `debug.thread_dump` | — | `{hardwareConcurrency, note, selfDumpAvailable}`. No inline stacks — use `debug.dump_self` for those. |
 | `debug.dump_self` | — | `{wrote, available, path}`, or `{wrote:false, available:false, reason}` where no writer exists (Unreal/DX12, Android). Writes `<userData>agent-dumps/ondemand-<epochMs>-<pid>.dmp` with every thread's stack; triage with `bash agent-layer/agents/scripts/core/dump-triage.sh <path>`. Supports `--dry-run`. |
 
-**Lua over MCP.** `debug.lua_eval` and `debug.lua_log_test` run Lua the caller sends, so over MCP they obey the same setting as the `run_lua` tool: **Preferences → Connections → MCP server → Allow MCP run_lua tool (dangerous)**, or `mcpAllowLuaExecution` with a restart. While it is off they return `HandlerError`, confirmed or not, and `tools/list` leaves them out. The CLI hands a command to the running app, or to the instance `--spawn` starts, over MCP, so the setting of that instance applies to it. The command palette and Lua scripts do not depend on it.
+**Lua over MCP.** `debug.lua_eval` and `debug.lua_log_test` run Lua the caller sends, and `lua.approve-script` lets a script run, so over MCP they obey the same setting as the `run_lua` tool: **Preferences → Connections → MCP server → Allow MCP run_lua tool (dangerous)**, or `mcpAllowLuaExecution` with a restart. While it is off they return `HandlerError`, confirmed or not, and `tools/list` leaves them out. The CLI hands a command to the running app, or to the instance `--spawn` starts, over MCP, so the setting of that instance applies to it. The command palette and Lua scripts do not depend on it.
 
 **Diagnosing a hang.** `debug.log_tail`, `debug.dump_self`, `debug.log` and `debug.mcp_status` run inline on the calling thread, so they still answer while the UI thread is wedged. `debug.dock.dump`, `debug.dock.reset`, `debug.window.resize`, `debug.window.screenshot`, `debug.grid.edit-burst` and `debug.lua_eval` marshal to the UI thread and will block indefinitely — do not reach for them first when the app is unresponsive.
 
@@ -466,7 +478,7 @@ Keys that require a plugin or app restart to take effect are noted.
 | `mcpEnabled` | bool | `false` | Start MCP plugin *(restart required)* |
 | `mcpPort` | int | `42360` | MCP listen port *(restart required)* |
 | `mcpAllowRemote` | bool | `false` | Bind all interfaces *(restart required)*. Turning it on needs confirmation from the CLI (`--yes`), MCP (`"__confirm": true` in the arguments) or Lua (`__confirm = true`); turning it off does not |
-| `mcpAllowLuaExecution` | bool | `false` | Allow `run_lua`, `debug.lua_eval` and `debug.lua_log_test` over MCP *(restart required)*. Turning it on needs confirmation from the CLI (`--yes`), MCP (`"__confirm": true` in the arguments) or Lua (`__confirm = true`); turning it off does not |
+| `mcpAllowLuaExecution` | bool | `false` | Allow `run_lua`, `debug.lua_eval`, `debug.lua_log_test` and `lua.approve-script` over MCP *(restart required)*. Turning it on needs confirmation from the CLI (`--yes`), MCP (`"__confirm": true` in the arguments) or Lua (`__confirm = true`); turning it off does not |
 | `vsync` | bool | `true` | Vertical sync, applied immediately to a running instance. Accepts only a boolean: `true`, `false`, `on`, `off`, `1` or `0`; anything else is refused with a validation error and nothing is written (the same rule as every boolean key) |
 
 #### Changing the tracker site

@@ -73,10 +73,10 @@ TEST_CASE("IsAutomationSource: CLI/MCP/Lua are automation; Palette/Unreal/Intern
     CHECK(IsAutomationSource(CommandSource::Internal) == false);
 }
 
-TEST_CASE("RefusesLuaOverMcp: only a Lua-evaluating command over MCP with the setting off") {
-    CHECK(RefusesLuaOverMcp(CommandSource::Mcp, /*evaluatesLua=*/true, /*mcpLuaAllowed=*/false));
+TEST_CASE("RefusesLuaOverMcp: only a gated command over MCP with the setting off") {
+    CHECK(RefusesLuaOverMcp(CommandSource::Mcp, /*gatedByMcpLua=*/true, /*mcpLuaAllowed=*/false));
     CHECK_FALSE(RefusesLuaOverMcp(CommandSource::Mcp, true, /*mcpLuaAllowed=*/true));
-    CHECK_FALSE(RefusesLuaOverMcp(CommandSource::Mcp, /*evaluatesLua=*/false, false));
+    CHECK_FALSE(RefusesLuaOverMcp(CommandSource::Mcp, /*gatedByMcpLua=*/false, false));
     for (const CommandSource s : {CommandSource::Cli, CommandSource::Palette, CommandSource::Lua, CommandSource::Unreal,
                                   CommandSource::Internal}) {
         CHECK_FALSE(RefusesLuaOverMcp(s, true, false));

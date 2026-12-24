@@ -527,18 +527,18 @@ TEST_CASE("builtins — the debug Lua commands are refused over MCP unless mcpAl
     }
 }
 
-TEST_CASE("builtins — only the debug Lua commands evaluate Lua from their arguments") {
+TEST_CASE("builtins — the MCP Lua gate covers every command that takes code, and script approval") {
     BuiltinsFixture fx;
     std::vector<std::string> names;
     for (const Command& c : fx.Reg.All()) {
         const bool takesCode = std::any_of(c.Params.begin(), c.Params.end(),
                                            [](const ParamSpec& p) { return p.Name == "code" || p.Name == "lua"; });
         CAPTURE(c.Name);
-        CHECK(c.EvaluatesLua == takesCode); // a new command that takes code must set the flag too
-        if (c.EvaluatesLua) {
+        CHECK(c.GatedByMcpLua == (takesCode || c.Name == "lua.approve-script")); // new code-taking commands must set it
+        if (c.GatedByMcpLua) {
             names.push_back(c.Name);
         }
     }
     std::sort(names.begin(), names.end());
-    CHECK(names == std::vector<std::string>{"debug.lua_eval", "debug.lua_log_test"});
+    CHECK(names == std::vector<std::string>{"debug.lua_eval", "debug.lua_log_test", "lua.approve-script"});
 }
