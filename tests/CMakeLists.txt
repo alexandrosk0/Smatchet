@@ -2168,6 +2168,8 @@ add_executable(SmatchetTests
     # LinearIssueSearch.cpp is free functions — no LinearClient vtable — and its helper TUs
     # (LinearClientHelpers / LinearIssueMappingPure / LinearQueryFromJql) are linked above.
     Core/PlaneIssueSearchHttp.test.cpp
+    # The per-issue half of the Plane activity feed: which failures end the feed and which skip one issue.
+    Core/PlaneActivityFeedHttp.test.cpp
     Core/LinearIssueSearchHttp.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneClient.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneIssueSearch.cpp"

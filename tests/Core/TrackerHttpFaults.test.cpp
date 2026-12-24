@@ -114,3 +114,60 @@ TEST_CASE("TrackerGetJson keeps the kind of every failure") {
         CHECK(good.value().value("n", 0) == 1);
     }
 }
+
+TEST_CASE("A reply cut off inside its body counts as the whole answer (#2929)") {
+    JiraCatalogHttpFixture fx;
+    const TrackerConfig cfg = fx.Config();
+
+    SUBCASE("GET: not retried, and the caller sees half a body") {
+        fx.ScriptCutOff("/doc", 200, "{\"n\": 1");
+        const cpr::Response resp = TrackerGetLogged("test", Url(fx, "/doc"), BuildTrackerHeaders(cfg));
+        CHECK(resp.status_code == 200);
+        CHECK(resp.text == "{\"n\": 1");
+        CHECK(fx.RequestCount("/doc") == 1);
+
+        const auto json = TrackerGetJson("test", Url(fx, "/doc"), BuildTrackerHeaders(cfg), "thing fetch");
+        REQUIRE_FALSE(json.has_value());
+        CHECK(json.error().Kind == TrackerErrorKind::Parse);
+    }
+    SUBCASE("a download is Ok") {
+        fx.ScriptCutOff("/file", 200, "half a file");
+        const TrackerDownloadResult download =
+            TrackerDownloadLogged("test", Url(fx, "/file"), BuildTrackerHeaders(cfg), 1024 * 1024, 10000);
+        CHECK(download.Http.IsOk());
+        CHECK_FALSE(download.SizeExceeded);
+    }
+    SUBCASE("a write landed, so it is not sent again") {
+        fx.ScriptCutOff("/item", 200, "{", "PUT");
+        CHECK(TrackerPutLogged("test", Url(fx, "/item"), BuildTrackerHeaders(cfg, true), "{}").status_code == 200);
+        CHECK(fx.RequestCount("/item") == 1);
+        fx.ScriptCutOff("/edit", 200, "{", "PATCH");
+        CHECK(TrackerPatchLogged("test", Url(fx, "/edit"), BuildTrackerHeaders(cfg, true), "{}").status_code == 200);
+        CHECK(fx.RequestCount("/edit") == 1);
+        fx.ScriptCutOff("/gone", 200, "{", "DELETE");
+        CHECK(TrackerDeleteLogged("test", Url(fx, "/gone"), BuildTrackerHeaders(cfg)).status_code == 200);
+        CHECK(fx.RequestCount("/gone") == 1);
+        fx.ScriptCutOff("/create", 201, "{", "POST");
+        CHECK(TrackerPostLogged("test", Url(fx, "/create"), BuildTrackerHeaders(cfg, true), "{}").status_code == 201);
+        CHECK(fx.RequestCount("/create") == 1);
+    }
+    SUBCASE("a connectivity probe reports the tracker as reachable") {
+        cpr::Response reply;
+        reply.status_code = 200;
+        reply.error.code = cpr::ErrorCode::NETWORK_RECEIVE_ERROR;
+        CHECK(ClassifyReachabilityProbe(reply).Kind == TrackerReachabilityProbeKind::AuthenticatedReachable);
+    }
+    SUBCASE("only an interim answer arrived: an unknown error") {
+        cpr::Response reply;
+        reply.status_code = 100;
+        reply.error.code = cpr::ErrorCode::NETWORK_SEND_FAILURE;
+        const TrackerHttpResult result = ClassifyTrackerResponse(reply);
+        CHECK(result.Error.Kind == TrackerErrorKind::Unknown);
+        CHECK(result.Response.status_code == 100);
+    }
+    SUBCASE("a refusal keeps its own kind") {
+        fx.ScriptCutOff("/secret", 401, "{");
+        CHECK(TrackerGetLogged("test", Url(fx, "/secret"), BuildTrackerHeaders(cfg)).status_code == 401);
+        CHECK(fx.RequestCount("/secret") == 1);
+    }
+}

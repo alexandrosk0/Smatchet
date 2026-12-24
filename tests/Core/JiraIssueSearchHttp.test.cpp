@@ -12,16 +12,19 @@
 #include "Config/ConfigManager.h"
 #include "Tracker/JiraClient.h"
 #include "Tracker/SearchFetchGuards.h"
+#include "Logger.h"
 
 #include <doctest/doctest.h>
 
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -691,6 +694,57 @@ TEST_CASE("JiraClient::FetchIssuesChangedSince — returns the collected page; a
     }
 }
 
+TEST_CASE("JiraClient::FetchChildrenOfKeys — a child that cannot be read is skipped silently") {
+    JiraCatalogHttpFixture fx;
+    JiraClient client;
+    const nlohmann::json good = {{"id", "1"}, {"key", "SMT-1"}, {"fields", {{"summary", "readable"}}}};
+    bool truncated = false;
+    const auto fetch = [&]() {
+        return client.FetchChildrenOfKeysReportingTruncation(fx.Config(), {"SMT-9"}, ViewsStore(),
+                                                             JiraClient::CancelCallback(), truncated);
+    };
+    SUBCASE("one child of two is unreadable") {
+        fx.ScriptJson(kSearchPath, nlohmann::json{{"issues", {good, "not an issue"}}, {"isLast", true}});
+        const auto r = fetch();
+        REQUIRE(r.has_value());
+        CHECK(r.value().size() == 1);
+        CHECK_FALSE(truncated);
+    }
+    SUBCASE("every child is readable") {
+        fx.ScriptJson(kSearchPath, nlohmann::json{{"issues", nlohmann::json::array({good})}, {"isLast", true}});
+        const auto r = fetch();
+        REQUIRE(r.has_value());
+        CHECK(r.value().size() == 1);
+        CHECK_FALSE(truncated);
+    }
+}
+
+TEST_CASE("JiraClient::FetchUserActivity — a cancel waits for the running request") {
+    // Declared before the fixture: its server thread uses them until it is joined.
+    std::atomic<bool> asked{false};
+    JiraCatalogHttpFixture fx;
+    JiraClient client;
+    fx.ScriptHandler(kSearchPath, [&](const httplib::Request&) {
+        asked.store(true);
+        std::this_thread::sleep_for(std::chrono::seconds(1)); // a slow server
+        return nlohmann::json{{"issues", nlohmann::json::array()}};
+    });
+    TrackerActivityProgress progress;
+    std::thread closer([&]() {
+        while (!asked.load()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        client.ClearUserActivity();
+    });
+    const auto start = std::chrono::steady_clock::now();
+    const auto r = client.FetchUserActivity(fx.Config(), "acc-1", "2026-06-01", "2026-06-07", "", progress);
+    const auto took = std::chrono::steady_clock::now() - start;
+    closer.join();
+    CHECK(r.has_value());
+    CHECK(took >= std::chrono::milliseconds(900));
+    CHECK(fx.RequestCount(kSearchPath) == 1);
+}
+
 TEST_CASE("JiraClient::FetchUserActivity — a failed page keeps its kind; the scan stops at the page cap") {
     JiraCatalogHttpFixture fx;
     JiraClient client;
@@ -723,4 +777,21 @@ TEST_CASE("JiraClient::FetchUserActivity — a failed page keeps its kind; the s
         CHECK(r.value().empty());
         CHECK(fx.RequestCount(kSearchPath) == cap);
     }
+}
+
+TEST_CASE("JiraClient page fetch — the log does not say why Jira refused the query") {
+    JiraCatalogHttpFixture fx;
+    fx.ScriptRaw(kSearchPath, 400, R"({"errorMessages":["The value 'Nobody' does not exist."]})", "application/json");
+    Logger::Instance().Clear();
+    JiraClient client;
+    const TrackerConfig cfg = fx.Config();
+    const ViewsStore views;
+    const TrackerIssueFetchSummary summary =
+        client.FetchIssuesStreamed([](std::vector<CachedTicket>&&) {}, []() { return false; }, &cfg, &views);
+    CHECK(summary.FetchError == "HTTP 400");
+    const std::vector<LogEntry> log = Logger::Instance().GetEntriesSnapshot();
+    const bool reasonLogged = std::any_of(log.begin(), log.end(), [](const LogEntry& entry) {
+        return entry.message.find("Nobody") != std::string::npos;
+    });
+    CHECK_FALSE(reasonLogged);
 }

@@ -142,6 +142,21 @@ TEST_CASE("TrackerHttpRequestWithRetry retries a 403-with-Retry-After like any t
     CHECK(calls == 2); // the throttle-shaped 403 retried; a plain 403 would have been single-shot.
 }
 
+TEST_CASE(
+    "ClassifyTrackerResponse — a transfer that failed after the status line keeps the kind of its status (#2929)") {
+    cpr::Response resp;
+    resp.error.code = cpr::ErrorCode::NETWORK_RECEIVE_ERROR;
+    resp.error.message = "transfer closed with 10 bytes remaining";
+    resp.text = "half";
+    resp.status_code = 200;
+    CHECK(ClassifyTrackerResponse(resp).IsOk());
+    // A refusal says more than the lost rest of its body.
+    resp.status_code = 404;
+    CHECK(ClassifyTrackerResponse(resp).Error.Kind == TrackerErrorKind::NotFound);
+    resp.status_code = 503;
+    CHECK(ClassifyTrackerResponse(resp).Error.Kind == TrackerErrorKind::ServerError);
+}
+
 TEST_CASE("ClassifyTrackerResponse builds a detail string and preserves the raw response") {
     // Body present -> detail is the body.
     const TrackerHttpResult withBody = ResultFromStatus(500, "upstream boom");
