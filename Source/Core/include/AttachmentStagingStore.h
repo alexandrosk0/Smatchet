@@ -124,6 +124,7 @@ class AttachmentStagingStore {
     /// Entries under the root, skipping `excludeIds` (copies in flight); empty when the root is a link.
     std::vector<StagedEntryInfo> ScanEntries(const std::set<std::string>& excludeIds) const;
     std::set<std::string> InFlightIds() const;
+    bool HasEntryDir(const std::string& stagedId) const;
     bool RootIsSafe() const;
     bool ResolveEntryPath(const std::string& relativePath, std::string& out) const;
     std::string NewStagedId();

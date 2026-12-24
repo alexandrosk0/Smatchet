@@ -303,6 +303,7 @@ void LocalCacheManager::RebuildFreshAfterCorruption(const ConnGuard& guard, cons
 
 void LocalCacheManager::SettleOwedQueues_(const ConnGuard& guard) noexcept {
     try {
+        owedLegacyCaches_.clear(); // a second run in the same open lists them afresh
         std::vector<OwedQueueSource> owed;
         if (!smatchet::persistence::ReadOwedQueues(dbPath_, owed) || owed.empty()) {
             return;

@@ -162,6 +162,35 @@ bool IsRowProblem(const SQLite::Exception& ex) {
            ex.getErrorCode() == SQLITE_TOOBIG;
 }
 
+/// Reads the markers of a damaged working copy without their index and gives them a new table: damage limited to the
+/// index must not hide that another database took the rows.
+void RebuildMarkers(SQLite::Database& working) {
+    SQLite::Transaction txn(working);
+    working.exec("ALTER TABLE cache_meta RENAME TO cache_meta_damaged");
+    working.exec("CREATE TABLE cache_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+    working.exec("INSERT OR IGNORE INTO cache_meta (key, value) SELECT key, value FROM cache_meta_damaged NOT INDEXED");
+    txn.commit();
+}
+
+/// Settles the rows a third database was taking back from the working copy of `sourcePath`.
+void ResolveLentInWorkingCopy(SQLite::Database& working, const std::string& sourcePath, const std::string& dbPath) {
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        try {
+            if (attempt > 0) {
+                RebuildMarkers(working);
+            }
+            smatchet::persistence::ResolveLentQueues(working, dbPath);
+            return;
+        } catch (const SQLite::Exception& ex) {
+            if (!IsReadDamage(ex)) {
+                throw;
+            }
+            LOG_WARN("LocalCacheManager: the markers of '%s' cannot be read (attempt %d): %s", sourcePath.c_str(),
+                     attempt + 1, ex.what());
+        }
+    }
+}
+
 struct TableCopy {
     std::string Table;
     std::vector<std::string> Columns;
@@ -488,14 +517,7 @@ LocalCacheManager::CopyQueuesFromWorkingFile_(const ConnGuard& guard, const std:
     }
     const std::vector<QueueCopyRecord> recorded = copies;
     smatchet::persistence::DropCopiesNeverMade(copies);
-    try {
-        smatchet::persistence::ResolveLentQueues(*other, dbPath_); // rows a third database was taking back from it
-    } catch (const SQLite::Exception& ex) {
-        if (!IsReadDamage(ex)) {
-            throw;
-        }
-        LOG_WARN("LocalCacheManager: the markers of '%s' cannot be read: %s", source.Main.c_str(), ex.what());
-    }
+    ResolveLentInWorkingCopy(*other, source.Main, dbPath_);
     QueueCopyRecord record;
     bool announced = false;
     const smatchet::persistence::LocalCacheRecoveryReport before = recovery_;

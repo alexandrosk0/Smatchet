@@ -917,17 +917,28 @@ bool AttachmentStagingStore::Resolve(const std::string& stagedId, std::string& o
     }
 }
 
+bool AttachmentStagingStore::HasEntryDir(const std::string& stagedId) const {
+    std::error_code ec;
+    return IsStagedId(stagedId) && fs::is_directory(fs::symlink_status(fs::u8path(RootDir()) / stagedId, ec));
+}
+
 bool AttachmentStagingStore::OpenVerified(const std::string& stagedId, std::uint64_t expectedSize,
                                           const std::string& expectedSha256, VerifiedStagedFile& out) {
     std::string path;
     std::uint64_t size = 0;
-    if (!Resolve(stagedId, path, size) || size != expectedSize) {
+    // A virus scanner or a sync tool can hold the copy for a moment, and on Windows its metadata cannot be opened while
+    // AdoptReferenced replaces it: neither is a changed file.
+    constexpr int kOpenTries = 4;
+    bool resolved = Resolve(stagedId, path, size);
+    for (int i = 1; !resolved && i < kOpenTries && HasEntryDir(stagedId); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        resolved = Resolve(stagedId, path, size);
+    }
+    if (!resolved || size != expectedSize) {
         return false;
     }
     const auto file = std::make_shared<SourceFile>();
     std::string error;
-    // A virus scanner or a sync tool can hold the copy for a moment: that is not a changed file.
-    constexpr int kOpenTries = 4;
     bool opened = file->Open(path, error, /*exclusive=*/true);
     for (int i = 1; !opened && i < kOpenTries; ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(150));

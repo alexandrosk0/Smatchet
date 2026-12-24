@@ -108,6 +108,25 @@ OwedQueueSource StopAfterMainMoved(const std::string& db) {
     return source;
 }
 
+/// Overwrites the first page of the index of `cache_meta`; the table itself stays readable.
+void DamageMarkerIndex(const std::string& db) {
+    long long offset = 0;
+    {
+        SQLite::Database raw(db, SQLite::OPEN_READWRITE);
+        raw.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+        offset = (raw.execAndGet("SELECT rootpage FROM sqlite_master WHERE tbl_name = 'cache_meta' AND type = 'index'")
+                      .getInt64() -
+                  1) *
+                 raw.execAndGet("PRAGMA page_size").getInt64();
+    }
+    {
+        std::fstream bytes(db, std::ios::in | std::ios::out | std::ios::binary);
+        bytes.seekp(offset);
+        bytes << std::string(64, '\x7f');
+        REQUIRE(bytes.good());
+    }
+}
+
 } // namespace
 
 TEST_CASE("queue survival I3: an announced copy that was never published leaves the row in the source") {
@@ -459,21 +478,7 @@ TEST_CASE("queue survival: damage limited to the markers' index does not lock th
     TempDir dir;
     const std::string db = dir.File("cache.sqlite");
     MakeCache(db, 3);
-    long long offset = 0;
-    {
-        SQLite::Database raw(db, SQLite::OPEN_READWRITE);
-        raw.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-        offset = (raw.execAndGet("SELECT rootpage FROM sqlite_master WHERE tbl_name = 'cache_meta' AND type = 'index'")
-                      .getInt64() -
-                  1) *
-                 raw.execAndGet("PRAGMA page_size").getInt64();
-    }
-    {
-        std::fstream bytes(db, std::ios::in | std::ios::out | std::ios::binary);
-        bytes.seekp(offset);
-        bytes << std::string(64, '\x7f');
-        REQUIRE(bytes.good());
-    }
+    DamageMarkerIndex(db);
     for (int start = 0; start < 2; ++start) {
         LocalCacheManager cache(db);
         CHECK(Access::QueryInt(cache, kLive) == 3);
@@ -652,6 +657,18 @@ TEST_CASE("queue survival S3: stopped between the two commits, whichever file is
         LocalCacheManager old(source);
         CHECK(Access::QueryInt(old, kLive) == 2);
         CHECK(Access::QueryInt(old, kDead) == 0);
+    }
+    SUBCASE("after the rows were stored, and the index of the target's markers is damaged") {
+        fs::copy_file(target, dir.File("kept"));
+        { LocalCacheManager old(source); }
+        fs::remove(target);
+        fs::rename(dir.File("kept"), target);
+        lend();
+        DamageMarkerIndex(target);
+        LocalCacheManager cache(target);
+        CHECK(cache.RecoveryReport().Rebuilt);
+        CHECK(Access::QueryInt(cache, kLive) == 0);
+        CHECK(Access::QueryInt(cache, kDead) == 0);
     }
     SUBCASE("the file that was taking them is gone: the user decides") {
         lend();
