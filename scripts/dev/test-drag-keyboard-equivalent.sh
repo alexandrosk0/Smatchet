@@ -8,10 +8,12 @@
 #
 # A drag source is a line of code under Source/ (ThirdParty excluded) holding one of
 #   BeginDragDropSource(   IsMouseDragging(   GetMouseDragDelta(   ImGuiTableFlags_Reorderable
+#   ImGuiTableFlags_Resizable
 # Comment-only lines never count. Each one needs, on its own line or within the three lines above it, ONE of:
 #   // keyboard-equivalent: <command.id>[, <command.id>...]
 #       every id must be registered (its quoted id appears in a file under Source/Core/src/Commands/) and bound
-#       by default (its quoted id appears in Source/Core/src/Config/KeybindingsConfig.cpp);
+#       by default (its quoted id appears in Source/Core/src/Config/KeybindingsConfig.cpp); a ui.table.* id also needs
+#       as many ResizeTableColumnFromKeys( calls in the file as markers: the call makes a table answer the key;
 #   // keyboard-equivalent: native(<why>)
 #       the gesture's keyboard path is ImGui's own, or the drag test is not a gesture; <why> says so;
 #   SMATCHET_DEVIATION(rule=drag-without-command; reason=...; owner=...; revisit=...)
@@ -36,7 +38,7 @@
 set -uo pipefail
 
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
-PATTERN='BeginDragDropSource\(|IsMouseDragging\(|GetMouseDragDelta\(|ImGuiTableFlags_Reorderable'
+PATTERN='BeginDragDropSource\(|IsMouseDragging\(|GetMouseDragDelta\(|ImGuiTableFlags_Reorderable|ImGuiTableFlags_Resizable'
 CONTEXT_LINES=3
 COMMANDS_DIR="Source/Core/src/Commands"
 BINDINGS_FILE="Source/Core/src/Config/KeybindingsConfig.cpp"
@@ -45,7 +47,8 @@ DEVIATION_RE='SMATCHET_DEVIATION\(rule=drag-without-command;[^)]*reason='
 ID_RE='^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$'
 
 # Sites whose files another open plan holds. "<path>|<what waits>". Overridable for the selftest.
-DEFAULT_PENDING='Source/Core/src/Ui/SmatchetViewsDashboardUi_widgets.cpp|views-dashboard row reorder: rebind Alt+Up/Down to ui.list.* (shared-dropdown-recents lock)'
+DEFAULT_PENDING='Source/Core/src/Ui/SmatchetViewsDashboardUi_widgets.cpp|views-dashboard row reorder: rebind Alt+Up/Down to ui.list.* (shared-dropdown-recents lock)
+Source/Core/src/Ui/MarkdownPreviewRender.cpp|Markdown table columns: a cell cannot take the keyboard (debt/2026-12-24-markdown-table-column-keys.md)'
 
 pending_reason() { # <path>  -> prints the reason when the path is pending
     local want="$1" line
@@ -65,7 +68,7 @@ id_bound() { git -C "$1" grep -qF --untracked -e "\"$2\"" -- "$BINDINGS_FILE" 2>
 
 # check_marker <root> <path> <line> <marker-text> — prints a problem, or nothing when the marker is sound.
 check_marker() {
-    local root="$1" rest id ids
+    local root="$1" rest id ids markers calls
     rest="$(trim "${4#*"$MARKER_RE"}")"
     # Strip a trailing comment terminator or text after the list.
     rest="${rest%%\*/*}"
@@ -86,6 +89,14 @@ check_marker() {
         if ! [[ "$id" =~ $ID_RE ]]; then printf 'is not a command id: "%s"' "$id"; return 0; fi
         if ! id_registered "$root" "$id"; then printf 'names %s, which no file under %s registers' "$id" "$COMMANDS_DIR"; return 0; fi
         if ! id_bound "$root" "$id"; then printf 'names %s, which %s does not bind by default' "$id" "$BINDINGS_FILE"; return 0; fi
+        if [[ "$id" == ui.table.* ]]; then
+            markers="$(grep -cE "$MARKER_RE.*ui\.table\." "$root/$2")"
+            calls="$(grep -cF 'ResizeTableColumnFromKeys(' "$root/$2")"
+            if [ "$calls" -lt "$markers" ]; then
+                printf 'names %s, but the file has %s such marker(s) and %s ResizeTableColumnFromKeys call(s)' "$id" "$markers" "$calls"
+                return 0
+            fi
+        fi
     done
     return 0
 }
@@ -177,6 +188,8 @@ if [ "${1:-}" = "--selftest" ]; then
     expect 1 "GetMouseDragDelta is a drag source" "$d" "B.cpp:1 drag source"
     new_case; put B.cpp 'flags |= ImGuiTableFlags_Reorderable;\n'
     expect 1 "a reorderable table is a drag source" "$d" "B.cpp:1 drag source"
+    new_case; put B.cpp 'flags |= ImGuiTableFlags_Resizable;\n'
+    expect 1 "a resizable table is a drag source" "$d" "B.cpp:1 drag source"
     new_case; put B.cpp '// IsMouseDragging( in a comment\n * BeginDragDropSource( in a block comment\n'
     expect 0 "a comment that names the call is not a drag source" "$d" "scanned 1 drag source"
     new_case; put B.cpp '// keyboard-equivalent: ui.list.nope\nImGui::IsMouseDragging(0);\n'
@@ -196,6 +209,14 @@ if [ "${1:-}" = "--selftest" ]; then
     new_case; printf 'MakeBinding("Ctrl+Alt+PageUp", "view.panel.grow", "{}");\n' >> "$d/$BINDINGS_FILE"
     put B.cpp '// keyboard-equivalent: ui.list.move_up, view.panel.grow\nImGui::IsMouseDragging(0);\n'
     expect 0 "a list of registered, bound ids passes" "$d" "scanned 2 drag source"
+    new_case; printf 'c.Name = "ui.table.column_grow";\n' >> "$d/Source/Core/src/Commands/Cmds.cpp"
+    printf 'MakeBinding("Shift+Alt+=", "ui.table.column_grow", "{}");\n' >> "$d/$BINDINGS_FILE"
+    put B.cpp '// keyboard-equivalent: ui.table.column_grow\nflags |= ImGuiTableFlags_Resizable;\n'
+    expect 1 "a table marker with no resize call fails" "$d" "1 such marker(s) and 0 ResizeTableColumnFromKeys"
+    put B.cpp '// keyboard-equivalent: ui.table.column_grow\nflags |= ImGuiTableFlags_Resizable;\nResizeTableColumnFromKeys("t");\n'
+    expect 0 "a table marker with the resize call passes" "$d" "scanned 2 drag source"
+    printf '// keyboard-equivalent: ui.table.column_grow\nflags |= ImGuiTableFlags_Resizable;\n' >> "$d/Source/Core/src/Ui/B.cpp"
+    expect 1 "two table markers with one resize call fail" "$d" "2 such marker(s) and 1 ResizeTableColumnFromKeys"
     new_case; put B.cpp '// SMATCHET_DEVIATION(rule=drag-without-command; reason=mouse-only paint; owner=ui; revisit=2099-01-01)\nImGui::IsMouseDragging(0);\n'
     expect 0 "a drag-without-command deviation passes" "$d" "scanned 2 drag source"
     new_case; put B.cpp '// keyboard-equivalent: ui.list.move_up\n\n\n\nImGui::IsMouseDragging(0);\n'

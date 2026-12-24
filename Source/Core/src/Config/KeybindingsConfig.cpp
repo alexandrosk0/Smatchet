@@ -414,6 +414,10 @@ KeybindingsConfig KeybindingsConfig::Defaults() {
     c.Bindings.push_back(MakeBinding("Alt+-", "grid.column.narrow", "{}"));
     c.Bindings.push_back(MakeBinding("Alt+=", "grid.column.widen", "{}"));
     c.Bindings.push_back(MakeBinding("Shift+Alt+S", "grid.sort.edit", "{}"));
+    // The focused column of a read-only table (audit log, offline queue, Annotate...): the grid's two keys with
+    // Shift, the modifier the other focus-scoped keys use. Seeded once by migrated_table_column_keys_v1.
+    c.Bindings.push_back(MakeBinding("Shift+Alt+=", "ui.table.column_grow", "{}"));
+    c.Bindings.push_back(MakeBinding("Shift+Alt+-", "ui.table.column_shrink", "{}"));
     // App-wide action keys (INPUT_UX_AUDIT.md #147-#151, #157), seeded into older configs by
     // migrated_global_keys_v1. Refresh follows the browser: F5 / Ctrl+R re-download what changed, Ctrl+Shift+R /
     // Ctrl+F5 re-download everything. The save keys act only while a grid pane has the keyboard and its

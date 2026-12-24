@@ -13,6 +13,29 @@
 
 <!-- Latest first. Append on archival. -->
 
+- 2026-11-16 · input-ux-w2-gesture-keys · [debt] · P3 — column resize on the read-only tables has no keyboard equivalent
+
+Details:
+The audit, performance, offline-queue, annotate, bulk-import and Markdown-preview tables set
+`ImGuiTableFlags_Resizable`, so their column dividers are mouse-drag only. `scripts/dev/test-drag-keyboard-equivalent.sh`
+does not look for that flag (it covers `BeginDragDropSource`, `IsMouseDragging`, `GetMouseDragDelta` and
+`ImGuiTableFlags_Reorderable`), because a keyboard resize here needs a table-generic command and a focused-column
+notion that the grid-column work (`grid.column.*`, deferred in `docs/plans/input-ux-w2-gesture-keys.md`) will define first.
+
+Concrete next action:
+- After the grid column commands land, add one `ui.table.column_grow` / `ui.table.column_shrink` pair on the same
+  focus-scoped latch (`Ui/GestureKeys.h`), consumed through a small helper that wraps `ImGui::TableSetColumnWidth` for
+  the focused table's current column, and add `ImGuiTableFlags_Resizable` to the script's pattern with each table marked.
+
+Resolution: `ui.table.column_grow` / `ui.table.column_shrink` (`Shift+Alt+=` / `Shift+Alt+-`) resize the column that holds
+the focused header or cell of eight read-only tables (all but the Markdown ones,
+`debt/2026-12-24-markdown-table-column-keys.md`), through `ResizeTableColumnFromKeys`
+(`Source/Core/include/Ui/GestureKeys.h`). `scripts/dev/test-drag-keyboard-equivalent.sh` now looks for
+`ImGuiTableFlags_Resizable`. Test: bucket-E `GestureKeys/TableColumn_KeysResizeFocused`.
+
+Status: applied
+Last-reviewed: 2026-12-23
+
 - 2026-11-26 · legacy-find-field-by-id-pinned-accessor · [debt] · P3 — `AppController::FindFieldById` survives as a per-thread pinned raw-pointer accessor for callers in four files
 
 Details:

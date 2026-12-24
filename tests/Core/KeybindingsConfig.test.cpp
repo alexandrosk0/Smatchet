@@ -106,6 +106,9 @@ const ExpectedBinding kExpectedDefaults[] = {
     {{"Alt+-"}, "grid.column.narrow", "{}"},
     {{"Alt+="}, "grid.column.widen", "{}"},
     {{"Shift+Alt+S"}, "grid.sort.edit", "{}"},
+    // The focused column of a read-only table; seeded into existing configs via migrated_table_column_keys_v1.
+    {{"Shift+Alt+="}, "ui.table.column_grow", "{}"},
+    {{"Shift+Alt+-"}, "ui.table.column_shrink", "{}"},
     // App-wide action keys (INPUT_UX_AUDIT.md #147-#151, #157); seeded into existing configs via
     // migrated_global_keys_v1.
     {{"F5", "Ctrl+R"}, "view.refresh_active", "{}"},

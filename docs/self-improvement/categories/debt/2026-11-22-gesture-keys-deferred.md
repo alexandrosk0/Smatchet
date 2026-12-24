@@ -11,8 +11,7 @@ These were deferred while #2432 and #2434 held their files; both have merged, so
 - **Bucket-E mutation check not run** for `tests/ui/gesture_keys.test.cpp`: revert a consumer's take, a command's
   post or a default binding on a scratch branch and confirm each case goes red.
 
-Already tracked elsewhere: column resize on read-only tables
-(`debt/2026-11-16-readonly-table-column-resize-keys.md`), the headless edge-panel gap
+Already tracked elsewhere: the headless edge-panel gap
 (`tooling/2026-11-17-bucket-e-headless-lane-realises-no-edge-panel.md`), the WindowExpand dock flake
 (`tooling/2026-11-17-bucket-e-windowexpand-dock-flake`); #29 / #30 belong to Wave 3.
 
