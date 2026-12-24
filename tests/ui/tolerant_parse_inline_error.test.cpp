@@ -344,6 +344,34 @@ ImGuiWindow* PickerOnTop() {
     return (top != nullptr && (top->Flags & ImGuiWindowFlags_Modal) != 0) ? top : nullptr;
 }
 
+// Today: Ctrl+Enter applies the picker although the typed text does not read and the Apply button is off.
+void RegisterGridDatePickerToday(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "TolerantParse", "GridDatePicker_Today_CtrlEnterIgnoresUnreadableText");
+    t->GuiFunc = [](ImGuiTestContext* ctx) { DrawPickerHarness(ctx); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        g_picker.Ticket = CachedTicket{};
+        g_picker.Ticket.id = "TOL-2";
+        g_picker.Field = TrackerField{};
+        g_picker.Field.Id = "duedate";
+        g_picker.Field.Name = "Due date";
+        g_picker.Field.Type = "date";
+        g_picker.State = SpreadsheetState{};
+        g_picker.Queued.clear();
+        g_picker.State.StartEditingField(g_picker.Ticket.id, g_picker.Field.Id, "2026-01-01");
+        IM_CHECK(YieldUntil(ctx, 30, [] { return PickerOnTop() != nullptr; }));
+        ctx->SetRef(PickerOnTop()->ID);
+        ctx->ItemClick("##typedDate");
+        ctx->KeyChars("nxt fri");
+        ctx->Yield(2);
+        ctx->KeyPress(ImGuiKey_Tab);
+        ctx->Yield(3);
+        IM_CHECK((ctx->ItemInfo("Apply").ItemFlags & ImGuiItemFlags_Disabled) != 0);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+        ctx->Yield(3);
+        IM_CHECK(!g_picker.State.IsEditingField(g_picker.Ticket.id, g_picker.Field.Id));
+    };
+}
+
 void RegisterGridDatePickerTypedRow(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "TolerantParse", "GridDatePicker_TypedRowExplainsAndApplies");
     t->GuiFunc = [](ImGuiTestContext* ctx) { DrawPickerHarness(ctx); };
@@ -493,8 +521,9 @@ extern "C" void SmatchetRegisterTolerantParseInlineErrorTests(ImGuiTestEngine* e
     RegisterFocusLossOnUnreadableToasts(engine);                  // 3: click away on "3x": nothing saved, toast
     RegisterDateTomorrowPreviewsAndCommits(engine);               // 4: generic date field, "tomorrow"
     RegisterDateUnreadableExplainedValueKept(engine);             // 5: generic date field, "32/13"
-    RegisterGridDatePickerTypedRow(engine);                       // 6: grid date picker "Type a date" row
-    RegisterPerforcePathFieldCommits(engine);                     // 7: Preferences > Perforce, a pasted path
+    RegisterGridDatePickerToday(engine);
+    RegisterGridDatePickerTypedRow(engine);   // 6: grid date picker "Type a date" row
+    RegisterPerforcePathFieldCommits(engine); // 7: Preferences > Perforce, a pasted path
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

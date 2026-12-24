@@ -548,3 +548,10 @@ TEST_CASE("ParseDurationInput never folds hours into days or weeks (the tracker'
         CHECK(p.Canonical == c.Canonical);
     }
 }
+
+TEST_CASE("ParseDurationInput today: separators with no number read as zero") {
+    for (const char* text : {",", "+", "and"}) {
+        INFO("input: " << std::string(text));
+        CHECK(Dur(text).Ok);
+    }
+}

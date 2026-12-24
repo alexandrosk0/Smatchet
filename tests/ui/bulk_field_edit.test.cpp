@@ -1061,6 +1061,45 @@ static void RegisterCommandPath(ImGuiTestEngine* engine) {
     };
 }
 
+// BulkFieldEdit/Today_SecondAddDropsTheFirst_RowsNotInViewSkipped: a second bulk label change starts from what the grid
+// shows, so it replaces a waiting one; and a row that is not in the view is skipped even for an undo.
+static void RegisterBulkToday(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Today_SecondAddDropsTheFirst_RowsNotInViewSkipped");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        BULK_REQUIRE(StepUntil(ctx, 600, [] { return !g_ui.hasInFlightEdit && g_ui.queuedFieldEdits.empty(); }));
+        const std::shared_ptr<const TrackerField> labels = env.App->FindFieldSnapshotById(kLabelsField);
+        BULK_REQUIRE(labels != nullptr);
+        const std::set<std::string> idSet = IdsAtRows(EditableRows(3));
+        const std::vector<std::string> ids(idSet.begin(), idSet.end());
+        BULK_REQUIRE(StartBulkFieldEdit(*env.App, g_ui, Pane().id, *labels, ids, {"wave-one"},
+                                        smatchet::grid::bulk::BulkMode::Add, false) != 0);
+        const std::uint64_t second = StartBulkFieldEdit(*env.App, g_ui, Pane().id, *labels, ids, {"wave-two"},
+                                                        smatchet::grid::bulk::BulkMode::Add, false);
+        BULK_REQUIRE(second != 0);
+        BULK_REQUIRE(WaitJobDone(ctx, second));
+        for (const std::string& id : ids) {
+            IM_CHECK_NO_RET(LabelsOf(*env.App, id).count("wave-one") == 0);
+            IM_CHECK_NO_RET(LabelsOf(*env.App, id).count("wave-two") == 1);
+        }
+
+        const std::shared_ptr<const TrackerField> priority = env.App->FindFieldSnapshotById(kPriorityField);
+        BULK_REQUIRE(priority != nullptr);
+        smatchet::grid::bulk::BulkRowInput row;
+        row.IssueId = "SMAT-9001"; // not in the view
+        row.Values = {"2"};
+        row.ConflictBase = "Low";
+        row.HasConflictBase = true;
+        BulkInverseJob inverse;
+        inverse.Target = env.App->LatchPendingActionTargetForPane(Pane().id);
+        IM_CHECK_NO_RET(StartBulkFieldEdit(*env.App, g_ui, Pane().id, *priority, {row}, false, &inverse) == 0);
+    };
+}
+
 // BulkFieldEdit/Labels_ModeToggleGatesApply: the Replace / Add / Remove radios set the request's mode, and Apply stays
 // disabled until something is ticked (or, in Replace mode, <clear all> is chosen).
 static void RegisterLabelsModeToggle(ImGuiTestEngine* engine) {
@@ -2086,6 +2125,7 @@ extern "C" void SmatchetRegisterBulkFieldEditTests(ImGuiTestEngine* engine) {
     RegisterShutdownHandOff(engine);
     RegisterLabelsModeToggle(engine);
     RegisterLabelsAddMode(engine);
+    RegisterBulkToday(engine);
     RegisterLabelsRemoveMode(engine);
     RegisterLabelsEnterKeepsModal(engine);
     RegisterLabelsEnterNothingTicked(engine);

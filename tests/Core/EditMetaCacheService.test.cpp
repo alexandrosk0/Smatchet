@@ -15,8 +15,10 @@
 #include "../support/FakeEditMetaDeps.h"
 #include "../support/FakeLookupCache.h"
 #include "../support/FakeTrackerClient.h"
+#include "../support/TestEnvGuard.h"
 
 #include "CachedTicketTypes.h"
+#include "ConfigManager.h"
 #include "EditMetaCacheService.h"
 #include "EditMetaScopePure.h"
 #include "LookupPayloadsPure.h"
@@ -1071,4 +1073,27 @@ TEST_CASE(
     svc.WarmIssueTypeEditMetaAtStartAsync(TrackerConfig()); // not backed off for 30 minutes: tried again at once
     CHECK(deps.Fake()->FetchIssueEditMetaCallCount() == 2u);
     CHECK_FALSE(svc.CanEditFieldForIssueWithType("Jira", "ABC-9", "labels", nullptr, "story"));
+}
+
+TEST_CASE("EditMetaCacheService today: the warm-up of one issue uses the config of the time it was asked for") {
+    const smatchet_tests::TestEnvGuard env;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.Domain = "before.example.invalid";
+    ConfigManager::Save(cfg);
+
+    ParkingEditMetaDeps deps;
+    deps.Fake()->SetDefaultIssueEditMetaSuccess(kEditable);
+    EditMetaCacheService svc(deps);
+    ParkedTaskGuard parkedGuard(deps);
+    svc.WarmIssueEditMetaAsync("ABC-1");
+    REQUIRE(deps.Parked.size() == 1u);
+
+    cfg.Domain = "after.example.invalid";
+    ConfigManager::Save(cfg);
+    ConfigManager::InvalidateCache();
+    smatchet_tests::RequestedDomainLog::Reset();
+    deps.Parked[0]();
+    const std::vector<std::string> asked = smatchet_tests::RequestedDomainLog::Snapshot();
+    REQUIRE(asked.size() == 1u);
+    CHECK(asked.front() == "before.example.invalid");
 }

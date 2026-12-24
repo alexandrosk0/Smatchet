@@ -1142,6 +1142,34 @@ static void RegisterLongTextSaveBindsToTheOpeningPane(ImGuiTestEngine* engine) {
     };
 }
 
+// OfflineFirst/LongText_Today_LineEndingsKept_LongPasteCut: "\r" stays in the editor's buffer, and a paste past 64 KB
+// cuts the end of the text.
+static void RegisterLongTextTodayLimits(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "LongText_Today_LineEndingsKept_LongPasteCut");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        IM_CHECK_NO_RET(OpenLongTextAndWait(ctx, *app, "one\r\ntwo", kLongTextSiteA));
+        IM_CHECK_STR_EQ_NO_RET(SmatchetTest_GetLongTextEditorSnapshot().Buffer.c_str(), "one\r\ntwo");
+        CloseLongTextForTest(ctx);
+
+        std::string seed;
+        while (seed.size() < 40 * 1024) {
+            seed += "a line of the saved text\n";
+        }
+        seed += "the end";
+        IM_CHECK_NO_RET(OpenLongTextAndWait(ctx, *app, seed.c_str(), kLongTextSiteA));
+        IM_CHECK_NO_RET(TypeIntoLongText(ctx, "abc"));
+        const char* const kept = ImGui::GetClipboardText();
+        const std::string clipboard = kept != nullptr ? kept : "";
+        ImGui::SetClipboardText(seed.c_str());
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_V);
+        ctx->Yield(4);
+        ImGui::SetClipboardText(clipboard.c_str());
+        IM_CHECK_NO_RET(SmatchetTest_GetLongTextEditorSnapshot().Buffer.size() == 64 * 1024 - 1);
+        CloseLongTextForTest(ctx);
+    };
+}
+
 // OfflineFirst/DraftStore_PersistsWithoutStopAndReloads: the draft store writes a draft to its file on its
 // own worker while the app runs (so a crash keeps it), and a restart (Stop, then Start on the same file)
 // brings it back. This is the worker half of the store; the map's rules (isolation, bounds, eviction, the
@@ -1217,6 +1245,7 @@ extern "C" void SmatchetRegisterFieldViewerModalTests(ImGuiTestEngine* engine) {
     RegisterLongTextDraftStaysOnItsTrackerSite(engine);
     RegisterLongTextLegacyDraftOnlyWhenOneSiteIsOpen(engine);
     RegisterLongTextSaveBindsToTheOpeningPane(engine);
+    RegisterLongTextTodayLimits(engine);
     RegisterDraftStorePersistsAndReloads(engine);
 }
 

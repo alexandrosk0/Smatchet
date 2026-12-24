@@ -346,3 +346,9 @@ TEST_CASE("ComputeLongTextSeed / ComputeRoundTripPreview: a mention survives") {
     CHECK(rt.Rendered == seed);
     CHECK_FALSE(rt.Lossy);
 }
+
+TEST_CASE("PlanSeedCopy today: the cut can fall inside a UTF-8 character") {
+    const auto plan = TicketFieldEditorLongTextPure::PlanSeedCopy("ab\xE2\x82\xAC", 4);
+    CHECK(plan.Shown == "ab\xE2");
+    CHECK(plan.Truncated);
+}

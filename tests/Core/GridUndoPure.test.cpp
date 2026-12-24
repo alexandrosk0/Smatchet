@@ -279,3 +279,13 @@ TEST_CASE("History: Has says per pane and per stack whether the Edit menu's Undo
     h.ClearRedo("q"); // a new edit in the pane ends its redo chain
     CHECK_FALSE(h.Has("q", Stack::Redo));
 }
+
+TEST_CASE("History today: the next undo is taken while the first one's own write is unsaved") {
+    History h;
+    h.MarkLanded(h.Push(One("p", "A-1", "a", "b")), "A-1", "summary", "b");
+    h.MarkLanded(h.Push(One("p", "A-1", "b", "c")), "A-1", "summary", "c");
+    Entry out;
+    REQUIRE(h.TakeNewest("p", out) == History::TakeResult::Taken);
+    h.Push(One("p", "A-1", "c", "b"), Stack::Redo);
+    CHECK(h.TakeNewest("p", out) == History::TakeResult::Taken);
+}

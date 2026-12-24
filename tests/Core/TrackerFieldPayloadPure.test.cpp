@@ -967,3 +967,27 @@ TEST_CASE("TrackerFieldPayloadPure: RebuildSpecialQueuedPayload keeps the queued
     CHECK(TrackerFieldPayloadPure::RebuildSpecialQueuedPayload("summary", json{{"summary", "x"}}, nullptr, "y", out) ==
           SpecialPayloadRebuild::NotSpecial);
 }
+
+TEST_CASE("BuildValue today: nan and inf are sent as null, hex as its value") {
+    TrackerField f = MakeField("customfield_points");
+    f.Type = "number";
+    json out;
+    std::string err;
+    for (const char* text : {"nan", "inf"}) {
+        REQUIRE(BuildValue(f, {text}, out, err));
+        CHECK(out.dump() == "null");
+    }
+    REQUIRE(BuildValue(f, {"0x10"}, out, err));
+    CHECK(out.get<double>() == doctest::Approx(16.0));
+}
+
+TEST_CASE("BuildValue today: a comma-joined value of an array field is one item") {
+    TrackerField f = MakeField("components");
+    f.IsArray = true;
+    f.ItemsType = "component";
+    json out;
+    std::string err;
+    REQUIRE(BuildValue(f, {"Backend, Frontend"}, out, err));
+    REQUIRE(out.is_array());
+    CHECK(out.size() == 1u);
+}
