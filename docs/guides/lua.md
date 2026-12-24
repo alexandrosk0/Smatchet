@@ -133,8 +133,10 @@ The `Ticket` object is passed to your automation scripts:
 
 - `ticket.id`: The Jira Issue Key (e.g., `PROJ-123`).
 - `ticket:get_field("field_id")`: Returns the raw value (usually a JSON string for complex fields or a raw text string) associated with that field.
-- `ticket:set_field("field_id", "value")`: Schedules an offline field edit for the Jira issue. Smatchet will sync this to the server in the background. Returns `(success, error_msg)`.
+- `ticket:set_field("field_id", "value")`: Edits the field on the tracker and returns when the tracker has answered. When the tracker cannot be reached, the edit goes into the offline queue instead and counts as a success. Returns `(success, error_msg)`.
 - `ticket:transition("StatusName")`: Transitions the ticket to a new status (e.g. "Done"). Returns `(success, error_msg)`.
+
+`set_field` and `transition` wait for the tracker, so they are refused on the UI thread: see [Calls that wait for the tracker](#calls-that-wait-for-the-tracker).
 
 ### `smatchet` Module
 
@@ -148,16 +150,35 @@ Global Smatchet application commands.
 
 **`smatchet.create_issue(spec)`** — `spec` is a Lua table:
 
-- **Field mapping** matches CSV/JSON import: top-level keys like `summary`, `description`, `priority`, Jira field ids, and display names are resolved against the loaded field catalog. You may nest a `fields = { ... }` table (same semantics as JSON import) **or** use flat keys at the top level.
+- **Field mapping** matches CSV/JSON import: top-level keys like `summary`, `description`, `priority`, Jira field ids, and display names are resolved against the loaded field catalog. You may nest one `fields = { ... }` table (same semantics as JSON import) **or** use flat keys at the top level. A `fields` table inside another one, a table that refers to itself, and values that are too large or nested too deeply are refused with an error.
+- **Issue type**: `issuetype = "Task"` names the type and `issue_type_id` gives its id; when both are given the id decides. A type in the spec replaces the default one completely, so the default type's id is never sent with your name.
+- **Updating an issue**: with the key of an existing issue in the spec, only the fields the spec names are sent. Nothing is copied from the last cached row.
+- **Attachments**: a script cannot attach files. A spec that names files to attach is refused; add attachments in the app.
 - **Defaults** (when omitted): same seed as the grid **new-issue** row: **default issue type** from Settings, plus **project / issue type from the last cached row** when the grid has issues and the spec does not override them. Since PR 6, project is **per-operation** — there is no global project preference; pass `projectkey` / `project_key` explicitly in the spec, or rely on the active view's project. If the cache is empty and Settings have no default issue type, Jira requires an explicit `issuetype` (e.g. `issuetype = "Task"`) or `issue_type_id` / `issue_type_name`.
 - **Reserved / meta keys**: `offline` or `queue_offline` (boolean): when truthy, the draft is written to the **offline create queue** (SQLite) instead of calling the live API. Other unknown meta keys are ignored for forward compatibility.
 
 **Returns `(result, preflight_err)`:**
 
 - `preflight_err ~= ""` only for **pre-flight** problems (e.g. cache missing for offline queue, internal error before a result table exists). When `preflight_err == ""`, `result` is always a table.
-- **Blocking:** for live creates, the call waits on the background create pipeline (`std::future::get()`), so the UI thread blocks until the tracker responds (same idea as running a create to completion).
-- **Live create** — `result.ok`, `result.issue_key`, `result.error` mirror the internal create outcome. On validation failure, `result.missing_field_ids` is an array of field ids. If attachments failed after a successful create, `result.attachment_failures` is an array of `{ path = "...", reason = "..." }`.
+- **Waits for the tracker:** a live create returns when the tracker has answered, so it is refused on the UI thread: see [Calls that wait for the tracker](#calls-that-wait-for-the-tracker). A create with `offline = true` waits for no one and works anywhere.
+- **Live create** — `result.ok`, `result.issue_key`, `result.error` mirror the internal create outcome. On validation failure, `result.missing_field_ids` is an array of field ids.
 - **Offline queue** — on success: `result.ok == true`, `result.offline_queued_id` set, and `result.issue_key == "offline:<id>"` (synthetic key for scripts). On queue failure: `result.ok == false`, `result.error` set.
+
+#### Calls that wait for the tracker
+
+`ticket:set_field`, `ticket:transition`, `smatchet.create_issue` and `tracker.create_issue` return only when the tracker has answered. On the UI thread that would freeze the window, so there they do nothing and return an error. That covers cell and window callbacks, toolbar snippets, the setup script itself, and a script run in the Scripting window with **Background** off.
+
+Do the work in a ticket action, a global action, `process_ticket` or a background run instead. A button in a window or a cell starts one by its command name, `lua.` plus the action name:
+
+```lua
+function close_all()
+    for _, t in ipairs(smatchet.get_active_tickets()) do t:transition("Done") end
+end
+ui.register_global_action("Close all", "close_all")
+ui.register_window("Tools", function(draw)
+    draw:button("Close all", function() commands.invoke("lua.Close all") end)
+end)
+```
 
 ### `tracker` compatibility (global)
 
@@ -231,6 +252,8 @@ end
 
 You can edit `Automation.lua` inside Smatchet from **Automation -> Scripts & Actions...** (file picker -> `Automation.lua`) using the built-in code editor.
 When you click **Save and Run on Selection**, Smatchet compiles the **currently selected** `.lua` file and invokes `process_ticket(ticket)` **only for the tickets you have currently selected** in the active project grid (e.g., via Shift+Click or Ctrl+Click). Only scripts that define `process_ticket` are useful here (by convention `Automation.lua`).
+
+**When the file changed outside Smatchet**: Save and Run compare the file with what the editor loaded and never overwrite a newer version without asking. With no unsaved edits, the editor shows the new version: a run on the main thread then stops so that you can review it and press **Run** again, and the other runs go on under the approval rules. With unsaved edits, you choose **Overwrite**, **Reload** or **Cancel**.
 
 You must define the `process_ticket` function in your script:
 
@@ -408,7 +431,7 @@ end)
 
 To ensure application stability, Smatchet enforces the following rules on all Lua executions:
 
-1. **Sandboxing**: The standard `os`, `io`, `package`, `require`, `dofile`, and `load` libraries are removed from the execution environment. You cannot read/write files or execute arbitrary shell commands.
+1. **Sandboxing**: The standard `os`, `io`, `package`, `require`, `dofile`, and `load` libraries are removed from the execution environment. You cannot read/write files or execute arbitrary shell commands. `_G` is the script's own environment: a value a script stores there, or in a plain global, is not seen by other scripts or by the next console snippet.
 2. **Instruction Limit**: Smatchet uses Lua debug hooks to prevent runaway scripts.
     - Initial setup scripts (`SmatchetHooks.lua`) are limited to **100,000 instructions**.
     - Console and MCP snippets, MCP tool callbacks, and UI rendering handlers (cell providers, window draw functions) are limited to **100,000 instructions** per call.

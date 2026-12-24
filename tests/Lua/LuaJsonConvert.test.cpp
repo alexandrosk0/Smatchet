@@ -147,3 +147,85 @@ TEST_CASE("LuaJsonConvert · LuaToJson depth cap returns null past 64") {
     nlohmann::json j = smatchet::lua_json_detail::LuaToJsonImpl(tbl, 65, nodes);
     CHECK(j.is_null());
 }
+
+// * doctest::test_suite("[high-risk]") -- `for_each` keeps values on the Lua stack at every level, and Lua guarantees a
+// C function only 20 slots, so without lua_checkstack in LuaToJsonImpl these write past the Lua stack (ASan reports
+// it).
+TEST_CASE("LuaJsonConvert · LuaToJson keeps 64 nested objects inside the Lua stack" *
+          doctest::test_suite("[high-risk]")) {
+    sol::state L = MakeState();
+
+    const sol::object nested = L.script("local t = {} for i = 1, 64 do t = {a = t} end return t");
+    const nlohmann::json j = LuaToJson(nested);
+    std::size_t depth = 0;
+    for (const nlohmann::json* level = &j; level->is_object() && level->contains("a"); level = &(*level)["a"]) {
+        ++depth;
+    }
+    CHECK_EQ(depth, 64u);
+
+    const sol::object cyclic = L.script("local t = {} t.a = t t.b = t return t");
+    CHECK(LuaToJson(cyclic).is_object());
+}
+
+TEST_CASE("LuaJsonConvert · LuaToJson charges text and unconverted keys to the budget" *
+          doctest::test_suite("[high-risk]")) {
+    sol::state L = MakeState();
+    L.open_libraries(sol::lib::string);
+
+    // 5000 references to one 1 MiB string would be copied into 5 GB.
+    const sol::object text = L.script("local s = ('x'):rep(1024 * 1024) local t = {} "
+                                      "for i = 1, 5000 do t[i] = s end return t");
+    std::size_t bytes = 0;
+    for (const nlohmann::json& item : LuaToJson(text)) {
+        bytes += item.is_string() ? item.get_ref<const std::string&>().size() : 0;
+    }
+    CHECK(bytes > 0u);
+    CHECK(bytes <= 64u * 1024u * 1024u);
+
+    // The same for one long key in many tables.
+    const sol::object keys = L.script("local s = ('x'):rep(1024 * 1024) local t = {} "
+                                      "for i = 1, 5000 do t[i] = {[s] = 1} end return t");
+    bytes = 0;
+    for (const nlohmann::json& item : LuaToJson(keys)) {
+        bytes += item.is_object() && !item.empty() ? item.begin().key().size() : 0;
+    }
+    CHECK(bytes > 0u);
+    CHECK(bytes <= 64u * 1024u * 1024u);
+
+    const sol::object skipped = L.script("return {[1.5] = 1, [2.5] = 1, [true] = 1, name = 'n'}");
+    std::size_t nodes = 10;
+    CHECK_EQ(smatchet::lua_json_detail::LuaToJsonImpl(skipped, 0, nodes).size(), 1u);
+    CHECK_EQ(nodes, 5u); // the table, three keys that JSON cannot hold, and the name
+}
+
+TEST_CASE("LuaJsonConvert · LuaToJson keeps a string of digits a string") {
+    sol::state L = MakeState();
+    const sol::object value = L.script("return {id = '0123'}");
+    CHECK_EQ(LuaToJson(value).dump(), R"({"id":"0123"})");
+}
+
+TEST_CASE("LuaJsonConvert · a C++ object converts to null, alone or inside a table") {
+    struct Opaque {
+        int Value = 7;
+    };
+    sol::state L = MakeState();
+    L["thing"] = Opaque();
+    L["box"] = L.create_table_with("inner", Opaque(), "n", 1);
+    CHECK(LuaToJson(L["thing"].get<sol::object>()).is_null());
+    const nlohmann::json box = LuaToJson(L["box"].get<sol::object>());
+    CHECK(box["inner"].is_null());
+    CHECK(box["n"] == 1);
+}
+
+TEST_CASE("LuaJsonConvert · tables past the depth cap are paid for") {
+    sol::state L = MakeState();
+    std::size_t nodes = 5000;
+    const sol::object deep = L.script("local t = {[1000000] = 1} for i = 1, 64 do t = {t} end return t");
+    nlohmann::json j = smatchet::lua_json_detail::LuaToJsonImpl(deep, 0, nodes);
+    CHECK_EQ(nodes, 0u);
+    while (j.is_array() && j.size() == 1u) {
+        nlohmann::json inner = std::move(j[0]);
+        j = std::move(inner);
+    }
+    CHECK(j.size() <= 5000u);
+}

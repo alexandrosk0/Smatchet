@@ -42,6 +42,7 @@
 
 #include "Json/BoundedJsonParse.h"
 #include "Lua/LuaIssueCreateResult.h"
+#include "Lua/LuaIssueCreateSpec.h"
 
 #include "imgui.h"
 #include "Logger.h"
@@ -52,144 +53,6 @@
 #include "UiPerfMonitor.h"
 
 #include "AppController_LuaBindings_detail.h"
-
-namespace {
-
-// CPP_CODE_AUDIT.md #20: dense-array join recursion depth cap, mirroring
-// lua_json_detail::kJsonToLuaMaxDepth — without it a cyclic dense array
-// (`local t={}; t[1]=t`) recurses without bound (stack overflow, SIGSEGV).
-constexpr int kLuaObjectToIssueFieldStringMaxDepth = 64;
-
-/** Flatten Lua values the same way as JSON import cells (strings, numbers, bools, simple arrays). */
-static std::string LuaObjectToIssueFieldString(const sol::object& v, std::size_t maxDump = 4096, int depth = 0) {
-    if (depth > kLuaObjectToIssueFieldStringMaxDepth) {
-        return std::string("?");
-    }
-    if (!v.valid() || v.get_type() == sol::type::lua_nil) {
-        return std::string();
-    }
-    if (v.is<bool>()) {
-        return v.as<bool>() ? std::string("true") : std::string("false");
-    }
-    if (v.is<double>()) {
-        const double d = v.as<double>();
-        if (d == std::floor(d) && d >= static_cast<double>((std::numeric_limits<std::int64_t>::min)()) &&
-            d <= static_cast<double>((std::numeric_limits<std::int64_t>::max)())) {
-            return std::to_string(static_cast<std::int64_t>(d));
-        }
-        return std::to_string(d);
-    }
-    if (v.is<std::string>()) {
-        return v.as<std::string>();
-    }
-    if (v.is<sol::table>()) {
-        sol::table tbl = v.as<sol::table>();
-        std::size_t maxIdx = 0;
-        bool hasNonIntKey = false;
-        tbl.for_each([&](sol::object k, sol::object /*val*/) {
-            if (hasNonIntKey) {
-                return;
-            }
-            std::size_t idx = 0;
-            if (k.is<std::size_t>()) {
-                idx = k.as<std::size_t>();
-            } else if (k.is<int>()) {
-                const int iv = k.as<int>();
-                if (iv < 1) {
-                    hasNonIntKey = true;
-                    return;
-                }
-                idx = static_cast<std::size_t>(iv);
-            } else {
-                hasNonIntKey = true;
-                return;
-            }
-            if (idx > maxIdx) {
-                maxIdx = idx;
-            }
-        });
-        if (!hasNonIntKey && maxIdx > 0 && maxIdx <= 100000) {
-            bool dense = true;
-            for (std::size_t i = 1; i <= maxIdx; ++i) {
-                const sol::object el = tbl[i];
-                if (!el.valid() || el.get_type() == sol::type::lua_nil) {
-                    dense = false;
-                    break;
-                }
-            }
-            if (dense) {
-                std::string joined;
-                for (std::size_t i = 1; i <= maxIdx; ++i) {
-                    if (!joined.empty()) {
-                        joined.push_back(',');
-                    }
-                    joined += LuaObjectToIssueFieldString(tbl[i], maxDump / (maxIdx + 1), depth + 1);
-                }
-                return joined;
-            }
-        }
-        try {
-            std::string dumped = LuaToJson(v).dump();
-            if (dumped.size() > maxDump) {
-                return dumped.substr(0, maxDump) + "...";
-            }
-            return dumped;
-        } catch (...) { // catch-all-ok: dump on Lua value for logging
-            return std::string("?");
-        }
-    }
-    return std::string();
-}
-
-static void LuaApplyIssueCreateKv(IssueDraft& draft, const std::string& rawKey, const std::string& val,
-                                  const std::vector<TrackerField>& catalog) {
-    const std::string low = AsciiLowerCopy(rawKey);
-    if (low == "issuetypeid" || low == "issue_type_id") {
-        draft.IssueTypeId = val;
-        return;
-    }
-    if (low == "issuetypename" || low == "issue_type_name") {
-        draft.IssueTypeName = val;
-        return;
-    }
-    if (low == "projectkey" || low == "project_key") {
-        IssueTableSerializer::ApplyKeyValueToDraft(draft, "project", val);
-        return;
-    }
-    if (low == "parentkey" || low == "parent_key") {
-        IssueTableSerializer::ApplyKeyValueToDraft(draft, "parent", val);
-        return;
-    }
-    if (low == "existingissuekey" || low == "existing_issue_key") {
-        draft.ExistingIssueKey = val;
-        return;
-    }
-    const std::string resolved = IssueTableSerializer::ResolveColumnKey(rawKey, catalog);
-    if (resolved.empty()) {
-        return;
-    }
-    IssueTableSerializer::ApplyKeyValueToDraft(draft, resolved, val);
-}
-
-static void LuaMergeIssueCreateSpec(IssueDraft& draft, sol::table spec, const std::vector<TrackerField>& catalog) {
-    spec.for_each([&](sol::object kObj, sol::object vObj) {
-        if (!kObj.is<std::string>()) {
-            return;
-        }
-        const std::string rawKey = kObj.as<std::string>();
-        const std::string low = AsciiLowerCopy(rawKey);
-        if (low == "offline" || low == "queue_offline") {
-            return;
-        }
-        if (low == "fields" && vObj.is<sol::table>()) {
-            LuaMergeIssueCreateSpec(draft, vObj.as<sol::table>(), catalog);
-            return;
-        }
-        LuaApplyIssueCreateKv(draft, rawKey, LuaObjectToIssueFieldString(vObj), catalog);
-    });
-}
-
-} // namespace
 
 // Sol-free interface methods kept on AppController (see AppController.h); Impl forwards to app_.
 std::vector<CachedTicket> AppController::LuaGetActiveTicketsBind() {
@@ -323,17 +186,20 @@ std::tuple<sol::object, std::string> AppController::Impl::LuaDecodeJsonBind(sol:
 std::tuple<sol::object, std::string> AppController::Impl::LuaCreateIssueBind(sol::state_view sv, sol::table spec) {
     // Marshal against the calling state `sv`, not the member `lua` (see LuaGetTicketBind):
     // `spec` is already on `sv`, and the result table must be too.
-    const TrackerConfig cfg = ConfigManager::Load();
-    // Same base as the grid new-issue row: config fallbacks plus last-row project / issue type when present.
-    IssueDraft draft = app_.BuildDraftFromLastTicket(cfg);
-
     sol::object offlineObj = spec["offline"];
     if (!offlineObj.valid() || offlineObj.get_type() == sol::type::lua_nil) {
         offlineObj = spec["queue_offline"];
     }
     const bool offline = LuaTruthy(offlineObj);
 
-    LuaMergeIssueCreateSpec(draft, std::move(spec), *app_.GetAvailableFields());
+    const smatchet::lua::IssueCreateSpec fields = smatchet::lua::ReadIssueCreateSpec(spec);
+    IssueDraft draft;
+    std::string refusal;
+    // A new issue starts like the grid's new-issue row: Settings, then the last row's values.
+    const auto seed = [this]() { return app_.BuildDraftFromLastTicket(ConfigManager::Load()); };
+    if (!smatchet::lua::BuildDraftFromIssueCreateSpec(fields, *app_.GetAvailableFields(), seed, draft, refusal)) {
+        return {sol::make_object(sv, sol::nil), refusal};
+    }
 
     sol::table result = sv.create_table();
 

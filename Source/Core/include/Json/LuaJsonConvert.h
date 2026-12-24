@@ -39,6 +39,24 @@ constexpr int kJsonToLuaMaxDepth = 64;
 // subtree) rather than throw (Pillar 3 graceful degradation).
 constexpr std::size_t kJsonToLuaMaxNodes = 200000u;
 
+/// Lua stack slots one table level may use: sol2's `for_each` keeps a key and a value on the stack around the recursive
+/// call and pushes a few more, and Lua itself guarantees a C function only LUA_MINSTACK slots in all.
+constexpr int kLuaStackSlotsPerLevel = LUA_MINSTACK;
+
+constexpr std::size_t kTextBytesPerNode = 256;
+
+/// Charges a string to the node budget: a script can put one long string into a table many times at no cost, and every
+/// one of them is copied. False, with the budget used up, when it does not fit.
+inline bool SpendText(std::size_t& nodes, std::size_t bytes) {
+    const std::size_t cost = 1 + bytes / kTextBytesPerNode;
+    if (cost > nodes) {
+        nodes = 0;
+        return false;
+    }
+    nodes -= cost;
+    return true;
+}
+
 inline sol::object JsonToLuaImpl(sol::state_view luaView, const nlohmann::json& j, int depth, std::size_t& nodes) {
     if (depth > kJsonToLuaMaxDepth || nodes == 0) {
         return sol::make_object(luaView, sol::nil);
@@ -82,10 +100,21 @@ inline sol::object JsonToLuaImpl(sol::state_view luaView, const nlohmann::json& 
 // max_idx astronomically large, so densifying [1..max_idx] would build a
 // billions-element json array and exhaust the heap. The budget caps total
 // materialised elements; on exhaustion we stop densifying (Pillar 3 graceful
-// degradation) instead of OOM-crashing.
+// degradation) instead of OOM-crashing. The budget also ends a table that refers
+// to itself, which the depth cap alone would let expand to 2^64 nodes.
 inline nlohmann::json LuaToJsonImpl(sol::object obj, int depth, std::size_t& nodes) {
-    if (depth > 64 || nodes == 0)
+    if (nodes == 0)
         return nullptr;
+    if (depth > 64) {
+        --nodes; // free, these nulls would let one table fill the memory
+        return nullptr;
+    }
+    if (obj.get_type() == sol::type::string) {
+        std::string text = obj.as<std::string>();
+        if (!SpendText(nodes, text.size()))
+            return nullptr;
+        return text;
+    }
     --nodes;
     if (obj.get_type() == sol::type::lua_nil)
         return nullptr;
@@ -93,17 +122,24 @@ inline nlohmann::json LuaToJsonImpl(sol::object obj, int depth, std::size_t& nod
         return obj.as<bool>();
     if (obj.is<double>())
         return obj.as<double>();
-    if (obj.is<std::string>())
-        return obj.as<std::string>();
-    if (obj.is<sol::table>()) {
+    if (obj.get_type() == sol::type::table) { // not is<table>(), which also accepts userdata
+        // The recursion below runs inside `for_each`. Without this the 64 allowed levels write past the Lua stack.
+        if (lua_checkstack(obj.lua_state(), kLuaStackSlotsPerLevel) == 0) {
+            nodes = 0;
+            return nullptr;
+        }
         sol::table t = obj.as<sol::table>();
         bool is_array = true;
         size_t max_idx = 0;
+        size_t skipped_keys = 0; // read below but not converted, so nothing else charges for them
         t.for_each([&](sol::object k, sol::object /*value*/) {
             if (k.is<size_t>()) {
                 max_idx = (std::max)(max_idx, k.as<size_t>());
             } else {
                 is_array = false;
+            }
+            if (k.get_type() != sol::type::string) {
+                ++skipped_keys;
             }
         });
         if (is_array && max_idx > 0) {
@@ -116,11 +152,19 @@ inline nlohmann::json LuaToJsonImpl(sol::object obj, int depth, std::size_t& nod
             return j;
         } else {
             nlohmann::json j = nlohmann::json::object();
+            nodes -= (std::min)(nodes, skipped_keys);
             t.for_each([&](sol::object k, sol::object v) {
                 if (nodes == 0)
                     return; // budget exhausted — stop materializing keys (matches the array branch)
                 if (k.is<std::string>()) {
-                    j[k.as<std::string>()] = LuaToJsonImpl(v, depth + 1, nodes);
+                    const std::string key = k.as<std::string>();
+                    const std::size_t cost = key.size() / kTextBytesPerNode; // its value pays for the node itself
+                    if (cost > nodes) {
+                        nodes = 0;
+                        return;
+                    }
+                    nodes -= cost;
+                    j[key] = LuaToJsonImpl(v, depth + 1, nodes);
                 }
             });
             return j;
