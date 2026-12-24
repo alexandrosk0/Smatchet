@@ -232,9 +232,15 @@ inline bool ContainsCaseInsensitive(const std::string& haystack, const std::stri
     return it != haystack.end();
 }
 
-/** Natural Jira issue key comparison: "PROJ-2" < "PROJ-10" (lexicographic prefix, then numeric suffix). */
+/** Natural issue key comparison, the prefix as text and the number as a number: "PROJ-2" < "PROJ-10" (Jira, Linear),
+ *  "owner/repo#2" < "owner/repo#10" (GitHub). */
 inline bool CompareIssueKeyNatural(const std::string& a, const std::string& b) {
     auto split = [](const std::string& s) -> std::pair<std::string, long long> {
+        const size_t hash = s.rfind('#');
+        if (hash != std::string::npos && hash + 1 < s.size() &&
+            s.find_first_not_of("0123456789", hash + 1) == std::string::npos) {
+            return {s.substr(0, hash), std::strtoll(s.c_str() + hash + 1, nullptr, 10)};
+        }
         const size_t dash = s.rfind('-');
         if (dash != std::string::npos && dash + 1 < s.size()) {
             std::string project = s.substr(0, dash);
