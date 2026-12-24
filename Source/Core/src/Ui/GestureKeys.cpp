@@ -14,8 +14,9 @@ GestureKeyLatch& Latch() {
     return latch;
 }
 
-// The column of `table` where the item with the keyboard starts, or -1 when the keyboard is elsewhere. A row
-// selectable that spans every column starts in the first one; a header is as wide as its own column.
+// The column of `table` where the visible part of the item with the keyboard starts, or -1 when the keyboard is
+// elsewhere. A row selectable that spans every column starts in the first one in view; a header is as wide as its own
+// column.
 int FocusedColumn(const ImGuiTable& table) {
     const ImGuiContext& g = *ImGui::GetCurrentContext();
     ImGuiWindow* const window = g.NavWindow;
@@ -23,11 +24,16 @@ int FocusedColumn(const ImGuiTable& table) {
         return -1;
     }
     const ImRect item = ImGui::WindowRectRelToAbs(window, window->NavRectRel[g.NavLayer]);
-    if (item.IsInverted() || !table.OuterRect.Contains(item.GetCenter())) {
+    // Any visible part counts from side to side: in a table that scrolls sideways a row's middle can be out of view.
+    const ImRect& view = table.OuterRect;
+    const float left = ImMax(item.Min.x, view.Min.x);
+    const float right = ImMin(item.Max.x, view.Max.x);
+    const float centerY = item.GetCenter().y;
+    if (item.IsInverted() || left >= right || centerY < view.Min.y || centerY >= view.Max.y) {
         return -1;
     }
     // A selectable reaches a few pixels into the padding on its left: test a point just inside it.
-    const float x = item.Min.x + ImMin(item.GetWidth() * 0.5f, ImGui::GetFontSize() * 0.5f);
+    const float x = left + ImMin((right - left) * 0.5f, ImGui::GetFontSize() * 0.5f);
     for (int order = 0; order < table.ColumnsCount; ++order) {
         const int n = table.DisplayOrderToIndex[order];
         const ImGuiTableColumn& column = table.Columns[n];

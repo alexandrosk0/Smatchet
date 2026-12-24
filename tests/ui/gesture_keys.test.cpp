@@ -21,6 +21,7 @@
 //   H. TableColumn_KeysResizeFocused   Shift+Alt+= / Shift+Alt+- resize the column whose header or cell has the
 //                                      keyboard, and nothing when that is outside the table or in a fixed column.
 //      TableColumn_LastOfFillingTable  the same in a scrolling table with a stretch column, the last column included.
+//      TableColumn_RowWiderThanTheView  a spanning row in a table that scrolls sideways.
 //      TableColumn_PerformanceWindow   the same on the Performance window's own table.
 //
 // Each case puts back what it touched (bindings, collapsed panel, config value, the toolbar modal), red or green,
@@ -698,7 +699,7 @@ void SubmitTableHost(ImGuiTestContext* ctx) {
     if (!g_tableHostArmed) {
         return;
     }
-    ImGui::SetNextWindowSize(ImVec2(700.0f, 320.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(700.0f, 460.0f), ImGuiCond_Always);
     if (ImGui::Begin(kTableWindow, nullptr, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking)) {
         ImGui::Button("Outside");
         const ImGuiTableFlags flags = ImGuiTableFlags_Borders | ImGuiTableFlags_Resizable |
@@ -734,6 +735,21 @@ void SubmitTableHost(ImGuiTestContext* ctx) {
             ImGui::Selectable("fill last");
             ImGui::EndTable();
             smatchet::ui::ResizeTableColumnFromKeys("gesture_fill_tbl");
+        }
+        // The offline queue's shape in a narrow pane: columns wider than the view, rows that span them all.
+        if (ImGui::BeginTable("gesture_wide_tbl", 3,
+                              ImGuiTableFlags_Borders | ImGuiTableFlags_Resizable | ImGuiTableFlags_NoSavedSettings |
+                                  ImGuiTableFlags_ScrollX | ImGuiTableFlags_ScrollY,
+                              ImVec2(0.0f, 120.0f))) {
+            ImGui::TableSetupColumn("Wide A", ImGuiTableColumnFlags_WidthFixed, 500.0f);
+            ImGui::TableSetupColumn("Wide B", ImGuiTableColumnFlags_WidthFixed, 900.0f);
+            ImGui::TableSetupColumn("Wide C", ImGuiTableColumnFlags_WidthFixed, 900.0f);
+            ImGui::TableHeadersRow();
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            ImGui::Selectable("wide row", false, ImGuiSelectableFlags_SpanAllColumns);
+            ImGui::EndTable();
+            smatchet::ui::ResizeTableColumnFromKeys("gesture_wide_tbl");
         }
     }
     ImGui::End();
@@ -822,6 +838,34 @@ void RegisterTableLastColumnKeys(ImGuiTestEngine* engine) {
     };
 }
 
+// A row wider than the view has its middle out of sight. The first column in view is the one that moves.
+void RegisterTableWideRowKeys(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GestureKeys", "TableColumn_RowWiderThanTheView");
+    t->GuiFunc = SubmitTableHost;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (ArmApp(ctx) == nullptr) {
+            return;
+        }
+        ScopeExit cleanup([] { g_tableHostArmed = false; });
+        g_tableHostArmed = true;
+        ctx->Yield(3);
+        ctx->SetRef(kTableWindow);
+        ImGuiTable* table = ImGui::TableFindByID(ctx->GetID("gesture_wide_tbl"));
+        IM_CHECK(table != nullptr);
+        CheckGrowsAndShrinksBack(ctx, table, 0, "**/wide row");
+
+        ImGui::SetScrollX(table->InnerWindow, 700.0f);
+        ctx->Yield(3);
+        IM_CHECK_GT(table->InnerWindow->Scroll.x, 600.0f);
+        const float hidden = table->Columns[0].WidthGiven;
+        const float inView = table->Columns[1].WidthGiven;
+        ctx->KeyPress(ImGuiMod_Shift | ImGuiMod_Alt | ImGuiKey_Equal);
+        ctx->Yield(3);
+        IM_CHECK_EQ(table->Columns[0].WidthGiven, hidden);
+        IM_CHECK_GT(table->Columns[1].WidthGiven, inView + 8.0f);
+    };
+}
+
 // A table the app ships, through the window it is in.
 void RegisterPerformanceTableKeys(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "GestureKeys", "TableColumn_PerformanceWindow");
@@ -858,6 +902,7 @@ extern "C" void SmatchetRegisterGestureKeysTests(ImGuiTestEngine* engine) {
     RegisterReadOnlyTextSelectAll(engine);
     RegisterTableColumnKeys(engine);
     RegisterTableLastColumnKeys(engine);
+    RegisterTableWideRowKeys(engine);
     RegisterPerformanceTableKeys(engine);
 }
 
