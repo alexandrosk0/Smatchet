@@ -17,7 +17,7 @@ TEST_CASE("StorageSnapshotStale: a never-populated cache is stale") {
     // First draw of the section: nothing cached yet, so the disk resolve must run once.
     CHECK(StorageSnapshotStale(/*cachedValid=*/false, "", "C:/app/runtime/"));
     // Even when a dir happens to match, an explicitly-invalidated cache still refreshes — this
-    // is the edge used after a successful SetStoragePreference and on Preferences-window close.
+    // is the edge used on Preferences-window close.
     CHECK(StorageSnapshotStale(/*cachedValid=*/false, "C:/app/runtime/", "C:/app/runtime/"));
 }
 

@@ -2055,6 +2055,7 @@ void SmatchetUI::drawPreferencesWindow(AppController& app, UiDrawSession& d, boo
     // embedded (dual-ui slice 4): mobile Settings page draws the body directly into the page
     // child; skip the show-gate + beginPreferencesWindow/End chrome. Desktop path below is
     // byte-identical to the pre-slice-4 flow.
+    SmatchetPreferencesUiDetail::PollStorageModeJob(d); // also with the window closed
     NotePrefsOpenIntent(d, embedded);
     if (!embedded) {
         if (!d.showPreferences) {

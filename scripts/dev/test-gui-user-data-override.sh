@@ -11,6 +11,8 @@
 #                  the working directory is imported. Proves that cache is importable at all.
 #   older-cache  — both directories set and the same older cache in the working directory: it
 #                  must not be imported, because an explicit directory is a sandbox.
+#   non-ascii    — no SMATCHET_USER_DATA, and the platform profile and working directory have
+#                  letters outside ASCII: the launch must start and use that profile (#3029).
 #
 # On Linux without a DISPLAY it runs under xvfb-run.
 #
@@ -133,8 +135,8 @@ verdict override "$rc"
 
 OLDER_CACHE="$WORK/override/override/$CACHE_FILE"
 if [ ! -f "$OLDER_CACHE" ]; then
-    echo "FAIL: the first launch left no cache, so the older-cache launches cannot run." >&2
-    echo "Passed: $PASS  Failed: $((FAIL + 2))"
+    echo "FAIL: the first launch left no cache, so the other launches cannot run." >&2
+    echo "Passed: $PASS  Failed: $((FAIL + 3))"
     exit 1
 fi
 
@@ -153,6 +155,12 @@ if [ "$rc" -eq 0 ]; then
     older_cache_import older-cache no || rc=1
 fi
 verdict older-cache "$rc"
+
+rc=0
+NON_ASCII="non-ascii-$(printf 'J\303\274rgen-\320\226')" # u-umlaut and a Cyrillic letter: no one ANSI code page has both
+launch "$NON_ASCII" none || rc=1
+[ "$rc" -ne 0 ] || uses_profile non-ascii "$WORK/$NON_ASCII/platform/Smatchet" "$WORK/$NON_ASCII/override" || rc=1
+verdict non-ascii "$rc"
 
 echo "Passed: $PASS  Failed: $FAIL"
 [ "$FAIL" -eq 0 ] || exit 1

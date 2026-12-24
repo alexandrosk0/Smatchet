@@ -27,6 +27,7 @@ case "$STUB_MODE" in
     ignores-override) dir="$platform" ;;
     imports-older) import=1 ;;
     no-window) exit 0 ;;
+    ascii-only) case "$dir" in *[!\ -~]*) echo "cannot save" >&2; exit 1 ;; esac ;;
     crashes) echo 'boot went wrong' >"$SMATCHET_DEBUG_LOG"; echo '[fps-measure] frames=9'; exit 139 ;;
 esac
 mkdir -p "$dir/crashes"
@@ -47,7 +48,7 @@ teardown() { rm -rf "$FIX"; }
 @test "a launch that honours SMATCHET_USER_DATA passes" {
     STUB_MODE=ok run bash "$DRIVER"
     [ "$status" -eq 0 ]
-    [[ "$output" == *"Passed: 3  Failed: 0"* ]]
+    [[ "$output" == *"Passed: 4  Failed: 0"* ]]
 }
 
 @test "a launch that ignores SMATCHET_USER_DATA fails (#3167)" {
@@ -73,7 +74,13 @@ teardown() { rm -rf "$FIX"; }
     STUB_MODE=imports-older run bash "$DRIVER"
     [ "$status" -eq 1 ]
     [[ "$output" == *"(older-cache): older cache imported: yes, expected no"* ]]
-    [[ "$output" == *"Passed: 2  Failed: 1"* ]]
+    [[ "$output" == *"Passed: 3  Failed: 1"* ]]
+}
+
+@test "a launch that dies on a profile path outside ASCII fails (#3029)" {
+    STUB_MODE=ascii-only LC_ALL=C run bash "$DRIVER"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"Passed: 3  Failed: 1"* ]]
 }
 
 @test "a launch that never drew the window fails" {

@@ -1093,7 +1093,7 @@ VoidResult ConfigManager::SetStoragePreference(const std::string& runtimeAssetDi
     // marker sits beside the program and is no secret, and every user of a shared install must be able to read it.
     smatchet::fileio::AtomicWriteOptions options;
     options.OwnerOnly = false;
-    options.Durable = false; // called from the Preferences frame: no wait for a disk flush
+    options.Durable = false; // a preference, not data: the rename is enough
     std::string error;
     if (!smatchet::fileio::WriteFileAtomically(path, text.data(), text.size(), options, error)) {
         return VoidResult::Err("Could not write storage-mode marker file: " + path + " (" + error + ")");

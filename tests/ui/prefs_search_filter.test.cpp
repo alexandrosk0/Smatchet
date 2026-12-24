@@ -19,7 +19,9 @@
 #include "Commands/CommandRegistry.h"
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "SmatchetUiSession.h"
+#include "Config/ConfigManager.h"
 #include "Config/FixedShortcuts.h"
+#include "SmatchetToast.h"
 #include "Ui/SmatchetPrefsSearchFocus.h"
 #include "../../Source/Core/src/Ui/SmatchetPreferencesUi_detail.h"
 
@@ -176,6 +178,42 @@ void RegisterPrefsSearchFilter(ImGuiTestEngine* engine) {
         g_armPreferences = false;
         g_ui.showPreferences = false;
         ctx->Yield();
+    };
+}
+
+// ---- Storage mode: the marker file is written and read on a worker (#3079) ----------------------------
+
+// Whether the last toast is this one; the history also keeps toasts that already left the screen.
+bool LastToastIs(ToastType type, const char* part) {
+    const std::vector<ToastHistoryEntry>& all = SmatchetToastManager::Instance().History();
+    return !all.empty() && all.back().Type == type && all.back().Message.find(part) != std::string::npos;
+}
+
+void RegisterStorageModeJob(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "PrefsStorageMode", "ChoiceIsWrittenOnAWorkerAndReadBack");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        using SmatchetPreferencesUiDetail::KickStorageModeJob;
+        g_ui.showPreferences = false; // its own read would use the slot
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.storageModeInFlight; }));
+        const std::string dir = ConfigManager::GetUserDataDirectory() + "storage-mode-test-\xC3\xA9/";
+        for (const int choice : {0, 1}) {
+            KickStorageModeJob(g_ui, dir, choice);
+            IM_CHECK_NO_RET(g_ui.storageModeInFlight); // handed over: nothing was written on this thread
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.storageModeInFlight; }));
+            IM_CHECK_NO_RET(g_ui.storageSnapshotPrefIndex == choice);
+            IM_CHECK_NO_RET(g_ui.storageSnapshotRuntimeAssetDir == dir);
+            IM_CHECK_NO_RET(LastToastIs(ToastType::Info, choice == 0 ? "set to Portable" : "set to Shared"));
+            const ConfigManager::StoragePreference other =
+                choice == 0 ? ConfigManager::StoragePreference::Shared : ConfigManager::StoragePreference::Portable;
+            IM_CHECK_NO_RET(ConfigManager::GetStoragePreference(dir, other) != other); // the file holds the choice
+        }
+        // A folder below a file cannot be made, on any system and by any user: the write fails and says so.
+        const std::string underFile = ConfigManager::GetStoragePreferenceFlagPath(dir) + "/";
+        KickStorageModeJob(g_ui, underFile, 0);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.storageModeInFlight; }));
+        IM_CHECK_NO_RET(g_ui.storageSnapshotPrefIndex == 1); // the choice did not land
+        IM_CHECK_NO_RET(LastToastIs(ToastType::Error, ""));
+        SmatchetToastManager::Instance().DismissAllLive();
     };
 }
 
@@ -604,6 +642,7 @@ void RegisterPrefsSearchKeys(ImGuiTestEngine* engine) {
 
 extern "C" void SmatchetRegisterPrefsSearchFilterTests(ImGuiTestEngine* engine) {
     RegisterPrefsSearchFilter(engine);
+    RegisterStorageModeJob(engine);
     RegisterPrefsSearchKeys(engine);
 }
 

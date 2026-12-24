@@ -33,7 +33,8 @@
 #include "TrackerFieldSchema.h"
 #include "QuerySuggestTypes.h"
 #include "SmatchetProjectPicker.h"
-#include "AsyncLoadGatePure.h"       // LaunchIntoSlot / TakeFromSlot for the cached-projects read
+#include "AsyncLoadGatePure.h" // LaunchIntoSlot / TakeFromSlot for the cached-projects read
+#include "SmatchetStorageSnapshotPure.h"
 #include "Sync/PendingOverlayPure.h" // PendingOverlay (the grid's pending-edit cue)
 #include "Ui/CachedProjectsPure.h"   // RemoveForgottenProjects (a stale read must not resurrect a Forget)
 #include "Ui/ActionKeysPure.h"       // KeyboardStamp (which window had the keyboard on the last frame)
@@ -927,8 +928,8 @@ struct UiDrawSession {
     /// and the two displayed paths re-resolve alongside it; doing that per frame while the
     /// section is expanded is sync I/O on the render thread. Resolved once whenever
     /// `smatchet::prefs_storage::StorageSnapshotStale` reports the cache stale — i.e. keyed on
-    /// the runtime-asset dir, plus the explicit invalidations on Preferences-window close
-    /// (`resetPreferencesWindowState`) and after a successful `SetStoragePreference`.
+    /// the runtime-asset dir, plus the explicit invalidation on Preferences-window close
+    /// (`resetPreferencesWindowState`). Read and written by one worker job at a time (`KickStorageModeJob`).
     bool storageSnapshotValid = false;
     /// Runtime-asset directory the snapshot below was resolved for — the cache key.
     std::string storageSnapshotRuntimeAssetDir;
@@ -938,6 +939,10 @@ struct UiDrawSession {
     std::string storageSnapshotUserDataDir;
     /// `ConfigManager::GetStoragePreferenceFlagPath(runtimeAssetDir)` as of the snapshot.
     std::string storageSnapshotMarkerPath;
+    std::future<smatchet::prefs_storage::StorageModeResult> storageModeFuture;
+    bool storageModeInFlight = false;
+    /// What to show when the running job fails: the state before it.
+    smatchet::prefs_storage::StorageModeResult storageModeFallback;
 
     /// ImGui text-input BACKING STORE for the Views editor title field — a display mirror
     /// of viewDraft.Name, not itself the source of truth. Written on draft load/discard;

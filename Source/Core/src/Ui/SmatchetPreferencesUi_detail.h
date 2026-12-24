@@ -351,6 +351,15 @@ inline PrefsCloseGuardKind PickPrefsCloseGuardKind(bool trackerDirty, bool mcpDi
     return PrefsCloseGuardKind::Tracker;
 }
 
+/// Starts the storage-mode file work for `runtimeAssetDir` on a worker: writes the marker for the combo index
+/// `writeIndex` (0 = Portable, 1 = Shared, -1 = no write), then reads it back. One job at a time; a call while one runs
+/// does nothing. UI thread only. Defined in SmatchetPreferencesUi_General.cpp, like the poll.
+void KickStorageModeJob(UiDrawSession& d, const std::string& runtimeAssetDir, int writeIndex);
+/// Installs a finished job as the storage snapshot and reports the outcome of a write. Called wherever the Preferences
+/// window may draw: every frame on the desktop, also while the window is closed, and on the mobile Settings page. UI
+/// thread only.
+void PollStorageModeJob(UiDrawSession& d);
+
 } // namespace SmatchetPreferencesUiDetail
 
 // Lazy-load flags for the template lists drawn by DrawEditingPreferencesTab.

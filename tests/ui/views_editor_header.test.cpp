@@ -735,6 +735,36 @@ bool WaitForView(ImGuiTestContext* ctx, AppController* app, const std::string& i
     return false;
 }
 
+// Applies `query` to the grid pane the way a chip edit does: the view then shows it and waits for Save or Discard.
+bool ApplyUnsavedQuery(ImGuiTestContext* ctx, const std::string& viewId, const char* query) {
+    IM_CHECK_NO_RET(YieldUntil(ctx, [&] {
+        g_ui.requestActiveProjectFocus = true;
+        return g_ui.focusedPane().viewId == viewId;
+    }));
+    g_ui.requestActiveProjectFocus = false;
+    ctx->Yield(2);
+    g_ui.paneDeferredActionPaneId = g_ui.focusedPane().id;
+    g_ui.paneDeferredActionKind = UiDrawSession::PaneDeferredActionKind::GridFacetApply;
+    g_ui.paneDeferredSearchText = query;
+    g_ui.paneDeferredFacetSource = g_ui.focusedPane().facetSource;
+    g_ui.paneDeferredFacetViewId = viewId;
+    const bool raised = YieldUntil(ctx, [] { return g_ui.viewsDirty; }, 60);
+    IM_CHECK_NO_RET(raised);
+    return raised;
+}
+
+std::string QueryOnDisk(const std::string& viewId) {
+    const PersistentViewsFile disk = ConfigManager::LoadPersistentViewsFromDisk();
+    for (const auto& backend : disk.Backends) {
+        for (const ViewDefinition& v : backend.second.Views) {
+            if (v.Id == viewId) {
+                return v.Jql;
+            }
+        }
+    }
+    return "<no such view>";
+}
+
 // The "View deleted" toast's Undo puts the view back under its id. Deleting the active view and undoing it
 // makes it active again; undoing the delete of another view brings it back without switching away from the
 // view the user is on.
@@ -766,7 +796,8 @@ void CheckViewDeleteUndo(ImGuiTestContext* ctx, AppController* app) {
         ctx->Yield(2);
         IM_CHECK_NO_RET(CurrentViewId(ctx, app) == idB); // the last one created is active
 
-        // The active view: deleted, then back and active again.
+        // The active view, with an unsaved grid search on it: deleted, then back and active again with its saved query.
+        IM_CHECK_NO_RET(ApplyUnsavedQuery(ctx, idB, "project = ZZUNDO AND text ~ searched"));
         IM_CHECK_NO_RET(DeleteThroughLatch(ctx, app, idB, kNameB));
         IM_CHECK_NO_RET(CurrentViewId(ctx, app) != idB);
         IM_CHECK_NO_RET(toasts.LiveUndoableCount() == 1);
@@ -783,6 +814,8 @@ void CheckViewDeleteUndo(ImGuiTestContext* ctx, AppController* app) {
         // The editor and the grid query follow the restored view, as they followed its neighbour at delete.
         IM_CHECK_NO_RET(g_ui.viewDraft.Id == idB);
         IM_CHECK_NO_RET(g_ui.cfg.JqlQuery == kJqlB);
+        IM_CHECK_NO_RET(!g_ui.viewsDirty);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return QueryOnDisk(idB) == kJqlB; }));
 
         // Another view: back, and the active view stays B.
         IM_CHECK_NO_RET(DeleteThroughLatch(ctx, app, idA, kNameA));
@@ -893,36 +926,6 @@ void CheckDashboardKeys(ImGuiTestContext* ctx, AppController* app, const std::st
     ctx->Yield(2);
     IM_CHECK_NO_RET(RunCommand(ctx, app, "view.activate", activate).Ok);
     ctx->Yield(2);
-}
-
-// Applies `query` to the grid pane the way a chip edit does: the view then shows it and waits for Save or Discard.
-bool ApplyUnsavedQuery(ImGuiTestContext* ctx, const std::string& viewId, const char* query) {
-    IM_CHECK_NO_RET(YieldUntil(ctx, [&] {
-        g_ui.requestActiveProjectFocus = true;
-        return g_ui.focusedPane().viewId == viewId;
-    }));
-    g_ui.requestActiveProjectFocus = false;
-    ctx->Yield(2);
-    g_ui.paneDeferredActionPaneId = g_ui.focusedPane().id;
-    g_ui.paneDeferredActionKind = UiDrawSession::PaneDeferredActionKind::GridFacetApply;
-    g_ui.paneDeferredSearchText = query;
-    g_ui.paneDeferredFacetSource = g_ui.focusedPane().facetSource;
-    g_ui.paneDeferredFacetViewId = viewId;
-    const bool raised = YieldUntil(ctx, [] { return g_ui.viewsDirty; }, 60);
-    IM_CHECK_NO_RET(raised);
-    return raised;
-}
-
-std::string QueryOnDisk(const std::string& viewId) {
-    const PersistentViewsFile disk = ConfigManager::LoadPersistentViewsFromDisk();
-    for (const auto& backend : disk.Backends) {
-        for (const ViewDefinition& v : backend.second.Views) {
-            if (v.Id == viewId) {
-                return v.Jql;
-            }
-        }
-    }
-    return "<no such view>";
 }
 
 // The Views editor's Apply saves a grid search the editor took over. Without that the file keeps the old query and

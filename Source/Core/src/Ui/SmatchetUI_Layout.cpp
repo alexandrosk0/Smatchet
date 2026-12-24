@@ -444,6 +444,9 @@ void DrainUiDrawSessionFuturesBeforeAppTeardown(AppController& app) {
     }
     d.cachedProjectsForgetPending.clear();
 
+    DrainFutureJoinQuiet(d.storageModeFuture); // lets a storage-mode choice made just before the quit reach its file
+    d.storageModeInFlight = false;
+
     DrainFutureJoinQuiet(d.connectivityRecoveryTicketFetchFuture);
     d.connectivityRecoveryTicketFetchLoading = false;
     d.connectivityRecoveryTicketResyncPending = false;

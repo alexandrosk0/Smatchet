@@ -38,6 +38,8 @@
 #include "Sync/CacheRecreateReportPure.h"
 #include "Sync/CacheRecreateReportText.h"
 #include "Ui/SmatchetInput.h"
+#include "Logger.h"
+#include "Ui/AsyncLoadGatePure.h" // LaunchIntoSlot / TakeFromSlot for the storage-mode job
 #include "Ui/SmatchetStorageSnapshotPure.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetToast.h"
@@ -217,6 +219,72 @@ void DrawGeneralLanguageRegionSection(UiDrawSession& d) {
     }
 }
 
+#if defined(SMATCHET_EMBEDDED_IN_UNREAL)
+constexpr ConfigManager::StoragePreference kDefaultStoragePref = ConfigManager::StoragePreference::Portable;
+#else
+constexpr ConfigManager::StoragePreference kDefaultStoragePref = ConfigManager::StoragePreference::Shared;
+#endif
+
+// A new storage mode is saved and waits for a restart. UI thread only.
+bool s_storageModeChanged = false;
+
+ConfigManager::StoragePreference StoragePrefOf(int index) {
+    return index == 0 ? ConfigManager::StoragePreference::Portable : ConfigManager::StoragePreference::Shared;
+}
+
+// Worker side of KickStorageModeJob: the file work only. `job.PrefIndex` is the choice to write when `WriteAsked`.
+smatchet::prefs_storage::StorageModeResult RunStorageModeJob(smatchet::prefs_storage::StorageModeResult job) {
+    if (job.WriteAsked) {
+        const VoidResult stored =
+            ConfigManager::SetStoragePreference(job.RuntimeAssetDir, StoragePrefOf(job.PrefIndex));
+        job.WriteOk = stored.has_value();
+        if (!job.WriteOk) {
+            job.WriteError = stored.error();
+        }
+    }
+    // Read back even after a write: the file is the authority, not the choice.
+    const ConfigManager::StoragePreference pref =
+        ConfigManager::GetStoragePreference(job.RuntimeAssetDir, kDefaultStoragePref);
+    job.PrefIndex = pref == ConfigManager::StoragePreference::Portable ? 0 : 1;
+    return job;
+}
+
+void ToastStorageWriteFailed(const std::string& reason) {
+    SmatchetToastManager::Instance().Push(
+        SmatchetLocalization::T("toast.storage", "Storage"),
+        reason.empty() ? std::string(SmatchetLocalization::T("prefs.storage.marker_write_failed",
+                                                             "Could not write storage-mode marker file."))
+                       : reason,
+        ToastType::Error, 6000);
+}
+
+void ToastStorageWriteDone(int prefIndex) {
+    SmatchetToastManager::Instance().Push(
+        SmatchetLocalization::T("toast.storage", "Storage"),
+        prefIndex == 0 ? SmatchetLocalization::T("prefs.storage.set_portable",
+                                                 "Storage mode set to Portable. Restart Smatchet for the new "
+                                                 "writable-files location to take effect.")
+                       : SmatchetLocalization::T("prefs.storage.set_shared",
+                                                 "Storage mode set to Shared. Restart Smatchet for the new "
+                                                 "writable-files location to take effect."),
+        ToastType::Info, 6000);
+}
+
+// Installs what a job found, or what was known before one that failed, and reports the outcome of a write.
+void FinishStorageModeJob(UiDrawSession& d, const smatchet::prefs_storage::StorageModeResult& result) {
+    d.storageSnapshotRuntimeAssetDir = result.RuntimeAssetDir;
+    d.storageSnapshotUserDataDir = result.UserDataDir;
+    d.storageSnapshotMarkerPath = result.MarkerPath;
+    d.storageSnapshotPrefIndex = result.PrefIndex;
+    d.storageSnapshotValid = true; // after a failure too, or every frame would try again; reopening the window does
+    if (result.WriteOk) {
+        s_storageModeChanged = true;
+        ToastStorageWriteDone(result.PrefIndex);
+    } else if (result.WriteAsked) {
+        ToastStorageWriteFailed(result.WriteError);
+    }
+}
+
 // Storage: Portable/Shared storage-mode combo and the restart prompt.
 void DrawGeneralStorageSection(const IAppMeta& meta, UiDrawSession& d) {
     // `meta` (RequestAppQuit) is only reached on the non-Unreal restart path below; in the
@@ -240,63 +308,31 @@ void DrawGeneralStorageSection(const IAppMeta& meta, UiDrawSession& d) {
                                "testing parallel builds. Change takes effect on next launch.");
 #endif
     const std::string runtimeAssetDir = ConfigManager::GetRuntimeAssetDirectory();
-#if defined(SMATCHET_EMBEDDED_IN_UNREAL)
-    constexpr ConfigManager::StoragePreference kDefaultPref = ConfigManager::StoragePreference::Portable;
-#else
-    constexpr ConfigManager::StoragePreference kDefaultPref = ConfigManager::StoragePreference::Shared;
-#endif
-    // Pillar 2 (#2044): the marker-file stat + parse and the two displayed paths are resolved
-    // ONCE per (Preferences-window open × runtime-asset dir), not per frame. The predicate is
-    // the cache key — a frame-count throttle would still be wrong, just less often.
-    if (smatchet::prefs_storage::StorageSnapshotStale(d.storageSnapshotValid, d.storageSnapshotRuntimeAssetDir,
-                                                      runtimeAssetDir)) {
-        const ConfigManager::StoragePreference resolvedPref =
-            ConfigManager::GetStoragePreference(runtimeAssetDir, kDefaultPref);
-        d.storageSnapshotPrefIndex = (resolvedPref == ConfigManager::StoragePreference::Portable) ? 0 : 1;
-        d.storageSnapshotUserDataDir = ConfigManager::GetUserDataDirectory();
-        d.storageSnapshotMarkerPath = ConfigManager::GetStoragePreferenceFlagPath(runtimeAssetDir);
-        d.storageSnapshotRuntimeAssetDir = runtimeAssetDir;
-        d.storageSnapshotValid = true;
+    // Pillar 2 (#2044, #3079): the marker file and the two displayed paths are read once per (Preferences-window open x
+    // runtime-asset dir), on a worker. The predicate is the cache key.
+    if (!d.storageModeInFlight && smatchet::prefs_storage::StorageSnapshotStale(
+                                      d.storageSnapshotValid, d.storageSnapshotRuntimeAssetDir, runtimeAssetDir)) {
+        SmatchetPreferencesUiDetail::KickStorageModeJob(d, runtimeAssetDir, -1);
     }
     int prefIndex = d.storageSnapshotPrefIndex;
     const char* items[] = {SmatchetLocalization::T("prefs.storage.portable", "Portable (next to runtime files)"),
                            SmatchetLocalization::T("prefs.storage.shared", "Shared (OS user-data folder)")};
-    static bool s_storageModeChanged = false;
-    if (ImGui::Combo("Storage mode", &prefIndex, items, IM_ARRAYSIZE(items))) {
-        const ConfigManager::StoragePreference chosen =
-            (prefIndex == 0) ? ConfigManager::StoragePreference::Portable : ConfigManager::StoragePreference::Shared;
-        const VoidResult stored = ConfigManager::SetStoragePreference(runtimeAssetDir, chosen);
-        if (stored.has_value()) {
-            s_storageModeChanged = true;
-            // The marker file just changed underneath the snapshot — re-resolve next frame
-            // (rather than assuming `chosen` landed verbatim; the file is the authority).
-            d.storageSnapshotValid = false;
-            SmatchetToastManager::Instance().Push(
-                SmatchetLocalization::T("toast.storage", "Storage"),
-                chosen == ConfigManager::StoragePreference::Portable
-                    ? SmatchetLocalization::T("prefs.storage.set_portable",
-                                              "Storage mode set to Portable. Restart Smatchet for the new "
-                                              "writable-files location to take effect.")
-                    : SmatchetLocalization::T("prefs.storage.set_shared",
-                                              "Storage mode set to Shared. Restart Smatchet for the new "
-                                              "writable-files location to take effect."),
-                ToastType::Info, 6000);
-        } else {
-            SmatchetToastManager::Instance().Push(
-                SmatchetLocalization::T("toast.storage", "Storage"),
-                stored.error().empty()
-                    ? std::string(SmatchetLocalization::T("prefs.storage.marker_write_failed",
-                                                          "Could not write storage-mode marker file."))
-                    : stored.error(),
-                ToastType::Error, 6000);
-        }
+    ImGui::BeginDisabled(d.storageModeInFlight);
+    const bool chosen = ImGui::Combo("Storage mode", &prefIndex, items, IM_ARRAYSIZE(items));
+    ImGui::EndDisabled();
+    if (chosen) {
+        SmatchetPreferencesUiDetail::KickStorageModeJob(d, runtimeAssetDir, prefIndex);
     }
     if (s_storageModeChanged) {
         ImGui::Spacing();
 #if defined(SMATCHET_EMBEDDED_IN_UNREAL)
         ImGui::TextWrapped("Restart Unreal Editor for the storage-mode change to take effect.");
 #else
-        if (ImGui::Button("Restart Smatchet now")) {
+        // Not while a newer choice is still being written: the restart would miss it.
+        ImGui::BeginDisabled(d.storageModeInFlight);
+        const bool restart = ImGui::Button("Restart Smatchet now");
+        ImGui::EndDisabled();
+        if (restart) {
             if (LaunchDetachedSelf()) {
                 s_storageModeChanged = false;
                 meta.RequestAppQuit();
@@ -486,6 +522,48 @@ void DrawGeneralLocalDatabaseSection(IAppSync& sync, UiDrawSession& d) {
 }
 
 } // namespace
+
+namespace SmatchetPreferencesUiDetail {
+
+void KickStorageModeJob(UiDrawSession& d, const std::string& runtimeAssetDir, int writeIndex) {
+    if (d.storageModeInFlight) {
+        return;
+    }
+    smatchet::prefs_storage::StorageModeResult job;
+    job.RuntimeAssetDir = runtimeAssetDir;
+    job.UserDataDir = ConfigManager::GetUserDataDirectory(); // neither path needs the disk
+    job.MarkerPath = ConfigManager::GetStoragePreferenceFlagPath(runtimeAssetDir);
+    job.PrefIndex = d.storageSnapshotPrefIndex;
+    job.WriteAsked = writeIndex >= 0;
+    d.storageModeFallback = job;
+    if (job.WriteAsked) {
+        job.PrefIndex = writeIndex;
+    }
+    std::string error;
+    if (!smatchet::async_load::LaunchIntoSlot(
+            d.storageModeFuture, d.storageModeInFlight,
+            [&job] { return std::async(std::launch::async, RunStorageModeJob, job); }, error)) {
+        LOG_ERROR("Preferences: the storage-mode job did not start: %s", error.c_str());
+        FinishStorageModeJob(d, d.storageModeFallback);
+        return;
+    }
+    d.storageSnapshotPrefIndex = job.PrefIndex; // shown while a write runs; the job reads the real one back
+}
+
+void PollStorageModeJob(UiDrawSession& d) {
+    if (!d.storageModeInFlight || !d.storageModeFuture.valid() ||
+        d.storageModeFuture.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
+        return;
+    }
+    smatchet::prefs_storage::StorageModeResult result = d.storageModeFallback; // kept when the worker threw
+    std::string error;
+    if (!smatchet::async_load::TakeFromSlot(d.storageModeFuture, d.storageModeInFlight, result, error)) {
+        LOG_ERROR("Preferences: the storage-mode job failed: %s", error.c_str());
+    }
+    FinishStorageModeJob(d, result);
+}
+
+} // namespace SmatchetPreferencesUiDetail
 
 void DrawGeneralPreferencesTab(const IAppMeta& meta, IAppSync& sync, UiDrawSession& d) {
     SmatchetPreferencesUiDetail::PrefsSection(d, "general.updates", [&] { DrawGeneralUpdatesSection(meta, d); });
