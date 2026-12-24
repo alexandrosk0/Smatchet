@@ -13,6 +13,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "Config/ConfigManager.h"     // PersistentViewsFile
 #include "Config/KeybindingsConfig.h" // BoundHotkeyDisplayAll — tooltip shortcut resolution
 #include "Config/ToolbarConfig.h"
 #include "Json/BoundedJsonParse.h"
@@ -137,6 +138,12 @@ inline bool ArgsTextRuns(const std::string& text) {
 // The editor's icon-name line says "No such icon" when a name is typed that resolves to no glyph (audit #125).
 inline bool IconNameMatchesNoIcon(const std::string& iconName, const std::string& glyph) {
     return !TrimAscii(iconName).empty() && glyph.empty();
+}
+
+/// Whether the editor may offer the tracker's own buttons. Not when the views file they are in could not be read: the
+/// list would start empty, and saving it would replace the user's buttons (#2898).
+inline bool MayEditTrackerButtons(bool trackerConnected, const PersistentViewsFile& loaded) {
+    return trackerConnected && !loaded.FromUnreadableFile;
 }
 
 } // namespace toolbar_editor

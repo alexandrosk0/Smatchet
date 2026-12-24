@@ -414,6 +414,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         # FileIo module; both the Config writers and BackendAuditTrail resolve it here.
         "${CMAKE_SOURCE_DIR}/Source/Core/src/FileIo.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Views.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Panes.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ToolbarConfig.cpp"
         # ConfigManager's deeper closure: Load() round-trips the keybindings block
         # (KeybindingsConfig::Defaults/SetBindingHotkey/FindBindingIndex + its
@@ -2236,6 +2237,8 @@ add_executable(SmatchetTests
     # default-pane bootstrap (plan item 13) + GridPane per-pane sort-cache isolation
     # (plan items 7/10). ConfigManager_Panes.cpp is the new production TU.
     Core/ConfigManagerPanes.test.cpp
+    # smatchet_views.json / smatchet_panes.json that cannot be read (#2898).
+    Core/LayoutFileUnreadable.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Panes.cpp"
     # PR #962 review fixes — pure pane-request core (close sweep focus-reassignment
     # report, min-1 invariant, "+" duplicate, cross-backend view self-repair gate).
@@ -2769,6 +2772,10 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/AppControllerFieldCatalog.posix.test.cpp
         # A settings file that cannot be read at startup: saved recent picks survive, and the toast text (#2646).
         Core/AppControllerUnreadableConfig.posix.test.cpp
+        # The same file runs in SmatchetTests: this is the binary that runs on Linux (#2898).
+        Core/LayoutFileUnreadable.test.cpp
+        # The same through the UI session: EnsurePanesLoaded and PersistPanes (#2898).
+        Core/PaneLayoutSession.posix.test.cpp
         # A Jira site switch re-arms every pane still on the previous Jira site to sync on the new one (#2446).
         Core/AppControllerJiraSiteSwitch.posix.test.cpp
         # The same file runs in SmatchetTests: this is the binary that runs on Linux.

@@ -30,6 +30,7 @@
 #include <chrono>
 #include <cstdint>
 #include <memory>
+#include <map>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -849,31 +850,6 @@ void NoteDamagedLocked(const std::string& path, bool isUserConfig, const std::st
     }
 }
 
-// Keeps the bytes of a damaged user config before a write replaces it. An empty file holds nothing to keep, and a
-// write that failed after the copy was made is retried without making another. The caller holds GetConfigRmwMutexRef().
-bool KeepDamagedConfigCopy(const std::string& path, const std::string& raw) {
-    if (raw.empty()) {
-        return true;
-    }
-    static std::string lastCopyPath;
-    if (lastCopyPath.compare(0, path.size(), path) == 0 &&
-        smatchet::fileio::FileContentEquals(lastCopyPath, raw.data(), raw.size())) {
-        return true;
-    }
-    const std::int64_t now =
-        std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-    const std::string copyPath = path + ".corrupt-" + std::to_string(now);
-    if (!ConfigManager::AtomicWriteTextFile(copyPath, raw)) {
-        LOG_ERROR("ConfigManager: the damaged config '%s' could not be copied to '%s', so it is not overwritten",
-                  path.c_str(), copyPath.c_str());
-        return false;
-    }
-    lastCopyPath = copyPath;
-    LOG_WARN("ConfigManager: the damaged config '%s' is about to be replaced; a copy is kept as '%s'", path.c_str(),
-             copyPath.c_str());
-    return true;
-}
-
 } // namespace
 
 ConfigManager::StartupConfigWarning ConfigManager::TakeStartupConfigWarning(const TrackerConfig& live) {
@@ -923,6 +899,31 @@ ConfigFileRead ReadConfigFile(const std::string& path) {
     }
     result.State = ConfigFileState::Loaded;
     return result;
+}
+
+bool KeepDamagedConfigCopy(const std::string& path, const std::string& raw) {
+    if (raw.empty()) {
+        return true;
+    }
+    static std::mutex copiesMutex;
+    static std::map<std::string, std::string> lastCopyPaths; // by damaged file
+    std::lock_guard<std::mutex> lock(copiesMutex);
+    const auto last = lastCopyPaths.find(path);
+    if (last != lastCopyPaths.end() && smatchet::fileio::FileContentEquals(last->second, raw.data(), raw.size())) {
+        return true;
+    }
+    const std::int64_t now =
+        std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    const std::string copyPath = path + ".corrupt-" + std::to_string(now);
+    if (!ConfigManager::AtomicWriteTextFile(copyPath, raw)) {
+        LOG_ERROR("ConfigManager: the damaged config '%s' could not be copied to '%s', so it is not overwritten",
+                  path.c_str(), copyPath.c_str());
+        return false;
+    }
+    lastCopyPaths[path] = copyPath;
+    LOG_WARN("ConfigManager: the damaged config '%s' is about to be replaced; a copy is kept as '%s'", path.c_str(),
+             copyPath.c_str());
+    return true;
 }
 
 nlohmann::json MergeOverDefaultSettings(const nlohmann::json& user) {

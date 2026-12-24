@@ -16,6 +16,7 @@
 #include <exception>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -97,6 +98,7 @@ struct WorkerState {
     TrackerConfig trackerPending;
     SnapshotSlot<AnnotateAnalysisConfig> annotate;
     SnapshotSlot<PersistentViewsFile> views;
+    SnapshotSlot<PersistentPanesFile> panes;
     // Raw config-JSON keys, coalesced per key (latest value wins).
     std::map<std::string, nlohmann::json> rawKeysPending;
 
@@ -116,13 +118,14 @@ WorkerState& State() {
 }
 
 bool HasPendingLocked(const WorkerState& s) {
-    return s.trackerDirty || s.annotate.dirty || s.views.dirty || !s.rawKeysPending.empty();
+    return s.trackerDirty || s.annotate.dirty || s.views.dirty || s.panes.dirty || !s.rawKeysPending.empty();
 }
 
 // Pending work the loop should wake for: a parked slot waits for the next enqueue, save or Stop().
 bool HasWorkLocked(const WorkerState& s) {
     return (s.trackerDirty && !s.trackerParked) || (s.annotate.dirty && !s.annotate.parked) ||
-           (s.views.dirty && !s.views.parked) || (!s.rawKeysPending.empty() && !s.rawParked);
+           (s.views.dirty && !s.views.parked) || (s.panes.dirty && !s.panes.parked) ||
+           (!s.rawKeysPending.empty() && !s.rawParked);
 }
 
 void ResetRetryStateLocked(WorkerState& s) {
@@ -134,6 +137,8 @@ void ResetRetryStateLocked(WorkerState& s) {
     s.annotate.parked = false;
     s.views.attempts = 0;
     s.views.parked = false;
+    s.panes.attempts = 0;
+    s.panes.parked = false;
     s.retryNotBefore = std::chrono::steady_clock::time_point();
 }
 
@@ -247,15 +252,32 @@ void RequeueFailedRawKeys(WorkerState& s, std::map<std::string, nlohmann::json>&
     }
 }
 
+/// True the first time views from the unreadable file `path` are refused in this process. They are refused every time
+/// (#2898), and a view switch saves too: a notice for each would repeat what the user was already told.
+bool FirstRefusalOf(const std::string& path) {
+    static std::mutex mutex;
+    static std::set<std::string> refused;
+    std::lock_guard<std::mutex> lock(mutex);
+    return refused.insert(path).second;
+}
+
 /// The read-modify-write `Views::Save` used to run inline on the UI thread (#2026). Kept in one
 /// place so the worker path and the worker-not-running fallback below cannot drift.
 /// Takes a copy so a failed write leaves the caller's snapshot as it was enqueued: each retry re-reads
-/// the file and folds in the ToolbarAppend it holds then. False when the write failed.
+/// the file and folds in the ToolbarAppend it holds then. False when the write failed and a retry may succeed.
 bool WritePersistentViews(PersistentViewsFile disk) {
+    if (disk.FromUnreadableFile) {
+        if (FirstRefusalOf(ConfigManager::GetViewsPath())) {
+            (void)ConfigManager::SavePersistentViewsToDisk(disk); // refuses it, logs that and raises the notice
+        }
+        return true; // a retry would be refused as well
+    }
     // DR13a: re-read and fold in any out-of-band ToolbarAppend writes before rewriting the whole
     // file from the caller's snapshot, or the toolbar editor's tracker-scope buttons are reverted.
     const PersistentViewsFile fresh = ConfigManager::LoadPersistentViewsFromDisk();
     smatchet::views_merge::MergePersistentViewsToolbarAppend(disk, fresh);
+    // Without that re-read the toolbar buttons in the file are unknown: refused now, tried again later (#2898).
+    disk.FromUnreadableFile = fresh.FromUnreadableFile;
     return ConfigManager::SavePersistentViewsToDisk(disk);
 }
 
@@ -365,6 +387,10 @@ void DrainOnce(WorkerState& s) {
         return saved || cfg.FromUnreadableFile;
     });
     DrainSlot(s, s.views, "views file", [](const PersistentViewsFile& file) { return WritePersistentViews(file); });
+    DrainSlot(s, s.panes, "panes file", [](const PersistentPanesFile& file) {
+        // Defaults from an unreadable file are refused every time (#2898): no retry.
+        return ConfigManager::SavePanesToDisk(file) || file.FromUnreadableFile;
+    });
     if (!rawKeys.empty()) {
         bool ok = false;
         try {
@@ -627,6 +653,27 @@ void EnqueuePersistentViews(const PersistentViewsFile& disk) {
     try {
         (void)WritePersistentViews(disk); // a failure raises the UI's write-failure notice
     } catch (...) {                       // catch-all-ok: see above.
+    }
+}
+
+void EnqueuePersistentPanes(const PersistentPanesFile& disk) {
+    auto& s = State();
+    bool queued = false;
+    {
+        std::lock_guard<std::mutex> lk(s.mtx);
+        if (s.running) {
+            FillSlotLocked(s, s.panes, disk);
+            queued = true;
+        }
+    }
+    if (queued) {
+        s.cv.notify_one();
+        return;
+    }
+    WaitForStoppingWorkerToExit(s);
+    try {
+        (void)ConfigManager::SavePanesToDisk(disk); // a failure raises the UI's write-failure notice
+    } catch (...) {                                 // catch-all-ok: see above.
     }
 }
 
