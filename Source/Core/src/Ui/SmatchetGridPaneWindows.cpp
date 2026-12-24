@@ -628,6 +628,12 @@ void SmatchetUI::syncFocusedPaneWithActiveView(AppController& app, UiDrawSession
                 // clears the stamp again if this kick fails).
                 app.RecordPaneSyncKick(pane.id, adoptedViewJql);
             }
+        } else if (active != nullptr && active->Id == pane.viewId && app.PaneRanAnotherQuery(pane.id, adoptedViewJql)) {
+            // Two panes on one view: its query was changed in the other pane, so the view needs no activation but this
+            // pane's rows still answer the old query (#3149). The editor buffers stay: they belong to the view.
+            d.cfg.JqlQuery = active->Jql;
+            d.cfg.SelectedFields = active->Fields;
+            SyncWithCurrentView(app, d, ViewState.GetStore(), crossBackend);
         }
     }
 

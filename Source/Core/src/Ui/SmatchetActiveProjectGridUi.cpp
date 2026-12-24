@@ -21,6 +21,7 @@
 #include "SmatchetLocalization.h"
 #include "SmatchetUiSession.h"
 #include "SmatchetWindowExpand.h"
+#include "Sync/PaneQueryPure.h"
 #include "SmatchetTheme.h"
 #include "SmatchetToast.h"
 #include "StringUtil.h"
@@ -376,10 +377,7 @@ void SmatchetUI::drawActiveProjectWindow(AppController& app, UiDrawSession& d, G
     // retires after the grace window in TickAllContexts). EnsurePaneContextLive is an O(map
     // lookup) stamp per visible pane per frame — not per cell.
     app.EnsurePaneContextLive(pane.id, pane.backendKey, d.cfg);
-    TrackerConfig paneCfg = d.cfg;
-    if (!pane.backendKey.empty()) {
-        paneCfg.TrackerType = pane.backendKey;
-    }
+    const TrackerConfig paneCfg = smatchet::sync::PaneSyncConfig(d.cfg, pane.backendKey);
     if (!pane.focused) {
         // Non-focused visible pane is LIVE too: kick its first sync against its own
         // (config, views) pair (one-shot per context generation; views-bucket load runs on

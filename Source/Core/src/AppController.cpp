@@ -752,9 +752,23 @@ void AppController::TickStreamingApply() {
     }
 }
 
+namespace {
+
+// A sync-live pane that syncs a changed query (Apply & Sync, the search box, a facet chip) records it, so the next
+// focus switch does not take its fresh rows for those of the old query and fetch them again. A pane that is not
+// sync-live gets the stamp from its own first kick.
+void NoteRequestedSyncQuery(GridLiveContext& ctx, const TrackerConfig* cfg) {
+    if (cfg != nullptr && ctx.initialSyncKicked) {
+        ctx.lastSyncedJql = cfg->JqlQuery;
+    }
+}
+
+} // namespace
+
 void AppController::SyncWithBackend(const TrackerConfig* configOverride, const ViewsStore* viewsOverride) {
     if (focusedContext().ticketSync_) {
         noteRequestedSyncSite_(focusedContext(), configOverride);
+        NoteRequestedSyncQuery(focusedContext(), configOverride);
         focusedContext().ticketSync_->SyncWithBackend(configOverride, viewsOverride);
     }
 }
@@ -784,6 +798,7 @@ void AppController::SyncWithBackendMode(const TrackerConfig* configOverride, con
                                         smatchet::sync::SyncMode mode) {
     if (focusedContext().ticketSync_) {
         noteRequestedSyncSite_(focusedContext(), configOverride);
+        NoteRequestedSyncQuery(focusedContext(), configOverride);
         focusedContext().ticketSync_->SyncWithBackend(configOverride, viewsOverride, mode);
     }
 }

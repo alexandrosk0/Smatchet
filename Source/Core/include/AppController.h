@@ -1952,6 +1952,9 @@ class AppController : public IAppThreading,
     /// (view edited after the context synced, or a failed first sync) re-kicks instead of
     /// adopting stale rows (review MEDIUM-1/2).
     std::string GetPaneLastSyncedJql(const std::string& paneId) const;
+    /// UI thread. True when the pane is sync-live but its rows answer another query than `jql`: its view's query was
+    /// changed through another pane that shows the same view. False while the pane's first sync is being prepared.
+    bool PaneRanAnotherQuery(const std::string& paneId, const std::string& jql) const;
     /// UI thread. Stamp the pane context as sync-kicked for `jql`. Called by the pane
     /// focus-switch path when it decides to KICK (mismatch/cold) so the next focus switch
     /// onto the same pane sees a matching JQL and adopts without a redundant re-fetch.

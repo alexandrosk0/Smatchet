@@ -22,6 +22,7 @@
 #include "ITrackerBackend.h" // change probe: backend->Reader()
 #include "LocalCacheManager.h"
 #include "PaneSyncKickPolicy.h"
+#include "Sync/PaneQueryPure.h"
 #include "SalientRosterResolve.h"
 #include "TicketSyncService.h"
 #include "TimeNowPure.h"
@@ -446,24 +447,18 @@ void AppController::EnsurePaneLiveSyncStarted(const std::string& paneId, const T
         captured.LastSessionRequestId = it->second->ticketSync_->LastSessionStats().RequestId;
     }
     TrackerConfig cfgCopy = paneCfg;
-    LaunchBackgroundTask([this, paneId, cfgCopy, viewId, captured]() mutable {
+    const bool isFocusedPane = paneId == focusedPaneId_;
+    LaunchBackgroundTask([this, paneId, cfgCopy, viewId, isFocusedPane, captured]() mutable {
         /* PILLAR2_WORKER_ONLY */ // est-latency: 5ms — smatchet_views.json bucket + cached-ticket seed off the UI
                                   // thread
         ViewsStore views = ConfigManager::LoadViewsOrBootstrap(cfgCopy);
-        if (!viewId.empty()) {
-            for (size_t i = 0; i < views.Views.size(); ++i) {
-                if (views.Views[i].Id == viewId) {
-                    views.ActiveViewId = viewId;
-                    // Adopt the pane's OWN view query + field set (review HIGH-1): the caller's
-                    // cfg snapshot carries the FOCUSED view's JqlQuery/SelectedFields, and all
-                    // three fetchers consume cfg.JqlQuery for the actual query (the viewsOverride
-                    // re-point only fixes the field list) — without this the unfocused pane's
-                    // first sync fetched the focused view's result set.
-                    cfgCopy.JqlQuery = views.Views[i].Jql;
-                    cfgCopy.SelectedFields = views.Views[i].Fields;
-                    break;
-                }
-            }
+        // Adopt the pane's OWN view query + field set (review HIGH-1): the caller's cfg snapshot carries the FOCUSED
+        // view's JqlQuery/SelectedFields, and all three fetchers consume cfg.JqlQuery for the actual query (the
+        // viewsOverride re-point only fixes the field list).
+        const std::string ownViewId = smatchet::sync::AdoptPaneViewQuery(views, viewId, isFocusedPane, cfgCopy);
+        if (!viewId.empty() && !ownViewId.empty() && ownViewId != viewId) {
+            LOG_WARN("AppController::EnsurePaneLiveSyncStarted pane='%s': its view '%s' is gone; showing view '%s'",
+                     paneId.c_str(), viewId.c_str(), ownViewId.c_str());
         }
         // Durable cross-restart pane snapshot (multi-grid Slice 5a, plan item 21, Deliverable 1):
         // read this pane's LAST-synced rows from tickets_v2 off the UI thread, namespaced by the
@@ -506,10 +501,11 @@ void AppController::EnsurePaneLiveSyncStarted(const std::string& paneId, const T
                 }
             }
         }
-        mainThreadDispatcher.PostToMainThread([this, paneId, cfgCopy, views, viewId, captured,
-                                               seedTickets = std::move(seedTickets)]() mutable {
-            applyPaneSyncKickOnMainThread_(paneId, std::move(cfgCopy), views, viewId, captured, std::move(seedTickets));
-        });
+        mainThreadDispatcher.PostToMainThread(
+            [this, paneId, cfgCopy, views, ownViewId, captured, seedTickets = std::move(seedTickets)]() mutable {
+                applyPaneSyncKickOnMainThread_(paneId, std::move(cfgCopy), views, ownViewId, captured,
+                                               std::move(seedTickets));
+            });
     });
 }
 
@@ -756,6 +752,17 @@ std::string AppController::GetPaneLastSyncedJql(const std::string& paneId) const
     return (it == gridContexts_.end()) ? std::string() : it->second->lastSyncedJql;
 }
 
+bool AppController::PaneRanAnotherQuery(const std::string& paneId, const std::string& jql) const {
+    const std::map<std::string, std::unique_ptr<GridLiveContext>>::const_iterator it = gridContexts_.find(paneId);
+    if (it == gridContexts_.end() || !it->second->initialSyncKicked || it->second->lastSyncedJql == jql) {
+        return false;
+    }
+    // A first kick that is still being prepared has recorded no query yet; it reads the view itself.
+    TrackerConfig cfg;
+    std::shared_ptr<const ViewsStore> views;
+    return it->second->ticketSync_ && it->second->ticketSync_->LastSessionConfig(cfg, views);
+}
+
 void AppController::RecordPaneSyncKick(const std::string& paneId, const std::string& jql) {
     std::map<std::string, std::unique_ptr<GridLiveContext>>::iterator it = gridContexts_.find(paneId);
     if (it != gridContexts_.end()) {
@@ -924,20 +931,20 @@ void AppController::TickChangeMonitors(const TrackerConfig& cfg) {
         std::uint64_t editMark = 0;
         SnapshotResidentForProbe(ctx, job.UseRoster, job.CachedKeys, job.ResidentUpdated, job.WalkOwned, editMark);
         job.RefusedKeys = ctx.monitorState.RefusedKeys;
-        LaunchBackgroundTask([this, job = std::move(job), polledAt, capturedGeneration, capturedSyncEpoch,
-                              editMark]() mutable {
-            /* PILLAR2_WORKER_ONLY */ // est-latency: one view fetch - off the UI thread
-            MonitorProbeResult result;
-            if (!RunMonitorProbe(job, result)) {
-                return; // soft failure: logged, the anchor is untouched and the next interval retries
-            }
-            mainThreadDispatcher.PostToMainThread([this, paneId = job.PaneId, result = std::move(result), polledAt,
-                                                   capturedGeneration, capturedSyncEpoch, editMark]() mutable {
-                applyChangeProbeOnMainThread_(paneId, std::move(result.Fetched), std::move(result.Verdicts), polledAt,
-                                              capturedGeneration, capturedSyncEpoch, editMark, result.AddNewRows,
-                                              result.Notes, result.ProbedCfg);
+        LaunchBackgroundTask(
+            [this, job = std::move(job), polledAt, capturedGeneration, capturedSyncEpoch, editMark]() mutable {
+                /* PILLAR2_WORKER_ONLY */ // est-latency: one view fetch - off the UI thread
+                MonitorProbeResult result;
+                if (!RunMonitorProbe(job, result)) {
+                    return; // soft failure: logged, the anchor is untouched and the next interval retries
+                }
+                mainThreadDispatcher.PostToMainThread([this, paneId = job.PaneId, result = std::move(result), polledAt,
+                                                       capturedGeneration, capturedSyncEpoch, editMark]() mutable {
+                    applyChangeProbeOnMainThread_(paneId, std::move(result.Fetched), std::move(result.Verdicts),
+                                                  polledAt, capturedGeneration, capturedSyncEpoch, editMark,
+                                                  result.AddNewRows, result.Notes, result.ProbedCfg);
+                });
             });
-        });
     }
 }
 

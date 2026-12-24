@@ -274,6 +274,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         # header-only.
         Core/PaneOwnedTicketIdStore.test.cpp
         Core/PaneOwnedIdsPayloadPure.test.cpp
+        Core/PaneQueryPure.test.cpp
         Core/LocalCacheIdentityRekey.test.cpp
         # ISyncCache dual-impl contract (real LocalCacheManager + FakeSyncCache), incl. the pending-action
         # queue — runs here too so the Linux lane covers the real SQLite half.
@@ -758,6 +759,7 @@ add_executable(SmatchetTests
     # cache-hardening RP-4 — the saved owned id set's payload codec (strict shape, 4 MiB cap). Header-only
     # (Source/Core/include/Sync/PaneOwnedIdsPayloadPure.h).
     Core/PaneOwnedIdsPayloadPure.test.cpp
+    Core/PaneQueryPure.test.cpp
     # issue #1457 — gridContexts_ map-structure race (worker snapshot-find vs UI
     # retire-erase / emplace). Seam-level fixture; header-only, also in SmatchetTsanTests.
     Core/GridContextsMapRace1457.test.cpp

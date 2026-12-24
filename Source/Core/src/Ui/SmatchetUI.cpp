@@ -52,6 +52,7 @@
 #include "SmatchetTicketChangeNotifications.h"
 #include "SmatchetUiSession.h"
 #include "SmatchetWindowExpand.h"
+#include "Sync/PaneQueryPure.h"
 #include "Win32PickFiles.h"
 #if defined(SMATCHET_WITH_MCP)
 #include "SmatchetMcpServerUi.h"
@@ -1937,10 +1938,7 @@ void StartInitialTicketSync(AppController& app, UiDrawSession& d) {
     } else if (d.gridPanesLoaded && !d.gridPanes.empty()) {
         const GridPane& focused = d.focusedPane();
         if (!app.IsPaneSyncLive(focused.id)) {
-            TrackerConfig paneCfg = d.cfg;
-            if (!focused.backendKey.empty()) {
-                paneCfg.TrackerType = focused.backendKey;
-            }
+            const TrackerConfig paneCfg = smatchet::sync::PaneSyncConfig(d.cfg, focused.backendKey);
             app.EnsurePaneLiveSyncStarted(focused.id, paneCfg, focused.viewId);
         }
         d.initialTicketSyncStarted = true;
