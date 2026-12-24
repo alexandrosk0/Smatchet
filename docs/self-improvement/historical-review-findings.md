@@ -11,6 +11,232 @@
 > auto-fixed. User-visible product defects should be elevated to GitHub Issues
 > (ADR-0014); the rest is tech-debt. Newest batch on top.
 
+## Batch 40 — Pass B part 7: tests, fixtures and test support (59 chunks, 2026-12-24) — 2 fixed elsewhere, 232 open
+
+**This is a second look, not a new range. The frontier line in Batch 33 stays as it is.** Pass B reviews the surviving lines of every PR up to #2676 that CodeRabbit did not review, or reviewed only in part, ordered by risk.
+
+Coverage: **93,890 surviving lines from 475 PRs in 59 chunks; 59 returned, 0 missing.** A PR can have more lines in later parts, so no PR is declared clean here. Net: **0 CRITICAL, 6 HIGH, 51 MEDIUM, 177 LOW** (234 findings, 19 `userVisible`). 6 Issues cover the defects at MEDIUM and above that are not already tracked.
+
+**Method.** As in Batch 33, at the same baseline (develop `bd670e901`). Each chunk got one independent review by a top model at high effort, then an adversarial check of every finding, then two skeptics on each CRITICAL and HIGH. Several weak tests were shown to pass against a deliberately broken copy of the code in a scratch folder. No full test suite and no app was run. The code behind each new HIGH and each new Issue was read again before filing. "Use Mine" writing back the old value was found here and, at the same time, by another session, which filed it as #3291. Weak tests stay in this ledger; Issues were filed only for product bugs that the tests hide.
+
+**Headlines.** Three tests expect wrong product output: code blocks in Plane descriptions gain backticks on every save (#3292), lists in Jira table cells are saved as `<br>` text (#3293), and an unchanged parent counts as a change in a bulk import (#3295). "Use Mine" on a conflict writes the value from before the edit (#3291), and an older save can put back a previous value (#3294). The largest group on the test side: many UI tests draw and check their own copy of a widget, so removing the real one does not fail them. The guard for unlisted tests accepts a test that is only named in a comment.
+
+**Already known, confirmed again and not counted:** Plan Docs scans a folder that no longer exists (#3260); a false warning about unknown local models (#3136); a one-line result is cut inside a letter (#3058); a pasted Jira Server address loses its path (#2972); a script can catch its own timeout (#3041); ledger rows of earlier batches, whose text or fix already names the test; long GitHub descriptions are cut (#2955); prompts for a local or DeepSeek provider go to OpenAI (#3082); redaction hides the reason of a provider error (#3138); the DeepSeek address is not checked in Preferences (#3137); the activity feed leaves out today (#2940).
+
+### Actionable set — CRITICAL, HIGH and MEDIUM (57)
+
+Shortened. The full text of all 234 is in [`historical-review-findings-2026-08-16.jsonl`](historical-review-findings-2026-08-16.jsonl) (`batch: batch-40`).
+
+**HIGH (6)**
+
+- **F1 · #854 (7d7b2f01) · `Source/Core/src/Sync/OfflineQueueService.cpp:1187`** · **userVisible** — For a queued payload whose value is an object or array (priority, select, status, user, labels), TryDescribeQueuedFieldValue(..., stringifyStructured=false, ...) returns false, so the scalar conflict context keeps mine = row.OriginalValue, the value from BEFORE the user's edit. **Fix:** Store the new display value with the queued edit and use it as 'mine'. At least, keep the queued payload unchanged on Use Mine when the queued value is structured (as Force Mine does) and do not … *open (Issue #3291)*
+- **F2 · #1057 (d82b2b9f) · `tests/CMakeLists.txt:2578`** — The unlisted-test guard does string(FIND) over the raw text of tests/CMakeLists.txt, so a path mentioned only in a '#' comment or only in the ADR-0020 purity list (lines 2599-2634, which compiles nothing) counts as listed. **Fix:** Strip '#' comments and cut the _smatchet_pure_sync_test_files block out of the text before the string(FIND), or match whole entries inside add_executable/target_sources only. *open*
+- **F3 · #639 (41f61261) · `tests/Core/MarkdownConvert.test.cpp:138`** · **userVisible** — The golden for <pre><code> pins a product bug. HtmlOpenInlineMark emits a backtick for <code> even inside <pre>, so literal backticks land inside the fence. Product: Source/Core/src/AdfToMarkdown.cpp:1095 (HtmlOpenPre) and AppendHtmlInlineMark/HtmlOpenInlineMark just below it. **Fix:** Suppress the <code> mark while a 'pre' frame is on the stack (open and close), avoid the extra trailing newline, change this golden to '\n```\nx=1\n```\n\n', and add an HTML -> Markdown -> HTML … *open (Issue #3292)*
+- **F4 · #1639 (932f0dbf) · `tests/Core/MarkdownConvertAdf.test.cpp:393`** · **userVisible** — The B5 goldens (lines 393, 402, 415) pin '<br>' as the in-cell block separator, but no first-party reader of that Markdown understands it: the md4c flags include MD_FLAG_NOHTML and MarkdownToAdf has no <br> handling. **Fix:** Convert an in-cell '<br>' back in MarkdownToAdf (hardBreak or separate paragraphs) and in the preview renderer, or report the flattened blocks in `dropped` so the save needs an acknowledgement. *open (Issue #3293)*
+- **F5 · #2296 (17db0fe2) · `tests/bats/workflow_event_payload.bats:250`** — The payload-reader check applies the YAML comment stripper to every line, including `run: |` block-scalar content, where `#` is not a YAML comment. A real `${{ github.event.pull_request.title }}` expansion after a `#` is dropped and the workflow is classed as not a payload reader. **Fix:** Also count a line as a read when the payload expression sits inside `${{ ... }}`, even after a `#`, or strip comments only outside block scalars. Add a selftest. *open*
+- **F6 · #2296 (17db0fe2) · `tests/bats/workflow_event_payload.bats:267`** — The closed-only exemption `set(eff) <= {"closed"}` is true for an empty set, and the bare-`types:` reader (lines 230-236) leaves types=[] when the value is a flow list on the following line(s). A payload-reading workflow without `edited` is then reported `exempt closed-only`, and the gate passes. **Fix:** Exempt only when eff is non-empty and all `closed`; in triggers(), raise ParseError for a child line of a bare `types:` that is not a `- item` entry, and when no items were read. *open*
+
+**MEDIUM (51)**
+
+- **F7 · #2565 (13bee612) · `Source/Core/src/AppController_CatalogAndFieldEdit.cpp:681`** · **userVisible** — ApplySavedRowToPane_ puts the row captured by an older save over a newer in-memory edit of the same ticket (`*it = ticket`). Both edits are patched into the roster at once by PatchActiveTicketInPlace_; the first save's worker then puts the first edit back. **Fix:** Keep a per-ticket (pane + id) save sequence, taken in UpdateTicketInContext_ and compared under activeTicketsMutex_ in ApplySavedRowToPane_: when a newer save of that ticket is queued, do not replace … *open (Issue #3294)*
+- **F8 · #1228 (cbd40e61) · `Source/Plugins/Mcp/McpJsonRpcPure.cpp:225`** · **userVisible** — IsAllowedMcpOrigin accepts the literal Origin "null", which any web page can produce from a sandboxed iframe. The Host/Origin gate in McpPlugin::Authorize is meant to refuse browser pages independently of the token, and it does not for this value. **Fix:** Return false for "null" in IsAllowedMcpOrigin, correct the comment at McpJsonRpcPure.h:67-68, and flip the assertions at McpHostOrigin.test.cpp:60-61 and the ResolveSseCorsOrigin("null", true) one. *open*
+- **F9 · #2122 (32feeaff) · `tests/CMakeLists.txt:1293`** — FileIoScopedFileLock.test.cpp is registered only in SmatchetTests, which CI builds only on Windows. The two cases that prove exclusion and release, and the Held() check, are under #if !defined(_WIN32), so no CI lane compiles or runs them. The Windows lanes assert only that the .lock sidecar exists. **Fix:** Add Core/FileIoScopedFileLock.test.cpp to the SmatchetTsanTests sources (FileIo.cpp is already linked there), enable the blocking and release cases on Windows too (LockFileEx contends between two … *open*
+- **F10 · #1570 (a2684cb3) · `tests/Core/AiAssistantStreamHandoff.test.cpp:194`** — The comment says an accepted turn means the worker runs and the Submit/Cancel race is real. It does not: Cancel() follows Submit() at once and flips the tokens of queued turns too, so when it wins the wake-up of the worker, WorkerLoop takes its pre-cancel branch (state_ = Cancelled **Fix:** Wait until the stub has emitted its first delta before Cancel(), then assert a '[cancelled]' history row and inFlight == false. *open*
+- **F11 · #168 (339eb241) · `tests/Core/AiContextBuilder.test.cpp:72`** — The case is named 'preserves sort order' and marked high-risk, but it uses IdentitySort, as does every other case that reaches BuildSelectionBody. A row index and a ticket index are then the same number, so the sort mapping is not tested at all. **Fix:** Use a permuted sortedIdx (for example reversed), select a few rows, and compare the body with the exact expected lines in order. *open*
+- **F12 · #176 (2ef403e4) · `tests/Core/AiSseParser.test.cpp:264`** — The 4 MiB cap test passes with the cap removed. It feeds 5 MiB of 'X' with no line break or 'data:' prefix, so an uncapped parser sees the late frame as one unknown-field line and emits nothing, just like the capped parser. No other test or fuzz assertion checks the cap. **Fix:** Feed 'data: ' before the 5 MiB of filler, then keep CHECK(c.events.empty()) after the late frame. An uncapped parser then emits one event and the check fails. *open*
+- **F13 · #2572 (cd7d1310) · `tests/Core/AppControllerPaneOwnedPersist.posix.test.cpp:843`** — The check 'the session-only restore did not settle for the file' cannot fail for the reason it names. The test never opens a cache, so EnsurePaneOwnedIdsRestored_ returns at `if (!cache)` whether or not its SessionOnly guards exist. **Fix:** Seed a saved set in a file, open it with OpenLocalCacheFileForTest, set SessionOnly, call RestorePaneOwnedIdsForTest, set Ready, then check that stale delete is still held and that a second restore … *open*
+- **F14 · #2108 (cc7b395f) · `tests/Core/AsyncLoadGatePure.test.cpp:241`** — The two failed-read cases (lines 229 and 241) claim to pin the regression where a failed read is reported against, and parks, the live selection. They only feed local string constants to ResultIsCurrent and ShouldKickLoad, which #2108 did not change. **Fix:** Put the failed-read disposition in AsyncLoadGatePure.h as a pure function (attempted key, current key -> show error / key to park), call it from PollLoadResult and test it. *open*
+- **F15 · #1186 (14c9c58e) · `tests/Core/BulkImportAbandonNonBlocking.test.cpp:114`** — The non-blocking assertion cannot see a helper that cancels first and then waits for the workers on the calling thread. The fake workers poll the token every 2 ms (line 79), so that wait costs a few ms, under the 250 ms budget, and wait() leaves the futures valid, so the graveyard size check passes … **Fix:** Make the workers ignore the token: block on a release flag the test sets after the abandon call returns, bounded by a multi-second deadline so a waiting helper turns the test red instead of hanging … *open*
+- **F16 · #680 (b8de96dc) · `tests/Core/ConfigManager.test.cpp:539`** — The case is named 'preserves every persisted field' and the header calls it the real safety net, but 19 fields in the registration tables are never set in MakeNonDefaultConfig, and neither are ShowLuaAutomationWindow, QuickCommentTemplates and AnnotateCommentTemplates. **Fix:** Set and check the missing fields, and add a completeness guard: every scalar key saved from the non-default config must differ from the default save and must survive Load, except for an explicit … *open*
+- **F17 · #289 (39b24516) · `tests/Core/ConfigMigration.test.cpp:318`** — The DeepSeek plaintext-to-_enc migration test cannot detect a missing migration. Its name and comments (lines 303-315) say Load() re-encrypts ai_deepseek_api_key to ai_deepseek_api_key_enc and erases the plaintext field, but it only checks that a second Load() returns the same key. **Fix:** After the first Load(), read the file (LoadMergedConfigJson or the raw bytes) and check that ai_deepseek_api_key is absent, ai_deepseek_api_key_enc is present and non-empty, and the plaintext value … *open*
+- **F18 · #2087 (08327385) · `tests/Core/ConfigSaveConcurrency.test.cpp:539`** — The case 'enqueue-time repair survives an owner that unregisters before the queue drains' never calls EnqueueTrackerConfig. It calls ApplyTrackerConfigRepairs directly ('what enqueue does to the snapshot') and then checks its own local copy, so it cannot detect the enqueue path losing its repair. **Fix:** Drive the production path: start the worker, hold the write back with DataSyncFaultScope and FastRetryScope, register the hook, EnqueueTrackerConfig(cleared), wait for the failure notice, unregister, … *open*
+- **F19 · #2539 (4569545b) · `tests/Core/EditMetaCacheService.test.cpp:975`** — The case 'a failing Refresh keeps the loaded entry of the issue' passes when the entry is lost: its answer is representative, so the scope entry answers line 975, and the retry backoff of the failed fetch explains the missing refetch on lines 976-977. **Fix:** Give ABC-1 the kReadOnly answer so no scope entry exists, then CHECK_FALSE(CanEditFieldForIssue("ABC-1", "summary")) after the failed Refresh. *open*
+- **F20 · #103 (fdac8ffd) · `tests/Core/IssueDraft.test.cpp:411`** · **userVisible** — The fixture stores the cached parent as the bare key "PROJ-100", but the Jira mapper stores "PROJ-100 - <summary>" (NormalizeParentRefObject; pinned at JiraIssueMappingPure.test.cpp:843). **Fix:** Normalise the cell with ParentHierarchyPure::ParentKeyFromFieldValue in ApplyKeyValueToDraft, compare against ParentKeyOf(existing) in ComputeFieldChanges and PruneUnchangedFields, and use `PROJ-100 … *open (Issue #3295)*
+- **F21 · #2566 (1728eee0) · `tests/Core/LocalCacheManagerOpenOptions.test.cpp:207`** · **userVisible** — The product defect is real and already recorded as Issue #2993. The auto-commit queue writers (EnqueuePendingCreate, UpdatePendingCreate, DeletePendingCreate, EnqueuePendingFieldEdit, LoggedQueueOp) and UpsertLookup catch, log and rethrow or return without calling NoteIfCorruption_. **Fix:** Fix under #2993: call NoteIfCorruption_ in the auto-commit write catches, including LoggedQueueOp and UpsertLookup. *open*
+- **F22 · #1226 (8ccc2bda) · `tests/Core/OfflineQueueDraftAuditRedaction.test.cpp:21`** — All three cases run AuditDraftFromPayload, a copy of the product helper written in the test, and never call OfflineQueueService::QueueCreateOffline or read the audit file. The copy already differs from the product (3-argument json::parse against ParseBounded). **Fix:** Queue a draft with token / api_key / password fields through OfflineQueueService on FakeOfflineQueueDeps, call BackendAuditTrail::WaitForPendingWrites, then check data.draft.fields of the … *open*
+- **F23 · #1518 (34558d1a) · `tests/Core/P4AnnotateE2E.test.cpp:106`** — The case pins a timeout contract that production does not have. It asserts that a timed-out p4 run makes the runner callback return false, and the comment at lines 92-95 says timeout and spawn failure both collapse to P4RunCommand's `return false` shape. **Fix:** In FakeP4Runner return true with outExit=124 and the scripted stderr for a timeout, and false only for spawn failure. *open*
+- **F24 · #1578 (176e59f3) · `tests/Core/ScenarioScreenshotPath.test.cpp:33`** — The rejection cases do not test confinement in the doctest rig. No user-data directory is set (test_main sets none; TestEnvGuard and ConfigManager tests reset it to ""), so ConfinePathUnderSubdir returns 'no base directory configured for confinement' before it looks at the candidate. **Fix:** Construct smatchet_tests::TestEnvGuard in both cases, assert the specific reason ('absolute paths are not allowed', 'path traversal'), and REQUIRE(ok) for 'shot.png' with resolved under … *open*
+- **F25 · #2147 (fb0cdefa) · `tests/Core/SyncEmptyFullSyncGuard.test.cpp:228`** — The case 'a non-empty sync clears the empty streak and its stamp' cannot fail on what it claims. All syncs run within milliseconds, so the 60 s elapsed floor alone refuses the wipe at the end, whether or not the recovered sync reset the counter or the stamp. No other test pins the reset. **Fix:** Add a controllable streak clock (injected now-function or a test seam), move it past 60 s between the first empties and the recovery, then assert that the first empty sync after the recovery keeps … *open*
+- **F26 · #2024 (964a05d8) · `tests/Core/TicketSyncService.test.cpp:165`** — The only test that a full sync keeps a sibling pane's rows drives ApplyIssueFetchPack, which has no production caller (its header calls it a TEST-ONLY SEAM). Production deletes stale rows through SeedStaleDeletionForSession on the streaming path, and no test there sets RetainedByOtherContextsImpl. **Fix:** Add the streaming twin: seed ABC-1, SIB-1 and GONE-1, set RetainedByOtherContextsImpl to SIB-1, script a full fetch returning ABC-1, run SyncWithBackend and tick until idle, then check SIB-1 is still … *open*
+- **F27 · #939 (e5732c8e) · `tests/Core/TrackerCatalogBuild.test.cpp:333`** · **userVisible** — Both Jira component paging loops ask for startAt = page * 100 instead of advancing by the rows the page returned. If the server returns fewer than 100 rows with isLast=false, the rows in between are skipped, and the result still counts as complete. **Fix:** In both loops keep a running startAt and add valuesIt->size() after each page. In the test, serve 40002 only for startAt=1 and an empty isLast page beyond the end, and assert the second startAt. *open (Issue #3296)*
+- **F28 · #143 (ba1302ec) · `tests/Lua/LuaSandbox.test.cpp:64`** — "dynamic code-load globals are absent" checks only `require` and `package`. Its comment says it will assert that dofile/loadfile are present and then expect them to fail; it does neither, and LuaHostFixture.h:4 wrongly says the state has no dofile/loadfile. **Fix:** Covered by PR #2925. When it lands, also correct the stale comment in this case and the header line in LuaHostFixture.h:4. *open*
+- **F29 · #2408 (96f0858b) · `tests/agent-eval/code-review/cr-reads-as-empty-user-catalog.json:15`** — The packet says 'Review this diff ... The last hunk is unchanged context' but holds no diff, and the claude-print adapter sends delegationPacket as the whole prompt. The case's diff and files fields are never sent, and the runner does not check out repoRef. **Fix:** Have the claude-print adapter append the case's diff field in a fence after the packet, and add a bats check that the prompt the exe receives contains the case's diff. *open*
+- **F30 · #2096 (5d2502ed) · `tests/bats/bucket_lane_launch_smoke.bats:343`** — The mid-test assertion `! grep -q "$(printf '\tfail\t')" "$SMATCHET_GOLDEN_REPORT_FILE"` cannot fail the test: bash errexit and the ERR trap ignore a `!` pipeline, and a while loop follows it. 'No row may claim the generic pixel-regression verdict on this run' is therefore not enforced. **Fix:** Done on develop for line 343: `run ! grep -q ...` plus `bats_require_minimum_version 1.5.0`. Line 368 still has the bare form; give it the same treatment so it does not depend on being last. *fixed (`c104f0263`)*
+- **F31 · #1252 (1e14ea7e) · `tests/bats/delta_gate_base_ref_fetch.bats:88`** — The 'delta-gated workflows checkout with fetch-depth: 0' test cannot detect the removal of the key. Its unanchored whole-file grep also matches the comments that say 'fetch-depth:0' in all four listed workflows, and in the multi-job build-and-test.yml any one job's key would satisfy it for the … **Fix:** Anchor to a YAML key ('^[[:space:]]*fetch-depth:[[:space:]]*0([[:space:]]|$)'), check it inside each job that consumes a three-dot diff, and add a negative fixture that holds only the comment. *open*
+- **F32 · #2442 (be17aec8) · `tests/bats/detect_changes.bats:253`** — The check meant to pin 'a run that reports no test case must fail' greps the whole sanitizer-nightly job body for the fixed string 'test cases: +[1-9]'. **Fix:** Grep for the gate's own form, `if ! grep -qE '^\[doctest\] test cases: +[1-9]'`, and check that exit 1 follows it, or limit the search to the 'Run the instrumented doctest rig' step. *open*
+- **F33 · #1698 (e87c5b78) · `tests/bats/mutation_smoke.bats:88`** — The honesty-check case cannot fail when the honesty gate is broken. Its corpus holds only the mislabelled equivalent mutant, so nothing is scorable and --gate exits 1 through the zero-scorable rule added by #1801, whatever happens to the equiv_bad checks. **Fix:** Add a scorable killed mutant to this corpus (search "return 2;" replace "return 9;" expect killed) and assert the FAIL line about the equivalent-ruled mutant as well as status 1. *open*
+- **F34 · #1689 (98df2d0f) · `tests/bats/p4_mirror_bootstrap.bats:107`** — The 'p4 missing from PATH' case only deletes the stub and leaves the machine's normal PATH behind it. On any machine with a real p4 client installed the script finds that client, so the case does not test a missing p4 and runs the provisioning script for real, with the live defaults setup() exports … **Fix:** Run this case with a constrained PATH (stub dir plus a directory of symlinks to the needed tools, without p4), as the '--host-only with packages missing' case does, and export a dummy P4PORT such as … *open*
+- **F35 · #1486 (31df4eb0) · `tests/live/linear_live_smoke.cpp:159`** — The smoke's config isolation does nothing. It sets SMATCHET_USER_DATA with setenv, but only the standalone host reads that variable. The smoke links only the core archive and never calls ConfigManager::SetUserDataDirectory, so ConfigManager::Save(cfg) at line 168 writes smatchet_config.json in the … **Fix:** Fail when mkdtemp returns null, call ConfigManager::SetUserDataDirectory(dir) before the first Save, and remove the directory at the end. Save already invalidates the config cache. *open*
+- **F36 · #107 (f04519e9) · `tests/support/FakeTrackerClient.h:266`** — FetchIssuesForKeys increments a plain size_t and copy-assigns fetchIssuesForKeysLastKeys_ outside the mutex that guards only the per-key map, although the fake's own comment says app paths call it concurrently. **Fix:** Move the counter and last-keys assignment into the fetchIssuesForKeysByKeyMutex_ block; take the same lock in FetchIssuesForKeysCallCount(), FetchIssuesForKeysLastKeys() (return by value) and … *open*
+- **F37 · #452 (27419f5b) · `tests/ui/ai_assistant_preferences_enter_send.test.cpp:61`** — The replica's fields use ImGuiInputTextFlags_EnterReturnsTrue and arm an autosave dirty flag on Enter. The shipped Assistant fields do neither: they are plain InputTextWithHint / SmatchetSecretInputText calls that copy every edit into assistantPrefsWorking and never call MarkPrefsDirty **Fix:** Drive the real Preferences Assistant page (as the AssistantCloseGuard variants in ai_prefs_autosave_flow.test.cpp do): type in the real field, check assistantPrefsWorking changed and cfg did not. *open*
+- **F38 · #452 (27419f5b) · `tests/ui/ai_assistant_preferences_save_discard.test.cpp:55`** — The file states that a Save / Discard button pair was never shipped on the Assistant tab and tests local Drain() and Discard() functions instead. The tab does have both buttons (RenderAssistantSaveDiscard -> CommitAssistantWorkingToConfig / DiscardAssistantWorking) and no autosave for these fields. **Fix:** Replace the replica with a test that stages an edit on the real Assistant page, clicks the tab's Discard and Save buttons, and checks assistantPrefsWorking, cfg and the reseeded field. *open*
+- **F39 · #2433 (a109513f) · `tests/ui/ai_chat_panel.test.cpp:660`** — RestoredOpen_LeavesKeyboardAlone only checks that the message box is not the ActiveId. It never gives the keyboard to another window first and never looks at the nav window, so it cannot see that the reappearing panel takes window focus. **Fix:** Call FocusGridWindow(ctx) before reopening and check that KeyboardRootWindow() is still the grid after the 12 frames. *open*
+- **F40 · #1181 (5ba0c5af) · `tests/ui/annotate_before_cl_cue.test.cpp:91`** — The visible-cue test for the Annotate day-to-changelist resolve (#761) runs no production code. It sets a flag on its own replica, draws its own button while the flag is set, and checks that button. It cannot detect a change in AnnotateAnalysisUi_Window.cpp, and its line pins to that file are stale. **Fix:** Move the arm, poll and cue logic into a helper that production and the test both call, or add a SMATCHET_BUILD_UI_TESTS seam that installs a blocking P4RunOverride and drives the real Annotate … *open*
+- **F41 · #1384 (d0c80161) · `tests/ui/attachment_thumbnail_loading_cue.test.cpp:86`** — The bucket-E 'visible-cue gate' draws and asserts on its own copy of the cue (SubmitThumbnailLoadingCue, lines 65-80) and a proxy button. The production cue in drawAttachmentPreviewWindow is never drawn, so its removal or a wrong predicate is not detected. **Fix:** Extract the cue into a small production function with a snapshot or findable id and call it from both places, or seed the gauge while the real Attachment Preview window is open (the setup in … *open*
+- **F42 · #1364 (addedce1) · `tests/ui/callstack_tooltip_hover.test.cpp:194`** — Variant 4 (CallstackTooltipHover_Production_ContentIdentity) is documented as driving the real production render path and as failing when the BeginGroup/EndGroup wrap is removed from RenderClippedFieldText, but it never calls that function. **Fix:** In variant 4's GuiFunc call the real RenderClippedFieldText(value, 0.0f, true, false, nullptr, false, &fieldId) with fieldId "CSF_TEST_HOVER" and read the group rect from GetItemRectMin/Max after it. *open*
+- **F43 · #1006 (84f2aa22) · `tests/ui/data_dependent_windows_smoke.test.cpp:1477`** — NewIssueDraftRow_RendersActiveBranchOnFixtureData never draws the draft row in the live grid. The driver isolates the profile without --seed, so the first-run default ReadOnlyMode=true holds and drawActiveProjectGridNewIssue skips RenderNewIssueDraftRow. **Fix:** Use BucketE::UiTestWriteScope (tests/ui/_helpers/UiTestWriteScope.h), make sure the tracker banner is not Error, and assert ItemExists("**/newissue_draft_id/Create") as OpenRowInGrid in … *open*
+- **F44 · #452 (27419f5b) · `tests/ui/description_tooltip_markdown_render.test.cpp:103`** — The wrap-width test checks only its own replica. DrawDescriptionTooltipReplica computes GetFontSize()*48 and stores it, and the test compares the stored value with the same expression. **Fix:** Hover an item that calls SmatchetFieldRender::RenderMarkdownTooltip with a long paragraph and assert the tooltip content width is near 48 ems and spans several lines. *open*
+- **F45 · #2552 (aedb2d51) · `tests/ui/field_viewer_modal.test.cpp:1141`** · **userVisible** — The product defect is real and already open as Issue #3003: CommitLongTextEdit erases the kept draft at Save, before the send result is known, and the long-text open path never reads CellWriteFeedback::RejectedValue. **Fix:** Fix with #3003: settle the draft from the edit result (erase on SavedOnline or QueuedOffline, only if it still holds the sent text *open*
+- **F46 · #2639 (770d14e4) · `tests/ui/grid_facet_chips.test.cpp:84`** — At the baseline, no CI lane and no driver script runs the GridFacetChips bucket-E group with its fixture, so all seven cases return early from PrepareChips and count as passed. **Fix:** Already done on develop: test-ui-grid-search-apply.sh now filters 'GridSearch,GridFacetChips' and is in the blocking driver loop. Nothing further is needed for this group. *fixed (#2861)*
+- **F47 · #962 (472c2de3) · `tests/ui/grid_pane_windows.test.cpp:261`** — The 'survivor keeps its own saved view' check cannot fail. Pane 2 is opened with the plain '+' button, and ApplyPaneAddAndCloseRequestsCore copies the source's view (dup.viewId = src->viewId, SmatchetGridPaneWindows_detail.cpp:167). **Fix:** Put pane 2 on a second saved view before the close (view.create plus paneAddRequest.targetViewId, as grid_header_drag.test.cpp:674-692 does), assert the two viewIds differ and pane 2's view is the … *open*
+- **F48 · #1179 (4be10390) · `tests/ui/help_marker_keyboard_focus.test.cpp:119`** — KeyboardFocus_RealMarker_ShowsTooltip, the #1128 regression gate, places focus with ctx->NavMoveTo, which teleports with ImGui::SetNavID. It sends no Tab or arrow key and ignores ImGuiItemFlags_NoNav, so it cannot detect a marker that keyboard navigation skips. **Fix:** After focusing the Anchor, press ImGuiKey_Tab in a bounded loop (NavEnableKeyboard on) and check that NavId reaches markerId; do not use NavMoveTo here. *open*
+- **F49 · #1453 (809b3053) · `tests/ui/linear_deterministic_backend.test.cpp:64`** — Both Linear fixture tests return early as passes when SMATCHET_TEST_LINEAR_BACKEND_FIXTURE is not set, and no CI lane sets it. The bucket-E --all lane has no fixture, the fixture job runs only Jira, grid and offline-first drivers, and test-ui-linear-deterministic-backend.sh is reached only through … **Fix:** Run test-ui-linear-deterministic-backend.sh in the bucket-e-jira-fixture-mesa-gl job, in its own step without SMATCHET_TEST_JIRA_BACKEND_FIXTURE, or unset that variable inside the driver. *open*
+- **F50 · #2127 (3eadc84d) · `tests/ui/mcp_prefs_commit_gate.test.cpp:150`** — CommitGate_OneSyncPerBurst tests a copy of the commit block, not DrawMcpSectionBody, and the copy has already drifted. Production now also gates McpAllowRemote on tokenCommittable ('the bind and its token change together'); the replica and its comment say checkboxes stay ungated. **Fix:** Move the dirty diff and assignment into a pure helper (for example in SmatchetPreferencesUi_detail.h next to McpPrefsFieldsDiffer), call it from both DrawMcpSectionBody and this test, and cover the … *open*
+- **F51 · #1551 (d6e39900) · `tests/ui/notification_center.test.cpp:92`** — The case clicks "Clear all" once and then checks that the history ring is empty. Since #1833 that click only arms the action; ClearHistory() runs only from "Confirm clear all", which the case never clicks, so the check can never pass where the case runs. **Fix:** After "Clear all", check the history is still there, click "Confirm clear all", then check it is empty (as tests/ui/left_view_history.test.cpp:124-127 does). *open*
+- **F52 · #1265 (9fd92514) · `tests/ui/spawn_warmup_deterministic_gate.test.cpp:38`** — DeferredQueue_RejectsStartFrame checks a helper defined in the test file (UiTestQueueMayStart, frame >= 1) and never the product gate in UiTestScenario::OnFrame, so it cannot fail when that gate regresses. **Fix:** Move the queue-start decision (frame index, display size, settled count) into a pure header used by OnFrame, and test that function, including that frame 1 alone does not start the queue. *open*
+- **F53 · #1181 (5ba0c5af) · `tests/ui/toolbar_append_cache_cue.test.cpp:72`** — ToolbarAppendCue_VisibleWhileLoading tests only its own replica: the test sets a local flag and draws a local Button with a hard-coded id, then checks that the button it drew is there. No product code runs. The comment above it says an id drift in the product widget breaks this test **Fix:** Move the cue drawing into a small product function that takes the in-flight flag, call it from RenderBar and the test, and assert on the drawn item. That covers the cue only *open*
+- **F54 · #1941 (c7fb2236) · `tests/ui/tracker_first_run_setup.test.cpp:118`** — TrackerTabBodyRan() returns g_ui.preferencesCategory == Tracker, which is the default value of a selection field, not a sign that the body was drawn. The old preferencesActiveTab was assigned while the tab body was drawn; preferencesCategory is only written by nav clicks, search and links. **Fix:** Observe something the body writes: clear g_ui.prefsTrackerTabWasOpen and wait for it to be set again in each branch, and arm the Preferences frame from the explainer test's GuiFunc … *open*
+- **F55 · #2286 (b4e71bec) · `tests/ui/tracker_first_run_setup.test.cpp:328`** — The regression test for the EndDisabled() abort (#2283) cannot detect it in any build that runs it. It relies on 'a regression trips the in-frame IM_ASSERT', but all ui-test presets are RelWithDebInfo, whose CMake default flags define NDEBUG, and SmatchetImConfig.h does not define IM_ASSERT, so it … **Fix:** In SmatchetImConfig.h under SMATCHET_BUILD_UI_TESTS, define IM_ASSERT as an expression that stays active under NDEBUG (log through ImGuiTestEngine_AssertLog, then break or abort). *open*
+- **F56 · #1850 (11fe1746) · `tests/ui/user_info_window.test.cpp:279`** — NarrowLayoutRendersWithoutAssert never executes the narrow layout. The narrow flag is read only in drawVcsRow and drawActivityRow (SmatchetUserInfoUi_Sections.cpp lines 108 and 203). **Fix:** Seed at least one VCS row through a test seam, assert the content width is below kNarrowLayoutWidthPx after the resize, and assert on the stacked row (its label or height). *open*
+- **F57 · #77 (c104ddd7) · `tests/ui/views_columns_reorder.test.cpp:68`** — The test claims to cover the Views Columns-tab call site (header: 'we are testing the *call site*, not the helpers'), but it draws its own copy of the loop (DrawColumnsTabBody) and never runs SmatchetUI's Columns tab. **Fix:** Drive the live Views dashboard Columns tab and assert g_ui.viewDraft.Columns after the drag, or extract the row loop into one function that production and the test both call. *open*
+
+### LOW (177), indexed by file
+
+10 are `userVisible`, marked UV; they stay in this ledger and were not filed as Issues.
+
+- `Source/Core/src/CallstackParser.cpp` — #106:410 (F58, UV)
+- `Source/Core/src/Config/ConfigManager_Load.cpp` — #2624:871 (F59, UV)
+- `tests/CMakeLists.txt` — #1876:65 (F60), #1481:214 (F61), #1057:2571 (F62)
+- `tests/Commands/TicketCreateOffUiThread.posix.test.cpp` — #2583:533 (F63)
+- `tests/Core/AboutLocalization.test.cpp` — #1950:101 (F64, UV)
+- `tests/Core/AgentsMdLoader.test.cpp` — #168:87 (F65), #168:251 (F66), #168:302 (F67), #181:325 (F68)
+- `tests/Core/AiChatTimestamp.test.cpp` — #334:105 (F69)
+- `tests/Core/AiClientCancel.test.cpp` — #1513:145 (F70)
+- `tests/Core/AiClientErrorRedact.test.cpp` — #1513:92 (F71, UV)
+- `tests/Core/AiContextBuilder.test.cpp` — #168:116 (F72), #168:172 (F73)
+- `tests/Core/AiEndpointSanitize.test.cpp` — #1229:160 (F74)
+- `tests/Core/AiErrorRedact.test.cpp` — #176:69 (F75), #1232:205 (F76)
+- `tests/Core/AiModelSignature.test.cpp` — #289:48 (F77)
+- `tests/Core/AppControllerStartupCacheOpen.posix.test.cpp` — #2547:123 (F78)
+- `tests/Core/AttachmentDiskCache.test.cpp` — #2546:357 (F79)
+- `tests/Core/BackendAuditTrail.test.cpp` — #2628:247 (F80)
+- `tests/Core/CallstackParser.test.cpp` — #112:92 (F81, UV), #165:409 (F82)
+- `tests/Core/CodeColorViewLang.test.cpp` — #348:144 (F83)
+- `tests/Core/ConfigManager.test.cpp` — #134:74 (F84), #134:132 (F85), #1952:354 (F86)
+- `tests/Core/ConfigManagerPanes.test.cpp` — #962:106 (F87), #962:134 (F88, UV), #962:170 (F89)
+- `tests/Core/ConfigMigration.test.cpp` — #134:146 (F90), #1293:516 (F91)
+- `tests/Core/ConfigSecretPersist.test.cpp` — #1786:41 (F92)
+- `tests/Core/ConfigStringSanitize.test.cpp` — #1284:76 (F93)
+- `tests/Core/ConnectivityMonitorService.test.cpp` — #1472:100 (F94)
+- `tests/Core/EditMetaCacheConcurrent.test.cpp` — #2539:149 (F95)
+- `tests/Core/EditMetaCacheService.test.cpp` — #2539:674 (F96)
+- `tests/Core/FieldEditPipelineService.test.cpp` — #1469:184 (F97)
+- `tests/Core/FileIoScopedFileLock.test.cpp` — #2122:136 (F98)
+- `tests/Core/FlakySelfTest.test.cpp` — #923:64 (F99)
+- `tests/Core/GitHubClientHttp.test.cpp` — #1852:186 (F100)
+- `tests/Core/GridColumnOrderPure.test.cpp` — #2250:148 (F101)
+- `tests/Core/GridPaneRequests.test.cpp` — #2034:321 (F102)
+- `tests/Core/GridPastePure.test.cpp` — #2525:301 (F103, UV)
+- `tests/Core/GridSearchBoxPure.test.cpp` — #2618:95 (F104)
+- `tests/Core/ImGuiHotkey.test.cpp` — #1207:141 (F105), #1293:437 (F106)
+- `tests/Core/IssueCreatePipelineIntegration.test.cpp` — #1023:529 (F107)
+- `tests/Core/IssueDraft.test.cpp` — #103:122 (F108)
+- `tests/Core/IssueTransitionsCacheService.test.cpp` — #2536:705 (F109)
+- `tests/Core/JqlChangedSincePure.test.cpp` — #1470:45 (F110)
+- `tests/Core/JqlSuggestEnginePure.test.cpp` — #2140:260 (F111)
+- `tests/Core/KeyedLookupCache.test.cpp` — #2536:601 (F112)
+- `tests/Core/LinearMutationPure.test.cpp` — #1486:102 (F113)
+- `tests/Core/LocalCacheLocationMigration.test.cpp` — #2547:359 (F114)
+- `tests/Core/LocalCacheManagerContention.test.cpp` — #1870:15 (F115)
+- `tests/Core/LocalCacheManagerCorruption.test.cpp` — #1327:73 (F116)
+- `tests/Core/LocalCacheRetention.test.cpp` — #2565:172 (F117), #2565:248 (F118)
+- `tests/Core/LocalCacheStatusPure.test.cpp` — #2547:77 (F119)
+- `tests/Core/LocalCacheTicketsV2Migration.test.cpp` — #959:190 (F120)
+- `tests/Core/LoggerFileSinkRedaction.test.cpp` — #1230:60 (F121)
+- `tests/Core/MainThreadDispatcherConcurrent.test.cpp` — #1567:140 (F122)
+- `tests/Core/MarkdownConvert.test.cpp` — #639:125 (F123, UV)
+- `tests/Core/MarkdownConvertAdf.test.cpp` — #318:136 (F124)
+- `tests/Core/MarkdownLanguageDefinition.test.cpp` — #311:178 (F125)
+- `tests/Core/MarkdownPreviewLangTag.test.cpp` — #81:8 (F126)
+- `tests/Core/NavigationHistory.test.cpp` — #1840:94 (F127)
+- `tests/Core/OfflineQueueServiceRuntime.test.cpp` — #131:486 (F128), #854:755 (F129), #1072:981 (F130)
+- `tests/Core/P4ChangeQueriesResult.test.cpp` — #1853:106 (F131)
+- `tests/Core/ParentHierarchyPure.test.cpp` — #2207:104 (F132), #2207:159 (F133)
+- `tests/Core/PlaneIssueMappingPure.test.cpp` — #939:388 (F134, UV)
+- `tests/Core/PlaneIssueMutationHttp.test.cpp` — #1629:201 (F135)
+- `tests/Core/PreferencesAssistantWorkingCopy.test.cpp` — #1554:26 (F136)
+- `tests/Core/PreferencesFilter.test.cpp` — #1941:174 (F137)
+- `tests/Core/ProbeScenario.test.cpp` — #1528:99 (F138)
+- `tests/Core/SerialTaskQueue.test.cpp` — #2539:232 (F139)
+- `tests/Core/SmatchetCommentsModalGenPure.test.cpp` — #1726:39 (F140)
+- `tests/Core/SmatchetThemeAiColors.test.cpp` — #334:166 (F141)
+- `tests/Core/SmatchetThemeSyntaxColors.test.cpp` — #80:68 (F142)
+- `tests/Core/StartupTimeline.test.cpp` — #2584:82 (F143)
+- `tests/Core/StringUtilAsciiCase.test.cpp` — #1914:92 (F144, UV)
+- `tests/Core/StubAiClientCancel.test.cpp` — #2296:110 (F145)
+- `tests/Core/SyncCacheContract.test.cpp` — #1120:271 (F146)
+- `tests/Core/TicketFieldEditorLongTextPure.test.cpp` — #745:141 (F147)
+- `tests/Core/TicketSyncService.test.cpp` — #2291:553 (F148)
+- `tests/Core/TrackerCatalogBuild.test.cpp` — #939:163 (F149)
+- `tests/Core/TrackerFieldCatalogPure.test.cpp` — #643:53 (F150)
+- `tests/Core/TrackerFieldPayloadPure.test.cpp` — #121:80 (F151), #121:151 (F152), #121:347 (F153), #633:510 (F154)
+- `tests/Core/TrackerFieldValueParseExplain.test.cpp` — #2441:463 (F155), #2441:502 (F156)
+- `tests/Core/TrackerFieldValueParser.extended.test.cpp` — #1220:459 (F157)
+- `tests/Core/TrackerHttpRetry.test.cpp` — #1231:40 (F158)
+- `tests/Core/TrackerQuerySuggestCommon.test.cpp` — #1092:187 (F159)
+- `tests/Core/U8HexEscapeGuard.test.cpp` — #2673:57 (F160)
+- `tests/Core/UserInfoActivityCancelUaf.test.cpp` — #2121:35 (F161), #1280:198 (F162), #1186:207 (F163)
+- `tests/Core/ViewsClass.test.cpp` — #938:93 (F164)
+- `tests/Lua/LuaBindings.test.cpp` — #1271:181 (F165)
+- `tests/Lua/LuaSandbox.test.cpp` — #143:92 (F166)
+- `tests/Lua/LuaStubsCompile.test.cpp` — #143:62 (F167)
+- `tests/_helpers/agent_frontmatter_parse.cpp` — #248:2 (F168)
+- `tests/bats/agent_eval_calibrate.bats` — #1507:73 (F169)
+- `tests/bats/agent_eval_run.bats` — #650:58 (F170)
+- `tests/bats/agent_eval_score.bats` — #650:157 (F171)
+- `tests/bats/cr_finding_gate.bats` — #2296:1351 (F172)
+- `tests/bats/delta_gate_base_ref_fetch.bats` — #1252:41 (F173)
+- `tests/bats/fail_open_gate_cluster.bats` — #1192:42 (F174)
+- `tests/bats/git_leftover_audit.bats` — #1164:18 (F175), #2296:89 (F176)
+- `tests/bats/perf_compare_p99.bats` — #2296:75 (F177)
+- `tests/bats/plan_ci_proof_check.bats` — #2442:112 (F178)
+- `tests/bats/release_signing_selectors.bats` — #2193:143 (F179), #2193:238 (F180)
+- `tests/bats/set_vcs_mode.bats` — #1329:106 (F181)
+- `tests/bats/verifier_labels.bats` — #2296:178 (F182)
+- `tests/bats/verify_fontawesome.bats` — #2296:54 (F183)
+- `tests/bats/workflow_event_payload.bats` — #2296:53 (F184)
+- `tests/fixtures/github/basic-search.json` — #552:2 (F185)
+- `tests/fixtures/github_actions_job_logs_sample.txt` — #255:1 (F186)
+- `tests/fixtures/p4/annotate_happy.json` — #1518:30 (F187)
+- `tests/fuzz/README.md` — #1296:20 (F188)
+- `tests/fuzz/corpus/bounded_json/bare_string` — #1870:1 (F189)
+- `tests/fuzz/corpus/bounded_json/deep_array` — #1870:1 (F190)
+- `tests/fuzz/corpus/locale_format_guard/matched_s` — #1645:1 (F191)
+- `tests/fuzz/fuzz_jql_escape.cpp` — #1637:16 (F192)
+- `tests/golden/README.md` — #146:24 (F193), #146:88 (F194)
+- `tests/live/linear_live_smoke.cpp` — #1486:126 (F195)
+- `tests/monkey/monkey_command_registry.cpp` — #1729:393 (F196)
+- `tests/support/FakeLuaBindingHost.h` — #1278:143 (F197)
+- `tests/support/FakeP4Runner.h` — #1518:123 (F198)
+- `tests/support/FakeSyncCache.h` — #1120:229 (F199)
+- `tests/support/FakeTrackerClient.h` — #1518:1096 (F200)
+- `tests/support/TempDbFile.h` — #1327:35 (F201)
+- `tests/ui/_helpers/BucketETooltip.h` — #1364:174 (F202)
+- `tests/ui/ai_assistant_enter_send.test.cpp` — #552:5 (F203)
+- `tests/ui/ai_assistant_model_change_strip.test.cpp` — #1372:187 (F204)
+- `tests/ui/ai_assistant_preferences_docking.test.cpp` — #452:51 (F205)
+- `tests/ui/ai_assistant_preferences_test_connection.test.cpp` — #452:57 (F206)
+- `tests/ui/ai_assistant_preferences_verify_on_save.test.cpp` — #452:67 (F207)
+- `tests/ui/ai_prefs_autosave_flow.test.cpp` — #1382:282 (F208), #2551:334 (F209)
+- `tests/ui/attachment_thumbnail_loading_cue.test.cpp` — #1384:105 (F210)
+- `tests/ui/command_palette_inline_typing.test.cpp` — #1383:159 (F211), #1383:211 (F212)
+- `tests/ui/data_dependent_windows_smoke.test.cpp` — #926:152 (F213), #926:276 (F214), #1006:1600 (F215)
+- `tests/ui/dialog_contract_forms.test.cpp` — #2468:263 (F216), #2468:426 (F217)
+- `tests/ui/field_viewer_modal.test.cpp` — #2496:884 (F218)
+- `tests/ui/funcsize_preferences_tabs.test.cpp` — #1941:112 (F219)
+- `tests/ui/gesture_keys.test.cpp` — #2440:286 (F220)
+- `tests/ui/grid_header_drag.test.cpp` — #2250:347 (F221)
+- `tests/ui/grid_parent_hierarchy.test.cpp` — #2250:154 (F222)
+- `tests/ui/grid_spreadsheet_keys.test.cpp` — #2473:189 (F223), #2483:917 (F224), #2483:939 (F225)
+- `tests/ui/grid_undo_wrong_target.test.cpp` — #2544:126 (F226)
+- `tests/ui/help_marker_keyboard_focus.test.cpp` — #1790:189 (F227)
+- `tests/ui/keybindings_editor_rebind.test.cpp` — #1941:176 (F228)
+- `tests/ui/prefs_search_filter.test.cpp` — #2443:418 (F229)
+- `tests/ui/reset_layout_docking.test.cpp` — #1198:146 (F230), #1198:161 (F231)
+- `tests/ui/sync_stall_visible_cue.test.cpp` — #552:37 (F232)
+- `tests/ui/user_info_window.test.cpp` — #1850:195 (F233)
+- `tests/ui/views_columns_reorder.test.cpp` — #77:126 (F234)
+
 ## Batch 39 — Pass B part 6: gate scripts, workflows, build and release tooling (37 chunks, 2026-12-24) — 2 fixed elsewhere, 230 open
 
 **This is a second look, not a new range. The frontier line in Batch 33 stays as it is.** Pass B reviews the surviving lines of every PR up to #2676 that CodeRabbit did not review, or reviewed only in part, ordered by risk.
