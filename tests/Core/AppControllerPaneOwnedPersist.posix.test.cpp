@@ -121,6 +121,13 @@ CachedTicket Row(const std::string& id) {
     return t;
 }
 
+/// True when `paneId` has a saved row under kJira and it holds no ids.
+bool SavedEmpty(AppController& app, const std::string& paneId) {
+    const std::map<std::string, Ids> rows = SavedRows(app);
+    const std::map<std::string, Ids>::const_iterator it = rows.find(std::string(kJira) + "|" + paneId);
+    return it != rows.end() && it->second.empty();
+}
+
 } // namespace
 
 TEST_CASE("pane-owned persistence: the saved sets survive a restart and are restored once, before stale deletes") {
@@ -857,8 +864,9 @@ TEST_CASE("pane-owned persistence: a set emptied by retirement before any drain 
     app.RestorePaneOwnedIdsForTest();
     REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
     std::map<std::string, Ids> rows = SavedRows(app);
-    REQUIRE(rows.size() == 1u);
     CHECK(rows[std::string(kJira) + "|pane-1"] == Ids({"A-1"}));
+    CHECK(SavedEmpty(app, "pane-2")); // saved as a pane that shows nothing (#3153), without the dropped ids
+    CHECK(rows.size() == 2u);
 }
 
 TEST_CASE("pane-owned persistence: a worker's change racing the erase of a recycled pane id never saves the old set") {
@@ -919,9 +927,10 @@ TEST_CASE("pane-owned persistence: an erase landing between a drain's copy and i
     CHECK(SavedRows(app).count(std::string(kJira) + "|pane-1") == 0u);
 }
 
-TEST_CASE("pane-owned persistence: a drop that empties a set no drain merged yet saves nothing, not an older set") {
+TEST_CASE(
+    "pane-owned persistence: a drop that empties a set no drain merged yet saves an empty set, not an older one") {
     // The pane's latest Set replaced the saved set; a drop then empties it before any drain read it. Whether a drain
-    // ran in between must not matter: nothing is saved under that key.
+    // ran in between must not matter: the pane is saved as one that shows nothing.
     smatchet_tests::OfflineQueueTestEnvGuard env;
     TempDb db;
     {
@@ -947,7 +956,7 @@ TEST_CASE("pane-owned persistence: a drop that empties a set no drain merged yet
         REQUIRE(fired);
         app.SetPaneOwnedDrainAfterSnapshotHookForTest(std::function<void(const std::string&)>());
         REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
-        CHECK(SavedRows(app).count(std::string(kJira) + "|pane-1") == 0u);
+        CHECK(SavedEmpty(app, "pane-1"));
 
         app.SetPaneOwnedTicketIdsForTest(kJira, "pane-1", {"X-3"}); // saved again for the next launch
         REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
@@ -964,15 +973,15 @@ TEST_CASE("pane-owned persistence: a drop that empties a set no drain merged yet
         CHECK(Owned(app, kJira, "pane-1", present).empty()); // the tombstone wins over the file's {X-3}
         CHECK(present);
         REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
-        CHECK(SavedRows(app).count(std::string(kJira) + "|pane-1") == 0u);
+        CHECK(SavedEmpty(app, "pane-1"));
     }
     {
         AppController app;
         REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
         app.RestorePaneOwnedIdsForTest();
-        bool present = true;
+        bool present = false;
         CHECK(Owned(app, kJira, "pane-1", present).empty());
-        CHECK_FALSE(present); // X-3, an id the pane's own sync replaced, is neither rendered nor pinned
+        CHECK(present); // X-3, an id the pane's own sync replaced, is neither rendered nor pinned
     }
 }
 
@@ -994,18 +1003,61 @@ TEST_CASE("pane-owned persistence: a drop removes its ids from the saved set, so
         app.DropPaneOwnedTicketIdsForTest(kJira, "pane-2", {"Y-1"}); // the set is already empty; the saved one is not
         REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
         std::map<std::string, Ids> rows = SavedRows(app);
-        CHECK(rows.count(std::string(kJira) + "|pane-1") == 0u);
+        CHECK(SavedEmpty(app, "pane-1"));
         CHECK(rows[std::string(kJira) + "|pane-2"] == Ids({"Y-2"}));
     }
     {
         AppController app;
         REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
         app.RestorePaneOwnedIdsForTest();
-        bool present = true;
+        bool present = false;
         CHECK(Owned(app, kJira, "pane-1", present).empty());
-        CHECK_FALSE(present); // nothing saved: X-1 is neither rendered nor pinned against a sibling's stale delete
+        CHECK(present); // an empty set: X-1 is neither rendered nor pinned against a sibling's stale delete
         CHECK(Owned(app, kJira, "pane-2", present) == Ids({"Y-2"}));
     }
+}
+
+TEST_CASE("pane-owned persistence: a pane whose last issue left its view stays empty after a restart") {
+    // With no saved set the pane would read as "never synced" and show the other pane's rows of the site (#3153).
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db;
+    TrackerConfig cfg;
+    cfg.TrackerType = "Jira";
+    cfg.Domain = "https://empty-pane.example.invalid";
+    cfg.Email = "empty-pane@example.invalid";
+    const std::string key = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    REQUIRE_FALSE(key.empty());
+    {
+        LocalCacheManager seed(db.Path);
+        seed.SaveTickets(key, {Row("A-1"), Row("A-2")});
+    }
+    {
+        AppController app;
+        REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+        app.RestorePaneOwnedIdsForTest();
+        app.SetPaneOwnedTicketIdsForTest(key, "pane-1", {"A-1", "A-2"});
+        app.SetPaneOwnedTicketIdsForTest(key, "pane-2", {"A-2"});
+        app.DropPaneOwnedTicketIdsForTest(key, "pane-2", {"A-2"}); // the monitor saw it leave the view
+        REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
+    }
+    AppController app;
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    app.SetBackendFactory(std::unique_ptr<ITrackerBackendFactory>(new OfflineAwareBackendFactory()));
+    smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
+    REQUIRE(app.EnsurePaneContextLive("pane-1", "Jira") != nullptr);
+    REQUIRE(app.EnsurePaneContextLive("pane-2", "Jira") != nullptr);
+    app.EnsurePaneLiveSyncStarted("pane-2", cfg, std::string());
+    app.EnsurePaneLiveSyncStarted("pane-1", cfg, std::string());
+    REQUIRE(PumpUntil(app, [&]() {
+        app.TickAllContexts();
+        return PaneRowIds(app, "pane-1") == Ids({"A-1", "A-2"});
+    }));
+    const auto settle = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    (void)PumpUntil(app, [&]() {
+        app.TickAllContexts();
+        return std::chrono::steady_clock::now() > settle;
+    });
+    CHECK(PaneRowIds(app, "pane-2").empty());
 }
 
 TEST_CASE("pane-owned persistence: a pane that syncs under a new backend key stops saving and restoring the old one") {

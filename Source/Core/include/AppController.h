@@ -1722,7 +1722,7 @@ class AppController : public IAppThreading,
     /// process by one blocking restore across every backend. Set/Add/Drop/Forget mark the pane Changed, Erase marks
     /// it Erased. The saved rows keep the pane's last non-empty set under the backend key its latest Set published
     /// under (an emptying Set and a retirement keep it; a Drop removes the dropped ids from it, and a Drop that empties
-    /// the set saves nothing under that key).
+    /// the set saves an empty set under that key: a restart then shows nothing in the pane, not every pane's rows).
     /// Lock order: paneOwnedRestoreMutex_ -> paneOwnedDirtyMutex_ -> the store's mutex (innermost). Every store change
     /// the saved rows follow runs under paneOwnedDirtyMutex_ together with its mark, so a restore or a drain never
     /// sees one without the other. The connection guard is taken under paneOwnedRestoreMutex_ only, never under
@@ -1751,8 +1751,8 @@ class AppController : public IAppThreading,
                                      std::vector<std::string>&& emptiedFrom);
     /// Caller holds paneOwnedDirtyMutex_: a Changed mark for a Drop of `dropped` under `backendKey`, which also
     /// removes those ids from the saved set there. When the drop emptied the store's set (`emptiedStore`), the pane
-    /// saves nothing under that key, whatever older set paneOwnedSaved_ held (one the drain had not replaced yet, or
-    /// the file's row a later restore would bring back): a null entry records that.
+    /// saves an empty set under that key, whatever older set paneOwnedSaved_ held (one the drain had not replaced
+    /// yet, or the file's row a later restore would bring back), so a restart restores a pane that shows nothing.
     void NotePaneOwnedDroppedLocked_(const std::string& paneId, const std::string& backendKey,
                                      const std::vector<std::string>& dropped, bool emptiedStore);
     /// Caller holds paneOwnedDirtyMutex_: a Set under `backendKey` makes it the pane's live key; the saved sets under

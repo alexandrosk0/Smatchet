@@ -44,13 +44,13 @@ std::vector<DecodedPaneOwnedRow> DecodePaneOwnedRows(std::vector<LocalCacheManag
         row.BackendKey = std::move(rows[i].BackendKey);
         row.PaneId = std::move(rows[i].CacheKey);
         std::vector<std::string> ids;
-        row.Readable = paneowned::DecodePaneOwnedIds(rows[i].PayloadJson, ids) && !ids.empty();
+        row.Readable = paneowned::DecodePaneOwnedIds(rows[i].PayloadJson, ids);
         std::string().swap(rows[i].PayloadJson);
         if (row.Readable) {
             row.Seed = ids;
             row.Saved = std::make_shared<const std::vector<std::string>>(std::move(ids));
         } else {
-            // Unreadable (or empty, which is never written): the drain rewrites the pane without it.
+            // Unreadable: the drain rewrites the pane without it.
             LOG_WARN("AppController: skipped an unreadable saved owned id set (pane '%s', key '%s')",
                      row.PaneId.c_str(), row.BackendKey.c_str());
         }
@@ -184,7 +184,7 @@ void AppController::EnsurePaneOwnedIdsRestored_() {
                     ++skipped;
                     continue;
                 }
-                // A set this session already saved for that key is newer and stays, and so does a null entry: a
+                // A set this session already saved for that key is newer and stays, also an empty one: a
                 // Drop emptied the pane's set there this session, so the file's older row is not brought back.
                 paneOwnedSaved_[row.PaneId].insert(std::make_pair(row.BackendKey, row.Saved));
                 const std::size_t savedIds = row.Seed.size();
@@ -234,11 +234,13 @@ void AppController::NotePaneOwnedDroppedLocked_(const std::string& paneId, const
                                                 const std::vector<std::string>& dropped, bool emptiedStore) {
     NotePaneOwnedDirtyLocked_(paneId, PaneOwnedDirtyReason::Changed);
     // The dropped ids are the ones the pane must stop claiming (left its view, purged by a 404), so they leave the
-    // saved set too: a restart must not bring them back. A drop that empties the set saves nothing under that key:
-    // the saved entry may still be older than the set the drop emptied (a Set the drain has not merged yet, or no
-    // entry at all before the restore), so filtering it would keep ids the pane's latest Set had replaced.
+    // saved set too: a restart must not bring them back. A drop that empties the set saves an empty one under that key,
+    // so a restart restores a pane that shows nothing; with no row at all it would read as "never synced" and show
+    // every pane's rows of the site (#3153). The saved entry is not filtered for that: it may still be older than the
+    // set the drop emptied (a Set the drain has not merged yet, or no entry at all before the restore), so filtering it
+    // would keep ids the pane's latest Set had replaced.
     if (emptiedStore) {
-        paneOwnedSaved_[paneId][backendKey] = PaneOwnedIdsPtr(); // null: no row, and the restore adds none back
+        paneOwnedSaved_[paneId][backendKey] = std::make_shared<const std::vector<std::string>>();
         return;
     }
     const std::map<std::string, std::map<std::string, PaneOwnedIdsPtr>>::iterator pane = paneOwnedSaved_.find(paneId);
@@ -261,11 +263,7 @@ void AppController::NotePaneOwnedDroppedLocked_(const std::string& paneId, const
     if (kept.size() == ids.size()) {
         return; // none of the dropped ids was saved
     }
-    if (kept.empty()) {
-        saved->second = PaneOwnedIdsPtr(); // nothing left to save under that key
-    } else {
-        saved->second = std::make_shared<const std::vector<std::string>>(std::move(kept));
-    }
+    saved->second = std::make_shared<const std::vector<std::string>>(std::move(kept)); // possibly empty, as above
 }
 
 void AppController::NotePaneOwnedChangedLocked_(const std::string& paneId, const std::string& backendKey,
@@ -366,9 +364,6 @@ void AppController::DrainPaneOwnedPersist_() {
         }
         std::map<std::string, std::string> payloads;
         for (std::map<std::string, PaneOwnedIdsPtr>::const_iterator w = toWrite.begin(); w != toWrite.end(); ++w) {
-            if (!w->second) {
-                continue; // a Drop emptied the set under that key: no row
-            }
             std::string payload;
             if (paneowned::EncodePaneOwnedIds(*w->second, payload)) {
                 payloads[w->first] = std::move(payload);
