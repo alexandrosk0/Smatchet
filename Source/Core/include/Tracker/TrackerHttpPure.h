@@ -79,12 +79,17 @@ const std::string& GetCaBundlePath();
 bool IsLoopbackHost(const std::string& host);
 
 // Cleartext-credential hardening (audit LOW: NormalizeBaseUrl accepts `http://`). A tracker
-// base URL configured as cleartext `http://` sends the Basic-auth credentials in the clear.
-// Decision: a cleartext `http://` base whose host is NON-loopback must be upgraded to
-// `https://` (returns true). Loopback `http://` (local dev / a loopback dev config) and any
-// `https://` are left untouched (returns false). `rawBase` is the scheme-prefixed base
-// (e.g. "http://corp-jira.example.com"). Pure: no I/O.
+// base URL configured as cleartext `http://`, or without a scheme (libcurl then assumes `http://`),
+// sends the credentials in the clear. Decision: such a base whose host is NON-loopback must be
+// upgraded to `https://` (returns true). A loopback one (local dev / a loopback dev config), any
+// `https://` and an empty base are left untouched (returns false). Pure: no I/O.
 bool ShouldUpgradeCleartextBase(const std::string& rawBase);
+
+// The base a credentialed request is sent to: `rawBase` with a cleartext `http://` scheme replaced
+// by `https://`, or `https://` put in front of a base without a scheme, when ShouldUpgradeCleartextBase says so,
+// otherwise `rawBase` unchanged. Every tracker client (Jira, GitHub, Linear, Plane) passes its configured base through
+// this, so no token or password travels unencrypted to a host that is not this machine. Pure: no I/O.
+std::string UpgradeCleartextBase(const std::string& rawBase);
 
 // Parse an HTTP `Retry-After` header value in its delta-seconds form ("120") into
 // seconds. Returns -1 for anything else — the HTTP-date form, negatives, garbage, or

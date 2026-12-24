@@ -77,6 +77,60 @@ static void AppendFencedCode(std::string& out, const std::string& code, const st
     out += fence;
 }
 
+// Bounds on what remote ticket content can make the converters write. Without them a small hostile
+// document grows without limit on the way to Markdown: every list item is indented by its nesting
+// depth, and every table row is padded to the widest row.
+
+/// Deepest list indent written, in spaces. Deeper lists keep this indent.
+const int kMaxListIndentSpaces = 64;
+/// Most HTML elements held open at once; an element opened beyond it is treated as unsupported markup.
+const size_t kMaxHtmlOpenElements = 256;
+/// Most cells (rows x widest row) a table is padded out to. A larger table is written with each row
+/// at its own width, so no cell is lost and the output stays proportional to the input.
+const size_t kMaxPaddedTableCells = 16384;
+
+/// `cell` with every '|' escaped as "\|", in one pass.
+std::string EscapeTableCellPipes(const std::string& cell) {
+    std::string escaped;
+    escaped.reserve(cell.size() + 8);
+    for (const char ch : cell) {
+        if (ch == '|') {
+            escaped.push_back('\\');
+        }
+        escaped.push_back(ch);
+    }
+    return escaped;
+}
+
+/// Writes `rows` as a pipe table: a header separator after the first row, then a blank line. Short
+/// rows are padded to the widest one while the table stays within kMaxPaddedTableCells.
+void AppendPipeTableRows(std::ostringstream& out, const std::vector<std::vector<std::string>>& rows) {
+    const size_t widest =
+        std::accumulate(rows.begin(), rows.end(), size_t{},
+                        [](size_t acc, const std::vector<std::string>& r) { return (std::max)(acc, r.size()); });
+    const bool pad = widest == 0 || rows.size() <= kMaxPaddedTableCells / widest;
+    bool firstRow = true;
+    for (const auto& r : rows) {
+        const size_t ncol = pad ? widest : r.size();
+        out << '|';
+        for (size_t i = 0; i < ncol; ++i) {
+            out << ' ';
+            if (i < r.size())
+                out << EscapeTableCellPipes(r[i]);
+            out << " |";
+        }
+        out << '\n';
+        if (firstRow) {
+            out << '|';
+            for (size_t i = 0; i < ncol; ++i)
+                out << " --- |";
+            out << '\n';
+            firstRow = false;
+        }
+    }
+    out << '\n';
+}
+
 // Per-node-type inline emitters for the ADF→Markdown walk. `EmitInlineText` is a
 // thin dispatch that looks up a handler keyed by node `type` and invokes it
 // against the shared output stream. Every handler emits exactly the bytes the
@@ -548,37 +602,8 @@ static void EmitMarkdownTable(const json& table, AdfWalkState& s) {
     }
     if (rows.empty())
         return;
-    const size_t ncol = std::accumulate(rows.begin(), rows.end(), size_t{},
-                                        [](size_t acc, const auto& r) { return (std::max)(acc, r.size()); });
-    auto escPipe = [](std::string c) {
-        for (size_t i = 0; i < c.size(); ++i) {
-            if (c[i] == '|') {
-                c.insert(i, "\\");
-                ++i;
-            }
-        }
-        return c;
-    };
     AppendIndent(s.out, s.listIndent);
-    bool firstRow = true;
-    for (const auto& r : rows) {
-        s.out << '|';
-        for (size_t i = 0; i < ncol; ++i) {
-            s.out << ' ';
-            if (i < r.size())
-                s.out << escPipe(r[i]);
-            s.out << " |";
-        }
-        s.out << '\n';
-        if (firstRow) {
-            s.out << '|';
-            for (size_t i = 0; i < ncol; ++i)
-                s.out << " --- |";
-            s.out << '\n';
-            firstRow = false;
-        }
-    }
-    s.out << '\n';
+    AppendPipeTableRows(s.out, rows);
 }
 
 void EmitAdfBlock(const json& node, AdfWalkState& s);
@@ -658,9 +683,6 @@ void EmitListItemMarker(AdfWalkState& s, bool taskItem, bool taskDone) {
         }
     }
 }
-
-// Lists nested deeper than any real document stop indenting, so the output stays in proportion to the input.
-constexpr int kMaxListIndentSpaces = 64;
 
 bool IsEmptyParagraph(const json& block) {
     if (!block.is_object() || StringField(block, "type") != "paragraph")
@@ -1418,37 +1440,7 @@ struct HtmlMdCtx {
     void appendPipeTable(const std::vector<std::vector<std::string>>& rows) {
         if (rows.empty())
             return;
-        const size_t ncol =
-            std::accumulate(rows.begin(), rows.end(), size_t{},
-                            [](size_t acc, const std::vector<std::string>& r) { return (std::max)(acc, r.size()); });
-        auto escPipe = [](std::string c) {
-            for (size_t i = 0; i < c.size(); ++i) {
-                if (c[i] == '|') {
-                    c.insert(i, "\\");
-                    ++i;
-                }
-            }
-            return c;
-        };
-        bool firstRow = true;
-        for (const auto& r : rows) {
-            out << '|';
-            for (size_t i = 0; i < ncol; ++i) {
-                out << ' ';
-                if (i < r.size())
-                    out << escPipe(r[i]);
-                out << " |";
-            }
-            out << '\n';
-            if (firstRow) {
-                out << '|';
-                for (size_t i = 0; i < ncol; ++i)
-                    out << " --- |";
-                out << '\n';
-                firstRow = false;
-            }
-        }
-        out << '\n';
+        AppendPipeTableRows(out, rows);
     }
 };
 
@@ -1946,6 +1938,12 @@ std::string HtmlToMarkdown(const std::string& html, bool* outFellBack, std::vect
             continue;
         }
 
+        // Nesting no real ticket has: stop opening elements (their text still comes through) and let
+        // the caller fall back, so the open-element stack and everything that scans it stay small.
+        if (c.stack.size() >= kMaxHtmlOpenElements) {
+            c.fellBack = true;
+            continue;
+        }
         ReportLostHtmlFormatting(c, tok);
         const auto it = openHandlers.find(tok.name);
         if (it != openHandlers.end())

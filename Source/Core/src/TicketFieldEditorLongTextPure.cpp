@@ -8,12 +8,30 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <exception>
 #include <iterator>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace TicketFieldEditorLongTextPure {
+
+namespace {
+
+// True when `rich` is a JSON object whose "type" is the string "doc" (an Atlassian document).
+// The type is read with find + is_string, not value(): value() throws when the key is present with
+// another type (a tracker can send {"type":5}), and no caller of ClassifyRichValue catches.
+bool IsAdfDocumentJson(const std::string& rich) {
+    std::string parseErr;
+    const nlohmann::json parsed = smatchet::json_safe::ParseBounded(rich, parseErr);
+    if (!parseErr.empty() || !parsed.is_object()) {
+        return false;
+    }
+    const auto type = parsed.find("type");
+    return type != parsed.end() && type->is_string() && type->get_ref<const std::string&>() == "doc";
+}
+
+} // namespace
 
 LongTextRichKind ClassifyRichValue(const std::string& rich) {
     if (rich.empty())
@@ -23,12 +41,8 @@ LongTextRichKind ClassifyRichValue(const std::string& rich) {
         ++i;
     if (i >= rich.size())
         return LongTextRichKind::None;
-    if (rich[i] == '{') {
-        std::string parseErr;
-        const nlohmann::json parsed = smatchet::json_safe::ParseBounded(rich, parseErr);
-        if (parseErr.empty() && parsed.is_object() && parsed.value("type", std::string()) == "doc") {
-            return LongTextRichKind::Adf;
-        }
+    if (rich[i] == '{' && IsAdfDocumentJson(rich)) {
+        return LongTextRichKind::Adf;
     }
     if (rich[i] == '<') {
         return LongTextRichKind::Html;
@@ -69,15 +83,21 @@ std::string ComputeLongTextSeed(LongTextRichKind kind, const std::string& rich, 
         }
     }
     case LongTextRichKind::Html: {
-        bool fellBack = false;
-        std::vector<std::string> lostFormatting;
-        std::string seed = MarkdownConvert::HtmlSubsetToMarkdown(rich, &fellBack, &lostFormatting);
-        if (fellBack) {
-            outRawMode = true;
-            return rich; // edited as HTML, so nothing is lost
+        // The HTML is remote content: a conversion that throws shows the raw value, like one that
+        // met markup it does not support.
+        try {
+            bool fellBack = false;
+            std::vector<std::string> lostFormatting;
+            std::string seed = MarkdownConvert::HtmlSubsetToMarkdown(rich, &fellBack, &lostFormatting);
+            if (!fellBack) {
+                AppendLostFormatting(outDroppedAdfNodeTypes, std::move(lostFormatting));
+                return seed;
+            }
+        } catch (const std::exception&) {
+            outDroppedAdfNodeTypes.clear(); // the raw value loses nothing
         }
-        AppendLostFormatting(outDroppedAdfNodeTypes, std::move(lostFormatting));
-        return seed;
+        outRawMode = true;
+        return rich;
     }
     case LongTextRichKind::None:
     default:
@@ -149,7 +169,11 @@ bool LongTextDraftIsRawHtml(const std::string& format, const std::string& draftB
     }
     bool raw = false;
     if (ClassifyRichValue(draftBase) == LongTextRichKind::Html) {
-        MarkdownConvert::HtmlSubsetToMarkdown(draftBase, &raw);
+        try {
+            MarkdownConvert::HtmlSubsetToMarkdown(draftBase, &raw);
+        } catch (const std::exception&) {
+            raw = true; // as ComputeLongTextSeed opens it
+        }
     }
     return raw;
 }

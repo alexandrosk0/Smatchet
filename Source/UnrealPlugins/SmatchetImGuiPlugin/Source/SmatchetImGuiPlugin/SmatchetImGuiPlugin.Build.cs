@@ -100,6 +100,12 @@ public class SmatchetImGuiPlugin : ModuleRules
             // Names must include the .lib suffix — bare "crypt32" makes link.exe look for crypt32.obj (LNK1181).
             PublicSystemLibraries.Add("crypt32.lib");
             PublicSystemLibraries.Add("cryptnet.lib");
+            // The pinned libcurl (8.x) links these directly: SSPI (secur32), CNG (bcrypt), interface
+            // name lookup (iphlpapi) and Winsock. Listing one Unreal already links is harmless.
+            PublicSystemLibraries.Add("secur32.lib");
+            PublicSystemLibraries.Add("bcrypt.lib");
+            PublicSystemLibraries.Add("iphlpapi.lib");
+            PublicSystemLibraries.Add("ws2_32.lib");
 
             // The auto-updater verifies the downloaded installer's Authenticode signature via
             // WinVerifyTrust (AttachmentAppUpdateService.cpp).

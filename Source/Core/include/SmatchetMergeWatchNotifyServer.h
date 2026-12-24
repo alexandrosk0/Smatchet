@@ -12,6 +12,11 @@
 // - Binds 127.0.0.1 ONLY (hard-coded; no env override). Bug here = local RCE
 //   via toast injection — see agent-layer/docs/agent-rules/security-surface.md
 //   § Merge-watcher notify endpoint.
+// - Off by default: AppController starts it only when the user sets
+//   SMATCHET_MERGE_WATCH_NOTIFY=1 (MergeWatchNotifyPure::IsMergeWatchNotifyOptedIn).
+// - Serves local tools only: a request with an Origin header (a browser page) or a
+//   Host that is not a loopback literal (DNS rebinding) gets 403. Bodies are capped
+//   at MergeWatchNotifyPure::kMaxNotifyBodyBytes.
 // - Accepts POST /merge-watch/notify with JSON body
 //   {pr: int, state: string, message: string, pr_url: string}.
 // - Validates payload server-side; rejects 400 on missing/oversized fields.

@@ -35,6 +35,7 @@
 #include <sol/sol.hpp>
 
 #include "Lua/LuaHookGuard.h"
+#include "Lua/LuaSandboxEnv.h"
 
 #include <memory>
 #include <stdexcept>
@@ -62,6 +63,9 @@ class LuaHostFixture {
         state_.open_libraries(sol::lib::string);
         state_.open_libraries(sol::lib::table);
         state_.open_libraries(sol::lib::math);
+        // The PRODUCTION hardening pass (Lua/LuaSandboxEnv.h), called by InitLuaCore at the same point:
+        // no dofile / loadfile / string.dump, and `load` takes source text only.
+        smatchet::lua::HardenLuaGlobals(state_);
 
         // Production replaces `os` with a whitelisted table (time/clock/difftime/date only)
         // and DOES NOT open sol::lib::os. Mirror that here so the sandbox test's "os.execute
