@@ -17,7 +17,7 @@
 ///   * Over-cap: truncate at 64 KB, append `\n\n---\n[truncated at 64 KB — see <abs-path>]\n`.
 ///   * Missing layer files: silently skip (agents.md is optional infrastructure — no
 ///     LOG_ERROR / LOG_WARN; an empty merged result is a normal "no agents.md present"
-///     state).
+///     state). A file that exists but cannot be opened is logged.
 ///   * Separator between layers in the merged output is `\n\n---\n\n`.
 /// Threading: all methods are pure functions; safe to call from any thread. The
 /// caller decides where to invoke (Phase C wires it on the UI thread during
@@ -44,7 +44,7 @@ std::size_t ClampReadLen(std::size_t maxBytes, std::uintmax_t fileSize, bool fil
 
 /// Load + cap one layer. Empty `path` or missing file returns empty string.
 /// Over-cap input is truncated to `capBytes` and gets a sentinel suffix referencing
-/// `path`. UTF-8 boundaries are not preserved — callers receive raw bytes.
+/// `path`. The result is always valid UTF-8: a character cut by the cap is dropped, invalid bytes become U+FFFD.
 std::string LoadOneCapped(const std::string& path, std::size_t capBytes = kDefaultLayerCapBytes);
 
 /// Walk up from `startDir` looking for `agents.md` / `AGENTS.md` / `.agents.md`.
@@ -66,6 +66,11 @@ std::string FindProjectAgentsMd(const std::string& startDir, std::size_t maxDept
 /// string when neither layer has content.
 std::string LoadLayered(const std::string& globalPath, const std::string& projectPathOverride,
                         bool autoDiscoverProject = false);
+
+/// Identifies the files `LoadLayered` would read for the same arguments: path, last-write time and size of each
+/// layer, or that it is absent. A changed stamp means the merged text may have changed. Two `stat` calls (plus the
+/// walk-up when auto-discovery is on); reads no file. Worker thread.
+std::string LayerStamp(const std::string& globalPath, const std::string& projectPathOverride, bool autoDiscoverProject);
 
 } // namespace AgentsMdLoader
 
