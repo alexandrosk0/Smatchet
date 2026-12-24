@@ -1678,6 +1678,68 @@ Pick the next PR from the groups above. Delete each bullet as its PR lands, and 
 Status: applied (flipped at archival)
 Last-reviewed: 2026-12-17
 
+- 2026-11-13 · shared-dropdown-recents review · [debt] · P3 — grid cell pickers key their recent picks by the focused pane's tracker, not the pane being drawn
+
+Details:
+The single-select, multi-select and labels cell editors build the recents scope with
+`app.FocusedCacheBackendKey()` (`Source/Core/src/TicketFieldEditor.cpp`, the two
+`smatchet::recents::MakeScopeKey` calls; `Source/Core/src/Tracker/TrackerLabelsEditor.cpp`, one call).
+The grid's own context for a pane is `PaneCacheBackendKey(pane.id)`. With two panes on different tracker
+instances, a pick made in a cell of the pane that does not hold focus is recorded under the other
+instance's scope. Option ids are often small numbers ("3", "10000") that exist on both instances, so
+the Recent section there can list a value nobody picked on that instance. Same class as
+`2026-10-04-pane-display-value-resolution-uses-focused-backend.md`.
+
+The project picker (`Source/Core/src/Ui/SmatchetProjectPicker.cpp`) has a split of its own: its project
+list, its recents scope and the backend the create forms submit to are all the focused tracker's
+(`LaunchIssueCreate_` latches `focusedContext()`), while its saved-catalog rows are matched on the
+callers' `d.cfg` (`ResolveBackendKindAndEndpoint(cfg, …)`), the configured-tracker snapshot of
+`ConfigManager::Load()`. That `backendKind`/`endpoint` pair also shapes the live list: it picks the row
+key (`detail::AllProjectKey`: the id for Plane, `key` otherwise) and the label (`MakeRowLabel`). When the
+focused pane is not the configured tracker, the popup lists the focused tracker's projects plus the
+configured tracker's saved-catalog rows, and with a Jira config over a focused Plane pane the live rows
+key on an empty `key` and are dropped. The Recent seed only takes keys the
+focused tracker's list holds, so every seeded row is a valid pick there; a key that exists on both
+trackers (say "PROJ") can still be seeded on the strength of its use on the other one. Scoping the
+recents by `d.cfg` instead would be wrong (it breaks the match with the list and the submit target).
+
+Concrete next action:
+- Carry the drawn pane's cache backend key into `TicketFieldEditor::DispatchEditorByPlan` (it already
+  receives the ticket and the field) and into `TrackerLabelsEditor`'s draw call, and build the scope
+  from it. Add a doctest on the scope a two-pane fixture produces, or a bucket-E case with two panes.
+- Resolve `SmatchetProjectPicker`'s `backendKind`/`endpoint` from the focused pane's connection (not
+  `d.cfg`) for the row keys, labels and saved-catalog rows alike, so the list, the saved-catalog rows and
+  the recents scope name the tracker the create submits to.
+
+Resolution: `TicketFieldEditor::RenderFieldCell` and `TrackerLabelsEditor::RenderLabelsFieldEditor` take the drawn
+pane's cache backend key and scope the recent picks by it. `SmatchetProjectPicker::Draw` takes the configuration and
+resolves the tracker kind and endpoint from the focused pane's key (`detail::IdentityForCacheKey`), so the list, the
+saved-catalog rows and the recents name one tracker. Covered by `FilterDropdown/Cell_RecentsFollowTheDrawnPane` and
+doctests in `tests/Core/ProjectPickerFilter.test.cpp`.
+Status: applied (2026-12-22; was: open)
+Last-reviewed: 2026-12-22
+
+- 2026-11-13 · shared-dropdown-recents review · [debt] · P3 — the project picker copies and rebuilds its whole row list on every frame its popup is open
+
+Details:
+`SmatchetProjectPicker::Draw` (`Source/Core/src/Ui/SmatchetProjectPicker.cpp`) calls
+`DrawProjectListStatus` and `BuildProjectRows` each frame while the combo is open: a copy of the fetched
+project list, a key and a label string per project, and a scan of that list for each saved-catalog row
+(at most 16). Before the shared dropdown the copy ran only while the "All projects" section was
+expanded; now the list is always shown, so it runs for the whole time the popup is open. It is
+invisible on a tracker with tens of projects and an allocation load per frame on a site with thousands.
+
+Concrete next action:
+- Keep the built rows in the picker `State`, keyed on the fetch generation and the saved-catalog
+  generation, and rebuild only when either changes. Measure the open-popup frame with a 5,000-project
+  fixture before and after (`perf-measure` skill).
+
+Resolution: The picker `State` keeps the built rows and rebuilds them only when the project list, the saved-catalog
+rows or the tracker change; the fetched list is no longer copied per frame. The per-frame work left is the
+dropdown's own item list, which holds pointers into those rows. No 5,000-project timing was taken.
+Status: applied (2026-12-22; was: open)
+Last-reviewed: 2026-12-22
+
 - 2026-11-16 · input-ux-w2-text-field · [debt] · P2 — Dictation cannot target a std::string field, so composers stay on fixed buffers
 
 Details:

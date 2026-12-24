@@ -384,12 +384,9 @@ void DrawBulkImportParseControls(AppController& app, UiDrawSession& d) {
         ImGui::TextUnformatted(
             SmatchetLocalization::T("bulkImport.chooseProject.title", "Choose target project for bulk import"));
         ImGui::Separator();
-        std::string backendKind;
-        std::string endpoint;
-        SmatchetProjectPicker::ResolveBackendKindAndEndpoint(d.cfg, backendKind, endpoint);
         ImGui::SetNextItemWidth(360.0f);
         smatchet::ui::DialogFocusHere(s_bulkImportProjectDialog);
-        SmatchetProjectPicker::Draw("bulk_project", d.bulkImportProjectPickerState, app, backendKind, endpoint,
+        SmatchetProjectPicker::Draw("bulk_project", d.bulkImportProjectPickerState, app, d.cfg,
                                     d.bulkImportProjectModalChosenKey);
         ImGui::Separator();
         smatchet::ui::ConfirmFooterSpec footer;
