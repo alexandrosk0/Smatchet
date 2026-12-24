@@ -64,6 +64,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <future>
 #include <memory>
@@ -771,7 +772,72 @@ void RegisterEmptyBoxListsRecentQueries(ImGuiTestEngine* engine) {
     };
 }
 
-// Case 11 — the close-matches hint: the line under the box says so only while the rows shown came from the
+// The centre of row `label` in the drawn suggestion list. Fails the test and returns false when the row is not there.
+bool SuggestionRowCentre(ImGuiTestContext* ctx, const char* label, ImVec2& centre) {
+    const ImGuiWindow* list = nullptr;
+    for (const ImGuiWindow* w : ImGui::GetCurrentContext()->Windows) {
+        if (w->WasActive && std::strstr(w->Name, "##TrackerQueryAcpScroll") != nullptr) {
+            list = w;
+        }
+    }
+    IM_CHECK_RETV(list != nullptr, false);
+    const ImGuiTestItemInfo row = ctx->ItemInfo(ImHashStr(label, 0, list->ID), ImGuiTestOpFlags_NoError);
+    IM_CHECK_RETV(row.ID != 0, false);
+    centre = row.RectClipped.GetCenter();
+    return true;
+}
+
+// Case 11 — what a mouse click on a row of the list does today (#3189): the press ends the box's edit, the list goes,
+// and no row is picked.
+void RegisterClickPicksRow(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSearch", "Suggest_ClickPicksRow");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = PrepareGridSearch(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        smatchet::recents::BeginSharedTestScope();
+        const char* kQuery = "summary ~ zqxclicked";
+        const std::string scope = smatchet::recents::MakeScopeKey(app->PaneCacheBackendKey(g_ui.focusedPane().id),
+                                                                  smatchet::recents::kQueryScopeFieldId);
+        smatchet::recents::RecordAndPersist(scope, kQuery); // saving is off inside the test scope
+        ReplaceGridSearch(ctx, "x"); // the box leaves any earlier edit, so its next activation reads the recents again
+        ctx->KeyPress(ImGuiKey_Escape);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !GridSearchBoxActive(); }));
+        ReplaceGridSearch(ctx, "");
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return GridSearchListShowing(); }));
+        g_ui.cfg.JqlQuery.clear(); // only the pick can put a query there
+        ImVec2 at;
+        if (SuggestionRowCentre(ctx, kQuery, at)) {
+            ctx->MouseMoveToPos(at);
+            ctx->MouseClick(ImGuiMouseButton_Left);
+            ctx->Yield(10);
+            IM_CHECK_NO_RET(g_ui.cfg.JqlQuery.empty());
+            IM_CHECK_STR_EQ_NO_RET(g_ui.focusedPane().gridSearchBuf, "");
+        }
+        ReplaceGridSearch(ctx, "");
+        smatchet::recents::EndSharedTestScope();
+
+        std::shared_ptr<ITrackerBackend> hold;
+        smatchet_tests::FakeTrackerClient* fake = SeedStatusField(ctx, app, hold);
+        if (fake == nullptr) {
+            return;
+        }
+        ReplaceGridSearch(ctx, "sta");
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return GridSearchListShowing(); }));
+        if (SuggestionRowCentre(ctx, "Status (status)", at)) {
+            ctx->MouseMoveToPos(at);
+            ctx->MouseClick(ImGuiMouseButton_Left);
+            ctx->Yield(10);
+            IM_CHECK_STR_EQ_NO_RET(g_ui.focusedPane().gridSearchBuf, "sta");
+        }
+        ReplaceGridSearch(ctx, ""); // teardown
+        g_ui.focusedPane().gridSearchBuf[0] = '\0';
+        RestoreEmptyCatalog(ctx, app, fake);
+    };
+}
+
+// Case 12 — the close-matches hint: the line under the box says so only while the rows shown came from the
 // letters-in-order fallback, not for words a title holds as typed, and not when the fallback found nothing either.
 void RegisterCloseMatchesHint(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSearch", "TitleSearch_CloseMatchesHintOnlyWhenFallbackMatched");
@@ -1039,6 +1105,7 @@ extern "C" void SmatchetRegisterGridSearchApplyTests(ImGuiTestEngine* engine) {
     RegisterFieldPrefixOffersFieldEnterFiltersTitles(engine);
     RegisterEscClosesListThenClears(engine);
     RegisterEmptyBoxListsRecentQueries(engine);
+    RegisterClickPicksRow(engine);
     RegisterCloseMatchesHint(engine);
     RegisterTabTakesHighlightedSuggestion(engine);
     RegisterCtrlTabOnHighlightedSuggestion(engine);

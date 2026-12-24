@@ -16,6 +16,7 @@
 //   7. A shown refusal goes when the unsaved-query strip's Discard puts the saved query back.
 //
 //   8. On a GitHub pane `is:closed` is a status chip, and a value picked in it replaces the clause.
+//   9. On a GitHub pane the assignee picker lists nobody from the catalog or the loaded rows today (#3190).
 //
 // The Linear and Plane cases (a locked field, a disabled + Filter on Plane) and GitHub's single-select label picker
 // are pinned in bucket A (tests/Core/GridFacetChipsPure.test.cpp).
@@ -40,6 +41,7 @@
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <cstdlib>
@@ -502,6 +504,71 @@ void RegisterGitHubStatusChip(ImGuiTestEngine* engine) {
     };
 }
 
+// Case 9 — what the people pickers of a GitHub pane list today (#3190): nobody of its catalog or its loaded rows.
+void RegisterGitHubPeopleFromRows(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridFacetChips", "GitHubPane_PeopleComeFromTheRows");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = PrepareChips(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        two_tracker::GitHubPane gitHub;
+        const bool open = gitHub.Open(ctx, *app);
+        IM_CHECK_NO_RET(open);
+        if (open) {
+            const std::string window = std::string("//") + gitHub.WindowName();
+            // A new pane starts with the query an earlier case left behind, which GitHub may not read as filters.
+            IM_CHECK_NO_RET(ApplyTypedQuery(ctx, "is:open", window.c_str()));
+            const auto openPicker = [&](const char* fieldId) {
+                ctx->SetRef(window.c_str());
+                ctx->ItemClick("facet_row/###facet_add");
+                ctx->Yield();
+                ctx->ItemClick((std::string("//$FOCUSED/###") + fieldId).c_str());
+                ctx->Yield(2);
+            };
+            const auto listed = [](const char* id) {
+                const std::vector<std::string>& ids = g_ui.gridFacetPicker.Ids;
+                return std::find(ids.begin(), ids.end(), id) != ids.end();
+            };
+            // Linear's catalog names the team's members (GitHub's does not, but the picker reads both alike).
+            TrackerFieldCatalogResult catalog = two_tracker::GitHubPane::StatusAndSummary();
+            TrackerField assignee;
+            assignee.Id = "assignee";
+            assignee.Name = "Assignee";
+            assignee.AllowedValueOptions.emplace_back();
+            assignee.AllowedValueOptions.back().Id = "id-of-teammate";
+            assignee.AllowedValueOptions.back().Value = "teammate";
+            catalog.Fields.push_back(assignee);
+            IM_CHECK_NO_RET(gitHub.LoadCatalog(ctx, *app, catalog));
+            openPicker("assignee");
+            IM_CHECK_NO_RET(g_ui.gridFacetPicker.Open && !listed("teammate"));
+            ctx->KeyPress(ImGuiKey_Escape);
+            ctx->Yield(2);
+
+            std::vector<CachedTicket> rows(2);
+            rows[0].id = "ui-test-owner/ui-test-repo#1";
+            rows[0].fieldValues["assignee"] = "octocat";
+            rows[0].fieldValues["reporter"] = "hubot";
+            rows[1].id = "ui-test-owner/ui-test-repo#2";
+            rows[1].fieldValues["assignee"] = "monalisa";
+            rows[1].fieldValues["reporter"] = "hubot";
+            // Served by the pane's own client, as its sync would.
+            gitHub.Client()->SetFetchIssuesResult(std::move(rows), /*fullSyncCompleted=*/true);
+            app->SyncWithBackend();
+            IM_CHECK_NO_RET(YieldUntil(ctx, [app] {
+                const std::shared_ptr<const std::vector<CachedTicket>>& shown = g_ui.focusedPane().ticketsSnapshot;
+                return !app->IsSyncPendingOrActive() && shown && shown->size() == 2;
+            }));
+            openPicker("assignee");
+            IM_CHECK_NO_RET(g_ui.gridFacetPicker.Open);
+            IM_CHECK_NO_RET(!listed("octocat") && !listed("monalisa") && !listed("hubot"));
+            ctx->KeyPress(ImGuiKey_Escape);
+            ctx->Yield(2);
+        }
+        IM_CHECK_NO_RET(gitHub.Close(ctx, *app));
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterGridFacetChipsTests(ImGuiTestEngine* engine) {
@@ -513,6 +580,7 @@ extern "C" void SmatchetRegisterGridFacetChipsTests(ImGuiTestEngine* engine) {
     RegisterChipRefusalShownFromEmptyBox(engine);
     RegisterChipRefusalDroppedByDiscard(engine);
     RegisterGitHubStatusChip(engine);
+    RegisterGitHubPeopleFromRows(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

@@ -57,6 +57,7 @@
 #include "imgui_internal.h"
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
+#include "imgui_te_internal.h" // ImGuiTestInput: a key and its character in one frame
 
 #include <algorithm>
 #include <cstdlib>
@@ -726,6 +727,111 @@ static void RegisterEditOpens(ImGuiTestEngine* engine) {
         ctx->KeyChars("q");
         ctx->Yield(4);
         IM_CHECK_NO_RET(State().EditingId.empty() && State().EditArmedKey.empty());
+    };
+}
+
+// Presses `key` with its character `c` in one frame, as the platform layer delivers it, and lets it go.
+static void PressCharacterKey(ImGuiTestContext* ctx, ImGuiKey key, ImWchar c) {
+    ctx->Inputs->Queue.push_back(ImGuiTestInput::ForKeyChord(key, true));
+    ctx->Inputs->Queue.push_back(ImGuiTestInput::ForChar(c));
+    ctx->Yield(3);
+    ctx->Inputs->Queue.push_back(ImGuiTestInput::ForKeyChord(key, false));
+    ctx->Yield(4);
+}
+
+// GridSpreadsheet/Edit_SearchKeyOpensNoEditor — what "/", the search shortcut, does today on an active cell (#3182):
+// its character starts an edit there.
+static void RegisterSearchKeyOpensNoEditor(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Edit_SearchKeyOpensNoEditor");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = nullptr;
+        if (!PrepareGrid(ctx, &app)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        ctx->SetRef(kGridWindow);
+        SPREADSHEET_REQUIRE(ActivateSummaryCell(ctx, 2));
+        PressCharacterKey(ctx, ImGuiKey_Slash, '/');
+        IM_CHECK_NO_RET(State().EditingId == IdAtRow(2));
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(3);
+        State().ClearEditing();
+        State().ClearKeyEdit();
+    };
+}
+
+// GridSpreadsheet/Edit_ReboundSearchKeyOpensNoEditor — the same with the shortcut on the backslash.
+static void RegisterReboundSearchKeyOpensNoEditor(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Edit_ReboundSearchKeyOpensNoEditor");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = nullptr;
+        if (!PrepareGrid(ctx, &app)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        const KeybindingsConfig originalBindings = g_ui.cfg.Keybindings;
+        g_ui.cfg.Keybindings.SetBindingHotkey("grid.search.focus", "{}", "\\");
+        SmatchetUiTestMarkKeybindingsDirty();
+        ctx->Yield(2);
+        ctx->SetRef(kGridWindow);
+        if (ActivateSummaryCell(ctx, 2)) {
+            PressCharacterKey(ctx, ImGuiKey_Backslash, '\\');
+            IM_CHECK_NO_RET(State().EditingId == IdAtRow(2));
+            IM_CHECK_STR_EQ_NO_RET(Pane().gridSearchBuf, "");
+            ctx->KeyPress(ImGuiKey_Escape);
+            ctx->Yield(3);
+        }
+        State().ClearEditing();
+        State().ClearKeyEdit();
+        g_ui.cfg.Keybindings = originalBindings;
+        SmatchetUiTestMarkKeybindingsDirty();
+        ctx->Yield(2);
+    };
+}
+
+static bool g_slashReachedFrameEnd = false;
+
+// GridSpreadsheet/SearchKeyLeavesItsCharacterToAnOpenPopup — a popup may read typed text, so the character of a
+// shortcut pressed over one stays in ImGui's queue for the whole frame.
+static void RegisterSearchKeyKeepsCharacterForPopup(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "SearchKeyLeavesItsCharacterToAnOpenPopup");
+    t->GuiFunc = [](ImGuiTestContext* ctx) {
+        ImGui::SetNextWindowSize(ImVec2(200.0f, 80.0f), ImGuiCond_Appearing);
+        ImGui::Begin("Shortcut popup host", nullptr, ImGuiWindowFlags_NoSavedSettings);
+        if (ImGui::Button("Open")) {
+            ImGui::OpenPopup("shortcut popup");
+        }
+        if (ImGui::BeginPopup("shortcut popup")) {
+            ctx->GenericVars.Bool1 = true;
+            ImGui::TextUnformatted("popup");
+            ImGui::EndPopup();
+        }
+        ImGui::End();
+    };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = nullptr;
+        if (!PrepareGrid(ctx, &app)) {
+            return;
+        }
+        ImGuiContextHook hook;
+        hook.Type = ImGuiContextHookType_EndFramePre;
+        hook.Callback = [](ImGuiContext* g, ImGuiContextHook*) {
+            for (const ImWchar c : g->IO.InputQueueCharacters) {
+                g_slashReachedFrameEnd = g_slashReachedFrameEnd || c == '/';
+            }
+        };
+        const ImGuiID hookId = ImGui::AddContextHook(GImGui, &hook);
+        g_slashReachedFrameEnd = false;
+        ctx->GenericVars.Bool1 = false;
+        ctx->ItemClick("//Shortcut popup host/Open");
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(ctx->GenericVars.Bool1);
+        PressCharacterKey(ctx, ImGuiKey_Slash, '/');
+        IM_CHECK_NO_RET(g_slashReachedFrameEnd);
+        ImGui::RemoveContextHook(GImGui, hookId);
+        ctx->PopupCloseAll();
+        State().ClearEditing();
+        State().ClearKeyEdit();
     };
 }
 
@@ -1818,6 +1924,9 @@ extern "C" void SmatchetRegisterGridSpreadsheetKeysTests(ImGuiTestEngine* engine
     RegisterIdentity(engine);
     RegisterSingleClickPreference(engine);
     RegisterEditOpens(engine);
+    RegisterSearchKeyOpensNoEditor(engine);
+    RegisterReboundSearchKeyOpensNoEditor(engine);
+    RegisterSearchKeyKeepsCharacterForPopup(engine);
     RegisterEditOpensDropdown(engine);
     RegisterEditOnClippedColumn(engine);
     RegisterEditF2ThenTypedOnClippedColumn(engine);

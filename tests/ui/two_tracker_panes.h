@@ -103,9 +103,10 @@ class GitHubPane {
     }
 
     // The bare client refuses the field catalog, and an error of the focused tracker makes the cells of every pane
-    // read-only. Scripts a catalog holding `status` and `summary` and waits until the error is gone. Call it while
+    // read-only. Scripts `catalog` (by default `status` and `summary`) and waits until the error is gone. Call it while
     // the pane is focused.
-    bool LoadCatalog(ImGuiTestContext* ctx, AppController& app) {
+    bool LoadCatalog(ImGuiTestContext* ctx, AppController& app,
+                     const TrackerFieldCatalogResult& catalog = StatusAndSummary()) {
         const auto idle = [this, &app] {
             return !g_ui.fieldCatalogLoading && !g_ui.triggerCatalogRefetch &&
                    !app.GetPaneCatalogFetchStatus(id_).InFlight;
@@ -116,7 +117,7 @@ class GitHubPane {
         if (Client() == nullptr || g_ui.focusedPaneId != id_) {
             return false;
         }
-        Client()->SetFieldCatalogResult(StatusAndSummary());
+        Client()->SetFieldCatalogResult(catalog);
         g_ui.triggerCatalogRefetch = true;
         return YieldUntil(ctx, [this, &app, idle] {
             return idle() && app.IsPaneFieldCatalogPopulated(id_) &&
