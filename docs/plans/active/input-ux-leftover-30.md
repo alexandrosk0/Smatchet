@@ -76,7 +76,7 @@ N/A — no split is planned; a file near the 1,200-line ceiling gets its new cod
 ## Risks / non-goals
 
 - The tracker parity plan (`docs/plans/tracker-parity.md`) edits the same Views files in S6 and shared create code in S1: C merges before S6 or is based on it, and #52 is re-checked against S1.
-- `claude/user-search-and-drafts` edits the new-issue row and the grid header and is not in the base: expect a merge there.
+- The people search and draft fixes (#2838) already changed the new-issue row and the grid header and are in the base: keep that behaviour.
 - Removing a confirm is only safe once its Undo is tested, so each confirm goes in the same commit as its Undo test or later.
 
 ## Implementation handoff
