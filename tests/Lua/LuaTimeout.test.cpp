@@ -19,6 +19,9 @@
 
 #include <doctest/doctest.h>
 
+#include <stdexcept>
+#include <string>
+
 using smatchet_test::LuaHostFixture;
 
 TEST_CASE("Lua timeout · infinite loop is aborted by count hook") {
@@ -107,4 +110,34 @@ TEST_CASE("Lua timeout · hook can be reinstalled across multiple scripts") {
     REQUIRE(r2.valid());
     const int val = r2.get<int>();
     CHECK_EQ(val, 42);
+}
+
+// sol2 re-raises what a bound C++ function throws. Lua's own errors are C++ throws too in this build, and
+// their text has to survive that: it is all a script author gets (#3289).
+TEST_CASE("Lua errors · a luaL_error raised in a bound function keeps its text") {
+    LuaHostFixture fx;
+    sol::state& L = fx.state();
+    L.set_function("reject", [](sol::this_state state) { luaL_error(state, "wait %d s", 5); });
+    L.set_function("needs_number", [](int value) { return value; });
+
+    const auto errorOf = [&L](const std::string& code) {
+        sol::protected_function_result r = L.safe_script(code, sol::script_pass_on_error);
+        REQUIRE_FALSE(r.valid());
+        const sol::error err = r;
+        return std::string(err.what());
+    };
+
+    CHECK(errorOf("reject()").find("wait 5 s") != std::string::npos);
+    // A script that catches the error reads the same text.
+    CHECK(errorOf("local ok, e = pcall(reject); error('caught: ' .. tostring(e))").find("caught: wait 5 s") !=
+          std::string::npos);
+    // sol2's own argument check.
+    CHECK(errorOf("needs_number({})").find("caught (...)") == std::string::npos);
+    // The error text of a script called back from C++ passes through both layers.
+    L.set_function("call_back", [](sol::protected_function fn) {
+        sol::protected_function_result inner = fn();
+        const sol::error err = inner;
+        throw std::runtime_error(err.what());
+    });
+    CHECK(errorOf("call_back(reject)").find("wait 5 s") != std::string::npos);
 }
