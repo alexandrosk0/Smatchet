@@ -1431,6 +1431,32 @@ TEST_CASE("OfflineQueueServiceRuntime: a sprint conflict on a custom field id re
     CHECK(ctx.value("fieldKind", std::string()) == "sprint");
 }
 
+// A labels edit is queued as an array, which the scalar gate cannot describe as text.
+TEST_CASE("OfflineQueueServiceRuntime: a labels conflict offers the value from before the edit as mine") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    deps.Fields = {MakeField("labels", TrackerFieldFamily::Labels)};
+    CachedTicket fresh;
+    fresh.id = "PROJ-70";
+    fresh.fieldValues["labels"] = "a, c"; // theirs
+    deps.BackendImpl->SetFetchIssuesForKeysResult(true, {fresh});
+
+    OfflineQueueService svc(deps);
+    std::string err;
+    const nlohmann::json payload = {{"labels", {"a", "b"}}};
+    REQUIRE(svc.QueueFieldEditOffline("PROJ-70", "labels", payload.dump(), err, std::string(), "a", true) > 0);
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineFieldEdits();
+
+    REQUIRE(svc.GetPendingFieldEdits().size() == 1u);
+    const auto row = svc.GetPendingFieldEdits().front();
+    REQUIRE(row.HasMergeConflict);
+    const nlohmann::json ctx = nlohmann::json::parse(row.ConflictContextJson);
+    CHECK(ctx["mine"] == "a"); // today's behaviour, and the bug: the queued value is "a, b"
+    CHECK(nlohmann::json::parse(row.FieldsPayloadJson) == payload);
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 0u);
+}
+
 // Resolving a sprint / estimate conflict rebuilds the payload in its own shape; a value that names no
 // sprint leaves the edit suspended (and says so) instead of queueing a payload the tracker rejects.
 TEST_CASE("OfflineQueueServiceRuntime: resolving a sprint or estimate conflict keeps its payload shape" *
