@@ -2246,6 +2246,8 @@ add_executable(SmatchetTests
     Core/PaneKeysPure.test.cpp
     # INPUT_UX_AUDIT.md #147-#151, #157 — the app-wide action keys' dispatch rules (Ui/ActionKeysPure.h, header-only).
     Core/ActionKeysPure.test.cpp
+    # #3182: the character of a bare shortcut key is not text for the grid (Ui/SpentTypedKeyPure.h, header-only).
+    Core/SpentTypedKeyPure.test.cpp
     # pane-backend-picker Slice 1 — PaneAddRequest struct + ApplyPaneAddAndCloseRequestsCore
     # extended for cross-backend: ResolveNewPaneView resolution order + cross-backend
     # branch (no snapshot inherit). The _detail TU is already linked above.

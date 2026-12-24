@@ -1258,6 +1258,26 @@ void NoteScriptsWindowKeyboard() { g_ui.scriptsKeyboard.Note(::ImGui::GetFrameCo
 } // namespace ui
 } // namespace smatchet
 
+// A bare shortcut on a character key ("/") also queues its character; note the key so that character is dropped.
+// ImGui's own table of character keys leaves out the backslash. With a popup open the grid reads no text, and the
+// popup's own filter may want the character.
+static void ArmSpentShortcutKey(smatchet::ui::SpentTypedKey& spent, ImGuiKey key, bool typingSafe) {
+    if (!typingSafe && ::ImGui::IsNamedKey(key) &&
+        (key == ImGuiKey_Backslash || GImGui->KeysMayBeCharInput.TestBit(key)) &&
+        !::ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) {
+        spent.Arm(key);
+    }
+}
+
+// Once a frame, after the shortcuts ran: the character of a press a shortcut took must not start an edit in the grid's
+// active cell (#3182).
+static void DropSpentShortcutCharacter(smatchet::ui::SpentTypedKey& spent) {
+    if (spent.Armed()) {
+        ImVector<ImWchar>& queued = ::ImGui::GetIO().InputQueueCharacters;
+        queued.resize(spent.TakeFrom(queued.Data, queued.Size, ::ImGui::IsKeyDown(static_cast<ImGuiKey>(spent.Key()))));
+    }
+}
+
 void SmatchetUI::dispatchKeybindings(AppController& app, UiDrawSession& d) {
 #if defined(SMATCHET_BUILD_UI_TESTS)
     // Consume a pending rebuild request from the keybindings rebind test seam (flag, not a cached
@@ -1337,6 +1357,7 @@ void SmatchetUI::dispatchKeybindings(AppController& app, UiDrawSession& d) {
             }
             actionLastFiredFrame_[ai] = frame;
         }
+        ArmSpentShortcutKey(spentTypedKey_, pk.hk.key, typingSafe);
         // Pseudo-binding: the command palette is a UI widget, not a registry command.
         // Toggle it directly, gated exactly like the pre-migration Ctrl+Shift+P path.
         if (pk.commandId == "ui.command_palette") {
@@ -1354,6 +1375,7 @@ void SmatchetUI::dispatchKeybindings(AppController& app, UiDrawSession& d) {
         smatchet::ui::DispatchCommandWithArgsText(app, pk.commandId, pk.argsJson,
                                                   smatchet::ui::ArgsTextOrigin::Shortcut);
     }
+    DropSpentShortcutCharacter(spentTypedKey_);
     if (!consumedWheel && io.MouseWheel != 0.0f) {
         // A wheel event no binding claimed (the modifier was released): a later gesture starts from
         // zero. Frames with no wheel event leave the sum alone: touchpad deltas arrive less often

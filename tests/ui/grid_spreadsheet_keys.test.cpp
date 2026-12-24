@@ -739,8 +739,9 @@ static void PressCharacterKey(ImGuiTestContext* ctx, ImGuiKey key, ImWchar c) {
     ctx->Yield(4);
 }
 
-// GridSpreadsheet/Edit_SearchKeyOpensNoEditor — what "/", the search shortcut, does today on an active cell (#3182):
-// its character starts an edit there.
+// GridSpreadsheet/Edit_SearchKeyOpensNoEditor — "/" is the search shortcut: the press focuses the search box, and its
+// character starts no edit in the active cell, also when the mouse moves in the same frame (ImGui then hands the
+// character over one frame after the key).
 static void RegisterSearchKeyOpensNoEditor(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Edit_SearchKeyOpensNoEditor");
     t->TestFunc = [](ImGuiTestContext* ctx) {
@@ -749,18 +750,29 @@ static void RegisterSearchKeyOpensNoEditor(ImGuiTestEngine* engine) {
             return;
         }
         BucketE::UiTestWriteScope writeScope;
-        ctx->SetRef(kGridWindow);
-        SPREADSHEET_REQUIRE(ActivateSummaryCell(ctx, 2));
-        PressCharacterKey(ctx, ImGuiKey_Slash, '/');
-        IM_CHECK_NO_RET(State().EditingId == IdAtRow(2));
-        ctx->KeyPress(ImGuiKey_Escape);
-        ctx->Yield(3);
-        State().ClearEditing();
-        State().ClearKeyEdit();
+        for (const bool mouseMoves : {false, true}) {
+            ctx->SetRef(kGridWindow);
+            SPREADSHEET_REQUIRE(ActivateSummaryCell(ctx, 2));
+            const std::string original = SummaryOf(*app, IdAtRow(2));
+            if (mouseMoves) {
+                ctx->Inputs->MousePosValue.x += 3.0f;
+            }
+            PressCharacterKey(ctx, ImGuiKey_Slash, '/');
+            IM_CHECK_NO_RET(State().EditingId.empty());
+            IM_CHECK_NO_RET(State().KeyEditKind == GridEditStart::None);
+            IM_CHECK_NO_RET(Pane().gridSearchInputId != 0 && ImGui::GetActiveID() == Pane().gridSearchInputId);
+            IM_CHECK_STR_EQ_NO_RET(Pane().gridSearchBuf, "");
+            IM_CHECK_NO_RET(SummaryOf(*app, IdAtRow(2)) == original);
+            ctx->KeyPress(ImGuiKey_Escape);
+            ctx->Yield(3);
+            State().ClearEditing();
+            State().ClearKeyEdit();
+        }
     };
 }
 
-// GridSpreadsheet/Edit_ReboundSearchKeyOpensNoEditor — the same with the shortcut on the backslash.
+// GridSpreadsheet/Edit_ReboundSearchKeyOpensNoEditor — the same on the backslash, a character key ImGui does not list
+// as one.
 static void RegisterReboundSearchKeyOpensNoEditor(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Edit_ReboundSearchKeyOpensNoEditor");
     t->TestFunc = [](ImGuiTestContext* ctx) {
@@ -776,7 +788,9 @@ static void RegisterReboundSearchKeyOpensNoEditor(ImGuiTestEngine* engine) {
         ctx->SetRef(kGridWindow);
         if (ActivateSummaryCell(ctx, 2)) {
             PressCharacterKey(ctx, ImGuiKey_Backslash, '\\');
-            IM_CHECK_NO_RET(State().EditingId == IdAtRow(2));
+            IM_CHECK_NO_RET(State().EditingId.empty());
+            IM_CHECK_NO_RET(State().KeyEditKind == GridEditStart::None);
+            IM_CHECK_NO_RET(Pane().gridSearchInputId != 0 && ImGui::GetActiveID() == Pane().gridSearchInputId);
             IM_CHECK_STR_EQ_NO_RET(Pane().gridSearchBuf, "");
             ctx->KeyPress(ImGuiKey_Escape);
             ctx->Yield(3);
