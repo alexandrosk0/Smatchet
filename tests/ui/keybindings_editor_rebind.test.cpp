@@ -53,7 +53,7 @@
 // unreliable for ItemClick in this repo's headless suite (see funcsize_preferences_
 // tabs.test.cpp). D drives the cache-rebuild integration through the same
 // MarkKeybindingsDirty() the editor calls, exposed via SmatchetUiTestMarkKeybindingsDirty()
-// (Ui/SmatchetUI.cpp, SMATCHET_BUILD_UI_TESTS only). E/F re-host the capture widgets at
+// (Ui/SmatchetUI_Keybindings.cpp, SMATCHET_BUILD_UI_TESTS only). E/F re-host the capture widgets at
 // full height in a SmatchetTest::… window (option (b)), so the click-through capture path
 // is exercised without the docked clipping. The constituent pure logic (SetBindingHotkey
 // upsert, FindKeybindingConflict, the ParseImGuiHotkey/StringifyImGuiHotkey round-trip,
@@ -278,7 +278,7 @@ void RegisterZoomAliasCombosAdjustFontSize(ImGuiTestEngine* engine) {
 // The rebind→MarkKeybindingsDirty→rebuildKeybindingCache→new-combo-dispatches integration seam —
 // previously the documented residue: no accessor reached the live SmatchetUI to mark the dispatch
 // cache dirty after a programmatic edit, so a test could only fire the DEFAULT combos (Tests B/C).
-// SmatchetUiTestMarkKeybindingsDirty() (Ui/SmatchetUI.cpp, ui-tests only) is that seam. This closes
+// SmatchetUiTestMarkKeybindingsDirty() (Ui/SmatchetUI_Keybindings.cpp, ui-tests only) is that seam. This closes
 // the loop end-to-end: SetBindingHotkey upsert → dirty → rebuild → MatchHotkey on the NEW combo →
 // registry Dispatch → observable flip.
 void RegisterRebindThenNewComboFires(ImGuiTestEngine* engine) {

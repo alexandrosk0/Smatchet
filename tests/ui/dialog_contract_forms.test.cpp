@@ -28,6 +28,7 @@
 #include "Commands/CommandPaletteUi.h"
 #include "Commands/CommandRegistry.h"
 #include "Commands/Scenarios/UiTestScenario.h" // SmatchetActiveUiTestAppController
+#include "Config/ConfigManager.h"
 #include "Diagnostics/AboutInfo.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetUiSession.h"
@@ -47,6 +48,7 @@
 #include <future>
 #include <string>
 #include <utility>
+#include <vector>
 
 extern UiDrawSession g_ui;
 
@@ -389,6 +391,54 @@ void CheckUpdatePromptKeys(ImGuiTestContext* ctx) {
     IM_CHECK_STR_EQ(g_ui.cfg.UpdateSkipVersion.c_str(), skipBefore.c_str());
 }
 
+// The settings file, read from disk rather than from the load cache.
+TrackerConfig SavedConfig() {
+    ConfigManager::InvalidateCache();
+    return ConfigManager::Load();
+}
+
+// "Skip This Version" reaches the settings file, so the next start does not ask again.
+void CheckSkippedVersionIsSaved(ImGuiTestContext* ctx) {
+    const std::string skipBefore = g_ui.cfg.UpdateSkipVersion;
+    OpenUpdatePrompt(ctx);
+    ctx->SetRef(kUpdateTitle);
+    ctx->ItemClick("Skip This Version");
+    IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !WindowIsLive(kUpdateTitle); }, 30));
+    IM_CHECK_NO_RET(!g_ui.installerDownloadInFlight);
+    IM_CHECK_NO_RET(YieldUntil(ctx, [] { return SavedConfig().UpdateSkipVersion == "9.9.9-buckete"; }));
+
+    g_ui.cfg.UpdateSkipVersion = skipBefore;
+    ConfigManager::Save(g_ui.cfg);
+}
+
+// "Save as new view" makes the new view's query the saved one, so the next start opens on it.
+void CheckNewViewQueryIsSaved(ImGuiTestContext* ctx) {
+    const std::string jqlBefore = g_ui.cfg.JqlQuery;
+    const std::vector<std::string> fieldsBefore = g_ui.cfg.SelectedFields;
+    const std::string kJql = "project = BUCKETE ORDER BY created DESC";
+
+    // What the "Save as new view" dialog posts.
+    ViewDefinition created;
+    created.Name = "Bucket E saved query";
+    created.Jql = kJql;
+    created.Fields = {"summary"};
+    g_ui.viewsPendingCreatePayload = created;
+    g_ui.viewsPendingCreateToastTitle = "View created";
+    g_ui.viewsPendingCreateAdoptCfg = true;
+    g_ui.viewsPendingCreate = true;
+    IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return g_ui.cfg.JqlQuery == kJql; }, 30));
+    IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return SavedConfig().JqlQuery == kJql; }));
+
+    // Delete the view again (an empty id means the active one) and put the query back.
+    g_ui.viewsPendingDeleteId.clear();
+    g_ui.viewsPendingDeleteToastName = created.Name;
+    g_ui.viewsPendingDeleteActive = true;
+    IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.viewsPendingDeleteActive; }, 30));
+    g_ui.cfg.JqlQuery = jqlBefore;
+    g_ui.cfg.SelectedFields = fieldsBefore;
+    ConfigManager::Save(g_ui.cfg);
+}
+
 // The desktop layout, which has the toolbar, is up. False is a skip, logged.
 bool DesktopToolbarShown(ImGuiTestContext* ctx) {
     if (!YieldUntil(ctx, [] { return WindowIsLive("##MainMenuBar") && WindowIsLive("##SmatchetToolbar"); }, 120)) {
@@ -546,6 +596,20 @@ extern "C" void SmatchetRegisterDialogContractFormTests(ImGuiTestEngine* engine)
     t->TestFunc = [](ImGuiTestContext* ctx) {
         if (AppBooted(ctx)) {
             CheckUpdatePromptKeys(ctx);
+        }
+    };
+
+    t = IM_REGISTER_TEST(engine, "DialogContract", "SkippedVersionIsSaved");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (AppBooted(ctx)) {
+            CheckSkippedVersionIsSaved(ctx);
+        }
+    };
+
+    t = IM_REGISTER_TEST(engine, "DialogContract", "NewViewQueryIsSaved");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (AppBooted(ctx)) {
+            CheckNewViewQueryIsSaved(ctx);
         }
     };
 

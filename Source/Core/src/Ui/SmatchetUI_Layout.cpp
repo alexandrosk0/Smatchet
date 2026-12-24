@@ -481,3 +481,66 @@ void DrainUiDrawSessionFuturesBeforeAppTeardown(AppController& app) {
 }
 
 UiDrawSession::~UiDrawSession() { DrainAuditReloadFuture(*this); }
+
+// Dock-node debug overlay — toggled by the rebindable app.dock_debug.toggle keybinding
+// (default Ctrl+Alt+D). Owns its own ::ImGui::Begin/End pair.
+// LOG_DEBUG throttle counter hoisted to drawBodyState_.
+void SmatchetUI::drawDockDebugOverlay(UiDrawSession& d) {
+    if (!d.showDockDebug) {
+        return;
+    }
+    const ImGuiWindowFlags kDbgFlags = ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoCollapse |
+                                       ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings;
+    ::ImGui::Begin("##DockDebug", nullptr, kDbgFlags);
+    // Resolve the live hotkey bound to app.dock_debug.toggle so the hint stays correct
+    // after a rebind (default Ctrl+Alt+D); show no key if the user disabled the binding.
+    // Shares the one display lookup every other surface uses (menus, palette, toolbar).
+    const std::string dbgHotkey = BoundHotkeyDisplay(d.cfg.Keybindings.Bindings, "app.dock_debug.toggle");
+    if (dbgHotkey.empty()) {
+        ::ImGui::TextDisabled("Dock Node Debug");
+    } else {
+        ::ImGui::TextDisabled("Dock Node Debug (%s to hide)", dbgHotkey.c_str());
+    }
+    ::ImGui::Separator();
+    static const ImGuiID kNodes[] = {
+        SmatchetDockNodeIds::kPrimarySideBar,
+        SmatchetDockNodeIds::kBottomPanel,
+        SmatchetDockNodeIds::kSecondarySideBar,
+    };
+    static const char* const kNames[] = {
+        "PrimarySideBar(0x4)",
+        "BottomPanel(0xA)",
+        "SecondarySideBar(0x10)",
+    };
+    for (int i = 0; i < 3; ++i) {
+        ImGuiDockNode* node = ::ImGui::DockBuilderGetNode(kNodes[i]);
+        if (!node) {
+            ::ImGui::TextDisabled("%s: NOT FOUND", kNames[i]);
+            continue;
+        }
+        ::ImGui::Text("%s: size=(%.0f,%.0f) flags=0x%X tabs=%d empty=%d", kNames[i], node->Size.x, node->Size.y,
+                      static_cast<int>(node->LocalFlags), node->Windows.Size, static_cast<int>(node->IsEmpty()));
+    }
+    ::ImGui::Separator();
+    ::ImGui::Text("ShowPrimary=%d ShowPanel=%d ShowSecondary=%d", d.cfg.ShowPrimarySideBar, d.cfg.ShowPanel,
+                  d.cfg.ShowSecondarySideBar);
+    ::ImGui::End();
+
+    // Per-frame LOG_DEBUG throttled to every 120 frames.
+    ++drawBodyState_.dockDebugLogFrame;
+    if (drawBodyState_.dockDebugLogFrame >= 120) {
+        drawBodyState_.dockDebugLogFrame = 0;
+        for (int i = 0; i < 3; ++i) {
+            ImGuiDockNode* node = ::ImGui::DockBuilderGetNode(kNodes[i]);
+            if (!node) {
+                LOG_DEBUG("DockDebug: %s NOT FOUND", kNames[i]);
+            } else {
+                LOG_DEBUG("DockDebug: %s size=(%.0f,%.0f) flags=0x%X tabs=%d empty=%d", kNames[i], node->Size.x,
+                          node->Size.y, static_cast<int>(node->LocalFlags), node->Windows.Size,
+                          static_cast<int>(node->IsEmpty()));
+            }
+        }
+        LOG_DEBUG("DockDebug: ShowPrimary=%d ShowPanel=%d ShowSecondary=%d", d.cfg.ShowPrimarySideBar, d.cfg.ShowPanel,
+                  d.cfg.ShowSecondarySideBar);
+    }
+}
