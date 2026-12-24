@@ -367,10 +367,7 @@ TrackerError JiraClient::AddIssueCommentPlain(const TrackerConfig& callerCfg, co
         LOG_ERROR("JiraClient: %s issue=%s", detail.c_str(), issueKey.c_str());
         BackendAuditTrail::AppendResult("issue_add_comment", "jira_client", issueKey, auditOp, false, detail,
                                         nlohmann::json{{"comment_text", plainText}});
-        if (response.status_code >= 200 && response.status_code < 300) {
-            return TrackerErrorUnknown(outError, response.status_code);
-        }
-        return TrackerErrorFromHttpStatus(response.status_code, outError);
+        return ClassifyRejectedTrackerResponse(response, outError);
     }
     BackendAuditTrail::AppendResult("issue_add_comment", "jira_client", issueKey, auditOp, true, std::string(),
                                     nlohmann::json{{"comment_text", plainText}});
@@ -435,10 +432,7 @@ TrackerError JiraClient::AddWorklog(const TrackerConfig& callerCfg, const std::s
         LOG_ERROR("JiraClient: %s issue=%s", detail.c_str(), issueKey.c_str());
         BackendAuditTrail::AppendResult("issue_add_worklog", "jira_client", issueKey, auditOp, false, detail,
                                         auditData);
-        if (response.status_code >= 200 && response.status_code < 300) {
-            return TrackerErrorUnknown(outError, response.status_code);
-        }
-        return TrackerErrorFromHttpStatus(response.status_code, outError);
+        return ClassifyRejectedTrackerResponse(response, outError);
     }
 
     BackendAuditTrail::AppendResult("issue_add_worklog", "jira_client", issueKey, auditOp, true, std::string(),
