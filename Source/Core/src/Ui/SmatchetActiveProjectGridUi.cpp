@@ -713,7 +713,12 @@ void SmatchetUI::applyActiveProjectViewChange(ActiveProjectDrawCtx& ctx) {
     }
     const bool gridContextChanged =
         !pane.lastGridContextSignature.empty() && gridContextSignature != pane.lastGridContextSignature;
-    if (gridContextChanged && pane.focused) {
+    // The draft belongs to the view and its query. A column moved, added or removed changes the signature too (the
+    // sort cache needs that) but leaves the draft open.
+    static const std::string kNoQuery;
+    const std::string& draftQuery =
+        !viewIsPanesOwn ? kNoQuery : (pane.focused ? d.cfg.JqlQuery : activeViewForGrid->Jql);
+    if (UpdateDraftContext(pane, draftQuery) && pane.focused) {
         CancelUnfinishedNewIssueForGridChange(d);
     }
     pane.lastGridContextSignature = gridContextSignature;

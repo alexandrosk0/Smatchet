@@ -184,6 +184,11 @@ struct GridPane {
     std::uint64_t cachedSortCatalogRevision = 0;
     bool cachedSortValid = false;
     bool forceApplySortSpecs = false;
+    /// The view and query the open new-issue draft belongs to; a change closes the draft. The view's columns are not
+    /// part of it (moving a column keeps the draft).
+    std::string draftContextViewId;
+    std::string draftContextQuery;
+    bool draftContextKnown = false;
     std::chrono::steady_clock::time_point lastGridSortAt{};
 
     // View-switch / grid-context-change bookkeeping (formerly UiDrawSession fields).
