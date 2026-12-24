@@ -48,6 +48,13 @@ class SearchBackend : public smatchet_tests::FakeTrackerClient {
         jo.DisplayName = "Jo";
         return Result<std::vector<TrackerUser>, TrackerError>::Ok(std::vector<TrackerUser>(1, jo));
     }
+
+    Result<std::vector<TrackerUser>, TrackerError>
+    FetchUsersByAccountIds(const TrackerConfig& cfg, const std::vector<std::string>& accountIds) override {
+        SentIds = accountIds;
+        return SearchUsersByQuery(cfg, std::string());
+    }
+    std::vector<std::string> SentIds;
 };
 
 /// Two Jira sites with `activeDomain` active.
@@ -125,4 +132,26 @@ TEST_CASE("Pane-bound people search: an answer is dropped when the pane moved to
 
     CHECK_FALSE(app.SearchUsersForBackendTyped(KeyOf("first.atlassian.net"), "jo").has_value());
     CHECK(backend->SentDomains.size() == 1u);
+}
+
+TEST_CASE("Pane-bound account-id lookup: the latched site is asked, and only that site") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    SaveActiveSite("first.atlassian.net");
+    const auto backend = std::make_shared<SearchBackend>();
+    AppController app;
+    GridLiveContext* const pane = FocusedPane(app, backend);
+    const std::vector<std::string> ids{"acc-jo"};
+
+    const auto found = app.FetchUsersByAccountIdsForBackendTyped(KeyOf("first.atlassian.net"), ids);
+    REQUIRE(found.has_value());
+    CHECK(backend->SentIds == ids);
+    CHECK(backend->SentDomains == std::vector<std::string>{"first.atlassian.net"});
+
+    CHECK_FALSE(app.FetchUsersByAccountIdsForBackendTyped(KeyOf("second.atlassian.net"), ids).has_value());
+    CHECK_FALSE(app.FetchUsersByAccountIdsForBackendTyped(std::string(), ids).has_value());
+    CHECK(backend->SentDomains.size() == 1u); // refused: nothing was sent
+
+    backend->OnSearch = [pane]() { pane->SetCacheBackendKey(KeyOf("second.atlassian.net")); };
+    CHECK_FALSE(app.FetchUsersByAccountIdsForBackendTyped(KeyOf("first.atlassian.net"), ids).has_value());
+    CHECK(backend->SentDomains.size() == 2u); // sent, and its answer dropped
 }

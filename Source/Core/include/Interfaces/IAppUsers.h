@@ -30,8 +30,6 @@ class IAppUsers {
     virtual Result<std::vector<TrackerUser>> FetchIssueWatchers(const std::string& issueKey) const = 0;
     virtual Result<TrackerIssueVotes> FetchIssueVotes(const std::string& issueKey) const = 0;
     virtual Result<std::vector<TrackerUser>> SearchUsersByQuery(const std::string& query) const = 0;
-    virtual Result<std::vector<TrackerUser>>
-    FetchUsersByAccountIds(const std::vector<std::string>& accountIds) const = 0;
     /// Whether the focused pane's backend turns mention tokens into real mentions. No I/O, so UI-thread safe;
     /// read once when a composer opens, not per frame. Default-bodied so test fakes need no override.
     virtual bool FocusedBackendSupportsMentions() const { return false; }

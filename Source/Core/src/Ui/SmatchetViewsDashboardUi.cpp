@@ -888,7 +888,7 @@ void SmatchetUI::drawViewsColumnsTab(ViewsDashboardDrawCtx& ctx) {
         ImGui::Spacing();
         ImGui::TextUnformatted("Column order");
         ImGui::SameLine();
-        ImGui::TextDisabled("— drag the handle or use Alt+↑/↓ on a focused row");
+        ImGui::TextDisabled("%s", SmatchetViewsDashboardUiDetail::ColumnOrderHint(d.cfg.Keybindings.Bindings).c_str());
 
         // Per-frame LOCAL key-order view of d.viewDraft.Columns (the source of truth) — reuses
         // HandleRowReorder unchanged (it operates on a vector<string>&); ReorderViewColumns

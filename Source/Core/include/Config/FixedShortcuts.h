@@ -134,7 +134,6 @@ inline FixedShortcutList FixedShortcuts() {
 
         {FixedScope::ViewsDashboard, "views_search", "Pick a view in the search box and open it", "Up / Down / Enter",
          nullptr},
-        {FixedScope::ViewsDashboard, "views_reorder", "Move the focused row", "Alt+Up / Alt+Down", nullptr},
 
         {FixedScope::Scripts, "scripts_run", "Run the open script", "Ctrl+Enter / F5", nullptr},
         {FixedScope::Scripts, "scripts_suggest", "Open the suggestion list", "Ctrl+Space", nullptr},
