@@ -930,6 +930,7 @@ void TicketSyncService::ConvergeActiveTicketsToSessionKeepSet(bool fullSyncCompl
         if (dropped != 0 || reordered) {
             deps_.SetActiveTicketsPublished(std::make_shared<const std::vector<CachedTicket>>(rows));
             deps_.BumpActiveTicketsRevision();
+            deps_.SetPendingLuaWindowBump(true); // the session-end flush emits it; no batch may have changed a row
             LOG_INFO("TicketSyncService::TickStreamingApply converged pane roster to its own query (dropped %zu, "
                      "%zu remain, reordered=%d).",
                      dropped, rows.size(), reordered ? 1 : 0);

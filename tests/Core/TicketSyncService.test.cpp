@@ -4447,6 +4447,25 @@ TEST_CASE("Roster order: a delta sync follows the tracker's list, with rows from
     CHECK(rig.deps.OwnedIds == expected);
 }
 
+TEST_CASE("Roster order: a sync that only reorders the rows refreshes the Lua windows, and a repeat does not") {
+    DeltaRig rig;
+    const std::vector<CachedTicket> rows = {Stamped("ABC-1", "T1"), Stamped("ABC-10", "T1"), Stamped("ABC-2", "T1")};
+    rig.Seed(rows);
+    rig.deps.ActiveTicketsImpl = rows; // what a cache read shows: the same rows, in id-text order
+    rig.fake->SetRoster(MakeRoster({{"ABC-1", "T1"}, {"ABC-2", "T1"}, {"ABC-10", "T1"}}));
+
+    rig.Sync();
+    REQUIRE(rig.Settle());
+    CHECK(rig.svc.LastSessionStats().Mode == "delta");
+    CHECK(RosterIds(rig.deps.ActiveTicketsImpl) == std::vector<std::string>({"ABC-1", "ABC-2", "ABC-10"}));
+    const auto afterReorder = rig.deps.NotifyLuaCalls;
+    CHECK(afterReorder == 1); // a window that lists the tickets shows them in the new order
+
+    rig.Sync(); // the rows are already in the tracker's order: nothing to redraw
+    REQUIRE(rig.Settle());
+    CHECK(rig.deps.NotifyLuaCalls == afterReorder);
+}
+
 TEST_CASE("Roster order: a sync that did not complete leaves the rows where they are") {
     FakeTicketSyncDeps deps;
     auto* fake = static_cast<FakeTrackerClient*>(deps.BackendImpl.get());
