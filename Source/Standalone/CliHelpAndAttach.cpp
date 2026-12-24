@@ -341,6 +341,10 @@ int RunCmdAttachDispatch(const ParsedArgs& pa, const std::string& host, int port
         EmitErrorToStderr(env);
         return kExitNotConnected;
     }
+    if (pa.spawn) {
+        std::fprintf(stderr, "[spawn] a running Smatchet answered on %s:%d; using it instead of launching one\n",
+                     host.c_str(), port); // CLI stdout — product output, not logging
+    }
     if (res->status < 200 || res->status >= 300) {
         nlohmann::json env;
         env["ok"] = false;

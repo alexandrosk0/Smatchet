@@ -11,11 +11,9 @@
 # Two phases, both under the secure default (McpRequireTokenOnLoopback ON):
 #   1. NO persisted token → parent mints a per-spawn token, injects it into the
 #      child env, sends it on the wire. This is the exact #1566 break condition.
-#   2. A persisted operator token (smatchet_config.json mcp_auth_token) → parent
-#      must send THAT token (not a freshly-minted one) and inject NOTHING into the
-#      child env. This is the CR #4 configured-token path: before the
-#      provision/request split the parent always minted+sent a fresh token while
-#      the child required the configured one → 401. Phase 2 locks that fix.
+#   2. A persisted operator token (smatchet_config.json mcp_auth_token) → the same:
+#      the child must require the per-spawn token, not the configured one. When it
+#      preferred its own token (CR #4) the parent got a 401.
 # Both force the secure default by UNSETTING any
 # SMATCHET_MCP_REQUIRE_TOKEN_ON_LOOPBACK override (the CI opt-out PR A added was
 # removed once this product fix landed — see the workflow NOTEs; the unset stays
@@ -90,7 +88,6 @@ FAIL=0
 TMP_EMPTY="$(mktemp -d 2>/dev/null || mktemp -d -t smatchet-spawn-auth)"
 # --- Phase 2: secure default, PERSISTED operator token (configured path) ------
 # A separate fresh dir holding a smatchet_config.json with an operator token.
-# Parent must send THAT token and inject nothing (CR #4 path).
 TMP_CONFIGURED="$(mktemp -d 2>/dev/null || mktemp -d -t smatchet-spawn-auth-cfg)"
 cleanup() { rm -rf "$TMP_EMPTY" "$TMP_CONFIGURED"; }
 trap cleanup EXIT
@@ -111,8 +108,7 @@ if run_spawn_phase "no-token"; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1));
 # ---- Phase 2 run ----
 # Write a plaintext mcp_auth_token: ConfigManager::Load() reads it via the
 # mcp_auth_token plaintext fallback, then re-seals it to mcp_auth_token_enc
-# (DPAPI/Keystore) on first load — sequentially, before the child spawns, so the
-# child reads the sealed token back. mcp_require_token_on_loopback is pinned true
+# (DPAPI/Keystore) on first load. mcp_require_token_on_loopback is pinned true
 # so the env-unset above can't be the thing that makes it pass.
 CONFIGURED_TOKEN="cfgtoken_$(printf '%s' "$TMP_CONFIGURED" | tr -cd 'a-f0-9' | tail -c 12)deadbeef"
 CFG_DIR_NATIVE="$(to_native "$TMP_CONFIGURED")"
@@ -125,7 +121,7 @@ JSON
 SMATCHET_USER_DATA="$CFG_DIR_NATIVE"
 export SMATCHET_USER_DATA
 echo
-echo "=== Phase 2: secure default, persisted operator token (parent sends configured, injects nothing) ==="
+echo "=== Phase 2: secure default, persisted operator token (the per-spawn token still wins) ==="
 if run_spawn_phase "configured-token"; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi
 
 echo

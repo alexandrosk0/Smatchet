@@ -653,6 +653,33 @@ EOF
     [ ! -e "$(head -1 "$FIX/seen.home")" ]
 }
 
+@test "every driver fails when the app crashed after its result" {
+    PYTHON="$(_py)" || skip "no working python"
+    export PYTHON
+    # What the CLI does then: `child-died` on stderr, nothing on stdout, exit 4.
+    cat > "$FIX/crash" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' '{"command":"ui_test.run","error":{"childExitCode":139,"code":"child-died","hint":"see the log","logTail":"[ui_test] Tests Result: OK (3/3 passed)","message":"crashed"},"ok":false}' >&2
+exit 4
+EOF
+    chmod +x "$FIX/crash"
+    cd "$REPO_ROOT"
+    local d name n=0 bad=0
+    for d in scripts/dev/test-ui-*.sh scripts/dev/test-ai-prefs-validator.sh; do
+        case "$d" in *-bats.sh) continue ;; esac
+        grep -q 'EXE' "$d" || grep -q 'exec bash' "$d" || continue
+        name="$(basename "$d")"
+        n=$((n + 1))
+        if CI="" SMATCHET_DEBUG_LOG="" UI_TEST_INI_WAIT_SECS=1 SMATCHET_EXE="$FIX/crash" SMATCHET_TEST_PORT=0 \
+            bash "$d" > "$FIX/out.$name" 2>&1 < /dev/null; then
+            echo "FAIL: $name passed although the app crashed"; tail -5 "$FIX/out.$name"; bad=1
+        fi
+    done
+    echo "checked $n driver(s)"
+    [ "$n" -ge 40 ]
+    [ "$bad" -eq 0 ]
+}
+
 @test "every bucket-E driver runs green against a passing stub and leaves no throwaway profile behind" {
     PYTHON="$(_py)" || skip "no working python"
     export PYTHON

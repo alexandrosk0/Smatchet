@@ -19,6 +19,7 @@
 // The non-MCP in-process runner + public entry points stay in the spine and are not
 // re-exposed here (they call the promoted helpers via `using namespace detail;`).
 
+#include <functional>
 #include <string>
 
 #include <nlohmann/json.hpp>
@@ -80,6 +81,48 @@ bool ParseArgs(int argc, char** argv, ParsedArgs& out, std::string& outError);
 void EmitEnvelope(const nlohmann::json& envelope, bool pretty, bool quiet);
 void EmitErrorToStderr(const nlohmann::json& envelope);
 
+// -------- how a --spawn child ended (defined in CliSpawnExit.cpp) ---------------------
+enum class SpawnedChildStatus {
+    Running, ///< child is (or must be presumed) still alive
+    Exited,  ///< child has exited; outExitCode is filled (POSIX signal deaths map to 128+sig)
+    Unknown  ///< liveness not observable (untracked handle / query failed) — treat as Running
+};
+
+/// How the child ended after app.quit.
+enum class SpawnShutdown {
+    Clean,        ///< exited with code 0
+    Failed,       ///< exited with another code: it crashed, before or during its shutdown
+    StillRunning, ///< has not exited within the wait
+    NotObservable ///< its state cannot be read
+};
+
+/// Polls until the child exits or `timeoutMs` has passed, and says how it ended. `outExitCode` is set for Clean and
+/// Failed only. Polls at least once, so a zero timeout still sees a child that is already gone.
+SpawnShutdown AwaitSpawnedChildExit(const std::function<SpawnedChildStatus(int&)>& poll, int timeoutMs, int pollMs,
+                                    int& outExitCode);
+
+/// The exit code of a --spawn run whose command succeeded and whose child then ended this way. Only a crash fails it.
+int ExitCodeForSpawnShutdown(SpawnShutdown shutdown);
+
+/// Remembers how a child exited, because POSIX hands out an exit status only once.
+class ChildExitMemory {
+  public:
+    /// The remembered exit, or else what `query` reports now, remembered when that is an exit.
+    SpawnedChildStatus Poll(const std::function<SpawnedChildStatus(int&)>& query, int& outExitCode);
+
+  private:
+    bool exited_ = false;
+    int exitCode_ = 0;
+};
+
+/// The success envelope of a finished command.
+nlohmann::json MakeResultEnvelope(const std::string& command, nlohmann::json data);
+
+/// The `child-died` error envelope. It carries nothing of a result the child wrote before it crashed: drivers look for
+/// pass counts in the output, and a crashed run must not hand them any.
+nlohmann::json MakeChildDiedEnvelope(const std::string& command, const std::string& message, int exitCode,
+                                     const std::string& logPath, const std::string& logTail);
+
 #if defined(SMATCHET_WITH_MCP)
 // -------- MCP-only spawn primitives (defined in CliSpawn.cpp) -------------------------
 int FindFreePort();
@@ -104,15 +147,16 @@ class SpawnedChild {
 
     void* processHandle = nullptr; ///< Windows HANDLE; nullptr = not tracked
     long long pid = -1;            ///< POSIX child pid; -1 = not tracked
+    ChildExitMemory exitMemory;    ///< the exit, once PollSpawnedChild has seen it
     std::string logPath;           ///< child stdout/stderr capture file ("" = capture unavailable)
 };
 
-enum class SpawnedChildStatus {
-    Running, ///< child is (or must be presumed) still alive
-    Exited,  ///< child has exited; outExitCode is filled (POSIX signal deaths map to 128+sig)
-    Unknown  ///< liveness not observable (untracked handle / query failed) — treat as Running
-};
-SpawnedChildStatus PollSpawnedChild(const SpawnedChild& child, int& outExitCode);
+/// Ends a child that is no use to the caller (it never became ready, or refused the token): asks it to stop, and kills
+/// it when it is still there a moment later. Does nothing for a child that has exited or is not tracked.
+void StopSpawnedChild(SpawnedChild& child);
+
+/// Remembers the exit it reports, so every later poll reports it again.
+SpawnedChildStatus PollSpawnedChild(SpawnedChild& child, int& outExitCode);
 
 /// Launches the ephemeral --spawn instance. On success fills outChild (process
 /// handle/pid + the child's stdout/stderr capture path) when non-null.

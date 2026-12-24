@@ -213,6 +213,9 @@ bool HasQueuedOrRunningUiTest(ImGuiTestEngine* engine) {
 void DestroyUiTestEngine(ImGuiTestEngine*& engine) {
     ImGuiContext* const uiCtx = ImGui::GetCurrentContext();
     const bool bound = uiCtx != nullptr && uiCtx->TestEngine == engine;
+    // Stop runs a test in progress to its end but does not tell it to give up, so one that loops until aborted never
+    // ends.
+    ImGuiTestEngine_AbortCurrentTest(engine);
     ImGuiTestEngine_Stop(engine);
     if (g_active_engine.load(std::memory_order_acquire) == engine) {
         g_active_engine.store(nullptr, std::memory_order_release);
@@ -223,6 +226,31 @@ void DestroyUiTestEngine(ImGuiTestEngine*& engine) {
     if (bound) {
         uiCtx->TestEngineHookItems = false;
     }
+}
+
+UiTestTally TallyUiTests(ImGuiTestEngine* engine) {
+    UiTestTally tally;
+    if (engine == nullptr) {
+        return tally;
+    }
+    ImVector<ImGuiTest*> tests;
+    ImGuiTestEngine_GetTestList(engine, &tests);
+    for (int i = 0; i < tests.Size; ++i) {
+        const ImGuiTest* test = tests[i];
+        if (test == nullptr || test->Output.Status == ImGuiTestStatus_Unknown ||
+            test->Output.Status == ImGuiTestStatus_Queued) {
+            continue;
+        }
+        if (test->Output.Status == ImGuiTestStatus_Running) {
+            tally.Running = std::string(test->Category ? test->Category : "") + "/" + (test->Name ? test->Name : "");
+            continue;
+        }
+        ++tally.Tested;
+        if (test->Output.Status == ImGuiTestStatus_Success) {
+            ++tally.Passed;
+        }
+    }
+    return tally;
 }
 #endif
 
@@ -480,16 +508,15 @@ void UiTestScenario::OnCancel(IAppScenarioHost& /*app*/) {
         // before teardown, so a cancelled run is never a silent 0-byte log. One
         // exempt emit through the pure formatter; the CANCELLED marker rides as
         // the first row so it stays in the same single write.
-        int tested = 0;
-        int passed = 0;
-        ImGuiTestEngine_GetResult(engine_, tested, passed);
+        const UiTestTally tally = TallyUiTests(engine_);
         std::vector<UiTestOutcomeRow> rows;
-        rows.push_back(UiTestOutcomeRow{"CANCELLED", "timeout/watchdog -- partial results", ""});
+        rows.push_back(UiTestOutcomeRow{"CANCELLED", "timeout/watchdog -- partial results",
+                                        tally.Running.empty() ? std::string() : "while running " + tally.Running});
         std::vector<UiTestOutcomeRow> failures = ExtractUiTestFailureRows(engine_);
         for (UiTestOutcomeRow& r : failures) {
             rows.push_back(std::move(r));
         }
-        EmitUiTestOutcome(tested, passed, filter_, startedQueue_, rows);
+        EmitUiTestOutcome(tally.Tested, tally.Passed, filter_, startedQueue_, rows);
         DestroyUiTestEngine(engine_);
     }
 #endif
