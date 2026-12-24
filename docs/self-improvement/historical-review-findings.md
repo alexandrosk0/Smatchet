@@ -11,6 +11,333 @@
 > auto-fixed. User-visible product defects should be elevated to GitHub Issues
 > (ADR-0014); the rest is tech-debt. Newest batch on top.
 
+## Batch 41 — Pass B part 8: documents, plans, guides and audit records (109 chunks, 2026-12-24) — 7 fixed elsewhere, 638 open
+
+**This is a second look, not a new range. The frontier line in Batch 33 stays as it is.** Pass B reviews the surviving lines of every PR up to #2676 that CodeRabbit did not review, or reviewed only in part, ordered by risk.
+
+Coverage: **58,422 surviving lines from 755 PRs in 109 chunks; 109 returned, 0 missing.** A PR can have more lines in later parts, so no PR is declared clean here. Net: **0 CRITICAL, 1 HIGH, 51 MEDIUM, 593 LOW** (645 findings, 11 `userVisible`). 9 Issues cover the defects at MEDIUM and above that are not already tracked.
+
+**Method.** As in Batch 33, at the same baseline (develop `bd670e901`). Each chunk got one independent review by a top model at high effort, then an adversarial check of every finding, then two skeptics on each CRITICAL and HIGH. Commands from guides were run only where that was cheap and safe in a scratch folder. No app was run, and Windows, Unreal and Perforce steps were only read. Two findings that the checklist rates CRITICAL by class (a manual check that no backlog entry tracks) are recorded as MEDIUM, as for the same class in earlier batches: they are test gaps, not product failures. Wrong text stays in this ledger; Issues were filed only for the product and release defects behind it and for guide text that makes user scripts fail or misleads about privacy.
+
+**Headlines.** The cost-ceiling check that AI_POLICY.md names as the automatic cost stop can never fire, because it reads field names that the token log does not write. Checking the guides against the code showed product defects: Esc then Enter throws away a new issue, dictation into the per-message model field writes to dead stack memory, Enter in the bulk confirm clears cells that cannot be restored, and offline edits of an unfocused pane on another tracker wait. Release packages carry no third-party notices. The Perforce setup leaves the server open to the whole network with every user a superuser. This ledger was wrong too: Batches 8 to 10 call many PRs "fully superseded" although their moved code was still alive. Batch 42 reviews what was never read because of that.
+
+**Already known, confirmed again and not counted:** a Lua cell button frees the list that is being drawn (#3034); an edit-burst command writes to a real ticket (#3095); ledger rows of earlier batches at the same place or with the same cause; links to backlog entries that moved into a month file (already in the backlog); releases have no icon font (#3024); the replay command does not replay everything (#2989).
+
+### Actionable set — CRITICAL, HIGH and MEDIUM (52)
+
+Shortened. The full text of all 645 is in [`historical-review-findings-2026-08-16.jsonl`](historical-review-findings-2026-08-16.jsonl) (`batch: batch-41`).
+
+**HIGH (1)**
+
+- **F1 · #1680 (1878db71) · `AI_POLICY.md:112`** — AI_POLICY.md:112-118 names the session cost-ceiling check as the automated cost backstop, but it can never fire. agent-token-log.py, the only writer of .claude/.agent-tokens.jsonl, writes `session`, `in` and `out` **Fix:** In agent-layer/agents/scripts/core/cost-ceiling-check.py read `in`/`out` and `session` (fix the filter together with the token keys), and have the selftest use a row produced by agent-token-log.py. *open*
+
+**MEDIUM (51)**
+
+- **F2 · #1555 (7449b205) · `AI_POLICY.md:54`** — AI_POLICY.md:54 says the standing auto-merge grant is revoked by setting governance.auto_merge: off. With the committed governance.autonomy: on that does not bring the per-PR merge prompt back, because autonomous mode implies auto_merge and grants `merge` itself. **Fix:** At line 54 say that autonomous mode implies this grant, so revoking it also needs governance.autonomy: off (or SMATCHET_AUTONOMY=off), and add gate-passed PR merges to the Autonomous mode list. *open*
+- **F3 · #85 (a235eb31) · `BUILD.md:191`** — Step 4 of the fresh-clone recipe runs `cmake --build --preset ninja-iter-msvc --target SmatchetStandalone`, but no step configures that preset. Step 2 configures only `ninja-test-msvc`, which uses a different binary directory. **Fix:** Add `cmake --preset ninja-iter-msvc` before the build command in step 4. *open*
+- **F4 · #1916 (bc477273) · `PRIVACY.md:58`** · **userVisible** — The privacy policy says the reporting mode is 'selected by the bug-report relay URL in Preferences' (also lines 60-67, and lines 132-133 under 'Your choices'). No such control exists. **Fix:** Say the mode is set by bugreport_relay_url in %LocalAppData%\Smatchet\smatchet_config.json, and name bugreport_github_owner, bugreport_github_repo and SMATCHET_BUGREPORT_GITHUB_TOKEN for direct mode *open (Issue #3305)*
+- **F5 · #334 (c276d884) · `THIRD_PARTY_LICENSES.md:127`** · **userVisible** — The file says the SIL OFL allows redistribution 'subject to two conditions' (not sold standalone, reserved names). It omits OFL condition 2: every bundled copy must carry the copyright notice and the licence text. **Fix:** State the notice-and-licence condition here, inline or bundle the OFL text, and have release-github.sh copy THIRD_PARTY_LICENSES.md into every stage directory. *open (Issue #3304)*
+- **F6 · #2032 (caba777f) · `docs/adr/0024-self-minidump-over-in-process-stack-walk.md:27`** — The ADR says the on-demand dump path carries 'a test that asserts the flag' (MiniDumpNormal). No such test exists: a grep for MiniDumpNormal, kSmatchetDumpType, MiniDumpWith and DumpType over tests/, scripts/, agent-layer/ and .github/ finds nothing. **Fix:** Add the assertion (a source-text check or a static_assert on the constant), or correct line 27 to say no test guards it. Correct line 31 to 'share one dump-type constant'. *open*
+- **F7 · #1917 (a0490ff2) · `docs/audits/CPP_CODE_AUDIT.md:30`** · **userVisible** — CPP_CODE_AUDIT.md closes #21 as unreachable because every registered buffer is process-static. The per-turn model input registers a stack array through the catch-all hook, so dictating into that field writes to a dead stack frame. The entries_ path (active item id match) is enough **Fix:** Reopen #21. Either skip the dictation hook for this field, or use a persistent buffer that is not re-seeded from assistantPerTurnModel while the field is active (re-seeding on every draw would still … *open (Issue #3301)*
+- **F8 · #2440 (79baaa7a) · `docs/audits/INPUT_UX_AUDIT.md:68`** — The rule says splitter gestures all count but defines a drag only by four tokens, and the check's PATTERN copies them. A splitter that adds io.MouseDelta while its InvisibleButton is active matches none, so it passes without a WARN. **Fix:** Add 'io.MouseDelta read by an active item' to the definition and MouseDelta\. to the script's PATTERN, with a selftest case. *open*
+- **F9 · #2437 (7c288e6e) · `docs/guides/keyboard-shortcuts.md:295`** · **userVisible** — The discard questions of the New issue row (SmatchetNewIssueDraftUi.cpp:635-655) and Quick Create (SmatchetQuickCreateIssueUi.cpp:587-600) are plain ImGui popups outside the confirm contract. **Fix:** Move both questions onto smatchet::ui::DiscardQuestion, so the keyboard starts on Keep editing. As a stopgap, call SetItemDefaultFocus on Keep editing. *open (Issue #3300)*
+- **F10 · #2437 (7c288e6e) · `docs/guides/keyboard-shortcuts.md:307`** · **userVisible** — The guide promises that a confirm whose action deletes or replaces something opens on its safe button, 'so pressing Enter straight away never deletes anything'. The grid's bulk confirm, used by Delete, Ctrl+X, paste and fill down, opens on Apply. **Fix:** Make the bulk confirm safe by default when it clears cells or when NotUndoable > 0 (spec.PrimaryDestructive = true). *open (Issue #3302)*
+- **F11 · #66 (5b740e92) · `docs/guides/lua.md:78`** — The guide says the `imgui` module is available only inside event-time callbacks: register_ticket_action, register_global_action and MCP tools. All three run in worker or per-call states prepared with InitLuaCore only. **Fix:** State that imgui.* is nil in ticket/global actions, process_ticket, background scripts and MCP tools. *open (Issue #3308)*
+- **F12 · #66 (5b740e92) · `docs/guides/lua.md:99`** — The guide says a ticket-action callback receives the row's `Ticket`. The code passes the issue key as a plain string: RunAutomationActionCall calls func(job.targetIssueId) (Source/Core/src/AppController_LuaBindings.cpp). **Fix:** Say the callback receives the issue key and must call smatchet.get_ticket(id), and correct the preview_description example. Or change RunAutomationActionCall to pass a Ticket. *open (Issue #3308)*
+- **F13 · #1694 (12744973) · `docs/guides/lua.md:128`** — The guide says `ai.*` is reachable from ui.register_ticket_action and ui.register_global_action callbacks because they are UI-thread paths. **Fix:** Name the places that have `ai` (SmatchetHooks.lua setup run, a script run in the Scripts window with Background off, draw:button / draw:input_text callbacks) and say ticket actions, global actions, … *open (Issue #3308)*
+- **F14 · #90 (7ede2206) · `docs/guides/offline-builds.md:10`** — Option 1 (lines 10, 36, 48-54) is built on build/<preset>/_deps/, which this project does not use. CMakeLists.txt:503-506 defaults FETCHCONTENT_BASE_DIR to ${CMAKE_SOURCE_DIR}/.fetchcontent-src, shared by all presets. **Fix:** Rewrite Option 1 around .fetchcontent-src: copy only the <name>-src trees and pass FETCHCONTENT_SOURCE_DIR_<NAME>; replace the per-preset cache semantics *open*
+- **F15 · #90 (7ede2206) · `docs/guides/offline-builds.md:58`** — Option 2 and the '11 third-party libraries' inventory (line 6) omit three downloads that the guide's own preset, ninja-iter-msvc, makes: the Lua 5.3.6 tarball, the curl 7.80.0 archive that cpr 1.9.2 fetches itself, and whisper_cpp. **Fix:** Add curl (FETCHCONTENT_SOURCE_DIR_CURL), whisper_cpp (FETCHCONTENT_SOURCE_DIR_WHISPER_CPP, or -DSMATCHET_WHISPER_LOCAL_BACKEND=OFF) and the Lua tarball (pre-extract to … *open*
+- **F16 · #90 (7ede2206) · `docs/guides/offline-builds.md:66`** — The offline-mirror recipe (line 66) and the inventory row (line 23) still name cpp-httplib v0.14.1, while CMakeLists.txt:747 pins v0.61.0 (c419c904). The pin left v0.14.1 in #1588 (to v0.49.0) and moved again in #2349 (to v0.61.0, clearing four OSV findings); the guide was updated in neither. **Fix:** Change lines 23 and 66 to v0.61.0 and add a drift check that compares the guide's pins with the FetchContent_Declare comments. *open*
+- **F17 · #90 (7ede2206) · `docs/guides/offline-builds.md:105`** — Option 3 says to override the base directory once and does it with a PowerShell environment variable ($env:FETCHCONTENT_BASE_DIR). FETCHCONTENT_BASE_DIR is a CMake variable, not an environment variable **Fix:** Use `cmake --preset ninja-iter-msvc -DFETCHCONTENT_BASE_DIR=//fileserver/smatchet-deps/msvc-iter`. *open*
+- **F18 · #2225 (4c234aa9) · `docs/guides/parent-hierarchy.md:114`** — The backend table says Plane supplies the hierarchy from 'The `parent` field' and that 'a Plane view only ever gets ancestors'. No Plane read path maps a parent: MapPlaneWorkItemJsonToCachedTicket (Source/Core/src/Tracker/PlaneIssueMappingPure.cpp:148-163) writes uuid, key, summary, status, … **Fix:** Move Plane into the 'No parent field is mapped today, so the toggles have no effect' row. Mapping Plane's parent UUID to a parent key is a separate feature that needs its own test. *open (Issue #3307)*
+- **F19 · #52 (50dd61e1) · `docs/guides/perf-workflow.md:92`** — The Path A1 / step 5 recipe reads perf_before.json and perf_after.json from the working directory and expects `.data.rows`. Neither holds. **Fix:** In lines 84, 92-93, 159 and 169-177 drop --outPath and redirect stdout (`... --spawn --yes > perf_before.json`), which keeps `.data.rows`; or use scripts/dev/perf-run.sh and read `.rows`. *open*
+- **F20 · #2385 (d0ea8c79) · `docs/guides/perf-workflow.md:261`** — The spike procedure says a spike earlier in the capture shows in `p99Ms`. It does not for the case the section is about (a single bad call). ComputeP99 takes rank ceil(0.99*n); with the 256-sample ring that is the 254th value, the third largest, so one or two slow calls are never reported. **Fix:** State the limits: p99Ms covers only the last 256 calls, a full ring needs at least 3 slow calls (below 100 calls it equals the max), and a scope not called in the last frame has no row. *open*
+- **F21 · #1050 (0e04e6fe) · `docs/mobile/ANDROID_BUILD.md:251`** — The recommended one-command OpenSSL build tells the reader to export ANDROID_NDK_ROOT in drive-letter form (C:/Android/...). scripts/mobile/openssl/build-android-openssl.sh then prepends "${ANDROID_NDK_ROOT}/toolchains/.../bin" to PATH unconverted. **Fix:** Use export ANDROID_NDK_ROOT=/c/Android/sdk/ndk/26.3.11579264 at line 251, and in the helper normalise ANDROID_NDK_ROOT with cygpath -u when cygpath exists (this also covers the same C:/ export in … *open*
+- **F22 · #1649 (adecfd88) · `docs/perf/calibration-observations.md:27`** — The document says avgPerCallMs, p99Ms and maxMs in a snapshot row are aggregated across the full 600-frame sample ring. avgPerCallMs and maxMs describe only the last frame, and p99Ms covers only the last 256 calls. **Fix:** State that avgPerCallMs and maxMs are last-frame values and p99Ms covers the last 256 calls; withdraw the 'healthier than implied' and '600-frame data' conclusions here and in the shipped plan *open*
+- **F23 · #2385 (d0ea8c79) · `docs/perforce/AGENT_FLOWS.md:371`** — The janitor pass tells the session to apply the stream GC after calling the script's pending-CL check binding (line 324), but that check does not see files opened in the default changelist, so applying it can delete unsubmitted work. **Fix:** In the janitor pass, run `p4 opened -C <client>` per listed stream and skip on any output or error. *open*
+- **F24 · #1065 (49f4010e) · `docs/perforce/MIRROR.md:186`** — The runbook says that without the keep-alive task the mirror goes stale 'which the health-check then makes loud' (line 220 repeats that the health-check and its cron log are the detection net for the WSL2 lifecycle). **Fix:** Run a check from outside the VM (a Windows scheduled task that alerts on a non-zero exit or an old log timestamp), or state on lines 186 and 220 that a WSL outage is not detected and must be checked … *open*
+- **F25 · #403 (eb0cde08) · `docs/perforce/RUNBOOK.md:86`** — The recovery recipe replays no journal. The runbook's own checkpoint command (line 17, the task at line 26, and SETUP.md:197) is `p4d -jc` without `-z`, which writes uncompressed `checkpoint.<N>` and `journal.<N-1>`, not the `.gz` files line 20 claims. **Fix:** Either add `-z` to every `-jc` and `-jr` call, or drop `.gz` throughout. In step 4 replay only journals numbered >= N in numeric order, then the live `journal`. *open*
+- **F26 · #373 (9fb61ba1) · `docs/perforce/SETUP.md:162`** — The step 6 typemap gives .sh/.py/.ps1 `text+x` and .json/.md/.yml/.yaml `unicode`, all without `+w`, and has no catch-all. docs/perforce/AGENT_FLOWS.md section Filetype hygiene says every text file must carry `+w`, names this SETUP.md typemap as the source of truth, and refers to a catch-all … **Fix:** In SETUP.md step 6 make `text+w //...` the first line (p4 lets later lines win), use text+wx for .sh/.py/.ps1 and text+w for .json/.md/.yml/.yaml, and correct AGENT_FLOWS.md:144 from section 5 to … *open*
+- **F27 · #373 (9fb61ba1) · `docs/perforce/SETUP.md:186`** — The runbook opens the server port to the whole LAN but never initializes the protections table, sets a password for the user, or raises the `security` configurable. No step in SETUP.md does any of this, and RUNBOOK.md mentions `p4 protect` only for adding a second contributor. **Fix:** Before step 7 add: `p4 passwd` for the operator, raise the `security` configurable, run `p4 protect` with super limited to the operator, and set dm.user.noautocreate=2. Correct RUNBOOK.md:107. *open*
+- **F28 · #1874 (52bc00b2) · `docs/plans/active/core-coverage-ramp-70.md:5`** — The plan is still marked `active` with empty post-ship sections, although its work shipped the same day. PR #1854 added the JiraClient HTTP-fixture suites and raised the floor 65 -> 70. **Fix:** Fill Implementation log / Deviations / Verification from #1854 (67% -> 71%, floor 70, label kept on purpose), set Status to `shipped`, git mv to docs/plans/shipped/ and regenerate the index. *open*
+- **F29 · #2389 (9ac18c21) · `docs/plans/active/dx12-backbuffer-readback-screenshot.md:73`** — The planned automated check cannot exercise the plugin capture on the lane it names. The WARP smoke legs in build-and-test.yml (windows-arm64-native and the installer smokes) launch the standalone Smatchet.exe and have no Unreal engine. **Fix:** Require an x64 Unreal host (self-hosted runner or a local TestProject smoke) for the capture check and drop the instruction to wire it into the ARM64/x64 WARP leg. *open*
+- **F30 · #1874 (52bc00b2) · `docs/plans/active/dx12-backbuffer-readback-screenshot.md:74`** — The build gate does not compile the code this plan changes. It says the `vs-unreal-msvc` / `ninja-iter-unreal-msvc` presets compile the plugin. **Fix:** Name a UBT build as the gate, e.g. `bash scripts/dev/local/rebuild-testproject-plugin.sh --release` (deploys the libs, then runs the engine's Build.bat, lines 119-137), and describe the CMake preset … *open*
+- **F31 · #2024 (964a05d8) · `docs/plans/active/pane-stale-delete-collision.md:201`** — Manual verification residue, never run and not tracked. Both section Verification results blocks (lines 190 and 201-203) leave a 3-pane session 'still to run', and line 140 lists it as a verification step. No docs/self-improvement/categories/ entry tracks it. **Fix:** Add the streaming test described in F26 (SIB-1 retained, GONE-1 deleted, through SyncWithBackend and ticks), then replace the manual bullets with it. *open*
+- **F32 · #1874 (52bc00b2) · `docs/plans/active/per-pane-catalog-value-read-routing.md:9`** — The plan is still in docs/plans/active/ with Status `active` and says (line 9) that resolvePaneCatalog / ChoosePaneCatalogSource do not exist, but #1856 shipped both, and the per-pane catalog population, two minutes after #1874 merged. **Fix:** Fill Implementation log, Deviations and Verification (actual) from #1856; name the leftovers (debt/2026-10-04-pane-display-value-resolution-uses-focused-backend.md, the pending visual validation, the … *open*
+- **F33 · #1834 (c0fd3ac4) · `docs/plans/active/quick-create-issue-unreal-context.md:150`** — The plan's section Verification leaves the Unreal behaviour to a manual check and says the automation follow-up 'is backlogged under docs/self-improvement/categories/tooling/'. No such entry exists. The review checklist rates this class Critical **Fix:** File the backlog entry (UE automation-spec smoke for the quick-create popup and context snapshot) and link it by file name from this line, or automate the check. *open*
+- **F34 · #2380 (b428b5d8) · `docs/plans/shipped/background-traffic-idle-gating.md:23`** — The plan says an app unfocused and without input for 5 minutes sends no periodic tracker requests, based on 'an audit of every periodic network source'. The audit table (lines 13-19) misses the 30 s failed-sync retry. **Fix:** Add the failed-sync retry (30 s, ungated) to the audit table and correct the outcome statement; track gating EnsurePaneLiveSyncStarted on background-idle. *open (Issue #3306)*
+- **F35 · #1102 (c4359c9d) · `docs/plans/shipped/close-gate-gaps.md:163`** — The record says the last guard violator is cleared, so turning the warn-only Pillar-2 guard into a debug assert is 'now UNBLOCKED' (repeated at line 173 as the sole remaining follow-up). That is false. **Fix:** Say the hardening is still blocked on the direct UI-thread ConfigManager::Save sites (Issue #3196), file a backlog entry for the assert, and update ADR-0019's 'last residual' text the same way. *open*
+- **F36 · #1630 (887a024e) · `docs/plans/shipped/commands-invocation-harness.md:47`** — The plan, archived as shipped, says Slice 1 pins the Destructive flags of the mutation/danger commands, the parameter tables of security-relevant commands, and a wrong-typed probe for every typed param. The harness does none of these in full and Deviations does not say so. **Fix:** Add a case with an explicit list of command names that must be Destructive (all ticket.* mutations, cache.recreate, app.quit, the offline and debug ones), and loop the wrong-type probe over every … *open*
+- **F37 · #1935 (ec7321cf) · `docs/plans/shipped/dev-onboarding-first-run-quickstart.md:223`** — The record claims NeedsSetup coverage across Jira/Plane/GitHub/Linear and a fingerprint 'change on any field edit'. Every NeedsSetup case uses a Jira config, and the only single-field edit checked is Jira ApiToken. **Fix:** Add a table-driven case that edits each hashed field for each active backend and expects a new digest, plus NeedsSetup rows for Plane, GitHub and Linear. *open*
+- **F38 · #186 (16e0611c) · `docs/plans/shipped/grid-cell-edit-perf.md:92`** — The claim that a return to synchronous HTTP makes the burst 'scale linearly with backend latency x N' and trip the assertion is false, and for a stronger reason than reported. Without credentials there is no latency to measure. **Fix:** Say in the plan that the burst measures enqueue cost plus one dispatch. Pin the off-thread property with a fake backend that records the calling thread or adds a delay, and gate on per_event_max_ms … *open*
+- **F39 · #66 (5b740e92) · `docs/plans/shipped/lua-recorded-cmd-list.md:1091`** — The shipped plan's human-eyes checks (cell and window visuals, window close, shutdown safety, F1/F4/F5/F6) were never run and are not tracked in docs/self-improvement/categories/. **Fix:** Add a docs/self-improvement/categories/test entry for bucket-E cases covering steps 9-12 and 15-18, and link it from line 1091. *open*
+- **F40 · #1010 (03c0386d) · `docs/plans/shipped/multi-grid-tabs.md:236`** · **userVisible** — The record hides a real product gap. The app has one OfflineQueueService (and one PendingActionQueueService) on a focus-following adapter, so queued rows of a live, visible but unfocused pane on another backend do not replay until such a pane gets focus. **Fix:** File a GitHub Issue (offline-sync) for replay of rows that belong to live unfocused panes; no open Issue or backlog entry covers it. *open (Issue #3303)*
+- **F41 · #1730 (dc1767bc) · `docs/plans/shipped/plane-custom-properties.md:72`** · **userVisible** — The record calls the create-payload shape 'tracked as manual residue' and the create data loss 'fixed', but nothing outside this archived plan tracks the check, and the plan never considers a server that accepts the request and ignores the `properties` key. **Fix:** File a GitHub Issue or backlog entry: send a custom value to a live Plane server that has work-item types, read it back, and use the per-property values endpoint if it is missing. *open*
+- **F42 · #2243 (5c23c3f4) · `docs/plans/shipped/status-bar-auto-hide.md:106`** — The plan's verification of the Auto-Hide overlay depends on the user's manual steps, with no bucket-E test and no tracked follow-up. Line 72 gives 'no ImGui-specific behavior to test', which is wrong: popup z-order and grip clearance are ImGui behaviour, and a popup defect did ship. **Fix:** Add a bucket-E test for reveal, popup z-order and grip clearance, or file a categories/test entry and cite it at line 106. Correct the N/A reason at line 72. *open*
+- **F43 · #1462 (87080da0) · `docs/plans/shipped/ticket-change-monitor.md:159`** — The shipped plan's end-to-end 'real change' smoke (remote change -> toast -> Notification Center row -> focus) is manual-only, and the docs/self-improvement/categories/test.md follow-up the plan orders (fixture-backend change injection) was never filed. **Fix:** File a categories/test/ entry for the fixture-backend change injection (it can carry the row-click case of a related finding) and link it from lines 159 and 324. *open*
+- **F44 · #1867 (bcf13c03) · `docs/plans/shipped/whisper-dictation.md:29`** — The RESOLVED note says DX12/Unreal builds 'ship without Whisper entirely (SMATCHET_WITH_WHISPER OFF for DX12)'. No per-target gate does that. The option is global and defaults to ON, and SmatchetCore_DX12 inherits both the Whisper sources and the define. **Fix:** State the real mechanism in the note, and make ninja-iter-unreal-msvc set SMATCHET_WITH_WHISPER=OFF and SMATCHET_WHISPER_LOCAL_BACKEND=OFF (or inherit _smatchet-light-features). *open*
+- **F45 · #2119 (eec3e1f0) · `docs/self-improvement/cr-oob-review-backfill.md:79`** — The section concludes that reading merged PRs as the problem is "wrong", that the blocker is CR-side capacity, and (lines 64-67) that CR "answered nothing at all" to the 2026-08-18 retry on #1977. The GitHub record contradicts this. **Fix:** Correct lines 64-67 and 77-92: CR refuses reviews on closed PRs, so the merged-PR route must be replaced (re-open each diff on a fresh PR) or the backfill retired. *open*
+- **F46 · #2068 (5dbb39ff) · `docs/self-improvement/historical-review-findings.md:759`** — Batch 22 claims '#1-#2041 contiguous' after reviewing 7 PRs in #2033-#2041, but #2036 and #2038 are also merged PRs in that range and are in no list of this or any later batch. Both were probably still open when the work-list was cut. **Fix:** Record #2036 and #2038 as late merges below the frontier and correct 640 and 759. #2038 is two backlog entries only, so #2036 is the one that matters. *open*
+- **F47 · #2039 (4775648d) · `docs/self-improvement/historical-review-findings.md:798`** — 'The frontier is now #1-#2032 contiguous' is false. Seven PRs below it were never swept: #1850, #1854, #1856, #1866, #1870, #1874 and #1877. The cause is not the merge-commit scrape defect that 20-REDO describes. **Fix:** Correct the claims at 798 and 1048, and record the seven PRs as late merges below the frontier (merged after Batch 19's cut). *open*
+- **F48 · #1801 (4b47a0d5) · `docs/self-improvement/historical-review-findings.md:1141`** — The ledger states 'The historical-review open list is again empty - every documented finding through Batch 17 is resolved.' That is false. Only Batch 17's 4 findings were fixed here **Fix:** Say that only Batch 17's 4 findings are resolved, re-verify the Batch 13-16 rows and list the live ones as open (#1388 x2, #1206, #1680, #1420, #1523, #1507, #1463 x2, #1615, #1466 x2, #1352). *open*
+- **F49 · #2068 (5dbb39ff) · `docs/self-improvement/historical-review-findings.md:1426`** — Step 1 promises that merge shas are expanded per constituent, and lines 1373-1378 say to pass the whole --json object to the workflow. The workflow keeps only unique PR numbers and each agent runs the extractor with --pr <N>, which needs gh and resolves to the merge commit. **Fix:** Carry {pr, sha} through the workflow and run the extractor with the sha. Until then, say in steps 1-2 that merge-commit units and gh-less sessions must run historical-review-survivors.sh <sha> per … *open*
+- **F50 · #1195 (4c8dfb8a) · `docs/self-improvement/historical-review-findings.md:1719`** — The Batch 10 record says 122 PRs are 'Fully superseded ... every introduced line was changed/removed by a later PR'. That is false for 85 of them. A rename-following git blame at #1195's own merge commit (4c8dfb8a8) still credits about 9,012 non-blank lines to those 85 PRs. **Fix:** Add one dated correction covering Batches 7, 8, 9 and 10: the 'fully superseded' lists were computed without following later file moves, so 85, 46 (43 matched here), 35 and 7 of the listed PRs still … *open*
+- **F51 · #1101 (d806f863) · `docs/self-improvement/postmortems.md:3895`** — The #1092/#1095 entry records that both the Test-delta gate and `cr-out-of-band` are Core-cpp-scoped, so an override on a PR with no Source/Core/src/*.cpp is a false positive. Only the Test-delta gate has that scope. **Fix:** Add a correction to the entry: only the Test-delta trigger is Core-cpp-scoped. In postmortem-owed.sh (agent-layer repo) treat a `CR findings` SUCCESS whose description contains 'gate overridden' as … *open*
+- **F52 · #6 (b4efb79d) · `scripts/publish/INSTALLER_SMOKE_TEST.md:109`** — The Notes line 'user data is expected to remain after uninstall unless you remove it explicitly' is true of the Inno uninstaller, but the documented smoke run deletes the whole %LocalAppData%\Smatchet folder by default at its end, and silently uninstalls an existing install at its start. **Fix:** State in Prerequisites and Notes that the run uninstalls any existing Smatchet and deletes %LocalAppData%\Smatchet unless --keep-user-data-after-test is passed, and recommend a clean account or VM. *open*
+
+### LOW (593), indexed by file
+
+4 are `userVisible`, marked UV; they stay in this ledger and were not filed as Issues.
+
+- `.github/pull_request_template.md` — #1260:5 (F53), #552:55 (F54), #545:76 (F55)
+- `BUILD.md` — #393:49 (F56), #1955:140 (F57), #85:176 (F58), #2385:271 (F59)
+- `PRIVACY.md` — #1916:110 (F60, UV)
+- `QUICKSTART.md` — #1955:45 (F61)
+- `README.md` — #2124:16 (F62), #35:53 (F63), #1331:139 (F64)
+- `Source/Core/src/Commands/AGENTS.md` — #1246:12 (F65)
+- `Source/Core/src/Persistence/CONTEXT.md` — #2547:41 (F66)
+- `Source/Core/src/Tracker/CONTEXT.md` — #1467:130 (F67), #1467:140 (F68)
+- `THIRD_PARTY_LICENSES.md` — #334:7 (F69)
+- `docs/CONTEXT.md` — #2385:43 (F70), #2385:45 (F71), #552:103 (F72), #270:120 (F73), #2385:122 (F74), #270:123 (F75), #270:124 (F76), #2321:130 (F77), #2035:144 (F78)
+- `docs/PORTABILITY.md` — #2321:48 (F79), #2321:49 (F80), #2321:51 (F81), #2385:52 (F82)
+- `docs/STRUCTURE.md` — #2385:37 (F83)
+- `docs/adr/0001-per-entry-lua-field-cache-invalidation.md` — #68:15 (F84)
+- `docs/adr/0002-plugin-shim-link-discipline.md` — #552:7 (F85)
+- `docs/adr/0009-autonomous-debugging-no-creds.md` — #2385:26 (F86), #439:27 (F87), #439:33 (F88), #439:33 (F89)
+- `docs/adr/0018-multi-grid-pane-contexts.md` — #940:3 (F90), #940:6 (F91)
+- `docs/adr/0019-runtime-thread-affinity-assert-for-wrapper-sync-io.md` — #1095:81 (F92)
+- `docs/adr/0022-intent-gate-promotion.md` — #1412:3 (F93)
+- `docs/audits/AGENTIC_INFRA_AUDIT.md` — #1863:63 (F94), #1679:171 (F95)
+- `docs/audits/CPP_CODE_AUDIT.md` — #1917:12 (F96)
+- `docs/audits/DEVIATION_AUDIT_2026-08-16.md` — #2090:40 (F97), #2090:129 (F98), #2090:254 (F99)
+- `docs/audits/INPUT_UX_AUDIT.md` — #2433:64 (F100), #2440:71 (F101), #2525:169 (F102), #2660:171 (F103), #2433:323 (F104), #2433:378 (F105), #2433:542 (F106), #2433:718 (F107), #2433:736 (F108), #2433:750 (F109), #2433:823 (F110), #2433:1152 (F111), #2433:1310 (F112), #2433:1325 (F113), #2433:1340 (F114), #2433:1409 (F115), #2660:1819 (F116)
+- `docs/audits/MUTATION_PILOT.md` — #1917:5 (F117)
+- `docs/audits/SECURITY_AUDIT.md` — #1624:14 (F118)
+- `docs/audits/TEST_COVERAGE_GAP_MAP.md` — #1594:29 (F119), #1624:33 (F120), #1827:47 (F121), #1917:53 (F122), #1865:85 (F123)
+- `docs/audits/UX_DESIGN_CRITIQUE.md` — #1652:17 (F124), #1652:29 (F125), #1652:64 (F126), #1652:96 (F127)
+- `docs/guides/agent-token-tracking.md` — #1084:6 (F128), #2385:25 (F129), #2321:40 (F130)
+- `docs/guides/cli.md` — #48:69 (F131), #48:87 (F132), #48:124 (F133), #2035:435 (F134), #48:550 (F135), #48:558 (F136)
+- `docs/guides/imgui-draw-pattern.md` — #630:6 (F137), #630:62 (F138), #630:82 (F139), #998:91 (F140), #630:94 (F141), #1510:158 (F142)
+- `docs/guides/keyboard-shortcuts.md` — #2443:266 (F143), #2443:346 (F144), #2473:496 (F145), #2483:501 (F146)
+- `docs/guides/lua.md` — #6:15 (F147), #66:51 (F148), #66:97 (F149), #2432:192 (F150), #1004:216 (F151), #6:232 (F152), #6:303 (F153), #6:414 (F154)
+- `docs/guides/mcp.md` — #6:132 (F155), #6:134 (F156)
+- `docs/guides/parent-hierarchy.md` — #2225:83 (F157)
+- `docs/guides/perf-workflow.md` — #2385:229 (F158), #52:310 (F159), #52:340 (F160)
+- `docs/guides/review-checklist.md` — #2385:70 (F161), #2385:89 (F162)
+- `docs/guides/testing-surface.md` — #2389:59 (F163), #2385:60 (F164), #2385:128 (F165), #1253:157 (F166), #1253:165 (F167), #1870:287 (F168), #1327:291 (F169)
+- `docs/mobile/ANDROID_BUILD.md` — #1050:235 (F170), #1050:288 (F171)
+- `docs/mobile/CHROMEBOOK_PORT_INVESTIGATION.md` — #1466:17 (F172), #1466:59 (F173), #1466:66 (F174)
+- `docs/mobile/PHASE1_ACCESSIBILITY_RESEARCH.md` — #1456:65 (F175), #1456:110 (F176)
+- `docs/perf/MARKER_INVENTORY.md` — #962:25 (F177)
+- `docs/perf/PERF_WIN_HUNT.md` — #1632:36 (F178)
+- `docs/perf/calibration-observations.md` — #1649:26 (F179)
+- `docs/perforce/AGENT_FLOWS.md` — #552:113 (F180), #2385:319 (F181), #2385:372 (F182)
+- `docs/perforce/MIRROR.md` — #1040:86 (F183), #1040:98 (F184), #1065:183 (F185), #1040:210 (F186), #1040:213 (F187)
+- `docs/perforce/RUNBOOK.md` — #403:36 (F188), #403:47 (F189), #403:63 (F190), #403:79 (F191), #2321:102 (F192), #403:103 (F193)
+- `docs/perforce/SETUP.md` — #373:134 (F194), #410:233 (F195)
+- `docs/plans/INDEX.md` — #545:273 (F196), #545:286 (F197), #545:288 (F198), #545:293 (F199)
+- `docs/plans/active/_plan-locks-archive.md` — #1295:8 (F200), #129:688 (F201)
+- `docs/plans/active/_plan-template.md` — #2385:39 (F202), #333:60 (F203), #333:67 (F204), #1060:139 (F205), #891:143 (F206)
+- `docs/plans/active/agentic-backlog-campaign.md` — #1305:159 (F207), #1305:160 (F208), #1305:170 (F209)
+- `docs/plans/active/backlog-pr-roadmap.md` — #1841:5 (F210), #2389:28 (F211), #1519:83 (F212), #1841:85 (F213), #1841:267 (F214), #1497:283 (F215)
+- `docs/plans/active/bug-report-font-redaction-censor.md` — #1305:11 (F216), #623:54 (F217), #623:85 (F218)
+- `docs/plans/active/build-quality-velocity-hardening.md` — #1012:246 (F219), #934:247 (F220), #902:254 (F221)
+- `docs/plans/active/bulk-edit-rows.md` — #2432:103 (F222), #2432:105 (F223), #2432:143 (F224, UV), #2432:158 (F225), #2432:228 (F226), #2432:232 (F227), #2432:310 (F228)
+- `docs/plans/active/delta-sync.md` — #2385:88 (F229), #2385:103 (F230)
+- `docs/plans/active/dx12-backbuffer-readback-screenshot.md` — #1874:98 (F231)
+- `docs/plans/active/harness-audit-suite.md` — #2385:24 (F232)
+- `docs/plans/active/input-ux-w3-attachments-drop-paste.md` — #2466:120 (F233), #2466:162 (F234), #2466:163 (F235), #2466:243 (F236), #2466:393 (F237), #2466:419 (F238), #2466:459 (F239), #2466:612 (F240)
+- `docs/plans/active/lua-focus-aware-inputtext.md` — #1842:7 (F241), #1842:13 (F242)
+- `docs/plans/active/lua-window-dirty-predicates.md` — #1842:40 (F243), #1842:67 (F244), #1842:102 (F245), #1842:118 (F246)
+- `docs/plans/active/pane-stale-delete-collision.md` — #2024:164 (F247), #2024:178 (F248)
+- `docs/plans/active/quick-create-issue-unreal-context.md` — #1834:5 (F249), #1834:147 (F250)
+- `docs/plans/active/rich-text-editing-v2-remaining.md` — #1843:25 (F251)
+- `docs/plans/active/subagent-eval-agentic-coverage.md` — #978:72 (F252), #978:115 (F253), #978:157 (F254), #978:173 (F255), #978:182 (F256)
+- `docs/plans/active/testing-surface-roadmap.md` — #1455:249 (F257)
+- `docs/plans/active/tsan-imgui-linked-target.md` — #1567:5 (F258)
+- `docs/plans/active/user-info-window-bucket-e.md` — #1874:5 (F259), #1874:9 (F260), #1874:25 (F261)
+- `docs/plans/deferred/ui-panels-iapp-facets-reopen.md` — #2567:134 (F262)
+- `docs/plans/shipped/agent-docs-improvements.md` — #545:10 (F263)
+- `docs/plans/shipped/agentic-ripout-doc-cleanup-v2.md` — #545:6 (F264), #352:8 (F265), #545:200 (F266)
+- `docs/plans/shipped/agents-skill-conversion.md` — #304:168 (F267)
+- `docs/plans/shipped/ai-assistant-side-panel.md` — #545:6 (F268), #157:384 (F269), #170:390 (F270), #169:406 (F271), #163:451 (F272), #168:470 (F273), #170:496 (F274), #171:548 (F275)
+- `docs/plans/shipped/ai-chat-claude-desktop-parity.md` — #334:220 (F276), #334:250 (F277)
+- `docs/plans/shipped/appcontroller-clusters-followup.md` — #1660:12 (F278)
+- `docs/plans/shipped/appcontroller-fan-in-phase5-facets.md` — #1674:6 (F279), #1662:8 (F280), #1662:12 (F281), #1674:148 (F282)
+- `docs/plans/shipped/appcontroller-fan-in-phase6-dissolution.md` — #1801:6 (F283)
+- `docs/plans/shipped/appcontroller-fan-in.md` — #1333:6 (F284)
+- `docs/plans/shipped/appcontroller-god-object-decomposition.md` — #1476:192 (F285), #1476:196 (F286), #1476:196 (F287)
+- `docs/plans/shipped/appcontroller-service-extraction.md` — #1653:92 (F288)
+- `docs/plans/shipped/autonomous-debug-live-evidence.md` — #2032:105 (F289), #2032:106 (F290), #2032:124 (F291), #2035:168 (F292), #2035:169 (F293)
+- `docs/plans/shipped/autonomous-debugging-no-creds.md` — #439:10 (F294), #439:344 (F295), #439:491 (F296), #452:514 (F297), #455:530 (F298), #455:554 (F299), #452:609 (F300)
+- `docs/plans/shipped/background-traffic-idle-gating.md` — #2380:92 (F301)
+- `docs/plans/shipped/backlog-sweep-2026-10.md` — #2296:171 (F302)
+- `docs/plans/shipped/branch-protection-config-completeness.md` — #2070:19 (F303)
+- `docs/plans/shipped/bucket-c-screenshot-determinism.md` — #1962:227 (F304)
+- `docs/plans/shipped/build-infra-followups.md` — #1168:111 (F305)
+- `docs/plans/shipped/cache-hardening.md` — #2574:510 (F306), #2534:518 (F307), #2581:540 (F308), #2534:550 (F309), #2574:590 (F310), #2574:591 (F311), #2574:657 (F312)
+- `docs/plans/shipped/ci-build-time-reduction.md` — #796:109 (F313)
+- `docs/plans/shipped/ci-falsepositive-hardening.md` — #1870:77 (F314)
+- `docs/plans/shipped/close-gate-gaps.md` — #1041:28 (F315), #1041:69 (F316), #1095:109 (F317), #1044:138 (F318), #1102:173 (F319)
+- `docs/plans/shipped/code-syntax-coloring-and-tooltips.md` — #346:25 (F320), #654:214 (F321), #654:230 (F322), #654:251 (F323)
+- `docs/plans/shipped/coderabbit-react-loop.md` — #545:8 (F324), #545:14 (F325), #545:428 (F326)
+- `docs/plans/shipped/command-input-hardening.md` — #1438:85 (F327), #1870:122 (F328)
+- `docs/plans/shipped/command-system-plan.md` — #47:286 (F329)
+- `docs/plans/shipped/config-io-safe-coalesced-writes.md` — #2117:191 (F330)
+- `docs/plans/shipped/core-include-dag.md` — #1249:64 (F331)
+- `docs/plans/shipped/core-root-directory-layout-reopen.md` — #2493:67 (F332)
+- `docs/plans/shipped/coverage-gap-tier2-backend-shell-fixtures.md` — #1642:138 (F333)
+- `docs/plans/shipped/coverage-gap-tier3-command-contract.md` — #1624:81 (F334)
+- `docs/plans/shipped/coverage-sanitizer-required-contexts.md` — #1253:6 (F335)
+- `docs/plans/shipped/dedup-tracker-query-and-ai-client-clones.md` — #1092:148 (F336)
+- `docs/plans/shipped/dev-onboarding-first-run-quickstart.md` — #1929:133 (F337), #1935:224 (F338)
+- `docs/plans/shipped/fix-2110-mcp-keystroke-restart.md` — #2127:221 (F339)
+- `docs/plans/shipped/gate-selftest-msys-execbit.md` — #2164:44 (F340)
+- `docs/plans/shipped/git-ref-plan-locks.md` — #1274:14 (F341), #1274:35 (F342), #1314:226 (F343), #194:284 (F344), #204:336 (F345), #1274:342 (F346), #238:369 (F347), #2033:379 (F348), #194:440 (F349), #194:441 (F350)
+- `docs/plans/shipped/git-to-perforce-migration.md` — #402:90 (F351), #402:93 (F352), #354:194 (F353), #402:251 (F354), #402:271 (F355)
+- `docs/plans/shipped/github-commit-tracker-rows.md` — #494:111 (F356)
+- `docs/plans/shipped/github-tracker-backend.md` — #352:212 (F357), #387:281 (F358)
+- `docs/plans/shipped/god-file-splits.md` — #1801:153 (F359)
+- `docs/plans/shipped/grid-cell-edit-perf.md` — #186:45 (F360)
+- `docs/plans/shipped/http-fault-injection.md` — #1231:8 (F361), #1231:40 (F362), #1305:132 (F363)
+- `docs/plans/shipped/image-dim-cap.md` — #1240:6 (F364)
+- `docs/plans/shipped/imgui-test-engine-bucket-e-execution.md` — #78:362 (F365)
+- `docs/plans/shipped/input-ux-w2-action-keys.md` — #2443:203 (F366)
+- `docs/plans/shipped/input-ux-w2-conflict-discard-undo.md` — #2482:100 (F367)
+- `docs/plans/shipped/input-ux-w2-create-drafts.md` — #2486:162 (F368)
+- `docs/plans/shipped/input-ux-w2-gesture-keys.md` — #2440:277 (F369)
+- `docs/plans/shipped/input-ux-w2-surface-leftovers.md` — #2490:148 (F370, UV)
+- `docs/plans/shipped/input-ux-w2-text-field.md` — #2438:135 (F371), #2550:256 (F372)
+- `docs/plans/shipped/input-ux-w2-tolerant-parsing.md` — #2441:56 (F373), #2441:182 (F374)
+- `docs/plans/shipped/input-ux-w2-view-delete-undo.md` — #2477:100 (F375)
+- `docs/plans/shipped/input-ux-w3-description-templates.md` — #2464:44 (F376, UV), #2464:221 (F377)
+- `docs/plans/shipped/input-ux-w3-grid-spreadsheet.md` — #2494:270 (F378), #2494:289 (F379)
+- `docs/plans/shipped/large-files-and-phase-2.md` — #93:243 (F380), #545:249 (F381), #102:260 (F382)
+- `docs/plans/shipped/linear-tracker-backend.md` — #1448:100 (F383), #1448:135 (F384)
+- `docs/plans/shipped/lua-recorded-cmd-list-v2.md` — #1842:6 (F385)
+- `docs/plans/shipped/lua-recorded-cmd-list.md` — #66:243 (F386), #66:810 (F387), #66:842 (F388), #66:866 (F389), #66:970 (F390), #66:1015 (F391), #66:1040 (F392), #66:1042 (F393)
+- `docs/plans/shipped/mobile-app-fuller-integration.md` — #1606:5 (F394), #1606:5 (F395), #1606:337 (F396), #1562:408 (F397)
+- `docs/plans/shipped/mobile-app-jql-mvp.md` — #1019:163 (F398), #1606:173 (F399)
+- `docs/plans/shipped/mobile-ci-smoke-gate.md` — #1183:94 (F400), #1183:118 (F401), #1183:124 (F402)
+- `docs/plans/shipped/mobile-mvp-completion.md` — #1105:177 (F403)
+- `docs/plans/shipped/multi-grid-tabs-slice1-design.md` — #1305:228 (F404)
+- `docs/plans/shipped/multi-grid-tabs.md` — #912:62 (F405), #912:130 (F406)
+- `docs/plans/shipped/mutation-smoke-gate.md` — #1698:62 (F407)
+- `docs/plans/shipped/n4-trackeractions-interface.md` — #1815:56 (F408)
+- `docs/plans/shipped/parallel-review-gate.md` — #2027:66 (F409), #2027:210 (F410)
+- `docs/plans/shipped/parent-issue-hierarchy.md` — #2207:128 (F411)
+- `docs/plans/shipped/plan-lock-enforcement.md` — #1449:124 (F412)
+- `docs/plans/shipped/plane-custom-properties.md` — #1730:10 (F413)
+- `docs/plans/shipped/pr-intent-capture.md` — #1260:67 (F414), #1260:116 (F415)
+- `docs/plans/shipped/pre-push-refspec-scope.md` — #2135:194 (F416)
+- `docs/plans/shipped/preferences-ia-resegmentation-and-search.md` — #1941:176 (F417), #1941:309 (F418), #1941:364 (F419)
+- `docs/plans/shipped/reduce-agent-prompt-bloat.md` — #855:191 (F420), #850:229 (F421)
+- `docs/plans/shipped/reduce-source-comment-bloat.md` — #626:143 (F422)
+- `docs/plans/shipped/retire-transport-error-text.md` — #1738:10 (F423)
+- `docs/plans/shipped/shrink-over-100-line-functions.md` — #892:87 (F424)
+- `docs/plans/shipped/slice-e2-libfuzzer.md` — #1296:8 (F425), #1296:207 (F426)
+- `docs/plans/shipped/slice-g-db-corruption.md` — #1870:78 (F427)
+- `docs/plans/shipped/smatchet-merge-watcher.md` — #626:62 (F428), #545:131 (F429), #393:161 (F430), #393:163 (F431), #391:167 (F432)
+- `docs/plans/shipped/source-core-dir-reorg.md` — #505:118 (F433)
+- `docs/plans/shipped/source-root-consolidation.md` — #626:109 (F434)
+- `docs/plans/shipped/spawn-mcp-auth.md` — #1578:475 (F435), #1811:516 (F436)
+- `docs/plans/shipped/status-bar-auto-hide.md` — #2243:65 (F437)
+- `docs/plans/shipped/test-suite-expansion-completion.md` — #545:4 (F438), #146:294 (F439), #149:401 (F440), #149:426 (F441)
+- `docs/plans/shipped/test-suite-expansion.md` — #99:48 (F442), #99:242 (F443), #107:620 (F444)
+- `docs/plans/shipped/ticket-change-monitor.md` — #1462:155 (F445), #1551:320 (F446)
+- `docs/plans/shipped/tooling-process-backlog-sweep.md` — #1394:8 (F447)
+- `docs/plans/shipped/user-facing-text-i18n-sweep.md` — #1614:157 (F448), #1614:187 (F449)
+- `docs/plans/shipped/user-info-window.md` — #1850:199 (F450), #1850:200 (F451)
+- `docs/plans/shipped/verifier-scored-code-review-gate.md` — #1968:68 (F452)
+- `docs/plans/shipped/vs-style-view-menu.md` — #58:387 (F453)
+- `docs/plans/shipped/whisper-dictation.md` — #206:109 (F454), #206:256 (F455), #206:262 (F456), #545:682 (F457)
+- `docs/plans/shipped/window-expand-button.md` — #1966:260 (F458)
+- `docs/security/DEEPER_AUDIT_PLAYBOOK.md` — #1191:14 (F459), #1191:101 (F460)
+- `docs/security/SECURITY_AUDIT_2026-06-13.md` — #1185:92 (F461)
+- `docs/security/attack-surface.md` — #2385:10 (F462), #2385:27 (F463), #2385:45 (F464)
+- `docs/self-improvement/categories/applied-2026-06.md` — #2296:817 (F465), #2296:1956 (F466), #2296:2006 (F467), #2296:2013 (F468)
+- `docs/self-improvement/categories/applied-2026-07.md` — #2296:579 (F469)
+- `docs/self-improvement/categories/applied-2026-08.md` — #2296:243 (F470), #2296:703 (F471), #2296:1095 (F472), #2296:1095 (F473), #2296:1728 (F474), #2296:1863 (F475), #2296:2229 (F476), #2296:3888 (F477), #2296:4586 (F478), #2296:4623 (F479)
+- `docs/self-improvement/categories/applied.md` — #2587:845 (F480)
+- `docs/self-improvement/categories/debt.md` — #809:12 (F481)
+- `docs/self-improvement/categories/debt/2026-06-20-mobile-accessibility-pillar4.md` — #1456:10 (F482)
+- `docs/self-improvement/categories/debt/2026-08-18-comment-cache-write-off-ui-thread.md` — #2547:11 (F483)
+- `docs/self-improvement/categories/debt/2026-09-27-post-back-loss-strands-ui-latches.md` — #2296:20 (F484)
+- `docs/self-improvement/categories/debt/2026-11-17-dropdown-recents-offline-and-adoption-gaps.md` — #2447:6 (F485)
+- `docs/self-improvement/categories/debt/2026-11-17-dropdown-recents-review-mediums-and-lows.md` — #2447:8 (F486)
+- `docs/self-improvement/categories/debt/2026-11-17-filter-dropdown-cr-second-round-keynav-space-race.md` — #2447:8 (F487)
+- `docs/self-improvement/categories/debt/2026-11-25-grid-key-edit-review-mediums.md` — #2494:10 (F488)
+- `docs/self-improvement/categories/debt/2026-11-27-grid-paste-review-leftovers.md` — #2525:20 (F489)
+- `docs/self-improvement/categories/infra.md` — #2385:19 (F490)
+- `docs/self-improvement/categories/infra/2026-08-05-merge-watcher-liveness-unmonitored.md` — #1947:70 (F491)
+- `docs/self-improvement/categories/infra/2026-10-03-clang-cl-sanitizer-lanes-apply-asan-only.md` — #2400:7 (F492)
+- `docs/self-improvement/categories/infra/2026-10-04-native-auto-merge-merges-past-a-red-non-required-check.md` — #2386:7 (F493)
+- `docs/self-improvement/categories/infra/2026-11-12-delta-gated-lane-skips-the-pr-that-reconfigures-it.md` — #2475:5 (F494)
+- `docs/self-improvement/categories/process.md` — #160:8 (F495)
+- `docs/self-improvement/categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md` — #2296:127 (F496)
+- `docs/self-improvement/categories/process/2026-09-12-plan-lock-out-of-band-waives-the-whole-gate-with-no-disposition-trail.md` — #2296:43 (F497), #2296:88 (F498)
+- `docs/self-improvement/categories/security.md` — #1239:56 (F499), #1340:80 (F500), #1239:83 (F501)
+- `docs/self-improvement/categories/security/2026-06-28-debug-window-screenshot-mark-destructive.md` — #2385:3 (F502)
+- `docs/self-improvement/categories/test.md` — #160:8 (F503)
+- `docs/self-improvement/categories/test/2026-06-23-mobile-touch-editors-bucket-e.md` — #2385:26 (F504)
+- `docs/self-improvement/categories/test/2026-08-18-about-modal-no-bucket-c-or-e-coverage.md` — #2296:28 (F505)
+- `docs/self-improvement/categories/test/2026-08-18-test-lua-error-log-spawn-child-wedges-command-substitution.md` — #2296:39 (F506)
+- `docs/self-improvement/categories/test/2026-10-06-field-catalog-race-tests-miss-tsan-and-handler-window.md` — #2296:15 (F507)
+- `docs/self-improvement/categories/test/2026-12-05-bucket-e-has-no-github-or-linear-grid-pane.md` — #2618:1 (F508)
+- `docs/self-improvement/categories/tooling.md` — #1588:21 (F509), #2296:33 (F510), #1496:34 (F511), #1535:40 (F512), #1496:75 (F513), #2385:80 (F514), #2389:112 (F515), #1496:126 (F516)
+- `docs/self-improvement/categories/tooling/2026-06-20-plan-index-pat-expired-autosync-now-fail-open.md` — #1477:2 (F517)
+- `docs/self-improvement/categories/tooling/2026-06-20-stop-hook-ssh-signed-false-unverified.md` — #1465:5 (F518)
+- `docs/self-improvement/categories/tooling/2026-07-14-bucket-c-goldens-need-config-isolation.md` — #2296:53 (F519)
+- `docs/self-improvement/categories/tooling/2026-07-14-user-info-window-bucket-e-activity-fixture-gap.md` — #1850:1 (F520)
+- `docs/self-improvement/categories/tooling/2026-08-16-cr-gate-greens-with-no-cr-status-on-head.md` — #2296:71 (F521)
+- `docs/self-improvement/categories/tooling/2026-08-18-merge-gate-argv-exceeds-windows-exec-cap.md` — #2129:54 (F522)
+- `docs/self-improvement/categories/tooling/2026-10-04-plan-lock-hook-blocks-worktree-review-artifact.md` — #2291:8 (F523)
+- `docs/self-improvement/categories/tooling/2026-11-02-minimized-frame-throttle-cpu-unautomated.md` — #2380:6 (F524)
+- `docs/self-improvement/categories/tooling/2026-11-04-hook-timeout-units-seconds.md` — #2389:17 (F525)
+- `docs/self-improvement/categories/tooling/2026-11-04-review-path-misses-test-docs.md` — #2391:20 (F526)
+- `docs/self-improvement/categories/tooling/2026-11-17-bucket-e-lane-retry-and-headroom.md` — #2438:8 (F527)
+- `docs/self-improvement/categories/tooling/2026-11-28-archive-backlog-entry-argv-too-long-on-windows.md` — #2552:7 (F528)
+- `docs/self-improvement/categories/tooling/2026-11-30-cold-start-scenario-has-no-baseline.md` — #2610:10 (F529)
+- `docs/self-improvement/categories/tooling/2026-12-05-coverage-config-save-stop-drain-flake.md` — #2621:20 (F530)
+- `docs/self-improvement/cr-oob-review-backfill.md` — #2119:49 (F531), #2119:74 (F532), #2119:89 (F533), #2126:163 (F534), #2119:174 (F535)
+- `docs/self-improvement/historical-review-findings.md` — #2653:119 (F536), #2608:219 (F537), #2498:263 (F538), #2039:806 (F539), #2296:949 (F540), #1991:1099 (F541), #1700:1323 (F542), #1326:1408 (F543), #2068:1414 (F544), #2068:1421 (F545), #1201:1442 (F546), #1460:1452 (F547), #1034:1811 (F548), #1034:1823 (F549), #969:1917 (F550)
+- `docs/self-improvement/postmortems.md` — #2472:612 (F551), #2425:821 (F552), #2405:1066 (F553), #2386:1111 (F554), #2296:1440 (F555), #2214:1484 (F556), #2134:1536 (F557), #2129:1640 (F558), #1961:1797 (F559), #1575:1994 (F560), #1709:2003 (F561), #1414:2152 (F562), #1272:2455 (F563), #1244:2496 (F564), #1024:3114 (F565), #997:3189 (F566), #1709:3985 (F567), #1962:4098 (F568)
+- `docs/work/DEFERRED.md` — #1982:16 (F569)
+- `evaluation/01-white-hat-hacker/comparison.md` — #1583:28 (F570), #1583:55 (F571), #1583:57 (F572)
+- `evaluation/01-white-hat-hacker/no-comments.md` — #1583:47 (F573)
+- `evaluation/01-white-hat-hacker/with-agents.md` — #1583:89 (F574), #1583:235 (F575)
+- `evaluation/01-white-hat-hacker/without-agents.md` — #1583:81 (F576), #1583:92 (F577)
+- `evaluation/02-agentic-infra-programmer/with-agents.md` — #1583:21 (F578), #1583:315 (F579), #1583:333 (F580), #1583:349 (F581)
+- `evaluation/02-agentic-infra-programmer/without-agents.md` — #1583:192 (F582), #1583:211 (F583)
+- `evaluation/03-game-dev-tracker-user/comparison.md` — #1583:3 (F584), #1583:26 (F585)
+- `evaluation/03-game-dev-tracker-user/with-agents.md` — #1583:13 (F586), #1583:36 (F587), #1583:49 (F588), #1583:64 (F589), #1583:90 (F590), #1583:100 (F591)
+- `evaluation/03-game-dev-tracker-user/without-agents.md` — #1583:46 (F592)
+- `evaluation/04-programming-architect/comparison.md` — #1583:46 (F593), #1583:54 (F594), #1583:56 (F595)
+- `evaluation/04-programming-architect/with-agents.md` — #1583:41 (F596)
+- `evaluation/04-programming-architect/without-agents.md` — #1583:82 (F597), #1583:109 (F598), #1583:186 (F599)
+- `evaluation/05-technical-director/comparison.md` — #1583:42 (F600), #1583:42 (F601)
+- `evaluation/05-technical-director/with-agents.md` — #1583:9 (F602), #1583:31 (F603), #1583:35 (F604), #1583:50 (F605), #1583:86 (F606)
+- `evaluation/05-technical-director/without-agents.md` — #1583:15 (F607), #1583:61 (F608)
+- `evaluation/06-qa-director/comparison.md` — #1583:146 (F609)
+- `evaluation/06-qa-director/with-agents.md` — #1583:188 (F610), #1583:287 (F611), #1583:316 (F612), #1583:318 (F613), #1583:360 (F614)
+- `evaluation/06-qa-director/without-agents.md` — #1583:76 (F615), #1583:90 (F616)
+- `evaluation/07-indie-studio-ceo/comparison.md` — #1583:31 (F617), #1583:31 (F618), #1583:33 (F619)
+- `evaluation/07-indie-studio-ceo/with-agents.md` — #1583:13 (F620), #1583:34 (F621), #1583:35 (F622), #1583:97 (F623)
+- `evaluation/07-indie-studio-ceo/without-agents.md` — #1583:93 (F624)
+- `evaluation/08-aaa-tools-lead/comparison.md` — #1583:44 (F625), #1583:62 (F626)
+- `evaluation/08-aaa-tools-lead/no-comments.md` — #1583:56 (F627), #1583:58 (F628), #1583:58 (F629)
+- `evaluation/08-aaa-tools-lead/with-agents.md` — #1583:105 (F630), #1583:144 (F631)
+- `evaluation/08-aaa-tools-lead/without-agents.md` — #1583:60 (F632), #1583:87 (F633), #1583:138 (F634)
+- `evaluation/09-ux-expert/with-agents.md` — #1583:116 (F635)
+- `evaluation/09-ux-expert/without-agents.md` — #1583:24 (F636), #1583:25 (F637), #1583:51 (F638)
+- `evaluation/README.md` — #1583:32 (F639)
+- `evaluation/VERIFICATION.md` — #1583:40 (F640), #1583:49 (F641), #1583:71 (F642)
+- `scripts/publish/INSTALLER_SMOKE_TEST.md` — #6:15 (F643)
+- `scripts/publish/SIGNING.md` — #1916:223 (F644)
+- `tools/bug-report-relay/README.md` — #2196:117 (F645)
+
+**Chunks with no finding:** 1.
+
 ## Batch 40 — Pass B part 7: tests, fixtures and test support (59 chunks, 2026-12-24) — 2 fixed elsewhere, 232 open
 
 **This is a second look, not a new range. The frontier line in Batch 33 stays as it is.** Pass B reviews the surviving lines of every PR up to #2676 that CodeRabbit did not review, or reviewed only in part, ordered by risk.
