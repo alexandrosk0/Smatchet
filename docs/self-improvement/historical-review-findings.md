@@ -11,6 +11,97 @@
 > auto-fixed. User-visible product defects should be elevated to GitHub Issues
 > (ADR-0014); the rest is tech-debt. Newest batch on top.
 
+## Batch 42 — Gap check after Pass B: PRs wrongly listed as superseded (20 chunks, 2026-12-24) — 0 fixed elsewhere, 85 open
+
+**This is a second look, not a new range. The frontier line in Batch 33 stays as it is.** Batches 7 to 10 and a few later ones list PRs as "fully superseded" because the old survivor script looked only at the original file paths. Files that had only moved were missed, so those PRs were never read. This batch reviews every surviving line of those PRs that Pass B did not already cover, which means that only CodeRabbit had read it. The nine late merges that no batch lists (#1850, #1854, #1856, #1866, #1870, #1874, #1877, #2036, #2038) are included; most of their lines were already in Pass B.
+
+Coverage: **6,457 surviving lines from 77 PRs in 20 chunks; 20 returned, 0 missing.** A PR can have more lines in later parts, so no PR is declared clean here. Net: **0 CRITICAL, 3 HIGH, 20 MEDIUM, 62 LOW** (85 findings, 33 `userVisible`). 18 Issues cover the defects at MEDIUM and above that are not already tracked.
+
+**Method.** As in Batch 33, at the same baseline (develop `bd670e901`). Each chunk got one independent review by a top model at high effort, then an adversarial check of every finding, then two skeptics on each CRITICAL and HIGH. The code behind the three new HIGH findings and most of the other new Issues was read again before filing. Small test programs ran the real GitHub fetch code and the converters. No app was run, and answers of GitHub Enterprise Server and OpenAI are taken from their documentation or from knowledge of the API, not from a live call.
+
+**Headlines.** A failed refresh of a commits-only GitHub view is reported as a success and marks the tracker as connected. Changing the site while offline leaves the grid empty although the site is cached. Closing the app during a speech model download freezes the window until the download ends. Fixing a typo in a description removes its underline and colour with no warning. Dictation keeps pointers to fields that are gone, so words can go to a hidden field or into freed memory.
+
+**Already known, confirmed again and not counted:** Plan Docs scans a folder that no longer exists (#3260); a cancelled GitHub sync downloads every page (#2919); ledger rows of earlier batches at the same place or with the same cause; long GitHub texts are cut inside a character (#2955); the first view of a new tracker takes the query of the old one (#3077); the hooks script is read on the UI thread (#2905); two panes overwrite the Lua cell cache of each other (#3143).
+
+### Actionable set — CRITICAL, HIGH and MEDIUM (23)
+
+Shortened. The full text of all 85 is in [`historical-review-findings-2026-08-16.jsonl`](historical-review-findings-2026-08-16.jsonl) (`batch: batch-42`).
+
+**HIGH (3)**
+
+- **F1 · #386 (666974fb) · `Source/Core/src/Sync/TicketSyncService.cpp:1202`** · **userVisible** — A direct sync that swaps the tracker or site clears the focused pane's roster and nothing reloads the new site's cached rows. Issue #2899 (ledger line 653) is the sibling case for a non-focused pane whose kick was queued; it does not cover this path. **Fix:** After a swap, read the new key's rows for this pane on a worker (ReadPaneRosterFromCache_) and publish them generation-checked and only when the roster is still empty and no newer session finished … *open (Issue #3311)*
+- **F2 · #504 (74b1708e) · `Source/Core/src/Tracker/GitHubIssueSearch.cpp:398`** · **userVisible** — RunCommitFetch reports every commit-fetch failure as warning text only. For a commits-only view the commit request is the only request, so a completely failed sync returns an empty FetchError and TrackerError Ok. **Fix:** Give RunCommitFetch outFetchError and outFetchErrorStructured and classify as RunGraphQlIssueSearch does (Parse for bad JSON). Set them when the issue search did not run *open (Issue #3310)*
+- **F3 · #246 (eb88ff4f) · `Source/Plugins/Whisper/ModelDownloader.h:114`** · **userVisible** — Nothing cancels a running model download when the app closes. The comment relies on ~ModelDownloader to flip the cancel flag, but both instances are function-local statics, destroyed only after main() returns. The worker is not detached: ~AppController joins it with no time limit. **Fix:** In WhisperPlugin::OnStop call Cancel() on banner::BannerOwnedDownloader() and PluginOwnedDownloader(); a cancel keeps the partial file for resume. *open (Issue #3312)*
+
+**MEDIUM (20)**
+
+- **F4 · #941 (4d0170c1) · `.github/workflows/coverage.yml:188`** — The coverage-out-of-band hatch reads labels from github.event.pull_request.labels, and the comment tells the operator to 'apply the label THEN re-run'. A re-run replays the original event payload, so the label list is the one from before the label was added. **Fix:** In both steps read labels live (`gh pr view "$PR" --json labels`, GH_TOKEN), keep oob=0 when there is no PR (merge_group) or the call fails, and give the job `permissions: contents: read, … *open*
+- **F5 · #199 (f38c75c0) · `Source/Core/include/Config/ConfigManager.h:487`** · **userVisible** — The AiReasoningEffort contract (ConfigManager.h:484-488) says providers that do not understand the parameter ignore it, and OpenAiClient.cpp:48-55 relies on that: it sends reasoning_effort for any value other than 'auto', with no provider or model check. **Fix:** For AiProvider::OpenAi send reasoning_effort only for reasoning-model ids; keep the pass-through for compatible local servers and DeepSeek. *open (Issue #3318)*
+- **F6 · #213 (1dcbeef9) · `Source/Core/include/SmatchetLocalizedImGui.h:109`** · **userVisible** — The comment promises registration 'for the lifetime of the widget's focus', but the hook only unregisters when the same widget is drawn again without focus. A field that stops being drawn while focused (popup, row or window closed) stays in entries_ for ever. **Fix:** Drop entries (and the shadow) not re-asserted in the last drawn frame. Do not fall back to entries_.front() when activeId is non-zero and unmatched. *open (Issue #3319)*
+- **F7 · #213 (1dcbeef9) · `Source/Core/include/SmatchetLocalizedImGui.h:136`** · **userVisible** — The catch-all hook registers whatever pointer the caller passed, and the router keeps it after the frame ends. Several routed callers pass frame-local storage, so a later splice reads and writes dead stack or freed heap. **Fix:** Make registration opt-in for buffers that outlive the frame, or keep only the item id and pending text and splice inside the wrapper's next draw while buf is live. Never register ReadOnly fields. *open (Issue #3320)*
+- **F8 · #213 (1dcbeef9) · `Source/Core/include/SmatchetLocalizedImGui.h:146`** · **userVisible** — A dictation splice is never reported to the caller. The router writes the text into buf, and ApplyPendingDictationReload then makes ImGui re-read buf, so ImGui sees no difference: InputText* returns false and IsItemEdited stays false. The wrappers return that result unchanged. **Fix:** Remember the spliced item id; when that widget is next drawn, MarkItemEdited and return true from the wrapper, except with ImGuiInputTextFlags_EnterReturnsTrue, where true means submit. *open (Issue #3321)*
+- **F9 · #213 (1dcbeef9) · `Source/Core/src/Commands/CommandPaletteUi.cpp:82`** · **userVisible** — Dictation into the command palette's focused search box is silently lost. Open() registers filterBuf_ through the legacy RegisterInputText (ItemId 0) and the raw InputTextWithHint never supplies the item id, so the splice arms no reload and ImGui writes its own old text back over the buffer on the … **Fix:** After InputTextWithHint in Draw, while the item is active, call g_dictationRouter.RegisterInputTextWithItemId(filterBuf_, sizeof(filterBuf_), nullptr, ImGui::GetItemID()) *open (Issue #3322)*
+- **F10 · #196 (1952e8bd) · `Source/Core/src/TicketFieldEditorLongTextPure.cpp:57`** · **userVisible** — The seed loses inline formatting without reporting it. HtmlSubsetToMarkdown accepts <u> and <span> and ignores all style/colour/alignment attributes without setting fellBack. **Fix:** Report unsupported ADF mark types through outDroppedAdfNodeTypes, and give HtmlSubsetToMarkdown a dropped-constructs output (u, styled or coloured span, alignment) that ComputeLongTextSeed returns. *open (Issue #3313)*
+- **F11 · #196 (1952e8bd) · `Source/Core/src/TicketFieldEditorLongTextPure.cpp:59`** · **userVisible** — Raw mode is signalled here and reaches PendingFieldEdit::Preformatted (TicketFieldEditor_Modal.cpp:663), but no code reads Preformatted. PlaneClient::BuildFieldPayload (PlaneIssueMutation.cpp:211-222) guesses instead: it sends the text verbatim only if the first non-space character is '<' and the … **Fix:** Carry Preformatted through the field-edit request and the offline queue record to BuildFieldPayload; send verbatim when set, convert otherwise; drop the sniff. *open (Issue #3314)*
+- **F12 · #386 (666974fb) · `Source/Core/src/Tracker/GitHubClient.cpp:262`** · **userVisible** — The GitHub probe uses only GET /rate_limit and reads every non-auth 4xx as a bad Base URL. GitHub Enterprise Server with rate limiting off (its default) answers that endpoint with 404 'Rate limiting is not enabled.', so a healthy server with a valid token is never reported as connected. **Fix:** On a 404 from /rate_limit, send GET /user and classify that response (200 = AuthenticatedReachable, 401/403 = auth, 404 = Base URL hint). Give 429 its own text. *open (Issue #3316)*
+- **F13 · #399 (93064e6c) · `Source/Core/src/Tracker/GitHubIssueSearch.cpp:345`** · **userVisible** — The page-cap branch is reachable only when hasNextPage is still true. GitHub search serves at most 1000 results and reports hasNextPage=false on the 1000th, so on page 10 the `!hasNext` branch above wins: no cap warning, and the walk is reported as a complete full sync although more rows match. **Fix:** Parse search.issueCount and, when the walk ends with fewer raw nodes read than issueCount (or at 1000 nodes), add the cap warning and return false for full sync. *open (Issue #3315)*
+- **F14 · #369 (d502e427) · `Source/Core/src/Tracker/TrackerFieldCatalogPure.cpp:171`** · **userVisible** — BuildDedupedIssueTypeOptions collapses the site-wide /rest/api/3/issuetype list by name and keeps the first project-scoped id, without checking which project the scope names. **Fix:** Resolve the type against the draft's project: for an unscoped catalog keep every id for a name with its scope project, pick the entry scoped to the target project, else the global one, never one … *open (Issue #3317)*
+- **F15 · #196 (1952e8bd) · `Source/Core/src/Ui/SmatchetBulkTicketsUi.cpp:85`** · **userVisible** — The path typed in ImGui is UTF-8 and is handed as a narrow std::string to std::ofstream (WriteEntireFile, line 761) and to std::ifstream (ReadEntireFile, line 323). MSVC opens narrow paths in the ANSI code page, and the app sets no UTF-8 active code page or locale **Fix:** Open with ghc fs::ifstream / fs::ofstream on fs::u8path(path), or use the FileIo helpers that convert to a wide path; fix both ReadEntireFile and WriteEntireFile. *open (Issue #3327)*
+- **F16 · #196 (1952e8bd) · `Source/Core/src/Ui/SmatchetBulkTicketsUi.cpp:92`** · **userVisible** — The export's `ok` comes from WriteEntireFile, which checks the stream only after opening. The result of f.write is ignored and the destructor's flush/close error is lost, so a failed or partial write returns true and the post-back reports 'Wrote N bytes.' **Fix:** After f.write, call f.close() and return false with bulk.file_write_failed when the stream is not good *open (Issue #3326)*
+- **F17 · #208 (15a6fe46) · `Source/Plugins/LuaConsole/LuaConsolePlugin.cpp:127`** · **userVisible** — A hooks reload only adds or replaces registrations; nothing removes the ones the previous version made. RunLuaSetupChunk_ runs the new script on the same main state without clearing luaGlobalActions_, luaTicketActions_, the field display providers, luaWindows_ or luaMcpTools_. **Fix:** Track registrations per setup script and drop that script's previous ones (actions and their lua.<name> commands, providers, icon maps, windows, MCP tools) on a successful re-run, bumping … *open (Issue #3323)*
+- **F18 · #208 (15a6fe46) · `Source/Plugins/LuaConsole/LuaConsolePlugin.cpp:815`** · **userVisible** — The hooks Run button always reports 'Hooks reloaded' and clears the editor's error markers when the script is not pending approval, even when it failed to load or raised a runtime error: RunLuaSetupScript returns void and the caller checks only the pending-approval list. **Fix:** Return success plus the error text from RunLuaSetupScript / RunLuaSetupChunk_. On failure set gridEditError and call ApplyErrorMarkersFromMessage; show 'Hooks reloaded' only on success. *open (Issue #3324)*
+- **F19 · #468 (87103037) · `Source/Standalone/main.cpp:1165`** · **userVisible** — A C++ exception that ends the visible app's frame loop is reported only with fprintf(stderr) (lines 1165 and 1169), under the claim 'pre-logger-init - LOG_* unavailable'. **Fix:** In both catch blocks, before ShutdownApplication: LOG_ERROR the message, Logger::Instance().FlushFileSink(), CrashSinkWriteMarkerAsyncSafe and CrashSinkAppendBreadcrumbLine with ex.what(). *open (Issue #3325)*
+- **F20 · #395 (1be71a15) · `docs/plans/shipped/git-to-perforce-migration.md:237`** — The record calls the p4-counter bootstrap 'Race-safe' and says it 'cannot stomp an existing claim'. That is false: the failed compare-and-swap that reports 'unset' and the unconditional `p4 counter <name> 0` are separate commands, so a claim that lands between them is reset to 0. **Fix:** Correct line 237 and the script comment. Make first creation atomic: when the counter is unset, use `p4 counter -i` and treat only the caller that gets 1 as the winner. *open*
+- **F21 · #213 (1dcbeef9) · `tests/Core/DictationInsertionRouter.test.cpp:187`** — The 'Insert preserves UTF-8 boundary on truncation' test never truncates inside a code point, so it cannot detect loss of Utf8SafeTruncate. The buffer allows 7 content bytes and the first 7 bytes of the input are h(1)+e-acute(2)+l+l+o+space = exactly 7, a clean boundary **Fix:** Use an input whose naive cut splits a character, e.g. capacity 8 with "abcdef\xC3\xA9" (cut at 7 lands after the lead byte), and assert the exact result "abcdef" and cursor == 6. *open*
+- **F22 · #1854 (c84a40d0) · `tests/Core/JiraIssueMutationCommentHttp.test.cpp:91`** — The AddWorklog 'new' adjust-estimate case says the branch appends &newEstimate to the URL but checks only IsOk() and the request count. The fixture routes and counts on the path with the query string excluded, so the query the test exists for is never observed. **Fix:** Script the route with ScriptHandler(kWorklogPath, ..., "POST"), capture the httplib::Request, and assert get_param_value("adjustEstimate") == "new" and get_param_value("newEstimate") == "3h". *open*
+- **F23 · #196 (1952e8bd) · `tests/Core/TicketFieldEditorLongTextPure.test.cpp:108`** — The case is titled 'resets outRawMode to false on entry, except on HTML fallback' but never exercises the HTML fallback: it runs only the None and Adf kinds. No test asserts outRawMode == true for unsupported HTML, the one path where ComputeLongTextSeed must return the raw HTML and flag it. **Fix:** Add an Html case with input that really falls back, e.g. "<marquee>hi</marquee>" (a plain <table> does not), and assert seed == input and rawMode == true. *open*
+
+### LOW (62), indexed by file
+
+15 are `userVisible`, marked UV; they stay in this ledger and were not filed as Issues.
+
+- `.github/actions/cr-finding-gate/action.yml` — #2036:1106 (F24)
+- `Source/Core/include/Config/ConfigManager.h` — #184:538 (F25)
+- `Source/Core/include/SmatchetMergeWatchNotifyServer.h` — #367:15 (F26, UV)
+- `Source/Core/include/Tracker/GitHubQueryFromJql.h` — #504:300 (F27, UV)
+- `Source/Core/src/Commands/Scenarios/ScenarioRunner.cpp` — #479:81 (F28)
+- `Source/Core/src/SmatchetMergeWatchNotifyServer.cpp` — #367:58 (F29, UV)
+- `Source/Core/src/TicketFieldEditor.cpp` — #440:750 (F30, UV)
+- `Source/Core/src/Tracker/TrackerGridFieldDisplay.cpp` — #412:418 (F31, UV), #412:536 (F32, UV)
+- `Source/Core/src/Ui/CodeColorView.cpp` — #353:569 (F33, UV)
+- `Source/Core/src/Ui/SmatchetBulkTicketsUi.cpp` — #196:79 (F34, UV), #196:318 (F35, UV), #196:330 (F36, UV)
+- `Source/Plugins/LuaConsole/LuaConsolePlugin.cpp` — #208:190 (F37, UV)
+- `Source/Plugins/Whisper/WhisperSetupBanner.cpp` — #263:308 (F38, UV)
+- `Source/Standalone/CliCommandRunner.cpp` — #468:71 (F39, UV), #480:94 (F40, UV)
+- `Source/Standalone/main.cpp` — #468:124 (F41, UV)
+- `docs/plans/shipped/agentic-layer-project-independence.md` — #532:116 (F42)
+- `docs/plans/shipped/close-gate-gaps.md` — #1042:95 (F43)
+- `docs/plans/shipped/coderabbit-react-loop.md` — #302:424 (F44)
+- `docs/plans/shipped/decompose-top-20-monoliths.md` — #492:219 (F45), #492:228 (F46)
+- `docs/plans/shipped/description-tooltip-consolidation.md` — #440:86 (F47)
+- `docs/plans/shipped/gate-enforcement-hardening.md` — #521:234 (F48), #521:238 (F49)
+- `docs/plans/shipped/generic-cmake-cross-platform.md` — #465:136 (F50)
+- `docs/plans/shipped/git-to-perforce-migration.md` — #395:214 (F51)
+- `docs/plans/shipped/github-tracker-backend.md` — #356:248 (F52)
+- `docs/plans/shipped/github-tracker-pr12-prs-in-grid.md` — #394:85 (F53)
+- `docs/plans/shipped/high-integrity-cpp-enforcement.md` — #501:81 (F54), #501:138 (F55), #501:141 (F56), #501:216 (F57)
+- `docs/plans/shipped/p4-gated-ship-loop.md` — #412:85 (F58)
+- `docs/plans/shipped/pane-backend-picker.md` — #1153:44 (F59), #1153:134 (F60)
+- `docs/plans/shipped/pillar-1-2-audit-2026-05-17.md` — #196:208 (F61), #196:210 (F62)
+- `docs/plans/shipped/pillar-1-2-perf-review-system.md` — #317:96 (F63)
+- `docs/plans/shipped/plan-lock-enforcement.md` — #1434:94 (F64), #1434:118 (F65), #1434:134 (F66)
+- `docs/plans/shipped/process-backlog-tighten-1-2-3-9-11-12.md` — #438:423 (F67), #438:467 (F68)
+- `docs/plans/shipped/session-friction-fixes.md` — #483:91 (F69), #499:208 (F70)
+- `docs/plans/shipped/single-click-grid-edit-toggle.md` — #339:127 (F71)
+- `docs/plans/shipped/smatchet-merge-watcher.md` — #496:192 (F72), #496:221 (F73), #496:223 (F74), #496:224 (F75), #496:225 (F76)
+- `docs/plans/shipped/tooling-process-backlog-sweep.md` — #474:188 (F77)
+- `docs/plans/shipped/whisper-dictation.md` — #224:21 (F78), #224:35 (F79)
+- `docs/reference/agentic-infrastructure-2026-05-23.md` — #435:50 (F80)
+- `project.config.json` — #1854:109 (F81)
+- `tests/Core/GitHubIssueSearchMapping.test.cpp` — #399:459 (F82), #399:499 (F83)
+- `tests/Core/JiraIssueMutationCommentHttp.test.cpp` — #1854:36 (F84)
+- `tests/Core/JiraUserAndMetaHttp.test.cpp` — #1854:136 (F85)
+
 ## Batch 41 — Pass B part 8: documents, plans, guides and audit records (109 chunks, 2026-12-24) — 7 fixed elsewhere, 638 open
 
 **This is a second look, not a new range. The frontier line in Batch 33 stays as it is.** Pass B reviews the surviving lines of every PR up to #2676 that CodeRabbit did not review, or reviewed only in part, ordered by risk.
