@@ -157,6 +157,8 @@ void DrawMentionPopup(const MentionPane& pane, ComposerAssistState& state, const
 /// Latches the pane the box opened on: the first non-empty key stays until Reset. Whether its tracker has mentions may
 /// turn true later, since a pane has its key before its first sync installs a backend.
 void LatchPane(ComposerAssistState& state, const std::string& backendKey, bool supportsMentions);
+/// Replaces the latched pane while the box stays open: its tracker was set up only now, so its key changed.
+void RelatchPane(ComposerAssistState& state, const std::string& backendKey, bool supportsMentions);
 
 /// Nothing for the popup to do this frame: no `@name` is at the caret or was just left.
 bool MentionIdle(const ComposerAssistState& state);

@@ -1193,7 +1193,7 @@ static void FocusPaneAsScriptDoes(const std::string& paneId) {
 }
 
 // OfflineFirst/Comments_PostBindsToTheOpeningPane (#3176): a comment typed in the Jira pane, then another tracker's
-// pane takes the focus. The window comes back in that pane with the text, and Post goes to that tracker.
+// pane takes the focus. The window comes back in that pane with the text; Post still goes to Jira.
 static void RegisterCommentsPostBindsToTheOpeningPane(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "Comments_PostBindsToTheOpeningPane");
     t->TestFunc = [](ImGuiTestContext* ctx) {
@@ -1229,9 +1229,13 @@ static void RegisterCommentsPostBindsToTheOpeningPane(ImGuiTestEngine* engine) {
             ctx->KeyChars("for the jira issue");
             ctx->Yield(2);
             const std::size_t jiraBefore = jira->AddCommentCallCount();
+            const std::size_t jiraLoadsBefore = jira->FetchIssueCommentsCalls();
 
             gitHub.Client()->EnableCollaboration(true); // it would take the comment
             FocusPaneAsScriptDoes(gitHub.Id());
+            answer.Body = "after the focus change"; // the load at open saved the first body already
+            jira->SetIssueComments(issue, {answer});
+            gitHub.Client()->SetSupportsAttachments(false);
             IM_CHECK_NO_RET(YieldUntil(ctx, 120, [&]() { return ctx->ItemExists("//$FOCUSED/Keep writing"); }));
             IM_CHECK_NO_RET(g_ui.focusedPaneId == gitHub.Id());
             IM_CHECK_NO_RET(ClickInTopModal(ctx, "Keep writing"));
@@ -1239,6 +1243,7 @@ static void RegisterCommentsPostBindsToTheOpeningPane(ImGuiTestEngine* engine) {
             const CommentsModalSnapshot kept = GetCommentsModalSnapshotForTests();
             IM_CHECK_STR_EQ_NO_RET(kept.PostDraft.c_str(), "for the jira issue");
             IM_CHECK_NO_RET(kept.PostEnabled);
+            IM_CHECK_NO_RET(kept.TakesFiles); // asked of the opening pane's tracker
             const ImGuiWindow* viewer = TopModal();
             IM_CHECK_NO_RET(viewer != nullptr);
             if (viewer != nullptr) {
@@ -1250,8 +1255,28 @@ static void RegisterCommentsPostBindsToTheOpeningPane(ImGuiTestEngine* engine) {
                 const CommentsModalSnapshot snap = GetCommentsModalSnapshotForTests();
                 return !snap.PostInFlight && snap.PostDraft.empty();
             }));
-            IM_CHECK_NO_RET(jira->AddCommentCallCount() == jiraBefore);
-            IM_CHECK_NO_RET(gitHub.Client()->AddCommentCallCount() == 1);
+            IM_CHECK_NO_RET(jira->AddCommentCallCount() == jiraBefore + 1);
+            IM_CHECK_NO_RET(gitHub.Client()->AddCommentCallCount() == 0);
+            // The reload that follows the post asks the opening pane's tracker too.
+            IM_CHECK_NO_RET(YieldUntil(ctx, 600, [&]() {
+                return jira->FetchIssueCommentsCalls() > jiraLoadsBefore &&
+                       !GetCommentsModalSnapshotForTests().FetchInFlight;
+            }));
+            IM_CHECK_NO_RET(gitHub.Client()->FetchIssueCommentsCalls() == 0);
+            // ...and saves the thread with the opening pane's ticket.
+            const PendingActionTarget homeTarget = app->LatchPendingActionTargetForPane(home);
+            IM_CHECK_NO_RET(YieldUntil(ctx, 600, [&]() {
+                const auto saved = app->TicketsSnapshotForTarget(homeTarget);
+                return saved && std::any_of(saved->begin(), saved->end(), [&issue](const CachedTicket& ticket) {
+                           return ticket.id == issue &&
+                                  ticket.GetFieldRichValue(kCommentThreadRichKey).find("after the focus change") !=
+                                      std::string::npos;
+                       });
+            }));
+            if (jira->AddCommentCallCount() == jiraBefore + 1) {
+                IM_CHECK_STR_EQ_NO_RET(jira->AddCommentCalls().back().IssueKey.c_str(), issue.c_str());
+                IM_CHECK_STR_EQ_NO_RET(jira->AddCommentCalls().back().Body.c_str(), "for the jira issue");
+            }
             CloseCommentsViewer(ctx);
         }
         IM_CHECK_NO_RET(gitHub.Close(ctx, *app));

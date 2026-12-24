@@ -251,7 +251,7 @@ void PollChips(IAppAttachmentStaging& staging, AttachmentChipStrip& strip, std::
     }
 }
 
-bool FilePastePressed(const IAppAttachmentStaging& staging) {
+bool FilePastePressed(const IAppAttachmentStaging& staging, bool attachmentsSupported) {
     if (!ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_V) &&
         !ImGui::IsKeyChordPressed(ImGuiMod_Shift | ImGuiKey_Insert)) {
         return false;
@@ -260,7 +260,7 @@ bool FilePastePressed(const IAppAttachmentStaging& staging) {
     if (route != PasteRoute::Files && route != PasteRoute::Image) {
         return false;
     }
-    if (!staging.FocusedBackendSupportsAttachments()) {
+    if (!attachmentsSupported) {
         ToastAttachmentsUnsupported();
         return false;
     }

@@ -454,6 +454,13 @@ void LatchPane(ComposerAssistState& state, const std::string& backendKey, bool s
     m.Supported = m.Supported || (supportsMentions && !backendKey.empty() && backendKey == m.BackendKey);
 }
 
+void RelatchPane(ComposerAssistState& state, const std::string& backendKey, bool supportsMentions) {
+    CloseMentionPopup(state.mention);
+    state.mention.BackendKey.clear();
+    state.mention.Supported = false;
+    LatchPane(state, backendKey, supportsMentions);
+}
+
 bool MentionIdle(const ComposerAssistState& state) {
     const MentionPopupState& m = state.mention;
     const bool callbackRan = m.TriggerFrame == ImGui::GetFrameCount();

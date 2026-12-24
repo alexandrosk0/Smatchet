@@ -59,6 +59,7 @@ struct CommentsModalSnapshot {
     /// The Post button would act on a click (as of the last draw).
     bool PostEnabled = false;
     bool PostInFlight = false;
+    bool TakesFiles = false; ///< the opening pane's tracker takes attachments
     /// The text in the post box.
     std::string PostDraft;
     /// The post box was filled from a draft kept by an earlier open, and nothing was typed since.

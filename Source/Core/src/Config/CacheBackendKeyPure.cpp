@@ -186,6 +186,11 @@ std::string CacheBackendKeyKind(const std::string& key) {
     return sep == std::string::npos ? key : key.substr(0, sep);
 }
 
+bool StartedKeyCoversKey(const std::string& startedKey, const std::string& nowKey) {
+    // CacheBackendKeyKind returns a bare kind unchanged, so equality holds only for a key that names no site.
+    return startedKey.empty() || startedKey == nowKey || startedKey == CacheBackendKeyKind(nowKey);
+}
+
 std::string DescribeCacheBackendKey(const std::string& key) {
     const std::string::size_type sep = key.find_first_of("@:");
     if (sep == std::string::npos) {

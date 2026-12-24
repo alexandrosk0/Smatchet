@@ -361,6 +361,16 @@ TEST_CASE("Jira site switch: a catalog request or kick key for another Jira site
     CHECK_FALSE(IsOffActiveJiraSite("Plane", siteA)); // another tracker's request is never superseded
 }
 
+TEST_CASE("StartedKeyCoversKey: a tracker set up after the start is the one started for") {
+    CHECK(smatchet::cache_keys::StartedKeyCoversKey("", "Jira@acme.atlassian.net#0123456789ab"));
+    CHECK(smatchet::cache_keys::StartedKeyCoversKey("Jira", "Jira@acme.atlassian.net#0123456789ab"));
+    CHECK(smatchet::cache_keys::StartedKeyCoversKey("Jira@acme.atlassian.net", "Jira@acme.atlassian.net"));
+    CHECK_FALSE(smatchet::cache_keys::StartedKeyCoversKey("Jira", "GitHub@api.github.com/o/r"));
+    CHECK_FALSE(smatchet::cache_keys::StartedKeyCoversKey("Jira@acme.atlassian.net", "Jira@other.atlassian.net"));
+    CHECK_FALSE(smatchet::cache_keys::StartedKeyCoversKey("Jira@acme.atlassian.net", "Jira"));
+    CHECK_FALSE(smatchet::cache_keys::StartedKeyCoversKey("Jira", ""));
+}
+
 TEST_CASE("ConfigNamesCacheKeySite: an answer may be saved under a key only while the settings name its site") {
     using smatchet::cache_keys::ConfigNamesCacheKeySite;
     TrackerConfig cfg;

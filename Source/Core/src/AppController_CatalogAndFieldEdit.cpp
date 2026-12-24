@@ -1567,9 +1567,15 @@ template <typename T>
 Result<T, TrackerError>
 AppController::callCollaborationOn_(const GridLiveContext& ctx, const char* what, const std::string& subject,
                                     const std::function<Result<T, TrackerError>(ITrackerCollaboration&)>& call) const {
-    using CallResult = Result<T, TrackerError>;
     // Latch: a live tracker swap (SetBackend) must not free the backend mid-call (ADR 0012).
-    const std::shared_ptr<ITrackerBackend> backend = std::atomic_load(&ctx.Backend);
+    return callCollaborationOnBackend_<T>(std::atomic_load(&ctx.Backend), what, subject, call);
+}
+
+template <typename T>
+Result<T, TrackerError> AppController::callCollaborationOnBackend_(
+    const std::shared_ptr<ITrackerBackend>& backend, const char* what, const std::string& subject,
+    const std::function<Result<T, TrackerError>(ITrackerCollaboration&)>& call) const {
+    using CallResult = Result<T, TrackerError>;
     if (!backend) {
         // Backend-agnostic wording (issue #2065): these calls are reached on Linear / GitHub / Plane too.
         return CallResult::Err(TrackerErrorInvalidRequest("Tracker backend is not initialized."));
@@ -1701,7 +1707,19 @@ AppController::FetchIssueCommentsTyped(const std::string& issueKey) {
         [&issueKey](ITrackerCollaboration& collab) { return collab.FetchIssueComments(issueKey); });
 }
 
+Result<std::vector<TrackerIssueComment>, TrackerError>
+AppController::FetchIssueCommentsTyped(const PendingActionTarget& target, const std::string& issueKey) {
+    return callCollaborationOnBackend_<std::vector<TrackerIssueComment>>(
+        target.Backend, "FetchIssueComments", issueKey,
+        [&issueKey](ITrackerCollaboration& collab) { return collab.FetchIssueComments(issueKey); });
+}
+
 void AppController::UpdateCachedCommentsFromThread(const std::string& issueId,
+                                                   const std::vector<TrackerIssueComment>& comments) {
+    UpdateCachedCommentsFromThread(LatchPendingActionTarget(), issueId, comments);
+}
+
+void AppController::UpdateCachedCommentsFromThread(const PendingActionTarget& target, const std::string& issueId,
                                                    const std::vector<TrackerIssueComment>& comments) {
     // issue-comments fix (#1291, extended) — after a comment-thread fetch (comments modal open,
     // post-success re-fetch, or the grid tooltip's first-hover lazy fetch), push the observed
@@ -1711,7 +1729,7 @@ void AppController::UpdateCachedCommentsFromThread(const std::string& issueId,
     // uses), never per frame. Called on the UI thread from a main-thread post-back (mirrors the
     // optimistic-update pattern: mutate a ticket copy → UpdateTicket → SaveTicket + grid refresh).
     // Skips when both values are unchanged, so a routine modal-open fetch causes no grid churn.
-    std::shared_ptr<const std::vector<CachedTicket>> snapshot = GetActiveTicketsSnapshot();
+    const std::shared_ptr<const std::vector<CachedTicket>> snapshot = TicketsSnapshotForTarget_(target);
     if (!snapshot) {
         return;
     }
@@ -1739,7 +1757,7 @@ void AppController::UpdateCachedCommentsFromThread(const std::string& issueId,
         } else {
             updated.fieldRichValues[kCommentThreadRichKey] = newThread;
         }
-        UpdateTicket(updated);
+        UpdateTicketForTarget_(target, updated);
         return;
     }
 }

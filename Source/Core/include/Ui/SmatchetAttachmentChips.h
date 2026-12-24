@@ -67,7 +67,7 @@ void DiscardChips(IAppAttachmentStaging& staging, AttachmentChipStrip& strip, st
 /// Ctrl+V or Shift+Insert was pressed this frame with copied files or an image, and no text, on the clipboard (text
 /// wins: ImGui pastes it). Call right after the text field that has the caret. On a tracker that takes no attachments
 /// it says so with a toast and returns false.
-bool FilePastePressed(const IAppAttachmentStaging& staging);
+bool FilePastePressed(const IAppAttachmentStaging& staging, bool attachmentsSupported);
 /// A drop or paste on a surface whose tracker takes no attachments: say so, so the file is not lost silently.
 void ToastAttachmentsUnsupported();
 /// A drop while the surface is sending: say to try again once it is done.

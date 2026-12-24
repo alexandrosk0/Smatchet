@@ -1484,6 +1484,9 @@ class AppController : public IAppThreading,
     /// modal tells a Transport failure (keep the saved thread, probe connectivity) from a
     /// permanent one. A missing backend / collaboration support is InvalidRequest. Worker-safe.
     Result<std::vector<TrackerIssueComment>, TrackerError> FetchIssueCommentsTyped(const std::string& issueKey);
+    /// The same from `target`'s tracker, whichever pane is focused by the time the worker asks. Worker-safe.
+    Result<std::vector<TrackerIssueComment>, TrackerError> FetchIssueCommentsTyped(const PendingActionTarget& target,
+                                                                                   const std::string& issueKey);
 
     /// issue-comments fix (#1291, extended) — push a freshly-fetched comment thread into the
     /// cached ticket: the numeric `comments` count AND the flattened `comment` tooltip blob
@@ -1493,6 +1496,9 @@ class AppController : public IAppThreading,
     /// frame. UI-thread only (mirrors the optimistic-update path). No-op when both values
     /// are unchanged.
     void UpdateCachedCommentsFromThread(const std::string& issueId, const std::vector<TrackerIssueComment>& comments);
+    /// The same for the ticket in `target`'s pane; nothing is changed once that pane closed or switched tracker.
+    void UpdateCachedCommentsFromThread(const PendingActionTarget& target, const std::string& issueId,
+                                        const std::vector<TrackerIssueComment>& comments);
 
     /// Group names for `accountId` via the focused backend's ITrackerActivity. `error()` carries the
     /// user-facing message on no backend / no activity support / backend error. Off-UI (blocks on HTTP).
@@ -2417,6 +2423,12 @@ class AppController : public IAppThreading,
     Result<T, TrackerError>
     callFocusedCollaboration_(const char* what, const std::string& subject,
                               const std::function<Result<T, TrackerError>(ITrackerCollaboration&)>& call) const;
+    /// callFocusedCollaboration_ on an already-latched backend (null is refused).
+    template <typename T>
+    Result<T, TrackerError>
+    callCollaborationOnBackend_(const std::shared_ptr<ITrackerBackend>& backend, const char* what,
+                                const std::string& subject,
+                                const std::function<Result<T, TrackerError>(ITrackerCollaboration&)>& call) const;
     /// callFocusedCollaboration_ on an already-latched pane context (the backend is latched from `ctx`).
     template <typename T>
     Result<T, TrackerError>

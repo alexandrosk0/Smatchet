@@ -54,6 +54,11 @@ std::vector<std::string> ConfiguredCacheBackendKeys(const TrackerConfig& cfg, co
 /// The tracker kind a cache key belongs to ("Jira" for "Jira@acme.atlassian.net#...", "Jira:host" or "Jira").
 std::string CacheBackendKeyKind(const std::string& key);
 
+/// True when input started under `startedKey` belongs to the tracker keyed `nowKey`: the same site, or the first one
+/// set up since. An empty `startedKey` (no tracker) takes any site; a bare kind (a tracker without a configured site)
+/// takes the first site of that kind.
+bool StartedKeyCoversKey(const std::string& startedKey, const std::string& nowKey);
+
 /// A label for showing a cache key to the user: "Jira · acme.atlassian.net", "Plane · host/workspace". The
 /// account hash is never shown. A bare kind returns the kind.
 std::string DescribeCacheBackendKey(const std::string& key);
