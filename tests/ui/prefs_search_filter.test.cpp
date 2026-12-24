@@ -20,6 +20,7 @@
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "SmatchetUiSession.h"
 #include "Config/FixedShortcuts.h"
+#include "Ui/SmatchetInput.h" // ClearSearch
 #include "Ui/SmatchetPrefsSearchFocus.h"
 #include "../../Source/Core/src/Ui/SmatchetPreferencesUi_detail.h"
 
@@ -82,8 +83,17 @@ bool OpenPreferences(ImGuiTestContext* ctx) {
     return YieldUntil(ctx, [&] { return WindowIsLive("Preferences"); });
 }
 
+// The search box sits in the Preferences window itself, above the nav rail and the PrefsBody child.
+ImGuiID PrefsSearchId() {
+    ImGuiWindow* win = ImGui::FindWindowByName("Preferences");
+    return win != nullptr ? win->GetID("##PrefsSearch") : 0;
+}
+
+// Opening Preferences puts the caret in the search box, unless a blank credential field takes it. A box with
+// the caret writes its own text back over prefsSearchBuf every frame, so it has to let go of the caret first.
 void SetQuery(ImGuiTestContext* ctx, const char* query) {
     std::memset(g_ui.prefsSearchBuf, 0, sizeof(g_ui.prefsSearchBuf));
+    SmatchetInput::ClearSearch(PrefsSearchId(), g_ui.prefsSearchBuf);
     if (query != nullptr) {
 #if defined(_MSC_VER)
         strncpy_s(g_ui.prefsSearchBuf, sizeof(g_ui.prefsSearchBuf), query, _TRUNCATE);
@@ -180,12 +190,6 @@ void RegisterPrefsSearchFilter(ImGuiTestEngine* engine) {
 }
 
 // ---- Search keys (INPUT_UX_AUDIT.md § 4.4, finding #79) --------------------------------------------
-
-// The search box sits in the Preferences window itself, above the nav rail and the PrefsBody child.
-ImGuiID PrefsSearchId() {
-    ImGuiWindow* win = ImGui::FindWindowByName("Preferences");
-    return win != nullptr ? win->GetID("##PrefsSearch") : 0;
-}
 
 bool PrefsSearchHasCaret() {
     const ImGuiID id = PrefsSearchId();
@@ -573,6 +577,32 @@ void RegisterPrefsSearchKeys(ImGuiTestEngine* engine) {
                 120));
             // Whole passes only: each frame that draws the section draws all of it.
             IM_CHECK_NO_RET((SmatchetPreferencesUiDetail::SystemShortcutLinesDrawnForTest() - before) % lines == 0);
+        }
+        scope.Close(ctx);
+    };
+
+    // The state an earlier Preferences case can leave: the window closed, on a page without blank credential
+    // fields. The next open then puts the caret in the search box, and SetQuery still has to take effect.
+    t = IM_REGISTER_TEST(engine, "PrefsSearchFilter", "SetQuery_HoldsWhenOpeningPutTheCaretInTheBox");
+    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { ArmPreferencesIfWanted(); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        SearchKeysCase scope;
+        scope.KeepBottomPanelAlive(ctx);
+        ctx->PopupCloseAll();
+        scope.Close(ctx);
+        IM_CHECK_NO_RET(PreferencesClosed());
+        g_ui.preferencesCategory = PreferencesCategory::Appearance;
+        const bool live = OpenPreferences(ctx);
+        IM_CHECK_NO_RET(live);
+        if (live) {
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return PrefsSearchHasCaret(); }, 60));
+            SetQuery(ctx, "vsy");
+            IM_CHECK_NO_RET(g_ui.prefsFilter.Active());
+            IM_CHECK_NO_RET(std::strcmp(g_ui.prefsSearchBuf, "vsy") == 0);
         }
         scope.Close(ctx);
     };
