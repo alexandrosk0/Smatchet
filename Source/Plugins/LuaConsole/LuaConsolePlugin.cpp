@@ -124,7 +124,7 @@ void RepairLuaWindowLayout(UiDrawSession& d) {
     ImGui::SetWindowSize(size, ImGuiCond_Always);
 }
 
-VoidResult ReloadSmatchetHooksSetupScript(AppController& app) { return app.RunLuaSetupScript("SmatchetHooks.lua"); }
+void ReloadSmatchetHooksSetupScript(AppController& app) { app.RunLuaSetupScript("SmatchetHooks.lua"); }
 
 // Pillar 2 (Issue #1925): runs on the std::async worker owned by LuaConsolePlugin::scriptLoadFuture_,
 // never on the UI thread. Scripts are small (typically < 100 KB) and the read is sub-ms typical, but
@@ -808,19 +808,16 @@ void LuaConsolePlugin::DrawRunButtonRow(DrawCtx& ctx, const std::string& curName
             std::string e;
             if (SaveCurrentScript(app, e)) {
                 LOG_TRACE("LuaConsole: reloading SmatchetHooks.lua from disk");
-                const VoidResult run = ReloadSmatchetHooksSetupScript(app);
-                ClearErrorMarkers();
+                ReloadSmatchetHooksSetupScript(app);
                 // An edited hooks file is new content: the consent gate holds it back as pending
                 // (quietly, with an Approve row above) instead of running it. Say so, not "reloaded".
                 const std::vector<std::string> pending = app.PendingLuaScriptApprovals();
                 if (std::find(pending.begin(), pending.end(), curName) != pending.end()) {
                     g_ui.gridEditError = curName + " is waiting for your approval (Approve and run, above).";
-                } else if (!run) {
-                    g_ui.gridEditError = "Hooks not reloaded: " + run.error();
-                    ApplyErrorMarkersFromMessage(run.error());
                 } else {
                     g_ui.gridEditSuccess = "Hooks reloaded";
                 }
+                ClearErrorMarkers();
             } else {
                 g_ui.gridEditError = e;
             }

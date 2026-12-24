@@ -623,7 +623,7 @@ void AppController::InitPlugins(const std::string& activeTrackerType) {
     // must be explicitly approved. No-op on every subsequent launch.
     SeedLuaScriptConsentIfNeeded();
 
-    (void)RunLuaSetupScript("SmatchetHooks.lua"); // it reports its own errors
+    RunLuaSetupScript("SmatchetHooks.lua");
 
     impl_->automationWorker_ = std::thread(&AppController::Impl::AutomationWorkerLoop, impl_.get());
 
@@ -690,9 +690,6 @@ void AppController::InitCommands() {
         commandRegistry_ = std::make_unique<smatchet::cmd::CommandRegistry>();
         commandRegistry_->LoadRecents();
         smatchet::cmd::RegisterBuiltinCommands(*commandRegistry_, *this);
-#if defined(SMATCHET_WITH_LUA_AUTOMATION)
-        impl_->MirrorLuaGlobalActionsAsCommands(); // SmatchetHooks.lua already ran, in InitPlugins
-#endif
     } catch (const std::exception& ex) {
         LOG_ERROR("AppController::Initialize: CommandRegistry init failed: %s", ex.what());
         // Surface as a degraded registry rather than aborting startup — CLI / MCP

@@ -54,18 +54,15 @@
 #include "AppController.h"
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
-#include "ILuaBindingHost.h"
 
 #include "imgui.h"
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
-#include <algorithm>
 #include <atomic>
 #include <nlohmann/json.hpp>
 #include <string>
 #include <thread>
-#include <vector>
 
 // SmatchetActiveUiTestAppController — defined in
 // Source/Core/src/Commands/Scenarios/UiTestScenario.cpp; returns the live
@@ -251,106 +248,10 @@ void RegisterAutomationReloadHooksRaceVariant(ImGuiTestEngine* engine) {
     };
 }
 
-// A reload drops what the hooks script no longer registers (#3323).
-struct ReloadDropState {
-    AppController* app = nullptr;
-    bool requested = false;
-    bool ran = false;
-    std::vector<std::string> globalBefore, globalAfter, ticketBefore, ticketAfter, toolsBefore, toolsAfter;
-    bool goneCommandOk = true;
-    bool keepCommandOk = false;
-    bool imguiSetupRefused = false;
-    std::vector<std::string> toolsAfterSnippet;
-};
-
-ReloadDropState g_reloadDropState;
-
-void RunHooksBytes(AppController& app, const std::string& bytes) {
-    // Generation 0: nothing was revoked in this process, so the run is not refused.
-    app.RunApprovedLuaSetupScript("SmatchetHooks.lua", "SmatchetHooks.lua", bytes, 0);
-}
-
-std::vector<std::string> McpToolNames(AppController& app) {
-    std::vector<std::string> names;
-    for (const auto& tool : app.GetLuaBindingHost()->GetLuaMcpTools()) {
-        names.push_back(tool.name);
-    }
-    return names;
-}
-
-bool Has(const std::vector<std::string>& names, const char* name) {
-    return std::find(names.begin(), names.end(), name) != names.end();
-}
-
-void RegisterReloadDropsRemovedVariant(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "AutomationReloadHooks", "ReloadDropsRemovedRegistrations");
-    t->UserData = &g_reloadDropState;
-    // The main Lua state is UI-thread-only, and TestFunc runs on the engine's coroutine thread.
-    t->GuiFunc = [](ImGuiTestContext* ctx) {
-        auto* s = static_cast<ReloadDropState*>(ctx->Test->UserData);
-        if (!s->requested || s->ran) {
-            return;
-        }
-        s->ran = true;
-        AppController& app = *s->app;
-        RunHooksBytes(app, "ui.register_global_action('__keep', 'f')\n"
-                           "ui.register_global_action('__gone', 'f')\n"
-                           "ui.register_ticket_action('__gone_ticket', 'f')\n"
-                           "mcp.register_tool({ name = '__gone_tool', description = 'd' }, function() end)\n");
-        s->globalBefore = app.GetLuaGlobalActionNames();
-        s->ticketBefore = app.GetLuaTicketActionNames();
-        s->toolsBefore = McpToolNames(app);
-        // Another callback. The dispatch below runs it in a background state, without arguments: it must not fail, or
-        // the error opens the Scripting window in a later test.
-        RunHooksBytes(app, "ui.register_global_action('__keep', 'print')\n");
-        s->globalAfter = app.GetLuaGlobalActionNames();
-        s->ticketAfter = app.GetLuaTicketActionNames();
-        s->toolsAfter = McpToolNames(app);
-        smatchet::cmd::CommandContext cmdCtx;
-        s->goneCommandOk = app.Commands().Dispatch("lua.__gone", nlohmann::json::object(), cmdCtx).Ok;
-        s->keepCommandOk = app.Commands().Dispatch("lua.__keep", nlohmann::json::object(), cmdCtx).Ok;
-        // A background state must leave the shared tool list alone (#3032).
-        std::string error;
-        (void)app.ExecuteLuaSnippetForMcp("mcp.register_tool({ name = '__snippet_tool', description = 'd' }, "
-                                          "function() end)",
-                                          nlohmann::json::object(), error);
-        s->toolsAfterSnippet = McpToolNames(app);
-        // Refused, so the run fails before it registers: at startup there is no ImGui frame to draw in.
-        RunHooksBytes(app, "imgui.separator()\nui.register_global_action('__after_imgui', 'f')\n");
-        s->imguiSetupRefused = !Has(app.GetLuaGlobalActionNames(), "__after_imgui");
-        (void)app.ConsumeScriptingWindowRequest(); // the refused run asked for the window; later tests need the focus
-        (void)app.RunLuaSetupScript("SmatchetHooks.lua"); // the real hooks again, for the tests that follow
-    };
-    t->TestFunc = [](ImGuiTestContext* ctx) {
-        auto* s = static_cast<ReloadDropState*>(ctx->Test->UserData);
-        *s = ReloadDropState();
-        s->app = SmatchetActiveUiTestAppController();
-        if (s->app == nullptr) {
-            ctx->LogWarning("SKIP: SmatchetActiveUiTestAppController() returned nullptr");
-            return;
-        }
-        s->requested = true;
-        ctx->Yield(3);
-        IM_CHECK(s->ran);
-        IM_CHECK(Has(s->globalBefore, "__keep") && Has(s->globalBefore, "__gone"));
-        IM_CHECK(Has(s->ticketBefore, "__gone_ticket"));
-        IM_CHECK(Has(s->toolsBefore, "__gone_tool"));
-        IM_CHECK(Has(s->globalAfter, "__keep"));
-        IM_CHECK(!Has(s->globalAfter, "__gone"));
-        IM_CHECK(!Has(s->ticketAfter, "__gone_ticket"));
-        IM_CHECK(!Has(s->toolsAfter, "__gone_tool"));
-        IM_CHECK(s->keepCommandOk);
-        IM_CHECK(!Has(s->toolsAfterSnippet, "__snippet_tool"));
-        IM_CHECK(s->imguiSetupRefused);
-        IM_CHECK(!s->goneCommandOk); // the command of a removed action fails instead of doing nothing
-    };
-}
-
 } // namespace
 
 extern "C" void SmatchetRegisterAutomationReloadHooksRaceTests(ImGuiTestEngine* engine) {
     RegisterAutomationReloadHooksRaceVariant(engine);
-    RegisterReloadDropsRemovedVariant(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS && SMATCHET_WITH_LUA_AUTOMATION

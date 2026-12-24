@@ -802,16 +802,14 @@ class AppController : public IAppThreading,
     std::string GetAutomationScriptContent();
     bool SaveAutomationScriptContent(const std::string& content, std::string& outError);
 
-    /** Run a Lua file once (e.g. SmatchetHooks.lua) to register UI hooks; errors go to automation log sinks and
-     *  are returned. A run that succeeds drops what the script registered before and no longer does (#3323). */
-    VoidResult RunLuaSetupScript(const std::string& scriptPath) override;
+    /** Run a Lua file once (e.g. SmatchetHooks.lua) to register UI hooks; errors go to automation log sinks. */
+    void RunLuaSetupScript(const std::string& scriptPath) override;
 
     /** Present with or without Lua build; no-op / empty when `SMATCHET_WITH_LUA_AUTOMATION` is off. */
     std::vector<std::string> GetLuaTicketActionNames() const;
     void ExecuteLuaTicketAction(const std::string& name, const std::string& issueId);
     std::vector<std::string> GetLuaGlobalActionNames() const override;
-    /// False when no global action has that name (nothing is queued).
-    bool ExecuteLuaGlobalAction(const std::string& name);
+    void ExecuteLuaGlobalAction(const std::string& name);
     /**
      * Run a one-off Lua chunk from the automation UI (same globals as hooks: smatchet, ui, tracker, …).
      * On failure sets @p outError; on success clears @p outError and may set @p outResultSummary from the
@@ -2258,8 +2256,7 @@ class AppController : public IAppThreading,
     /// active setup script and run `bytes` on the main Lua state. Defined only in the Lua build
     /// (AppController_LuaBindings.cpp), as is ReportLuaSetupError_: never call either from a TU
     /// that also compiles with SMATCHET_WITH_LUA_AUTOMATION off.
-    VoidResult RunLuaSetupChunk_(const std::string& scriptName, const std::string& resolvedPath,
-                                 const std::string& bytes);
+    void RunLuaSetupChunk_(const std::string& scriptName, const std::string& resolvedPath, const std::string& bytes);
     /// A setup-script failure: file log, Lua console sink, error sinks, Scripting window request.
     void ReportLuaSetupError_(const std::string& detail);
     // Phase 0 (appcontroller-god-object-decomposition): the 7 optional host callbacks are grouped

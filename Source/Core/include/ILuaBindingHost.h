@@ -36,13 +36,14 @@ namespace lua {
 
 /// Definition of a Lua-registered MCP tool. Relocated here from `AppController`
 /// (hardening #19c) so the MCP plugin + ILuaBindingHost surface can read tool
-/// metadata without pulling sol2 into AppController.h. It holds no Lua callback:
-/// the list is copied on MCP threads, and a callback would touch its lua_State there
-/// (#3032). A call rebuilds the tool on a fresh state instead.
+/// metadata (name / description / parametersSchema) without pulling sol2 into
+/// AppController.h. `callback` is the sol::protected_function bound to the
+/// registering state; McpPlugin reads only the first three fields.
 struct McpToolDefinition {
     std::string name;
     std::string description;
     nlohmann::json parametersSchema;
+    sol::protected_function callback;
 };
 
 } // namespace lua

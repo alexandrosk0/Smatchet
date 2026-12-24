@@ -155,10 +155,7 @@ void RegisterAutomationReloadHooksCommand(CommandRegistry& reg, IAppAutomation& 
                             "Marshals onto the UI thread — the main Lua state is UI-thread-owned.",
                             [&app, &poster](const nlohmann::json&, const CommandContext&) {
                                 return RunOnUiThreadAsCommandResult(poster, [&app]() {
-                                    const VoidResult run = app.RunLuaSetupScript("SmatchetHooks.lua");
-                                    if (!run) {
-                                        return CommandResult::Failure(ErrorCode::HandlerError, run.error());
-                                    }
+                                    app.RunLuaSetupScript("SmatchetHooks.lua");
                                     return CommandResult::Success(nlohmann::json{{"reloaded", "SmatchetHooks.lua"}});
                                 });
                             });

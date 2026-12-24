@@ -23,8 +23,7 @@
 #include "LuaScriptLibraryService.h"
 
 #if defined(SMATCHET_WITH_LUA_AUTOMATION)
-#include "ILuaBindingHost.h" // sol2 + the ILuaBindingHost interface + smatchet::lua::McpToolDefinition
-#include "Lua/LuaSetupRegistrationsPure.h"
+#include "ILuaBindingHost.h"        // sol2 + the ILuaBindingHost interface + smatchet::lua::McpToolDefinition
 #include "AppController_LuaTypes.h" // smatchet::lua::ImCmd / ... — uses sol::, so MUST follow ILuaBindingHost.h
 #endif
 
@@ -143,10 +142,6 @@ struct AppController::Impl {
     mutable std::mutex fieldIconMapsMutex_;
     std::unordered_map<std::string, std::unordered_map<std::string, std::string>> fieldIconMapsByFieldId_;
     std::unordered_map<std::string, std::unordered_map<std::string, std::string>> fieldIconMapsByDisplayName_;
-    /// What each setup script registered. UI thread only.
-    smatchet::lua::SetupRegistrationTracker setupRegistrations_;
-    /// Removes registrations a reloaded setup script no longer makes. UI thread.
-    void DropSetupRegistrations(const std::vector<smatchet::lua::SetupRegistration>& stale);
 
     // ---- `ai.prompt` Lua-glue rate limiter (security audit H5 / E6) ----
     // The instruction-count `lua_sethook` does NOT cover the outbound LLM HTTP
@@ -210,10 +205,6 @@ struct AppController::Impl {
     void LuaUiUnregisterWindowBind(const std::string& name);
     void LuaUiRegisterTicketActionBind(const std::string& name, const std::string& callbackFuncName);
     void LuaUiRegisterGlobalActionBind(const std::string& name, const std::string& callbackFuncName);
-    /// Publishes a global action as the command `lua.<name>` (CLI, MCP, palette). No-op without a registry.
-    void MirrorLuaGlobalActionAsCommand(const std::string& name);
-    /// The same for every registered action: the startup hooks run before the registry exists.
-    void MirrorLuaGlobalActionsAsCommands();
     void LuaUiInvalidateFieldCacheBind(sol::optional<std::string> ticketId, sol::optional<std::string> fieldId);
 
     /// TryRenderCachedLuaField helper — resolve the cell provider by field id, else by name.

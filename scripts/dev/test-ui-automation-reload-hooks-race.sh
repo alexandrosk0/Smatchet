@@ -3,7 +3,7 @@
 # (automation.reload-hooks racing the shared main lua_State when dispatched
 # off the UI thread, e.g. via MCP).
 #
-# Drives `ui_test.run --name=AutomationReloadHooks` against an ephemeral spawn
+# Drives `ui_test.run --name=ConcurrentReloadHooks` against an ephemeral spawn
 # of the ASan-instrumented bucket-E exe. The test dispatches the REAL
 # `automation.reload-hooks` command (CommandSource::Mcp, mirroring McpPlugin's
 # direct Commands().Dispatch(...) call from its httplib worker thread) in a
@@ -45,9 +45,9 @@ set -euo pipefail
 EXE="${SMATCHET_EXE:-build/ninja-ui-test-asan-msvc/Smatchet.exe}"
 PY="${PYTHON:-python}"
 TEST_PORT="${SMATCHET_TEST_PORT:-58745}"
-# imgui_test_engine's filter is substring-match (NOT a glob). "AutomationReloadHooks"
-# matches the AutomationReloadHooksRace and AutomationReloadHooks tests.
-FILTER="${UI_TEST_FILTER:-AutomationReloadHooks}"
+# imgui_test_engine's filter is substring-match (NOT a glob). "ConcurrentReloadHooks"
+# matches AutomationReloadHooksRace/ConcurrentReloadHooks_ConcurrentDrawLuaWindows.
+FILTER="${UI_TEST_FILTER:-ConcurrentReloadHooks}"
 # Hard wall-clock cap so a hung worker join / UI-thread hop (e.g. a regression
 # reintroducing the automation.reload-hooks wedge this test guards against)
 # never wedges CI — the test's own bounded frame loop cannot force a stuck

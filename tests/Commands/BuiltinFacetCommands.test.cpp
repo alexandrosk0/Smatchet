@@ -398,11 +398,7 @@ struct FakeAutomation : IAppAutomation {
         LastProcessAll = processAll;
     }
     void RunFlatScriptAsync(const std::string& scriptPath) override { LastFlatScript = scriptPath; }
-    VoidResult SetupScriptResult = VoidOk();
-    VoidResult RunLuaSetupScript(const std::string& scriptPath) override {
-        LastSetupScript = scriptPath;
-        return SetupScriptResult;
-    }
+    void RunLuaSetupScript(const std::string& scriptPath) override { LastSetupScript = scriptPath; }
     std::vector<std::string> GetLuaGlobalActionNames() const override { return {"alpha", "beta"}; }
     VoidResult ApproveLuaScript(const std::string& scriptName) override {
         LastApprovedScript = scriptName;
@@ -1705,14 +1701,6 @@ TEST_CASE("automation.* — id extraction shapes, empty-script guard, inline rel
         REQUIRE(r.Ok);
         CHECK((*r.Data)["reloaded"] == "SmatchetHooks.lua");
         CHECK(autom.LastSetupScript == "SmatchetHooks.lua");
-    }
-    {
-        // A script that failed is not reported as reloaded (#3324).
-        autom.SetupScriptResult = VoidResult::Err("SmatchetHooks.lua:12: boom");
-        const CommandResult r = reg.Dispatch("automation.reload-hooks", {}, ctx);
-        CHECK_FALSE(r.Ok);
-        CHECK(r.Error.Message.find("SmatchetHooks.lua:12: boom") != std::string::npos);
-        autom.SetupScriptResult = VoidOk();
     }
     {
         const CommandResult r = reg.Dispatch("automation.list-globals", {}, ctx);
