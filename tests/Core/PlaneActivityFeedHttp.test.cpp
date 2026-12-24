@@ -1,4 +1,5 @@
-// PlaneClient::FetchUserActivity over the loopback HTTP fixture: every failure skips that issue only.
+// PlaneClient::FetchUserActivity over the loopback HTTP fixture: a failure that every request would meet ends the feed
+// with its error, a problem of one issue skips that issue only.
 
 #include "JiraCatalogHttpFixture.h"
 #include "PlaneClient.h"
@@ -53,7 +54,7 @@ void ScriptTwoItems(JiraCatalogHttpFixture& fx) {
 
 } // namespace
 
-TEST_CASE("Plane activity feed — a failure every request would meet skips one issue, as any other") {
+TEST_CASE("Plane activity feed — a failure every request would meet ends the feed with its error") {
     JiraCatalogHttpFixture fx;
     ScriptTwoItems(fx);
     PlaneClient client;
@@ -64,23 +65,23 @@ TEST_CASE("Plane activity feed — a failure every request would meet skips one 
     SUBCASE("the key may not read activities") {
         fx.ScriptStatus(kFirst, 403);
         const auto r = fetch();
-        REQUIRE(r.has_value());
-        CHECK(r.value().size() == 1);
-        CHECK(fx.RequestCount(kSecond) == 1);
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().Kind == TrackerErrorKind::Auth);
+        CHECK(fx.RequestCount(kSecond) == 0);
     }
     SUBCASE("Plane limits the rate") {
         fx.ScriptStatus(kFirst, 429);
         const auto r = fetch();
-        REQUIRE(r.has_value());
-        CHECK(r.value().size() == 1);
-        CHECK(fx.RequestCount(kSecond) == 1);
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().Kind == TrackerErrorKind::RateLimited);
+        CHECK(fx.RequestCount(kSecond) == 0);
     }
     SUBCASE("the connection drops") {
         fx.ScriptCutOff(kFirst, 200, "{\"results\":[");
         const auto r = fetch();
-        REQUIRE(r.has_value());
-        CHECK(r.value().size() == 1);
-        CHECK(fx.RequestCount(kSecond) == 1);
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().Kind == TrackerErrorKind::Transport);
+        CHECK(fx.RequestCount(kSecond) == 0);
     }
 }
 
@@ -98,14 +99,17 @@ TEST_CASE("Plane activity feed — a problem of one issue skips that issue only"
     CHECK(r.value()[0].IssueKey == "SMT-2");
 }
 
-TEST_CASE("Plane activity feed — a cancel waits for the running request") {
+TEST_CASE("Plane activity feed — a cancel ends the running request") {
     // Declared before the fixture: its server thread uses them until it is joined.
     std::atomic<bool> asked{false};
+    std::atomic<bool> release{false};
     JiraCatalogHttpFixture fx;
     ScriptTwoItems(fx);
     fx.ScriptHandler(kFirst, [&](const httplib::Request&) {
         asked.store(true);
-        std::this_thread::sleep_for(std::chrono::seconds(1)); // a slow server
+        for (int i = 0; i < 400 && !release.load(); ++i) { // a server that is silent for up to 20 s
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
         return OneActivity();
     });
     PlaneClient client;
@@ -119,9 +123,11 @@ TEST_CASE("Plane activity feed — a cancel waits for the running request") {
     const auto start = std::chrono::steady_clock::now();
     const auto r = client.FetchUserActivity(FeedConfig(fx), "user-1", "2026-01-01", "2026-01-31", kProject, progress);
     const auto took = std::chrono::steady_clock::now() - start;
+    release.store(true);
     closer.join();
-    CHECK(r.has_value());
-    CHECK(took >= std::chrono::milliseconds(900));
+    REQUIRE_FALSE(r.has_value()); // never a success: the tracker did not answer
+    CHECK(r.error().Kind == TrackerErrorKind::Cancelled);
+    CHECK(took < std::chrono::seconds(5));
     CHECK(fx.RequestCount(kSecond) == 0);
 }
 
@@ -144,12 +150,12 @@ TEST_CASE("Plane activity feed — server errors") {
         REQUIRE(r.has_value());
         CHECK(r.value().size() == 3);
     }
-    SUBCASE("for three issues in a row skip those three") {
+    SUBCASE("for three issues in a row end the feed") {
         fx.ScriptStatus(kSecond, 503);
         fx.ScriptStatus(third, 500);
         const auto r = fetch();
-        REQUIRE(r.has_value());
-        CHECK(r.value().size() == 1);
-        CHECK(fx.RequestCount(fourth) == 1);
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().Kind == TrackerErrorKind::ServerError);
+        CHECK(fx.RequestCount(fourth) == 0);
     }
 }

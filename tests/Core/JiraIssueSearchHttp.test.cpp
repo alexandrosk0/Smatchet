@@ -694,7 +694,7 @@ TEST_CASE("JiraClient::FetchIssuesChangedSince — returns the collected page; a
     }
 }
 
-TEST_CASE("JiraClient::FetchChildrenOfKeys — a child that cannot be read is skipped silently") {
+TEST_CASE("JiraClient::FetchChildrenOfKeys — a child that cannot be read makes the result incomplete") {
     JiraCatalogHttpFixture fx;
     JiraClient client;
     const nlohmann::json good = {{"id", "1"}, {"key", "SMT-1"}, {"fields", {{"summary", "readable"}}}};
@@ -708,7 +708,7 @@ TEST_CASE("JiraClient::FetchChildrenOfKeys — a child that cannot be read is sk
         const auto r = fetch();
         REQUIRE(r.has_value());
         CHECK(r.value().size() == 1);
-        CHECK_FALSE(truncated);
+        CHECK(truncated);
     }
     SUBCASE("every child is readable") {
         fx.ScriptJson(kSearchPath, nlohmann::json{{"issues", nlohmann::json::array({good})}, {"isLast", true}});
@@ -719,14 +719,17 @@ TEST_CASE("JiraClient::FetchChildrenOfKeys — a child that cannot be read is sk
     }
 }
 
-TEST_CASE("JiraClient::FetchUserActivity — a cancel waits for the running request") {
+TEST_CASE("JiraClient::FetchUserActivity — a cancel ends the running request") {
     // Declared before the fixture: its server thread uses them until it is joined.
     std::atomic<bool> asked{false};
+    std::atomic<bool> release{false};
     JiraCatalogHttpFixture fx;
     JiraClient client;
     fx.ScriptHandler(kSearchPath, [&](const httplib::Request&) {
         asked.store(true);
-        std::this_thread::sleep_for(std::chrono::seconds(1)); // a slow server
+        for (int i = 0; i < 400 && !release.load(); ++i) { // a server that is silent for up to 20 s
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
         return nlohmann::json{{"issues", nlohmann::json::array()}};
     });
     TrackerActivityProgress progress;
@@ -739,9 +742,11 @@ TEST_CASE("JiraClient::FetchUserActivity — a cancel waits for the running requ
     const auto start = std::chrono::steady_clock::now();
     const auto r = client.FetchUserActivity(fx.Config(), "acc-1", "2026-06-01", "2026-06-07", "", progress);
     const auto took = std::chrono::steady_clock::now() - start;
+    release.store(true);
     closer.join();
-    CHECK(r.has_value());
-    CHECK(took >= std::chrono::milliseconds(900));
+    REQUIRE_FALSE(r.has_value()); // never a success: the tracker did not answer
+    CHECK(r.error().Kind == TrackerErrorKind::Cancelled);
+    CHECK(took < std::chrono::seconds(5));
     CHECK(fx.RequestCount(kSearchPath) == 1);
 }
 
@@ -779,7 +784,7 @@ TEST_CASE("JiraClient::FetchUserActivity — a failed page keeps its kind; the s
     }
 }
 
-TEST_CASE("JiraClient page fetch — the log does not say why Jira refused the query") {
+TEST_CASE("JiraClient page fetch — the log says why Jira refused the query") {
     JiraCatalogHttpFixture fx;
     fx.ScriptRaw(kSearchPath, 400, R"({"errorMessages":["The value 'Nobody' does not exist."]})", "application/json");
     Logger::Instance().Clear();
@@ -793,5 +798,5 @@ TEST_CASE("JiraClient page fetch — the log does not say why Jira refused the q
     const bool reasonLogged = std::any_of(log.begin(), log.end(), [](const LogEntry& entry) {
         return entry.message.find("Nobody") != std::string::npos;
     });
-    CHECK_FALSE(reasonLogged);
+    CHECK(reasonLogged);
 }

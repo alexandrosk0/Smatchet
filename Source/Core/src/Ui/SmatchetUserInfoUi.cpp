@@ -253,6 +253,9 @@ void SmatchetUserInfoUi::launchActivityFetch(AppController& app) {
                 p.Entries = std::move(r.value());
             } else {
                 p.Error = r.error().empty() ? "Activity fetch failed." : r.error();
+                if (cancel.IsCancelled()) {
+                    p.Gen = -1; // no generation: the poll drops the result and keeps what the window had
+                }
             }
             return p;
         });

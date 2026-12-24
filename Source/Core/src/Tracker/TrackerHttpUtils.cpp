@@ -143,16 +143,25 @@ cpr::Redirect MakeTrackerRedirectPolicy() { return cpr::Redirect(/*follow=*/fals
 // ConnectTimeout/Timeout take int32; a braced-init {long} narrows and is ill-formed under clang on
 // LP64). `params` is optional (nullptr = no query parameters).
 static cpr::Response ExecuteTrackerGet(const char* clientName, const std::string& url, const cpr::Header& headers,
-                                       const cpr::Parameters* params, std::int32_t connectMs, std::int32_t overallMs) {
-    cpr::Redirect redirect = MakeTrackerRedirectPolicy();
-    cpr::Response response;
+                                       const cpr::Parameters* params, std::int32_t connectMs, std::int32_t overallMs,
+                                       const std::function<bool()>& cancelled) {
+    cpr::Session session;
+    session.SetUrl(cpr::Url{url});
+    session.SetHeader(headers);
     if (params != nullptr) {
-        response = cpr::Get(cpr::Url{url}, headers, *params, redirect, cpr::ConnectTimeout{connectMs},
-                            cpr::Timeout{overallMs}, MakeTrackerSslOptions());
-    } else {
-        response = cpr::Get(cpr::Url{url}, headers, redirect, cpr::ConnectTimeout{connectMs}, cpr::Timeout{overallMs},
-                            MakeTrackerSslOptions());
+        session.SetParameters(*params);
     }
+    session.SetRedirect(MakeTrackerRedirectPolicy());
+    session.SetConnectTimeout(cpr::ConnectTimeout{connectMs});
+    session.SetTimeout(cpr::Timeout{overallMs});
+    session.SetSslOptions(MakeTrackerSslOptions());
+    if (cancelled) {
+        // Returning false aborts the transfer (ABORTED_BY_CALLBACK, reported below as status 0).
+        session.SetProgressCallback(
+            cpr::ProgressCallback([&cancelled](cpr::cpr_off_t, cpr::cpr_off_t, cpr::cpr_off_t, cpr::cpr_off_t,
+                                               std::intptr_t) { return !cancelled(); }));
+    }
+    cpr::Response response = session.Get();
     NetworkUsageTracker::Instance().Record(HttpTrafficKind::Tracker, NetworkUsageTracker::kEstimatedGetUploadBytes,
                                            response);
     LogTrackerHttpResult(clientName, "GET", url, response);
@@ -174,7 +183,8 @@ cpr::Response TrackerGetLogged(const char* clientName, const std::string& url, c
     const auto overallMs = static_cast<std::int32_t>(TrackerOverallTimeoutMs());
     TrackerHttpResult result = TrackerHttpRequestWithRetry(
         [&]() {
-            return ClassifyTrackerResponse(ExecuteTrackerGet(clientName, url, headers, nullptr, connectMs, overallMs));
+            return ClassifyTrackerResponse(
+                ExecuteTrackerGet(clientName, url, headers, nullptr, connectMs, overallMs, cancelled));
         },
         TrackerHttpDefaultMaxAttempts(), cancelled);
     return std::move(result.Response);
@@ -188,7 +198,8 @@ cpr::Response TrackerGetLogged(const char* clientName, const std::string& url, c
     const auto overallMs = static_cast<std::int32_t>(TrackerOverallTimeoutMs());
     TrackerHttpResult result = TrackerHttpRequestWithRetry(
         [&]() {
-            return ClassifyTrackerResponse(ExecuteTrackerGet(clientName, url, headers, &params, connectMs, overallMs));
+            return ClassifyTrackerResponse(
+                ExecuteTrackerGet(clientName, url, headers, &params, connectMs, overallMs, cancelled));
         },
         TrackerHttpDefaultMaxAttempts(), cancelled);
     return std::move(result.Response);
@@ -202,14 +213,15 @@ cpr::Response TrackerGetLogged(const char* clientName, const std::string& url, c
     // already applies MakeTrackerRedirectPolicy() + MakeTrackerSslOptions() (the host-pin / TLS
     // hardening develop added inline), so routing through it keeps that security hardening centralized.
     return ExecuteTrackerGet(clientName, url, headers, nullptr, static_cast<std::int32_t>(connectTimeoutMs),
-                             static_cast<std::int32_t>(overallTimeoutMs));
+                             static_cast<std::int32_t>(overallTimeoutMs), nullptr);
 }
 
 Result<nlohmann::json, TrackerError> TrackerGetJson(const char* clientName, const std::string& url,
                                                     const cpr::Header& headers, const std::string& what,
-                                                    const cpr::Parameters& params) {
+                                                    const cpr::Parameters& params,
+                                                    const std::function<bool()>& cancelled) {
     using JsonResult = Result<nlohmann::json, TrackerError>;
-    const cpr::Response response = TrackerGetLogged(clientName, url, headers, params);
+    const cpr::Response response = TrackerGetLogged(clientName, url, headers, params, cancelled);
     if (response.status_code != 200) {
         return JsonResult::Err(ClassifyRejectedTrackerResponse(response, DescribeRejectedResponse(what, response)));
     }
@@ -224,9 +236,10 @@ Result<nlohmann::json, TrackerError> TrackerGetJson(const char* clientName, cons
 Result<nlohmann::json, TrackerError> TrackerGetJsonOrLogError(const char* clientName, const std::string& url,
                                                               const cpr::Header& headers, const std::string& what,
                                                               const std::string& logContext,
-                                                              const cpr::Parameters& params) {
-    Result<nlohmann::json, TrackerError> fetched = TrackerGetJson(clientName, url, headers, what, params);
-    if (!fetched) {
+                                                              const cpr::Parameters& params,
+                                                              const std::function<bool()>& cancelled) {
+    Result<nlohmann::json, TrackerError> fetched = TrackerGetJson(clientName, url, headers, what, params, cancelled);
+    if (!fetched && !(cancelled && cancelled())) {
         LOG_ERROR("%s: %s %s", clientName, fetched.error().Detail.c_str(), logContext.c_str());
     }
     return fetched;

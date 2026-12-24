@@ -1,13 +1,17 @@
 #include "JiraActivityFeed.h"
 
+#include "ActivityFeedFinish.h"
 #include "JiraClient.h"
 #include "TunableLimits.h"
 #include "Logger.h"
 #include "StringUtil.h"
+#include "Tracker/GitHubClientHelpers.h"
 #include "Tracker/JqlEscape.h"
+#include "Tracker/TrackerDateTimePure.h"
 #include "TrackerHttpUtils.h"
 
-#include <algorithm>
+#include <cstdint>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -46,33 +50,66 @@ std::string DisplaySide(const std::string& field, const std::string& raw, const 
     return raw;
 }
 
-/// Day-window keep rule: leading-10-char compare; short/missing timestamps kept
-/// unconditionally; an empty bound is open on that side.
-bool TimestampInWindow(const std::string& ts, const std::string& dayFrom, const std::string& dayTo) {
-    if (ts.size() < 10) {
+/// The UTC days of the activity window as moments: [From, To). A bound that is empty or not a date is open.
+struct ActivityWindow {
+    bool HasFrom = false;
+    bool HasTo = false;
+    std::int64_t From = 0;
+    std::int64_t To = 0;
+};
+
+ActivityWindow MakeActivityWindow(const std::string& dayFrom, const std::string& dayTo) {
+    constexpr std::int64_t kDaySeconds = 24 * 60 * 60;
+    ActivityWindow window;
+    const Result<std::int64_t, std::string> from = smatchet::github::ParseIso8601ToUnixSec(dayFrom + "T00:00:00Z");
+    if (from) {
+        window.HasFrom = true;
+        window.From = from.value();
+    }
+    const Result<std::int64_t, std::string> to = smatchet::github::ParseIso8601ToUnixSec(dayTo + "T00:00:00Z");
+    if (to) {
+        window.HasTo = true;
+        window.To = to.value() + kDaySeconds;
+    }
+    return window;
+}
+
+/// Jira writes `created` in the time zone of the account's profile, so moments are compared, not date text. An entry
+/// whose time cannot be read is kept.
+bool TimestampInWindow(const std::string& ts, const ActivityWindow& window) {
+    const Result<std::int64_t, std::string> at = smatchet::github::ParseIso8601ToUnixSec(ts);
+    if (!at) {
         return true;
     }
-    const std::string day = ts.substr(0, 10);
-    if (!dayFrom.empty() && day < dayFrom) {
-        return false;
+    return (!window.HasFrom || at.value() >= window.From) && (!window.HasTo || at.value() < window.To);
+}
+
+/// The day before a YYYY-MM-DD date; any other text is returned unchanged.
+std::string DayBefore(const std::string& day) {
+    int year = 0;
+    int month = 0;
+    int dayOfMonth = 0;
+    char rest = 0;
+    if (std::sscanf(day.c_str(), "%4d-%2d-%2d%c", &year, &month, &dayOfMonth, &rest) != 3 || month < 1 || month > 12) {
+        return day;
     }
-    if (!dayTo.empty() && day > dayTo) {
-        return false;
-    }
-    return true;
+    TrackerDateTimePure::AddDaysToDate(year, month, dayOfMonth, -1);
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%04d-%02d-%02d", year, month, dayOfMonth);
+    return buf;
 }
 
 } // namespace
 
 std::string BuildActivityDiscoveryJql(const std::string& accountId, const std::string& dayFrom,
-                                      const std::string& dayTo, const std::string& projectScope) {
+                                      const std::string& projectScope) {
     const std::string user = tracker_jql::QuoteLiteral(accountId);
     std::string jql = "(assignee WAS \"" + user + "\" OR reporter WAS \"" + user + "\")";
     if (!dayFrom.empty()) {
-        jql += " AND updated >= \"" + tracker_jql::QuoteLiteral(dayFrom) + "\"";
-    }
-    if (!dayTo.empty()) {
-        jql += " AND updated <= \"" + tracker_jql::QuoteLiteral(dayTo) + "\"";
+        // Jira reads the date as midnight in the account's own time zone, up to half a day after the UTC midnight the
+        // window means, so ask from the day before. EntriesFromIssueJson applies the exact window. There is no upper
+        // limit: an issue changed after the window still holds entries from inside it.
+        jql += " AND updated >= \"" + tracker_jql::QuoteLiteral(DayBefore(dayFrom)) + "\"";
     }
     if (!projectScope.empty()) {
         jql += " AND project = \"" + tracker_jql::QuoteLiteral(projectScope) + "\"";
@@ -135,7 +172,9 @@ std::vector<TrackerActivityEntry> EntriesFromIssueJson(const nlohmann::json& iss
     if (!histories.is_array()) {
         return entries;
     }
+    const ActivityWindow window = MakeActivityWindow(dayFrom, dayTo);
     const std::string issueUrl = browseBase.empty() || key.empty() ? std::string() : browseBase + "/browse/" + key;
+    // SMATCHET_DEVIATION(rule=duplication; reason=the shared part is only the skip-this-author-and-time shape; GitHub events and Jira histories have different JSON; owner=tracker-backend; revisit=2027-11-18)
     for (const auto& history : histories) {
         if (!history.is_object()) {
             continue;
@@ -148,7 +187,7 @@ std::vector<TrackerActivityEntry> EntriesFromIssueJson(const nlohmann::json& iss
             continue;
         }
         const std::string created = JsonValueAsString(history, "created");
-        if (!TimestampInWindow(created, dayFrom, dayTo)) {
+        if (!TimestampInWindow(created, window)) {
             continue;
         }
         const auto items = history.value("items", nlohmann::json::array());
@@ -180,6 +219,7 @@ std::vector<TrackerActivityEntry> EntriesFromIssueJson(const nlohmann::json& iss
 
 } // namespace JiraActivityFeed
 
+// SMATCHET_DEVIATION(rule=duplication; reason=same ITrackerActivity signature and opening guards as PlaneClient; the config checks differ per tracker; owner=tracker-backend; revisit=2027-11-18)
 Result<std::vector<TrackerActivityEntry>, TrackerError>
 JiraClient::FetchUserActivity(const TrackerConfig& cfg, const std::string& accountId, const std::string& dayFrom,
                               const std::string& dayTo, const std::string& projectScope,
@@ -197,7 +237,7 @@ JiraClient::FetchUserActivity(const TrackerConfig& cfg, const std::string& accou
 
     const std::string base = NormalizeBaseUrl(cfg.Domain);
     const cpr::Header headers = BuildTrackerHeaders(cfg);
-    const std::string jql = JiraActivityFeed::BuildActivityDiscoveryJql(accountId, dayFrom, dayTo, projectScope);
+    const std::string jql = JiraActivityFeed::BuildActivityDiscoveryJql(accountId, dayFrom, projectScope);
     const std::string baseSearchUrl =
         base + "/rest/api/3/search/jql?jql=" + UrlEncode(jql) + "&maxResults=100&fields=summary&expand=changelog";
 
@@ -206,16 +246,17 @@ JiraClient::FetchUserActivity(const TrackerConfig& cfg, const std::string& accou
         smatchet::limits::Get().JiraActivityMaxPages; // activity window — bounded scan, not a full sync
     for (int page = 1; page <= kMaxPages; ++page) {
         if (activityCancel_.load()) {
-            break; // window closed — return what we have
+            break;
         }
         std::string pageUrl = baseSearchUrl;
         if (!nextPageToken.empty()) {
             pageUrl += "&nextPageToken=" + UrlEncode(nextPageToken);
         }
         const auto fetched = TrackerGetJsonOrLogError("JiraClient", pageUrl, headers, "activity search",
-                                                      "account=" + TruncateForLog(accountId, 40));
+                                                      "account=" + TruncateForLog(accountId, 40), cpr::Parameters(),
+                                                      [this]() { return activityCancel_.load(); });
         if (!fetched) {
-            return FeedResult::Err(fetched.error());
+            return FeedResult::Err(activityCancel_.load() ? TrackerErrorCancelled() : fetched.error());
         }
         try {
             const nlohmann::json& j = fetched.value();
@@ -245,11 +286,7 @@ JiraClient::FetchUserActivity(const TrackerConfig& cfg, const std::string& accou
         }
     }
 
-    std::stable_sort(outEntries.begin(), outEntries.end(),
-                     [](const TrackerActivityEntry& a, const TrackerActivityEntry& b) {
-                         return a.Timestamp > b.Timestamp; // newest first
-                     });
-    return FeedResult::Ok(std::move(outEntries));
+    return smatchet::activityfeed::Finish(std::move(outEntries), activityCancel_.load());
 }
 
 void JiraClient::ClearUserActivity() { activityCancel_.store(true); }
