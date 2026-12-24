@@ -510,6 +510,7 @@ TEST_CASE("TranslateJqlToGitHubSearch — an unquoted value keeps / + : and non-
     CHECK(query("text ~ is:closed") == "\"is:closed\"");
     CHECK(query("text ~ \"repo:other/x\"") == "\"repo:other/x\"");
     CHECK(query("summary ~ -foo") == "\"-foo\"");
+    CHECK(query("assignee = \"*\"") == "assignee:*"); // assigned to anyone
     // What ends a value: a space, a comma, a closing parenthesis. currentUser() is still a call.
     CHECK(query("(label:C++) AND assignee = currentUser()") == "label:\"C++\" assignee:@me");
 }

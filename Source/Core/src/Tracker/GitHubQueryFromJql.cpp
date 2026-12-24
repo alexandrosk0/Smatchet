@@ -244,7 +244,7 @@ std::string QuoteUnlessPlain(const std::string& v) {
                                          return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '-' ||
                                                 c == '_' || c == '.' || c == '/' || c == '@';
                                      }));
-    if (plain) {
+    if (plain || v == "*") { // `assignee:*` means "assigned to anyone"
         return v;
     }
     std::string out;

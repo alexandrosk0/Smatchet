@@ -300,8 +300,9 @@ void RegisterReloadDropsRemovedVariant(ImGuiTestEngine* engine) {
         s->globalBefore = app.GetLuaGlobalActionNames();
         s->ticketBefore = app.GetLuaTicketActionNames();
         s->toolsBefore = McpToolNames(app);
-        // Another callback, and one that a background state always has: the dispatch below runs it.
-        RunHooksBytes(app, "ui.register_global_action('__keep', 'tostring')\n");
+        // Another callback. The dispatch below runs it in a background state, without arguments: it must not fail, or
+        // the error opens the Scripting window in a later test.
+        RunHooksBytes(app, "ui.register_global_action('__keep', 'print')\n");
         s->globalAfter = app.GetLuaGlobalActionNames();
         s->ticketAfter = app.GetLuaTicketActionNames();
         s->toolsAfter = McpToolNames(app);
