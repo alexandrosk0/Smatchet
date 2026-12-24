@@ -71,23 +71,20 @@ bool ApplyPostIssueStatusStep(ITrackerIssueMutations& client, const std::string&
         statusSynthetic = MakeSyntheticField("status");
         statusField = &statusSynthetic;
     }
-    const TrackerField jiraStatusField = *statusField;
-    nlohmann::json statusValue;
-    std::string statusBuildErr;
-    if (TrackerFieldPayload::BuildValue(jiraStatusField, {statusRaw}, statusValue, statusBuildErr) &&
-        !statusValue.is_null()) {
-        nlohmann::json statusUpdate = nlohmann::json::object();
-        statusUpdate["status"] = std::move(statusValue);
-        const TrackerError transitionErr = client.UpdateIssueFields(issueKey, statusUpdate);
-        if (transitionErr.IsOk()) {
-            return true;
-        }
+    // The backend names its own status key and value (Jira a transition, GitHub `state`, Linear `stateId`).
+    const Result<nlohmann::json, TrackerError> statusUpdate = client.BuildFieldPayload(*statusField, {statusRaw});
+    if (!statusUpdate) {
+        LOG_WARN("IssueCreatePipeline: issue %s: status payload invalid: %s", issueKey.c_str(),
+                 statusUpdate.error().Detail.c_str());
+        return false;
+    }
+    const TrackerError transitionErr = client.UpdateIssueFields(issueKey, statusUpdate.value());
+    if (!transitionErr.IsOk()) {
         LOG_WARN("IssueCreatePipeline: issue %s: status not applied: %s", issueKey.c_str(),
                  transitionErr.Detail.c_str());
-    } else if (!statusBuildErr.empty()) {
-        LOG_WARN("IssueCreatePipeline: issue %s: status payload invalid: %s", issueKey.c_str(), statusBuildErr.c_str());
+        return false;
     }
-    return false;
+    return true;
 }
 
 // Apply one sprint-typed draft field, adding the issue to each resolved sprint id.
@@ -396,7 +393,11 @@ IssueCreateResult Run(ITrackerIssueMutations& client, ISyncCache* cache, const s
         return RunUpdateExisting(client, cache, cacheBackendKey, work, catalog, mayUpload);
     }
 
-    result.MissingFieldIds = IssueDraftHelpers::MissingRequiredFields(work, required);
+    // The tracker that receives the issue decides whether it needs a type; `required` can come from a caller that
+    // does not know it (an offline replay, a script).
+    RequiredFieldSet effective = required;
+    effective.RequiresIssueType = required.RequiresIssueType && client.RequiresIssueType();
+    result.MissingFieldIds = IssueDraftHelpers::MissingRequiredFields(work, effective);
     if (!result.MissingFieldIds.empty()) {
         std::vector<std::string> names = IssueDraftHelpers::MapFieldIdsToNames(result.MissingFieldIds, catalog);
         result.Error = "Missing required field(s): " + JoinStrings(names, ", ");

@@ -29,6 +29,12 @@ namespace linear {
 /// the helper without copying it (mirrors GitHub's `BuildGitHubHeaders`).
 cpr::Header BuildLinearHeaders(const std::string& apiKey);
 
+/// Look up the id of the team whose key is `teamKey` ("ENG"). Err keeps the failure's kind: Transport / Auth / … for
+/// a failed request, Parse for an unreadable answer, InvalidRequest for a GraphQL error or an unknown key. Only the
+/// first 100 teams are searched. Makes one request; defined in LinearClient.cpp.
+Result<std::string, TrackerError> ResolveLinearTeamIdByKey(const std::string& apiUrl, const std::string& apiKey,
+                                                           const std::string& teamKey);
+
 /// Slice 2 — cursor-paginated `issues` fetch used by LinearClient::FetchIssues
 /// and ::FetchIssuesStreamed. POSTs the GraphQL `issues(filter,first,after)`
 /// query to `apiUrl`, building the `filter` variable by merging the team scope

@@ -121,20 +121,21 @@ bool ApplyGridCatalog(AppController& app, const TrackerConfig& cfg, const std::s
 TEST_CASE("AppController::GetRequiredFieldSet: which trackers make a new issue need an issue type") {
     smatchet_tests::OfflineQueueTestEnvGuard env;
     std::string trackerType;
-    bool needsType = true;
-    SUBCASE("Jira does") { trackerType = "Jira"; }
-    SUBCASE("Plane does not") {
-        trackerType = "Plane";
-        needsType = false;
+    bool needsType = false;
+    SUBCASE("Jira does") {
+        trackerType = "Jira";
+        needsType = true;
     }
-    SUBCASE("current gap: GitHub has no issue types but is asked for one") { trackerType = "github"; }
-    SUBCASE("current gap: Linear has no issue types but is asked for one") { trackerType = "Linear"; }
+    SUBCASE("Plane does not") { trackerType = "Plane"; }
+    SUBCASE("GitHub does not") { trackerType = "github"; }
+    SUBCASE("Linear does not") { trackerType = "Linear"; }
     CAPTURE(trackerType);
 
     TrackerConfig cfg = ConfigManager::Load();
     cfg.TrackerType = trackerType;
     ConfigManager::Save(cfg);
     AppController app;
+    CHECK(app.GetRequiredFieldSet("P", std::string(), std::string()).RequiresIssueType); // no tracker yet: keep asking
     GridContextDepsAdapter adapter(app);
     adapter.SetBackend(DefaultTrackerBackendFactory().Create(trackerType, cfg));
     CHECK(app.GetRequiredFieldSet("P", std::string(), std::string()).RequiresIssueType == needsType);

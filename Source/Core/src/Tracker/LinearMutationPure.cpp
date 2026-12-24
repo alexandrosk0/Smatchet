@@ -136,12 +136,16 @@ nlohmann::json BuildLabelIdsFromCsv(const std::string& labelsCsv, const TrackerF
     return labelIds;
 }
 
-Result<nlohmann::json, TrackerError>
-BuildIssueCreateInput(const IssueDraft& draft, const std::vector<TrackerField>& catalog, const std::string& teamId) {
+const char* const kCreateTeamKeyField = "__teamKey";
+
+Result<nlohmann::json, TrackerError> BuildIssueCreateInput(const IssueDraft& draft,
+                                                           const std::vector<TrackerField>& catalog,
+                                                           const std::string& teamId, const std::string& teamKey) {
     using PayloadResult = Result<nlohmann::json, TrackerError>;
-    if (teamId.empty()) {
-        return PayloadResult::Err(TrackerErrorInvalidRequest("Linear issue create requires a configured Team (set "
-                                                             "Preferences > Tracker > Backend & credentials > Team)"));
+    if (teamId.empty() && teamKey.empty()) {
+        return PayloadResult::Err(
+            TrackerErrorInvalidRequest("Linear issue create requires a configured Team (set "
+                                       "Preferences > Tracker > Backend & credentials > Team Key, or Team)"));
     }
 
     auto fieldOr = [&draft](const char* key) -> std::string {
@@ -171,7 +175,11 @@ BuildIssueCreateInput(const IssueDraft& draft, const std::vector<TrackerField>& 
     }
 
     nlohmann::json input = nlohmann::json::object();
-    input["teamId"] = teamId;
+    if (!teamId.empty()) {
+        input["teamId"] = teamId;
+    } else {
+        input[kCreateTeamKeyField] = teamKey;
+    }
     input["title"] = summary;
 
     const std::string description = fieldOr("description");

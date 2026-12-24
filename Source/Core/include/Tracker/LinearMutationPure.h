@@ -55,13 +55,18 @@ bool MapPriorityValueToInt(const std::string& value, int& outPriority);
 Result<nlohmann::json, TrackerError> BuildIssueUpdateInput(const TrackerField& field,
                                                            const std::vector<std::string>& values);
 
-/// Build an IssueCreateInput from a draft + catalog. `teamId` is REQUIRED (the
-/// Linear create scope) and must be non-empty — the caller resolves it from
-/// cfg.LinearTeamId. Err when teamId or the title (summary) is empty. Select-like
-/// values resolve display→UUID via the matching catalog field's options.
+/// Out-of-band create-payload key: the team's key ("ENG"), carried when no team id is
+/// configured. LinearClient::CreateIssue swaps it for `teamId`; it never reaches Linear.
+extern const char* const kCreateTeamKeyField;
+
+/// Build an IssueCreateInput from a draft + catalog. The team is REQUIRED (the Linear
+/// create scope): `teamId` wins, else `teamKey` travels under kCreateTeamKeyField. Err
+/// when both, or the title (summary), are empty. Select-like values resolve
+/// display→UUID via the matching catalog field's options.
 Result<nlohmann::json, TrackerError> BuildIssueCreateInput(const IssueDraft& draft,
                                                            const std::vector<TrackerField>& catalog,
-                                                           const std::string& teamId);
+                                                           const std::string& teamId,
+                                                           const std::string& teamKey = std::string());
 
 /// Build a CommentCreateInput { issueId, body }. `issueUuid` is the resolved node
 /// UUID; `body` is stored as markdown verbatim.

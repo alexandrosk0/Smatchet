@@ -2,7 +2,7 @@
 
 > **Slug**: `tracker-parity` (matches this file's basename without `.md`).
 >
-> **Status**: `active` — audit done, waiting for the user's approval. No product code changes before that.
+> **Status**: `active` — approved 2026-12-23; S1 to S4 in progress (§ Implementation log).
 >
 > **Mandatory rules cross-link**: see `AGENTS.md` § Project rules § Plan location, § Plan-doc safety, § Plan revision after implementation, § Plan stress-test, § Plan template, § Plan-doc perf-gate section.
 
@@ -149,7 +149,7 @@ Grouped by slice; tests are in § Verification.
 - `TrackerFieldFamily::UserMulti` (`include/Tracker/TrackerFieldSchema.h:18`): already drawn as a multi-select (`TicketGridModel.cpp:77`) and stored as comma-joined names, so S2 and S3 need no new type.
 - `OfflineFieldConflictPolicy` and `ITrackerIssueReader::FetchIssuesForKeys`: the replay's "did the value move" check, which S2 also uses for online assignee edits.
 - `RunLinearMutation`'s `outClassified` (`LinearIssueMutation.cpp`): the create path already keeps the error kind; S4 uses it for comments.
-- `ResolveCatalogTeamId` (`LinearClient.cpp:427`): turns a team key into the id create needs.
+- `ResolveLinearTeamIdByKey` (`LinearIssueSearch.h`, `ResolveCatalogTeamId` before S1): turns a team key into the id create needs.
 - `PlaneCommentMappingPure` and `GitHubCommentMappingPure`: the pattern for Linear's comment mapper.
 - `PendingActionQueueService` and `AttachmentStagingStore`: queueing, claims and staged copies already work for any client that implements the upload.
 - `smatchet::ui::composer` (`Ui/SmatchetComposerAssist.cpp`): the mention popup turns on through `SupportsMentions` alone.
@@ -193,7 +193,7 @@ This PR is docs-only. The slices touch `Source/Core/`:
 
 ## Implementation handoff
 
-One PR per slice, tests first. All slices also touch `tests/`; the owner is Tracker unless stated.
+Slices are grouped into PRs (§ Implementation log), tests first. All slices also touch `tests/`; the owner is Tracker unless stated.
 
 | Slice | User value | Depends on | Risk |
 |---|---|---|---|
@@ -283,10 +283,27 @@ Each has a default, so approval of the plan alone is enough to start S1 to S7.
 - **S8 of the attachment plan** — stays with `docs/plans/input-ux-w3-attachments-drop-paste.md`; S10 and S11 here implement its two upload follow-ups.
 
 ## Implementation log
-*(populated post-ship per `AGENTS.md` § Plan revision after implementation — bullet per shipped commit: `<sha> · <one-line summary>`)*
+
+One Issue per slice: S1 #2882, S2 #2883, S3 #2884, S4 #2885, S5 #2886, S6 #2887.
+
+Slices are grouped so that each PR is pushed once; every slice still gets its own review before its commit.
+
+- **PR A** — S1 to S4 (create, edit and comment fixes), one commit series per slice, tests first.
+- **PR B** — S5 and S6 (queue honesty, query and browser).
+- Later slices are grouped when they start.
+
+Commits:
+
+- **S1** (#2882): characterization tests, then the create fix for GitHub and Linear.
 
 ## Deviations from plan
-*(populated post-ship — what changed, removed, or deferred relative to the original plan, with one-line rationale per item)*
+
+- **S1**: three files beyond the list. `Source/Core/src/Tracker/LinearIssueSearch.h` declares the shared team lookup, `Source/Core/include/Tracker/LinearMutationPure.h` carries the team-key field, `tests/Core/IssueCreatePipelineIntegration.test.cpp` tests the flag.
+- **S1**: loading Linear's field list with a team key now reports why the team lookup failed (refused, unreadable, unknown key) instead of "no Linear team configured".
+- **S1**: a GitHub milestone lookup refused with a throttling 403 now counts as rate limiting, not a login failure, for edits as well as creates.
+- **S1**: the UI test that creates a row on the second-tracker pane is deferred to `docs/self-improvement/categories/test/2026-12-24-second-tracker-pane-create-ui-test.md`; it needs the Windows UI-test build. The sanitizer run covers the tracker HTTP tests on Linux; the full sanitizer builds are left to CI.
+- **Known limit, for S7**: a milestone title of 1 to 9 digits ("2024") is read as a milestone number, on create as on edit.
+- **Grouping**: PR A and PR B replace the planned one PR per slice, to use fewer CI runs.
 
 ## Verification (actual)
 *(populated post-ship — what was actually tested + result, passed / failed / not-run)*

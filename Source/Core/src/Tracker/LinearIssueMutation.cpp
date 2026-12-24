@@ -172,12 +172,12 @@ Result<nlohmann::json, TrackerError> LinearClient::BuildFieldPayload(const Track
 
 Result<nlohmann::json, TrackerError> LinearClient::BuildCreatePayload(const IssueDraft& draft,
                                                                       const std::vector<TrackerField>& catalog) {
-    // Build an IssueCreateInput from the draft. teamId is REQUIRED — resolve from
-    // the live cfg.LinearTeamId (the draft scope rides ProjectKey for other
-    // backends, but Linear's create scope is the configured team UUID). cfg-less
-    // interface → settled on-disk config (issue #979). The build itself is pure.
+    // The team is required. The configured team id wins; otherwise the draft's own team key, then the configured
+    // one, goes along for CreateIssue to look up, the order FetchFieldCatalog uses. cfg-less interface → settled
+    // on-disk config (issue #979). No request is made here.
     const TrackerConfig cfg = ConfigManager::Load();
-    return smatchet::linear::BuildIssueCreateInput(draft, catalog, cfg.LinearTeamId);
+    const std::string& teamKey = !draft.ProjectKey.empty() ? draft.ProjectKey : cfg.LinearTeamKey;
+    return smatchet::linear::BuildIssueCreateInput(draft, catalog, cfg.LinearTeamId, teamKey);
 }
 
 Result<std::string, TrackerError> LinearClient::CreateIssue(const nlohmann::json& fields) {
@@ -194,15 +194,32 @@ Result<std::string, TrackerError> LinearClient::CreateIssue(const nlohmann::json
                                         kApiKeyMissingError);
         return CreateResult::Err(TrackerErrorAuth(kApiKeyMissingError));
     }
-    if (!fields.is_object() || !fields.contains("teamId") || !fields.contains("title")) {
-        const std::string msg =
-            "LinearClient::CreateIssue: payload missing teamId/title (call BuildCreatePayload first)";
+    const char* const teamKeyField = smatchet::linear::kCreateTeamKeyField;
+    const bool hasTeamKey = fields.is_object() && fields.contains(teamKeyField) && fields[teamKeyField].is_string();
+    if (!fields.is_object() || (!fields.contains("teamId") && !hasTeamKey) || !fields.contains("title")) {
+        const std::string msg = "LinearClient::CreateIssue: payload missing team/title (call BuildCreatePayload first)";
         BackendAuditTrail::AppendResult("issue_create", "linear_client", std::string(), auditOp, false, msg);
         return CreateResult::Err(TrackerErrorInvalidRequest(msg));
     }
 
+    nlohmann::json input = fields;
+    input.erase(teamKeyField);
+    if (!input.contains("teamId")) {
+        Result<std::string, TrackerError> team = smatchet::linear::ResolveLinearTeamIdByKey(
+            auth.ApiUrl, auth.ApiKey, fields[teamKeyField].get<std::string>());
+        if (!team) {
+            TrackerError error = team.error();
+            error.RequestNotSent = true; // the lookup failed before the issueCreate POST
+            LOG_ERROR("LinearClient::CreateIssue: %s", error.Detail.c_str());
+            BackendAuditTrail::AppendResult("issue_create", "linear_client", std::string(), auditOp, false,
+                                            error.Detail);
+            return CreateResult::Err(std::move(error));
+        }
+        input["teamId"] = std::move(team.value());
+    }
+
     nlohmann::json variables = nlohmann::json::object();
-    variables["input"] = fields;
+    variables["input"] = std::move(input);
     nlohmann::json createdIssue;
     std::string outError;
     TrackerError classified;

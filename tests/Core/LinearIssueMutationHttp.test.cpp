@@ -7,7 +7,9 @@
 // with the loopback config saved to the guard's private dir. Characterization tests —
 // they pin CURRENT behaviour of the shipped shell.
 
+#include "AuditEventWindow.h"
 #include "HttpRequestCapture.h"
+#include "IssueCreatePipeline.h"
 #include "IssueDraft.h"
 #include "JiraCatalogHttpFixture.h"
 #include "LinearClient.h"
@@ -233,7 +235,7 @@ TEST_CASE("Linear create — payload guard, identifier extraction, created-key-u
     }
 }
 
-TEST_CASE("Linear BuildCreatePayload — the team comes from the configured team id only") {
+TEST_CASE("Linear BuildCreatePayload — a configured team id wins, else the team key goes along") {
     JiraCatalogHttpFixture fx;
     smatchet_tests::TestEnvGuard env;
     SaveLoopbackLinearConfig(fx);
@@ -252,8 +254,22 @@ TEST_CASE("Linear BuildCreatePayload — the team comes from the configured team
         const nlohmann::json expected = {{"teamId", "team-uuid"}, {"title", "new issue"}};
         CHECK(payload.value() == expected);
     }
-    SUBCASE("current gap: a team key alone is refused, although setup accepts it") {
+    SUBCASE("without a team id the draft's own team key is carried, before the configured one") {
         cfg.LinearTeamId.clear();
+        cfg.LinearTeamKey = "OPS";
+        ConfigManager::Save(cfg);
+        const auto payload = client.BuildCreatePayload(draft, {});
+        REQUIRE(payload.has_value());
+        CHECK(payload.value() == nlohmann::json{{"__teamKey", "ENG"}, {"title", "new issue"}});
+        draft.ProjectKey.clear();
+        const auto fromConfig = client.BuildCreatePayload(draft, {});
+        REQUIRE(fromConfig.has_value());
+        CHECK(fromConfig.value() == nlohmann::json{{"__teamKey", "OPS"}, {"title", "new issue"}});
+    }
+    SUBCASE("no team at all is refused") {
+        cfg.LinearTeamId.clear();
+        cfg.LinearTeamKey.clear();
+        draft.ProjectKey.clear();
         ConfigManager::Save(cfg);
         const auto payload = client.BuildCreatePayload(draft, {});
         REQUIRE_FALSE(payload.has_value());
@@ -261,6 +277,69 @@ TEST_CASE("Linear BuildCreatePayload — the team comes from the configured team
         CHECK(payload.error().Detail.find("Team") != std::string::npos); // not the missing-title refusal
     }
     CHECK(fx.RequestCount(kGraphQlPath) == 0); // building a payload never touches the network
+}
+
+TEST_CASE("Linear create through the pipeline — the team key becomes the team id, and no issue type is asked for") {
+    JiraCatalogHttpFixture fx;
+    smatchet_tests::TestEnvGuard env;
+    SaveLoopbackLinearConfig(fx);
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.LinearTeamId.clear();
+    ConfigManager::Save(cfg);
+    LinearClient client(LoopbackGraphQlUrl(fx), "fixture-key");
+    IssueDraft draft;
+    draft.ProjectKey = "ENG";
+    draft.FieldValues["summary"] = "new issue";
+    LinearGraphQlScript script; // its ResolveResponse answers the team lookup
+    script.MutationResponse = MutationOk("issueCreate", nlohmann::json{{"id", kIssueUuid}, {"identifier", "ENG-42"}});
+    const nlohmann::json teams = nlohmann::json::array({{{"id", "ops-uuid"}, {"key", "OPS"}},
+                                                        {{"id", nullptr}, {"key", nullptr}},
+                                                        {{"id", "eng-uuid"}, {"key", "ENG"}}});
+    script.ResolveResponse = nlohmann::json{{"data", {{"teams", {{"nodes", teams}}}}}};
+    bool queueable = false;
+    std::string error;
+
+    SUBCASE("the team is found: one lookup, then the create with its id") { script.Install(fx); }
+    SUBCASE("no team has that key") {
+        draft.ProjectKey = "NOPE";
+        error = "'NOPE' was not found";
+        script.Install(fx);
+    }
+    SUBCASE("Linear refuses the lookup") {
+        script.ResolveResponse = nlohmann::json{{"errors", {{{"message", "teams: forbidden"}}}}};
+        error = "teams: forbidden";
+        script.Install(fx);
+    }
+    SUBCASE("the lookup answer is unreadable") {
+        script.ResolveResponse = nlohmann::json{{"data", nullptr}};
+        error = "unreadable";
+        script.Install(fx);
+    }
+    SUBCASE("Linear is down during the lookup: the draft can wait in the offline queue") {
+        fx.ScriptStatus(kGraphQlPath, 503, "POST");
+        error = "HTTP 503";
+        queueable = true;
+    }
+
+    const smatchet_tests::AuditEventWindow audit;
+    const auto result = IssueCreatePipeline::Run(client, nullptr, "linear", draft, RequiredFieldSet(), {});
+    CHECK(result.Ok == error.empty());
+    CHECK(result.Error.find(error) != std::string::npos);
+    CHECK(IsOfflineQueueableFailure(result) == queueable);
+    CHECK_FALSE(IsAmbiguousCreateFailure(result)); // a failed lookup never reaches issueCreate
+    const std::vector<std::string> bodies = script.Capture.Snapshot();
+    if (error.empty()) {
+        CHECK(result.IssueKey == "ENG-42");
+        REQUIRE(bodies.size() == 2);
+        CHECK(nlohmann::json::parse(bodies[1])["variables"]["input"] ==
+              nlohmann::json{{"teamId", "eng-uuid"}, {"title", "new issue"}});
+    } else {
+        CHECK(fx.RequestCount(kGraphQlPath) == 1);
+    }
+    bool auditRead = false;
+    const std::vector<nlohmann::json> failedCreates = audit.FailedResults("issue_create", auditRead);
+    REQUIRE(auditRead);
+    CHECK(failedCreates.size() == (error.empty() ? 0U : 1U));
 }
 
 TEST_CASE("Linear comment — resolve hop + commentCreate wire shape (markdown verbatim)") {
@@ -426,7 +505,10 @@ TEST_CASE("Linear FetchFieldCatalog — with only a team key, the team's id is l
             kind = TrackerErrorKind::ServerError;
             detail = "HTTP 503";
         }
-        SUBCASE("no team has that key") { projectKey = "NOPE"; }
+        SUBCASE("no team has that key: the error names it") {
+            projectKey = "NOPE";
+            detail = "'NOPE' was not found";
+        }
         SUBCASE("no key at all") {
             projectKey.clear();
             cfg.LinearTeamKey.clear();

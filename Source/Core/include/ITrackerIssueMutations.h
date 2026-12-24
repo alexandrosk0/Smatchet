@@ -48,6 +48,10 @@ class ITrackerIssueMutations {
     virtual Result<nlohmann::json, TrackerError> BuildFieldPayload(const TrackerField& field,
                                                                    const std::vector<std::string>& values) = 0;
 
+    /// True when this tracker refuses a new issue that has no issue type. A draft for any other backend is not
+    /// asked for one.
+    virtual bool RequiresIssueType() const { return false; }
+
     virtual Result<nlohmann::json, TrackerError> BuildCreatePayload(const IssueDraft& /*draft*/,
                                                                     const std::vector<TrackerField>& /*catalog*/) {
         return Result<nlohmann::json, TrackerError>::Err(

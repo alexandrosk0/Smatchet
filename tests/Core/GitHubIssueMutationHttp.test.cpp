@@ -5,6 +5,7 @@
 // request, so cases run under TestEnvGuard with the loopback config saved into the
 // guard's private dir (JiraIssueMutationHttp / PlaneIssueMutationHttp precedent).
 
+#include "AuditEventWindow.h"
 #include "BackendAuditTrail.h"
 #include "GitHubClient.h"
 #include "HttpRequestCapture.h"
@@ -18,9 +19,7 @@
 
 #include <nlohmann/json.hpp>
 
-#include <chrono>
 #include <string>
-#include <thread>
 #include <vector>
 
 using smatchet_tests::HttpRequestCapture;
@@ -211,51 +210,12 @@ TEST_CASE("GitHub UpdateIssueFields — failure statuses classify into the Track
     }
     SUBCASE("a rejected PATCH records exactly one failed audit result carrying the returned detail") {
         fx.ScriptStatus(kIssuePath, 400, "PATCH");
-        // The audit writer is async and FIFO: a sentinel line that reads back proves every line
-        // queued before it is on disk. Earlier subcases can leave lines that land in this run's
-        // file, so only lines strictly between the two sentinels are counted.
-        const std::string fromId = BackendAuditTrail::MakeOperationId("audit-barrier-from");
-        const std::string toId = BackendAuditTrail::MakeOperationId("audit-barrier-to");
-        // Polls (2 s budget) until the sentinel reads back; returns the events read, or empty on timeout.
-        auto awaitSentinel = [](const std::string& operationId) {
-            for (int attempt = 0; attempt < 200; ++attempt) {
-                const std::vector<nlohmann::json> events =
-                    BackendAuditTrail::ReadRecentEvents(500).value_or(std::vector<nlohmann::json>{});
-                for (const auto& e : events) {
-                    if (e.value("operation_id", std::string()) == operationId) {
-                        return events;
-                    }
-                }
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            }
-            return std::vector<nlohmann::json>{};
-        };
-
-        BackendAuditTrail::AppendResult("audit_barrier", "test", "barrier", fromId, true, "", nlohmann::json::object());
-        REQUIRE_FALSE(awaitSentinel(fromId).empty());
-
+        const smatchet_tests::AuditEventWindow audit;
         const TrackerError err = client.UpdateIssueFields("o/r#7", fields);
         REQUIRE_FALSE(err.IsOk());
-
-        BackendAuditTrail::AppendResult("audit_barrier", "test", "barrier", toId, true, "", nlohmann::json::object());
-        const std::vector<nlohmann::json> events = awaitSentinel(toId);
-        REQUIRE_FALSE(events.empty());
-
-        std::vector<nlohmann::json> failedResults;
-        bool insideWindow = false;
-        for (const auto& e : events) {
-            const std::string op = e.value("operation_id", std::string());
-            if (op == toId) {
-                break;
-            }
-            if (insideWindow && e.value("action", std::string()) == "issue_update_fields" &&
-                e.value("phase", std::string()) == "result" && e.value("success", true) == false) {
-                failedResults.push_back(e);
-            }
-            if (op == fromId) {
-                insideWindow = true;
-            }
-        }
+        bool auditRead = false;
+        const std::vector<nlohmann::json> failedResults = audit.FailedResults("issue_update_fields", auditRead);
+        REQUIRE(auditRead);
         REQUIRE(failedResults.size() == 1);
         CHECK_FALSE(err.Detail.empty());
         CHECK(failedResults.front().value("error", std::string()) == err.Detail);
@@ -307,9 +267,18 @@ TEST_CASE("GitHub create — which draft fields reach POST /issues") {
     nlohmann::json expected = {{"title", "Title"}, {"body", "Body"}, {"labels", nlohmann::json::array({"bug", "p1"})}};
 
     SUBCASE("title, body and labels are sent, the target repo only shapes the URL") {}
-    SUBCASE("current gap: the catalog's assignee and milestone are dropped") {
+    SUBCASE("the catalog's assignee and milestone title are sent, the title as its number") {
         draft.FieldValues["assignee"] = "octocat";
         draft.FieldValues["milestone"] = "v1.0";
+        fx.ScriptJson(kMilestonesPath, nlohmann::json::array({{{"number", 4}, {"title", "v1.0"}}}));
+        expected["assignees"] = nlohmann::json::array({"octocat"});
+        expected["milestone"] = 4;
+    }
+    SUBCASE("a milestone number needs no lookup, and GitHub's own `assignees` key still works") {
+        draft.FieldValues["assignees"] = "octocat, hubot";
+        draft.FieldValues["milestone"] = "7";
+        expected["assignees"] = nlohmann::json::array({"octocat", "hubot"});
+        expected["milestone"] = 7;
     }
 
     const auto payload = client.BuildCreatePayload(draft, {});
@@ -320,6 +289,47 @@ TEST_CASE("GitHub create — which draft fields reach POST /issues") {
     const std::vector<std::string> bodies = capture.Snapshot();
     REQUIRE(bodies.size() == 1);
     CHECK(nlohmann::json::parse(bodies[0]) == expected);
+}
+
+TEST_CASE("GitHub create — a milestone that cannot be looked up creates nothing, and the failure keeps its kind") {
+    smatchet_tests::TestEnvGuard guard;
+    JiraCatalogHttpFixture fx;
+    SaveLoopbackGitHubConfig(fx);
+    GitHubClient client("http://bogus.invalid", "ctor-pat");
+    fx.ScriptJson("/repos/o/r/issues", nlohmann::json{{"number", 12}}, "POST");
+    IssueDraft draft;
+    draft.ProjectKey = "o/r";
+    draft.FieldValues["summary"] = "Title";
+    draft.FieldValues["milestone"] = "v1.0";
+    bool queueable = false;
+    std::string detail = "Milestone";
+
+    SUBCASE("GitHub is down: the draft can wait in the offline queue") {
+        fx.ScriptStatus(kMilestonesPath, 503);
+        queueable = true;
+    }
+    SUBCASE("GitHub throttles with a 403: it can wait too, it is not a login failure") {
+        fx.ScriptRaw(kMilestonesPath, 403, R"({"message":"secondary rate limit"})", "application/json", "GET",
+                     {{"Retry-After", "1"}});
+        queueable = true;
+    }
+    SUBCASE("no milestone has that title") {
+        fx.ScriptJson(kMilestonesPath, nlohmann::json::array());
+        detail = "'v1.0' not found";
+    }
+
+    const smatchet_tests::AuditEventWindow audit;
+    const auto result = IssueCreatePipeline::Run(client, nullptr, "github", draft, RequiredFieldSet(), {});
+    CHECK_FALSE(result.Ok);
+    CHECK(IsOfflineQueueableFailure(result) == queueable);
+    CHECK_FALSE(IsAmbiguousCreateFailure(result));
+    CHECK(result.Error.find(detail) != std::string::npos);
+    CHECK(fx.RequestCount("/repos/o/r/issues") == 0);
+    bool auditRead = false;
+    const std::vector<nlohmann::json> failedCreates = audit.FailedResults("issue_create", auditRead);
+    REQUIRE(auditRead);
+    REQUIRE(failedCreates.size() == 1);
+    CHECK(failedCreates.front().value("error", std::string()) == result.Error);
 }
 
 TEST_CASE("GitHub create through the pipeline — a draft status closes the issue after it is created") {
@@ -342,9 +352,7 @@ TEST_CASE("GitHub create through the pipeline — a draft status closes the issu
     draft.ProjectKey = "o/r";
     draft.FieldValues["summary"] = "Title";
     draft.FieldValues["status"] = "Closed";
-    RequiredFieldSet required;
-    required.RequiresIssueType = false; // this case is about the status step only
-    const auto result = IssueCreatePipeline::Run(client, nullptr, "github", draft, required, {});
+    const auto result = IssueCreatePipeline::Run(client, nullptr, "github", draft, RequiredFieldSet(), {});
     CHECK(result.Ok);
     CHECK(result.IssueKey == "o/r#7");
 
@@ -353,21 +361,4 @@ TEST_CASE("GitHub create through the pipeline — a draft status closes the issu
     CHECK_FALSE(nlohmann::json::parse(created.Snapshot()[0]).contains("state"));
     REQUIRE(patched.Snapshot().size() == 1);
     CHECK(nlohmann::json::parse(patched.Snapshot()[0]) == nlohmann::json{{"state", "closed"}});
-}
-
-TEST_CASE("GitHub create through the pipeline — current gap: refused without an issue type GitHub does not have") {
-    // RequiredFieldSet's own default asks for a type.
-    smatchet_tests::TestEnvGuard guard;
-    JiraCatalogHttpFixture fx;
-    SaveLoopbackGitHubConfig(fx);
-    GitHubClient client("http://bogus.invalid", "ctor-pat");
-    fx.ScriptJson("/repos/o/r/issues", nlohmann::json{{"number", 7}}, "POST");
-
-    IssueDraft draft;
-    draft.ProjectKey = "o/r";
-    draft.FieldValues["summary"] = "Title";
-    const auto result = IssueCreatePipeline::Run(client, nullptr, "github", draft, RequiredFieldSet(), {});
-    CHECK_FALSE(result.Ok);
-    CHECK(result.MissingFieldIds == std::vector<std::string>{"__issuetype__"});
-    CHECK(fx.RequestCount("/repos/o/r/issues") == 0);
 }

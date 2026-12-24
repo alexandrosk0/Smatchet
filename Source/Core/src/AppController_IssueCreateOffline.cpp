@@ -88,10 +88,10 @@ RequiredFieldSet AppController::GetRequiredFieldSet(const std::string& projectKe
             }
         }
     }
-    const auto cfg = ConfigManager::Load();
-    if (smatchet::tracker::IsPlaneBackendType(cfg.TrackerType)) {
-        result.RequiresIssueType = false;
-    }
+    // The pane's own tracker decides. With no tracker yet, keep asking for a type.
+    const std::shared_ptr<ITrackerBackend> backend = std::atomic_load(&focusedContext().Backend);
+    ITrackerIssueMutations* const mutations = backend ? backend->Mutations() : nullptr;
+    result.RequiresIssueType = !mutations || mutations->RequiresIssueType();
     return result; // empty -> hard minimum only
 }
 
@@ -143,7 +143,6 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
     // DR6: take the catalog snapshot under its guard — SetFieldCatalog swaps in a new immutable
     // generation on a background worker, so the worker below keeps reading the one captured here.
     const std::shared_ptr<const std::vector<TrackerField>> catalogCopy = GetAvailableFields();
-    const RequiredFieldSet required = GetRequiredFieldSet(draft.ProjectKey, draft.IssueTypeId, draft.IssueTypeName);
     std::shared_ptr<std::promise<IssueCreateResult>> promise = std::make_shared<std::promise<IssueCreateResult>>();
     std::future<IssueCreateResult> future = promise->get_future();
 
@@ -169,6 +168,8 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
     if (!backend) {
         return refuse("Tracker backend is not initialized.");
     }
+    // After the latch: this asks the pane's tracker, and a switch from here on no longer changes who gets the issue.
+    const RequiredFieldSet required = GetRequiredFieldSet(draft.ProjectKey, draft.IssueTypeId, draft.IssueTypeName);
 
     // Latched: the worker keeps the cache alive across the create even if a cache recreate withdraws it meanwhile.
     const std::shared_ptr<LocalCacheManager> cacheOwner = std::atomic_load(&Cache);

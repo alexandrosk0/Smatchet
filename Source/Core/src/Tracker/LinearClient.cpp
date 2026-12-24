@@ -14,6 +14,7 @@
 #include <cpr/cpr.h>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cctype>
 #include <cstddef>
 #include <map>
@@ -54,6 +55,15 @@ std::string ToLowerAscii(const std::string& s) {
         out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(s[i]))));
     }
     return out;
+}
+
+// `node[key]` when it is a string, else empty.
+std::string JsonStringOrEmpty(const nlohmann::json& node, const char* key) {
+    if (!node.is_object()) {
+        return std::string();
+    }
+    const nlohmann::json::const_iterator it = node.find(key);
+    return it != node.end() && it->is_string() ? it->get<std::string>() : std::string();
 }
 
 // True when a parsed `{ viewer { id name } }` response carries a non-empty
@@ -421,47 +431,45 @@ void AddCatalogPriorityField(TrackerFieldCatalogResult& catalog) {
     catalog.Fields.push_back(std::move(f));
 }
 
-// Resolve the team UUID for the catalog query: cfg.LinearTeamId wins; otherwise
-// look up the team whose key matches projectKey (preferred) or cfg.LinearTeamKey
-// among the workspace teams. Returns empty when nothing resolves.
-std::string ResolveCatalogTeamId(const std::string& apiUrl, const std::string& apiKey, const std::string& teamIdCfg,
-                                 const std::string& teamKeyCfg, const std::string& projectKey,
-                                 TrackerError* outClassified = nullptr) {
-    if (!teamIdCfg.empty()) {
-        return teamIdCfg;
-    }
-    const std::string wantKey = !projectKey.empty() ? projectKey : teamKeyCfg;
-    if (wantKey.empty()) {
-        return "";
-    }
-    const std::string body = smatchet::linear::BuildGraphQLBody("query { teams(first: 100) { nodes { id key name } } }",
-                                                                nlohmann::json::object());
+} // namespace
+
+namespace smatchet {
+namespace linear {
+
+Result<std::string, TrackerError> ResolveLinearTeamIdByKey(const std::string& apiUrl, const std::string& apiKey,
+                                                           const std::string& teamKey) {
+    using TeamResult = Result<std::string, TrackerError>;
+    const std::string body =
+        BuildGraphQLBody("query { teams(first: 100) { nodes { id key name } } }", nlohmann::json::object());
+    /* PILLAR2_WORKER_ONLY */ // est-latency: 15000ms
     const cpr::Response resp = TrackerPostLogged("LinearClient", apiUrl, BuildLinearHeaders(apiKey), body);
+    if (resp.status_code != 200) {
+        return TeamResult::Err(ClassifyRejectedTrackerResponse(resp, "Linear team lookup failed (HTTP " +
+                                                                         std::to_string(resp.status_code) + ")"));
+    }
     // Bounded parse of the untrusted HTTP body (discarded on failure) — audit: unbounded-recursion-DoS.
-    nlohmann::json parsed = smatchet::json_safe::ParseBoundedOrDiscarded(resp.text);
+    const nlohmann::json parsed = smatchet::json_safe::ParseBoundedOrDiscarded(resp.text);
     std::string errorMessage;
-    if (resp.status_code != 200 || parsed.is_discarded() ||
-        smatchet::linear::LinearResponseHasErrors(parsed, errorMessage) || !parsed.is_object() ||
-        !parsed.contains("data") || !parsed["data"].is_object() || !parsed["data"].contains("teams")) {
-        if (outClassified && resp.status_code != 200) {
-            *outClassified = ClassifyRejectedHttpStatus(resp.status_code, "Linear team lookup failed (HTTP " +
-                                                                              std::to_string(resp.status_code) + ")");
-        }
-        return "";
+    if (!parsed.is_discarded() && LinearResponseHasErrors(parsed, errorMessage)) {
+        return TeamResult::Err(TrackerErrorInvalidRequest("Linear team lookup failed: " + errorMessage));
     }
-    const nlohmann::json& nodes = parsed["data"]["teams"].value("nodes", nlohmann::json::array());
-    if (!nodes.is_array()) {
-        return "";
+    const nlohmann::json::json_pointer nodesPath("/data/teams/nodes");
+    if (parsed.is_discarded() || !parsed.contains(nodesPath) || !parsed.at(nodesPath).is_array()) {
+        return TeamResult::Err(TrackerErrorParse("Linear team lookup returned an unreadable answer."));
     }
-    for (nlohmann::json::const_iterator it = nodes.begin(); it != nodes.end(); ++it) {
-        if (it->is_object() && it->value("key", std::string()) == wantKey) {
-            return it->value("id", std::string());
-        }
+    const nlohmann::json& nodes = parsed.at(nodesPath);
+    const auto team = std::find_if(nodes.begin(), nodes.end(), [&teamKey](const nlohmann::json& node) {
+        return JsonStringOrEmpty(node, "key") == teamKey;
+    });
+    const std::string teamId = team == nodes.end() ? std::string() : JsonStringOrEmpty(*team, "id");
+    if (teamId.empty()) {
+        return TeamResult::Err(TrackerErrorInvalidRequest("Linear team '" + teamKey + "' was not found."));
     }
-    return "";
+    return TeamResult::Ok(teamId);
 }
 
-} // namespace
+} // namespace linear
+} // namespace smatchet
 
 Result<TrackerFieldCatalogResult, TrackerError> LinearClient::FetchFieldCatalog(const TrackerConfig& cfg,
                                                                                 const std::string& projectKey) {
@@ -473,16 +481,20 @@ Result<TrackerFieldCatalogResult, TrackerError> LinearClient::FetchFieldCatalog(
     if (auth.ApiKey.empty()) {
         return CatalogResult::Err(TrackerErrorAuth(kApiKeyMissingError));
     }
-    TrackerError teamClassified;
-    const std::string teamId = ResolveCatalogTeamId(auth.ApiUrl, auth.ApiKey, cfg.LinearTeamId, cfg.LinearTeamKey,
-                                                    projectKey, &teamClassified);
-    if (teamId.empty() && !teamClassified.IsOk()) {
-        return CatalogResult::Err(teamClassified);
-    }
+    std::string teamId = cfg.LinearTeamId;
     if (teamId.empty()) {
-        return CatalogResult::Err(TrackerErrorInvalidRequest(
-            "LinearClient::FetchFieldCatalog: no Linear team configured (set Preferences > Tracker > Backend & "
-            "credentials > Team Key, or Team)"));
+        const std::string& teamKey = !projectKey.empty() ? projectKey : cfg.LinearTeamKey;
+        if (teamKey.empty()) {
+            return CatalogResult::Err(TrackerErrorInvalidRequest(
+                "LinearClient::FetchFieldCatalog: no Linear team configured (set Preferences > Tracker > Backend & "
+                "credentials > Team Key, or Team)"));
+        }
+        Result<std::string, TrackerError> resolved =
+            smatchet::linear::ResolveLinearTeamIdByKey(auth.ApiUrl, auth.ApiKey, teamKey);
+        if (!resolved) {
+            return CatalogResult::Err(resolved.error());
+        }
+        teamId = std::move(resolved.value());
     }
 
     const char* const kCatalogQuery =

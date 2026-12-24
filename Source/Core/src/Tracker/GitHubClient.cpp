@@ -690,8 +690,8 @@ bool ResolveGitHubMilestoneNumber(const std::string& baseUrl, const cpr::Header&
         if (resp.status_code != 200) {
             const std::string msg =
                 smatchet::github::ExtractGitHubErrorMessage(static_cast<int>(resp.status_code), resp.text);
-            LOG_ERROR("GitHubClient::UpdateIssueFields: milestone lookup HTTP %ld — %s", resp.status_code, msg.c_str());
-            outError = ClassifyRejectedHttpStatus(resp.status_code, "Milestone lookup failed: " + msg);
+            LOG_ERROR("GitHubClient: milestone lookup HTTP %ld — %s", resp.status_code, msg.c_str());
+            outError = ClassifyRejectedTrackerResponse(resp, "Milestone lookup failed: " + msg);
             return false;
         }
         // Bounded parse of the untrusted HTTP body (discarded on failure) — audit: unbounded-recursion-DoS.
@@ -712,6 +712,41 @@ bool ResolveGitHubMilestoneNumber(const std::string& baseUrl, const cpr::Header&
     outError = TrackerErrorInvalidRequest("Milestone '" + title + "' not found in " + key.Owner + "/" + key.Repo +
                                           " (create it on GitHub first, or clear the field)");
     return false;
+}
+
+// Put a plan's milestone title into its body as the number GitHub's REST API wants; no request when the plan holds
+// no title. False → outError classified.
+bool ResolvePlanMilestone(smatchet::github::GitHubIssueUpdatePlan& plan, const std::string& baseUrl,
+                          const cpr::Header& headers, const smatchet::github::ParsedIssueKey& key,
+                          TrackerError& outError) {
+    if (!plan.NeedsMilestoneResolve) {
+        return true;
+    }
+    std::int64_t milestoneNumber = 0;
+    if (!ResolveGitHubMilestoneNumber(baseUrl, headers, key, plan.MilestoneTitle, milestoneNumber, outError)) {
+        return false;
+    }
+    plan.PatchBody["milestone"] = milestoneNumber;
+    return true;
+}
+
+// Set `milestone` (a title or a number) in a create body, read the same way as an edit reads it. A failure keeps its
+// kind and is marked as not sent: it happens before the issue POST, so the create can wait in the offline queue.
+TrackerError AddMilestoneToCreateBody(const std::string& baseUrl, const cpr::Header& headers, const std::string& owner,
+                                      const std::string& repo, const std::string& milestone, nlohmann::json& body) {
+    smatchet::github::ParsedIssueKey repoKey;
+    repoKey.Owner = owner;
+    repoKey.Repo = repo;
+    TrackerError error;
+    auto planResult = smatchet::github::BuildGitHubIssueUpdatePlan(nlohmann::json{{"milestone", milestone}});
+    if (!planResult) {
+        error = TrackerErrorInvalidRequest(planResult.error());
+    } else if (ResolvePlanMilestone(planResult.value(), baseUrl, headers, repoKey, error)) {
+        body["milestone"] = planResult.value().PatchBody["milestone"];
+        return TrackerError::Ok();
+    }
+    error.RequestNotSent = true;
+    return error;
 }
 
 // Reconcile the intended full label set against GitHub's additive label API (plan
@@ -850,14 +885,9 @@ TrackerError GitHubClient::UpdateIssueFields(const std::string& issueId, const n
     smatchet::github::GitHubIssueUpdatePlan plan = std::move(planResult.value());
 
     const cpr::Header headers = BuildGitHubHeaders(auth.Pat);
-    if (plan.NeedsMilestoneResolve) {
-        std::int64_t milestoneNumber = 0;
-        TrackerError resolveError;
-        if (!ResolveGitHubMilestoneNumber(auth.BaseUrl, headers, parsed, plan.MilestoneTitle, milestoneNumber,
-                                          resolveError)) {
-            return fail(resolveError);
-        }
-        plan.PatchBody["milestone"] = milestoneNumber;
+    TrackerError milestoneError;
+    if (!ResolvePlanMilestone(plan, auth.BaseUrl, headers, parsed, milestoneError)) {
+        return fail(milestoneError);
     }
     if (!plan.PatchBody.empty()) {
         const std::string url =
@@ -964,7 +994,7 @@ Result<nlohmann::json, TrackerError> GitHubClient::BuildFieldPayload(const Track
 
 Result<nlohmann::json, TrackerError> GitHubClient::BuildCreatePayload(const IssueDraft& draft,
                                                                       const std::vector<TrackerField>& /*catalog*/) {
-    // catalog ignored — GitHub's create surface is title/body/labels/assignees,
+    // catalog ignored — GitHub's create surface is title/body/labels/assignees/milestone,
     // not a configurable customfield schema. Resolve target repo from ProjectKey
     // ("owner/repo") and delegate the body shape to the cpr-free pure helper.
     const std::string& projectKey = draft.ProjectKey;
@@ -981,12 +1011,24 @@ Result<nlohmann::json, TrackerError> GitHubClient::BuildCreatePayload(const Issu
         return it == draft.FieldValues.end() ? std::string() : it->second;
     };
 
-    auto payloadResult = smatchet::github::BuildGitHubCreatePayload(
-        fieldOr("summary"), fieldOr("description"), fieldOr("labels"), fieldOr("assignees"), owner, repo);
+    // The catalog's id is `assignee`; scripts and older queued drafts may carry GitHub's own `assignees`.
+    std::string assignees = TrimCopy(fieldOr("assignee"));
+    if (assignees.empty()) {
+        assignees = fieldOr("assignees");
+    }
+    auto payloadResult = smatchet::github::BuildGitHubCreatePayload(fieldOr("summary"), fieldOr("description"),
+                                                                    fieldOr("labels"), assignees, owner, repo);
     if (!payloadResult) {
         return Result<nlohmann::json, TrackerError>::Err(TrackerErrorInvalidRequest(payloadResult.error()));
     }
-    return Result<nlohmann::json, TrackerError>::Ok(std::move(payloadResult.value()));
+    nlohmann::json payload = std::move(payloadResult.value());
+    // Out-of-band like the target: the draft holds the title and GitHub wants the number, which only CreateIssue
+    // may look up (building a payload makes no request).
+    const std::string milestone = TrimCopy(fieldOr("milestone"));
+    if (!milestone.empty()) {
+        payload["__target"]["milestone"] = milestone;
+    }
+    return Result<nlohmann::json, TrackerError>::Ok(std::move(payload));
 }
 
 std::string GitHubClient::ResolveDisplayValue(const std::string& fieldId, const TrackerField* /*field*/,
@@ -1029,8 +1071,19 @@ Result<std::string, TrackerError> GitHubClient::CreateIssue(const nlohmann::json
         return Result<std::string, TrackerError>::Err(TrackerErrorInvalidRequest(outError));
     }
 
+    const cpr::Header headers = BuildGitHubHeaders(auth.Pat);
+    const std::string milestone = target.value("milestone", std::string());
+    if (!milestone.empty()) {
+        TrackerError error = AddMilestoneToCreateBody(auth.BaseUrl, headers, owner, repo, milestone, body);
+        if (!error.IsOk()) {
+            BackendAuditTrail::AppendResult("issue_create", "github_client", std::string(), auditOp, false,
+                                            error.Detail);
+            return Result<std::string, TrackerError>::Err(std::move(error));
+        }
+    }
+
     const std::string url = auth.BaseUrl + "/repos/" + owner + "/" + repo + "/issues";
-    const cpr::Response resp = TrackerPostLogged("GitHubClient", url, BuildGitHubHeaders(auth.Pat), body.dump());
+    const cpr::Response resp = TrackerPostLogged("GitHubClient", url, headers, body.dump());
 
     if (resp.status_code != 201 && resp.status_code != 200) {
         outError = smatchet::github::ExtractGitHubErrorMessage(static_cast<int>(resp.status_code), resp.text);
