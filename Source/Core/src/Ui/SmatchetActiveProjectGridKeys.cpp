@@ -371,8 +371,12 @@ bool GridToolbarHasKeyboardCursor() {
     const ImGuiContext& g = *ImGui::GetCurrentContext();
     // By id: the cursor keys run after EndTable, so there is no current table here.
     const ImGuiTable* table = ImGui::TableFindByID(ImGui::GetID("TicketGrid"));
+    // A child window inside the table (the new-issue row's attachment chips) is part of the grid, not of the toolbar.
     return g.NavCursorVisible && g.NavId != 0 && g.NavWindow != nullptr && table != nullptr &&
-           table->InnerWindow != nullptr && g.NavWindow != table->InnerWindow && g.NavId != table->InnerWindow->ChildId;
+           table->InnerWindow != nullptr &&
+           !ImGui::IsWindowChildOf(g.NavWindow, table->InnerWindow, /*popup_hierarchy=*/false,
+                                   /*dock_hierarchy=*/false) &&
+           g.NavId != table->InnerWindow->ChildId;
 }
 
 void SmatchetUI::drawActiveProjectGridCursorKeys(ActiveProjectDrawCtx& ctx) {
