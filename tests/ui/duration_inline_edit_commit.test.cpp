@@ -303,12 +303,14 @@ void RegisterUnchangedExistingValueNoCommit(ImGuiTestEngine* engine) {
 
 // The suggestions list row that reads `text`, in whichever window shows it. Zero when no list shows it.
 ImGuiID SuggestionRow(ImGuiTestContext* ctx, const char* text) {
-    const ImGuiContext& g = *GImGui;
-    for (ImGuiWindow* w : g.Windows) {
-        if (!w->Active || std::string(w->Name) == "SmatchetTest::DurationInlineEdit") {
-            continue;
+    // The ids first: looking one up yields frames, and a frame may reorder or grow the window list.
+    std::vector<ImGuiID> candidates;
+    for (const ImGuiWindow* w : GImGui->Windows) {
+        if (w->Active && std::string(w->Name) != "SmatchetTest::DurationInlineEdit") {
+            candidates.push_back(ImHashStr(text, 0, w->ID));
         }
-        const ImGuiID id = ImHashStr(text, 0, w->ID);
+    }
+    for (const ImGuiID id : candidates) {
         if (ctx->ItemInfo(id, ImGuiTestOpFlags_NoError).ID != 0) {
             return id;
         }
@@ -353,6 +355,8 @@ void RegisterPickSuggestionThenCommit(ImGuiTestEngine* engine) {
         ctx->Yield(3);
         IM_CHECK(!IsEditing());
         IM_CHECK_EQ(static_cast<int>(g_state.pendingEdits.size()), 1);
+        IM_CHECK_EQ(static_cast<int>(g_state.pendingEdits[0].Values.size()), 1);
+        IM_CHECK_STR_EQ(g_state.pendingEdits[0].Values[0].c_str(), offered.back().c_str());
     };
 }
 
