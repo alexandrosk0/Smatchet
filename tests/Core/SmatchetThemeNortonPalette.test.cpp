@@ -5,6 +5,7 @@
 #include "SmatchetUiDensity.h"
 #include "imgui.h"
 
+#include <algorithm>
 #include <cmath>
 
 // Covers the inverted Norton Commander palette: blue dominates panels/chrome, teal becomes the
@@ -32,6 +33,19 @@ bool ApproxEq(const ImVec4& c, float r, float g, float b, float a) {
         }
     }
     return true;
+}
+
+float LinearChannel(float c) { return c <= 0.03928f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); }
+
+float Luminance(const ImVec4& c) {
+    return 0.2126f * LinearChannel(c.x) + 0.7152f * LinearChannel(c.y) + 0.0722f * LinearChannel(c.z);
+}
+
+// WCAG contrast ratio of two opaque colours.
+float Contrast(const ImVec4& a, const ImVec4& b) {
+    const float la = Luminance(a);
+    const float lb = Luminance(b);
+    return (std::max(la, lb) + 0.05f) / (std::min(la, lb) + 0.05f);
 }
 
 } // namespace
@@ -66,4 +80,16 @@ TEST_CASE_FIXTURE(ImGuiCtxFixture, "SmatchetTheme::ApplyStyle Norton — inverte
     CHECK(ApproxEq(colors[ImGuiCol_NavHighlight], 1.00f, 1.00f, 0.333f, 1.00f));
     CHECK(ApproxEq(colors[ImGuiCol_DragDropTarget], 1.00f, 1.00f, 0.333f, 1.00f));
     CHECK(ApproxEq(colors[ImGuiCol_ScrollbarGrabActive], 1.00f, 1.00f, 0.333f, 1.00f));
+}
+
+TEST_CASE_FIXTURE(ImGuiCtxFixture, "Norton: the body text is hard to read on buttons and lit rows") {
+    SmatchetTheme::ApplyStyle(ThemeId::NortonCommander);
+    const ImVec4* colors = ImGui::GetStyle().Colors;
+    for (const ImGuiCol fill : {ImGuiCol_Button, ImGuiCol_HeaderHovered, ImGuiCol_FrameBgHovered}) {
+        CAPTURE(ImGui::GetStyleColorName(fill));
+        CHECK(Contrast(colors[ImGuiCol_Text], colors[fill]) < 3.0f); // today; WCAG AA asks for 4.5
+    }
+    // The mouse over a button still shows.
+    CHECK_FALSE(ApproxEq(colors[ImGuiCol_ButtonHovered], colors[ImGuiCol_Button].x, colors[ImGuiCol_Button].y,
+                         colors[ImGuiCol_Button].z, colors[ImGuiCol_Button].w));
 }

@@ -237,6 +237,16 @@ TEST_CASE("PreferencesFilter — RecomputeMatchesNow drops a stale dynamic match
     CHECK(filter.ShowSetting(kBindingsId));
 }
 
+TEST_CASE("PreferencesFilter — a shortcut that matches as written keeps the letters-in-order matches beside it") {
+    PreferencesFilter filter;
+    filter.Update("close pane", "en"); // no setting holds both words; many hold the letters in order
+    const std::size_t fuzzy = filter.MatchCount();
+    REQUIRE(fuzzy > 1);
+    filter.AddDynamicMatch("shortcuts.keyboard.bindings");
+    CHECK(filter.MatchCount() >= fuzzy);
+    CHECK(filter.CategoryHasMatch("general"));
+}
+
 // --- Enter in the search box: the caret goes to the first match (RequestFocusOnFirstMatch) -----------
 
 namespace {

@@ -25,6 +25,8 @@
 
 #include <doctest/doctest.h>
 
+#include <atomic>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -261,3 +263,16 @@ TEST_CASE("an attachment URL whose host is ambiguous is refused before anything 
     CheckAttachmentHost("https://evil.example\t.acme.atlassian.net/a.png", kHostRefused);
     CheckAttachmentHost("https://evil.example .acme.atlassian.net/a.png", kHostRefused);
 }
+
+#if !defined(_WIN32)
+TEST_CASE("a cancelled installer download is not refused as cancelled before the platform check") {
+    FakeAttachmentAppUpdateDeps deps;
+    AttachmentAppUpdateService svc(deps);
+    const auto cancel = std::make_shared<std::atomic<bool>>(true);
+    const VoidResult r = svc.DownloadAndLaunchInstallerUpdate("https://updates.invalid/x-windows-setup.exe",
+                                                              "x-windows-setup.exe", cancel);
+    REQUIRE_FALSE(r.has_value());
+    CHECK(r.error() == "Installer updates are currently supported only on Windows.");
+    CHECK(deps.RequestAppQuitCalls == 0);
+}
+#endif

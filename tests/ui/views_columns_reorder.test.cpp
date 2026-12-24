@@ -129,6 +129,34 @@ void RegisterOneVariant(ImGuiTestEngine* engine, const char* name, ColumnsReorde
     };
 }
 
+// Where a drag down lands.
+void RegisterDragDown(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "Views", "ColumnsReorder_DragDown");
+    t->UserData = &g_state_widthsOff;
+    t->GuiFunc = [](ImGuiTestContext*) {
+        ImGui::SetNextWindowSize(ImVec2(420, 180), ImGuiCond_Appearing);
+        if (ImGui::Begin("SmatchetTest::ColumnsReorder")) {
+            DrawColumnsTabBody(g_state_widthsOff);
+        }
+        ImGui::End();
+    };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        ColumnsReorderState& st = g_state_widthsOff;
+        ctx->SetRef("SmatchetTest::ColumnsReorder");
+        ResetState(st, false);
+        ctx->Yield(2);
+        ctx->ItemDragAndDrop("$$0/##h/##handle", "$$1/##h/##handle");
+        IM_CHECK_STR_EQ((st.order[0] + "," + st.order[1] + "," + st.order[2]).c_str(),
+                        "id,summary,status"); // today it stays
+
+        ResetState(st, false);
+        ctx->Yield(2);
+        ctx->ItemDragAndDrop("$$0/##h/##handle", "$$2/##h/##handle");
+        IM_CHECK_STR_EQ((st.order[0] + "," + st.order[1] + "," + st.order[2]).c_str(),
+                        "summary,id,status"); // today it lands one row too high
+    };
+}
+
 // Alt+Up / Alt+Down on the clicked row: one press moves it one place, the selection goes with it, and it stops at
 // both ends.
 void RegisterAltArrows(ImGuiTestEngine* engine) {
@@ -164,6 +192,7 @@ void RegisterAltArrows(ImGuiTestEngine* engine) {
 } // namespace
 
 extern "C" void SmatchetRegisterViewsColumnsReorderTests(ImGuiTestEngine* engine) {
+    RegisterDragDown(engine);
     RegisterAltArrows(engine);
     // Two variants: ColumnWidths cleared (TextDisabled branch does NOT fire)
     // and ColumnWidths seeded (TextDisabled branch DOES fire). Exercising

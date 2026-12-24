@@ -1304,6 +1304,29 @@ TEST_CASE("a whole-image save never overrides consent keys in a file without an 
     CHECK(after.LuaScriptConsentInitialized);
 }
 
+TEST_CASE("Load does not see a settings save that is still queued") {
+    smatchet_tests::TestEnvGuard env;
+    TrackerConfig live;
+    live.TrackerType = "Jira";
+    ConfigManager::Save(live);
+    static bool s_taken = false;
+    s_taken = false;
+    smatchet::config_save_queue::SetTakePendingHook([](TrackerConfig& out) {
+        if (s_taken) {
+            return false;
+        }
+        s_taken = true;
+        out = TrackerConfig();
+        out.TrackerType = "Jira";
+        out.Email = "new@example.invalid";
+        return true;
+    });
+    const TrackerConfig got = ConfigManager::Load(); // what an Assistant turn reads
+    smatchet::config_save_queue::SetTakePendingHook(nullptr);
+    CHECK(got.Email.empty());
+    CHECK_FALSE(s_taken);
+}
+
 TEST_CASE("Load never leaves an image from before a write in the cache") {
     smatchet_tests::TestEnvGuard env;
     std::atomic<bool> stop{false};

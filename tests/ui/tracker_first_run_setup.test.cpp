@@ -1810,6 +1810,16 @@ static void CheckExtraJiraSiteRows(ImGuiTestContext* ctx) {
     ctx->Yield(2);
     IM_CHECK_NO_RET(g_ui.extraJiraRows.empty());
     IM_CHECK_NO_RET(save(1));
+
+    // Today a text that names another host than it seems to is added and stored as typed.
+    typeSite("x.invalid@evil.invalid");
+    IM_CHECK_EQ(g_ui.extraJiraRows.size(), static_cast<std::size_t>(1));
+    IM_CHECK_NO_RET(save(2));
+    const std::vector<JiraBackendInstance> stored = ConfigManager::Load().JiraBackends;
+    IM_CHECK(stored.size() == 2);
+    IM_CHECK_STR_EQ_NO_RET(stored[1].Domain.c_str(), "x.invalid@evil.invalid");
+    g_ui.extraJiraRows.clear();
+    IM_CHECK_NO_RET(save(1));
 }
 
 static void RegisterExtraJiraSite(ImGuiTestEngine* engine) {

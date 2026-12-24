@@ -9,6 +9,7 @@
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
 #include "AppController.h"
+#include "Commands/CommandRegistry.h"
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "Config/KeybindingsConfig.h"
 #include "SmatchetLocalization.h"
@@ -356,6 +357,33 @@ void RegisterFixedKeyWarning(ImGuiTestEngine* engine) {
     };
 }
 
+// The picker offers commands that need arguments, which a row added there cannot give.
+void RegisterAddOffersArgCommands(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "KeybindingsTable", "AddShortcutOffersCommandsThatNeedArgs");
+    t->GuiFunc = DrawTable;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!AppReady(ctx)) {
+            return;
+        }
+        TableScope scope(ctx, {Row("ui.zoom.in", {"Ctrl+="})});
+        const auto pick = [ctx](const char* commandId) {
+            Click(ctx, SmatchetLocalization::T("keybindings.editor.addCommand", "Add shortcut for a command..."));
+            ctx->Yield(3);
+            ctx->KeyChars(commandId);
+            ctx->Yield(3);
+            ctx->KeyPress(ImGuiKey_Enter);
+            ctx->Yield(3);
+            ctx->PopupCloseAll();
+            ctx->Yield(2);
+        };
+        std::vector<Keybinding>& rows = g_table->session.cfg.Keybindings.Bindings;
+        IM_CHECK(SmatchetActiveUiTestAppController()->Commands().HasExact("ticket.set_field")); // it needs an id
+        pick("ticket.set_field");
+        IM_CHECK_EQ(rows.size(), static_cast<std::size_t>(2)); // today it is offered and can only fail
+        IM_CHECK_STR_EQ(rows[1].CommandId.c_str(), "ticket.set_field");
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterKeybindingsEditorTableTests(ImGuiTestEngine* engine) {
@@ -365,6 +393,7 @@ extern "C" void SmatchetRegisterKeybindingsEditorTableTests(ImGuiTestEngine* eng
     RegisterRemoveCombo(engine);
     RegisterKeysDuringCapture(engine);
     RegisterFixedKeyWarning(engine);
+    RegisterAddOffersArgCommands(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

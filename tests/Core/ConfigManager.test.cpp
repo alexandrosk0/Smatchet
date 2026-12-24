@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <iterator>
 #include <string>
 
 TEST_CASE("ConfigManager::SetUserDataDirectory normalizes backslashes and trailing separator") {
@@ -132,6 +133,22 @@ TEST_CASE("ConfigManager::EnsureDefaultImGuiSettingsFile creates imgui.ini under
     CHECK(f2.good());
     f2.close();
     std::remove(imguiPath.c_str());
+}
+
+TEST_CASE("the default imgui.ini ignores the configured panel side") {
+    smatchet_tests::TestEnvGuard env;
+    const std::string path = ConfigManager::GetImGuiSettingsPath();
+    std::remove(path.c_str());
+    TrackerConfig cfg;
+    cfg.PanelDockSide = TrackerConfig::PanelPosition::Right;
+    ConfigManager::Save(cfg);
+    ConfigManager::EnsureDefaultImGuiSettingsFile();
+    std::ifstream f(path, std::ios::binary);
+    const std::string contents((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    f.close();
+    CHECK(contents == ConfigManager::GetDefaultImGuiDockLayoutIni());
+    std::remove(path.c_str());
+    std::remove(ConfigManager::GetConfigPath().c_str());
 }
 
 TEST_CASE("ConfigManager::NormalizeUiLanguageCode canonicalizes locale aliases") {

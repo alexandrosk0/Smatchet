@@ -166,9 +166,52 @@ void RegisterLiveHostProbeVariant(ImGuiTestEngine* engine) {
     };
 }
 
+// Today a reset ignores the View menu's two side settings: the tree is the same whatever they say.
+void CheckSides(ImGuiTestContext* ctx, bool panelRight, bool barRight) {
+    g_ui.cfg.PanelDockSide = panelRight ? TrackerConfig::PanelPosition::Right : TrackerConfig::PanelPosition::Bottom;
+    g_ui.cfg.PrimarySideBarOnRight = barRight;
+    SmatchetUI_ResetLayoutToDefault(g_ui);
+    const auto applied = [&] {
+        const ImGuiDockNode* panel = ImGui::DockBuilderGetNode(SmatchetDockNodeIds::kBottomPanel);
+        const ImGuiDockNode* views = ImGui::DockBuilderGetNode(SmatchetDockNodeIds::kViewsColumn);
+        const ImGuiDockNode* bar = ImGui::DockBuilderGetNode(SmatchetDockNodeIds::kPrimarySideBar);
+        if (panel == nullptr || views == nullptr || bar == nullptr || panel->ParentNode == nullptr ||
+            views->ParentNode == nullptr || bar->ParentNode == nullptr) {
+            return false;
+        }
+        return panel->ParentNode->SplitAxis == ImGuiAxis_Y && panel->ParentNode->ChildNodes[1] == panel &&
+               views->ParentNode->ChildNodes[1] == views && bar->ParentNode->ChildNodes[1] == bar;
+    };
+    bool ok = false;
+    for (int i = 0; i < 60 && !ok; ++i) {
+        ctx->Yield();
+        ok = applied();
+    }
+    IM_CHECK_NO_RET(ok);
+    ctx->Yield(10); // the forced re-dock runs for some frames after the reset and must not undo it
+    IM_CHECK_NO_RET(applied());
+}
+
+void RegisterSidesIgnoreSettings(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "ResetLayout", "SidesIgnoreTheViewMenu");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const TrackerConfig::PanelPosition panelBefore = g_ui.cfg.PanelDockSide;
+        const bool barBefore = g_ui.cfg.PrimarySideBarOnRight;
+        CheckSides(ctx, true, true);
+        CheckSides(ctx, true, false);
+        CheckSides(ctx, false, false);
+        CheckSides(ctx, false, true);
+        g_ui.cfg.PanelDockSide = panelBefore;
+        g_ui.cfg.PrimarySideBarOnRight = barBefore;
+        SmatchetUI_ResetLayoutToDefault(g_ui);
+        ctx->Yield(12);
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterResetLayoutDockingTests(ImGuiTestEngine* engine) {
+    RegisterSidesIgnoreSettings(engine);
     RegisterDeferralContractVariant(engine);
     RegisterLiveHostProbeVariant(engine);
 }

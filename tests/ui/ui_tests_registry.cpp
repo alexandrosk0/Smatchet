@@ -47,6 +47,10 @@ extern "C" void SmatchetRegisterFuncSizeWindowRenderSmokeTests(ImGuiTestEngine* 
 extern "C" void SmatchetRegisterFuncSizePreferencesTabsTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterPrefsSchemaCoverageTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterPrefsSearchFilterTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterPrefsTemplateListsTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterAppUpdateCheckTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterToolbarEditorScopesTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterCommandDispatchNoticesTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterFuncSizeMainUiSmokeTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterFuncSizeGridRenderTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterGridPaneWindowsTests(ImGuiTestEngine* engine);
@@ -148,6 +152,10 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
     SmatchetRegisterFuncSizePreferencesTabsTests(engine);
     SmatchetRegisterPrefsSchemaCoverageTests(engine);
     SmatchetRegisterPrefsSearchFilterTests(engine);
+    SmatchetRegisterPrefsTemplateListsTests(engine);
+    SmatchetRegisterAppUpdateCheckTests(engine);
+    SmatchetRegisterToolbarEditorScopesTests(engine);
+    SmatchetRegisterCommandDispatchNoticesTests(engine);
     SmatchetRegisterFuncSizeMainUiSmokeTests(engine);
     SmatchetRegisterFuncSizeGridRenderTests(engine);
     SmatchetRegisterGridPaneWindowsTests(engine);

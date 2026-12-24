@@ -551,6 +551,17 @@ TEST_CASE_FIXTURE(ImGuiCtxFixture, "Density survives theme switch when re-applie
     CHECK(Vec2Eq(ImGui::GetStyle().FramePadding, compactFrame));
 }
 
+TEST_CASE_FIXTURE(ImGuiCtxFixture, "A density change drops the monitor's scale") {
+    struct RestoreScale {
+        ~RestoreScale() { SmatchetTheme::ReassertHostDensityScale(1.0f); }
+    } restore;
+    SmatchetTheme::ApplyStyle(ThemeId::SmatchetDark);
+    SmatchetTheme::ReassertHostDensityScale(2.0f); // a 200 % monitor
+    smatchet::ui_density::ApplyDensityToImGuiStyle(TrackerConfig::UiDensity::Compact);
+    CHECK(Vec2Eq(ImGui::GetStyle().ItemSpacing, ImVec2(4.0f, 2.0f)));
+    CHECK(Vec2Eq(ImGui::GetStyle().FramePadding, ImVec2(4.0f, 2.0f)));
+}
+
 TEST_CASE_FIXTURE(ImGuiCtxFixture, "ApplyDensityToImGuiStyle writes the documented constants") {
     SmatchetTheme::ApplyStyle(ThemeId::SmatchetDark);
 
