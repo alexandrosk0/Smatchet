@@ -554,7 +554,8 @@ class AppController : public IAppThreading,
     MainThreadDispatcher mainThreadDispatcher;
 
     /// Phase 4b of docs/plans/shipped/smatchet-merge-watcher.md — localhost HTTP receiver for
-    /// the merge-watcher daemon's in-app toast notifications. Bound 127.0.0.1:7679;
+    /// the merge-watcher daemon's in-app toast notifications. Off (null, no port open) unless the
+    /// user opts in with SMATCHET_MERGE_WATCH_NOTIFY=1; then bound 127.0.0.1:7679;
     /// HTTP runs on cpp-httplib worker thread; toast appends post via
     /// mainThreadDispatcher. Started in Initialize(); stopped at the top of
     /// ~AppController BEFORE the dispatcher's BeginShutdown so in-flight POST
@@ -681,7 +682,8 @@ class AppController : public IAppThreading,
      *  header for the outcome contract. Blocking network I/O. */
     // SMATCHET_DEVIATION(rule=duplication; reason=forwarder mirrors service header; owner=ui; revisit=2027-04-15)
     bool OpenAttachmentInSystemViewer(const std::string& url, const std::string& filename, const std::string& mimeType,
-                                      std::string* outError = nullptr, bool* outFellBackToUrl = nullptr);
+                                      std::string* outError = nullptr, bool* outFellBackToUrl = nullptr,
+                                      bool* outRevealedInFolder = nullptr);
     bool DownloadAttachmentForPreview(const std::string& url, const std::string& filename, const std::string& mimeType,
                                       std::string* outError) override; // default (=nullptr) lives on IAppAttachments
 
@@ -732,14 +734,6 @@ class AppController : public IAppThreading,
     // (path + sha-256). New or content-changed scripts are BLOCKED (fail closed) so a shared /
     // silently-dropped script cannot run the app's high-privilege Lua bindings unseen. See
     // docs/agent-rules and the LuaScriptConsent.h pure core.
-
-    /// Consent decision for a resolved Scripts/*.lua path. Reads the file, fingerprints it, and
-    /// checks it against the persisted approvals (honoring the config kill-switch + the
-    /// SMATCHET_LUA_CONSENT=off env override). Returns true if execution may proceed. On refusal
-    /// returns false with a user-facing reason in outReason; when interactive it also raises the
-    /// scripting-window request so the UI can surface the approval affordance. Fail-closed: an
-    /// unreadable / oversized file is refused.
-    bool IsLuaScriptConsented(const std::string& resolvedPath, bool interactive, std::string& outReason);
 
     /// Approve a Scripts/*.lua file BY BASENAME at its current content, persisting the fingerprint
     /// so subsequent runs are permitted (until the content changes). Returns false with outError
@@ -881,15 +875,14 @@ class AppController : public IAppThreading,
     /// drive window invalidation; stub is empty in the no-Lua build.
     void LuaUiInvalidateWindowBind(const std::string& name);
 
-    /// Scenario hook: register a globally-visible Lua function as a cached field-display
-    /// provider for `fieldId`. Looks up `_G[luaFnName]` and binds it equivalently to
-    /// `register_field_display_cached(fieldId, luaFnName)`. Used by perf / fuzz scenarios
-    /// that need to exercise a Lua-driven render path without requiring manual script edits.
-    /// If the function is missing, probes candidate paths (luaScriptsDirectory_, CWD-relative
-    /// scripts/, walk up 3 levels) for `SmatchetHooks.lua` plus every name in `extraScripts`,
-    /// then `lua.script_file`s the first hit in the global env so subsequent `_G[name]`
-    /// lookup succeeds. Returns false on missing-fn / not-callable / Lua-disabled; populates
-    /// `outError`. No-op stub in the no-Lua build.
+    /// Scenario hook: bind the Lua function `luaFnName` as the cached field-display provider for
+    /// `fieldId`, as `register_field_display_cached` would. Used by perf / fuzz scenarios that need a
+    /// Lua-driven render path without manual script edits. The name must be `render_` plus more text
+    /// (LuaScenarioProviderNamePure.h): it comes from command arguments. A global of that name wins;
+    /// otherwise `SmatchetHooks.lua`, then every name in `extraScripts`, is taken from the configured
+    /// scripts root, consent-checked and run in a sandbox until one defines the function. Returns false
+    /// with `outError` set when the name is refused, nothing callable is found or Lua is disabled.
+    /// No-op stub in the no-Lua build.
     bool ScenarioRegisterLuaCachedProvider(const std::string& fieldId, const std::string& luaFnName,
                                            const std::vector<std::string>& extraScripts,
                                            std::string& outError) override;
@@ -1471,7 +1464,11 @@ class AppController : public IAppThreading,
     Result<std::vector<TrackerUser>, TrackerError>
     SearchUsersForBackendTyped(const std::string& expectedCacheBackendKey, const std::string& query) const;
     bool FocusedBackendSupportsMentions() const override;
-    Result<std::vector<TrackerUser>> FetchUsersByAccountIds(const std::vector<std::string>& accountIds) const override;
+    /// The people behind `accountIds`, bound to one pane like SearchUsersForBackendTyped and refused the same way.
+    /// Blocks on the network: workers only.
+    Result<std::vector<TrackerUser>, TrackerError>
+    FetchUsersByAccountIdsForBackendTyped(const std::string& expectedCacheBackendKey,
+                                          const std::vector<std::string>& accountIds) const;
 
     /// issue-comments PR-A — off-UI read wrapper around
     /// `ITrackerCollaboration::FetchIssueComments`. Latches the focused backend,
@@ -2422,6 +2419,11 @@ class AppController : public IAppThreading,
     Result<T, TrackerError>
     callCollaborationOn_(const GridLiveContext& ctx, const char* what, const std::string& subject,
                          const std::function<Result<T, TrackerError>(ITrackerCollaboration&)>& call) const;
+    /// The people calls bound to one pane: the check, the call and the check after it (SearchUsersForBackendTyped).
+    Result<std::vector<TrackerUser>, TrackerError> callPaneBoundPeople_(
+        const char* what, const std::string& subject, const std::string& expectedCacheBackendKey,
+        const std::function<Result<std::vector<TrackerUser>, TrackerError>(ITrackerCollaboration&,
+                                                                           const TrackerConfig&)>& call) const;
     // Kept as a delegator: the adapter's ITicketSyncDeps::PushOfflineReplayTimersDuringTransportOutage
     // override forwards here, and AppController routes it on into the connectivity service (which adds
     // the transport-down delay + the null-queue-guarded deps push).

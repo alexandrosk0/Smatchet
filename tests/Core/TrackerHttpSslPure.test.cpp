@@ -144,3 +144,39 @@ TEST_CASE("UrlEncode: RFC 3986 unreserved bytes pass through, everything else is
     CHECK(UrlEncode("\xC3\xA9") == "%C3%A9"); // UTF-8 bytes >= 0x80 never sign-extend
     CHECK(UrlEncode("\xFF") == "%FF");
 }
+
+TEST_CASE("UpgradeCleartextBase: a credentialed base never stays on cleartext http to another machine") {
+    using TrackerHttpPure::UpgradeCleartextBase;
+    CHECK(UpgradeCleartextBase("http://ghe.corp.example.com/api/v3") == "https://ghe.corp.example.com/api/v3");
+    CHECK(UpgradeCleartextBase("HTTP://Plane.Example.Com") == "https://Plane.Example.Com");
+    CHECK(UpgradeCleartextBase("  http://linear.example.com/graphql") == "https://linear.example.com/graphql");
+    // Already encrypted, or this machine (a local mock or dev server): unchanged, byte for byte.
+    CHECK(UpgradeCleartextBase("https://api.github.com") == "https://api.github.com");
+    CHECK(UpgradeCleartextBase("http://127.0.0.1:8080/api") == "http://127.0.0.1:8080/api");
+    CHECK(UpgradeCleartextBase("http://localhost:3000") == "http://localhost:3000");
+    CHECK(UpgradeCleartextBase("").empty());
+    CHECK(UpgradeCleartextBase("  ") == "  ");
+    CHECK(UpgradeCleartextBase("///") == "///"); // names no host
+}
+
+TEST_CASE("UpgradeCleartextBase: a base without a scheme is cleartext to libcurl, so it gets https too") {
+    using TrackerHttpPure::UpgradeCleartextBase;
+    CHECK(UpgradeCleartextBase("ghe.corp.example.com") == "https://ghe.corp.example.com");
+    CHECK(UpgradeCleartextBase(" plane.example.com:8443/api ") == "https://plane.example.com:8443/api");
+    // A "://" behind the host is not a scheme.
+    CHECK(UpgradeCleartextBase("plane.example.com/a://b") == "https://plane.example.com/a://b");
+    CHECK(UpgradeCleartextBase("plane.example.com?u=http://x") == "https://plane.example.com?u=http://x");
+    // Nor does it name the host: these go to plane.example.com, not to this machine.
+    CHECK(UpgradeCleartextBase("plane.example.com/login?next=http://localhost:3000") ==
+          "https://plane.example.com/login?next=http://localhost:3000");
+    CHECK(UpgradeCleartextBase("plane.example.com/a://127.0.0.1") == "https://plane.example.com/a://127.0.0.1");
+    CHECK(UpgradeCleartextBase("plane.example.com/x://") == "https://plane.example.com/x://");
+    CHECK(UpgradeCleartextBase("localhost:3000/a://plane.example.com") == "localhost:3000/a://plane.example.com");
+    // This machine stays as written.
+    CHECK(UpgradeCleartextBase("localhost:3000") == "localhost:3000");
+    CHECK(UpgradeCleartextBase("127.0.0.1:8080/api") == "127.0.0.1:8080/api");
+    CHECK(UpgradeCleartextBase("[::1]:8080") == "[::1]:8080");
+    // Only the real host decides what "this machine" is.
+    CHECK(UpgradeCleartextBase("localhost.example.com") == "https://localhost.example.com");
+    CHECK(UpgradeCleartextBase("http://x@localhost:1@plane.example.com") == "https://x@localhost:1@plane.example.com");
+}

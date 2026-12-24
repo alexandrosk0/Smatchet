@@ -48,8 +48,10 @@
 #include "DictationInsertionRouter.h"
 #include "imgui.h"
 #include "Logger.h"
+#include "Lua/LuaSandboxedFunctionLoad.h"
 #include "Lua/LuaSourceLoad.h"
 #include "LuaImagePathPolicyPure.h"
+#include "LuaScenarioProviderNamePure.h"
 #include "LuaScriptLibraryService.h"
 #include "SmatchetFieldIconRender.h"
 #include "SmatchetLocalizedImGui.h"
@@ -676,81 +678,70 @@ bool AppController::ScenarioRegisterLuaCachedProvider(const std::string& fieldId
     return ScenarioRegisterLuaCachedProvider(fieldId, luaFnName, std::vector<std::string>{}, outError);
 }
 
+sol::protected_function AppController::Impl::LoadScenarioProviderFromScripts(
+    const std::string& luaFnName, const std::vector<std::string>& extraScripts, std::string& outLoadError) {
+    std::vector<std::string> filenames;
+    filenames.reserve(extraScripts.size() + 1);
+    filenames.emplace_back("SmatchetHooks.lua");
+    filenames.insert(filenames.end(), extraScripts.begin(), extraScripts.end());
+
+    for (const std::string& fname : filenames) {
+        // The configured scripts root only: a working-directory-relative path would let the folder the
+        // app was started from supply the script.
+        const std::string path = app_.ResolveLuaScriptPath(fname);
+        std::error_code ec;
+        if (path.empty() || !ghc::filesystem::is_regular_file(ghc::filesystem::u8path(path), ec)) {
+            continue;
+        }
+        // One read: the consent check and the run below see the same bytes (no check-then-reopen gap).
+        std::string bytes;
+        std::string reason;
+        if (!LuaScriptLibraryService::ReadScriptBytesCapped(path, bytes)) {
+            outLoadError = path + ": " + LuaScriptLibraryService::kConsentUnreadableReason;
+            continue;
+        }
+        if (!app_.luaScriptLibrary().IsLuaScriptBytesConsented(path, bytes, /*interactive=*/true, reason)) {
+            outLoadError = path + ": " + reason;
+            continue;
+        }
+        try {
+            sol::environment sandbox = CreateSandboxEnvironment(lua);
+            sol::protected_function fn =
+                smatchet::lua::LoadSandboxedFunction(lua, sandbox, bytes, path, luaFnName, reason);
+            if (fn.valid()) {
+                LOG_INFO("ScenarioRegisterLuaCachedProvider: auto-loaded %s", path.c_str());
+                return fn;
+            }
+            outLoadError = path + ": " + reason;
+        } catch (const std::exception& ex) {
+            outLoadError = path + ": " + ex.what();
+        }
+    }
+    return sol::protected_function();
+}
+
 bool AppController::ScenarioRegisterLuaCachedProvider(const std::string& fieldId, const std::string& luaFnName,
                                                       const std::vector<std::string>& extraScripts,
                                                       std::string& outError) {
-    namespace fs = ghc::filesystem;
-    sol::state& lua = impl_->lua; // pImpl #19b: the sol::state member now lives in AppController::Impl
     outError.clear();
     if (fieldId.empty() || luaFnName.empty()) {
         outError = "fieldId and luaFnName required";
         return false;
     }
+    // Before any lookup or script load: the name is a command argument (LuaScenarioProviderNamePure.h).
+    if (!smatchet::lua::IsScenarioProviderNameAllowed(luaFnName)) {
+        outError = "Lua provider name not allowed: it must start with \"render_\" followed by a name";
+        LOG_WARN("ScenarioRegisterLuaCachedProvider: refused a provider name without the render_ prefix");
+        return false;
+    }
 
-    auto lookup = [&]() -> sol::protected_function {
-        sol::object slot = lua[luaFnName];
-        if (slot.valid() && slot.get_type() == sol::type::function) {
-            return slot.as<sol::protected_function>();
-        }
-        return sol::protected_function();
-    };
-
-    sol::protected_function fn = lookup();
-
-    if (!fn.valid()) {
-        // Function may live in a script the ephemeral / headless launcher hasn't loaded yet
-        // (userData/Scripts is empty on a fresh install). Probe a candidate-path list and
-        // load the first hit in the global env via `lua.script_file` so subsequent `_G[name]`
-        // lookup succeeds. Non-`local` `function` declarations become globally visible.
-        std::vector<std::string> filenames;
-        filenames.emplace_back("SmatchetHooks.lua");
-        filenames.insert(filenames.end(), extraScripts.begin(), extraScripts.end());
-
-        std::vector<std::string> roots;
-        if (!luaScriptsDirectory_.empty()) {
-            roots.push_back(luaScriptsDirectory_);
-        }
-        roots.emplace_back("Scripts/");
-        roots.emplace_back("scripts/");
-        roots.emplace_back("../scripts/");
-        roots.emplace_back("../../scripts/");
-        roots.emplace_back("../../../scripts/");
-
+    sol::protected_function fn;
+    const sol::object global = impl_->lua[luaFnName];
+    if (global.valid() && global.get_type() == sol::type::function) {
+        fn = global.as<sol::protected_function>();
+    } else {
         std::string loadErr;
-        for (const std::string& fname : filenames) {
-            for (const std::string& root : roots) {
-                const std::string path = root + fname;
-                std::error_code ec;
-                if (!fs::is_regular_file(fs::path(path), ec)) {
-                    continue;
-                }
-                // Consent gate before auto-loading a probed hook script (UI thread → interactive).
-                std::string consentReason;
-                if (!IsLuaScriptConsented(path, /*interactive=*/true, consentReason)) {
-                    loadErr = path + ": " + consentReason;
-                    continue;
-                }
-                try {
-                    sol::protected_function_result r = lua.script_file(path);
-                    if (!r.valid()) {
-                        sol::error e = r;
-                        loadErr = path + ": " + e.what();
-                        continue;
-                    }
-                    LOG_INFO("ScenarioRegisterLuaCachedProvider: auto-loaded %s", path.c_str());
-                    fn = lookup();
-                    if (fn.valid()) {
-                        break;
-                    }
-                } catch (const std::exception& ex) {
-                    loadErr = path + ": " + ex.what();
-                }
-            }
-            if (fn.valid()) {
-                break;
-            }
-        }
-
+        fn = impl_->LoadScenarioProviderFromScripts(luaFnName, extraScripts, loadErr);
         if (!fn.valid()) {
             outError = "Lua function not found or not callable: " + luaFnName;
             if (!loadErr.empty()) {
@@ -1013,7 +1004,7 @@ std::string AppController::ExecuteLuaSnippetForMcp(const std::string& code, cons
     sol::environment sandbox = CreateSandboxEnvironment(callState);
     sandbox["args"] = JsonToLua(callState, args);
 
-    sol::load_result script = callState.load(code, "mcp.run_lua.snippet", sol::load_mode::text);
+    sol::load_result script = callState.load(code, "mcp.run_lua.snippet", kLuaSourceTextOnly);
     if (!script.valid()) {
         sol::error err = script;
         outError = err.what();
@@ -1059,7 +1050,7 @@ bool AppController::ExecuteLuaConsoleSnippet(const std::string& code, std::strin
 
     sol::state& lua = impl_->lua; // pImpl #19b: the sol::state member now lives in AppController::Impl
     sol::environment sandbox = CreateSandboxEnvironment(lua);
-    sol::load_result script = lua.load(code, "lua_console.oneshot", sol::load_mode::text);
+    sol::load_result script = lua.load(code, "lua_console.oneshot", kLuaSourceTextOnly);
     if (!script.valid()) {
         sol::error err = script;
         outError = err.what();

@@ -262,8 +262,8 @@ void LoadSecretFields(const nlohmann::json& j, TrackerConfig& cfg, SecretMigrati
 // SMATCHET_TRACKER_BASE_URL covered.
 //
 // The part of a tracker URL that decides where and how a request goes: scheme and authority. `defaultScheme` is the one
-// the tracker's client uses for a URL without a scheme: NormalizeBaseUrl adds "https://" for Jira, while the Plane
-// client passes such a URL on and libcurl reads it as "http://".
+// a URL without a scheme is recorded with. The clients send every base to https:// unless it is this machine, whatever
+// the record says; Plane's stays "http://" because that is what stored records hold.
 // Everything up to the first '/' counts (port, user info, any odd character), so two URLs that could reach different
 // hosts never compare equal; a harmless difference in spelling only costs entering the token again.
 std::string SecretSiteOf(const std::string& url, const char* defaultScheme = "https://");

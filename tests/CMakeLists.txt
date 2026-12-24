@@ -489,6 +489,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         Core/LookupFreshnessPure.test.cpp
         # The attachment disk cache (S13) and the shared download body cap.
         Core/AttachmentCachePure.test.cpp
+        Core/AttachmentOpenPolicyPure.test.cpp
         Core/AttachmentDiskCache.test.cpp
         Core/AttachmentStagingPure.test.cpp
         Core/AttachmentStagingStore.test.cpp
@@ -1176,6 +1177,8 @@ add_executable(SmatchetTests
     Core/LuaAutomationHookPolicyPure.test.cpp
     # SSRF guard — Lua imgui.image http(s)-URL refusal allowlist. Header-only pure predicate.
     Core/LuaImagePathPolicyPure.test.cpp
+    # Which Lua function names a scenario may bind as a cell provider. Header-only.
+    Core/LuaScenarioProviderNamePure.test.cpp
     # issue #2144 — Lua scripts-root derivation: answerable before Initialize latches
     # luaScriptsDirectory_ (plugin OnEarlyInit runs first), and empty rather than cwd-relative
     # when nothing is configured. Header-only pure decision; no extra production .cpp to link.
@@ -1616,6 +1619,7 @@ add_executable(SmatchetTests
     Core/ProjectListLookup.test.cpp
     Core/KnownJiraProjects.test.cpp
     Core/AttachmentCachePure.test.cpp
+    Core/AttachmentOpenPolicyPure.test.cpp
     Core/AttachmentUncachedStore.test.cpp
     Core/AttachmentDiskCache.test.cpp
     # input-ux-w3-attachments-drop-paste S2 — staging store decisions + file work.

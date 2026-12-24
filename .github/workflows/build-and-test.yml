@@ -2165,7 +2165,8 @@ jobs:
   # Graduated 2026-06-18 after #1370 fixed the `--spawn` teardown exit-code bug:
   # the launch-smoke step has been reliably `success` across the last 6 runs, so
   # the WARN-first advisory calibration (2026-06-15) is over. NO continue-on-error
-  # anywhere in this job — its check-run conclusion IS the launch-smoke verdict.
+  # anywhere in this job — its check-run conclusion IS the launch-smoke verdict,
+  # together with the window launch's profile-directory check (the last step).
   #
   # Mirrors the bucket-C provisioning path: download the same `Smatchet.exe`
   # artefact windows-msvc uploads, install the 3-DLL Mesa software-GL set beside
@@ -2248,6 +2249,19 @@ jobs:
             fi
           fi
           echo "launch-smoke: OK — exe booted."
+
+      # The smoke above boots the --ephemeral path. This starts the window a user gets, which resolves
+      # its profile directory separately (main.cpp) and once ignored SMATCHET_USER_DATA there (#3167).
+      - name: Window launch honours SMATCHET_USER_DATA
+        shell: bash
+        env:
+          SMATCHET_EXE: build/ninja-iter-msvc/Smatchet.exe
+          TMPDIR: ${{ github.workspace }}/build/tmp
+          GALLIUM_DRIVER: llvmpipe
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          mkdir -p "${TMPDIR}"
+          bash scripts/dev/test-gui-user-data-override.sh
 
   sanitizer-asan:
     name: Sanitizer (ASAN via MSVC)

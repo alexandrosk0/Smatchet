@@ -118,55 +118,6 @@ std::string SanitizeLogText(const std::string& s) {
 
 } // namespace
 
-sol::environment CreateSandboxEnvironment(sol::state& lua) {
-    // Lua semantics gotcha: `sandbox["X"] = nil` is equivalent to `rawset(sandbox, "X", nil)`
-    // which REMOVES the key, allowing the metatable `__index = lua.globals()` fallback to
-    // resolve to the *real* function. So nilling doesn't block — it merely unbinds locally.
-    // Use `false` (a non-nil-but-non-callable sentinel) so direct lookups hit it AND any
-    // `something()` call errors with "attempt to call a boolean value".
-    sol::environment sandbox(lua, sol::create, lua.globals());
-    const auto block = [&](const char* name) { sandbox[name] = false; };
-    // Sandbox escapes — primitives that load / execute external code.
-    block("dofile");
-    block("loadfile");
-    block("load");
-    block("loadstring");
-    block("require");
-    block("collectgarbage");
-    block("io");      // file / process I/O
-    block("package"); // module loader (could load shared libs)
-    block("debug");   // bytecode / locals introspection
-    // Bytecode dump is mostly inert without `load`, but strip as defense-in-depth.
-    sandbox["string"] = lua.globals()["string"]; // shadow + then patch the local copy
-    // Cannot mutate the shared global `string` table (would leak to non-sandboxed paths
-    // and break Lua-internal users of string.dump). Build a per-sandbox copy with the
-    // dangerous fns blocked. Cheap — string is a small table of function refs.
-    sol::table stringSafe = lua.create_table();
-    sol::table stringGlobal = lua.globals()["string"];
-    if (stringGlobal.valid()) {
-        for (auto& kv : stringGlobal) {
-            const std::string key = kv.first.as<std::string>();
-            if (key == "dump")
-                continue; // strip bytecode dumper
-            stringSafe[key] = kv.second;
-        }
-    }
-    sandbox["string"] = stringSafe;
-    // Strict mode (defense-in-depth): metatable + raw-table accessors. A script with
-    // these can hijack the sandbox env's bindings — `rawset(_G, "log_info", fake)` would
-    // replace the log binding. Hook patterns don't need these.
-    block("setmetatable");
-    block("getmetatable");
-    block("rawset");
-    block("rawget");
-    block("rawequal");
-    block("rawlen");
-    // `os` is intentionally NOT blocked — InitLuaCore replaced the standard lib with a
-    // whitelist of safe time/date functions (time, clock, difftime, date). The global
-    // `os` table is the safe one; the sandbox metatable falls through to it naturally.
-    return sandbox;
-}
-
 namespace smatchet_lua_init_detail {
 
 /** GCC + sol2: lambdas with the same signature can share one demangled metatable name → heap corruption in Lua.

@@ -31,8 +31,8 @@ put() { printf '%b' "$2" > "$FIX/Source/Core/src/Ui/$1"; git -C "$FIX" add -A; }
     [[ "$output" == *"--selftest: PASS"* ]]
 }
 
-@test "the real tree is green" {
-    run bash "$GATE"
+@test "the real tree is green, with no drag source left pending" {
+    run bash "$GATE" --strict
     [ "$status" -eq 0 ]
     [[ "$output" == *"PASS"* ]]
 }

@@ -170,7 +170,7 @@ Legacy shape for examples that use `tracker.get_type()` / `tracker.create_issue(
 
 ### `commands` Module
 
-Calls any command in the unified command registry — the same registry behind the CLI, the Command Palette, and the MCP tools. One registration surfaces a command on every frontend, so anything you can run as `Smatchet.exe cmd <name>` is reachable here.
+Calls any command in the unified command registry — the same registry behind the CLI, the Command Palette, and the MCP tools. One registration surfaces a command on every frontend, so almost anything you can run as `Smatchet.exe cmd <name>` is reachable here. The exception is the small set of local-user-only commands and settings ([CLI guide](cli.md#local-user-only-commands-and-settings)): a script that calls one gets `error.code = "forbidden"`, and `__confirm` does not change that.
 
 | Function | Description |
 | :--- | :--- |
@@ -436,6 +436,7 @@ This section is for contributors changing the C++ side of the Lua surface. The b
 | `LuaAutomationHost.cpp` | Automation log and error sinks |
 | `Source/Core/include/Lua/LuaHookGuard.h` | The RAII instruction-count hook (`kLuaHookInstructionBudget`), and the `xpcall` scripts get |
 | `Source/Core/include/Lua/LuaSourceLoad.h` | Compiles the bytes of a script file that was already read and consent-checked |
+| `Source/Core/include/Lua/LuaSandboxedFunctionLoad.h` | Runs consent-checked script bytes in a sandbox and returns one function they define (scenario cell providers) |
 
 `Source/Core/CMakeLists.txt` compiles the six `AppController_LuaBindings*.cpp` sources only when `SMATCHET_WITH_LUA_AUTOMATION` is ON and `AppController_LuaStubs.cpp` only when it is OFF.
 
@@ -443,7 +444,7 @@ This section is for contributors changing the C++ side of the Lua surface. The b
 
 - **Stub parity follows where the `AppController` method is defined, not the glue.** A public `AppController` method declared outside the Lua gate but defined in a binding source needs a matching stub in `AppController_LuaStubs.cpp` and its name in `ExpectedLuaPublicSurface()` in `tests/Lua/LuaStubsCompile.test.cpp`, or the Lua-OFF build fails to link. A glue that calls an always-on method defined in an always-compiled TU (`AppController_AiContext.cpp`: `AddAiContext`, `ClearAiContext`, `PromptAi`, kept ungated so the glue is stable across Lua ON/OFF) needs no stub, and neither does a method declared inside the `#if defined(SMATCHET_WITH_LUA_AUTOMATION)` block (its callers are gated too). Don't add a no-op mirror the build does not need.
 - **Keep the sandbox and the hook on.** Scripts run in the sandboxed library set with the instruction-count hook installed (`LuaHookGuard`; the restrictions and budgets are in § 4). Never disable either, even for a test. A hook of its own raises its error with `RaiseLuaLimitError`, never a bare `luaL_error`, which a script can catch and carry on.
-- **Run the bytes you checked.** Get a script's bytes from `LuaScriptLibraryService::ReadConsentedLuaScript` and compile those with `LoadLuaSourceBytes`; never pass its path to `load_file` or `script_file`. Every host-side load passes `sol::load_mode::text`.
+- **Run the bytes you checked.** Get a script's bytes from `LuaScriptLibraryService::ReadConsentedLuaScript` and compile those with `LoadLuaSourceBytes`; never pass its path to `load_file` or `script_file`. Every host-side load passes `kLuaSourceTextOnly`.
 - **No per-frame Lua on a hot path.** Per-frame Lua dispatch was measured at about 390 µs per grid cell against about 5 µs for a replayed recording (`docs/plans/shipped/lua-recorded-cmd-list.md`). Don't expose a binding that runs per cell per frame unless the user accepts that cost; use the recorder path (`register_field_display_cached`), and write the per-frame trade-off in a comment at any binding that is hot anyway.
 - **Parse untrusted JSON bounded.** A binding that parses a string from Lua goes through `smatchet::json_safe::ParseBounded` (as `decode_json` and `mcp.register_tool`'s `parameters_json` do) and returns the error string to Lua; never a bare `nlohmann::json::parse`, never a throw across the sol2 boundary.
 - **sol2 v2.20.6 limits.** A usertype member function (a `draw` recorder method) takes plain arguments only: sol2 rejects a member-function pointer whose first parameter is `sol::this_state`, so a member reports misuse by throwing `std::runtime_error`, which sol2's protected call surfaces as a Lua error. Free glue functions may take `sol::this_state` (see `AppController_LuaBindingsCore.cpp`). `state.new_usertype<T>(name, ...)` takes the name plus alternating method-name / member-pointer pairs, with no `sol::no_constructor` sentinel. Use `sol::optional<T>` for nullable arguments and `sol::protected_function` to store callbacks.
@@ -454,5 +455,5 @@ This section is for contributors changing the C++ side of the Lua surface. The b
 
 1. Build the Lua-ON app: `cmake --build --preset ninja-iter-msvc --target SmatchetStandalone`.
 2. Check the Lua-OFF side: `cmake --preset posix-core-check` then `cmake --build --preset posix-core-check` (Linux, compiles the stubs without linking), or configure as the CI ASan lanes do (`cmake --preset ninja-msvc-asan -DSMATCHET_WITH_WHISPER=OFF -DSMATCHET_WITH_LUA_AUTOMATION=OFF`) and build that preset to link the stubs.
-3. Exercise the binding: `Smatchet.exe cmd debug.lua_eval --code="return 1 + 1" --yes` (the CLI goes through MCP, so turn on **Allow MCP run_lua tool (dangerous)** first), or `bash scripts/dev/test-lua-error-log.sh` for the log and error sinks. The sandbox, timeout and stub-sentinel tests live in `tests/Lua/` (built with `SMATCHET_BUILD_LUA_TESTS=ON`).
+3. Exercise the binding: `Smatchet.exe cmd debug.lua_eval --code="return 1 + 1" --spawn --yes` (the command is local-user-only, so it runs in a spawned instance, not through an open window; the CLI reaches that instance over MCP, so turn on **Allow MCP run_lua tool (dangerous)** first), or `bash scripts/dev/test-lua-error-log.sh` for the log and error sinks. The sandbox, timeout and stub-sentinel tests live in `tests/Lua/` (built with `SMATCHET_BUILD_LUA_TESTS=ON`).
 4. Report the binding name and signature, the stub (or why none is needed), and any per-frame trade-off comment.

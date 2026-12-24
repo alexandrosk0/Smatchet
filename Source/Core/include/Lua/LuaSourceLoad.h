@@ -9,6 +9,7 @@
 
 #include <sol/sol.hpp>
 
+#include "Lua/LuaSandboxEnv.h"
 #include "LuaScriptConsent.h"
 
 #include <string>
@@ -22,7 +23,7 @@ namespace lua {
 /// bytecode and nobody can review it before approving.
 inline sol::load_result LoadLuaSourceBytes(sol::state& lua, const std::string& scriptBytes, const std::string& path) {
     const std::string chunk = smatchet::lua_consent::LuaChunkTextForLoad(scriptBytes);
-    return lua.load_buffer(chunk.data(), chunk.size(), "@" + path, sol::load_mode::text);
+    return lua.load_buffer(chunk.data(), chunk.size(), "@" + path, kLuaSourceTextOnly);
 }
 
 } // namespace lua

@@ -44,6 +44,7 @@
 #include <nlohmann/json.hpp>
 
 #include "Json/LuaJsonConvert.h" // JsonToLua / LuaToJson — shared inline leaf
+#include "Lua/LuaSandboxEnv.h"
 
 namespace smatchet_lua_init_detail {
 
@@ -252,6 +253,9 @@ void InitLuaCore(sol::state& state, ILuaBindingHost* host) {
     // scripts hit "attempt to index a nil value (global 'math')" -- non-obvious if you
     // assume a standard Lua env.
     state.open_libraries(sol::lib::math);
+    // Before any script runs: drop the file loaders and bytecode paths from the real globals, so a
+    // script that finds a way past its sandbox environment still finds nothing to load code with.
+    HardenLuaGlobals(state);
     // os: do NOT open the standard lib -- it ships with `os.execute`, `os.remove`,
     // `os.rename`, `os.exit`, `os.getenv`, `os.setlocale`, `os.tmpname`, which let a
     // script shell out, delete arbitrary files, read process env, or terminate the host.
