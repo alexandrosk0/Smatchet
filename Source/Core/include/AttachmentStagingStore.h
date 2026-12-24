@@ -8,6 +8,7 @@
 // Thread-safe.
 
 #include "AttachmentStagingPure.h"
+#include "StagedCopyLeases.h"
 
 #include <atomic>
 #include <cstdint>
@@ -61,8 +62,11 @@ class AttachmentStagingStore {
     /// Fills the staged ids that queue rows reference; space eviction never removes them. Without a provider, or
     /// when it returns false (the rows could not be read), the store evicts nothing and refuses the new file
     /// instead. The provider runs on the staging worker while the store
-    /// holds its reserve lock, so it must not call back into the store.
-    void SetReferencedIdsProvider(std::function<bool(std::set<std::string>&)> provider);
+    /// holds its reserve lock, so it must not call back into the store. `leases` (may be null; must
+    /// outlive the store's last call) names the copies live creates use: they are never evicted or swept, and no lease
+    /// is taken while either runs. Lock order: the reserve lock, then the leases'.
+    void SetReferencedIdsProvider(std::function<bool(std::set<std::string>&)> provider,
+                                  StagedCopyLeases* leases = nullptr);
 
     /// Copy the regular file at `srcUtf8`. Refuses an unsafe path (ClassifySourcePath), a directory, a
     /// symbolic link or junction, a file over MaxFileBytes (also one that grows past it while copied), and a
@@ -91,6 +95,10 @@ class AttachmentStagingStore {
     /// including an interrupted copy. Returns how many entries were removed.
     std::size_t SweepOrphans(const std::set<std::string>& referencedIds, std::int64_t nowSec);
 
+    /// SweepOrphans with the ids in use as the provider and the leases name them (SetReferencedIdsProvider). False, and
+    /// nothing deleted, when they cannot be read. Worker only.
+    bool SweepUnused(std::int64_t nowSec, std::size_t& outRemoved);
+
     /// Delete unreferenced entries staged before `sessionStartSec`, oldest first, until `bytesNeeded` more
     /// bytes fit the store. False (and nothing deleted) when that cannot make room.
     bool EvictForSpace(const std::set<std::string>& referencedIds, std::int64_t sessionStartSec,
@@ -110,6 +118,8 @@ class AttachmentStagingStore {
     /// Creates the entry directory for a fresh id; false when the root is unsafe or the id already exists.
     bool CreateEntryDir(const std::string& id, std::string& outDir) const;
     bool ReserveSpace(const std::string& id, std::uint64_t bytes, std::string& outError);
+    /// The ids no deletion may touch. `noNewLease` keeps any further lease out until the caller has deleted the rest.
+    bool CollectInUse(std::unique_lock<std::mutex>& noNewLease, std::set<std::string>& out);
     void ReleaseSpace(const std::string& id, std::uint64_t bytes);
     bool EvictForSpaceSerialized(const std::set<std::string>& referencedIds, std::int64_t sessionStartSec,
                                  std::uint64_t bytesNeeded);
@@ -126,10 +136,11 @@ class AttachmentStagingStore {
     const StagingLimits limits_; ///< used only when fixedLimits_
     /// Serializes "measure the store, then reserve" so two copies cannot both fit into the same room.
     std::mutex reserveMutex_;
-    mutable std::mutex mutex_; ///< guards reservedBytes_, inFlight_, referencedProvider_ and the id counter
+    mutable std::mutex mutex_; ///< guards reservedBytes_, inFlight_, referencedProvider_, leases_ and the id counter
     std::uint64_t reservedBytes_ = 0;
     std::set<std::string> inFlight_; ///< ids being copied; their bytes are counted in reservedBytes_
     std::function<bool(std::set<std::string>&)> referencedProvider_;
+    StagedCopyLeases* leases_ = nullptr;
     std::uint64_t idCounter_ = 0;
 };
 
