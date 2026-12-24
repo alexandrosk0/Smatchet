@@ -65,6 +65,18 @@ TEST_CASE("History: past kMaxEntries the oldest entry is dropped") {
     CHECK_FALSE(h.Contains(first));
 }
 
+TEST_CASE("History: CellsUndoneWith counts the whole key press (#3247)") {
+    History h;
+    h.Push(One("p", "A-0", "a", "b"));
+    CHECK(h.CellsUndoneWith(*h.PeekNewest("p")) == 1);
+    h.BeginGroup();
+    h.Push(One("p", "A-1", "a", "b"));
+    h.Push(One("p", "A-1", "a", "b"));
+    h.Push(One("p", "A-1", "a", "b"));
+    h.EndGroup();
+    CHECK(h.CellsUndoneWith(*h.PeekNewest("p")) == 3);
+}
+
 TEST_CASE("History: TakeNewest is per pane and takes the newest landed entry") {
     History h;
     const std::uint64_t a = h.Push(One("left", "A-1", "a", "b"));

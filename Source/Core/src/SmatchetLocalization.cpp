@@ -1702,6 +1702,7 @@ const TranslationEntry kEntries[] = {
     {"grid.undo.readonly_message", "Nothing is written in read-only mode, so nothing was changed.",
      u8"Rien n'est écrit en mode lecture seule, rien n'a donc été modifié."},
     {"grid.undo.menu_one", "Undo %s on %s (Ctrl+Z)", u8"Annuler %s sur %s (Ctrl+Z)"},
+    {"grid.undo.menu_group", "Undo %d changed cells (Ctrl+Z)", u8"Annuler %d cellules modifiées (Ctrl+Z)"},
     {"grid.undo.menu_many", "Undo %s on %d rows (Ctrl+Z)", u8"Annuler %s sur %d lignes (Ctrl+Z)"},
     {"grid.redo.done_title", "Redone", u8"Rétabli"},
     {"grid.redo.done_message", "The change was applied again.", u8"La modification a été appliquée de nouveau."},

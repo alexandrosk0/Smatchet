@@ -293,6 +293,9 @@ bool QueueSingleCellFieldEdit(AppController& app, UiDrawSession& d, const std::s
 /// tracker or site (or Jira account) since is dropped, with the "nothing to undo" toast and no write.
 void UndoGridEntryById(AppController& app, UiDrawSession& d, std::uint64_t entryId);
 
+/// Drops the pane's undo and redo entries that were written to a tracker, site or account it no longer shows.
+void ReconcileUndoTargets(AppController& app, UiDrawSession& d, const std::string& paneId);
+
 /// Grid Ctrl+Z: undoes the newest entry of `paneId`, after dropping the pane's entries written to a tracker it has
 /// since left (so an older entry of the tracker shown now is next). An entry whose save has not landed yet answers with
 /// an info toast and stays; an empty history answers with a quiet info toast. Returns true when an entry was taken.

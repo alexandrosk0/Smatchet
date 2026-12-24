@@ -206,6 +206,14 @@ bool IsTrackerDateOrDateTimeField(const std::string& fieldId, const TrackerField
     return false;
 }
 
+bool HoldsDateValue(const TrackerField& field) {
+    if (field.Type.empty() && field.Family == TrackerFieldFamily::Unknown) {
+        return IsTrackerDateOrDateTimeField(field.Id, &field);
+    }
+    return kDateFieldIds.count(field.Id) != 0 || field.Type == "date" || field.Type == "datetime" ||
+           field.Family == TrackerFieldFamily::Date || field.Family == TrackerFieldFamily::DateTime;
+}
+
 bool IsAttachmentFieldId(const std::string& fieldId) {
     const std::string lower = ToLowerAsciiCopy(fieldId);
     return lower == "attachment" || lower == "attachments";

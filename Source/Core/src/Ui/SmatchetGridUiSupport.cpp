@@ -327,6 +327,10 @@ void DrawUndoMenuItem(AppController* app, UiDrawSession* ui, bool readOnlyMode) 
     if (!app || !ui || readOnlyMode) {
         return;
     }
+    // The click drops the entries of a tracker the pane has left, so the item must not name one of those.
+    if (ImGui::IsWindowAppearing()) {
+        ReconcileUndoTargets(*app, *ui, ui->pane().id);
+    }
     const smatchet::grid::undo::Entry* newest = ui->gridUndo.PeekNewest(ui->pane().id);
     if (newest == nullptr || newest->Changes.empty()) {
         return;
@@ -336,12 +340,19 @@ void DrawUndoMenuItem(AppController* app, UiDrawSession* ui, bool readOnlyMode) 
         return;
     }
     const std::string fieldName = ctx->second.Field.Name.empty() ? ctx->second.Field.Id : ctx->second.Field.Name;
-    const std::string label =
-        newest->Changes.size() == 1
-            ? SmatchetLocalization::Format("grid.undo.menu_one", "Undo %s on %s (Ctrl+Z)", fieldName.c_str(),
-                                           newest->Changes.front().IssueId.c_str())
-            : SmatchetLocalization::Format("grid.undo.menu_many", "Undo %s on %d rows (Ctrl+Z)", fieldName.c_str(),
-                                           static_cast<int>(newest->Changes.size()));
+    const std::size_t cells = ui->gridUndo.CellsUndoneWith(*newest);
+    std::string label;
+    if (cells > newest->Changes.size()) {
+        // One key press wrote several columns, and one undo takes them all back.
+        label = SmatchetLocalization::Format("grid.undo.menu_group", "Undo %d changed cells (Ctrl+Z)",
+                                             static_cast<int>(cells));
+    } else if (cells == 1) {
+        label = SmatchetLocalization::Format("grid.undo.menu_one", "Undo %s on %s (Ctrl+Z)", fieldName.c_str(),
+                                             newest->Changes.front().IssueId.c_str());
+    } else {
+        label = SmatchetLocalization::Format("grid.undo.menu_many", "Undo %s on %d rows (Ctrl+Z)", fieldName.c_str(),
+                                             static_cast<int>(cells));
+    }
     if (ImGui::MenuItem(label.c_str())) {
         UndoNewestGridEntry(*app, *ui, ui->pane().id);
     }

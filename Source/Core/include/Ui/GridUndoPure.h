@@ -169,6 +169,18 @@ class History {
         return e == nullptr ? 0 : e->GroupId;
     }
 
+    // How many cells one undo of `entry` takes back: its own changes and those of the entries its key press recorded.
+    std::size_t CellsUndoneWith(const Entry& entry) const {
+        if (entry.GroupId == 0) {
+            return entry.Changes.size();
+        }
+        std::size_t cells = 0;
+        for (const Entry& e : m_undo) {
+            cells += e.GroupId == entry.GroupId ? e.Changes.size() : 0;
+        }
+        return cells;
+    }
+
     // The pane's newest undo entry, in whatever state its changes are (the context menu names it); null when none.
     const Entry* PeekNewest(const std::string& paneId) const {
         for (std::size_t n = m_undo.size(); n > 0; --n) {

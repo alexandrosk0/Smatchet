@@ -187,3 +187,23 @@ TEST_CASE("IsAttachmentFieldId — the attachment column ids, case-insensitive")
     CHECK_FALSE(IsAttachmentFieldId("attach"));
     CHECK_FALSE(IsAttachmentFieldId("summary"));
 }
+
+TEST_CASE("HoldsDateValue: a name such as 'Release candidate' does not make a typed field a date (#3162)") {
+    const auto field = [](const char* id, const char* name, const char* type, TrackerFieldFamily family) {
+        TrackerField f;
+        f.Id = id;
+        f.Name = name;
+        f.Type = type;
+        f.Family = family;
+        return f;
+    };
+    CHECK_FALSE(HoldsDateValue(field("customfield_1", "Release candidate", "string", TrackerFieldFamily::Text)));
+    CHECK_FALSE(HoldsDateValue(field("customfield_2", "Response time (h)", "number", TrackerFieldFamily::Number)));
+    CHECK_FALSE(HoldsDateValue(field("customfield_3", "Update type", "option", TrackerFieldFamily::SelectSingle)));
+    CHECK_FALSE(HoldsDateValue(field("timeestimate", "Remaining", "number", TrackerFieldFamily::Number)));
+
+    CHECK(HoldsDateValue(field("duedate", "Due date", "string", TrackerFieldFamily::Text))); // a known date id
+    CHECK(HoldsDateValue(field("customfield_4", "Ship", "date", TrackerFieldFamily::Unknown)));
+    CHECK(HoldsDateValue(field("customfield_5", "Ship", "", TrackerFieldFamily::DateTime)));
+    CHECK(HoldsDateValue(field("customfield_6", "Start date", "", TrackerFieldFamily::Unknown))); // no type: the guess
+}

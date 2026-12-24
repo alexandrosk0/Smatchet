@@ -10,7 +10,7 @@
 #include "SmatchetToast.h"
 #include "StringUtil.h"
 #include "SmatchetUiSession.h"
-#include "TicketGridSortPure.h" // IsTrackerDateOrDateTimeField
+#include "TicketGridSortPure.h" // HoldsDateValue
 #include "TrackerHttpUtils.h"
 #include "Ui/BulkFieldEditPure.h"
 #include "Ui/GridPastePure.h" // IsFreeValueField
@@ -223,33 +223,6 @@ std::vector<CellChange> FilterUndoConflicts(AppController& app, const GridUndoCo
             ToastType::Warning);
     }
     return kept;
-}
-
-// An undo writes only to the tracker its edit went to. Entries of `paneId` whose pane shows another tracker or site
-// (on Jira, or another account) since, or is gone, are dropped, so no Ctrl+Z, menu item or toast writes to a tracker
-// the user left. An entry whose pane has the same tracker under another client is bound to that client, so the undo can
-// compare and apply there; while the pane has no client yet, it keeps the one it was written through.
-void ReconcileUndoTargets(AppController& app, UiDrawSession& d, const std::string& paneId) {
-    const PendingActionTarget now = app.LatchPendingActionTargetForPane(paneId);
-    d.gridUndo.DropIf(paneId, [&d, &now](const smatchet::grid::undo::Entry& entry) {
-        const std::map<std::uint64_t, GridUndoContext>::iterator ctx = d.gridUndoContext.find(entry.Id);
-        if (ctx == d.gridUndoContext.end()) {
-            return true; // nothing says where it was written
-        }
-        PendingActionTarget& latched = ctx->second.Target;
-        const smatchet::grid::undo::TargetState state = smatchet::grid::undo::CheckTarget(
-            latched.BackendKey, latched.BackendGeneration, now.BackendKey, now.BackendGeneration);
-        if (state == smatchet::grid::undo::TargetState::Rebound && now.Backend) {
-            latched = now;
-        }
-        if (state != smatchet::grid::undo::TargetState::Switched) {
-            return false;
-        }
-        LOG_INFO("GridUndo: pane '%s' switched tracker; entry %llu is dropped", entry.PaneId.c_str(),
-                 static_cast<unsigned long long>(entry.Id));
-        return true;
-    });
-    PruneUndoContext(d);
 }
 
 // Records what an inverse writes as an entry of the other stack, so it can be taken back in turn: the commit results
@@ -601,6 +574,33 @@ void QueueLatestPerCell(UiDrawSession& d, const std::vector<PendingFieldEdit>& i
 }
 
 } // namespace
+
+// An undo writes only to the tracker its edit went to. Entries of `paneId` whose pane shows another tracker or site
+// (on Jira, or another account) since, or is gone, are dropped, so no Ctrl+Z, menu item or toast writes to a tracker
+// the user left. An entry whose pane has the same tracker under another client is bound to that client, so the undo can
+// compare and apply there; while the pane has no client yet, it keeps the one it was written through.
+void ReconcileUndoTargets(AppController& app, UiDrawSession& d, const std::string& paneId) {
+    const PendingActionTarget now = app.LatchPendingActionTargetForPane(paneId);
+    d.gridUndo.DropIf(paneId, [&d, &now](const smatchet::grid::undo::Entry& entry) {
+        const std::map<std::uint64_t, GridUndoContext>::iterator ctx = d.gridUndoContext.find(entry.Id);
+        if (ctx == d.gridUndoContext.end()) {
+            return true; // nothing says where it was written
+        }
+        PendingActionTarget& latched = ctx->second.Target;
+        const smatchet::grid::undo::TargetState state = smatchet::grid::undo::CheckTarget(
+            latched.BackendKey, latched.BackendGeneration, now.BackendKey, now.BackendGeneration);
+        if (state == smatchet::grid::undo::TargetState::Rebound && now.Backend) {
+            latched = now;
+        }
+        if (state != smatchet::grid::undo::TargetState::Switched) {
+            return false;
+        }
+        LOG_INFO("GridUndo: pane '%s' switched tracker; entry %llu is dropped", entry.PaneId.c_str(),
+                 static_cast<unsigned long long>(entry.Id));
+        return true;
+    });
+    PruneUndoContext(d);
+}
 
 // Enqueue half (called once per visible PANE per frame — review MEDIUM-1 split):
 // folds this pane's freshly committed edits into the session queue. No dispatch,
@@ -1012,7 +1012,7 @@ std::vector<BulkRowInput> SharedRowInputs(const std::vector<std::string>& issueI
 // (IsRecordable).
 void RecordBulkUndoEntry(AppController& app, UiDrawSession& d, BulkFieldEditJob& job, const PendingActionTarget& target,
                          const std::vector<std::vector<std::string>>& rowValues, std::vector<PendingFieldEdit>& edits) {
-    const bool date = IsTrackerDateOrDateTimeField(job.Field.Id, &job.Field);
+    const bool date = HoldsDateValue(job.Field);
     smatchet::grid::undo::Entry entry;
     entry.PaneId = job.PaneId;
     entry.BulkJobId = job.Id;
