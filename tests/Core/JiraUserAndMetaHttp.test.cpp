@@ -669,7 +669,7 @@ TEST_CASE("JiraClient::FetchUsersByAccountIds — non-200 maps the status") {
     CHECK(res.error().Kind == TrackerErrorKind::ServerError);
 }
 
-TEST_CASE("JiraClient::BuildCreatePayload: a type the site-wide list ties to a project goes by id (#3317)") {
+TEST_CASE("JiraClient::BuildCreatePayload: a type the site-wide list ties to a project goes by name (#3317)") {
     JiraClient client; // a pure member: no HTTP, no config
     TrackerField type;
     type.Id = "issuetype";
@@ -684,7 +684,7 @@ TEST_CASE("JiraClient::BuildCreatePayload: a type the site-wide list ties to a p
     draft.IssueTypeName = "Story";
     const auto scoped = client.BuildCreatePayload(draft, {type});
     REQUIRE(scoped.has_value());
-    CHECK(scoped.value()["issuetype"] == nlohmann::json{{"id", "10004"}});
+    CHECK(scoped.value()["issuetype"] == nlohmann::json{{"name", "Story"}});
     draft.IssueTypeId = "1";
     draft.IssueTypeName = "Bug";
     const auto global = client.BuildCreatePayload(draft, {type});

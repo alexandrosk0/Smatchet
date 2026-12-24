@@ -130,6 +130,19 @@ void SortComponentCatalog(std::vector<TrackerField>& fields, std::vector<Tracker
     fieldIt->Family = ClassifyTrackerFieldFamily(*fieldIt);
 }
 
+namespace {
+
+// A Jira issue type that belongs to one project (team-managed projects define their own).
+bool HasProjectScope(const nlohmann::json& issueType) {
+    if (!issueType.is_object()) {
+        return false;
+    }
+    const auto scope = issueType.find("scope");
+    return scope != issueType.end() && scope->is_object() && scope->contains("project");
+}
+
+} // namespace
+
 void BuildDedupedIssueTypeOptions(const nlohmann::json& issueTypeArray, std::vector<std::string>& outAllowedValues,
                                   std::vector<TrackerFieldOption>& outOptions) {
     outAllowedValues.clear();
@@ -148,8 +161,7 @@ void BuildDedupedIssueTypeOptions(const nlohmann::json& issueTypeArray, std::vec
         if (issueTypeId.empty() || issueTypeName.empty() || !seenIds.insert(issueTypeId).second) {
             continue;
         }
-        const bool hasProjectScope = issueTypeObj.contains("scope") && issueTypeObj["scope"].is_object() &&
-                                     issueTypeObj["scope"].contains("project");
+        const bool hasProjectScope = HasProjectScope(issueTypeObj);
         TrackerFieldOption option;
         option.Id = issueTypeId;
         option.Value = issueTypeName;
@@ -166,9 +178,7 @@ void BuildDedupedIssueTypeOptions(const nlohmann::json& issueTypeArray, std::vec
             const nlohmann::json priorJson = prior.PayloadJson.empty()
                                                  ? nlohmann::json(nullptr)
                                                  : smatchet::json_safe::ParseBoundedOrDiscarded(prior.PayloadJson);
-            const bool priorHasScope = priorJson.is_object() && priorJson.contains("scope") &&
-                                       priorJson["scope"].is_object() && priorJson["scope"].contains("project");
-            if (hasProjectScope && !priorHasScope) {
+            if (hasProjectScope && !HasProjectScope(priorJson)) {
                 prior = std::move(option);
             }
             continue;
@@ -453,7 +463,9 @@ bool BuildIssueTypeOptionsFromProjectJson(const nlohmann::json& projectJson,
         option.Id = tid;
         option.Value = tname;
         try {
-            option.PayloadJson = it.dump();
+            nlohmann::json payload = it;
+            payload.erase("scope");
+            option.PayloadJson = payload.dump();
         } catch (...) {
             option.PayloadJson.clear();
         }
@@ -465,6 +477,24 @@ bool BuildIssueTypeOptionsFromProjectJson(const nlohmann::json& projectJson,
     std::sort(outOptions.begin(), outOptions.end(),
               [](const TrackerFieldOption& a, const TrackerFieldOption& b) { return a.Value < b.Value; });
     return true;
+}
+
+nlohmann::json CreateIssueTypeRef(const std::string& issueTypeId, const std::string& issueTypeName,
+                                  const std::vector<TrackerField>& catalog) {
+    if (issueTypeId.empty()) {
+        return issueTypeName.empty() ? nlohmann::json() : nlohmann::json{{"name", issueTypeName}};
+    }
+    const auto field =
+        std::find_if(catalog.begin(), catalog.end(), [](const TrackerField& f) { return f.Id == "issuetype"; });
+    if (field != catalog.end()) {
+        const auto option = std::find_if(field->AllowedValueOptions.begin(), field->AllowedValueOptions.end(),
+                                         [&issueTypeId](const TrackerFieldOption& o) { return o.HasId(issueTypeId); });
+        if (option != field->AllowedValueOptions.end() && !option->Value.empty() &&
+            HasProjectScope(smatchet::json_safe::ParseBoundedOrDiscarded(option->PayloadJson))) {
+            return nlohmann::json{{"name", option->Value}};
+        }
+    }
+    return nlohmann::json{{"id", issueTypeId}};
 }
 
 bool ExtractSprintBoardIdsFromPage(const nlohmann::json& boardsJson, std::set<int>& seenBoardIds,

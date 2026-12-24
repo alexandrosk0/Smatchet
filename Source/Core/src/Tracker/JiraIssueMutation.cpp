@@ -7,6 +7,7 @@
 #include "TrackerHttpClient.h"
 #include "TrackerHttpUtils.h"
 #include "Tracker/JiraErrorMessagePure.h"
+#include "Tracker/TrackerFieldCatalogPure.h"
 #include "Tracker/TrackerFieldPayloadPure.h"
 #include "Json/BoundedJsonParse.h"
 #include "Logger.h"
@@ -839,13 +840,12 @@ Result<nlohmann::json, TrackerError> JiraClient::BuildCreatePayload(const IssueD
     }
     outPayload["project"] = nlohmann::json{{"key", draft.ProjectKey}};
 
-    if (!draft.IssueTypeId.empty()) {
-        outPayload["issuetype"] = nlohmann::json{{"id", draft.IssueTypeId}};
-    } else if (!draft.IssueTypeName.empty()) {
-        outPayload["issuetype"] = nlohmann::json{{"name", draft.IssueTypeName}};
-    } else {
+    nlohmann::json issueType =
+        TrackerFieldCatalogPure::CreateIssueTypeRef(draft.IssueTypeId, draft.IssueTypeName, catalog);
+    if (issueType.is_null()) {
         return Result<nlohmann::json, TrackerError>::Err(TrackerErrorInvalidRequest("Issue type is empty."));
     }
+    outPayload["issuetype"] = std::move(issueType);
 
     if (!draft.ParentKey.empty()) {
         outPayload["parent"] = nlohmann::json{{"key", draft.ParentKey}};

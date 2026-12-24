@@ -60,6 +60,8 @@ void SortComponentCatalog(std::vector<TrackerField>& fields, std::vector<Tracker
 ///    `docs/...` and the BLOOP-103 ship report in the PR that introduced
 ///    this helper.
 /// `outAllowedValues` mirrors the order of `outOptions` after dedup.
+/// A kept entry with a scope keeps it in `PayloadJson`: the list covers every project of the site, so its id is
+/// good for that one project only. `CreateIssueTypeRef` reads it.
 void BuildDedupedIssueTypeOptions(const nlohmann::json& issueTypeArray, std::vector<std::string>& outAllowedValues,
                                   std::vector<TrackerFieldOption>& outOptions);
 
@@ -97,9 +99,15 @@ void ApplyCreateMetaToCatalog(const nlohmann::json& metaJson, const std::string&
 /// Build sorted issue-type options from a `/rest/api/3/project/{key}` JSON
 /// object's `issueTypes` array. Returns `true` and fills `outOptions`
 /// (sorted by Value) when at least one usable `{id,name}` is found; returns
-/// `false` with `outOptions` cleared otherwise.
+/// `false` with `outOptions` cleared otherwise. The options carry no scope: every one is valid in this project.
 bool BuildIssueTypeOptionsFromProjectJson(const nlohmann::json& projectJson,
                                           std::vector<TrackerFieldOption>& outOptions);
+
+/// The `issuetype` reference a Jira create sends for a chosen type: `{"id": ...}`, or `{"name": ...}` when the
+/// catalog's row for that id is scoped to some project of the site-wide list, whose id another project refuses
+/// (#3317). Jira finds the name among the target project's own types. Null JSON when neither is given.
+nlohmann::json CreateIssueTypeRef(const std::string& issueTypeId, const std::string& issueTypeName,
+                                  const std::vector<TrackerField>& catalog);
 
 /// Extract de-duped positive board ids from a `/rest/agile/1.0/board` page
 /// JSON object's `values` array, appending into `outBoardIds` (skipping ids

@@ -670,6 +670,34 @@ TEST_CASE("BuildIssueTypeOptionsFromProjectJson: returns false when no usable en
     CHECK_FALSE(TrackerFieldCatalogPure::BuildIssueTypeOptionsFromProjectJson(empty, opts));
 }
 
+TEST_CASE("CreateIssueTypeRef: a type scoped to some project of the site-wide list goes by name (#3317)") {
+    // Team-managed project T (id 20000) owns Story 10004, team-managed U owns Story 10044; company-managed C uses the
+    // global Story 10008. Nothing in the site-wide list says which of them a draft for C may use.
+    const json site = json::array({
+        {{"id", "10004"}, {"name", "Story"}, {"scope", {{"project", {{"id", "20000"}}}}}},
+        {{"id", "10044"}, {"name", "Story"}, {"scope", {{"project", {{"id", "30000"}}}}}},
+        {{"id", "10008"}, {"name", "Story"}},
+        {{"id", "10001"}, {"name", "Epic"}},
+    });
+    TrackerField field;
+    field.Id = "issuetype";
+    TrackerFieldCatalogPure::BuildDedupedIssueTypeOptions(site, field.AllowedValues, field.AllowedValueOptions);
+    const std::vector<TrackerField> catalog = {field};
+    CHECK(TrackerFieldCatalogPure::CreateIssueTypeRef("10004", "Story", catalog) == json{{"name", "Story"}});
+    CHECK(TrackerFieldCatalogPure::CreateIssueTypeRef("10004", "", catalog) == json{{"name", "Story"}});
+    CHECK(TrackerFieldCatalogPure::CreateIssueTypeRef("10001", "Epic", catalog) == json{{"id", "10001"}});
+    CHECK(TrackerFieldCatalogPure::CreateIssueTypeRef("77", "Custom", catalog) == json{{"id", "77"}});
+    CHECK(TrackerFieldCatalogPure::CreateIssueTypeRef("", "Story", {}) == json{{"name", "Story"}});
+    CHECK(TrackerFieldCatalogPure::CreateIssueTypeRef("", "", catalog).is_null());
+
+    // The project's own list: its ids are the right ones, scoped or not.
+    const json project = {
+        {"issueTypes",
+         json::array({{{"id", "10004"}, {"name", "Story"}, {"scope", {{"project", {{"id", "20000"}}}}}}})}};
+    REQUIRE(TrackerFieldCatalogPure::BuildIssueTypeOptionsFromProjectJson(project, field.AllowedValueOptions));
+    CHECK(TrackerFieldCatalogPure::CreateIssueTypeRef("10004", "Story", {field}) == json{{"id", "10004"}});
+}
+
 // ---------------------------------------------------------------------------
 // Sprint board / sprint option extraction (Jira Agile)
 // ---------------------------------------------------------------------------
