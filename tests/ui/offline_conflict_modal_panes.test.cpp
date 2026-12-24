@@ -43,8 +43,9 @@
 #include "FakeNetworkSwitch.h" // hold the fixture tracker down so a resolved edit is not replayed mid-case
 #include "SmatchetUiSession.h"
 #include "Tracker/TrackerFieldValueParseExplain.h"
-#include "Ui/SmatchetGridUiSupport.h"         // SmatchetOfflineConflictUnsavedHintShownForTest
-#include "Ui/SmatchetInlineError.h"           // InlineErrorKindForTests — the parser's reason is on screen
+#include "Ui/SmatchetGridUiSupport.h" // SmatchetOfflineConflictUnsavedHintShownForTest
+#include "Ui/SmatchetInlineError.h"   // InlineErrorKindForTests — the parser's reason is on screen
+#include "OfflineFieldConflictPolicy.h"
 #include "Ui/SmatchetOfflineQueueActionsUi.h" // SmatchetOfflineConflictDraft*ForTest
 #include "Ui/SmatchetSubmitKeys.h"            // KeyHintDrawnForTest
 #include "Ui/SmatchetToast.h"                 // the "Edit discarded" Undo toast (#116)
@@ -121,6 +122,7 @@ void CancelConflictModal(ImGuiTestContext* ctx) {
     g_ui.showConflictResolveModal = false;
     g_ui.conflictResolveDbId = 0;
     g_ui.conflictBackendKey.clear();
+    g_ui.conflictEditKey.clear();
     g_ui.conflictContextJson.clear();
     g_ui.conflictResolveBuf.clear();
     YieldUntil(ctx, [] { return !WindowIsLive("ResolveMergeConflict"); });
@@ -804,6 +806,9 @@ void CaseRowEnterOpensResolver(ImGuiTestContext* ctx, const KeyboardCase& c) {
     }
     IM_CHECK_NO_RET(g_ui.conflictResolveDbId == c.EditId);
     IM_CHECK_STR_EQ_NO_RET(g_ui.conflictBackendKey.c_str(), c.App->FocusedCacheBackendKey().c_str());
+    const std::string editKey = OfflineFieldConflictPolicy::QueuedEditKey(
+        c.App->FocusedCacheBackendKey(), "SMAT-1", "summary", std::string("{\"summary\":\"") + kQueuedSummary + "\"}");
+    IM_CHECK_STR_EQ_NO_RET(g_ui.conflictEditKey.c_str(), editKey.c_str());
     ctx->SetRef(kModalTitle);
     const ImGuiID fieldId = ctx->GetID(kScalarField);
     const bool caret = YieldUntil(ctx, [&] { return ImGui::GetActiveID() == fieldId; }, 30);
@@ -927,6 +932,36 @@ void CaseScalarOlderContextRestoresKeptText(ImGuiTestContext* ctx, const Keyboar
     }
     IM_CHECK_NO_RET(SmatchetOfflineConflictDraftRestoredForTest());
     IM_CHECK_STR_EQ_NO_RET(ResolvedText().c_str(), "a, b, c");
+}
+
+// A queued value that cannot be shown opens an empty field, so the text in it does not tell two edits apart: what
+// was typed for one edit does not come back into another one that has the same queue id.
+void CaseScalarKeptTextStaysWithItsEdit(ImGuiTestContext* ctx, const KeyboardCase& c) {
+    const char* const kUnknownMineJson =
+        "{\"kind\":\"scalar\",\"base\":\"a\",\"mine\":\"\",\"mineKnown\":false,\"theirs\":\"b\"}";
+    const auto typeAndCancel = [&]() {
+        g_ui.conflictEditKey = "one";
+        if (!OpenWithCaretIn(ctx, kUnknownMineJson, c.EditId, kScalarField)) {
+            return false;
+        }
+        ctx->KeyChars("typed");
+        ctx->Yield(2);
+        ctx->SetRef(kModalTitle);
+        ctx->ItemClick("Cancel");
+        return YieldUntil(ctx, [] { return !WindowIsLive(kModalTitle); }, 30);
+    };
+    IM_CHECK_NO_RET(typeAndCancel());
+    IM_CHECK_NO_RET(OpenConflictModal(ctx, kUnknownMineJson, c.EditId));
+    ctx->Yield(2);
+    IM_CHECK_NO_RET(SmatchetOfflineConflictDraftRestoredForTest());
+    IM_CHECK_STR_EQ_NO_RET(ResolvedText().c_str(), "typed");
+    CancelConflictModal(ctx);
+
+    g_ui.conflictEditKey = "two";
+    IM_CHECK_NO_RET(OpenConflictModal(ctx, kUnknownMineJson, c.EditId));
+    ctx->Yield(2);
+    IM_CHECK_NO_RET(!SmatchetOfflineConflictDraftRestoredForTest());
+    IM_CHECK_NO_RET(ResolvedText().empty());
 }
 
 // Enter with nothing typed keeps the user's side: the queued payload is not rebuilt from the text in the box.
@@ -1055,6 +1090,7 @@ extern "C" void SmatchetRegisterOfflineConflictModalPanesTests(ImGuiTestEngine* 
     RegisterKeyboardCase(engine, "Scalar_UnknownMineKeepsQueuedPayload", CaseScalarUnknownMineKeepsQueuedPayload);
     RegisterKeyboardCase(engine, "Scalar_UntouchedEnterKeepsQueuedPayload", CaseScalarUntouchedEnterKeepsQueuedPayload);
     RegisterKeyboardCase(engine, "Scalar_OlderContextRestoresKeptText", CaseScalarOlderContextRestoresKeptText);
+    RegisterKeyboardCase(engine, "Scalar_KeptTextStaysWithItsEdit", CaseScalarKeptTextStaysWithItsEdit);
     RegisterKeyboardCase(engine, "Unverified_DiscardMyEditUndo", CaseDiscardMyEditUndo);
 }
 

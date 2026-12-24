@@ -1032,6 +1032,7 @@ static void RequestConflictResolve(UiDrawSession& d, const UnifiedOfflineRow& ro
     d.conflictResolveDbId = row.dbId;
     d.conflictContextJson = row.conflictContextJson;
     d.conflictBackendKey = row.backendKey;
+    d.conflictEditKey = OfflineFieldConflictPolicy::QueuedEditKey(row.backendKey, row.issue, row.field, row.payload);
     d.showConflictResolveModal = true;
 }
 
@@ -1336,9 +1337,9 @@ static bool g_conflictPopupWasOpen = false;             // the resolver's popup 
 
 // A resolution that was typed and then cancelled, kept so that Cancel does not lose a hand merge. It lives
 // in the draft store (DraftStore.h, surface "offline.conflict", scope = the queue id), so it also survives
-// a restart. The entry's base is the field as the resolver opened it then (`g_conflictSeed`): the text
-// comes back only into a conflict that opens with the same seed, so it never lands on a conflict whose two
-// sides have changed, nor on another edit that was given the same queue id later.
+// a restart. The entry's base is the queued edit (`conflictEditKey`) and the field as the resolver opened it then
+// (`g_conflictSeed`): the text comes back only when both are the same (KeptResolutionBelongs), so it never lands
+// on a conflict whose opening text has changed, nor on another edit that was given the same queue id later.
 static const char* const kConflictDraftSurface = "offline.conflict";
 
 static std::string ConflictDraftScope(std::int64_t dbId) { return std::to_string(static_cast<long long>(dbId)); }
@@ -1361,7 +1362,8 @@ static bool KeepConflictDraft(const UiDrawSession& d) {
         smatchet::drafts::Erase(kConflictDraftSurface, scope);
         return false;
     }
-    return smatchet::drafts::Put(kConflictDraftSurface, scope, typed, g_conflictSeed);
+    return smatchet::drafts::Put(kConflictDraftSurface, scope, typed,
+                                 OfflineFieldConflictPolicy::KeptResolutionBase(d.conflictEditKey, g_conflictSeed));
 }
 
 // On open, after the field is seeded: puts back the resolution kept for this edit, when the conflict
@@ -1374,7 +1376,8 @@ static void RestoreConflictDraft(UiDrawSession& d, const ConflictModalCtx& ctx) 
     if (!smatchet::drafts::Get(kConflictDraftSurface, scope, draft)) {
         return;
     }
-    const bool sameConflict = draft.Base == g_conflictSeed || (!ctx.MineKnown && draft.Base == ctx.UntrustedMine);
+    const bool sameConflict = OfflineFieldConflictPolicy::KeptResolutionBelongs(draft.Base, d.conflictEditKey,
+                                                                                g_conflictSeed, ctx.UntrustedMine);
     if (d.conflictResolveBuf.empty() || !sameConflict) {
         smatchet::drafts::Erase(kConflictDraftSurface, scope);
         return;
@@ -1405,6 +1408,7 @@ static void FinishConflictModal(UiDrawSession& d, const char* statusMsg) {
     d.conflictResolveBuf.clear();
     d.conflictContextJson.clear();
     d.conflictBackendKey.clear();
+    d.conflictEditKey.clear();
     d.conflictResolveDbId = 0;
     ResetConflictKeyboardState();
     ImGui::CloseCurrentPopup();
