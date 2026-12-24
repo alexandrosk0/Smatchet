@@ -153,9 +153,9 @@ TEST_CASE("robustness — null buffer + cursor clamping") {
     CHECK(out2.ReplaceEnd <= static_cast<int>(buf.size()));
 }
 
-TEST_CASE("value context — a field name with accented letters falls apart") {
+TEST_CASE("value context — a field name with accented letters is one word") {
     std::vector<TrackerField> fields = DefaultFields();
     fields[0].Name = "Zustand\xC3\xBC";
     const std::string buf = "Zustand\xC3\xBC:";
-    CHECK_FALSE(HasInsert(Run(buf, static_cast<int>(buf.size()), fields), "Backlog"));
+    CHECK(HasInsert(Run(buf, static_cast<int>(buf.size()), fields), "Backlog"));
 }

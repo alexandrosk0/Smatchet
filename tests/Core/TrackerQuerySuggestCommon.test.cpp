@@ -270,7 +270,7 @@ TEST_CASE("BeginQuerySuggestPass: resets stale pass state and resolves the repla
     CHECK(pass.Prefix == "Do");
 }
 
-TEST_CASE("BeginQuerySuggestPass: an accented letter or an at sign ends the typed word") {
+TEST_CASE("BeginQuerySuggestPass: the typed word includes accented letters and an e-mail address") {
     const auto prefixOf = [](const std::string& buf, int cursor) {
         QuerySuggestBuild out;
         QuerySuggestPass pass;
@@ -279,12 +279,13 @@ TEST_CASE("BeginQuerySuggestPass: an accented letter or an at sign ends the type
         return pass.Prefix;
     };
     const auto atEnd = [&](const std::string& buf) { return prefixOf(buf, static_cast<int>(buf.size())); };
-    CHECK(atEnd("assignee = M\xC3\xBC") == "");
-    CHECK(atEnd("assignee=zo\xC3\xAB@corp.exam") == "corp.exam");
-    // The caret inside the word takes the letters around it.
+    CHECK(atEnd("assignee = M\xC3\xBC") == "M\xC3\xBC");
+    CHECK(atEnd("assignee=zo\xC3\xAB@corp.exam") == "zo\xC3\xAB@corp.exam");
+    // The caret inside the word takes the whole word.
     CHECK(prefixOf("status = Gr\xC3\xB6\xC3\x9F"
                    "e AND x = 1",
-                   11) == "Gr");
+                   11) == "Gr\xC3\xB6\xC3\x9F"
+                          "e");
     // Such a value still goes in quoted.
     CHECK(QueryValueNeedsQuotes("M\xC3\xBCller"));
     CHECK(QueryValueNeedsQuotes("a@b.c"));

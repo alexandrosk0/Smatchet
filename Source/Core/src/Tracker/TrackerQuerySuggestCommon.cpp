@@ -11,6 +11,8 @@ namespace tracker_query_suggest {
 
 bool IsQueryIdChar(unsigned char ch) { return std::isalnum(ch) != 0 || ch == '_' || ch == '.' || ch == '-'; }
 
+bool IsQueryWordChar(unsigned char ch) { return ch >= 0x80 || ch == '@' || IsQueryIdChar(ch); }
+
 bool QueryValueNeedsQuotes(const std::string& s) {
     if (s.empty()) {
         return true;
@@ -284,10 +286,10 @@ void ResolveQueryReplaceRange(const char* buf, int bufLen, int cursor, int selSt
     }
     int L = cursor;
     int R = cursor;
-    while (L > 0 && IsQueryIdChar(static_cast<unsigned char>(buf[L - 1]))) {
+    while (L > 0 && IsQueryWordChar(static_cast<unsigned char>(buf[L - 1]))) {
         --L;
     }
-    while (R < bufLen && IsQueryIdChar(static_cast<unsigned char>(buf[R]))) {
+    while (R < bufLen && IsQueryWordChar(static_cast<unsigned char>(buf[R]))) {
         ++R;
     }
     replaceStart = L;

@@ -585,7 +585,7 @@ TEST_CASE("robustness — null buffer, out-of-range cursor, suggestion cap") {
     }
 }
 
-TEST_CASE("value mode — a field name with accented letters falls apart") {
+TEST_CASE("value mode — a field name with accented letters is one word") {
     std::vector<TrackerField> fields = DefaultFields();
     TrackerField size = MakeField("size",
                                   "Gr\xC3\xB6\xC3\x9F"
@@ -595,5 +595,5 @@ TEST_CASE("value mode — a field name with accented letters falls apart") {
     fields.push_back(size);
     const std::string buf = "Gr\xC3\xB6\xC3\x9F"
                             "e = ";
-    CHECK_FALSE(HasInsert(Run(buf, static_cast<int>(buf.size()), fields, DefaultUsers()), "XL"));
+    CHECK(HasInsert(Run(buf, static_cast<int>(buf.size()), fields, DefaultUsers()), "XL"));
 }

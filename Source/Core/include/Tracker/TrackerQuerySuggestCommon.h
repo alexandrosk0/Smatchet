@@ -19,6 +19,10 @@ namespace tracker_query_suggest {
 /// (alphanumeric, '_', '.', '-').
 bool IsQueryIdChar(unsigned char ch);
 
+/// True for characters of a word being typed: an id char, '@' (an e-mail address) or any byte of a non-ASCII
+/// character. Wider than IsQueryIdChar, which still decides when an inserted value needs quotes.
+bool IsQueryWordChar(unsigned char ch);
+
 /// True when the value must be wrapped in quotes to be a valid token (empty,
 /// or containing a non-id char, a quote, or a backslash).
 bool QueryValueNeedsQuotes(const std::string& s);

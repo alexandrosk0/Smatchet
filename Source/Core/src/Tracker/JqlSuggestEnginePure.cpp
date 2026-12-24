@@ -23,8 +23,8 @@ using tracker_query_suggest::AsciiStartsWithIgnoreCase;
 using tracker_query_suggest::BeginQuerySuggestPass;
 using tracker_query_suggest::FindTrackerField;
 using tracker_query_suggest::IsQueryDateField;
-using tracker_query_suggest::IsQueryIdChar;
 using tracker_query_suggest::IsQueryUserField;
+using tracker_query_suggest::IsQueryWordChar;
 using tracker_query_suggest::QuerySuggestPass;
 using tracker_query_suggest::SortAndCapQuerySuggestions;
 
@@ -274,7 +274,7 @@ static std::vector<JqlToken> TokenizeJqlPrefix(const char* buf, int end) {
             continue;
         }
         int j = i;
-        while (j < end && IsQueryIdChar(static_cast<unsigned char>(buf[j]))) {
+        while (j < end && IsQueryWordChar(static_cast<unsigned char>(buf[j]))) {
             ++j;
         }
         if (j == i) {
