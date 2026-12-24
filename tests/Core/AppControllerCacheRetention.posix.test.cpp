@@ -19,6 +19,8 @@
 
 #include <chrono>
 #include <cstdio>
+#include <fstream>
+#include <ghc/filesystem.hpp>
 #include <sqlite3.h>
 #include <memory>
 #include <mutex>
@@ -209,6 +211,33 @@ TEST_CASE(
         }
         CHECK(restamped);
     }
+}
+
+TEST_CASE("cache retention: no sweep while the saved panes or the settings cannot be read (#2898)") {
+    Rig rig;
+    std::string path = ConfigManager::GetConfigPath();
+    SUBCASE("settings") {}
+    SUBCASE("panes") {
+        path = ConfigManager::GetPanesPath();
+        std::ofstream(path, std::ios::binary) << "{}";
+    }
+    const auto savedSize = ghc::filesystem::file_size(path);
+    ghc::filesystem::resize_file(path, 64u * 1024u * 1024u + 1u); // over the read cap: unreadable everywhere
+    ConfigManager::InvalidateCache();
+    rig.App.MakeCacheRetentionCheckDueForTest();
+    rig.App.TickAllContexts();
+    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    CHECK_FALSE(rig.SweepRecorded());
+    CHECK(rig.Tickets("Unused@x") == 2); // it may be a pane's: nothing is purged
+
+    ghc::filesystem::resize_file(path, savedSize); // readable again: the same check now sweeps
+    ConfigManager::InvalidateCache();
+    REQUIRE(WaitUntil([&]() {
+        rig.App.MakeCacheRetentionCheckDueForTest(); // again each time: the skipped sweep may still be finishing
+        rig.App.TickAllContexts();
+        return rig.SweepRecorded();
+    }));
+    CHECK(rig.Tickets("Unused@x") == 0);
 }
 
 TEST_CASE("cache retention: free pages left by an earlier sweep are handed back by the next one") {

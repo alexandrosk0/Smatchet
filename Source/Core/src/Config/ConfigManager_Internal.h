@@ -11,11 +11,13 @@
 
 #include <chrono>
 #include <cstdint>
+#include <exception>
 #include <functional>
 #include <mutex>
 #include <string>
 
 #include "ConfigManager.h" // for TrackerConfig (used by GetCachedConfigRef)
+#include "Logger.h"
 
 #include <nlohmann/json.hpp>
 
@@ -74,6 +76,11 @@ struct ConfigFileRead {
 // config file, a Damaged one latches the startup warning (ConfigManager::TakeStartupConfigWarning).
 ConfigFileRead ReadConfigFile(const std::string& path);
 
+// Keeps the bytes of a damaged file as `<path>.corrupt-<unix time>` (owner only) before a write replaces it; false when
+// that failed, and the write must not happen. An empty file holds nothing to keep, and a write that failed after the
+// copy was made is retried without making another.
+bool KeepDamagedConfigCopy(const std::string& path, const std::string& raw);
+
 // The default-settings layer with `user` laid over it.
 nlohmann::json MergeOverDefaultSettings(const nlohmann::json& user);
 
@@ -82,6 +89,74 @@ nlohmann::json MergeOverDefaultSettings(const nlohmann::json& user);
 // is Unreadable, or it is Damaged and no copy of it could be kept. A Damaged file is copied beside itself
 // (`<file>.corrupt-<unix time>`, owner only) before this returns true, so the write that replaces it loses nothing.
 bool LoadConfigWriteBase(nlohmann::json& out);
+
+// -------- the layout files: smatchet_views.json and smatchet_panes.json (#2898) -----------
+
+// Tells the user once that `path` is damaged (ConfigManager::TakeLayoutFileWarning); again only after a good read.
+void NoteLayoutFileDamaged(const std::string& path);
+void NoteLayoutFileGood(const std::string& path);
+
+// Reads a layout file. `parse(json, out)` throws on content it does not accept. A file that is missing gives an empty
+// `File`; so does a damaged one, whose damage is noted. One that could not be read gives an empty `File` flagged
+// FromUnreadableFile. Blocking.
+template <class File, class Parse> File LoadLayoutFile(const std::string& path, Parse parse) {
+    File out;
+    ConfigFileRead read;
+    try {
+        read = ReadConfigFile(path);
+    } catch (const std::exception& ex) { // e.g. out of memory: the content is as unknown as after a failed read
+        LOG_ERROR("ConfigManager: reading '%s' failed: %s", path.c_str(), ex.what());
+        read.State = ConfigFileState::Unreadable;
+    }
+    if (read.State == ConfigFileState::Unreadable) {
+        out.FromUnreadableFile = true;
+        return out;
+    }
+    bool damaged = read.State == ConfigFileState::Damaged;
+    if (read.State == ConfigFileState::Loaded) {
+        try {
+            parse(read.Json, out);
+        } catch (const std::exception& ex) {
+            LOG_ERROR("ConfigManager: '%s' has content this build does not accept: %s", path.c_str(), ex.what());
+            damaged = true;
+        }
+    }
+    if (damaged) {
+        NoteLayoutFileDamaged(path);
+    } else {
+        NoteLayoutFileGood(path);
+    }
+    return out;
+}
+
+// Whether `next` may replace the whole layout file. False (logged) in three cases: `next` holds defaults from a load
+// that could not read the file; the file cannot be read now; it is damaged and no copy of it could be kept.
+// Blocking. It takes the locks of ReadConfigFile, so call it before taking them for the write.
+template <class File, class Parse> bool MayReplaceLayoutFile(const std::string& path, const File& next, Parse parse) {
+    ConfigFileRead onDisk;
+    if (next.FromUnreadableFile) {
+        onDisk.State = ConfigFileState::Unreadable;
+    } else {
+        onDisk = ReadConfigFile(path);
+    }
+    if (onDisk.State == ConfigFileState::Loaded) {
+        try {
+            File probe;
+            parse(onDisk.Json, probe);
+        } catch (const std::exception&) {
+            onDisk.State = ConfigFileState::Damaged; // logged by the load
+            onDisk.Raw = onDisk.Json.dump(4);
+        }
+    }
+    if (onDisk.State == ConfigFileState::Unreadable) {
+        LOG_WARN("ConfigManager: '%s' was not saved, to keep a file that could not be read", path.c_str());
+        return false;
+    }
+    return onDisk.State != ConfigFileState::Damaged || KeepDamagedConfigCopy(path, onDisk.Raw);
+}
+
+// Atomic whole-file write; a failure is logged and noted for the UI. Blocking; takes the locks itself.
+bool WriteLayoutFile(const std::string& path, const nlohmann::json& content);
 
 // -------- secret protection (DPAPI on Windows, passthrough elsewhere) -----------------
 

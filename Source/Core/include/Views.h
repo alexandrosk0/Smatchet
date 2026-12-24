@@ -96,7 +96,11 @@ class Views {
     /// Views can't observe direct slice mutations.
     void BumpRevision() { Revision_.fetch_add(1); }
 
+    /// True when smatchet_views.json could not be read, so these views are defaults and are not saved this session.
+    bool IsFromUnreadableFile() const { return Disk.FromUnreadableFile; }
+
   private:
+    void SaveBootstrap();
     void ApplyTrackerFromConfig(const TrackerConfig& cfg);
     static std::string BuildIdFromName(const std::string& name);
     static bool Exists(const std::vector<ViewDefinition>& views, const std::string& id);

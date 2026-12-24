@@ -255,3 +255,12 @@ TEST_CASE("IconNameMatchesNoIcon: a typed name with no glyph, never a blank one"
     CHECK_FALSE(IconNameMatchesNoIcon("", ""));
     CHECK_FALSE(IconNameMatchesNoIcon("   ", ""));
 }
+
+TEST_CASE("MayEditTrackerButtons: only with a tracker whose saved buttons were read (#2898)") {
+    using smatchet::toolbar_editor::MayEditTrackerButtons;
+    PersistentViewsFile loaded; // no file, or one without buttons, is fine
+    CHECK(MayEditTrackerButtons(true, loaded));
+    CHECK_FALSE(MayEditTrackerButtons(false, loaded));
+    loaded.FromUnreadableFile = true;
+    CHECK_FALSE(MayEditTrackerButtons(true, loaded));
+}

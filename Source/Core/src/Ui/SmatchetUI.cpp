@@ -672,6 +672,13 @@ void SmatchetUI::drawPerFrameTicksAndHandlers(AppController& app, UiDrawSession&
                                     "free disk space and that the settings files are not locked."),
             ToastType::Error, 15000);
     }
+    // Saved views or the pane layout were replaced by defaults (#2898). Polled, because the panes load after startup.
+    ConfigManager::StartupConfigWarning layoutWarning;
+    if (ConfigManager::TakeLayoutFileWarning(layoutWarning)) {
+        SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.settings", "Settings"),
+                                              smatchet::ui::LayoutFileWarningText(layoutWarning), ToastType::Warning,
+                                              12000);
+    }
     // The startup banners wait for the cache open: the legacy-pending banner and the cache notice are produced by it.
     if (d.cfgInitialized && !d.offlineLegacyStartupBannerConsumed && !app.IsLocalCacheOpening()) {
         d.offlineLegacyStartupBannerConsumed = true;

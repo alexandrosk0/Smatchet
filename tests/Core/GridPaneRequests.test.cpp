@@ -442,3 +442,23 @@ TEST_CASE("Pane requests: an added pane takes the source label and no user overr
     CHECK(panes[1].title == panes[0].title);
     CHECK_FALSE(panes[1].titleOverridden);
 }
+
+TEST_CASE("BuildPersistedPanes keeps order and focus, and marks panes that must not be saved (#2898)") {
+    std::vector<GridPane> panes(2);
+    panes[0].id = "p1";
+    panes[0].title = "One";
+    panes[0].backendKey = "Jira";
+    panes[0].viewId = "v1";
+    panes[1].id = "p2";
+    const PersistentPanesFile image = SmatchetGridPaneWindows::BuildPersistedPanes(panes, "p2", false, false);
+    REQUIRE(image.Panes.size() == 2u);
+    CHECK(image.Panes[0].Id == "p1");
+    CHECK(image.Panes[0].Title == "One");
+    CHECK(image.Panes[0].BackendKey == "Jira");
+    CHECK(image.Panes[0].ViewId == "v1");
+    CHECK(image.Panes[1].Id == "p2");
+    CHECK(image.FocusedPaneId == "p2");
+    CHECK_FALSE(image.FromUnreadableFile);
+    CHECK(SmatchetGridPaneWindows::BuildPersistedPanes(panes, "p2", true, false).FromUnreadableFile);
+    CHECK(SmatchetGridPaneWindows::BuildPersistedPanes(panes, "p2", false, true).FromUnreadableFile);
+}
