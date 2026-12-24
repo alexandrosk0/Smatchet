@@ -1377,6 +1377,31 @@ Applied 2026-12-22. `tests/ui/bulk_field_edit.test.cpp` has both cases: `Status_
 
   Applied 2026-12-22. `GridPanes/CatalogCueSaysWhyAndRetryRecovers` in `tests/ui/grid_pane_windows.test.cpp` drives a GitHub pane beside a healthy Jira pane through Unavailable, AwaitingBackend and None, and the Jira pane through Unresolved. It checks the tooltip, where Retry sits in a wide and in a narrow pane, that Retry shows only for Unavailable, that a click fetches again, and one log line per change. Not drawn by a test: Loading (the fake answers at once) and NotLoaded; both keep their doctest coverage of `ChooseGridCatalogCue`. No case checks that the cue stays away from the welcome, loading and error states: those replace the table, and the cue is drawn with the table. How the cue looks is still a judgement for a person.
 
+# The unreadable-settings startup toast has no on-screen test and no French row
+
+- **Category**: test
+- **Priority**: P3
+- **Date**: 2026-12-23
+- **Observed on**: PR #2829 (Issue #2646)
+- **Status**: applied
+
+## What happened
+
+A settings file that exists but cannot be read now raises a startup toast (`config.unreadable`, text in `Source/Core/include/Ui/StartupConfigWarningText.h`). Unit tests cover when the warning is raised and which text is chosen. Nothing covers the toast on screen: it is longer than the damaged-file text and nobody has checked that it wraps and stays readable in its 12 s.
+
+`config.unreadable` also has no row in `SmatchetLocalization.cpp`, so French users see it in English. That file was under the `att-w3-s7b-comments` plan-lock when #2829 was written.
+
+## What would close it
+
+1. A bucket-E case that starts the app with a settings file over the 64 MiB read cap (unreadable on every platform) and asserts that the toast is shown with its full text inside the window.
+2. A French row for `config.unreadable` once the lock is released.
+
+## Resolution
+
+Applied 2026-12-23. `StartupConfigToast` in `tests/ui/startup_config_toast.test.cpp`, run by `scripts/dev/test-ui-startup-config-toast.sh` on a settings file just over the 64 MiB cap, checks that the app raises the toast, that every character of its text is drawn inside the toast and inside the window, in English and in French, and that the app leaves the file alone while it runs. The French row had already landed.
+
+Status: applied (2026-12-23; was: open)
+
 - 2026-06-07 · code-review (via orchestrator) · [test] · P2 — bucket-E coverage missing for multi-grid Slice-3 observable lifecycle (PR #975)
   Details: PR #975 (multi-grid Slice 3 — N concurrent live contexts, per-context catalog, visibility lifecycle) ships with bucket-A unit coverage only. The two user-observable lifecycle behaviours have no headless ImGui-Test-Engine coverage: (1) a non-focused but VISIBLE pane goes live and receives ticket updates (`EnsurePaneLiveSyncStarted` one-shot kick + `TickAllContexts` streaming apply); (2) a hidden pane's context is retired after the grace window and a reshow regenerates a fresh context (fresh initial-sync kick, catalog starts empty). Regressions in either would be silent — nothing red-flags a pane that stops syncing or a retired context that never regenerates.
   Concrete next action: use the `test-authoring` skill — two `tests/ui/*.test.cpp` bucket-E cases on the deterministic fake-tracker fixture: (a) open two panes, focus one, script a fetch for the non-focused visible pane, assert its grid rows update; (b) hide a pane past `kHiddenContextGrace` (or inject a short grace), assert context retirement (husk), reshow, assert a fresh context syncs from scratch. Cite PR #975.

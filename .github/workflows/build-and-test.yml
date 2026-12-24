@@ -1909,6 +1909,7 @@ jobs:
       # without the fixture. test-ui-offline-conflict-modal needs the fixture's SMAT-1 plus a throwaway
       # local cache, which its driver switches on itself. test-ui-window-relaunch launches the app three times on one
       # profile and checks the dock layout the first launch saved at exit.
+      # test-ui-startup-config-toast starts the app on a settings file too large to open and checks its warning toast.
       - name: Run grid search + grid panes + left-view history + data-dependent windows bucket-E (hard)
         if: ${{ !cancelled() }}
         shell: bash
@@ -1920,7 +1921,7 @@ jobs:
         run: |
           set -uo pipefail
           failed=0
-          for driver in test-ui-grid-search-apply test-ui-grid-pane-windows test-ui-left-view-history test-ui-bulk-field-edit test-ui-grid-spreadsheet test-ui-data-dependent-windows test-ui-jira-link-gesture test-ui-offline-conflict-modal test-ui-window-relaunch; do
+          for driver in test-ui-grid-search-apply test-ui-grid-pane-windows test-ui-left-view-history test-ui-bulk-field-edit test-ui-grid-spreadsheet test-ui-data-dependent-windows test-ui-jira-link-gesture test-ui-offline-conflict-modal test-ui-window-relaunch test-ui-startup-config-toast; do
             attempts=2
             rc=1
             for attempt in $(seq 1 "$attempts"); do
