@@ -28,6 +28,7 @@ extern "C" void SmatchetRegisterSyncStallVisibleCueTests(ImGuiTestEngine* engine
 extern "C" void SmatchetRegisterAnnotateBeforeClCueTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterToolbarAppendCacheCueTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterAttachmentThumbnailLoadingCueTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterSelfDumpProviderTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterImageTextureCacheEvictionTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterPriorityIconBadBytesTests(ImGuiTestEngine* engine);
 // nightly-monkey-tester Layer 2 — random-input UI monkey (self-gated on SMATCHET_UI_MONKEY=1).
@@ -130,6 +131,7 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
     SmatchetRegisterAnnotateBeforeClCueTests(engine);
     SmatchetRegisterToolbarAppendCacheCueTests(engine);
     SmatchetRegisterAttachmentThumbnailLoadingCueTests(engine);
+    SmatchetRegisterSelfDumpProviderTests(engine);
     SmatchetRegisterImageTextureCacheEvictionTests(engine);
     SmatchetRegisterPriorityIconBadBytesTests(engine);
     SmatchetRegisterUiMonkeyTests(engine); // self-gated on SMATCHET_UI_MONKEY=1

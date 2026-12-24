@@ -47,15 +47,87 @@
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
 #include "MemoryTelemetry.h"
+#include "Persistence/SmatchetImageTextureCache.h"
+#include "Ui/SmatchetUiSession.h"
 
 #include "imgui.h"
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
+#include "imgui_internal.h"
 
 #include <atomic>
 #include <cstddef>
+#include <cstring>
+#include <string>
+#include <vector>
+
+extern UiDrawSession g_ui; // defined in the UI TU; app-backed tests read and write it directly
 
 namespace {
+
+bool TooltipIsShown() {
+    for (const ImGuiWindow* window : ImGui::GetCurrentContext()->Windows) {
+        if ((window->Flags & ImGuiWindowFlags_Tooltip) != 0 && window->Active && !window->Hidden) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// The first card's thumbnail button, or 0. A wildcard path does not reach it through the nested child windows.
+ImGuiID ThumbnailButtonId() {
+    for (ImGuiWindow* window : ImGui::GetCurrentContext()->Windows) {
+        if (window->Active && std::strstr(window->Name, "/AttachmentCard_") != nullptr) {
+            return window->GetID("##attachment_thumb");
+        }
+    }
+    return 0;
+}
+
+// The real Attachment Preview window with one image whose thumbnail is loaded.
+void RegisterThumbnailTooltip(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "Attachment", "Thumbnail_HoverShowsTooltip");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const std::vector<unsigned char> pixels(static_cast<std::size_t>(64) * 32 * 4, 0x7f);
+        ImTextureData* texture = nullptr;
+        std::string error;
+        IM_CHECK(SmatchetImageTextureCache::CreateUserTexture(pixels, 64, 32, texture, error));
+
+        AttachmentWindowEntry entry;
+        entry.Filename = "picture.png";
+        entry.Url = "smatchet-test://picture";
+        entry.MimeType = "image/png";
+        entry.ImageWidth = 64;
+        entry.ImageHeight = 32; // wide, so there is padding below the thumbnail
+        entry.PreviewRequestIssued = true;
+        entry.DimensionParseDone = true;
+        entry.ThumbnailTextureData = texture;
+        g_ui.attachmentWindowEntries.assign(1, entry);
+        g_ui.attachmentWindowSelectedIndex = 0;
+        g_ui.attachmentPreviewWindowOpen = true;
+        ctx->Yield(3);
+
+        const ImGuiID thumbnail = ThumbnailButtonId();
+        const bool found = thumbnail != 0 && ctx->ItemExists(thumbnail);
+        IM_CHECK_NO_RET(found);
+        if (found) {
+            ctx->MouseMove(thumbnail);
+            ctx->Yield(2);
+            IM_CHECK_NO_RET(TooltipIsShown());
+            ctx->MouseMoveToPos(ImVec2(1.0f, 1.0f));
+            ctx->Yield(2);
+            IM_CHECK_NO_RET(!TooltipIsShown());
+        }
+
+        for (AttachmentWindowEntry& shown : g_ui.attachmentWindowEntries) {
+            shown.ThumbnailTextureData = nullptr;
+        }
+        g_ui.attachmentPreviewWindowOpen = false;
+        g_ui.attachmentWindowEntries.clear();
+        SmatchetImageTextureCache::QueueUserTextureDestroy(texture);
+        ctx->Yield(2);
+    };
+}
 
 // Mirror of SmatchetAttachmentPreviewUi.cpp:653-659. Reads the SAME global gauge
 // the production code reads, evaluates the SAME `> 0` predicate, and submits the
@@ -63,8 +135,7 @@ namespace {
 // findable proxy (TextDisabled carries no stable id); it is gated on the exact
 // same predicate so it is on screen iff the real cue is.
 void SubmitThumbnailLoadingCue() {
-    const std::size_t loadingThumbs =
-        smatchet::memtel::PendingThumbnailUploads().load(std::memory_order_relaxed);
+    const std::size_t loadingThumbs = smatchet::memtel::PendingThumbnailUploads().load(std::memory_order_relaxed);
     if (loadingThumbs > 0) {
         // The real cue text the production surface renders. The headless test
         // font may render some glyphs as missing, but the call exercises the
@@ -120,6 +191,7 @@ void RegisterVisibleWhileLoading(ImGuiTestEngine* engine) {
 
 extern "C" void SmatchetRegisterAttachmentThumbnailLoadingCueTests(ImGuiTestEngine* engine) {
     RegisterVisibleWhileLoading(engine);
+    RegisterThumbnailTooltip(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

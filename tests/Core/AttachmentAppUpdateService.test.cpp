@@ -7,8 +7,8 @@
 //
 // Scope note: the network paths (CheckForAppUpdate, DownloadAndLaunchInstallerUpdate, and the
 // download step inside OpenAttachment / OpenAttachmentInSystemViewer / DownloadAttachmentForPreview)
-// make live cpr calls and cannot run in a hermetic unit. These tests cover the deterministic,
-// pre-download decision logic that is reachable without a network: the collection-handler dispatch,
+// make live cpr calls and cannot run in a hermetic unit, except up to a refused loopback connection. These tests cover
+// the deterministic, pre-download decision logic that is reachable without a network: the collection-handler dispatch,
 // the no-handler URL fallback, and the preview-handler early-rejection branches. The compile-time
 // version helpers are covered too (non-empty contract).
 //
@@ -24,6 +24,9 @@
 #include "Types/AttachmentTypes.h"
 
 #include <doctest/doctest.h>
+#if defined(_WIN32)
+#include <windows.h>
+#endif
 
 #include <string>
 #include <vector>
@@ -279,3 +282,38 @@ TEST_CASE("a failed download says it was opened in the browser only when the bro
     CHECK(deps.OpenUrlCalls.size() == 2);
     CHECK(error.find("browser") != std::string::npos);
 }
+
+#if defined(_WIN32)
+TEST_CASE("the installer can be written to a temporary folder outside the system code page (#2973)") {
+    const wchar_t* const names[] = {L"TMP", L"TEMP"};
+    std::wstring old[2];
+    for (int i = 0; i < 2; ++i) {
+        std::vector<wchar_t> value(32767);
+        old[i].assign(value.data(), GetEnvironmentVariableW(names[i], value.data(), 32767));
+    }
+    wchar_t base[MAX_PATH + 1] = {};
+    REQUIRE(GetTempPathW(MAX_PATH + 1, base) > 0);
+    // Devanagari: no ANSI code page of Windows has it.
+    const std::wstring dir = std::wstring(base) + L"smatchet_\x0915_" + std::to_wstring(GetCurrentProcessId());
+    REQUIRE(CreateDirectoryW(dir.c_str(), nullptr) != FALSE);
+    for (const wchar_t* name : names) {
+        SetEnvironmentVariableW(name, dir.c_str());
+    }
+
+    FakeAttachmentAppUpdateDeps deps;
+    AttachmentAppUpdateService svc(deps);
+    // Nothing listens on port 1, so this ends at the download, which starts only once the file is open.
+    const VoidResult result =
+        svc.DownloadAndLaunchInstallerUpdate("http://127.0.0.1:1/x.exe", "x-windows-setup.exe", nullptr);
+
+    for (int i = 0; i < 2; ++i) {
+        SetEnvironmentVariableW(names[i], old[i].empty() ? nullptr : old[i].c_str());
+    }
+    const bool leftEmpty = RemoveDirectoryW(dir.c_str()) != FALSE; // the partial file was deleted
+    REQUIRE_FALSE(result.has_value());
+    INFO(result.error());
+    CHECK(result.error().find("Failed to download installer") != std::string::npos);
+    CHECK(leftEmpty);
+    CHECK(deps.RequestAppQuitCalls == 0);
+}
+#endif

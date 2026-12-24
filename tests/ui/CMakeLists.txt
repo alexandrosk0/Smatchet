@@ -102,6 +102,7 @@ set(_SMATCHET_UI_TEST_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/annotate_before_cl_cue.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/toolbar_append_cache_cue.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/attachment_thumbnail_loading_cue.test.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/self_dump_provider.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/image_texture_cache_eviction.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/priority_icon_bad_bytes.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/window_expand.test.cpp"
