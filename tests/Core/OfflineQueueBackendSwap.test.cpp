@@ -18,6 +18,7 @@
 #include "../support/FakeTrackerClient.h"
 #include "../support/OfflineQueueTestEnv.h"
 
+#include "ConfigManager.h"
 #include "IssueDraft.h"
 #include "OfflineQueueService.h"
 
@@ -189,4 +190,55 @@ TEST_CASE("offline field-edit replay (#2871): a tracker switch during the tick n
 
     CHECK(trackers.Old->UpdateIssueFieldsCallCount() == 1u);
     CHECK(trackers.New->UpdateIssueFieldsCallCount() == 0u);
+}
+
+TEST_CASE("offline replay (#2871): rows of a site whose token is withheld stay queued when the tracker switches during "
+          "the tick" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    ConfigManager::Update([](TrackerConfig& cfg) {
+        cfg.Domain = "a.example.com";
+        cfg.ApiToken = "stored";
+    });
+    REQUIRE(ConfigManager::UpdateConfigJson([](nlohmann::json& j) { j["domain"] = "http://a.example.com"; }));
+    ConfigManager::InvalidateCache();
+    REQUIRE(ConfigManager::Load().ApiTokenWithheld);
+
+    FakeOfflineQueueDeps deps; // context key "Jira"
+    PrimeCreateHappy(deps);
+    OfflineQueueService svc(deps);
+    REQUIRE(svc.QueueCreateOffline(MakeDraft("waits for the token")) > 0);
+    std::string err;
+    REQUIRE(svc.QueueFieldEditOffline("PROJ-1", "summary", "{\"summary\":\"v\"}", err, std::string()) > 0);
+    deps.BackendImpl->EnqueueCreateIssueSuccess("PROJ-9");
+    deps.BackendImpl->EnqueueUpdateIssueFieldsSuccess();
+    const std::shared_ptr<FakeTrackerClient> jira = deps.BackendImpl;
+    const auto backToJira = [&deps, &jira]() {
+        deps.OnBackendKeyRead = nullptr;
+        deps.BackendImpl = jira;
+        deps.CacheBackendKeyImpl = "Jira";
+    };
+
+    // GitHub is not paused, but the rows and the client the tick latched are Jira's.
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    SwitchedTrackers trackers = SwitchOnBackendKeyRead(deps);
+    svc.TickOfflineCreates();
+    CHECK(jira->CreateIssueCallCount() == 0u);
+    CHECK(trackers.New->CreateIssueCallCount() == 0u);
+    backToJira();
+    trackers = SwitchOnBackendKeyRead(deps);
+    svc.TickOfflineFieldEdits();
+    CHECK(jira->UpdateIssueFieldsCallCount() == 0u);
+    CHECK(trackers.New->UpdateIssueFieldsCallCount() == 0u);
+    CHECK(deps.CacheImpl->LoadPendingCreates().size() == 1u);
+    CHECK(deps.CacheImpl->LoadPendingFieldEdits().size() == 1u);
+
+    // Only the token held them back: both go once it is there.
+    backToJira();
+    ConfigManager::Update([](TrackerConfig& cfg) { cfg.ApiToken = "entered"; });
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineCreates();
+    svc.TickOfflineFieldEdits();
+    CHECK(jira->CreateIssueCallCount() == 1u);
+    CHECK(jira->UpdateIssueFieldsCallCount() == 1u);
 }
