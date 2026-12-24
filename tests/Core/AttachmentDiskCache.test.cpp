@@ -138,6 +138,21 @@ TEST_SUITE("AttachmentDiskCache") {
         CHECK_FALSE(cache.Lookup("https://site.atlassian.net/rest/api/3/attachment/content/2", other));
     }
 
+    TEST_CASE("an attachment called like the entry's own description keeps its bytes (#3013)") {
+        const char* const names[] = {"entry.json", "ENTRY.json"};
+        for (const char* name : names) {
+            CAPTURE(name);
+            ScopedTempDir dir("smatchet_attach_");
+            AttachmentDiskCache cache(dir.Path());
+            const auto stored = cache.Store("ns", kUrl, name, Bytes("{\"mine\":1}", "application/json"));
+            REQUIRE(stored.has_value());
+            CHECK(ReadAll(stored.value().FilePath) == "{\"mine\":1}");
+            LocalAttachment found;
+            REQUIRE(cache.Lookup("ns", kUrl, found));
+            CHECK(ReadAll(found.FilePath) == "{\"mine\":1}");
+        }
+    }
+
     TEST_CASE("the second open is served from disk with no download") {
         ScopedTempDir dir;
         AttachmentDiskCache cache(dir.Path());

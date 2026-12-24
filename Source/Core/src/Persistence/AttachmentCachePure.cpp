@@ -3,6 +3,7 @@
 #include "FileIo.h"
 #include "Json/BoundedJsonParse.h"
 #include "Sha256.h"
+#include "StringUtil.h"
 
 #include <nlohmann/json.hpp>
 
@@ -57,6 +58,9 @@ bool IsReservedDeviceName(const std::string& name) {
     return base.size() == 4 && (base.compare(0, 3, "com") == 0 || base.compare(0, 3, "lpt") == 0) && base[3] >= '1' &&
            base[3] <= '9';
 }
+
+// Ignoring case, as Windows and macOS do when they look a name up.
+bool IsEntryMetaFileName(const std::string& name) { return ToLowerAsciiCopy(name) == kEntryMetaFileName; }
 
 // ".png"-shaped: a dot and 1-10 ASCII letters or digits.
 bool IsPlainExtension(const std::string& extension) {
@@ -157,6 +161,11 @@ std::string StoredFileName(const std::string& filename, const std::string& exten
     return SanitizeFileName(name);
 }
 
+std::string EntryDataFileName(const std::string& filename, const std::string& extension) {
+    const std::string name = StoredFileName(filename, extension);
+    return IsEntryMetaFileName(name) ? "_" + name : name;
+}
+
 std::vector<std::string> SelectStaleEntryFiles(const std::vector<EntryFileInfo>& files,
                                                const std::string& liveDataFileName, std::int64_t nowEpochSec,
                                                std::int64_t graceSeconds) {
@@ -247,7 +256,10 @@ bool ParseEntryMeta(const std::string& json, EntryMeta& out) {
     meta.FileName = file->get<std::string>();
     meta.Mime = (mime != j.end() && mime->is_string()) ? mime->get<std::string>() : std::string();
     meta.Namespace = (ns != j.end() && ns->is_string()) ? ns->get<std::string>() : std::string();
-    if (meta.Url.empty() || meta.FileName.empty() || SanitizeFileName(meta.FileName) != meta.FileName) {
+    // An entry whose file is called like entry.json holds only its own description (written before
+    // EntryDataFileName): not a hit, so the attachment is downloaded again.
+    if (meta.Url.empty() || meta.FileName.empty() || SanitizeFileName(meta.FileName) != meta.FileName ||
+        IsEntryMetaFileName(meta.FileName)) {
         return false;
     }
     out = std::move(meta);

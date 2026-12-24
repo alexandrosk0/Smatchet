@@ -208,6 +208,18 @@ TEST_SUITE("AttachmentCachePure") {
         CHECK(out.Mime.empty()); // optional: the caller falls back to application/octet-stream
     }
 
+    TEST_CASE("an entry whose file is entry.json itself is not a hit (#3013)") {
+        EntryMeta meta;
+        meta.Url = "https://x/1";
+        meta.FileName = "entry.json";
+        EntryMeta read;
+        CHECK_FALSE(ParseEntryMeta(SerializeEntryMeta(meta), read));
+        meta.FileName = "Entry.JSON";
+        CHECK_FALSE(ParseEntryMeta(SerializeEntryMeta(meta), read));
+        meta.FileName = "_entry.json";
+        CHECK(ParseEntryMeta(SerializeEntryMeta(meta), read));
+    }
+
     TEST_CASE("metadata that is not valid UTF-8 is never stored altered") {
         EntryMeta meta;
         meta.Url = std::string("https://x/\xFF\xFE", 12);

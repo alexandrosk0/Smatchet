@@ -180,7 +180,7 @@ Result<LocalAttachment, TrackerError> AttachmentDiskCache::Store(const std::stri
         meta.Url = url;
         meta.Namespace = ns;
         meta.Mime = mime;
-        meta.FileName = StoredFileName(fileName, ExtensionFromMime(mime));
+        meta.FileName = EntryDataFileName(fileName, ExtensionFromMime(mime));
         const std::string metaJson = SerializeEntryMeta(meta);
         const std::string key = EntryKeyFor(ns, url);
         std::string dataPath;

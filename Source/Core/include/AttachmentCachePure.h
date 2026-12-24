@@ -55,6 +55,10 @@ bool IsStoredUploadFileName(const std::string& name);
 /// The sanitized `filename`, with `extension` (".png") appended when the name has none.
 std::string StoredFileName(const std::string& filename, const std::string& extension);
 
+/// StoredFileName for a file that shares its folder with entry.json: that name, in any case, gets a '_' prefix, or
+/// the entry's own description would overwrite the attachment.
+std::string EntryDataFileName(const std::string& filename, const std::string& extension);
+
 struct CacheEntryInfo {
     std::string Key;
     std::uint64_t SizeBytes = 0; ///< excludes StaleFiles: they are about to be deleted
