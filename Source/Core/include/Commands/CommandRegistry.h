@@ -93,8 +93,8 @@ class CommandRegistry {
     std::unordered_map<std::string, Command> byName_;
     std::unordered_map<std::string, std::string> aliasToName_;
     std::deque<std::string> recents_;
-    bool persistRecents_ = true; ///< false after a load from an unreadable config; guarded by `mutex_`
     std::atomic<std::uint64_t> revision_;
+    bool persistRecents_ = true; ///< false after a load from an unreadable config; guarded by `mutex_`
 };
 
 } // namespace cmd
