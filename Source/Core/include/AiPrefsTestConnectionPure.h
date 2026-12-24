@@ -48,6 +48,7 @@ AiClientConfig BuildProbeClientConfig(const std::string& apiKey, const std::stri
 struct ProbePlan {
     AiClientConfig ClientCfg;
     std::string ModelId;
+    std::string ReasoningEffort; // as the chat sends it, so a model that rejects it fails the test too
     std::string DefaultedBaseUrl;
 };
 

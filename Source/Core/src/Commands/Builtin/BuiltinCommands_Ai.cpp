@@ -184,7 +184,7 @@ void RegisterDumpRequestCommand(CommandRegistry& reg) {
                 case AiProvider::OpenAi:
                 case AiProvider::OllamaOpenAiCompat:
                 default:
-                    body = smatchet::ai::OpenAiBuildChatBodyJson(req);
+                    body = smatchet::ai::OpenAiBuildChatBodyJson(clientCfg, req);
                     url = smatchet::ai::OpenAiResolveChatUrl(clientCfg);
                     headers["accept"] = "text/event-stream";
                     headers["content-type"] = "application/json";

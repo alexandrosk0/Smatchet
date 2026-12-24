@@ -104,6 +104,19 @@ class AiHttpFixture {
         chunks_.clear();
     }
 
+    /// Script a 200 response with these exact chunks, then a normal end of the body.
+    void ScriptRaw(AiWireProtocol proto, const std::vector<std::string>& chunks) {
+        ScriptStream(proto, {}, 0);
+        std::lock_guard<std::mutex> lk(mutex_);
+        chunks_ = chunks;
+    }
+
+    /// The body of the last request.
+    std::string LastRequestBody() const {
+        std::lock_guard<std::mutex> lk(mutex_);
+        return lastRequestBody_;
+    }
+
     /// Number of times the stream path was hit.
     int RequestCount() const {
         std::lock_guard<std::mutex> lk(mutex_);
@@ -145,13 +158,13 @@ class AiHttpFixture {
         {
             std::lock_guard<std::mutex> lk(mutex_);
             ++requestCount_;
+            lastRequestBody_ = req.body;
             proto = proto_;
             chunks = chunks_;
             perChunkSleepMs = perChunkSleepMs_;
             errStatus = errorStatus_;
             errBody = errorBody_;
         }
-        (void)req;
 
         if (errStatus != 0) {
             res.status = errStatus;
@@ -250,6 +263,7 @@ class AiHttpFixture {
     int errorStatus_ = 0;
     std::string errorBody_;
     int requestCount_ = 0;
+    std::string lastRequestBody_;
 };
 
 } // namespace smatchet_tests

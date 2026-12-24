@@ -2,6 +2,9 @@
 
 #include "AiErrorRedact.h"
 
+#include <chrono>
+#include <string>
+
 using smatchet::ai::pure::kMaxProviderErrorBodyChars;
 using smatchet::ai::pure::RedactProviderErrorBody;
 
@@ -318,4 +321,26 @@ TEST_CASE("RedactProviderErrorBody strips Basic-auth and raw api-key header line
         CHECK(out.find("tok-not-prefixed-99887766xy") == std::string::npos);
         CHECK(out.find("BEARER [REDACTED]") != std::string::npos);
     }
+}
+
+TEST_CASE("RedactProviderErrorBody bounds its work on a hostile body" * doctest::test_suite("[high-risk]")) {
+    // Every "Bearer a" grows the text and moves its tail: over the whole 4 MiB an SSE event may have, that took
+    // minutes and could not be cancelled.
+    std::string body;
+    while (body.size() < 4u * 1024u * 1024u) {
+        body += "Bearer a ";
+    }
+    const auto start = std::chrono::steady_clock::now();
+    const std::string out = RedactProviderErrorBody(body);
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(2));
+    CHECK(out.compare(0, 17, "Bearer [REDACTED]") == 0);
+}
+
+TEST_CASE("RedactProviderErrorBody removes the key that was sent, whatever its shape" *
+          doctest::test_suite("[high-risk]")) {
+    const std::string key = "zz99-opaque-gateway-key";
+    CHECK(RedactProviderErrorBody("'x': '" + key + "' <td>" + key + "</td>", key) ==
+          "'x': '[REDACTED]' <td>[REDACTED]</td>");
+    CHECK(RedactProviderErrorBody("the model a is unknown", "a") == "the model a is unknown"); // too short to match
+    CHECK(RedactProviderErrorBody(R"({"X-API-KEY":"zz99-opaque"})").find("zz99") == std::string::npos);
 }

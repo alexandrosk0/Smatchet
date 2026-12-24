@@ -25,7 +25,7 @@ ProbeTarget ResolveProbeTarget(const TrackerConfig& cfg, AiProvider provider) {
     case AiProvider::OllamaOpenAiCompat:
         t.ApiKey = cfg.AiApiKey;
         t.BaseUrl = cfg.AiBaseUrl.empty() ? cfg.AiOllamaBaseUrl : cfg.AiBaseUrl;
-        t.ModelId = cfg.AiModelOpenAi;
+        t.ModelId = cfg.AiModelOllama;
         break;
     case AiProvider::DeepSeek:
         t.ApiKey = cfg.AiDeepSeekApiKey;
@@ -95,6 +95,7 @@ ProbePlan PlanProbe(const TrackerConfig& cfg, AiProvider provider, const smatche
     }
     plan.ClientCfg = BuildProbeClientConfig(target.ApiKey, target.BaseUrl, policy);
     plan.ModelId = target.ModelId;
+    plan.ReasoningEffort = cfg.AiReasoningEffort;
     return plan;
 }
 

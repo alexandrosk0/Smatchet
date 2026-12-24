@@ -73,9 +73,9 @@ struct AiChatRequest {
     int MaxTokens;     // sentinel 0 = unset (omit wire param, server default).
     /// Reasoning effort for o-series / reasoning-tuned models. Empty or "auto"
     /// = omit the wire parameter (server picks). Recognised values: "low",
-    /// "medium", "high". Providers that don't understand the param will ignore
-    /// it (OpenAi proper drops unknowns; LM Studio passes it through to local
-    /// reasoning models such as Qwen3 / gemma-3).
+    /// "medium", "high". Only OpenAiClient sends it, and not to OpenAI models
+    /// without reasoning: OpenAI rejects the request (HTTP 400) for those. LM
+    /// Studio passes it through to local reasoning models (Qwen3 / gemma-3).
     std::string ReasoningEffort;
     AiChatRequest() : Temperature(-1.0f), MaxTokens(0) {}
 };

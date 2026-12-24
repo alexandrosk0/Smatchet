@@ -78,10 +78,17 @@ TEST_CASE("OllamaOpenAiCompat prefers the OpenAI-compat URL slot, falling back t
     const ProbeTarget withBase = ResolveProbeTarget(cfg, AiProvider::OllamaOpenAiCompat);
     CHECK(withBase.ApiKey == "openai-key");
     CHECK(withBase.BaseUrl == "https://openai.example");
+    CHECK(withBase.ModelId == "llama-x"); // what the chat sends (#3136)
 
     cfg.AiBaseUrl.clear();
     const ProbeTarget fallback = ResolveProbeTarget(cfg, AiProvider::OllamaOpenAiCompat);
     CHECK(fallback.BaseUrl == "http://127.0.0.1:11434");
+}
+
+TEST_CASE("PlanProbe carries the effort the chat would send (#3318)") {
+    TrackerConfig cfg = MakeCfg();
+    cfg.AiReasoningEffort = "high";
+    CHECK(PlanProbe(cfg, AiProvider::OpenAi, OpenPolicy()).ReasoningEffort == "high");
 }
 
 TEST_CASE("DefaultBaseUrlFor: canonical local/hosted defaults; empty for key-canonical providers") {

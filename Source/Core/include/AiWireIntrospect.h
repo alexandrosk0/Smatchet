@@ -18,7 +18,8 @@ namespace ai {
 
 // Request-body JSON for each wire dialect. `req.History` carries the full turn
 // list; Temperature < 0 / MaxTokens == 0 are "unset" sentinels (omitted / default).
-nlohmann::json OpenAiBuildChatBodyJson(const AiChatRequest& req);
+// OpenAI's body also depends on `cfg`: its own API and compatible servers take different parameters.
+nlohmann::json OpenAiBuildChatBodyJson(const AiClientConfig& cfg, const AiChatRequest& req);
 nlohmann::json AnthropicBuildChatBodyJson(const AiChatRequest& req);
 nlohmann::json OllamaNativeBuildChatBodyJson(const AiChatRequest& req);
 
