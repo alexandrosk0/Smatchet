@@ -392,6 +392,7 @@ const char* GridSearchModeTooltip(smatchet::gridsearch::GridSearchInputKind kind
 void ClearGridSearchRejection(GridPane& pane) {
     pane.gridSearchRejection = TrackerParseExplain::ParseMessage();
     pane.gridSearchRejectWatch.Armed = false;
+    pane.gridSearchRejectWatch.Refused = false;
 }
 
 // Re-validates the box's text only when it, the pane's backend or its field catalog changed since the last check.
@@ -440,7 +441,7 @@ void PollGridSearchRejectWatch(const AppController& app, GridPane& pane) {
         ClearGridSearchRejection(pane);
         return;
     }
-    if (!watch.Armed) {
+    if (!watch.Armed && !watch.Refused) {
         return;
     }
     const double now = ImGui::GetTime();

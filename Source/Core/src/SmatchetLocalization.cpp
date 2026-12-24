@@ -1480,6 +1480,8 @@ const TranslationEntry kEntries[] = {
     {"toast.search", "Search", u8"Recherche"},
     {"gridsearch.no_active_view", "No active view to search — open a grid pane first.",
      u8"Aucune vue active à rechercher — ouvrez d'abord un panneau de grille."},
+    {"gridsearch.other_site", "This link is to an issue on another site, not in this grid.",
+     u8"Ce lien mène à un ticket d'un autre site, absent de cette grille."},
     {"gridsearch.apply_failed", "Could not apply the query.", u8"Impossible d'appliquer la requête."},
     {"gridsearch.mode.ticket_key", "Issue key — Enter opens this issue.", u8"Clé de ticket — Entrée ouvre ce ticket."},
     {"gridsearch.mode.jql", "Filter query — Enter replaces this view's query.",

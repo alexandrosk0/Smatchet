@@ -9,6 +9,7 @@
 #include "RecentSelections.h"             // the box records an applied query for its recents list
 #include "Tracker/JqlQueryValidatePure.h" // a malformed query is refused with its reason (#63)
 #include "Tracker/JqlUserDisplayPure.h"   // RenderQueryWithAccountIds (Jira name→accountId)
+#include "Config/CacheBackendKeyPure.h" // LiveJiraDomain
 #include "SmatchetGridUiSupport.h"
 #include "SmatchetToast.h"
 #include "SmatchetUiSession.h"
@@ -78,6 +79,11 @@ void PushViewUnavailableToast() {
 
 } // namespace
 
+static bool IsLinkToAnotherSite(const TrackerConfig& cfg, const std::string& input, gs::GridSearchBackend backend) {
+    return gs::IsIssueLinkToAnotherSite(
+        input, backend, gs::IssueLinkHost(backend, smatchet::cache_keys::LiveJiraDomain(cfg), cfg.GitHubBaseUrl));
+}
+
 bool GridSearchFiltersRows(const GridPane& pane) {
     // Steady state is an empty box: skip the classifier (and its two trims) entirely.
     if (pane.gridSearchBuf[0] == '\0') {
@@ -87,7 +93,7 @@ bool GridSearchFiltersRows(const GridPane& pane) {
         gs::ClassifyGridSearchInput(pane.gridSearchBuf, gs::GridSearchBackendFromKey(pane.backendKey)));
 }
 
-std::string GridSearchRowFilterText(const GridPane& pane) {
+std::string GridSearchRowFilterText(const GridPane& pane, const TrackerConfig& cfg) {
     if (!GridSearchFiltersRows(pane)) {
         return std::string();
     }
@@ -125,6 +131,14 @@ void SmatchetUI::applyGridSearchEnter(AppController& app, UiDrawSession& d, Grid
     const gs::GridSearchBackend backend = gs::GridSearchBackendFromKey(target.backendKey);
     switch (gs::ClassifyGridSearchInput(input, backend)) {
     case gs::GridSearchInputKind::TicketKey:
+        if (IsLinkToAnotherSite(d.cfg, input, backend)) {
+            SmatchetToastManager::Instance().Push(
+                SmatchetLocalization::T("toast.search", "Search"),
+                SmatchetLocalization::T("gridsearch.other_site",
+                                        "This link is to an issue on another site, not in this grid."),
+                ToastType::Warning);
+            return;
+        }
         GridSearchJumpToTicket(app, d, target, gs::TicketKeyFromSearchInput(input, backend));
         return;
     case gs::GridSearchInputKind::TitleSearch:

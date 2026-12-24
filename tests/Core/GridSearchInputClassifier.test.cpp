@@ -253,3 +253,35 @@ TEST_CASE("A pasted link the backend cannot open is not a ticket key") {
     CHECK(ClassifyGridSearchInput("https://wiki.acme.com/display/ENG/Release-2", GridSearchBackend::Jira) !=
           GridSearchInputKind::TicketKey);
 }
+
+TEST_CASE("IsIssueLinkToAnotherSite: a link counts as this pane's key only on this pane's site (#3207)") {
+    using smatchet::gridsearch::IsIssueLinkToAnotherSite;
+    using smatchet::gridsearch::IssueLinkHost;
+    const std::string acme = IssueLinkHost(GridSearchBackend::Jira, "https://ACME.atlassian.net/", "");
+    CHECK(acme == "acme.atlassian.net");
+    CHECK(IssueLinkHost(GridSearchBackend::Jira, "acme.atlassian.net", "") == acme);
+    CHECK_FALSE(IsIssueLinkToAnotherSite("https://acme.atlassian.net/browse/PROJ-12", GridSearchBackend::Jira, acme));
+    CHECK_FALSE(IsIssueLinkToAnotherSite("acme.atlassian.net/browse/PROJ-12", GridSearchBackend::Jira, acme));
+    CHECK(IsIssueLinkToAnotherSite("https://other.atlassian.net/browse/PROJ-12", GridSearchBackend::Jira, acme));
+    CHECK(IsIssueLinkToAnotherSite("https://linear.app/team/issue/PROJ-12/title", GridSearchBackend::Jira, acme));
+    CHECK_FALSE(IsIssueLinkToAnotherSite("PROJ-12", GridSearchBackend::Jira, acme)); // a key, not a link
+    CHECK_FALSE(IsIssueLinkToAnotherSite("https://o.net/browse/PROJ-12", GridSearchBackend::Jira, "")); // no site set
+
+    const std::string linear = IssueLinkHost(GridSearchBackend::Linear, "acme.atlassian.net", "");
+    CHECK_FALSE(IsIssueLinkToAnotherSite("https://linear.app/team/issue/ENG-1/x", GridSearchBackend::Linear, linear));
+    CHECK(IsIssueLinkToAnotherSite("https://acme.atlassian.net/browse/ENG-1", GridSearchBackend::Linear, linear));
+
+    CHECK(IssueLinkHost(GridSearchBackend::GitHub, "", "") == "github.com");
+    CHECK(IssueLinkHost(GridSearchBackend::GitHub, "", "https://api.github.com") == "github.com");
+    const std::string ghe = IssueLinkHost(GridSearchBackend::GitHub, "", "https://ghe.corp/api/v3");
+    CHECK(ghe == "ghe.corp");
+    CHECK(IsIssueLinkToAnotherSite("https://github.com/octo/repo/issues/42", GridSearchBackend::GitHub, ghe));
+    CHECK_FALSE(IsIssueLinkToAnotherSite("https://www.github.com/octo/repo/issues/42", GridSearchBackend::GitHub,
+                                         "github.com"));
+
+    // The scheme's own port, written out or not, is the same site; another port is another one.
+    const std::string corp = IssueLinkHost(GridSearchBackend::Jira, " https://jira.corp:443 ", "");
+    CHECK_FALSE(IsIssueLinkToAnotherSite("https://jira.corp/browse/X-1", GridSearchBackend::Jira, corp));
+    CHECK_FALSE(IsIssueLinkToAnotherSite("https://jira.corp:443/browse/X-1", GridSearchBackend::Jira, "jira.corp"));
+    CHECK(IsIssueLinkToAnotherSite("https://jira.corp:8443/browse/X-1", GridSearchBackend::Jira, corp));
+}

@@ -236,9 +236,12 @@ inline GridSearchSuggestMode SuggestModeFor(const char* text, int cursor, GridSe
 
 /// Waits for the tracker's answer to one applied query. Armed when the apply succeeds; `BaselineRequestId` is
 /// the request id of the pane's last finished session at that moment, so only a later session can resolve it.
-/// `NextPollAt` is the host's clock (seconds) before which it does not look again.
+/// `NextPollAt` is the host's clock (seconds) before which it does not look again. After a refusal (`Refused`)
+/// it keeps looking: a later session of the same view and query (a Refresh, an automatic retry) may work, and then the
+/// message must go.
 struct QueryRejectWatch {
     bool Armed = false;
+    bool Refused = false; ///< the tracker refused this query, and no later session has run it yet
     std::uint64_t BaselineRequestId = 0;
     std::string ViewId;
     std::string Query;
@@ -253,15 +256,21 @@ struct QueryRejectWatch {
 inline TrackerParseExplain::ParseMessage
 ResolveQueryRejectWatch(QueryRejectWatch& w, const smatchet::sync::SyncSessionStats& s, bool& outResolved) {
     outResolved = false;
-    if (!w.Armed || !s.Valid || s.Cancelled || s.RequestId <= w.BaselineRequestId || s.ViewId != w.ViewId ||
-        s.Query != w.Query) {
+    if ((!w.Armed && !w.Refused) || !s.Valid || s.Cancelled || s.RequestId <= w.BaselineRequestId ||
+        s.ViewId != w.ViewId || s.Query != w.Query) {
         return TrackerParseExplain::ParseMessage();
     }
-    w.Armed = false;
+    w.BaselineRequestId = s.RequestId;
+    if (w.Refused && s.ErrorTransient && !s.Error.empty()) {
+        return TrackerParseExplain::ParseMessage(); // an outage says nothing new about the refusal on screen
+    }
     outResolved = true;
+    w.Armed = false;
     if (s.Error.empty() || s.ErrorTransient) {
+        w.Refused = false;
         return TrackerParseExplain::ParseMessage();
     }
+    w.Refused = true;
     return TrackerParseExplain::MakeParseMessage(TrackerParseExplain::ParseMessageId::QueryRejectedByTracker, s.Error,
                                                  0, 0);
 }

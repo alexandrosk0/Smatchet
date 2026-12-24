@@ -250,13 +250,13 @@ class CatalogGridFilterDisplay final : public IGridFilterDisplay {
 };
 } // namespace
 
-static void ApplyGridFilterProjection(GridPane& pane, const std::vector<CachedTicket>& tickets,
-                                      const GridHierarchyOptions& hierarchy,
+static void ApplyGridFilterProjection(GridPane& pane, const TrackerConfig& cfg,
+                                      const std::vector<CachedTicket>& tickets, const GridHierarchyOptions& hierarchy,
                                       const TrackerFieldCatalogIndex& catalogIndex) {
     pane.filteredIndices.clear();
     ++pane.filteredRowsRevision;
     pane.gridFilterCloseMatches = false;
-    const std::string filter = GridSearchRowFilterText(pane);
+    const std::string filter = GridSearchRowFilterText(pane, cfg);
     const bool filterActive = !filter.empty();
     // Split and lowercase the words once here, not once per ticket.
     const std::vector<std::string> filterWords = SplitGridFilterTokens(filter);
@@ -320,7 +320,7 @@ static void ApplyGridFilterProjection(GridPane& pane, const std::vector<CachedTi
 // `pane.filteredIndices`). Extracted from drawActiveProjectGridSort so that helper stays
 // under the function-size cap; runs only when the projection is dirty AND the streaming
 // debounce permits. Per-pane caches (Slice 2) keep a steady-state re-render an O(1) hit.
-static void RebuildGridSortAndFilterProjection(GridPane& pane, ImGuiTableSortSpecs* sortSpecs,
+static void RebuildGridSortAndFilterProjection(GridPane& pane, const TrackerConfig& cfg, ImGuiTableSortSpecs* sortSpecs,
                                                const std::vector<CachedTicket>& tickets,
                                                const std::vector<TicketGridColumn>& columns,
                                                const TrackerFieldCatalogIndex& catalogIndex,
@@ -410,7 +410,7 @@ static void RebuildGridSortAndFilterProjection(GridPane& pane, ImGuiTableSortSpe
     pane.cachedSortCatalogRevision = catalogRevision;
 
     // 2. Run Filter and rebuild pane.filteredIndices
-    ApplyGridFilterProjection(pane, tickets, hierarchy, catalogIndex);
+    ApplyGridFilterProjection(pane, cfg, tickets, hierarchy, catalogIndex);
     if (hierarchy.hideParents) {
         // The parent-id set has done its job (dropping the parent rows); the row draw reads it
         // only for the tint, and a leaf-only grid must not carry parent colouring.
@@ -1211,7 +1211,7 @@ void SmatchetUI::drawActiveProjectGridSort(ActiveProjectDrawCtx& ctx) {
     }
 
     if (needsProjectionRefresh && okToRefreshProjection) {
-        RebuildGridSortAndFilterProjection(pane, sortSpecs, tickets, columns, catalogIndex, fingerprint,
+        RebuildGridSortAndFilterProjection(pane, d.cfg, sortSpecs, tickets, columns, catalogIndex, fingerprint,
                                            activeTicketsRevision, catalogRevision, lastFilter,
                                            sizeof(pane.lastSearchBuf), hierarchy);
     }

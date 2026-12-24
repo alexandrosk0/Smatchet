@@ -71,7 +71,8 @@ bool GridSearchFiltersRows(const GridPane& pane);
 /// The text the row filter should match for `pane`: its trimmed search-box content when
 /// GridSearchFiltersRows holds, otherwise empty (which TicketMatchesGridFilter treats as
 /// "match everything"). Defined in SmatchetGridSearchUi.cpp.
-std::string GridSearchRowFilterText(const GridPane& pane);
+/// `cfg` names this pane's site: an issue link to another site is kept as text and matches no row.
+std::string GridSearchRowFilterText(const GridPane& pane, const TrackerConfig& cfg);
 
 /// What the line under `pane`'s search box says about `input` read as a query: a structural fault (blocking), an
 /// unknown field (Jira, against the pane's own catalog), or the part of the query a GitHub or Linear pane's

@@ -208,6 +208,47 @@ inline bool LooksLikePastedIssueUrl(const std::string& input, GridSearchBackend 
     return ref.Ok && ref.FromUrl && LooksLikeTicketKey(ref.Key, backend);
 }
 
+/// The host that serves `backend`'s issue pages: the configured Jira site, github.com or the Enterprise host behind the
+/// configured API address, linear.app. Empty when it is not configured or `backend` has no issue links. Pure.
+inline std::string IssueLinkHost(GridSearchBackend backend, const std::string& jiraDomain,
+                                 const std::string& gitHubBaseUrl) {
+    switch (backend) {
+    case GridSearchBackend::Jira:
+        return TrackerParseExplain::SplitUrl(TrimCopyAsciiWhitespace(jiraDomain)).Host;
+    case GridSearchBackend::GitHub: {
+        const std::string host = TrackerParseExplain::SplitUrl(TrimCopyAsciiWhitespace(gitHubBaseUrl)).Host;
+        return host.empty() || host == "api.github.com" ? "github.com" : host;
+    }
+    case GridSearchBackend::Linear:
+        return "linear.app";
+    case GridSearchBackend::Plane:
+    default:
+        return std::string();
+    }
+}
+
+/// True when `input` is a pasted issue link of the backend's shape that leads to another site than `siteHost`. The same
+/// key there is another issue, so the link must never be read as this pane's key. A site that is not configured
+/// (empty `siteHost`) cannot be compared: false. Pure.
+inline bool IsIssueLinkToAnotherSite(const std::string& input, GridSearchBackend backend, const std::string& siteHost) {
+    if (siteHost.empty() || !LooksLikePastedIssueUrl(input, backend)) {
+        return false;
+    }
+    // "www." and a port written out although it is the scheme's own do not make another site.
+    const auto bareHost = [](std::string host) {
+        if (host.compare(0, 4, "www.") == 0) {
+            host.erase(0, 4);
+        }
+        const std::size_t port = host.rfind(':');
+        if (port != std::string::npos &&
+            (host.compare(port, std::string::npos, ":443") == 0 || host.compare(port, std::string::npos, ":80") == 0)) {
+            host.resize(port);
+        }
+        return host;
+    };
+    return bareHost(TrackerParseExplain::SplitUrl(input).Host) != bareHost(siteHost);
+}
+
 /// The key Enter should jump to for text classified as TicketKey: the key inside a pasted link, else the
 /// trimmed text as typed. Pure.
 inline std::string TicketKeyFromSearchInput(const std::string& raw, GridSearchBackend backend) {

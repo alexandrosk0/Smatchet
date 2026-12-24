@@ -122,6 +122,32 @@ TEST_CASE("ResolveQueryRejectWatch: a refusal of this view's query resolves the 
     CHECK(msg.Arg == "Field 'sprintt' does not exist");
 }
 
+TEST_CASE("ResolveQueryRejectWatch: a refusal ends when a later session runs the same query (#3245)") {
+    QueryRejectWatch w = ArmedWatch();
+    bool resolved = false;
+    SyncSessionStats s = FinishedSession(5);
+    s.Error = "401 Unauthorized";
+    CHECK(ResolveQueryRejectWatch(w, s, resolved).IsError());
+    ResolveQueryRejectWatch(w, s, resolved); // the same session is not a new answer
+    CHECK_FALSE(resolved);
+
+    s = FinishedSession(6);
+    s.Error = "timed out";
+    s.ErrorTransient = true;
+    ResolveQueryRejectWatch(w, s, resolved); // an outage leaves the message
+    CHECK_FALSE(resolved);
+
+    s = FinishedSession(7);
+    s.Error = "403 Forbidden";
+    CHECK(ResolveQueryRejectWatch(w, s, resolved).Arg == "403 Forbidden");
+    CHECK(resolved);
+
+    CHECK_FALSE(ResolveQueryRejectWatch(w, FinishedSession(8), resolved).IsError());
+    CHECK(resolved); // it ran: the message goes
+    ResolveQueryRejectWatch(w, FinishedSession(9), resolved);
+    CHECK_FALSE(resolved); // nothing left to wait for
+}
+
 TEST_CASE("ResolveQueryRejectWatch: a clean session resolves with nothing to show") {
     QueryRejectWatch w = ArmedWatch();
     bool resolved = false;
