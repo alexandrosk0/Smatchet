@@ -375,7 +375,7 @@ void SmatchetUI::drawActiveProjectWindow(AppController& app, UiDrawSession& d, G
     // tab returns false and skips it, so its lastVisibleAt stops advancing and the context
     // retires after the grace window in TickAllContexts). EnsurePaneContextLive is an O(map
     // lookup) stamp per visible pane per frame — not per cell.
-    app.EnsurePaneContextLive(pane.id, pane.backendKey);
+    app.EnsurePaneContextLive(pane.id, pane.backendKey, d.cfg);
     TrackerConfig paneCfg = d.cfg;
     if (!pane.backendKey.empty()) {
         paneCfg.TrackerType = pane.backendKey;

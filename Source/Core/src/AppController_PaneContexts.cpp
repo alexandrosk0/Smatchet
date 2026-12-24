@@ -336,6 +336,13 @@ void AppController::SetFocusedPane(const std::string& paneId) {
 }
 
 GridLiveContext* AppController::EnsurePaneContextLive(const std::string& paneId, const std::string& backendKey) {
+    // This thread is the map's only writer, so the lookup needs no lock.
+    const bool isNew = gridContexts_.find(paneId) == gridContexts_.end();
+    return EnsurePaneContextLive(paneId, backendKey, isNew ? ConfigManager::Load() : TrackerConfig());
+}
+
+GridLiveContext* AppController::EnsurePaneContextLive(const std::string& paneId, const std::string& backendKey,
+                                                      const TrackerConfig& cfg) {
     // Issue #1457: hold the map mutex across the resolve-or-emplace so the User Info worker's
     // snapshot-find cannot observe a half-rebalanced tree. UI thread only, so the body is the
     // sole writer; the lock only excludes the worker's brief snapshot read. O(log n) map ops plus
@@ -355,7 +362,7 @@ GridLiveContext* AppController::EnsurePaneContextLive(const std::string& paneId,
         }
         // Stamp the site key (#2268) before the first sync re-stamps it, so cache writes made in between
         // land in the site's namespace, never in the bare tracker kind's.
-        const std::string siteKey = smatchet::cache_keys::ResolvePaneCacheKey(ConfigManager::Load(), backendKey);
+        const std::string siteKey = smatchet::cache_keys::ResolvePaneCacheKey(cfg, backendKey);
         if (!siteKey.empty()) {
             ctx->SetCacheBackendKey(siteKey);
         }
@@ -1244,13 +1251,6 @@ std::vector<std::string> AppController::LiveCacheBackendKeys() const {
     return keys;
 }
 
-std::vector<std::string> AppController::CollectTicketIdsRetainedByOtherContexts(const GridLiveContext& self) const {
-    const std::string selfKey = self.CacheBackendKeyCopy();
-    std::vector<GridLiveContext*> others;
-    {
-        // Issue #1457 lock order: map mutex OUTERMOST, snapshot the pointers, release it BEFORE
-        // taking ANY per-context mutex — including backendKeyMutex_ inside CacheBackendKeyCopy,
-        // which is why the key filter happens after this scope. Retired contexts leave the map
 bool AppController::IsSiblingPaneSyncing_(const GridLiveContext& self) const {
     const std::string selfKey = self.CacheBackendKeyCopy();
     std::lock_guard<std::mutex> mapLk(gridContextsMutex_);
@@ -1263,6 +1263,13 @@ bool AppController::IsSiblingPaneSyncing_(const GridLiveContext& self) const {
                        });
 }
 
+std::vector<std::string> AppController::CollectTicketIdsRetainedByOtherContexts(const GridLiveContext& self) const {
+    const std::string selfKey = self.CacheBackendKeyCopy();
+    std::vector<GridLiveContext*> others;
+    {
+        // Issue #1457 lock order: map mutex OUTERMOST, snapshot the pointers, release it BEFORE
+        // taking ANY per-context mutex — including backendKeyMutex_ inside CacheBackendKeyCopy,
+        // which is why the key filter happens after this scope. Retired contexts leave the map
         // with their ActiveTickets already cleared (RetireHiddenPaneContexts above), so a pane
         // retired between the snapshot and the read contributes nothing rather than dangling.
         std::lock_guard<std::mutex> mapLk(gridContextsMutex_);

@@ -1904,7 +1904,11 @@ class AppController : public IAppThreading,
     /// default context's gets the default's field catalog copied in (one-time, pane-show —
     /// duplicate/same-backend panes render dropdowns immediately instead of raw values).
     /// Returns the context (never null after return).
+    /// Reads the saved settings for a pane seen for the first time, so a draw path passes its own `cfg` instead.
     GridLiveContext* EnsurePaneContextLive(const std::string& paneId, const std::string& backendKey) override;
+    /// Same, with the site of a new pane taken from `cfg`: no settings or secrets are read from disk (#3094).
+    GridLiveContext* EnsurePaneContextLive(const std::string& paneId, const std::string& backendKey,
+                                           const TrackerConfig& cfg);
     /// UI thread. One-shot per context generation: kick the pane's FIRST sync against its
     /// own (config, views) pair. The smatchet_views.json bucket load runs on a worker
     /// (Pillar 2 — no disk I/O on the UI thread), then hops back via mainThreadDispatcher

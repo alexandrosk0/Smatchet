@@ -1236,6 +1236,19 @@ TEST_CASE("pane-owned ids: offline, a pane hidden past the grace window shows it
     CHECK(PumpUntil(app, [&]() { return PaneRowIds(app, "pane-9") == Ids({"A-1", "A-2"}); }));
 }
 
+TEST_CASE("EnsurePaneContextLive (#3094): a new pane's site comes from the given settings, not from the disk") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Jira";
+    cfg.Domain = "in-memory.example.atlassian.net"; // never saved
+    const std::string expected = smatchet::cache_keys::ResolvePaneCacheKey(cfg, "Jira");
+    REQUIRE(expected != smatchet::cache_keys::ResolvePaneCacheKey(ConfigManager::Load(), "Jira"));
+    AppController app;
+    GridLiveContext* const pane = app.EnsurePaneContextLive("pane-1", "Jira", cfg);
+    REQUIRE(pane != nullptr);
+    CHECK(pane->CacheBackendKeyCopy() == expected);
+}
+
 // The worker saves a batch before the pane shows it, so nothing yet tells another pane's cleanup to keep those rows.
 TEST_CASE("stale cleanup (#3005): a pane's cleanup waits while another pane of its site syncs") {
     smatchet_tests::OfflineQueueTestEnvGuard env;
