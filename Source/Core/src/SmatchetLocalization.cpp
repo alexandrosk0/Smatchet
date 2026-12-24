@@ -1649,6 +1649,8 @@ const TranslationEntry kEntries[] = {
     {"grid.bulk.toast_skipped", "Skipped:", u8"Ignorées :"},
     {"grid.bulk.no_common_status", "(no status that every selected row can move to)",
      u8"(aucun statut accessible à toutes les lignes sélectionnées)"},
+    {"grid.bulk.skip_saving", "an earlier change is still being saved",
+     u8"une modification précédente est encore en cours d'enregistrement"},
     {"grid.bulk.skip_gone", "no longer in this view", u8"n'est plus dans cette vue"},
     {"grid.bulk.skip_not_editable", "not editable on this issue", u8"non modifiable sur ce ticket"},
     {"grid.bulk.skip_unchanged", "already has this value", u8"a déjà cette valeur"},

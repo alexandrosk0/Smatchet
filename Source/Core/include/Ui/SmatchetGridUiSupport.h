@@ -131,6 +131,10 @@ bool NewIssueRowDropZoneForTests(float& minY, float& maxY);
 bool ImGuiEffectiveKeyCtrl();
 bool ImGuiEffectiveKeyShift();
 std::string BuildCellKey(const std::string& issueId, const std::string& fieldId);
+
+/// The cell a write targets, scoped by tracker site (`backendKey` is the pane's cache backend key): two sites can both
+/// have an issue with the same key. Keys UiDrawSession::cellFeedbackByKey and the edit queue's latest-per-cell rule.
+std::string CellWriteKey(const std::string& backendKey, const std::string& issueId, const std::string& fieldId);
 /// `mode` Delta (default) downloads only changed tickets; Full forces the whole-view download (Shift+Refresh).
 void SyncWithCurrentView(AppController& app, UiDrawSession& d, const ViewsStore& store, bool pushHistory,
                          smatchet::sync::SyncMode mode = smatchet::sync::SyncMode::Delta);

@@ -119,9 +119,26 @@ struct AttachmentWindowEntry {
     unsigned int DimensionParseGeneration = 0;
 };
 
+/// A catalog field that many queued edits share: a bulk job makes one edit per row, and a field with hundreds of
+/// options copied into each froze the UI (#2999). Immutable, copied by reference count, and never null.
+class SharedTrackerField {
+  public:
+    SharedTrackerField() : m_field(Empty()) {}
+    SharedTrackerField(TrackerField field) : m_field(std::make_shared<const TrackerField>(std::move(field))) {}
+    const TrackerField& operator*() const { return *m_field; }
+    const TrackerField* operator->() const { return m_field.get(); }
+
+  private:
+    static const std::shared_ptr<const TrackerField>& Empty() {
+        static const std::shared_ptr<const TrackerField> s_empty = std::make_shared<const TrackerField>();
+        return s_empty;
+    }
+    std::shared_ptr<const TrackerField> m_field;
+};
+
 struct PendingFieldEdit {
     std::string IssueId;
-    TrackerField Field;
+    SharedTrackerField Field;
     std::vector<std::string> Values;
     /// When true, `Values[0]` is already in the backend's target format (ADF JSON / HTML /
     /// final string) and the payload layer must NOT run MarkdownConvert on it. Set by the
@@ -133,6 +150,10 @@ struct PendingFieldEdit {
     ///   base = OriginalRichValue, mine = queued payload, theirs = current server content.
     /// Empty for non-ADF/HTML fields and for edits made before this field was introduced.
     std::string OriginalRichValue;
+    /// Long-text editor edits only: the draft scope of the text (empty otherwise) and the text the edit started from.
+    /// An edit that could not be saved goes back to the draft store under them (KeepUnsavedLongTextEdit).
+    std::string LongTextDraftScope;
+    std::string LongTextDraftBase;
     /// Original scalar DISPLAY value (CachedTicket::GetFieldValue) at edit-commit time — the
     /// scalar twin of OriginalRichValue. Persisted with the offline queue entry so replay can
     /// detect a concurrent server change for non-rich fields (base vs re-fetched display). Empty

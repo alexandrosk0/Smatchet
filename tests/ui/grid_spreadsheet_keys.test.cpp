@@ -1117,7 +1117,7 @@ static void RegisterRejectedValue(ImGuiTestEngine* engine) {
         SPREADSHEET_REQUIRE(ActivateSummaryCell(ctx, 7));
         const std::string a = IdAtRow(7);
         const std::string original = SummaryOf(*app, a);
-        const std::string key = BuildCellKey(a, "summary");
+        const std::string key = CellWriteKey(app->PaneCacheBackendKey(Pane().id), a, "summary");
         // The state a commit the tracker rejected leaves (SmatchetGridFieldEditPipeline.cpp).
         CellWriteFeedback rejected;
         rejected.State = CellWriteState::Error;
@@ -1145,6 +1145,20 @@ static void RegisterRejectedValue(ImGuiTestEngine* engine) {
         ctx->KeyPress(ImGuiKey_Escape);
         ctx->Yield(4);
         g_ui.cellFeedbackByKey.erase(key);
+
+        // The same issue key on another tracker site is another issue (#3000): its rejected value is not offered here.
+        const std::string otherSite = CellWriteKey("jira|other-site.invalid", a, "summary");
+        g_ui.cellFeedbackByKey[otherSite] = rejected;
+        g_ui.cellFeedbackByKey[BuildCellKey(a, "summary")] = rejected; // the key without a site is not read either
+        ctx->KeyPress(ImGuiKey_F2);
+        ctx->Yield(4);
+        SPREADSHEET_REQUIRE(State().EditingId == a);
+        IM_CHECK_NO_RET(std::string(State().EditBuffer) == original);
+        IM_CHECK_NO_RET(State().EditRejectedMessage.empty());
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(4);
+        g_ui.cellFeedbackByKey.erase(otherSite);
+        g_ui.cellFeedbackByKey.erase(BuildCellKey(a, "summary"));
     };
 }
 

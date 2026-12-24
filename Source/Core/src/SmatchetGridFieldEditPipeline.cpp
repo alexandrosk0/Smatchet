@@ -83,8 +83,9 @@ std::string DisplayOf(AppController& app, const PendingActionTarget& target, con
     return std::string();
 }
 
-std::string DisplayNow(AppController& app, const PendingFieldEdit& edit) {
-    return DisplayOf(app, edit.Target, edit.IssueId, edit.Field.Id);
+// The cell an edit targets, scoped by tracker (two panes may show the same issue key on different trackers).
+std::string QueuedCellKey(const PendingFieldEdit& e) {
+    return CellWriteKey(e.Target.BackendKey, e.IssueId, e.Field->Id);
 }
 
 // Forgets the context of every entry that has left the history (taken, emptied by failures or pushed out).
@@ -110,9 +111,15 @@ void SettleUndoChange(AppController& app, UiDrawSession& d, const PendingFieldEd
         ctx->second.App = &app;
     }
     if (landed) {
-        d.gridUndo.MarkLanded(edit.UndoEntryId, edit.IssueId, edit.Field.Id, DisplayNow(app, edit));
+        bool found = false;
+        const std::string shown = DisplayOf(app, edit.Target, edit.IssueId, edit.Field->Id, &found);
+        if (found) {
+            d.gridUndo.MarkLanded(edit.UndoEntryId, edit.IssueId, edit.Field->Id, shown);
+        } else {
+            d.gridUndo.MarkLanded(edit.UndoEntryId, edit.IssueId, edit.Field->Id); // the row left the view
+        }
     } else {
-        d.gridUndo.MarkFailed(edit.UndoEntryId, edit.IssueId, edit.Field.Id);
+        d.gridUndo.MarkFailed(edit.UndoEntryId, edit.IssueId, edit.Field->Id);
     }
     PruneUndoContext(d);
 }
@@ -120,7 +127,7 @@ void SettleUndoChange(AppController& app, UiDrawSession& d, const PendingFieldEd
 // An edit that never reached the tracker (superseded in the queue, discarded, never started): its change is dropped.
 void DropUndoChange(UiDrawSession& d, const PendingFieldEdit& edit) {
     if (edit.UndoEntryId != 0) {
-        d.gridUndo.MarkFailed(edit.UndoEntryId, edit.IssueId, edit.Field.Id);
+        d.gridUndo.MarkFailed(edit.UndoEntryId, edit.IssueId, edit.Field->Id);
         PruneUndoContext(d);
     }
 }
@@ -154,13 +161,13 @@ bool IsRecordable(const PendingFieldEdit& edit) {
     const bool clear = IsClear(edit.Values);
     // A clear asks CanRestore, the same question the confirm dialog asks, so the two cannot disagree.
     if (clear && !edit.OriginalValue.empty()) {
-        return smatchet::grid::paste::CanRestore(edit.Field, edit.OriginalValue);
+        return smatchet::grid::paste::CanRestore(*edit.Field, edit.OriginalValue);
     }
-    if (IsTrackerDateOrDateTimeField(edit.Field.Id, &edit.Field)) {
+    if (IsTrackerDateOrDateTimeField(edit.Field->Id, &*edit.Field)) {
         return false;
     }
-    return smatchet::grid::bulk::ClassifyBulkField(edit.Field) != smatchet::grid::bulk::BulkFieldKind::Unsupported ||
-           smatchet::grid::paste::IsFreeValueField(edit.Field);
+    return smatchet::grid::bulk::ClassifyBulkField(*edit.Field) != smatchet::grid::bulk::BulkFieldKind::Unsupported ||
+           smatchet::grid::paste::IsFreeValueField(*edit.Field);
 }
 
 // A user's new edit in a pane ends that pane's redo chain.
@@ -182,15 +189,15 @@ void RecordUndoEntries(UiDrawSession& d, std::vector<PendingFieldEdit>& edits) {
         entry.PaneId = edit.Target.PaneId;
         CellChange change;
         change.IssueId = edit.IssueId;
-        change.FieldId = edit.Field.Id;
-        change.Before = UndoBeforeValues(edit.Field, edit.OriginalValue);
+        change.FieldId = edit.Field->Id;
+        change.Before = UndoBeforeValues(*edit.Field, edit.OriginalValue);
         change.After = edit.Values;
         change.BeforeDisplay = edit.OriginalValue;
         entry.Changes.push_back(std::move(change));
         edit.UndoEntryId = d.gridUndo.Push(std::move(entry));
         GridUndoContext context;
         context.Target = edit.Target;
-        context.Field = edit.Field;
+        context.Field = *edit.Field;
         d.gridUndoContext[edit.UndoEntryId] = std::move(context);
     }
     PruneUndoContext(d);
@@ -290,10 +297,11 @@ void RunInverse(AppController& app, UiDrawSession& d, const smatchet::grid::undo
     const std::uint64_t recordId = RecordInverse(app, d, entry, context, inverse, redo ? Stack::Undo : Stack::Redo);
     if (entry.BulkJobId == 0) {
         std::vector<PendingFieldEdit> edits;
+        const SharedTrackerField sharedField(context.Field);
         for (const CellChange& change : inverse) {
             PendingFieldEdit edit;
             edit.IssueId = change.IssueId;
-            edit.Field = context.Field;
+            edit.Field = sharedField;
             edit.Values = change.After;
             edit.OriginalValue = change.BeforeDisplay;
             edit.HasOriginalValue = true;
@@ -380,7 +388,7 @@ void PushSavedToast(AppController& app, UiDrawSession& d, const PendingFieldEdit
 // post-back cost is "did the commit succeed?" + cache write + toast.
 void ApplyCommitResultOnUiThread(AppController& app, UiDrawSession& d, const PendingFieldEdit& edit,
                                  FieldEditCommitResult result) {
-    const std::string editKey = BuildCellKey(edit.IssueId, edit.Field.Id);
+    const std::string editKey = QueuedCellKey(edit);
     std::string applyError;
     // A bulk row reports through its job's one summary toast (FoldBulkRowResult), not one toast per row, and
     // never through the single-edit error banner. Its cell badge still shows the row's own outcome.
@@ -504,12 +512,12 @@ FieldEditCommitResult CommitOnWorker(AppController& app, const PendingFieldEdit&
         result.QueuedAfterTransportFailure = o.QueuedAfterTransportFailure;
     } catch (const std::exception& ex) {
         LOG_ERROR("GridFieldEdit: commit worker threw issue=%s field=%s: %s", edit.IssueId.c_str(),
-                  edit.Field.Id.c_str(), ex.what());
+                  edit.Field->Id.c_str(), ex.what());
         result = FieldEditCommitResult();
         result.Error = "Saving this edit failed unexpectedly. If the cell still shows the old value, edit it again.";
     } catch (...) {
         LOG_ERROR("GridFieldEdit: commit worker threw a non-std exception issue=%s field=%s", edit.IssueId.c_str(),
-                  edit.Field.Id.c_str());
+                  edit.Field->Id.c_str());
         result = FieldEditCommitResult();
         result.Error = "Saving this edit failed unexpectedly. If the cell still shows the old value, edit it again.";
     }
@@ -533,11 +541,6 @@ void RunCommitWorker(AppController& app, UiDrawSession& d, const PendingFieldEdi
     // safe even if the app is mid-teardown.
     app.mainThreadDispatcher.PostCompletionToMainThread(
         [&app, &d, edit, result]() mutable { ApplyCommitResultOnUiThread(app, d, edit, std::move(result)); });
-}
-
-// The cell an edit targets, scoped by tracker (two panes may show the same issue key on different trackers).
-std::string QueuedCellKey(const PendingFieldEdit& e) {
-    return e.Target.BackendKey + '\x1f' + e.IssueId + '\x1f' + e.Field.Id;
 }
 
 // Drops every queued edit that one of `incoming` replaces (latest-per-cell). One pass over the queue against a set
@@ -571,13 +574,13 @@ void SupersedeQueuedEdits(UiDrawSession& d, const std::vector<PendingFieldEdit>&
 
 // Queues `incoming` latest-per-cell: older queued edits for the same cells go (SupersedeQueuedEdits), and when one
 // batch holds two edits of a cell only the last is queued. A dropped bulk row closes its job row.
-void QueueLatestPerCell(UiDrawSession& d, const std::vector<PendingFieldEdit>& incoming) {
+void QueueLatestPerCell(UiDrawSession& d, std::vector<PendingFieldEdit> incoming) {
     if (incoming.empty()) {
         return; // the idle frame: no container is built
     }
     SupersedeQueuedEdits(d, incoming);
     if (incoming.size() == 1) {
-        d.queuedFieldEdits.push_back(incoming.front());
+        d.queuedFieldEdits.push_back(std::move(incoming.front()));
         return;
     }
     std::unordered_map<std::string, std::size_t> lastOfCell;
@@ -587,7 +590,7 @@ void QueueLatestPerCell(UiDrawSession& d, const std::vector<PendingFieldEdit>& i
     }
     for (std::size_t i = 0; i < incoming.size(); ++i) {
         if (lastOfCell[QueuedCellKey(incoming[i])] == i) {
-            d.queuedFieldEdits.push_back(incoming[i]);
+            d.queuedFieldEdits.push_back(std::move(incoming[i]));
         } else {
             DropUndoChange(d, incoming[i]);
             if (incoming[i].BulkJobId == 0) {
@@ -613,13 +616,11 @@ void EnqueueGridFieldEdits(UiDrawSession& d, const std::vector<PendingFieldEdit>
             EndRedoChains(d, pendingEdits);
             // A recordable edit gets its history entry here, the one choke point every grid write crosses; the
             // stamped copy is what is queued.
-            std::vector<PendingFieldEdit> recorded;
-            const bool anyRecordable = std::any_of(pendingEdits.begin(), pendingEdits.end(), IsRecordable);
-            if (anyRecordable) {
-                recorded = pendingEdits;
+            std::vector<PendingFieldEdit> recorded = pendingEdits;
+            if (std::any_of(recorded.begin(), recorded.end(), IsRecordable)) {
                 RecordUndoEntries(d, recorded);
             }
-            QueueLatestPerCell(d, anyRecordable ? recorded : pendingEdits);
+            QueueLatestPerCell(d, std::move(recorded));
         } else if (!pendingEdits.empty()) {
             d.gridEditSuccess.clear();
             d.gridEditError = "Edit skipped: Tracker is in read-only mode.";
@@ -693,7 +694,7 @@ void BindToFocusedPaneIfUnbound(AppController& app, PendingFieldEdit& edit) {
 FieldEditCommitRequest BuildGridCommitRequest(AppController& app, const PendingFieldEdit& edit) {
     FieldEditCommitRequest req;
     req.IssueId = edit.IssueId;
-    req.Field = edit.Field;
+    req.Field = *edit.Field;
     req.Values = edit.Values;
     req.OriginalRichValue = edit.OriginalRichValue;
     req.OriginalValue = edit.OriginalValue;
@@ -746,10 +747,10 @@ void PumpGridFieldEdits(AppController& app, UiDrawSession& d, bool readOnlyMode)
         feedback.State = CellWriteState::Saving;
         feedback.Message = "Saving to Tracker...";
         feedback.FramesRemaining = 0;
-        d.cellFeedbackByKey[BuildCellKey(edit.IssueId, edit.Field.Id)] = feedback;
+        d.cellFeedbackByKey[QueuedCellKey(edit)] = feedback;
 
         LOG_TRACE("ProcessGridFieldEdits: dispatching worker for issue=%s field=%s", edit.IssueId.c_str(),
-                  edit.Field.Id.c_str());
+                  edit.Field->Id.c_str());
 
         // Worker runs CommitOrQueue (HTTP or SQLite enqueue) and posts the result
         // back to the UI thread. Lifetime: AppController owns the worker
@@ -766,7 +767,7 @@ void PumpGridFieldEdits(AppController& app, UiDrawSession& d, bool readOnlyMode)
             // (otherwise every later edit waits behind it forever). The edit is reported, not
             // silently re-queued: an automatic retry would spin every frame while threads are scarce.
             LOG_ERROR("GridFieldEdit: could not start the commit worker issue=%s field=%s: %s", edit.IssueId.c_str(),
-                      edit.Field.Id.c_str(), ex.what());
+                      edit.Field->Id.c_str(), ex.what());
             d.hasInFlightEdit = false;
             d.inFlightCommitStarted.reset(); // reported as not saved below: a quit must not queue it after all
             DropUndoChange(d, edit);
@@ -776,7 +777,7 @@ void PumpGridFieldEdits(AppController& app, UiDrawSession& d, bool readOnlyMode)
             failed.State = CellWriteState::Error;
             failed.Message = d.gridEditError;
             failed.FramesRemaining = 0;
-            d.cellFeedbackByKey[BuildCellKey(edit.IssueId, edit.Field.Id)] = failed;
+            d.cellFeedbackByKey[QueuedCellKey(edit)] = failed;
             if (edit.BulkJobId != 0) {
                 FoldBulkRowResult(d, edit.BulkJobId, edit.IssueId, smatchet::grid::bulk::BulkRowState::Failed,
                                   failed.Message);
@@ -919,11 +920,40 @@ namespace {
 
 using smatchet::grid::bulk::BulkRowInput;
 
-// The one preparation both forms share: one row per distinct input id, each with its own values.
+// The values that queued edits of `field` will write, per issue, so an Add / Remove on the same rows builds on them
+// instead of on what the grid still shows (#2997). The pointers are into the queue: use them before it changes.
+std::unordered_map<std::string, const std::vector<std::string>*>
+QueuedValuesOf(const UiDrawSession* d, const PendingActionTarget& target, const TrackerField& field) {
+    std::unordered_map<std::string, const std::vector<std::string>*> queued;
+    if (d == nullptr) {
+        return queued;
+    }
+    for (const PendingFieldEdit& edit : d->queuedFieldEdits) {
+        if (edit.Target.BackendKey == target.BackendKey && edit.Field->Id == field.Id) {
+            queued[edit.IssueId] = &edit.Values;
+        }
+    }
+    return queued;
+}
+
+// The values of one row that is in the pane and may be edited, or why it is skipped. `queued`: the values a waiting
+// edit of the same cell will write, null when there is none.
+void ResolveRowValues(BulkFieldKind kind, BulkMode mode, const BulkRowInput& input,
+                      const std::vector<std::string>* queued, BulkRow& row, std::vector<std::string>& newValues) {
+    const std::vector<std::string>& base = queued != nullptr ? *queued : row.BeforeValues;
+    newValues = smatchet::grid::bulk::NewValuesForRow(kind, mode, base, input.Values);
+    if (smatchet::grid::bulk::IsRowUnchanged(kind, base, newValues)) {
+        row.State = BulkRowState::Skipped;
+        row.Message = SmatchetLocalization::T("grid.bulk.skip_unchanged", "already has this value");
+    }
+}
+
+// The one preparation both forms share: one row per distinct input id, each with its own values. `d` names the queue
+// an Add / Remove builds on; null for a preview.
 BulkFieldEditJob PrepareJobCore(AppController& app, const PendingActionTarget& target, const std::string& paneId,
                                 const TrackerField& field, const std::vector<BulkRowInput>& inputs,
                                 const std::vector<std::string>& sharedValues, smatchet::grid::bulk::BulkMode mode,
-                                std::vector<std::vector<std::string>>* rowValues) {
+                                std::vector<std::vector<std::string>>* rowValues, const UiDrawSession* d) {
     BulkFieldEditJob job;
     job.PaneId = paneId;
     job.Field = field;
@@ -945,6 +975,14 @@ BulkFieldEditJob PrepareJobCore(AppController& app, const PendingActionTarget& t
         }
     }
 
+    const bool merges =
+        mode != BulkMode::Replace && (kind == BulkFieldKind::MultiChoice || kind == BulkFieldKind::Labels);
+    const std::unordered_map<std::string, const std::vector<std::string>*> queuedValues =
+        QueuedValuesOf(merges ? d : nullptr, target, field);
+    const bool inFlightSameField = d != nullptr && merges && d->hasInFlightEdit &&
+                                   d->inFlightEdit.Target.BackendKey == target.BackendKey &&
+                                   d->inFlightEdit.Field->Id == field.Id;
+
     std::unordered_set<std::string> seen;
     for (const BulkRowInput& input : inputs) {
         const std::string& issueId = input.IssueId;
@@ -955,9 +993,18 @@ BulkFieldEditJob PrepareJobCore(AppController& app, const PendingActionTarget& t
         row.IssueId = issueId;
         std::vector<std::string> newValues;
         const auto it = byId.find(issueId);
-        if (it == byId.end()) {
+        const auto queued = queuedValues.find(issueId);
+        if (it == byId.end() && !preview && input.HasConflictBase) {
+            // An undo's row carries all it needs, so it is sent although a sync took the row out of the view (#2998).
+            row.BeforeValue = input.ConflictBase;
+            newValues = input.Values;
+        } else if (it == byId.end()) {
             row.State = BulkRowState::Skipped;
             row.Message = SmatchetLocalization::T("grid.bulk.skip_gone", "no longer in this view");
+        } else if (inFlightSameField && queued == queuedValues.end() && d->inFlightEdit.IssueId == issueId) {
+            // Neither the old nor the new set is certain until the tracker answers.
+            row.State = BulkRowState::Skipped;
+            row.Message = SmatchetLocalization::T("grid.bulk.skip_saving", "an earlier change is still being saved");
         } else {
             const CachedTicket& ticket = *it->second;
             row.BeforeValue = ticket.GetFieldValue(field.Id);
@@ -978,11 +1025,8 @@ BulkFieldEditJob PrepareJobCore(AppController& app, const PendingActionTarget& t
                 row.Message =
                     SmatchetLocalization::T("grid.bulk.skip_unresolved", "current value is not in this option list");
             } else if (!preview) {
-                newValues = smatchet::grid::bulk::NewValuesForRow(kind, mode, row.BeforeValues, input.Values);
-                if (smatchet::grid::bulk::IsRowUnchanged(kind, row.BeforeValues, newValues)) {
-                    row.State = BulkRowState::Skipped;
-                    row.Message = SmatchetLocalization::T("grid.bulk.skip_unchanged", "already has this value");
-                }
+                ResolveRowValues(kind, mode, input, queued != queuedValues.end() ? queued->second : nullptr, row,
+                                 newValues);
             }
         }
         job.Rows.push_back(row);
@@ -1096,7 +1140,7 @@ std::uint64_t StartJobCore(AppController& app, UiDrawSession& d, const std::stri
     const PendingActionTarget target =
         inverse != nullptr ? inverse->Target : app.LatchPendingActionTargetForPane(paneId);
     std::vector<std::vector<std::string>> rowValues;
-    BulkFieldEditJob job = PrepareJobCore(app, target, paneId, field, inputs, sharedValues, mode, &rowValues);
+    BulkFieldEditJob job = PrepareJobCore(app, target, paneId, field, inputs, sharedValues, mode, &rowValues, &d);
     const smatchet::grid::bulk::BulkSummary prepared = smatchet::grid::bulk::Summarize(job);
     const int toSend = prepared.Remaining;
     if (inverse != nullptr) {
@@ -1123,6 +1167,7 @@ std::uint64_t StartJobCore(AppController& app, UiDrawSession& d, const std::stri
     }
     std::vector<PendingFieldEdit> edits;
     edits.reserve(static_cast<std::size_t>(toSend));
+    const SharedTrackerField sharedField(field); // one copy for the job, whatever its row count
     for (std::size_t i = 0; i < job.Rows.size(); ++i) {
         const BulkRow& row = job.Rows[i];
         if (row.State != BulkRowState::Pending) {
@@ -1130,7 +1175,7 @@ std::uint64_t StartJobCore(AppController& app, UiDrawSession& d, const std::stri
         }
         PendingFieldEdit edit;
         edit.IssueId = row.IssueId;
-        edit.Field = field;
+        edit.Field = sharedField;
         edit.Values = rowValues[i];
         // ADR-0016: the same scalar-base capture QueueEdit does, so a queued bulk row that replays after someone
         // else changed the value raises a conflict instead of overwriting it. A row that brings its own base (an
@@ -1190,7 +1235,7 @@ PrepareBulkFieldEditJob(AppController& app, const std::string& paneId, const Tra
                         const std::vector<std::string>& issueIds, const std::vector<std::string>& values,
                         smatchet::grid::bulk::BulkMode mode, std::vector<std::vector<std::string>>* rowValues) {
     return PrepareJobCore(app, app.LatchPendingActionTargetForPane(paneId), paneId, field,
-                          SharedRowInputs(issueIds, values), values, mode, rowValues);
+                          SharedRowInputs(issueIds, values), values, mode, rowValues, nullptr);
 }
 
 smatchet::grid::bulk::BulkFieldEditJob
@@ -1198,7 +1243,7 @@ PrepareBulkFieldEditJob(AppController& app, const std::string& paneId, const Tra
                         const std::vector<smatchet::grid::bulk::BulkRowInput>& rows,
                         std::vector<std::vector<std::string>>* rowValues) {
     return PrepareJobCore(app, app.LatchPendingActionTargetForPane(paneId), paneId, field, rows,
-                          std::vector<std::string>(), smatchet::grid::bulk::BulkMode::Replace, rowValues);
+                          std::vector<std::string>(), smatchet::grid::bulk::BulkMode::Replace, rowValues, nullptr);
 }
 
 bool QueueSingleCellFieldEdit(AppController& app, UiDrawSession& d, const std::string& paneId,
@@ -1305,7 +1350,8 @@ void UndoGridEntryById(AppController& app, UiDrawSession& d, std::uint64_t entry
     const std::string paneId = ctx->second.Target.PaneId; // a copy: reconciling may erase the context
     ReconcileUndoTargets(app, d, paneId);
     // The toast belongs to one entry, but its key press may have recorded more: they are undone together.
-    if (d.gridUndo.GroupPending(d.gridUndo.GroupOf(entryId))) {
+    if (d.gridUndo.GroupPending(d.gridUndo.GroupOf(entryId)) ||
+        d.gridUndo.PanePending(paneId, smatchet::grid::undo::Stack::Redo)) {
         PushStillSavingToast();
         return;
     }

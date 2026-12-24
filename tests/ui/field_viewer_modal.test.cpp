@@ -1070,11 +1070,11 @@ static void RegisterLongTextLegacyDraftOnlyWhenOneSiteIsOpen(ImGuiTestEngine* en
 // dispatched last. Null when neither is that Save.
 static const PendingFieldEdit* LongTextSaveInPipeline() {
     for (const PendingFieldEdit& edit : g_ui.queuedFieldEdits) {
-        if (edit.IssueId == "OFF-1" && edit.Field.Id == "description") {
+        if (edit.IssueId == "OFF-1" && edit.Field->Id == "description") {
             return &edit;
         }
     }
-    if (g_ui.inFlightEdit.IssueId == "OFF-1" && g_ui.inFlightEdit.Field.Id == "description") {
+    if (g_ui.inFlightEdit.IssueId == "OFF-1" && g_ui.inFlightEdit.Field->Id == "description") {
         return &g_ui.inFlightEdit;
     }
     return nullptr;

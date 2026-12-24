@@ -344,7 +344,8 @@ void SmatchetUI::drawActiveProjectGridCursorKeys(ActiveProjectDrawCtx& ctx) {
     // A cell reopened on its rejected value: Esc drops that value (a commit replaces the cell's feedback on dispatch).
     if (!gs.EditRejectedIssueId.empty() && gs.EditingId.empty()) {
         if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
-            const auto fb = ctx.d.cellFeedbackByKey.find(BuildCellKey(gs.EditRejectedIssueId, gs.EditRejectedFieldId));
+            const auto fb = ctx.d.cellFeedbackByKey.find(
+                CellWriteKey(ctx.cacheBackendKey, gs.EditRejectedIssueId, gs.EditRejectedFieldId));
             if (fb != ctx.d.cellFeedbackByKey.end()) {
                 fb->second.RejectedValue.clear();
             }

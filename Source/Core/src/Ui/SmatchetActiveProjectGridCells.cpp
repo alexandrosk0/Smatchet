@@ -284,11 +284,7 @@ void PendingCellBadge(const ActiveProjectDrawCtx& ctx, const std::string& issueK
 // tracker's message, from the grid state for the span of the cell's draw. Sets nothing when the cell has no such entry.
 void BindRejectedCellFeedback(SpreadsheetState& gridState,
                               const std::unordered_map<std::string, CellWriteFeedback>& feedbackByKey,
-                              const std::string& cellKey) {
-    if (feedbackByKey.empty()) {
-        return;
-    }
-    const auto it = feedbackByKey.find(cellKey);
+                              std::unordered_map<std::string, CellWriteFeedback>::const_iterator it) {
     if (it == feedbackByKey.end() || it->second.State != CellWriteState::Error || it->second.RejectedValue.empty()) {
         return;
     }
@@ -389,8 +385,11 @@ void SmatchetUI::drawActiveProjectGridValueCell(ActiveProjectDrawCtx& ctx, const
     ctx.cellMenu.clickedRow = clippedRow;
     ctx.cellMenu.clickedCol = colIndex;
     ctx.cellMenu.field = fieldMeta;
-    // Skip map lookup when feedback map is empty (common case) — avoids the hash (§3.1 item 57).
-    const auto feedbackIt = d.cellFeedbackByKey.empty() ? d.cellFeedbackByKey.end() : d.cellFeedbackByKey.find(cellKey);
+    // Skip map lookup when feedback map is empty (common case) — avoids the key and the hash (§3.1 item 57).
+    const auto feedbackIt =
+        d.cellFeedbackByKey.empty()
+            ? d.cellFeedbackByKey.end()
+            : d.cellFeedbackByKey.find(CellWriteKey(ctx.cacheBackendKey, ticket.id, column.FieldId));
     const bool isSavingThisCell =
         feedbackIt != d.cellFeedbackByKey.end() && feedbackIt->second.State == CellWriteState::Saving;
 
@@ -504,7 +503,7 @@ void SmatchetUI::drawActiveProjectGridValueCell(ActiveProjectDrawCtx& ctx, const
         const bool allowEditsForCell = !readOnlyMode && column.NeedsAllowEditsCheck &&
                                        app.CanEditFieldForIssue(ticket.id, column.FieldId, fieldMeta);
         ImGui::BeginGroup();
-        BindRejectedCellFeedback(ctx.pane.gridState, d.cellFeedbackByKey, cellKey);
+        BindRejectedCellFeedback(ctx.pane.gridState, d.cellFeedbackByKey, feedbackIt);
         TicketFieldEditor::RenderFieldCell(
             app, ticket, column, colIndex, fieldMeta, currentValue, valueAvailWidth, d.cfg.EnableFieldOverflowTooltips,
             allowEditsForCell, ctx.pane.gridState, pendingEdits, d.trackerGridAsync, d.cfg.DateFormatOption,

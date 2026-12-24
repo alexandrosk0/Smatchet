@@ -212,6 +212,40 @@ TEST_CASE("History: the redo stack is kept apart from the undo stack") {
     CHECK(out.Id == undo);
 }
 
+// #2893: two quick presses. The first undo's own write is not saved yet, so the cell does not show it: taking the next
+// entry now would compare against the old value and lose the step.
+TEST_CASE("History: a second undo or redo waits until the first one is saved") {
+    History h;
+    const std::uint64_t first = h.Push(One("p", "A-1", "a", "b"));
+    const std::uint64_t second = h.Push(One("p", "A-1", "b", "c"));
+    h.MarkLanded(first, "A-1", "summary", "b");
+    h.MarkLanded(second, "A-1", "summary", "c");
+
+    Entry out;
+    REQUIRE(h.TakeNewest("p", out) == History::TakeResult::Taken);
+    const std::uint64_t undone = h.Push(One("p", "A-1", "c", "b"), Stack::Redo);
+    CHECK(h.TakeNewest("p", out) == History::TakeResult::StillSaving);
+    CHECK(h.Contains(first));
+    // Another pane is not held up by it.
+    const std::uint64_t other = h.Push(One("q", "A-2", "x", "y"));
+    h.MarkLanded(other, "A-2", "summary", "y");
+    CHECK(h.TakeNewest("q", out) == History::TakeResult::Taken);
+
+    h.MarkLanded(undone, "A-1", "summary", "b");
+    REQUIRE(h.TakeNewest("p", out) == History::TakeResult::Taken);
+    CHECK(out.Id == first);
+    const std::uint64_t undoneFirst = h.Push(One("p", "A-1", "b", "a"), Stack::Redo);
+    h.MarkLanded(undoneFirst, "A-1", "summary", "a");
+
+    // The same with redo.
+    REQUIRE(h.TakeNewest("p", out, Stack::Redo) == History::TakeResult::Taken);
+    const std::uint64_t redone = h.Push(One("p", "A-1", "a", "b"));
+    CHECK(h.TakeNewest("p", out, Stack::Redo) == History::TakeResult::StillSaving);
+    CHECK(h.Contains(undone));
+    h.MarkLanded(redone, "A-1", "summary", "b");
+    CHECK(h.TakeNewest("p", out, Stack::Redo) == History::TakeResult::Taken);
+}
+
 TEST_CASE("History: a new edit ends the redo chain of its own pane only") {
     History h;
     const std::uint64_t left = h.Push(One("left", "A-1", "a", "b"), Stack::Redo);
@@ -280,12 +314,36 @@ TEST_CASE("History: Has says per pane and per stack whether the Edit menu's Undo
     CHECK_FALSE(h.Has("q", Stack::Redo));
 }
 
-TEST_CASE("History today: the next undo is taken while the first one's own write is unsaved") {
+// #2893: an edit made while an undo is being saved ends the redo chain, but the next undo still waits for that save.
+TEST_CASE("History: a new edit does not let the next undo overtake one that is still saving") {
     History h;
     h.MarkLanded(h.Push(One("p", "A-1", "a", "b")), "A-1", "summary", "b");
     h.MarkLanded(h.Push(One("p", "A-1", "b", "c")), "A-1", "summary", "c");
     Entry out;
     REQUIRE(h.TakeNewest("p", out) == History::TakeResult::Taken);
-    h.Push(One("p", "A-1", "c", "b"), Stack::Redo);
+    const std::uint64_t inverse = h.Push(One("p", "A-1", "c", "b"), Stack::Redo);
+
+    h.ClearRedo("p");
+    CHECK_FALSE(h.Has("p", Stack::Redo));
+    CHECK_FALSE(h.Contains(inverse));
+    h.DropIf("p", [inverse](const Entry& e) { return e.Id == inverse; }); // the pipeline drops what it cannot run
+    CHECK(h.TakeNewest("p", out, Stack::Redo) == History::TakeResult::Empty);
+    CHECK(h.TakeNewest("p", out) == History::TakeResult::StillSaving);
+
+    REQUIRE(h.MarkLanded(inverse, "A-1", "summary", "b"));
+    CHECK(h.RedoSize() == 0u);
     CHECK(h.TakeNewest("p", out) == History::TakeResult::Taken);
+}
+
+// #2998: the rows of a bulk change can leave the view, so the value they show after the save cannot be read.
+TEST_CASE("History: a change that landed out of view keeps the value it expects as the conflict base") {
+    History h;
+    Entry undo = One("p", "A-1", "Done", "Open");
+    undo.Changes[0].AfterDisplay = "Open";
+    const std::uint64_t id = h.Push(undo, Stack::Redo);
+    CHECK_FALSE(h.MarkLanded(id, "A-2", "summary"));
+    REQUIRE(h.MarkLanded(id, "A-1", "summary"));
+    Entry out;
+    REQUIRE(h.TakeNewest("p", out, Stack::Redo) == History::TakeResult::Taken);
+    CHECK(out.Changes[0].AfterDisplay == "Open");
 }
