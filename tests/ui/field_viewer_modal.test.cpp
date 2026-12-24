@@ -1284,7 +1284,7 @@ static void RegisterCommentsPostBindsToTheOpeningPane(ImGuiTestEngine* engine) {
 }
 
 // OfflineFirst/Comments_DiscardedTemplateLeavesTheKeptDraft (#3242): a comment opened from a template does not show the
-// kept draft, and discarding the template's text throws that draft away.
+// kept draft, so discarding the template's text must not throw that draft away.
 static void RegisterCommentsDiscardedTemplateLeavesDraft(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "Comments_DiscardedTemplateLeavesTheKeptDraft");
     t->TestFunc = [](ImGuiTestContext* ctx) {
@@ -1296,13 +1296,14 @@ static void RegisterCommentsDiscardedTemplateLeavesDraft(ImGuiTestEngine* engine
         IM_CHECK_STR_EQ_NO_RET(GetCommentsModalSnapshotForTests().PostDraft.c_str(), "template text");
         CloseCommentsViewer(ctx); // discards
         smatchet::drafts::DraftEntry stored;
-        IM_CHECK_NO_RET(!smatchet::drafts::Get("comments", scope, stored));
+        IM_CHECK_NO_RET(smatchet::drafts::Get("comments", scope, stored));
+        IM_CHECK_STR_EQ_NO_RET(stored.Text.c_str(), "typed yesterday");
         smatchet::drafts::Erase("comments", scope);
     };
 }
 
-// OfflineFirst/Comments_ClosingWhilePostingKeepsTheText (#3241): while a post runs, Esc asks to discard the comment
-// that is already on its way. The post then fails: a template's text nobody typed is kept nowhere.
+// OfflineFirst/Comments_ClosingWhilePostingKeepsTheText (#3241): while a post runs, Esc closes the window without
+// asking to discard a comment that is already on its way. The post then fails: the text is there at the next open.
 static void RegisterCommentsCloseWhilePosting(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "Comments_ClosingWhilePostingKeepsTheText");
     t->TestFunc = [](ImGuiTestContext* ctx) {
@@ -1327,16 +1328,21 @@ static void RegisterCommentsCloseWhilePosting(ImGuiTestEngine* engine) {
         ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
         const bool posting = YieldUntil(ctx, 600, [&]() { return fake->AddCommentCallCount() == before + 1; });
         IM_CHECK_NO_RET(posting);
-        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->KeyPress(ImGuiKey_Escape); // leaves the box, if it still has the caret
         ctx->Yield(2);
-        IM_CHECK_NO_RET(GetFieldViewerSnapshotForTests().Active);
-        IM_CHECK_NO_RET(ctx->ItemExists("//$FOCUSED/Keep writing"));
+        if (GetFieldViewerSnapshotForTests().Active) {
+            ctx->KeyPress(ImGuiKey_Escape);
+            ctx->Yield(2);
+        }
+        IM_CHECK_NO_RET(!GetFieldViewerSnapshotForTests().Active);
         fake->HoldAddComment(std::shared_future<void>());
         release.set_value();
-        IM_CHECK_NO_RET(YieldUntil(ctx, 600, []() { return !GetCommentsModalSnapshotForTests().PostInFlight; }));
         smatchet::drafts::DraftEntry stored;
-        IM_CHECK_NO_RET(!smatchet::drafts::Get("comments", scope, stored));
-        IM_CHECK_NO_RET(ClickInTopModal(ctx, "Keep writing"));
+        IM_CHECK_NO_RET(YieldUntil(ctx, 600, [&]() { return smatchet::drafts::Get("comments", scope, stored); }));
+        IM_CHECK_STR_EQ_NO_RET(stored.Text.c_str(), "template text");
+        IM_CHECK_NO_RET(OpenFieldViewerForField(*app, MakeTicketWithHistory("OFF-1", "x"), "comments"));
+        IM_CHECK_NO_RET(WaitForComposerCaret(ctx));
+        IM_CHECK_STR_EQ_NO_RET(GetCommentsModalSnapshotForTests().PostDraft.c_str(), "template text");
         CloseCommentsViewer(ctx);
         smatchet::drafts::Erase("comments", scope);
     };

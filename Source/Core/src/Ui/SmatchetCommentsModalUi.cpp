@@ -807,6 +807,13 @@ void ApplyCommentPostResult(AppController& app, const std::string& issueId, int 
     }
     if (SmatchetCommentsModalGen::CallbackIsStale(s_CommentsState.Active, s_CommentsState.OpenGen, openGen,
                                                   s_CommentsState.IssueId, issueId)) {
+        // The window closed meanwhile. A text it never stored (an unedited template) is kept now, unless another
+        // draft is there.
+        smatchet::drafts::DraftEntry kept;
+        if (result.K == PendingActionSubmitResult::Kind::Failed && !draftScope.empty() &&
+            !smatchet::drafts::Get(kCommentsDraftSurface, draftScope, kept)) {
+            smatchet::drafts::Put(kCommentsDraftSurface, draftScope, postedBody);
+        }
         // A later open of this issue restored the comment being posted as a draft: now that it went
         // through, clear it, or the box invites posting it twice (#2459).
         if (SmatchetCommentsModalGen::PostedBodyRestoredAsDraft(
@@ -1105,9 +1112,13 @@ class CommentsViewerContent final : public IFieldViewerContent {
         HandleCommentsDrop(app, readOnlyMode);
     }
 
-    // Typed text, or a file attached, being prepared or kept from an earlier open.
+    // Typed text, or a file attached, being prepared or kept from an earlier open. Not while a post runs: closing does
+    // not stop it, and the kept draft stays until its result settles it (#3241).
     bool HasUnsavedInput() const override {
         const CommentsModalState& st = s_CommentsState;
+        if (st.PostInFlight) {
+            return false;
+        }
         return st.PostBuf.data()[0] != '\0' || !st.Files.empty() || CommentFilesPreparing() || !st.Restoring.empty();
     }
     const char* DiscardConfirmTitle() const override { return "Discard comment?"; }
@@ -1122,7 +1133,8 @@ class CommentsViewerContent final : public IFieldViewerContent {
     void OnDiscard() override {
         CommentsModalState& st = s_CommentsState;
         if (!st.DraftScope.empty()) {
-            smatchet::drafts::Erase(kCommentsDraftSurface, st.DraftScope);
+            // Only the text this open showed or stored: a draft it never showed (opened from a template) stays kept.
+            smatchet::drafts::EraseIfText(kCommentsDraftSurface, st.DraftScope, st.DraftSynced);
             smatchet::drafts::Erase(kCommentsAttachmentsDraftSurface, st.DraftScope);
         }
         if (st.PostInFlight) {
