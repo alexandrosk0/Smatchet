@@ -948,24 +948,25 @@ void OfflineQueueService::TickOfflineFieldEdits() {
     if (IsReplayPaused(deps_.CacheBackendKey())) {
         return;
     }
-    // Capture-then-check token (issue #1081), latched with the backend key at work-capture time and
-    // re-checked before the post-replay RefreshLocalData below, so a replay that completed against the
-    // OLD backend never wholesale-replaces the NEW backend's ActiveTickets after a swap.
-    const std::string backendKey = deps_.CacheBackendKey();
-    const std::uint64_t capturedGeneration = deps_.BackendGeneration();
+    // One latch for the key, the client and the generation: this tick also runs on an MCP thread
+    // (offline.replay_now), where a site switch between separate reads would send these rows to the other site (#2871).
+    // The role handles are strong (debt 2026-06-07): the background task below captures them, so a live backend swap
+    // or pane-context retirement mid-replay cannot dangle them, and the replay completes against this client.
+    const LatchedReplayBackend latched = deps_.LatchReplayBackend();
+    const std::string& backendKey = latched.CacheKey;
+    // Capture-then-check token (issue #1081), re-checked before the post-replay RefreshLocalData below, so a replay
+    // that completed against the OLD backend never wholesale-replaces the NEW backend's ActiveTickets after a swap.
+    const std::uint64_t capturedGeneration = latched.Generation;
     // Pillar 2: decided from the published view — no worker and no SQLite while nothing is queued here.
     // Conflict-suspended rows wait for the user, so they start no pass.
     if (!HasReplayableRow(Snapshot()->PendingEdits, backendKey,
                           [](const PendingFieldEditRecord& row) { return !row.HasMergeConflict; })) {
         return;
     }
+    // Latched like the client: StartRecreateLocalCacheDatabase may swap the cache meanwhile.
     const std::shared_ptr<ISyncCache> cache = deps_.CacheShared();
-    // LATCHED strong role handles (debt 2026-06-07): the shared_ptrs are captured into the
-    // background task below, so a live backend swap (or pane-context retirement, multi-grid
-    // Slice 3) mid-replay cannot dangle the subobject pointers — the replay completes
-    // against the latched backend. The cache is latched the same way (StartRecreateLocalCacheDatabase).
-    std::shared_ptr<ITrackerIssueReader> reader = deps_.ReaderShared();
-    std::shared_ptr<ITrackerIssueMutations> mutations = deps_.MutationsShared();
+    const std::shared_ptr<ITrackerIssueReader>& reader = latched.Reader;
+    const std::shared_ptr<ITrackerIssueMutations>& mutations = latched.Mutations;
     if (!cache || !reader || !mutations) {
         return;
     }
@@ -1745,23 +1746,25 @@ void OfflineQueueService::TickOfflineCreates() {
     if (IsReplayPaused(deps_.CacheBackendKey())) {
         return;
     }
-    // Capture key + generation TOGETHER at work-capture time (issue #1081): the captured key
-    // is passed through ReplayOneCreate into IssueCreatePipeline::Run so a successful create
-    // seeds the cache under the backend the rows were QUEUED against — a write-time
-    // CacheBackendKey() re-read after a mid-replay swap landed Jira rows in the GitHub
-    // namespace (proven TOCTOU). The generation gates the post-replay RefreshLocalData.
-    const std::string capturedBackendKey = deps_.CacheBackendKey();
-    const std::uint64_t capturedGeneration = deps_.BackendGeneration();
+    // Capture key + client + generation in ONE latch at work-capture time (issues #1081, #2871): this tick also runs
+    // on an MCP thread (offline.replay_now), where a site switch between separate reads would create these issues on
+    // the other site. The captured key is passed through ReplayOneCreate into IssueCreatePipeline::Run so a successful
+    // create seeds the cache under the backend the rows were QUEUED against — a write-time CacheBackendKey() re-read
+    // after a mid-replay swap landed Jira rows in the GitHub namespace (proven TOCTOU). The generation gates the
+    // post-replay RefreshLocalData.
+    const LatchedReplayBackend latched = deps_.LatchReplayBackend();
+    const std::string& capturedBackendKey = latched.CacheKey;
+    const std::uint64_t capturedGeneration = latched.Generation;
     // Pillar 2: decided from the published view — no worker and no SQLite while nothing is queued here.
     if (!HasReplayableRow(Snapshot()->PendingCreates, capturedBackendKey, [](const PendingCreate&) { return true; })) {
         return;
     }
     const std::shared_ptr<ISyncCache> cache = deps_.CacheShared();
-    // LATCHED strong mutation handle (debt 2026-06-07): captured into the background task so
+    // A strong handle (debt 2026-06-07): captured into the background task so
     // a live backend swap / pane-context retirement mid-replay cannot dangle it. A backend with
     // no mutations support has nothing to replay against.
-    std::shared_ptr<ITrackerIssueMutations> mutations2 = deps_.MutationsShared();
-    if (!cache || !deps_.ReaderShared() || !mutations2) {
+    const std::shared_ptr<ITrackerIssueMutations>& mutations2 = latched.Mutations;
+    if (!cache || !latched.Reader || !mutations2) {
         return;
     }
     {
