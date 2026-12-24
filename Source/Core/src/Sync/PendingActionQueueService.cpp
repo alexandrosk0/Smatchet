@@ -217,16 +217,13 @@ void RemoveStagedCopiesNoLongerNamed(ISyncCache* cache, IOfflineQueueDeps& deps,
     if (stagedIds.empty()) {
         return;
     }
-    std::set<std::string> named;
-    if (cache == nullptr || !CollectStagedReferences(*cache, named)) {
+    const bool read = deps.StagedLeases().DeleteUnused(
+        stagedIds,
+        [cache](std::set<std::string>& named) { return cache != nullptr && CollectStagedReferences(*cache, named); },
+        [&deps](const std::string& id) { deps.RemoveStagedAttachment(id); });
+    if (!read) {
         LOG_WARN("RemoveStagedCopiesNoLongerNamed: the queues could not be read; %zu staged file(s) left to the sweep",
                  stagedIds.size());
-        return;
-    }
-    for (const std::string& id : stagedIds) {
-        if (named.count(id) == 0) {
-            deps.RemoveStagedAttachment(id);
-        }
     }
 }
 
