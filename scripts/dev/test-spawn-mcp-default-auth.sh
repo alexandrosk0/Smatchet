@@ -30,6 +30,9 @@ set -euo pipefail
 EXE="${SMATCHET_EXE:-build/ninja-iter-msvc/Smatchet.exe}"
 PY="${PYTHON:-python}"
 
+# shellcheck source=scripts/dev/lib/ui-test-driver.sh
+. "$(dirname "$0")/lib/ui-test-driver.sh"
+
 if [ ! -f "$EXE" ]; then
     echo "FAIL: $EXE not found. Build with: cmake --build --preset ninja-iter-msvc --target SmatchetStandalone" >&2
     echo "Passed: 0  Failed: 0"
@@ -55,7 +58,9 @@ run_spawn_phase() {
     echo "[test-spawn-mcp-default-auth] ($label) launching ephemeral Smatchet via app.version --spawn ..."
 
     local raw json_line ok errcode
-    raw="$("$EXE" cmd app.version --spawn --yes 2>&1 || true)"
+    # Into a file, not a pipe: a spawned app that outlives the command would hold a pipe open forever.
+    ui_test_capture 90 "$EXE" cmd app.version --spawn --yes
+    raw="$UI_TEST_OUTPUT"
     echo "$raw" | tail -25
 
     json_line="$(echo "$raw" | grep -oE '\{.*\}' | tail -1 || true)"
@@ -89,7 +94,8 @@ TMP_EMPTY="$(mktemp -d 2>/dev/null || mktemp -d -t smatchet-spawn-auth)"
 # --- Phase 2: secure default, PERSISTED operator token (configured path) ------
 # A separate fresh dir holding a smatchet_config.json with an operator token.
 TMP_CONFIGURED="$(mktemp -d 2>/dev/null || mktemp -d -t smatchet-spawn-auth-cfg)"
-cleanup() { rm -rf "$TMP_EMPTY" "$TMP_CONFIGURED"; }
+# A late app may still hold a file open, and Windows then refuses the delete: that must not fail a passing run.
+cleanup() { rm -rf "$TMP_EMPTY" "$TMP_CONFIGURED" 2>/dev/null || true; }
 trap cleanup EXIT
 
 # Crucial for both phases: force the SECURE default. PR A exports this =false at
