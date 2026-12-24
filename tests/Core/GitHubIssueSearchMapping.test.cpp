@@ -239,6 +239,20 @@ TEST_CASE("MapGraphQlNodeToRestShape — assignees.nodes[0].login flattens to as
     CHECK(rest["assignee"]["login"].get<std::string>() == "alice");
 }
 
+TEST_CASE("Every assignee is mapped, sorted, whichever shape the answer has") {
+    nlohmann::json issue = {{"number", 1}, {"title", "t"}, {"state", "open"}};
+    const auto assignee = [&issue]() {
+        return MapIssueOrPullRequestJsonToCachedTicket(issue, "o", "r").fieldValues.at("assignee");
+    };
+    CHECK(assignee().empty());
+    issue["assignee"] = {{"login", "zoe"}};
+    CHECK(assignee() == "zoe");
+    issue["assignees"] = nlohmann::json::array({{{"login", "zoe"}}, 7, {{"login", nullptr}}, {{"login", "bob"}}});
+    CHECK(assignee() == "bob, zoe");
+    issue["assignees"] = nlohmann::json::array(); // the list decides, also when it is empty
+    CHECK(assignee().empty());
+}
+
 TEST_CASE("MapGraphQlNodeToRestShape — labels.nodes[].name flattens to labels[].name") {
     nlohmann::json node;
     node["__typename"] = "Issue";

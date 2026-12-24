@@ -7,6 +7,8 @@
 
 #include "AuditEventWindow.h"
 #include "BackendAuditTrail.h"
+#include "ConfigManager.h"
+#include "FieldCatalogCache.h"
 #include "GitHubClient.h"
 #include "HttpRequestCapture.h"
 #include "IssueCreatePipeline.h"
@@ -225,13 +227,19 @@ TEST_CASE("GitHub UpdateIssueFields — failure statuses classify into the Track
 TEST_CASE("GitHub BuildFieldPayload — catalog-id-keyed payloads for the edit pipeline") {
     GitHubClient client("http://bogus.invalid", "ctor-pat");
 
-    SUBCASE("labels / assignee split the comma-joined grid cell into a string array") {
+    SUBCASE("labels are sent as a list; the assignees stay one text, which the conflict dialog can show") {
         const auto r = client.BuildFieldPayload(FieldWithId("labels"), {"bug, p0"});
         REQUIRE(r);
         CHECK(r.value() == nlohmann::json{{"labels", nlohmann::json::array({"bug", "p0"})}});
         const auto a = client.BuildFieldPayload(FieldWithId("assignee"), {"alice"});
         REQUIRE(a);
-        CHECK(a.value() == nlohmann::json{{"assignee", nlohmann::json::array({"alice"})}});
+        CHECK(a.value() == nlohmann::json{{"assignee", "alice"}});
+        const auto several = client.BuildFieldPayload(FieldWithId("assignee"), {"alice, bob", "carol"});
+        REQUIRE(several);
+        CHECK(several.value() == nlohmann::json{{"assignee", "alice, bob, carol"}});
+        const auto none = client.BuildFieldPayload(FieldWithId("assignee"), {});
+        REQUIRE(none);
+        CHECK(none.value() == nlohmann::json{{"assignee", ""}});
     }
     SUBCASE("scalar ids key the first value; empty values clear") {
         const auto r = client.BuildFieldPayload(FieldWithId("milestone"), {});
@@ -361,4 +369,112 @@ TEST_CASE("GitHub create through the pipeline — a draft status closes the issu
     CHECK_FALSE(nlohmann::json::parse(created.Snapshot()[0]).contains("state"));
     REQUIRE(patched.Snapshot().size() == 1);
     CHECK(nlohmann::json::parse(patched.Snapshot()[0]) == nlohmann::json{{"state", "closed"}});
+}
+
+namespace {
+
+TrackerField AssigneeFieldOf(const TrackerFieldCatalogResult& catalog) {
+    for (const TrackerField& field : catalog.Fields) {
+        if (field.Id == "assignee") {
+            return field;
+        }
+    }
+    return TrackerField();
+}
+
+} // namespace
+
+TEST_CASE("GitHub assignees — picked from the repository's people, or typed when there is no list") {
+    JiraCatalogHttpFixture fx;
+    smatchet_tests::TestEnvGuard env;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.GitHubBaseUrl = "http://127.0.0.1:" + std::to_string(fx.Port());
+    cfg.GitHubPat = "pat";
+    cfg.TrackerType = "GitHub";
+    GitHubClient client(cfg.GitHubBaseUrl, "pat");
+    const std::string path = "/repos/o/r/assignees";
+    CHECK(client.ReplacesAllAssignees());
+
+    SUBCASE("listed: a multi-select, and a typed login takes the listed spelling") {
+        fx.ScriptJson(path, nlohmann::json::array({{{"login", "Alice"}}, {{"login", "bob"}}, 7}));
+        const auto catalog = client.FetchFieldCatalog(cfg, "o/r");
+        REQUIRE(catalog.has_value());
+        const TrackerField field = AssigneeFieldOf(catalog.value());
+        CHECK(field.Family == TrackerFieldFamily::UserMulti);
+        REQUIRE(field.AllowedValueOptions.size() == 2);
+        CHECK(client.BuildFieldPayload(field, {"alice, zed"}).value() == nlohmann::json{{"assignee", "Alice, zed"}});
+        CHECK(client.ResolveDisplayValue("assignee", &field, "BOB, alice") == "bob, Alice");
+    }
+    SUBCASE("the configured repository decides: the rows are its issues, whatever the view's query names") {
+        cfg.GitHubOwner = "o";
+        cfg.GitHubRepo = "r";
+        fx.ScriptJson(path, nlohmann::json::array({{{"login", "bob"}}}));
+        for (const char* projectKey : {"", "other/repo"}) {
+            const auto catalog = client.FetchFieldCatalog(cfg, projectKey);
+            REQUIRE(catalog.has_value());
+            CHECK(AssigneeFieldOf(catalog.value()).AllowedValueOptions.size() == 1);
+        }
+        CHECK(fx.RequestCount("/repos/other/repo/assignees") == 0);
+    }
+    SUBCASE("a list that cannot be read keeps the saved people; only a failure that may pass warns") {
+        bool warns = true;
+        bool offline = false;
+        SUBCASE("server error") { fx.ScriptStatus(path, 503); }
+        SUBCASE("network down") {
+            cfg.GitHubBaseUrl = "http://127.0.0.1:9";
+            offline = true;
+        }
+        SUBCASE("refused") {
+            fx.ScriptStatus(path, 403);
+            warns = false;
+        }
+        SUBCASE("not a list") {
+            fx.ScriptJson(path, nlohmann::json::object());
+            warns = false;
+        }
+        cfg.GitHubOwner = "o";
+        cfg.GitHubRepo = "r";
+        const auto first = client.FetchFieldCatalog(cfg, "");
+        REQUIRE(first.has_value());
+        CHECK(first.value().Fields.size() > 10); // every built-in field is there with nothing saved
+        CHECK(AssigneeFieldOf(first.value()).AllowedValueOptions.empty());
+        CHECK(AssigneeFieldOf(first.value()).Family != TrackerFieldFamily::UserMulti);
+        CHECK(first.value().Warning.empty() != warns);
+
+        TrackerFieldOption bob;
+        bob.Id = bob.Value = "bob";
+        TrackerField saved = FieldWithId("assignee");
+        saved.AllowedValueOptions.push_back(bob);
+        std::string error;
+        REQUIRE(FieldCatalogCache::SaveFieldCatalogSnapshot(FieldCatalogCache::BuildFieldCatalogCacheKey(cfg, ""),
+                                                            "GitHub", "e", "", 0, {saved}, {}, {}, error));
+        const auto second = client.FetchFieldCatalog(cfg, "");
+        if (offline) {
+            // The caller restores the saved catalog; a success would read as "GitHub answered".
+            REQUIRE_FALSE(second.has_value());
+            CHECK(second.error().IsTransport());
+            return;
+        }
+        REQUIRE(second.has_value());
+        const TrackerField field = AssigneeFieldOf(second.value());
+        CHECK(field.Family == TrackerFieldFamily::UserMulti);
+        REQUIRE(field.AllowedValueOptions.size() == 1);
+        CHECK(field.AllowedValueOptions[0].Value == "bob");
+    }
+    SUBCASE("more people than a picker is given: text box") {
+        nlohmann::json page = nlohmann::json::array();
+        for (int i = 0; i < 100; ++i) {
+            page.push_back({{"login", "u" + std::to_string(i)}});
+        }
+        fx.ScriptJson(path, page);
+        const auto catalog = client.FetchFieldCatalog(cfg, "o/r");
+        REQUIRE(catalog.has_value());
+        CHECK(AssigneeFieldOf(catalog.value()).AllowedValueOptions.empty());
+        CHECK(catalog.value().Warning.empty());
+        CHECK(fx.RequestCount(path) == 2);
+    }
+    SUBCASE("no repository anywhere: nothing is asked") {
+        CHECK(client.FetchFieldCatalog(cfg, "").has_value());
+        CHECK(fx.RequestCount(path) == 0);
+    }
 }

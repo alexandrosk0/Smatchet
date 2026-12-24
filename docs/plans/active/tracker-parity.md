@@ -299,6 +299,7 @@ Commits:
 
 - **S1** (#2882): characterization tests, then the create fix for GitHub and Linear.
 - **S2** (#2883): Plane shows and writes every assignee, sends the names its API has, and finds an issue by key.
+- **S3** (#2884): GitHub shows every assignee and offers the repository's people to pick from.
 
 ## Deviations from plan
 
@@ -309,7 +310,13 @@ Commits:
 - **S2**: the check before an assignee write also lets an edit through when people were only added since and the edit keeps them all. A second tick made while the first is still being sent looks like that; the planned rule would have refused it. Unticking in that window is still refused, with the current names.
 - **S2**: the check asks the tracker (`ReplacesAllAssignees()`), not the field's family: a field list saved by the previous version still calls Plane's assignee a single person until a live refresh succeeds (after 12 hours by default, configurable up to 30 days). This is a sixth interface member, beyond the five approved with the plan; it went in under autonomous mode after an `architect` pass. Rejected without it: refusing every assignee edit until the refresh (blocks normal edits after an upgrade); comparing the tracker's name in shared code (the pattern S1 removed for D1, and the cause of D9); reading the payload's shape (Plane would have to queue a list, which the conflict dialog cannot show).
 - **S2**: files beyond the list: `Source/Core/include/ITrackerIssueMutations.h`, `tests/support/FakeTrackerClient.h` and the Jira and Linear mutation tests (the default stays off) for that member, `Source/Core/src/Tracker/PlaneFieldCatalogPure.cpp` for read-only custom fields.
-- **For S3**: turn `ReplacesAllAssignees()` on for GitHub in the same commit as both readers (REST and GraphQL), with names sorted; send `assignee` as joined text so the conflict dialog can show it; ignore letter case in logins; decide the value for `GitHubFixtureBackend`.
+- **S3**: no new `GitHubAssigneeMutation.cpp`: the write goes through the existing update plan, and a new file needs a line in `tests/CMakeLists.txt`, which several open PRs change. The list of people is read in `GitHubIssueSearch.cpp`.
+- **S3**: `assignee` is queued as joined text, so the conflict dialog can show it; rows queued as a list still replay. A typed login takes the listed spelling.
+- **S3**: the people are those of the repository in Preferences, whose issues the rows are; a view whose query names another one does not change that. When the list cannot be read, the people of the saved field list stand in, and a failure that may pass shows the field list's warning. With GitHub out of reach and a field list saved, the refresh fails instead, so the app stays offline and restores that list. Two limits remain: with nothing saved, an offline refresh still counts as an answer from GitHub (as a failed Projects board read already does), and its field list without people is kept until the next refresh (12 hours by default, or the Refresh button).
+- **S3**: the picker takes fewer than 200 people; above that the cell stays the text box it was. The grid's multi-select copies its options for every visible cell on every frame (measured outside the app, 40 rows: 0.4 ms for 199 people, 4.7 ms for 999). Copying them for components only (`RenderMultiSelectEditor`, `TicketFieldEditor.cpp`) would lift the cap; that file is outside this lock and four open PRs change it.
+- **S3**, not checked against GitHub: if its REST answer lists an assigned bot that the search does not, every assignee edit of that issue is refused. Nobody is lost.
+- **S3**: GitHub's documented limit of 10 is for adding assignees; whether an update drops the rest silently was not checked. The app does not enforce a limit, and the next sync shows who is assigned.
+- **S3**: `GitHubFixtureBackend` keeps `ReplacesAllAssignees()` off: its writes do nothing, so its re-read would refuse a second edit.
 - **S2**: an assignee edit with no starting value is not queued offline, because the replay would have nothing to compare. An issue assigned to a name that two people share is refused.
 - **S2**: a payload keeps `assignee` as one comma-joined id text and is translated to `assignees` when sent, because the offline conflict dialog reads the value under the field's own id. Rows queued by older versions take the same path.
 - **S2**: the deletion probe does not look up an unknown key. Its 404 would also come from a server without the lookup route, and "deleted" erases the cached row; "still exists" is what the probe already answered.

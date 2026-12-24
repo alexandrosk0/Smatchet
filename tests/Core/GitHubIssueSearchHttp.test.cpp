@@ -63,7 +63,7 @@ TEST_CASE("GitHub search — PAT missing fails fast with zero HTTP calls") {
     CHECK(fx.RequestCount(kGraphQlPath) == 0);
 }
 
-TEST_CASE("GitHub search — current gap: one assignee is requested and shown, however many there are") {
+TEST_CASE("GitHub search — every assignee is requested and shown, sorted") {
     JiraCatalogHttpFixture fx;
     HttpRequestCapture capture;
     fx.ScriptHandler(
@@ -71,7 +71,7 @@ TEST_CASE("GitHub search — current gap: one assignee is requested and shown, h
         [&capture](const httplib::Request& req) {
             capture.Push(req.body);
             nlohmann::json issue = IssueNode(1, "shared");
-            issue["assignees"] = {{"nodes", nlohmann::json::array({{{"login", "alice"}}, {{"login", "bob"}}})}};
+            issue["assignees"] = {{"nodes", nlohmann::json::array({{{"login", "bob"}}, {{"login", "alice"}}})}};
             return SearchPage(nlohmann::json::array({issue}), false, "");
         },
         "POST");
@@ -81,15 +81,15 @@ TEST_CASE("GitHub search — current gap: one assignee is requested and shown, h
         FetchIssuesViaRestApi(Loopback(fx), "pat", "o", "r", "", &fullSync, &fetchError, nullptr);
     CHECK(fetchError.empty());
     REQUIRE(tickets.size() == 1);
-    CHECK(tickets[0].fieldValues.at("assignee") == "alice");
+    CHECK(tickets[0].fieldValues.at("assignee") == "alice, bob");
 
-    // Both halves of the search, issues and pull requests, ask for a single assignee.
+    // Both halves of the search, issues and pull requests, ask for as many as GitHub allows on an issue.
     REQUIRE_FALSE(capture.Snapshot().empty());
     const std::string query = nlohmann::json::parse(capture.Snapshot()[0])["query"].get<std::string>();
-    const std::string one = "assignees(first: 1)";
-    const std::size_t issueHalf = query.find(one);
+    const std::string ten = "assignees(first: 10)";
+    const std::size_t issueHalf = query.find(ten);
     REQUIRE(issueHalf != std::string::npos);
-    CHECK(query.find(one, issueHalf + one.size()) != std::string::npos);
+    CHECK(query.find(ten, issueHalf + ten.size()) != std::string::npos);
 }
 
 TEST_CASE("GitHub search — two-page GraphQL pagination, cursor threading, wire shape") {

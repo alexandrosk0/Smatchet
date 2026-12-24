@@ -17,6 +17,7 @@
 #include "LabelEditDiffPure.h"
 #include "TunableLimits.h"
 #include "Logger.h"
+#include "StringUtil.h"
 #include "Sync/JqlChangedSincePure.h"
 #include "TimeNowPure.h"
 #include "TrackerFieldPayloadPure.h"
@@ -28,6 +29,7 @@
 
 #include <cpr/cpr.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <iterator>
@@ -77,6 +79,18 @@ void MergeProjectV2ValuesIntoTicket(
     for (const auto& kv : it->second) {
         ticket.fieldValues[kv.first] = kv.second;
     }
+}
+
+// `login` as the field's list of people spells it: GitHub ignores the case of a typed login, but rows hold its own
+// spelling and are compared as text. A login that is not listed is returned as it is.
+std::string ListedLogin(const TrackerField* field, const std::string& login) {
+    if (field == nullptr) {
+        return login;
+    }
+    const auto listed =
+        std::find_if(field->AllowedValueOptions.begin(), field->AllowedValueOptions.end(),
+                     [&login](const TrackerFieldOption& o) { return EqualsIgnoreCaseAscii(o.Value, login); });
+    return listed != field->AllowedValueOptions.end() ? listed->Value : login;
 }
 
 } // namespace
@@ -401,7 +415,7 @@ Result<bool, TrackerError> GitHubClient::ProbeIssueExists(const TrackerConfig& c
 }
 
 Result<TrackerFieldCatalogResult, TrackerError> GitHubClient::FetchFieldCatalog(const TrackerConfig& cfg,
-                                                                                const std::string& /*projectKey*/) {
+                                                                                const std::string& projectKey) {
     // Native fields are static (GitHub issues have no configurable schema); the
     // Projects v2 block below appends the configured board's custom fields.
     TrackerFieldCatalogResult outCatalog;
@@ -422,6 +436,12 @@ Result<TrackerFieldCatalogResult, TrackerError> GitHubClient::FetchFieldCatalog(
     addField("description", kBodyLabel, "string");
     addField("status", kStateLabel, "string");
     addField("assignee", kAssigneesLabel, "string");
+    const smatchet::github::GitHubRequestAuth auth = ResolveAuth(&cfg);
+    auto peopleWarning = AddAssigneeOptions(cfg, auth, projectKey, outCatalog.Fields.back());
+    if (!peopleWarning) {
+        return Result<TrackerFieldCatalogResult, TrackerError>::Err(peopleWarning.error());
+    }
+    outCatalog.Warning = std::move(peopleWarning.value());
     addField("labels", kLabelsLabel, "array");
     addField("author", "Author", "string");
     addField("created", "Created", "datetime");
@@ -456,7 +476,6 @@ Result<TrackerFieldCatalogResult, TrackerError> GitHubClient::FetchFieldCatalog(
     // the configured board's TEXT / NUMBER / DATE / SINGLE_SELECT / ITERATION fields
     // as custom columns. A board fetch failure degrades to a catalog Warning so the
     // native fields still load.
-    const smatchet::github::GitHubRequestAuth auth = ResolveAuth(&cfg);
     if (ProjectV2Configured(cfg, auth)) {
         auto pv2 = EnsureProjectV2Catalog(auth, cfg.GitHubOwner, cfg.GitHubProjectNumber);
         if (pv2) {
@@ -464,8 +483,9 @@ Result<TrackerFieldCatalogResult, TrackerError> GitHubClient::FetchFieldCatalog(
                 outCatalog.Fields.push_back(field);
             }
         } else {
-            outCatalog.Warning = "GitHub project #" + std::to_string(cfg.GitHubProjectNumber) +
-                                 " fields unavailable: " + pv2.error().Detail;
+            outCatalog.Warning += std::string(outCatalog.Warning.empty() ? "" : " ") + "GitHub project #" +
+                                  std::to_string(cfg.GitHubProjectNumber) +
+                                  " fields unavailable: " + pv2.error().Detail;
         }
     }
     return Result<TrackerFieldCatalogResult, TrackerError>::Ok(std::move(outCatalog));
@@ -972,15 +992,20 @@ Result<nlohmann::json, TrackerError> GitHubClient::BuildFieldPayload(const Track
         return Result<nlohmann::json, TrackerError>::Ok(std::move(outPayload));
     }
     if (field.Id == "labels" || field.Id == "assignee") {
-        nlohmann::json set = nlohmann::json::array();
+        std::vector<std::string> set;
         for (const auto& value : values) {
             // Grid cells carry multi-value fields comma-joined; split like the mapper joins.
             for (const std::string& token : TrackerFieldPayloadPure::SplitCommaSeparatedTrimmed(value)) {
-                set.push_back(token);
+                set.push_back(field.Id == "assignee" ? ListedLogin(&field, token) : token);
             }
         }
         nlohmann::json outPayload = nlohmann::json::object();
-        outPayload[field.Id] = std::move(set);
+        if (field.Id == "assignee") {
+            // One text, so the offline conflict dialog can show the queued people; the update plan splits it.
+            outPayload[field.Id] = JoinStrings(set, ", ");
+        } else {
+            outPayload[field.Id] = std::move(set);
+        }
         return Result<nlohmann::json, TrackerError>::Ok(std::move(outPayload));
     }
     if (field.Id == "summary" || field.Id == "description" || field.Id == "status" || field.Id == "milestone") {
@@ -1031,11 +1056,15 @@ Result<nlohmann::json, TrackerError> GitHubClient::BuildCreatePayload(const Issu
     return Result<nlohmann::json, TrackerError>::Ok(std::move(payload));
 }
 
-std::string GitHubClient::ResolveDisplayValue(const std::string& fieldId, const TrackerField* /*field*/,
+std::string GitHubClient::ResolveDisplayValue(const std::string& fieldId, const TrackerField* field,
                                               const std::string& value) const {
-    // GitHub's enum-like fields (state, milestone) carry display-ready strings
-    // server-side, so identity is correct for the 6-field catalog.
-    (void)fieldId;
+    if (fieldId == "assignee") {
+        std::vector<std::string> logins = SplitAndTrim(value);
+        std::transform(logins.begin(), logins.end(), logins.begin(),
+                       [field](const std::string& login) { return ListedLogin(field, login); });
+        return JoinStrings(logins, ", ");
+    }
+    // GitHub's enum-like fields (state, milestone) carry display-ready strings server-side.
     return value;
 }
 
