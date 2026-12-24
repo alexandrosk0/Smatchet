@@ -104,6 +104,20 @@ void DrainPanesSaveIfDue(UiDrawSession& d) {
     }
 }
 
+void FlushPanesSave(UiDrawSession& d) {
+    if (!d.gridPanesLoaded || !d.gridPanesDirty) {
+        return;
+    }
+    d.gridPanesDirty = false;
+    try {
+        PersistPanes(d);
+    } catch (const std::exception& ex) {
+        LOG_ERROR("GridPaneWindows: panes save at exit failed: %s", ex.what());
+    } catch (...) {
+        LOG_ERROR("GridPaneWindows: panes save at exit failed (unknown exception)");
+    }
+}
+
 namespace {
 
 /// A pane the link gesture opened shows, before its first answer and while offline, only the cached rows of the
