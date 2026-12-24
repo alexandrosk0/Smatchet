@@ -564,6 +564,9 @@ void AppController::RetireBackend(std::shared_ptr<ITrackerBackend> old) {
     if (!old) {
         return;
     }
+    if (old->Activity() != nullptr) {
+        old->Activity()->ClearUserActivity(); // a scan still running on it would hold up the exit (#3146)
+    }
     std::lock_guard<std::mutex> lk(retiredBackendsMutex_);
     retiredBackends_.push_back(std::move(old));
 }

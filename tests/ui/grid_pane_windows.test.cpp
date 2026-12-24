@@ -36,7 +36,8 @@
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
 #include "Logger.h"
-#include "TicketGridModel.h" // GridCatalogCue
+#include "RecentSelections.h" // a test scope for the recent queries
+#include "TicketGridModel.h"  // GridCatalogCue
 #include "two_tracker_panes.h"
 
 #include "imgui.h"
@@ -266,6 +267,59 @@ static void RegisterGridPaneNewSplitFocusClose(ImGuiTestEngine* engine) {
     };
 }
 
+namespace {
+
+struct PaneTwo {
+    std::string Id;
+    std::string Name; ///< its window name
+};
+
+// Closes pane 2 to restore the one-pane start every test boots into.
+void ClosePaneTwo(ImGuiTestContext* ctx, const std::string& paneTwoId) {
+    if (GridPane* paneTwo = FindGridPaneById(g_ui.gridPanes, paneTwoId)) {
+        paneTwo->open = false;
+    }
+    const bool closed = YieldUntil(ctx, [&] { return g_ui.gridPanes.size() == 1; });
+    IM_CHECK_NO_RET(closed);
+}
+
+// Opens a second pane with the "+" button and docks it to the right of the primary, so both are on screen. On true the
+// caller ends with ClosePaneTwo; on false (checked) nothing is left open.
+bool OpenPaneTwoBesidePrimary(ImGuiTestContext* ctx, PaneTwo& out) {
+    ctx->SetRef(kPrimary);
+    ctx->ItemClick("+##PaneAdd");
+    const bool paneAdded = YieldUntil(ctx, [&] { return g_ui.gridPanes.size() == 2; });
+    IM_CHECK_NO_RET(paneAdded);
+    if (!paneAdded) {
+        return false;
+    }
+    out.Id = g_ui.gridPanes[1].id;
+    // Let the "+" hand-off settle before moving focus anywhere. The new pane docks as a TAB in the primary's node and
+    // re-selects its own tab for selectTabFrames frames, pulling ImGui focus back with it; a focus move issued inside
+    // that window is undone a frame later.
+    const bool settled = YieldUntil(ctx, [&] {
+        const GridPane* pane = FindGridPaneById(g_ui.gridPanes, out.Id);
+        return pane != nullptr && !pane->cachedWindowName.empty() && pane->selectTabFrames == 0 &&
+               g_ui.focusedPaneId == out.Id && WindowIsLive(pane->cachedWindowName.c_str());
+    });
+    IM_CHECK_NO_RET(settled);
+    if (!settled) {
+        ClosePaneTwo(ctx, out.Id);
+        return false;
+    }
+    out.Name = FindGridPaneById(g_ui.gridPanes, out.Id)->cachedWindowName;
+    // A tab behind the primary is not visible (its Begin returns false), so split.
+    ctx->DockInto((std::string("//") + out.Name).c_str(), (std::string("//") + kPrimary).c_str(), ImGuiDir_Right);
+    const bool bothVisible = YieldUntil(ctx, [&] { return WindowIsLive(kPrimary) && WindowIsLive(out.Name.c_str()); });
+    IM_CHECK_NO_RET(bothVisible);
+    if (!bothVisible) {
+        ClosePaneTwo(ctx, out.Id);
+    }
+    return bothVisible;
+}
+
+} // namespace
+
 // ---------------------------------------------------------------------------
 // GridPanes / NonFocusedVisiblePaneReceivesTickets (multi-grid Slice 3)
 //
@@ -283,62 +337,14 @@ static void RegisterNonFocusedVisiblePaneSyncs(ImGuiTestEngine* engine) {
         if (app == nullptr) {
             return;
         }
-        ctx->SetRef(kPrimary);
-
-        // Open a second pane via the production "+" button.
-        ctx->ItemClick("+##PaneAdd");
-        const bool paneAdded = YieldUntil(ctx, [&] { return g_ui.gridPanes.size() == 2; });
-        IM_CHECK_NO_RET(paneAdded);
-        if (!paneAdded) {
+        PaneTwo paneTwo;
+        if (!OpenPaneTwoBesidePrimary(ctx, paneTwo)) {
             return;
         }
-        const std::string paneTwoId = g_ui.gridPanes[1].id;
-        // Teardown on every exit path past this point: close pane 2 to restore the min-1 invariant,
-        // so a failure here never leaves a later test booting into two panes.
-        auto closePaneTwo = [&] {
-            if (GridPane* paneTwo = FindGridPaneById(g_ui.gridPanes, paneTwoId)) {
-                paneTwo->open = false;
-            }
-            const bool closed = YieldUntil(ctx, [&] { return g_ui.gridPanes.size() == 1; });
-            IM_CHECK_NO_RET(closed);
-        };
-        const bool nameReady = YieldUntil(ctx, [&] {
-            const GridPane* paneTwo = FindGridPaneById(g_ui.gridPanes, paneTwoId);
-            return paneTwo != nullptr && !paneTwo->cachedWindowName.empty();
-        });
-        IM_CHECK_NO_RET(nameReady);
-        if (!nameReady) {
-            closePaneTwo();
-            return;
-        }
-        const std::string paneTwoName = FindGridPaneById(g_ui.gridPanes, paneTwoId)->cachedWindowName;
-
-        // Let the "+" hand-off settle before moving focus anywhere. The new pane docks as a TAB in
-        // the primary's node and re-selects its own tab for selectTabFrames frames, pulling ImGui
-        // focus back with it; a focus move issued inside that window is undone a frame later.
-        const bool paneTwoSettled = YieldUntil(ctx, [&] {
-            const GridPane* paneTwo = FindGridPaneById(g_ui.gridPanes, paneTwoId);
-            return paneTwo != nullptr && paneTwo->selectTabFrames == 0 && g_ui.focusedPaneId == paneTwoId &&
-                   WindowIsLive(paneTwoName.c_str());
-        });
-        IM_CHECK_NO_RET(paneTwoSettled);
-        if (!paneTwoSettled) {
-            closePaneTwo();
-            return;
-        }
-
-        // A tab behind the primary is not visible (its Begin returns false), so split pane 2 to the
-        // RIGHT of the primary first: "non-focused but visible" needs both windows on screen at once.
-        const std::string paneTwoAbsRef = std::string("//") + paneTwoName;
+        const std::string& paneTwoId = paneTwo.Id;
+        const std::string& paneTwoName = paneTwo.Name;
+        const auto closePaneTwo = [&] { ClosePaneTwo(ctx, paneTwoId); };
         const std::string primaryAbsRef = std::string("//") + kPrimary;
-        ctx->DockInto(paneTwoAbsRef.c_str(), primaryAbsRef.c_str(), ImGuiDir_Right);
-        const bool bothVisible =
-            YieldUntil(ctx, [&] { return WindowIsLive(kPrimary) && WindowIsLive(paneTwoName.c_str()); });
-        IM_CHECK_NO_RET(bothVisible);
-        if (!bothVisible) {
-            closePaneTwo();
-            return;
-        }
 
         // Refocus the PRIMARY so pane 2 is non-focused BUT still visible. The host adopts a focus
         // report only after two consecutive frames, so require the state to HOLD rather than
@@ -372,6 +378,72 @@ static void RegisterNonFocusedVisiblePaneSyncs(ImGuiTestEngine* engine) {
         }
 
         closePaneTwo();
+    };
+}
+
+// ---------------------------------------------------------------------------
+// GridPanes / QueryChangedInOtherPane (#3149)
+//
+// Two panes on one view: a query applied in the primary changes the shared view, and pane 2 fetches with it once it
+// takes the focus. The primary, which ran the query itself, is not synced again when the focus returns. The focus
+// change also ages the Lua windows' cached content, which lists the focused pane's tickets (#3144).
+// ---------------------------------------------------------------------------
+static void RegisterQueryChangedInOtherPane(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "QueryChangedInOtherPane");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = BootSyncPrimaryLive(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        // The queries applied here stay out of the recent ones: an empty search box lists those, and Esc closes the
+        // list first, which would change what the later tests' keys do.
+        struct RecentsScope {
+            RecentsScope() { smatchet::recents::BeginSharedTestScope(); }
+            ~RecentsScope() { smatchet::recents::EndSharedTestScope(); }
+        } recentsScope;
+        const std::string queryBefore = g_ui.cfg.JqlQuery;
+        PaneTwo paneTwo;
+        if (!OpenPaneTwoBesidePrimary(ctx, paneTwo)) {
+            return;
+        }
+        const auto focusHeld = [&](const char* window, const std::string& paneId) {
+            ctx->WindowFocus((std::string("//") + window).c_str());
+            return YieldUntilHeld(ctx, [&] { return g_ui.focusedPaneId == paneId; });
+        };
+        const auto applyInPrimary = [&](const std::string& query) {
+            const bool focused = focusHeld(kPrimary, "main");
+            IM_CHECK_NO_RET(focused);
+            ctx->SetRef(kPrimary);
+            ctx->ItemInputValue("##GridFilter", query.c_str()); // ends with Enter
+            const bool applied = YieldUntil(ctx, [&] { return g_ui.cfg.JqlQuery == query; });
+            IM_CHECK_NO_RET(applied);
+            g_ui.focusedPane().gridSearchBuf[0] = '\0';
+            const bool idle = YieldUntil(ctx, [&] { return !app->IsSyncPendingOrActive(); });
+            IM_CHECK_NO_RET(idle);
+        };
+        const bool paneTwoSynced =
+            YieldUntil(ctx, [&] { return app->IsPaneSyncLive(paneTwo.Id) && !app->IsSyncPendingOrActive(); });
+        IM_CHECK_NO_RET(paneTwoSynced);
+
+        const std::string query = "summary ~ paneprobe";
+        applyInPrimary(query);
+        IM_CHECK_STR_EQ_NO_RET(app->GetPaneLastSyncedJql("main").c_str(), query.c_str());
+        IM_CHECK_NO_RET(app->GetPaneLastSyncedJql(paneTwo.Id) != query);
+
+#if defined(SMATCHET_WITH_LUA_AUTOMATION)
+        // Within one frame, so nothing but the focus change itself can age them.
+        const std::uint64_t luaGeneration = app->LuaTicketDataGenerationForTest();
+        app->SetFocusedPane(paneTwo.Id);
+        IM_CHECK_NO_RET(app->LuaTicketDataGenerationForTest() != luaGeneration);
+        app->SetFocusedPane("main");
+#endif
+        const bool paneTwoFocused = focusHeld(paneTwo.Name.c_str(), paneTwo.Id);
+        IM_CHECK_NO_RET(paneTwoFocused);
+        const bool paneTwoRefetched = YieldUntil(ctx, [&] { return app->GetPaneLastSyncedJql(paneTwo.Id) == query; });
+        IM_CHECK_NO_RET(paneTwoRefetched);
+
+        applyInPrimary(queryBefore); // the later tests start from the view's own query
+        ClosePaneTwo(ctx, paneTwo.Id);
     };
 }
 
@@ -1122,6 +1194,7 @@ static void RegisterCatalogCue(ImGuiTestEngine* engine) {
 extern "C" void SmatchetRegisterGridPaneWindowsTests(ImGuiTestEngine* engine) {
     RegisterGridPaneNewSplitFocusClose(engine);
     RegisterNonFocusedVisiblePaneSyncs(engine);
+    RegisterQueryChangedInOtherPane(engine);
     RegisterTwoJiraSitesShowPickerCaret(engine);
     RegisterTwoJiraSitesRowOpensPaneOnSite(engine);
     RegisterTabKeys(engine);

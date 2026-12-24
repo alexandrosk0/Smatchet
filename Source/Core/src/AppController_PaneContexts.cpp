@@ -344,12 +344,48 @@ void AppController::refreshFocusedContextPtr_() {
     focusedContextPtr_ = it->second.get();
 }
 
+namespace {
+
+bool RosterHasUsers(GridLiveContext& ctx) {
+    std::lock_guard<std::mutex> lk(ctx.fieldCatalog.availableFieldsMutex_);
+    return !ctx.fieldCatalog.AvailableUsers.empty();
+}
+
+} // namespace
+
+bool AppController::CopyUsersFromSiblingPane_(GridLiveContext& ctx) {
+    const std::string siteKey = ctx.CacheBackendKeyCopy();
+    if (siteKey.empty()) {
+        return false;
+    }
+    std::vector<TrackerUser> users;
+    for (std::map<std::string, std::unique_ptr<GridLiveContext>>::iterator it = gridContexts_.begin();
+         it != gridContexts_.end() && users.empty(); ++it) {
+        GridLiveContext& other = *it->second;
+        if (&other != &ctx && other.CacheBackendKeyCopy() == siteKey) {
+            std::lock_guard<std::mutex> lk(other.fieldCatalog.availableFieldsMutex_); // one catalog lock at a time
+            users = other.fieldCatalog.AvailableUsers;
+        }
+    }
+    if (users.empty()) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lk(ctx.fieldCatalog.availableFieldsMutex_);
+    ctx.fieldCatalog.AvailableUsers = std::move(users);
+    return true;
+}
+
 void AppController::SetFocusedPane(const std::string& paneId) {
     if (paneId == focusedPaneId_) {
         return;
     }
     focusedPaneId_ = paneId;
     refreshFocusedContextPtr_();
+    NotifyLuaTicketDataChanged(); // a cached Lua window lists the focused pane's tickets (#3144)
+    GridLiveContext& ctx = focusedContext();
+    if (!RosterHasUsers(ctx) && !CopyUsersFromSiblingPane_(ctx)) {
+        SeedUsersFromStore_(ctx); // no pane of this site holds a roster: the saved one (#3148)
+    }
 }
 
 GridLiveContext* AppController::EnsurePaneContextLive(const std::string& paneId, const std::string& backendKey) {
@@ -399,12 +435,18 @@ GridLiveContext* AppController::EnsurePaneContextLive(const std::string& paneId,
             ctx->fieldCatalog.currentCatalogProjectKey_ = defaultCtx.fieldCatalog.currentCatalogProjectKey_;
             ctx->fieldCatalog.TrackerFieldCatalogRevision.fetch_add(1);
         }
+        if (ctx->fieldCatalog.AvailableUsers.empty()) {
+            (void)CopyUsersFromSiblingPane_(*ctx); // another pane than the default one may hold the site's roster
+        }
         paneAdapters_[paneId] = std::move(adapter);
         it = gridContexts_.emplace(paneId, std::move(ctx)).first;
         LOG_INFO("AppController: spun up GridLiveContext for pane '%s' backendKey='%s' (%zu live)", paneId.c_str(),
                  backendKey.c_str(), gridContexts_.size());
         if (paneId == focusedPaneId_) {
             refreshFocusedContextPtr_();
+        }
+        if (!RosterHasUsers(*it->second)) {
+            SeedUsersFromStore_(*it->second); // the saved roster, read on a worker (#3148)
         }
     }
     it->second->lastVisibleAt = std::chrono::steady_clock::now();

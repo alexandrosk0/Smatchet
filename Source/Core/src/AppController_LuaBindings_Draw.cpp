@@ -58,6 +58,7 @@
 #include "UiPerfMonitor.h"
 
 #include "AppController_LuaBindings_detail.h"
+#include "LuaFieldCacheKeyPure.h"
 
 namespace smatchet {
 namespace lua {
@@ -604,9 +605,9 @@ bool AppController::TryRenderCachedLuaField(const std::string& fieldId, const Ca
     const std::uint64_t frame = static_cast<std::uint64_t>(ImGui::GetFrameCount());
 
     // 2. Cache key + hit check.
-    std::string key = ticket.id;
-    key.push_back('\0');
-    key.append(fieldId);
+    // The cell's ImGui scope (pane window, row, column) is part of the key: another pane has its own width.
+    const std::string key =
+        smatchet::lua::MakeLuaFieldCacheKey(ticket.id, fieldId, static_cast<std::uint32_t>(ImGui::GetID("lua_cell")));
     auto cit = impl_->luaFieldCache_.find(key);
     if (cit != impl_->luaFieldCache_.end()) {
         smatchet::lua::LuaFieldCacheEntry& entry = cit->second;
@@ -796,9 +797,7 @@ void AppController::ScenarioUnregisterLuaCachedProvider(const std::string& field
     luaProviderGen_.fetch_add(1);
 
     for (auto it = impl_->luaFieldCache_.begin(); it != impl_->luaFieldCache_.end();) {
-        const std::string& key = it->first;
-        const std::size_t nul = key.find('\0');
-        if (nul != std::string::npos && key.compare(nul + 1, std::string::npos, fieldId) == 0) {
+        if (smatchet::lua::LuaFieldCacheKeyMatches(it->first, nullptr, &fieldId)) {
             it = impl_->luaFieldCache_.erase(it);
         } else {
             ++it;

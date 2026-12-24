@@ -275,6 +275,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         Core/PaneOwnedTicketIdStore.test.cpp
         Core/PaneOwnedIdsPayloadPure.test.cpp
         Core/PaneQueryPure.test.cpp
+        Core/LuaFieldCacheKeyPure.test.cpp
         Core/LocalCacheIdentityRekey.test.cpp
         # ISyncCache dual-impl contract (real LocalCacheManager + FakeSyncCache), incl. the pending-action
         # queue — runs here too so the Linux lane covers the real SQLite half.
@@ -760,6 +761,7 @@ add_executable(SmatchetTests
     # (Source/Core/include/Sync/PaneOwnedIdsPayloadPure.h).
     Core/PaneOwnedIdsPayloadPure.test.cpp
     Core/PaneQueryPure.test.cpp
+    Core/LuaFieldCacheKeyPure.test.cpp
     # issue #1457 — gridContexts_ map-structure race (worker snapshot-find vs UI
     # retire-erase / emplace). Seam-level fixture; header-only, also in SmatchetTsanTests.
     Core/GridContextsMapRace1457.test.cpp

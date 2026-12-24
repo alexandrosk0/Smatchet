@@ -49,6 +49,7 @@
 #include "UiPerfMonitor.h"
 
 #include "AppController_LuaBindings_detail.h"
+#include "LuaFieldCacheKeyPure.h"
 
 namespace smatchet_lua_init_detail {
 
@@ -377,21 +378,13 @@ void AppController::Impl::LuaUiInvalidateFieldCacheBind(sol::optional<std::strin
             luaFieldCache_.clear();
             return;
         }
-        if (!hasField) {
-            for (auto it = luaFieldCache_.begin(); it != luaFieldCache_.end();) {
-                const std::string& key = it->first;
-                const std::size_t nul = key.find('\0');
-                if (nul != std::string::npos && key.compare(0, nul, tid) == 0)
-                    it = luaFieldCache_.erase(it);
-                else
-                    ++it;
+        for (auto it = luaFieldCache_.begin(); it != luaFieldCache_.end();) {
+            if (smatchet::lua::LuaFieldCacheKeyMatches(it->first, &tid, hasField ? &fid : nullptr)) {
+                it = luaFieldCache_.erase(it);
+            } else {
+                ++it;
             }
-            return;
         }
-        std::string key = tid;
-        key.push_back('\0');
-        key.append(fid);
-        luaFieldCache_.erase(key);
     };
     if (app_.IsOnUiThread()) {
         apply();

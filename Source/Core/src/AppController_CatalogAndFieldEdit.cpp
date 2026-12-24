@@ -788,11 +788,30 @@ void AppController::UpdateTicketForTarget_(const PendingActionTarget& target, co
     UpdateTicketInContext_(*ctx, target.BackendGeneration, ticket);
 }
 
-bool AppController::RefreshFieldCatalog(const TrackerConfig& cfg) { return RefreshFieldCatalog(cfg, std::string()); }
+namespace {
+
+std::string CatalogProjectKeyOf(const GridContextFieldCatalog& cat) {
+    std::lock_guard<std::mutex> lock(cat.availableFieldsMutex_);
+    return cat.currentCatalogProjectKey_;
+}
+
+} // namespace
+
+bool AppController::RefreshFieldCatalog(const TrackerConfig& cfg) {
+    // The pane and the project its catalog is scoped to are latched together: an unscoped refetch would drop the
+    // project's versions, sprints, custom-field options and issue types (#3145).
+    GridLiveContext& ctx = focusedContext();
+    return RefreshFieldCatalogOf_(ctx, cfg, CatalogProjectKeyOf(ctx.fieldCatalog));
+}
 
 bool AppController::RefreshFieldCatalog(const TrackerConfig& cfg, const std::string& projectKey) {
-    // Runs on a background worker (the new-issue draft / picker catalog refresh). Latch the focused
-    // context ONCE and both read its backend and write its catalog through that latch: resolving focus
+    return RefreshFieldCatalogOf_(focusedContext(), cfg, projectKey);
+}
+
+bool AppController::RefreshFieldCatalogOf_(GridLiveContext& ctx, const TrackerConfig& cfg,
+                                           const std::string& projectKey) {
+    // Runs on a background worker (the new-issue draft / picker catalog refresh). The caller latches the focused
+    // context ONCE as `ctx`; both read its backend and write its catalog through that latch: resolving focus
     // again (a second focusedContext(), or SetFieldCatalog's fieldCatalog() at completion) would pair
     // one pane's backend with another pane's catalog, or land the result in whichever pane is focused
     // when the fetch finishes. The retired-context husk graveyard keeps the latched context valid for
@@ -800,7 +819,6 @@ bool AppController::RefreshFieldCatalog(const TrackerConfig& cfg, const std::str
     // result whose pane switched tracker, was retired, had its catalog cleared, or started a newer
     // refresh during the fetch. The project is pinned with the catalog it was fetched for, so the
     // catalog never claims a project whose answer has not landed.
-    GridLiveContext& ctx = focusedContext();
     GridContextFieldCatalog& cat = ctx.fieldCatalog;
     CatalogWriteGuard guard;
     guard.Generation = &ctx.backendGeneration_;
@@ -960,10 +978,22 @@ void AppController::SetFieldCatalog(std::vector<TrackerField> fields, std::vecto
 }
 
 void AppController::SetAvailableUsers(std::vector<TrackerUser> users) {
-    GridContextFieldCatalog& cat =
-        fieldCatalog(); // latch once — lock/object must resolve to the same context (Pillar 3)
-    std::lock_guard<std::mutex> lk(cat.availableFieldsMutex_);
-    cat.AvailableUsers = std::move(users);
+    // UI thread, like every write of AvailableUsers. The roster belongs to the site, so every pane on it gets one: a
+    // pane restored at launch exists before the roster arrives and would have none (#3148).
+    GridLiveContext& focused = focusedContext();
+    const std::string siteKey = focused.CacheBackendKeyCopy();
+    if (!users.empty() && !siteKey.empty()) {
+        for (std::map<std::string, std::unique_ptr<GridLiveContext>>::iterator it = gridContexts_.begin();
+             it != gridContexts_.end(); ++it) {
+            GridLiveContext& ctx = *it->second;
+            if (&ctx != &focused && ctx.CacheBackendKeyCopy() == siteKey) {
+                std::lock_guard<std::mutex> lk(ctx.fieldCatalog.availableFieldsMutex_);
+                ctx.fieldCatalog.AvailableUsers = users;
+            }
+        }
+    }
+    std::lock_guard<std::mutex> lk(focused.fieldCatalog.availableFieldsMutex_);
+    focused.fieldCatalog.AvailableUsers = std::move(users);
 }
 
 std::shared_ptr<ILookupCache> AppController::LookupCacheShared() const { return std::atomic_load(&Cache); }
@@ -1016,8 +1046,9 @@ void AppController::WritePendingRoster_(const std::string& cacheBackendKey) {
 
 bool AppController::FlushUsersRosterSaves(std::chrono::milliseconds timeout) { return usersRosterIo_.Flush(timeout); }
 
-void AppController::SeedAvailableUsersFromStoreAsync() {
-    GridLiveContext& ctx = focusedContext(); // latch once: the apply below targets this pane
+void AppController::SeedAvailableUsersFromStoreAsync() { SeedUsersFromStore_(focusedContext()); }
+
+void AppController::SeedUsersFromStore_(GridLiveContext& ctx) {
     {
         std::lock_guard<std::mutex> lk(ctx.fieldCatalog.availableFieldsMutex_);
         if (!ctx.fieldCatalog.AvailableUsers.empty()) {
@@ -1042,14 +1073,21 @@ void AppController::SeedAvailableUsersFromStoreAsync() {
                 return;
             }
             // AvailableUsers is read by reference on the UI thread, so it is only written there.
-            PostToMainThread([ctxPtr, generation, backendKey, users]() {
+            PostToMainThread([this, ctxPtr, generation, backendKey, users]() {
                 if (ctxPtr->backendGeneration_.load() != generation || ctxPtr->CacheBackendKeyCopy() != backendKey) {
                     return; // the pane switched tracker meanwhile
                 }
-                GridContextFieldCatalog& cat = ctxPtr->fieldCatalog;
-                std::lock_guard<std::mutex> lk(cat.availableFieldsMutex_);
-                if (cat.AvailableUsers.empty()) { // never override a live roster
-                    cat.AvailableUsers = std::move(*users);
+                // Every pane on the site that still has none; a live roster is never overridden.
+                for (std::map<std::string, std::unique_ptr<GridLiveContext>>::iterator it = gridContexts_.begin();
+                     it != gridContexts_.end(); ++it) {
+                    GridLiveContext& pane = *it->second;
+                    if (pane.CacheBackendKeyCopy() != backendKey) {
+                        continue;
+                    }
+                    std::lock_guard<std::mutex> lk(pane.fieldCatalog.availableFieldsMutex_);
+                    if (pane.fieldCatalog.AvailableUsers.empty()) {
+                        pane.fieldCatalog.AvailableUsers = *users;
+                    }
                 }
             });
         });
@@ -1390,15 +1428,6 @@ bool AppController::EnsureProjectComponentsLoaded(const std::string& projectKey)
 bool AppController::RefreshProjectComponents(const std::string& projectKey) {
     return components_ && components_->RefreshComponents(projectKey);
 }
-
-namespace {
-
-std::string CatalogProjectKeyOf(const GridContextFieldCatalog& cat) {
-    std::lock_guard<std::mutex> lock(cat.availableFieldsMutex_);
-    return cat.currentCatalogProjectKey_;
-}
-
-} // namespace
 
 bool AppController::IsFieldCatalogScopedToProject(const std::string& projectKey) const {
     return smatchet::components::CatalogIsRowProject(GetFieldCatalogProjectKey(), projectKey);
@@ -1819,6 +1848,11 @@ AppController::FetchPaneUserActivity(const std::string& paneId, const std::strin
         return ActivityResult::Err("Tracker backend does not support activity features.");
     }
     const TrackerConfig cfg = ConfigManager::Load();
+    // The cancel must reach this client even after the pane switched tracker or the focus moved (#3146).
+    {
+        std::lock_guard<std::mutex> lk(activityScansMutex_);
+        activityScans_[paneId] = backend;
+    }
     // progress stays a reference param — the worker streams live progress into it during the
     // multi-second fetch; only the entries payload + error fold into the Result.
     ActivityResult outcome = smatchet::collab::CollaborationResultToResult<std::vector<TrackerActivityEntry>>(
@@ -1833,11 +1867,20 @@ AppController::FetchPaneUserActivity(const std::string& paneId, const std::strin
 }
 
 void AppController::ClearPaneUserActivity(const std::string& paneId) const {
-    std::shared_ptr<ITrackerBackend> backend = std::atomic_load(
-        &paneContextOrFocused_(paneId)
-             .Backend); // latch: live tracker swap (SetBackend) must not free the backend mid-call (ADR 0012)
-    if (backend && backend->Activity()) {
-        backend->Activity()->ClearUserActivity();
+    std::shared_ptr<ITrackerBackend> scanned;
+    {
+        std::lock_guard<std::mutex> lk(activityScansMutex_);
+        const std::map<std::string, std::weak_ptr<ITrackerBackend>>::iterator it = activityScans_.find(paneId);
+        if (it != activityScans_.end()) {
+            scanned = it->second.lock();
+            activityScans_.erase(it);
+        }
+    }
+    if (!scanned) {
+        scanned = std::atomic_load(&paneContextOrFocused_(paneId).Backend); // latch (ADR 0012)
+    }
+    if (scanned && scanned->Activity()) {
+        scanned->Activity()->ClearUserActivity();
     }
 }
 

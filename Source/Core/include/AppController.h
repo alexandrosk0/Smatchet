@@ -879,6 +879,10 @@ class AppController : public IAppThreading,
      * one bump at session end. See plan §Invalidation strategy.
      */
     void NotifyLuaTicketDataChanged();
+#if defined(SMATCHET_WITH_LUA_AUTOMATION)
+    /// What a cached Lua window compares its content with; moves with every NotifyLuaTicketDataChanged.
+    std::uint64_t LuaTicketDataGenerationForTest() const { return luaWindowDataGen_.load(); }
+#endif
 
     /// Lua-driven window dirty bump. Safe from any thread: off-UI hops the dispatcher; on-UI
     /// mid-iteration enqueues onto pendingLuaWindowOps_ (drained after the loop, same frame).
@@ -969,12 +973,12 @@ class AppController : public IAppThreading,
     /** Bumped when the field catalog changes (fetch, error clear, etc.); UI sort cache should invalidate. */
     std::uint64_t GetFieldCatalogRevision() const { return fieldCatalog().TrackerFieldCatalogRevision.load(); }
 
+    /// Refetches the focused pane's catalog, scoped to the project it is scoped to now (none: unscoped).
     bool RefreshFieldCatalog(const TrackerConfig& cfg) override;
     /** Refetch the catalog scoped to a specific project. The project key is plumbed to
      *  the fetcher via a transient capture on the backend cfg snapshot (see TrackerFieldCatalog
      *  and PlaneClient single-capture sites) and used by SetFieldCatalog to land the snapshot
-     *  under the right per-project cache entry. Empty projectKey ≡ unscoped, identical to the
-     *  no-argument overload. */
+     *  under the right per-project cache entry. Empty projectKey ≡ unscoped. */
     bool RefreshFieldCatalog(const TrackerConfig& cfg, const std::string& projectKey);
     bool FetchFieldCatalog(const TrackerConfig& cfg, TrackerFieldCatalogResult& outCatalog,
                            std::string& outError) const;
@@ -1578,6 +1582,16 @@ class AppController : public IAppThreading,
     void RetireBackend(std::shared_ptr<ITrackerBackend> old);
 
   private:
+    /// RefreshFieldCatalog's body for the pane context the caller latched. Worker thread.
+    bool RefreshFieldCatalogOf_(GridLiveContext& ctx, const TrackerConfig& cfg, const std::string& projectKey);
+    /// UI thread: fills ctx's empty user roster from another live pane on the same site. False when none has one.
+    bool CopyUsersFromSiblingPane_(GridLiveContext& ctx);
+    /// Reads the saved user roster of ctx's site on a worker, for every pane of that site that has none.
+    void SeedUsersFromStore_(GridLiveContext& ctx);
+    /// The client each pane's latest activity scan runs on, so a cancel reaches it after the pane switched tracker.
+    mutable std::mutex activityScansMutex_;
+    mutable std::map<std::string, std::weak_ptr<ITrackerBackend>> activityScans_;
+
     /// Implements `IOfflineQueueDeps` + `ITicketSyncDeps`. Constructed eagerly in `Initialize`
     /// before `offlineQueue_` / the context's `ticketSync_` so they can capture an interface
     /// reference at construction time. The adapter never outlives this AppController (owned by
