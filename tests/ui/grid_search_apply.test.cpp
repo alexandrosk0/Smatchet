@@ -844,6 +844,8 @@ void RegisterClickPicksRow(ImGuiTestEngine* engine) {
             ReplaceGridSearch(ctx, "status = 1 AND status i");
             IM_CHECK_NO_RET(YieldUntil(ctx, [] { return GridSearchListShowing(); }));
             if (SuggestionRowCentre(ctx, "IS", at)) {
+                const float doubleClickTime = ImGui::GetIO().MouseDoubleClickTime;
+                ImGui::GetIO().MouseDoubleClickTime = 30.0f; // a slow renderer still makes it a double click
                 ctx->MouseMoveToPos(at);
                 ctx->MouseClick(ImGuiMouseButton_Left);
                 // The list is back, still within the double-click time.
@@ -861,6 +863,7 @@ void RegisterClickPicksRow(ImGuiTestEngine* engine) {
                 ctx->Yield();
                 ctx->Inputs->MouseButtonsValue = 0;
                 ctx->Yield(2);
+                ImGui::GetIO().MouseDoubleClickTime = doubleClickTime;
                 IM_CHECK_NO_RET(YieldUntil(ctx, [] { return GridSearchBoxActive(); }));
                 IM_CHECK_STR_EQ_NO_RET(g_ui.focusedPane().gridSearchBuf, "status = 1 AND status IS");
             }
@@ -868,6 +871,73 @@ void RegisterClickPicksRow(ImGuiTestEngine* engine) {
         ReplaceGridSearch(ctx, ""); // teardown
         g_ui.focusedPane().gridSearchBuf[0] = '\0';
         RestoreEmptyCatalog(ctx, app, fake);
+    };
+}
+
+// A query field with the shared suggestion callback and one row, for the key rules of a list closed with Esc (#3231).
+struct EscListHarness {
+    bool Shown = false;
+    JqlEditorState Editor;
+    std::vector<TrackerField> Fields;
+    std::vector<TrackerUser> Users;
+    QuerySuggestBuild Rows;
+    QuerySuggestBuild Preset;
+    QuerySuggestMeta Meta;
+} g_escList;
+
+void DrawEscListHarness(ImGuiTestContext*) {
+    if (!g_escList.Shown) {
+        return;
+    }
+    TrackerQueryAcpCallbackUserData cb;
+    cb.session = &g_ui;
+    cb.editor = &g_escList.Editor;
+    cb.fields = &g_escList.Fields;
+    cb.users = &g_escList.Users;
+    cb.suggestBuild = &g_escList.Rows;
+    cb.meta = &g_escList.Meta;
+    cb.runEngine = false;
+    cb.presetBuild = &g_escList.Preset;
+    if (ImGui::Begin("SmatchetTest::EscList", nullptr, ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings)) {
+        ImGui::InputText("##q", g_escList.Editor.buf, sizeof(g_escList.Editor.buf),
+                         ImGuiInputTextFlags_CallbackAlways | ImGuiInputTextFlags_CallbackHistory,
+                         &TrackerQueryAcp_InputTextCallback, &cb);
+    }
+    ImGui::End();
+}
+
+// Esc closes the list; Enter afterwards applies the query as typed and never takes the row that was highlighted.
+void RegisterEscDropsTheHighlightedRow(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSearch", "Suggest_EnterAfterEscTakesNoHiddenRow");
+    t->GuiFunc = DrawEscListHarness;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        g_escList = EscListHarness();
+        QuerySuggestion row;
+        row.Insert = "status";
+        row.Label = "status";
+        g_escList.Preset.Items.push_back(row);
+        g_escList.Shown = true;
+        ctx->Yield(2);
+        ctx->SetRef("SmatchetTest::EscList");
+        ctx->ItemClick("##q");
+        ctx->KeyChars("sta");
+        ctx->KeyPress(ImGuiKey_DownArrow);
+        ctx->Yield();
+        IM_CHECK_NO_RET(g_escList.Editor.jqlAcpListSelected == 0);
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield();
+        IM_CHECK_NO_RET(g_escList.Editor.jqlAcpListDismissed);
+        ctx->ItemClick("##q");
+        ctx->KeyPress(ImGuiKey_End);
+        ctx->KeyChars("x");
+        g_escList.Editor.jqlWantsApplyFromEnter = false;
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(!g_escList.Editor.jqlAcpApplyReplace);
+        IM_CHECK_NO_RET(std::strstr(g_escList.Editor.buf, "status") == nullptr);
+        IM_CHECK_NO_RET(g_escList.Editor.jqlWantsApplyFromEnter);
+        g_escList.Shown = false;
+        ctx->Yield();
     };
 }
 
@@ -1139,6 +1209,7 @@ extern "C" void SmatchetRegisterGridSearchApplyTests(ImGuiTestEngine* engine) {
     RegisterFieldPrefixOffersFieldEnterFiltersTitles(engine);
     RegisterEscClosesListThenClears(engine);
     RegisterEmptyBoxListsRecentQueries(engine);
+    RegisterEscDropsTheHighlightedRow(engine);
     RegisterClickPicksRow(engine);
     RegisterCloseMatchesHint(engine);
     RegisterTabTakesHighlightedSuggestion(engine);
