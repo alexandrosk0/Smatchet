@@ -30,14 +30,14 @@ namespace {
 // Restore the default UI language after a test that flips it, so global
 // localization state doesn't leak into later test cases in the same process.
 struct LanguageResetGuard {
-    ~LanguageResetGuard() { SmatchetLocalization::SetLanguage("en-US"); }
+    ~LanguageResetGuard() { SmatchetLocalization::SetLanguageWithoutOverrides("en-US"); }
 };
 
 } // namespace
 
 TEST_CASE("About chrome strings translate through the source-string path") {
     LanguageResetGuard restore;
-    SmatchetLocalization::SetLanguage("fr-FR");
+    SmatchetLocalization::SetLanguageWithoutOverrides("fr-FR");
 
     // TranslateSource returns its argument unchanged when the English literal is
     // not a table key, so `translated != source` is the real assertion here.
@@ -75,13 +75,12 @@ TEST_CASE("About chrome strings translate through the source-string path") {
 
 TEST_CASE("About chrome strings hold their English table value") {
     LanguageResetGuard restore;
-    SmatchetLocalization::SetLanguage("en-US");
+    SmatchetLocalization::SetLanguageWithoutOverrides("en-US");
 
     // Under en-US the source-string path is an identity, so this pins the literal
     // the .cpp passes rather than the table's own column. Combined with the fr-FR
     // case above, a typo on either side fails one of the two.
-    CHECK(std::string(SmatchetLocalization::TranslateSource("Open on GitHub")) ==
-          "Open on GitHub");
+    CHECK(std::string(SmatchetLocalization::TranslateSource("Open on GitHub")) == "Open on GitHub");
     CHECK(std::string(SmatchetLocalization::T("about.link_open", nullptr)) == "Open in Browser");
     CHECK(std::string(SmatchetLocalization::T("about.link_copy", nullptr)) == "Copy Link");
     CHECK(std::string(SmatchetLocalization::T("about.hint", nullptr)) ==
@@ -91,17 +90,15 @@ TEST_CASE("About chrome strings hold their English table value") {
 
 TEST_CASE("The retired about.check_updates key is gone, the surviving ones are not") {
     LanguageResetGuard restore;
-    SmatchetLocalization::SetLanguage("en-US");
+    SmatchetLocalization::SetLanguageWithoutOverrides("en-US");
 
     // T(key, nullptr) returns "" for an absent key. The About modal dropped its
     // duplicate update button, so this row must not come back.
     CHECK(std::string(SmatchetLocalization::T("about.check_updates", nullptr)).empty());
 
     // Help and Preferences still own the action under their own distinct literals.
-    CHECK(std::string(SmatchetLocalization::TranslateSource("Check for Updates...")) ==
-          "Check for Updates...");
-    CHECK(std::string(SmatchetLocalization::TranslateSource("Check for Updates Now")) ==
-          "Check for Updates Now");
+    CHECK(std::string(SmatchetLocalization::TranslateSource("Check for Updates...")) == "Check for Updates...");
+    CHECK(std::string(SmatchetLocalization::TranslateSource("Check for Updates Now")) == "Check for Updates Now");
 
     // The section headers the modal still draws.
     CHECK(std::string(SmatchetLocalization::T("about.section.build", nullptr)) == "Build");

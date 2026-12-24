@@ -18,14 +18,6 @@
   Status: open
   Last-reviewed: 2026-10-04
 
-- 2026-08-09 · code-review (PR #1993 CodeRabbit deferrals) · [debt] · P3 — localization tests drive `SetLanguage`, which probes `Locales/<lang>.json` on disk (`localization-test-no-io-seam`)
-  Details: Every fr-FR localization test (`I18nSweepLocalization`, `AboutLocalization`, `AnnotateLocalization`, `PrefsAssistantLocalization`, `UiModeIds`) calls `SmatchetLocalization::SetLanguage("fr-FR")`, whose `LoadOverridesLocked` reads `<runtime-assets>/Locales/fr-FR.json` via `ConfigManager::LoadJsonFile`. In the test rig the file is absent so the override map stays empty and the built-in French column is what's asserted — correct today, but the tests technically violate the tests-no-disk-I/O path rule, and a stray override file on a dev machine could silently change what they verify (flagged by CodeRabbit on PR #1993; skipped there as pre-existing suite-wide pattern).
-  Concrete next action: add a no-I/O seam — e.g. `SetLanguageForTest(code)` that skips `LoadOverridesLocked`, or a settable override-loader hook defaulting to the disk loader — migrate the five test files to it, and keep one out-of-`tests/Core` case covering the real override-file load path. ~1 h.
-  Note (2026-12-22): still true. The hook belongs in `SmatchetLocalization.cpp`, which the plan-lock
-  `att-w3-s7b-comments` holds, so this waits for that lock.
-  Status: open
-  Last-reviewed: 2026-12-22
-
 - 2026-06-07 · code-review (via orchestrator) · [debt] · P2 — multi-grid Slice-3 catalog WRITE-target contamination on focus-switch-during-fetch (PR #975)
   Details: Surfaced by the PR #975 pre-merge review. Per-context field-catalog workers (per-project catalog refetch, component warm/lazy fetchers in `AppController_CatalogAndFieldEdit.cpp`) resolve `fieldCatalog()` (→ `focusedContextPtr_`) at COMPLETION time, so a focus switch during the fetch lands the write in whichever context is focused when the worker finishes — not the context the fetch was kicked for. The latch-once fix shipped on #975 makes this mutex-correct (lock and object always resolve to the same context — no UB / Pillar-3 race), but the write target can still be semantically wrong. Bounded blast radius: a stale/foreign catalog snapshot in one context, self-healing on that context's next own fetch.
   Concrete next action: capture the kick-time `GridLiveContext*` (or backend key) into each catalog worker and write through THAT context (validating it is not retired), instead of re-resolving focus at completion — Slice 4 work, alongside the per-pane catalog READ routing already deferred there (see `docs/plans/shipped/multi-grid-tabs.md` § Deviations).

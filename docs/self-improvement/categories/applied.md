@@ -13,6 +13,53 @@
 
 <!-- Latest first. Append on archival. -->
 
+- 2026-12-17 · shortcut-parity · [debt] · P3 — the fixed-key texts and the Help menu item have no French entry
+
+Details:
+`docs/plans/shipped/shortcut-fixed-keys-help.md` added user-facing text that goes through `SmatchetLocalization::T`
+with an English fallback, but its French entries were not added: `Source/Core/src/SmatchetLocalization.cpp` was under
+another branch's plan-lock (`att-w3-s7a-draft-chips`) while the PR merged. Under fr-FR these texts show in English:
+
+- `menu.keyboard_shortcuts` ("Keyboard Shortcuts...", Help menu; French "Raccourcis clavier...").
+- `keybindings.editor.fixedClash` ("is also used by", the editor and quick-bind warning).
+- `keybindings.fixed.<id>`: one per row of `Config/FixedShortcuts.h` (the action names in System shortcuts and the warning).
+- `keybindings.scope.<key>`: the 14 place headings, keys in `FixedShortcutScopeText` (`Ui/SmatchetHotkeyCapture.cpp`).
+
+The old `keybindings.system.zenToggle`, `zenExit` and `paletteNav` entries lost their only callers; their French moves to
+the new `keybindings.fixed.*` keys and the three rows are deleted.
+
+Concrete next action:
+Once the lock is free, add the rows above to the table with French text and delete the three unused ones. A test that
+every `keybindings.fixed.<id>` and `keybindings.scope.*` key resolves under fr-FR would stop this recurring when a fixed
+key is added.
+
+Resolution: all the rows are in, the three unused `keybindings.system.*` rows are gone, and `tests/Core/LocalizationCoverage.test.cpp` fails when a fixed key, a place heading or any `T` / `Label` / `WindowTitle` / `Format` key has no French text. The scan found 72 more such texts; they have rows now.
+Status: applied
+Last-reviewed: 2026-12-23
+
+- 2026-11-26 · offline-conflict-esc-hint-fr-row · [debt] · P3 — The conflict resolver's Esc hint has no localization row; its old row is unused
+
+Details:
+The fix for #2510 reworded the conflict resolver's "not saved" hint (shown after an Esc around a typed resolution in
+`Source/Core/src/Ui/SmatchetOfflineQueueUi.cpp`, `ConflictEscUnsavedHintText`) so it makes the same promise as the
+Cancel message: a cancelled resolution is kept, also if Smatchet closes. The old wording said it was kept only until
+Smatchet closes, which stopped being true when cancelled resolutions moved into the persistent draft store.
+`Source/Core/src/SmatchetLocalization.cpp` was locked by another session, so the call site moved to a new key,
+`offline.conflict.esc_unsaved_kept`, that has no table row. `T()` returns the English call-site fallback in every
+language, so fr-FR shows the English text (and logs the one-time missing-translation warning). The old row
+`offline.conflict.esc_unsaved` in `SmatchetLocalization.cpp` is now unused, and its French column carries the same
+wrong promise. The same workaround was used for `offline.conflict.draft_saved` (see
+`2026-11-22-drafts-undo-deferred.md`, the fr-FR rows bullet).
+
+Concrete next action:
+When the lock on `SmatchetLocalization.cpp` lifts, add an English + French row for `offline.conflict.esc_unsaved_kept`
+(English column identical to the call-site fallback) and delete the unused `offline.conflict.esc_unsaved` row; run
+`bash agent-layer/agents/scripts/project/test-localization-drift.sh --diff origin/develop`.
+
+Resolution: rows added for `offline.conflict.esc_unsaved_kept` and `offline.conflict.draft_saved`; the unused `esc_unsaved` and `draft_kept` rows are gone.
+Status: applied
+Last-reviewed: 2026-12-23
+
 - 2026-11-26 · legacy-find-field-by-id-pinned-accessor · [debt] · P3 — `AppController::FindFieldById` survives as a per-thread pinned raw-pointer accessor for callers in four files
 
 Details:

@@ -29,7 +29,7 @@ using smatchet::sync::LocalizedCacheRebuildReportStrings;
 namespace {
 
 struct LanguageResetGuard {
-    ~LanguageResetGuard() { SmatchetLocalization::SetLanguage("en-US"); }
+    ~LanguageResetGuard() { SmatchetLocalization::SetLanguageWithoutOverrides("en-US"); }
 };
 
 const char* const kSentinel = "<<UNRESOLVED-FALLBACK>>";
@@ -77,7 +77,7 @@ TEST_CASE("Cache rebuild report: a translation that lost its placeholder still s
 
 TEST_CASE("Cache rebuild report: under en-US the localized strings are the English defaults") {
     LanguageResetGuard restore;
-    SmatchetLocalization::SetLanguage("en-US");
+    SmatchetLocalization::SetLanguageWithoutOverrides("en-US");
     const CacheRebuildReportStrings english;
     const CacheRebuildReportStrings localized = LocalizedCacheRebuildReportStrings();
     CHECK(localized.RepairSucceeded == english.RepairSucceeded);
@@ -90,7 +90,7 @@ TEST_CASE("Cache rebuild report: under en-US the localized strings are the Engli
 
 TEST_CASE("Cache rebuild report: under fr-FR the repair and recreate toasts are French") {
     LanguageResetGuard restore;
-    SmatchetLocalization::SetLanguage("fr-FR");
+    SmatchetLocalization::SetLanguageWithoutOverrides("fr-FR");
 
     SUBCASE("each table row's English column is the pure header's default") {
         // TranslateSource finds a row by its English column, so a French result proves the two are the same text.
@@ -168,17 +168,17 @@ TEST_CASE("#2591 sync toast and Preferences > General strings resolve to French 
     LanguageResetGuard restore;
 
     SUBCASE("the sync-complete toast, English unchanged") {
-        SmatchetLocalization::SetLanguage("en-US");
+        SmatchetLocalization::SetLanguageWithoutOverrides("en-US");
         CHECK(std::string(SmatchetLocalization::Format(
                   "toast.sync_complete_count", "Synchronized %zu issues successfully.",
                   static_cast<std::size_t>(21))) == "Synchronized 21 issues successfully.");
-        SmatchetLocalization::SetLanguage("fr-FR");
+        SmatchetLocalization::SetLanguageWithoutOverrides("fr-FR");
         CHECK(std::string(SmatchetLocalization::Format(
                   "toast.sync_complete_count", "Synchronized %zu issues successfully.",
                   static_cast<std::size_t>(21))) == u8"21 tickets synchronisés avec succès.");
     }
 
-    SmatchetLocalization::SetLanguage("fr-FR");
+    SmatchetLocalization::SetLanguageWithoutOverrides("fr-FR");
 
     SUBCASE("section save hints") {
         CHECK(Tr("prefs.save_hint.immediate") == u8"Les modifications s'appliquent immédiatement.");
@@ -230,7 +230,7 @@ TEST_CASE("Cache unavailable hints: they name the Preferences page that holds th
     const char* const keys[] = {"offline.cache_session_only", "offline.cache_unavailable",
                                 "fieldedit.cache_unavailable"};
 
-    SmatchetLocalization::SetLanguage("en-US");
+    SmatchetLocalization::SetLanguageWithoutOverrides("en-US");
     const std::string englishPath =
         std::string("Preferences -> ") + BySource("General") + " -> " + BySource("Local database") + ".";
     CHECK(englishPath == "Preferences -> General -> Local database.");
@@ -241,7 +241,7 @@ TEST_CASE("Cache unavailable hints: they name the Preferences page that holds th
     CHECK(sessionOnly.find("Settings ->") ==
           std::string::npos); // there is no Settings menu; Preferences is under Tools
 
-    SmatchetLocalization::SetLanguage("fr-FR");
+    SmatchetLocalization::SetLanguageWithoutOverrides("fr-FR");
     const std::string frenchPath =
         std::string(u8"Préférences -> ") + BySource("General") + " -> " + BySource("Local database") + ".";
     CHECK(frenchPath == u8"Préférences -> Général -> Base locale.");

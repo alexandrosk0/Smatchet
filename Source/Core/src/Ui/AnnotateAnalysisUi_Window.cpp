@@ -142,9 +142,9 @@ void DrawCallstackViewToggle(AnnotateDrawCtx& ctx, bool streamlinedHide) {
     ImGui::Text("Callstack Frames: %zu", ctx.NRow);
     const ImGuiStyle& stBtn = ImGui::GetStyle();
     const float padH = stBtn.FramePadding.x * 2.f;
-    const float callstackViewBtnW = (std::max)(
-        ImGui::CalcTextSize("Show Raw Text").x + padH,
-        (std::max)(ImGui::CalcTextSize("Show Table").x + padH, ImGui::CalcTextSize("Show raw callstack…").x + padH));
+    const float callstackViewBtnW = (std::max)(ImGui::CalcTextSize("Show Raw Text").x + padH,
+                                               (std::max)(ImGui::CalcTextSize("Show Table").x + padH,
+                                                          ImGui::CalcTextSize("Show raw callstack…").x + padH));
     if (!streamlinedHide) {
         ImGui::SameLine();
         PushAnnotateLinkButtonColors(theme);
@@ -190,7 +190,7 @@ void DrawCallstackProcessControls(AnnotateDrawCtx& ctx) {
                                    "callstack source field under Preferences → Annotate → Tracker field mapping, and "
                                    "the P4 tools under Preferences → Connections → Perforce.");
     ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("Before changelist");
+    ImGui::TextUnformatted(SmatchetLocalization::T("annotate.before_changelist", "Before changelist"));
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
         ImGui::SetTooltip("Optional: run annotate as of this Perforce changelist.");
     }
@@ -209,7 +209,7 @@ void DrawCallstackProcessControls(AnnotateDrawCtx& ctx) {
     }
     ImGui::SameLine();
     ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("or day");
+    ImGui::TextUnformatted(SmatchetLocalization::T("annotate.or_day", "or day"));
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
         ImGui::SetTooltip("Resolve a calendar day to its first submitted changelist.");
     }

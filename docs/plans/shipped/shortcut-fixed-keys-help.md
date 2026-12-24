@@ -128,7 +128,7 @@ None.
   had its query written back). Claim both files with the re-claim before the first push.
 - Plan-lock narrowed while PR #2741 and templates S4 go first; their shared files are re-claimed after both merge.
 - The French entries for the new texts were not added: `SmatchetLocalization.cpp` stayed under another branch's plan-lock for
-  the whole effort. The texts fall back to English; debt entry `2026-12-17-fixed-key-strings-not-translated.md`.
+  the whole effort. The texts fall back to English; French rows were added later (2026-12-23).
 - `app.shortcuts.open` drops any settings search query, and leaves the caret alone on the touch layout.
 - The `issue.new_draft` bullet moved to `docs/self-improvement/categories/debt/2026-12-17-new-draft-ignores-tracker-banner.md`.
 - Guide and table tests are in `tests/Core/KeybindingsConfig.test.cpp`; seed tests in `ConfigMigration.test.cpp`.

@@ -51,7 +51,7 @@ TEST_CASE("mobileNavPageLabel maps known ids and echoes unknown ids verbatim") {
     // mobileNavPageLabel now localizes the known labels (mobile.page.* keys), so pin
     // the language explicitly — the English expectations below must not depend on
     // which test flipped the global language last.
-    SmatchetLocalization::SetLanguage("en-US");
+    SmatchetLocalization::SetLanguageWithoutOverrides("en-US");
     CHECK(std::string(mobileNavPageLabel("grid")) == "Tickets");
     CHECK(std::string(mobileNavPageLabel("views")) == "Views");
     CHECK(std::string(mobileNavPageLabel("log")) == "Log");
@@ -61,10 +61,10 @@ TEST_CASE("mobileNavPageLabel maps known ids and echoes unknown ids verbatim") {
     CHECK(std::string(mobileNavPageLabel("custom")) == "custom");
 
     // fr-FR: known ids translate; unknown ids still pass through verbatim.
-    SmatchetLocalization::SetLanguage("fr-FR");
+    SmatchetLocalization::SetLanguageWithoutOverrides("fr-FR");
     CHECK(std::string(mobileNavPageLabel("views")) == u8"Vues");
     CHECK(std::string(mobileNavPageLabel("custom")) == "custom");
-    SmatchetLocalization::SetLanguage("en-US");
+    SmatchetLocalization::SetLanguageWithoutOverrides("en-US");
 }
 
 TEST_CASE("mobileNavPageLabel returns owning storage — labels survive past the call") {
@@ -74,7 +74,7 @@ TEST_CASE("mobileNavPageLabel returns owning storage — labels survive past the
     // id.c_str() for the echo branch — a pointer into the (now-destroyed) caller
     // argument. By value, the stored labels stay valid. This test mirrors that
     // collect-then-read pattern and would dangle (UB) under the old signature.
-    SmatchetLocalization::SetLanguage("en-US");
+    SmatchetLocalization::SetLanguageWithoutOverrides("en-US");
     std::vector<std::string> nav;
     nav.push_back("grid");
     nav.push_back("views");
