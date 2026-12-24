@@ -10,6 +10,7 @@
 #include "DraftStore.h"
 #include "FakeNetworkSwitch.h"
 #include "FakeTrackerClient.h"
+#include "MainThreadDispatcher.h"
 #include "PendingActionTypes.h"
 #include "SmatchetCommentsModalUi.h"
 #include "Types/ConnectivityTypes.h"
@@ -27,6 +28,7 @@
 #include <ghc/filesystem.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <future>
@@ -34,6 +36,7 @@
 #include <random>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -179,6 +182,42 @@ void RegisterRefusedPostKeepsText(ImGuiTestEngine* engine) {
         smatchet::drafts::DraftEntry kept;
         IM_CHECK_NO_RET(smatchet::drafts::Get("comments", fx.DraftScope(), kept));
         IM_CHECK_STR_EQ_NO_RET(kept.Text.c_str(), "refused comment");
+        CloseComments(ctx);
+    };
+}
+
+// The result of the comments load ends "Loading". It must survive a UI thread that stalls long enough for the queue of
+// posted work to overflow, or the window waits for ever with no Retry.
+void RegisterLoadSurvivesQueueOverflow(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AttachmentComments", "Load_SurvivesAQueueOverflow");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        CommentsFixture fx(ctx);
+        if (!fx.Ready()) {
+            return;
+        }
+        MainThreadDispatcher& queue = fx.App().mainThreadDispatcher;
+        const std::size_t waitingBefore = queue.QueueLen();
+        OpenCommentsModal(fx.App(), kIssue, std::string(), CommentsOpenFocus::Composer);
+        // No Yield from here to the overflow: nothing drains the queue, as on a stalled UI thread. The load is over
+        // once the queue has grown and then stayed the same for a while: it may post a saved copy before its result.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        std::size_t waiting = queue.QueueLen();
+        int quietPolls = 0;
+        while ((waiting <= waitingBefore || quietPolls < 25) && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            const std::size_t now = queue.QueueLen();
+            quietPolls = now == waiting ? quietPolls + 1 : 0;
+            waiting = now;
+        }
+        IM_CHECK_NO_RET(queue.QueueLen() > waitingBefore);
+        IM_CHECK_NO_RET(GetCommentsModalSnapshotForTests().FetchInFlight);
+        const std::uint64_t droppedBefore = queue.DroppedTaskCount();
+        for (std::size_t i = 0; i <= MainThreadDispatcher::kMaxQueueSize; ++i) {
+            queue.PostToMainThread([] {});
+        }
+        IM_CHECK_NO_RET(queue.DroppedTaskCount() > droppedBefore);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !GetCommentsModalSnapshotForTests().FetchInFlight; }));
+        IM_CHECK_NO_RET(!GetCommentsModalSnapshotForTests().FetchFailed);
         CloseComments(ctx);
     };
 }
@@ -1617,6 +1656,7 @@ void RegisterOfflinePostQueues(ImGuiTestEngine* engine) {
 
 extern "C" void SmatchetRegisterAttachmentCommentsTests(ImGuiTestEngine* engine) {
     RegisterRefusedPostKeepsText(engine);
+    RegisterLoadSurvivesQueueOverflow(engine);
     RegisterDropOnThreadAddsChip(engine);
     RegisterDropUnsupported(engine);
     RegisterPasteFiles(engine);
