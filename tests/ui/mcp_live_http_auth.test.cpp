@@ -48,6 +48,7 @@
 #include <cstdlib>
 #include <chrono>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -124,13 +125,18 @@ void SnapshotInstanceJson(LiveMcpFixture& fx) {
 }
 
 // Start a test-local server; a busy candidate port just fails the bind (ServerRunning stays false), so try the next
-// one. `startWith`, when given, goes to McpPlugin::StartWith first. Returns the port, or 0.
-int StartOnFreePort(LiveMcpFixture& fx, AppController& app, const TrackerConfig* startWith) {
+// one. `startWith`, when given, goes to McpPlugin::StartWith first; `beforeStart` runs last before each start. Returns
+// the port, or 0.
+int StartOnFreePort(LiveMcpFixture& fx, AppController& app, const TrackerConfig* startWith,
+                    const std::function<void(McpPlugin&)>& beforeStart = nullptr) {
     const int kCandidatePorts[] = {38763, 45817, 52929};
     for (size_t p = 0; p < sizeof(kCandidatePorts) / sizeof(kCandidatePorts[0]); ++p) {
         fx.Plugin = std::make_unique<McpPlugin>(kCandidatePorts[p]);
         if (startWith != nullptr) {
             fx.Plugin->StartWith(*startWith);
+        }
+        if (beforeStart) {
+            beforeStart(*fx.Plugin);
         }
         fx.Plugin->OnStart(app);
         for (int i = 0; i < 300 && !fx.Plugin->GetStatus().ServerRunning; ++i) {
@@ -185,6 +191,70 @@ void RegisterStartWithTest(ImGuiTestEngine* engine) {
         IM_CHECK(!fx.Plugin->NeedsRestart(shown)); // runs the shown Lua setting and token
         IM_CHECK(fx.Plugin->AuthTokenMatches("bucket-e-start-with-token"));
         IM_CHECK(fx.Plugin->NeedsRestart(fromFile));
+    };
+}
+
+const char kSpawnTokenVar[] = "SMATCHET_MCP_SPAWN_TOKEN";
+
+void SetSpawnTokenVar(const char* value) {
+#if defined(_WIN32)
+    _putenv_s(kSpawnTokenVar, value);
+#else
+    ::setenv(kSpawnTokenVar, value, 1);
+#endif
+}
+
+bool SpawnTokenVarIsSet() {
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4996) // getenv: cross-platform — _dupenv_s is MSVC-only
+#endif
+    const char* const value = std::getenv(kSpawnTokenVar);
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+    return value != nullptr && value[0] != '\0';
+}
+
+int ToolsListStatus(int port, const char* token) {
+    httplib::Client cli = MakeClient(port);
+    httplib::Headers headers;
+    headers.emplace("X-Smatchet-Token", token);
+    const httplib::Result result = cli.Get("/mcp/tools/list", headers);
+    return result ? result->status : 0;
+}
+
+// The one-time token of `cmd --spawn` replaces the configured one only in the app that was launched for it. A value
+// left in the environment of any other app changes nothing. Both drop the variable, so no child process inherits it.
+void RegisterSpawnTokenTest(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "McpLiveHttp", "SpawnToken_OnlyInASpawnedApp");
+
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        TrackerConfig shown = ConfigManager::Load();
+        shown.McpAuthToken = kTestToken;
+        shown.McpAllowRemote = false;
+        const char spawnToken[] = "bucket-e-spawn-token";
+        for (const bool spawned : {false, true}) {
+            LiveMcpFixture fx;
+            SnapshotInstanceJson(fx);
+            const int port = StartOnFreePort(fx, *app, &shown, [&](McpPlugin& plugin) {
+                SetSpawnTokenVar(spawnToken);
+                if (spawned) {
+                    plugin.AcceptSpawnToken();
+                }
+            });
+            const bool variableLeft = SpawnTokenVarIsSet();
+            SetSpawnTokenVar("");
+            IM_CHECK(port != 0);
+            IM_CHECK(!variableLeft);
+            IM_CHECK_EQ(ToolsListStatus(port, kTestToken), spawned ? 401 : 200);
+            IM_CHECK_EQ(ToolsListStatus(port, spawnToken), spawned ? 200 : 401);
+        }
     };
 }
 
@@ -390,6 +460,7 @@ void RegisterAttachmentProxySiteTest(ImGuiTestEngine* engine) {
 extern "C" void SmatchetRegisterMcpLiveHttpAuthTests(ImGuiTestEngine* engine) {
     RegisterLiveHttpAuthTest(engine);
     RegisterStartWithTest(engine);
+    RegisterSpawnTokenTest(engine);
     RegisterAttachmentProxySiteTest(engine);
 }
 

@@ -1,5 +1,6 @@
 #include "SmatchetPerfUi.h"
 
+#include "Ui/GestureKeys.h"
 #include "NetworkUsageTracker.h"
 #include "SmatchetDockNodeIds.h"
 #include "SmatchetHelpMarker.h"
@@ -283,6 +284,7 @@ void SmatchetPerfUi::drawCpuTab(double dtSec) {
         ImGui::Separator();
         std::vector<UiPerfRow> rows;
         buildSmoothedCpuRows(UiPerfMonitor::Instance().GetLastFrameRows(), rows, dtSec);
+        // keyboard-equivalent: ui.table.column_grow, ui.table.column_shrink
         if (ImGui::BeginTable("UiPerfTable", 7,
                               ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable |
                                   ImGuiTableFlags_Sortable)) {
@@ -332,6 +334,7 @@ void SmatchetPerfUi::drawCpuTab(double dtSec) {
                 ImGui::Text("%llu", static_cast<unsigned long long>(r.lifetimeHits));
             }
             ImGui::EndTable();
+            smatchet::ui::ResizeTableColumnFromKeys("UiPerfTable");
         }
         ImGui::EndTabItem();
     }

@@ -75,4 +75,16 @@ inline bool ServerMovedFromCapturedBase(bool hasBase, const std::string& base, c
     return TrimWhitespace(base) != TrimWhitespace(theirs);
 }
 
+/// Whether a recorded scalar conflict's `mine` text is the user's queued value, so the dialog may show it. A
+/// context says so itself (`hasFlag` / `flag`: its `mineKnown` member). One written before that member existed
+/// used the pre-edit value when the queued one could not be described, so there a `mine` equal to `base` is not
+/// trusted: at worst the dialog says the value cannot be shown, and Use Mine still sends the queued edit.
+inline bool RecordedMineIsQueuedValue(bool hasFlag, bool flag, bool hasBase, const std::string& base,
+                                      const std::string& mine) {
+    if (hasFlag) {
+        return flag;
+    }
+    return !hasBase || mine != base;
+}
+
 } // namespace OfflineFieldConflictPolicy

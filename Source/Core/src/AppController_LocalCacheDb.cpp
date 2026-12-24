@@ -358,7 +358,9 @@ AppController::OpenStartupCacheOnWorker_(const StartupCacheOpenRequest& request)
                             outcome.PlaneViewsToCheck.push_back(std::make_pair(view.Name, view.Jql));
                         }
                     }
-                    cache->SetCacheMetaFlag(kPlaneSweepFlag);
+                    if (!disk.FromUnreadableFile) { // nothing was checked: look again at the next start (#2898)
+                        cache->SetCacheMetaFlag(kPlaneSweepFlag);
+                    }
                 }
             } catch (const std::exception& ex) {
                 LOG_ERROR("AppController: legacy Plane-view sweep failed: %s", ex.what());
@@ -624,6 +626,7 @@ void AppController::StartStartupCacheOpenForTest(const std::string& dbPath, cons
     request.TargetPath = dbPath;
     request.LegacyCandidates = legacyCandidates;
     request.FocusedCacheKey = cacheKey;
+    request.ActiveTrackerType = cacheKey.substr(0, cacheKey.find('@'));
     LaunchStartupCacheOpen_(std::move(request));
 }
 
@@ -933,6 +936,12 @@ void AppController::RunCacheRetentionSweepOnWorker_(const std::weak_ptr<LocalCac
         const TrackerConfig cfg = ConfigManager::Load(); // may read the disk and the secret store: a worker only
         std::vector<std::string> paneKeys;
         const PersistentPanesFile panes = ConfigManager::LoadPanesFromDisk();
+        if (cfg.FromUnreadableFile || panes.FromUnreadableFile) {
+            LOG_WARN(
+                "cache.retention: sweep skipped, the settings or panes file could not be read, so the caches still "
+                "in use are unknown");
+            return;
+        }
         for (std::size_t i = 0; i < panes.Panes.size(); ++i) {
             paneKeys.push_back(panes.Panes[i].BackendKey);
         }
