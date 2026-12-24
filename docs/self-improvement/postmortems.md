@@ -34,6 +34,23 @@
 
 <!-- Latest first. Append new entries at the top. -->
 
+## 2026-12-24 · PR #2923 · post-merge break: two unit tests red on `develop`
+
+### What escaped
+The CI gate on #2923. It merged at 00:29 UTC on 12-24 with every check green, and `develop` (`545306720`) then failed the two `(#2871)` cases in `tests/Core/OfflineQueueBackendSwap.test.cpp`. The failure was a real defect: a site switch between the pause check and the latch could send a site's queued writes while its token was withheld (refused, then archived), or skip a pass. Fixed by #3163 (`38e716219`).
+
+### Root cause
+#2880 merged first and added a pause check, which read the key on its own, to both replay ticks. #2923's head did not contain it, so its checks ran on a tree without that read. The two changes merged textually clean.
+
+### Preventing gate
+`safe-merge.sh` refuses when a `develop` commit missing from the PR head touches a file the PR changes.
+
+### Eval case
+none — not agent-reviewable (the defect exists only in the merged tree; neither diff shows it).
+
+### Filed as
+[`categories/infra/2026-12-24-merge-on-checks-from-a-stale-base.md`](categories/infra/2026-12-24-merge-on-checks-from-a-stale-base.md)
+
 ## 2026-12-16 · PR #2730 · red check: `Plan-lock gate`; override: `plan-lock-out-of-band`
 
 ### What escaped
