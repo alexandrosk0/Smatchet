@@ -40,6 +40,7 @@
 #include "UrlAuthorityPure.h"
 
 #include <cpr/cpr.h>
+#include <ghc/filesystem.hpp>
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -182,17 +183,8 @@ std::string FileNameFromUrl(const std::string& url) {
 // Verify the downloaded installer's Authenticode signature chain (no UI, no online revocation
 // fetch — the machine may be mid-update on a flaky network; a revoked-but-cached cert still
 // fails). Returns the raw WinVerifyTrust status; kInstallerTrustOk (0) means the signature is
-// valid and chains to a trusted root. The -A path is converted via CP_ACP to match the GetTempPathA
-// + ShellExecuteA path handling around it.
-long VerifyInstallerAuthenticodeStatus(const std::string& filePath) {
-    const int wideLen = MultiByteToWideChar(CP_ACP, 0, filePath.c_str(), -1, nullptr, 0);
-    if (wideLen <= 0) {
-        // An unconvertible path can't be verified — fail closed with E_INVALIDARG.
-        return static_cast<long>(0x80070057UL);
-    }
-    std::wstring widePath(static_cast<size_t>(wideLen), L'\0');
-    MultiByteToWideChar(CP_ACP, 0, filePath.c_str(), -1, &widePath[0], wideLen);
-
+// valid and chains to a trusted root.
+long VerifyInstallerAuthenticodeStatus(const std::wstring& widePath) {
     WINTRUST_FILE_INFO fileInfo = {};
     fileInfo.cbStruct = sizeof(fileInfo);
     fileInfo.pcwszFilePath = widePath.c_str();
@@ -637,9 +629,11 @@ VoidResult AttachmentAppUpdateService::DownloadAndLaunchInstallerUpdate(
         return VoidResult::Err("Missing installer download URL.");
     }
 #if defined(_WIN32)
-    char tempPathBuf[MAX_PATH] = {};
-    const DWORD tempPathLen = GetTempPathA(static_cast<DWORD>(sizeof(tempPathBuf)), tempPathBuf);
-    if (tempPathLen == 0 || tempPathLen >= sizeof(tempPathBuf)) {
+    // Wide API throughout: the temporary folder holds the user name, and the ANSI call replaces every letter the
+    // system code page lacks with '?', a path that cannot be created.
+    wchar_t tempPathBuf[MAX_PATH + 1] = {};
+    const DWORD tempPathLen = GetTempPathW(MAX_PATH + 1, tempPathBuf);
+    if (tempPathLen == 0 || tempPathLen > MAX_PATH) {
         return VoidResult::Err("Failed to resolve temp directory.");
     }
 
@@ -648,10 +642,11 @@ VoidResult AttachmentAppUpdateService::DownloadAndLaunchInstallerUpdate(
     // temp dir below. Sanitize to a bare basename so a name like "..\\..\\...\\Startup\\x-windows-
     // setup.exe" cannot escape %TEMP% and be ShellExecute-launched from an arbitrary location.
     const std::string filename = smatchet::app_update::SanitizeInstallerFilename(rawFilename);
-    const std::string localPath = std::string(tempPathBuf) + filename;
-    std::ofstream ofs(localPath, std::ios::binary | std::ios::trunc);
+    const std::wstring localPath = std::wstring(tempPathBuf, tempPathLen) + smatchet::fileio::Utf8ToWide(filename);
+    ghc::filesystem::ofstream ofs(ghc::filesystem::path(localPath), std::ios::binary | std::ios::trunc);
     if (!ofs.is_open()) {
-        return VoidResult::Err("Failed to create installer download file: " + localPath);
+        return VoidResult::Err("Failed to create installer download file: " +
+                               ghc::filesystem::path(localPath).u8string());
     }
 
     cpr::Header headers{{"Accept", "application/octet-stream"}, {"User-Agent", "SmatchetUpdater/" + GetAppVersion()}};
@@ -669,11 +664,11 @@ VoidResult AttachmentAppUpdateService::DownloadAndLaunchInstallerUpdate(
         cpr::Get(cpr::Url{downloadUrl}, headers, redirect, writeCb, cpr::ConnectTimeout{5000}, cpr::Timeout{120000});
     ofs.close();
     if (cancelled) {
-        std::remove(localPath.c_str());
+        DeleteFileW(localPath.c_str());
         return VoidResult::Err("Download cancelled.");
     }
     if (resp.error.code != cpr::ErrorCode::OK || resp.status_code < 200 || resp.status_code >= 300) {
-        std::remove(localPath.c_str());
+        DeleteFileW(localPath.c_str());
         std::string msg = "Failed to download installer.";
         if (!resp.error.message.empty()) {
             msg += " " + resp.error.message;
@@ -691,7 +686,7 @@ VoidResult AttachmentAppUpdateService::DownloadAndLaunchInstallerUpdate(
     const bool allowUnsignedOverride = IsUpdateUnsignedOverrideSet();
     std::string trustError;
     if (!smatchet::app_update::ShouldLaunchDownloadedInstaller(trustStatus, allowUnsignedOverride, trustError)) {
-        std::remove(localPath.c_str());
+        DeleteFileW(localPath.c_str());
         LOG_ERROR("DownloadAndLaunchInstallerUpdate: refusing unverified installer status=0x%08lx asset=%s",
                   static_cast<unsigned long>(trustStatus), TruncateForLog(filename, 200).c_str());
         return VoidResult::Err(trustError);
@@ -702,7 +697,7 @@ VoidResult AttachmentAppUpdateService::DownloadAndLaunchInstallerUpdate(
                  static_cast<unsigned long>(trustStatus));
     }
 
-    const HINSTANCE openResult = ShellExecuteA(nullptr, "open", localPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    const HINSTANCE openResult = ShellExecuteW(nullptr, L"open", localPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     if (reinterpret_cast<intptr_t>(openResult) <= 32) {
         return VoidResult::Err("Failed to launch downloaded installer.");
     }
