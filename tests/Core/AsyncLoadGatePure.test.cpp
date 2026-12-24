@@ -20,9 +20,12 @@
 
 #include <doctest/doctest.h>
 
+#include <chrono>
+#include <cstddef>
 #include <future>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 using smatchet::async_load::LaunchIntoSlot;
 using smatchet::async_load::ResultIsCurrent;
@@ -271,4 +274,48 @@ TEST_CASE("a scan launch that throws leaves the rescan gate open") {
     CHECK_FALSE(inFlight);
     CHECK_FALSE(slot.valid());
     CHECK(err == "no thread");
+}
+
+TEST_CASE("DetachSlot: a running load is parked, a finished one is dropped, the slot is free either way (#3194)") {
+    using smatchet::async_load::DetachSlot;
+    using smatchet::async_load::ReapReady;
+    std::vector<std::shared_future<int>> parked;
+    std::promise<int> running;
+    std::shared_future<int> slot = running.get_future().share();
+    DetachSlot(slot, parked);
+    CHECK_FALSE(slot.valid());
+    REQUIRE(parked.size() == 1);
+    ReapReady(parked);
+    CHECK(parked.size() == 1); // still running
+    running.set_value(1);
+    ReapReady(parked);
+    CHECK(parked.empty());
+
+    std::promise<int> done;
+    done.set_value(2);
+    slot = done.get_future().share();
+    DetachSlot(slot, parked);
+    CHECK_FALSE(slot.valid());
+    CHECK(parked.empty());
+    DetachSlot(slot, parked); // an empty slot is nothing to park
+    CHECK(parked.empty());
+}
+
+TEST_CASE("DetachAllAndClear parks only what runs; ReapReady keeps what still does (#3194)") {
+    std::vector<std::promise<int>> loads(4);
+    std::vector<std::shared_future<int>> slots(5); // the fifth never started
+    for (std::size_t i = 0; i < loads.size(); ++i) {
+        slots[i] = loads[i].get_future().share();
+    }
+    loads[1].set_value(1);
+    std::vector<std::shared_future<int>> parked;
+    smatchet::async_load::DetachAllAndClear(slots, parked);
+    CHECK(slots.empty());
+    CHECK(parked.size() == 3);
+    loads[0].set_value(0);
+    loads[3].set_value(3);
+    smatchet::async_load::ReapReady(parked);
+    REQUIRE(parked.size() == 1);
+    CHECK(parked[0].wait_for(std::chrono::seconds(0)) != std::future_status::ready);
+    loads[2].set_value(2);
 }

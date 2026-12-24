@@ -13,6 +13,7 @@
 #include "SmatchetLocalization.h"
 #include "SmatchetUiSession.h" // g_ui — this TU has no UiDrawSession& parameter to thread through
 #include "SmatchetWindowExpand.h"
+#include "StringUtil.h"
 #include "TrackerDateTimeFieldEditor.h"
 #include "TrackerFieldSchema.h"
 #include "Ui/P4ClPreview.h"
@@ -203,7 +204,9 @@ void DrawCallstackProcessControls(AnnotateDrawCtx& ctx) {
         "and copies the result into this field.");
     ImGui::SameLine();
     ImGui::SetNextItemWidth(100.f);
-    ImGui::InputText("##before_cl_optional", State().atClBuf, sizeof(State().atClBuf));
+    if (ImGui::InputText("##before_cl_optional", State().atClBuf, sizeof(State().atClBuf))) {
+        AbandonBeforeClResolve(); // a typed changelist wins over a day still being looked up
+    }
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
         ImGui::SetTooltip("Perforce changelist number only (decimal digits).");
     }
@@ -220,6 +223,9 @@ void DrawCallstackProcessControls(AnnotateDrawCtx& ctx) {
     ImGui::SameLine();
     if (TrackerDateTimeFieldEditor::RenderGenericDatePicker("##annotate_before_day", State().beforeDateIso, false,
                                                             228.f)) {
+        // A new day replaces the one still being looked up. The running scan is parked, not overwritten:
+        // dropping the last reference to an unready std::async state blocks until it ends (#1459, Pillar 2).
+        AbandonBeforeClResolve();
         ParsedJiraDateTime parsed;
         if (TryParseJiraDateTime(State().beforeDateIso, parsed)) {
             // Pillar 2 — finding #761: the resolve does a slow server-wide `p4 changes` scan; run it
@@ -229,26 +235,19 @@ void DrawCallstackProcessControls(AnnotateDrawCtx& ctx) {
             const int y = parsed.Year;
             const int mo = parsed.Month;
             const int d = parsed.Day;
-            State().beforeClResolving = true;
-            State().lastUiStatus = "Resolving first submitted changelist for that day...";
-            // Issue #1459 — detach a still-pending previous scan before overwriting beforeClFut.
-            // The future comes from std::async, so dropping the last reference to an unready state
-            // blocks until the scan finishes — a p4-changes-length UI stall (Pillar 2). The reaper
-            // in PollDetails drops it once ready, off the hot path (mirror P4ClPreview detach-reap).
-            if (State().beforeClFut.valid() &&
-                State().beforeClFut.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
-                State().detachedBeforeClFuts.push_back(State().beforeClFut);
-            }
-            State().beforeClFut = std::async(std::launch::async, [cfgCopy, y, mo, d]() {
+            const P4CancelFlag cancel = State().beforeClCancel;
+            State().beforeClFut = std::async(std::launch::async, [cfgCopy, y, mo, d, cancel]() {
                                       // Encode failure as an empty changelist so the UI-thread apply
                                       // branches exactly as the old synchronous code did on `false`.
                                       Result<std::string> clResult =
-                                          P4FirstSubmittedChangelistOnCalendarDay(cfgCopy, y, mo, d);
+                                          P4FirstSubmittedChangelistOnCalendarDay(cfgCopy, y, mo, d, cancel);
                                       if (clResult.has_value()) {
                                           return std::make_pair(clResult.value(), std::string());
                                       }
                                       return std::make_pair(std::string(), clResult.error());
                                   }).share();
+            State().beforeClResolving = true; // only now: the launch may throw
+            State().lastUiStatus = kBeforeClResolvingStatus;
         } else {
             State().lastUiStatus = "Error: that date couldn't be parsed - pick the date again.";
         }
@@ -752,7 +751,7 @@ void DrawEntryLineCopyMenu(const EntryLineCtx& lc, const P4AnnotatedLine& ln) {
                 br.Annotate.User = ln.User;
                 br.Annotate.Changelist = ln.Changelist;
                 br.Parsed.LineNumber = ln.SourceLine;
-                br.Annotate.LineSnippet = ln.Code;
+                br.Annotate.LineSnippet = TrimCopy(ln.Code);
                 br.Annotate.Date = ln.Date;
                 br.Annotate.Approximate = false;
                 PrepareAssignModal(lc.App, br, ln.User);
@@ -1217,7 +1216,14 @@ void AnnotateAnalysisUi::DrawWindow(AppController& app, bool* pOpen, const std::
     }
     // Visible again: a subsequent explicit close (title-bar X / Close button) must wipe.
     State().annotateHidePreservesState = false;
-    if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+    // The Esc that closes a dialog or popup of this window is not one for the window (#3201). A dialog is still open
+    // here, and counts as a child without NoPopupHierarchy; ImGui has closed any other popup, and focused this
+    // window again, before this frame's draw. No key repeat: the same press must not go on to the window.
+    const bool popupWasOpen = State().popupOpenLastDraw;
+    State().popupOpenLastDraw = false;
+    if (!popupWasOpen &&
+        ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows | ImGuiFocusedFlags_NoPopupHierarchy) &&
+        ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
         // Esc is a reflexive "get this out of my way" — it must not destroy a pasted
         // callstack or computed annotation rows (P2-H5). With work present the window
         // just hides; the destructive reset stays on the explicit close paths.
@@ -1238,6 +1244,7 @@ void AnnotateAnalysisUi::DrawWindow(AppController& app, bool* pOpen, const std::
     }
     bool wantClose = false;
     DrawContent(app, &wantClose, selectedJiraIssueKey);
+    State().popupOpenLastDraw = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
     if (wantClose)
         CloseAnnotateModal(pOpen);
     ImGui::End();
@@ -1260,6 +1267,7 @@ void AnnotateAnalysisUi::DrawContent(AppController& app, bool* wantClose, const 
     }
     if (justOpened || selectedJiraIssueKey != State().lastCallstackIssueKey) {
         State().lastCallstackIssueKey = selectedJiraIssueKey;
+        AbandonBeforeClResolve();
         TryFillCallstackFromJira(app, selectedJiraIssueKey);
         TryFillBeforeChangelistAndDateFromJira(app, selectedJiraIssueKey);
     }

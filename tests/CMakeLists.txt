@@ -2814,6 +2814,9 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/TrackerDownloadRedirect.posix.test.cpp
         # The controller's edit-meta prune also bounds the live transitions map (#2537): the call site itself.
         Core/AppControllerTransitionsPrune.posix.test.cpp
+        # The real Annotate window in a headless ImGui context: no UI-thread wait on a loading file (#3194), a stale
+        # day lookup is dropped (#3200), Esc closes only the dialog (#3201).
+        Core/AnnotateAnalysisUi.posix.test.cpp
     )
     target_include_directories(SmatchetCommandsTests PRIVATE
         "${CMAKE_SOURCE_DIR}/Source/Core/include"

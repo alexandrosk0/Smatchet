@@ -343,18 +343,14 @@ void CloseAnnotateModal(bool* pOpen) {
     }
     {
         std::lock_guard<std::mutex> lk(State().displayMutex);
-        for (auto& fut : State().detailFuts) {
-            if (fut.valid() && fut.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
-                State().detachedDetailFuts.push_back(fut);
-            }
-        }
         State().displayRows.clear();
-        State().detailFuts.clear();
+        DetachDetailLoadsLocked();
         State().detailPhase.clear();
         State().detailData.clear();
         State().detailScrolled.clear();
     }
     P4ClPreview::DetachInFlight();
+    AbandonBeforeClResolve();
     std::memset(State().callstackBuf, 0, sizeof(State().callstackBuf));
     State().beforeDateIso.clear();
     State().atClBuf[0] = '\0';
