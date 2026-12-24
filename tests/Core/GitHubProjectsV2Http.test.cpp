@@ -218,6 +218,40 @@ TEST_CASE("GitHubClient FetchFieldCatalog — configured board appends pv2 colum
     }
 }
 
+TEST_CASE("Projects v2 — a used-up GraphQL allowance is a retryable rate limit, not a refused edit (#2936)") {
+    JiraCatalogHttpFixture fx;
+    const char* response = R"({"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]})";
+    SUBCASE("hourly allowance") {}
+    SUBCASE("secondary limit") {
+        response = R"({"data":null,"errors":[{"message":"You have exceeded a secondary rate limit."}]})";
+    }
+    SUBCASE("the other spelling of the type") {
+        response = R"({"data":null,"errors":[{"type":"RATE_LIMIT","message":"limited"}]})";
+    }
+    SUBCASE("no type, only the text") {
+        response = R"({"data":null,"errors":[{"message":"API rate limit already exceeded for user ID 1."}]})";
+    }
+    fx.ScriptJson(kGraphQlPath, nlohmann::json::parse(response), "POST");
+
+    const TrackerError write =
+        smatchet::github::UpdateProjectV2FieldValue(BaseUrl(fx), "pat", "PVT_1", "I_1", "F_1", nullptr);
+    CHECK(write.Kind == TrackerErrorKind::RateLimited);
+    CHECK(write.IsRetryable());
+
+    // The board query tolerates errors[] for the owner kind that does not match; a rate limit is not one of them.
+    const auto catalog = smatchet::github::FetchProjectV2Catalog(BaseUrl(fx), "pat", "o", 1);
+    REQUIRE_FALSE(catalog);
+    CHECK(catalog.error().Kind == TrackerErrorKind::RateLimited);
+}
+
+TEST_CASE("Projects v2 — a validation error stays a refused edit (#2936)") {
+    JiraCatalogHttpFixture fx;
+    fx.ScriptJson(kGraphQlPath, nlohmann::json::parse(R"({"errors":[{"type":"VALIDATION","message":"Bad option"}]})"),
+                  "POST");
+    CHECK(smatchet::github::UpdateProjectV2FieldValue(BaseUrl(fx), "pat", "PVT_1", "I_1", "F_1", nullptr).Kind ==
+          TrackerErrorKind::InvalidRequest);
+}
+
 TEST_CASE("GitHubClient UpdateField pv2 — item resolve + typed updateProjectV2ItemFieldValue mutation") {
     smatchet_tests::TestEnvGuard guard;
     JiraCatalogHttpFixture fx;
