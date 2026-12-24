@@ -453,7 +453,8 @@ void SmatchetUI::drawActiveProjectGridCursorKeys(ActiveProjectDrawCtx& ctx) {
 
     // Claim every cursor and edit key under the grid's owner id (it must be set before ImGui's nav reads the key on the
     // NEXT frame, so it is renewed each frame the grid is eligible; ImGui releases a key's owner once the key is up).
-    // A toolbar control that shows the focus ring keeps Enter and Space, as a focused control of the new-issue row does.
+    // A toolbar control that shows the focus ring keeps Enter and Space, as a focused control of the new-issue row
+    // does.
     const bool toolbarHasCursor = GridToolbarHasKeyboardCursor();
     ClaimGridKeys(activateTaken || toolbarHasCursor);
 

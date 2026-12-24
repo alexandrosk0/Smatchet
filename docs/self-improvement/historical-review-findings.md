@@ -286,7 +286,7 @@ Problem and fix, shortened. The full text of all 197 is in [`historical-review-f
 - `docs/plans/active/cr-gate-v1-findings-layout.md` — 1 LOW — #2635:5 (F119)
 - `docs/plans/active/duration-parser-unification.md` — 1 LOW — #2662:58 (F120)
 - `docs/plans/active/external-link-scheme-guard.md` — 3 LOW — #2695:5 (F121), #2695:60 (F122), #2695:61 (F123)
-- `docs/plans/active/input-ux-w3-attachments-drop-paste.md` — 1 LOW — #2797:480 (F124)
+- `docs/plans/shipped/input-ux-w3-attachments-drop-paste.md` — 1 LOW — #2797:480 (F124)
 - `docs/plans/active/tab-keys-wave.md` — 5 LOW — #2767:5 (F125), #2767:57 (F126, UV), #2767:87 (F127), #2767:124 (F128), #2767:152 (F129)
 - `docs/plans/active/testing-surface-roadmap.md` — 1 LOW — #2718:12 (F130)
 - `docs/plans/shipped/autonomy-mode.md` — 1 LOW — #2748:180 (F131)

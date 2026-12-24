@@ -363,8 +363,10 @@ std::vector<BulkCommandRow> PlanBulkRows(IAppTicketMutations& app, const Tracker
         const CachedTicket* ticket = it != byId.end() ? it->second : nullptr;
         row.From = ticket ? ticket->GetFieldValue(a.FieldId) : std::string();
         // A blank value is put back by clearing; anything else only when the editor can write what is shown. Rich
-        // text never: the ticket shows it flattened, so writing that back would lose its formatting.
-        row.Restorable = ticket && !TrackerFieldPayloadPure::FieldUsesAdfDocument(field) &&
+        // text never: the ticket shows it flattened, so writing that back would lose its formatting. A field the view
+        // never fetched is unknown, not blank: taking it for blank would make the revert clear it on the tracker.
+        row.Restorable = ticket && ticket->fieldValues.count(a.FieldId) != 0 &&
+                         !TrackerFieldPayloadPure::FieldUsesAdfDocument(field) &&
                          (row.From.empty() || smatchet::grid::paste::CanRestore(field, row.From));
         if (row.Restorable) {
             row.Before = kind == bulk::BulkFieldKind::Unsupported ? std::vector<std::string>{row.From}

@@ -1807,6 +1807,17 @@ TEST_CASE("ticket.revert_bulk — rows it cannot write stay under the job, rich 
         CHECK(rig.Revert(1).Ok);
         CHECK(rig.Mut.SentIds == std::vector<std::string>{"PROJ-1"});
     }
+    SUBCASE("a field the view never fetched is not reverted to blank") {
+        auto tickets = std::make_shared<std::vector<CachedTicket>>(*rig.Mut.Snapshot);
+        tickets->front().fieldValues.erase("status");
+        rig.Mut.Snapshot = tickets;
+        REQUIRE(rig.Set("Done").Ok);
+        rig.Mut.SentIds.clear();
+        const CommandResult r = rig.Revert(1);
+        REQUIRE(r.Ok);
+        CHECK(rig.Mut.SentIds.empty());
+        CHECK((*r.Data)["skipped"] == 2);
+    }
     SUBCASE("a rich-text field is skipped") {
         rig.Mut.StatusField.Type = "doc";
         REQUIRE(rig.Set("Done").Ok);
@@ -2511,8 +2522,8 @@ TEST_CASE("config.set of the site leaves the stored token out of the next start 
     smatchet_tests::TestEnvGuard env;
     struct Backend {
         std::string Cmd;
-        std::string TrackerConfig::*Url;
-        std::string TrackerConfig::*Token;
+        std::string TrackerConfig::* Url;
+        std::string TrackerConfig::* Token;
         std::string Site;
     };
     const std::vector<Backend> backends = {
