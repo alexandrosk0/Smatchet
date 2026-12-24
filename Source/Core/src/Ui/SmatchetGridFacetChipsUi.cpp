@@ -37,6 +37,7 @@
 #include <cstddef>
 #include <memory>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace {
@@ -205,16 +206,27 @@ std::vector<std::string> CandidateValues(const GridFacetPaneSource& src, const G
     const std::shared_ptr<const std::vector<TrackerField>> catalog = src.Catalog(pane.id);
     if (const TrackerField* f = FindCatalogField(catalog.get(), fieldId)) {
         for (const TrackerFieldOption& o : f->AllowedValueOptions) {
-            gf::AppendCellValues(o.Value, out, seen);
+            gf::AppendWholeValue(o.Value, out, seen);
         }
         for (const std::string& v : f->AllowedValues) {
-            gf::AppendCellValues(v, out, seen);
+            gf::AppendWholeValue(v, out, seen);
         }
     }
     if (pane.ticketsSnapshot) {
         const std::string rowKey = gf::RowFieldKey(fieldId);
+        const bool joined = gf::RowCellIsJoinedList(fieldId);
+        // Only a catalog name with a comma in it needs the longest-known-value reading of a joined cell.
+        const bool commaNames =
+            std::any_of(out.begin(), out.end(), [](const std::string& v) { return v.find(',') != std::string::npos; });
         for (const CachedTicket& t : *pane.ticketsSnapshot) {
-            gf::AppendCellValues(t.GetFieldValueRef(rowKey), out, seen);
+            const std::string& cell = t.GetFieldValueRef(rowKey);
+            if (joined && commaNames) {
+                gf::AppendJoinedCell(cell, out, seen);
+            } else if (joined) {
+                gf::AppendCellValues(cell, out, seen);
+            } else {
+                gf::AppendWholeValue(cell, out, seen);
+            }
         }
     }
     return out;

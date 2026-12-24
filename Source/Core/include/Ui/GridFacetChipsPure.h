@@ -271,6 +271,34 @@ inline void AppendCellValues(const std::string& cell, std::vector<std::string>& 
     }
 }
 
+/// True for a field whose row cell joins several values with commas; every other cell is one value, commas included.
+inline bool RowCellIsJoinedList(const std::string& fieldId) {
+    return fieldId == "labels" || fieldId == "component" || fieldId == "fixVersion";
+}
+
+/// Appends the values of a joined cell. The join does not mark where a value ends, so at each value the longest run of
+/// parts that is a known value (one in `seen`: a catalog option) is taken as one, and only the rest is split.
+inline void AppendJoinedCell(const std::string& cell, std::vector<std::string>& out,
+                             std::unordered_set<std::string>& seen) {
+    std::size_t start = 0;
+    while (start < cell.size()) {
+        if (cell[start] == ' ' || cell[start] == ',') {
+            ++start;
+            continue;
+        }
+        const std::size_t first = (std::min)(cell.find(',', start), cell.size());
+        std::size_t end = first; // a known name is looked for in the next few parts only: no real one has more commas
+        for (int part = 0; part < 8 && end < cell.size(); ++part) {
+            end = (std::min)(cell.find(',', end + 1), cell.size());
+        }
+        while (end > first && seen.find(cell.substr(start, end - start)) == seen.end()) {
+            end = cell.rfind(',', end - 1); // stops at `first` at the latest
+        }
+        AppendCellValues(end > first ? std::string() : cell.substr(start, first - start), out, seen);
+        start = end + 1;
+    }
+}
+
 /// The one-set form of AppendCellValues for a caller that appends a single cell.
 inline void AppendCellValues(const std::string& cell, std::vector<std::string>& out) {
     std::unordered_set<std::string> seen(out.begin(), out.end());
