@@ -1166,7 +1166,9 @@ bool TicketSyncService::SwapBackendIfTrackerChanged(const TrackerConfig& cfgCopy
                                                   /*transient=*/false);
             return false;
         }
-        deps_.SetBackend(factory->Create(createKind, cfgCopy));
+        // The client and the site's key go in as one value: a write latched on another thread meanwhile gets both
+        // from the old site or both from the new one (#2871).
+        deps_.SetBackend(factory->Create(createKind, cfgCopy), newCacheKey);
         if (siteChange) {
             LOG_INFO("TicketSyncService: Recreated %s client for site '%s'.", createKind.c_str(),
                      smatchet::cache_keys::DescribeCacheBackendKey(newCacheKey).c_str());
@@ -1177,10 +1179,12 @@ bool TicketSyncService::SwapBackendIfTrackerChanged(const TrackerConfig& cfgCopy
     }
     lastAppliedCacheKey_ = newCacheKey;
 
-    // Re-stamp the cache namespace to match the requested tracker site (multi-grid Slice 1b,
-    // #2268). Unconditional + idempotent: also covers a context whose key was never wired (e.g.
-    // a test fixture) so the first sync writes under the right namespace, not under "".
-    deps_.SetCacheBackendKey(newCacheKey);
+    // The backend stays: stamp the namespace of the requested tracker site anyway (multi-grid Slice 1b, #2268).
+    // Idempotent; it covers a context whose key was never wired (e.g. a test fixture), so the first sync writes
+    // under the right namespace, not under "".
+    if (!backendSwapped) {
+        deps_.SetCacheBackendKey(newCacheKey);
+    }
 
     // Backend switch (another kind, or another site of the same kind): clear in-memory tickets
     // so the old backend's items don't linger in the grid while the new backend's first fetch
