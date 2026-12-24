@@ -41,7 +41,7 @@ name: All checks green
 #     push, label change, body edit, reopen and ready-for-review, so its start is the
 #     signal that a finished verdict is out of date and must go back to pending. Its
 #     completion also covers label and body changes (the out-of-band waivers).
-#     It is a required job, so a waiver taken back blocks from the moment the gate is
+#     It is a required job, so any such change blocks from the moment the gate is
 #     queued, and its first step puts this check back to pending before it can pass.
 #   - A `CR finding gate` run started by a PR comment posts its status on the PR head
 #     but belongs to develop's head; `resolve` maps it back through its run name.
@@ -58,8 +58,10 @@ name: All checks green
 # when the re-run ends; `requested` does not fire for re-runs.
 # The same holds for another app's check that starts again: only `completed` is watched.
 # A commit status that goes pending is judged as soon as an evaluation gets a runner.
-# A label removed with GITHUB_TOKEN, or while the PR has merge conflicts, starts no
-# workflow: the old verdict stands until the next event (the sweep reads no labels).
+# A label removed or a body edited with GITHUB_TOKEN, or while the PR has merge conflicts,
+# starts no workflow: the old verdict stands until the next event (the sweep reads no labels).
+# On a fork's PR the CR finding gate cannot put this check back to pending (read-only
+# token), so an old green stands until the evaluation its start triggers has a runner.
 # If develop moves behind a merge queue, publish this context for merge_group heads
 # first: nothing here evaluates them, so every queue entry would wait forever.
 
@@ -207,6 +209,7 @@ jobs:
       # required-context set) and the agent-layer gitlink; `submodules: recursive`
       # then fills the mount.
       - name: Checkout (agent layer + project.config.json only)
+        timeout-minutes: 4  # a checkout that hangs must leave time for the step below
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

@@ -53,7 +53,7 @@ permissions:
   statuses: write
   # CodeRabbit reports as a check-run. Without checks:read the token sees no
   # CheckRun nodes in statusCheckRollup and the check-runs REST call fails,
-  # so the gate would read ABSENT on every head. write: the waiver step below puts
+  # so the gate would read ABSENT on every head. write: the first step below puts
   # `All checks green (block-on-any-red)` back to pending. This token also reaches the
   # PR's copy of the action below. No new power: whoever can push a branch here can
   # already grant it in the workflow file, and a fork's token is read-only.
@@ -126,19 +126,19 @@ jobs:
         contains(github.event.comment.body, '@coderabbitai review') ||
         contains(github.event.comment.body, '@coderabbitai full review')))
     steps:
-      # all-checks-green.yml publishes its verdict only when an evaluation gets a
-      # runner, so a green that rested on a waiver would outlive the waiver. This job is
-      # required: queued, it blocks the merge at once, with no runner held. Before it can
-      # pass, it puts the aggregate back to pending; its end triggers the evaluation that
-      # takes that check run over (external_id acg:*). First and without any checked-out
-      # code. If the write fails, the job fails and the merge stays blocked.
-      - name: Waiver taken back - put the aggregate back to pending
+      # all-checks-green.yml publishes its verdict only when an evaluation gets a runner, so
+      # a green would outlive a change that can turn a check red without a new head: a waiver
+      # taken back, the Intent section removed, a PR reopened, a branch moved back to an
+      # earlier commit. This job is required and runs on every such change: queued, it blocks
+      # the merge at once, with no runner held. Before it can pass, it puts the aggregate back
+      # to pending; its end triggers the evaluation that takes that check run over
+      # (external_id acg:*). First and without any checked-out code. If the write fails three
+      # times, the job fails and the merge stays blocked. Not on a fork's PR: its token
+      # cannot write, so this required job could never pass.
+      - name: PR opened or changed - put the aggregate back to pending
         if: >-
           github.event_name == 'pull_request' && github.event.pull_request.state == 'open' &&
-          (contains(github.event.label.name, '-out-of-band') ||
-           contains(github.event.label.name, '-disposition') ||
-           contains(github.event.changes.body.from, '-disposition')) &&
-          github.event.action != 'labeled'
+          github.event.pull_request.head.repo.full_name == github.repository
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -147,11 +147,16 @@ jobs:
           DETAILS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          gh api -X POST "repos/$REPO/check-runs" \
-            -f name="$SELF" -f head_sha="$SHA" -f status=in_progress -f external_id=acg:reset -f details_url="$DETAILS_URL" \
-            -f 'output[title]=A waiver was taken back' \
-            -f 'output[summary]=Pending until the head is evaluated without the waiver. The end of this CR finding gate run triggers that.' \
-            --jq '"published pending: check run \(.id), app \(.app.id)"'
+          for attempt in 1 2 3; do
+            if timeout 30 gh api -X POST "repos/$REPO/check-runs" \
+              -f name="$SELF" -f head_sha="$SHA" -f status=in_progress -f external_id=acg:reset -f details_url="$DETAILS_URL" \
+              -f 'output[title]=The pull request was opened or changed' \
+              -f 'output[summary]=Pending until the head is evaluated again. The end of this CR finding gate run triggers that.' \
+              --jq '"published pending: check run \(.id), app \(.app.id)"'; then exit 0; fi
+            echo "attempt $attempt of 3 failed" >&2
+            [ "$attempt" = 3 ] || sleep "$(( attempt * 5 ))"
+          done
+          exit 1
 
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
