@@ -383,6 +383,63 @@ TEST_CASE("Linear FetchFieldCatalog — the fields and options the grid can edit
     CHECK(request["query"].get<std::string>().find("first:") == std::string::npos);
 }
 
+TEST_CASE("Linear FetchFieldCatalog — with only a team key, the team's id is looked up first") {
+    JiraCatalogHttpFixture fx;
+    TrackerConfig cfg;
+    cfg.LinearBaseUrl = LoopbackGraphQlUrl(fx);
+    cfg.LinearApiKey = "live-key";
+    cfg.LinearTeamKey = "OPS";
+    LinearClient client("http://bogus.invalid", "ctor-key");
+    std::string projectKey = "ENG";
+    HttpRequestCapture capture;
+    const nlohmann::json teams = nlohmann::json::array(
+        {{{"id", "ops-uuid"}, {"key", "OPS"}, {"name", "Ops"}}, {{"id", "eng-uuid"}, {"key", "ENG"}, {"name", "Eng"}}});
+    fx.ScriptHandler(
+        kGraphQlPath,
+        [&capture, teams](const httplib::Request& req) {
+            capture.Push(req.body);
+            if (req.body.find("teams(") != std::string::npos) {
+                return nlohmann::json{{"data", {{"teams", {{"nodes", teams}}}}}};
+            }
+            return nlohmann::json{{"data", {{"team", {{"id", "any"}, {"key", "ENG"}, {"name", "Eng"}}}}}};
+        },
+        "POST");
+
+    SUBCASE("found: the second request asks for that team") {
+        std::string teamId = "eng-uuid";
+        SUBCASE("the view's own team wins") {}
+        SUBCASE("else the configured key") {
+            projectKey.clear();
+            teamId = "ops-uuid";
+        }
+        REQUIRE(client.FetchFieldCatalog(cfg, projectKey).has_value());
+        const std::vector<std::string> bodies = capture.Snapshot();
+        REQUIRE(bodies.size() == 2);
+        CHECK(nlohmann::json::parse(bodies[1])["variables"]["id"] == teamId);
+    }
+    SUBCASE("a failure stops before the catalog request and keeps its kind") {
+        TrackerErrorKind kind = TrackerErrorKind::InvalidRequest;
+        std::string detail = "no Linear team configured";
+        int requests = 1;
+        SUBCASE("Linear is down") {
+            fx.ScriptStatus(kGraphQlPath, 503, "POST");
+            kind = TrackerErrorKind::ServerError;
+            detail = "HTTP 503";
+        }
+        SUBCASE("no team has that key") { projectKey = "NOPE"; }
+        SUBCASE("no key at all") {
+            projectKey.clear();
+            cfg.LinearTeamKey.clear();
+            requests = 0;
+        }
+        const auto catalog = client.FetchFieldCatalog(cfg, projectKey);
+        REQUIRE_FALSE(catalog.has_value());
+        CHECK(catalog.error().Kind == kind);
+        CHECK(catalog.error().Detail.find(detail) != std::string::npos);
+        CHECK(fx.RequestCount(kGraphQlPath) == requests);
+    }
+}
+
 TEST_CASE("Linear ListProjectsTyped — teams on success; a failure keeps its kind") {
     // Quality Pillar 6 (offline-first S12): the project picker lists Linear teams; a failure used to be
     // an empty list, so an unreachable Linear read as "No projects found.".
