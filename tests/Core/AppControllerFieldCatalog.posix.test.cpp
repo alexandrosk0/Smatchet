@@ -11,6 +11,7 @@
 #include "../support/OfflineQueueTestEnv.h"
 
 #include "AppController.h"
+#include "Commands/IAppThreading.h"
 #include "ComponentOptionsPickPure.h"
 #include "Config/CacheBackendKeyPure.h"
 #include "ConfigManager.h"
@@ -183,6 +184,64 @@ TEST_CASE("AppController::RefreshFieldCatalog drops the result when ClearFieldCa
     CHECK_FALSE(app.RefreshFieldCatalog(ConfigManager::Load()));
     CHECK(raw->FetchFieldCatalogCalls() == 1u);
     CHECK_FALSE(HasField(*app.GetAvailableFields(), "customfield_10001"));
+}
+
+TEST_CASE("AppController::RefreshFieldCatalog fills the pane it was asked for after focus moves on") {
+    // The new-issue draft and Quick Create start this on a worker: focus can move before the worker runs.
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    AppController app;
+    GridContextDepsAdapter adapter(app);
+    auto backend = std::make_unique<SwapDuringFetchBackend>();
+    backend->SetFieldCatalogResult(OneFieldCatalog());
+    SwapDuringFetchBackend* const raw = backend.get();
+    adapter.SetBackend(std::move(backend));
+    const TrackerConfig cfg = ConfigManager::Load();
+    REQUIRE(app.EnsurePaneContextLive("paneB", ConfigManager::NormalizeViewsBackendKey(cfg.TrackerType)) != nullptr);
+
+    const GridCatalogFetchLatch latch = app.LatchGridCatalogFetch();
+
+    SUBCASE("the catalog lands in the first pane, not in the focused one") {
+        app.SetFocusedPane("paneB");
+        CHECK(app.RefreshFieldCatalog(latch, cfg, "PROJ"));
+        CHECK_FALSE(HasField(*app.GetAvailableFields(), "customfield_10001"));
+        app.SetFocusedPane(std::string("main"));
+        CHECK(HasField(*app.GetAvailableFields(), "customfield_10001"));
+        CHECK(app.IsFieldCatalogScopedToProject("PROJ"));
+    }
+    SUBCASE("a refresh started for a worker keeps the pane it was started in") {
+        struct HeldThreading : IAppThreading {
+            std::function<void()> Held;
+            bool IsOnUiThread() const override { return true; }
+            void PostToMainThread(std::function<void()>) override {}
+            void LaunchBackgroundTask(std::function<void()> task) override { Held = std::move(task); }
+        } threading;
+        app.StartFieldCatalogRefresh(threading, cfg, "PROJ");
+        app.SetFocusedPane("paneB");
+        REQUIRE(threading.Held);
+        CHECK(raw->FetchFieldCatalogCalls() == 0u);
+        threading.Held();
+        CHECK(raw->FetchFieldCatalogCalls() == 1u);
+        CHECK_FALSE(HasField(*app.GetAvailableFields(), "customfield_10001"));
+        app.SetFocusedPane(std::string("main"));
+        CHECK(HasField(*app.GetAvailableFields(), "customfield_10001"));
+    }
+    SUBCASE("a tracker switch before the start fetches nothing") {
+        auto next = std::make_unique<SwapDuringFetchBackend>();
+        SwapDuringFetchBackend* const nextRaw = next.get();
+        adapter.SetBackend(std::move(next));
+        CHECK_FALSE(app.RefreshFieldCatalog(latch, cfg, "PROJ"));
+        CHECK(raw->FetchFieldCatalogCalls() == 0u);
+        CHECK(nextRaw->FetchFieldCatalogCalls() == 0u);
+    }
+    SUBCASE("a catalog clear before the start fetches nothing") {
+        app.ClearFieldCatalogInMemory();
+        CHECK_FALSE(app.RefreshFieldCatalog(latch, cfg, "PROJ"));
+        CHECK(raw->FetchFieldCatalogCalls() == 0u);
+    }
+    SUBCASE("an empty latch does nothing") {
+        CHECK_FALSE(app.RefreshFieldCatalog(GridCatalogFetchLatch(), cfg, "PROJ"));
+        CHECK(raw->FetchFieldCatalogCalls() == 0u);
+    }
 }
 
 TEST_CASE("AppController::ClearFieldCatalogInMemory drops the project pin and the user roster too") {
