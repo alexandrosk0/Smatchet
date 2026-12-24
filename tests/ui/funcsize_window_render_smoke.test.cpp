@@ -46,6 +46,7 @@
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
+#include <algorithm>
 #include <cstring>
 #include <string>
 
@@ -91,7 +92,7 @@ bool WindowIsLive(const char* title) {
 // focus-request flag every frame until the window is live activates the tab
 // (the draw fn consumes the flag in one frame, so we re-arm in the predicate),
 // exactly mirroring how the Windows-menu open path brings a docked panel forward.
-void RunWindowRenderSmoke(ImGuiTestContext* ctx, bool UiDrawSession::*openFlag, bool UiDrawSession::*focusFlag,
+void RunWindowRenderSmoke(ImGuiTestContext* ctx, bool UiDrawSession::* openFlag, bool UiDrawSession::* focusFlag,
                           const char* windowTitle, const char* childItemRef) {
     const AppController* app = SmatchetActiveUiTestAppController();
     if (app == nullptr) {
@@ -285,10 +286,23 @@ template <typename Body> void WithLuaEditor(ImGuiTestContext* ctx, Body body) {
     IM_CHECK_NO_RET(live);
     if (live) {
         ctx->Yield(5); // the focus request above is spent before the click
-        const ImRect box = LuaEditorWindow()->InnerRect;
-        ctx->MouseMoveToPos(ImVec2(box.GetCenter().x, box.Max.y - 10.0f));
+        // The editor has a minimum height, so a short panel cuts its bottom off: click the part that is on screen.
+        ImRect box = LuaEditorWindow()->InnerRect;
+        box.ClipWith(LuaEditorWindow()->OuterRectClipped);
+        ctx->MouseMoveToPos(ImVec2(box.GetCenter().x, (std::max)(box.GetCenter().y, box.Max.y - 10.0f)));
         ctx->MouseClick();
         const bool focused = YieldUntil(ctx, [] { return LuaEditorFocused(); }, 30);
+        if (!focused) {
+            const ImGuiContext& g = *GImGui;
+            const ImGuiWindow* now = LuaEditorWindow();
+            const ImRect after = now != nullptr ? now->InnerRect : ImRect();
+            ctx->LogError("visible editor (%.0f,%.0f)-(%.0f,%.0f), now %s(%.0f,%.0f)-(%.0f,%.0f), clicked (%.0f,%.0f), "
+                          "hovered '%s', nav '%s'",
+                          box.Min.x, box.Min.y, box.Max.x, box.Max.y, now != nullptr ? "" : "gone ", after.Min.x,
+                          after.Min.y, after.Max.x, after.Max.y, g.IO.MousePos.x, g.IO.MousePos.y,
+                          g.HoveredWindow != nullptr ? g.HoveredWindow->Name : "none",
+                          g.NavWindow != nullptr ? g.NavWindow->Name : "none");
+        }
         IM_CHECK_NO_RET(focused);
         if (focused) {
             const std::string before = LuaEditorText(ctx);
