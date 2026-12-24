@@ -736,6 +736,7 @@ void RegisterNewIssueDraftRowKeys(ImGuiTestEngine* engine) {
         IM_CHECK_NO_RET(GImGui->OpenPopupStack.Size == popupsBefore + 1);
         ClosePopupsAbove(popupsBefore);
         ctx->Yield(2);
+        DeactivateFieldForTest(ctx); // the question gave the caret back to its field
 
         // Ctrl+Enter without a project: nothing is sent, the draft stays, the row says why.
         IM_CHECK_NO_RET(OpenDraftWithCaretInSummary(ctx, ""));
@@ -762,6 +763,7 @@ void RegisterNewIssueDraftRowKeys(ImGuiTestEngine* engine) {
         IM_CHECK_NO_RET(GImGui->OpenPopupStack.Size == popupsOther + 1);
         ClosePopupsAbove(popupsOther);
         ctx->Yield(2);
+        DeactivateFieldForTest(ctx); // the question gave the caret back to its field
 
         // Nothing typed + Esc: the draft closes without a question.
         IM_CHECK_NO_RET(OpenDraftWithCaretInSummary(ctx, "SMAT"));
@@ -2298,7 +2300,7 @@ void RegisterQuickCreateCreateOutcomes(ImGuiTestEngine* engine) {
     };
 }
 
-// #3300: the discard questions have no key of their own: Enter discards the text, the answer the first button gives.
+// #3300: the discard questions answer the keyboard as every other one does. Enter and Esc keep the text.
 void RegisterDraftDiscardQuestionsKeepOnEnter(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "DataDependentWindowsSmoke", "Drafts_DiscardQuestionKeepsOnEnterAndEsc");
     t->GuiFunc = DrawDraftRowHost;
@@ -2307,34 +2309,45 @@ void RegisterDraftDiscardQuestionsKeepOnEnter(ImGuiTestEngine* engine) {
             ctx->LogInfo("SKIP: the fixture backend is not running");
             return;
         }
-        const auto askThenEnter = [ctx] {
+        const auto answer = [ctx](ImGuiKey key) {
             const int before = GImGui->OpenPopupStack.Size;
             ctx->KeyPress(ImGuiKey_Escape); // asks
             ctx->Yield(3);
             IM_CHECK_NO_RET(GImGui->OpenPopupStack.Size == before + 1);
-            ctx->KeyPress(ImGuiKey_Enter);
+            ctx->KeyPress(key);
             ctx->Yield(3);
+            IM_CHECK_NO_RET(GImGui->OpenPopupStack.Size == before);
         };
         ClearNewIssueDraftForTest();
         s_drawDraftRowHost = true;
         ctx->Yield(2);
         ctx->WindowFocus("Draft row keys host");
-        IM_CHECK_NO_RET(OpenDraftWithCaretInSummary(ctx, "SMAT"));
-        ctx->KeyChars("Row text");
-        ctx->Yield(2);
-        askThenEnter();
-        IM_CHECK_NO_RET(!g_ui.newIssueDraftActive);
+        for (const ImGuiKey key : {ImGuiKey_Enter, ImGuiKey_Escape}) {
+            IM_CHECK_NO_RET(OpenDraftWithCaretInSummary(ctx, "SMAT"));
+            ctx->KeyChars("Row text");
+            ctx->Yield(2);
+            answer(key);
+            IM_CHECK_NO_RET(g_ui.newIssueDraftActive);
+            IM_CHECK_STR_EQ_NO_RET(DraftEditBufText("summary").c_str(), "Row text");
+            DeactivateFieldForTest(ctx); // or ImGui hands its copy of the text to the next row's field
+        }
         ClearNewIssueDraftForTest();
         s_drawDraftRowHost = false;
         ctx->Yield(2);
         g_ui.quickCreateArgSummary.clear();
         g_ui.quickCreateArgDescription.clear();
-        EraseQuickCreateDraftForTest();
-        IM_CHECK_NO_RET(OpenQuickCreateWithCaret(ctx));
-        ctx->KeyChars("Popup text");
-        ctx->Yield(2);
-        askThenEnter();
-        IM_CHECK_NO_RET(!g_ui.showQuickCreateIssue);
+        for (const ImGuiKey key : {ImGuiKey_Enter, ImGuiKey_Escape}) {
+            EraseQuickCreateDraftForTest();
+            IM_CHECK_NO_RET(OpenQuickCreateWithCaret(ctx));
+            ctx->KeyChars("Popup text");
+            ctx->Yield(2);
+            answer(key);
+            IM_CHECK_NO_RET(g_ui.showQuickCreateIssue);
+            IM_CHECK_STR_EQ_NO_RET(QuickCreateSummaryText().c_str(), "Popup text");
+            DeactivateFieldForTest(ctx);
+            g_ui.showQuickCreateIssue = false;
+            ctx->Yield(2);
+        }
         EraseQuickCreateDraftForTest();
     };
 }

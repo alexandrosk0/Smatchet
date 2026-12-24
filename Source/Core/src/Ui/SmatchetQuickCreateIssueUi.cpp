@@ -26,6 +26,7 @@
 #include "StringUtil.h"
 #include "Ui/NewIssueDraftPure.h"
 #include "Ui/SmatchetComposerAssist.h"
+#include "Ui/SmatchetDialogScope.h"
 #include "Ui/SmatchetSubmitKeys.h"
 
 #include "imgui.h"
@@ -454,6 +455,7 @@ void SeedOnOpen(AppController& app, UiDrawSession& d) {
     d.quickCreateCtxGenerating = false;
 }
 
+smatchet::ui::DialogScopeState s_quickCreateDiscardDialog;
 const char* const kDiscardPopupId = "Discard this issue?##quickcreate_discard";
 
 // The user typed something this popup would lose: a summary, or a description they edited
@@ -755,20 +757,15 @@ void DrawActions(AppController& app, UiDrawSession& d, const QuickCreateKeys& ke
             ResetAndClose(d);
         }
     }
-    if (ImGui::BeginPopup(kDiscardPopupId)) {
-        ImGui::TextUnformatted(SmatchetLocalization::T("quickcreate.discard_confirm",
-                                                       "Discard this issue? The summary and description you typed "
-                                                       "will be lost."));
-        if (ImGui::Button(SmatchetLocalization::T("quickcreate.discard", "Discard"))) {
-            ImGui::CloseCurrentPopup();
-            EraseQuickCreateDraft();
-            ResetAndClose(d);
-        }
-        ImGui::SameLine();
-        if (ImGui::Button(SmatchetLocalization::T("quickcreate.keep_editing", "Keep editing"))) {
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::EndPopup();
+    const smatchet::dialogkeys::ConfirmPick pick = smatchet::ui::DiscardQuestion(
+        s_quickCreateDiscardDialog, kDiscardPopupId,
+        SmatchetLocalization::T("quickcreate.discard_confirm",
+                                "Discard this issue? The summary and description you typed will be lost."),
+        SmatchetLocalization::T("quickcreate.discard", "Discard"),
+        SmatchetLocalization::T("quickcreate.keep_editing", "Keep editing"));
+    if (pick == smatchet::dialogkeys::ConfirmPick::Primary) {
+        EraseQuickCreateDraft();
+        ResetAndClose(d);
     }
 }
 
