@@ -1124,6 +1124,10 @@ class ConfigManager {
     static const char* GetDefaultImGuiDockLayoutIni();
     static bool WriteDefaultImGuiSettingsFile();
     static void EnsureDefaultImGuiSettingsFile();
+    /// What every boot path does before it sets io.IniFilename: writes the default dock layout and records
+    /// kCurrentLayoutSchemaVersion when the saved schema is older, otherwise only makes sure imgui.ini exists. Never
+    /// throws: a settings file that cannot be saved is logged and reported, and the app still starts.
+    static void PrepareImGuiSettingsForBoot();
 
     /** Normalize config tracker string to a stable backend bucket key (`Jira` or `Plane`). */
     static std::string NormalizeViewsBackendKey(const std::string& trackerType);

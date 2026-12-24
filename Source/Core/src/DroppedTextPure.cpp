@@ -44,18 +44,6 @@ bool SchemeIs(const std::string& entry, std::size_t schemeLen, const char* lower
     return true;
 }
 
-bool IsValidUtf8(const std::string& s) {
-    std::size_t i = 0;
-    while (i < s.size()) {
-        std::size_t len = 1;
-        if (textmatch::DecodeUtf8(s.data() + i, s.size() - i, len) >= textmatch::kInvalidByteBase) {
-            return false;
-        }
-        i += len;
-    }
-    return true;
-}
-
 bool HasControlByte(const std::string& entry) {
     for (const char c : entry) {
         const unsigned char b = static_cast<unsigned char>(c);
@@ -67,7 +55,7 @@ bool HasControlByte(const std::string& entry) {
 }
 
 bool IsAcceptableLinkEntry(const std::string& entry) {
-    return entry.size() <= kMaxDroppedEntryBytes && !HasControlByte(entry) && IsValidUtf8(entry);
+    return entry.size() <= kMaxDroppedEntryBytes && !HasControlByte(entry) && textmatch::IsValidUtf8(entry);
 }
 
 } // namespace

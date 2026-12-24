@@ -19,6 +19,7 @@
 #include "GridContextDepsAdapter.h"
 #include "Commands/CommandRegistry.h"
 #include "ConfigManager.h"
+#include "FileIo.h"
 #include "ITrackerBackendFactory.h"
 #include "LuaAutomationHost.h"
 #include "OfflineQueueService.h"
@@ -121,9 +122,8 @@ static void glfw_error_callback(int error, const char* description) {
 
 static void SetupRuntimePaths(const bool preserveUserDataDir) {
 #if defined(_WIN32)
-    char buf[MAX_PATH];
-    if (GetModuleFileNameA(NULL, buf, MAX_PATH)) {
-        std::string exePath(buf);
+    const std::string exePath = smatchet::fileio::ModulePathUtf8();
+    if (!exePath.empty()) {
         const std::string::size_type last = exePath.find_last_of("\\/");
         if (last != std::string::npos) {
             const std::string exeDir = NormalizeDirectory(exePath.substr(0, last + 1));
@@ -285,16 +285,7 @@ void SetupImGuiContext() {
     ImGuiIO& io = ImGui::GetIO();
     static std::string s_imguiIniPath = ConfigManager::GetImGuiSettingsPath();
     // Every boot path that sets io.IniFilename runs this migration; list at ConfigManager::kCurrentLayoutSchemaVersion.
-    {
-        TrackerConfig bootCfg = ConfigManager::Load();
-        if (bootCfg.LayoutSchemaVersion < ConfigManager::kCurrentLayoutSchemaVersion) {
-            ConfigManager::WriteDefaultImGuiSettingsFile();
-            bootCfg.LayoutSchemaVersion = ConfigManager::kCurrentLayoutSchemaVersion;
-            ConfigManager::Save(bootCfg);
-        } else {
-            ConfigManager::EnsureDefaultImGuiSettingsFile();
-        }
-    }
+    ConfigManager::PrepareImGuiSettingsForBoot();
     io.IniFilename = s_imguiIniPath.c_str();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
@@ -419,7 +410,7 @@ bool InitAppAndPlugins(BootstrapContext& ctx, const TrackerConfig& cfg, const bo
         }
 #endif
         // An explicit user-data directory is a sandbox: it never adopts a cache the user left at an older location.
-        ctx.app->SetLegacyCacheImportEnabled(UserDataEnvOverride() == nullptr);
+        ctx.app->SetLegacyCacheImportEnabled(UserDataEnvOverride().empty());
         // The configured level (log_min_level / SMATCHET_LOG_LEVEL) before Initialize, so the cache path plan and the
         // startup open are in a Trace log; the UI applies the same value again once it has loaded its config.
         ctx.app->InitializeAtConfiguredLogLevel(cfg, cfg.DbPath, cfg.TrackerType);

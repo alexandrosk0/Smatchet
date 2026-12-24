@@ -11,7 +11,18 @@
 #include <cstdio>
 #include <fstream>
 #include <mutex>
+#include <string>
 #include <vector>
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 // Out-of-line definition required for ODR-use under C++14 (e.g. when passed by
 // reference to std::chrono::milliseconds() in an unoptimized translation unit).
@@ -286,6 +297,26 @@ void Logger::StopFileSinkWorkerLocked() {
     m_fileSinkFlushAckedGen = 0;
 }
 
+namespace {
+
+#if defined(_WIN32)
+// The sink path is UTF-8, which the narrow file API reads only where the process code page is UTF-8. Not
+// fileio::Utf8ToWide: FileIo is built on Logger.
+std::wstring NativePath(const std::string& utf8) {
+    const int size = static_cast<int>(utf8.size());
+    const int wideSize = ::MultiByteToWideChar(CP_UTF8, 0, utf8.data(), size, nullptr, 0);
+    std::wstring wide(static_cast<std::size_t>((std::max)(wideSize, 0)), L'\0');
+    if (wideSize > 0) {
+        ::MultiByteToWideChar(CP_UTF8, 0, utf8.data(), size, &wide[0], wideSize);
+    }
+    return wide;
+}
+#else
+const std::string& NativePath(const std::string& utf8) { return utf8; }
+#endif
+
+} // namespace
+
 void Logger::FileSinkWorker() {
     std::string path;
     {
@@ -299,7 +330,7 @@ void Logger::FileSinkWorker() {
     auto openSinkFile = [&path]() {
         // Append + binary: preserves prior runs; avoids CRLF translation on Windows where
         // in-process line endings are already correct.
-        return std::ofstream(path.c_str(), std::ios::out | std::ios::app | std::ios::binary);
+        return std::ofstream(NativePath(path).c_str(), std::ios::out | std::ios::app | std::ios::binary);
     };
 
     std::ofstream out = openSinkFile();

@@ -42,8 +42,8 @@ TrackerConfig LoadBootConfig(const ConfigManager::CliOverrides& cli);
 /// (falling back to the exe dir when the OS dir can't be resolved).
 std::string ResolveStandaloneUserDataDir(const std::string& exeDir);
 
-/// The SMATCHET_USER_DATA value, or null when it is unset or empty.
-const char* UserDataEnvOverride();
+/// The SMATCHET_USER_DATA value as UTF-8, empty when it is unset or empty.
+std::string UserDataEnvOverride();
 
 /// Point ConfigManager at the SMATCHET_USER_DATA directory, creating it when missing; no-op when the
 /// variable is unset or empty. A boot path that also resolves the platform directory must call this

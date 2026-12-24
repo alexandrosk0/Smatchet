@@ -8,11 +8,13 @@
 #include "FileIo.h"
 
 #include "Logger.h"
+#include "SizedReadPure.h"
 
 #include <atomic>
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <memory>
@@ -50,7 +52,40 @@ std::wstring Utf8ToWide(const std::string& s) {
     MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, &w[0], n);
     return w;
 }
+
+std::string WideToUtf8(const std::wstring& s) {
+    if (s.empty()) {
+        return std::string();
+    }
+    const int length = static_cast<int>(s.size());
+    const int n = WideCharToMultiByte(CP_UTF8, 0, s.data(), length, nullptr, 0, nullptr, nullptr);
+    if (n <= 0) {
+        return std::string();
+    }
+    std::string out(static_cast<std::size_t>(n), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, s.data(), length, &out[0], n, nullptr, nullptr);
+    return out;
+}
+
+std::string ModulePathUtf8() {
+    return WideToUtf8(ReadSized<wchar_t>([](wchar_t* buffer, std::size_t capacity) {
+        return static_cast<std::size_t>(GetModuleFileNameW(nullptr, buffer, static_cast<DWORD>(capacity)));
+    }));
+}
 #endif
+
+std::string EnvironmentUtf8(const char* name) {
+#if defined(_WIN32)
+    const std::wstring wideName = Utf8ToWide(name);
+    return WideToUtf8(ReadSized<wchar_t>([&wideName](wchar_t* buffer, std::size_t capacity) {
+        return static_cast<std::size_t>(
+            GetEnvironmentVariableW(wideName.c_str(), buffer, static_cast<DWORD>(capacity)));
+    }));
+#else
+    const char* const value = std::getenv(name);
+    return value != nullptr ? std::string(value) : std::string();
+#endif
+}
 
 namespace {
 

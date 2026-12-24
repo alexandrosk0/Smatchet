@@ -2,6 +2,7 @@
 
 #include "Commands/Scenarios/ScenarioCaptureSizing.h"
 #include "ConfigManager.h"
+#include "FileIo.h"
 #include "Logger.h"
 #include "SmatchetUiSession.h"
 #include "Ui/SmatchetFileDrop.h"
@@ -124,22 +125,12 @@ std::string ResolveStandaloneUserDataDir(const std::string& exeDir) {
     return exeDir;
 }
 
-const char* UserDataEnvOverride() {
-#ifdef _MSC_VER
-#pragma warning(push)
-#pragma warning(disable : 4996) // getenv: cross-platform — _dupenv_s is MSVC-only
-#endif
-    const char* envUserData = std::getenv("SMATCHET_USER_DATA");
-#ifdef _MSC_VER
-#pragma warning(pop)
-#endif
-    return (envUserData != nullptr && envUserData[0] != '\0') ? envUserData : nullptr;
-}
+std::string UserDataEnvOverride() { return smatchet::fileio::EnvironmentUtf8("SMATCHET_USER_DATA"); }
 
 void ApplyUserDataEnvOverride() {
-    const char* envUserData = UserDataEnvOverride();
-    if (envUserData != nullptr) {
-        const std::string userDataDir = NormalizeDirectory(std::string(envUserData));
+    const std::string envUserData = UserDataEnvOverride();
+    if (!envUserData.empty()) {
+        const std::string userDataDir = NormalizeDirectory(envUserData);
         EnsureDirectoryExists(userDataDir);
         ConfigManager::SetUserDataDirectory(userDataDir);
     }

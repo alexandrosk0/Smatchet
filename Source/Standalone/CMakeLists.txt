@@ -52,6 +52,12 @@ if(WIN32)
     endif()
 endif()
 
+# Makes UTF-8 the process code page (Windows 10 1903 and later), so the narrow file APIs still used in a few places
+# (crash log, audit trail, Lua files) read the UTF-8 paths this app passes around the way the wide ones do.
+if(MSVC)
+    list(APPEND STANDALONE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/Source/Standalone/smatchet.manifest")
+endif()
+
 add_executable(SmatchetStandalone ${STANDALONE_SOURCES} ${CORE_SOURCES})
 set_target_properties(SmatchetStandalone PROPERTIES OUTPUT_NAME "${SMATCHET_STANDALONE_OUTPUT_NAME}")
 if(WIN32)

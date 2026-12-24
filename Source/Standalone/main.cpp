@@ -75,6 +75,7 @@ static bool g_MainWindowShownAfterFirstFrame = false;
 
 // Smatchet Core Headers (Safe C++14 includes)
 #include "ConfigManager.h"
+#include "FileIo.h"
 #include "VsyncControl.h"
 #include "AppActivity.h"
 #include "AppController.h"
@@ -270,28 +271,14 @@ static void WireUserDataAndLogSink(MainBootState& boot) {
     // of interleaving + corrupting a shared sink.
     std::string& logPath = boot.logPath; // crash reporter records it for next-launch log-tail
     {
-#ifdef _MSC_VER
-#pragma warning(push)
-#pragma warning(disable : 4996) // getenv: cross-platform — _dupenv_s is MSVC-only
-#endif
-        const char* envLog = std::getenv("SMATCHET_DEBUG_LOG");
-#ifdef _MSC_VER
-#pragma warning(pop)
-#endif
-        if (envLog && envLog[0] != '\0') {
+        const std::string envLog = smatchet::fileio::EnvironmentUtf8("SMATCHET_DEBUG_LOG");
+        if (!envLog.empty()) {
             logPath = envLog;
         } else {
 #if defined(_WIN32)
-#ifdef _MSC_VER
-#pragma warning(push)
-#pragma warning(disable : 4996) // getenv: cross-platform — _dupenv_s is MSVC-only
-#endif
-            const char* localAppData = std::getenv("LOCALAPPDATA");
-#ifdef _MSC_VER
-#pragma warning(pop)
-#endif
-            if (localAppData && localAppData[0] != '\0') {
-                const std::string dir = std::string(localAppData) + "\\Smatchet";
+            const std::string localAppData = smatchet::fileio::EnvironmentUtf8("LOCALAPPDATA");
+            if (!localAppData.empty()) {
+                const std::string dir = localAppData + "\\Smatchet";
                 EnsureDirectoryExists(dir);
                 char pidBuf[32];
                 std::snprintf(pidBuf, sizeof(pidBuf), "Smatchet-%lu.log",
@@ -331,9 +318,8 @@ static void ResolveExeAndUserDataDirs() {
 
 #if defined(_WIN32)
     {
-        char buf[MAX_PATH];
-        if (GetModuleFileNameA(NULL, buf, MAX_PATH)) {
-            std::string exePath(buf);
+        const std::string exePath = smatchet::fileio::ModulePathUtf8();
+        if (!exePath.empty()) {
             std::string::size_type last = exePath.find_last_of("\\/");
             if (last != std::string::npos) {
                 std::string exeDir = NormalizeDirectory(exePath.substr(0, last + 1));
@@ -526,16 +512,7 @@ static bool BootSetupImGui(GLFWwindow* window, const char* glsl_version, MainBoo
     // Schema migration must run before ImGui auto-loads the ini. If we wait for
     // SmatchetUI::Draw (post-first-frame) to migrate, windows are already created
     // at old positions and runtime LoadIniSettingsFromDisk does not re-parent them.
-    {
-        TrackerConfig bootCfg = ConfigManager::Load();
-        if (bootCfg.LayoutSchemaVersion < ConfigManager::kCurrentLayoutSchemaVersion) {
-            ConfigManager::WriteDefaultImGuiSettingsFile();
-            bootCfg.LayoutSchemaVersion = ConfigManager::kCurrentLayoutSchemaVersion;
-            ConfigManager::Save(bootCfg);
-        } else {
-            ConfigManager::EnsureDefaultImGuiSettingsFile();
-        }
-    }
+    ConfigManager::PrepareImGuiSettingsForBoot();
     io.IniFilename = s_imguiIniPath.c_str();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard; // Enable Keyboard Controls
     smatchet::ui::ReleaseNavWindowingKeysForPaneTabs(ImGui::GetCurrentContext());

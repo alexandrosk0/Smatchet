@@ -28,7 +28,17 @@ namespace fileio {
 // shares this one definition rather than keeping a second copy (dup gate, Pillar 5); the
 // declaration is Win32-only because no other platform has a use for it.
 std::wstring Utf8ToWide(const std::string& s);
+// The way back: UTF-16 from a wide Win32 API to UTF-8. An unpaired surrogate becomes U+FFFD, so the result is
+// always valid UTF-8.
+std::string WideToUtf8(const std::wstring& s);
+// Full path of the running program as UTF-8, of any length; empty on failure. GetModuleFileNameA instead answers in
+// the active code page, which every path consumer here would misread as UTF-8 (#3029).
+std::string ModulePathUtf8();
 #endif
+
+// The environment variable `name` as UTF-8, empty when it is unset. For a value used as a path: on Windows the
+// narrow getenv answers in the active code page, not UTF-8 (#3029). Elsewhere the bytes are returned as they are.
+std::string EnvironmentUtf8(const char* name);
 
 // Options for WriteFileAtomically.
 struct AtomicWriteOptions {

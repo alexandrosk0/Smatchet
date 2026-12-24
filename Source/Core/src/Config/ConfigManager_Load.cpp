@@ -9,6 +9,7 @@
 #include "UiThreadAffinity.h"
 #include "NewIssueInheritDefaults.h"
 #include "SmatchetDefaults.h"
+#include "TextMatchPure.h"
 #include "JiraBackendInstancesPure.h"
 
 // Full nlohmann::json is needed here because we (a) define CommentTemplate's friend serializers
@@ -1506,7 +1507,9 @@ TrackerConfig LoadImpl(const ConfigManager::CliOverrides& cli, bool forWriteLock
     // construct time would lose the ability to distinguish blank-by-default from blank-by-user.
     if (cfg.AgentsMdGlobalPath.empty()) {
         const std::string shared = ConfigManager::GetPlatformSharedUserDataDirectory();
-        if (!shared.empty()) {
+        // The path is saved with the settings, and text that is not UTF-8 would fail every save (#3029). Only a POSIX
+        // folder name can be that.
+        if (!shared.empty() && smatchet::textmatch::IsValidUtf8(shared)) {
             cfg.AgentsMdGlobalPath = shared + "agents.md";
         }
     }

@@ -525,14 +525,12 @@ void SmatchetUI::drawInitConfigOnce(AppController& app, UiDrawSession& d) {
 #endif
     // Commit-last layout migration: reset dock layout first, then bump version and
     // persist. If killed between the two steps the next launch re-migrates safely.
-    // ConfigManager::Save uses AtomicWriteTextFile (write-tmp + MoveFileEx rename)
-    // internally via WriteConfigJson — already atomic.
     if (g_ui.cfg.LayoutSchemaVersion < ConfigManager::kCurrentLayoutSchemaVersion) {
         LOG_INFO("SmatchetUI: LayoutSchemaVersion %d < %d — resetting layout to VS shell default.",
                  g_ui.cfg.LayoutSchemaVersion, ConfigManager::kCurrentLayoutSchemaVersion);
         resetWindowLayoutToDefault(g_ui);
         g_ui.cfg.LayoutSchemaVersion = ConfigManager::kCurrentLayoutSchemaVersion;
-        ConfigManager::Save(g_ui.cfg);
+        smatchet::config_save::EnqueueTrackerConfig(g_ui.cfg);
     }
 
     // Typed-text drafts (DraftStore.h): read on the store's own worker, then restored as surfaces open.

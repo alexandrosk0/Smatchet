@@ -563,77 +563,17 @@ std::string ConfigManager::GetStoragePreferenceFlagPath(const std::string& runti
     return normalized + "smatchet_storage_mode.txt";
 }
 
-ConfigManager::StoragePreference ConfigManager::GetStoragePreference(const std::string& runtimeAssetDir,
-                                                                     StoragePreference defaultIfMissing) {
-    const std::string path = GetStoragePreferenceFlagPath(runtimeAssetDir);
-    if (!FileExists(path)) {
-        return defaultIfMissing;
-    }
-    std::ifstream file(path, std::ios::binary);
-    if (!file.is_open()) {
-        return defaultIfMissing;
-    }
-    // Line-based parser: skip blank and `#`-prefixed comment lines, lowercase the first
-    // bare token of the first content line, match against the two valid keywords.
-    std::string line;
-    while (std::getline(file, line)) {
-        std::string::size_type start = 0;
-        while (start < line.size() && (line[start] == ' ' || line[start] == '\t' || line[start] == '\r')) {
-            ++start;
-        }
-        if (start == line.size() || line[start] == '#') {
-            continue;
-        }
-        std::string token;
-        while (start < line.size() && line[start] != ' ' && line[start] != '\t' && line[start] != '\r' &&
-               line[start] != '\n' && line[start] != '#') {
-            token.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(line[start]))));
-            ++start;
-        }
-        if (token == "portable") {
-            return StoragePreference::Portable;
-        }
-        if (token == "shared") {
-            return StoragePreference::Shared;
-        }
-        break;
-    }
-    return defaultIfMissing;
-}
-
-VoidResult ConfigManager::SetStoragePreference(const std::string& runtimeAssetDir, StoragePreference pref) {
-    const std::string path = GetStoragePreferenceFlagPath(runtimeAssetDir);
-    EnsureParentDirectoryForFile(path);
-    std::ofstream file(path, std::ios::binary | std::ios::trunc);
-    if (!file.is_open()) {
-        return VoidResult::Err("Could not write storage-mode marker file: " + path);
-    }
-    file << (pref == StoragePreference::Portable ? "portable" : "shared") << '\n'
-         << "# Smatchet storage-mode marker. Authoritative across launches. Change via\n"
-         << "# Preferences -> General -> Storage, or by editing the first non-comment line.\n";
-    file.flush();
-    if (file.fail()) {
-        return VoidResult::Err("Marker write failed (flush): " + path);
-    }
-    return VoidOk();
-}
-
 std::string ConfigManager::GetPlatformSharedUserDataDirectory() {
     const std::string& overrideDir = GetPlatformSharedOverrideRef();
     if (!overrideDir.empty()) {
         return overrideDir;
     }
 #if defined(_WIN32)
-    char buf[MAX_PATH] = {};
-    DWORD n = ::GetEnvironmentVariableA("LOCALAPPDATA", buf, MAX_PATH);
-    if (n > 0 && n < MAX_PATH) {
-        return NormalizeDirectoryPath(std::string(buf) + "\\Smatchet");
+    std::string appData = smatchet::fileio::EnvironmentUtf8("LOCALAPPDATA");
+    if (appData.empty()) {
+        appData = smatchet::fileio::EnvironmentUtf8("APPDATA");
     }
-    n = ::GetEnvironmentVariableA("APPDATA", buf, MAX_PATH);
-    if (n > 0 && n < MAX_PATH) {
-        return NormalizeDirectoryPath(std::string(buf) + "\\Smatchet");
-    }
-    return std::string();
+    return appData.empty() ? std::string() : NormalizeDirectoryPath(appData + "\\Smatchet");
 #elif defined(__APPLE__)
     if (const char* home = std::getenv("HOME")) {
         return NormalizeDirectoryPath(std::string(home) + "/Library/Application Support/Smatchet");
@@ -1101,31 +1041,98 @@ std::string ConfigManager::GetMobileImGuiSettingsPath() {
     return base + "imgui_mobile.ini";
 }
 
+ConfigManager::StoragePreference ConfigManager::GetStoragePreference(const std::string& runtimeAssetDir,
+                                                                     StoragePreference defaultIfMissing) {
+    const std::string path = GetStoragePreferenceFlagPath(runtimeAssetDir);
+    if (!FileExists(path)) {
+        return defaultIfMissing;
+    }
+    std::string text;
+    std::string reason;
+    if (ReadRawFile(path, text, reason) != RawRead::Ok) {
+        LOG_WARN("ConfigManager: the storage-mode marker '%s' cannot be read: %s", path.c_str(), reason.c_str());
+        return defaultIfMissing;
+    }
+    std::istringstream file(text);
+    // Line-based parser: skip blank and `#`-prefixed comment lines, lowercase the first
+    // bare token of the first content line, match against the two valid keywords.
+    std::string line;
+    while (std::getline(file, line)) {
+        std::string::size_type start = 0;
+        while (start < line.size() && (line[start] == ' ' || line[start] == '\t' || line[start] == '\r')) {
+            ++start;
+        }
+        if (start == line.size() || line[start] == '#') {
+            continue;
+        }
+        std::string token;
+        while (start < line.size() && line[start] != ' ' && line[start] != '\t' && line[start] != '\r' &&
+               line[start] != '\n' && line[start] != '#') {
+            token.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(line[start]))));
+            ++start;
+        }
+        if (token == "portable") {
+            return StoragePreference::Portable;
+        }
+        if (token == "shared") {
+            return StoragePreference::Shared;
+        }
+        break;
+    }
+    return defaultIfMissing;
+}
+
+VoidResult ConfigManager::SetStoragePreference(const std::string& runtimeAssetDir, StoragePreference pref) {
+    const std::string path = GetStoragePreferenceFlagPath(runtimeAssetDir);
+    EnsureParentDirectoryForFile(path);
+    const std::string text = std::string(pref == StoragePreference::Portable ? "portable" : "shared") +
+                             "\n"
+                             "# Smatchet storage-mode marker. Authoritative across launches. Change via\n"
+                             "# Preferences -> General -> Storage, or by editing the first non-comment line.\n";
+    // Through the wide-path writer, so it lands on the file GetStoragePreference reads (#3079). Not owner-only: the
+    // marker sits beside the program and is no secret, and every user of a shared install must be able to read it.
+    smatchet::fileio::AtomicWriteOptions options;
+    options.OwnerOnly = false;
+    options.Durable = false; // called from the Preferences frame: no wait for a disk flush
+    std::string error;
+    if (!smatchet::fileio::WriteFileAtomically(path, text.data(), text.size(), options, error)) {
+        return VoidResult::Err("Could not write storage-mode marker file: " + path + " (" + error + ")");
+    }
+    return VoidOk();
+}
+
 bool ConfigManager::WriteDefaultImGuiSettingsFile() {
     const std::string path = GetImGuiSettingsPath();
     std::lock_guard<std::mutex> lock(GetIoMutexRef());
     ScopedFileLock fileLock(path);
-    EnsureParentDirectoryForFile(path);
-    std::ofstream file(path, std::ios::binary | std::ios::trunc);
-    if (!file.is_open()) {
+    const bool ok = AtomicWriteTextFile(path, GetDefaultImGuiDockLayoutIni());
+    if (!ok) {
         LOG_WARN("ConfigManager: could not write default ImGui layout '%s'.", path.c_str());
-        return false;
     }
-    file << GetDefaultImGuiDockLayoutIni();
-    return file.good();
+    return ok;
 }
 
 void ConfigManager::EnsureDefaultImGuiSettingsFile() {
-    const std::string path = GetImGuiSettingsPath();
-    {
-        std::lock_guard<std::mutex> lock(GetIoMutexRef());
-        ScopedFileLock fileLock(path);
-        std::ifstream file(path, std::ios::binary);
-        if (file.good()) {
+    if (!FileExists(GetImGuiSettingsPath())) {
+        WriteDefaultImGuiSettingsFile();
+    }
+}
+
+void ConfigManager::PrepareImGuiSettingsForBoot() {
+    try {
+        TrackerConfig cfg = Load();
+        if (cfg.LayoutSchemaVersion >= kCurrentLayoutSchemaVersion) {
+            EnsureDefaultImGuiSettingsFile();
             return;
         }
+        WriteDefaultImGuiSettingsFile();
+        cfg.LayoutSchemaVersion = kCurrentLayoutSchemaVersion;
+        Save(cfg);
+    } catch (const std::exception& ex) {
+        // The next start runs the migration again; the user is told through the write-failure notice.
+        LOG_ERROR("ConfigManager: the start-up layout migration was not saved: %s", ex.what());
+        smatchet::config_detail::NoteConfigWriteOutcome(false);
     }
-    WriteDefaultImGuiSettingsFile();
 }
 
 bool ConfigManager::AtomicWriteTextFile(const std::string& path, const std::string& content) {

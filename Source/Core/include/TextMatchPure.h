@@ -68,6 +68,19 @@ inline char32_t DecodeUtf8(const char* s, std::size_t n, std::size_t& len) {
     return kInvalidByteBase + b0;
 }
 
+/// True when every byte of `s` belongs to a well-formed UTF-8 sequence.
+inline bool IsValidUtf8(const std::string& s) {
+    std::size_t i = 0;
+    while (i < s.size()) {
+        std::size_t len = 1;
+        if (DecodeUtf8(s.data() + i, s.size() - i, len) >= kInvalidByteBase) {
+            return false;
+        }
+        i += len;
+    }
+    return true;
+}
+
 /// Appends `cp` as UTF-8; an invalid-byte code point is written back as that byte.
 inline void AppendUtf8(std::string& out, char32_t cp) {
     if (cp >= kInvalidByteBase) {
