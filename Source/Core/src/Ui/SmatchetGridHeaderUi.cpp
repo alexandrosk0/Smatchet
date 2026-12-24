@@ -1042,7 +1042,7 @@ void UpdateMcpChip(AppController& app, UiDrawSession& d, const TrackerConnectivi
 // not-yet-focused pane after the focus/view switch lands (multi-grid Slice 3, plan item 19).
 void StartNewIssueDraft(AppController& app, UiDrawSession& d, ViewDefinition* activeViewForGrid,
                         const std::vector<CachedTicket>& tickets) {
-    CloseNewIssueRowOfAnotherSite(app, d); // a row left on another tracker must not swallow this click
+    FollowNewIssueRowPane(app, d); // the row may not have been drawn since its pane closed
     if (d.newIssueDraftActive && d.newIssueCreateInFlight) {
         SmatchetToastManager::Instance().Push(
             SmatchetLocalization::T("toast.new_issue", "New issue"),
@@ -1050,7 +1050,7 @@ void StartNewIssueDraft(AppController& app, UiDrawSession& d, ViewDefinition* ac
             ToastType::Info);
         return;
     }
-    if (TellNewIssueRowIsForAnotherSite(app, d)) {
+    if (TellNewIssueRowIsElsewhere(app, d)) {
         return;
     }
     if (!d.newIssueDraftActive) {

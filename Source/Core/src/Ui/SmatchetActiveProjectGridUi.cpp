@@ -680,28 +680,34 @@ void SmatchetUI::applyActiveProjectViewChange(ActiveProjectDrawCtx& ctx) {
     // Signature keyed on the pane's OWN identity (review HIGH-2 second part): using the
     // session JQL (d.cfg.JqlQuery) for every pane meant each focus switch rewrote every
     // pane's signature → cachedSortValid invalidated across all panes (resort cascade).
-    // Focused pane: session JQL (tracks ad-hoc JQL edits, the original behaviour).
+    // Focused pane: session JQL (tracks ad-hoc JQL edits, the original behaviour), once the pane's view is the active
+    // one. On the first frame after a pane is closed or `pane.next` moves the focus, it still is the other pane's.
     // Unfocused owned pane: the view's saved JQL (its query of record — stable across
     // focus switches). Non-owned (fallback) resolution: freeze on the pane's stored
     // identity so the signature can't follow the other backend's active view.
     std::string gridContextSignature;
     if (viewIsPanesOwn) {
+        const ViewDefinition* sessionView = pane.focused ? ViewState.GetActiveView() : nullptr;
+        const bool sessionQueryIsPanes = sessionView != nullptr && sessionView->Id == pane.viewId;
         gridContextSignature =
-            BuildGridContextSignature(activeViewForGrid, pane.focused ? d.cfg.JqlQuery : activeViewForGrid->Jql);
+            BuildGridContextSignature(activeViewForGrid, sessionQueryIsPanes ? d.cfg.JqlQuery : activeViewForGrid->Jql);
     } else {
         gridContextSignature = std::string("frozen\x1e") + pane.viewId;
     }
     const bool gridContextChanged =
         !pane.lastGridContextSignature.empty() && gridContextSignature != pane.lastGridContextSignature;
     if (viewIsPanesOwn) {
-        // The new-issue row closes on a change of the pane's own view or query. The frozen signature a pane has while
-        // the focus moves between trackers is neither: the row settles a change of tracker itself
-        // (CloseNewIssueRowOfAnotherSite).
+        // The new-issue row closes on a change of the pane's own view or query. Another tracker in the pane, or the
+        // frozen signature it has while the focus moves between trackers, is neither: the row waits for its own tracker
+        // (FollowNewIssueRowPane).
         if (pane.focused && !pane.lastOwnGridContextSignature.empty() &&
-            pane.lastOwnGridContextSignature != gridContextSignature) {
+            pane.lastOwnGridContextBackendKey == pane.backendKey &&
+            pane.lastOwnGridContextSignature != gridContextSignature &&
+            NewIssueRowClosesWithView(ctx.app, d, pane.id)) {
             CancelUnfinishedNewIssueForGridChange(d);
         }
         pane.lastOwnGridContextSignature = gridContextSignature;
+        pane.lastOwnGridContextBackendKey = pane.backendKey;
     }
     pane.lastGridContextSignature = gridContextSignature;
 

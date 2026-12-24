@@ -106,14 +106,15 @@ std::uint64_t ComputeGridSortSignature(const std::string& sortFingerprint, std::
 void GridSelectAllRows(GridPane& pane, const std::vector<CachedTicket>& tickets);
 
 std::string BuildGridContextSignature(const ViewDefinition* view, const std::string& jqlQuery);
-/// Closes the new-issue row because the grid under it changes, and says what became of its text. `leftSiteKey`: the
-/// tracker site the row was started on, when it closes because another one took the focus; empty for a view change.
-void CancelUnfinishedNewIssueForGridChange(UiDrawSession& d, const std::string& leftSiteKey = std::string());
-/// Closes a "+ New Issue" row when another tracker site than its own has the focus, typed text kept (#3178). A row the
-/// offline queue loaded stays, locked.
-void CloseNewIssueRowOfAnotherSite(const AppController& app, UiDrawSession& d);
-/// The open row is for another tracker than the focused one: says so in a toast and returns true.
-bool TellNewIssueRowIsForAnotherSite(const AppController& app, const UiDrawSession& d);
+/// Closes the new-issue row because the grid under it changes, and says what became of its text.
+void CancelUnfinishedNewIssueForGridChange(UiDrawSession& d);
+/// Keeps the open row with the pane it was opened in, or moves it when that pane is closed (#3178).
+void FollowNewIssueRowPane(const AppController& app, UiDrawSession& d);
+/// Whether a new view or query in the pane closes the open row: not a row of another pane, nor one waiting there for
+/// its own tracker.
+bool NewIssueRowClosesWithView(const AppController& app, const UiDrawSession& d, const std::string& paneId);
+/// The open row is for another tracker, or in another pane, than the focused one: says so in a toast, returns true.
+bool TellNewIssueRowIsElsewhere(const AppController& app, const UiDrawSession& d);
 /// Folds a finished "+ New Issue" create into the draft row, its kept draft and the grid banners; nothing while none is
 /// ready. The row calls it every frame; whoever replaces the row's draft calls it first.
 void PollNewIssueCreateResult(UiDrawSession& d);
@@ -149,8 +150,9 @@ bool DrawUnifiedOfflineQueuesPanel(AppController& app, UiDrawSession& d);
 /// Esc pressed around typed text. The line is plain text with no item id, so a UI test cannot find it by label.
 bool SmatchetOfflineConflictUnsavedHintShownForTest();
 
+/// `readOnly`: the grid takes no edits now. An open row is then drawn locked, with its Cancel, and no "+ New Issue".
 void RenderNewIssueDraftRow(AppController& app, UiDrawSession& d, const std::vector<TicketGridColumn>& columns,
-                            const TrackerConfig& cfg, const CachedTicket* lastVisibleTicket);
+                            const TrackerConfig& cfg, const CachedTicket* lastVisibleTicket, bool readOnly = false);
 
 /// embedded (dual-ui): the mobile Grid page draws this toolbar too, but mobile is
 /// single-pane and never applies pane-add requests — the "+" / "▾" pane controls

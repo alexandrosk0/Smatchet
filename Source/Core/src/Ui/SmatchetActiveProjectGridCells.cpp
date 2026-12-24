@@ -735,10 +735,10 @@ void SmatchetUI::drawActiveProjectGridNewIssue(ActiveProjectDrawCtx& ctx) {
     UiDrawSession& d = ctx.d;
     const std::vector<CachedTicket>& tickets = ctx.tickets;
     const std::vector<TicketGridColumn>& columns = ctx.columns;
-    const bool readOnlyMode = ctx.readOnlyMode;
 
-    // The new-issue draft is session-level state (one draft) — focused pane only.
-    if (!readOnlyMode && ctx.pane.focused) {
+    // The new-issue draft is session-level state (one draft) — focused pane only. Under a tracker error an open row is
+    // drawn locked: with its Cancel out of reach, no other pane could start an issue.
+    if (ctx.pane.focused && !d.cfg.ReadOnlyMode) {
         SMATCHET_UI_PERF_SCOPE("activeProject:grid.newIssue");
         const CachedTicket* lastVisibleTicket = nullptr;
         if (!tickets.empty()) {
@@ -750,7 +750,7 @@ void SmatchetUI::drawActiveProjectGridNewIssue(ActiveProjectDrawCtx& ctx) {
                 lastVisibleTicket = &tickets[lastIndex];
             }
         }
-        RenderNewIssueDraftRow(app, d, columns, d.cfg, lastVisibleTicket);
+        RenderNewIssueDraftRow(app, d, columns, d.cfg, lastVisibleTicket, ctx.readOnlyMode);
     }
 }
 
