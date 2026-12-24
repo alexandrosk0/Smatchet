@@ -20,6 +20,7 @@
 #include "SmatchetFieldRender.h"
 #include "SmatchetProjectPicker.h"
 #include "SmatchetUiSession.h"
+#include "Ui/GuardedFutureGet.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetTheme.h"
 #include "SmatchetToast.h"
@@ -1056,7 +1057,8 @@ void HandleDraftRowPaste(AppController& app, const UiDrawSession& d) {
 void PollNewIssueCreateResult(UiDrawSession& d) {
     if (d.newIssueCreateInFlight && d.newIssueCreateFuture.valid() &&
         d.newIssueCreateFuture.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-        IssueCreateResult r = d.newIssueCreateFuture.get();
+        IssueCreateResult r =
+            smatchet::ui::GetFutureOr(d.newIssueCreateFuture, smatchet::ui::CreateResultForFailedTask);
         d.newIssueCreateInFlight = false;
         // Created or queued, also when a view change closed the row meanwhile: the kept entry must not come
         // back on the next "+ New Issue", or the issue would be filed twice.
