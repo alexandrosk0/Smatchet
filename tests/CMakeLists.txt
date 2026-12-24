@@ -1177,6 +1177,8 @@ add_executable(SmatchetTests
     Core/LuaAutomationHookPolicyPure.test.cpp
     # SSRF guard — Lua imgui.image http(s)-URL refusal allowlist. Header-only pure predicate.
     Core/LuaImagePathPolicyPure.test.cpp
+    # Which Lua function names a scenario may bind as a cell provider. Header-only.
+    Core/LuaScenarioProviderNamePure.test.cpp
     # issue #2144 — Lua scripts-root derivation: answerable before Initialize latches
     # luaScriptsDirectory_ (plugin OnEarlyInit runs first), and empty rather than cwd-relative
     # when nothing is configured. Header-only pure decision; no extra production .cpp to link.

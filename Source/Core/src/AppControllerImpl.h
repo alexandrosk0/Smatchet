@@ -211,6 +211,12 @@ struct AppController::Impl {
 
     /// TryRenderCachedLuaField helper — resolve the cell provider by field id, else by name.
     sol::protected_function* ResolveLuaFieldProvider(const std::string& fieldId, const TrackerField* fieldMeta);
+    /// ScenarioRegisterLuaCachedProvider helper — run SmatchetHooks.lua, then each of `extraScripts`, from
+    /// the scripts root in a sandbox until one defines `luaFnName`. Invalid when none does; `outLoadError`
+    /// then holds the last script's failure. UI thread only.
+    sol::protected_function LoadScenarioProviderFromScripts(const std::string& luaFnName,
+                                                            const std::vector<std::string>& extraScripts,
+                                                            std::string& outLoadError);
 
     // ---- Lua state lifecycle (sol-typed; moved off AppController.h). ----
     void InitLuaCore(sol::state& state);
