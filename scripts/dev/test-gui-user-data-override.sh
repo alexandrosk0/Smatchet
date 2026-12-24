@@ -6,7 +6,7 @@
 # for a few seconds, and lists the files each directory got. The --spawn drivers cannot see
 # this: their child takes the other boot path (StandaloneAppBootstrap.cpp).
 #
-#   override     — both directories set, nothing older around.
+#   override     — both directories set, nothing older around: every file goes to the override.
 #   default      — no SMATCHET_USER_DATA: the platform profile is used, and an older cache in
 #                  the working directory is imported. Proves that cache is importable at all.
 #   older-cache  — both directories set and the same older cache in the working directory: it
@@ -68,6 +68,8 @@ launch() {
         "SMATCHET_DEBUG_LOG=$(to_native "$root/app.log")" SMATCHET_LOG_LEVEL=info
         SMATCHET_UPDATE_CHECK=0 "SMATCHET_MCP_PORT=$TEST_PORT"
         "SMATCHET_FPS_MEASURE_SECONDS=${GUI_LAUNCH_SECONDS:-3}")
+    # An X cookie in the real home (ssh -X) must survive the HOME override; xvfb-run brings its own.
+    if [ -n "${DISPLAY:-}" ]; then run_env+=("XAUTHORITY=${XAUTHORITY:-${HOME:-}/.Xauthority}"); fi
     if [ "$override" = override ]; then run_env+=("SMATCHET_USER_DATA=$(to_native "$root/override")"); fi
 
     echo "[gui-user-data] ($label) launching the window..."
@@ -78,6 +80,9 @@ launch() {
     if [ "$UI_TEST_RC" -ne 0 ] || ! grep -q '\[fps-measure\] frames=' <<<"$UI_TEST_OUTPUT"; then
         echo "FAIL ($label): the window did not draw and close by itself (exit $UI_TEST_RC)." >&2
         tail -n 20 <<<"$UI_TEST_OUTPUT" >&2
+        # The app's own errors go to its log only, and the log goes with $WORK.
+        echo "--- app log:" >&2
+        tail -n 40 "$root/app.log" >&2 2>/dev/null || true
         return 1
     fi
 }
@@ -121,13 +126,12 @@ verdict() {
     fi
 }
 
-# Pins today's behaviour: a window launch ignores SMATCHET_USER_DATA and uses the platform profile.
 rc=0
 launch override override || rc=1
-[ "$rc" -ne 0 ] || uses_profile override "$WORK/override/platform/Smatchet" "$WORK/override/override" || rc=1
+[ "$rc" -ne 0 ] || uses_profile override "$WORK/override/override" "$WORK/override/platform/Smatchet" || rc=1
 verdict override "$rc"
 
-OLDER_CACHE="$WORK/override/platform/Smatchet/$CACHE_FILE"
+OLDER_CACHE="$WORK/override/override/$CACHE_FILE"
 if [ ! -f "$OLDER_CACHE" ]; then
     echo "FAIL: the first launch left no cache, so the older-cache launches cannot run." >&2
     echo "Passed: $PASS  Failed: $((FAIL + 2))"
@@ -145,7 +149,7 @@ verdict default "$rc"
 rc=0
 launch older-cache override "$OLDER_CACHE" || rc=1
 if [ "$rc" -eq 0 ]; then
-    uses_profile older-cache "$WORK/older-cache/platform/Smatchet" "$WORK/older-cache/override" || rc=1
+    uses_profile older-cache "$WORK/older-cache/override" "$WORK/older-cache/platform/Smatchet" || rc=1
     older_cache_import older-cache no || rc=1
 fi
 verdict older-cache "$rc"

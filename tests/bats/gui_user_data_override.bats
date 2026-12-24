@@ -27,7 +27,7 @@ case "$STUB_MODE" in
     ignores-override) dir="$platform" ;;
     imports-older) import=1 ;;
     no-window) exit 0 ;;
-    crashes) echo '[fps-measure] frames=9'; exit 139 ;;
+    crashes) echo 'boot went wrong' >"$SMATCHET_DEBUG_LOG"; echo '[fps-measure] frames=9'; exit 139 ;;
 esac
 mkdir -p "$dir/crashes"
 for f in smatchet_config.json imgui.ini Smatchet_LocalCache.sqlite crashes/session_log.txt; do echo x >"$dir/$f"; done
@@ -44,10 +44,36 @@ STUB
 
 teardown() { rm -rf "$FIX"; }
 
-@test "today: a window launch that ignores SMATCHET_USER_DATA is what the driver expects" {
-    STUB_MODE=ignores-override run bash "$DRIVER"
+@test "a launch that honours SMATCHET_USER_DATA passes" {
+    STUB_MODE=ok run bash "$DRIVER"
     [ "$status" -eq 0 ]
     [[ "$output" == *"Passed: 3  Failed: 0"* ]]
+}
+
+@test "a launch that ignores SMATCHET_USER_DATA fails (#3167)" {
+    STUB_MODE=ignores-override run bash "$DRIVER"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"smatchet_config.json is not in override/override"* ]]
+    [[ "$output" == *"files in override/platform/Smatchet, which this launch must not use"* ]]
+}
+
+@test "one stray file in the platform profile fails" {
+    STUB_MODE=also-platform run bash "$DRIVER"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"override/platform/Smatchet/imgui.ini"* ]]
+}
+
+@test "a profile file missing from the override fails" {
+    STUB_MODE=no-config run bash "$DRIVER"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"smatchet_config.json is not in override/override"* ]]
+}
+
+@test "importing an older cache into the override fails" {
+    STUB_MODE=imports-older run bash "$DRIVER"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"(older-cache): older cache imported: yes, expected no"* ]]
+    [[ "$output" == *"Passed: 2  Failed: 1"* ]]
 }
 
 @test "a launch that never drew the window fails" {
@@ -60,6 +86,7 @@ teardown() { rm -rf "$FIX"; }
     STUB_MODE=crashes run bash "$DRIVER"
     [ "$status" -eq 1 ]
     [[ "$output" == *"exit 139"* ]]
+    [[ "$output" == *"boot went wrong"* ]]
 }
 
 @test "a missing binary is exit 2, not a pass" {
