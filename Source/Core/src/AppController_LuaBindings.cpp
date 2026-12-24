@@ -14,6 +14,8 @@
 #include "ConfigManager.h"
 #include "FieldEditAuditSource.h"
 #include "IssueTableSerializer.h"
+#include "Lua/LuaHookGuard.h"
+#include "Lua/LuaSourceLoad.h"
 #include "LuaAutomationHookPolicyPure.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetToast.h"
@@ -372,6 +374,21 @@ void AppController::Impl::PrepareFreshLuaState(sol::state& state) {
     state["__smatchet_app_ui"] = this;
 }
 
+sol::protected_function AppController::Impl::LoadConsentedScript(sol::state& state, const std::string& resolvedPath,
+                                                                 std::string& outError) {
+    std::string bytes;
+    if (!app_.luaScriptLibrary().ReadConsentedLuaScript(resolvedPath, bytes, outError)) {
+        return sol::protected_function();
+    }
+    sol::load_result script = smatchet::lua::LoadLuaSourceBytes(state, bytes, resolvedPath);
+    if (!script.valid()) {
+        const sol::error err = script;
+        outError = err.what();
+        return sol::protected_function();
+    }
+    return script;
+}
+
 void AppController::Impl::ReplayActiveSetupScripts(sol::state& state, sol::environment& sandbox) {
     // Snapshot activeSetupScripts_ under the same mutex used by RunLuaSetupScript so the
     // iteration below sees a stable view even if the UI thread mutates the vector mid-job.
@@ -401,25 +418,17 @@ void AppController::Impl::ReplayActiveSetupScripts(sol::state& state, sol::envir
         // Consent gate: re-verify on every replay (worker thread → non-interactive). A setup
         // script whose content changed since approval is refused here even though it was in the
         // active list, so a swapped Scripts/*.lua cannot ride the replay path.
-        std::string consentReason;
-        if (!app_.IsLuaScriptConsented(resolved, /*interactive=*/false, consentReason)) {
-            const std::string bare = "[LUA setup-bg] " + path + ": " + consentReason;
+        std::string loadError;
+        sol::protected_function func = LoadConsentedScript(state, resolved, loadError);
+        if (!func.valid()) {
+            const std::string bare = "[LUA setup-bg] " + path + ": " + loadError;
             LuaLogInfoBind(std::string("[ERROR] ") + bare);
             app_.errorSinks_.InvokeAll(bare);
             app_.scriptingWindowOpenRequested_.store(true);
             continue;
         }
-        auto script = state.load_file(resolved);
-        if (!script.valid()) {
-            sol::error err = script;
-            const std::string bare = "[LUA setup-bg] " + path + ": " + err.what();
-            LuaLogInfoBind(std::string("[ERROR] ") + bare);
-            app_.errorSinks_.InvokeAll(bare);
-            app_.scriptingWindowOpenRequested_.store(true);
-            continue;
-        }
-        sol::protected_function func = script;
         sandbox.set_on(func);
+        const smatchet::lua::LuaHookGuard hook(state); // the limit the script had when it was set up
         sol::protected_function_result res = func();
         if (!res.valid()) {
             sol::error err = res;
@@ -516,7 +525,7 @@ void AppController::Impl::RunAutomationJob(sol::state& state, sol::environment& 
             const LuaAutomationHookPolicyPure::AbortReason reason = LuaAutomationHookPolicyPure::DecideAutomationAbort(
                 shuttingDown, workerShuttingDown, g_automationInstructionsElapsed, kAutomationInstructionBudget);
             if (reason != LuaAutomationHookPolicyPure::AbortReason::kNone) {
-                luaL_error(L, "%s", LuaAutomationHookPolicyPure::AbortReasonMessage(reason));
+                smatchet::lua::RaiseLuaLimitError(L, LuaAutomationHookPolicyPure::AbortReasonMessage(reason));
             }
         },
         LUA_MASKCOUNT, kHookCountInterval);
@@ -550,20 +559,12 @@ void AppController::Impl::RunAutomationAutoScript(sol::state& state, const AppCo
         logErr("[LUA auto] ", "invalid script path");
         return;
     }
-    std::string consentReason;
-    if (!app_.IsLuaScriptConsented(path, /*interactive=*/false, consentReason)) {
-        logErr("[LUA auto] ", consentReason);
+    std::string loadError;
+    sol::protected_function func = LoadConsentedScript(state, path, loadError);
+    if (!func.valid()) {
+        logErr("[LUA auto] ", loadError);
         return;
     }
-
-    sol::load_result script = state.load_file(path);
-    if (!script.valid()) {
-        sol::error err = script;
-        logErr("[LUA auto] ", err.what());
-        return;
-    }
-
-    sol::protected_function func = script;
     sol::environment runEnv = CreateSandboxEnvironment(state);
     runEnv.set_on(func);
 
@@ -596,9 +597,15 @@ void AppController::Impl::RunAutomationAutoScript(sol::state& state, const AppCo
         return;
     }
 
+    bool limitReached = false;
+    std::size_t skipped = 0;
     for (const auto& ticket : *snap) {
         // processAll bypasses the selection filter and runs across every ticket in the snapshot.
         if (!job.processAll && selectedSet.find(ticket.id) == selectedSet.end()) {
+            continue;
+        }
+        if (limitReached) {
+            ++skipped;
             continue;
         }
 
@@ -610,7 +617,12 @@ void AppController::Impl::RunAutomationAutoScript(sol::state& state, const AppCo
         if (!pfr.valid()) {
             sol::error err = pfr;
             logErr("[LUA auto] ", err.what());
+            // The job is over its limit or the app is closing: every further ticket would fail the same way.
+            limitReached = smatchet::lua::LuaLimitReached(state.lua_state());
         }
+    }
+    if (skipped > 0) {
+        logErr("[LUA auto] ", "the script was stopped; tickets not processed: " + std::to_string(skipped));
     }
 }
 
@@ -635,20 +647,12 @@ void AppController::Impl::RunAutomationFlatScript(sol::state& state, const AppCo
         logErr("[LUA run] ", "invalid script path");
         return;
     }
-    std::string consentReason;
-    if (!app_.IsLuaScriptConsented(path, /*interactive=*/false, consentReason)) {
-        logErr("[LUA run] ", consentReason);
+    std::string loadError;
+    sol::protected_function func = LoadConsentedScript(state, path, loadError);
+    if (!func.valid()) {
+        logErr("[LUA run] ", loadError);
         return;
     }
-
-    sol::load_result script = state.load_file(path);
-    if (!script.valid()) {
-        sol::error err = script;
-        logErr("[LUA run] ", err.what());
-        return;
-    }
-
-    sol::protected_function func = script;
     sol::environment runEnv = CreateSandboxEnvironment(state);
     runEnv.set_on(func);
 
@@ -752,10 +756,8 @@ void AppController::RunLuaSetupChunk_(const std::string& scriptPath, const std::
 
     sol::state& lua = impl_->lua; // pImpl #19b: the sol::state member now lives in AppController::Impl
     sol::environment sandbox = CreateSandboxEnvironment(lua);
-    // Runs the caller's bytes, which both callers consent-checked as these exact bytes. BOM and
-    // shebang handled as load_file did; "@<path>" keeps error messages pointing at the file.
-    const std::string chunk = smatchet::lua_consent::LuaChunkTextForLoad(bytes);
-    sol::load_result script = lua.load_buffer(chunk.data(), chunk.size(), "@" + path);
+    // Both callers consent-checked these exact bytes.
+    sol::load_result script = smatchet::lua::LoadLuaSourceBytes(lua, bytes, path);
     if (!script.valid()) {
         sol::error err = script;
         ReportLuaSetupError_(err.what());
@@ -765,14 +767,8 @@ void AppController::RunLuaSetupChunk_(const std::string& scriptPath, const std::
     sol::protected_function func = script;
     sandbox.set_on(func);
 
-    lua_sethook(
-        lua.lua_state(), [](lua_State* L, lua_Debug* /*ar*/) { luaL_error(L, "Script execution timeout exceeded."); },
-        LUA_MASKCOUNT, 100000);
-
+    const smatchet::lua::LuaHookGuard hook(lua);
     auto res = func();
-
-    lua_sethook(lua.lua_state(), nullptr, 0, 0);
-
     if (!res.valid()) {
         sol::error err = res;
         ReportLuaSetupError_(err.what());

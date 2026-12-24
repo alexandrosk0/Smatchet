@@ -9,7 +9,7 @@ The agent layer's own surfaces (the intent-capture pipeline and the merge-watche
 
 - **MCP server** (`Source/Plugins/Mcp/McpPlugin.cpp`, `SmatchetMcpServerUi`): HTTP-exposed while running; JSON-RPC tool arguments are attacker-controlled. Tool schemas validate their arguments, a missing field defaults to `{}`, and errors return structured envelopes. Loopback bind is the default; `McpAllowRemote` binds `0.0.0.0` as an explicit operator choice. On loopback, `McpPlugin::Authorize` rejects a non-loopback `Host` / `Origin` (the DNS-rebinding defence) before the bearer-token check.
 - **CLI** (`Source/Standalone/CliCommandRunner.cpp`): JSON arguments from shells, pipes and `--spawn` scenarios. Command dispatch never crashes on null, a wrong type or a missing key; a new command keeps that defence in depth.
-- **Lua** (`scripts/*.lua`, the console in `Source/Plugins/LuaConsole/`): user code in a sandbox bounded by an instruction-count `lua_sethook` (`Lua/LuaHookGuard.h`). The hook does not bound outbound AI HTTP calls; those have their own rate limit (`AiLuaPromptRateLimit.h`).
+- **Lua** (`scripts/*.lua`, the console in `Source/Plugins/LuaConsole/`): user code in a sandbox bounded by an instruction-count `lua_sethook` (`Lua/LuaHookGuard.h`). The hook counts Lua instructions, so it does not bound time spent inside one C library call, which may never return, or in finalizers, which Lua runs with hooks off, or in outbound AI HTTP calls; those have their own rate limit (`AiLuaPromptRateLimit.h`).
 - **Tracker HTTP** (`TrackerHttpClient` and the Jira, Plane, GitHub and Linear clients): the server may be hostile (a compromised proxy, a malicious self-hosted instance). Parse defensively.
 - **P4 CLI** (`P4Annotate`): the depot server may craft data; the CLI runs with the user-configured workspace.
 - **Local config and cache** (`ConfigManager`, `LocalCacheManager`, attachment and image-cache dirs): files under user control — the attacker-with-filesystem-access scenario.
@@ -57,7 +57,8 @@ nlohmann's DOM parser is iterative, but destroying a deeply nested tree recurses
 - Image decode (`SmatchetImageTextureCache`): the size cap is enforced BEFORE decode, not after.
 
 **Lua sandbox integrity**
-- The `lua_sethook` instruction-count protection stays enabled; flag any binding that disables or extends it without justification.
+- The `lua_sethook` instruction-count protection stays enabled; flag any binding that disables or extends it without justification. A limit hook raises its error with `RaiseLuaLimitError` (`Lua/LuaHookGuard.h`), so catching it does not buy more time; flag a bare `luaL_error` in one, and a script run with no hook.
+- A script file is read once and the consent-checked bytes are the ones that run (`ReadConsentedLuaScript`, then `LoadLuaSourceBytes`); flag a `load_file` or `script_file`. Host-side loads accept source text only (`sol::load_mode::text`).
 - A new binding exposing filesystem, process or network access is default-deny and needs an explicit rationale.
 
 **MCP server hardening**

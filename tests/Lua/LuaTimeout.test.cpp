@@ -118,9 +118,9 @@ TEST_CASE("Lua timeout · a script that catches the timeout") {
                                                      sol::script_pass_on_error);
     fx.ClearInstructionCountTimeout();
 
-    // Every catch starts a new budget.
-    CHECK(r.valid());
-    CHECK_EQ(L["caught"].get<int>(), 50);
+    // The first catch succeeds; the script is stopped at its next step, before it can count it.
+    CHECK_FALSE(r.valid());
+    CHECK_EQ(L["caught"].get<int>(), 0);
 }
 
 TEST_CASE("Lua timeout · an xpcall message handler") {
@@ -135,9 +135,31 @@ TEST_CASE("Lua timeout · an xpcall message handler") {
                       sol::script_pass_on_error);
     fx.ClearInstructionCountTimeout();
 
-    // Lua calls the handler from inside the hook, where hooks are off, so nothing limits it.
-    CHECK(r.valid());
-    CHECK_EQ(L["steps"].get<int>(), 100000);
+    // The handler runs under the limit that is already spent, not inside the hook, where hooks are off.
+    CHECK_FALSE(r.valid());
+    CHECK_EQ(L["steps"].get<int>(), 0);
+}
+
+TEST_CASE("Lua timeout · xpcall keeps its results, its arguments and its handler") {
+    LuaHostFixture fx;
+    sol::state& L = fx.state();
+    const sol::protected_function_result r = L.safe_script(
+        "local function handler(e) return 'handled ' .. tostring(e) end\n"
+        "local function fail(e) error(e, 0) end\n"
+        "local n = select('#', xpcall(function(...) return ... end, handler, 1, nil, nil))\n"
+        "local many = {}; for i = 1, 200 do many[i] = i end\n"
+        "local spread = select('#', xpcall(function() return table.unpack(many) end, handler))\n"
+        "local ok, a, b = xpcall(function(x, y) return x + y, x * y end, handler, 3, 4)\n"
+        "local bad, message = xpcall(fail, handler, 'boom')\n"
+        "local nested = select('#', xpcall(fail, function() error('again', 0) end, 'boom'))\n"
+        "local notCallable, why = xpcall(nil, handler)\n"
+        "local noHandler = pcall(xpcall, fail)\n"
+        "return n == 4 and spread == 201 and ok == true and a == 7 and b == 12 and bad == false and message == "
+        "'handled boom'\n"
+        "    and nested == 2 and notCallable == false and why:find('handled', 1, true) == 1 and noHandler == false\n",
+        sol::script_pass_on_error);
+    REQUIRE(r.valid());
+    CHECK(r.get<bool>());
 }
 
 TEST_CASE("Lua timeout · a guard inside a guarded script") {
@@ -150,6 +172,21 @@ TEST_CASE("Lua timeout · a guard inside a guarded script") {
     sol::protected_function_result r = L.safe_script("nested()\nfor i = 1, 100000 do end\n", sol::script_pass_on_error);
     fx.ClearInstructionCountTimeout();
 
-    // The inner guard takes the outer script's limit away with it.
-    CHECK(r.valid());
+    // The outer script's limit is still there after the inner run.
+    CHECK_FALSE(r.valid());
+}
+
+TEST_CASE("Lua timeout · a spent limit stops every later run until its guard ends") {
+    LuaHostFixture fx;
+    sol::state& L = fx.state();
+
+    fx.InstallInstructionCountTimeout(1000);
+    CHECK_FALSE(smatchet::lua::LuaLimitReached(L.lua_state()));
+    CHECK_FALSE(L.safe_script("while true do end", sol::script_pass_on_error).valid());
+    CHECK(smatchet::lua::LuaLimitReached(L.lua_state()));
+    CHECK_FALSE(L.safe_script("local a = 1; return a", sol::script_pass_on_error).valid());
+    fx.ClearInstructionCountTimeout();
+
+    CHECK_FALSE(smatchet::lua::LuaLimitReached(L.lua_state()));
+    CHECK(L.safe_script("local a = 1; return a", sol::script_pass_on_error).valid());
 }

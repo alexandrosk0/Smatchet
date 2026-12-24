@@ -19,13 +19,13 @@
 #include "imgui.h"
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
+#include "ui_test_skip.h"
 
 #include <ghc/filesystem.hpp>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <chrono>
-#include <cstdlib>
 #include <fstream>
 #include <memory>
 #include <mutex>
@@ -38,17 +38,8 @@ AppController* SmatchetActiveUiTestAppController();
 
 namespace {
 
-bool FixtureEnvSet() {
-#ifdef _MSC_VER
-#pragma warning(push)
-#pragma warning(disable : 4996) // getenv: cross-platform — _dupenv_s is MSVC-only
-#endif
-    const bool set = std::getenv("SMATCHET_TEST_JIRA_BACKEND_FIXTURE") != nullptr;
-#ifdef _MSC_VER
-#pragma warning(pop)
-#endif
-    return set;
-}
+/// Part of Lua's own error for a chunk that is not source text.
+const char* const kBinaryRefused = "attempt to load a binary chunk";
 
 /// `source` as a precompiled chunk, made on a state of its own; empty on failure.
 std::string PrecompiledChunk(const std::string& source) {
@@ -145,11 +136,12 @@ void RegisterPrecompiledTextCase(ImGuiTestEngine* engine) {
 
         std::string err;
         std::string summary;
-        IM_CHECK(app->ExecuteLuaConsoleSnippet(chunk, err, summary));
-        IM_CHECK_STR_EQ(summary.c_str(), "ran");
+        IM_CHECK(!app->ExecuteLuaConsoleSnippet(chunk, err, summary));
+        IM_CHECK(err.find(kBinaryRefused) != std::string::npos);
 
         const std::string ret = app->ExecuteLuaSnippetForMcp(chunk, nlohmann::json::object(), err);
-        IM_CHECK_STR_EQ(ret.c_str(), "ran");
+        IM_CHECK_STR_EQ(ret.c_str(), "");
+        IM_CHECK(err.find(kBinaryRefused) != std::string::npos);
         app->ConsumeScriptingWindowRequest();
     };
 }
@@ -165,7 +157,8 @@ void RegisterPrecompiledFileCase(ImGuiTestEngine* engine) {
 
         std::string err;
         const std::string ret = app->ExecuteLuaScriptForMcp(kName, nlohmann::json::object(), err);
-        IM_CHECK_STR_EQ(ret.c_str(), "ran");
+        IM_CHECK_STR_EQ(ret.c_str(), "");
+        IM_CHECK(err.find(kBinaryRefused) != std::string::npos);
     };
 }
 
@@ -181,16 +174,17 @@ void RegisterPrecompiledJobCase(ImGuiTestEngine* engine) {
         const ScopedApprovedScript flat(*app, kFlat, PrecompiledChunk("log_info('flat probe ran')"));
         IM_CHECK(flat.Approved());
         app->RunFlatScriptAsync(kFlat);
-        IM_CHECK(log.WaitFor(ctx, "flat probe ran"));
+        IM_CHECK(log.WaitFor(ctx, kBinaryRefused));
+        IM_CHECK_EQ(log.Count("flat probe ran"), 0);
+        log.Clear();
 
         const char* const kAuto = "smatchet_ui_test_precompiled_auto.lua";
         const ScopedApprovedScript perTicket(
             *app, kAuto, PrecompiledChunk("log_info('auto probe ran') function process_ticket() end"));
         IM_CHECK(perTicket.Approved());
         app->RunAutoScript(kAuto, {});
-        IM_CHECK(log.WaitFor(ctx, "auto probe ran"));
-        // The empty selection ends the job; wait for that, so the script outlives it.
-        IM_CHECK(log.WaitFor(ctx, "empty selection"));
+        IM_CHECK(log.WaitFor(ctx, kBinaryRefused));
+        IM_CHECK_EQ(log.Count("auto probe ran"), 0);
         app->ConsumeScriptingWindowRequest();
     };
 }
@@ -212,7 +206,9 @@ void RegisterCaughtJobLimitCase(ImGuiTestEngine* engine) {
         app->RunFlatScriptAsync(kName);
         // A job may run 500 million instructions, which takes seconds in an unoptimized build.
         IM_CHECK(log.WaitFor(ctx, "instruction budget exceeded", 60));
-        IM_CHECK(log.WaitFor(ctx, "caught probe outlasted its limit"));
+        // Reported by the host as the job's error, not by the script, which never gets to go on.
+        IM_CHECK_EQ(log.Count("[LUA run]"), 1);
+        IM_CHECK_EQ(log.Count("caught probe"), 0);
         app->ConsumeScriptingWindowRequest();
     };
 }
@@ -220,7 +216,7 @@ void RegisterCaughtJobLimitCase(ImGuiTestEngine* engine) {
 void RegisterTicketsAfterLimitCase(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "LuaRunLimits", "TicketsAfterTheJobLimit");
     t->TestFunc = [](ImGuiTestContext* ctx) {
-        if (!FixtureEnvSet()) {
+        if (!SmatchetUiTestHasJiraFixture()) {
             ctx->LogInfo("SKIP: SMATCHET_TEST_JIRA_BACKEND_FIXTURE not set — no tickets to load");
             return;
         }
@@ -246,11 +242,8 @@ void RegisterTicketsAfterLimitCase(ImGuiTestEngine* engine) {
         IM_CHECK(script.Approved());
         app->RunAutoScript(kName, {}, /*processAll=*/true);
         IM_CHECK(log.WaitFor(ctx, "instruction budget exceeded", 60));
-        IM_CHECK(log.WaitFor(ctx, "ticket probe ran"));
-        for (int frame = 0; frame < 600 && log.Count("ticket probe ran") < tickets - 1; ++frame) {
-            ctx->Yield();
-        }
-        IM_CHECK_EQ(log.Count("ticket probe ran"), tickets - 1); // the job goes on after its limit
+        IM_CHECK(log.WaitFor(ctx, "tickets not processed: " + std::to_string(tickets - 1)));
+        IM_CHECK_EQ(log.Count("ticket probe ran"), 0);
         app->ConsumeScriptingWindowRequest();
     };
 }
@@ -263,14 +256,18 @@ void RegisterConsoleLimitCase(ImGuiTestEngine* engine) {
         std::string err;
         std::string summary;
         IM_CHECK(
-            app->ExecuteLuaConsoleSnippet("pcall(function() while true do end end) return 'went on'", err, summary));
-        IM_CHECK_STR_EQ(summary.c_str(), "went on");
+            !app->ExecuteLuaConsoleSnippet("pcall(function() while true do end end) return 'went on'", err, summary));
+        IM_CHECK(err.find("timeout exceeded") != std::string::npos);
+        AutomationLog& log = AutomationLog::Of(*app);
+        log.Clear();
         // The handler ends by itself, well past the limit of one run. This is the app's own xpcall.
-        IM_CHECK(app->ExecuteLuaConsoleSnippet("xpcall(function() while true do end end,\n"
-                                               "       function() for i = 1, 1000000 do end end)\n"
-                                               "return 'went on'",
-                                               err, summary));
-        IM_CHECK_STR_EQ(summary.c_str(), "went on");
+        IM_CHECK(!app->ExecuteLuaConsoleSnippet(
+            "xpcall(function() while true do end end,\n"
+            "       function() for i = 1, 1000000 do end log_info('handler went on') end)\n"
+            "return 'went on'",
+            err, summary));
+        IM_CHECK(err.find("timeout exceeded") != std::string::npos);
+        IM_CHECK_EQ(log.Count("handler went on"), 0);
         // The next run starts with a limit of its own.
         IM_CHECK(app->ExecuteLuaConsoleSnippet("return 'fresh'", err, summary));
         IM_CHECK_STR_EQ(summary.c_str(), "fresh");
@@ -309,7 +306,7 @@ void RegisterPrecompiledSetupCase(ImGuiTestEngine* engine) {
         const ScopedApprovedScript script(*app, kName, PrecompiledChunk("log_info('setup probe ran')"));
         IM_CHECK(script.Approved());
         app->RunLuaSetupScript(kName);
-        IM_CHECK_EQ(log.Count("setup probe ran"), 1);
+        IM_CHECK_EQ(log.Count(kBinaryRefused), 1);
 
         // Any registered tool replays the setup scripts on a fresh state.
         std::string err;
@@ -320,7 +317,8 @@ void RegisterPrecompiledSetupCase(ImGuiTestEngine* engine) {
             err, summary));
         app->ExecuteLuaMcpTool("__setup_probe_tool", "{}", err);
         app->ConsumeScriptingWindowRequest();
-        IM_CHECK_EQ(log.Count("setup probe ran"), 2);
+        IM_CHECK_EQ(log.Count(kBinaryRefused), 2);
+        IM_CHECK_EQ(log.Count("setup probe ran"), 0);
     };
 }
 
@@ -349,7 +347,9 @@ void RegisterReplayCase(ImGuiTestEngine* engine) {
 
         const std::string ret = app->ExecuteLuaMcpTool("__long_setup_tool", "{}", err);
         app->ConsumeScriptingWindowRequest();
-        IM_CHECK_STR_EQ(ret.c_str(), "late"); // the replay has no limit
+        // The replay is stopped by the same limit, so it never registers the tool.
+        IM_CHECK_STR_EQ(ret.c_str(), "");
+        IM_CHECK(err.find("not available") != std::string::npos);
     };
 }
 
