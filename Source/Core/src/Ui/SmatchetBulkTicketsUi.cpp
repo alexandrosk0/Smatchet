@@ -10,6 +10,7 @@
 #include "SmatchetLocalization.h"
 #include "SmatchetProjectPicker.h"
 #include "SmatchetUiSession.h"
+#include "Ui/GuardedFutureGet.h"
 #include "Ui/BulkImportAbandon.h"
 #include "Ui/BulkImportStatusPure.h"
 #include "Ui/SmatchetDialogScope.h"
@@ -240,7 +241,7 @@ void BulkImportReapCompletions(AppController& app, UiDrawSession& d) {
             continue;
         if (fut.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
             continue;
-        IssueCreateResult r = fut.get();
+        IssueCreateResult r = smatchet::ui::GetFutureOr(fut, smatchet::ui::CreateResultForFailedTask);
         if (r.Ok) {
             d.bulkImportStatus[i] = "ok " + r.IssueKey;
             if (!r.AttachmentFailures.empty()) {

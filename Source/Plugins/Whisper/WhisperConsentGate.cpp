@@ -175,9 +175,9 @@ DictationFailureCopy CopyFor(DictationFailure kind) {
 DictationFailure ClassifyTranscriptionError(const std::string& err) {
     static const char* const kService[] = {"empty response body", "malformed JSON response",
                                            "response is not a JSON object", "response JSON missing"};
-    static const char* const kLocalModel[] = {"local model load failed", "local backend not built",
-                                              "model not loaded",        "model path is empty",
-                                              "model file not found",    "whisper.cpp init returned null"};
+    static const char* const kLocalModel[] = {
+        "local model load failed", "local backend not built",        "model not loaded",      "model path is empty",
+        "model file not found",    "whisper.cpp init returned null", "local mode is selected"};
     static const char* const kNoSpeech[] = {"no audio captured", "audio buffer empty after trim",
                                             "WAV payload is empty", "audio buffer is empty", "empty PCM payload"};
     if (StartsWith(err, "consent required")) {

@@ -1850,6 +1850,10 @@ const TranslationEntry kEntries[] = {
      u8"Téléchargement échoué (%s) - « %s » a été ouvert dans votre navigateur à la place."},
     {"attachment.open.launch_failed", "Downloaded \"%s\" but couldn't open it: %s",
      u8"« %s » a été téléchargé mais n'a pas pu être ouvert : %s"},
+    {"attachment.open.revealed",
+     "\"%s\" is not a type Smatchet opens directly, so its folder is shown instead. Check the file before you run it.",
+     u8"« %s » n'est pas un type que Smatchet ouvre directement : son dossier est affiché à la place. "
+     u8"Vérifiez le fichier avant de l'exécuter."},
     {"attachment.open.downloading", "Downloading \"%s\"...", u8"Téléchargement de « %s »..."},
     {"bugreport.preview_stale",
      "The preview is out of date - description changes since it was built won't be sent. Edit the preview "

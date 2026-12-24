@@ -1024,11 +1024,25 @@ void SmatchetUI::drawAttachmentDetailsPane(AttachmentPreviewDrawCtx& ctx) {
         app.LaunchBackgroundTask([&app, openUrl, openFilename, openMime]() {
             std::string openError;
             bool fellBackToUrl = false;
-            const bool openedLocally =
-                app.OpenAttachmentInSystemViewer(openUrl, openFilename, openMime, &openError, &fellBackToUrl);
-            app.PostCompletionToMainThread([openUrl, openFilename, openError, openedLocally, fellBackToUrl]() {
+            bool revealedInFolder = false;
+            const bool openedLocally = app.OpenAttachmentInSystemViewer(openUrl, openFilename, openMime, &openError,
+                                                                        &fellBackToUrl, &revealedInFolder);
+            app.PostCompletionToMainThread([openUrl, openFilename, openError, openedLocally, fellBackToUrl,
+                                            revealedInFolder]() {
                 if (g_ui.attachmentOpenInFlightUrl == openUrl) {
                     g_ui.attachmentOpenInFlightUrl.clear();
+                }
+                if (revealedInFolder) {
+                    // Say why the file did not open: a silent folder window reads as a bug.
+                    SmatchetToastManager::Instance().Push(
+                        SmatchetLocalization::T("toast.attachment.open", "Open attachment"),
+                        SmatchetLocalization::Format(
+                            "attachment.open.revealed",
+                            "\"%s\" is not a type Smatchet opens directly, so its folder is shown instead. "
+                            "Check the file before you run it.",
+                            openFilename.c_str()),
+                        ToastType::Info);
+                    return;
                 }
                 if (openedLocally) {
                     return;

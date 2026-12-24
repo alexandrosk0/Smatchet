@@ -1531,6 +1531,16 @@ CreateLeftoverOutcome QueueLeftoversNoThrow(IOfflineQueueDeps& deps, const std::
     }
 }
 
+std::vector<std::string> StagedIdsOf(const IssueDraft& draft) {
+    std::vector<std::string> ids;
+    for (const StagedAttachment& file : draft.StagedAttachments) {
+        if (!file.StagedId.empty()) {
+            ids.push_back(file.StagedId);
+        }
+    }
+    return ids;
+}
+
 // A create with files waits while the active Jira site (or the account on it) is not the one it was queued for (the
 // pane has not synced with the new site yet). Asked again before each upload.
 bool IsOffSite(const std::string& backendKey) {
@@ -1552,6 +1562,7 @@ IssueCreateResult OfflineQueueService::RunLiveCreate(ITrackerIssueMutations& mut
                         "then create it again.";
         return refused;
     }
+    smatchet::staging::StagedCopyLeases::Lease lease = deps_.StagedLeases().Acquire(StagedIdsOf(draft));
     IssueDraft sending = draft;
     std::vector<std::shared_ptr<void>> holds; // each checked copy stays open until the uploads are over
     const bool uploads = mutations.SupportsAttachments();
@@ -1571,7 +1582,8 @@ IssueCreateResult OfflineQueueService::RunLiveCreate(ITrackerIssueMutations& mut
                                                         [&backendKey]() { return !IsOffSite(backendKey); });
     holds.clear();
     if (!result.Ok) {
-        return result; // the draft, or the row it is queued as, still owns its files
+        result.StagedLease = std::move(lease); // the draft, or the row it is queued as, still owns its files
+        return result;
     }
     if (!result.AttachmentLeftovers.empty()) {
         const CreateLeftoverOutcome leftovers = QueueLeftoversNoThrow(deps_, backendKey, result);
@@ -1581,6 +1593,7 @@ IssueCreateResult OfflineQueueService::RunLiveCreate(ITrackerIssueMutations& mut
                  result.IssueKey.c_str(), result.AttachmentLeftovers.size(), leftovers.Queued, leftovers.Rejected,
                  leftovers.NeedsReview, leftovers.Lost.size());
     }
+    lease.reset(); // the files the issue did not get have rows of their own now
     smatchet::sync::RemoveStagedCopiesNoLongerNamed(cache, deps_, result.UploadedStagedIds);
     return result;
 }

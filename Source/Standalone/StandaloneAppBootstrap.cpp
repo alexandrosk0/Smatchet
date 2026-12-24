@@ -20,6 +20,7 @@
 #include "Commands/CommandRegistry.h"
 #include "ConfigManager.h"
 #include "ITrackerBackendFactory.h"
+#include "LocalCommandLineSession.h"
 #include "LuaAutomationHost.h"
 #include "OfflineQueueService.h"
 #include "PluginHost.h"
@@ -634,6 +635,11 @@ bool Initialize(BootstrapContext& ctx, int argc, char** argv, HeadlessCliMode /*
     // Latch the ephemeral-spawn identity for the whole session (see
     // UiDrawSession::ephemeralSession). forceMcp is set exactly by `--ephemeral`.
     g_ui.ephemeralSession = forceMcp;
+    if (forceMcp) {
+        // Before the plugins start: the MCP server reads this to mark the commands it receives as the
+        // local command line's.
+        smatchet::session::MarkLaunchedByLocalCommandLine();
+    }
     if (InitAppAndPlugins(ctx, cfg, forceMcp, err)) {
         return true;
     }
