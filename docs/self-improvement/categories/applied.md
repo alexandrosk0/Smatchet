@@ -1678,6 +1678,32 @@ Pick the next PR from the groups above. Delete each bullet as its PR lands, and 
 Status: applied (flipped at archival)
 Last-reviewed: 2026-12-17
 
+# A spawned UI-test run that crashes after writing its result still passes
+
+- **Category**: test
+- **Priority**: P2
+- **Date**: 2026-12-23
+- **Observed on**: a filtered `ui_test.run --spawn` (`DialogContract`) on Linux, and the code review of the fix.
+- **Status**: applied
+
+## What happened
+
+Filtered bucket-E runs crashed on the frame after the last test, because destroying the test engine left the ImGui item hook on. The fix is `DestroyUiTestEngine` in `Source/Core/src/Commands/Scenarios/UiTestScenario.cpp`. In a build without MCP the run is in-process, so the drivers saw the missing result and failed. Two gaps remain, the first read from the source only, the second reproduced in a small harness but not in the app:
+
+1. **The `--spawn` parent does not look at the child again once the result file exists.** `AwaitSpawnResultFile` returns `kExitOk` and the caller sends `app.quit` and returns `kExitOk` (`Source/Standalone/CliDispatch.cpp`). A child that dies in between is reported as a pass.
+2. **Cancelling in the middle of a test can assert before the teardown.** `UiTestScenario::OnCancel` calls `ImGuiTestEngine_GetResult`, which asserts while a test is running. In a build with asserts on, the timeout path then loses the partial results it exists to print.
+
+## Concrete next action
+
+- After `app.quit`, wait a bounded time for the child and report a crash exit code as a failure, with a test that makes the child exit non-zero after its result is written.
+- In `OnCancel`, stop the engine (or count the finished tests from the test list) before reading the result, with a run cancelled mid-test.
+
+## Resolution
+
+Applied 2026-12-23. After `app.quit` the `--spawn` parent waits up to 10 s for the app to exit and only then prints the result. An app that exits with a non-zero code fails the command: exit code 4 and a `child-died` error with the exit code and log tail, and no result on stdout (`Source/Standalone/CliSpawnExit.cpp`). An app still shutting down after 10 s is named on stderr and the run passes. `OnCancel` counts the finished tests from the test list and names the test it stopped, and destroying the engine now tells a test in progress to give up. Tests: `tests/Core/CliSpawnExit.test.cpp`, `scripts/dev/test-spawn-outcome.sh` for both cases on the real app, and a `child-died` stub in `tests/bats/ui_test_driver_lib.bats` that every driver must fail on.
+
+Status: applied (2026-12-23; was: open)
+
 - 2026-11-16 · input-ux-w2-text-field · [debt] · P2 — Dictation cannot target a std::string field, so composers stay on fixed buffers
 
 Details:

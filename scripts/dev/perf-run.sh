@@ -143,12 +143,9 @@ rm -f "$ABS_OUT"
 # --spawn mode the child's own stdout/stderr go to its log file, so the parent's
 # stdout is exactly the one envelope line.
 #
-# The envelope is authoritative over the exit code: on the CI runner the
-# post-scenario app.quit handshake can flake non-zero AFTER the scenario
-# completed and emitted its ok:true envelope (observed on the perf-gate-revival
-# step-3 run: scenarios printed ok:true JSON, then set -e killed this script on
-# the CLI's exit code and the workflow counted them as run_failures). Tolerate
-# rc!=0 iff the envelope carries a usable data block.
+# The envelope is authoritative over the exit code: a run counts when stdout holds a
+# usable data block. The CLI prints the envelope only once the app has shut down
+# without crashing, so a crash after the scenario (`child-died` on stderr) fails here.
 #
 # stdout goes to a FILE, not a `$(...)` pipe: the --spawn child inherits the CLI's stdout handle,
 # and one that outlives the CLI would hold the pipe open and wedge this script (infra
@@ -180,7 +177,7 @@ with open(sys.argv[1], 'w', encoding='utf-8') as f:
     exit 1
 fi
 if [[ "$rc" -ne 0 ]]; then
-    echo "[perf-run] WARN: scenario.run exited rc=$rc but the result envelope is valid (quit-handshake flake) — continuing." >&2
+    echo "[perf-run] WARN: scenario.run exited rc=$rc but the result envelope is valid — continuing." >&2
 fi
 # Guard against a torn/empty write: the file must parse as JSON with rows.
 # Mirrors extract_rows() in perf-compare.py: when `data` exists and carries

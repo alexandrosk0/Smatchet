@@ -71,7 +71,7 @@ log_settings() { { tr -d '\r' <"$UI_TEST_HOME/imgui.ini" | sed -n '/^\[Window\]\
 
 launch quit "${FILTER}Quit" "$TEST_PORT" 1 0
 
-# The CLI returns once it has asked the app to quit; the app writes the file as it goes down.
+# The app writes the file as it goes down. The CLI waits for that, but only for 10 s.
 for _ in $(seq 1 "$((INI_WAIT_SECS * 2))"); do
     if log_settings | grep -q "^$CENTRAL_NODE"; then break; fi
     sleep 0.5

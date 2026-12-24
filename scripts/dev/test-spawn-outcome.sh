@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# test-spawn-outcome.sh — how a `cmd ... --spawn` run ends, asked of the real app.
+#
+#   clean:  a run whose app shuts down normally exits 0 and prints its result.
+#   crash:  a run whose app exits with code 77 after its result was written is
+#           reported as `child-died` with that code, and prints no ok:true result.
+#   cancel: `scenario.cancel` in the middle of a UI test leaves the app running, and
+#           the app prints the partial result with the name of the test it stopped.
+#   attach: `--spawn` says so when it uses that running app instead of launching one.
+#   token:  the run works on a platform profile with a saved MCP token, which the CLI does not read.
+#   late:   an app that is not ready in time is stopped, not left running.
+#
+# The two UI-test cases are SpawnOutcome/* in tests/ui/spawn_warmup_deterministic_gate.test.cpp;
+# they skip unless SMATCHET_UITEST_SPAWN_OUTCOME names them, as it does here.
+#
+# Exit codes: 0 — all of them hold; 1 — one does not; 2 — binary missing.
+# Env: SMATCHET_EXE, SMATCHET_TEST_PORT (five ports from here), UI_TEST_TIMEOUT (per command, default 120 s).
+
+set -euo pipefail
+
+# shellcheck source=scripts/dev/lib/ui-test-driver.sh
+. "$(dirname "$0")/lib/ui-test-driver.sh"
+
+EXE="${SMATCHET_EXE:-build/ninja-ui-test-msvc/Smatchet.exe}"
+PORT="${SMATCHET_TEST_PORT:-58881}"
+RUN_TIMEOUT="${UI_TEST_TIMEOUT:-120}"
+checks_ok=0
+checks_bad=0
+APP_PID=""
+
+if [ ! -f "$EXE" ]; then
+    echo "FAIL: $EXE not found. Build with: cmake --build --preset ninja-ui-test-msvc --target SmatchetStandalone" >&2
+    exit 2
+fi
+ui_test_require_fresh_exe "$EXE" || exit 2
+ui_test_isolate_home --seed --shadow-platform-dirs
+
+# The app this script starts itself: ends with the script, whatever happens.
+stop_app() {
+    [ -n "$APP_PID" ] || return 0
+    kill "$APP_PID" 2>/dev/null || true
+    wait "$APP_PID" 2>/dev/null || true
+    APP_PID=""
+}
+finish() {
+    local rc=$?
+    stop_app
+    # A pinned profile is the caller's and stays.
+    [ -n "${SMATCHET_UI_TEST_HOME:-}" ] || rm -rf "$UI_TEST_HOME" 2>/dev/null || true
+    exit "$rc"
+}
+trap finish EXIT
+
+check() { # <name> <0 or 1: did it hold>
+    if [ "$2" -eq 0 ]; then
+        echo "PASS: $1"
+        checks_ok=$((checks_ok + 1))
+    else
+        echo "FAIL: $1" >&2
+        tail -n 20 <<<"$UI_TEST_OUTPUT" >&2
+        checks_bad=$((checks_bad + 1))
+    fi
+}
+says() { grep -qE -- "$1" <<<"$UI_TEST_OUTPUT"; }
+
+echo "[test-spawn-outcome] clean ..."
+ui_test_capture "$RUN_TIMEOUT" "$EXE" cmd ui_test.run --name=Teardown_TurnsItemHookOff --spawn --yes --mcp-port="$PORT"
+ok=1
+if [ "$UI_TEST_RC" -eq 0 ] && says '"ok":true' && says '"passed":1'; then ok=0; fi
+check "a clean run exits 0 with its result (exit $UI_TEST_RC)" "$ok"
+
+echo "[test-spawn-outcome] crash after the result ..."
+SMATCHET_UITEST_SPAWN_OUTCOME=crash-at-exit ui_test_capture "$RUN_TIMEOUT" \
+    "$EXE" cmd ui_test.run --name=CrashAtExit --spawn --yes --mcp-port="$((PORT + 1))"
+ok=1
+if [ "$UI_TEST_RC" -eq 4 ] && says '"code":"child-died"' && says '"childExitCode":77' && ! says '"ok":true'; then ok=0; fi
+check "a crash after the result fails the run (exit $UI_TEST_RC)" "$ok"
+
+echo "[test-spawn-outcome] cancel in the middle of a test ..."
+app_log="$UI_TEST_HOME/app.out"
+port="$((PORT + 2))"
+# This app is not a --spawn child, so no per-spawn token is handed to it.
+SMATCHET_MCP_REQUIRE_TOKEN_ON_LOOPBACK=false SMATCHET_UITEST_SPAWN_OUTCOME=cancel "$EXE" --ephemeral --mcp-port "$port" >"$app_log" 2>&1 </dev/null &
+APP_PID=$!
+ask() { ui_test_capture "$RUN_TIMEOUT" "$EXE" cmd "$@" --yes --mcp-port="$port"; }
+for _ in $(seq 1 60); do
+    ask app.version
+    if says '"ok":true'; then break; fi
+    sleep 0.5
+done
+ask ui_test.run --name=RunsUntilCancelled
+sleep 3 # long enough for the test to be running, not only queued
+ask scenario.cancel
+ok=1
+if says '"wasCancelled":true'; then ok=0; fi
+check "the run was still going when it was cancelled" "$ok"
+ask app.version
+ok=1
+if says '"ok":true' && kill -0 "$APP_PID" 2>/dev/null; then ok=0; fi
+check "the app survives the cancel" "$ok"
+UI_TEST_OUTPUT="$(cat "$app_log")"
+ok=1
+if says 'CANCELLED' && says 'SpawnOutcome/RunsUntilCancelled'; then ok=0; fi
+check "the partial result names the test it stopped" "$ok"
+ask app.version --spawn
+ok=1
+if says '"ok":true' && says 'using it instead of launching one'; then ok=0; fi
+check "--spawn says that it used the running app" "$ok"
+stop_app
+
+echo "[test-spawn-outcome] saved token in the platform profile ..."
+# --shadow-platform-dirs put the platform's profile under $UI_TEST_HOME too, in Smatchet/.
+mkdir -p "$UI_TEST_HOME/Smatchet"
+printf '%s\n' '{"whisper_setup_completed": true, "mcp_auth_token": "spawn-outcome-saved-token", "mcp_require_token_on_loopback": true}' \
+    >"$UI_TEST_HOME/Smatchet/smatchet_config.json"
+ui_test_capture "$RUN_TIMEOUT" env -u SMATCHET_USER_DATA -u SMATCHET_MCP_REQUIRE_TOKEN_ON_LOOPBACK \
+    "$EXE" cmd app.version --spawn --yes --mcp-port="$((PORT + 3))"
+ok=1
+if [ "$UI_TEST_RC" -eq 0 ] && says '"ok":true'; then ok=0; fi
+check "--spawn works with a saved token (exit $UI_TEST_RC)" "$ok"
+
+echo "[test-spawn-outcome] an app that is not ready in time ..."
+SMATCHET_MCP_REQUIRE_TOKEN_ON_LOOPBACK=false SMATCHET_SPAWN_READY_MS=1 ui_test_capture "$RUN_TIMEOUT" \
+    "$EXE" cmd app.version --spawn --yes --mcp-port="$((PORT + 4))"
+port="$(sed -n 's/.*launching ephemeral instance on port \([0-9]*\).*/\1/p' <<<"$UI_TEST_OUTPUT")"
+ok=1
+if [ "$UI_TEST_RC" -eq 8 ] && [ -n "$port" ]; then ok=0; fi
+check "it is reported as a timeout (exit $UI_TEST_RC)" "$ok"
+if [ -n "$port" ]; then
+    ok=0
+    for _ in $(seq 1 16); do # well past the time the app needs to start answering
+        ask app.version
+        # It would refuse this call, which has no per-spawn token: any answer but "not connected" is a live app.
+        if [ "$UI_TEST_RC" -ne 6 ]; then ok=1 && break; fi
+        sleep 0.5
+    done
+    check "the app that was given up on is gone" "$ok"
+fi
+
+PASSED="$checks_ok"
+FAILED="$checks_bad"
+echo "Passed: $PASSED  Failed: $FAILED"
+ui_test_require_counts "$PASSED" "$FAILED" || exit 1
+[ "$FAILED" -eq 0 ]

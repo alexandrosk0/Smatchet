@@ -86,8 +86,9 @@
 #       with the reason and the output tail on stderr. 2 is a FAIL: reporting it as
 #       "feature off" exits 0 on a machine where the scenario can never run.
 #   ui_test_reap_lingering [grace-secs]
-#       Windows CI only (a no-op without tasklist/taskkill). The --spawn CLI posts
-#       app.quit and returns without waiting for its child, so give a healthy child
+#       Windows CI only (a no-op without tasklist/taskkill). The --spawn CLI waits
+#       10 s for its child to exit, but not when it was killed at its own time limit
+#       or the command failed, so give a healthy child
 #       <grace-secs> (default 10) to finish tearing down; any Smatchet.exe still
 #       running after that is force-killed with its tree and a ::warning:: names it.
 #   ui_test_timed_out
