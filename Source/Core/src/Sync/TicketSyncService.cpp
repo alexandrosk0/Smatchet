@@ -1212,6 +1212,7 @@ bool TicketSyncService::SwapBackendIfTrackerChanged(const TrackerConfig& cfgCopy
         // synchronised with the grid.
         deps_.SetPendingLuaWindowBump(true);
         LOG_INFO("TicketSyncService: Cleared in-memory ActiveTickets on backend change.");
+        deps_.OnRosterClearedByBackendSwap(); // the new site's saved rows come back in, off this thread
     }
     return true;
 }

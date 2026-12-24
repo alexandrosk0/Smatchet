@@ -2101,6 +2101,12 @@ class AppController : public IAppThreading,
     void applyPaneSyncKickOnMainThread_(const std::string& paneId, TrackerConfig cfgCopy, const ViewsStore& views,
                                         const std::string& viewId, const PaneKickCapture& captured,
                                         std::vector<CachedTicket> seedTickets);
+    /// After a sync's backend swap emptied `ctx`'s roster: reads the rows saved for the pane under its new key on a
+    /// worker and publishes them if the roster is still empty, the pane still has that backend, and no session has
+    /// answered meanwhile. Does nothing while a pane sync kick is applying, which seeds the roster itself. UI thread.
+    void seedRosterAfterBackendSwap_(GridLiveContext& ctx);
+    /// The pane whose sync kick is being applied and brings its own cache seed; empty outside that call. UI thread.
+    std::string paneKickSeeding_;
     /// Populate a pane context's OWN fieldCatalog after its first sync created the backend
     /// (per-pane-catalog-value-read-routing). Cross-backend panes start with an empty catalog
     /// (the same-backend seed in EnsurePaneContextLive doesn't apply), so their grid renders

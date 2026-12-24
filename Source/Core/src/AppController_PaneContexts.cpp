@@ -271,6 +271,25 @@ bool PublishKickSeedIfRosterEmpty(GridLiveContext& ctx, std::vector<CachedTicket
     return true;
 }
 
+/// True when a session of the pane finished cleanly after `sessionBefore` (the last finished one at the time): its
+/// answer, an empty one included, is newer than rows read from the cache meanwhile. UI thread.
+bool SessionAnsweredSince(const GridLiveContext& ctx, std::uint64_t sessionBefore) {
+    if (!ctx.ticketSync_) {
+        return false;
+    }
+    const smatchet::sync::SyncSessionStats last = ctx.ticketSync_->LastSessionStats();
+    return last.Valid && !last.Cancelled && last.Error.empty() && last.RequestId > sessionBefore;
+}
+
+/// Names the pane whose kick is applying for the length of a scope.
+struct ScopedPaneKickSeeding {
+    std::string& Slot;
+    ScopedPaneKickSeeding(std::string& slot, const std::string& paneId) : Slot(slot) { Slot = paneId; }
+    ~ScopedPaneKickSeeding() { Slot.clear(); }
+    ScopedPaneKickSeeding(const ScopedPaneKickSeeding&) = delete;
+    ScopedPaneKickSeeding& operator=(const ScopedPaneKickSeeding&) = delete;
+};
+
 /// A sync kick dropped because the pane's backend generation moved while it was prepared: re-arms the one-shot
 /// latch, and keeps the kick's cache seed when the move was made by a sync of the SAME site that has not answered.
 ///
@@ -293,11 +312,8 @@ bool RearmDiscardedKick(GridLiveContext& ctx, const TrackerConfig& kickCfg, std:
     if (seedKey.empty() || ctx.CacheBackendKeyCopy() != seedKey) {
         return false;
     }
-    if (ctx.ticketSync_) {
-        const smatchet::sync::SyncSessionStats last = ctx.ticketSync_->LastSessionStats();
-        if (last.Valid && !last.Cancelled && last.Error.empty() && last.RequestId > sessionAtKick) {
-            return false;
-        }
+    if (SessionAnsweredSince(ctx, sessionAtKick)) {
+        return false;
     }
     return PublishKickSeedIfRosterEmpty(ctx, std::move(seedTickets));
 }
@@ -539,7 +555,10 @@ void AppController::applyPaneSyncKickOnMainThread_(const std::string& paneId, Tr
     // Kick the live fetch FIRST: for a fresh context SyncPaneWithBackend →
     // SwapBackendIfTrackerChanged creates the backend (backendSwapped) and CLEARS
     // ActiveTickets. Seeding before this would be wiped — so seed AFTER the swap.
-    SyncPaneWithBackend(paneId, &cfgCopy, &views);
+    {
+        const ScopedPaneKickSeeding seeding(paneKickSeeding_, paneId); // the swap's own seed would read the same rows
+        SyncPaneWithBackend(paneId, &cfgCopy, &views);
+    }
     // Seed the just-cleared ActiveTickets with the durable cache rows so the grid shows
     // the last snapshot immediately; the streaming fetch then UPSERTS by id (no double
     // count — DrainPendingStreamingBatches updates-or-pushes per id) and the empty-fetch
@@ -567,6 +586,55 @@ void AppController::applyPaneSyncKickOnMainThread_(const std::string& paneId, Tr
     // this thread, so the kick's capturedGeneration is already stale here, and an apply checked
     // against it was dropped every time (the pane then rendered every cell read-only).
     kickPaneCatalogFetch_(paneId, cfgCopy, kickOwnView ? kickOwnView->Jql : std::string());
+}
+
+void AppController::seedRosterAfterBackendSwap_(GridLiveContext& ctx) {
+    if (!paneKickSeeding_.empty() && paneKickSeeding_ == ctx.PaneId) {
+        return;
+    }
+    const std::string cacheKey = ctx.CacheBackendKeyCopy();
+    if (cacheKey.empty() || !std::atomic_load(&Cache)) {
+        return;
+    }
+    const std::uint64_t generation = ctx.backendGeneration_.load();
+    const std::uint64_t lastSession = ctx.ticketSync_ ? ctx.ticketSync_->LastSessionStats().RequestId : 0;
+    // A context is never freed while the app runs (retired ones become husks), so the pointer stays valid; a husk's
+    // generation has moved, which drops the rows below.
+    GridLiveContext* const pane = &ctx;
+    const std::string paneId = ctx.PaneId;
+    const auto readRows = [this, pane, paneId, cacheKey, generation, lastSession]() {
+        /* PILLAR2_WORKER_ONLY */ // est-latency: 5ms - the pane's cached rows, off the UI thread
+        const std::shared_ptr<LocalCacheManager> cache = std::atomic_load(&Cache); // a recreate may withdraw it
+        if (!cache) {
+            return;
+        }
+        std::vector<CachedTicket> rows;
+        try {
+            EnsurePaneOwnedIdsRestored_(); // the saved owned id sets first: they scope the read to this pane
+            rows = ReadPaneRosterFromCache_(*cache, cacheKey, paneId, std::string()).Rows;
+        } catch (const std::exception& ex) {
+            LOG_WARN("AppController: the saved rows of pane '%s' could not be read after a site switch: %s",
+                     paneId.c_str(), ex.what());
+            return;
+        }
+        if (rows.empty()) {
+            return;
+        }
+        mainThreadDispatcher.PostToMainThread([this, pane, generation, lastSession, rows = std::move(rows)]() mutable {
+            if (pane->backendGeneration_.load() != generation || SessionAnsweredSince(*pane, lastSession)) {
+                return; // another swap or a retirement, or the tracker answered first
+            }
+            if (PublishKickSeedIfRosterEmpty(*pane, std::move(rows))) {
+                NotifyLuaTicketDataChanged();
+            }
+        });
+    };
+    try {
+        LaunchBackgroundTask(readRows);
+    } catch (const std::exception& ex) {
+        // The seed is optional; the sync this swap belongs to must still start.
+        LOG_WARN("AppController: the saved rows of pane '%s' are not shown: %s", paneId.c_str(), ex.what());
+    }
 }
 
 GridLiveContext& AppController::paneContextOrFocused_(const std::string& paneId) {

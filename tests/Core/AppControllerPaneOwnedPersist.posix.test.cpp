@@ -19,6 +19,7 @@
 #include "Persistence/ISyncCache.h"
 #include "Persistence/LocalCacheStatusPure.h"
 #include "Sync/PaneOwnedIdsPayloadPure.h"
+#include "Sync/TicketSyncService.h"
 #include "Ui/SmatchetGridPaneWindows.h"
 #include "Ui/SmatchetUiSession.h"
 
@@ -1151,4 +1152,53 @@ TEST_CASE("Jira site switch: a kick whose sync waits behind the old site's sessi
     const bool siteBRowShown =
         rows && std::any_of(rows->begin(), rows->end(), [](const CachedTicket& t) { return t.id == "B-1"; });
     CHECK_FALSE(siteBRowShown); // never site B's rows under site A's backend
+}
+
+TEST_CASE("Jira site switch (#3311): offline, the focused pane shows the new site's saved rows") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    smatchet_tests::ScopedFakeNetworkReset network;
+    TempDb db;
+    TrackerConfig siteA = ConfigManager::Load();
+    siteA.TrackerType = "Jira";
+    siteA.Domain = "https://site-a.example.atlassian.net";
+    TrackerConfig siteB = siteA;
+    siteB.Domain = "https://site-b.example.atlassian.net";
+    const std::string keyA = smatchet::cache_keys::TrackerCacheBackendKey(siteA);
+    const std::string keyB = smatchet::cache_keys::TrackerCacheBackendKey(siteB);
+    REQUIRE(keyA != keyB);
+    {
+        LocalCacheManager seed(db.Path);
+        seed.SaveTickets(keyA, {Row("A-1")});
+        seed.SaveTickets(keyB, {Row("B-1"), Row("B-2")});
+    }
+    Ids expected;
+    SUBCASE("the pane synced there before: only the rows it held") {
+        SeedSavedSet(db.Path, keyB, "pane-9", {"B-1"});
+        expected = {"B-1"};
+    }
+    SUBCASE("the pane never synced there: every saved row of the site, the cold-start seed") {
+        expected = {"B-1", "B-2"};
+    }
+    AppController app;
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    app.SetBackendFactory(std::unique_ptr<ITrackerBackendFactory>(new OfflineAwareBackendFactory()));
+    smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
+    app.SetFocusedPane("pane-9");
+    GridLiveContext* const pane = app.EnsurePaneContextLive("pane-9", "Jira");
+    REQUIRE(pane != nullptr);
+    const ViewsStore views;
+    const auto pumpUntilRows = [&app, pane](const Ids& ids) {
+        return PumpUntil(app, [&]() {
+            app.TickAllContexts();
+            return PaneRowIds(app, "pane-9") == ids && !pane->ticketSync_->IsActive();
+        });
+    };
+    app.SyncWithBackend(&siteA, &views);
+    REQUIRE(pumpUntilRows({"A-1"}));
+
+    app.SyncWithBackend(&siteB, &views); // the switch: what the grid held belongs to site A
+    CHECK(pumpUntilRows(expected));
+
+    app.SyncWithBackend(&siteA, &views); // and back
+    CHECK(pumpUntilRows({"A-1"}));
 }

@@ -127,6 +127,10 @@ class ITicketSyncDeps {
     /// parents and children the hierarchy walk added). The change monitor uses it to tell a row that left the
     /// view from one the walk owns. UI thread, once per completed session. Defaulted no-op for the test fakes.
     virtual void PublishViewListedIds(const std::vector<std::string>& /*ids*/) {}
+    /// A backend swap has just emptied the roster and stamped the new site's key: show that site's saved rows while the
+    /// first fetch runs, since offline that fetch brings none (Pillar 6). UI thread, no lock held, before the session
+    /// starts; an implementation reads the cache on a worker. Defaulted no-op for the test fakes.
+    virtual void OnRosterClearedByBackendSwap() {}
     /// A complete, non-empty reload of this pane finished: the history of issues that left a view diffs its listing
     /// against the view's saved one. UI thread, once per such session, after PublishViewListedIds. Defaulted no-op for
     /// the test fakes.

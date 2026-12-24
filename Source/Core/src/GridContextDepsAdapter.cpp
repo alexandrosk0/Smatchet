@@ -342,6 +342,8 @@ void GridContextDepsAdapter::NotifySyncStatus(const std::string& title, const st
     SmatchetToastManager::Instance().Push(title, message, type, durationMs);
 }
 
+void GridContextDepsAdapter::OnRosterClearedByBackendSwap() { app_.seedRosterAfterBackendSwap_(ctx()); }
+
 void GridContextDepsAdapter::OnStreamingSyncSessionFinished(bool fetchOk) {
     if (fetchOk) {
         // A finished reload may have changed the view's size and the tracker's answers: the change monitor tries the
