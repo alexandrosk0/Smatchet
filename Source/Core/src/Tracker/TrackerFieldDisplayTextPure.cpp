@@ -29,6 +29,8 @@ bool IsLabelsField(const TrackerField& field) {
     return field.Id == "labels" || field.Family == TrackerFieldFamily::Labels;
 }
 
+bool IsComponentField(const TrackerField& field) { return field.Type == "component" || field.ItemsType == "component"; }
+
 bool IsMultiValue(const TrackerField& field) {
     return field.IsArray || IsLabelsField(field) || field.Family == TrackerFieldFamily::SelectMulti ||
            field.Family == TrackerFieldFamily::StructuredMulti || field.Family == TrackerFieldFamily::UserMulti;
@@ -66,7 +68,7 @@ bool CanSendUnmapped(const TrackerField& field, const std::string& text, ChoiceR
     if (field.IsUserType || (ref == ChoiceRef::IdOnly && TakesRecord(field))) {
         return jql_user_display::LooksLikeAccountId(text);
     }
-    if (field.Type == "component" || field.ItemsType == "component") {
+    if (IsComponentField(field)) {
         return true; // sent by name; the loaded list may belong to another project
     }
     if (field.Family == TrackerFieldFamily::Status) {
@@ -146,6 +148,9 @@ class ValueSplitter {
         }
         if (!allowUnmapped || pieces != 1 || !CanSendUnmapped(field_, piece, ref_)) {
             return false;
+        }
+        if (IsComponentField(field_) && starts_.size() > 1) {
+            return false; // a component name may hold a comma, so this piece may be part of one
         }
         out = piece;
         return true;

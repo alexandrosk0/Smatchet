@@ -78,9 +78,13 @@ TEST_CASE("ValuesFromText: a comma inside an option name does not split it") {
 }
 
 TEST_CASE("ValuesFromText: values the loaded options do not name") {
-    SUBCASE("components are sent by name") {
-        const TrackerField f = ArrayField(TrackerFieldFamily::SelectMulti, "component", {Option("7", "Core")});
-        CHECK(Ok(f, "Core, Docs") == Values{"7", "Docs"});
+    SUBCASE("a component is sent by name, unless a comma leaves open where the name ends") {
+        TrackerField f = ArrayField(TrackerFieldFamily::SelectMulti, "component", {Option("7", "Core")});
+        CHECK(Ok(f, "Docs") == Values{"Docs"});
+        CHECK(Refused(f, "R&D, Platform")); // one component or two
+        CHECK(Refused(f, "Core, Docs"));
+        f.AllowedValueOptions.push_back(Option("8", "R&D, Platform"));
+        CHECK(Ok(f, "Core, R&D, Platform") == Values{"7", "8"});
     }
     SUBCASE("users need an account id") {
         const TrackerField f = ArrayField(TrackerFieldFamily::UserMulti, "user");

@@ -1753,8 +1753,23 @@ TEST_CASE("OfflineQueueServiceRuntime: a resolution never takes an id from anoth
         REQUIRE(id > 0);
         deps.CacheBackendKeyImpl = "Jira@other.example.com";
         CHECK_FALSE(svc.ResolveFieldEditConflict(id, "Sprint 43", std::string(), "scalar"));
+        CHECK_FALSE(svc.ResolveFieldEditConflict(id, "7", std::string(), "scalar")); // may be a sprint's name there
         REQUIRE(svc.GetPendingFieldEdits().size() == 1u);
         CHECK(nlohmann::json::parse(svc.GetPendingFieldEdits().front().FieldsPayloadJson) == queued);
+    }
+    SUBCASE("an estimate needs nothing from the site") {
+        StructuredFieldDeps deps;
+        OfflineQueueService svc(deps);
+        std::string err;
+        const nlohmann::json queued = {{"timetracking", {{"originalEstimate", "1d"}}}};
+        const auto id =
+            svc.QueueFieldEditOffline("PROJ-67", "timeoriginalestimate", queued.dump(), err, std::string(), "2d", true);
+        REQUIRE(id > 0);
+        deps.CacheBackendKeyImpl = "Jira@other.example.com";
+        CHECK(svc.ResolveFieldEditConflict(id, "3d", std::string(), "scalar"));
+        REQUIRE(svc.GetPendingFieldEdits().size() == 1u);
+        CHECK(nlohmann::json::parse(svc.GetPendingFieldEdits().front().FieldsPayloadJson) ==
+              nlohmann::json{{"timetracking", {{"originalEstimate", "3d"}}}});
     }
 }
 

@@ -880,6 +880,14 @@ bool OfflineQueueService::ResolveFieldEditConflict(std::int64_t id, const std::s
                         payloadKey = altKey;
                 }
                 const RowFieldSchema schema = isRichText ? RowFieldSchema() : FieldSchemaForRow(row);
+                std::string queuedSprintId;
+                if (schema.OtherSite && TrackerFieldPayloadPure::TryParseSprintAddPayload(newPayload, queuedSprintId)) {
+                    // Digits are an id or a sprint's name; only that site's sprints tell which. An estimate needs none.
+                    LOG_WARN("OfflineQueueService::ResolveFieldEditConflict id=%lld field=%s — the active view is on "
+                             "another tracker site than the edit; the edit stays suspended",
+                             static_cast<long long>(id), row.FieldId.c_str());
+                    return false;
+                }
                 nlohmann::json specialPayload;
                 const TrackerFieldPayloadPure::SpecialPayloadRebuild special =
                     isRichText ? TrackerFieldPayloadPure::SpecialPayloadRebuild::NotSpecial
