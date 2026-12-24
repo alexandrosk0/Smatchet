@@ -10,6 +10,8 @@
 
 #include "AppController.h"
 #include "CachedTicketTypes.h"
+#include "Config/ConfigManager.h"
+#include "EnvUtil.h"
 
 #include "imgui.h"
 #include "imgui_te_context.h"
@@ -46,7 +48,6 @@ class ScopedProbeScript {
         std::error_code ec;
         createdDir_ = ghc::filesystem::create_directory(path_.parent_path(), ec);
         std::ofstream out(path_.string(), std::ios::binary | std::ios::trunc);
-        // Different bytes on every run: a probe left by a killed run must not lend this one its approval.
         out << "-- " << std::chrono::system_clock::now().time_since_epoch().count() << "\n"
             << "function render_ui_test_probe() return true end\n";
         written_ = out.good();
@@ -68,12 +69,19 @@ class ScopedProbeScript {
     bool written_ = false;
 };
 
-const char* const kProbeScript = "smatchet_ui_test_probe.lua";
+// The name of the probe script. It is new for every run, so a probe never replaces or deletes a file it did
+// not create, and one left by a killed run cannot lend this run its approval.
+const std::string& ProbeScriptName() {
+    static const std::string name = "smatchet_ui_test_probe_" +
+                                    std::to_string(std::chrono::system_clock::now().time_since_epoch().count()) +
+                                    ".lua";
+    return name;
+}
 
 // Binds the probe's function with the probe as the extra script; returns the error text.
 std::string RegisterProbe(AppController& app, bool& outBound) {
     std::string err;
-    const std::vector<std::string> extraScripts = {kProbeScript};
+    const std::vector<std::string> extraScripts = {ProbeScriptName()};
     outBound = app.ScenarioRegisterLuaCachedProvider(kField, "render_ui_test_probe", extraScripts, err);
     app.ScenarioUnregisterLuaCachedProvider(kField);
     app.ConsumeScriptingWindowRequest(); // a consent refusal asks for the Scripting window; later tests must not get it
@@ -119,17 +127,23 @@ void RegisterMissingNameCase(ImGuiTestEngine* engine) {
 
 void RegisterConsentCase(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "ScenarioLuaProvider", "UnapprovedScriptIsRefused");
-    t->TestFunc = [](ImGuiTestContext*) {
+    t->TestFunc = [](ImGuiTestContext* ctx) {
         AppController* app = SmatchetActiveUiTestAppController();
         IM_CHECK(app != nullptr);
 
-        const ScopedProbeScript probe(ghc::filesystem::u8path(app->ResolveLuaScriptPath(kProbeScript)));
+        const ScopedProbeScript probe(ghc::filesystem::u8path(app->ResolveLuaScriptPath(ProbeScriptName())));
         IM_CHECK(probe.Written());
+        // The settings themselves, not the product's verdict: a gate that wrongly approves must fail this case.
+        if (!ConfigManager::Load().LuaScriptConsentEnforced ||
+            !smatchet::env::ReadVar("SMATCHET_LUA_CONSENT").empty()) {
+            ctx->LogWarning("SKIP: script approval is turned off in the config, or SMATCHET_LUA_CONSENT is set");
+            return;
+        }
         bool bound = true;
         const std::string err = RegisterProbe(*app, bound);
         IM_CHECK(!bound);
         IM_CHECK(err.find("is not approved") != std::string::npos);
-        IM_CHECK(err.find(kProbeScript) != std::string::npos);
+        IM_CHECK(err.find(ProbeScriptName()) != std::string::npos);
     };
 }
 
@@ -139,10 +153,10 @@ void RegisterWorkingDirectoryCase(ImGuiTestEngine* engine) {
         AppController* app = SmatchetActiveUiTestAppController();
         IM_CHECK(app != nullptr);
 
-        const ScopedProbeScript probe(ghc::filesystem::path("Scripts") / kProbeScript);
+        const ScopedProbeScript probe(ghc::filesystem::path("Scripts") / ProbeScriptName());
         IM_CHECK(probe.Written());
         std::error_code ec;
-        if (ghc::filesystem::exists(ghc::filesystem::u8path(app->ResolveLuaScriptPath(kProbeScript)), ec)) {
+        if (ghc::filesystem::exists(ghc::filesystem::u8path(app->ResolveLuaScriptPath(ProbeScriptName())), ec)) {
             ctx->LogWarning("SKIP: the working directory's Scripts folder is the configured scripts root");
             return;
         }
@@ -151,7 +165,7 @@ void RegisterWorkingDirectoryCase(ImGuiTestEngine* engine) {
         IM_CHECK(!bound);
         // Only the configured scripts root is searched: the probe is not even looked at.
         IM_CHECK(err.find("not found or not callable") != std::string::npos);
-        IM_CHECK(err.find(kProbeScript) == std::string::npos);
+        IM_CHECK(err.find(ProbeScriptName()) == std::string::npos);
     };
 }
 

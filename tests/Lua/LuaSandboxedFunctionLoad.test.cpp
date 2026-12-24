@@ -64,6 +64,40 @@ TEST_CASE("LoadSandboxedFunction does not return a function inherited from the g
     CHECK(err.find("does not define") != std::string::npos);
 }
 
+TEST_CASE("LoadSandboxedFunction keeps writes through _G in the sandbox") {
+    LuaHostFixture fx;
+    sol::state& lua = fx.state();
+    sol::environment sandbox = MakeSandbox(lua);
+    std::string err;
+    const sol::protected_function fn = LoadSandboxedFunction(
+        lua, sandbox, "_G.leaked = 1\nfunction _G.render_a() return 7 end", "a.lua", "render_a", err);
+    REQUIRE(fn.valid());
+    CHECK_EQ(fn().get<int>(), 7);
+    CHECK_FALSE(lua["render_a"].valid());
+    CHECK_FALSE(lua["leaked"].valid());
+}
+
+TEST_CASE("LoadSandboxedFunction gives the script its own copy of the library tables") {
+    LuaHostFixture fx;
+    sol::state& lua = fx.state();
+    sol::environment sandbox = MakeSandbox(lua);
+    std::string err;
+    const sol::protected_function fn = LoadSandboxedFunction(
+        lua, sandbox,
+        "table.insert = nil\nstring.upper = nil\nmath.floor = function() return -1 end\n_G.math.pi = 3\nos.time = nil\n"
+        "function render_a() return math.floor(2.5) + #table.concat({'a', 'b'}) end",
+        "a.lua", "render_a", err);
+    REQUIRE(fn.valid());
+    CHECK_EQ(fn().get<int>(), 1); // the script sees its own changes
+    const sol::protected_function_result after =
+        lua.safe_script("return type(table.insert) == 'function' and type(string.upper) == 'function' and "
+                        "math.floor(2.5) == 2 and math.pi > 3.1 and "
+                        "type(os.time) == 'function'",
+                        sol::script_pass_on_error);
+    REQUIRE(after.valid());
+    CHECK(after.get<bool>());
+}
+
 TEST_CASE("LoadSandboxedFunction reports a syntax error against the path") {
     LuaHostFixture fx;
     sol::state& lua = fx.state();
