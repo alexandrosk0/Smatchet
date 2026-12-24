@@ -1682,18 +1682,17 @@ void ApplyAssistantDocking(UiDrawSession& d, bool& needsReDock) {
         // request there would silently lose a swap the user asked for and make them click
         // again. Both flags live on UiDrawSession (session-only, never persisted), so the
         // cost of holding one is two map lookups a frame until a slot exists.
-        if (targetDockId != 0) {
-            ImGui::SetNextWindowDockID(targetDockId, ImGuiCond_Always);
+        if (SmatchetDockNodeIds::DockNextWindow(targetDockId, true)) {
             d.assistantPendingSideSwap = false;
             needsReDock = false;
             d.assistantSideFallback =
                 smatchet::ai::AiAssistantSideFallbackAfterDock(wantSecondary, targetDockId == secondaryDockId);
         }
-    } else if (targetDockId != 0 && !ImGui::IsMouseDown(0) && !ImGui::IsMouseReleased(0)) {
+    } else {
         // Deliberately NOT recording the fallback here (#2171): FirstUseEver is a no-op for a
         // window restored from imgui.ini, so `targetDockId` says nothing about where the panel
         // is. RecordAssistantSideFromLiveDock reads the real dock node after Begin instead.
-        ImGui::SetNextWindowDockID(targetDockId, ImGuiCond_FirstUseEver);
+        SmatchetDockNodeIds::DockNextWindow(targetDockId, false);
     }
 }
 

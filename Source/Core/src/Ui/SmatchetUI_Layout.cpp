@@ -123,28 +123,17 @@ void PersistWindowOpenPreferences(UiDrawSession& d) {
 
 void SmatchetUI::prepareTopLevelWindow(UiDrawSession& d, const char* layoutKey, float defaultW, float defaultH,
                                        bool requestFocus) {
-    // EnsureDockSlotAlive collapses a registered-but-dead slot to 0, so the branch below is
-    // skipped rather than docking into an orphan node that only LOOKS like the real panel.
-    const ImGuiID slot =
-        SmatchetDockNodeIds::EnsureDockSlotAlive(SmatchetDockNodeIds::DefaultDockSlotForLayoutKey(layoutKey));
-    if (slot != 0) {
-        // Re-force the redock EVERY frame while the reset is settling (mirrors
-        // SmatchetMcpServerUi.cpp). The bare erase() consumes the arm once on the reset
-        // frame, but that frame the freshly LoadIni'd dock nodes are not yet marked
-        // LastFrameAlive (DockSpaceOverViewport already walked the OLD tree this frame), so
-        // BeginDocked's liveness guard (imgui.cpp ~21208) silently undocks the window. The
-        // node only becomes alive next frame; without a re-force the window stays floating,
-        // masked by repairTopLevelWindow's fallback-rect snap. erase()+repair's re-insert
-        // oscillation is not enough: a window whose Begin() returns false (collapsed / unselected
-        // bottom-panel tab) never runs repair, so its arm is never re-inserted after the consume.
-        const bool needsForce = d.pendingReDockWindows.erase(layoutKey) > 0 || d.layoutForceDefaultsFrames > 0;
-        if (needsForce) {
-            ImGui::SetNextWindowDockID(slot, ImGuiCond_Always);
-        } else if (!ImGui::IsMouseDown(0) && !ImGui::IsMouseReleased(0)) {
-            // Skip on drag AND release frames: DockId is 0 while floating, so FirstUseEver
-            // would override the drop target before ImGui finalises it.
-            ImGui::SetNextWindowDockID(slot, ImGuiCond_FirstUseEver);
-        }
+    // Re-force the redock EVERY frame while the reset is settling (as SmatchetToolWindowLayout
+    // does). Consuming the arm once, on the reset frame, is not enough: that frame the freshly
+    // LoadIni'd dock nodes are not yet marked LastFrameAlive (DockSpaceOverViewport already
+    // walked the OLD tree this frame), so BeginDocked's liveness guard (imgui.cpp ~21208)
+    // silently undocks the window. The node only becomes alive next frame; without a re-force
+    // the window stays floating, masked by repairTopLevelWindow's fallback-rect snap. Nor does
+    // repair's re-insert cover it: a window whose Begin() returns false (collapsed / unselected
+    // bottom-panel tab) never runs repair, so its arm is never re-inserted after the consume.
+    const bool needsForce = d.pendingReDockWindows.count(layoutKey) > 0 || d.layoutForceDefaultsFrames > 0;
+    if (SmatchetDockNodeIds::DockNextWindow(SmatchetDockNodeIds::DefaultDockSlotForLayoutKey(layoutKey), needsForce)) {
+        d.pendingReDockWindows.erase(layoutKey);
     }
     ImGui::SetNextWindowSize(ImVec2(defaultW, defaultH), ImGuiCond_FirstUseEver);
     if (requestFocus) {
