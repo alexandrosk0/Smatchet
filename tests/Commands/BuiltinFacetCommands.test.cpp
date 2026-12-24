@@ -1728,6 +1728,39 @@ TEST_CASE("automation.* — id extraction shapes, empty-script guard, inline rel
     }
 }
 
+TEST_CASE("lua script approvals — every source approves, revokes and lists") {
+    for (const CommandSource source : {CommandSource::Cli, CommandSource::Palette, CommandSource::Mcp,
+                                       CommandSource::Lua, CommandSource::Unreal, CommandSource::Internal}) {
+        CAPTURE(smatchet::cmd::CommandSourceString(source));
+        FakeAutomation autom;
+        InlinePoster poster;
+        CommandRegistry reg;
+        smatchet::cmd::RegisterAutomationCommands(reg, autom, poster);
+        CommandContext ctx;
+        ctx.Source = source; // McpLuaAllowed stays off
+
+        CHECK(reg.Dispatch("lua.approve-script", {{"script", "Hooks.lua"}}, ctx).Ok);
+        CHECK(autom.LastApprovedScript == "Hooks.lua");
+        CHECK(reg.Dispatch("lua.revoke-script", {{"script", "Hooks.lua"}}, ctx).Ok);
+        CHECK(autom.LastRevokedScript == "Hooks.lua");
+        CHECK(reg.Dispatch("lua.list-script-approvals", {}, ctx).Ok);
+    }
+}
+
+TEST_CASE("lua.approve-script — approves over MCP while mcpAllowLuaExecution is on") {
+    FakeAutomation autom;
+    InlinePoster poster;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterAutomationCommands(reg, autom, poster);
+    CommandContext ctx;
+    ctx.Source = CommandSource::Mcp;
+    ctx.McpLuaAllowed = true;
+    const CommandResult r = reg.Dispatch("lua.approve-script", {{"script", "Hooks.lua"}}, ctx);
+    REQUIRE(r.Ok);
+    CHECK((*r.Data)["approved"] == "Hooks.lua");
+    CHECK(autom.LastApprovedScript == "Hooks.lua");
+}
+
 TEST_CASE("registry pre-handler pipeline — unknown command and missing required arg") {
     FakeTicketData data;
     CommandRegistry reg;
