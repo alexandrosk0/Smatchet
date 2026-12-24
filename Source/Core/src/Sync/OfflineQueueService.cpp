@@ -945,15 +945,16 @@ void OfflineQueueService::TickOfflineFieldEdits() {
     if (!EnsureSnapshotLoaded()) {
         return;
     }
-    if (IsReplayPaused(deps_.CacheBackendKey())) {
-        return;
-    }
     // One latch for the key, the client and the generation: this tick also runs on an MCP thread
     // (offline.replay_now), where a site switch between separate reads would send these rows to the other site (#2871).
     // The role handles are strong (debt 2026-06-07): the background task below captures them, so a live backend swap
     // or pane-context retirement mid-replay cannot dangle them, and the replay completes against this client.
     const LatchedReplayBackend latched = deps_.LatchReplayBackend();
     const std::string& backendKey = latched.CacheKey;
+    // Asked for the latched site: a separate read could clear one site and send to another.
+    if (IsReplayPaused(backendKey)) {
+        return;
+    }
     // Capture-then-check token (issue #1081), re-checked before the post-replay RefreshLocalData below, so a replay
     // that completed against the OLD backend never wholesale-replaces the NEW backend's ActiveTickets after a swap.
     const std::uint64_t capturedGeneration = latched.Generation;
@@ -1743,9 +1744,6 @@ void OfflineQueueService::TickOfflineCreates() {
     if (!EnsureSnapshotLoaded()) {
         return;
     }
-    if (IsReplayPaused(deps_.CacheBackendKey())) {
-        return;
-    }
     // Capture key + client + generation in ONE latch at work-capture time (issues #1081, #2871): this tick also runs
     // on an MCP thread (offline.replay_now), where a site switch between separate reads would create these issues on
     // the other site. The captured key is passed through ReplayOneCreate into IssueCreatePipeline::Run so a successful
@@ -1754,6 +1752,10 @@ void OfflineQueueService::TickOfflineCreates() {
     // post-replay RefreshLocalData.
     const LatchedReplayBackend latched = deps_.LatchReplayBackend();
     const std::string& capturedBackendKey = latched.CacheKey;
+    // Asked for the latched site: a separate read could clear one site and send to another.
+    if (IsReplayPaused(capturedBackendKey)) {
+        return;
+    }
     const std::uint64_t capturedGeneration = latched.Generation;
     // Pillar 2: decided from the published view — no worker and no SQLite while nothing is queued here.
     if (!HasReplayableRow(Snapshot()->PendingCreates, capturedBackendKey, [](const PendingCreate&) { return true; })) {
