@@ -526,7 +526,9 @@ SQLite::Statement& LocalCacheManager::stmt(const ConnGuard& guard, std::unique_p
         slot = std::make_unique<SQLite::Statement>(conn(guard), sql);
         return *slot;
     }
-    slot->reset();
+    // Not reset(): it throws the statement's previous failure again, and that one was already reported. The next,
+    // unrelated write would be lost with it, and a busy retry would spend two attempts.
+    (void)slot->tryReset();
     slot->clearBindings();
     return *slot;
 }

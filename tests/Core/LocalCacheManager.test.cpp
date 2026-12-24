@@ -7,11 +7,14 @@
 #include "IssueDraft.h"
 #include "LocalCacheManager.h"
 
+#include <SQLiteCpp/SQLiteCpp.h>
 #include <doctest/doctest.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
+#include <exception>
 #include <future>
 #include <memory>
 #include <string>
@@ -541,6 +544,35 @@ TEST_CASE("LocalCacheManager: SaveTickets re-save replaces the field snapshot (p
     CHECK(got.fieldValues.size() == 1);
     CachedTicket got2;
     REQUIRE(fix.Ref().TryGetTicket(kBk, "RS-2", got2)); // second ticket in the same batch also landed
+}
+
+TEST_CASE("LocalCacheManager: a failed save does not take the next one with it") {
+    // The statements are reused, and SQLite reports a statement's failure once more when it is reset.
+    struct TempFile {
+        std::string Path = "lcm_failed_save_test.sqlite";
+        TempFile() { Remove(); }
+        ~TempFile() { Remove(); }
+        void Remove() const {
+            for (const char* suffix : {"", "-wal", "-shm", "-journal"}) {
+                std::remove((Path + suffix).c_str());
+            }
+        }
+    } file;
+    LocalCacheManager lcm(file.Path);
+    lcm.SaveTicket(kBk, MakeTicket("A-1")); // prepares the statements
+    {
+        SQLite::Database other(file.Path, SQLite::OPEN_READWRITE);
+        other.setBusyTimeout(5000);
+        other.exec("CREATE TRIGGER refuse BEFORE INSERT ON ticket_field_values_v2 "
+                   "WHEN NEW.field_value = 'refused' BEGIN SELECT RAISE(ABORT, 'scripted'); END");
+    }
+    CachedTicket refused = MakeTicket("A-2");
+    refused.fieldValues["summary"] = "refused";
+    CHECK_THROWS_AS(lcm.SaveTicket(kBk, refused), std::exception);
+
+    CHECK_NOTHROW(lcm.SaveTicket(kBk, MakeTicket("A-3")));
+    CachedTicket got;
+    CHECK(lcm.TryGetTicket(kBk, "A-3", got));
 }
 
 TEST_CASE("LocalCacheManager: SaveTickets on an empty batch is a no-op") {
