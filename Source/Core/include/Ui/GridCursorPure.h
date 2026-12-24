@@ -10,6 +10,7 @@
 
 #include "StringUtil.h" // UnguardSpreadsheetFormula
 
+#include <algorithm>
 #include <cstddef>
 #include <string>
 #include <utility>
@@ -180,8 +181,12 @@ struct PasteCell {
 // shows, so a whole-sheet block is cut here and the rest counted as dropped.
 constexpr std::size_t kMaxPasteCells = 2000;
 
+// The most text one paste reads, and the most it plans over its cells: one value over a range is held once per cell.
+constexpr std::size_t kMaxPasteBytes = 16u * 1024u * 1024u;
+
 struct PastePlan {
     std::vector<PasteCell> Cells;
+    bool TooLarge = false; ///< past kMaxPasteBytes: nothing is planned
     int Dropped = 0; ///< pasted values that fell outside the grid or past kMaxPasteCells
 };
 
@@ -263,6 +268,15 @@ inline void FillRangeMembers(const std::string& value, const RangeMask& fill, in
         fill.ColIn->size() != static_cast<std::size_t>(colCount)) {
         return;
     }
+    const auto members = [](const std::vector<char>& in) {
+        return in.size() - static_cast<std::size_t>(std::count(in.begin(), in.end(), static_cast<char>(0)));
+    };
+    const std::size_t rows = (std::min)(members(*fill.RowIn), kMaxPasteCells);
+    const std::size_t cells = (std::min)(rows * members(*fill.ColIn), kMaxPasteCells);
+    if (cells > 0 && value.size() > kMaxPasteBytes / cells) {
+        plan.TooLarge = true;
+        return;
+    }
     for (int r = 0; r < rowCount; ++r) {
         if (!(*fill.RowIn)[static_cast<std::size_t>(r)]) {
             continue;
@@ -286,11 +300,16 @@ inline void FillRangeMembers(const std::string& value, const RangeMask& fill, in
 // to every member cell (RowIn[r] && ColIn[c]) and nowhere else; one value without a mask goes to `at`. A block is
 // placed from `at` over the shown cells and clipped to the grid; the mask does not shape it. Values outside the
 // grid, and values past kMaxPasteCells planned cells, are dropped and counted; a mask whose sizes differ from
-// rowCount / colCount fills nothing. The formula guard the copy adds is removed. A final line break ends the last
+// rowCount / colCount fills nothing. A text over kMaxPasteBytes, or one value whose copies would pass it, plans nothing
+// and sets TooLarge. The formula guard the copy adds is removed. A final line break ends the last
 // row, it does not start another.
 inline PastePlan PlanPaste(const std::string& tsv, CellPos at, const RangeMask* fill, int rowCount, int colCount) {
     PastePlan plan;
     if (tsv.empty()) {
+        return plan;
+    }
+    if (tsv.size() > kMaxPasteBytes) {
+        plan.TooLarge = true;
         return plan;
     }
     std::size_t pos = 0;

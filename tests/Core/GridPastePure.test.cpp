@@ -399,3 +399,64 @@ TEST_CASE("CanRestore: an undo writes back a value it can resolve, not a display
     user.IsUserType = true;
     CHECK_FALSE(CanRestore(user, "Ada Lovelace")); // the user list is filled lazily: the name is not an id
 }
+
+TEST_CASE("A name two people share says neither what to restore nor what a cell holds (#3206)") {
+    TrackerField assignee = PriorityField();
+    assignee.Id = "assignee";
+    assignee.IsUserType = true;
+    assignee.AllowedValueOptions[0].Id = "a111";
+    assignee.AllowedValueOptions[0].Value = "John Smith";
+    assignee.AllowedValueOptions[1].Id = "b123";
+    assignee.AllowedValueOptions[1].Value = "John Smith_b123";
+    CHECK(smatchet::grid::paste::IsAmbiguousChoice(assignee, "John Smith"));
+    CHECK_FALSE(smatchet::grid::paste::IsAmbiguousChoice(assignee, "John Smith_b123"));
+    CHECK_FALSE(CanRestore(assignee, "John Smith"));
+    CHECK(CanRestore(assignee, "John Smith_b123"));
+    CHECK_FALSE(smatchet::grid::paste::IsAmbiguousChoice(PriorityField(), "High"));
+}
+
+TEST_CASE("ResolveCellText: an endless list is refused for a choice field (#3205)") {
+    Values out;
+    PasteValueInput in;
+    in.Text = std::string(17 * 1024, ',') + "High";
+    CHECK_FALSE(ResolveCellText(PriorityField(), in, Today(), out));
+}
+
+TEST_CASE("ResolveCellText: a name that two options share is refused, their ids are not (#3206)") {
+    TrackerField sprint = PriorityField();
+    sprint.Id = "customfield_10020";
+    sprint.AllowedValueOptions[0].Id = "11";
+    sprint.AllowedValueOptions[0].Value = "Sprint 1";
+    sprint.AllowedValueOptions[1].Id = "12";
+    sprint.AllowedValueOptions[1].Value = "Sprint 1";
+    PasteValueInput in;
+    Values out;
+    in.Text = "Sprint 1";
+    CHECK_FALSE(ResolveCellText(sprint, in, Today(), out));
+    in.Text = "12";
+    REQUIRE(ResolveCellText(sprint, in, Today(), out));
+    CHECK(out == Values{"12"});
+}
+
+TEST_CASE("ResolveCellText: a person whose name the roster lists twice is refused (#3206)") {
+    TrackerField assignee = PriorityField();
+    assignee.Id = "assignee";
+    assignee.IsUserType = true;
+    assignee.Family = TrackerFieldFamily::UserSingle;
+    assignee.AllowedValueOptions[0].Id = "5b10a2844c20165700ede21g";
+    assignee.AllowedValueOptions[0].Value = "John Smith";
+    assignee.AllowedValueOptions[1].Id = "712020:0e99e87c";
+    assignee.AllowedValueOptions[1].Value = "John Smith_7120"; // the roster's name for the second account
+    PasteValueInput in;
+    Values out;
+    in.Text = "John Smith";
+    CHECK_FALSE(ResolveCellText(assignee, in, Today(), out));
+    in.Text = "John Smith_7120";
+    REQUIRE(ResolveCellText(assignee, in, Today(), out));
+    CHECK(out == Values{"712020:0e99e87c"});
+
+    assignee.AllowedValueOptions[1].Value = "John Smith_QA"; // a name of its own, not the roster's suffix
+    in.Text = "John Smith";
+    REQUIRE(ResolveCellText(assignee, in, Today(), out));
+    CHECK(out == Values{"5b10a2844c20165700ede21g"});
+}

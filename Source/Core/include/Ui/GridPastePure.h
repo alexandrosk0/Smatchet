@@ -65,6 +65,10 @@ ClearVerdict ResolveCellClear(const TrackerField& field, std::vector<std::string
 /// cascading select, whose displayed text is not what the tracker takes.
 bool CanRestore(const TrackerField& field, const std::string& shown);
 
+/// True when `shown`, the text a cell of a choice field displays, names two options or more (two people with one
+/// display name): it then does not say which one the cell holds, so no write and no comparison may resolve it to an id.
+bool IsAmbiguousChoice(const TrackerField& field, const std::string& shown);
+
 } // namespace paste
 } // namespace grid
 } // namespace smatchet

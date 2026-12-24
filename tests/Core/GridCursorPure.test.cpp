@@ -341,3 +341,22 @@ TEST_CASE("Step: ColumnTop / ColumnBottom jump to the edge of the column (Ctrl+U
     CHECK(grown.Anchor == CellPos{1, 2});
     CHECK(grown.Extent == CellPos{kRows - 1, 2});
 }
+
+TEST_CASE("PlanPaste: a large text over many cells is refused, not copied into each (#3205)") {
+    using smatchet::grid::cursor::kMaxPasteBytes;
+    const std::vector<char> rows(2000, 1);
+    const std::vector<char> cols(1, 1);
+    RangeMask mask;
+    mask.RowIn = &rows;
+    mask.ColIn = &cols;
+    const PastePlan refused = PlanPaste(std::string(1024 * 1024, 'x'), {0, 0}, &mask, 2000, 1);
+    CHECK(refused.TooLarge);
+    CHECK(refused.Cells.empty());
+
+    const PastePlan fits = PlanPaste(std::string(kMaxPasteBytes / 2000, 'x'), {0, 0}, &mask, 2000, 1);
+    CHECK_FALSE(fits.TooLarge);
+    CHECK(fits.Cells.size() == 2000);
+
+    CHECK_FALSE(PlanPaste(std::string(1024 * 1024, 'x'), {0, 0}, nullptr, kRows, kCols).TooLarge); // one cell
+    CHECK(PlanPaste(std::string(kMaxPasteBytes + 1, 'x'), {0, 0}, nullptr, kRows, kCols).TooLarge);
+}

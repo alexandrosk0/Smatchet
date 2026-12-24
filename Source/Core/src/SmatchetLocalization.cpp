@@ -1686,6 +1686,8 @@ const TranslationEntry kEntries[] = {
     {"grid.paste.fill_need_range", "Select cells in at least two rows first.",
      u8"Sélectionnez d'abord des cellules sur au moins deux lignes."},
     {"grid.paste.title", "Paste", u8"Coller"},
+    {"grid.paste.too_large", "The clipboard text is too large for the selected cells.",
+     u8"Le texte du presse-papiers est trop volumineux pour les cellules sélectionnées."},
     {"grid.paste.empty", "The clipboard holds no text.", u8"Le presse-papiers ne contient pas de texte."},
     {"grid.undo.done_title", "Undone", u8"Annulé"},
     {"grid.undo.done_message", "The previous value was restored.", u8"La valeur précédente a été rétablie."},

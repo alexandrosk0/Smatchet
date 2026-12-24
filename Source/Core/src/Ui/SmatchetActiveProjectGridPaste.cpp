@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstring>
 #include <map>
 #include <set>
 #include <string>
@@ -153,12 +154,23 @@ cursor::CellPos FindCell(const ActiveProjectDrawCtx& ctx, const std::string& iss
     return row < rowCount && col < colCount ? cursor::CellPos{row, col} : cursor::CellPos{-1, -1};
 }
 
+void ToastPasteTooLarge() {
+    SmatchetToastManager::Instance().Push(
+        SmatchetLocalization::T("grid.paste.title", "Paste"),
+        SmatchetLocalization::T("grid.paste.too_large", "The clipboard text is too large for the selected cells."),
+        ToastType::Warning);
+}
+
 void RunPaste(ActiveProjectDrawCtx& ctx) {
     const char* clipboard = ImGui::GetClipboardText();
     if (clipboard == nullptr || clipboard[0] == '\0') {
         SmatchetToastManager::Instance().Push(
             SmatchetLocalization::T("grid.paste.title", "Paste"),
             SmatchetLocalization::T("grid.paste.empty", "The clipboard holds no text."), ToastType::Info);
+        return;
+    }
+    if (std::strlen(clipboard) > cursor::kMaxPasteBytes) {
+        ToastPasteTooLarge();
         return;
     }
     const std::string text = clipboard;
@@ -186,6 +198,10 @@ void RunPaste(ActiveProjectDrawCtx& ctx) {
     const cursor::PastePlan plan =
         cursor::PlanPaste(text, at, overRange ? &mask : nullptr, static_cast<int>(ctx.pane.filteredIndices.size()),
                           static_cast<int>(ctx.columns.size()));
+    if (plan.TooLarge) {
+        ToastPasteTooLarge();
+        return;
+    }
     const paste::CopyRecord& copy = LastGridCopy();
     const bool ownCopy = paste::IsOwnCopy(copy, text);
     const bool oneCellCopy = copy.Exact.size() == 1 && copy.Exact.front().size() == 1;

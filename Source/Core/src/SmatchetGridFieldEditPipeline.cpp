@@ -145,7 +145,8 @@ bool IsClear(const std::vector<std::string>& values) {
 // cleared: the stored value is then what an undo writes back. A clear is recorded only when the old value can be
 // written back. A field of an Unsupported kind is otherwise recorded only when it is a free value (text, number,
 // duration): a user, status or select field whose option list is filled lazily is not, its display name is not the
-// value the tracker takes.
+// value the tracker takes. Nor is a write over a name that two options share: the old value cannot be told from its
+// text.
 bool IsRecordable(const PendingFieldEdit& edit) {
     if (!edit.HasOriginalValue || edit.IsUndo || edit.IsRedo || edit.BulkJobId != 0 || edit.UndoEntryId != 0 ||
         edit.Target.PaneId.empty()) {
@@ -156,7 +157,7 @@ bool IsRecordable(const PendingFieldEdit& edit) {
     if (clear && !edit.OriginalValue.empty()) {
         return smatchet::grid::paste::CanRestore(edit.Field, edit.OriginalValue);
     }
-    if (IsTrackerDateOrDateTimeField(edit.Field.Id, &edit.Field)) {
+    if (HoldsDateValue(edit.Field) || smatchet::grid::paste::IsAmbiguousChoice(edit.Field, edit.OriginalValue)) {
         return false;
     }
     return smatchet::grid::bulk::ClassifyBulkField(edit.Field) != smatchet::grid::bulk::BulkFieldKind::Unsupported ||
@@ -962,6 +963,8 @@ BulkFieldEditJob PrepareJobCore(AppController& app, const PendingActionTarget& t
             const CachedTicket& ticket = *it->second;
             row.BeforeValue = ticket.GetFieldValue(field.Id);
             row.BeforeValues = smatchet::grid::bulk::BeforeValuesFor(field, kind, row.BeforeValue);
+            // A name two options share does not say which one the row holds: it is neither merged nor "unchanged".
+            const bool ambiguous = smatchet::grid::paste::IsAmbiguousChoice(field, row.BeforeValue);
             // Edit permission is a memory read (EditMetaCacheService, under its own mutex). It is looked up under the
             // job's latched backend key, not the focused pane's, the same as the commit side
             // (CanEditFieldForIssueWithType(target.BackendKey, ...)). The row's own issue type is passed so the check
@@ -971,7 +974,7 @@ BulkFieldEditJob PrepareJobCore(AppController& app, const PendingActionTarget& t
                 row.State = BulkRowState::Skipped;
                 row.Message = SmatchetLocalization::T("grid.bulk.skip_not_editable", "not editable on this issue");
             } else if (mode != BulkMode::Replace && kind == BulkFieldKind::MultiChoice &&
-                       !smatchet::grid::bulk::AllEntriesResolve(field, row.BeforeValues)) {
+                       (ambiguous || !smatchet::grid::bulk::AllEntriesResolve(field, row.BeforeValues))) {
                 // Add / Remove merges into the current set; an entry outside the option list (an archived version, a
                 // component of another project) cannot be written back as an id, so this row is left alone.
                 row.State = BulkRowState::Skipped;
@@ -979,7 +982,7 @@ BulkFieldEditJob PrepareJobCore(AppController& app, const PendingActionTarget& t
                     SmatchetLocalization::T("grid.bulk.skip_unresolved", "current value is not in this option list");
             } else if (!preview) {
                 newValues = smatchet::grid::bulk::NewValuesForRow(kind, mode, row.BeforeValues, input.Values);
-                if (smatchet::grid::bulk::IsRowUnchanged(kind, row.BeforeValues, newValues)) {
+                if (!ambiguous && smatchet::grid::bulk::IsRowUnchanged(kind, row.BeforeValues, newValues)) {
                     row.State = BulkRowState::Skipped;
                     row.Message = SmatchetLocalization::T("grid.bulk.skip_unchanged", "already has this value");
                 }
@@ -1022,7 +1025,8 @@ void RecordBulkUndoEntry(AppController& app, UiDrawSession& d, BulkFieldEditJob&
         }
         const bool clear = IsClear(rowValues[i]);
         const std::string& before = job.Rows[i].BeforeValue;
-        if ((date && !clear) || (clear && !before.empty() && !smatchet::grid::paste::CanRestore(job.Field, before))) {
+        if ((date && !clear) || smatchet::grid::paste::IsAmbiguousChoice(job.Field, before) ||
+            (clear && !before.empty() && !smatchet::grid::paste::CanRestore(job.Field, before))) {
             continue;
         }
         smatchet::grid::undo::CellChange change;
