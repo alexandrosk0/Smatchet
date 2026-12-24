@@ -36,6 +36,7 @@
 
 #include <cfloat>
 #include <chrono>
+#include <cstdint>
 #include <cstring>
 #include <future>
 #include <memory>
@@ -113,6 +114,13 @@ bool s_quickCreateMarkedBeforeSend = false;
 bool s_quickCreateTypeCarried = false;
 // How a create that failed after the popup was closed ended, shown again when the kept draft comes back.
 std::string s_quickCreateClosedError;
+// The host snapshot the description was filled from, and whether a newer one is replacing it unasked (the popup then
+// shows no "gathering").
+std::uint64_t s_quickCreateContextRevision = 0;
+bool s_quickCreateContextQuiet = false;
+// The prefill put new text into the description since it was last drawn.
+bool s_quickCreateDescriptionReplaced = false;
+ImGuiID s_quickCreateDescriptionId = 0;
 
 // The text last handed to the draft store, to notice a change without allocating each frame.
 std::string s_quickCreateSyncedSummary;
@@ -221,7 +229,7 @@ void RestoreQuickCreateDraft(const AppController& app, UiDrawSession& d, bool op
     s_quickCreateSyncedDescription = d.quickCreateDescUserEdited ? BufCStr(d.quickCreateDescBuf) : "";
 }
 
-void LaunchContextPrefill(AppController& app, UiDrawSession& d);
+void LaunchContextPrefill(AppController& app, UiDrawSession& d, bool quiet = false);
 
 // The "restored" line with its Clear button, above the fields. Clear empties both and gathers the context
 // description again, as a fresh open does; the next sync erases the kept entry.
@@ -254,11 +262,13 @@ void DrawQuickCreateDraftNotice(AppController& app, UiDrawSession& d) {
 // Kick the engine-context prefill on a worker: read + parse the host snapshot and
 // format it through the Preferences toggles, then post the markdown back. Never
 // clobbers a description the user already edited.
-void LaunchContextPrefill(AppController& app, UiDrawSession& d) {
+void LaunchContextPrefill(AppController& app, UiDrawSession& d, bool quiet) {
     if (d.quickCreateCtxGenerating || d.quickCreateDescUserEdited) {
         return;
     }
     d.quickCreateCtxGenerating = true;
+    s_quickCreateContextQuiet = quiet;
+    s_quickCreateContextRevision = smatchet::hostctx::Revision(); // before the read: a later push asks again
     const smatchet::hostctx::EngineContextToggles toggles = smatchet::hostctx::TogglesFromConfig(d.cfg);
     app.LaunchBackgroundTask([&app, &d, toggles]() {
         const std::string snapshotJson = smatchet::hostctx::GetSnapshotJson();
@@ -275,10 +285,20 @@ void LaunchContextPrefill(AppController& app, UiDrawSession& d) {
         app.PostToMainThread([&d, text]() {
             if (!d.quickCreateDescUserEdited && !text->empty()) {
                 AssignBuf(d.quickCreateDescBuf, kQcDescBufCap, *text);
+                s_quickCreateDescriptionReplaced = true;
             }
             d.quickCreateCtxGenerating = false;
         });
     });
+}
+
+// The host pushed a newer snapshot while the description is still the prefill: it follows, so what is sent is what the
+// host shows now, not what it showed when the overlay was last up (#3285).
+void FollowHostContext(AppController& app, UiDrawSession& d) {
+    if (!d.quickCreateDescUserEdited && !d.quickCreateInFlight && !d.quickCreateCtxGenerating &&
+        smatchet::hostctx::Revision() != s_quickCreateContextRevision) {
+        LaunchContextPrefill(app, d, true);
+    }
 }
 
 void ClearOpenArgs(UiDrawSession& d) {
@@ -704,7 +724,8 @@ void DrawActions(AppController& app, UiDrawSession& d, const QuickCreateKeys& ke
     ImGui::SameLine();
     const bool cancelClicked = ImGui::Button(SmatchetLocalization::T("common.cancel", "Cancel"));
     ImGui::SameLine();
-    const bool refreshDisabled = d.quickCreateCtxGenerating || d.quickCreateDescUserEdited || d.quickCreateInFlight;
+    const bool refreshDisabled = (d.quickCreateCtxGenerating && !s_quickCreateContextQuiet) ||
+                                 d.quickCreateDescUserEdited || d.quickCreateInFlight;
     if (refreshDisabled) {
         ImGui::BeginDisabled();
     }
@@ -777,11 +798,19 @@ void DrawQuickCreateDescription(AppController& app, UiDrawSession& d) {
     if (composer::ConsumeFocusInput(s_quickCreateComposer)) {
         ImGui::SetKeyboardFocusHere();
     }
+    if (s_quickCreateDescriptionReplaced) {
+        s_quickCreateDescriptionReplaced = false;
+        // With the caret in the box ImGui edits its own copy, and would write the old text back as if it was typed.
+        if (ImGuiInputTextState* box = ImGui::GetInputTextState(s_quickCreateDescriptionId)) {
+            box->ReloadUserBufAndKeepSelection();
+        }
+    }
     if (ImGui::InputTextMultiline("##quickcreate_desc", d.quickCreateDescBuf.data(), d.quickCreateDescBuf.size(), size,
                                   ImGuiInputTextFlags_CallbackAlways, composer::InputCallback(),
                                   composer::CallbackUserData(s_quickCreateComposer))) {
         onEdited();
     }
+    s_quickCreateDescriptionId = ImGui::GetItemID();
     composer::NoteInput(s_quickCreateComposer);
     composer::DrawMentionPopup(app, s_quickCreateComposer, opts);
 }
@@ -826,6 +855,7 @@ void SmatchetQuickCreateIssueUi_Draw(AppController& app, UiDrawSession& d) {
 
     AdoptFirstSite(app);
     ResolveQuickCreateType(app, d);
+    FollowHostContext(app, d);
     DrawQuickCreateDraftNotice(app, d);
     if (!d.quickCreateInFlight && OtherTrackerFocused(app)) {
         DrawOtherTrackerNotice(app, d);
@@ -855,7 +885,7 @@ void SmatchetQuickCreateIssueUi_Draw(AppController& app, UiDrawSession& d) {
     }
 
     ImGui::TextUnformatted(SmatchetLocalization::T("quickcreate.description", "Description"));
-    if (d.quickCreateCtxGenerating && BufText(d.quickCreateDescBuf).empty()) {
+    if (d.quickCreateCtxGenerating && !s_quickCreateContextQuiet && BufText(d.quickCreateDescBuf).empty()) {
         ImGui::SameLine();
         ImGui::TextDisabled("%s", SmatchetLocalization::T("quickcreate.context_generating", "(gathering context…)"));
     }

@@ -159,24 +159,17 @@ class FSmatchetImGuiPluginModule : public IModuleInterface {
         }
 
         // Host-context snapshot for the quick-create issue popup: buffer recent Output Log
-        // lines for the snapshot's logTail field, and push a fresh snapshot at ~1 Hz on the
-        // game thread while the overlay is visible (editor state — GEditor, selection,
+        // lines for the snapshot's logTail field, and push a fresh snapshot on the game thread
+        // when the overlay becomes visible and at ~1 Hz while it stays so (editor state — GEditor, selection,
         // worlds — is game-thread-only, so a core-side pull callback is not an option).
         LogTail = MakeUnique<FSmatchetOutputLogTail>();
         if (GLog) {
             GLog->AddOutputDevice(LogTail.Get());
         }
-        ContextPushHandle =
-            FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([this](float) {
-                                                     if (Host && SmatchetHost_IsUiVisible(Host) != 0) {
-                                                         const FString ContextJson =
-                                                             SmatchetHostContextCollector_BuildJson(LogTail.Get());
-                                                         FTCHARToUTF8 ContextUtf8(*ContextJson);
-                                                         SmatchetHost_SetHostContextJson(Host, ContextUtf8.Get());
-                                                     }
-                                                     return true;
-                                                 }),
-                                                 1.0f);
+        ContextPushHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([this](float DeltaTime) {
+            PushHostContextIfDue(DeltaTime);
+            return true;
+        }));
 
         SmatchetImGuiConsoleCommands_StartupModule();
     }
@@ -251,6 +244,24 @@ class FSmatchetImGuiPluginModule : public IModuleInterface {
     SmatchetImGuiHostHandle GetNativeHostForCommands() const { return Host; }
 
   private:
+    // Every game-thread tick, so every way of showing the overlay is seen: the first tick it is visible pushes at once
+    // (the last snapshot is as old as the last time it was up), then one push per second.
+    void PushHostContextIfDue(float DeltaTime) {
+        if (!Host || SmatchetHost_IsUiVisible(Host) == 0) {
+            bContextPushedSinceShown = false;
+            return;
+        }
+        SecondsSinceContextPush += DeltaTime;
+        if (bContextPushedSinceShown && SecondsSinceContextPush < 1.0f) {
+            return;
+        }
+        bContextPushedSinceShown = true;
+        SecondsSinceContextPush = 0.0f;
+        const FString ContextJson = SmatchetHostContextCollector_BuildJson(LogTail.Get());
+        FTCHARToUTF8 ContextUtf8(*ContextJson);
+        SmatchetHost_SetHostContextJson(Host, ContextUtf8.Get());
+    }
+
     bool ApplyInitOptions(const FSmatchetRendererInitParams& Params) {
         if (!Host || !RenderBackend) {
             return false;
@@ -404,6 +415,8 @@ class FSmatchetImGuiPluginModule : public IModuleInterface {
     // Quick-create host-context snapshot (docs/plans/quick-create-issue-unreal-context.md).
     TUniquePtr<FSmatchetOutputLogTail> LogTail;
     FTSTicker::FDelegateHandle ContextPushHandle{};
+    bool bContextPushedSinceShown = false;
+    float SecondsSinceContextPush = 0.0f;
 };
 
 SmatchetImGuiHostHandle SmatchetImGuiPlugin_GetNativeHostForCommands() {

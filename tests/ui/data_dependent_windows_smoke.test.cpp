@@ -2494,7 +2494,8 @@ void RegisterDraftFieldsKeepWhatIsGiven(ImGuiTestEngine* engine) {
     };
 }
 
-// #3285: the host pushes a newer snapshot while Quick Create is open: the prefilled description stays as it was.
+// #3285: the host pushes a newer snapshot while Quick Create is open: the prefilled description follows it, until the
+// user edits the description.
 void RegisterQuickCreateFollowsHostContext(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "DataDependentWindowsSmoke", "QuickCreate_DescriptionFollowsTheHost");
     t->GuiFunc = ClearActiveIdGui;
@@ -2510,8 +2511,24 @@ void RegisterQuickCreateFollowsHostContext(ImGuiTestEngine* engine) {
         };
         IM_CHECK_NO_RET(shows("LevelOne"));
         smatchet::hostctx::SetSnapshotJson(R"({"engineVersion":"5.6","mapName":"LevelTwo"})");
+        IM_CHECK_NO_RET(shows("LevelTwo"));
+        IM_CHECK_NO_RET(QuickCreateDescriptionText().find("LevelOne") == std::string::npos);
+
+        // The caret in the box is no edit: ImGui must not write its own copy of the old text back.
+        ctx->SetRef("Quick Create Issue");
+        ctx->ItemClick("##quickcreate_desc");
+        ctx->Yield(2);
+        smatchet::hostctx::SetSnapshotJson(R"({"engineVersion":"5.6","mapName":"LevelCaret"})");
+        IM_CHECK_NO_RET(shows("LevelCaret"));
+        ctx->Yield(5);
+        IM_CHECK_NO_RET(QuickCreateDescriptionText().find("LevelCaret") != std::string::npos);
+        IM_CHECK_NO_RET(!g_ui.quickCreateDescUserEdited);
+        ctx->KeyChars("mine");
+        ctx->Yield(2);
+        smatchet::hostctx::SetSnapshotJson(R"({"engineVersion":"5.6","mapName":"LevelThree"})");
         ctx->Yield(30);
-        IM_CHECK_NO_RET(QuickCreateDescriptionText().find("LevelOne") != std::string::npos);
+        IM_CHECK_NO_RET(QuickCreateDescriptionText().find("LevelThree") == std::string::npos);
+        IM_CHECK_NO_RET(QuickCreateDescriptionText().find("mine") != std::string::npos);
 
         DeactivateFieldForTest(ctx);
         g_ui.showQuickCreateIssue = false;
