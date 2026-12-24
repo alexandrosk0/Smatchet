@@ -172,6 +172,9 @@ TEST_CASE("LuaScriptLibraryService hands back the approved bytes, and none on a 
     CHECK_FALSE(f.service.ReadConsentedLuaScript(path, bytes, reason));
     CHECK(bytes.empty());
     CHECK(reason.find("not approved") != std::string::npos);
+    // This is the read behind a script run over MCP, so the client sees this text.
+    CHECK(reason.find("lua_script_consent_enforced") == std::string::npos);
+    CHECK(reason.find("SMATCHET_LUA_CONSENT") == std::string::npos);
     CHECK(f.deps.ScriptingWindowRequests.load() == 0);
 
     REQUIRE(f.service.ApproveLuaScript("a.lua").has_value());
