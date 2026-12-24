@@ -1815,9 +1815,9 @@ class AppController : public IAppThreading,
         bool HadOwnedSet = false;
     };
     /// Worker: the rows pane `paneId` shows from `cache` under `cacheKey`. A recorded owned-id set (looked up once)
-    /// reads exactly those ids, plus `admitId` (empty = none), sorted by id; a recorded EMPTY set with no `admitId`
-    /// reads nothing (a retired pane renders empty, issue #2063); no recorded set (a cold start) reads the whole
-    /// namespace, the best seed available. Throws what the cache throws.
+    /// reads exactly those ids, plus `admitId` (empty = none), in the recorded order; a recorded EMPTY set with no
+    /// `admitId` reads nothing (a retired pane renders empty, issue #2063); no recorded set (a cold start) reads the
+    /// whole namespace, the best seed available. Throws what the cache throws.
     PaneRosterReadResult ReadPaneRosterFromCache_(LocalCacheManager& cache, const std::string& cacheKey,
                                                   const std::string& paneId, const std::string& admitId) const;
     /// Worker (`ticketSaves_`), after `ticket` was written under `capturedKey`: puts the saved row into ctx's roster
