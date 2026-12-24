@@ -253,20 +253,23 @@ jobs:
           # The HOST's config: the mount carries the layer's own
           # project.config.json, whose required contexts are not this repo's.
           PC_CONFIG_FILE: ${{ github.workspace }}/project.config.json
-        # The script publishes pending itself when a read fails. Many slow reads could still
-        # outlast the job, which would end with nothing published and an earlier green
-        # standing, so it is cut off (it normally takes seconds) and pending published here.
+        # The script publishes pending itself when a read fails, but not when it cannot
+        # start or when many slow reads outlast the job: an earlier green would then stand.
+        # So it is cut off (it normally takes seconds) and any error publishes pending here;
+        # a second pending run does no harm, the next green finishes both.
+        # `9>&1 | cat` waits for a `gh` call that outlives the cut-off (at most its own 30 s):
+        # a verdict it was writing must land before this pending one, not after it.
         run: |
-          set -uo pipefail
-          rc=0
-          timeout -k 10 180 bash "$AGENT_LAYER_ROOT/agents/scripts/core/all-checks-green.sh" || rc=$?
-          case "$rc" in 124|137) ;; *) exit "$rc" ;; esac
-          echo "::error::the evaluation ran out of time; publishing pending. Re-run this job."
+          set +e -uo pipefail
+          timeout -k 10 150 bash "$AGENT_LAYER_ROOT/agents/scripts/core/all-checks-green.sh" 9>&1 | cat
+          rc="${PIPESTATUS[0]}"
+          [ "$rc" -ne 0 ] || exit 0
+          echo "::error::the evaluation failed or ran out of time (exit $rc); publishing pending. Re-run this job."
           for attempt in 1 2 3; do
             if timeout 30 gh api -X POST "repos/$ACG_REPO/check-runs" \
               -f name="$ACG_SELF" -f head_sha="$ACG_SHA" -f status=in_progress -f external_id=acg:error -f details_url="$ACG_DETAILS_URL" \
-              -f 'output[title]=Evaluation ran out of time' \
-              -f 'output[summary]=GitHub answered too slowly. The aggregate stays pending until the next evaluation; re-run the job to retry.' \
+              -f 'output[title]=Evaluation did not finish' \
+              -f 'output[summary]=The evaluation failed or ran out of time. The aggregate stays pending until the next evaluation; re-run the job to retry.' \
               --jq '"published pending: check run \(.id), app \(.app.id)"'; then exit 1; fi
             echo "attempt $attempt of 3 failed" >&2
           done

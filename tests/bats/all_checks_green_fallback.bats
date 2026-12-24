@@ -3,7 +3,7 @@
 # ----------------------------------------------------------------------------
 # When all-checks-green.yml cannot check out the gate script, an earlier green
 # aggregate would stand for a head nobody re-read. The fallback step puts it back
-# to pending, and so does the evaluation step when the gate script runs out of time.
+# to pending, and so does the evaluation step when the gate script fails or runs out of time.
 # Runs the steps' real scripts against a stub gh. The gate script's own failures are
 # covered by the layer's tests/bats/all_checks_green.bats.
 
@@ -27,7 +27,7 @@ PY
     export GH_LOG="$BATS_TEST_TMPDIR/gh.log" REPO=o/r SHA=abc SELF="All checks green (block-on-any-red)" DETAILS_URL=https://example.invalid/run
 }
 
-run_step() { cd "$BATS_TEST_TMPDIR/empty" && PATH="$BATS_TEST_TMPDIR/bin:$PATH" run bash "$BATS_TEST_TMPDIR/step.sh"; }
+run_step() { cd "$BATS_TEST_TMPDIR/empty" && PATH="$BATS_TEST_TMPDIR/bin:$PATH" run bash -e "$BATS_TEST_TMPDIR/step.sh"; }
 
 @test "a failed checkout publishes the aggregate as pending, from an empty workspace" {
     run_step
@@ -53,17 +53,18 @@ run_step() { cd "$BATS_TEST_TMPDIR/empty" && PATH="$BATS_TEST_TMPDIR/bin:$PATH" 
     [ "$(cat "$BATS_TEST_TMPDIR/self")" = "$SELF|$SELF" ]
 }
 
-# run_evaluate <gate script body> — the evaluation step, with its time limit cut to 1 s.
+# run_evaluate <gate script body> — the evaluation step, with its time limit cut to 1 s, under
+# GitHub's default shell (bash -e).
 run_evaluate() {
     local root="$BATS_TEST_TMPDIR/layer"
     mkdir -p "$root/agents/scripts/core"
     printf '%s\n' "$1" > "$root/agents/scripts/core/all-checks-green.sh"
     printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" > "$GH_LOG"\necho call >> "$GH_LOG.calls"\n[ "$(wc -l < "$GH_LOG.calls")" -gt "${GH_FAILS:-0}" ]\n' > "$BATS_TEST_TMPDIR/bin/gh"
-    sed 's/timeout -k 10 180 /timeout -k 1 1 /' "$BATS_TEST_TMPDIR/evaluate.sh" > "$BATS_TEST_TMPDIR/fast.sh"
+    sed 's/timeout -k 10 150 /timeout -k 1 1 /' "$BATS_TEST_TMPDIR/evaluate.sh" > "$BATS_TEST_TMPDIR/fast.sh"
     ! cmp -s "$BATS_TEST_TMPDIR/evaluate.sh" "$BATS_TEST_TMPDIR/fast.sh"
     rm -f "$GH_LOG" "$GH_LOG.calls"
     AGENT_LAYER_ROOT="$root" ACG_REPO=o/r ACG_SHA=abc ACG_SELF="$SELF" ACG_DETAILS_URL="$DETAILS_URL" \
-        PATH="$BATS_TEST_TMPDIR/bin:$PATH" run bash "$BATS_TEST_TMPDIR/fast.sh"
+        PATH="$BATS_TEST_TMPDIR/bin:$PATH" run bash -e "$BATS_TEST_TMPDIR/fast.sh"
 }
 
 @test "an evaluation that runs out of time publishes pending and fails its job" {
@@ -92,14 +93,22 @@ run_evaluate() {
     [[ "$output" == *"could not be published either"* ]]
 }
 
-@test "an evaluation that ends in time decides the job by itself" {
-    # After its own error the script has already published pending.
-    local rc
-    for rc in 0 2; do
-        run_evaluate "exit $rc"
-        [ "$status" -eq "$rc" ]
-        [ ! -e "$GH_LOG" ]
-    done
+@test "a verdict still being written at the cut-off lands before the pending one, not after it" {
+    # The script's own `timeout gh` is a process group of its own, so the cut-off misses it.
+    run_evaluate 'timeout 30 bash -c "sleep 3; echo green >> \"$GH_LOG.calls\"" > /dev/null 2>&1'
+    [ "$status" -eq 1 ]
+    [ "$(cat "$GH_LOG.calls")" = $'green\ncall' ]
+}
+
+@test "an evaluation that ends in error publishes pending; one that succeeds decides by itself" {
+    # The script can also stop before it has read, or published, anything.
+    run_evaluate 'exit 2'
+    [ "$status" -eq 1 ]
+    grep -qxF "status=in_progress" "$GH_LOG"
+    run_evaluate 'echo verdict; exit 0'
+    [ "$status" -eq 0 ]
+    [ "$output" = verdict ]
+    [ ! -e "$GH_LOG" ]
 }
 
 @test "pending can still be published when the checkout and the evaluation both use up their time" {
@@ -111,7 +120,9 @@ steps = job["steps"]
 run = steps[-1]["run"]
 kill, limit = map(int, re.search(r"timeout -k (\d+) (\d+) bash", run).groups())
 tries = len(re.search(r"for attempt in ([\d ]+); do", run).group(1).split())
-used = 60 * steps[0]["timeout-minutes"] + limit + kill + tries * int(re.search(r"timeout (\d+) gh api", run).group(1))
+call = int(re.search(r"timeout (\d+) gh api", run).group(1))
+# One more call: the one that can outlive the cut-off.
+used = 60 * steps[0]["timeout-minutes"] + limit + kill + (tries + 1) * call
 print("used", used, "of", 60 * job["timeout-minutes"])
 sys.exit(used + 60 > 60 * job["timeout-minutes"])
 PY
