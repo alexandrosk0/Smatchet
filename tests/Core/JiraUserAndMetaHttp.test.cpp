@@ -7,8 +7,10 @@
 // Extends the JiraCatalogHttpFixture pattern to the user/meta paths flagged in
 // backend-impl-coverage-recovery (the impl TUs that dragged the line-rate below the floor).
 
+#include "IssueDraft.h"
 #include "JiraCatalogHttpFixture.h"
 #include "Tracker/JiraClient.h"
+#include "Tracker/TrackerFieldCatalogPure.h"
 #include "../support/ScopedLimits.h"
 
 #include <doctest/doctest.h>
@@ -665,4 +667,27 @@ TEST_CASE("JiraClient::FetchUsersByAccountIds — non-200 maps the status") {
     const auto res = client.FetchUsersByAccountIds(fx.Config(), {"a1"});
     REQUIRE_FALSE(res.has_value());
     CHECK(res.error().Kind == TrackerErrorKind::ServerError);
+}
+
+TEST_CASE("JiraClient::BuildCreatePayload: a type the site-wide list ties to a project goes by id (#3317)") {
+    JiraClient client; // a pure member: no HTTP, no config
+    TrackerField type;
+    type.Id = "issuetype";
+    TrackerFieldCatalogPure::BuildDedupedIssueTypeOptions(
+        nlohmann::json::array({{{"id", "10004"}, {"name", "Story"}, {"scope", {{"project", {{"id", "20000"}}}}}},
+                               {{"id", "1"}, {"name", "Bug"}}}),
+        type.AllowedValues, type.AllowedValueOptions);
+    IssueDraft draft;
+    draft.ProjectKey = "COMP";
+    draft.FieldValues["summary"] = "x";
+    draft.IssueTypeId = "10004";
+    draft.IssueTypeName = "Story";
+    const auto scoped = client.BuildCreatePayload(draft, {type});
+    REQUIRE(scoped.has_value());
+    CHECK(scoped.value()["issuetype"] == nlohmann::json{{"id", "10004"}});
+    draft.IssueTypeId = "1";
+    draft.IssueTypeName = "Bug";
+    const auto global = client.BuildCreatePayload(draft, {type});
+    REQUIRE(global.has_value());
+    CHECK(global.value()["issuetype"] == nlohmann::json{{"id", "1"}});
 }

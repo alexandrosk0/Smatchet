@@ -380,6 +380,19 @@ TEST_CASE("IssueDraftHelpers::ComputeFieldChanges includes parent change") {
     CHECK(it->NewValue == "PROJ-200");
 }
 
+TEST_CASE("IssueDraftHelpers::ComputeFieldChanges: a parent cell with a summary always differs (#3295)") {
+    CachedTicket existing = MakeTicket("PROJ-1");
+    existing.fieldValues["parent"] = "PROJ-100 - Some summary";
+    for (const char* cell : {"PROJ-100", " PROJ-100 "}) {
+        CAPTURE(cell);
+        IssueDraft d;
+        d.ParentKey = cell;
+        CHECK(IssueDraftHelpers::ComputeFieldChanges(d, existing).size() == 1u);
+        IssueDraftHelpers::PruneUnchangedFields(d, existing);
+        CHECK(d.ParentKey == cell);
+    }
+}
+
 TEST_CASE("IssueDraftHelpers::ComputeFieldChanges skips suppressed and synthetic ids") {
     IssueDraft d;
     d.FieldValues["__project__"] = "X";

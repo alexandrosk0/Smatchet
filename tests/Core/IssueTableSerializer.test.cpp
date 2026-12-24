@@ -141,6 +141,11 @@ TEST_CASE("ApplyKeyValueToDraft: project, issuetype, parent, attachments, generi
         ApplyKeyValueToDraft(d, "parent", "ABC-1");
         CHECK(d.ParentKey == "ABC-1");
     }
+    SUBCASE("parent cell as an export writes it (#3295)") {
+        IssueDraft d;
+        ApplyKeyValueToDraft(d, "parent", "ABC-1 - The parent's summary");
+        CHECK(d.ParentKey == "ABC-1 - The parent's summary");
+    }
     SUBCASE("generic field value") {
         IssueDraft d;
         ApplyKeyValueToDraft(d, "customfield_10001", "8");
