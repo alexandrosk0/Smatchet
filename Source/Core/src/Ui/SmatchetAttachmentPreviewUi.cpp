@@ -42,6 +42,7 @@
 #define STBI_NO_STDIO
 #include <stb/stb_image.h>
 
+#include "Persistence/ImageDecodeBudget.h"
 #include "RgbaDownscalePure.h"
 #endif
 
@@ -357,6 +358,7 @@ static bool DecodeImageFileToRgba32(const std::string& path, std::vector<unsigne
     int w = 0;
     int h = 0;
     int channels = 0;
+    const smatchet::ImageDecodeBudget budget(smatchet::ImageDecodeBlockCap(infoW, infoH, fileBytes.size()));
     unsigned char* pix =
         stbi_load_from_memory(fileBytes.data(), static_cast<int>(fileBytes.size()), &w, &h, &channels, STBI_rgb_alpha);
     if (pix == nullptr || w <= 0 || h <= 0) {

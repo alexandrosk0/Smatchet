@@ -4,9 +4,31 @@
 #include "TunableLimits.h"
 #include "Logger.h"
 #include "Persistence/IconDimensionsPolicy.h"
+#include "Persistence/ImageDecodeBudget.h"
 #include "Persistence/UserTextureDestroyPolicy.h"
 #include "imgui_internal.h"
 
+#include <cstddef>
+#include <cstdlib>
+#include <limits>
+
+namespace {
+
+// stb_image's allocator, bounded per block by the ImageDecodeBudget of the calling thread. It treats a null result as
+// "out of memory": it frees what it holds and fails the decode.
+thread_local std::size_t t_decodeBlockCap = std::numeric_limits<std::size_t>::max();
+
+void* StbAllocate(std::size_t bytes) { return bytes <= t_decodeBlockCap ? std::malloc(bytes) : nullptr; }
+
+void* StbReallocate(void* block, std::size_t bytes) {
+    return bytes <= t_decodeBlockCap ? std::realloc(block, bytes) : nullptr;
+}
+
+} // namespace
+
+#define STBI_MALLOC(sz) StbAllocate(sz)
+#define STBI_REALLOC(p, newsz) StbReallocate(p, newsz)
+#define STBI_FREE(p) std::free(p)
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_NO_FAILURE_STRINGS
 #define STBI_NO_STDIO
@@ -16,7 +38,6 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
-#include <limits>
 #include <list>
 #include <mutex>
 #include <unordered_map>
@@ -211,6 +232,10 @@ static bool DecodeWithStb(const unsigned char* bytes, size_t byteCount, std::vec
             return false;
         }
     }
+    // A header that cannot be read gets the cap of the largest icon.
+    const bool sized = w > 0 && h > 0;
+    const smatchet::ImageDecodeBudget budget(
+        smatchet::ImageDecodeBlockCap(sized ? w : kMaxIconDimension, sized ? h : kMaxIconDimension, byteCount));
     w = 0;
     h = 0;
     channels = 0;
@@ -465,3 +490,10 @@ std::size_t IconCacheApproxBytes() {
 }
 
 } // namespace SmatchetImageTextureCache
+
+namespace smatchet {
+
+ImageDecodeBudget::ImageDecodeBudget(std::size_t blockCap) { t_decodeBlockCap = blockCap; }
+ImageDecodeBudget::~ImageDecodeBudget() { t_decodeBlockCap = std::numeric_limits<std::size_t>::max(); }
+
+} // namespace smatchet

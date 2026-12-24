@@ -1755,6 +1755,8 @@ add_executable(SmatchetTests
     Core/SubprocessCapture.test.cpp
     # Where a program named without a folder may be started from on Windows: never the current directory (#3157).
     Core/ExecutableSearchPure.test.cpp
+    # The memory one image decode may take, whatever its data inflates to (#3059).
+    Core/ImageDecodeBudget.test.cpp
     # Which documents the Plan Docs viewer lists (#3260), and reading one with a non-ASCII path (#3262).
     Core/PlanDocIndex.test.cpp
     # Detached-spawn handle isolation (infra 2026-12-11-bucket-e-timeout-520-does-not-bound-
