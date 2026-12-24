@@ -109,8 +109,8 @@ If you are building a custom integration or debugging, the following endpoints a
 
 | Endpoint | Method | Description |
 | :--- | :--- | :--- |
-| `/mcp/sse` | `GET` | The primary SSE connection endpoint. Returns an `endpoint` event containing the message path. |
-| `/mcp/messages` | `POST` | The JSON-RPC endpoint where MCP protocol messages are sent. |
+| `/mcp/sse` | `GET` | The primary SSE connection endpoint. Its first event, `endpoint`, holds the message path with this stream's `sessionId`; the replies to messages posted there arrive as `message` events. |
+| `/mcp/messages` | `POST` | The JSON-RPC endpoint where MCP protocol messages are sent. With the `sessionId` from the `endpoint` event it answers `202` and the reply comes on the stream (`404` once that stream is closed, `503` while it is not being read: the request was not run; a stream that closes during the call gets the reply in the response body; a reply that waits when Smatchet quits is lost). Without one, the reply is the response body. |
 | `/mcp/list_tickets` | `GET` | A simple JSON export of all tickets in the current grid. |
 | `/mcp/search?q=...` | `GET` | Simple search endpoint for quick queries. |
 | `/mcp/attachment_proxy?url=...` | `GET` | Proxies Jira attachment downloads using Smatchet's credentials. Useful for embedding images in external browsers/tools. |

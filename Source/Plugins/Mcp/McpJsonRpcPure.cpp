@@ -92,10 +92,7 @@ using detail::ToLowerAscii;
 using detail::TrimAsciiWhitespace;
 
 std::string TruncateOneLine(const std::string& s, std::size_t maxChars) {
-    if (s.size() <= maxChars) {
-        return s;
-    }
-    return s.substr(0, maxChars) + "...";
+    return ::TruncateUtf8WithEllipsis(s, maxChars); // a cut inside a character would make the reply's dump() throw
 }
 
 bool LooksLikeHttpUrl(const std::string& url) { return url.find("http://") == 0 || url.find("https://") == 0; }
@@ -340,6 +337,14 @@ std::string BuildToolCallSummary(const std::string& toolName, const nlohmann::js
     oss << ']';
     AppendAllowlistedArgKvs(oss, arguments);
     return oss.str();
+}
+
+void SetLuaToolReply(nlohmann::json& reply, const std::string& result, const std::string& error) {
+    if (!error.empty()) {
+        reply["error"] = {{"code", -32603}, {"message", error}};
+        return;
+    }
+    reply["result"] = {{"content", {{{"type", "text"}, {"text", result}}}}};
 }
 
 std::string ExtractJsonRpcErrorMessage(const nlohmann::json& jres, std::size_t maxLen) {

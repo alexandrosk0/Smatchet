@@ -13,6 +13,7 @@
 #include "Commands/MainThreadDispatch.h"
 #include "ConfigManager.h"
 #include "RetiredPlugins.h"
+#include "ScopeExit.h"
 
 #include <httplib.h>
 #include <nlohmann/json.hpp>
@@ -24,6 +25,7 @@
 #include <functional>
 #include <iterator>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -226,4 +228,239 @@ TEST_CASE("a second Smatchet on its own port leaves the record of the one still 
     CHECK(ReadInstance() != foreign);
     server->OnStop();
     CHECK(ReadInstance().empty());
+}
+
+TEST_CASE("a client of the SSE transport gets its replies on its stream (#3057)") {
+    smatchet_tests::TestEnvGuard env;
+    AppController app;
+    const int port = FreePort();
+    std::unique_ptr<IPlugin> server = StartServer(app, port);
+    REQUIRE(WaitFor([&]() { return Running(server); }));
+
+    std::mutex streamMutex;
+    std::string stream;
+    std::atomic<bool> leave{false};
+    std::thread reader([&]() {
+        httplib::Client client = MakeClient(port);
+        client.Get("/mcp/sse", [&](const char* data, std::size_t size) {
+            std::lock_guard<std::mutex> lock(streamMutex);
+            stream.append(data, size);
+            return !leave.load();
+        });
+    });
+    const smatchet::ScopeExit endReader([&]() {
+        leave = true;
+        if (reader.joinable()) {
+            reader.join(); // a failed REQUIRE must not leave it running
+        }
+    });
+    const auto received = [&]() {
+        std::lock_guard<std::mutex> lock(streamMutex);
+        return stream;
+    };
+    const std::string prefix = "event: endpoint\ndata: ";
+    REQUIRE(WaitFor([&]() { return received().find("\n\n") != std::string::npos; }));
+    const std::string head = received();
+    REQUIRE(head.compare(0, prefix.size(), prefix) == 0);
+    const std::string endpoint = head.substr(prefix.size(), head.find("\n\n") - prefix.size());
+    CHECK(endpoint.find("/mcp/messages?sessionId=") == 0);
+
+    const std::string ping = R"({"jsonrpc":"2.0","id":7,"method":"tools/list"})";
+    httplib::Client client = MakeClient(port);
+    const httplib::Result accepted = client.Post(endpoint, ping, "application/json");
+    REQUIRE(accepted);
+    CHECK(accepted->status == 202);
+    REQUIRE(WaitFor([&]() { return received().find("event: message\ndata: ") != std::string::npos; }));
+    REQUIRE(WaitFor([&]() { return received().find("\"id\":7") != std::string::npos; }));
+
+    const httplib::Result broken =
+        client.Post(endpoint, R"({"jsonrpc":"2.0","id":8,"method":"tools/call","params":null})", "application/json");
+    REQUIRE(broken);
+    CHECK(broken->status == 202); // the stream is the only place this client looks
+    REQUIRE(WaitFor([&]() { return received().find("\"id\":8") != std::string::npos; }));
+
+    int refused = 0; // more requests than one stream may have waiting: each reply frees its place, a failed one too
+    for (int id = 100; id < 170; ++id) {
+        const std::string tail = id % 2 ? R"(,"method":"tools/list"})" : R"(,"method":"tools/call","params":null})";
+        const std::string body = R"({"jsonrpc":"2.0","id":)" + std::to_string(id) + tail;
+        const httplib::Result r = client.Post(endpoint, body, "application/json");
+        REQUIRE(r);
+        refused += r->status == 202 ? 0 : 1;
+        const std::string reply = "\"id\":" + std::to_string(id);
+        REQUIRE(WaitFor([&]() { return received().find(reply) != std::string::npos; }));
+    }
+    CHECK(refused == 0);
+
+    const httplib::Result unknown = client.Post("/mcp/messages?sessionId=nope", ping, "application/json");
+    REQUIRE(unknown);
+    CHECK(unknown->status == 404);
+    const httplib::Result direct = client.Post("/mcp/messages", ping, "application/json");
+    REQUIRE(direct);
+    CHECK(direct->status == 200);
+    CHECK(direct->body.find("\"id\":7") != std::string::npos);
+
+    leave = true;
+    reader.join(); // ends at the next heartbeat
+    CHECK(WaitFor([&]() {
+        const httplib::Result r = client.Post(endpoint, ping, "application/json");
+        return r && r->status == 404; // the closed stream's session is gone
+    }));
+    server->OnStop();
+}
+
+TEST_CASE("a command result that is not UTF-8 still reaches the MCP client (#3101)") {
+    smatchet_tests::TestEnvGuard env;
+    AppController app;
+    Command c;
+    c.Name = "test.broken_text";
+    c.Summary = "Returns text cut inside a character.";
+    c.Handler = [](const nlohmann::json&, const CommandContext&) {
+        return CommandResult::Success({{"line", "cut \xC3"}});
+    };
+    app.Commands().Register(std::move(c));
+    const int port = FreePort();
+    std::unique_ptr<IPlugin> server = StartServer(app, port);
+    REQUIRE(WaitFor([&]() { return Running(server); }));
+    httplib::Client client = MakeClient(port);
+    const httplib::Result rest = client.Post("/mcp/tools/call", R"({"name":"test.broken_text"})", "application/json");
+    REQUIRE(rest);
+    CHECK(rest->status == 200);
+    CHECK(rest->body.find("cut ") != std::string::npos);
+    const httplib::Result rpc = client.Post(
+        "/mcp/messages", R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"test.broken_text"}})",
+        "application/json");
+    REQUIRE(rpc);
+    CHECK(rpc->body.find("cut ") != std::string::npos);
+    server->OnStop();
+}
+
+namespace {
+
+// One SSE client whose reader the test can hold up, as a client that does not read its stream does.
+class SseReader {
+  public:
+    explicit SseReader(int port) {
+        thread_ = std::thread([this, port]() {
+            httplib::Client client = MakeClient(port);
+            client.Get("/mcp/sse", [this](const char* data, std::size_t size) {
+                while (hold.load() && !leave.load()) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                std::lock_guard<std::mutex> lock(mutex_);
+                text_.append(data, size);
+                return !leave.load();
+            });
+        });
+    }
+    ~SseReader() { Leave(); }
+    SseReader(const SseReader&) = delete;
+    SseReader& operator=(const SseReader&) = delete;
+
+    void Leave() {
+        leave = true;
+        if (thread_.joinable()) {
+            thread_.join();
+        }
+    }
+    /// The path the stream's first event names; empty until it came.
+    std::string Endpoint() {
+        const std::string prefix = "event: endpoint\ndata: ";
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::size_t end = text_.find("\n\n");
+        return end == std::string::npos ? std::string() : text_.substr(prefix.size(), end - prefix.size());
+    }
+
+    std::atomic<bool> hold{false};
+    std::atomic<bool> leave{false};
+
+  private:
+    std::mutex mutex_;
+    std::string text_;
+    std::thread thread_;
+};
+
+std::string CallBody(int id, const char* name) {
+    return R"({"jsonrpc":"2.0","id":)" + std::to_string(id) + R"(,"method":"tools/call","params":{"name":")" + name +
+           "\"}}";
+}
+
+} // namespace
+
+TEST_CASE("a reply whose SSE stream closed during the call comes in the response body (#3057)") {
+    smatchet_tests::TestEnvGuard env;
+    AppController app;
+    std::atomic<bool> entered{false};
+    std::atomic<bool> go{false};
+    Command c;
+    c.Name = "test.slow";
+    c.Summary = "Answers when the test says so.";
+    c.Handler = [&entered, &go](const nlohmann::json&, const CommandContext&) {
+        entered = true;
+        (void)WaitFor([&go]() { return go.load(); });
+        return CommandResult::Success({{"slow", "finished"}});
+    };
+    app.Commands().Register(std::move(c));
+    const int port = FreePort();
+    std::unique_ptr<IPlugin> server = StartServer(app, port);
+    REQUIRE(WaitFor([&]() { return Running(server); }));
+    SseReader reader(port);
+    REQUIRE(WaitFor([&]() { return !reader.Endpoint().empty(); }));
+    const std::string endpoint = reader.Endpoint();
+
+    int status = 0;
+    std::string body;
+    std::thread caller([&]() {
+        httplib::Client client = MakeClient(port);
+        const httplib::Result r = client.Post(endpoint, CallBody(5, "test.slow"), "application/json");
+        status = r ? r->status : -1;
+        body = r ? r->body : std::string();
+    });
+    const bool started = WaitFor([&]() { return entered.load(); });
+    reader.Leave();
+    httplib::Client probe = MakeClient(port);
+    const bool closed = WaitFor([&]() {
+        const httplib::Result r = probe.Post(endpoint, "{}", "application/json");
+        return r && r->status == 404;
+    });
+    go = true;
+    caller.join();
+    CHECK(started);
+    CHECK(closed);
+    CHECK(status == 200);
+    CHECK(body.find("finished") != std::string::npos);
+    server->OnStop();
+}
+
+TEST_CASE("a request to an SSE stream nobody reads is refused before it runs (#3057)") {
+    smatchet_tests::TestEnvGuard env;
+    AppController app;
+    std::atomic<int> runs{0};
+    Command c;
+    c.Name = "test.big";
+    c.Summary = "Returns three megabytes.";
+    c.Handler = [&runs](const nlohmann::json&, const CommandContext&) {
+        ++runs;
+        return CommandResult::Success({{"text", std::string(3u * 1024u * 1024u, 'x')}});
+    };
+    app.Commands().Register(std::move(c));
+    const int port = FreePort();
+    std::unique_ptr<IPlugin> server = StartServer(app, port);
+    REQUIRE(WaitFor([&]() { return Running(server); }));
+    SseReader reader(port);
+    REQUIRE(WaitFor([&]() { return !reader.Endpoint().empty(); }));
+    const std::string endpoint = reader.Endpoint();
+    reader.hold = true;
+
+    httplib::Client client = MakeClient(port);
+    int accepted = 0;
+    int refused = 0;
+    for (int id = 1; id <= 20 && refused == 0; ++id) {
+        const httplib::Result r = client.Post(endpoint, CallBody(id, "test.big"), "application/json");
+        REQUIRE(r);
+        ++(r->status == 503 ? refused : accepted);
+    }
+    CHECK(refused == 1);
+    CHECK(runs.load() == accepted);
+    reader.Leave();
+    server->OnStop();
 }

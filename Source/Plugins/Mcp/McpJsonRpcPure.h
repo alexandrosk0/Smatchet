@@ -113,6 +113,10 @@ std::string BuildRunLuaSummary(const nlohmann::json& arguments);
 /** Tool name plus sorted argument keys and allowlisted identifier values. */
 std::string BuildToolCallSummary(const std::string& toolName, const nlohmann::json& arguments);
 
+/// Puts the outcome of a Lua tool into a JSON-RPC reply. Only `error` marks a failure: a tool that ran and returned
+/// nothing succeeded, and a client told otherwise would repeat its write (#3054).
+void SetLuaToolReply(nlohmann::json& reply, const std::string& result, const std::string& error);
+
 std::string ExtractJsonRpcErrorMessage(const nlohmann::json& jres, std::size_t maxLen);
 
 } // namespace pure

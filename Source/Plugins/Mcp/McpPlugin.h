@@ -125,6 +125,12 @@ class McpPlugin : public IPlugin, public IPluginMcpStatus {
     void HandleJsonRpcRegistryCall(const std::string& name, const nlohmann::json& params, const std::string& rpcRemote,
                                    nlohmann::json& jres);
 
+    /// Lets in a request posted for the SSE stream `sessionId` (GET /mcp/sse), or answers `res` with why not. A request
+    /// that `wantsReply` is owed one SendJsonRpcReply. Any thread.
+    bool AdmitSseRequest(const std::string& sessionId, bool wantsReply, httplib::Response& res);
+    /// Sends `reply` on that stream, or in `res` when `sessionId` is empty or its stream has closed. Any thread.
+    void SendJsonRpcReply(const std::string& sessionId, const nlohmann::json& reply, httplib::Response& res);
+
     /// JSON-RPC `tools/call` `run_lua` arm: execute (or reject) a Lua snippet/script into `jres`.
     void HandleJsonRpcRunLua(const nlohmann::json& params, const std::string& rpcRemote, nlohmann::json& jres);
 
