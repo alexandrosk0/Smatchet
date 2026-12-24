@@ -27,7 +27,7 @@
 // ---------------------------------------------------------------------------
 
 constexpr const char* kImmediateModeErrorMsg =
-    "imgui.* not allowed inside cached provider / window — use draw:* instead";
+    "imgui.* not allowed inside cached provider / window / hooks setup — use draw:* instead";
 
 // Recorder-method input-bounds caps per plan §Crash-safety hardening.
 constexpr std::size_t kRecorderStringCap = 64u * 1024u;

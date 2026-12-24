@@ -222,6 +222,7 @@ void AppController::Impl::LuaRegisterFieldDisplayCachedBind(const std::string& f
     if (fieldId.empty() || !fn.valid()) {
         return;
     }
+    setupRegistrations_.Note(smatchet::lua::SetupRegistrationKind::FieldRendererById, fieldId);
     fieldDisplayCachedProviders_[fieldId] = sol::protected_function(std::move(fn));
     // Bump invalidates every cached entry that holds a (possibly-stale) provider ref. Per-entry
     // input comparison in TryRenderCachedLuaField handles ordinary value changes; this is the
@@ -238,6 +239,7 @@ void AppController::Impl::LuaRegisterFieldDisplayCachedByNameBind(const std::str
     if (displayName.empty() || !fn.valid()) {
         return;
     }
+    setupRegistrations_.Note(smatchet::lua::SetupRegistrationKind::FieldRendererByName, AsciiLowerCopy(displayName));
     fieldDisplayCachedProvidersByName_[AsciiLowerCopy(displayName)] = sol::protected_function(std::move(fn));
     app_.luaProviderGen_.fetch_add(1);
 }
@@ -258,6 +260,11 @@ void AppController::Impl::LuaRegisterFieldIconMapBind(const std::string& fieldKe
             inner[ToLowerAsciiCopy(kObj.as<std::string>())] = vObj.as<std::string>();
         }
     });
+    if (byName.value_or(false)) {
+        setupRegistrations_.Note(smatchet::lua::SetupRegistrationKind::IconMapByName, ToLowerAsciiCopy(fieldKey));
+    } else {
+        setupRegistrations_.Note(smatchet::lua::SetupRegistrationKind::IconMapById, fieldKey);
+    }
     std::lock_guard<std::mutex> lock(fieldIconMapsMutex_);
     if (byName.value_or(false)) {
         fieldIconMapsByDisplayName_[ToLowerAsciiCopy(fieldKey)] = std::move(inner);
@@ -326,6 +333,7 @@ void AppController::Impl::LuaUiRegisterWindowBind(const std::string& name, sol::
     smatchet::lua::PendingLuaWindowOp op;
     op.kind = smatchet::lua::PendingLuaWindowOp::Kind::Register;
     op.name = name;
+    setupRegistrations_.Note(smatchet::lua::SetupRegistrationKind::Window, name);
     if (drawFn.valid()) {
         op.drawFn = sol::protected_function(std::move(drawFn));
     }
@@ -403,6 +411,9 @@ void AppController::Impl::LuaUiInvalidateFieldCacheBind(sol::optional<std::strin
 void AppController::NotifyLuaTicketDataChanged() { luaWindowDataGen_.fetch_add(1); }
 
 void AppController::Impl::LuaUiRegisterTicketActionBind(const std::string& name, const std::string& callbackFuncName) {
+    if (!callbackFuncName.empty()) {
+        setupRegistrations_.Note(smatchet::lua::SetupRegistrationKind::TicketAction, name);
+    }
     std::lock_guard<std::mutex> lock(luaActionsMutex_);
     luaTicketActions_.erase(
         std::remove_if(luaTicketActions_.begin(), luaTicketActions_.end(),
@@ -414,6 +425,9 @@ void AppController::Impl::LuaUiRegisterTicketActionBind(const std::string& name,
 }
 
 void AppController::Impl::LuaUiRegisterGlobalActionBind(const std::string& name, const std::string& callbackFuncName) {
+    if (!callbackFuncName.empty()) {
+        setupRegistrations_.Note(smatchet::lua::SetupRegistrationKind::GlobalAction, name);
+    }
     {
         std::lock_guard<std::mutex> lock(luaActionsMutex_);
         luaGlobalActions_.erase(
@@ -424,37 +438,85 @@ void AppController::Impl::LuaUiRegisterGlobalActionBind(const std::string& name,
             luaGlobalActions_.push_back({name, callbackFuncName});
         }
     }
-    // commandRegistry_ has its own internal locking; do NOT hold luaActionsMutex_ across this
-    // call. ExecuteLuaGlobalAction's handler closure does not re-enter luaActionsMutex_.
+    if (!callbackFuncName.empty()) {
+        MirrorLuaGlobalActionAsCommand(name);
+    }
+}
 
-    // Mirror into the unified command registry as a `lua.<name>` command so it is
-    // discoverable via CLI / MCP / Palette without extra registration. See plan §Lua.
-    if (app_.commandRegistry_) {
-        const std::string cmdName = "lua." + name;
-        // De-dup: if the action was already registered (e.g. script reloaded), remove the old one
-        // from the registry. There is no `Unregister` API (registrations are permanent for safety),
-        // so we skip re-registration when the exact name is already present.
-        if (!app_.commandRegistry_->HasExact(cmdName) && !name.empty() && !callbackFuncName.empty()) {
-            smatchet::cmd::Command c;
-            c.Name = cmdName;
-            c.Category = "lua";
-            c.Summary = "(Lua) " + name;
-            c.Description = "Lua global action registered via ui.register_global_action(\"" + name + "\", ...).";
-            c.Idempotent = false; // Lua actions may mutate state
-            c.AsyncSafe = true;
-            // Capture by value so the handler owns a copy of the callback name string.
-            const std::string cbName = callbackFuncName;
-            AppController* appPtr = &app_;
-            c.Handler = [appPtr, cbName](const nlohmann::json& /*args*/, const smatchet::cmd::CommandContext& /*ctx*/) {
-                appPtr->ExecuteLuaGlobalAction(cbName);
-                return smatchet::cmd::CommandResult::Success(nlohmann::json::object());
-            };
-            try {
-                app_.commandRegistry_->Register(std::move(c));
-            } catch (const std::exception& ex) {
-                LOG_WARN("LuaUiRegisterGlobalActionBind: could not register '%s' in registry: %s", cmdName.c_str(),
-                         ex.what());
-            }
+void AppController::Impl::MirrorLuaGlobalActionAsCommand(const std::string& name) {
+    // No registry yet while the startup hooks run: InitCommands mirrors what they registered.
+    // commandRegistry_ has its own internal locking; callers must not hold luaActionsMutex_ across this
+    // call. There is no `Unregister` API (registrations are permanent for safety), so a name that is
+    // already present keeps its command.
+    const std::string cmdName = "lua." + name;
+    if (!app_.commandRegistry_ || name.empty() || app_.commandRegistry_->HasExact(cmdName)) {
+        return;
+    }
+    smatchet::cmd::Command c;
+    c.Name = cmdName;
+    c.Category = "lua";
+    c.Summary = "(Lua) " + name;
+    c.Description = "Lua global action registered via ui.register_global_action(\"" + name + "\", ...).";
+    c.Idempotent = false; // Lua actions may mutate state
+    c.AsyncSafe = true;
+    // By action name, looked up at run time: the command outlives a reload that gives the action
+    // another callback or removes it.
+    AppController* appPtr = &app_;
+    c.Handler = [appPtr, name](const nlohmann::json& /*args*/, const smatchet::cmd::CommandContext& /*ctx*/) {
+        if (!appPtr->ExecuteLuaGlobalAction(name)) {
+            return smatchet::cmd::CommandResult::Failure(smatchet::cmd::ErrorCode::HandlerError,
+                                                         "The Lua action '" + name +
+                                                             "' is no longer registered by a setup script.");
+        }
+        return smatchet::cmd::CommandResult::Success(nlohmann::json::object());
+    };
+    try {
+        app_.commandRegistry_->Register(std::move(c));
+    } catch (const std::exception& ex) {
+        LOG_WARN("LuaUiRegisterGlobalActionBind: could not register '%s' in registry: %s", cmdName.c_str(), ex.what());
+    }
+}
+
+void AppController::Impl::MirrorLuaGlobalActionsAsCommands() {
+    for (const std::string& name : app_.GetLuaGlobalActionNames()) {
+        MirrorLuaGlobalActionAsCommand(name);
+    }
+}
+
+void AppController::Impl::DropSetupRegistrations(const std::vector<smatchet::lua::SetupRegistration>& stale) {
+    using Kind = smatchet::lua::SetupRegistrationKind;
+    for (const smatchet::lua::SetupRegistration& entry : stale) {
+        const std::string& key = entry.second;
+        switch (entry.first) {
+        case Kind::FieldRendererById:
+            LuaUnregisterFieldDisplayCachedBind(key);
+            break;
+        case Kind::FieldRendererByName:
+            LuaUnregisterFieldDisplayCachedByNameBind(key);
+            break;
+        case Kind::IconMapById:
+            LuaUnregisterFieldIconMapBind(key, false);
+            break;
+        case Kind::IconMapByName:
+            LuaUnregisterFieldIconMapBind(key, true);
+            break;
+        case Kind::Window:
+            LuaUiUnregisterWindowBind(key);
+            break;
+        case Kind::McpTool: {
+            std::lock_guard<std::mutex> lock(luaMcpToolsMutex_);
+            luaMcpTools_.erase(
+                std::remove_if(luaMcpTools_.begin(), luaMcpTools_.end(),
+                               [&key](const smatchet::lua::McpToolDefinition& d) { return d.name == key; }),
+                luaMcpTools_.end());
+            break;
+        }
+        case Kind::TicketAction:
+            LuaUiRegisterTicketActionBind(key, std::string()); // no callback: removes the action
+            break;
+        case Kind::GlobalAction:
+            LuaUiRegisterGlobalActionBind(key, std::string());
+            break;
         }
     }
 }

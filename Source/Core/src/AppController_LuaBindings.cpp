@@ -323,7 +323,7 @@ void AppController::Impl::LuaMcpRegisterToolBind(sol::table toolDef, sol::functi
     }
     smatchet::lua::McpToolDefinition def;
     ParseMcpToolDef(toolDef, def);
-    def.callback = sol::protected_function(std::move(callback));
+    setupRegistrations_.Note(smatchet::lua::SetupRegistrationKind::McpTool, def.name);
 
     std::lock_guard<std::mutex> lock(luaMcpToolsMutex_);
     luaMcpTools_.erase(std::remove_if(luaMcpTools_.begin(), luaMcpTools_.end(),
@@ -370,6 +370,10 @@ void AppController::Impl::PrepareFreshLuaState(sol::state& state) {
     // on these off-UI-thread states (no ImGui surface) — UI-mutating bindings stay
     // no-ops here (see smatchet::lua::InitLuaCore) — so set the UI alias directly.
     state["__smatchet_app_ui"] = this;
+    // Only the main state fills the shared tool list; a replayed setup script registers nothing, like the
+    // other registrations InitLuaCore makes inert. ExecuteLuaMcpTool replaces this with its own sink.
+    sol::table mcp = state["mcp"];
+    mcp.set_function("register_tool", []() {});
 }
 
 void AppController::Impl::ReplayActiveSetupScripts(sol::state& state, sol::environment& sandbox) {
@@ -674,11 +678,11 @@ void AppController::ReportLuaSetupError_(const std::string& detail) {
     scriptingWindowOpenRequested_.store(true);
 }
 
-void AppController::RunLuaSetupScript(const std::string& scriptPath) {
+VoidResult AppController::RunLuaSetupScript(const std::string& scriptPath) {
     const std::string path = ResolveLuaScriptPath(scriptPath);
     if (path.empty()) {
         ReportLuaSetupError_("invalid script path");
-        return;
+        return VoidResult::Err("invalid script path");
     }
     // An install without this setup script (no Scripts/ folder, or the user deleted the file)
     // has nothing to run: skip quietly. Only a file confirmed absent is skipped; one that exists
@@ -688,14 +692,15 @@ void AppController::RunLuaSetupScript(const std::string& scriptPath) {
         if (!ghc::filesystem::exists(ghc::filesystem::u8path(path), ec) && !ec) {
             LOG_INFO("RunLuaSetupScript: %s not found at %s; skipping.", scriptPath.c_str(), path.c_str());
             ClearPendingLuaScriptApproval(scriptPath); // nothing left to approve
-            return;
+            return VoidResult::Err(scriptPath + " was not found at " + path);
         }
     }
     // One read: the consent check and the run below see the same bytes (no check-then-reopen gap).
     std::string bytes;
     if (!LuaScriptLibraryService::ReadScriptBytesCapped(path, bytes)) {
-        ReportLuaSetupError_(scriptPath + ": " + LuaScriptLibraryService::kConsentUnreadableReason);
-        return;
+        const std::string unreadable = scriptPath + ": " + LuaScriptLibraryService::kConsentUnreadableReason;
+        ReportLuaSetupError_(unreadable);
+        return VoidResult::Err(unreadable);
     }
     // Consent gate BEFORE registering the script as an active setup script — a blocked script
     // must not enter activeSetupScripts_ (it would otherwise be retried on every worker job).
@@ -713,12 +718,12 @@ void AppController::RunLuaSetupScript(const std::string& scriptPath) {
             if (impl_->luaHost_) {
                 impl_->luaHost_->InvokeLogSinks(notice);
             }
-            return;
+            return VoidResult::Err(notice);
         }
     }
     // Approved some other way since it was held back (lua.approve-script, a reload): drop the row.
     ClearPendingLuaScriptApproval(scriptPath);
-    RunLuaSetupChunk_(scriptPath, path, bytes);
+    return RunLuaSetupChunk_(scriptPath, path, bytes);
 }
 
 void AppController::RunApprovedLuaSetupScript(const std::string& scriptName, const std::string& resolvedPath,
@@ -732,11 +737,11 @@ void AppController::RunApprovedLuaSetupScript(const std::string& scriptName, con
         return;
     }
     ClearPendingLuaScriptApproval(scriptName);
-    RunLuaSetupChunk_(scriptName, resolvedPath, bytes);
+    (void)RunLuaSetupChunk_(scriptName, resolvedPath, bytes); // it reports its own errors
 }
 
-void AppController::RunLuaSetupChunk_(const std::string& scriptPath, const std::string& path,
-                                      const std::string& bytes) {
+VoidResult AppController::RunLuaSetupChunk_(const std::string& scriptPath, const std::string& path,
+                                            const std::string& bytes) {
     // activeSetupScripts_ is read by AutomationWorkerLoop on the worker thread — every mutation
     // must take automationJobMutex_ so the worker's snapshot copy sees a consistent vector.
     {
@@ -760,24 +765,32 @@ void AppController::RunLuaSetupChunk_(const std::string& scriptPath, const std::
         sol::error err = script;
         ReportLuaSetupError_(err.what());
         LOG_TRACE("RunLuaSetupScript: load_error path=%s %s", path.c_str(), err.what());
-        return;
+        return VoidResult::Err(err.what());
     }
     sol::protected_function func = script;
     sandbox.set_on(func);
+    impl_->setupRegistrations_.BeginRun(scriptPath);
 
     lua_sethook(
         lua.lua_state(), [](lua_State* L, lua_Debug* /*ar*/) { luaL_error(L, "Script execution timeout exceeded."); },
         LUA_MASKCOUNT, 100000);
 
-    auto res = func();
+    // At startup there is no ImGui frame yet, so a top-level imgui.* call must be a Lua error, not a crash.
+    sol::protected_function_result res;
+    {
+        LuaImmediateModeGuard noImGui(false);
+        res = func();
+    }
 
     lua_sethook(lua.lua_state(), nullptr, 0, 0);
 
+    impl_->DropSetupRegistrations(impl_->setupRegistrations_.EndRun(res.valid()));
     if (!res.valid()) {
         sol::error err = res;
         ReportLuaSetupError_(err.what());
         LOG_TRACE("RunLuaSetupScript: failed path=%s", path.c_str());
-    } else {
-        LOG_TRACE("RunLuaSetupScript: ok path=%s", path.c_str());
+        return VoidResult::Err(err.what());
     }
+    LOG_TRACE("RunLuaSetupScript: ok path=%s", path.c_str());
+    return VoidOk();
 }

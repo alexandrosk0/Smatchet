@@ -909,22 +909,18 @@ std::string AppController::ExecuteLuaMcpTool(const std::string& name, const std:
     // bound to callState; nothing here touches `lua`.
     sol::state callState;
     impl_->PrepareFreshLuaState(callState);
-    std::vector<smatchet::lua::McpToolDefinition> localTools;
+    std::unordered_map<std::string, sol::protected_function> localTools;
 
     sol::table mcpTbl = callState["mcp"];
     if (mcpTbl.valid()) {
-        std::vector<smatchet::lua::McpToolDefinition>* sink = &localTools;
+        std::unordered_map<std::string, sol::protected_function>* sink = &localTools;
         mcpTbl.set_function("register_tool", [sink](sol::table def, sol::function cb) {
             if (!def.valid() || !cb.valid()) {
                 return;
             }
             smatchet::lua::McpToolDefinition d;
             AppController::Impl::ParseMcpToolDef(def, d);
-            d.callback = sol::protected_function(std::move(cb));
-            sink->erase(std::remove_if(sink->begin(), sink->end(),
-                                       [&](const smatchet::lua::McpToolDefinition& x) { return x.name == d.name; }),
-                        sink->end());
-            sink->push_back(std::move(d));
+            (*sink)[d.name] = sol::protected_function(std::move(cb));
         });
     }
 
@@ -932,15 +928,13 @@ std::string AppController::ExecuteLuaMcpTool(const std::string& name, const std:
     impl_->ReplayActiveSetupScripts(callState, sandbox);
 
     sol::protected_function callback;
-    for (auto& t : localTools) {
-        if (t.name == name) {
-            callback = t.callback;
-            break;
-        }
+    const auto toolIt = localTools.find(name);
+    if (toolIt != localTools.end()) {
+        callback = toolIt->second;
     }
     if (!callback.valid()) {
         // Known to the shared registry but not produced by replaying the setup scripts —
-        // i.e. it was registered ad-hoc (e.g. by a prior run_lua snippet), so it cannot be
+        // i.e. it was registered ad-hoc (e.g. from the Lua console), so it cannot be
         // rebuilt on a fresh state. Degenerate, already-racy usage; fail cleanly.
         outError = "Tool not available (not defined by a setup script)";
         LOG_TRACE("ExecuteLuaMcpTool: not_rebuildable name=%s", name.c_str());
@@ -1330,7 +1324,7 @@ void AppController::ExecuteLuaTicketAction(const std::string& name, const std::s
     impl_->automationJobCv_.notify_one();
 }
 
-void AppController::ExecuteLuaGlobalAction(const std::string& name) {
+bool AppController::ExecuteLuaGlobalAction(const std::string& name) {
     std::string callbackFuncName;
     {
         std::lock_guard<std::mutex> lock(impl_->luaActionsMutex_);
@@ -1342,11 +1336,12 @@ void AppController::ExecuteLuaGlobalAction(const std::string& name) {
         }
     }
     if (callbackFuncName.empty()) {
-        return;
+        return false;
     }
     {
         std::lock_guard<std::mutex> lock(impl_->automationJobMutex_);
         impl_->automationJobs_.push_back({AutomationJob::Type::GlobalAction, callbackFuncName, {}, ""});
     }
     impl_->automationJobCv_.notify_one();
+    return true;
 }

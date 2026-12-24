@@ -1376,6 +1376,8 @@ add_executable(SmatchetTests
     # E6). Header-only (Source/Core/include/AiLuaPromptRateLimit.h); no extra
     # .cpp source — the glue calls the helper, the helper is the testable unit.
     Core/AiLuaPromptRateLimit.test.cpp
+    # Header-only (Source/Core/include/Lua/LuaSetupRegistrationsPure.h), no sol2.
+    Core/LuaSetupRegistrationsPure.test.cpp
     Core/CliArgCoercion.test.cpp
     Core/CliExitCodes.test.cpp
     # EmitEnvelope flushes stdout before returning (the Bucket-E lane read an unflushed, lost envelope as a collapse).

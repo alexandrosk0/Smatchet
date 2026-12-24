@@ -20,7 +20,9 @@ void AppController::InitLua() {}
 // here or the linker reports a multiple-definition error in the no-Lua build (pre-existing
 // quirk; the Scripts/ enumeration does not actually depend on Lua being compiled in).
 
-void AppController::RunLuaSetupScript(const std::string& /*scriptPath*/) {}
+VoidResult AppController::RunLuaSetupScript(const std::string& /*scriptPath*/) {
+    return VoidResult::Err("Lua automation disabled");
+}
 
 void AppController::RunApprovedLuaSetupScript(const std::string& /*scriptName*/, const std::string& /*resolvedPath*/,
                                               const std::string& /*bytes*/,
@@ -32,7 +34,7 @@ void AppController::ExecuteLuaTicketAction(const std::string& /*name*/, const st
 
 std::vector<std::string> AppController::GetLuaGlobalActionNames() const { return {}; }
 
-void AppController::ExecuteLuaGlobalAction(const std::string& /*name*/) {}
+bool AppController::ExecuteLuaGlobalAction(const std::string& /*name*/) { return false; }
 
 bool AppController::ExecuteLuaConsoleSnippet(const std::string& /*code*/, std::string& outError,
                                              std::string& outResultSummary) {

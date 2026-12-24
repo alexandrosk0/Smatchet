@@ -12,8 +12,10 @@ Scripts are executed in a secure, sandboxed environment. File I/O and OS-level o
 Lua scripts are loaded from the `Scripts/` directory relative to the Smatchet executable (or current working directory). The two primary entry points are:
 
 - **`Automation.lua`**: Evaluated when running bulk ticket automation.
-- **`SmatchetHooks.lua`**: Edit it in **Automation -> Scripts & Actions...** (pick `SmatchetHooks.lua`, then **Save and Reload Hooks**). Not loaded automatically at process startup. Use it to register custom grid render hooks, ticket context-menu actions, global quick actions (see **Tools & Actions** tab), custom ImGui windows, MCP tools, and related UI hooks.
+- **`SmatchetHooks.lua`**: Edit it in **Automation -> Scripts & Actions...** (pick `SmatchetHooks.lua`, then **Save and Reload Hooks**). Smatchet also runs it at startup, once you have approved its content. A reload removes what the script registered before and no longer does; if the script stops with an error, the earlier registrations stay and the error is shown. Use it to register custom grid render hooks, ticket context-menu actions, global quick actions (see **Tools & Actions** tab), custom ImGui windows, MCP tools, and related UI hooks.
 - **`RunLua.lua`**: Scratch script for **Save and Run** (same Lua globals as hooks); lives next to the other `*.lua` files under `Scripts/`.
+
+The Windows installer adds a script only when it is missing: an update keeps the scripts you edited, and uninstalling leaves them in the install folder.
 
 ---
 
@@ -40,7 +42,7 @@ register_field_display_cached("priority", function(issue_id, field_id, raw, avai
 end)
 ```
 
-The 7th argument `draw` is a recorder. **You may not call `imgui.*` directly inside the provider** — Smatchet's `LuaImmediateModeGuard` raises `imgui.* not allowed inside cached provider / window — use draw:* instead` if you do. The recorder is required so C++ can replay the same operations between provider calls.
+The 7th argument `draw` is a recorder. **You may not call `imgui.*` directly inside the provider** — Smatchet's `LuaImmediateModeGuard` raises `imgui.* not allowed inside cached provider / window / hooks setup — use draw:* instead` if you do. The recorder is required so C++ can replay the same operations between provider calls.
 
 ### `draw` recorder API
 
@@ -75,7 +77,7 @@ If your provider reads Lua-global state outside the 6 documented args (theme tab
 
 ### `imgui` Module
 
-Available **only inside event-time callbacks** (`register_ticket_action`, `register_global_action`, MCP tools). Direct calls from inside a cached provider or a cached window draw fn raise `luaL_error` — use the `draw:*` recorder methods instead.
+Use it in a script run from the Scripts window with **Background** off, and in `draw:button` / `draw:input_text` callbacks. Every call is refused with an error at the top level of `SmatchetHooks.lua` (it also runs at startup, before there is a window), inside a cached provider and inside a window draw function; draw with the `draw:*` recorder methods in the last two. In ticket actions, global actions, `process_ticket`, background scripts and MCP tools `imgui` is `nil`.
 
 | Function | Description |
 | :--- | :--- |
@@ -96,7 +98,7 @@ You can construct completely custom dialogs and floating windows directly from L
 | `ui.unregister_window(name)` | Removes the window. |
 | `ui.invalidate_window(name)` | Forces the window to re-record on its next paint. Safe from any thread. |
 | `ui.invalidate_field_cache()` / `ui.invalidate_field_cache_for(ticket_id [, field_id])` | Drops cached cell entries — see above. |
-| `ui.register_ticket_action(name, callback_func_name)` | Row context-menu action. `name` is the menu label; registering again with the same `name` replaces the callback. `callback_func_name` is a top-level global function name; runs on a background thread. `my_callback(ticket)` receives the row's `Ticket`. See §3. |
+| `ui.register_ticket_action(name, callback_func_name)` | Row context-menu action. `name` is the menu label; registering again with the same `name` replaces the callback. `callback_func_name` is a top-level global function name; runs on a background thread. `my_callback(ticket_id)` receives the row's issue key as a string; call `smatchet.get_ticket(ticket_id)` for the `Ticket`. See §3. |
 | `ui.register_global_action(name, callback_func_name)` | Quick action on the **Tools & Actions** tab. Same replace-by-`name` semantics. See §3. |
 
 ### `mcp` Module
@@ -125,7 +127,7 @@ ai.add_context({ kind = "active_ticket", name = "Ticket", body = "PROJ-42" })
 ai.prompt("Summarise this ticket and propose two next steps.")
 ```
 
-**Threading**: `ai.*` is reachable only from UI-thread paths (`ui.register_ticket_action`, `ui.register_global_action`, `imgui.button` callbacks) — the `ai` global is bound only in the UI-thread Lua state, so referencing it from a background `process_ticket` worker or an automation script raises "attempt to index a nil value" immediately; there is no runtime race to avoid, just an absent global (Issue #1678). **Cost**: `ai.prompt` is event-time, never per-frame; it spawns a worker and returns immediately.
+**Threading**: the `ai` global exists only in the UI-thread Lua state: the `SmatchetHooks.lua` setup run, a script run from the Scripts window with **Background** off, and `draw:button` / `draw:input_text` callbacks. Ticket actions, global actions, `process_ticket`, background scripts and MCP tools run in a separate state without it, so using it there raises "attempt to index a nil value" (Issue #1678). **Cost**: `ai.prompt` is event-time, never per-frame; it spawns a worker and returns immediately.
 
 ### `Ticket` Object
 
@@ -300,12 +302,17 @@ Register these from the same setup script you use for field display (typically `
 
 **Global actions** — Open **Automation -> Scripts & Actions...** and use the **Tools & Actions** tab (or run the same callbacks from your own Lua). Runs with no selected row; use `smatchet.get_active_tickets()` for bulk work. Reopen the window from **Automation -> Scripts & Actions...** if you closed it.
 
-Callbacks share the same instruction budget as other one-shot Lua work (see section 4). There is no dedicated `ai` Lua module for prompts or context; use `log_info`, MCP tools, or automation flows separately.
+Callbacks share the same instruction budget as other one-shot Lua work (see section 4). They run on a background thread in a separate Lua state, where `ai` and `imgui` do not exist (see the `ai` and `imgui` modules in section 2).
 
 **Example — ticket row (log description snippet):**
 
 ```lua
-function preview_description(ticket)
+function preview_description(ticket_id)
+    local ticket, err = smatchet.get_ticket(ticket_id)
+    if not ticket then
+        log_info(ticket_id .. ": " .. err)
+        return
+    end
     local desc = ticket:get_field("description") or ""
     if #desc > 200 then
         desc = desc:sub(1, 200) .. "..."
@@ -353,10 +360,8 @@ mcp.register_tool({
             "required": ["ticket_id", "user"]
         }
     ]]
-}, function(params_json)
-    -- Parse the arguments provided by the LLM
-    local params = decode_json(params_json)
-    
+}, function(params)
+    -- The arguments the LLM provided, as a Lua table
     local ticket_id = params.ticket_id
     local user = params.user
     
@@ -384,19 +389,20 @@ You can create standalone floating windows to build internal tools or visualize 
 -- SmatchetHooks.lua
 local click_count = 0
 
-ui.register_window("My Custom Tool", function()
-    imgui.text("Welcome to my studio-specific tool.")
-    imgui.separator()
-    
-    if imgui.button("Click Me!") then
+-- The function records the window into `draw`; it runs again after a click, so the new count shows.
+ui.register_window("My Custom Tool", function(draw)
+    draw:text("Welcome to my studio-specific tool.")
+    draw:separator()
+
+    draw:button("Click Me!", function()
         click_count = click_count + 1
         log_info("Button clicked " .. tostring(click_count) .. " times!")
-    end
-    
-    imgui.text("Count: " .. tostring(click_count))
-    
+    end)
+
+    draw:text("Count: " .. tostring(click_count))
+
     if click_count > 5 then
-        imgui.text("You are clicking a lot!")
+        draw:text("You are clicking a lot!")
     end
 end)
 ```
