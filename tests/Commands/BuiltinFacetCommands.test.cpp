@@ -1715,6 +1715,50 @@ TEST_CASE("automation.* — id extraction shapes, empty-script guard, inline rel
     }
 }
 
+TEST_CASE("lua script approvals: only the person at this computer approves; every caller revokes and lists" *
+          doctest::test_suite("[high-risk]")) {
+    struct Caller {
+        CommandSource Source;
+        bool FromLocalCommandLine;
+        bool Approves;
+    };
+    const Caller callers[] = {{CommandSource::Mcp, false, false},   {CommandSource::Lua, false, false},
+                              {CommandSource::Mcp, true, true}, // the instance `--spawn` started
+                              {CommandSource::Cli, false, true},    {CommandSource::Palette, false, true},
+                              {CommandSource::Unreal, false, true}, {CommandSource::Internal, false, true}};
+    for (const Caller& caller : callers) {
+        CAPTURE(smatchet::cmd::CommandSourceString(caller.Source));
+        CAPTURE(caller.FromLocalCommandLine);
+        FakeAutomation autom;
+        InlinePoster poster;
+        CommandRegistry reg;
+        smatchet::cmd::RegisterAutomationCommands(reg, autom, poster);
+        CommandContext ctx;
+        ctx.Source = caller.Source;
+        ctx.FromLocalCommandLine = caller.FromLocalCommandLine;
+        // Neither a confirmation nor the MCP Lua setting lets a remote caller approve.
+        for (const bool confirmed : {false, true}) {
+            for (const bool mcpLuaAllowed : {false, true}) {
+                CAPTURE(confirmed);
+                CAPTURE(mcpLuaAllowed);
+                ctx.ConfirmedDestructive = confirmed;
+                ctx.McpLuaAllowed = mcpLuaAllowed;
+                autom.LastApprovedScript.clear();
+                const CommandResult r = reg.Dispatch("lua.approve-script", {{"script", "Hooks.lua"}}, ctx);
+                CHECK(r.Ok == caller.Approves);
+                CHECK(autom.LastApprovedScript == (caller.Approves ? "Hooks.lua" : ""));
+                if (!caller.Approves) {
+                    CHECK(r.Error.Code == ErrorCode::Forbidden);
+                }
+            }
+        }
+        // Taking trust away, or reading the list, never lets a script run.
+        CHECK(reg.Dispatch("lua.revoke-script", {{"script", "Hooks.lua"}}, ctx).Ok);
+        CHECK(autom.LastRevokedScript == "Hooks.lua");
+        CHECK(reg.Dispatch("lua.list-script-approvals", {}, ctx).Ok);
+    }
+}
+
 TEST_CASE("registry pre-handler pipeline — unknown command and missing required arg") {
     FakeTicketData data;
     CommandRegistry reg;

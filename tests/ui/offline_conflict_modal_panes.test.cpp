@@ -39,6 +39,7 @@
 
 #include "AppController.h"
 #include "Commands/Scenarios/UiTestScenario.h"
+#include "DraftStore.h"
 #include "FakeNetworkSwitch.h" // hold the fixture tracker down so a resolved edit is not replayed mid-case
 #include "SmatchetUiSession.h"
 #include "Tracker/TrackerFieldValueParseExplain.h"
@@ -123,6 +124,7 @@ void CancelConflictModal(ImGuiTestContext* ctx) {
 
 const char* const kHostTitle = "Smatchet - Active Project";
 const char* const kModalTitle = "ResolveMergeConflict";
+const char* const kQueuedSummary = "offline conflict modal pane test"; // the value the case's edit holds
 
 // Makes the host pane live. Returns the app, or nullptr (logged) when a gate is missing
 // or the pane never came up.
@@ -181,8 +183,8 @@ AppController* EnterConflictHost(ImGuiTestContext* ctx) {
 std::int64_t QueueConflictHostEdit(ImGuiTestContext* ctx, AppController* app) {
     std::string queueErr;
     const std::int64_t editId =
-        app->QueueFieldEditOffline("SMAT-1", "summary", "{\"summary\":\"offline conflict modal pane test\"}", queueErr,
-                                   std::string(), std::string("mine-original"), true);
+        app->QueueFieldEditOffline("SMAT-1", "summary", std::string("{\"summary\":\"") + kQueuedSummary + "\"}",
+                                   queueErr, std::string(), std::string("mine-original"), true);
     if (editId <= 0) {
         ctx->LogError("QueueFieldEditOffline returned %lld (err='%s') with read-only disabled + live "
                       "cache — the modal call site is unreachable; failing rather than faking green.",
@@ -826,16 +828,18 @@ std::string QueuedPayload(const KeyboardCase& c) {
 }
 
 // Alt+M / Alt+T resolve to mine / theirs, as Use Mine / Use Theirs do, and each button prints its key
-// (INPUT_UX_AUDIT.md #111). The fixture tracker is held down, so the re-queued edit stays queued and
-// its payload shows which side the key chose.
+// (INPUT_UX_AUDIT.md #111). Mine keeps the queued payload as it is and never rebuilds it from the text in the
+// dialog (#3291); theirs queues the server's value. The fixture tracker is held down, so the re-queued edit stays
+// queued and its payload shows which side the key chose.
 void CasePickKeysResolveToEachSide(ImGuiTestContext* ctx, const KeyboardCase& c) {
     smatchet_tests::ScopedFakeNetworkReset networkReset;
     smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
     const struct {
         ImGuiKeyChord Chord;
-        const char* Chosen; // the side the key picks (kScalarJson: mine 5, theirs 8)
+        const char* Chosen; // the side the key picks (the queued summary, or kScalarJson's theirs 8)
         const char* Other;
-    } picks[] = {{ImGuiMod_Alt | ImGuiKey_M, "\"5\"", "\"8\""}, {ImGuiMod_Alt | ImGuiKey_T, "\"8\"", "\"5\""}};
+    } picks[] = {{ImGuiMod_Alt | ImGuiKey_M, kQueuedSummary, "\"5\""},
+                 {ImGuiMod_Alt | ImGuiKey_T, "\"8\"", kQueuedSummary}};
     for (const auto& pick : picks) {
         if (!OpenWithCaretIn(ctx, kScalarJson, c.EditId, kScalarField)) {
             return;
@@ -856,6 +860,61 @@ void CasePickKeysResolveToEachSide(ImGuiTestContext* ctx, const KeyboardCase& c)
         IM_CHECK_NO_RET(payload.find(pick.Chosen) != std::string::npos);
         IM_CHECK_NO_RET(payload.find(pick.Other) == std::string::npos);
     }
+}
+
+// A queued value with no readable form (#3291): the pane has no Mine field, the value box opens empty, and Enter
+// there saves nothing, so it cannot clear the field. Alt+M still sends the edit as queued. The second context is
+// one written before `mineKnown` existed, whose `mine` is the value from before the edit.
+void CaseScalarUnknownMineKeepsQueuedPayload(ImGuiTestContext* ctx, const KeyboardCase& c) {
+    smatchet_tests::ScopedFakeNetworkReset networkReset;
+    smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
+    const char* const contexts[] = {"{\"kind\":\"scalar\",\"base\":\"a\",\"mineKnown\":false,\"theirs\":\"a, c\"}",
+                                    "{\"kind\":\"scalar\",\"base\":\"a\",\"mine\":\"a\",\"theirs\":\"a, c\"}"};
+    for (const char* contextJson : contexts) {
+        if (!OpenWithCaretIn(ctx, contextJson, c.EditId, kScalarField)) {
+            return;
+        }
+        IM_CHECK_NO_RET(!ctx->ItemExists("##SCMine"));
+        IM_CHECK_STR_EQ_NO_RET(ResolvedText().c_str(), "");
+        const std::string before = QueuedPayload(c);
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(WindowIsLive(kModalTitle));
+        IM_CHECK_NO_RET(QueuedPayload(c) == before);
+
+        ctx->KeyPress(ImGuiMod_Alt | ImGuiKey_M);
+        const bool resolved = YieldUntil(ctx, [] { return !WindowIsLive(kModalTitle); }, 60);
+        IM_CHECK_NO_RET(resolved);
+        if (!resolved) {
+            return;
+        }
+        IM_CHECK_NO_RET(QueuedPayload(c).find(kQueuedSummary) != std::string::npos);
+    }
+}
+
+// A resolution kept while an older context opened with the pre-edit value ("a") comes back, although the same
+// context now opens empty.
+void CaseScalarOlderContextRestoresKeptText(ImGuiTestContext* ctx, const KeyboardCase& c) {
+    IM_CHECK_NO_RET(smatchet::drafts::Put("offline.conflict", std::to_string(c.EditId), "a, b, c", "a"));
+    if (!OpenWithCaretIn(ctx, "{\"kind\":\"scalar\",\"base\":\"a\",\"mine\":\"a\",\"theirs\":\"a, c\"}", c.EditId,
+                         kScalarField)) {
+        return;
+    }
+    IM_CHECK_NO_RET(SmatchetOfflineConflictDraftRestoredForTest());
+    IM_CHECK_STR_EQ_NO_RET(ResolvedText().c_str(), "a, b, c");
+}
+
+// Enter with nothing typed keeps the user's side: the queued payload is not rebuilt from the text in the box.
+void CaseScalarUntouchedEnterKeepsQueuedPayload(ImGuiTestContext* ctx, const KeyboardCase& c) {
+    smatchet_tests::ScopedFakeNetworkReset networkReset;
+    smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
+    if (!OpenWithCaretIn(ctx, kScalarJson, c.EditId, kScalarField)) {
+        return;
+    }
+    ctx->KeyPress(ImGuiKey_Enter);
+    const bool resolved = YieldUntil(ctx, [] { return !WindowIsLive(kModalTitle); }, 60);
+    IM_CHECK_NO_RET(resolved);
+    IM_CHECK_NO_RET(QueuedPayload(c).find(kQueuedSummary) != std::string::npos);
 }
 
 // Opens the resolver on the case's conflict row as the `unverified` kind and clicks "Discard my edit".
@@ -967,6 +1026,9 @@ extern "C" void SmatchetRegisterOfflineConflictModalPanesTests(ImGuiTestEngine* 
     RegisterKeyboardCase(engine, "ConflictRow_EnterOpensResolver", CaseRowEnterOpensResolver);
     RegisterKeyboardCase(engine, "ConflictRow_ClickAndSpaceDoNotOpen", CaseRowClickAndSpaceDoNotOpen);
     RegisterKeyboardCase(engine, "Scalar_AltMAndAltTPickASide", CasePickKeysResolveToEachSide);
+    RegisterKeyboardCase(engine, "Scalar_UnknownMineKeepsQueuedPayload", CaseScalarUnknownMineKeepsQueuedPayload);
+    RegisterKeyboardCase(engine, "Scalar_UntouchedEnterKeepsQueuedPayload", CaseScalarUntouchedEnterKeepsQueuedPayload);
+    RegisterKeyboardCase(engine, "Scalar_OlderContextRestoresKeptText", CaseScalarOlderContextRestoresKeptText);
     RegisterKeyboardCase(engine, "Unverified_DiscardMyEditUndo", CaseDiscardMyEditUndo);
 }
 

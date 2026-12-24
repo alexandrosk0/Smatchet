@@ -1196,6 +1196,8 @@ struct UiDrawSession {
     /// resolves, which pixel-scrolls to it and clears the latch. Empty = no pending focus.
     std::string pendingFocusIssueId;
     bool gridPanesLoaded = false;
+    /// The panes are defaults because smatchet_panes.json could not be read (#2898): not saved over the user's.
+    bool gridPanesFromUnreadableFile = false;
     /// Debounced smatchet_panes.json save latch (mirrors prefsDirty).
     bool gridPanesDirty = false;
     std::chrono::steady_clock::time_point gridPanesSaveDueAt{};

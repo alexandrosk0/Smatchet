@@ -14,7 +14,7 @@ The Smatchet CLI exposes the full [unified Command System](docs/plans/command-sy
   - [commands](#commands) · [app](#app) · [sync](#sync) · [view](#view)
   - [tickets](#tickets) · [ticket](#ticket) · [fields](#fields) · [users](#users)
   - [attach](#attach) · [offline](#offline) · [config](#config)
-  - [perf](#perf) · [scenario](#scenario) · [debug](#debug)
+  - [perf](#perf) · [lua](#lua) · [scenario](#scenario) · [debug](#debug)
 - [Local-user-only commands and settings](#local-user-only-commands-and-settings)
 - [Config overrides](#config-overrides)
 - [Environment variables](#environment-variables)
@@ -400,6 +400,18 @@ Smatchet.exe cmd ticket.create --projectKey=PROJ --summary="Fix auth bug" --offl
 | `perf.reset` | — | Clear all accumulated measurements before a benchmark run |
 | `perf.frame_count` | — | `{scopeCount, totalCalls}` from the last frame |
 | `perf.toggle_panel` | `open?` *(bool)* | Show/hide the Performance Monitor panel. Omit to toggle. Dry-run supported. |
+
+---
+
+### lua
+
+A script under `Scripts/` runs only after it is approved at its current content. Scripts that were already there when Smatchet first ran this check were approved automatically; `lua.list-script-approvals` shows them. The check is off when `lua_script_consent_enforced` is `false` in `smatchet_config.json`, or `SMATCHET_LUA_CONSENT` is `off`.
+
+| Command | Params | Notes |
+|---|---|---|
+| `lua.list-script-approvals` | — | `{approved:[...], count}`: the paths of the approved scripts |
+| `lua.approve-script` | `script` *(required)* | Approve a script at its current content; review it first. [Local-user-only](#local-user-only-commands-and-settings): use the command palette, or `--spawn` while no Smatchet window with MCP on is open (an open one receives the command and refuses it) |
+| `lua.revoke-script` | `script` *(required)* | Take the approval back, from any source |
 
 ---
 

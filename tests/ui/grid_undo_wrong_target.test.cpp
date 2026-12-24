@@ -121,8 +121,10 @@ static void RegisterUndoAfterSiteSwitch(ImGuiTestEngine* engine) {
         AppController* app = SmatchetActiveUiTestAppController();
         IM_CHECK(app != nullptr);
         app->SyncWithBackend();
+        // An earlier test's rows satisfy the count, so wait for the sync itself: its answer predates the edits below
+        // and would overwrite them.
         IM_CHECK(YieldUntil(ctx, 900, [&] {
-            return !g_ui.gridPanes.empty() && g_ui.gridPanes.front().ticketsSnapshot &&
+            return !app->IsSyncPendingOrActive() && !g_ui.gridPanes.empty() && g_ui.gridPanes.front().ticketsSnapshot &&
                    g_ui.gridPanes.front().ticketsSnapshot->size() == kUndoFixtureRows && app->GetAvailableFields() &&
                    !app->GetAvailableFields()->empty();
         }));
