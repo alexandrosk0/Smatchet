@@ -335,7 +335,7 @@ void AppController::ShowRowsInPanesOfCacheKey_(const std::string& cacheBackendKe
     }
     for (const std::pair<GridLiveContext*, std::uint64_t>& pane : panes) {
         for (const CachedTicket& row : rows) {
-            ApplySavedRowToPane_(*pane.first, pane.second, cacheBackendKey, row, /*onlyIfShown=*/true);
+            ApplySavedRowToPane_(*pane.first, pane.second, cacheBackendKey, row, /*edit=*/0, /*onlyIfShown=*/true);
         }
     }
 }

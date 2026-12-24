@@ -6,20 +6,27 @@
 
 #include <doctest/doctest.h>
 
+#include "../support/FakeTrackerClient.h"
 #include "../support/OfflineQueueTestEnv.h"
 
 #include "AppController.h"
 #include "ConfigManager.h"
 #include "GridContextDepsAdapter.h"
+#include "GridLiveContext.h"
 #include "LocalCacheManager.h"
 #include "Persistence/ISyncCache.h"
 
+#include <SQLiteCpp/SQLiteCpp.h>
+
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <memory>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -149,4 +156,84 @@ TEST_CASE("pane roster: an edit of a shown row lands in the roster and in the ca
     // The saves are serial: once the second one is stored, give the apply that follows it a moment, then check.
     REQUIRE(WaitUntil([&]() { return SummaryOf(rig.App.GetActiveTicketsSnapshot(), "A-1") == "second edit"; }));
     CHECK(SortedIds(rig.App.GetActiveTicketsSnapshot()) == std::vector<std::string>({"A-1", "A-2"}));
+}
+
+// The save of the first edit lands while the second one is already on screen (#3294). The second save is made to fail,
+// so whatever the first one did to the roster is still there to see at the end.
+TEST_CASE("pane roster: the save of an earlier edit never replaces a later edit on screen") {
+    Rig rig;
+    const std::shared_ptr<std::atomic<std::uint32_t>> applied = std::make_shared<std::atomic<std::uint32_t>>(0);
+    rig.App.SetLocalDataRefreshCounterForTest(applied);
+    rig.Adapter.PublishOwnedTicketIds({"A-1", "A-2"});
+    rig.App.RefreshLocalData();
+    {
+        SQLite::Database other(rig.Db.Path, SQLite::OPEN_READWRITE);
+        other.setBusyTimeout(5000);
+        other.exec("CREATE TRIGGER fail_second BEFORE INSERT ON ticket_field_values_v2 "
+                   "WHEN NEW.field_value = 'second edit' BEGIN SELECT RAISE(ABORT, 'scripted'); END");
+    }
+    const std::uint32_t before = applied->load();
+    rig.App.UpdateTicket(Row("A-1", "first edit"));
+    rig.App.UpdateTicket(Row("A-1", "second edit"));
+    rig.App.UpdateTicket(Row("A-2", "marker")); // the saves are serial: once this one is applied, both others are over
+    const auto stored = [&](const char* id) {
+        CachedTicket t;
+        return rig.Adapter.CacheShared()->TryGetTicket(kKey, id, t) ? t.GetFieldValue("summary") : std::string();
+    };
+    REQUIRE(WaitUntil([&]() { return applied->load() == before + 2 && stored("A-2") == "marker"; }));
+    REQUIRE(stored("A-1") == "first edit");
+    CHECK(SummaryOf(rig.App.GetActiveTicketsSnapshot(), "A-1") == "second edit");
+}
+
+// A change probe reads the tracker, the user edits a ticket, and then the probe's older copy lands (#3151).
+TEST_CASE("pane roster: a change probe issued before a local edit does not undo it") {
+    Rig rig;
+    const auto withStamp = [](const std::string& id, const std::string& summary, const std::string& status,
+                              const char* updated) {
+        CachedTicket t = Row(id, summary);
+        t.fieldValues["status"] = status;
+        t.fieldValues["updated"] = updated;
+        return t;
+    };
+    const char* const kHeld = "2026-01-02T03:04:05.000+0000";
+    const char* const kNewer = "2026-01-02T03:09:05.000+0000";
+    rig.Adapter.CacheShared()->SaveTickets(
+        kKey, {withStamp("A-1", "one", "To Do", kHeld), withStamp("A-2", "two", "To Do", kHeld)});
+    std::unique_ptr<smatchet_tests::FakeTrackerClient> client = std::make_unique<smatchet_tests::FakeTrackerClient>();
+    client->SetFetchIssuesResult({withStamp("A-1", "one", "To Do", kHeld), withStamp("A-2", "two", "Done", kNewer)});
+    rig.Adapter.SetBackend(std::move(client), kKey);
+    rig.Adapter.SetLastTrackerConnectivityState(ITicketSyncDeps::ConnectivityState::AuthenticatedReachable);
+    rig.Adapter.PublishOwnedTicketIds({"A-1", "A-2"});
+    rig.App.RefreshLocalData();
+    GridLiveContext* const pane = rig.App.EnsurePaneContextLive("main", "Jira");
+    REQUIRE(pane != nullptr);
+    TrackerField status;
+    status.Id = "status";
+    status.Name = "Status";
+    pane->fieldCatalog.AvailableFields =
+        std::make_shared<const std::vector<TrackerField>>(std::vector<TrackerField>(1, status));
+
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TicketChangeMonitorEnabled = true;
+    rig.App.TickChangeMonitors(cfg); // the silent baseline
+    pane->nextChangePollAt = std::chrono::steady_clock::time_point();
+    const std::chrono::system_clock::time_point anchor = pane->changeSinceAnchor;
+    rig.App.TickChangeMonitors(cfg); // the probe
+    rig.App.UpdateTicket(withStamp("A-1", "one", "Done", kHeld));
+
+    const auto statusOf = [&](const std::string& id) {
+        const std::shared_ptr<const std::vector<CachedTicket>> rows = rig.App.GetActiveTicketsSnapshot();
+        for (const CachedTicket& t : *rows) {
+            if (t.id == id) {
+                return t.GetFieldValue("status");
+            }
+        }
+        return std::string();
+    };
+    REQUIRE(WaitUntil([&]() {
+        rig.App.mainThreadDispatcher.Drain();
+        return statusOf("A-2") == "Done"; // the probe has landed: a colleague's change to the other ticket shows
+    }));
+    CHECK(statusOf("A-1") == "Done");
+    CHECK(pane->changeSinceAnchor == anchor); // the skipped row is read again by the next probe
 }

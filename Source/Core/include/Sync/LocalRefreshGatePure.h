@@ -8,6 +8,10 @@
 // A single-ticket save no longer re-reads the namespace: it applies the saved row to the roster in memory and records
 // it here, so a wholesale read that STARTED before the save landed cannot put the older row back (see
 // RecordSavedRow / OverlayNewerSavedRows).
+//
+// A local edit shows at once and is saved a moment later. Until its save lands the cache holds the older row, so the
+// edit is recorded here too (RecordEditedRow): every read is overlaid with it, the save of an earlier edit of the same
+// ticket does not replace it (IsNewestEdit), and a change probe that was already on its way skips it (EditedSince).
 
 #include "CachedTicketTypes.h"
 
@@ -15,7 +19,9 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -37,7 +43,7 @@ class LocalRefreshGate {
         }
         applied_ = ticket;
         savedRows_.erase(std::remove_if(savedRows_.begin(), savedRows_.end(),
-                                        [ticket](const SavedRow& r) { return r.Ticket < ticket; }),
+                                        [ticket](const SavedRow& r) { return !r.Unsaved && r.Ticket < ticket; }),
                          savedRows_.end());
         return true;
     }
@@ -50,23 +56,49 @@ class LocalRefreshGate {
     /// record for the same id and namespace replaces the older one. Call under the roster's lock.
     void RecordSavedRow(std::uint64_t ticket, std::uint64_t generation, const std::string& backendKey,
                         const CachedTicket& row) {
-        for (std::size_t i = 0; i < savedRows_.size(); ++i) {
-            const SavedRow& r = savedRows_[i];
-            if (r.Generation == generation && r.BackendKey == backendKey && r.Row.id == row.id) {
-                // Re-saved: it becomes the newest record, so the cap below evicts a truly older one first.
-                savedRows_.erase(savedRows_.begin() + static_cast<std::ptrdiff_t>(i));
-                break;
+        PutRecord(ticket, generation, backendKey, row, false);
+    }
+
+    /// Records `row`, a local edit applied to the roster whose save is only queued, and returns the number that names
+    /// this edit. Call under the roster's lock, in the same scope as the apply.
+    std::uint64_t RecordEditedRow(std::uint64_t generation, const std::string& backendKey, const CachedTicket& row) {
+        const std::uint64_t edit = Begin();
+        PutRecord(edit, generation, backendKey, row, true);
+        lastEdit_[row.id] = edit;
+        return edit;
+    }
+
+    /// False when a later edit of ticket `id` is still waiting for its save: the save of edit `edit` must leave the
+    /// roster row alone. Call under the roster's lock.
+    bool IsNewestEdit(std::uint64_t edit, const std::string& id) const {
+        return std::none_of(savedRows_.begin(), savedRows_.end(),
+                            [&](const SavedRow& r) { return r.Unsaved && r.Ticket > edit && r.Row.id == id; });
+    }
+
+    /// Edit `edit` will not be waited for any more: its save landed, failed or was dropped. A read that starts from
+    /// here on takes the cache's row; one already running is still overlaid. Nothing happens when a save or a later
+    /// edit replaced the record. Call under the roster's lock.
+    void SettleEdit(std::uint64_t edit) {
+        for (SavedRow& r : savedRows_) {
+            if (r.Unsaved && r.Ticket == edit) {
+                r.Unsaved = false;
+                r.Ticket = Begin();
+                return;
             }
         }
-        if (savedRows_.size() >= kMaxSavedRowOverlay) {
-            savedRows_.erase(savedRows_.begin());
+    }
+
+    /// Whether ticket `id` was edited here after `mark` was taken (from Begin()). Call under the roster's lock.
+    bool EditedSince(const std::string& id, std::uint64_t mark) const {
+        const std::unordered_map<std::string, std::uint64_t>::const_iterator it = lastEdit_.find(id);
+        return it != lastEdit_.end() && it->second > mark;
+    }
+
+    /// Drops the edits EditedSince no longer has to know about. Call under the roster's lock.
+    void ForgetEditsBefore(std::uint64_t mark) {
+        for (std::unordered_map<std::string, std::uint64_t>::iterator it = lastEdit_.begin(); it != lastEdit_.end();) {
+            it = it->second < mark ? lastEdit_.erase(it) : std::next(it);
         }
-        SavedRow rec;
-        rec.Ticket = ticket;
-        rec.Generation = generation;
-        rec.BackendKey = backendKey;
-        rec.Row = row;
-        savedRows_.push_back(std::move(rec));
     }
 
     /// Puts the rows saved AFTER the read `readTicket` started on top of `active` (that read's rows, about to replace
@@ -77,7 +109,8 @@ class LocalRefreshGate {
                                std::uint64_t currentGeneration, const std::string& readKey) const {
         bool changed = false;
         for (const SavedRow& r : savedRows_) {
-            if (r.Ticket <= readTicket || r.Generation != currentGeneration || r.BackendKey != readKey) {
+            if ((!r.Unsaved && r.Ticket <= readTicket) || r.Generation != currentGeneration ||
+                r.BackendKey != readKey) {
                 continue;
             }
             const auto it = std::find_if(active.begin(), active.end(),
@@ -93,22 +126,54 @@ class LocalRefreshGate {
     }
 
     /// Forgets every record (a backend swap or a retirement moved the pane's namespace). Call under the roster's lock.
-    void ClearSavedRows() { savedRows_.clear(); }
+    void ClearSavedRows() {
+        savedRows_.clear();
+        lastEdit_.clear();
+    }
 
     /// Records held now (tests).
     std::size_t SavedRowCount() const { return savedRows_.size(); }
 
   private:
     struct SavedRow {
+        bool Unsaved = false; // a local edit whose save has not landed: the cache still holds the older row
         std::uint64_t Ticket = 0;
         std::uint64_t Generation = 0;
         std::string BackendKey;
         CachedTicket Row;
     };
 
+    void PutRecord(std::uint64_t ticket, std::uint64_t generation, const std::string& backendKey,
+                   const CachedTicket& row, bool unsaved) {
+        for (std::size_t i = 0; i < savedRows_.size(); ++i) {
+            const SavedRow& r = savedRows_[i];
+            if (r.Generation == generation && r.BackendKey == backendKey && r.Row.id == row.id) {
+                // Re-saved: it becomes the newest record, so the cap below evicts a truly older one first.
+                savedRows_.erase(savedRows_.begin() + static_cast<std::ptrdiff_t>(i));
+                break;
+            }
+        }
+        if (savedRows_.size() >= kMaxSavedRowOverlay) {
+            // The oldest saved row; an unsaved edit is never dropped, since nothing else holds it yet.
+            const std::vector<SavedRow>::iterator oldest =
+                std::find_if(savedRows_.begin(), savedRows_.end(), [](const SavedRow& r) { return !r.Unsaved; });
+            if (oldest != savedRows_.end()) {
+                savedRows_.erase(oldest);
+            }
+        }
+        SavedRow rec;
+        rec.Unsaved = unsaved;
+        rec.Ticket = ticket;
+        rec.Generation = generation;
+        rec.BackendKey = backendKey;
+        rec.Row = row;
+        savedRows_.push_back(std::move(rec));
+    }
+
     std::atomic<std::uint64_t> issued_{0};
-    std::uint64_t applied_ = 0;       // guarded by the caller's roster lock
-    std::vector<SavedRow> savedRows_; // guarded by the caller's roster lock
+    std::uint64_t applied_ = 0;                               // guarded by the caller's roster lock
+    std::vector<SavedRow> savedRows_;                         // guarded by the caller's roster lock
+    std::unordered_map<std::string, std::uint64_t> lastEdit_; // ticket id -> its last edit; same guard
 };
 
 /// A refresh that lost the race still owes the roster the row its caller just saved (`admitId`): copies that row from

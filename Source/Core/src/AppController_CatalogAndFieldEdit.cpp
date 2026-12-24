@@ -576,14 +576,17 @@ void AppController::UpdateTicketInContext_(GridLiveContext& ctx, std::uint64_t c
     // Pillar 2: callers run on the UI thread, so the grid shows the change now and the SQLite write plus
     // the in-memory apply of the saved row run on a worker, in call order (two quick edits of one ticket never
     // land reversed).
-    PatchActiveTicketInPlace_(ctx, capturedGeneration, ticket);
+    const std::uint64_t edit = PatchActiveTicketInPlace_(ctx, capturedGeneration, capturedKey, ticket);
     // A context is never freed while the app runs (retired ones become husks), and the queued cache is
     // held weakly so a queued save never keeps a replaced database file open.
     GridLiveContext* const ctxPtr = &ctx;
     const std::weak_ptr<LocalCacheManager> queuedCache = cache;
     const std::string launchError =
-        ticketSaves_.Post([this, ctxPtr, capturedGeneration, capturedKey, ticket, queuedCache]() {
-            SaveTicketThenRefresh_(*ctxPtr, capturedGeneration, capturedKey, ticket, queuedCache);
+        ticketSaves_.Post([this, ctxPtr, capturedGeneration, capturedKey, ticket, queuedCache, edit]() {
+            SaveTicketThenRefresh_(*ctxPtr, capturedGeneration, capturedKey, ticket, queuedCache, edit);
+            // Also when the save failed or was dropped: a refresh from here on shows what the cache holds.
+            std::lock_guard<std::mutex> lock(ctxPtr->activeTicketsMutex_);
+            ctxPtr->localRefreshGate_.SettleEdit(edit);
         });
     if (!launchError.empty()) {
         // The save stays queued and runs with the next one; the grid already shows the change.
@@ -592,28 +595,31 @@ void AppController::UpdateTicketInContext_(GridLiveContext& ctx, std::uint64_t c
     }
 }
 
-void AppController::PatchActiveTicketInPlace_(GridLiveContext& ctx, std::uint64_t capturedGeneration,
-                                              const CachedTicket& ticket) {
+std::uint64_t AppController::PatchActiveTicketInPlace_(GridLiveContext& ctx, std::uint64_t capturedGeneration,
+                                                       const std::string& capturedKey, const CachedTicket& ticket) {
+    std::uint64_t edit = 0;
     {
         std::lock_guard<std::mutex> lock(ctx.activeTicketsMutex_);
         if (ctx.backendGeneration_.load() != capturedGeneration) {
-            return;
+            return edit;
         }
+        edit = ctx.localRefreshGate_.RecordEditedRow(capturedGeneration, capturedKey, ticket);
         const auto it = std::find_if(ctx.ActiveTickets.begin(), ctx.ActiveTickets.end(),
                                      [&ticket](const CachedTicket& row) { return row.id == ticket.id; });
         if (it == ctx.ActiveTickets.end()) {
-            return; // not shown in this pane (any more): the queued refresh admits it if it belongs here
+            return edit; // not shown in this pane (any more): the queued refresh admits it if it belongs here
         }
         *it = ticket;
         ctx.activeTicketsPublished_ = std::make_shared<const std::vector<CachedTicket>>(ctx.ActiveTickets);
     }
     ctx.ActiveTicketsRevision.fetch_add(1);
     NotifyLuaTicketDataChanged();
+    return edit;
 }
 
 void AppController::SaveTicketThenRefresh_(GridLiveContext& ctx, std::uint64_t capturedGeneration,
                                            const std::string& capturedKey, const CachedTicket& ticket,
-                                           const std::weak_ptr<LocalCacheManager>& queuedCache) {
+                                           const std::weak_ptr<LocalCacheManager>& queuedCache, std::uint64_t edit) {
     const std::shared_ptr<LocalCacheManager> cache = queuedCache.lock();
     if (!cache || cache != std::atomic_load(&Cache)) {
         // The database was recreated since: it resyncs from the tracker, and this row with it.
@@ -642,7 +648,7 @@ void AppController::SaveTicketThenRefresh_(GridLiveContext& ctx, std::uint64_t c
     // Apply the saved row to the pane in memory: no namespace re-read, and a read already in flight cannot put the
     // older row back (the refresh gate's overlay).
     try {
-        ApplySavedRowToPane_(ctx, capturedGeneration, capturedKey, ticket);
+        ApplySavedRowToPane_(ctx, capturedGeneration, capturedKey, ticket, edit);
     } catch (const std::exception& ex) {
         // The grid keeps its patched row; the next refresh re-reads the cache.
         LOG_ERROR("AppController::UpdateTicket could not apply the saved row key='%s' ticket='%s' err=%s",
@@ -651,7 +657,8 @@ void AppController::SaveTicketThenRefresh_(GridLiveContext& ctx, std::uint64_t c
 }
 
 void AppController::ApplySavedRowToPane_(GridLiveContext& ctx, std::uint64_t capturedGeneration,
-                                         const std::string& capturedKey, const CachedTicket& ticket, bool onlyIfShown) {
+                                         const std::string& capturedKey, const CachedTicket& ticket, std::uint64_t edit,
+                                         bool onlyIfShown) {
     if (localDataRefreshCounterForTest_) {
         localDataRefreshCounterForTest_->fetch_add(1, std::memory_order_relaxed);
     }
@@ -677,20 +684,28 @@ void AppController::ApplySavedRowToPane_(GridLiveContext& ctx, std::uint64_t cap
         if (onlyIfShown && it == ctx.ActiveTickets.end()) {
             return;
         }
-        // Taken inside the roster lock, after the save committed: a wholesale read that started earlier holds an
-        // older copy of this row and is overlaid with it when it lands.
-        const std::uint64_t ticketNo = ctx.localRefreshGate_.Begin();
-        if (it != ctx.ActiveTickets.end()) {
-            *it = ticket;
+        if (ctx.localRefreshGate_.IsNewestEdit(edit, ticket.id)) {
+            // Taken inside the roster lock, after the save committed: a wholesale read that started earlier holds an
+            // older copy of this row and is overlaid with it when it lands.
+            const std::uint64_t ticketNo = ctx.localRefreshGate_.Begin();
+            if (it != ctx.ActiveTickets.end()) {
+                *it = ticket;
+            } else {
+                ctx.ActiveTickets.push_back(ticket);
+                appended = true;
+            }
+            ctx.activeTicketsPublished_ = std::make_shared<const std::vector<CachedTicket>>(ctx.ActiveTickets);
+            ctx.ActiveTicketsRevision.fetch_add(1); // in the lock: the apply drain's id map trusts the pair
+            ctx.localRefreshGate_.RecordSavedRow(ticketNo, capturedGeneration, capturedKey, ticket);
+            LOG_TRACE("cache.rows: saved row '%s' applied to pane '%s' (%s, ticket=%llu)", ticket.id.c_str(),
+                      ctx.PaneId.c_str(), appended ? "appended" : "replaced",
+                      static_cast<unsigned long long>(ticketNo));
         } else {
-            ctx.ActiveTickets.push_back(ticket);
-            appended = true;
+            // The grid already shows a later edit of this ticket, whose own save follows: this older row must not
+            // take its place, not even for the moment until then (#3294).
+            LOG_TRACE("cache.rows: saved row '%s' not shown in pane '%s': a later edit is on screen", ticket.id.c_str(),
+                      ctx.PaneId.c_str());
         }
-        ctx.activeTicketsPublished_ = std::make_shared<const std::vector<CachedTicket>>(ctx.ActiveTickets);
-        ctx.ActiveTicketsRevision.fetch_add(1); // in the lock: the apply drain's id map trusts the pair
-        ctx.localRefreshGate_.RecordSavedRow(ticketNo, capturedGeneration, capturedKey, ticket);
-        LOG_TRACE("cache.rows: saved row '%s' applied to pane '%s' (%s, ticket=%llu)", ticket.id.c_str(),
-                  ctx.PaneId.c_str(), appended ? "appended" : "replaced", static_cast<unsigned long long>(ticketNo));
     }
     if (onlyIfShown) {
         NotifyLuaTicketDataChanged(); // which ids the pane owns is the sync's to say

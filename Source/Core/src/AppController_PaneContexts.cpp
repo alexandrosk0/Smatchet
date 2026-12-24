@@ -88,8 +88,13 @@ std::vector<std::string> ResolveSalientFieldIds(GridLiveContext& ctx) {
 // baseline - the view's key list never names them - and returned in `walkOwned` for the roster path.
 void SnapshotResidentForProbe(GridLiveContext& ctx, bool& useRoster, std::vector<std::string>& cachedKeys,
                               std::unordered_map<std::string, std::string>& residentUpdated,
-                              std::unordered_set<std::string>& walkOwned) {
+                              std::unordered_set<std::string>& walkOwned, std::uint64_t& editMark) {
     std::lock_guard<std::mutex> lock(ctx.activeTicketsMutex_);
+    // An edit made from here on is newer than what the probe brings back. Edits older than the previous probe's mark
+    // are of no interest to a probe that may still be on its way.
+    editMark = ctx.localRefreshGate_.Begin();
+    ctx.localRefreshGate_.ForgetEditsBefore(ctx.monitorState.LastProbeEditMark);
+    ctx.monitorState.LastProbeEditMark = editMark;
     walkOwned = smatchet::sync::WalkOwnedKeys(ctx.ActiveTickets,
                                               ctx.monitorState.ViewListedKnown ? &ctx.monitorState.ViewListed : nullptr,
                                               &ParentHierarchyPure::ParentKeyOf);
@@ -174,6 +179,8 @@ struct ProbeMergeResult {
     std::vector<CachedTicket> updatedTickets; // rows to persist
     std::vector<std::string> movedKeys;       // resident rows whose tracker version moved
     std::vector<std::string> addedKeys;       // rows the roster path added to the grid
+    std::set<std::string> rejectedKeys;       // fetched rows older than what the grid shows: not merged, not announced
+    bool skippedLocalEdit = false;            // one of them was edited here after the probe was issued
 };
 
 // Merges one fetched row over its resident twin. Never replaces a resident row with one the tracker stamped OLDER
@@ -181,6 +188,7 @@ struct ProbeMergeResult {
 void MergeProbeRow(const CachedTicket& t, CachedTicket& resident, ProbeMergeResult& out) {
     if (smatchet::sync::IsIncomingRowStale(t.GetFieldValueRef("updated"), resident.GetFieldValueRef("updated"),
                                            TimeNowPure::NowUnixMs())) {
+        out.rejectedKeys.insert(t.id);
         return;
     }
     // A poll row carries no lazily fetched comment thread / tooltip blob; keep the resident
@@ -206,8 +214,11 @@ void MergeProbeRow(const CachedTicket& t, CachedTicket& resident, ProbeMergeResu
 // Applies a change probe to ctx.ActiveTickets under its mutex: membership removals first (so removed ids cannot
 // be found and re-added by the merge loop - prevents orphan cache entries), then the fetched rows, then ONE
 // republish + revision bump when anything changed. Mirrors TicketSyncService::DrainPendingStreamingBatches.
+// A row edited here after `editMark` (taken when the probe was issued) keeps the edit: the probe's copy may be the row
+// as it was before it, under the same tracker stamp (#3151).
 ProbeMergeResult MergeProbeIntoActiveTickets(GridLiveContext& ctx, const std::vector<CachedTicket>& fetched,
-                                             const smatchet::MembershipReconcilePlan& plan, bool addNewRows) {
+                                             const smatchet::MembershipReconcilePlan& plan, bool addNewRows,
+                                             std::uint64_t editMark) {
     ProbeMergeResult out;
     std::lock_guard<std::mutex> lock(ctx.activeTicketsMutex_);
     for (std::size_t i = 0; i < plan.residentRemovals.size(); ++i) {
@@ -217,6 +228,11 @@ ProbeMergeResult MergeProbeIntoActiveTickets(GridLiveContext& ctx, const std::ve
                                 ctx.ActiveTickets.end());
     }
     for (const auto& t : fetched) {
+        if (ctx.localRefreshGate_.EditedSince(t.id, editMark)) {
+            out.rejectedKeys.insert(t.id);
+            out.skippedLocalEdit = true;
+            continue;
+        }
         auto it = std::find_if(ctx.ActiveTickets.begin(), ctx.ActiveTickets.end(),
                                [&](const CachedTicket& existing) { return existing.id == t.id; });
         if (it == ctx.ActiveTickets.end()) {
@@ -905,19 +921,21 @@ void AppController::TickChangeMonitors(const TrackerConfig& cfg) {
             ctx.monitorState.ShouldTryRoster(cfg.DeltaSyncEnabled, backend->Reader().SupportsVersionedRoster());
         // Snapshot the pane's CURRENT cached keys ON THE UI THREAD - the membership reconcile's baseline (item 10).
         // ctx must not be touched off-thread, so the worker gets everything by value.
-        SnapshotResidentForProbe(ctx, job.UseRoster, job.CachedKeys, job.ResidentUpdated, job.WalkOwned);
+        std::uint64_t editMark = 0;
+        SnapshotResidentForProbe(ctx, job.UseRoster, job.CachedKeys, job.ResidentUpdated, job.WalkOwned, editMark);
         job.RefusedKeys = ctx.monitorState.RefusedKeys;
-        LaunchBackgroundTask([this, job = std::move(job), polledAt, capturedGeneration, capturedSyncEpoch]() mutable {
+        LaunchBackgroundTask([this, job = std::move(job), polledAt, capturedGeneration, capturedSyncEpoch,
+                              editMark]() mutable {
             /* PILLAR2_WORKER_ONLY */ // est-latency: one view fetch - off the UI thread
             MonitorProbeResult result;
             if (!RunMonitorProbe(job, result)) {
                 return; // soft failure: logged, the anchor is untouched and the next interval retries
             }
             mainThreadDispatcher.PostToMainThread([this, paneId = job.PaneId, result = std::move(result), polledAt,
-                                                   capturedGeneration, capturedSyncEpoch]() mutable {
+                                                   capturedGeneration, capturedSyncEpoch, editMark]() mutable {
                 applyChangeProbeOnMainThread_(paneId, std::move(result.Fetched), std::move(result.Verdicts), polledAt,
-                                              capturedGeneration, capturedSyncEpoch, result.AddNewRows, result.Notes,
-                                              result.ProbedCfg);
+                                              capturedGeneration, capturedSyncEpoch, editMark, result.AddNewRows,
+                                              result.Notes, result.ProbedCfg);
             });
         });
     }
@@ -995,7 +1013,8 @@ void AppController::applyChangeProbeOnMainThread_(const std::string& paneId, std
                                                   std::vector<smatchet::MembershipRemovalVerdict> verdicts,
                                                   std::chrono::system_clock::time_point polledAt,
                                                   std::uint64_t capturedGeneration, std::uint64_t capturedSyncEpoch,
-                                                  bool addNewRows, const smatchet::sync::ChangeProbeCycleNotes& notes,
+                                                  std::uint64_t editMark, bool addNewRows,
+                                                  const smatchet::sync::ChangeProbeCycleNotes& notes,
                                                   const TrackerConfig& probedCfg) {
     // UI thread. Re-find the context (retired mid-flight → drop) and re-check the backend
     // generation (swapped mid-flight → drop): a stale apply would diff new-backend rows against
@@ -1025,8 +1044,6 @@ void AppController::applyChangeProbeOnMainThread_(const std::string& paneId, std
         std::lock_guard<std::mutex> lock(ctx.activeTicketsMutex_);
         prev = ctx.ActiveTickets;
     }
-    std::vector<smatchet::TicketChangeSummary> changes = smatchet::DiffChangedTickets(prev, fetched, roster);
-
     // Fold in the membership reconcile (item 10). Classify the probe verdicts against the pane's
     // roster at apply time (residentIds = `prev`'s ids; UI thread, no mutation since the snapshot):
     // resident keys are erased + toasted (LeftView/Deleted); a 404 verdict purges the shared
@@ -1046,7 +1063,15 @@ void AppController::applyChangeProbeOnMainThread_(const std::string& paneId, std
 
     // Merge fetched ticket data into ctx.ActiveTickets for tickets that still exist (Modified case) and, on the
     // roster path, add the ones that entered the view.
-    ProbeMergeResult merged = MergeProbeIntoActiveTickets(ctx, fetched, plan, addNewRows);
+    ProbeMergeResult merged = MergeProbeIntoActiveTickets(ctx, fetched, plan, addNewRows, editMark);
+    // Only what the merge took is announced: a row it turned down did not change on screen.
+    if (!merged.rejectedKeys.empty()) {
+        const std::set<std::string>& rejected = merged.rejectedKeys;
+        fetched.erase(std::remove_if(fetched.begin(), fetched.end(),
+                                     [&rejected](const CachedTicket& t) { return rejected.count(t.id) != 0; }),
+                      fetched.end());
+    }
+    std::vector<smatchet::TicketChangeSummary> changes = smatchet::DiffChangedTickets(prev, fetched, roster);
     const bool anyFieldUpdated = merged.anyFieldUpdated;
     const std::vector<std::string>& movedKeys = merged.movedKeys;
     const std::vector<std::string>& addedKeys = merged.addedKeys;
@@ -1080,10 +1105,11 @@ void AppController::applyChangeProbeOnMainThread_(const std::string& paneId, std
         NotifyTicketChanges(changes, paneId);
     }
     ctx.monitorState.Absorb(notes);
-    // Advance the anchor to the poll-issue instant (no gap) - unless the cycle left changed rows undownloaded: a
-    // later fall-back to the changed-since window must still reach them. nextChangePollAt was already pushed
-    // out at dispatch, so this slice does not re-stamp it here.
-    if (smatchet::sync::ChangeMonitorPaneState::AnchorMayAdvance(notes)) {
+    // Advance the anchor to the poll-issue instant (no gap) - unless the cycle left changed rows undownloaded, or a row
+    // was skipped for an edit made here (someone else's change to it is then still to be read): a later fall-back to
+    // the changed-since window must still reach them. nextChangePollAt was already pushed out at dispatch, so this
+    // slice does not re-stamp it here.
+    if (!merged.skippedLocalEdit && smatchet::sync::ChangeMonitorPaneState::AnchorMayAdvance(notes)) {
         ctx.changeSinceAnchor = polledAt;
     }
 }
