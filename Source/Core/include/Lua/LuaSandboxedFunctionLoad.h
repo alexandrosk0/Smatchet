@@ -12,6 +12,7 @@
 
 #include "FieldEditAuditSource.h"
 #include "Lua/LuaHookGuard.h"
+#include "Lua/LuaSandboxEnv.h"
 #include "LuaScriptConsent.h"
 
 #include <memory>
@@ -20,11 +21,10 @@
 namespace smatchet {
 namespace lua {
 
-/// Keeps what a script assigns out of the main state: `_G` becomes the sandbox itself, and the standard
-/// library tables the sandbox would share with the globals become copies. Library tables the caller already
-/// put in the sandbox are left as they are. The host's own API tables stay shared.
-inline void IsolateSandboxGlobals(sol::state& lua, sol::environment& sandbox) {
-    sandbox["_G"] = sandbox;
+/// Keeps what a script assigns to the standard library tables out of the main state: the ones the sandbox
+/// would share with the globals become copies. Tables CreateSandboxEnvironment already put in the sandbox
+/// are left as they are. The host's own API tables stay shared.
+inline void CopySharedLibraryTables(sol::state& lua, sol::environment& sandbox) {
     for (const std::string name : {"string", "table", "math", "os", "utf8", "coroutine"}) {
         const sol::object own = sandbox.raw_get<sol::object>(name);
         const sol::object shared = lua[name];
@@ -56,14 +56,14 @@ inline sol::protected_function LoadSandboxedFunction(sol::state& lua, sol::envir
                                                      int instructionBudget = kLuaHookInstructionBudget) {
     outError.clear();
     const std::string chunk = smatchet::lua_consent::LuaChunkTextForLoad(scriptBytes);
-    sol::load_result script = lua.load_buffer(chunk.data(), chunk.size(), "@" + path, sol::load_mode::text);
+    sol::load_result script = lua.load_buffer(chunk.data(), chunk.size(), "@" + path, kLuaSourceTextOnly);
     if (!script.valid()) {
         const sol::error err = script;
         outError = err.what();
         return sol::protected_function();
     }
     sol::protected_function run = script;
-    IsolateSandboxGlobals(lua, sandbox);
+    CopySharedLibraryTables(lua, sandbox);
     sandbox.set_on(run);
     {
         std::unique_ptr<LuaHookGuard> hook;

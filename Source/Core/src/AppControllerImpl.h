@@ -57,9 +57,11 @@ struct AppController::Impl {
     /// The copies of files the user attached that are not uploaded yet. Set once by WireCoreServices, before any
     /// worker runs, and destroyed after every worker is joined.
     std::unique_ptr<smatchet::staging::AttachmentStagingStore> attachmentStaging_;
-    /// Worker. Adds the staged ids the queues refer to. False when they cannot be read in full (no cache, a
-    /// session-only one, one that is damaged, being replaced or not this user-data folder's default): nothing may then
-    /// be deleted.
+    /// The copies live creates are using.
+    smatchet::staging::StagedCopyLeases stagedLeases_;
+    /// Worker. Adds the staged ids the queues refer to (the leased ones are the caller's to add). False when they
+    /// cannot be read in full (no cache, a session-only one, one that is damaged, being replaced or not this user-data
+    /// folder's default): nothing may then be deleted.
     bool CollectStagedReferences(std::set<std::string>& out);
     /// UI thread, once the cache is open: a worker deletes old staged copies that no queue row refers to.
     void StartStagedAttachmentSweep();

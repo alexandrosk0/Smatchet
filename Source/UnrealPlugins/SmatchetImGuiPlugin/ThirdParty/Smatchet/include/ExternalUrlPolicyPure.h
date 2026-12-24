@@ -13,7 +13,8 @@
 // https need two slashes and a non-empty host; mailto needs a non-empty address and may not carry a file-attach
 // parameter; the whole URL is capped at kMaxExternalUrlBytes. The scheme is matched case-insensitively. Bytes from 0x80
 // up are allowed after the scheme (an IRI host or path), but an http(s) authority may not hold an invisible or
-// text-direction character, literal or percent-encoded: it would show one host and open another. An allowed URL
+// text-direction character, literal or percent-encoded, nor a "user@" part: either would show one host and open
+// another. An allowed URL
 // goes through EncodeExternalUrlForLaunch on its way to the launcher. Header-only so the Unreal plugin shares the same
 // check through its curated include set.
 
@@ -36,7 +37,7 @@ enum class ExternalUrlVerdict {
     MissingHost,      // http(s) without `//` or with an empty host
     MissingAddress,   // `mailto:` with no address before any `?` or `#`
     MailtoAttachment, // a mailto parameter that some mail clients read as "attach this local file"
-    DeceptiveHost,    // http(s) with an invisible or text-direction character before the path
+    DeceptiveHost,    // http(s) with an invisible or text-direction character, or a "user@" part, before the path
 };
 
 struct ExternalUrlCheck {
@@ -99,6 +100,18 @@ inline bool HasNonEmptyHost(const std::string& url, std::size_t pos) {
     const std::size_t colon = url.find(':', pos);
     const std::size_t hostEnd = (colon != std::string::npos && colon < end) ? colon : end;
     return hostEnd > pos;
+}
+
+// True when the http(s) authority that starts at `pos` has a "userinfo@" part. A link such as
+// `https://accounts.example.com@203.0.113.7/login` shows a trusted name first and goes to the host
+// after the '@'; browsers warn about or strip it, and a ticket link never needs it.
+inline bool AuthorityHasUserInfo(const std::string& url, std::size_t pos) {
+    std::size_t end = url.find_first_of("/?#", pos);
+    if (end == std::string::npos) {
+        end = url.size();
+    }
+    const std::size_t at = url.find('@', pos);
+    return at != std::string::npos && at < end;
 }
 
 inline int HexValue(char c) {
@@ -250,7 +263,7 @@ inline ExternalUrlCheck CheckExternalUrl(const std::string& url) {
             out.verdict = ExternalUrlVerdict::MissingHost;
             return out;
         }
-        if (detail::AuthorityHasInvisibleOrBidi(url, rest + 2)) {
+        if (detail::AuthorityHasInvisibleOrBidi(url, rest + 2) || detail::AuthorityHasUserInfo(url, rest + 2)) {
             out.verdict = ExternalUrlVerdict::DeceptiveHost;
             return out;
         }

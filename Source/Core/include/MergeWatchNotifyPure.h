@@ -2,6 +2,7 @@
 
 #include "Ui/ToastHistoryPure.h"
 
+#include <cstddef>
 #include <string>
 
 /**
@@ -33,5 +34,24 @@ struct NotifyPlan {
  * bad-JSON path, which embeds ParseBounded's own stable message).
  */
 NotifyPlan PlanMergeWatchNotify(const std::string& body);
+
+/** Largest request body the endpoint reads; a notification is a few hundred bytes. */
+const std::size_t kMaxNotifyBodyBytes = 16u * 1024u;
+
+/**
+ * Whether the endpoint listens at all. It serves one developer tool (the merge-watcher daemon), so a
+ * normal install opens no port for it: the user opts in by setting SMATCHET_MERGE_WATCH_NOTIFY to
+ * 1, true, yes or on (any letter case, surrounding spaces ignored). `envValue` is that variable's
+ * value, empty when unset.
+ */
+bool IsMergeWatchNotifyOptedIn(const std::string& envValue);
+
+/**
+ * True for a request a local tool sends: a loopback-literal Host (127.0.0.1, localhost or [::1], with
+ * or without a port) and no Origin header. A web page open in the user's browser can reach a loopback
+ * port; its request carries an Origin, and after DNS rebinding its own hostname in Host. Both are
+ * refused, so a page cannot put text in the app's notifications.
+ */
+bool IsLocalToolRequest(const std::string& hostHeader, const std::string& originHeader);
 
 } // namespace MergeWatchNotifyPure

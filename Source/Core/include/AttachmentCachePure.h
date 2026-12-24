@@ -42,7 +42,15 @@ bool IsEntryKey(const std::string& name);
 /// reserved characters become '_', control characters are dropped, leading dots and spaces and trailing
 /// dots and spaces are removed, a reserved device name (CON, NUL, COM1, ...) gets a '_' prefix, and the
 /// result is at most kMaxFileNameBytes (cut on a UTF-8 boundary, extension kept). Never empty.
+/// Unicode text-direction controls (U+200E, U+200F, U+202A..U+202E, U+2066..U+2069) are dropped as well: a
+/// file manager applies them when it shows a name, so the name on disk would not read as its bytes are.
 std::string SanitizeFileName(const std::string& name);
+
+/// True when `name` is one SanitizeFileName returns unchanged, or would if it kept direction controls. For
+/// reading back the name of a file of the user's own that waits in the offline upload queue: one saved
+/// before direction controls were dropped must still resolve, or the queued upload is lost. A name that
+/// came from a tracker is held to SanitizeFileName itself.
+bool IsStoredUploadFileName(const std::string& name);
 
 /// The sanitized `filename`, with `extension` (".png") appended when the name has none.
 std::string StoredFileName(const std::string& filename, const std::string& extension);

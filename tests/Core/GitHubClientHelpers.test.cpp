@@ -336,3 +336,15 @@ TEST_CASE("FormatGitHubIssueKey — composes owner/repo#N (inverse of ParseGitHu
     CHECK(k.Repo == "bar-baz");
     CHECK(k.Number == 123);
 }
+
+TEST_CASE("ResolveGitHubRequestAuth — the token is never sent over cleartext http to another machine" *
+          doctest::test_suite("[high-risk]")) {
+    using smatchet::github::ResolveGitHubRequestAuth;
+    CHECK(ResolveGitHubRequestAuth("http://ghe.corp.example.com/api/v3", "pat", "").BaseUrl ==
+          "https://ghe.corp.example.com/api/v3");
+    CHECK(ResolveGitHubRequestAuth("", "pat", "http://ghe.corp.example.com").BaseUrl == "https://ghe.corp.example.com");
+    // Without a scheme libcurl would use http://.
+    CHECK(ResolveGitHubRequestAuth("ghe.corp.example.com", "pat", "").BaseUrl == "https://ghe.corp.example.com");
+    // A local mock server stays reachable.
+    CHECK(ResolveGitHubRequestAuth("http://127.0.0.1:18080", "pat", "").BaseUrl == "http://127.0.0.1:18080");
+}

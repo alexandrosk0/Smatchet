@@ -78,3 +78,132 @@ TEST_CASE("DescribeInstallerTrustStatus maps every mirrored wintrust status to a
     CHECK(digest != policy);
     CHECK(policy != noSig);
 }
+
+// ---------------------------------------------------------------------------
+// Revocation, the publisher pin, and where the installer may be downloaded from.
+// ---------------------------------------------------------------------------
+
+TEST_CASE("a revoked signing certificate is refused, and the override does not hide that it was revoked") {
+    std::string error;
+    CHECK_FALSE(ShouldLaunchDownloadedInstaller(kInstallerTrustRevoked, /*allowUnsignedOverride=*/false, error));
+    CHECK(error.find("revoked") != std::string::npos);
+    // "Revoked" is an answer, not a failed lookup: it is never treated as unreachable and retried.
+    CHECK_FALSE(IsInstallerRevocationUnreachable(kInstallerTrustRevoked));
+}
+
+TEST_CASE("only a lookup that could not be done counts as revocation-unreachable") {
+    CHECK(IsInstallerRevocationUnreachable(kInstallerTrustRevocationFailure));
+    CHECK(IsInstallerRevocationUnreachable(kInstallerTrustRevocationOffline));
+    CHECK(IsInstallerRevocationUnreachable(kInstallerTrustNoRevocationCheck));
+    CHECK_FALSE(IsInstallerRevocationUnreachable(kInstallerTrustOk));
+    CHECK_FALSE(IsInstallerRevocationUnreachable(kInstallerTrustNoSignature));
+    CHECK_FALSE(IsInstallerRevocationUnreachable(kInstallerTrustBadDigest));
+    CHECK_FALSE(IsInstallerRevocationUnreachable(kInstallerTrustUntrustedRoot));
+    CHECK_FALSE(IsInstallerRevocationUnreachable(kInstallerTrustExplicitDistrust));
+}
+
+TEST_CASE("the installer must be signed by the publisher of the running application" *
+          doctest::test_suite("[high-risk]")) {
+    const std::string publisher = "CN=Example Publisher, O=Example Publisher, L=City, C=GR";
+    std::string error;
+
+    CHECK(InstallerPublisherAccepted(publisher, /*runningAppSigned=*/true, publisher, error));
+    CHECK(error.empty());
+
+    // A valid signature from anyone else: the chain check alone would have let this run.
+    CHECK_FALSE(InstallerPublisherAccepted("CN=Somebody Else, O=Somebody Else, C=US", true, publisher, error));
+    CHECK(error.find("not signed by the publisher") != std::string::npos);
+    // A lookalike is not a match: the whole subject is compared, exactly.
+    CHECK_FALSE(InstallerPublisherAccepted("CN=Example Publisher, O=Other, L=City, C=GR", true, publisher, error));
+    CHECK_FALSE(InstallerPublisherAccepted("CN=Example Publisher", true, publisher, error));
+    CHECK_FALSE(
+        InstallerPublisherAccepted("cn=example publisher, o=example publisher, l=city, c=gr", true, publisher, error));
+    // No signer subject could be read from the installer.
+    CHECK_FALSE(InstallerPublisherAccepted("", true, publisher, error));
+    // Both empty must not count as "equal".
+    CHECK_FALSE(InstallerPublisherAccepted("", true, "", error));
+
+    // A build that is not itself signed has nothing to compare with: the chain check decides alone.
+    CHECK(InstallerPublisherAccepted("CN=Anyone", /*runningAppSigned=*/false, "", error));
+    CHECK(error.empty());
+}
+
+TEST_CASE("the installer is only fetched from the release repository on github.com" *
+          doctest::test_suite("[high-risk]")) {
+    const std::string repo = "alexandrosk0/Smatchet";
+    CHECK(IsTrustedInstallerDownloadUrl(
+        "https://github.com/alexandrosk0/Smatchet/releases/download/v0.7.0/Smatchet-0.7.0-windows-setup.exe", repo));
+    // GitHub treats owner and repository names without regard to case.
+    CHECK(IsTrustedInstallerDownloadUrl(
+        "https://GitHub.com/AlexandrosK0/smatchet/releases/download/v0.7.0/x-windows-setup.exe", repo));
+
+    const char* const refused[] = {
+        // Another host, a lookalike host, a subdomain, user info, a port.
+        "https://evil.example.com/alexandrosk0/Smatchet/releases/download/v1/x-windows-setup.exe",
+        "https://github.com.evil.example/alexandrosk0/Smatchet/releases/download/v1/x-windows-setup.exe",
+        "https://raw.github.com/alexandrosk0/Smatchet/releases/download/v1/x-windows-setup.exe",
+        "https://github.com@evil.example/alexandrosk0/Smatchet/releases/download/v1/x-windows-setup.exe",
+        "https://evil.example@github.com/alexandrosk0/Smatchet/releases/download/v1/x-windows-setup.exe",
+        "https://github.com:8443/alexandrosk0/Smatchet/releases/download/v1/x-windows-setup.exe",
+        // Not https.
+        "http://github.com/alexandrosk0/Smatchet/releases/download/v1/x-windows-setup.exe",
+        "file:///C:/Users/Public/x-windows-setup.exe",
+        "HTTPS://github.com/alexandrosk0/Smatchet/releases/download/v1/x-windows-setup.exe",
+        // Another repository, or a path that climbs to one.
+        "https://github.com/someone/else/releases/download/v1/x-windows-setup.exe",
+        "https://github.com/alexandrosk0/Smatchet-evil/releases/download/v1/x-windows-setup.exe",
+        "https://github.com/alexandrosk0/Smatchet/releases/download/../../../../someone/else/x-windows-setup.exe",
+        "https://github.com/alexandrosk0/Smatchet/releases/download/v1/../x-windows-setup.exe",
+        "https://github.com/alexandrosk0/Smatchet/releases/download/%2e%2e/x-windows-setup.exe",
+        "https://github.com/alexandrosk0/Smatchet/releases/download/v1%2Fx/x-windows-setup.exe",
+        "https://github.com/alexandrosk0/Smatchet/releases/download/v1/a/x-windows-setup.exe",
+        "https://github.com/alexandrosk0/Smatchet/releases/download//x-windows-setup.exe",
+        "https://github.com/alexandrosk0/Smatchet/releases/download/v1/",
+        "https://github.com/alexandrosk0/Smatchet/archive/refs/heads/x-windows-setup.exe",
+        // Malformed.
+        "https://github.com\\alexandrosk0/Smatchet/releases/download/v1/x-windows-setup.exe",
+        "https://github.com/alexandrosk0/Smatchet/releases/download/v1/x windows-setup.exe", "https://", "",
+        "github.com/alexandrosk0/Smatchet/releases/download/v1/x-windows-setup.exe"};
+    for (const char* url : refused) {
+        CAPTURE(url);
+        CHECK_FALSE(IsTrustedInstallerDownloadUrl(url, repo));
+    }
+    // A repository setting that is not "owner/name" trusts nothing.
+    const std::string good = "https://github.com/alexandrosk0/Smatchet/releases/download/v1/x-windows-setup.exe";
+    CHECK_FALSE(IsTrustedInstallerDownloadUrl(good, ""));
+    CHECK_FALSE(IsTrustedInstallerDownloadUrl(good, "alexandrosk0"));
+    CHECK_FALSE(IsTrustedInstallerDownloadUrl(good, "/Smatchet"));
+    CHECK_FALSE(IsTrustedInstallerDownloadUrl(good, "alexandrosk0/"));
+    CHECK_FALSE(IsTrustedInstallerDownloadUrl(good, "alexandrosk0/Smatchet/releases"));
+}
+
+TEST_CASE("a download that was redirected away from GitHub's release hosts is refused") {
+    CHECK(IsTrustedInstallerFinalUrl("https://github.com/alexandrosk0/Smatchet/releases/download/v1/x.exe"));
+    CHECK(
+        IsTrustedInstallerFinalUrl("https://objects.githubusercontent.com/github-production-release-asset/1/2?sig=3"));
+    CHECK(IsTrustedInstallerFinalUrl("https://release-assets.githubusercontent.com/github-production-release-asset/1"));
+    CHECK_FALSE(IsTrustedInstallerFinalUrl("http://objects.githubusercontent.com/x")); // downgraded to cleartext
+    CHECK_FALSE(IsTrustedInstallerFinalUrl("https://evil.example.com/x.exe"));
+    CHECK_FALSE(IsTrustedInstallerFinalUrl("https://objects.githubusercontent.com.evil.example/x.exe"));
+    CHECK_FALSE(IsTrustedInstallerFinalUrl("https://user@objects.githubusercontent.com/x.exe"));
+    CHECK_FALSE(IsTrustedInstallerFinalUrl("https://raw.githubusercontent.com/x/y/z.exe")); // repository content
+    CHECK_FALSE(IsTrustedInstallerFinalUrl(""));
+}
+
+TEST_CASE("the strict https splitter lower-cases the host and keeps only the path") {
+    std::string host;
+    std::string path;
+    REQUIRE(SplitStrictHttpsUrl("https://Example.COM/a/B?x=1#frag", host, path));
+    CHECK(host == "example.com");
+    CHECK(path == "/a/B");
+    REQUIRE(SplitStrictHttpsUrl("https://example.com", host, path));
+    CHECK(path.empty());
+    REQUIRE(SplitStrictHttpsUrl("https://example.com?x=1", host, path));
+    CHECK(path.empty());
+    CHECK_FALSE(SplitStrictHttpsUrl("https://.example.com/", host, path));
+    CHECK_FALSE(SplitStrictHttpsUrl("https://example.com./", host, path));
+    CHECK_FALSE(SplitStrictHttpsUrl("https://exa_mple.com/", host, path));
+    CHECK_FALSE(SplitStrictHttpsUrl("https://[::1]/", host, path));
+    CHECK_FALSE(SplitStrictHttpsUrl("https://example.com/a\tb", host, path));
+    CHECK(kMaxInstallerBytes == 512u * 1024u * 1024u);
+}
