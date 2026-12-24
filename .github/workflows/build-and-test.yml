@@ -1664,7 +1664,7 @@ jobs:
             fi
             # A deadline trip without counts is not a collapse: the suite ran and was cut off. One slow
             # runner is worth a retry; a second trip means the suite no longer fits, and a third
-            # attempt would only spend another eight minutes on the same answer.
+            # attempt would only spend another nine minutes on the same answer.
             if [ "$status" = "broken" ] && [ "$deadline_hit" -eq 1 ]; then
               status=timeout
               late="$(grep -a 'Tests Result:' "$attempt_childlog" 2>/dev/null | tail -1 | tr -d '\r' || true)"
